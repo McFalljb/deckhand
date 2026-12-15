@@ -84,7 +84,7 @@ local function row(s, p)
 	local result = ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center",
 		ui.button{key = "session:" .. s.id, selected = active, bg = active and "sel" or nil, w = "grow", h = p.dense and 35 or 52,
 			pad = {0, 8}, gap = 9, radius = "radius.md",
-			on_press = action,
+			on_press = p.phone and ui.intent("action", {act = action}) or action,
 			on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 			on_context = ui.intent("row_menu", {session = s.id}),
 			ui.icon{key = "harness", name = HARNESS[s.harness or s.agent] or "harness_pi", fg = s.harness == "codex" and "green" or s.agent == "claude" and "warm" or "hi"},
@@ -239,7 +239,7 @@ local function machine_projects(p, st, m, kids)
 					break
 				end
 				rows[#rows + 1] = ui.button{key = "machine_session:" .. x.id, label = title(x), clip = true, icon = "clock", h = 28,
-					disabled = not online, on_press = deck.act("open_session", {project_id = id, pi_session_id = x.resume_id or x.id}),
+					disabled = not online, on_press = ui.intent("action", {act = deck.act("open_session", {project_id = id, pi_session_id = x.resume_id or x.id})}),
 					on_context = menu and ui.intent("row_menu", {session = x.id}) or nil}
 			end end
 		end
@@ -280,7 +280,7 @@ local function machine_section(p, st, m, sessions)
 					ui.text{key = "status", status .. (closed and " · " .. count.open .. " open" or ""), tone = "muted", clip = true}},
 				ui.tooltip{key = "reason", tip}},
 			command and ui.button{key = "action", label = action, h = 26, pad = {0, 6}, bg = "pop", fg = "hi", radius = "radius.md",
-				disabled = blocked, on_press = not blocked and deck.act(command, {no = no, cancel = action == "Cancel" or nil}) or nil,
+				disabled = blocked, on_press = not blocked and ui.intent("machine_do", {act = deck.act(command, {no = no, cancel = action == "Cancel" or nil})}) or nil,
 				blocked and ui.tooltip{key = "note", action .. p.note} or false} or false,
 			ui.button{key = "machine_more", label = "…", h = 26, pad = {0, 5}, tone = "muted", on_press = menu,
 				ui.tooltip{key = "tip", "Machine actions"}}},
@@ -296,7 +296,7 @@ local function machine_section(p, st, m, sessions)
 		end end
 	else
 		groups(p, sessions, kids)
-		if #p.machines > 0 and not st.collapsed then machine_projects(p, st, m, kids) end
+		if not st.collapsed then machine_projects(p, st, m, kids) end
 	end
 	return ui.column(kids)
 end
@@ -524,23 +524,32 @@ local function row_menu(p, session)
 			end
 		end
 	end
-	for i, target in ipairs(g and g.targets or {}) do
+	local targets = g and g.targets or {}
+	for i, target in ipairs(targets) do if not target.continue_only then
 		if target.project_id > 0 then
-			tabs[#tabs + 1] = ui.menu_item{key = "remote:" .. target.project_id, label = target.label, disabled = p.allowed.new_chat == false, on_press = ui.intent("new", {project = target.project_id, revision = p.revisions[target.project_id]})}
-			if target.can_continue and s.agent == "pi" and sid ~= "" and (s.saved or p.allowed.pi_handoff == false) then
-				tabs[#tabs + 1] = item("continue:" .. target.project_id, target.label:gsub("^New session", "Continue this conversation"), deck.act("pi_handoff", {
-					project_id = s.project, pi_session_id = sid, to_project_id = target.project_id, run = target.run, folder = target.folder}))
-			end
+			tabs[#tabs + 1] = ui.menu_item{key = "remote:" .. target.project_id, label = target.label, disabled = p.allowed.new_chat == false,
+				on_press = ui.intent("new", {project = target.project_id, revision = p.revisions[target.project_id]})}
 		else
 			tabs[#tabs + 1] = ui.menu_item{key = "more:" .. i, label = target.label, disabled = true}
+		end
+	end end
+	if s.agent == "pi" and sid ~= "" and (s.saved or p.allowed.pi_handoff == false) then
+		for i, target in ipairs(targets) do
+			if target.can_continue then
+				tabs[#tabs + 1] = item("continue:" .. target.project_id, target.label:gsub("^New session", "Continue this conversation"), deck.act("pi_handoff", {
+					project_id = s.project, pi_session_id = sid, to_project_id = target.project_id, run = target.run, folder = target.folder}))
+			elseif target.continue_only then
+				tabs[#tabs + 1] = ui.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true}
+			end
 		end
 	end
 	if s.saved then
 		table.insert(tabs, 1, item("resume", "Resume", deck.act("open_session", {project_id = s.project, pi_session_id = sid})))
 		return ui.menu{key = "row_menu", label = title(s), w = 390, on_toggle = ui.intent("row_menu"), table.unpack(tabs)}
 	end
-	for _, target in ipairs(s.handoff or {}) do
-		tabs[#tabs + 1] = item("continue:" .. target.to_project_id, "Continue this conversation on " .. target.label, deck.act("pi_handoff", {
+	for i, target in ipairs(s.handoff or {}) do
+		tabs[#tabs + 1] = target.to_project_id == 0 and ui.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true} or
+			item("continue:" .. target.to_project_id, "Continue this conversation on " .. target.label, deck.act("pi_handoff", {
 			project_id = s.project, pi_session_id = sid, to_project_id = target.to_project_id, run = target.run, folder = target.folder}))
 	end
 	if (s.agent == "claude" or s.agent == "pi") and (s.machine or 0) == 0 then
@@ -633,7 +642,7 @@ local function props(v, card)
 	for _, pr in ipairs(ws.items or {}) do
 		if pr.launch_revision then revisions[pr.id] = pr.launch_revision end
 		if not card or pr.id == project then
-			if not card and #machines > 0 and pr.group ~= "chats" then
+			if not card and pr.group ~= "chats" then
 				local no = pr.machine or 0
 				by_machine[no] = by_machine[no] or {}
 				table.insert(by_machine[no], pr)
@@ -694,7 +703,7 @@ local function navigator(v, st, phone)
 	if open and p.view ~= "attention" then
 		local blocked = p.allowed.machine_add == false
 		kids[#kids + 1] = ui.button{key = "add_machine", icon = "plus", label = "Add a machine…", tone = "muted", h = 32, w = "grow",
-			disabled = blocked, on_press = not blocked and deck.act("set_focus", {widget = p.enabled and "settings:machine_add" or "settings:machines"}) or nil,
+			disabled = blocked, on_press = not blocked and ui.intent("action", {act = deck.act("set_focus", {widget = p.enabled and "settings:machine_add" or "settings:machines"})}) or nil,
 			ui.tooltip{key = "tip", blocked and "Add a machine…" .. p.note or "Add a machine you reach with ssh: user@host or an SSH alias"}}
 		if blocked then kids[#kids + 1] = ui.text{key = "machine_note", "at your Mac · " .. p.host, tone = "muted", wrap = true} end
 	end
@@ -707,7 +716,7 @@ local function navigator(v, st, phone)
 		sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),
 		row_menu(p, st.menu), session_dialog(p, st),
 		open and rename_form(st) or false,
-		st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
+		not phone and st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
 		open and st.project_menu and ui.use("deckhand.picker", {key = "project:" .. st.project_menu .. ":" .. st.serial}) or false,
 		ui.scroll{key = "session_scroll", grow = 1, pad = {0, 8},
 			(open or n > 0) and ui.column{key = "sessions", gap = 3, table.unpack(kids)} or false,
@@ -719,7 +728,7 @@ end
 return ui.component{
 	id = "deckhand.sidebar",
 	slot = "workspace.navigator",
-	state = {schema = 1, defaults = {collapsed = false, query = "", rename = 0, rename_text = ""}, persist = {"collapsed", "local_fold"}},
+	state = {schema = 1, defaults = {collapsed = false, query = "", rename = 0, rename_text = ""}, persist = {"collapsed", "local_fold"}, retain = {"folded", "launch", "serial"}},
 	-- The host tracks only keys read from this lazy view, so a dismissed card menu subscribes to nothing.
 	select = function(v) return v end,
 	render = function(v, st, ctx)
@@ -728,7 +737,16 @@ return ui.component{
 		return navigator(v, st)
 	end,
 	compact = function(v, st, ctx)
-		if ctx.placement == "machines" then return navigator(v, st, true) end
+		if ctx.placement == "phone_machines" then
+			-- The tree owns its modal so navigation can retire it immediately,
+			-- including when tapping the already-focused session. A remote
+			-- launch replaces the dialog rather than nesting under it.
+			return ui.column{key = "machine_control",
+				ui.button{key = "machines", label = "Machines", h = 28, on_press = ui.intent("machines")},
+				st.machines and ui.dialog{key = "machine_tree", title = "Machines", modal = true, w = "grow", h = 510,
+					on_toggle = ui.intent("machines"), navigator(v, st, true)} or false,
+				st.launch and ui.use("deckhand.picker", {key = st.launch}) or false}
+		end
 		local card = tonumber(ctx.placement:match("^card:(%d+):"))
 		if card then return card_menu(v, st, card) end
 		local p = props(v)
@@ -778,11 +796,16 @@ return ui.component{
 			st.menu, st.machine, st.sorting = 0, nil, not st.sorting
 			if a.by then deck.actions.dispatch(deck.act("set_sort", {section = "sessions", by = a.by})) end
 		end,
+		machines = function(st)
+			st.machines, st.machine, st.menu, st.sorting = not st.machines, nil, 0, false
+		end,
 		machine = function(st, a) st.menu, st.sorting, st.machine = 0, false, a.no end,
 		machine_do = function(st, a)
 			local no = a.no or st.machine
 			st.machine = nil
-			if a.act then deck.actions.dispatch(a.act)
+			if a.act then
+				if a.act.action == "set_focus" or a.act.action == "machine_login" then st.machines = false end
+				deck.actions.dispatch(a.act)
 			else st.machine_prompt = {no = no, key = a.key} end
 		end,
 		machine_cancel = function(st) st.machine_prompt = nil end,
@@ -797,11 +820,12 @@ return ui.component{
 			elseif ask.key == "folder" then deck.actions.dispatch(deck.act("add_project", {machine = ask.no, cwd = value}))
 			elseif ask.key == "rename" then deck.actions.dispatch(deck.act("machine_rename", {no = ask.no, name = value}))
 			end
+			if ask.key ~= "rename" then st.machines = false end
 			st.machine_prompt = nil
 		end,
 		peek = function(st, a) st.menu, st.peek = 0, a.tab and a or nil end,
 		new = function(st, a)
-			st.menu = 0
+			st.menu, st.machines = 0, false
 			deck.actions.dispatch(deck.act("select_project", {project_id = a.project}))
 			if a.revision then
 				st.serial = (st.serial or 0) + 1
@@ -816,7 +840,7 @@ return ui.component{
 			st.sorting, st.machine = false, nil
 			st.menu = (st.menu == a.session) and 0 or (a.session or 0)
 		end,
-		action = function(st, a) st.menu = 0; deck.actions.dispatch(a.act) end,
+		action = function(st, a) st.menu, st.machines = 0, false; deck.actions.dispatch(a.act) end,
 		info = function(st, a)
 			st.menu = 0
 			if a.to and st.info then
@@ -835,6 +859,7 @@ return ui.component{
 		end,
 		row_do = function(st, a)
 			st.menu = 0
+			if a.op == "focus" or a.op == "close" then st.machines = false end
 			local op = ROW_OPS[a.op]
 			if op then deck.actions.dispatch(op(a)) end
 		end,

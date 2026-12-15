@@ -270,7 +270,7 @@ local function results(p, st)
 	-- searchable aliases, so selecting a match never needs a second menu.
 	for _, target in ipairs(targets[p.selected] or {}) do
 		local id = target.project_id
-		if revisions[id] then
+		if not target.continue_only and revisions[id] then
 			add("remote:" .. id, target.label, "Machine", "plus", {launch = id, revision = revisions[id]}, false, "New session on another machine…")
 		end
 	end

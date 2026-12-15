@@ -1892,3 +1892,30 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 		fmt.printfln("view cache twin: %d checked hits", ui_view_checked_hits - before)
 	}
 }
+
+// Occupy all eight fresh-session slots before the only machine that can
+// accept a transcript. Continue still gets its own three choices and overflow.
+@(test)
+ui_view_continue_budget :: proc(t: ^testing.T) {
+	s := uvt_state()
+	s.settings.remote_machines = true
+	s.open_sessions[0].pi_session_id = "local"
+	s.machines = make([]Machine_View, 4, context.temp_allocator)
+	for &m, i in s.machines {
+		m = {no = u64(i + 1), name = fmt.tprintf("host%d", i + 1), status = .Online, pi_handoff = i == 3}
+		for j in 1 ..= 4 {
+			id, _ := id_pack(m.no, u64(j))
+			append(&s.projects, Project{id = id, machine = m.no, cwd = fmt.tprintf("/work%d/repo", j)})
+		}
+	}
+	for sel in ([]string{"sessions", "tabs"}) {
+		view, _ := ui_view_json(&s, sel, {})
+		testing.expectf(t, strings.count(view, `"label":"host4 in repo`) == 3, "%s: the eligible machine has its own budget", sel)
+		testing.expectf(t, strings.contains(view, `"label":"and 1 more on host4"`), "%s: Continue overflow", sel)
+	}
+	for web in ([]bool{false, true}) {
+		ws, _ := ui_view_json(&s, "workspaces", {web = web})
+		testing.expect_value(t, strings.count(ws, `"can_continue":true`), 3)
+		testing.expect(t, strings.contains(ws, `"label":"and 1 more on host4"`) && strings.contains(ws, `"label":"and 4 more on host4"`))
+	}
+}

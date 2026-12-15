@@ -359,7 +359,7 @@ host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
 		res, _ := w["last_result"].(json.Object)
 		cmd := res["command"].(json.String) or_else ""
 		if serial, has := res["save_serial"].(json.Integer); has && serial == h.job_serial && cmd == (h.platform == "web" ? "job_create" : "job_form_save") {
-			if data, err := json.marshal(res, allocator = context.temp_allocator); err == nil do host_job_intent(h, h.job_submit, "save_result", string(data))
+			if data, err := json.marshal(res, allocator = context.temp_allocator); err == nil do host_window_intent(h, h.job_submit, "save_result", string(data))
 			h.job_submit = 0
 		}
 	}
@@ -1166,10 +1166,16 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 	return true, ""
 }
 
-// Only a still-mounted bundled job sheet receives the window's delayed
-// validation or save acknowledgement. Neither callback is a client event.
-host_job_intent :: proc(h: ^Host, node: uiir.Node_Id, intent: string, args := "{}") -> bool {
-	if h.cur == nil || (intent != "validate" && intent != "save_result") do return false
+// Only the originating, still-mounted bundled component may receive a
+// window callback. These intents are never client events.
+host_window_intent :: proc(h: ^Host, node: uiir.Node_Id, intent: string, args := "{}") -> bool {
+	if h.cur == nil do return false
+	owner: string
+	switch intent {
+	case "validate", "save_result": owner = "deckhand.job_sheet"
+	case "machine_result":         owner = "deckhand.settings"
+	case: return false
+	}
 	pr := &h.profiles[PROFILE_DESKTOP]
 	inst, mounted := pr.inst[node]
 	if !mounted do return false
@@ -1178,7 +1184,7 @@ host_job_intent :: proc(h: ^Host, node: uiir.Node_Id, intent: string, args := "{
 	idx := pr.tree.nodes[i].component
 	if idx == 0 || int(idx) > len(h.cur.components) do return false
 	comp := &h.cur.components[idx - 1]
-	if comp.trust != .Bundled || comp.id != "deckhand.job_sheet" do return false
+	if comp.trust != .Bundled || comp.id != owner do return false
 	key := state_key(comp, inst)
 	if key not_in h.cur.state_ready do return false
 	if err := lua.ui_vm_intent(h.cur.vms[comp.vm], comp.module, key, intent, args, context.temp_allocator); err != "" {

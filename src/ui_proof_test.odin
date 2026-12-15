@@ -1284,6 +1284,34 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's setup"), "the refusal says why")
 }
 
+// Submit through the real window effect door. The command outcome must reach
+// that Settings instance even though successful adds have no Result.data.
+@(test)
+settings_machine_add_ack :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("machine-add-ack")
+	defer proof_rm(dir)
+	s := proof_state()
+	s.settings.remote_machines = true
+	s.focus_widget = "settings:machine_add"
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {
+		if c, ok := cmd.(core.Machine_Add); ok && c.target == "duplicate" do return core.fail("Already registered")
+		return proof_run(cmd)
+	}
+	for target, i in ([]string{"duplicate", "another"}) {
+		node := proof_id(ui_bridge_tree(&b), "input:target")
+		if !testing.expect(t, node != 0) do return
+		ok, err := ui_bridge_dispatch(&b, {gen = ui_bridge_tree(&b).generation, node = node, event = .Submit, value = target, provider = "deckhand", trust = .Bundled, route = .Event})
+		if !testing.expect(t, ok, err) do return
+		proof_frame(t, &b, "machine result")
+		testing.expect(t, (proof_find(ui_bridge_tree(&b), "machine_error") != 0) == (i == 0))
+		testing.expect_value(t, proof_ran("set_focus"), i)
+	}
+}
+
 @(test)
 palette_qualified_window_views :: proc(t: ^testing.T) {
 	s := proof_state()

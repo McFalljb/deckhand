@@ -47,6 +47,7 @@ Open_Session_Cmd :: struct {
 New_Chat :: struct {
 	project_id: u64,
 	args:       []string `cmd:"omit,red=len:argc"`, // pi's extra flags (pi_args_check); the user's (and scripts') only
+	launch_revision: string `cmd:"omit,log=bytes,full"`, // the remote picker's core run and folder, checked before routing
 }
 Focus_Session :: struct {
 	session: u64, // open session id

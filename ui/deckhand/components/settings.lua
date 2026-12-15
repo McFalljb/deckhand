@@ -505,7 +505,8 @@ local function control(p, st, r)
 		local submit = ui.intent("add_machine", {back = p.target == "machine_add"})
 		return ui.column{key = "machine-form", gap = 5, input(st, "machine_name", "", "Machine name"),
 			ui.row{key = "address", gap = 5, input(st, "target", "", "user@host or SSH alias", submit),
-				ui.button{key = key, label = "Add machine", h = 30, bg = "sel", disabled = (st.draft.target or "") == "", on_press = submit}}}
+				ui.button{key = key, label = "Add machine", h = 30, bg = "sel", disabled = (st.draft.target or "") == "", on_press = submit}},
+			st.machine_error and ui.text{key = "machine_error", st.machine_error, tone = "error", wrap = true} or false}
 	elseif id == "machines" then return machines(p, st)
 	elseif id:match("_accounts$") then return accounts(p, st, harness)
 	elseif id:match("_plugins$") then return integrations(p, harness, false)
@@ -921,9 +922,14 @@ return ui.component{
 		add_machine = function(st, a)
 			local target = a.value or st.draft.target or ""
 			if not target:find("%S") then return end
+			st.draft.target, st.machine_back, st.machine_error = target, a.back, nil
 			deck.actions.dispatch(deck.act("machine_add", {target = target, name = st.draft.machine_name}))
+		end,
+		machine_result = function(st, a)
+			if not a.ok then st.machine_error = a.error; return end
 			st.draft.target, st.draft.machine_name = nil, nil
-			if a.back then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
+			if st.machine_back then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
+			st.machine_back = nil
 		end,
 		input = function(st, a) st.draft[a.id] = a.value or "" end,
 		search = function(st, a) st.query, st.highlight = a.value or "", nil end,

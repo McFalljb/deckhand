@@ -29,7 +29,7 @@ local function view(p, st)
 			chip("all", "All", p.view ~= "attention" and not p.running and not p.waiting and not p.pinned),
 			chip("attention", "Needs you", p.view == "attention"), chip("working", "Working", p.running),
 			chip("waiting", "Waiting", p.waiting), chip("pinned", "Pinned", p.pinned),
-			ui.button{key = "machines", label = "Machines", h = 28, on_press = ui.intent("machines")},
+			ui.use("deckhand.sidebar", {key = "phone_machines"}),
 			ui.button{key = "sort", label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"),
 				on_press = ui.intent("sort")},
 			ui.toggle{key = "show_hidden", label = "Hidden", on = p.show_hidden,
@@ -38,10 +38,6 @@ local function view(p, st)
 				on_press = ui.intent("menu")},
 		},
 	}
-	if st.machines then
-		kids[#kids + 1] = ui.dialog{key = "machine_tree", title = "Machines", modal = true, w = "grow", h = 510,
-			on_toggle = ui.intent("machines"), ui.use("deckhand.sidebar", {key = "machines"})}
-	end
 	if st.sorting then
 		local items = {}
 		for i, by in ipairs(SORTS) do
@@ -94,7 +90,6 @@ return ui.component{
 	render = function() return ui.column{key = "session_actions", hidden = true} end,
 	compact = function(p, st) return view(p, st) end,
 	intents = {
-		machines = function(st) st.machines, st.open, st.sorting = not st.machines, false, false end,
 		query = function(st, a) deck.actions.dispatch(deck.act("set_filter", {text = a.value or ""})) end,
 		clear = function() deck.actions.dispatch(deck.act("set_filter", {text = ""})) end,
 		view = function(st, a)

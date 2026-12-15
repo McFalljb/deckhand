@@ -371,7 +371,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		node := b.job_validate
 		b.job_validate = 0
 		uilua.host_effects_clear(&b.host)
-		if uilua.host_job_intent(&b.host, node, "validate") do ui_bridge_effects(b, "deckhand", .Bundled, node)
+		if uilua.host_window_intent(&b.host, node, "validate") do ui_bridge_effects(b, "deckhand", .Bundled, node)
 	}
 	if b.pair_until > 0 && s.live.web.pairing == b.pair_until do b.pair_seen = true
 	if b.pair_until > 0 && (time.to_unix_seconds(time.now()) >= b.pair_until || (b.pair_seen && s.live.web.pairing != b.pair_until)) {
@@ -1413,8 +1413,17 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 			continue
 		}
 		b.counters.effects_run += 1
-		if trust == .Bundled do ui_bridge_bundled(b, cmd)
-		else do ui_bridge_run(b, cmd)
+		if trust == .Bundled {
+			res := ui_bridge_bundled(b, cmd)
+			// machine_add is synchronous. Only the originating Settings form
+			// can clear its draft and return to the desk on acceptance.
+			if id == "machine_add" && !res.pending {
+				reply := struct {ok: bool, error: string}{res.ok, res.error}
+				if data, err := json.marshal(reply, allocator = context.temp_allocator); err == nil && uilua.host_window_intent(&b.host, node, "machine_result", string(data)) {
+					ui_bridge_effects(b, provider, trust, node)
+				}
+			}
+		} else do ui_bridge_run(b, cmd)
 	}
 }
 

@@ -950,3 +950,43 @@ route_trace_send :: proc(no, tab: u64, peer: ^cw.Sock_Transport) -> bool {
 	return true
 }
 }
+
+when TEST_HOOKS {
+// A click can arrive between a reconnect and the next render. The core,
+// not the picker, must reject it before forwarding any launch command.
+@(test)
+route_launch_revision :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	rt_begin()
+	defer rt_end_test()
+	state.settings.remote_machines = true
+	state.machines[0].core_run = "first"
+	pid, _ := id_pack(3, 5)
+	append(&state.projects, Project{id = pid, machine = 3, cwd = "/work/api"})
+	pr := &state.projects[len(state.projects)-1]
+	ws, _ := ui_view_json(&state, "workspaces", {})
+	key :: `"launch_revision":"`
+	at := strings.index(ws, key)
+	if !testing.expect(t, at >= 0) do return
+	rest := ws[at+len(key):]
+	revision := rest[:strings.index_byte(rest, '"')]
+	for name in ([]string{"new_chat", "new_claude_session"}) {
+		text := fmt.tprintf(`{{"type":%q,"project_id":%d,"launch_revision":%q}}`, name, pid, revision)
+		cmd, err := parse_command(text, context.temp_allocator)
+		if !testing.expect_value(t, err, "") do continue
+		for change in 0 ..< 3 {
+			state.machines[0].core_run = change == 0 ? "second" : "first"
+			pr.cwd = change == 1 ? "/else/api" : "/work/api"
+			state.machines[0].status = change == 2 ? .Offline : .Online
+			n, nt := len(machine_test_links.texts), len(rt_toasts())
+			r := run_command(cmd, {kind = .UI}, 1)
+			testing.expectf(t, !r.ok && !r.pending && strings.contains(r.error, "changed"), "%s: change %d must refuse", name, change)
+			testing.expect_value(t, len(machine_test_links.texts), n)
+			testing.expect_value(t, len(rt_toasts()), nt+1)
+		}
+		state.machines[0].status = .Online
+		r := run_command(cmd, {kind = .UI}, 2)
+		testing.expect(t, r.ok && r.pending && !strings.contains(rt_last_text(), "launch_revision"), "valid click, no local guard forwarded")
+	}
+}
+}

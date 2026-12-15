@@ -1,19 +1,19 @@
 New_Claude_Session.zero	log	{"type":"new_claude_session","project_id":0}
-New_Claude_Session.zero	var	{"new_claude_session":{"project_id":0,"cwd":"","args":[],"account":"","harness":"pi"}}
-New_Claude_Session.zero	dump	New_Claude_Session{project_id=0, cwd="", args=nil, account="", harness=.Pi}
-New_Claude_Session.zero	p.wire	ok New_Claude_Session{project_id=0, cwd="", args=nil, account="", harness=.Claude}
+New_Claude_Session.zero	var	{"new_claude_session":{"project_id":0,"cwd":"","args":[],"account":"","harness":"pi","launch_revision":""}}
+New_Claude_Session.zero	dump	New_Claude_Session{project_id=0, cwd="", args=nil, account="", harness=.Pi, launch_revision=""}
+New_Claude_Session.zero	p.wire	ok New_Claude_Session{project_id=0, cwd="", args=nil, account="", harness=.Claude, launch_revision=""}
 New_Claude_Session.a	log	{"type":"new_claude_session","project_id":4,"account":"s8 \"q\\\" \n\t ✓","cwd":"s4 \"q\\\" \n\t ✓","argc":2}
-New_Claude_Session.a	wire	{"type":"new_claude_session","project_id":4,"cwd":"s4 \"q\\\" \n\t ✓","args":["s6 \"q\\\" \n\t ✓","s7 \"q\\\" \n\t ✓"],"account":"s8 \"q\\\" \n\t ✓"}
-New_Claude_Session.a	var	{"new_claude_session":{"project_id":4,"cwd":"s4 \"q\\\" \n\t ✓","args":["s6 \"q\\\" \n\t ✓","s7 \"q\\\" \n\t ✓"],"account":"s8 \"q\\\" \n\t ✓","harness":"claude"}}
-New_Claude_Session.a	p.log	ok New_Claude_Session{project_id=4, cwd="s4 \"q\\\" \n\t ✓", args=nil, account="s8 \"q\\\" \n\t ✓", harness=.Claude}
+New_Claude_Session.a	wire	{"type":"new_claude_session","project_id":4,"cwd":"s4 \"q\\\" \n\t ✓","args":["s6 \"q\\\" \n\t ✓","s7 \"q\\\" \n\t ✓"],"account":"s8 \"q\\\" \n\t ✓","launch_revision":"s11 \"q\\\" \n\t ✓"}
+New_Claude_Session.a	var	{"new_claude_session":{"project_id":4,"cwd":"s4 \"q\\\" \n\t ✓","args":["s6 \"q\\\" \n\t ✓","s7 \"q\\\" \n\t ✓"],"account":"s8 \"q\\\" \n\t ✓","harness":"claude","launch_revision":"s11 \"q\\\" \n\t ✓"}}
+New_Claude_Session.a	p.log	ok New_Claude_Session{project_id=4, cwd="s4 \"q\\\" \n\t ✓", args=nil, account="s8 \"q\\\" \n\t ✓", harness=.Claude, launch_revision=""}
 New_Claude_Session.b	log	{"type":"new_claude_session","project_id":5000000003,"harness":"copilot","account":"subagent","cwd":"user:pw@bare4.example/x","argc":1}
-New_Claude_Session.b	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot"}
-New_Claude_Session.b	var	{"new_claude_session":{"project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot"}}
-New_Claude_Session.b	p.log	ok New_Claude_Session{project_id=5000000003, cwd="user:pw@bare4.example/x", args=nil, account="subagent", harness=.Copilot}
+New_Claude_Session.b	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot","launch_revision":"shell sh10: run it"}
+New_Claude_Session.b	var	{"new_claude_session":{"project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot","launch_revision":"shell sh10: run it"}}
+New_Claude_Session.b	p.log	ok New_Claude_Session{project_id=5000000003, cwd="user:pw@bare4.example/x", args=nil, account="subagent", harness=.Copilot, launch_revision=""}
 New_Claude_Session.c	log	{"type":"new_claude_session","project_id":5000000003,"harness":"copilot","account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","argc":1}
-New_Claude_Session.c	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","args":["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"],"account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"copilot"}
-New_Claude_Session.c	var	{"new_claude_session":{"project_id":5000000003,"cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","args":["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"],"account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"copilot"}}
-New_Claude_Session.c	p.log	ok New_Claude_Session{project_id=5000000003, cwd="https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag", args=nil, account="https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag", harness=.Copilot}
+New_Claude_Session.c	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","args":["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"],"account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"copilot","launch_revision":"https://user:pass@host10.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret10#frag"}
+New_Claude_Session.c	var	{"new_claude_session":{"project_id":5000000003,"cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","args":["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"],"account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"copilot","launch_revision":"https://user:pass@host10.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret10#frag"}}
+New_Claude_Session.c	p.log	ok New_Claude_Session{project_id=5000000003, cwd="https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag", args=nil, account="https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag", harness=.Copilot, launch_revision=""}
 Add_Claude_Account.zero	log	{"type":"add_claude_account","dir":""}
 Add_Claude_Account.zero	var	{"add_claude_account":{"dir":"","label":"","harness":"pi"}}
 Add_Claude_Account.zero	dump	Add_Claude_Account{dir="", label="", harness=.Pi}
@@ -149,16 +149,22 @@ Open_Session_Cmd.b	var	{"open_session_cmd":{"project_id":5000000042,"pi_session_
 Open_Session_Cmd.c	log	{"type":"open_session","project_id":5000000042,"pi_session_id":"https://user:pass@host43.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret43#frag"}
 Open_Session_Cmd.c	var	{"open_session_cmd":{"project_id":5000000042,"pi_session_id":"https://user:pass@host43.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret43#frag"}}
 New_Chat.zero	log	{"type":"new_chat","project_id":0}
-New_Chat.zero	var	{"new_chat":{"project_id":0,"args":[]}}
-New_Chat.a	log	{"type":"new_chat","project_id":46,"args":["s47 \"q\\\" \n\t ✓","s48 \"q\\\" \n\t ✓"]}
-New_Chat.a	red	{"type":"new_chat","project_id":46,"argc":2}
-New_Chat.a	var	{"new_chat":{"project_id":46,"args":["s47 \"q\\\" \n\t ✓","s48 \"q\\\" \n\t ✓"]}}
-New_Chat.b	log	{"type":"new_chat","project_id":5000000045,"args":["subagent"]}
-New_Chat.b	red	{"type":"new_chat","project_id":5000000045,"argc":1}
-New_Chat.b	var	{"new_chat":{"project_id":5000000045,"args":["subagent"]}}
-New_Chat.c	log	{"type":"new_chat","project_id":5000000045,"args":["https://user:pass@host47.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret47#frag"]}
-New_Chat.c	red	{"type":"new_chat","project_id":5000000045,"argc":1}
-New_Chat.c	var	{"new_chat":{"project_id":5000000045,"args":["https://user:pass@host47.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret47#frag"]}}
+New_Chat.zero	var	{"new_chat":{"project_id":0,"args":[],"launch_revision":""}}
+New_Chat.a	log	{"type":"new_chat","project_id":46,"args":["s47 \"q\\\" \n\t ✓","s48 \"q\\\" \n\t ✓"],"launch_revision":"<redacted 15 bytes>"}
+New_Chat.a	red	{"type":"new_chat","project_id":46,"argc":2,"launch_revision":"<redacted 15 bytes>"}
+New_Chat.a	wire	{"type":"new_chat","project_id":46,"args":["s47 \"q\\\" \n\t ✓","s48 \"q\\\" \n\t ✓"],"launch_revision":"s49 \"q\\\" \n\t ✓"}
+New_Chat.a	var	{"new_chat":{"project_id":46,"args":["s47 \"q\\\" \n\t ✓","s48 \"q\\\" \n\t ✓"],"launch_revision":"s49 \"q\\\" \n\t ✓"}}
+New_Chat.a	p.log	ok New_Chat{project_id=46, args=["s47 \"q\\\" \n\t ✓", "s48 \"q\\\" \n\t ✓"], launch_revision="<redacted 15 bytes>"}
+New_Chat.b	log	{"type":"new_chat","project_id":5000000045,"args":["subagent"],"launch_revision":"<redacted 16 bytes>"}
+New_Chat.b	red	{"type":"new_chat","project_id":5000000045,"argc":1,"launch_revision":"<redacted 16 bytes>"}
+New_Chat.b	wire	{"type":"new_chat","project_id":5000000045,"args":["subagent"],"launch_revision":"timer wk48: wait"}
+New_Chat.b	var	{"new_chat":{"project_id":5000000045,"args":["subagent"],"launch_revision":"timer wk48: wait"}}
+New_Chat.b	p.log	ok New_Chat{project_id=5000000045, args=["subagent"], launch_revision="<redacted 16 bytes>"}
+New_Chat.c	log	{"type":"new_chat","project_id":5000000045,"args":["https://user:pass@host47.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret47#frag"],"launch_revision":"<redacted 115 bytes>"}
+New_Chat.c	red	{"type":"new_chat","project_id":5000000045,"argc":1,"launch_revision":"<redacted 115 bytes>"}
+New_Chat.c	wire	{"type":"new_chat","project_id":5000000045,"args":["https://user:pass@host47.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret47#frag"],"launch_revision":"https://user:pass@host48.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret48#frag"}
+New_Chat.c	var	{"new_chat":{"project_id":5000000045,"args":["https://user:pass@host47.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret47#frag"],"launch_revision":"https://user:pass@host48.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret48#frag"}}
+New_Chat.c	p.log	ok New_Chat{project_id=5000000045, args=["https://user:pass@host47.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret47#frag"], launch_revision="<redacted 115 bytes>"}
 Focus_Session.zero	log	{"type":"focus_session","session":0}
 Focus_Session.zero	var	{"focus_session":{"session":0,"reopen":false}}
 Focus_Session.a	log	{"type":"focus_session","session":49}
@@ -4739,7 +4745,7 @@ add_project	parse.digest	d25632fb304ad477 41
 select_project	parse.digest	15558432aecb5ca8 21
 rename_project	parse.digest	729a5416558f0c8a 31
 open_session	parse.digest	d548b5270f8a476c 31
-new_chat	parse.digest	0402bcbe7371f81d 31
+new_chat	parse.digest	994c79839a480876 41
 focus_session	parse.digest	99c0b2b69564e893 31
 show_no_session	parse.digest	a15abf28626e581b 11
 next_needing_you	parse.digest	debacfd131e2a68a 21
@@ -5020,7 +5026,7 @@ add_antigravity_account	parse.digest	21b888437e9f5569 71
 rename_antigravity_account	parse.digest	38a90319d88c0154 31
 set_antigravity_account_default	parse.digest	48ff488ec29329a9 21
 remove_antigravity_account	parse.digest	0c414b35a828dd36 41
-new_claude_session	parse.digest	03d44f6c97d39c17 51
+new_claude_session	parse.digest	ee5dec6edddba981 61
 claude_resume	parse.digest	669955f2a90c8c44 21
 claude_rename	parse.digest	92a1550d73dfc3e4 31
 claude_prompt	parse.digest	d69968d6091ff782 31

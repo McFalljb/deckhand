@@ -642,7 +642,8 @@ Machines. Type how you reach it with ssh, `user@host` or a name from `~/.ssh/con
 (for another port, add a `Host` entry with its `Port` to `~/.ssh/config` and type that name).
 Deckhand calls it by its host's name (`nuc` for `me@nuc.local`; **Rename…** changes it). Once it
 is added, Settings closes and you are back at your session, with the machine in the sidebar (an
-add started on the Settings page stays there).
+add started on the Settings page stays there). If the add fails, Settings keeps the address and
+name and shows the error below them so you can correct it and try again.
 
 Even with no machines added yet, **+ Add a machine…** is at the end of the Sessions list.
 With **Machines over SSH** off, the headings disappear. Add opens **Machines settings…**
@@ -705,7 +706,8 @@ your uncommitted changes, not a path, account or git state. Push or sync your wo
 
 **Continue this conversation on another machine.** A pi session of one of this Mac's projects
 (its row's or open row's menu) also has **Continue this conversation on nuc in api** for each
-such project on a machine whose Deckhand can take one. It copies pi's transcript file to
+such project on a machine whose Deckhand can take one. Only those machines count toward
+Continue’s own limit of three per machine and eight in all. It copies pi's transcript file to
 that machine, whose Deckhand forks it into a **new session** in that project's folder with
 `pi --fork` (pi 1.4.0 or later there): the conversation goes on there with a new id. The session
 here stays as it is. The whole transcript goes, with everything in it: what you and the agent

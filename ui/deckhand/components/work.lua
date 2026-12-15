@@ -91,7 +91,8 @@ local function handoff_menu(t, st)
 	if t == nil or not st.handoff_open or t.kind ~= "pi" or #(t.handoff or {}) == 0 then return false end
 	local rows = {}
 	for i, h in ipairs(t.handoff) do
-		rows[#rows + 1] = ui.menu_item{key = "to:" .. h.to_project_id, label = "Continue on " .. h.label,
+		rows[#rows + 1] = h.to_project_id == 0 and ui.menu_item{key = "more:" .. i, label = h.label, disabled = true} or
+			ui.menu_item{key = "to:" .. h.to_project_id, label = "Continue on " .. h.label,
 			on_press = ui.intent("continue", {project_id = h.project_id, pi_session_id = h.pi_session_id,
 				to_project_id = h.to_project_id, run = h.run, folder = h.folder})}
 	end

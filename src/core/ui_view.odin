@@ -299,20 +299,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_pin(&b, s.sidebar.pinned_projects[:], p.cwd)
 			if can_launch && p.machine != 0 do for &m in s.machines do if m.no == p.machine && m.status == .Online {
 				// Picker placements bind the packed id to this core run and folder.
-				uv_s(&b, `,"launch_revision":`, fmt.tprintf("%x-%x", ui_view_hash(m.core_run), ui_view_hash(p.cwd)))
+				uv_s(&b, `,"launch_revision":`, machine_launch_revision(m.core_run, p.cwd))
 			}
 			if can_launch && p.machine == 0 && p.group == .Projects {
-				strings.write_string(&b, `,"targets":[`)
-				for target, j in handoff_project_targets(s, &p) {
-					if j > 0 do strings.write_byte(&b, ',')
-					uv_u(&b, `{"project_id":`, target.project_id)
-					uv_s(&b, `,"label":`, target.label)
-					uv_s(&b, `,"run":`, target.run)
-					uv_s(&b, `,"folder":`, target.folder)
-					for &m in s.machines do if m.no == target.machine && m.pi_handoff && target.project_id != 0 do uv_b(&b, `,"can_continue":`, true)
-					strings.write_byte(&b, '}')
-				}
-				strings.write_byte(&b, ']')
+				uv_machine_targets(&b, s, &p)
 			}
 			uv_b(&b, `,"hidden":`, uv_has(s.sidebar.hidden_projects[:], p.cwd))
 			if ranks != nil && p.machine == 0 && p.group == .Projects do uv_u(&b, `,"rank":`, u64(ranks[p.id]))
@@ -1344,6 +1334,39 @@ uv_machine_allowed :: proc(b: ^strings.Builder, scope: Ui_View_Scope) {
 	}
 }
 
+// Fresh launches and transcript copies have independent budgets. Preserve the
+// existing fresh rows; extra continuation choices and their counts are not
+// fresh launches. A paired browser uses these labels even when it cannot copy.
+@(private = "file")
+uv_machine_targets :: proc(b: ^strings.Builder, s: ^State, p: ^Project) {
+	fresh := handoff_project_targets(s, p)
+	copies := handoff_project_targets(s, p, conversation = true)
+	strings.write_string(b, `,"targets":[`)
+	first := true
+	for targets, kind in ([][]Handoff_Target{fresh, copies}) {
+		for target in targets {
+			shared := false
+			if target.project_id != 0 {
+				for other in (kind == 0 ? copies : fresh) do if target.project_id == other.project_id {
+					shared = true
+					break
+				}
+			}
+			if kind == 1 && shared do continue
+			if !first do strings.write_byte(b, ',')
+			first = false
+			uv_u(b, `{"project_id":`, target.project_id)
+			uv_s(b, `,"label":`, target.label)
+			uv_s(b, `,"run":`, target.run)
+			uv_s(b, `,"folder":`, target.folder)
+			if kind == 1 do uv_b(b, `,"continue_only":`, true)
+			if shared || (kind == 1 && target.project_id != 0) do uv_b(b, `,"can_continue":`, true)
+			strings.write_byte(b, '}')
+		}
+	}
+	strings.write_byte(b, ']')
+}
+
 // Continue this conversation on <machine> (W15; pi_handoff.odin): os's pi session goes to a project
 // of the same folder name on an online machine that takes one, as pi_handoff_targets lists them
 // (over s; whether its transcript file is here the core checks when it is asked). `,"handoff":[...]`:
@@ -1357,11 +1380,12 @@ uv_pi_handoff :: proc(b: ^strings.Builder, s: ^State, os: ^Open_Session) {
 	if project == nil || handoff_name(project.cwd) == "" do return
 	strings.write_string(b, `,"handoff":[`)
 	first := true
-	for target in handoff_project_targets(s, project) {
-		if target.project_id == 0 do continue
-		for &m in s.machines do if m.no == target.machine && m.pi_handoff {
-			if !first do strings.write_byte(b, ',')
-			first = false
+	for target in handoff_project_targets(s, project, conversation = true) {
+		if !first do strings.write_byte(b, ',')
+		first = false
+		if target.project_id == 0 {
+			uv_s(b, `{"to_project_id":0,"label":`, target.label)
+		} else {
 			uv_u(b, `{"project_id":`, os.project_id)
 			uv_s(b, `,"pi_session_id":`, os.pi_session_id)
 			uv_u(b, `,"to_project_id":`, target.project_id)
@@ -1369,8 +1393,8 @@ uv_pi_handoff :: proc(b: ^strings.Builder, s: ^State, os: ^Open_Session) {
 			uv_s(b, `,"folder":`, target.folder)
 			uv_u(b, `,"machine":`, target.machine)
 			uv_s(b, `,"label":`, strings.trim_prefix(target.label, "New session on "))
-			strings.write_byte(b, '}')
 		}
+		strings.write_byte(b, '}')
 	}
 	strings.write_byte(b, ']')
 }

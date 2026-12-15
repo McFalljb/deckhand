@@ -82,12 +82,11 @@ pi_handoff_targets :: proc(pid: u64, sid: string) -> []Handoff_Target {
 	out := make([dynamic]Handoff_Target, context.temp_allocator)
 	p := find_project(pid)
 	if p == nil || sid == "" || p.machine != 0 || id_machine(pid) != 0 || p.group != .Projects do return out[:]
-	targets := handoff_targets(pid)
+	targets := handoff_project_targets(&state, p, conversation = true)
 	if len(targets) == 0 || !strings.has_suffix(find_session_file(p^, sid), ".jsonl") do return out[:]
 	for t in targets {
-		if t.project_id == 0 || !machine_pi_handoff(t.machine) do continue
 		x := t
-		x.label = fmt.tprintf("Continue this conversation on %s", strings.trim_prefix(t.label, "New session on "))
+		if t.project_id != 0 do x.label = fmt.tprintf("Continue this conversation on %s", strings.trim_prefix(t.label, "New session on "))
 		append(&out, x)
 	}
 	return out[:]

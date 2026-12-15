@@ -127,6 +127,7 @@ New_Claude_Session :: struct {
 	args:       []string `cmd:"omit,log=len:argc,full"`,
 	account:    string `cmd:"omit"`, // a configured account's label or folder ("" = the project's last used, else the last used)
 	harness:    Harness `cmd:"codec=harness_ct"`, // .Claude, or .Codex: a Codex-only session instead (codex.odin; wire: harness "codex"): account is a Codex account
+	launch_revision: string `cmd:"omit,log=bytes,full"`, // same remote launch guard as New_Chat
 }
 // A Deckhand title for a Claude session of the history (the user's; "" = none).
 Claude_Rename :: struct {

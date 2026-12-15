@@ -151,7 +151,7 @@ local function launch(p, st, pr, n, compact)
 	-- The remote core can create a pi session (and shell tabs) even without pi here.
 	local missing = h and not h.installed or not h and (p.known or pr.remote)
 	local enabled = argv and not pr.missing and not missing and (not tab or st.tab ~= nil or p.session > 0)
-	local args = {project_id = pr.id}
+	local args = {project_id = pr.id, launch_revision = not tab and pr.revision or nil}
 	if tab and not st.tab and pr.id == p.session_project then args.project_id, args.session = nil, p.session end
 	if id ~= "pi" then args.harness, args.account = id, account end
 	if argv and #argv > 0 then args.args = argv end
@@ -286,16 +286,21 @@ local function context_menu(p, st, m)
 		end
 	end
 	local function matches_on_machines(pr, sid)
-		for i, target in ipairs(pr.targets or {}) do
+		for i, target in ipairs(pr.targets or {}) do if not target.continue_only then
 			local remote = target.project_id
 			if remote > 0 then
 				item("remote:" .. remote, target.label, deck.act("select_project", {project_id = remote}), {create = remote, remote = target, source = pid})
-				if sid and target.can_continue then
-					item("continue:" .. remote, target.label:gsub("^New session", "Continue this conversation"), deck.act("pi_handoff", {
-						project_id = pid, pi_session_id = sid, to_project_id = remote, run = target.run, folder = target.folder}), {close = true})
-				end
 			else
 				items[#items + 1] = ui.menu_item{key = "more:" .. i, label = target.label, disabled = true}
+			end
+		end end
+		if not sid then return end
+		for i, target in ipairs(pr.targets or {}) do
+			if target.can_continue then
+				item("continue:" .. target.project_id, target.label:gsub("^New session", "Continue this conversation"), deck.act("pi_handoff", {
+					project_id = pid, pi_session_id = sid, to_project_id = target.project_id, run = target.run, folder = target.folder}), {close = true})
+			elseif target.continue_only then
+				items[#items + 1] = ui.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true}
 			end
 		end
 	end
@@ -376,7 +381,7 @@ local function view(p, st, ctx, header, job)
 		local valid = false
 		for _, pr in ipairs(p.projects) do if pr.id == st.source then
 			for _, target in ipairs(pr.targets or {}) do
-				if target.project_id == st.remote.project_id and target.run == st.remote.run and target.folder == st.remote.folder then valid = true end
+				if not target.continue_only and target.project_id == st.remote.project_id and target.run == st.remote.run and target.folder == st.remote.folder then valid = true end
 			end
 		end end
 		if not valid then return ui.row{key = "unavailable", gap = 8, pad = 12,

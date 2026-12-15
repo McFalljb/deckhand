@@ -329,7 +329,7 @@ end
 return ui.component{
 	id = "deckhand.jobs",
 	slot = "workspace.jobs", -- deckhand.work's Jobs mode (Atlas › Jobs places it too)
-	state = {schema = 1, defaults = {folded = {}, scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}, retain = {"query", "open", "detail", "filter"}},
+	state = {schema = 1, defaults = {folded = {}, scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}, retain = {"query", "open", "detail", "filter", "folded"}},
 	select = function(v)
 		local j = v.jobs or {}
 		local st = v.status or {}

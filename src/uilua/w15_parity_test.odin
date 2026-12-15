@@ -1283,8 +1283,9 @@ bridge_machines :: proc(t: ^testing.T) {
 	C :: PROFILE_COMPACT
 	tr := &h.profiles[D].tree
 	for on in ([]bool{false, true}) {
-		w15_set(&h, "workspaces", fmt.tprintf(`{{"host":"Studio","machines_enabled":%v,"machines":[]}}`, on))
+		w15_set(&h, "workspaces", fmt.tprintf(`{{"host":"Studio","machines_enabled":%v,"machines":[],"items":[{{"id":1,"label":"local"}}]}}`, on))
 		testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "machine:0") == on)
+		testing.expect(t, w15_has(&h, D, "machine:0", "machine_project:1") == on, "local projects before the first link")
 		if testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "add_machine"), "Add with no machines") {
 			e := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "add_machine")
 			testing.expect(t, w15_effect(e, on ? `"widget":"settings:machine_add"` : `"widget":"settings:machines"`))
@@ -1310,6 +1311,8 @@ bridge_machines :: proc(t: ^testing.T) {
 		testing.expect(t, w15_has(&h, D, "machine:2", "session:4") && !w15_has(&h, D, "machine:2", "session:6") && !w15_has(&h, D, "machine:2", "new:8"))
 		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "machine:2")), "2 open"))
 		w15_fire(t, &h, D, "press", "", "machine:0", "machine_fold")
+		testing.expect(t, host_reload(&h, nil))
+		testing.expect(t, !w15_has(&h, D, "machine:2", "new:8") && !w15_has(&h, D, "machine:0", "session:5"), "both folds survive a reload")
 		saved := host_state_json(&h, context.temp_allocator)
 		testing.expect(t, strings.contains(saved, `"local_fold":true`) && !strings.contains(saved, "machine:2"))
 	}
@@ -1351,6 +1354,7 @@ bridge_machine_destinations :: proc(t: ^testing.T) {
 		remote := w15_path(tr, "deckhand.jobs", "remote:2:same")
 		testing.expect(t, strings.contains(w15_texts(tr, remote), "Check result") && w15_under(tr, remote, "run") == 0)
 		w15_fire(t, &h, p, "press", "", "deckhand.jobs", "machine:2")
+		testing.expect(t, host_reload(&h, nil))
 		testing.expect(t, !w15_has(&h, p, "deckhand.jobs", "remote:2:same") && w15_has(&h, p, "deckhand.jobs", "job:same"))
 		w15_fire(t, &h, p, "press", "", "deckhand.jobs", "machine:2")
 	}
@@ -1384,19 +1388,33 @@ bridge_machine_actions :: proc(t: ^testing.T) {
 	testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "row_menu", "continue:8")].flags)
 	e := w15_fire(t, &h, D, "press", "", "row_menu", "remote:8")
 	testing.expect(t, w15_effect(e, `"action":"select_project"`, `"project_id":8`) && w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "start"))
+	testing.expect(t, host_reload(&h, nil))
+	testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "start"), "pending launch survives reload")
 	changed, _ := strings.replace_all(ws, "r1", "r2", context.temp_allocator)
 	w15_set(&h, "workspaces", changed)
 	testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "message") && !w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "start"), "never retarget the pending launch")
 	w15_fire(t, &h, D, "toggle", "", "deckhand.sidebar", "deckhand.picker")
 	w15_fire(t, &h, D, "press", "", "machine:7", "new:8")
 	e = w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "deckhand.picker", "start")
-	testing.expect(t, w15_effect(e, `"action":"new_chat"`, `"project_id":8`))
+	testing.expect(t, w15_effect(e, `"action":"new_chat"`, `"project_id":8`, `"launch_revision":"r2"`))
 	w15_set(&h, "status", `{"focus_widget":"settings","focus_target":"machine_add"}`)
 	w15_set(&h, "settings", `{"machines":{"enabled":false},"items":[{"id":"machines","section":"machines","label":"Machines"},{"id":"machine_add","section":"machines","label":"Add a machine…"}]}`)
 	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.settings")), "Machines over SSH is off") && !w15_has(&h, D, "machine-form"))
 	w15_set(&h, "settings", `{"machines":{"enabled":true},"items":[{"id":"machine_add","section":"machines","label":"Add a machine…"}]}`)
 	e = w15_fire(t, &h, D, "submit", `{"value":"nuc"}`, "machine-form", "input:target")
-	testing.expect(t, w15_effect(e, `"action":"machine_add"`, `"target":"nuc"`) && w15_effect(e, `"action":"set_focus"`, `"widget":""`))
+	testing.expect(t, w15_effect(e, `"action":"machine_add"`, `"target":"nuc"`) && !w15_effect(e, `"action":"set_focus"`), "wait for acceptance")
+	node := tr.nodes[w15_path(tr, "machine-form", "input:target")].id
+	host_effects_clear(&h)
+	testing.expect(t, host_window_intent(&h, node, "machine_result", `{"ok":false,"error":"Already registered"}`))
+	host_update(&h)
+	testing.expect(t, len(h.effects) == 0 && strings.contains(w15_texts(tr, w15_path(tr, "machine-form")), "Already registered"))
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[w15_path(tr, "machine-form", "input:target")].text), "nuc")
+	w15_fire(t, &h, D, "submit", `{"value":"another"}`, "machine-form", "input:target")
+	host_effects_clear(&h)
+	testing.expect(t, host_window_intent(&h, node, "machine_result", `{"ok":true}`))
+	host_update(&h)
+	testing.expect(t, w15_effect(h.effects[:], `"action":"set_focus"`, `"widget":""`), "close only after success")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[w15_path(tr, "machine-form", "input:target")].text), "")
 }
 
 @(test)
@@ -1449,4 +1467,22 @@ ide_shared_document_and_phone :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+@(test)
+phone_machine_navigation :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	C :: PROFILE_COMPACT
+	w15_set(&h, "workspaces", `{"selected":1,"machines_enabled":true,"items":[{"id":1,"label":"api"},{"id":8,"label":"api","machine":2,"launch_revision":"r1"}],"machines":[{"no":2,"name":"nuc","status":"online"}]}`)
+	for key in ([]string{"session:5", "new:1", "add_machine", "settings", "new:8"}) {
+		if !w15_has(&h, C, "machine_tree") do w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "machines")
+		if key == "settings" do w15_fire(t, &h, C, "press", "", "machine_tree", "machine:2", "machine_more")
+		w15_fire(t, &h, C, "press", "", "machine_tree", key)
+		testing.expectf(t, !w15_has(&h, C, "machine_tree"), "%s leaves Machines", key)
+	}
+	testing.expect(t, w15_has(&h, C, "deckhand.session_actions", "deckhand.picker", "start"), "the remote picker remains")
 }

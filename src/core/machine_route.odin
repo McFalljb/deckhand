@@ -186,6 +186,8 @@ command_machine :: proc(cmd: Command) -> (no: u64, mixed: bool) {
 @(private = "file")
 command_for_machine :: proc(cmd: Command, no: u64) -> Command {
 	out := cmd
+	if chat, is := &out.(New_Chat); is do chat.launch_revision = ""
+	if chat, is := &out.(New_Claude_Session); is do chat.launch_revision = ""
 	if ap, is := &out.(Add_Project); is do ap.machine = 0 // that machine's own folder (machine names this core's number for it)
 	v := reflect.get_union_variant(out)
 	if v.data == nil do return out
@@ -223,6 +225,12 @@ hub_command_json :: proc(cmd: Command, id: string, kind: Caller_Kind) -> string 
 	return strings.to_string(b)
 }
 
+// A packed project ID can be reused on the next remote core run. Bind a
+// picker's launch to both that run and the folder the user actually saw.
+machine_launch_revision :: proc(run, folder: string) -> string {
+	return fmt.tprintf("%x-%x", ui_view_hash(run), ui_view_hash(folder))
+}
+
 // run_command's routing: routed, with its result, when cmd is another machine's (forwarded or
 // refused); else it runs here.
 machine_route :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, routed: bool) {
@@ -244,6 +252,25 @@ machine_route :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 	if mixed do return fail("this names ids on two machines"), true
 	if su, is := cmd.(Set_Unread); is && su.tab_id == 0 do no = unread_session_machine(su.pi_session_id)
 	if ap, is := cmd.(Add_Project); is do no = ap.machine // a folder on that machine (it names no id)
+	// This guard belongs to this core. Check before any forwarding, then strip
+	// it so the peer receives an ordinary local project launch.
+	pid: u64
+	expected: string
+	#partial switch c in cmd {
+	case New_Chat:           pid, expected = c.project_id, c.launch_revision
+	case New_Claude_Session: pid, expected = c.project_id, c.launch_revision
+	}
+	if expected != "" {
+		valid := false
+		if p := find_project(pid); state.settings.remote_machines && p != nil && !p.missing && p.machine == no && no != 0 {
+			for &m in state.machines do if m.no == no && m.status == .Online do valid = expected == machine_launch_revision(m.core_run, p.cwd)
+		}
+		if !valid {
+			why := "Machine or project changed. Choose the project again."
+			if caller.kind == .UI && !caller.hub do window_toast(why, err = true)
+			return fail(why), true
+		}
+	}
 	if no == 0 do return {}, false
 	#partial switch c in cmd {
 	case Select_Project, Copy_Selection:

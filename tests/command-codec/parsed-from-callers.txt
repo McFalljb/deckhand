@@ -667,11 +667,13 @@ New_App_Tab.name
 New_App_Tab.session
 New_App_Tab.title
 New_Chat.args
+New_Chat.launch_revision
 New_Chat.project_id
 New_Claude_Session.account
 New_Claude_Session.args
 New_Claude_Session.cwd
 New_Claude_Session.harness
+New_Claude_Session.launch_revision
 New_Claude_Session.project_id
 New_Claude_Tab.account
 New_Claude_Tab.args

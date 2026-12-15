@@ -296,11 +296,13 @@ tree is refused unless that node's action is unchanged.
     are the core's short status. Both rows have `action` (empty if none); the settings row also
     supplies optional `why` and, in the local window only, `raw` for a diagnostic tooltip.
   - `workspaces.items[].targets` lists matching projects for a fresh session if the caller can
-    launch one. `project_id` zero is a count, not a command. `can_continue` indicates a peer
-    that accepts pi transcripts, **not** the caller's authority. The `handoff` arguments on
-    sessions and tabs are only supplied to authorised callers. An online remote project's
-    `launch_revision` is an opaque string for equality checks: discard a pending picker if its
-    project ID disappears or the revision changes (different core run or folder).
+    launch one. `can_continue` marks a transcript destination, **not** caller authority.
+    The two lists each allow three matches per machine and eight total; `continue_only` rows
+    belong only to Continue. `project_id` zero is an overflow count, never a command. The
+    `handoff` arguments on sessions and tabs are only supplied to authorised callers; a
+    `to_project_id` of zero likewise marks a non-interactive count. Pass an online remote
+    project's opaque `launch_revision` unchanged to `new_chat` or `new_claude_session`.
+    The core rechecks the run and folder before forwarding, even if the picker hasn't redrawn.
   - `jobs.remote[]` contains read-only mirrors, separate from `jobs.items`: `machine`, `id`,
     `name`, `owner_kind`, `owner`, `schedule`, `running`, `enabled`, `paused`, `last_status`,
     `last_headline` and `needs_you`. IDs are machine-local. Never use them in local job actions.

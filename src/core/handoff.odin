@@ -45,14 +45,14 @@ handoff_targets :: proc(pid: u64) -> []Handoff_Target {
 }
 
 // The view projects the same matches for a project in its own snapshot.
-handoff_project_targets :: proc(s: ^State, p: ^Project) -> []Handoff_Target {
+handoff_project_targets :: proc(s: ^State, p: ^Project, conversation := false) -> []Handoff_Target {
 	out := make([dynamic]Handoff_Target, context.temp_allocator)
 	if !s.settings.remote_machines || p == nil || id_machine(p.id) != 0 || p.machine != 0 || p.group != .Projects do return out[:]
 	name := handoff_name(p.cwd)
 	if name == "" do return out[:]
 	rows := 0
 	for m in s.machines {
-		if m.status != .Online do continue
+		if m.status != .Online || (conversation && !m.pi_handoff) do continue
 		found := make([dynamic]^Project, context.temp_allocator)
 		for &rp in s.projects {
 			if rp.machine != m.no || id_machine(rp.id) != m.no || rp.group != .Projects do continue

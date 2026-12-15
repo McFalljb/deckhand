@@ -173,7 +173,7 @@ shot claude-sessions/resumed
 # ⇧⌘N (the File menu's key): start without reselecting the last-used harness.
 menu_key 45 n cmd shift menu
 eventually
-assert_state focus.id picker
+assert_state focus.id picker:new_session
 assert_node agent/harnesses pi|Claude Code
 assert_node options/flags_toggle Extra flags
 assert_node launch/actions/start Start Claude Code in proj

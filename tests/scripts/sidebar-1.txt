@@ -251,15 +251,20 @@ waitfor ARGS: --session-id 15000
 assert_rows open Untitled chat,Untitled session,Fix the flaky test
 assert_state open_sessions.2.session_dir
 assert_state open_sessions.2.cwd $homedir/Chats
-# ⌘N now opens New…; ⌘3 starts the standalone chat with the only harness.
+# ⌘N now opens New…; ⌘2 starts the standalone chat with the only harness.
 key n cmd
 eventually
 assert_node results/chat New chat
-key 3 cmd
+key 2 cmd
 eventually
 assert_state open_sessions.# 4
 assert_state open_sessions.3.cwd $homedir/Chats
+# Even one harness opens the same dialog; Enter launches the highlighted project.
 key n cmd shift
+eventually
+assert_state focus.id picker:new_session
+assert_state open_sessions.# 4
+key enter
 eventually
 assert_state open_sessions.# 5
 assert_state open_sessions.4.project_id $project

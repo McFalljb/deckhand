@@ -1479,6 +1479,10 @@ export class UiTreeClient {
     if (!mac && e.altKey && e.getModifierState?.("AltGraph")) return false;
     const key = (mac || !e.altKey) && /^Digit[1-9]$/.test(e.code) ? e.code.slice(-1) : e.key.toLowerCase();
     if (!mac && /^[1-9]$/.test(key) && !(e.target as Element | null)?.closest?.(".uit-root")) return false;
+    if (key === "n" && e.shiftKey && !e.altKey) {
+      if (!e.repeat) void this.link.run({ type: "set_focus", widget: "picker:new_session" });
+      return true;
+    }
     const attention = e.altKey && key === "a";
     if (!attention && (e.shiftKey || !(e.altKey ? /^[1-6]$/ : /^[knp1-9]$/).test(key))) return false;
     const bundled = (n: UiNode) => t.providers[n.provider]?.trust === "bundled";

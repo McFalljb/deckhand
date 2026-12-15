@@ -968,7 +968,7 @@ w15_actions_are_commands :: proc(t: ^testing.T) {
 	}
 }
 
-// The same chooser owns all six starts on the desktop and phone. A chat
+// The same chooser owns all five starts on the desktop and phone. A chat
 // can be current, but it is never a project launch target.
 @(test)
 launch_flows :: proc(t: ^testing.T) {
@@ -985,8 +985,15 @@ launch_flows :: proc(t: ^testing.T) {
 		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new","session_project":2}`)
 		tr := &h.profiles[p].tree
-		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "new_menu", "results", "folder")), "Open in IDE…"))
-		for key in ([]string{"current", "pick", "chat", "dock", "add", "folder"}) do testing.expectf(t, w15_has(&h, p, "new_menu", "results", key), "%s: %s", platform, key)
+		row := tr.nodes[w15_path(tr, "new_menu", "results")].first_child
+		for entry, i in ([][2]string{{"current", "New session…"}, {"chat", "New chat"}, {"dock", "New Dry Dock"}, {"add", "Add project…"}, {"folder", "Open in IDE…"}}) {
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[row].key), entry[0])
+			text := w15_texts(tr, row)
+			testing.expectf(t, strings.contains(text, entry[1]), "%s: %s", platform, text)
+			if p == PROFILE_DESKTOP && .Disabled not_in tr.nodes[row].flags do testing.expect(t, strings.contains(text, fmt.tprintf("⌘%d", i+1)), text)
+			row = tr.nodes[row].next_sibling
+		}
+		testing.expect_value(t, row, 0)
 		if platform == "web" {
 			i := w15_path(tr, "new_menu", "results", "folder")
 			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "Studio"), "no dead folder dialog")
@@ -1139,10 +1146,13 @@ launch_targets :: proc(t: ^testing.T) {
 		if p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", "deckhand.projects", "open:projects")
 		w15_set(&h, "status", `{"focus_widget":"picker"}`)
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new"}`)
-		for key, i in ([]string{"current", "chat"}) {
-			e := w15_fire(t, &h, p, "press", "", "new_menu", key)
-			testing.expect(t, w15_effect(e, `"action":"new_chat"`, fmt.tprintf(`"project_id":%d`, i+1)))
-		}
+		chat := w15_fire(t, &h, p, "press", "", "new_menu", "chat")
+		testing.expect(t, w15_effect(chat, `"action":"new_chat"`, `"project_id":2`))
+		current := w15_fire(t, &h, p, "press", "", "new_menu", "current")
+		testing.expect(t, len(current) == 1 && w15_effect(current, `"widget":"picker:new_session"`), "even one harness opens the dialog")
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_session"}`)
+		enter := w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
+		testing.expect(t, w15_effect(enter, `"action":"new_chat"`, `"project_id":1`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"projects"}`)
 		sole := w15_fire(t, &h, p, "press", "", "deckhand.picker", "create")
 		testing.expect(t, w15_effect(sole, `"action":"new_chat"`, `"project_id":1`))
@@ -1153,6 +1163,16 @@ launch_targets :: proc(t: ^testing.T) {
 		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:pi") && w15_has(&h, p, "deckhand.picker", "harness:codex"))
 		e := w15_fire(t, &h, p, "press", "", "deckhand.picker", "start")
 		testing.expect(t, w15_effect(e, `"project_id":3`, `"harness":"codex"`) && !w15_effect(e, `"account":`))
+		// Legacy choose and the merged route prefer the active project over the first row when Chats is selected.
+		w15_set(&h, "workspaces", `{"selected":2,"items":[{"id":3,"name":"Beacon"},{"id":2,"group":"chats"},{"id":1,"name":"Harbor"}]}`)
+		for target in ([]string{"new_session", "choose"}) {
+			w15_set(&h, "status", `{}`)
+			w15_set(&h, "status", fmt.tprintf(`{{"focus_widget":"picker","focus_target":%q,"session_project":1}}`, target))
+			tr := &h.profiles[p].tree
+			testing.expect(t, .Selected in tr.nodes[w15_path(tr, "deckhand.picker", "project:1")].flags, target)
+			e = w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
+			testing.expect(t, w15_effect(e, `"action":"new_chat"`, `"project_id":1`))
+		}
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)
 		repos := strings.builder_make(context.temp_allocator)
 		strings.write_string(&repos, `{"repositories":["/folder/0"`)

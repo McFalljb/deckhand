@@ -43,5 +43,9 @@ new_menu_shortcut :: proc(t: ^testing.T) {
 		testing.expect(t, ok && a.keys == "⌘N" && cmd.(core.Set_Focus).widget == "picker:new")
 	}
 	testing.expect_value(t, action_by_id("new_chat").keys, "")
-	testing.expect_value(t, action_by_id("new_session").keys, "⇧⌘N")
+	session := action_by_id("new_session")
+	testing.expect_value(t, session.keys, "⇧⌘N")
+	cmd, ok := session.make()
+	focus, picker := cmd.(core.Set_Focus)
+	testing.expect(t, ok && picker && focus.widget == "picker:new_session" && session.ui == nil)
 }

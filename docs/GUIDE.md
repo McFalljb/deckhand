@@ -113,7 +113,7 @@ While a newer Deckhand is offered, downloading or ready, **the update bar** sits
 column (on the Mac and in a browser) with **Update**, **Later**, **Skip** and, once it is ready,
 **Restart to update** ([Updates](#updates)).
 
-The palette (⌘K), **New…** (⌘N; ⇧⌘N starts a project session), **Fleet**, **Usage**, the bell's notifications and
+The palette (⌘K), **New…** (⌘N; ⇧⌘N opens New session), **Fleet**, **Usage**, the bell's notifications and
 **Edit UI** open as dialogs over the window. On the Mac, text wraps to the popup’s width as
 soon as it opens. To close the top popup, click outside it, click
 **×** (**Close**), or press **Esc**. Forms that protect a draft ignore outside clicks.
@@ -1023,9 +1023,9 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 ### Everyday tasks
 
 - **New…** on the Bridge or command palette opens the same menu as ⌘N.
-  On desktop use ⌘1 through ⌘6 there for **New session in the selected project** (with the machine name), **Choose a project…**,
-  **New chat**, **New Dry Dock**, **Add project…** and **Open in IDE…**, respectively.
-  For a standalone chat, press **⌘N then ⌘3** or use File › New chat.
+  On desktop use ⌘1 through ⌘5 there for **New session…**, **New chat**, **New Dry Dock**,
+  **Add project…** and **Open in IDE…**, respectively.
+  For a standalone chat, press **⌘N then ⌘2** or use File › New chat.
   If the browser reserves a shortcut, use the Bridge button instead.
 - **To add a project**, choose **Add project…** and pick a folder or paste its absolute path and press **Add project**.
   You can also choose **Add as project** in the IDE. In a browser the path is on the host, not
@@ -1033,7 +1033,8 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   palette to search recent folders by name. From a terminal, `build/deckhand DIR` adds DIR
   and starts a session there.
 - **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it twice.
-- **To start a session**, use ⇧⌘N in the selected project, or **Choose a project…** in **New…**.
+- **To start a session**, choose **New… › New session…** or press ⇧⌘N. The dialog highlights
+  the selected or current project. Press Enter to start with the defaults, even with only one harness.
   Search by project, path, branch or machine. Check the highlighted folder and machine, then pick
   a harness, account and optional **Extra flags**. Press Enter or the named start button, such as
   **Start pi in Harbor**. With just one installed harness and no account choice, **New session**
@@ -4937,7 +4938,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 |---|---|---|
 | New… | ⌘N | Choose what to start |
 | New chat |  | pi, Claude Code or Codex: a picker when more than one is installed |
-| New session in project | ⇧⌘N | in the selected project; pi, Claude Code or Codex, as New chat |
+| New session in project | ⇧⌘N | opens New session with the project highlighted |
 | New shell tab | ⌘T | |
 | New Claude tab | ⌥⌘T | Claude Code in the session on screen |
 | New browser tab |  | a blank page, its address field ready |
@@ -5096,7 +5097,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 |---|---|---|
 | New… | ⌘N | Choose what to start |
 | New chat |  | a new chat in the Chats folder |
-| New session | ⇧⌘N | a new session in the selected project (pi, Claude Code or Codex: a picker when more than one is installed) |
+| New session | ⇧⌘N | opens New session with the project highlighted |
 | Chats folder… |  | pick the folder chats run in |
 | Chats folder: back to the default |  | undo the above |
 | New shell tab | ⌘T | a shell in the session's folder |

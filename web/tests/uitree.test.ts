@@ -449,6 +449,8 @@ test("desktop Quick switch: ⌘P toggles, ⌘1–9 use the displayed slots and r
   m.gen++;
   m.nodes[0].key = "new_menu";
   link.emit(m);
+  assert.ok(c.paletteKey({ key: "N", metaKey: true, shiftKey: true } as KeyboardEvent, true));
+  assert.deepEqual(runs.at(-1), { type: "set_focus", widget: "picker:new_session" });
   assert.ok(key("3"));
   assert.equal(sent.at(-1)?.node, "0x13");
   c.setControlled(false);

@@ -2956,7 +2956,8 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 			s := &b.tree_state
 			nth := int(e.key_code) - int(sapp.Keycode._1)
 			if t := s.tree; t != nil && s.top_modal != 0 do for &n in t.nodes {
-				if n.kind != .Menu_Item || n.parent == 0 || uiir.str_get(t, t.nodes[n.parent].key) != "results" || !uit_trusted(t, &n) do continue
+				// New uses menu items; Quick switch uses buttons with two-line copy.
+				if (n.kind != .Menu_Item && n.kind != .Button) || n.parent == 0 || uiir.str_get(t, t.nodes[n.parent].key) != "results" || !uit_trusted(t, &n) do continue
 				it, ok := s.items[n.id]
 				if !ok || it.modal != s.top_modal do continue
 				if nth == 0 {

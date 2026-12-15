@@ -1618,6 +1618,18 @@ w14_r1_palette_offers_every_action :: proc(t: ^testing.T) {
 	tree := proof_focus(t, &b, &s, "palette")
 	query := proof_id(tree, "query", proof_find(tree, "deckhand.palette"))
 	if !testing.expect(t, query != 0, "the palette's query field") do return
+	// A numbered result runs the visible row, not the tab behind Quick switch.
+	{
+		old := state.focus_widget
+		ui_bridge_live, state.focus_widget = &b, "palette"
+		defer ui_bridge_live, state.focus_widget = nil, old
+		ok, err := uilua.host_event(&b.host, b.cfg.profile, query, "change", `{"value":"warm"}`, 0)
+		testing.expect(t, ok, err)
+		uilua.host_update(&b.host)
+		proof_frame(t, &b, "warm result")
+		testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = ._1, modifiers = sapp.MODIFIER_SUPER}))
+		testing.expect(t, len(proof_actions_ran) == 1 && proof_actions_ran[0] == "look_warm", "⌘1 runs Quick switch’s first result")
+	}
 	offered, enabled, run := 0, 0, 0
 	for &a in ACTIONS {
 		if a.no_palette do continue

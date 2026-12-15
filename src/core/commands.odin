@@ -1015,6 +1015,8 @@ Command :: union {
 	Search_Chats,
 	Inspect_Comment, // session-addressed UI picks (comments.odin)
 	Forget_Workspace,
+	Catalog_Set_Activations,
+	Prompt_Create,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1217,7 +1219,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case Search_Chats, Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Harness_Overlay_List, Rejection_List, Proposal_List: q3 = true // caller-only data: never broadcast in an event
-	case Harness_Capabilities, Catalog_List, Catalog_Set_Activation, Instruction_Plan, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink: q3 = true // the capability matrix, catalog resolutions, instruction plans (their text) and setup templates: caller's only, never broadcast in an event (harness_caps.odin, tool_catalog.odin, setup_templates.odin)
+	case Harness_Capabilities, Catalog_List, Catalog_Set_Activation, Catalog_Set_Activations, Prompt_Create, Instruction_Plan, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink: q3 = true // the capability matrix, catalog resolutions, instruction plans (their text) and setup templates: caller's only, never broadcast in an event (harness_caps.odin, tool_catalog.odin, setup_templates.odin)
 	case Dry_Dock_Create, Dry_Dock_List, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource, Dry_Dock_Recipe_Save, Dry_Dock_Recipe_Delete: q3 = true // folders and their paths: the caller's only, never broadcast in an event; State.dry_docks says what changed (dry_dock.odin)
 	case Grant_List:           q3 = true // who may change what: the user's view only (delegation.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
@@ -2064,7 +2066,11 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Catalog_List:
 		return catalog_list_apply(c, caller)
 	case Catalog_Set_Activation:
-		return catalog_set_activation_apply(c, caller)
+		return catalog_change_apply([]Catalog_Set_Activation{c}, caller, false)
+	case Catalog_Set_Activations:
+		return catalog_set_activations_apply(c, caller)
+	case Prompt_Create:
+		return prompt_create_apply(c, caller)
 	case Instruction_Plan:
 		return instruction_plan_apply_cmd(c, caller)
 	case Setup_Template_Save:

@@ -687,3 +687,110 @@ slice_sort_strings :: proc(s: []string) {
 		for j := i; j > 0 && s[j] < s[j - 1]; j -= 1 do s[j], s[j - 1] = s[j - 1], s[j]
 	}
 }
+
+@(test)
+agent_setup_wire :: proc(t: ^testing.T) {
+	e := w8_begin(t, "agentwire")
+	ui := Caller{kind = .UI}
+	locked := w8_def("sk:lock", "skills", true)
+	locked.locked = true
+	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills", true), locked})
+	before := w8_read(catalog_file_path())
+	batch, err := parse_command(`{"type":"catalog_set_activations","changes":["42/sk:a=on","0/sk:a=off","43/sk:a=off"]}`, context.temp_allocator)
+	testing.expect_value(t, err, "")
+	prompt, perr := parse_command(`{"type":"prompt_create","harness":"pi","scope":"project","project_id":42,"name":"ship"}`, context.temp_allocator)
+	testing.expect_value(t, perr, "")
+	if err != "" || perr != "" do return
+	for denied in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Mod}}) {
+		for c in ([]Command{batch, prompt}) do testing.expect(t, !run_command(c, denied).ok)
+	}
+	for invalid in ([]string{"42/sk:lock=off", "42/missing=on", "44/sk:a=yes", "invalid", "99/sk:a=on"}) {
+		c, _ := parse_command(fmt.tprintf(`{{"type":"catalog_set_activations","changes":["0/sk:a=off","%s"]}}`, invalid), context.temp_allocator)
+		testing.expect(t, !run_command(c, ui).ok)
+	}
+	testing.expect_value(t, w8_read(catalog_file_path()), before)
+	o := w8_obj(t, run_command(batch, ui))
+	testing.expect(t, w8_bool(w8_res(t, 42, "pi", "sk:a"), "on"))
+	testing.expect(t, !w8_bool(w8_res(t, 43, "pi", "sk:a"), "on"))
+	testing.expect(t, !w8_bool(w8_res(t, 44, "pi", "sk:a"), "on"))
+	testing.expect(t, run_command(Ledger_Undo{change_id = u64(w8_num(o, "change_id"))}, ui).ok)
+	testing.expect_value(t, w8_read(catalog_file_path()), before)
+	catalog_native_sources = true
+	path := fmt.tprintf("%s/.pi/prompts/ship.md", e.proj_dir)
+	testing.expect(t, !os.exists(path))
+	p := w8_obj(t, run_command(prompt, ui))
+	testing.expect(t, os.exists(path) && w8_read(path) == "")
+	testing.expect(t, w8_num(p, "change_id") > 0 && w8_str(p, "path") == path)
+	testing.expect(t, strings.contains(run_command(Ledger_List{}, ui).data, path))
+	testing.expect(t, tk_write(path, "untouched"))
+	testing.expect(t, !run_command(prompt, ui).ok)
+	testing.expect_value(t, w8_read(path), "untouched")
+	testing.expect(t, strings.contains(run_command(Catalog_List{project_id = 42}, ui).data, `"prompt:pi:ship"`))
+	testing.expect(t, !run_command(Prompt_Create{harness = "pi", scope = "global", name = "../x"}, ui).ok)
+	testing.expect(t, !run_command(Prompt_Create{harness = "codex", scope = "global", name = "test"}, ui).ok)
+	testing.expect(t, !run_command(Prompt_Create{harness = "pi", scope = "project", name = "x"}, ui).ok)
+}
+
+@(test)
+agent_setup_sources :: proc(t: ^testing.T) {
+	e := w8_begin(t, "agentsources")
+	ui := Caller{kind = .UI}
+	catalog_native_sources = true
+	for dir in ([]string{fmt.tprintf("%s/instructions/agents", e.notes), fmt.tprintf("%s/.deckhand/agents", e.proj_dir), fmt.tprintf("%s/.deckhand/agents", e.proj_b)}) {
+		os.make_directory_all(dir)
+		testing.expect(t, tk_write(fmt.tprintf("%s/custom.md", dir), "---\nharnesses: [pi]\n---\nReview."))
+	}
+	for pid in ([]u64{0, 42}) {
+		for h in ([]string{"pi", "claude"}) {
+			cmd := Prompt_Create{project_id = pid, harness = h, scope = pid == 0 ? "global" : "project", name = "ship"}
+			testing.expect(t, run_command(cmd, ui).ok)
+		}
+	}
+	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
+	ui_cp_catalog(&cp)
+	found := 0
+	for x in cp.tools {
+		switch x.global.id {
+		case "prompt:pi:ship", "prompt:claude:ship":
+			testing.expect(t, x.found_by_harness && x.local && strings.has_prefix(x.origin, e.proj_dir))
+		case "subagent:custom": testing.expect(t, x.all && x.of == 3 && x.on == 3)
+		case "profile:project:custom": testing.expect(t, !x.all && x.of == 3 && x.on == 2)
+		case: continue
+		}
+		found += 1
+	}
+	testing.expect_value(t, found, 4)
+	testing.expect(t, !os.exists(catalog_file_path()))
+	r := w8_obj(t, run_command(Catalog_Set_Activations{changes = {"42/profile:project:custom=off", "43/subagent:custom=off"}}, ui))
+	ui_cp_catalog(&cp)
+	for x in cp.tools {
+		if x.global.id == "profile:project:custom" do testing.expect(t, !x.project.on && x.on == 1)
+		if x.global.id == "subagent:custom" do testing.expect(t, x.project.on && x.on == 2)
+	}
+	u := run_command(Ledger_Undo{change_id = u64(w8_num(r, "change_id"))}, ui)
+	testing.expect(t, u.ok, u.error)
+	testing.expect_value(t, w8_read(catalog_file_path()), w08_encode(Catalog_File{v = CATALOG_VERSION}))
+}
+
+@(test)
+agent_setup_exhaustive :: proc(t: ^testing.T) {
+	e := w8_begin(t, "agentsteps")
+	defs := []Tool_Def{w8_def("a", "skills", true), w8_def("b", "skills")}
+	tf := Templates_File{}
+	for sequence in 0 ..< 12*12*12 {
+		f := Catalog_File{}
+		twin := [2][2]bool{{true, false}, {true, false}}
+		steps := sequence
+		for _ in 0 ..< 3 {
+			p, i, mode := steps%2, steps/2%2, Activation_Mode(steps/4%3)
+			steps /= 12
+			why := catalog_change(&f, &tf, defs, {u64(42+p), defs[i].id, ACTIVATION_MODE_NAMES[mode]})
+			testing.expect_value(t, why, "")
+			testing.expect(t, catalog_check(&f, &tf, defs))
+			twin[p][i] = mode == .Inherit ? i == 0 : mode == .On
+			for ws, j in ([]string{e.proj_dir, e.proj_b}) do for d, k in defs {
+				testing.expect_value(t, catalog_resolve(&f, defs, {workspace = ws}, d.id).on, twin[j][k])
+			}
+		}
+	}
+}

@@ -366,6 +366,8 @@
     {"type": "harness_capabilities", "long_running": false, "args": [{"name": "harness", "required": false}]},
     {"type": "catalog_list", "long_running": false, "args": [{"name": "project_id", "required": false}, {"name": "harness", "required": false}, {"name": "model", "required": false}, {"name": "kind", "required": false}, {"name": "trace", "required": false}, {"name": "compare", "required": false}]},
     {"type": "catalog_set_activation", "long_running": false, "args": [{"name": "project_id", "required": false}, {"name": "tool_id", "required": true}, {"name": "mode", "required": true}]},
+    {"type": "catalog_set_activations", "long_running": false, "args": [{"name": "changes", "required": true}]},
+    {"type": "prompt_create", "long_running": false, "args": [{"name": "harness", "required": true}, {"name": "scope", "required": true}, {"name": "project_id", "required": false}, {"name": "name", "required": true}]},
     {"type": "instruction_plan", "long_running": false, "args": [{"name": "project_id", "required": false}, {"name": "harness", "required": false}, {"name": "apply", "required": false}]},
     {"type": "setup_template_save", "long_running": false, "args": [{"name": "id", "required": false}, {"name": "name", "required": true}, {"name": "harness", "required": true}, {"name": "model", "required": false}, {"name": "selections", "required": false}, {"name": "created_from", "required": false}, {"name": "sync", "required": false}]},
     {"type": "setup_template_apply", "long_running": false, "args": [{"name": "template_id", "required": true}, {"name": "project_id", "required": true}, {"name": "mode", "required": false}, {"name": "preview", "required": false}]},

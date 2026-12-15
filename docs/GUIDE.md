@@ -3464,6 +3464,9 @@ this request. **Undo last approval** reverses the most recent approval. You can 
 requests in a paired browser, but decisions must be made on the Mac.
 
 #### Memory tab
+Use **Search notes** and expand **Filters** to combine a memory tier and kind. **Clear filters**
+resets the search and both selections when nothing matches.
+
 **What Atlas knows** browses every memory entry with `USER.md` / `MEMORY.md` capacity meters (side by side, stacked when narrow) and a detail dock under the list that grows with the entry and scrolls when it is long. **+ Remember** opens an inline drawer to add a note (`memory_write` `op = "add"`) with **Target** (User, Long-term or Recall), **Kind** (Fact, Preference, Lesson, Project), an optional **Project** and **Why**; **Save** shows **Saving…**, keeps your text if the core refuses, and reports the result only when the core replies. **Edit** in the detail dock edits the selected entry's text (and an optional why) in place and saves with `op = "update"` against the version you opened (if the entry changed meanwhile, the save is refused and your edit stays so you can retry).
 
 **Search** runs full-width local search across Claude Code, pi, Codex and Copilot transcripts, memory notes, and skills, with filters for **Kind** (All, Transcript, Memory, Skill), **Harness** (All, pi, Claude, Codex, Copilot), **Role** (All, User, Assistant, Tool), **Project** (All projects or one picked project) and **All accounts**; plus quick-open chips for `USER.md`, `MEMORY.md` and `FORGOTTEN.md` (opened as editor tabs in Atlas), index stats, inline context expansion, and non-blocking **Rebuild Index** (incremental) and **Full rebuild** (`memory_rebuild` with `full: true`), both showing **Indexing…** and disabled while a rebuild runs.
@@ -3482,7 +3485,7 @@ Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs
 
 #### Ship's Log (Activity & Audit)
 The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
-(`ledger_undo`) to reverse a change or **Undo since** to undo a series of changes after
+(`ledger_undo`) to reverse a change or **Undo since…** to undo a series of changes after
 confirmation. **Dismissed** shows remembered decisions; restore one to allow similar
 requests again. Archived adoptions and removed skills can also be restored.
 

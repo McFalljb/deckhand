@@ -475,7 +475,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	any_stale_used := ui_bridge_any_stale_used(b)
 	unchanged := !any_stale_used && cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre && b.synced_width == b.host.width_class
 	// Link drops and mirrored tabs change the replica without a local command (State.version).
-	machines := len(s.machines) > 0 ? client.state_gen : u64(0)
+	machines := client.machines_gen
 	unchanged = unchanged && b.synced_machines == machines
 	// Refining the palette's file matches invalidates only the private window selector,
 	// not every action's enablement and the entire desk on every slice.

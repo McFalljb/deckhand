@@ -1376,15 +1376,42 @@ bridge_remote_refresh :: proc(t: ^testing.T) {
 	s.settings.remote_machines = true
 	s.machines = make([]core.Machine_View, 1, context.temp_allocator)
 	s.machines[0] = {no = 2, name = "Lab", status = .Online}
+	remote, _ := core.id_pack(2, 6)
+	tab, _ := core.id_pack(2, 61)
+	mirror := core.Open_Session{id = remote, machine = 2, title = "Build", active_tab = tab}
+	mirror.tabs = make([dynamic]core.Tab, context.temp_allocator)
+	append(&mirror.tabs, core.Tab{id = tab, machine = 2, kind = core.Pi_Tab{}})
+	append(&s.open_sessions, mirror)
+	sent: core.State_Sent
+	defer core.state_sent_free(&sent)
+	r: core.State
+	old := client.machines_gen
+	defer client.machines_gen = old
+	testing.expect_value(t, core.replica_apply(&r, core.state_full_json(&s, &sent), context.temp_allocator, machines_gen = &client.machines_gen), "")
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
-	if !proof_open(t, &b, &s, dir) do return
-	old := client.state_gen
-	defer client.state_gen = old
+	if !proof_open(t, &b, &r, dir) do return
+	apply :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s, r: ^core.State, sent: ^core.State_Sent, changed: bool, loc := #caller_location) {
+		text, ok := core.state_delta_json(s, sent)
+		if !testing.expect(t, ok, "fixture sent a delta", loc = loc) do return
+		testing.expect_value(t, core.replica_apply(r, text, context.temp_allocator, machines_gen = &client.machines_gen), "", loc = loc)
+		before := b.counters.views_projected
+		ui_bridge_sync_views(b, r)
+		testing.expect_value(t, b.counters.views_projected > before, changed, loc = loc)
+	}
 	for status in ([]core.Machine_Status{.Offline, .Online}) {
+		s.live.holder_restart = !s.live.holder_restart
+		apply(t, &b, &s, &r, &sent, false)
+		s.open_sessions[0].tabs[0].waiting = !s.open_sessions[0].tabs[0].waiting
+		apply(t, &b, &s, &r, &sent, false)
+		s.open_sessions[0].title = status == .Offline ? "A" : "B"
+		apply(t, &b, &s, &r, &sent, false)
+		s.open_sessions[2].title = status == .Offline ? "Build A" : "Build B"
+		apply(t, &b, &s, &r, &sent, true)
+		s.open_sessions[2].tabs[0].waiting = !s.open_sessions[2].tabs[0].waiting
+		apply(t, &b, &s, &r, &sent, true)
 		s.machines[0].status = status
-		client.state_gen += 1
-		ui_bridge_sync_views(&b, &s)
+		apply(t, &b, &s, &r, &sent, true)
 		tr := ui_bridge_tree(&b)
 		i := proof_find(tr, "status", proof_find(tr, "machine:2"))
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[i].text), status == .Offline ? "Offline" : "Online")

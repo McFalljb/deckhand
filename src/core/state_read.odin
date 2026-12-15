@@ -70,7 +70,7 @@ wire_read_budget_window :: proc(text: string) {
 
 // Applies one state.full or state.delta message to r. "" = applied. budget_max: what it may decode
 // to at most (another machine's stream: MIRROR_READ_MAX).
-replica_apply :: proc(r: ^State, text: string, allocator := context.allocator, budget_max := READ_BUDGET_MAX) -> string {
+replica_apply :: proc(r: ^State, text: string, allocator := context.allocator, budget_max := READ_BUDGET_MAX, machines_gen: ^u64 = nil) -> string {
 	wire_read_budget(text, budget_max)
 	v, jerr := jg.parse_string(text, .JSON, true, context.temp_allocator)
 	if jerr != nil do return "invalid JSON"
@@ -92,8 +92,37 @@ replica_apply :: proc(r: ^State, text: string, allocator := context.allocator, b
 	case:
 		return "not a state message"
 	}
+	// A delta carries only changed sections. Remote ids identify the mirror's
+	// own sections (tabs, panes, panels, action items); ordinary local updates
+	// must not wake every view just because a machine is configured.
+	track := machines_gen != nil && (len(r.machines) > 0 || "machines" in sections)
+	changed := track && (full || "machines" in sections)
+	if track && !changed do for key in sections {
+		if _, id, per := section_id(key); per && id_machine(id) != 0 {
+			changed = true
+			break
+		}
+	}
+	before := track && !changed ? replica_mirror_rows(r, sections) : ""
 	context.allocator = allocator
-	return replica_commit(r, sections, full, u64(version), allocator)
+	if err := replica_commit(r, sections, full, u64(version), allocator); err != "" do return err
+	if track && (changed || before != replica_mirror_rows(r, sections)) do machines_gen^ += 1
+	return ""
+}
+
+// Mixed sections also carry this Mac's rows. Compare just their mirrored
+// subset in wire form (excluding window-only and separately streamed fields).
+@(private = "file")
+replica_mirror_rows :: proc(r: ^State, sections: json.Object) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	if "projects" in sections do for &p in r.projects do if p.machine != 0 do wire_write(&b, &p, type_info_of(Project))
+	if "sessions" in sections {
+		for &s in r.open_sessions do if s.machine != 0 do wire_write(&b, &s, type_info_of(Open_Session))
+		if id_machine(r.selected_project) != 0 do wire_write(&b, &r.sessions, type_info_of(type_of(r.sessions)))
+	}
+	if "jobs" in sections do wire_write(&b, &r.machine_jobs, type_info_of(type_of(r.machine_jobs)))
+	if "notifications" in sections do for &n in r.notices.items do if n.machine != 0 do wire_write(&b, &n, type_info_of(type_of(n)))
+	return strings.to_string(b)
 }
 
 // Frees everything r holds and zeroes it.

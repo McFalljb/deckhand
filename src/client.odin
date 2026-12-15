@@ -93,7 +93,7 @@ Client :: struct {
 	viewed_from: string, // another machine's Deckhand took the core (window.request viewed_from; heap): no reconnect until Take back
 	viewed_browser: bool, // ...a paired browser did (web access): viewed_from is its name
 	asking:         bool, // the Take Back question is up (client_core_tick): its modal loop's timer turns do nothing
-	state_gen:      u64, // state messages applied (the Settings page's rows: sp_rows_now)
+	machines_gen:   u64, // replica updates to machine links or mirrored rows
 }
 
 client: Client
@@ -556,13 +556,12 @@ client_on_frames :: proc() {
 		}
 		switch m.kind {
 		case .State:
-			if e := core.replica_apply(client.sock != nil ? &core.state : &client.replica, text, deferred_allocator(&client.deferred)); e != "" { // separate: core.state is the replica
+			if e := core.replica_apply(client.sock != nil ? &core.state : &client.replica, text, deferred_allocator(&client.deferred), machines_gen = &client.machines_gen); e != "" { // separate: core.state is the replica
 				fmt.eprintln("Deckhand: the window's state did not apply:", e, "(asking for all of it)")
 				if client.sock != nil do client_raw(core.window_msg_subscribe()) // the core sends state.full again
 				else do core.window_link_resync()
 			} else {
 				client_got_state()
-				client.state_gen += 1
 				// a separate core: the Files and Settings trees' open folders and filter came in
 				// State, not through this process's commands (files.odin's cache key)
 				if client.sock != nil do core.files_state_gen += 1

@@ -1455,7 +1455,7 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
     Atlas can split, move and focus panes when you ask it to.
 - **If pi exits** (it crashed, failed to start, or you quit it), its tab keeps its last output
   under a bar that says how it ended ("pi exited (code 1)", or the signal that stopped it, such
-  as "signal 1 (SIGHUP)"); the tab and its row in the Open section say so too when you point at
+  as "signal 1 (SIGHUP)"); the tab and its session row in the Bridge say so too when you point at
   them. Click **Restart** to start pi again in the same tab on the same session. When it did not
   end cleanly the bar also has **Restart with model…**: pi starts again and opens its own model
   selector, so you can go on in the same session on another model (for example after a rate

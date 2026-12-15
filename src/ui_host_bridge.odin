@@ -671,7 +671,9 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 		strings.write_string(&b, `,"status_tips":{`)
 		comma := false
 		for &session in s.open_sessions {
-			if tip := core.session_explain(&session); tip != "" {
+			tip := core.session_explain(&session)
+			if pi := core.session_pi_tab(&session); core.tab_is_dead(pi) do tip = fmt.tprintf("%s — open it again to restart", core.dead_tab_tip(pi))
+			if tip != "" {
 				if comma do strings.write_byte(&b, ',')
 				fmt.sbprintf(&b, `"session:%d":`, session.id)
 				core.json_quote(&b, tip)
@@ -1105,7 +1107,14 @@ ui_bridge_refuse :: proc(b: ^UI_Host_Bridge, provider, why: string) -> string {
 // outcome, never a confirmation token. A successful no-data command (e.g. set_focus)
 // doesn't overwrite a preview before its consumer has rendered it.
 @(private = "file")
-ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command, delay := true) -> core.Result {
+ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, action: core.Command, delay := true) -> core.Result {
+	cmd := action
+	// Reopening a session from the bundled desk is a user gesture. The ordinary
+	// command decoder intentionally leaves this UI-only field unset.
+	if c, ok := cmd.(core.Focus_Session); ok && b.cfg.platform == "macos" {
+		c.reopen = true
+		cmd = c
+	}
 	if c, ok := cmd.(core.Set_Files_Filter); ok && delay {
 		core.files_filter_delay(&b.filter_timer, c.text)
 		if c.text != "" do return {ok = true}

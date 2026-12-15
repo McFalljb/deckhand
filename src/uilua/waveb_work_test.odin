@@ -175,6 +175,10 @@ waveb_work :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"claude","title":"Claude","status":"exited","pick_model":true}]}`))
 	host_update(&h)
 	work_expect(t, work_event(t, &h, "tab_tools", "restart_model"), `"action":"claude_restart","args":{"pick_model":true,"tab_id":7}`)
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"pi","title":"pi","status":"exited","exit_message":"pi exited (code 1)","pick_model":true}]}`))
+	host_update(&h)
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "tab:7", "tip")].text), "pi exited (code 1)")
+	work_expect(t, work_event(t, &h, "tab_tools", "restart_model"), `"action":"pi_restart","args":{"pick_model":true,"tab_id":7}`)
 
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","terminal_here":true,"entries":[{"path":"/p/a.txt","rel":"a.txt","name":"a.txt"}],"show_ignored":false,"outline_symbols":[{"name":"Ship","line":12,"depth":1,"kind":"proc"}],"search_results":[{"path":"/p/a.txt","line":9,"text":"the search hit"}]}`))
 	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":7,"kind":"editor","name":"a.txt","doc":8}]}`))

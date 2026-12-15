@@ -620,10 +620,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 					if claude_hooks_silent(&t) do uv_b(&b, `,"hooks_silent":`, true)
 					else do uv_s(&b, `,"update_command":`, claude_update_command_now())
 				}
-				if tab_is_dead(&t) {
-					uv_s(&b, `,"exit_message":`, dead_tab_tip(&t))
-					uv_b(&b, `,"pick_model":`, dead_tab_offers_model(&t))
-				}
+			}
+			if s == &state && tab_is_dead(&t) {
+				uv_s(&b, `,"exit_message":`, dead_tab_tip(&t))
+				uv_b(&b, `,"pick_model":`, dead_tab_offers_model(&t))
 			}
 			strings.write_string(&b, `,"harness_warnings":[`)
 			if warning != "" do json_quote(&b, uv_red(warning, paths))

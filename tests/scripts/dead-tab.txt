@@ -13,13 +13,18 @@ waitfor [process exited: code 1] 5000
 assert_screen rate_limit_error
 assert_state open_sessions.0.tabs.0.status exited
 assert_state open_sessions.0.tabs.0.exit code 1
-hover dead_restart
+# Restart lives with the active tab; the tab and the Bridge explain the exit.
+assert_node exit pi exited (code 1)
+hovernode tab_tools/restart
 eventually
 assert_tip Start pi again in this tab, on the same session
-hover dead_restart_model
+hovernode tab_tools/restart_model
 eventually
 assert_tip Start pi again on the same session, then pick another model in pi's selector
-hover open 0
+hovernode tabs/tab:$pitab
+eventually
+assert_tip pi exited (code 1)
+hovernode group:*/row:*/session:$session
 eventually
 assert_tip pi exited (code 1) — open it again to restart
 shot dead-tab/rate-limit
@@ -28,7 +33,7 @@ wait 200
 shot dead-tab/rate-limit-light
 system_appearance dark
 # Restart with model…: the same tab and session, then pi's model selector
-clickid dead_restart_model
+clicknode tab_tools/restart_model
 waitfor [model selector] 10000
 assert_screen session: 2026-10-30T10-00-00-000Z_demo-1.jsonl
 assert_state open_sessions.# 1
@@ -42,7 +47,7 @@ waitfor [process exited: signal 1 (SIGHUP)] 5000
 assert_state open_sessions.0.tabs.0.exit signal 1 (SIGHUP)
 shot dead-tab/sighup
 # Restart
-clickid dead_restart
+clicknode tab_tools/restart
 waitfor fake pi (dies) 10000
 assert_state open_sessions.0.tabs.0.status running
 assert_state open_sessions.# 1
@@ -50,7 +55,8 @@ assert_state open_sessions.# 1
 type hup
 key enter
 waitfor [process exited: signal 1 (SIGHUP)] 5000
-clickid sess 0
+clicknode open:projects
+clicknode open:$session
 waitfor fake pi (dies) 10000
 assert_state open_sessions.0.tabs.0.status running
 assert_state open_sessions.# 1
@@ -58,7 +64,7 @@ assert_state open_sessions.# 1
 type hup
 key enter
 waitfor [process exited: signal 1 (SIGHUP)] 5000
-clickid open 0
+clicknode group:*/row:*/session:$session
 waitfor fake pi (dies) 10000
 assert_state open_sessions.0.tabs.0.status running
 # an agent's pi_restart: refused while it runs, restarts once it exited
@@ -77,9 +83,10 @@ key enter
 waitfor [process exited: code 0] 5000
 assert_state open_sessions.0.tabs.0.exit code 0
 assert_not_drawn Restart with model
+assert_no_node tab_tools/restart_model
 shot dead-tab/clean-exit
 # a narrow window: the short label keeps both buttons whole
-clickid dead_restart
+clicknode tab_tools/restart
 waitfor fake pi (dies) 10000
 type limit
 key enter

@@ -45,7 +45,13 @@ local function tab_tools(t, p, st, compact)
 	local kids = {}
 	-- Restart for an exited agent tab: pi's, or a Claude-record tab's (Claude Code, Codex, Antigravity, Copilot)
 	if t.status == "exited" and t.kind == "pi" then
-		kids[#kids + 1] = kit.button{key = "restart", label = "Restart", on_press = deck.act("pi_restart", {tab_id = t.id})}
+		kids[#kids + 1] = kit.button{key = "restart", label = "Restart", on_press = deck.act("pi_restart", {tab_id = t.id}),
+			ui.tooltip{key = "tip", "Start pi again in this tab, on the same session"}}
+		if t.pick_model then
+			kids[#kids + 1] = kit.button{key = "restart_model", label = "Restart with model…",
+				on_press = deck.act("pi_restart", {tab_id = t.id, pick_model = true}),
+				ui.tooltip{key = "tip", "Start pi again on the same session, then pick another model in pi's selector"}}
+		end
 	elseif t.status == "exited" and t.kind == "claude" then
 		kids[#kids + 1] = kit.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart", {tab_id = t.id}),
 			t.harness == "agy" and ui.tooltip{key = "tip", "Start Antigravity again in this tab (a new conversation: Deckhand does not know its conversation yet)"} or false}

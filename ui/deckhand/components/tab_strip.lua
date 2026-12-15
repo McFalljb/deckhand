@@ -26,7 +26,7 @@ local ICON = {pi = "harness_pi", agy = "harness_agy", copilot = "harness_copilot
 	browser = "eye", changes = "file_doc", editor = "file_code", markdown = "file_doc", app = "deck"}
 local function tab(t, p, compact, shortcut, index)
 	local d = marks(t)
-	local tip = p.tips["tab:" .. t.id] or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
+	local tip = t.exit_message or p.tips["tab:" .. t.id] or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
 	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = (t.preview and "Preview · " or "") .. (t.title ~= "" and t.title or kind_label(t)) .. (t.dirty and " •" or ""),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
 		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 192, clip = true, min_h = compact and 44 or 38,

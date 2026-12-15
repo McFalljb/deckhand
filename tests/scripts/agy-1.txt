@@ -8,16 +8,33 @@ command {"type":"add_project","cwd":"$homedir/proj"}
 command {"type":"rescan"}
 wait 300
 assert_state agy_installed true
-# 1. + New session: the picker lists pi and Antigravity (no Claude Code or Codex here); Antigravity,
-# with flags typed first, while the window is behind (its start must not ring)
-window_active off
-clickid new
+# 1. Projects → New session: choose Antigravity and supply flags in the picker.
+clicknode open:projects
 eventually
-assert_menurows pi|Antigravity|-|With flags…
+assert_state focus.id picker
+assert_node detail/project/copy/name proj
+clicknode launch/modes/create
+eventually
+assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
+assert_node launch/actions/flags_toggle Flags…
+clicknode harnesses/harness:claude
+eventually
+assert_node launch/missing Claude Code is not installed
+clicknode harnesses/harness:codex
+eventually
+assert_node launch/missing Codex is not installed
+clicknode harnesses/harness:agy
+eventually
+assert_no_node launch/missing
+assert_node launch/actions/start Start in proj
+clicknode launch/actions/flags_toggle
+clicknode launch/flags
+type --model gemini-test
+wait 200
 shot agy/picker
-key escape
-ui_command {"type":"new_claude_session","project_id":$project,"harness":"agy","args":["--model","gemini-test"]}
-assert_result ok true
+# Start behind the window: its initial sign-in block must not ring.
+window_active off
+clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent claude
@@ -58,12 +75,14 @@ type y
 key enter
 waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state done
 # 6. a pi session: the palette's New Antigravity tab there
-command {"type":"open_session","project_id":$project,"pi_session_id":"aaaa-1"}
-assert_result ok true
+clicknode open:projects
+eventually
+clicknode resume:aaaa-1
 eventually
 assert_state open_sessions.# 2
 key k cmd
 type new antigravity tab
+eventually
 assert_palette 0 action:new_agy_tab
 key enter
 eventually
@@ -76,22 +95,42 @@ type !exit 1
 key enter
 waitstate 10000 open_sessions.1.tabs.1.status exited
 assert_state open_sessions.1.tabs.1.exit code 1
-hover dead_restart
+eventually
+hovernode tab_tools/restart
 eventually
 assert_tip Start Antigravity again in this tab (a new conversation: Deckhand does not know its conversation yet)
 shot agy/dead-tab
-clickid dead_restart
+clicknode tab_tools/restart
 waitstate 10000 open_sessions.1.tabs.1.status running
 waitstate 10000 open_sessions.1.tabs.1.agent_status.osc7501.state idle
 # 8. agy's own flags rule: a flag it would take for another conversation is refused
-ui_command {"type":"new_claude_tab","session":$session,"harness":"agy","args":["-c"]}
-assert_result error -c is refused: it would pick another conversation than the tab's
+key k cmd
+type new antigravity tab with flags
+eventually
+assert_palette 0 action:new_agy_tab_flags
+key enter
+eventually
+assert_node launch/actions/start New Antigravity tab
+clicknode launch/flags
+type -c
+wait 200
+toast_clear
+clicknode launch/actions/start
+eventually
+assert_toast -c is refused: it would pick another conversation than the tab's
+assert_state open_sessions.1.tabs.# 2
 # 9. agy really signed out: its start's sign-in block is still the latest after 3 s, so it shows
 # (the waiting mark, a bell entry); before that, nothing. Signing in (its idle) clears it. An
 # Antigravity-only session (not saved), then back to the pi session for run 2
+clicknode open:projects
+clicknode launch/modes/create
+clicknode harnesses/harness:agy
+clicknode launch/actions/flags_toggle
+clicknode launch/flags
+type --agent signed-out
+wait 200
 window_active off
-ui_command {"type":"new_claude_session","project_id":$project,"harness":"agy","args":["--agent","signed-out"]}
-assert_result ok true
+clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 3
 waitfor FAKE AGY SIGNED OUT 10000
@@ -108,18 +147,39 @@ key enter
 waitstate 10000 open_sessions.2.tabs.0.agent_status.osc7501.state idle
 # 10. accounts: add a second Antigravity account; the picker lists both, and a tab on Work runs
 # with its profile (--gemini_dir) in file token storage mode
-ui_command {"type":"add_antigravity_account","name":"work","label":"Work"}
-assert_result ok true
-clickid new
+key comma cmd
 eventually
-assert_menurows pi|Antigravity · Default|Antigravity · Work|-|With flags…
-key escape
-ui_command {"type":"new_claude_tab","session":$session,"harness":"agy","account":"Work"}
-assert_result ok true
+assert_focused nav/header/search
+type antigravity accounts
 eventually
+clicknode jump:agy_accounts
+clicknode input:agy_profile
+type work
+wait 200
+clicknode new:agy/create
+eventually
+assert_state antigravity_accounts.1.label Work
+assert_state antigravity_accounts.1.source profile
+clicknode settings/footer/done
+eventually
+assert_state focus.kind terminal
+key k cmd
+type new antigravity tab with flags
+eventually
+assert_palette 0 action:new_agy_tab_flags
+key enter
+eventually
+assert_node launch/accounts Default|Work
+assert_node launch/actions/start New Antigravity tab
+clicknode accounts/account:2
+clicknode launch/actions/start
+eventually
+assert_state open_sessions.2.tabs.# 2
+assert_state open_sessions.2.tabs.1.harness agy
 waitfor FAKE AGY DIR 10000
-command {"type":"open_session","project_id":$project,"pi_session_id":"aaaa-1"}
-assert_result ok true
+clicknode group:*/row:*/session:$open1
+eventually
+assert_state open_sessions.1.id $session
 ui_command {"type":"quit"}
 assert_result error needs_confirmation
 ui_command {"type":"quit","confirm":"$token"}

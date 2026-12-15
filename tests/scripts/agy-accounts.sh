@@ -3,9 +3,9 @@
 # mode, against a fake HOME and a temp data dir: never the user's ~/.gemini*, never agy, pi or
 # Google. Three fake agy profiles found by stat (~/.gemini, agy's own default without a file
 # sign-in: a file account, since the default account holds the keychain; ~/.gemini-work with a fake file sign-in, mode 000: stat only;
-# ~/.config/gemini-lab), and one outside HOME picked on the first-run sheet's Antigravity step:
-# one renamed, one unticked, the default chosen; Done writes accounts.json under its lock. Then
-# Settings › Harnesses & Accounts › Antigravity: the rows, Rename… and Scan again.
+# ~/.config/gemini-lab), and one outside HOME added in Settings › Harnesses › Antigravity:
+# one renamed, one removed, the default chosen and Scan again. Separately, a draft on the setup
+# sheet must leave the saved accounts unchanged before Finish and after Skip.
 # Writes build/agy-accounts/ and build/shots/agy-accounts/. Needs ./build.sh.
 # Usage: tests/scripts/agy-accounts.sh
 set -eu

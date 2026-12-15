@@ -7,15 +7,32 @@ window_active on
 command {"type":"add_project","cwd":"$homedir/proj"}
 command {"type":"rescan"}
 wait 300
-# 1. + New session picker lists pi and Copilot (no Claude Code or Codex here)
-clickid new
+# 1. Projects → New session: choose Copilot and supply flags in the picker.
+clicknode open:projects
 eventually
-assert_menurows pi|Copilot|-|With flags…
+assert_state focus.id picker
+assert_node detail/project/copy/name proj
+clicknode launch/modes/create
+eventually
+assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
+assert_node launch/actions/flags_toggle Flags…
+clicknode harnesses/harness:claude
+eventually
+assert_node launch/missing Claude Code is not installed
+clicknode harnesses/harness:codex
+eventually
+assert_node launch/missing Codex is not installed
+clicknode harnesses/harness:copilot
+eventually
+assert_no_node launch/missing
+assert_node launch/actions/start Start in proj
+clicknode launch/actions/flags_toggle
+clicknode launch/flags
+type --model gpt-5
+wait 200
 shot copilot/picker
-key escape
-# 2. New_Claude_Session{harness=.Copilot}: starts in .Starting until sessionStart hook fires
-ui_command {"type":"new_claude_session","project_id":$project,"harness":"copilot","args":["--model","gpt-5"]}
-assert_result ok true
+# 2. Copilot stays in Starting until the sessionStart hook fires.
+clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent claude
@@ -40,8 +57,9 @@ assert_state claude_sessions.# 1
 assert_state claude_sessions.0.harness copilot
 shot copilot/new-tab
 # Send the held prompt now: userPromptSubmitted -> working -> agentStop -> idle
-ui_command {"type":"claude_held","tab_id":$tab,"op":"send"}
-assert_result ok true
+eventually
+assert_node held/send_now Send now
+clicknode held/send_now
 waitfor PROMPT: early prompt 15000
 waitstate 10000 open_sessions.0.tabs.0.held 0
 waitstate 10000 open_sessions.0.tabs.0.turn idle
@@ -70,12 +88,25 @@ assert_not_screen SLASH COMMAND RAN
 assert_not_screen SHELL MODE
 assert_not_screen MENTION POPUP
 # 7. Disallowed Copilot flags are refused
-ui_command {"type":"new_claude_tab","session":$session,"harness":"copilot","args":["--bogus"]}
-assert_result ok false
+key k cmd
+type new copilot tab with flags
+eventually
+assert_palette 0 action:new_copilot_tab_flags
+key enter
+eventually
+assert_node launch/actions/start New Copilot tab
+clicknode launch/flags
+type --bogus
+wait 200
+toast_clear
+clicknode launch/actions/start
+eventually
+assert_toast --bogus is not a flag Deckhand passes to copilot
+assert_state open_sessions.0.tabs.# 1
 # 8. Tab title, model, and tooltip identify Copilot
 assert_state open_sessions.0.tabs.0.title Copilot
 assert_state open_sessions.0.tabs.0.model gpt-5
-hover tab 0
+hovernode tabs/tab:$strip0
 eventually
 assert_tip Copilot · model gpt-5
 ui_command {"type":"quit"}

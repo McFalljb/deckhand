@@ -10,21 +10,37 @@ wait 200
 shot claude-accounts/rows-light
 ui_command {"type":"set_appearance","mode":"dark"}
 wait 100
-# + New session: the harness picker, Claude Code once per account (harness.odin)
-clickid new
+# Projects → New session: Claude Code offers both accounts, independent of the history rows.
+clicknode open:projects
 eventually
-assert_menurows pi|Claude Code · Claude|Claude Code · Work|-|With flags…
+assert_state focus.id picker
+assert_node detail/project/copy/name my proj
+assert_node resume:11111111-0000-4000-8000-000000000001/copy/name Plan the parser
+assert_node resume:22222222-0000-4000-8000-000000000002/copy/name Fix the login bug
+assert_no_node resume:33333333-0000-4000-8000-000000000003
+clicknode launch/modes/create
+eventually
+assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
+assert_node launch/actions/flags_toggle Flags…
+clicknode harnesses/harness:claude
+eventually
+assert_no_node launch/missing
+assert_node launch/accounts Claude|Work
+clicknode accounts/account:2
+wait 100
 shot claude-accounts/picker-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot claude-accounts/picker-light
 ui_command {"type":"set_appearance","mode":"dark"}
 wait 100
-key escape
-wait 100
-# a found row: resumed under its account
-ui_command {"type":"open_session","project_id":$project,"pi_session_id":"22222222-0000-4000-8000-000000000002"}
-wait 1500
+# Cancel the new session: the work transcript resumes under its own account.
+clicknode launch/actions/cancel
+eventually
+assert_no_node launch/accounts
+clicknode resume:22222222-0000-4000-8000-000000000002
+waitstate 10000 open_sessions.1.claude_session_id 22222222-0000-4000-8000-000000000002
+waitfor FAKE CLAUDE ARGS: 10000
 shot claude-accounts/resumed-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200

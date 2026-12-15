@@ -110,7 +110,8 @@ local function tab_tools(t, p, st, compact)
 	if t.status == "exited" and t.kind == "pi" then
 		kids[#kids + 1] = ui.button{key = "restart", label = "Restart", on_press = deck.act("pi_restart", {tab_id = t.id})}
 	elseif t.status == "exited" and t.kind == "claude" then
-		kids[#kids + 1] = ui.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart", {tab_id = t.id})}
+		kids[#kids + 1] = ui.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart", {tab_id = t.id}),
+			t.harness == "agy" and ui.tooltip{key = "tip", "Start Antigravity again in this tab (a new conversation: Deckhand does not know its conversation yet)"} or false}
 		if t.pick_model then
 			kids[#kids + 1] = ui.button{key = "restart_model", label = "Restart with model…",
 				on_press = deck.act("claude_restart", {tab_id = t.id, pick_model = true}),

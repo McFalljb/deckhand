@@ -1,68 +1,73 @@
-# Antigravity accounts (tests/scripts/agy-accounts.sh): the first-run sheet's Antigravity step,
-# then Settings › Harnesses & Accounts › Antigravity.
+# Antigravity accounts (tests/scripts/agy-accounts.sh). The single-page setup sheet
+# leaves accounts to Settings → Harnesses. Exercise its real controls before checking staging.
 wait 1500
 assert_state focus.id setup
-assert_state focus.steps 5
-key enter
-wait 100
-key enter
-wait 100
-key enter
-wait 200
-assert_state focus.step agy_accounts
-assert_state focus.agy_accounts.# 4
-assert_state focus.agy_accounts.0.label Default
-assert_state focus.agy_accounts.0.default true
-assert_state focus.agy_accounts.1.label Gemini
-assert_state focus.agy_accounts.2.label Work
-assert_state focus.agy_accounts.3.label Lab
+assert_node deckhand.setup/checklist/agents/harness:agy/header/expand:agy Antigravity tabs
 shot agy-accounts/setup-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot agy-accounts/setup-light
 ui_command {"type":"set_appearance","mode":"dark"}
-# Add folder…: an agy profile outside HOME
-hover setupbtn 10
-eventually
-assert_tip Pick an agy profile folder (hidden folders: ⇧⌘.)
-pick_folder $datadir/../outside/Team agy
-clickid setupbtn 10
-eventually
-assert_state focus.agy_accounts.# 5
-assert_state focus.agy_accounts.4.label Team agy
-assert_state focus.agy_accounts.4.added true
-# HOME itself: refused, the list unchanged
-clickid setuppath
-wait 100
-type ~
-key enter
-wait 100
-assert_state focus.agy_accounts.# 5
-key escape
-wait 100
-# rename Work, untick Lab, Work is the default
-clickid setuplabel 2
-wait 100
-type Job
-key enter
-eventually
-assert_state focus.agy_accounts.2.label Job
-clickid setupkeep 3
-eventually
-assert_state focus.agy_accounts.3.keep false
-clickid setupdef 2
-eventually
-assert_state focus.agy_accounts.2.default true
-shot agy-accounts/setup-filled-dark
-# nothing written before Done (the scan wrote what it found)
-assert_state antigravity_accounts.# 4
-key enter
-eventually
-assert_state focus.step folders
-clickid setupbtn 3
+clicknode deckhand.setup/buttons/skip
 eventually
 assert_state focus.kind terminal
+key comma cmd
+eventually
+assert_state focus.id settings
+assert_focused nav/header/search
+type antigravity accounts
+eventually
+clicknode jump:agy_accounts
+eventually
+clicknode scan:agy
+eventually
+assert_node account:agy:default/head/title/name Default
+assert_node default:agy:default Default
+assert_node account:agy:gemini/head/title/name Gemini
+assert_node account:agy:work/head/title/name Work
+assert_node account:agy:lab/head/title/name Lab
+assert_no_node remove:agy:default
 assert_state antigravity_accounts.# 4
+# The folder form refuses HOME without changing the list.
+clicknode input:agy_dir
+type ~/
+wait 200
+clicknode add:agy/add
+eventually
+assert_toast an agy profile is not your home folder or above it
+assert_state antigravity_accounts.# 4
+# A profile outside HOME, used in place.
+clicknode input:agy_dir
+key a cmd
+type ~/../outside/Team agy
+wait 200
+clicknode add:agy/add
+eventually
+assert_state antigravity_accounts.# 5
+assert_state antigravity_accounts.4.label Team agy
+assert_state antigravity_accounts.4.source added
+assert_node account:agy:team-agy/head/title/name Team agy
+# Rename Work, remove Lab (confirmation required), and make Work the default.
+scrollnode settings/body/content -32
+wait 200
+clicknode input:account:agy:work
+key a cmd
+type Job
+wait 200
+clicknode rename:agy:work
+eventually
+assert_state antigravity_accounts.2.label Job
+clicknode remove:agy:lab
+eventually
+assert_node confirm:agy:lab Remove
+assert_state antigravity_accounts.# 5
+clicknode confirm:agy:lab
+eventually
+assert_state antigravity_accounts.# 4
+assert_no_node account:agy:lab
+clicknode default:agy:work
+eventually
+assert_node default:agy:work Default
 assert_state antigravity_accounts.0.name default
 assert_state antigravity_accounts.0.signed_in keychain
 assert_state antigravity_accounts.1.signed_in no
@@ -70,27 +75,49 @@ assert_state antigravity_accounts.2.label Job
 assert_state antigravity_accounts.2.chosen true
 assert_state antigravity_accounts.2.signed_in yes
 assert_state antigravity_accounts.3.source added
-# Settings › Harnesses & Accounts › Antigravity: each account's row, Rename…
-key comma cmd
-wait 300
-assert_state focus.id settings_page
-clickid spi @Agents
-wait 500
-type antigravity
-eventually
-assert_drawn Job
-assert_drawn Team agy
+assert_node account:agy:work/head/title/name Job
+assert_node account:agy:team-agy/head/title/name Team agy
 shot agy-accounts/settings-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot agy-accounts/settings-light
 ui_command {"type":"set_appearance","mode":"dark"}
-ui_command {"type":"rename_antigravity_account","account":"work","label":"Research"}
+clicknode input:account:agy:work
+key a cmd
+type Research
+wait 200
+clicknode rename:agy:work
 eventually
 assert_state antigravity_accounts.2.label Research
-ui_command {"type":"rescan"}
+scrollnode settings/body/content 32
+wait 200
+clicknode scan:agy
 wait 500
 assert_state antigravity_accounts.# 4
-key escape
-wait 200
+assert_state antigravity_accounts.2.label Research
+assert_no_node account:agy:lab
+clicknode settings/footer/done
+eventually
+assert_state focus.kind terminal
+# Separate gap: Setup must let us stage account edits without writing them before
+# Finish. The Settings writes above are immediate and cannot prove this invariant.
+menu setup
+eventually
+assert_state focus.id setup
+clicknode expand:agy
+eventually
+assert_node account:agy:work/head/title/name Research
+clicknode input:account:agy:work
+key a cmd
+type Staged
+clicknode rename:agy:work
+eventually
+assert_node account:agy:work/head/title/name Staged
+assert_state antigravity_accounts.# 4
+assert_state antigravity_accounts.2.label Research
+shot agy-accounts/setup-filled-dark
+clicknode deckhand.setup/buttons/skip
+eventually
+assert_state focus.kind terminal
+assert_state antigravity_accounts.2.label Research
 quit

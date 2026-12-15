@@ -349,13 +349,19 @@ local function accounts(p, st, harness)
 	local dir, label = harness .. "_dir", harness .. "_label"
 	local args = account_args(harness, nil, st.draft[label])
 	args.dir = st.draft[dir]
-	rows[#rows + 1] = ui.column{key = "new", gap = 5,
+	-- On a fresh Mac the first scan may be needed even to show a second profile.
+	local profile = st.draft.agy_profile or ""
+	table.insert(rows, agy and 1 or #rows + 1, ui.column{key = "new", gap = 5,
 		N(ui.row, {key = "folder", gap = 6, align = "center"}, input(st, dir, "", "Account folder"),
-			#list > 1 and (agy or harness == "claude") and ui.button{key = "scan:" .. harness, label = "Scan again", h = 29, bg = "pop", border = "line",
+			(agy or harness == "claude" and #list > 1) and ui.button{key = "scan:" .. harness, label = "Scan again", h = 29, bg = "pop", border = "line",
 				on_press = deck.act("rescan", {})}),
 		ui.row{key = "add:" .. harness, gap = 6, input(st, label, "", "Optional name"),
 			ui.button{key = "add", label = "Add account", h = 29, bg = "sel", disabled = (args.dir or "") == "",
-				on_press = deck.act(agy and "add_antigravity_account" or "add_claude_account", args)}}}
+				on_press = deck.act(agy and "add_antigravity_account" or "add_claude_account", args)}},
+		agy and ui.row{key = "new:agy", gap = 6,
+			input(st, "agy_profile", "", "New profile ID (lowercase letters, digits and -)"),
+			ui.button{key = "create", label = "Create profile", h = 29, bg = "sel", disabled = profile == "",
+				on_press = deck.act("add_antigravity_account", {name = profile})}} or false})
 	return ui.column{key = "accounts", gap = 12, table.unpack(rows)}
 end
 

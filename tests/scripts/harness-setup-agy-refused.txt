@@ -26,6 +26,6 @@ assert_toast agy was not installed: agy is not signed with Google's Developer ID
 wait 500
 shot harness-setup/agy-refused-dark
 eventually
-assert_drawn Failed: agy is not signed
+assert_node card:Antigravity/detail:agy Failed: agy is not signed with Google's Developer ID (EQHXZ8M8AV): nothing was installed
 assert_node control:agy_status/install Install
 quit

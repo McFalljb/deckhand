@@ -1,31 +1,37 @@
-# The coding agents checklist (tests/scripts/harness-setup.sh, run 3): pi 1.3.0 (npm) and Claude Code
-# 2.1.100 (native) are too old: Update aimed at the copy found (its path), run after a click; pi's
-# integration is not loaded. No DECKHAND_INSTALL_CMD: test mode refuses the run (exit 127).
+# Setup checklist (tests/scripts/harness-setup.sh, run 3): update the copies found on disk.
+# Without DECKHAND_INSTALL_CMD, test mode must refuse the real update (exit 127).
 wait 1500
-assert_state focus.step agents
-assert_state focus.agents.0.state too_old
-assert_state focus.agents.0.version 1.3.0
-assert_state focus.agents.0.layout npm
-assert_state focus.agents.0.action update
-assert_state focus.agents.0.command $homedir/.pi/agent/bin/pi update --self
-assert_state focus.agents.0.runnable true
-assert_state focus.agents.1.state not_loaded
-assert_state focus.agents.2.state needs_harness
-assert_state focus.agents.8.state too_old
-assert_state focus.agents.8.version 2.1.100
-assert_state focus.agents.8.layout official installer
-assert_state focus.agents.8.command $homedir/.local/bin/claude update
-assert_state focus.agents.8.runnable true
+assert_state focus.id setup
+assert_node harness:pi/header/state Update needed
+assert_node harness:claude/header/state Update needed
+clicknode expand:pi
+eventually
+assert_node item:pi/detail 1.3.0, older than 1.4.0 · npm
+assert_node command:pi $homedir/.pi/agent/bin/pi update --self
+assert_node copy:pi Copy
+assert_node item:pi-integration/detail Not loaded: pi 1.3.0 is older than 1.4.0
+assert_node item:pi-subagents/detail Needs pi first
+clicknode expand:pi
+clicknode expand:claude
+eventually
+assert_node item:claude/detail 2.1.100, older than 2.1.295 · official installer
+assert_node command:claude $homedir/.local/bin/claude update
+assert_node copy:claude Copy
 shot harness-setup/old-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot harness-setup/old-light
 ui_command {"type":"set_appearance","mode":"dark"}
 wait 100
-clickid agent_item_btn 8
-wait 300
-waitstate 15000 focus.run.status failed
-assert_state focus.run.code 127
-assert_state focus.agents.8.state too_old
+# Coverage gap: Copy is not a guarded terminal run. Keep the refusal check red until
+# Setup offers the real update control and shows its exit status.
+assert_node run:claude Update
+clicknode run:claude
+eventually 15000
+assert_node checklist/run claude · failed · code 127
+assert_node harness:claude/header/state Update needed
 shot harness-setup/old-refused-dark
+clicknode expand:pi
+eventually
+assert_node run:pi Update
 quit

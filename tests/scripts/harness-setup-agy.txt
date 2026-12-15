@@ -6,9 +6,12 @@
 # path, so the row then shows the version from agy-seen.json, and offers nothing.
 wait 1500
 assert_state focus.id setup
-assert_state focus.agents.7.id antigravity
-assert_state focus.agents.7.state missing
-assert_state focus.agents.7.action none
+assert_node harness:agy/header/state Not installed
+clicknode expand:pi
+eventually
+assert_node item:antigravity/detail Not installed
+assert_no_node item:antigravity/preview
+assert_node item:antigravity/install Install agy…
 key escape
 eventually
 assert_state focus.kind terminal

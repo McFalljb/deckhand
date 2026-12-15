@@ -603,6 +603,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	recent := w9_path(tree, "deckhand.sidebar", "recent")
 	testing.expect(t, w9_under(tree, recent, "session:6") != 0 && w9_under(tree, recent, "session:5") == 0, "Recent: not the current one")
 	testing.expect(t, w9_count(tree, sb, "session:9") == 0, "Atlas's home session is not listed")
+	for key in ([]string{"status", "info"}) do testing.expectf(t, w9_path(tree, "deckhand.sidebar", "recent", "session:6", key) != 0, "list row retains both status and tooltip: %s", key)
 	row8 := w9_texts(tree, w9_path(tree, "deckhand.sidebar", "machine:2", "session:8"))
 	testing.expect(t, strings.contains(row8, "Error"), "the error mark")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.sidebar", "recent", "session:6")), "Waiting"), "the waiting mark")
@@ -788,6 +789,8 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	for k in ([]string{"confirm:7", "attention", "section:questions", "section:todos", "section:crew", "section:shells", "section:panels", "section:usage", "section:context", "section:notices", "notice:3", "user.w9_panel", "crew", "todo", "questions"}) {
 		testing.expectf(t, w9_under(tree, ins, k) != 0, "the Inspector's %s", k)
 	}
+	attention := tree.nodes[w9_under(tree, ins, "attention")]
+	testing.expect(t, attention.kind == .Button && strings.contains(uiir.str_get(tree, attention.sem.label), "2"), "counted attention action")
 	// Context always reveals the active tab above the scroll, never toggles the pane.
 	for id in ([]int{10, 12, 11}) {
 		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"right_open":true}}`, id))

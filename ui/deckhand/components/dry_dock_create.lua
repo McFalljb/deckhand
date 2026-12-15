@@ -206,7 +206,7 @@ local function yard(p, st, compact)
 		local entry, d = list[i], list[i].dock
 		local active, action = d == picked, open_action(p, d)
 		local key = (template and "recipe:" or "dock:") .. d.id
-		local bg = active and "dock_bg" or "bg_panel"
+		local bg = active and "dock_sel" or "bg_panel"
 		local rows = {}
 		local first, last, nav = page(#entry.sessions, st.session_dock == d.id and st.session_page or 1, "session", 3, d.id)
 		for j = first, last do
@@ -225,7 +225,7 @@ local function yard(p, st, compact)
 		cards[#cards + 1] = ui.column{key = "card:" .. key, pad = {4, 8}, radius = "radius.md", bg = bg,
 			border = active and "dock_line" or "border",
 			ui.row{key = "head", gap = 8, min_h = 48,
-				k.button{key = "pick:" .. d.id, label = d.name, hide_label = true, intent = "quiet", w = "grow", selected = active,
+				k.button{key = "pick:" .. d.id, label = d.name, hide_label = true, intent = "quiet", w = "grow", selected = active, selected_bg = "dock_sel",
 					on_press = ui.intent("pick", {id = d.id, show = not p.right}),
 					ui.icon{key = "icon", name = template and "deck" or "anchor", fg = template and "text" or "dock_accent"},
 					ui.column{key = "summary", w = "grow", gap = 4,
@@ -246,8 +246,8 @@ local function yard(p, st, compact)
 				ui.icon{key = "anchor", name = "anchor", fg = "dock_accent"}, ui.text{key = "title", "Dry Docks", weight = "semibold"},
 				ui.spacer{key = "space", w = "grow"},
 				k.button{key = "back_session", label = "←  " .. p.back, clip = true, max_w = compact and 144 or 320, border = "border", on_press = mode("sessions")},
-				k.icon_button{key = "sidebar", icon = "sidebar_right", label = "Toggle Dry Dock Inspector", selected = p.right,
-					on_press = deck.act("set_layout", {right_open = not p.right})}},
+				not details and k.icon_button{key = "sidebar", icon = "sidebar_right", label = "Toggle Dry Dock Inspector",
+					on_press = deck.act("set_layout", {right_open = true})} or false},
 			ui.row{key = "tabs", pad = {0, 12}, bg = "bg_panel", wrap = compact,
 				ui.tabs{key = "sections", tab("docks", "Docks", #p.docks, not template), tab("recipes", "Templates", #p.recipes, template)}},
 			ui.separator{key = "line"},
@@ -260,7 +260,7 @@ local function yard(p, st, compact)
 							k.button{key = "new", label = "Create Dry Dock", icon = "plus", intent = "primary", on_press = ui.intent("new")},
 							not (compact and p.web) and k.button{key = "example", label = "Try an example",
 								on_press = ui.intent("new", {name = "Storefront refresh", resources = p.example, example = true})} or false},
-						p.web and ui.text{key = "host", p.local_note, tone = "secondary", wrap = true} or false},
+						p.web and ui.text{key = "host", compact and p.local_note or "Opens a preview here · create and edit at your Mac · " .. p.host, tone = "secondary", wrap = true} or false},
 					not compact and ui.icon{key = "art", name = "anchor", fg = "dock_accent"} or false},
 				ui.field{key = "query", label = "Search Dry Docks", icon = "search", value = st.query, min_h = 32, bg = "bg_field", placeholder = "Find a dock, folder or agent", on_change = ui.intent("query")},
 				p.loading and k.feedback{key = "loading", label = "Loading recent sessions…", kind = "loading"} or false,
@@ -406,11 +406,10 @@ local function wizard(p, st, compact)
 			k.button{key = "close", label = "Done", on_press = ui.intent("cancel", {direct = p.direct})}}
 	end
 	return ui.column{key = "dry_dock_wizard", role = "group", label = "Create Dry Dock", w = "grow", bg = "bg_overlay",
-		ui.row{key = "head", pad = {12, 16}, gap = 8,
-			ui.column{key = "title", w = "grow", gap = 4,
-				k.title{key = "heading", label = st.review and "Review Dry Dock" or "Create Dry Dock"},
-				ui.text{key = "purpose", "Start one session with folders from several places.", tone = "secondary", wrap = true}},
-			ui.text{key = "step", st.review and "2 of 2" or "1 of 2", tone = "secondary"}},
+		k.dialog_header{key = "head", pad = {4, 16}, label = st.review and "Review Dry Dock" or "Create Dry Dock",
+			close = ui.intent("cancel", {direct = p.direct}),
+			trailing = ui.text{key = "step", st.review and "2 of 2" or "1 of 2", tone = "secondary"}},
+		ui.text{key = "purpose", "Start one session with folders from several places.", pad = {0, 16, 12, 16}, tone = "secondary", wrap = true},
 		ui.separator{key = "head_line"}, st.review and review(p, st) or setup(p, st, compact)}
 end
 

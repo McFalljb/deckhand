@@ -227,10 +227,22 @@ local function overview(p, st, compact)
 	for j, x in ipairs(p.compare.workspaces or {}) do add("workspace:" .. j, x.project or 0, x.label or "", x.key, 0, false, j) end
 	selected = selected or spaces[1]
 	local show = selected and not st.hidden and (not compact or st.inspected)
+	-- Use the same widths and alignment for headings and values. Compact
+	-- rows keep the full counts in prose rather than shrinking six columns.
+	local grid = not traced and not compact and not p.small
+	local function columns_for(w)
+		local cells = {}
+		for i, kind in ipairs(MATRIX) do
+			local label = kind == "mcp" and "MCP" or KIND_NAMES[kind]
+			cells[i] = ui.text{key = kind, w and tostring(w.counts[kind] or "–") or label,
+				tabular = w ~= nil, w = kind == "extensions" and 86 or kind == "prompts" and 70 or 52, justify = "center", tone = "secondary"}
+		end
+		return ui.row{key = "columns", gap = 4, table.unpack(cells)}
+	end
 	local function matrix_row(w)
 		local counts = {}
 		for _, kind in ipairs(MATRIX) do
-			if w.counts[kind] then counts[#counts + 1] = KIND_NAMES[kind] .. " " .. w.counts[kind] end
+			if not grid and w.counts[kind] then counts[#counts + 1] = KIND_NAMES[kind] .. " " .. w.counts[kind] end
 		end
 		local state = traced and (not w.trace and "Unavailable" or w.trace.on and "On" or "Off") or w.active .. " enabled"
 		local source = traced and (w.trace and w.trace.source or "Not reported") or table.concat(counts, " · ")
@@ -241,7 +253,8 @@ local function overview(p, st, compact)
 			ui.column{key = "workspace", gap = 4, w = "grow",
 				ui.row{key = "title", gap = 8, align = "center",
 					ui.text{key = "name", w.label, weight = "medium", elide = "end", w = "grow"}, ui.text{key = "state", state}},
-				ui.text{key = "host", host .. (source ~= "" and " · " .. source or ""), tone = "secondary", wrap = true}}}
+				ui.text{key = "host", host .. (source ~= "" and " · " .. source or ""), tone = "secondary", wrap = true}},
+			grid and columns_for(w) or false}
 	end
 	-- Search and filter the full registry, but resolve counts and construct
 	-- cells only for the current page and the inspected workspace.
@@ -309,11 +322,11 @@ local function overview(p, st, compact)
 	local back = p.project and p.project.label or "Sessions"
 	if p.session ~= "" then back = back .. " · " .. p.session end
 	local main = N(ui.column, {key = "overview", w = "grow", h = "grow", bg = "bg_app"},
-		kit.toolbar{key = "head", label = "Workspace navigation", pad = {0, 12}, min_h = 48, bg = "bg_sidebar",
+		kit.toolbar{key = "head", label = "Workspace navigation", wrap = false, pad = {0, 12}, min_h = 48, bg = "bg_sidebar",
 			ui.icon{key = "icon", name = "sliders", fg = "accent"}, kit.title{key = "title", label = "All workspace tools", w = "grow", min_w = 144},
 			kit.button{key = "library", label = p.inventory and "← Back" or "‹ Tool library", intent = "quiet", ui.tooltip{key = "tip", back},
 				on_press = p.inventory and deck.act("set_left_tab", {tab = "sessions", keep_layout = true}) or ui.intent("overview")},
-			selected and kit.icon_button{key = "inspect", label = "Toggle workspace details", icon = "sidebar_right", selected = show, on_press = toggle} or false},
+			selected and not show and kit.icon_button{key = "inspect", label = "Toggle workspace details", icon = "sidebar_right", on_press = toggle} or false},
 		ui.row{key = "tabs", gap = 4, pad = {4, 12}, wrap = true, table.unpack(tabs)}, ui.separator{key = "line"},
 		N(ui.column, {key = "body", grow = 1, pad = compact and 8 or 16, gap = 8},
 			ui.text{key = "hint", "Compare enabled tools or choose a tool to trace overrides.", tone = "secondary", wrap = true},
@@ -322,7 +335,10 @@ local function overview(p, st, compact)
 			pages > 1 and ui.row{key = "workspace-pages", align = "center", gap = 4, wrap = true,
 				ui.text{key = "page", page .. " / " .. pages, tone = "secondary", w = "grow"},
 				turn("first", "First", 1), turn("previous", "Previous", page - 1), turn("next", "Next", page + 1), turn("last", "Last", pages)},
-			ui.scroll{key = "matrix", grow = 1, gap = 8, kit.section{key = "labels", label = "Workspaces", count = #spaces},
+			ui.scroll{key = "matrix", grow = 1, gap = 8,
+				ui.row{key = "labels", w = "grow", gap = 8, pad = {0, 8}, align = "center",
+					ui.text{key = "label", "Workspaces", weight = "semibold", w = "grow"},
+					ui.text{key = "count", tostring(#spaces), tone = "secondary"}, grid and columns_for() or false},
 				#rows == 0 and kit.feedback{key = "empty", label = "No matching workspaces", kind = "no_matches", action = kit.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}} or false,
 				ui.column{key = "workspaces", w = "grow", gap = 4, table.unpack(rows)}}))
 	if compact and show then return inspector(selected) end
@@ -362,17 +378,16 @@ end
 local function master(p, st, t, project, active)
 	local r = (project or p.settings) and t.here or t.global or {}
 	local pick = ui.intent("select", {id = t.id})
-	return N(ui.column, {key = "tool:" .. t.id, w = "grow", gap = 4, pad = 8, radius = "radius.md", selected = active, bg = active and "sel" or nil, on_press = pick},
-		ui.row{key = "head", gap = 8, align = "center",
-			ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "text_secondary"},
-			ui.column{key = "title", gap = 4, w = "grow",
-				ui.text{key = "name", t.name, weight = "medium", elide = "end"},
-				ui.text{key = "scope", (KIND_NAMES[t.kind] or t.kind) .. " · " .. (t["local"] and "Project" or "Global"), tone = "secondary", wrap = true}},
-			t.locked and ui.badge{key = "locked", "Locked", tone = "secondary"} or not r.on and t.global and ui.text{key = "indicator", "Off", tone = "secondary"} or false},
-		project and ui.row{key = "status", gap = 8, wrap = true,
-			ui.text{key = "source", r.source or "Not reported", tone = "secondary"},
-			ui.text{key = "runtime", RUNTIME_NAMES[r.runtime] or r.runtime or "Not verified", tone = RUNTIME_TONES[r.runtime] or "secondary", wrap = true}},
-		not project and not p.settings and controls(p, t))
+	return kit.list_row{key = "tool:" .. t.id, pad = 8, radius = "radius.md", selected = active, bg = active and "sel" or nil, on_press = pick, align = "start",
+		leading = ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "text_secondary"},
+		content = N(ui.column, {key = "copy", w = "grow", gap = 4},
+			kit.list_row{key = "head", content = ui.text{key = "name", t.name, weight = "medium", elide = "end", w = "grow"},
+				trailing = t.locked and ui.badge{key = "locked", "Locked", tone = "secondary"} or not r.on and t.global and ui.text{key = "indicator", "Off", tone = "secondary"} or false},
+			ui.text{key = "scope", (KIND_NAMES[t.kind] or t.kind) .. " · " .. (t["local"] and "Project" or "Global"), tone = "secondary", wrap = true},
+			project and ui.row{key = "status", gap = 8, wrap = true,
+				ui.text{key = "source", r.source or "Not reported", tone = "secondary"},
+				ui.text{key = "runtime", RUNTIME_NAMES[r.runtime] or r.runtime or "Not verified", tone = RUNTIME_TONES[r.runtime] or "secondary", wrap = true}},
+			not project and not p.settings and controls(p, t))}
 end
 
 local function detail(p, st, t, compact)
@@ -563,7 +578,7 @@ return ui.component{
 		return {items = items, error = c.error, caps = t.caps or {}, adapters = t.adapters or {}, defs = defs, review = review,
 			compare = t.compare or {}, undo = t.undo or {}, exts = exts, docks = (v.workspaces or {}).docks or {}, projects = (v.workspaces or {}).items or {},
 			project = project, shared = (t.instructions or {}).shared or {}, local_user = local_user, edit_path = ((reply.data or {}).edit or {}).path,
-			web = not local_user, manage = s.can_manage_tools ~= false, host = (v.status or {}).host_name or "Deckhand host", settings = settings, inventory = (v.status or {}).left_tab == "inventory" and not settings,
+			small = v.client.width_class ~= "wide", web = not local_user, manage = s.can_manage_tools == true, host = (v.status or {}).host_name or "Deckhand host", settings = settings, inventory = (v.status or {}).left_tab == "inventory" and not settings,
 			machines = (v.workspaces or {}).machines or {}, session = (v.tabs or {}).session_title or ""}
 	end,
 	render = function(p, st, ctx)

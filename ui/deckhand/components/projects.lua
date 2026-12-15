@@ -13,7 +13,7 @@ local function new_menu(p, compact, close)
 	local rows = {}
 	local function row(key, label, icon, action)
 		rows[#rows + 1] = k.menu_item{key = key, label = label, icon = icon, min_h = compact and 44 or 32,
-			w = "grow", clip = true, desc = not compact and "⌘" .. (#rows + 1) or nil, disabled = not action, on_press = action}
+			w = "grow", clip = true, desc = action and not compact and "⌘" .. (#rows + 1) or nil, disabled = not action, on_press = action}
 	end
 	local function start(project, chat)
 		if not project then return end
@@ -131,10 +131,10 @@ local function view(p, st, compact)
 	end
 	if compact or not p.left then return ui.column{key = "overlay", dialog} end
 	return ui.column{key = "links",
-		k.button{intent = "quiet", justify = "start", key = "open:projects", icon = "folder", label = "Projects", desc = tostring(p.projects), w = "grow",
+		k.button{intent = "quiet", justify = "start", key = "open:projects", icon = "folder", label = "Projects", desc = p.projects > 0 and tostring(p.projects) or nil, w = "grow",
 			on_press = ui.intent("open", {mode = "projects", serial = p.serial})},
 		ui.row{key = "chat_links", gap = 4,
-			k.button{intent = "quiet", justify = "start", key = "open:chats", icon = "chat", label = "Chats", desc = tostring(p.chats), w = "grow",
+			k.button{intent = "quiet", justify = "start", key = "open:chats", icon = "chat", label = "Chats", desc = p.chats > 0 and tostring(p.chats) or nil, w = "grow",
 				on_press = ui.intent("open", {mode = "chats", serial = p.serial})},
 			k.icon_button{key = "open:new_chat", icon = "plus", label = "New chat", disabled = not p.chat,
 				on_press = p.chat and ui.intent("open", {mode = "new_chat", serial = p.serial}) or nil}}, dialog}

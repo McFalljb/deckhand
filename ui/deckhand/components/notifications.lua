@@ -1,7 +1,7 @@
 -- A notification is a destination, not permission to move control.
 local k = ui.kit
 local KIND = {finished = "Finished", waiting = "Waiting for you", error = "Error", exited = "Exited", job = "Job", update = "Update"}
-local ICON = {finished = "check", waiting = "mark_waiting", error = "mark_error", exited = "mark_exited", job = "clock", update = "refresh"}
+local ICON = {finished = k.status_icon("success"), waiting = k.status_icon("waiting"), error = k.status_icon("error"), exited = k.status_icon("stopped"), job = "clock", update = "refresh"}
 
 local function view(p, st, compact)
 	local rows = {}

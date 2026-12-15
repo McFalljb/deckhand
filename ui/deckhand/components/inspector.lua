@@ -2,7 +2,7 @@
 -- information in the desktop right column and, on a phone, the Study 03 pull-up Inspector
 -- (collapsed: a dot and counts; peek: short summaries; expanded: every section). Sections, each
 -- folding on its own: Needs you (pending confirmations as the protected native approval: Odin
--- draws and answers it, Lua never sees its token; waiting as the native attention mark),
+-- draws and answers it, Lua never sees its token; waiting as a counted Next action),
 -- Questions (an agent's action items: choices and a reply draft of their own, never the
 -- terminal's), Todos, Crew (subagents: status, model, reply, pause and stop, through the row's
 -- own actions: panel.action, which asks to confirm where the row says so), Background shells,
@@ -89,8 +89,8 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 		return ui.text{key = rkey, label, tone = "muted", wrap = true, pad = {2, 4}}
 	end
 	local done = r.badge == "done" or r.tone == "success"
-	local icon = sec == "shells" and "file_shell" or done and "check" or
-		(r.badge == "waiting" and "alert" or (r.badge == "running" or r.badge == "working") and "clock" or "mark_idle")
+	local state_icon = done and "success" or r.badge == "running" and "working" or r.badge
+	local icon = sec == "shells" and "file_shell" or k.status_icon(state_icon and state_icon ~= "" and state_icon or "idle")
 	local elapsed = sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+m%s*%d+s)")
 		or (sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+s)%f[%W]"))
 	local status = r.badge and r.badge:gsub("^%l", string.upper)
@@ -265,8 +265,9 @@ local function natives(p)
 	for _, c in ipairs(p.confirmations) do
 		kids[#kids + 1] = ui.native{key = "confirm:" .. c.id, kind = "approval", ref = "confirmation:" .. c.id, label = c.summary}
 	end
-	if p.waiting > 0 then
-		kids[#kids + 1] = ui.native{key = "attention", kind = "attention", ref = "attention:waiting", label = p.waiting .. " waiting for you"}
+	if p.mode == "sessions" and p.session ~= 0 and p.waiting > 0 then
+		kids[#kids + 1] = k.button{key = "attention", label = "Needs you · " .. p.waiting, icon = k.status_icon("waiting"),
+			w = "grow", justify = "start", on_press = deck.act("next_needing_you"), ui.tooltip{key = "tip", "Next session that needs you"}}
 	end
 	return kids
 end
@@ -311,7 +312,7 @@ local function header(p, compact)
 	return ui.column{key = "header", min_h = 48, pad = {8, 12}, gap = 4, bg = fill,
 		ui.row{key = "address", w = "grow", gap = 4, align = "center",
 			ui.text{key = "title", title, fg = fg, weight = "semibold", grow = 1, elide = "end"},
-			not compact and k.icon_button{key = "settings", label = "Open Settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})} or false,
+			not compact and p.mode ~= "atlas" and k.icon_button{key = "settings", label = "Open Settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})} or false,
 			not compact and not p.sheet and k.icon_button{key = "hide_inspector", label = "Hide Inspector", icon = "sidebar_right", on_press = deck.act("set_layout", {right_open = false})} or false},
 		p.offline and k.status{key = "offline", state = "offline", label = "Offline · " .. p.offline} or session and ui.row{key = "subtitle", gap = 8, align = "center", wrap = true,
 			a and k.status{key = "activity", state = activity(a)} or ui.text{key = "scope", "Session panels", tone = "secondary"},
@@ -349,6 +350,7 @@ local function job_details(p, compact)
 				k.button{key = "edit_form", label = "Edit job…", intent = "quiet", on_press = {kind = "native", action = "job_form_load", args = args}},
 			not compact and k.button{key = "edit", label = p.web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
 			k.button{key = "delete", label = "Delete job…", intent = "danger", disabled = j.running, on_press = deck.act("job_delete", args)}},
+		j.running and ui.text{key = "delete_help", "Stop the run before deleting this job.", tone = "secondary", wrap = true} or false,
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"} or false,
 		(j.last_headline or "") ~= "" and ui.text{key = "last", j.last_headline, wrap = true} or false,
 		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = "Last report →", intent = "quiet", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
@@ -377,7 +379,8 @@ local function workspace_details(p)
 		rows[2] = k.card{key = "document", w = "grow",
 			ui.text{key = "name", name, weight = "medium", elide = "middle"},
 			ui.text{key = "counts", #p.docs .. " open · " .. p.dirty .. " unsaved", tone = "secondary", wrap = true}}
-		if changes then return ui.column{key = "details", pad = {12, 0}, gap = 8, table.unpack(rows)} end
+		-- The editor's Outline owns code navigation. Markdown has no Outline toggle.
+		if not d or d.kind ~= "markdown" or #p.symbols == 0 then return ui.column{key = "details", pad = {12, 0}, gap = 8, table.unpack(rows)} end
 		rows[3] = k.section{key = "outline", label = "Outline"}
 		for i, sym in ipairs(p.symbols) do
 			-- Up to 2,000 symbols: keep each row to one IR node.
@@ -385,7 +388,6 @@ local function workspace_details(p)
 				label = sym.name .. "  ·  " .. sym.line .. (sym.kind and "  ·  " .. sym.kind or ""),
 				pad = {4, 4, 4, 4 + 8 * math.min(4, sym.depth or 0)}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
 		end
-		if #p.symbols == 0 then rows[#rows + 1] = ui.text{key = "none", "No outline", w = "grow", justify = "center", pad = 12, tone = "secondary"} end
 	else
 		rows[1] = ui.text{key = "project", p.project, weight = "semibold"}
 		rows[2] = ui.text{key = "count", enabled(p), tone = "secondary", wrap = true}
@@ -423,7 +425,7 @@ local function sections(p, st, s, counts, compact)
 	end
 	local kids = {}
 	if p.mode == "atlas" then
-		local h = p.health
+		local h = p.atlas.status or {}
 		kids[1] = ui.column{key = "atlas_health", pad = 12, gap = 10, bg = "atlas_bg", border = "atlas_line", radius = "radius.md",
 			ui.row{key = "status", gap = 6,
 				ui.text{key = "title", "Atlas", fg = "atlas_accent", weight = "semibold", grow = 1}},
@@ -432,7 +434,7 @@ local function sections(p, st, s, counts, compact)
 					on_press = p.web and deck.act("agent_model_picker", {}) or {kind = "native", action = "agent_model", args = {}},
 					ui.tooltip{key = "tip", "Change the model: pi's model selector ⌃L"}},
 				ui.text{key = "name", (h.model or "") ~= "" and h.model or "Default", w = "grow", clip = true, tone = "muted"}},
-			ui.button{key = "inbox", label = (h.pending_proposals or 0) .. " proposals in Inbox →", fg = "atlas_accent",
+			ui.button{key = "inbox", label = (h.pending_proposals or p.atlas.pending or 0) .. " proposals in Inbox →", fg = "atlas_accent",
 				on_press = p.web and deck.act("set_home", {open = true}) or {kind = "native", action = "atlas_tab_inbox", args = {}}}}
 	end
 	local function add(id, list, extra)
@@ -538,7 +540,7 @@ local function pick(v)
 	local r = (v.window or {}).request or {}
 	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
 	return {answer = answer_request, sheet = (v.client.width_class or "wide") ~= "wide", offline = offline, agent = agent, tab = tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
-		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
+		symbols = files.outline_symbols or {}, atlas = mode == "atlas" and v.atlas or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
 		panel_actions = (st.allowed or {})["panel.action"] == true,
 		agents = agents, usage_host = st.host_name or "This Mac", usage = us.items or {}, usage_folded = us.folded, project = project, tools_on = on, web = web}
@@ -568,7 +570,7 @@ return ui.component{
 			ui.badge{key = "unread", total > 0 and (total .. " need you") or "Inspector", tone = "accent", live = "polite"},
 			counts.todo_all > 0 and ui.badge{key = "todo", counts.todo_done .. "/" .. counts.todo_all, tone = "secondary"} or false,
 			counts.crew > 0 and ui.badge{key = "crew", counts.crew .. " crew", tone = "secondary"} or false,
-			counts.questions > 0 and ui.badge{key = "questions", counts.questions .. " questions", tone = "waiting"} or false,
+			counts.questions > 0 and ui.badge{key = "questions", counts.questions .. " questions", fg = "question"} or false,
 			ui.spacer{key = "gap", grow = 1},
 			st.size ~= "collapsed" and ui.button{key = "collapse_sheet", label = "Collapse", on_press = ui.intent("size", {size = "collapsed"})} or false,
 			st.size ~= "expanded" and ui.button{key = "expand", label = st.size == "collapsed" and "Peek" or "Expand",

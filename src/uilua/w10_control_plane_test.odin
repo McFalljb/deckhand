@@ -88,7 +88,7 @@ w10_registry :: proc(t: ^testing.T) -> []W10_Row {
 @(private = "file")
 w10_settings_json :: proc(rows: []W10_Row, over: map[string]string = nil) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"theme":"graphite","appearance":"system","count":%d,"items":[`, len(rows))
+	fmt.sbprintf(&b, `{{"theme":"graphite","appearance":"system","can_manage_tools":true,"count":%d,"items":[`, len(rows))
 	for r, i in rows {
 		if i > 0 do strings.write_byte(&b, ',')
 		fmt.sbprintf(&b, `{{"id":%q,"section":%q,"card":%q,"label":%q,"hint":%q,"keywords":%q,"kind":%q,"command":%q,"ext":%q,"action":"","badge":"","this_mac_only":%v,"read_only":false,"choices":[`,
@@ -663,6 +663,7 @@ w10_tool_library :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, first_key(tr, "tool:prompt:fix") == 0, "a tool neither on nor chosen here is not")
 	runtime := texts_in(tr, "list", "runtime")
+	testing.expect(t, find_in(tr, "tool:skill:review", "copy") != 0 && find_in(tr, "copy", "runtime") != 0, "project tool details share the title column")
 	for r in ([]string{"Reload pending", "Loaded", "Restart required", "Managed by the harness", "Unavailable"}) do testing.expectf(t, has(runtime, r), "runtime %q: %v", r, runtime)
 	sources := texts_in(tr, "list", "source")
 	for s in ([]string{"workspace", "template", "external", "lock"}) do testing.expectf(t, has(sources, s), "source %q: %v", s, sources)
@@ -785,6 +786,7 @@ w10_agent_access :: proc(t: ^testing.T) {
 	if !w10_start(t, &h, &pkg, "deckhand.agent_access") do return
 	tr := &h.profiles[0].tree
 	states := texts_in(tr, "deckhand.agent_access", "state")
+	testing.expect(t, has(texts_in(tr, "grant:1", "used"), "Last use: Not reported"), "ignore epoch placeholder")
 	for s in ([]string{"Active", "Paused", "Suspended"}) do testing.expectf(t, has(states, s), "%s grant: %v", s, states)
 	testing.expect(t, find_in(tr, "grant:1", "pause") != 0 && find_in(tr, "grant:1", "resume") == 0, "active: Pause")
 	testing.expect(t, find_in(tr, "grant:2", "resume") != 0 && find_in(tr, "grant:2", "pause") == 0, "paused: Resume")
@@ -961,6 +963,13 @@ workspace_inventory_management :: proc(t: ^testing.T) {
 	w10_view(&h, "workspaces", `{"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"}]}`)
 	w10_view(&h, "status", `{"left_tab":"inventory"}`)
 	tr := &h.profiles[0].tree
+	testing.expect(t, .Wrap not_in tr.nodes[find_in(tr, "overview", "head")].flags, "inventory toolbar centers its title as one row")
+	for kind in ([]string{"skills", "mcp", "subagents", "prompts", "extensions", "mods"}) {
+		label := tr.nodes[find_in(tr, "labels", kind)]
+		cell := tr.nodes[find_in(tr, "project:2", kind)]
+		testing.expectf(t, label.layout.w.v > 0 && label.layout.w.v == cell.layout.w.v && label.layout.justify == cell.layout.justify, "matching count column: %s", kind)
+	}
+	testing.expect(t, first_key(tr, "inspect") == 0 && first_key(tr, "hide") != 0, "single workspace details toggle")
 	for key in ([]string{"project:2", "choose", "choice:skill:review", "filter:Overrides", "manage"}) {
 		press(t, &h, 0, first_key(tr, key), key)
 	}
@@ -989,6 +998,7 @@ w10_tool_sharing :: proc(t: ^testing.T) {
 	w10_view(&h, "window", `{"last_result":{"seq":1,"command":"skill_list","ok":true,"data":{"edit":{"name":"check","path":"/skills/check/SKILL.md","version":3,"hash":"original","description":"Test","text":"Steps","harnesses":["pi"],"projects":["/old"],"project_roots":{"/branch":"/harbor"}}}}}`)
 	tr := &h.profiles[0].tree
 	testing.expect(t, .No_Dismiss in tr.nodes[find_in(tr, "deckhand.tool_editor", "deckhand.tool_editor")].flags && first_key(tr, "close") == 0, "protect skill drafts")
+	testing.expect(t, first_key(tr, "dialog_close") != 0, "guarded exit in the editor header")
 	if !press(t, &h, 0, first_key(tr, "sharing"), "skill sharing") do return
 	for key in ([]string{"project:3", "project:4", "project:5", "project:6"}) do testing.expectf(t, first_key(tr, key) == 0, "%s is not a distinct local project", key)
 	press(t, &h, 0, first_key(tr, "unavailable:1"), "remove moved project")
@@ -1029,6 +1039,7 @@ w10_tool_sharing :: proc(t: ^testing.T) {
 	w10_view(&h, "window", `{"last_result":{"seq":7,"command":"skill_list","ok":true,"data":{"edit":{"name":"check","path":"/skills/check/SKILL.md","version":7,"text":"Last good"}}}}`)
 	w10_view(&h, "window", `{"last_result":{"seq":8,"command":"skill_list","ok":false,"error":"read failed","data":{"edit":{"path":"/skills/check/SKILL.md","text":"Not a valid read"}}}}`)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[first_key(tr, "tool-source")].text), "Last good")
+	testing.expect(t, tr.nodes[first_key(tr, "footer")].layout.justify == 3, "failed editor actions end-aligned")
 	testing.expect(t, first_key(tr, "tool-save") == 0 || .Disabled in tr.nodes[first_key(tr, "tool-save")].flags)
 	press(t, &h, 0, first_key(tr, "retry"), "retry read")
 	testing.expect(t, effect_has(&h, `"action":"skill_list"`, `"edit_path":"/skills/check/SKILL.md"`))
@@ -1173,6 +1184,9 @@ w10_browser_instructions_and_templates :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.instructions", "deckhand.templates", "deckhand.settings_skills") do return
 	// A native hub is not local just because it renders on macOS.
+	w10_view(&h, "settings", `{}`)
+	tr_missing := &h.profiles[0].tree
+	for key in ([]string{"new", "sync", "unlink"}) do testing.expectf(t, .Disabled in tr_missing.nodes[find_in(tr_missing, "deckhand.templates", key)].flags, "%s needs a reported capability", key)
 	w10_view(&h, "settings", `{"can_manage_tools":false}`)
 	w10_view(&h, "status", `{"host_name":"Studio"}`)
 	for comp in ([]string{"deckhand.templates", "deckhand.instructions"}) do testing.expect(t, has(texts_in(&h.profiles[0].tree, comp, "here"), "Edit at your Mac · Studio"))

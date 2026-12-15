@@ -212,6 +212,7 @@ waveb_dock_close_discards_review :: proc(t: ^testing.T) {
 			}
 			form := dd_under(tr, tr.root, "deckhand.dry_dock_create")
 			testing.expect(t, .No_Dismiss in tr.nodes[dd_key(tr, direct ? "overlay:dry_dock" : "dialog")].flags, "protect both creation routes")
+			testing.expect(t, dd_under(tr, form, "dialog_close") != 0, "both wizard routes have a close button")
 			testing.expect(t, form != 0 && tr.nodes[form].layout.w.kind == .Grow, "wizard fits its parent dialog")
 			testing.expect(t, dd_under(tr, form, "setup") != 0 && dd_under(tr, form, "row:1") == 0 && dd_under(tr, form, "create") == 0, "fresh setup, no abandoned rows or creation")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[dd_under(tr, form, "name")].text), "")
@@ -333,7 +334,10 @@ dry_dock_yard_sessions :: proc(t: ^testing.T) {
 		dd_fire(t, &h, p, "change", `{"value":"API codex"}`, "dry_docks", "query")
 		testing.expect(t, dd_key(tr, "dock:harbor") != 0 && dd_key(tr, "dock:beacon") == 0, "search includes other sessions' agents")
 		dd_fire(t, &h, p, "change", `{"value":""}`, "dry_docks", "query")
+		if web && p == PROFILE_DESKTOP do testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, yard, "banner")), "preview here"), "desktop web wizard is a preview")
 		card := dd_key(tr, "card:dock:harbor")
+		wb_token(t, tr, tr.nodes[card].style.bg, "dock_sel")
+		wb_token(t, tr, tr.nodes[dd_under(tr, card, "pick:harbor")].style.bg, "dock_sel")
 		for text in ([]string{"Claude Code", "api", "Review", "Payment", "Resume"}) do testing.expect(t, strings.contains(dd_texts(tr, card), text), text)
 		dd_fire(t, &h, p, "press", "", "dock_inspector", "resume")
 		dock_resume_sent(t, &h, `{"action":"focus_session","args":{"session":5},"kind":"core"}`)

@@ -83,7 +83,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   status and model; select a worker for **Reply**, **Pause** and **Stop** where its row offers them),
   **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
   project tools) and the notifications. **Context** beside the session tabs reveals the Inspector, even when it's
-  already open. Its pinned heading follows the selected tab. **Process: Running** means a process
+  already open. **Needs you** in the session Inspector shows the waiting count when nonzero.
+  Choose it to go to the **Next session that needs you**. The pinned heading follows the selected tab. **Process: Running** means a process
   is alive, not necessarily working. On a shell, the panels below it cover the whole session.
   If a remote machine goes offline, **Last reported** shows its last known activity and
   process state. The Mac shows **Output unavailable** in place of the terminal. Choose
@@ -111,8 +112,9 @@ column (on the Mac and in a browser) with **Update**, **Later**, **Skip** and, o
 The palette (⌘K), **New…** (⌘N; ⇧⌘N starts a project session), **Fleet**, **Usage**, the bell's notifications and
 **Edit UI** open as dialogs over the window. On the Mac, text wraps to the popup’s width as
 soon as it opens. To close the top popup, click outside it, click
-**×** (**Close**), or press **Esc**. Forms that protect a draft omit the × and ignore outside
-clicks. ⌘T opens a shell tab in the session on screen. New-tab shortcuts close Settings first,
+**×** (**Close**), or press **Esc**. Forms that protect a draft ignore outside clicks.
+In **New job…**, **Create Dry Dock** and the tool editor, × takes the same path as Cancel or Back,
+including any unsaved-changes prompt. ⌘T opens a shell tab in the session on screen. New-tab shortcuts close Settings first,
 except when a form has unsaved input or a decision is pending. Finish or cancel it first.
 On macOS the window's traffic
 lights sit to the left of **The Bridge** in the header.
@@ -1280,7 +1282,8 @@ full local history without leaving the yard.
 
 Choose **Create Dry Dock** in the yard, **New…**, **Projects** or the command palette (⌘K).
 **Try an example** prefills a two-folder setup without creating anything. You can also start
-from a saved **Template**. Press Esc to discard the draft.
+from a saved **Template**. Press Esc to discard the draft. In a desktop browser, both buttons
+open a preview (“Opens a preview here · create and edit at your Mac · Studio” for a Mac named Studio).
 
 **Step 1.** Name the dock. Choose **Projects** or enter a full path in **Folders**. Each folder gets an
 alias (its name inside the dock: letters, digits, `.`, `-` and `_`) and a connection method.
@@ -2359,6 +2362,9 @@ project when no session is open. Use **Session** to go back.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).
 - **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.
+  If **No file matches**, choose **Clear filters**. With no files yet, the editor prompts you to
+  **Create a file in Explorer to get started.** With no project, **Open a project to browse files.**
+  When creating or renaming a file, check **File or folder name** for errors before submitting.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
   visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead.
   The match count sits above the results. Each match shows the file and line; Enter opens the first.
@@ -2539,7 +2545,7 @@ run in progress. **Edit limits…** opens the limits and safety stops. **Save li
 only the changed values together. **Cancel** or Esc discards those changes.
 
 Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free for each remaining
-area (`set_safety_dial`). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
+area (`set_safety_dial`). A paired browser shows the levels read-only, with the selected level named beside each dial (for example, **Current: Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
 choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
 
@@ -2586,7 +2592,7 @@ open **All workspace tools**, select the workspace, and choose **Manage tools** 
 
 In **Project tools**, select a tool and choose **Inherit**, **On** or **Off** in its details.
 **Filters** includes harness and status choices. Use **Clear filters** after an empty search.
-**All workspace tools** lists enabled counts by kind; choose a tool to trace its source.
+**All workspace tools** compares enabled counts by kind (Skills, MCP, Crew, Prompts, Extensions and Mods); choose a tool to trace its source.
 
 For Crew, **Prompt** edits the instructions without replacing the profile’s configuration.
 **Profile** sets the description, model, thinking, mode, tools, skills and MCP servers.
@@ -3317,6 +3323,7 @@ written. Undo never approves more permissions than the mod has now: such a versi
 approval. An agent is one Claude or Codex account; tabs on the default account get access only in
 the projects you name. A Strict Safety Dial makes agents only propose there, whatever access they
 have.
+**Last use: Not reported** means no reliable date was supplied for a grant.
 Choose **Pause access**, **Resume access**, **Narrow…** or **Revoke access** under a grant (`grant_pause`, `grant_narrow`, `grant_revoke`);
 revoking stops further edits at once, survives a restart and undoes nothing by itself. If you undo
 too many of one agent's changes, only that access is suspended, never your other mods.
@@ -3690,6 +3697,7 @@ The group is only for showing: it never changes where or how a job runs (`folder
 **Running** describes the current run. **Paused** describes future starts; both can appear
 beside the name. In a project, click the name to reveal details, **Enabled**, **Edit job…**,
 **Edit note** (**Open note** on web), **Reassign owner…**, **Delete job…** and run history.
+**Delete job…** is disabled during a run. Stop the run before deleting this job.
 Use **Open last report** to read the report. **Clear filters** returns to all jobs.
 
 ### The job sheet
@@ -4444,7 +4452,7 @@ What the browser draws itself:
   shows another worktree, switch it to the project checkout first. The shared file and
   applying instructions stay on the Mac. The palette can open existing project pi and Claude
   settings files (create missing ones in Files first) and **Edit UI…** for inspection. Setup templates **Apply · Live**,
-  **Apply · Pinned**, **Unlink project**, **Sync** and **Save** require the Mac.
+  **Apply · Pinned**, **Unlink project**, **Sync**, **Save setup…** and **Save** require the Mac.
   In Settings → Harnesses → Templates, review each tool before applying. Live links follow edits;
   pinned links keep the chosen revision. Sync updates all listed Live projects, not local overrides.
   Unlink keeps the choices as the project's own.

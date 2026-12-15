@@ -2,6 +2,7 @@
 local k = ui.kit
 
 local function view(p, st, compact)
+	if p.setup then return ui.column{key = "welcome", grow = 1} end
 	local recent = {}
 	for _, x in ipairs(p.recent) do
 		recent[#recent + 1] = k.list_row{key = "recent:" .. x.id, label = (x.title or "") ~= "" and x.title or "Untitled session",
@@ -16,7 +17,7 @@ local function view(p, st, compact)
 		ui.scroll{key = "content", w = "grow", max_w = 520,
 		k.card{key = "card", w = "grow", pad = compact and 12 or 24, gap = 12,
 			ui.row{key = "brand", w = "grow", gap = 8, align = "center",
-				not p.setup and ui.icon{key = "icon", name = "deckhand", w = 64, h = 64} or false,
+				ui.icon{key = "icon", name = "deckhand", w = 64, h = 64},
 				k.title{key = "title", label = "Welcome to Deckhand", w = "grow"}},
 			ui.text{key = "subtitle", "Start a session in a project, or chat outside a project.", tone = "secondary", wrap = true},
 			k.toolbar{key = "actions", label = "Start work",
@@ -57,7 +58,7 @@ return ui.component{
 				if i <= 3 then table.insert(recent, i, x); recent[4] = nil end
 			end
 		end
-		return {mac = mac, setup = (v.status or {}).focus_widget == "setup",
+		return {mac = mac, setup = (v.status or {}).focus_widget == "setup" and (mac or (v.window or {}).setup ~= nil),
 			can_open = mac and ws.open_folder ~= false, host = ws.host or "Deckhand host",
 			projects = projects, selected = projects[ws.selected] and ws.selected, recent = recent}
 	end,

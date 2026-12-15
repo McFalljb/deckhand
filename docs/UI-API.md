@@ -127,23 +127,28 @@ nonempty `label` and stable `key`. Supply real actions; there are no implicit co
 Examples below use `local k = ui.kit` and intents supplied by the calling component.
 
 - `ui.kit.button`: `intent` is `primary`, `secondary` (default), `quiet` or `danger`.
+  `selected_bg` overrides the selected fill for non-primary controls.
   `dense` selects a 28-point desktop minimum instead of 30. `loading` disables the action;
   supply the in-progress label. `k.button{key="save", label="Save", intent="primary", on_press=ui.intent("save")}`.
 - `ui.kit.icon_button`: same, quiet by default, requires `icon`; keeps the name as a tooltip and
   accessible label. `k.icon_button{key="more", label="More actions for Nightly", icon="more", on_press=ui.intent("menu")}`.
 - `ui.kit.list_row`: a selectable button with optional `icon`, `secondary`, trailing `meta` and a
-  `status` node. Optional `title_elide` and `secondary_elide` take `"end"` or `"middle"` independently,
+  `status` node. Use `leading` for a monogram and `trailing` for a badge or actions. For a row
+  with its own controls, supply a growing `content` node instead of `label`; the result is a
+  non-wrapping `ui.row`, not a button. Optional `title_elide` and `secondary_elide` take `"end"` or `"middle"` independently,
   as for `ui.text`. Omit either to keep normal clipping on that line.
   `k.list_row{key="report", label="Report", secondary="Daily", meta="5m", selected=true, on_press=ui.intent("open")}`.
 - `ui.kit.status`: glyph + text. `k.status{key="state", state="working"}`. States: `working`,
   `waiting`, `question`, `approval`, `error`, `blocked`, `ready`, `idle`, `stopped`, `offline`,
   `success`, `unknown` (fallback). Optional `label` and `icon` override the defaults. This is
   a status, never an approval control.
+- `ui.kit.status_icon`: returns the glyph name for a status, not a control. Use beside a visible
+  status label, e.g. `ui.icon{key="glyph", name=k.status_icon("working")}`.
 - `ui.kit.title`: `k.title{key="title", label="Reports"}`. Use once, not below a dialog title.
 - `ui.kit.section`: `k.section{key="recent", label="Recent work", count=3, action=more}`
   (`action` is an optional trailing node).
 - `ui.kit.key_value`: `k.key_value{key="owner", label="Owner", value="Studio", stacked=true}`.
-  Use `label_w` to align a group (default 96), or `stacked` on narrow panels.
+  Use `label_w` to align a group (default 96), or `stacked` on narrow panels. `trailing` adds a node after the value.
 - `ui.kit.field`: wraps a normal field, retaining its key and events. The label, `help` and
   `error` stay beside it. `k.field{key="name", label="Name", value=st.name, help="Required", error=st.error, on_change=ui.intent("edit")}`.
 - `ui.kit.feedback`: `k.feedback{key="state", kind="mac", label="Choose a folder", host=p.host}`
@@ -151,13 +156,19 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   `error`, `unavailable`. Supply a specific message in `label`, optional `detail` and a real
   `action` node when available. Keep the previous list while refreshing.
 - `ui.kit.card`: `k.card{key="facts", w="grow", owner, schedule}`. Neutral raised column.
+- `ui.kit.banner`: `k.banner{key="update", icon, message, retry}`. A full-width status row,
+  at least 46 high, with centered children and no row wrapping. Give the message `w="grow"`
+  and `wrap=true`; `gap` defaults to 8.
 - `ui.kit.toolbar`: `k.toolbar{key="actions", label="Report actions", justify="end", cancel, save}`.
   Wraps unless `wrap=false`. `gap` defaults to 8. Put the primary last.
 - `ui.kit.menu_item`: `k.menu_item{key="remove", label="Remove…", intent="danger", on_press=ui.intent("remove")}`.
 - `ui.kit.menu`: `k.menu{key="row_menu", label="Report actions", on_toggle=ui.intent("dismiss"), remove}`.
   Use a named button and/or `on_context` to open it; existing provider layering rules apply.
+- `ui.kit.dialog_header`: `k.dialog_header{label="Edit report", close=ui.intent("cancel")}`.
+  A heading with optional `leading` and `trailing` nodes and a required Close action. Pass as
+  `header` to a `dismiss=false` kit dialog to keep × without accepting outside clicks.
 - `ui.kit.dialog`: `k.dialog{key="edit", label="Edit report", on_toggle=ui.intent("cancel"), name, footer=actions}`.
-  Defaults to modal where permitted. Passing `footer` places content in a scrolling body and
+  Defaults to modal where permitted. Passing `footer` end-aligns the actions, puts content in a scrolling body and
   keeps the title and footer visible, including on compact sheets. A sole `ui.scroll` child is
   reused; use a fit or grow height so it can shrink. A raw `ui.dialog` can likewise put a
   direct `ui.scroll` body before its action row. Dismissal is the normal `ui.dialog` contract.

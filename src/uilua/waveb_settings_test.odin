@@ -251,6 +251,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				host_update(&h)
 				section(t, &h, p, "safety")
 				waveb_fire(t, &h, p, "sub:mods")
+				testing.expect(t, .Wrap not_in tr.nodes[waveb_find(tr, "mod:demo/head")].flags, "keep the mod status on the trailing edge")
 				for key in ([]string{"approve", "reload", "reload_all", "disable", "revert", "pause_mods"}) {
 					i := waveb_find(tr, key)
 					local_only := key == "approve" || key == "reload" || key == "reload_all"
@@ -413,6 +414,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "input:day", "change", `{"value":"1.25"}`)
 			waveb_fire(t, &h, p, "save-limits", "press", "", `"action":"set_job_limits"`, `"timeout":45`, `"day":1.25`)
 			section(t, &h, p, "notifications")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "os:jobs")].icon), "chevron_down")
 			waveb_fire(t, &h, p, "bell:jobs", "toggle", "", `"action":"set_notifications"`, `"jobs":false`)
 			waveb_fire(t, &h, p, "os:jobs", "press", "", `"macos":{"jobs":"never"}`)
 			waveb_fire(t, &h, p, "sound:jobs", "press", "", `"sound":{"jobs":"pop"}`)

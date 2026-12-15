@@ -32,6 +32,7 @@ local HARNESS_NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy =
 -- March-based years, so leap day falls at the end of each 400-year cycle.
 local function when(ts)
 	if (ts or 0) == 0 then return "Never" end
+	if ts < 86400 then return "Not reported" end
 	local days = ts // 86400 + 719468
 	local era, day = days // 146097, days % 146097
 	local y = (day - day // 1460 + day // 36524 - day // 146096) // 365

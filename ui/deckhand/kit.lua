@@ -18,7 +18,7 @@ function kit.button(p)
 		assert(intent == "quiet", "ui.kit.button: unknown intent")
 	end
 	p.disabled = p.disabled or p.loading
-	if p.selected and intent ~= "primary" then p.bg = "sel" end
+	if p.selected and intent ~= "primary" then p.bg = p.selected_bg or "sel" end
 	p.radius, p.pad, p.gap = "radius.md", p.pad or {4, 8}, p.gap or 8
 	p.min_h, p.justify = p.min_h or (p.dense and 28 or 30), p.justify or "center"
 	return ui.button(p)
@@ -47,21 +47,34 @@ local states = {
 	unknown = {"Unknown", "info", "text_secondary"},
 }
 
+function kit.status_icon(state)
+	return (states[state] or states.unknown)[2]
+end
+
 function kit.status(p)
 	local s = states[p.state] or states.unknown
-	p.label, p.icon, p.fg, p.role = p.label or s[1], p.icon or s[2], s[3], "status"
+	p.label, p.icon, p.fg, p.role = p.label or s[1], p.icon or kit.status_icon(p.state), s[3], "status"
 	return ui.badge(p)
 end
 
+-- Rows with their own controls use content instead of nesting buttons. Only
+-- that column can wrap: the leading glyph and trailing rail stay in place.
 function kit.list_row(p)
+	if p.content then
+		p.w, p.gap, p.align = p.w or "grow", p.gap or 8, p.align or "center"
+		p[1], p[2], p[3] = p.leading or false, p.content, p.trailing or false
+		return ui.row(p)
+	end
 	named(p)
 	p.hide_label, p.w, p.min_h = true, p.w or "grow", p.secondary and 48 or 32
 	p.radius, p.pad, p.gap = "radius.md", {4, 8}, 8
 	p[1] = ui.column{key = "copy", w = "grow", gap = 4,
-		ui.text{key = "title", p.label, weight = "medium", clip = true, elide = p.title_elide},
+		ui.text{key = "title", p.label, weight = "medium", code = p.code, clip = true, elide = p.title_elide},
 		p.secondary and ui.text{key = "secondary", p.secondary, tone = "secondary", clip = true, elide = p.secondary_elide} or false}
 	p[2] = p.meta and ui.text{key = "meta", p.meta, tone = "secondary"} or false
 	p[3] = p.status or false
+	if p.leading then table.insert(p, 1, p.leading) end
+	if p.trailing then p[#p + 1] = p.trailing end
 	return ui.button(p)
 end
 
@@ -80,9 +93,12 @@ end
 
 function kit.key_value(p)
 	named(p)
-	return (p.stacked and ui.column or ui.row){key = p.key, w = "grow", gap = p.stacked and 4 or 8, align = "start",
-		ui.text{key = "label", p.label, w = not p.stacked and (p.label_w or 96) or "grow", tone = "secondary", wrap = true},
-		ui.text{key = "value", p.value == nil and "Unknown" or tostring(p.value), w = "grow", wrap = true}}
+	local label = ui.text{key = "label", p.label, w = not p.stacked and (p.label_w or 96) or "grow", tone = "secondary", wrap = true}
+	local value = ui.text{key = "value", p.value == nil and "Unknown" or tostring(p.value), w = "grow", wrap = true}
+	if p.stacked and p.trailing then
+		return kit.list_row{key = p.key, content = ui.column{key = "copy", w = "grow", gap = 4, label, value}, trailing = p.trailing}
+	end
+	return (p.stacked and ui.column or ui.row){key = p.key, w = "grow", gap = p.stacked and 4 or 8, align = "start", label, value, p.trailing or false}
 end
 
 function kit.field(p)
@@ -107,9 +123,15 @@ function kit.feedback(p)
 end
 
 function kit.card(p)
-	p.bg, p.border, p.radius = "bg_elevated", "border", "radius.lg"
+	p.bg, p.border, p.radius = "bg_elevated", p.border or "border", "radius.lg"
 	p.gap, p.pad = p.gap or 8, p.pad or 12
 	return ui.column(p)
+end
+
+function kit.banner(p)
+	p.w, p.role, p.min_h = "grow", "status", 46
+	p.align, p.wrap, p.gap = "center", false, p.gap or 8
+	return ui.row(p)
 end
 
 function kit.toolbar(p)
@@ -132,11 +154,21 @@ function kit.menu_item(p)
 	return ui.menu_item(p)
 end
 
+-- A protected form must route × through Cancel (including its dirty-draft
+-- confirmation) without enabling click-outside dismissal.
+function kit.dialog_header(p)
+	named(p)
+	return ui.row{key = p.key or "dialog_header", min_h = 40, pad = p.pad, gap = 8, align = "center",
+		p.leading or false, kit.title{key = "title", label = p.label, w = "grow"}, p.trailing or false,
+		kit.icon_button{key = "dialog_close", label = "Close", icon = "close", on_press = assert(p.close)}}
+end
+
 function kit.dialog(p)
 	named(p)
 	p.title, p.bg, p.radius = p.label, "bg_overlay", "radius.xl"
 	p.modal, p.pad, p.gap = p.modal ~= false, p.pad or 16, p.gap or 12
 	if p.footer then
+		if p.footer.t == "row" then p.footer.w, p.footer.justify = "grow", "end" end
 		-- Keep one scroll container, not a scroll inside another scroll. The
 		-- header and action rail remain direct children of the capped dialog.
 		if #p ~= 1 or not p[1] or p[1].t ~= "scroll" then
@@ -146,6 +178,10 @@ function kit.dialog(p)
 			p[1] = ui.scroll(body)
 		end
 		p[2] = p.footer
+	end
+	if p.header then
+		p.title = nil
+		table.insert(p, 1, p.header)
 	end
 	return ui.dialog(p)
 end

@@ -148,9 +148,11 @@
 ---@field intents? table<string, fun(st: table, args: table)>
 
 ---@class UiKit
+---@field banner fun(props: table): UiNode
 ---@field button fun(props: table): UiNode
 ---@field card fun(props: table): UiNode
 ---@field dialog fun(props: table): UiNode
+---@field dialog_header fun(props: table): UiNode
 ---@field feedback fun(props: table): UiNode
 ---@field field fun(props: table): UiNode
 ---@field icon_button fun(props: table): UiNode
@@ -160,6 +162,7 @@
 ---@field menu_item fun(props: table): UiNode
 ---@field section fun(props: table): UiNode
 ---@field status fun(props: table): UiNode
+---@field status_icon fun(state: string): string
 ---@field title fun(props: table): UiNode
 ---@field toolbar fun(props: table): UiNode
 
@@ -318,7 +321,7 @@ return {
 	view_kinds = {"tab", "doc"},
 	trusts = {"bundled", "user", "mod"},
 	-- ui.* beside the node constructors (node_kinds minus "slot": ui.slot is its own)
-	kit = {"button", "card", "dialog", "feedback", "field", "icon_button", "key_value", "list_row", "menu", "menu_item", "section", "status", "title", "toolbar"},
+	kit = {"banner", "button", "card", "dialog", "dialog_header", "feedback", "field", "icon_button", "key_value", "list_row", "menu", "menu_item", "section", "status", "status_icon", "title", "toolbar"},
 	ui_functions = {"slot", "use", "component", "intent"},
 	deck_functions = {"log", "act", "exec"},
 	deck_ui = {"extend", "replace", "layout", "theme", "command", "keybinding", "inspect", "restore", "choose"},

@@ -51,10 +51,10 @@ local function component_row(p, c, open)
 	local provider = c.trust == "bundled" and c.provider or (c.trust == "user" and "User" or ("Mod · " .. c.provider))
 	local modified = c.status == "modified" or c.status == "conflict" or c.status == "error" or c.restored
 	return N(ui.column, {key = "comp:" .. c.id, gap = 4, w = "grow", pad = 8, bg = open and "bg_elevated" or nil, radius = "radius.md", role = "listitem", label = c.id},
-		ui.row{key = "head", gap = 8, align = "center", wrap = true,
-			kit.button{key = "id", label = c.id, intent = "quiet", icon = open and "chevron_down" or "chevron_right", w = "grow", justify = "start", clip = true,
+		kit.list_row{key = "head",
+			content = kit.button{key = "id", label = c.id, intent = "quiet", icon = open and "chevron_down" or "chevron_right", w = "grow", justify = "start", clip = true,
 				on_press = ui.intent("expand", {id = c.id})},
-			ui.badge{key = "status", STATUS_NAMES[c.status] or c.status, tone = STATUS_TONES[c.status] or "secondary"}},
+			trailing = ui.badge{key = "status", STATUS_NAMES[c.status] or c.status, tone = STATUS_TONES[c.status] or "secondary"}},
 		(open or c.trust ~= "bundled") and ui.text{key = "provider", provider .. ((c.name or "") ~= "" and " · " .. c.name or ""), tone = "secondary", wrap = true},
 		open and #exts > 0 and ui.text{key = "slots", "In " .. table.concat(exts, ", "), tone = "secondary", wrap = true},
 		(c.last_error or "") ~= "" and ui.text{key = "error", c.last_error, tone = "error", wrap = true},

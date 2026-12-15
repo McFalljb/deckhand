@@ -162,7 +162,7 @@ return ui.component{
 		local t = v.tools or {}
 		local tp = t.templates or {}
 		return {
-			locked = (v.settings or {}).can_manage_tools == false, host = (v.status or {}).host_name or "Deckhand host",
+			locked = (v.settings or {}).can_manage_tools ~= true, host = (v.status or {}).host_name or "Deckhand host",
 			templates = tp.items or {}, links = tp.links or {}, error = tp.error, undo = t.undo or {},
 			items = (t.catalog or {}).items or {}, project = type(t.project) == "table" and t.project or nil,
 		}

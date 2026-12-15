@@ -17,9 +17,9 @@ local function view(p, compact)
 		or failed and "Update failed" or (version .. " is available")
 	local detail = failed and u.message or ready and (u.can_install == false and u.cannot or u.effects)
 	return ui.column{key = "update_bar", gap = 4, bg = "bg_sidebar", role = "status", pad = compact and 8 or {4, 12, 4, p.clearance and 84 or 12},
-		k.toolbar{key = "update", label = "Deckhand update",
-			ui.icon{key = "icon", name = failed and "mark_error" or "refresh", tone = failed and "error" or "secondary"},
-			ui.text{key = "what", message, weight = "medium", tone = failed and "error" or nil, live = "polite", wrap = true},
+		k.banner{key = "update", label = "Deckhand update",
+			ui.icon{key = "icon", name = failed and k.status_icon("error") or "refresh", tone = failed and "error" or "secondary"},
+			ui.text{key = "what", message, w = "grow", weight = "medium", tone = failed and "error" or nil, live = "polite", wrap = true},
 			not pending and not ready and k.button{key = "skip", label = "Skip this version", intent = "quiet", dense = true, on_press = deck.act("update_skip", {})} or false,
 			not pending and k.button{key = "later", label = "Later", intent = "quiet", dense = true, on_press = deck.act("update_later", {})} or false,
 			ready and k.button{key = "install", label = "Restart to update", disabled = u.can_install == false, on_press = deck.act("update_install", {})} or false,

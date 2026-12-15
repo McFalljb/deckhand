@@ -1321,6 +1321,9 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 		return k.card{key="kit-card",
 			k.dialog{key="sheet", label="Review", placement="end", ui.text{key="body", "Details"},
 				footer=k.button{key="footer", label="Save", on_press=ui.intent("save")}},
+			k.dialog{key="protected", label="Edit", dismiss=false, header=k.dialog_header{key="pin", label="Edit", close=ui.intent("cancel")},
+				ui.scroll{key="scroll_body", ui.text{key="note", "Note"}}, footer=k.toolbar{key="rail", label="Actions"}},
+			k.key_value{key="facts", label="Owner", value="Studio", stacked=true, trailing=ui.badge{key="live", "Live"}},
 			ui.text{key="elided", "src/lib/index.ts", elide="middle"},
 			ui.text{key="short", "Long title", elide="end"},
 			k.icon_button{key="named", label="More actions", icon="more", on_press=ui.intent("more")},
@@ -1341,6 +1344,9 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 		testing.expect(t, .End_Sheet in sheet.flags)
 		body := tree.nodes[sheet.first_child]
 		testing.expect(t, body.kind == .Scroll && body.next_sibling == find_key(tree, "footer"))
+		for key in ([]string{"pin", "scroll_body", "rail"}) do testing.expectf(t, tree.nodes[find_key(tree, key)].parent == find_key(tree, "protected"), "guarded dialog keeps %s outside nested scrolling", key)
+		facts := find_key(tree, "facts")
+		testing.expect(t, tree.nodes[facts].kind == .Row && tree.nodes[find_key(tree, "live")].parent == facts, "even stacked values keep trailing badges beside the copy")
 		path := tree.nodes[find_key(tree, "elided")]
 		testing.expect(t, .Elide_Middle in path.flags && .Elide_End in tree.nodes[find_key(tree, "short")].flags)
 		testing.expect_value(t, uiir.str_get(tree, path.sem.label), "src/lib/index.ts")

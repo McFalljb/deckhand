@@ -274,10 +274,11 @@ local function mods(p, st)
 		local held = m.status == "disabled" or m.status == "disabled_blame"
 		local status = MOD_STATES[m.status] or {title(m.status), "muted"}
 		rows[#rows + 1] = N(k.card, {key = "mod:" .. m.id},
-			N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
-				ui.text{key = "name", (m.name or "") ~= "" and m.name or m.id, weight = "semibold", wrap = true},
-				(m.version or "") ~= "" and ui.badge{key = "version", "v" .. m.version, tone = "secondary"},
-				ui.badge{key = "status", status[1], tone = status[2]}),
+			k.list_row{key = "head",
+				content = ui.text{key = "name", (m.name or "") ~= "" and m.name or m.id, weight = "semibold", wrap = true, w = "grow"},
+				trailing = ui.row{key = "badges", gap = 8,
+					(m.version or "") ~= "" and ui.badge{key = "version", "v" .. m.version, tone = "secondary"} or false,
+					ui.badge{key = "status", status[1], tone = status[2]}}},
 			#(m.pending_caps or {}) > 0 and ui.text{key = "caps", "Requests: " .. table.concat(m.pending_caps, ", "), tone = "waiting", wrap = true},
 			(m.last_error or "") ~= "" and ui.text{key = "error", m.last_error, tone = "error", wrap = true},
 			N(ui.row, {key = "actions", gap = 8, wrap = true},
@@ -336,14 +337,14 @@ local function notifications(p)
 	if #(p.settings.notifications or {}) == 0 then return k.feedback{key = "grid", kind = "unavailable", label = "No notification events reported"} end
 	local rows = {not p.compact and ui.row{key = "head", gap = 4,
 		ui.text{key = "kind", "Activity", w = "grow"}, ui.text{key = "bell", "Bell", w = 48},
-		ui.text{key = "os", "OS", w = "30%"}, ui.text{key = "sound", "Sound", w = "24%"}} or false}
+		ui.text{key = "os", "OS", w = "30%", justify = "center"}, ui.text{key = "sound", "Sound", w = "24%", justify = "center"}} or false}
 	for _, row in ipairs(p.settings.notifications or {}) do
 		local function cycle(key, arg, width)
 			local options = p.choices[key] or {}
 			local next_value = options[1]
 			for i, v in ipairs(options) do if v == row[key] then next_value = options[i + 1] or options[1] end end
 			return k.button{key = key .. ":" .. row.kind, label = (p.compact and (key == "os" and "macOS: " or "Sound: ") or "") .. title(row[key]),
-				w = width, disabled = p.web or not next_value,
+				w = width, icon = "chevron_down", disabled = p.web or not next_value,
 				on_press = deck.act("set_notifications", {[arg] = {[row.kind] = next_value}})}
 		end
 		local label = ui.text{key = "kind", title(row.kind), w = "grow", wrap = true}
@@ -589,7 +590,11 @@ local function control(p, st, r)
 		if p.web or not p.flags then return local_only(p) end
 		return save_field(st, id, "Default flags", p.flags[harness], cmd, "flags", {harness = harness})
 	elseif cmd == "set_safety_dial" then
-		return segments(id, p.choices.safety, p.safety[id], function(v) return deck.act(cmd, {area = id:sub(6), level = v}) end, p.web)
+		local current = p.safety[id] or r.value
+		local choices = segments(id, p.choices.safety or {"strict", "balanced", "free"}, current,
+			function(v) return deck.act(cmd, {area = id:sub(6), level = v}) end, p.web)
+		if not p.web and current then return choices end
+		return ui.column{key = key, gap = 4, ui.text{key = "current", "Current: " .. (current and title(current) or "Not reported")}, choices}
 	elseif id == "confirm_policy" or id == "confirm_close" then
 		if p.web and id == "confirm_policy" then return local_only(p) end
 		return rules(p, id == "confirm_close")

@@ -46,7 +46,7 @@ assert_drawn Global default
 clicknode rail/section:harnesses
 eventually
 assert_node content/harness-summary/title pi, Claude Code, Codex, Antigravity and Copilot
-assert_drawn Session-note reminder
+assert_node setting:pi_ext_notes/head/title/label Session-note reminder
 assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
 shot settings/agents-dark
@@ -54,9 +54,10 @@ shot settings/agents-dark
 clicknode rail/section:safety
 eventually
 assert_not_drawn Create policy
-clicknode sub:policies
+assert_no_node sub:policies
+clicknode sub:confirmations
 eventually
-assert_drawn New policy
+assert_drawn Caller confirmation rules
 assert_not_drawn Create policy
 clicknode rail/section:appearance
 eventually

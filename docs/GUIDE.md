@@ -2510,6 +2510,10 @@ as an editor tab (one document, never a second copy); **Edit UI** is the [compon
 explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
 section's controls. The sections below describe each setting where it lives.
 
+Under **Job defaults**, **Pause all schedules** prevents future starts without stopping a
+run in progress. **Edit limits…** opens the limits and safety stops. **Save limits** sends
+only the changed values together. **Cancel** or Esc discards those changes.
+
 Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free for each remaining
 area (`set_safety_dial`). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);

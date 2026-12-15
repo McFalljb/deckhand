@@ -48,6 +48,8 @@ FOCUS = {
     "usage": "usage",
     "fleet": "fleet",
     "settings": "settings:claude_accounts",
+    "account-rename": "settings:claude_accounts",
+    "account-remove": "settings:claude_accounts",
     "notifications": "notifications",
     "setup": "setup",
     "edit-ui": "edit_ui",
@@ -91,6 +93,19 @@ PHONE = [
     "disconnected",
     "shell-detail",
     "keyboard",
+    "settings",
+    "account-rename",
+    "account-remove",
+    "usage",
+    "project-settings",
+    "settings-appearance",
+    "settings-notifications",
+    "settings-machines",
+    "settings-harnesses",
+    "settings-instructions",
+    "settings-overlays",
+    "settings-skills",
+    "settings-crew",
 ]
 KEY = {"desk-busy", "settings", "picker", "inspector-agent", "session"}
 TITLE = "Keep guest carts across checkout redirects"
@@ -482,6 +497,11 @@ def scenario(name, theme, mode, platform):
         st["right_width"] = 420
     if name == "inspector-agent":
         st["right_width"] = 480
+    if name in ("account-rename", "account-remove"):
+        events.extend(["more:claude:0", name.removeprefix("account-") + ":claude:0"])
+    if name == "settings-notifications":
+        s["notifications"] = [dict(kind=kind, bell=True, os="always", sound="pop") for kind in ("waiting", "finished", "errors", "jobs")]
+        s.setdefault("choices", {}).update(os=["always", "never"], sound=["none", "pop"])
     if name == "settings-keyboard" and platform == "native":
         v["window"]["menus"] = [
             {

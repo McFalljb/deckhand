@@ -142,6 +142,8 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   `waiting`, `question`, `approval`, `error`, `blocked`, `ready`, `idle`, `stopped`, `offline`,
   `success`, `unknown` (fallback). Optional `label` and `icon` override the defaults. This is
   a status, never an approval control.
+- `ui.kit.session_icon`: `k.session_icon(session, is_chat)` returns the chat glyph for a chat,
+  otherwise the session’s harness glyph, falling back to a project folder when unknown.
 - `ui.kit.status_icon`: returns the glyph name for a status, not a control. Use beside a visible
   status label, e.g. `ui.icon{key="glyph", name=k.status_icon("working")}`.
 - `ui.kit.title`: `k.title{key="title", label="Reports"}`. Use once, not below a dialog title.

@@ -29,7 +29,7 @@ W9_VIEWS := [?][2]string {
 		`"docks":[{"id":"dock1","name":"Review","workspace":1,"project":2,"recipe":"","created_at":1,"last_opened_at":1,"resources":[]}],"dock_recipes":[]}`},
 	{"sessions", `{"current":5,"open":[` +
 		`{"id":4,"project":1,"title":"Fix the build","home":false,"machine":0,"pinned":true,"shown_at":100},` +
-		`{"id":5,"project":1,"title":"Ship it","home":false,"machine":0,"shown_at":200,"working":true},` +
+		`{"id":5,"project":1,"title":"Ship it","agent":"claude","harness":"codex","home":false,"machine":0,"shown_at":200,"working":true},` +
 		`{"id":6,"project":2,"title":"Dock work","home":false,"machine":0,"waiting":true,"shown_at":150},` +
 		`{"id":8,"project":3,"title":"Remote","home":false,"machine":2,"error":true},` +
 		`{"id":9,"project":0,"title":"Atlas","home":true}]}`},
@@ -561,6 +561,12 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				host_update(&h)
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
 				testing.expect_value(t, w9_path(tr, "deckhand.navigation", "library") == 0, width == 900)
+				filters := w9_path(tr, "deckhand.sidebar", "filters")
+				testing.expect_value(t, tr.nodes[filters].layout.dir, width == 1440 ? uiir.Dir.Row : uiir.Dir.Column)
+				for pair in ([][3]string{{"views", "view:all", "view:attention"}, {"activity", "view:working", "filters_more"}}) {
+					group := w9_under(tr, filters, pair[0])
+					testing.expect(t, w9_under(tr, group, pair[1]) != 0 && w9_under(tr, group, pair[2]) != 0)
+				}
 				reveal := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "tab_row", "context")
 				if width == 1440 {
 					testing.expect(t, w9_effect(reveal, `"action":"set_layout"`, `"right_open":true`))
@@ -597,7 +603,14 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	for k in ([]string{"pinned", "recent", "machine:0", "machine:2"}) do testing.expectf(t, w9_under(tree, sb, k) != 0, "%s", k)
 	testing.expect(t, w9_path(tree, "deckhand.sidebar", "machine:0", "group:project:1", "session:5") != 0, "this Mac › Deckhand › Ship it")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.sidebar", "recent", "session:6")), "Dry Dock · Review"), "Recent retains its Dry Dock")
+	scroll := w9_path(tree, "deckhand.sidebar", "session_scroll")
+	testing.expect(t, tree.nodes[scroll].kind == .Scroll && tree.nodes[scroll].layout.h.kind == .Grow && w9_under(tree, scroll, "sessions") != 0)
+	testing.expect(t, w9_path(tree, "deckhand.sidebar", "footer_line") != 0 && w9_under(tree, scroll, "footer_line") == 0, "fixed boundary above pinned links")
+	selected := w9_under(tree, sb, "session:5")
+	testing.expect_value(t, uiir.str_get(tree, tree.nodes[selected].icon), "harness_codex")
+	testing.expect(t, .Selected in tree.nodes[selected].flags && .Selected not_in tree.nodes[w9_under(tree, sb, "machine_project:1")].flags, "only the session is selected")
 	remote := w9_path(tree, "deckhand.sidebar", "machine:2")
+	testing.expect_value(t, uiir.str_get(tree, tree.nodes[w9_path(tree, "deckhand.sidebar", "session:8", "status")].icon), "mark_offline")
 	testing.expect(t, w9_under(tree, remote, "session:8") != 0 && strings.contains(w9_texts(tree, remote), "Offline"), "buildbox's session under its header, with the link's status")
 	testing.expect(t, w9_path(tree, "deckhand.sidebar", "pinned", "session:4") != 0, "Pinned")
 	recent := w9_path(tree, "deckhand.sidebar", "recent")
@@ -738,6 +751,9 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", "open:palette")
 	w9_focus(&h, "palette")
+	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"Ship it"}`, "deckhand.palette", "query")
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[w9_path(tr, "deckhand.palette", "session:5")].icon), "harness_codex")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"refresh things"}`, "deckhand.palette", "query")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.palette", "query")
 	testing.expectf(t, w9_effect(eff, `"action":"mod.action","args":{"action_id":"refresh","mod_id":"m1"}`), "a mod's action: %v", eff)
@@ -1390,7 +1406,7 @@ bridge_session_keys :: proc(t: ^testing.T) {
 			if mode != "expanded" do testing.expect(t, !n.focus.focusable && .Hidden in tr.nodes[n.parent].flags, "not in layout or tab order")
 			a := tr.actions[n.events[.Press]]
 			testing.expect_value(t, uiir.str_get(tr, a.id), "focus_session")
-			testing.expect_value(t, uiir.str_get(tr, a.args_json), fmt.tprintf(`{{"session":%d}}`, want[i]))
+			testing.expect_value(t, uiir.str_get(tr, a.args_json), fmt.tprintf(mode == "expanded" ? `{{"reopen":true,"session":%d}}` : `{{"session":%d}}`, want[i]))
 			count += 1
 		}
 		testing.expectf(t, count == len(want), "%s: %d keys", mode, count)

@@ -982,7 +982,7 @@ events_check_gen_and_keep_preset_args :: proc(t: ^testing.T) {
 	// an unchanged node pressed on the previous generation still works (credit lag)
 	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"press","args":{{"session":99}}}}`, g1, sess))
 	eff = headless_effects(&hs)
-	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"focus_session","args":{"session":5}`), "bundled preset args win: %v", eff)
+	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"focus_session","args":{"reopen":true,"session":5}`), "bundled preset args win: %v", eff)
 	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"change","args":{{"id":2,"value":"hi"}}}}`, g2, name))
 	eff = headless_effects(&hs)
 	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"rename","args":{"id":1,"value":"hi"}`), "a change merges its value, never the preset: %v", eff)

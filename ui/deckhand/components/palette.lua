@@ -263,7 +263,7 @@ local function results(p, st, limit)
 	for _, s in ipairs(p.sessions) do
 		sessions[s.id] = s
 		if not s.home then
-			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", "chat",
+			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", k.session_icon(s, chat_id and s.project == chat_id),
 				deck.act("focus_session", {session = s.id, reopen = true}), false, place(s.project, s.machine), nil, nil, nil, s.shown_at)
 		end
 	end
@@ -276,7 +276,7 @@ local function results(p, st, limit)
 					seen[s.id] = true
 					-- Codex disk rows are resumable only in the selected project's listing.
 					local select = s.indexed and s.harness == "codex" and s.project_id ~= chat_id and s.project_id or nil
-					add("session:" .. s.id, (s.title or "") ~= "" and s.title or "Untitled session", "Session", "chat",
+					add("session:" .. s.id, (s.title or "") ~= "" and s.title or "Untitled session", "Session", k.session_icon(s, list == p.chats or chat_id and s.project_id == chat_id),
 						deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, place(s.project_id, s.machine), nil, nil, select, s.updated_ts)
 				end
 			end

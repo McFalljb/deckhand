@@ -47,6 +47,12 @@ local states = {
 	unknown = {"Unknown", "info", "text_secondary"},
 }
 
+local HARNESS = {pi = "harness_pi", claude = "harness_claude", codex = "harness_codex", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell"}
+function kit.session_icon(session, chat)
+	if chat then return "chat" end
+	return HARNESS[session.harness] or HARNESS[session.agent] or "folder"
+end
+
 function kit.status_icon(state)
 	return (states[state] or states.unknown)[2]
 end

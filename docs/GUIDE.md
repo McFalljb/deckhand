@@ -49,8 +49,10 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **New…** for **New Dry Dock**, **Search** (⌘K), **Fleet**, **Notifications**, **Usage** and
   **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you.
   Use **Find sessions**, **All**, **Needs you**, **Working** and **Filters** to narrow the list, the sort
-  button for order, and the eye to show hidden sessions. Each card shows the session name, project
-  and status; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
+  button for order, and the eye to show hidden sessions. The filters form two rows in a narrow
+  Bridge. Session cards scroll above a divider; the current session is highlighted instead of
+  highlighting its project as well. Each card shows the session name, project and status,
+  with a disconnected link for an offline session; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
   session**. Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**,
   **Chats**, **Open folder…**, **All jobs**, **All workspace tools** and **Tool library**, with
@@ -2373,7 +2375,8 @@ project when no session is open. Use **Session** to go back.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
   visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead.
   The match count sits above the results. Each match shows the file and line; Enter opens the first.
-  In Quick switch, matching sessions show their project and machine; **Open** returns to an open session
+  In Quick switch and the Bridge, a session shows its harness icon when known, a folder for
+  other project sessions and a speech bubble for chats. Quick switch also shows the project and machine; **Open** returns to an open session
   and **Resume** reopens a saved one.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
   Use ⌘P or the palette to reach files in other sessions.

@@ -349,6 +349,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--verbose"}`)
 			waveb_fire(t, &h, p, "save:pi_default_flags", "press", "", `"action":"set_harness_flags"`, `"harness":"pi"`, `"flags":"--verbose"`)
+			// Restore the saved value before the other profile uses this same Settings instance.
+			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--offline"}`)
 			waveb_fire(t, &h, p, "scan:claude", "press", "", `"action":"rescan"`)
 			waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
 			waveb_fire(t, &h, p, "more:agy:default")

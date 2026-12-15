@@ -522,3 +522,30 @@ web_view_atlas_files_dir :: proc(t: ^testing.T) {
 	state.settings.home_dir = main_dir
 	testing.expect_value(t, read_dir(), main_dir)
 }
+
+// IDE-only documents never consume a session shortcut, attention row,
+// Bridge position or legacy browser row. A registered session stays visible.
+@(test)
+workspace_session_is_private :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	append(&state.projects, Project{id = 1, cwd = "/registered"})
+	append(&state.open_sessions, Open_Session{id = 42, agent = .Files, cwd = "/sketch"}, Open_Session{id = 43, project_id = 1, cwd = "/registered"})
+	for list in ([][]^Open_Session{sidebar_open(), sidebar_open_all()}) do testing.expect(t, len(list) == 1 && list[0].id == 43, "only registered Bridge row")
+	for deck in ([]bool{false, true}) {
+		rows := attention_rows(deck = deck)
+		testing.expect(t, len(rows) == 1 && rows[0].session.id == 43, "only registered attention row")
+	}
+	state.focus_widget = "palette"
+	palette, _ := ui_view_json(&state, "actions", {web = true})
+	testing.expect(t, strings.contains(palette, `"session":43`) && !strings.contains(palette, `"session":42`), "palette skips local Files sessions")
+	sections := state_sections(&state)
+	out := web_view_cached(sections[:])
+	for prefix in ([]string{"webo", "webst"}) {
+		visible := false
+		for x in out {
+			testing.expectf(t, x[0] != fmt.tprintf("%s:42", prefix), "unexpected %s row", prefix)
+			if x[0] == fmt.tprintf("%s:43", prefix) do visible = true
+		}
+		testing.expect(t, visible, prefix)
+	}
+}

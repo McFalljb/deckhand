@@ -1248,7 +1248,8 @@ workspace_restore :: proc(text: string) -> string {
 		recent, _ := fo["recent_folders"].(json.Array)
 		#reverse for v in recent[:min(len(recent), RECENT_FOLDERS_MAX)] {
 			path, _ := v.(json.String)
-			if root, file, why := workspace_path(string(path)); why == "" && file == "" && project_by_cwd(root) == nil do remember_workspace(root)
+			root, file, why := workspace_path(string(path))
+			if (why == "" || why == WORKSPACE_MISSING) && file == "" && file_project(root) == nil do remember_workspace(root, missing = why == WORKSPACE_MISSING)
 		}
 		if b, bok := fo["hide_ignored"].(json.Boolean); bok do run(Set_Files_Hide_Ignored{hide = bool(b)})
 		// first the checkouts the trees show (worktrees: their folders become tree roots); gone ones are dropped

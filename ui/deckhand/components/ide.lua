@@ -303,12 +303,13 @@ local function checkout(p, st)
 	if st.recent then
 		for _, folder in ipairs(p.recent) do
 			local local_path = not p.web and folder.path
+			local promote = local_path and not folder.missing
 			rows[#rows + 1] = ui.row{key = "folder:" .. folder.id, gap = 6, align = "center",
-				ui.button{key = "recent:" .. folder.id, icon = "folder", label = folder.label, w = "grow", clip = true,
+				ui.button{key = "recent:" .. folder.id, icon = "folder", label = folder.label .. (folder.missing and " · Missing" or ""), w = "grow", clip = true,
 					disabled = not local_path, on_press = local_path and deck.act("open_workspace", {path = local_path}) or nil,
 					ui.tooltip{key = "tip", local_path or "Open at your Mac"}},
 				ui.button{key = "promote:" .. folder.id, label = local_path and "Add as project" or "Add at your Mac", fg = "hi",
-					disabled = not local_path, on_press = local_path and deck.act("add_project", {cwd = local_path}) or nil}}
+					disabled = not promote, on_press = promote and deck.act("add_project", {cwd = local_path}) or nil}}
 		end
 	end
 	return ui.column{key = "workspace_bar", bg = "rail",

@@ -1729,10 +1729,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			inject_at(&state.projects, 0, Project{id = new_id(), cwd = cwd, label = short_label(cwd), added = time.now(), missing = !os.exists(cwd), repo = is_repo_root(cwd)}) // label may be cwd itself
 			p = &state.projects[0]
 		}
-		if fs_user_here(caller) {
-			list_remove(&state.files.recent_folders, p.cwd)
-			for &s in state.open_sessions do if files_ad_hoc(&s) && s.cwd == p.cwd do s.project_id = p.id
-		}
+		// Registration changes ownership regardless of how the project was added.
+		if state.files.standalone && files_workspace(&state) == p.cwd do state.files.standalone = false
+		forget_workspace(p.cwd)
+		for &s in state.open_sessions do if files_ad_hoc(&s) && s.cwd == p.cwd do s.project_id = p.id
 		p.by_hand = true // a top-level row (project_tidy.odin)
 		list_remove(&state.sidebar.hidden_projects, p.cwd) // adding it again shows it
 		if i := forgotten_index(p.cwd); i >= 0 { 	// and lists it while its folder is missing (project_tidy.odin)

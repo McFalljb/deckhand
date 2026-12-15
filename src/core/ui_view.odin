@@ -90,6 +90,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if i > 0 do strings.write_byte(&b, ',')
 			uv_s(&b, `{"id":`, ui_web_root_id(path))
 			uv_s(&b, `,"label":`, uv_base(path))
+			if list_index(s.files.missing_folders[:], path) >= 0 do uv_b(&b, `,"missing":`, true)
 			if paths do uv_s(&b, `,"path":`, path)
 			strings.write_byte(&b, '}')
 		}

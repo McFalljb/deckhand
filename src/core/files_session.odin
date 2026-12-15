@@ -19,6 +19,7 @@ import "core:time"
 
 Open_Workspace :: struct {path: string `cmd:"log=len,full"`}
 RECENT_FOLDERS_MAX :: 12
+WORKSPACE_MISSING :: "This folder or file is missing. Reconnect the volume or choose another location."
 
 // A folder only acquires a Files session when its first document opens. The
 // session has no project id until the user explicitly promotes the folder.
@@ -38,24 +39,35 @@ workspace_path :: proc(path: string) -> (root, file, why: string) {
 	incomplete := false
 	real := fs_real_resolve(path, context.temp_allocator, &incomplete)
 	if incomplete do return "", "", "Cannot resolve the workspace path"
-	if fs_credential_named(path) || fs_credential_named(real) do return "", "", CREDENTIAL_REFUSED
-	switch path_kind(real) {
-	case .Dir: root = real
+	for name in ([2]string{path, real}) {
+		base := strings.to_lower(filepath.base(name), context.temp_allocator)
+		if fs_credential_named(name) || base == ".env" || strings.has_prefix(base, ".env.") do return "", "", CREDENTIAL_REFUSED
+	}
+	kind := path_kind(real)
+	switch kind {
+	case .Dir, .Missing: root = real
 	case .File: root, file = filepath.dir(real), real
-	case .Missing, .Other: return "", "", "Choose an existing folder or regular file"
+	case .Other: return "", "", "Choose a folder or regular file"
 	}
 	home := os.get_env("HOME", context.temp_allocator)
 	if root == "/" || (home != "" && within(fs_real(home), root)) do return "", "", "Choose a folder below your home folder or another workspace"
-	if fs_credential_place(root) do return "", "", CREDENTIAL_PLACE_REFUSED
 	if err := account_holding_why(root); err != "" do return "", "", err
+	if fs_credential_place(root) do return "", "", CREDENTIAL_PLACE_REFUSED
+	if kind == .Missing do return root, "", WORKSPACE_MISSING
 	return
 }
 
-remember_workspace :: proc(root: string) {
+forget_workspace :: proc(root: string) {
+	list_remove(&state.files.missing_folders, root)
+	list_remove(&state.files.recent_folders, root)
+}
+
+remember_workspace :: proc(root: string, missing := false) {
 	recent := &state.files.recent_folders
-	list_remove(recent, root)
+	forget_workspace(root)
 	inject_at(recent, 0, strings.clone(root))
-	if len(recent) > RECENT_FOLDERS_MAX do delete(pop(recent))
+	if missing do append(&state.files.missing_folders, strings.clone(root))
+	if len(recent) > RECENT_FOLDERS_MAX do forget_workspace(recent[RECENT_FOLDERS_MAX])
 	assert(len(recent) <= RECENT_FOLDERS_MAX && recent[0] == root)
 }
 
@@ -64,18 +76,22 @@ open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (R
 	if why != "" do return fail(why), false
 	if file != "" && !tab_host_up() do return no_window(), false
 	id: u64
-	if p := project_by_cwd(root); p != nil {
-		select_project(p^)
-		if s := files_session_of(p.id); s != nil do id = s.id
-		if s := cur(); s != nil && s.project_id == p.id && s.cwd == root do id = s.id
+	// Resolve a folder exactly as a file: include nested projects, symlinks
+	// and a project's selected checkout, preferring the deepest owner.
+	p := file_project(root)
+	if p != nil {
+		if p.id != state.selected_project do select_project(p^)
+		if s := cur(); s != nil && s.project_id == p.id do id = s.id
+		else if files := files_session_of(p.id); files != nil do id = files.id
 	} else {
 		if files_workspace(&state) == "" do state.files.back_session = state.current_session
 		remember_workspace(root)
 		if s := files_session_of(0, root); s != nil do id = s.id
 	}
 	focus_session(id, caller)
-	state.files.standalone = id == 0 && project_by_cwd(root) == nil
-	state.layout.left_tab, state.focus_widget = .Files, ""
+	state.files.standalone = id == 0 && p == nil
+	state.focus_widget = ""
+	files_apply(Set_Left_Tab{tab = .Files, keep_layout = true}, caller)
 	if file != "" {
 		r, _ := tab_host_apply(Open_File{path = file}, caller, request_id)
 		return r, true

@@ -81,7 +81,9 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 				left_atlas = true
 			}
 		}
-		if !left_atlas && state.layout.left_tab == tab && (state.layout.left_open || c.keep_layout) do return {ok = true}, false
+		if tab == .Sessions && state.files.standalone {
+			state.files.standalone = false
+		} else if !left_atlas && state.layout.left_tab == tab && (state.layout.left_open || c.keep_layout) do return {ok = true}, false
 		// IDE document focus must not replace the terminal the user left in
 		// Session. A closed/moved tab is simply absent from this session.
 		if s := cur(); caller.kind == .UI && s != nil && s.machine == 0 && !s.home && s.agent != .Files && tab != state.layout.left_tab {

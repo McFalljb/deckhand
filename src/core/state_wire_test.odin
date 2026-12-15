@@ -777,11 +777,23 @@ state_wire_workspace_is_local :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)
 	ROOT :: "/local/sketch"
 	append(&state.files.recent_folders, strings.clone(ROOT))
+	append(&state.files.missing_folders, strings.clone(ROOT))
 	append(&state.files.expanded, Files_Root{root = strings.clone(ROOT)})
 	s := Open_Session{id = 10, agent = .Files, cwd = strings.clone(ROOT), active_tab = 11}
 	append(&s.tabs, Tab{id = 11, kind = Editor_Tab{path = strings.clone(ROOT + "/code")}})
 	append(&state.open_sessions, s)
 	append(&state.docs, Doc_Row{id = 12, path = strings.clone(ROOT + "/code")})
+	append(&state.docs_recoverable, Doc_Recoverable{path = strings.clone(ROOT + "/recovery")})
+	// A stale recent below a project and a project within a recent folder
+	// must not hide registered files from a linked view.
+	for row, i in ([][2]string{{"/registered", "/registered/src"}, {"/other/project", "/other"}}) {
+		append(&state.projects, Project{id = u64(20+i), cwd = strings.clone(row[0])})
+		append(&state.files.recent_folders, strings.clone(row[1]))
+		base := len(row[0]) > len(row[1]) ? row[0] : row[1]
+		append(&state.files.expanded, Files_Root{root = strings.clone(base)})
+		append(&state.docs, Doc_Row{id = Doc_Id(30+i), path = fmt.aprintf("%s/doc", base)})
+		append(&state.docs_recoverable, Doc_Recoverable{path = fmt.aprintf("%s/recovery", base)})
+	}
 	state.current_session = s.id
 	local := state_full_json(&state)
 	testing.expect(t, strings.contains(local, ROOT))
@@ -793,7 +805,15 @@ state_wire_workspace_is_local :: proc(t: ^testing.T) {
 			full := state_full_json(&state)
 			window_link_swap_for_test(old)
 			testing.expect(t, !strings.contains(full, ROOT), "no path on the linked stream")
-			for x in remote do testing.expectf(t, !strings.contains(x[1], ROOT), "no path in %s on the linked stream", x[0])
+			for x in remote {
+				testing.expectf(t, !strings.contains(x[1], ROOT), "no path in %s on the linked stream", x[0])
+				for base in ([]string{"/registered/src", "/other/project"}) {
+					if x[0] == "view" do testing.expect(t, strings.contains(x[1], base), "registered expansion kept")
+					if x[0] == "docs" do for suffix in ([]string{"doc", "recovery"}) {
+						testing.expectf(t, strings.contains(x[1], fmt.tprintf("%s/%s", base, suffix)), "registered %s/%s kept", base, suffix)
+					}
+				}
+			}
 		}
 	}
 	testing.expect_value(t, state_full_json(&state), local)

@@ -189,7 +189,8 @@ An event on a node of an older tree is refused unless that node's action is unch
     `project_settings` (`set_left_tab` with `keep_layout=true` preserves the rails). Legacy
     `settings` still means Sessions. `tabs.project_sessions`, `project_jobs` and `project_tools`
     count the current project's agent sessions, jobs and enabled tools when known.
-  - `workspaces.recent_folders` contains up to 12 `{id, label, path?}` entries, newest first.
+  - `workspaces.recent_folders` contains up to 12 `{id, label, path?, missing?}` entries, newest first.
+    `missing` marks a folder unavailable on restore; opening it retries the location.
     `id` is opaque, not authority. An ad-hoc workspace has `status.session_project=0`,
     `status.workspace` (label), optional `status.back_session`, and native-only `workspace_path`.
     The bundled native picker action `open_folder` accepts either a folder or a file. Only the

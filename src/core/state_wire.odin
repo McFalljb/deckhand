@@ -157,7 +157,7 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 		for &os in s.open_sessions do if files_ad_hoc(&os) do append(&roots, os.cwd)
 		if len(roots) > 0 {
 			local = s^
-			local.files.recent_folders, local.files.standalone, local.files.back_session = {}, false, 0
+			local.files.recent_folders, local.files.missing_folders, local.files.standalone, local.files.back_session = {}, {}, false, 0
 			local.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 			for &os in s.open_sessions {
 				if files_ad_hoc(&os) {
@@ -165,14 +165,21 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 					if os.id == s.shown_before do local.shown_before = 0
 				} else do append(&local.open_sessions, os)
 			}
-			local.files.expanded = make([dynamic]Files_Root, context.temp_allocator)
-			for &r in s.files.expanded do if list_index(roots[:], r.root) < 0 do append(&local.files.expanded, r)
-			local.docs = make([dynamic]Doc_Row, context.temp_allocator)
-			for &d in s.docs {
-				private := false
-				for root in roots do if within(d.path, root) do private = true
-				if !private do append(&local.docs, d)
+			// A recent can contain a registered project or be stale below one.
+			// The core already holds real roots; no filesystem lookups on flush.
+			private :: proc(path: string, roots: []string, projects: []Project) -> bool {
+				for root in roots do if within(path, root) {
+					for &p in projects do if p.machine == 0 && p.group == .Projects && p.cwd != "" && within(path, p.cwd) do return false
+					return true
+				}
+				return false
 			}
+			local.files.expanded = make([dynamic]Files_Root, context.temp_allocator)
+			for &r in s.files.expanded do if !private(r.root, roots[:], s.projects[:]) do append(&local.files.expanded, r)
+			local.docs = make([dynamic]Doc_Row, context.temp_allocator)
+			for &d in s.docs do if !private(d.path, roots[:], s.projects[:]) do append(&local.docs, d)
+			local.docs_recoverable = make([dynamic]Doc_Recoverable, context.temp_allocator)
+			for &d in s.docs_recoverable do if !private(d.path, roots[:], s.projects[:]) do append(&local.docs_recoverable, d)
 			s = &local
 		}
 	}

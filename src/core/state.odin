@@ -314,6 +314,7 @@ Files_Checkout :: struct {
 }
 Files_State :: struct {
 	recent_folders: [dynamic]string, // local ad-hoc roots, newest first; never a filesystem grant
+	missing_folders: [dynamic]string, // subset of recent_folders missing at restore; checked again on open
 	standalone: bool, // no session yet: show recent_folders[0] in the IDE
 	back_session: u64, // the session before Open folder (not persisted)
 	expanded:  [dynamic]Files_Root, // at most FILES_ROOTS_MAX, least recently used dropped

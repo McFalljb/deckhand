@@ -193,7 +193,7 @@ local function results(p, st)
 	end
 	for _, folder in ipairs(p.recent_folders) do
 		local path = not p.web and folder.path
-		add("recent:" .. folder.id, folder.label, "Folder", "folder_open", path and deck.act("open_workspace", {path = path}),
+		add("recent:" .. folder.id, folder.label .. (folder.missing and " · Missing" or ""), "Folder", "folder_open", path and deck.act("open_workspace", {path = path}),
 			not path, path or "at your Mac · " .. p.host)
 	end
 	-- These decisions come from the same machine_action_label and command

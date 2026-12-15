@@ -479,7 +479,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		delete(h.platform)
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
-		assert(host_set_view(&h, "workspaces", `{"items":[{"id":1,"label":"Other"},{"id":2,"label":"Harbor"}],"selected":1,"recent_folders":[{"id":4,"label":"Sketch","path":"/host/Sketch"}]}`))
+		assert(host_set_view(&h, "workspaces", `{"items":[{"id":1,"label":"Other"},{"id":2,"label":"Harbor"}],"selected":1,"recent_folders":[{"id":4,"label":"Sketch","path":"/host/Sketch"},{"id":5,"label":"Archive","path":"/host/Archive","missing":true}]}`))
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"sessions"}`))
 		assert(host_set_view(&h, "tabs", `{"project_sessions":3,"project_jobs":2,"project_tools":1}`))
 		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","project_account":"Work"}]}`))
@@ -508,6 +508,8 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "status", `{"current_session":0,"session_project":1,"left_tab":"files"}`))
 		host_update(&h)
 		waveb_fire(t, &h, p, "recent_folders")
+		testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[waveb_find(tr, "recent:5")].sem.label), "Missing"))
+		testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "promote:5")].flags)
 		if platform == "web" {
 			for key in ([]string{"workspace_open", "recent:4", "promote:4"}) do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, key)
 		} else {

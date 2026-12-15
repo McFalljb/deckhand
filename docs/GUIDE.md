@@ -2246,8 +2246,11 @@ project when no session is open. Use **Session** to go back.
   either a folder or a file. You can also enter an absolute file path in **Open file…** (⌘P)
   or drop a folder or file on the window outside a dedicated drop target. The Bridge still
   adds dropped folders as projects, terminals paste paths, and Explorer folders offer Copy.
-- This Mac's `open_workspace` opens a folder, or a file in its containing folder, without
-  adding a project or starting an agent. **Recent folders** remembers the last 12 such folders.
+- Inside a registered project, `open_workspace` opens its IDE and keeps the current session
+  if it belongs to that project. For nested projects the closest project folder wins.
+  Elsewhere, a folder (or a file's containing folder) opens without adding a project or starting
+  an agent. **Recent folders** remembers the last 12 such folders. A **Missing** entry stays
+  in the list after a restart. Reconnect the volume, then open the folder again.
   **Add as project** registers one and keeps its open file tabs. Home, credentials and harness
   account folders are unavailable. On web and phone, use an existing project; open or promote
   a recent host folder at your Mac.

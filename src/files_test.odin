@@ -814,3 +814,71 @@ files_project_tabs :: proc(t: ^testing.T) {
 		testing.expect_value(t, core.cur().active_tab, tab == .Sessions ? agent : opened.created_id)
 	}
 }
+
+// The picker, Quick Open and a Finder drop all send open_workspace. The
+// deepest project owns the path, even through an alias or a parent session.
+@(test)
+files_workspace_in_project :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fsetup()
+	me := core.Caller{kind = .UI}
+	session, project := state.current_session, core.cur().project_id
+	agent := core.cur().active_tab
+	root := fmt.tprintf("%s/inner", dir)
+	alias := fmt.tprintf("%s/alias", dir)
+	fwrite(root, "src/lib/main.c", "hello")
+	testing.expect(t, os.symlink(root, alias) == nil)
+	for nested in ([]bool{false, true}) {
+		if nested {
+			r := core.run_command(core.Add_Project{cwd = root}, me)
+			if !testing.expect(t, r.ok, r.error) do return
+			project = r.created_id
+		}
+		for suffix in ([]string{"/src/lib", "/src/lib/main.c"}) {
+			testing.expect(t, core.run_command(core.Focus_Session{session = session}, me).ok)
+			r := core.run_command(core.Open_Workspace{path = fmt.tprintf("%s%s", alias, suffix)}, me)
+			if !testing.expect(t, r.ok, r.error) do return
+			testing.expect_value(t, state.layout.left_tab, core.Left_Tab.Files)
+			testing.expect_value(t, state.selected_project, project)
+			testing.expect_value(t, len(state.files.recent_folders), 0)
+			testing.expect_value(t, core.files_workspace(state), "")
+			if !nested do testing.expect_value(t, state.current_session, session)
+			if suffix == "/src/lib" do continue
+			if !testing.expect(t, core.cur() != nil) do return
+			testing.expect_value(t, core.cur().project_id, project)
+			testing.expect_value(t, core.cur().active_tab, r.created_id)
+			if nested {
+				testing.expect_value(t, core.cur().agent, core.Session_Agent.Files)
+				files := state.current_session
+				testing.expect(t, core.run_command(core.Focus_Session{session = session}, me).ok)
+				testing.expect(t, core.run_command(core.Open_Workspace{path = alias}, me).ok)
+				testing.expect_value(t, state.current_session, files)
+			} else {
+				testing.expect(t, core.run_command(core.Set_Left_Tab{tab = .Sessions}, me).ok)
+				testing.expect_value(t, core.cur().active_tab, agent)
+			}
+		}
+	}
+}
+
+@(test)
+files_workspace_promotion :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for caller in ([]core.Caller{{kind = .Internal}, {kind = .Script}, {kind = .UI}}) {
+		dir := fsetup()
+		state.projects, state.open_sessions, state.current_session = {}, {}, 0
+		fwrite(dir, "draft.txt", "draft")
+		path := fmt.tprintf("%s/draft.txt", dir)
+		me := core.Caller{kind = .UI}
+		first := core.run_command(core.Open_Workspace{path = path}, me)
+		if !testing.expect(t, first.ok, first.error) do return
+		for _ in 0 ..< 2 {
+			added := core.run_command(core.Add_Project{cwd = dir}, caller)
+			if !testing.expect(t, added.ok, added.error) do return
+			testing.expect_value(t, len(state.files.recent_folders), 0)
+			testing.expect_value(t, core.cur().project_id, added.created_id)
+			testing.expect_value(t, core.run_command(core.Open_Workspace{path = path}, me).created_id, first.created_id)
+			testing.expect_value(t, len(state.open_sessions), 1)
+		}
+	}
+}

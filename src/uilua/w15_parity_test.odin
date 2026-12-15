@@ -356,12 +356,39 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 			testing.expectf(t, w15_effect(eff, `"action":"new_claude_tab"`, fmt.tprintf(`"harness":"%s"`, c[1]), `"session":5`), "%s: %s: %v", what, c[0], eff)
 			testing.expect(t, !w15_has(&h, p, "deckhand.work", "new_menu"), "the New tab menu closes after selection")
 		}
-		w15_fire(t, &h, p, "press", "", "deckhand.work", "new")
-		w15_fire(t, &h, p, "press", "", "deckhand.work", "new_menu", "new:app")
-		w15_fire(t, &h, p, "change", `{"value":"npm run dev"}`, "deckhand.work", "app_form", "app_command")
-		eff = w15_fire(t, &h, p, "press", "", "deckhand.work", "app_form", "app_open")
+		// The two entry points ask for this session's apps. Nothing runs on lookup;
+		// the selected name (not the displayed command or folder) goes back to core.
+		W :: "deckhand.work"
+		seq := 3*int(p) + 1
+		reply := `{{"last_result":{{"seq":%d,"command":"app_declared","ok":true,"data":{{"session":%d,"apps":%s}}}}}}`
+		w15_fire(t, &h, p, "press", "", W, "new")
+		eff = w15_fire(t, &h, p, "press", "", W, "new_menu", "new:app")
+		testing.expect(t, w15_core_effects(eff) == 1 && w15_effect(eff, `"action":"app_declared","args":{"session":5}`), "request declarations only")
+		w15_set(&h, "window", fmt.tprintf(reply, seq, 4, `[{"name":"Wrong","argv":["other"]}]`))
+		testing.expect(t, !w15_has(&h, p, W, "app_form", "app:1"), "ignore another session's reply")
+		w15_set(&h, "window", fmt.tprintf(reply, seq+1, 5, `[{"name":"Viewer","argv":["preview"]},{"name":"Harbor","argv":["sample","--flag"],"cwd":"client"},{"name":"Harbor","argv":["shadowed"]}]`))
+		testing.expect(t, w15_has(&h, p, W, "app_form", "app:1"))
+		w15_fire(t, &h, p, "change", `{"value":" HAR "}`, W, "app_form", "app_command")
+		testing.expect(t, !w15_has(&h, p, W, "app_form", "app:1"), "filter by name")
+		tr := &h.profiles[p].tree
+		testing.expect(t, .Selected in tr.nodes[w15_path(tr, W, "app_form", "app:2")].flags, "Enter target highlighted")
+		testing.expect(t, !w15_has(&h, p, W, "app_form", "app:3"), "only the first declaration of a name can run")
+		if p == PROFILE_DESKTOP do eff = w15_fire(t, &h, p, "submit", "", W, "app_form", "app_command")
+		else do eff = w15_fire(t, &h, p, "press", "", W, "app_form", "app:2")
+		testing.expect(t, w15_core_effects(eff) == 1 && w15_effect(eff, `"action":"new_app_tab","args":{"name":"Harbor","session":5}`), "open by declared name only")
+		testing.expect(t, !w15_has(&h, p, W, "app_form"), "choice closes the form")
+		w15_set(&h, "status", `{"current_session":5,"active_tab":11,"focus_widget":"palette"}`)
+		w15_fire(t, &h, p, "change", `{"value":"new app tab"}`, "deckhand.palette", "query")
+		eff = w15_fire(t, &h, p, "submit", "", "deckhand.palette", "query")
+		testing.expect(t, w15_effect(eff, `"action":"app_declared","args":{"session":5}`), "Quick switch requests the same apps")
+		w15_set(&h, "status", `{"current_session":5,"active_tab":11}`)
+		testing.expect(t, !w15_has(&h, p, W, "app_form", "app:2"), "no stale reply")
+		w15_set(&h, "window", fmt.tprintf(reply, seq+2, 5, `[]`))
+		w15_fire(t, &h, p, "change", `{"value":"npm run dev"}`, W, "app_form", "app_command")
+		testing.expect(t, tr.nodes[w15_path(tr, W, "app_form", "app_command")].events[.Submit] == 0, "never run the filter as a command on Enter")
+		eff = w15_fire(t, &h, p, "press", "", W, "app_form", "app_open")
 		testing.expectf(t, w15_effect(eff, `"action":"new_app_tab","args":{"command":"npm run dev","session":5}`), "%s: app tab: %v", what, eff)
-		w15_fire(t, &h, p, "press", "", "deckhand.work", "app_form", "app_cancel")
+		testing.expect(t, !w15_has(&h, p, W, "app_form"))
 		// the pi tab: Reload (a file it reads changed) and Continue elsewhere…
 		w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0}`)
 		eff = w15_fire(t, &h, p, "press", "", "deckhand.work", "tab_tools", "reload")
@@ -406,7 +433,24 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.work", "comment_list_rows", "comment:77", "edit"), "redacted: no Edit")
 	eff = w15_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "comment_list_rows", "comment:77", "delete")
 	testing.expectf(t, w15_effect(eff, `"action":"comment_delete","args":{"comment_id":77}`), "redacted: Delete: %v", eff)
+	w15_set(&h, "tabs", `{"files_only":true}`)
+	w15_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "new")
+	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.work", "new:app"), "no app launch in a Files session")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+
+	// A browser has no private window replies. Keep its explicit command form.
+	web: Host
+	defer host_destroy(&web)
+	wp: Package
+	defer package_destroy(&wp)
+	if !w15_start(t, &web, &wp, W15_VIEWS[:], "web") do return
+	w15_fire(t, &web, PROFILE_COMPACT, "press", "", "deckhand.work", "new")
+	eff = w15_fire(t, &web, PROFILE_COMPACT, "press", "", "deckhand.work", "new:app")
+	testing.expect_value(t, w15_core_effects(eff), 0)
+	w15_fire(t, &web, PROFILE_COMPACT, "change", `{"value":"sample"}`, "deckhand.work", "app_form", "app_command")
+	testing.expect(t, w15_has(&web, PROFILE_COMPACT, "deckhand.work", "app_form", "app_open"))
+	eff = w15_fire(t, &web, PROFILE_COMPACT, "toggle", "", "deckhand.work", "app_form")
+	testing.expect(t, w15_core_effects(eff) == 0 && !w15_has(&web, PROFILE_COMPACT, "deckhand.work", "app_form"), "dismiss never launches")
 }
 
 // Settings › Machines and the IDE's file commands.

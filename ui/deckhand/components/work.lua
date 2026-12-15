@@ -19,7 +19,7 @@
 -- claude_restart_changed), Continue elsewhere… for this Mac's pi conversation (pi_handoff, to a
 -- machine that takes it) and its pending comments to edit or delete (comment_edit,
 -- comment_delete). New tab also opens Codex, Antigravity and Copilot (new_claude_tab's harness)
--- and an app tab from a command (new_app_tab).
+-- and an app tab by declared name or typed command (app_declared, new_app_tab).
 local KIND = {pi = "pi", shell = "Shell", editor = "Editor", changes = "Changes", markdown = "Markdown",
 	browser = "Browser", app = "App", claude = "Claude Code", atlas_view = "Atlas"}
 local HARNESS = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
@@ -193,6 +193,49 @@ local function alerts(t)
 	return #rows > 0 and ui.column{key = "alerts", role = "alert", gap = 4, pad = {5, 12}, bg = "pop", table.unpack(rows)} or false
 end
 
+-- Both New tab and Quick switch ask the core for declarations. Only a fresh
+-- private reply for this session opens the chooser, never one left at reload.
+local app_floor
+local function app_form(p, st, compact)
+	local seq = p.app_seq
+	if not (seq and seq > (st.app_closed or 0)) and not (p.web and st.app_session == p.session) then return false end
+	local text = st.app_edit == seq and st.app_command or ""
+	local query = text:match("^%s*(.-)%s*$")
+	local close = ui.intent("app_close", {seq = seq})
+	local run = query ~= "" and ui.intent("app_close", {seq = seq, session = p.session, command = query}) or nil
+	local rows, seen, first, filter = {}, {}, nil, query:lower()
+	-- The core resolves the first entry of a given name. Its argv and cwd are
+	-- a preview only: never pass either back, even when opening by keyboard.
+	for i, app in ipairs(p.apps or {}) do
+		if not seen[app.name] and app.name:lower():find(filter, 1, true) then
+			seen[app.name] = true
+			local pick = ui.intent("app_close", {seq = seq, session = p.session, name = app.name})
+			first = first or pick
+			local detail = table.concat(app.argv, " ") .. (app.cwd and "  ·  " .. app.cwd or "")
+			rows[#rows + 1] = ui.menu_item{key = "app:" .. i, w = "grow", h = 38, gap = 8, pad = {0, 10},
+				selected = pick == first, bg = pick == first and "sel" or "pop", on_press = pick,
+				ui.icon{key = "icon", name = "deck", fg = "hi"},
+				ui.text{key = "name", app.name, weight = "medium", max_w = compact and 125 or 210, clip = true},
+				ui.text{key = "detail", detail, tone = "muted", w = "grow", clip = true}}
+			if #rows == 60 then break end
+		end
+	end
+	return ui.dialog{key = "app_form", title = "New app tab", modal = true, w = compact and 338 or 530, on_toggle = close,
+		ui.focus_group{key = "body", nav = "vertical", gap = 10, pad = 12,
+			ui.field{key = "app_command", value = text, h = 38, bg = "bg_field", border = "hi", icon = "search",
+				placeholder = p.web and "Command to run" or "Filter project apps or type a command",
+				-- Enter chooses the highlighted declaration. Running the filter as a shell command is explicit.
+				on_change = ui.intent("app_command", {seq = seq}), on_submit = first},
+			#rows > 0 and ui.scroll{key = "apps", role = "menu", max_h = compact and 240 or 340, gap = 1, table.unpack(rows)}
+				or not p.web and ui.text{key = "empty", #(p.apps or {}) == 0 and "No apps declared in .deckhand/apps.json" or "No matching project apps", tone = "muted", wrap = true} or false,
+			run and ui.button{key = "app_open", icon = "play", label = "Run command  ·  " .. query, h = 34,
+				w = "grow", clip = true, border = "line", on_press = run} or false,
+			ui.separator{key = "line"},
+			ui.row{key = "footer", gap = 8, align = "center",
+				ui.text{key = "project", p.project .. "  /  " .. p.title, tone = "muted", w = "grow", clip = true},
+				ui.button{key = "app_cancel", label = "Cancel", on_press = close}}}}
+end
+
 local function strip(p, st, compact)
 	local tabs, focused = {}, nil
 	for _, t in ipairs(p.tabs) do
@@ -213,7 +256,10 @@ local function strip(p, st, compact)
 		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = HARNESS[k] or KIND[k], icon = ICON[k],
 			on_press = ui.intent("new_tab", {kind = k, session = p.session})}
 	end
-	new[#new + 1] = ui.menu_item{key = "new:app", label = "App tab…", icon = "deck", on_press = ui.intent("app_form")}
+	if p.can_app then
+		new[#new + 1] = ui.menu_item{key = "new:app", label = "New app tab…", icon = "deck",
+			on_press = ui.intent("app_form", {session = p.session, web = p.web})}
+	end
 	new[#new + 1] = ui.menu_item{key = "new:pi", label = "New pi session", icon = ICON.pi,
 		on_press = ui.intent("new_tab", {kind = "pi", project = p.project_id})}
 	for _, k in ipairs({"editor", "markdown"}) do
@@ -226,14 +272,6 @@ local function strip(p, st, compact)
 		ui.button{key = "open", label = "Open", disabled = st.path == "", on_press = ui.intent("open_file")},
 		ui.button{key = "close", label = "Cancel", on_press = ui.intent("dismiss")},
 	} or false
-	-- New app tab…: a command line run in the session's folder (new_app_tab)
-	local app = st.app_open and ui.row{key = "app_form", gap = 4, align = "center",
-		ui.field{key = "app_command", value = st.app_command, placeholder = "Command to run (e.g. npm run dev)", grow = 1,
-			on_change = ui.intent("app_command")},
-		ui.button{key = "app_open", label = "Open", disabled = st.app_command == "",
-			on_press = st.app_command ~= "" and deck.act("new_app_tab", {session = p.session, command = st.app_command}) or nil},
-		ui.button{key = "app_cancel", label = "Cancel", on_press = ui.intent("app_form")},
-	} or false
 	if compact then
 		return ui.column{key = "strip", gap = 4,
 			ui.tabs{key = "tabs", table.unpack(tabs)},
@@ -242,7 +280,7 @@ local function strip(p, st, compact)
 				tab_tools(focused, p, st, compact),
 			},
 			st.new_open and ui.menu{key = "new_menu", on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
-			alerts(focused), open_file, app,
+			alerts(focused), open_file,
 			tab_menu(p, st),
 			handoff_menu(focused, st),
 			comment_list(focused, st),
@@ -260,7 +298,7 @@ local function strip(p, st, compact)
 		tab_menu(p, st),
 		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
-		alerts(focused), open_file, app,
+		alerts(focused), open_file,
 		comment_list(focused, st),
 	}
 end
@@ -342,6 +380,7 @@ local function view(p, st, compact)
 		ui.tabs{key = "modes", label = "Work modes", pad = compact and 4 or {4, 12, 7, 12}, gap = 4, bg = "rail", table.unpack(modes)},
 		ui.separator{key = "mode_line"},
 		cur == "sessions" and strip(p, st, compact) or false,
+		p.can_app and app_form(p, st, compact) or false,
 		cur == "sessions" and p.changes and ui.use("deckhand.changes", {key = "changes"}) or false,
 	}
 end
@@ -351,11 +390,15 @@ return ui.component{
 	slot = "workspace.work",
 	order = 10, -- under a Dry Dock's header
 	state = {schema = 1, defaults = {new_open = false, menu_tab = 0, handoff_open = false,
-		comments_open = false, editing = 0, edit_text = "", app_open = false, app_command = "", checkouts = false,
+		comments_open = false, editing = 0, edit_text = "", app_command = "", checkouts = false,
 		file_kind = "", path = "", file_session = 0}},
 	select = function(v)
 		local st, tv, pv, fv = v.status or {}, v.tabs or {}, v.panes or {}, v.files or {}
 		local cur = st.current_session or 0
+		local reply = (v.window or {}).last_result or {}
+		local apps = reply.command == "app_declared" and reply.ok and reply.data
+		local seq = reply.seq or 0
+		if not app_floor or not apps or apps.session ~= cur then app_floor = seq end
 		local tabs, changes, lost = {}, false, st.holder_lost
 		for _, t in ipairs(tv.items or {}) do
 			if t.session == cur then
@@ -386,6 +429,8 @@ return ui.component{
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = project, right = st.right_open ~= false,
+			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
+			app_seq = seq > app_floor and seq or nil, apps = seq > app_floor and apps.apps or nil,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
 			changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
 			project_id = project_id, trees = fv.worktrees or {},
@@ -459,7 +504,15 @@ return ui.component{
 			if st.editing ~= 0 then deck.actions.dispatch(deck.act("comment_edit", {comment_id = st.editing, text = st.edit_text})) end
 			st.editing = 0
 		end,
-		app_form = function(st) st.app_open = not st.app_open; st.new_open = false end,
-		app_command = function(st, a) st.app_command = a.value or "" end,
+		app_form = function(st, a)
+			st.new_open, st.app_command = false, ""
+			if a.web then st.app_session = a.session
+			else deck.actions.dispatch(deck.act("app_declared", {session = a.session})) end
+		end,
+		app_command = function(st, a) st.app_edit, st.app_command = a.seq, a.value or "" end,
+		app_close = function(st, a)
+			st.app_closed, st.app_session, st.app_command = a.seq, nil, ""
+			if a.session then deck.actions.dispatch(deck.act("new_app_tab", {session = a.session, name = a.name, command = a.command})) end
+		end,
 	},
 }

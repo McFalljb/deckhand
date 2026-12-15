@@ -222,6 +222,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `{"job_count":`, u64(len(s.jobs)))
 		for &os in s.open_sessions do if os.id == s.current_session {
 			uv_s(&b, `,"session_title":`, os.title)
+			if os.agent == .Files do uv_b(&b, `,"files_only":`, true)
 			break
 		}
 		strings.write_string(&b, `,"items":[`)

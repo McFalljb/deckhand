@@ -78,6 +78,9 @@ local function results(p, st)
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
 	end
+	if p.app_session then
+		add("quick:app", "New app tab…", "Action", "deck", deck.act("app_declared", {session = p.app_session}))
+	end
 	for _, pr in ipairs(p.projects) do projects[pr.id] = pr.group == "chats" and "Chats" or (pr.name ~= "" and pr.name) or pr.label end
 	for _, s in ipairs(p.sessions) do
 		if not s.home then
@@ -165,10 +168,13 @@ return ui.component{
 	state = {schema = 1, defaults = {query = "", recent = ""}, persist = {"recent"}},
 	select = function(v)
 		local ws, ss, dv, tl, av, fv = v.workspaces or {}, v.sessions or {}, v.docs or {}, v.tools or {}, v.actions or {}, v.files or {}
-		local tab = (v.status or {}).active_tab or 0
+		local status, tabs = v.status or {}, v.tabs or {}
+		local tab, session = status.active_tab or 0, status.current_session or 0
 		local editor
-		for _, x in ipairs((v.tabs or {}).items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
+		for _, x in ipairs(tabs.items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
+		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and (v.client or {}).platform ~= "web"
 		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
+			app_session = local_apps and session or nil,
 			docs = dv.items or {}, mod_actions = tl.actions or {},
 			tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
 			live = av.live == true, actions = av.items or {}, entries = fv.entries or {}}

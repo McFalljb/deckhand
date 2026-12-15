@@ -1579,11 +1579,12 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 	event(t, &h, "path:main.odin", "context")
 	enabled["files_reveal_finder"] = control(t, tr, "reveal")
 	enabled["reveal_file"] = enabled["files_reveal_finder"]
-	// The folder picker, not the IDE toolbar, owns the native browse action.
+	// Navigation works on the browser; the chooser alone owns the Mac-only browser.
 	h.view_rev += 1
 	assert(uilua.host_set_view(&h, "status", `{"current_session":5,"left_tab":"files","focus_widget":"picker","focus_target":"open_folder"}`))
 	uilua.host_update(&h)
-	enabled["open_folder"] = control(t, tr, "browse")
+	testing.expect(t, !control(t, tr, "browse"))
+	enabled["open_folder"] = control(t, tr, "open:folder")
 	for present in ([]bool{false, true}) {
 		dir := proof_data_dir(present ? "palette-settings" : "palette-empty")
 		defer proof_rm(dir)
@@ -3552,9 +3553,19 @@ explorer_native_folding :: proc(t: ^testing.T) {
 	defer tl_host_on()
 	old_state, old_client, old_bridge := state, client, ui_bridge_live
 	defer state, client, ui_bridge_live = old_state, old_client, old_bridge
-	for route in ([]string{"mode", "picker", "restore"}) {
+	for route in ([]string{"mode", "picker", "restore", "open_saved", "open_fresh"}) {
 		core.tk_reset()
-		core.tk_shell_session(root)
+		chooser := strings.has_prefix(route, "open_")
+		core.tk_shell_session(chooser ? home : root)
+		if chooser {
+			inject_at(&core.state.projects, 0, core.Project{id = 2, group = .Projects, cwd = strings.clone(root), label = strings.clone("Second"), name = strings.clone("Second")})
+			if route == "open_saved" {
+				saved := core.Open_Session{id = 20, project_id = 2, cwd = strings.clone(root), agent = .Files, active_tab = 21}
+				append(&saved.tabs, core.Tab{id = 21, kind = core.Editor_Tab{path = fmt.aprintf("%s/src/nested/file.txt", root)}, title = strings.clone("file.txt"), status = .Running})
+				core.session_panes_init(&saved)
+				append(&core.state.open_sessions, saved)
+			}
+		}
 		if route == "restore" {
 			core.state.layout.left_tab = .Files
 			saved := core.workspace_json()
@@ -3587,13 +3598,63 @@ explorer_native_folding :: proc(t: ^testing.T) {
 			return ui_bridge_tree(b)
 		}
 		tr := frame(t, &b, route)
-		if route == "picker" {
+		if chooser {
+			// The menu key and palette must not open a native modal loop in this proof.
+			open := action_by_id(menubar_key_action(.O, sapp.MODIFIER_SUPER))
+			if !testing.expect(t, open != nil && open.id == "open_folder" && !open.pick_folder) do continue
+			action_run(open.id)
+			tr = frame(t, &b, route)
+			ui_bridge_live_layout(PROOF_W, PROOF_H)
+			if route == "open_saved" {
+				old_run := ui_bridge_action_run
+				ui_bridge_action_run = proof_action_record
+				testing.expect(t, proof_ev(.KEY_DOWN, .ENTER))
+				ui_bridge_action_run = old_run
+				testing.expect(t, slice.contains(proof_actions_ran[:], "open_folder_browse"))
+			} else do testing.expect(t, proof_find(tr, "open_folder") != 0 && proof_ev(.KEY_DOWN, .ESCAPE))
+			tr = frame(t, &b, route)
+			ui_bridge_live_layout(PROOF_W, PROOF_H)
+			testing.expect_value(t, proof_find(tr, "open_folder"), 0)
+			if route == "open_saved" {
+				action_run(menubar_key_action(.N, sapp.MODIFIER_SUPER))
+				frame(t, &b, route)
+				testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = ._5, modifiers = sapp.MODIFIER_SUPER}))
+			} else {
+				ui_do(core.Set_Focus{"palette"})
+				tr = frame(t, &b, route)
+				ok, why := uilua.host_event(&b.host, b.cfg.profile, proof_id(tr, "query"), "change", `{"value":"Open in IDE"}`)
+				testing.expect(t, ok, why)
+				uilua.host_update(&b.host)
+				proof_frame(t, &b, route)
+				testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "action:open_folder")))
+			}
+			tr = frame(t, &b, route)
+			dialog := proof_find(tr, "open_folder")
+			if !testing.expect(t, dialog != 0 && state.focus_widget == "picker:open_folder") do continue
+			ui_bridge_live_layout(PROOF_W, PROOF_H)
+			testing.expect_value(t, b.tree_state.focused, proof_id(tr, "filter", dialog))
+			if route == "open_saved" {
+				for ch in "Sec" do testing.expect(t, proof_ev(.CHAR, ch = ch))
+			} else {
+				for _ in 0 ..< 2 do testing.expect(t, proof_ev(.KEY_DOWN, .DOWN))
+				testing.expect_value(t, b.tree_state.focused, proof_id(tr, "project:2", dialog))
+			}
+			testing.expect(t, proof_ev(.KEY_DOWN, .ENTER))
+			ui_bridge_live_layout(PROOF_W, PROOF_H)
+		} else if route == "picker" {
 			testing.expect(t, proof_click(&b, proof_id(tr, "project_name")))
 			tr = frame(t, &b, route)
 			picker := proof_find(tr, "deckhand.picker")
 			testing.expect(t, picker != 0 && proof_click(&b, proof_id(tr, "ide", picker)), "pick IDE")
 		} else if route == "mode" do testing.expect(t, proof_click(&b, proof_id(tr, "mode:ide")))
 		tr = frame(t, &b, route)
+		if chooser {
+			testing.expect(t, state.layout.left_tab == .Files && state.selected_project == 2 && state.focus_widget == "")
+			testing.expect_value(t, state.current_session, route == "open_saved" ? 20 : 0)
+			testing.expect_value(t, len(state.open_sessions), route == "open_saved" ? 2 : 1)
+			testing.expect(t, state.open_sessions[0].tabs[0].status == .Exited)
+			if route == "open_saved" do testing.expect(t, core.cur().active_tab == 21 && proof_find(tr, "tab:21") != 0)
+		}
 		testing.expectf(t, proof_find(tr, "dir:empty") != 0, "%s: live Explorer includes empty folders", route)
 		for step in ([]struct {input: string, open: bool}{{"initial", false}, {"click", true}, {"click", false}, {"right", true}, {"right", true}, {"left", false}, {"left", false}}) {
 			folder := proof_find(tr, "dir:src")
@@ -4163,7 +4224,7 @@ bridge_short_rail :: proc(t: ^testing.T) {
 		if !testing.expect(t, tree.nodes[strip].kind == .Row, "links in one strip") do continue
 		end := rail.x
 		for key in ([]string{"tools", "library"}) do testing.expect_value(t, proof_find(tree, key, strip), 0)
-		for key in ([]string{"open_docks", "open:projects", "open:chats", "jobs", "settings"}) {
+		for key in ([]string{"open_docks", "open:projects", "open:chats", "open:folder", "jobs", "settings"}) {
 			id := proof_id(tree, key, strip)
 			r, shown := proof_box(&b, id)
 			testing.expectf(t, shown && r.x >= end - 0.5 && r.z > 0 && r.x + r.z <= rail.x + rail.z + 0.5 && r.y >= list.y + list.w && r.y + r.w <= rail.y + rail.w + 0.5, "%s %v in %v", key, r, rail)

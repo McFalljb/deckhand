@@ -283,7 +283,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "show_tools", "Project tools", Set_Left_Tab{tab = .Tools})
 	row(b, "show_tool_library", "Tool library", Set_Focus{"settings_tools"})
 	row(b, "show_project_settings", "Project settings", Set_Left_Tab{tab = .Project_Settings})
-	row(b, "open_folder", "Open in IDE…", nil, keys = "⌘O", reason = "Host file picker")
+	row(b, "open_folder", "Open in IDE…", Set_Focus{"picker:open_folder"}, keys = "⌘O")
 	row(b, "files_toggle_ignored", "Hide ignored files", Set_Files_Hide_Ignored{hide = !s.files.hide_ignored})
 	row(b, "attention_view", "Toggle Attention view", Set_Sidebar_View{view = s.sidebar.view == .Attention ? .Projects : .Attention}, keys = "⌥⌘.")
 	row(b, "restart_without_mods", "Restart without mods", Restart_Without_Mods{})

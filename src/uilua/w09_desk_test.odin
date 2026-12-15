@@ -327,14 +327,14 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 		for k in ([]string{"new", "open_folder", "new_chat", "docks"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", k) == 0, k)
 		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "actions", "folder")
 		testing.expect(t, w9_effect(e, `"widget":"picker:add_project"`), "no projects: offer Add project")
-		// The native folder picker remains in New…, not on Welcome.
+		// New… opens the chooser, never the native browser directly.
 		host_set_view(&h2, "status", `{"focus_widget":"picker","focus_target":"new"}`)
 		host_update(&h2)
 		folder := tree.nodes[w9_path(tree, "new_menu", "folder")]
 		testing.expect_value(t, uiir.str_get(tree, folder.sem.label), "Open in IDE…")
 		testing.expect(t, .Disabled not_in folder.flags)
 		e = w9_fire(t, &h2, p, "press", "", "new_menu", "folder")
-		testing.expect(t, w9_effect(e, `"action":"open_folder"`, `"kind":"native"`))
+		testing.expect(t, w9_effect(e, `"action":"set_focus"`, `"widget":"picker:open_folder"`))
 		e = w9_fire(t, &h2, p, "press", "", "new_menu", "current")
 		testing.expect(t, w9_effect(e, `"widget":"picker:new_session"`), "no projects: reveal the project route without launching")
 		host_set_view(&h2, "status", `{}`)
@@ -572,8 +572,10 @@ bridge_height :: proc(t: ^testing.T) {
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 		testing.expect_value(t, tr.nodes[strip].kind == .Row, height < 850)
 		for key in ([]string{"tools", "library"}) do testing.expect_value(t, w9_under(tr, strip, key), 0)
+		open := w9_under(tr, strip, "open:folder")
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[open].sem.label), "Open in IDE")
 		if height < 850 {
-			for key in ([]string{"open_docks", "open:projects", "open:chats", "jobs", "settings"}) {
+			for key in ([]string{"open_docks", "open:projects", "open:chats", "open:folder", "jobs", "settings"}) {
 				link := w9_under(tr, strip, key)
 				n := tr.nodes[link]
 				testing.expect(t, n.text.len == 0 && n.sem.label.len > 0 && w9_under(tr, link, "tip") != 0 && n.events[.Press] != 0, key)
@@ -602,7 +604,7 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				host_set_width(&h, width)
 				host_update(&h)
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
-				for key in ([]string{"open_docks", "open:chats", "open:projects", "jobs", "settings"}) do testing.expect(t, w9_path(tr, "navigator", key) != 0, key)
+				for key in ([]string{"open_docks", "open:chats", "open:projects", "open:folder", "jobs", "settings"}) do testing.expect(t, w9_path(tr, "navigator", key) != 0, key)
 				testing.expect(t, w9_path(tr, "deckhand.navigation", "folder") == 0 && w9_path(tr, "navigator", "open:new_chat") == 0)
 				filters := w9_path(tr, "deckhand.sidebar", "filters")
 				testing.expect_value(t, tr.nodes[filters].layout.dir, uiir.Dir.Row)
@@ -849,9 +851,11 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	ct = &h.profiles[PROFILE_COMPACT].tree
 	testing.expect_value(t, uiir.uiir_check(ct), "")
 	testing.expect(t, w9_path(ct, "deckhand.bridge", "actions") != 0, "compact: the drawer opens")
-	for k in ([]string{"open:projects", "open:chats", "open:picker"}) do testing.expect(t, w9_path(ct, "deckhand.bridge", k) != 0, k)
+	for k in ([]string{"open:projects", "open:chats", "open:folder", "open:picker"}) do testing.expect(t, w9_path(ct, "deckhand.bridge", k) != 0, k)
 	for k in ([]string{"new_chat", "open:dock", "folder"}) do testing.expect(t, w9_path(ct, "deckhand.bridge", k) == 0, k)
 	testing.expect(t, w9_path(ct, "navigator", "deckhand.dry_dock_reopen", "toggle") != 0)
+	e := w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.bridge", "open:folder")
+	testing.expect(t, w9_effect(e, `"widget":"picker:open_folder"`))
 	testing.expect_value(t, len(h.diags), 0)
 }
 

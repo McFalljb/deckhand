@@ -120,7 +120,7 @@
 :where(.uit-p-desktop) .uit-n.uit-fixed-h { min-height: 0; }
 .uit-k-icon { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; }
 .uit-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
-.uit-k-icon[data-icon="skipper"] > .uit-icon { width: 100%; height: 100%; }
+.uit-k-icon > img.uit-icon { width: 100%; height: 100%; }
 .uit-k-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, currentColor 6%, transparent); color: var(--uit-c-accent); font-size: .71875rem; font-weight: 500; white-space: nowrap; }
 .uit-k-markdown { min-width: 0; }
 .uit-k-diff { min-width: 0; }
@@ -431,6 +431,19 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-session-head small, .uit-session-count { font-size: .8125rem; color: var(--uit-c-muted); }
 .uit-session-head .uit-session-count { display: flex; width: auto; min-width: var(--uit-tap); align-items: center; gap: 4px; }
 .uit-session-count b { line-height: 20px; padding-inline: 6px; border-radius: 6px; color: var(--uit-c-accent); background: color-mix(in srgb, var(--uit-c-accent) 9%, transparent); }
+/* A tall navigator must not squeeze the page below it to zero. Let the
+   compact shell scroll as a unit; a live session keeps its own scrollers. */
+.uit-p-compact:not(.uit-session) [data-ui-trusted][data-uit-key="shell"] { overflow-y: auto; }
+.uit-p-compact:not(.uit-session) [data-ui-trusted][data-uit-key="shell"] > .uit-k-column { min-height: min(100%, 16rem) !important; }
+.uit-p-compact:not(.uit-session) .uit-k-scroll.uit-clip { overflow-y: auto; overscroll-behavior-y: auto; }
+/* Phone Study 03: identity belongs to the expanded navigator, not session headers. */
+.uit-show-sessions [data-slot="navigator"] [data-uit-key="drawer"]::before {
+  content: ""; flex: none; width: 26px; height: 26px;
+  background: center / contain no-repeat url("../../../assets/icon/Mark.svg");
+}
+[data-light="1"] .uit-show-sessions [data-slot="navigator"] [data-uit-key="drawer"]::before {
+  background-image: url("../../../assets/icon/deckhand.svg");
+}
 .uit-show-sessions [data-slot="navigator"] { border-bottom: 1px solid var(--uit-c-line); }
 .uit-show-tools [data-slot="navigator"] > :is([data-uit-key="deckhand.sidebar"], [data-uit-key="deckhand.dry_dock_reopen"]):not(:has([data-protected], .uit-k-dialog)),
 .uit-show-tab [data-slot="navigator"]:not(:has([data-protected], .uit-k-dialog)),

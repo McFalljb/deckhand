@@ -28,6 +28,7 @@ await build({
   entryPoints: { app: join(web, "src/main.ts") },
   outdir: dist,
   bundle: true,
+  loader: { ".svg": "dataurl" },
   format: "esm",
   target: ["es2020", "safari15", "chrome100", "firefox100"],
   minify: true,

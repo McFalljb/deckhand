@@ -3,7 +3,7 @@ package main
 // Harness logos: the real marks of the agents Deckhand runs (sidebar.odin: HARNESSES), not
 // glyphs drawn for them. Sources, colours and usage terms: assets/harness/README.md.
 //
-// Both marks are pixel art: a grid of cells, each one colour or empty. A logo is rasterised
+// Both harness marks are pixel art: a grid of cells, each one colour or empty. A logo is rasterised
 // once per pixel size into the glyph atlas (font.odin: raster_get, sprite LOGO_SPRITE) with
 // every cell a whole number of px, so every edge sits on the pixel grid and the mark is crisp
 // at every size: no blur, no anti-aliasing, drawn 1:1 as one textured quad. A logo keeps its
@@ -17,6 +17,8 @@ Logo :: enum u8 {
 	None,
 	Pi,
 	Claude,
+	Skipper,
+	Deckhand,
 }
 
 Logo_Ink :: struct {
@@ -71,6 +73,8 @@ LOGO_CLAWD := []string{
 
 LOGO_ART := [Logo]Logo_Art {
 	.None = {},
+	.Skipper = {},
+	.Deckhand = {},
 	.Pi = {
 		rows = LOGO_PI,
 		inks = {{'P', {0xF0, 0x90, 0x82, 255}}, {'B', {0x4D, 0x9A, 0xBF, 255}}, {'G', {0xF1, 0xBE, 0x58, 255}}},
@@ -93,6 +97,7 @@ logo_cell :: proc(art: Logo_Art, n: int) -> int {
 // The side of the square sprite a logo drawn for an n px square needs: n, or more for a mark
 // wider than its square, by an even number of px so the two share a centre. 0 for no logo.
 logo_side :: proc(logo: Logo, n: int) -> int {
+	if logo == .Skipper || logo == .Deckhand do return max(n, 0)
 	art := LOGO_ART[logo]
 	cell := logo_cell(art, n)
 	if cell == 0 do return 0
@@ -115,9 +120,14 @@ logo_transform :: proc(logo: Logo, n: int) -> (origin: [2]int, cell: int) {
 // square, RGBA (straight alpha, rows of side * 4 bytes). Empty cells are left as they are.
 // False for no logo or a buffer too small.
 logo_render :: proc(logo: Logo, n: int, dst: []u8) -> bool {
-	art := LOGO_ART[logo]
 	side := logo_side(logo, n)
 	if side == 0 || len(dst) < side * side * 4 do return false
+	// Use the same source as the bundle (also available to bare builds and tests).
+	if logo == .Skipper || logo == .Deckhand {
+		art := logo == .Skipper ? #load("../assets/icon/Mark.svg") : #load("../assets/icon/Deckhand.icns")
+		return platform_brand_render(art, n, dst)
+	}
+	art := LOGO_ART[logo]
 	origin, cell := logo_transform(logo, n)
 	for row, cy in art.rows do for key, cx in transmute([]u8)row {
 		if key == '.' do continue

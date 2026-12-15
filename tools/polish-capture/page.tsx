@@ -17,7 +17,7 @@ const frame = () => new Promise(requestAnimationFrame);
 window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}) => {
   const tree = decodeFullText(raw).value;
   const phone = platform === 'phone';
-  const controlled = screen !== 'handoff';
+  const controlled = screen !== 'handoff' && screen !== 'gate';
   const reconnecting = screen === 'disconnected';
   const active = ['inspector-shell','desk-quiet'].includes(screen) ? 6 : 3;
   Object.assign(document.documentElement.dataset, {look: theme, light: mode === 'light' ? '1' : '0', appearance: mode});
@@ -25,7 +25,7 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
   const store = new Store();
   store.applyFull({version: 1, state: {
     projects: {projects: [{id: 1, name: 'Harbor'}]},
-    sessions: {current_session: 5, open_sessions: [{id: 5, title: 'Keep guest carts across checkout redirects', active_tab: active, project_id: 1, agent: 'pi'}]},
+    sessions: screen === 'welcome' ? {current_session: 0, open_sessions: []} : {current_session: 5, open_sessions: [{id: 5, title: 'Keep guest carts across checkout redirects', active_tab: active, project_id: 1, agent: 'pi'}]},
     'tabs:5': [
       {id: 3, kind: {pi_tab: {}}, agent: 'working', status: 'running'},
       {id: 12, title: 'Reviewer', kind: {claude_tab: {}}, status: 'running', waiting: true, prog: {title: 'Verify mobile coverage'}},
@@ -60,7 +60,11 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
   };
   const ui = {supported: true, tree, controlled, subscribe: () => () => {}, dispatch: () => false};
   const app = {phone, ui, store, link, overlay: {...NO_OVERLAY, inspect: screen === 'inspect-ui'}};
-  render(<Shell app={app} guard={new HandoffGuard(controlled)} screen={{kind: 'main'}} reconnecting={reconnecting} toasts={[]} />, document.querySelector('#app'));
+  const view = screen === 'pairing' ? {kind: 'pair'} : screen === 'gate' ? {
+    kind: 'away', n: 1, title: 'Your Mac is showing these sessions', button: 'View here', act() {},
+    text: 'Your sessions keep running. View them here to show them in this browser (the Mac window lets go).',
+  } : {kind: 'main'};
+  render(<Shell app={app} guard={new HandoffGuard(controlled)} screen={view} reconnecting={reconnecting} toasts={[]} />, document.querySelector('#app'));
   await document.fonts.ready;
   for (let i=0; i<6; ++i) await frame();
   if (screen === 'failed-edit') {
@@ -85,6 +89,14 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
       draft.value = 'Check the guest cart on mobile';
       draft.dispatchEvent(new Event('input', {bubbles: true}));
     }
+    if (screen === 'welcome') {
+      // In landscape the navigator can fill the viewport. The page below must still be reachable.
+      const brand = document.querySelector('[data-uit-key="brand"] img');
+      if (brand.getBoundingClientRect().bottom > innerHeight) brand.scrollIntoView({block: 'center'});
+      await frame();
+      const box = brand.getBoundingClientRect();
+      if (box.top < 0 || box.bottom > innerHeight || !brand.closest('.uit-k-scroll').clientHeight) throw new Error('Welcome is unreachable');
+    }
     if (screen === 'navigator') await click('Sessions');
     if (screen === 'session-tools') await click('Session tools');
     if (screen === 'questions') await click('1 question');
@@ -104,6 +116,8 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
   }
   await Promise.all(document.getAnimations().filter(a => a.effect.getTiming().iterations === 1).map(a => a.finished.catch(() => {})));
   await frame();
-  if (!document.querySelector('.uit-host')) throw new Error(`No tree for ${screen}`);
+  const surface = view.kind === 'pair' ? '.pair' : view.kind === 'away' ? '.away' : '.uit-host';
+  if (!document.querySelector(surface)) throw new Error(`No surface for ${screen}`);
+  await Promise.all([...document.images].map(img => img.decode()));
   return [innerWidth,innerHeight,devicePixelRatio,navigator.maxTouchPoints];
 };

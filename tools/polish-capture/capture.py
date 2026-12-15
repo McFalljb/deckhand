@@ -21,7 +21,7 @@ def matrix(platform):
             names = PHONE if platform == "phone" else DESKTOP
             if platform == "web":
                 names = [n for n in names if n not in ("edit-ui", "tool-editor", "setup", "first-run")]
-                names += ["disconnected"]
+                names += ["disconnected", "pairing", "gate"]
             for name in names:
                 if theme != THEMES[0] and name not in KEY:
                     continue
@@ -62,6 +62,8 @@ def description(name):
         "large-text": "Large chrome on Mac; 19px terminal text in this browser",
         "keyboard": "Composer draft with a reduced visual viewport",
         "failed-edit": "Editor refuses a stale revision",
+        "pairing": "Pair a browser",
+        "gate": "View here on a displaced browser",
         "handoff": "Another device holds the view",
         "loading": "Pending checkout diff",
         "disconnected": "Reconnecting with the last good tree",

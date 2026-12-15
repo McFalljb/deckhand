@@ -1,6 +1,7 @@
 // Built PWA shell: manifest.webmanifest, Home Screen meta tags, and PNG icon assets.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -30,6 +31,13 @@ test("built web/dist has valid manifest.webmanifest, Home Screen meta tags, and 
   assert.match(manifest.theme_color, /^#[0-9a-f]{6}$/i);
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
 
+  // Full-bleed, opaque renders of assets/icon/deckhand.svg (assets/icon/README.md).
+  const approved = new Map([
+    [180, "cee35162f3ee0c13e091f3429959dc1edcd873279166a40b6e5c8d9f033c6faf"],
+    [192, "b51c81b6c59b1578ecdcd85f9a18a774cb7de1c38547ff1195f8c9b03829bcde"],
+    [512, "241feb37df9c824951d63a500d28fbdcf41542360968adf7d9d2e2ff9cfc065a"],
+  ]);
+  const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
   const seenSizes = new Set<string>();
   for (const icon of manifest.icons) {
     assert.equal(icon.type, "image/png");
@@ -39,6 +47,8 @@ test("built web/dist has valid manifest.webmanifest, Home Screen meta tags, and 
     assert.ok(existsSync(filePath), `referenced icon exists in web/dist: ${file}`);
     const { width, height } = pngDimensions(readFileSync(filePath));
     assert.equal(`${width}x${height}`, icon.sizes);
+    assert.equal(icon.purpose, "any maskable");
+    assert.equal(digest(filePath), approved.get(width), `approved icon at ${width}`);
     seenSizes.add(icon.sizes);
   }
   assert.ok(seenSizes.has("192x192"), "192x192 icon present");
@@ -49,7 +59,11 @@ test("built web/dist has valid manifest.webmanifest, Home Screen meta tags, and 
   const ati = pngDimensions(readFileSync(appleTouchPath));
   assert.deepEqual(ati, { width: 180, height: 180 });
 
+  assert.equal(digest(appleTouchPath), approved.get(180));
   const html = readFileSync(join(distDir, "index.html"), "utf8");
+  const favicon = html.match(/<link rel="icon" [^>]*href="\/assets\/([^"/]+)"/);
+  assert.ok(favicon);
+  assert.equal(digest(join(distDir, favicon[1])), digest(join(webDir, "../assets/icon/Mark.svg")), "approved favicon");
   assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest"'));
   assert.ok(html.includes('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"'));
   assert.ok(html.includes('name="theme-color"') && html.includes("(prefers-color-scheme: dark)") && html.includes("(prefers-color-scheme: light)"));
@@ -65,7 +79,7 @@ test("built web/dist has valid manifest.webmanifest, Home Screen meta tags, and 
 
   const rootIcon192 = join(distDir, "icon-192.png");
   assert.ok(existsSync(rootIcon192), "root icon-192.png exists in web/dist for sw.js notifications");
-  assert.deepEqual(pngDimensions(readFileSync(rootIcon192)), { width: 192, height: 192 });
+  assert.equal(digest(rootIcon192), approved.get(192));
 });
 
 test("sw.js sanitizes cross-origin/protocol-relative URLs and focuses before navigating", async () => {

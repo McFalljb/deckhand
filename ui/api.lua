@@ -108,7 +108,7 @@
 ---@class UiDiffProps: UiProps
 ---@field view? string
 ---@class UiIconProps: UiProps
----@field name? string
+---@field name? string  -- skipper: small full-colour mark; deckhand: app tile. Both ignore fg; equal w and h (16–128).
 ---@class UiVirtualListProps: UiProps
 ---@field items table
 ---@field render fun(item: any): UiNode

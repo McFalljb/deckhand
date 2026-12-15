@@ -257,10 +257,13 @@ a { color: inherit; }
 }
 
 /* pairing (ui/pair.ts), another device has the view, and the emergency recovery: one card */
-.pair-host, .away { flex: 1; display: flex; }
-.screen.pair-screen, .away { flex: 1; display: flex; justify-content: center; align-items: center; padding: 24px 16px; }
-.pair, .away-box { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 12px; }
+.pair-host, .away { flex: 1; display: flex; min-height: 0; overflow: auto; }
+.screen.pair-screen, .away { flex: 1; display: flex; justify-content: center; padding: 24px 16px; }
+.pair, .away-box { margin-block: auto; width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 12px; }
 .pair h1, .away-box h1 { margin: 0; font-size: 22px; }
+.pair h1 { display: flex; align-items: center; gap: 8px; }
+.handoff-art { align-self: center; }
+@media (max-height: 520px) { .handoff-art { display: none; } }
 .recovery .away-box { max-width: 420px; }
 .label { display: flex; flex-direction: column; gap: 4px; color: var(--text-secondary); font-size: 12px; }
 .pair-msg { min-height: 2.8em; margin: 0; color: var(--text-secondary); }

@@ -8,7 +8,7 @@ const { build } = createRequire(`${process.cwd()}/package.json`)('esbuild');
 const dir = process.argv[2];
 const read = name => readFileSync(`${dir}/${name}`, 'utf8');
 const contents = readFileSync(new URL('page.tsx', import.meta.url), 'utf8');
-await build({stdin: {contents, resolveDir: process.cwd(), loader: 'tsx'}, bundle: true,
+await build({stdin: {contents, resolveDir: process.cwd(), loader: 'tsx'}, bundle: true, loader: {'.svg': 'dataurl'},
   outfile: `${dir}/page.js`, jsx: 'automatic', jsxImportSource: 'preact'});
 writeFileSync(`${dir}/page.html`, `<!doctype html><meta charset=utf-8>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">

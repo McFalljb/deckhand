@@ -193,7 +193,8 @@ Coming from pi-desk: see [From pi-desk to Deckhand](#from-pi-desk-to-deckhand).
 ### The first run
 
 The first time Deckhand starts without a main folder, a **Set up Deckhand** dialog opens over the
-window. Start with the **Main folder**, then **Finish**. **More options** reveals Chats,
+window. The orange-capped robot on Setup and the welcome screen is Skipper, Deckhand’s app icon.
+Start with the **Main folder**, then **Finish**. **More options** reveals Chats,
 Accounts and Layout. These steps and the agent checks are optional.
 
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or

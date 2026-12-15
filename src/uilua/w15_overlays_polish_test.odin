@@ -62,6 +62,15 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				cmd := uiir.str_get(tr, a.id)
 				testing.expect(t, strings.contains(#load("../core/command_table.odin", string), fmt.tprintf(`{{type = %q`, cmd)), cmd)
 			}
+			if id == "welcome" || id == "setup" {
+				tiles := 0
+				for n in tr.nodes do if n.kind == .Icon && uiir.str_get(tr, n.icon) == "deckhand" {
+					tiles += 1
+					testing.expect(t, n.style.fg == 0 && n.layout.w.v == 64 && n.layout.h.v == 64)
+					testing.expect_value(t, n.id, tr.nodes[lookup(tr, comp, "icon")].id)
+				}
+				testing.expectf(t, tiles == 1, "%s: one full-colour Deckhand tile, got %d", id, tiles)
+			}
 			key, event, want := "", "press", ""
 			switch id {
 			case "welcome":

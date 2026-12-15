@@ -22,6 +22,7 @@ import { editorPalette } from "../uitree/WebEditor.tsx";
 import { fitFor, focusedFit, setTermFont, termFontSize, termFor } from "./Term.tsx";
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { Icon } from "./icons.tsx";
+import tile from "../../../assets/icon/deckhand.svg";
 
 const PHONE = "(max-width: 760px), (orientation: landscape) and (pointer: coarse) and (max-height: 570px)";
 
@@ -378,9 +379,11 @@ function PairHost({ onPaired }: { onPaired: () => void }) {
 
 function Away({ s }: { s: Extract<Screen, { kind: "away" }> }) {
   const [busy, setBusy] = useState(false);
+  const displaced = useApp().link.status.kind === "displaced";
   return (
     <div class="away">
       <div class="away-box">
+        {displaced && <img class="handoff-art" src={tile} alt="" width="126" height="126" />}
         <h1>{s.title}</h1>
         <p class="muted">{s.text}</p>
         <button

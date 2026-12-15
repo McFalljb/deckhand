@@ -185,7 +185,9 @@ local function view(p, st, compact)
 		end
 	end
 	return ui.column{key = "setup", w = compact and "grow" or 504, gap = 12, role = "region", label = "Set up Deckhand",
-		ui.text{key = "intro", p.web and "Review the agents available on the host." or "Choose a main folder for your work. You can change it later in Settings.", tone = "secondary", wrap = true},
+		ui.row{key = "brand", w = "grow", align = "center", gap = 8,
+			ui.icon{key = "icon", name = "deckhand", w = 64, h = 64},
+			ui.text{key = "intro", p.web and "Review the agents available on the host." or "Choose a main folder for your work. You can change it later in Settings.", w = "grow", tone = "secondary", wrap = true}},
 		options_open and ui.tabs{key = "steps", label = "Setup options", wrap = true, table.unpack(tabs)} or false,
 		p.web and ui.text{key = "web", "Choose folders, add accounts and set defaults at your Mac · " .. p.host, wrap = true, tone = "secondary"} or false,
 		page == "accounts" and accounts(p, st) or false,

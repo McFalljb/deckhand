@@ -1581,12 +1581,16 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		name := uiir.str_get(t, n.icon)
 		if name == "" do name = uiir.str_get(t, n.text)
 		size := f32(ICON_SIZE)
-		if name == "skipper" && n.layout.w.kind == .Fixed do size = clamp(n.layout.w.v, 16, 32)
+		ic := uit_icon(name)
+		if ic == .Skipper || ic == .Deckhand {
+			if n.layout.w.kind == .Fixed do size = clamp(n.layout.w.v, 16, 128)
+			ctx.fg = {255, 255, 255, 255}
+		}
 		d.layout.sizing = {clay.SizingFixed(px(size)), clay.SizingFixed(px(size))}
 		d.layout.childAlignment = {.Center, .Center}
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		if clay.UI(elem)(d) {
-			if ic := uit_icon(name); ic != .None do icon(ic, ctx.fg, size)
+			if ic != .None do icon(ic, ctx.fg, size)
 		}
 	case .Badge:
 		d := uit_decl(w, n, .Row)

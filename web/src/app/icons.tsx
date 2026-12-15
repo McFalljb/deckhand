@@ -14,21 +14,10 @@ export const GLYPHS = {
   mark_offline: "M10 7H7a5 5 0 0 0 0 10h3M14 7h3a5 5 0 0 1 0 10h-3M4 3l16 18",
 };
 
-// Monochrome Mark.svg. The visor is negative space, not a canvas-colour fill.
-export function Skipper() {
-  return <g transform="rotate(-6 16 16)" stroke="currentColor" stroke-linecap="round" fill="none">
-    <path d="M4 9Q6 1 16 1T28 9Z" fill="currentColor" stroke="none" />
-    <path d="M4.5 12.5h23" stroke-width="5" />
-    <path d="M4.5 14v7a7.5 7.5 0 0 0 7.5 7.5h8a7.5 7.5 0 0 0 7.5-7.5v-7" stroke-width="3" />
-    <path d="M12 18v4m8-4v4" stroke-width="3.5" />
-  </g>;
-}
-
-export type IconName = keyof typeof GLYPHS | "skipper" | "alert" | "keyboard" | "browser" | "compose" | "send";
+export type IconName = keyof typeof GLYPHS | "alert" | "keyboard" | "browser" | "compose" | "send";
 
 function paths(name: IconName): ComponentChildren {
   switch (name) {
-    case "skipper": return <g transform="scale(.5)"><Skipper /></g>;
     case "alert":
       return <><path d="M8 2.75 14 13.25H2Z" /><path d="M8 6.5v3.25M8 11.4v.1" /></>;
     case "keyboard":

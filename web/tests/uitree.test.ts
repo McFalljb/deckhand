@@ -682,10 +682,24 @@ test("markdown: no HTML passes, links only http(s)/mailto", () => {
 const R = () => loadBundle(`
   export { InspectUI } from "../uitree/InspectUI.tsx";
   export { UiTreeHost } from "../uitree/Host.tsx";
-  export { UiTreeView, fieldDrafts, NodeView, elideText } from "../uitree/Renderer.tsx";
+  export { UiIcon, UiTreeView, fieldDrafts, NodeView, elideText } from "../uitree/Renderer.tsx";
   export { SurfaceView, PlatformCard, MarkdownView, DiffView, parseUnified, revealTermCursor } from "../uitree/Surfaces.tsx";
   export { decodeFull as decode, applyPatch as patch } from "../uitree/store.ts";
 `);
+
+test("renderer: the welcome tile and small mark use the actual SVGs, not tinted paths", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    for (const [name, file] of [["deckhand", "deckhand.svg"], ["skipper", "Mark.svg"]]) {
+      b.render(b.h(b.UiIcon, { name }), root as any);
+      const img = root.find((e) => e.tagName === "IMG");
+      assert.ok(img, name);
+      const src = img.getAttribute("src")!;
+      assert.match(src, /^data:image\/svg\+xml[,;]/);
+      assert.equal(await (await fetch(src)).text(), readFileSync(join(here, "../../assets/icon", file), "utf8"));
+    }
+  });
+});
 
 test("elided text fits and keeps complete graphemes at both cuts", async () => {
   const { elideText } = await R();

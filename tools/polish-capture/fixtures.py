@@ -81,6 +81,9 @@ DESKTOP = [
 for parent, children in PAGES.items():
     DESKTOP += ["settings-" + page for page in [parent, *children.split()]]
 PHONE = [
+    "welcome",
+    "pairing",
+    "gate",
     "session",
     "peek",
     "expanded",
@@ -107,7 +110,7 @@ PHONE = [
     "settings-skills",
     "settings-crew",
 ]
-KEY = {"desk-busy", "settings", "picker", "inspector-agent", "session"}
+KEY = {"desk-busy", "settings", "picker", "inspector-agent", "session", "welcome", "first-run", "pairing", "gate", "navigator"}
 TITLE = "Keep guest carts across checkout redirects"
 CODE = """import type { Cart, Session } from './types';
 

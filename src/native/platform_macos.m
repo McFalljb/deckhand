@@ -401,6 +401,36 @@ int dh_mac_pick_folder(char* buf, int cap, int workspace) {
     return n;
 }
 
+// logos.odin caches this at the requested framebuffer size in the colour glyph atlas.
+// Use the vector rep for Mark.svg or the smallest non-upscaled rep in Deckhand.icns.
+int dh_mac_brand_render(const uint8_t *bytes, size_t length, int side, uint8_t *dst) {
+    @autoreleasepool {
+        NSImage *image = [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes length:length]];
+        NSImageRep *rep = nil;
+        for (NSImageRep *candidate in image.representations) {
+            NSInteger w = candidate.pixelsWide;
+            if (!rep || (w >= side && (rep.pixelsWide < side || w < rep.pixelsWide))) rep = candidate;
+        }
+        if (!rep) return 0;
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(dst, side, side, 8, side * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(space);
+        if (!ctx) return 0;
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+        BOOL ok = [rep drawInRect:NSMakeRect(0, 0, side, side)];
+        [NSGraphicsContext restoreGraphicsState];
+        CGContextRelease(ctx);
+        // The atlas stores straight alpha.
+        for (int i = 0; i < side * side; i++, dst += 4) {
+            int a = dst[3];
+            if (a && a < 255) for (int j = 0; j < 3; j++) dst[j] = (dst[j] * 255 + a / 2) / a;
+        }
+        return ok;
+    }
+}
+
 // ---- appearance ----
 
 int dh_mac_reduce_motion(void) {

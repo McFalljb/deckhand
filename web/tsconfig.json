@@ -24,6 +24,7 @@
   },
   "include": [
     "src",
+    "svg.d.ts",
     "tests"
   ]
 }

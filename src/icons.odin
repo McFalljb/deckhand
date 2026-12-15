@@ -22,6 +22,10 @@ icon_logo :: proc(ic: core.Icon) -> Logo {
 		return .Pi
 	case .Logo_Claude:
 		return .Claude
+	case .Skipper:
+		return .Skipper
+	case .Deckhand:
+		return .Deckhand
 	}
 	return .None
 }
@@ -84,7 +88,7 @@ draw_icon :: proc(ic: core.Icon, x, y, w, h: f32, col: core.Rgba, param: u8 = 0)
 	snap :: proc(v, sw: f32) -> f32 {return int(sw) % 2 == 1 ? math.floor(v) + 0.5 : math.round(v)}
 	X :: proc(ox, s, sw, v: f32) -> f32 {return snap(ox + v * s, sw)}
 	switch ic {
-	case .None, .Logo_Pi, .Logo_Claude:
+	case .None, .Logo_Pi, .Logo_Claude, .Skipper, .Deckhand:
 	case .Search:
 		cx, cy, r := P(ox, s, 7), P(oy, s, 7), 4.5 * s
 		stroke_ring(cx, cy, r, sw, col)
@@ -207,39 +211,6 @@ draw_icon :: proc(ic: core.Icon, x, y, w, h: f32, col: core.Rgba, param: u8 = 0)
 		stroke_line(c, P(oy, s, 3), c, P(oy, s, 13.5), sw, col)
 		stroke_line(P(ox, s, 8), P(oy, s, 10.5), c, P(oy, s, 13.5), sw, col, true)
 		stroke_line(c, P(oy, s, 13.5), P(ox, s, 14), P(oy, s, 10.5), sw, col, true)
-	case .Skipper:
-		// assets/icon/Mark.svg on its 32-unit grid. Leave the visor and the
-		// gap above the brim transparent so the mark needs only one ink.
-		point :: proc(ox, oy, s, x, y: f32) -> [2]f32 {
-			angle :: f32(-6 * math.PI / 180)
-			a, b := x-16, y-16
-			return {ox + s*(16 + a*math.cos(angle) - b*math.sin(angle)), oy + s*(16 + b*math.cos(angle) + a*math.sin(angle))}
-		}
-		u := s/2
-		for sign in ([]f32{-1, 1}) {
-			// Half the quadratic crown, mirrored at its centre.
-			last := point(ox, oy, u, 16, 1)
-			for i in 1 ..= 8 {
-				t := f32(i)/8
-				q := point(ox, oy, u, 16 + sign*(20*t-8*t*t), 1+8*t*t)
-				base := point(ox, oy, u, 16, 9)
-				quad(last, q, base, base, col, 1, 1)
-				last = q
-			}
-			last = point(ox, oy, u, 16 + sign*11.5, 14)
-			for i in 0 ..= 6 {
-				t := f32(i)*math.PI/12
-				q := point(ox, oy, u, 16 + sign*(4 + 7.5*math.cos(t)), 21 + 7.5*math.sin(t))
-				stroke_line(last.x, last.y, q.x, q.y, 3*u, col, true)
-				last = q
-			}
-			a, b := point(ox, oy, u, 16 + sign*4, 18), point(ox, oy, u, 16 + sign*4, 22)
-			stroke_line(a.x, a.y, b.x, b.y, 3.5*u, col, true)
-		}
-		for line in ([][4]f32{{4.5, 27.5, 12.5, 5}, {12, 20, 28.5, 3}}) {
-			a, b := point(ox, oy, u, line.x, line.z), point(ox, oy, u, line.y, line.z)
-			stroke_line(a.x, a.y, b.x, b.y, line.w*u, col, true)
-		}
 	case .Anchor:
 		cx := X(ox, s, sw, 8)
 		stroke_ring(cx, P(oy, s, 3), 1.8 * s, sw, col)

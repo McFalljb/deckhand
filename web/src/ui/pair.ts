@@ -1,6 +1,7 @@
 // Pairing: the 8-character code Deckhand shows at the Mac (Settings › Machines › Pair a browser…)
 // and a name for this browser. The core answers with an HttpOnly cookie this page never sees.
 
+import tile from "../../../assets/icon/deckhand.svg";
 import { defaultBrowserName, pair } from "../api.ts";
 import { h, storageGet, storageSet } from "./dom.ts";
 
@@ -67,7 +68,7 @@ export function pairScreen(onPaired: () => void): HTMLElement {
         },
       },
     },
-    h("h1", null, "Deckhand"),
+    h("h1", null, h("img", { src: tile, width: 64, height: 64, alt: "" }), "Deckhand"),
     h("p", { class: "muted" }, "At the Mac, open Settings › Machines › Pair a browser…, then type the code it shows."),
     h("label", { class: "label" }, "Code", code),
     h("label", { class: "label" }, "This browser's name", name),

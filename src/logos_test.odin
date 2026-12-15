@@ -37,7 +37,7 @@ harness_table_maps_every_harness :: proc(t: ^testing.T) {
 harness_without_logo_falls_back_to_its_glyph :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.harness_mark_icon({name = "new", glyph = .Harness_Pi}), core.Icon.Harness_Pi)
 	testing.expect_value(t, core.harness_mark_icon({name = "new", logo = .Logo_Claude, glyph = .Harness_Claude}), core.Icon.Logo_Claude)
-	for ic in core.Icon do if ic != .Logo_Pi && ic != .Logo_Claude do testing.expectf(t, icon_logo(ic) == .None, "%v is no logo", ic)
+	for ic in core.Icon do if ic != .Logo_Pi && ic != .Logo_Claude && ic != .Skipper && ic != .Deckhand do testing.expectf(t, icon_logo(ic) == .None, "%v is no logo", ic)
 }
 
 @(private = "file")
@@ -154,5 +154,26 @@ harness_row_icon_dims_to_the_glyph :: proc(t: ^testing.T) {
 		testing.expect_value(t, core.harness_row_icon(h, false), core.harness_icon(h))
 		testing.expect_value(t, core.harness_row_icon(h, true), m.glyph)
 		testing.expectf(t, icon_logo(core.harness_row_icon(h, true)) == .None, "%v dimmed is no logo", h)
+	}
+}
+
+@(test)
+deckhand_brand_renders_in_colour :: proc(t: ^testing.T) {
+	for ic in ([]core.Icon{.Skipper, .Deckhand}) {
+		logo := icon_logo(ic)
+		if !testing.expectf(t, logo != .None, "%v is not a tinted glyph", ic) do continue
+		for n in ([]int{16, 24, 32, 64, 128}) {
+			buf := make([]u8, n * n * 4)
+			defer delete(buf)
+			testing.expect(t, logo_render(logo, n, buf))
+			cap, eyes := false, false
+			for y in 0 ..< n do for x in 0 ..< n {
+				c := px_at(buf, n, x, y)
+				if c.a != 255 do continue
+				if y < n/2 && c.r > 230 && c.g < 160 && c.b < 125 do cap = true
+				if y >= n/2 && c.r < 125 && c.g > 150 && c.b > 135 do eyes = true
+			}
+			testing.expectf(t, cap && eyes, "%v at %dpx: orange cap %t, teal eyes %t", ic, n, cap, eyes)
+		}
 	}
 }

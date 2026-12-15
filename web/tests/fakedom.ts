@@ -402,6 +402,7 @@ export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
       const res = await build({
         stdin: { contents: `export { h, render, options } from "preact";\nexport { AppCtx } from "./ctx.ts";\n${exports}`, resolveDir: appDir, loader: "ts" },
         bundle: true,
+        loader: { ".svg": "dataurl" },
         write: false,
         format: "esm",
         jsx: "automatic",

@@ -15,9 +15,9 @@ local function view(p, st, compact)
 	return ui.column{key = "welcome", grow = 1, pad = compact and 8 or 16, align = "center", justify = "center", role = "region",
 		ui.scroll{key = "content", w = "grow", max_w = 520,
 		k.card{key = "card", w = "grow", pad = compact and 12 or 24, gap = 12,
-			ui.row{key = "brand", gap = 8, align = "center",
-				ui.icon{key = "icon", name = "skipper", fg = "accent"},
-				k.title{key = "title", label = "Welcome to Deckhand"}},
+			ui.row{key = "brand", w = "grow", gap = 8, align = "center",
+				not p.setup and ui.icon{key = "icon", name = "deckhand", w = 64, h = 64} or false,
+				k.title{key = "title", label = "Welcome to Deckhand", w = "grow"}},
 			ui.text{key = "subtitle", "Start a session in a project, or chat outside a project.", tone = "secondary", wrap = true},
 			k.toolbar{key = "actions", label = "Start work",
 				k.button{key = "new", label = "New session", icon = "plus", intent = "primary", on_press = deck.act("set_focus", {widget = "picker:choose"})},
@@ -57,7 +57,8 @@ return ui.component{
 				if i <= 3 then table.insert(recent, i, x); recent[4] = nil end
 			end
 		end
-		return {mac = mac, can_open = mac and ws.open_folder ~= false, host = ws.host or "Deckhand host",
+		return {mac = mac, setup = (v.status or {}).focus_widget == "setup",
+			can_open = mac and ws.open_folder ~= false, host = ws.host or "Deckhand host",
 			projects = projects, selected = projects[ws.selected] and ws.selected, recent = recent}
 	end,
 	render = function(p, st) return view(p, st, false) end,

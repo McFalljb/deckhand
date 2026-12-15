@@ -1200,7 +1200,9 @@ w10_browser_instructions_and_templates :: proc(t: ^testing.T) {
 		testing.expect(t, effect_has(&h, `"action":"skill_write"`, `"op":"add"`, `"name":"review"`))
 	}
 	w10_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"project_files":[{"name":"AGENTS.md","handle":"@abc/AGENTS.md"},{"name":"CLAUDE.md","handle":"@abc/CLAUDE.md"}],"plans":[{"harness":"pi","apply":"reload","evidence":"fresh","layers":[]}]}}`)
-	testing.expect(t, find_in(tr, "shared", "edit") == 0 && has(texts_in(tr, "deckhand.instructions", "here"), "Edit at your Mac · Studio"), "no web action for shared instructions")
+	// Mac-only: the shared editor stays visible but disabled on web, and pressing it does nothing.
+	shared_edit := find_in(tr, "shared", "edit")
+	testing.expect(t, shared_edit != 0 && .Disabled in tr.nodes[shared_edit].flags && has(texts_in(tr, "deckhand.instructions", "here"), "Edit at your Mac · Studio"), "no web action for shared instructions")
 	for key in ([]string{"project", "CLAUDE.md"}) {
 		press(t, &h, 0, find_in(tr, key, "edit"), key)
 		testing.expect(t, effect_has(&h, `"action":"show_file"`, key == "project" ? `"path":"@abc/AGENTS.md"` : `"path":"@abc/CLAUDE.md"`))

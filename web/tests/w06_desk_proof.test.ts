@@ -120,7 +120,8 @@ test("desktop web, Mac window closed: the user's sidebar, tabs, split terminals 
     assert.ok(natives.length >= 1, "the protected approval");
     assert.match(root.textContent, /Approval needed/);
     assert.match(root.textContent, /Edit at your Mac · Test Mac/);
-    const edit = root.find((e) => e.textContent === "Edit here →" && e.tagName === "BUTTON");
+    // Labelled Edit, described as Edit at your Mac · <host> (the description is part of its text).
+    const edit = root.find((e) => e.tagName === "BUTTON" && e.textContent.startsWith("Edit") && e.textContent.includes("Edit at your Mac · Test Mac"));
     assert.ok(edit?.disabled, "the Mac-only instruction editor stays visible but disabled");
     // the approval layer comes after Settings in the document: painted over it
     const order = root.findAll((e) => e.hasClass("uit-k-dialog") || e.hasClass("uit-native")).map((e) => (e.hasClass("uit-native") ? "native" : e.getAttribute("data-uit-key")));

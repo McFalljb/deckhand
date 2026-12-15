@@ -57,7 +57,7 @@ local function plan_card(plan)
 		#conflicts > 0 and ui.column{key = "conflict-list", gap = 2, table.unpack(conflicts)})
 end
 
-local function file_card(key, title, file, local_user, scope, seq)
+local function file_card(key, title, file, local_user, scope, seq, host)
 	local path = file.path or ""
 	local available = path ~= "" or (file.doc or 0) > 0
 	local display = #path > 60 and ("…/" .. (path:match("([^/]+/[^/]+/[^/]+)$") or file.name or "AGENTS.md")) or path
@@ -68,7 +68,10 @@ local function file_card(key, title, file, local_user, scope, seq)
 			ui.text{key = "path", display ~= "" and display or ((file.name or "") ~= "" and file.name or not local_user and scope or "Set the main folder in Settings first"), tone = "secondary", desc = path, wrap = true},
 			file.reason and ui.text{key = "reason", file.reason, tone = "secondary", wrap = true} or false},
 		(local_user and available or not local_user and file.handle) and k.button{key = "edit", label = file.create and "Create & edit" or local_user and "Edit" or "Open file", intent = "quiet",
-			on_press = local_user and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq}) or file.handle and ui.intent("project_edit", {path = file.handle, create = file.create}) or nil} or false}
+			on_press = local_user and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq}) or file.handle and ui.intent("project_edit", {path = file.handle, create = file.create}) or nil}
+		-- Mac-only: stays visible, disabled, and says where it works (PLATFORM-EXCEPTIONS).
+		or not local_user and k.button{key = "edit", label = "Edit", intent = "quiet", disabled = true, desc = "Edit at your Mac · " .. (host or "this Mac")}
+		or false}
 end
 
 local function editor(p, st, file, compact)
@@ -205,13 +208,13 @@ local function body(p, st, ctx)
 		ui.text{key = "intro", "Write the common rules once. Add only what a project or harness does differently.", tone = "secondary", wrap = true},
 		not p.local_user and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true},
 		not p.local_user and ui.text{key = "reason", "Shared files and delivery rules affect every project on this host. Open available project files here.", tone = "secondary", wrap = true},
-		file_card("shared", "Shared AGENTS.md", p.shared, p.local_user, "Global", p.seq),
-		p.project and file_card("project", "Project instructions · AGENTS.md", layers.project or {}, p.local_user, p.project.label or "Project", p.seq),
-		p.project and layers["CLAUDE.md"] and file_card("CLAUDE.md", "Claude Code · CLAUDE.md", layers["CLAUDE.md"], p.local_user, p.project.label or "Project", p.seq),
+		file_card("shared", "Shared AGENTS.md", p.shared, p.local_user, "Global", p.seq, p.host),
+		p.project and file_card("project", "Project instructions · AGENTS.md", layers.project or {}, p.local_user, p.project.label or "Project", p.seq, p.host),
+		p.project and layers["CLAUDE.md"] and file_card("CLAUDE.md", "Claude Code · CLAUDE.md", layers["CLAUDE.md"], p.local_user, p.project.label or "Project", p.seq, p.host),
 		#pills > 0 and ui.row{key = "additions", align = "center", gap = 8, wrap = true,
 			ui.text{key = "title", "Harness additions", weight = "semibold", w = "grow", wrap = true},
 			ui.row{key = "pills", gap = 2, pad = 2, wrap = true, bg = "bg_field", radius = "radius.md", table.unpack(pills)}},
-		layers.harness_addition and file_card("harness_addition", name .. " only", layers.harness_addition, p.local_user, name, p.seq),
+		layers.harness_addition and file_card("harness_addition", name .. " only", layers.harness_addition, p.local_user, name, p.seq, p.host),
 		not plan and k.feedback{key = "empty", kind = "unavailable", label = "No delivery plan available", detail = "Install or select a supported harness to preview its instructions."},
 		plan and k.card{key = "effective",
 			ui.row{key = "head", gap = 8, align = "center", ui.icon{key = "icon", name = "eye", fg = "accent"},

@@ -519,6 +519,7 @@ memory_curate_move_undo_restores_both_files :: proc(t: ^testing.T) {
 	testing.expectf(t, r_unlock.ok, "unlock on already over-cap USER.md must succeed, got: %s", r_unlock.error)
 }
 
+when TEST_HOOKS {
 // A queued remote caller stays remote even if a local window has taken over;
 // conversely a remote link attached since enqueue also precludes a local UI.
 @(test)
@@ -542,3 +543,4 @@ memory_local_user_authority :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, mutants, [2]int{3, 3})
 }
+} // when TEST_HOOKS

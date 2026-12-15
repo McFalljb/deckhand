@@ -4069,6 +4069,8 @@ sidebar_folder_reopens :: proc(t: ^testing.T) {
 	state^ = {}
 	assert(core.workspace_restore(saved) == "")
 	assert(core.run_command(core.Set_Left_Tab{tab = .Sessions}, me).ok)
+	// Push the saved document below the fold of a short window.
+	for i in 1 ..< core.RECENT_FOLDERS_MAX do core.remember_workspace(fmt.tprintf("%s/offline-%d", root, i), missing = true)
 	b: UI_Host_Bridge
 	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, run = proc(cmd: core.Command) -> core.Result {
 		return core.run_command(cmd, {kind = .UI})
@@ -4078,11 +4080,21 @@ sidebar_folder_reopens :: proc(t: ^testing.T) {
 	ui_bridge_live = &b
 	defer ui_bridge_live = old
 	ui_bridge_sync_views(&b, state)
-	proof_frame(t, &b, "Recent folder")
-	proof_frame(t, &b, "Recent folder settled")
+	proof_frame(t, &b, "Recent folders", width = 1024, height = 700)
+	proof_frame(t, &b, "Recent folders settled", width = 1024, height = 700)
 	tree := ui_bridge_tree(&b)
-	if !testing.expect(t, proof_find(tree, "folder_open") != 0, "folder in sidebar") do return
-	testing.expect(t, proof_click(&b, proof_id(tree, "folder_open")))
+	viewport, ok := proof_box(&b, proof_id(tree, "session_scroll"))
+	if !testing.expect(t, ok, "bounded sidebar") do return
+	last: uiir.Node_Id
+	for n in tree.nodes do if uiir.str_get(tree, n.key) == "folder_open" do last = n.id
+	if !testing.expect(t, last != 0, "folder in sidebar") do return
+	before, _ := proof_box(&b, last)
+	testing.expect(t, before.y >= viewport.y + viewport.w, "last folder below the fold")
+	testing.expect(t, ui_bridge_pointer(&b, .Wheel, viewport.x + viewport.z/2, viewport.y + viewport.w/2, 0, 0, -120))
+	proof_frame(t, &b, "Scrolled folders", width = 1024, height = 700)
+	after, visible := proof_box(&b, last)
+	testing.expectf(t, visible && after.y >= viewport.y && after.y + after.w <= viewport.y + viewport.w, "last folder %v inside %v", after, viewport)
+	testing.expect(t, proof_click(&b, last))
 	testing.expect(t, state.layout.left_tab == .Files && core.files_workspace(state) == root)
 	s := core.cur()
 	testing.expect(t, core.files_ad_hoc(s) && len(s.tabs) == 1 && s.active_tab == s.tabs[0].id && s.tabs[0].title == "note.txt")

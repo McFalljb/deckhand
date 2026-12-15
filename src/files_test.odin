@@ -450,6 +450,8 @@ files_burst_file_list_refreshes_off_the_main_thread :: proc(t: ^testing.T) {
 	testing.expectf(t, core.fs_stats.list_runs_sync == base, "git ls-files ran %d times on the main thread", core.fs_stats.list_runs_sync - base)
 	testing.expect(t, len(core.fs_project_files(dir)) > 0, "the old list stays meanwhile")
 	// at most about once a second, on a worker: then the new files show
+	// (earlier tests' folders may still have stale lists; only this folder's refresh is counted)
+	for root, &fl in core.fs_model.files do if root != dir do fl.stale = false
 	age_fs_timers(core.FS_LIST_GAP + time.Millisecond)
 	async := core.fs_stats.list_runs_async
 	core.fs_model_tick()

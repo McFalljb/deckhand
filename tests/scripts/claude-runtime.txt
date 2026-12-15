@@ -96,10 +96,12 @@ clicknode control:restart_all_claude
 eventually
 assert_state pending_confirmations.0.summary Restart 1 Claude tab? Each resumes its conversation; background work Claude started there (background shells, monitors) stops.
 clickid confirm_yes
+waitstate 5000 pending_confirmations.# 0
+# Return to the terminal before reading the resumed process's output.
+key escape
 waitfor --resume 0c1a0de0-2222 10000
 waitstate 10000 open_sessions.0.tabs.1.status running
 waitstate 10000 open_sessions.0.tabs.1.turn idle
-key escape
 wait 300
 assert_not_screen PROMPT: zzmark
 # 3. the Settings page: Claude Code's config files, never its credentials or transcripts

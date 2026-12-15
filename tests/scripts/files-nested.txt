@@ -61,13 +61,13 @@ assert_files linked/\n  e.txt\nlocked\n
 clicknode project/dir:locked
 eventually
 assert_files locked/\n  ! Can't open: permission denied\nplain\n
-hovernode file_ops/refresh
+hovernode project/retry:locked
 eventually
 assert_tip Can't open: permission denied. Retry lists the folder again
 wait 600
 shot files-nested/expanded
 # Retry while it still cannot be listed: listed again, the same answer
-clicknode file_ops/refresh
+clicknode project/retry:locked
 wait 300
 assert_files locked/\n  ! Can't open: permission denied\nplain\n
 # a plain folder opens

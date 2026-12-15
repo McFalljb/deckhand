@@ -512,8 +512,8 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 			}
 			if session.id != s.current_session do continue
 			for &tab in session.tabs {
-				if core.tab_status_view(tab^).source != .Osc7501 do continue
-				tip := core.status_explain(tab^)
+				if core.tab_status_view(tab).source != .Osc7501 do continue
+				tip := core.status_explain(tab)
 				if tip == "" do continue
 				if comma do strings.write_byte(&b, ',')
 				fmt.sbprintf(&b, `"tab:%d":`, tab.id)
@@ -1108,6 +1108,19 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 			if r := ui_bridge_run(b, core.Set_Focus{""}); !r.ok do why = r.error
 		}
 		ui_bridge_result(b, id, {ok = why == "", error = why, data = fmt.tprintf(`{{"doc_id":%d}}`, doc)})
+	case "create_and_open":
+		// Keep the two existing guarded calls ordered: a failed exclusive create
+		// must never open (or replace) the file that was already there.
+		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "not the local Explorer"
+		o, ok := args.(json.Object)
+		if !ok do return "missing path"
+		path := string(o["path"].(json.String) or_else "")
+		root := core.uv_files_root(state)
+		if root == "" || !core.within(path, root) do return "not in the current checkout"
+		res := ui_bridge_run(b, core.Create_File{path = path})
+		ui_bridge_result(b, id, res)
+		if !res.ok || res.pending do return ""
+		if opened := ui_bridge_run(b, core.Open_File{path = path}); !opened.ok do return opened.error
 	case "explorer_page":
 		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "not the local Explorer"
 		o, ok := args.(json.Object)

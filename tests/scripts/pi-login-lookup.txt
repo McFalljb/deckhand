@@ -6,7 +6,10 @@ waitstate 20000 pi_installed true
 wait 6000
 assert_state pi_installed true
 shot pi-login-lookup/found
-menu new_session
+clicknode open:projects
+eventually
+assert_node launch/modes/create New session
+clicknode launch/modes/create
 eventually
 assert_node launch/actions/start Start in demo
 clicknode harnesses/harness:pi

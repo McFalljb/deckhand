@@ -62,7 +62,7 @@ wait 200
 command {"type":"editor_state","tab_id":$last}
 assert_result data.dirty false
 # ---- right-click menu: Select all
-rclicknode panes/editor
+rclicknode editor
 wait 200
 shot editor/menu
 clickmenu Select all

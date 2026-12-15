@@ -21,9 +21,11 @@ local function project_files(p, st)
 	local rows, first = {}, nil
 	local function item(e, kids)
 		local rel = e.rel or e.name
-		if e.more or e.error then
-			return ui.text{key = "note:" .. rel, e.error or (e.more .. " more…"), tone = "muted", wrap = true}
+		if e.error then
+			return ui.button{key = "retry:" .. rel, label = "Retry", desc = e.error, tone = "waiting", w = "grow",
+				on_press = {kind = "native", action = "files_refresh"}, ui.tooltip{key = "tip", e.error .. ". Retry lists the folder again"}}
 		end
+		if e.more then return ui.text{key = "note:" .. rel, e.more .. " more…", tone = "muted"} end
 		local selected = st.op ~= "" and st.from == e.path
 		local args = {path = e.path, rel = rel, dir = e.dir, expanded = e.expanded, preview = p.live and not e.dir or nil}
 		local press = ui.intent("select_file", args)
@@ -133,9 +135,13 @@ local function file_ops(p, st)
 	local target = (p.root:gsub("/+$", "")) .. "/" .. name
 	local ok = name ~= "" and not name:find("%.%.") and target ~= source
 	local act
-	if ok and st.op == "file" then act = deck.act("create_file", {path = target})
+	if ok and st.op == "file" then
+		act = p.live and {kind = "native", action = "create_and_open", args = {path = target}} or deck.act("create_file", {path = target})
 	elseif ok and st.op == "folder" then act = deck.act("create_dir", {path = target})
 	elseif ok and st.op == "rename" then act = deck.act("rename_path", {from = st.from, to = target}) end
+	local submit = act and ui.intent("submit_name", {act = act, seq = p.seq}) or nil
+	local reply = act and st.submitted == target and st.submit_seq < p.seq and p.operation == act.action
+	if reply and not p.file_error then return bar end
 	return ui.column{key = "file_ops_box", gap = 4,
 		bar,
 		source and ui.row{key = "selection", gap = 3, wrap = true,
@@ -147,9 +153,10 @@ local function file_ops(p, st)
 		} or false,
 		ui.row{key = "file_form", gap = 5, pad = 6, bg = "pop", radius = "radius.md", border = "line", wrap = true,
 			ui.field{key = "file_name", w = 194, value = st.name, bg = "bg_field", on_change = ui.intent("name"),
-				on_submit = act and ui.intent("submit_name", {act = act}) or nil,
+				on_submit = submit,
 				placeholder = st.op == "rename" and "New path in project" or (st.op == "folder" and "Folder · src/lib" or "File · src/main.odin")},
-			ui.button{key = "file_go", h = 27, pad = {0, 8}, label = st.op == "rename" and "Rename" or "Create", bg = "sel", fg = "hi", disabled = not ok, on_press = act},
+			ui.button{key = "file_go", h = 27, pad = {0, 8}, label = st.op == "rename" and "Rename" or "Create", bg = "sel", fg = "hi", disabled = not ok, on_press = submit},
+			reply and p.file_error and ui.text{key = "error", p.file_error, role = "alert", tone = "error", wrap = true} or false,
 			ui.button{key = "file_cancel", h = 27, pad = {0, 8}, label = "Cancel", tone = "secondary", on_press = ui.intent("op", {op = ""})},
 		},
 	}
@@ -278,6 +285,7 @@ return ui.component{
 		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
 		return {symbols = fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
+			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
 			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
@@ -378,6 +386,7 @@ return ui.component{
 		outline = function(st) st.outline = not st.outline end,
 		-- New file / New folder (again, or Cancel: closed); a file's right-click: Rename
 		op = function(st, a)
+			st.submitted = nil
 			if a.op == "trash" or a.op == "rename" then st.op = a.op
 			elseif a.op == "" or st.op == a.op then st.op = "" else st.op, st.name, st.from = a.op, "", "" end
 		end,
@@ -394,7 +403,10 @@ return ui.component{
 			st.move_root = nil
 			st.op, st.from, st.name, st.directory = "rename", a.path, a.rel, a.dir == true
 		end,
-		submit_name = function(st, a) deck.actions.dispatch(a.act) end,
-		name = function(st, a) st.name = a.value or "" end,
+		submit_name = function(st, a)
+			st.submitted, st.submit_seq = a.act.args.path or a.act.args.to, a.seq
+			deck.actions.dispatch(a.act)
+		end,
+		name = function(st, a) st.name, st.submitted = a.value or "", nil end,
 	},
 }

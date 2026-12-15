@@ -20,6 +20,7 @@ package core
 // The snapshot holds what the stores hold, paths included: ui_view.odin's whitelist decides what
 // a scope sees (never a path for a browser or a hub, never an account hash, never a flag).
 
+import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
@@ -175,6 +176,7 @@ Ui_Control_Plane :: struct {
 	links:           []Ui_Cp_Link,
 	templates_error: string,
 	shared_path:     string, // the shared AGENTS.md ("" = no notes root)
+	project_files_present: [2]bool,
 	plans:           []Ui_Cp_Plan,
 	unsupported:     []string, // adapters without instruction support
 	grants:          []Ui_Cp_Grant,
@@ -601,8 +603,14 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	}
 }
 
+@(private = "package")
+PROJECT_INSTRUCTION_FILES := [2]string{"AGENTS.md", "CLAUDE.md"}
+
 @(private = "file")
 ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
+	if cp.has_project do for name, i in PROJECT_INSTRUCTION_FILES {
+		cp.project_files_present[i] = path_kind(fmt.tprintf("%s/%s", strings.trim_right(cp.workspace, "/"), name)) == .File
+	}
 	// Document Service keys use the physical notes root (e.g. /private/tmp).
 	// Keep the exact file below it, including when AGENTS.md doesn't exist yet.
 	root := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/")

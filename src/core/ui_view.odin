@@ -2001,7 +2001,7 @@ uv_project_label :: proc(p: ^Project, bases: map[string]Project_Display_Base, pa
 
 // An account's label for a scope: a label that is a folder (two accounts of one name: the later
 // is labelled by its folder, path_tilde) is its folder's name for a browser or a hub.
-@(private = "file")
+@(private = "package")
 uv_label :: proc(label: string, paths: bool) -> string {
 	if paths || strings.index_any(label, "/\\") < 0 do return label
 	return uv_base(strings.trim_right(label, "/\\"))
@@ -2477,11 +2477,12 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 	strings.write_string(b, `},"project_files":[`)
 	// Use the exact path even for an instruction file that hasn't been created.
 	root := browser && cp.has_project ? ui_web_files_root() : ""
-	if (paths || browser) && cp.has_project && cp.workspace != "" do for name, i in ([]string{"AGENTS.md", "CLAUDE.md"}) {
+	if (paths || browser) && cp.has_project && cp.workspace != "" do for name, i in PROJECT_INSTRUCTION_FILES {
 		if i > 0 do strings.write_byte(b, ',')
 		path := fmt.tprintf("%s/%s", strings.trim_right(cp.workspace, "/"), name)
 		d, changed := uv_doc(s, path)
 		uv_s(b, `{"name":`, name)
+		uv_b(b, `,"present":`, cp.project_files_present[i])
 		if paths {
 			uv_s(b, `,"path":`, path)
 			uv_u(b, `,"doc":`, d)

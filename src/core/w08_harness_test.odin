@@ -277,10 +277,10 @@ w08_catalog_fail_closed_refusals_and_undo :: proc(t: ^testing.T) {
 	res = w8_res(t, 42, "pi", "sk:on")
 	testing.expect(t, w8_str(res, "source") == "global" && w8_bool(res, "on") == true, fmt.tprint(res))
 
-	// Runtime: no tab = configured; a tab on an older digest = pending reload (pi); the same = loaded.
+	// Runtime: no tab = configured; a tab on an older digest = restart (pi); the same = loaded.
 	testing.expect_value(t, w8_str(res, "runtime"), "configured")
 	catalog_note_applied(e.proj_dir, "pi", "old")
-	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "sk:on"), "runtime"), "pending_reload")
+	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "sk:on"), "runtime"), "restart_required")
 	lo := w8_obj(t, run_command(Catalog_List{project_id = 42, harness = "pi"}, ui))
 	catalog_note_applied(e.proj_dir, "pi", w8_str(lo, "digest"))
 	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "sk:on"), "runtime"), "confirmed_loaded")
@@ -554,11 +554,23 @@ w08_catalog_list_caller_scope :: proc(t: ^testing.T) {
 	ui := Caller{kind = .UI}
 	local_b := w8_def("prompt:b-local", "prompts", true)
 	local_b.project = e.proj_b
+	local_b.origin = fmt.tprintf("%s/private/ship.md", e.proj_b)
 	only_b := w8_def("sk:only-b", "skills", true)
 	only_b.projects = make([dynamic]string, context.temp_allocator)
 	append(&only_b.projects, e.proj_b)
 	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills"), local_b, only_b})
 	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 43, tool_id = "sk:a", mode = "on"}, ui).ok)
+
+	before := w8_read(catalog_file_path())
+	testing.expect(t, !run_command(Catalog_Set_Activations{changes = {"0/prompt:b-local=off"}}, ui).ok)
+	testing.expect_value(t, w8_read(catalog_file_path()), before)
+	for caller in ([]Caller{ui, {kind = .UI, web = true}, {kind = .UI, hub = true}}) {
+		paths := !caller.web && !caller.hub
+		list := run_command(Catalog_List{project_id = 43, compare = true, trace = "sk:a"}, caller)
+		data := w8_obj(t, list)
+		testing.expect_value(t, strings.contains(list.data, e.root), paths)
+		testing.expect_value(t, w8_str(w8_find(data["tools"], "name", local_b.id), "origin"), paths ? local_b.origin : "ship.md")
+	}
 
 	_, mod_ok := mod_cap_for_command("catalog_list", .Query)
 	testing.expect(t, !mod_ok, "catalog_list is denied to mods")
@@ -590,7 +602,9 @@ w08_catalog_list_caller_scope :: proc(t: ^testing.T) {
 w08_template_keeps_local_choices_and_repins :: proc(t: ^testing.T) {
 	e := w8_begin(t, "w8keep")
 	ui := Caller{kind = .UI}
-	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills"), w8_def("sk:b", "skills"), w8_def("prompt:c", "prompts")})
+	// Off must be a genuine override, not an Off default that inherits.
+	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills"), w8_def("sk:b", "skills", true), w8_def("prompt:c", "prompts", true)})
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 44, tool_id = "sk:b", mode = "off"}, ui).ok)
 	o := w8_obj(t, run_command(Setup_Template_Save{name = "Keep", harness = "claude", selections = []string{"sk:a=on"}}, ui))
 	id := w8_str(o, "id")
 	// project 43 chose prompt:c off before it linked; project 42 chooses sk:b off after
@@ -713,6 +727,7 @@ agent_setup_wire :: proc(t: ^testing.T) {
 	testing.expect(t, w8_bool(w8_res(t, 42, "pi", "sk:a"), "on"))
 	testing.expect(t, !w8_bool(w8_res(t, 43, "pi", "sk:a"), "on"))
 	testing.expect(t, !w8_bool(w8_res(t, 44, "pi", "sk:a"), "on"))
+	testing.expect_value(t, w8_str(w8_res(t, 43, "pi", "sk:a"), "workspace"), "inherit")
 	testing.expect(t, run_command(Ledger_Undo{change_id = u64(w8_num(o, "change_id"))}, ui).ok)
 	testing.expect_value(t, w8_read(catalog_file_path()), before)
 	catalog_native_sources = true
@@ -811,7 +826,7 @@ agent_setup_project_view :: proc(t: ^testing.T) {
 		testing.expect(t, !w8_bool(assign, "all") && w8_num(assign, "on") == 1 && w8_num(assign, "of") == 4)
 		projects, _ := assign["projects"].(json.Array)
 		testing.expect_value(t, len(projects), 4)
-		sets := []string{"on", "off", "inherit", "on"}
+		sets := []string{"on", "inherit", "inherit", "on"}
 		for label, i in ([]string{"demo", "b", "c", web ? "Dock" : "~/private/Dock"}) {
 			p := w8_find(assign["projects"], "label", label)
 			testing.expect_value(t, w8_num(p, "ws"), 42+i)
@@ -828,22 +843,29 @@ agent_setup_project_view :: proc(t: ^testing.T) {
 
 @(test)
 agent_setup_exhaustive :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
 	e := w8_begin(t, "agentsteps")
 	defs := []Tool_Def{w8_def("a", "skills", true), w8_def("b", "skills")}
 	tf := Templates_File{}
-	for sequence in 0 ..< 12*12*12 {
+	for sequence in 0 ..< 18*18*18 {
 		f := Catalog_File{}
-		twin := [2][2]bool{{true, false}, {true, false}}
+		defaults := [2]bool{true, false}
+		overrides: [2][2]Activation_Mode
 		steps := sequence
 		for _ in 0 ..< 3 {
-			p, i, mode := steps%2, steps/2%2, Activation_Mode(steps/4%3)
-			steps /= 12
-			why := catalog_change(&f, &tf, defs, {u64(42+p), defs[i].id, ACTIVATION_MODE_NAMES[mode]})
+			p, i, mode := steps%3, steps/3%2, Activation_Mode(steps/6%3)
+			steps /= 18
+			why := catalog_change(&f, &tf, defs, {p == 2 ? 0 : u64(42+p), defs[i].id, ACTIVATION_MODE_NAMES[mode]})
 			testing.expect_value(t, why, "")
-			testing.expect(t, catalog_check(&f, &tf, defs))
-			twin[p][i] = mode == .Inherit ? i == 0 : mode == .On
+			if !testing.expect(t, catalog_check(&f, &tf, defs)) do return
+			if p == 2 {
+				defaults[i] = mode == .Inherit ? defs[i].default_on : mode == .On
+			} else do overrides[p][i] = mode
 			for ws, j in ([]string{e.proj_dir, e.proj_b}) do for d, k in defs {
-				testing.expect_value(t, catalog_resolve(&f, defs, {workspace = ws}, d.id).on, twin[j][k])
+				if (overrides[j][k] == .On) == defaults[k] do overrides[j][k] = .Inherit
+				want := overrides[j][k] == .Inherit ? defaults[k] : overrides[j][k] == .On
+				r := catalog_resolve(&f, defs, {workspace = ws}, d.id)
+				if !testing.expect(t, r.on == want && r.activation.workspace == overrides[j][k]) do return
 			}
 		}
 	}
@@ -897,5 +919,39 @@ agent_setup_projection :: proc(t: ^testing.T) {
 		start := thread_cpu_now()
 		for _ in 0 ..< 100 do ui_view_json(&state, "tools", {cache = &cache, timed = true}, &cp)
 		fmt.printf("tools open=%v cached=%v\n", open, thread_cpu_since(start)/100)
+	}
+}
+
+@(test)
+agent_setup_cascade :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	_ = w8_begin(t, "assignment-cascade")
+	ui := Caller{kind = .UI}
+	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills")})
+	tpl := w8_obj(t, run_command(Setup_Template_Save{name = "A", harness = "pi", selections = {"sk:a=off"}}, ui))
+	for project in ([]u64{43, 44}) do testing.expect(t, run_command(Setup_Template_Apply{template_id = w8_str(tpl, "id"), project_id = project}, ui).ok)
+	for mode in ([]string{"on", "off"}) {
+		for project in ([]u64{42, 43, 0}) {
+			r := run_command(Catalog_Set_Activation{project_id = project, tool_id = "sk:a", mode = mode}, ui)
+			testing.expect(t, r.ok, r.error)
+			f, _, _, _ := catalog_load()
+			tf, _, _, _ := templates_load()
+			testing.expect(t, catalog_check(&f, &tf, catalog_defs(&f)))
+		}
+		for source, j in ([]string{"global", "workspace", "template"}) do testing.expect_value(t, w8_str(w8_res(t, u64(42+j), "pi", "sk:a"), "source"), source)
+	}
+}
+
+@(test)
+agent_setup_project_instructions :: proc(t: ^testing.T) {
+	e := w8_begin(t, "agent-instructions")
+	state.selected_project = 42
+	for present in ([]bool{false, true}) {
+		if present do testing.expect(t, tk_write(fmt.tprintf("%s/CLAUDE.md", e.proj_dir), ""))
+		cp := ui_control_plane_gather(atlas = false, settings = false)
+		text, _ := ui_view_json(&state, "tools", {}, &cp)
+		view := w8_obj(t, {ok = true, data = text})
+		file := w8_find(view["instructions"].(json.Object)["project_files"], "name", "CLAUDE.md")
+		testing.expect(t, "present" in file && w8_bool(file, "present") == present)
 	}
 }

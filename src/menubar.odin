@@ -74,6 +74,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "add_project"},
 		{action = "new_dry_dock"}, // "New Dry Dock…" (deckhand.dry_dock_create)
 		{action = "machine_add"}, // Machines over SSH (machines.odin): while it is off, Settings' row to turn it on
+		{action = "open_folder"},
 		{action = "open_file"},
 		SEP,
 		{action = "close_tab"},
@@ -115,6 +116,8 @@ MENUBAR := [?]Bar_Item {
 		{id = "settings_tab", action = "settings", title = "Settings", no_key = true, check = proc() -> bool {return core.settings_focus(state.focus_widget)}},
 		{action = "show_files", title = "Files", check = proc() -> bool {return left_tab_shown(.Files)}},
 		{action = "show_jobs", title = "Jobs", check = proc() -> bool {return left_tab_shown(.Jobs)}},
+		{action = "show_tools", check = proc() -> bool {return left_tab_shown(.Tools)}},
+		{action = "show_project_settings", check = proc() -> bool {return left_tab_shown(.Project_Settings)}},
 		{action = "show_fleet", title = "Fleet", check = proc() -> bool {return state.focus_widget == "fleet"}},
 		{action = "changes_open"}, // "Show changes"
 		{action = "toggle_right", check = proc() -> bool {return state.layout.right_open}},

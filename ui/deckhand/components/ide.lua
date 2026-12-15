@@ -299,12 +299,30 @@ local function explorer(p, st, doc)
 end
 
 local function checkout(p, st)
-	local kids = {ui.icon{key = "branch", name = "branch", fg = "muted"},
-		ui.text{key = "label", wrap = true, p.checkouts[1] and ("Checkout · " .. p.checkouts[1]) or "Checkout · the project's folder", tone = "secondary"},
-		ui.spacer{key = "gap", grow = 1},
-		ui.button{key = "changes", h = 27, pad = {0, 8}, label = "Changes", bg = "sel", fg = "hi", disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil},
-	}
-	return ui.row{key = "checkout", wrap = true, bg = "rail", pad = {5, 12}, gap = 6, align = "center", table.unpack(kids)}
+	local rows = {}
+	if st.recent then
+		for _, folder in ipairs(p.recent) do
+			local local_path = not p.web and folder.path
+			rows[#rows + 1] = ui.row{key = "folder:" .. folder.id, gap = 6, align = "center",
+				ui.button{key = "recent:" .. folder.id, icon = "folder", label = folder.label, w = "grow", clip = true,
+					disabled = not local_path, on_press = local_path and deck.act("open_workspace", {path = local_path}) or nil,
+					ui.tooltip{key = "tip", local_path or "Open at your Mac"}},
+				ui.button{key = "promote:" .. folder.id, label = local_path and "Add as project" or "Add at your Mac", fg = "hi",
+					disabled = not local_path, on_press = local_path and deck.act("add_project", {cwd = local_path}) or nil}}
+		end
+	end
+	return ui.column{key = "workspace_bar", bg = "rail",
+		ui.row{key = "checkout", wrap = true, pad = {5, 12}, gap = 6, align = "center",
+			ui.button{key = "workspace_open", label = p.web and "Open folder… · at your Mac" or "Open folder…", icon = "folder_open", h = 28,
+				disabled = p.web, on_press = not p.web and {kind = "native", action = "open_folder"} or nil,
+				ui.tooltip{key = "tip", "Open a folder or file without adding a project · ⌘O"}},
+			#p.recent > 0 and ui.button{key = "recent_folders", label = "Recent folders", h = 28, selected = st.recent == true,
+				icon = st.recent and "chevron_up" or "chevron_down", on_press = ui.intent("recent")} or false,
+			ui.spacer{key = "gap", grow = 1},
+			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project · at your Mac", h = 28, bg = "sel", fg = "hi",
+				disabled = not p.path, on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or
+			ui.button{key = "changes", h = 27, pad = {0, 8}, label = "Changes", bg = "sel", fg = "hi", disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil}},
+		#rows > 0 and ui.scroll{key = "recent_list", max_h = 200, pad = {4, 12}, gap = 3, table.unpack(rows)} or false}
 end
 
 local function outline(p, st)
@@ -358,7 +376,7 @@ end
 local undo
 return ui.component{
 	id = "deckhand.ide",
-	state = {schema = 1, defaults = {filter = "", find = "", doc = 0, tab = 0, source = false, outline = false, op = "", name = "", from = "", copied = "", directory = false, trash_path = "", trash_seq = 0}},
+	state = {schema = 1, retain = {"filter", "find", "outline", "source", "doc", "tab", "opened_from", "hide_ignored"}, defaults = {filter = "", find = "", doc = 0, tab = 0, source = false, outline = false, op = "", name = "", from = "", copied = "", directory = false, trash_path = "", trash_seq = 0}},
 	select = function(v)
 		local st, dv, fv = v.status or {}, v.docs or {}, v.files or {}
 		local cur = st.current_session or 0
@@ -386,7 +404,8 @@ return ui.component{
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
-			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
+			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, recent = (v.workspaces or {}).recent_folders or {},
+			workspace = st.workspace, path = not web and st.workspace_path or nil,
 			legacy_focus = st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
 			live = fv.visible ~= nil, page = fv.page or 0, pages = fv.pages or 0,
 			active = st.active_tab or 0, paths = paths, entries = fv.visible or fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
@@ -427,6 +446,7 @@ return ui.component{
 		}
 	end,
 	intents = {
+		recent = function(st) st.recent = not st.recent end,
 		pick_symbol = function(st) st.picking, st.symbol_query = not st.picking, "" end,
 		symbol_query = function(st, a) st.symbol_query = a.value or "" end,
 		ignored = function(st, a) st.hide_ignored = a.hide end,

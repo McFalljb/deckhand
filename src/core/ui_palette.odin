@@ -52,7 +52,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	recent, least: ^Open_Session
 	for &os in s.open_sessions {
 		if os.id == s.current_session do cs = &os
-		if os.home do continue
+		if os.home || files_ad_hoc(&os) do continue
 		append(&open, os.id)
 		if os.id != s.current_session {
 			if recent == nil || os.shown_at > recent.shown_at do recent = &os
@@ -205,6 +205,9 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	row(b, "mark_all_read", "Mark all sessions as read", Mark_All_Read{}, keys = "⌥⇧⌘U")
 	row(b, "show_sessions", "Sessions and projects", Set_Left_Tab{tab = .Sessions})
 	row(b, "show_files", "Files", Set_Left_Tab{tab = .Files}, keys = "⇧⌘E")
+	row(b, "show_tools", "Project tools", Set_Left_Tab{tab = .Tools})
+	row(b, "show_project_settings", "Project settings", Set_Left_Tab{tab = .Project_Settings})
+	row(b, "open_folder", "Open folder in IDE", nil, keys = "⌘O", reason = "Host file picker")
 	row(b, "files_toggle_ignored", "Hide ignored files", Set_Files_Hide_Ignored{hide = !s.files.hide_ignored})
 	row(b, "attention_view", "Toggle Attention view", Set_Sidebar_View{view = s.sidebar.view == .Attention ? .Projects : .Attention}, keys = "⌥⌘.")
 	row(b, "restart_without_mods", "Restart without mods", Restart_Without_Mods{})

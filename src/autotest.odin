@@ -301,7 +301,7 @@ autotest_init :: proc() {
 // own clipboard. A page (Chromium) still uses the system pasteboard (browser-act).
 autotest_platform :: proc() {
 	// never a modal panel or a Finder window from a script
-	win_os.pick_folder = proc() -> string {
+	win_os.pick_folder = proc(workspace: bool) -> string {
 		p := autotest.fake_folder
 		autotest.fake_folder = ""
 		log("folder picker ->", p)

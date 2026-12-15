@@ -102,6 +102,9 @@ local function results(p, st)
 	end
 	local listed = {}
 	local function files()
+		if p.files_only and not p.web and query:sub(1, 1) == "/" then
+			add("workspace", st.query, "File", "file", deck.act("open_workspace", {path = st.query}), false, "Open in IDE")
+		end
 		for _, d in ipairs(p.docs) do
 			if p.files_only or not listed[d.tab] then add("file:" .. d.tab, (d.name or "") ~= "" and d.name or d.title, "File", "file", deck.act("focus_tab", {tab_id = d.tab})) end
 		end
@@ -154,7 +157,7 @@ local function results(p, st)
 		quick("crew", "Crew · Subagent profiles", "file_agent", deck.act("set_focus", {widget = "settings_crew"}))
 		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_focus", {widget = "atlas:log"}))
 		if query == "" or not p.live then quick("settings", "Settings", "sliders", settings) end
-		quick("folder", "Open folder…", "folder_open", not p.web and {kind = "native", action = "add_project"} or nil)
+		add("quick:folder", "Open folder…", "Action", "folder_open", not p.web and {kind = "native", action = "open_folder"} or nil, p.web, p.web and "At your Mac" or "⌘O")
 		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
@@ -270,9 +273,6 @@ local function view(p, st, compact)
 	if st.form == "quick:app" then
 		return ui.field{key = "command", placeholder = "Command to run in this session", w = "grow", on_submit = ui.intent("app", {session = p.session})}
 	end
-	if st.form == "quick:folder" then
-		return ui.field{key = "path", placeholder = "Absolute folder path on this Mac · Enter to add project", w = "grow", on_submit = ui.intent("add")}
-	end
 	if st.form then
 		local page = st.form:match("^page:")
 		return ui.focus_group{key = "palette", nav = "vertical", gap = 8, w = compact and "grow" or 498,
@@ -387,11 +387,6 @@ return ui.component{
 			if (a.value or "") == "" then return end
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			deck.actions.dispatch(deck.act("new_app_tab", {session = a.session, command = a.value}))
-		end,
-		add = function(st, a)
-			if (a.value or "") == "" then return end
-			deck.actions.dispatch(deck.act("add_project", {cwd = a.value}))
-			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
 		end,
 		-- a row: the palette closes, then what it names runs (an action that opens a dialog of its
 		-- own keeps the focus it sets)

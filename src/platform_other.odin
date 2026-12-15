@@ -48,7 +48,7 @@ platform_set_window_title :: proc(title: string) {
 	clamped := window_title_sanitize(title, SOKOL_TITLE_MAX_BYTES)
 	sapp.set_window_title(strings.clone_to_cstring(clamped, context.temp_allocator))
 }
-platform_pick_folder :: proc() -> string {return ""}
+platform_pick_folder :: proc(workspace: bool) -> string {return ""}
 platform_open_url :: proc(url: string) -> bool {return false}
 test_hit :: proc(x, y: f32) -> int {return 1}
 test_light :: proc() -> (x, y: f32) {return}

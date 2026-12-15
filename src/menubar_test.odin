@@ -116,6 +116,7 @@ menubar_key_lookup :: proc(t: ^testing.T) {
 	testing.expect_value(t, menubar_key_action(.BACKSPACE, S), "") // the terminal's
 	testing.expect_value(t, menubar_key_action(.LEFT, S), "")
 	testing.expect_value(t, menubar_key_action(.N, S | SH), "new_session")
+	testing.expect_value(t, menubar_key_action(.O, S), "open_folder")
 	// ⌥⌘T: a Claude tab; new chats and sessions are one action each, the harness picked after (harness.odin)
 	testing.expect_value(t, menubar_key_action(.N, S | A), "")
 	testing.expect_value(t, menubar_key_action(.T, S | A), "new_claude_tab")

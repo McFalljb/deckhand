@@ -385,13 +385,13 @@ void dh_mac_set_title(const char* title) {
 }
 
 // Folder picker (modal). Copies the path into buf; returns its length, 0 if cancelled.
-int dh_mac_pick_folder(char* buf, int cap) {
+int dh_mac_pick_folder(char* buf, int cap, int workspace) {
     NSOpenPanel* p = [NSOpenPanel openPanel];
     p.canChooseDirectories = YES;
-    p.canChooseFiles = NO;
+    p.canChooseFiles = workspace != 0;
     p.allowsMultipleSelection = NO;
     p.canCreateDirectories = YES; // a new project can start in a new folder
-    p.prompt = @"Add Project";
+    p.prompt = workspace ? @"Open" : @"Add Project";
     p.appearance = win.appearance; // nil: follows the OS, like the window
     if ([p runModal] != NSModalResponseOK || p.URLs.count == 0) return 0;
     const char* s = p.URLs[0].path.fileSystemRepresentation;

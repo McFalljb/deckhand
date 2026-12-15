@@ -676,6 +676,9 @@ ACTIONS := [?]Action {
 		if len(core.running_claude()) == 0 do return nil, false
 		return core.Claude_Restart_Changed{all = true}, true
 	}},
+	{id = "open_folder", label = "Open folder…", keys = "⌘O", pick_folder = true, make = proc() -> (core.Command, bool) {
+		return core.Open_Workspace{path = action_folder}, true
+	}},
 	{id = "add_project", label = "Add project…", pick_folder = true, make = proc() -> (core.Command, bool) {
 		if action_folder == "" do return core.Add_Project{}, true // listing: always available
 		return core.Add_Project{cwd = action_folder}, true
@@ -964,6 +967,12 @@ ACTIONS := [?]Action {
 	{id = "show_files", label = "Files", keys = "⇧⌘E", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Files}, true
 	}},
+	{id = "show_tools", label = "Project tools", make = proc() -> (core.Command, bool) {
+		return core.Set_Left_Tab{tab = .Tools}, true
+	}},
+	{id = "show_project_settings", label = "Project settings", make = proc() -> (core.Command, bool) {
+		return core.Set_Left_Tab{tab = .Project_Settings}, true
+	}},
 	// the Lua root's dialogs by their focus (ui/deckhand/root.lua OVERLAYS)
 	{id = "show_fleet", label = "Fleet", make = proc() -> (core.Command, bool) {return lua_focus("fleet")}, ui = proc() {lua_overlay_toggle("fleet")}},
 	{id = "edit_ui", label = "Edit UI…", make = proc() -> (core.Command, bool) {return lua_focus("edit_ui")}, ui = proc() {lua_overlay_toggle("edit_ui")}},
@@ -1152,6 +1161,7 @@ action_label :: proc(a: ^Action) -> string {return a.title != nil ? a.title() : 
 // registry: settings_labels_init), else what it switches, else its id in words ("Reload all
 // pi"): never a raw id.
 action_palette_title :: proc(a: ^Action) -> string {
+	if a.id == "open_folder" do return "Open folder in IDE"
 	if t := action_label(a); t != "" do return t
 	if a.toggle_name != "" do return a.toggle_name
 	words, _ := strings.replace_all(a.id, "_", " ", context.temp_allocator)
@@ -1206,7 +1216,7 @@ action_run_deferred :: proc() {
 	action_pick.pick_menu = ""
 	defer delete(menu)
 	if win_os.pick_folder == nil do return
-	action_folder = strings.clone(win_os.pick_folder()) // heap: frames ran during the modal loop
+	action_folder = strings.clone(win_os.pick_folder(a.id == "open_folder")) // heap: frames ran during the modal loop
 	defer {
 		delete(action_folder)
 		action_folder = ""

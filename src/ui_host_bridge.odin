@@ -2279,7 +2279,7 @@ ui_bridge_overlay_active :: proc() -> bool {
 }
 
 // A local file drop goes only to the hit target's bundled intent. Elsewhere
-// the window keeps its normal open-file/add-project behavior.
+// the window keeps its normal Open in IDE behavior.
 ui_bridge_drop_files :: proc(x, y: f32, paths: []string) -> bool {
 	b := ui_bridge_live
 	if b == nil do return false

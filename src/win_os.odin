@@ -11,7 +11,7 @@ import "core"
 Win_OS :: struct {
 	set_clipboard:        proc(text: string),
 	get_clipboard:        proc() -> string, // what a paste inserts (clipboard_text)
-	pick_folder:          proc() -> string, // asks the user for a folder (modal); "" = cancelled
+	pick_folder:          proc(workspace: bool) -> string, // asks for a folder (workspace: or a file) (modal); "" = cancelled
 	set_appearance:       proc(mode: core.Appearance), // the window's own appearance (title bar, folder picker): system = follow the OS
 	reveal:               proc(path: string), // shows path in the file manager
 	left_button:          proc() -> bool, // the left mouse button is down now (nil: assume it is)

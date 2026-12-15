@@ -954,11 +954,8 @@ event :: proc(e: ^sapp.Event) {
 		paths := make([]string, int(sapp.get_num_dropped_files()), context.temp_allocator)
 		for &path, i in paths do path = strings.clone(string(sapp.get_dropped_file_path(i32(i))), context.temp_allocator)
 		if ui_bridge_drop_files(e.mouse_x, e.mouse_y, paths) do return
-		// a folder dropped on the window opens as a project; a file in an editor tab
-		for path in paths {
-			if os.is_dir(path) do ui_do_checked(core.Add_Project{cwd = path}, "Open folder")
-			else do ui_do(core.Open_File{path = path})
-		}
+		// Finder outside an explicit paste/copy/add-project target opens the IDE.
+		for path in paths do ui_do_checked(core.Open_Workspace{path = path}, "Open in IDE")
 	case .MOUSE_DOWN:
 		app.pointer = {e.mouse_x, e.mouse_y}
 		if mt != nil && in_pane(mt, e.mouse_x, e.mouse_y) {

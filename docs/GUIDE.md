@@ -57,15 +57,21 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **Settings** (⌘,) below the divider. **Projects** and **Chats** open the shared two-pane
   project/history library with **Resume** and session launch options. Both tools shortcuts open
   **Tools** without changing the pane layout.
-- **The work column**, with a mode switcher at its top: **Sessions · IDE · Jobs · Tools**.
-  **Sessions** shows the session you are looking at: its tab strip (each tab named by its title,
+- **The work column**, with project tabs at its top: **Session · IDE · Jobs · Tools · Settings**.
+  **Session** shows the session you are looking at: its tab strip (each tab named by its title,
   harness or kind, with an unsaved-changes dot, **Preview**, its permission mode and what needs
   you, and **+** for a floating new-tab menu) over its panes (pi, a shell, a file, the session's changes, a
   browser or an app tab). Close a tab with its **×**. Esc or a click outside a menu closes it.
   **IDE** is the project's files and the editor ([The Files
-  tab](#the-files-tab); ⇧⌘E), **Jobs** is Atlas's jobs ([The Jobs tab](#the-jobs-tab)) and
-  **Tools** the tool library. View › Sessions, Files and Jobs pick the same modes. **Settings**
-  (⌘,) opens over the window: see [The Settings page](#the-settings-page).
+  tab](#the-files-tab); ⇧⌘E). **Jobs** shows this project's [jobs](#the-jobs-tab) and
+  **Tools** shows which tools are enabled here. Counts follow the session's project, or the
+  selected project when no session is open. Use the back button to return to the session.
+  View › Sessions, Files, Jobs, **Project tools** and **Project settings** select the same tabs.
+  The **Settings** tab shows sources for launch defaults, instructions, environment and tools.
+  The harness is the global last choice; a project's last configured account takes precedence
+  over the harness default. Edit project AGENTS.md or CLAUDE.md in Instructions. Where there is
+  no per-project override, Edit opens the shared setting or configuration files instead.
+  **Settings** (⌘,) still opens over the window: see [The Settings page](#the-settings-page).
 - **The Inspector** (⌥⌘B), the right column: what the session on screen publishes, in sections
   that each fold on their own: confirmations and what is waiting, **Action items**
   (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
@@ -946,8 +952,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 
 ### Everyday tasks
 
-- **To add a project**, click **+** on the PROJECTS heading and pick a folder, type its path in
-  **Open folder…** on The Bridge, or use the palette's "Add project…". From a terminal, `build/deckhand DIR`
+- **To add a project**, choose **Add project…**, or **Add as project** in the IDE. From a terminal, `build/deckhand DIR`
   adds DIR and starts a new session there.
 - **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it
   twice.
@@ -2218,12 +2223,20 @@ guide).
 
 ## The Files tab
 
-The Files tab is the work column's **IDE** mode: ⇧⌘E (View › Files, or **IDE** in the mode
-switcher) shows it, and ⇧⌘E again goes back to Sessions. It has its own working set, independent
-of the session you looked at last, and works with no session open.
+Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
+project when no session is open. Use **Session** to go back.
 
-- **The checkout line** at the top names the checkout (`Checkout · <name>`, or the project's
-  folder) and has **Changes**, which opens the session's [Changes tab](#the-changes-tab).
+- **Open folder…** (⌘O, File or the Bridge; **Open folder in IDE** in the palette) accepts
+  either a folder or a file. You can also enter an absolute file path in **Open file…** (⌘P)
+  or drop a folder or file on the window outside a dedicated drop target. The Bridge still
+  adds dropped folders as projects, terminals paste paths, and Explorer folders offer Copy.
+- This Mac's `open_workspace` opens a folder, or a file in its containing folder, without
+  adding a project or starting an agent. **Recent folders** remembers the last 12 such folders.
+  **Add as project** registers one and keeps its open file tabs. Home, credentials and harness
+  account folders are unavailable. On web and phone, use an existing project; open or promote
+  a recent host folder at your Mac.
+- **The checkout** appears in the header when known. **Changes** opens the session's
+  [Changes tab](#the-changes-tab).
 - **Explorer**: the open files: the session's file tabs, each marked **Preview** or **Pinned** (and
   ● while it has unsaved changes), then files open elsewhere (another session, a browser) as
   **Open elsewhere**. **Filter files** narrows the list (and Project files) as you type.

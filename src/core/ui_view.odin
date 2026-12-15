@@ -1166,6 +1166,13 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 // the looks, the harnesses, machines, web access, the safety dials and updates.
 @(private = "file")
 uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bool) {
+	// A Crew destination is a registered local project, not a tab's working directory.
+	if paths && cp.has_project {
+		for &p in s.projects do if p.id == cp.project && p.machine == 0 && p.group == .Projects && !p.temp && !p.missing && p.cwd != "" {
+			uv_s(b, `,"subagent_project":`, p.cwd)
+			break
+		}
+	}
 	uv_u(b, `,"count":`, u64(len(SETTINGS)))
 	strings.write_string(b, `,"groups":[`)
 	for g in Setting_Group {
@@ -1980,6 +1987,18 @@ uv_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bo
 	strings.write_byte(b, ']')
 }
 
+// Absent means no collision. Crew only needs to distinguish pi precedence from a
+// name collision; don't forward the detailed account and file lists.
+@(private = "file")
+uv_subagent_collision :: proc(b: ^strings.Builder, shadows: []Atlas_Wire_Subagent_Shadow) {
+	if len(shadows) == 0 do return
+	for &x in shadows do if x.pi_native_wins {
+		uv_b(b, `,"pi_native_wins":`, true)
+		return
+	}
+	uv_b(b, `,"pi_native_wins":`, false)
+}
+
 // Current editing choices, separate from the display labels in SETTINGS. Sensitive
 // fields (flags, one-time pairing reply) live only in the bundled window selector.
 @(private = "file")
@@ -2107,6 +2126,28 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 		if paths do uv_s(b, `,"path":`, x.source_path)
 		strings.write_byte(b, '}')
 	}
+	if paths {
+		strings.write_string(b, `],"subagent_templates":[`)
+		for &x, i in cp.profiles.templates {
+			if i > 0 do strings.write_byte(b, ',')
+			uv_s(b, `{"id":`, x.id)
+			uv_s(b, `,"title":`, x.title)
+			uv_s(b, `,"description":`, x.description)
+			strings.write_byte(b, '}')
+		}
+		strings.write_string(b, `],"subagent_native":[`)
+		for &x, i in cp.profiles.custom_files {
+			if i > 0 do strings.write_byte(b, ',')
+			uv_s(b, `{"name":`, x.name)
+			uv_s(b, `,"harness":`, x.harness)
+			uv_s(b, `,"scope":`, x.scope_kind)
+			uv_s(b, `,"project_cwd":`, x.project_path)
+			uv_s(b, `,"path":`, x.path)
+			uv_b(b, `,"already_in_deckhand":`, x.already_in_deckhand)
+			uv_subagent_collision(b, x.shadows)
+			strings.write_byte(b, '}')
+		}
+	}
 	strings.write_string(b, `],"subagent_profiles":[`)
 	n := 0
 	for archived in ([]bool{false, true}) {
@@ -2134,6 +2175,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 				uv_arr(b, `,"projects":`, x.projects)
 				uv_s(b, `,"description":`, x.description)
 				uv_s(b, `,"hash":`, x.exists ? x.hash : SUBAGENT_PROFILE_HASH_ABSENT)
+				uv_subagent_collision(b, x.shadowed_by)
 			}
 			strings.write_byte(b, '}')
 		}

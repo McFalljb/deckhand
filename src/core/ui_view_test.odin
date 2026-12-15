@@ -1098,7 +1098,11 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	cp.models = uvt_slice([]Pi_Model_Entry{{id = "example:model"}})
 	cp.skills.native_skills = uvt_slice([]Atlas_Wire_Native_Skill{{name = "docs", source_path = secret}})
 	cp.skills.deckhand_skills = uvt_slice([]Atlas_Wire_Deckhand_Skill{{name = "review", path = secret, status = "active"}})
-	cp.profiles.profiles = uvt_slice([]Atlas_Wire_Subagent_Profile{{slug = "writer", project_path = secret}})
+	// Crew authoring gets only local inventory metadata, never prompts or account identities.
+	shadow := uvt_slice([]Atlas_Wire_Subagent_Shadow{{pi_native_wins = true, account = "private-account"}})
+	cp.profiles.profiles = uvt_slice([]Atlas_Wire_Subagent_Profile{{slug = "writer", project_path = secret, text = "private-prompt", default_text = "private-default", shadowed_by = shadow}})
+	cp.profiles.custom_files = uvt_slice([]Atlas_Wire_Subagent_Custom_File{{name = "native-writer", path = secret, harness = "pi", account = "private-account", shadows = shadow}})
+	cp.profiles.templates = uvt_slice([]Atlas_Wire_Subagent_Template{{id = "docs-writer", title = "Docs Writer"}})
 	cp.profiles.archived = uvt_slice([]Atlas_Wire_Subagent_Profile{{slug = "former"}})
 	cp.policies.policies = uvt_slice([]Atlas_Wire_Policy{{id = "p1", rule = secret}})
 	cp.overlays.overlays = uvt_slice([]Ui_Cp_Overlay{{overlay_id = "o1", install_cmd = secret}})
@@ -1146,7 +1150,10 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 			testing.expectf(t, strings.contains(views["settings"], want), "settings: %s", want)
 		}
 		testing.expect_value(t, strings.contains(views["settings"], `"class":"delete","mode":"trusted"`), local)
-		testing.expect(t, !strings.contains(views["settings"], "profile-folder"))
+		for want in ([]string{`"subagent_project":"/Users/someone/secret-path/repo"`, `"id":"docs-writer"`, `"name":"native-writer"`, `"pi_native_wins":true`}) {
+			testing.expect_value(t, strings.contains(views["settings"], want), local)
+		}
+		for hidden in ([]string{"profile-folder", "private-account", "private-prompt", "private-default"}) do testing.expect(t, !strings.contains(views["settings"], hidden))
 		for want in ([]string{`"agy_accounts":[`, `"id":"default","name":"Personal","is_default":false,"can_remove":false`, `"id":"locked","name":"Shared","is_default":true,"can_remove":false`, `"id":"team","name":"Work","is_default":false,"can_remove":true`}) {
 			testing.expect_value(t, strings.contains(views["settings"], want), local)
 		}
@@ -1156,5 +1163,11 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 		testing.expect_value(t, strings.count(views["files"], `"cleanable":true`), local ? 1 : 0)
 		testing.expect_value(t, strings.contains(views["files"], `"cleanup":"checking"`), local)
 		for want in ([]string{`"branch":"feat"`, `"name":"entry"`, `"line":17`, `"selected":105`, `"staged":true,"unstaged":true`, `"additions":7,"deletions":2`}) do testing.expectf(t, strings.contains(views["files"], want) == local, "files: %s", want)
+	}
+	for p in ([]Project{{id = 1, temp = true}, {id = 1, machine = 1}, {id = 1, missing = true}, {id = 1, group = .Chats}}) {
+		s.projects[0] = p
+		s.projects[0].cwd = cp.workspace
+		settings, _ := ui_view_json(&s, "settings", {}, &cp)
+		testing.expect(t, !strings.contains(settings, `"subagent_project"`))
 	}
 }

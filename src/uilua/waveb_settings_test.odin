@@ -76,7 +76,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
 			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
-			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md","description":"Reviews changes","harnesses":["pi","codex"],"projects":["/repo/harbor"]}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
+			"subagent_project":"/repo/harbor",
+			"subagent_templates":[{"id":"blank","title":"Blank"},{"id":"worker","title":"Worker"},{"id":"security-auditor","title":"Security Auditor"},{"id":"test-writer","title":"Test Writer"},{"id":"blender-artist","title":"Blender Artist"},{"id":"docs-writer","title":"Docs Writer"},{"id":"migration-worker","title":"Migration Worker"}],
+			"subagent_native":[{"name":"native-writer","path":"/repo/harbor/.codex/agents/writer.toml","harness":"codex","scope":"project","project_cwd":"/repo/harbor","pi_native_wins":false},{"name":"native-writer","path":"/native/writer.md","harness":"copilot","scope":"global"}],
+			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md","description":"Reviews changes","harnesses":["pi","codex"],"projects":["/repo/harbor"]},
+				{"role":"custom","id":"custom","scope":"project","name":"Project copy","project_cwd":"/repo/harbor","path":"/repo/harbor/.deckhand/agents/custom.md","pi_native_wins":true}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
 			"harness_overlays":[{"id":"pin","harness":"pi","row_id":"pi","content":{"min_version":"1.0.0"}}]}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "reload: %v", h.diags[:]) do return
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
@@ -167,6 +171,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			if platform == "web" {
 				for key in ([]string{"default:codex:work", "account:agy:team", "input:agy_dir", "scan:agy", "scan:claude"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 				testing.expect_value(t, waveb_find(tr, "input:pi_default_flags"), 0)
+				waveb_fire(t, &h, p, "sub:crew")
+				for key in ([]string{"new-profile", "native-files", "edit:custom", "archive:custom", "file", "shadow"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 				continue
 			}
 			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--verbose"}`)
@@ -274,8 +280,34 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				}
 			}
 			check_sharing(t, tr)
+			waveb_fire(t, &h, p, "new-profile")
+			waveb_fire(t, &h, p, "slug", "change", `{"value":"scribe"}`)
+			for id in ([]string{"blank", "worker", "security-auditor", "test-writer", "blender-artist", "docs-writer", "migration-worker"}) {
+				waveb_fire(t, &h, p, fmt.tprintf("template:%s", id))
+				waveb_fire(t, &h, p, "create", "press", "", `"action":"subagent_profile_create"`, `"slug":"scribe"`, fmt.tprintf(`"template":"%s"`, id), `"scope":"global"`)
+			}
+			waveb_fire(t, &h, p, "target:project")
+			waveb_fire(t, &h, p, "create", "press", "", `"action":"subagent_profile_create"`, `"scope":"project"`, `"project_cwd":"/repo/harbor"`)
+			waveb_fire(t, &h, p, "native-files")
+			waveb_fire(t, &h, p, "adopt:1")
+			testing.expect_value(t, len(h.effects), 0)
+			waveb_fire(t, &h, p, "adopt-slug", "change", `{"value":"writer-copy"}`)
+			waveb_fire(t, &h, p, "adopt", "press", "", `"action":"subagent_adopt"`, `"source_path":"/repo/harbor/.codex/agents/writer.toml"`, `"archive_native":false`, `"scope":"project"`, `"project_cwd":"/repo/harbor"`, `"slug":"writer-copy"`)
+			waveb_fire(t, &h, p, "adopt:2")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "adopt-slug")].text), "")
+			waveb_fire(t, &h, p, "adopt", "press", "", `"action":"subagent_adopt"`, `"source_path":"/native/writer.md"`, `"archive_native":false`, `"scope":"global"`)
+			waveb_fire(t, &h, p, "managed")
+			waveb_fire(t, &h, p, "select:2")
+			testing.expect(t, waveb_find(tr, "shadow") != 0)
+			waveb_fire(t, &h, p, "clone")
+			waveb_fire(t, &h, p, "clone-slug", "change", `{"value":"copy"}`)
+			waveb_fire(t, &h, p, "target:global")
+			waveb_fire(t, &h, p, "name/copy", "press", "", `"action":"subagent_profile_clone"`, `"source_role":"custom"`, `"source_scope":"project"`, `"source_project_cwd":"/repo/harbor"`, `"target_slug":"copy"`, `"scope":"global"`)
+			waveb_fire(t, &h, p, "select:1")
 			waveb_fire(t, &h, p, "edit:custom", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
-			waveb_fire(t, &h, p, "archive:custom", "press", "", `"action":"subagent_profile_archive"`, `"role":"custom"`, `"archived":true`)
+			waveb_fire(t, &h, p, "archive:custom")
+			testing.expect_value(t, len(h.effects), 0)
+			waveb_fire(t, &h, p, "confirm-archive", "press", "", `"action":"subagent_profile_archive"`, `"role":"custom"`, `"scope":"global"`, `"archived":true`)
 			section(t, &h, p, "tools")
 			for key in ([]string{"list", "detail", "inherit", "on", "off"}) do testing.expectf(t, waveb_find(tr, key) != 0, "tool library: %s", key)
 			waveb_fire(t, &h, p, "off", "press", "", `"action":"catalog_set_activation"`, `"mode":"off"`, `"project_id":1`)

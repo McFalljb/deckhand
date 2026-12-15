@@ -192,7 +192,7 @@ local function file_ops(p, st)
 		k.button{key = "new_file", dense = true, intent = "quiet", pad = 4, gap = 4, label = "File", icon = "new_file", fg = "accent", selected = st.op == "file", on_press = new_file},
 		k.button{key = "new_folder", dense = true, intent = "quiet", pad = 4, gap = 4, label = "Folder", icon = "new_folder", fg = "accent", selected = st.op == "folder", on_press = new_folder},
 		k.button{key = "refresh", dense = true, intent = "quiet", pad = 4, gap = 4, label = "Refresh", icon = "refresh", fg = "text_secondary", on_press = {kind = "native", action = "files_refresh", args = {}}},
-		ui.toggle{key = "show_ignored", min_h = 28, w = "100%", pad = 4, label = "Show ignored files", on = p.show_ignored,
+		ui.toggle{key = "show_ignored", min_h = 28, pad = 4, label = "Show ignored files", on = p.show_ignored,
 			on_toggle = deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
 		cut and ui.text{key = "cut_target", "Move " .. pasted .. " → " .. (dest == p.root and "Project root" or dest:sub(#p.root + 2) .. "/"),
 			w = "100%", elide = "middle", tone = "secondary"} or false,
@@ -392,10 +392,10 @@ end
 local function outline(p, st)
 	local rows = {}
 	for i, sym in ipairs(p.symbols) do if not p.web or not st.picking or matches(st.symbol_query or "", sym.name) then
-		rows[#rows + 1] = k.button{key = "symbol:" .. i, label = sym.name .. "  ·  " .. sym.line, intent = "quiet", w = "grow", hide_label = true,
-			pad = {0, 4, 0, 4 + 8 * math.min(4, sym.depth or 0)}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line}),
-			ui.text{key = "name", sym.name, w = "grow", elide = "end"}, ui.text{key = "line", tostring(sym.line), tone = "secondary"},
-			ui.tooltip{key = "tip", sym.name .. " · " .. (sym.kind or "") .. " · " .. sym.line}}
+		-- Up to 2,000 symbols: keep each row to one IR node.
+		rows[#rows + 1] = k.button{key = "symbol:" .. i, intent = "quiet", justify = "start", w = "grow", clip = true,
+			label = sym.name .. "  ·  " .. sym.line .. (sym.kind and "  ·  " .. sym.kind or ""),
+			pad = {4, 4, 4, 4 + 8 * math.min(4, sym.depth or 0)}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
 	end end
 	return ui.column{key = "outline", w = p.small and "grow" or 216, h = "grow", pad = 12, gap = 8, bg = "bg_sidebar",
 		not p.small and k.section{key = "title", label = "Outline"} or false,

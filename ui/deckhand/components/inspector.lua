@@ -380,10 +380,10 @@ local function workspace_details(p)
 		if changes then return ui.column{key = "details", pad = {12, 0}, gap = 8, table.unpack(rows)} end
 		rows[3] = k.section{key = "outline", label = "Outline"}
 		for i, sym in ipairs(p.symbols) do
-			rows[#rows + 1] = k.button{key = "symbol:" .. i, intent = "quiet", justify = "start", icon = "file_code", label = sym.name .. "  ·  " .. sym.line, w = "grow", hide_label = true,
-				pad = {4, 4, 4, 4 + math.min(4, sym.depth or 0) * 8}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line}),
-				ui.text{key = "name", sym.name, w = "grow", elide = "end"}, ui.text{key = "line", tostring(sym.line), tone = "secondary"},
-				ui.text{key = "kind", sym.kind or "", tone = "secondary", max_w = 72, clip = true}}
+			-- Up to 2,000 symbols: keep each row to one IR node.
+			rows[#rows + 1] = k.button{key = "symbol:" .. i, icon = "file_code", intent = "quiet", justify = "start", w = "grow", clip = true,
+				label = sym.name .. "  ·  " .. sym.line .. (sym.kind and "  ·  " .. sym.kind or ""),
+				pad = {4, 4, 4, 4 + 8 * math.min(4, sym.depth or 0)}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
 		end
 		if #p.symbols == 0 then rows[#rows + 1] = ui.text{key = "none", "No outline", w = "grow", justify = "center", pad = 12, tone = "secondary"} end
 	else

@@ -3255,6 +3255,28 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 	testing.expect(t, menu != 0 && tree.nodes[menu].kind == .Menu && proof_find(tree, "markdown", menu) != 0 && proof_find(tree, "file_form") == 0)
 }
 
+// At the editor's symbol limit, rendering the outline must not exhaust the
+// per-component node budget and drop the restored IDE strip (editor-2).
+@(test)
+explorer_large_outline :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Files
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	SYMBOLS_MAX :: 2000 // editor_symbols.odin
+	cp := core.Ui_Control_Plane{outline = make([]core.Ui_Outline_Symbol, SYMBOLS_MAX, context.temp_allocator)}
+	for &sym, i in cp.outline do sym = {name = fmt.tprintf("f%d", i), line = i + 1, kind = "function"}
+	s.version += 1
+	ui_bridge_sync_views(&b, &s, &cp)
+	proof_frame(t, &b, "large outline")
+	tree := ui_bridge_tree(&b)
+	testing.expectf(t, proof_find(tree, "tab:8") != 0 && proof_find(tree, fmt.tprintf("symbol:%d", SYMBOLS_MAX)) != 0,
+	                "outline and tab survive: %v", b.host.diags[:])
+}
+
 // A selection must not steal pointer hits from the editor beyond the divider.
 @(test)
 explorer_selection_bounds :: proc(t: ^testing.T) {
@@ -3267,7 +3289,13 @@ explorer_selection_bounds :: proc(t: ^testing.T) {
 	s.open_sessions[1].ide = {}
 	s.open_sessions[1].active_tab = 0
 	if !proof_open(t, &b, &s, "") do return
-	assert(uilua.host_set_view(&b.host, "files", `{"left_tab":"files","root":"/p","visible":[{"path":"/p/dir","name":"dir","dir":true},{"path":"/p/pi-claude-bridge","name":"pi-claude-bridge","dir":true},{"path":"/p/a","name":"a"},{"path":"/p/b","name":"b"},{"path":"/p/c","name":"c"},{"path":"/p/d","name":"d"}]}`))
+	// The Files-nested scene expands twelve rows and records an undoable copy.
+	// Its last folder must still be selectable below the Retry row.
+	rows := strings.builder_make(context.temp_allocator)
+	strings.write_string(&rows, `{"left_tab":"files","root":"/p","explorer_undo":1,"visible":[{"path":"/p/pi-claude-bridge","name":"pi-claude-bridge","dir":true}`)
+	for i in 1 ..< 12 do fmt.sbprintf(&rows, `,{{"path":"/p/%d","name":"%d","dir":true}}`, i, i)
+	strings.write_string(&rows, `]}`)
+	assert(uilua.host_set_view(&b.host, "files", strings.to_string(rows)))
 	uilua.host_update(&b.host)
 	proof_frame(t, &b, "Explorer")
 	if !testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "dir:pi-claude-bridge"))) do return
@@ -3277,6 +3305,13 @@ explorer_selection_bounds :: proc(t: ^testing.T) {
 		cfg := original
 		cfg.ui_pt, cfg.ui_small_pt = 13 * scale, 11 * scale
 		if !testing.expect(t, fonts_apply(cfg, 1)) do return
+		if scale == 1 {
+			proof_frame(t, &b, "selection and undo", width = 1400, height = 860)
+			tree := ui_bridge_tree(&b)
+			view, _ := proof_box(&b, proof_id(tree, "project_scroll"))
+			last, shown := proof_box(&b, proof_id(tree, "dir:11"))
+			testing.expectf(t, shown && last.y + last.w <= view.y + view.w, "last folder %v visible in %v", last, view)
+		}
 		for width in ([]f32{1440, 1024, 900}) {
 			if uilua.host_set_width(&b.host, int(width)) do uilua.host_update(&b.host)
 			proof_frame(t, &b, "selected folder", width = width, height = width == 900 ? 600 : PROOF_H)

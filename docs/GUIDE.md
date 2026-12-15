@@ -2356,7 +2356,8 @@ project when no session is open. Use **Session** to go back.
   and **Resume** reopens a saved one.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
   Use ⌘P or the palette to reach files in other sessions.
-- **Project files**: click a folder to expand or collapse it, or a file to preview it.
+- **Project files**: folders start collapsed. Click a folder to expand or collapse it, or use
+  → to expand and ← to collapse. Deckhand remembers open folders per checkout. Click a file to preview it.
   Double-click a file to keep it open. **Show ignored files** includes gitignored rows, dimmed.
   Large trees have **Previous** and **Next**. The Explorer doesn't scan your home folder or `/` as a project.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the

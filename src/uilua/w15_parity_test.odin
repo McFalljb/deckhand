@@ -40,7 +40,7 @@ W15_VIEWS := [?][2]string {
 	{"panes", `{"sessions":[{"session":5,"focused":1,"zoomed":0,"active_kind":"pi","panes":[{"id":1,"active":10,"kind":"pi","slot":0,"right":2},{"id":2,"active":12,"kind":"claude","slot":1,"left":1}]}]}`},
 	{"settings", `{"items":[],"machines":{"enabled":true,"reachable":true,"items":[{"no":2,"name":"buildbox","status":"online","version":"1.2","update":"button"},{"no":3,"name":"nuc","status":"offline","update":"command_only"}]},` +
 		`"updates":{"current":"1.0","phase":"none","latest":"1.1","offered":true,"dismissed":false,"checks_off":false,"can_install":true,"cannot":"","message":"","effects":"","signed":true}}`},
-	{"files", `{"filter":"","left_tab":"sessions","root":"/p/deckhand","entries":[{"path":"/p/deckhand/src","rel":"src","name":"src","dir":true},{"path":"/p/deckhand/src/a.odin","rel":"src/a.odin","name":"a.odin","dir":false}]}`},
+	{"files", `{"filter":"","left_tab":"sessions","root":"/p/deckhand","entries":[{"path":"/p/deckhand/src","rel":"src","name":"src","dir":true,"expanded":true},{"path":"/p/deckhand/src/a.odin","rel":"src/a.odin","name":"a.odin","dir":false}]}`},
 	{"client", `{"profile":"desktop","platform":"macos"}`},
 }
 

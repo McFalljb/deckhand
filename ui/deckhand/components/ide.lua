@@ -63,6 +63,20 @@ local function project_files(p, st)
 	local rows, first = {}, nil
 	local ranked = p.live and p.filter == (st.filter or p.filter) and not p.pending
 	local entries = p.entries
+	-- The palette index includes descendants of closed folders. Only descend
+	-- through expanded parents, but keep the full index for file searches.
+	if not p.live and q == "" then
+		local open = {}
+		entries = {}
+		for _, e in ipairs(p.entries) do
+			local rel = e.rel or e.name
+			local parent = rel:match("^(.+)/")
+			if not parent or open[parent] then
+				entries[#entries + 1] = e
+				if e.dir and e.expanded then open[rel] = true end
+			end
+		end
+	end
 	visible = {}
 	local shown = {}
 	for _, e in ipairs(entries) do
@@ -703,9 +717,9 @@ return ui.component{
 			if a.clear_focus then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 			st.move_root = nil
 			st.op, st.from, st.name, st.directory = "selected", a.path, a.rel, a.dir == true
-			if a.dir and a.expanded ~= nil then
+			if a.dir then
 				deck.actions.dispatch(deck.act("files_expand", {path = a.path, expanded = not a.expanded}))
-			elseif not a.dir then
+			else
 				deck.actions.dispatch(deck.act("open_file", {path = a.path, preview = a.preview}))
 			end
 		end,

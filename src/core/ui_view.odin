@@ -735,7 +735,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				if cp.explorer && s.layout.left_tab == .Files do uv_explorer(&b, root, cp.explorer_page, web = true)
 				if ui_focus_widget(s.focus_widget) == "palette" do uv_web_preview(&b, root)
 			}
-		} else if paths && cp != nil && cp.explorer && s.layout.left_tab == .Files && s == &state {
+		} else if paths && cp.explorer && s.layout.left_tab == .Files {
+			// The live window requests the Explorer in both modes. With an in-process
+			// core, s is the window's replica rather than &state.
 			root := uv_files_root(s)
 			if uv_project_listable(root) do uv_explorer(&b, root, cp.explorer_page)
 		}
@@ -1545,6 +1547,7 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State, preview := false) {
 		dirs:  [dynamic]string, // child folder names
 		files: [dynamic]string, // file names
 		keep:  int, // how many of dirs then files are listed (the breadth-first fill)
+		expanded: bool, // folder state for an IDE snapshot without the live Explorer
 	}
 	tree := make(map[string]^Dir, 64, context.temp_allocator)
 	dir_of :: proc(tree: ^map[string]^Dir, rel: string) -> ^Dir {
@@ -1575,6 +1578,11 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State, preview := false) {
 		}
 		append(&dir_of(&tree, parent).files, rest)
 	}
+	if !preview && s.layout.left_tab == .Files {
+		for &fr in s.files.expanded do if fr.root == root {
+			for rel in fr.dirs do if d, ok := tree[rel]; ok do d.expanded = true
+		}
+	}
 	// breadth first: which entries are listed
 	room := UI_VIEW_FILES_MAX
 	queue := make([dynamic]string, 0, 64, context.temp_allocator)
@@ -1589,20 +1597,21 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State, preview := false) {
 	}
 	// depth first: the order they are listed in
 	n := 0
-	emit :: proc(b: ^strings.Builder, n: ^int, root, rel, name: string, dir: bool) {
+	emit :: proc(b: ^strings.Builder, n: ^int, root, rel, name: string, dir: bool, expanded := false) {
 		if n^ > 0 do strings.write_byte(b, ',')
 		n^ += 1
 		uv_s(b, `{"path":`, strings.concatenate({strings.trim_right(root, "/"), "/", rel}, context.temp_allocator))
 		uv_s(b, `,"rel":`, rel)
 		uv_s(b, `,"name":`, name)
 		uv_b(b, `,"dir":`, dir)
+		if expanded do uv_b(b, `,"expanded":`, true)
 		strings.write_byte(b, '}')
 	}
 	walk :: proc(b: ^strings.Builder, n: ^int, tree: ^map[string]^Dir, root, rel: string) {
 		d := tree[rel]
 		for name, i in d.dirs do if i < d.keep {
 			child := join(rel, name)
-			emit(b, n, root, child, name, true)
+			emit(b, n, root, child, name, true, tree[child].expanded)
 			walk(b, n, tree, root, child)
 		}
 		for name, i in d.files do if len(d.dirs) + i < d.keep do emit(b, n, root, join(rel, name), name, false)

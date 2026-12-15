@@ -252,6 +252,11 @@ waveb_work_files :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, "deckhand.work", "cleanup_failure") == 0)
 
 	I :: "deckhand.ide"
+	// A legacy index carries descendants but no expansion flags.
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[{"path":"/p/src","rel":"src","name":"src","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"}]}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, I, "path:src/a") == 0, "the index is not a list of open folders")
+	work_expect(t, work_event(t, &h, I, "dir:src"), `"action":"files_expand","args":{"expanded":true,"path":"/p/src"}`)
 	// The live tree, unlike the palette's index, includes collapsed empty folders
 	// and paths outside the first breadth-first page.
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[],"visible":[{"path":"/p/empty","rel":"empty","name":"empty","dir":true,"expanded":false}],"page":0,"pages":2}`))
@@ -265,9 +270,9 @@ waveb_work_files :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "path:src/a", "double_click"), `"action":"open_file","args":{"path":"/p/src/a"}`)
 	work_event(t, &h, I, "path:a", "context")
 	testing.expect(t, work_node(tr, "file_menu", "terminal") == 0, "no terminal outside the session checkout")
-	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","terminal_here":true,"entries":[{"path":"/p/src","rel":"src","name":"src","dir":true},{"path":"/p/src/lib","rel":"src/lib","name":"lib","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"},{"path":"/p/docs","rel":"docs","name":"docs","dir":true},{"path":"/p/docs/b","rel":"docs/b","name":"b"},{"path":"/p/a","rel":"a","name":"a"}]}`))
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","terminal_here":true,"entries":[{"path":"/p/src","rel":"src","name":"src","dir":true,"expanded":true},{"path":"/p/src/lib","rel":"src/lib","name":"lib","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"},{"path":"/p/docs","rel":"docs","name":"docs","dir":true,"expanded":true},{"path":"/p/docs/b","rel":"docs/b","name":"b"},{"path":"/p/a","rel":"a","name":"a"}]}`))
 	host_update(&h)
-	work_event(t, &h, I, "dir:src")
+	work_expect(t, work_event(t, &h, I, "dir:src"), `"action":"files_expand","args":{"expanded":false,"path":"/p/src"}`)
 	work_event(t, &h, "file_ops", "new_file")
 	work_event(t, &h, "file_form", "file_name", "change", `{"value":"x"}`)
 	work_expect(t, work_event(t, &h, "file_form", "file_go"), `"action":"create_file","args":{"path":"/p/src/x"}`)

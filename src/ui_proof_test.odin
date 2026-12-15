@@ -1779,6 +1779,13 @@ w14_r1_project_files_open_unopened :: proc(t: ^testing.T) {
 	readme := fmt.tprintf("%s/README.md", core.fs_real(proj))
 	// the IDE: Project Files, nested (src/ first), README.md not open in any tab
 	testing.expect(t, proof_find(tree, "ide") != 0, "left tab files: the IDE mode")
+	// A snapshot with only the index must also wait for expansion, without losing the file.
+	testing.expect(t, proof_find(tree, "path:src/main.odin") == 0, "index fallback starts collapsed")
+	testing.expect(t, proof_activate(&b, proof_id(tree, "dir:src")) && proof_ran("files_expand") == 1)
+	fr := core.Files_Root{root = root}
+	append(&fr.dirs, "src")
+	append(&s.files.expanded, fr)
+	tree = proof_focus(t, &b, &s, "")
 	project := proof_find(tree, "project")
 	testing.expect(t, project != 0 && proof_find(tree, "dir:src", project) != 0 && proof_find(tree, "path:src/main.odin", proof_find(tree, "dir:src")) != 0, "Project Files: src/ and its file under it")
 	row := proof_id(tree, "path:README.md", project)
@@ -3151,6 +3158,84 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 	tree := ui_bridge_tree(&b)
 	menu := proof_find(tree, "file_menu")
 	testing.expect(t, menu != 0 && tree.nodes[menu].kind == .Menu && proof_find(tree, "markdown", menu) != 0 && proof_find(tree, "file_form") == 0)
+}
+
+// The in-process window renders its own replica, not the core's State. Drive the real
+// bridge and link so a file index masquerading as the Explorer cannot pass this test.
+@(test)
+explorer_native_folding :: proc(t: ^testing.T) {
+	context.allocator = core.tk_state(t)
+	if !proof_setup(t) do return
+	home := core.tk_dir(t, "explorer-fold")
+	core.tk_env(t, "HOME", home)
+	core.tk_home(t, home)
+	root := fmt.tprintf("%s/project", home)
+	assert(core.tk_write(fmt.tprintf("%s/src/nested/file.txt", root)))
+	assert(os.make_directory(fmt.tprintf("%s/empty", root)) == nil) // absent from the index
+	core.fs_project_files(root) // the palette index is warm, including the nested file
+	tl_host_off()
+	defer tl_host_on()
+	old_state, old_client, old_bridge := state, client, ui_bridge_live
+	defer state, client, ui_bridge_live = old_state, old_client, old_bridge
+	for route in ([]string{"mode", "picker", "restore"}) {
+		core.tk_reset()
+		core.tk_shell_session(root)
+		if route == "restore" {
+			core.state.layout.left_tab = .Files
+			saved := core.workspace_json()
+			core.tk_reset()
+			assert(core.workspace_restore(saved) == "")
+		}
+		client = {}
+		client_attach()
+		defer {
+			core.core_detach_window()
+			core.replica_free(&client.replica, deferred_allocator(&client.deferred))
+			deferred_release(&client.deferred)
+			deferred_release(&client.deferred)
+			for r in client.deferred.retired do delete(r)
+			delete(client.results)
+			delete(client.facts_sent)
+			delete(client.tab_facts_sent)
+		}
+		b: UI_Host_Bridge
+		ui_bridge_live = &b
+		if !testing.expect(t, client.attached && ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR})) do return
+		defer ui_bridge_destroy(&b)
+		frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, route: string) -> ^uiir.Tree {
+			core.inbox_drain()
+			core.window_link_flush()
+			ui_bridge_sync_views(b, state)
+			testing.expectf(t, state.version == core.state.version, "%s: window %d, core %d", route, state.version, core.state.version)
+			proof_frame(t, b, route)
+			proof_frame(t, b, route)
+			return ui_bridge_tree(b)
+		}
+		tr := frame(t, &b, route)
+		if route == "picker" {
+			testing.expect(t, proof_click(&b, proof_id(tr, "project_name")))
+			tr = frame(t, &b, route)
+			picker := proof_find(tr, "deckhand.picker")
+			testing.expect(t, picker != 0 && proof_click(&b, proof_id(tr, "ide", picker)), "pick IDE")
+		} else if route == "mode" do testing.expect(t, proof_click(&b, proof_id(tr, "mode:ide")))
+		tr = frame(t, &b, route)
+		testing.expectf(t, proof_find(tr, "dir:empty") != 0, "%s: live Explorer includes empty folders", route)
+		for step in ([]struct {input: string, open: bool}{{"initial", false}, {"click", true}, {"click", false}, {"right", true}, {"right", true}, {"left", false}, {"left", false}}) {
+			folder := proof_find(tr, "dir:src")
+			if !testing.expectf(t, folder != 0, "%s: Explorer folder", route) do break
+			if step.input == "click" {
+				// The node's box includes its descendants; click the label row itself.
+				r, ok := uit_box(uit_elem(&b.tree_state, folder, .Label))
+				assert(ok)
+				ui_bridge_pointer(&b, .Down, r.x+r.z/2, r.y+r.w/2)
+				testing.expect(t, ui_bridge_pointer(&b, .Up, r.x+r.z/2, r.y+r.w/2))
+			} else if step.input != "initial" do testing.expect(t, proof_ev(.KEY_DOWN, step.input == "left" ? .LEFT : .RIGHT))
+			tr = frame(t, &b, route)
+			nested := proof_find(tr, "dir:src/nested", proof_find(tr, "dir:src")) != 0
+			testing.expectf(t, nested == step.open && proof_find(tr, "path:src/nested/file.txt") == 0, "%s %v: only the immediate child follows expansion", route, step)
+			testing.expectf(t, core.files_is_open(fmt.tprintf("%s/src", root)) == step.open, "%s %v: saved expansion", route, step)
+		}
+	}
 }
 
 // Exercise the bundled Explorer through native input, with a terminal active.

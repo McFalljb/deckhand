@@ -395,10 +395,9 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		if before != core.settings_gen do ui_bridge_window_gen += 1 // the login shell answered without a command
 	}
 	b.checking_harnesses = checking
-	if core.ui_library_poll(&b.library) {
-		if core.replica_process do ui_bridge_window_gen += 1
-		else do s.version += 1
-	}
+	// A picker result is window-local. Advancing the replica's version here can
+	// make the next core change (e.g. opening a folder) look unchanged.
+	if core.ui_library_poll(&b.library) do ui_bridge_window_gen += 1
 	// nothing changed since (a frame with no command): no projection at all
 	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre
 	// Refining the palette's file matches invalidates only the private window selector,

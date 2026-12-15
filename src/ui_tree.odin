@@ -3150,6 +3150,15 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		uit_split_commit(s, it.index)
 		return true
 	}
+	// Explorer expansion belongs to the core. A collapsed folder has no children
+	// in this tree; an expanded one can also be empty or end a page.
+	if it.role == .Node && (e.key_code == .LEFT || e.key_code == .RIGHT) && uit_file_keys(t, n) && n.events[.Press] != 0 {
+		args := uilua.drag_preset(uiir.str_get(t, t.actions[n.events[.Press]].args_json))
+		if args["dir"].(json.Boolean) or_else false {
+			if bool(args["expanded"].(json.Boolean) or_else false) == (e.key_code == .RIGHT) do return true
+			return uit_dispatch(s, it.index, .Press)
+		}
+	}
 	if it.role == .Node && n.kind == .Tree_Item && n.first_child != 0 {
 		#partial switch e.key_code {
 		case .LEFT:

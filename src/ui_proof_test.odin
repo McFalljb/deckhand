@@ -2850,3 +2850,65 @@ when ODIN_TEST {
 		testing.expect_value(t, len(lua.ui_render_samples), len(h.cur.components))
 	}
 }
+
+// Finder and Option-drag must reach the displayed tree, not the workspace fallback.
+@(test)
+explorer_drop_targets :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, run = proof_run})) do return
+	defer ui_bridge_destroy(&b)
+	old := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Files
+	ui_bridge_sync_views(&b, &s)
+	assert(uilua.host_set_view(&b.host, "files", `{"left_tab":"files","root":"/p","visible":[{"path":"/p/src","name":"src","dir":true},{"path":"/p/a.md","name":"a.md"}]}`))
+	uilua.host_update(&b.host)
+	proof_frame(t, &b, "Files")
+	proof_frame(t, &b, "Files settled")
+	point :: proc(t: ^testing.T, b: ^UI_Host_Bridge, key: string) -> [2]f32 {
+		box, found := proof_box(b, proof_id(ui_bridge_tree(b), key))
+		testing.expectf(t, found && box.z > 0 && box.w > 0, "%s: %v", key, box)
+		return {box.x + box.z / 2, box.y + box.w / 2}
+	}
+	for key in ([]string{"dir:src", "path:a.md", "project_root"}) {
+		p := point(t, &b, key)
+		testing.expectf(t, ui_bridge_drop_files(p.x, p.y, {"/tmp/a", "/tmp/b"}), "drop on %s", key)
+		proof_frame(t, &b, "one confirmation")
+		tree := ui_bridge_tree(&b)
+		if !testing.expect(t, proof_find(tree, "confirm_copy") != 0 && proof_find(tree, "confirm_move") == 0 && len(proof_runs) == 0, key) do return
+		testing.expect(t, proof_click(&b, proof_id(tree, "cancel_drop")))
+		proof_frame(t, &b, "cancel")
+	}
+	for alt in ([]bool{false, true}) {
+		src, dst := point(t, &b, "path:a.md"), point(t, &b, "dir:src")
+		ui_bridge_pointer(&b, .Down, src.x, src.y)
+		ui_bridge_pointer(&b, .Move, dst.x, dst.y)
+		ui_bridge_pointer(&b, .Up, dst.x, dst.y, mods = alt ? sapp.MODIFIER_ALT : 0)
+		proof_frame(t, &b, "row drag")
+		tree := ui_bridge_tree(&b)
+		testing.expect(t, proof_find(tree, "confirm_copy") != 0 && (proof_find(tree, "confirm_move") == 0) == alt, "Option copies")
+		testing.expect(t, proof_click(&b, proof_id(tree, "cancel_drop")))
+		proof_frame(t, &b, "cancel")
+	}
+	p := point(t, &b, "editor_empty")
+	testing.expect(t, ui_bridge_drop_files(p.x, p.y, {"/p/a.md"}))
+	testing.expect(t, proof_ran("open_file") == 1 && proof_ran("open_workspace") == 0)
+	assert(uilua.host_set_view(&b.host, "tabs", `{"items":[{"session":5,"id":7,"pane":2,"kind":"editor","title":"a.md"}]}`))
+	assert(uilua.host_set_view(&b.host, "docs", `{"items":[{"session":5,"tab":7,"doc":8,"name":"a.md","kind":"editor"}]}`))
+	uilua.host_update(&b.host)
+	proof_frame(t, &b, "editor")
+	p = point(t, &b, "editor")
+	testing.expect(t, ui_bridge_drop_files(p.x, p.y, {"/p/b.md"}))
+	testing.expectf(t, len(proof_runs) == 3 && proof_runs[1] == "focus_pane" && proof_runs[2] == "open_file", "focus the editor pane first: %v", proof_runs[:])
+	p = point(t, &b, "path:a.md")
+	ui_bridge_pointer(&b, .Down, p.x, p.y, 1)
+	ui_bridge_pointer(&b, .Up, p.x, p.y, 1)
+	proof_frame(t, &b, "row menu")
+	tree := ui_bridge_tree(&b)
+	menu := proof_find(tree, "file_menu")
+	testing.expect(t, menu != 0 && tree.nodes[menu].kind == .Menu && proof_find(tree, "markdown", menu) != 0 && proof_find(tree, "file_form") == 0)
+}

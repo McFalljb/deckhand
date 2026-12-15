@@ -273,24 +273,27 @@ files_lstamp :: proc(path: string) -> (s: Disk_Stamp, dir: bool, ok: bool) {
 	return stamp_of_stat(&st), posix.S_ISDIR(st.st_mode), true
 }
 
+// Stamp each completed copy immediately; a later item may take minutes.
+files_undo_capture :: proc(kind: Files_Undo_Kind, path: string) -> (it: Files_Undo_Item, ok: bool) {
+	if kind != .Trash {
+		it.stamp, it.dir, ok = files_lstamp(path)
+		if !ok do return
+		if it.dir && (kind == .Copy || kind == .Create) do it.tree = files_tree_stamp(path)
+	}
+	it.path = strings.clone(path)
+	return it, true
+}
+
 // An undo record for the items at paths now (heap; Create, Copy: from ""; Move: froms[i]).
 // Items no longer there are left out.
 files_undo_make :: proc(kind: Files_Undo_Kind, root: string, paths: []string, froms: []string = nil, ids: []string = nil) -> Files_Undo {
 	h := context.allocator
 	items := make([dynamic]Files_Undo_Item, h)
 	for p, i in paths {
-		it := Files_Undo_Item{path = strings.clone(p, h)}
+		it, ok := files_undo_capture(kind, p)
+		if !ok do continue
 		if froms != nil do it.from = strings.clone(froms[i], h)
 		if ids != nil do it.id = strings.clone(ids[i], h)
-		if kind != .Trash {
-			s, d, ok := files_lstamp(p)
-			if !ok {
-				files_undo_item_free(it)
-				continue
-			}
-			it.stamp, it.dir = s, d
-			if d && (kind == .Copy || kind == .Create) do it.tree = files_tree_stamp(p)
-		}
 		append(&items, it)
 	}
 	return {kind = kind, root = strings.clone(root, h), items = items[:]}
@@ -480,7 +483,7 @@ files_undo_keep_rest :: proc(st: ^Files_Undo_Stack, done: int) {
 // A batch can use each selectable row of the displayed page at most once. The
 // two runners check authority separately, after planning and before each write.
 files_batch_paths :: proc(root: string, paths: []string, page: int, web := false) -> bool {
-	if root == "" || len(paths) < 2 || len(paths) > UI_VIEW_FILES_MAX do return false
+	if root == "" || len(paths) == 0 || len(paths) > UI_VIEW_FILES_MAX do return false
 	rows := files_rows(root, web)
 	start := clamp(page, 0, max(0, len(rows)-1) / UI_VIEW_FILES_MAX) * UI_VIEW_FILES_MAX
 	shown := make(map[string]bool, context.temp_allocator)

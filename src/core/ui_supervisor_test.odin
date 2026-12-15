@@ -1128,6 +1128,16 @@ viewport_batch :: proc(t: ^testing.T) {
 	testing.expect(t, batch("explorer_move", fmt.tprintf(`{{"paths":["%s/a","%s/../b"],"dir":"%s/to"}}`, h, h, h)) != "" && os.exists(a), "refuse before moving any")
 	paths := fmt.tprintf(`{{"paths":["%s/a","%s/b"],"dir":"%s/to"}}`, h, h, h)
 	testing.expect(t, batch("explorer_copy_paths", paths) != "", "no absolute paths on web")
+	one := fmt.tprintf(`{{"paths":["%s/a"],"relative":true}}`, h)
+	testing.expect(t, batch("explorer_copy", one) != "", "a single item does not authorize a batch write")
+	testing.expect_value(t, batch("explorer_copy_paths", one), "")
+	single := false
+	for {
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		if err != .None do break
+		if strings.contains(string(f.payload), "clipboard_set") do single = strings.contains(string(f.payload), `"a"`) && !strings.contains(string(f.payload), root)
+	}
+	testing.expect(t, single, "a single project-relative path on the browser clipboard")
 	testing.expect_value(t, batch("explorer_copy_paths", fmt.tprintf(`{{"paths":["%s/a","%s/b"],"relative":true}}`, h, h)), "")
 	got := false
 	for {
@@ -1186,6 +1196,17 @@ viewport_batch :: proc(t: ^testing.T) {
 		if json_path(string(f.payload), "type") == "toast" && strings.contains(json_path(string(f.payload), "text"), "1 remaining") do reported = true
 	}
 	testing.expect(t, reported, "copy stopped with one item remaining")
+	for id in ([]string{"explorer_open_side", "explorer_open_terminal"}) {
+		testing.expect(t, batch(id, fmt.tprintf(`{{"path":"%s/../a"}}`, h)) != "", "reject stale or invalid handles")
+	}
+	files_rows(root, true)
+	viewport_wait_files(t, root)
+	testing.expect_value(t, batch("explorer_open_side", fmt.tprintf(`{{"path":"%s/a copy"}}`, h)), "")
+	testing.expect(t, len(cur().panes) == 2 && cur().active_tab != 11, "split the opened tab, not a new shell")
+	state.layout.left_tab = .Files
+	cur().agent = .Files // the core refuses terminals in file-only sessions
+	testing.expect_value(t, batch("explorer_open_terminal", fmt.tprintf(`{{"path":"%s/to"}}`, h)), "")
+	testing.expect(t, len(cur().tabs) == 2, "terminal still subject to core refusal")
 }
 
 @(test)

@@ -137,6 +137,9 @@ clicknode modes/mode:ide
 eventually
 rclicknode project/path:a.txt
 eventually
+assert_node file_menu/rename Rename
+clicknode file_menu/rename
+eventually
 assert_node file_ops_box/file_form/file_go Rename
 clicknode file_form/file_name
 eventually

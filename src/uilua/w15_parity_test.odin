@@ -805,6 +805,7 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 	eff = w15_fire(t, &h, D, "press", "", "deckhand.ide", "file_form", "file_go")
 	testing.expectf(t, w15_effect(eff, `"action":"create_dir","args":{"path":"/p/deckhand/docs"}`), "New folder: %v", eff)
 	w15_fire(t, &h, D, "context", "", "deckhand.ide", "project", "path:src/a.odin")
+	w15_fire(t, &h, D, "press", "", "deckhand.ide", "file_menu", "rename")
 	w15_fire(t, &h, D, "change", `{"value":"src/c.odin"}`, "deckhand.ide", "file_form", "file_name")
 	eff = w15_fire(t, &h, D, "press", "", "deckhand.ide", "file_form", "file_go")
 	testing.expectf(t, w15_effect(eff, `"action":"rename_path","args":{"from":"/p/deckhand/src/a.odin","to":"/p/deckhand/src/c.odin"}`), "Rename: %v", eff)

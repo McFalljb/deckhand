@@ -8,6 +8,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:encoding/json"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -1068,4 +1069,90 @@ files_workspace_reappears :: proc(t: ^testing.T) {
 		testing.expect(t, core.cur().project_id == added.created_id && core.cur().active_tab == opened.created_id)
 		testing.expect(t, len(state.files.recent_folders) == 0 && len(state.files.missing_folders) == 0)
 	}
+}
+
+// A row resolves in the displayed tree, not against the session's active file.
+// Undo must use the actual completed path and never re-stamp an edited copy.
+@(test)
+explorer_row_actions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fsetup()
+	defer toast_clear()
+	state.layout.left_tab = .Files
+	core.session_panes_init(core.cur())
+	fwrite(dir, "folder/a.txt", "a")
+	assert(core.run_command(core.Files_Expand{path = "folder", expanded = true}, {kind = .Script}).ok)
+	file := fmt.tprintf("%s/folder/a.txt", dir)
+	testing.expect(t, core.files_batch_paths(dir, {file}, 0) && !core.files_batch_paths(dir, {file, file}, 0), "one visible row, never repeated")
+	b: UI_Host_Bridge
+	old := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old
+	ok := ui_bridge_init(&b, {ui_dir = #directory + "/../ui", run = proc(cmd: core.Command) -> core.Result {
+		#partial switch x in cmd {
+		case core.New_Shell_Tab:
+			assert(x.cwd == fmt.tprintf("%s/folder", core.cur().cwd) && x.session == state.current_session)
+			return core.fail("shell intercepted")
+		case core.Open_File: return core.run_command(core.Show_File{path = x.path}, {kind = .UI})
+		}
+		return core.run_command(cmd, {kind = .UI})
+	}})
+	if !testing.expect(t, ok) do return
+	defer ui_bridge_destroy(&b)
+	args := make(json.Object, context.temp_allocator)
+	args["path"] = json.String(file)
+	testing.expect_value(t, ui_bridge_native(&b, "explorer_open_terminal", args), "shell intercepted")
+	testing.expect_value(t, ui_bridge_native(&b, "explorer_open_side", args), "")
+	testing.expect(t, len(core.cur().panes) == 2 && len(core.cur().tabs) == 2, "show the file on the right")
+	state.layout.left_tab = .Files
+	name := fmt.tprintf("%s/new", dir)
+	to := fmt.tprintf("%s/renamed", dir)
+	for cmd in ([]core.Command{core.Create_Dir{path = name}, core.Rename_Path{from = name, to = to}}) {
+		ok, why := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = core.command_type(cmd), args = core.command_wire_json(cmd)})
+		testing.expect(t, ok, why)
+	}
+	if !testing.expect_value(t, len(b.explorer_undo.ops), 2) do return
+	testing.expect(t, b.explorer_undo.ops[0].kind == .Create && b.explorer_undo.ops[1].kind == .Move)
+	args["serial"] = json.Integer(b.explorer_undo.ops[1].serial)
+	testing.expect_value(t, ui_bridge_native(&b, "explorer_undo", args), "")
+	testing.expect(t, os.is_dir(name) && !os.exists(to))
+	fwrite(dir, "new/changed", "kept")
+	args["serial"] = json.Integer(b.explorer_undo.ops[0].serial)
+	testing.expect(t, ui_bridge_native(&b, "explorer_undo", args) != "" && os.is_dir(name), "never remove a non-empty new directory")
+	// One drag is one undo record, even when it moves several rows.
+	fwrite(dir, "one", "one")
+	fwrite(dir, "two", "two")
+	core.files_refresh()
+	paths := make(json.Array, context.temp_allocator)
+	for name in ([]string{"one", "two"}) do append(&paths, json.String(fmt.tprintf("%s/%s", dir, name)))
+	args["paths"] = paths
+	args["dir"] = json.String(fmt.tprintf("%s/folder", dir))
+	testing.expect_value(t, ui_bridge_native(&b, "explorer_move", args), "")
+	if !testing.expect(t, len(b.explorer_undo.ops) == 1 && len(b.explorer_undo.ops[0].items) == 2) do return
+	for path in paths do testing.expect(t, !os.exists(string(path.(json.String))))
+	args["serial"] = json.Integer(b.explorer_undo.ops[0].serial)
+	testing.expect_value(t, ui_bridge_native(&b, "explorer_undo", args), "")
+	for path in paths do testing.expect(t, os.exists(string(path.(json.String))))
+	// Two Finder sources with the same name: the first is uniquely named by
+	// the worker. Only its own Finished event can advance the copy queue.
+	args["dir"] = json.String(dir)
+	clear(&paths)
+	append(&paths, json.String("/outside/a"), json.String("/else/a"))
+	args["paths"] = paths
+	testing.expect_value(t, ui_bridge_native(&b, "explorer_import", args), "")
+	if !testing.expect_value(t, len(b.copies.items), 2) do return
+	for it in b.copies.items do testing.expect(t, it.unique && it.to == fmt.tprintf("%s/a", dir))
+	b.copies.request = 31
+	fwrite(dir, "a copy", "first")
+	result := core.Result{ok = true, data = fmt.tprintf(`{{"path":"%s/a copy"}}`, dir)}
+	ui_bridge_finished(core.Finished_Event{request_id = 30, result = result})
+	testing.expect(t, b.copies.done == 0 && len(b.explorer_undo.ops) == 0)
+	ui_bridge_finished(core.Finished_Event{request_id = 31, result = result})
+	fwrite(dir, "a copy", "user edited this")
+	b.copies.request = 32
+	ui_bridge_finished(core.Finished_Event{request_id = 32, result = core.fail("refused")})
+	if !testing.expect_value(t, len(b.explorer_undo.ops), 1) do return
+	u := b.explorer_undo.ops[0]
+	testing.expect(t, u.kind == .Copy && len(u.items) == 1 && u.items[0].path == fmt.tprintf("%s/a copy", dir))
+	testing.expect(t, core.files_undo_check(u, dir) != "", "an edit before the second result protects the first copy")
 }

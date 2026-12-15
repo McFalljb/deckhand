@@ -163,9 +163,9 @@ clicknode confirm/confirm_trash
 eventually
 assert_not_files todo.md
 assert_state pending_confirmations.# 0
-assert_node file_ops/undo Undo Trash
+assert_node file_ops/undo_batch Undo Trash
 shot files/delete-undo
-clicknode file_ops/undo
+clicknode file_ops/undo_batch
 eventually
 assert_files   todo.md\n
 clicknode dir:src/path:src%2Ftodo.md
@@ -181,9 +181,11 @@ assert_state focus.id <missing>
 # ---- right click shows the file actions; a terminal in src still takes real paste
 rclicknode dir:src/path:src%2Fapp.c
 eventually
-assert_node file_ops_box/selection Cut|Copy|Duplicate|Reveal in Finder|Trash…
+assert_node file_ops_box/file_menu Cut|Copy|Duplicate|Reveal in Finder|Move to Trash
 shot files/menu
-clicknode file_form/file_cancel
+key escape
+eventually
+assert_no_node file_ops_box/file_menu
 menu show_sessions
 command {"type":"new_shell_tab","session":$session,"cwd":"$homedir/proj/src"}
 assert_result ok true

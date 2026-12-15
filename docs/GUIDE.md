@@ -2294,20 +2294,30 @@ project when no session is open. Use **Session** to go back.
   file does not open (sign-ins, too large, binary, gone) shows as a toast.
 - **On a phone** the IDE lists the session's open files and **Changes**; editing at length is for a
   larger screen.
-- On the Mac, choose **File** or **Folder** in the IDE Explorer, enter a name inside the project
-  (`src/main.odin`, `src/lib`) and choose **Create**. **Refresh** reloads the project files.
-  **Right-click** a file or folder in Project files
-  for **Rename**: type its new name inside the project. A name with `..` is refused.
+- Choose **File** or **Folder** in the Explorer, enter a name and choose **Create**. This uses
+  the selected folder, a selected file's folder, or the project root if nothing is selected.
+  **Refresh** reloads the project files.
+- **Right-click** a file for **Open**, **Open to the side** (split right when another tab can
+  stay behind) or, for `.md` files, **Open Markdown preview**. Right-click a file or folder
+  for **New file here**, **New folder here**, **Paste** or **Open terminal here** (in a session
+  that runs terminals). **Rename** takes a new project-relative path; `..` is refused.
+  **Copy path** copies the full path on the Mac. **Copy relative path** omits the checkout
+  folder. In a browser both copy the project-relative path to the browser clipboard.
 - **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
   gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
   Select a row and press **F2** for its actions. **Cut** then **Paste** moves it, **Copy** then
   **Paste** copies it, and **Duplicate** makes another copy in place. Use ⌘-click to toggle a
   row or ⇧-click to select a range. Right-click the selection for actions including **Copy paths**.
-  **Trash** (⌘⌫) can skip confirmation when every item can be restored. Choose **Undo Trash**
-  to put items back.
-- Drag a file onto the editor's drop area to open it. Drop a row on a folder to choose **Copy
-  here** or **Move here**. Drop one item from Finder on a folder to copy it. **Cancel** leaves
-  both folders unchanged. An unreadable folder shows **Retry**.
+  **Move to Trash** or **Trash** (⌘⌫) can skip confirmation when every item can be restored.
+  On the Mac, **Undo** keeps the last 20 Explorer operations in this window and checkout:
+  create, rename, move, copy, duplicate and Trash. It checks for changes before removing a
+  copy or new item. Switching checkouts clears the history. In a browser, **Undo Trash**
+  only puts trashed items back.
+- On the Mac, drag a file from Finder or Project files onto the IDE editor to open it.
+  Drag one or more selected rows onto a folder, a file (its folder) or below the rows (the
+  checkout root) and choose **Move here** or **Copy here**. Hold ⌥ to copy only. Drop one or
+  more Finder items in the same places and choose **Copy here** once for the group.
+  **Cancel** leaves both folders unchanged. An unreadable folder shows **Retry**.
 - Drop folders from Finder on the Bridge to add projects. Drop onto a visible local terminal
   to paste shell-quoted paths without pressing Return. The Inspector ignores Finder drops.
 - **A folder macOS protects** (Desktop, Documents, Downloads, iCloud Drive, removable and network

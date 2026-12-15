@@ -58,6 +58,11 @@ w15_modes_polish :: proc(t: ^testing.T) {
 			ok, err := host_event(&h, p, tree.nodes[file].id, "context", "")
 			testing.expect(t, ok, err)
 			host_update(&h)
+			rename := lookup(tree, "rename")
+		testing.expect(t, tree.nodes[rename].parent == lookup(tree, "file_menu"))
+			ok, err = host_event(&h, p, tree.nodes[rename].id, "press", "")
+			testing.expect(t, ok, err)
+			host_update(&h)
 			form := lookup(tree, "file_form")
 			testing.expect(t, form != 0 && tree.nodes[lookup(tree, "file_go")].parent == form, "file_form/file_go")
 		}

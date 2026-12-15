@@ -69,7 +69,7 @@ ui_web_batch :: proc(id, root: string, o: json.Object) -> string {
 		return ""
 	}
 	a, _ := o["paths"].(json.Array)
-	if len(a) < 2 || len(a) > UI_VIEW_FILES_MAX do return "Invalid selection"
+	if len(a) < (id == "explorer_copy_paths" ? 1 : 2) || len(a) > UI_VIEW_FILES_MAX do return "Invalid selection"
 	paths := make([]string, len(a), context.temp_allocator)
 	for x, i in a {
 		paths[i] = ui_web_file_path(root, string(x.(json.String) or_else ""))

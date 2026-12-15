@@ -16,13 +16,17 @@ function block(src, table, look = "Graphite") {
   if (at < 0) throw new Error(`no ${table} in the Odin source`);
   const g = src.indexOf("." + look + " =", at);
   if (g < 0) throw new Error(`no ${look} in ${table}`);
-  const open = src.indexOf("{", g);
+  return tableBody(src, g, `${look} in ${table}`);
+}
+
+function tableBody(src, start, name) {
+  const open = src.indexOf("{", start);
   let depth = 0;
   for (let i = open; i < src.length; i++) {
     if (src[i] === "{") depth++;
     else if (src[i] === "}" && --depth === 0) return src.slice(open + 1, i);
   }
-  throw new Error(`unclosed ${look} block in ${table}`);
+  throw new Error(`unclosed ${name} block`);
 }
 
 function hex(nums) {
@@ -52,9 +56,36 @@ function term(body) {
 // The editor's colours (EDITOR_COLORS: line numbers, diffs, syntax) as chrome keys.
 function editor(body) {
   const out = {};
-  for (const k of ["line_number", "diff_added", "diff_modified", "diff_removed"]) out[k] = rgba(body.match(new RegExp(`\\b${k}\\s*=\\s*\\{([^}]*)\\}`))[1]);
+  for (const k of ["line_number", "current_line", "find_match", "diff_added", "diff_modified", "diff_removed"]) out[k] = rgba(body.match(new RegExp(`\\b${k}\\s*=\\s*\\{([^}]*)\\}`))[1]);
   for (const m of body.matchAll(/\.(\w+)\s*=\s*\{(0x[^}]*)\}/g)) out["syn_" + m[1].toLowerCase()] = rgba(m[2]);
   return out;
+}
+
+// The bundled Lua palettes are literal tables. Read only their colour literals;
+// don't execute a Lua package during a web build. Check before writing any CSS.
+function checkPalette(look, mode, source, native, terminal) {
+  const variant = `${look} ${mode}`;
+  const group = (source, name) => {
+    const start = source.search(new RegExp(`\\b${name}\\s*=\\s*\\{`));
+    if (start < 0) throw new Error(`${variant}: missing Lua ${name}`);
+    return tableBody(source, start, `${variant} ${name}`);
+  };
+  const body = group(source, mode);
+  const term = group(body, "term"), editor = group(body, "editor");
+  const colors = (s) => Object.fromEntries([...s.matchAll(/(\w+)(?:"\])?\s*=\s*"#([\da-f]{6}(?:[\da-f]{2})?)"/gi)]
+    .map(([, key, value]) => [key, hex(value.match(/../g).map((n) => parseInt(n, 16)))]));
+  const ui = colors(body.replace(term, "").replace(editor, "")), code = colors(editor), tty = colors(term);
+  const ansi = [...group(term, "ansi").matchAll(/"(#[\da-f]{6})"/gi)].map((m) => m[1].toLowerCase());
+  const check = (name, lua, odin) => {
+    if (lua !== odin) throw new Error(`${variant} ${name}: Lua ${lua}, Odin ${odin}`);
+  };
+  for (const [name, value] of Object.entries(native)) {
+    const key = name.replace(/^syn_/, "");
+    check(name, name.startsWith("syn_") || key in code ? code[key] : ui[key], value);
+  }
+  for (const name of ["fg", "bg", "cursor"]) check(`term.${name}`, tty[name], terminal[name]);
+  check("term.ansi.length", ansi.length, terminal.ansi.length);
+  terminal.ansi.forEach((value, i) => check(`term.ansi[${i}]`, ansi[i], value));
 }
 
 const theme = readFileSync(join(repo, "src/theme.odin"), "utf8");
@@ -72,6 +103,9 @@ for (const L of LOOKS) {
       light: { ...term(block(palette, "TERM_COLORS_LIGHT", L)), selection: light.term_selection },
     },
   };
+  const lua = readFileSync(join(repo, "ui/deckhand/themes", L.toLowerCase() + ".lua"), "utf8").replace(/--.*$/gm, "");
+  const look = looks[L.toLowerCase()];
+  for (const mode of ["dark", "light"]) checkPalette(L, mode, lua, look[mode], look.term[mode]);
 }
 const { dark, light } = looks.graphite;
 

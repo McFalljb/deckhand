@@ -77,6 +77,13 @@ find and selection washes. Values are rounded for display; tests compare unround
 | warm dark | 4.79 | 4.53 | 10.99 | 3.14 | 7.85 | 4.56 | 5.41 |
 | warm light | 5.52 | 4.81 | 8.33 | 3.59 | 9.40 | 5.55 | 4.70 |
 
+The bundled Lua files are canonical for shared chrome, editor (syntax, gutter, diffs,
+selection and match treatments) and terminal colours (including all sixteen ANSI slots).
+Only terminal or syntax colours not defined in Lua, such as the extended terminal cube,
+are native-owned. The web build (`cd web && npm run check`) checks the mirrored constants
+in `src/theme.odin` and `src/core/term_palette.odin` against each Lua variant **before**
+generating the CSS and xterm tables. A mismatch reports the variant, token and both values.
+
 See `w15_alternate_look_small_text_contrast` for the interaction/selection sweep. The checks
 are for the shipped palette pairs, not arbitrary user overrides or mod-defined combinations.
 

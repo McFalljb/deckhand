@@ -39,6 +39,63 @@ WB_ATLAS :: `{"name":"Atlas","tab":42,"status":{"learning_on":true,"pending_prop
 "log":{"items":[{"change_id":7,"ts":1709251200,"actor":"user","kind":"memory","action":"edit","entry":"a","summary":"Updated","undoable":true}]},
 "dismissed_log":[{"id":"d1","summary":"Old policy","reason":"Not useful","created_ts":1709251200}]}`
 
+// Atlas can keep running behind another canvas. Only the visible destination owns
+// the Bridge selection and address, and a dialog must not replace its canvas.
+@(test)
+waveb_atlas_destinations :: proc(t: ^testing.T) {
+	pkg := dd_pkg(t)
+	defer package_destroy(&pkg)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		h: Host
+		defer host_destroy(&h)
+		if !dd_start(t, &h, &pkg) do continue
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		if p == PROFILE_COMPACT do dd_fire(t, &h, p, "press", "", "deckhand.bridge", "menu")
+		wb_update(t, &h, "status", `{"home_open":true,"focus_widget":"atlas"}`)
+		dd_fire(t, &h, p, "press", "", "deckhand.bridge", "atlas")
+		wb_sent(t, &h, "set_home", `"open":false`)
+		for tab in ([]string{"files", "changes", "tools", "jobs", "docks", "inventory", "all_jobs"}) {
+			wb_update(t, &h, "status", fmt.tprintf(`{{"home_open":true,"left_tab":%q}}`, tab))
+			atlas := dd_under(tr, dd_under(tr, tr.root, "deckhand.bridge"), "atlas")
+			testing.expect(t, atlas != 0 && .Selected not_in tr.nodes[atlas].flags && dd_under(tr, tr.root, "deckhand.atlas") == 0, tab)
+			if p == PROFILE_DESKTOP {
+				address := dd_texts(tr, dd_under(tr, tr.root, "deckhand.location"))
+				testing.expectf(t, address != "" && !strings.contains(address, "Atlas"), "%s: %q", tab, address)
+			}
+			dd_fire(t, &h, p, "press", "", "deckhand.bridge", "atlas")
+			wb_sent(t, &h, "set_home", `"open":true`)
+		}
+		for route in ([][4]string{{"docks", "dry_dock", "dry_docks", "back_session"}, {"inventory", "settings_tools", "overview", "library"}, {"all_jobs", "", "all_jobs", "back"}}) {
+			tab, widget, page, back := route[0], route[1], route[2], route[3]
+			wb_update(t, &h, "status", `{"home_open":true}`)
+			if tab == "docks" {
+				dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", p == PROFILE_DESKTOP ? "open_docks" : "toggle")
+			} else {
+				dd_fire(t, &h, p, "press", "", "deckhand.atlas", "section:log")
+				dd_fire(t, &h, p, "press", "", "deckhand.atlas", tab == "inventory" ? "tools_link" : "jobs_link")
+			}
+			wb_sent(t, &h, "set_left_tab", fmt.tprintf(`"tab":%q`, tab), `"keep_layout":true`)
+			if widget != "" {
+				wb_update(t, &h, "status", fmt.tprintf(`{{"left_tab":%q,"focus_widget":%q}}`, tab, widget))
+				testing.expect(t, dd_under(tr, tr.root, page) != 0, "canvas remains behind dialog")
+				if widget == "dry_dock" {
+					testing.expect(t, dd_under(tr, dd_under(tr, tr.root, "overlay:dry_dock"), "setup") != 0)
+					dd_fire(t, &h, p, "toggle", "", "overlay:dry_dock")
+				} else {
+					dd_fire(t, &h, p, "press", "", "deckhand.settings", "esc")
+				}
+				wb_sent(t, &h, "set_focus", `"widget":""`)
+			}
+			wb_update(t, &h, "status", fmt.tprintf(`{{"left_tab":%q}}`, tab))
+			dd_fire(t, &h, p, "press", "", page, back)
+			wb_sent(t, &h, "set_left_tab", `"tab":"sessions"`, `"keep_layout":true`)
+		}
+		testing.expect_value(t, uiir.uiir_check(tr), "")
+		testing.expectf(t, !h.profiles[p].recovery && len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
 @(test)
 waveb_atlas_replies_and_browsing :: proc(t: ^testing.T) {
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {

@@ -214,6 +214,30 @@ atlas_unified_selection_and_home_open_mirror :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.current_session, s1)
 	testing.expect(t, !state.home_open)
 
+	// Leaving either Atlas route for a global page keeps its named Back target.
+	for tab in ([]Left_Tab{.Docks, .Inventory, .All_Jobs}) {
+		for live in ([]bool{false, true}) {
+			if live do testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+			else do testing.expect(t, run_command(Set_Focus{widget = "atlas"}, AU_UI).ok)
+			testing.expect(t, run_command(Set_Left_Tab{tab = tab, keep_layout = true}, AU_UI).ok)
+			testing.expect_value(t, state.layout.left_tab, tab)
+			testing.expect(t, !state.home_open && state.focus_widget == "" && state.current_session == s1)
+			testing.expect(t, run_command(Set_Left_Tab{tab = .Sessions, keep_layout = true}, AU_UI).ok)
+			testing.expect_value(t, state.current_session, s1)
+		}
+	}
+
+	// A tab pick dismisses a deep link even on the same session, but not IDE mode.
+	project_tab := find_session(s1).tabs[0].id
+	testing.expect(t, run_command(Set_Focus{widget = "atlas"}, AU_UI).ok)
+	testing.expect(t, run_command(Focus_Tab{tab_id = project_tab}, {kind = .Control, tab_id = project_tab}).ok)
+	testing.expect_value(t, state.focus_widget, "atlas")
+	testing.expect(t, run_command(Focus_Tab{tab_id = project_tab}, AU_UI).ok)
+	testing.expect_value(t, state.focus_widget, "")
+	testing.expect(t, run_command(Set_Left_Tab{tab = .Files}, AU_UI).ok)
+	testing.expect(t, run_command(Focus_Tab{tab_id = project_tab}, AU_UI).ok)
+	testing.expect(t, state.layout.left_tab == .Files)
+
 	// Focus_Session directly on Atlas sets home_open=true and saves s1
 	testing.expect(t, run_command(Focus_Session{session = state.home}, AU_UI).ok)
 	testing.expect_value(t, state.current_session, state.home)
@@ -224,6 +248,16 @@ atlas_unified_selection_and_home_open_mirror :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Show_No_Session{}, AU_UI).ok)
 	testing.expect_value(t, state.current_session, u64(0))
 	testing.expect(t, !state.home_open)
+
+	// The Deck is reachable even with no session under a global page or link.
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	testing.expect(t, run_command(Set_Left_Tab{tab = .Docks}, AU_UI).ok)
+	testing.expect(t, !state.home_open && state.current_session == 0)
+	testing.expect(t, run_command(Show_No_Session{}, AU_UI).ok)
+	testing.expect(t, state.layout.left_tab == .Sessions)
+	testing.expect(t, run_command(Set_Focus{widget = "atlas"}, AU_UI).ok)
+	testing.expect(t, run_command(Show_No_Session{}, AU_UI).ok)
+	testing.expect_value(t, state.focus_widget, "")
 
 	// Close s1 while Atlas is open; Set_Home{open=false} then returns to Deck (0)
 	testing.expect(t, run_command(Focus_Session{session = s1}, AU_UI).ok)
@@ -688,6 +722,14 @@ atlas_unified_needing_you_and_no_dual_unread :: proc(t: ^testing.T) {
 	testing.expectf(t, r_nny.ok, "Next_Needing_You: %s", r_nny.error)
 	testing.expect_value(t, state.current_session, hs.id)
 	testing.expect_value(t, hs.active_tab, cl_tab_id)
+
+	// Next must reveal the waiting project, not just focus it behind a menu link.
+	project := &find_session(proj_sess).tabs[0]
+	project.waiting, project.prog.state, project.prog.kind = true, .Blocked, .Permission
+	testing.expect(t, run_command(Set_Focus{widget = "atlas"}, AU_UI).ok)
+	testing.expect(t, run_command(Next_Needing_You{}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, proj_sess)
+	testing.expect_value(t, state.focus_widget, "")
 }
 
 // 10. last_non_home_session clears when entering Atlas from Deck (0), and persists across restart.

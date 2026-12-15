@@ -1644,7 +1644,12 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return {ok = true}, true
 	case Show_No_Session:
 		if state.home != 0 && state.current_session == state.home && !caller_is_user(caller) do return fail(HOME_CALLER_REFUSED), false
-		if state.current_session == 0 do return {ok = true}, false
+		revealed := caller.kind == .UI && (state.focus_widget == "atlas" || state.layout.left_tab != .Sessions)
+		if revealed {
+			if state.focus_widget == "atlas" do state.focus_widget = ""
+			state.layout.left_tab = .Sessions
+		}
+		if state.current_session == 0 do return {ok = true}, revealed
 		state.shown_before, state.current_session = state.current_session, 0
 		sync_home_open()
 		return {ok = true}, true
@@ -1953,21 +1958,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// the drawer and the keyboard are the user's: the agent cannot hide
 		// itself, other agents cannot hide it either
 		if !home_caller_allowed(caller, allow_control_open = c.open) do return fail("only the user shows or hides the agent's drawer"), false
-		if !c.open {
-			if state.current_session != state.home && !state.home_open do return {ok = true}, false
-			if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
-				state.focus_widget = ""
-			}
-			prev := state.last_non_home_session
-			state.last_non_home_session = 0
-			if prev != 0 && prev != state.home && find_session(prev) != nil {
-				focus_session(prev, caller)
-			} else {
-				state.current_session = 0
-				sync_home_open()
-			}
-			return {ok = true}, true
-		}
+		if !c.open do return {ok = true}, home_leave(caller)
 		ht, sr := home_start(caller)
 		if ht == nil do return sr, false
 		focus_session(state.home, caller)
@@ -3552,6 +3543,26 @@ caller_is_home_main :: proc(caller: Caller) -> bool {
 	return true
 }
 
+// Back and a switch to another global page both leave Atlas running and
+// restore the session named by Back (or the Deck if it is no longer open).
+home_leave :: proc(caller: Caller) -> bool {
+	link := caller.kind == .UI && state.focus_widget == "atlas"
+	if link do state.focus_widget = ""
+	if !state.home_open do return link
+	if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
+		state.focus_widget = ""
+	}
+	prev := state.last_non_home_session
+	state.last_non_home_session = 0
+	if prev != 0 && prev != state.home && find_session(prev) != nil {
+		focus_session(prev, caller)
+	} else {
+		state.current_session = 0
+		sync_home_open()
+	}
+	return true
+}
+
 // Keeps state.home_open synchronized as a derived mirror of (state.home != 0 && state.current_session == state.home).
 sync_home_open :: proc() {
 	state.home_open = state.home != 0 && state.current_session == state.home
@@ -3730,11 +3741,11 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 			state.focus_widget = ""
 		}
 	}
-	// A session picked from the Bridge replaces the cross-workspace canvas,
-	// even when the session behind it was already current.
-	if caller.kind == .UI && (reveal || id == state.home || state.layout.left_tab == .Docks || state.layout.left_tab == .Inventory || state.layout.left_tab == .All_Jobs) {
+	// Every user focus pick leaves a global page, even on the same session.
+	// Only explicit session picks and Atlas also replace a project mode like IDE.
+	if caller.kind == .UI {
 		if state.focus_widget == "atlas" do state.focus_widget = ""
-		state.layout.left_tab = .Sessions
+		if reveal || id == state.home || left_tab_is_global(state.layout.left_tab) do state.layout.left_tab = .Sessions
 	}
 	// a session made current is laid out again; until then its panes' rects come from its tree
 	// inside the window's last centre (tab_rect, panes.odin)

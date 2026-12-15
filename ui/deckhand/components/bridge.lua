@@ -64,9 +64,9 @@ return ui.component{
 	state = {schema = 1, defaults = {open = "", path = "", drawer = false, more = false}},
 	select = function(v)
 		local a, n, status = v.attention or {}, v.notifications or {}, v.status or {}
-		local deep_link = status.focus_widget == "atlas"
-		return {home_open = deep_link or status.home_open == true, mac = (v.client or {}).platform == "macos",
-			atlas_action = deep_link and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not status.home_open}),
+		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.focus_widget == "atlas")
+		return {home_open = visible, mac = (v.client or {}).platform == "macos",
+			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
 			errors = a.errors or 0, unread = n.unread or 0, proposals = ((v.atlas or {}).status or {}).pending_proposals or 0}
 	end,

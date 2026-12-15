@@ -6,7 +6,9 @@ return ui.component{
 		if st.left_tab == "all_jobs" then return {address = "All machines · Job schedules"} end
 		if st.left_tab == "inventory" then return {address = "All workspace tools"} end
 		if st.left_tab == "docks" then return {address = "This Mac · Dry Docks"} end
-		if st.focus_widget == "atlas" or st.home_open then return {address = "This Mac · Atlas / Across projects"} end
+		if (st.left_tab or "sessions") == "sessions" and (st.focus_widget == "atlas" or st.home_open) then
+			return {address = "This Mac · Atlas / Across projects"}
+		end
 		for _, x in ipairs(ws.items or {}) do
 			if x.id == (st.session_project or ws.selected) then project = x.label or "" end
 		end

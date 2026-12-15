@@ -462,28 +462,51 @@ deck_card_menu :: proc(t: ^testing.T) {
 	D :: PROFILE_DESKTOP
 	tr := &h.profiles[D].tree
 	w15_set(&h, "status", `{}`)
-	w15_set(&h, "sessions", `{"show_hidden":true,"open":[{"id":4,"project":1,"agent":"pi","pi_rename":true,"pi_session_id":"pi-4","active_tab":40},` +
-		`{"id":5,"project":1,"agent":"claude","pi_session_id":"c5","active_tab":50,"unseen":true,"pinned":true,"hidden":true},{"id":6,"project":1}]}`)
+	w15_set(&h, "settings", `{"harnesses":[{"id":"codex","installed":true,"accounts":["work","personal"]}]}`)
+	w15_set(&h, "workspaces", `{"items":[{"id":1,"name":"Project","targets":[{"project_id":2,"label":"New session on Build"}]}],"allowed":{"reveal":false}}`)
+	w15_set(&h, "sessions", `{"show_hidden":true,"open":[{"id":4,"project":1,"agent":"pi","pi_rename":true,"pi_session_id":"pi-4","active_tab":40,` +
+		`"handoff":[{"to_project_id":2,"label":"Build","folder":"/p","run":"task"}]},` +
+		`{"id":5,"project":1,"agent":"claude","pi_session_id":"c5","active_tab":50,"unseen":true,"pinned":true,"pin_index":1,"pin_count":3,"hidden":true},{"id":6,"project":1}]}`)
 	for id in ([]string{"4", "5", "6"}) {
 		w15_fire(t, &h, D, "context", "", "deckhand.sidebar", fmt.tprintf("session:%s", id))
 		e := w15_fire(t, &h, D, "context", "", "deckhand.deck", fmt.tprintf("card:%s", id))
 		testing.expect_value(t, w15_core_effects(e), 0)
-		if !testing.expect(t, w15_has(&h, D, "deckhand.deck", "row_menu"), "right-click opens the card menu") do return
-		for key in ([]string{"pin", "hide", "unread", "restart", "rename", "close", "info", "send"}) {
-			a := w15_path(tr, "deckhand.sidebar", "row_menu", key)
-			b := w15_path(tr, "deckhand.deck", "row_menu", key)
-			testing.expectf(t, (a != 0) == (b != 0), "%s visibility", key)
-			if a == 0 || b == 0 do continue
+		row, card := w15_path(tr, "deckhand.sidebar", "row_menu"), w15_path(tr, "deckhand.deck", "row_menu")
+		if !testing.expect(t, row != 0 && card != 0 && row != card, "two independent menus") do return
+		a, b := tr.nodes[row].first_child, tr.nodes[card].first_child
+		for a != 0 && b != 0 {
 			x, y := tr.nodes[a], tr.nodes[b]
+			testing.expect_value(t, uiir.str_get(tr, y.key), uiir.str_get(tr, x.key))
 			testing.expect_value(t, uiir.str_get(tr, y.sem.label), uiir.str_get(tr, x.sem.label))
 			testing.expect_value(t, .Disabled in y.flags, .Disabled in x.flags)
 			left, right := tr.actions[x.events[.Press]], tr.actions[y.events[.Press]]
+			testing.expect_value(t, right.kind, left.kind)
 			testing.expect_value(t, uiir.str_get(tr, right.id), uiir.str_get(tr, left.id))
 			testing.expect_value(t, uiir.str_get(tr, right.args_json), uiir.str_get(tr, left.args_json))
+			a, b = x.next_sibling, y.next_sibling
+		}
+		testing.expect(t, a == 0 && b == 0, "same number of menu items")
+		// No new selectors while open, no projected views at all once dismissed.
+		bridge := h.cur.units[D]["deckhand.sidebar"]
+		testing.expect(t, "status" not_in bridge.deps)
+		for _, unit in h.cur.units[D] do if unit.component == "deckhand.sidebar" && unit != bridge {
+			for sel in unit.deps do testing.expect(t, sel in bridge.deps, sel)
 		}
 		w15_fire(t, &h, D, "toggle", "", "deckhand.sidebar", "row_menu")
 		w15_fire(t, &h, D, "toggle", "", "deckhand.deck", "row_menu")
+		for _, unit in h.cur.units[D] do if unit.component == "deckhand.sidebar" && unit != bridge {
+			testing.expect_value(t, len(unit.deps), 0)
+		}
 	}
+	w15_fire(t, &h, D, "context", "", "deckhand.deck", "card:4")
+	w15_fire(t, &h, D, "press", "", "deckhand.deck", "row_menu", "peek")
+	testing.expect_value(t, tr.nodes[w15_path(tr, "deckhand.deck", "peek_dialog", "mirror")].surface.view, u64(40))
+	w15_fire(t, &h, D, "press", "", "deckhand.deck", "peek_dialog", "done")
+	w15_fire(t, &h, D, "context", "", "deckhand.deck", "card:4")
+	w15_fire(t, &h, D, "press", "", "deckhand.deck", "row_menu", "rename_project")
+	w15_fire(t, &h, D, "change", `{"value":"Harbor"}`, "deckhand.deck", "rename_form", "rename_name")
+	rename := w15_fire(t, &h, D, "submit", `{"value":"Harbor"}`, "deckhand.deck", "rename_form", "rename_name")
+	testing.expect(t, w15_effect(rename, `"action":"rename_project","args":{"name":"Harbor","project_id":1}`))
 	for item in ([][2]string{
 		{"pin", `"action":"set_pinned","args":{"pi_session_id":"pi-4","pinned":true}`},
 		{"hide", `"action":"set_hidden","args":{"hidden":true,"pi_session_id":"pi-4"}`},
@@ -502,7 +525,9 @@ deck_card_menu :: proc(t: ^testing.T) {
 	}
 	w15_set(&h, "web_result", `{"last_result":{"seq":1,"command":"session_info","data":{"id":"pi-4","text":"Session facts"}}}`)
 	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.deck", "session_info")), "Session facts"))
-	w15_fire(t, &h, D, "toggle", "", "deckhand.deck", "session_info")
+	testing.expect(t, w15_has(&h, D, "deckhand.deck", "session_info", "send"))
+	copy := w15_fire(t, &h, D, "press", "", "deckhand.deck", "session_info", "copy_info")
+	testing.expect(t, w15_effect(copy, `"action":"session_info","args":{"pi_session_id":"pi-4","project_id":1,"to":"clipboard"}`))
 	w15_set(&h, "workspaces", `{"allowed":{"session_info":false}}`)
 	w15_fire(t, &h, D, "context", "", "deckhand.deck", "card:4")
 	for key in ([]string{"info", "send"}) do testing.expect(t, !w15_has(&h, D, "deckhand.deck", "row_menu", key), key)

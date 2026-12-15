@@ -906,11 +906,17 @@ WORKING  3 ───────────────────────
 - Choose **Open** on a card, or move to it with the arrow keys and press Enter (↩), to go to
   that session. Esc or ⇧⌘\ again goes back to the session. Opening a session any other way
   (its row, ⌥⌘A, a notification) closes the deck too.
-- Right-click a card to act on that session without opening it: **Pin** / **Unpin**, **Hide** /
-  **Show**, **Mark as unread** / **Mark as read**, **Restart session** or **Close session**.
-  When available, **Rename…** opens **Rename session** (press Enter to save), **Session info**
-  shows the session details, and **Send to Atlas** puts those details in Atlas's input without
-  sending them. If you renamed Atlas, the menu uses your agent's name.
+- Right-click a card for the same menu as its row on The Bridge. Choose **[Peek](#peek)** to
+  see its tab over the cards (**Done** or Esc closes the peek), or **Focus** to go there.
+  **Pin** / **Unpin**, **Move up** / **Move down**, **Hide** / **Show**, **Mark as unread** /
+  **Mark as read**, **Restart session** and **Close session** act on that session.
+- When available, **Rename…** opens **Rename session** (press Enter to save). **Session info**
+  shows the details with **Copy session info** and **Send to Atlas**. The latter puts them in
+  Atlas's input without sending them. If you renamed Atlas, the menu uses your agent's name.
+  **Reveal in Finder** and **Copy path** refer to the session file.
+- Depending on the project, machines and installed agents, the menu also offers **New session
+  in project**, **Rename project…**, **New Claude tab here** (or another agent) and **Continue
+  on …** to pick up the session on another machine.
 - Since no session is on screen, nothing you type, paste, click or scroll reaches one, and none is
   marked seen: a session that finishes meanwhile stays unread. Shortcuts that act on a tab (⌘W,
   ⌘T, split…) do nothing, as with no session open; the ones that go somewhere (⌥⌘A, the session
@@ -919,8 +925,6 @@ WORKING  3 ───────────────────────
   shows (the default), the window comes back to the deck; if Deckhand Core stops too (**Quit
   Deckhand and Stop All Sessions…**, ⌘Q with the background core off, a restart of the Mac),
   Deckhand opens next time on the session you were in.
-- To [peek](#peek) over the deck, right-click the session's row on The Bridge and choose
-  **Peek**. Esc closes the peek and leaves the deck open.
 - Every card is 288 px wide, as many columns as fit, never stretched (one column: up to 360 px);
   the grid scrolls when it is taller than the window. Opened with no session on screen, the deck
   keeps the empty centre's buttons; with nothing open at all it says "No sessions open" and what

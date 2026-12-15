@@ -389,10 +389,10 @@ local function machine_prompt(p, st)
 end
 
 -- The open actions of one session (st.menu), as a menu under the bar.
-local function row_menu(p, st)
-	if st.menu == 0 then return false end
+local function row_menu(p, session)
+	if not session or session == 0 then return false end
 	local s
-	for _, x in ipairs(p.open) do if x.id == st.menu then s = x end end
+	for _, x in ipairs(p.open) do if x.id == session then s = x; break end end
 	if s == nil then return false end
 	local sid = s.pi_session_id or ""
 	local g = p.group_of[s.project or 0]
@@ -467,7 +467,7 @@ local function row_menu(p, st)
 end
 
 -- A project's name field (st.rename): Save renames it ("" = its folder's name again).
-local function rename_form(p, st)
+local function rename_form(st)
 	if st.rename == 0 then return false end
 	return ui.row{key = "rename_form", gap = 4, align = "center",
 		ui.field{key = "rename_name", value = st.rename_text, placeholder = "Project name (empty: the folder's)", grow = 1,
@@ -477,40 +477,89 @@ local function rename_form(p, st)
 	}
 end
 
-return ui.component{
-	id = "deckhand.sidebar",
-	slot = "workspace.navigator",
-	state = {schema = 1, defaults = {collapsed = false, query = "", menu = 0, rename = 0, rename_text = ""}, persist = {"collapsed"}},
-	select = function(v)
-		local ws, ss = v.workspaces or {}, v.sessions or {}
-		local reply = (v.window or {}).last_result or {}
-		local group_of, machine_name = {}, {}
-		for _, pr in ipairs(ws.items or {}) do
+local function session_dialog(p, st)
+	if st.peek then
+		return ui.dialog{key = "peek_dialog", title = st.peek.title, modal = true, w = 680, on_toggle = ui.intent("peek"),
+			ui.surface{key = "mirror", kind = "terminal", view = "tab:" .. st.peek.tab, mirror = true, h = 340},
+			ui.button{key = "done", label = "Done", on_press = ui.intent("peek")}}
+	elseif st.renaming then
+		return ui.dialog{key = "rename_session", title = "Rename session", modal = true, w = 410, on_toggle = ui.intent("rename_session"),
+			ui.field{key = "name", placeholder = st.renaming.title, w = "grow", on_submit = ui.intent("save_session")}}
+	elseif st.info and p.allowed.session_info ~= false then
+		local info, data = st.info, p.reply.data
+		local received = p.reply.command == "session_info" and p.reply.seq > info.seq and data and data.id == info.act.args.pi_session_id
+		return ui.dialog{key = "session_info", title = "Session info", modal = true, w = 560, on_toggle = ui.intent("info"),
+			ui.text{key = "facts", received and data.text or p.reply.error or "Loading…", wrap = true},
+			received and ui.row{key = "actions", gap = 6,
+				ui.button{key = "copy_info", label = "Copy session info", on_press = ui.intent("info", {to = "clipboard"})},
+				ui.button{key = "send", label = "Send to " .. p.agent, on_press = ui.intent("info", {to = "agent"})}} or false}
+	end
+	return false
+end
+
+local function props(v, card)
+	local ws, ss = v.workspaces or {}, v.sessions or {}
+	local reply = (v.window or {}).last_result or {}
+	local group_of, machine_name = {}, {}
+	local project
+	if card then
+		for _, s in ipairs(ss.open or {}) do if s.id == card then project = s.project; break end end
+	end
+	for _, pr in ipairs(ws.items or {}) do
+		if not card or pr.id == project then
 			local name = (pr.name ~= nil and pr.name ~= "") and pr.name or pr.label or "Project"
 			group_of[pr.id] = pr.group == "chats" and {key = "chats", label = "Chats"} or
 				{key = "project:" .. pr.id, label = name, desc = pr.missing and "Missing" or nil,
 					project = pr.id, name = pr.name or "", missing = pr.missing, targets = pr.targets, remote = (pr.machine or 0) ~= 0}
 		end
-		for _, d in ipairs(ws.docks or {}) do
-			if (d.project or 0) ~= 0 then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name, dock = true} end
-		end
-		for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
-		-- The core projects global-page selection here, so focus changes alone never invalidate this list.
-		return {allowed = ws.allowed or {}, note = " · at your Mac · " .. (ws.host or "Deckhand host"), reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
-			harnesses = (v.settings or {}).harnesses or {}, open = ss.open or {}, current = ss.current or 0, selected = not ss.global_view and ss.current, group_of = group_of,
-			machines = ws.machines or {}, machine_name = machine_name, page_activity = (v.window or {}).page_activity or {},
-			tips = (v.window or {}).status_tips or {},
-			query = ss.filter, running = ss.only_running, waiting = ss.only_waiting, pinned = ss.only_pinned,
-			projects = ws.items or {}, history = ss.history or {}, chats = ss.chat_history or {},
-			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
-	end,
-	render = function(p, st, ctx)
+	end
+	for _, d in ipairs(ws.docks or {}) do
+		if (d.project or 0) ~= 0 and (not card or d.project == project) then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name, dock = true} end
+	end
+	local p = {allowed = ws.allowed or {}, note = " · at your Mac · " .. (ws.host or "Deckhand host"),
+		reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
+		harnesses = (v.settings or {}).harnesses or {}, open = ss.open or {}, group_of = group_of}
+	if card then return p end
+	-- The core projects global-page selection here, so focus changes alone never invalidate this list.
+	for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
+	p.current, p.selected = ss.current or 0, not ss.global_view and ss.current
+	p.machines, p.machine_name = ws.machines or {}, machine_name
+	p.page_activity, p.tips = (v.window or {}).page_activity or {}, (v.window or {}).status_tips or {}
+	p.query, p.running, p.waiting, p.pinned = ss.filter, ss.only_running, ss.only_waiting, ss.only_pinned
+	p.projects, p.history, p.chats = ws.items or {}, ss.history or {}, ss.chat_history or {}
+	p.view, p.sort, p.show_hidden = ss.view or "projects", ss.sort or "recent", ss.show_hidden == true
+	return p
+end
+
+-- A card is a separate instance of the Bridge menu. Once dismissed it reads no
+-- views, so changes to the desk cannot wake a second navigator.
+local function card_menu(v, st, card)
+	local popup
+	if st.rename ~= 0 then
+		popup = ui.dialog{key = "rename_project", title = "Rename project", modal = true, w = 480,
+			on_toggle = ui.intent("rename", {project = st.rename}), rename_form(st)}
+	elseif st.menu == nil then
+		popup = row_menu(props(v, card), card)
+	elseif st.peek or st.renaming or st.info then
+		popup = session_dialog(st.info and props(v, card), st)
+	end
+	if not popup then return ui.row{key = "closed", hidden = true} end
+	return ui.column{key = "card_menu", popup}
+end
+
+return ui.component{
+	id = "deckhand.sidebar",
+	slot = "workspace.navigator",
+	state = {schema = 1, defaults = {collapsed = false, query = "", rename = 0, rename_text = ""}, persist = {"collapsed"}},
+	select = function(v) return v end,
+	render = function(v, st, ctx)
+		local card = tonumber(ctx.placement:match("^card:(%d+):"))
+		if card then return card_menu(v, st, card) end
+		local p = props(v)
 		local kids, n = list(p, st)
 		local query = p.query or st.query
 		if not st.collapsed then n = n + library(p, st, query, kids) end
 		local open = not st.collapsed
-		local info, data = st.info, p.reply.data
-		local received = info and p.reply.command == "session_info" and p.reply.seq > info.seq and data and data.id == info.act.args.pi_session_id
 		return ui.focus_group{key = "sidebar", nav = "vertical", grow = 1, role = "navigation",
 			st.collapsed and ui.use("deckhand.bridge", {key = "session_keys"}) or false,
 			open and ui.row{key = "search", pad = {0, 12, 8, 12},
@@ -518,18 +567,8 @@ return ui.component{
 					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query"), on_submit = p.first, on_toggle = ui.intent("clear_filter")}} or false,
 			view_bar(p, st),
 			sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),
-			st.peek and ui.dialog{key = "peek_dialog", title = st.peek.title, modal = true, w = 680, on_toggle = ui.intent("peek"),
-				ui.surface{key = "mirror", kind = "terminal", view = "tab:" .. st.peek.tab, mirror = true, h = 340},
-				ui.button{key = "done", label = "Done", on_press = ui.intent("peek")}} or false,
-			row_menu(p, st),
-			st.renaming and ui.dialog{key = "rename_session", title = "Rename session", modal = true, w = 410, on_toggle = ui.intent("rename_session"),
-				ui.field{key = "name", placeholder = st.renaming.title, w = "grow", on_submit = ui.intent("save_session")}} or false,
-			info and ui.dialog{key = "session_info", title = "Session info", modal = true, w = 560, on_toggle = ui.intent("info"),
-				ui.text{key = "facts", received and data.text or p.reply.error or "Loading…", wrap = true},
-				received and ui.row{key = "actions", gap = 6,
-					ui.button{key = "copy_info", label = "Copy session info", on_press = ui.intent("info", {to = "clipboard"})},
-					ui.button{key = "send", label = "Send to " .. p.agent, on_press = ui.intent("info", {to = "agent"})}} or false} or false,
-			open and rename_form(p, st) or false,
+			row_menu(p, st.menu), session_dialog(p, st),
+			open and rename_form(st) or false,
 			open and st.project_menu and ui.use("deckhand.picker", {key = "project:" .. st.project_menu .. ":" .. st.serial}) or false,
 			ui.scroll{key = "session_scroll", grow = 1, pad = {0, 8},
 				(open or n > 0) and ui.column{key = "sessions", gap = 3, table.unpack(kids)} or false,
@@ -537,7 +576,10 @@ return ui.component{
 			},
 		}
 	end,
-	compact = function(p, st, ctx)
+	compact = function(v, st, ctx)
+		local card = tonumber(ctx.placement:match("^card:(%d+):"))
+		if card then return card_menu(v, st, card) end
+		local p = props(v)
 		-- a tab strip (one visible session at a time); its view bar and the current session's
 		-- actions are deckhand.session_actions' (under it)
 		p.kept = {}

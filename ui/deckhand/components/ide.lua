@@ -146,8 +146,8 @@ local function project_files(p, st)
 	return ui.scroll{key = "project_scroll", grow = 1, min_h = 48,
 		searching and #rows > 0 and ui.text{key = "searching", "Searching…", tone = "muted"} or false,
 		#rows > 0 and ui.tree{key = "project", file_keys = true, label = "Project files", table.unpack(rows)} or
-			ui.text{key = "project_empty", searching and "Searching…" or q ~= "" and "No file matches" or "No project files", w = "grow", justify = "center", pad = {12, 0}, wrap = true, tone = "muted", on_drop = root_drop},
-		#rows == 0 and not searching and q ~= "" and k.button{key = "clear", label = "Clear filters", on_press = ui.intent("filter", {value = ""})} or false,
+			ui.text{key = "project_empty", p.loading and "Loading files…" or searching and "Searching…" or q ~= "" and "No file matches" or "No project files", w = "grow", justify = "center", pad = {12, 0}, wrap = true, tone = "muted", on_drop = root_drop},
+		#rows == 0 and not p.loading and not searching and q ~= "" and k.button{key = "clear", label = "Clear filters", on_press = ui.intent("filter", {value = ""})} or false,
 		root_drop and ui.column{key = "project_root", grow = 1, min_h = 24, on_drop = root_drop} or false}, first
 end
 
@@ -488,7 +488,7 @@ return ui.component{
 	id = "deckhand.ide",
 	state = {schema = 1, retain = {"outline", "source", "hide_ignored"}, defaults = { source = false, outline = false, op = "", name = "", from = "", copied = "", directory = false, trash_path = "", trash_seq = 0}},
 	select = function(v)
-		local st, dv, fv = v.status or {}, v.docs or {}, v.files or {}
+		local st, dv, fv = v.desk or v.status or {}, v.docs or {}, v.files or {}
 		local cur = st.current_session or 0
 		local docs, tab_panes, sources, focused = {}, {}, {}, nil
 		local insert, change
@@ -546,8 +546,8 @@ return ui.component{
 			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "Deckhand host",
 			can_open = (v.workspaces or {}).open_folder ~= false, can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
 			workspace = st.workspace, path = not web and st.workspace_path or nil,
-			legacy_focus = st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
-			live = fv.visible ~= nil, pending = fv.filter_pending, page = fv.page or 0, pages = fv.pages or 0,
+			legacy_focus = st.files_focus or st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
+			live = fv.visible ~= nil, loading = fv.loading == true, pending = fv.filter_pending, page = fv.page or 0, pages = fv.pages or 0,
 			active = active, session_active = session_active, change = change, shown = shown, split_axes = ide.split_axes, layout = (ide.zoomed or 0) == 0 and ide.layout, paths = paths, entries = fv.visible or fv.entries or {}, filter = fv.filter or "", root = fv.root or ""}
 	end,
 	render = function(p, st, ctx)

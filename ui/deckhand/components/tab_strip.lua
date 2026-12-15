@@ -155,7 +155,7 @@ return ui.component{
 	id = "deckhand.tab_strip",
 	state = {schema = 1, defaults = {menu_tab = 0}},
 	select = function(v)
-		local status, tv = v.status or {}, v.tabs or {}
+		local status, tv = v.desk or v.status or {}, v.tabs or {}
 		local cur = status.current_session or 0
 		local tree, items, session_tabs, docs = {}, {}, {}, {}
 		for _, s in ipairs((v.panes or {}).sessions or {}) do if s.session == cur then tree = s end end

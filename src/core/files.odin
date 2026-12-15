@@ -427,7 +427,15 @@ files_listing_done :: proc() {
 	free(j)
 	files_listing = nil
 	files_cache_gen += 1
+	window_state_changed()
 	ui_sup.sent_version = ~state.version
+}
+
+// True while root is being listed on a worker thread with no prior entries to show yet.
+files_root_loading :: proc(root: string) -> bool {
+	if root == "" do return false
+	d := files_cache[root]
+	return d != nil && d.loading && len(d.entries) == 0
 }
 
 files_dir :: proc(dir: string, ignored: bool, web := false) -> ^Files_Dir {
@@ -437,7 +445,10 @@ files_dir :: proc(dir: string, ignored: bool, web := false) -> ^Files_Dir {
 		d = new(Files_Dir)
 		files_cache[strings.clone(dir)] = d
 	}
-	if web {
+	// On web or on the live native frame thread (app_frames_called != 0), never run
+	// synchronous fs_read_dir on the frame thread: keep any last-shown entries while a
+	// worker lists the folder and wakes the window via File_List_Done.
+	if web || app_frames_called != 0 {
 		d.stale = true
 		if files_listing == nil {
 			window_watch_folder(fs_root_of(dir))

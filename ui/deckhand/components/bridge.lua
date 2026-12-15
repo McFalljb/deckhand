@@ -67,8 +67,8 @@ return ui.component{
 	order = -20, -- first: its header and actions never shift the session rows' focus order
 	state = {schema = 1, defaults = {drawer = false, more = false}},
 	select = function(v)
-		local a, n, status = v.attention or {}, v.notifications or {}, v.navigation or v.status or {}
-		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.focus_widget == "atlas")
+		local a, n, status = v.attention or {}, v.notifications or {}, v.desk or v.navigation or v.status or {}
+		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.atlas_focus or status.focus_widget == "atlas")
 		local ws = v.workspaces or {}
 		return {narrow = v.client.width_class == "narrow", folder_note = (not v.client.caps.local_window or ws.open_folder == false) and " · at your Mac · " .. (ws.host or "Deckhand host") or nil, home_open = visible, mac = v.client.caps.local_window,
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),

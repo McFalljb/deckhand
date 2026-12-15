@@ -68,8 +68,9 @@ local function command_action(command)
 	return deck.act(command.type, next(args) and args or nil)
 end
 
-local function results(p, st)
+local function results(p, st, limit)
 	local out, projects, sessions, recent, words = {}, {}, {}, {}, {}
+	local total = 0
 	local query = st.query:lower()
 	local prefix = query:sub(1, 1)
 	if prefix == "@" or prefix == ":" then query = query:sub(2) end
@@ -90,22 +91,27 @@ local function results(p, st)
 		return total
 	end
 	local function add(key, label, group, icon, act, disabled, detail, hint, file_score, select_project, stamp)
-		local total = file_score or rank(label, detail)
-		if not total then return end
+		local s = file_score or rank(label, detail)
+		if not s then return end
+		total = total + 1
 		local identity = act and act.action == "open_session" and ("saved:" .. key:sub(9)) or key
 		-- Explicit choices first, then recently viewed sessions and saved
 		-- conversations. Never compare a local shown_at with a disk mtime.
 		local priority = not disabled and recent[identity] or nil
 		if not priority and not disabled and (stamp or 0) > 0 then priority = act.action == "focus_session" and 9 or 10 end
+		-- When unfiltered, items with no recent/stamp priority (11) sort strictly by order;
+		-- once `limit` items of priority <= 11 are collected, later priority-11 items cannot
+		-- appear on pages 1..page, so skip allocating and sorting them.
+		if not priority and #words == 0 and limit and #out >= limit then return end
 		local row = {key = key, identity = identity, select = select_project, label = label, group = group, icon = icon, act = act, disabled = disabled,
-			detail = hint and hint ~= "" and hint or detail, score = total, order = #out,
+			detail = hint and hint ~= "" and hint or detail, score = s, order = total - 1,
 			kind = #words > 0 and KIND[group] or 0, recent = priority or 11, stamp = stamp or 0}
 		if ordered and #out > 0 and better(row, out[#out]) then ordered = false end
 		out[#out + 1] = row
 	end
 	local function ranked()
 		if not ordered then table.sort(out, better) end
-		return out
+		return out, total
 	end
 	if prefix == "@" or prefix == ":" then
 		local function jump(key, label, line)
@@ -309,27 +315,39 @@ local function results(p, st)
 		end
 	end
 	if p.live then
+		local skip_rest = #words == 0 and limit and #out >= limit
 		for _, a in ipairs(p.actions) do
-			local tree = a.id == "files_collapse_all" or a.id == "files_refresh" or a.id == "files_reveal_finder"
-			add("action:" .. a.id, a.title, "Action", "play", {action = a.id, kind = "native", args = tree and {root = p.root} or nil}, a.enabled == false, a.detail, a.shortcut)
+			local key = "action:" .. a.id
+			if skip_rest and not recent[key] then
+				total = total + 1
+			else
+				local tree = a.id == "files_collapse_all" or a.id == "files_refresh" or a.id == "files_reveal_finder"
+				add(key, a.title, "Action", "play", {action = a.id, kind = "native", args = tree and {root = p.root} or nil}, a.enabled == false, a.detail, a.shortcut)
+			end
 		end
 	elseif p.web and #p.actions > 0 then
+		local skip_rest = #words == 0 and limit and #out >= limit
 		for _, a in ipairs(p.actions) do
-			local command, act = a.command
-			if a.device and a.id == "files_refresh" then
-				act = {kind = "native", action = "files_refresh"}
-			elseif a.device and a.id == "goto_symbol" then
-				act = {symbols = true}
-			elseif a.device then
-				act = {device = a.id, tab = p.active, doc = p.doc}
-			elseif command then
-				act = command_action(command)
+			local key = "action:" .. a.id
+			if skip_rest and not recent[key] and a.id ~= "deck_view" then
+				total = total + 1
+			else
+				local command, act = a.command
+				if a.device and a.id == "files_refresh" then
+					act = {kind = "native", action = "files_refresh"}
+				elseif a.device and a.id == "goto_symbol" then
+					act = {symbols = true}
+				elseif a.device then
+					act = {device = a.id, tab = p.active, doc = p.doc}
+				elseif command then
+					act = command_action(command)
+				end
+				if a.id == "deck_view" then add("quick:all_sessions", "Deck: every session", "Action", "deck", act, not a.enabled) end
+				local detail = (a.reason or a.local_edit) and "At your Mac · " .. p.host or a.shortcut
+				if a.reason == "Not in the web editor" or a.reason and (a.id == "goto_symbol" or a.id == "edit_project_settings" or a.id == "edit_claude_project_settings") then detail = a.reason end
+				local blocked = a.id == "machine_add" and p.machine_allowed and p.machine_allowed.machine_add == false
+				add(key, a.title, "Action", "play", act, blocked or not act or not a.enabled, blocked and ("at your Mac · " .. p.host) or detail)
 			end
-			if a.id == "deck_view" then add("quick:all_sessions", "Deck: every session", "Action", "deck", act, not a.enabled) end
-			local detail = (a.reason or a.local_edit) and "At your Mac · " .. p.host or a.shortcut
-			if a.reason == "Not in the web editor" or a.reason and (a.id == "goto_symbol" or a.id == "edit_project_settings" or a.id == "edit_claude_project_settings") then detail = a.reason end
-			local blocked = a.id == "machine_add" and p.machine_allowed and p.machine_allowed.machine_add == false
-			add("action:" .. a.id, a.title, "Action", "play", act, blocked or not act or not a.enabled, blocked and ("at your Mac · " .. p.host) or detail)
 		end
 	else
 		for i, a in ipairs(DESK) do add("desk:" .. i, a.title, "Action", "play", deck.act(a.action, a.args)) end
@@ -373,10 +391,10 @@ local function view(p, st, compact)
 				placeholder = page and "Port and optional path · 3000/admin" or "Folder path · /… or ~/…", on_submit = ui.intent("remote")}}
 	end
 	local rows, first = {}, nil
-	local found = results(p, st)
+	local found, total = results(p, st, (st.page or 1) * PAGE)
 	local searching = p.quick.query == st.query and not p.quick.done
 	if p.web and st.root == p.root and st.after then searching = (p.reply.seq or 0) <= st.after end
-	local pages = math.max(1, math.ceil(#found / PAGE))
+	local pages = math.max(1, math.ceil(total / PAGE))
 	local page = math.min(st.page or 1, pages)
 	for i = (page - 1) * PAGE + 1, math.min(#found, page * PAGE) do
 		local r = found[i]
@@ -431,11 +449,15 @@ return ui.component{
 		local tab, session = status.active_tab or 0, status.current_session or 0
 		local editor, doc
 		for _, x in ipairs(tabs.items or {}) do if x.id == tab and x.kind == "editor" then editor, doc = tab, x.doc; break end end
-		-- a machine's ssh target (native only) comes from Settings' view, never workspaces
+		-- a machine's ssh target (native only) comes from Settings' view, never workspaces;
+		-- skip subscribing to v.settings when there are no remote machines.
 		local targets, machines = {}, {}
-		for _, m in ipairs((((v.settings or {}).machines or {}).items) or {}) do targets[m.no] = m.target end
-		for i, m in ipairs(ws.machines_enabled ~= false and ws.machines or {}) do
-			machines[i] = setmetatable({target = targets[m.no]}, {__index = m})
+		local raw_machines = ws.machines_enabled ~= false and ws.machines or {}
+		if #raw_machines > 0 then
+			for _, m in ipairs((((v.settings or {}).machines or {}).items) or {}) do targets[m.no] = m.target end
+			for i, m in ipairs(raw_machines) do
+				machines[i] = setmetatable({target = targets[m.no]}, {__index = m})
+			end
 		end
 		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and not web
 		return {selected = ws.selected, projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {}, show_hidden = ss.show_hidden,

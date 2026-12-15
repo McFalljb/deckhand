@@ -88,7 +88,7 @@ return ui.component{
 		if result.command == "action_item_answer" and (result.seq or 0) > reply.seq then
 			reply = {seq = result.seq, ok = result.ok, error = result.error}
 		end
-		local status, project = v.status or {}, ""
+		local status, project = v.desk or v.status or {}, ""
 		for _, x in ipairs((v.workspaces or {}).items or {}) do
 			if x.id == status.session_project then project = (x.name or "") ~= "" and x.name or x.label or "" end
 		end

@@ -34,12 +34,12 @@ return ui.component{
 	id = "deckhand.location",
 	state = {schema = 1, defaults = {tab = 0}},
 	select = function(v)
-		local st, ws, machine = v.status or {}, v.workspaces or {}, "This Mac"
+		local st, ws, machine = v.desk or v.status or {}, v.workspaces or {}, "This Mac"
 		if st.workspace then return {address = "This Mac · " .. st.workspace .. " / Folder"} end
 		if st.left_tab == "all_jobs" then return {address = "All machines · Job schedules"} end
 		if st.left_tab == "inventory" then return {address = "All workspace tools"} end
 		if st.left_tab == "docks" then return {address = "This Mac · Dry Docks"} end
-		if (st.left_tab or "sessions") == "sessions" and (st.focus_widget == "atlas" or st.home_open) then
+		if (st.left_tab or "sessions") == "sessions" and (st.atlas_focus or st.focus_widget == "atlas" or st.home_open) then
 			return {address = "This Mac · Atlas / Across projects"}
 		end
 		local no = st.machine or 0

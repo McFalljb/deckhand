@@ -52,7 +52,7 @@ Ui_Outline_Symbol :: struct {name, kind: string, line, end_line, depth: int}
 Ui_Search_Match :: struct {path, text: string, line: int}
 
 UI_VIEW_SELECTORS := [?]string {
-	"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas", "settings", "status",
+	"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas", "settings", "status", "desk",
 	"usage", "tools", "mods", "notifications", "attention", "client", "actions", "navigation", "library",
 }
 
@@ -863,7 +863,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_settings(&b, s, cp, paths)
 		uv_preferences(&b, &s.settings, cp, paths)
 		strings.write_byte(&b, '}')
-	case "status":
+	case "status", "desk":
 		cur: ^Open_Session
 		open: u64
 		for &os in s.open_sessions {
@@ -887,8 +887,13 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		} else do uv_u(&b, `,"session_project":`, cur != nil ? cur.project_id : s.selected_project)
 		uv_u(&b, `,"session_count":`, open)
 		focus := ui_focus_widget(s.focus_widget)
-		uv_s(&b, `,"focus_widget":`, focus)
-		if focus != s.focus_widget do uv_s(&b, `,"focus_target":`, s.focus_widget[len(focus)+1:])
+		if selector == "status" {
+			uv_s(&b, `,"focus_widget":`, focus)
+			if focus != s.focus_widget do uv_s(&b, `,"focus_target":`, s.focus_widget[len(focus)+1:])
+		} else {
+			if focus == "atlas" do uv_b(&b, `,"atlas_focus":`, true)
+			if s.focus_widget == "files" || s.focus_widget == "files_name" || s.focus_widget == "files_filter" do uv_b(&b, `,"files_focus":`, true)
+		}
 		uv_b(&b, `,"home_open":`, s.home_open)
 		if s.home_open do uv_u(&b, `,"return_session":`, s.last_non_home_session)
 		uv_b(&b, `,"system_light":`, s.system_light)
@@ -1533,6 +1538,7 @@ files_terminal_here :: proc(root: string) -> bool {
 @(private)
 uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := false) {
 	rows := files_rows(root, web)
+	if len(rows) == 0 && files_root_loading(root) do uv_b(b, `,"loading":`, true)
 	q := web ? &viewer.files.filter : &files_ui.filter
 	if q.query != "" && q.root == root && q.query == state.files.filter && !q.done do uv_b(b, `,"filter_pending":`, true)
 	handle := ""

@@ -30,7 +30,7 @@ end
 return ui.component{
 	id = "deckhand.handoff",
 	select = function(v)
-		local n, st, ws = v.notifications or {}, v.status or {}, v.workspaces or {}
+		local n, st, ws = v.notifications or {}, v.desk or v.status or {}, v.workspaces or {}
 		local machines = {}
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m end
 		return {connect = (ws.allowed or {}).machine_connect == true, host = st.host_name or "Deckhand host",

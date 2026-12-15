@@ -5,7 +5,7 @@ return ui.component{
 	select = function(v)
 		local mac = v.client.caps.local_window
 		local ws = v.workspaces or {}
-		return {narrow = v.client.width_class == "narrow", folder_note = (not mac or ws.open_folder == false) and "at your Mac · " .. (ws.host or "Deckhand host") or nil, jobs = (v.tabs or {}).job_count, tab = (v.navigation or v.status or {}).left_tab}
+		return {narrow = v.client.width_class == "narrow", folder_note = (not mac or ws.open_folder == false) and "at your Mac · " .. (ws.host or "Deckhand host") or nil, jobs = (v.tabs or {}).job_count, tab = (v.desk or v.navigation or v.status or {}).left_tab}
 	end,
 	render = function(p, st)
 		local function nav(key, icon, label, desc, action, selected)

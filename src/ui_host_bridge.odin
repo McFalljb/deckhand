@@ -149,7 +149,7 @@ UI_Host_Bridge :: struct {
 	save_after_change: uiir.Node_Id, // modal button waiting for the last field Change to render
 	mod_caps:    map[string]core.Mod_Caps, // the running mods' approved caps (keys owned), as of the last package read
 	synced:      u64, // the State.version the views were last projected from (0: never)
-	synced_cp, synced_ledger, synced_editor, synced_syntax: u64,
+	synced_cp, synced_ledger, synced_editor, synced_syntax, synced_files_gen: u64,
 	synced_centre: core.Pane_Centre,
 	synced_width: string,
 	files_at: time.Tick,
@@ -528,10 +528,10 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		// The window's git caches are asynchronous and do not bump the core's State.
 		cp_same := b.synced_cp == core.ui_control_plane_rev && b.synced_ledger == core.ledger_generation() && !core.ui_views_due()
 		if unchanged && cp_same && !filter_changed &&
-		   b.synced_editor == ed && b.synced_syntax == sx && time.tick_since(b.files_at) < UI_BRIDGE_WATCH {return false}
+		   b.synced_editor == ed && b.synced_syntax == sx && b.synced_files_gen == core.files_cache_gen && time.tick_since(b.files_at) < UI_BRIDGE_WATCH {return false}
 		files_only = unchanged && cp_same
 		b.synced_cp, b.synced_ledger = core.ui_control_plane_rev, core.ledger_generation()
-		b.synced_editor, b.synced_syntax, b.files_at = ed, sx, time.tick_now()
+		b.synced_editor, b.synced_syntax, b.synced_files_gen, b.files_at = ed, sx, core.files_cache_gen, time.tick_now()
 		if files_only {
 			root := core.uv_files_root(s)
 			if root != "" do local.worktrees = core.wt_repo_for(root)

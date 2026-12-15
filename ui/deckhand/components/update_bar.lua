@@ -31,7 +31,7 @@ end
 return ui.component{
 	id = "deckhand.update_bar",
 	select = function(v) return {u = (v.settings or {}).updates or {},
-		clearance = (v.status or {}).left_open == false and v.client.caps.local_window} end,
+		clearance = (v.desk or v.status or {}).left_open == false and v.client.caps.local_window} end,
 	render = function(p) return view(p, false) end,
 	compact = function(p) return view(p, true) end,
 }

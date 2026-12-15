@@ -473,13 +473,13 @@ end
 
 local answer_request
 local function pick(v)
-	local a, n, ag, st, us, tl = v.attention or {}, v.notifications or {}, v.agents or {}, v.status or {}, v.usage or {}, v.tools or {}
+	local a, n, ag, st, us, tl = v.attention or {}, v.notifications or {}, v.agents or {}, v.desk or v.status or {}, v.usage or {}, v.tools or {}
 	local web = not v.client.caps.local_window
 	local cur = st.current_session or 0
 	-- A menu deep link can show Atlas over an unrelated project session.
 	-- Never put that project's running agent or questions under Atlas status.
 	local mode = st.left_tab or "sessions"
-	if mode == "sessions" and st.focus_widget == "atlas" and not st.home_open then
+	if mode == "sessions" and (st.atlas_focus or st.focus_widget == "atlas") and not st.home_open then
 		cur = (v.sessions or {}).home or 0
 	end
 	local agents = {}
@@ -490,7 +490,7 @@ local function pick(v)
 		for _, t in ipairs((tl.catalog or {}).items or {}) do if t.here and t.here.on then on = on + 1 end end
 	end
 	local cur_project = st.session_project or 0
-	if mode == "sessions" and (st.home_open or st.focus_widget == "atlas") then mode, project = "atlas", "Atlas" end
+	if mode == "sessions" and (st.home_open or st.atlas_focus or st.focus_widget == "atlas") then mode, project = "atlas", "Atlas" end
 	local files = mode == "files" and v.files or {}
 	local jobs = mode == "jobs" and v.jobs or {}
 	local dock, doc, job, host, tab, agent, change, offline

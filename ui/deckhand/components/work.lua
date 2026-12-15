@@ -504,7 +504,7 @@ return ui.component{
 		comments_open = false, editing = 0, edit_text = "", app_command = "", checkouts = false,
 		file_kind = "", path = "", file_session = 0}},
 	select = function(v)
-		local st, tv, pv, fv = v.status or {}, v.tabs or {}, v.panes or {}, v.files or {}
+		local st, tv, pv, fv = v.desk or v.status or {}, v.tabs or {}, v.panes or {}, v.files or {}
 		local cur = st.current_session or 0
 		local reply = (v.window or {}).last_result or {}
 		local apps = reply.command == "app_declared" and reply.ok and reply.data
@@ -575,7 +575,7 @@ return ui.component{
 			command_only = v.window == nil or web,
 			app_seq = seq > app_floor and seq or nil, apps = seq > app_floor and apps.apps or nil,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
-			root = (fv.root or ""):match("^@%x+$"), changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = web,
+			root = (fv.root or ""):match("^@%x+$"), changes = changes, lost = lost, home = st.home_open or st.atlas_focus or st.focus_widget == "atlas", dock = dock, web = web,
 			branches = fv.worktree_branches or {}, switchable = fv.worktree_switchable ~= false, harnesses = harnesses,
 			comparison = (fv.worktree_default_branch or "") ~= "" and " · vs " .. fv.worktree_default_branch or "",
 			allowed = allowed, host = st.host_name or ws.host or "Deckhand host", confirm_host = st.host_name, project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,

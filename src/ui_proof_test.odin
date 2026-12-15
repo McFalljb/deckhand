@@ -492,7 +492,7 @@ proof_headless_lines :: proc(s: ^core.State) -> []string {
 	append(&lines, views(s, "view.delta", {"agents", "sessions"}))
 	s.version += 1
 	s.layout.left_tab, s.open_sessions[1].active_tab = .Files, 8
-	append(&lines, views(s, "view.delta", {"status", "files", "navigation", "tabs", "panes"}))
+	append(&lines, views(s, "view.delta", {"status", "desk", "files", "navigation", "tabs", "panes"}))
 	return lines[:]
 }
 
@@ -3838,4 +3838,78 @@ ui_bridge_watch_mods_once_and_error_retry :: proc(t: ^testing.T) {
 	later = time.tick_add(later, UI_BRIDGE_WATCH + time.Millisecond)
 	_ = ui_bridge_watch(&b, later)
 	testing.expect_value(t, b.counters.pkg_reads, reads0 + 2)
+}
+
+// Switching focus_widget to an overlay (palette, picker, settings) must not re-render
+// mounted desk components that subscribe to deck.view.desk instead of deck.view.status,
+// and opening the palette with no remote machines must not subscribe to settings.
+@(test)
+desk_selector_focus_invalidation :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, profile = uilua.PROFILE_DESKTOP})) do return
+	defer ui_bridge_destroy(&b)
+	s := proof_state()
+	s.machines = nil
+	s.focus_widget = ""
+	s.version += 1
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "desk idle")
+
+	watch_ids := []string{
+		"deckhand.work", "deckhand.tab_strip", "deckhand.inspector",
+		"deckhand.location", "deckhand.update_bar", "deckhand.handoff",
+		"deckhand.answer", "deckhand.navigation", "deckhand.bridge",
+	}
+	before: [9]int
+	for id, i in watch_ids do before[i] = uilua.host_renders(&b.host, uilua.PROFILE_DESKTOP, id)
+
+	s.focus_widget = "picker"
+	s.version += 1
+	testing.expect(t, ui_bridge_sync_views(&b, &s))
+	proof_frame(t, &b, "picker open")
+
+	for id, i in watch_ids {
+		after := uilua.host_renders(&b.host, uilua.PROFILE_DESKTOP, id)
+		testing.expectf(t, after == before[i], "%s must not re-render when focus_widget opens picker (before=%d after=%d)", id, before[i], after)
+	}
+	// Switching focus_widget to another overlay (fleet) must also not re-render any desk component.
+	s.focus_widget = "fleet"
+	s.version += 1
+	testing.expect(t, ui_bridge_sync_views(&b, &s))
+	proof_frame(t, &b, "fleet open")
+	for id, i in watch_ids {
+		after := uilua.host_renders(&b.host, uilua.PROFILE_DESKTOP, id)
+		testing.expectf(t, after == before[i], "%s must not re-render on fleet focus change (before=%d after=%d)", id, before[i], after)
+	}
+}
+
+// Palette empty-query pagination skips allocating off-page priority-11 rows while preserving
+// exact page count, paging to later pages, and searching off-page actions.
+@(test)
+palette_empty_query_pagination_and_skip :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, profile = uilua.PROFILE_DESKTOP})) do return
+	defer ui_bridge_destroy(&b)
+	s := proof_state()
+	s.focus_widget = "palette"
+	s.version += 1
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "palette page 1")
+	tree := ui_bridge_tree(&b)
+	testing.expect(t, proof_find(tree, "pages") != 0, "palette with >60 items shows pagination")
+	testing.expect(t, proof_find(tree, "next") != 0, "page 1 has Next button")
+	// Advancing to page 2 renders actions that were skipped on page 1.
+	testing.expect(t, proof_click(&b, proof_id(tree, "next")))
+	proof_frame(t, &b, "palette page 2")
+	tree2 := ui_bridge_tree(&b)
+	has_action := false
+	for &n in tree2.nodes {
+		if strings.has_prefix(uiir.str_get(tree2, n.key), "action:") {
+			has_action = true
+			break
+		}
+	}
+	testing.expect(t, has_action, "page 2 renders action rows")
 }

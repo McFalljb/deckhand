@@ -1269,3 +1269,33 @@ explorer_filter_enter :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.active_tab().title, "main")
 	testing.expect_value(t, len(core.cur().tabs), 2)
 }
+
+// On the live native frame thread (app_frames_called != 0), a cold folder must not run
+// synchronous fs_read_dir: files_rows returns empty with files_root_loading(dir) == true,
+// and once the worker finishes via inbox_drain, the next files_rows returns the entries.
+@(test)
+files_cold_dir_async_on_frame_thread :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fsetup()
+	fwrite(dir, "alpha.txt", "a")
+	fwrite(dir, "beta.txt", "b")
+	core.files_refresh()
+	saved_frames := core.app_frames_called
+	defer core.app_frames_called = saved_frames
+	core.app_frames_called = 1
+
+	rows0 := core.files_rows(dir, web = false)
+	testing.expect_value(t, len(rows0), 0)
+	testing.expect(t, core.files_root_loading(dir), "cold folder reports loading while worker runs")
+
+	// Wait for the worker's File_List_Done to arrive on the inbox and run files_listing_done().
+	deadline := time.tick_add(time.tick_now(), 2 * time.Second)
+	for core.files_listing != nil && time.tick_diff(time.tick_now(), deadline) > 0 {
+		core.inbox_drain()
+		time.sleep(2 * time.Millisecond)
+	}
+	core.inbox_drain()
+	testing.expect(t, !core.files_root_loading(dir), "loading clears once worker finishes")
+	rows1 := core.files_rows(dir, web = false)
+	testing.expect_value(t, len(rows1), 2)
+}

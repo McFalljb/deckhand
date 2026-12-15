@@ -873,12 +873,13 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 		w: Host
 		defer host_destroy(&w)
 		if w15_start(t, &w, &wp, W15_VIEWS[:], "web") {
-			w15_set(&w, "status", `{"current_session":5,"active_tab":10,"machine":0,"focus_widget":"settings"}`)
+			w15_set(&w, "status", `{"current_session":5,"active_tab":10,"machine":0,"focus_widget":"settings","host_name":"Studio","allowed":{"machine_connect":true,"machine_install":false,"machine_remove":false,"machine_rename":false,"machine_open_page":false}}`)
 			w15_section(t, &w, PROFILE_DESKTOP, "machines")
 			wt := &w.profiles[PROFILE_DESKTOP].tree
 			eff := w15_fire(t, &w, PROFILE_DESKTOP, "press", "", "deckhand.settings", "machine:2", "connect")
 			testing.expect(t, w15_effect(eff, `"action":"machine_connect"`, `"no":2`))
-			for k in ([]string{"remove", "page", "update"}) do testing.expectf(t, .Disabled in wt.nodes[w15_path(wt, "deckhand.settings", "machine:2", k)].flags, "web: %s disabled", k)
+			for k in ([]string{"remove", "page", "update", "rename"}) do testing.expectf(t, .Disabled in wt.nodes[w15_path(wt, "deckhand.settings", "machine:2", k)].flags, "web: %s disabled", k)
+			testing.expect(t, strings.contains(w15_texts(wt, w15_path(wt, "machine-list")), "at your Mac · Studio"))
 		}
 	}
 	w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0}`)
@@ -1267,4 +1268,133 @@ desk_drag_consumers :: proc(t: ^testing.T) {
 			testing.expect(t, .Disabled in n.flags && n.events[.Press] == 0 && uiir.str_get(tr, n.sem.desc) != "", key)
 		}
 	}
+}
+
+// The Bridge must be useful before the first link exists. Folds keep waiting
+// work visible, not history; only this Mac's fold survives a restart.
+@(test)
+bridge_machines :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	D :: PROFILE_DESKTOP
+	C :: PROFILE_COMPACT
+	tr := &h.profiles[D].tree
+	for on in ([]bool{false, true}) {
+		w15_set(&h, "workspaces", fmt.tprintf(`{{"host":"Studio","machines_enabled":%v,"machines":[]}}`, on))
+		testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "machine:0") == on)
+		if testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "add_machine"), "Add with no machines") {
+			e := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "add_machine")
+			testing.expect(t, w15_effect(e, on ? `"widget":"settings:machine_add"` : `"widget":"settings:machines"`))
+		}
+	}
+	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":8,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online","hub_add_project":true},{"no":3,"name":"box","status":"online","hub_add_project":true},{"no":4,"name":"lab","status":"not_installed","label":"Install failed","action":"Retry"}]}`)
+	w15_set(&h, "sessions", `{"current":5,"open":[{"id":4,"title":"Bug","machine":2,"project":8,"pinned":true,"waiting":true},{"id":5,"title":"Desk","project":1},{"id":6,"title":"Fix","machine":2,"project":8,"shown_at":42,"working":true}],"history":[{"id":"old","title":"Prior work","project_id":8}]}`)
+	for path in ([][2]string{{"machine:0", "Studio"}, {"machine:0", "this Mac"}, {"machine:2", "Online"}, {"machine:2", "Needs you 1"}, {"machine:2", "Working 1"}, {"machine:4", "Install failed"}, {"pinned", "nuc"}, {"recent", "nuc"}}) {
+		testing.expectf(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.sidebar", path[0])), path[1]), "%v", path)
+	}
+	for key in ([]string{"dot", "new:8", "machine_session:old"}) do testing.expect(t, w15_has(&h, D, "machine:2", key), key)
+	testing.expect(t, w15_has(&h, D, "machine:3", "add_folder"))
+	if testing.expect(t, w15_has(&h, D, "machine:4", "action")) {
+		e := w15_fire(t, &h, D, "press", "", "machine:4", "action")
+		testing.expect(t, w15_effect(e, `"action":"machine_install"`, `"no":4`))
+	}
+	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "machine:2")
+	for key in ([]string{"folder", "page", "rename", "remove", "settings"}) do testing.expect(t, w15_has(&h, D, "machine_menu", key), key)
+	e := w15_fire(t, &h, D, "press", "", "machine_menu", "settings")
+	testing.expect(t, w15_effect(e, `"widget":"settings:machines"`))
+	if testing.expect(t, w15_has(&h, D, "machine:2", "machine_fold")) {
+		w15_fire(t, &h, D, "press", "", "machine:2", "machine_fold")
+		testing.expect(t, w15_has(&h, D, "machine:2", "session:4") && !w15_has(&h, D, "machine:2", "session:6") && !w15_has(&h, D, "machine:2", "new:8"))
+		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "machine:2")), "2 open"))
+		w15_fire(t, &h, D, "press", "", "machine:0", "machine_fold")
+		saved := host_state_json(&h, context.temp_allocator)
+		testing.expect(t, strings.contains(saved, `"local_fold":true`) && !strings.contains(saved, "machine:2"))
+	}
+	w15_set(&h, "sessions", `{"view":"attention","filter":"nuc","open":[{"id":4,"title":"Bug","machine":2,"waiting":true}]}`)
+	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "tier:needs", "session:4")), "nuc"))
+	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"allowed":{"machine_add":false,"machine_rename":false,"machine_login":false},"machines":[{"no":2,"name":"nuc","status":"needs_login","action":"Log in…"}]}`)
+	w15_set(&h, "sessions", `{"open":[]}`)
+	if testing.expect(t, w15_has(&h, C, "deckhand.session_actions", "machines"), "Machines on phone") do w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "machines")
+	for p in ([]u8{D, C}) {
+		tree := &h.profiles[p].tree
+		for key in ([]string{"add_machine", "action"}) {
+			i := w15_path(tree, "sessions", key)
+			testing.expectf(t, i != 0 && .Disabled in tree.nodes[i].flags && strings.contains(w15_texts(tree, i), "at your Mac · Studio"), "%s: %s", uiir.PROFILE_NAMES[p], key)
+		}
+	}
+}
+
+// Job IDs are scoped to a machine. A same-named remote job is never
+// interactive, even with the local job open in the inspector.
+@(test)
+bridge_machine_destinations :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"items":[{"id":8,"machine":2,"label":"Harbor"}],"machines":[{"no":2,"name":"nuc","status":"online"}]}`)
+	w15_set(&h, "sessions", `{"open":[{"id":4,"title":"Bug","machine":2,"project":8}]}`)
+	w15_set(&h, "status", `{"focus_widget":"palette"}`)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tr := &h.profiles[p].tree
+		for k in ([]string{"project:8", "session:4"}) do testing.expectf(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.palette", k)), "on nuc"), "palette %s", k)
+	}
+	w15_set(&h, "jobs", `{"items":[{"id":"same","name":"Here","owner_kind":"other"}],"remote":[{"id":"same","name":"There","owner":"Harbor","owner_kind":"project","machine":2,"last_status":"needs_you","needs_you":["Check result"]}]}`)
+	w15_set(&h, "status", `{"left_tab":"all_jobs"}`)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tr := &h.profiles[p].tree
+		if !testing.expect(t, w15_has(&h, p, "deckhand.jobs", "machine:2")) do continue
+		remote := w15_path(tr, "deckhand.jobs", "remote:2:same")
+		testing.expect(t, strings.contains(w15_texts(tr, remote), "Check result") && w15_under(tr, remote, "run") == 0)
+		w15_fire(t, &h, p, "press", "", "deckhand.jobs", "machine:2")
+		testing.expect(t, !w15_has(&h, p, "deckhand.jobs", "remote:2:same") && w15_has(&h, p, "deckhand.jobs", "job:same"))
+		w15_fire(t, &h, p, "press", "", "deckhand.jobs", "machine:2")
+	}
+}
+
+@(test)
+bridge_machine_actions :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	D :: PROFILE_DESKTOP
+	tr := &h.profiles[D].tree
+	for a in ([][2]string{{"Connect", "machine_connect"}, {"Take back", "machine_connect"}, {"Try again", "machine_connect"}, {"Log in…", "machine_login"}, {"Keep running…", "machine_linger"}, {"Install…", "machine_install"}, {"Retry", "machine_install"}, {"Update", "machine_install"}, {"Cancel", "machine_install"}}) {
+		w15_set(&h, "workspaces", fmt.tprintf(`{{"machines":[{{"no":7,"name":"nuc","status":"offline","action":%q}}]}}`, a[0]))
+		e := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "machine:7", "action")
+		testing.expectf(t, w15_effect(e, fmt.tprintf(`"action":"%s"`, a[1]), `"no":7`) && w15_effect(e, `"cancel":true`) == (a[0] == "Cancel"), "%s dispatch", a[0])
+	}
+	ws :: `{"selected":1,"host":"Studio","allowed":{"pi_handoff":false},"machines":[{"no":7,"name":"nuc","status":"online","harnesses":{"pi":true}}],"items":[{"id":1,"label":"api","targets":[{"project_id":8,"label":"New session on nuc in api","can_continue":true},{"project_id":0,"label":"and 4 more on nuc"}]},{"id":8,"machine":7,"label":"api","launch_revision":"r1"}]}`
+	w15_set(&h, "workspaces", ws)
+	w15_set(&h, "sessions", `{"current":4,"open":[{"id":4,"project":1,"agent":"pi","pi_session_id":"local"}],"history":[{"id":"previous","project_id":1,"harness":"pi"}]}`)
+	w15_set(&h, "status", `{"current_session":4,"focus_widget":"palette","allowed":{"pi_handoff":false}}`)
+	testing.expect(t, w15_has(&h, D, "deckhand.palette", "remote:8") && .Disabled in tr.nodes[w15_path(tr, "deckhand.palette", "continue:8")].flags)
+	w15_set(&h, "status", `{"current_session":4}`)
+	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "machine_session:previous")
+	testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "row_menu", "continue:8")].flags)
+	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:4")
+	menu := w15_texts(tr, w15_path(tr, "row_menu"))
+	for label in ([]string{"New session on nuc in api", "and 4 more on nuc", "Continue this conversation on nuc in api · at your Mac · Studio"}) do testing.expect(t, strings.contains(menu, label), label)
+	testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "row_menu", "continue:8")].flags)
+	e := w15_fire(t, &h, D, "press", "", "row_menu", "remote:8")
+	testing.expect(t, w15_effect(e, `"action":"select_project"`, `"project_id":8`) && w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "start"))
+	changed, _ := strings.replace_all(ws, "r1", "r2", context.temp_allocator)
+	w15_set(&h, "workspaces", changed)
+	testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "message") && !w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "start"), "never retarget the pending launch")
+	w15_fire(t, &h, D, "toggle", "", "deckhand.sidebar", "deckhand.picker")
+	w15_fire(t, &h, D, "press", "", "machine:7", "new:8")
+	e = w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "deckhand.picker", "start")
+	testing.expect(t, w15_effect(e, `"action":"new_chat"`, `"project_id":8`))
+	w15_set(&h, "status", `{"focus_widget":"settings","focus_target":"machine_add"}`)
+	w15_set(&h, "settings", `{"machines":{"enabled":false},"items":[{"id":"machines","section":"machines","label":"Machines"},{"id":"machine_add","section":"machines","label":"Add a machine…"}]}`)
+	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.settings")), "Machines over SSH is off") && !w15_has(&h, D, "machine-form"))
+	w15_set(&h, "settings", `{"machines":{"enabled":true},"items":[{"id":"machine_add","section":"machines","label":"Add a machine…"}]}`)
+	e = w15_fire(t, &h, D, "submit", `{"value":"nuc"}`, "machine-form", "input:target")
+	testing.expect(t, w15_effect(e, `"action":"machine_add"`, `"target":"nuc"`) && w15_effect(e, `"action":"set_focus"`, `"widget":""`))
 }

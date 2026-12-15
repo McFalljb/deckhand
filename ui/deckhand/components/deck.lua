@@ -17,7 +17,7 @@ local function view(p, st, compact)
 				ui.row{key = "heading", gap = 6,
 					ui.icon{key = "icon", name = s.agent == "files" and "folder" or "harness_" .. (s.agent or "pi"), fg = GROUPS[i][3]},
 					ui.text{key = "title", name, weight = "semibold", w = "grow", clip = true}},
-				ui.text{key = "project", p.projects[s.project] or "Chats", tone = "muted", clip = true},
+				ui.text{key = "project", (p.projects[s.project] or "Chats") .. (p.hosts[s.machine or 0] or ""), tone = "muted", clip = true},
 				ui.text{key = "status", state, fg = s.error and "error" or GROUPS[i][3]},
 				ui.row{key = "actions", gap = 4,
 					ui.button{key = "open", label = "Open", fg = "hi", bg = "sel", on_context = context, on_press = deck.act("focus_session", {session = s.id})},
@@ -45,9 +45,12 @@ return ui.component{
 	id = "deckhand.deck",
 	state = {schema = 1, defaults = {turn = 0}},
 	select = function(v)
-		local names = {}
-		for _, x in ipairs((v.workspaces or {}).items or {}) do names[x.id] = x.label end
-		return {sessions = (v.sessions or {}).open or {}, projects = names}
+		local ws, names, hosts = v.workspaces or {}, {}, {}
+		for _, x in ipairs(ws.items or {}) do names[x.id] = x.label end
+		for _, m in ipairs(ws.machines_enabled ~= false and ws.machines or {}) do
+			hosts[0], hosts[m.no] = " · this Mac", " · " .. m.name
+		end
+		return {sessions = (v.sessions or {}).open or {}, projects = names, hosts = hosts}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

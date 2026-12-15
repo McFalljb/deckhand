@@ -1051,6 +1051,8 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 	ms[0] = {no = 2, name = "buildbox", status = .Online, pi_handoff = true, core_run = "run-1", target = "build-alias", job = .Copying}
 	ms[1] = {no = 3, name = "nuc", status = .Online, pi_handoff = false, core_run = "run-2"}
 	s.machines = ms
+	s.machine_jobs = make([dynamic]Job_Row, context.temp_allocator)
+	append(&s.machine_jobs, Job_Row{id = "remote", name = "Backup", machine = 2, owner_name = "Repo", running = true})
 	append(&s.projects, Project{id = 2 << MACHINE_ID_SHIFT | 5, machine = 2, cwd = "/home/me/repo", label = "repo"})
 	append(&s.projects, Project{id = 3 << MACHINE_ID_SHIFT | 6, machine = 3, cwd = "/home/me/repo", label = "repo"})
 	s.live.update = {offered = true, dismissed = true, phase = .Failed, message = "could not write /Users/someone/secret-path/Deckhand.app"}
@@ -1066,6 +1068,8 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 			testing.expectf(t, err == nil, "%s parses: %v", sel, err)
 		}
 		testing.expect(t, strings.contains(texts["workspaces"], `"action":"Cancel"`), "install jobs offer Cancel, never Connect")
+		testing.expect(t, strings.contains(texts["workspaces"], `"launch_revision":`) && strings.contains(texts["workspaces"], `"machines_enabled":true`))
+		testing.expect(t, strings.contains(texts["jobs"], `"remote":[{"id":"remote","machine":2,"name":"Backup"`))
 		ss := texts["sessions"]
 		testing.expectf(t, strings.contains(ss, `"view":"attention","sort":"name","show_hidden":false`), "the Bridge's view and sort: %s", ss)
 		testing.expectf(t, strings.contains(ss, `"pi_session_id":"pi-abc","hidden":true`), "the row's id and hidden: %s", ss)
@@ -1077,16 +1081,30 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, strings.contains(win["workspaces"], `"targets":[{"project_id":2199023255557,"label":"New session on buildbox in repo"`))
 	testing.expect(t, strings.contains(win["sessions"], `"handoff":[{"project_id":1,"pi_session_id":"pi-abc","to_project_id":2199023255557`))
-	testing.expect(t, !strings.contains(web["sessions"], `"handoff"`) && !strings.contains(web["workspaces"], `"targets"`))
+	for id in ([]string{"machine_add", "machine_login", "machine_install", "machine_linger", "machine_connect", "pi_handoff", "new_chat"}) {
+		want := fmt.tprintf(`"%s":%v`, id, web_may_run(id, command_spec(id).who))
+		for sel in ([]string{"workspaces", "status"}) do testing.expectf(t, strings.contains(web[sel], want), "%s: %s", sel, want)
+	}
+	for pair in ([][3]string{{"workspaces", "targets", "new_chat"}, {"sessions", "handoff", "pi_handoff"}, {"tabs", "handoff", "pi_handoff"}}) {
+		sel, field, cmd := pair[0], pair[1], pair[2]
+		key := fmt.tprintf(`"%s":[`, field)
+		start := strings.index(win[sel], key)
+		if !testing.expect(t, start >= 0, key) do continue
+		array := win[sel][start:][:strings.index_byte(win[sel][start:], ']')+1]
+		allowed := web_may_run(cmd, command_spec(cmd).who)
+		testing.expectf(t, strings.contains(web[sel], key) == allowed && (!allowed || strings.contains(web[sel], array)), "%s: same %s iff allowed", sel, field)
+	}
 	testing.expectf(t, strings.contains(win["tabs"], `"handoff":[{"project_id":1,"pi_session_id":"pi-abc","to_project_id":2199023255557,"run":"run-1","folder":"/home/me/repo","machine":2,"label":"buildbox in repo"}]`), "Continue elsewhere: buildbox only: %s", win["tabs"])
 	testing.expect(t, strings.count(win["tabs"], `"handoff":`) == 1, "only the pi tab")
-	testing.expectf(t, !strings.contains(web["tabs"], `"handoff"`), "a browser never gets a handoff (its folders): %s", web["tabs"])
 	testing.expect(t, strings.contains(win["files"], `"root":`) && !strings.contains(web["files"], `"root":`), "files.root: the window's only")
 	for sel in ([]string{"tabs", "settings", "sessions", "files"}) do testing.expectf(t, !strings.contains(web[sel], "secret-path"), "%s: no path for a browser: %s", sel, web[sel])
 	testing.expect(t, strings.contains(win["tabs"], "secret-path/repo/x.ts") && strings.contains(win["settings"], "secret-path/Deckhand.app"), "the window's own scope keeps them")
 	// the machine that takes it goes offline: no row (sometimes / always: the row came and went)
-	ms[0].status = .Offline
+	ms[0].status, ms[0].job, ms[0].error = .Offline, .None, "ssh: Connection refused"
 	again, _ := uvt_all(&s, {}, nil)
+	browser, _ := uvt_all(&s, {web = true}, nil)
+	testing.expect(t, strings.contains(again["settings"], `"raw":"ssh: Connection refused"`) && !strings.contains(browser["settings"], "ssh: Connection refused"))
+	testing.expect(t, strings.contains(browser["settings"], `"why":"It refused the connection"`))
 	testing.expectf(t, strings.contains(again["tabs"], `"handoff":[]`), "offline: no target: %s", again["tabs"])
 	// remote machines off: none at all
 	s.settings.remote_machines = false

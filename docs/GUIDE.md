@@ -643,6 +643,14 @@ Deckhand calls it by its host's name (`nuc` for `me@nuc.local`; **Rename…** ch
 is added, Settings closes and you are back at your session, with the machine in the sidebar (an
 add started on the Settings page stays there).
 
+Even with no machines added yet, **+ Add a machine…** is at the end of the Sessions list.
+With **Machines over SSH** off, the headings disappear. Add opens **Machines settings…**
+with **Machines over SSH is off** and the switch; your list is kept. On a phone, tap
+**Machines** below the session tabs for the same tree. In a paired browser, controls marked
+*at your Mac · host* are visible but disabled: add, rename, remove, log in, install or update,
+keep running, open a forwarded web page and continue a pi conversation at the named Mac.
+You can connect, select a project, start a fresh session and add a folder from the browser.
+
 **Its header.** This Mac's own sections (Open, Projects, Chats) sit under a header of their own:
 a green dot, this Mac's name and *this Mac*. Each machine follows under its name, with a dot
 (green online, amber when it needs you, red when its install failed, grey offline) and its status
@@ -657,7 +665,10 @@ and **Cancel** while an install runs. Its **…** (or a right click) has **Conne
 **Take back**, **Add folder on nuc…**, **Open web page…**, **Rename…**, **Remove…** and
 **Machines settings…**; this Mac's **…** has **Add a machine…** and **Machines settings…**. Click
 a header (this Mac's too) to fold it: a folded machine shows only its sessions that wait for you,
-and its header counts its open sessions. This Mac's fold is saved; other machines' last until
+and its header counts its open sessions. **Needs you** and **Working** count just that machine,
+even when folded; offline machines show neither count. With more than one machine, the
+session's second line names it in **Pinned**, **Recent**, **Needs you** and search results too.
+This Mac's fold is saved; other machines' last until
 Deckhand quits. A machine that refuses this Mac says to turn on **Allow other machines to
 connect** on it, and one that is not a Mac or Linux says so; fix it there, then click **Try
 again**. Deckhand retries an offline machine on its own, less and less often, but never one that
@@ -667,7 +678,7 @@ needs you (to log in, or to allow this Mac) until you click.
 as this Mac's (an open session's age is not known here) and thinned by the filter and the
 Running, Waiting and Pinned chips. Its projects are the folders where pi or Claude Code have
 sessions there, and the folders you add with **Add folder on nuc…** (its **…** menu, and under a
-machine with no projects yet): type the folder's path on that machine in the palette
+machine with no projects yet): type the folder's path on that machine in the field
 (`~/code/app` or `/srv/app`; there is no file browser of another machine). That machine's
 Deckhand checks it is a folder there and keeps the project as if you had added it at its own
 window; it is offered only while both Deckhands are new enough. The palette names the machine of

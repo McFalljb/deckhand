@@ -116,6 +116,7 @@ local function launch(p, st, pr, n, compact)
 	local requested = (p.request.direct or (p.request.serial or 0) > st.consumed) and p.request.id or ""
 	local tab = st.tab or requested:match("^new_(%a+)_tab_flags$")
 	local harnesses = pr.remote and (pr.harnesses or {pi = {installed = true}}) or p.harness
+	if pr.remote and not next(harnesses) then harnesses = {pi = {installed = true}} end
 	local id = tab or st.harness or p.default or "pi"
 	if pr.remote and not tab and not harnesses[id] then
 		for _, key in ipairs(ORDER) do if harnesses[key] then id = key; break end end
@@ -284,6 +285,20 @@ local function context_menu(p, st, m)
 			end
 		end
 	end
+	local function matches_on_machines(pr, sid)
+		for i, target in ipairs(pr.targets or {}) do
+			local remote = target.project_id
+			if remote > 0 then
+				item("remote:" .. remote, target.label, deck.act("select_project", {project_id = remote}), {create = remote, remote = target, source = pid})
+				if sid and target.can_continue then
+					item("continue:" .. remote, target.label:gsub("^New session", "Continue this conversation"), deck.act("pi_handoff", {
+						project_id = pid, pi_session_id = sid, to_project_id = remote, run = target.run, folder = target.folder}), {close = true})
+				end
+			else
+				items[#items + 1] = ui.menu_item{key = "more:" .. i, label = target.label, disabled = true}
+			end
+		end
+	end
 	if m.sort then
 		for _, by in ipairs({"recent", "name", "created", "attention"}) do
 			item(by, ({recent = "Recent activity", name = "Name", created = "Created", attention = "Needs you first"})[by],
@@ -299,14 +314,7 @@ local function context_menu(p, st, m)
 		moves(pr)
 		item("new", "New session", deck.act("select_project", {project_id = pid}), {create = pid})
 		item("flags", "New session with flags…", deck.act("select_project", {project_id = pid}), {create = pid, flags = true})
-		for i, target in ipairs(pr.targets or {}) do
-			local remote = target.project_id
-			if remote > 0 then
-				item("remote:" .. remote, target.label, deck.act("select_project", {project_id = remote}), {create = remote, remote = target, source = pid})
-			else
-				items[#items + 1] = ui.menu_item{key = "more:" .. i, label = target.label, disabled = true}
-			end
-		end
+		matches_on_machines(pr)
 		for _, id in ipairs(ORDER) do
 			local h = p.harness[id]
 			if id ~= "pi" and h and h.installed then
@@ -343,10 +351,9 @@ local function context_menu(p, st, m)
 		if x.record or m.open and (x.agent == "claude" or x.pi_rename) then
 			item("rename", "Rename…", nil, {rename = {sid = sid, title = x.title, pi = x.pi_rename}})
 		end
-		for _, target in ipairs(x.handoff or {}) do
-			item("continue:" .. target.to_project_id, "Continue on " .. target.label, deck.act("pi_handoff", {
-				project_id = pid, pi_session_id = sid, to_project_id = target.to_project_id, run = target.run, folder = target.folder}), {close = true})
-		end
+		for _, pr in ipairs(p.projects) do if pr.id == pid then
+			matches_on_machines(pr, (x.harness or x.agent or "pi") == "pi" and sid or nil)
+		end end
 		if p.allowed.session_info ~= false and (x.record or m.open or (x.harness or "pi") == "pi") then
 			item("info", "Session info", deck.act("session_info", args), {info = {sid = sid, project = pid, seq = p.reply.seq or 0}})
 			if x.transcript or (x.harness or x.agent or "pi") == "pi" then
@@ -437,7 +444,9 @@ return ui.component{
 	-- dismissed Bridge menu leaves only an inert node, with no subscriptions.
 	select = function(v) return v end,
 	render = function(v, st, ctx)
-		local header = tonumber(ctx.placement:match("^project:(%d+):"))
+		local launch_id, revision = ctx.placement:match("^remote:(%d+):([%w%-]+):")
+		if launch_id and st.creating == false then return ui.row{key = "closed", hidden = true} end
+		local header = tonumber(launch_id or ctx.placement:match("^project:(%d+):"))
 		local job = st.job and ui.use("deckhand.job_sheet", {key = "for:" .. st.job .. ":" .. st.seq}) or false
 		if header then
 			if job then return ui.column{key = "job", job} end
@@ -493,9 +502,19 @@ return ui.component{
 				-- Older selectors have no core order: keep their selected, pinned, then listed order.
 				local rank = x.rank or (#ws.items + i)
 				if not ws.sort and not x.rank then rank = x.id == ws.selected and 0 or x.pinned and i or rank end
-				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = name, path = x.cwd or "", host = host, branch = branch, remote = remote, harnesses = remote_harnesses[x.machine], missing = x.missing,
+				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = name, path = x.cwd or "", host = host, branch = branch, remote = remote, harnesses = remote_harnesses[x.machine], missing = x.missing, revision = x.launch_revision,
 					pinned = x.pinned == true, pin_index = x.pin_index, pin_count = x.pin_count, targets = x.targets, hidden = x.hidden, search = table.concat({name, x.cwd or "", host, branch}, " "):lower()}
 			end
+		end
+		if launch_id then
+			p.embedded, p.create = true, true
+			local cancel = ui.intent("create", {cancel = true})
+			for _, pr in ipairs(p.projects) do if pr.id == header and pr.revision == revision then
+				return ui.dialog{key = "remote_start", title = "Start in " .. pr.name .. " · " .. pr.host, modal = true, w = 480,
+					on_toggle = cancel, launch(p, st, pr, 0, ctx.profile == "compact")}
+			end end
+			return ui.dialog{key = "unavailable", title = "Machine or project changed", modal = true, w = 390, on_toggle = cancel,
+				ui.text{key = "message", "Choose the project again.", wrap = true}, ui.button{key = "cancel", label = "Cancel", on_press = cancel}}
 		end
 		local seen = {}
 		for _, x in ipairs(p.open) do if x.pi_session_id then seen[x.pi_session_id] = true end end

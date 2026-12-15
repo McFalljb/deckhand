@@ -204,10 +204,12 @@ local function results(p, st)
 	-- These decisions come from the same machine_action_label and command
 	-- authority as the native window. An install in progress offers Cancel.
 	local function local_row(key, title, kind, icon, command, args, disabled, detail)
-		local denied = p.web and not p.allowed[command]
+		local denied = p.machine_allowed ~= nil and not p.machine_allowed[command]
 		add(key, title, kind, icon, args and deck.act(command, args), denied or disabled, detail, denied and "At your Mac · " .. p.host)
 	end
+	local hosts, project_hosts = {}, {}
 	for _, m in ipairs(p.machines) do
+		hosts[m.no] = m.name
 		local action = m.action or (m.status == "offline" and "Connect" or "")
 		local args = {no = m.no}
 		if m.status == "online" then
@@ -230,15 +232,21 @@ local function results(p, st)
 	if p.app_session then
 		add("quick:app", "New app tab…", "Action", "deck", deck.act("app_declared", {session = p.app_session}))
 	end
-	local chat_id
+	local function on_machine(label, host)
+		return host and (label .. " · on " .. host) or label
+	end
+	local chat_id, revisions, targets = nil, {}, {}
 	for _, pr in ipairs(p.projects) do
+		if pr.launch_revision then revisions[pr.id] = pr.launch_revision end
+		if pr.targets then targets[pr.id] = pr.targets end
 		if pr.group == "chats" and (pr.machine or 0) == 0 then chat_id = pr.id end
+		project_hosts[pr.id] = hosts[pr.machine]
 		projects[pr.id] = pr.group == "chats" and "Chats" or (pr.name ~= "" and pr.name) or pr.label
 	end
 	for _, s in ipairs(p.sessions) do
 		sessions[s.id] = s
 		if not s.home then
-			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", "chat",
+			add("session:" .. s.id, on_machine((s.title ~= "" and s.title) or "Untitled session", hosts[s.machine]), "Session", "chat",
 				deck.act("focus_session", {session = s.id}), false, projects[s.project], nil, nil, nil, s.shown_at)
 		end
 	end
@@ -251,24 +259,42 @@ local function results(p, st)
 					seen[s.id] = true
 					-- Codex disk rows are resumable only in the selected project's listing.
 					local select = s.indexed and s.harness == "codex" and s.project_id ~= chat_id and s.project_id or nil
-					add("session:" .. s.id, (s.title or "") ~= "" and s.title or "Untitled session", "Session", "chat",
+					add("session:" .. s.id, on_machine((s.title or "") ~= "" and s.title or "Untitled session", project_hosts[s.project_id]), "Session", "chat",
 						deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, projects[s.project_id], nil, nil, select, s.updated_ts)
 				end
 			end
 		end
 	end
 	if query ~= "" then saved() end
+	-- Direct choices retain the exact destination. The legacy action names are
+	-- searchable aliases, so selecting a match never needs a second menu.
+	for _, target in ipairs(targets[p.selected] or {}) do
+		local id = target.project_id
+		if revisions[id] then
+			add("remote:" .. id, target.label, "Machine", "plus", {launch = id, revision = revisions[id]}, false, "New session on another machine…")
+		end
+	end
+	local current = sessions[p.session]
+	if current and current.agent == "pi" and (current.pi_session_id or "") ~= "" then
+		for _, target in ipairs(targets[current.project] or {}) do if target.can_continue then
+			local denied = p.machine_allowed and p.machine_allowed.pi_handoff == false
+			local act = not denied and deck.act("pi_handoff", {project_id = current.project, pi_session_id = current.pi_session_id,
+				to_project_id = target.project_id, run = target.run, folder = target.folder}) or nil
+			add("continue:" .. target.project_id, target.label:gsub("^New session", "Continue this conversation"), "Machine", "chat",
+				act, denied, "Continue this conversation on another machine…", denied and "at your Mac · " .. p.host)
+		end end
+	end
 	for _, t in ipairs(p.tabs) do
 		local session = sessions[t.session]
 		if not (session and session.home and t.pinned) then
-			add("tab:" .. t.id, (t.title or "") ~= "" and t.title or t.kind, "Tab", "file", deck.act("focus_tab", {tab_id = t.id}), false, session and session.title)
+			add("tab:" .. t.id, on_machine((t.title or "") ~= "" and t.title or t.kind, hosts[t.machine or (session and session.machine)]), "Tab", "file", deck.act("focus_tab", {tab_id = t.id}), false, session and session.title)
 			listed[t.id] = true
 		end
 	end
 	files()
 	for _, pr in ipairs(p.projects) do
 		if pr.group ~= "chats" then
-			add("project:" .. pr.id, projects[pr.id], "Project", "folder", deck.act("select_project", {project_id = pr.id}), pr.missing, pr.cwd)
+			add("project:" .. pr.id, on_machine(projects[pr.id], project_hosts[pr.id]), "Project", "folder", deck.act("select_project", {project_id = pr.id}), pr.missing, pr.cwd)
 		end
 	end
 	if p.live then
@@ -291,7 +317,8 @@ local function results(p, st)
 			if a.id == "deck_view" then add("quick:all_sessions", "Deck: every session", "Action", "deck", act, not a.enabled) end
 			local detail = (a.reason or a.local_edit) and "At your Mac · " .. p.host or a.shortcut
 			if a.reason == "Not in the web editor" or a.reason and (a.id == "goto_symbol" or a.id == "edit_project_settings" or a.id == "edit_claude_project_settings") then detail = a.reason end
-			add("action:" .. a.id, a.title, "Action", "play", act, not act or not a.enabled, detail)
+			local blocked = a.id == "machine_add" and p.machine_allowed and p.machine_allowed.machine_add == false
+			add("action:" .. a.id, a.title, "Action", "play", act, blocked or not act or not a.enabled, blocked and ("at your Mac · " .. p.host) or detail)
 		end
 	else
 		for i, a in ipairs(DESK) do add("desk:" .. i, a.title, "Action", "play", deck.act(a.action, a.args)) end
@@ -311,6 +338,7 @@ end
 
 local function run(r)
 	if not r.act then return ui.intent("form", {key = r.key, label = r.label}) end
+	if r.act.launch then return ui.intent("launch", r.act) end
 	if r.act.symbols then return ui.intent("symbols") end
 	if r.act.device then return ui.intent("palette_device", {id = r.act.device, tab = r.act.tab, doc = r.act.doc}) end
 	if r.act.action == "browser_find" and r.act.kind ~= "native" then return ui.intent("form", {key = r.key, tab = r.act.args.tab_id}) end
@@ -362,6 +390,7 @@ local function view(p, st, compact)
 			ui.button{key = "prev", label = "Previous", h = 25, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
 			ui.text{key = "page", page .. " / " .. pages, tone = "muted", w = "grow"},
 			ui.button{key = "next", label = "Next", h = 25, disabled = page == pages, on_press = page < pages and ui.intent("page", {index = page + 1}) or nil}} or false,
+		st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
 		ui.separator{key = "line"},
 		ui.text{key = "hint", searching and "↑ ↓ Navigate   ↵ Open   Esc Close   ·   Searching…" or "↑ ↓ Navigate   ↵ Open   Esc Close", tone = "muted"},
 	}
@@ -389,14 +418,14 @@ return ui.component{
 		-- a machine's ssh target (native only) comes from Settings' view, never workspaces
 		local targets, machines = {}, {}
 		for _, m in ipairs((((v.settings or {}).machines or {}).items) or {}) do targets[m.no] = m.target end
-		for i, m in ipairs(ws.machines or {}) do
+		for i, m in ipairs(ws.machines_enabled ~= false and ws.machines or {}) do
 			machines[i] = setmetatable({target = targets[m.no]}, {__index = m})
 		end
 		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and (v.client or {}).platform ~= "web"
-		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {}, show_hidden = ss.show_hidden,
+		return {selected = ws.selected, projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {}, show_hidden = ss.show_hidden,
 			index = not files_only and (v.library or {}).history or {}, recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
-			can_open = ws.open_folder ~= false, allowed = av.allowed or {}, files_only = files_only,
+			can_open = ws.open_folder ~= false, allowed = av.allowed or {}, machine_allowed = status.allowed or ws.allowed or av.allowed, files_only = files_only,
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},
@@ -417,6 +446,11 @@ return ui.component{
 			elseif a.find then
 				deck.actions.dispatch({kind = "native", action = "palette_files", args = {text = text}})
 			end
+		end,
+		launch = function(st, a)
+			st.serial = (st.serial or 0) + 1
+			st.launch = "remote:" .. a.launch .. ":" .. a.revision .. ":" .. st.serial
+			deck.actions.dispatch(deck.act("select_project", {project_id = a.launch}))
 		end,
 		close = function() deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end,
 		page = function(st, a) st.page = a.index end,

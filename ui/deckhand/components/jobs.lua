@@ -55,25 +55,47 @@ end
 
 local function groups(p, st)
 	local scope, query = scope_of(p, st), st.query:lower()
-	local list, by_owner = {}, {}
-	for _, j in ipairs(p.items) do
-		local kind = j.owner_kind
+	local list, hosts = {}, {}
+	local function machine(no, name, status)
+		local group = {no = no, name = name, status = status, count = 0, owners = {}, by_owner = {}}
+		list[#list + 1], hosts[no] = group, group
+	end
+	machine(0, p.host, "this Mac")
+	if p.enabled and scope ~= "project" then
+		for _, m in ipairs(p.links) do machine(m.no, m.name, m.label or m.status) end
+	end
+	for _, source in ipairs({p.items, p.remote}) do for _, j in ipairs(source) do
+		local group, kind = hosts[j.machine or 0], j.owner_kind
 		if kind == "project" then kind = p.docks[j.owner_project] and "docks" or "projects" end
-		local host = p.machines[j.machine] or "This Mac"
 		local owner = owner_label(j)
 		local match = scope == "all" or scope == kind or (scope == "project" and j.owner_project == p.project)
-		if match and table.concat({j.name, owner, host, j.folder or ""}, " "):lower():find(query, 1, true) then
+		if group and (source ~= p.remote or group.no ~= 0) and match and table.concat({j.name, owner, group.name, j.folder or ""}, " "):lower():find(query, 1, true) then
 			-- Keep the row under the pointer while its owner picker is open.
-			local label = st.reassign == j.id and st.original_group or (host .. " / " .. owner)
-			if not by_owner[label] then
-				by_owner[label] = {label = label, jobs = {}}
-				list[#list + 1] = by_owner[label]
+			local label = group.no == 0 and st.reassign == j.id and st.original_group or owner
+			if not group.by_owner[label] then
+				group.by_owner[label] = {label = label, jobs = {}}
+				group.owners[#group.owners + 1] = group.by_owner[label]
 			end
-			local jobs = by_owner[label].jobs
-			jobs[#jobs + 1] = j
+			group.count = group.count + 1
+			table.insert(group.by_owner[label].jobs, j)
 		end
-	end
+	end end
 	return list
+end
+
+-- A mirrored job ID can be identical to a local one. Never give this row
+-- local controls, a local note, or an inspector selection.
+local function remote_row(j)
+	local state, tone, icon = status(j)
+	local why = table.concat(j.needs_you or {}, " · ")
+	return ui.column{key = "remote:" .. j.machine .. ":" .. j.id, pad = {8, 12}, gap = 4,
+		ui.row{key = "head", gap = 8, align = "center",
+			ui.icon{key = "icon", name = icon, tone = tone},
+			ui.text{key = "name", j.name, weight = "semibold", w = "grow", clip = true},
+			ui.badge{key = "status", state, tone = tone}},
+		ui.text{key = "schedule", (j.schedule or "") .. " · Read only", tone = "muted", clip = true},
+		why ~= "" and ui.text{key = "why", why, tone = "waiting", wrap = true} or
+			(j.last_headline or "") ~= "" and ui.text{key = "headline", j.last_headline, tone = "secondary", wrap = true} or false}
 end
 
 local function run_of(p, id)
@@ -245,21 +267,33 @@ local function body(p, st, compact)
 		active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})} end
 	local total, running, waiting = 0, 0, 0
 	local visible, selected, owner = groups(p, st)
-	if p.global and not compact then
-		for _, group in ipairs(visible) do
+	local headers = p.enabled and scope ~= "project"
+	if p.global and not compact and not (headers and st.folded["machine:0"]) then
+		for _, group in ipairs(visible[1].owners) do
 			for _, j in ipairs(group.jobs) do
 				if not selected or j.id == st.open then selected, owner = j, group.label end
 			end
 		end
 	end
-	for i, group in ipairs(visible) do
-		rows[#rows + 1] = ui.text{key = "group:" .. i, group.label:upper() .. "   " .. #group.jobs, weight = "medium", tone = "muted", pad = {9, 4}}
-		for _, j in ipairs(group.jobs) do
-			total = total + 1
-			if j.running then running = running + 1 end
-			if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then waiting = waiting + 1 end
-			rows[#rows + 1] = job_row(p, st, j, p.web, group.label, compact, j == selected)
-			rows[#rows + 1] = ui.separator{key = "line:" .. j.id}
+	for _, m in ipairs(visible) do
+		local key = "machine:" .. m.no
+		local closed = headers and st.folded[key]
+		if headers and (m.count > 0 or scope == "all" and st.query == "") then
+			rows[#rows + 1] = ui.button{key = key, label = "On " .. m.name, desc = m.status .. " · " .. m.count,
+				icon = closed and "chevron_right" or "chevron_down", h = 32, w = "grow", weight = "semibold", bg = "rail",
+				on_press = ui.intent("fold", {key = key})}
+		end
+		for i, group in ipairs(m.owners) do
+			if not closed then rows[#rows + 1] = ui.text{key = "group:" .. m.no .. ":" .. i, group.label:upper() .. "   " .. #group.jobs, weight = "medium", tone = "muted", pad = {9, 4}} end
+			for _, j in ipairs(group.jobs) do
+				total = total + 1
+				if j.running then running = running + 1 end
+				if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then waiting = waiting + 1 end
+				if not closed then
+					rows[#rows + 1] = m.no == 0 and job_row(p, st, j, p.web, group.label, compact, j == selected) or remote_row(j)
+					rows[#rows + 1] = ui.separator{key = "line:" .. m.no .. ":" .. j.id}
+				end
+			end
 		end
 	end
 	local hint = (scope == "other" or p.global) and "Standalone jobs belong to no project. Each has its own run folder." or nil
@@ -279,7 +313,7 @@ local function body(p, st, compact)
 					ui.text{key = "total", total .. " total", weight = "medium"},
 					ui.text{key = "running", running .. " running", fg = "hi", weight = "medium"},
 					ui.text{key = "waiting", waiting .. " need you", fg = "warm", weight = "medium"},
-					scope == "all" and st.query == "" and p.other_machines > 0 and ui.text{key = "remote", p.other_machines .. " on other machines", tone = "muted"} or false}},
+					scope == "all" and st.query == "" and p.enabled and p.other_machines > 0 and ui.text{key = "remote", p.other_machines .. " on other machines", tone = "muted"} or false}},
 			ui.spacer{key = "cta_space", grow = 1},
 			ui.use("deckhand.job_sheet", {key = "sheet"}),
 			st.view_job and ui.use("deckhand.job_sheet", {key = st.view_job}) or false},
@@ -295,7 +329,7 @@ end
 return ui.component{
 	id = "deckhand.jobs",
 	slot = "workspace.jobs", -- deckhand.work's Jobs mode (Atlas › Jobs places it too)
-	state = {schema = 1, defaults = {scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}, retain = {"query", "open", "detail", "filter"}},
+	state = {schema = 1, defaults = {folded = {}, scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}, retain = {"query", "open", "detail", "filter"}},
 	select = function(v)
 		local j = v.jobs or {}
 		local st = v.status or {}
@@ -314,7 +348,8 @@ return ui.component{
 		for _, d in ipairs(ws.docks or {}) do if (d.project or 0) ~= 0 then docks[d.project] = true end end
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
 		return {
-			docks = docks, machines = machines, global = st.left_tab == "all_jobs", right = st.right_open ~= false, back = back,
+			host = ws.host or "This Mac", enabled = ws.machines_enabled == true or (ws.machines_enabled ~= false and #(ws.machines or {}) > 0),
+			links = ws.machines or {}, remote = j.remote or {}, docks = docks, machines = machines, global = st.left_tab == "all_jobs", right = st.right_open ~= false, back = back,
 			items = j.items or {}, runs = j.runs or {}, workspaces = j.workspaces or {}, paused = j.paused == true,
 			limit_reached = j.limit_reached == true, other_machines = j.other_machines or 0,
 			project = project, project_label = label, web = (v.client or {}).platform == "web",
@@ -323,6 +358,7 @@ return ui.component{
 	render = function(p, st, ctx) return body(p, st, false) end,
 	compact = function(p, st, ctx) return body(p, st, true) end,
 	intents = {
+		fold = function(st, a) st.folded[a.key] = not st.folded[a.key] end,
 		view_job = function(st, a)
 			st.view_seq = (st.view_seq or 0) + 1
 			st.view_job = "view:" .. a.id .. ":" .. st.view_seq

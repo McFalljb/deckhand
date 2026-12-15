@@ -25,7 +25,7 @@ local WHY = {"Waiting", "Error", "Question", "Unread"}
 local function machine(p, m, compact)
 	local online = m.status == "online"
 	local count = p.count[m.no] or 0
-	local status = m.status:gsub("_", " ")
+	local status = m.label or m.status:gsub("_", " ")
 	local tone = online and "done" or (m.status == "offline" and "muted" or "waiting")
 	return ui.row{key = "machine:" .. m.no, gap = 8, wrap = compact, pad = 11, bg = "rail", border = "line", radius = "radius.md",
 		ui.icon{key = "icon", name = "file_shell", fg = online and "hi" or "muted"},
@@ -51,12 +51,12 @@ local function view(p, st, compact)
 	for _, a in ipairs(list) do
 		rows[#rows + 1] = ui.row{key = "agent:" .. a.tab, gap = 6, pad = {5, 8}, bg = "rail", radius = "radius.md",
 			ui.badge{key = "why", WHY[rank(a)], tone = rank(a) == 2 and "error" or "waiting"},
-			ui.text{key = "who", a.harness .. " · session " .. a.session, w = "grow", clip = true},
+			ui.text{key = "who", a.harness .. " · session " .. a.session .. (p.hosts[a.session] or ""), w = "grow", clip = true},
 			(not compact) and ui.button{key = "peek", h = 26, tone = "muted", label = peek == a.tab and "Hide" or "Peek", on_press = ui.intent("peek", {tab = a.tab, current = peek, serial = p.serial})} or false,
 			ui.button{key = "go", h = 26, fg = "hi", label = "Open", on_press = leave(deck.act("focus_tab", {tab_id = a.tab}))},
 		}
 	end
-	local machines = {machine(p, {no = 0, name = "This Mac", status = "online"}, compact)}
+	local machines = {machine(p, {no = 0, name = p.host, status = "online", label = "this Mac"}, compact)}
 	for _, m in ipairs(p.machines) do machines[#machines + 1] = machine(p, m, compact) end
 	local peeking = false
 	for _, a in ipairs(list) do if a.tab == peek then peeking = true end end
@@ -70,7 +70,7 @@ local function view(p, st, compact)
 		ui.scroll{key = "machines", max_h = 242, gap = 6, table.unpack(machines)},
 		ui.row{key = "manage", gap = 6,
 			ui.text{key = "hint", #machines == 1 and "No remote machines added" or "Machines & SSH", w = "grow", tone = "muted", clip = true},
-			ui.button{key = "settings", label = "Settings…", icon = "sliders", h = 26, tone = "secondary", on_press = leave(deck.act("set_focus", {widget = "settings"}))},
+			ui.button{key = "settings", label = "Settings…", icon = "sliders", h = 26, tone = "secondary", on_press = leave(deck.act("set_focus", {widget = "settings:machines"}))},
 		},
 		ui.separator{key = "line"},
 		#rows > 0 and ui.scroll{key = "agents", max_h = 216, gap = 4, table.unpack(rows)} or ui.text{key = "calm", "Nothing needs you", tone = "muted"},
@@ -83,10 +83,12 @@ return ui.component{
 	state = {schema = 1, defaults = defaults},
 	select = function(v)
 		local ag, ws = v.agents or {}, v.workspaces or {}
-		local count, first = {}, {}
+		local count, first, hosts, names = {}, {}, {}, {[0] = "this Mac"}
+		for _, m in ipairs(ws.machines or {}) do names[m.no] = m.name end
 		for _, s in ipairs((v.sessions or {}).open or {}) do
 			if not s.home then
 				local no = s.machine or 0
+				if ws.machines_enabled ~= false and #(ws.machines or {}) > 0 and names[no] then hosts[s.id] = " · " .. names[no] end
 				count[no], first[no] = (count[no] or 0) + 1, first[no] or s.id
 			end
 		end
@@ -96,7 +98,7 @@ return ui.component{
 			defaults.consumed = r.serial or 0
 			return {closed = true}
 		end
-		return {serial = request and r.serial or 0, tab = request and r.tab or 0, agents = ag.items or {}, machines = ws.machines or {}, count = count, first = first, connect = ((v.status or {}).allowed or {}).machine_connect ~= false}
+		return {serial = request and r.serial or 0, tab = request and r.tab or 0, agents = ag.items or {}, host = ws.host or "This Mac", hosts = hosts, machines = ws.machines_enabled ~= false and ws.machines or {}, count = count, first = first, connect = ((v.status or {}).allowed or {}).machine_connect ~= false}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

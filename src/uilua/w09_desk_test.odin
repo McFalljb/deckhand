@@ -580,17 +580,17 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	for k in ([]string{"connect", "login", "page", "remove"}) do testing.expect(t, w9_path(tree, "machine_menu", k) != 0, k)
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine_menu", "connect")
 	testing.expect(t, w9_effect(eff, `"action":"machine_connect","args":{"no":2}`), "machine_connect")
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine:0")
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "machine_menu", "add")
-	eff = w9_fire(t, &h, PROFILE_DESKTOP, "toggle", `{"value":false}`, "deckhand.sidebar", "add")
-	testing.expect(t, len(eff) == 0 && w9_path(tree, "deckhand.sidebar", "add") == 0, "cancel does not add a machine")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine:0", "machine_more")
+	testing.expect(t, w9_path(tree, "machine_menu", "settings") != 0)
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "machine_menu", "add")
+	testing.expect(t, w9_effect(eff, `"widget":"settings:machine_add"`) && !w9_effect(eff, `"action":"machine_add"`), "open the Settings field without adding a machine")
 	// A machine's own number (not its position) targets its folder and page.
 	// Being online alone does not imply an older core supports adding folders.
 	online, _ := strings.replace_all(W9_VIEWS[0][1], `"offline"`, `"online"`, context.temp_allocator)
 	h.view_rev += 1
 	host_set_view(&h, "workspaces", online)
 	host_update(&h)
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine:2")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine:2", "machine_more")
 	testing.expect(t, w9_path(tree, "machine_menu", "folder") == 0, "no Add folder on older cores")
 	capable, _ := strings.replace_all(online, `"online"`, `"online","hub_add_project":true`, context.temp_allocator)
 	h.view_rev += 1

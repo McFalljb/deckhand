@@ -41,9 +41,9 @@ local PLACE_BY_SECTION = {
 	atlas = "atlas", jobs = "jobs", mods = "mods", machines = "machines",
 }
 
-local function input(st, id, value, placeholder)
+local function input(st, id, value, placeholder, submit)
 	return ui.field{key = "input:" .. id, value = st.draft[id] or tostring(value or ""), placeholder = placeholder,
-		bg = "bg_field", h = 30, w = "grow", on_change = ui.intent("input", {id = id})}
+		bg = "bg_field", h = 30, w = "grow", on_submit = submit, on_change = ui.intent("input", {id = id})}
 end
 
 -- a node whose optional children may be nil (`cond and ui.x{} or nil`): the nils are dropped,
@@ -101,32 +101,43 @@ local TERM_MIN, TERM_MAX = 9, 28
 -- (machine_login, when its ssh wants a password), Open page (machine_open_page: a port of its own
 -- 127.0.0.1 in a browser tab here) and Remove (machine_remove: the core asks first). Connect is available to paired browsers.
 local function machines(p, st)
-	local kids = {}
+	if p.machines.enabled == false then
+		return ui.text{key = "off", "Machines over SSH is off. Turn it on to add or connect to a machine. Your list is kept.", wrap = true, tone = "muted"}
+	end
+	local kids, allowed = {}, p.allowed
 	-- digits only: tonumber would take "0x1F90", "1e3", "3000.5", "-1" and " 3000 "
 	local port = (st.port or ""):match("^%d+$") and tonumber(st.port) or nil
 	for _, m in ipairs(p.machines.items or {}) do
 		local online = m.status == "online"
-		local paging = st.page_for == m.no
+		local paging = st.page_for == m.no and allowed.machine_open_page ~= false
+		local action = m.action or (m.update == "button" and "Update") or (m.status == "needs_login" and "Log in…")
+		local install = action == "Install…" or action == "Update" or action == "Retry" or action == "Cancel"
+		local restricted = allowed.machine_rename == false or allowed.machine_remove == false or allowed.machine_open_page == false
+			or install and allowed.machine_install == false or action == "Log in…" and allowed.machine_login == false
+			or action == "Keep running…" and allowed.machine_linger == false
 		kids[#kids + 1] = N(ui.column, {key = "machine:" .. m.no, gap = 2},
 			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 				ui.text{key = "name", m.name, weight = "medium"},
-				ui.badge{key = "status", m.status, tone = online and "done" or "muted"},
+				ui.badge{key = "status", m.label or m.status, tone = online and "done" or "muted"},
 				(m.version or "") ~= "" and ui.text{key = "version", m.version, tone = "muted"},
 				ui.spacer{key = "gap", grow = 1},
-				ui.button{key = "connect", label = m.status == "taken" and "Take back" or (online and "Reconnect" or "Connect"), disabled = p.allowed.machine_connect == false,
+				ui.button{key = "connect", label = action == "Try again" and action or m.status == "taken" and "Take back" or (online and "Reconnect" or "Connect"), disabled = p.allowed.machine_connect == false,
 					on_press = deck.act("machine_connect", {no = m.no})},
-				m.update == "button" and ui.button{key = "update", label = "Update", disabled = p.web,
-					on_press = deck.act("machine_install", {no = m.no}),
-					ui.tooltip{key = "tip", "Install this Mac's version there; its sessions keep running"}},
-				m.status == "needs_login" and ui.button{key = "login", label = "Log in", disabled = p.web,
+				install and ui.button{key = "update", label = action, disabled = allowed.machine_install == false,
+					on_press = deck.act("machine_install", {no = m.no, cancel = action == "Cancel" or nil})},
+				action == "Log in…" and ui.button{key = "login", label = action, disabled = allowed.machine_login == false,
 					on_press = deck.act("machine_login", {no = m.no})},
-				ui.button{key = "page", label = paging and "Cancel" or "Open page…", disabled = p.web or not online,
+				action == "Keep running…" and ui.button{key = "linger", label = action, disabled = allowed.machine_linger == false,
+					on_press = deck.act("machine_linger", {no = m.no})},
+				ui.button{key = "page", label = paging and "Cancel" or "Open page…", disabled = allowed.machine_open_page == false or not online,
 					on_press = ui.intent("page", {no = m.no})},
-				ui.button{key = "remove", label = "Remove", disabled = p.web, on_press = deck.act("machine_remove", {no = m.no})}),
-			not p.web and ui.row{key = "rename", gap = 6,
-				input(st, "machine:" .. m.no, m.name, "Machine name"),
-				ui.button{key = "rename", label = "Rename", on_press = deck.act("machine_rename", {no = m.no, name = st.draft["machine:" .. m.no] or m.name})},
-			},
+				ui.button{key = "remove", label = "Remove", disabled = allowed.machine_remove == false, on_press = deck.act("machine_remove", {no = m.no})}),
+			m.why and ui.text{key = "why", m.why, wrap = true, tone = "muted"},
+			ui.row{key = "rename_row", gap = 6,
+				allowed.machine_rename ~= false and input(st, "machine:" .. m.no, m.name, "Machine name") or false,
+				ui.button{key = "rename", label = "Rename", disabled = allowed.machine_rename == false,
+					on_press = deck.act("machine_rename", {no = m.no, name = st.draft["machine:" .. m.no] or m.name})}},
+			restricted and ui.text{key = "machine_note", "Manage at your Mac · " .. p.host, tone = "muted", wrap = true},
 			paging and ui.row{key = "page_form", gap = 6, align = "center",
 				ui.field{key = "port", value = st.port, placeholder = "Port on " .. m.name .. " (e.g. 3000)", grow = 1, on_change = ui.intent("port")},
 				ui.button{key = "open", label = "Open", disabled = not port or port < 1 or port > 65535,
@@ -442,6 +453,7 @@ local WEB_ACTIONS = {rescan = "rescan", refresh_shell_env = "refresh_shell_env",
 local function control(p, st, r)
 	local id, cmd = r.id, r.command
 	local locked = p.web and r.this_mac_only
+	if cmd == "set_remote_machines" or cmd == "set_machines_reachable" then locked = p.allowed[cmd] == false end
 	if cmd == "set_atlas_learns" or cmd == "set_prompt_recall" or cmd == "set_memory_cross_project" then
 		locked = not p.allowed[cmd] or (id == "prompt_recall_enabled" and not p.memory)
 	end
@@ -488,11 +500,12 @@ local function control(p, st, r)
 	elseif id == "web_pair" then return pairing(p)
 	elseif id == "web_devices" then return web(p)
 	elseif id == "machine_add" then
-		if p.web then return local_only(p) end
+		if p.machines.enabled == false then return nil end
+		if p.allowed.machine_add == false then return ui.text{key = "here", "Add at your Mac · " .. p.host, tone = "muted", wrap = true} end
+		local submit = ui.intent("add_machine", {back = p.target == "machine_add"})
 		return ui.column{key = "machine-form", gap = 5, input(st, "machine_name", "", "Machine name"),
-			ui.row{key = "address", gap = 5, input(st, "target", "", "user@host or SSH alias"),
-				ui.button{key = key, label = "Add machine", h = 30, bg = "sel", disabled = (st.draft.target or "") == "",
-					on_press = deck.act("machine_add", {target = st.draft.target, name = st.draft.machine_name})}}}
+			ui.row{key = "address", gap = 5, input(st, "target", "", "user@host or SSH alias", submit),
+				ui.button{key = key, label = "Add machine", h = 30, bg = "sel", disabled = (st.draft.target or "") == "", on_press = submit}}}
 	elseif id == "machines" then return machines(p, st)
 	elseif id:match("_accounts$") then return accounts(p, st, harness)
 	elseif id:match("_plugins$") then return integrations(p, harness, false)
@@ -849,6 +862,10 @@ return ui.component{
 		local target = request == "claude_status_settings" and "claude_status" or request:match("^settings:([%w_]+)$")
 		if status.focus_widget == "settings" and status.focus_target then target = status.focus_target end
 		if target == "project_files" then start = "browser" end
+		if target == "machine_add" or target == "machines" then
+			start = "machines"
+			if (s.machines or {}).enabled == false then target = "remote_machines" end
+		end
 		local menus = w.menus or {}
 		if remote then
 			local keys = {{title = "Quick switch", keys = "⌘K"}, {title = "Open numbered result", keys = "⌘1–⌘9"}}
@@ -900,6 +917,13 @@ return ui.component{
 			st.section, st.query, st.picked, st.highlight, st.model, st.folders = a.id, "", true, a.highlight, nil, false
 			-- A local link without an explicit direct flag also leaves a qualified focus.
 			if a.direct ~= false then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
+		end,
+		add_machine = function(st, a)
+			local target = a.value or st.draft.target or ""
+			if not target:find("%S") then return end
+			deck.actions.dispatch(deck.act("machine_add", {target = target, name = st.draft.machine_name}))
+			st.draft.target, st.draft.machine_name = nil, nil
+			if a.back then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 		end,
 		input = function(st, a) st.draft[a.id] = a.value or "" end,
 		search = function(st, a) st.query, st.highlight = a.value or "", nil end,

@@ -286,9 +286,25 @@ tree is refused unless that node's action is unchanged.
     `project_settings` (`set_left_tab` with `keep_layout=true` preserves the rails). Legacy
     `settings` still means Sessions. `tabs.project_sessions`, `project_jobs` and `project_tools`
     count the current project's agent sessions, jobs and enabled tools when known.
-  - `workspaces.open_folder` says whether the local folder picker is available. On web,
-    `workspaces.allowed` maps `machine_connect`, `machine_add`, `machine_remove`, `machine_login`,
-    `machine_open_page`, `machine_rename`, `reveal`, `session_info` and `copy_path` to booleans.
+  - `workspaces.machines_enabled` is the Machines over SSH switch, independent of the number
+    of configured machines. `workspaces.machines[].label` and `settings.machines.items[].label`
+    are the core's short status. Both rows have `action` (empty if none); the settings row also
+    supplies optional `why` and, in the local window only, `raw` for a diagnostic tooltip.
+  - `workspaces.items[].targets` lists matching projects for a fresh session if the caller can
+    launch one. `project_id` zero is a count, not a command. `can_continue` indicates a peer
+    that accepts pi transcripts, **not** the caller's authority. The `handoff` arguments on
+    sessions and tabs are only supplied to authorised callers. An online remote project's
+    `launch_revision` is an opaque string for equality checks: discard a pending picker if its
+    project ID disappears or the revision changes (different core run or folder).
+  - `jobs.remote[]` contains read-only mirrors, separate from `jobs.items`: `machine`, `id`,
+    `name`, `owner_kind`, `owner`, `schedule`, `running`, `enabled`, `paused`, `last_status`,
+    `last_headline` and `needs_you`. IDs are machine-local. Never use them in local job actions.
+  - `workspaces.open_folder` says whether the local folder picker is available.
+    `workspaces.allowed` mirrors `status.allowed` for `machine_connect`, `machine_add`,
+    `machine_remove`, `machine_login`, `machine_open_page`, `machine_rename`, `machine_install`,
+    `machine_linger`, `set_remote_machines`, `set_machines_reachable`, `add_project`, `new_chat`
+    and `pi_handoff`, without invalidation on focus changes. Web also has `reveal`, `session_info`
+    and `copy_path`.
     Use `workspaces.host` for local-only notes. A visible Dry Dock's `id` can be passed as
     `add_project{folder_id=...}`; recent and ad-hoc folder ids cannot.
   - `workspaces.recent_folders` contains up to 12 `{id, label, path?, missing?}` entries, newest first.

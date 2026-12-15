@@ -138,7 +138,7 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 		if len(s.files.recent_folders) + len(s.machines) + len(s.dry_docks) + len(s.dock_recipes) > 0 || ui_focus_widget(s.focus_widget) == "picker" do return
 		host := s.live.machine
 		if host == "" && s == &state && !scope.hub do host = machine_here_name(cached_only = true)
-		uv_mix(&h, s.selected_project, u64(s.layout.left_tab == .Docks), ui_view_hash(host), u64(s.sidebar.sort[.Projects]))
+		uv_mix(&h, s.selected_project, u64(s.settings.remote_machines), u64(s.layout.left_tab == .Docks), ui_view_hash(host), u64(s.sidebar.sort[.Projects]))
 		uv_mix_list(&h, s.sidebar.pinned_projects[:])
 		uv_mix_list(&h, s.sidebar.hidden_projects[:])
 		for &p in s.projects do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name), p.machine, u64(p.missing), u64(p.repo))
@@ -250,6 +250,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_byte(&b, '}')
 	case "workspaces":
 		uv_u(&b, `{"selected":`, s.selected_project)
+		uv_b(&b, `,"machines_enabled":`, s.settings.remote_machines)
 		if s.layout.left_tab == .Docks do uv_b(&b, `,"docks_active":`, true)
 		if !scope.hub {
 			// The browser can display the host's name, never its folder paths.
@@ -258,14 +259,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"host":`, host)
 			uv_b(&b, `,"open_folder":`, caller_may({kind = .UI, web = scope.web}, Open_Workspace{}))
 			// The sidebar subscribes to workspaces, not per-tab focus changes.
-			if scope.web {
-				strings.write_string(&b, `,"allowed":{`)
-				for id, i in ([]string{"machine_connect", "machine_add", "machine_remove", "machine_login", "machine_open_page", "machine_rename", "reveal", "session_info", "copy_path"}) {
-					if i > 0 do strings.write_byte(&b, ',')
-					fmt.sbprintf(&b, `"%s":%v`, id, web_may_run(id, command_spec(id).who))
-				}
-				strings.write_byte(&b, '}')
+			strings.write_string(&b, `,"allowed":{`)
+			uv_machine_allowed(&b, scope)
+			if scope.web do for id in ([]string{"reveal", "session_info", "copy_path"}) {
+				fmt.sbprintf(&b, `,"%s":%v`, id, web_may_run(id, command_spec(id).who))
 			}
+			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, `,"recent_folders":[`)
 		if !scope.hub do for path, i in s.files.recent_folders {
@@ -287,6 +286,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		strings.write_string(&b, `,"items":[`)
 		bases := uv_project_bases(s)
+		can_launch := !scope.hub && caller_may({kind = .UI, web = scope.web}, New_Chat{}) && s.settings.remote_machines && len(s.machines) > 0
 		for &p, i in s.projects {
 			if i > 0 do strings.write_byte(&b, ',')
 			uv_u(&b, `{"id":`, p.id)
@@ -297,7 +297,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"missing":`, p.missing)
 			uv_b(&b, `,"repo":`, p.repo)
 			uv_pin(&b, s.sidebar.pinned_projects[:], p.cwd)
-			if paths && s.settings.remote_machines && p.machine == 0 && p.group == .Projects && len(s.machines) > 0 {
+			if can_launch && p.machine != 0 do for &m in s.machines do if m.no == p.machine && m.status == .Online {
+				// Picker placements bind the packed id to this core run and folder.
+				uv_s(&b, `,"launch_revision":`, fmt.tprintf("%x-%x", ui_view_hash(m.core_run), ui_view_hash(p.cwd)))
+			}
+			if can_launch && p.machine == 0 && p.group == .Projects {
 				strings.write_string(&b, `,"targets":[`)
 				for target, j in handoff_project_targets(s, &p) {
 					if j > 0 do strings.write_byte(&b, ',')
@@ -305,6 +309,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 					uv_s(&b, `,"label":`, target.label)
 					uv_s(&b, `,"run":`, target.run)
 					uv_s(&b, `,"folder":`, target.folder)
+					for &m in s.machines do if m.no == target.machine && m.pi_handoff && target.project_id != 0 do uv_b(&b, `,"can_continue":`, true)
 					strings.write_byte(&b, '}')
 				}
 				strings.write_byte(&b, ']')
@@ -325,6 +330,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"os":`, m.os)
 			uv_b(&b, `,"hub_add_project":`, m.hub_add_project)
 			uv_s(&b, `,"action":`, machine_action_label(m))
+			label, _, _ := machine_status_text(m)
+			uv_s(&b, `,"label":`, label)
 			pi, claude, codex := machine_view_harnesses(&m)
 			fmt.sbprintf(&b, `,"harnesses":{{"pi":%v,"claude":%v,"codex":%v}}`, pi, claude, codex)
 			strings.write_byte(&b, '}')
@@ -437,7 +444,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if os.agent == .Pi && !os.home && os.machine == 0 && os.pi_session_id != "" {
 				pi := session_pi_tab(&os)
 				uv_b(&b, `,"pi_rename":`, pi != nil && pi.status == .Running && pi.agent != .Unknown)
-				if paths do uv_pi_handoff(&b, s, &os)
+				if !scope.hub && caller_may({kind = .UI, web = scope.web}, Pi_Handoff{}) do uv_pi_handoff(&b, s, &os)
 			}
 			// the row's Pin / Hide (set_pinned, set_hidden by pi session id): an id, never a path
 			uv_s(&b, `,"pi_session_id":`, os.pi_session_id)
@@ -637,7 +644,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			}
 			strings.write_byte(&b, '}')
 			// W15: Continue this conversation on another machine (pi_handoff): this Mac's window only
-			if paths && kind == "pi" && t.machine == 0 do uv_pi_handoff(&b, s, &os)
+			if kind == "pi" && t.machine == 0 && !scope.hub && caller_may({kind = .UI, web = scope.web}, Pi_Handoff{}) do uv_pi_handoff(&b, s, &os)
 			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, "]}")
@@ -814,6 +821,29 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_job(&b, s, &j, cp, paths)
 			strings.write_byte(&b, '}')
 		}
+		strings.write_string(&b, `],"remote":[`)
+		// Mirrored jobs are read-only. IDs are local to a machine; never join
+		// one to a local job's note, runs or commands by its bare ID.
+		for &j, i in s.machine_jobs {
+			if i > 0 do strings.write_byte(&b, ',')
+			uv_s(&b, `{"id":`, j.id)
+			uv_u(&b, `,"machine":`, j.machine)
+			uv_s(&b, `,"name":`, j.name)
+			uv_s(&b, `,"owner_kind":`, enum_wire_name(j.owner))
+			uv_s(&b, `,"owner":`, j.owner_name)
+			uv_s(&b, `,"schedule":`, j.schedule)
+			uv_b(&b, `,"enabled":`, j.enabled)
+			uv_b(&b, `,"paused":`, j.paused)
+			uv_b(&b, `,"running":`, j.running)
+			uv_s(&b, `,"last_status":`, j.last_status)
+			uv_s(&b, `,"last_headline":`, j.last_headline)
+			strings.write_string(&b, `,"needs_you":[`)
+			for why, k in j.needs_you {
+				if k > 0 do strings.write_byte(&b, ',')
+				json_quote(&b, why)
+			}
+			strings.write_string(&b, `]}`)
+		}
 		strings.write_byte(&b, ']')
 		uv_jobs(&b, s, cp, paths)
 		strings.write_byte(&b, '}')
@@ -881,13 +911,13 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		caller := Caller{kind = .UI, web = scope.web, hub = scope.hub}
 		strings.write_string(&b, `,"allowed":{`)
-		for cmd, i in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Memory_Cross_Project{}, Panel_Action{}}) {
-			if i > 0 do strings.write_byte(&b, ',')
-			fmt.sbprintf(&b, `"%s":%v`, command_type(cmd), caller_may(caller, cmd))
+		uv_machine_allowed(&b, scope)
+		for cmd in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Memory_Cross_Project{}, Panel_Action{}}) {
+			fmt.sbprintf(&b, `,"%s":%v`, command_type(cmd), caller_may(caller, cmd))
 		}
 		if scope.web {
 			for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default",
-				"machine_connect", "reveal_in_finder", "add_project", "worktree_cleanup", "worktree_session", "files_set_root",
+				"reveal_in_finder", "worktree_cleanup", "worktree_session", "files_set_root",
 				"memory_list", "memory_curate", "memory_write", "skill_write", "instruction_plan", "instructions_set",
 				"new_shell_tab", "new_claude_session", "changes_open"}) {
 				allowed := web_may_run(id, command_spec(id).who)
@@ -1299,6 +1329,16 @@ uv_tab_reload :: proc(s: ^State, t: ^Tab) -> string {
 	return t.reload.stale ? "changed" : ""
 }
 
+// Mirror status.allowed in workspaces so a tab focus change does not invalidate the Bridge.
+@(private = "file")
+uv_machine_allowed :: proc(b: ^strings.Builder, scope: Ui_View_Scope) {
+	caller := Caller{kind = .UI, web = scope.web, hub = scope.hub}
+	for cmd, i in ([]Command{Machine_Connect{}, Machine_Add{}, Machine_Remove{}, Machine_Rename{}, Machine_Login{}, Machine_Install{}, Machine_Linger{}, Machine_Open_Page{}, Set_Remote_Machines{}, Set_Machines_Reachable{}, Add_Project{}, New_Chat{}, Pi_Handoff{}}) {
+		if i > 0 do strings.write_byte(b, ',')
+		fmt.sbprintf(b, `"%s":%v`, command_type(cmd), caller_may(caller, cmd))
+	}
+}
+
 // Continue this conversation on <machine> (W15; pi_handoff.odin): os's pi session goes to a project
 // of the same folder name on an online machine that takes one, as pi_handoff_targets lists them
 // (over s; whether its transcript file is here the core checks when it is asked). `,"handoff":[...]`:
@@ -1307,26 +1347,23 @@ uv_tab_reload :: proc(s: ^State, t: ^Tab) -> string {
 uv_pi_handoff :: proc(b: ^strings.Builder, s: ^State, os: ^Open_Session) {
 	if !s.settings.remote_machines || len(s.machines) == 0 || os.home || os.machine != 0 || os.pi_session_id == "" do return
 	if id_machine(os.project_id) != 0 do return
-	name := ""
-	for &p in s.projects do if p.id == os.project_id && p.machine == 0 && p.group == .Projects do name = handoff_name(p.cwd)
-	if name == "" do return
+	project: ^Project
+	for &p in s.projects do if p.id == os.project_id && p.machine == 0 && p.group == .Projects do project = &p
+	if project == nil || handoff_name(project.cwd) == "" do return
 	strings.write_string(b, `,"handoff":[`)
-	n := 0
-	for &m in s.machines {
-		if m.status != .Online || !m.pi_handoff do continue
-		for &rp in s.projects {
-			if rp.machine != m.no || id_machine(rp.id) != m.no || rp.group != .Projects || handoff_name(rp.cwd) != name do continue
-			if n >= HANDOFF_MAX do break
-			if n > 0 do strings.write_byte(b, ',')
-			n += 1
-			// pi_handoff's own arguments, then what the row says
+	first := true
+	for target in handoff_project_targets(s, project) {
+		if target.project_id == 0 do continue
+		for &m in s.machines do if m.no == target.machine && m.pi_handoff {
+			if !first do strings.write_byte(b, ',')
+			first = false
 			uv_u(b, `{"project_id":`, os.project_id)
 			uv_s(b, `,"pi_session_id":`, os.pi_session_id)
-			uv_u(b, `,"to_project_id":`, rp.id)
-			uv_s(b, `,"run":`, m.core_run)
-			uv_s(b, `,"folder":`, rp.cwd)
-			uv_u(b, `,"machine":`, m.no)
-			uv_s(b, `,"label":`, strings.concatenate({m.name, " in ", name}, context.temp_allocator))
+			uv_u(b, `,"to_project_id":`, target.project_id)
+			uv_s(b, `,"run":`, target.run)
+			uv_s(b, `,"folder":`, target.folder)
+			uv_u(b, `,"machine":`, target.machine)
+			uv_s(b, `,"label":`, strings.trim_prefix(target.label, "New session on "))
 			strings.write_byte(b, '}')
 		}
 	}
@@ -2066,6 +2103,12 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_u(b, `{"no":`, m.no)
 		uv_s(b, `,"name":`, m.name)
 		uv_s(b, `,"status":`, enum_wire_name(m.status))
+		label, why, raw := machine_status_text(m)
+		uv_s(b, `,"label":`, label)
+		uv_s(b, `,"action":`, machine_action_label(m))
+		if !paths && m.status == .Offline do why, _ = machine_offline_why(m.error, m.name)
+		if why != "" do uv_s(b, `,"why":`, uv_red(why, paths))
+		if paths && raw != "" do uv_s(b, `,"raw":`, raw)
 		uv_s(b, `,"version":`, m.version)
 		uv_s(b, `,"update":`, enum_wire_name(m.update))
 		uv_s(b, `,"os":`, m.os)

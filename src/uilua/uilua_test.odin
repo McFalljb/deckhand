@@ -969,6 +969,14 @@ events_check_gen_and_keep_preset_args :: proc(t: ^testing.T) {
 	eff := headless_effects(&hs)
 	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"resume","args":{"job":1}`), "the current action, its own args: %v", eff)
 	for want in ([]string{`"client":"c1"`, `"ticket":17`, `"provider":"user"`, `"trust":"user"`}) do testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], want), "trusted event attribution %s: %v", want, eff)
+	// Same id and action, different provider: the previous press cannot cross trust levels.
+	prev := &h.profiles[0].prev
+	old := &prev.nodes[find_key(prev, "session:5")]
+	original := old.provider
+	old.provider = prev.nodes[find_key(prev, "toggle")].provider
+	if ok, _ := host_event(h, 0, old.id, "press", "", g1); ok do testing.expect(t, false, "provider changed")
+	old.provider = original
+	host_effects_clear(h)
 	// an unchanged node pressed on the previous generation still works (credit lag)
 	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"press","args":{{"session":99}}}}`, g1, sess))
 	eff = headless_effects(&hs)
@@ -1203,4 +1211,15 @@ bundled_view_cache_invalidates_on_update_and_delete :: proc(t: ^testing.T) {
 	tree = &h.profiles[0].tree
 	probe = find_key(tree, "probe")
 	testing.expect_value(t, uiir.str_get(tree, tree.nodes[probe].text), "none:8")
+}
+
+@(test)
+headless_batch_limit :: proc(t: ^testing.T) {
+	hs: Headless
+	headless_init(&hs)
+	defer headless_destroy(&hs)
+	body := strings.concatenate({`{"action":"send_text","args":{"text":"`, strings.repeat("x", 240*1024, context.temp_allocator), `"}}`}, context.temp_allocator)
+	for _ in 0 ..< 35 do host_effect_fn(&hs.host, "deck.actions.dispatch", body)
+	headless_effects_emit(&hs, 7, "w1", "user", "user")
+	testing.expect(t, len(hs.out) == 1 && len(hs.out[0]) <= FULL_MAX && strings.contains(hs.out[0], `"overflow":true`) && !strings.contains(hs.out[0], "send_text"), "report overflow; never run a partial batch")
 }

@@ -121,12 +121,19 @@ headless_effects_emit :: proc(hs: ^Headless, ticket: json.Integer = 0, client :=
 	json_str(&b, provider)
 	strings.write_string(&b, `,"trust":`)
 	json_str(&b, trust)
+	prefix := strings.builder_len(b)
 	strings.write_string(&b, `,"effects":[`)
 	for e, i in hs.host.effects {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"kind":`)
 		json_str(&b, e.kind)
 		fmt.sbprintf(&b, `,"data":%s}}`, e.json)
+		if strings.builder_len(b) + 4 > FULL_MAX {
+			// The ticket is single-use. Reject the whole batch instead of running a prefix.
+			resize(&b.buf, prefix)
+			strings.write_string(&b, `,"overflow":true,"effects":[`)
+			break
+		}
 	}
 	strings.write_string(&b, "]}")
 	emit(hs, "*", strings.to_string(b))

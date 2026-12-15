@@ -169,12 +169,18 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 	origin: Ui_Event_Origin
 	if type == "ui.event" {
 		origin = ui_supervisor_origin(obj)
-		if origin.provider == "" || len(ui_sup.events) >= 256 {
+		if origin.provider == "" {
 			ui_sup.effects_refused += 1
 			window_link_toast("This control is no longer available. Try again.", true)
 			return
 		}
+		// Keep a sliding window: a missed reply must not wedge all later presses.
 		ui_sup.ticket += 1
+		expired := ui_sup.ticket - 256
+		if old, pending := ui_sup.events[expired]; pending {
+			delete(old.provider)
+			delete_key(&ui_sup.events, expired)
+		}
 		m["ticket"] = ui_sup.ticket
 	}
 	text, err := json.marshal(m, {}, context.temp_allocator)
@@ -595,7 +601,7 @@ ui_supervisor_origin :: proc(o: json.Object) -> Ui_Event_Origin {
 }
 
 @(private = "file")
-ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value) -> string {
+ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, approved: bool) -> string {
 	e, _ := effect.(json.Object)
 	if (e["kind"].(json.String) or_else "") != "deck.actions.dispatch" do return "Unsupported browser effect"
 	d, _ := e["data"].(json.Object)
@@ -610,8 +616,8 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value) -> s
 	case .User:
 		if origin.provider != "user" || !ui_bridge_untrusted_may(id) do return "User UI may not run this action"
 	case .Mod:
-		if mod_id_ok(id) do for m in mods_running_ui() do if m.id == origin.provider && len(m.files) > 0 {
-			return link_web_effect(command_wire_json(Mod_Action{mod_id = m.id, action_id = id}), false)
+		if approved && mod_id_ok(id) {
+			return link_web_effect(command_wire_json(Mod_Action{mod_id = origin.provider, action_id = id}), false)
 		}
 		return "Not an approved mod action"
 	}
@@ -644,6 +650,8 @@ ui_supervisor_effect :: proc(msg: string) {
 		return
 	}
 	effects, ok := o["effects"].(json.Array)
+	// A stale press (e.g. a toggle changed) has no provider and no effects.
+	if ok && len(effects) == 0 && string(o["client"].(json.String) or_else "") == client && (o["provider"].(json.String) or_else "?") == "" && (o["trust"].(json.String) or_else "?") == "" do return
 	if !ok || string(o["client"].(json.String) or_else "") != client ||
 	   string(o["provider"].(json.String) or_else "") != origin.provider ||
 	   string(o["trust"].(json.String) or_else "") != uiir.TRUST_NAMES[origin.trust] {
@@ -651,9 +659,18 @@ ui_supervisor_effect :: proc(msg: string) {
 		window_link_toast("UI event refused. Try again.", true)
 		return
 	}
+	if bool(o["overflow"].(json.Boolean) or_else false) {
+		ui_sup.effects_refused += 1
+		window_link_toast("Too many UI actions. Nothing was run.", true)
+		return
+	}
+	approved := false
+	if origin.trust == .Mod && len(effects) > 0 do for m in mods_running_ui() {
+		if m.id == origin.provider && len(m.files) > 0 do approved = true
+	}
 	for effect in effects {
 		if origin.serial != window_link_serial() || client not_in ui_sup.subscribers do return
-		if why := ui_supervisor_dispatch(origin, effect); why != "" {
+		if why := ui_supervisor_dispatch(origin, effect, approved); why != "" {
 			ui_sup.effects_refused += 1
 			window_link_toast(why, true)
 		}
@@ -685,7 +702,11 @@ ui_supervisor_read :: proc() {
 			client, msg, ok := ui_supervisor_split(line)
 			if !ok do continue
 			if client == "*" {
+				// A command may pump the link, stop the host and clear rbuf, even
+				// starting another host on the same fd before the command returns.
+				starts := ui_sup.starts
 				ui_supervisor_effect(msg)
+				if starts != ui_sup.starts || start > len(ui_sup.rbuf) do return
 				continue
 			}
 			if client not_in ui_sup.subscribers || client != ui_supervisor_client_id() || !window_link_web() do continue

@@ -8,6 +8,7 @@ package core
 // bundled ui/ folder is never looked for outside the install or a repository build.
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -32,8 +33,8 @@ uist_fake :: proc(body: string) -> string {
 }
 
 @(private = "file")
-uist_start :: proc(t: ^testing.T, bin: string) -> bool {
-	ui_sup = Ui_Supervisor{stdin_fd = -1, stdout_fd = -1, keepalive_fd = -1, bin_override = bin, dir_override = #directory + "/../../ui"}
+uist_start :: proc(t: ^testing.T, bin: string, data := "") -> bool {
+	ui_sup = Ui_Supervisor{stdin_fd = -1, stdout_fd = -1, keepalive_fd = -1, bin_override = bin, data_override = data, dir_override = #directory + "/../../ui"}
 	err := ui_supervisor_start()
 	testing.expectf(t, err == "", "starts: %s", err)
 	return err == ""
@@ -160,8 +161,10 @@ ui_supervisor_unsubscribes_a_dropped_link :: proc(t: ^testing.T) {
 	if !uist_start(t, bin) do return
 	defer ui_supervisor_stop()
 	ui_sup.subscribers[strings.clone("w77")] = true
+	ui_sup.events[1] = {77, strings.clone("deckhand"), .Bundled}
 	ui_supervisor_link_check() // no browser link now: w77 went
 	testing.expect_value(t, len(ui_sup.subscribers), 0)
+	testing.expect_value(t, len(ui_sup.events), 0)
 	got := uist_input(out, `"client":"w77"`)
 	testing.expectf(t, strings.contains(got, `{"type":"ui.unsubscribe","client":"w77"}`), "the host is told: %q", got)
 }
@@ -465,6 +468,39 @@ ui_supervisor_stamp_sees_the_deepest_mod_folder :: proc(t: ^testing.T) {
 	testing.expect(t, ui_supervisor_stamp() != before, "a file rewritten in place in the deepest folder moves the stamp")
 }
 
+@(private = "file")
+uist_send :: proc(t: ^testing.T, end: cw.Mem_End, msg: string) {
+	testing.expect(t, cw.mem_send(end, cw.JSON_CHANNEL, .Data, transmute([]u8)msg) == .None)
+	window_link_pump()
+}
+
+@(private = "file")
+uist_read_full :: proc(t: ^testing.T, end: cw.Mem_End) -> string {
+	for i in 0 ..< 100 {
+		ui_supervisor_flush()
+		pfd := posix.pollfd{fd = ui_sup.stdout_fd, events = {.IN}}
+		if posix.poll(&pfd, 1, 30) > 0 do ui_supervisor_read()
+		for {
+			f, err := cw.mem_recv(end, context.temp_allocator)
+			if err != .None do break
+			if json_path(string(f.payload), "type") == "ui.full" do return string(f.payload)
+		}
+	}
+	testing.expect(t, false, "the host sent a full")
+	return ""
+}
+
+@(private = "file")
+uist_press :: proc(t: ^testing.T, end: cw.Mem_End, key: string) {
+	tree, err := uiir.decode_full(uist_read_full(t, end), context.temp_allocator)
+	if !testing.expect(t, err == "", err) do return
+	for n in tree.nodes do if uiir.str_get(&tree, n.key) == key {
+		uist_send(t, end, fmt.tprintf(`{{"type":"ui.event","client":"w999","provider":"other","trust":"mod","gen":%d,"node":"0x%x","event":"press"}}`, tree.generation, u64(n.id)))
+		return
+	}
+	testing.expectf(t, false, "missing %s (root %s)", key, uiir.str_get(&tree, tree.nodes[tree.root].key))
+}
+
 // The actual bundled Bridge, over both pipes: ui.intent("open") dispatches set_focus. A
 // second full is a barrier: all of the host's effects for the press have arrived by then.
 @(test)
@@ -482,45 +518,58 @@ ui_supervisor_browser_intent :: proc(t: ^testing.T) {
 	defer ui_supervisor_stop()
 	sub := `{"type":"ui.subscribe","root":"deckhand.bridge","profile":"desktop"}`
 	phone := `{"type":"ui.subscribe","root":"deckhand.bridge","profile":"compact"}`
-	send :: proc(t: ^testing.T, end: cw.Mem_End, msg: string) {
-		testing.expect(t, cw.mem_send(end, cw.JSON_CHANNEL, .Data, transmute([]u8)msg) == .None)
-		window_link_pump()
-	}
-	read_full :: proc(t: ^testing.T, end: cw.Mem_End) -> string {
-		for i in 0 ..< 100 {
-			ui_supervisor_flush()
-			pfd := posix.pollfd{fd = ui_sup.stdout_fd, events = {.IN}}
-			if posix.poll(&pfd, 1, 30) > 0 do ui_supervisor_read()
-			for {
-				f, err := cw.mem_recv(end, context.temp_allocator)
-				if err != .None do break
-				if json_path(string(f.payload), "type") == "ui.full" do return string(f.payload)
-			}
-		}
-		testing.expect(t, false, "the host sent a full")
-		return ""
-	}
-	press :: proc(t: ^testing.T, end: cw.Mem_End, key: string) {
-		tree, err := uiir.decode_full(read_full(t, end), context.temp_allocator)
-		if !testing.expect(t, err == "", err) do return
-		for n in tree.nodes do if uiir.str_get(&tree, n.key) == key {
-			send(t, end, fmt.tprintf(`{{"type":"ui.event","client":"w999","provider":"other","trust":"mod","gen":%d,"node":"0x%x","event":"press"}}`, tree.generation, u64(n.id)))
-			return
-		}
-		testing.expectf(t, false, "missing %s", key)
-	}
-	send(t, end, sub)
-	press(t, end, "open:fleet")
-	send(t, end, phone)
-	press(t, end, "menu")
+	uist_send(t, end, sub)
+	// A host which missed the last 256 tickets must not wedge every subsequent press.
+	for i in 1 ..= 256 do ui_sup.events[json.Integer(i)] = {window_link_serial(), strings.clone("deckhand"), .Bundled}
+	ui_sup.ticket = 256
+	uist_press(t, end, "open:fleet")
+	uist_send(t, end, phone)
+	uist_press(t, end, "menu")
 	testing.expect_value(t, state.focus_widget, "fleet")
-	send(t, end, phone)
-	press(t, end, "open:bell")
-	send(t, end, phone)
-	read_full(t, end)
+	uist_send(t, end, phone)
+	uist_press(t, end, "open:bell")
+	uist_send(t, end, phone)
+	uist_read_full(t, end)
 	testing.expect_value(t, state.focus_widget, "notifications")
-	testing.expect_value(t, len(ui_sup.events), 0)
+	testing.expect(t, 1 not_in ui_sup.events && 2 not_in ui_sup.events && 3 not_in ui_sup.events)
 	testing.expect_value(t, ui_sup.effects_refused, 0)
+	uist_send(t, end, `{"type":"ui.unsubscribe"}`)
+	testing.expect_value(t, len(ui_sup.events), 0)
+}
+
+// Press a component from a real user file or approved mod in the host's package.
+@(private)
+uist_press_component :: proc(t: ^testing.T, data, component, key: string) -> int {
+	end, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return -1
+	defer core_detach_window()
+	window_link_for_test().web = true
+	saved := ui_sup
+	defer ui_sup = saved
+	defer uist_free()
+	if !uist_start(t, #directory + "/../../build/deckhand-ui-host", data) do return -1
+	defer ui_supervisor_stop()
+	sub := fmt.tprintf(`{{"type":"ui.subscribe","root":"%s","profile":"desktop"}}`, component)
+	uist_send(t, end, sub)
+	uist_press(t, end, key)
+	uist_send(t, end, sub)
+	uist_read_full(t, end)
+	return ui_sup.effects_refused
+}
+
+@(test)
+ui_supervisor_user_intents :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := tk_dir(t, "user-intents")
+	file := fmt.tprintf("%s/ui/components/sample.lua", dir)
+	testing.expect(t, tk_write(file, `return ui.component{id="user.sample", render=function() return ui.row{key="sample",
+		ui.button{key="allowed", on_press=ui.intent("ok")}, ui.button{key="denied", on_press=ui.intent("no")}} end,
+		intents={ok=function() deck.actions.dispatch(deck.act("set_focus", {widget="fleet"})) end,
+		no=function() deck.actions.dispatch(deck.act("setup_sheet", {open=true})) end}}`))
+	testing.expect_value(t, uist_press_component(t, dir, "user.sample", "allowed"), 0)
+	testing.expect_value(t, state.focus_widget, "fleet")
+	testing.expect_value(t, uist_press_component(t, dir, "user.sample", "denied"), 1)
+	testing.expect_value(t, state.focus_widget, "fleet")
 }
 
 // Even a syntactically valid effect must match a live, unused event. The user's file may
@@ -550,6 +599,13 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 	user := line(client, "user", "user", filter)
 	ui_supervisor_effect(user) // no event
 	testing.expect_value(t, ui_sup.effects_refused, 1)
+	ui_sup.events[1] = {l.serial, strings.clone("user"), .User}
+	ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"","trust":"","effects":[]}}`, client))
+	_, stale := cw.mem_recv(end, context.temp_allocator)
+	testing.expect(t, stale != .None && 1 not_in ui_sup.events, "a stale press is silent")
+	ui_sup.events[1] = {l.serial + 1, strings.clone("user"), .User}
+	ui_supervisor_effect(user)
+	testing.expect_value(t, ui_sup.effects_refused, 2)
 	for tc in ([]struct{provider: string, trust: uiir.Trust, msg: string}{
 		{"user", .User, line(client, "user", "user", close)},
 		{"user", .User, line(client, "user", "user", `{"action":"setup_sheet","args":{"open":true}}`)},
@@ -583,4 +639,30 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 	before := ui_sup.effects_refused
 	ui_supervisor_effect(ask) // replay
 	testing.expect_value(t, ui_sup.effects_refused, before + 1)
+}
+
+// Simulate the nested pump stopping the host during a refused command's toast.
+@(test)
+ui_supervisor_nested_stop :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	saved := ui_sup
+	defer ui_sup = saved
+	_, attached := core_attach_window(proc() {
+		window_link_for_test().on_frames = nil
+		ui_supervisor_stop()
+	})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	window_link_for_test().web = true
+	client := ui_supervisor_client_id()
+	bin := uist_fake(strings.concatenate({`printf '*\t{"type":"ui.effect","ticket":1,"client":"`, client, `","provider":"deckhand","trust":"bundled","effects":[{"kind":"deck.actions.dispatch","data":{"action":"set_notify","args":{"on":true}}}]}\n'; exec cat >/dev/null`}, context.temp_allocator))
+	defer os.remove(bin)
+	defer uist_free()
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	ui_sup.subscribers[strings.clone(client)] = true
+	ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled}
+	pfd := posix.pollfd{fd = ui_sup.stdout_fd, events = {.IN}}
+	if posix.poll(&pfd, 1, 2000) > 0 do ui_supervisor_read()
+	testing.expect(t, !ui_supervisor_running() && len(ui_sup.rbuf) == 0)
 }

@@ -1336,13 +1336,15 @@ mod_ui_files_covered_by_approval_and_drift :: proc(t: ^testing.T) {
 	ui := Caller{kind = .UI}
 	toml := mh_toml("uimod")
 	lua := "deck.log('hi')\n"
-	panel := "return ui.component{id = \"uimod.panel\", render = function() return ui.text{\"Mine\"} end}\n"
+	panel := `return ui.component{id="uimod.panel", render=function() return ui.row{key="panel",ui.button{key="run", on_press=ui.intent("run")}} end,
+		intents={run=function() deck.actions.dispatch(deck.act("set_focus", {widget="fleet",mod_id="plain"})) end}}`
+	row := `return ui.component{id="uimod.row",render=function() return ui.text{"ok"} end}`
 	mod_dir := fmt.tprintf("%s/mods/uimod", fx.dir)
 	mh_write_disk_mod(fx.dir, "uimod", toml, lua)
 	mh_write_disk_mod(fx.dir, "plain", mh_toml("plain"), lua)
 	os.make_directory_all(fmt.tprintf("%s/ui/sub", mod_dir))
 	testing.expect(t, tk_write(fmt.tprintf("%s/ui/panel.lua", mod_dir), panel))
-	testing.expect(t, tk_write(fmt.tprintf("%s/ui/sub/row.lua", mod_dir), "return 1\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/ui/sub/row.lua", mod_dir), row))
 	testing.expect(t, tk_write(fmt.tprintf("%s/ui/notes.txt", mod_dir), "not loaded, not hashed"))
 	mh_cold_restart(fx.dir, dial = .Strict)
 	r := mod_host.mods["uimod"]
@@ -1363,7 +1365,7 @@ mod_ui_files_covered_by_approval_and_drift :: proc(t: ^testing.T) {
 	testing.expect(t, ok && m.caps == {.Display}, "approved and unchanged: its UI files load, with its approved caps")
 	testing.expect_value(t, len(m.files), 2)
 	if len(m.files) == 2 {
-		testing.expect(t, m.files[0] == {"panel.lua", panel} && m.files[1] == {"sub/row.lua", "return 1\n"}, "the approved bytes, sorted")
+		testing.expect(t, m.files[0] == {"panel.lua", panel} && m.files[1] == {"sub/row.lua", row}, "the approved bytes, sorted")
 	}
 	_, pok := running("plain")
 	testing.expect(t, pok, "a mod without ui/ runs (no files)")
@@ -1371,25 +1373,13 @@ mod_ui_files_covered_by_approval_and_drift :: proc(t: ^testing.T) {
 	// A click from the approved UI raises only that mod's action, ignoring a command's
 	// arguments and even a second mod id supplied by the handler.
 	{
-		_, attached := core_attach_window(proc() {})
-		if !testing.expect(t, attached) do return
-		defer core_detach_window()
-		window_link_for_test().web = true
-		saved := ui_sup
-		defer ui_sup = saved
-		ui_sup = {}
-		defer delete(ui_sup.events)
-		defer delete(ui_sup.subscribers)
-		client := ui_supervisor_client_id()
-		ui_sup.subscribers[client] = true
-		ui_sup.events[1] = {window_link_serial(), strings.clone("uimod"), .Mod}
 		mh_sec_seen_action = false
 		prev := window.test_event
 		defer window.test_event = prev
 		window.test_event = proc(ev: Event) {
 			if a, ok := ev.(Mod_Action_Event); ok do mh_sec_seen_action = a.mod_id == "uimod" && a.action_id == "set_focus"
 		}
-		ui_supervisor_effect(fmt.tprintf(`{{"v":1,"type":"ui.effect","ticket":1,"client":"%s","provider":"uimod","trust":"mod","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"set_focus","args":{{"widget":"fleet","mod_id":"plain"}}}}}}]}}`, client))
+		testing.expect_value(t, uist_press_component(t, fx.dir, "uimod.panel", "run"), 0)
 		testing.expect(t, mh_sec_seen_action && state.focus_widget != "fleet", "only mod.action as uimod")
 	}
 

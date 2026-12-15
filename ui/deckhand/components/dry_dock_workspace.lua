@@ -111,9 +111,7 @@ return ui.component{
 	select = function(v)
 		local ws = v.workspaces or {}
 		local selected = ws.selected or 0
-		local client = v.client or {}
-		local local_window = (client.caps or {}).local_window
-		if local_window == nil then local_window = client.platform ~= "web" end
+		local local_window = v.client.caps.local_window == true
 		for _, d in ipairs(ws.docks or {}) do if selected > 0 and d.project == selected then
 			return {docks = ws.docks, dock = d, add_dock = ((v.status or {}).allowed or {}).add_project == true, mode = (v.status or {}).left_tab,
 				host = not local_window and ((ws.host or "") ~= "" and ws.host or "Deckhand host") or nil}

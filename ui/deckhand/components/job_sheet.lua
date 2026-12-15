@@ -201,10 +201,7 @@ return ui.component{
 	state = {schema = 2, defaults = {request = 0, loaded = 0}, persist = {"request", "loaded"}, retain = {"draft", "place", "sent"}},
 	select = function(v)
 		local w, status = v.window or {}, v.status or {}
-		local client = v.client or {}
-		local local_window = (client.caps or {}).local_window
-		if local_window == nil then local_window = client.platform ~= "web" end
-		web = not local_window
+		web = v.client.caps.local_window ~= true
 		local r, req = w.last_result or {}, w.request or {}
 		local folders, owners, items = {}, {}, {}
 		for _, x in ipairs((v.workspaces or {}).items or {}) do folders[x.id] = x.cwd end

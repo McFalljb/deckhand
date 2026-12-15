@@ -160,9 +160,8 @@ return ui.component{
 	state = {schema = 1, defaults = {creating = false, narrow = 0, harness = "pi", pick = {}}},
 	select = function(v)
 		local a = (v.agents or {}).access or {}
-		local t, client = v.tools or {}, v.client or {}
-		local local_window = (client.caps or {}).local_window
-		if local_window == nil then local_window = client.platform ~= "web" end
+		local t = v.tools or {}
+		local local_window = v.client.caps.local_window == true
 		return {
 			grants = a.grants or {}, groups = a.groups or {}, propose_only = a.propose_only or {}, error = a.error,
 			web = not local_window, project = type(t.project) == "table" and t.project or nil,

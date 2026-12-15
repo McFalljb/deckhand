@@ -328,9 +328,8 @@ return ui.component{
 	slot = "workspace.jobs", -- deckhand.work's Jobs mode (Atlas › Jobs places it too)
 	state = {schema = 1, defaults = {folded = {}, scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}, retain = {"query", "open", "detail", "filter", "folded"}},
 	select = function(v)
-		local j, client = v.jobs or {}, v.client or {}
-		local local_window = (client.caps or {}).local_window
-		if local_window == nil then local_window = client.platform ~= "web" end
+		local j = v.jobs or {}
+		local local_window = v.client.caps.local_window == true
 		local st = v.status or {}
 		local project, label, back = st.session_project or 0, "", "Back to desk"
 		if st.session_project == nil or st.left_tab == "all_jobs" then

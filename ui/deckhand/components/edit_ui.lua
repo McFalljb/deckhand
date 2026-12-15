@@ -167,9 +167,7 @@ return ui.component{
 	state = {schema = 1, defaults = {query = "", filter = "all"}, persist = {"filter"}, retain = {"open", "query"}},
 	select = function(v)
 		local s = deck.ui.inspect() or {}
-		local c = v.client or {}
-		local local_window = (c.caps or {}).local_window
-		if local_window == nil then local_window = c.platform ~= "web" end
+		local local_window = v.client.caps.local_window == true
 		return {
 			components = s.components or {}, conflicts = s.conflicts or {}, diagnostics = s.diagnostics or {},
 			broken = s.broken or {}, themes = s.themes or {}, active_theme = s.active_theme or "",

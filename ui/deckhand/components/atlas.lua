@@ -310,9 +310,7 @@ return ui.component{
 		tier = "all", kind = "all", dismissed = false}, persist = {"section", "seen"}},
 	select = function(v)
 		local a, w = v.atlas or {}, v.window or {}
-		local client = v.client or {}
-		local local_window = (client.caps or {}).local_window
-		if local_window == nil then local_window = client.platform ~= "web" end
+		local local_window = v.client.caps.local_window == true
 		local status, desk = a.status or {}, v.status or {}
 		local back = "Back to desk"
 		for _, s in ipairs((v.sessions or {}).open or {}) do

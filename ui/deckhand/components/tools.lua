@@ -240,7 +240,7 @@ local function overview(p, st, compact)
 			ui.icon{key = "icon", name = w.dock and "anchor" or "folder", fg = w.dock and "dock_accent" or "text_secondary"},
 			ui.column{key = "workspace", gap = 4, w = "grow",
 				ui.row{key = "title", gap = 8, align = "center",
-					ui.text{key = "name", w.label, weight = "medium", clip = true, w = "grow"}, ui.text{key = "state", state}},
+					ui.text{key = "name", w.label, weight = "medium", elide = "end", w = "grow"}, ui.text{key = "state", state}},
 				ui.text{key = "host", host .. (source ~= "" and " · " .. source or ""), tone = "secondary", wrap = true}}}
 	end
 	-- Search and filter the full registry, but resolve counts and construct
@@ -296,7 +296,7 @@ local function overview(p, st, compact)
 			N(ui.scroll, {key = "contents", grow = 1, pad = 16, gap = 12},
 				ui.text{key = "kind", (w.kind .. " · " .. w.host):upper(), tone = "secondary"},
 				ui.text{key = "name", w.label, role = "heading", weight = "semibold", wrap = true},
-				w.path and ui.text{key = "path", w.path, w = "grow", wrap = true, tone = "secondary"},
+				w.path and ui.text{key = "path", w.path, w = "grow", elide = "middle", tone = "secondary"},
 				kit.card{key = "card", w = "grow",
 					ui.text{key = "total", label, weight = "semibold", wrap = true}, ui.text{key = "summary", summary, tone = "secondary", wrap = true}},
 				w.id > 0 and w.machine == 0 and kit.button{key = "manage", w = "100%", disabled = not editable, label = not managing and "Manage tools →" or st.only and "All tools" or "Done", intent = "primary",
@@ -365,7 +365,7 @@ local function master(p, st, t, project, active)
 		ui.row{key = "head", gap = 8, align = "center",
 			ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "text_secondary"},
 			ui.column{key = "title", gap = 4, w = "grow",
-				ui.text{key = "name", t.name, weight = "medium", clip = true},
+				ui.text{key = "name", t.name, weight = "medium", elide = "end"},
 				ui.text{key = "scope", (KIND_NAMES[t.kind] or t.kind) .. " · " .. (t["local"] and "Project" or "Global"), tone = "secondary", wrap = true}},
 			t.locked and ui.badge{key = "locked", "Locked", tone = "secondary"} or not r.on and t.global and ui.text{key = "indicator", "Off", tone = "secondary"} or false},
 		project and ui.row{key = "status", gap = 8, wrap = true,
@@ -536,9 +536,7 @@ return ui.component{
 		local fw = (v.status or {}).focus_widget
 		local settings = fw == "settings" or fw == "settings_tools"
 		local project = type(t.project) == "table" and t.project or nil
-		local client = v.client or {}
-		local local_user = (client.caps or {}).local_window
-		if local_user == nil then local_user = client.platform == "macos" end
+		local local_user = v.client.caps.local_window == true
 		for _, r in ipairs(s.items or {}) do
 			if (r.ext or "") ~= "" and type(r.value) == "boolean" then exts[r.ext] = r.value end
 		end

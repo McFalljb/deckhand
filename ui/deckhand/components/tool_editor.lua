@@ -278,7 +278,7 @@ local function editor(p, st, ctx)
 				unsupported and ui.text{key = "unsupported", unsupported, tone = "waiting", wrap = true, pad = {4, 12}} or false,
 				incomplete and ui.text{key = "incomplete", "Choose a harness and project or explicitly select All.", tone = "waiting", wrap = true, pad = {4, 12}} or false,
 				scope_save and x.scope_invalid and not saved and ui.text{key = "invalid", "Scope unreadable. Choose both filters again. Saving replaces all scope rules, including model filters.", wrap = true, tone = "waiting", pad = {4, 12}} or false,
-				compact and ui.text{key = "path", path, clip = true, fg = "hi"} or false,
+				compact and ui.text{key = "path", path, elide = "middle", tone = "secondary"} or false,
 				not r.ok and ui.text{key = "error", r.error or "Could not edit this file", tone = "error", wrap = true, pad = 10} or false,
 				long and dirty and ui.text{key = "limit", "Shorten this draft to save it here.", tone = "waiting"} or false,
 				body,
@@ -299,9 +299,7 @@ return ui.component{
 	id = "deckhand.tool_editor",
 	state = {schema = 2, defaults = {}, retain = {"closed", "seq", "changes", "page_seq", "page", "submitted", "saving", "operation", "preview", "search_seq", "search"}},
 	select = function(v)
-		local client = v.client or {}
-		local local_user = (client.caps or {}).local_window
-		if local_user == nil then local_user = client.platform == "macos" end
+		local local_user = v.client.caps.local_window == true
 		local reply = local_user and (v.window or {}).last_result or {}
 		local file = (reply.data or {}).edit
 		if not local_user then last_read = nil

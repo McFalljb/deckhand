@@ -759,7 +759,7 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	if err != nil do return "Invalid UI action arguments"
 	if id == "search_chats" {
 		if origin.trust != .Bundled do return "Only bundled Chats can search"
-		cmd, why := parse_command_ui(string(text), context.temp_allocator)
+		cmd, why := link_web_command(string(text))
 		if why != "" do return why
 		chat_search_delay(&ui_sup.chat_timer, cmd.(Search_Chats))
 		return ""

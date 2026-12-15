@@ -1272,6 +1272,14 @@ link_web_effect :: proc(raw: string, user_file: bool, save_serial := u64(0)) -> 
 	return ""
 }
 
+// A browser command the supervisor holds back (debounced Chats search): parsed through the
+// link's one door, as the browser, never by the supervisor itself.
+@(private)
+link_web_command :: proc(raw: string) -> (Command, string) {
+	if !window_link_web() do return {}, "No browser attached"
+	return link_parse_command(raw, link_command_caller(nil), false)
+}
+
 @(private)
 ui_supervisor_chat_tick :: proc() {
 	if !chat_search_due(&ui_sup.chat_timer) || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return

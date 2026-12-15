@@ -134,9 +134,15 @@ dead_tab_open_restarts :: proc(t: ^testing.T) {
 	core.run_command(core.Focus_Session{session = sess}, D_UI)
 	_, tb, _ := core.find_tab(tab)
 	testing.expect_value(t, tb.status, core.Tab_Status.Exited)
-	// The stock session row sends focus_session. Only the trusted window path can request reopening.
+	// Only the trusted window path can request reopening, and only for an explicit open gesture.
 	b := UI_Host_Bridge{cfg = {platform = "macos", run = proc(cmd: core.Command) -> core.Result {return core.run_command(cmd, D_UI)}}}
+	// A bundled focus without the flag (IDE → Session, Handoff View here, a notification) keeps the exit output.
 	ok, why := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = "focus_session", args = core.command_wire_json(core.Focus_Session{session = sess})})
+	testing.expect(t, ok, why)
+	_, tb, _ = core.find_tab(tab)
+	testing.expect_value(t, tb.status, core.Tab_Status.Exited)
+	// The stock session row sends focus_session with reopen = true (sidebar.lua): that restarts.
+	ok, why = ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = "focus_session", args = fmt.tprintf(`{{"session":%d,"reopen":true}}`, sess)})
 	testing.expect(t, ok, why)
 	_, tb, _ = core.find_tab(tab)
 	testing.expect_value(t, tb.status, core.Tab_Status.Running)

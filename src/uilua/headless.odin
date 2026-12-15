@@ -52,6 +52,7 @@ Headless :: struct {
 headless_init :: proc(hs: ^Headless, allocator := context.allocator) {
 	hs^ = {}
 	host_init(&hs.host, allocator)
+	hs.host.local_window = false
 	hs.clients = make([dynamic]Client, allocator)
 	hs.out = make([dynamic]string, allocator)
 }

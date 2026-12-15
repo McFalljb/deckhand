@@ -1367,9 +1367,12 @@ client_local_window :: proc(t: ^testing.T) {
 	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		testing.expect(t, strings.contains(client_json(&hs.host, profile), `"local_window":false`))
 	}
-	window := Host{platform = "macos", local_window = true}
+	window: Host
+	host_init(&window)
+	defer host_destroy(&window)
 	testing.expect(t, strings.contains(client_json(&window, PROFILE_DESKTOP), `"local_window":true`))
 	testing.expect(t, strings.contains(client_json(&window, PROFILE_COMPACT), `"local_window":false`))
-	window.platform = "web"
+	delete(window.platform)
+	window.platform = strings.clone("web")
 	testing.expect(t, strings.contains(client_json(&window, PROFILE_DESKTOP), `"local_window":false`))
 }

@@ -162,7 +162,7 @@ Host :: struct {
 	light:        bool,
 	root:         string,
 	platform:     string,
-	local_window: bool, // set only by the native bridge, never by a headless host
+	local_window: bool, // native by default; cleared by headless_init
 	state_store:  map[string]Stored_State,
 	effects:      [dynamic]Effect,
 	job_submit:   uiir.Node_Id, // one outstanding Create/Save, tied to its bundled instance
@@ -204,6 +204,7 @@ host_init :: proc(h: ^Host, allocator := context.allocator) {
 	h.look = strings.clone(DEFAULT_LOOK)
 	h.root = strings.clone(DEFAULT_ROOT)
 	h.platform = strings.clone("macos")
+	h.local_window = true
 	h.profiles[PROFILE_DESKTOP].active = true
 }
 

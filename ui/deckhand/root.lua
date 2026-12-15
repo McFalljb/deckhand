@@ -129,7 +129,7 @@ local function rails(p)
 	local right_weight = math.max(240, 281.5 + p.right_width - 320)
 	local rest = p.left and 1396 - left_weight or 1396
 	local right = p.right and not p.global
-	local body = ui.column{key = "work", grow = right and rest - right_weight or rest, min_w = 320, bg = "bg",
+	local body = ui.column{key = "work", grow = right and rest - right_weight or rest, h = p.mac and (p.left or right) and "100%" or nil, min_w = 320, bg = "bg",
 		ui.use("deckhand.update_bar", {key = "update_bar"}),
 		ui.use("deckhand.handoff", {key = "handoff"}),
 		not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
@@ -143,7 +143,7 @@ local function rails(p)
 		},
 	}
 	if right then
-		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, min_w = 560, body,
+		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, h = p.mac and p.left and "100%" or nil, min_w = 560, body,
 			on_change = p.mac and ui.intent("resize", {side = "right", width = p.right_width}) or nil,
 			on_toggle = p.mac and deck.act("set_layout", {right_width = 320}) or nil,
 			ui.slot("workspace.inspector", {key = "inspector", grow = right_weight, min_w = 240, bg = "rail",

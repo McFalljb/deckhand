@@ -235,6 +235,8 @@ assert_not_files util.c
 assert_not_files new.txt
 assert_state pending_confirmations.# 0
 assert_toast Moved 2 items to the Trash
+assert_node file_ops/undo_batch Undo Trash
+assert_focused file_ops/undo_batch
 key z cmd
 eventually
 assert_files   new.txt\n  util.c\n
@@ -248,15 +250,22 @@ assert_files src/\n  app.c\n
 shot files/reveal
 # ---- fuzzy over the project's paths
 clicknode explorer/find
+eventually
+assert_focused explorer/find
 type utl
-wait 300
+eventually
+assert_node explorer/find utl
 key enter
 eventually
+assert_state files.filter utl
 assert_files src/util.c\n
 shot files/filter
+assert_focused explorer/find
 key a cmd
 key backspace
-wait 300
+eventually
+assert_node explorer/find -
+assert_focused explorer/find
 key enter
 eventually
 assert_state files.filter 
@@ -273,6 +282,7 @@ eventually
 assert_files   f9999.txt\n
 assert_node pages/page 0 1 / 21
 assert_node path:huge%2Ff0.txt f0.txt
+shot files/huge-start
 # real frames: the wheel over the list, 20 steps
 cpu_begin
 scrollnode project_scroll -30

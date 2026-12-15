@@ -245,7 +245,7 @@ local function explorer(p, st, doc)
 			marks[#marks + 1] = d.preview and "Preview" or "Pinned"
 			rows[#rows + 1] = ui.tree_item{key = "file:" .. d.tab, label = d.name ~= "" and d.name or d.title,
 				icon = d.kind == "markdown" and "file_doc" or "file_code", desc = table.concat(marks, " · "), selected = d.doc ~= 0 and d.doc == doc,
-				on_press = ui.intent("open", {active = p.active, doc = d.doc, tab = d.tab})}
+				on_press = ui.intent("open", {active = p.active, doc = d.doc, tab = d.tab, reveal = p.live and not p.web})}
 		end
 	end
 	for _, o in ipairs(p.open) do
@@ -375,7 +375,7 @@ return ui.component{
 			if d.doc ~= 0 then
 				tabs[#tabs + 1] = ui.tab{key = "tab:" .. d.tab, label = (d.name ~= "" and d.name or d.title) .. (d.dirty and " •" or ""),
 					active = d.tab == tab, icon = d.kind == "markdown" and "file_doc" or "file_code", h = 36, max_w = 160, clip = true,
-					on_press = ui.intent("open", {active = p.active, doc = d.doc, tab = d.tab})}
+					on_press = ui.intent("open", {active = p.active, doc = d.doc, tab = d.tab, reveal = p.live and not p.web})}
 				tabs[#tabs + 1] = ui.button{key = "close:" .. d.tab, icon = "close", h = 24, w = 22, pad = {0, 4}, tone = "muted",
 					on_press = deck.act("close_tab", {tab_id = d.tab})}
 			end
@@ -407,7 +407,10 @@ return ui.component{
 		find = function(st, a) st.find = a.value or "" end,
 		open = function(st, a)
 			st.doc, st.tab, st.opened_from = a.doc or 0, a.tab or 0, a.active
-			if st.tab ~= 0 then deck.actions.dispatch(deck.act("focus_tab", {tab_id = st.tab})) end
+			if st.tab ~= 0 then
+				deck.actions.dispatch(deck.act("focus_tab", {tab_id = st.tab}))
+				if a.reveal then deck.actions.dispatch{kind = "native", action = "files_reveal_active", args = {}} end
+			end
 		end,
 		changes = function(st, a)
 			deck.actions.dispatch(deck.act("changes_open", a))

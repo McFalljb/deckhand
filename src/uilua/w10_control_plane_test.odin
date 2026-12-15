@@ -155,7 +155,7 @@ W10_TOOLS :: `{"actions":[],"kinds":["skills","subagents","prompts","extensions"
  "links":[{"project":1,"label":"deckhand","template":"base","mode":"live","pinned_rev":0,"applied_rev":2,"overrides":[{"id":"skill:review","mode":"off"}],
   "preview":{"rev":2,"items":[{"id":"skill:review","mode":"on","status":"overridden_locally","reason":"a local choice"},{"id":"subagent:worker","mode":"on","status":"applies"},{"id":"mcp:claude:github","mode":"on","status":"unmanaged"},{"id":"gone:x","mode":"on","status":"missing"},{"id":"extension:guardrails","mode":"on","status":"blocked"}],"removed":[]}},
   {"project":2,"label":"harbor","template":"lean","mode":"pinned","pinned_rev":1,"applied_rev":1,"overrides":[],"preview":{"rev":1,"items":[],"removed":[]}}]},
-"instructions":{"shared":{"doc":77,"dirty":true,"present":true},"plans":[
+"instructions":{"shared":{"doc":77,"path":"/shared/AGENTS.md","dirty":true,"present":true},"plans":[
  {"harness":"pi","apply":"reload","evidence":"fresh","change_id":12,"conflicts":[],"layers":[
   {"kind":"native_unmanaged","delivery":"native","reason":"unmanaged: the harness reads it itself","present":true,"name":"AGENTS.md"},
   {"kind":"shared","delivery":"managed","present":true,"name":"AGENTS.md"},
@@ -477,8 +477,17 @@ w10_settings_edits_instructions_inline :: proc(t: ^testing.T) {
 	testing.expectf(t, n.kind == .Surface && n.surface.kind == .Editor && n.surface.view_kind == 2 && n.surface.view == 77 && .Mirror not_in n.flags,
 		"an interactive editor surface on doc 77: %v", n.surface)
 	testing.expect(t, has(texts_in(tr, "editor", "dirty"), "Unsaved"), "the dirty state shows")
+	testing.expect(t, effect_has(&h, `"action":"open_file"`, `"path":"/shared/AGENTS.md"`, `"background":true`), "open in the background, not in the workspace")
+	testing.expect(t, first_key(tr, "context") != 0, "desktop shows the editing context")
 	press(t, &h, 0, find_in(tr, "editor", "save"), "save")
-	testing.expectf(t, effect_has(&h, `"action":"doc_save"`, `"doc_id":77`), "save: %v", h.effects[:])
+	testing.expectf(t, effect_has(&h, `"action":"instructions_finish"`, `"doc_id":77`, `"close":false`), "save: %v", h.effects[:])
+	press(t, &h, 0, find_in(tr, "editor", "back"), "back")
+	testing.expect(t, .Disabled in tr.nodes[find_in(tr, "confirm", "discard")].flags, "cannot discard changes made before Settings opened")
+	press(t, &h, 0, find_in(tr, "confirm", "save"), "save before leaving")
+	h.view_rev += 1
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"instructions_finish","ok":false,"error":"changed on disk"}}`))
+	host_update(&h)
+	testing.expect(t, first_key(tr, "shared-editor") != 0 && has(texts_in(tr, "editor", "error"), "changed on disk"), "a refused save leaves the same document open")
 }
 
 @(test)

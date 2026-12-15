@@ -937,6 +937,31 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 	case "ui_safe_mode_off":
 		uilua.host_clear_safe_mode(&b.host)
 		ui_bridge_request_reload(b)
+	case "instructions_finish":
+		// Use the same flush, revision and refusal handling as the editor's Save.
+		// A failed operation must not dismiss Settings or mark the document clean.
+		if b.cfg.platform == "web" || !ui_bridge_instructions_modal(b) do return "not the local Instructions editor"
+		o, _ := args.(json.Object)
+		doc := u64(o["doc_id"].(json.Integer) or_else 0)
+		path, _ := o["path"].(json.String)
+		discard, _ := o["discard"].(json.Boolean)
+		close, _ := o["close"].(json.Boolean)
+		e := instructions_editor(doc)
+		why := ""
+		if e == nil || e.path != string(path) {
+			why = "The instruction document is no longer open."
+		} else if discard {
+			why = doc_win_reload(e)
+		} else {
+			why = doc_win_save(e)
+		}
+		if why == "" {
+			if current := instructions_editor(doc); current == nil || editor_dirty(current) do why = "The document changed again. Review it before leaving."
+		}
+		if why == "" && close {
+			if r := ui_bridge_run(b, core.Set_Focus{""}); !r.ok do why = r.error
+		}
+		ui_bridge_result(b, id, {ok = why == "", error = why, data = fmt.tprintf(`{{"doc_id":%d}}`, doc)})
 	case "folder_change":
 		o, _ := args.(json.Object)
 		folder, _ := o["folder"].(json.String)
@@ -1277,9 +1302,47 @@ ui_bridge_work_area :: proc(b: ^UI_Host_Bridge) -> (r: [4]f32) {
 	return
 }
 
+// A background open_file with no explicit session goes to Atlas. Never fall back to
+// the active workspace, a matching basename, or a tab whose number happens to match.
+instructions_editor :: proc(doc: u64) -> ^Editor {
+	if doc == 0 || state == nil || state.home == 0 do return nil
+	if home := core.find_session(state.home); home != nil do for &tab in home.tabs {
+		if e := editor_of(tab.id); e != nil && u64(e.doc) == doc do return e
+	}
+	return nil
+}
+
+@(private = "file")
+ui_bridge_instructions_modal :: proc(b: ^UI_Host_Bridge) -> bool {
+	s := &b.tree_state
+	if s.top_modal == 0 || s.tree == nil do return false
+	i := uit_index(s.tree, s.top_modal)
+	return i != 0 && uit_trusted(s.tree, &s.tree.nodes[i]) && uiir.str_get(s.tree, s.tree.nodes[i].sem.label) == "Settings editor"
+}
+
+// Only the trusted, topmost editor receives input. Preview and the confirmation
+// replace the surface, so neither can type into the buffer behind it.
+@(private = "file")
+ui_bridge_instruction_surface :: proc(b: ^UI_Host_Bridge) -> (editor: ^Editor, rect: [4]f32) {
+	if b == nil || !ui_bridge_instructions_modal(b) do return
+	s := &b.tree_state
+	for &entry in surface_registry.surfaces {
+		if !entry.visible || !entry.interactive || entry.kind != .Editor || entry.layer != .Modal do continue
+		it, ok := s.items[entry.node]
+		if !ok || it.modal != s.top_modal do continue
+		n := &s.tree.nodes[it.index]
+		if !uit_trusted(s.tree, n) || n.surface.view_kind != 2 || uiir.str_get(s.tree, n.key) != "shared-editor" do continue
+		if e := instructions_editor(n.surface.view); e != nil && e.tab_id == entry.view do return e, entry.clip
+	}
+	return
+}
+
 // The live window's surfaces, after the tree's chrome: the panes' tabs where the tree placed them.
 ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 	if b := ui_bridge_live; b != nil && b.tree_state.tree != nil {
+		if layer == .Modal && owner == b.tree_state.top_modal {
+			if e, r := ui_bridge_instruction_surface(b); e != nil && r.z > 0 && r.w > 0 do editor_draw(e, r.x, r.y, r.z, r.w, settings = true)
+		}
 		for &entry in surface_registry.surfaces {
 			if !entry.visible || entry.interactive || entry.kind != .Terminal || entry.layer != layer do continue
 			it, ok := b.tree_state.items[entry.node]
@@ -1399,6 +1462,20 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .KEY_DOWN, .CHAR, .CLIPBOARD_PASTED:
 		if native_widget_focused() do return false
 	}
+	if ed, r := ui_bridge_instruction_surface(b); ed != nil {
+		#partial switch e.type {
+		case .MOUSE_DOWN, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL:
+			inside := e.mouse_x >= r.x && e.mouse_x < r.x + r.z && e.mouse_y >= r.y && e.mouse_y < r.y + r.w
+			if (inside || ed.dragging) && editor_event(ed, e, settings = true) do return true
+		case .KEY_DOWN, .KEY_UP, .CHAR, .CLIPBOARD_PASTED:
+			// Escape and Save belong to the dialog; pane-specific bars cannot open here.
+			chord := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0
+			if e.key_code != .ESCAPE && !(chord && e.key_code == .S) {
+				if chord && (e.key_code == .F || e.key_code == .G || e.key_code == .L) do return true
+				if editor_event(ed, e, settings = true) do return true
+			}
+		}
+	}
 	#partial switch e.type {
 	case .MOUSE_MOVE:
 		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y)
@@ -1470,7 +1547,12 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 
 // The input method's committed text for a focused tree field (ime_commit). True: it took it.
 ui_bridge_ime_commit :: proc(text: string) -> bool {
-	if ui_bridge_overlay_active() || native_widget_focused() || !ui_bridge_field_focused() do return false
+	if ui_bridge_overlay_active() || native_widget_focused() do return false
+	if ed, _ := ui_bridge_instruction_surface(ui_bridge_live); ed != nil {
+		editor_ime_commit(ed, text)
+		return true
+	}
+	if !ui_bridge_field_focused() do return false
 	ui_bridge_text(ui_bridge_live, text)
 	return true
 }

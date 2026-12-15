@@ -1450,7 +1450,12 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		w.reg.elements[id] = elem
 		layer := ctx.layer == .Chrome ? Layer.Surfaces : ctx.layer
 		view := n.surface.view
-		if n.surface.view_kind == 2 do view = surface_doc_tab(core.cur_view(), view)
+		instructions := trusted && layer == .Modal && n.surface.kind == .Editor && n.surface.view_kind == 2 && uiir.str_get(t, n.key) == "shared-editor"
+		if instructions {
+			// Settings edits in Atlas's background tab, never the front workspace's pane.
+			e := instructions_editor(view)
+			view = e != nil ? e.tab_id : 0
+		} else if n.surface.view_kind == 2 do view = surface_doc_tab(core.cur_view(), view)
 		if view != 0 do surface_place(view, n.surface.kind, id, 0, layer, !mirror)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit && !mirror, focus = focusable && !mirror)
 		if clay.UI(elem)(d) {
@@ -1460,7 +1465,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			// the bars in a box of the surface's own size (a percent box has no content size): they
 			// never make the surface wider than its place, even in a split's clipping pane, where a
 			// grown child takes its content's size; inside it they shrink to fit as in any box
-			if !mirror do if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) do pane_chrome_layout(view)
+			if !mirror && !instructions do if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) do pane_chrome_layout(view)
 		}
 	case .Native:
 		uit_native(w, i, parent)
@@ -2052,11 +2057,14 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}
 	surface_registry_commit(cmds)
-	// A read-only terminal paints after its owning dialog, clipped by all scroll
-	// parents. It never joins that dialog's hit list or the keyboard focus order.
-	for &entry in reg.surfaces do if entry.visible && !entry.interactive && entry.kind == .Terminal {
+	// A read-only terminal and the in-place Instructions editor paint after their owning
+	// dialog, clipped by all scroll parents. Only the editor receives input.
+	for &entry in reg.surfaces do if entry.visible {
+		instructions := entry.interactive && entry.kind == .Editor && entry.layer == .Modal
+		if !instructions && (entry.interactive || entry.kind != .Terminal) do continue
 		it, ok := state.items[entry.node]
 		if !ok || !uit_trusted(state.tree, &state.tree.nodes[it.index]) do continue
+		if instructions && uiir.str_get(state.tree, state.tree.nodes[it.index].key) != "shared-editor" do continue
 		entry.clip = uit_meet(entry.rect, it.clip >= 0 ? rects[it.clip] : win)
 		for &layer in reg.layers do if layer.owner == it.owner do layer.surfaces = true
 	}

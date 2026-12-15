@@ -191,7 +191,7 @@ follow_cursor :: proc(e: ^Editor, m: Layout_Metrics) {
 
 // ---- drawing ----
 
-editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
+editor_draw :: proc(e: ^Editor, x, y, w, h: f32, settings := false) {
 	th := theme()
 	ec := editor_colors()
 	draw_rect(x, y, w, h, th.bg_app)
@@ -373,7 +373,7 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 		sub = 0
 	}
 	// cursor(s) (and an input method's composition at primary)
-	focused := state.focus_widget == "" && core.tab_focused(e.tab_id) // no field has the keyboard, and its pane has (panes.odin)
+	focused := settings || (state.focus_widget == "" && core.tab_focused(e.tab_id))
 	caret_col := focused ? core.term_colors().cursor : th.text_muted
 	caret_w := max(px(CARET_W), 1)
 	if !e.readonly {
@@ -415,7 +415,14 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 			}
 		}
 	}
-	draw_status_line(e, x, y + h - m.lh, w, m.lh)
+	if settings {
+		line, col := ed_line_col(e, e.cursor)
+		y0 := y + h - m.lh
+		draw_rect(x, y0, w, px(core.BORDER_W), th.border)
+		draw_text(x + px(16), y0, fmt.tprintf("Ln %d, Col %d", line, col), th.text_muted, .UI_Small)
+		format := "Markdown · UTF-8"
+		draw_text(x + w - px(16) - text_width(format, .UI_Small), y0, format, th.text_muted, .UI_Small)
+	} else do draw_status_line(e, x, y + h - m.lh, w, m.lh)
 }
 
 // Clips the quads that follow to a rectangle (framebuffer px).
@@ -558,18 +565,21 @@ editor_keep_buffer_for :: proc(e: ^Editor) {
 
 // Input for the active editor tab: keys while it has the keyboard, mouse
 // and wheel over it. True if consumed.
-editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
+editor_event :: proc(e: ^Editor, ev: ^sapp.Event, settings := false) -> bool {
 	if e == nil do return false
 	#partial switch ev.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP, .CLIPBOARD_PASTED:
-		if state.focus_widget != "" do return false
+		if !settings && state.focus_widget != "" do return false
 		return editor_key(e, ev)
 	case .MOUSE_DOWN:
-		if over_overlay() do return false
-		if ev.mouse_button == .LEFT && editor_bar_click(e, ev.mouse_x, ev.mouse_y) do return true
-		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
+		if !settings {
+			if over_overlay() do return false
+			if ev.mouse_button == .LEFT && editor_bar_click(e, ev.mouse_x, ev.mouse_y) do return true
+			if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
+		}
 		right := ev.mouse_button == .RIGHT || (ev.mouse_button == .LEFT && ev.modifiers & sapp.MODIFIER_CTRL != 0)
 		if right {
+			if settings do return true // pane context menus act on the workspace, not this dialog
 			// the menu acts on the selection, or where the click was
 			if e.refused == "" {
 				off := offset_at(e, ev.mouse_x, ev.mouse_y)
@@ -581,7 +591,7 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		}
 		if ev.mouse_button != .LEFT do return false
 		if e.refused != "" do return true
-		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
+		if !settings && state.focus_widget != "" do ui_do(core.Set_Focus{""})
 		ime_cancel()
 		if ev.modifiers & sapp.MODIFIER_ALT != 0 && !e.readonly {
 			ed_toggle_cursor_at(e, offset_at(e, ev.mouse_x, ev.mouse_y))
@@ -610,7 +620,7 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		e.dragging = false
 		return true
 	case .MOUSE_SCROLL:
-		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
+		if !settings && !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
 		m := e.area
 		dy, dx := ev.scroll_y, ev.scroll_x
 		if ev.modifiers & sapp.MODIFIER_SHIFT != 0 && dx == 0 do dx, dy = dy, 0

@@ -2967,11 +2967,29 @@ explorer_project_keys :: proc(t: ^testing.T) {
 		if key == .V do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CLIPBOARD_PASTED}), "no second paste in the active terminal")
 		proof_frame(t, b, "key")
 	}
+	// No file clipboard yet: consume both events, even with an active shell.
+	key(t, &b, .V)
+	testing.expect_value(t, proof_ran("fs_copy"), 0)
+	// Rename an actual file and undo it with focus on a tree row, not Undo.
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {return core.run_command(cmd, {kind = .UI})}
+	from, to := fmt.tprintf("%s/sub/b", dir), fmt.tprintf("%s/sub/c", dir)
+	ok, why := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = "rename_path", args = core.command_wire_json(core.Rename_Path{from = from, to = to})})
+	testing.expect(t, ok && os.exists(to), why)
+	ui_bridge_sync_views(&b, state, &core.Ui_Control_Plane{explorer = true})
+	proof_frame(t, &b, "rename recorded")
+	ui_tree_focus(&b.tree_state, folder)
+	key(t, &b, .Z)
+	testing.expect(t, os.exists(from) && !os.exists(to) && len(b.explorer_undo.ops) == 0, "tree undo runs exactly once")
+	ui_bridge_sync_views(&b, state, &core.Ui_Control_Plane{explorer = true})
+	proof_frame(t, &b, "undo stack empty")
+	key(t, &b, .Z)
+	b.cfg.run = proof_run
 	for op in ([]sapp.Keycode{.C, .X}) {
 		testing.expect(t, proof_click(&b, row))
 		proof_frame(t, &b, "file")
 		key(t, &b, op)
 		if op == .C do testing.expect_value(t, proof_opened[len(proof_opened)-1], core.drop_shell_quote(file))
+		else do key(t, &b, .V) // disabled: the cut file is already here
 		testing.expect(t, proof_click(&b, folder))
 		proof_frame(t, &b, "folder")
 		key(t, &b, .V)

@@ -782,6 +782,7 @@ waveb_work_web :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":7,"kind":"editor","name":"a.txt","doc":8}]}`))
 	host_update(&h)
 	I :: "deckhand.ide"
+	testing.expect(t, .File_Keys in tr.nodes[work_node(tr, I, "project")].flags && .File_Keys not_in tr.nodes[work_node(tr, I, "files")].flags, "only Project files reserves shortcuts")
 	work_expect(t, work_event(t, &h, I, "path:a.txt"), `"action":"open_file"`)
 	work_event(t, &h, I, "path:a.txt", "context")
 	work_expect(t, work_event(t, &h, "file_menu", "paths"), `"action":"explorer_copy_paths","args":{"paths":["@abc/a.txt"],"relative":true}`)

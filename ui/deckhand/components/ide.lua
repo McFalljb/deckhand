@@ -117,7 +117,7 @@ local function project_files(p, st)
 	end
 	local root_drop = not p.web and p.root ~= "" and ui.intent("drop_row", {root = p.root, path = p.root, dir = true, accept_files = true}) or nil
 	return ui.scroll{key = "project_scroll", grow = 1,
-		#rows > 0 and ui.tree{key = "project", label = "Project files", table.unpack(rows)} or
+		#rows > 0 and ui.tree{key = "project", file_keys = true, label = "Project files", table.unpack(rows)} or
 			ui.text{key = "project_empty", q ~= "" and "No file matches" or "No project files", tone = "muted", on_drop = root_drop},
 		root_drop and ui.column{key = "project_root", grow = 1, min_h = 24, on_drop = root_drop} or false}, first
 end

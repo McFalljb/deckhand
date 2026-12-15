@@ -135,7 +135,7 @@ local function view(p, st, ctx)
 	for i = (page - 1) * PAGE + 1, math.min(#items, page * PAGE) do
 		local x, open = items[i], i <= opened
 		local title, harness = copy(x)
-		local act = open and deck.act("focus_session", {session = x.id}) or
+		local act = open and deck.act("focus_session", {session = x.id, reopen = true}) or
 			deck.act("open_session", {project_id = x.project_id, pi_session_id = x.resume_id or x.id})
 		if not x.gone then first = first or act end
 		local status = x.error and "error" or x.waiting and "waiting" or x.working and "working" or x.question and "question"

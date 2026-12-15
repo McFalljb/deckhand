@@ -264,7 +264,7 @@ local function results(p, st, limit)
 		sessions[s.id] = s
 		if not s.home then
 			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", "chat",
-				deck.act("focus_session", {session = s.id}), false, place(s.project, s.machine), nil, nil, nil, s.shown_at)
+				deck.act("focus_session", {session = s.id, reopen = true}), false, place(s.project, s.machine), nil, nil, nil, s.shown_at)
 		end
 	end
 	local function saved()

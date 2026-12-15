@@ -340,7 +340,7 @@ dry_dock_yard_sessions :: proc(t: ^testing.T) {
 		wb_token(t, tr, tr.nodes[dd_under(tr, card, "pick:harbor")].style.bg, "dock_sel")
 		for text in ([]string{"Claude Code", "api", "Review", "Payment", "Resume"}) do testing.expect(t, strings.contains(dd_texts(tr, card), text), text)
 		dd_fire(t, &h, p, "press", "", "dock_inspector", "resume")
-		dock_resume_sent(t, &h, `{"action":"focus_session","args":{"session":5},"kind":"core"}`)
+		dock_resume_sent(t, &h, `{"action":"focus_session","args":{"reopen":true,"session":5},"kind":"core"}`)
 		latest :: `{"action":"open_session","args":{"pi_session_id":"latest","project_id":7},"kind":"core"}`
 		dd_fire(t, &h, p, "press", "", "card:dock:harbor", "recent:latest")
 		dock_resume_sent(t, &h, latest)
@@ -397,7 +397,7 @@ dry_dock_unselected_pi :: proc(t: ^testing.T) {
 		wb_update(t, &h, "sessions", `{"open":[{"id":5,"project":7,"agent":"pi","pi_session_id":"pi-id","title":"Live"}],"history":[{"project_id":7,"id":"gone","hidden":true}]}`)
 		testing.expect(t, dd_key(tr, "recent:pi-id") == 0 && dd_key(tr, "recent:gone") == 0, "index never duplicates a live or hidden listing")
 		dd_fire(t, &h, p, "press", "", "dock:harbor")
-		dock_resume_sent(t, &h, `{"action":"focus_session","args":{"session":5},"kind":"core"}`)
+		dock_resume_sent(t, &h, `{"action":"focus_session","args":{"reopen":true,"session":5},"kind":"core"}`)
 		dd_fire(t, &h, p, "press", "", "dry_docks", "recipes")
 		yard :: "deckhand.dry_dock_create@deckhand.root/yard"
 		before := host_renders(&h, p, yard)

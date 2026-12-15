@@ -74,7 +74,7 @@ local function row(s, p)
 	end
 	local meta = (desc and desc .. " · " or "") .. (s.hidden and "Hidden · " or "") .. place
 	if (s.comments or 0) > 0 then meta = meta .. " · " .. s.comments .. (s.comments == 1 and " comment" or " comments") end
-	local action = deck.act("focus_session", {session = s.id})
+	local action = deck.act("focus_session", {session = s.id, reopen = true})
 	local menu = ui.intent("row_menu", {session = s.id})
 	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. meta)
 	local button = k.list_row{key = "session:" .. s.id, label = title(s), secondary = not p.dense and meta or nil,

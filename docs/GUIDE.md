@@ -1469,8 +1469,10 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   them. Click **Restart** to start pi again in the same tab on the same session. When it did not
   end cleanly the bar also has **Restart with model…**: pi starts again and opens its own model
   selector, so you can go on in the same session on another model (for example after a rate
-  limit); not when pi was not found (code 127: see Troubleshooting). Opening the session again
-  (its row, the palette, the bell) restarts it too. If pi cannot start, the tab stays as it was
+  limit); not when pi was not found (code 127: see Troubleshooting). On the Mac, choosing a session row in
+  the Bridge, Quick switch, Chats or Projects, or opening a Deck or Dry Dock session card,
+  also restarts an exited agent. Returning from the IDE, taking back the view, or following a
+  notification or Inspector link keeps the exit output instead. If pi cannot start, the tab stays as it was
   and a message says so. An exited Claude Code, Codex, Antigravity or Copilot tab shows
   **Restart** too, which resumes its conversation.
 - **To restart a session's agent process fresh**, click the circular arrow (**Restart session**) in

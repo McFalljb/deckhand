@@ -157,7 +157,7 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 		testing.expect(t, dd_under(tr, y, "dock:harbor") != 0 && dd_under(tr, y, "dock:beacon") == 0 && dd_under(tr, y, "recipe:r1") == 0, "narrowed")
 		testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, dd_under(tr, y, "dock_inspector"), "folder:web")), "Live: this is a link to the original."), "inspector follows filtered selection and warns about symlinks")
 		dd_fire(t, &h, p, "press", "", yard, "dock:harbor")
-		testing.expectf(t, len(h.effects) == 3 && strings.contains(h.effects[0].json, `"action":"select_project","args":{"project_id":7}`) && strings.contains(h.effects[1].json, `"action":"focus_session","args":{"session":5}`) && strings.contains(h.effects[2].json, `"tab":"sessions"`), "reopen the selected session: %v", h.effects[:])
+		testing.expectf(t, len(h.effects) == 3 && strings.contains(h.effects[0].json, `"action":"select_project","args":{"project_id":7}`) && strings.contains(h.effects[1].json, `"action":"focus_session","args":{"reopen":true,"session":5}`) && strings.contains(h.effects[2].json, `"tab":"sessions"`), "reopen the selected session: %v", h.effects[:])
 		host_effects_clear(&h)
 		dd_fire(t, &h, p, "press", "", yard, "back_session")
 		testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_left_tab"`) && strings.contains(h.effects[0].json, `"tab":"sessions"`) && strings.contains(h.effects[0].json, `"keep_layout":true`), "sessions route: %v", h.effects[:])

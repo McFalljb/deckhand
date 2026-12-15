@@ -212,7 +212,7 @@ local function detail(p, st, pr, compact)
 		local title, harness = copy(x)
 		if pr.all then harness = (p.names[x.project or x.project_id] or "Project") .. " · " .. harness end
 		local status = x.error and "error" or x.waiting and "waiting" or x.working and "working" or x.question and "question"
-		local act = open and deck.act("focus_session", {session = x.id}) or deck.act("open_session", {project_id = x.project_id, pi_session_id = x.resume_id or x.id})
+		local act = open and deck.act("focus_session", {session = x.id, reopen = true}) or deck.act("open_session", {project_id = x.project_id, pi_session_id = x.resume_id or x.id})
 		local opts = not open and x.indexed and x.harness == "codex" and x.project_id ~= p.chat_id and {select = x.project_id} or nil
 		if not x.gone then first = first or finish(act, opts) end
 		local menu = not pr.all and not pr.remote and not x.gone and (not open or (x.pi_session_id or "") ~= "") and ui.intent("menu", {project = pr.id, session = x.id, open = open}) or nil

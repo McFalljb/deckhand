@@ -627,7 +627,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	testing.expect_value(t, w9_count(tree, sb, "session:5") + w9_count(tree, sb, "session:4") + w9_count(tree, sb, "session:6") + w9_count(tree, sb, "session:8"), before)
 	// a row opens its session; the remote machine's menu waits for a choice
 	eff := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine:0", "group:project:1", "session:5")
-	testing.expect(t, w9_effect(eff, `"action":"focus_session","args":{"session":5}`), "focus_session")
+	testing.expect(t, w9_effect(eff, `"action":"focus_session","args":{"reopen":true,"session":5}`), "explicit row reopens")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.sidebar", "machine:2")
 	testing.expect_value(t, len(eff), 0)
 	for k in ([]string{"connect", "login", "page", "remove"}) do testing.expect(t, w9_path(tree, "machine_menu", k) != 0, k)

@@ -15,7 +15,7 @@ local function view(p, st, compact)
 			local context = ui.intent("row_menu", {session = s.id})
 			g[#g + 1] = k.card{key = "card:" .. s.id, w = "grow", on_context = context,
 				k.list_row{key = "open", label = name, secondary = (p.projects[s.project] or "Chats") .. (p.hosts[s.machine or 0] or ""),
-					on_context = context, on_press = deck.act("focus_session", {session = s.id})},
+					on_context = context, on_press = deck.act("focus_session", {session = s.id, reopen = true})},
 				k.toolbar{key = "status", label = "Session status",
 					k.status{key = "state", state = state, label = s.done and state == "success" and "Finished" or nil},
 					s.question and state ~= "question" and k.status{key = "question", state = "question"} or false,

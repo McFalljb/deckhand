@@ -45,6 +45,8 @@ assert_node run:pi Install
 clicknode run:pi
 eventually
 assert_ui_diag setup_run: an install is running
+# Restore the expanded checklist item before returning to the live view.
+clicknode expand:claude
 scene_views clear
 eventually
 assert_node deckhand.setup/run claude · running

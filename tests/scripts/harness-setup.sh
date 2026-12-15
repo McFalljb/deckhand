@@ -72,7 +72,7 @@ H2="$W/home-missing"
 mkdir -p "$H2"
 # A lagging checklist view: only the presentation is stale, not the running install.
 cat > "$W/stale.json" <<'EOF'
-{"window":{"setup":{"agents":[{"id":"pi","kind":"harness","name":"pi","state":"missing","action":"install","command":"Install pi","runnable":true}]}}}
+{"window":{"setup":{"agents":[{"id":"pi","kind":"harness","name":"pi","state":"missing","action":"install","command":"Install pi","runnable":true},{"id":"claude","kind":"harness","name":"Claude Code","state":"missing"}]}}}
 EOF
 run missing "$H2" DECKHAND_INSTALL_CMD="$ROOT/tests/scripts/fake-install.sh" FAKE_INSTALL_SLOW=4
 P="curl --proto '=https' --proto-redir '=https' -fsSL"

@@ -66,6 +66,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "quit_stop_sessions"},
 	}},
 	{title = "File", sub = []Bar_Item {
+		{action = "new_menu"},
 		{action = "new_chat"},
 		{action = "new_session", title = "New session in project"},
 		{action = "new_shell_tab"},

@@ -148,7 +148,8 @@ ACTIONS := [?]Action {
 	}},
 	// a chat: outside any project (Chats); a session: in a project
 	// both: the installed harnesses' picker, or the only one at once (harness.odin)
-	{id = "new_chat", label = "New chat", keys = "⌘N", make = proc() -> (core.Command, bool) {
+	{id = "new_menu", label = "New…", keys = "⌘N", make = proc() -> (core.Command, bool) {return core.Set_Focus{"picker:new"}, true}},
+	{id = "new_chat", label = "New chat", make = proc() -> (core.Command, bool) {
 		c := core.chats_project()
 		if c == nil do return nil, false
 		return core.New_Chat{project_id = c.id}, true

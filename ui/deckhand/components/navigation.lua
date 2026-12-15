@@ -3,7 +3,7 @@ return ui.component{
 	id = "deckhand.navigation", slot = "workspace.navigator", order = 2,
 	select = function(v)
 		local platform = (v.client or {}).platform
-		return {web = platform == "web", mac = platform == "macos", jobs = (v.tabs or {}).job_count, tab = (v.status or {}).left_tab}
+		return {web = platform == "web", mac = platform == "macos", jobs = (v.tabs or {}).job_count, tab = (v.navigation or v.status or {}).left_tab}
 	end,
 	render = function(p, st)
 		local function nav(key, icon, label, desc, action, selected)
@@ -11,8 +11,8 @@ return ui.component{
 		end
 		return ui.column{key = "actions", pad = {0, 8, 6, 8}, role = "navigation",
 			ui.slot("picker.library", {key = "library_links"}),
-			ui.button{key = "folder", icon = "folder_open", label = p.web and "Open folder… · at your Mac" or "Open folder…", desc = p.mac and "⌘O" or nil, w = "grow", h = 29,
-				disabled = p.web, on_press = not p.web and {kind = "native", action = "open_folder"} or nil,
+			ui.button{key = "folder", icon = "folder_open", label = "Open folder…", desc = p.mac and "⌘O" or nil, w = "grow", h = 29,
+				on_press = p.web and deck.act("set_focus", {widget = "picker:open_folder"}) or {kind = "native", action = "open_folder"},
 				p.mac and ui.tooltip{key = "tip", "Open a folder or file in the IDE without adding a project"} or false},
 			nav("jobs", "clock", "All jobs", tostring(p.jobs or 0), deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}), p.tab == "all_jobs"),
 			nav("tools", "deck", "All workspace tools", nil, deck.act("set_left_tab", {tab = "inventory", keep_layout = true}), p.tab == "inventory"),

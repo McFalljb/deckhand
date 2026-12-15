@@ -2552,8 +2552,8 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 				}
 			}
 		}
-		// In Quick switch, ⌘1…9 select a result, not a tab behind the dialog.
-		if core.ui_focus_widget(state.focus_widget) == "palette" && e.modifiers == sapp.MODIFIER_SUPER && e.key_code >= ._1 && e.key_code <= ._9 {
+		// In Quick switch and New…, ⌘1…9 select a result, not a tab behind the dialog.
+		if (core.ui_focus_widget(state.focus_widget) == "palette" || state.focus_widget == "picker:new") && e.modifiers == sapp.MODIFIER_SUPER && e.key_code >= ._1 && e.key_code <= ._9 {
 			s := &b.tree_state
 			nth := int(e.key_code) - int(sapp.Keycode._1)
 			if t := s.tree; t != nil && s.top_modal != 0 do for &n in t.nodes {

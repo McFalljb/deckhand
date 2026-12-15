@@ -1,7 +1,7 @@
 -- The first item of the navigator: the Bridge header and primary actions. Its overlays
 -- are dialogs, not part of the scrollable session list. Compact keeps the drawer.
-local WIDGET = {picker = "picker", dock = "dry_dock", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
-local OVERLAYS = {{"picker", "New Session"}, {"dock", "New Dry Dock"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Bell"}}
+local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "picker:chats", dock = "dry_dock", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
+local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"dock", "New Dry Dock"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Bell"}}
 
 local function counts(p)
 	local list = {}
@@ -25,7 +25,7 @@ local function actions(p, st)
 			selected = st.open == o[1], on_press = ui.intent("open", {id = o[1]})}
 		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
-	row1[#row1 + 1] = ui.button{key = "folder", label = "Open Folder", selected = st.open == "folder", on_press = ui.intent("open", {id = "folder"})}
+	row1[#row1 + 1] = ui.button{key = "folder", label = "Open folder…", on_press = deck.act("set_focus", {widget = "picker:open_folder"})}
 	row2[#row2 + 1] = ui.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
 	row2[#row2 + 1] = ui.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
 	row2[#row2 + 1] = ui.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
@@ -33,18 +33,6 @@ local function actions(p, st)
 		ui.row{key = "primary", gap = 4, wrap = true, table.unpack(row1)},
 		ui.row{key = "secondary", gap = 4, wrap = true, table.unpack(row2)},
 	}
-end
-
-local function overlay(st)
-	if st.open == "folder" then
-		return ui.column{key = "folder", gap = 4, pad = 6, bg = "bg_panel", border = "line", radius = "radius.md",
-			ui.text{key = "hint", "A folder on this machine (a typed path; never an upload)", tone = "muted"},
-			ui.field{key = "path", value = st.path, placeholder = "Absolute folder path on this Mac", on_change = ui.intent("path"),
-				on_submit = st.path ~= "" and ui.intent("add") or nil},
-			ui.button{key = "add", label = "Open", disabled = st.path == "", on_press = st.path ~= "" and ui.intent("add") or nil},
-		}
-	end
-	return false
 end
 
 local function header(p)
@@ -67,7 +55,7 @@ return ui.component{
 	order = -20, -- first: its header and actions never shift the session rows' focus order
 	state = {schema = 1, defaults = {open = "", path = "", drawer = false, more = false}},
 	select = function(v)
-		local a, n, status = v.attention or {}, v.notifications or {}, v.status or {}
+		local a, n, status = v.attention or {}, v.notifications or {}, v.navigation or v.status or {}
 		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.focus_widget == "atlas")
 		return {home_open = visible, web = (v.client or {}).platform == "web", mac = (v.client or {}).platform == "macos",
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
@@ -103,12 +91,12 @@ return ui.component{
 		return ui.column{key = "bridge", gap = 4, pad = 6, role = "navigation",
 			ui.row{key = "drawer", align = "center", gap = 6,
 				ui.button{key = "menu", label = st.drawer and "Close" or "Bridge", on_press = ui.intent("drawer")},
-				ui.row{key = "counts", gap = 4, table.unpack(c)},
+				ui.button{key = "open:picker", label = "New…", icon = "plus", on_press = ui.intent("open", {id = "picker"})},
+				ui.row{key = "counts", gap = 4, wrap = true, grow = 1, table.unpack(c)},
 				ui.spacer{key = "gap", grow = 1},
 				ui.button{key = "next", label = "Next", on_press = deck.act("next_needing_you")},
 			},
 			st.drawer and actions(p, st) or false,
-			st.drawer and overlay(st) or false,
 		}
 	end,
 	intents = {
@@ -120,12 +108,6 @@ return ui.component{
 				st.open, st.drawer = "", false
 				deck.actions.dispatch(deck.act("set_focus", {widget = WIDGET[a.id]}))
 			else st.open = st.open == a.id and "" or a.id end
-		end,
-		path = function(st, a) st.path = a.value or "" end,
-		add = function(st)
-			deck.actions.dispatch(deck.act("add_project", {cwd = st.path}))
-			st.path, st.open, st.drawer = "", "", false
-			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
 		end,
 		drawer = function(st) st.drawer = not st.drawer end,
 	},

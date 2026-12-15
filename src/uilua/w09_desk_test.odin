@@ -602,11 +602,14 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 		testing.expectf(t, w9_effect(eff, c[1]), "%s: %v", c[0], eff)
 	}
 	// Each entry point requests its focus widget, with one dialog at the root.
-	for o in ([][3]string{{"picker", "picker", "deckhand.picker"}, {"palette", "palette", "deckhand.palette"}, {"fleet", "fleet", "deckhand.fleet"}, {"usage", "usage", "deckhand.usage"}, {"bell", "notifications", "deckhand.notifications"}, {"dock", "dry_dock", "deckhand.dry_dock_create"}}) {
+	for o in ([][3]string{{"picker", "picker:new", "new_menu"}, {"palette", "palette", "deckhand.palette"}, {"fleet", "fleet", "deckhand.fleet"}, {"usage", "usage", "deckhand.usage"}, {"bell", "notifications", "deckhand.notifications"}, {"dock", "dry_dock", "deckhand.dry_dock_create"}}) {
 		if o[0] != "picker" do w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", fmt.tprintf("open:%s", o[0]))
 		testing.expectf(t, w9_effect(eff, `"action":"set_focus"`, fmt.tprintf(`"widget":%q`, o[1])), "%s: %v", o[0], eff)
-		w9_focus(&h, o[1])
+		if o[0] == "picker" {
+			host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new"}`)
+			host_update(&h)
+		} else do w9_focus(&h, o[1])
 		testing.expect_value(t, uiir.uiir_check(tree), "")
 		testing.expect_value(t, w9_count(tree, tree.root, o[2]), 1)
 		w9_focus(&h, "")
@@ -626,9 +629,11 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "account:1")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "start")
 	testing.expectf(t, w9_effect(eff, `"action":"new_claude_session"`, `"harness":"claude"`, `"project_id":2`, `"account":"default"`), "Claude Code session: %v", eff)
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "harness:codex")
+	testing.expect(t, w9_path(tree, "deckhand.picker", "harness:codex") == 0, "uninstalled Codex is not offered")
+	host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"claude","installed":false}]}`)
+	host_update(&h)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
-	testing.expect(t, .Disabled in tree.nodes[w9_path(tree, "deckhand.picker", "start")].flags, "Codex not installed: Start is off")
+	testing.expect(t, .Disabled in tree.nodes[w9_path(tree, "deckhand.picker", "start")].flags, "chosen harness removed: Start is off")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "harness:pi")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "start")
 	testing.expectf(t, w9_effect(eff, `"action":"new_chat","args":{"project_id":2}`), "pi: new_chat: %v", eff)

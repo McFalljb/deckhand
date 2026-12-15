@@ -163,7 +163,14 @@ local function results(p, st)
 		local library = deck.act("set_focus", {widget = "settings_tools"})
 		quick("instructions", "Shared instructions", "file", deck.act("set_focus", {widget = "settings_instructions"}))
 		quick("library", "Tool library", "file_package", library)
-		if query == "" or not p.live then quick("new", "New session", "plus", deck.act("set_focus", {widget = "picker"})) end
+		if query == "" or not p.live then
+			quick("new_menu", "New…", "plus", deck.act("set_focus", {widget = "picker:new"}))
+			quick("new", "New session", "plus", deck.act("set_focus", {widget = "picker"}))
+		end
+		quick("choose", "New session in…", "plus", deck.act("set_focus", {widget = "picker:choose"}))
+		quick("projects", "Projects", "folder", deck.act("set_focus", {widget = "picker:projects"}))
+		quick("chats", "Chats", "chat", deck.act("set_focus", {widget = "picker:chats"}))
+		quick("add", "Add project…", "folder_open", deck.act("set_focus", {widget = "picker:add_project"}))
 		if p.web then
 			quick("chat", "New chat", "chat", nil)
 			if p.session > 0 then quick("shell", "New shell tab", "file_shell", deck.act("new_shell_tab", {session = p.session})) end
@@ -174,7 +181,7 @@ local function results(p, st)
 		quick("crew", "Crew · Subagent profiles", "file_agent", deck.act("set_focus", {widget = "settings_crew"}))
 		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_focus", {widget = "atlas:log"}))
 		if query == "" or not p.live then quick("settings", "Settings", "sliders", settings) end
-		add("quick:folder", "Open folder…", "Action", "folder_open", not p.web and {kind = "native", action = "open_folder"} or nil, p.web, p.web and "At your Mac" or "⌘O")
+		add("quick:folder", "Open folder…", "Action", "folder_open", p.web and deck.act("set_focus", {widget = "picker:open_folder"}) or {kind = "native", action = "open_folder"}, false, p.web and "At your Mac" or "⌘O")
 		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))

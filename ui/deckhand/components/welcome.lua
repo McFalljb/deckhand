@@ -1,7 +1,7 @@
 -- The empty desk: chatting never requires adding a project.
 local function view(p, st, compact)
 	local hints = {}
-	for _, hint in ipairs({{"⇧⌘N", "New session"}, {"⌘N", "New chat"}, {"⌘K", "Command palette"}, {"⌘,", "Settings"}}) do
+	for _, hint in ipairs({{"⇧⌘N", "New session"}, {"⌘N", "New…"}, {"⌘K", "Command palette"}, {"⌘,", "Settings"}}) do
 		hints[#hints + 1] = ui.row{key = hint[1], gap = 5,
 			ui.badge{key = "key", hint[1], tone = "muted"},
 			ui.text{key = "action", hint[2], tone = "muted"},
@@ -19,10 +19,10 @@ local function view(p, st, compact)
 				p.web and ui.use("deckhand.chats", {key = "chat_button"}) or
 					ui.button{key = "new_chat", label = "New chat", icon = "chat", h = 32, bg = "hi", fg = "text_on_accent",
 						on_press = {kind = "native", action = "new_chat"}},
-				p.project and ui.button{key = "new", label = "New session", icon = "plus", h = 32, bg = "pop",
-					weight = "semibold", radius = "radius.md", on_press = deck.act("set_focus", {widget = "picker"})} or false,
+				ui.button{key = "new", label = "New…", icon = "plus", h = 32, bg = "pop",
+					weight = "semibold", radius = "radius.md", on_press = deck.act("set_focus", {widget = "picker:new"})},
 				ui.button{key = "folder", label = "Add project…", icon = "folder_open", h = 32, bg = "pop", radius = "radius.md",
-					on_press = p.web and ui.intent("folder") or {kind = "native", action = "add_project"}},
+					on_press = p.web and ui.intent("folder") or deck.act("set_focus", {widget = "picker:add_project"})},
 				ui.button{key = "docks", label = "Dry Docks", icon = "anchor", h = 32, bg = "dock_bg", fg = "dock_accent", border = "dock_line",
 					on_press = deck.act("set_left_tab", {tab = "docks", keep_layout = true})},
 			},
@@ -38,11 +38,7 @@ return ui.component{
 	id = "deckhand.welcome",
 	state = {schema = 1, defaults = {folder = false}},
 	select = function(v)
-		local project = false
-		for _, x in ipairs((v.workspaces or {}).items or {}) do
-			if x.group ~= "chats" and not x.missing then project = true; break end
-		end
-		return {web = (v.client or {}).platform == "web", project = project}
+		return {web = (v.client or {}).platform == "web"}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

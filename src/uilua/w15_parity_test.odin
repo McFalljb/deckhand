@@ -750,3 +750,50 @@ w15_actions_are_commands :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// The same chooser owns all six starts on the desktop and phone. A chat
+// can be current, but it is never a project launch target.
+@(test)
+launch_flows :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) do for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		pkg: Package
+		defer package_destroy(&pkg)
+		h: Host
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
+		w15_set(&h, "workspaces", `{"selected":1,"host":"Studio","items":[{"id":1,"name":"Harbor","branch":"fix/timeout"},{"id":2,"group":"chats"}],"recent_folders":[{"id":"@42","label":"Beacon","path":"/code/Beacon"}]}`)
+		w15_set(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true,"accounts":["personal","work"]},{"id":"agy","installed":false}]}`)
+		w15_set(&h, "tools", `{"templates":{"items":[{"id":"review","name":"Review","harness":"codex"}]}}`)
+		e := w15_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
+		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new","session_project":2}`)
+		for key in ([]string{"current", "pick", "chat", "dock", "add", "folder"}) do testing.expectf(t, w15_has(&h, p, "new_menu", "results", key), "%s: %s", platform, key)
+		e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "current")
+		testing.expect(t, w15_effect(e, `"widget":"picker:new_session"`))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_session","session_project":2}`)
+		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:agy") && !w15_has(&h, p, "deckhand.picker", "project:2"))
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "harness:codex")
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "account:2")
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "preset:review")
+		w15_fire(t, &h, p, "change", `{"value":"timeout"}`, "deckhand.picker", "filter")
+		e = w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
+		testing.expect(t, w15_effect(e, `"action":"new_claude_session"`, `"project_id":1`, `"account":"work"`) && w15_effect(e, `"action":"setup_template_apply"`, `"template_id":"review"`))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
+		testing.expect(t, !w15_has(&h, p, "flags_toggle") && !w15_has(&h, p, "preset:review"))
+		e = w15_fire(t, &h, p, "press", "", "chat_launch", "start")
+		testing.expect(t, w15_effect(e, `"project_id":2`) && !w15_effect(e, `"args":[`))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)
+		e = w15_fire(t, &h, p, "submit", `{"value":"/tmp/folder"}`, "add_project", "path")
+		testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/tmp/folder"`))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"open_folder"}`)
+		if platform == "web" {
+			tr := &h.profiles[p].tree
+			testing.expect(t, uiir.str_get(tr, tr.nodes[w15_path(tr, "recent:@42", "note")].text) == "at your Mac · Studio")
+		} else {
+			e = w15_fire(t, &h, p, "press", "", "open_folder", "recent:@42")
+			testing.expect(t, w15_effect(e, `"action":"open_workspace"`, `"path":"/code/Beacon"`))
+			e = w15_fire(t, &h, p, "press", "", "open_folder", "browse")
+			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
+		}
+	}
+}

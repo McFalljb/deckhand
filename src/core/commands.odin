@@ -1170,7 +1170,8 @@ FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sideb
 	"palette:open_file",
 	"settings:project_files", "settings:claude_default_flags", "settings:codex_default_flags", "settings:agy_default_flags", "settings:copilot_default_flags", "settings:pi_default_flags", "settings:review_model", "settings:investigator_model", "settings:machine_add", "settings:machines", "settings:chats_dir", "settings:main_folder", "settings:claude_accounts", "settings:codex_accounts", "settings:agy_accounts",
 	"atlas:chat", "atlas:inbox", "atlas:memory", "atlas:insights", "atlas:log",
-	"picker:new_chat", "picker:new_session", "picker:new_session_flags", "picker:new_claude_tab_flags", "picker:new_codex_tab_flags", "picker:new_agy_tab_flags", "picker:new_copilot_tab_flags", "picker:add_project", "picker:rename_project",
+	"picker:new", "picker:choose", "picker:new_session", "picker:projects", "picker:chats", "picker:open_folder",
+	"picker:new_chat", "picker:new_session_flags", "picker:new_claude_tab_flags", "picker:new_codex_tab_flags", "picker:new_agy_tab_flags", "picker:new_copilot_tab_flags", "picker:add_project", "picker:rename_project",
 	"jobs:new",
 }
 

@@ -95,7 +95,12 @@ waveb_bridge :: proc(t: ^testing.T) {
 			for round in 0 ..< 3 {
 				for link in ([][2]string{{"open:projects", "Projects"}, {"open:chats", "Chats"}, {"open:picker", "Start work"}}) {
 					e := fire(t, &h, p, node(tr, link[0]))
-					testing.expectf(t, strings.contains(e, `"action":"set_focus"`) && strings.contains(e, `"widget":"picker"`), "%s takes focus: %s", link[0], e)
+					if link[0] == "open:picker" {
+						testing.expect(t, strings.contains(e, `"widget":"picker:new"`))
+						status(&h, `{"focus_widget":"picker","focus_target":"new"}`)
+						e = fire(t, &h, p, node(tr, "pick", node(tr, "new_menu")))
+					}
+					testing.expectf(t, strings.contains(e, `"action":"set_focus"`) && strings.contains(e, link[0] == "open:picker" ? `"widget":"picker:choose"` : `"widget":"picker"`), "%s takes focus: %s", link[0], e)
 					status(&h, `{"focus_widget":"picker"}`)
 					header := node(tr, "head", node(tr, "deckhand.chats"))
 					if link[1] != "Chats" {

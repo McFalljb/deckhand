@@ -2,13 +2,74 @@
 -- good for one opening: Escape and Cmd-K change focus without an intent.
 local opening, focused, consumed = 0, false, 0
 
+local function new_menu(p, compact, close)
+	local rows = {}
+	local function row(key, label, icon, action)
+		rows[#rows + 1] = ui.menu_item{key = key, label = label, icon = icon, h = compact and 44 or 37,
+			w = "grow", clip = true, desc = not compact and "⌘" .. (#rows + 1) or nil, disabled = not action, on_press = action}
+	end
+	local function start(project, chat)
+		if not project then return end
+		local only = p.only
+		if only and not project.remote then
+			local args = {project_id = project.id}
+			if only ~= "pi" then args.harness = only end
+			return ui.intent("run", {act = deck.act(only == "pi" and "new_chat" or "new_claude_session", args)})
+		end
+		return deck.act("set_focus", {widget = chat and "picker:new_chat" or "picker:new_session"})
+	end
+	row("current", "New session in " .. (p.current and p.current.name or "current project"), "plus", start(p.current))
+	row("pick", "New session in…", "folder", deck.act("set_focus", {widget = "picker:choose"}))
+	row("chat", "New chat", "chat", start(p.chat and {id = p.chat}, true))
+	row("dock", "New Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
+	row("add", "Add project…", "plus", deck.act("set_focus", {widget = "picker:add_project"}))
+	row("folder", "Open folder…", "folder_open", p.web and deck.act("set_focus", {widget = "picker:open_folder"}) or
+		ui.intent("run", {act = {kind = "native", action = "open_folder"}}))
+	return ui.dialog{key = "new", title = "New…", modal = true, w = compact and "grow" or 390, on_toggle = close,
+		ui.focus_group{key = "new_menu", nav = "vertical", ui.column{key = "results", gap = 3, table.unpack(rows)}}}
+end
+
+local function folders(p, st, compact, close, add)
+	local rows = {}
+	local note = "at your Mac · " .. p.host
+	local function heading(title) rows[#rows+1] = ui.text{key = title, title, tone = "muted", weight = "semibold"} end
+	if #p.recent > 0 then heading("Recent folders") end
+	for i, x in ipairs(p.recent) do
+		if i > 30 then break end
+		local path = not p.web and x.path
+		local act = path and (add and deck.act("add_project", {cwd = path}) or deck.act("open_workspace", {path = path}))
+		rows[#rows+1] = ui.button{key = "recent:" .. x.id, icon = "folder", w = "grow", h = 38, disabled = not act,
+			on_press = act and ui.intent(add and "promote" or "run", {act = act}) or nil,
+			ui.text{key = "name", x.label, w = "grow", clip = true}, ui.text{key = "note", not path and note or add and "Add as project" or "Open in IDE", tone = "muted"}}
+	end
+	if add and not p.web and #p.repositories > 0 then
+		heading("Discovered repositories")
+		for i, path in ipairs(p.repositories) do
+			if i > 60 then break end
+			rows[#rows+1] = ui.button{key = "repo:" .. i, icon = "folder", w = "grow", h = 36, label = path, clip = true, desc = "Add",
+				on_press = ui.intent("add", {value = path})}
+		end
+	end
+	return ui.dialog{key = add and "add_project" or "open_folder", title = add and "Add project…" or "Open folder…",
+		w = compact and "grow" or 540, gap = 12, pad = 16, modal = true, on_toggle = close,
+		add and ui.field{key = "path", placeholder = "Absolute folder path on " .. p.host .. " · Enter to add", bg = "bg_field", w = "grow", h = 35, on_submit = ui.intent("add")} or false,
+		not p.web and ui.button{key = "browse", label = "Choose folder…", icon = "folder_open", on_press = ui.intent("run", {act = {kind = "native", action = add and "add_project" or "open_folder"}})} or
+			ui.text{key = "browse", "Browse for folders " .. note, tone = "muted", wrap = true},
+		#rows > 0 and ui.scroll{key = "folders", max_h = compact and 290 or 430, gap = 5, table.unpack(rows)} or false,
+		ui.button{key = "cancel", label = "Cancel", on_press = close}}
+end
+
 local function view(p, st, compact)
 	local dialog
 	if p.focused then
 		local mode = st.opening == opening and st.serial == p.serial and st.mode or p.request or "start"
 		local function open(id) return ui.intent("open", {mode = id, serial = p.serial}) end
 		local close = deck.act("set_focus", {widget = ""})
-		if mode == "rename_project" then
+		if mode == "new" then
+			dialog = new_menu(p, compact, close)
+		elseif mode == "add_project" or mode == "open_folder" then
+			dialog = folders(p, st, compact, close, mode == "add_project")
+		elseif mode == "rename_project" then
 			dialog = ui.dialog{key = "rename", title = "Rename project", modal = true, w = compact and "grow" or 420, on_toggle = close,
 				ui.field{key = "rename_text", value = p.name, placeholder = "Project name (empty: the folder’s)", w = "grow",
 					on_submit = ui.intent("rename", {project = p.selected})}}
@@ -19,16 +80,16 @@ local function view(p, st, compact)
 		else
 			dialog = ui.dialog{key = "library", modal = true, w = compact and "grow" or 920, pad = 1, gap = 1, on_toggle = close,
 				ui.row{key = "head", h = 48, pad = {0, 14}, gap = 8,
-					ui.text{key = "title", mode == "projects" and "Projects" or "Start work", w = "grow", role = "heading", weight = "semibold"},
+					ui.text{key = "title", mode == "projects" and "Projects" or mode == "new_session" and "New session" or "Start work", w = "grow", role = "heading", weight = "semibold"},
 					ui.button{key = "dock", label = "Create Dry Dock", icon = "anchor", bg = "dock_bg", fg = "dock_accent", border = "dock_line",
 						on_press = deck.act("set_focus", {widget = "dry_dock"})},
 					ui.button{key = "close", icon = "close", tone = "muted", on_press = close}},
 				ui.separator{key = "line"},
-				(st.folder == opening or mode == "add_project") and ui.field{key = "path", placeholder = "Absolute folder path on this Mac · Enter to add project", bg = "bg_field", h = 34, on_submit = ui.intent("add")}
-					or ui.use("deckhand.picker", {key = mode == "new_session" and "new_session" or "picker"}),
+				ui.use("deckhand.picker", {key = (mode == "new_session" or mode == "choose") and mode or "picker"}),
 				ui.separator{key = "footer_line"},
 				ui.row{key = "footer", pad = {8, 12}, gap = 6, wrap = compact,
-					ui.button{key = "folder", icon = "folder_open", label = st.folder == opening and "Cancel" or p.projects == 0 and "Add project…" or "Open folder…", tone = "muted", on_press = p.web and ui.intent("folder") or ui.intent("run", {act = {kind = "native", action = "add_project"}})},
+					ui.button{key = "folder", icon = "folder_open", label = "Add project…", tone = "muted", on_press = deck.act("set_focus", {widget = "picker:add_project"})},
+					ui.button{key = "open_folder", label = "Open folder…", tone = "muted", on_press = deck.act("set_focus", {widget = "picker:open_folder"})},
 					p.missing and ui.button{key = "forget", label = "Forget missing", on_press = deck.act("projects_forget_missing")} or false,
 					ui.text{key = "gap", compact and "" or "Still in " .. p.place, tone = "muted", clip = true, w = "grow"},
 					ui.button{key = "new_chat", label = "New chat", icon = "chat", border = "line", disabled = not p.chat, on_press = p.chat and open("new_chat") or nil},
@@ -53,26 +114,40 @@ return ui.component{
 	select = function(v)
 		local ss, ws = v.sessions or {}, v.workspaces or {}
 		local n, count, missing, id = 0, 0, false
+		local status = v.navigation or v.status or {}
+		local current
 		for _, x in ipairs(ws.items or {}) do
 			if x.group == "chats" then
 				if (x.machine or 0) == 0 and not x.missing then id = x.id end
 			else
 				count = count + 1
+				if not x.missing and (x.id == ws.selected or not current and x.id == status.session_project) then
+					current = {id = x.id, name = (x.name or "") ~= "" and x.name or x.label or "project", remote = (x.machine or 0) ~= 0}
+				end
 				if x.missing then missing = true end
 			end
 		end
 		for _, x in ipairs(ss.open or {}) do if id and not x.home and x.project == id then n = n + 1 end end
 		for _, x in ipairs(ss.chat_history or {}) do if id and x.project_id == id then n = n + 1 end end
-		local status, window = v.status or {}, v.window or {}
+		local window = v.window or {}
 		local r = window.request or {}
 		local target = status.focus_widget == "picker" and status.focus_target
 		local serial = r.serial or 0
 		local active = status.focus_widget == "picker"
+		local only
+		if target == "new" then
+			for _, h in ipairs((v.settings or {}).harnesses or {}) do if h.installed then
+				if only or #(h.accounts or {}) > 1 then only = nil; break end
+				only = h.id
+			end end
+		end
 		if active and not focused then opening = opening + 1 end
 		if not active then consumed = serial end
 		focused = active
 		local place = ({inventory = "All workspace tools", all_jobs = "All jobs", files = "IDE", jobs = "Jobs", tools = "Tools", docks = "Dry Docks"})[status.left_tab]
-		return {place = place or (status.home_open and "Atlas") or ((v.tabs or {}).session_title or "Sessions"), projects = count, chats = n, chat = id, missing = missing, focused = active,
+		return {current = current, only = only, host = ws.host or "This Mac", recent = ws.recent_folders or {},
+			repositories = target == "add_project" and (v.library or {}).repositories or {},
+			place = place or (status.home_open and "Atlas") or (active and (v.tabs or {}).session_title or "Sessions"), projects = count, chats = n, chat = id, missing = missing, focused = active,
 			selected = ws.selected, name = window.rename_name, request = target or (serial > consumed and r.id), serial = serial,
 			left = status.left_open ~= false, web = (v.client or {}).platform == "web"}
 	end,
@@ -82,18 +157,21 @@ return ui.component{
 	end,
 	intents = {
 		open = function(st, a)
-			st.mode, st.opening, st.serial, st.folder = a.mode, focused and opening or opening + 1, a.serial, nil
+			st.mode, st.opening, st.serial = a.mode, focused and opening or opening + 1, a.serial
 			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
 		end,
 		rename = function(st, a)
 			deck.actions.dispatch(deck.act("rename_project", {project_id = a.project, name = a.value or ""}))
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 		end,
-		folder = function(st) st.folder = st.folder ~= opening and opening or nil end,
+		promote = function(st, a)
+			deck.actions.dispatch(a.act)
+			deck.actions.dispatch(deck.act("set_focus", {widget = "picker:projects"}))
+		end,
 		add = function(st, a)
 			if (a.value or "") == "" then return end
-			st.folder = nil
 			deck.actions.dispatch(deck.act("add_project", {cwd = a.value}))
+			deck.actions.dispatch(deck.act("set_focus", {widget = "picker:projects"}))
 		end,
 		run = function(st, a)
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))

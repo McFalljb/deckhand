@@ -426,7 +426,15 @@ test("desktop Quick switch: ⌘P toggles, ⌘1–9 use the displayed slots and r
   assert.deepEqual(runs, [{ type: "set_focus", widget: "palette:open_file" }, { type: "set_focus", widget: "" }]);
   for (let i = 1; i <= 9; i++) assert.ok(key(String(i)));
   assert.deepEqual(sent.filter((x) => x.type === "ui.event").map((x) => x.node), [1, 3, 4, 5, 6, 7, 8, 9].map((n) => `0x1${n}`));
+  assert.ok(key("n"));
+  assert.deepEqual(runs.at(-1), { type: "set_focus", widget: "picker:new" });
+  m.gen++;
+  m.nodes[0].key = "new_menu";
+  link.emit(m);
+  assert.ok(key("3"));
+  assert.equal(sent.at(-1)?.node, "0x13");
   c.setControlled(false);
+  assert.equal(key("n"), false);
   assert.equal(key("k"), false);
   assert.equal(key("1"), false);
   c.stop();

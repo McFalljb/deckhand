@@ -586,7 +586,7 @@ return ui.component{
 		new = function(st, a)
 			st.menu = 0
 			deck.actions.dispatch(deck.act("select_project", {project_id = a.project}))
-			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
+			deck.actions.dispatch(deck.act("set_focus", {widget = "picker:new_session"}))
 		end,
 		project_menu = function(st, a)
 			st.project_menu, st.serial, st.menu = a.project, (st.serial or 0) + 1, 0

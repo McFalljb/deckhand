@@ -32,7 +32,7 @@ local function view(p, compact)
 	end
 	return ui.focus_group{key = "deck", grow = 1, nav = "grid", pad = compact and 8 or 18, gap = 14,
 		ui.row{key = "head", ui.text{key = "title", "Deck", weight = "semibold", role = "heading", w = "grow"},
-			ui.button{key = "new", label = "New session", icon = "plus", bg = "hi", fg = "text_on_accent", on_press = deck.act("set_focus", {widget = "picker"})}},
+			ui.button{key = "new", label = "New…", icon = "plus", bg = "hi", fg = "text_on_accent", on_press = deck.act("set_focus", {widget = "picker:new"})}},
 		ui.scroll{key = "groups", grow = 1, gap = 18, table.unpack(rows)}}
 end
 

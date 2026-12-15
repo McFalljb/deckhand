@@ -1449,7 +1449,7 @@ export class UiTreeClient {
     this.changed();
   }
 
-  // Keyboard shortcuts only route the owner's bundled Quick switch. Keep disabled
+  // Keyboard shortcuts only route the owner's bundled Quick switch and New… menu. Keep disabled
   // rows in the count, as on the Mac, and dispatch the original node's intent.
   paletteKey(e: KeyboardEvent, mac: boolean): boolean {
     const t = this.tree;
@@ -1457,11 +1457,15 @@ export class UiTreeClient {
     if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return false;
     if (e.ctrlKey && (e.target as Element | null)?.closest?.(".term-host")) return false;
     const key = e.key.toLowerCase();
-    if (!/^[kp1-9]$/.test(key)) return false;
+    if (!/^[knp1-9]$/.test(key)) return false;
     const bundled = (n: UiNode) => t.providers[n.provider]?.trust === "bundled";
-    const group = [...t.nodes.values()].find((n) => n.kind === "focus_group" && (n.key === "palette" || n.key === "quick_open") && bundled(n));
+    const group = [...t.nodes.values()].find((n) => n.kind === "focus_group" && (n.key === "palette" || n.key === "quick_open" || n.key === "new_menu") && bundled(n));
+    if (key === "n") {
+      if (!e.repeat) void this.link.run({ type: "set_focus", widget: group?.key === "new_menu" ? "" : "picker:new" });
+      return true;
+    }
     if (key === "k" || key === "p") {
-      const close = group && (key === "k" || group.key === "quick_open");
+      const close = group && group.key !== "new_menu" && (key === "k" || group.key === "quick_open");
       if (!e.repeat) void this.link.run({ type: "set_focus", widget: close ? "" : key === "p" ? "palette:open_file" : "palette" });
       return true;
     }

@@ -22,7 +22,7 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			{"workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor","cwd":"~/code/harbor","repo":true},{"id":2,"label":"Chats"},{"id":6,"label":"Conversations","group":"chats"},` +
 				`{"id":3,"label":"Home","cwd":"~"},{"id":4,"label":"Home alias","cwd":"/Users/test"},{"id":5,"label":"Parent","cwd":"~/notes/.."}],` +
 				`"machines":[{"no":3,"name":"Builder","status":"offline"}]}`},
-			{"actions", `{"live":true,"items":[{"id":"chat_instructions","title":"Chat instructions for new sessions","enabled":false},{"id":"new_chat","title":"New chat","shortcut":"⌘N","enabled":true}]}`},
+			{"actions", `{"live":true,"items":[{"id":"chat_instructions","title":"Chat instructions for new sessions","enabled":false},{"id":"new_chat","title":"New chat","enabled":true},{"id":"new_menu","title":"New…","shortcut":"⌘N","enabled":true}]}`},
 			{"window", `{"setup":{"suggested":"~/Notes","harnesses":[{"id":"pi","name":"pi","installed":true}]}}`},
 			{"notifications", `{"unread":1,"items":[{"id":9,"kind":"waiting","title":"Choose a branch","place":"Harbor","tab":12}]}`},
 			{"usage", `{"items":[{"source":"claude","label":"work","plan":"Max","via":"status_line","read_at":100,"bars":[{"name":"","known":true,"used":82,"window_mins":300,"resets_at":3700},{"name":"Opus","known":true,"used":98,"passed":true,"resets_at":200}]},{"source":"codex","status":"no_limits"}]}`},
@@ -71,7 +71,8 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 					testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "key")].text), "⇧⌘N")
 				}
 				testing.expect(t, lookup(tr, comp, "folder") != 0, "Open folder available")
-				key, want = "new", `"widget":"picker"`
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "new")].sem.label), "New…")
+				key, want = "new", `"widget":"picker:new"`
 			case "palette":
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "quick:instructions")].flags, "first curated destination")
 				fire(t, &h, profile, comp, "query", "change", `{"value":"ncht"}`)

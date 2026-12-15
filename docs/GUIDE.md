@@ -90,7 +90,7 @@ While a newer Deckhand is offered, downloading or ready, **the update bar** sits
 column (on the Mac and in a browser) with **Update**, **Later**, **Skip** and, once it is ready,
 **Restart to update** ([Updates](#updates)).
 
-The palette (⌘K), **New Session** (⇧⌘N; ⌘N starts a new chat), **Fleet**, **Usage**, the bell's notifications and
+The palette (⌘K), **New…** (⌘N; ⇧⌘N starts a project session), **Fleet**, **Usage**, the bell's notifications and
 **Edit UI** open as dialogs over the window; Esc closes one and gives the keyboard back to the
 pane it came from. ⌘T opens a shell tab in the session on screen. On macOS the window's traffic
 lights sit to the left of **The Bridge** in the header.
@@ -952,16 +952,20 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 
 ### Everyday tasks
 
-- **To add a project**, choose **Add project…**, or **Add as project** in the IDE. From a terminal, `build/deckhand DIR`
-  adds DIR and starts a new session there.
-- **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it
-  twice.
-- **To start a new session in a project**, choose **New…** on The Bridge or **New session** on
-  the Welcome card. In the picker, choose a harness and account, then filter projects by name or
-  path. Check the highlighted project before pressing Enter or **Start session**. **Open folder…**
-  adds a project from Finder on the Mac; in a browser, type a path on that Mac and press Enter.
-  `build/deckhand --claude DIR` starts a Claude session in DIR.
-- **To start a new chat**, click **+ New chat** or press ⌘N.
+- **New…** on the Bridge, Welcome card or command palette opens the same menu as ⌘N.
+  On desktop use ⌘1 through ⌘6 there for **New session in the selected project**, **New session in…**,
+  **New chat**, **New Dry Dock**, **Add project…** and **Open folder…**, respectively.
+  If the browser reserves a shortcut, use the Bridge button instead.
+- **To add a project**, choose **Add project…** and pick a folder or paste its absolute path.
+  You can also choose **Add as project** in the IDE. In a browser the path is on the host, not an upload. **Open folder…** is for opening the IDE
+  without adding a project. From a terminal, `build/deckhand DIR` adds DIR and starts a session there.
+- **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it twice.
+- **To start a session**, use ⇧⌘N in the selected project, or **New session in…** to choose a
+  project. Search by name, branch or machine; check the highlighted project and target machine.
+  Pick an installed harness and account, optionally a setup template and extra **Flags…**, and
+  press Enter or **Start**. `build/deckhand --claude DIR` starts a Claude session in DIR.
+- **To start a new chat**, click **+ New chat** or choose **New chat** from **New…**. A chat uses
+  the Chats folder and saved defaults, never the selected project, a template or extra flags.
 - **Which agent starts.** Deckhand looks for pi, Claude Code and Codex the same way, as a new tab
   would find them: on your PATH, in the folder its own installer uses, in nvm's and fnm's folders
   (nvm loaded lazily too), then by asking your login shell (so one that another setup in
@@ -4788,7 +4792,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 
 | Menu item | Shortcut | Notes |
 |---|---|---|
-| New chat | ⌘N | pi, Claude Code or Codex: a picker when more than one is installed |
+| New… | ⌘N | Choose what to start |
+| New chat |  | pi, Claude Code or Codex: a picker when more than one is installed |
 | New session in project | ⇧⌘N | in the selected project; pi, Claude Code or Codex, as New chat |
 | New shell tab | ⌘T | |
 | New Claude tab | ⌥⌘T | Claude Code in the session on screen |
@@ -4946,7 +4951,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 
 | Action | Shortcut | What it does |
 |---|---|---|
-| New chat | ⌘N | a new chat in the Chats folder |
+| New… | ⌘N | Choose what to start |
+| New chat |  | a new chat in the Chats folder |
 | New session | ⇧⌘N | a new session in the selected project (pi, Claude Code or Codex: a picker when more than one is installed) |
 | Chats folder… |  | pick the folder chats run in |
 | Chats folder: back to the default |  | undo the above |

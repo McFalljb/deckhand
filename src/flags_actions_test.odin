@@ -35,3 +35,13 @@ flags_actions_refuse_chats_and_missing_harnesses :: proc(t: ^testing.T) {
 	for h in H do core.harness_installed_probe[h] = proc() -> bool {return true}
 	for id in ID do testing.expectf(t, enabled(id), "%s not offered with its harness installed", id)
 }
+
+@(test)
+new_menu_shortcut :: proc(t: ^testing.T) {
+	if a := action_by_id("new_menu"); testing.expect(t, a != nil) {
+		cmd, ok := a.make()
+		testing.expect(t, ok && a.keys == "⌘N" && cmd.(core.Set_Focus).widget == "picker:new")
+	}
+	testing.expect_value(t, action_by_id("new_chat").keys, "")
+	testing.expect_value(t, action_by_id("new_session").keys, "⇧⌘N")
+}

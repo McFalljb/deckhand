@@ -45,7 +45,7 @@ Ui_Search_Match :: struct {path, text: string, line: int}
 
 UI_VIEW_SELECTORS := [?]string {
 	"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas", "settings", "status",
-	"usage", "tools", "mods", "notifications", "attention", "client", "actions",
+	"usage", "tools", "mods", "notifications", "attention", "client", "actions", "navigation",
 }
 
 // The selector's JSON and its hash (fnv1a64 of the text); "" and 0 for an unknown selector.
@@ -61,10 +61,18 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		if scope.web && !scope.hub && (ui_focus_widget(s.focus_widget) == "palette" || settings_focus(s.focus_widget) || s.focus_widget == "shortcuts") {
 			ui_palette_actions(&b, s)
 		} else do strings.write_string(&b, `{"items":[]}`)
+	case "navigation":
+		focus := ui_focus_widget(s.focus_widget)
+		uv_s(&b, `{"focus_widget":`, focus)
+		if focus != s.focus_widget do uv_s(&b, `,"focus_target":`, s.focus_widget[len(focus)+1:])
+		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
+		uv_b(&b, `,"left_open":`, s.layout.left_open)
+		uv_b(&b, `,"home_open":`, s.home_open)
+		strings.write_byte(&b, '}')
 	case "workspaces":
 		uv_u(&b, `{"selected":`, s.selected_project)
 		if s.layout.left_tab == .Docks do uv_b(&b, `,"docks_active":`, true)
-		if scope.web && !scope.hub {
+		if !scope.hub {
 			// The browser can display the host's name, never its folder paths.
 			host := s.live.machine
 			if host == "" && s == &state do host = machine_here_name(cached_only = true)

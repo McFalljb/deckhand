@@ -1310,3 +1310,17 @@ ui_view_project_tabs :: proc(t: ^testing.T) {
 		fmt.printf("project tabs: %s %.2f us\n", sel, time.duration_microseconds(time.tick_since(start)) / 100)
 	}
 }
+
+@(test)
+ui_navigation_focus :: proc(t: ^testing.T) {
+	s := uvt_state()
+	s.focus_widget = "picker:new"
+	s.live.machine = "Studio"
+	view, hash := ui_view_json(&s, "navigation", {web = true})
+	testing.expect(t, strings.contains(view, `"focus_target":"new"`) && strings.contains(view, `"focus_widget":"picker"`))
+	s.layout.right_width += 10
+	_, after := ui_view_json(&s, "navigation", {web = true})
+	testing.expect(t, after == hash && hash != 0)
+	ws, _ := ui_view_json(&s, "workspaces", {web = true})
+	testing.expect(t, strings.contains(ws, `"host":"Studio"`))
+}

@@ -117,7 +117,8 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	cancel := len(s.pending_confirmations) > 0 ? s.pending_confirmations[0].id : 0
 	row(b, "confirm_pending", "Confirm pending prompt", nil, reason = "Protected confirmation")
 	row(b, "cancel_pending", "Cancel pending prompt", Cancel_Confirmation{id = cancel}, cancel != 0)
-	row(b, "new_chat", "New chat", Set_Focus{"picker:new_chat"}, chats_project() != nil, keys = "⌘N")
+	row(b, "new_menu", "New…", Set_Focus{"picker:new"}, keys = "⌘N")
+	row(b, "new_chat", "New chat", Set_Focus{"picker:new_chat"}, chats_project() != nil)
 	row(b, "new_session", "New session", new_session, keys = "⇧⌘N")
 	row(b, "new_session_flags", "New session with flags…", Set_Focus{"picker:new_session_flags"}, in_project)
 	row(b, "new_shell_tab", "New shell tab", New_Shell_Tab{session = sid}, cs != nil, keys = "⌘T")

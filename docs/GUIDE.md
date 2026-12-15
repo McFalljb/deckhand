@@ -1191,15 +1191,25 @@ as for Codex.
 
 ### Dry Docks
 
-A Dry Dock starts one session with folders from several places. It is a way to start work, not a
-separate process for finishing it.
+A Dry Dock brings folders from several places into one workspace for an agent session. For
+example, work on an app and its API together without moving either source folder.
 
-Select **Dry Docks** in the Bridge to browse the yard. Select a dock to inspect its folders
-and open a session, or switch to **Templates** to start from a saved recipe.
-**New Dry Dock** (from **New…** or the yard) opens the two-step
-**Create Dry Dock** wizard. Step 1 sets the dock name and picks folders from **Projects** or
-**Folders** with an alias (the folder's name in the dock: letters, digits, `.`, `-` and `_`) and
-how to include each one:
+Select **Dry Docks** in the Bridge or on the empty desk to browse the yard. Search **Docks** or
+**Templates** by name, folder alias, method, agent or session title. Select a dock to see its
+folders, which writes are live, and the **Resources** and **Tools** counts. **Open →** and
+**Open session** return to the current or most recently shown open session, then the latest
+available recent session. With none, they open **New session** in the dock so you can choose an
+agent. To pick a particular conversation, choose **Resume** in its row. **Load recent sessions**
+selects the dock's project to load its full local history without leaving the yard.
+
+Choose **Create Dry Dock** in the yard, **New…**, **Projects** or the command palette (⌘K).
+**Try an example** prefills a two-folder setup without creating anything. You can also start
+from a saved **Template**. Press Esc to discard the draft.
+
+**Step 1.** Name the dock. Choose **Projects** or enter a full path in **Folders**. Each folder gets an
+alias (its name inside the dock: letters, digits, `.`, `-` and `_`) and a connection method.
+Aliases must be unique even after trimming spaces and ignoring case. Fix any errors shown
+beside the folder before continuing.
 
 - **Clone**: a separate repository, cloned from a local one (committed work; optional branch).
 - **Worktree**: a separate checkout that shares the source repository's Git data. **Live:**
@@ -1208,20 +1218,16 @@ how to include each one:
   the same rules as an ordinary copy.
 - **Symlink**: the original folder or file itself. **Live:** every write changes the original.
 
-Step 2 (**Review setup →**) previews the folder tree, requires an explicit acknowledgement when
-any folder is live-linked, and creates and opens the dock (**Create & open project**) or saves it
-as a recipe (**Save as recipe**). Two aliases that differ only in case or spaces are a duplicate:
-**Review setup →** stays off until you fix it. Selecting folders sets the starting folder, not a
-sandbox. The dock is made in `<data dir>/docks/<id>`, one folder per alias; if any folder fails,
-nothing is kept (no half-made dock, worktree or branch). **Create & open project** adds the dock's
-folder as an ordinary project and selects it, so a new session starts there with the same editor,
-terminal and Tools as any other. **Templates** in the **Dry Docks** yard lists saved
-recipes to prefill the wizard.
+**Step 2.** Choose **Review setup →** or press Enter in a completed name or alias field. Check the
+folder tree and acknowledge any live links or shared Git data. **Save as template** saves
+the setup and optional note for reuse. **Create & open project** adds the dock as an
+ordinary project and selects it. Use **New session** there to choose your agent.
 
-When the selected project is a dock, its header shows the folder and live-write counts,
-**New Dry Dock** and **Resources · IDE · Jobs · Tools**. In **Resources**, **Other Dry Docks**
-appears below **Add a folder** when there are other docks. **Reopen** switches to a registered
-project; **Open** adds its folder when available on this Mac.
+Folder selection sets the starting workspace, not a sandbox. The dock is made in
+`<data dir>/docks/<id>`, one folder per alias. If a folder fails, nothing is kept (no half-made
+folder, worktree or branch). The dock uses the same editor, terminal and Tools as any project.
+Its header shows folder aliases and modes, **New Dry Dock** and **Resources · IDE · Jobs · Tools**.
+**Other Dry Docks** switches to another dock's project or, on the Mac, adds its folder first.
 
 **Resources** lists each folder with its method; **Unlink** removes a symlink only (never what it
 points to), **Remove** takes out a worktree (refused while it has uncommitted changes, or commits
@@ -1229,11 +1235,15 @@ that no branch holds; the repository and its branches stay) or deletes the dock'
 copy after you confirm. **Add** takes the same fields as a row of **Create Dry Dock**. A worktree
 added without a branch has no branch of its own (a detached HEAD), so make a branch before you
 remove one that has commits. A source can't be Deckhand's own data folder or a folder that holds
-it. A dock
-has its own tool choices: a source project's are not imported, and a change in the dock does not
-rewrite the source project. Closing a dock's session is an ordinary close: its files stay, and
-nothing is copied back, merged or cleaned up. The **Dry Docks** search finds docks and recipes by
-name, alias or method (on a phone, behind the **Dry Docks** button). The commands behind it
+it. A dock has its own tool choices: a source project's are not imported, and a change in the
+dock does not rewrite the source project. Close a dock session like any other session. Its files
+stay; nothing is copied back, merged or cleaned up. In the yard's inspector choose **More options
+→ Reveal in Finder** to see the dock folder.
+
+On desktop web, browse, open and resume registered docks and preview setups. The browser doesn't
+receive source paths. Create docks, save templates, change resources or reveal files in the native
+app on the Mac named in the yard. On a phone, browse and resume here; **Create Dry Dock** points
+you to the desktop. The commands behind Dry Docks
 (`dry_dock_create`, `dry_dock_list`, `dry_dock_add_resource`, `dry_dock_remove_resource`,
 `dry_dock_recipe_save`, `dry_dock_recipe_delete`: [PROTOCOL.md](PROTOCOL.md)) are the user's
 only; agents cannot send them, and a browser or another machine can list docks but not make them.

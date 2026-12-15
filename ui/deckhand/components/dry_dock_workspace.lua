@@ -4,7 +4,7 @@ local VIEWS = {{id = "resources", label = "Resources"}, {id = "ide", label = "ID
 
 local function trim(s) return ((s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 
-local function resource_row(d, r, compact)
+local function resource_row(d, r, compact, web)
 	return ui.column{key = "resource:" .. r.alias, gap = 5, pad = {8, 10}, bg = "pop", border = "line", radius = "radius.md", role = "listitem",
 		ui.row{key = "line", gap = 6, wrap = true, align = "center",
 			ui.icon{key = "folder", name = "folder", fg = (ui.tokens.dock_accent or "green")},
@@ -13,7 +13,7 @@ local function resource_row(d, r, compact)
 			r.live_write and ui.badge{key = "live", "Live writes", tone = "waiting"} or ui.badge{key = "isolated", "Isolated", tone = "done"},
 			ui.spacer{key = "gap", grow = 1},
 			ui.button{key = "remove", h = 27, pad = {0, 8}, label = r.method == "symlink" and "Unlink" or "Remove", tone = "secondary",
-				on_press = deck.act("dry_dock_remove_resource", {dock_id = d.id, alias = r.alias})},
+				disabled = web, on_press = not web and deck.act("dry_dock_remove_resource", {dock_id = d.id, alias = r.alias}) or nil},
 		},
 		(r.branch or "") ~= "" and ui.text{key = "branch", "Branch · " .. r.branch, tone = "secondary", wrap = true} or false,
 		(not compact and (r.source or "") ~= "") and ui.text{key = "source", r.source, tone = "muted", wrap = true} or false,
@@ -53,18 +53,18 @@ local function add_form(d, st)
 	}
 end
 
-local function resources(d, st, compact)
+local function resources(d, st, compact, host)
 	local kids = {key = "resources", gap = 6, role = "list"}
-	for _, r in ipairs(d.resources or {}) do kids[#kids + 1] = resource_row(d, r, compact) end
-	kids[#kids + 1] = add_form(d, st)
+	for _, r in ipairs(d.resources or {}) do kids[#kids + 1] = resource_row(d, r, compact, host ~= nil) end
+	if host then
+		kids[#kids + 1] = ui.text{key = "host", "Add or remove folders at your Mac · " .. host, tone = "secondary", wrap = true}
+		kids[#kids + 1] = ui.button{key = "add_button", label = "Add a folder", disabled = true}
+	else kids[#kids + 1] = add_form(d, st) end
 	return ui.scroll{key = "content", max_h = compact and 210 or 240, ui.column(kids)}
 end
 
 local function view(p, st, compact)
-	local d
-	for _, x in ipairs(p.docks) do
-		if (x.project or 0) ~= 0 and x.project == p.selected then d = x end
-	end
+	local d = p.dock
 	if d == nil then return ui.row{key = "dry_dock", hidden = true} end
 	local expanded = st.view == "resources" and st.dock == d.id
 	local pills, tabs, other = {}, {}, {}
@@ -98,7 +98,7 @@ local function view(p, st, compact)
 			ui.row{key = "views", gap = 3, role = "toolbar", wrap = true, table.unpack(tabs)},
 			#other > 0 and ui.text{key = "other", "Other Dry Docks", tone = "muted"} or false,
 			#other > 0 and ui.scroll{key = "switcher", axis = "x", grow = 1, ui.row{key = "list", gap = 3, table.unpack(other)}} or false},
-		expanded and resources(d, st, compact) or false,
+		expanded and resources(d, st, compact, p.host) or false,
 	}
 end
 
@@ -108,7 +108,12 @@ return ui.component{
 	state = {schema = 1, defaults = {view = "", alias = "", source = "", method = "clone", branch = ""}},
 	select = function(v)
 		local ws = v.workspaces or {}
-		return {docks = ws.docks or {}, selected = ws.selected or 0, mode = (v.status or {}).left_tab}
+		local selected = ws.selected or 0
+		for _, d in ipairs(ws.docks or {}) do if selected > 0 and d.project == selected then
+			return {docks = ws.docks, dock = d, mode = (v.status or {}).left_tab,
+				host = (v.client or {}).platform == "web" and ((ws.host or "") ~= "" and ws.host or "Deckhand host") or nil}
+		end end
+		return {}
 	end,
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,

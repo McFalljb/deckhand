@@ -104,7 +104,7 @@ local function overlay(p, compact)
 	-- closing Set up Deckhand is its Skip (setup_sheet: it opens by itself no more)
 	local close = p.overlay == "setup" and p.mac and deck.act("setup_sheet", {open = false}) or deck.act("set_focus", {widget = ""})
 	if p.overlay == "dry_dock" then
-		return ui.dialog{key = "overlay:dry_dock", w = 968, modal = true, on_toggle = close,
+		return ui.dialog{key = "overlay:dry_dock", w = compact and "grow" or 968, modal = true, on_toggle = close,
 			ui.use(o.component, {key = p.overlay})}
 	end
 	return ui.dialog{key = "overlay:" .. p.overlay, title = o.title, modal = true, on_toggle = close,

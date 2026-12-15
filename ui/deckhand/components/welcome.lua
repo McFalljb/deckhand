@@ -23,6 +23,8 @@ local function view(p, st, compact)
 					weight = "semibold", radius = "radius.md", on_press = deck.act("set_focus", {widget = "picker"})} or false,
 				ui.button{key = "folder", label = "Add project…", icon = "folder_open", h = 32, bg = "pop", radius = "radius.md",
 					on_press = p.web and ui.intent("folder") or {kind = "native", action = "add_project"}},
+				ui.button{key = "docks", label = "Dry Docks", icon = "anchor", h = 32, bg = "dock_bg", fg = "dock_accent", border = "dock_line",
+					on_press = deck.act("set_left_tab", {tab = "docks", keep_layout = true})},
 			},
 			p.web and st.folder and ui.field{key = "path", w = "grow", bg = "bg_field", placeholder = "Absolute folder path on this Mac · Enter to add project",
 				on_submit = ui.intent("add")} or false,

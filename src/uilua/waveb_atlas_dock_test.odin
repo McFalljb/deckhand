@@ -348,3 +348,196 @@ waveb_dock_review_and_routing :: proc(t: ^testing.T) {
 		testing.expectf(t, !h.profiles[p].recovery && len(h.diags) == 0 && len(tr.diags) == 0, "clean profile %d: %v", p, h.diags[:])
 	}
 }
+
+// The stock yard routes by the dock's project, never the current unrelated tab.
+// Resume prioritizes the live session, then newest visible history, then the picker.
+@(test)
+dry_dock_yard_sessions :: proc(t: ^testing.T) {
+	pkg := dd_pkg(t)
+	defer package_destroy(&pkg)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) do for web in ([]bool{false, true}) {
+		h: Host
+		defer host_destroy(&h)
+		if !dd_start(t, &h, &pkg) do continue
+		if web {delete(h.platform); h.platform = strings.clone("web")}
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		wb_update(t, &h, "workspaces", `{"selected":7,"host":"harbor-mac","docks_active":true,"items":[{"id":7,"name":"Harbor"},{"id":8,"name":"Beacon"}],` +
+			`"docks":[{"id":"harbor","name":"Harbor","project":7,"recipe":"r1","resources":[{"alias":"api","method":"worktree","live_write":true}]},` +
+			`{"id":"beacon","name":"Beacon","project":8,"resources":[]}],"dock_recipes":[{"id":"r1","description":"Guest checkout","name":"Store","resources":[]}]}`)
+		wb_update(t, &h, "tools", `{"compare":{"workspaces":[{"project":7}],"rows":[{"id":"a","cells":[{"on":true}]}]},"catalog":{"items":[{"id":"a","kind":"skill","global":{"on":false}}]}}`)
+		history :: `"history":[{"id":"old","project_id":7,"updated_ts":1,"title":"Old","harness":"pi"},{"id":"latest","project_id":7,"updated_ts":4,"title":"Payment","harness":"codex"},{"id":"lost","project_id":7,"updated_ts":5,"gone":true}]}`
+		wb_update(t, &h, "sessions", `{"current":5,"open":[{"id":5,"project":7,"title":"Review","harness":"claude"}],` + history)
+		wb_update(t, &h, "status", `{"left_tab":"docks","right_open":true}`)
+		yard := dd_key(tr, "dry_docks")
+		testing.expect(t, dd_under(tr, yard, "discover") == 0 && .Selected in tr.nodes[dd_under(tr, dd_key(tr, "deckhand.dry_dock_reopen"), p == PROFILE_DESKTOP ? "open_docks" : "toggle")].flags, "no simulated discovery; Bridge shows the active yard")
+		detail := dd_under(tr, yard, "dock_inspector")
+		for text in ([]string{"Guest checkout", "Open session", "Edits affect the original."}) do testing.expect(t, strings.contains(dd_texts(tr, detail), text), text)
+		for key in ([]string{"resources", "tools"}) do testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[dd_under(tr, detail, key)].sem.desc), "1"), key)
+		dd_fire(t, &h, p, "change", `{"value":"API codex"}`, "dry_docks", "query")
+		testing.expect(t, dd_key(tr, "dock:harbor") != 0 && dd_key(tr, "dock:beacon") == 0, "search includes other sessions' agents")
+		dd_fire(t, &h, p, "change", `{"value":""}`, "dry_docks", "query")
+		card := dd_key(tr, "card:dock:harbor")
+		for text in ([]string{"Claude Code", "api", "Review", "Payment", "Resume"}) do testing.expect(t, strings.contains(dd_texts(tr, card), text), text)
+		dd_fire(t, &h, p, "press", "", "dock_inspector", "resume")
+		wb_sent(t, &h, "focus_session", `"session":5`)
+		dd_fire(t, &h, p, "press", "", "card:dock:harbor", "recent:latest")
+		wb_sent(t, &h, "open_session", `"project_id":7`, `"pi_session_id":"latest"`)
+		wb_update(t, &h, "sessions", `{"open":[],` + history)
+		dd_fire(t, &h, p, "press", "", "dock_inspector", "resume")
+		wb_sent(t, &h, "open_session", `"pi_session_id":"latest"`)
+		dd_fire(t, &h, p, "press", "", "card:dock:beacon", "load_recent")
+		wb_sent(t, &h, "select_project", `"project_id":8`)
+		dd_fire(t, &h, p, "press", "", "dock:beacon")
+		testing.expectf(t, len(h.effects) == 3 && strings.contains(h.effects[0].json, `"project_id":8`) && strings.contains(h.effects[1].json, `"tab":"sessions"`) && strings.contains(h.effects[2].json, `"widget":"picker:new_session"`), "idle dock starts in its own picker: %v", h.effects[:])
+		host_effects_clear(&h)
+		wb_update(t, &h, "workspaces", `{"selected":8,"items":[{"id":7,"name":"Harbor"},{"id":8,"name":"Beacon"}]}`)
+		wb_update(t, &h, "status", `{"focus_widget":"picker","focus_target":"new_session"}`)
+		testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "start")), "Beacon"), "New session targets the idle dock")
+		testing.expect_value(t, uiir.uiir_check(tr), "")
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
+@(test)
+dry_dock_example_and_host :: proc(t: ^testing.T) {
+	pkg := dd_pkg(t)
+	defer package_destroy(&pkg)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) do for web in ([]bool{false, true}) {
+		h: Host
+		defer host_destroy(&h)
+		if !dd_start(t, &h, &pkg) do continue
+		if web {delete(h.platform); h.platform = strings.clone("web")}
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		wb_update(t, &h, "sessions", `{"open":[]}`)
+		wb_update(t, &h, "workspaces", `{"host":"harbor-mac","items":[{"id":7,"name":"Harbor","cwd":"/src/a","repo":true},{"id":8,"name":"Docs","cwd":"/src/b","repo":false}]}`)
+		wb_update(t, &h, "status", `{"session_count":0,"focus_widget":"picker"}`)
+		dd_fire(t, &h, p, "press", "", "deckhand.projects", "library", "dock")
+		wb_sent(t, &h, "set_focus", `"widget":"dry_dock"`)
+		wb_update(t, &h, "status", `{"session_count":0,"focus_widget":"palette"}`)
+		dd_fire(t, &h, p, "press", "", "deckhand.palette", "quick:dock")
+		wb_sent(t, &h, "set_focus", `"widget":"dry_dock"`)
+		wb_update(t, &h, "status", `{"session_count":0,"focus_widget":"dry_dock"}`)
+		testing.expect(t, (dd_key(tr, "setup") != 0) == !(web && p == PROFILE_COMPACT), "entry routes use the same wizard or phone handoff")
+		dd_fire(t, &h, p, "toggle", "", "overlay:dry_dock")
+		wb_sent(t, &h, "set_focus", `"widget":""`)
+		wb_update(t, &h, "status", `{"session_count":0}`)
+		dd_fire(t, &h, p, "press", "", "welcome", "docks")
+		wb_sent(t, &h, "set_left_tab", `"tab":"docks"`)
+		wb_update(t, &h, "status", `{"left_tab":"docks"}`)
+		testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "banner")), "One session, multiple folders."))
+		if web {
+			testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "banner")), "harbor-mac"), "browser names host")
+			if p == PROFILE_COMPACT {
+				dd_fire(t, &h, p, "press", "", "dry_docks", "new")
+				testing.expect(t, dd_key(tr, "setup") == 0 && strings.contains(dd_texts(tr, dd_key(tr, "dialog")), "desktop"), "phone hands assembly to desktop")
+				testing.expect(t, len(h.effects) == 0 && len(h.diags) == 0)
+				testing.expect_value(t, uiir.uiir_check(tr), "")
+				continue
+			}
+		}
+		dd_fire(t, &h, p, "press", "", "dry_docks", "example")
+		if !testing.expect(t, dd_key(tr, "row:2") != 0 && len(h.effects) == 0, "an example without recipes just prefills two folders") do continue
+		for m in ([][2]string{{"copy", "snapshot"}, {"clone", "repository"}, {"symlink", "original"}, {"worktree", "Git"}}) {
+			dd_fire(t, &h, p, "press", "", "row:1", fmt.tprintf("method:%s", m[0]))
+			testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, dd_key(tr, "row:1"), "explain")), m[1]), m[0])
+		}
+		dd_fire(t, &h, p, "change", `{"value":"bad branch"}`, "row:1", "branch")
+		testing.expect(t, dd_under(tr, dd_key(tr, "row:1"), "error") != 0 && tr.nodes[dd_under(tr, dd_key(tr, "setup"), "name")].events[.Submit] == 0, "invalid branch blocks Enter")
+		dd_fire(t, &h, p, "change", `{"value":""}`, "row:1", "branch")
+		dd_fire(t, &h, p, "submit", "", "setup", "name")
+		testing.expect(t, dd_key(tr, "mount:2") != 0 && dd_key(tr, "ack") != 0 && .Disabled in tr.nodes[dd_key(tr, "create")].flags, "Enter reviews; a worktree needs acknowledgement too")
+		dd_fire(t, &h, p, "toggle", "", "ack")
+		testing.expect(t, (.Disabled in tr.nodes[dd_key(tr, "create")].flags) == web, "acknowledgement never grants browser writes")
+		dd_fire(t, &h, p, "toggle", "", "dialog")
+		testing.expect(t, len(h.effects) == 0 && dd_key(tr, "dry_dock_wizard") == 0, "Escape discards the preview without effects")
+		testing.expect_value(t, uiir.uiir_check(tr), "")
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
+// Search runs before paging. Only visible cards and project choices consume IR.
+@(test)
+dry_dock_paging_and_resources :: proc(t: ^testing.T) {
+	pkg := dd_pkg(t)
+	defer package_destroy(&pkg)
+	docks, projects := strings.builder_make(context.temp_allocator), strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 85 {
+		if i > 1 {strings.write_byte(&docks, ','); strings.write_byte(&projects, ',')}
+		fmt.sbprintf(&docks, `{{"id":"d%d","name":"Dock %d","project":%d,"resources":[]}}`, i, i, i)
+		fmt.sbprintf(&projects, `{{"id":%d,"name":"Source %d","cwd":"/projects/%d"}}`, i, i, i)
+	}
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		h: Host
+		defer host_destroy(&h)
+		if !dd_start(t, &h, &pkg) do continue
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		wb_update(t, &h, "workspaces", fmt.tprintf(`{{"items":[%s],"docks":[%s]}}`, strings.to_string(projects), strings.to_string(docks)))
+		wb_update(t, &h, "status", `{"left_tab":"docks"}`)
+		testing.expect(t, dd_key(tr, "dock_next") != 0 && dd_key(tr, "dock:d85") == 0, "bounded yard")
+		dd_fire(t, &h, p, "change", `{"value":"Dock 85"}`, "dry_docks", "query")
+		testing.expect(t, dd_key(tr, "dock:d85") != 0, "search beyond first page")
+		dd_fire(t, &h, p, "press", "", "dry_docks", "new")
+		testing.expect(t, dd_key(tr, "project_next") != 0 && dd_key(tr, "project:85") == 0, "bounded picker")
+		dd_fire(t, &h, p, "change", `{"value":"85"}`, "setup", "search")
+		testing.expect(t, dd_key(tr, "project:85") != 0, "folder beyond first page")
+		dd_fire(t, &h, p, "toggle", "", "dialog")
+		delete(h.platform); h.platform = strings.clone("web")
+		wb_update(t, &h, "workspaces", `{"host":"harbor-mac","selected":7,"docks":[{"id":"harbor","name":"Harbor","project":7,"resources":[{"alias":"api","method":"clone"}]}]}`)
+		wb_update(t, &h, "status", `{"left_tab":"sessions"}`)
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", "view:resources")
+		area := dd_key(tr, "deckhand.dry_dock_workspace")
+		testing.expect(t, strings.contains(dd_texts(tr, area), "harbor-mac"), "name the host in Resources too")
+		for k in ([]string{"remove", "add_button"}) {
+			i := dd_under(tr, area, k)
+			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && tr.nodes[i].events[.Press] == 0, k)
+		}
+		testing.expect_value(t, uiir.uiir_check(tr), "")
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
+// A valid 32-folder setup may exceed the IR's 16 KiB per string. The manifest,
+// use/duplicate and Save as template still work without serializing paths into buttons.
+@(test)
+dry_dock_large_template :: proc(t: ^testing.T) {
+	pkg := dd_pkg(t)
+	defer package_destroy(&pkg)
+	rows := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 32 {
+		if i > 1 do strings.write_byte(&rows, ',')
+		fmt.sbprintf(&rows, `{{"alias":"a%d","method":"copy","source":"/projects/%s/%d"}}`, i, strings.repeat("long/", 115, context.temp_allocator), i)
+	}
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		h: Host
+		defer host_destroy(&h)
+		if !dd_start(t, &h, &pkg) do continue
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		wb_update(t, &h, "workspaces", fmt.tprintf(`{{"docks":[{{"id":"a","name":"A","root":"/docks/a","project":7,"resources":[%s]}}],"dock_recipes":[{{"id":"b","name":"B","resources":[%s]}}]}}`, strings.to_string(rows), strings.to_string(rows)))
+		wb_update(t, &h, "status", `{"left_tab":"docks","right_open":false}`)
+		before := host_renders(&h, p, "deckhand.dry_dock_reopen")
+		wb_update(t, &h, "status", `{"left_tab":"docks","right_open":true}`)
+		testing.expect(t, before > 0 && host_renders(&h, p, "deckhand.dry_dock_reopen") == before, "inspector layout does not rerender the Bridge link")
+		dd_fire(t, &h, p, "press", "", "dock_inspector", "more")
+		if !testing.expectf(t, dd_key(tr, "reveal") != 0, "all options fit: %v", h.diags[:]) do continue
+		dd_fire(t, &h, p, "press", "", "dock_inspector", "reveal")
+		wb_sent(t, &h, "reveal_in_finder", `"path":"/docks/a"`)
+		dd_fire(t, &h, p, "press", "", "dock_inspector", "manifest")
+		testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "manifest_dialog")), "a32/"))
+		dd_fire(t, &h, p, "press", "", "manifest_dialog", "done")
+		dd_fire(t, &h, p, "press", "", "dock_inspector", "duplicate")
+		testing.expect(t, dd_key(tr, "row:32") != 0 && len(h.effects) == 0)
+		dd_fire(t, &h, p, "toggle", "", "dialog")
+		dd_fire(t, &h, p, "press", "", "dry_docks", "recipes")
+		dd_fire(t, &h, p, "press", "", "recipe:b")
+		testing.expect(t, dd_key(tr, "row:32") != 0 && len(h.effects) == 0)
+		dd_fire(t, &h, p, "press", "", "setup", "review")
+		dd_fire(t, &h, p, "press", "", "save_recipe")
+		wb_sent(t, &h, "dry_dock_recipe_save", `"alias":"a32"`)
+		testing.expect_value(t, uiir.uiir_check(tr), "")
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}

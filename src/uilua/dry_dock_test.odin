@@ -61,7 +61,6 @@ dd_under :: proc(t: ^uiir.Tree, i: u32, key: string) -> u32 {
 	return 0
 }
 
-@(private = "file")
 dd_key :: proc(t: ^uiir.Tree, key: string) -> u32 {return dd_under(t, t.root, key)}
 
 dd_texts :: proc(t: ^uiir.Tree, i: u32) -> string {

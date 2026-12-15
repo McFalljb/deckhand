@@ -297,6 +297,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			assert(host_set_view(&h, "window", `{"last_result":{"seq":5,"command":"subagent_profile_set","ok":true,"data":{"role":"custom","path":"/agents/custom.md","hash":"next"}}}`))
 			host_update(&h)
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "tool-source")].text), "Changed")
+			waveb_fire(t, &h, p, "tool-source", "change", `{"value":"Changed twice"}`)
+			waveb_fire(t, &h, p, "tool-save", "press", "", `"action":"subagent_profile_set"`, `"expected_hash":"next"`, `"harnesses":["pi"]`, `Changed twice`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":6,"command":"subagent_profile_set","ok":true,"data":{"role":"custom","path":"/agents/custom.md","hash":"latest"}}}`))
+			host_update(&h)
 			waveb_fire(t, &h, p, "tool-cancel")
 			testing.expect_value(t, waveb_find(tr, "tool-source"), 0)
 			waveb_fire(t, &h, p, "tool:instruction:shared")

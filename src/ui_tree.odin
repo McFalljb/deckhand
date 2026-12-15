@@ -2103,7 +2103,6 @@ uit_hit_node :: proc(s: ^UI_Tree_State, x, y: f32) -> (uiir.Node_Id, ^UI_Tree_It
 	return 0, nil
 }
 
-@(private = "file")
 uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := "") -> bool {
 	t := s.tree
 	if t == nil || i == 0 || int(i) >= len(t.nodes) do return false

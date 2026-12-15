@@ -102,7 +102,7 @@ local function editor(p, st, ctx)
 				w = "grow", wrap = true, min_h = compact and 265 or 460, pad = {17, 8}, bg = "bg_field", on_change = change("text")}}
 	end
 	local ready = dirty and text:find("%S") and (crew or description:find("%S")) and not long
-	local save = ready and ui.intent("save", {seq = seq, file = x, hash = saved and data.hash or x.hash, version = saved and data.version or x.version}) or nil
+	local save = ready and ui.intent("save", {seq = seq, file = read and x or nil, hash = saved and data.hash or x.hash, version = saved and data.version or x.version}) or nil
 	local function save_button(key)
 		return ui.button{key = key, save_key = true, label = compact and "Save" or "Save  ⌘S", h = 30, pad = {0, 10}, bg = ready and "hi" or "sel",
 			fg = ready and "text_on_accent" or "muted", disabled = not ready, on_press = save}
@@ -174,7 +174,10 @@ return ui.component{
 			update(st, a.seq, "harnesses", #list > 0 and list or {""})
 		end,
 		save = function(st, a)
-			local x = a.file
+			-- A subsequent save owns the same snapshot. Don't serialize the read-only
+			-- render proxy back into an action: its underlying Lua table is empty.
+			local x = a.file or st.submitted
+			if not x or not x.path or not (x.role or x.name) or not a.hash then return end
 			x.hash, x.version = a.hash, a.version
 			local args = {expected_hash = x.hash, expected_path = x.path}
 			x.patch = x.patch or {}

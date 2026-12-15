@@ -17,6 +17,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import sq "../sqlite"
 
 // A project's label is its folder as production makes it (short_label: `~/…` in the home folder,
 // else the whole path, e.g. /Volumes/…); no rename.
@@ -1316,6 +1317,7 @@ ui_navigation_focus :: proc(t: ^testing.T) {
 	s := uvt_state()
 	s.focus_widget = "picker:new"
 	s.live.machine = "Studio"
+	s.machines[0].checklist = []Machine_Check{{id = "pi", state = .Missing}, {id = "codex", state = .Ok}}
 	view, hash := ui_view_json(&s, "navigation", {web = true})
 	testing.expect(t, strings.contains(view, `"focus_target":"new"`) && strings.contains(view, `"focus_widget":"picker"`))
 	s.layout.right_width += 10
@@ -1323,4 +1325,65 @@ ui_navigation_focus :: proc(t: ^testing.T) {
 	testing.expect(t, after == hash && hash != 0)
 	ws, _ := ui_view_json(&s, "workspaces", {web = true})
 	testing.expect(t, strings.contains(ws, `"host":"Studio"`))
+	testing.expect(t, strings.contains(ws, `"harnesses":{"pi":false,"claude":false,"codex":false}`))
+	s.machines[0].codex = true
+	ws, _ = ui_view_json(&s, "workspaces", {web = true})
+	testing.expect(t, strings.contains(ws, `"harnesses":{"pi":false,"claude":false,"codex":true}`))
+}
+
+// A launch catalog is immutable between scans. Private paths never enter a
+// browser or hub selector, and an old scan cannot cross account scopes.
+@(test)
+ui_library_worker :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	base := tk_dir(t, "launch")
+	tk_env(t, "HOME", base)
+	tk_env(t, "DECKHAND_DATA_DIR", base)
+	for dir in ([]string{"main/added", "main/projects/new", "Code/sample", "Code/.skip"}) do testing.expect(t, tk_write(fmt.tprintf("%s/%s/.git/HEAD", base, dir), "ref: refs/heads/feature/billing\n"))
+	project := fmt.tprintf("%s/main/added", base)
+	s := uvt_state()
+	s.settings.home_dir = fmt.tprintf("%s/main", base)
+	s.projects[0].cwd = project
+	s.focus_widget = "picker:add_project"
+	cache: Ui_Library
+	defer ui_library_free(&cache)
+	cp := uvt_cp()
+	db, why := sq.open_readwrite(memory_db_path())
+	if !testing.expect(t, why == "", why) do return
+	defer sq.close(db)
+	why = sq.exec(db, fmt.tprintf(`CREATE TABLE sources (path,project_path,harness,title,session_id,mtime_ns,kind,is_subagent,account_id);
+		INSERT INTO sources VALUES ('/transcripts/2026_saved.jsonl','%s','pi','Rebuild','sess_1234567890abcdef',1000000000,'transcript',0,''),
+		('/transcripts/aaaaaaaa.jsonl','%s','claude','Other account','sess_fedcba9876543210',0,'transcript',0,'other'),
+		('/transcripts/2026_side.jsonl','%s','pi','Sidechain','sess_1234567890000000',0,'transcript',1,'');`, project, project, project))
+	if !testing.expect(t, why == "", why) do return
+	for web in ([]bool{false, true}) {
+		ui_library_request(&cache, &s, &cp, web)
+		scope := Ui_View_Scope{web = web, library = &cache}
+		loading, _ := ui_view_json(&s, "library", scope)
+		testing.expect_value(t, loading, `{"loading":true}`)
+		testing.expect(t, ui_library_poll(&cache, wait = true))
+		text, hash := ui_view_json(&s, "library", scope)
+		testing.expectf(t, strings.contains(text, `"1":"feature/billing"`) && strings.contains(text, `"id":"saved"`) && strings.contains(text, `"title":"Rebuild"`), "%s", text)
+		testing.expect(t, !strings.contains(text, "Sidechain") && !strings.contains(text, "transcripts") && !strings.contains(text, ".skip"))
+		testing.expect(t, strings.contains(text, "Other account") == !web)
+		for folder in ([]string{"Code/sample", "projects/new", base}) do testing.expect(t, strings.contains(text, folder) == !web, folder)
+		testing.expect(t, !strings.contains(text, "main/added"))
+		ui_library_request(&cache, &s, &cp, web)
+		testing.expect(t, cache.worker == nil, "warm cache")
+		again, h := ui_view_json(&s, "library", scope)
+		testing.expect(t, hash == h && again == text && hash == ui_view_hash(text))
+		refused, _ := ui_view_json(&s, "library", {library = &cache, hub = true})
+		testing.expect_value(t, refused, "{}")
+		for sel in ([]string{"library", "navigation", "workspaces", "sessions", "actions"}) {
+			if sel == "actions" && !web do continue // the native action table has its own window benchmark
+			if sel == "actions" do s.focus_widget = "palette"
+			start := time.tick_now()
+			for _ in 0..<100 {
+				runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+				ui_view_json(&s, sel, scope, &cp)
+			}
+			fmt.printfln("PERF launch %s web=%v %.3f us/view", sel, web, time.duration_microseconds(time.tick_since(start))/100)
+			s.focus_widget = "picker:add_project"
+		}
+	}
 }

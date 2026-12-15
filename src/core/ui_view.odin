@@ -33,6 +33,7 @@ import "core:strings"
 import "core:time"
 
 Ui_View_Scope :: struct {
+	library: ^Ui_Library, // worker-owned snapshot, immutable once ready
 	web:      bool, // a browser's view: no absolute paths
 	hub:      bool, // another machine's core viewing this one: no paths
 	profile:  string, // "desktop" | "compact"
@@ -45,7 +46,7 @@ Ui_Search_Match :: struct {path, text: string, line: int}
 
 UI_VIEW_SELECTORS := [?]string {
 	"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas", "settings", "status",
-	"usage", "tools", "mods", "notifications", "attention", "client", "actions", "navigation",
+	"usage", "tools", "mods", "notifications", "attention", "client", "actions", "navigation", "library",
 }
 
 // The selector's JSON and its hash (fnv1a64 of the text); "" and 0 for an unknown selector.
@@ -61,6 +62,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		if scope.web && !scope.hub && (ui_focus_widget(s.focus_widget) == "palette" || settings_focus(s.focus_widget) || s.focus_widget == "shortcuts") {
 			ui_palette_actions(&b, s)
 		} else do strings.write_string(&b, `{"items":[]}`)
+	case "library":
+		if scope.library != nil && !scope.hub && (ui_focus_widget(s.focus_widget) == "picker" || ui_focus_widget(s.focus_widget) == "palette") {
+			if x := scope.library.ready; x != nil && x.web == scope.web do return x.json, x.hash
+			if scope.library.worker != nil do return `{"loading":true}`, ui_view_hash(`{"loading":true}`)
+		}
+		return "{}", ui_view_hash("{}")
 	case "navigation":
 		focus := ui_focus_widget(s.focus_widget)
 		uv_s(&b, `{"focus_widget":`, focus)
@@ -135,6 +142,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"os":`, m.os)
 			uv_b(&b, `,"hub_add_project":`, m.hub_add_project)
 			uv_s(&b, `,"action":`, machine_action_label(m))
+			pi, claude, codex := machine_view_harnesses(&m)
+			fmt.sbprintf(&b, `,"harnesses":{{"pi":%v,"claude":%v,"codex":%v}}`, pi, claude, codex)
 			strings.write_byte(&b, '}')
 		}
 		// Dry Docks (dry_dock.odin): project is the dock's folder's project here (0: none yet), so
@@ -841,11 +850,11 @@ uv_history :: proc(b: ^strings.Builder, s: ^State, paths: bool) {
 				case 1:
 					d := &disk[i]
 					if !d.listed do continue
-					x = {id = d.id, title = d.title, harness = d.harness, modified = d.modified, gone = d.gone}
+					x = {id = d.id, title = d.title, path = d.path, harness = d.harness, modified = d.modified, gone = d.gone}
 				case 2:
 					r := &s.claude_history[i]
 					project = projects[r.project]
-					x = {id = r.id, title = r.title, modified = time.unix(r.used, 0), harness = r.harness}
+					x = {id = r.id, title = r.title, path = r.transcript, modified = time.unix(r.used, 0), harness = r.harness}
 				}
 				if project == 0 || (project == chat_id) != chat || x.id == "" || seen[x.id] do continue
 				seen[x.id] = true
@@ -860,12 +869,14 @@ uv_history :: proc(b: ^strings.Builder, s: ^State, paths: bool) {
 				uv_b(b, `,"gone":`, x.gone)
 				uv_pin(b, s.sidebar.pinned_sessions[:], x.id)
 				uv_b(b, `,"hidden":`, uv_has(s.sidebar.hidden_sessions[:], x.id))
+				if chat && x.path != "" do uv_s(b, `,"memory_id":`, memory_session_id(x.path))
+				if source == 2 do uv_b(b, `,"record":`, true)
 				if paths {
 					uv_s(b, `,"resume_id":`, x.id)
-					if x.path != "" do uv_s(b, `,"session_path":`, x.path)
+					if source == 0 && x.path != "" do uv_s(b, `,"session_path":`, x.path)
 					if session_harness(x) != .Pi && s == &state {
 						if rec, _ := claude_record(x.id); rec != nil {
-							uv_b(b, `,"record":`, true)
+							if source != 2 do uv_b(b, `,"record":`, true)
 							uv_b(b, `,"transcript":`, rec.transcript != "")
 						}
 					}

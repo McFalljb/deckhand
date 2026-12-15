@@ -731,6 +731,10 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	uist_send(t, end, window_msg_command(Cancel_Confirmation{token = "fixture"}, "cancel", now = true))
 	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"delete_path","ok":false`) && !strings.contains(string(ui_sup.wbuf[:]), "fixture"), "dismissed")
 	clear(&ui_sup.wbuf)
+	link_web_result("memory_search", {ok = true, data = `{"hits":[{"session_id":"sess_fedcba9876543210","excerpt":"private prose","project":"/private/path"},{"session_id":"/private/other"}]}`}, 0)
+	matches := string(ui_sup.wbuf[:])
+	testing.expect(t, strings.contains(matches, `"session_id":"sess_fedcba9876543210"`) && !strings.contains(matches, "private"), "only opaque transcript handles")
+	clear(&ui_sup.wbuf)
 	root := tk_dir(t, "restore-web")
 	tk_shell_session(root)
 	state.layout.left_tab = .Files

@@ -1604,7 +1604,7 @@ link_web_effect :: proc(raw: string, user_file: bool) -> string {
 link_web_result :: proc(name: string, r: Result, request: u64, query := "") {
 	if !ui_supervisor_running() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
 	switch name {
-	case "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "find_files":
+	case "memory_search", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "find_files":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
 		if r.ok {
 			switch name {
@@ -1648,6 +1648,23 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "") {
 				if !first do strings.write_byte(&b, ',')
 				json_quote(&b, path)
 				first = false
+			}
+			strings.write_string(&b, `]}`)
+		}
+	}
+	if name == "memory_search" && r.ok {
+		// Chats intersects handles with this device's rows. No excerpts, account
+		// labels, project paths or raw memory replies go to the UI host.
+		hits: struct {hits: []struct {session_id: string}}
+		if decoded, _ := atlas_wire_decode(r.data, &hits); decoded {
+			strings.write_string(&b, `,"data":{"hits":[`)
+			n := 0
+			for h in hits.hits {
+				if !memory_session_id_valid(h.session_id) do continue
+				if n > 0 do strings.write_byte(&b, ',')
+				uv_s(&b, `{"session_id":`, h.session_id)
+				strings.write_byte(&b, '}')
+				n += 1
 			}
 			strings.write_string(&b, `]}`)
 		}

@@ -148,6 +148,7 @@ UI_Host_Bridge :: struct {
 	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
 	search: UI_Bridge_Search,
 	quick: core.Quick_Open,
+	library: core.Ui_Library,
 	quick_query: string, // the latest requested query, owned
 	explorer_page: int,
 	explorer_key:  u64,
@@ -202,6 +203,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	for k in b.view_hashes do delete(k)
 	delete(b.view_hashes)
 	for &ev in b.pending do ui_bridge_event_free(&ev, b.pending.allocator)
+	core.ui_library_free(&b.library)
 	delete(b.quick_query, b.pending.allocator)
 	delete(b.pending)
 	for k in b.mod_caps do delete(k)
@@ -367,6 +369,10 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		if before != core.settings_gen do ui_bridge_window_gen += 1 // the login shell answered without a command
 	}
 	b.checking_harnesses = checking
+	if core.ui_library_poll(&b.library) {
+		if core.replica_process do ui_bridge_window_gen += 1
+		else do s.version += 1
+	}
 	// nothing changed since (a frame with no command): no projection at all
 	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen
 	// Refining the palette's file matches invalidates only the private window selector,
@@ -417,6 +423,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 			}
 		} else {
 			local = core.ui_window_view()
+			core.ui_library_request(&b.library, s, &local, false)
 		}
 		if local.changes != nil {
 			if t := core.active_tab(); t != nil do local.changes_view = core.changes_view(t.id)
@@ -449,7 +456,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	b.synced = s.version
 	b.synced_window = ui_bridge_window_gen
 	ui_bridge_sync_look(b, s)
-	scope := core.Ui_View_Scope{web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
+	scope := core.Ui_View_Scope{library = &b.library, web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
 	b.host.view_rev = s.version
 	if files_only {
 		text, hash := core.ui_view_json(s, "files", scope, cp)

@@ -70,6 +70,7 @@ Ui_Event_Origin :: struct {
 }
 
 Ui_Supervisor :: struct {
+	library:      Ui_Library,
 	pid:          i32,
 	stdin_fd:     posix.FD, // ours to write (the host's stdin: a socket)
 	stdout_fd:    posix.FD, // ours to read
@@ -203,7 +204,10 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 // an idle host stopped.
 ui_supervisor_tick :: proc() {
 	ui_supervisor_reap()
-	if !ui_supervisor_running() do return
+	if !ui_supervisor_running() {
+		if ui_library_poll(&ui_sup.library) || ui_sup.library.worker == nil do ui_library_free(&ui_sup.library)
+		return
+	}
 	ui_supervisor_link_check()
 	st: i32
 	if r := posix.waitpid(posix.pid_t(ui_sup.pid), &st, {.NOHANG}); r == posix.pid_t(ui_sup.pid) {
@@ -397,9 +401,11 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 // view.full (first) or view.delta: the selectors whose JSON changed since the host had them.
 @(private = "file")
 ui_supervisor_views :: proc() {
+	if ui_library_poll(&ui_sup.library) do state.version += 1
 	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
-	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web"}
+	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
 	view := ui_supervisor_cp()^
+	ui_library_request(&ui_sup.library, &state, &view, true)
 	root := ""
 	if state.layout.left_tab == .Files || ui_focus_widget(state.focus_widget) == "palette" do root = ui_web_files_root()
 	if key := ui_view_hash(root); key != ui_sup.explorer_hash do ui_sup.explorer_hash, ui_sup.explorer_page = key, 0

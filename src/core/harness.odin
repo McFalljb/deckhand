@@ -446,16 +446,18 @@ new_session_choices :: proc(p: ^Project, cwd: string) -> []Menu_Item {
 // Which harnesses machine no has, as its checklist says (found, old or not); Codex only while its
 // core also starts Codex tabs (machine_codex). No checklist yet: its default, pi, only.
 machine_harnesses :: proc(no: u64) -> (pi, claude, codex: bool) {
-	for m in state.machines do if m.no == no {
-		if len(m.checklist) == 0 do return true, false, false
-		for c in m.checklist do if c.state == .Ok || c.state == .Too_Old || c.state == .Unchecked {
-			if c.id == "pi" do pi = true
-			if c.id == "claude" do claude = true
-			if c.id == "codex" do codex = m.codex
-		}
-		return
-	}
+	for &m in state.machines do if m.no == no do return machine_view_harnesses(&m)
 	return true, false, false
+}
+
+machine_view_harnesses :: proc(m: ^Machine_View) -> (pi, claude, codex: bool) {
+	if len(m.checklist) == 0 do return true, false, false
+	for c in m.checklist do if c.state == .Ok || c.state == .Too_Old || c.state == .Unchecked {
+		if c.id == "pi" do pi = true
+		if c.id == "claude" do claude = true
+		if c.id == "codex" do codex = m.codex
+	}
+	return
 }
 
 // Whether New Codex tab is offered for id (a project's or an open session's): this Mac's, while

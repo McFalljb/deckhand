@@ -171,7 +171,7 @@ An event on a node of an older tree is refused unless that node's action is unch
   makes a core action; `deck.exec(spec)` runs a command (an intent's effect).
 - `deck.actions`: `deck.actions.dispatch`, `deck.actions.list`, `deck.actions.applicable`.
 - `deck.timer`: `deck.timer.after``(ms, intent_name)` runs an intent later.
-- `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`. `deck.view.client` is
+- `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `navigation`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`. `deck.view.client` is
   `{profile, platform, caps}` (`platform` is `"web"` in a browser). Projections never carry
   confirmation tokens, secrets or terminal output. `deck.view.workspaces.docks_active` is true
   while the yard is open. On web, `workspaces.host` names the core machine for local-only
@@ -188,6 +188,11 @@ An event on a node of an older tree is refused unless that node's action is unch
     local UI can send `open_workspace{path}`. Promote with `add_project{cwd=path}`. Recent paths
     and `tools.instructions.project_files` exact-file editor paths are not sent to the browser.
     `settings.harnesses[].project_account`, if present, is a label, never an account id or home.
+  - `navigation` carries `focus_widget`, optional
+    `focus_target`, `left_tab`, `left_open` and `home_open` without the active tab or pane geometry.
+    The bundled-only `library` selector reads an immutable worker snapshot while the finder or
+    palette is open. It carries branch labels, indexed history and, on the Mac only, suggested folders.
+    The browser's bundled Chats search receives opaque transcript handles, not message excerpts.
 - `deck.ui`: `deck.ui.extend`, `deck.ui.replace`, `deck.ui.layout`, `deck.ui.theme`, `deck.ui.command`, `deck.ui.keybinding`, `deck.ui.inspect`, `deck.ui.restore`, `deck.ui.choose` (and `deck.ui.api`):
   - `deck.ui.extend(slot, component_id, {order = n})`: place a component in a slot, ordered by
     `order` then id. Slots of the stock shell: `workspace.navigator`, `workspace.work`, `workspace.inspector`, `workspace.overlay`, `workspace.jobs`, `inspector.sections`.

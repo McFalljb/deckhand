@@ -56,6 +56,7 @@ Ui_Cp_Harness :: struct {
 	accounts:        []string, // labels only: never a folder, never an account hash
 	chosen:          string, // the label of the account new tabs start with ("" = none)
 	project_account: string, // configured account most recently used here, label only
+	chosen_dir:      string, // private input for the scoped transcript index; never projected
 	shell_account:   string, // the environment's account stays even when another is chosen
 	agy_accounts:    []Agy_Account, // stable names and removal restrictions for local Settings
 }
@@ -407,7 +408,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 			labels := make([]string, len(accts), context.temp_allocator)
 			for a, i in accts {
 				labels[i] = strings.clone(a.label, context.temp_allocator)
-				if a.chosen do x.chosen = labels[i]
+				if a.chosen do x.chosen, x.chosen_dir = labels[i], a.dir
 				if a.default do x.shell_account = labels[i]
 			}
 			x.accounts = labels

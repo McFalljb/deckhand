@@ -378,7 +378,7 @@ host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
 	h := (^Host)(ud)
 	// The local window holds private command replies and default flags. No user or mod
 	// component may read them, even when replacing or wrapping a bundled component.
-	if selector == "web_result" || selector == "window" && !h.bundled_view do return "", false
+	if selector == "web_result" || (selector == "window" || selector == "library") && !h.bundled_view do return "", false
 	// Web never receives the native window. Its own result-only view is bundled-only too.
 	selector := selector == "window" && h.platform == "web" ? "web_result" : selector
 	if u := h.recording; u != nil {

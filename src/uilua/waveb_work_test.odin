@@ -248,6 +248,51 @@ waveb_work_files :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "next_page"), `"action":"explorer_page","args":{"page":1}`)
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[{"path":"/p/src","rel":"src","name":"src","dir":true},{"path":"/p/src/lib","rel":"src/lib","name":"lib","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"},{"path":"/p/docs","rel":"docs","name":"docs","dir":true},{"path":"/p/docs/b","rel":"docs/b","name":"b"},{"path":"/p/a","rel":"a","name":"a"}]}`))
 	host_update(&h)
+	// A range follows the displayed rows. Command toggles independently; neither
+	// modifier opens a file, and context on a member preserves the whole set.
+	work_event(t, &h, I, "path:a")
+	testing.expect_value(t, work_event(t, &h, I, "path:src/a", "toggle", `{"path":"/outside/a"}`), "")
+	if !testing.expect(t, work_node(tr, I, "multi") != 0, "Command-click adds to the selection") do return
+	for key in ([]string{"path:a", "path:src/a"}) do testing.expect(t, .Selected in tr.nodes[work_node(tr, I, key)].flags)
+	testing.expect(t, .Selected not_in tr.nodes[work_node(tr, I, "path:docs/b")].flags)
+	work_event(t, &h, I, "path:src/a", "toggle")
+	testing.expect(t, work_node(tr, I, "multi") == 0 && .Selected in tr.nodes[work_node(tr, I, "path:a")].flags)
+	testing.expect_value(t, work_event(t, &h, I, "path:docs/b", "select"), "")
+	work_event(t, &h, I, "path:a", "context")
+	for key in ([]string{"trash", "cut", "copy", "duplicate", "paths", "relative"}) do testing.expect(t, work_node(tr, "multi_menu", key) != 0, key)
+	work_event(t, &h, I, "multi_menu", "toggle")
+	testing.expect(t, work_node(tr, I, "multi_menu") == 0)
+	work_expect(t, work_event(t, &h, "multi", "trash", "press", `{"paths":["/outside"]}`), `"action":"delete_path","args":{"paths":["/p/docs/b","/p/a"],"undoable":true}`)
+	testing.expect_value(t, len(h.effects), 1)
+	assert(host_set_view(&h, "window", `{"explorer_undo":12}`))
+	host_update(&h)
+	work_expect(t, work_event(t, &h, "file_ops", "undo_batch", "press", `{"serial":99,"id":"outside"}`), `"action":"explorer_undo","args":{"serial":12}`)
+	assert(host_set_view(&h, "window", `{}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, I, "undo_batch") == 0)
+	work_event(t, &h, I, "path:a")
+	work_event(t, &h, I, "path:src/a", "select")
+	work_event(t, &h, I, "path:docs/b", "context")
+	work_expect(t, work_event(t, &h, "multi_menu", "copy"), `"action":"explorer_copy_paths"`)
+	work_event(t, &h, I, "dir:src", "context")
+	work_expect(t, work_event(t, &h, I, "paste"), `"action":"explorer_copy","args":{"dir":"/p/src","paths":["/p/src/a","/p/docs","/p/docs/b","/p/a"]}`)
+	work_event(t, &h, I, "path:a")
+	work_event(t, &h, I, "path:src/a", "toggle")
+	work_event(t, &h, I, "path:a", "context")
+	work_expect(t, work_event(t, &h, "multi_menu", "duplicate"), `"action":"explorer_copy","args":{"paths":["/p/src/a","/p/a"]}`)
+	work_event(t, &h, I, "path:a", "context")
+	testing.expect_value(t, work_event(t, &h, "multi_menu", "cut"), "")
+	work_event(t, &h, I, "dir:docs", "context")
+	work_expect(t, work_event(t, &h, I, "paste"), `"action":"explorer_move","args":{"dir":"/p/docs","paths":["/p/src/a","/p/a"]}`)
+	work_event(t, &h, I, "path:a")
+	work_event(t, &h, I, "path:docs/b", "toggle")
+	work_event(t, &h, I, "path:src/a", "context")
+	testing.expect(t, work_node(tr, I, "multi_menu") == 0 && work_node(tr, I, "file_name") != 0, "outside the selection: single file actions")
+	work_event(t, &h, I, "path:a")
+	work_event(t, &h, I, "path:docs/b", "toggle")
+	work_event(t, &h, I, "filter", "change", `{"value":"docs/b"}`)
+	testing.expect(t, work_node(tr, I, "multi") == 0, "hidden rows must not be trashed")
+	work_event(t, &h, I, "filter", "change", `{"value":""}`)
 	// External paths never arrive in client args. A local drop is a proposal, not a copy or move.
 	finder := `{"file":"/outside/a"}`
 	row := `{"row":{"root":"/p","path":"/p/src/a"}}`
@@ -306,6 +351,20 @@ waveb_work_files :: proc(t: ^testing.T) {
 	host_update(&h)
 	testing.expect(t, work_node(tr, I, "paste") == 0, "cut cannot move across checkouts")
 	testing.expect(t, work_node(tr, I, "confirm_copy") == 0, "drop expired with the checkout")
+
+	// A full page still fits the host with all row gestures present.
+	page := strings.builder_make(context.temp_allocator)
+	strings.write_string(&page, `{"left_tab":"files","root":"/p","visible":[`)
+	for i in 0 ..< 500 {
+		if i > 0 do strings.write_byte(&page, ',')
+		fmt.sbprintf(&page, `{{"path":"/p/huge/f%d.txt","rel":"huge/f%d.txt","name":"f%d.txt"}}`, i, i, i)
+	}
+	strings.write_string(&page, `]}`)
+	assert(host_set_view(&h, "files", strings.to_string(page)))
+	host_update(&h)
+	work_event(t, &h, I, "path:huge/f0.txt")
+	work_event(t, &h, I, "path:huge/f499.txt", "select")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "multi", "count")].text), "500 selected")
 }
 
 @(test)

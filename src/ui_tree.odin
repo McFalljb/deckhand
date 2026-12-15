@@ -1057,7 +1057,10 @@ uit_activation :: proc(n: ^uiir.Node) -> uiir.Event_Kind {
 	#partial switch n.kind {
 	case .Toggle:           return .Toggle
 	// each its kind's own event, else the other one it has (a tab with on_press only: press)
-	case .Tab, .Tree_Item:  return n.events[.Press] != 0 && n.events[.Select] == 0 ? .Press : .Select
+	case .Tab, .Tree_Item:
+		// A tree row can opt into three distinct gestures: open, extend, toggle.
+		multi := n.kind == .Tree_Item && n.events[.Toggle] != 0
+		return n.events[.Press] != 0 && (multi || n.events[.Select] == 0) ? .Press : .Select
 	case .Field:            return .Submit
 	case .Button, .Menu_Item: return n.events[.Select] != 0 && n.events[.Press] == 0 ? .Select : .Press
 	}
@@ -2193,7 +2196,7 @@ ui_tree_focus :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) {uit_set_focus(s, n
 
 // The activation of item it (a click, Enter or Space).
 @(private = "package")
-uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item) -> bool {
+uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item, mods: u32 = 0) -> bool {
 	t := s.tree
 	switch it.role {
 	case .Recover:
@@ -2208,6 +2211,9 @@ uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item) -> 
 	ev := uit_activation(n)
 	#partial switch n.kind {
 	case .Field: return false
+	case .Tree_Item:
+		if mods & sapp.MODIFIER_SUPER != 0 && n.events[.Toggle] != 0 do ev = .Toggle
+		else if mods & sapp.MODIFIER_SHIFT != 0 && n.events[.Select] != 0 do ev = .Select
 	case .Toggle: return uit_dispatch(s, it.index, .Toggle, .Selected in n.flags ? "false" : "true")
 	}
 	return uit_dispatch(s, it.index, ev)
@@ -2253,7 +2259,7 @@ ui_tree_cancel_row :: proc(s: ^UI_Tree_State) {
 // A pointer at (x, y) (framebuffer px): Move hovers (and drags a split's handle), Down presses
 // (a field or split handle: and focuses; anything else: clears the focus) (button 1: the context event), Up activates what Down pressed, Wheel scrolls the
 // nearest scroll container under it by (dx, dy). true when the tree took it.
-ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, button := 0, dx: f32 = 0, dy: f32 = 0) -> bool {
+ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, button := 0, dx: f32 = 0, dy: f32 = 0, mods: u32 = 0) -> bool {
 	t := s.tree
 	if t == nil do return false
 	id, it := uit_hit_node(s, x, y)
@@ -2274,7 +2280,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			ref := n.events[.Drop]
 			if n.kind != .Tree_Item || !uit_trusted(t, n) || ref == 0 || uiir.str_get(t, t.actions[ref].args_json) != s.row_args do return true
 			if !s.row_drag {
-				if id == s.active do uit_activate(s, id, it)
+				if id == s.active do uit_activate(s, id, it, mods)
 			} else if dst := ui_tree_drop_target(s, x, y); dst != 0 && id != s.active && t.nodes[dst].component == n.component {
 				uit_dispatch(s, dst, .Drop, fmt.tprintf(`{{"row":%s}}`, s.row_args))
 			}
@@ -2405,7 +2411,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			return true
 		}
 		if it == nil || was != id do return false
-		return uit_activate(s, id, it)
+		return uit_activate(s, id, it, mods)
 	case .Wheel:
 		// the nearest scroll container under the point: the hit node's or an ancestor's
 		at := u32(0)
@@ -2550,6 +2556,8 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	if it.role == .Node && n.kind == .Tree_Item && n.first_child != 0 {
 		#partial switch e.key_code {
 		case .LEFT:
+			// A selectable tree owns its expansion: never hide selected children from it.
+			if n.events[.Toggle] != 0 && n.events[.Press] != 0 do return uit_dispatch(s, it.index, .Press)
 			s.collapsed[n.id] = true
 			return true
 		case .RIGHT:
@@ -2585,6 +2593,13 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		case e.key_code == .END:    to = len(items) - 1
 		}
 		if to < 0 do return false
+		if shift && n.kind == .Tree_Item && n.events[.Toggle] != 0 && n.events[.Select] != 0 {
+			// Do not wrap a range from the first row to the last (or vice versa).
+			if (prev && to > at) || (next && to < at) do return true
+			other := s.items[items[to]]
+			if t.nodes[other.index].kind != .Tree_Item || t.nodes[other.index].component != n.component do return true
+			if !uit_dispatch(s, other.index, .Select) do return true
+		}
 		uit_set_focus(s, items[to])
 		return true
 	}

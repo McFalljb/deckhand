@@ -13,12 +13,59 @@ end
 local cut
 -- Never save a Finder path in component state or put it in an action before confirmation.
 local drop
+-- Only the displayed rows can participate in a range. Neither the selection
+-- nor a batch clipboard survives a reload, a checkout switch or hidden sources.
+local visible, multi, clip = {}, nil, nil
+local function extend(st, a)
+	local anchor = multi and multi.anchor or st.from
+	local chosen = multi and multi.chosen or {[st.from] = true}
+	local start, finish
+	for i, e in ipairs(visible) do
+		if e.path == anchor then start = i end
+		if e.path == a.path then finish = i end
+	end
+	if not finish then return end
+	if not start or st.op == "" then
+		chosen, anchor = {[a.path] = true}, a.path
+	elseif a.toggle then
+		chosen[a.path] = not chosen[a.path]
+		anchor = a.path
+	else
+		chosen = {}
+		for i = math.min(start, finish), math.max(start, finish) do chosen[visible[i].path] = true end
+	end
+	local paths, one = {}, visible[finish]
+	for _, e in ipairs(visible) do
+		if chosen[e.path] then paths[#paths + 1], one = e.path, e end
+	end
+	if #paths < 2 then
+		multi = nil
+		st.op, st.from, st.name, st.directory = "selected", one.path, one.rel or one.name, one.dir == true
+	else
+		multi = {anchor = anchor, paths = paths, chosen = chosen}
+		st.op, st.from = "multi", ""
+	end
+end
 
 -- Project Files: a nested tree (folders first, as the core lists them), or with a filter (the
 -- Explorer's, Project Find's) the matching files flat. Enter in the filter opens the first hit.
 local function project_files(p, st)
 	local q = ((st.filter or "") .. " " .. (p.find or "")):match("^%s*(.-)%s*$")
 	local rows, first = {}, nil
+	visible = {}
+	local shown = {}
+	for _, e in ipairs(p.entries) do
+		if p.paths[e.path] and (q == "" or not e.dir and matches(p.live and st.filter or q, e.rel or e.name)) then
+			visible[#visible + 1], shown[e.path] = e, true
+		end
+	end
+	if st.op ~= "multi" then multi = nil end
+	if multi then
+		for _, path in ipairs(multi.paths) do if not shown[path] then multi = nil break end end
+	end
+	if clip then
+		for _, path in ipairs(clip.paths) do if not shown[path] then clip = nil break end end
+	end
 	local function item(e, kids)
 		local rel = e.rel or e.name
 		if e.error then
@@ -26,16 +73,18 @@ local function project_files(p, st)
 				on_press = {kind = "native", action = "files_refresh"}, ui.tooltip{key = "tip", e.error .. ". Retry lists the folder again"}}
 		end
 		if e.more then return ui.text{key = "note:" .. rel, e.more .. " more…", tone = "muted"} end
-		local selected = st.op ~= "" and st.from == e.path
+		local selected = st.op ~= "" and st.from == e.path or multi and multi.chosen[e.path] or false
 		local args = {path = e.path, rel = rel, dir = e.dir, expanded = e.expanded, preview = p.live and not e.dir or nil, clear_focus = p.legacy_focus}
 		local press = ui.intent("select_file", args)
 		if q ~= "" and not first then first = press end
 		return ui.tree_item{key = (e.dir and "dir:" or "path:") .. rel, label = e.name, icon = e.dir and "folder" or "file",
 			desc = q ~= "" and rel or nil, weight = e.dir and "medium" or nil, selected = selected,
-			tone = (e.ignored or cut and cut.path == e.path) and "muted" or (e.dir and "secondary" or nil),
+			tone = (e.ignored or cut and cut.path == e.path or clip and clip.cut and clip.chosen[e.path]) and "muted" or (e.dir and "secondary" or nil),
 			on_drop = not p.web and p.paths[e.path] and not e.path:find("%c") and
 				ui.intent("drop_row", {root = p.root, path = e.path, dir = e.dir, accept_files = e.dir}) or nil,
-			on_press = press, on_context = ui.intent("rename", args), table.unpack(kids or {})}
+			on_press = press, on_context = ui.intent("rename", args),
+			on_select = shown[e.path] and ui.intent("extend", {path = e.path}) or nil,
+			on_toggle = shown[e.path] and ui.intent("extend", {path = e.path, toggle = true}) or nil, table.unpack(kids or {})}
 	end
 	if q ~= "" then
 		for _, e in ipairs(p.entries) do
@@ -87,7 +136,9 @@ local function file_ops(p, st)
 	local pasted = (cut and cut.path or st.copied):match("[^/]+$")
 	local paste_path = pasted and dest .. "/" .. pasted
 	local refused, paste
-	if cut then
+	if clip then
+		paste = ui.intent("paste_batch", {dir = dest})
+	elseif cut then
 		if paste_path == cut.path then refused = "Already here"
 		elseif dest == cut.path or dest:sub(1, #cut.path + 1) == cut.path .. "/" then refused = "Inside itself"
 		elseif p.paths[paste_path] then refused = "Name taken"
@@ -103,16 +154,37 @@ local function file_ops(p, st)
 			on_toggle = deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
 		cut and ui.text{key = "cut_target", "Move " .. pasted .. " → " .. (dest == p.root and "Project root" or dest:sub(#p.root + 2) .. "/"),
 			w = 194, clip = true, tone = "secondary"} or false,
+		clip and ui.button{key = "paste", label = "Paste " .. #clip.paths .. " items", h = 25, on_press = paste} or false,
 		pasted and ui.button{key = "paste", label = "Paste", h = 25, desc = refused, disabled = not paste, on_press = paste,
 			ui.tooltip{key = "tip", refused or (pasted .. " → " .. dest)}} or false,
-		cut and ui.button{key = "cancel_cut", label = "Cancel cut", h = 25, on_press = ui.intent("cancel_cut")} or false,
+		(cut or clip and clip.cut) and ui.button{key = "cancel_cut", label = "Cancel cut", h = 25, on_press = ui.intent("cancel_cut")} or false,
 		p.move_error and st.move_root == p.root and p.seq > st.move_seq and ui.text{key = "move_error", "Not moved: " .. p.move_error,
 			role = "alert", w = 194, wrap = true, tone = "error"} or false,
 		p.copy_error and st.copy_root == p.root and p.seq > st.copy_seq and ui.text{key = "copy_error", "Not copied: " .. p.copy_error,
 			role = "alert", w = 194, wrap = true, tone = "error"} or false,
-		undo and ui.button{key = "undo", label = "Undo Trash", h = 25, desc = undo.path,
+		p.batch_undo and ui.button{key = "undo_batch", label = "Undo Trash", h = 25, shortcut = "cmd+z",
+			on_press = {kind = "native", action = "explorer_undo", args = {serial = p.batch_undo}}} or false,
+		not p.batch_undo and undo and ui.button{key = "undo", label = "Undo Trash", h = 25, desc = undo.path,
 			on_press = ui.intent("undo", {id = undo.id})} or false,
 	}
+	if multi then
+		local count = #multi.paths
+		local trash = ui.intent("batch", {op = "trash", paths = multi.paths})
+		return ui.column{key = "file_ops_box", gap = 4, bar,
+			ui.row{key = "multi", gap = 4, align = "center",
+				ui.text{key = "count", count .. " selected", grow = 1},
+				ui.button{key = "actions", label = "Actions…", h = 25, on_press = ui.intent("multi_menu")},
+				ui.button{key = "trash", shortcut = "cmd+backspace", label = "Trash", h = 25, on_press = trash}},
+			multi.menu and ui.menu{key = "multi_menu", w = 210, on_toggle = ui.intent("dismiss_batch"),
+				ui.menu_item{key = "trash", label = "Move " .. count .. " items to Trash", on_press = trash},
+				ui.separator{key = "after_trash"},
+				ui.menu_item{key = "cut", label = "Cut", on_press = ui.intent("batch", {op = "cut"})},
+				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("batch", {op = "copy"})},
+				ui.menu_item{key = "duplicate", label = "Duplicate", on_press = ui.intent("batch", {op = "duplicate"})},
+				ui.separator{key = "after_duplicate"},
+				ui.menu_item{key = "paths", label = "Copy paths", on_press = ui.intent("batch", {op = "paths"})},
+				ui.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})}} or false}
+	end
 	if st.op == "" or (not source and st.op ~= "file" and st.op ~= "folder") then return bar end
 	if st.op == "selected" then
 		return ui.column{key = "file_ops_box", gap = 4, bar,
@@ -285,7 +357,7 @@ return ui.component{
 		local result = (v.window or {}).last_result or {}
 		local restore = result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
 		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
-		return {symbols = fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
+		return {batch_undo = (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
@@ -365,12 +437,38 @@ return ui.component{
 			end
 			drop, st.op = nil, ""
 		end,
-		copy = function(st) cut, st.copied, st.op = nil, st.from, "" end,
+		extend = extend,
+		multi_menu = function() if multi then multi.menu = true end end,
+		dismiss_batch = function() if multi then multi.menu = false end end,
+		batch = function(st, a)
+			if not multi then return end
+			multi.menu = false
+			if a.op == "trash" then
+				st.trash_path, st.op = "", ""
+				deck.actions.dispatch(deck.act("delete_path", {paths = multi.paths, undoable = true}))
+			elseif a.op == "duplicate" then
+				deck.actions.dispatch{kind = "native", action = "explorer_copy", args = {paths = multi.paths}}
+			else
+				if a.op ~= "cut" then
+					deck.actions.dispatch{kind = "native", action = "explorer_copy_paths", args = {paths = multi.paths, relative = a.op == "relative", quote = a.op == "copy"}}
+				end
+				if a.op == "copy" or a.op == "cut" then
+					clip, cut, st.copied, st.op = multi, nil, "", ""
+					clip.cut = a.op == "cut"
+				end
+			end
+		end,
+		paste_batch = function(st, a)
+			if not clip then return end
+			deck.actions.dispatch{kind = "native", action = clip.cut and "explorer_move" or "explorer_copy", args = {paths = clip.paths, dir = a.dir}}
+			clip = nil
+		end,
+		copy = function(st) clip, cut, st.copied, st.op = nil, nil, st.from, "" end,
 		cut = function(st, a)
-			cut = {path = st.from, root = a.root}
+			clip, cut = nil, {path = st.from, root = a.root}
 			st.copied, st.op = "", ""
 		end,
-		cancel_cut = function(st) cut = nil end,
+		cancel_cut = function(st) cut, clip = nil, nil end,
 		move = function(st, a)
 			if not cut then return end
 			st.move_root, st.move_seq = cut.root, a.seq
@@ -405,6 +503,7 @@ return ui.component{
 			end
 		end,
 		rename = function(st, a)
+			if multi and multi.chosen[a.path] then multi.menu = true return end
 			st.move_root = nil
 			st.op, st.from, st.name, st.directory = "rename", a.path, a.rel, a.dir == true
 		end,

@@ -809,8 +809,15 @@ autotest_step :: proc() {
 			send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
 			send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
 		case "clicknode", "rclicknode", "hovernode", "dblclicknode":
-			// clicknode KEYPATH [N]: a click on a live Lua tree node (autotest_tree.odin)
-			x, y, why := script_node_point(strings.fields(expand_vars(rest), context.temp_allocator))
+			// clicknode KEYPATH [N] [cmd|shift]: a click on a live Lua tree node.
+			point := strings.fields(expand_vars(rest), context.temp_allocator)
+			mods: u32
+			n := len(point)
+			if n > 1 && (point[n-1] == "cmd" || point[n-1] == "shift") {
+				mods = point[n-1] == "cmd" ? sapp.MODIFIER_SUPER : sapp.MODIFIER_SHIFT
+				n -= 1
+			}
+			x, y, why := script_node_point(point[:n])
 			if why != "" {
 				if script_retry(idx) do return
 				script_fail(cmd, why)
@@ -824,8 +831,8 @@ autotest_step :: proc() {
 				send({type = .MOUSE_UP, mouse_button = .RIGHT, mouse_x = x, mouse_y = y})
 			case:
 				for _ in 0 ..< (cmd == "dblclicknode" ? 2 : 1) {
-					send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
-					send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
+					send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y, modifiers = mods})
+					send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x, mouse_y = y, modifiers = mods})
 				}
 			}
 		case "divider":

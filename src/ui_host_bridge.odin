@@ -146,6 +146,8 @@ UI_Host_Bridge :: struct {
 	search: UI_Bridge_Search,
 	explorer_page: int,
 	explorer_key:  u64,
+	explorer_undo: core.Files_Undo_Stack,
+	copies: UI_Bridge_Copies,
 	result_json: string, // last bundled query only, owned by this window
 	result_seq: u64,
 	pair_until: i64,
@@ -204,6 +206,9 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	delete(b.last_check)
 	delete(b.winners)
 	ui_bridge_search_free(&b.search)
+	ui_bridge_copies_clear(&b.copies)
+	core.files_undo_clear(&b.explorer_undo, "")
+	delete(b.explorer_undo.ops)
 	delete(b.result_json)
 	b^ = {}
 }
@@ -505,6 +510,11 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 	// Explanations can include text supplied by terminal programs. Only the
 	// bundled local desk can read them, never a web client or an edited copy.
 	if s == state {
+		if live := ui_bridge_live; live != nil && len(live.explorer_undo.ops) > 0 && s.layout.left_tab == .Files {
+			if u := core.files_undo_top(&live.explorer_undo, core.uv_files_root(s)); u != nil {
+				fmt.sbprintf(&b, `,"explorer_undo":%d`, u.serial)
+			}
+		}
 		strings.write_string(&b, `,"status_tips":{`)
 		comma := false
 		for &session in s.open_sessions {
@@ -778,8 +788,8 @@ ui_bridge_drain :: proc(b: ^UI_Host_Bridge) {
 }
 
 // A pointer event (framebuffer px). True: the tree took it.
-ui_bridge_pointer :: proc(b: ^UI_Host_Bridge, kind: UI_Tree_Pointer, x, y: f32, button := 0, dx: f32 = 0, dy: f32 = 0) -> bool {
-	took := ui_tree_pointer(&b.tree_state, kind, x, y, button, dx, dy)
+ui_bridge_pointer :: proc(b: ^UI_Host_Bridge, kind: UI_Tree_Pointer, x, y: f32, button := 0, dx: f32 = 0, dy: f32 = 0, mods: u32 = 0) -> bool {
+	took := ui_tree_pointer(&b.tree_state, kind, x, y, button, dx, dy, mods)
 	ui_bridge_drain(b)
 	return took
 }
@@ -856,6 +866,16 @@ ui_bridge_refuse :: proc(b: ^UI_Host_Bridge, provider, why: string) -> string {
 @(private = "file")
 ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result {
 	id := core.command_type(cmd)
+	trash, deleting := cmd.(core.Delete_Path)
+	batch := deleting && trash.undoable && len(trash.paths) > 1 && b == ui_bridge_live && b.cfg.run == nil
+	root := ""
+	if batch {
+		root = strings.clone(core.uv_files_root(state), context.temp_allocator)
+		if trash.path != "" || trash.confirm != "" || b.cfg.platform != "macos" || state.layout.left_tab != .Files || !ui_bridge_explorer_paths(b, root, trash.paths) {
+			toast_show("Selection changed. Select the items again.", err = true)
+			return core.fail("selection changed")
+		}
+	}
 	res: core.Result
 	spec := core.command_spec(id)
 	if b.cfg.run == nil && b == ui_bridge_live && spec != nil && spec.long_running {
@@ -873,6 +893,24 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result 
 		if h, ok := core.harness_of(cmd); ok do client_internal(core.Set_Last_Harness{harness = h})
 	}
 	ui_bridge_result(b, id, res)
+	if deleting && b == ui_bridge_live && res.data != "" {
+		context.allocator = b.pending.allocator
+		n, restore := core.files_trash_result(res.data)
+		if n > 0 do core.files_undo_clear(&b.explorer_undo, "")
+		if batch && n > 0 {
+			paths, ids := make([]string, len(restore), context.temp_allocator), make([]string, len(restore), context.temp_allocator)
+			for r, i in restore do paths[i], ids[i] = r.path, r.id
+			if len(paths) > 0 && root == core.uv_files_root(state) {
+				core.files_undo_push(&b.explorer_undo, root, core.files_undo_make(.Trash, root, paths, ids = ids))
+				ui_bridge_focus_want("file_ops", "undo_batch")
+			}
+			msg := fmt.tprintf("Moved %d items to the Trash", n)
+			if !res.ok do msg = fmt.tprintf("%s; stopped: %s", msg, res.error)
+			if len(paths) < n do msg = fmt.tprintf("%s; %d cannot be undone", msg, n - len(paths))
+			toast_show(msg, err = !res.ok || len(paths) < n)
+			return res
+		}
+	}
 	if b == ui_bridge_live && b.cfg.run == nil && !res.ok && !res.pending && res.error != "" && res.error != "needs_confirmation" && res.error != "pending_comments" {
 		toast_show(res.error, err = true)
 	}
@@ -883,9 +921,28 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result 
 // Finished also carries other callers' events in process, so never capture by type.
 ui_bridge_finished :: proc(ev: core.Event) {
 	b := ui_bridge_live
-	if b == nil || b.query_request == 0 do return
+	if b == nil do return
 	f, ok := ev.(core.Finished_Event)
-	if !ok || f.request_id != b.query_request || rawptr(client.sock) != b.query_sock do return
+	if !ok do return
+	c := &b.copies
+	// The socket can deliver both the pending reply and its completion in
+	// one read. Keep only non-private replies for this call, matched by id below.
+	if c.early != nil && !f.private && c.sock == rawptr(client.sock) {
+		c.early[f.request_id] = core.result_clone(f.result, context.temp_allocator)
+	}
+	if c.request != 0 && c.request == f.request_id && c.sock == rawptr(client.sock) {
+		c.request = 0
+		if !f.result.ok {
+			toast_show(fmt.tprintf("Copied %d of %d: %s", c.done, len(c.items), f.result.error), err = true)
+			ui_bridge_copies_clear(c)
+		} else {
+			_, skipped := core.files_copy_result(f.result.data)
+			c.skipped += len(skipped)
+			c.done += 1
+		}
+		app.redraw = true // the next layout starts the next item, never re-enter client_io
+	}
+	if b.query_request == 0 || f.request_id != b.query_request || rawptr(client.sock) != b.query_sock do return
 	b.query_request = 0
 	ui_bridge_result(b, b.query_type, f.result)
 	app.redraw = true
@@ -1142,6 +1199,14 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		ui_bridge_result(b, id, res)
 		if !res.ok || res.pending do return ""
 		if opened := ui_bridge_run(b, core.Open_File{path = path}); !opened.ok do return opened.error
+	case "explorer_undo", "explorer_move", "explorer_copy", "explorer_copy_paths":
+		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files || b.cfg.run != nil do return "not the local Explorer"
+		o, ok := args.(json.Object)
+		if !ok do return "missing selection"
+		if why := ui_bridge_explorer_batch(b, id, o); why != "" {
+			toast_show(why, err = true)
+			return why
+		}
 	case "explorer_page":
 		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "not the local Explorer"
 		o, ok := args.(json.Object)
@@ -1336,6 +1401,144 @@ ui_bridge_settings_files :: proc(b: ^UI_Host_Bridge, o: json.Object) -> core.Res
 	return {ok = true, data = string(text)}
 }
 
+// Resolve a bundled selection against the current checkout and page. Client text
+// is never clipboard input, a destination outside the tree, or an undo handle.
+@(private = "file")
+ui_bridge_explorer_paths :: proc(b: ^UI_Host_Bridge, root: string, paths: []string) -> bool {
+	if root == "" || len(paths) < 2 || len(paths) > core.UI_VIEW_FILES_MAX do return false
+	rows := core.files_rows(root)
+	start := min(b.explorer_page, max(0, len(rows)-1) / core.UI_VIEW_FILES_MAX) * core.UI_VIEW_FILES_MAX
+	shown := make(map[string]bool, context.temp_allocator)
+	for r in rows[start:min(len(rows), start + core.UI_VIEW_FILES_MAX)] {
+		if core.files_sel_row_ok(r) && r.path != root && core.within(r.path, root) do shown[r.path] = true
+	}
+	for p in paths {
+		if !shown[p] do return false
+		shown[p] = false
+	}
+	return true
+}
+
+@(private = "file")
+ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object) -> string {
+	context.allocator = b.pending.allocator
+	root := strings.clone(core.uv_files_root(state), context.temp_allocator)
+	session := state.current_session
+	if id == "explorer_undo" {
+		u := core.files_undo_top(&b.explorer_undo, root)
+		if u == nil || u.serial != u64(o["serial"].(json.Integer) or_else 0) do return "Nothing to undo here"
+		if why := core.files_undo_check(u^, root); why != "" do return why
+		defer ui_bridge_window_gen += 1
+		for cmd, i in core.files_undo_commands(u^) {
+			if state.current_session != session || root != core.uv_files_root(state) || state.layout.left_tab != .Files {
+				core.files_undo_keep_rest(&b.explorer_undo, i)
+				return fmt.tprintf("Put back %d; checkout changed", i)
+			}
+			r := ui_bridge_run(b, cmd)
+			if !r.ok || r.pending {
+				core.files_undo_keep_rest(&b.explorer_undo, i)
+				return fmt.tprintf("Put back %d; stopped: %s", i, r.error)
+			}
+		}
+		toast_show(core.files_undo_done_text(u^))
+		core.files_undo_pop(&b.explorer_undo)
+		return ""
+	}
+	a, _ := o["paths"].(json.Array)
+	paths := make([]string, len(a), context.temp_allocator)
+	for x, i in a do paths[i] = string(x.(json.String) or_else "")
+	if !ui_bridge_explorer_paths(b, root, paths) do return "Selection changed. Select the items again."
+	if id == "explorer_copy_paths" {
+		if win_os.set_clipboard == nil do return "Clipboard unavailable"
+		quote := bool(o["quote"].(json.Boolean) or_else false)
+		rel := bool(o["relative"].(json.Boolean) or_else false)
+		for &p in paths {
+			if rel do p = p[len(root)+1:]
+			if quote do p = core.drop_shell_quote(p)
+		}
+		win_os.set_clipboard(strings.join(paths, quote ? " " : "\n", context.temp_allocator))
+		return ""
+	}
+	dir := string(o["dir"].(json.String) or_else "")
+	if dir != "" && !core.within(dir, root) do return "Not in this checkout"
+	exists :: proc(path: string) -> bool {_, _, ok := core.files_lstamp(path); return ok}
+	if id == "explorer_move" {
+		if dir == "" do return "Choose a folder"
+		if why := core.files_cut_refused(paths, dir, core.files_drop_dir_label(root, dir), exists); why != "" do return why
+		moves := core.files_drop_moves(paths, dir)
+		if len(moves) == 0 do return "Already here"
+		for m, i in moves {
+			if state.current_session != session || root != core.uv_files_root(state) || state.layout.left_tab != .Files do return fmt.tprintf("Moved %d; checkout changed", i)
+			r := ui_bridge_run(b, core.Rename_Path{from = m.from, to = m.to})
+			if !r.ok || r.pending do return fmt.tprintf("Moved %d of %d: %s", i, len(moves), r.error)
+		}
+		toast_show(fmt.tprintf("Moved %d items", len(moves)))
+		return ""
+	}
+	c := &b.copies
+	if c.root != "" do return core.FS_COPY_RUNNING
+	items := dir == "" ? core.files_duplicate_items(paths) : core.files_copy_items(paths, dir, exists)
+	alloc := runtime.heap_allocator()
+	c.root, c.sock, c.session = strings.clone(root, alloc), rawptr(client.sock), state.current_session
+	c.items = make([]core.Files_Copy_Item, len(items), alloc)
+	for it, i in items do c.items[i] = {strings.clone(it.from, alloc), strings.clone(it.to, alloc), it.unique}
+	app.redraw = true
+	return ""
+}
+
+// fs_copy runs one worker at a time. Continue only on this window's exact
+// Finished event in this checkout; never answer a confirmation on its behalf.
+UI_Bridge_Copies :: struct {
+	root: string,
+	sock: rawptr,
+	session, request: u64,
+	early: map[u64]core.Result,
+	items: []core.Files_Copy_Item,
+	done, skipped: int,
+}
+
+@(private = "file")
+ui_bridge_copies_clear :: proc(c: ^UI_Bridge_Copies) {
+	if c.root == "" do return
+	context.allocator = runtime.heap_allocator()
+	for it in c.items {
+		delete(it.from)
+		delete(it.to)
+	}
+	delete(c.items)
+	delete(c.root)
+	c^ = {}
+}
+
+@(private = "file")
+ui_bridge_copies_step :: proc(b: ^UI_Host_Bridge) {
+	c := &b.copies
+	if c.root == "" do return
+	if c.session != state.current_session || c.sock != rawptr(client.sock) || state.layout.left_tab != .Files || c.root != core.uv_files_root(state) {
+		toast_show(fmt.tprintf("Copy stopped: changed checkout or view (%d of %d completed)", c.done, len(c.items)), err = true)
+	} else if c.request != 0 {
+		return
+	} else if c.done == len(c.items) {
+		msg := fmt.tprintf("Copied %d items", c.done)
+		if c.skipped > 0 do msg = fmt.tprintf("%s; %d skipped", msg, c.skipped)
+		toast_show(msg)
+	} else {
+		it := c.items[c.done]
+		previous := b.query_request
+		c.early = make(map[u64]core.Result, context.temp_allocator)
+		r := ui_bridge_bundled(b, core.Fs_Copy{from = it.from, to = it.to, unique = it.unique})
+		early := c.early
+		c.early = nil
+		if r.pending && r.remote == 0 && b.query_request != 0 && b.query_request != previous && b.query_type == "fs_copy" {
+			c.request = b.query_request
+			if result, ok := early[c.request]; ok do ui_bridge_finished(core.Finished_Event{request_id = c.request, result = result})
+			return
+		}
+		toast_show(fmt.tprintf("Copied %d of %d; stopped: %s", c.done, len(c.items), r.error), err = true)
+	}
+	ui_bridge_copies_clear(c)
+}
+
 // Runs a window action for the bridge (action_run; a test replaces it to see what ran).
 ui_bridge_action_run: proc(id: string) = proc(id: string) {action_run(id)}
 
@@ -1475,6 +1678,7 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	b := ui_bridge_live
 	ui_bridge_watch(b)
 	ui_bridge_search_step(&b.search)
+	ui_bridge_copies_step(b)
 	ui_bridge_sync_views(b, state)
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
@@ -1541,7 +1745,8 @@ ui_bridge_focus_key :: proc(b: ^UI_Host_Bridge, under, key: string) -> bool {
 	if b == nil || !b.has_shown do return false
 	t := &b.shown
 	for n, i in t.nodes {
-		if i == 0 || n.kind != .Field || uiir.str_get(t, n.key) != key do continue
+		if i == 0 || uiir.str_get(t, n.key) != key do continue
+		if n.kind != .Field && !(n.kind == .Button && key == "undo_batch" && uit_trusted(t, &n)) do continue
 		inside := false
 		for p := n.parent; p != 0 && !inside; p = t.nodes[p].parent do inside = uiir.str_get(t, t.nodes[p].key) == under
 		if !inside do continue
@@ -1879,6 +2084,7 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	#partial switch e.key_code {
 	case .F2: if mods == 0 do key = "f2"
 	case .BACKSPACE: if mods == sapp.MODIFIER_SUPER do key = "cmd+backspace"
+	case .Z: if mods == sapp.MODIFIER_SUPER do key = "cmd+z"
 	case .J, .K:
 		if mods != 0 do return false
 		tab := ui_bridge_key_tab()
@@ -1896,6 +2102,7 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 		if n.kind != .Button || n.focus.shortcut == 0 || int(n.focus.shortcut) >= len(uiir.SHORTCUT_NAMES) do continue
 		if uiir.SHORTCUT_NAMES[n.focus.shortcut] != key || .Disabled in n.flags || !uit_trusted(t, &n) do continue
 		if selection != 0 && n.component != t.nodes[selection].component do continue
+		if e.key_code == .Z && s.focused != n.id do continue
 		if it, ok := s.items[n.id]; ok && it.hit && it.modal == 0 {
 			if !uit_activate(s, n.id, &it) do return false
 			ui_bridge_drain(b)
@@ -1936,7 +2143,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_DOWN:
 		return ui_bridge_pointer(b, .Down, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : e.mouse_button == .LEFT ? 0 : 2)
 	case .MOUSE_UP:
-		return ui_bridge_pointer(b, .Up, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : 0)
+		return ui_bridge_pointer(b, .Up, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : 0, mods = e.modifiers)
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:

@@ -201,14 +201,26 @@ clicknode dir:src/path:src%2Futil.c
 type util
 wait 200
 assert_not_screen util
+clicknode dir:src/path:src%2Fapp.c cmd
+eventually
+assert_node multi/count 0 2 selected
+rclicknode dir:src/path:src%2Futil.c
+clicknode multi_menu/relative
+assert_clipboard src/app.c\nsrc/util.c
+clicknode dir:src/path:src%2Fapp.c cmd
+assert_node selected/name src/util.c
+clicknode dir:src/path:src%2Futil.c
 key up shift
 rclicknode dir:src/path:src%2Futil.c
 wait 200
-assert_menurows Move 2 items to Trash|-|Cut|Copy|Duplicate|-|Copy paths|Copy relative paths
+assert_node file_ops_box/multi_menu Move 2 items to Trash|Cut|Copy|Duplicate|Copy paths|Copy relative paths
+assert_under multi_menu/after_trash multi_menu/trash
+assert_under multi_menu/after_duplicate multi_menu/duplicate
 key escape
 key backspace cmd
 eventually
 assert_not_files util.c
+assert_not_files new.txt
 assert_state pending_confirmations.# 0
 assert_toast Moved 2 items to the Trash
 key z cmd
@@ -247,7 +259,7 @@ shot files/git-dark
 clicknode project/dir:huge
 eventually
 assert_files   f9999.txt\n
-assert_node pages/page 1 / 21
+assert_node pages/page 0 1 / 21
 assert_node path:huge%2Ff0.txt f0.txt
 # real frames: the wheel over the list, 20 steps
 cpu_begin

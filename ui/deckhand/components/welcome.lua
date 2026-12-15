@@ -12,8 +12,9 @@ local function view(p, st, compact)
 		recent[#recent + 1] = k.list_row{key = "project", label = p.projects[p.selected], icon = "folder",
 			secondary = "Last selected project · " .. p.host, on_press = deck.act("set_focus", {widget = "picker:projects"})}
 	end
-	return ui.scroll{key = "welcome", grow = 1, pad = compact and 8 or 16, align = "center", justify = "center", role = "region",
-		k.card{key = "card", w = "grow", max_w = 520, pad = compact and 12 or 24, gap = 12,
+	return ui.column{key = "welcome", grow = 1, pad = compact and 8 or 16, align = "center", justify = "center", role = "region",
+		ui.scroll{key = "content", w = "grow", max_w = 520,
+		k.card{key = "card", w = "grow", pad = compact and 12 or 24, gap = 12,
 			ui.row{key = "brand", gap = 8, align = "center",
 				ui.icon{key = "icon", name = "skipper", fg = "accent"},
 				k.title{key = "title", label = "Welcome to Deckhand"}},
@@ -32,10 +33,10 @@ local function view(p, st, compact)
 			k.toolbar{key = "other", label = "Project options",
 				k.button{key = "folder", label = "Add project…", intent = "quiet", icon = "plus",
 					on_press = not p.mac and ui.intent("folder") or deck.act("set_focus", {widget = "picker:add_project"})},
-				k.button{key = "docks", label = "Dry Docks", intent = "quiet", icon = "anchor", fg = "dock_accent",
+				k.button{key = "docks", label = "Dry Docks", intent = "quiet", icon = "anchor", fg = ui.tokens.dock_accent or "green",
 					on_press = deck.act("set_left_tab", {tab = "docks", keep_layout = true})}},
 			not p.mac and st.folder and k.field{key = "path", label = "Absolute folder path on " .. p.host, help = "Press Enter to add the project.",
-				on_submit = ui.intent("add")} or false}}
+				on_submit = ui.intent("add")} or false}}}
 end
 
 return ui.component{

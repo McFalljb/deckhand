@@ -1,65 +1,61 @@
--- deckhand.notifications: the bell (W09 D05; placed by the Bridge's Bell). Newest first; a
--- notification is a destination, never permission to move control: pressing one opens its
--- session (focus_session), its tab (focus_tab) or marks it read; Mark all read and Clear.
--- Web access shows whether browsers can reach this Mac, and Web Push is per browser (each one
--- opts in itself). Reads deck.view.notifications only.
-local KIND = {finished = "Finished", waiting = "Waiting", error = "Error", exited = "Exited", job = "Job", update = "Update"}
+-- A notification is a destination, not permission to move control.
+local k = ui.kit
+local KIND = {finished = "Finished", waiting = "Waiting for you", error = "Error", exited = "Exited", job = "Job", update = "Update"}
+local ICON = {finished = "check", waiting = "mark_waiting", error = "mark_error", exited = "mark_exited", job = "clock", update = "refresh"}
 
-local ICON = {finished = "check", waiting = "mark_question", error = "alert", exited = "mark_exited", job = "clock", update = "refresh"}
-local TONE = {finished = "done", waiting = "waiting", error = "error", exited = "muted"}
-
-local function destination(n)
-	if (n.tab or 0) ~= 0 then return deck.act("focus_tab", {tab_id = n.tab}) end
-	if (n.session or 0) ~= 0 then return deck.act("focus_session", {session = n.session}) end
-	return deck.act("notifications_mark_read", {id = n.id})
-end
-
-local function view(p, compact)
+local function view(p, st, compact)
 	local rows = {}
-	for i, n in ipairs(p.items) do
-		if i > (compact and 20 or 50) then break end
+	for _, n in ipairs(p.items) do
 		local kind = KIND[n.kind] or "Notification"
-		local open = (n.tab or 0) ~= 0 or (n.session or 0) ~= 0
-		local detail = (n.place or "") ~= "" and n.place or kind
-		rows[#rows + 1] = ui.menu_item{key = "n:" .. n.id, pad = {10, 11}, radius = "radius.md", border = "line",
-			bg = n.read and "rail" or "sel", on_press = open and ui.intent("visit", {id = not n.read and n.id or nil, destination = destination(n)}) or destination(n),
-			ui.icon{key = "icon", name = ICON[n.kind] or "bell", tone = n.read and "muted" or (TONE[n.kind] or "accent")},
-			ui.column{key = "copy", gap = 4, w = "grow",
-				ui.text{key = "title", (n.title or "") ~= "" and n.title or kind, weight = "semibold", clip = true},
-				ui.row{key = "meta", gap = 6,
-					ui.badge{key = "status", n.read and "Read" or "Unread", tone = n.read and "muted" or "accent"},
-					ui.text{key = "detail", detail, tone = "muted", clip = true},
-				},
-			},
-			(open or not n.read) and ui.badge{key = "action", open and "Open" or "Mark read", tone = "accent"} or false,
-		}
+		local tab, session = (n.tab or 0) ~= 0, (n.session or 0) ~= 0
+		local destination = tab and deck.act("focus_tab", {tab_id = n.tab}) or session and deck.act("focus_session", {session = n.session})
+		local title = (n.title or "") ~= "" and n.title or kind
+		local place = (n.place or "") ~= "" and " · " .. n.place or ""
+		local action = destination and (tab and "Open tab" or "Open session") or not n.read and "Mark read" or nil
+		local detail = (n.read and "Read" or "Unread") .. (title ~= kind and " · " .. kind or "") .. place
+		if action then
+			rows[#rows + 1] = k.list_row{key = "n:" .. n.id, label = title, icon = ICON[n.kind] or "bell", secondary = detail,
+				status = ui.text{key = "action", action, tone = "accent"},
+				on_press = destination and ui.intent("visit", {id = not n.read and n.id or nil, destination = destination})
+					or deck.act("notifications_mark_read", {id = n.id})}
+		else
+			rows[#rows + 1] = ui.row{key = "n:" .. n.id, pad = {4, 8}, gap = 8, align = "center",
+				ui.icon{key = "icon", name = ICON[n.kind] or "bell"},
+				ui.column{key = "copy", gap = 4, w = "grow", ui.text{key = "title", title, wrap = true},
+					ui.text{key = "detail", detail, tone = "secondary", wrap = true}}}
+		end
 	end
 	local web = p.web
-	return ui.column{key = "bell", gap = 10, w = compact and "grow" or 498, role = "region",
-		ui.row{key = "header", gap = 6,
-			ui.badge{key = "unread", p.unread .. " unread", tone = p.unread > 0 and "accent" or "muted", live = "polite"},
-			ui.spacer{key = "gap", w = "grow"},
-			ui.button{key = "read_all", label = "Mark all read", h = 27, fg = "hi", disabled = p.unread == 0, on_press = deck.act("notifications_mark_read", {all = true})},
-			ui.button{key = "clear", label = "Clear", h = 27, tone = "muted", disabled = #p.items == 0, on_press = deck.act("notifications_clear")},
-		},
-		#rows > 0 and ui.scroll{key = "items", max_h = compact and 320 or 410,
-			ui.menu{key = "", gap = 6, table.unpack(rows)}}
-			or ui.text{key = "empty", "Nothing new", tone = "muted", pad = 14},
+	return ui.column{key = "bell", gap = 12, w = compact and "grow" or 496, role = "region",
+		ui.row{key = "header", gap = 8, align = "center",
+			ui.text{key = "unread", p.unread .. " unread", w = "grow", tone = "secondary", live = "polite"},
+			k.icon_button{key = "more", label = "Notification actions", icon = "more", disabled = #rows == 0, on_press = ui.intent("more")},
+			st.more and k.menu{key = "notification_menu", label = "Notification actions", w = 224, on_toggle = ui.intent("more"),
+				k.menu_item{key = "read_all", label = "Mark all read", disabled = p.unread == 0, on_press = ui.intent("more", {read = true})},
+				k.menu_item{key = "clear", label = "Clear notifications", intent = "danger", on_press = ui.intent("more", {clear = true})}} or false},
+		#rows > 0 and ui.scroll{key = "items", max_h = compact and 320 or 416,
+			ui.focus_group{key = "notices", nav = "vertical", gap = 4, table.unpack(rows)}}
+			or k.feedback{key = "empty", kind = "empty", label = "No notifications"},
 		ui.separator{key = "line"},
-		ui.text{key = "web", web.listening and ("Web access on · " .. (web.devices or 0) .. " paired · Enable Web Push in each browser.")
-			or "Web access is off. Turn it on to use Web Push on browsers and phones.", tone = "muted", wrap = true},
-	}
+		ui.text{key = "web", web.listening and ("Web access on" .. (web.devices and " · " .. web.devices .. " paired" or "") .. ". Enable Web Push in each browser.")
+			or "Web access is off. Turn it on to use Web Push on browsers and phones.", tone = "secondary", wrap = true}}
 end
 
 return ui.component{
 	id = "deckhand.notifications",
+	state = {schema = 1, defaults = {more = false}},
 	select = function(v)
 		local n = v.notifications or {}
 		return {unread = n.unread or 0, items = n.items or {}, web = n.web or {}}
 	end,
-	render = function(p) return view(p, false) end,
-	compact = function(p) return view(p, true) end,
+	render = function(p, st) return view(p, st, false) end,
+	compact = function(p, st) return view(p, st, true) end,
 	intents = {
+		more = function(st, a)
+			st.more = not st.more
+			if a.read then deck.actions.dispatch(deck.act("notifications_mark_read", {all = true})) end
+			if a.clear then deck.actions.dispatch(deck.act("notifications_clear")) end
+		end,
 		visit = function(_, a)
 			if a.id then deck.actions.dispatch(deck.act("notifications_mark_read", {id = a.id})) end
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))

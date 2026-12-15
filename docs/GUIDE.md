@@ -58,7 +58,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
 - **The work column**, with project tabs at its top: **Session · IDE · Jobs · Tools · Settings**.
-  Each project session has two independent tab strips. **Session** holds the agent, shells,
+  A quiet fill marks the project mode; an underline marks the active tab. Each project session has two independent tab strips. **Session** holds the agent, shells,
   browser pages, apps and Atlas views. **IDE** holds editors, Markdown previews and Changes
   ([The Files tab](#the-files-tab); ⇧⌘E). Opening a file switches to IDE, whether you use the
   Explorer, ⌘P or a link in a terminal. **Open to the side** splits the IDE, not Session.
@@ -81,7 +81,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
   status and model, with **Reply**, **Pause** and **Stop** where its row offers them),
   **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
-  project tools) and the notifications. **Context** beside the session tabs toggles the Inspector.
+  project tools) and the notifications. **Context** beside the session tabs reveals details. The right-pane button hides the Inspector or shows it again; **Applied settings** beside the machine name shows the active tab’s configuration.
   On a paired desktop browser or phone, you can use the same panel buttons and **Steer** or
   **Message** fields. If an action needs confirmation, tap **Confirm** in the bar to send it.
   In Claude Code and Antigravity, **Open transcript** opens the available transcript in a tab.
@@ -4086,7 +4086,7 @@ The bell (right-click **New…** on The Bridge and choose **Notifications**) col
 - The bell shows the unread count. Open it for the newest entries first. Choose an entry
   in the bell or Inspector to mark it read and jump to its tab or session. An entry with no
   destination can be marked read in place. Reading a notification never answers a question.
-- **Mark all read** and **Clear** are in its header (also in the palette).
+- Open **Notification actions** (the **…** button) for **Mark all read** and **Clear notifications**.
 - Looking at a session marks its entries read. Entries from the same session within 10 seconds
   replace each other, so a flapping session does not flood the list. At most 200 entries are
   kept, and they are not saved: the bell empties when Deckhand Core stops.
@@ -4508,13 +4508,13 @@ offered. If the check fails (offline, GitHub down) nothing shows; the attempt is
 **When a newer version exists**, the update bar over the work column says "Deckhand 0.5.1 is
 available":
 
-- **Skip** (**Skip this version** in Settings): it is not offered again (a newer one is).
+- **Skip this version**: it is not offered again (a newer one is).
   **Check for Updates…** offers it again.
 - **Later**: hides the bar until the next check finds a release.
 - **Update**: downloads the release and checks it. Nothing is replaced yet, and you can keep
   working. The bar says "Downloading Deckhand 0.5.1…" meanwhile, then "Deckhand 0.5.1 is ready"
-  with **Restart to update** and **Later**. A failed download says why, with **Update**, **Later**
-  and **Skip** again.
+  with **Restart to update** and **Later**. A failed download says why, with **Retry update**, **Later**
+  and **Skip this version**.
 - **Restart to update**: replaces Deckhand and restarts the window. Your sessions **carry on
   through the update**: the new window installs its Deckhand Core, and the running one hands your
   sessions over to it, each screen exactly as it was (a pi turn keeps running). Browser pages

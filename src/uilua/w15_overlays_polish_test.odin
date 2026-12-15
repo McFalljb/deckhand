@@ -65,14 +65,10 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			key, event, want := "", "press", ""
 			switch id {
 			case "welcome":
-				if profile == PROFILE_COMPACT {
-					testing.expect(t, lookup(tr, comp, "shortcuts") == 0, "phone has no keyboard strip")
-				} else {
-					testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "key")].text), "⇧⌘N")
-				}
-				testing.expect(t, lookup(tr, comp, "folder") != 0, "Open folder available")
-				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "new")].sem.label), "New…")
-				key, want = "new", `"widget":"picker:new"`
+				testing.expect(t, lookup(tr, comp, "shortcuts") == 0, "one launch surface without a second row of shortcuts")
+				for k in ([]string{"folder", "open_folder", "new_chat", "docks", "brand"}) do testing.expect(t, lookup(tr, comp, k) != 0, k)
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "new")].sem.label), "New session")
+				key, want = "new", `"widget":"picker:choose"`
 			case "palette":
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "quick:instructions")].flags, "first curated destination")
 				fire(t, &h, profile, comp, "query", "change", `{"value":"ncht"}`)
@@ -139,6 +135,11 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				key, want = "connect", `"action":"machine_connect"`
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, key)].sem.label), "Reconnect")
 			case "notifications":
+				for c in ([][2]string{{"read_all", `"action":"notifications_mark_read","args":{"all":true}`}, {"clear", `"action":"notifications_clear"`}}) {
+					fire(t, &h, profile, comp, "more", "press")
+					fire(t, &h, profile, comp, c[0], "press")
+					testing.expect(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, c[1]), c[0])
+				}
 				key, want = "n:9", `"action":"focus_tab"`
 				group := tr.nodes[tr.nodes[lookup(tr, comp, key)].parent].kind
 				testing.expect(t, group == .Menu || group == .Focus_Group, "arrow navigation between notifications")

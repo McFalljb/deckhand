@@ -74,9 +74,9 @@ workspace_path :: proc(real: string, kind: Path_Kind) -> (root, why: string) {
 files_workspace_check :: proc() {
 	f := viewport_mac_files()
 	assert(!f.standalone || len(f.recent_folders) > 0)
-	for root in f.recent_folders do assert(file_project(root, f) == nil)
-	for root in f.missing_folders do assert(list_index(f.recent_folders[:], root) >= 0 && file_project(root, f) == nil)
-	for &s in state.open_sessions do if files_ad_hoc(&s) do assert(file_project(s.cwd, f) == nil)
+	for root in f.recent_folders do assert(file_project(root) == nil)
+	for root in f.missing_folders do assert(list_index(f.recent_folders[:], root) >= 0 && file_project(root) == nil)
+	for &s in state.open_sessions do if files_ad_hoc(&s) do assert(file_project(s.cwd) == nil)
 }
 
 forget_workspace :: proc(root: string) {
@@ -108,18 +108,19 @@ open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (R
 	if s == nil && p == nil {
 		root, err := workspace_path(real, kind)
 		if err != "" do return fail(err), false
-		if files_workspace(&state) == "" do state.files.back_session = state.current_session
+		mac := viewport_mac_files()
+		if !mac.standalone && !files_ad_hoc(cur()) do mac.back_session = state.current_session
 		remember_workspace(root)
 		files := files_session_of(0, root)
 		focus_session(files != nil ? files.id : 0, caller)
-		state.files.standalone = files == nil
+		mac.standalone = files == nil
 	} else if s != nil && s.home && s.id != state.current_session {
 		if r := run_command(Set_Home{open = true}, caller); !r.ok do return r, false
 	} else if s != nil && s.project_id != 0 && s.project_id != state.selected_project {
 		if project := find_project(s.project_id); project != nil do select_project(project^)
 	} else if p != nil {
 		if p.id != state.selected_project do select_project(p^)
-		state.files.standalone = false
+		viewport_mac_files().standalone = false
 		if kind == .Dir {
 			files := files_session_of(p.id)
 			focus_session(files != nil ? files.id : 0, caller)
@@ -211,7 +212,7 @@ files_session_may_create :: proc(caller: Caller) -> bool {
 
 // The local project a file is in: its folder, or the checkout its Files tree shows (the deepest
 // project when they nest); nil = none (or a relative path).
-file_project :: proc(path: string, files: ^Files_State = nil) -> ^Project {
+file_project :: proc(path: string) -> ^Project {
 	if !filepath.is_abs(path) do return nil
 	rp := fs_real(path)
 	best: ^Project
@@ -220,7 +221,7 @@ file_project :: proc(path: string, files: ^Files_State = nil) -> ^Project {
 		if p.group != .Projects || p.machine != 0 || p.missing do continue
 		root := fs_real(p.cwd)
 		at := within(rp, root) ? len(root) : 0
-		if at == 0 do if co := files_root_for(root, files); co != root && within(rp, co) do at = len(co)
+		if at == 0 do if co := files_root_for(root); co != root && within(rp, co) do at = len(co)
 		if at > best_n do best, best_n = &p, at
 	}
 	return best

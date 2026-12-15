@@ -163,12 +163,11 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 			ui_sup.subscribers[strings.clone(client)] = true
 		}
 	case "ui.unsubscribe":
-		if client in ui_sup.subscribers {
-			ui_supervisor_clear_events()
-			k, _ := delete_key(&ui_sup.subscribers, client)
-			delete(k)
-			if len(ui_sup.subscribers) == 0 do ui_sup.last_sub = time.tick_now()
-		}
+		if client not_in ui_sup.subscribers do return
+		ui_supervisor_clear_events()
+		k, _ := delete_key(&ui_sup.subscribers, client)
+		delete(k)
+		if len(ui_sup.subscribers) == 0 do ui_sup.last_sub = time.tick_now()
 	case "ui.event", "ui.ack":
 		if client not_in ui_sup.subscribers do return
 	case:

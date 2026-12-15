@@ -315,7 +315,7 @@ Some things are never Lua's, whatever the trust:
   and `showing_staged`. `diff` is the redacted unified preview for that row, bounded below
   the 16 KiB IR string limit; `diff_notice` explains truncation or a failed read. A binary
   or credential file never supplies a diff. Browser file actions resolve only against the
-  active device's checkout, not the window's viewport.
+  current checkout, shared by all devices for that project or session folder.
 - A user or mod file cannot claim the bundled provider (its files are refused), and a provider
   mixing user and mod files loads none of them.
 - `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can

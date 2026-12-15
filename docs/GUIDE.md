@@ -4176,11 +4176,11 @@ views this one.
 
 ### On a desktop
 
-Each paired device remembers its own layout, open panels, project tree, checkout, filters
+Each paired device remembers its own layout, open panels, project tree, filters
 and focus while the core is running. It starts with your Mac's layout but without its focus
 or search text. Only the Mac's layout is saved on disk. Taking the view back restores that
 layout. Each device remembers its Project Settings tab and which tabs to return to in Session
-and IDE. The selected project, session, open tabs, pane splits and documents stay shared.
+and IDE. The selected project, checkout, session, open tabs, pane splits and documents stay shared.
 A folder opened without adding a project stays at the Mac.
 A brief disconnect (under 60 seconds) keeps your forms and drafts if no other browser
 takes over. Unpairing removes the device’s view and drafts.

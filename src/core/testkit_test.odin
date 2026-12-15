@@ -142,7 +142,12 @@ tk_reset :: proc() -> runtime.Allocator {
 	doc_service_reset() // the core's documents and working sets (doc_service.odin, workspace_id.odin)
 	working_sets_reset()
 	workspace_ids_reset()
-	for k in viewports do viewport_drop(k)
+	if viewport_live != 0 do core_detach_window()
+	keys := make([dynamic]u64, context.temp_allocator)
+	for k in viewports do append(&keys, k)
+	for k in keys do viewport_drop(k)
+	clear(&viewports)
+	viewport_live, viewport_clock, viewer = 0, 0, &mac_runtime
 	state = State {
 		layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT},
 	}

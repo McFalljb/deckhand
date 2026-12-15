@@ -131,6 +131,58 @@ viewport_histories :: proc(t: ^testing.T) {
 	testing.expect(t, stale > 0 && restored > 0)
 }
 
+@(test)
+viewport_departed_commands :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	tk_shell_session(tk_dir(t, "departed"))
+	state.layout.left_tab = .Jobs
+	viewport_test_device("phone")
+	phone := Caller{kind = .UI, web = true, web_device = viewport_live}
+	inbox_submit(Show_No_Session{}, phone)
+	inbox_submit(Focus_Session{session = 10}, phone)
+	viewport_test_device("")
+	inbox_drain()
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Jobs)
+	inbox_submit(Focus_Take{widget = "palette"}, {kind = .Internal})
+	viewport_test_device("phone")
+	inbox_drain()
+	testing.expect_value(t, state.focus_widget, "")
+	state.focus_widget = "fleet"
+	viewport_test_device("")
+	inbox_submit(Focus_Release{widget = "fleet"}, {kind = .Internal})
+	viewport_test_device("phone")
+	inbox_drain()
+	testing.expect_value(t, state.focus_widget, "fleet")
+}
+
+@(test)
+viewport_eviction :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	state.layout.left_tab = .Jobs
+	for i in 0 ..< VIEWPORT_MAX {
+		viewport_test_device(fmt.tprintf("device-%d", i))
+		state.layout.left_tab = .Files
+	}
+	viewport_test_device("device-0") // protect the oldest by using it again
+	viewport_test_device("overflow")
+	testing.expect_value(t, len(viewports), VIEWPORT_MAX)
+	viewport_test_device("device-0")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	viewport_test_device("device-1")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Jobs)
+	viewport_test_device("")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Jobs)
+	viewport_test_device("overflow")
+	tk_reset()
+	testing.expect(t, len(viewports) == 0 && viewport_live == 0 && viewer == &mac_runtime, "test reset drops every device")
+}
+
 // Session/IDE remember separate return tabs per viewer, not per position in
 // open_sessions. A switch must not change the shared session or project.
 @(test)
@@ -195,6 +247,16 @@ viewport_local_workspace :: proc(t: ^testing.T) {
 	viewport_test_device("")
 	testing.expect_value(t, files_workspace(&state), root)
 	testing.expect_value(t, state.files.back_session, 10)
+	for cmd in ([]Command{Select_Project{project_id = 1}, Focus_Session{session = 10}, Show_No_Session{}}) {
+		state.current_session = 0
+		state.files.standalone = true
+		viewport_test_device("phone")
+		state.layout.left_tab = .Files
+		r := run_command(cmd, {kind = .UI, web = true, web_device = viewport_live})
+		testing.expectf(t, r.ok && !viewport_mac_files().standalone, "%s leaves the Mac workspace: %s", command_type(cmd), r.error)
+		viewport_test_device("")
+	}
+	state.files.standalone = true
 	// Registration while the Mac is parked must reconcile the Mac's MRU,
 	// not the browser's Files state, including missing descendants.
 	remember_workspace(fmt.tprintf("%s/offline", root), missing = true)

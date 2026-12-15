@@ -40,7 +40,11 @@ viewport_live, viewport_clock: u64
 
 viewport_current :: proc() -> Viewport {
 	s := &state.sidebar
-	return {rt = viewer, layout = state.layout, files = state.files, focus = state.focus_widget,
+	// Checkouts grant file-command roots. They belong to the shared project,
+	// never to a parked viewport.
+	files := state.files
+	files.checkouts = nil
+	return {rt = viewer, layout = state.layout, files = files, focus = state.focus_widget,
 	        view = s.view, folded = s.folded, expanded = s.expanded, filter = s.filter,
 	        running = s.only_running, waiting = s.only_waiting, pinned = s.only_pinned, used = viewport_clock}
 }
@@ -70,7 +74,6 @@ viewport_first :: proc(mac: Viewport) -> Viewport {
 	// Recent and missing folders, standalone and back_session are never cloned to a browser.
 	v.files.hide_ignored = mac.files.hide_ignored
 	for f in mac.files.expanded do append(&v.files.expanded, Files_Root{strings.clone(f.root), copy_list(f.dirs)})
-	for c in mac.files.checkouts do append(&v.files.checkouts, Files_Checkout{strings.clone(c.base), strings.clone(c.path)})
 	return v
 }
 
@@ -91,12 +94,7 @@ viewport_drop :: proc(key: u64) {
 		delete(f.root)
 		free_list(f.dirs)
 	}
-	for c in v.files.checkouts {
-		delete(c.base)
-		delete(c.path)
-	}
 	delete(v.files.expanded)
-	delete(v.files.checkouts)
 	delete(v.tabs)
 	files_view_free(&v.rt.files)
 	ui_search_free(&v.rt.search)
@@ -127,6 +125,7 @@ viewport_switch :: proc(key: u64) {
 	}
 	_, v := delete_key(&viewports, key)
 	viewport_live, viewer = key, v.rt
+	v.files.checkouts = state.files.checkouts
 	state.layout, state.files, state.focus_widget = v.layout, v.files, v.focus
 	for &session in state.open_sessions {
 		tabs := v.tabs[session.id]
@@ -144,9 +143,16 @@ viewport_switch :: proc(key: u64) {
 }
 
 viewport_stale :: proc(cmd: Command, c: Caller) -> bool {
-	if c.kind != .UI || c.web_device == viewport_live do return false
+	if c.web_device == viewport_live do return false
+	// Only the native window submits these internal keyboard commands.
+	if c.kind == .Internal {
+		#partial switch _ in cmd {
+		case Focus_Take, Focus_Release: return true
+		}
+	}
+	if c.kind != .UI do return false
 	#partial switch _ in cmd {
-	case Next_Needing_You, Focus_Session, Focus_Tab, Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
+	case Next_Needing_You, Show_No_Session, Focus_Session, Focus_Tab, Open_Workspace, Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
 	     Set_Files_Hide_Ignored, Files_Set_Root, Files_Expand, Files_Collapse_All, Files_Reveal,
 	     Set_Sidebar_View, Set_Sidebar_Folded, Set_Row_Expanded, Set_Filter: return true
 	}
@@ -170,7 +176,7 @@ viewport_check :: proc() {
 		one(seen, raw_data(v.files.recent_folders))
 		one(seen, raw_data(v.files.missing_folders))
 		one(seen, raw_data(v.files.expanded))
-		one(seen, raw_data(v.files.checkouts))
+		assert(len(v.files.checkouts) == 0)
 		for f in v.files.expanded do one(seen, raw_data(f.dirs))
 	}
 	seen := make(map[rawptr]bool, context.temp_allocator)

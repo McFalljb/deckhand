@@ -551,6 +551,9 @@ ui_supervisor_browser_intent :: proc(t: ^testing.T) {
 	uist_send(t, end, `{"type":"ui.unsubscribe"}`)
 	viewport_test_device("second")
 	window_link_for_test().serial += 1
+	parked := ui_sup.sent_version
+	uist_send(t, end, `{"type":"ui.unsubscribe"}`)
+	testing.expect(t, ui_sup.sent_version == parked, "unsubscribed device cannot project into a parked host")
 	uist_send(t, end, sub)
 	uist_read_full(t, end)
 	testing.expect_value(t, ui_sup.starts, starts + 1)
@@ -977,7 +980,16 @@ ui_supervisor_quick_open :: proc(t: ^testing.T) {
 	ui_find_step(time.tick_add(time.tick_now(), time.Second))
 	testing.expect_value(t, ui_sup.web_result_seq, 1)
 	uist_send(t, end, `{"type":"ui.unsubscribe"}`)
-	window_link_for_test().serial += 1 // typed query and matches survive reconnect
+	core_detach_window()
+	end, attached = core_attach_window(proc() {})
+	assert(attached)
+	viewport_test_device("quick")
+	uist_send(t, end, sub)
+	draft, why := uiir.decode_full(uist_read_full(t, end), context.temp_allocator)
+	if !testing.expect(t, why == "", why) do return
+	query := ""
+	for n in draft.nodes do if uiir.str_get(&draft, n.key) == "query" do query = uiir.str_get(&draft, n.text)
+	testing.expect_value(t, query, "needle")
 	uist_send(t, end, sub)
 	uist_press(t, end, "path:src/deep/needle.ts")
 	uist_send(t, end, sub)

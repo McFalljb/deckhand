@@ -1817,9 +1817,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return {ok = true}, true
 	case Show_No_Session:
 		if state.home != 0 && state.current_session == state.home && !caller_is_user(caller) do return fail(HOME_CALLER_REFUSED), false
-		revealed := caller.kind == .UI && (ui_focus_widget(state.focus_widget) == "atlas" || state.layout.left_tab != .Sessions)
+		revealed := caller.kind == .UI && (viewport_mac_files().standalone || ui_focus_widget(state.focus_widget) == "atlas" || state.layout.left_tab != .Sessions)
 		if revealed {
-			state.files.standalone = false
+			viewport_mac_files().standalone = false
 			if ui_focus_widget(state.focus_widget) == "atlas" do state.focus_widget = ""
 			state.layout.left_tab = .Sessions
 		}
@@ -3738,7 +3738,7 @@ new_uuid :: proc() -> string {
 
 @(private = "package")
 select_project :: proc(p: Project) {
-	state.files.standalone = false
+	viewport_mac_files().standalone = false
 	state.selected_project = p.id
 	if p.dir != "" do scan_sessions(p)
 	else do clear(&state.sessions)
@@ -3808,7 +3808,7 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	// inside the window's last centre (tab_rect, panes.odin)
 	if id != state.current_session do if s := find_session(id); s != nil do for &p in s.panes do p.rect, p.frame = {}, {}
 	state.current_session = id
-	state.files.standalone = false
+	viewport_mac_files().standalone = false
 	sync_home_open()
 	state.shown_before = 0 // a session on screen: the Deck view's is over (Show_No_Session)
 	if s := find_session(id); s != nil {

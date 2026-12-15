@@ -83,8 +83,8 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 				left_atlas = true
 			}
 		}
-		if tab == .Sessions && state.files.standalone {
-			state.files.standalone = false
+		if mac := viewport_mac_files(); tab == .Sessions && mac.standalone {
+			mac.standalone = false
 		} else if !left_atlas && state.layout.left_tab == tab && (state.layout.left_open || c.keep_layout) do return {ok = true}, false
 		// IDE document focus must not replace the terminal the user left in
 		// Session. A closed/moved tab is simply absent from this session.
@@ -322,9 +322,8 @@ files_base :: proc() -> string {
 // (files_set_root) while that folder is there, else the project's own.
 files_root :: proc() -> string {return files_root_for(files_base())}
 
-files_root_for :: proc(base: string, files: ^Files_State = nil) -> string {
-	files := files != nil ? files : &state.files
-	for c in files.checkouts do if c.base == base && os.is_dir(c.path) do return c.path
+files_root_for :: proc(base: string) -> string {
+	for c in state.files.checkouts do if c.base == base && os.is_dir(c.path) do return c.path
 	return base
 }
 

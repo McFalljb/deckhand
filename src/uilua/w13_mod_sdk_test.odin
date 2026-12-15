@@ -577,6 +577,16 @@ w13_dispatch :: proc(h: ^Host, action: string) -> string {
 	return ""
 }
 
+@(private = "file")
+w13_expand :: proc(t: ^testing.T, h: ^Host, id: string) {
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	button := w13_key(tr, "id", fmt.tprintf("comp:%s", id))
+	if !testing.expect(t, button != 0, id) do return
+	ok, err := host_event(h, PROFILE_DESKTOP, tr.nodes[button].id, "press")
+	testing.expect(t, ok, err)
+	host_update(h)
+}
+
 // Edit UI's native buttons (Edit a copy, Reload UI, Leave safe mode) reach the client as native
 // actions, its Open source as a core command: the dispatch effect says which.
 @(test)
@@ -596,6 +606,7 @@ w13_dispatch_keeps_the_action_kind :: proc(t: ^testing.T) {
 		testing.expectf(t, ok, "%s: %s", what, err)
 	}
 	tr := &h.profiles[D].tree
+	w13_expand(t, &h, "deckhand.sidebar")
 	press(t, &h, w13_key(tr, "go", "copy"), "Edit a copy")
 	press(t, &h, w13_key(tr, "go", "reload"), "Reload UI")
 	press(t, &h, w13_key(tr, "go", "open"), "Open source")
@@ -699,7 +710,9 @@ w13_edit_a_copy_only_when_it_loads :: proc(t: ^testing.T) {
 	snap := inspect_snapshot_json(&h, false)
 	testing.expect(t, strings.contains(snap, `"id":"deckhand.edit_ui"`) && strings.contains(snap, `"copyable":false`) && strings.contains(snap, `"copyable":true`), "the snapshot says so")
 	tr := &h.profiles[0].tree
+	w13_expand(t, &h, "deckhand.edit_ui")
 	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.edit_ui") == 0, "no Edit a copy on Edit UI")
+	w13_expand(t, &h, "deckhand.sidebar")
 	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.sidebar") != 0, "Edit a copy on the sidebar")
 	path, created, err := host_user_copy(&h, "deckhand.edit_ui")
 	testing.expectf(t, !created && err != "" && path == "", "refused: %s", err)
@@ -830,6 +843,8 @@ w14_edit_ui_gates_restore_and_copy :: proc(t: ^testing.T) {
 	testing.expect(t, !x.has_bundled && s.has_bundled, "has_bundled: only for a component with a bundled one")
 	testing.expect(t, strings.contains(snap, `"has_bundled":false`) && strings.contains(snap, `"has_bundled":true`), "the snapshot says so")
 	tr := &h.profiles[0].tree
+	w13_expand(t, &h, "modx.panel")
 	testing.expect(t, w13_key(tr, "restore", "comp:modx.panel") == 0, "no Restore default for a mod-only component")
+	w13_expand(t, &h, "deckhand.sidebar")
 	testing.expect(t, s.provider == "moda" && w13_key(tr, "copy", "comp:deckhand.sidebar") == 0, "no Edit a copy while a mod's replacement stands in")
 }

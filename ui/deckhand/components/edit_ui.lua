@@ -8,6 +8,7 @@
 -- Open source and Edit a copy work on this Mac's files: from a browser (web) they are off with
 -- "At your Mac", and the snapshot carries no local path there (nor on a phone).
 
+local kit = ui.kit
 local function N(ctor, props, ...)
 	for i = 1, select("#", ...) do
 		local c = select(i, ...)
@@ -20,7 +21,6 @@ local STATUS_NAMES = {bundled = "Bundled", modified = "Modified", added = "Added
 local STATUS_TONES = {bundled = "muted", modified = "accent", added = "secondary", conflict = "waiting", error = "error"}
 local FILTERS = {"all", "modified", "conflict", "error"}
 local FILTER_NAMES = {all = "All", modified = "Modified", conflict = "Conflicts", error = "Errors"}
-local AT_MAC = "At your Mac"
 
 local function native(id, args)
 	return {action = id, args = args, kind = "native"}
@@ -29,9 +29,7 @@ end
 -- a local-disk action: off (with the hint) from a browser or without a path
 local function disk_button(p, key, label, path, action)
 	local off = p.web or not path or path == ""
-	return N(ui.row, {key = key, gap = 4, align = "center", wrap = true, justify = "end"},
-		ui.button{key = "go", h = 27, pad = {0, 8}, label = label, fg = key == "open" and "muted" or "hi", bg = key ~= "open" and "sel" or nil, disabled = off, on_press = action},
-		p.web and ui.text{key = "hint", AT_MAC, tone = "muted"})
+	return ui.row{key = key, kit.button{key = "go", label = label, disabled = off, on_press = not off and action or nil}}
 end
 
 local function matches(c, q)
@@ -47,26 +45,26 @@ local function shown(c, st)
 	return c.status == st.filter
 end
 
-local function component_row(p, c, compact)
+local function component_row(p, c, open)
 	local exts = {}
 	for _, e in ipairs(c.extensions or {}) do exts[#exts + 1] = e.slot .. (e.provider ~= "" and (" · " .. e.provider) or "") end
 	local provider = c.trust == "bundled" and c.provider or (c.trust == "user" and "User" or ("Mod · " .. c.provider))
 	local modified = c.status == "modified" or c.status == "conflict" or c.status == "error" or c.restored
-	return N(ui.column, {key = "comp:" .. c.id, gap = 5, pad = {9, 12}, bg = "pop", border = "line", radius = "radius.md", role = "listitem", label = c.id},
-		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
-			ui.text{key = "id", c.id, weight = "semibold", wrap = true},
-			ui.badge{key = "provider", provider, fg = c.trust == "bundled" and "muted" or "purple"},
-			ui.badge{key = "status", STATUS_NAMES[c.status] or c.status, tone = STATUS_TONES[c.status] or "muted"},
-			not compact and (c.name or "") ~= "" and ui.text{key = "file", c.name, tone = "muted", wrap = true}),
-		#exts > 0 and ui.text{key = "slots", "In " .. table.concat(exts, ", "), tone = "secondary", wrap = true},
+	return N(ui.column, {key = "comp:" .. c.id, gap = 4, w = "grow", pad = 8, bg = open and "bg_elevated" or nil, radius = "radius.md", role = "listitem", label = c.id},
+		ui.row{key = "head", gap = 8, align = "center", wrap = true,
+			kit.button{key = "id", label = c.id, intent = "quiet", icon = open and "chevron_down" or "chevron_right", w = "grow", justify = "start", clip = true,
+				on_press = ui.intent("expand", {id = c.id})},
+			ui.badge{key = "status", STATUS_NAMES[c.status] or c.status, tone = STATUS_TONES[c.status] or "secondary"}},
+		(open or c.trust ~= "bundled") and ui.text{key = "provider", provider .. ((c.name or "") ~= "" and " · " .. c.name or ""), tone = "secondary", wrap = true},
+		open and #exts > 0 and ui.text{key = "slots", "In " .. table.concat(exts, ", "), tone = "secondary", wrap = true},
 		(c.last_error or "") ~= "" and ui.text{key = "error", c.last_error, tone = "error", wrap = true},
-		N(ui.row, {key = "actions", gap = 4, justify = "end", wrap = true},
+		open and N(kit.toolbar, {key = "actions", label = "Actions for " .. c.id},
 			disk_button(p, "open", "Open source", c.path, deck.act("open_file", {path = c.path or ""})),
 			-- (not for a component calling what only bundled code may: its copy would not load)
 			c.trust == "bundled" and c.copyable and not c.overridden and disk_button(p, "copy", "Edit copy", c.override_path,
 				native("ui_edit_copy", {component = c.id})),
-			modified and c.has_bundled and ui.button{key = "restore", h = 27, pad = {0, 8}, label = "Restore default", on_press = ui.intent("restore", {component = c.id})},
-			c.winner ~= "" and ui.button{key = "unpin", h = 27, pad = {0, 8}, label = "Clear choice", on_press = ui.intent("choose", {component = c.id, provider = ""})}))
+			modified and c.has_bundled and kit.button{key = "restore", label = "Restore default", on_press = ui.intent("restore", {component = c.id})},
+			c.winner ~= "" and kit.button{key = "unpin", label = "Clear choice", on_press = ui.intent("choose", {component = c.id, provider = ""})}))
 end
 
 local function chooser(p)
@@ -75,22 +73,22 @@ local function chooser(p)
 	for _, c in ipairs(p.conflicts) do
 		local picks = {}
 		for i, cand in ipairs(c.candidates or {}) do
-			picks[#picks + 1] = ui.button{key = "pick:" .. i, h = 27, pad = {0, 8}, label = "Use " .. cand.provider, selected = c.winner == cand.provider,
-				bg = c.winner == cand.provider and "sel" or nil, fg = c.winner == cand.provider and "hi" or "muted",
+			picks[#picks + 1] = kit.button{key = "pick:" .. i, label = "Use " .. cand.provider, selected = c.winner == cand.provider,
+				intent = "quiet",
 				on_press = ui.intent("choose", {component = c.component, provider = cand.provider})}
 		end
 		if c.has_bundled then
-			picks[#picks + 1] = ui.button{key = "default", h = 27, pad = {0, 8}, label = "Restore default", selected = c.winner == "deckhand",
+			picks[#picks + 1] = kit.button{key = "default", label = "Restore default", selected = c.winner == "deckhand",
 				on_press = ui.intent("restore", {component = c.component})}
 		end
-		rows[#rows + 1] = ui.column{key = "conflict:" .. c.component, gap = 6, pad = 8, bg = "rail", radius = "radius.md", role = "group", label = "Conflict " .. c.component,
+		rows[#rows + 1] = ui.column{key = "conflict:" .. c.component, gap = 8, pad = 8, bg = "bg_sidebar", radius = "radius.md", role = "group", label = "Conflict " .. c.component,
 			ui.text{key = "what", c.component .. ": " .. #(c.candidates or {}) .. " replacements",
 				weight = "medium", wrap = true},
 			ui.text{key = "state", c.winner ~= "" and ("Using " .. c.winner) or "None applies until you choose", tone = c.winner ~= "" and "secondary" or "waiting", wrap = true},
 			ui.row{key = "picks", gap = 4, wrap = true, justify = "end", table.unpack(picks)},
 		}
 	end
-	return ui.column{key = "conflicts", gap = 8, pad = 12, bg = "pop", border = "line", radius = "radius.md", role = "region", label = "Conflicts",
+	return ui.column{key = "conflicts", gap = 8, pad = 12, bg = "bg_elevated", border = "border", radius = "radius.md", role = "region", label = "Conflicts",
 		ui.text{key = "title", "Conflicts", weight = "semibold"},
 		table.unpack(rows),
 	}
@@ -100,10 +98,10 @@ local function failures(p)
 	local rows = {}
 	for i, b in ipairs(p.broken) do
 		rows[#rows + 1] = ui.column{key = "broken:" .. i, gap = 2, role = "listitem", label = b.name,
-			ui.row{key = "head", gap = 6, align = "center", wrap = true,
+			ui.row{key = "head", gap = 8, align = "center", wrap = true,
 				ui.badge{key = "level", "Not loaded", tone = "error"},
 				ui.text{key = "file", b.name .. (b.line > 0 and (":" .. b.line) or ""), weight = "medium", wrap = true},
-				ui.badge{key = "provider", b.provider, tone = "muted"},
+				ui.badge{key = "provider", b.provider, tone = "secondary"},
 			},
 			ui.text{key = "error", b.text, tone = "error", wrap = true},
 			ui.text{key = "fallback", (b.fallback == "bundled" and ("Using the bundled " .. b.component .. " meanwhile") or "Not shown meanwhile") .. "; your file is unchanged", tone = "secondary", wrap = true},
@@ -115,17 +113,17 @@ local function failures(p)
 		if d.level ~= "info" and n < 12 then
 			n = n + 1
 			rows[#rows + 1] = ui.column{key = "diag:" .. i, gap = 2, role = "listitem", label = d.text,
-				N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+				N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
 					ui.badge{key = "level", d.level == "error" and "Error" or "Warning", tone = d.level == "error" and "error" or "waiting"},
 					(d.name or "") ~= "" and ui.text{key = "file", d.name .. (d.line > 0 and (":" .. d.line) or ""), weight = "medium", wrap = true},
-					d.component ~= "" and ui.badge{key = "component", d.component, tone = "muted"}),
+					d.component ~= "" and ui.badge{key = "component", d.component, tone = "secondary"}),
 				ui.text{key = "text", d.text, tone = "secondary", wrap = true},
 				(d.name or "") ~= "" and disk_button(p, "open", "Open source", d.path, deck.act("open_file", {path = d.path or "", line = d.line})),
 			}
 		end
 	end
 	if #rows == 0 then return nil end
-	return ui.column{key = "failures", gap = 8, pad = 12, bg = "pop", border = "line", radius = "radius.md", role = "region", label = "Problems",
+	return ui.column{key = "failures", gap = 8, pad = 12, bg = "bg_elevated", border = "border", radius = "radius.md", role = "region", label = "Problems",
 		ui.text{key = "title", "Problems", weight = "semibold"},
 		table.unpack(rows),
 	}
@@ -134,48 +132,55 @@ end
 local function body(p, st, compact)
 	local filters = {}
 	for _, f in ipairs(FILTERS) do
-		filters[#filters + 1] = ui.tab{key = "filter:" .. f, h = 27, pad = {0, 8}, label = FILTER_NAMES[f], active = st.filter == f, bg = st.filter == f and "sel" or nil, fg = st.filter == f and "hi" or "muted", on_press = ui.intent("filter", {filter = f})}
+		filters[#filters + 1] = ui.tab{key = "filter:" .. f, label = FILTER_NAMES[f], active = st.filter == f, min_h = 32, pad = {0, 8}, on_press = ui.intent("filter", {filter = f})}
 	end
 	local rows = {}
 	for _, c in ipairs(p.components) do
-		if shown(c, st) then rows[#rows + 1] = component_row(p, c, compact) end
+		if shown(c, st) then rows[#rows + 1] = component_row(p, c, st.open == c.id) end
 	end
 	return N(ui.column, {key = "edit_ui", gap = 8, grow = 1, pad = compact and 6 or 8, role = "region", label = "Edit UI"},
-		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
-			ui.text{key = "title", "Edit UI", weight = "semibold"},
-			ui.badge{key = "theme", p.active_theme, tone = "muted"},
+		N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
+			kit.section{key = "title", label = "Components", count = #rows},
+			ui.badge{key = "theme", p.active_theme, tone = "secondary"},
 			ui.spacer{key = "gap", grow = 1},
 			disk_button(p, "reload", "Reload UI", p.web and "" or "here", native("ui_reload", {}))),
-		p.safe_mode and N(ui.row, {key = "safe", gap = 6, align = "center", pad = 10, bg = "pop", border = "line", radius = "radius.sm", role = "alert", wrap = true},
+		p.web and ui.row{key = "host", gap = 8, wrap = true,
+			ui.text{key = "hint", "At your Mac", tone = "secondary"},
+			ui.text{key = "reason", p.host .. " · Open, copy or reload files where the UI code runs.", tone = "secondary", wrap = true}},
+		p.safe_mode and N(ui.row, {key = "safe", gap = 8, align = "center", pad = 10, bg = "bg_elevated", border = "border", radius = "radius.sm", role = "alert", wrap = true},
 			ui.text{key = "text", "Safe mode · User and mod overrides are off", tone = "waiting", wrap = true},
 			disk_button(p, "leave", "Leave safe mode", p.web and "" or "here", native("ui_safe_mode_off", {}))),
-		ui.row{key = "search_bar", pad = {0, 6}, gap = 4, bg = "bg_field", border = "line", radius = "radius.md", align = "center",
-			ui.icon{key = "icon", name = "search", fg = "muted"},
-			ui.field{key = "search", value = st.query, placeholder = "Filter by component or provider", w = "grow", bg = "bg_field", border = "bg_field", on_change = ui.intent("search")},
+		ui.row{key = "search_bar", pad = {0, 8}, gap = 4, bg = "bg_field", border = "border", radius = "radius.md", align = "center",
+			ui.icon{key = "icon", name = "search", fg = "text_secondary"},
+			ui.field{key = "search", label = "Filter by component or provider", min_h = 32, value = st.query, placeholder = "Filter by component or provider", w = "grow", bg = "bg_field", border = "bg_field", on_change = ui.intent("search")},
 		},
-		ui.column{key = "filters", ui.row{key = "list", label = "Show", wrap = true, role = "tablist", nav = "horizontal", gap = 3, table.unpack(filters)}},
+		ui.column{key = "filters", ui.row{key = "list", label = "Show", wrap = true, role = "tablist", nav = "horizontal", gap = 4, table.unpack(filters)}},
 		chooser(p),
 		failures(p),
-		ui.column{key = "components", gap = 7, role = "list", label = "Components", table.unpack(rows)},
-		#rows == 0 and ui.text{key = "empty", "No components match", tone = "muted"})
+		ui.column{key = "components", gap = 4, role = "list", label = "Components", table.unpack(rows)},
+		#rows == 0 and kit.feedback{key = "empty", kind = "no_matches", label = "No components match", action = kit.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}})
 end
 
 return ui.component{
 	id = "deckhand.edit_ui",
 	api = 1,
-	state = {schema = 1, defaults = {query = "", filter = "all"}, persist = {"filter"}},
+	state = {schema = 1, defaults = {query = "", filter = "all"}, persist = {"filter"}, retain = {"open", "query"}},
 	select = function(v)
 		local s = deck.ui.inspect() or {}
 		local c = v.client or {}
+		local local_window = (c.caps or {}).local_window
+		if local_window == nil then local_window = c.platform ~= "web" end
 		return {
 			components = s.components or {}, conflicts = s.conflicts or {}, diagnostics = s.diagnostics or {},
 			broken = s.broken or {}, themes = s.themes or {}, active_theme = s.active_theme or "",
-			safe_mode = s.safe_mode == true, web = c.platform == "web",
+			safe_mode = s.safe_mode == true, web = not local_window, host = (v.status or {}).host_name or "Deckhand host",
 		}
 	end,
 	render = function(p, st, ctx) return body(p, st, false) end,
 	compact = function(p, st, ctx) return body(p, st, true) end,
 	intents = {
+		expand = function(st, a) st.open = st.open ~= a.id and a.id or nil end,
+		clear = function(st) st.filter, st.query = "all", "" end,
 		search = function(st, a) st.query = a.value or "" end,
 		filter = function(st, a) st.filter = a.filter or "all" end,
 		choose = function(st, a) deck.ui.choose(a.component, a.provider or "") end,

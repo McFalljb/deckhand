@@ -6,6 +6,7 @@
 -- interactive surface for that tab, even one no pane shows: an interactive Peek would fit the
 -- agent's PTY to the Peek box and take its keys; the focused one stays the root's). Machines
 -- show their link's status. Counts open sessions per machine; Atlas is not a session.
+local kit = ui.kit
 local function rank(a)
 	if a.waiting then return 1 end
 	if a.state == "error" then return 2 end
@@ -20,23 +21,23 @@ local function leave(act)
 	return ui.intent("leave", {act = act})
 end
 
-local WHY = {"Waiting", "Error", "Question", "Unread"}
+local WHY = {"Waiting for you", "Error", "Question", "Unread"}
+local STATES = {"waiting", "error", "question", "idle"}
 
-local function machine(p, m, compact)
+local function machine(p, m)
 	local online = m.status == "online"
 	local count = p.count[m.no] or 0
-	local status = m.label or m.status:gsub("_", " ")
-	local tone = online and "done" or (m.status == "offline" and "muted" or "waiting")
-	return ui.row{key = "machine:" .. m.no, gap = 8, wrap = compact, pad = 11, bg = "rail", border = "line", radius = "radius.md",
-		ui.icon{key = "icon", name = "file_shell", fg = online and "hi" or "muted"},
-		ui.column{key = "info", gap = 4, w = "grow", min_w = 112,
-			ui.text{key = "name", m.name, weight = "semibold", clip = true},
-			ui.text{key = "sessions", count .. (count == 1 and " session" or " sessions"), tone = "muted"},
-		},
-		ui.badge{key = "status", status, tone = tone},
-		m.no ~= 0 and ui.button{key = "connect", label = "Reconnect", h = 27, tone = "secondary", disabled = not p.connect,
+	local status = m.label or (m.status or "Unknown"):gsub("_", " ")
+	local reconnect = m.no ~= 0 and not online and m.status ~= "connecting"
+	return ui.row{key = "machine:" .. m.no, gap = 8, wrap = true, align = "center", pad = 12, bg = "bg_sidebar", radius = "radius.md",
+		ui.column{key = "info", gap = 4, w = "grow",
+			ui.text{key = "name", m.name, weight = "medium", wrap = true},
+			ui.row{key = "meta", gap = 8, wrap = true, align = "center",
+				kit.status{key = "status", label = status, state = online and "success" or m.status == "offline" and "offline" or "unknown"},
+				ui.text{key = "sessions", count .. (count == 1 and " session" or " sessions"), tone = "secondary"}}},
+		reconnect and kit.button{key = "connect", label = "Reconnect", disabled = not p.connect,
 			on_press = deck.act("machine_connect", {no = m.no})} or false,
-		count > 0 and ui.button{key = "open", label = "Open", h = 27, fg = "hi", bg = "pop", radius = "radius.md", disabled = not online,
+		online and count > 0 and kit.button{key = "open", label = "Open", desc = "Open the first session on " .. m.name,
 			on_press = leave(deck.act("focus_session", {session = p.first[m.no]}))} or false,
 	}
 end
@@ -49,31 +50,31 @@ local function view(p, st, compact)
 	table.sort(list, function(x, y) return rank(x) < rank(y) or (rank(x) == rank(y) and x.tab < y.tab) end)
 	local rows = {}
 	for _, a in ipairs(list) do
-		rows[#rows + 1] = ui.row{key = "agent:" .. a.tab, gap = 6, pad = {5, 8}, bg = "rail", radius = "radius.md",
-			ui.badge{key = "why", WHY[rank(a)], tone = rank(a) == 2 and "error" or "waiting"},
-			ui.text{key = "who", a.harness .. " · session " .. a.session .. (p.hosts[a.session] or ""), w = "grow", clip = true},
-			(not compact) and ui.button{key = "peek", h = 26, tone = "muted", label = peek == a.tab and "Hide" or "Peek", on_press = ui.intent("peek", {tab = a.tab, current = peek, serial = p.serial})} or false,
-			ui.button{key = "go", h = 26, fg = "hi", label = "Open", on_press = leave(deck.act("focus_tab", {tab_id = a.tab}))},
+		rows[#rows + 1] = ui.row{key = "agent:" .. a.tab, gap = 8, pad = 8, wrap = true, align = "center",
+			kit.status{key = "why", label = WHY[rank(a)], state = STATES[rank(a)]},
+			ui.text{key = "who", a.harness .. " · session " .. a.session .. (p.hosts[a.session] or ""), w = "grow", wrap = true},
+			(not compact) and kit.button{key = "peek", intent = "quiet", label = peek == a.tab and "Hide" or "Peek", on_press = ui.intent("peek", {tab = a.tab, current = peek, serial = p.serial})} or false,
+			kit.button{key = "go", label = "Open", on_press = leave(deck.act("focus_tab", {tab_id = a.tab}))},
 		}
 	end
-	local machines = {machine(p, {no = 0, name = p.host, status = "online", label = "this Mac"}, compact)}
-	for _, m in ipairs(p.machines) do machines[#machines + 1] = machine(p, m, compact) end
+	local machines = {machine(p, {no = 0, name = p.host, status = "online", label = "This Mac"})}
+	for _, m in ipairs(p.machines) do machines[#machines + 1] = machine(p, m) end
 	local peeking = false
 	for _, a in ipairs(list) do if a.tab == peek then peeking = true end end
-	return ui.dialog{key = "fleet", title = "Fleet", gap = 9, w = compact and "grow" or 530, modal = true, on_toggle = leave(),
-		ui.row{key = "header", gap = 6, align = "center",
+	return kit.dialog{key = "fleet", label = "Fleet", w = compact and "grow" or 530, modal = true, on_toggle = leave(),
+		kit.toolbar{key = "header", label = "Fleet navigation",
 			ui.badge{key = "count", #list .. " need you", tone = #list > 0 and "waiting" or "muted", live = "polite"},
 			ui.spacer{key = "gap", grow = 1},
-			ui.button{key = "next", h = 27, fg = "hi", label = "Next", disabled = #list == 0, on_press = leave(deck.act("next_needing_you"))},
-			ui.button{key = "deck", h = 27, tone = "muted", label = "Deck", on_press = leave(deck.act("show_no_session"))},
+			kit.button{key = "next", label = "Next", disabled = #list == 0, on_press = leave(deck.act("next_needing_you"))},
+			kit.button{key = "deck", tone = "secondary", label = "Deck", on_press = leave(deck.act("show_no_session"))},
 		},
-		ui.scroll{key = "machines", max_h = 242, gap = 6, table.unpack(machines)},
-		ui.row{key = "manage", gap = 6,
-			ui.text{key = "hint", #machines == 1 and "No remote machines added" or "Machines & SSH", w = "grow", tone = "muted", clip = true},
-			ui.button{key = "settings", label = "Settings…", icon = "sliders", h = 26, tone = "secondary", on_press = leave(deck.act("set_focus", {widget = "settings:machines"}))},
+		ui.scroll{key = "machines", max_h = peeking and 128 or 240, gap = 8, table.unpack(machines)},
+		ui.row{key = "manage", gap = 8,
+			ui.text{key = "hint", #machines == 1 and "No remote machines added" or "Machines & SSH", w = "grow", tone = "secondary", clip = true},
+			kit.button{key = "settings", label = "Settings…", icon = "sliders", tone = "secondary", on_press = leave(deck.act("set_focus", {widget = "settings:machines"}))},
 		},
 		ui.separator{key = "line"},
-		#rows > 0 and ui.scroll{key = "agents", max_h = 216, gap = 4, table.unpack(rows)} or ui.text{key = "calm", "Nothing needs you", tone = "muted"},
+		#rows > 0 and ui.scroll{key = "agents", max_h = peeking and 128 or 216, gap = 4, table.unpack(rows)} or kit.feedback{key = "calm", kind = "empty", label = "Nothing needs you"},
 		(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. peek, mirror = true, h = 220, min_w = 200} or false,
 	}
 end

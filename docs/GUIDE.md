@@ -1292,7 +1292,7 @@ Its header shows folder aliases and modes, **New Dry Dock** and **Resources · I
 **Resources** lists each folder with its method; **Unlink** removes a symlink only (never what it
 points to), **Remove** takes out a worktree (refused while it has uncommitted changes, or commits
 that no branch holds; the repository and its branches stay) or deletes the dock's own clone or
-copy after you confirm. **Add** takes the same fields as a row of **Create Dry Dock**. A worktree
+copy after you confirm. **Add folder** takes the same fields as a row of **Create Dry Dock**. A worktree
 added without a branch has no branch of its own (a detached HEAD), so make a branch before you
 remove one that has commits. A source can't be Deckhand's own data folder or a folder that holds
 it. A dock has its own tool choices: a source project's are not imported, and a change in the
@@ -3265,7 +3265,7 @@ written. Undo never approves more permissions than the mod has now: such a versi
 approval. An agent is one Claude or Codex account; tabs on the default account get access only in
 the projects you name. A Strict Safety Dial makes agents only propose there, whatever access they
 have.
-Pause, narrow or revoke the access any time (`grant_pause`, `grant_narrow`, `grant_revoke`);
+Choose **Pause access**, **Resume access**, **Narrow…** or **Revoke access** under a grant (`grant_pause`, `grant_narrow`, `grant_revoke`);
 revoking stops further edits at once, survives a restart and undoes nothing by itself. If you undo
 too many of one agent's changes, only that access is suspended, never your other mods.
 
@@ -4381,7 +4381,7 @@ What the browser draws itself:
   **Send to Atlas** pastes the same text into Atlas without sending the message. If the
   paste fails, the browser gets that text to copy instead.
 - In the sidebar, **Connect** an offline machine or **Take back** one in use elsewhere.
-  **Fleet** offers **Reconnect**.
+  **Fleet** shows machine status with the session count. **Reconnect** restores a disconnected link; **Open** selects the first session on a connected machine.
   Under **Harnesses**, **Rename**, **Remove…** and **Scan again** work here; **Add account**,
   Antigravity’s **Create profile** and **Make default** require the Mac.
 - **Instructions** lets you **Preview** the plan and **Edit here →** opens project
@@ -5223,8 +5223,8 @@ Mods and you can change the interface itself with Lua UI components: extend a sl
 component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) or replace it
 (`deck.ui.replace`), and add themes. A mod's components live in `<data_dir>/mods/<id>/ui/`.
 **Edit UI** lists every component, who provides it and its status (Bundled, Modified, Added,
-Conflict, Error), filters by component or provider, opens a component's source in the editor,
-makes an editable copy of a stock one, and reloads. When two mods replace the same component,
+Conflict, Error). Filter by component or provider, then expand the component name for
+**Open source**, **Edit copy** (when available) and restore actions. **Reload UI** reloads all components. When two mods replace the same component,
 neither applies until you pick one in its **Conflict Chooser** (or **Restore default**). A file
 with an error, or written for another UI API revision, is left out with its exact error, file and
 line, the stock component stands in, and the file itself is never changed. From a browser, the

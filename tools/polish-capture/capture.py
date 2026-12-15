@@ -87,7 +87,11 @@ def wire(dir, row):
     for event in [None, *events]:
         if event:
             assert tree is not None
-            found = [n for n in tree["nodes"] if n.get("key") == event]
+            # Match native's right-click on the selected session. The first
+            # "more" now belongs to the navigator, not to this session.
+            session_menu = name == "context-menu" and row["platform"] == "web" and event == "more"
+            target = "session:5" if session_menu else event
+            found = [n for n in tree["nodes"] if n.get("key") == target]
             if not found:
                 raise ValueError((name, event, "missing node"))
             node = found[0]
@@ -98,7 +102,7 @@ def wire(dir, row):
                         "client": "c",
                         "gen": tree["gen"],
                         "node": node["id"],
-                        "event": "context" if event.startswith("tab:") else "change" if event == "query" else "press",
+                        "event": "context" if session_menu or event.startswith("tab:") else "change" if event == "query" else "press",
                         "args": {"value": "resumeCart"} if event == "query" else {},
                     },
                     sub,
@@ -118,6 +122,8 @@ def wire(dir, row):
         tree = json.loads(raw)
         if tree.get("diags") or tree["type"] != "ui.full":
             raise ValueError((name, tree.get("diags")))
+    if name == "context-menu" and row["platform"] == "web" and not any(n.get("key") == "row_menu" for n in tree["nodes"]):
+        raise ValueError((name, "session menu did not open"))
     return raw
 
 

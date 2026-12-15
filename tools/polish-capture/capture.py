@@ -85,13 +85,15 @@ def description(name):
 def wire(dir, row):
     name, phone = row["screen"], row["platform"] == "phone"
     v, events = scenario(name, row["theme"], row["mode"], row["platform"])
+    width, height = map(int, row["size"].split("x"))
+    scale = {"ide-130": 130, "ide-150": 150, "large-text": 115}.get(name, 100)
     config = dir / "config.json"
     sub = {
         "type": "ui.subscribe",
         "root": "deckhand.root",
         "client": "c",
         "profile": "compact" if phone else "desktop",
-        "viewport": {"w": int(row["size"].split("x")[0])},
+        "viewport": {"w": width * 100 // scale, "h": height * 100 // scale},
         "have": 0,
         "api": 1,
     }

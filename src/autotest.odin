@@ -64,6 +64,8 @@ package main
 //                              added above it does not move the click
 //   assert_files TEXT          the Files tree's rows (indented names, "/" after open folders)
 //                              contain TEXT ("\n" = a line break); assert_not_files: do not
+//   dragnode FROM TO [esc]    drag between live node key paths; optional Escape before release
+//   dropnode TARGET PATH...   a Finder drop on the live node (test paths without spaces)
 //   dragid FROM INDEX TO [INDEX]   left drag from element FROM INDEX to element TO (centres;
 //                              INDEX as clickid's, @PATH for a Files row)
 //   dragtab TAB WHERE [SLOT] [GAP] [esc|hold]   left drag of tab TAB (its index in the open
@@ -75,7 +77,8 @@ package main
 //                              right edge, as AppKit still reports it); `esc` presses Escape
 //                              before the release; `hold` never releases
 //                              (for a shot; `key escape` cancels it) (panes_drag.odin)
-//   files_time N DY            lay out N frames, scrolling the Files tree by DY each: time per frame
+//   scrollnode TARGET DY      wheel at the live node's centre by DY
+//   assert_under NODE OTHER   NODE is laid out immediately beneath OTHER
 //   assert_rows SECTION LIST   the left column's rows (open|projects|sessions|chats) as
 //                              sidebar.odin lists them, comma-separated names/titles ("-" =
 //                              none); tree: the project tree as last drawn, the expanded
@@ -845,26 +848,45 @@ autotest_step :: proc() {
 		case "clipboard_clear":
 			delete(autotest.clipboard)
 			autotest.clipboard = ""
-		case "dragid":
-			// a left drag from the centre of element FROM INDEX to the centre of TO [INDEX] (each
-			// INDEX as clickid's: a number or a Files row's @PATH)
+		case "dragid", "dragnode", "dropnode":
 			args := strings.fields(expand_vars(rest), context.temp_allocator)
-			fi, fok := script_index(args[:2])
-			ti, tok := script_index(args[2:])
-			from := clay.GetElementData(clay.ID(args[0], fi))
-			to := clay.GetElementData(clay.ID(args[2], ti))
-			if !fok || !tok || !from.found || !to.found {
-				if script_retry(idx) do return
-				script_fail("no element", rest)
-				continue
+			x1, y1, x2, y2: f32
+			if cmd == "dragid" {
+				fi, fok := script_index(args[:2])
+				ti, tok := script_index(args[2:])
+				from := clay.GetElementData(clay.ID(args[0], fi))
+				to := clay.GetElementData(clay.ID(args[2], ti))
+				if !fok || !tok || !from.found || !to.found {
+					if script_retry(idx) do return
+					script_fail("no element", rest)
+					continue
+				}
+				x1, y1 = from.boundingBox.x + from.boundingBox.width / 2, from.boundingBox.y + from.boundingBox.height / 2
+				x2, y2 = to.boundingBox.x + to.boundingBox.width / 2, to.boundingBox.y + to.boundingBox.height / 2
+			} else {
+				if len(args) < 2 {
+					script_fail(cmd, "expected source and target")
+					continue
+				}
+				why: string
+				x1, y1, why = script_node_point(args[:1])
+				if why == "" && cmd == "dragnode" do x2, y2, why = script_node_point(args[1:2])
+				if why != "" {
+					if script_retry(idx) do return
+					script_fail(cmd, why)
+					continue
+				}
+				if cmd == "dropnode" {
+					if !ui_bridge_drop_files(x1, y1, args[1:]) do script_fail("no drop target", rest)
+					continue
+				}
 			}
-			x1, y1 := from.boundingBox.x + from.boundingBox.width / 2, from.boundingBox.y + from.boundingBox.height / 2
-			x2, y2 := to.boundingBox.x + to.boundingBox.width / 2, to.boundingBox.y + to.boundingBox.height / 2
 			send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x1, mouse_y = y1})
 			for i in 1 ..= 8 {
 				f := f32(i) / 8
 				send({type = .MOUSE_MOVE, mouse_x = x1 + (x2 - x1) * f, mouse_y = y1 + (y2 - y1) * f, modifiers = sapp.MODIFIER_LMB})
 			}
+			if cmd == "dragnode" && len(args) == 3 && args[2] == "esc" do send({type = .KEY_DOWN, key_code = .ESCAPE})
 			send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x2, mouse_y = y2})
 		case "pick_folder":
 			delete(at.fake_folder)
@@ -894,6 +916,14 @@ autotest_step :: proc() {
 			s, _ := strings.replace_all(rest, `\n`, "\n", context.temp_allocator)
 			autotest_paste_set(s)
 			send({type = .CLIPBOARD_PASTED})
+		case "scrollnode":
+			x, y, why := script_node_point(args[:1])
+			if why != "" {
+				if script_retry(idx) do return
+				script_fail(cmd, why)
+				continue
+			}
+			send({type = .MOUSE_SCROLL, scroll_y = num(args[1]), mouse_x = x, mouse_y = y})
 		case "scroll":
 			send({type = .MOUSE_SCROLL, scroll_y = num(args[0]), mouse_x = num(args[1]) * app.dpi, mouse_y = num(args[2]) * app.dpi})
 		case "click":
@@ -1764,6 +1794,16 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 	case "assert_under":
 		// assert_under ID N ID2 N2: element ID N is laid out right under ID2 N2 (its top at the
 		// other's bottom, give or take a gap)
+		if len(args) == 2 {
+			_, s, i := script_node_find(args[0], 0)
+			_, _, j := script_node_find(args[1], 0)
+			if i == 0 || j == 0 do return false, fmt.tprint("ASSERT FAILED under: missing node", rest)
+			a, _ := script_node_box(s, i)
+			b, _ := script_node_box(s, j)
+			gap := a.y - b.y - b.height
+			ok = gap >= -1 && gap <= 4 * app.dpi
+			return ok, fmt.tprint(ok ? "assert ok: under" : "ASSERT FAILED under", rest, "gap", gap)
+		}
 		if len(args) < 4 do return false, "ASSERT FAILED under: usage assert_under ID N ID2 N2"
 		_ = ui_layout(sapp.widthf(), sapp.heightf())
 		a := clay.GetElementData(clay.ID(args[0], u32(num(args[1]))))
@@ -1863,7 +1903,7 @@ SHOT_MIN :: 150 * time.Millisecond
 script_reads_layout :: proc(cmd: string) -> bool {
 	switch cmd {
 	case "clickid", "rclickid", "hover", "dragid", "clickmenu", "clickmd", "clicktext", "clicknode", "rclicknode", "hovernode",
-	     "dblclicknode", "divider", "sweep":
+	     "dblclicknode", "dragnode", "dropnode", "scrollnode", "divider", "sweep":
 		return true
 	}
 	return false
@@ -1873,8 +1913,8 @@ script_reads_layout :: proc(cmd: string) -> bool {
 @(private = "file")
 script_is_input :: proc(cmd: string) -> bool {
 	switch cmd {
-	case "type", "key", "paste", "scroll", "click", "drag", "clicks", "clickcell", "mousecell", "clicktext", "clickid",
-	     "rclickid", "dragid", "dragtab", "hover", "sweep", "clicknode", "rclicknode", "hovernode", "dblclicknode", "clickmenu", "clickmd", "divider", "drop", "menu", "menu_key", "ime_press",
+	case "type", "key", "paste", "scroll", "scrollnode", "click", "drag", "clicks", "clickcell", "mousecell", "clicktext", "clickid",
+	     "rclickid", "dragid", "dragnode", "dropnode", "dragtab", "hover", "sweep", "clicknode", "rclicknode", "hovernode", "dblclicknode", "clickmenu", "clickmd", "divider", "drop", "menu", "menu_key", "ime_press",
 	     "ime_mark", "ime_commit", "ime_key", "command", "ui_command", "control_command", "pi_command", "pi_command_bg",
 	     "resize", "window", "system_appearance", "toast_clear", "jobs_ui", "jobs_clock", "window_active", "copy":
 		return true
@@ -1963,8 +2003,14 @@ script_node_path :: proc(t: ^uiir.Tree, i: u32) -> string {
 
 @(private = "file")
 seg_match :: proc(pat, key: string) -> bool {
-	if strings.has_suffix(pat, "*") do return strings.has_prefix(key, pat[:len(pat) - 1])
-	return pat == key
+	// A slash within one key (e.g. path:src%2Fapp.c); literal %2F is %252F.
+	segment := pat
+	if strings.contains(pat, "%") {
+		segment, _ = strings.replace_all(segment, "%2F", "/", context.temp_allocator)
+		segment, _ = strings.replace_all(segment, "%25", "%", context.temp_allocator)
+	}
+	if strings.has_suffix(segment, "*") do return strings.has_prefix(key, segment[:len(segment) - 1])
+	return segment == key
 }
 
 // Node i's keyed ancestry ends with pattern's segments.

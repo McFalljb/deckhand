@@ -3,11 +3,12 @@
 wait 800
 command {"type":"add_project","cwd":"@PROJ@"}
 wait 300
-clickid lefttab 1
+menu show_files
 wait 400
 assert_files a.txt\nb.md\n
+assert_node project a.txt|b.md
 assert_state open_sessions.# 0
-clickid frow 0
+clicknode project/path:a.txt
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent files
@@ -17,6 +18,17 @@ assert_rows open Files
 # the tree stays on the project
 assert_files a.txt\nb.md\n
 shot files-session/opened
+# Drop onto the actual editor's open area. Escape cannot open or pin a tab.
+dragnode project/path:b.md doc_bar/drop_open esc
+eventually
+assert_state open_sessions.0.tabs.# 1
+dragnode project/path:b.md doc_bar/drop_open
+eventually
+assert_state open_sessions.0.tabs.1.title b.md
+assert_state open_sessions.0.tabs.1.preview <missing>
+clicknode tabs/close:$strip1
+eventually
+assert_state open_sessions.0.tabs.# 1
 # nothing runs in it
 command {"type":"new_shell_tab","session":$session}
 assert_result error Start a session in notes for a terminal

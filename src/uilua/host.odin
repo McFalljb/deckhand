@@ -1001,7 +1001,7 @@ host_choose :: proc(h: ^Host, target, by: string) {
 // toggle never fires the action it turned into). The action's own args stand; a client's are
 // merged in (never over them) for value-bearing events only (change, submit). False: no such
 // node or event, a stale generation, or the intent failed (a diagnostic says why).
-host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json: string = "", gen: u64 = 0) -> (ok: bool, err: string) {
+host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json: string = "", gen: u64 = 0, local_drop := "") -> (ok: bool, err: string) {
 	pr := &h.profiles[p]
 	if !pr.has || h.cur == nil do return false, "no tree"
 	t := &pr.tree
@@ -1024,6 +1024,11 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 		}
 	}
 	if (ek == .Change || ek == .Submit) && args_json != "" && args_json != "{}" do args = merge_args(args, args_json)
+	// The native window alone supplies a drag payload, never a client's ui.event args.
+	if ek == .Drop && local_drop != "" {
+		if gen != t.generation || a.kind != lua.UI_ACTION_INTENT || t.providers[n.provider].trust != .Bundled do return false, "not a current bundled drop target"
+		args = merge_args(args, local_drop)
+	}
 	if a.kind != lua.UI_ACTION_INTENT {
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"action":`)

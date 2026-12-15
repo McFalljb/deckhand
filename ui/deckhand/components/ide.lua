@@ -11,6 +11,8 @@ end
 
 -- A cut is temporary, never restored from saved UI state. Copy can cross checkouts.
 local cut
+-- Never save a Finder path in component state or put it in an action before confirmation.
+local drop
 
 -- Project Files: a nested tree (folders first, as the core lists them), or with a filter (the
 -- Explorer's, Project Find's) the matching files flat. Enter in the filter opens the first hit.
@@ -29,6 +31,8 @@ local function project_files(p, st)
 		return ui.tree_item{key = (e.dir and "dir:" or "path:") .. rel, label = e.name, icon = e.dir and "folder" or "file",
 			desc = q ~= "" and rel or nil, weight = e.dir and "medium" or nil, selected = selected,
 			tone = (e.ignored or cut and cut.path == e.path) and "muted" or (e.dir and "secondary" or nil),
+			on_drop = not p.web and p.paths[e.path] and not e.path:find("%c") and
+				ui.intent("drop_row", {root = p.root, path = e.path, dir = e.dir, accept_files = e.dir}) or nil,
 			on_press = press, on_context = ui.intent("rename", args), table.unpack(kids or {})}
 	end
 	if q ~= "" then
@@ -65,6 +69,16 @@ end
 -- Refuse known clashes here; rename_path checks the actual filesystem, including unlisted files.
 local function file_ops(p, st)
 	if p.root == "" then return false end
+	if drop then
+		local move = drop.internal and not p.paths[drop.to]
+		return ui.column{key = "drop", gap = 4, pad = 6, bg = "pop", border = "line", radius = "radius.md",
+			ui.text{key = "source", drop.from, wrap = true},
+			ui.text{key = "destination", "Into " .. drop.folder .. "/", wrap = true},
+			ui.row{key = "actions", gap = 4, wrap = true,
+				ui.button{key = "cancel_drop", label = "Cancel", on_press = ui.intent("cancel_drop")},
+				ui.button{key = "confirm_copy", label = "Copy here", on_press = ui.intent("confirm_drop", {seq = p.seq})},
+				move and ui.button{key = "confirm_move", label = "Move here", on_press = ui.intent("confirm_drop", {move = true, seq = p.seq})} or false}}
+	end
 	local undo = p.undo and p.undo.seq > st.trash_seq and p.undo.path == st.trash_path and p.undo
 	local source = st.op ~= "" and p.paths[st.from] and st.from
 	local dest = source and (st.directory and source or source:match("^(.*)/")) or p.root
@@ -91,6 +105,8 @@ local function file_ops(p, st)
 			ui.tooltip{key = "tip", refused or (pasted .. " → " .. dest)}} or false,
 		cut and ui.button{key = "cancel_cut", label = "Cancel cut", h = 25, on_press = ui.intent("cancel_cut")} or false,
 		p.move_error and st.move_root == p.root and p.seq > st.move_seq and ui.text{key = "move_error", "Not moved: " .. p.move_error,
+			role = "alert", w = 194, wrap = true, tone = "error"} or false,
+		p.copy_error and st.copy_root == p.root and p.seq > st.copy_seq and ui.text{key = "copy_error", "Not copied: " .. p.copy_error,
 			role = "alert", w = 194, wrap = true, tone = "error"} or false,
 		undo and ui.button{key = "undo", label = "Undo Trash", h = 25, desc = undo.path,
 			on_press = ui.intent("undo", {id = undo.id})} or false,
@@ -205,13 +221,16 @@ local function outline(p)
 end
 
 local function editor(d, st, p)
+	local open = not p.web and p.root ~= "" and ui.intent("drop_open", {root = p.root}) or nil
 	if d == nil or d.doc == 0 then
-		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center",
-			ui.text{key = "hint", "Choose a file to edit.", tone = "muted"}}
+		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open,
+			ui.text{key = "drop_open", open and "Choose a file or drop one here to edit." or "Choose a file to edit.", tone = "muted", on_drop = open}}
 	end
 	local md = d.kind == "markdown"
 	local bar = {ui.text{key = "name", (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title), weight = "medium"},
 		ui.spacer{key = "gap", grow = 1}}
+	if open then bar[#bar + 1] = ui.row{key = "drop_open", pad = {6, 10}, bg = "sel", radius = "radius.md", on_drop = open,
+		ui.text{key = "hint", "Drop file to open", tone = "secondary"}} end
 	if d.preview then bar[#bar + 1] = ui.button{key = "keep", h = 27, pad = {0, 8}, label = "Keep open", bg = "sel", fg = "hi", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
 	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = st.source, on_toggle = ui.intent("source")} end
 	if not md and d.tab == p.active then
@@ -250,15 +269,17 @@ return ui.component{
 		end
 		local paths = {}
 		for _, e in ipairs(fv.visible or fv.entries or {}) do
-			if not e.more and not e.error and e.path == (fv.root or "") .. "/" .. (e.rel or e.name) then paths[e.path] = true end
+			if not e.more and not e.error and e.path == (fv.root or "") .. "/" .. (e.rel or e.name) then paths[e.path] = e.dir and "dir" or "file" end
 		end
 		if cut and (cut.root ~= fv.root or not paths[cut.path]) then cut = nil end
+		if drop and (drop.root ~= fv.root or paths[drop.folder] ~= "dir" or (drop.internal and paths[drop.from] ~= drop.internal)) then drop = nil end
 		local result = (v.window or {}).last_result or {}
 		local restore = result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
 		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
 		return {symbols = fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
+			copy_error = not result.ok and result.command == "fs_copy" and result.error,
 			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
 			live = fv.visible ~= nil, page = fv.page or 0, pages = fv.pages or 0,
 			active = st.active_tab or 0, paths = paths, entries = fv.visible or fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
@@ -308,6 +329,30 @@ return ui.component{
 		changes = function(st, a)
 			deck.actions.dispatch(deck.act("changes_open", a))
 			deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true}))
+		end,
+		drop_open = function(st, a)
+			if drop or not a.row or a.row.root ~= a.root or a.row.dir then return end
+			deck.actions.dispatch(deck.act("open_file", {path = a.row.path}))
+		end,
+		drop_row = function(st, a)
+			if drop or not a.dir then return end
+			local from = a.row and a.row.root == a.root and a.row.path or a.file
+			if not from or from:sub(1, 1) ~= "/" or from:find("%c") then return end
+			local name = from:match("[^/]+$")
+			if not name or name == "." or name == ".." or a.path == from or a.path:sub(1, #from + 1) == from .. "/" then return end
+			drop = {root = a.root, folder = a.path, from = from, to = a.path .. "/" .. name, internal = a.row and (a.row.dir and "dir" or "file")}
+		end,
+		cancel_drop = function() drop = nil end,
+		confirm_drop = function(st, a)
+			if not drop or (a.move and not drop.internal) then return end
+			if a.move then
+				st.move_root, st.move_seq = drop.root, a.seq
+				deck.actions.dispatch(deck.act("rename_path", {from = drop.from, to = drop.to}))
+			else
+				st.copy_root, st.copy_seq = drop.root, a.seq
+				deck.actions.dispatch(deck.act("fs_copy", {from = drop.from, to = drop.to, unique = true}))
+			end
+			drop, st.op = nil, ""
 		end,
 		copy = function(st) cut, st.copied, st.op = nil, st.from, "" end,
 		cut = function(st, a)

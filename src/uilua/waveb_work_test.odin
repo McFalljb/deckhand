@@ -15,12 +15,12 @@ work_node :: proc(tr: ^uiir.Tree, parent, key: string) -> u32 {
 }
 
 @(private = "file")
-work_event :: proc(t: ^testing.T, h: ^Host, parent, key: string, event := "press", args := "") -> string {
+work_event :: proc(t: ^testing.T, h: ^Host, parent, key: string, event := "press", args := "", local_drop := "") -> string {
 	tr := &h.profiles[PROFILE_DESKTOP].tree
 	i := work_node(tr, parent, key)
 	if !testing.expectf(t, i != 0, "%s/%s", parent, key) do return ""
 	host_effects_clear(h)
-	ok, err := host_event(h, PROFILE_DESKTOP, tr.nodes[i].id, event, args)
+	ok, err := host_event(h, PROFILE_DESKTOP, tr.nodes[i].id, event, args, tr.generation, local_drop)
 	testing.expectf(t, ok, "%s/%s: %s", parent, key, err)
 	host_update(h)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
@@ -233,6 +233,30 @@ waveb_work_files :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "next_page"), `"action":"explorer_page","args":{"page":1}`)
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[{"path":"/p/src","rel":"src","name":"src","dir":true},{"path":"/p/src/lib","rel":"src/lib","name":"lib","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"},{"path":"/p/docs","rel":"docs","name":"docs","dir":true},{"path":"/p/docs/b","rel":"docs/b","name":"b"},{"path":"/p/a","rel":"a","name":"a"}]}`))
 	host_update(&h)
+	// External paths never arrive in client args. A local drop is a proposal, not a copy or move.
+	finder := `{"file":"/outside/a"}`
+	row := `{"row":{"root":"/p","path":"/p/src/a"}}`
+	testing.expect_value(t, work_event(t, &h, I, "dir:docs", "drop", finder), "")
+	testing.expect(t, work_node(tr, I, "confirm_copy") == 0)
+	testing.expect_value(t, work_event(t, &h, I, "dir:docs", "drop", local_drop = finder), "")
+	testing.expect(t, work_node(tr, I, "confirm_move") == 0)
+	testing.expect_value(t, work_event(t, &h, I, "cancel_drop"), "")
+	testing.expect(t, work_node(tr, I, "confirm_copy") == 0)
+	work_event(t, &h, I, "dir:docs", "drop", local_drop = finder)
+	work_expect(t, work_event(t, &h, I, "confirm_copy"), `"action":"fs_copy","args":{"from":"/outside/a","to":"/p/docs/a","unique":true}`)
+	work_expect(t, work_event(t, &h, I, "drop_open", "drop", local_drop = row), `"action":"open_file","args":{"path":"/p/src/a"}`)
+	testing.expect_value(t, work_event(t, &h, I, "dir:src", "drop", local_drop = row), "")
+	testing.expect(t, work_node(tr, I, "confirm_move") == 0, "already in src")
+	work_event(t, &h, I, "cancel_drop")
+	testing.expect(t, work_event(t, &h, I, "drop_open", "drop", row) == "", "a client cannot forge a row")
+	testing.expect_value(t, work_event(t, &h, I, "dir:docs", "drop", local_drop = `{"row":{"root":"/old","path":"/old/a"}}`), "")
+	testing.expect(t, work_node(tr, I, "confirm_copy") == 0, "no cross-checkout row drops")
+	testing.expect_value(t, work_event(t, &h, I, "dir:docs", "drop", local_drop = row), "")
+	work_expect(t, work_event(t, &h, I, "confirm_move"), `"action":"rename_path","args":{"from":"/p/src/a","to":"/p/docs/a"}`)
+	testing.expect(t, work_node(tr, I, "confirm_move") == 0)
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":3,"ok":false,"command":"fs_copy","error":"not allowed"}}`))
+	host_update(&h)
+	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, I, "copy_error")].text), "not allowed")
 	work_event(t, &h, I, "dir:src", "context")
 	if !testing.expect(t, work_node(tr, I, "cut") != 0) do return
 	testing.expect_value(t, work_event(t, &h, I, "cut"), "")
@@ -251,7 +275,7 @@ waveb_work_files :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "paste"), `"action":"rename_path","args":{"from":"/p/src/a","to":"/p/docs/a"}`)
 	testing.expect_value(t, len(h.effects), 1)
 	testing.expect(t, work_node(tr, I, "paste") == 0)
-	assert(host_set_view(&h, "window", `{"last_result":{"seq":3,"ok":false,"command":"rename_path","error":"the new name already exists"}}`))
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":4,"ok":false,"command":"rename_path","error":"the new name already exists"}}`))
 	host_update(&h)
 	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, I, "move_error")].text), "already exists")
 	work_event(t, &h, I, "filter", "change", `{"value":"docs/b"}`)
@@ -262,9 +286,11 @@ waveb_work_files :: proc(t: ^testing.T) {
 	work_event(t, &h, I, "filter", "change", `{"value":""}`)
 	work_event(t, &h, I, "dir:docs", "context")
 	work_event(t, &h, I, "cut")
+	work_event(t, &h, I, "dir:docs", "drop", local_drop = finder)
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p/other","entries":[]}`))
 	host_update(&h)
 	testing.expect(t, work_node(tr, I, "paste") == 0, "cut cannot move across checkouts")
+	testing.expect(t, work_node(tr, I, "confirm_copy") == 0, "drop expired with the checkout")
 }
 
 @(test)

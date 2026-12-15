@@ -752,6 +752,22 @@ event :: proc(e: ^sapp.Event) {
 	term_links_event(e) // ⌘ down or up, before anything takes the key (term_links.odin)
 	drags_follow_focus()
 	confirm_bar_sync_focus() // a tab switch the last event or a command made
+	// A local tree drag owns input until release, even over a native surface.
+	if b := ui_bridge_live; b != nil && b.tree_state.row_args != "" {
+		s := &b.tree_state
+		if ui_bridge_overlay_active() || s.top_modal != 0 || s.popup != 0 || e.type == .UNFOCUSED || e.type == .MOUSE_LEAVE ||
+		   e.type == .MOUSE_DOWN || e.type == .MOUSE_MOVE && e.modifiers & sapp.MODIFIER_LMB == 0 || e.type == .MOUSE_UP && e.mouse_button != .LEFT {
+			ui_tree_cancel_row(s)
+		} else {
+			#partial switch e.type {
+			case .KEY_DOWN:
+				if e.key_code == .ESCAPE do ui_tree_cancel_row(s)
+				return
+			case .KEY_UP, .CHAR, .CLIPBOARD_PASTED, .FILES_DROPPED, .MOUSE_SCROLL:
+				return
+			}
+		}
+	}
 	if e.type == .MOUSE_DOWN do count_click(e.mouse_x, e.mouse_y)
 	// the surfaces' bars test what is under the pointer by Clay's (clay.PointerOver: pane_chrome.odin)
 	#partial switch e.type {
@@ -934,9 +950,11 @@ event :: proc(e: ^sapp.Event) {
 		core.claude_note_typed(ktab)
 		if ktab != nil && ktab.has_term do ui_do(core.Send_Text{tab_id = ktab.id, text = clipboard_text()})
 	case .FILES_DROPPED:
+		paths := make([]string, int(sapp.get_num_dropped_files()), context.temp_allocator)
+		for &path, i in paths do path = strings.clone(string(sapp.get_dropped_file_path(i32(i))), context.temp_allocator)
+		if ui_bridge_drop_files(e.mouse_x, e.mouse_y, paths) do return
 		// a folder dropped on the window opens as a project; a file in an editor tab
-		for i in 0 ..< int(sapp.get_num_dropped_files()) {
-			path := strings.clone(string(sapp.get_dropped_file_path(i32(i))), context.temp_allocator)
+		for path in paths {
 			if os.is_dir(path) do ui_do_checked(core.Add_Project{cwd = path}, "Open folder")
 			else do ui_do(core.Open_File{path = path})
 		}

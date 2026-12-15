@@ -361,6 +361,9 @@ UI_Tree_State :: struct {
 	fades:       map[uiir.Node_Id]Fade, // hover transitions
 	hover:       uiir.Node_Id,
 	active:      uiir.Node_Id, // pressed, until released
+	row_args:    string, // owned: a bundled tree row's drop preset, captured at the press
+	row_start:   [2]f32,
+	row_drag:    bool, // passed the click threshold
 	focused:     uiir.Node_Id,
 	focus_view:  u64, // focus went to this view's surface (focus_restore's last fallback)
 	pane:        u64, // the focused pane (focus_restore)
@@ -444,6 +447,7 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.split_sent)
 	delete(s.collapsed)
 	delete(s.fades)
+	delete(s.row_args, s.allocator)
 	delete(s.focus_chain)
 	delete(s.marked)
 	delete(s.items)
@@ -511,7 +515,10 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	for k in s.split_sent do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.split_sent, k)
 	if s.hover not_in live do s.hover = 0
-	if s.active not_in live do s.active = 0
+	if s.active not_in live {
+		s.active = 0
+		ui_tree_cancel_row(s)
+	}
 	if s.drag not_in live do s.drag = 0
 }
 
@@ -2205,6 +2212,28 @@ uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item) -> 
 	return uit_dispatch(s, it.index, ev)
 }
 
+// Local drags only connect visible, bundled intents. A tree item's box includes
+// its whole subtree; only its own label row can receive or start a drop.
+ui_tree_drop_target :: proc(s: ^UI_Tree_State, x, y: f32) -> u32 {
+	if s.tree == nil || s.top_modal != 0 || s.popup != 0 do return 0
+	_, it := uit_hit_node(s, x, y)
+	if it == nil || it.role != .Node do return 0
+	n := &s.tree.nodes[it.index]
+	ref := n.events[.Drop]
+	if ref == 0 || !uit_trusted(s.tree, n) || s.tree.actions[ref].kind != u8(UI_Tree_Action_Kind.Intent) do return 0
+	if n.kind == .Tree_Item {
+		r, ok := uit_box(uit_elem(s, it.index, .Label))
+		if !ok || !rect_has(r, x, y) do return 0
+	}
+	return it.index
+}
+
+ui_tree_cancel_row :: proc(s: ^UI_Tree_State) {
+	if s.row_args == "" do return
+	delete(s.row_args, s.allocator)
+	s.row_args, s.row_drag, s.active = "", false, 0
+}
+
 // A pointer at (x, y) (framebuffer px): Move hovers (and drags a split's handle), Down presses
 // (a field or split handle: and focuses; anything else: clears the focus) (button 1: the context event), Up activates what Down pressed, Wheel scrolls the
 // nearest scroll container under it by (dx, dy). true when the tree took it.
@@ -2212,6 +2241,30 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 	t := s.tree
 	if t == nil do return false
 	id, it := uit_hit_node(s, x, y)
+	if s.row_args != "" {
+		if kind == .Down do ui_tree_cancel_row(s)
+		if kind == .Move {
+			if abs(x - s.row_start.x) + abs(y - s.row_start.y) > px(5) do s.row_drag = true
+			s.hover = id
+			return true
+		}
+		if kind == .Up {
+			defer ui_tree_cancel_row(s)
+			if button != 0 || s.top_modal != 0 || s.popup != 0 do return true
+			// The same key may now name a different object (e.g. another checkout).
+			src, ok := s.items[s.active]
+			if !ok || !src.hit do return true
+			n := &t.nodes[src.index]
+			ref := n.events[.Drop]
+			if n.kind != .Tree_Item || !uit_trusted(t, n) || ref == 0 || uiir.str_get(t, t.actions[ref].args_json) != s.row_args do return true
+			if !s.row_drag {
+				if id == s.active do uit_activate(s, id, it)
+			} else if dst := ui_tree_drop_target(s, x, y); dst != 0 && id != s.active && t.nodes[dst].component == n.component {
+				uit_dispatch(s, dst, .Drop, fmt.tprintf(`{{"row":%s}}`, s.row_args))
+			}
+			return true
+		}
+	}
 	if kind == .Down && s.popup != 0 && id != s.trigger {
 		pop := s.items[s.popup]
 		inside := false
@@ -2264,6 +2317,10 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			return false
 		}
 		s.active = id
+		if button == 0 && n.kind == .Tree_Item && n.events[.Drop] != 0 && ui_tree_drop_target(s, x, y) != 0 {
+			s.row_args = strings.clone(uiir.str_get(t, t.actions[n.events[.Drop]].args_json), s.allocator)
+			s.row_start = {x, y}
+		}
 		if it.role == .Split_Handle {
 			uit_set_focus(s, n.id)
 			if app.clicks >= 2 { // a double-click evens it

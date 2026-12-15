@@ -4,5 +4,7 @@ assert_state layout.left_tab files
 assert_state files.expanded.0.dirs.# 2
 assert_files src/\n
 assert_files huge/\n
+assert_node pages/page 1 / 21
+assert_node path:huge%2Ff0.txt f0.txt
 shot files/restored
 quit

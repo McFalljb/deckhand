@@ -61,6 +61,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "core:unicode/utf8"
 import "core:path/filepath"
 import "core:sys/posix"
 import "core"
@@ -898,8 +899,11 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 		return res.ok, res.error
 	case .Event:
 		b.counters.events += 1
-		args := ""
+		args, local_drop := "", ""
 		switch {
+		case ev.event == .Drop:
+			if ev.trust != .Bundled || ev.kind != .Intent || b.cfg.platform == "web" do return false, ui_bridge_refuse(b, ev.provider, "not a local drop target")
+			local_drop = ev.value
 		case ev.event == .Toggle:
 			args = ev.value == "true" ? `{"value":true}` : `{"value":false}`
 		case ev.value != "":
@@ -910,7 +914,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 			args = strings.to_string(sb)
 		}
 		uilua.host_effects_clear(&b.host)
-		hok, herr := uilua.host_event(&b.host, b.cfg.profile, ev.node, uiir.EVENT_NAMES[ev.event], args, ev.gen)
+		hok, herr := uilua.host_event(&b.host, b.cfg.profile, ev.node, uiir.EVENT_NAMES[ev.event], args, ev.gen, local_drop)
 		ui_bridge_effects(b, ev.provider, ev.trust)
 		uilua.host_update(&b.host)
 		ui_bridge_winners_save(b) // a deck.ui.choose the intent made
@@ -1639,6 +1643,40 @@ ui_bridge_overlay_active :: proc() -> bool {
 	return menu.open || ed_outline.open || mod_prompt_open() || confirm_bar_is_focused()
 }
 
+// A local file drop goes only to the hit target's bundled intent. Elsewhere
+// the window keeps its normal open-file/add-project behavior.
+ui_bridge_drop_files :: proc(x, y: f32, paths: []string) -> bool {
+	b := ui_bridge_live
+	if b == nil do return false
+	s := &b.tree_state
+	if ui_bridge_overlay_active() || s.top_modal != 0 || s.popup != 0 do return true
+	i := ui_tree_drop_target(s, x, y)
+	if i == 0 do return false
+	// A row may participate in local drags without taking Finder paths.
+	a := s.tree.actions[s.tree.nodes[i].events[.Drop]]
+	v, err := jg.parse_string(uiir.str_get(s.tree, a.args_json), .JSON, true, context.temp_allocator)
+	o, ok := v.(json.Object)
+	if err != nil || !ok || !bool(o["accept_files"].(json.Boolean) or_else false) do return false
+	if len(paths) != 1 {
+		toast_show("Drop one item at a time", err = true)
+		return true
+	}
+	path := strings.trim_right(paths[0], "/")
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	if !filepath.is_abs(path) || clean != path || !utf8.valid_string(path) || core.one_line(path, context.temp_allocator) != path {
+		toast_show("Not dropped: invalid path", err = true)
+		return true
+	}
+	payload := strings.builder_make(context.temp_allocator)
+	strings.write_string(&payload, `{"file":`)
+	uilua.json_str(&payload, path)
+	strings.write_byte(&payload, '}')
+	uit_dispatch(s, i, .Drop, strings.to_string(payload))
+	ui_bridge_drain(b)
+	app.redraw = true
+	return true
+}
+
 // A split handle of the tree is being dragged (the terminals' resize is throttled meanwhile).
 ui_bridge_split_dragging :: proc() -> bool {
 	b := ui_bridge_live
@@ -1772,7 +1810,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_MOVE:
 		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y)
 	case .MOUSE_DOWN:
-		return ui_bridge_pointer(b, .Down, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : 0)
+		return ui_bridge_pointer(b, .Down, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : e.mouse_button == .LEFT ? 0 : 2)
 	case .MOUSE_UP:
 		return ui_bridge_pointer(b, .Up, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : 0)
 	case .MOUSE_SCROLL:

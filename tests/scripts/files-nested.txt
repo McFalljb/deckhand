@@ -3,7 +3,10 @@
 wait 800
 command {"type":"select_project","project_id":$project}
 wait 200
-clickid sess 0
+clicknode open:projects
+eventually
+assert_node resume:nnnn-1/action Resume
+clicknode resume:nnnn-1
 waitfor ARGS: --session 15000
 # golf and handmade are projects of their own too (the user's case: nothing opened)
 command {"type":"add_project","cwd":"@PROJ@/golf"}
@@ -12,41 +15,65 @@ command {"type":"add_project","cwd":"@PROJ@/handmade"}
 # session shown again brings the tree back to its folder, gamedev
 command {"type":"focus_session","session":$session}
 wait 300
-clickid lefttab 1
+menu show_files
 wait 400
 assert_files golf\nhandmade\nlinked\nlocked\nplain\n
+assert_node project golf|handmade|linked|locked|plain
 shot files-nested/tree
+# A Finder source outside the project stays there. Reject a batch rather than
+# silently copying the first, then cancel and confirm a single drop.
+dropnode project/dir:plain $homedir/elsewhere/e.txt @PROJ@/golf/src/golf.c
+eventually
+assert_toast Drop one item at a time
+assert_no_node drop/actions
+assert_not_file @PROJ@/plain/e.txt e
+dropnode project/dir:plain $homedir/elsewhere/e.txt
+eventually
+assert_node drop/source $homedir/elsewhere/e.txt
+assert_node drop/destination Into @PROJ@/plain/
+assert_no_node actions/confirm_move
+assert_not_file @PROJ@/plain/e.txt e
+clicknode actions/cancel_drop
+eventually
+assert_no_node drop/actions
+assert_not_file @PROJ@/plain/e.txt e
+dropnode project/dir:plain $homedir/elsewhere/e.txt
+clicknode actions/confirm_copy
+eventually
+assert_file @PROJ@/plain/e.txt e
+assert_file $homedir/elsewhere/e.txt e
 # a folder that is its own repository opens with a click
-clickid frow 0
+clicknode project/dir:golf
 eventually
 assert_files golf/\n  src\nhandmade\n
-clickid frow 2
+clicknode project/dir:handmade
 eventually
 assert_files handmade/\n  code\nlinked\n
 # and the folders below it
-clickid frow 1
+clicknode dir:golf/dir:golf%2Fsrc
 eventually
 assert_files golf/\n  src/\n    golf.c\nhandmade/\n
 # a symlinked folder opens in place
-clickid frow 5
+clicknode project/dir:linked
 eventually
 assert_files linked/\n  e.txt\nlocked\n
 # a folder that cannot be listed says why, with Retry
-clickid frow 7
+clicknode project/dir:locked
 eventually
 assert_files locked/\n  ! Can't open: permission denied\nplain\n
-hover fretry 8
+hovernode file_ops/refresh
 eventually
 assert_tip Can't open: permission denied. Retry lists the folder again
 wait 600
 shot files-nested/expanded
 # Retry while it still cannot be listed: listed again, the same answer
-clickid fretry 8
+clicknode file_ops/refresh
 wait 300
 assert_files locked/\n  ! Can't open: permission denied\nplain\n
 # a plain folder opens
-clickid frow 9
+clicknode project/dir:plain
 eventually
-assert_files plain/\n  p.txt\n
+assert_files plain/\n  e.txt\n  p.txt\n
+assert_node project/dir:plain plain|e.txt|p.txt
 shot files-nested/all
 quit

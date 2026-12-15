@@ -178,6 +178,11 @@ function Root() {
     vv();
     // terminal text size: ⌘= ⌘- ⌘0 (Ctrl+Shift off a Mac), never the page's zoom
     const onKey = (e: KeyboardEvent) => {
+      if (guard.owner && ui.paletteKey(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const d = textSizeKey(e);
       if (d === null) return;
       e.preventDefault();

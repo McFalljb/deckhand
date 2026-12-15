@@ -188,7 +188,7 @@ local function updates(p)
 		(s.mods_paused or s.learning_paused) and ui.badge{key = "paused", "Paused by you", tone = "waiting"})
 end
 
--- Keyboard & Menus: each menu's shortcuts, as the menu bar has them (the window's: none on the web)
+-- Keyboard & Menus: the menu bar on the Mac; command-backed shortcuts on web.
 local function shortcuts(p)
 	local out = {}
 	for i, m in ipairs(p.menus) do
@@ -827,11 +827,20 @@ return ui.component{
 		local start = ({shortcuts = "keyboard", settings_tools = "tools", settings_crew = "crew", settings_mods = "mods", settings_instructions = "instructions"})[status.focus_widget]
 		local request = (w.request or {}).id or ""
 		local target = request == "claude_status_settings" and "claude_status" or request:match("^settings:([%w_]+)$")
+		if status.focus_widget == "settings" and status.focus_target then target = status.focus_target end
+		local menus = w.menus or {}
+		if remote then
+			local keys = {{title = "Quick switch", keys = "⌘K"}, {title = "Open numbered result", keys = "⌘1–⌘9"}}
+			for _, a in ipairs((v.actions or {}).items or {}) do
+				if a.shortcut and not a.reason then keys[#keys + 1] = {title = a.title, keys = a.shortcut} end
+			end
+			menus = {{title = "Keyboard shortcuts", items = keys}}
+		end
 		return {start = start, target = target, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},
-			web = remote, menus = w.menus or {}, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
+			web = remote, menus = menus, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
 			inspector = status.right_open == true, width = status.right_width or 284}
 	end,
 	render = function(p, st) return dialog(p, st, false) end,

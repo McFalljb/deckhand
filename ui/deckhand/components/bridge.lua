@@ -52,6 +52,8 @@ local function header(p)
 		p.mac and ui.spacer{key = "lights", w = 70} or false,
 		ui.text{key = "title", "The Bridge", weight = "semibold", role = "heading"},
 		ui.spacer{key = "gap", grow = 1},
+		p.web and ui.button{key = "search", icon = "search", pad = {0, 4}, tone = "muted", on_press = ui.intent("open", {id = "palette"}),
+			ui.tooltip{key = "tip", "Search sessions, files and actions"}} or false,
 		ui.button{key = "open:fleet", icon = "deck", pad = {0, 4}, tone = "muted", on_press = ui.intent("open", {id = "fleet"})},
 		ui.button{key = "open:bell", icon = "bell", label = p.unread > 0 and tostring(p.unread) or nil, pad = {0, 4},
 			fg = p.unread > 0 and "hi" or "muted", on_press = ui.intent("open", {id = "bell"})},

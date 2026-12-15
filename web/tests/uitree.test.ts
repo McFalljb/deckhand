@@ -395,6 +395,35 @@ test("client: chunked ui.full parts must be 1..parts in order, of one gen and pr
   assert.equal(refused(), n);
 });
 
+test("desktop Quick switch: ⌘P toggles, ⌘1–9 use the displayed slots and respect disabled rows and handoff", () => {
+  const { link, sent, runs } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  link.emit(groupTree());
+  const key = (key: string) => c.paletteKey({ key, metaKey: true } as KeyboardEvent);
+  assert.equal(key("1"), false, "ordinary menus never claim the shortcut");
+  assert.ok(key("p"));
+  const m = groupTree();
+  m.gen++;
+  Object.assign(m.nodes[0], { k: "focus_group", key: "quick_open" });
+  Object.assign(m.nodes[1], { k: "scroll", key: "results", c: [] });
+  m.nodes.splice(2, 3);
+  for (let i = 1; i <= 9; i++) {
+    const id = `0x1${i}`;
+    m.nodes[1].c.push(id);
+    m.nodes.push({ id, k: "menu_item", p: "0x10", key: `i${i}`, e: { press: 1 }, fl: i === 2 ? ["disabled"] : [] });
+  }
+  link.emit(m);
+  assert.ok(key("p"));
+  assert.deepEqual(runs, [{ type: "set_focus", widget: "palette:open_file" }, { type: "set_focus", widget: "" }]);
+  for (let i = 1; i <= 9; i++) assert.ok(key(String(i)));
+  assert.deepEqual(sent.filter((x) => x.type === "ui.event").map((x) => x.node), [1, 3, 4, 5, 6, 7, 8, 9].map((n) => `0x1${n}`));
+  c.setControlled(false);
+  assert.equal(key("k"), false);
+  assert.equal(key("1"), false);
+  c.stop();
+});
+
 test("client dispatch: a core action runs its command, an intent goes as ui.event; nothing without the view", () => {
   const { link, sent, runs } = fakeLink();
   const c = newClient(link);
@@ -843,6 +872,19 @@ test("focus group: Arrow, Home, End move focus among its items (wrapping), Escap
     assert.ok(!key("ArrowRight").defaultPrevented, "not this group's axis");
     key("Escape");
     assert.equal(doc.activeElement, group);
+  });
+});
+
+test("Quick switch gives its live query keyboard focus on opening", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    Object.assign(m.nodes[1], { k: "focus_group", key: "quick_open" });
+    Object.assign(m.nodes[2], { k: "field", key: "query", i: "search", e: { change: 1, toggle: 1 } });
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    assert.equal(root.ownerDocument.activeElement?.getAttribute("data-uit-key"), "query");
   });
 });
 

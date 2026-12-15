@@ -1444,6 +1444,28 @@ export class UiTreeClient {
     this.changed();
   }
 
+  // Keyboard shortcuts only route the owner's bundled Quick switch. Keep disabled
+  // rows in the count, as on the Mac, and dispatch the original node's intent.
+  paletteKey(e: KeyboardEvent): boolean {
+    const t = this.tree;
+    if (!t || t.profile !== "desktop" || !this.controlled || !this.link.up || e.isComposing || e.shiftKey || e.altKey || !!e.metaKey === !!e.ctrlKey) return false;
+    const key = e.key.toLowerCase();
+    if (!/^[kp1-9]$/.test(key)) return false;
+    const bundled = (n: UiNode) => t.providers[n.provider]?.trust === "bundled";
+    const group = [...t.nodes.values()].find((n) => n.kind === "focus_group" && (n.key === "palette" || n.key === "quick_open") && bundled(n));
+    if (key === "k" || key === "p") {
+      const close = group && (key === "k" || group.key === "quick_open");
+      if (!e.repeat) void this.link.run({ type: "set_focus", widget: close ? "" : key === "p" ? "palette:open_file" : "palette" });
+      return true;
+    }
+    if (!group) return false;
+    const results = group.children.map((id) => t.nodes.get(id)!).find((n) => n.key === "results" && bundled(n));
+    const id = results?.children[Number(key) - 1];
+    const row = id && t.nodes.get(id);
+    if (!e.repeat && row && row.kind === "menu_item" && bundled(row)) this.dispatch(row.id, "press");
+    return true;
+  }
+
   // A user's activation of a node's event: the action's own route. False when nothing went (no
   // action, not up, or this page does not have the view).
   //

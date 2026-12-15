@@ -105,7 +105,23 @@ local function results(p, st)
 		for _, d in ipairs(p.docs) do
 			if p.files_only or not listed[d.tab] then add("file:" .. d.tab, (d.name or "") ~= "" and d.name or d.title, "File", "file", deck.act("focus_tab", {tab_id = d.tab})) end
 		end
-		if p.find and #words > 0 then
+		if p.web then
+			-- The link resolves a relative path against the permitted project. Never
+			-- use an absolute path from a local projection or an old search reply.
+			local function file(rel)
+				if not rel or rel == "" or rel:sub(1, 1) == "/" or ("/" .. rel .. "/"):find("/../", 1, true) then return end
+				add("path:" .. rel, rel:match("[^/]+$"), "File", "file", deck.act("open_file", {project_id = p.project, path = rel}), false, rel)
+			end
+			if p.project == 0 then return end
+			if #words == 0 then
+				for _, e in ipairs(p.entries) do if not e.dir then file(e.rel) end end
+			elseif st.project == p.project and (p.reply.seq or 0) > (st.after or 0) and p.reply.ok and p.reply.command == "find_files" then
+				local data = p.reply.data or {}
+				if (not data.query or data.query == st.query) and (not data.project_id or data.project_id == p.project) then
+					for _, rel in ipairs(data.paths or {}) do file(rel) end
+				end
+			end
+		elseif p.find and #words > 0 then
 			if p.quick.query == st.query and p.quick.root == p.root then
 				for _, hit in ipairs(p.quick.hits) do
 					local rel = hit.rel
@@ -133,15 +149,21 @@ local function results(p, st)
 			if p.session > 0 then quick("shell", "New shell tab", "file_shell", deck.act("new_shell_tab", {session = p.session})) end
 		end
 		quick("dock", "Create Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
-		if not p.web then quick("inbox", "Atlas inbox", "file_agent", p.live and {kind = "native", action = "atlas_tab_inbox"} or deck.act("set_home", {open = true})) end
+		quick("inbox", "Atlas inbox", "file_agent", p.live and {kind = "native", action = "atlas_tab_inbox"} or deck.act("set_focus", {widget = "atlas:inbox"}))
 		quick("bridge", "The Bridge · Sessions", "file_shell", deck.act("set_left_tab", {tab = "sessions"}))
 		quick("crew", "Crew · Subagent profiles", "file_agent", deck.act("set_focus", {widget = "settings_crew"}))
-		if not p.web then quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_home", {open = true})) end
+		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_focus", {widget = "atlas:log"}))
 		if query == "" or not p.live then quick("settings", "Settings", "sliders", settings) end
 		quick("folder", "Open folder…", "folder_open", not p.web and {kind = "native", action = "add_project"} or nil)
 		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
-		if not p.web then quick("deck", "Deck", "deck", deck.act("show_no_session")) end
+		quick("deck", "Deck", "deck", deck.act("show_no_session"))
+		if p.web then
+			quick("all_sessions", "Deck: every session", "deck", deck.act("show_no_session"))
+			quick("shortcuts", "Shortcuts", "file", deck.act("set_focus", {widget = "shortcuts"}))
+			quick("open_file", "Open file…", "file", deck.act("set_focus", {widget = "palette:open_file"}))
+			if p.session > 0 and p.allowed.new_app_tab then quick("app", "New app tab…", "deck", nil) end
+		end
 	end
 	-- These decisions come from the same machine_action_label and command
 	-- authority as the native window. An install in progress offers Cancel.
@@ -211,6 +233,16 @@ local function results(p, st)
 		for _, a in ipairs(p.actions) do
 			add("action:" .. a.id, a.title, "Action", "play", {action = a.id, kind = "native"}, a.enabled == false, a.detail, a.shortcut)
 		end
+	elseif p.web and #p.actions > 0 then
+		for _, a in ipairs(p.actions) do
+			local command, act = a.command
+			if command then
+				local args = {}
+				for k, v in pairs(command) do if k ~= "type" then args[k] = v end end
+				act = deck.act(command.type, next(args) and args or nil)
+			end
+			add("action:" .. a.id, a.title, "Action", "play", act, not act or not a.enabled, (a.reason or a.local_edit) and "At your Mac" or a.shortcut)
+		end
 	else
 		for i, a in ipairs(DESK) do add("desk:" .. i, a.title, "Action", "play", deck.act(a.action, a.args)) end
 	end
@@ -235,6 +267,9 @@ end
 
 local function view(p, st, compact)
 	if st.form == "quick:chat" then return ui.column{key = "form", ui.use("deckhand.chats", {key = "chat_controls"})} end
+	if st.form == "quick:app" then
+		return ui.field{key = "command", placeholder = "Command to run in this session", w = "grow", on_submit = ui.intent("app", {session = p.session})}
+	end
 	if st.form == "quick:folder" then
 		return ui.field{key = "path", placeholder = "Absolute folder path on this Mac · Enter to add project", w = "grow", on_submit = ui.intent("add")}
 	end
@@ -248,6 +283,7 @@ local function view(p, st, compact)
 	local rows, first = {}, nil
 	local found = results(p, st)
 	local searching = p.quick.query == st.query and not p.quick.done
+	if p.web and st.project == p.project and st.after then searching = (p.reply.seq or 0) <= st.after end
 	local pages = math.max(1, math.ceil(#found / PAGE))
 	local page = math.min(st.page or 1, pages)
 	for i = (page - 1) * PAGE + 1, math.min(#found, page * PAGE) do
@@ -262,9 +298,10 @@ local function view(p, st, compact)
 			ui.text{key = "type", r.group, tone = "muted"},
 		}
 	end
-	return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or 498, gap = 10, role = "region",
+	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 10, role = "region",
 		ui.field{key = "query", icon = "search", value = st.query, placeholder = p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", h = 40, bg = "bg_field", border = "hi",
-			on_change = ui.intent("query", {find = p.find}), on_submit = first and run(first) or nil},
+			on_change = ui.intent("query", {find = p.find, project = p.web and p.project or nil, seq = p.reply.seq}), on_submit = first and run(first) or nil,
+			on_toggle = p.web and ui.intent("close") or nil},
 		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 340 or 420, gap = 1, table.unpack(rows)}
 			or ui.text{key = "empty", searching and "Searching project files…" or "Nothing matches", pad = 12, tone = "muted"},
 		pages > 1 and ui.row{key = "pages", gap = 6, align = "center",
@@ -288,18 +325,20 @@ return ui.component{
 		local ws, ss, dv, tl, av, fv = v.workspaces or {}, v.sessions or {}, v.docs or {}, v.tools or {}, v.actions or {}, v.files or {}
 		local status, tabs = v.status or {}, v.tabs or {}
 		local web = (v.client or {}).platform == "web"
-		local window = not web and v.window or {}
+		local window = v.window or {}
+		local project = (status.session_project or 0) ~= 0 and status.session_project or ws.selected or 0
 		local tab, session = status.active_tab or 0, status.current_session or 0
 		local editor
 		for _, x in ipairs(tabs.items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
 		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and (v.client or {}).platform ~= "web"
 		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = ws.machines or {},
-			cases = ((v.atlas or {}).cases or {}).items or {}, allowed = av.allowed or {}, files_only = (window.request or {}).id == "open_file",
+			cases = ((v.atlas or {}).cases or {}).items or {}, allowed = av.allowed or {}, files_only = status.focus_target == "open_file" or (window.request or {}).id == "open_file",
+			project = project, reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = fv.root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},
 			tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,
-			live = not web and av.live == true, actions = av.items or {}, entries = not web and fv.entries or {}}
+			live = not web and av.live == true, actions = av.items or {}, entries = fv.entries or {}}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,
@@ -307,11 +346,16 @@ return ui.component{
 		query = function(st, a)
 			st.query, st.page = a.value or "", nil
 			st.error = nil
-			if a.find then
-				local text = st.query:find("%S") and not st.query:match("^[@:]") and st.query or ""
+			local text = st.query:find("%S") and not st.query:match("^[@:]") and st.query or ""
+			st.project, st.after = nil, nil
+			if (a.project or 0) > 0 and text ~= "" then
+				st.project, st.after = a.project, a.seq or 0
+				deck.actions.dispatch(deck.act("find_files", {project_id = a.project, query = text}))
+			elseif a.find then
 				deck.actions.dispatch({kind = "native", action = "palette_files", args = {text = text}})
 			end
 		end,
+		close = function() deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end,
 		page = function(st, a) st.page = a.index end,
 		form = function(st, a) st.form, st.label, st.query = a.key, a.label, "" end,
 		remote = function(st, a)
@@ -332,6 +376,11 @@ return ui.component{
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			deck.actions.dispatch(act)
 		end,
+		app = function(st, a)
+			if (a.value or "") == "" then return end
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(deck.act("new_app_tab", {session = a.session, command = a.value}))
+		end,
 		add = function(st, a)
 			if (a.value or "") == "" then return end
 			deck.actions.dispatch(deck.act("add_project", {cwd = a.value}))
@@ -340,13 +389,15 @@ return ui.component{
 		-- a row: the palette closes, then what it names runs (an action that opens a dialog of its
 		-- own keeps the focus it sets)
 		run = function(st, a)
-			st.query, st.page = "", nil
+			-- A browser can submit before its latest live Change has reached the host.
+			if a.value and a.value ~= "" and a.value ~= st.query then return end
+			st.query, st.page, st.project, st.after = "", nil, nil, nil
 			if a.recent then
 				for i, k in ipairs(st.recents) do if k == a.recent then table.remove(st.recents, i); break end end
 				table.insert(st.recents, 1, a.recent)
 				st.recents[9] = nil
 			end
-			deck.actions.dispatch(deck.act("set_focus", {widget = a.act.action == "select_project" and "picker" or ""}))
+			if a.act.action ~= "set_focus" then deck.actions.dispatch(deck.act("set_focus", {widget = a.act.action == "select_project" and "picker" or ""})) end
 			if type(a.act) == "table" then deck.actions.dispatch(a.act) end
 		end,
 	},

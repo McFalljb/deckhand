@@ -138,6 +138,9 @@ return ui.component{
 			elseif r.command == "job_form_preview" then preview = r
 			elseif r.command == "job_schedule" then schedule = r end
 		end
+		if (v.status or {}).focus_widget == "jobs" and (v.status or {}).focus_target == "new" then
+			if last_request ~= "new" then last_request = "new"; start({}) end
+		elseif last_request == "new" then last_request = 0 end
 		if not web and req.id == "job_new" and req.serial ~= last_request then
 			last_request = req.serial
 			start({})

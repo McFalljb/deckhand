@@ -1267,6 +1267,50 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's setup"), "the refusal says why")
 }
 
+// A new native palette entry must either have a web command or an explicit
+// platform reason. Never trust a per-row permission written independently.
+@(test)
+palette_web_actions_complete :: proc(t: ^testing.T) {
+	s := proof_state()
+	s.focus_widget = "palette"
+	s.open_sessions[1].focused_pane = 2
+	s.open_sessions[1].tabs[1].kind = core.Editor_Tab{path = "/tmp/deckhand/main.odin"}
+	s.docs = make([dynamic]core.Doc_Row, context.temp_allocator)
+	append(&s.docs, core.Doc_Row{id = 23, rev = 4, dirty = true, path = "/tmp/deckhand/main.odin"})
+	text, _ := core.ui_view_json(&s, "actions", {web = true})
+	testing.expect(t, !strings.contains(text, "/tmp/deckhand"), "never send a local path")
+	save := false
+	v, err := json.parse_string(text, allocator = context.temp_allocator)
+	if !testing.expect(t, err == nil, "web palette action projection") do return
+	seen := make(map[string]bool, context.temp_allocator)
+	mac := make([dynamic]string, context.temp_allocator)
+	for x in v.(json.Object)["items"].(json.Array) {
+		r := x.(json.Object)
+		id := string(r["id"].(json.String))
+		testing.expectf(t, id not_in seen && string(r["title"].(json.String)) != "", "%s unique and named", id)
+		seen[id] = true
+		why := string(r["reason"].(json.String) or_else "")
+		if c, ok := r["command"].(json.Object); ok {
+			name := string(c["type"].(json.String))
+			spec := core.command_spec(name)
+			testing.expectf(t, spec != nil && core.web_may_run(name, spec.who) && core.who_allows(.UI, spec.who), "%s: %s permitted", id, name)
+			if name == "set_focus" do testing.expectf(t, core.is_widget(string(c["widget"].(json.String))), "%s focus", id)
+			if r["enabled"].(json.Boolean) {
+				wire, _ := json.marshal(c, {}, context.temp_allocator)
+				cmd, e := core.parse_command(string(wire), context.temp_allocator)
+				testing.expectf(t, e == "", "%s parses: %s", id, e)
+				if d, ok := cmd.(core.Doc_Save); ok && id == "save_file" do save = d.doc_id == 23 && d.rev == 4
+			}
+		} else {
+			testing.expectf(t, why != "" && !r["enabled"].(json.Boolean), "%s explains its platform requirement", id)
+			append(&mac, id)
+		}
+	}
+	testing.expect(t, save, "Save targets the focused document revision")
+	fmt.printfln("Web palette: %d rows, %d Mac-only: %v", len(seen), len(mac), mac[:])
+	for a in ACTIONS do if !a.no_palette do testing.expectf(t, seen[a.id], "%s missing from web palette", a.id)
+}
+
 // Exercise the actual bundled Lua scorer against the native reference over a small
 // alphabet with a word separator. Include no hits, prefix and scattered matches.
 @(test)

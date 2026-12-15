@@ -24,7 +24,7 @@ local function view(p, st, compact)
 						on_press = deck.act("set_focus", {widget = "dry_dock"})},
 					ui.button{key = "close", icon = "close", tone = "muted", on_press = close}},
 				ui.separator{key = "line"},
-				st.folder == opening and ui.field{key = "path", placeholder = "Absolute folder path on this Mac · Enter to add project", bg = "bg_field", h = 34, on_submit = ui.intent("add")}
+				(st.folder == opening or mode == "add_project") and ui.field{key = "path", placeholder = "Absolute folder path on this Mac · Enter to add project", bg = "bg_field", h = 34, on_submit = ui.intent("add")}
 					or ui.use("deckhand.picker", {key = mode == "new_session" and "new_session" or "picker"}),
 				ui.separator{key = "footer_line"},
 				ui.row{key = "footer", pad = {8, 12}, gap = 6, wrap = compact,
@@ -65,6 +65,7 @@ return ui.component{
 		for _, x in ipairs(ss.chat_history or {}) do if id and x.project_id == id then n = n + 1 end end
 		local status, window = v.status or {}, v.window or {}
 		local r = window.request or {}
+		local target = status.focus_widget == "picker" and status.focus_target
 		local serial = r.serial or 0
 		local active = status.focus_widget == "picker"
 		if active and not focused then opening = opening + 1 end
@@ -72,7 +73,7 @@ return ui.component{
 		focused = active
 		local place = ({inventory = "All workspace tools", all_jobs = "All jobs", files = "IDE", jobs = "Jobs", tools = "Tools", docks = "Dry Docks"})[status.left_tab]
 		return {place = place or (status.home_open and "Atlas") or ((v.tabs or {}).session_title or "Sessions"), projects = count, chats = n, chat = id, missing = missing, focused = active,
-			selected = ws.selected, name = window.rename_name, request = serial > consumed and r.id, serial = serial,
+			selected = ws.selected, name = window.rename_name, request = target or (serial > consumed and r.id), serial = serial,
 			left = status.left_open ~= false, web = (v.client or {}).platform == "web"}
 	end,
 	render = function(p, st, ctx)

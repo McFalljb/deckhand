@@ -727,7 +727,7 @@ event_os :: proc "c" (e: ^sapp.Event) {
 LUA_OVERLAY_FOCUS :: [?]string{"project_search", "palette", "picker", "fleet", "usage", "notifications", "edit_ui", "settings", "settings_tools", "settings_crew", "settings_mods", "settings_instructions", "atlas", "shortcuts", "setup", "dry_dock"}
 
 lua_overlay_focused :: proc() -> bool {
-	for w in LUA_OVERLAY_FOCUS do if state.focus_widget == w do return true
+	for w in LUA_OVERLAY_FOCUS do if core.ui_focus_widget(state.focus_widget) == w do return true
 	return false
 }
 

@@ -450,7 +450,7 @@ end
 
 local pages = {chat = chat, inbox = inbox, memory = memory, insights = insights, log = ship_log}
 local function body(p, st, compact)
-	local sec = p.want ~= "" and p.want_serial > st.seen and p.want or st.section
+	local sec = p.target or (p.want ~= "" and p.want_serial > st.seen and p.want or st.section)
 	if not pages[sec] then sec = "inbox" end -- old Tools, Jobs and Mods menu requests
 	local tabs, title = {}, ""
 	for _, item in ipairs(SECTIONS) do
@@ -459,7 +459,7 @@ local function body(p, st, compact)
 		tabs[#tabs + 1] = ui.tab{key = "section:" .. item.id, h = 36, pad = {0, compact and 6 or 11},
 			label = item.name,
 			active = active, icon = item.id == "chat" and "file_shell" or nil, fg = (active or item.id == "inbox" and p.pending > 0) and (ui.tokens.atlas_accent or "purple") or "muted",
-			on_press = ui.intent("section", {id = item.id, serial = p.want_serial})}
+			on_press = ui.intent("section", {id = item.id, serial = p.want_serial, direct = p.target ~= nil})}
 		if item.id == "inbox" and p.pending > 0 then
 			tabs[#tabs + 1] = ui.badge{key = "pending", tostring(p.pending), fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_sel or "sel"}
 		end
@@ -503,7 +503,7 @@ return ui.component{
 		end
 		return {
 			back = back, right = desk.right_open ~= false,
-			focus = desk.focus_widget == "atlas", want = w.atlas_section or "", want_serial = w.atlas_serial or 0, result = w.last_result or {},
+			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = w.atlas_serial or 0, result = w.last_result or {},
 			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,
 			learning = status.learning_on or (status.learning_on == nil and safety.atlas_learns and not safety.learning_paused),
 			receipts = a.receipts_warning or "", notes = a.notes_warning or "", dismissed = a.dismissed_log or {},
@@ -523,6 +523,7 @@ return ui.component{
 		section = function(st, a)
 			st.section, st.pending, st.draft, st.undo_since = a.id, nil, nil, nil
 			if a.serial > st.seen then st.seen = a.serial end
+			if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "atlas"})) end
 		end,
 		request = function(st, a)
 			st.pending, st.draft = a, nil

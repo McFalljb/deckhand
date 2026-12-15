@@ -170,6 +170,13 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
     const cur = items.findIndex((el) => el.getAttribute("tabindex") === "0");
     rove(items, cur < 0 ? 0 : cur);
   });
+  useLayoutEffect(() => {
+    const group = ref.current!;
+    const key = group.getAttribute("data-uit-key");
+    if (group.getAttribute("data-ui-trusted") && (key === "palette" || key === "quick_open")) {
+      navItems(group).find((el) => el.getAttribute("data-uit-key") === "query")?.focus({ preventScroll: true });
+    }
+  }, []);
   const env = useEnvBox();
   useLayoutEffect(() => {
     const id = props.popup;

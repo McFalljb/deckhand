@@ -4136,6 +4136,12 @@ on that machine when supported. Type **Investigate** to find open Atlas problems
 to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
 
+On desktop web, use the **Search** button in The Bridge or ⌘K (Ctrl+K off the Mac). Choose
+**Open file…** or press ⌘P to search the host project's files by relative path. If your browser
+reserves a shortcut, click the row instead. ⌘1–⌘9 use the visible row numbers, including grey
+rows. **At your Mac** means the action or the linked Settings edit needs the local window.
+Only stable choices are remembered between runs, not tab numbers, typed paths or queries.
+
 ### Quick settings
 
 What you change often is one step away in the View menu and the palette:

@@ -1016,6 +1016,58 @@ w09_library_web :: proc(t: ^testing.T) {
 	}
 }
 
+// A browser uses the same palette component, but only command-backed rows,
+// project-relative filenames and replies from its own link.
+@(test)
+w09_palette_web :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	h.view_rev = 1
+	host_set_view(&h, "workspaces", `{"selected":7,"items":[{"id":7,"label":"Project"}],"machines":[{"no":3,"name":"Farm","status":"offline","action":"Connect"},{"no":4,"name":"Lab","status":"online","hub_add_project":true}]}`)
+	host_set_view(&h, "actions", `{"allowed":{"machine_connect":true,"add_project":true},"items":[{"id":"machine_add","title":"Add a machine…","command":{"type":"set_focus","widget":"settings:machine_add"},"enabled":true},{"id":"reveal_file","title":"Reveal in Finder","reason":"Finder","enabled":false}]}`)
+	host_set_view(&h, "atlas", `{"cases":{"items":[{"id":"case","title":"Build","group":"open"}]}}`)
+	host_set_view(&h, "files", `{"entries":[{"name":"readme","rel":"readme","path":"/unexpected/readme"}]}`)
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	p := PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	w9_focus(&h, "palette")
+	for k in ([]string{"quick:deck", "quick:inbox", "quick:log", "connect:3", "folder:4", "action:machine_add", "path:readme"}) do testing.expectf(t, w9_path(tr, "deckhand.palette", k) != 0, "%s available", k)
+	for k in ([]string{"page:4", "remove:3", "problem:case", "action:reveal_file"}) {
+		i := w9_path(tr, "deckhand.palette", k)
+		testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w9_texts(tr, i), "At your Mac"), "%s explains Mac-only access", k)
+	}
+	e := w9_fire(t, &h, p, "press", "", "deckhand.palette", "action:machine_add")
+	testing.expect(t, w9_effect(e, `"action":"set_focus"`, `"widget":"settings:machine_add"`))
+	e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "path:readme")
+	testing.expect(t, w9_effect(e, `"path":"readme"`, `"project_id":7`) && !w9_effect(e, "/unexpected"))
+	host_set_view(&h, "status", `{"focus_widget":"palette","focus_target":"open_file","session_project":7}`)
+	host_update(&h)
+	testing.expect(t, w9_path(tr, "deckhand.palette", "quick:deck") == 0, "files only")
+	e = w9_fire(t, &h, p, "change", `{"value":"needle"}`, "deckhand.palette", "query")
+	testing.expect(t, w9_effect(e, `"action":"find_files"`, `"query":"needle"`, `"project_id":7`))
+	host_set_view(&h, "web_result", `{"last_result":{"seq":1,"command":"find_files","ok":true,"data":{"project_id":8,"query":"needle","paths":["needle.ts"]}}}`)
+	host_update(&h)
+	testing.expect(t, w9_path(tr, "deckhand.palette", "path:needle.ts") == 0, "a reply from a different project is stale")
+	host_set_view(&h, "web_result", `{"last_result":{"seq":2,"command":"find_files","ok":true,"data":{"paths":["a/b/needle.ts","../needle.ts","/needle.ts"]}}}`)
+	host_update(&h)
+	testing.expect(t, w9_path(tr, "deckhand.palette", "path:../needle.ts") == 0 && w9_path(tr, "deckhand.palette", "path:/needle.ts") == 0, "only relative paths within the project")
+	e = w9_fire(t, &h, p, "submit", "", "deckhand.palette", "query")
+	testing.expectf(t, w9_effect(e, `"action":"open_file"`, `"path":"a/b/needle.ts"`, `"project_id":7`), "relative open: %v", e)
+	host_set_view(&h, "status", `{"focus_widget":"atlas","focus_target":"inbox"}`)
+	host_update(&h)
+	testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.atlas", "section:inbox")].flags, "the Atlas Inbox, not Chat")
+	host_set_view(&h, "settings", `{"items":[{"id":"machine_add","section":"machines","label":"Add a machine…","kind":"button"}]}`)
+	host_set_view(&h, "status", `{"focus_widget":"settings","focus_target":"machine_add"}`)
+	host_update(&h)
+	testing.expect(t, w9_path(tr, "deckhand.settings", "setting:machine_add") != 0, "the named Settings row")
+	testing.expect_value(t, len(h.diags), 0)
+}
+
 // The library must search all records, but materialize only a page of controls.
 // Put 1,600 records in each list at once, without raising the stock VM limits.
 @(test)

@@ -1153,11 +1153,24 @@ Command :: union {
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
 // replace and go-to-line fields).
-settings_focus :: proc(widget: string) -> bool {
-	return widget == "settings" || widget == "settings_tools" || widget == "settings_crew" || widget == "settings_mods" || widget == "settings_instructions"
+// A qualified focus has the same authority as its base overlay. Only the exact
+// entries in FOCUS_WIDGETS are accepted, never arbitrary page names or arguments.
+ui_focus_widget :: proc(id: string) -> string {
+	widget, _, _ := strings.partition(id, ":")
+	return widget
 }
 
-FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_tools", "settings_crew", "settings_mods", "settings_instructions", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt", "atlas", "edit_ui", "picker", "fleet", "usage", "dry_dock"}
+settings_focus :: proc(widget: string) -> bool {
+	return ui_focus_widget(widget) == "settings" || widget == "settings_tools" || widget == "settings_crew" || widget == "settings_mods" || widget == "settings_instructions"
+}
+
+FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_tools", "settings_crew", "settings_mods", "settings_instructions", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt", "atlas", "edit_ui", "picker", "fleet", "usage", "dry_dock",
+	"palette:open_file",
+	"settings:claude_default_flags", "settings:codex_default_flags", "settings:agy_default_flags", "settings:copilot_default_flags", "settings:pi_default_flags", "settings:review_model", "settings:investigator_model", "settings:machine_add", "settings:machines", "settings:chats_dir", "settings:main_folder", "settings:claude_accounts", "settings:codex_accounts", "settings:agy_accounts",
+	"atlas:chat", "atlas:inbox", "atlas:memory", "atlas:insights", "atlas:log",
+	"picker:new_chat", "picker:new_session_flags", "picker:new_claude_tab_flags", "picker:new_codex_tab_flags", "picker:new_agy_tab_flags", "picker:new_copilot_tab_flags", "picker:add_project", "picker:rename_project",
+	"jobs:new",
+}
 
 Result :: struct {
 	ok:              bool,
@@ -1823,7 +1836,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.widget == "agent_input" && caller.kind != .UI && caller.kind != .Internal do return fail("only the user moves the keyboard into the agent's terminal"), false
 		if c.widget == "agent_input" && !state.home_open do return fail("the agent's drawer is shut"), false
 		// the overlays that take the user's keys (Space/Enter run settings) open for the user only
-		if (c.widget == "palette" || settings_focus(c.widget) || c.widget == "settings_page" || c.widget == "project_search" || c.widget == "shortcuts" || c.widget == "notifications" || c.widget == "setup" || c.widget == "job_sheet" || c.widget == "edit_ui" || c.widget == "picker" || c.widget == "fleet" || c.widget == "usage" || c.widget == "atlas" || c.widget == "dry_dock") && caller.kind != .UI && caller.kind != .Internal do return fail("only the user opens the palette, settings, shortcuts, notifications and setup"), false
+		if (ui_focus_widget(c.widget) != c.widget || c.widget == "palette" || settings_focus(c.widget) || c.widget == "settings_page" || c.widget == "project_search" || c.widget == "shortcuts" || c.widget == "notifications" || c.widget == "setup" || c.widget == "job_sheet" || c.widget == "edit_ui" || c.widget == "picker" || c.widget == "fleet" || c.widget == "usage" || c.widget == "atlas" || c.widget == "dry_dock") && caller.kind != .UI && caller.kind != .Internal do return fail("only the user opens the palette, settings, shortcuts, notifications and setup"), false
 		// the Settings page (ui_settings_page.odin) is this window's: never another machine's core viewing this one
 		if c.widget == "settings_page" && caller_from_hub(caller) do return fail("only the user at this Mac opens Settings"), false
 		if c.widget == "project_search" && caller_from_hub(caller) do return fail("only the user at this Mac opens project search"), false
@@ -1837,7 +1850,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.widget == "setup" do window_setup_sheet(.Begin) // the first-run sheet starts at step 1 (ui_setup.odin)
 		state.focus_widget = strings.clone(c.widget)
 		if c.widget == "sidebar_filter" || c.widget == "rename_project" || c.widget == "rename_session" do state.layout.left_open = true // its field must show
-		if c.widget == "atlas" || c.widget == "sidebar_filter" || c.widget == "rename_project" || c.widget == "rename_session" do state.layout.left_tab = .Sessions
+		if c.widget == "jobs:new" do state.layout.left_tab = .Jobs
+		if ui_focus_widget(c.widget) == "atlas" || c.widget == "sidebar_filter" || c.widget == "rename_project" || c.widget == "rename_session" do state.layout.left_tab = .Sessions
 		if strings.has_prefix(c.widget, "files") {
 			state.layout.left_open = true
 			if state.layout.left_tab == .Sessions do state.layout.left_tab = .Files // the Settings tab is a tree too

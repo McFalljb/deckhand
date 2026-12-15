@@ -418,6 +418,7 @@ return ui.component{
 		local status = not header and v.status or {}
 		local reply = (v.window or {}).last_result or {}
 		local r = not header and (v.window or {}).request or {}
+		if status.focus_widget == "picker" and status.focus_target then r = {id = status.focus_target, serial = 1} end
 		local request = r.id == "new_session_flags" or (r.id or ""):match("^new_%a+_tab_flags$")
 		if status.focus_widget ~= "picker" and request then defaults.consumed = r.serial or 0 end
 		local ws, ss = v.workspaces or {}, not header and v.sessions or {}

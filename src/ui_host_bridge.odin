@@ -367,7 +367,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	quick_changed := false
 	if (b.quick_query != "" || b.quick.query != "") && (!unchanged || !b.quick.done || b.quick_query != b.quick.query) {
 		context.allocator = b.pending.allocator
-		if s.focus_widget != "palette" {
+		if core.ui_focus_widget(s.focus_widget) != "palette" {
 			delete(b.quick_query)
 			b.quick_query = ""
 		}
@@ -450,12 +450,12 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	} else {
 		if !scope.web && len(s.usage) > 0 do scope.usage_as_of = time.to_unix_seconds(time.now())
 		for sel in core.UI_VIEW_SELECTORS {
-			if sel == "client" do continue // the host's own, per profile
+			if sel == "client" || sel == "actions" do continue // the window supplies these itself
 			text, hash := core.ui_view_json(s, sel, scope, cp)
 			push(b, sel, text, hash)
 		}
 		// the window's own (never the headless host's: web and phone have no window action table)
-		if opening := s.focus_widget == "palette"; opening != b.palette_open {
+		if opening := core.ui_focus_widget(s.focus_widget) == "palette"; opening != b.palette_open {
 			b.palette_open = opening
 			for &args in b.inbox_args {
 				delete(args)
@@ -650,7 +650,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 			strings.write_byte(&b, '}')
 		}
 	}
-	if s.focus_widget == "palette" && quick != nil && quick.query != "" {
+	if core.ui_focus_widget(s.focus_widget) == "palette" && quick != nil && quick.query != "" {
 		strings.write_string(&b, `,"quick":{"query":`)
 		core.json_quote(&b, quick.query)
 		strings.write_string(&b, `,"root":`)
@@ -804,7 +804,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 // only while the palette has the focus (make may look at the disk, as the menus' do when they
 // open); otherwise live is false and the palette shows its own rows.
 ui_bridge_actions_json :: proc(s: ^core.State) -> string {
-	if s.focus_widget != "palette" do return `{"live":false,"items":[]}`
+	if core.ui_focus_widget(s.focus_widget) != "palette" do return `{"live":false,"items":[]}`
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"live":true,"items":[`)
 	n := 0
@@ -1389,7 +1389,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 			if r := ui_bridge_run(b, core.Open_File{session = state.current_session, path = abs, line = line}); !r.ok do return r.error
 		}
 	case "palette_files":
-		if b.cfg.platform != "macos" || state.focus_widget != "palette" do return "not the local palette"
+		if b.cfg.platform != "macos" || core.ui_focus_widget(state.focus_widget) != "palette" do return "not the local palette"
 		o, _ := args.(json.Object)
 		text, _ := o["text"].(json.String)
 		delete(b.quick_query, b.pending.allocator)
@@ -2429,7 +2429,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 			}
 		}
 		// In Quick switch, ⌘1…9 select a result, not a tab behind the dialog.
-		if state.focus_widget == "palette" && e.modifiers == sapp.MODIFIER_SUPER && e.key_code >= ._1 && e.key_code <= ._9 {
+		if core.ui_focus_widget(state.focus_widget) == "palette" && e.modifiers == sapp.MODIFIER_SUPER && e.key_code >= ._1 && e.key_code <= ._9 {
 			s := &b.tree_state
 			nth := int(e.key_code) - int(sapp.Keycode._1)
 			if t := s.tree; t != nil && s.top_modal != 0 do for &n in t.nodes {

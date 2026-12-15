@@ -40,7 +40,7 @@ Ui_Search_Match :: struct {path, text: string, line: int}
 
 UI_VIEW_SELECTORS := [?]string {
 	"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas", "settings", "status",
-	"usage", "tools", "mods", "notifications", "attention", "client",
+	"usage", "tools", "mods", "notifications", "attention", "client", "actions",
 }
 
 // The selector's JSON and its hash (fnv1a64 of the text); "" and 0 for an unknown selector.
@@ -52,13 +52,17 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	b := strings.builder_make(context.temp_allocator)
 	paths := !scope.web && !scope.hub
 	switch selector {
+	case "actions":
+		if scope.web && !scope.hub && (ui_focus_widget(s.focus_widget) == "palette" || settings_focus(s.focus_widget) || s.focus_widget == "shortcuts") {
+			ui_palette_actions(&b, s)
+		} else do strings.write_string(&b, `{"items":[]}`)
 	case "workspaces":
 		uv_u(&b, `{"selected":`, s.selected_project)
 		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Projects]))
 		// The library is flat, but shares the core's project order, pins and visibility rules.
 		// Never drop projects from the common selector: other consumers need every project.
 		ranks: map[u64]int
-		if s == &state && s.focus_widget == "picker" {
+		if s == &state && ui_focus_widget(s.focus_widget) == "picker" {
 			ranks = make(map[u64]int, context.temp_allocator)
 			for row, i in sidebar_projects(all = true, filtered = false) do if row.project != nil do ranks[row.project.id] = i + 1
 		}
@@ -159,7 +163,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `{"current":`, s.current_session)
 		uv_u(&b, `,"home":`, s.home)
 		tab := s.layout.left_tab
-		if tab == .Docks || tab == .All_Jobs || tab == .Inventory || (tab == .Sessions && (s.focus_widget == "atlas" || s.home_open)) {
+		if tab == .Docks || tab == .All_Jobs || tab == .Inventory || (tab == .Sessions && (ui_focus_widget(s.focus_widget) == "atlas" || s.home_open)) {
 			uv_b(&b, `,"global_view":`, true)
 		}
 		count: u64
@@ -416,7 +420,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		// the IDE (W09 D05): the left column's tab and each checkout's folder by its name only
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
 		// the IDE's New file / New folder (create_file, create_dir): the project's folder, the window's only
-		if paths && (s.layout.left_tab == .Files || s.focus_widget == "palette") do uv_s(&b, `,"root":`, uv_files_root(s))
+		if paths && (s.layout.left_tab == .Files || ui_focus_widget(s.focus_widget) == "palette") do uv_s(&b, `,"root":`, uv_files_root(s))
 		strings.write_string(&b, `,"checkout_names":[`)
 		for &c, i in s.files.checkouts {
 			if i > 0 do strings.write_byte(&b, ',')
@@ -537,7 +541,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
 		uv_u(&b, `,"session_project":`, cur != nil ? cur.project_id : s.selected_project)
 		uv_u(&b, `,"session_count":`, open)
-		uv_s(&b, `,"focus_widget":`, s.focus_widget)
+		focus := ui_focus_widget(s.focus_widget)
+		uv_s(&b, `,"focus_widget":`, focus)
+		if focus != s.focus_widget do uv_s(&b, `,"focus_target":`, s.focus_widget[len(focus)+1:])
 		uv_b(&b, `,"home_open":`, s.home_open)
 		if s.home_open do uv_u(&b, `,"return_session":`, s.last_non_home_session)
 		uv_b(&b, `,"system_light":`, s.system_light)
@@ -1022,7 +1028,7 @@ uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := fa
 // never for "/" or the home folder (a walk there would reach ~/Library and the privacy prompts).
 @(private = "file")
 uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
-	if s.layout.left_tab != .Files && s.focus_widget != "palette" do return
+	if s.layout.left_tab != .Files && ui_focus_widget(s.focus_widget) != "palette" do return
 	root := uv_files_root(s)
 	if !uv_project_listable(root) do return
 	Dir :: struct {
@@ -1106,7 +1112,7 @@ uv_u :: proc(b: ^strings.Builder, key: string, v: u64) {
 	strings.write_u64(b, min(v, 1 << 53 - 1))
 }
 
-@(private = "file")
+@(private)
 uv_s :: proc(b: ^strings.Builder, key, v: string) {
 	strings.write_string(b, key)
 	json_quote(b, v)
@@ -1230,7 +1236,7 @@ uv_layout :: proc(b: ^strings.Builder, os: ^Open_Session, i, depth: int) {
 	strings.write_byte(b, '}')
 }
 
-@(private = "file")
+@(private)
 uv_b :: proc(b: ^strings.Builder, key: string, v: bool) {
 	strings.write_string(b, key)
 	strings.write_string(b, v ? "true" : "false")

@@ -45,7 +45,7 @@ inspect_toggle :: proc() {
 	}
 	inspect.on = true
 	inspect.session = inspect.remembered
-	if core.find_session(inspect.session) == nil do inspect.session = core.inspect_default(core.ui_host_ui_dir_find())
+	if find_session(inspect.session) == nil do inspect.session = core.inspect_default(core.ui_host_ui_dir_find())
 }
 
 inspect_new_session :: proc(p: ^core.Project) -> (core.Command, bool) {
@@ -102,7 +102,7 @@ inspect_point :: proc(s: ^UI_Tree_State, x, y: f32, pick: bool) {
 				if len(doc.tabs) > 0 do id = doc.tabs[0]
 				break
 			}
-		} else if _, tab, _ := core.find_tab(id); tab != nil do title = tab.title
+		} else if _, tab, _ := find_tab(id); tab != nil do title = tab.title
 		key = fmt.bprintf(surface_name[:], "%s · #%d %s", kind, id, core.cut_utf8(title, 64))
 		str.label, str.text = key, ""
 	}
@@ -181,7 +181,7 @@ inspect_rows :: proc() -> int {return max(1, int((ui_win_h - px(112)) / px(42)))
 
 inspect_press :: proc(s: ^UI_Tree_State, x, y: f32) {
 	hit :: proc(id: string, x, y: f32) -> bool {return inside(clay.ID(id), x, y)}
-	sess := core.find_session(inspect.session)
+	sess := find_session(inspect.session)
 	switch {
 	case hit("inspect_exit", x, y): inspect_toggle()
 	case hit("inspect_dest", x, y):
@@ -209,7 +209,7 @@ inspect_press :: proc(s: ^UI_Tree_State, x, y: f32) {
 			inspect.choosing = false
 		} else if sess != nil {
 			for &c in sess.comments {
-				if inside(clay.ID("inspect_delete", u32(c.id)), x, y) {ui_do(core.Comment_Delete{comment_id = c.id}); return}
+				if inside(clay.ID("inspect_delete", u32(c.id)), x, y) {ui_do_checked(core.Comment_Delete{comment_id = c.id}, "Delete comment"); return}
 				if inside(clay.ID("inspect_edit", u32(c.id)), x, y) {
 					inspect.editing, inspect.composing = c.id, true
 					tf_set(&inspect.field, c.text)
@@ -268,7 +268,7 @@ inspect_layout :: proc(w, h: f32) {
 	for id in ([]string{"inspect_box", "inspect_label", "inspect_composer", "inspect_list"}) do layer_claim(shadow_node(clay.ID(id)))
 	layer_close()
 	th := theme()
-	sess := core.find_session(inspect.session)
+	sess := find_session(inspect.session)
 	count := core.comments_open_count(sess)
 	remote := sess != nil && sess.machine != 0
 	review := fmt.bprintf(inspect.queue[:], "Review (%d)", count)

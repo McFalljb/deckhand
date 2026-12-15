@@ -24,7 +24,7 @@ enum_wire_names_pinned :: proc(t: ^testing.T) {
 	enum_wire_pin(t, [Mod_UI_Prompt_Kind]string, "none input pick") // MOD_UI_PROMPT_KIND_NAMES
 	enum_wire_pin(t, [Mod_Hold]string, "none disabled blamed") // MOD_HOLD_NAMES
 	enum_wire_pin(t, [Attention_Group]string, "needs_you finished working idle") // ATTENTION_GROUP_NAMES
-	enum_wire_pin(t, [Comment_Source]string, "browser app code") // COMMENT_SOURCE_NAMES
+	enum_wire_pin(t, [Comment_Source]string, "browser app code ui") // COMMENT_SOURCE_NAMES
 	enum_wire_pin(t, [Change_Staged]string, "none partly all") // changes.odin's local names
 	enum_wire_pin(t, [Action_Item_Mode]string, "open single multi") // ACTION_ITEM_MODE_NAMES
 	enum_wire_pin(t, [Action_Item_Status]string, "open answered_pending") // ACTION_ITEM_STATUS_NAMES

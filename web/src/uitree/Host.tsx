@@ -41,12 +41,14 @@ export function UiTreeHost(props: {
   guard.follow(client.controlled);
   const tree = client.tree;
   if (!tree) return null;
+  const epoch = guard.epoch;
+  const current = () => guard.current(epoch) && client.controlled && !app.store.stale && app.link.status.kind !== "reconnecting";
   const host = app.store.machines.find((m) => m.no === 0)?.name || "your Mac";
   const deps: SurfaceDeps = {
     link: app.link as unknown as SurfaceDeps["link"],
     host,
     phone: app.phone,
-    dispatch: (node, event, args) => client.dispatch(node, event, args),
+    dispatch: (node, event, args) => current() && client.dispatch(node, event, args),
   };
   const status = app.link.status;
   const compact = app.phone && tree.profile === "compact";
@@ -63,7 +65,7 @@ export function UiTreeHost(props: {
     if (button?.kind !== "button") return;
     const action = tree.actions[button.events[0]];
     if (action?.kind === ACTION_KIND.intent && action.id === name) {
-      return { step: action.args, send: () => guard.owner && client.tree === tree && client.dispatch(button.id, "press") };
+      return { step: action.args, send: () => current() && client.tree === tree && client.dispatch(button.id, "press") };
     }
   };
   const expand = intent(child(bar, "expand"), "size");
@@ -75,11 +77,12 @@ export function UiTreeHost(props: {
   const globalPage = child(shell, "yard") || child(shell, "inventory") || child(shell, "all_jobs");
   const nav = session && !session.home && !globalPage && child(shell, "navigator");
   const work = child(child(shell, "work.bar"), "deckhand.work");
-  const tabs = child(child(work, "strip"), "tabs");
+  const strip = child(work, "strip");
+  const tabs = child(child(strip, "session_strip"), "tabs") ?? child(strip, "tabs");
   const project = session && app.store.project(session.project_id);
   const tab = session ? app.store.tab(session.active_tab)?.tab : undefined;
   const mark = tab && app.store.tabMark(tab.id)?.[1];
-  const subtitle = session && [project && (project.name || project.label), agentTabKind(tab) || session.agent, mark && mark[0]?.toUpperCase() + mark.slice(1)].filter(Boolean).join(" · ");
+  const subtitle = session && [project && (project.name || project.label), agentTabKind(tab) || tab?.title || session.agent, tab?.waiting ? "Waiting for you" : mark && mark[0]?.toUpperCase() + mark.slice(1)].filter(Boolean).join(" · ");
   const toggle = (which: string) => setDrawer(drawer === which ? "" : which);
   return (
     <div class={"uit-host" + (app.phone ? " uit-host-compact" : "")} style={themeVars(tree.theme)}>
@@ -105,7 +108,7 @@ export function UiTreeHost(props: {
         <header class="uit-session-head">
           <button type="button" aria-label="Sessions" aria-expanded={drawer === "sessions"} onClick={() => toggle("sessions")}><UiIcon name={drawer === "sessions" ? "x" : "chevron_left"} /></button>
           <span class="uit-grow"><b class="uit-cut">{session.title || "Untitled"}</b><small class="uit-cut">{subtitle}</small></span>
-          {questions ? <button type="button" class="uit-session-count" aria-label={`${questions} questions`} onClick={() => inspectorJump.current?.("questions")}><UiIcon name="question" /><b>{questions}</b></button> : null}
+          {questions ? <button type="button" class="uit-session-count" aria-label={`${questions} question${questions === 1 ? "" : "s"}`} onClick={() => inspectorJump.current?.("questions")}><UiIcon name="question" /><b>{questions}</b></button> : null}
           <button type="button" aria-label="Session tools" aria-expanded={drawer === "tools"} onClick={() => toggle("tools")}><UiIcon name={drawer === "tools" ? "x" : "more"} /></button>
         </header>
       ) : null}
@@ -119,7 +122,7 @@ export function UiTreeHost(props: {
             <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("crew")}>Crew</button>
             <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("details")}>Context</button>
           </> } : undefined}
-          dispatch={(node, event, args) => (event !== "drop" || client.tree === tree) && client.dispatch(node, event, args)}
+          dispatch={(node, event, args) => current() && (event !== "drop" || client.tree === tree) && client.dispatch(node, event, args)}
           surface={props.surface ?? ((n) => <SurfaceView node={n} deps={deps} />)}
           natives={props.natives}
           recover={() => client.start()}
@@ -146,7 +149,7 @@ export function UiTreeHost(props: {
 }
 
 // The shown session's pull-up Inspector (the phone): its model from the replica, its replies and
-// stops through each worker's own command (never the terminal's composer), nothing sent while
+// tab actions through each tab's own command (never the terminal's composer), nothing sent while
 // another device has the view.
 function PhoneSessionInspector(props: { guard: HandoffGuard; core?: CoreInspector }) {
   const app = useApp();
@@ -154,14 +157,18 @@ function PhoneSessionInspector(props: { guard: HandoffGuard; core?: CoreInspecto
   if (!session) return null;
   const model = inspectorModel(app.store as unknown as InspectorSource, session);
   const g = props.guard;
+  const epoch = g.epoch;
+  const current = () => g.current(epoch) && session === app.store.currentSession && !app.store.stale && app.link.status.kind !== "reconnecting";
   const actions: InspectorActions = {
     reply: (worker, text) => {
       const w = model.crew.find((c) => c.id === worker);
-      return g.owner && w ? app.run(workerPrompt(w, text)).then((r) => r.ok) : false;
+      return current() && w ? app.run(workerPrompt(w, text)).then((r) => r.ok) : false;
     },
-    pause: () => app.toast("Pausing a worker is not available from the phone yet", true),
-    stop: (worker) => void (g.owner && app.run({ type: "close_tab", tab_id: Number(worker) })),
+    closeTab: (worker) => {
+      if (current() && model.crew.some((w) => w.id === worker && !w.pinned)) void app.run({ type: "close_tab", tab_id: Number(worker) });
+    },
+    openShell: async (shell) => current() && model.shells.some((x) => x.id === shell) && (await app.run({ type: "focus_tab", tab_id: Number(shell) })).ok,
     answer: () => false, // no question source on the wire yet: the reply stays a draft
   };
-  return <PhoneInspector model={model} core={props.core} actions={actions} canSend={g.owner} epoch={g.epoch} />;
+  return <PhoneInspector model={model} core={props.core} actions={actions} canSend={current()} epoch={epoch} />;
 }

@@ -29,7 +29,7 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
     'tabs:5': [
       {id: 3, kind: {pi_tab: {}}, agent: 'working', status: 'running'},
       {id: 12, title: 'Reviewer', kind: {claude_tab: {}}, status: 'running', waiting: true, prog: {title: 'Verify mobile coverage'}},
-      {id: 13, title: 'Researcher', kind: {pi_tab: {}}, status: 'running', prog: {title: 'Trace the redirect'}},
+      {id: 13, title: 'Researcher', kind: {pi_tab: {}}, agent: 'working', status: 'running', prog: {title: 'Trace the redirect'}},
       {id: 6, title: 'npm test', kind: {shell_tab: {}}, status: 'running'},
     ],
     'webst:5': {from: 3, tabs: {3: ['working', 'working', -1]}},
@@ -87,7 +87,7 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
     }
     if (screen === 'navigator') await click('Sessions');
     if (screen === 'session-tools') await click('Session tools');
-    if (screen === 'questions') await click('1 questions');
+    if (screen === 'questions') await click('1 question');
     if (['peek','expanded','crew','worker','shell-detail'].includes(screen)) {
       await click('Open inspector');
       if (screen !== 'peek') await click('Expand inspector');
@@ -96,6 +96,10 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
       if (screen === 'shell-detail') { await click('Background shells'); await click('npm test'); }
     }
     if (['worker','shell-detail'].includes(screen) && !document.querySelector('.uit-insp-worker')) throw new Error('Missing detail');
+    const body = document.querySelector('.uit-insp-body')?.textContent ?? '';
+    if (screen === 'expanded' && !body.includes('1 working · 1 waiting')) throw new Error('Incorrect Crew counts');
+    if (screen === 'worker' && (!body.includes('Waiting for you') || !body.includes('Close tab…') || /Pause Reviewer|Stop…/.test(body))) throw new Error('Incorrect worker actions');
+    if (screen === 'shell-detail' && !body.includes('Open shell')) throw new Error('Missing shell link');
     if (screen === 'keyboard') draft.focus();
   }
   await Promise.all(document.getAnimations().filter(a => a.effect.getTiming().iterations === 1).map(a => a.finished.catch(() => {})));

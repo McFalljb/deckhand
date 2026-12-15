@@ -4436,7 +4436,12 @@ A session also has a pull-up
 count; tap or pull it up to **Peek**, again (or **Expand**) for the Crew, background shells and mod
 panels. It never opens by itself and never takes the keyboard from the terminal. A reply to a
 Crew member is that worker's own draft (kept per session and device, never in the terminal's
-composer). While another device has the view, the **View here** / **Take Back** banner shows and
+composer). **Crew** counts working and waiting members separately. A question alone doesn't
+mean work has stopped, and **Draft** appears beside the task, not in place of activity.
+**Close tab…** removes the selected worker tab and ends its process after confirmation. This
+isn't a command to stop an individual task. Pause is available only when the worker offers it.
+Under **Background shells**, use **Open shell** to see output in the terminal when it isn't
+available in the Inspector. While another device has the view, the **View here** / **Take Back** banner shows and
 nothing is sent from the Inspector until you tap it; a reconnect alone never takes the view back.
 **Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
 **Chat** tab) open with a persistent, auto-growing multi-line **message composer** docked under the

@@ -17,20 +17,21 @@ export interface InspectorTodo {
   text: string;
   done: boolean;
 }
-export type WorkerState = "working" | "paused" | "stopped" | "waiting";
+export type WorkerState = "working" | "paused" | "stopped" | "waiting" | "idle" | "unknown" | "error";
 export interface InspectorWorker {
   id: string;
   name: string;
   task: string;
   model: string;
   state: WorkerState;
+  pinned?: boolean;
   sent?: readonly string[]; // what this page sent the worker (shown above its reply box)
 }
 export interface InspectorShell {
   id: string;
   title: string;
   status: string;
-  output: string;
+  output?: string | null; // undefined: not projected, null: fetching, "": confirmed empty
 }
 export interface InspectorUsage {
   name: string;
@@ -70,7 +71,8 @@ export interface InspectorSummary {
   fresh: boolean;
   done: number;
   total: number;
-  crew: number; // running
+  working: number;
+  waiting: number;
   open: number; // open questions in this session
 }
 
@@ -79,25 +81,28 @@ export function summary(m: InspectorModel): InspectorSummary {
     fresh: m.notes.some((n) => n.fresh),
     done: m.todos.filter((t) => t.done).length,
     total: m.todos.length,
-    crew: m.crew.filter((w) => w.state === "working" || w.state === "waiting").length,
+    working: m.crew.filter((w) => w.state === "working").length,
+    waiting: m.crew.filter((w) => w.state === "waiting").length,
     open: m.questions.filter((q) => !q.answered && q.sessionId === m.sessionId).length,
   };
 }
 
 export interface QuestionGroups {
   waiting: Question[]; // the asker waits for you (confirmed)
-  continues: Question[]; // work goes on without a reply, or not known
+  continues: Question[];
+  unknown: Question[];
   answered: Question[];
 }
 
 // The list's groups: one session's questions (sessionId) or every session's (null).
 export function groupQuestions(qs: readonly Question[], sessionId: number | null): QuestionGroups {
-  const g: QuestionGroups = { waiting: [], continues: [], answered: [] };
+  const g: QuestionGroups = { waiting: [], continues: [], unknown: [], answered: [] };
   for (const q of qs) {
     if (sessionId !== null && q.sessionId !== sessionId) continue;
     if (q.answered) g.answered.push(q);
     else if (q.blocking === true) g.waiting.push(q);
-    else g.continues.push(q);
+    else if (q.blocking === false) g.continues.push(q);
+    else g.unknown.push(q);
   }
   return g;
 }
@@ -191,7 +196,7 @@ export function workerPrompt(worker: Pick<InspectorWorker, "id" | "model">, text
 // object.
 export interface InspectorSource {
   openSessions: readonly { id: number; title: string; home?: boolean }[];
-  tabs(sessionId: number): readonly { id: number; kind: Record<string, unknown> | null; title: string; status: string; agent: string; waiting: boolean; prog?: { title?: string } }[];
+  tabs(sessionId: number): readonly { id: number; kind: Record<string, unknown> | null; title: string; status: string; pinned?: boolean; agent: string; waiting: boolean; prog?: { title?: string } }[];
   modPanels: readonly { mod_id: string; session_id: number; panel_id: string; kind: string; title?: string }[];
   notices: { items?: readonly { id?: number | string; kind?: string; title?: string; read?: boolean; session?: number }[] } | undefined;
 }
@@ -211,11 +216,13 @@ export function inspectorModel(src: InspectorSource, sessionId: number): Inspect
       name: t.title || "Agent",
       task: t.prog?.title ?? "",
       model: kindOf(t).startsWith("claude") ? "Claude" : "pi",
-      state: t.status === "exited" ? "stopped" : t.waiting ? "waiting" : "working",
+      pinned: t.pinned,
+      state: t.status === "exited" ? "stopped" : t.waiting ? "waiting" :
+        t.agent === "working" || t.agent === "idle" || t.agent === "error" ? t.agent : "unknown",
     }));
   const shells: InspectorShell[] = tabs
     .filter((t) => ["shell", "shell_tab"].includes(kindOf(t)))
-    .map((t) => ({ id: String(t.id), title: t.title || "Shell", status: t.status === "running" ? "Running" : t.status, output: "" }));
+    .map((t) => ({ id: String(t.id), title: t.title || "Shell", status: ({ running: "Running", exited: "Stopped", not_started: "Not started" } as Record<string, string>)[t.status] ?? "Unknown" }));
   const notes: InspectorNote[] = (src.notices?.items ?? [])
     .filter((n) => n.session === sessionId)
     .map((n) => ({ id: String(n.id ?? ""), author: n.kind ?? "update", text: n.title ?? "", fresh: !n.read }));

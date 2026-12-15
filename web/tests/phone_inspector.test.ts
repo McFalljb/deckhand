@@ -45,12 +45,21 @@ function shape(n: FakeNode, skip: (e: FakeElement) => boolean): string {
   return `<${e.localName} ${attrs}>${e.childNodes.map((c) => shape(c, skip)).join("")}</${e.localName}>`;
 }
 
-test("summary and question groups: waiting only on a confirmed wait; unknown counts as work continues", () => {
-  assert.deepEqual(summary(model()), { fresh: false, done: 2, total: 3, crew: 2, open: 2 });
+test("summary and question groups: waiting only on a confirmed wait; unknown is not work continues", () => {
+  assert.deepEqual(summary(model()), { fresh: false, done: 2, total: 3, working: 2, waiting: 0, open: 2 });
   const g = groupQuestions(questions, 1);
-  assert.deepEqual([g.waiting, g.continues, g.answered].map((x) => x.map((q) => q.id)), [[], ["q1", "q3"], ["q4"]]);
+  assert.deepEqual([g.waiting, g.continues, g.unknown, g.answered].map((x) => x.map((q) => q.id)), [[], ["q1"], ["q3"], ["q4"]]);
   const all = groupQuestions(questions, null);
   assert.deepEqual(all.waiting.map((q) => q.id), ["q2"]);
+});
+
+test("the process alone is not work, and a waiting worker never counts as working", () => {
+  const tabs = ["working", "working", "working", "idle", "unknown", "error", "working"].map((agent, id) => ({
+    id, agent, kind: { pi_tab: {} }, title: "Agent", waiting: id === 1, status: id === 6 ? "exited" : "running",
+  }));
+  const m = inspectorModel({ openSessions: [], tabs: () => tabs, modPanels: [], notices: undefined }, 1);
+  assert.deepEqual(m.crew.map((w) => w.state), ["waiting", "working", "idle", "unknown", "error", "stopped"]);
+  assert.deepEqual(summary(m), { fresh: false, done: 0, total: 0, working: 1, waiting: 1, open: 0 });
 });
 
 test("handoff guard: only a tap takes the view; losing it drops earlier decisions; a wake never steals", () => {
@@ -77,7 +86,7 @@ test("Phone Study 03 proof: half a prompt, reply to the Reviewer, pause and resu
     const actions = {
       reply: (w: string, t: string) => calls.push(["reply", w, t]),
       pause: (w: string, p: boolean) => calls.push(["pause", w, p]),
-      stop: (w: string) => calls.push(["stop", w]),
+      closeTab: (w: string) => calls.push(["close", w]),
       answer: (q: string, t: string) => calls.push(["answer", q, t]),
       readNotes: () => calls.push(["read"]),
     };
@@ -127,13 +136,14 @@ test("Phone Study 03 proof: half a prompt, reply to the Reviewer, pause and resu
     draw();
     await flush();
     assert.deepEqual(calls.slice(1), [["pause", "rev", true], ["pause", "rev", false]]);
-    // stop asks first
-    btn("Stop…")!.click();
+    // Closing the tab asks first and names the consequence.
+    btn("Close tab…")!.click();
     await flush();
-    assert.ok(root.find((e) => e.getAttribute("aria-label") === "Stop Reviewer?"));
+    assert.ok(root.find((e) => e.getAttribute("aria-label") === "Close tab… Reviewer"));
+    assert.match(root.textContent, /Reviewer.*process/);
     btn("Cancel")!.click();
     await flush();
-    assert.equal(calls.filter((c) => c[0] === "stop").length, 0);
+    assert.equal(calls.filter((c) => c[0] === "close").length, 0);
     // collapse back to the session and the prompt
     btn("Close inspector")!.click();
     await flush();
@@ -173,10 +183,35 @@ test("Phone Study 03 proof: half a prompt, reply to the Reviewer, pause and resu
   });
 });
 
+test("shell detail distinguishes missing, loading, empty and real output", async () => {
+  const b = await B();
+  await withDom(b, async ({ root }) => {
+    const draw = (output?: string | null) => b.render(b.h(b.PhoneInspector, {
+      model: model({ shells: [{ ...model().shells[0], output }] }), actions: {},
+    }), root as any);
+    draw();
+    await flush();
+    root.one("uit-insp-title")!.click();
+    await flush();
+    root.all("uit-insp-row").find(e => e.textContent.includes("Background shells"))!.click();
+    await flush();
+    root.all("uit-insp-row").find(e => e.textContent.includes("npm run dev"))!.click();
+    await flush();
+    assert.match(root.textContent, /Output unavailable/);
+    draw(null);
+    assert.match(root.textContent, /Loading output/);
+    draw("");
+    assert.match(root.textContent, /No output yet/);
+    assert.equal(root.one("uit-insp-log"), null);
+    draw("Vite ready");
+    assert.equal(root.one("uit-insp-log")!.textContent, "Vite ready");
+  });
+});
+
 test("keyboard size controls: arrows on the title step through the three states", async () => {
   const b = await B();
   await withDom(b, async ({ root }) => {
-    b.render(b.h(b.PhoneInspector, { model: model(), actions: { reply() {}, pause() {}, stop() {}, answer() {} } }), root as any);
+    b.render(b.h(b.PhoneInspector, { model: model(), actions: { reply() {}, pause() {}, closeTab() {}, answer() {} } }), root as any);
     await flush();
     const title = () => root.one("uit-insp-title")!;
     const key = (k: string) => title().dispatchEvent(new FakeEvent("keydown", { key: k, bubbles: true }));
@@ -201,7 +236,7 @@ test("worker reply: a send that fails keeps the draft; it clears only once the s
   await withDom(b, async ({ root }) => {
     let outcome: any = false;
     const sent: string[] = [];
-    const actions = { reply: async (_w: string, t: string) => (sent.push(t), outcome), pause() {}, stop() {}, answer() {} };
+    const actions = { reply: async (_w: string, t: string) => (sent.push(t), outcome), pause() {}, closeTab() {}, answer() {} };
     b.render(b.h(b.PhoneInspector, { model: model(), actions }), root as any);
     await flush();
     const btn = (label: string) => root.find((e) => e.localName === "button" && (e.getAttribute("aria-label") === label || e.textContent.trim() === label));
@@ -243,7 +278,7 @@ test("Questions: grouped, a draft per question, an answer through its action sho
     let qs = questions;
     const draw = () =>
       b.render(
-        b.h("div", {}, b.h("textarea", { class: "main-draft" }), b.h(b.PhoneInspector, { model: model({ questions: qs }), actions: { reply() {}, pause() {}, stop() {}, answer: (id: string, t: string) => answers.push([id, t]) } })),
+        b.h("div", {}, b.h("textarea", { class: "main-draft" }), b.h(b.PhoneInspector, { model: model({ questions: qs }), actions: { reply() {}, pause() {}, closeTab() {}, answer: (id: string, t: string) => answers.push([id, t]) } })),
         root as any,
       );
     draw();
@@ -260,10 +295,10 @@ test("Questions: grouped, a draft per question, an answer through its action sho
     await flush();
     const sheet = root.one("uit-q-sheet")!;
     assert.equal(sheet.getAttribute("aria-modal"), null, "non-blocking");
-    assert.deepEqual(root.all("uit-q-cap").map((e) => e.textContent), ["Work continues · 2"]);
+    assert.deepEqual(root.all("uit-q-cap").map((e) => e.textContent), ["Work continues · 1", "Other questions · 1"]);
     root.button("Show all sessions")!.click();
     await flush();
-    assert.deepEqual(root.all("uit-q-cap").map((e) => e.textContent), ["Waiting for you · 1", "Work continues · 2"]);
+    assert.deepEqual(root.all("uit-q-cap").map((e) => e.textContent), ["Waiting for you · 1", "Work continues · 1", "Other questions · 1"]);
     // a draft on one question, then another question: separate
     root.findAll((e) => e.hasClass("uit-insp-row") && /Include mobile Safari/.test(e.textContent))[0].click();
     await flush();
@@ -331,7 +366,7 @@ test("handoff: without the view nothing sends (drafts stay); an epoch change dro
   sideDrafts.reset();
   await withDom(b, async ({ root }) => {
     const calls: any[] = [];
-    const actions = { reply: (w: string, t: string) => calls.push([w, t]), pause() {}, stop: () => calls.push(["stop"]), answer() {} };
+    const actions = { reply: (w: string, t: string) => calls.push([w, t]), pause() {}, closeTab: () => calls.push(["close"]), answer() {} };
     let epoch = 1, canSend = true;
     const draw = () => b.render(b.h(b.PhoneInspector, { model: model(), actions, canSend, epoch }), root as any);
     draw();
@@ -342,15 +377,15 @@ test("handoff: without the view nothing sends (drafts stay); an epoch change dro
     await flush();
     root.findAll((e) => e.hasClass("uit-insp-row") && /Reviewer/.test(e.textContent))[0].click();
     await flush();
-    root.button("Stop…")!.click();
+    root.button("Close tab…")!.click();
     await flush();
-    assert.ok(root.button("Stop"));
-    // the view goes to another device: the stop confirm is dropped, sends are off, the draft stays
+    assert.ok(root.button("Cancel"));
+    // the view goes to another device: the close confirm is dropped, sends are off, the draft stays
     epoch = 2;
     canSend = false;
     draw();
     await flush();
-    assert.equal(root.button("Stop"), null);
+    assert.equal(root.button("Cancel"), null);
     const reply = root.find((e) => e.getAttribute("aria-label") === "Reply to Reviewer")!;
     reply.typeIn("kept for later");
     await flush();

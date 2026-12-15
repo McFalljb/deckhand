@@ -292,7 +292,7 @@ test("phone (compact): the pull-up Inspector stays collapsed, leaves the termina
   const tab = (id: number, title: string, kind: string, extra: any = {}) => ({ id, machine: 0, kind: { [kind]: {} }, title, status: "running", agent: "working", waiting: false, question: false, unseen: false, ...extra });
   const sections = {
     sessions: { open_sessions: [{ id: 5, machine: 0, agent: "pi", pi_session_id: "", project_id: 1, cwd: "", active_tab: 7, title: "Ship it" }, { id: 4, machine: 0, agent: "pi", pi_session_id: "", project_id: 1, cwd: "", active_tab: 40, title: "Fix the build" }], current_session: 5, home: 0 },
-    "tabs:5": [tab(7, "pi", "pi_tab"), tab(41, "Reviewer", "pi_tab"), tab(9, "zsh", "shell_tab")],
+    "tabs:5": [tab(7, "pi", "pi_tab"), tab(41, "Reviewer", "claude_tab", { waiting: true }), tab(42, "Researcher", "pi_tab"), tab(9, "zsh", "shell_tab")],
     "tabs:4": [tab(40, "pi", "pi_tab"), tab(42, "Researcher", "pi_tab")],
     notifications: { notices: { items: [] } },
   };
@@ -329,18 +329,31 @@ test("phone (compact): the pull-up Inspector stays collapsed, leaves the termina
     };
     click(root.find((e) => e.getAttribute("aria-label") === "Open inspector"));
     await flush();
+    assert.match(root.textContent, /1 working · 1 waiting/);
     click(root.find((e) => e.hasClass("uit-insp-row") && /Crew/.test(e.textContent)));
     await flush();
     click(root.find((e) => e.hasClass("uit-insp-row") && /Reviewer/.test(e.textContent)));
     await flush();
     const box = root.find((e) => e.getAttribute("aria-label") === "Reply to Reviewer") as FakeElement;
     assert.ok(box, "the Reviewer's reply box");
+    assert.match(root.one("uit-insp-worker")!.textContent, /Waiting for you/);
+    assert.doesNotMatch(root.textContent, /Pause Reviewer|Stop…/);
     box.value = "Check Safari too";
     box.dispatchEvent(new FakeEvent("input", { bubbles: true }));
     await flush();
     assert.equal(b.sideDrafts.get("w:5:41"), "Check Safari too");
     assert.equal(b.sideDrafts.get("w:4:41"), "", "another session's is its own");
     assert.equal(term.value, "git rebase -i ma", "the terminal's prompt untouched");
+    const back = () => click(root.find((e) => e.getAttribute("aria-label") === "Previous inspector view"));
+    back();
+    await flush();
+    const reviewer = root.all("uit-insp-row").find(e => e.textContent.includes("Reviewer"))!;
+    assert.match(reviewer.textContent, /Draft.*Waiting for you/);
+    click(reviewer);
+    await flush();
+    click(root.button("Close tab…"));
+    await flush();
+    assert.ok(root.button("Cancel"));
     // another device takes the view: the send is off, the draft stays
     client.setControlled(false);
     draw();
@@ -361,7 +374,26 @@ test("phone (compact): the pull-up Inspector stays collapsed, leaves the termina
     assert.equal(send().disabled, false, "the send is back");
     click(send());
     await flush();
-    assert.deepEqual(commands, [{ type: "pi_prompt", tab_id: 41, text: "Check Safari too" }], "the reply went to the worker, never the terminal");
+    assert.deepEqual(commands, [{ type: "claude_prompt", tab_id: 41, text: "Check Safari too" }], "the reply went to the worker, never the terminal");
+    assert.equal(root.button("Cancel"), null, "take back drops the old close decision");
+    click(root.button("Close tab…"));
+    await flush();
+    click(root.button("Close tab…"));
+    await flush();
+    assert.deepEqual(commands[1], { type: "close_tab", tab_id: 41 });
+    back();
+    await flush();
+    back();
+    await flush();
+    click(root.all("uit-insp-row").find(e => e.textContent.includes("Background shells")));
+    await flush();
+    click(root.all("uit-insp-row").find(e => e.textContent.includes("zsh")));
+    await flush();
+    assert.match(root.textContent, /Output unavailable/);
+    click(root.button("Open shell"));
+    await flush();
+    assert.deepEqual(commands[2], { type: "focus_tab", tab_id: 9 });
+    assert.equal(term.value, "git rebase -i ma");
   });
   client.stop();
 });

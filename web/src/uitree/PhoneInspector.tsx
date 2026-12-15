@@ -2,7 +2,7 @@
 // composer, in three states the user alone moves between.
 // - collapsed: a dot for an unread update, todo progress, Crew and open question counts;
 // - peek: the latest update, progress and section jumps while the terminal and composer stay usable;
-// - expanded: tasks, the Crew (each worker its own reply box, pause/resume, stop after a confirm),
+// - expanded: tasks, the Crew (each worker its own reply box, optional pause/resume, confirmed tab close),
 //   background shells, mod panels and usage.
 // An incoming update changes what is drawn (the dot, a count) and nothing else: no focus moves, no
 // state opens, nothing reaches the terminal. Replies, answers and pauses go through their own
@@ -13,13 +13,14 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { UiIcon } from "./Renderer.tsx";
-import { groupQuestions, LEVELS, sideDrafts, SideDrafts, summary, type InspectorLevel, type InspectorModel, type Question } from "./inspector.ts";
+import { groupQuestions, LEVELS, sideDrafts, SideDrafts, summary, type InspectorLevel, type InspectorModel, type InspectorWorker, type Question } from "./inspector.ts";
 
 export interface InspectorActions {
   // a reply's outcome, as an answer's: false, {ok: false} or a rejection keeps the draft
   reply(workerId: string, text: string): void | boolean | Promise<boolean | { ok: boolean } | void>;
-  pause(workerId: string, paused: boolean): void;
-  stop(workerId: string): void;
+  pause?(workerId: string, paused: boolean): void;
+  closeTab(workerId: string): void;
+  openShell?(shellId: string): Promise<boolean>;
   // an answer's outcome: false (or {ok: false}, or a rejection) keeps the reply as a draft to send again
   answer(questionId: string, text: string): void | boolean | Promise<boolean | { ok: boolean } | void>;
   readNotes?(): void; // the user opened the updates
@@ -107,7 +108,7 @@ export function PhoneInspector(props: {
   model: InspectorModel;
   actions: InspectorActions;
   canSend?: boolean; // this page has the view (handoff): else replies wait as drafts
-  epoch?: number; // the handoff epoch: a change drops open decisions (a stop confirm, an open question)
+  epoch?: number; // the handoff epoch: a change drops open decisions (a close confirm, an open question)
   panel?: (id: string) => ComponentChildren; // a mod panel's own content
 }) {
   const m = props.model;
@@ -120,16 +121,16 @@ export function PhoneInspector(props: {
   }
   const [level, setLevel] = useState<InspectorLevel>("collapsed");
   const [view, setView] = useState("overview");
-  const [confirmStop, setConfirmStop] = useState("");
+  const [confirmClose, setConfirmClose] = useState("");
   const [questions, setQuestions] = useState<ReturnPoint | null>(null);
   const drag = useRef<{ y: number; id: number } | null>(null);
   const canSend = props.canSend !== false;
   // a new session: its own view (drafts are kept by session anyway)
   useEffect(() => {
     setView("overview");
-    setConfirmStop("");
+    setConfirmClose("");
   }, [m.sessionId]);
-  useEffect(() => setConfirmStop(""), [props.epoch]);
+  useLayoutEffect(() => setConfirmClose(""), [props.epoch, view, canSend]);
 
   const step = (d: number) => {
     const i = Math.max(0, Math.min(2, LEVELS.indexOf(level) + d));
@@ -138,7 +139,8 @@ export function PhoneInspector(props: {
   };
   const open = (v: string) => {
     setView(v);
-    if (level === "collapsed") setLevel("peek");
+    if (v === "questions" || v === "details") setLevel("expanded");
+    else if (level === "collapsed") setLevel("peek");
     if (v === "notes") props.actions.readNotes?.();
   };
   // The header and tab strip open this same tray, never a second Inspector.
@@ -181,37 +183,46 @@ export function PhoneInspector(props: {
     <button type="button" class="uit-insp-row uit-tap" onClick={onClick}>
       {icon ? <UiIcon name={icon} /> : null}
       <span class="uit-grow"><strong class="uit-cut">{title}</strong>{task ? <small class="uit-cut">{task}</small> : null}</span>
-      <small class="uit-cut">{meta}</small>
+      <small>{meta}</small>
       <UiIcon name="chevron_right" />
     </button>
   );
 
+  const crewCount = [s.working && `${s.working} working`, s.waiting && `${s.waiting} waiting`].filter(Boolean).join(" · ") || String(m.crew.length);
+  const crewRows = () => m.crew.map((w) => {
+    const draft = sideDrafts.get(SideDrafts.worker(m.sessionId, w.id));
+    return <div key={w.id}>{row(() => open("worker:" + w.id), w.name, workerLabel[w.state], "crew", [draft && "Draft", w.task].filter(Boolean).join(" · "))}</div>;
+  });
   let body: ComponentChildren = null;
   if (worker) {
     const k = SideDrafts.worker(m.sessionId, worker.id);
+    const paused = worker.state === "paused";
+    const waits = worker.model === "pi" && worker.state === "waiting";
     body = (
       <>
         <div class="uit-insp-worker">
           <b>{worker.task}</b>
-          <small>{worker.model} · {worker.state === "paused" ? "Paused" : worker.state === "stopped" ? "Stopped" : "Working"}</small>
+          <small>{worker.model} · {workerLabel[worker.state]}</small>
         </div>
         {(worker.sent ?? []).map((t, i) => <div key={i} class="uit-insp-sent"><small>To {worker.name}</small>{t}</div>)}
-        <Draft k={k} label={`Reply to ${worker.name}`} placeholder={`Message ${worker.name}…`} send={`Send to ${worker.name}`} disabled={!canSend || worker.state === "stopped"} onSend={async (t) => {
+        <Draft k={k} label={`Reply to ${worker.name}`} placeholder={`Message ${worker.name}…`} send={`Send to ${worker.name}`} disabled={!canSend || worker.state === "stopped" || waits} onSend={async (t) => {
             if ((await taken(() => props.actions.reply(worker.id, t))) && sideDrafts.get(k).trim() === t) sideDrafts.clear(k);
           }} />
-        <small class="uit-insp-private">Only to {worker.name}. Your main prompt won’t change.</small>
+        <small class="uit-insp-private">{waits ? "Reply in the tab before sending another prompt." : worker.state === "stopped" ? "Restart the tab to send a message." : `Only to ${worker.name}. Your main prompt won’t change.`}</small>
         <div class="uit-row-end">
-          <button type="button" class="uit-btn uit-tap" disabled={!canSend || worker.state === "stopped"} onClick={() => props.actions.pause(worker.id, worker.state !== "paused")}>
-            {worker.state === "paused" ? `Resume ${worker.name}` : `Pause ${worker.name}`}
-          </button>
-          {confirmStop === worker.id ? (
-            <span class="uit-confirm" role="group" aria-label={`Stop ${worker.name}?`}>
-              <span>Stop {worker.name}?</span>
-              <button type="button" class="uit-btn danger uit-tap" disabled={!canSend} onClick={() => (setConfirmStop(""), props.actions.stop(worker.id))}>Stop</button>
-              <button type="button" class="uit-btn uit-tap" onClick={() => setConfirmStop("")}>Cancel</button>
+          {props.actions.pause && worker.state !== "stopped" ? (
+            <button type="button" class="uit-btn uit-tap" disabled={!canSend} onClick={() => props.actions.pause?.(worker.id, !paused)}>
+              {paused ? `Resume ${worker.name}` : `Pause ${worker.name}`}
+            </button>
+          ) : null}
+          {worker.pinned ? null : confirmClose === worker.id ? (
+            <span class="uit-confirm" role="group" aria-label={`Close tab… ${worker.name}`}>
+              <span>Close “{worker.name}”? This removes the tab and ends any process running in it.</span>
+              <button type="button" class="uit-btn uit-tap" onClick={() => setConfirmClose("")}>Cancel</button>
+              <button type="button" class="uit-btn danger uit-tap" disabled={!canSend} onClick={() => (setConfirmClose(""), props.actions.closeTab(worker.id))}>Close tab…</button>
             </span>
           ) : (
-            <button type="button" class="uit-btn uit-tap" disabled={!canSend || worker.state === "stopped"} onClick={() => setConfirmStop(worker.id)}>Stop…</button>
+            <button type="button" class="uit-btn danger uit-tap" disabled={!canSend} onClick={() => setConfirmClose(worker.id)}>Close tab…</button>
           )}
         </div>
       </>
@@ -219,8 +230,13 @@ export function PhoneInspector(props: {
   } else if (shell) {
     body = (
       <>
-        <div class="uit-insp-worker"><b>{shell.title}</b><small>{shell.status}</small></div>
-        <pre class="uit-insp-log">{shell.output}</pre>
+        <div class="uit-insp-worker"><b>Process: {shell.status}</b></div>
+        {shell.output?.trim() ? <pre class="uit-insp-log">{shell.output}</pre> : (
+          <p class="uit-muted" role="status">{shell.output === undefined ? "Output unavailable here. View it in the shell tab." : shell.output === null ? "Loading output…" : "No output yet"}</p>
+        )}
+        {props.actions.openShell ? <button type="button" class="uit-btn uit-tap" disabled={!canSend} onClick={async () => {
+          if (await props.actions.openShell?.(shell.id)) step(-2);
+        }}>Open shell</button> : null}
       </>
     );
   } else if (panel) {
@@ -251,7 +267,7 @@ export function PhoneInspector(props: {
       </>
     );
   } else if (view === "crew") {
-    body = m.crew.map((w) => <div key={w.id}>{row(() => open("worker:" + w.id), w.name, crewMeta(m.sessionId, w), "crew", w.task)}</div>);
+    body = crewRows();
   } else if (view === "shells") {
     body = m.shells.map((x) => <div key={x.id}>{row(() => open("shell:" + x.id), x.title, x.status)}</div>);
   } else if (view === "usage") {
@@ -278,8 +294,8 @@ export function PhoneInspector(props: {
             {full && active ? <div class="uit-insp-task">● {active.text}</div> : null}
           </div>
         ) : null}
-        {m.crew.length ? row(() => open("crew"), "Crew", `${s.crew} running`, "crew") : null}
-        {full && m.crew.length ? <div class="uit-insp-inline">{m.crew.map((w) => <div key={w.id}>{row(() => open("worker:" + w.id), w.name, crewMeta(m.sessionId, w), "crew", w.task)}</div>)}</div> : null}
+        {m.crew.length ? row(() => open("crew"), "Crew", crewCount, "crew") : null}
+        {full && m.crew.length ? <div class="uit-insp-inline">{crewRows()}</div> : null}
         {m.shells.length ? row(() => open("shells"), "Background shells", String(m.shells.length), "terminal") : null}
         {full && m.shells.length ? <div class="uit-insp-inline">{m.shells.map((x) => <div key={x.id}>{row(() => open("shell:" + x.id), x.title, x.status)}</div>)}</div> : null}
         {m.panels.map((p) => <div key={p.id}>{row(() => open("panel:" + p.id), p.title, p.meta)}</div>)}
@@ -327,7 +343,7 @@ export function PhoneInspector(props: {
             {!isOpen ? (
               <span class="uit-insp-summary">
                 {s.total ? <span class="uit-insp-chip" aria-label={`Todos ${s.done} of ${s.total}`}><UiIcon name="todo" />{s.done}/{s.total}</span> : null}
-                {m.crew.length ? <span class="uit-insp-chip" aria-label={`Crew ${m.crew.length}`}><UiIcon name="crew" />{m.crew.length}</span> : null}
+                {m.crew.length ? <span class="uit-insp-chip" aria-label={`Crew ${m.crew.length}, ${crewCount}`}><UiIcon name="crew" />{m.crew.length}</span> : null}
                 {s.open ? <span class="uit-insp-chip" aria-label={`${s.open} open questions`}><UiIcon name="question" />{s.open}</span> : null}
                 <UiIcon name="chevron_up" />
               </span>
@@ -365,11 +381,9 @@ export function PhoneInspector(props: {
   );
 }
 
-function crewMeta(session: number, w: { id: string; state: string }): string {
-  if (w.state === "paused") return "Paused";
-  if (w.state === "stopped") return "Stopped";
-  return sideDrafts.get(SideDrafts.worker(session, w.id)) ? "Draft" : "Working";
-}
+const workerLabel: Record<InspectorWorker["state"], string> = {
+  waiting: "Waiting for you", working: "Working", paused: "Paused", stopped: "Stopped", idle: "Idle", error: "Error", unknown: "Unknown",
+};
 
 // The Questions list: from the Bridge (sessionId null: every session) or a session's header or
 // Inspector (scoped, widened on request). Answers go through each question's own action; the list
@@ -475,7 +489,7 @@ export function QuestionsSheet(props: {
         ) : (
           <>
             <div class="uit-row" role="tablist" aria-label="Questions">
-              <button type="button" role="tab" class="uit-chip" aria-selected={!answeredTab} onClick={() => setAnsweredTab(false)}>Open · {g.waiting.length + g.continues.length}</button>
+              <button type="button" role="tab" class="uit-chip" aria-selected={!answeredTab} onClick={() => setAnsweredTab(false)}>Open · {g.waiting.length + g.continues.length + g.unknown.length}</button>
               <button type="button" role="tab" class="uit-chip" aria-selected={answeredTab} onClick={() => setAnsweredTab(true)}>Answered · {g.answered.length}</button>
             </div>
             {props.sessionId !== null ? (
@@ -486,8 +500,8 @@ export function QuestionsSheet(props: {
             ) : null}
             {answeredTab
               ? section("Answered", g.answered) ?? <p class="uit-muted">No answers here yet.</p>
-              : g.waiting.length + g.continues.length
-                ? [section("Waiting for you", g.waiting), section("Work continues", g.continues)]
+              : g.waiting.length + g.continues.length + g.unknown.length
+                ? [section("Waiting for you", g.waiting), section("Work continues", g.continues), section("Other questions", g.unknown)]
                 : <p class="uit-muted">No open questions.</p>}
           </>
         )}

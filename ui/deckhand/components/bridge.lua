@@ -82,7 +82,7 @@ return ui.component{
 		if p.needing > 0 then
 			c[#c + 1] = ui.button{key = "next", label = "Next", h = 22, on_press = deck.act("next_needing_you")}
 		end
-		return ui.column{key = "bridge", role = "navigation",
+		return ui.column{key = "bridge", role = "navigation", w = "grow",
 			header(p), ui.separator{key = "header_line"},
 			ui.row{key = "primary", pad = {12, 12, 10, 12}, gap = 8,
 				ui.button{key = "open:picker", label = "New…", icon = "plus", grow = 1, h = 32, justify = "center",

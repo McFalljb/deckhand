@@ -560,7 +560,7 @@ return ui.component{
 		local query = p.query or st.query
 		if not st.collapsed then n = n + library(p, st, query, kids) end
 		local open = not st.collapsed
-		return ui.focus_group{key = "sidebar", nav = "vertical", grow = 1, role = "navigation",
+		return ui.focus_group{key = "sidebar", nav = "vertical", grow = 1, w = "grow", role = "navigation",
 			st.collapsed and ui.use("deckhand.bridge", {key = "session_keys"}) or false,
 			open and ui.row{key = "search", pad = {0, 12, 8, 12},
 				ui.field{key = "filter", icon = "search", w = "grow", h = 33, value = query, placeholder = "Find projects and sessions",

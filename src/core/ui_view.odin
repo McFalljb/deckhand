@@ -225,7 +225,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	// A remote device sees the same focus as if this Mac's local IDE
 	// session were absent. Keep its tab and session IDs out of commands too.
 	current := s.current_session
-	if !paths && current != 0 && (selector == "sessions" || selector == "tabs" || selector == "status" || selector == "actions") && files_workspace(s) != "" do current = 0
+	if !paths && current != 0 && (selector == "sessions" || selector == "tabs" || selector == "status" || selector == "desk" || selector == "actions") && files_workspace(s) != "" do current = 0
 	entry, stamp, history := uv_inputs(s, selector, scope, cp, current)
 	if entry != nil && entry.hash != 0 && entry.stamp == stamp {
 		when TEST_HOOKS && ODIN_TEST do ui_view_cache_check(s, selector, scope, cp, entry)

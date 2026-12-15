@@ -36,6 +36,7 @@ KNOWN = {
     "CLAUDE_CODE_PROJECT_DIR_NAME",  # Claude Code's own (the user's env): how it names project folders
     "CODEX_HOME",  # Codex's own (the user's env, as tabs get it): its folder, which the credential guard refuses (codex.odin)
     "COPILOT_HOME",  # Copilot CLI's own (the user's env, as tabs get it): its folder, which the credential guard refuses (copilot.odin)
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES",  # git's own (the user's env): git_toplevel_fast defers to `git` when set (fs_model.odin)
     "NVM_DIR", "FNM_DIR",  # nvm's and fnm's folders as tabs get them: harness binaries looked for there by stat (harness.odin)
     "CFFIXED_USER_HOME",  # browser.odin: only a test-mode check that the scene set it
     "DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_MOD_TOKEN", "DECKHAND_CLAUDE_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST", "DECKHAND_COPILOT_SESSION",  # the CLIs' transport & harness hook guards

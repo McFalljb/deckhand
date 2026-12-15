@@ -590,7 +590,8 @@ workspace_projection_identity :: proc(t: ^testing.T) {
 			}
 			for i in 0 ..< 3 {
 				web := i != 2
-				allow(t, &before, fmt.tprintf("%d:status", i), `,"session_project":1`, web ? `,"session_project":0,"workspace_at_mac":true` : `,"session_project":0`)
+				// desk is status without the overlay focus fields (ui_view.odin), so it parks the same way
+				for view in ([]string{"status", "desk"}) do allow(t, &before, fmt.tprintf("%d:%s", i, view), `,"session_project":1`, web ? `,"session_project":0,"workspace_at_mac":true` : `,"session_project":0`)
 				allow(t, &before, fmt.tprintf("%d:tabs", i), `,"project_sessions":1,"project_jobs":0,"project_tools":0`, "")
 				if web {
 					allow(t, &before, fmt.tprintf("%d:files", i), `,"branch":"main"`, "")

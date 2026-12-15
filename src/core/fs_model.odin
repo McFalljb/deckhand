@@ -193,8 +193,8 @@ fs_base_roots :: proc() -> []string {
 		if p.missing && !os.exists(p.cwd) do continue
 		add(&out, &seen, p.cwd)
 	}
-	for s in state.open_sessions {
-		if s.home || s.machine != 0 do continue
+	for &s in state.open_sessions {
+		if s.home || s.machine != 0 || files_ad_hoc(&s) do continue
 		add(&out, &seen, s.cwd)
 	}
 	return out[:]
@@ -209,6 +209,12 @@ fs_roots_for :: proc(caller: Caller, allow_home_read := false) -> []string {
 	base := fs_roots()
 	extra := ""
 	if fs_user_here(caller) {
+		if root := files_workspace(&state); root != "" && list_index(base, root) < 0 {
+			local := make([dynamic]string, context.temp_allocator)
+			append(&local, ..base)
+			append(&local, root)
+			base = local[:]
+		}
 		extra = home_files_dir()
 	} else if caller.kind == .UI && caller_from_web(caller) {
 		dir, is_main := home_files_dir_info()

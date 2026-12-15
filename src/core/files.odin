@@ -81,11 +81,19 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 			}
 		}
 		if !left_atlas && state.layout.left_tab == tab && (state.layout.left_open || c.keep_layout) do return {ok = true}, false
-		if state.layout.left_tab != .Sessions && tab != .Sessions && state.layout.left_tab != tab && state.files.filter != "" {
-			// between the two trees the filter starts over: it was typed for the other one (they share the field)
-			delete(state.files.filter)
-			state.files.filter = ""
-			files_state_gen += 1
+		// IDE document focus must not replace the terminal the user left in
+		// Session. A closed/moved tab is simply absent from this session.
+		if s := cur(); caller.kind == .UI && s != nil && s.machine == 0 && !s.home && s.agent != .Files && tab != state.layout.left_tab {
+			if state.layout.left_tab == .Sessions do s.session_tab = s.active_tab
+			if active := session_focused_tab(s); active != nil {
+				#partial switch _ in active.kind {
+				case Editor_Tab, Markdown_Tab:
+					if state.layout.left_tab == .Files do s.editor_tab = active.id
+					if tab == .Sessions && s.session_tab != 0 do session_show_tab(s, s.session_tab)
+				case:
+					if tab == .Files && s.editor_tab != 0 do session_show_tab(s, s.editor_tab)
+				}
+			}
 		}
 		state.layout.left_tab = tab
 		if !c.keep_layout do state.layout.left_open = true // the tab must show
@@ -284,6 +292,7 @@ files_expanded_dirs :: proc(root: string) -> []string {
 // selected project's ("" = none). Real path. A project selected after the session was shown
 // wins (files_tree_follows_session, files_session.odin).
 files_base :: proc() -> string {
+	if root := files_workspace(&state); root != "" do return root
 	if cs := cur(); cs != nil && files_tree_follows_session(cs) {
 		if cs.home {
 			if hf := home_files_dir(); hf != "" do return fs_real(hf)

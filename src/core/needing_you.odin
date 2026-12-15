@@ -139,6 +139,7 @@ attention_rows :: proc(deck := false) -> []Attention_Row {
 	out := make([dynamic]Attention_Row, context.temp_allocator)
 	words := filter_words()
 	shown :: proc(s: ^Open_Session, words: []string, deck: bool) -> bool {
+		if files_ad_hoc(s) do return false
 		if deck do return needing_machine_ok(s.machine, false)
 		return open_row_shown(s, words)
 	}

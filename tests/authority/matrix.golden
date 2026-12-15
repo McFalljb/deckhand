@@ -516,6 +516,7 @@ grant_revoke                                 user          Y  .   Y   .   .     
 grant_narrow                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 grant_undo_group                             user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 job_owner_reassign                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+open_workspace                               user_here     Y  .   .   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: memory_cross_project false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script

@@ -1218,6 +1218,14 @@ file_open_target :: proc(caller: Caller, session: u64, path: string) -> (s: ^Ope
 	case .File, .Other: // other kinds open as a tab that says why
 	}
 	if create {
+		if fs_user_here(caller) && session == 0 {
+			if root := files_workspace(&state); root != "" && within(fs_real(p), root) {
+				if s != nil do return s, p, nil, ""
+				workspace := new(Project, context.temp_allocator)
+				workspace.cwd = root
+				return nil, p, workspace, ""
+			}
+		}
 		fp := file_project(p)
 		if fp == nil && s == nil do return nil, "", nil, no_session_for_file(p)
 		// a file the session's folder, project or tree holds (a nested project, a worktree inside

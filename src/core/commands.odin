@@ -1149,6 +1149,7 @@ Command :: union {
 	Grant_Undo_Group,
 	// W11: a job's owner only (jobs.odin)
 	Job_Owner_Reassign,
+	Open_Workspace, // a local IDE folder or file (files_session.odin)
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1166,7 +1167,7 @@ settings_focus :: proc(widget: string) -> bool {
 
 FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_tools", "settings_crew", "settings_mods", "settings_instructions", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt", "atlas", "edit_ui", "picker", "fleet", "usage", "dry_dock",
 	"palette:open_file",
-	"settings:claude_default_flags", "settings:codex_default_flags", "settings:agy_default_flags", "settings:copilot_default_flags", "settings:pi_default_flags", "settings:review_model", "settings:investigator_model", "settings:machine_add", "settings:machines", "settings:chats_dir", "settings:main_folder", "settings:claude_accounts", "settings:codex_accounts", "settings:agy_accounts",
+	"settings:project_files", "settings:claude_default_flags", "settings:codex_default_flags", "settings:agy_default_flags", "settings:copilot_default_flags", "settings:pi_default_flags", "settings:review_model", "settings:investigator_model", "settings:machine_add", "settings:machines", "settings:chats_dir", "settings:main_folder", "settings:claude_accounts", "settings:codex_accounts", "settings:agy_accounts",
 	"atlas:chat", "atlas:inbox", "atlas:memory", "atlas:insights", "atlas:log",
 	"picker:new_chat", "picker:new_session", "picker:new_session_flags", "picker:new_claude_tab_flags", "picker:new_codex_tab_flags", "picker:new_agy_tab_flags", "picker:new_copilot_tab_flags", "picker:add_project", "picker:rename_project",
 	"jobs:new",
@@ -1414,6 +1415,8 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false // a browser: no User_Here but view state (web.odin)
 	#partial switch _ in cmd {
+	case Open_Workspace:
+		return fs_user_here(caller)
 	case Pi_Session_Update, Pi_Status_Update:
 		if pi_report_refused(caller) do return false
 	case Loop_Finding_Fix, Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm:
@@ -1587,6 +1590,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			inject_at(&state.projects, 0, Project{id = new_id(), cwd = cwd, label = short_label(cwd), added = time.now(), missing = !os.exists(cwd), repo = is_repo_root(cwd)}) // label may be cwd itself
 			p = &state.projects[0]
 		}
+		if fs_user_here(caller) {
+			list_remove(&state.files.recent_folders, p.cwd)
+			for &s in state.open_sessions do if files_ad_hoc(&s) && s.cwd == p.cwd do s.project_id = p.id
+		}
 		p.by_hand = true // a top-level row (project_tidy.odin)
 		list_remove(&state.sidebar.hidden_projects, p.cwd) // adding it again shows it
 		if i := forgotten_index(p.cwd); i >= 0 { 	// and lists it while its folder is missing (project_tidy.odin)
@@ -1663,6 +1670,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if state.home != 0 && state.current_session == state.home && !caller_is_user(caller) do return fail(HOME_CALLER_REFUSED), false
 		revealed := caller.kind == .UI && (state.focus_widget == "atlas" || state.layout.left_tab != .Sessions)
 		if revealed {
+			state.files.standalone = false
 			if state.focus_widget == "atlas" do state.focus_widget = ""
 			state.layout.left_tab = .Sessions
 		}
@@ -2908,6 +2916,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return tab_host_apply(cmd, caller, request_id) // editor: the window hosts it (tabhost_route.odin)
 	case Doc_Open, Doc_Edit, Doc_Save, Doc_Reload, Doc_Keep, Doc_Compare, Doc_Undo, Doc_Redo, Doc_Close, Doc_Recover:
 		return doc_apply(cmd, caller) // the core's documents (doc_service.odin)
+	case Open_Workspace:
+		return open_workspace(c, caller, request_id)
 	case Set_Left_Tab, Files_Expand, Files_Collapse_All, Files_Reveal, Set_Files_Filter, Set_Files_Hide_Ignored:
 		return files_apply(cmd, caller)
 	case List_Worktrees, Files_Set_Root, Worktree_Cleanup, Worktree_Cleanup_Done, Worktrees_Done:
@@ -3702,8 +3712,9 @@ new_uuid :: proc() -> string {
 
 // ---- helpers (only called from run_command) ----
 
-@(private = "file")
+@(private = "package")
 select_project :: proc(p: Project) {
+	state.files.standalone = false
 	state.selected_project = p.id
 	if p.dir != "" do scan_sessions(p)
 	else do clear(&state.sessions)
@@ -3772,6 +3783,7 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	// inside the window's last centre (tab_rect, panes.odin)
 	if id != state.current_session do if s := find_session(id); s != nil do for &p in s.panes do p.rect, p.frame = {}, {}
 	state.current_session = id
+	state.files.standalone = false
 	sync_home_open()
 	state.shown_before = 0 // a session on screen: the Deck view's is over (Show_No_Session)
 	if s := find_session(id); s != nil {

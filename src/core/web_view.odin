@@ -327,6 +327,7 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 
 	// ---- webo:<id>: an open session's title row ----
 	for &s in state.open_sessions {
+		if files_ad_hoc(&s) do continue
 		b = strings.builder_make(context.temp_allocator)
 		if s.home {
 			strings.write_string(&b, `{"title":`)
@@ -357,6 +358,7 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 
 	// ---- webst:<id>: an open session's status marks (each tab's, and which one its row shows) ----
 	for &s in state.open_sessions {
+		if files_ad_hoc(&s) do continue
 		b = strings.builder_make(context.temp_allocator)
 		_, from := session_row_status(&s)
 		fmt.sbprintf(&b, `{{"from":%d,"tabs":{{`, from != nil ? from.id : 0)

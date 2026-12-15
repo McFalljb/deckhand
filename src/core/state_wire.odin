@@ -147,11 +147,41 @@ state_sent_free :: proc(s: ^State_Sent) {
 
 // Every section of s as (name, JSON), in order: the fixed ones, then each open session's tabs
 // and panes, then each tab's panels (temp allocator).
-state_sections :: proc(s: ^State) -> [dynamic][2]string {
+state_sections :: proc(source: ^State) -> [dynamic][2]string {
+	s := source
+	linked := source == &state && (window_link_hub() || window_link_web())
+	// Ad-hoc folders are local UI choices, not projects mirrored to a hub.
+	// Omit their file tabs and paths without mutating the owner's session.
+	local: State
+	if linked {
+		roots := make([dynamic]string, context.temp_allocator)
+		append(&roots, ..s.files.recent_folders[:])
+		for &os in s.open_sessions do if files_ad_hoc(&os) do append(&roots, os.cwd)
+		if len(roots) > 0 {
+			local = s^
+			local.files.recent_folders, local.files.standalone, local.files.back_session = {}, false, 0
+			local.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+			for &os in s.open_sessions {
+				if files_ad_hoc(&os) {
+					if os.id == s.current_session do local.current_session = 0
+					if os.id == s.shown_before do local.shown_before = 0
+				} else do append(&local.open_sessions, os)
+			}
+			local.files.expanded = make([dynamic]Files_Root, context.temp_allocator)
+			for &r in s.files.expanded do if list_index(roots[:], r.root) < 0 do append(&local.files.expanded, r)
+			local.docs = make([dynamic]Doc_Row, context.temp_allocator)
+			for &d in s.docs {
+				private := false
+				for root in roots do if within(d.path, root) do private = true
+				if !private do append(&local.docs, d)
+			}
+			s = &local
+		}
+	}
 	out := make([dynamic][2]string, context.temp_allocator)
 	for sec in STATE_SECTIONS {
 		b := strings.builder_make(context.temp_allocator)
-		if sec.name == "settings" && s == &state && (window_link_hub() || window_link_web()) {
+		if sec.name == "settings" && linked {
 			// the default flags (harness_flags.odin) are this Mac's window's only: a hub's or a
 			// browser's stream gets them blank (they may hold a secret)
 			saved := s.settings.harness_flags
@@ -161,7 +191,7 @@ state_sections :: proc(s: ^State) -> [dynamic][2]string {
 			append(&out, [2]string{sec.name, strings.to_string(b)})
 			continue
 		}
-		if sec.name == "dry_docks" && s == &state && (window_link_hub() || window_link_web()) {
+		if sec.name == "dry_docks" && linked {
 			// Dry Docks' paths are this Mac's window's only (dry_dock.odin): a hub's or a
 			// browser's stream gets them blank
 			saved_docks, saved_recipes := s.dry_docks, s.dock_recipes
@@ -215,7 +245,7 @@ state_sections :: proc(s: ^State) -> [dynamic][2]string {
 		}
 	}
 	// a browser's views, computed from State (web_view.odin): only a web link gets them
-	if s == &state && window_link_web() {
+	if source == &state && window_link_web() {
 		append(&out, ..web_view_cached(out[:])) // keyed by the whole sections (the tree's order uses project times)
 		for &x in out do if x[0] == "projects" do x[1] = web_projects_json() // then what the page reads of them (web_view.odin)
 	}

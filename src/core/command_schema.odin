@@ -359,6 +359,7 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "pi_reload_all", data_schema = `{"type":"object","properties":{"reloading":{"type":"array","items":{"type":"integer","minimum":0}},"queued":{"type":"array","items":{"type":"integer","minimum":0}},"no_bridge":{"type":"array","items":{"type":"integer","minimum":0}}}}`},
 	{type = "pi_restart_updated", data_schema = `{"type":"object","properties":{"restarting":{"type":"array","items":{"type":"integer","minimum":0}},"queued":{"type":"array","items":{"type":"integer","minimum":0}},"no_bridge":{"type":"array","items":{"type":"integer","minimum":0}}}}`},
 	{type = "claude_restart_changed", data_schema = `{"type":"object","properties":{"restarting":{"type":"array","items":{"type":"integer","minimum":0}},"queued":{"type":"array","items":{"type":"integer","minimum":0}},"no_session":{"type":"array","items":{"type":"integer","minimum":0}}}}`},
+	{type = "open_workspace", created_id = true},
 	{type = "open_file", created_id = true, data_schema = `{"type":"object","properties":{"refused":{"type":"string"}}}`},
 	{type = "editor_state", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"dirty":{"type":"boolean"},"line":{"type":"integer","minimum":1},"col":{"type":"integer","minimum":1},"language":{"type":"string"},"line_ending":{"type":"string"},"disk":{"type":"string"}}}`},
 	{type = "diff_file", created_id = true},

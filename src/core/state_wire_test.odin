@@ -769,3 +769,32 @@ state_wire_dry_docks_paths_window_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, section(), window)
 	testing.expect_value(t, state.dry_docks[0].resources[0].source_path, SECRET + "/api")
 }
+
+// Local workspace choices and their Files tabs are never a hub/browser's
+// project paths. A handoff must leave the native buffers untouched.
+@(test)
+state_wire_workspace_is_local :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	ROOT :: "/local/sketch"
+	append(&state.files.recent_folders, strings.clone(ROOT))
+	append(&state.files.expanded, Files_Root{root = strings.clone(ROOT)})
+	s := Open_Session{id = 10, agent = .Files, cwd = strings.clone(ROOT), active_tab = 11}
+	append(&s.tabs, Tab{id = 11, kind = Editor_Tab{path = strings.clone(ROOT + "/code")}})
+	append(&state.open_sessions, s)
+	append(&state.docs, Doc_Row{id = 12, path = strings.clone(ROOT + "/code")})
+	state.current_session = s.id
+	local := state_full_json(&state)
+	testing.expect(t, strings.contains(local, ROOT))
+	when TEST_HOOKS {
+		web, hub := Window_Link{web = true}, Window_Link{hub = true}
+		for link in ([]^Window_Link{&web, &hub}) {
+			old := window_link_swap_for_test(link)
+			remote := state_sections(&state)
+			full := state_full_json(&state)
+			window_link_swap_for_test(old)
+			testing.expect(t, !strings.contains(full, ROOT), "no path on the linked stream")
+			for x in remote do testing.expectf(t, !strings.contains(x[1], ROOT), "no path in %s on the linked stream", x[0])
+		}
+	}
+	testing.expect_value(t, state_full_json(&state), local)
+}

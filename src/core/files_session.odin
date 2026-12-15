@@ -17,6 +17,72 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
+Open_Workspace :: struct {path: string `cmd:"log=len"`}
+RECENT_FOLDERS_MAX :: 12
+
+// A folder only acquires a Files session when its first document opens. The
+// session has no project id until the user explicitly promotes the folder.
+files_ad_hoc :: proc(s: ^Open_Session) -> bool {
+	return s != nil && s.agent == .Files && s.machine == 0 && s.project_id == 0
+}
+
+files_workspace :: proc(s: ^State) -> string {
+	if s.current_session == 0 {
+		if s.files.standalone && len(s.files.recent_folders) > 0 do return s.files.recent_folders[0]
+	} else do for &os in s.open_sessions do if os.id == s.current_session && files_ad_hoc(&os) do return os.cwd
+	return ""
+}
+
+workspace_path :: proc(path: string) -> (root, file, why: string) {
+	if !filepath.is_abs(path) || one_line(path, context.temp_allocator) != path do return "", "", "Choose an absolute folder or file path"
+	incomplete := false
+	real := fs_real_resolve(path, context.temp_allocator, &incomplete)
+	if incomplete do return "", "", "Cannot resolve the workspace path"
+	if fs_credential_named(path) || fs_credential_named(real) do return "", "", CREDENTIAL_REFUSED
+	switch path_kind(real) {
+	case .Dir: root = real
+	case .File: root, file = filepath.dir(real), real
+	case .Missing, .Other: return "", "", "Choose an existing folder or regular file"
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+	if root == "/" || (home != "" && within(fs_real(home), root)) do return "", "", "Choose a folder below your home folder or another workspace"
+	if fs_credential_place(root) do return "", "", CREDENTIAL_PLACE_REFUSED
+	if err := account_holding_why(root); err != "" do return "", "", err
+	return
+}
+
+remember_workspace :: proc(root: string) {
+	recent := &state.files.recent_folders
+	list_remove(recent, root)
+	inject_at(recent, 0, strings.clone(root))
+	if len(recent) > RECENT_FOLDERS_MAX do delete(pop(recent))
+	assert(len(recent) <= RECENT_FOLDERS_MAX && recent[0] == root)
+}
+
+open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (Result, bool) {
+	root, file, why := workspace_path(c.path)
+	if why != "" do return fail(why), false
+	if file != "" && !tab_host_up() do return no_window(), false
+	id: u64
+	if p := project_by_cwd(root); p != nil {
+		select_project(p^)
+		if s := files_session_of(p.id); s != nil do id = s.id
+		if s := cur(); s != nil && s.project_id == p.id && s.cwd == root do id = s.id
+	} else {
+		if files_workspace(&state) == "" do state.files.back_session = state.current_session
+		remember_workspace(root)
+		if s := files_session_of(0, root); s != nil do id = s.id
+	}
+	focus_session(id, caller)
+	state.files.standalone = id == 0 && project_by_cwd(root) == nil
+	state.layout.left_tab, state.focus_widget = .Files, ""
+	if file != "" {
+		r, _ := tab_host_apply(Open_File{path = file}, caller, request_id)
+		return r, true
+	}
+	return {ok = true}, true
+}
+
 // Which the Files tree shows: what the user did last, showing a session (it shows that session's
 // folder) or selecting a project in the sidebar (that project's, while a session of another
 // project stays on screen). Seen from State as it changes (the current session and when it was
@@ -110,14 +176,14 @@ file_project :: proc(path: string) -> ^Project {
 }
 
 // The project's Files session, nil = none.
-files_session_of :: proc(project_id: u64) -> ^Open_Session {
-	for &s in state.open_sessions do if s.agent == .Files && s.machine == 0 && s.project_id == project_id do return &s
+files_session_of :: proc(project_id: u64, folder := "") -> ^Open_Session {
+	for &s in state.open_sessions do if s.agent == .Files && s.machine == 0 && s.project_id == project_id && (project_id != 0 || s.cwd == folder) do return &s
 	return nil
 }
 
 // The project's Files session, made (empty, not current) when there is none.
 files_session_ensure :: proc(p: ^Project) -> ^Open_Session {
-	if s := files_session_of(p.id); s != nil do return s
+	if s := files_session_of(p.id, p.cwd); s != nil do return s
 	// no pane until its first tab (pane_add_tab makes it): a session without panes is whole
 	s := Open_Session{id = new_id(), agent = .Files, project_id = p.id, cwd = strings.clone(p.cwd)}
 	append(&state.open_sessions, s)

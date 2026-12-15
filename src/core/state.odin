@@ -248,6 +248,7 @@ Open_Session :: struct {
 	project_id:    u64,
 	cwd:           string,
 	tabs:          [dynamic]Tab, // the main tab (pi, or Claude's) is always tabs[0]
+	session_tab, editor_tab: u64, // last focused tabs in Session and IDE (runtime only)
 	active_tab:    u64, // tab id: always the focused pane's active tab (a mirror kept by panes.odin)
 	missing:       bool, // restored, but its session file or cwd is gone: shown "gone", never started
 	restored:      bool, // came from the saved workspace: kept in it even while gone
@@ -296,6 +297,7 @@ Left_Tab :: enum {
 	Docks, // Dry Docks yard
 	Inventory, // tools across workspaces
 	All_Jobs, // jobs across workspaces
+	Project_Settings, // project-specific settings, not the global Settings sheet
 }
 
 // The Files tab (files.odin): which folders are expanded, per tree root
@@ -313,6 +315,9 @@ Files_Checkout :: struct {
 	path: string, // the checkout's top folder (real path)
 }
 Files_State :: struct {
+	recent_folders: [dynamic]string, // local ad-hoc roots, newest first; never a filesystem grant
+	standalone: bool, // no session yet: show recent_folders[0] in the IDE
+	back_session: u64, // the session before Open folder (not persisted)
 	expanded:  [dynamic]Files_Root, // at most FILES_ROOTS_MAX, least recently used dropped
 	filter:    string, // fuzzy words matched against paths (not saved)
 	checkouts: [dynamic]Files_Checkout, // at most FILES_ROOTS_MAX, most recent first

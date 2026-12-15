@@ -619,7 +619,7 @@ sidebar_open :: proc() -> []^Open_Session {
 	rows := make([dynamic]^Open_Session, context.temp_allocator)
 	words := filter_words()
 	for &s in state.open_sessions {
-		if s.home || s.machine != 0 do continue // another machine's: under its name (machine_sessions)
+		if s.home || s.machine != 0 || files_ad_hoc(&s) do continue // another machine's: under its name (machine_sessions)
 		if open_row_shown(&s, words) do append(&rows, &s)
 	}
 	open_order(rows[:])
@@ -631,7 +631,7 @@ sidebar_open :: proc() -> []^Open_Session {
 sidebar_open_all :: proc() -> []^Open_Session {
 	rows := make([dynamic]^Open_Session, context.temp_allocator)
 	for &s in state.open_sessions {
-		if s.home || s.machine != 0 do continue
+		if s.home || s.machine != 0 || files_ad_hoc(&s) do continue
 		if session_quick_status(&s) != .Waiting && !state.sidebar.show_hidden && len(state.mod_styles) > 0 {
 			sid_str := fmt.tprintf("%d", s.id)
 			if mod_style_effective_hidden("session", sid_str, &s) ||

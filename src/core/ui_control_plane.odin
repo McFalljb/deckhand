@@ -55,6 +55,7 @@ Ui_Cp_Harness :: struct {
 	signed_out:      bool, // Codex: `codex login status` said signed out
 	accounts:        []string, // labels only: never a folder, never an account hash
 	chosen:          string, // the label of the account new tabs start with ("" = none)
+	project_account: string, // configured account most recently used here, label only
 	shell_account:   string, // the environment's account stays even when another is chosen
 	agy_accounts:    []Agy_Account, // stable names and removal restrictions for local Settings
 }
@@ -272,11 +273,11 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	if prev_memo == nil do fs_real_memo = &memo
 	defer fs_real_memo = prev_memo
 	cp.gathered = true
-	cp.harnesses = ui_cp_harnesses()
+	project, harness := ui_control_plane_focus(&state)
+	cp.harnesses = ui_cp_harnesses(find_project(project))
 	cp.pi_extensions = pi_integration_optional()
 	cp.undo_change, cp.undo_area = ui_control_plane_undo.change_id, ui_control_plane_undo.area
 	// the focused project and harness
-	project, harness := ui_control_plane_focus(&state)
 	if project != 0 {
 		if ws, err := catalog_workspace_key(project); err == "" && ws != "" {
 			cp.project, cp.workspace, cp.has_project = project, ws, true
@@ -339,6 +340,10 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 		if os_.id != s.current_session do continue
 		project = os_.project_id
 		if t := session_focused_tab(&os_); t != nil {
+			// IDE focus is a document, not a change of project harness.
+			if s.layout.left_tab != .Sessions && os_.session_tab != 0 {
+				for &x in os_.tabs do if x.id == os_.session_tab do t = &x
+			}
 			#partial switch _ in t.kind {
 			case Pi_Tab, Claude_Tab:
 				harness = enum_wire_name(tab_harness(t^))
@@ -346,11 +351,12 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 		}
 		return
 	}
+	if !s.files.standalone do project = s.selected_project
 	return
 }
 
 @(private = "file")
-ui_cp_harnesses :: proc() -> []Ui_Cp_Harness {
+ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 	out := make([]Ui_Cp_Harness, len(Harness), context.temp_allocator)
 	for h in Harness {
 		x := &out[int(h)]
@@ -387,6 +393,7 @@ ui_cp_harnesses :: proc() -> []Ui_Cp_Harness {
 			}
 		}
 		if h == .Codex do x.signed_out = codex_login_state() == .Signed_Out
+		accts: []Claude_Account
 		if h == .Agy {
 			x.agy_accounts = agy_accounts()
 			x.accounts = make([]string, len(x.agy_accounts), context.temp_allocator)
@@ -396,7 +403,7 @@ ui_cp_harnesses :: proc() -> []Ui_Cp_Harness {
 				if a.source == .Default do x.shell_account = a.label
 			}
 		} else if h == .Claude || h == .Codex {
-			accts := claude_accounts(h)
+			accts = claude_accounts(h)
 			labels := make([]string, len(accts), context.temp_allocator)
 			for a, i in accts {
 				labels[i] = strings.clone(a.label, context.temp_allocator)
@@ -404,6 +411,19 @@ ui_cp_harnesses :: proc() -> []Ui_Cp_Harness {
 				if a.default do x.shell_account = labels[i]
 			}
 			x.accounts = labels
+		}
+		// Match the first still-configured project account (claude_account_pick)
+		// against the label inventory already read above, without another scan.
+		if project != nil && project.machine == 0 && len(x.accounts) > 0 {
+			for &r in state.claude_history {
+				if r.harness != h || r.project != project.cwd || r.account == "" do continue
+				if h == .Agy {
+					for a in x.agy_accounts do if a.dir == r.account do x.project_account = a.label
+				} else {
+					for a in accts do if a.dir == r.account do x.project_account = a.label
+				}
+				if x.project_account != "" do break
+			}
 		}
 	}
 	return out

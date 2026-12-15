@@ -725,3 +725,92 @@ files_hide_ignored_more_count :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Set_Files_Hide_Ignored{hide = true}, {kind = .UI}).ok)
 	testing.expect_value(t, more(core.files_rows(dir)), 5)
 }
+
+// An explicit workspace must never turn into a registered project, a shared
+// filesystem root, or an agent session. Promotion is the existing Add Project.
+@(test)
+files_open_workspace :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fsetup()
+	state.projects = {}
+	state.open_sessions, state.current_session = {}, 0
+	me := core.Caller{kind = .UI}
+	open :: proc(path: string, caller: core.Caller) -> core.Result {
+		cmd, why := core.parse_command(fmt.tprintf(`{{"type":"open_workspace","path":%q}}`, path), context.temp_allocator)
+		if why != "" do return {error = why}
+		return core.run_command(cmd, caller)
+	}
+	for caller in ([]core.Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Script}, {kind = .Control}}) {
+		testing.expect(t, !open(dir, caller).ok)
+	}
+	for path in ([]string{"/", os.get_env("HOME", context.temp_allocator), "relative", fmt.tprintf("%s/missing", dir)}) do testing.expect(t, !open(path, me).ok)
+	testing.expect_value(t, state.layout.left_tab, core.Left_Tab.Sessions)
+	for i in 0 ..< 14 {
+		root := fmt.tprintf("%s/test-%d", dir, i)
+		fwrite(root, "example.txt", "Hello")
+		if r := open(root, me); !testing.expect(t, r.ok, r.error) do return
+		testing.expect_value(t, core.uv_files_root(state), root)
+		testing.expect_value(t, state.layout.left_tab, core.Left_Tab.Files)
+	}
+	root := fmt.tprintf("%s/test-5", dir)
+	path := fmt.tprintf("%s/example.txt", root)
+	r := open(path, me)
+	if !testing.expect(t, r.ok && core.cur() != nil, r.error) do return
+	testing.expect_value(t, len(state.projects), 0)
+	testing.expect_value(t, core.cur().agent, core.Session_Agent.Files)
+	testing.expect_value(t, core.cur().project_id, u64(0))
+	testing.expect_value(t, core.cur().cwd, root)
+	testing.expect_value(t, len(core.cur().tabs), 1)
+	testing.expect(t, open(root, me).ok)
+	testing.expect_value(t, len(core.cur().tabs), 1)
+	for caller in ([]core.Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Script}}) {
+		_, _, err := core.fs_check(path, caller)
+		testing.expect(t, err != "")
+	}
+	_, _, err := core.fs_check(path, me)
+	testing.expect_value(t, err, "")
+	sessions, _ := core.ui_view_json(state, "sessions", {})
+	testing.expect_value(t, core.json_path(sessions, "open.#"), "0")
+	for web in ([]bool{false, true}) {
+		ws, _ := core.ui_view_json(state, "workspaces", {web = web})
+		testing.expect_value(t, core.json_path(ws, "recent_folders.#"), "12")
+		testing.expect_value(t, core.json_path(ws, "recent_folders.0.label"), "test-5")
+		testing.expect_value(t, strings.contains(ws, root), !web)
+	}
+	saved := strings.clone(core.workspace_json(), context.temp_allocator)
+	testing.expect(t, core.run_command(core.Add_Project{cwd = root}, me).ok)
+	testing.expect_value(t, len(state.projects), 1)
+	testing.expect_value(t, core.cur().project_id, state.projects[0].id)
+	ws, _ := core.ui_view_json(state, "workspaces", {})
+	testing.expect_value(t, core.json_path(ws, "recent_folders.#"), "11")
+	state^ = {}
+	testing.expect_value(t, core.workspace_restore(saved), "")
+	ws, _ = core.ui_view_json(state, "workspaces", {})
+	testing.expect_value(t, core.json_path(ws, "recent_folders.#"), "12")
+	testing.expect_value(t, core.json_path(ws, "recent_folders.0.path"), root)
+	testing.expect_value(t, len(state.projects), 0)
+}
+
+@(test)
+files_project_tabs :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fsetup()
+	fwrite(dir, "draft.txt", "draft")
+	agent := core.cur().active_tab
+	me := core.Caller{kind = .UI}
+	testing.expect(t, core.run_command(core.Set_Files_Filter{text = "needle"}, me).ok)
+	for tab in ([]string{"files", "jobs", "tools", "project_settings", "files", "sessions"}) {
+		cmd, why := core.parse_command(fmt.tprintf(`{{"type":"set_left_tab","tab":%q,"keep_layout":true}}`, tab), context.temp_allocator)
+		if !testing.expect_value(t, why, "") do return
+		testing.expect(t, core.run_command(cmd, me).ok)
+		testing.expect_value(t, state.files.filter, "needle")
+		testing.expect_value(t, core.json_path(core.state_json(), "layout.left_tab"), tab)
+	}
+	testing.expect(t, core.run_command(core.Set_Left_Tab{tab = .Files}, me).ok)
+	opened := core.run_command(core.Open_File{path = "draft.txt"}, me)
+	if !testing.expect(t, opened.ok, opened.error) do return
+	for tab in ([]core.Left_Tab{.Tools, .Jobs, .Sessions, .Files, .Sessions}) {
+		testing.expect(t, core.run_command(core.Set_Left_Tab{tab = tab}, me).ok)
+		testing.expect_value(t, core.cur().active_tab, tab == .Sessions ? agent : opened.created_id)
+	}
+}

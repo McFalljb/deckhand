@@ -496,7 +496,7 @@ workspace_json :: proc() -> string {
 
 	// the Files tab: expanded folders per tree root, most recent first (the
 	// filter is not saved); the checkout each project's tree shows; ignored files hidden
-	if len(state.files.expanded) > 0 || len(state.files.checkouts) > 0 || state.files.hide_ignored {
+	if len(state.files.recent_folders) > 0 || len(state.files.expanded) > 0 || len(state.files.checkouts) > 0 || state.files.hide_ignored {
 		strings.write_string(&w.b, ",\n")
 		w.first = true
 		k(&w, "files")
@@ -526,6 +526,10 @@ workspace_json :: proc() -> string {
 				close_obj(&w)
 			}
 			strings.write_byte(&w.b, ']')
+		}
+		if len(state.files.recent_folders) > 0 {
+			k(&w, "recent_folders")
+			write_strings(&w.b, state.files.recent_folders[:])
 		}
 		if state.files.hide_ignored do kb(&w, "hide_ignored", true)
 		close_obj(&w)
@@ -1245,6 +1249,11 @@ workspace_restore :: proc(text: string) -> string {
 	// the Files tab's expanded folders (ones gone since are dropped); the
 	// least recent root first, so the order comes back as it was
 	if fo, is := root["files"].(json.Object); is {
+		recent, _ := fo["recent_folders"].(json.Array)
+		#reverse for v in recent[:min(len(recent), RECENT_FOLDERS_MAX)] {
+			path, _ := v.(json.String)
+			if root, file, why := workspace_path(string(path)); why == "" && file == "" && project_by_cwd(root) == nil do remember_workspace(root)
+		}
 		if b, bok := fo["hide_ignored"].(json.Boolean); bok do run(Set_Files_Hide_Ignored{hide = bool(b)})
 		// first the checkouts the trees show (worktrees: their folders become tree roots); gone ones are dropped
 		checkouts, _ := fo["checkouts"].(json.Array)

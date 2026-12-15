@@ -579,6 +579,9 @@ ui_control_plane_focus_is_the_project :: proc(t: ^testing.T) {
 	s.current_session = 0
 	p3, h3 := ui_control_plane_focus(&s)
 	testing.expect(t, p3 == 0 && h3 == "", "no session: no focus")
+	s.selected_project = 2
+	p4, _ := ui_control_plane_focus(&s)
+	testing.expect_value(t, p4, u64(2))
 }
 
 // The Desk's fields (W09 D01–D05): the Bridge's pins, recency, needs-you marks and machine
@@ -1275,5 +1278,35 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 		s.projects[0].cwd = cp.workspace
 		settings, _ := ui_view_json(&s, "settings", {}, &cp)
 		testing.expect(t, !strings.contains(settings, `"subagent_project"`))
+	}
+}
+
+// Counts come from the active project, never the selected project behind it.
+// Switching work tabs leaves unrelated selectors byte-identical.
+@(test)
+ui_view_project_tabs :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	s, cp := uvt_state(), uvt_cp()
+	s.selected_project = 2
+	cp.jobs = uvt_slice([]Job_View{{id = "one", owner_project = 1}, {id = "other", owner_project = 2}})
+	cp.harnesses[1].project_account = "work"
+	for web in ([]bool{false, true}) {
+		scope := Ui_View_Scope{web = web}
+		s.layout.left_tab = .Sessions
+		before, _ := uvt_all(&s, scope, &cp)
+		for part in ([]string{`"project_sessions":1`, `"project_jobs":1`, `"project_tools":2`}) do testing.expect(t, strings.contains(before["tabs"], part), part)
+		testing.expect(t, strings.contains(before["settings"], `"project_account":"work"`))
+		testing.expect_value(t, strings.contains(before["tools"], "/repo/CLAUDE.md"), !web)
+		s.layout.left_tab = .Project_Settings
+		for sel in ([]string{"workspaces", "sessions", "tabs", "settings", "tools", "jobs"}) {
+			x, _ := ui_view_json(&s, sel, scope, &cp)
+			testing.expectf(t, x == before[sel], "%s changed on mode switch", sel)
+		}
+	}
+	// Report, don't gate, time per projection of the fixed in-memory fixture.
+	for sel in ([]string{"workspaces", "sessions", "tabs", "status", "files", "settings", "tools"}) {
+		start := time.tick_now()
+		for _ in 0 ..< 100 do ui_view_json(&s, sel, {}, &cp)
+		fmt.printf("project tabs: %s %.2f us\n", sel, time.duration_microseconds(time.tick_since(start)) / 100)
 	}
 }

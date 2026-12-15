@@ -70,6 +70,15 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if host == "" && s == &state do host = machine_here_name(cached_only = true)
 			uv_s(&b, `,"host":`, host)
 		}
+		strings.write_string(&b, `,"recent_folders":[`)
+		if !scope.hub do for path, i in s.files.recent_folders {
+			if i > 0 do strings.write_byte(&b, ',')
+			uv_s(&b, `{"id":`, ui_web_root_id(path))
+			uv_s(&b, `,"label":`, uv_base(path))
+			if paths do uv_s(&b, `,"path":`, path)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_byte(&b, ']')
 		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Projects]))
 		// The library is flat, but shares the core's project order, pins and visibility rules.
 		// Never drop projects from the common selector: other consumers need every project.
@@ -179,7 +188,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"global_view":`, true)
 		}
 		count: u64
-		for &os in s.open_sessions do if !os.home do count += 1
+		for &os in s.open_sessions do if !os.home && !files_ad_hoc(&os) do count += 1
 		uv_u(&b, `,"count":`, count)
 		// the Bridge's view and sort (W15: All / Needs you, the sort cycle, Show hidden)
 		uv_s(&b, `,"view":`, enum_wire_name(s.sidebar.view))
@@ -197,8 +206,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_b(&b, `,"only_pinned":`, filter.pinned)
 		uv_s(&b, `,"agent_name":`, s.settings.agent_name != "" ? s.settings.agent_name : AGENT_NAME_DEFAULT)
 		strings.write_string(&b, `,"open":[`)
-		for &os, i in s.open_sessions {
-			if i > 0 do strings.write_byte(&b, ',')
+		first := true
+		for &os in s.open_sessions {
+			if files_ad_hoc(&os) do continue
+			if !first do strings.write_byte(&b, ',')
+			first = false
 			uv_u(&b, `{"id":`, os.id)
 			uv_u(&b, `,"project":`, os.project_id)
 			title := os.title
@@ -284,6 +296,18 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "tabs":
 		// Work-bar metadata, not part of status (every focus reader).
 		uv_u(&b, `{"job_count":`, u64(len(s.jobs)))
+		project, _ := ui_control_plane_focus(s)
+		if project != 0 {
+			sessions, jobs, tools: u64
+			for &os in s.open_sessions do if !os.home && os.project_id == project && os.agent != .Files do sessions += 1
+			for &job in cp.jobs do if job.owner_project == project do jobs += 1
+			uv_u(&b, `,"project_sessions":`, sessions)
+			uv_u(&b, `,"project_jobs":`, jobs)
+			if cp.has_project && cp.project == project {
+				for &tool in cp.tools do if tool.project.on do tools += 1
+				uv_u(&b, `,"project_tools":`, tools)
+			}
+		}
 		if paths && s == &state {
 			for update in ([]bool{false, true}) do if claude_bar_shows(update) {
 				msg, can := claude_reload_message(update)
@@ -308,6 +332,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `,"items":[`)
 		n := 0
 		for &os in s.open_sessions do for &t in os.tabs {
+			if !paths && files_ad_hoc(&os) do continue
 			if n > 0 do strings.write_byte(&b, ',')
 			n += 1
 			uv_u(&b, `{"id":`, t.id)
@@ -431,6 +456,15 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"checkouts":`, u64(len(s.files.checkouts)))
 		// the IDE (W09 D05): the left column's tab and each checkout's folder by its name only
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
+		// Browser headers can use a known branch without exporting worktree paths
+		// or starting a scan. Never guess from another project's checkout.
+		if scope.web && !scope.hub && s == &state && files_workspace(s) == "" {
+			base := uv_files_base(s)
+			for c in s.files.checkouts do if c.base == base {base = c.path; break}
+			branch := ""
+			for repo in wt_repos do if repo.ok do for &x in repo.checkouts do if x.path == base do branch = x.branch
+			if branch != "" do uv_s(&b, `,"branch":`, branch)
+		}
 		// the IDE's New file / New folder (create_file, create_dir): the project's folder, the window's only
 		if paths && (s.layout.left_tab == .Files || ui_focus_widget(s.focus_widget) == "palette") do uv_s(&b, `,"root":`, uv_files_root(s))
 		strings.write_string(&b, `,"checkout_names":[`)
@@ -455,6 +489,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `{"items":[`)
 		n := 0
 		for &os in s.open_sessions do for &t in os.tabs {
+			if !paths && files_ad_hoc(&os) do continue
 			kind := tab_kind_name(t.kind)
 			if kind != "editor" && kind != "markdown" && kind != "changes" do continue
 			if n > 0 do strings.write_byte(&b, ',')
@@ -543,7 +578,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		open: u64
 		for &os in s.open_sessions {
 			if os.id == s.current_session do cur = &os
-			if !os.home do open += 1
+			if !os.home && !files_ad_hoc(&os) do open += 1
 		}
 		active: u64
 		if cur != nil do if t := session_focused_tab(cur); t != nil do active = t.id
@@ -551,7 +586,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"active_tab":`, active)
 		// The address and mode counts need no subscription to every session or job update.
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
-		uv_u(&b, `,"session_project":`, cur != nil ? cur.project_id : s.selected_project)
+		if root := files_workspace(s); root != "" {
+			uv_u(&b, `,"session_project":`, 0)
+			uv_s(&b, `,"workspace":`, uv_base(root))
+			if paths do uv_s(&b, `,"workspace_path":`, root)
+			for &os in s.open_sessions do if os.id == s.files.back_session do uv_u(&b, `,"back_session":`, os.id)
+		} else do uv_u(&b, `,"session_project":`, cur != nil ? cur.project_id : s.selected_project)
 		uv_u(&b, `,"session_count":`, open)
 		focus := ui_focus_widget(s.focus_widget)
 		uv_s(&b, `,"focus_widget":`, focus)
@@ -914,12 +954,22 @@ uv_skip_file :: proc(rel: string) -> bool {
 // The folder the Project Files list shows: the current session's (this Mac's, not Home), else the
 // selected project's; the checkout picked for it (as files_root_for) when it is there. "" none.
 uv_files_root :: proc(s: ^State) -> string {
-	base := ""
-	for &os in s.open_sessions do if os.id == s.current_session && os.machine == 0 && !os.home do base = os.cwd
-	if base == "" do for &p in s.projects do if p.id == s.selected_project && p.machine == 0 do base = p.cwd
+	if root := files_workspace(s); root != "" do return root
+	base := uv_files_base(s)
 	if base == "" do return ""
 	base = fs_real(base)
 	for c in s.files.checkouts do if c.base == base && cos.is_dir(c.path) do return c.path
+	return base
+}
+
+@(private = "file")
+uv_files_base :: proc(s: ^State) -> string {
+	base := ""
+	for &os in s.open_sessions do if os.id == s.current_session && !os.home {
+		if os.machine != 0 do return ""
+		base = os.cwd
+	}
+	if base == "" do for &p in s.projects do if p.id == s.selected_project && p.machine == 0 do base = p.cwd
 	return base
 }
 
@@ -990,6 +1040,8 @@ uv_project_listable :: proc(root: string) -> bool {
 // both the current root and permission again at submission. The handle grants no access.
 @(private)
 ui_web_files_root :: proc() -> string {
+	// an ad-hoc IDE workspace is the Mac's own: no handle for a browser
+	if files_workspace(&state) != "" do return ""
 	root := uv_files_root(&state)
 	if !uv_project_listable(root) || fs_credential_place(root) || list_index(fs_roots_for({kind = .UI, web = true}), root) < 0 do return ""
 	return root
@@ -1561,6 +1613,7 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 			listed = true
 		}
 		uv_s(b, `],"chosen":`, !paths && strings.contains(h.chosen, "@") ? "" : uv_label(h.chosen, paths))
+		if h.project_account != "" do uv_s(b, `,"project_account":`, uv_label(h.project_account, paths))
 		src := h.id == "agy" ? "antigravity" : h.id
 		plan, usage := "", ""
 		for &u in s.usage do if enum_wire_name(u.source) == src {
@@ -1810,7 +1863,19 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	uv_b(b, `,"dirty":`, dirty)
 	uv_b(b, `,"present":`, cp.shared_path != "")
 	if paths do uv_s(b, `,"path":`, cp.shared_path)
-	strings.write_string(b, `},"plans":[`)
+	strings.write_string(b, `},"project_files":[`)
+	// Use the exact path even for an instruction file that hasn't been created.
+	if paths && cp.has_project && cp.workspace != "" do for name, i in ([]string{"AGENTS.md", "CLAUDE.md"}) {
+		if i > 0 do strings.write_byte(b, ',')
+		path := fmt.tprintf("%s/%s", strings.trim_right(cp.workspace, "/"), name)
+		d, changed := uv_doc(s, path)
+		uv_s(b, `{"name":`, name)
+		uv_s(b, `,"path":`, path)
+		uv_u(b, `,"doc":`, d)
+		uv_b(b, `,"dirty":`, changed)
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, `],"plans":[`)
 	for &p, i in cp.plans {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_s(b, `{"harness":`, p.plan.harness)

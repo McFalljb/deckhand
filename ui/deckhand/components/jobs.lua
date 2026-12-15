@@ -193,7 +193,7 @@ local function job_row(p, st, j, web, group, compact, selected)
 			icon = not separate and open and "chevron_down" or "chevron_right", on_press = select},
 		content = N(ui.column, {key = "job:" .. j.id, w = "grow", gap = 4, role = "listitem", label = j.name, selected = open},
 			N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
-				k.button{key = "name", label = j.name, intent = "quiet", weight = "medium", pad = {4, 0}, clip = true, w = "grow",
+				k.button{key = "name", label = j.name, intent = "quiet", weight = "medium", pad = {4, 0}, clip = true, w = "grow", min_w = 96,
 					justify = "start", on_press = select},
 				status(j), paused(j),
 				(j.unread or 0) > 0 and ui.badge{key = "unread", tostring(j.unread), tone = "accent"},

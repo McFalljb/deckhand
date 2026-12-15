@@ -461,6 +461,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	job := work_node(tr, J, "job:a")
 	for key in ([]string{"head", "schedule", "actions"}) do testing.expectf(t, job != 0 && tr.nodes[work_node(tr, "job:a", key)].parent == job, "job metadata and actions share the title column: %s", key)
 	name := tr.nodes[work_node(tr, "job:a", "name")]
+	testing.expect(t, name.layout.w.min > 0, "wrap the status only when the minimum title width no longer fits")
 	testing.expect(t, name.layout.pad[3] == 0 && name.layout.pad[0] > 0 && name.layout.w.kind == .Grow, "no default native horizontal button inset; use full row width")
 	testing.expect(t, work_node(tr, "deckhand.inspector", "delete_help") != 0, "running job explains disabled deletion")
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)

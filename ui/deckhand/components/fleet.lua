@@ -70,14 +70,14 @@ local function view(p, st, compact)
 			kit.button{key = "deck", tone = "secondary", label = "Deck", on_press = leave(deck.act("show_no_session"))},
 		},
 		ui.scroll{key = "body", w = "grow", max_h = 600, gap = 12,
-		ui.column{key = "machines", gap = 8, table.unpack(machines)},
-		ui.row{key = "manage", gap = 8,
-			ui.text{key = "hint", #machines == 1 and "No remote machines added" or "Machines & SSH", w = "grow", tone = "secondary", clip = true},
-			kit.button{key = "settings", label = "Settings…", icon = "sliders", tone = "secondary", on_press = leave(deck.act("set_focus", {widget = "settings:machines"}))},
-		},
-		ui.separator{key = "line"},
-		#rows > 0 and ui.column{key = "agents", gap = 4, table.unpack(rows)} or kit.feedback{key = "calm", kind = "empty", label = "Nothing needs you"},
-		(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. peek, mirror = true, h = 220, min_w = 200} or false},
+			ui.column{key = "machines", gap = 8, table.unpack(machines)},
+			ui.row{key = "manage", gap = 8,
+				ui.text{key = "hint", #machines == 1 and "No remote machines added" or "Machines & SSH", w = "grow", tone = "secondary", clip = true},
+				kit.button{key = "settings", label = "Settings…", icon = "sliders", tone = "secondary", on_press = leave(deck.act("set_focus", {widget = "settings:machines"}))},
+			},
+			ui.separator{key = "line"},
+			#rows > 0 and ui.column{key = "agents", gap = 4, table.unpack(rows)} or kit.feedback{key = "calm", kind = "empty", label = "Nothing needs you"},
+			(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. peek, mirror = true, h = 220, min_w = 200} or false},
 	}
 end
 

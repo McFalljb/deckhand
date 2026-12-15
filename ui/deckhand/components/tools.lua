@@ -235,7 +235,7 @@ local function overview(p, st, compact)
 		for i, kind in ipairs(MATRIX) do
 			local label = kind == "mcp" and "MCP" or KIND_NAMES[kind]
 			cells[i] = ui.text{key = kind, w and tostring(w.counts[kind] or "–") or label,
-				code = w ~= nil, w = kind == "extensions" and 86 or kind == "prompts" and 70 or 52, justify = "center", tone = "secondary"}
+				tabular = w ~= nil, w = kind == "extensions" and 86 or kind == "prompts" and 70 or 52, justify = "center", tone = "secondary"}
 		end
 		return ui.row{key = "columns", gap = 4, table.unpack(cells)}
 	end
@@ -337,7 +337,8 @@ local function overview(p, st, compact)
 				turn("first", "First", 1), turn("previous", "Previous", page - 1), turn("next", "Next", page + 1), turn("last", "Last", pages)},
 			ui.scroll{key = "matrix", grow = 1, gap = 8,
 				ui.row{key = "labels", w = "grow", gap = 8, pad = {0, 8}, align = "center",
-					kit.section{key = "total", label = "Workspaces", count = #spaces}, grid and columns_for() or false},
+					ui.text{key = "label", "Workspaces", weight = "semibold", w = "grow"},
+					ui.text{key = "count", tostring(#spaces), tone = "secondary"}, grid and columns_for() or false},
 				#rows == 0 and kit.feedback{key = "empty", label = "No matching workspaces", kind = "no_matches", action = kit.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}} or false,
 				ui.column{key = "workspaces", w = "grow", gap = 4, table.unpack(rows)}}))
 	if compact and show then return inspector(selected) end

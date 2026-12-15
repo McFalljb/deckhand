@@ -39,10 +39,10 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `atlas.lua` | ● | ● | ○ | | | | P-Pages | — | Inbox repeats the same strong Review change fill on every proposal; Memory switches to a dense strip of tiny filters. |
 | `bridge.lua` | ● | ● | ● | | | | P-Desk | F5 | Four counters form a vertical stack between New and search on phone; on web the counters split over two rows. |
 | `changes.lua` | ● | ● | ○ | | | | P-IDE | — | Changes toolbar spans Explorer and editor. Branch, filters, file actions and commit consume most of the upper workspace. |
-| `chats.lua` | ● | ● | ○ | | | | P-Launch | — | One result leaves an isolated Open and ellipsis far from its name; the bottom path competes with New chat. |
+| `chats.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | One result leaves an isolated Open and ellipsis far from its name; the bottom path competes with New chat. **After:** Simplified single-harness lists; open or resume beside harness, named menus and separate chat launch. |
 | `deck.lua` | ○ | ○ | ○ | | | | P-Desk | F5 | Open-session overview without a selected canvas not pictured. Compare the card grouping with the filtered Bridge. |
-| `dry_dock_create.lua` | ● | ● | ○ | | | | P-Launch | — | The project list and empty dock pane dwarf the footer. In the short web window the footer is outside the initial view. |
-| `dry_dock_reopen.lua` | ● | ● | ● | | | | P-Launch | — | The compact navigator devotes a line to Dry Docks above search while sessions scroll sideways. |
+| `dry_dock_create.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | The project list and empty dock pane dwarf the footer. In the short web window the footer is outside the initial view. **After:** One-session explanation, scrollable folder setup and review, persistent actions; compact host handoff. |
+| `dry_dock_reopen.lua` | ● | ● | ● | ✓ | ✓ | ✓ existing mounts | P-Launch | — | The compact navigator devotes a line to Dry Docks above search while sessions scroll sideways. **After:** Anchor shortcut supports touch and omits zero counts. Compact mount moves in P-Desk. |
 | `dry_dock_workspace.lua` | ○ | ○ | ○ | | | | P-Pages | — | In-workspace resource actions not pictured. The list sidebar has a muted More options entry under Tools. |
 | `edit_ui.lua` | ● | ● | ○ | | | | P-Pages | — | The long provider list repeats small adjacent source and copy actions; similarly prefixed names scan alike. |
 | `fleet.lua` | ● | ● | ○ | | | | P-Pages | F5 | Machine rows and items requiring attention share the same narrow dialog; status, Reconnect and Open crowd the right edge. |
@@ -55,11 +55,11 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `location.lua` | ● | ● | ○ | | | | P-Desk | F3 | Location is repeated at the foot of the desktop beside a right-aligned Connected label; narrow windows lose context first. |
 | `navigation.lua` | ● | ● | ○ | | | | P-Desk | F5 | The busy native session list pushes global destinations below the window; desktop web keeps a dense footer stack. |
 | `notifications.lua` | ● | ● | ○ | | | | P-Desk | — | A single unread event takes a full selected row, with Open, Mark all read and Clear in close proximity. |
-| `palette.lua` | ● | ● | ○ | | | | P-Launch | — | Several rows start with the same session title; project and machine are smaller than the repeated name. |
-| `picker.lua` | ● | ● | ○ | | | | P-Launch | F8 | Start in Harbor precedes the harness, two rows of account choices and Apply setup to project. |
-| `project_search.lua` | ● | ● | ○ | | | | P-Launch | — | Match count is in the quietest text directly above the similarly styled file-and-line metadata. |
+| `palette.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | Several rows start with the same session title; project and machine are smaller than the repeated name. **After:** Two-line session results include project and machine; Open and Resume distinguish destinations. |
+| `picker.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ layout | P-Launch | F8 | Start in Harbor precedes the harness, two rows of account choices and Apply setup to project. **After:** Machine and path precede harness, account and extra flags. Setup has an independent action. |
+| `project_search.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | Match count is in the quietest text directly above the similarly styled file-and-line metadata. **After:** Prominent live count, selected first match and file:line under each result. |
 | `project_settings.lua` | ● | ● | ○ | | | | P-Settings | F8 | Repeated Edit labels form a second column. The filled project summary looks like an active choice. |
-| `projects.lua` | ● | ● | ○ | | | | P-Launch | F8 | Two Harbor projects differ by muted machine captions. The footer packs project actions and chat navigation into one line. |
+| `projects.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ layout | P-Launch | F8 | Two Harbor projects differ by muted machine captions. The footer packs project actions and chat navigation into one line. **After:** Grouped actions above the library; named machine in New, explicit Add and Save buttons. |
 | `session_actions.lua` | — | — | ● | | | | P-Inspector | F5 | Phone navigator packs Machines, Sort, Hidden and the ellipsis directly beneath five filters. |
 | `settings.lua` | ● | ● | ○ | | | | P-Settings | F6 | Account names repeat in inputs; Studio’s default control is easy to confuse with the separate account called Default. |
 | `settings_crew.lua` | ● | ● | ○ | | | | P-Settings | — | The focused profile has a slug, scope, state, model and edit actions; the second profile is reduced to a narrow strip. |
@@ -68,7 +68,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `setup.lua` | ● | ○ | ○ | | | | P-Settings | F7 | First run offers four steps and a Finish action together; Skip sits alone at the lower left. |
 | `sidebar.lua` | ● | ● | ● | | | | P-Desk | F5 | At 900px the native filter strip ends mid-control. On the phone, truncated machine-prefixed sessions run sideways. |
 | `tab_strip.lua` | ● | ● | ● | | | | P-IDE | F3 | Desktop tab state competes with the separate mode selector. In phone session-tools New tab collides with the first tab. |
-| `templates.lua` | ● | ● | ○ | | | | P-Launch | F8 | Live, pinned revision, override status and sync actions are a compact block at the right of each template. |
+| `templates.lua` | ● | ● | ○ | ✓ | ✓ | ✓ | P-Launch | F8 | Live, pinned revision, override status and sync actions are a compact block at the right of each template. **After:** Separated project facts, revision, link state, overrides, preview and actions. |
 | `tool_editor.lua` | ● | — | — | | | | P-Pages | — | Failed skill read leaves the page almost empty; its single red line has no nearby reload button. |
 | `tools.lua` | ● | ● | ○ | | | | P-Pages | — | Tool library stacks filters and state labels above a master/detail split. The overview gives its explanatory banner the selection color. |
 | `update_bar.lua` | ● | ● | ○ | | | | P-Desk | — | Three small update actions sit on an extra line above the project title, outside the active work hierarchy. |
@@ -134,14 +134,14 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `ide` | ● | ● | — | | | | P-IDE | — | The project title, Preview tab, filename and editor toolbar create four lines of chrome before the code. |
 | `changes` | ● | ● | — | | | | P-IDE | — | The active Changes tab still says No file selected in the Document Inspector despite the highlighted cart.ts row. |
 | `loading` | ● | ● | — | | | | P-IDE | — | Checking changes is a short line above the list. Web also shows Loading diff in the otherwise blank editor. |
-| `new` | ● | ● | — | | | | P-Launch | F8 | New session in Harbor and New session in… are consecutive choices, without a machine in the shortcut label. |
-| `launch-flags` | ● | ● | — | | | | P-Launch | F8 | Flags are below the start action and below the persistent project setup choice. At 700px web height the bottom rail is cropped. |
-| `picker` | ● | ● | — | | | | P-Launch | F8 | Two Harbor destinations; the Start label does not identify the machine. Eight account names wrap underneath it. |
-| `projects` | ● | ● | — | | | | P-Launch | F8 | Long names end in ellipses; status appears in small secondary text. The bottom rail mixes host-only actions with chat shortcuts. |
-| `chats` | ● | ● | — | | | | P-Launch | — | A single chat still gets two filter rows and a path footer; entry-level Open is less prominent than New chat. |
-| `palette` | ● | ● | — | | | | P-Launch | — | Duplicate session names from different projects dominate the list; distinguishing metadata is faint and small. |
-| `project-search` | ● | ● | — | | | | P-Launch | — | The search field dwarfs the single matching line and the smaller cart.ts:4 location. |
-| `dry-dock-create` | ● | ● | — | | | | P-Launch | — | The selected Projects tab and empty Inside this dock column sit above a large empty body. The short web view loses the action rail. |
+| `new` | ● | ● | — | ✓ | ✓ | ✓ | P-Launch | F8 | New session in Harbor and New session in… are consecutive choices, without a machine in the shortcut label. **After:** Shortcut shows its machine; Choose a project… distinguishes the chooser. |
+| `launch-flags` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | F8 | Flags are below the start action and below the persistent project setup choice. At 700px web height the bottom rail is cropped. **After:** Flags precede Cancel and the named start button. Idle flags no longer intercept desk clicks. |
+| `picker` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ layout | P-Launch | F8 | Two Harbor destinations; the Start label does not identify the machine. Eight account names wrap underneath it. **After:** Machine in same-name rows and Start; separate setup action. Paths request measured middle elision via kit.list_row. |
+| `projects` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ layout | P-Launch | F8 | Long names end in ellipses; status appears in small secondary text. The bottom rail mixes host-only actions with chat shortcuts. **After:** File actions and chat navigation separated in the top toolbar. Selected path is available in detail. |
+| `chats` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | A single chat still gets two filter rows and a path footer; entry-level Open is less prominent than New chat. **After:** Removed redundant filter row; moved path to search area. New chat has its own action rail. |
+| `palette` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | Duplicate session names from different projects dominate the list; distinguishing metadata is faint and small. **After:** Repeated titles show project and machine at body size, plus Open or Resume. |
+| `project-search` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | The search field dwarfs the single matching line and the smaller cart.ts:4 location. **After:** Strong match count and selected result show what Enter opens. |
+| `dry-dock-create` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | The selected Projects tab and empty Inside this dock column sit above a large empty body. The short web view loses the action rail. **After:** Folder choices scroll separately from Cancel and Review setup, including at 1024×700. |
 | `atlas` | ● | ● | — | | | | P-Pages | — | The violet context ends at the header; below it the terminal looks like the normal session workspace. |
 | `atlas-inbox` | ● | ● | — | | | | P-Pages | — | Every proposal has a filled Review change button; three identical calls to action compete with the selected Inbox tab. |
 | `atlas-memory` | ● | ● | — | | | | P-Pages | — | Memory toggles, a warning, search, tier and kind filters precede a short two-record list. The long retention note is faint. |
@@ -162,7 +162,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `settings-notifications` | ● | ● | — | | | | P-Settings | — | Event headers and the switches below are widely separated. The shortest labels have very little hierarchy. |
 | `settings-browser` | ● | ● | — | | | | P-Settings | — | Sessions, folder paths and browser configuration sit under the broad Sessions & files heading, requiring scrolling to reach related actions. |
 | `settings-harnesses` | ● | ● | — | | | | P-Settings | F6 | The large defaults matrix pushes account management below the fold; users must distinguish tabs from edit links and labels. |
-| `settings-templates` | ● | ● | — | | | | P-Launch | F8 | Overrides, changes pending, sync and unlink share a dense card; apply and revision choices sit close together. |
+| `settings-templates` | ● | ● | — | ✓ | ✓ | ✓ | P-Launch | F8 | Overrides, changes pending, sync and unlink share a dense card; apply and revision choices sit close together. **After:** Link and sync state precede preview. Actions grouped below it with Live and Pinned explained. |
 | `settings-crew` | ● | ● | — | | | | P-Settings | — | Model appears as both summary and field on Mac. Profile actions share one row with archive and clone. |
 | `settings-skills` | ● | ● | — | | | | P-Settings | — | The empty create form appears before the saved review skill, pushing its actions toward the bottom. |
 | `settings-overlays` | ● | ● | — | | | | P-Settings | — | A pending overlay gives Save as new overlay, Approve and Reject comparable emphasis. Browser shows only local guidance. |
@@ -241,25 +241,25 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | Question groups and answer detail | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
 | Panel detail | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
 | Take Back followed by stale action | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
-| Project sort (project_sort) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Project actions (project_menu) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Saved session actions (session_menu) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Start tab (start) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Remote launch (remote_start) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Unsupported remote launch (unavailable) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Add project (add_project) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Open folder (open_folder) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Rename project (rename) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| New chat | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Chat details (chat_dialog) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Chat actions (chat_menu) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Chat sort (chat_sort) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Missing project | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Template apply preview | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Template pin and sync | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Dry Dock manifest (manifest_dialog) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Dry Dock inline creation (dialog) | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
-| Dry Dock reopen | ○ | ○ | ○ | | | | P-Launch | F8 | Not pictured separately. |
+| Project sort (project_sort) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Named kit menu, sort button moves beside search on compact. |
+| Project actions (project_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Named menu reachable from the row as well as right-click. |
+| Saved session actions (session_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Named sibling menu alongside resumable project sessions. |
+| Start tab (start) | ○ | ○ | ○ | ✓ | Compact host retest pending | ✓ | P-Launch | F8 | Not pictured separately. **After:** Tab-specific launch name, account and flags before the action. |
+| Remote launch (remote_start) | ○ | ○ | ○ | ✓ | ✓ | ✓ | P-Launch | F8 | Not pictured separately. **After:** Machine, path and installed harness choices precede launch; revision guard retained. |
+| Unsupported remote launch (unavailable) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI test | P-Launch | F8 | Not pictured separately. **After:** Retains stale-target refusal and offers Cancel; no fallback launch. |
+| Add project (add_project) | ○ | ○ | ○ | ✓ | Compact host retest pending | ✓ | P-Launch | F8 | Not pictured separately. **After:** Folder field, inline path error, paste and Add project; chooser and recents retain host checks. |
+| Open folder (open_folder) | ○ | ○ | ○ | ✓ | Compact host retest pending | ✓ | P-Launch | F8 | Not pictured separately. **After:** Named disabled host action with an explanation; recent folders show path and purpose. |
+| Rename project (rename) | ○ | ○ | ○ | ✓ | ✓ | ✓ Web, phone | P-Launch | F8 | Not pictured separately. **After:** Permanent label, Cancel and explicit Save in the rename dialog. |
+| New chat | ○ | ○ | ○ | ✓ | ✓ | ✓ | P-Launch | F8 | Not pictured separately. **After:** Chats location and instructions before harness, account and named start action. |
+| Chat details (chat_dialog) | ○ | ○ | ○ | ✓ | ✓ | ✓ | P-Launch | F8 | Not pictured separately. **After:** Independent chat sheet with scrollable choices and Cancel before Start. |
+| Chat actions (chat_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Named row menu; rename supports explicit Save and cancellation. |
+| Chat sort (chat_sort) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Labeled sort button and kit menu retain visibility and sort actions. |
+| Missing project | ○ | ○ | ○ | ✓ | ✓ | ✓ Web, phone | P-Launch | F8 | Not pictured separately. **After:** Missing badge, inert launch target, separate Forget missing action. |
+| Template apply preview | ○ | ○ | ○ | ✓ | ✓ | ✓ | P-Launch | F8 | Not pictured separately. **After:** Selection, mode, resolution and reason grouped in the preview. |
+| Template pin and sync | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Apply choices explain revision behavior; sync names affected Live projects. |
+| Dry Dock manifest (manifest_dialog) | ○ | ○ | ○ | ✓ | Compact host retest pending | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Kit dialog with scrollable resource details. |
+| Dry Dock inline creation (dialog) | ○ | ○ | ○ | ✓ | Compact host retest pending | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Same setup and review, with live-write confirmation retained. |
+| Dry Dock reopen | ○ | ○ | ○ | ✓ | Compact host retest pending | ✓ existing mounts | P-Launch | F8 | Not pictured separately. **After:** Named touch target and meaningful count; retains open, resume and new launch routing. |
 | Model choices (models) | ○ | ○ | ○ | | | | P-Settings | F6 | Not pictured separately. |
 | Setup paths (paths) | ○ | ○ | ○ | | | | P-Settings | F6 | Not pictured separately. |
 | Settings search matches | ○ | ○ | ○ | | | | P-Settings | F6 | Not pictured separately. |

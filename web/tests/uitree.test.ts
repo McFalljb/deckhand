@@ -1205,6 +1205,25 @@ test("Quick switch gives its live query keyboard focus on opening", async () => 
   });
 });
 
+test("New session: Enter submits the project's filter, not the first harness button", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    Object.assign(m.nodes[0], { k: "dialog", key: "library", fl: ["modal"] });
+    Object.assign(m.nodes[1], { k: "focus_group", key: "projects" });
+    Object.assign(m.nodes[2], { k: "field", key: "filter", i: "search", f: { order: 1 }, e: { submit: 1 } });
+    Object.assign(m.nodes[6], { k: "button", key: "harness:pi", e: { press: 1 } });
+    const events: string[] = [];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: (id: string, ev: string) => (events.push(`${id}:${ev}`), true), surface: () => null }), root as any);
+    await flush();
+    const active = root.ownerDocument.activeElement!;
+    assert.equal(active.getAttribute("data-uit-key"), "filter");
+    active.dispatchEvent(new FakeEvent("keydown", { key: "Enter", bubbles: true }));
+    assert.deepEqual(events, ["0x11:submit"]);
+  });
+});
+
 test("filter group: type, skip auxiliary controls and preview with Space only on the focused bundled button", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

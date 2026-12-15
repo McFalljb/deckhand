@@ -48,11 +48,16 @@ assert_result data.files.7.path f.txt
 assert_result data.files.7.scope committed
 shot changes/readme-dark
 # ---- a diff, a credential file, the navigation buttons and j/k
+# B-20 removed the duplicate navigation path for listed files. The Inspector names the selected diff.
+# The staged README is outside this group, so navigation still names it too.
+eventually
+assert_node navigation/path README.md
 eventually
 assert_node files/$strip1:M:src*/file/path src/a.c
 clicknode files/$strip1:M:src*/file/path
 eventually
-assert_node navigation/path src/a.c
+assert_node details/document/name src/a.c
+assert_no_node navigation/path
 assert_node navigation/scope Unstaged
 wait 800
 shot changes/diff-dark
@@ -61,31 +66,31 @@ eventually
 assert_tip Stage this file (git add)
 clicknode files/$strip1:untracked:.env/file/path
 eventually
-assert_node navigation/path .env
+assert_node details/document/name .env
 shot changes/credential
 clicknode navigation/next
 eventually
-assert_node navigation/path notes.txt
+assert_node details/document/name notes.txt
 clicknode navigation/previous
 eventually
-assert_node navigation/path .env
+assert_node details/document/name .env
 key j
 eventually
-assert_node navigation/path notes.txt
+assert_node details/document/name notes.txt
 shot changes/key-j
 key k
 eventually
-assert_node navigation/path .env
+assert_node details/document/name .env
 key k
 eventually
-assert_node navigation/path new.txt
+assert_node details/document/name new.txt
 assert_node navigation/scope Staged
 # ---- stage and unstage src/a.c
 clicknode head/filters/unstaged
 eventually
 clicknode files/$strip1:M:src*/file/path
 eventually
-assert_node navigation/path src/a.c
+assert_node details/document/name src/a.c
 clicknode files/$strip1:M:src*/file/stage
 wait 1500
 command {"type":"changes_list"}
@@ -102,7 +107,7 @@ clicknode head/filters/unstaged
 eventually
 assert_node files/$strip1:M:src*/file/path src/a.c
 # ---- The selection survives staging and unstaging. Open at the hunk, then back.
-assert_node navigation/path src/a.c
+assert_node details/document/name src/a.c
 assert_node navigation/scope Unstaged
 clicknode navigation/open
 eventually
@@ -166,7 +171,7 @@ clicknode head/filters/committed
 eventually
 clicknode files/$strip1:A:f.txt/file/path
 eventually
-assert_node navigation/path f.txt
+assert_node details/document/name f.txt
 assert_node navigation/scope Committed
 assert_no_node files/*/file/discard
 wait 800

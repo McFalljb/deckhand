@@ -3,6 +3,12 @@
 wait 1500
 window_active on
 assert_state codex_installed true
+# Usage belongs to the session Inspector, not the empty Welcome screen.
+command {"type":"add_project","cwd":"$homedir"}
+assert_result ok true
+command {"type":"new_chat","project_id":$project}
+assert_result ok true
+eventually
 assert_state sidebar.folded.usage true
 assert_state usage.# 3
 assert_state usage.0.line 5h 42% · 4m ago

@@ -11,6 +11,10 @@ ui_command {"type":"add_claude_account","dir":"$homedir/codex-twin","label":"Twi
 ui_command {"type":"add_claude_account","dir":"$homedir/codex-out","label":"Out","harness":"codex"}
 ui_command {"type":"add_claude_account","dir":"$homedir/codex-key","label":"Key","harness":"codex"}
 assert_state codex_accounts.# 5
+# Usage belongs to the session Inspector, not the empty Welcome screen.
+command {"type":"open_session","project_id":$project,"pi_session_id":"uuuu-1"}
+assert_result ok true
+eventually
 assert_state sidebar.folded.usage false
 # The Inspector alone never starts a read. Details opens the Usage dashboard.
 assert_state usage.0.tried_at 0

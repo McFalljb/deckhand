@@ -134,7 +134,10 @@ rclicknode pinned/row:*/session:$open0
 eventually
 clicknode row_menu/rename
 eventually
-clicknode rename_session/name
+# Rename now groups the input with its permanent Session name label.
+assert_node rename_session/field:name/label Session name
+clicknode rename_session/field:name/name
+key a cmd
 type Parser design
 shot claude-sessions/rename
 key enter

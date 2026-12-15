@@ -35,9 +35,11 @@ assert_drawn Global default
 shot settings/tools-dark
 clicknode inventory
 eventually
-assert_drawn WORKSPACE INVENTORY
-assert_drawn Workspace ·
-assert_not_drawn Workspace · 0
+# All workspace tools now labels the workspaces count and each project row.
+assert_drawn All workspace tools
+assert_node matrix/labels/count 2
+assert_node project:$project/workspace/title/name proj
+assert_node matrix/labels/label Workspaces
 assert_not_drawn No matching workspaces
 shot settings/overview-dark
 clicknode head/library

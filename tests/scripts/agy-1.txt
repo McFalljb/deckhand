@@ -153,6 +153,9 @@ assert_focused nav/header/search
 type antigravity accounts
 eventually
 clicknode jump:agy_accounts
+# Accounts now opens one edit form at a time, including Create profile.
+clicknode add-actions/profile
+eventually
 clicknode input:agy_profile
 type work
 wait 200

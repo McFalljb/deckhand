@@ -6,6 +6,10 @@ command {"type":"add_project","cwd":"$homedir/proj"}
 assert_state claude_installed true
 ui_command {"type":"add_claude_account","dir":"$homedir/claude-work","label":"Work"}
 ui_command {"type":"add_claude_account","dir":"$homedir/claude-key","label":"Key"}
+# Usage belongs to the session Inspector, not the empty Welcome screen.
+command {"type":"open_session","project_id":$project,"pi_session_id":"uuuu-1"}
+assert_result ok true
+eventually
 assert_state sidebar.folded.usage false
 assert_state settings.claude_usage_statusline true
 assert_state settings.claude_usage_background true
@@ -40,8 +44,6 @@ key escape
 eventually
 assert_no_node deckhand.usage
 # 2. a Claude tab of the default folder: its status line goes through deckhand statusline
-command {"type":"open_session","project_id":$project,"pi_session_id":"uuuu-1"}
-assert_result ok true
 command {"type":"new_claude_tab","session":$session}
 assert_result ok true
 waitfor FAKE CLAUDE ARGS: --plugin-dir 10000

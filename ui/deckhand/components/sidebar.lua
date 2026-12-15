@@ -412,9 +412,9 @@ local function view_bar(p, st)
 	option("pinned", "Pinned", p.pinned, true)
 	local label = active[1] or "All"
 	if #active > 1 then label = label .. " +" .. (#active - 1) end
-	filters[#filters + 1] = p.wide and k.icon_button{key = "filters_more", label = "Filters", icon = "sliders", dense = true,
+	filters[#filters + 1] = p.wide and k.icon_button{key = "filters_more", focus_order = -1, label = "Filters", icon = "sliders", dense = true,
 		selected = p.waiting or p.pinned, on_press = ui.intent("filters")} or
-		k.button{key = "filters_more", label = label, icon = "sliders", w = "grow", intent = "quiet", dense = true,
+		k.button{key = "filters_more", focus_order = -1, label = label, icon = "sliders", w = "grow", intent = "quiet", dense = true,
 			selected = #active > 0, on_press = ui.intent("filters"), ui.tooltip{key = "tip", "Filters"}}
 	if st.filters then filters[#filters + 1] = k.menu(menu) end
 	return ui.column{key = "view_bar",

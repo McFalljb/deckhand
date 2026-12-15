@@ -50,7 +50,9 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you.
   Use **Find sessions**, **All**, **Needs you**, **Working** and **Filters** to narrow the list, the sort
   button for order, and the eye to show hidden sessions. In a narrow Bridge, one button shows
-  the current filter and opens the full filter menu. Session cards scroll above a divider;
+  the current filter and opens the full filter menu. From **Find sessions**, press ↓ to move
+  directly to the first visible session, then Space to peek or Enter to open it.
+  Session cards scroll above a divider;
   the current session is highlighted instead of highlighting its project as well. Each card shows the session name, project and status,
   with a disconnected link for an offline session; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close

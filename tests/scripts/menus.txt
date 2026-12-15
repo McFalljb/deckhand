@@ -128,7 +128,7 @@ waitstate 5000 open_sessions.0.tabs.# 3
 assert_state open_sessions.0.tabs.2.preview true
 rclicknode tabs/tab:$strip2
 eventually
-assert_node strip/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab
+assert_node strip:*/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab
 clicknode tab_menu/keep
 eventually
 assert_state open_sessions.0.tabs.2.preview <missing>

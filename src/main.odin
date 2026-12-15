@@ -821,9 +821,9 @@ event :: proc(e: ^sapp.Event) {
 			lua_overlay_toggle(e.key_code == .SLASH ? "shortcuts" : "settings") // ⌘/: Settings on its Keyboard section
 			app.key_taken = true
 			return
-		case e.key_code == .N && cmd_shift:
+		case e.key_code == .N && (only_cmd || cmd_shift):
 			ime_cancel()
-			action_run("new_session")
+			action_run(cmd_shift ? "new_session" : "new_menu")
 			app.key_taken = true
 			return
 		case e.key_code == .ESCAPE && e.modifiers == 0 && lua_overlay_focused():
@@ -909,8 +909,6 @@ event :: proc(e: ^sapp.Event) {
 			#partial switch e.key_code {
 			case .C: if ktab != nil do ui_do(core.Copy_Selection{ktab.id})
 			case .Q: if !quit_notice_key_repeat(e) do ui_do(core.Quit{}) // a held ⌘Q is not the notice's answer (quit_notice.odin)
-			// ⌘N: New…; ⇧⌘N: a session in the selected project. ⌥⌘T: a Claude tab
-			case .N: if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run(e.modifiers & sapp.MODIFIER_SHIFT != 0 ? "new_session" : "new_menu")
 			case .T: // ⇧⌘T: reopen the last tab the user closed (closed_tabs.odin)
 				if e.modifiers & sapp.MODIFIER_SHIFT != 0 {
 					if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("reopen_closed_tab")

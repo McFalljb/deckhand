@@ -81,11 +81,11 @@ local function results(p, st)
 		end
 		return total
 	end
-	local function add(key, label, group, icon, act, disabled, detail, hint, file_score)
+	local function add(key, label, group, icon, act, disabled, detail, hint, file_score, select_project)
 		local total = file_score or rank(label, detail)
 		if not total then return end
 		local identity = act and act.action == "open_session" and ("saved:" .. key:sub(9)) or key
-		local row = {key = key, identity = identity, label = label, group = group, icon = icon, act = act, disabled = disabled,
+		local row = {key = key, identity = identity, select = select_project, label = label, group = group, icon = icon, act = act, disabled = disabled,
 			detail = hint and hint ~= "" and hint or detail, score = total, order = #out,
 			kind = #words > 0 and KIND[group] or 0, recent = not disabled and recent[identity] or 9}
 		if ordered and #out > 0 and better(row, out[#out]) then ordered = false end
@@ -191,6 +191,11 @@ local function results(p, st)
 			if p.session > 0 and p.allowed.new_app_tab then quick("app", "New app tab…", "deck", nil) end
 		end
 	end
+	for _, folder in ipairs(p.recent_folders) do
+		local path = not p.web and folder.path
+		add("recent:" .. folder.id, folder.label, "Folder", "folder_open", path and deck.act("open_workspace", {path = path}),
+			not path, path or "at your Mac · " .. p.host)
+	end
 	-- These decisions come from the same machine_action_label and command
 	-- authority as the native window. An install in progress offers Cancel.
 	local function local_row(key, title, kind, icon, command, args, disabled, detail)
@@ -225,7 +230,11 @@ local function results(p, st)
 	if p.app_session then
 		add("quick:app", "New app tab…", "Action", "deck", deck.act("app_declared", {session = p.app_session}))
 	end
-	for _, pr in ipairs(p.projects) do projects[pr.id] = pr.group == "chats" and "Chats" or (pr.name ~= "" and pr.name) or pr.label end
+	local chat_id
+	for _, pr in ipairs(p.projects) do
+		if pr.group == "chats" and (pr.machine or 0) == 0 then chat_id = pr.id end
+		projects[pr.id] = pr.group == "chats" and "Chats" or (pr.name ~= "" and pr.name) or pr.label
+	end
 	for _, s in ipairs(p.sessions) do
 		sessions[s.id] = s
 		if not s.home then
@@ -234,10 +243,17 @@ local function results(p, st)
 		end
 	end
 	local function saved()
-		for _, list in ipairs({p.history, p.chats}) do
+		local seen = {}
+		for _, x in ipairs(p.sessions) do if x.pi_session_id then seen[x.pi_session_id] = true end end
+		for _, list in ipairs({p.history, p.chats, p.index}) do
 			for _, s in ipairs(list) do
-				add("session:" .. s.id, (s.title or "") ~= "" and s.title or "Untitled session", "Session", "chat",
-					deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, projects[s.project_id])
+				if not seen[s.id] then
+					seen[s.id] = true
+					-- Codex disk rows are resumable only in the selected project's listing.
+					local select = s.indexed and s.harness == "codex" and s.project_id ~= chat_id and s.project_id or nil
+					add("session:" .. s.id, (s.title or "") ~= "" and s.title or "Untitled session", "Session", "chat",
+						deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, projects[s.project_id], nil, nil, select)
+				end
 			end
 		end
 	end
@@ -293,7 +309,7 @@ local function run(r)
 	if r.act.device then return ui.intent("palette_device", {id = r.act.device, tab = r.act.tab, doc = r.act.doc}) end
 	if r.act.action == "browser_find" and r.act.kind ~= "native" then return ui.intent("form", {key = r.key, tab = r.act.args.tab_id}) end
 	local remember = stable(r.identity) and r.identity or nil
-	return ui.intent("run", {act = r.act, recent = remember})
+	return ui.intent("run", {act = r.act, recent = remember, select = r.select})
 end
 
 local function view(p, st, compact)
@@ -360,6 +376,7 @@ return ui.component{
 		local window = v.window or {}
 		local root = fv.root
 		if web and not (root or ""):match("^@%x+$") then root = nil end
+		local files_only = status.focus_target == "open_file" or (window.request or {}).id == "open_file"
 		local tab, session = status.active_tab or 0, status.current_session or 0
 		local editor, doc
 		for _, x in ipairs(tabs.items or {}) do if x.id == tab and x.kind == "editor" then editor, doc = tab, x.doc; break end end
@@ -371,8 +388,9 @@ return ui.component{
 		end
 		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and (v.client or {}).platform ~= "web"
 		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
+			index = not files_only and (v.library or {}).history or {}, recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
-			cases = ((v.atlas or {}).cases or {}).items or {}, allowed = av.allowed or {}, files_only = status.focus_target == "open_file" or (window.request or {}).id == "open_file",
+			cases = ((v.atlas or {}).cases or {}).items or {}, allowed = av.allowed or {}, files_only = files_only,
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},
@@ -439,6 +457,7 @@ return ui.component{
 			end
 			if a.act.action ~= "set_focus" then deck.actions.dispatch(deck.act("set_focus", {widget = a.act.action == "select_project" and "picker" or ""})) end
 			if a.act.action == "files_reveal" then deck.actions.dispatch(deck.act("set_left_tab", {tab = "files"})) end
+			if a.select then deck.actions.dispatch(deck.act("select_project", {project_id = a.select})) end
 			if type(a.act) == "table" then deck.actions.dispatch(a.act) end
 		end,
 	},

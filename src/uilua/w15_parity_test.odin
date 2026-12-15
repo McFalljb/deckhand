@@ -768,6 +768,8 @@ launch_flows :: proc(t: ^testing.T) {
 		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new","session_project":2}`)
 		for key in ([]string{"current", "pick", "chat", "dock", "add", "folder"}) do testing.expectf(t, w15_has(&h, p, "new_menu", "results", key), "%s: %s", platform, key)
+		e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "folder")
+		testing.expect(t, w15_effect(e, platform == "web" ? `"widget":"picker:open_folder"` : `"action":"open_folder"`))
 		e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "current")
 		testing.expect(t, w15_effect(e, `"widget":"picker:new_session"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_session","session_project":2}`)
@@ -783,6 +785,10 @@ launch_flows :: proc(t: ^testing.T) {
 		e = w15_fire(t, &h, p, "press", "", "chat_launch", "start")
 		testing.expect(t, w15_effect(e, `"project_id":2`) && !w15_effect(e, `"args":[`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)
+		if platform == "macos" {
+			e = w15_fire(t, &h, p, "press", "", "add_project", "recent:@42")
+			testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/code/Beacon"`))
+		}
 		e = w15_fire(t, &h, p, "submit", `{"value":"/tmp/folder"}`, "add_project", "path")
 		testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/tmp/folder"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"open_folder"}`)
@@ -795,5 +801,105 @@ launch_flows :: proc(t: ^testing.T) {
 			e = w15_fire(t, &h, p, "press", "", "open_folder", "browse")
 			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
 		}
+		w15_set(&h, "status", `{"focus_widget":"palette"}`)
+		e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:new_menu")
+		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
+		e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:folder")
+		testing.expect(t, w15_effect(e, platform == "web" ? `"widget":"picker:open_folder"` : `"action":"open_folder"`))
+		w15_fire(t, &h, p, "change", `{"value":"Beacon"}`, "deckhand.palette", "query")
+		if platform == "web" {
+			tr := &h.profiles[p].tree
+			i := w15_path(tr, "deckhand.palette", "recent:@42")
+			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && !strings.contains(w15_texts(tr, i), "/code/"))
+		} else {
+			e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "recent:@42")
+			testing.expect(t, w15_effect(e, `"action":"open_workspace"`, `"path":"/code/Beacon"`))
+		}
+	}
+}
+
+@(test)
+launch_history :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) do for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		pkg: Package
+		defer package_destroy(&pkg)
+		h: Host
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
+		w15_set(&h, "workspaces", `{"selected":1,"items":[{"id":1,"name":"Harbor"},{"id":2,"group":"chats"},{"id":3,"name":"Beacon"}]}`)
+		w15_set(&h, "sessions", `{"open":[{"id":4,"project":2,"agent":"pi","pi_session_id":"open","pi_rename":true,"title":"Ask"}],"chat_history":[{"project_id":2,"id":"plan","harness":"codex","title":"Plan","record":true}]}`)
+		w15_set(&h, "library", `{"repositories":["/code/other"],"branches":{"3":"fix/timeout"},"history":[{"project_id":3,"id":"remote","title":"Rebuild","harness":"pi"},{"project_id":2,"id":"plan","memory_id":"sess_fedcba9876543210"}]}`)
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)
+		if platform == "macos" {
+			e := w15_fire(t, &h, p, "press", "", "add_project", "repo:1")
+			testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/code/other"`))
+		} else do testing.expect(t, !w15_has(&h, p, "repo:1"))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"projects"}`)
+		w15_fire(t, &h, p, "change", `{"value":"timeout"}`, "deckhand.picker", "filter")
+		testing.expect(t, w15_has(&h, p, "deckhand.picker", "project:3") && !w15_has(&h, p, "deckhand.picker", "project:1"))
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "history")
+		w15_fire(t, &h, p, "change", `{"value":"plan"}`, "history_filter")
+		e := w15_fire(t, &h, p, "submit", "", "history_filter")
+		testing.expect(t, w15_effect(e, `"action":"open_session"`, `"project_id":2`, `"pi_session_id":"plan"`) && !w15_effect(e, `"action":"select_project"`))
+		w15_set(&h, "status", `{"focus_widget":"palette"}`)
+		w15_fire(t, &h, p, "change", `{"value":"beacon rebuild"}`, "deckhand.palette", "query")
+		e = w15_fire(t, &h, p, "submit", "", "deckhand.palette", "query")
+		testing.expect(t, w15_effect(e, `"action":"open_session"`, `"project_id":3`, `"pi_session_id":"remote"`))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"chats"}`)
+		w15_fire(t, &h, p, "press", "", "deckhand.chats", "filter:codex")
+		testing.expect(t, !w15_has(&h, p, "deckhand.chats", "open:4"))
+		e = w15_fire(t, &h, p, "change", `{"value":"windmill"}`, "deckhand.chats", "query")
+		testing.expect(t, w15_effect(e, `"action":"memory_search"`, `"project_id":2`, `"kind":"transcript"`))
+		testing.expect(t, !w15_has(&h, p, "deckhand.chats", "resume:plan"))
+		w15_set(&h, platform == "web" ? "web_result" : "window", `{"last_result":{"seq":4,"command":"memory_search","ok":true,"data":{"hits":[{"session_id":"sess_fedcba9876543210"}]}}}`)
+		e = w15_fire(t, &h, p, "submit", "", "deckhand.chats", "query")
+		testing.expect(t, w15_effect(e, `"pi_session_id":"plan"`))
+		w15_fire(t, &h, p, "press", "", "deckhand.chats", "more:plan")
+		w15_fire(t, &h, p, "press", "", "chat_menu", "rename")
+		e = w15_fire(t, &h, p, "submit", `{"value":"Revised"}`, "chat_name")
+		testing.expect(t, w15_effect(e, `"action":"claude_rename"`, `"claude_session_id":"plan"`, `"title":"Revised"`))
+		w15_fire(t, &h, p, "press", "", "deckhand.chats", "more:plan")
+		e = w15_fire(t, &h, p, "press", "", "chat_menu", "hide")
+		testing.expect(t, w15_effect(e, `"action":"set_hidden"`, `"hidden":true`, `"pi_session_id":"plan"`))
+	}
+}
+
+@(test)
+launch_targets :: proc(t: ^testing.T) {
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		pkg: Package
+		defer package_destroy(&pkg)
+		h: Host
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], "macos") do return
+		w15_set(&h, "workspaces", `{"selected":1,"items":[{"id":1,"name":"Harbor"},{"id":2,"group":"chats"},{"id":3,"name":"Beacon","machine":1}],"machines":[{"no":1,"name":"Build","status":"online","harnesses":{"codex":true}}]}`)
+		w15_set(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":false,"accounts":["default","personal"]}]}`)
+		if p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", "deckhand.projects", "open:projects")
+		w15_set(&h, "status", `{"focus_widget":"picker"}`)
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new"}`)
+		for key, i in ([]string{"current", "chat"}) {
+			e := w15_fire(t, &h, p, "press", "", "new_menu", key)
+			testing.expect(t, w15_effect(e, `"action":"new_chat"`, fmt.tprintf(`"project_id":%d`, i+1)))
+		}
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"projects"}`)
+		sole := w15_fire(t, &h, p, "press", "", "deckhand.picker", "create")
+		testing.expect(t, w15_effect(sole, `"action":"new_chat"`, `"project_id":1`))
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "options")
+		testing.expect(t, w15_has(&h, p, "deckhand.picker", "flags_toggle"))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"choose"}`)
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "project:3")
+		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:pi") && w15_has(&h, p, "deckhand.picker", "harness:codex"))
+		e := w15_fire(t, &h, p, "press", "", "deckhand.picker", "start")
+		testing.expect(t, w15_effect(e, `"project_id":3`, `"harness":"codex"`) && !w15_effect(e, `"account":`))
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)
+		repos := strings.builder_make(context.temp_allocator)
+		strings.write_string(&repos, `{"repositories":["/folder/0"`)
+		for i in 1..=100 do fmt.sbprintf(&repos, `,"/folder/%d"`, i)
+		strings.write_string(&repos, `]}`)
+		w15_set(&h, "library", strings.to_string(repos))
+		w15_fire(t, &h, p, "press", "", "add_project", "next")
+		testing.expect(t, !w15_has(&h, p, "add_project", "repo:1"))
+		e = w15_fire(t, &h, p, "press", "", "add_project", "repo:101")
+		testing.expect(t, w15_effect(e, `"cwd":"/folder/100"`))
 	}
 }

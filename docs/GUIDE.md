@@ -54,8 +54,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
   session**. Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**,
   **Chats**, **Open folder…**, **All jobs**, **All workspace tools** and **Tool library**, with
-  **Settings** (⌘,) below the divider. **Projects** and **Chats** open the shared two-pane
-  project/history library with **Resume** and session launch options. Both tools shortcuts open
+  **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder; **Chats** lists
+  conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
 - **The work column**, with project tabs at its top: **Session · IDE · Jobs · Tools · Settings**.
   **Session** shows the session you are looking at: its tab strip (each tab named by its title,
@@ -590,13 +590,23 @@ settings. The Developer ID will close that gap.
 The Bridge lists your open sessions. **Projects** and **Chats** open separate libraries without
 closing the session you're working in.
 
-- To register a project, choose **Projects → Open folder…**. Adding a folder doesn't start an agent.
+- To register a project, choose **Projects → Add project…**. Pick a folder or paste its absolute
+  path. On the Mac, choose a recent folder or one of the repositories found in the background
+  under the main folder, its projects directory and common code folders. Adding never starts an agent.
 - To start work, find a project by name, folder, branch or machine. Choose **New session**, select
-  the harness and optional flags, then **Start in** the named project.
+  the harness and optional flags, then **Start in** the named project. With a single choice,
+  **New session** starts directly; **Options…** opens the full dialog. Use **Pinned** or **Remote**
+  to narrow the list. Navigate with ↑/↓ and Enter. **IDE**, **Jobs** and **Tools** use that project.
 - To return to earlier work, choose **Open** on a running session or **Resume** under **Recent
-  sessions**. Large lists have **Previous** and **Next**; searching matches across pages.
+  sessions**. For other projects and chats, use **History** in Projects or search with ⌘K.
+  Lists include the current project's saved sessions and earlier sessions from the local transcript
+  index. Large lists have **Previous** and **Next**; searching matches across pages.
 - For a conversation outside a project, choose **New chat**. Find earlier conversations under
-  **Chats**. Choosing a project doesn't change where chats run.
+  **Chats**. Search by title or indexed message text; choose a harness to narrow the list.
+  Content matches use the memory index (in a browser, only the allowed default accounts).
+  **…** offers **Rename** for running pi chats and saved harness records, **Hide** or **Show**,
+  and **Close chat** for an open conversation. Nothing here deletes transcript files.
+  Choosing a project doesn't change where chats run.
 
 **The view bar** over the list:
 
@@ -822,7 +832,7 @@ machine's name in the navigator (that machine's alone, also while it is folded; 
 shows none). On a phone The Bridge is one row (counts, **Next** and **Bridge**, which opens its
 actions).
 
-**With no session open**, the Welcome card offers **New session** and **Open folder…**.
+**With no session open**, the Welcome card offers **New…**, **New chat** and **Add project…**.
 On desktop it also shows shortcuts for a new session (⇧⌘N), the palette (⌘K) and Settings (⌘,).
 
 **The Attention view** turns the Sessions tab into one list of your open sessions on every
@@ -957,8 +967,10 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   **New chat**, **New Dry Dock**, **Add project…** and **Open folder…**, respectively.
   If the browser reserves a shortcut, use the Bridge button instead.
 - **To add a project**, choose **Add project…** and pick a folder or paste its absolute path.
-  You can also choose **Add as project** in the IDE. In a browser the path is on the host, not an upload. **Open folder…** is for opening the IDE
-  without adding a project. From a terminal, `build/deckhand DIR` adds DIR and starts a session there.
+  You can also choose **Add as project** in the IDE. In a browser the path is on the host, not
+  an upload. **Open folder…** opens the IDE without adding a project. On the Mac, use the
+  palette to search recent folders by name. From a terminal, `build/deckhand DIR` adds DIR
+  and starts a session there.
 - **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it twice.
 - **To start a session**, use ⇧⌘N in the selected project, or **New session in…** to choose a
   project. Search by name, branch or machine; check the highlighted project and target machine.
@@ -970,13 +982,10 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   would find them: on your PATH, in the folder its own installer uses, in nvm's and fnm's folders
   (nvm loaded lazily too), then by asking your login shell (so one that another setup in
   `~/.zprofile` puts on PATH is found too); a tab starts the copy Deckhand found. It never runs
-  them to find out. With more than one installed, **New session** and **New chat** open a small picker: **pi**,
-  **Claude Code** and **Codex** (once per account when you have several), each with its icon,
-  under the button or row you used. ↑↓ and Enter, a number key (1, 2…, the keypad's too) or a click picks; Esc closes it. The one you used last comes first and is selected, so
-  Enter starts it again. With only one installed it starts at once, without a picker; with
-  neither, a message says how to install one. Deckhand looks again each time you start one, so a
-  harness you just installed is offered. The same picker opens from a project's **…** menu
-  (**New session**) and a worktree's **New session here**.
+  them to find out. The launcher offers installed harnesses only: **pi**, **Claude Code**,
+  **Codex**, **Antigravity** and **Copilot**. Choose an account when several are available.
+  The dialog remembers the last choice. Flags typed for one session are not saved as defaults.
+  To set up a project, select a template for that harness before starting. Escape closes the dialog.
 - **To select a project**, click it; click it again to fold it.
 - **To act on a row**, right-click it (or ⌃-click). For the current session, use **…** in
   Open Sessions. In **Group by project**, the **…** on a project heading opens the same menu as

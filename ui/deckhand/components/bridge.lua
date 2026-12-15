@@ -22,7 +22,7 @@ local function actions(p, st)
 		ui.button{key = "new_chat", label = "New chat", icon = "chat", on_press = {kind = "native", action = "new_chat"}}
 	for i, o in ipairs(OVERLAYS) do
 		local btn = ui.button{key = "open:" .. o[1], label = o[1] == "bell" and ("Bell · " .. p.unread) or o[2],
-			selected = st.open == o[1], on_press = ui.intent("open", {id = o[1]})}
+			on_press = ui.intent("open", {id = o[1]})}
 		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
 	row1[#row1 + 1] = ui.button{key = "folder", label = "Open folder…", on_press = deck.act("set_focus", {widget = "picker:open_folder"})}
@@ -53,7 +53,7 @@ return ui.component{
 	id = "deckhand.bridge",
 	slot = "workspace.navigator",
 	order = -20, -- first: its header and actions never shift the session rows' focus order
-	state = {schema = 1, defaults = {open = "", path = "", drawer = false, more = false}},
+	state = {schema = 1, defaults = {drawer = false, more = false}},
 	select = function(v)
 		local a, n, status = v.attention or {}, v.notifications or {}, v.navigation or v.status or {}
 		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.focus_widget == "atlas")
@@ -104,10 +104,8 @@ return ui.component{
 		deck = function(st) st.more = false; deck.actions.dispatch(deck.act("show_no_session")) end,
 		open = function(st, a)
 			st.more = false
-			if WIDGET[a.id] then
-				st.open, st.drawer = "", false
-				deck.actions.dispatch(deck.act("set_focus", {widget = WIDGET[a.id]}))
-			else st.open = st.open == a.id and "" or a.id end
+			st.drawer = false
+			deck.actions.dispatch(deck.act("set_focus", {widget = WIDGET[a.id]}))
 		end,
 		drawer = function(st) st.drawer = not st.drawer end,
 	},

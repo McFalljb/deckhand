@@ -1227,6 +1227,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 				for hidden in ([]string{"@", "/", "~", "profile-folder", `"method":`, `"models":`}) do testing.expectf(t, !strings.contains(rows, hidden), "%s omits %s", key, hidden)
 			}
 			testing.expect(t, !strings.contains(views["settings"], "@example.test"))
+			testing.expect(t, strings.contains(views["settings"], `"account_hidden":true`))
 		}
 		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"body":`, `"archived":false`, `"notes_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
 		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))

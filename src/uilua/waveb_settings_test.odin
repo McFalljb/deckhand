@@ -506,6 +506,11 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","chosen":"Shell","launch_account":"Last used"}]}`))
 		host_update(&h)
 		testing.expect_value(t, account(tr), "Last used")
+		if platform == "web" {
+			assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","account_hidden":true}]}`))
+			host_update(&h)
+			testing.expect_value(t, account(tr), "Account hidden · set at your Mac")
+		}
 		waveb_fire(t, &h, p, "edit:agents_md", "press", "", `"widget":"settings_instructions"`)
 		if platform == "web" {
 			for key in ([]string{"edit:default_flags", "edit:default_account", "edit:environment"}) do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, key)

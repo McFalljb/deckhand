@@ -198,7 +198,8 @@ An event on a node of an older tree is refused unless that node's action is unch
     local UI can send `open_workspace{path}`. Promote with `add_project{cwd=path}`. Recent paths
     and `tools.instructions.project_files` exact-file editor paths are not sent to the browser.
     `settings.harnesses[].launch_account` is the next session’s account label (not an id or home);
-    `project_account` is present when the project supplied that choice.
+    `project_account` is present when the project supplied that choice. On a remote view,
+    `account_hidden` replaces a private account label, not the choice itself.
   - `navigation` carries `focus_widget`, optional
     `focus_target`, `left_tab`, `left_open` and `home_open` without the active tab or pane geometry.
     The bundled-only `library` selector reads an immutable worker snapshot while the finder, palette

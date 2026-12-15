@@ -183,7 +183,11 @@ assert_state focus.id <missing>
 # ---- right click shows the file actions; a terminal in src still takes real paste
 rclicknode dir:src/path:src%2Fapp.c
 eventually
-assert_node file_ops_box/file_menu Cut|Copy|Duplicate|Reveal in Finder|Move to Trash
+# Check the complete file menu, including destination actions and the final Trash group.
+assert_node file_ops_box/file_menu Open|Open to the side|New file here|New folder here|Cut|Copy|Paste|Copy path|Copy relative path|Insert path in pi|Insert relative path|Open terminal here|Rename|Duplicate|Reveal in Finder|Move to Trash
+assert_under file_menu/after_new file_menu/new_folder
+assert_under file_menu/after_terminal file_menu/terminal
+assert_under file_menu/trash file_menu/before_trash
 shot files/menu
 key escape
 eventually
@@ -227,8 +231,9 @@ eventually
 assert_node multi/count 0 2 selected
 rclicknode dir:src/path:src%2Futil.c
 wait 200
-assert_node file_ops_box/multi_menu Move 2 items to Trash|Cut|Copy|Duplicate|Copy paths|Copy relative paths
-assert_under multi_menu/after_trash multi_menu/trash
+# Batch clipboard and terminal actions precede the isolated destructive action.
+assert_node file_ops_box/multi_menu Cut|Copy|Duplicate|Copy paths|Copy relative paths|Insert path in shell 4|Insert relative path|Move 2 items to Trash
+assert_under multi_menu/trash multi_menu/before_trash
 assert_under multi_menu/after_duplicate multi_menu/duplicate
 key escape
 eventually
@@ -252,24 +257,24 @@ clicknode tabs/tab:$strip2
 eventually
 assert_files src/\n  app.c\n
 shot files/reveal
-# ---- fuzzy over the project's paths
-clicknode search/filter
+# ---- fuzzy over the project's paths; scope to Explorer, not the Bridge search field
+clicknode explorer/search/filter
 eventually
-assert_focused search/filter
+assert_focused explorer/search/filter
 type utl
 eventually
-assert_node search/filter utl
+assert_node explorer/search/filter utl
 key enter
 eventually
 assert_state files.filter utl
 assert_files src/util.c\n
 shot files/filter
-assert_focused search/filter
+assert_focused explorer/search/filter
 key a cmd
 key backspace
 eventually
-assert_node search/filter -
-assert_focused search/filter
+assert_node explorer/search/filter Find a file
+assert_focused explorer/search/filter
 key enter
 eventually
 assert_state files.filter 

@@ -26,22 +26,30 @@ web_click 120 50
 web_js document.title = 'chk2 c=' + clicks + ' d=' + downs
 web_title chk2 c=0 d=1
 key escape
-# the job sheet needs a main folder
-ui_command {"type":"set_home_dir","path":"$homedir"}
+# New job now lives on the Jobs canvas. Set up Deckhand is a modal over the live page:
+# neither clicks, the wheel nor keys may reach the page behind it.
+ui_command {"type":"setup_sheet","open":true}
 assert_result ok true
-# the job sheet (modal) is open: neither clicks, the wheel nor keys reach the page
-ui_command {"type":"job_sheet","open":true}
-assert_result ok true
-wait 200
-assert_state focus.id job_sheet
+eventually
+assert_state focus.id setup
+eventually
+assert_focused deckhand.setup/folder
 web_assert focused no
 web_click 170 130
 web_click 120 50
 web_scroll -10 400 400
+assert_state focus.id setup
+clicknode deckhand.setup/folder
 type qq
 key backspace
 web_js document.title = 'chk3 c=' + clicks + ' d=' + downs + ' y=' + Math.round(scrollY) + ' q=' + keys.includes('KeyQ') + ' bs=' + keys.includes('Backspace')
 web_title chk3 c=0 d=1 y=0 q=false bs=false
 key escape
-wait 200
+eventually
+assert_no_node deckhand.setup/folder
+assert_state focus.id <missing>
+web_assert focused yes
+web_click 120 50
+web_title ready c=1
+web_assert focused yes
 quit

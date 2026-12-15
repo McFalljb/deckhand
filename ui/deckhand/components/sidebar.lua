@@ -36,7 +36,9 @@ local function row(s, p)
 	local sid = s.pi_session_id or ""
 	if s.waiting then desc = "Needs you · Waiting" end
 	if s.unseen and not s.working and not (s.waiting or s.question or s.error) then desc, tone = "Finished · Unread", "done" end
-	local meta = (g and g.label or "Chats") .. " · " .. (desc or "Ready") .. (s.hidden and " · Hidden" or "")
+	local activity = p.page_activity[tostring(s.id)]
+	local meta = (activity or (g and g.label or "Chats")) .. " · " .. (desc or "Ready") .. (s.hidden and " · Hidden" or "")
+	if activity then tone = tone or "accent" end
 	return ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center",
 		ui.button{key = "session:" .. s.id, selected = active, bg = active and "sel" or nil, w = "grow", h = p.dense and 35 or 52,
 			pad = {0, 8}, gap = 9, radius = "radius.md",
@@ -300,7 +302,7 @@ return ui.component{
 		for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
 		-- The core projects global-page selection here, so focus changes alone never invalidate this list.
 		return {open = ss.open or {}, current = ss.current or 0, selected = not ss.global_view and ss.current, group_of = group_of,
-			machines = ws.machines or {}, machine_name = machine_name,
+			machines = ws.machines or {}, machine_name = machine_name, page_activity = (v.window or {}).page_activity or {},
 			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
 	render = function(p, st, ctx)

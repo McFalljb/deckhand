@@ -164,6 +164,7 @@ browser_reopen :: proc(b: ^Browser, url: string) -> bool {
 	}
 	b.closed_by_page = false
 	b.message = "" // browser_tick opens it
+	ui_bridge_window_gen += 1
 	app.redraw = true
 	return true
 }
@@ -523,6 +524,7 @@ on_cef_closed :: proc "c" (id: c.int) {
 	b.cef = 0
 	b.closed_by_page = true
 	b.message = "The page closed itself"
+	ui_bridge_window_gen += 1
 	b.held, b.buttons, b.focused, b.hidden = {}, 0, false, false
 	app.redraw = true
 }
@@ -585,7 +587,7 @@ browser_tick :: proc() {
 // The page has Deckhand's keyboard: its tab is the focused one (panes.odin) and no widget has
 // the keyboard.
 browser_wants_keys :: proc(b: ^Browser) -> bool {
-	return core.tab_focused(b.tab_id) && state.focus_widget == ""
+	return core.tab_focused(b.tab_id) && state.focus_widget == "" && !ui_bridge_field_focused()
 }
 
 BROWSER_WAIT_MESSAGE :: "Too many open pages: this one opens when another closes"
@@ -838,21 +840,14 @@ browser_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	r := pane_rect(p)
 	// the toolbar: Back, Forward, Reload / Stop, the URL field (browser_nav.odin)
 	if e.type == .MOUSE_DOWN && !over_overlay() && browser_bar_click(p, e) do return true
-	if b.cef == 0 {
-		// the page closed itself: its Reload button (ui.odin) opens it again
-		if e.type == .MOUSE_DOWN && b.closed_by_page && cinside("browser_reload", e.mouse_x, e.mouse_y) {
-			ui_do(core.Browser_Reload{b.tab_id})
-			return true
-		}
-		return false
-	}
+	if b.cef == 0 do return false
 	vx, vy := c.int((e.mouse_x - r.x) / app.dpi), c.int((e.mouse_y - r.y) / app.dpi)
 	button: c.int = e.mouse_button == .RIGHT ? 2 : e.mouse_button == .MIDDLE ? 1 : 0
 	flag: c.int = button == 0 ? CEF_FLAG_LEFT_BUTTON : button == 1 ? 1 << 5 : 1 << 6
 	covered := over_overlay() // a Lua dialog, a menu, a mod's prompt (pane_chrome.odin)
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP:
-		if state.focus_widget != "" do return false
+		if !browser_wants_keys(b) do return false
 	case .MOUSE_DOWN, .MOUSE_SCROLL:
 		if covered do return false
 	case .MOUSE_MOVE:
@@ -1329,12 +1324,6 @@ browser_debug_tick :: proc() {
 	if cs == nil do return
 	done = true
 	_, _, _ = browser_open_async(cs.id, url) // the session on screen: as if the user opened it there
-}
-
-
-// The Reload button under "The page closed itself" (ui.odin's centre).
-browser_reload_button :: proc() {
-	ui_button(cid("browser_reload"), "Reload", .Primary, hovered = false)
 }
 
 // The folder that holds the browser's profile, cache and log (its "browser" folder).

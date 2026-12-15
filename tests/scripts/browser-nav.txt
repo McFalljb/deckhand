@@ -74,7 +74,10 @@ assert_state focus.id <missing>
 # ⌘L focuses the field too
 key l cmd
 assert_state focus.id browser_url
+type deckhand-test://web/nav-b.html?cancel
 key escape
+assert_state focus.id <missing>
+assert_state open_sessions.0.tabs.1.url deckhand-test://web/nav-a.html
 # browser_navigate normalises; refuses what is not an address
 command {"type":"browser_navigate","tab_id":$last,"url":"how to bake bread"}
 assert_result ok false

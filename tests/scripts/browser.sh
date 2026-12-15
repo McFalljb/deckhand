@@ -4,7 +4,7 @@
 # tab; a click, typing and the wheel reach it. A fake HOME, a fake pi, a
 # temp data dir (its browser/profile is the test's own Chromium profile).
 # Needs a CEF build (./build.sh without DECKHAND_NO_CEF). Writes build/browser/
-# (NAME.log per script; CEF's log in data/browser/cef.log) and build/shots/browser/.
+# (NAME.log per script; CEF's log in data-N/browser/cef.log) and build/shots/browser/.
 # Step 2 (navigation): browser-nav, browser-popup, browser-tabkeys, browser-pages (pages from
 # tests/web through deckhand-test://web/), and browser-restore: two runs on one
 # data dir, the second restoring the first's tabs.
@@ -45,7 +45,7 @@ else
 fi
 FAKE_HOME="$W/home"
 PROJ="$FAKE_HOME/proj"
-mkdir -p "$PROJ" "$W/data" "$FAKE_HOME/.pi/agent/sessions/--proj--"
+mkdir -p "$PROJ" "$FAKE_HOME/.pi/agent/sessions/--proj--"
 printf '{"type":"session","version":3,"id":"wwww-1","cwd":"%s"}\n' "$PROJ" \
   > "$FAKE_HOME/.pi/agent/sessions/--proj--/2026-10-30T10-00-00-000Z_wwww-1.jsonl"
 if [ ! -x build/Deckhand.app/Contents/MacOS/Deckhand ]; then echo "browser scene: no CEF build (run ./build.sh)"; exit 1; fi
@@ -67,12 +67,22 @@ for n in 1 2; do
   printf '{"type":"session","version":3,"id":"rrrr-%s","cwd":"%s"}\n{"type":"message","message":{"role":"user","content":"Restore %s"}}\n' $n "$PROJ" $n \
     > "$STORE_DIR/2026-10-30T10-00-0${n}-000Z_rrrr-$n.jsonl"
 done
+# A fail-fast exit can leave that script's background core alive until scenes.py
+# sweeps the group. Keep the next script's socket path short and its profile separate.
+base=${DECKHAND_RUNTIME_DIR:-/tmp}
+# Leave room in macOS sun_path for the run number and the holder socket name.
+[ "${#base}" -le 48 ] || base=/tmp
+rt=$(mktemp -d "$base/b.XXXXXX")
+trap 'rm -rf "$rt"' EXIT
+run=0
 for name in $NAMES; do
+  run=$((run + 1))
+  export DECKHAND_RUNTIME_DIR="$rt/$run" DECKHAND_DATA_DIR="$W/data-$run"
+  mkdir -m 700 "$DECKHAND_RUNTIME_DIR" "$DECKHAND_DATA_DIR"
   if [ $name = browser-restore ]; then
     # run 1 saves two sessions' browser tabs, run 2 restores them (no DIR: no new chat)
-    rm -rf "$W/data" && mkdir -p "$W/data"
     for n in 1 2; do
-      HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/browser-restore-$n.txt DECKHAND_DATA_DIR="$W/data" \
+      HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/browser-restore-$n.txt \
         DECKHAND_CMD='exec sleep 600' build/deckhand > "$W/browser-restore-$n.log" 2>&1 || true
       grep -E "ASSERT FAILED|done:|TIMEOUT|unknown command|no element" "$W/browser-restore-$n.log" | sed "s/^/browser-restore-$n: /" || true
       if grep -qE "ASSERT FAILED|TIMEOUT|unknown command|no element" "$W/browser-restore-$n.log" || ! grep -q "done:" "$W/browser-restore-$n.log"; then
@@ -81,7 +91,6 @@ for name in $NAMES; do
     done
     continue
   fi
-  rm -rf "$W/data" && mkdir -p "$W/data"
   # the files an agent uploads (browser-act): two small files beside the data
   if [ $name = app-split ] && [ ! -x build/fake-app ]; then echo "app-split: build/fake-app missing (./build.sh fake-app)"; fail=1; continue; fi
   if [ $name = browser-act ]; then mkdir -p "$FAKE_HOME/up" && printf 'alpha\n\n' > "$FAKE_HOME/up/a.txt" && printf 'b\n' > "$FAKE_HOME/up/b.txt"; fi
@@ -90,7 +99,7 @@ for name in $NAMES; do
   # a slow GPU (each frame's completion work held back 150 ms): a release that
   # did not wait for the GPU would hand CEF a slot still sampled (inflight_writes)
   if [ $name = browser-ring-lag ]; then script=browser-ring; lag=150; fi
-  HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/$script.txt DECKHAND_DATA_DIR="$W/data" \
+  HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/$script.txt \
     DECKHAND_CEF_SHARED_TEXTURE=$shared DECKHAND_TEST_GPU_LAG_MS=$lag DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand "$PROJ" > "$W/$name.log" 2>&1 &
   pid=$!
   : > "$W/$name.sockets"
@@ -106,7 +115,7 @@ for name in $NAMES; do
   fi
   # downloads are marked as downloaded (Gatekeeper checks them when opened)
   if [ $name = browser-polish ]; then
-    for f in "$W/data/downloads/hidden_ report.txt" "$W/data/downloads/hidden_ report (1).txt"; do
+    for f in "$DECKHAND_DATA_DIR/downloads/hidden_ report.txt" "$DECKHAND_DATA_DIR/downloads/hidden_ report (1).txt"; do
       xattr -p com.apple.quarantine "$f" >/dev/null 2>&1 || { echo "$name: FAILED: $f has no com.apple.quarantine"; fail=1; }
     done
   fi
@@ -121,8 +130,8 @@ for name in $NAMES; do
   outside=$(grep -vE '127\.0\.0\.1|\[::1\]|localhost' "$W/$name.sockets" | sort -u)
   if [ -n "$outside" ]; then echo "$name: FAILED: non-loopback sockets:"; echo "$outside" | sed 's/^/  /'; fail=1; fi
   # the profile is the user's only (cookies are protected by file permissions alone)
-  if [ -d "$W/data/browser" ]; then
-    for d in "$W/data/browser" "$W/data/browser/profile"; do
+  if [ -d "$DECKHAND_DATA_DIR/browser" ]; then
+    for d in "$DECKHAND_DATA_DIR/browser" "$DECKHAND_DATA_DIR/browser/profile"; do
       m=$(stat -f %Lp "$d")
       [ "$m" = 700 ] || { echo "$name: FAILED: $d is mode $m, want 700"; fail=1; }
     done

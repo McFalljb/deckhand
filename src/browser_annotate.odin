@@ -810,8 +810,21 @@ annot_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 			annot_set(b, !a.on)
 			return true
 		}
-		// the comment bar's Add and Cancel
+		// A marker is above the page in both modes. The Lua list owns its editor.
+		for badge in badges {
+			if !in_pane(badge.rect, e.mouse_x, e.mouse_y) do continue
+			mk, ok := annot_markers[badge.comment_id]
+			if !ok || mk.tab_id != b.tab_id do continue
+			ui_bridge_request("comment_edit", b.tab_id, badge.comment_id)
+			ui_bridge_focus_want("comment_list_rows", "text", select_all = true)
+			return true
+		}
+		// Keep a pending draft when the page takes the keyboard, and allow a click back into it.
 		if annot_draft.tab_id == b.tab_id {
+			if cinside("annot_draft_box", e.mouse_x, e.mouse_y) {
+				ui_do(core.Set_Focus{"comment_new"})
+				return true
+			}
 			if cinside("annot_draft_add", e.mouse_x, e.mouse_y) {
 				annot_draft_add()
 				return true
@@ -857,7 +870,7 @@ annot_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 		return true
 	case .MOUSE_DOWN:
 		if !inside_page do return false
-		if e.mouse_button == .LEFT {
+		if e.mouse_button == .LEFT && annot_draft.tab_id != b.tab_id {
 			a.press, a.press_at, a.dragging = true, pt, false
 			a.ptr = pt
 		}

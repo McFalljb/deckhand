@@ -126,10 +126,14 @@ wait 300
 shot browser/annotate-back
 web_click 24 24
 eventually
-assert_state focus.id comment_edit
+assert_focused comment_list_rows/comment:*/text
+assert_node comment_list_rows/comment:*/text Make this match Cancel
+web_assert focused no
 key escape
-wait 250
-clickid cm_delete 0
+eventually
+assert_no_node comment_list_rows/comment:*/save
+assert_node comment_list_rows/comment:*/text Make this match Cancel
+clicknode comment_list_rows/comment:*/delete
 eventually
 assert_state open_sessions.0.comments.# 2
 waitstate 3000 open_sessions.0.tabs.1.markers.# 2
@@ -184,11 +188,14 @@ annot_key cmd_shift_period
 web_click 100 40
 wait 400
 type keep me
-web_click 100 450
+# Pick the upper box: the list of six pending comments shortens the page.
+web_click 450 75
 wait 400
 annot_assert bar button "Save"
 # the click took the keyboard from the field; the text is still there
-clickid cm_new_box
+assert_state focus.id <missing>
+clickid annot_draft_box
+assert_state focus.id comment_new
 wait 100
 key enter
 wait 250

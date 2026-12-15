@@ -560,6 +560,7 @@ act_end :: proc(op: ^Act_Op, r: core.Result, private := false) {
 		break
 	}
 	act_linger[op.tab_id] = time.tick_now()
+	ui_bridge_window_gen += 1
 	act_finish(op.request_id, r, private)
 	tab_id := op.tab_id
 	act_free(op)
@@ -764,6 +765,7 @@ browser_act_apply :: proc(cmd: core.Command, caller: core.Caller, request_id: u6
 	// (a download its click starts asks first: browser_polish.odin's download_take)
 	page_extra(tab_id).input_at = {}
 	append(&act_ops, op)
+	ui_bridge_window_gen += 1
 	agent_touch(tab_id, caller, doing)
 	app.redraw = true
 	return {ok = true, pending = true}, true
@@ -779,6 +781,7 @@ browser_act_tick :: proc() -> bool {
 		for id, at in act_linger do if time.tick_since(at) >= ACT_LINGER do append(&gone, id)
 		for id in gone do delete_key(&act_linger, id)
 		faded = len(gone) > 0
+		if faded do ui_bridge_window_gen += 1
 	}
 	if len(act_ops) == 0 do return act_marks_tick() || faded
 	now := time.tick_now()

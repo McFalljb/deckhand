@@ -410,6 +410,25 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		testing.expectf(t, w15_effect(eff, `"action":"comment_delete","args":{"comment_id":77}`), "%s: comment_delete: %v", what, eff)
 		w15_fire(t, &h, p, "toggle", "", "deckhand.work", "tab_tools", "comment_list")
 	}
+	// A background page names the agent on its own session. A closed page and a marker
+	// request belong to the affected tab, not the shell next to it.
+	desk := &h.profiles[PROFILE_DESKTOP].tree
+	w15_set(&h, "status", `{"current_session":5,"active_tab":11,"machine":0}`)
+	w15_set(&h, "window", `{"page_activity":{"5":"pi is using a page"},"closed_pages":{"14":"The page closed itself"}}`)
+	for id in ([]string{"session:4", "session:5"}) {
+		row := w15_path(desk, "deckhand.sidebar", id)
+		testing.expect_value(t, strings.contains(w15_texts(desk, row), "pi is using a page"), id == "session:5")
+	}
+	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.work", "page_reload"))
+	w15_set(&h, "status", `{"current_session":5,"active_tab":14,"machine":0}`)
+	reload := w15_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "page_reload")
+	testing.expect(t, w15_effect(reload, `"action":"browser_reload","args":{"tab_id":14}`))
+	w15_set(&h, "window", `{"request":{"id":"comment_edit","tab":14,"target":77,"serial":1}}`)
+	testing.expect(t, w15_has(&h, PROFILE_DESKTOP, "comment:77", "save"))
+	cancel := w15_fire(t, &h, PROFILE_DESKTOP, "toggle", `{"value":false}`, "comment:77", "text")
+	testing.expect(t, w15_core_effects(cancel) == 0 && w15_has(&h, PROFILE_DESKTOP, "comment:77", "delete"))
+	w15_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.work", "tab_tools", "comment_list")
+	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "comment_list_rows"), "closing consumes the marker request")
 	// the outdated kinds: Restart to update
 	h.view_rev += 1
 	tabs, _ := strings.replace(W15_VIEWS[3][1], `"reload":"changed"`, `"reload":"update"`, 1, context.temp_allocator)

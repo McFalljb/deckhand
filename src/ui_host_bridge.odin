@@ -413,11 +413,11 @@ ui_bridge_sync_look :: proc(b: ^UI_Host_Bridge, s: ^core.State) {
 
 // Moves when a window-side selector ("window") changes with no State change.
 ui_bridge_window_gen: u64
-ui_bridge_requested: struct {id: string, serial, tab: u64}
+ui_bridge_requested: struct {id: string, serial, tab, target: u64}
 
-ui_bridge_request :: proc(id: string, tab: u64 = 0) {
+ui_bridge_request :: proc(id: string, tab: u64 = 0, target: u64 = 0) {
 	ui_bridge_window_gen += 1
-	ui_bridge_requested = {id, ui_bridge_window_gen, tab}
+	ui_bridge_requested = {id, ui_bridge_window_gen, tab, target}
 }
 
 // The Atlas section an Atlas action asked for (atlas_tab_*): deckhand.atlas opens on it once
@@ -459,7 +459,28 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 		}
 	}
 	if ui_bridge_requested.id != "" {
-		fmt.sbprintf(&b, `,"request":{{"id":"%s","serial":%d,"tab":%d}}`, ui_bridge_requested.id, ui_bridge_requested.serial, ui_bridge_requested.tab)
+		fmt.sbprintf(&b, `,"request":{{"id":"%s","serial":%d,"tab":%d,"target":%d}}`, ui_bridge_requested.id, ui_bridge_requested.serial, ui_bridge_requested.tab, ui_bridge_requested.target)
+	}
+	// Page runtimes and activity belong to this window, not to a remote desk.
+	if s == state && (len(act_ops) > 0 || len(act_linger) > 0) {
+		strings.write_string(&b, `,"page_activity":{`)
+		comma := false
+		for &session in s.open_sessions {
+			text := browser_act_session_text(&session)
+			if text == "" do continue
+			if comma do strings.write_byte(&b, ',')
+			fmt.sbprintf(&b, `"%d":`, session.id)
+			core.json_quote(&b, text)
+			comma = true
+		}
+		strings.write_byte(&b, '}')
+	}
+	if s == state do if tab := core.active_tab(); tab != nil {
+		if page := browser_of(tab.id); page != nil && page.closed_by_page {
+			fmt.sbprintf(&b, `,"closed_pages":{{"%d":`, tab.id)
+			core.json_quote(&b, page.message)
+			strings.write_byte(&b, '}')
+		}
 	}
 	if result != "" {
 		strings.write_string(&b, `,"last_result":`)

@@ -1343,6 +1343,11 @@ browser_polish_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 		if over_overlay() do return false
 		w := state.focus_widget
 		page_keys := w == "" || w == "browser_url" || w == "browser_find" || w == "browser_prompt"
+		if page_keys && e.key_code == .L && mods == sapp.MODIFIER_SUPER && pane_shown(pn) && !ui_bridge_field_focused() {
+			browser_url_focus() // also works before the page loads; no field in comment mode
+			app.key_taken = true
+			return true
+		}
 		if page_keys && mods & sapp.MODIFIER_SUPER != 0 && b.cef != 0 {
 			only_cmd := mods == sapp.MODIFIER_SUPER
 			took := true

@@ -2365,7 +2365,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 // and Space activate, Escape closes the dialog it is in; a field edits (tf_edit_key) and submits on
 // Enter (a multi-line one on ⌘/Ctrl+Enter), never while composing. true when the tree took it.
 // A filter or search field (by its key: "filter", "search", "find", "query", or "…:filter"),
-// which Esc clears; text typed anywhere else is never thrown away by Esc.
+// which Esc clears. Other inline fields keep their text unless they opt into Cancel.
 uit_clears_on_escape :: proc(key: string) -> bool {
 	switch key {
 	case "filter", "search", "find", "query": return true
@@ -2432,6 +2432,12 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 			// or search field (the Bridge's session filter, ⌥⇧⌘F) is cleared too; any other field
 			// (a reply's draft, a job's prompt) keeps its text. In a dialog Esc closes the dialog
 			if it.dialog == 0 {
+				// An inline editor can opt into Cancel instead of keeping its draft.
+				if n.events[.Toggle] != 0 && uit_dispatch(s, it.index, .Toggle, "false") {
+					f.dirty = false
+					uit_set_focus(s, 0)
+					return true
+				}
 				if uit_clears_on_escape(uiir.str_get(t, n.key)) && tf_text(&f.field) != "" {
 					tf_set(&f.field, "")
 					f.dirty = true

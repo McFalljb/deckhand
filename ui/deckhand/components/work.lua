@@ -132,7 +132,8 @@ local function tab_tools(t, p, st, compact)
 			on_press = deck.act("comments_send_now", {session = p.session, tab_id = t.id})}
 	end
 	if #(t.comment_list or {}) > 0 then
-		kids[#kids + 1] = ui.toggle{key = "comment_list", label = "Edit comments", on = st.comments_open, on_toggle = ui.intent("comments")}
+		kids[#kids + 1] = ui.toggle{key = "comment_list", label = "Edit comments", on = p.comments_open,
+			on_toggle = ui.intent("comments", {open = not p.comments_open, serial = p.edit_serial})}
 	end
 	if not t.pinned and t.kind ~= "pi" and compact then
 		kids[#kids + 1] = ui.button{key = "close", icon = "close", w = 28, clip = true, label = "Close tab", on_press = deck.act("close_tab", {tab_id = t.id})}
@@ -154,21 +155,24 @@ local function handoff_menu(t, st)
 end
 
 -- The focused tab's pending comments: each its text, Edit (a field, then Save: comment_edit) and Delete.
-local function comment_list(t, st)
-	if t == nil or not st.comments_open or #(t.comment_list or {}) == 0 then return false end
+local function comment_list(t, p, st)
+	if t == nil or not p.comments_open or #(t.comment_list or {}) == 0 then return false end
 	local rows = {}
 	for _, c in ipairs(t.comment_list) do
-		if st.editing == c.id then
+		if not c.redacted and (p.marker or st.editing) == c.id then
+			local text = p.marker and c.text or st.edit_text
+			local save = ui.intent("edit_save", {id = c.id, text = p.marker and c.text, serial = p.edit_serial})
+			local cancel = ui.intent("edit", {serial = p.edit_serial})
 			rows[#rows + 1] = ui.row{key = "comment:" .. c.id, gap = 4, align = "center",
-				ui.field{key = "text", value = st.edit_text, grow = 1, on_change = ui.intent("edit_text"), on_submit = ui.intent("edit_save")},
-				ui.button{key = "save", label = "Save", on_press = ui.intent("edit_save")},
-				ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("edit", {id = c.id})},
+				ui.field{key = "text", value = text, grow = 1, on_change = ui.intent("edit", {id = c.id, serial = p.edit_serial}), on_submit = save, on_toggle = cancel},
+				ui.button{key = "save", label = "Save", on_press = save},
+				ui.button{key = "cancel", label = "Cancel", on_press = cancel},
 			}
 		else
 			rows[#rows + 1] = ui.row{key = "comment:" .. c.id, gap = 4, align = "center",
 				ui.text{key = "text", c.text, grow = 1, wrap = true, tone = c.resolved and "muted" or nil},
 				-- a browser's text has its paths shortened: saving it would clobber them, so Delete only
-				not c.redacted and ui.button{key = "edit", label = "Edit", on_press = ui.intent("edit", {id = c.id, text = c.text})},
+				not c.redacted and ui.button{key = "edit", label = "Edit", on_press = ui.intent("edit", {id = c.id, text = c.text, serial = p.edit_serial})},
 				ui.button{key = "delete", label = "Delete", on_press = deck.act("comment_delete", {comment_id = c.id})},
 			}
 		end
@@ -176,8 +180,13 @@ local function comment_list(t, st)
 	return ui.column{key = "comment_list_rows", gap = 2, role = "list", label = "Pending comments", table.unpack(rows)}
 end
 
-local function alerts(t)
+local function alerts(t, closed)
 	local rows = {}
+	if t and t.kind == "browser" and closed then
+		rows[#rows + 1] = ui.row{key = "closed_page", gap = 6, align = "center",
+			ui.text{key = "message", closed, grow = 1},
+			ui.button{key = "page_reload", label = "Reload", icon = "refresh", on_press = deck.act("browser_reload", {tab_id = t.id})}}
+	end
 	local held = t and t.held_texts or {}
 	if (held.count or 0) > 0 then
 		local who = (held.who or "") ~= "" and held.who or "Atlas"
@@ -251,6 +260,11 @@ local function strip(p, st, compact)
 	if p.session == 0 then
 		return ui.text{key = "strip_empty", "No session: start one from the Bridge", pad = {8, 14}, tone = "muted"}
 	end
+	-- A badge opens its own tab's editor until the first edit, cancel or list toggle.
+	local r = p.request
+	p.edit_serial = r.serial or 0
+	if r.id == "comment_edit" and r.tab == p.active and p.edit_serial > (st.edit_serial or 0) then p.marker = r.target end
+	p.comments_open = p.marker ~= nil or st.comments_open
 	local new = {}
 	for _, k in ipairs({"shell", "claude", "codex", "agy", "copilot", "browser", "changes"}) do
 		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = HARNESS[k] or KIND[k], icon = ICON[k],
@@ -280,10 +294,10 @@ local function strip(p, st, compact)
 				tab_tools(focused, p, st, compact),
 			},
 			st.new_open and ui.menu{key = "new_menu", on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
-			alerts(focused), open_file,
+			alerts(focused, p.closed_page), open_file,
 			tab_menu(p, st),
 			handoff_menu(focused, st),
-			comment_list(focused, st),
+			comment_list(focused, p, st),
 		}
 	end
 	return ui.column{key = "strip",
@@ -298,8 +312,8 @@ local function strip(p, st, compact)
 		tab_menu(p, st),
 		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
-		alerts(focused), open_file,
-		comment_list(focused, st),
+		alerts(focused, p.closed_page), open_file,
+		comment_list(focused, p, st),
 	}
 end
 
@@ -425,8 +439,10 @@ return ui.component{
 		for _, w in ipairs(fv.worktrees or {}) do
 			if w.current then checkout = (w.branch or "") ~= "" and w.branch or "Detached HEAD" end
 		end
-		local result = (v.window or {}).last_result or {}
+		local window = v.window or {}
+		local result = window.last_result or {}
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
+			request = window.request or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = project, right = st.right_open ~= false,
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
@@ -495,14 +511,15 @@ return ui.component{
 			st.handoff_open = false
 			deck.actions.dispatch(deck.act("pi_handoff", a))
 		end,
-		comments = function(st) st.comments_open = not st.comments_open; st.editing = 0 end,
+		comments = function(st, a) st.comments_open, st.edit_serial, st.editing = a.open, a.serial, 0 end,
 		edit = function(st, a)
-			if st.editing == a.id then st.editing = 0 else st.editing, st.edit_text = a.id or 0, a.text or "" end
+			st.comments_open, st.edit_serial = true, a.serial
+			st.editing, st.edit_text = a.id or 0, a.value or a.text or ""
 		end,
-		edit_text = function(st, a) st.edit_text = a.value or "" end,
-		edit_save = function(st)
-			if st.editing ~= 0 then deck.actions.dispatch(deck.act("comment_edit", {comment_id = st.editing, text = st.edit_text})) end
-			st.editing = 0
+		edit_save = function(st, a)
+			local text = a.value or (st.editing == a.id and st.edit_text) or a.text
+			deck.actions.dispatch(deck.act("comment_edit", {comment_id = a.id, text = text}))
+			st.comments_open, st.edit_serial, st.editing = true, a.serial, 0
 		end,
 		app_form = function(st, a)
 			st.new_open, st.app_command = false, ""

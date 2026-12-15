@@ -23,6 +23,11 @@ eventually
 assert_state focus.id palette
 clickid pg_perm_allow
 wait 300
+# The modal keeps the keyboard until explicitly dismissed.
+assert_state focus.id palette
+assert_state open_sessions.0.tabs.1.permission.what notifications
+key escape
+eventually
 assert_state focus.id <missing>
 assert_state open_sessions.0.tabs.1.permission.what notifications
 # Atlas replaces the centre: the bar is not laid out while shown, and the permission stays pending

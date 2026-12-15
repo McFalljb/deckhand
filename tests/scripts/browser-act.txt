@@ -175,6 +175,7 @@ assert_result data.code busy
 # the user looks at the tab: the bars (the download's and the upload's) and the strip
 command {"type":"focus_tab","tab_id":$last}
 web_waitpaint 10000
+assert_not_drawn pi is using a page
 assert_drawn wants to upload ~/up/a.txt to deckhand-test://web
 assert_drawn pi in
 assert_drawn Take over

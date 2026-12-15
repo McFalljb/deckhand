@@ -51,8 +51,11 @@ assert_state open_sessions.1.tabs.2.page open
 assert_state open_sessions.1.tabs.3.page open
 assert_state open_sessions.1.tabs.4.page open
 # the user shows it: the least recently shown hidden page of its own session goes (B's first),
-# not session A's older ones
-clickid tab 5
+# not session A's older ones. Hide the side panels to see all six tabs in the strip.
+ui_command {"type":"set_layout","left_open":false,"right_open":false}
+assert_result ok true
+clicknode tabs/tab:$strip5
+waitstate 5000 open_sessions.1.active_tab $strip5
 web_title Nav B 10000
 web_waitpaint 10000
 wait 300
@@ -62,7 +65,8 @@ assert_state open_sessions.1.tabs.1.url deckhand-test://web/nav-a.html
 assert_state open_sessions.0.tabs.1.page open
 web_assert message -
 # shown again, it loads (the next least recently shown hidden page of B goes)
-clickid tab 1
+clicknode tabs/tab:$strip1
+waitstate 5000 open_sessions.1.active_tab $strip1
 web_title Nav A 10000
 web_waitpaint 10000
 wait 300

@@ -6,7 +6,8 @@ web_waitpaint 10000
 wait 2000
 web_assert opens 1
 web_assert message The page closed itself
-clickid browser_reload
+assert_drawn The page closed itself
+clicknode closed_page/page_reload
 web_waitpaint 10000
 web_assert opens 2
 quit

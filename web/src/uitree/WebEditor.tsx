@@ -44,8 +44,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       // An 80-column line in the configured 13px mono face plus the gutter.
-      const scale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
-      setNarrow(entry.contentRect.width < 672 * scale);
+      setNarrow(entry.contentRect.width < 672);
     });
     observer.observe(editor.current!);
     return () => observer.disconnect();
@@ -69,6 +68,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
         el.focus();
         el.setSelectionRange(pos, pos);
         client.select([pos, pos]);
+        bump();
         el.scrollTop = Math.max(0, (line - 1) * 20 - el.clientHeight / 2);
       } else return false;
       return true;
@@ -108,21 +108,30 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
     const el = area.current;
     if (!el) return;
     const start = () => client.setComposing(true);
+    const select = () => {
+      client.select([el.selectionStart, el.selectionEnd]);
+      bump();
+    };
     // the commit is read while still composing (against the area's text, not a remote batch's)
     const end = () => {
       client.editView(el.value, [el.selectionStart, el.selectionEnd]);
       client.setComposing(false);
     };
+    el.addEventListener("selectionchange", select);
     el.addEventListener("compositionstart", start);
     el.addEventListener("compositionend", end);
     return () => {
+      el.removeEventListener("selectionchange", select);
       el.removeEventListener("compositionstart", start);
       el.removeEventListener("compositionend", end);
     };
   }, [client, client.loading]);
 
   const view = client.view;
-  const lines = view.split("\n").length;
+  const lines = useMemo(() => view.split("\n"), [view]);
+  const caret = client.viewSelection[1];
+  const line = view.slice(0, caret).split("\n").length;
+  const column = Array.from(view.slice(view.lastIndexOf("\n", caret - 1) + 1, caret)).length + 1;
   const matches = find ? countMatches(view, find) : 0;
 
   const findNext = (back = false) => {
@@ -222,9 +231,13 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
       {client.loading ? (
         <p class="uit-empty">Opening…</p>
       ) : (
-        <div class="uit-editor-body">
-          {!wrap && <div class="uit-gutter" ref={gutter} aria-hidden="true">
-            {Array.from({ length: lines }, (_, i) => <div key={i} class="uit-ln">{i + 1}</div>)}
+        <div class="uit-editor-body" style={{ "--digits": `${String(lines.length).length}ch` }}>
+          {/* Mirror logical lines at the textarea's exact width so continuation rows
+              don't acquire a number. The actual editable text stays in the textarea. */}
+          {wrap ? <div class="uit-wrap-lines" ref={gutter} aria-hidden="true">
+            {lines.map((text, i) => <div key={i}><span class="uit-wrap-number">{i + 1}</span>{text || " "}</div>)}
+          </div> : <div class="uit-gutter" ref={gutter} aria-hidden="true">
+            {lines.map((_, i) => <div key={i} class="uit-ln">{i + 1}</div>)}
           </div>}
           <textarea
             ref={area}
@@ -241,6 +254,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
             onSelect={(e) => {
               const el = e.currentTarget as HTMLTextAreaElement;
               client.select([el.selectionStart, el.selectionEnd]);
+              bump();
             }}
             onScroll={(e) => {
               if (gutter.current) gutter.current.scrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop;
@@ -249,6 +263,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
           />
         </div>
       )}
+      {!client.loading && <div class="uit-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}</div>}
     </div>
   );
 }

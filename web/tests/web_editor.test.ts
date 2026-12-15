@@ -866,7 +866,9 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
     assert.equal(area.selectionStart, 6);
     assert.ok(b.editorPalette("toggle_wrap", 9, 0));
     await flush();
-    assert.equal(root.one("uit-gutter"), null, "line numbers cannot match soft wraps");
+    assert.equal(root.one("uit-gutter"), null, "a fixed-height gutter cannot match soft wraps");
+    assert.deepEqual(root.all("uit-wrap-number").map((e) => e.textContent), ["1", "2", "3"]);
+    assert.match(root.one("uit-editor-status")!.textContent, /Ln 2, Col 1.*LF/);
     assert.ok(b.editorPalette("toggle_wrap", 9, 0));
     assert.ok(b.editorPalette("find_in_file", 9, 0));
     await flush();
@@ -878,6 +880,7 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
     await flush();
     assert.ok(root.one("uit-dirty"), "dirty at once");
     assert.equal(root.all("uit-ln").length, 4);
+    assert.match(root.one("uit-editor-status")!.textContent, /Ln 4, Col 6/);
     const save = new FakeEvent("keydown", { key: "s", ...mod, bubbles: true });
     area.dispatchEvent(save);
     assert.ok(save.defaultPrevented);

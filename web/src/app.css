@@ -194,11 +194,11 @@ a { color: inherit; }
 .select-text { max-height: 50vh; overflow: auto; margin: 0; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-field); font: 12px/1.35 var(--font-mono); white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; }
 .prompt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 
-/* This browser: a small corner button (outside the tree), and its sheet's rows */
+/* Keep This browser outside the inert desk. Use a separate footer when the
+   tree doesn't offer a slot or the browser can't anchor into it. */
 .device-btn {
-  position: fixed;
-  left: calc(env(safe-area-inset-left) + 6px);
-  bottom: calc(env(safe-area-inset-bottom) + 6px);
+  flex: none;
+  align-self: flex-end;
   z-index: 35;
   display: inline-grid;
   place-items: center;
@@ -264,6 +264,7 @@ a { color: inherit; }
 .pair h1 { display: flex; align-items: center; gap: 8px; }
 .handoff-art { align-self: center; }
 @media (max-height: 520px) { .handoff-art { display: none; } }
+.away:not(.recovery) .away-box { text-align: center; text-wrap: balance; }
 .recovery .away-box { max-width: 420px; }
 .label { display: flex; flex-direction: column; gap: 4px; color: var(--text-secondary); font-size: 12px; }
 .pair-msg { min-height: 2.8em; margin: 0; color: var(--text-secondary); }
@@ -298,7 +299,15 @@ a { color: inherit; }
 }
 
 /* phone inspector: the session header and handoff banner reserve this corner in either orientation. */
+@supports (position-anchor: --browser-footer) {
+  #app:has([data-ui-trusted][data-uit-key="work"] > [data-uit-key="status"]):not(:has(.uit-k-dialog)) .device-btn:not(.phone) {
+    position: fixed; position-anchor: --browser-footer; left: anchor(right); top: anchor(center);
+    translate: calc(-100% - 6px) -50%;
+  }
+}
+@media (pointer: coarse) { .device-btn { width: var(--tap); height: var(--tap); } }
 .device-btn.phone {
+  position: fixed;
   top: calc(var(--vvtop, 0px) + env(safe-area-inset-top));
   right: calc(env(safe-area-inset-right) + 4px);
   bottom: auto;
@@ -308,5 +317,13 @@ a { color: inherit; }
   border: none;
   background: transparent;
   opacity: 1;
+}
+/* The protected control occupies the last cell of the visible header. */
+#app:has(.device-btn.phone) .status-line { min-height: var(--tap); padding-inline: calc(var(--tap) + 4px); }
+#app:has(.device-btn.phone) .away { padding-top: var(--tap); }
+@supports (position-anchor: --browser-header) {
+  #app:has(.uit-session-head):not(:has(.status-line, .uit-k-dialog, .uit-handoff)) .device-btn.phone {
+    position-anchor: --browser-header; top: anchor(center); translate: 0 -50%;
+  }
 }
 .device-btn.phone:active { background: var(--pressed); }

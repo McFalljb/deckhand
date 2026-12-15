@@ -116,6 +116,7 @@ test("Phone Study 03 proof: half a prompt, reply to the Reviewer, pause and resu
     btn("Expand inspector")!.click();
     await flush();
     assert.ok(root.one("uit-insp")!.hasClass("uit-insp-expanded"));
+    assert.equal(root.findAll((e) => e.getAttribute("data-icon") === "mark_working").length, 2);
     // expanded shows the crew inline: Reviewer's own view
     root.findAll((e) => e.hasClass("uit-insp-row") && /Reviewer/.test(e.textContent))[0].click();
     await flush();

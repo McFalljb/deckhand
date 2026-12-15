@@ -31,6 +31,7 @@ export function UiTreeHost(props: {
   const app = useApp();
   const { client } = props;
   const [drawer, setDrawer] = useState("");
+  useEffect(() => setDrawer(""), [app.store.currentSession]);
   const inspectorJump = useRef<NonNullable<CoreInspector["jumpRef"]>["current"]>(undefined);
   const [, tick] = useReducer((x: number) => x + 1, 0);
   useEffect(() => client.subscribe(() => tick(0)), [client]);

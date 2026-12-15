@@ -2215,11 +2215,26 @@ uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item) -> 
 
 // Local drags only connect visible, bundled intents. A tree item's box includes
 // its whole subtree; only its own label row can receive or start a drop.
-ui_tree_drop_target :: proc(s: ^UI_Tree_State, x, y: f32) -> u32 {
+ui_tree_drop_target :: proc(s: ^UI_Tree_State, x, y: f32, finder := false) -> u32 {
 	if s.tree == nil || s.top_modal != 0 || s.popup != 0 do return 0
 	_, it := uit_hit_node(s, x, y)
-	if it == nil || it.role != .Node do return 0
+	if it == nil do return 0
 	n := &s.tree.nodes[it.index]
+	// Finder may hit a control or scroll area inside a receiving rail. Only
+	// inherit a bundled slot's intent, never another row's or a surface's.
+	if finder && n.events[.Drop] == 0 && (it.role == .Node || it.role == .Scroll) && it.dialog == 0 {
+		for p := n; p.parent != 0 && uit_trusted(s.tree, p) && p.kind != .Surface; {
+			p = &s.tree.nodes[p.parent]
+			if p.kind != .Slot || p.events[.Drop] == 0 do continue
+			slot, ok := &s.items[p.id]
+			if !ok || !slot.hit || slot.owner != it.owner do return 0
+			r, shown := uit_box(slot.elem)
+			if !shown || x < r.x || y < r.y || x >= r.x + r.z || y >= r.y + r.w do return 0
+			it, n = slot, p
+			break
+		}
+	}
+	if it.role != .Node do return 0
 	ref := n.events[.Drop]
 	if ref == 0 || !uit_trusted(s.tree, n) || s.tree.actions[ref].kind != u8(UI_Tree_Action_Kind.Intent) do return 0
 	if n.kind == .Tree_Item {
@@ -2276,18 +2291,24 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 	}
 	// a surface's own pixels (its terminal, editor, page or app) are the window's: a press there
 	// takes the tree's focus off what it had and goes on to the surface's handlers (and
-	// pane_press, which focuses its pane), as do a move, a release and the wheel
-	if it != nil && s.drag == 0 && it.role == .Node && t.nodes[it.index].kind == .Surface && t.nodes[it.index].events == {} {
-		#partial switch kind {
-		case .Down:
-			s.active = 0
-			uit_set_focus(s, 0)
-		case .Up:
-			s.active = 0 // a tree button pressed, then the pointer let go over a surface: not left pressed
-		case .Move:
-			s.hover = 0
+	// pane_press, which focuses its pane), as do a move, a release and the wheel.
+	// A Finder drop intent alone must not take these events from the terminal.
+	if it != nil && s.drag == 0 && it.role == .Node && t.nodes[it.index].kind == .Surface {
+		n := &t.nodes[it.index]
+		events := n.events
+		if uit_trusted(t, n) do events[.Drop] = 0
+		if events == {} {
+			#partial switch kind {
+			case .Down:
+				s.active = 0
+				uit_set_focus(s, 0)
+			case .Up:
+				s.active = 0 // a tree button pressed, then the pointer let go over a surface: not left pressed
+			case .Move:
+				s.hover = 0
+			}
+			return false
 		}
-		return false
 	}
 	switch kind {
 	case .Move:

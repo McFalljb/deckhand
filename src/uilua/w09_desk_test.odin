@@ -325,6 +325,54 @@ w9_focus :: proc(h: ^Host, widget: string) {
 	host_update(h)
 }
 
+// Finder payloads belong to the local window. The Bridge adds only folders, the
+// Inspector does nothing, and a paste goes to the hit pane, not the focused one.
+@(test)
+w09_finder_drops :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
+	tree := &h.profiles[PROFILE_DESKTOP].tree
+	drop :: proc(t: ^testing.T, h: ^Host, key, payload: string) -> []Effect {
+		tree := &h.profiles[PROFILE_DESKTOP].tree
+		// The work bar also has an Inspector button; target the rail itself.
+		id: uiir.Node_Id
+		for n in tree.nodes do if (n.kind == .Slot || n.kind == .Surface) && uiir.str_get(tree, n.key) == key do id = n.id
+		host_effects_clear(h)
+		ok, err := host_event(h, PROFILE_DESKTOP, id, "drop", payload, tree.generation)
+		testing.expectf(t, ok && len(h.effects) == 0, "%s refuses client paths: %s", key, err)
+		ok, err = host_event(h, PROFILE_DESKTOP, id, "drop", "", tree.generation, payload)
+		testing.expectf(t, ok, "local drop on %s: %s", key, err)
+		host_update(h)
+		return h.effects[:]
+	}
+	folders := `{"folders":["/one","/two"]}`
+	testing.expect_value(t, len(drop(t, &h, "inspector", folders)), 0)
+	testing.expect_value(t, len(drop(t, &h, "navigator", `{"file":"/one.txt"}`)), 0)
+	e := drop(t, &h, "navigator", folders)
+	if testing.expect_value(t, len(e), 2) {
+		testing.expect(t, w9_effect(e[:1], `"action":"add_project"`, `"cwd":"/one"`))
+		testing.expect(t, w9_effect(e[1:], `"action":"add_project"`, `"cwd":"/two"`))
+	}
+	paste := `{"text":"'/one' '/two' "}`
+	e = drop(t, &h, "pane:2", paste)
+	testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"send_text"`, `"tab_id":12`, `"generated":true`, `"text":"'/one' '/two' "`))
+	id, gen := tree.nodes[w9_path(tree, "pane:2")].id, tree.generation
+	h.view_rev += 1
+	host_set_view(&h, "status", `{"current_session":5,"active_tab":11,"left_tab":"files"}`)
+	host_update(&h)
+	host_effects_clear(&h)
+	ok, _ := host_event(&h, PROFILE_DESKTOP, id, "drop", "", gen, paste)
+	testing.expect(t, !ok && len(h.effects) == 0, "no paste into a terminal behind the IDE")
+	host_set_view(&h, "status", W9_VIEWS[2][1])
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	for n in tree.nodes do if n.kind == .Slot || n.kind == .Surface do testing.expect(t, n.events[.Drop] == 0, uiir.str_get(tree, n.key))
+}
+
 // All nine tab kinds in the strip; one surface per pane of the right kind; zoom shows one; Peek
 // is a mirror; the Markdown, preview and browser tools act on their tab.
 @(test)

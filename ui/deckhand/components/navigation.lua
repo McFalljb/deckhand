@@ -2,14 +2,19 @@
 return ui.component{
 	id = "deckhand.navigation", slot = "workspace.navigator", order = 2,
 	state = {schema = 1, defaults = {folder = false}},
-	select = function(v) return {web = (v.client or {}).platform == "web", jobs = (v.tabs or {}).job_count, tab = (v.status or {}).left_tab} end,
+	select = function(v)
+		local platform = (v.client or {}).platform
+		return {web = platform == "web", mac = platform == "macos", jobs = (v.tabs or {}).job_count, tab = (v.status or {}).left_tab}
+	end,
 	render = function(p, st)
 		local function nav(key, icon, label, desc, action, selected)
 			return ui.button{key = key, icon = icon, label = label, desc = desc, w = "grow", h = 29, selected = selected, on_press = action}
 		end
 		return ui.column{key = "actions", pad = {0, 8, 6, 8}, role = "navigation",
 			ui.slot("picker.library", {key = "library_links"}),
-			nav("folder", "folder_open", "Open folder…", nil, p.web and ui.intent("folder") or {kind = "native", action = "add_project"}),
+			ui.button{key = "folder", icon = "folder_open", label = "Open folder…", w = "grow", h = 29,
+				on_press = p.web and ui.intent("folder") or {kind = "native", action = "add_project"},
+				p.mac and ui.tooltip{key = "tip", "Open a folder or drop folders on the Bridge to add projects"} or false},
 			nav("jobs", "clock", "All jobs", tostring(p.jobs or 0), deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}), p.tab == "all_jobs"),
 			nav("tools", "deck", "All workspace tools", nil, deck.act("set_left_tab", {tab = "inventory", keep_layout = true}), p.tab == "inventory"),
 			nav("library", "file_package", "Tool library", nil, deck.act("set_focus", {widget = "settings_tools"})),

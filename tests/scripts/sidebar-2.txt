@@ -29,7 +29,7 @@ clicknode launch/actions/start
 waitfor ARGS: --session-id 15000
 # ---- Finder drops: the parent folder is not yet a project. Ignore on the right,
 # paste a quoted path on the terminal, add just the folder on the Bridge.
-dropnode inspector $homedir/code
+dropnode rail:right/inspector $homedir/code
 wait 200
 assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
 dropnode terminal $homedir/code

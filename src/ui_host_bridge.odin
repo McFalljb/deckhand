@@ -57,6 +57,7 @@ package main
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -1733,26 +1734,64 @@ ui_bridge_drop_files :: proc(x, y: f32, paths: []string) -> bool {
 	if b == nil do return false
 	s := &b.tree_state
 	if ui_bridge_overlay_active() || s.top_modal != 0 || s.popup != 0 do return true
-	i := ui_tree_drop_target(s, x, y)
+	i := ui_tree_drop_target(s, x, y, finder = true)
 	if i == 0 do return false
 	// A row may participate in local drags without taking Finder paths.
-	a := s.tree.actions[s.tree.nodes[i].events[.Drop]]
+	n := &s.tree.nodes[i]
+	a := s.tree.actions[n.events[.Drop]]
 	v, err := jg.parse_string(uiir.str_get(s.tree, a.args_json), .JSON, true, context.temp_allocator)
 	o, ok := v.(json.Object)
-	if err != nil || !ok || !bool(o["accept_files"].(json.Boolean) or_else false) do return false
-	if len(paths) != 1 {
+	if err != nil || !ok do return false
+	if bool(o["ignore_files"].(json.Boolean) or_else false) do return true // Inspector: no window fallback
+	if !bool(o["accept_files"].(json.Boolean) or_else false) do return false
+	folders := n.kind == .Slot && bool(o["folders_only"].(json.Boolean) or_else false)
+	terminal := n.kind == .Surface && n.surface.kind == .Terminal
+	if !folders && !terminal && len(paths) != 1 {
 		toast_show("Drop one item at a time", err = true)
 		return true
 	}
-	path := strings.trim_right(paths[0], "/")
-	clean, _ := filepath.clean(path, context.temp_allocator)
-	if !filepath.is_abs(path) || clean != path || !utf8.valid_string(path) || core.one_line(path, context.temp_allocator) != path {
-		toast_show("Not dropped: invalid path", err = true)
-		return true
+	cleaned := make([]string, len(paths), context.temp_allocator)
+	for p, j in paths {
+		path := strings.trim_right(p, "/")
+		clean, _ := filepath.clean(path, context.temp_allocator)
+		if !filepath.is_abs(path) || clean != path || !utf8.valid_string(path) || core.one_line(path, context.temp_allocator) != path {
+			toast_show("Not dropped: invalid path", err = true)
+			return true
+		}
+		cleaned[j] = path
 	}
 	payload := strings.builder_make(context.temp_allocator)
-	strings.write_string(&payload, `{"file":`)
-	uilua.json_str(&payload, path)
+	switch {
+	case folders:
+		strings.write_string(&payload, `{"folders":[`)
+		first := true
+		for path in cleaned do if os.is_dir(path) {
+			if !first do strings.write_byte(&payload, ',')
+			uilua.json_str(&payload, path)
+			first = false
+		}
+		if first do return true
+		strings.write_byte(&payload, ']')
+	case terminal:
+		// Only this exact interactive surface, still showing a live local tab.
+		// Never fall back to the focused tab, or to a mirror or last-known rect.
+		idx, placed := surface_registry.by_view[n.surface.view]
+		if !placed do return true
+		entry := &surface_registry.surfaces[idx]
+		tab := core.pane_tab(core.cur(), pane_at(x, y))
+		if !entry.visible || !entry.interactive || entry.node != n.id || tab == nil || tab.machine != 0 ||
+		   tab.id != n.surface.view || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) || !tab.has_term || tab.status != .Running do return true
+		text, why := core.pane_drop_text(.Paste_Path, .Terminal, cleaned)
+		if why != "" {
+			toast_show(fmt.tprintf("Not dropped: %s", why), err = true)
+			return true
+		}
+		strings.write_string(&payload, `{"text":`)
+		uilua.json_str(&payload, text)
+	case:
+		strings.write_string(&payload, `{"file":`)
+		uilua.json_str(&payload, cleaned[0])
+	}
 	strings.write_byte(&payload, '}')
 	uit_dispatch(s, i, .Drop, strings.to_string(payload))
 	ui_bridge_drain(b)

@@ -24,7 +24,8 @@ local function surface(p, tab, kind_name, focused, i, weight)
 			ui.text{key = "other", "This tab is drawn by its own view", tone = "muted"}}
 	end
 	local key = focused and (kind == "terminal" and "terminal" or kind) or ("pane:" .. i)
-	return ui.surface{key = key, kind = kind, view = "tab:" .. tab, grow = weight or 1, min_w = 200, min_h = 120}
+	return ui.surface{key = key, kind = kind, view = "tab:" .. tab, grow = weight or 1, min_w = 200, min_h = 120,
+		on_drop = p.mac and kind == "terminal" and ui.intent("paste_paths", {accept_files = true, tab_id = tab}) or nil}
 end
 
 -- The core's layout tree as nested splits: each split its direction (right: side by side; down:
@@ -145,13 +146,15 @@ local function rails(p)
 		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, min_w = 560, body,
 			on_change = p.mac and ui.intent("resize", {side = "right", width = p.right_width}) or nil,
 			on_toggle = p.mac and deck.act("set_layout", {right_width = 320}) or nil,
-			ui.slot("workspace.inspector", {key = "inspector", grow = right_weight, min_w = 240, bg = "rail"})}
+			ui.slot("workspace.inspector", {key = "inspector", grow = right_weight, min_w = 240, bg = "rail",
+				on_drop = p.mac and ui.intent("rail_drop", {ignore_files = true}) or nil})}
 	end
 	if not p.left then return body end
 	return ui.split{key = "rail:left", ratio_key = "rail:left", grow = 1,
 		on_change = p.mac and ui.intent("resize", {side = "left", width = p.left_width}) or nil,
 		on_toggle = p.mac and deck.act("set_layout", {left_width = 300}) or nil,
 		ui.slot("workspace.navigator", {key = "navigator", grow = left_weight, min_w = 200, bg = "rail",
+			on_drop = p.mac and ui.intent("rail_drop", {accept_files = true, folders_only = true}) or nil,
 			fallback = ui.text{"No navigator", tone = "muted"}}), body}
 end
 
@@ -193,6 +196,14 @@ return ui.component{
 		}
 	end,
 	intents = {
+		rail_drop = function(_, a)
+			if a.folders_only then
+				for _, path in ipairs(a.folders or {}) do deck.actions.dispatch(deck.act("add_project", {cwd = path})) end
+			end
+		end,
+		paste_paths = function(_, a)
+			if a.text then deck.actions.dispatch(deck.act("send_text", {tab_id = a.tab_id, text = a.text, generated = true})) end
+		end,
 		resize = function(_, a)
 			if not a.delta then return end
 			local width = math.floor(a.width + (a.side == "left" and a.delta or -a.delta) + 0.5)

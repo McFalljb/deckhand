@@ -428,6 +428,11 @@ def scenario(name, theme, mode, platform):
     if target:
         st["focus_target"] = target
     events = []
+    if name == "job-sheet" and platform == "native":
+        # A focused run can unmount Jobs between themes without clearing the
+        # consumed focus request. Open a fresh form with the real button.
+        st.pop("focus_target", None)
+        events.append("deckhand.job_sheet/new")
     if name.startswith("settings-") or name == "tool-editor" or (name == "failed-edit" and platform == "native"):
         st["focus_widget"] = "settings"
         section = name.removeprefix("settings-") if name.startswith("settings-") else "skills"

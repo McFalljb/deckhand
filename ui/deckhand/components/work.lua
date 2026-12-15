@@ -1,6 +1,6 @@
 -- deckhand.work: the work area's chrome (W09 D03/D05; workspace.work, over its active
 -- canvas). The project tabs Session · IDE · Jobs · Tools · Settings (each works without a session: IDE is
--- deckhand.ide, Tools deckhand.tools, Jobs whatever extends the workspace.jobs slot, W11's), and in
+-- deckhand.ide, Tools deckhand.agent_setup, Jobs whatever extends the workspace.jobs slot, W11's), and in
 -- Sessions the current session's tab strip: every tab kind (pi, Claude Code, Codex, Antigravity,
 -- Copilot, shell, editor, Markdown, Changes, browser, app, Atlas views) with its harness, a dirty
 -- dot, a preview mark (Keep makes it a tab of its own), the permission mode, what needs the user

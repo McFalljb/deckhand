@@ -64,7 +64,7 @@ waveb_atlas_destinations :: proc(t: ^testing.T) {
 			dd_fire(t, &h, p, "press", "", "deckhand.bridge", "atlas")
 			wb_sent(t, &h, "set_home", `"open":true`)
 		}
-		for route in ([][4]string{{"docks", "dry_dock", "dry_docks", "back_session"}, {"inventory", "settings_tools", "overview", "library"}, {"all_jobs", "", "all_jobs", "back"}}) {
+		for route in ([][4]string{{"docks", "dry_dock", "dry_docks", "back_session"}, {"inventory", "settings_tools", "deckhand.settings", "done"}, {"all_jobs", "", "all_jobs", "back"}}) {
 			tab, widget, page, back := route[0], route[1], route[2], route[3]
 			wb_update(t, &h, "status", `{"home_open":true}`)
 			if tab == "docks" {
@@ -76,7 +76,8 @@ waveb_atlas_destinations :: proc(t: ^testing.T) {
 			wb_sent(t, &h, "set_left_tab", fmt.tprintf(`"tab":%q`, tab), `"keep_layout":true`)
 			if widget != "" {
 				wb_update(t, &h, "status", fmt.tprintf(`{{"left_tab":%q,"focus_widget":%q}}`, tab, widget))
-				testing.expect(t, dd_under(tr, tr.root, page) != 0, "canvas remains behind dialog")
+				testing.expect(t, dd_under(tr, tr.root, page) != 0, "destination is mounted")
+				if tab == "inventory" do testing.expect(t, dd_under(tr, tr.root, "list") != 0 && dd_under(tr, tr.root, "overview") == 0, "direct library request takes priority")
 				if widget == "dry_dock" {
 					testing.expect(t, dd_under(tr, dd_under(tr, tr.root, "overlay:dry_dock"), "setup") != 0)
 					dd_fire(t, &h, p, "toggle", "", "overlay:dry_dock")
@@ -86,6 +87,7 @@ waveb_atlas_destinations :: proc(t: ^testing.T) {
 				wb_sent(t, &h, "set_focus", `"widget":""`)
 			}
 			wb_update(t, &h, "status", fmt.tprintf(`{{"left_tab":%q}}`, tab))
+			if tab == "inventory" do testing.expect(t, dd_under(tr, tr.root, "overview") != 0, "legacy inventory opens comparison inside Settings")
 			dd_fire(t, &h, p, "press", "", page, back)
 			wb_sent(t, &h, "set_left_tab", `"tab":"sessions"`, `"keep_layout":true`)
 		}

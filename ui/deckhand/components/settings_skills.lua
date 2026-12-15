@@ -33,7 +33,7 @@ local function adoption(p, st, r)
 		ui.toggle{key = "archive", label = "Archive native copy and clean up symlinks", disabled = not r.can_archive, on = archive,
 			on_toggle = ui.intent("archive_source", {seq = seq})},
 		not ready and ui.text{key = "scope-warning", "Choose available projects or reset to All projects.", tone = "waiting", wrap = true} or false,
-		k.button{key = "confirm", label = "Confirm adoption", disabled = not ready,
+		k.button{key = "confirm", label = "Confirm copy", disabled = not ready,
 			on_press = ready and deck.act("skill_adopt", {source_path = r.source_path, name = r.slug, projects = projects and table.concat(projects, ",") or "",
 				archive_source = archive, cleanup_symlinks = archive, expected_digest = r.digest}) or nil}}
 end
@@ -58,30 +58,21 @@ local function skill(p, st, x, i)
 	local remove = native and {kind = "native", source_path = x.path} or {kind = "deckhand", name = x.name, expected_version = x.version}
 	local purge = archived and not native
 	local target = native and x.path or x.id
-	local expanded = st.actions == target and target ~= nil
+	local expanded = not native or st.actions == target and target ~= nil
 	local confirming = not purge and target and st.remove == target and st.remove_version == x.version
 	return k.card{key = "skill:" .. i,
-		ui.row{key = "head", gap = 8, wrap = true, align = "center",
-			ui.text{key = "name", x.name, weight = "medium", wrap = true}, ui.badge{key = "scope", x.scope or "global", tone = "secondary"},
-			ui.badge{key = "harness", (x.harness or "") ~= "" and x.harness or "All harnesses", tone = "secondary"},
-			ui.badge{key = "trust", x.trusted and "Trusted" or "Needs review", tone = x.trusted and "done" or "waiting"},
-			ui.badge{key = "status", x.status or (native and "Native" or x.enabled and "Enabled" or "Disabled"), tone = "secondary"}},
-		(x.description or "") ~= "" and ui.text{key = "summary", x.description, tone = "secondary", wrap = true} or false,
-		p.local_user and not native and ui.text{key = "sharing-projects", "Projects: " .. (x.scope_invalid and "Scope unreadable" or #(x.projects or {}) > 0 and table.concat(x.projects, ", ") or "All projects"), wrap = true} or false,
-		p.local_user and k.toolbar{key = "main", label = "Manage " .. x.name,
-			not native and not archived and x.path and x.path ~= "" and k.button{key = "edit:" .. x.id, label = "Edit skill & sharing",
-				on_press = ui.intent("edit", {path = x.path})} or false,
-			not native and ui.toggle{key = "enable", label = "Enabled", on = x.enabled, on_toggle = toggle} or false,
-			k.button{key = "options:" .. i, label = "More actions", intent = "quiet", icon = expanded and "chevron_down" or "chevron_right", on_press = ui.intent("options", {id = target})}} or false,
+		native and p.local_user and k.button{key = "options:" .. i, label = "More", on_press = ui.intent("options", {id = target})} or false,
 		p.local_user and expanded and k.toolbar{key = "actions", label = "Advanced actions for " .. x.name,
-			not native and not x.trusted and k.button{key = "trust", label = "Trust assets", on_press = deck.act("skill_trust_assets", {name = x.name})} or false,
+			not native and k.button{key = "enable", label = archived and "Restore" or x.enabled and (st.archive_id == x.id and "Confirm archive" or "Archive…") or "Activate",
+				on_press = x.enabled and not archived and st.archive_id ~= x.id and ui.intent("archive_one", {id = x.id}) or toggle} or false,
+			not native and not x.trusted and k.button{key = "trust", label = "Trust changed files…", on_press = deck.act("skill_trust_assets", {name = x.name})} or false,
 			not native and k.button{key = "verify:" .. x.id, label = "Verify", on_press = deck.act("skill_verify", {name = x.name, project_root = p.project})} or false,
-			purge and k.button{key = "remove", intent = "danger", label = st.purge == x.id and "Confirm permanent deletion" or "Purge…",
+			purge and k.button{key = "remove", intent = "danger", label = st.purge == x.id and "Confirm permanent deletion" or "Delete permanently…",
 				on_press = st.purge == x.id and deck.act("skill_purge", a) or ui.intent("purge", {id = x.id})}
 				or confirming and k.button{key = "confirm_remove", label = "Confirm remove", intent = "danger", on_press = ui.intent("remove", {args = remove})}
 				or k.button{key = "remove", label = "Remove…", intent = "danger", on_press = ui.intent("remove", {id = target, version = x.version})},
 			confirming and k.button{key = "cancel", label = "Cancel", on_press = ui.intent("remove")} or false} or false,
-		native and not adopting and k.button{key = "adopt", label = "Adopt…", disabled = not can_adopt,
+		native and not adopting and k.button{key = "adopt", label = "Copy into Deckhand…", disabled = not can_adopt,
 			on_press = can_adopt and deck.act("skill_adopt", {source_path = x.path}) or nil} or false,
 		adopting and adoption(p, st, result) or false,
 		#checks > 0 and ui.column{key = "checks", gap = 8,
@@ -94,7 +85,7 @@ end
 
 return ui.component{
 	id = "deckhand.settings_skills",
-	state = {schema = 1, defaults = {name = "", description = "", body = ""}, retain = {"name", "description", "body", "editing", "creating", "actions"}},
+	state = {schema = 1, defaults = {name = "", description = "", body = ""}, retain = {"name", "description", "body", "creating", "actions"}},
 	select = function(v)
 		local client = v.client or {}
 		local local_window = (client.caps or {}).local_window
@@ -102,7 +93,6 @@ return ui.component{
 		local local_user = local_window
 		local safety = (v.atlas or {}).safety or {}
 		local result = local_user and (v.window or {}).last_result or {}
-		local edit = (result.data or {}).edit
 		local manage = local_user and (v.settings or {}).can_manage_tools ~= false
 		local can_adopt = manage and ((v.status or {}).allowed or {}).skill_adopt ~= false
 		local workspaces, projects = v.workspaces or {}, {}
@@ -116,19 +106,22 @@ return ui.component{
 		end
 		return {rows = (v.settings or {}).skills or {}, local_user = manage, can_adopt = can_adopt, projects = projects, focused = workspaces.selected,
 			strict = safety.atlas_learns and safety.dial_atlas_skills == "strict",
-			agent_write = ((v.status or {}).allowed or {}).skill_write, host = (v.status or {}).host_name or "Deckhand host", result = result, edit = edit, project = local_user and (v.settings or {}).subagent_project or nil,
+			agent_write = ((v.status or {}).allowed or {}).skill_write, host = (v.status or {}).host_name or "Deckhand host", result = result, project = local_user and (v.settings or {}).subagent_project or nil,
 			backups = ((v.atlas or {}).log or {}).adoptions or {}}
 	end,
-	render = function(p, st)
+	render = function(p, st, ctx)
+		local at = tonumber(ctx.placement:match("^skill:(%d+):"))
+		if at and p.rows[at] then return skill(p, st, p.rows[at], at) end
+		local bulk, removed = ctx.placement == "bulk-skills", ctx.placement == "backups"
 		local rows = {}
-		if p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) then rows[1] = ui.use("deckhand.tool_editor", {key = "skill-editor:" .. st.editing:gsub("%%", "%%25"):gsub("/", "%%2F")}) end
-		for i, x in ipairs(p.rows) do rows[#rows + 1] = skill(p, st, x, i) end
-		if #p.rows == 0 then rows[#rows + 1] = k.feedback{key = "empty", kind = "empty", label = "No installed skills"} end
+		if not bulk and not removed and ctx.placement ~= "web-skill" then
+			for i, x in ipairs(p.rows) do if x.source == "native" then rows[#rows + 1] = skill(p, st, x, i) end end
+		end
 		local data = p.result.command == "skills_adopt_all" and p.result.ok and p.result.data or {}
 		local preview = p.local_user and data.dry_run and data.digest
 		local names = {}
 		for _, item in ipairs(data.items or {}) do names[#names + 1] = item.slug end
-		for _, a in ipairs(p.backups) do
+		for _, a in ipairs(not bulk and ctx.placement ~= "web-skill" and p.backups or {}) do
 			if not a.restored and (a.kind == "skill_removed" or a.kind == "native_skill_removed") then
 				local confirm = p.local_user and st.backup == a.id
 				rows[#rows + 1] = ui.row{key = "removed:" .. a.id, align = "center", gap = 8, wrap = true,
@@ -139,13 +132,14 @@ return ui.component{
 					confirm and k.button{key = "confirm-delete", label = "Delete backup forever", on_press = ui.intent("backup", {confirm = a.id})} or false}
 			end
 		end
-		local can_create = p.local_user or p.agent_write
+		if removed then return ui.column{key = "list", gap = 8, table.unpack(rows)} end
+		local can_create = not bulk and (p.local_user or p.agent_write)
 		local create = can_create and st.creating
 		return ui.column{key = "skills", gap = 12,
-			ui.text{key = "purpose", "Manage the skills available to your agents and where they’re shared.", tone = "secondary", wrap = true},
-			k.section{key = "installed", label = "Installed skills", count = #p.rows,
-				action = can_create and k.button{key = "new-skill", label = create and "Cancel" or "New skill…", on_press = ui.intent("create")} or nil},
-			not p.can_adopt and (p.agent_write ~= nil or p.local_user) and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true} or false,
+
+			not bulk and k.section{key = "installed", label = "Skills",
+				action = can_create and k.button{key = "new-skill", label = create and "Cancel" or "New skill…", on_press = ui.intent("create")} or nil} or false,
+			not bulk and not p.can_adopt and (p.agent_write ~= nil or p.local_user) and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true} or false,
 			create and k.card{key = "create",
 				p.agent_write and ui.text{key = "here", "Saved as an agent write", tone = "secondary"} or false,
 				k.field{key = "name", value = st.name, label = "Skill name", on_change = ui.intent("input", {key = "name"})},
@@ -155,23 +149,24 @@ return ui.component{
 					on_press = deck.act("skill_write", {op = "add", name = st.name, description = st.description, body = st.body})}} or false,
 			ui.column{key = "list", gap = 12, table.unpack(rows)},
 			p.local_user and p.result.ok == false and (p.result.command or ""):match("^skill") and k.feedback{key = "error", kind = "error", label = "Couldn’t update skills", detail = p.result.error} or false,
-			k.toolbar{key = "bulk", label = "All skills",
-				k.button{key = "skills-adopt", label = "Preview adopting all skills…", disabled = not p.local_user,
+			ctx.placement ~= "web-skill" and k.toolbar{key = "bulk", label = "All skills",
+				k.button{key = "skills-adopt", label = "Copy all found skills…", disabled = not p.local_user,
 					on_press = p.local_user and deck.act("skills_adopt_all", {}) or nil},
-				k.button{key = "sync-assets", label = st.trust and "Cancel" or "Sync updated files…", disabled = not p.local_user, on_press = ui.intent("trust")}},
+				k.button{key = "sync-assets", label = st.trust and "Cancel" or "Trust changed files…", disabled = not p.local_user, on_press = ui.intent("trust")}} or false,
 			p.local_user and st.trust and ui.row{key = "trust", gap = 8, wrap = true,
 				ui.text{key = "scope", "Trust changed sibling files for all non-archived skills and sync them to harnesses?", w = "grow", wrap = true},
 				k.button{key = "confirm-sync", label = "Trust all updated files", on_press = ui.intent("trust", {confirm = true})}} or false,
 			preview and ui.column{key = "preview-all", gap = 8,
 				ui.text{key = "names", "To copy: " .. (#names == 0 and "None" or table.concat(names, ", ")) .. " · " .. #(data.skipped or {}) .. " skipped", wrap = true},
 				ui.toggle{key = "archive-originals", label = "Archive originals where possible", on = st.archive == preview, on_toggle = ui.intent("archive", {id = preview})},
-				k.button{key = "confirm-adopt", label = "Adopt listed skills", disabled = #names == 0,
+				k.button{key = "confirm-adopt", label = "Copy listed skills", disabled = #names == 0,
 					on_press = deck.act("skills_adopt_all", {expected_digest = preview, archive_source = st.archive == preview, cleanup_symlinks = st.archive == preview})}} or false,
-			not can_create and ui.row{key = "locked", gap = 8, wrap = true,
+			not bulk and not can_create and ui.row{key = "locked", gap = 8, wrap = true,
 					k.button{key = "create", label = "Create skill", disabled = true},
 					ui.text{key = "here", p.agent_write == false and (p.strict and "Strict Safety Dial: approve skill writes at your Mac" or "Agent memory is off") or "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true}} or false}
 	end,
 	intents = {
+		archive_one = function(st, a) st.archive_id = a.id end,
 		create = function(st) st.creating = not st.creating end,
 		options = function(st, a)
 			st.actions, st.remove, st.purge = st.actions ~= a.id and a.id or nil, nil, nil
@@ -193,10 +188,6 @@ return ui.component{
 		backup = function(st, a)
 			if a.confirm and st.backup == a.confirm then deck.actions.dispatch(deck.act("adoption_purge", {id = a.confirm})) end
 			st.backup = st.backup ~= a.id and a.id or nil
-		end,
-		edit = function(st, a)
-			st.editing = a.path
-			deck.actions.dispatch(deck.act("skill_list", {edit_path = a.path}))
 		end,
 		input = function(st, a) st[a.key] = a.value end,
 		purge = function(st, a) st.purge = a.id end,

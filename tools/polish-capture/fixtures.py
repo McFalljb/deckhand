@@ -126,6 +126,8 @@ PHONE = [
     "settings-machines",
     "settings-harnesses",
     "settings-instructions",
+    "settings-tools",
+    "project-tools",
     "settings-overlays",
     "settings-skills",
     "settings-crew",
@@ -425,6 +427,20 @@ def scenario(name, theme, mode, platform):
         row["value"] = {"appearance": mode, "look": theme, "text_size": "default"}.get(row["id"], row["value"])
     tab = TABS.get(name, "sessions")
     st["left_tab"] = files["left_tab"] = tab
+    s["can_manage_tools"] = platform == "native"
+    t = v["tools"]
+    t["project"].update(workspace="/Workspace/Harbor")
+    t["instructions"]["project_files"] = [dict(name=n, path="/Workspace/Harbor/" + n) if platform == "native"
+                                           else dict(name=n, handle="@abc/" + n) for n in ("AGENTS.md", "CLAUDE.md")]
+    for tool in t["catalog"]["items"]:
+        default = tool["global"]["on"]
+        projects = []
+        for w in v["workspaces"]["items"]:
+            if w["machine"] or w["group"] == "chats":
+                continue
+            on = tool["here"]["on"] if w["id"] == 1 else default and (w["id"] != 2 or tool["id"] != "skill:review")
+            projects.append(dict(ws=w["id"], label=w["label"], on=on, set="inherit" if on == default else "on" if on else "off", why=""))
+        tool["assign"] = dict(all=default, on=sum(r["on"] for r in projects), of=len(projects), projects=projects)
     v["navigation"] = st
     focus, _, target = FOCUS.get(name, "").partition(":")
     st["focus_widget"] = focus
@@ -440,11 +456,17 @@ def scenario(name, theme, mode, platform):
         st["focus_widget"] = "settings"
         section = name.removeprefix("settings-") if name.startswith("settings-") else "skills"
         parent = next((p for p, c in PAGES.items() if section in c.split()), section)
-        events.append("section:" + parent)
-        if section != parent:
+        if section in ("skills", "crew"):
+            events.append("section:tools")
+            if platform == "phone":
+                events.append("kind-menu")
+            events.append("kind:skills" if section == "skills" else "kind:subagents")
+        else:
+            events.append("section:" + parent)
+        if section != parent and section not in ("skills", "crew"):
             events.append("sub:" + section)
         if name in ("tool-editor", "failed-edit"):
-            events.append("edit:review")
+            events.extend(["tool:skill:review", "actions/edit"])
             skill = dict(
                 s["skills"][0],
                 text="Check changed screens at narrow widths.\nReport any clipped controls with a screenshot.",

@@ -12,7 +12,7 @@ assert_menu settings_tab checked
 assert_focused nav/header/search
 assert_node nav/rail WORKSPACE|Appearance|Inspector|Notifications|Sessions & files|CODING|Harnesses|Instructions|Tool library|ATLAS & AUTOMATION|Atlas|Job defaults|SYSTEM|Machines|Safety
 assert_node header/breadcrumb Settings / Instructions
-assert_node header/scope-tag Shared + proj
+assert_node header/scope-tag Global + proj
 assert_no_node header/esc
 # A single close control belongs to the renderer; Esc exercises that same toggle.
 assert_node footer/done Done
@@ -21,6 +21,10 @@ shot settings/page-dark
 assert_drawn Return to proj
 clicknode rail/section:instructions
 eventually
+assert_drawn Nothing extra
+assert_drawn Add to shared
+assert_drawn Replace shared
+assert_node effective/head/title What pi will receive in proj
 shot settings/instructions-dark
 clicknode rail/section:atlas
 eventually
@@ -30,21 +34,22 @@ assert_drawn Agent memory
 shot settings/atlas-dark
 clicknode rail/section:tools
 eventually
-assert_drawn Inherit
-assert_drawn Global default
+assert_drawn Where it applies
+assert_drawn Projects
+assert_no_node deckhand.navigation/tools
+assert_no_node deckhand.navigation/library
 shot settings/tools-dark
-clicknode inventory
+clicknode query/compare
 eventually
-# All workspace tools now labels the workspaces count and each project row.
-assert_drawn All workspace tools
-assert_node matrix/labels/count 2
-assert_node project:$project/workspace/title/name proj
-assert_node matrix/labels/label Workspaces
-assert_not_drawn No matching workspaces
+assert_drawn Compare projects
+assert_node summary/count 2 projects and Dry Docks
+assert_node labels/project:$project proj
+assert_node matrix/labels/label Tool
+assert_not_drawn No matching projects
 shot settings/overview-dark
 clicknode head/library
 eventually
-assert_drawn Global default
+assert_drawn Where it applies
 # ---- a section from the rail: Harnesses, its summary of the agents and pi's extension switches
 clicknode rail/section:harnesses
 eventually

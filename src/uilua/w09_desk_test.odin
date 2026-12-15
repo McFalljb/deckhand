@@ -571,8 +571,9 @@ bridge_height :: proc(t: ^testing.T) {
 		strip := w9_path(tr, "deckhand.navigation")
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 		testing.expect_value(t, tr.nodes[strip].kind == .Row, height < 850)
+		for key in ([]string{"tools", "library"}) do testing.expect_value(t, w9_under(tr, strip, key), 0)
 		if height < 850 {
-			for key in ([]string{"open_docks", "open:projects", "open:chats", "jobs", "tools", "library", "settings"}) {
+			for key in ([]string{"open_docks", "open:projects", "open:chats", "jobs", "settings"}) {
 				link := w9_under(tr, strip, key)
 				n := tr.nodes[link]
 				testing.expect(t, n.text.len == 0 && n.sem.label.len > 0 && w9_under(tr, link, "tip") != 0 && n.events[.Press] != 0, key)
@@ -601,7 +602,7 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				host_set_width(&h, width)
 				host_update(&h)
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
-				for key in ([]string{"open_docks", "open:chats", "open:projects", "library", "jobs", "tools", "settings"}) do testing.expect(t, w9_path(tr, "navigator", key) != 0, key)
+				for key in ([]string{"open_docks", "open:chats", "open:projects", "jobs", "settings"}) do testing.expect(t, w9_path(tr, "navigator", key) != 0, key)
 				testing.expect(t, w9_path(tr, "deckhand.navigation", "folder") == 0 && w9_path(tr, "navigator", "open:new_chat") == 0)
 				filters := w9_path(tr, "deckhand.sidebar", "filters")
 				testing.expect_value(t, tr.nodes[filters].layout.dir, uiir.Dir.Row)
@@ -726,7 +727,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	br := w9_path(tree, "navigator")
-	for k in ([]string{"counts", "next", "open:picker", "jobs", "tools", "library", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
+	for k in ([]string{"counts", "next", "open:picker", "jobs", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
 		testing.expectf(t, w9_under(tree, br, k) != 0, "the Bridge's %s", k)
 	}
 	for key in ([]string{"open:dock", "folder"}) do testing.expect(t, w9_path(tree, "bridge_menu", key) == 0)

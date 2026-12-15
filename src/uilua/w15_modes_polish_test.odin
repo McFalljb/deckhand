@@ -25,7 +25,7 @@ w15_modes_polish :: proc(t: ^testing.T) {
 	// Place the eight real components together, independent of the window's active mode.
 	root :: `return ui.component{id="deckhand.root",render=function() return ui.column{key="modes",
 		ui.use("deckhand.atlas",{key="atlas"}),ui.use("deckhand.ide",{key="ide"}),
-		ui.use("deckhand.tools",{key="tools"}),ui.use("deckhand.templates",{key="templates"}),
+		ui.use("deckhand.agent_setup",{key="project:7"}),ui.use("deckhand.templates",{key="templates"}),
 		ui.use("deckhand.instructions",{key="instructions"}),ui.use("deckhand.agent_access",{key="access"}),
 		ui.use("deckhand.edit_ui",{key="edit"}),ui.use("deckhand.dry_dock_workspace",{key="dock"})} end}`
 	pkg: Package

@@ -51,8 +51,8 @@ local function body(p, st, ctx)
 	end
 	local modes = {}
 	if (h.instruction_mode or "") ~= "" then
-		for _, label in ipairs({"Inherit", "Append", "Replace"}) do
-			local mode = label:lower()
+		for _, mode in ipairs({"inherit", "append", "replace"}) do
+			local label = ({inherit = "Nothing extra", append = "Add to shared", replace = "Replace shared"})[mode]
 			modes[#modes + 1] = k.button{key = "mode:" .. mode, label = label, intent = "quiet", disabled = p.web,
 				selected = mode == h.instruction_mode,
 				on_press = not p.web and deck.act("instructions_set", {target = h.id, mode = mode}) or nil}
@@ -84,9 +84,10 @@ local function body(p, st, ctx)
 	add(row("default_flags", "Default flags", h.flag_count and h.flag_count .. " configured" or "Not reported", "Harness", destination, true))
 	if not matrix then
 		add(row("environment", "Environment", "Inherited from the host · review project configuration files in Settings", "Harness", "settings:project_files", true))
-		add(k.section{key = "instructions", label = "Instructions"})
-		add(row("agents_md", "AGENTS.md", "Project instructions", "Project", "settings_instructions"))
-		add(row("claude_md", "CLAUDE.md", "Claude Code instructions", "Project"))
+		add(k.section{key = "instructions", label = "Instructions & tools"})
+		add(ui.use("deckhand.agent_setup", {key = "embedded:" .. p.project.id}))
+		if p.web then table.insert(rows, 2, k.feedback{key = "here", kind = "mac", label = "Edit private settings", host = p.host, detail = "Account defaults, flags and configuration files are managed locally."}) end
+		return ui.scroll{key = "settings", grow = 1, gap = 8, pad = compact and 12 or 16, table.unpack(rows)}
 	end
 	if #modes > 0 then add(row("instruction_mode", "Instructions", title .. " additions", "Harness", nil, false,
 		ui.row{key = "modes", gap = 2, wrap = true, table.unpack(modes)})) end
@@ -111,9 +112,7 @@ local function body(p, st, ctx)
 		end
 		add(row(k == "subagents" and "crew" or k, kind[2], summary, matrix and title or count > 0 and table.concat(sources, " · ") or "Project", k == "skills" and "tools" or nil))
 	end
-	if matrix then return k.card{key = "matrix:" .. h.id, gap = 4, table.unpack(rows)} end
-	if p.web then table.insert(rows, 2, k.feedback{key = "here", kind = "mac", label = "Edit private settings", host = p.host, detail = "Account defaults, flags and configuration files are managed locally."}) end
-	return ui.scroll{key = "settings", grow = 1, gap = 8, pad = compact and 12 or 16, table.unpack(rows)}
+	return k.card{key = "matrix:" .. h.id, gap = 4, table.unpack(rows)}
 end
 
 return ui.component{

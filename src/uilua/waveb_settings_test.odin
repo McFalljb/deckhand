@@ -7,7 +7,7 @@ import "core:strings"
 import "core:testing"
 import "../uiir"
 
-@(private = "file")
+@(private = "package")
 waveb_find :: proc(tree: ^uiir.Tree, key: string) -> u32 {
 	slash := strings.index(key, "/")
 	for n, i in tree.nodes {
@@ -17,7 +17,7 @@ waveb_find :: proc(tree: ^uiir.Tree, key: string) -> u32 {
 	return 0
 }
 
-@(private = "file")
+@(private = "package")
 waveb_fire :: proc(t: ^testing.T, h: ^Host, p: u8, key: string, event := "press", args := "", want: ..string) {
 	tr := &h.profiles[p].tree
 	i := waveb_find(tr, key)
@@ -167,8 +167,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "status", fmt.tprintf(`{{"focus_widget":"settings","active_tab":7,"host_name":"Studio","allowed":{{"machine_connect":true,"add_claude_account":%v,"set_claude_account_default":%v,"add_antigravity_account":%v,"set_antigravity_account_default":%v}}}}`, platform == "macos", platform == "macos", platform == "macos", platform == "macos")))
 		assert(host_set_view(&h, "tabs", `{"items":[{"id":7,"session":5,"kind":"editor","title":"AGENTS.md"}]}`))
 		assert(host_set_view(&h, "docs", `{"items":[{"tab":7,"kind":"editor","name":"AGENTS.md","path":"/project/AGENTS.md","doc":99}]}`))
-		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"shared":{"path":"/shared/AGENTS.md","doc":77,"dirty":true}},"catalog":{"items":[
-			{"id":"skill:check","name":"check","kind":"skills","global":{"on":true,"source":"global"},"here":{"on":true,"source":"global","workspace":"inherit"}},
+		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor","workspace":"/repo/harbor"},"instructions":{"shared":{"path":"/shared/AGENTS.md","doc":77,"dirty":true}},"catalog":{"items":[
+			{"id":"skill:check","name":"check","kind":"skills","assign":{"all":true,"on":1,"of":1,"projects":[{"ws":1,"label":"Harbor","set":"inherit","on":true,"why":""}]},"global":{"on":true,"source":"global"},"here":{"on":true,"source":"global","workspace":"inherit"}},
+			{"id":"subagent:custom","name":"Custom","kind":"subagents","global":{"on":true,"source":"global"}},
+			{"id":"profile:project:custom","name":"Project copy","kind":"subagents","local":true,"global":{"on":false,"source":"missing"}},
 			{"id":"instruction:shared","name":"Shared AGENTS.md","kind":"instructions"}]}}`))
 		assert(host_set_view(&h, "window", `{"default_flags":{"pi":"--offline"},"last_result":{"seq":1,"command":"web_pair","ok":true,"data":{"code":"135-246","address":"localhost","expires_in":25}}}`))
 		assert(host_set_view(&h, "settings", `{"items":[
@@ -195,7 +197,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"machines":{"items":[{"no":2,"name":"Studio","status":"taken"}]},"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
 			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check%2F/SKILL.md","enabled":true,"version":2}],
-			"subagent_project":"/repo/harbor",
+			"can_manage_tools":true,"subagent_project":"/repo/harbor",
 			"subagent_templates":[{"id":"blank","title":"Blank"},{"id":"worker","title":"Worker"},{"id":"security-auditor","title":"Security Auditor"},{"id":"test-writer","title":"Test Writer"},{"id":"blender-artist","title":"Blender Artist"},{"id":"docs-writer","title":"Docs Writer"},{"id":"migration-worker","title":"Migration Worker"}],
 			"subagent_native":[{"name":"native-writer","path":"/repo/harbor/.codex/agents/writer.toml","harness":"codex","scope":"project","project_cwd":"/repo/harbor","pi_native_wins":false},{"name":"native-writer","path":"/native/writer.md","harness":"copilot","scope":"global"}],
 			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md","description":"Reviews changes","harnesses":["pi","codex"],"projects":["/repo/harbor"]},
@@ -236,6 +238,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 					waveb_fire(t, h, p, "back")
 				}
 				waveb_fire(t, h, p, key)
+			}
+			kind :: proc(t: ^testing.T, h: ^Host, p: u8, id: string) {
+				if p == PROFILE_COMPACT do waveb_fire(t, h, p, "kind-menu")
+				waveb_fire(t, h, p, fmt.tprintf("kind:%s", id))
 			}
 			section(t, &h, p, "machines")
 			waveb_fire(t, &h, p, "head/connect", "press", "", `"action":"machine_connect"`, `"no":2`)
@@ -343,7 +349,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				waveb_fire(t, &h, p, "remove:codex:work")
 				waveb_fire(t, &h, p, "confirm:codex:work", "press", "", `"action":"remove_claude_account"`, `"harness":"codex"`)
 				testing.expect_value(t, waveb_find(tr, "input:pi_default_flags"), 0)
-				waveb_fire(t, &h, p, "sub:crew")
+				section(t, &h, p, "tools")
+				kind(t, &h, p, "subagents")
+				waveb_fire(t, &h, p, "tool:subagent:custom")
+				testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "actions/edit")].flags)
 				for key in ([]string{"new-profile", "native-files", "edit:custom", "archive:custom", "file", "shadow"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 				continue
 			}
@@ -426,14 +435,17 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "add-machine")
 			waveb_fire(t, &h, p, "input:target", "change", `{"value":"dev@build"}`)
 			waveb_fire(t, &h, p, "control:machine_add", "press", "", `"action":"machine_add"`, `"target":"dev@build"`)
-			section(t, &h, p, "harnesses")
-			waveb_fire(t, &h, p, "sub:skills")
-			waveb_fire(t, &h, p, "edit:check", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check%2F/SKILL.md"`)
+			section(t, &h, p, "tools")
+			kind(t, &h, p, "skills")
+			waveb_fire(t, &h, p, "tool:skill:check")
+			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check%2F/SKILL.md"`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"skill_list","ok":false,"error":"read failed"}}`))
 			host_update(&h)
 			waveb_fire(t, &h, p, "retry", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check%2F/SKILL.md"`)
 			waveb_fire(t, &h, p, "tool-cancel")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
+			waveb_fire(t, &h, p, "head/bulk")
 			waveb_fire(t, &h, p, "sync-assets")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm-sync", "press", "", `"action":"skills_trust_all"`)
@@ -441,7 +453,9 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			assert(host_set_view(&h, "window", `{"last_result":{"command":"skill_adopt","ok":true,"data":{"dry_run":true,"conflict":true}}}`))
 			host_update(&h)
 			testing.expect(t, .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "protect the adoption preview")
-			waveb_fire(t, &h, p, "options:1")
+			waveb_fire(t, &h, p, "head/bulk")
+			waveb_fire(t, &h, p, "tool:skill:check")
+			waveb_fire(t, &h, p, "actions/more")
 			waveb_fire(t, &h, p, "verify:check", "press", "", `"action":"skill_verify"`, `"name":"check"`, `"project_root":"/repo/harbor"`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"last_result":{"command":"skill_verify","ok":true,"data":{"name":"check","checks":[["./test"]],"checks_digest":"verified"}}}`))
@@ -450,7 +464,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "run-checks", "press", "", `"action":"skill_verify"`, `"confirm_digest":"verified"`, `"run_checks":true`)
 			waveb_fire(t, &h, p, "actions/remove")
 			testing.expect_value(t, len(h.effects), 0)
-			waveb_fire(t, &h, p, "cancel")
+			waveb_fire(t, &h, p, "actions/cancel")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "actions/remove")
 			waveb_fire(t, &h, p, "confirm_remove", "press", "", `"action":"skill_remove"`, `"name":"check"`, `"expected_version":2`)
@@ -462,6 +476,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			// An already-dirty buffer belongs to its original editor. Settings must
 			// not discard it or leave on a failed save.
 			waveb_fire(t, &h, p, "shared/edit")
+			testing.expect_value(t, tr.nodes[waveb_find(tr, "shared-editor")].surface.view, 77)
+			waveb_fire(t, &h, p, "bar/save", "press", "", `"action":"instructions_finish"`, `"doc_id":77`)
 			testing.expect(t, .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.instructions")].flags, "protect instruction drafts")
 			waveb_fire(t, &h, p, "bar/done")
 			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "actions/discard")].flags)
@@ -474,53 +490,74 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				testing.expect_value(t, waveb_find(tr, "shared-editor") == 0 && waveb_find(tr, "shared/edit") != 0, ok)
 				if !ok do waveb_fire(t, &h, p, "bar/done")
 			}
-			section(t, &h, p, "harnesses")
-			waveb_fire(t, &h, p, "sub:crew")
+			section(t, &h, p, "tools")
+			kind(t, &h, p, "subagents")
+			waveb_fire(t, &h, p, "tool:subagent:custom")
 			check_sharing :: proc(t: ^testing.T, tr: ^uiir.Tree) {
 				for detail in ([][2]string{{"sharing-harnesses", "codex"}, {"sharing-projects", "/repo/harbor"}}) {
 					s := uiir.str_get(tr, tr.nodes[waveb_find(tr, detail[0])].text)
 					testing.expectf(t, strings.contains(strings.to_lower(s, context.temp_allocator), detail[1]), "%s: %s", detail[0], s)
 				}
 			}
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "where")
 			check_sharing(t, tr)
-			waveb_fire(t, &h, p, "new-profile")
+			if p == PROFILE_COMPACT {
+				waveb_fire(t, &h, p, "where-sheet", "toggle")
+				waveb_fire(t, &h, p, "back-list")
+			}
+			waveb_fire(t, &h, p, "head/new")
+			waveb_fire(t, &h, p, "new:subagents")
 			waveb_fire(t, &h, p, "slug", "change", `{"value":"scribe"}`)
 			for id in ([]string{"blank", "worker", "security-auditor", "test-writer", "blender-artist", "docs-writer", "migration-worker"}) {
 				waveb_fire(t, &h, p, fmt.tprintf("template:%s", id))
 				waveb_fire(t, &h, p, "create", "press", "", `"action":"subagent_profile_create"`, `"slug":"scribe"`, fmt.tprintf(`"template":"%s"`, id), `"scope":"global"`)
 			}
 			waveb_fire(t, &h, p, "target:project")
+			waveb_fire(t, &h, p, "target:1")
 			waveb_fire(t, &h, p, "create", "press", "", `"action":"subagent_profile_create"`, `"scope":"project"`, `"project_cwd":"/repo/harbor"`)
-			waveb_fire(t, &h, p, "native-files")
+			waveb_fire(t, &h, p, "new-form", "toggle")
+			waveb_fire(t, &h, p, "show")
+			waveb_fire(t, &h, p, "filter:Found in harness files")
+			waveb_fire(t, &h, p, "tool:native:crew:1")
 			waveb_fire(t, &h, p, "adopt:1")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "adopt-slug", "change", `{"value":"writer-copy"}`)
 			waveb_fire(t, &h, p, "adopt", "press", "", `"action":"subagent_adopt"`, `"source_path":"/repo/harbor/.codex/agents/writer.toml"`, `"archive_native":false`, `"scope":"project"`, `"project_cwd":"/repo/harbor"`, `"slug":"writer-copy"`)
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
+			waveb_fire(t, &h, p, "tool:native:crew:2")
 			waveb_fire(t, &h, p, "adopt:2")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "adopt-slug")].text), "")
 			waveb_fire(t, &h, p, "adopt", "press", "", `"action":"subagent_adopt"`, `"source_path":"/native/writer.md"`, `"archive_native":false`, `"scope":"global"`)
-			waveb_fire(t, &h, p, "managed")
-			waveb_fire(t, &h, p, "select:2")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
+			waveb_fire(t, &h, p, "show")
+			waveb_fire(t, &h, p, "filter:All")
+			waveb_fire(t, &h, p, "tool:profile:project:custom")
 			testing.expect(t, waveb_find(tr, "shadow") != 0)
-			waveb_fire(t, &h, p, "main/more")
+			waveb_fire(t, &h, p, "actions/more")
 			waveb_fire(t, &h, p, "clone")
 			waveb_fire(t, &h, p, "clone-slug", "change", `{"value":"copy"}`)
 			waveb_fire(t, &h, p, "target:global")
 			waveb_fire(t, &h, p, "name/copy", "press", "", `"action":"subagent_profile_clone"`, `"source_role":"custom"`, `"source_scope":"project"`, `"source_project_cwd":"/repo/harbor"`, `"target_slug":"copy"`, `"scope":"global"`)
-			waveb_fire(t, &h, p, "select:1")
-			waveb_fire(t, &h, p, "edit:custom", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
+			waveb_fire(t, &h, p, "tool:subagent:custom")
+			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"command":"subagent_profiles_get","ok":false,"error":"read failed"}}`))
 			host_update(&h)
 			waveb_fire(t, &h, p, "retry", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
 			waveb_fire(t, &h, p, "tool-cancel")
-			waveb_fire(t, &h, p, "main/more")
+			waveb_fire(t, &h, p, "actions/more")
 			waveb_fire(t, &h, p, "archive:custom")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm-archive", "press", "", `"action":"subagent_profile_archive"`, `"role":"custom"`, `"scope":"global"`, `"archived":true`)
-			section(t, &h, p, "tools")
-			for key in ([]string{"list", "detail", "inherit", "on", "off"}) do testing.expectf(t, waveb_find(tr, key) != 0, "tool library: %s", key)
-			waveb_fire(t, &h, p, "off", "press", "", `"action":"catalog_set_activation"`, `"mode":"off"`, `"project_id":1`)
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
+			kind(t, &h, p, "all")
+			waveb_fire(t, &h, p, "tool:skill:check")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "where")
+			for key in ([]string{"list", "detail", "project:1", "all-projects", "chosen-projects"}) do testing.expectf(t, waveb_find(tr, key) != 0, "tool library: %s", key)
+			waveb_fire(t, &h, p, "project:1")
+			waveb_fire(t, &h, p, "save-projects", "press", "", `"action":"catalog_set_activations"`, `"changes":["1/skill:check=off"]`)
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "where-sheet", "toggle")
 			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check%2F/SKILL.md"`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"skill_list","ok":false,"error":"read failed"}}`))
@@ -543,8 +580,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				testing.expect_value(t, len(h.effects), 0)
 				testing.expect_value(t, waveb_find(tr, "tool-source"), 0)
 			} else do testing.expect(t, false, "Edit here must open a real in-Settings editor")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
 			waveb_fire(t, &h, p, "tool:subagent:custom")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "where")
 			check_sharing(t, tr)
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "where-sheet", "toggle")
 			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"last_result":{"seq":4,"command":"subagent_profiles_get","ok":true,"data":{"edit":{"path":"/agents/custom.md","role":"custom","scope":"global","hash":"agent-hash","text":"Original","frontmatter":"---\nharnesses: [pi, codex]\n---\n","harnesses":["pi","codex"],"projects":["/repo/harbor"]}}}}`))
@@ -569,11 +609,9 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			host_update(&h)
 			waveb_fire(t, &h, p, "tool-cancel")
 			testing.expect_value(t, waveb_find(tr, "tool-source"), 0)
-			waveb_fire(t, &h, p, "tool:instruction:shared")
-			waveb_fire(t, &h, p, "actions/edit")
-			testing.expect_value(t, tr.nodes[waveb_find(tr, "detail/editor")].surface.view, 77)
-			waveb_fire(t, &h, p, "bar/save", "press", "", `"action":"doc_save"`, `"doc_id":77`)
-			waveb_fire(t, &h, p, "inventory")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
+			testing.expect_value(t, waveb_find(tr, "tool:instruction:shared"), 0)
+			waveb_fire(t, &h, p, "compare")
 			testing.expect(t, waveb_find(tr, "project:1") != 0, "a new project without saved overrides still has a tool inventory")
 			waveb_fire(t, &h, p, "tool_search", "change", `{"value":"no match"}`)
 			testing.expect_value(t, waveb_find(tr, "project:1"), 0)
@@ -603,7 +641,9 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"sessions"}`))
 		assert(host_set_view(&h, "tabs", `{"project_sessions":3,"project_jobs":2,"project_tools":1}`))
 		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","project_account":"Work"}]}`))
-		assert(host_set_view(&h, "tools", `{"project":{"id":2,"label":"Harbor"},"catalog":{"items":[{"kind":"skills","here":{"on":true,"source":"workspace"}}]}}`))
+		assert(host_set_view(&h, "tools", `{"project":{"id":2,"label":"Harbor"},"catalog":{"items":[{"id":"skill:a","name":"A","kind":"skills","here":{"on":true,"source":"workspace"}},
+			{"id":"subagent:worker","name":"Worker","kind":"subagents"},{"id":"mcp:claude:git","kind":"mcp","name":"git"},{"id":"extension:e","kind":"extensions","name":"E"}]},
+			"instructions":{"plans":[{"harness":"claude","mode":"append","layers":[]}],"project_files":[{"name":"AGENTS.md"},{"name":"CLAUDE.md"}]}}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
@@ -623,7 +663,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		waveb_fire(t, &h, p, "mode:settings", "press", "", `"action":"set_left_tab"`, `"tab":"project_settings"`, `"keep_layout":true`)
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"project_settings"}`))
 		host_update(&h)
-		for key in ([]string{"default_harness", "default_account", "default_flags", "agents_md", "claude_md", "skills", "crew", "mcp", "extensions", "environment"}) {
+		for key in ([]string{"default_harness", "default_account", "default_flags", "project", "CLAUDE.md", "skills", "subagents", "mcp", "extensions", "environment"}) {
 			testing.expectf(t, waveb_find(tr, key) != 0, "project setting: %s", key)
 		}
 		account :: proc(tr: ^uiir.Tree) -> string {
@@ -646,7 +686,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		} else {
 			waveb_fire(t, &h, p, "edit:default_flags", "press", "", `"widget":"settings:claude_default_flags"`)
 		}
-		waveb_fire(t, &h, p, "edit:skills", "press", "", `"tab":"tools"`)
+		waveb_fire(t, &h, p, "mode:tools", "press", "", `"tab":"tools"`)
 		waveb_fire(t, &h, p, "mode:ide", "press", "", `"tab":"files"`)
 		assert(host_set_view(&h, "status", `{"current_session":0,"session_project":1,"left_tab":"files"}`))
 		host_update(&h)

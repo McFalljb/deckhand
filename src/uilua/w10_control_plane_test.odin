@@ -125,7 +125,7 @@ W10_TOOLS :: `{"actions":[],"kinds":["skills","subagents","prompts","extensions"
 "caps":[{"harness":"pi","kind":"skills","ops":["inspect","local_activate","reload"]},{"harness":"pi","kind":"subagents","ops":["local_activate"]},{"harness":"pi","kind":"extensions","ops":["local_activate"]},{"harness":"pi","kind":"mcp","ops":[]},{"harness":"claude","kind":"mcp","ops":["inspect","externally_managed"]},{"harness":"claude","kind":"skills","ops":["local_activate"]}],
 "project":{"id":1,"label":"deckhand","harness":"pi"},
 "catalog":{"error":"","items":[
- {"id":"skill:review","name":"review","kind":"skills","owner":"user","version":"3","locked":false,
+ {"id":"skill:review","name":"review","kind":"skills","owner":"user","version":"3","locked":false,"assign":{"all":true,"on":1,"of":2},
   "global":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[{"step":"definition","outcome":"global"},{"step":"global","outcome":"on"}]},
   "here":{"on":true,"source":"workspace","workspace":"on","runtime":"pending_reload","next_action":"reload the tab","steps":[{"step":"definition","outcome":"global"},{"step":"workspace","outcome":"on"}]}},
  {"id":"subagent:worker","name":"Worker","kind":"subagents","owner":"deckhand","locked":false,
@@ -300,7 +300,7 @@ narrow_enough :: proc(t: ^testing.T, tr: ^uiir.Tree, what: string) {
 	}
 }
 
-W10_COMPONENTS :: [?]string{"deckhand.settings", "deckhand.instructions", "deckhand.tools", "deckhand.templates", "deckhand.agent_access"}
+W10_COMPONENTS :: [?]string{"deckhand.settings", "deckhand.instructions", "deckhand.agent_setup", "deckhand.templates", "deckhand.agent_access"}
 
 @(test)
 w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
@@ -343,8 +343,8 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	D :: PROFILE_DESKTOP
 	SECTIONS := [?]string{"appearance", "inspector", "notifications", "browser", "harnesses", "instructions", "tools", "atlas", "jobs", "machines", "safety"}
 	SUBPAGES := [?][2]string{
-		{"appearance", "updates"}, {"appearance", "keyboard"}, {"appearance", "edit_ui"}, {"harnesses", "templates"}, {"harnesses", "crew"},
-		{"harnesses", "skills"}, {"harnesses", "overlays"}, {"atlas", "learning"}, {"machines", "web"}, {"safety", "agent_access"},
+		{"appearance", "updates"}, {"appearance", "keyboard"}, {"appearance", "edit_ui"}, {"harnesses", "templates"},
+		{"harnesses", "overlays"}, {"atlas", "learning"}, {"machines", "web"}, {"safety", "agent_access"},
 		{"safety", "confirmations"}, {"safety", "mods"},
 	}
 	// A direct Tool library request overrides the current page, not the next normal opening.
@@ -381,7 +381,12 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
 		for id, n in placed(tr) do seen[id] += n
 		switch sid {
-		case "instructions", "tools": testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
+		case "instructions", "tools":
+			testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
+			if sid == "instructions" {
+				testing.expect(t, effect_has(&h, `"action":"instruction_plan"`, `"project_id":1`))
+				host_effects_clear(&h)
+			}
 		}
 		for pair in SUBPAGES {
 			if pair[0] != sid do continue
@@ -390,7 +395,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 			testing.expect_value(t, uiir.uiir_check(tr), "")
 			for key, n in placed(tr) do seen[key] += n
 			switch id {
-			case "agent_access", "edit_ui", "templates", "crew", "skills", "policies", "overlays": testing.expectf(t, first_key(tr, id) != 0, "%s places its component", id)
+			case "agent_access", "edit_ui", "templates", "policies", "overlays": testing.expectf(t, first_key(tr, id) != 0, "%s places its component", id)
 			}
 			press(t, &h, D, first_key(tr, "back"), "back to section")
 		}
@@ -418,6 +423,10 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	for pair in SUBPAGES {
 		search(t, &h, pair[1])
 		testing.expectf(t, find_in(&h.profiles[D].tree, "results", fmt.tprintf("goto:%s", pair[1])) != 0, "search finds %s", pair[1])
+	}
+	for alias in ([]string{"crew", "skills"}) {
+		search(t, &h, alias)
+		testing.expectf(t, find_in(initial, "results", "goto:tools") != 0, "%s is part of the Tool library", alias)
 	}
 	// the empty query is no search: a section, and no results
 	all := search(t, &h, "")
@@ -552,20 +561,29 @@ w10_instructions_preview :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.instructions") do return
 	tr := &h.profiles[0].tree
-	delivery := texts_in(tr, "plan:pi", "delivery")
-	for d in ([]string{"managed", "native", "excluded"}) do testing.expectf(t, has(delivery, d), "pi has a %s layer: %v", d, delivery)
-	testing.expect(t, has(texts_in(tr, "plan:pi", "freshness"), "fresh"), "pi: fresh")
-	testing.expect(t, has(texts_in(tr, "plan:claude", "freshness"), "stale"), "claude: stale")
-	testing.expect(t, find_in(tr, "plan:claude", "conflict:1") != 0 && find_in(tr, "plan:pi", "conflict:1") == 0, "the conflict is claude's")
-	testing.expect(t, first_key(tr, "unsupported") != 0, "an adapter without instruction support is named")
-	// layers in the adapter's order
-	order := texts_in(tr, "plan:pi", "order")
-	testing.expect_value(t, len(order), 3)
+	for layer, i in ([]string{"Read by pi itself", "Sent by Deckhand", "Not sent: Nothing extra is chosen"}) {
+		testing.expectf(t, has(texts_in(tr, fmt.tprintf("layer:%d", i+1), "delivery"), layer), "pi layer %d: %s", i+1, layer)
+	}
+	for mode in ([]string{"inherit", "append", "replace"}) {
+		press(t, &h, 0, find_in(tr, "mode:pi", mode), mode)
+		testing.expect(t, effect_has(&h, `"action":"instructions_set"`, `"target":"pi"`, fmt.tprintf(`"mode":%q`, mode)))
+	}
+	testing.expect(t, has(texts_in(tr, "plan:pi", "freshness"), "Up to date"))
+	testing.expect(t, first_key(tr, "unsupported") != 0 && find_in(tr, "plan:pi", "conflict:1") == 0)
+	testing.expect_value(t, len(texts_in(tr, "plan:pi", "order")), 3)
 	press(t, &h, 0, find_in(tr, "plan:pi", "undo"), "undo")
-	testing.expectf(t, effect_has(&h, `"action":"ledger_undo"`, `"change_id":12`), "undo: %v", h.effects[:])
-	testing.expect(t, find_in(&h.profiles[0].tree, "plan:claude", "undo") == 0, "nothing to undo for a plan never applied")
-	press(t, &h, 0, first_key(&h.profiles[0].tree, "apply"), "apply")
-	testing.expectf(t, effect_has(&h, `"action":"instruction_plan"`, `"apply":true`, `"project_id":1`), "apply: %v", h.effects[:])
+	testing.expect(t, effect_has(&h, `"action":"ledger_undo"`, `"change_id":12`))
+	press(t, &h, 0, first_key(tr, "pick-harness"), "choose")
+	press(t, &h, 0, first_key(tr, "harness:claude"), "Claude Code")
+	testing.expect(t, effect_has(&h, `"action":"instruction_plan"`, `"harness":"claude"`, `"project_id":1`))
+	testing.expect(t, has(texts_in(tr, "plan:claude", "freshness"), "Changed since written"))
+	testing.expect(t, find_in(tr, "plan:claude", "conflict:1") != 0 && find_in(tr, "plan:claude", "undo") == 0)
+	for n in tr.nodes do for word in ([]string{"native_unmanaged", "excluded", "fresh", "stale", "Inherit"}) {
+		for text in ([]string{uiir.str_get(tr, n.text), uiir.str_get(tr, n.sem.label)}) do testing.expectf(t, !strings.contains(text, word), "%s: %s", word, text)
+	}
+	press(t, &h, 0, first_key(tr, "more"), "more")
+	press(t, &h, 0, first_key(tr, "apply"), "apply")
+	testing.expect(t, effect_has(&h, `"action":"instruction_plan"`, `"apply":true`, `"project_id":1`))
 	host_activate(&h, PROFILE_COMPACT)
 	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
 }
@@ -583,6 +601,7 @@ w10_native_adoption :: proc(t: ^testing.T) {
 		{"kind":"native_unmanaged","delivery":"native","name":"AGENTS.md","path":"/native/AGENTS.md","present":true}]}]}}`)
 	w10_view(&h, "settings", `{"skills":[{"name":"review","source":"native","path":"/native/review"}]}`)
 	w10_view(&h, "workspaces", `{"selected":1,"items":[{"id":1,"machine":0,"label":"Harbor","cwd":"/repo/one"},{"id":2,"machine":0,"label":"Boat","cwd":"/repo/two"},{"id":3,"machine":1,"label":"Remote","cwd":"/remote"}]}`)
+	press(t, &h, 0, first_key(tr, "found"), "found files")
 	press(t, &h, 0, find_in(tr, "native:1", "global"), "preview shared")
 	testing.expect(t, effect_has(&h, `"action":"instructions_adopt"`, `"source_path":"/native/AGENTS.md"`, `"target":"global"`) && !effect_has(&h, `"expected_digest"`))
 	w10_view(&h, "window", `{"last_result":{"seq":1,"command":"instructions_adopt","ok":true,"data":{"dry_run":true,"source_path":"/native/AGENTS.md","target":"global","dest_path":"/shared/AGENTS.md","digest":"text","conflict":true,"can_archive":true}}}`)
@@ -640,6 +659,7 @@ w10_native_adoption :: proc(t: ^testing.T) {
 	h.platform = strings.clone("web")
 	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"skill_write":true}}`)
 	testing.expect(t, host_reload(&h, &pkg))
+	press(t, &h, 0, first_key(tr, "found"), "found files")
 	for section in ([]string{"native:1", "skill:1"}) {
 		testing.expect(t, .Disabled in tr.nodes[find_in(tr, section, "adopt")].flags, section)
 		testing.expect_value(t, find_in(tr, section, "confirm"), 0)
@@ -655,39 +675,51 @@ w10_tool_library :: proc(t: ^testing.T) {
 	h: Host
 	defer package_destroy(&pkg)
 	defer host_destroy(&h)
-	if !w10_start(t, &h, &pkg, "deckhand.tools") do return
+	if !w10_start(t, &h, &pkg, "deckhand.project_settings") do return
+	w10_view(&h, "status", `{"session_project":1}`)
 	tr := &h.profiles[0].tree
-	// Project tools: what is on here or turned off here, not the whole library
-	for id in ([]string{"skill:review", "subagent:worker", "mcp:claude:github", "extension:guardrails", "mod:compact"}) {
+	for id in ([]string{"skill:review", "subagent:worker", "mcp:claude:github", "extension:guardrails", "mod:compact", "prompt:fix"}) {
 		testing.expectf(t, first_key(tr, fmt.tprintf("tool:%s", id)) != 0, "%s is listed", id)
 	}
-	testing.expect(t, first_key(tr, "tool:prompt:fix") == 0, "a tool neither on nor chosen here is not")
 	runtime := texts_in(tr, "list", "runtime")
-	testing.expect(t, find_in(tr, "tool:skill:review", "copy") != 0 && find_in(tr, "copy", "runtime") != 0, "project tool details share the title column")
-	for r in ([]string{"Reload pending", "Loaded", "Restart required", "Managed by the harness", "Unavailable"}) do testing.expectf(t, has(runtime, r), "runtime %q: %v", r, runtime)
-	sources := texts_in(tr, "list", "source")
-	for s in ([]string{"workspace", "template", "external", "lock"}) do testing.expectf(t, has(sources, s), "source %q: %v", s, sources)
-	testing.expect(t, find_in(tr, "tool:mcp:claude:github", "controls") == 0, "an externally managed tool has no toggle")
-	testing.expect(t, find_in(tr, "tool:mod:compact", "locked") != 0, "a locked tool says so")
-	// Add here
-	press(t, &h, 0, first_key(tr, "tool:extension:guardrails"), "select guardrails")
-	press(t, &h, 0, find_in(tr, "activation", "on"), "add")
-	testing.expectf(t, effect_has(&h, `"action":"catalog_set_activation"`, `"mode":"on"`, `"project_id":1`, `"tool_id":"extension:guardrails"`), "add: %v", h.effects[:])
-	press(t, &h, 0, first_key(tr, "tool:skill:review"), "select review")
-	press(t, &h, 0, find_in(tr, "activation", "inherit"), "inherit")
-	testing.expect(t, effect_has(&h, `"mode":"inherit"`, `"tool_id":"skill:review"`), "inherit")
+	for r in ([]string{"Reload to use", "Loaded", "Restart to use", "Not running here"}) do testing.expectf(t, has(runtime, r), "runtime %q: %v", r, runtime)
+	for phrase in ([]string{"From setup Base", "Managed by Claude Code", "Deckhand itself", "Off in deckhand"}) {
+		found := false
+		for line in texts_in(tr, "list", "scope") do if strings.contains(line, phrase) do found = true
+		testing.expectf(t, found, "%s", phrase)
+	}
+	for id in ([]string{"mcp:claude:github", "mod:compact"}) do testing.expect_value(t, first_key(tr, fmt.tprintf("switch:%s", id)), 0)
+	press(t, &h, 0, first_key(tr, "show"), "filter")
+	press(t, &h, 0, first_key(tr, "filter:On here"), "enabled only")
+	testing.expect(t, first_key(tr, "tool:prompt:fix") == 0 && first_key(tr, "tool:skill:review") != 0)
+	press(t, &h, 0, first_key(tr, "show"), "filter")
+	press(t, &h, 0, first_key(tr, "filter:All"), "show all")
+	press(t, &h, 0, first_key(tr, "switch:extension:guardrails"), "add", "toggle")
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"1/extension:guardrails=on"`))
+	press(t, &h, 0, first_key(tr, "options:skill:review"), "select review")
+	press(t, &h, 0, find_in(tr, "actions", "inherit"), "inherit")
+	testing.expect(t, effect_has(&h, `"1/skill:review=inherit"`))
 	// Trace
 	press(t, &h, 0, find_in(&h.profiles[0].tree, "actions", "trace"), "trace")
 	tr = &h.profiles[0].tree
 	testing.expect(t, find_in(tr, "trace", "global") != 0 && find_in(tr, "trace", "here") != 0, "the trace shows both resolutions")
 	testing.expect(t, len(keyed(tr, "step:2")) >= 2, "with their steps")
 	testing.expect(t, find_in(tr, "trace", "in:2") != 0, "and every workspace")
-	// Compare
+	press(t, &h, 0, first_key(tr, "library"), "open library")
+	testing.expect(t, effect_has(&h, `"widget":"settings_tools"`))
+	host_destroy(&h)
+	package_destroy(&pkg)
+	h, pkg = {}, {}
+	if !w10_start(t, &h, &pkg, "deckhand.agent_setup") do return
 	press(t, &h, 0, first_key(tr, "compare"), "compare")
 	tr = &h.profiles[0].tree
 	row := find_in(tr, "compare", "row:skill:review")
 	testing.expect(t, row != 0 && .Selected in tr.nodes[row].flags, "a tool that differs stands out")
-	testing.expect(t, .Selected not_in tr.nodes[find_in(tr, "compare", "row:prompt:fix")].flags, "one that does not, does not")
+	testing.expect_value(t, first_key(tr, "row:prompt:fix"), 0)
+	press(t, &h, 0, first_key(tr, "differences"), "all rows", "toggle")
+	same := find_in(tr, "compare", "row:prompt:fix")
+	testing.expect(t, same != 0 && .Selected not_in tr.nodes[same].flags, "one that does not, does not")
+	press(t, &h, 0, first_key(tr, "library"), "library")
 	// a kind filter: only that kind
 	press(t, &h, 0, find_in(tr, "kinds", "kind:mcp"), "kind")
 	tr = &h.profiles[0].tree
@@ -696,11 +728,13 @@ w10_tool_library :: proc(t: ^testing.T) {
 	testing.expect_value(t, n, 1)
 	// the Library: the global default and its lock
 	press(t, &h, 0, find_in(tr, "kinds", "kind:all"), "all kinds")
-	press(t, &h, 0, find_in(&h.profiles[0].tree, "scope", "global"), "library")
 	tr = &h.profiles[0].tree
 	testing.expect(t, first_key(tr, "tool:prompt:fix") != 0, "the library lists every tool")
-	press(t, &h, 0, find_in(tr, "tool:prompt:fix", "default"), "default", "toggle")
-	testing.expect(t, effect_has(&h, `"project_id":0`, `"tool_id":"prompt:fix"`, `"mode":"on"`), "a global default")
+	press(t, &h, 0, first_key(tr, "tool:prompt:fix"), "prompt")
+	press(t, &h, 0, first_key(tr, "all-projects"), "default")
+	testing.expect(t, !effect_has(&h, `"action":"catalog_set_activations"`), "wait for confirmation")
+	press(t, &h, 0, find_in(tr, "global-confirm", "apply"), "confirm")
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"0/prompt:fix=on"`), "a global default")
 	// a harness filter: what that harness can turn on (claude: skills only of these)
 	press(t, &h, 0, first_key(tr, "show"), "filters")
 	press(t, &h, 0, find_in(&h.profiles[0].tree, "harnesses", "harness:claude"), "harness")
@@ -718,25 +752,25 @@ w10_tools_extension_switch_is_this_mac_only :: proc(t: ^testing.T) {
 	for platform in ([]string{"macos", "web"}) {
 		pkg: Package
 		h: Host
-		if w10_start(t, &h, &pkg, "deckhand.tools") {
+		if w10_start(t, &h, &pkg, "deckhand.agent_setup") {
 			delete(h.platform)
 			h.platform = strings.clone(platform)
 			testing.expect(t, host_reload(&h, &pkg), "reload") // a new generation reads deck.view.client afresh
-			press(t, &h, 0, find_in(&h.profiles[0].tree, "scope", "global"), "library")
+			press(t, &h, 0, first_key(&h.profiles[0].tree, "tool:extension:guardrails"), "extension")
 			tr := &h.profiles[0].tree
 			testing.expect_value(t, uiir.uiir_check(tr), "")
-			sw := find_in(tr, "tool:extension:guardrails", "default")
+			sw := find_in(tr, "detail", "default")
 			testing.expectf(t, sw != 0 && tr.nodes[sw].kind == .Toggle, "%s: the extension's switch", platform)
 			web := platform == "web"
 			if sw != 0 do testing.expectf(t, (.Disabled in tr.nodes[sw].flags) == web, "%s: disabled only from a browser", platform)
-			testing.expectf(t, has(texts_in(tr, "tool:extension:guardrails", "here"), "At your Mac · Deckhand host") == web, "%s: the hint only from a browser", platform)
-			// a catalog default (not User_Here) stays on in both
-			other := find_in(tr, "tool:prompt:fix", "default")
-			testing.expectf(t, other != 0 && .Disabled not_in tr.nodes[other].flags, "%s: a catalog default is not this Mac only", platform)
+			testing.expectf(t, has(texts_in(tr, "deckhand.agent_setup", "here"), "At your Mac · Deckhand host") == web, "%s: the hint only from a browser", platform)
 			if !web {
 				press(t, &h, 0, sw, "switch", "toggle")
 				testing.expectf(t, effect_has(&h, `"action":"set_pi_extension"`, `"name":"guardrails"`), "at the Mac the switch sends set_pi_extension: %v", h.effects[:])
 			}
+			press(t, &h, 0, first_key(tr, "tool:prompt:fix"), "prompt")
+			other := find_in(tr, "detail", "all-projects")
+			testing.expectf(t, other != 0 && (.Disabled in tr.nodes[other].flags) == web, "%s: assignment is Mac-only", platform)
 		}
 		host_destroy(&h)
 		package_destroy(&pkg)
@@ -933,23 +967,25 @@ w10_tool_library_native_controls :: proc(t: ^testing.T) {
 	h: Host
 	defer package_destroy(&pkg)
 	defer host_destroy(&h)
-	if !w10_start(t, &h, &pkg, "deckhand.tools") do return
+	if !w10_start(t, &h, &pkg, "deckhand.agent_setup") do return
 	over := make(map[string]string, context.temp_allocator)
 	over["pi_ext_guardrails"] = "false"
 	w10_view(&h, "settings", w10_settings_json(w10_registry(t), over))
-	press(t, &h, 0, find_in(&h.profiles[0].tree, "scope", "global"), "library")
+	press(t, &h, 0, first_key(&h.profiles[0].tree, "tool:mcp:claude:github"), "Claude MCP")
 	tr := &h.profiles[0].tree
-	testing.expect(t, find_in(tr, "tool:mcp:claude:github", "default") == 0, "no global toggle for Claude's MCP server")
-	testing.expect(t, find_in(tr, "tool:mcp:claude:github", "external") != 0, "it says Claude Code manages it")
-	g := find_in(tr, "tool:extension:guardrails", "default")
+	testing.expect(t, find_in(tr, "detail", "default") == 0, "no global toggle for Claude's MCP server")
+	testing.expect(t, find_in(tr, "detail", "external") != 0, "it says Claude Code manages it")
+	press(t, &h, 0, first_key(tr, "tool:extension:guardrails"), "extension")
+	g := find_in(tr, "detail", "default")
 	testing.expect(t, g != 0 && .Selected not_in tr.nodes[g].flags, "guardrails shows Settings' state (off), not the catalog default (on)")
 	host_effects_clear(&h)
 	press(t, &h, 0, g, "guardrails", "toggle")
 	e := effect_of(&h, "set_pi_extension")
-	testing.expectf(t, strings.contains(e, `"name":"guardrails"`) && strings.contains(e, `"on":true`) && effect_of(&h, "catalog_set_activation") == "", "set_pi_extension: %v", h.effects[:])
-	// a plain catalog tool keeps its catalog default
-	press(t, &h, 0, find_in(&h.profiles[0].tree, "tool:prompt:fix", "default"), "prompt", "toggle")
-	testing.expect(t, effect_has(&h, `"action":"catalog_set_activation"`, `"tool_id":"prompt:fix"`), "a catalog global")
+	testing.expectf(t, strings.contains(e, `"name":"guardrails"`) && strings.contains(e, `"on":true`) && effect_of(&h, "catalog_set_activations") == "", "set_pi_extension: %v", h.effects[:])
+	press(t, &h, 0, first_key(tr, "tool:prompt:fix"), "prompt")
+	press(t, &h, 0, first_key(tr, "all-projects"), "default")
+	press(t, &h, 0, find_in(tr, "global-confirm", "apply"), "confirm")
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"0/prompt:fix=on"`), "a catalog global")
 }
 
 // The workspace in the inspector, not the active session, owns every override.
@@ -959,25 +995,23 @@ workspace_inventory_management :: proc(t: ^testing.T) {
 	h: Host
 	defer package_destroy(&pkg)
 	defer host_destroy(&h)
-	if !w10_start(t, &h, &pkg, "deckhand.tools") do return
+	if !w10_start(t, &h, &pkg, "deckhand.agent_setup") do return
 	w10_view(&h, "workspaces", `{"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"}]}`)
 	w10_view(&h, "status", `{"left_tab":"inventory"}`)
 	tr := &h.profiles[0].tree
 	testing.expect(t, .Wrap not_in tr.nodes[find_in(tr, "overview", "head")].flags, "inventory toolbar centers its title as one row")
-	for kind in ([]string{"skills", "mcp", "subagents", "prompts", "extensions", "mods"}) {
-		label := tr.nodes[find_in(tr, "labels", kind)]
-		cell := tr.nodes[find_in(tr, "project:2", kind)]
-		testing.expectf(t, label.layout.w.v > 0 && label.layout.w.v == cell.layout.w.v && label.layout.justify == cell.layout.justify, "matching count column: %s", kind)
-	}
-	testing.expect(t, first_key(tr, "inspect") == 0 && first_key(tr, "hide") != 0, "single workspace details toggle")
-	for key in ([]string{"project:2", "choose", "choice:skill:review", "filter:Overrides", "manage"}) {
+	for key in ([]string{"project:2", "choose", "choice:skill:review", "filter:Overrides"}) {
 		press(t, &h, 0, first_key(tr, key), key)
 	}
-	testing.expect(t, has(texts_in(tr, "inspector", "name"), "harbor"), "picked project survives filtering")
-	press(t, &h, 0, find_in(tr, "active:skill:review", "on"), "turn on for harbor")
-	testing.expect(t, effect_has(&h, `"action":"catalog_set_activation"`, `"project_id":2`, `"tool_id":"skill:review"`, `"mode":"on"`), "only the selected workspace")
-	press(t, &h, 0, first_key(tr, "library"), "return")
-	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`), "return to sessions")
+	testing.expect(t, .Selected in tr.nodes[first_key(tr, "project:2")].flags, "picked project survives filtering")
+	label := tr.nodes[first_key(tr, "project:2")]
+	cell := find_in(tr, "row:skill:review", "ws:2")
+	testing.expect(t, label.layout.w.v > 0 && label.layout.w.v == tr.nodes[cell].layout.w.v && label.layout.justify == tr.nodes[cell].layout.justify, "matching project column")
+	press(t, &h, 0, cell, "inspect harbor")
+	testing.expect(t, first_key(tr, "project:1") == 0 && first_key(tr, "project:2") != 0, "cell pins only harbor")
+	press(t, &h, 0, first_key(tr, "project:2"), "turn on for harbor")
+	press(t, &h, 0, first_key(tr, "save-projects"), "save")
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"changes":["2/skill:review=on"]`), "only the selected workspace")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 
@@ -1065,7 +1099,7 @@ w10_tools_many_projects :: proc(t: ^testing.T) {
 		fmt.sbprintf(&roots, `"/checkout-%d":"/repo-%d"`, i, i)
 	}
 	strings.write_string(&workspaces, `]}`)
-	for component in ([]string{"deckhand.tool_editor", "deckhand.tools"}) {
+	for component in ([]string{"deckhand.tool_editor", "deckhand.agent_setup"}) {
 		pkg: Package
 		h: Host
 		defer package_destroy(&pkg)
@@ -1098,7 +1132,7 @@ w10_tools_many_projects :: proc(t: ^testing.T) {
 			press(t, &h, 0, first_key(tr, "project:1"), "uncheck from saved set")
 			press(t, &h, 0, first_key(tr, "tool-save"), "save again")
 			testing.expect(t, effect_has(&h, `"expected_version":4`, `"projects":"/repo-2,/repo-1600"`), "a second edit uses the saved selection")
-		} else do testing.expect(t, has(texts_in(tr, "inspector", "name"), "Harbor 1600"), "inventory selection survives search")
+		} else do testing.expect(t, has(texts_in(tr, "summary", "selected"), "Harbor 1600"), "inventory selection survives search")
 		testing.expectf(t, len(h.diags) == 0 && uiir.uiir_check(tr) == "", "%s: %v", component, h.diags[:])
 	}
 }
@@ -1110,23 +1144,23 @@ w10_customization_authority :: proc(t: ^testing.T) {
 		h: Host
 		defer package_destroy(&pkg)
 		defer host_destroy(&h)
-		if !w10_start(t, &h, &pkg, "deckhand.settings_skills", "deckhand.settings_crew", "deckhand.tools") do return
+		if !w10_start(t, &h, &pkg, "deckhand.settings_skills", "deckhand.settings_crew", "deckhand.agent_setup") do return
 		delete(h.platform)
 		h.platform = strings.clone(platform)
 		web := platform == "web"
 		w10_view(&h, "settings", fmt.tprintf(`{{"can_manage_tools":%v,"subagent_native":[{{"name":"review","scope":"global","path":"/local/review.md","harness":"pi"}}]}}`, !web))
 		w10_view(&h, "atlas", `{"log":{"adoptions":[{"id":"removed","kind":"native_skill_removed","name":"review"}]}}`)
-		w10_view(&h, "status", `{"left_tab":"inventory","host_name":"Studio"}`)
+		w10_view(&h, "status", `{"focus_widget":"settings_tools","host_name":"Studio"}`)
 		testing.expect(t, host_reload(&h, &pkg))
 		tr := &h.profiles[0].tree
-		for key in ([]string{"manage", "skills-adopt", "crew-adopt"}) {
+		for key in ([]string{"new", "skills-adopt", "crew-adopt"}) {
 			i := first_key(tr, key)
 			testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == web, "%s: %s", platform, key)
 		}
 		if web {
-			testing.expect(t, has(texts_in(tr, "inspector", "readonly"), "Manage at your Mac · Studio"))
+			testing.expect(t, has(texts_in(tr, "deckhand.agent_setup", "here"), "At your Mac · Studio"))
 			w10_view(&h, "status", `{"focus_widget":"settings_tools","host_name":"Studio"}`)
-			for key in ([]string{"default", "on", "off", "inherit"}) {
+			for key in ([]string{"all-projects", "chosen-projects", "project:1", "project:2", "target-harness:pi", "more", "lock"}) {
 				i := find_in(tr, "detail", key)
 				testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s", key)
 			}

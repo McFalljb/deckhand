@@ -87,13 +87,13 @@ end
 
 local function canvas(p, compact)
 	if p.left_tab == "docks" then return ui.use("deckhand.dry_dock_create", {key = "yard", grow = 1}) end
-	if p.left_tab == "inventory" then return ui.use("deckhand.tools", {key = "inventory", grow = 1}) end
+	if p.left_tab == "inventory" then return panes(p, compact) end
 	if p.left_tab == "all_jobs" then return ui.use("deckhand.jobs", {key = "all_jobs", grow = 1}) end
 	if p.left_tab == "files" or p.left_tab == "changes" then return ui.use("deckhand.ide", {key = "ide", grow = 1}) end
 	if p.left_tab == "project_settings" or (p.workspace and (p.left_tab == "jobs" or p.left_tab == "tools")) then
 		return ui.use("deckhand.project_settings", {key = "project_settings", grow = 1})
 	end
-	if p.left_tab == "tools" then return ui.use("deckhand.tools", {key = "tools", grow = 1}) end
+	if p.left_tab == "tools" then return ui.column{key = "tools", grow = 1, ui.use("deckhand.agent_setup", {key = "project:" .. p.project, grow = 1})} end
 	if p.left_tab == "jobs" then
 		return ui.slot("workspace.jobs", {key = "jobs", grow = 1,
 			fallback = ui.text{key = "jobs_empty", "Jobs appear here (Atlas › Jobs keeps running them meanwhile)", tone = "muted"}})
@@ -236,11 +236,12 @@ return ui.component{
 			setup = not web or (v.window or {}).setup ~= nil,
 			overlay_rails = overlay_rails, inspect = fw == "inspector", sheet = overlay_rails and fw == "inspector" and not global and not welcome,
 			web = web, offline = offline, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = active, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
-			left_tab = tab, workspace = st.workspace ~= nil, global = global,
+			left_tab = tab, project = st.session_project or 0, workspace = st.workspace ~= nil, global = global,
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			welcome = welcome,
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or nil),
-			settings = fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},
+			inventory = tab == "inventory" and (fw == "" or fw == "atlas"),
+			settings = tab == "inventory" or fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
 			mac = not web, left_width = st.left_width or 300, right_width = st.right_width or 320,
@@ -288,7 +289,7 @@ return ui.component{
 			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", rails(p)},
 			not p.left and ui.use("deckhand.bridge", {key = "session_keys"}) or nil,
 			ui.slot("workspace.overlay", {key = "overlay"}),
-			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
+			p.settings and ui.use("deckhand.settings", {key = p.inventory and "inventory" or "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p),
 			p.sheet and ui.dialog{key = "inspector_sheet", label = "Inspector", placement = "end", modal = true, bg = "bg_overlay",
@@ -307,7 +308,7 @@ return ui.component{
 				not p.global and not p.welcome and ui.slot("workspace.inspector", {key = "inspector"}) or false,
 				ui.slot("workspace.overlay", {key = "overlay"}),
 			},
-			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
+			p.settings and ui.use("deckhand.settings", {key = p.inventory and "inventory" or "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p, true),
 			approvals(p, true))

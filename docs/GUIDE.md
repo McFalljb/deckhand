@@ -903,11 +903,14 @@ WORKING  3 ───────────────────────
   only on its group, so nothing moves while a status holds. The session you were in is outlined;
   the card the arrow keys are on has an accent ring around it. A card flashes when its session
   starts to need you, as its row does.
-- Click a card, or move to it with the arrow keys and press Enter (↩), to go to that session, on
-  the tab that needs you; the deck goes away. Hover a card for **Peek** (look at it without going
-  there: [Peek](#peek)) and its **…** (the session's menu, as on its row; right-click works too;
-  another machine's card has Peek only). Esc, ⇧⌘\ again or the button goes back to the session.
-  Opening a session any other way (its row, ⌥⌘A, a notification) closes the deck too.
+- Choose **Open** on a card, or move to it with the arrow keys and press Enter (↩), to go to
+  that session. Esc or ⇧⌘\ again goes back to the session. Opening a session any other way
+  (its row, ⌥⌘A, a notification) closes the deck too.
+- Right-click a card to act on that session without opening it: **Pin** / **Unpin**, **Hide** /
+  **Show**, **Mark as unread** / **Mark as read**, **Restart session** or **Close session**.
+  When available, **Rename…** opens **Rename session** (press Enter to save), **Session info**
+  shows the session details, and **Send to Atlas** puts those details in Atlas's input without
+  sending them. If you renamed Atlas, the menu uses your agent's name.
 - Since no session is on screen, nothing you type, paste, click or scroll reaches one, and none is
   marked seen: a session that finishes meanwhile stays unread. Shortcuts that act on a tab (⌘W,
   ⌘T, split…) do nothing, as with no session open; the ones that go somewhere (⌥⌘A, the session
@@ -916,9 +919,8 @@ WORKING  3 ───────────────────────
   shows (the default), the window comes back to the deck; if Deckhand Core stops too (**Quit
   Deckhand and Stop All Sessions…**, ⌘Q with the background core off, a restart of the Mac),
   Deckhand opens next time on the session you were in.
-- [Peek](#peek) works over the deck: **Peek** in a card's **…** menu shows that session
-  in its panel over the cards (the session you were in too); Esc closes the peek and leaves the
-  deck, **Open** (⌘↩) goes to the session and the deck goes too. Opening the deck closes a peek.
+- To [peek](#peek) over the deck, right-click the session's row on The Bridge and choose
+  **Peek**. Esc closes the peek and leaves the deck open.
 - Every card is 288 px wide, as many columns as fit, never stretched (one column: up to 360 px);
   the grid scrolls when it is taller than the window. Opened with no session on screen, the deck
   keeps the empty centre's buttons; with nothing open at all it says "No sessions open" and what

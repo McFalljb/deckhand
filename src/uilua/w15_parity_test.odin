@@ -450,6 +450,96 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 
+// The same session's card and Bridge row must offer the same session actions,
+// even when an id is missing, the toggle is reversed or the host denies info.
+@(test)
+deck_card_menu :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:], "web") do return
+	D :: PROFILE_DESKTOP
+	tr := &h.profiles[D].tree
+	w15_set(&h, "status", `{}`)
+	w15_set(&h, "sessions", `{"show_hidden":true,"open":[{"id":4,"project":1,"agent":"pi","pi_rename":true,"pi_session_id":"pi-4","active_tab":40},` +
+		`{"id":5,"project":1,"agent":"claude","pi_session_id":"c5","active_tab":50,"unseen":true,"pinned":true,"hidden":true},{"id":6,"project":1}]}`)
+	for id in ([]string{"4", "5", "6"}) {
+		w15_fire(t, &h, D, "context", "", "deckhand.sidebar", fmt.tprintf("session:%s", id))
+		e := w15_fire(t, &h, D, "context", "", "deckhand.deck", fmt.tprintf("card:%s", id))
+		testing.expect_value(t, w15_core_effects(e), 0)
+		if !testing.expect(t, w15_has(&h, D, "deckhand.deck", "row_menu"), "right-click opens the card menu") do return
+		for key in ([]string{"pin", "hide", "unread", "restart", "rename", "close", "info", "send"}) {
+			a := w15_path(tr, "deckhand.sidebar", "row_menu", key)
+			b := w15_path(tr, "deckhand.deck", "row_menu", key)
+			testing.expectf(t, (a != 0) == (b != 0), "%s visibility", key)
+			if a == 0 || b == 0 do continue
+			x, y := tr.nodes[a], tr.nodes[b]
+			testing.expect_value(t, uiir.str_get(tr, y.sem.label), uiir.str_get(tr, x.sem.label))
+			testing.expect_value(t, .Disabled in y.flags, .Disabled in x.flags)
+			left, right := tr.actions[x.events[.Press]], tr.actions[y.events[.Press]]
+			testing.expect_value(t, uiir.str_get(tr, right.id), uiir.str_get(tr, left.id))
+			testing.expect_value(t, uiir.str_get(tr, right.args_json), uiir.str_get(tr, left.args_json))
+		}
+		w15_fire(t, &h, D, "toggle", "", "deckhand.sidebar", "row_menu")
+		w15_fire(t, &h, D, "toggle", "", "deckhand.deck", "row_menu")
+	}
+	for item in ([][2]string{
+		{"pin", `"action":"set_pinned","args":{"pi_session_id":"pi-4","pinned":true}`},
+		{"hide", `"action":"set_hidden","args":{"hidden":true,"pi_session_id":"pi-4"}`},
+		{"unread", `"action":"set_unread","args":{"tab_id":40,"unread":true}`},
+		{"restart", `"action":"restart_session","args":{"session":4}`},
+		{"rename", `"action":"pi_rename","args":{"name":"Ship","pi_session_id":"pi-4"}`},
+		{"close", `"action":"close_session","args":{"session":4}`},
+		{"send", `"action":"session_info","args":{"pi_session_id":"pi-4","project_id":1,"to":"agent"}`},
+		{"info", `"action":"session_info","args":{"pi_session_id":"pi-4","project_id":1}`},
+	}) {
+		w15_fire(t, &h, D, "context", "", "deckhand.deck", "card:4")
+		e := w15_fire(t, &h, D, "press", "", "deckhand.deck", "row_menu", item[0])
+		testing.expect(t, !w15_has(&h, D, "deckhand.deck", "row_menu"))
+		if item[0] == "rename" do e = w15_fire(t, &h, D, "submit", `{"value":"Ship"}`, "deckhand.deck", "rename_session", "name")
+		testing.expectf(t, w15_effect(e, item[1]), "%s: %v", item[0], e)
+	}
+	w15_set(&h, "web_result", `{"last_result":{"seq":1,"command":"session_info","data":{"id":"pi-4","text":"Session facts"}}}`)
+	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.deck", "session_info")), "Session facts"))
+	w15_fire(t, &h, D, "toggle", "", "deckhand.deck", "session_info")
+	w15_set(&h, "workspaces", `{"allowed":{"session_info":false}}`)
+	w15_fire(t, &h, D, "context", "", "deckhand.deck", "card:4")
+	for key in ([]string{"info", "send"}) do testing.expect(t, !w15_has(&h, D, "deckhand.deck", "row_menu", key), key)
+}
+
+// Only the native window may supply Finder paths. A split's unfocused
+// document receives the open, never the previously focused pane.
+@(test)
+desk_document_drops :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) {
+		pkg: Package
+		defer package_destroy(&pkg)
+		h: Host
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
+		w15_set(&h, "panes", `{"sessions":[{"session":5,"active_kind":"editor","panes":[{"id":1,"active":10,"kind":"editor"},{"id":2,"active":12,"kind":"markdown"}]}]}`)
+		tr := &h.profiles[PROFILE_DESKTOP].tree
+		for key, i in ([]string{"editor", "pane:2"}) {
+			n := tr.nodes[w15_path(tr, "panes", key)]
+			testing.expect(t, n.kind == .Surface, key)
+			if platform == "web" {
+				testing.expect(t, n.events[.Drop] == 0, key)
+				continue
+			}
+			if !testing.expect(t, n.events[.Drop] != 0, key) do continue
+			testing.expect(t, strings.contains(uiir.str_get(tr, tr.actions[n.events[.Drop]].args_json), `"accept_files":true`))
+			file :: `{"file":"/p/deckhand/src/a.odin"}`
+			testing.expect_value(t, len(w15_fire(t, &h, PROFILE_DESKTOP, "drop", file, "panes", key)), 0)
+			ok, err := host_event(&h, PROFILE_DESKTOP, n.id, "drop", "", tr.generation, file)
+			testing.expect(t, ok, err)
+			testing.expect(t, w15_effect(h.effects[:], `"action":"open_file","args":{"path":"/p/deckhand/src/a.odin"}`))
+			testing.expect_value(t, len(h.effects), i+1)
+			if i == 1 && len(h.effects) > 0 do testing.expect(t, strings.contains(h.effects[0].json, `"action":"focus_pane","args":{"pane":2}`))
+		}
+	}
+}
+
 // Exited tabs restart; a tab's right-click opens its menu (never closes it); Close in it does;
 // New tab's harnesses and app tab; Reload; Continue elsewhere; comments edited.
 @(test)

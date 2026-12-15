@@ -34,8 +34,13 @@ local function surface(p, tab, kind_name, focused, i, weight)
 			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
 				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
 	end
-	return ui.surface{key = key, kind = kind, view = "tab:" .. tab, grow = weight or 1, min_w = 200, min_h = 120,
-		on_drop = p.mac and kind == "terminal" and ui.intent("paste_paths", {accept_files = true, tab_id = tab}) or nil}
+	local drop
+	if p.mac and kind == "terminal" then
+		drop = ui.intent("paste_paths", {accept_files = true, tab_id = tab})
+	elseif p.mac and (kind == "editor" or kind == "markdown") then
+		drop = ui.intent("drop_open", {accept_files = true, pane = not focused and i or nil})
+	end
+	return ui.surface{key = key, kind = kind, view = "tab:" .. tab, grow = weight or 1, min_w = 200, min_h = 120, on_drop = drop}
 end
 
 -- The core's layout tree as nested splits: each split its direction (right: side by side; down:
@@ -221,6 +226,11 @@ return ui.component{
 			if a.folders_only then
 				for _, path in ipairs(a.folders or {}) do deck.actions.dispatch(deck.act("add_project", {cwd = path})) end
 			end
+		end,
+		drop_open = function(_, a)
+			if not a.file then return end
+			if a.pane then deck.actions.dispatch(deck.act("focus_pane", {pane = a.pane})) end
+			deck.actions.dispatch(deck.act("open_file", {path = a.file}))
 		end,
 		paste_paths = function(_, a)
 			if a.text then deck.actions.dispatch(deck.act("send_text", {tab_id = a.tab_id, text = a.text, generated = true})) end

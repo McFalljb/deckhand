@@ -2552,9 +2552,9 @@ override. Choose a tool in the inventory to trace its defaults and overrides acr
 
 For Claude Code, Codex or Antigravity, **Add folder…** opens the Mac folder picker. You can
 also type the **Account folder** path and an **Optional name**, then choose **Add account**.
-Each account shows its folder path on the Mac. **Reveal** opens it in Finder. In a browser,
-paths are hidden and **Edit at your Mac · <host>** marks where to add an account, use **Reveal**
-or choose **Make default**.
+Choose **Reveal** to find an account’s folder in Finder. Settings lists account names, not
+folder paths. In a browser, **Edit at your Mac · <host>** marks where to add an account,
+use **Reveal** or choose **Make default**.
 
 The project **Settings** tab uses these same rows, with labels for the source of each value.
 Changing a **Harness** default affects other projects too. On desktop, use **What's applied to

@@ -257,7 +257,8 @@ tree is refused unless that node's action is unchanged.
     `project_account` is present when the project supplied that choice. On a remote view,
     `account_hidden` replaces a private account label, not the choice itself.
     `settings.claude_accounts[]`, `settings.codex_accounts[]` and `settings.agy_accounts[]`
-    include the account folder `path` in the local view only. Web and hub views omit the field.
+    omit account directories even locally. The bundled Settings action `account_reveal` takes
+    `harness` and `account`; the Mac window resolves the folder when clicked.
   - `settings.harnesses[]` includes `flag_count`, `instruction_mode` and `global_tools` plus
     `project_tools` when resolved, each with `skills`, `subagents`, `extensions` and `mcp` counts.
     `tools.instructions.plans[].mode` is the same override. `settings.can_manage_tools` is the

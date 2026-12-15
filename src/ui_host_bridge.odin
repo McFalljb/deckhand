@@ -1516,6 +1516,22 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 			}
 		}
 		ui_bridge_result(b, id, job_sheet_result(b, id, o), serial)
+	case "account_reveal":
+		if b != ui_bridge_live || b.cfg.platform != "macos" || (!core.settings_focus(state.focus_widget) && state.focus_widget != "shortcuts") do return "not the local Settings window"
+		o, _ := args.(json.Object)
+		harness: core.Harness
+		switch string(o["harness"].(json.String) or_else "") {
+		case "claude": harness = .Claude
+		case "codex":  harness = .Codex
+		case "agy":    harness = .Agy
+		case: return "unknown account harness"
+		}
+		// Resolve the current account just as Rename and Remove do. Never take a path from Lua.
+		dir, why := core.claude_account_resolve(string(o["account"].(json.String) or_else ""), harness)
+		if why != "" || dir == "" do return "unknown account"
+		if !os.is_dir(dir) do return "account folder missing"
+		if win_os.reveal == nil do return "Finder unavailable"
+		win_os.reveal(dir)
 	case "settings_files":
 		if b.cfg.platform != "macos" || (!core.settings_focus(state.focus_widget) && state.focus_widget != "shortcuts") do return "not the local Settings window"
 		o, _ := args.(json.Object)

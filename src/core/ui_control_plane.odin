@@ -51,7 +51,7 @@ Ui_Cp_Harness :: struct {
 	flag_count:       int,
 	instruction_mode: string,
 	global_tools, project_tools: [Cap_Kind]int,
-	account_dirs:     []string, // parallel to accounts; projected to the local view only
+	account_dirs:     []string, // private lookup parallel to accounts; never projected
 	id, name:        string, // the Harness enum's wire name ("pi", "claude", "codex", "agy", "copilot")
 	state:           string, // its checklist row's state ("" = not checked yet)
 	version:         string,

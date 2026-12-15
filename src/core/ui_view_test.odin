@@ -1221,10 +1221,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 		for want in ([]string{`"subagent_project":"/Users/someone/secret-path/repo"`, `"id":"docs-writer"`, `"name":"native-writer"`, `"pi_native_wins":true`}) {
 			testing.expect_value(t, strings.contains(views["settings"], want), local)
 		}
-		for hidden in ([]string{"private-account", "private-prompt", "private-default"}) do testing.expect(t, !strings.contains(views["settings"], hidden))
-		for tc in ([][2]string{{"agy_accounts.0.path", "/private/profile-folder"}, {"claude_accounts.1.path", "/private/work"}, {"codex_accounts.1.path", "/private/studio"}}) {
-			testing.expect_value(t, json_path(views["settings"], tc[0]), local ? tc[1] : "<missing>")
-		}
+		for hidden in ([]string{"profile-folder", "/private/claude", "/private/work", "/private/codex", "/private/studio", "private-account", "private-prompt", "private-default"}) do testing.expect(t, !strings.contains(views["settings"], hidden))
 		for want in ([]string{`"id":"default","name":"Personal","is_default":false,"can_remove":false`, `"id":"locked","name":"Shared","is_default":true,"can_remove":false`, `"id":"team","name":"Work","is_default":false,"can_remove":true`}) {
 			testing.expect_value(t, strings.contains(views["settings"], want), local)
 		}
@@ -1236,18 +1233,20 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 				`"id":"Work","name":"Work","is_default":false,"can_remove":true`}) {
 				testing.expectf(t, strings.contains(views["settings"], field), "remote account metadata: %s", field)
 			}
-			settings, _ := json.parse_string(views["settings"], allocator = context.temp_allocator)
-			for key in ([]string{"claude_accounts", "codex_accounts", "agy_accounts"}) {
-				rows := settings.(json.Object)[key].(json.Array)
-				testing.expect(t, len(rows) > 0)
-				for row in rows {
-					account := row.(json.Object)
-					for hidden in ([]string{"path", "method", "models"}) do testing.expectf(t, hidden not_in account, "%s omits %s", key, hidden)
-					for field in ([]string{"id", "name"}) do testing.expect(t, strings.index_any(account[field].(json.String), "@/~") < 0)
-				}
-			}
 			testing.expect(t, !strings.contains(views["settings"], "@example.test"))
 			testing.expect(t, strings.contains(views["settings"], `"account_hidden":true`))
+		}
+		settings, _ := json.parse_string(views["settings"], allocator = context.temp_allocator)
+		for key in ([]string{"claude_accounts", "codex_accounts", "agy_accounts"}) {
+			rows := settings.(json.Object)[key].(json.Array)
+			testing.expect(t, len(rows) > 0)
+			for row in rows {
+				account := row.(json.Object)
+				testing.expectf(t, "path" not_in account, "%s omits account paths even locally", key)
+				if local do continue
+				for hidden in ([]string{"method", "models"}) do testing.expectf(t, hidden not_in account, "%s omits %s", key, hidden)
+				for field in ([]string{"id", "name"}) do testing.expect(t, strings.index_any(account[field].(json.String), "@/~") < 0)
+			}
 		}
 		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"body":`, `"archived":false`, `"notes_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
 		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))
@@ -1263,7 +1262,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	}
 	cp.harnesses[2].accounts = cp.harnesses[2].accounts[:1]
 	settings_one, _ := ui_view_json(&s, "settings", {}, &cp)
-	testing.expect_value(t, json_path(settings_one, "codex_accounts.0.path"), "/private/codex")
+	testing.expect_value(t, json_path(settings_one, "codex_accounts.0.id"), "Shell")
 	for p in ([]Project{{id = 1, temp = true}, {id = 1, machine = 1}, {id = 1, missing = true}, {id = 1, group = .Chats}}) {
 		s.projects[0] = p
 		s.projects[0].cwd = cp.workspace

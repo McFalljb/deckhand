@@ -268,6 +268,42 @@ claude_slug_and_harness_properties :: proc(t: ^testing.T) {
 
 // ---- 2. Small-scope stateful account model + reference twin + containment/guard matrix ----
 
+// Reveal takes the same harness and account as the Settings row, never a caller's path.
+@(test)
+settings_account_reveal :: proc(t: ^testing.T) {
+	env, alloc := ca_begin(t)
+	context.allocator = alloc
+	old, reveal, focus := ui_bridge_live, win_os.reveal, state.focus_widget
+	defer ui_bridge_live, win_os.reveal, state.focus_widget = old, reveal, focus
+	@(static) shown: string
+	win_os.reveal = proc(path: string) {shown = strings.clone(path, context.temp_allocator)}
+	b: UI_Host_Bridge
+	ui_bridge_live, state.focus_widget = &b, "settings"
+	args := make(json.Object, context.temp_allocator)
+	args["path"] = json.String(env.home)
+	for h in ([]core.Harness{.Claude, .Codex, .Agy}) {
+		id := core.enum_wire_name(h)
+		dir := ca_mkdir(env.home, id)
+		cmd: core.Command = core.Add_Claude_Account{harness = h, dir = dir, label = "team"}
+		if h == .Agy do cmd = core.Add_Antigravity_Account{dir = dir, name = "team", label = "Personal"}
+		r := core.run_command(cmd, CA_UI)
+		if !testing.expect(t, r.ok, r.error) do return
+		args["harness"] = json.String(id)
+		args["account"] = json.String("team")
+		b.cfg.platform, shown = "macos", ""
+		testing.expect_value(t, ui_bridge_native(&b, "account_reveal", args), "")
+		testing.expect_value(t, shown, dir)
+		b.cfg.platform, shown = "web", ""
+		testing.expect(t, ui_bridge_native(&b, "account_reveal", args) != "")
+		b.cfg.platform = "macos"
+		for unknown in ([]string{"", "missing", env.home}) {
+			args["account"] = json.String(unknown)
+			testing.expect(t, ui_bridge_native(&b, "account_reveal", args) != "")
+		}
+		testing.expect_value(t, shown, "")
+	}
+}
+
 // ---- 3. Start env, stickiness, resume immutability, removed refusal & legacy unstamped ----
 
 @(test)

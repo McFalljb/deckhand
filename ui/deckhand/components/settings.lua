@@ -332,8 +332,7 @@ local function accounts(p, st, harness)
 	local default = not p.web and p.allowed[agy and "set_antigravity_account_default" or "set_claude_account_default"] ~= false
 	local list = p.settings[harness .. "_accounts"] or {}
 	for _, a in ipairs(list) do
-		local path = not p.web and a.path or ""
-		local reveal = path ~= "" and not a.missing and p.allowed.reveal_in_finder ~= false
+		local reveal = not p.web and not a.missing and p.allowed.reveal_in_finder ~= false
 		local id = harness .. ":" .. a.id
 		local key = "account:" .. id
 		local detail = a.method or ""
@@ -343,10 +342,9 @@ local function accounts(p, st, harness)
 			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 				N(ui.column, {key = "title", gap = 2, w = "grow"},
 					ui.text{key = "name", a.name, weight = "medium", wrap = true},
-					detail ~= "" and ui.text{key = "detail", detail, tone = "muted", wrap = true},
-					path ~= "" and ui.text{key = "path", path, tone = "muted", wrap = true}),
+					detail ~= "" and ui.text{key = "detail", detail, tone = "muted", wrap = true}),
 				ui.button{key = "reveal:" .. id, label = "Reveal", h = 29, disabled = not reveal,
-					on_press = reveal and deck.act("reveal_in_finder", {path = path}) or nil},
+					on_press = reveal and native("account_reveal", {harness = harness, account = a.id}) or nil},
 				ui.button{key = "default:" .. (harness == "claude" and a.id or id), label = a.is_default and "Default" or "Make default", h = 29, disabled = a.is_default or not default,
 					on_press = deck.act(agy and "set_antigravity_account_default" or "set_claude_account_default", account_args(harness, a.id))},
 				a.can_remove and ui.button{key = "remove:" .. id, label = "Remove…", h = 29, on_press = ui.intent("remove_account", {id = id})}),

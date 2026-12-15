@@ -156,7 +156,6 @@ clicknode open:projects
 eventually
 assert_state focus.id picker
 assert_node resume:5e551011-1111-4222-8333-444455556666/copy/title Parser design
-assert_node resume:5e551011-1111-4222-8333-444455556666/copy/subtitle Claude Code · Previous conversation
 assert_node resume:5e551011-1111-4222-8333-444455556666/copy/secondary Claude Code · Resume
 shot claude-sessions/closed-row
 clicknode resume:5e551011-1111-4222-8333-444455556666

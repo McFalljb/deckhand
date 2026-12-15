@@ -59,8 +59,17 @@ local PLACE_BY_SECTION = {
 	atlas = "atlas", jobs = "jobs", mods = "mods", machines = "machines",
 }
 
-local function input(st, id, value, placeholder, submit)
-	return k.field{key = "input:" .. id, label = placeholder, value = st.draft[id] or tostring(value or ""),
+-- The native editor stops being dirty as soon as Lua echoes its value. Keep
+-- protecting visible edits until the saved value catches up or the user reverts.
+local function draft(p, st, id, value)
+	local saved = tostring(value or "")
+	local text = st.draft[id] or saved
+	if text ~= saved then p.dirty = true end
+	return text
+end
+
+local function input(p, st, id, value, placeholder, submit)
+	return k.field{key = "input:" .. id, label = placeholder, value = draft(p, st, id, value),
 		on_submit = submit, on_change = ui.intent("input", {id = id})}
 end
 
@@ -129,6 +138,7 @@ local function machines(p, st)
 	for _, m in ipairs(p.machines.items or {}) do
 		local online = m.status == "online"
 		local paging = st.page_for == m.no and allowed.machine_open_page ~= false
+		if paging and st.port ~= "" then p.dirty = true end
 		local action = m.action or (m.update == "button" and "Update") or (m.status == "needs_login" and "Log in…")
 		local install = action == "Install…" or action == "Update" or action == "Retry" or action == "Cancel"
 		local restricted = p.web or allowed.machine_rename == false or allowed.machine_remove == false or allowed.machine_open_page == false
@@ -158,7 +168,7 @@ local function machines(p, st)
 				k.button{key = "remove", label = "Remove…", intent = "danger", disabled = p.web or allowed.machine_remove == false, on_press = deck.act("machine_remove", {no = m.no})}),
 			m.why and ui.text{key = "why", m.why, wrap = true, tone = "secondary"},
 			editing and ui.column{key = "rename_row", gap = 8,
-				input(st, key, m.name, "Machine name"),
+				input(p, st, key, m.name, "Machine name"),
 				k.toolbar{key = "actions", label = "Rename machine", justify = "end",
 					k.button{key = "cancel", label = "Cancel", on_press = ui.intent("edit")},
 					k.button{key = "save", label = "Save", intent = "primary", disabled = not (st.draft[key] or ""):find("%S"),
@@ -245,8 +255,8 @@ local function local_only(p)
 	return ui.text{key = "here", p.web and "Edit at your Mac · " .. p.host or "Only you, at this Mac", tone = "secondary", wrap = true}
 end
 
-local function save_field(st, id, label, value, cmd, arg, args)
-	local text = st.draft[id] or tostring(value or "")
+local function save_field(p, st, id, label, value, cmd, arg, args)
+	local text = draft(p, st, id, value)
 	local invalid = id == "pi_path" and text ~= "" and not text:match("^/")
 	args = args or {}
 	args[arg] = text
@@ -409,6 +419,7 @@ local function accounts(p, st, harness, name)
 	if adding and add then
 		local profile = form.mode == "profile"
 		local value = profile and (form.profile or "") or form.dir or ""
+		if value ~= "" or (form.label or "") ~= "" then p.dirty = true end
 		local args = account_args(harness, nil, form.label)
 		if profile then args.name = value else args.dir = value end
 		local save = submit(add_cmd, args)
@@ -440,6 +451,7 @@ local function accounts(p, st, harness, name)
 					on_press = reveal and ui.intent("account", {action = native("account_reveal", {harness = harness, account = a.id})}) or nil},
 				a.can_remove and k.menu_item{key = "remove:" .. id, label = "Remove…", intent = "danger", on_press = ui.intent("account", {id = id, mode = "remove"})} or false}
 		elseif mode == "rename" then
+			if form.label ~= a.name then p.dirty = true end
 			local save = submit(agy and "rename_antigravity_account" or "rename_claude_account", account_args(harness, a.id, form.label))
 			extra = ui.column{key = "rename", gap = 8,
 				k.field{key = "input:account:" .. id, label = "Account name", value = form.label, error = err, help = "Leave blank to use the folder name.",
@@ -523,7 +535,7 @@ local function limits(p, st)
 	for _, spec in ipairs(LIMITS) do
 		local id, label = spec[1], spec[2]
 		local saved = (p.settings.job_limits or {})[id]
-		local value = st.draft[id] or tostring(saved or "")
+		local value = draft(p, st, id, saved)
 		local number = tonumber(value)
 		local money = id == "max_cost" or id == "day" or id == "week" or id == "month"
 		local err
@@ -588,7 +600,7 @@ local function control(p, st, r)
 			k.button{key = "more", label = "+", disabled = locked or v >= TERM_MAX, on_press = deck.act(cmd, {pt = v < TERM_MIN and TERM_MIN or math.min(v + 1, TERM_MAX)})}}
 	elseif cmd == "set_harness_flags" then
 		if p.web or not p.flags then return local_only(p) end
-		return save_field(st, id, "Default flags", p.flags[harness], cmd, "flags", {harness = harness})
+		return save_field(p, st, id, "Default flags", p.flags[harness], cmd, "flags", {harness = harness})
 	elseif cmd == "set_safety_dial" then
 		local current = p.safety[id] or r.value
 		local choices = segments(id, p.choices.safety or {"strict", "balanced", "free"}, current,
@@ -599,7 +611,7 @@ local function control(p, st, r)
 		if p.web and id == "confirm_policy" then return local_only(p) end
 		return rules(p, id == "confirm_close")
 	elseif id == "notify_grid" then return notifications(p)
-	elseif id == "agent_name" then return save_field(st, id, "Atlas", p.settings.agent_name, cmd, "name")
+	elseif id == "agent_name" then return save_field(p, st, id, "Atlas", p.settings.agent_name, cmd, "name")
 	elseif id == "atlas_model" then return model(p, st, r)
 	elseif id == "memory_fts_retention_days" then
 		return segments(id, p.choices.memory_fts_retention, p.settings.memory_fts_retention, function(v) return deck.act(cmd, {days = v}) end, p.web)
@@ -608,7 +620,7 @@ local function control(p, st, r)
 		return k.button{key = key, label = "Edit limits…", on_press = ui.intent("limits", {open = true})}
 	elseif id == "pi_path" or id == "web_listen" then
 		if p.web then return local_only(p) end
-		return save_field(st, id, r.label, p.settings[id], cmd, id == "pi_path" and "path" or "address")
+		return save_field(p, st, id, r.label, p.settings[id], cmd, id == "pi_path" and "path" or "address")
 	elseif id == "web_pair" then return pairing(p)
 	elseif id == "web_devices" then return web(p)
 	elseif id == "machine_add" then
@@ -616,8 +628,8 @@ local function control(p, st, r)
 		if p.web or p.allowed.machine_add == false then return ui.text{key = "here", "Add at your Mac · " .. p.host, tone = "secondary", wrap = true} end
 		if st.highlight ~= id and not st.adding then return k.button{key = "add-machine", label = "Add machine…", on_press = ui.intent("adding")} end
 		local submit = ui.intent("add_machine", {back = p.target == "machine_add"})
-		return ui.column{key = "machine-form", gap = 8, input(st, "machine_name", "", "Machine name"),
-			input(st, "target", "", "user@host or SSH alias", submit),
+		return ui.column{key = "machine-form", gap = 8, input(p, st, "machine_name", "", "Machine name"),
+			input(p, st, "target", "", "user@host or SSH alias", submit),
 			st.machine_error and ui.text{key = "machine_error", st.machine_error, role = "alert", tone = "error", wrap = true} or false,
 			k.toolbar{key = "actions", label = "Add machine", justify = "end",
 				st.highlight ~= id and k.button{key = "cancel", label = "Cancel", on_press = ui.intent("adding")} or false,
@@ -877,9 +889,9 @@ local function section(p, sid, st)
 		out[#out + 1] = config_files(p, "")
 		out[#out + 1] = ui.column{key = "apps", gap = 8, pad = 12, bg = "bg_panel", radius = "radius.md",
 			ui.text{key = "label", "Browser & apps", weight = "semibold"},
-			ui.row{key = "browser", gap = 8, input(st, "url", "", "Web address"),
+			ui.row{key = "browser", gap = 8, input(p, st, "url", "", "Web address"),
 				k.button{key = "open", label = "Open browser tab", on_press = deck.act("browser_open", {url = (st.draft.url or "") ~= "" and st.draft.url or "about:blank"})}},
-			ui.row{key = "app", gap = 8, input(st, "app", "", "Declared app name"),
+			ui.row{key = "app", gap = 8, input(p, st, "app", "", "Declared app name"),
 				k.button{key = "open", label = "Open app tab", disabled = (st.draft.app or "") == "", on_press = deck.act("new_app_tab", {name = st.draft.app})}}}
 	elseif sid == "harnesses" then
 		out[#out + 1] = k.button{key = "library", label = "Manage skills, extensions and agents →", fg = "accent", on_press = ui.intent("section", {id = "tools"})}
@@ -939,6 +951,7 @@ local function dialog(p, st, compact)
 				s.id == "harnesses" and ui.tooltip{key = "tip", "Harnesses & Accounts"} or false}
 		end end
 	end
+	p.dirty = false
 	local body = list and rail or (searching and {results(p, st)} or section(p, sec, st))
 	local close = ui.intent("close")
 	local editing = not searching and sec == "harnesses" and account_form(st, p.reply).id
@@ -952,7 +965,7 @@ local function dialog(p, st, compact)
 	return ui.dialog{key = "settings", label = "Settings", modal = true, gap = 1, pad = 1, w = compact and "grow" or (library and 1120 or 960),
 		max_h = not compact and (library and 754 or 740) or nil,
 		grow = 1, bg = "bg_overlay", radius = "radius.xl", role = "dialog", on_toggle = back,
-		dismiss = not (p.adopting == sec and not list and not searching),
+		dismiss = not p.dirty and not (p.adopting == sec and not list and not searching),
 		ui.row{key = "header", gap = 8, align = "center", pad = {8, 16}, min_h = 48,
 			(searching or (not list and (parent or compact))) and k.button{key = "back", label = searching and "‹ Back" or (parent and "‹ " .. PAGE[parent].name or "‹ Settings"), fg = "accent", on_press = back} or false,
 			k.title{key = "breadcrumb", label = list and "Settings" or ((compact and "" or "Settings / ") .. (searching and "Search" or PAGE[sec].name)), w = "grow"},

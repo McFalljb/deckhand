@@ -1239,7 +1239,10 @@ run_action :: proc(a: ^Action, menu := "") {
 	if core.settings_focus(state.focus_widget) || state.focus_widget == "shortcuts" {
 		#partial switch _ in cmd {
 		case core.New_Shell_Tab, core.New_Claude_Tab, core.Browser_Open:
-			if len(state.pending_confirmations) != 0 || !ui_bridge_can_leave_settings(ui_bridge_live) do return
+			if len(state.pending_confirmations) != 0 || !ui_bridge_can_leave_settings(ui_bridge_live) {
+				toast_show("Finish or cancel the current edit or prompt in Settings before opening a tab.", err = true)
+				return
+			}
 			ui_do(core.Set_Focus{})
 		}
 	}

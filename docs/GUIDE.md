@@ -115,7 +115,9 @@ soon as it opens. To close the top popup, click outside it, click
 **×** (**Close**), or press **Esc**. Forms that protect a draft ignore outside clicks.
 In **New job…**, **Create Dry Dock** and the tool editor, × takes the same path as Cancel or Back,
 including any unsaved-changes prompt. ⌘T opens a shell tab in the session on screen. New-tab shortcuts close Settings first,
-except when a form has unsaved input or a decision is pending. Finish or cancel it first.
+even on pages with prefilled values. If you’re composing text, have an unsaved edit or need to
+answer a prompt, a message asks you to finish or cancel first. A click outside Settings won’t
+discard a visible draft. Save it or restore the original value to use the shortcut again.
 On macOS the window's traffic
 lights sit to the left of **The Bridge** in the header.
 Keyboard focus shows a tooltip immediately. Rest the pointer on another control for half a second

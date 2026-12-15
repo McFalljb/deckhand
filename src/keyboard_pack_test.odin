@@ -427,6 +427,7 @@ new_tab_settings_focus :: proc(t: ^testing.T) {
 	event(&e)
 	core.inbox_drain()
 	testing.expect_value(t, state.focus_widget, "settings")
+	testing.expect(t, toast.err && strings.contains(toast.text, "Settings"), "refused Cmd-T explains why")
 	clear(&state.pending_confirmations)
 	event(&e)
 	core.inbox_drain()

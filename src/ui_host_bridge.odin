@@ -2867,8 +2867,9 @@ ui_bridge_can_leave_settings :: proc(b: ^UI_Host_Bridge) -> bool {
 	for id, it in s.items do if it.modal == s.top_modal {
 		field := &s.tree.nodes[it.index]
 		if field.kind == .Field && uiir.str_get(s.tree, field.key) != "search" {
-			text, _, dirty := ui_tree_field(s, id)
-			if dirty || text != "" do return false
+			// The renderer owns edits until the next frame; after that Lua protects the draft.
+			_, _, dirty := ui_tree_field(s, id)
+			if dirty do return false
 		}
 	}
 	return true

@@ -1293,6 +1293,45 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's setup"), "the refusal says why")
 }
 
+// A prefilled value is not a draft. The Lua echo of an edit is not a save.
+@(test)
+settings_tab_drafts :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("settings-tab-drafts")
+	defer proof_rm(dir)
+	s := proof_state(settings_open = true)
+	clear(&s.pending_confirmations)
+	s.settings.harness_flags[.Pi] = "--example"
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	for tc in ([][2]string{{"agent_name", "Atlas"}, {"pi_default_flags", "--example"}}) {
+		tr := proof_focus(t, &b, &s, fmt.tprintf("settings:%s", tc[0]))
+		id := proof_id(tr, fmt.tprintf("input:%s", tc[0]))
+		if !testing.expectf(t, id != 0, "%s is visible", tc[0]) do continue
+		ui_tree_focus(&b.tree_state, id)
+		text, _, _ := ui_tree_field(&b.tree_state, id)
+		testing.expect_value(t, text, tc[1])
+		testing.expect(t, ui_bridge_can_leave_settings(&b), "prefill allows Cmd-T")
+		ui_tree_ime(&b.tree_state, "中")
+		testing.expect(t, !ui_bridge_can_leave_settings(&b), "composition blocks Cmd-T")
+		ui_tree_ime(&b.tree_state, "")
+		testing.expect(t, ui_bridge_text(&b, "x"))
+		testing.expect(t, !ui_bridge_can_leave_settings(&b), "unprojected edit")
+		proof_frame(t, &b, "edited")
+		ui_bridge_drain(&b)
+		proof_frame(t, &b, "echo")
+		testing.expect(t, !ui_bridge_can_leave_settings(&b), "unsaved edit survives echo")
+		tr = ui_bridge_tree(&b)
+		testing.expect(t, .No_Dismiss in tr.nodes[proof_find(tr, "deckhand.settings")].flags, "outside click guarded")
+		testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .BACKSPACE}))
+		proof_frame(t, &b, "reverted")
+		ui_bridge_drain(&b)
+		proof_frame(t, &b, "back to saved text")
+		testing.expect(t, ui_bridge_can_leave_settings(&b), "reverting allows Cmd-T")
+	}
+}
+
 // Submit through the real window effect door. The command outcome must reach
 // that Settings instance even though successful adds have no Result.data.
 @(test)

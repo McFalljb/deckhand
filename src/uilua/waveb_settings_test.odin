@@ -303,7 +303,9 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "more:agy:team")
 			waveb_fire(t, &h, p, "rename:agy:team")
 			testing.expect_value(t, waveb_find(tr, "input:account:agy:locked"), 0)
+			testing.expect(t, .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "prefill is not an edit")
 			waveb_fire(t, &h, p, "input:account:agy:team", "change", `{"value":"Research"}`)
+			testing.expect(t, .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "protect the edited name on either host")
 			waveb_fire(t, &h, p, "save:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"label":"Research"`)
 			replies := platform == "web" ? "web_result" : "window"
 			h.view_rev += 1

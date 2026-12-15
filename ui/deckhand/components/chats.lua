@@ -1,9 +1,58 @@
 -- The Chats folder is a real project id for launch/resume, but never for select_project.
 local PAGE = 60
-local NAMES = {claude = "Claude", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
+local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 
-local function view(p, st, compact)
-	if st.create then return ui.column{key = "overlay", ui.use("deckhand.picker", {key = "new_chat"})} end
+-- Only the local Chats folder supplies a launch target. No project selection,
+-- worktree, template or per-session flags carry over from Start work.
+local function launch(p, st, compact, inline)
+	local id = st.harness or p.default
+	local choices, accounts = {}, {}
+	for _, key in ipairs({"pi", "claude", "codex", "agy", "copilot"}) do
+		local h = p.harness[key]
+		if h and h.installed then
+			id = id or key
+			choices[#choices + 1] = ui.button{key = "harness:" .. key, label = NAMES[key], h = 30, selected = key == id,
+				bg = key == id and "sel" or "rail", fg = key == id and "hi" or "muted", on_press = ui.intent("harness", {id = key})}
+		end
+	end
+	local h = p.harness[id]
+	for i, a in ipairs(h and h.accounts or {}) do
+		accounts[i] = ui.button{key = "account:" .. i, label = a, selected = a == (st.account or h.chosen), on_press = ui.intent("account", {name = a})}
+	end
+	local go
+	if p.available and h and h.installed then
+		go = id == "pi" and deck.act("new_chat", {project_id = p.id}) or
+			deck.act("new_claude_session", {project_id = p.id, harness = id, account = st.account})
+	end
+	local close = ui.intent("run")
+	local body = ui.column{key = "chat_launch", gap = 14, pad = compact and 12 or 20,
+		ui.row{key = "head", gap = 8,
+			ui.icon{key = "icon", name = "chat", fg = "hi"},
+			ui.text{key = "title", "New chat", weight = "semibold", w = "grow", role = "heading"},
+			ui.button{key = "close", icon = "close", tone = "muted", on_press = close}},
+		ui.text{key = "purpose", "Ask questions, research or plan outside a project.", wrap = true},
+		ui.column{key = "folder", gap = 6, pad = 12, bg = "rail", radius = "radius.md",
+			ui.text{key = "path", p.available and p.path or "Chats folder unavailable", clip = true, tone = p.available and "secondary" or "waiting"},
+			ui.text{key = "instructions", "Chats has its own AGENTS.md. Its starter instructions ask agents to stay read-only by default.", wrap = true, tone = "muted"}},
+		#choices > 0 and ui.row{key = "harnesses", gap = 4, wrap = true, table.unpack(choices)} or ui.text{key = "missing", "No chat agent installed", tone = "waiting"},
+		#accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,
+		ui.button{key = "start", label = "Start chat", h = 32, bg = "hi", fg = "text_on_accent", weight = "semibold",
+			disabled = not go, on_press = go and ui.intent("run", {act = go}) or nil}}
+	if inline then return body end
+	return ui.dialog{key = "chat_dialog", modal = true, w = compact and "grow" or 530, on_toggle = close, body}
+end
+
+local function view(p, st, ctx)
+	local compact = ctx.profile == "compact"
+	if ctx.placement == "chat_button" then
+		-- Browsers have no native New chat action. Keep this dialog local to the button.
+		return ui.column{key = "entry",
+			ui.button{key = "new_chat", label = "New chat", icon = "chat", h = 32, bg = "hi", fg = "text_on_accent", on_press = ui.intent("create")},
+			st.create and launch(p, st, compact) or false}
+	end
+	if st.create or ctx.placement == "new_chat" or ctx.placement == "chat_controls" then
+		return launch(p, st, compact, ctx.placement == "chat_controls")
+	end
 	local items, rows, query, first = {}, {}, st.query:lower(), nil
 	local function run(act) return ui.intent("run", {act = act}) end
 	local function copy(x)
@@ -40,11 +89,10 @@ local function view(p, st, compact)
 	return ui.dialog{key = "chats", w = compact and "grow" or 530, gap = 1, pad = 1, modal = true, on_toggle = ui.intent("run"),
 		ui.row{key = "head", gap = 8, pad = {0, 16}, h = 48,
 			ui.text{key = "title", "Chats", weight = "semibold", w = "grow", role = "heading"},
-			ui.button{key = "jobs", label = "Jobs", fg = "hi", on_press = run(deck.act("set_left_tab", {tab = "jobs", keep_layout = true}))},
 			ui.button{key = "close", icon = "close", tone = "muted", on_press = ui.intent("run")}},
 		ui.separator{key = "line"},
 		ui.column{key = "body", pad = compact and 12 or 22, gap = 14,
-			ui.text{key = "subtitle", "Real sessions outside a project. New chats use the Chats folder on this Mac.", wrap = true, tone = "muted"},
+			ui.text{key = "subtitle", "Conversations outside your projects, with their own instructions in the Chats folder.", wrap = true, tone = "muted"},
 			ui.field{key = "query", value = st.query, icon = "search", placeholder = "Find a conversation", h = 33, bg = "bg_field", border = "line", on_change = ui.intent("query"), on_submit = first and run(first) or nil},
 			pages > 1 and ui.row{key = "pages", gap = 6, align = "center",
 				ui.button{key = "prev", label = "Previous", h = 25, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
@@ -54,7 +102,7 @@ local function view(p, st, compact)
 		ui.separator{key = "footer_line"},
 		ui.row{key = "footer", h = 48, pad = {0, 14}, ui.text{key = "folder", p.path, clip = true, w = "grow", tone = "muted"},
 			ui.button{key = "new_chat", label = "New chat", h = 30, bg = "hi", fg = "text_on_accent", weight = "semibold",
-				disabled = not p.id, on_press = p.id and ui.intent("create") or nil}}}
+				disabled = not p.available, on_press = p.available and ui.intent("create") or nil}}}
 end
 
 return ui.component{
@@ -63,24 +111,30 @@ return ui.component{
 	select = function(v)
 		local ss = v.sessions or {}
 		local history = ss.chat_history or {}
-		local id, path = nil, "Chats"
+		local id, path, available = nil, "Chats", false
 		for _, x in ipairs((v.workspaces or {}).items or {}) do
-			if x.group == "chats" then
-				id, path = x.id, x.cwd or path
+			if x.group == "chats" and (x.machine or 0) == 0 then
+				id, path, available = x.id, x.cwd or path, not x.missing and (x.id or 0) > 0
 				break
 			end
 		end
 		path = path:gsub("^/Users/[^/]+/", "~/")
 		if #path > 48 then path = path:gsub("^~/.+(/[^/]+/[^/]+)$", "~/…%1") end
-		return {history = history, open = ss.open or {}, id = id, path = path}
+		local settings, harness = v.settings or {}, {}
+		for _, h in ipairs(settings.harnesses or {}) do harness[h.id] = h end
+		local last = settings.last_harness
+		return {history = history, open = ss.open or {}, id = id, path = path, available = available,
+			harness = harness, default = harness[last] and harness[last].installed and last or nil}
 	end,
-	render = function(p, st) return view(p, st, false) end,
-	compact = function(p, st) return view(p, st, true) end,
+	render = view,
 	intents = {
 		create = function(st) st.create = true end,
+		harness = function(st, a) st.harness, st.account = a.id, nil end,
+		account = function(st, a) st.account = a.name end,
 		query = function(st, a) st.query, st.page = a.value or "", nil end,
 		page = function(st, a) st.page = a.index end,
 		run = function(st, a)
+			st.create, st.harness, st.account = nil, nil, nil
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			if a.act then deck.actions.dispatch(a.act) end
 		end,

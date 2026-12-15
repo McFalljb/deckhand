@@ -333,10 +333,10 @@ local function row_menu(p, st)
 			on_press = ui.intent("row_do", {op = "unread", seen = s.unseen, sid = s.unseen and sid ~= "" and sid or nil,
 				tab = (not s.unseen or sid == "") and s.active_tab or nil})},
 		ui.menu_item{key = "restart", label = "Restart session", on_press = ui.intent("row_do", {op = "restart", session = s.id})},
-		ui.menu_item{key = "new", label = "New session in project", disabled = not (g and g.project),
-			on_press = g and g.project and ui.intent("new", {project = g.project}) or nil},
-		ui.menu_item{key = "rename_project", label = "Rename project…", disabled = not (g and g.project),
-			on_press = (g and g.project) and ui.intent("rename", {project = g.project, name = g.name}) or nil},
+		g and g.project and ui.menu_item{key = "new", label = "New session in project", disabled = g.missing,
+			on_press = not g.missing and ui.intent("new", {project = g.project}) or nil} or false,
+		g and g.project and ui.menu_item{key = "rename_project", label = "Rename project…",
+			on_press = ui.intent("rename", {project = g.project, name = g.name})} or false,
 		ui.menu_item{key = "close", label = "Close session", on_press = ui.intent("row_do", {op = "close", session = s.id})},
 	}
 	for i, tab in ipairs(tabs) do table.insert(menu, 3 + i, tab) end
@@ -364,8 +364,9 @@ return ui.component{
 		local group_of, machine_name = {}, {}
 		for _, pr in ipairs(ws.items or {}) do
 			local name = (pr.name ~= nil and pr.name ~= "") and pr.name or pr.label or "Project"
-			group_of[pr.id] = {key = "project:" .. pr.id, label = name, desc = pr.missing and "Missing" or nil,
-				project = pr.id, name = pr.name or ""}
+			group_of[pr.id] = pr.group == "chats" and {key = "chats", label = "Chats"} or
+				{key = "project:" .. pr.id, label = name, desc = pr.missing and "Missing" or nil,
+					project = pr.id, name = pr.name or "", missing = pr.missing}
 		end
 		for _, d in ipairs(ws.docks or {}) do
 			if (d.project or 0) ~= 0 then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name, dock = true} end

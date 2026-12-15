@@ -13,7 +13,7 @@ local function view(p, st, compact)
 				ui.field{key = "rename_text", value = p.name, placeholder = "Project name (empty: the folder’s)", w = "grow",
 					on_submit = ui.intent("rename", {project = p.selected})}}
 		elseif mode == "new_chat" then
-			dialog = ui.use("deckhand.picker", {key = "new_chat"})
+			dialog = ui.use("deckhand.chats", {key = "new_chat"})
 		elseif mode == "chats" then
 			dialog = ui.use("deckhand.chats", {key = "chats"})
 		else
@@ -28,10 +28,10 @@ local function view(p, st, compact)
 					or ui.use("deckhand.picker", {key = mode == "new_session" and "new_session" or "picker"}),
 				ui.separator{key = "footer_line"},
 				ui.row{key = "footer", pad = {8, 12}, gap = 6, wrap = compact,
-					ui.button{key = "folder", icon = "folder_open", label = st.folder == opening and "Cancel" or "Open folder…", tone = "muted", on_press = p.web and ui.intent("folder") or ui.intent("run", {act = {kind = "native", action = "add_project"}})},
+					ui.button{key = "folder", icon = "folder_open", label = st.folder == opening and "Cancel" or p.projects == 0 and "Add project…" or "Open folder…", tone = "muted", on_press = p.web and ui.intent("folder") or ui.intent("run", {act = {kind = "native", action = "add_project"}})},
 					p.missing and ui.button{key = "forget", label = "Forget missing", on_press = deck.act("projects_forget_missing")} or false,
 					ui.text{key = "gap", compact and "" or "Still in " .. p.place, tone = "muted", clip = true, w = "grow"},
-					ui.button{key = "new_chat", label = "New chat", border = "line", disabled = not p.chat, on_press = p.chat and open("new_chat") or nil},
+					ui.button{key = "new_chat", label = "New chat", icon = "chat", border = "line", disabled = not p.chat, on_press = p.chat and open("new_chat") or nil},
 					ui.button{key = "chats", label = "Chats →", fg = "hi", on_press = open("chats")}}}
 		end
 	end
@@ -39,8 +39,12 @@ local function view(p, st, compact)
 	return ui.column{key = "links",
 		ui.button{key = "open:projects", icon = "folder", label = "Projects", desc = tostring(p.projects), w = "grow", h = 29,
 			on_press = ui.intent("open", {mode = "projects", serial = p.serial})},
-		ui.button{key = "open:chats", icon = "chat", label = "Chats", desc = tostring(p.chats), w = "grow", h = 29,
-			on_press = ui.intent("open", {mode = "chats", serial = p.serial})}, dialog}
+		ui.row{key = "chat_links", gap = 4,
+			ui.button{key = "open:chats", icon = "chat", label = "Chats", desc = tostring(p.chats), w = "grow", h = 29,
+				on_press = ui.intent("open", {mode = "chats", serial = p.serial})},
+			ui.button{key = "open:new_chat", icon = "plus", h = 29, tone = "muted", disabled = not p.chat,
+				on_press = p.chat and ui.intent("open", {mode = "new_chat", serial = p.serial}) or nil,
+				ui.tooltip{key = "tip", "New chat"}}}, dialog}
 end
 
 return ui.component{
@@ -50,7 +54,8 @@ return ui.component{
 		local ss, ws = v.sessions or {}, v.workspaces or {}
 		local n, count, missing, id = 0, 0, false
 		for _, x in ipairs(ws.items or {}) do
-			if x.group == "chats" then id = x.id
+			if x.group == "chats" then
+				if (x.machine or 0) == 0 and not x.missing then id = x.id end
 			else
 				count = count + 1
 				if x.missing then missing = true end

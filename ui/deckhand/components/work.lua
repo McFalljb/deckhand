@@ -322,7 +322,7 @@ local function strip(p, st, compact)
 	if r.id == "comment_edit" and r.tab == p.active and p.edit_serial > (st.edit_serial or 0) then p.marker = r.target end
 	p.comments_open = p.marker ~= nil or st.comments_open
 	local new = {}
-	for _, k in ipairs({"shell", "claude", "codex", "agy", "copilot", "browser", "changes"}) do
+	for _, k in ipairs({"shell", "claude", "codex", "agy", "copilot", "browser", not p.chat and "changes" or nil}) do
 		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = HARNESS[k] or KIND[k], icon = ICON[k],
 			on_press = ui.intent("new_tab", {kind = k, session = p.session}),
 			k == "changes" and p.change_count and ui.tooltip{key = "tip", "Changes in this checkout: " .. p.change_count .. (p.change_count == 1 and " file" or " files")} or false}
@@ -331,8 +331,10 @@ local function strip(p, st, compact)
 		new[#new + 1] = ui.menu_item{key = "new:app", label = "New app tab…", icon = "deck",
 			on_press = ui.intent("app_form", {session = p.session, command_only = p.command_only})}
 	end
-	new[#new + 1] = ui.menu_item{key = "new:pi", label = "New pi session", icon = ICON.pi,
-		on_press = ui.intent("new_tab", {kind = "pi", project = p.project_id})}
+	if p.project_id ~= 0 then
+		new[#new + 1] = ui.menu_item{key = "new:pi", label = "New pi session", icon = ICON.pi,
+			on_press = ui.intent("new_tab", {kind = "pi", project = p.project_id})}
+	end
 	for _, k in ipairs({"editor", "markdown"}) do
 		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = KIND[k], icon = ICON[k],
 			on_press = ui.intent("new_tab", {kind = k, session = p.session})}
@@ -361,7 +363,7 @@ local function strip(p, st, compact)
 		ui.row{key = "tab_row", h = 38, pad = {0, 10}, gap = 6, bg = "bg",
 			ui.scroll{key = "tab_scroll", grow = 1, axis = "x", ui.tabs{key = "tabs", table.unpack(tabs)}},
 			tab_tools(focused, p, st, compact),
-			ui.button{key = "new", icon = "plus", h = 28, fg = st.new_open and "hi" or "muted", on_press = ui.intent("new_menu", {count = not p.web})},
+			ui.button{key = "new", icon = "plus", h = 28, fg = st.new_open and "hi" or "muted", on_press = ui.intent("new_menu", {count = not p.web and not p.chat})},
 			ui.button{key = "context", label = "Context", icon = "file_package", h = 26, fg = "hi", border = "line",
 				bg = "pop", on_press = deck.act("set_layout", {right_open = not p.right})},
 		},
@@ -381,13 +383,15 @@ local function address(p, st, cur)
 	local title = ({ide = "Editor", jobs = "Automation", tools = "Tools"})[cur] or p.title
 	return ui.row{key = "address", h = 44, pad = {0, 10, 0, 16}, gap = 8, bg = p.dock and "dock_bg" or "rail", align = "center",
 		p.clearance and ui.spacer{key = "lights", w = 72} or false,
-		p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or
+		p.chat and ui.icon{key = "chat", name = "chat", fg = "hi"} or
+			p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or
 			monogram and ui.badge{key = "monogram", monogram:upper(), fg = "hi", bg = "sel"} or false,
+		p.chat and ui.text{key = "chat_name", "Chats", tone = "secondary"} or
 		ui.button{key = "project_name", label = name, fg = p.dock and "dock_accent" or "text_secondary", pad = {0, 2}, weight = "medium", max_w = 150, clip = true,
 			on_press = deck.act("set_focus", {widget = "picker"})},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
 		ui.text{key = "session_title", title, weight = "semibold", w = "grow", clip = true},
-		(sessions or cur == "ide") and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", h = 24, max_w = 150, clip = true, bg = "pop", tone = "muted",
+		(sessions or cur == "ide") and not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", h = 24, max_w = 150, clip = true, bg = "pop", tone = "muted",
 			on_press = ui.intent("checkouts"), ui.tooltip{key = "tip", "Worktrees"}} or false,
 		sessions and p.session ~= 0 and ui.button{key = "pane_actions", icon = "more", h = 28, pad = {0, 5},
 			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes"), ui.tooltip{key = "tip", "Split or zoom pane"}} or false,
@@ -444,7 +448,7 @@ local function view(p, st, compact)
 			ui.menu_item{key = "split_down", label = "Split down", desc = "⇧⌘D", on_press = ui.intent("tab_do", {op = "split_down"})},
 			ui.menu_item{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", desc = "⇧⌘↩",
 				disabled = p.panes < 2 and p.zoomed == 0, on_press = ui.intent("tab_do", {op = "zoom"})}} or false,
-		st.checkouts and worktrees(p) or false,
+		st.checkouts and not p.chat and worktrees(p) or false,
 		p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, pad = {4, 12}, role = "alert",
 			ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
 			ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false,
@@ -488,11 +492,16 @@ return ui.component{
 				for _, x in ipairs(leaves) do pane_ids[#pane_ids + 1] = x.id end
 			end
 		end
-		local ws, project = v.workspaces or {}, cur == 0 and "Deckhand" or "Chats"
-		local project_id = st.session_project or ws.selected or 0
-		local dock, checkout
+		local ws, project = v.workspaces or {}, "Deckhand"
+		local target = st.session_project or ws.selected
+		local dock, checkout, chat, project_id = nil, nil, false, 0
 		for _, x in ipairs(ws.items or {}) do
-			if x.id == project_id then project = (x.name or "") ~= "" and x.name or x.label or project end
+			if x.id == target then
+				chat = x.group == "chats"
+				project = chat and "Chats" or (x.name or "") ~= "" and x.name or x.label or project
+				if not chat and not x.missing then project_id = x.id end
+				break
+			end
 		end
 		for _, d in ipairs(ws.docks or {}) do if d.project == project_id and (d.project or 0) ~= 0 then dock = d.name end end
 		for _, w in ipairs(fv.worktrees or {}) do
@@ -504,7 +513,7 @@ return ui.component{
 			request = window.request or {}, tips = window.status_tips or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
-			project = project, right = st.right_open ~= false,
+			project = project, chat = chat, right = st.right_open ~= false,
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
 			-- Web and edited copies can't read private declaration replies. Offer the command form there.
 			command_only = v.window == nil or (v.client or {}).platform == "web",

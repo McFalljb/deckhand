@@ -129,7 +129,7 @@ local function run(r)
 end
 
 local function view(p, st, compact)
-	if st.form == "quick:chat" then return ui.column{key = "form", ui.use("deckhand.picker", {key = "chat_controls"})} end
+	if st.form == "quick:chat" then return ui.column{key = "form", ui.use("deckhand.chats", {key = "chat_controls"})} end
 	if st.form == "quick:folder" then
 		return ui.field{key = "path", placeholder = "Absolute folder path on this Mac · Enter to add project", w = "grow", on_submit = ui.intent("add")}
 	end

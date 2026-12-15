@@ -931,20 +931,40 @@ w09_library_web :: proc(t: ^testing.T) {
 		delete(h.platform)
 		h.platform = strings.clone("web")
 		h.view_rev = 1
-		host_set_view(&h, "workspaces", `{"items":[{"id":8,"group":"chats","label":"Chats"}]}`)
-		host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":false},{"id":"claude","installed":true},{"id":"codex","installed":true}]}`)
+		host_set_view(&h, "workspaces", `{"selected":8,"items":[{"id":8,"group":"chats","label":"Research","cwd":"/Users/test/Notes/chats"}]}`)
+		host_set_view(&h, "tools", `{"templates":{"items":[{"id":"coding","name":"Coding setup","harness":"claude"}]}}`)
+		host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":false},{"id":"claude","installed":true,"accounts":["default","personal"]},{"id":"codex","installed":true}]}`)
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
+		// No projects: a chat can start from the desk or phone drawer without opening the library.
+		for source in ([]string{"deckhand.welcome", "deckhand.bridge"}) {
+			if source == "deckhand.bridge" {
+				if p != PROFILE_COMPACT do continue
+				w9_fire(t, &h, p, "press", "", source, "menu")
+			}
+			e := w9_fire(t, &h, p, "press", "", source, "new_chat")
+			testing.expect(t, len(e) == 0 && w9_path(tr, "deckhand.picker") == 0, source)
+			w9_fire(t, &h, p, "press", "", source, "chat_launch", "account:2")
+			e = w9_fire(t, &h, p, "press", "", source, "chat_launch", "start")
+			testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"account":"personal"`) && !w9_effect(e, `"action":"select_project"`), "%s: %v", source, e)
+		}
+		host_set_view(&h, "status", `{"focus_widget":"picker"}`)
+		host_update(&h)
+		testing.expect(t, w9_path(tr, "deckhand.projects", "folder") != 0 && w9_path(tr, "deckhand.picker", "start") == 0 && w9_path(tr, "deckhand.picker", "create") == 0, "add a real project first")
+		host_set_view(&h, "status", `{}`)
+		host_update(&h)
 		w9_fire(t, &h, p, "press", "", "deckhand.welcome", "folder")
 		e := w9_fire(t, &h, p, "submit", `{"value":"/code/Chats"}`, "deckhand.welcome", "path")
 		testing.expectf(t, len(e) == 2 && w9_effect(e, `"action":"add_project"`, `"cwd":"/code/Chats"`) && w9_effect(e, `"widget":"picker"`), "%v", e)
-		host_set_view(&h, "workspaces", `{"selected":2,"items":[{"id":8,"group":"chats","label":"Chats"},{"id":2,"label":"Chats"}]}`)
+		host_set_view(&h, "workspaces", `{"selected":8,"items":[{"id":8,"group":"chats","label":"Chats"},{"id":2,"label":"Chats"}]}`)
 		w9_focus(&h, "picker")
 		testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.picker", "project:2")].flags && w9_path(tr, "deckhand.picker", "project:8") == 0)
 		w9_fire(t, &h, p, "press", "", "deckhand.picker", "create")
+		w9_fire(t, &h, p, "press", "", "deckhand.picker", "preset:coding")
 		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
-		testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":2`, `"harness":"claude"`), "%v", e)
+		testing.expectf(t, w9_effect(e, `"action":"select_project"`, `"project_id":2`) && w9_effect(e, `"action":"setup_template_apply"`, `"project_id":2`) &&
+			w9_effect(e, `"action":"new_claude_session"`, `"project_id":2`, `"harness":"claude"`), "%v", e)
 		for source in ([]string{"projects", "chats", "palette"}) {
 			w9_focus(&h, "")
 			w9_focus(&h, source == "palette" ? "palette" : "picker")
@@ -952,12 +972,17 @@ w09_library_web :: proc(t: ^testing.T) {
 				e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:chat")
 			} else {
 				if source == "chats" do w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "chats")
-				e = w9_fire(t, &h, p, "press", "", fmt.tprintf("deckhand.%s", source), "footer", "new_chat")
+				e = w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "new_chat")
 			}
-			testing.expect(t, !w9_effect(e, `"action":"new_chat"`) && !w9_effect(e, `"action":"select_project"`) && w9_path(tr, "deckhand.picker", "projects") == 0, source)
-			w9_fire(t, &h, p, "press", "", "deckhand.picker", "harness:codex")
-			e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
-			testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"harness":"codex"`), "%s: %v", source, e)
+			testing.expect(t, !w9_effect(e, `"action":"new_chat"`) && !w9_effect(e, `"action":"select_project"`) && w9_path(tr, "deckhand.picker") == 0, source)
+			owner := source == "palette" ? "deckhand.palette" : "deckhand.projects"
+			launch := w9_path(tr, owner, "deckhand.chats")
+			for key in ([]string{"branch", "presets", "flags_toggle", "projects"}) do testing.expect(t, w9_under(tr, launch, key) == 0, key)
+			text := w9_texts(tr, launch)
+			testing.expect(t, strings.contains(text, "AGENTS.md") && strings.contains(text, "read-only by default"), text)
+			w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "harness:codex")
+			e = w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "start")
+			testing.expectf(t, len(e) == 2 && w9_effect(e, `"widget":""`) && w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"harness":"codex"`), "%s: %v", source, e)
 			testing.expect_value(t, uiir.uiir_check(tr), "")
 		}
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])

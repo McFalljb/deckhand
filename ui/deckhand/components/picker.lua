@@ -122,12 +122,12 @@ local function launch(p, st, pr, n, compact)
 		accounts[i] = ui.button{key = "account:" .. i, label = a, h = 26, selected = (st.account or h.chosen) == a, on_press = ui.intent("account", {name = a})}
 	end
 	for _, template in ipairs(p.templates) do
-		if not tab and not pr.chat and template.harness == id then
+		if not tab and template.harness == id then
 			presets[#presets + 1] = ui.button{key = "preset:" .. template.id, label = template.name, selected = st.preset == template.id,
 				on_press = ui.intent("preset", {id = template.id})}
 		end
 	end
-	local creating = pr.chat or st.creating or (p.create and st.creating == nil) or requested ~= ""
+	local creating = st.creating or (p.create and st.creating == nil) or requested ~= ""
 	local flags = st.flags_open or requested ~= ""
 	local argv = words(flags and st.flags or "")
 	-- The remote core can create a pi session (and shell tabs) even without pi here.
@@ -138,13 +138,15 @@ local function launch(p, st, pr, n, compact)
 	if id ~= "pi" then args.harness, args.account = id, st.account end
 	if argv and #argv > 0 then args.args = argv end
 	local go = tab and deck.act("new_claude_tab", args) or id == "pi" and deck.act("new_chat", args) or deck.act("new_claude_session", args)
-	local start = enabled and finish(go, {project = pr.id, preset = #presets > 0 and st.preset or nil}) or nil
+	local start = enabled and finish(go, {project = pr.id, select = not tab and pr.id ~= p.selected and pr.id or nil,
+		preset = #presets > 0 and st.preset or nil}) or nil
 	local function mode(key, title, to, icon)
 		return ui.button{key = key, label = title, icon = icon, border = "line", h = 30, pad = {0, 7}, on_press = finish(
 			deck.act("set_left_tab", {tab = to, keep_layout = true}), {select = pr.id})}
 	end
 	return ui.column{key = "launch", gap = 11, pad = 14, border = "line", radius = "radius.lg", bg = "pop",
-		ui.row{key = "branch", gap = 6, ui.icon{key = "icon", name = pr.chat and "chat" or "branch", fg = "hi"},
+		pr == p.chat_tab and ui.text{key = "chat", "Add a tab to this chat", weight = "semibold"} or
+		ui.row{key = "branch", gap = 6, ui.icon{key = "icon", name = "branch", fg = "hi"},
 			ui.text{key = "name", pr.branch, w = "grow", clip = true}, ui.text{key = "count", n .. " open", tone = "muted"}},
 		not creating and ui.row{key = "modes", gap = 7, wrap = compact,
 			ui.button{key = "create", label = "New session", h = 30, weight = "semibold",
@@ -157,7 +159,7 @@ local function launch(p, st, pr, n, compact)
 			ui.button{key = "start", label = tab and "New " .. NAMES[id] .. " tab" or "Start in " .. pr.name, h = 30, max_w = 220, clip = true, weight = "semibold",
 				bg = enabled and "hi" or "sel", fg = enabled and "text_on_accent" or "muted", disabled = not enabled, on_press = start},
 			requested == "" and ui.button{key = "flags_toggle", label = "Flags…", h = 27, fg = "hi", pad = {0, 4}, on_press = ui.intent("flags_toggle")} or false,
-			requested == "" and not pr.chat and ui.button{key = "cancel", label = "Cancel", h = 27, on_press = ui.intent("create", {cancel = true})} or false} or false,
+			requested == "" and ui.button{key = "cancel", label = "Cancel", h = 27, on_press = ui.intent("create", {cancel = true})} or false} or false,
 		creating and (compact and ui.row or ui.tabs){key = "harnesses", label = "Primary terminal", gap = 4, wrap = compact, table.unpack(tabs)} or false,
 		creating and missing and ui.text{key = "missing", NAMES[id] .. " is not installed", tone = "waiting"} or false,
 		creating and #accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,
@@ -296,14 +298,13 @@ end
 local function view(p, st, ctx)
 	if p.closed then return ui.row{key = "closed", hidden = true} end
 	local compact = ctx.profile == "compact"
-	local chat = ctx.placement == "new_chat" or ctx.placement == "chat_controls"
-	if chat then p.request = {} end
+	-- Adding a tab to an existing chat targets the session, never a new project session.
 	local tab = (p.request.serial or 0) > st.consumed and (p.request.id or ""):match("^new_%a+_tab_flags$")
-	if chat or tab and p.chat and p.session_project == p.chat.id then
-		local body = p.chat and launch(p, st, p.chat, p.open_chats, compact) or ui.text{key = "missing", "Chats folder unavailable", tone = "muted"}
-		if tab or ctx.placement == "chat_controls" then return body end
-		return ui.dialog{key = "chat_launch", title = "New chat", modal = true, w = compact and "grow" or 530,
-			on_toggle = deck.act("set_focus", {widget = ""}), body}
+	if tab and p.chat_tab then return launch(p, st, p.chat_tab, 0, compact) end
+	if not p.has_projects then
+		return ui.column{key = "empty", pad = 24, gap = 8,
+			ui.text{key = "title", "Project sessions need a folder", weight = "semibold"},
+			ui.text{key = "hint", "Open a folder to add a project, or start a chat without one.", wrap = true, tone = "muted"}}
 	end
 	p.create = ctx.placement == "new_session"
 	local pr, list = project_list(p, st, compact)
@@ -345,7 +346,7 @@ return ui.component{
 			return {closed = true}
 		end
 		local ws, ss = v.workspaces or {}, v.sessions or {}
-		local p = {projects = {}, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project, open_chats = 0,
+		local p = {projects = {}, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
 			request = request and r or {}, session = status.current_session or ss.current or 0,
 			templates = ((v.tools or {}).templates or {}).items or {},
 			open = ss.open or {}, history = ss.history or {}, project_sort = ws.sort, sort = ss.sort, show_hidden = ss.show_hidden,
@@ -364,9 +365,11 @@ return ui.component{
 			local host = remote and "on " .. (machines[x.machine] or "Remote") or "This Mac"
 			local branch = x.branch or branches[x.cwd] or (x.repo and "Repository" or "Folder")
 			if x.group == "chats" then
-				p.chat = {id = x.id, chat = true, name = "Chats", branch = "Chats · This Mac", missing = x.missing}
-				for _, s in ipairs(p.open) do if not s.home and s.project == x.id then p.open_chats = p.open_chats + 1 end end
-			elseif (x.rank and x.rank > 0) or (not x.rank and (not x.hidden or p.show_hidden)) then
+				if x.id == p.session_project then p.chat_tab = {id = x.id, missing = x.missing} end
+			else
+				p.has_projects = true
+			end
+			if x.group ~= "chats" and ((x.rank and x.rank > 0) or (not x.rank and (not x.hidden or p.show_hidden))) then
 				-- Older selectors have no core order: keep their selected, pinned, then listed order.
 				local rank = x.rank or (#ws.items + i)
 				if not ws.sort and not x.rank then rank = x.id == ws.selected and 0 or x.pinned and i or rank end

@@ -230,11 +230,105 @@ It is a way to start work, not a lifecycle. There are no ship or scrap flows (se
 - **First-run Setup** that detects every installed harness and account and imports existing
   instructions and skills (adoption paths, todo #15).
 
+## Wave 4 — design system and whole-product polish (same release)
+
+Source: the independent audit `~/Documents/Deckhand-UX-Review/Deckhand-Polish-Audit.{md,html}`
+(2026-12-15). Its eight findings are examples of a standard, not the whole list. Every Lua screen,
+component, dialog, menu, inspector, toolbar, sidebar, form, settings page, workflow and state is
+audited and polished. The work goes through shared tokens, primitives and a shared Lua kit, not
+per-component styling. Desktop Study 06 and Phone Study 03 stay the design direction.
+
+Decisions (user, 2026-12-15):
+
+- Phone: verify in Chrome device emulation (touch, safe areas, landscape, keyboard resize). At the
+  end, the user runs a short checklist on a real phone.
+- Themes: all four bundled themes (study06, ghostty, graphite, warm) are fully designed in light
+  and dark.
+- The user's interactive preview stays walled off: fake agents, no SSH. Verification uses fixtures
+  and fake agents only.
+- Screenshots and the final report live next to the audit:
+  `~/Documents/Deckhand-UX-Review/Deckhand-Polish-Report.html` plus `polish-report/`. Never in git.
+
+### The eight findings (each verified on the current branch before changing it)
+
+| # | Finding | Owner lane |
+|---|---|---|
+| F1 | Every phone action is honest: no fake Pause; "Close tab…" not Stop; real shell output or a link | P-Inspector |
+| F2 | Questions are separate from execution state: "1 working · 1 waiting"; Draft beside the task | P-Inspector |
+| F3 | Context is a destination, not a toggle; the heading names the active agent; process health ≠ activity | P-Inspector + P-Desk |
+| F4 | The run is distinct from its schedule: Stop run (square), Pause/Resume schedule | P-Pages |
+| F5 | The session list stays still: stable search and filters, attention doesn't reshuffle rows | P-Desk |
+| F6 | Settings readable before editable: quiet account list, Default badge, row menus, inline errors | P-Settings |
+| F7 | The empty desk has one purpose: Skipper once, New session / Open folder / New chat, recent work | P-Desk |
+| F8 | Launch choices come before Start: project and machine, then harness, account, flags; a stable action row | P-Launch |
+
+Principles applied everywhere (audit "Across the product" plus the user's brief):
+
+- Color explains state. Strong accent only for the primary action or a small selection cue.
+  Violet = Atlas, teal = Dry Docks, amber = a real wait, red = error. Color is always paired with
+  a label or glyph.
+- Navigation levels are distinct: the project mode has a quiet fill, the active tab an underline,
+  keyboard focus its own ring. Each icon has one meaning, and icon-only controls are named.
+- Text stays readable under pressure: one heading per surface, normal-weight labels, quieter
+  supporting text, aligned baselines and counts. Paths are shortened in the middle, with the full
+  value on focus and hover.
+- Changes feel local: immediate pressed state; update the affected row; keep the last good list
+  while refreshing; distinguish no matches / loading / failed; keep scroll and focus; respect
+  reduced motion.
+- No dead ends: no enabled control that only announces it isn't available, and no placeholder data.
+  Agreed Mac-only actions stay visible with the reason and host name.
+- One state vocabulary: Working, Waiting for you, Question, Approval, Error, Blocked, Ready, Idle,
+  Stopped, Offline. Process state and activity are separate. Unknown stays unknown.
+
+### Phases
+
+- **P0 Baseline (parallel):**
+  - capture harness and "before" matrix (native scenes with `shot`; desktop web and phone through
+    headless Chrome with emulation; populated fixtures with long names, many sessions, machines,
+    agents, narrow windows and large text; four themes × light/dark);
+  - the inventory ledger `docs/programmable-ide/POLISH-LEDGER.md` (every component × native / web
+    / phone × inspected, improved and verified);
+  - `docs/programmable-ide/DESIGN-STANDARD.md`: tokens, type, spacing and radius scales,
+    elevation, state vocabulary, icon meanings, copy rules and interaction states.
+- **P1 Foundation (one lane, before screens):**
+  - semantic tokens in all four themes, light and dark;
+  - renderer states in native and web (hover, pressed, focus ring, selected, disabled,
+    elevation, reduced motion);
+  - a shared Lua kit available to bundled components and user mods through the public UI API
+    (buttons by intent, list rows, section headers, key-value rows, status pills, fields with
+    inline errors, empty, loading and error states, menus, toolbars);
+  - removal of the ad-hoc styling it replaces.
+- **P2 Screens (up to six parallel lanes, each owns files):**
+  - P-Desk: Bridge, sidebar, location, work tabs, tab strip, welcome, deck, notifications,
+    update bar.
+  - P-Inspector: inspector, the phone inspector (TS), session actions, crew, handoff.
+  - P-Settings: every Settings section, instructions, skills, crew settings, accounts, machines,
+    usage, setup.
+  - P-Launch: picker, palette, projects, chats, project search, answer, templates, Dry Dock
+    create and reopen.
+  - P-Pages: jobs, job sheet, tools, tool editor, Dry Docks, Atlas / Ship's Log, fleet, edit UI,
+    agent access.
+  - P-IDE: ide, changes, the tab strip in the IDE, Inspect UI overlay, menus and context menus.
+
+  Each lane applies the standard, fixes the audit findings it owns, covers compact and phone, and
+  records before and after shots and ledger rows.
+- **P3 Verification:**
+  - the full "after" matrix;
+  - keyboard, focus, accessibility and touch checks;
+  - latency and redraw checks (no layout shift, no flicker);
+  - two independent design reviews (different providers) and one engineering review; their
+    findings are fixed (at most two rounds, then a simplifier);
+  - the final visual report and the phone checklist.
+
+Inspect UI option 2 (Deckhand's web client in a Deckhand tab) follows P2, in this release.
+
 ## Acceptance (end to end)
 
 1. Unit, Lua and web suites are green.
 2. All 64 scenes are green (no `paid` tier).
 3. The visual parity set shows native, desktop web and phone next to the references.
+3a. Wave 4: every ledger row is verified on native, web and phone; both design reviews are resolved;
+    the final report and the phone checklist are delivered.
 4. Latency table, optimized build against v0.25.0.
 5. GUIDE, UI-API, LEDGER and PROTOCOL are updated.
 6. Cross-provider reviews are resolved; at most 2 rounds per lane, then a simplifier.

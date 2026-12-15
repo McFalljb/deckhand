@@ -13,7 +13,7 @@ local PAGES = {
 	{id = "atlas", name = "Atlas", group = "ATLAS & AUTOMATION", icon = "file_agent", words = "memory models", scope = "Global"},
 	{id = "jobs", name = "Job defaults", icon = "clock", words = "jobs automation limits"},
 	{id = "machines", name = "Machines", group = "SYSTEM", icon = "file_shell", words = "remote ssh hub"},
-	{id = "safety", name = "Safety", icon = "mark_permission", words = "guardrails dials prompts"},
+	{id = "safety", name = "Safety", icon = "mark_permission", words = "policies guardrails dials prompts"},
 
 	{id = "keyboard", parent = "appearance", name = "Keyboard & Menus", words = "keys shortcuts"},
 	{id = "updates", parent = "appearance", name = "Updates", words = "version signature"},
@@ -34,7 +34,7 @@ local PLACE_BY_ID = {
 	update_checks = "updates", shortcuts = "keyboard", control_token = "safety",
 	dial_mods = "safety", dial_atlas_memory = "safety", dial_atlas_skills = "safety", confirm_policy = "confirmations", confirm_close = "confirmations",
 	web_access = "web", web_listen = "web", web_pair = "web", web_devices = "web",
-	agent_name = "learning", atlas_learns = "learning", memory_cross_project = "learning", memory_fts_retention_days = "learning",
+	agent_name = "learning", memory_cross_project = "learning", memory_fts_retention_days = "learning",
 }
 local PLACE_BY_SECTION = {
 	appearance = "appearance", sessions = "browser", notifications = "notifications", agents = "harnesses",
@@ -205,8 +205,8 @@ local function shortcuts(p)
 	return out
 end
 
-local function local_only()
-	return ui.text{key = "here", "Only you, at this Mac", tone = "muted", wrap = true}
+local function local_only(p)
+	return ui.text{key = "here", p.web and "Edit at your Mac · " .. p.host or "Only you, at this Mac", tone = "muted", wrap = true}
 end
 
 local function save_field(st, id, label, value, cmd, arg, args)
@@ -233,7 +233,9 @@ local MOD_STATES = {
 	loaded = {"Active", "done"}, pending_approval = {"Pending approval", "waiting"}, disabled = {"Disabled", "muted"},
 	disabled_blame = {"Quarantined", "error"}, out_of_band = {"Changed outside Deckhand", "error"}, error = {"Error", "error"},
 }
-local function mods(p)
+local function mods(p, st)
+	local check = p.check
+	local locked = p.settings.can_manage_tools == false or p.web
 	local list, safety = p.mods()
 	local paused, rows = safety.mods_paused, {}
 	for _, m in ipairs(list.items or {}) do
@@ -259,6 +261,14 @@ local function mods(p)
 			ui.button{key = "pause_mods", label = paused and "Resume mods" or "Pause mods", disabled = p.web and paused,
 				on_press = deck.act("set_mods_paused", {paused = not paused})},
 			ui.button{key = "reload_all", label = "Reload all mods", disabled = p.web, on_press = deck.act("mod_reload", {})}},
+		ui.row{key = "maintenance", gap = 6, wrap = true,
+			ui.button{key = "mod-check", label = "Check mods", disabled = locked, on_press = not locked and deck.act("mod_check", {}) or nil},
+			ui.button{key = "restart-mods", label = st.restart and "Cancel" or "Restart without mods…", disabled = locked, on_press = ui.intent("restart")}},
+		locked and local_only(p),
+		not locked and st.restart and ui.row{key = "restart", gap = 6, wrap = true,
+			ui.text{key = "warning", "Stop all mod hosts now? Mods stay paused until you resume them.", w = "grow", wrap = true},
+			ui.button{key = "confirm-restart", label = "Restart without mods", on_press = ui.intent("restart", {confirm = true})}},
+		check and ui.text{key = "check-result", check.ok and ((check.data.checked or 0) .. " checked · " .. #(check.data.out_of_band or {}) .. " changed outside Deckhand") or check.error, tone = "secondary", wrap = true},
 		(list.error or "") ~= "" and ui.text{key = "error", list.error, tone = "error", wrap = true},
 		#rows == 0 and (list.error or "") == "" and ui.text{key = "empty", "No mods installed", tone = "muted"}, table.unpack(rows))
 end
@@ -318,7 +328,7 @@ local function account_args(harness, account, label)
 end
 
 local function accounts(p, st, harness)
-	if p.web then return local_only() end
+	if p.web then return local_only(p) end
 	local rows, agy = {}, harness == "agy"
 	local list = p.settings[harness .. "_accounts"] or {}
 	for _, a in ipairs(list) do
@@ -399,7 +409,7 @@ local function model(p, st, r)
 end
 
 local function pairing(p)
-	if p.web then return local_only() end
+	if p.web then return local_only(p) end
 	local reply = p.result
 	local data = reply.command == "web_pair" and reply.ok and reply.data or {}
 	local remaining = p.now and data["until"] and data["until"] - p.now or data.expires_in or 0
@@ -426,7 +436,7 @@ local WEB_ACTIONS = {rescan = "rescan", refresh_shell_env = "refresh_shell_env",
 
 local function control(p, st, r)
 	local id, cmd = r.id, r.command
-	local locked = p.web and r.this_mac_only
+	local locked = (p.web and r.this_mac_only) or (id == "prompt_recall_enabled" and not p.memory)
 	local key = "control:" .. id
 	local harness = id:match("^(%w+)_")
 	if r.kind == "switch" then
@@ -448,12 +458,12 @@ local function control(p, st, r)
 			ui.text{key = "value", v == 0 and "Default" or (v .. " pt")},
 			ui.button{key = "more", label = "+", disabled = locked or v >= TERM_MAX, on_press = deck.act(cmd, {pt = v < TERM_MIN and TERM_MIN or math.min(v + 1, TERM_MAX)})}}
 	elseif cmd == "set_harness_flags" then
-		if p.web or not p.flags then return local_only() end
+		if p.web or not p.flags then return local_only(p) end
 		return save_field(st, id, "Default flags", p.flags[harness], cmd, "flags", {harness = harness})
 	elseif cmd == "set_safety_dial" then
 		return segments(id, p.choices.safety, p.safety[id], function(v) return deck.act(cmd, {area = id:sub(6), level = v}) end, p.web)
 	elseif id == "confirm_policy" or id == "confirm_close" then
-		if p.web and id == "confirm_policy" then return local_only() end
+		if p.web and id == "confirm_policy" then return local_only(p) end
 		return rules(p, id == "confirm_close")
 	elseif id == "notify_grid" then return notifications(p)
 	elseif id == "agent_name" then return save_field(st, id, "Atlas", p.settings.agent_name, cmd, "name")
@@ -465,12 +475,12 @@ local function control(p, st, r)
 		for _, x in ipairs(LIMITS) do rows[#rows + 1] = save_field(st, x[1], x[2], (p.settings.job_limits or {})[x[1]] or 0, "set_job_limits", x[1]) end
 		return ui.column{key = key, gap = 6, table.unpack(rows)}
 	elseif id == "pi_path" or id == "web_listen" then
-		if p.web then return local_only() end
+		if p.web then return local_only(p) end
 		return save_field(st, id, r.label, p.settings[id], cmd, id == "pi_path" and "path" or "address")
 	elseif id == "web_pair" then return pairing(p)
 	elseif id == "web_devices" then return web(p)
 	elseif id == "machine_add" then
-		if p.web then return local_only() end
+		if p.web then return local_only(p) end
 		return ui.column{key = "machine-form", gap = 5, input(st, "machine_name", "", "Machine name"),
 			ui.row{key = "address", gap = 5, input(st, "target", "", "user@host or SSH alias"),
 				ui.button{key = key, label = "Add machine", h = 30, bg = "sel", disabled = (st.draft.target or "") == "",
@@ -539,7 +549,8 @@ local function row(p, st, r, search)
 		N(ui.row, {key = "title", gap = 6, wrap = true},
 			ui.text{key = "label", (r.label:gsub("…$", "")), weight = "semibold"},
 			(r.badge or "") ~= "" and ui.badge{key = "applies", r.badge, tone = "muted"},
-			(r.this_mac_only or p.web and (ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders")) and not WEB_ACTIONS[r.id] and (search or p.web) and local_only()),
+			(r.this_mac_only or p.web and (ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders")) and not WEB_ACTIONS[r.id] and (search or p.web) and local_only(p)),
+		r.id == "prompt_recall_enabled" and not p.memory and ui.text{key = "recall-hint", "Turn on Agent memory to use prompt recall.", tone = "waiting", wrap = true},
 		search and ui.text{key = "where", PAGE[sid].name .. " · " .. scope(p, sid), fg = "hi"},
 		(r.hint or "") ~= "" and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
 		not search and ACTION_LABELS[r.id] and type(r.value) == "string" and r.value ~= "" and ui.text{key = "value", r.value, tone = "secondary", wrap = true})
@@ -626,7 +637,7 @@ end
 local function cards(p, st, sid)
 	local order, by = {}, {}
 	for _, r in ipairs(p.items) do if place(r) == sid then
-		local c = sid == "atlas" and "" or r.card or ""
+		local c = sid == "atlas" and "" or r.command == "set_safety_dial" and "Policies · Safety dials" or r.card or ""
 		if not by[c] then by[c] = {}; order[#order + 1] = c end
 		local list = by[c]
 		if r.id == st.highlight then
@@ -690,10 +701,11 @@ local function section(p, sid, st)
 		out[#out + 1] = N(ui.row, {key = "harness-summary", gap = 8, wrap = true, align = "center"},
 			ui.text{key = "title", "pi, Claude Code, Codex, Antigravity and Copilot", tone = "muted", wrap = true, w = "grow"},
 			(not p.web or not p.compact) and ui.button{key = "checklist", label = "Setup checklist…", h = 29, bg = "pop", border = "line", on_press = p.web and ui.intent("setup_preview") or deck.act("setup_sheet", {open = true})})
+		if not p.compact and not st.highlight then out[#out + 1] = ui.use("deckhand.project_settings", {key = "matrix"}) end
 	elseif sid == "updates" then out[#out + 1] = updates(p)
-	elseif sid == "mods" and not st.highlight then out[#out + 1] = mods(p)
+	elseif sid == "mods" and not st.highlight then out[#out + 1] = mods(p, st)
 	elseif sid == "atlas" then
-		out[#out + 1] = ui.text{key = "intro", "Choose the model for Atlas and how it learns from your work.", tone = "muted", wrap = true}
+		out[#out + 1] = ui.text{key = "intro", "Choose the model for Atlas and when to use shared memory.", tone = "muted", wrap = true}
 		if not p.web and p.session ~= 0 then
 			out[#out + 1] = ui.row{key = "prompt", align = "center", gap = 8, pad = 12, bg = "bg_panel", border = "line", radius = "radius.md",
 				ui.text{key = "file", "ATLAS.md", weight = "medium", w = "grow"},
@@ -721,7 +733,7 @@ local function section(p, sid, st)
 				ui.button{key = "open", label = "Open app tab", disabled = (st.draft.app or "") == "", on_press = deck.act("new_app_tab", {name = st.draft.app})}}}
 	elseif sid == "harnesses" then
 		out[#out + 1] = ui.button{key = "library", label = "Manage skills, extensions and agents →", fg = "hi", on_press = ui.intent("section", {id = "tools"})}
-	elseif sid == "mods" and st.highlight then out[#out + 1] = mods(p)
+	elseif sid == "mods" and st.highlight then out[#out + 1] = mods(p, st)
 	elseif sid == "machines" and #p.items == 0 then out[#out + 1] = machines(p, st) end
 	return out
 end
@@ -758,7 +770,7 @@ local function dialog(p, st, compact)
 			ui.use("deckhand.setup", {key = "preview"}),
 			ui.row{key = "buttons", ui.button{key = "skip", label = "Back to Settings", on_press = close}}}
 	end
-	if p.target and not st.picked then
+	if p.target and (p.direct or not st.picked) then
 		local copy = {}
 		for k, v in pairs(st) do copy[k] = v end
 		copy.highlight, st = p.target, copy
@@ -837,8 +849,10 @@ return ui.component{
 			end
 			menus = {{title = "Keyboard shortcuts", items = keys}}
 		end
-		return {start = start, target = target, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
+		return {start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host",
+			memory = (s.safety or {}).atlas_learns and not s.safety.learning_paused, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
+			check = w.last_result and w.last_result.command == "mod_check" and w.last_result,
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},
 			web = remote, menus = menus, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
@@ -847,6 +861,10 @@ return ui.component{
 	render = function(p, st) return dialog(p, st, false) end,
 	compact = function(p, st) return dialog(p, st, true) end,
 	intents = {
+		restart = function(st, a)
+			st.restart = not st.restart
+			if a.confirm then deck.actions.dispatch(deck.act("restart_without_mods", {})) end
+		end,
 		setup_preview = function(st) st.setup_preview = not st.setup_preview end,
 		show_jobs = function()
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
@@ -869,7 +887,7 @@ return ui.component{
 			end
 		end,
 		section = function(st, a)
-			st.removing = nil
+			st.removing, st.restart = nil, nil
 			st.section, st.query, st.picked, st.highlight, st.model, st.folders = a.id, "", true, a.highlight, nil, false
 			if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
 		end,

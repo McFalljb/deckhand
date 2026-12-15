@@ -344,6 +344,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			title := os.title
 			if os.agent == .Claude && os.machine == 0 && s == &state do title = uv_red(open_session_title(&os, false), paths)
 			uv_s(&b, `,"session_title":`, title)
+			if t := session_focused_tab(&os); t != nil && os.machine == 0 && os.project_id == cp.project && !scope.hub && cp.applied != "" {
+				uv_applied_tab(&b, t, cp)
+			}
 			uv_u(&b, `,"pending_comments":`, u64(comments_open_count(&os)))
 			if os.agent == .Files do uv_b(&b, `,"files_only":`, true)
 			break
@@ -604,6 +607,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"term_text_pt":`, u64(max(s.settings.term_text_pt, 0)))
 		uv_b(&b, `,"reduce_motion":`, s.settings.reduce_motion)
 		uv_b(&b, `,"dim_panes_off":`, s.settings.dim_panes_off)
+		uv_b(&b, `,"can_manage_tools":`, customization_caller_may_mutate({kind = .UI, web = scope.web, hub = scope.hub}))
 		uv_settings(&b, s, cp, paths)
 		uv_preferences(&b, &s.settings, cp, paths)
 		strings.write_byte(&b, '}')
@@ -1289,6 +1293,75 @@ uv_has :: proc(list: []string, x: string) -> bool {
 	return false
 }
 
+// Cache the expensive part alongside the resolution it describes. Even the
+// local view uses file names, not paths, and never includes instruction text.
+uv_applied_evidence :: proc(cp: ^Ui_Control_Plane) -> string {
+	if cp.harness == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	for &x in cp.plans do if x.plan.harness == cp.harness {
+		uv_s(&b, `,"evidence":`, x.evidence)
+		strings.write_string(&b, `,"instructions":[`)
+		n := 0
+		for &l in x.plan.layers {
+			if l.delivery == .Excluded || l.digest == "" do continue
+			if n > 0 do strings.write_byte(&b, ',')
+			n += 1
+			source := "harness"
+			if l.kind == .Shared do source = "global"
+			if l.kind == .Project || (l.kind == .Native_Unmanaged && cp.workspace != "" && within(l.path, cp.workspace)) do source = "project"
+			uv_s(&b, `{"name":`, uv_base(l.path))
+			uv_s(&b, `,"source":`, source)
+			uv_s(&b, `,"delivery":`, INSTRUCTION_DELIVERY_NAMES[l.delivery])
+			strings.write_byte(&b, '}')
+		}
+		strings.write_byte(&b, ']')
+		break
+	}
+	if cp.catalog_error == "" && cp.has_project {
+		strings.write_string(&b, `,"skills":[`)
+		n := 0
+		for &t in cp.tools {
+			r := &t.project
+			if r.kind != "skills" || !r.on do continue
+			if n > 0 do strings.write_byte(&b, ',')
+			n += 1
+			uv_s(&b, `{"name":`, uv_label(t.name, false))
+			uv_s(&b, `,"source":`, t.local || r.source == .Workspace || r.source == .Template ? "project" : "global")
+			uv_s(&b, `,"runtime":`, enum_wire_name(r.runtime))
+			strings.write_byte(&b, '}')
+		}
+		strings.write_byte(&b, ']')
+	}
+	return strings.to_string(b)
+}
+
+// Only live fields come from the focused tab. Never infer a launched model or
+// account from today's defaults; pi does not retain even the per-tab arguments.
+@(private = "file")
+uv_applied_tab :: proc(b: ^strings.Builder, t: ^Tab, cp: ^Ui_Control_Plane) {
+	if tab_kind_name(t.kind) != "pi" && tab_kind_name(t.kind) != "claude" do return
+	if enum_wire_name(tab_harness(t^)) != cp.harness do return
+	uv_u(b, `,"applied":{"tab":`, t.id)
+	uv_s(b, `,"harness":`, cp.harness)
+	uv_s(b, `,"model":`, uv_text(uv_tab_model(t^), false))
+	for &h in cp.harnesses do if h.id == cp.harness {
+		uv_u(b, `,"flag_count":`, u64(h.flag_count))
+		#partial switch k in t.kind {
+		case Pi_Tab: uv_s(b, `,"thinking":`, uv_label(k.thinking, false))
+		case Claude_Tab:
+			n := 0
+			for a in k.args do if strings.has_prefix(a, "-") do n += 1
+			uv_u(b, `,"overrides":`, u64(n))
+			label := k.account == "" ? h.shell_account : ""
+			for dir, i in h.account_dirs do if dir == k.account && dir != "" do label = h.accounts[i]
+			if strings.index_any(label, "/\\@") < 0 do uv_s(b, `,"account":`, label)
+		}
+		break
+	}
+	strings.write_string(b, cp.applied)
+	strings.write_byte(b, '}')
+}
+
 // The model an agent tab last reported ("" = not said).
 @(private = "file")
 uv_tab_model :: proc(t: Tab) -> string {
@@ -1673,6 +1746,15 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_s(b, `,"version":`, h.version)
 		uv_b(b, `,"signed_out":`, h.signed_out)
 		uv_b(b, `,"update_available":`, h.state == "too_old")
+		uv_u(b, `,"flag_count":`, u64(h.flag_count))
+		uv_s(b, `,"instruction_mode":`, h.instruction_mode)
+		if cp.catalog_error == "" {
+			for name, j in ([]string{"global_tools", "project_tools"}) {
+				if j == 1 && !cp.has_project do break
+				counts := j == 0 ? h.global_tools : h.project_tools
+				fmt.sbprintf(b, `,"%s":{{"skills":%d,"subagents":%d,"extensions":%d,"mcp":%d}}`, name, counts[.Skills], counts[.Subagents], counts[.Extensions], counts[.MCP])
+			}
+		}
 		strings.write_string(b, `,"accounts":[`)
 		listed := false
 		for a in h.accounts {
@@ -1950,6 +2032,7 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	for &p, i in cp.plans {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_s(b, `{"harness":`, p.plan.harness)
+		for &h in cp.harnesses do if h.id == p.plan.harness do uv_s(b, `,"mode":`, h.instruction_mode)
 		uv_s(b, `,"apply":`, CAP_APPLY_NAMES[p.plan.apply])
 		uv_s(b, `,"evidence":`, p.evidence)
 		uv_s(b, `,"reason":`, uv_text(p.reason, paths))

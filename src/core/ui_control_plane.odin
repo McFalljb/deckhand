@@ -48,6 +48,10 @@ ui_control_plane_undo: struct {
 }
 
 Ui_Cp_Harness :: struct {
+	flag_count:       int,
+	instruction_mode: string,
+	global_tools, project_tools: [Cap_Kind]int,
+	account_dirs:     []string, // private lookup parallel to accounts; never projected
 	id, name:        string, // the Harness enum's wire name ("pi", "claude", "codex", "agy", "copilot")
 	state:           string, // its checklist row's state ("" = not checked yet)
 	version:         string,
@@ -145,6 +149,7 @@ Ui_Control_Plane :: struct {
 	explorer_page:   int,
 	gathered:        bool,
 	harnesses:       []Ui_Cp_Harness,
+	applied:         string, // path-free instruction and skill evidence for the focused project/harness
 	// the focused project (the current session's) and its tab's harness
 	project:         u64,
 	workspace:       string,
@@ -224,7 +229,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 	     Job_Owner_Reassign, Job_Run_Done:
 		ui_control_plane_bump({})
 	// the native catalog sources' and the harnesses' stores: pi extensions, mods (also Atlas's Mods), accounts
-	case Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose:
+	case Mod_Check, Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose:
 		ui_control_plane_bump({.Stores, .Atlas})
 	case Skill_Write, Skill_Graduate, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge,
 	     Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Profile_Archive,
@@ -235,7 +240,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 		// is process-local, so the window replica needs its own fresh folder list.
 		if replica_process do claude_accounts_refresh()
 		ui_control_plane_bump({.Stores})
-	case Set_Pi_Extension, Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
+	case Instructions_Set, Set_Harness_Flags, Set_Pi_Extension, Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
 	     Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account, Set_Antigravity_Account_Default:
 		ui_control_plane_bump({.Stores})
 	}
@@ -276,6 +281,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	cp.harness = harness
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
+	cp.applied = uv_applied_evidence(&cp)
 	ui_cp_grants(&cp)
 	if settings do ui_cp_settings(&cp)
 	if atlas do ui_cp_atlas(&cp.atlas)
@@ -349,6 +355,8 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 	for h in Harness {
 		x := &out[int(h)]
 		x.id = enum_wire_name(h)
+		args, _ := flags_split(state.settings.harness_flags[h])
+		x.flag_count, _, _ = harness_flag_summary(h, args)
 		x.name = x.id
 		for a in harness_adapters() do if a.id == x.id do x.name = a.name
 		for it in state.live.checklist {
@@ -385,7 +393,9 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 		if h == .Agy {
 			x.agy_accounts = agy_accounts()
 			x.accounts = make([]string, len(x.agy_accounts), context.temp_allocator)
+			x.account_dirs = make([]string, len(x.accounts), context.temp_allocator)
 			for a, i in x.agy_accounts {
+				x.account_dirs[i] = a.dir
 				x.accounts[i] = a.label
 				if a.chosen do x.chosen = a.label
 				if a.source == .Default do x.shell_account = a.label
@@ -393,7 +403,9 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 		} else if h == .Claude || h == .Codex {
 			accts = claude_accounts(h)
 			labels := make([]string, len(accts), context.temp_allocator)
+			x.account_dirs = make([]string, len(accts), context.temp_allocator)
 			for a, i in accts {
+				x.account_dirs[i] = strings.clone(a.dir, context.temp_allocator)
 				labels[i] = strings.clone(a.label, context.temp_allocator)
 				if a.chosen do x.chosen, x.chosen_dir = labels[i], a.dir
 				if a.default do x.shell_account = labels[i]
@@ -458,17 +470,40 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	defs := catalog_defs(&f)
 	gctx := Catalog_Context{}
 	pctx := Catalog_Context{cp.workspace, cp.harness, ""}
-	digest := cp.has_project ? catalog_digest(&f, defs, pctx) : ""
+	// Resolve scope once, not once per harness. The digest reuses the same
+	// resolutions instead of repeating scope checks for every definition.
+	active := make([dynamic]string, context.temp_allocator)
+	caps := harness_caps_rows()
 	tools := make([]Ui_Cp_Tool, len(defs), context.temp_allocator)
 	for d, i in defs {
 		t := &tools[i]
 		t.name, t.owner, t.origin, t.version = d.name, d.owner, d.origin, d.version
 		t.local, t.locked = d.project != "", d.locked
 		t.global = catalog_resolve(&f, defs, gctx, d.id)
+		here := false
 		if cp.has_project {
 			t.project = catalog_resolve(&f, defs, pctx, d.id)
-			catalog_runtime(&t.project, pctx, digest, obs, has_tab)
+			if t.project.on do append(&active, d.id)
+			here = t.project.on
+			// A target rejected before scope evaluation can still be on for
+			// another harness. Ask the resolver for the workspace choice alone.
+			if t.project.source == .Unsupported || t.project.source == .External {
+				here = catalog_resolve(&f, defs, {workspace = cp.workspace}, d.id).on
+			}
 		}
+		kind, ok := cap_kind_parse(d.kind)
+		if !ok || (!here && !t.global.on) do continue
+		for row in caps {
+			if row.kind != kind || row.ops & {.Local_Activate, .Session_Select} == {} || !catalog_targets_harness(d, row.harness) do continue
+			for &h in cp.harnesses do if h.id == row.harness {
+				if t.global.on do h.global_tools[kind] += 1
+				if here do h.project_tools[kind] += 1
+			}
+		}
+	}
+	if cp.has_project {
+		digest := catalog_digest_ids(active[:])
+		for &t in tools do catalog_runtime(&t.project, pctx, digest, obs, has_tab)
 	}
 	cp.tools = tools
 	links: []Template_Link
@@ -531,6 +566,7 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 		if real != "" && real != root do for &l in p.layers {
 			if within(l.path, root) do l.path = strings.concatenate({real, strings.trim_prefix(l.path, root)}, context.temp_allocator)
 		}
+		for &h in cp.harnesses do if h.id == a.id do h.instruction_mode = INSTRUCTION_OVERRIDE_MODE_NAMES[input.addition_mode]
 		x := Ui_Cp_Plan{plan = p, evidence = "none", destination = instruction_plan_destination(p.harness, cp.workspace)}
 		if e, _ := instruction_evidence_find(&ev, p.harness, cp.workspace); e != nil {
 			fresh, why := instruction_evidence_check(e^)

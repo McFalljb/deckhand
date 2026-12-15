@@ -2388,6 +2388,20 @@ as an editor tab (one document, never a second copy); **Edit UI** is the [compon
 explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
 section's controls. The sections below describe each setting where it lives.
 
+Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free for each remaining
+area (`set_safety_dial`). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
+Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
+choose **Resume mods** to allow them again.
+
+**Harnesses → Skills** offers **Preview adopting all skills…** and **Adopt listed skills**
+(`skills_adopt_all`). **Crew & Subagents → Adopt all native profiles… → Adopt profiles**
+(`subagents_adopt_all`) copies the selected scope. Both leave originals in place unless you
+choose **Archive originals where possible**. Under removed skills, **Restore** (`adoption_restore`)
+recovers a backup. **Delete permanently… → Delete backup forever** (`adoption_purge`) cannot be
+undone. **Sync updated files…** (`skills_trust_all`) trusts changed sibling assets after confirmation.
+**Verify** (`skill_verify`) previews checks without running them. Review the commands and scope
+before choosing **Run checks**: the temporary checkout is not a sandbox.
+
 **Tool library** in the Bridge opens the same library as **Settings → Tool library**.
 On this Mac, select **Skills** or **Crew**, choose a managed skill or agent profile and use
 **Edit here →** for a skill or **Edit prompt & sharing** for Crew. The file opens on the right
@@ -2470,12 +2484,29 @@ Jobs; point at a cell for its rule), **Badge the Dock icon** and **Atlas's notif
 
 Shared Global instructions, per-harness overrides, unified multi-file skills, and non-destructive native adoption are managed in **Settings → Instructions**, **Settings → Subagents** and **Settings → Skills**.
 
-One card per coding agent: **pi**, **Claude Code** and **Codex**. Each starts with the
+In **Settings → Harnesses**, choose **pi**, **Claude Code**, **Codex**, **Antigravity** or
+**Copilot**. Each column shows the install state or version. The selected harness shows its
+accounts and default, model, thinking level, default flag count and instruction mode. **Edit**
+next to the model or thinking level opens **Default flags** (`set_harness_flags`); saving replaces
+that harness’s line for future sessions. **Inherit**, **Append** and **Replace** change the harness
+addition (`instructions_set`), not the project file. Active tools compare global and current
+project counts. A server or plugin listed by a harness is not proof of an active connection.
+Use **Tool library** to edit a definition, or **All workspace tools → Manage tools** for an
+override. Choose a tool in the inventory to trace its defaults and overrides across projects.
+
+The project **Settings** tab uses these same rows, with labels for the source of each value.
+Changing a **Harness** default affects other projects too. On desktop, use **What's applied to
+this tab** in the location bar to compare the model reported by the session, saved account,
+flag counts, instruction layers and skills. Unknown means no evidence is available. Apply evidence
+and tool status describe the current configuration, not a historical launch record. **Edit flags…**
+opens the corresponding default on the Mac. A paired browser shows counts, not private flag values.
+**Edit at your Mac** identifies controls that require the named host.
+
+Each harness card starts with the
 [first run](#the-first-run)'s checklist: the harness (its version and how it was installed, or
 **Not installed**) and, once installed, Deckhand's integration (**Built in**) and the
 recommended items. **Install…**, **Update…** and **Show…** open the setup sheet's coding agents
-step, where the command shows and runs. **Refresh** looks again. pi's card shows only when pi is
-installed; Claude Code's files once it has been used.
+step, where the command shows and runs. **Refresh** looks again.
 
 pi's card also has **Antigravity (through pi)**, and Antigravity's card has **Antigravity tabs**:
 whether Google's Antigravity CLI (agy) is there for pi's Antigravity models (see
@@ -3022,7 +3053,7 @@ holder ends every session Deckhand runs on that machine.
 from the palette to let agents read and write
 shared memory and skills across sessions. This enables Loaded notes (`USER.md`, `MEMORY.md`
 and recent sessions), recall and skill usage tracking. **Only-when-relevant notes** also
-needs to be on for prompt-time recall. Turning Agent memory off leaves manual memory
+needs to be on for prompt-time recall. Both that control and **Prompt recall** in Atlas are disabled until **Agent memory** is on. Turning Agent memory off leaves manual memory
 editing, search, managed instructions and the active skill catalog available.
 
 Upgrading keeps your previous choice, including a pause. An older paired phone can still

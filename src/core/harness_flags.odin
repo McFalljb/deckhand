@@ -232,6 +232,34 @@ flag_key :: proc(h: Harness, a, next: string) -> string {
 	return name
 }
 
+// Settings reads the same spellings as flag_key. Only the private window may
+// display values; the shared control plane retains just the count.
+harness_flag_summary :: proc(h: Harness, args: []string) -> (count: int, model, thinking: string) {
+	for a, i in args {
+		next := i+1 < len(args) ? args[i+1] : ""
+		key := flag_key(h, a, next)
+		if key == "" do continue
+		count += 1
+		_, eq, v := strings.partition(a, "=")
+		if eq == "" do v = next
+		if h == .Codex && a[1] != '-' && len(a) > 2 do v = strings.trim_prefix(a[2:], "=")
+		switch key {
+		case "--model":
+			model = v
+			if h == .Pi {
+				if name, sep, level := strings.partition(v, ":"); sep != "" do model, thinking = name, level
+			}
+		case "--thinking", "--effort", "--reasoning-effort": thinking = v
+		case "--config:model_reasoning_effort", "--config:model":
+			_, _, value := strings.partition(v, "=")
+			value = strings.trim(strings.trim_space(value), `"'`)
+			if key == "--config:model" do model = value
+			else do thinking = value
+		}
+	}
+	return
+}
+
 // args with the user's defaults for h as the setting is NOW before them (temp): a default whose
 // flag args name too is left out (with the words after it, up to the next flag); all of them past
 // CLAUDE_ARGS_MAX or when the whole does not pass h's rule. Never saved: the callers pass this to

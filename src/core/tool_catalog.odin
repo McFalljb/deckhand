@@ -304,7 +304,7 @@ catalog_id_ok :: proc(id: string) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 cap_kind_parse :: proc(s: string) -> (Cap_Kind, bool) {
 	for name, k in CAP_KIND_NAMES do if s == name do return k, true
 	return .Skills, false
@@ -400,6 +400,11 @@ catalog_global_on :: proc(f: ^Catalog_File, d: ^Tool_Def) -> (on: bool, mode: Ac
 
 // ---- the resolver ----
 
+catalog_targets_harness :: proc(d: Tool_Def, harness: string) -> bool {
+	for h in d.harnesses do if strings.to_lower(strings.trim_space(h), context.temp_allocator) == harness do return true
+	return len(d.harnesses) == 0
+}
+
 catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context, id: string) -> (r: Tool_Resolution) {
 	r.id = id
 	r.steps = make([dynamic]Resolve_Step, 0, 6, context.temp_allocator)
@@ -434,14 +439,10 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 			stop(&r, .Restricted, "unknown tool kind (fail closed)")
 			return
 		}
-		if len(d.harnesses) > 0 {
-			listed := false
-			for h in d.harnesses do if strings.to_lower(strings.trim_space(h), context.temp_allocator) == ctx.harness do listed = true
-			if !listed {
-				step(&r, "target", "not a supported target")
-				stop(&r, .Unsupported, fmt.tprintf("not supported on %s", ctx.harness))
-				return
-			}
+		if !catalog_targets_harness(d^, ctx.harness) {
+			step(&r, "target", "not a supported target")
+			stop(&r, .Unsupported, fmt.tprintf("not supported on %s", ctx.harness))
+			return
 		}
 		row, _ = harness_caps_row(ctx.harness, kind)
 		r.apply = row.apply
@@ -521,8 +522,12 @@ catalog_digest :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context)
 		r := catalog_resolve(f, defs, ctx, d.id)
 		if r.on do append(&ids, d.id)
 	}
-	slice.sort(ids[:])
-	return customization_sha256_hex(strings.join(ids[:], "\n", context.temp_allocator))
+	return catalog_digest_ids(ids[:])
+}
+
+catalog_digest_ids :: proc(ids: []string) -> string {
+	slice.sort(ids)
+	return customization_sha256_hex(strings.join(ids, "\n", context.temp_allocator))
 }
 
 // Runtime state and next action for a resolution (after catalog_resolve). obs: the digest a

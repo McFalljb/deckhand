@@ -200,6 +200,16 @@ An event on a node of an older tree is refused unless that node's action is unch
     `settings.harnesses[].launch_account` is the next session’s account label (not an id or home);
     `project_account` is present when the project supplied that choice. On a remote view,
     `account_hidden` replaces a private account label, not the choice itself.
+  - `settings.harnesses[]` includes `flag_count`, `instruction_mode` and `global_tools` plus
+    `project_tools` when resolved, each with `skills`, `subagents`, `extensions` and `mcp` counts.
+    `tools.instructions.plans[].mode` is the same override. `settings.can_manage_tools` is the
+    caller’s local customization permission, not a grant. Only the private bundled window can
+    supply `flag_defaults` (model and thinking); flag values never enter a shared selector.
+  - `tabs.applied` is present for the focused local agent with matching control-plane evidence.
+    Match `tab` with `status.active_tab`. It includes `harness`, reported `model`, optional
+    `thinking` and `account` label, configured `flag_count`, optional retained `overrides` count,
+    `evidence` and lists of `instructions` and `skills` with `name`, `source` and `delivery` or
+    `runtime`. Missing is unknown, not zero. No historical launch defaults are inferred.
   - `navigation` carries `focus_widget`, optional
     `focus_target`, `left_tab`, `left_open` and `home_open` without the active tab or pane geometry.
     The bundled-only `library` selector reads an immutable worker snapshot while the finder, palette

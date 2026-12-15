@@ -240,7 +240,7 @@ find_in :: proc(tr: ^uiir.Tree, ancestor, key: string) -> u32 {
 }
 
 // The texts of every node with this key under ancestor (sorted, temp).
-@(private = "file")
+@(private = "package")
 texts_in :: proc(tr: ^uiir.Tree, ancestor, key: string) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	for i in keyed(tr, key) do if ancestor == "" || under(tr, i, ancestor) do append(&out, uiir.str_get(tr, tr.nodes[i].text))
@@ -248,7 +248,7 @@ texts_in :: proc(tr: ^uiir.Tree, ancestor, key: string) -> []string {
 	return out[:]
 }
 
-@(private = "file")
+@(private = "package")
 has :: proc(list: []string, x: string) -> bool {
 	for y in list do if y == x do return true
 	return false
@@ -1000,5 +1000,51 @@ w10_tools_many_projects :: proc(t: ^testing.T) {
 			testing.expect(t, effect_has(&h, `"expected_version":4`, `"projects":"/repo-2,/repo-1600"`), "a second edit uses the saved selection")
 		} else do testing.expect(t, has(texts_in(tr, "inspector", "name"), "Harbor 1600"), "inventory selection survives search")
 		testing.expectf(t, len(h.diags) == 0 && uiir.uiir_check(tr) == "", "%s: %v", component, h.diags[:])
+	}
+}
+
+@(test)
+w10_customization_authority :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) {
+		pkg: Package
+		h: Host
+		defer package_destroy(&pkg)
+		defer host_destroy(&h)
+		if !w10_start(t, &h, &pkg, "deckhand.settings_skills", "deckhand.settings_crew", "deckhand.tools") do return
+		delete(h.platform)
+		h.platform = strings.clone(platform)
+		web := platform == "web"
+		w10_view(&h, "settings", fmt.tprintf(`{{"can_manage_tools":%v,"subagent_native":[{{"name":"review","scope":"global","path":"/local/review.md","harness":"pi"}}]}}`, !web))
+		w10_view(&h, "atlas", `{"log":{"adoptions":[{"id":"removed","kind":"native_skill_removed","name":"review"}]}}`)
+		w10_view(&h, "status", `{"left_tab":"inventory","host_name":"Studio"}`)
+		testing.expect(t, host_reload(&h, &pkg))
+		tr := &h.profiles[0].tree
+		for key in ([]string{"manage", "skills-adopt", "crew-adopt"}) {
+			i := first_key(tr, key)
+			testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == web, "%s: %s", platform, key)
+		}
+		if web {
+			testing.expect(t, has(texts_in(tr, "inspector", "readonly"), "Manage at your Mac · Studio"))
+			w10_view(&h, "status", `{"focus_widget":"settings_tools","host_name":"Studio"}`)
+			for key in ([]string{"default", "on", "off", "inherit"}) {
+				i := find_in(tr, "detail", key)
+				testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s", key)
+			}
+			continue
+		}
+		press(t, &h, 0, first_key(tr, "skills-adopt"), "preview")
+		testing.expect(t, effect_has(&h, `"action":"skills_adopt_all"`))
+		w10_view(&h, "window", `{"last_result":{"command":"skills_adopt_all","ok":true,"data":{"dry_run":true,"digest":"preview","items":[{"slug":"review"}]}}}`)
+		press(t, &h, 0, first_key(tr, "confirm-adopt"), "adopt preview")
+		testing.expect(t, effect_has(&h, `"action":"skills_adopt_all"`, `"expected_digest":"preview"`))
+		press(t, &h, 0, first_key(tr, "crew-adopt"), "review")
+		testing.expect(t, !effect_has(&h, `"action":"subagents_adopt_all"`))
+		press(t, &h, 0, first_key(tr, "confirm-crew"), "adopt crew")
+		testing.expect(t, effect_has(&h, `"action":"subagents_adopt_all"`, `"archive_native":false`, `"scope":"global"`))
+		press(t, &h, 0, first_key(tr, "delete-backup"), "delete")
+		testing.expect(t, !effect_has(&h, `"action":"adoption_purge"`))
+		press(t, &h, 0, first_key(tr, "confirm-delete"), "confirm")
+		testing.expect(t, effect_has(&h, `"action":"adoption_purge"`, `"id":"removed"`))
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}
 }

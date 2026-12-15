@@ -141,9 +141,9 @@ return ui.component{
 	state = {schema = 1, defaults = {drafts = {}, target = "global", page = "managed"}, retain = {"editing", "drafts", "page", "selected", "template", "target"}},
 	select = function(v)
 		local s = v.settings or {}
-		local local_user = (v.client or {}).platform == "macos"
+		local local_user = (v.client or {}).platform == "macos" and s.can_manage_tools ~= false
 		local reply = local_user and (v.window or {}).last_result or {}
-		return {rows = s.subagent_profiles or {}, local_user = local_user, edit_path = ((reply.data or {}).edit or {}).path,
+		return {host = (v.status or {}).host_name or "Deckhand host", rows = s.subagent_profiles or {}, local_user = local_user, edit_path = ((reply.data or {}).edit or {}).path,
 			project = local_user and s.subagent_project or nil, templates = local_user and s.subagent_templates or {}, native = local_user and s.subagent_native or {}}
 	end,
 	render = function(p, st)
@@ -156,20 +156,39 @@ return ui.component{
 		else
 			for i, x in ipairs(p.rows) do rows[#rows + 1] = profile(p, st, x, i, i == 1) end
 		end
+		local bulk
+		if p.local_user and st.panel == "bulk" then
+			local args = {archive_native = st.archive == true}
+			local target, valid = destination(p, st, args)
+			bulk = ui.column{key = "bulk", gap = 6, pad = 10, bg = "bg_panel",
+				ui.text{key = "hint", "Copy native profiles from the selected scope. Existing Deckhand profiles are skipped.", wrap = true},
+				target,
+				ui.toggle{key = "archive-originals", label = "Archive originals where possible", on = st.archive, on_toggle = ui.intent("archive-native")},
+				ui.button{key = "confirm-crew", label = "Adopt profiles", disabled = not valid, on_press = ui.intent("adopt-all", {args = args})}}
+		end
 		return ui.column{key = "crew", gap = 7,
+			ui.button{key = "crew-adopt", label = bulk and "Cancel" or "Adopt all native profiles…", disabled = not p.local_user,
+				on_press = ui.intent("panel", {key = "bulk", target = "global"})}, bulk or false,
 			p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) and ui.use("deckhand.tool_editor", {key = "crew-editor"}) or false,
 			p.local_user and ui.row{key = "sections", gap = 5, wrap = true,
 				chip("managed", "Profiles", page == "managed", ui.intent("page", {id = "managed"})),
 				chip("native-files", "Native · " .. #p.native, page == "native", ui.intent("page", {id = "native"})),
 				chip("new-profile", "+ New profile", page == "new", ui.intent("page", {id = "new"}))}
-				or ui.text{key = "here", "Only you, at this Mac", tone = "muted"}, table.unpack(rows)}
+				or ui.row{key = "locked", gap = 6, wrap = true,
+					ui.button{key = "new-locked", label = "New profile", disabled = true},
+					ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "muted"}}, table.unpack(rows)}
 	end,
 	intents = {
+		["archive-native"] = function(st) st.archive = not st.archive end,
+		["adopt-all"] = function(st, a)
+			st.panel, st.archive = nil, nil
+			deck.actions.dispatch(deck.act("subagents_adopt_all", a.args))
+		end,
 		page = function(st, a) st.page, st.panel, st.reset, st.target = a.id, nil, nil, "global" end,
 		select = function(st, a) st.selected, st.panel, st.reset = a.key, nil, nil end,
 		panel = function(st, a)
 			if st.panel == a.key then st.panel = nil else st.panel = a.key end
-			st.reset, st.target = nil, a.target or "global"
+			st.reset, st.target, st.archive = nil, a.target or "global", nil
 		end,
 		template = function(st, a) st.template = a.id end,
 		target = function(st, a) st.target = a.value end,

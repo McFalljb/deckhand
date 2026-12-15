@@ -84,12 +84,12 @@ local function controls(p, t, project)
 	if project then
 		if t.locked then return ui.badge{key = "locked", "Locked", tone = "muted"} end
 		return N(ui.row, {key = "controls", gap = 6, wrap = true, justify = "end"},
-			not r.on and ui.button{key = "add", h = 27, pad = {0, 8}, label = "Enable", bg = "sel", fg = "hi", on_press = act(project, t.id, "on")},
-			r.on and ui.button{key = "remove", h = 27, pad = {0, 8}, label = "Disable", bg = "selected", on_press = act(project, t.id, "off")},
-			r.workspace ~= "inherit" and ui.button{key = "inherit", h = 27, pad = {0, 8}, label = "Inherit", fg = "muted", on_press = act(project, t.id, "inherit")})
+			not r.on and ui.button{key = "add", disabled = not p.manage, h = 27, pad = {0, 8}, label = "Enable", bg = "sel", fg = "hi", on_press = act(project, t.id, "on")},
+			r.on and ui.button{key = "remove", disabled = not p.manage, h = 27, pad = {0, 8}, label = "Disable", bg = "selected", on_press = act(project, t.id, "off")},
+			r.workspace ~= "inherit" and ui.button{key = "inherit", disabled = not p.manage, h = 27, pad = {0, 8}, label = "Inherit", fg = "muted", on_press = act(project, t.id, "inherit")})
 	end
 	return ui.row{key = "controls", gap = 6, wrap = true, justify = "end",
-		ui.toggle{key = "default", label = "On by default", on = r.on, on_toggle = act(0, t.id, r.on and "off" or "on")},
+		ui.toggle{key = "default", label = "On by default", on = r.on, disabled = not p.manage, on_toggle = act(0, t.id, r.on and "off" or "on")},
 		ui.badge{key = "lock", t.locked and "Locked" or "Not locked", tone = t.locked and "secondary" or "muted"},
 	}
 end
@@ -281,7 +281,7 @@ local function overview(p, st, compact)
 	local function inspector(w)
 		local managing = st.manage == w.key
 		local active = {}
-		local editable = w.id > 0 and w.machine == 0 and not p.web
+		local editable = w.id > 0 and w.machine == 0 and p.manage
 		for _, t in ipairs(p.items) do if t.kind ~= "instructions" and t.global then
 			local r = resolution(w, t)
 			if r and (r.on or managing) and (not managing or not st.only or st.only == t.id) then
@@ -318,9 +318,9 @@ local function overview(p, st, compact)
 				w.path and ui.text{key = "path", w.path, w = "grow", wrap = true, tone = "muted"},
 				ui.column{key = "card", pad = 13, gap = 10, bg = "bg_panel", radius = "radius.md", border = "line",
 					ui.text{key = "total", label, weight = "semibold", wrap = true}, ui.text{key = "summary", summary, tone = "secondary", wrap = true}},
-				editable and ui.button{key = "manage", w = "100%", label = not managing and "Manage tools →" or st.only and "All tools" or "Done", bg = "hi", fg = "text_on_accent", h = 30,
-					on_press = ui.intent("manage", {key = (not managing or st.only) and w.key or nil})}
-					or ui.text{key = "readonly", w.machine ~= 0 and "Manage on the workspace’s Mac" or p.web and "Manage at your Mac" or "Open this workspace to manage its tools", tone = "muted", wrap = true},
+				w.id > 0 and w.machine == 0 and ui.button{key = "manage", w = "100%", disabled = not editable, label = not managing and "Manage tools →" or st.only and "All tools" or "Done", bg = "hi", fg = "text_on_accent", h = 30,
+					on_press = ui.intent("manage", {key = (not managing or st.only) and w.key or nil})},
+				not editable and ui.text{key = "readonly", w.machine ~= 0 and "Manage on the workspace’s Mac" or not p.manage and "Manage at your Mac · " .. p.host or "Open this workspace to manage its tools", tone = "muted", wrap = true},
 				p.undo.area == "tools" and (p.undo.change_id or 0) > 0 and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
 				ui.text{key = "caption", managing and "WORKSPACE TOOLS" or "ACTIVE IN THIS WORKSPACE", tone = "muted"},
 				ui.column{key = "active", gap = 5, table.unpack(active)})}
@@ -421,7 +421,7 @@ local function detail(p, st, t, compact)
 		for _, label in ipairs({"Inherit", "On", "Off"}) do
 			local mode = label:lower()
 			local active = (r.workspace or "inherit") == mode
-			modes[#modes + 1] = ui.button{key = mode, label = label, w = "grow", h = 27, selected = active, bg = active and "sel" or "bg_field",
+			modes[#modes + 1] = ui.button{key = mode, label = label, w = "grow", h = 27, disabled = not p.manage, selected = active, bg = active and "sel" or "bg_field",
 				on_press = act(p.project.id, t.id, mode)}
 		end
 	end
@@ -453,7 +453,7 @@ local function detail(p, st, t, compact)
 	end
 	local can_global = p.settings and t.global and not t["local"] and g.source ~= "missing" and g.source ~= "unsupported" and g.source ~= "external" and not native_global(p, t, g)
 	local verb = g.on and "Disable globally" or "Enable globally"
-	local confirm = can_global and st.confirm == t.id and st.default == g.on
+	local confirm = p.manage and can_global and st.confirm == t.id and st.default == g.on
 	local actions = N(ui.row, {key = "actions", gap = 7, wrap = true},
 		edit and ui.button{key = "edit", label = crew and "Edit prompt & sharing" or skill and "Edit skill & sharing" or "Edit here →", h = 30, pad = {0, 9}, bg = "hi", fg = "text_on_accent",
 			on_press = shared and ui.intent("edit", {path = path, open = (file.doc or 0) == 0}) or ui.intent("source", {path = path, kind = t.kind})},
@@ -461,7 +461,7 @@ local function detail(p, st, t, compact)
 			on_press = resetting and ui.intent("reset", {args = {role = role, scope = x.scope, project_cwd = x.project_cwd, reset = true, expected_hash = x.hash, expected_path = path}})
 				or ui.intent("reset", {path = path, hash = x.hash})},
 		resetting and ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("reset")},
-		can_global and ui.button{key = "default", label = verb .. "…", h = 30, pad = {0, 9}, border = "line", bg = "pop",
+		can_global and ui.button{key = "default", label = verb .. "…", disabled = not p.manage, h = 30, pad = {0, 9}, border = "line", bg = "pop",
 			on_press = ui.intent("confirm", {id = t.id, current = g.on})},
 		t.global and ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})})
 	return N(ui.scroll, {key = "detail", w = compact and "grow" or "60%", h = "grow", gap = 12, pad = 16, bg = "bg_panel"},
@@ -473,7 +473,7 @@ local function detail(p, st, t, compact)
 		ui.text{key = "name", t.name, role = "heading", weight = "bold", wrap = true},
 		crew and actions,
 		resetting and ui.text{key = "impact", "Replace the custom prompt and settings with the built-in defaults?", tone = "waiting", wrap = true},
-		crew and not p.local_user and ui.text{key = "here", "Edit prompt and sharing at your Mac.", tone = "muted", wrap = true},
+		not p.manage and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "muted", wrap = true},
 		crew and role and p.local_user and not edit and ui.text{key = "missing", "Set a main folder to edit this profile.", tone = "waiting", wrap = true},
 		ui.text{key = "description", desc, w = "100%", tone = "secondary", wrap = true},
 		N(ui.column, {key = "scope-card", w = "100%", gap = 9, pad = 13, bg = "selected", border = "line", radius = "radius.md"},
@@ -523,7 +523,7 @@ local function body(p, st, compact)
 				ui.text{key = "subtitle", "Shared settings · " .. (p.project and "Global + " .. p.project.label or "Global"), tone = "muted"}},
 			undo and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
 			ui.button{key = "inventory", label = "All workspace tools", on_press = ui.intent("overview")},
-			p.local_user and ui.button{key = "new", icon = "plus", label = st.new and "Cancel" or "New", bg = "pop", border = "line", h = 30, pad = {0, 10}, on_press = ui.intent("new", {crew = st.kind == "subagents"})}),
+			ui.button{key = "new", disabled = not p.local_user, icon = "plus", label = st.new and "Cancel" or "New", bg = "pop", border = "line", h = 30, pad = {0, 10}, on_press = ui.intent("new", {crew = st.kind == "subagents"})}),
 		not p.settings and N(ui.row, {key = "scope", gap = 5, wrap = true},
 			p.project and chip("project", "Workspace", project ~= nil, ui.intent("scope", {scope = "project"})),
 			chip("global", "Library", not project, ui.intent("scope", {scope = "global"})),
@@ -577,7 +577,7 @@ return ui.component{
 		return {items = items, error = c.error, caps = t.caps or {}, adapters = t.adapters or {}, defs = defs, review = review,
 			compare = t.compare or {}, undo = t.undo or {}, exts = exts, docks = (v.workspaces or {}).docks or {}, projects = (v.workspaces or {}).items or {},
 			project = project, shared = (t.instructions or {}).shared or {}, local_user = local_user, edit_path = ((reply.data or {}).edit or {}).path,
-			web = (v.client or {}).platform == "web", settings = settings, inventory = (v.status or {}).left_tab == "inventory" and not settings,
+			web = not local_user, manage = s.can_manage_tools ~= false, host = (v.status or {}).host_name or "Deckhand host", settings = settings, inventory = (v.status or {}).left_tab == "inventory" and not settings,
 			machines = (v.workspaces or {}).machines or {}, session = (v.tabs or {}).session_title or ""}
 	end,
 	render = function(p, st, ctx)

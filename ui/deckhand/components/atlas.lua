@@ -148,6 +148,7 @@ end
 
 local function memory(p, st)
 	local m, web = p.memory, p.web
+	local enabled = m.atlas_learns == true and not m.learning_paused
 	local page, err = reply(p, st, "memory_list")
 	local notes, seen = {}, {}
 	for _, list in ipairs({m.recent or {}, page and page.items or {}}) do
@@ -160,9 +161,11 @@ local function memory(p, st)
 	local caps = m.capacities or {}
 	return N(ui.column, {key = "memory", gap = 8, role = "region", label = "Memory"},
 		N(ui.row, {key = "switches", gap = 8, wrap = true},
-			ui.toggle{key = "recall", label = "Prompt recall", on = m.prompt_recall, disabled = web, on_toggle = deck.act("set_prompt_recall", {on = not m.prompt_recall})},
+			ui.toggle{key = "agent-memory", label = "Agent memory", on = enabled, disabled = web, on_toggle = deck.act("set_atlas_learns", {on = not enabled})},
+			ui.toggle{key = "recall", label = "Prompt recall", on = m.prompt_recall, disabled = web or not enabled, on_toggle = deck.act("set_prompt_recall", {on = not m.prompt_recall})},
 			ui.toggle{key = "cross", label = "Cross-project search", on = m.cross_project, disabled = web, on_toggle = deck.act("set_memory_cross_project", {on = not m.cross_project})},
-			here_only(web)),
+			web and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "muted"}),
+		not enabled and ui.text{key = "recall-hint", "Turn on Agent memory to use prompt recall.", tone = "waiting", wrap = true},
 		ui.text{key = "stats", (m.total or 0) .. " notes · USER.md " .. (caps.user_used or 0) .. "/" .. (caps.user_cap or 0) .. " · MEMORY.md " .. (caps.memory_used or 0) .. "/" .. (caps.memory_cap or 0)
 			.. " · transcripts kept " .. ((m.fts_retention_days or 0) == 0 and "forever" or (m.fts_retention_days .. " days")), tone = "muted", wrap = true},
 		N(ui.row, {key = "index", gap = 6, wrap = true, align = "center"},

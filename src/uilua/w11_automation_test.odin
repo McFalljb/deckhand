@@ -304,6 +304,9 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_sent(t, &h, "ledger_undo", `"change_id":77`)
 	// Memory
 	w11_tap(t, &h, D, A, "section:memory")
+	testing.expect(t, .Disabled in tr.nodes[w11_first(tr, "recall")].flags && w11_first(tr, "recall-hint") != 0, "recall requires Agent memory")
+	w11_tap(t, &h, D, "memory", "agent-memory", "toggle")
+	w11_sent(t, &h, "set_atlas_learns", `"on":true`)
 	testing.expect(t, w11_first(&h.profiles[D].tree, "note:mem_1") != 0 && w11_first(&h.profiles[D].tree, "note:mem_2") != 0, "the newest notes")
 	w11_tap(t, &h, D, "note:mem_1", "lock")
 	w11_sent(t, &h, "memory_curate", `"op":"lock"`, `"id":"mem_1"`, `"version":3`)
@@ -338,7 +341,7 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_sent(t, &h, "set_left_tab", `"tab":"inventory"`)
 	w11_tap(t, &h, D, A, "jobs_link")
 	w11_sent(t, &h, "set_left_tab", `"tab":"all_jobs"`)
-	testing.expect(t, w11_effects_known(t, &h, cmds) == 14, "every command sent is the core's")
+	testing.expect(t, w11_effects_known(t, &h, cmds) == 15, "every command sent is the core's")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 
 	// no Atlas tab: Start Atlas

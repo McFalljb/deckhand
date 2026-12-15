@@ -1521,3 +1521,67 @@ search_chats_scope :: proc(t: ^testing.T) {
 	memory_sync_tick()
 	testing.expect_value(t, completed, 1)
 }
+
+// The launch matrix counts resolved tools, not installed definitions. Tab evidence is
+// distinct from configured defaults; even a local shared view never receives flags.
+@(test)
+ui_settings_harness_matrix :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	home := tk_dir(t, "settings-matrix")
+	tk_env(t, "HOME", home)
+	tk_env(t, "DECKHAND_DATA_DIR", fmt.tprintf("%s/data", home))
+	tk_env(t, "PATH", "/usr/bin:/bin")
+	state.settings.harness_flags[.Pi] = "--model PRIVATE_DEFAULT --offline --thinking high"
+	for tc in ([]struct {h: Harness, flags: string}{
+		{.Pi, "--model demo:high --offline"}, {.Claude, "--model=demo --effort high"},
+		{.Codex, `-mdemo -c 'model_reasoning_effort="high"'`}, {.Agy, "--model demo --effort high"}, {.Copilot, "--model demo --reasoning-effort high"},
+	}) {
+		args, _ := flags_split(tc.flags)
+		count, model, thinking := harness_flag_summary(tc.h, args)
+		testing.expectf(t, count == 2 && model == "demo" && thinking == "high", "%v: model and thinking", tc.h)
+	}
+	cp := ui_control_plane_gather(atlas = false, settings = false)
+	s := uvt_state()
+	s.open_sessions[0].active_tab = 100
+	for &h in cp.harnesses {
+		for kind in Cap_Kind {
+			row, _ := harness_caps_row(h.id, kind)
+			if row.ops & {.Local_Activate, .Session_Select} == {} do testing.expect_value(t, h.global_tools[kind], 0)
+		}
+		if h.id == "pi" || h.id == "claude" do testing.expect_value(t, h.global_tools[.Subagents], len(SUBAGENT_ROLES))
+	}
+	for web in ([]bool{false, true}) {
+		text, _ := ui_view_json(&state, "settings", {web = web}, &cp)
+		for field in ([]string{`"flag_count":3`, `"instruction_mode":"inherit"`, `"global_tools":{"skills":`, `"subagents":`, `"extensions":`, `"mcp":`}) do testing.expect(t, strings.contains(text, field), field)
+		testing.expect(t, !strings.contains(text, "PRIVATE_DEFAULT"))
+		testing.expect(t, strings.contains(text, fmt.tprintf(`"can_manage_tools":%v`, !web)))
+		for h in Harness do testing.expect(t, strings.contains(text, fmt.tprintf(`"id":"%s"`, enum_wire_name(h))))
+	}
+	for web in ([]bool{false, true}) {
+		c := uvt_cp()
+		c.applied = uv_applied_evidence(&c)
+		s.open_sessions[0].active_tab = 100
+		for sel in ([]string{"settings", "tabs", "tools"}) {
+			start := time.tick_now()
+			for _ in 0..<100 {
+				runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+				ui_view_json(&s, sel, {web = web}, &c)
+			}
+			fmt.printfln("PERF settings %s web=%v %.3f us/view", sel, web, time.duration_microseconds(time.tick_since(start))/100)
+		}
+		tabs, _ := ui_view_json(&s, "tabs", {web = web}, &c)
+		for field in ([]string{`"applied":{"tab":100`, `"model":"anthropic/opus"`, `"evidence":"stale"`, `"name":"AGENTS.md","source":"project"`, `"name":"review","source":"project"`}) do testing.expect(t, strings.contains(tabs, field), field)
+		s.open_sessions[0].active_tab = 101
+		other, _ := ui_view_json(&s, "tabs", {web = web}, &c)
+		testing.expect(t, !strings.contains(other, `"applied"`), "a shell never inherits another tab's evidence")
+		c.harness, c.harnesses[1].id = "codex", "codex"
+		c.harnesses[1].account_dirs = uvt_slice([]string{"", "/Users/someone/secret-path/.codex"})
+		c.applied = uv_applied_evidence(&c)
+		s.open_sessions[0].active_tab = 104
+		k := &s.open_sessions[0].tabs[3].kind.(Claude_Tab)
+		k.args = uvt_slice([]string{"--model", "private-override"})
+		codex, _ := ui_view_json(&s, "tabs", {web = web}, &c)
+		testing.expect(t, strings.contains(codex, `"overrides":1,"account":"work"`) && !strings.contains(codex, "private-override"))
+		if web do testing.expect(t, !strings.contains(codex, "secret-path"))
+	}
+}

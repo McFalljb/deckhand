@@ -339,7 +339,14 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "control:machine_add", "press", "", `"action":"machine_add"`, `"target":"dev@build"`)
 			section(t, &h, p, "harnesses")
 			waveb_fire(t, &h, p, "sub:skills")
-			waveb_fire(t, &h, p, "verify:check", "press", "", `"action":"skill_verify"`, `"name":"check"`)
+			waveb_fire(t, &h, p, "sync-assets")
+			testing.expect_value(t, len(h.effects), 0)
+			waveb_fire(t, &h, p, "confirm-sync", "press", "", `"action":"skills_trust_all"`)
+			waveb_fire(t, &h, p, "verify:check", "press", "", `"action":"skill_verify"`, `"name":"check"`, `"project_root":"/repo/harbor"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"command":"skill_verify","ok":true,"data":{"name":"check","checks":[["./test"]],"checks_digest":"verified"}}}`))
+			host_update(&h)
+			waveb_fire(t, &h, p, "run-checks", "press", "", `"action":"skill_verify"`, `"confirm_digest":"verified"`, `"run_checks":true`)
 			waveb_fire(t, &h, p, "actions/remove")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "cancel")
@@ -548,5 +555,65 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "CLAUDE.md/edit", "press", "", `"action":"open_file"`, `"path":"/host/Harbor/CLAUDE.md"`, `"background":true`)
 		}
 		testing.expectf(t, !h.profiles[p].recovery && len(tr.diags) == 0, "%v", h.diags[:])
+	}
+}
+
+@(test)
+settings_matrix_and_applied :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	for platform in ([]string{"macos", "web"}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone(platform)
+		h.view_rev = 1
+		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings","active_tab":7,"current_session":5,"host_name":"Studio"}`))
+		assert(host_set_view(&h, "settings", `{"items":[{"id":"prompt_recall_enabled","label":"Only-when-relevant notes","kind":"switch","section":"atlas","command":"set_prompt_recall","value":true}],"safety":{"atlas_learns":false},"harnesses":[{"id":"pi","name":"pi","installed":true,"version":"2.1","instruction_mode":"append","flag_count":2,"global_tools":{"skills":3},"project_tools":{"skills":1}}]}`))
+		assert(host_set_view(&h, "window", `{"default_flags":{"pi":"--model PRIVATE --thinking high"},"flag_defaults":{"pi":{"model":"PRIVATE","thinking":"high"}}}`))
+		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"}}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		p :: PROFILE_DESKTOP
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		waveb_fire(t, &h, p, "section:atlas")
+		i := waveb_find(tr, "control:prompt_recall_enabled")
+		testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && waveb_find(tr, "recall-hint") != 0, "saved recall is dormant without Agent memory")
+		waveb_fire(t, &h, p, "section:safety")
+		waveb_fire(t, &h, p, "sub:mods")
+		for key in ([]string{"mod-check", "restart-mods"}) {
+			n := waveb_find(tr, key)
+			testing.expectf(t, n != 0 && (.Disabled in tr.nodes[n].flags) == (platform == "web"), "%s: %s", platform, key)
+		}
+		if platform == "macos" {
+			waveb_fire(t, &h, p, "mod-check", "press", "", `"action":"mod_check"`)
+			waveb_fire(t, &h, p, "restart-mods")
+			testing.expect_value(t, len(h.effects), 0)
+			waveb_fire(t, &h, p, "confirm-restart", "press", "", `"action":"restart_without_mods"`)
+		}
+		waveb_fire(t, &h, p, "section:harnesses")
+		for key in ([]string{"matrix", "default_model", "default_thinking", "instruction_mode", "edit:default_flags", "edit:skills"}) do testing.expectf(t, waveb_find(tr, key) != 0, "%s: %s", platform, key)
+		testing.expect(t, has(texts_in(tr, "skills", "value"), "3 global · 1 here"))
+		testing.expect(t, has(texts_in(tr, "default_model", "value"), "PRIVATE") == (platform == "macos"))
+		mode := waveb_find(tr, "mode:append")
+		testing.expect(t, mode != 0 && .Selected in tr.nodes[mode].flags && (.Disabled in tr.nodes[mode].flags) == (platform == "web"))
+		if platform == "macos" do waveb_fire(t, &h, p, "mode:replace", "press", "", `"action":"instructions_set"`, `"target":"pi"`, `"mode":"replace"`)
+		else do testing.expect(t, has(texts_in(tr, "matrix", "here"), "Edit at your Mac · Studio"))
+		h.view_rev += 1
+		assert(host_set_view(&h, "status", `{"active_tab":7,"current_session":5,"host_name":"Studio"}`))
+		assert(host_set_view(&h, "tabs", `{"applied":{"tab":7,"harness":"pi","model":"reported","flag_count":2,"evidence":"stale","instructions":[{"name":"AGENTS.md","source":"project"}],"skills":[{"name":"review","source":"global"}]}}`))
+		host_update(&h)
+		waveb_fire(t, &h, p, "applied")
+		for key in ([]string{"applied-dialog", "layer:1", "skill:1", "edit-flags"}) do testing.expectf(t, waveb_find(tr, key) != 0, "%s", key)
+		if platform == "macos" do waveb_fire(t, &h, p, "edit-flags", "press", "", `"widget":"settings:pi_default_flags"`)
+		else do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "edit-flags")].flags)
+		h.view_rev += 1
+		assert(host_set_view(&h, "status", `{"active_tab":8,"current_session":5}`))
+		host_update(&h)
+		testing.expect_value(t, waveb_find(tr, "applied-dialog"), 0)
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}
 }

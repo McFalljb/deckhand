@@ -716,6 +716,20 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 		core.json_quote(&b, s.settings.harness_flags[h])
 	}
 	strings.write_byte(&b, '}')
+	if core.ui_focus_widget(s.focus_widget) == "settings" || s.layout.left_tab == .Project_Settings {
+		strings.write_string(&b, `,"flag_defaults":{`)
+		for h, i in core.Harness {
+			if i > 0 do strings.write_byte(&b, ',')
+			args, _ := core.flags_split(s.settings.harness_flags[h])
+			_, model, thinking := core.harness_flag_summary(h, args)
+			fmt.sbprintf(&b, `"%s":{{"model":`, core.enum_wire_name(h))
+			core.json_quote(&b, model)
+			strings.write_string(&b, `,"thinking":`)
+			core.json_quote(&b, thinking)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_byte(&b, '}')
+	}
 	if s.focus_widget == "setup" || core.ui_focus_widget(s.focus_widget) == "settings" {
 		field :: proc(b: ^strings.Builder, key, value: string) {
 			strings.write_string(b, key)

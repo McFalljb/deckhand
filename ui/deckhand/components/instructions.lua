@@ -63,9 +63,9 @@ local function file_card(key, title, file, local_user, scope, seq)
 		ui.icon{key = "icon", name = "file_doc", fg = "hi"},
 		ui.column{key = "title", w = "grow", gap = 4,
 			ui.text{key = "name", title, weight = "semibold", wrap = true},
-			ui.text{key = "path", display ~= "" and display or ((file.name or "") ~= "" and file.name or "Set the main folder in Settings first"), tone = "muted", clip = true}},
-		local_user and available and ui.button{key = "edit", label = "Edit here →", h = 29, pad = {0, 8}, bg = "pop", border = "line",
-			on_press = ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq})} or false}
+			ui.text{key = "path", display ~= "" and display or ((file.name or "") ~= "" and file.name or not local_user and scope or "Set the main folder in Settings first"), tone = "muted", clip = true}},
+		(not local_user or available) and ui.button{key = "edit", disabled = not local_user, label = "Edit here →", h = 29, pad = {0, 8}, bg = "pop", border = "line",
+			on_press = local_user and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq}) or nil} or false}
 end
 
 local function editor(p, st, file, compact)
@@ -185,6 +185,7 @@ local function body(p, st, ctx)
 	end
 	return N(ui.column, {key = "instructions", gap = 13, role = "region", label = "Shared instructions"},
 		ui.text{key = "intro", "Write the common rules once. Add only what a project or harness does differently.", tone = "secondary", wrap = true},
+		not p.local_user and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "muted", wrap = true},
 		ui.text{key = "shared-label", "SHARED BY PI, CLAUDE CODE, CODEX, ANTIGRAVITY AND COPILOT", tone = "muted", pad = {14, 0, 0, 0}, weight = "medium"},
 		file_card("shared", "Shared AGENTS.md", p.shared, p.local_user, "Global", p.seq),
 		p.project and ui.text{key = "project-label", (p.project.label or "Project"):upper(), tone = "muted", pad = {14, 0, 0, 0}, weight = "medium"},
@@ -199,12 +200,12 @@ local function body(p, st, ctx)
 				ui.text{key = "title", "What " .. name .. " will receive", weight = "semibold", w = "grow", wrap = true},
 				p.local_user and ui.button{key = "preview", label = "Preview", on_press = deck.act("instruction_plan", {project_id = project, harness = harness})} or false},
 			preview and preview ~= "" and ui.markdown{key = "text", src = preview} or false, plan_card(plan)},
-		layers.harness_addition and (layers.harness_addition.path or "") ~= "" and p.local_user and HARNESS_NAMES[harness] and ui.row{key = "mode", gap = 5, wrap = true,
-			ui.button{key = "inherit", label = "Inherit", on_press = deck.act("instructions_set", {target = harness, mode = "inherit"})},
-			ui.button{key = "append", label = "Append", on_press = deck.act("instructions_set", {target = harness, mode = "append"})},
-			ui.button{key = "replace", label = "Replace", on_press = deck.act("instructions_set", {target = harness, mode = "replace"})}},
+		layers.harness_addition and HARNESS_NAMES[harness] and ui.row{key = "mode", gap = 5, wrap = true,
+			ui.button{key = "inherit", label = "Inherit", selected = plan.mode == "inherit", disabled = not p.local_user, on_press = deck.act("instructions_set", {target = harness, mode = "inherit"})},
+			ui.button{key = "append", label = "Append", selected = plan.mode == "append", disabled = not p.local_user, on_press = deck.act("instructions_set", {target = harness, mode = "append"})},
+			ui.button{key = "replace", label = "Replace", selected = plan.mode == "replace", disabled = not p.local_user, on_press = deck.act("instructions_set", {target = harness, mode = "replace"})}},
 		#adopt > 0 and ui.column{key = "adoptions", gap = 4, table.unpack(adopt)},
-		ui.button{key = "apply", h = 29, label = "Apply to every harness", fg = "hi", bg = "sel", on_press = deck.act("instruction_plan", {project_id = project, apply = true})},
+		ui.button{key = "apply", h = 29, label = "Apply to every harness", disabled = not p.local_user, fg = "hi", bg = "sel", on_press = deck.act("instruction_plan", {project_id = project, apply = true})},
 		#unsupported > 0 and ui.text{key = "unsupported", "No instruction support: " .. table.concat(unsupported, ", "), tone = "muted", wrap = true},
 		table.unpack(cards))
 end
@@ -231,7 +232,7 @@ return ui.component{
 		if reply.command == "instructions_finish" and reply.ok then finished = {seq = seq, doc = (reply.data or {}).doc_id} end
 		if reply.command ~= "instruction_plan" and reply.command ~= "doc_open" and reply.command ~= "instructions_adopt" and reply.command ~= "open_file" and reply.command ~= "instructions_finish" and reply.command ~= "create_file" then reply = {} end
 		return {shared = ins.shared or {}, project_files = local_user and ins.project_files or {}, plans = ins.plans or {}, unsupported = ins.unsupported or {},
-			origin = origin, seq = seq, finished = finished, docs = (v.docs or {}).open or {},
+			host = status.host_name or "Deckhand host", origin = origin, seq = seq, finished = finished, docs = (v.docs or {}).open or {},
 			project = type(t.project) == "table" and t.project or nil, local_user = local_user, reply = reply}
 	end,
 	render = body, compact = body,

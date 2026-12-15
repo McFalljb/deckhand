@@ -385,20 +385,21 @@ local function view(p, st, compact)
 		local session = r.group == "Session"
 		local detail = (r.detail or "") ~= "" and r.detail or nil
 		local path = r.group == "Project" or r.group == "File" or r.group == "Folder"
-		rows[#rows + 1] = k.menu_item{key = r.key, w = "grow", pad = {4, 8}, gap = 8, selected = selected, disabled = r.disabled,
-			label = r.label, hide_label = true, icon = r.icon, on_press = not r.disabled and run(r) or nil,
+		local second = detail and (session or path)
+		rows[#rows + 1] = k.button{key = r.key, role = "menuitem", w = "grow", min_h = second and (compact and 56 or 48) or nil, intent = "quiet", justify = "start", selected = selected, disabled = r.disabled,
+			label = session and detail and r.label .. " · " .. detail or r.label, hide_label = true, icon = r.icon, on_press = not r.disabled and run(r) or nil,
 			ui.column{key = "copy", gap = 4, w = "grow",
 				ui.text{key = "title", r.label, clip = true, elide = "end", weight = "medium"},
-				detail and (session or path) and ui.text{key = "detail", detail, clip = true, elide = path and "middle" or "end",
+				second and ui.text{key = "detail", detail, clip = true, elide = path and "middle" or "end",
 					tone = session and "default" or "secondary", fg = session and "text_secondary" or nil} or false},
-			detail and not session and not path and ui.text{key = "detail", detail, max_w = 156, clip = true, tone = "secondary"} or false,
+			detail and not second and ui.text{key = "detail", detail, max_w = 156, clip = true, tone = "secondary"} or false,
 			ui.text{key = "type", session and (r.disabled and "Missing" or r.act.action == "open_session" and "Resume" or "Open") or r.group, tone = "secondary"}}
 	end
 	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 8, role = "region",
 		ui.field{key = "query", label = p.files_only and "Search files" or "Quick switch", icon = "search", value = st.query, placeholder = p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", min_h = 32, bg = "bg_field", border = "line_strong",
 			on_change = ui.intent("query", {find = p.find, root = p.web and p.root or nil, seq = p.reply.seq, web_result = p.web and p.root and "find_files" or nil}), on_submit = first and run(first) or nil,
 			on_toggle = p.web and ui.intent("close") or nil},
-		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 340 or 420, gap = 1, table.unpack(rows)}
+		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 288 or 360, gap = 1, table.unpack(rows)}
 			or k.feedback{key = "empty", kind = searching and "loading" or "no_matches", label = searching and "Searching project files…" or "No matching results",
 				action = not searching and st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = "", find = p.find, root = p.web and p.root or nil})} or false},
 		pages > 1 and k.toolbar{key = "pages", label = "Result pages",

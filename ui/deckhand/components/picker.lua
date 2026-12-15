@@ -85,9 +85,9 @@ local function project_list(p, st, compact)
 		local x = list[i]
 		local active = chosen == x
 		local menu = not x.remote and ui.intent("menu", {project = x.id}) or nil
-		rows[#rows + 1] = ui.row{key = "row:" .. x.id, align = "center", gap = 4,
-			k.list_row{key = "project:" .. x.id, label = x.name, selected = active,
-				secondary = x.path ~= "" and x.path or x.branch, secondary_elide = "middle", meta = x.host,
+		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", align = "center", gap = 4,
+			k.list_row{key = "project:" .. x.id, label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
+				secondary = x.path ~= "" and x.path or x.branch, secondary_elide = "middle",
 				status = x.missing and k.status{key = "missing", state = "error", label = "Missing"} or nil,
 				on_context = menu, disabled = x.missing, on_press = not x.missing and ui.intent("project", {id = x.id}) or nil},
 			menu and k.icon_button{key = "more:" .. x.id, icon = "more", label = "More actions for " .. x.name, on_press = menu} or false,
@@ -100,11 +100,12 @@ local function project_list(p, st, compact)
 	end
 	pills[4], pills[5] = ui.spacer{key = "gap", w = "grow"}, ui.text{key = "count", tostring(#list), tone = "secondary"}
 	pills[6] = k.button{key = "history", label = "History", intent = "quiet", selected = st.history, on_press = ui.intent("history")}
-	pills[7] = k.icon_button{key = "sort", icon = "sort", label = "Sort projects: " .. (p.project_sort or "recent"), on_press = ui.intent("menu", {sort = true})}
-	local filter = ui.field{key = "filter", label = "Find a project", icon = "search", value = st.filter, placeholder = "Project, branch or machine", min_h = 32, bg = "bg_field", border = "line_strong",
+	local sort = k.icon_button{key = "sort", icon = "sort", label = "Sort projects: " .. (p.project_sort or "recent"), on_press = ui.intent("menu", {sort = true})}
+	if not compact then pills[7] = sort end
+	local filter = ui.field{key = "filter", w = "grow", label = "Find a project", focus_order = 1, icon = "search", value = st.filter, placeholder = "Project, branch or machine", min_h = 32, bg = "bg_field", border = "line_strong",
 		on_change = ui.intent("filter"), on_submit = chosen and ui.intent("project", {id = chosen.id}) or nil}
-	return chosen, ui.focus_group{key = "projects", nav = "vertical", w = compact and "grow" or "40%", h = compact and "fit" or "grow", pad = 12, gap = 8, bg = "bg_sidebar",
-		filter, k.toolbar{key = "filters", label = "Filter projects", table.unpack(pills)}, controls,
+	return chosen, ui.focus_group{key = "projects", nav = "vertical", w = compact and "grow" or "40%", h = compact and "fit" or "grow", pad = compact and 4 or 12, gap = 8, bg = "bg_sidebar",
+		compact and ui.row{key = "search", gap = 4, filter, sort} or filter, k.toolbar{key = "filters", label = "Filter projects", table.unpack(pills)}, controls,
 		#rows > 0 and ui.scroll{key = "list", grow = not compact and 1 or nil, max_h = compact and 168 or nil, gap = 4, table.unpack(rows)}
 			or k.feedback{key = "no_projects", label = "No matching projects", action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}}}, filter
 end
@@ -138,7 +139,7 @@ local function launch(p, st, pr, n, compact)
 		if not tab and not pr.remote and template.harness == id then
 			if p.templates_allowed and st.preset_project == pr.id and template.id == st.preset then preset = template.id end
 			presets[#presets + 1] = k.button{key = "preset:" .. template.id, label = template.name, intent = "quiet", selected = preset == template.id, disabled = not p.templates_allowed,
-				on_press = ui.intent("preset", {id = template.id, selected = preset == template.id, project = pr.id})}
+				on_press = p.templates_allowed and ui.intent("preset", {id = template.id, selected = preset == template.id, project = pr.id}) or nil}
 		end
 	end
 	local creating = st.creating or (p.create and st.creating == nil) or requested ~= ""
@@ -172,7 +173,7 @@ local function launch(p, st, pr, n, compact)
 	local verb = tab and "New " .. NAMES[id] .. " tab" or "Start " .. NAMES[id] .. " in " .. pr.name
 	if not tab and (pr.remote or p.duplicates[pr.name]) then verb = verb .. " · " .. pr.host:gsub("^on ", "") end
 	return ui.column{key = "launch", w = "grow", h = "grow",
-		ui.scroll{key = "options", grow = 1, pad = 16, gap = 12,
+		ui.scroll{key = "options", grow = 1, pad = compact and 4 or 16, gap = 12,
 			p.compact_list or false, destination(pr, compact),
 			ui.separator{key = "divider"},
 			ui.column{key = "agent", gap = 4, ui.text{key = "label", "Harness"},
@@ -189,11 +190,12 @@ local function launch(p, st, pr, n, compact)
 				k.toolbar{key = "presets", label = "Setup templates", table.unpack(presets)},
 				k.button{key = "apply_setup", label = "Apply setup to project", disabled = not preset,
 					on_press = preset and deck.act("setup_template_apply", {template_id = preset, project_id = pr.id, mode = "pinned"}) or nil},
-				not p.templates_allowed and ui.text{key = "host", "Change project tools" .. p.note, tone = "secondary", wrap = true} or false} or false},
+				not p.templates_allowed and ui.text{key = "host", "Change project tools" .. p.note:gsub("^ · ", " "), tone = "secondary", wrap = true} or false} or false},
 		ui.separator{key = "footer_line"},
-		k.toolbar{key = "actions", label = "Launch", justify = "end", pad = 12,
+		k.toolbar{key = "actions", label = "Launch", justify = "end", pad = compact and {8, 0} or 12,
 			k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = cancel},
-			k.button{key = "start", label = verb, intent = "primary", disabled = not enabled, on_press = start, clip = true}}}
+			k.button{key = "start", label = verb, intent = "primary", w = compact and "grow" or "fit", max_w = 360, disabled = not enabled, on_press = start,
+				hide_label = compact, clip = not compact, compact and ui.text{key = "verb", verb, weight = "semibold", tone = "on_accent", wrap = true} or false}}}
 end
 
 local function detail(p, st, pr, compact)
@@ -213,7 +215,7 @@ local function detail(p, st, pr, compact)
 		if not x.gone then first = first or finish(act, opts) end
 		local menu = not pr.all and not pr.remote and not x.gone and (not open or (x.pi_session_id or "") ~= "") and ui.intent("menu", {project = pr.id, session = x.id, open = open}) or nil
 		local key = (open and "open:" or "resume:") .. x.id
-		rows[#rows + 1] = ui.row{key = "row:" .. key, gap = 4,
+		rows[#rows + 1] = ui.row{key = "row:" .. key, w = "grow", gap = 4,
 			k.list_row{key = key, label = title, icon = open and "chat" or "clock", secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
 				status = open and status and k.status{key = "status", state = status} or nil, on_context = menu, disabled = x.gone, on_press = not x.gone and finish(act, opts) or nil},
 			menu and k.icon_button{key = "more", icon = "more", label = "More actions for " .. title, on_press = menu} or false}
@@ -454,7 +456,7 @@ return ui.component{
 	id = "deckhand.picker",
 	state = {schema = 1, defaults = defaults, persist = {"last"},
 		retain = {"scope", "filter", "project", "project_page", "session_filter", "session_page", "creating", "consumed",
-			"harness", "account", "preset", "flags_open", "flags"}},
+			"harness", "account", "preset", "preset_project", "flags_open", "flags"}},
 	-- Keep the view lazy until the placement and its state are known. A
 	-- dismissed Bridge menu leaves only an inert node, with no subscriptions.
 	select = function(v) return v end,
@@ -480,7 +482,7 @@ return ui.component{
 			request = request and r or {}, session = status.current_session or ss.current or 0,
 			templates = (st.creating or request or ctx.placement == "new_session" or ctx.placement == "choose") and ((v.tools or {}).templates or {}).items or {},
 			open = ss.open or {}, history = {}, project_sort = ws.sort, sort = ss.sort, show_hidden = ss.show_hidden,
-			templates_allowed = (v.settings or {}).can_manage_tools ~= false, allowed = ws.allowed or {},
+			templates_allowed = (v.settings or {}).can_manage_tools == true, allowed = ws.allowed or {},
 			note = " · at your Mac · " .. (status.host_name or ws.host or "Deckhand host"), agent = ss.agent_name or "Atlas", reply = reply.command == "session_info" and reply or {}}
 		local machines, branches, names = {}, library.branches or {}, {}
 		local active_branches = {}

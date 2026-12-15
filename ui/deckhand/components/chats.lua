@@ -148,7 +148,7 @@ local function view(p, st, ctx)
 				sid and sid ~= "" and k.menu_item{key = "hide", label = x.hidden and "Show" or "Hide", on_press = ui.intent("menu", {act = deck.act("set_hidden", {pi_session_id = sid, hidden = not x.hidden})})} or false,
 				open and k.menu_item{key = "close", label = "Close chat", on_press = ui.intent("menu", {act = deck.act("close_session", {session = x.id})})} or false}
 		end
-		rows[#rows + 1] = ui.row{key = "row:" .. x.id, gap = 4, align = "center",
+		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", gap = 4, align = "center",
 			k.list_row{key = (open and "open:" or "resume:") .. x.id, label = title, icon = open and "chat" or "clock",
 				secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
 				status = open and status and k.status{key = "status", state = status} or nil,

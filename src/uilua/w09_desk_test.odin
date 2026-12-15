@@ -1000,9 +1000,10 @@ w09_library_web :: proc(t: ^testing.T) {
 		delete(h.platform)
 		h.platform = strings.clone("web")
 		h.view_rev = 1
+		host_set_view(&h, "client", `{"platform":"web","caps":{"local_window":false}}`)
 		host_set_view(&h, "workspaces", `{"selected":8,"items":[{"id":8,"group":"chats","label":"Research","cwd":"/Users/test/Notes/chats"}]}`)
 		host_set_view(&h, "tools", `{"templates":{"items":[{"id":"coding","name":"Coding setup","harness":"claude"}]}}`)
-		host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":false},{"id":"claude","installed":true,"accounts":["default","personal"]},{"id":"codex","installed":true}]}`)
+		host_set_view(&h, "settings", `{"can_manage_tools":false,"harnesses":[{"id":"pi","installed":false},{"id":"claude","installed":true,"accounts":["default","personal"]},{"id":"codex","installed":true}]}`)
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
@@ -1030,9 +1031,10 @@ w09_library_web :: proc(t: ^testing.T) {
 		w9_focus(&h, "picker")
 		testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.picker", "project:2")].flags && w9_path(tr, "deckhand.picker", "project:8") == 0)
 		w9_fire(t, &h, p, "press", "", "deckhand.picker", "create")
-		w9_fire(t, &h, p, "press", "", "deckhand.picker", "preset:coding")
-		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "apply_setup")
-		testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"setup_template_apply"`, `"project_id":2`))
+		for key in ([]string{"preset:coding", "apply_setup"}) {
+			i := w9_path(tr, "deckhand.picker", key)
+			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && tr.nodes[i].events[.Press] == 0, "project setup requires the host")
+		}
 		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
 		testing.expectf(t, w9_effect(e, `"action":"select_project"`, `"project_id":2`) && !w9_effect(e, `"action":"setup_template_apply"`) &&
 			w9_effect(e, `"action":"new_claude_session"`, `"project_id":2`, `"harness":"claude"`), "%v", e)

@@ -2718,6 +2718,23 @@ ui_bridge_answer_dialog :: proc(b: ^UI_Host_Bridge) -> ^uiir.Node {
 	return n
 }
 
+// New-tab shortcuts can leave plain Settings but never a form or a covering dialog.
+ui_bridge_can_leave_settings :: proc(b: ^UI_Host_Bridge) -> bool {
+	if b == nil do return true
+	s := &b.tree_state
+	if s.tree == nil || s.top_modal == 0 || s.popup != 0 || len(s.marked) != 0 do return false
+	n := &s.tree.nodes[uit_index(s.tree, s.top_modal)]
+	if !uit_trusted(s.tree, n) || uiir.str_get(s.tree, n.key) != "deckhand.settings" || .No_Dismiss in n.flags do return false
+	for id, it in s.items do if it.modal == s.top_modal {
+		field := &s.tree.nodes[it.index]
+		if field.kind == .Field && uiir.str_get(s.tree, field.key) != "search" {
+			text, _, dirty := ui_tree_field(s, id)
+			if dirty || text != "" do return false
+		}
+	}
+	return true
+}
+
 // The keys the tree leaves stay out of the panes: a Lua dialog covers them (by its focus: the
 // palette, New Session, Fleet, Usage, the bell, Settings…), or Atlas's page stands in for them
 // (ui/deckhand/root.lua) and the terminal the keys would go to (ui_bridge_key_tab) is not on

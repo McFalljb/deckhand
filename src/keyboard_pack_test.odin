@@ -412,3 +412,24 @@ closed_tabs_not_machine_pages :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(closed_tabs), 1)
 	if len(closed_tabs) == 1 do testing.expect_value(t, closed_tabs[0].what, "http://localhost:3000/")
 }
+
+// The new shell takes the keyboard from plain Settings, not from a pending decision.
+@(test)
+new_tab_settings_focus :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	kp_reset()
+	defer kp_reset()
+	kp_session(100, "/tmp")
+	state.current_session = 100
+	core.run_command(core.Set_Focus{widget = "settings"}, KP_UI)
+	append(&state.pending_confirmations, core.Pending_Confirmation{summary = "Confirm"})
+	e := sapp.Event{type = .KEY_DOWN, key_code = .T, modifiers = sapp.MODIFIER_SUPER}
+	event(&e)
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "settings")
+	clear(&state.pending_confirmations)
+	event(&e)
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "")
+	testing.expect_value(t, len(core.cur().tabs), 2)
+}

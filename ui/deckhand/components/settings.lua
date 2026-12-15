@@ -701,9 +701,9 @@ local function subfolder(p, f)
 	local name = previous and "Old main folder" or title(f.id)
 	local detail = previous and "Nothing moved" or (f.custom and "Custom" or "Default")
 	return N(p.compact and ui.column or ui.row, {key = "path:" .. f.id, gap = 8, pad = {12, 0}, align = not p.compact and "center" or nil},
-		ui.column{key = "head", gap = 4, w = "grow",
+		ui.column{key = "head", gap = 4, w = "grow", clip = true,
 			ui.row{key = "title", gap = 8, ui.text{key = "name", name, weight = "semibold"}, ui.badge{key = "status", detail, tone = "secondary"}},
-			ui.text{key = "path", f.path ~= "" and f.path or "No main folder", tone = "secondary", wrap = true}},
+			ui.text{key = "path", f.path ~= "" and f.path or "No main folder", tone = "secondary", elide = "middle"}},
 		N(ui.row, {key = "actions", gap = 8, wrap = true},
 			f.reveal and k.button{key = "reveal:" .. f.id, label = "Reveal", on_press = deck.act("reveal_in_finder", {path = f.path})},
 			f.custom and k.button{key = "reset:" .. f.id, label = "Reset", on_press = deck.act("set_folder", {kind = f.id, path = ""})},

@@ -111,9 +111,11 @@ The palette (⌘K), **New…** (⌘N; ⇧⌘N starts a project session), **Fleet
 **Edit UI** open as dialogs over the window. On the Mac, text wraps to the popup’s width as
 soon as it opens. To close the top popup, click outside it, click
 **×** (**Close**), or press **Esc**. Forms that protect a draft omit the × and ignore outside
-clicks. ⌘T opens a shell tab in the session on screen. On macOS the window's traffic
+clicks. ⌘T opens a shell tab in the session on screen. New-tab shortcuts close Settings first,
+except when a form has unsaved input or a decision is pending. Finish or cancel it first.
+On macOS the window's traffic
 lights sit to the left of **The Bridge** in the header.
-Hover any button to see its name and shortcut.
+Rest the pointer on a control for half a second to see its tooltip. Keyboard focus shows it immediately.
 
 In **Tools**, choose **Workspace** to manage the selected project's tools or **Library** for
 shared defaults. Search by name, owner or tool ID and filter by kind or harness. In a workspace,

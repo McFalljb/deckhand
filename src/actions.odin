@@ -1234,6 +1234,15 @@ run_action :: proc(a: ^Action, menu := "") {
 		if menu != "" do toast_show(fmt.tprintf("%s: not available now", strings.trim_suffix(menu, "…")), err = true)
 		return
 	}
+	// The key and the menu take the same path. Plain Settings applies each change
+	// immediately; a draft or decision must stay in front until its owner closes it.
+	if core.settings_focus(state.focus_widget) || state.focus_widget == "shortcuts" {
+		#partial switch _ in cmd {
+		case core.New_Shell_Tab, core.New_Claude_Tab, core.Browser_Open:
+			if len(state.pending_confirmations) != 0 || !ui_bridge_can_leave_settings(ui_bridge_live) do return
+			ui_do(core.Set_Focus{})
+		}
+	}
 	// Read the result toast before the command changes what it reads.
 	done := ""
 	if a.done != nil do done = strings.clone(a.done(), context.temp_allocator)

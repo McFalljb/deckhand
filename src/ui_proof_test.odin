@@ -1225,6 +1225,8 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	dir := proof_data_dir("w14r1set", {"components/native.lua", NATIVE_LUA})
 	defer proof_rm(dir)
 	s := proof_state(settings_open = true)
+	clear(&s.pending_confirmations)
+	s.settings.folders[.Chats] = "/Users/test/very-long-folder-with-no-spaces-that-must-not-push-the-reset-and-change-buttons-off-the-right-edge/Chats"
 	old_run := ui_bridge_action_run
 	ui_bridge_action_run = proof_action_record
 	defer ui_bridge_action_run = old_run
@@ -1245,10 +1247,16 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	// Subfolders is a list: Open must name which native folder picker to run.
 	testing.expect(t, proof_activate(&b, proof_id(tree, "section:browser")))
 	proof_frame(t, &b, "Sessions & files")
+	testing.expect(t, ui_bridge_can_leave_settings(&b), "a tab shortcut can leave the applied settings")
 	tree = ui_bridge_tree(&b)
 	testing.expect(t, proof_activate(&b, proof_id(tree, "open_subfolders")))
 	proof_frame(t, &b, "folder choices")
 	tree = ui_bridge_tree(&b)
+	content, _ := proof_box(&b, proof_id(tree, "content", proof_find(tree, "deckhand.settings")))
+	for key in ([]string{"reset:chats", "folder:chats"}) {
+		box, found := proof_box(&b, proof_id(tree, key))
+		testing.expectf(t, found && box.x + box.z <= content.x + content.z, "%s stays inside Settings for a long path: %v in %v", key, box, content)
+	}
 	testing.expect(t, proof_activate(&b, proof_id(tree, "folder:jobs")))
 	testing.expect(t, slice.contains(proof_actions_ran[:], "folder_change"))
 	proof_frame(t, &b, "folder picked")
@@ -1295,6 +1303,7 @@ settings_machine_add_ack :: proc(t: ^testing.T) {
 	s := proof_state()
 	s.settings.remote_machines = true
 	s.focus_widget = "settings:machine_add"
+	clear(&s.pending_confirmations)
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
@@ -1305,6 +1314,11 @@ settings_machine_add_ack :: proc(t: ^testing.T) {
 	for target, i in ([]string{"duplicate", "another"}) {
 		node := proof_id(ui_bridge_tree(&b), "input:target")
 		if !testing.expect(t, node != 0) do return
+		if i == 0 {
+			ui_tree_focus(&b.tree_state, node)
+			testing.expect(t, ui_bridge_text(&b, "x"))
+			testing.expect(t, !ui_bridge_can_leave_settings(&b), "new tabs cannot dismiss a typed machine name or target")
+		}
 		ok, err := ui_bridge_dispatch(&b, {gen = ui_bridge_tree(&b).generation, node = node, event = .Submit, value = target, provider = "deckhand", trust = .Bundled, route = .Event})
 		if !testing.expect(t, ok, err) do return
 		proof_frame(t, &b, "machine result")

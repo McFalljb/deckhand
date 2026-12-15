@@ -927,7 +927,7 @@ event :: proc(e: ^sapp.Event) {
 				if e.modifiers & sapp.MODIFIER_SHIFT != 0 {
 					if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("reopen_closed_tab")
 				} else if e.modifiers & sapp.MODIFIER_ALT != 0 do action_run("new_claude_tab")
-				else if cs != nil do ui_do(core.New_Shell_Tab{session = cs.id})
+				else if cs != nil do action_run("new_shell_tab")
 			case .W:
 				if e.modifiers & sapp.MODIFIER_SHIFT == 0 && tab != nil {
 					close_tab_click(tab.id) // like its × (no-op on pinned tabs)

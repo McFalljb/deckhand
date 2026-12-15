@@ -589,7 +589,7 @@ theme_and_motion :: proc(t: ^testing.T) {
 	testing.expect_value(t, bg_of(term), gh.Color_Rgb{0x28, 0x2c, 0x34}) // Ghostty's default background
 	pal: [256]gh.Color_Rgb
 	gh.terminal_get(term.gt, .Color_Palette_Default, &pal)
-	testing.expect_value(t, pal[1], gh.Color_Rgb{0xcc, 0x66, 0x66})
+	testing.expect_value(t, pal[1], gh.Color_Rgb{0xe6, 0x95, 0x95}) // ui/deckhand/themes/ghostty.lua's red (Lua palettes are canonical)
 	testing.expect_value(t, pal[16 + 36 * 5 + 6 * 5 + 5], gh.Color_Rgb{255, 255, 255}) // cube
 	testing.expect_value(t, pal[232], gh.Color_Rgb{8, 8, 8}) // grey ramp
 	core.run_command(core.Set_Theme{name = .Ghostty}, script) // unchanged

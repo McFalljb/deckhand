@@ -330,7 +330,10 @@ end
 
 local function explorer(p, st)
 	local tree, first = project_files(p, st)
-	return ui.column{key = "explorer", gap = 4, w = p.small and 240 or 256, h = "grow", pad = 12, bg = "bg_sidebar",
+	-- Browser zoom can make the fixed tools taller than the viewport.
+	-- Clay must size the tree before it scrolls, or it displaces the footer.
+	local rail = p.web and ui.scroll or ui.column
+	return rail{key = "explorer", gap = 4, w = p.small and 240 or 256, h = "grow", pad = 12, bg = "bg_sidebar",
 		ui.row{key = "title", min_h = 28, ui.text{key = "label", "Explorer", weight = "semibold"}},
 		ui.row{key = "search", align = "center",
 			ui.field{key = "filter", label = "Find a file", icon = "search", bg = "bg_field", border = "line_strong", radius = "radius.md", min_h = 32, w = "grow", value = st.filter or p.filter, placeholder = "Find a file",
@@ -425,7 +428,10 @@ local function editor(d, st, p, strip)
 	local md = d.kind == "markdown"
 	-- The tab identifies the document. Find and Save belong to the live buffer
 	-- on both platforms so they always act on the latest local draft.
-	local bar = {strip or false}
+	-- Give a multi-tab strip its own horizontal viewport. Otherwise long
+	-- names can grow the document surface past the Inspector divider.
+	local separate = strip and #p.docs > 1
+	local bar = {not separate and strip or false}
 	if p.local_window then bar[#bar + 1] = ui.row{key = "drop_open", pad = {4, 0}, on_drop = open,
 		ui.text{key = "hint", (p.small or p.layout and p.layout.split) and "Drop file" or "Drop a file to open", tone = "secondary"}} end
 	if d.preview then bar[#bar + 1] = k.button{key = "keep", dense = true, intent = "quiet", label = "Keep open", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
@@ -437,6 +443,7 @@ local function editor(d, st, p, strip)
 	end
 	local name = (d.name or "") ~= "" and d.name or d.title
 	return ui.column{key = "document", grow = 1, min_h = p.compact and 240 or nil, bg = "bg_app",
+		separate and strip or false,
 		k.toolbar{key = "doc_bar", label = "Document actions", bg = "bg_sidebar", pad = {0, 12}, min_h = 40, table.unpack(bar)},
 		ui.separator{key = "doc_line"},
 		ui.row{key = "doc_body", grow = 1,
@@ -448,7 +455,7 @@ local function editor(d, st, p, strip)
 end
 
 local function leaf(p, st, pane, d, weight)
-	local strip = #p.docs > 0 and ui.use("deckhand.tab_strip", {key = "strip:" .. pane, w = "grow", min_w = 120, h = 38}) or false
+	local strip = #p.docs > 0 and ui.use("deckhand.tab_strip", {key = "strip:" .. pane, w = "grow", h = 38}) or false
 	local file = d and d.kind ~= "changes"
 	return ui.column{key = "pane:" .. pane, grow = weight,
 		not file and strip or false,
@@ -563,7 +570,7 @@ return ui.component{
 		end
 		return ui.scroll{key = "ide", grow = 1, gap = 4,
 			checkout(p, st),
-			#rows > 0 and ui.scroll{key = "files", min_h = 44, max_h = 92, pad = {0, 12}, gap = 4, table.unpack(rows)} or
+			#rows > 0 and ui.scroll{key = "files", h = #rows > 1 and 92 or 44, pad = {0, 12}, gap = 4, table.unpack(rows)} or
 			ui.column{key = "empty", grow = 1, align = "center", justify = "center", gap = 12,
 				ui.icon{key = "file", name = "file_code", fg = "text_secondary"},
 				ui.text{key = "label", "No open files", tone = "secondary"}},

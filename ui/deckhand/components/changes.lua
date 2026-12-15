@@ -89,7 +89,7 @@ return ui.component{
 		local compact = ctx.profile == "compact"
 		return ui.column{key = "changes", pad = {4, 12}, gap = 4, bg = "bg_sidebar",
 			k.toolbar{key = "head", label = "Changed files",
-				ui.text{key = "branch", c.branch or c.root or "", tone = "secondary", grow = 1, min_w = 96, elide = "middle"},
+				ui.text{key = "branch", c.branch or c.root or "", tone = "secondary", w = "100%", elide = "middle"},
 				ui.tabs{key = "filters", label = "Change group",
 					ui.tab{key = "unstaged", label = "Unstaged · " .. unstaged, active = st.group == "unstaged",
 						on_press = partial and select_file(tab, current, false) or ui.intent("filter", {group = "unstaged"})},
@@ -106,7 +106,7 @@ return ui.component{
 			current and k.toolbar{key = "navigation", label = "Selected change",
 				k.button{key = "previous", shortcut = "k", label = "Previous", desc = not p.small and "K" or nil, dense = true, intent = "quiet", disabled = not previous, on_press = select_file(tab, previous)},
 				k.button{key = "next", shortcut = "j", label = "Next", desc = not p.small and "J" or nil, dense = true, intent = "quiet", disabled = not following, on_press = select_file(tab, following)},
-				ui.text{key = "path", current.path, grow = 1, min_w = 80, elide = "middle"},
+				ui.text{key = "path", current.path, w = "grow", min_w = 80, elide = "middle"},
 				ui.badge{key = "scope", current.scope == "committed" and "Committed" or current.showing_staged and "Staged" or "Unstaged", tone = "muted"},
 				k.button{key = "open", label = "Open", dense = true, intent = "quiet", disabled = not can_open,
 					on_press = can_open and {kind = "native", action = "changes_open_hunk", args = entry(tab, current)} or nil},

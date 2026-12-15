@@ -597,15 +597,23 @@ export function elideText(text: string, width: number, middle: boolean, measure:
   return shown;
 }
 
-let measureContext: CanvasRenderingContext2D | null;
+let measureContext: CanvasRenderingContext2D | null | undefined;
 function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<string, any>; children: ComponentChildren }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const [shown, setShown] = useState(node.text);
+  const [shown, setShown] = useState<string | null>(node.text);
   const middle = hasFlag(node, "elide_middle");
   useLayoutEffect(() => {
     const el = ref.current!;
-    const ctx = measureContext ??= document.createElement("canvas").getContext("2d");
-    if (!ctx) return;
+    // Cache an unavailable canvas too: use CSS end ellipsis and keep the live text.
+    if (measureContext === undefined) {
+      try {
+        measureContext = document.createElement("canvas").getContext?.("2d") ?? null;
+      } catch {
+        measureContext = null;
+      }
+    }
+    const ctx = measureContext;
+    if (!ctx) return setShown(null);
     let previous = "";
     const measure = () => {
       const style = getComputedStyle(el);
@@ -621,9 +629,9 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
     ro.observe(el);
     return () => ro.disconnect();
   }, [node.text, middle, node.style.weight]);
-  const cut = shown !== node.text;
-  return <span {...attrs} ref={ref} aria-label={node.sem.label || node.text}>
-    {shown}{children}
+  const cut = shown !== null && shown !== node.text;
+  return <span {...attrs} class={shown === null ? `${attrs.class} uit-cut` : attrs.class} ref={ref} aria-label={node.sem.label || node.text}>
+    {shown ?? node.text}{children}
     {cut && <TooltipView node={node} attrs={{ class: "uit-k-tooltip", role: "tooltip" }} elided />}
   </span>;
 }

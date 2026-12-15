@@ -706,6 +706,22 @@ test("elided text fits and keeps complete graphemes at both cuts", async () => {
   }
 });
 
+test("renderer: without canvas, both elision modes keep the full label and use CSS ellipsis", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const r = applyPatch(full(), ok(decodePatchText(golden("patch_elide"))));
+    assert.ok(r.ok);
+    b.render(b.h(b.UiTreeView, { tree: r.tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    for (const [key, text] of [["count", "3 waiting"], ["item:2", "two"]]) {
+      const label = root.find((e) => e.getAttribute("data-uit-key") === key)!;
+      assert.equal(label.textContent, text);
+      assert.equal(label.getAttribute("aria-label"), text);
+      assert.ok(label.hasClass("uit-cut"));
+    }
+  });
+});
+
 test("a wider terminal reveals only an offscreen cursor and never moves vertical scrollback", async () => {
   const { revealTermCursor } = await R();
   for (const x of [-1, 0, 80, 90, 110]) {

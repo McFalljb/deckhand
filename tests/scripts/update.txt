@@ -9,7 +9,8 @@ assert_state update.latest 0.1.1
 assert_state update.can_install true
 assert_state update.phase none
 eventually
-assert_node deckhand.update_bar/what Deckhand 0.1.1 is available
+# The update toolbar groups the offer actions; Settings closes with Done.
+assert_node deckhand.update_bar/update/what Deckhand 0.1.1 is available
 shot update/available
 # agents read it but cannot act on it
 control_command {"type":"update_download"}
@@ -19,15 +20,16 @@ assert_result error not allowed for this caller
 control_command {"type":"set_update_check","on":false}
 assert_result error not allowed for this caller
 # the bar (deckhand.update_bar): Update, Later, Skip
-assert_node deckhand.update_bar/download Update
-assert_node deckhand.update_bar/later Later
+assert_node deckhand.update_bar/update/download Update
+assert_node deckhand.update_bar/update/later Later
+assert_node deckhand.update_bar/update/skip Skip this version
 # Skip this version: gone, and remembered
-clicknode deckhand.update_bar/skip
+clicknode deckhand.update_bar/update/skip
 eventually
 assert_state update.available false
 assert_state update.skipped 0.1.1
 eventually
-assert_no_node deckhand.update_bar/what
+assert_no_node deckhand.update_bar/update/what
 # Check for Updates… (the menu bar) offers the skipped version again
 assert_menu check_updates enabled
 menu check_updates
@@ -35,11 +37,11 @@ waitstate 10000 update.available true
 assert_state update.skipped 
 wait 300
 # Later hides it for now; Settings › Updates' Check for updates shows it again
-clicknode deckhand.update_bar/later
+clicknode deckhand.update_bar/update/later
 eventually
 assert_state update.dismissed true
 eventually
-assert_no_node deckhand.update_bar/what
+assert_no_node deckhand.update_bar/update/what
 key comma cmd
 eventually
 clicknode rail/section:appearance
@@ -50,7 +52,7 @@ assert_node update-status/version/current Deckhand 0.1.0
 clicknode update_actions/check
 waitstate 10000 update.dismissed false
 shot update/settings-updates
-clicknode header/esc
+clicknode footer/done
 eventually
 assert_state focus.kind terminal
 wait 300
@@ -61,7 +63,7 @@ ui_command {"type":"set_update_check","on":true}
 assert_state update.checks true
 wait 300
 # Update: download, check (sha256, signature, names, links, bundle id, version, codesign), stage
-clicknode deckhand.update_bar/download
+clicknode deckhand.update_bar/update/download
 waitstate 30000 update.phase ready
 assert_state update.message 
 shot update/ready
@@ -73,7 +75,8 @@ assert_result error the update's code signature does not verify, or it changed s
 assert_state update.phase failed
 wait 300
 # Try again: downloaded and checked afresh
-clicknode deckhand.update_bar/download
+assert_node deckhand.update_bar/update/download Retry update
+clicknode deckhand.update_bar/update/download
 waitstate 30000 update.phase ready
 # a pi tab runs: Restart to update asks first, and only the user confirms
 ui_command {"type":"update_install"}

@@ -72,11 +72,14 @@ assert_result error this job is running
 clicknode scope/project
 eventually
 assert_node job:ok1/actions/stop Stop run
+shot jobs/running-dark
+assert_node job:ok1/actions/pause_one Pause job
 clicknode job:ok1/actions/pause_one
 waitstate 3000 jobs.8.paused true
 assert_state jobs.8.running true
 assert_node job:ok1/head/running Running
 assert_node job:ok1/head/paused Paused
+assert_node job:ok1/actions/resume Resume job
 clicknode job:ok1/actions/resume
 waitstate 3000 jobs.8.paused false
 assert_state jobs.8.running true
@@ -275,6 +278,8 @@ key a cmd
 type 15 8 * * *
 clicknode fields/owners/for:* 3
 eventually
+assert_in_window form/actions/create
+assert_in_window form/actions/cancel
 shot jobs/sheet-new-dark
 clicknode form/actions/create
 waitstate 6000 jobs.# 15
@@ -297,14 +302,17 @@ assert_state open_sessions.0.tabs.2.title zz-sheet-job.md
 # ---- pause all from the kill switch, resume from it; the limits
 clicknode modes/mode:jobs
 eventually
-clicknode deckhand.jobs/kill/pause
+# Global controls now share the jobs filter toolbar, distinct from Pause job.
+assert_node search_bar/kill/pause Pause all jobs
+clicknode search_bar/kill/pause
 eventually
 assert_state settings.jobs_paused true
 command {"type":"job_run_now","job":"ok1"}
 assert_result ok false
 assert_drawn All jobs are paused
 shot jobs/paused-dark
-clicknode deckhand.jobs/kill/resume
+assert_node search_bar/kill/resume Resume all jobs
+clicknode search_bar/kill/resume
 eventually
 assert_state settings.jobs_paused false
 ui_command {"type":"set_job_limits","day":1}
@@ -318,14 +326,18 @@ assert_state settings.job_limits.day 0
 ui_command {"type":"set_appearance","mode":"light"}
 wait 500
 shot jobs/list-light
-# ---- Settings › Atlas & Memory: the jobs' settings; never a key
+# ---- Settings › Job defaults: the jobs' settings; never a key
 key comma cmd
 eventually
 clicknode rail/section:atlas
 wait 500
 assert_not_drawn sk-ant-api03
 shot jobs/settings-light
-clicknode header/esc
+clicknode rail/section:jobs
+eventually
+assert_node header/breadcrumb Settings / Job defaults
+assert_not_drawn sk-ant-api03
+clicknode footer/done
 eventually
 assert_state focus.kind terminal
 ui_command {"type":"set_appearance","mode":"dark"}

@@ -46,9 +46,9 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `dry_dock_workspace.lua` | ○ | ○ | ○ | ✓ | ✓ | ✓ desktop and compact Lua tests | P-Pages | — | In-workspace resource actions not pictured. The list sidebar has a muted More options entry under Tools. **After:** Labeled fields and method-specific live-write warnings; mounts no longer look selected. |
 | `edit_ui.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | The long provider list repeats small adjacent source and copy actions; similarly prefixed names scan alike. **After:** One expanded component shows source, copy and restore controls. |
 | `fleet.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | F5 | Machine rows and items requiring attention share the same narrow dialog; status, Reconnect and Open crowd the right edge. **After:** Status beside session count; Open and Reconnect no longer compete. |
-| `handoff.lua` | ● | ○ | ○ | | | | P-Inspector | F3 | The native takeover notice runs above the normal title, while the offline example retains active-looking session controls. |
+| `handoff.lua` | ● | ○ | ○ | ✓ | ✓ | ✓ native preview | P-Inspector | F3 | The native takeover notice runs above the normal title, while the offline example retains active-looking session controls. **After:** Names the viewing device and explains that drafts stay local. |
 | `ide.lua` | ● | ● | ○ | | | | P-IDE | — | Filename and Save controls repeat above the web buffer; the 1024px editor needs a horizontal scrollbar. |
-| `inspector.lua` | ● | ● | ● | | | | P-Inspector | F2 F3 F4 | The shell Inspector still leads with pi. Job Stop uses the accent fill and pause bars; separate Pause is quieter. |
+| `inspector.lua` | ● | ● | ● | ✓ | ✓ | ✓ native proof, web and phone previews | P-Inspector | F2 F3 F4 | The shell Inspector still leads with pi. Job Stop uses the accent fill and pause bars; separate Pause is quieter. **After:** Pinned tab details separate activity from process state. Elided panel text keeps folds inside the rail. Job controls belong to P-Pages. |
 | `instructions.lua` | ● | ● | ○ | | | | P-Settings | — | Files, harness additions and delivery preview use several heading levels above the fold. The web view shows repeated Edit here affordances below host guidance. |
 | `job_sheet.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native and web previews; scene rerun pending | P-Pages | F4 | New job shows owner, schedule presets, cron field and model before the actual steps. Instructions start at the scroll boundary. **After:** Name and steps first; custom cron disclosed on demand. Existing jobs show current state. |
 | `jobs.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | F4 | Blue information panel dominates the run list; several small actions line up beside each schedule. **After:** Stop run targets execution; Pause job blocks future starts including later steps. Both states can coexist. |
@@ -60,7 +60,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `project_search.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | Match count is in the quietest text directly above the similarly styled file-and-line metadata. **After:** Prominent live count, selected first match and file:line under each result. |
 | `project_settings.lua` | ● | ● | ○ | | | | P-Settings | F8 | Repeated Edit labels form a second column. The filled project summary looks like an active choice. |
 | `projects.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ layout | P-Launch | F8 | Two Harbor projects differ by muted machine captions. The footer packs project actions and chat navigation into one line. **After:** Grouped actions above the library; named machine in New, explicit Add and Save buttons. |
-| `session_actions.lua` | — | — | ● | | | | P-Inspector | F5 | Phone navigator packs Machines, Sort, Hidden and the ellipsis directly beneath five filters. |
+| `session_actions.lua` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | F5 | Phone navigator packs Machines, Sort, Hidden and the ellipsis directly beneath five filters. **After:** Waiting and Pinned move under Filters, leaving search and sort available. |
 | `settings.lua` | ● | ● | ○ | | | | P-Settings | F6 | Account names repeat in inputs; Studio’s default control is easy to confuse with the separate account called Default. |
 | `settings_crew.lua` | ● | ● | ○ | | | | P-Settings | — | The focused profile has a slug, scope, state, model and edit actions; the second profile is reduced to a narrow strip. |
 | `settings_overlays.lua` | ● | ● | ○ | | | | P-Settings | — | Save as new overlay, Approve and Reject share a row below two empty command fields. |
@@ -87,11 +87,11 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `app/nav.ts` | — | ○ | ○ | ✓ | No change needed | ✓ web tests | P-Desk | — | Notification routing is not established by a still image. **After:** No route change needed. Web tests verify notification destinations wait for control and are consumed once. |
 | `app/Term.tsx` | — | ● | ● | ✓ | ✓ capture fixture | ✓ web, phone previews | P-Desk | — | Portrait cuts the right side of long terminal lines; the reduced landscape keyboard leaves almost no output visible. **After:** Capture link now acknowledges measured grid resizes so long lines wrap; no change to Term.tsx. Landscape keyboard height remains constrained. |
 | `uitree/doc.ts` | — | ● | ○ | | | | P-IDE | — | The refused edit leaves the typed line in place; a long inline error competes with the editor toolbar. |
-| `uitree/Host.tsx` | — | ● | ● | | | | P-Inspector | F1 F3 | In phone handoff the page button overlaps the banner action. Narrow session names are cut even before the question count. |
-| `uitree/inspector.ts` | — | — | ● | | | | P-Inspector | F2 | The waiting Reviewer contributes to “2 running” beside a working Researcher. |
+| `uitree/Host.tsx` | — | ● | ● | ✓ | ✓ | ✓ web and phone previews | P-Inspector | F1 F3 | In phone handoff the page button overlaps the banner action. Narrow session names are cut even before the question count. **After:** The session name wraps and the device button clears Take Back. |
+| `uitree/inspector.ts` | — | — | ● | ✓ | ✓ | ✓ phone tests | P-Inspector | F2 | The waiting Reviewer contributes to “2 running” beside a working Researcher. **After:** Counts only confirmed activity; waiting overrides working. |
 | `uitree/InspectUI.tsx` | — | ● | ○ | | | | P-IDE | — | The comment destination and review controls cover the normal navigation heading. |
 | `uitree/markdown.ts` | — | ○ | ○ | | | | P-IDE | — | No independent markdown preview in this matrix. |
-| `uitree/PhoneInspector.tsx` | — | — | ● | | | | P-Inspector | F1 F2 | Reviewer offers Pause and Stop…; the running shell shows an empty output bar. Worker detail says Working for a waiting reviewer. |
+| `uitree/PhoneInspector.tsx` | — | — | ● | ✓ | ✓ | ✓ phone previews and tests | P-Inspector | F1 F2 | Reviewer offers Pause and Stop…; the running shell shows an empty output bar. Worker detail says Working for a waiting reviewer. **After:** Worker controls reflect capabilities; the shell links to terminal output. |
 | `uitree/Renderer.tsx` | — | ● | ● | | | | Foundation | — | At 1024×700 the launch footer and Dry Dock confirmation are below the first visible dialog area. |
 | `uitree/store.ts` | — | ● | ● | | | | Foundation | — | Tree state only. Reconnect keeps the last good tree, but its controls still look available. |
 | `uitree/Surfaces.tsx` | — | ● | ● | | | | Foundation | — | Long terminal lines crop on the phone; compare the separate editor scrollbar on desktop. |
@@ -113,10 +113,10 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `bridge-filter` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | F5 | Waiting rows stay visible under Working, while active filtering and queued attention both depend on small color changes. **After:** Working excludes unrelated waits. The Fleet summary remains independent of the selected filter. |
 | `bridge-empty` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | F5 | The query has no matching session, yet machine groups and project controls still fill the results area. **After:** No matches replaces empty machine groups and provides Clear filters. |
 | `offline` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | — | Field laptop is marked offline in the thin top strip; Take Back sits against the opposite edge. **After:** Offline session rows show state and machine. The handoff strip and Take back layout are a separate surface. |
-| `handoff` | ● | ● | ● | | | | P-Inspector | F3 | Studio phone is named on native. In the compact web view the device button sits over Take Back. |
-| `inspector-agent` | ● | ● | — | | | | P-Inspector | F3 | Even in the wide Inspector the header reads pi plus activity; there is no prominent model beside the heading. |
-| `inspector-shell` | ● | ● | — | | | | P-Inspector | F3 | The selected shell is obvious in the strip but the Inspector still identifies pi without saying this is session context. |
-| `inspector-crew` | ● | ● | — | | | | P-Inspector | F2 | Five workers with very different statuses share the same rows of pause, stop and reply controls. Status is quieter than the name. |
+| `handoff` | ● | ● | ● | ✓ | ✓ | ✓ native, web and phone previews | P-Inspector | F3 | Studio phone is named on native. In the compact web view the device button sits over Take Back. **After:** Take Back has its own space beside a local-draft reminder. |
+| `inspector-agent` | ● | ● | — | ✓ | ✓ | ✓ native and web previews; sheet in web | P-Inspector | F3 | Even in the wide Inspector the header reads pi plus activity; there is no prominent model beside the heading. **After:** Pinned harness and model above separate activity and process labels. |
+| `inspector-shell` | ● | ● | — | ✓ | ✓ | ✓ native and web previews; sheet in web | P-Inspector | F3 | The selected shell is obvious in the strip but the Inspector still identifies pi without saying this is session context. **After:** Names the shell and labels shared content as session panels. |
+| `inspector-crew` | ● | ● | — | ✓ | ✓ | ✓ native and web previews; sheet in web | P-Inspector | F2 | Five workers with very different statuses share the same rows of pause, stop and reply controls. Status is quieter than the name. **After:** Five compact task and status rows; select one to see its controls. |
 | `answer` | ● | ● | — | | | | P-Launch | F2 | Disabled Submit retains a primary fill on native. In the light theme its emphasis rivals the available answers. |
 | `inspect-ui` | ● | ● | — | | | | P-IDE | — | The small review toolbar occupies the existing title-bar space. On Mac the traffic-light area crowds the destination text. |
 | `context-menu` | ● | ● | — | | | | P-IDE | — | Web places the session menu against the window’s upper-left corner rather than alongside the selected row; Mac opens it below the row. |
@@ -177,17 +177,17 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `settings-confirmations` | ● | ● | — | | | | P-Settings | — | The dialog is mostly empty beneath two policy rows, leaving their muted explanatory text easy to miss. |
 | `settings-agent_access` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | The long suspended-grant warning competes with multiple tiny commands far to the right of each grant. **After:** Left-aligned actions and a scoped suspension explanation. |
 | `settings-mods` | ● | ● | — | | | | P-Settings | — | Pending approval and disabled/error are small labels next to similar repeated actions; error detail is less prominent than its controls. |
-| `session` | — | — | ● | | | | P-Inspector | F2 | The title truncates before “redirects” on portrait, even with the question count and toolbar collapsed. |
-| `peek` | — | — | ● | | | | P-Inspector | F2 | Portrait ends at a partial Background shells row; landscape has room for only the newest update above the composer. |
-| `expanded` | — | — | ● | | | | P-Inspector | F2 | “2 running” includes the waiting reviewer. Landscape cuts off much of Crew below the first visible row. |
-| `crew` | — | — | ● | | | | P-Inspector | F2 | Reviewer and Researcher both read Working although the reviewer is waiting for input. |
-| `worker` | — | — | ● | | | | P-Inspector | F1 F2 | The waiting Reviewer still reads Claude · Working above Pause Reviewer and Stop…. |
-| `questions` | — | — | ● | | | | P-Inspector | F2 | The panel says At your Mac twice in portrait. In landscape the initial viewport shows Needs you, but not the question. |
+| `session` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | F2 | The title truncates before “redirects” on portrait, even with the question count and toolbar collapsed. **After:** Two-line name keeps the question count and tools visible. |
+| `peek` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | F2 | Portrait ends at a partial Background shells row; landscape has room for only the newest update above the composer. **After:** Summary rows keep the task count and working/waiting split visible. |
+| `expanded` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | F2 | “2 running” includes the waiting reviewer. Landscape cuts off much of Crew below the first visible row. **After:** One working, one waiting; landscape places workers side by side. |
+| `crew` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | F2 | Reviewer and Researcher both read Working although the reviewer is waiting for input. **After:** Reviewer waits for you while Researcher works. |
+| `worker` | — | — | ● | ✓ | ✓ | ✓ phone previews and tests | P-Inspector | F1 F2 | The waiting Reviewer still reads Claude · Working above Pause Reviewer and Stop…. **After:** The waiting Reviewer has a message draft and confirmed Close tab, not a fake Pause. |
+| `questions` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | F2 | The panel says At your Mac twice in portrait. In landscape the initial viewport shows Needs you, but not the question. **After:** One host hint; the first question is visible even in landscape. |
 | `navigator` | — | — | ● | ✓ | ✓ | ✓ phone preview; shell pending | P-Desk | F5 | Attention counters stack above the horizontal session list. In landscape only part of the drawer fits above the composer. **After:** Portrait shows stacked rows with machine and project metadata, a short summary and named actions. Landscape still scrolls above the composer. |
 | `session-tools` | — | — | ● | ✓ | ✓ | ✓ phone preview; shell pending | P-Desk | F3 | The New tab text runs into the first tab labels in both orientations. The navigation and filters appear above the tools. **After:** New tab has its own action row. Residual Bridge controls in this drawer depend on phone shell integration. |
 | `disconnected` | — | ● | ● | | | | Foundation | — | The reconnect pill overlaps the session/project title rather than reserving its own space. |
-| `shell-detail` | — | — | ● | | | | P-Inspector | F1 | Running is followed by a blank shaded strip, with neither output nor an empty-state label. |
-| `keyboard` | — | — | ● | | | | P-Inspector | — | After the landscape resize the terminal almost disappears; the floating browser control overlaps the input’s leading edge. |
+| `shell-detail` | — | — | ● | ✓ | ✓ | ✓ phone previews and tests | P-Inspector | F1 | Running is followed by a blank shaded strip, with neither output nor an empty-state label. **After:** Explains unavailable output and offers Open shell. |
+| `keyboard` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | — | After the landscape resize the terminal almost disappears; the floating browser control overlaps the input’s leading edge. **After:** Landscape places keys beside the composer and frees space for terminal lines. |
 
 ## Other dialogs, menus and transitions · inventory only
 
@@ -227,20 +227,20 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | Update downloading | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | — | Not pictured separately. **After:** A live downloading message replaces all offer actions. |
 | Update ready to install | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | — | Not pictured separately. **After:** Restart to update carries the effects or refusal reason and respects install availability. |
 | Update failure | ○ | ○ | ○ | ✓ | ✓ | Reviewed; no dedicated capture | P-Desk | — | Not pictured separately. **After:** The error detail accompanies Retry update. |
-| Inline quick answer | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
-| Queued answer revision | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
-| Worker message draft | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
-| Question with free text | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
-| Question with multiple choices | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
-| Completed tasks | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
-| Folded usage | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
-| Mod-contributed panel | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
-| Worker close confirmation | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
-| Worker draft while main prompt has focus | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
-| Shell detail with real output | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
-| Question groups and answer detail | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
-| Panel detail | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
-| Take Back followed by stale action | — | — | ○ | | | | P-Inspector | F1 | Not pictured separately. |
+| Inline quick answer | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Inspector | F2 | Not pictured separately. **After:** Quick choices respect the local window capability. |
+| Queued answer revision | ○ | ○ | ○ | ✓ | ✓ | ✓ native action-items scene | P-Inspector | F2 | Not pictured separately. **After:** Edit answer reopens the prior draft; the selected revision reaches the fake agent. |
+| Worker message draft | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua and phone tests | P-Inspector | F2 | Not pictured separately. **After:** Steer and Message use separate drafts and commands. |
+| Question with free text | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua and phone tests | P-Inspector | F2 | Not pictured separately. **After:** Separate drafts by tab and question; failed sends keep the draft. |
+| Question with multiple choices | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Inspector | F2 | Not pictured separately. **After:** Full-width choices; picks are not sent until Submit. |
+| Completed tasks | ○ | ○ | ○ | ✓ | ✓ | ✓ native and web previews | P-Inspector | F2 | Not pictured separately. **After:** Shows task progress and the count tucked under Show completed. |
+| Folded usage | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Inspector | F2 | Not pictured separately. **After:** The device owns the fold and the summary names its host. |
+| Mod-contributed panel | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Inspector | F2 | Not pictured separately. **After:** Preserved the mod slot inside the scrollable sections. |
+| Worker close confirmation | — | — | ○ | ✓ | ✓ | ✓ phone tests | P-Inspector | F1 | Not pictured separately. **After:** Names the tab and process consequence; pinned tabs are protected. |
+| Worker draft while main prompt has focus | — | — | ○ | ✓ | ✓ | ✓ phone tests | P-Inspector | F1 | Not pictured separately. **After:** Worker replies stay separate from the main prompt and restore focus. |
+| Shell detail with real output | — | — | ○ | ✓ | ✓ | ✓ phone tests | P-Inspector | F1 | Not pictured separately. **After:** Shows actual output, distinct from loading, empty or unavailable. |
+| Question groups and answer detail | — | — | ○ | ✓ | ✓ | ✓ phone tests | P-Inspector | F1 | Not pictured separately. **After:** Unknown activity no longer implies work is continuing. |
+| Panel detail | — | — | ○ | ✓ | ✓ | ✓ compact web tests | P-Inspector | F1 | Not pictured separately. **After:** Session details preserve protected notices and panel action permissions. |
+| Take Back followed by stale action | — | — | ○ | ✓ | ✓ | ✓ phone tests | P-Inspector | F1 | Not pictured separately. **After:** A change of control invalidates the old decision without losing drafts. |
 | Project sort (project_sort) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Named kit menu, sort button moves beside search on compact. |
 | Project actions (project_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Named menu reachable from the row as well as right-click. |
 | Saved session actions (session_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ UI tests | P-Launch | F8 | Not pictured separately. **After:** Named sibling menu alongside resumable project sessions. |

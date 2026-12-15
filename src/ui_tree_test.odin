@@ -479,7 +479,7 @@ ui_tree_source_field_click :: proc(t: ^testing.T) {
 	defer ui_tree_state_destroy(&s)
 	b := uitt_builder()
 	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}}}, {key = "root"})
-	uiir.builder_leaf(&b, {kind = .Field, flags = {.Wrap}, layout = {w = {kind = .Grow}, h = {min = 230}, pad = {17, 8, 17, 8}}}, {key = "tool-source", text = "α\n\n  語x\n"})
+	uiir.builder_leaf(&b, {kind = .Field, flags = {.Wrap, .Code}, layout = {w = {kind = .Grow}, h = {min = 230}, pad = {17, 8, 17, 8}}}, {key = "tool-source", text = "α\n\n  語x\n"})
 	uiir.builder_close(&b)
 	tree := uitt_finish(t, &b)
 	defer uiir.tree_destroy(&tree)

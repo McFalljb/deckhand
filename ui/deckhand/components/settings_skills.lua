@@ -50,7 +50,7 @@ return ui.component{
 	end,
 	render = function(p, st)
 		local rows = {}
-		if p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) then rows[1] = ui.use("deckhand.tool_editor", {key = "editor"}) end
+		if p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) then rows[1] = ui.use("deckhand.tool_editor", {key = "skill-editor"}) end
 		for i, x in ipairs(p.rows) do rows[#rows + 1] = skill(p, st, x, i) end
 		return ui.column{key = "skills", gap = 10,
 			p.local_user and ui.column{key = "create", gap = 6,

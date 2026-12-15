@@ -91,6 +91,9 @@ FLAG_NAMES := [Node_Flag]string {
 	.Disabled = "disabled",
 	.Modal    = "modal",
 	.Mirror   = "mirror",
+	.Replace_Parent = "replace_parent",
+	.Code = "code",
+	.Save_Key = "save_key",
 }
 SIZE_KIND_NAMES := [Size_Kind]string {
 	.Fit     = "fit",

@@ -42,7 +42,7 @@ local function editor(p, st, ctx)
 	local preview = st.preview == seq
 	local _, breaks = text:gsub("\n", "")
 	local name = crew and x.role .. ".md" or "SKILL.md"
-	local section = crew and "Crew" or "Skills"
+	local section = ctx.placement == "crew-editor" and "Crew" or ctx.placement == "skill-editor" and "Skills" or "Tool library"
 	local scope = x.scope == "project" and "Project" or "Global"
 	local path = (x.path or ""):gsub("^/Users/[^/]+/", "~/")
 	local long = #text + #(x.frontmatter or "") > 16384 or (x.name and (#text + #description > 15000 or
@@ -98,16 +98,16 @@ local function editor(p, st, ctx)
 		body = ui.scroll{key = "fields", grow = 1, w = "grow", bg = "bg_field", gap = 6,
 			not crew and not preview and ui.field{key = "tool-description", value = description, placeholder = "Description", wrap = true,
 				bg = "bg_field", pad = {10, 16}, on_change = change("description")} or false,
-			preview and ui.markdown{key = "markdown", src = text, pad = 16} or ui.field{key = "tool-source", value = text, placeholder = crew and "Subagent prompt" or "Markdown",
+			preview and ui.markdown{key = "markdown", src = text, pad = 16} or ui.field{key = "tool-source", code = true, value = text, placeholder = crew and "Subagent prompt" or "Markdown",
 				w = "grow", wrap = true, min_h = compact and 265 or 460, pad = {17, 8}, bg = "bg_field", on_change = change("text")}}
 	end
 	local ready = dirty and text:find("%S") and (crew or description:find("%S")) and not long
 	local save = ready and ui.intent("save", {seq = seq, file = x, hash = saved and data.hash or x.hash, version = saved and data.version or x.version}) or nil
 	local function save_button(key)
-		return ui.button{key = key, label = compact and "Save" or "Save  ⌘S", h = 30, pad = {0, 10}, bg = ready and "hi" or "sel",
+		return ui.button{key = key, save_key = true, label = compact and "Save" or "Save  ⌘S", h = 30, pad = {0, 10}, bg = ready and "hi" or "sel",
 			fg = ready and "text_on_accent" or "muted", disabled = not ready, on_press = save}
 	end
-	return ui.dialog{key = "settings-editor", label = "Settings editor", modal = true, w = compact and "grow" or 1200,
+	return ui.dialog{key = "settings-editor", label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
 		grow = 1, max_h = 754, gap = 1, pad = 1, bg = "pop", on_toggle = leave(false),
 		ui.row{key = "head", h = 49, pad = {0, 16}, align = "center", gap = 9,
 			ui.button{key = "tool-cancel", label = "‹ Settings", fg = "hi", on_press = leave(false)},
@@ -120,7 +120,7 @@ local function editor(p, st, ctx)
 				ui.text{key = "label", "EDITING IN PLACE", tone = "muted", weight = "medium", pad = {12, 8, 0, 8}},
 				ui.button{key = "file", label = name, icon = "file_doc", w = "grow", h = 32, pad = {0, 8}, bg = "sel", on_press = ui.intent("page", {seq = seq, page = "prompt"})},
 				ui.text{key = "path", path, tone = "secondary", w = 216, wrap = true, pad = {0, 8}},
-				ui.text{key = "impact", x.scope == "project" and "This profile belongs to this project." or "Changes apply to every workspace using this definition.", tone = "muted", wrap = true, pad = {0, 8}},
+				ui.text{key = "impact", x.scope == "project" and "This profile belongs to this project." or "Changes apply to every workspace using this definition.", tone = "muted", w = 216, wrap = true, pad = {0, 8}},
 				ui.button{key = "back", label = "← Back to " .. section, fg = "hi", on_press = leave(false)}} or false,
 			not compact and ui.separator{key = "split"} or false,
 			ui.column{key = "editor", grow = 1, h = "grow", bg = "bg_field", gap = 1,
@@ -155,7 +155,13 @@ return ui.component{
 	state = {schema = 2, defaults = {}},
 	select = function(v)
 		local local_user = (v.client or {}).platform == "macos"
-		return {reply = local_user and (v.window or {}).last_result or {}, origin = (v.tabs or {}).session_title or "Settings"}
+		local status, tabs = v.status or {}, v.tabs or {}
+		local origin = ((v.tools or {}).project or {}).label or "workspace"
+		if (tabs.session_title or "") ~= "" then origin = origin .. " / " .. tabs.session_title end
+		for _, tab in ipairs(tabs.items or {}) do
+			if tab.id == status.active_tab and (tab.title or "") ~= "" then origin = origin .. " / " .. tab.title end
+		end
+		return {reply = local_user and (v.window or {}).last_result or {}, origin = origin}
 	end,
 	render = editor,
 	intents = {

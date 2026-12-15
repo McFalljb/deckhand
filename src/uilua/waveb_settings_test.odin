@@ -236,13 +236,19 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "layout/reset", "press", "", `"action":"set_layout"`, `"right_open":true`, `"right_width":284`)
 			testing.expect_value(t, len(h.effects), 1)
 			section(t, &h, p, "instructions")
-			for action in ([][2]string{{"discard", "doc_reload"}, {"save", "doc_save"}}) {
-				waveb_fire(t, &h, p, "shared/edit")
+			// An already-dirty buffer belongs to its original editor. Settings must
+			// not discard it or leave on a failed save.
+			waveb_fire(t, &h, p, "shared/edit")
+			waveb_fire(t, &h, p, "bar/done")
+			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "actions/discard")].flags)
+			for ok, i in ([]bool{false, true}) {
+				waveb_fire(t, &h, p, "actions/save", "press", "", `"action":"instructions_finish"`, `"doc_id":77`, `"path":"/shared/AGENTS.md"`, `"close":true`)
+				h.view_rev += 1
+				assert(host_set_view(&h, "window", fmt.tprintf(`{{"last_result":{{"seq":%d,"command":"instructions_finish","ok":%v,"data":{{"doc_id":77}}}}}}`, i + 2, ok)))
+				host_update(&h)
 				testing.expect_value(t, waveb_find(tr, "editor/confirm"), 0)
-				waveb_fire(t, &h, p, "bar/done")
-				waveb_fire(t, &h, p, fmt.tprintf("actions/%s", action[0]), "press", "", fmt.tprintf(`"action":"%s"`, action[1]), `"doc_id":77`)
-				testing.expect_value(t, waveb_find(tr, "editor/confirm"), 0)
-				testing.expect(t, waveb_find(tr, "shared-editor") == 0 && waveb_find(tr, "shared/edit") != 0, "one confirmation closes the editor")
+				testing.expect_value(t, waveb_find(tr, "shared-editor") == 0 && waveb_find(tr, "shared/edit") != 0, ok)
+				if !ok do waveb_fire(t, &h, p, "bar/done")
 			}
 			section(t, &h, p, "harnesses")
 			waveb_fire(t, &h, p, "sub:crew")

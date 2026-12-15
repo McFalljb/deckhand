@@ -107,7 +107,7 @@ local function editor(p, st, file, compact)
 	else
 		content = ui.surface{key = "shared-editor", kind = "editor", view = "doc:" .. doc, grow = 1, min_w = 120}
 	end
-	return ui.dialog{key = "settings-editor", label = "Settings editor", modal = true, w = compact and "grow" or 1200,
+	return ui.dialog{key = "settings-editor", label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
 		grow = 1, max_h = 686, pad = 1, gap = 1, bg = "pop", on_toggle = st.leaving and ui.intent("keep") or back,
 		ui.column{key = "editor", grow = 1,
 			ui.row{key = "header", h = 49, gap = compact and 4 or 8, pad = compact and {0, 8} or {0, 12, 0, 18}, align = "center",
@@ -130,7 +130,7 @@ local function editor(p, st, file, compact)
 						ui.text{key = "dirty", dirty and "Unsaved" or "", tone = "waiting", w = "grow", clip = true},
 						ui.button{key = st.preview and "source" or "preview", label = st.preview and "Source" or "Preview", h = 30, pad = {0, 8}, border = "line",
 							disabled = st.leaving or doc == 0 or x.path == "", on_press = st.preview and source or ui.intent("preview", {path = x.path})},
-						ui.button{key = "save", h = 30, pad = {0, 8}, fg = "text_on_accent", bg = "hi", label = compact and "Save" or "Save ⌘S",
+						ui.button{key = "save", save_key = true, h = 30, pad = {0, 8}, fg = "text_on_accent", bg = "hi", label = compact and "Save" or "Save ⌘S",
 							disabled = not dirty or st.leaving, on_press = save(false, false)}},
 					ui.separator{key = "rule"},
 					doc ~= 0 and err and ui.text{key = "error", err, role = "alert", tone = "error", wrap = true, pad = 8} or false,

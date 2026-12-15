@@ -2012,7 +2012,10 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	}
 	if n.kind == .Dialog {
 		if b, present := ui_get_bool(L, idx, "modal"); b || !present do n.flags += {.Modal}
+		if b, _ := ui_get_bool(L, idx, "replace_parent"); b do n.flags += {.Replace_Parent}
 	}
+	if n.kind == .Field do if b, _ := ui_get_bool(L, idx, "code"); b do n.flags += {.Code}
+	if n.kind == .Button do if b, _ := ui_get_bool(L, idx, "save_key"); b do n.flags += {.Save_Key}
 	if n.kind == .Virtual_List do n.flags += {.Virtual}
 
 	// surface / native

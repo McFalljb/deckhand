@@ -58,7 +58,7 @@ return ui.component{
 	end,
 	render = function(p, st)
 		local rows, d = {}, st.drafts
-		if p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) then rows[1] = ui.use("deckhand.tool_editor", {key = "editor"}) end
+		if p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) then rows[1] = ui.use("deckhand.tool_editor", {key = "crew-editor"}) end
 		for i, x in ipairs(p.rows) do rows[#rows + 1] = profile(st, x, i, p.local_user) end
 		return ui.column{key = "crew", gap = 10,
 			p.local_user and ui.column{key = "new", gap = 6,

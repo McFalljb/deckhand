@@ -1450,7 +1450,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		w.reg.elements[id] = elem
 		layer := ctx.layer == .Chrome ? Layer.Surfaces : ctx.layer
 		view := n.surface.view
-		instructions := trusted && layer == .Modal && n.surface.kind == .Editor && n.surface.view_kind == 2 && uiir.str_get(t, n.key) == "shared-editor"
+		instructions := trusted && layer == .Modal && n.surface.kind == .Editor && n.surface.view_kind == 2 && .Mirror not_in n.flags
 		if instructions {
 			// Settings edits in Atlas's background tab, never the front workspace's pane.
 			e := instructions_editor(view)
@@ -1661,7 +1661,7 @@ uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
 
 @(private = "file")
 uit_field_metrics :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> (Font_Kind, f32) {
-	if .Wrap in n.flags && uit_trusted(t, n) && uiir.str_get(t, n.key) == "tool-source" do return .Mono, f32(pu(23))
+	if .Wrap in n.flags && .Code in n.flags do return .Mono, f32(pu(23))
 	return .UI, text_line_height(.UI)
 }
 
@@ -1805,17 +1805,17 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	id := n.id
 	pal := w.pal
 	ctx := ctx_in
-	// Keep the library mounted (selection, filter and scroll), but give its
-	// in-place editor the same modal layer. Never draw two Settings windows.
-	if trusted && uiir.str_get(t, n.sem.label) == "Settings" {
+	// A bundled detail page can take its parent's modal layer while the
+	// parent stays mounted. Don't cross another modal or a provider boundary.
+	if trusted && .Modal in n.flags {
 		for j := n.first_child; j != 0; {
 			child := &t.nodes[j]
 			if uit_trusted(t, child) && .Hidden not_in child.flags {
-				if child.kind == .Dialog && .Modal in child.flags && uiir.str_get(t, child.sem.label) == "Settings editor" {
+				if child.kind == .Dialog && .Modal in child.flags && .Replace_Parent in child.flags {
 					uit_node(w, j, ctx_in)
 					return
 				}
-				if child.first_child != 0 {j = child.first_child; continue}
+				if child.kind != .Dialog && child.first_child != 0 {j = child.first_child; continue}
 			}
 			for j != i && t.nodes[j].next_sibling == 0 do j = t.nodes[j].parent
 			if j == i do break
@@ -2064,7 +2064,7 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if !instructions && (entry.interactive || entry.kind != .Terminal) do continue
 		it, ok := state.items[entry.node]
 		if !ok || !uit_trusted(state.tree, &state.tree.nodes[it.index]) do continue
-		if instructions && uiir.str_get(state.tree, state.tree.nodes[it.index].key) != "shared-editor" do continue
+		if instructions && state.tree.nodes[it.index].surface.view_kind != 2 do continue
 		entry.clip = uit_meet(entry.rect, it.clip >= 0 ? rects[it.clip] : win)
 		for &layer in reg.layers do if layer.owner == it.owner do layer.surfaces = true
 	}

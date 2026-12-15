@@ -85,7 +85,7 @@ Source_Loc :: struct {
 }
 // Mirror: a read-only placeholder for a view another surface node holds interactively (one
 // interactive attachment per view, §3.2).
-Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror}
+Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key}
 Node_Flags :: bit_set[Node_Flag;u16]
 Surface :: struct {
 	kind:      Surface_Kind,

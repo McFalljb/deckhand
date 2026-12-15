@@ -132,6 +132,7 @@ UI_Host_Bridge :: struct {
 	watch_at:    time.Tick,
 	reload_want: bool,
 	pending:     [dynamic]UI_Bridge_Event,
+	save_after_change: uiir.Node_Id, // modal button waiting for the last field Change to render
 	mod_caps:    map[string]core.Mod_Caps, // the running mods' approved caps (keys owned), as of the last package read
 	synced:      u64, // the State.version the views were last projected from (0: never)
 	synced_cp, synced_ledger, synced_editor, synced_syntax: u64,
@@ -1154,6 +1155,18 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
+	if id := b.save_after_change; id != 0 {
+		b.save_after_change = 0
+		s := &b.tree_state
+		if it, ok := s.items[id]; ok && s.tree != nil && s.top_modal != 0 && it.modal == s.top_modal {
+			n := &s.tree.nodes[it.index]
+			if .Save_Key in n.flags && .Disabled not_in n.flags && uit_trusted(s.tree, n) {
+				uit_activate(s, id, &it)
+				ui_bridge_drain(b)
+				app.redraw = true
+			}
+		}
+	}
 	// an overlay opened by any way (⌘K, a menu, an action, a command): its first field takes the
 	// keyboard once laid out; one closed wants nothing any more
 	// (Settings and its keyboard section, ⌘/, are one overlay: a section clicked there keeps the keyboard where it is)
@@ -1317,7 +1330,7 @@ ui_bridge_instructions_modal :: proc(b: ^UI_Host_Bridge) -> bool {
 	s := &b.tree_state
 	if s.top_modal == 0 || s.tree == nil do return false
 	i := uit_index(s.tree, s.top_modal)
-	return i != 0 && uit_trusted(s.tree, &s.tree.nodes[i]) && uiir.str_get(s.tree, s.tree.nodes[i].sem.label) == "Settings editor"
+	return i != 0 && uit_trusted(s.tree, &s.tree.nodes[i]) && .Replace_Parent in s.tree.nodes[i].flags
 }
 
 // Only the trusted, topmost editor receives input. Preview and the confirmation
@@ -1331,7 +1344,7 @@ ui_bridge_instruction_surface :: proc(b: ^UI_Host_Bridge) -> (editor: ^Editor, r
 		it, ok := s.items[entry.node]
 		if !ok || it.modal != s.top_modal do continue
 		n := &s.tree.nodes[it.index]
-		if !uit_trusted(s.tree, n) || n.surface.view_kind != 2 || uiir.str_get(s.tree, n.key) != "shared-editor" do continue
+		if !uit_trusted(s.tree, n) || n.surface.view_kind != 2 do continue
 		if e := instructions_editor(n.surface.view); e != nil && e.tab_id == entry.view do return e, entry.clip
 	}
 	return
@@ -1486,21 +1499,25 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:
-		// Save the file on the Settings page, never the workspace behind it.
+		// Lua chooses the modal's Save action. Never save the workspace behind it.
 		if e.modifiers == sapp.MODIFIER_SUPER && e.key_code == .S {
 			s := &b.tree_state
-			if t := s.tree; t != nil && s.top_modal != 0 {
-				if top := uit_index(t, s.top_modal); top != 0 && uit_trusted(t, &t.nodes[top]) && uiir.str_get(t, t.nodes[top].sem.label) == "Settings editor" {
-					for &n in t.nodes {
-						if n.kind != .Button || !uit_trusted(t, &n) || uiir.str_get(t, t.nodes[n.parent].key) != "bar" do continue
-						key := uiir.str_get(t, n.key)
-						if key != "tool-save" && key != "save" do continue
-						if it, ok := s.items[n.id]; ok && it.modal == s.top_modal && .Disabled not_in n.flags {
-							uit_activate(s, n.id, &it)
-							ui_bridge_drain(b)
-							break
+			if t := s.tree; t != nil && s.top_modal != 0 do for &n in t.nodes {
+				if n.kind != .Button || .Save_Key not_in n.flags || !uit_trusted(t, &n) do continue
+				if it, ok := s.items[n.id]; ok && it.modal == s.top_modal {
+					// A keystroke and ⌘S can arrive before the next layout. Like
+					// Enter, flush Change first; never save the preceding snapshot.
+					if f, has := &s.fields[s.focused]; has && f.dirty {
+						if len(s.marked) > 0 do return true
+						if field, found := s.items[s.focused]; found && field.modal == s.top_modal {
+							if f.live {
+								f.live = false
+								f.sent = uit_dispatch(s, field.index, .Change, tf_text(&f.field))
+							}
+							if f.sent do b.save_after_change = n.id
 						}
-					}
+					} else if .Disabled not_in n.flags do uit_activate(s, n.id, &it)
+					ui_bridge_drain(b)
 					return true
 				}
 			}

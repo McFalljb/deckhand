@@ -360,18 +360,18 @@
 }
 :root[data-look="study06"]:not([data-light="1"]) {
   color-scheme: dark;
-  --bg-app: #0d1016;
-  --bg-sidebar: #11151d;
-  --bg-panel: #11151d;
-  --bg-elevated: #161b24;
-  --bg-field: #131822;
+  --bg-app: #111419;
+  --bg-sidebar: #181c22;
+  --bg-panel: #1e242f;
+  --bg-elevated: #1c212a;
+  --bg-field: #13171e;
   --hover: rgba(255, 255, 255, 0.047);
-  --selected: #1d2534;
+  --selected: #222d3e;
   --text: #e6ebf3;
   --text-secondary: #a0acbd;
-  --text-muted: #7b8597;
+  --text-muted: #a0acbd;
   --text-on-accent: #0b1020;
-  --border: #1e2532;
+  --border: #2b303a;
   --accent: #98c3ff;
   --dock-accent: #89e5ce;
   --dock-bg: #132629;
@@ -382,7 +382,7 @@
   --atlas-sel: #312b49;
   --atlas-line: #493e70;
   --selection: rgba(152, 195, 255, 0.353);
-  --scrim: rgba(0, 0, 0, 0.431);
+  --scrim: rgba(2, 4, 10, 0.612);
   --shadow: rgba(0, 0, 0, 0.275);
   --running: #6fc8d8;
   --waiting: #efbf7c;

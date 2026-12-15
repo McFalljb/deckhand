@@ -67,6 +67,9 @@
 ---@field active? boolean        -- the same flag as selected (tabs)
 ---@field disabled? boolean
 ---@field wrap? boolean
+---@field code? boolean  -- multiline field with a source gutter
+---@field replace_parent? boolean  -- a page within a modal, not a second overlay
+---@field save_key? boolean  -- the modal's Save button
 ---@field clip? boolean
 ---@field on_press? UiAction
 ---@field on_change? UiAction
@@ -297,11 +300,11 @@ return {
 	component_fields = {"id", "slot", "order", "api", "select", "render", "compact", "state", "intents"},
 	-- the props the walker reads (sorted)
 	props = {
-		"active", "align", "axis", "bg", "border", "clip", "desc", "dir", "disabled", "fallback",
+		"active", "align", "axis", "bg", "border", "clip", "code", "desc", "dir", "disabled", "fallback",
 		"fg", "focus_order", "focusable", "gap", "grow", "h", "hidden", "icon", "items", "justify",
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_drop", "on_press", "on_select", "on_submit",
-		"on_toggle", "pad", "placeholder", "radius", "ratio_key", "ref", "render", "role", "selected", "src",
+		"on_toggle", "pad", "placeholder", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "src",
 		"text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
 	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections"},

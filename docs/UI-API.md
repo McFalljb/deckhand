@@ -105,7 +105,12 @@ read-only `mirror`. Lua never sees terminal text or document content.
 
 ### Props
 
-The walker reads exactly these props: `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `fallback`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+For a native editor page, `ui.dialog{replace_parent = true}` takes the place of its containing
+bundled modal without discarding that page's state. `ui.field{wrap = true, code = true}` uses
+monospaced source with a line-number gutter. `ui.button{save_key = true}` accepts ⌘S in the
+topmost bundled modal. These options don't grant file access or change provider trust.
+
+The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `fallback`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.

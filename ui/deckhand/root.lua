@@ -27,6 +27,12 @@ local function surface(p, tab, kind_name, focused, i, weight)
 			ui.text{key = "other", "This tab is drawn by its own view", tone = "muted"}}
 	end
 	local key = focused and (kind == "terminal" and "terminal" or kind) or ("pane:" .. i)
+	if kind == "terminal" and p.offline then
+		return ui.column{key = key, grow = weight or 1, align = "center", justify = "center",
+			ui.column{key = "notice", w = "grow", max_w = 380,
+				ui.kit.feedback{key = "offline", kind = "unavailable", label = "Output unavailable",
+					detail = p.offline .. " is offline. Reconnect to see session output."}}}
+	end
 	-- A Changes tab is not a document comparison. Render this device's selected
 	-- unified diff, not the native window's editor surface or another pane's text.
 	if kind == "diff" and p.web then
@@ -197,6 +203,12 @@ return ui.component{
 		local client = v.client or {}
 		local web = not (client.caps or {}).local_window
 		local overlay_rails = client.profile ~= "compact" and (client.width_class or "wide") ~= "wide"
+		local offline
+		if not web and (st.machine or 0) ~= 0 then
+			for _, m in ipairs((v.workspaces or {}).machines or {}) do
+				if m.no == st.machine and m.status == "offline" then offline = m.name; break end
+			end
+		end
 		local change
 		if web and kind == "changes" then
 			local c = (v.files or {}).changes or {}
@@ -220,7 +232,7 @@ return ui.component{
 		return {
 			setup = not web or (v.window or {}).setup ~= nil,
 			overlay_rails = overlay_rails, inspect = fw == "inspector", sheet = overlay_rails and fw == "inspector" and not global and not welcome,
-			web = web, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = active, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
+			web = web, offline = offline, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = active, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
 			left_tab = tab, workspace = st.workspace ~= nil, global = global,
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			welcome = welcome,

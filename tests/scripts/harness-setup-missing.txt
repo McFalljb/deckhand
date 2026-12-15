@@ -37,6 +37,19 @@ assert_no_node deckhand.setup/buttons/skip
 assert_no_node run:*
 assert_drawn Wait for the install to finish or press ⌃C to stop it before closing Setup.
 shot harness-setup/running-dark
+# A stale Install click must also be refused, independently of hiding the row.
+scene_views build/harness-setup/stale.json
+clicknode expand:pi
+eventually
+assert_node run:pi Install
+clicknode run:pi
+eventually
+assert_ui_diag setup_run: an install is running
+# Restore the expanded checklist item before returning to the live view.
+clicknode expand:claude
+scene_views clear
+eventually
+assert_node deckhand.setup/run claude · running
 # Settings and Escape must not strand the terminal or its interrupt shortcut.
 key comma cmd
 wait 100

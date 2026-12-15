@@ -60,6 +60,7 @@ hovernode notices/n:* 1
 eventually
 assert_node n:*/copy/title 1 Import recipes from a CSV export
 assert_node n:*/action 1 Open tab
+assert_tip Open tab: Import recipes from a CSV export
 clicknode notices/n:* 1
 eventually
 assert_state focus.kind terminal

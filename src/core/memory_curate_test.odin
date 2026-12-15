@@ -518,3 +518,29 @@ memory_curate_move_undo_restores_both_files :: proc(t: ^testing.T) {
 	r_unlock := run_command(Memory_Curate{op = "unlock", id = "mem_aaaa2222", version = 1}, ui)
 	testing.expectf(t, r_unlock.ok, "unlock on already over-cap USER.md must succeed, got: %s", r_unlock.error)
 }
+
+when TEST_HOOKS {
+// A queued remote caller stays remote even if a local window has taken over;
+// conversely a remote link attached since enqueue also precludes a local UI.
+@(test)
+memory_local_user_authority :: proc(t: ^testing.T) {
+	l: Window_Link
+	old := window_link_swap_for_test(&l)
+	defer window_link_swap_for_test(old)
+	mutants: [2]int
+	for bits in 0 ..< 16 {
+		l.hub, l.web = bits & 4 != 0, bits & 8 != 0
+		for kind in Caller_Kind {
+			c := Caller{kind = kind, hub = bits & 1 != 0, web = bits & 2 != 0}
+			want := kind == .Internal || kind == .UI && bits == 0
+			got := memory_is_local_user(c)
+			testing.expectf(t, got == want, "%v flags %d", kind, bits)
+			if kind == .UI && !got {
+				if !caller_from_web(c) do mutants[0] += 1 // dropped the hub guard
+				if !caller_from_hub(c) do mutants[1] += 1 // dropped the web guard
+			}
+		}
+	}
+	testing.expect_value(t, mutants, [2]int{3, 3})
+}
+} // when TEST_HOOKS

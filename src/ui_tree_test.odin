@@ -51,6 +51,7 @@ uitt_frame :: proc(s: ^UI_Tree_State, tree: ^uiir.Tree, w := UW, h := UH, extra:
 	surface_registry_begin(uitt_frame_no)
 	surface_registry.win = {0, 0, w, h}
 	clay.SetLayoutDimensions({w, h})
+	clay.UpdateScrollContainers(false, {}, 0) // release retired slots, as in ui_bridge_frame
 	clay.BeginLayout()
 	if pre != nil do pre()
 	ok, err = ui_tree_build(s, tree, &surface_registry, {0, 0, w, h})
@@ -2390,7 +2391,7 @@ ui_tree_windowed_rows :: proc(t: ^testing.T) {
 		b := uitt_builder()
 		press := uiir.builder_action(&b, "session.new")
 		uiir.builder_open(&b, {kind = .Focus_Group, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "group"})
-		uiir.builder_open(&b, {kind = .Scroll, layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 180}, gap = 1}}, {key = key})
+		uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Column, w = {kind = .Grow}, h = {kind = .Fixed, v = 180}, gap = 1}}, {key = key})
 		count := key == "project_scroll" ? 500 : 60
 		for i in 0 ..< count {
 			label := fmt.tprintf("Row %d", i)
@@ -2418,6 +2419,13 @@ ui_tree_windowed_rows :: proc(t: ^testing.T) {
 		core.perf_expect(t, key, core.thread_cpu_since(start), 10*time.Millisecond)
 		after, _ := uitt_box(&s, last)
 		testing.expectf(t, s.culled >= count-12 && before == after, "%s: %d shells, last %v -> %v", key, s.culled, before, after)
+		before_scroll, _, _ := uitt_frame(&s, &tree)
+		edge := false
+		for i in 0 ..< before_scroll.length {
+			r := clay.RenderCommandArray_Get(&before_scroll, i)
+			if r.commandType == .Border && r.renderData.border.width.bottom > 0 && r.boundingBox.height == px(180) do edge = true
+		}
+		testing.expect(t, edge, "overflow marks the viewport edge")
 		ui_tree_focus(&s, first)
 		testing.expect(t, uitt_key(&s, .END))
 		cmds, ok, _ := uitt_frame(&s, &tree)
@@ -2890,4 +2898,89 @@ ui_tree_end_sheet :: proc(t: ^testing.T) {
 			testing.expect(t, uitt_key(&s, .ESCAPE))
 		}
 	}
+}
+
+// A clipped title shows its tip on the card, never a second, inert action over it.
+@(test)
+ui_tree_elided_card_press :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s.on_event, s.user = uitt_on_event, &evs
+	b := uitt_builder()
+	act := uiir.builder_action(&b, "session.new")
+	uiir.builder_open(&b, {kind = .Column, events = uitt_ev(.Press, act)}, {key = "card"})
+	uiir.builder_open(&b, {kind = .Row}, {key = "head"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Elide_End}, layout = {w = {kind = .Fixed, v = 80}}}, {key = "title", text = "A tool with a very long name"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	cmds, _, _ := uitt_frames(&s, &tree)
+	title := tree.nodes[uiir_find(&tree, "title")].id
+	testing.expect(t, strings.contains(uitt_texts(cmds), "…"))
+	testing.expect(t, !s.items[title].focus)
+	uitt_click(&s, title)
+	testing.expect(t, len(evs) == 1 && evs[0].node == tree.nodes[tree.root].id)
+}
+
+// A rail stretches to the row's height. Its scroll stays as wide as the rail,
+// not the longest line of prose. Trailing controls stay together at the end.
+@(test)
+ui_tree_rail_reflow :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Row, layout = {align = 4, h = {kind = .Fixed, v = 380}}}, {key = "body"})
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Fixed, v = 306}}}, {key = "rail"})
+	uiir.builder_open(&b, {kind = .Row, flags = {.Wrap}, layout = {gap = 8, h = {min = 48}}}, {key = "header"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Wrap}, layout = {w = {kind = .Grow}}}, {key = "name", text = "Harbor"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Wrap}}, {key = "host", text = "Studio"})
+	uiir.builder_close(&b)
+	uiir.builder_open(&b, {kind = .Row, flags = {.Wrap}, layout = {gap = 8}}, {key = "scope"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Wrap}}, {key = "setting", text = "Default harness"})
+	uiir.builder_leaf(&b, {kind = .Badge}, {key = "source", text = "Global"})
+	uiir.builder_close(&b)
+	uiir.builder_open(&b, {kind = .Row, flags = {.Wrap}, layout = {gap = 8}}, {key = "tools"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Elide_End}, layout = {w = {kind = .Grow}}}, {key = "title", text = "Project settings"})
+	uiir.builder_leaf(&b, {kind = .Button}, {key = "view", text = "View"})
+	uiir.builder_leaf(&b, {kind = .Badge}, {key = "badge", icon = "check", text = "Default"})
+	uiir.builder_close(&b)
+	uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Column, h = {kind = .Grow}, pad = {0, 12, 0, 12}}}, {key = "sections"})
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, pad = {12, 12, 12, 12}}}, {key = "card"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Wrap}}, {key = "prose", text = "Pausing prevents future starts, including later steps of this run; it does not interrupt a step in progress."})
+	for _ in 0 ..< 4 do uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	box :: proc(s: ^UI_Tree_State, key: string) -> [4]f32 {
+		r, _ := uitt_box(s, s.tree.nodes[uiir_find(s.tree, key)].id)
+		return r
+	}
+	uitt_frame(&s, &tree)
+	cmds, _, _ := uitt_frame(&s, &tree)
+	rail, card := box(&s, "rail"), box(&s, "card")
+	testing.expectf(t, rail.w == px(380), "rail %v", rail)
+	testing.expectf(t, card.x + card.z <= rail.z && box(&s, "prose").w > box(&s, "name").w, "card %v rail %v", card, rail)
+	host, header := box(&s, "host"), box(&s, "header")
+	testing.expectf(t, abs(host.y + host.w/2 - header.w/2) < 1 && host.x > 0.7*rail.z, "host %v header %v", host, header)
+	source, setting := box(&s, "source"), box(&s, "setting")
+	testing.expectf(t, abs(source.x + source.z - rail.z) < 1 && setting.w == host.w, "source %v setting %v", source, setting)
+	badge, view := box(&s, "badge"), box(&s, "view")
+	testing.expectf(t, badge.x > view.x && abs(badge.y + badge.w/2 - view.y - view.w/2) < 1, "view %v badge %v", view, badge)
+	filled := false
+	for i in 0 ..< cmds.length {
+		r := clay.RenderCommandArray_Get(&cmds, i)
+		bb := r.boundingBox
+		if r.commandType == .Rectangle && bb.x == badge.x && bb.width == badge.z do filled = true
+	}
+	testing.expect(t, filled, "badge fill spans glyph and text")
+	uitt_check(t, &s, "rail")
 }

@@ -19,6 +19,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "core"
+import clay "../build/clay-odin"
 
 @(private = "file")
 trashed: [dynamic]string
@@ -522,6 +523,33 @@ editor_buttons_and_menu :: proc(t: ^testing.T) {
 		b := strings.builder_make(context.temp_allocator)
 		for it in items do if !it.sep do fmt.sbprintf(&b, "%s|", it.label)
 		return strings.to_string(b)
+	}
+	// A split too narrow for all tools must still expose the omitted actions.
+	core.app_context = context
+	if !testing.expect(t, tk_ui_fonts()) do return
+	clay.SetLayoutDimensions({px(300), px(300)})
+	clay.BeginLayout()
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
+		editor_bars_layout_for(e, px(300), true)
+	}
+	cmds := clay.EndLayout(0)
+	for i in 0 ..< cmds.length {
+		r := clay.RenderCommandArray_Get(&cmds, i)
+		if r.commandType != .Text do continue
+		c := r.renderData.text.stringContents
+		if string(c.chars[:c.length]) != "More…" do continue
+		bb := r.boundingBox
+		testing.expect(t, bb.x + bb.width <= px(300))
+		testing.expectf(t, editor_bar_click(e, bb.x + bb.width/2, bb.y + bb.height/2), "More at %v", bb)
+	}
+	testing.expectf(t, menu.open, "toolbar overflow opens a menu (%d commands)", cmds.length)
+	if menu.open {
+		for want in ([]string{"Find", "Replace", "Go to line", "Wrap", "Reveal"}) {
+			found := false
+			for it in menu_items() do if it.label == want && (it.action != "" || it.editor != .None) do found = true
+			testing.expect(t, found, want)
+		}
+		menu_close()
 	}
 	l := labels(e.tab_id)
 	for want in ([]string{"Cut|", "Copy|", "Paste|", "Select all|", "Toggle comment|", "Go to line…|", "Reveal in Finder|"}) do testing.expectf(t, strings.contains(l, want), "menu lacks %s: %s", want, l)

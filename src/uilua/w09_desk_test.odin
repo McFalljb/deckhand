@@ -698,6 +698,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 		} else do w9_focus(&h, o[1])
 		testing.expect_value(t, uiir.uiir_check(tree), "")
 		testing.expect_value(t, w9_count(tree, tree.root, o[2]), 1)
+		if o[0] == "bell" do testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "n:3", "tip")), "Open session"))
 		w9_focus(&h, "")
 		testing.expectf(t, w9_path(tree, o[2]) == 0, "%s closes", o[1])
 	}
@@ -865,11 +866,12 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "collapse_sheet")
 	ct = &h.profiles[PROFILE_COMPACT].tree
 	testing.expect(t, w9_path(ct, "deckhand.inspector", "sections") == 0, "collapsed again")
-	// handoff: a browser holds the view; View here shows it here
+	// handoff: a browser holds the view; Take Back shows it on this Mac
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.handoff")), "Viewed in Pixel"), "who holds the view")
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.handoff", "view_here")), "Take Back"))
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.handoff", "view_here")
-	testing.expect(t, w9_effect(eff, `"action":"focus_session","args":{"session":5}`), "View here")
+	testing.expect(t, w9_effect(eff, `"action":"focus_session","args":{"session":5}`), "Take Back")
 	h.view_rev += 1
 	host_set_view(&h, "notifications", `{"unread":0,"items":[],"web":{"listening":false,"devices":0,"viewer":"","push":"per_browser"}}`)
 	host_set_view(&h, "status", `{"current_session":8,"active_tab":0,"machine":2}`)
@@ -878,8 +880,9 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	testing.expect(t, w9_path(tree, "deckhand.handoff", "take_back") == 0, "no enabled machine action without authority")
 	host_set_view(&h, "workspaces", `{"machines":[{"no":2,"name":"buildbox","status":"offline"}],"allowed":{"machine_connect":true}}`)
 	host_update(&h)
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.handoff", "take_back")), "Reconnect"))
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.handoff", "take_back")
-	testing.expect(t, w9_effect(eff, `"action":"machine_connect","args":{"no":2}`), "Take Back from buildbox")
+	testing.expect(t, w9_effect(eff, `"action":"machine_connect","args":{"no":2}`), "Reconnect buildbox")
 	host_set_view(&h, "status", `{"current_session":5,"active_tab":11,"machine":0}`)
 	host_update(&h)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
@@ -888,8 +891,15 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	host_set_view(&h, "status", `{"current_session":8,"active_tab":90,"machine":2,"allowed":{"panel.action":true}}`)
 	host_set_view(&h, "agents", `{"items":[{"session":8,"tab":90,"harness":"pi","state":"working","status":"running"}]}`)
 	host_update(&h)
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "terminal")), "Output unavailable"))
 	offline := w9_texts(tree, w9_path(tree, "deckhand.inspector"))
 	testing.expectf(t, strings.contains(offline, "Offline · buildbox") && strings.contains(offline, "Last reported") && !strings.contains(offline, "Process: Running"), "%s", offline)
+	host_set_view(&h, "workspaces", `{"machines":[{"no":2,"name":"buildbox","status":"taken"}],"allowed":{"machine_connect":true}}`)
+	host_update(&h)
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.handoff", "take_back")), "Take Back"))
+	host_set_view(&h, "workspaces", `{"machines":[{"no":2,"name":"buildbox","status":"online"}],"allowed":{"machine_connect":true}}`)
+	host_update(&h)
+	testing.expect(t, tree.nodes[w9_path(tree, "terminal")].kind == .Surface, "live terminal restored after reconnect")
 	host_set_view(&h, "status", `{"current_session":5,"active_tab":20,"left_tab":"files"}`)
 	host_set_view(&h, "docs", `{"items":[{"session":5,"tab":20,"kind":"changes","title":"Changes"}]}`)
 	host_set_view(&h, "files", `{"changes":{"selected":20,"files":[{"path":"other.ts"},{"path":"cart.ts","selected":true}]}}`)

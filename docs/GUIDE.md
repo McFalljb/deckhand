@@ -86,7 +86,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   already open. Its pinned heading follows the selected tab. **Process: Running** means a process
   is alive, not necessarily working. On a shell, the panels below it cover the whole session.
   If a remote machine goes offline, **Last reported** shows its last known activity and
-  process state. Reconnect before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
+  process state. The Mac shows **Output unavailable** in place of the terminal. Choose
+  **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
   In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
   In narrow windows, use **Bridge actions** (the **…** button) for **Open folder…**, **All jobs**,
   **All workspace tools** and **Tool library**. **Applied settings** beside the machine name
@@ -2259,6 +2260,7 @@ Deckhand has a small code editor with syntax highlighting.
   then a rename).
 - **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
   redo ⇧⌘Z, toggle comment ⌘/, indent ⌘] and outdent ⌘[. The toolbar's **Wrap** toggles soft wrap.
+  When the pane is narrow, **More…** lists the toolbar actions that do not fit.
   Right-click for Cut, Copy, Paste and more.
 - **To diff a file with git HEAD**, click **Diff** in the toolbar (or right-click → Diff with
   HEAD, or the palette's "Diff with HEAD"). It opens a read-only diff tab.

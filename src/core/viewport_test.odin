@@ -396,6 +396,16 @@ viewport_attention_keys :: proc(t: ^testing.T) {
 	}
 	viewport_test_device("A")
 	testing.expect_value(t, state.focus_widget, "palette:open_file")
+	right := state.layout.right_open
+	testing.expect(t, run_command(Set_Focus{"inspector"}, a).ok)
+	testing.expect(t, !run_command(Set_Focus{"inspector:unknown"}, a).ok)
+	testing.expect_value(t, state.focus_widget, "inspector")
+	viewport_test_device("")
+	testing.expect_value(t, state.focus_widget, "palette")
+	testing.expect(t, !run_command(Set_Focus{"inspector"}, Caller{kind = .Control}).ok)
+	viewport_test_device("A")
+	testing.expect_value(t, state.focus_widget, "inspector")
+	testing.expect_value(t, state.layout.right_open, right)
 	testing.expect(t, run_command(Set_Focus{""}, a).ok && run_command(Next_Needing_You{}, a).ok)
 	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
 	viewport_test_device("")

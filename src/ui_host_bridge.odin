@@ -798,6 +798,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 			field(&b, `,"why":`, why)
 			if run := core.harness_run_now(); run.status != .None {
 				field(&b, `,"run":{"item":`, run.item)
+				fmt.sbprintf(&b, `,"term_id":%d`, run.term_id)
 				field(&b, `,"status":`, core.enum_wire_name(run.status))
 				if run.exit.known do field(&b, `,"exit":`, core.exit_text(run.exit))
 				strings.write_byte(&b, '}')
@@ -1718,6 +1719,21 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		ui_bridge_window_gen += 1
 		if why := core.ui_search_start(&b.search, core.uv_files_root(state), string(text), b.pending.allocator); why != "" do return why
 		app.redraw = true
+	case "setup_run", "setup_close":
+		// Only bundled native actions reach here. The local window supplies the
+		// command it projected; the core checks its own current plan again.
+		if b != ui_bridge_live || b.cfg.platform != "macos" || state.focus_widget != "setup" || !core.fs_user_here({kind = .UI}) do return "not the local setup sheet"
+		if core.harness_run_holds_sheet() do return "an install is running"
+		if id == "setup_close" {
+			client_internal(core.Harness_Install{dismiss = true})
+			return ""
+		}
+		o, _ := args.(json.Object)
+		item := string(o["item"].(json.String) or_else "")
+		it := core.harness_item(item)
+		if it == nil || len(o) != 1 do return "no such item"
+		if !it.runnable || it.command == "" do return "not a runnable item"
+		client_internal(core.Harness_Install{item = item, command = it.command})
 	case "setup_copy", "setup_refresh":
 		// A bundled local click only. The preview is a stale-click guard, never
 		// clipboard input or a command to execute. Harness_Install stays internal.
@@ -2496,6 +2512,23 @@ ui_bridge_instruction_surface :: proc(b: ^UI_Host_Bridge) -> (editor: ^Editor, r
 	return
 }
 
+// Setup has one non-tab terminal. While it runs, the sheet contains only
+// this terminal and a disabled Close. A covering modal never lends it keys.
+@(private = "file")
+ui_bridge_install_surface :: proc(b: ^UI_Host_Bridge) -> uiir.Node_Id {
+	id := core.harness_run.term_id
+	s := &b.tree_state
+	if id == 0 || state.focus_widget != "setup" || b.cfg.platform != "macos" || s.top_modal == 0 || s.tree == nil do return 0
+	for &entry in surface_registry.surfaces {
+		if entry.view != id || !entry.visible || entry.interactive || entry.kind != .Terminal || entry.layer != .Modal || entry.clip.z < 1 || entry.clip.w < 1 do continue
+		it, ok := s.items[entry.node]
+		if !ok || it.modal != s.top_modal do continue
+		n := &s.tree.nodes[it.index]
+		if uit_trusted(s.tree, n) && .Mirror in n.flags && n.surface.view_kind == 1 && uiir.str_get(s.tree, n.key) == "install-terminal" do return entry.node
+	}
+	return 0
+}
+
 // The live window's surfaces, after the tree's chrome: the panes' tabs where the tree placed them.
 ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 	if b := ui_bridge_live; b != nil && b.tree_state.tree != nil {
@@ -2508,15 +2541,17 @@ ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 			if !ok || (layer != .Surfaces && it.owner != owner) do continue
 			n := &b.tree_state.tree.nodes[it.index]
 			if !uit_trusted(b.tree_state.tree, n) || .Mirror not_in n.flags || n.surface.view_kind != 1 do continue
-			if _, tab, _ := find_tab(entry.view); tab == nil do continue
+			install := entry.view == core.harness_run.term_id && entry.node == ui_bridge_install_surface(b)
+			if _, tab, _ := find_tab(entry.view); tab == nil && !install do continue
 			clip := entry.clip
 			if clip.z < 1 || clip.w < 1 do continue
 			if v := term_view_of(entry.view); v != nil && v.gt != nil {
-				// Borrow the rendered grid, not the interactive view's input geometry.
+				// Setup owns its PTY; an ordinary mirror only borrows a tab's grid.
+				if install do term_fit_rect(entry.view, entry.rect.x, entry.rect.y, entry.rect.z, entry.rect.w)
 				// Never fit the PTY to Peek, even when its real pane is off screen.
 				mirror := v^
 				mirror.x, mirror.y, mirror.w, mirror.h = entry.rect.x, entry.rect.y, entry.rect.z, entry.rect.w
-				mirror.focused = false
+				mirror.focused = install && core.harness_run.status == .Running
 				sgl.end()
 				sgl.scissor_rect(i32(clip.x), i32(clip.y), i32(clip.z), i32(clip.w), true)
 				sgl.begin_quads()
@@ -2804,6 +2839,22 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .CLIPBOARD_PASTED:
 		if native_widget_focused() do return false
+	}
+	if v := harness_view(); v != nil && v.gt != nil && ui_bridge_install_surface(b) != 0 {
+		if e.type == .MOUSE_SCROLL && e.mouse_x >= v.x && e.mouse_x < v.x+v.w && e.mouse_y >= v.y && e.mouse_y < v.y+v.h {
+			term_scroll(v, e)
+			return true
+		}
+		if core.harness_run.status == .Running && b.tree_state.popup == 0 && !ui_bridge_field_focused() && e.modifiers & sapp.MODIFIER_SUPER == 0 {
+			#partial switch e.type {
+			case .KEY_DOWN, .KEY_UP:
+				if (e.key_code == .ENTER || e.key_code == .KP_ENTER) && time.tick_since(core.harness_run.started) < core.HARNESS_ENTER_GRACE do return true
+				if e.type == .KEY_DOWN do term_key_down(v, e)
+				else do term_key_up(v, e)
+				return true
+			case .CHAR: term_char(v, e); return true
+			}
+		}
 	}
 	if ed, r := ui_bridge_instruction_surface(b); ed != nil {
 		#partial switch e.type {

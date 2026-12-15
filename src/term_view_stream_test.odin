@@ -292,6 +292,45 @@ stream_snapshot_fits :: proc(t: ^testing.T) {
 	testing.expectf(t, h2 > 0 && h2 < h1, "history cut, not dropped: %d of %d rows", h2, h1)
 }
 
+// Attachment is read-only for a paired browser or hub observing Setup. Even
+// focus reports must not write to its PTY. Ordinary tabs stay interactive.
+@(test)
+stream_setup_local_input :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tm := ts_begin(40, 5)
+	defer ts_end(tm)
+	old := core.harness_run
+	defer core.harness_run = old
+	l: ^core.Window_Link
+	when core.TEST_HOOKS {
+		l = core.window_link_swap_for_test(nil)
+		core.window_link_swap_for_test(l)
+	} else do return
+	defer {l.web, l.hub = false, false}
+	fds: [2]posix.FD
+	posix.pipe(&fds)
+	defer posix.close(fds[0])
+	posix.fcntl(fds[0], .SETFL, posix.O_NONBLOCK)
+	tm.pty.fd, tm.running = i32(fds[1]), true
+	ts_write(tm, "\x1b[?1004h")
+	for client_kind, i in ([]string{"web", "hub", "macos", "tab"}) {
+		l.web, l.hub = client_kind == "web" || client_kind == "tab", client_kind == "hub"
+		core.harness_run = {term_id = client_kind == "tab" ? 0 : TS_TAB, status = .Running}
+		v := term_view_of(TS_TAB)
+		if !testing.expect(t, v != nil && v.gt != nil, "can observe the install") do return
+		term_view_input(v, transmute([]u8)string("x"))
+		term_focus(v, true)
+		client_frame(cw.JSON_CHANNEL, .Data, transmute([]u8)fmt.tprintf(`{{"v":1,"type":"term.resize","tab_id":%d,"cols":%d,"rows":5,"cell_w":8,"cell_h":16}}`, TS_TAB, 50+i))
+		client_pump()
+		buf: [16]u8
+		n := posix.read(fds[0], &buf[0], len(buf))
+		allowed := client_kind == "macos" || client_kind == "tab"
+		testing.expect_value(t, string(buf[:max(n, 0)]), allowed ? "x\x1b[I" : "")
+		testing.expect_value(t, tm.cols, allowed ? u16(50+i) : u16(40))
+		term_view_detach(v)
+	}
+}
+
 // Input and focus go back on the stream: the core writes them to the program's PTY (a pipe here);
 // a paste the core typed scrolls the copy back down; the selection the core copies is the copy's.
 @(test)

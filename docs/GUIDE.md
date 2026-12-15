@@ -197,7 +197,11 @@ Accounts and Layout. These steps and the agent checks are optional.
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or
   **Not installed**. Deckhand finds them by looking where the binary links to; it never runs one
   to ask. One agent is enough; Settings › **Harnesses & Accounts** has each one's install and
-  update commands and its accounts.
+  update commands and its accounts. Expand an agent to review the exact command. On the
+  Mac, **Install** or **Update** runs it in Setup’s terminal. Type answers there or press
+  **Control-C** to interrupt it. Setup stays open until the command exits. **Show terminal**
+  reopens its output and **Check again** refreshes the checks. **Copy command** copies it
+  without running it; some package managers only offer that option.
 - **Main folder**, where your notes, jobs, memory, Atlas's prompt and chats live (see
   [Your folders](#your-folders)). The field holds the folder already set, else the one Deckhand
   found, with why: a folder named in pi's global `AGENTS.md` (`~/.pi/agent/AGENTS.md`), else in
@@ -2690,8 +2694,8 @@ opens the corresponding default on the Mac. A paired browser shows counts, not p
 Each harness card starts with the
 [first run](#the-first-run)'s checklist: the harness (its version and how it was installed, or
 **Not installed**) and, once installed, Deckhand's integration (**Built in**) and the
-recommended items. **Install…**, **Update…** and **Show…** open the setup sheet's coding agents
-step, where the command shows and runs. **Refresh** looks again.
+recommended items. **Setup checklist…** opens Setup, where you can review the command
+and run it on the Mac. **Check again** looks again.
 
 pi's card also has **Antigravity (through pi)**, and Antigravity's card has **Antigravity tabs**:
 whether Google's Antigravity CLI (agy) is there for pi's Antigravity models (see

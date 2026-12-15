@@ -5,6 +5,7 @@ package main
 // checked by its argv; never a real pi, claude or install command.
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -546,7 +547,26 @@ harness_run_never_sudo :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 0 && strings.contains(out, "Deckhand doesn't run sudo; run this yourself:") && strings.contains(out, "  npm install -g x") && strings.contains(out, "sudo exit 1") && strings.contains(out, "askpass /usr/bin/false"), "%d %s", code, out)
 }
 
-// An agent cannot move the keyboard off the setup sheet while an install runs there; the user can.
+@(test)
+setup_install_refusals :: proc(t: ^testing.T) {
+	old, focus, live := core.harness_run, state.focus_widget, ui_bridge_live
+	defer {core.harness_run, state.focus_widget, ui_bridge_live = old, focus, live}
+	b: UI_Host_Bridge
+	ui_bridge_live, state.focus_widget = &b, "setup"
+	args := make(json.Object, context.temp_allocator)
+	args["item"] = json.String("claude")
+	b.cfg.platform = "web"
+	for id in ([]string{"setup_run", "setup_close"}) do testing.expect_value(t, ui_bridge_native(&b, id, args), "not the local setup sheet")
+	b.cfg.platform = "macos"
+	args["item"] = json.String("not-a-manifest-id")
+	testing.expect_value(t, ui_bridge_native(&b, "setup_run", args), "no such item")
+	core.harness_run = {status = .Running, term_id = 42}
+	args["item"] = json.String("claude")
+	for id in ([]string{"setup_run", "setup_close"}) do testing.expect_value(t, ui_bridge_native(&b, id, args), "an install is running")
+	testing.expect_value(t, core.harness_run.term_id, 42)
+}
+
+// Neither an agent nor the user can move the keyboard off Setup while an install runs.
 @(test)
 harness_run_holds_the_sheet :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

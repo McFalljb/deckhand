@@ -36,7 +36,7 @@ local STATUS = {missing = "Not installed", too_old = "Update needed", not_loaded
 	needs_harness = "Needs agent", unchecked = "Not checked", built_in = "Built in"}
 
 -- The native checklist owns detection, version comparisons and command planning.
--- Even a runnable plan is only a preview here. Copy checks it again on this Mac.
+-- The command is read-only. Install and Update can only request a manifest id.
 local function item(a, busy)
 	local head = a.kind == "harness"
 	local command = (a.command or "") ~= "" and (a.action == "install" or a.action == "update")
@@ -49,11 +49,13 @@ local function item(a, busy)
 		a.offer and k.button{key = "install", label = a.offer, fg = "accent", border = "border", disabled = busy,
 			on_press = deck.act("install_agy", {})} or false,
 		command and ui.column{key = "preview", gap = 4, pad = 8, bg = "bg_field", radius = "radius.md",
-			ui.row{key = "actions", gap = 8, align = "center",
-				ui.text{key = "label", a.action == "install" and "Install command" or "Update command", weight = "medium", w = "grow"},
-				k.button{key = "copy:" .. a.id, label = "Copy", border = "border", disabled = busy,
-					on_press = {kind = "native", action = "setup_copy", args = {item = a.id, preview = a.command}}}},
-			ui.text{key = "command:" .. a.id, a.command, wrap = true}} or false,
+			ui.text{key = "command:" .. a.id, a.command, wrap = true},
+			k.toolbar{key = "actions", label = a.name, justify = "end",
+				k.button{key = "copy:" .. a.id, label = "Copy command", disabled = busy,
+					on_press = {kind = "native", action = "setup_copy", args = {item = a.id, preview = a.command}}},
+				a.runnable and k.button{key = "run:" .. a.id, label = a.action == "install" and "Install" or "Update", intent = "primary", disabled = busy,
+					on_press = {kind = "native", action = "setup_run", args = {item = a.id}},
+					ui.tooltip{key = "tip", "Run `" .. a.command .. "` in a terminal here"}} or false}} or false,
 	}
 end
 
@@ -150,6 +152,15 @@ local function view(p, st, compact)
 				k.button{key = "save", label = saving and "Saving…" or "Save", loading = saving, intent = "primary", on_press = save}}}
 	end
 	local busy = p.run.status == "running"
+	local run = p.run.status and ui.text{key = "run", p.run.item .. " · " .. p.run.status .. (p.run.exit and " · " .. p.run.exit or ""),
+		tone = p.run.status == "failed" and "error" or busy and "waiting" or "done", live = "polite", wrap = true} or false
+	if not p.web and p.run.term_id and (busy or st.terminal == p.run.term_id) then
+		return ui.column{key = "checklist", w = compact and "grow" or 504, gap = 12,
+			run,
+			ui.surface{key = "install-terminal", label = "Install terminal", kind = "terminal", view = "tab:" .. p.run.term_id, mirror = true, h = 244},
+			busy and ui.text{key = "held", "Wait for the install to finish or press ⌃C to stop it before closing Setup.", tone = "secondary", wrap = true} or false,
+			k.button{key = "close", label = "Close", disabled = busy, on_press = ui.intent("terminal")}}
+	end
 	-- Finish is one window-only command. Never substitute independent writes.
 	local blocked = p.web
 	local path, chats = folder(p, st, "main"), folder(p, st, "chats")
@@ -205,8 +216,11 @@ local function view(p, st, compact)
 				ui.text{key = "agents_title", p.web and "Agents on " .. p.host or "Agents on this Mac", weight = "semibold", w = "grow"},
 				not p.web and k.button{key = "refresh", label = "Check again", intent = "quiet", disabled = busy, on_press = {kind = "native", action = "setup_refresh"}} or false},
 			not p.web and ui.text{key = "hint", "Optional · Expand an agent to review its checks and setup commands.", tone = "secondary", wrap = true} or false,
-			p.run.status and ui.text{key = "run", p.run.item .. " · " .. p.run.status .. (p.run.exit and " · " .. p.run.exit or ""),
-				tone = p.run.status == "failed" and "error" or busy and "waiting" or "done", live = "polite", wrap = true} or false,
+			run,
+			p.run.term_id and ui.row{key = "", gap = 8,
+				k.button{key = "show", label = "Show terminal", on_press = ui.intent("terminal", {id = p.run.term_id})},
+				k.button{key = "close", label = "Dismiss output", intent = "quiet", on_press = {kind = "native", action = "setup_close"}}} or false,
+			p.web and k.button{key = "host-install", disabled = true, label = "Install at your Mac · " .. p.host} or false,
 			ui.scroll{key = "agents", max_h = compact and 196 or 244, pad = 8, bg = "bg_sidebar", border = "border", radius = "radius.md", role = "list",
 				table.unpack(checklist(p, st, busy))}} or false,
 		p.error and k.feedback{key = "error", kind = "error", label = "Couldn’t save your folders", detail = p.error} or false,
@@ -244,6 +258,7 @@ return ui.component{
 	render = function(p, st) return view(p, st) end,
 	compact = function(p, st) return view(p, st, true) end,
 	intents = {
+		terminal = function(st, a) st.terminal = a.id end,
 		expand = function(st, a) st.expanded = st.expanded ~= a.id and a.id or nil end,
 		pick = function(st) st.picking = not st.picking end,
 		options = function(st) st.options, st.page = not st.options, "main" end,

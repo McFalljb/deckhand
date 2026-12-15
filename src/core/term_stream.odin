@@ -195,6 +195,7 @@ term_stream_message :: proc(type: string, obj: json.Object, id: string) {
 		}
 	case "term.resize":
 		tab_id := json_u64(obj["tab_id"])
+		if tab_id == harness_run.term_id && !window_link_is_window() do return
 		t := term_of(tab_id)
 		cols, rows := json_u64(obj["cols"]), json_u64(obj["rows"])
 		cw_, ch_ := json_f32(obj["cell_w"]), json_f32(obj["cell_h"])
@@ -214,6 +215,9 @@ term_stream_frame :: proc(f: cw.Frame) {
 		machine_term_from_window(f) // another machine's (relayed); else detached, or its terminal went: dropped
 		return
 	}
+	// A hub or paired browser may observe the install, but only the Mac
+	// running Setup may answer its prompts (including focus reports).
+	if s.tab_id == harness_run.term_id && cw.Kind(f.kind) != .Credit && !window_link_is_window() do return
 	t := s.t
 	switch cw.Kind(f.kind) {
 	case .Data: // the user's input, encoded by the window

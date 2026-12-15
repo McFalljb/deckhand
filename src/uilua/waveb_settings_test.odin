@@ -84,7 +84,10 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			testing.expect(t, waveb_find(tr, "item:pi-integration") != 0 && waveb_find(tr, "item:pi-subagents") != 0)
 			testing.expect_value(t, waveb_find(tr, "copy:pi-subagents"), 0)
 			waveb_fire(t, &h, p, "copy:pi", "press", "", `"kind":"native"`, `"action":"setup_copy"`, `"item":"pi"`, `"preview":"nix profile upgrade pi"`)
+			testing.expect_value(t, waveb_find(tr, "run:pi"), 0) // the package manager owns this one
 			waveb_fire(t, &h, p, "expand:claude")
+			waveb_fire(t, &h, p, "run:claude", "press", "", `"action":"setup_run"`, `"args":{"item":"claude"}`)
+			for e in h.effects do testing.expect(t, !strings.contains(e.json, "example installer"), "Lua may ask by id only")
 			waveb_fire(t, &h, p, "copy:claude", "press", "", `"action":"setup_copy"`, `"item":"claude"`)
 			testing.expect_value(t, len(h.effects), 1)
 			waveb_fire(t, &h, p, "expand:claude")

@@ -7,7 +7,7 @@ assert_node harness:claude/header/state Not installed
 clicknode expand:pi
 eventually
 assert_node command:pi curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh
-assert_node copy:pi Copy
+assert_node copy:pi Copy command
 assert_node item:pi-integration/detail Built in
 assert_node item:pi-subagents/detail Needs pi first
 assert_no_node item:pi-subagents/preview
@@ -15,7 +15,7 @@ clicknode expand:pi
 clicknode expand:claude
 eventually
 assert_node command:claude curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash
-assert_node copy:claude Copy
+assert_node copy:claude Copy command
 assert_no_node checklist/run
 shot harness-setup/missing-dark
 ui_command {"type":"set_appearance","mode":"light"}
@@ -23,8 +23,7 @@ wait 200
 shot harness-setup/missing-light
 ui_command {"type":"set_appearance","mode":"dark"}
 wait 100
-# Coverage gap: Copy is not a guarded terminal run. Keep this red until the sheet
-# has a real Install control, a reachable terminal and the running-sheet safeguards.
+# The terminal takes over the sheet; neither Skip nor a second run is reachable.
 assert_node run:claude Install
 hovernode run:claude
 eventually
@@ -32,14 +31,11 @@ assert_tip Run `curl --proto '=https' --proto-redir '=https' -fsSL https://claud
 clicknode run:claude
 eventually
 assert_node checklist/run claude · running
-clicknode deckhand.setup/buttons/skip
-eventually
-assert_state focus.id setup
-assert_drawn An install is running: wait for it to finish (⌃C in its terminal stops it)
-clicknode expand:pi
-clicknode run:pi
-eventually
-assert_drawn Another install is running: wait for it (⌃C in its terminal stops it)
+assert_node checklist/install-terminal Install terminal
+assert_node checklist/close Close
+assert_no_node deckhand.setup/buttons/skip
+assert_no_node run:*
+assert_drawn Wait for the install to finish or press ⌃C to stop it before closing Setup.
 shot harness-setup/running-dark
 # Settings and Escape must not strand the terminal or its interrupt shortcut.
 key comma cmd
@@ -52,8 +48,10 @@ assert_node checklist/run claude · running
 eventually 15000
 assert_node checklist/run claude · done · code 0
 assert_node harness:claude/header/state 2.1.300
-clicknode expand:pi
-clicknode expand:claude
+clicknode checklist/show
+eventually
+assert_node checklist/install-terminal Install terminal
+clicknode checklist/close
 eventually
 assert_no_node item:claude/preview
 assert_no_node run:claude
@@ -62,7 +60,11 @@ ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot harness-setup/claude-installed-light
 ui_command {"type":"set_appearance","mode":"dark"}
+wait 200
+clicknode expand:claude
+eventually
 clicknode expand:pi
+eventually
 clicknode run:pi
 eventually 15000
 assert_node checklist/run pi · done · code 0
@@ -71,6 +73,7 @@ assert_no_node run:pi
 assert_node item:pi-integration/detail Built in
 assert_node item:pi-subagents/detail Not installed
 assert_node command:pi-subagents $homedir/.pi/agent/bin/pi install npm:pi-subagents@0.84.0
+scrollnode checklist/agents -36
 clicknode run:pi-subagents
 eventually 15000
 assert_node checklist/run pi-subagents · done · code 0

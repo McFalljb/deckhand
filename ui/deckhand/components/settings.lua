@@ -640,6 +640,7 @@ local function control(p, st, r)
 				update and ui.badge{key = "available", "Update available", tone = "waiting"},
 				extras and k.button{key = "checks:" .. harness, label = "Checks", icon = st.checks == harness and "chevron_down" or "chevron_right",
 					on_press = ui.intent("checks", {id = harness})},
+				p.web and (not installed or update) and k.button{key = "host-install", disabled = true, label = "Install at your Mac · " .. p.host},
 				h.id == "agy" and item and item.offer and k.button{key = "install", label = installed and "Update" or "Install",
 					on_press = deck.act("install_agy", {})})
 		end end

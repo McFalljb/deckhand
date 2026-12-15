@@ -646,7 +646,7 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
     let previous = "";
     const measure = () => {
       const style = getComputedStyle(el);
-      const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const width = el.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       // Chrome returns an empty font shorthand with tabular numerals.
       const font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
       const key = `${font}:${width}`;
@@ -656,7 +656,7 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
       // Intrinsic tab titles must retain their unabridged preferred width. Otherwise
       // each ResizeObserver pass measures the previous, shorter abbreviation.
       if (node.kind === "tab") el.style.width = `${Math.ceil(ctx.measureText(node.text).width)}px`;
-      setShown(elideText(node.text, width + 0.5, middle, (s) => ctx.measureText(s).width));
+      setShown(elideText(node.text, width, middle, (s) => ctx.measureText(s).width));
     };
     measure();
     const ro = new ResizeObserver(measure);

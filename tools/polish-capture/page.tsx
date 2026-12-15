@@ -153,6 +153,12 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     check(title.scrollWidth <= title.clientWidth && node('session_scroll').clientHeight >= 96, 'rail collapsed');
     check(node('project_scroll').clientHeight >= 96, 'Explorer collapsed');
   }
+  if (!phone && (screen === 'welcome' || screen === 'ide-150')) {
+    const name = document.querySelector('[data-uit-key="label"][aria-label^="Coastal"]');
+    const range = document.createRange();
+    range.selectNode(name.firstChild);
+    check(name.firstChild.textContent.endsWith('archive') && range.getBoundingClientRect().width <= name.getBoundingClientRect().width, 'elided name lost its suffix');
+  }
   if (screen === 'large-text') check(parseFloat(getComputedStyle(document.documentElement).fontSize) > 16, 'small chrome');
   if (phone && screen === 'navigator') {
     const row = node('session:5').getBoundingClientRect();

@@ -69,7 +69,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   View › Sessions, Files, Jobs, **Project tools** and **Project settings** select the same tabs.
   The **Settings** tab shows sources for launch defaults, instructions, environment and tools.
   The harness is the global last choice; a project's last configured account takes precedence
-  over the harness default. Edit project AGENTS.md or CLAUDE.md in Instructions. Where there is
+  over the harness default. Without either, the last account used by that harness takes
+  precedence over the environment default. Edit project AGENTS.md or CLAUDE.md in Instructions. Where there is
   no per-project override, Edit opens the shared setting or configuration files instead.
   **Settings** (⌘,) still opens over the window: see [The Settings page](#the-settings-page).
 - **The Inspector** (⌥⌘B), the right column: what the session on screen publishes, in sections

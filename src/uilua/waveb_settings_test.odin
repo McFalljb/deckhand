@@ -497,6 +497,15 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		for key in ([]string{"default_harness", "default_account", "default_flags", "agents_md", "claude_md", "skills", "crew", "mcp", "extensions", "environment"}) {
 			testing.expectf(t, waveb_find(tr, key) != 0, "project setting: %s", key)
 		}
+		account :: proc(tr: ^uiir.Tree) -> string {
+			row := waveb_find(tr, "default_account")
+			for n in tr.nodes do if uiir.str_get(tr, n.key) == "value" && tr.nodes[n.parent].parent == row do return uiir.str_get(tr, n.text)
+			return ""
+		}
+		testing.expect_value(t, account(tr), "Work")
+		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","chosen":"Shell","launch_account":"Last used"}]}`))
+		host_update(&h)
+		testing.expect_value(t, account(tr), "Last used")
 		waveb_fire(t, &h, p, "edit:agents_md", "press", "", `"widget":"settings_instructions"`)
 		if platform == "web" {
 			for key in ([]string{"edit:default_flags", "edit:default_account", "edit:environment"}) do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, key)

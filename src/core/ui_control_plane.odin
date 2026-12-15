@@ -54,7 +54,8 @@ Ui_Cp_Harness :: struct {
 	installed:       bool,
 	signed_out:      bool, // Codex: `codex login status` said signed out
 	accounts:        []string, // labels only: never a folder, never an account hash
-	chosen:          string, // the label of the account new tabs start with ("" = none)
+	chosen:          string, // Settings default, not necessarily the next session's account
+	launch_account:  string, // label selected by the actual session launch policy
 	project_account: string, // configured account most recently used here, label only
 	chosen_dir:      string, // private input for the scoped transcript index; never projected
 	shell_account:   string, // the environment's account stays even when another is chosen
@@ -399,9 +400,23 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 			}
 			x.accounts = labels
 		}
-		// Match the first still-configured project account (claude_account_pick)
-		// against the label inventory already read above, without another scan.
+		// Mirror claude_account_pick using this inventory only. Calling it here
+		// would resolve profile paths and read account files again.
 		if project != nil && project.machine == 0 && len(x.accounts) > 0 {
+			last := claude_account_last_of(h)^
+			x.launch_account = x.shell_account
+			if h == .Agy {
+				for a in x.agy_accounts {
+					if a.chosen && a.source != .Default {x.launch_account = a.label; break}
+					if a.dir == last do x.launch_account = a.label
+				}
+			} else {
+				chosen := h == .Codex ? state.settings.codex_account_default : state.settings.claude_account_default
+				for a in accts {
+					if a.dir == chosen {x.launch_account = a.label; break}
+					if a.dir == last do x.launch_account = a.label
+				}
+			}
 			for &r in state.claude_history {
 				if r.harness != h || r.project != project.cwd || r.account == "" do continue
 				if h == .Agy {
@@ -409,7 +424,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 				} else {
 					for a in accts do if a.dir == r.account do x.project_account = a.label
 				}
-				if x.project_account != "" do break
+				if x.project_account != "" {x.launch_account = x.project_account; break}
 			}
 		}
 	}

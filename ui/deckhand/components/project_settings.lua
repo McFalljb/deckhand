@@ -29,7 +29,7 @@ local function body(p, st, ctx)
 	local h = p.harness
 	local title = h.name or h.id
 	local accounts = h.id == "claude" or h.id == "codex" or h.id == "agy"
-	local account = h.project_account or ((h.chosen or "") ~= "" and h.chosen) or "Environment default"
+	local account = h.project_account or h.launch_account or "Environment default"
 	local destination = "settings:" .. h.id .. "_default_flags"
 	local rows = {
 		ui.row{key = "hero", pad = 16, gap = 12, bg = "sel", border = "line", radius = "radius.lg",

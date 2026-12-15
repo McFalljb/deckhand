@@ -196,7 +196,8 @@ An event on a node of an older tree is refused unless that node's action is unch
     The bundled native picker action `open_folder` accepts either a folder or a file. Only the
     local UI can send `open_workspace{path}`. Promote with `add_project{cwd=path}`. Recent paths
     and `tools.instructions.project_files` exact-file editor paths are not sent to the browser.
-    `settings.harnesses[].project_account`, if present, is a label, never an account id or home.
+    `settings.harnesses[].launch_account` is the next session’s account label (not an id or home);
+    `project_account` is present when the project supplied that choice.
   - `navigation` carries `focus_widget`, optional
     `focus_target`, `left_tab`, `left_open` and `home_open` without the active tab or pane geometry.
     The bundled-only `library` selector reads an immutable worker snapshot while the finder or

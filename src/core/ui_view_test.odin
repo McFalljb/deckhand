@@ -1167,6 +1167,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	s.settings.pi_path = secret
 	cp.harnesses = uvt_slice([]Ui_Cp_Harness{{}, cp.harnesses[1], {
 		id = "codex", installed = true, shell_account = "Shell", accounts = uvt_slice([]string{"Shell", "Studio", "~/secret-path/config", "codex@example.test"}),
+		launch_account = "codex@example.test", project_account = "codex@example.test",
 	}})
 	cp.harnesses[0] = {id = "agy", state = "too_old", agy_accounts = uvt_slice([]Agy_Account{
 		{name = "default", label = "Personal", source = .Default, dir = "/private/profile-folder"},
@@ -1375,6 +1376,37 @@ ui_library_worker :: proc(t: ^testing.T) {
 			}
 			fmt.printfln("PERF launch %s web=%v %.3f us/view", sel, web, time.duration_microseconds(time.tick_since(start))/100)
 			s.focus_widget = "picker:add_project"
+		}
+	}
+}
+
+// No default chosen: the configured last-used account precedes the shell
+// default. A project's own last account still wins, and only labels travel.
+@(test)
+project_launch_account :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	home := tk_dir(t, "launch-account")
+	tk_env(t, "HOME", home)
+	tk_env(t, "DECKHAND_DATA_DIR", fmt.tprintf("%s/data", home))
+	tk_env(t, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/default", home))
+	tk_env(t, "PATH", "/usr/bin:/bin")
+	for label in ([]string{"Work", "Other"}) {
+		dir := fmt.aprintf("%s/private-%s", home, label)
+		os.make_directory_all(dir)
+		append(&state.settings.claude_accounts, Claude_Account_Setting{dir = dir, label = label, added = true})
+	}
+	state.settings.claude_account_last = state.settings.claude_accounts[0].dir
+	append(&state.projects, Project{id = 1, cwd = "/project"})
+	state.selected_project = 1
+	for label, step in ([]string{"Work", "Other", "Work"}) {
+		if step == 1 do state.settings.claude_account_default = state.settings.claude_accounts[1].dir
+		if step == 2 do append(&state.claude_history, Claude_Record{harness = .Claude, project = "/project", account = state.settings.claude_accounts[0].dir})
+		testing.expect_value(t, claude_account_pick(&state.projects[0], .Claude), fmt.tprintf("%s/private-%s", home, label))
+		cp := ui_control_plane_gather(atlas = false, settings = false)
+		for web in ([]bool{false, true}) {
+			text, _ := ui_view_json(&state, "settings", {web = web}, &cp)
+			testing.expectf(t, strings.contains(text, fmt.tprintf(`"launch_account":%q`, label)), "expected %s launch account", label)
+			testing.expect(t, !strings.contains(text, "private-"), "no account directory")
 		}
 	}
 }

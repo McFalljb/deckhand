@@ -1632,7 +1632,8 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 			listed = true
 		}
 		uv_s(b, `],"chosen":`, !paths && strings.contains(h.chosen, "@") ? "" : uv_label(h.chosen, paths))
-		if h.project_account != "" do uv_s(b, `,"project_account":`, uv_label(h.project_account, paths))
+		if h.launch_account != "" && (paths || !strings.contains(h.launch_account, "@")) do uv_s(b, `,"launch_account":`, uv_label(h.launch_account, paths))
+		if h.project_account != "" && (paths || !strings.contains(h.project_account, "@")) do uv_s(b, `,"project_account":`, uv_label(h.project_account, paths))
 		src := h.id == "agy" ? "antigravity" : h.id
 		plan, usage := "", ""
 		for &u in s.usage do if enum_wire_name(u.source) == src {

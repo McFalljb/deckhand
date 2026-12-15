@@ -11,13 +11,13 @@ local function select_file(tab, f, staged)
 	return ui.intent("select", args)
 end
 
-local function file_row(tab, f, staged, confirming)
+local function file_row(tab, f, staged, confirming, small)
 	local args = {tab_id = tab, path = f.path, status = f.status}
 	local committed = f.scope == "committed"
 	local key = tab .. ":" .. f.status .. ":" .. f.path
 	local delta = f.binary and "Binary" or ((f.additions or -1) >= 0 and (f.deletions or -1) >= 0 and ("+" .. f.additions .. " / −" .. f.deletions) or "")
 	return ui.column{key = key, gap = 4,
-		k.toolbar{key = "file", label = f.path,
+		k.toolbar{key = "file", label = f.path, wrap = small,
 			ui.badge{key = "status", f.status == "untracked" and "?" or f.status, tone = f.status == "D" and "error" or "accent"},
 			k.button{key = "path", label = f.path, intent = "quiet", justify = "start", dense = true, grow = 1, min_w = 96, clip = true,
 				selected = f.selected, on_press = select_file(tab, f, staged), ui.tooltip{key = "tip", f.path}},
@@ -76,7 +76,7 @@ return ui.component{
 				if f.unstaged then unstaged = unstaged + 1 end
 			end
 			if tab ~= 0 and (saved and st.group == "committed" or not saved and f[st.group]) then
-				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming)
+				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming, p.small)
 			end
 		end
 		local can_open = current and not c.open_at_mac and not current.diff_loading and not current.credential and not current.binary and current.status ~= "D"
@@ -88,7 +88,7 @@ return ui.component{
 		local ready = not pending and staged > 0 and message:find("%S") ~= nil and not c.loading and (c.error or "") == ""
 		local compact = ctx.profile == "compact"
 		return ui.column{key = "changes", pad = {4, 8}, gap = 4, bg = "bg_sidebar",
-			k.toolbar{key = "head", label = "Changed files",
+			k.toolbar{key = "head", label = "Changed files", wrap = p.small,
 				ui.text{key = "branch", c.branch or c.root or "", tone = "secondary", grow = 1, min_w = 96, elide = "middle"},
 				ui.tabs{key = "filters", label = "Change group",
 					ui.tab{key = "unstaged", label = "Unstaged · " .. unstaged, active = st.group == "unstaged",

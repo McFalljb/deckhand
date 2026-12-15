@@ -111,7 +111,8 @@ assert_state open_sessions.0.tabs.2.kind editor
 assert_state open_sessions.0.tabs.2.path $homedir/proj/src/a.c
 clicknode tabs/tab:$strip1
 eventually
-assert_state open_sessions.0.active_tab $strip1
+assert_state open_sessions.0.active_tab $strip0
+assert_state open_sessions.0.ide.active_tab $strip1
 # ---- discard src/a.c: the inline question, then the confirmation bar
 clicknode files/$strip1:M:src*/file/discard
 eventually

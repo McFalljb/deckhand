@@ -606,7 +606,7 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 		testing.expect_value(t, strings.contains(texts["sessions"], `"only_waiting":true`), !scope.web && !scope.hub)
 		want := [?][2]string{
 			{"sessions", `"chat_sort":"name"`}, {"sessions", `"pin_index":1`}, {"workspaces", `"pin_index":0`}, {"sessions", `"pi_rename":true`},
-			{"workspaces", `"pinned":true`}, {"workspaces", `"machines":[{"no":2,"name":"buildbox","status":"online","os":"linux","hub_add_project":true}]`},
+			{"workspaces", `"pinned":true`}, {"workspaces", `"machines":[{"no":2,"name":"buildbox","status":"online","os":"linux","hub_add_project":true,"action":`},
 			{"settings", `"update":"button"`},
 			{"sessions", `"waiting":true`}, {"sessions", `"question":true`}, {"sessions", `"working":true`}, {"sessions", `"shown_at":0`},
 			{"tabs", `"harness":"codex"`}, {"tabs", `"permission_mode":"plan"`}, {"tabs", `"model":"gpt-5"`},

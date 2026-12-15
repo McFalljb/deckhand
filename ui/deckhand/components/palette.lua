@@ -330,9 +330,15 @@ return ui.component{
 		local tab, session = status.active_tab or 0, status.current_session or 0
 		local editor
 		for _, x in ipairs(tabs.items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
+		-- a machine's ssh target (native only) comes from Settings' view, never workspaces
+		local targets, machines = {}, {}
+		for _, m in ipairs((((v.settings or {}).machines or {}).items) or {}) do targets[m.no] = m.target end
+		for i, m in ipairs(ws.machines or {}) do
+			machines[i] = setmetatable({target = targets[m.no]}, {__index = m})
+		end
 		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and (v.client or {}).platform ~= "web"
 		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
-			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = ws.machines or {},
+			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
 			cases = ((v.atlas or {}).cases or {}).items or {}, allowed = av.allowed or {}, files_only = status.focus_target == "open_file" or (window.request or {}).id == "open_file",
 			project = project, reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = fv.root, quick = window.quick or {},

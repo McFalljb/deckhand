@@ -97,7 +97,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if paths do uv_s(&b, `,"cwd":`, p.cwd)
 			strings.write_byte(&b, '}')
 		}
-		// Machine actions use the same install/update state as Settings. Targets stay local.
+		// Machine actions use the same install/update state as Settings. Ssh targets stay in the
+		// settings view only (the palette matches them from there), never in workspaces.
 		strings.write_string(&b, `],"machines":[`)
 		for &m, i in s.machines {
 			if i > 0 do strings.write_byte(&b, ',')
@@ -107,7 +108,6 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"os":`, m.os)
 			uv_b(&b, `,"hub_add_project":`, m.hub_add_project)
 			uv_s(&b, `,"action":`, machine_action_label(m))
-			if paths do uv_s(&b, `,"target":`, m.target)
 			strings.write_byte(&b, '}')
 		}
 		// Dry Docks (dry_dock.odin): project is the dock's folder's project here (0: none yet), so

@@ -507,18 +507,28 @@ Session_Info.b	var	{"session_info":{"project_id":5000000168,"pi_session_id":"use
 Session_Info.c	log	{"type":"session_info","project_id":5000000168,"pi_session_id":"https://user:pass@host169.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret169#frag","to":"https://user:pass@host170.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret170#frag"}
 Session_Info.c	var	{"session_info":{"project_id":5000000168,"pi_session_id":"https://user:pass@host169.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret169#frag","to":"https://user:pass@host170.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret170#frag"}}
 Set_Home_Dir.zero	log	{"type":"set_home_dir","path":""}
-Set_Home_Dir.zero	var	{"set_home_dir":{"path":"","create":false,"setup":false}}
+Set_Home_Dir.zero	var	{"set_home_dir":{"path":"","create":false,"setup":false,"setup_chats":""}}
 Set_Home_Dir.a	log	{"type":"set_home_dir","path":"s171 \"q\\\" \n\t ✓","create":true}
-Set_Home_Dir.a	wire	{"type":"set_home_dir","path":"s171 \"q\\\" \n\t ✓","create":true,"setup":true}
-Set_Home_Dir.a	var	{"set_home_dir":{"path":"s171 \"q\\\" \n\t ✓","create":true,"setup":true}}
-Set_Home_Dir.a	dump	Set_Home_Dir{path="s171 \"q\\\" \n\t ✓", create=true, setup=true}
-Set_Home_Dir.a	p.wire	ok Set_Home_Dir{path="s171 \"q\\\" \n\t ✓", create=true, setup=false}
-Set_Home_Dir.a	p.log	ok Set_Home_Dir{path="s171 \"q\\\" \n\t ✓", create=true, setup=false}
-Set_Home_Dir.a	ui.wire	ok Set_Home_Dir{path="s171 \"q\\\" \n\t ✓", create=true, setup=true}
+Set_Home_Dir.a	wire	{"type":"set_home_dir","path":"s171 \"q\\\" \n\t ✓","create":true,"setup":true,"setup_chats":"s174 \"q\\\" \n\t ✓"}
+Set_Home_Dir.a	var	{"set_home_dir":{"path":"s171 \"q\\\" \n\t ✓","create":true,"setup":true,"setup_chats":"s174 \"q\\\" \n\t ✓"}}
+Set_Home_Dir.a	dump	Set_Home_Dir{path="s171 \"q\\\" \n\t ✓", create=true, setup=true, setup_chats="s174 \"q\\\" \n\t ✓"}
+Set_Home_Dir.a	p.wire	ok Set_Home_Dir{path="s171 \"q\\\" \n\t ✓", create=true, setup=false, setup_chats=""}
+Set_Home_Dir.a	p.log	ok Set_Home_Dir{path="s171 \"q\\\" \n\t ✓", create=true, setup=false, setup_chats=""}
+Set_Home_Dir.a	ui.wire	ok Set_Home_Dir{path="s171 \"q\\\" \n\t ✓", create=true, setup=true, setup_chats="s174 \"q\\\" \n\t ✓"}
 Set_Home_Dir.b	log	{"type":"set_home_dir","path":"https://user:pw@host171.example/p?q=1#f"}
-Set_Home_Dir.b	var	{"set_home_dir":{"path":"https://user:pw@host171.example/p?q=1#f","create":false,"setup":false}}
+Set_Home_Dir.b	wire	{"type":"set_home_dir","path":"https://user:pw@host171.example/p?q=1#f","setup_chats":"user:pw@bare174.example/x"}
+Set_Home_Dir.b	var	{"set_home_dir":{"path":"https://user:pw@host171.example/p?q=1#f","create":false,"setup":false,"setup_chats":"user:pw@bare174.example/x"}}
+Set_Home_Dir.b	dump	Set_Home_Dir{path="https://user:pw@host171.example/p?q=1#f", create=false, setup=false, setup_chats="user:pw@bare174.example/x"}
+Set_Home_Dir.b	p.wire	ok Set_Home_Dir{path="https://user:pw@host171.example/p?q=1#f", create=false, setup=false, setup_chats=""}
+Set_Home_Dir.b	p.log	ok Set_Home_Dir{path="https://user:pw@host171.example/p?q=1#f", create=false, setup=false, setup_chats=""}
+Set_Home_Dir.b	ui.wire	ok Set_Home_Dir{path="https://user:pw@host171.example/p?q=1#f", create=false, setup=false, setup_chats="user:pw@bare174.example/x"}
 Set_Home_Dir.c	log	{"type":"set_home_dir","path":"https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag"}
-Set_Home_Dir.c	var	{"set_home_dir":{"path":"https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag","create":false,"setup":false}}
+Set_Home_Dir.c	wire	{"type":"set_home_dir","path":"https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag","setup_chats":"https://user:pass@host174.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret174#frag"}
+Set_Home_Dir.c	var	{"set_home_dir":{"path":"https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag","create":false,"setup":false,"setup_chats":"https://user:pass@host174.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret174#frag"}}
+Set_Home_Dir.c	dump	Set_Home_Dir{path="https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag", create=false, setup=false, setup_chats="https://user:pass@host174.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret174#frag"}
+Set_Home_Dir.c	p.wire	ok Set_Home_Dir{path="https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag", create=false, setup=false, setup_chats=""}
+Set_Home_Dir.c	p.log	ok Set_Home_Dir{path="https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag", create=false, setup=false, setup_chats=""}
+Set_Home_Dir.c	ui.wire	ok Set_Home_Dir{path="https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag", create=false, setup=false, setup_chats="https://user:pass@host174.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret174#frag"}
 Set_Folder.zero	log	{"type":"set_folder","kind":"sessions","path":""}
 Set_Folder.zero	var	{"set_folder":{"kind":"sessions","path":""}}
 Set_Folder.a	log	{"type":"set_folder","kind":"jobs","path":"s176 \"q\\\" \n\t ✓"}
@@ -4782,7 +4792,7 @@ set_appearance	parse.digest	b1018cf976c76a1f 21
 set_reduce_motion	parse.digest	aa7096d3637d5576 21
 set_dim_panes	parse.digest	a0206e6c672a318b 21
 set_text_size	parse.digest	da73f31f18121e8d 21
-set_home_dir	parse.digest	3b45fa88c59f76f1 41
+set_home_dir	parse.digest	7301fa920b4ef096 51
 set_folder	parse.digest	2dc6155b6457c85c 31
 setup_sheet	parse.digest	307ad8c3c453fb2c 21
 set_chats_readonly	parse.digest	93778d33fb10b0d1 21
@@ -5155,7 +5165,7 @@ grant_revoke	parse.digest	40f3122fbf4777fb 21
 grant_narrow	parse.digest	f7437da84823bb79 41
 grant_undo_group	parse.digest	91f3cba7b4ddc54e 21
 set_chats_dir	parse.digest	6910cc79477aff59 11
-set_notes_dir	parse.digest	77aaf4c32e141203 11
+set_notes_dir	parse.digest	68decc6f1616b5db 11
 job_approve	parse.digest	791343ed47aecf3a 11
 no_such_command	parse.digest	e48eeb2f3f0f343c 11
 ""	parse.digest	3f80f44c72945e45 11

@@ -325,7 +325,7 @@ cap_kind_parse :: proc(s: string) -> (Cap_Kind, bool) {
 
 // Every definition (temp): the catalog's own first, then the shared skills (skills.odin, their
 // scope as restrictions). A duplicate id keeps the first.
-catalog_defs :: proc(f: ^Catalog_File, only_workspace := "") -> []Tool_Def {
+catalog_defs :: proc(f: ^Catalog_File, only_workspace := "", global_only := false) -> []Tool_Def {
 	out := make([dynamic]Tool_Def, 0, len(f.defs), context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
 	for d in f.defs {
@@ -355,7 +355,7 @@ catalog_defs :: proc(f: ^Catalog_File, only_workspace := "") -> []Tool_Def {
 			append(&out, d)
 		}
 	}
-	if catalog_native_sources do for d in catalog_native_defs(only_workspace) {
+	if catalog_native_sources do for d in catalog_native_defs(only_workspace, global_only) {
 		key := d.project == "" ? d.id : fmt.tprintf("%s\x00%s", d.project, d.id)
 		if seen[key] do continue
 		seen[key] = true
@@ -450,10 +450,10 @@ catalog_targets_harness :: proc(d: Tool_Def, harness: string) -> bool {
 	return len(d.harnesses) == 0
 }
 
-catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context, id: string) -> (r: Tool_Resolution) {
+catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context, id: string, explain := true) -> (r: Tool_Resolution) {
 	r.id = id
-	r.steps = make([dynamic]Resolve_Step, 0, 6, context.temp_allocator)
-	step :: proc(r: ^Tool_Resolution, s, outcome: string) {append(&r.steps, Resolve_Step{s, outcome})}
+	if explain do r.steps = make([dynamic]Resolve_Step, 0, 6, context.temp_allocator)
+	step :: proc(r: ^Tool_Resolution, s, outcome: string) {if cap(r.steps) > 0 do append(&r.steps, Resolve_Step{s, outcome})}
 	stop :: proc(r: ^Tool_Resolution, src: Resolve_Source, reason: string) {
 		r.on, r.source, r.reason = false, src, reason
 		r.runtime = src == .External ? .Externally_Managed : .Unavailable

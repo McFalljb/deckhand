@@ -856,6 +856,8 @@ ui_supervisor_settings_gathers_on_demand :: proc(t: ^testing.T) {
 	state.layout.left_tab = .Tools
 	ui_sup.settings_read = false
 	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "Tools mode gathers on demand")
+	state.layout.left_tab = .Project_Settings
+	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "Project settings gathers on demand")
 }
 
 // A new proposal or a finished memory sync (atlas_live_state_sync, every tick) moves Atlas's part

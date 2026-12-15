@@ -22,7 +22,6 @@ package core
 
 import "core:path/filepath"
 import "core:strings"
-import "core:slice"
 
 
 // Bumped after a command that changed the catalog, templates, instruction plans, grants, pi
@@ -166,6 +165,8 @@ Ui_Control_Plane :: struct {
 	workspace:       string,
 	harness:         string,
 	tools:           []Ui_Cp_Tool,
+	assignments:     bool,
+	tools_generation: u64, // immutable supervisor snapshot; 0 for uncached callers
 	has_project:     bool,
 	catalog_error:   string,
 	workspaces:      []Ui_Cp_Workspace,
@@ -457,19 +458,9 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 	return out
 }
 
-// The project and label of a workspace key (this machine's projects whose folder it is).
-@(private = "file")
-ui_cp_project_of :: proc(key: string) -> (u64, string) {
-	for &p in state.projects {
-		if p.machine != 0 || p.cwd == "" do continue
-		clean, _ := filepath.clean(p.cwd, context.temp_allocator)
-		if clean == key do return p.id, project_display(p) // its shown name: never Project.label as it is (a path)
-	}
-	return 0, ""
-}
-
 @(private = "package")
 ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
+	cp.assignments = ui_supervisor_wants_assignments()
 	// catalog_observed copies the digest under its own guard on the same mutex.
 	obs, has_tab := catalog_observed(cp.workspace, cp.harness)
 	w08_lock()
@@ -481,7 +472,8 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	}
 	tf, _, _, terr := templates_load()
 	cp.templates_error = terr
-	defs := catalog_defs(&f)
+	// The inspector needs local definitions only from the focused checkout.
+	defs := catalog_defs(&f, cp.assignments ? "" : cp.workspace, global_only = !cp.assignments && cp.workspace == "")
 	gctx := Catalog_Context{}
 	pctx := Catalog_Context{cp.workspace, cp.harness, ""}
 	// Resolve scope once, not once per harness. The digest reuses the same
@@ -526,46 +518,76 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	cp.tools = tools
 	links: []Template_Link
 	if terr == "" do links = tf.links[:]
-	known := catalog_known_workspaces(&f, links)
 	keys := make([dynamic]string, context.temp_allocator)
-	append(&keys, ..known)
-	for p in state.projects {
-		if p.temp || p.machine != 0 || p.cwd == "" do continue
-		key, _ := catalog_workspace_key(p.id)
-		if !slice.contains(keys[:], key) do append(&keys, key)
+	seen := make(map[string]bool, context.temp_allocator)
+	if cp.assignments {
+		append(&keys, ..catalog_known_workspaces(&f, links))
+		for k in keys do seen[k] = true
 	}
-	known = keys[:]
-	cp.workspaces = make([]Ui_Cp_Workspace, len(known), context.temp_allocator)
-	local := make([]bool, len(known), context.temp_allocator)
+	projects := make(map[string]^Project, context.temp_allocator)
 	project_count := 0
-	for k, i in known {
-		id, label := ui_cp_project_of(k)
-		cp.workspaces[i] = {key = k, project = id, label = label}
-		local[i] = id != 0 && !find_project(id).temp
-		if local[i] do project_count += 1
+	for &p in state.projects {
+		if p.machine != 0 || p.cwd == "" do continue
+		key, _ := filepath.clean(p.cwd, context.temp_allocator)
+		if key in projects do continue
+		projects[key] = &p
+		if p.temp do continue
+		project_count += 1
+		if !seen[key] do append(&keys, key)
 	}
-	cp.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
+	if cp.assignments {
+		cp.workspaces = make([]Ui_Cp_Workspace, len(keys), context.temp_allocator)
+		for k, i in keys {
+			w := &cp.workspaces[i]
+			w.key = k
+			if p := projects[k]; p != nil do w.project, w.label = p.id, project_display(p^)
+		}
+		cp.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
+	}
+	// Keep local shadows alongside their global definition, in lookup order.
+	by_id := make(map[string][dynamic]Tool_Def, context.temp_allocator)
+	for d in defs {
+		if d.id not_in by_id do by_id[d.id] = make([dynamic]Tool_Def, 0, 1, context.temp_allocator)
+		append(&by_id[d.id], d)
+	}
 	for &d, i in rows {
-		c := &cp.compare[i]
-		c.id = d.id
-		c.global_on = tools[i].global.on
-		c.cells = make([]Ui_Cp_Cell, len(known), context.temp_allocator)
 		t := &tools[i]
-		t.projects = make([]Ui_Cp_Assignment, project_count, context.temp_allocator)
-		for k, j in known {
-			r := catalog_resolve(&f, defs, {workspace = k}, d.id)
-			if local[j] {
-				p := &t.projects[t.of]
-				p.ws, p.set, p.on = &cp.workspaces[j], r.activation.workspace, r.on
-				if r.source == .Restricted || r.source == .Missing {
-					p.set, _ = catalog_workspace_choice(&f, k, d.id)
-					p.why = r.reason
-				} else if r.source == .Lock && !r.on do p.why = r.reason
-				t.of += 1
-				if p.on do t.on += 1
+		t.of = project_count
+		choices := by_id[d.id][:]
+		if cp.assignments {
+			cp.compare[i] = {id = d.id, global_on = t.global.on, cells = make([]Ui_Cp_Cell, len(keys), context.temp_allocator)}
+			t.projects = make([]Ui_Cp_Assignment, project_count, context.temp_allocator)
+		} else if len(choices) == 1 && !t.local && len(d.projects) == 0 {
+			// Most shared tools have no workspace choices. Count only exceptions.
+			if t.global.on do t.on = project_count
+			if d.locked || t.global.source == .Restricted do continue
+			for &w in f.workspaces {
+				if p := projects[w.key]; p == nil || p.temp do continue
+				if e, _ := catalog_entry(&w.tools, d.id); e != nil {
+					r := catalog_resolve(&f, choices, {workspace = w.key}, d.id, explain = false)
+					t.on += int(r.on) - int(t.global.on)
+				}
 			}
-			c.cells[j] = {r.on, r.source}
-			if r.on != c.global_on do c.differs = true
+			continue
+		}
+		n := 0
+		for k, j in keys {
+			r := catalog_resolve(&f, choices, {workspace = k}, d.id, explain = false)
+			if cp.assignments {
+				c := &cp.compare[i]
+				c.cells[j] = {r.on, r.source}
+				if r.on != c.global_on do c.differs = true
+			}
+			if proj := projects[k]; proj == nil || proj.temp do continue
+			if r.on do t.on += 1
+			if !cp.assignments do continue
+			p := &t.projects[n]
+			n += 1
+			p.ws, p.set, p.on = &cp.workspaces[j], r.activation.workspace, r.on
+			if r.source == .Restricted || r.source == .Missing {
+				p.set, _ = catalog_workspace_choice(&f, k, d.id)
+				p.why = r.reason
+			} else if r.source == .Lock && !r.on do p.why = r.reason
 		}
 	}
 	if terr != "" do return
@@ -574,7 +596,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	for &l, i in tf.links {
 		x := &cp.links[i]
 		x.link = l
-		x.project, x.label = ui_cp_project_of(l.project_id)
+		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, project_display(p^)
 		if t := template_find(&tf, l.template_id); t != nil do x.preview = template_preview_sync(&f, defs, t, &l)
 	}
 }

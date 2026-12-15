@@ -59,7 +59,7 @@ UI_VIEW_SELECTORS := [?]string {
 // One per host. Never retain State strings: a replica can replace them between frames.
 // The cached text is borrowed until that selector changes or the host closes.
 Ui_View_Cache :: struct {
-	sessions, history, workspaces, panes, agents, navigation, notifications: Ui_View_Entry,
+	sessions, history, workspaces, panes, agents, navigation, notifications, tools: Ui_View_Entry,
 }
 
 Ui_View_Entry :: struct {
@@ -68,7 +68,7 @@ Ui_View_Entry :: struct {
 }
 
 ui_view_cache_free :: proc(c: ^Ui_View_Cache) {
-	for e in ([]^Ui_View_Entry{&c.sessions, &c.history, &c.workspaces, &c.panes, &c.agents, &c.navigation, &c.notifications}) do delete(e.text, runtime.heap_allocator())
+	for e in ([]^Ui_View_Entry{&c.sessions, &c.history, &c.workspaces, &c.panes, &c.agents, &c.navigation, &c.notifications, &c.tools}) do delete(e.text, runtime.heap_allocator())
 	c^ = {}
 }
 
@@ -126,6 +126,14 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 	h := u64(0xcbf29ce484222325)
 	uv_mix(&h, u64(scope.web), u64(scope.hub), u64(s == &state))
 	switch selector {
+	case "tools":
+		// Browser project handles recheck the live filesystem and grants.
+		if cp.tools_generation == 0 || (scope.web && !scope.hub && cp.has_project) do return
+		uv_mix(&h, cp.tools_generation, cp.undo_change, ui_view_hash(cp.undo_area))
+		for &a in s.mod_actions do uv_mix(&h, ui_view_hash(a.mod_id), ui_view_hash(a.action_id), ui_view_hash(a.title), ui_view_hash(a.subtitle))
+		for &d in s.docs do uv_mix(&h, u64(d.id), ui_view_hash(d.path), u64(d.dirty))
+		for &p in s.projects do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name))
+		return &c.tools, h, 0
 	case "navigation":
 		uv_mix(&h, ui_view_hash(s.focus_widget), u64(s.layout.left_tab), u64(s.layout.left_open), u64(s.home_open))
 		return &c.navigation, h, 0
@@ -2364,45 +2372,52 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 		uv_b(b, `,"assign":{"all":`, t.all)
 		uv_u(b, `,"on":`, u64(t.on))
 		uv_u(b, `,"of":`, u64(t.of))
-		strings.write_string(b, `,"projects":[`)
-		for p, j in t.projects {
-			if j > 0 do strings.write_byte(b, ',')
-			uv_u(b, `{"ws":`, p.ws.project)
-			uv_s(b, `,"label":`, uv_workspace_label(p.ws, paths))
-			uv_s(b, `,"set":`, ACTIVATION_MODE_NAMES[p.set])
-			uv_b(b, `,"on":`, p.on)
-			uv_s(b, `,"why":`, uv_text(p.why, paths))
-			strings.write_byte(b, '}')
+		if cp.assignments {
+			strings.write_string(b, `,"projects":[`)
+			for p, j in t.projects {
+				if j > 0 do strings.write_byte(b, ',')
+				uv_u(b, `{"ws":`, p.ws.project)
+				uv_s(b, `,"label":`, uv_workspace_label(p.ws, paths))
+				uv_s(b, `,"set":`, ACTIVATION_MODE_NAMES[p.set])
+				uv_b(b, `,"on":`, p.on)
+				uv_s(b, `,"why":`, uv_text(p.why, paths))
+				strings.write_byte(b, '}')
+			}
+			strings.write_byte(b, ']')
 		}
-		strings.write_string(b, "]}")
+		strings.write_byte(b, '}')
 		uv_resolution(b, `,"global":`, &t.global, paths)
 		if cp.has_project do uv_resolution(b, `,"here":`, &t.project, paths)
 		strings.write_byte(b, '}')
 	}
-	strings.write_string(b, `]},"compare":{"workspaces":[`)
-	for &w, i in cp.workspaces {
-		if i > 0 do strings.write_byte(b, ',')
-		uv_u(b, `{"project":`, w.project)
-		uv_s(b, `,"label":`, uv_workspace_label(&w, paths))
-		if paths do uv_s(b, `,"key":`, w.key)
-		strings.write_byte(b, '}')
-	}
-	strings.write_string(b, `],"rows":[`)
-	for &c, i in cp.compare {
-		if i > 0 do strings.write_byte(b, ',')
-		uv_s(b, `{"id":`, c.id)
-		uv_b(b, `,"global_on":`, c.global_on)
-		uv_b(b, `,"differs":`, c.differs)
-		strings.write_string(b, `,"cells":[`)
-		for x, j in c.cells {
-			if j > 0 do strings.write_byte(b, ',')
-			uv_b(b, `{"on":`, x.on)
-			uv_s(b, `,"source":`, RESOLVE_SOURCE_NAMES[x.source])
+	strings.write_string(b, "]}")
+	if cp.assignments {
+		strings.write_string(b, `,"compare":{"workspaces":[`)
+		for &w, i in cp.workspaces {
+			if i > 0 do strings.write_byte(b, ',')
+			uv_u(b, `{"project":`, w.project)
+			uv_s(b, `,"label":`, uv_workspace_label(&w, paths))
+			if paths do uv_s(b, `,"key":`, w.key)
 			strings.write_byte(b, '}')
+		}
+		strings.write_string(b, `],"rows":[`)
+		for &c, i in cp.compare {
+			if i > 0 do strings.write_byte(b, ',')
+			uv_s(b, `{"id":`, c.id)
+			uv_b(b, `,"global_on":`, c.global_on)
+			uv_b(b, `,"differs":`, c.differs)
+			strings.write_string(b, `,"cells":[`)
+			for x, j in c.cells {
+				if j > 0 do strings.write_byte(b, ',')
+				uv_b(b, `{"on":`, x.on)
+				uv_s(b, `,"source":`, RESOLVE_SOURCE_NAMES[x.source])
+				strings.write_byte(b, '}')
+			}
+			strings.write_string(b, "]}")
 		}
 		strings.write_string(b, "]}")
 	}
-	uv_s(b, `]},"templates":{"error":`, uv_text(cp.templates_error, paths))
+	uv_s(b, `,"templates":{"error":`, uv_text(cp.templates_error, paths))
 	strings.write_string(b, `,"items":[`)
 	for &t, i in cp.templates {
 		if i > 0 do strings.write_byte(b, ',')

@@ -519,14 +519,20 @@ ui_supervisor_views :: proc() {
 	if n > 0 || full do ui_supervisor_write(strings.to_string(b))
 }
 
+// The Settings section is Lua-local. While Settings has focus it can switch
+// to the library without another command. A browser connection alone is not a view.
+ui_supervisor_wants_assignments :: proc() -> bool {
+	return settings_focus(state.focus_widget) || state.layout.left_tab == .Tools ||
+		state.layout.left_tab == .Inventory || state.layout.left_tab == .Project_Settings
+}
+
 // Whether any active view reads the heavy Settings / Tool Library disk inventory (skills,
 // subagent profiles, policies, harness overlays, plugins, MCP servers, models).
 ui_supervisor_wants_settings :: proc() -> bool {
 	return ui_supervisor_running() ||
-		settings_focus(state.focus_widget) ||
+		ui_supervisor_wants_assignments() ||
 		state.focus_widget == "shortcuts" ||
-		state.focus_widget == "setup" ||
-		state.layout.left_tab == .Tools || state.layout.left_tab == .Inventory
+		state.focus_widget == "setup"
 }
 
 // The local bridge shares the supervisor's read-only store arenas in this process.
@@ -572,6 +578,8 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 		if virtual.arena_init_growing(&ui_sup.cp_arena) == nil {
 			context.temp_allocator = virtual.arena_allocator(&ui_sup.cp_arena) // the gather's temp copies live in the arena
 			ui_sup.cp = ui_control_plane_gather(atlas = false, settings = false)
+			ui_tools_generation += 1
+			ui_sup.cp.tools_generation = ui_tools_generation
 			ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = ui_control_plane_part_rev[.Stores], project, harness, time.tick_now()
 		}
 	}
@@ -613,7 +621,7 @@ ui_supervisor_settings_stale :: proc(now: time.Tick, project: u64) -> bool {
 // now). Never Atlas's because time passed with nothing else moving it, short of
 // UI_CP_ATLAS_REFRESH.
 ui_supervisor_cp_stale :: proc(now: time.Tick, project: u64, harness: string) -> (stores, atlas: bool) {
-	stores = !ui_sup.cp.gathered || ui_sup.cp_rev != ui_control_plane_part_rev[.Stores] || ui_sup.cp_project != project || ui_sup.cp_harness != harness || time.tick_diff(ui_sup.cp_at, now) >= UI_CP_REFRESH
+	stores = !ui_sup.cp.gathered || ui_sup.cp.assignments != ui_supervisor_wants_assignments() || ui_sup.cp_rev != ui_control_plane_part_rev[.Stores] || ui_sup.cp_project != project || ui_sup.cp_harness != harness || time.tick_diff(ui_sup.cp_at, now) >= UI_CP_REFRESH
 	atlas = !ui_sup.atlas_read || ui_sup.atlas_rev != ui_control_plane_part_rev[.Atlas] || ui_sup.atlas_ledger != ledger_generation() || time.tick_diff(ui_sup.atlas_at, now) >= UI_CP_ATLAS_REFRESH
 	return
 }
@@ -629,6 +637,10 @@ ui_supervisor_cp_free :: proc() {
 	ui_sup.settings, ui_sup.settings_read, ui_sup.settings_project = {}, false, 0
 	ui_sup.cp_project, ui_sup.cp_harness = 0, ""
 }
+
+// Never reuse a generation, even after the store arenas have been freed.
+@(private = "file")
+ui_tools_generation: u64
 
 UI_CP_REFRESH :: 3 * time.Second
 UI_CP_ATLAS_REFRESH :: 60 * time.Second

@@ -746,6 +746,7 @@ agent_setup_sources :: proc(t: ^testing.T) {
 			testing.expect(t, run_command(cmd, ui).ok)
 		}
 	}
+	state.layout.left_tab = .Tools
 	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
 	ui_cp_catalog(&cp)
 	found := 0
@@ -788,6 +789,7 @@ agent_setup_project_view :: proc(t: ^testing.T) {
 	w8_seed_catalog(t, []Tool_Def{d, w8_def("sk:a", "skills", true)})
 	r := run_command(Catalog_Set_Activations{changes = {"42/prompt:claude:ship=on", "43/prompt:claude:ship=off", "45/prompt:claude:ship=on"}}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
+	state.layout.left_tab = .Tools
 	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
 	ui_cp_catalog(&cp)
 	s := state
@@ -844,5 +846,56 @@ agent_setup_exhaustive :: proc(t: ^testing.T) {
 				testing.expect_value(t, catalog_resolve(&f, defs, {workspace = ws}, d.id).on, twin[j][k])
 			}
 		}
+	}
+}
+
+// Same desk, before and after opening the assignment matrix. Include the
+// native directory sources and the full selector (JSON plus delivery hash).
+@(test)
+agent_setup_projection :: proc(t: ^testing.T) {
+	e := w8_begin(t, "assignment-cost")
+	catalog_native_sources = true
+	for i in 3 ..< 50 {
+		cwd := fmt.tprintf("%s/project-%d", e.root, i)
+		os.make_directory_all(cwd)
+		append(&state.projects, Project{id = u64(42+i), name = fmt.tprintf("Project %d", i), cwd = cwd})
+	}
+	defs := make([]Tool_Def, 100-len(catalog_rows(catalog_native_defs(), e.proj_dir)), context.temp_allocator)
+	for &d, i in defs do d = w8_def(fmt.tprintf("sk:item-%d", i), "skills", true)
+	w8_seed_catalog(t, defs)
+	cache: Ui_View_Cache
+	defer ui_view_cache_free(&cache)
+	for open in ([]bool{false, true}) {
+		state.layout.left_tab = open ? .Tools : .Sessions
+		cp: Ui_Control_Plane
+		gather, serialize: time.Duration
+		text: string
+		for _ in 0 ..< 5 {
+			cp = {has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
+			start := thread_cpu_now()
+			ui_cp_catalog(&cp)
+			gather += thread_cpu_since(start)
+			start = thread_cpu_now()
+			text, _ = ui_view_json(&state, "tools", {}, &cp)
+			serialize += thread_cpu_since(start)
+		}
+		fmt.printf("tools 100x50 open=%v gather=%v bytes=%d serialize=%v\n", open, gather/5, len(text), serialize/5)
+		testing.expect_value(t, len(cp.tools), 100)
+		view := w8_obj(t, {ok = true, data = text})
+		item := w8_find(view["catalog"].(json.Object)["items"], "id", "sk:item-0")
+		assign := item["assign"].(json.Object)
+		testing.expect(t, "actions" in view && "project" in view && "here" in item)
+		testing.expect(t, w8_bool(assign, "all") && w8_num(assign, "on") == 50 && w8_num(assign, "of") == 50)
+		testing.expect_value(t, "projects" in assign, open)
+		testing.expect_value(t, "compare" in view, open)
+		testing.expect_value(t, len(cp.compare), open ? 100 : 0)
+		cp.tools_generation = open ? 2 : 1
+		for _ in 0 ..< 2 {
+			cached, _ := ui_view_json(&state, "tools", {cache = &cache}, &cp)
+			testing.expect(t, cached == text)
+		}
+		start := thread_cpu_now()
+		for _ in 0 ..< 100 do ui_view_json(&state, "tools", {cache = &cache, timed = true}, &cp)
+		fmt.printf("tools open=%v cached=%v\n", open, thread_cpu_since(start)/100)
 	}
 }

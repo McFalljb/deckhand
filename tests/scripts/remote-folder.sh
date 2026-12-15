@@ -52,9 +52,10 @@ waitstate 5000 settings.remote_machines true
 ui_command {"type":"machine_add","name":"m2","target":"","via":"$W/via.sh"}
 waitstate 30000 machines.0.status online
 # a folder that is not there: that core says so, nothing is added
-clicknode sessions/machine:1
+# The header now folds; the ellipsis opens machine actions.
+clicknode machine:1/heading/machine_more
 clicknode machine_menu/folder
-clicknode folder/path
+clicknode folder/field:path/path
 type ~/nope
 key enter
 eventually 20000
@@ -62,9 +63,9 @@ assert_toast no such folder
 assert_state projects.# 1
 assert_state projects.0.group chats
 # the folder: that core's project, shown and selected here
-clicknode sessions/machine:1
+clicknode machine:1/heading/machine_more
 clicknode machine_menu/folder
-clicknode folder/path
+clicknode folder/field:path/path
 type ~/app
 key enter
 eventually 20000
@@ -74,10 +75,12 @@ assert_state projects.1.label ~/app
 assert_state projects.1.id \$project
 clicknode open:projects
 eventually
-assert_node project:\$project/copy/subtitle on m2 · Folder
+assert_node project:\$project/copy/title app on m2
+assert_node launch/branch/name Folder
+assert_node detail/project/copy/host on m2
 assert_node detail/project/copy/name app
 # no agent there: New session opens one all the same, and ⌘T is a terminal there
-clicknode launch/modes/create
+clicknode launch/modes/options
 clicknode harnesses/harness:pi
 clicknode launch/actions/start
 eventually 20000

@@ -78,7 +78,11 @@ clicknode machine_menu/settings
 clicknode rail/section:machines
 eventually
 assert_node header/breadcrumb Settings / Machines
-assert_node address/control:machine_add Add machine
+# Settings now discloses the machine fields and submit control on request.
+clicknode setting:machine_add/add-machine
+eventually
+assert_node machine-form/actions/control:machine_add Add machine
+clicknode machine-form/actions/cancel
 assert_node machine:1/head/name m2
 assert_drawn Machines
 assert_not_drawn experimental
@@ -113,6 +117,8 @@ assert_node address/project_name proj2
 eventually 20000
 assert_rows machines m2:offline:3
 # The replica can change before the Bridge has drawn the offline header.
+eventually
+assert_node machine:1/heading/machine_fold/copy/status Offline
 assert_drawn Offline
 clicknode machine:1/heading/machine_more
 eventually

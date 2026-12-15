@@ -67,9 +67,10 @@ ui_command {"type":"close_tab","tab_id":\$last}
 eventually 10000
 assert_state open_sessions.0.tabs.# 1
 # The machine header's menu opens a field accepting both the port and path.
-clicknode sessions/machine:1
+# The header now folds; the ellipsis opens machine actions.
+clicknode machine:1/heading/machine_more
 clicknode machine_menu/page
-clicknode page/port
+clicknode page/field:port/port
 type $P/docs
 key enter
 eventually 10000

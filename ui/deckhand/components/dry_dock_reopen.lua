@@ -4,7 +4,8 @@ return ui.component{
 	slot = "workspace.navigator",
 	order = 1,
 	select = function(v)
-		return {count = #((v.workspaces or {}).docks or {}), active = (v.status or {}).left_tab == "docks"}
+		local ws = v.workspaces or {}
+		return {count = #(ws.docks or {}), active = ws.docks_active == true}
 	end,
 	render = function(p, st, ctx)
 		return ui.column{key = "docks", pad = {1, 10},

@@ -477,10 +477,14 @@ dry_dock_in_the_workspaces_view :: proc(t: ^testing.T) {
 	project := r.created_id
 	r = dd_run(t, Dry_Dock_Recipe_Save{name = "Again", resources = dd_list(dd_res("wt", "worktree", e.repo))})
 	testing.expect(t, r.ok, r.error)
+	state.live.machine = "harbor-mac"
+	state.layout.left_tab = .Docks
 	win, _ := ui_view_json(&state, "workspaces", {})
 	web, _ := ui_view_json(&state, "workspaces", {web = true})
 	hub, _ := ui_view_json(&state, "workspaces", {hub = true})
+	testing.expect(t, strings.contains(web, `"host":"harbor-mac"`) && !strings.contains(hub, `"host":"harbor-mac"`), "name the host on the browser's local-only controls, not on a hub")
 	for text in ([]string{win, web, hub}) {
+		testing.expect(t, strings.contains(text, `"docks_active":true`), "the Bridge needs only workspaces to mark the active yard")
 		v, err := jg.parse_string(text, allocator = context.temp_allocator)
 		testing.expect(t, err == nil, text)
 		o, _ := v.(json.Object)
@@ -499,6 +503,8 @@ dry_dock_in_the_workspaces_view :: proc(t: ^testing.T) {
 		rr, _ := recipes[0].(json.Object)["resources"].(json.Array)
 		testing.expect(t, len(rr) == 1 && rr[0].(json.Object)["live_write"].(json.Boolean) == true, "a worktree recipe is live")
 	}
+	result := dd_run(t, Set_Focus{widget = "picker:new_session"})
+	testing.expect(t, result.ok && state.selected_project == project, "the idle dock goes straight to New session in that project")
 	// the docks' part (a project's own label is the projects list's, as before)
 	docks_of :: proc(text: string) -> string {return text[strings.index(text, `"docks":`):]}
 	testing.expect(t, strings.contains(docks_of(win), e.dir), "the window's docks have their paths")

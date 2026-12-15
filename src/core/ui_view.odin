@@ -63,6 +63,13 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		} else do strings.write_string(&b, `{"items":[]}`)
 	case "workspaces":
 		uv_u(&b, `{"selected":`, s.selected_project)
+		if s.layout.left_tab == .Docks do uv_b(&b, `,"docks_active":`, true)
+		if scope.web && !scope.hub {
+			// The browser can display the host's name, never its folder paths.
+			host := s.live.machine
+			if host == "" && s == &state do host = machine_here_name(cached_only = true)
+			uv_s(&b, `,"host":`, host)
+		}
 		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Projects]))
 		// The library is flat, but shares the core's project order, pins and visibility rules.
 		// Never drop projects from the common selector: other consumers need every project.

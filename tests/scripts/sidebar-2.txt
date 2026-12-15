@@ -3,9 +3,39 @@ wait 800
 assert_state sidebar.sort.projects name
 assert_state sidebar.pinned_projects.# 1
 assert_state sidebar.hidden_projects.# 1
-assert_state sidebar.filter.text 
+assert_state sidebar.filter.text
 assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
+assert_state sidebar.show_hidden false
+clicknode open:projects
+eventually
+assert_node projects/filters/count 4
+assert_node projects/list/row:*/project:*/copy/name 0 charlie
+assert_node projects/list/row:*/pin:$projrow0 ★
+assert_node projects/list/row:*/project:*/copy/name 1 brand-new
+assert_node projects/list/row:*/project:*/copy/name 2 bravo
+assert_node projects/list/row:*/project:*/copy/name 3 dropped
+hovernode projects/filters/sort
+eventually
+assert_tip Sort projects: name
+shot sidebar/restored
 assert_state layout.left_width 200
 assert_state layout.right_width 360
-shot sidebar/restored
+# Use a fresh terminal after verifying the saved workspace.
+clicknode project:$projrow1
+clicknode launch/modes/create
+eventually
+assert_node launch/actions/start Start in brand-new
+clicknode launch/actions/start
+waitfor ARGS: --session-id 15000
+# ---- Finder drops: the parent folder is not yet a project. Ignore on the right,
+# paste a quoted path on the terminal, add just the folder on the Bridge.
+dropnode inspector $homedir/code
+wait 200
+assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
+dropnode terminal $homedir/code
+waitfor /code' 5000
+assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
+dropnode search/filter $homedir/code $homedir/.pi/agent/sessions/--code-bravo--/nope.txt
+eventually
+assert_state projects.0.cwd $homedir/code
 quit

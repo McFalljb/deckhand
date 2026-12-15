@@ -1,148 +1,307 @@
-# Every button, clicked (tests/scripts/buttons.sh). Fake pi prints "ARGS: ...".
-# A `wait` after anything that closes an overlay: a click must land on a layout
-# drawn after it closed (as the user's would).
+# Study 06 buttons (tests/scripts/buttons.sh). Fake pi prints "ARGS: ...".
 wait 800
-# ---- the centre's empty state: New chat (once a project is selected)
-clickid proj 0
-wait 200
+# ---- the empty desk's New session opens Start work, not a terminal
+assert_node deckhand.welcome/card/actions/new New session
 shot buttons/empty
-clickid emptynew
+clicknode deckhand.welcome/card/actions/new
+eventually
+assert_state focus.id picker
+assert_node library/head/title Start work
+clicknode projects/filter
+type alpha
+eventually
+assert_node projects/filters/count 1
+assert_node projects/list/row:*/project:*/copy/name alpha
+clicknode projects/list/row:*/project:*
+eventually
+assert_node resume:a1/copy/name Write the release notes
+clicknode launch/modes/create
+eventually
+assert_node launch/actions/start Start in alpha
+assert_state open_sessions.# 0
+clicknode launch/actions/start
 waitfor ARGS: --session-id 15000
 assert_state open_sessions.# 1
-# ---- the tab strip: "+" is a shell tab; its chevron and a right click open the menu
-clickid newshell
+assert_state open_sessions.0.cwd $homedir/code/alpha
+# ---- the tab strip: + opens the menu for a shell tab or a new pi session
+clicknode tab_row/new
+eventually
+assert_node new_menu/new:shell Shell
+assert_node new_menu/new:pi New pi session
+shot buttons/new-menu
+clicknode new_menu/new:shell
 eventually
 assert_state open_sessions.0.tabs.# 2
-clickid newmenu
-wait 200
-shot buttons/new-menu
-clickid menurow 0
+assert_state open_sessions.0.tabs.1.kind shell
+clicknode tab_row/new
+clicknode new_menu/new:shell
 eventually
 assert_state open_sessions.0.tabs.# 3
-rclickid newshell
-clickmenu New chat
+assert_state open_sessions.0.tabs.2.kind shell
+clicknode tab_row/new
+clicknode new_menu/new:pi
 eventually
 assert_state open_sessions.# 2
-# ---- every tab has a close button: a shell's closes it, the pi tab's closes the session (confirmed)
-clickid newshell
+assert_state open_sessions.1.cwd $homedir/code/alpha
+# ---- × closes a shell. The primary pi tab stays; Close session is in the Bridge.
+clicknode tab_row/new
+clicknode new_menu/new:shell
 eventually
 assert_state open_sessions.1.tabs.# 2
-clickid tabclose 1
+clicknode tabs/close:$strip1
 eventually
 assert_state open_sessions.1.tabs.# 1
-clickid tabclose 0
+assert_no_node tabs/close:$strip0
+assert_node tabs/tab:$strip0/primary Primary
+clicknode view_bar/header/more
+eventually
+assert_node row_menu/close Close session
+clicknode row_menu/close
 eventually
 assert_state pending_confirmations.# 1
 clickid confirm_yes
 eventually
 assert_state open_sessions.# 1
-# ---- New chat (compose) by the traffic lights
-clickid newchat
+# ---- New chat from the Bridge's New… button
+clicknode open:picker
+clicknode library/footer/new_chat
+eventually
+assert_node launch/actions/start Start in Chats
+clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 2
-# ⌘W on a pi tab does what its × does: close the session, after a confirmation
+assert_state open_sessions.1.cwd $homedir/Chats
+# ⌘W on a primary pi tab asks to close the session; Cancel keeps both.
 key w cmd
 eventually
 assert_state pending_confirmations.# 1
-# a bar shown right after the last one was clicked takes no click for BAR_GUARD (300 ms: main.odin)
 wait 400
 clickid confirm_no
-wait 300
+eventually
 assert_state open_sessions.# 2
 assert_state pending_confirmations.# 0
-# ---- the search pill opens the palette
-clickid search
+# ---- right-click New… → Search opens the command palette
+rclicknode open:picker
+eventually
+assert_node bridge_menu/open:palette Search
+clicknode bridge_menu/open:palette
 eventually
 assert_state focus.id palette
+assert_focused deckhand.palette/query
 key escape
-wait 150
-# ---- the columns
-clickid toggleleft
+eventually
+assert_state focus.kind terminal
+# ---- Launch another chat from the work bar even with the Bridge hidden.
+clicknode deckhand.bridge/header/hide_rail
 eventually
 assert_state layout.left_open false
+assert_node status/show_bridge Show Bridge
 shot buttons/left-hidden
-clickid newchat
+clicknode address/project_name
+clicknode library/footer/new_chat
+clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 3
-clickid toggleleft
+assert_state open_sessions.2.cwd $homedir/Chats
+clicknode status/show_bridge
 eventually
 assert_state layout.left_open true
-clickid togglepanels
+clicknode address/inspector
 eventually
 assert_state layout.right_open false
-clickid togglepanels
+clicknode address/inspector
 eventually
 assert_state layout.right_open true
-# ---- Quick settings (the gear): every row (choices keep it open)
-clickid settings
+# ---- right-click the project and a previous session. Pin each independently.
+clicknode open:projects
+clicknode projects/filter
+type alpha
+eventually
+assert_node projects/filters/count 1
+clicknode projects/list/row:*/project:*
+eventually
+assert_node detail/project/copy/name alpha
+rclicknode projects/list/row:*/project:*
+eventually
+assert_node project_menu/pin Pin
+shot buttons/row-menu
+clicknode project_menu/pin
+eventually
+assert_state sidebar.pinned_projects.# 1
+assert_node projects/list/row:*/pin:$project ★
+rclicknode resume:a1
+eventually
+assert_node session_menu/pin Pin
+assert_node session_menu/info Session info
+clicknode session_menu/pin
+eventually
+assert_state sidebar.pinned_sessions.# 1
+rclicknode resume:a1
+eventually
+assert_node session_menu/pin Unpin
+clicknode session_menu/info
+eventually
+assert_drawn id: a1
+assert_drawn title: Write the release notes
+assert_node session_info/copy_info Copy session info
+assert_node session_info/send Send to Atlas
+clicknode session_info/back
+eventually
+assert_node resume:a1/action Resume
+clicknode library/head/close
+clicknode view_bar/header/more
+eventually
+assert_node row_menu/focus Focus
+key escape
+eventually
+assert_no_node row_menu
+# ---- Both Settings buttons reach the same sheet. Choices leave it open.
+clicknode deckhand.navigation/settings
 eventually
 assert_state focus.id settings
+clicknode rail/section:appearance
+eventually
+assert_node header/breadcrumb Settings / Appearance
 shot buttons/settings
-clickid pop 1
+clicknode control:appearance/choice:2
 eventually
 assert_state settings.appearance light
-clickid pop 2
+clicknode control:appearance/choice:3
 eventually
 assert_state settings.appearance dark
-clickid pop 0
+clicknode control:appearance/choice:1
 eventually
 assert_state settings.appearance system
-clickid pop 4
+clicknode control:look/look:warm
 eventually
 assert_state settings.theme warm
-clickid pop 5
+clicknode control:look/look:ghostty
 eventually
 assert_state settings.theme ghostty
-clickid pop 3
+clicknode control:look/look:graphite
 eventually
 assert_state settings.theme graphite
 assert_state focus.id settings
-clickid pop 17
+clicknode footer/done
 eventually
 assert_state focus.kind terminal
-# ---- the rest is on the Settings page: switches, the chats folder (picker faked), back to ~/Chats
+# ---- switches and the Chats folder (picker faked), then Reset under Subfolders
 key comma cmd
-wait 300
-assert_state focus.id settings_page
-clickid spi @Appearance
-wait 200
-clickid spi @reduce_motion
+eventually
+assert_state focus.id settings
+clicknode rail/section:appearance
+clicknode setting:reduce_motion/control:reduce_motion
 eventually
 assert_state settings.reduce_motion true
-clickid spi @reduce_motion
+clicknode setting:reduce_motion/control:reduce_motion
 eventually
 assert_state settings.reduce_motion false
-clickid spi @Notifications
-wait 200
-clickid spi @agent_notify
+clicknode rail/section:notifications
+clicknode setting:agent_notify/control:agent_notify
 eventually
 assert_state settings.notify false
-clickid spi @agent_notify
+clicknode setting:agent_notify/control:agent_notify
 eventually
 assert_state settings.notify true
-clickid spi @Sessions
-wait 200
+clicknode rail/section:browser
+eventually
+assert_node header/breadcrumb Settings / Sessions & files
 pick_folder $homedir/Chats-elsewhere
-clickid spi @chats_dir
+clicknode setting:chats_dir/control:chats_dir
 eventually
 assert_state settings.folders.chats.path $homedir/Chats-elsewhere
-wait 200
+assert_state settings.folders.chats.custom true
 shot buttons/settings-chats
-clickid spi @chats_dir_default
+clicknode setting:subfolders/open_subfolders
+scrollnode deckhand.settings/body/content -36
+eventually
+assert_node path:chats/actions/reset:chats Reset
+clicknode path:chats/actions/reset:chats
 eventually
 assert_state settings.folders.chats.custom false
+assert_state settings.folders.chats.path $homedir/Chats
 key escape
-wait 300
+eventually
 assert_state focus.kind terminal
-# a shortcut while it is open closes it and runs
-clickid settings
-wait 200
+# ---- Keyboard & Menus: × closes it; Esc backs out to Appearance, then closes.
+key slash cmd
+eventually
+assert_state focus.id shortcuts
+assert_drawn Keyboard & Menus
+shot buttons/shortcuts
+clicknode header/esc
+eventually
+assert_state focus.kind terminal
+key slash cmd
+eventually
+assert_state focus.id shortcuts
+key escape
+eventually
+assert_state focus.id settings
+assert_node header/breadcrumb Settings / Appearance
+key escape
+eventually
+assert_state focus.kind terminal
+key comma cmd
+eventually
+assert_state focus.id settings
+key comma cmd
+eventually
+assert_state focus.kind terminal
+key b cmd
+eventually
+assert_state layout.left_open false
+key b cmd
+eventually
+assert_state layout.left_open true
+# ---- live tooltips on the Inspector, work bar, Bridge and Settings rail
+hovernode address/inspector
+eventually
+assert_tip Toggle Inspector
+shot buttons/tooltip
+hovernode address/pane_actions
+eventually
+assert_tip Split or zoom pane
+hovernode view_bar/header/sort
+eventually
+assert_tip Sort: Recent
+hovernode view_bar/header/show_hidden
+eventually
+assert_tip Show hidden
+clicknode view_bar/header/show_hidden
+eventually
+assert_state sidebar.show_hidden true
+hovernode view_bar/header/show_hidden
+eventually
+assert_tip Hide hidden sessions
+clicknode view_bar/header/show_hidden
+eventually
+assert_state sidebar.show_hidden false
+clicknode deckhand.inspector/header/settings
+eventually
+assert_state focus.id settings
+hovernode rail/section:harnesses
+eventually
+assert_tip Harnesses & Accounts
+clicknode header/esc
+eventually
+assert_state focus.kind terminal
+hovernode address/pane_actions
+eventually
+assert_tip Split or zoom pane
+cpu_begin
+wait 2000
+cpu_end tooltip-idle
+# ---- a shortcut while Settings is open closes it and runs
+clicknode deckhand.navigation/settings
+eventually
+assert_state focus.id settings
 key t cmd
 eventually
 assert_state focus.kind terminal
 assert_state open_sessions.2.tabs.# 2
-# keyboard in the popover: arrows and Enter run a row, Esc closes
-clickid settings
+# keyboard in quick settings: arrows and Enter run a row, Esc closes
+clicknode deckhand.navigation/settings
 wait 200
 key down
 key down
@@ -152,118 +311,68 @@ assert_state settings.appearance light
 key escape
 eventually
 assert_state focus.kind terminal
-# a click outside closes it and does nothing else
-clickid settings
+# A click outside the modal (over the Bridge) dismisses it without switching tabs.
+clicknode deckhand.navigation/settings
 wait 200
-clickid tab 0
+click 15 170
 eventually
 assert_state focus.kind terminal
-# ---- Quick settings' last row: All settings… (↑ from the top wraps to it)
-clickid settings
+assert_state open_sessions.2.active_tab $strip1
+# ↑ from the top wraps to All settings…
+clicknode deckhand.navigation/settings
 wait 200
 key up
+eventually
+assert_drawn All settings…
 key enter
 eventually
-assert_state focus.id settings_page
-key escape
-wait 300
-assert_state focus.kind terminal
-# ---- the shortcuts sheet: its close button, outside, ⌘/
-key slash cmd
-eventually
-assert_state focus.id shortcuts
-shot buttons/shortcuts
-clickid sheet_close
-eventually
-assert_state focus.kind terminal
-key slash cmd
-eventually
-assert_state focus.id shortcuts
+assert_state focus.id settings
+assert_node footer/done Done
 key escape
 eventually
 assert_state focus.kind terminal
-key comma cmd
-eventually
-assert_state focus.id settings_page
-key comma cmd
-eventually
-assert_state focus.kind terminal
-key b cmd
-eventually
-assert_state layout.left_open false
-key b cmd
-eventually
-assert_state layout.left_open true
-# ---- left column rows: "…" opens the row's context menu
-hover proj 0
-wait 200
-clickid projmore 0
-wait 200
-shot buttons/row-menu
-clickid menurow 0
-eventually
-assert_state sidebar.pinned_projects.# 1
-hover sess 0
-wait 200
-clickid sessmore 0
-wait 200
-clickid menurow 0
-eventually
-assert_state sidebar.pinned_sessions.# 1
-hover open 0
-wait 200
-clickid openmore 0
-wait 200
-key escape
-wait 150
-# ---- tooltips: label and shortcut from the action table, after a rest
-hover newchat
+# ---- action tooltips: label and shortcut after a rest, hidden again on click
+clicknode open:picker
+hovernode library/footer/new_chat
 wait 100
-assert_tip
+assert_tip -
 eventually
 assert_tip New chat ⌘N
-shot buttons/tooltip
-hover settings
+key escape
+hovernode deckhand.navigation/settings
 eventually
 assert_tip Quick settings
-hover search
+rclicknode open:picker
+hovernode bridge_menu/open:palette
 eventually
 assert_tip Search or run a command ⌘K
-hover togglepanels
-eventually
-assert_tip Toggle right panels ⌥⌘B
-hover toggleleft
+key escape
+hovernode deckhand.bridge/header/hide_rail
 eventually
 assert_tip Toggle left column ⌘B
-hover newshell
+clicknode tab_row/new
+hovernode new_menu/new:shell
 eventually
 assert_tip New shell tab ⌘T
-hover tabclose 0
-eventually
-assert_tip Close session
-hover homebutton
+key escape
+hovernode deckhand.bridge/primary/atlas
 eventually
 assert_tip Toggle Atlas ⌘J
-hover proj 0
-wait 200
-hover projmore 0
+hovernode view_bar/header/more
 eventually
 assert_tip More actions
-# a click hides it until the pointer moves to another control
-hover togglepanels
+clicknode view_bar/header/more
+hovernode row_menu/close
 eventually
-assert_tip Toggle right panels ⌥⌘B
-clickid togglepanels
+assert_tip Close session
+key escape
+hovernode address/inspector
+eventually
+assert_tip Toggle Inspector
+clicknode address/inspector
 wait 700
-assert_tip
-clickid togglepanels
-wait 150
-# idle with a tooltip showing: no frames drawn (after the shell tab's activity
-# pulse from the column toggles above has stopped)
-hover newchat
+assert_tip -
+clicknode address/inspector
 eventually
-assert_tip New chat ⌘N
-cpu_begin
-wait 2000
-cpu_end tooltip-idle
+assert_state layout.right_open true
 quit

@@ -1,32 +1,31 @@
 -- The empty desk: chatting never requires adding a project.
+local k = ui.kit
 local function view(p, st, compact)
 	local hints = {}
 	for _, hint in ipairs({{"⇧⌘N", "New session"}, {"⌘N", "New…"}, {"⌘K", "Command palette"}, {"⌘,", "Settings"}}) do
-		hints[#hints + 1] = ui.row{key = hint[1], gap = 5,
+		hints[#hints + 1] = ui.row{key = hint[1], gap = 4,
 			ui.badge{key = "key", hint[1], tone = "muted"},
 			ui.text{key = "action", hint[2], tone = "muted"},
 		}
 	end
 	return ui.column{key = "welcome", grow = 1, pad = compact and 8 or 16, align = "center", justify = "center", role = "region",
-		ui.column{key = "card", w = "grow", max_w = 520, pad = compact and 14 or 22, gap = 14, align = "center",
-			bg = "rail", border = "line", radius = "radius.lg",
+		k.card{key = "card", w = "grow", max_w = 520, pad = compact and 12 or 24, gap = 12, align = "center",
 			ui.row{key = "brand", gap = 8,
-				ui.icon{key = "icon", name = "deck", fg = "hi"},
-				ui.text{key = "title", "Deckhand", weight = "bold", role = "heading"},
+				ui.icon{key = "icon", name = "deck", fg = "accent"},
+				k.title{key = "title", label = "Deckhand"},
 			},
 			ui.text{key = "subtitle", "Chat outside a project, or start a session in a project folder.", tone = "muted", wrap = true},
-			ui.row{key = "actions", gap = 8, justify = "center", wrap = true,
+			k.toolbar{key = "actions", label = "Start work", justify = "center",
 				p.web and ui.use("deckhand.chats", {key = "chat_button"}) or
-					ui.button{key = "new_chat", label = "New chat", icon = "chat", h = 32, bg = "hi", fg = "text_on_accent",
+					k.button{key = "new_chat", label = "New chat", icon = "chat", intent = "primary",
 						on_press = {kind = "native", action = "new_chat"}},
-				ui.button{key = "new", label = "New…", icon = "plus", h = 32, bg = "pop",
-					weight = "semibold", radius = "radius.md", on_press = deck.act("set_focus", {widget = "picker:new"})},
-				ui.button{key = "folder", label = "Add project…", icon = "folder_open", h = 32, bg = "pop", radius = "radius.md",
+				k.button{key = "new", label = "New…", icon = "plus", on_press = deck.act("set_focus", {widget = "picker:new"})},
+				k.button{key = "folder", label = "Add project…", icon = "folder_open",
 					on_press = p.web and ui.intent("folder") or deck.act("set_focus", {widget = "picker:add_project"})},
-				ui.button{key = "docks", label = "Dry Docks", icon = "anchor", h = 32, bg = "dock_bg", fg = "dock_accent", border = "dock_line",
+				k.button{key = "docks", label = "Dry Docks", icon = "anchor", bg = "dock_bg", fg = "dock_accent", border = "dock_line",
 					on_press = deck.act("set_left_tab", {tab = "docks", keep_layout = true})},
 			},
-			p.web and st.folder and ui.field{key = "path", w = "grow", bg = "bg_field", placeholder = "Absolute folder path on this Mac · Enter to add project",
+			p.web and st.folder and k.field{key = "path", label = "Absolute folder path on this Mac", help = "Press Enter to add the project.",
 				on_submit = ui.intent("add")} or false,
 			not compact and ui.separator{key = "line", w = "grow"} or false,
 			not compact and ui.row{key = "shortcuts", gap = 12, wrap = true, table.unpack(hints)} or false,

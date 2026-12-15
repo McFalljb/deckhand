@@ -269,36 +269,34 @@ local function header(p)
 end
 
 local function job_details(p, compact)
-	local j = p.job
-	if not j then return ui.text{key = "none", "No jobs yet", tone = "muted"} end
+	local k, j = ui.kit, p.job
+	if not j then return k.feedback{key = "none", kind = "empty", label = "No jobs yet"} end
 	local args = {job = j.id}
 	local status = j.running and "Running" or (j.paused and "Paused") or ({needs_you = "Needs you", ok = "Passed"})[j.last_status]
 		or ((j.last_status or "") ~= "" and j.last_status) or (j.enabled and "Ready" or "Disabled")
 	return ui.column{key = "job_details", w = "100%", pad = {16, 0}, gap = 12,
 		ui.row{key = "head", gap = 6,
 			ui.text{key = "host", p.host:upper(), w = "grow", clip = true, tone = "muted"},
-			ui.text{key = "state", status, weight = "medium", fg = j.running and "hi" or (status == "Needs you" and "warm" or "muted")}},
-		ui.text{key = "name", j.name, weight = "semibold", role = "heading", wrap = true},
-		ui.column{key = "summary", w = "grow", gap = 7, pad = 12, bg = "sel", radius = "radius.md", border = "line",
-			ui.text{key = "owner_title", "Belongs to", tone = "muted"},
-			ui.text{key = "owner", j.owner_kind == "other" and "Standalone" or j.owner or "Standalone", weight = "medium", wrap = true},
-			ui.text{key = "folder_title", "Runs in", tone = "muted"},
-			ui.text{key = "folder", (j.folder or "") ~= "" and j.folder or "Default folder", w = "grow", max_w = 220, wrap = true, fg = "hi"},
+			k.status{key = "state", label = status, state = ({Running = "working", ["Needs you"] = "waiting", Passed = "success", Ready = "ready", error = "error"})[status]}},
+		k.title{key = "name", label = j.name},
+		k.card{key = "summary", w = "grow",
+			k.key_value{key = "owner", label = "Belongs to", stacked = true, value = j.owner_kind == "other" and "Standalone" or j.owner or "Standalone"},
+			k.key_value{key = "folder", label = "Runs in", stacked = true, value = (j.folder or "") ~= "" and j.folder or "Default folder"},
 			ui.text{key = "schedule", j.schedule or "Manual", tone = "secondary"}},
-		ui.row{key = "actions", gap = 5, wrap = true,
-			j.running and ui.button{key = "stop", label = "Stop", icon = "pause", bg = "hi", fg = "text_on_accent", on_press = deck.act("job_stop", args)}
-				or ui.button{key = "run", label = "Run now", icon = "play", bg = "hi", fg = "text_on_accent", disabled = p.paused, on_press = deck.act("job_run_now", args)},
-			j.paused and ui.button{key = "resume", label = "Resume", on_press = deck.act("jobs_resume", args)}
-				or ui.button{key = "pause", label = "Pause", on_press = deck.act("jobs_pause", args)}},
-		ui.row{key = "manage", gap = 5, wrap = true,
+		k.toolbar{key = "actions", label = "Job actions",
+			j.running and k.button{key = "stop", label = "Stop", intent = "danger", on_press = deck.act("job_stop", args)}
+				or k.button{key = "run", label = "Run now", icon = "play", intent = "primary", disabled = p.paused, on_press = deck.act("job_run_now", args)},
+			j.paused and k.button{key = "resume", label = "Resume", on_press = deck.act("jobs_resume", args)}
+				or k.button{key = "pause", label = "Pause", on_press = deck.act("jobs_pause", args)}},
+		k.toolbar{key = "manage", label = "Manage job",
 			compact and ui.text{key = "edit_hint", "Edit jobs on desktop", tone = "muted", wrap = true} or
-				p.web and ui.button{key = "edit_form", label = "View job…", fg = "hi", on_press = ui.intent("view_job", {id = j.id})} or
-				ui.button{key = "edit_form", label = "Edit job…", fg = "hi", on_press = {kind = "native", action = "job_form_load", args = args}},
-			not compact and ui.button{key = "edit", label = p.web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
-			ui.button{key = "delete", label = "Delete", tone = "error", disabled = j.running, on_press = deck.act("job_delete", args)}},
+				p.web and k.button{key = "edit_form", label = "View job…", intent = "quiet", on_press = ui.intent("view_job", {id = j.id})} or
+				k.button{key = "edit_form", label = "Edit job…", intent = "quiet", on_press = {kind = "native", action = "job_form_load", args = args}},
+			not compact and k.button{key = "edit", label = p.web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
+			k.button{key = "delete", label = "Delete", intent = "danger", disabled = j.running, on_press = deck.act("job_delete", args)}},
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"} or false,
 		(j.last_headline or "") ~= "" and ui.text{key = "last", j.last_headline, wrap = true} or false,
-		(j.last_run or "") ~= "" and not compact and ui.button{key = "report", label = "Last report →", fg = "hi", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
+		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = "Last report →", intent = "quiet", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
 	}
 end
 

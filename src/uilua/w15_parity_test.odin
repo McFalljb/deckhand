@@ -30,8 +30,8 @@ W15_VIEWS := [?][2]string {
 		`{"id":5,"project":1,"title":"Ship it","home":false,"machine":0,"pi_session_id":"pi-5","active_tab":10,"shown_at":200,"working":true},` +
 		`{"id":6,"project":1,"title":"Waiting one","home":false,"machine":0,"pi_session_id":"pi-6","active_tab":60,"waiting":true,"hidden":true}]}`},
 	{"status", `{"current_session":5,"active_tab":10,"machine":0}`},
-	{"tabs", `{"items":[` +
-		`{"id":10,"session":5,"kind":"pi","title":"pi","harness":"pi","status":"running","pinned":true,"pane":1,"reload":"changed",` +
+	{"tabs", `{"main_tab":10,"items":[` +
+		`{"id":10,"session":5,"kind":"pi","title":"pi","harness":"pi","status":"running","pinned":false,"pane":1,"reload":"changed",` +
 		`"handoff":[{"project_id":1,"pi_session_id":"pi-5","to_project_id":8589934593,"run":"run-7","folder":"/home/me/deckhand","machine":2,"label":"buildbox in deckhand"}]},` +
 		`{"id":11,"session":5,"kind":"shell","title":"zsh","status":"running","pane":1},` +
 		`{"id":12,"session":5,"kind":"claude","title":"claude","harness":"claude","status":"exited","pane":2},` +
@@ -536,6 +536,36 @@ desk_document_drops :: proc(t: ^testing.T) {
 			testing.expect(t, w15_effect(h.effects[:], `"action":"open_file","args":{"path":"/p/deckhand/src/a.odin"}`))
 			testing.expect_value(t, len(h.effects), i+1)
 			if i == 1 && len(h.effects) > 0 do testing.expect(t, strings.contains(h.effects[0].json, `"action":"focus_pane","args":{"pane":2}`))
+		}
+	}
+}
+
+// A main tab closes its session, never just the tab. Pinned tabs and Home's
+// main tab have neither close action. A Files session has no main tab.
+@(test)
+tab_close_targets :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	for tc in ([]struct {kind, harness: string, main: int, pinned, home: bool}{
+		{"pi", "pi", 10, false, false}, {"claude", "claude", 10, false, false}, {"claude", "codex", 10, false, false},
+		{"pi", "pi", 10, true, false}, {"claude", "codex", 10, true, false}, {"pi", "pi", 10, false, true},
+		{"editor", "", 0, false, false},
+	}) {
+		w15_set(&h, "tabs", fmt.tprintf(`{{"main_tab":%d,"home":%v,"files_only":%v,"items":[{{"id":10,"session":5,"kind":%q,"harness":%q,"pinned":%v,"title":"First","pane":1}}]}}`, tc.main, tc.home, tc.main == 0, tc.kind, tc.harness, tc.pinned))
+		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+			row, key := p == PROFILE_DESKTOP ? "tabs" : "tab_tools", p == PROFILE_DESKTOP ? "close:10" : "close"
+			testing.expectf(t, w15_has(&h, p, "deckhand.work", row, key) == (tc.main == 0), "strip close: %v", tc)
+			w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:10")
+			testing.expectf(t, w15_has(&h, p, "tab_menu", "close") == (tc.main == 0), "Close tab: %v", tc)
+			close := w15_has(&h, p, "tab_menu", "close_session")
+			testing.expectf(t, close == (tc.main != 0 && !tc.pinned && !tc.home), "Close session: %v", tc)
+			if close {
+				e := w15_fire(t, &h, p, "press", "", "tab_menu", "close_session")
+				testing.expect(t, w15_effect(e, `"action":"close_session","args":{"session":5}`))
+			} else do w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:10")
 		}
 	}
 }

@@ -1276,6 +1276,27 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	}
 }
 
+// The main tab is the session's first, not its focused tab or the first tab in a pane.
+@(test)
+ui_view_main_tab :: proc(t: ^testing.T) {
+	s := uvt_state()
+	o := &s.open_sessions[0]
+	o.active_tab = 101
+	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
+		for kind in ([]string{"pi", "claude", "codex", "home", "files"}) {
+			o.home = kind == "home"
+			switch kind {
+			case "pi", "home": o.agent, o.tabs[0].kind = .Pi, Pi_Tab{}
+			case "claude", "codex": o.agent, o.tabs[0].kind = .Claude, Claude_Tab{harness = kind == "codex" ? .Codex : .Claude}
+			case "files": o.agent, o.tabs[0].kind = .Files, Editor_Tab{}
+			}
+			tabs, _ := ui_view_json(&s, "tabs", scope)
+			testing.expect_value(t, json_path(tabs, "main_tab"), kind == "files" ? "0" : "100")
+			testing.expect_value(t, json_path(tabs, "home"), fmt.tprint(o.home))
+		}
+	}
+}
+
 // Counts come from the active project, never the selected project behind it.
 // Switching work tabs leaves unrelated selectors byte-identical.
 @(test)

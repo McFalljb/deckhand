@@ -1346,9 +1346,9 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   new pane when its pane holds other tabs), **Move to next pane**, or **Move tab to the pane left**,
   **Move tab to the pane right**, **Move tab to the pane above** and **Move tab to the pane below**
   when there’s a neighbour in that direction. **Keep open** keeps a preview. Use **Close tab**
-  for a regular tab or **Close session** on the main pi tab to close the whole session, just as
-  from its sidebar row. Pi and Claude-kind tabs also offer **Restart session**. Press Esc or
-  click outside to close the menu. A right click alone changes nothing.
+  for a regular tab or **Close session** on the main tab of any harness, including pi, Claude Code
+  and Codex. Pinned tabs and Home’s main tab offer neither. Pi and Claude-kind tabs also offer
+  **Restart session**. Press Esc or click outside to close the menu. A right click alone changes nothing.
 - **The New tab menu** (**+** in the tab strip, **New tab** on a phone) opens a **Shell**,
   **Claude Code**, **Codex**, **Antigravity**, **Copilot**, **Browser**, **Changes**, **App tab…**,
   **New pi session**, **Editor** or **Markdown** tab.

@@ -14,7 +14,7 @@
 -- W15: a tab's right-click (a long press) opens its menu, never closes it by itself: Split right,
 -- Split down (split_pane, taking the tab along when its pane has others), Move to next pane
 -- or a neighbouring pane (move_tab), Keep open (a preview), Close tab (close_tab) or Close session
--- (close_session, the main pi tab). The focused tab's tools add Restart
+-- (close_session, the session’s unpinned main tab). The focused tab's tools add Restart
 -- for an exited pi or Claude tab (pi_restart, claude_restart), Reload or Restart to update while
 -- a file it reads changed or a newer pi or claude is on disk (pi_reload, pi_restart_updated,
 -- claude_restart_changed), Continue elsewhere… for this Mac's pi conversation (pi_handoff, to a
@@ -78,6 +78,11 @@ local TAB_OPS = {
 	close_session = function(a) return deck.act("close_session", {session = a.session}) end,
 }
 
+-- The main tab can only close with its session, regardless of harness.
+local function can_close_tab(t, p)
+	return not t.pinned and t.id ~= p.main_tab
+end
+
 -- The right-clicked tab's menu (st.menu_tab).
 local function tab_menu(p, st)
 	if st.menu_tab == 0 then return false end
@@ -95,7 +100,6 @@ local function tab_menu(p, st)
 			if #p.leaves > 1 then next_pane = p.leaves[i % #p.leaves + 1].id end
 		end
 	end
-	local closeable = not t.pinned and t.kind ~= "pi"
 	local items = {
 		ui.menu_item{key = "split_right", label = "Split right", on_press = ui.intent("tab_do", {op = "split_right", tab = t.id, move = others > 0})},
 		ui.menu_item{key = "split_down", label = "Split down", on_press = ui.intent("tab_do", {op = "split_down", tab = t.id, move = others > 0})},
@@ -107,8 +111,9 @@ local function tab_menu(p, st)
 			on_press = ui.intent("tab_do", {op = "move", tab = t.id, pane = pane[dir]})} end
 	end
 	if t.preview then items[#items + 1] = ui.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} end
-	if closeable then items[#items + 1] = ui.menu_item{key = "close", label = "Close tab", on_press = ui.intent("tab_do", {op = "close", tab = t.id})} end
-	if t.kind == "pi" and t.id == p.tabs[1].id then
+	if can_close_tab(t, p) then
+		items[#items + 1] = ui.menu_item{key = "close", label = "Close tab", on_press = ui.intent("tab_do", {op = "close", tab = t.id})}
+	elseif t.id == p.main_tab and not t.pinned and not p.session_home then
 		items[#items + 1] = ui.menu_item{key = "close_session", label = "Close session", on_press = ui.intent("tab_do", {op = "close_session", session = p.session})}
 	end
 	if t.kind == "pi" or t.kind == "claude" then
@@ -162,7 +167,7 @@ local function tab_tools(t, p, st, compact)
 		kids[#kids + 1] = ui.toggle{key = "comment_list", label = "Edit comments", on = p.comments_open,
 			on_toggle = ui.intent("comments", {open = not p.comments_open, serial = p.edit_serial})}
 	end
-	if not t.pinned and t.kind ~= "pi" and compact then
+	if compact and can_close_tab(t, p) then
 		kids[#kids + 1] = ui.button{key = "close", icon = "close", w = 28, clip = true, label = "Close tab", on_press = deck.act("close_tab", {tab_id = t.id})}
 	end
 	if #kids == 0 then return false end
@@ -331,7 +336,7 @@ local function strip(p, st, compact)
 		tabs[#tabs + 1] = tab(t, p, compact, shortcut)
 		if not compact and t.kind == "pi" then
 			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
-		elseif not compact and not t.pinned then
+		elseif not compact and can_close_tab(t, p) then
 			tabs[#tabs + 1] = ui.button{key = "close:" .. t.id, icon = "close", tone = "muted",
 				clip = true, w = 22, h = 24, pad = {0, 4}, on_press = deck.act("close_tab", {tab_id = t.id})}
 		end
@@ -628,6 +633,7 @@ return ui.component{
 		local window = v.window or {}
 		local result = window.last_result or {}
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
+			main_tab = tv.main_tab, session_home = tv.home,
 			request = window.request or {}, tips = window.status_tips or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,

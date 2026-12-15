@@ -533,6 +533,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			title := os.title
 			if os.agent == .Claude && os.machine == 0 && s == &state do title = uv_red(open_session_title(&os, false), paths)
 			uv_s(&b, `,"session_title":`, title)
+			uv_u(&b, `,"main_tab":`, session_main_tab(&os))
+			uv_b(&b, `,"home":`, os.home)
 			if t := session_focused_tab(&os); t != nil && os.machine == 0 && os.project_id == cp.project && !scope.hub && cp.applied != "" {
 				uv_applied_tab(&b, t, cp, paths)
 			}

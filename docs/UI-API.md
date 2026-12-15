@@ -297,7 +297,9 @@ tree is refused unless that node's action is unchanged.
     Changes does not change Files. Confirm cleanup on the Mac or a connected Mac, not in a browser.
   - For the tab menu, `panes.sessions[].panes[]` includes optional `left`, `right`, `up` and `down`
     neighbour IDs. Pass the chosen neighbour as `move_tab.pane` with the clicked tab’s `tab_id`.
-    The main pi tab uses `close_session` like the sidebar.
+    `tabs.main_tab` is the current session’s main tab ID (0 for Files); `tabs.home` identifies
+    Home. The main tab uses `close_session` like the sidebar, never `close_tab`. Pinned tabs
+    and Home’s main tab offer neither action.
   - On web `tools.instructions.project_files[]` names `AGENTS.md` and `CLAUDE.md` with a
     checked `handle` for `show_file` or a disabled `reason`. With `create=true`, pass that
     handle to `create_file` instead; only a successful exclusive create opens the editor.

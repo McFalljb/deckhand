@@ -17,7 +17,7 @@ assert_state open_sessions.0.comments.0.text Make the red box blue
 assert_state open_sessions.0.comments_wait 
 wait 300
 shot comments/strip-browser
-command {"type":"focus_tab","tab_id":$pitab}
+clicknode tabs/tab:$strip0
 waitfor attach 5000
 assert_screen images=1 png=yes Comment: Make the red box blue
 shot comments/strip-pi
@@ -98,7 +98,7 @@ assert_state open_sessions.0.comments.0.source app
 assert_state open_sessions.0.comments.0.what box "coin" ("e:3:1") at 300,200 16×16
 assert_state open_sessions.0.comments.0.text Collect this coin
 assert_state focus.id <missing>
-command {"type":"focus_tab","tab_id":$pitab}
+clicknode tabs/tab:$strip0
 waitfor Collect this coin 5000
 type ok
 key enter
@@ -124,7 +124,7 @@ key enter
 eventually
 assert_state open_sessions.0.comments.# 1
 assert_state open_sessions.0.tabs.1.markers.0.selector div#evil
-command {"type":"focus_tab","tab_id":$pitab}
+clicknode tabs/tab:$strip0
 waitfor Fix the hostile one 5000
 type picked
 key enter
@@ -138,9 +138,12 @@ assert_state open_sessions.0.tabs.# 1
 # 6. no bridge: comments wait, Send now does nothing
 web_open tests/web/browser.html
 web_waitpaint 10000
-command {"type":"focus_tab","tab_id":$pitab}
+clicknode tabs/tab:$strip0
+# Wait for pi's terminal to have the keyboard again before typing the disconnect line.
+waitfor message picked took 5000
 type quit-bridge
 key enter
+waitfor bridge gone 5000
 waitstate 5000 open_sessions.0.tabs.0.agent unknown
 clicknode tabs/tab:$strip1
 wait 250

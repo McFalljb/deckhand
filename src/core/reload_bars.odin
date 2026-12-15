@@ -59,6 +59,9 @@ reload_message :: proc(restart: bool) -> (msg: string, can: bool) {
 		version := restart_on_version() // else Deckhand's integration or the optional pi extensions changed
 		integration := !version && restart_on_integration()
 		head := version ? fmt.tprintf("pi updated to %s", state.reload.pi_version) : integration ? "Deckhand updated" : "pi extensions changed"
+		if !version && !integration do for &s in state.open_sessions {
+			if t := running_pi(&s); t != nil && t.reload.tools_stale do head = "pi tools changed"
+		}
 		on := version ? fmt.tprintf(" on pi %s", state.reload.pi_version) : ""
 		switch {
 		case n.idle > 0:

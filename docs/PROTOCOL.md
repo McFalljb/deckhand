@@ -709,8 +709,11 @@ document id, or 0) and `dirty` (boolean) on prompt items.
 
 - **pi** filters `--skill`, optional `-e` extensions, Crew registrations and bundled workflow
   prompts. Required extensions stay in place. `DECKHAND_TOOLS_OFF` is a JSON array of omitted tool
-  ids only, not file paths or contents. The integration takes it out of the environment alongside
+  ids, not file paths or contents. Only if the catalog cannot be read, `["*"]` suppresses all
+  managed skills, Crew and workflow prompts, even after reload; extensions use their Settings
+  defaults, including guardrails. The integration takes it out of the environment alongside
   `DECKHAND_PI_SKILL_DIRS` (the checked skill roots). Absent means no assignment filter.
+- Scheduled pi jobs use the choices for the job folder, including the optional memory extension.
 - **Claude Code** and **Copilot** select skill plugins and staged Crew profiles for that launch.
   Claude’s additional `--agents` entries respect the same selection. **Codex** filters its
   SessionStart skill list and staged `-c` agent overrides where supported.
@@ -722,6 +725,7 @@ document id, or 0) and `dirty` (boolean) on prompt items.
 
 `tab_observed` records a successful start with a resolution digest. It clears when the last such
 running tab exits. Different digests among running tabs are not confirmation of the current choices.
+Changing a running pi tab’s assignments requires restart: reload retains launch arguments.
 A launch alone is not evidence that a harness read a native prompt or instruction file.
 
 ### Claude Code tabs

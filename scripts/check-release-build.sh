@@ -63,7 +63,7 @@ DECKHAND_HOLDER_HOOKS"
 #     by the integration (integrations/pi/lib/integration-dir.ts); never read by the app. Not
 #     DECKHAND_PI_INTEGRATION_DIR: a name holding a hook's (DECKHAND_PI_INTEGRATION) fails above
 #   DECKHAND_TOOLS_OFF: omitted tool ids (JSON array; never paths or contents) for the pi
-#     integration only. Absent outside Deckhand: no catalog filter.
+#     integration only. ["*"] on catalog read failure. Absent outside Deckhand: no catalog filter.
 #   DECKHAND_PI_SKILL_DIRS: core sets checked pi profile skill directories (including Notes-only
 #     selections) for the integration; never read by core itself
 #   DECKHAND_SCRATCH: a read-only pi session's private scratch folder, made and exported by pi's

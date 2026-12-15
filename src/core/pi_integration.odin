@@ -352,8 +352,8 @@ pi_integration_args_for :: proc(l: Pi_Launch) -> []string {
 // Scheduled jobs load only the optional `memory` extension when enabled (no interactive TUI
 // extensions): gives jobs the frozen USER.md/MEMORY.md snapshot (the core's for a full run, the
 // notes root's files otherwise) and, where the run's tools allow, the memory_* tools.
-pi_job_memory_args :: proc() -> []string {
-	if pi_too_old() || !pi_extension_on("memory") do return nil
+pi_job_memory_args :: proc(tools: ^Catalog_Launch = nil) -> []string {
+	if pi_too_old() || !pi_launch_extension_on("memory", tools) do return nil
 	l := pi_launch_now()
 	if l.dir == "" || path_kind(fmt.tprintf("%s/extensions/memory", l.dir)) != .Dir do return nil
 	out := make([]string, 2, context.temp_allocator)
@@ -385,8 +385,8 @@ pi_integration_extras :: proc() -> u64 {
 // The extensions a pi start passes now, by name in order: a non-zero digest (Tab.reload.names,
 // Held_Start.names). pi's /reload loads the -e paths a process started with again, so a tab whose
 // list differs from this needs a restart, not a reload (pi_adopt_needs).
-pi_integration_names :: proc() -> u64 {
-	_, _, names := integration_load_list(pi_integration_dir(), "")
+pi_integration_names :: proc(tools: ^Catalog_Launch = nil) -> u64 {
+	_, _, names := integration_load_list(pi_integration_dir(), "", tools)
 	return names
 }
 
@@ -459,6 +459,13 @@ integration_content_stamp :: proc(dir: string) -> u64 {
 	return h == 0 ? 1 : h
 }
 
+// A broken catalog must not drop guardrails or silently undo Settings.
+@(private = "file")
+pi_launch_extension_on :: proc(name: string, tools: ^Catalog_Launch) -> bool {
+	if tools == nil || tools.failed do return pi_extension_on(name)
+	return !catalog_omits(tools, fmt.tprintf("extension:%s", name))
+}
+
 // The extensions of the integration in dir a pi start loads: the -e arguments through given (the
 // folder the start passes; "" = none wanted), the optional ones' bits, and the names' digest.
 @(private = "package")
@@ -470,9 +477,7 @@ integration_load_list :: proc(dir, given: string, tools: ^Catalog_Launch = nil) 
 	sep := [1]u8{0}
 	for e, i in manifest {
 		if !plain_name(e.name) do continue
-		if !e.required {
-			if tools == nil ? !pi_extension_on(e.name) : catalog_omits(tools, fmt.tprintf("extension:%s", e.name)) do continue
-		}
+		if !e.required && !pi_launch_extension_on(e.name, tools) do continue
 		if path_kind(fmt.tprintf("%s/extensions/%s", dir, e.name)) != .Dir do continue
 		if given != "" do append(&out, "-e", fmt.tprintf("%s/extensions/%s", given, e.name))
 		if !e.required && i < 64 do extras |= 1 << u64(i)

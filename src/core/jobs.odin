@@ -1574,7 +1574,8 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run, i: int) -> string {
 		delete(r.session_id)
 		r.session_id = new_uuid()
 	}
-	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), r.session_id, strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(job_step_text(j.def, r, i), r, i), j.def.access, desk)
+	tools := catalog_launch("pi", j.def.folder)
+	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), r.session_id, strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(job_step_text(j.def, r, i), r, i), j.def.access, desk, &tools)
 	// this pi's own watch (the loop and stall detectors; the limits count across the run)
 	sync.lock(&r.mu)
 	r.exit_code, r.same_calls, r.last_call, r.killed = 0, 0, 0, false
@@ -1645,10 +1646,10 @@ job_steps_preamble :: proc(r: ^Job_Run, i: int, to_handoff: bool) -> string {
 // starting with "@" there as a file to attach, so such a prompt starts with
 // a newline. Read jobs get pi's built-in read tools only and no MCP tools
 // (PI_READONLY_ARGS), on top of PI_KIT_READONLY.
-job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, prompt: string, access: Job_Access, desk: []string = nil) -> []string {
+job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, prompt: string, access: Job_Access, desk: []string = nil, tools: ^Catalog_Launch = nil) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	append(&argv, pi, "--mode", "json", "--session-dir", session_dir, "--session-id", session_id)
-	append(&argv, ..pi_job_memory_args())
+	append(&argv, ..pi_job_memory_args(tools))
 	append(&argv, ..desk) // access: full: the desk extension and skill (pi_job_desk_args)
 	if model != "" do append(&argv, "--model", model)
 	if access == .Read {

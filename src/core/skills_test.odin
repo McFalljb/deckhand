@@ -1681,6 +1681,16 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	codex_login_set(.Signed_In)
 	wd, _ := os.get_working_directory(context.temp_allocator)
 	pi_integration_override = fmt.tprintf("%s/integrations/pi", wd)
+	// A real core/current link exercises the integration update check.
+	vdir := fmt.tprintf("%s/core", e.root)
+	key := "0.3.0-cccccccccccc"
+	os.make_directory_all(fmt.tprintf("%s/%s", vdir, key))
+	link := fmt.tprintf("%s/%s/pi", vdir, key)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(pi_integration_override, context.temp_allocator), strings.clone_to_cstring(link, context.temp_allocator)) == .OK)
+	testing.expect_value(t, core_make_current(vdir, key), "")
+	pi_integration_override = link
+	pi_integration_forget()
+	defer pi_integration_forget()
 	claude_cli_override = "/usr/bin/true"
 	tk_env(t, "SHELL", "/bin/sh")
 	tk_env(t, "DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
@@ -1714,12 +1724,49 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 			r := run_command(cmd, ui)
 			if !testing.expectf(t, r.ok, "%v: %s", h, r.error) do continue
 			id := find_session(r.created_id).tabs[0].id
+			session := find_session(r.created_id)
+			tab := &session.tabs[0]
+			codex_skills := ""
+			if h == .Codex {
+				loaded := sk_parse_data(t, run_command(Memory_Loaded{}, {kind = .Panel, tab_id = id}))
+				codex_skills = sk_str(loaded, "skills_catalog")
+				testing.expect_value(t, codex_skills, skills_codex_catalog(cwd))
+			}
+			if h == .Pi && pid == pa {
+				testing.expect(t, tab.reload.origin == .Link && tab.reload.names != pi_integration_names())
+				held := Held_Start{kind = .Pi, names = tab.reload.names, extras = tab.reload.extras, integration = tab.reload.integration, origin = .Link, build = tab.reload.build}
+				tab.reload.tools_stale = true
+				testing.expect(t, !strings.contains(workspace_json(), "tools_stale"))
+				pi_adopt_reload(session, tab, held, true)
+				testing.expect(t, !tab.reload.tools_stale && !tab.reload.integration_stale, "adoption recomputes tool state")
+				tab.reload.integration = 1
+				reload_took_integration(tab)
+				testing.expect(t, !tab.reload.integration_stale && tab.reload.integration == pi_integration_stamp())
+				testing.expect(t, !reload_outdated(tab))
+				choice := Catalog_Set_Activation{project_id = pa, tool_id = "skill:keep-me", mode = "off"}
+				testing.expect(t, run_command(choice, ui).ok)
+				testing.expect(t, reload_outdated(tab) && restart_bar_shows(), "a changed skill mount needs restart")
+				message, _ := reload_message(true)
+				testing.expect(t, strings.contains(message, "pi tools changed"), message)
+				choice.mode = "inherit"
+				testing.expect(t, run_command(choice, ui).ok && !reload_outdated(tab))
+				testing.expect(t, tk_write(catalog_file_path(), seed))
+			}
+			if h == .Claude && pid == pa {
+				choice := Catalog_Set_Activation{project_id = pa, tool_id = "skill:drop-me", mode = "inherit"}
+				testing.expect(t, run_command(choice, ui).ok)
+				_, sync_err := skills_sync_harnesses()
+				testing.expect_value(t, sync_err, "")
+				dirs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/claude-assigned-projects", skills_harness_export_root()), context.temp_allocator)
+				testing.expect_value(t, len(dirs), 1)
+				testing.expect(t, tk_write(catalog_file_path(), seed))
+			}
 			if h == .Pi {
 				l := run_command(Catalog_List{project_id = pid, harness = "pi"}, ui)
 				testing.expect(t, strings.contains(l.data, `"tab_observed":true`) && strings.contains(l.data, `"runtime":"confirmed_loaded"`))
 			}
 			testing.expect(t, tk_wait_exited(id))
-			if _, observed := catalog_observed(cwd, harness_word(h)); observed do testing.expect(t, false, "observation outlived tab")
+			if _, observed := catalog_observed(cwd, enum_wire_name(h)); observed do testing.expect(t, false, "observation outlived tab")
 			path := fmt.tprintf("%s/received", cwd)
 			raw, err := os.read_entire_file(path, context.temp_allocator)
 			testing.expect(t, err == nil)
@@ -1730,19 +1777,52 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 				testing.expect(t, .Local_Activate not_in row.ops && strings.contains(row.note, "shared profile"))
 				continue
 			}
-			if h == .Codex do got = strings.concatenate({got, skills_codex_catalog(cwd)}, context.temp_allocator)
+			if h == .Codex do got = strings.concatenate({got, codex_skills}, context.temp_allocator)
 			testing.expectf(t, strings.contains(got, "/keep-me/SKILL.md") && strings.contains(got, "/drop-me/SKILL.md") == (pid == pb), "%v: filtered skills: %s", h, got)
 			if h == .Pi {
+				testing.expect(t, !strings.contains(got, `"*"`))
 				testing.expect(t, strings.contains(got, "/extensions/bridge") && strings.contains(got, "/extensions/shell") == (pid == pb))
 				testing.expect(t, strings.contains(got, "subagent:worker") == (pid == pa) && strings.contains(got, "prompt:pi:review") == (pid == pa))
 			} else {
 				testing.expectf(t, strings.contains(got, "reviewer.") && strings.contains(got, "worker.") == (pid == pb), "%v: filtered Crew: %s", h, got)
+			}
+			// The tab now runs in another checkout. Only its owning project
+			// should decide which resources a restore or restart supplies.
+			if pid == pa && (h == .Pi || h == .Claude) {
+				delete(session.cwd)
+				session.cwd = strings.clone(b)
+				delete(tab.cwd)
+				tab.cwd = strings.clone(b)
+				for cmd, i in ([]Command{Focus_Session{session = session.id}, Focus_Session{session = session.id, reopen = true}, Restart_Session{session = session.id}}) {
+					if i == 0 {
+						drop_term(id)
+						tab.status, tab.exit = .Not_Started, {}
+					}
+					restarted := run_command(cmd, ui)
+					if !testing.expect(t, restarted.ok, restarted.error) do continue
+					testing.expect(t, tk_wait_exited(id))
+					file := fmt.tprintf("%s/received", b)
+					args, err := os.read_entire_file(file, context.temp_allocator)
+					os.remove(file)
+					testing.expectf(t, err == nil && strings.contains(string(args), "/keep-me/SKILL.md") && !strings.contains(string(args), "/drop-me/SKILL.md"), "%v step %d: wrong checkout", h, i)
+				}
 			}
 		}
 	}
 	testing.expect(t, !strings.contains(skills_codex_catalog(a), "drop-me"))
 	raw, _ := os.read_entire_file(catalog_file_path(), context.temp_allocator)
 	testing.expect_value(t, string(raw), seed)
+
+	for bad in ([]string{"{", `{"v":2}`}) {
+		testing.expect(t, tk_write(catalog_file_path(), bad))
+		r := run_command(New_Chat{project_id = pa}, ui)
+		if !testing.expect(t, r.ok, r.error) do continue
+		testing.expect(t, tk_wait_exited(find_session(r.created_id).tabs[0].id))
+		args, err := os.read_entire_file(fmt.tprintf("%s/received", a), context.temp_allocator)
+		testing.expect(t, err == nil && strings.contains(string(args), `["*"]`) && !strings.contains(string(args), "/keep-me/SKILL.md"))
+		for ext in pi_integration_optional() do testing.expectf(t, strings.contains(string(args), fmt.tprintf("/extensions/%s", ext.name)) == ext.on, "baseline %s", ext.name)
+	}
+	testing.expect(t, tk_write(catalog_file_path(), seed))
 
 	// Drop the existing Offs; a second Off then Inherit restores exactly
 	// the same mounts, staged bytes, Codex list and pi extension arguments.

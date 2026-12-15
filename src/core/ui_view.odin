@@ -1348,7 +1348,7 @@ uv_pi_bar :: proc(b: ^strings.Builder, restart: bool) {
 			switch reload_class(t) {
 			case .Idle:
 				what = "idle"
-				if restart do what = reload_version_outdated(t) ? fmt.tprintf("idle, on pi %s", t.reload.version) : t.reload.integration_stale ? "idle, on an older Deckhand version" : "idle, started with other pi extensions"
+				if restart do what = reload_version_outdated(t) ? fmt.tprintf("idle, on pi %s", t.reload.version) : t.reload.integration_stale ? "idle, on an older Deckhand version" : t.reload.tools_stale ? "idle, started with other pi tools" : "idle, started with other pi extensions"
 			case .Busy: what = t.waiting ? "waiting for you" : "working"
 			case .Blocked: what = fmt.tprintf("background work: %s", t.blockers[0])
 			case .No_Bridge: what = "no status from its bridge"
@@ -1375,7 +1375,7 @@ uv_tab_reload :: proc(s: ^State, t: ^Tab) -> string {
 	#partial switch _ in t.kind {
 	case Pi_Tab:
 		v := s.reload.pi_version
-		if (v != "" && t.reload.version != "" && t.reload.version != v) || t.reload.integration_stale do return "update"
+		if (v != "" && t.reload.version != "" && t.reload.version != v) || t.reload.integration_stale || t.reload.tools_stale do return "update"
 	case Claude_Tab:
 		h := tab_harness(t^)
 		if h == .Agy do return "" // Antigravity tabs have no reload bar yet (claude_reload.odin refuses it)

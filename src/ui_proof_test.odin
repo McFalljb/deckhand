@@ -2476,6 +2476,7 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	ui_bridge_sync_views(&b, &s)
 	testing.expect(t, b.result_seq == seq + 1 && strings.contains(b.result_json, "job_form_validate"), "one validation after the burst")
 	proof_frame(t, &b, "dirty")
+	defer toast_clear() // release this test's warning before another test shows a toast
 	testing.expect(t, window_only_quit(core.Quit{}), "quit warns before dropping a job draft")
 	testing.expect(t, !app_closing())
 }

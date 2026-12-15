@@ -544,7 +544,7 @@ ui_control_plane_rev_moves :: proc(t: ^testing.T) {
 		Set_Pi_Extension{name = "guardrails", on = true}, Mod_Approve{id = "m"}, Mod_Disable{id = "m"}, Mod_Revert{id = "m"}, Mod_Reload{}, Mod_Propose{id = "m"},
 		Add_Claude_Account{dir = "/x"}, Rename_Claude_Account{account = "x"}, Remove_Claude_Account{account = "x"}, Set_Claude_Account_Default{},
 		Add_Antigravity_Account{}, Rename_Antigravity_Account{account = "x"}, Remove_Antigravity_Account{account = "x"}, Set_Antigravity_Account_Default{},
-		Catalog_Set_Activation{}, Grant_Pause{},
+		Rescan{}, Catalog_Set_Activation{}, Grant_Pause{},
 	}
 	for c in moving {
 		before := ui_control_plane_rev
@@ -1112,7 +1112,11 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	s.settings.job_limits = {max_cost = 0.25, fail_pause = 4}
 	s.settings.bell_off = {.Waiting}
 	s.settings.pi_path = secret
-	cp.harnesses[0].state = "too_old"
+	cp.harnesses[0] = {id = "agy", state = "too_old", agy_accounts = uvt_slice([]Agy_Account{
+		{name = "default", label = "Personal", source = .Default, dir = "/private/profile-folder"},
+		{name = "locked", label = "Shared", source = .Added, keyring = true, chosen = true},
+		{name = "team", label = "Work", source = .Profile, models = 3},
+	})}
 	cp.outline = uvt_slice([]Ui_Outline_Symbol{{"entry", "fn", 3, 9, 0}})
 	cp.search = uvt_slice([]Ui_Search_Match{{secret, "found", 17}})
 	repo := Wt_Repo{default_branch = "main", checkouts = make([dynamic]Wt_Checkout, context.temp_allocator)}
@@ -1142,6 +1146,10 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 			testing.expectf(t, strings.contains(views["settings"], want), "settings: %s", want)
 		}
 		testing.expect_value(t, strings.contains(views["settings"], `"class":"delete","mode":"trusted"`), local)
+		testing.expect(t, !strings.contains(views["settings"], "profile-folder"))
+		for want in ([]string{`"agy_accounts":[`, `"id":"default","name":"Personal","is_default":false,"can_remove":false`, `"id":"locked","name":"Shared","is_default":true,"can_remove":false`, `"id":"team","name":"Work","is_default":false,"can_remove":true`}) {
+			testing.expect_value(t, strings.contains(views["settings"], want), local)
+		}
 		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"evidence_refs":["sess_a"`, `"body":`, `"archived":false`, `"notes_warning":`, `"receipts_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
 		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))
 		testing.expect(t, strings.contains(views["files"], `"show_ignored":true`))

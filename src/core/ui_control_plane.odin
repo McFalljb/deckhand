@@ -56,6 +56,7 @@ Ui_Cp_Harness :: struct {
 	accounts:        []string, // labels only: never a folder, never an account hash
 	chosen:          string, // the label of the account new tabs start with ("" = none)
 	shell_account:   string, // the environment's account stays even when another is chosen
+	agy_accounts:    []Agy_Account, // stable names and removal restrictions for local Settings
 }
 
 Ui_Cp_Tool :: struct {
@@ -234,6 +235,11 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 	     Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Profile_Archive,
 	     Subagent_Profile_Purge, Subagent_Adopt, Subagents_Adopt_All, Harness_Overlay_Set, Harness_Overlay_Approve, Harness_Overlay_Remove, Instructions_Adopt:
 		ui_control_plane_bump({.Stores, .Atlas})
+	case Rescan:
+		// The core wrote discovered agy profiles to the shared list. Claude discovery
+		// is process-local, so the window replica needs its own fresh folder list.
+		if replica_process do claude_accounts_refresh()
+		ui_control_plane_bump({.Stores})
 	case Set_Pi_Extension, Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
 	     Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account, Set_Antigravity_Account_Default:
 		ui_control_plane_bump({.Stores})
@@ -377,7 +383,15 @@ ui_cp_harnesses :: proc() -> []Ui_Cp_Harness {
 			}
 		}
 		if h == .Codex do x.signed_out = codex_login_state() == .Signed_Out
-		if h == .Claude || h == .Codex || h == .Agy {
+		if h == .Agy {
+			x.agy_accounts = agy_accounts()
+			x.accounts = make([]string, len(x.agy_accounts), context.temp_allocator)
+			for a, i in x.agy_accounts {
+				x.accounts[i] = a.label
+				if a.chosen do x.chosen = a.label
+				if a.source == .Default do x.shell_account = a.label
+			}
+		} else if h == .Claude || h == .Codex {
 			accts := claude_accounts(h)
 			labels := make([]string, len(accts), context.temp_allocator)
 			for a, i in accts {

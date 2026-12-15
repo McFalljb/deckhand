@@ -68,12 +68,14 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			{"id":"memory_fts_retention_days","section":"atlas","label":"Retention","command":"set_memory_fts_retention"},
 			{"id":"main_folder","section":"sessions","label":"Main folder","action":"home_dir","value":"/notes"},
 			{"id":"subfolders","section":"sessions","label":"Subfolders"},
+			{"id":"agy_accounts","section":"agents","label":"Antigravity accounts"},
 			{"id":"codex_accounts","section":"agents","label":"Codex accounts"},{"id":"claude_accounts","section":"agents","label":"Accounts"}],
+			"agy_accounts":[{"id":"default","name":"Personal","can_remove":false},{"id":"locked","name":"Shared","is_default":true,"can_remove":false},{"id":"team","name":"Work","can_remove":true,"method":"Google account","models":3}],
 			"codex_accounts":[{"id":"shell","name":"shell","is_default":true,"can_remove":false},{"id":"work","name":"work","can_remove":true}],
 			"choices":{"models":[{"id":"local/model"}],"memory_fts_retention":[30,90,365,0],"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"],"close_confirm":["auto","always","never"],"os":["always","never"],"sound":["none","pop"]},
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
-			"claude_accounts":[{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
+			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
 			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md","description":"Reviews changes","harnesses":["pi","codex"],"projects":["/repo/harbor"]}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
 			"harness_overlays":[{"id":"pin","harness":"pi","row_id":"pi","content":{"min_version":"1.0.0"}}]}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "reload: %v", h.diags[:]) do return
@@ -163,12 +165,25 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			section(t, &h, p, "harnesses")
 			if platform == "web" {
-				testing.expect_value(t, waveb_find(tr, "default:codex:work"), 0)
+				for key in ([]string{"default:codex:work", "account:agy:team", "input:agy_dir", "scan:agy", "scan:claude"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 				testing.expect_value(t, waveb_find(tr, "input:pi_default_flags"), 0)
 				continue
 			}
 			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--verbose"}`)
 			waveb_fire(t, &h, p, "save:pi_default_flags", "press", "", `"action":"set_harness_flags"`, `"harness":"pi"`, `"flags":"--verbose"`)
+			waveb_fire(t, &h, p, "scan:claude", "press", "", `"action":"rescan"`)
+			waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
+			for key in ([]string{"scan:codex", "remove:agy:default", "remove:agy:locked"}) do testing.expect_value(t, waveb_find(tr, key), 0)
+			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "default:agy:locked")].flags)
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "title/detail")].text), "Google account · 3 models")
+			waveb_fire(t, &h, p, "input:agy_dir", "change", `{"value":"/profiles/lab"}`)
+			waveb_fire(t, &h, p, "add:agy/add", "press", "", `"action":"add_antigravity_account"`, `"dir":"/profiles/lab"`)
+			waveb_fire(t, &h, p, "default:agy:team", "press", "", `"action":"set_antigravity_account_default"`, `"account":"team"`)
+			waveb_fire(t, &h, p, "input:account:agy:team", "change", `{"value":"Research"}`)
+			waveb_fire(t, &h, p, "rename:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"account":"team"`, `"label":"Research"`)
+			waveb_fire(t, &h, p, "remove:agy:team")
+			testing.expect_value(t, len(h.effects), 0)
+			waveb_fire(t, &h, p, "confirm:agy:team", "press", "", `"action":"remove_antigravity_account"`, `"account":"team"`)
 			waveb_fire(t, &h, p, "default:work", "press", "", `"action":"set_claude_account_default"`, `"account":"work"`)
 			testing.expect_value(t, waveb_find(tr, "remove:codex:shell"), 0)
 			waveb_fire(t, &h, p, "default:codex:work", "press", "", `"action":"set_claude_account_default"`, `"harness":"codex"`, `"account":"work"`)

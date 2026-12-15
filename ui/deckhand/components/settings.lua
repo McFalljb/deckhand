@@ -310,35 +310,49 @@ local function notifications(p)
 	return ui.column{key = "grid", gap = 6, table.unpack(rows)}
 end
 
+-- Claude and Codex share commands; Antigravity takes a stable profile name, never a harness.
+local function account_args(harness, account, label)
+	return {harness = harness ~= "agy" and harness or nil, account = account, label = label}
+end
+
 local function accounts(p, st, harness)
 	if p.web then return local_only() end
-	local rows = {}
-	for _, a in ipairs(p.settings[harness .. "_accounts"] or {}) do
+	local rows, agy = {}, harness == "agy"
+	local list = p.settings[harness .. "_accounts"] or {}
+	for _, a in ipairs(list) do
+		if agy and #list == 1 then break end -- a single profile needs only the Add row
 		local id = harness .. ":" .. a.id
 		local key = "account:" .. id
-		rows[#rows + 1] = N(ui.column, {key = key, gap = 6},
+		local detail = a.method or ""
+		if a.models then detail = detail .. " · " .. a.models .. (a.models == 1 and " model" or " models") end
+		if a.missing then detail = detail .. " · Folder missing" end
+		rows[#rows + 1] = N(ui.column, {key = key, gap = 5},
 			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
-				ui.text{key = "name", a.name, weight = "medium", w = "grow", wrap = true},
-				ui.button{key = "default:" .. (harness == "claude" and a.id or id), label = a.is_default and "Default" or "Make default", disabled = a.is_default,
-					on_press = deck.act("set_claude_account_default", {harness = harness, account = a.id})},
-				a.can_remove and ui.button{key = "remove:" .. id, label = "Remove…", on_press = ui.intent("remove_account", {id = id})}),
+				N(ui.column, {key = "title", gap = 2, w = "grow"},
+					ui.text{key = "name", a.name, weight = "medium", wrap = true},
+					detail ~= "" and ui.text{key = "detail", detail, tone = "muted", wrap = true}),
+				ui.button{key = "default:" .. (harness == "claude" and a.id or id), label = a.is_default and "Default" or "Make default", h = 29, disabled = a.is_default,
+					on_press = deck.act(agy and "set_antigravity_account_default" or "set_claude_account_default", account_args(harness, a.id))},
+				a.can_remove and ui.button{key = "remove:" .. id, label = "Remove…", h = 29, on_press = ui.intent("remove_account", {id = id})}),
 			st.removing == id and a.can_remove and ui.row{key = "confirm", gap = 6, align = "center", wrap = true,
 				ui.text{key = "prompt", "Remove from Deckhand? The folder stays in place.", w = "grow", wrap = true},
 				ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("remove_account")},
 				ui.button{key = "confirm:" .. id, label = "Remove", on_press = ui.intent("remove_account", {harness = harness, account = a.id})}}
 			or ui.row{key = "rename", gap = 6, align = "center",
-				ui.text{key = "label", "Account name", w = "35%", tone = "muted", wrap = true},
 				input(st, key, a.name, "Account name"),
 				ui.button{key = "rename:" .. id, label = "Rename", h = 29, bg = "pop", border = "line",
-					on_press = deck.act("rename_claude_account", {harness = harness, account = a.id, label = st.draft[key] or a.name})}})
+					on_press = deck.act(agy and "rename_antigravity_account" or "rename_claude_account", account_args(harness, a.id, st.draft[key] or a.name))}})
 	end
 	local dir, label = harness .. "_dir", harness .. "_label"
-	local args = {dir = st.draft[dir], label = st.draft[label]}
-	if harness ~= "agy" then args.harness = harness end
+	local args = account_args(harness, nil, st.draft[label])
+	args.dir = st.draft[dir]
 	rows[#rows + 1] = ui.column{key = "new", gap = 5,
-		input(st, dir, "", "Account folder"), ui.row{key = "add", gap = 6, input(st, label, "", "Optional name"),
-			ui.button{key = "add", label = "Add account", bg = "sel", disabled = (args.dir or "") == "",
-				on_press = deck.act(harness == "agy" and "add_antigravity_account" or "add_claude_account", args)}}}
+		N(ui.row, {key = "folder", gap = 6, align = "center"}, input(st, dir, "", "Account folder"),
+			#list > 1 and (agy or harness == "claude") and ui.button{key = "scan:" .. harness, label = "Scan again", h = 29, bg = "pop", border = "line",
+				on_press = deck.act("rescan", {})}),
+		ui.row{key = "add:" .. harness, gap = 6, input(st, label, "", "Optional name"),
+			ui.button{key = "add", label = "Add account", h = 29, bg = "sel", disabled = (args.dir or "") == "",
+				on_press = deck.act(agy and "add_antigravity_account" or "add_claude_account", args)}}}
 	return ui.column{key = "accounts", gap = 12, table.unpack(rows)}
 end
 
@@ -771,7 +785,9 @@ return ui.component{
 		end,
 		remove_account = function(st, a)
 			st.removing = a.id
-			if a.account then deck.actions.dispatch(deck.act("remove_claude_account", {harness = a.harness, account = a.account})) end
+			if a.account then
+				deck.actions.dispatch(deck.act(a.harness == "agy" and "remove_antigravity_account" or "remove_claude_account", account_args(a.harness, a.account)))
+			end
 		end,
 		section = function(st, a)
 			st.removing = nil

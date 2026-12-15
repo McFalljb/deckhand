@@ -2044,6 +2044,21 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 		}
 		strings.write_byte(b, ']')
 	}
+	if paths do for &h in cp.harnesses do if h.id == "agy" {
+		strings.write_string(b, `,"agy_accounts":[`)
+		for a, i in h.agy_accounts {
+			if i > 0 do strings.write_byte(b, ',')
+			uv_s(b, `{"id":`, a.name) // stable profile name, not the editable label or folder
+			uv_s(b, `,"name":`, a.label)
+			uv_b(b, `,"is_default":`, a.chosen)
+			uv_b(b, `,"can_remove":`, a.source != .Default && !a.keyring)
+			uv_s(b, `,"method":`, agy_method_label(a.method))
+			if a.models >= 0 do uv_u(b, `,"models":`, u64(a.models))
+			if a.missing do uv_b(b, `,"missing":`, true)
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
+	}
 	strings.write_string(b, `,"plugins":[`)
 	for x, i in cp.plugins {
 		if i > 0 do strings.write_byte(b, ',')

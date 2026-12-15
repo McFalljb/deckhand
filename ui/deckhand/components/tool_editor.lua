@@ -1,5 +1,6 @@
 -- A Settings page, not a project tab. Prompt bodies come from the local
 -- one-file reply only. Drafts and save receipts never go into persisted state.
+local kit = ui.kit
 local PROJECT_PAGE = 40
 local HARNESSES = {{"pi", "pi"}, {"claude", "Claude"}, {"codex", "Codex"}, {"agy", "Antigravity"}, {"copilot", "Copilot"}}
 local LISTS = {skills = true, tools = true, exclude_tools = true, mcp_servers = true, fallback_models = true}
@@ -18,8 +19,7 @@ end
 -- entries, and the skill command takes CSV). An empty selection cannot save.
 local function sharing(p, st, x, seq, harnesses, projects, roots)
 	local function chip(key, label, selected, action)
-		return ui.button{key = key, label = label, selected = selected, h = 30, pad = {0, 10},
-			bg = selected and "sel" or "pop", fg = selected and "hi" or nil, border = "line", on_press = action}
+		return kit.button{key = key, label = label, selected = selected, on_press = action}
 	end
 	local function choose(field, items, id)
 		return ui.intent("share", {seq = seq, field = field, items = items, id = id})
@@ -100,18 +100,21 @@ local function sharing(p, st, x, seq, harnesses, projects, roots)
 				ui.text{key = "page", page .. " / " .. pages .. "  ·  " .. #hits .. " projects", tone = "secondary", w = "grow"},
 				turn("first", "First", 1), turn("previous", "Previous", page - 1), turn("next", "Next", page + 1), turn("last", "Last", pages)} or false,
 			not all and (#rows > 0 and ui.column{key = "projects", gap = 3, table.unpack(rows)} or
-				ui.text{key = "empty", query == "" and "No registered local projects" or "No matching projects", tone = "muted"}) or false}
+				ui.text{key = "empty", query == "" and "No registered local projects" or "No matching projects", tone = "secondary"}) or false}
 	end
-	return ui.scroll{key = "sharing-panel", grow = 1, gap = 12, pad = 20,
+	return ui.scroll{key = "sharing-panel", grow = 1, gap = 12, pad = 16,
 		ui.text{key = "title", "Harnesses", weight = "semibold"},
 		ui.row{key = "harnesses", wrap = true, gap = 6,
 			chip("all", "All harnesses", harnesses[1] == "", choose("harnesses", {""})), table.unpack(chips)},
 		ui.text{key = "hint", x.role and "Standalone Antigravity only receives unrestricted global profiles. Workspace activation is separate."
-			or "Both filters apply. Workspace activation is separate.", wrap = true, tone = "muted"},
+			or "Both filters apply. Workspace activation is separate.", wrap = true, tone = "secondary"},
 		ui.separator{key = "divider"},
 		ui.text{key = "projects-title", "Projects", weight = "semibold"}, picker}
 end
 
+-- One local read, never serialized into an action or persisted. A failed read
+-- can only show the last successful body of that same path, never another file.
+local last_read
 local function editor(p, st, ctx)
 	local r = p.reply
 	local seq = r.seq or 0
@@ -126,7 +129,24 @@ local function editor(p, st, ctx)
 	if seq <= (st.closed or 0) or not (x or (read and not r.ok)) or (result and r.ok and not saved) then
 		return ui.spacer{key = "idle", h = 0}
 	end
-	x = x or {}
+	local placement = ctx.placement or ""
+	local section = placement:match("^crew%-editor") and "Crew" or placement:match("^skill%-editor") and "Skills" or "Tool library"
+	if read and not r.ok then
+		local target = placement:match("^[%a%-]+:(/.+)$") or (data.edit or {}).path
+		local previous = last_read and last_read.path == target and last_read.command == r.command and last_read
+		local leave = ui.intent("leave", {seq = seq})
+		return kit.dialog{key = "settings-editor", label = section, replace_parent = true, w = ctx.profile == "compact" and "grow" or 576,
+			on_toggle = leave,
+			kit.feedback{key = "failed", kind = "error", label = r.command == "skill_list" and "Couldn’t open skill" or "Couldn’t open Crew profile",
+				detail = r.error or "The host couldn’t read this file.",
+				action = target and target ~= "" and kit.button{key = "retry", label = "Retry", on_press = deck.act(r.command, {edit_path = target})} or nil},
+			target and ui.text{key = "path", target, tone = "secondary", wrap = true} or false,
+			previous and ui.column{key = "previous", gap = 8,
+				ui.text{key = "label", "Last successful read · Read only", tone = "secondary"},
+				ui.field{key = "tool-source", value = previous.text, code = true, wrap = true, disabled = true, min_h = 160, max_h = 320, bg = "bg_field"}} or false,
+			footer = kit.toolbar{key = "footer", label = "Navigation", kit.button{key = "tool-cancel", label = "Back to " .. section, on_press = leave},
+				kit.button{key = "done", label = "Done", on_press = ui.intent("leave", {seq = seq, close = true})}}}
+	end
 	local changes = st.seq == seq and st.changes or {}
 	local function get(k)
 		if changes[k] ~= nil then return changes[k] end
@@ -165,7 +185,6 @@ local function editor(p, st, ctx)
 	local preview = st.preview == seq
 	local _, breaks = text:gsub("\n", "")
 	local name = crew and x.role .. ".md" or "SKILL.md"
-	local section = ctx.placement == "crew-editor" and "Crew" or ctx.placement == "skill-editor" and "Skills" or "Tool library"
 	local scope = x.scope == "project" and "Project" or "Global"
 	local path = (x.path or ""):gsub("^/Users/[^/]+/", "~/")
 	local long = #text + #(x.frontmatter or "") > 16384 or (x.name and (#text + #description > 15000 or
@@ -189,23 +208,20 @@ local function editor(p, st, ctx)
 	local function leave(close) return ui.intent("leave", {seq = seq, dirty = dirty, close = close}) end
 	local function change(k) return ui.intent("change", {seq = seq, field = k}) end
 	local function page(id, title)
-		return ui.button{key = id, label = title, disabled = pinned and tab ~= id, h = 30, pad = {0, 9}, selected = tab == id, bg = tab == id and "sel" or nil,
+		return kit.button{key = id, label = title, disabled = pinned and tab ~= id, intent = "quiet", selected = tab == id,
 			on_press = (not pinned or tab == id) and ui.intent("page", {seq = seq, page = id,
 				projects = read and id == "sharing" and tab ~= id and not long and not changes.projects and projects or nil}) or nil}
 	end
 	local function field(k, label, hint, multi)
 		local value = get(k) or ""
 		if type(value) == "table" then value = table.concat(value, "\n") end
-		return ui.column{key = "row:" .. k, gap = 6,
-			ui.text{key = "label", label, weight = "medium"},
-			ui.field{key = k, value = value, placeholder = hint, w = "grow", min_h = multi and 58 or 33, wrap = multi,
-				bg = "bg_field", border = "line", on_change = change(k)}}
+		return kit.field{key = k, label = label, value = value, placeholder = hint, min_h = multi and 56 or 32, wrap = multi, on_change = change(k)}
 	end
 	local body
 	if pending then
-		body = ui.text{key = "saving", "Saving…", tone = "secondary", pad = 20, grow = 1}
+		body = ui.text{key = "saving", "Saving…", tone = "secondary", pad = 16, grow = 1}
 	elseif not x.path then
-		body = ui.text{key = "missing", "No file was opened.", tone = "muted"}
+		body = ui.text{key = "missing", "No file was opened.", tone = "secondary"}
 	elseif long and not dirty then
 		body = ui.column{key = "limit", gap = 10, pad = 16,
 			ui.text{key = "note", "This file is too large for Settings.", tone = "waiting"},
@@ -213,12 +229,12 @@ local function editor(p, st, ctx)
 	elseif tab == "sharing" then
 		body = sharing(p, st, x, seq, harnesses, projects, roots)
 	elseif crew and tab == "profile" then
-		body = ui.scroll{key = "profile-panel", grow = 1, pad = 20, gap = 14,
+		body = ui.scroll{key = "profile-panel", grow = 1, pad = 16, gap = 12,
 			field("description", "Description", "When to use this subagent", true),
 			field("model", "Model", "Inherit"), field("thinking", "Thinking", "Inherit"),
 			field("mode", "Mode", "writer or read-only"),
 			ui.toggle{key = "cross_provider", label = "Prefer a different provider", on = get("cross_provider") == true, on_toggle = change("cross_provider")},
-			ui.text{key = "hint", "Enter one item per line.", tone = "muted"},
+			ui.text{key = "hint", "Enter one item per line.", tone = "secondary"},
 			field("fallback_models", "Fallback models", "No overrides", true), field("skills", "Skills", "Skill slugs", true),
 			field("tools", "Tools", "Allowed tools", true), field("exclude_tools", "Excluded tools", "Excluded tools", true),
 			field("mcp_servers", "MCP servers", "Server names", true)}
@@ -227,36 +243,34 @@ local function editor(p, st, ctx)
 			not crew and not preview and ui.field{key = "tool-description", value = description, placeholder = "Description", wrap = true,
 				bg = "bg_field", pad = {10, 16}, on_change = change("description")} or false,
 			preview and ui.markdown{key = "markdown", src = text, pad = 16} or ui.field{key = "tool-source", code = true, value = text, placeholder = crew and "Subagent prompt" or "Markdown",
-				w = "grow", wrap = true, min_h = compact and 265 or 460, pad = {17, 8}, bg = "bg_field", on_change = change("text")}}
+				w = "grow", wrap = true, min_h = compact and 265 or 460, pad = {16, 8}, bg = "bg_field", on_change = change("text")}}
 	end
 	local scope_save = not crew and tab == "sharing"
 	local ready = dirty and not pending and not incomplete and not unsupported and not long and (scope_save or text:find("%S") and (crew or description:find("%S")))
 	local save = ready and ui.intent("save", {seq = seq, file = file, page = tab, scope_save = scope_save,
 		repaired = saved and r.command == "skill_set_scope", hash = saved and data.hash or x.hash, version = saved and data.version or x.version}) or nil
 	local function save_button(key)
-		return ui.button{key = key, save_key = true, label = compact and "Save" or "Save  ⌘S", h = 30, pad = {0, 10}, bg = ready and "hi" or "sel",
-			fg = ready and "text_on_accent" or "muted", disabled = not ready, on_press = save}
+		return kit.button{key = key, save_key = true, label = compact and "Save" or "Save  ⌘S", intent = "primary", disabled = not ready, on_press = save}
 	end
 	return ui.dialog{key = "settings-editor", dismiss = false, label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
-		grow = 1, max_h = 754, gap = 1, pad = 1, bg = "pop", on_toggle = leave(false),
-		ui.row{key = "head", h = 49, pad = {0, 16}, align = "center", gap = 9,
-			ui.button{key = "tool-cancel", label = "‹ Settings", fg = "hi", on_press = leave(false)},
-			ui.text{key = "title", section .. " / " .. name, weight = "semibold", w = "grow", clip = true},
-			ui.badge{key = "scope", scope, fg = "hi"}},
+		grow = 1, max_h = 754, gap = 1, pad = 1, bg = "bg_overlay", on_toggle = leave(false),
+		kit.toolbar{key = "head", label = "Editor navigation", min_h = 48, pad = {0, 16},
+			kit.button{key = "tool-cancel", label = "← Back to " .. section, intent = "quiet", on_press = leave(false)},
+			ui.text{key = "title", name, weight = "semibold", w = "grow", clip = true},
+			ui.badge{key = "scope", scope}, kit.button{key = "done", label = "Done", on_press = leave(true)}},
 		ui.separator{key = "top"},
 		ui.row{key = "body", grow = 1, align = "stretch",
-			not compact and ui.scroll{key = "context", w = 258, h = "grow", pad = 12, gap = 14, bg = "rail",
-				ui.text{key = "label", "EDITING IN PLACE", tone = "muted", weight = "medium", pad = {12, 8, 0, 8}},
-				ui.button{key = "file", label = name, icon = "file_doc", w = "grow", h = 32, pad = {0, 8}, bg = "sel", disabled = pinned and scope_save, on_press = not (pinned and scope_save) and ui.intent("page", {seq = seq, page = "prompt"}) or nil},
+			not compact and ui.scroll{key = "context", w = 258, h = "grow", pad = 12, gap = 12, bg = "bg_sidebar",
+				kit.section{key = "label", label = "Source file"},
 				ui.text{key = "path", path, tone = "secondary", w = 216, wrap = true, pad = {0, 8}},
-				ui.text{key = "impact", x.scope == "project" and "This profile belongs to this project." or "Changes apply to every workspace using this definition.", tone = "muted", w = 216, wrap = true, pad = {0, 8}},
-				ui.button{key = "back", label = "← Back to " .. section, fg = "hi", on_press = leave(false)}} or false,
+				ui.text{key = "impact", x.scope == "project" and "This profile belongs to this project." or "Changes apply to every workspace using this definition.", tone = "secondary", w = 216, wrap = true, pad = {0, 8}},
+				kit.key_value{key = "origin", label = "Return to", stacked = true, value = p.origin}} or false,
 			not compact and ui.separator{key = "split"} or false,
 			ui.column{key = "editor", grow = 1, h = "grow", bg = "bg_field", gap = 1,
-				ui.row{key = "bar", h = 48, align = "center", gap = 8, pad = {0, 14}, bg = "bg_panel",
-					ui.text{key = "file-title", name, clip = true, weight = "semibold", w = "grow"},
+				kit.toolbar{key = "bar", label = "File actions", min_h = 48, pad = {0, 12}, bg = "bg_panel",
+					ui.spacer{key = "space", grow = 1},
 					ui.text{key = "dirty", dirty and "● Unsaved" or saved and "Saved" or "", tone = dirty and "waiting" or "done"},
-					tab == "prompt" and not long and x.path and ui.button{key = "preview", label = preview and "Source" or "Preview", h = 30, border = "line", on_press = ui.intent("preview", {seq = seq})} or false,
+					tab == "prompt" and not long and x.path and kit.button{key = "preview", label = preview and "Source" or "Preview", on_press = ui.intent("preview", {seq = seq})} or false,
 					save_button("tool-save")},
 				x.path and ui.row{key = "tabs", gap = 5, pad = {4, 12}, wrap = true, align = "center", page("prompt", crew and "Prompt" or "Skill"),
 					crew and page("profile", "Profile") or false, page("sharing", "Sharing"),
@@ -268,15 +282,12 @@ local function editor(p, st, ctx)
 				not r.ok and ui.text{key = "error", r.error or "Could not edit this file", tone = "error", wrap = true, pad = 10} or false,
 				long and dirty and ui.text{key = "limit", "Shorten this draft to save it here.", tone = "waiting"} or false,
 				body,
-				ui.row{key = "status", pad = {7, 16}, bg = "bg_panel", ui.text{key = "lines", (breaks + 1) .. " lines", w = "grow", tone = "muted"},
-					ui.text{key = "format", "Markdown · UTF-8", tone = "muted"}}}},
-		ui.separator{key = "bottom"},
-		ui.row{key = "footer", h = 48, pad = {0, 16}, align = "center", ui.text{key = "origin", "Return to " .. p.origin, w = "grow", clip = true, tone = "muted"},
-			ui.button{key = "done", label = "Done", border = "line", pad = {0, 12}, on_press = leave(true)}},
+				ui.row{key = "status", pad = {7, 16}, bg = "bg_panel", ui.text{key = "lines", (breaks + 1) .. " lines", w = "grow", tone = "secondary"},
+					ui.text{key = "format", "Markdown · UTF-8", tone = "secondary"}}}},
 		confirm and ui.dialog{key = "confirm", modal = true, w = 440, gap = 12, pad = 18, on_toggle = ui.intent("keep"),
-			ui.text{key = "question", "Save changes before leaving?", weight = "semibold"}, ui.text{key = "file", name, tone = "muted"},
-			ui.row{key = "actions", gap = 7, ui.button{key = "tool-discard", label = "Discard", on_press = ui.intent("leave", {seq = seq, close = st.close})},
-				ui.spacer{key = "gap", grow = 1}, ui.button{key = "keep", label = "Keep editing", border = "line", on_press = ui.intent("keep")}, save_button("save")}} or false}
+			ui.text{key = "question", "Save changes before leaving?", weight = "semibold"}, ui.text{key = "file", name, tone = "secondary"},
+			kit.toolbar{key = "actions", label = "Unsaved changes", kit.button{key = "tool-discard", label = "Discard", intent = "danger", on_press = ui.intent("leave", {seq = seq, close = st.close})},
+				ui.spacer{key = "gap", grow = 1}, kit.button{key = "keep", label = "Keep editing", on_press = ui.intent("keep")}, save_button("save")}} or false}
 end
 
 local function update(st, seq, key, value)
@@ -288,7 +299,15 @@ return ui.component{
 	id = "deckhand.tool_editor",
 	state = {schema = 2, defaults = {}, retain = {"closed", "seq", "changes", "page_seq", "page", "submitted", "saving", "operation", "preview", "search_seq", "search"}},
 	select = function(v)
-		local local_user = (v.client or {}).platform == "macos"
+		local client = v.client or {}
+		local local_user = (client.caps or {}).local_window
+		if local_user == nil then local_user = client.platform == "macos" end
+		local reply = local_user and (v.window or {}).last_result or {}
+		local file = (reply.data or {}).edit
+		if not local_user then last_read = nil
+		elseif reply.ok and file and file.path and (reply.command == "skill_list" or reply.command == "subagent_profiles_get") then
+			last_read = {command = reply.command, path = file.path, text = file.text or ""}
+		end
 		local status, tabs = v.status or {}, v.tabs or {}
 		local origin = ((v.tools or {}).project or {}).label or "workspace"
 		if (tabs.session_title or "") ~= "" then origin = origin .. " / " .. tabs.session_title end
@@ -301,7 +320,7 @@ return ui.component{
 				projects[#projects + 1] = x
 			end
 		end
-		return {reply = local_user and (v.window or {}).last_result or {}, origin = origin,
+		return {reply = reply, origin = origin,
 			projects = projects, focused = workspaces.selected}
 	end,
 	render = editor,

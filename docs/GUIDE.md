@@ -2538,8 +2538,9 @@ before choosing **Run checks**: the temporary checkout is not a sandbox.
 On this Mac, select **Skills** or **Crew**, choose a managed skill or agent profile and use
 **Edit here →** for a skill or **Edit prompt & sharing** for Crew. The file opens on the right
 inside Settings. **Preview** switches between Markdown and source. **Save** (⌘S) keeps the file
-open. **‹ Settings** goes back to the selected item; **Done** closes Settings. Either asks before
-discarding a draft. If the file changed in another editor,
+open. **Back to Tool library** (or **Skills** or **Crew**) returns to the selected item; **Done**
+closes Settings. Either asks before discarding a draft. If a file cannot be read, **Retry**
+reads the same file again. Any previous successful read is shown read-only. If the file changed in another editor,
 resolve that change and reopen the tool rather than overwriting it. Large files open in the full
 editor. Editing a shared definition affects everyone using it; to change just one workspace,
 open **All workspace tools**, select the workspace, and choose **Manage tools** instead.

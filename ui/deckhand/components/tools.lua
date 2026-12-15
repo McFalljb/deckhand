@@ -541,7 +541,7 @@ local function body(p, st, compact)
 					chip("create-agent", "New profile", st.crew, ui.intent("create", {crew = true}))},
 				ui.use(st.crew and "deckhand.settings_crew" or "deckhand.settings_skills", {key = "create"})}
 				or detail(p, st, selected, compact)},
-		not st.new and p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) and ui.use("deckhand.tool_editor", {key = "editor"}))
+		not st.new and p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) and ui.use("deckhand.tool_editor", {key = "editor:" .. st.editing}))
 end
 
 return ui.component{

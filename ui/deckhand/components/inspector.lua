@@ -371,8 +371,8 @@ local function sections(p, st, s, counts, compact)
 					on_press = p.web and deck.act("agent_model_picker", {}) or {kind = "native", action = "agent_model", args = {}},
 					ui.tooltip{key = "tip", "Change the model: pi's model selector ⌃L"}},
 				ui.text{key = "name", (h.model or "") ~= "" and h.model or "Default", w = "grow", clip = true, tone = "muted"}},
-			not p.web and ui.button{key = "inbox", label = (h.pending_proposals or 0) .. " proposals in Inbox →", fg = "atlas_accent",
-				on_press = {kind = "native", action = "atlas_tab_inbox", args = {}}} or false}
+			ui.button{key = "inbox", label = (h.pending_proposals or 0) .. " proposals in Inbox →", fg = "atlas_accent",
+				on_press = p.web and deck.act("set_home", {open = true}) or {kind = "native", action = "atlas_tab_inbox", args = {}}}}
 	end
 	local function add(id, list, extra)
 		if #list > 0 then kids[#kids + 1] = fold(st, id, list, extra, id == "questions" and request or nil) end

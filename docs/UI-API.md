@@ -230,7 +230,10 @@ Some things are never Lua's, whatever the trust:
   `deck.actions.dispatch` runs through that browser's command link, including confirmations
   and error toasts. User files can dispatch only `Anyone` commands that neither ask for
   confirmation nor run long. A mod can raise only its own approved `mod.action`. Window
-  actions (`kind = "native"`) are refused: hide or disable them when `v.client.platform == "web"`.
+  actions (`kind = "native"`) are refused except the bundled explorer's browser equivalents
+  for refreshing and paging the listing. Disable other window actions on web and say where
+  they work. The bundled UI's `window.last_result` on web contains only this link's scoped
+  outcomes (including single-item restore handles), never the native window's private view.
 - A user or mod file cannot claim the bundled provider (its files are refused), and a provider
   mixing user and mod files loads none of them.
 - `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can

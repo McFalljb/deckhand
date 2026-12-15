@@ -1596,11 +1596,11 @@ link_web_effect :: proc(raw: string, user_file: bool) -> string {
 
 // Mirror only outcomes consumed by the bundled web controls. Never send a confirmation,
 // arbitrary Result.data, or the native window selector to the headless host.
-@(private = "file")
+@(private)
 link_web_result :: proc(name: string, r: Result, request: u64) {
 	if !ui_supervisor_running() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
 	switch name {
-	case "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_update":
+	case "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create":
 	case: return
 	}
 	if r.pending {
@@ -1615,6 +1615,21 @@ link_web_result :: proc(name: string, r: Result, request: u64) {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, link.web_result_seq, name, r.ok)
 	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
+	if name == "delete_path" && r.ok {
+		// Only a single-item undo for this checkout, never a Trash path or raw data.
+		deleted: struct {trashed: int, restore: []struct {path, id: string}}
+		root := ui_web_files_root()
+		if decoded, _ := atlas_wire_decode(r.data, &deleted); decoded && deleted.trashed == 1 && len(deleted.restore) == 1 && root != "" && ui_view_hash(root) == ui_sup.explorer_hash {
+			x := deleted.restore[0]
+			if within(x.path, root) && x.path != root {
+				strings.write_string(&b, `,"data":{"restore":[{"path":`)
+				json_quote(&b, fmt.tprintf("%s%s", ui_web_root_id(root), x.path[len(root):]))
+				strings.write_string(&b, `,"id":`)
+				json_quote(&b, x.id)
+				strings.write_string(&b, `}]}`)
+			}
+		}
+	}
 	strings.write_string(&b, `}}}}`)
 	ui_supervisor_write(strings.to_string(b))
 }

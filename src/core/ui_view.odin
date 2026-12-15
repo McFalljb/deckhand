@@ -28,7 +28,7 @@ import "core:strings"
 import "core:time"
 
 Ui_View_Scope :: struct {
-	web:      bool, // a browser's view: no paths
+	web:      bool, // a browser's view: no absolute paths
 	hub:      bool, // another machine's core viewing this one: no paths
 	profile:  string, // "desktop" | "compact"
 	platform: string, // "macos" | "linux" | "web"
@@ -406,7 +406,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		strings.write_string(&b, "]}")
 	case "files":
-		uv_s(&b, `{"filter":`, s.files.filter)
+		uv_s(&b, `{"filter":`, scope.web ? "" : s.files.filter)
 		uv_b(&b, `,"hide_ignored":`, s.files.hide_ignored)
 		uv_b(&b, `,"show_ignored":`, !s.files.hide_ignored)
 		uv_u(&b, `,"roots":`, u64(len(s.files.expanded)))
@@ -420,16 +420,18 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if i > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, uv_base(strings.trim_right(c.path, "/\\")))
 		}
-		// the IDE's Project Files and the palette's files (⌘P): this Mac's window only; a browser or
-		// a hub never gets a path (entries stays empty)
+		// The absolute-path index is local only. A browser gets checkout-relative
+		// names in the paged explorer, never this index or another machine's tree.
 		strings.write_string(&b, `],"entries":[`)
 		if paths do uv_files_entries(&b, s)
 		strings.write_byte(&b, ']')
-		if paths && cp != nil && cp.explorer && s.layout.left_tab == .Files && s == &state {
+		if scope.web && !scope.hub && cp.explorer && s == &state {
+			if root := ui_web_files_root(); root != "" do uv_explorer(&b, root, cp.explorer_page, web = true)
+		} else if paths && cp != nil && cp.explorer && s.layout.left_tab == .Files && s == &state {
 			root := uv_files_root(s)
 			if uv_project_listable(root) do uv_explorer(&b, root, cp.explorer_page)
 		}
-		uv_ide(&b, s, cp, paths)
+		uv_ide(&b, s, cp, paths, scope.web && !scope.hub && s == &state)
 		strings.write_byte(&b, '}')
 	case "docs":
 		strings.write_string(&b, `{"items":[`)
@@ -954,28 +956,54 @@ uv_project_listable :: proc(root: string) -> bool {
 	return home == "" || (root != home && root != fs_real(home))
 }
 
+// The web explorer names a checkout by an opaque handle, not its path. The core checks
+// both the current root and permission again at submission. The handle grants no access.
+@(private)
+ui_web_files_root :: proc() -> string {
+	if state.layout.left_tab != .Files do return ""
+	root := uv_files_root(&state)
+	if !uv_project_listable(root) || fs_credential_place(root) || list_index(fs_roots_for({kind = .UI, web = true}), root) < 0 do return ""
+	return root
+}
+
+@(private)
+ui_web_root_id :: proc(root: string) -> string {return fmt.tprintf("@%x", ui_view_hash(root))}
+
 // Explorer follows the cached expanded tree. The palette's bounded index cannot
 // represent empty directories, ignored files or a branch beyond its first page.
 @(private = "file")
-uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int) {
-	rows := files_rows(root)
+uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := false) {
+	rows := files_rows(root, web)
+	handle := ""
+	if web {
+		handle = ui_web_root_id(root)
+		uv_s(b, `,"root":`, handle)
+	}
 	page := clamp(requested, 0, max(0, len(rows)-1) / UI_VIEW_FILES_MAX)
 	start := page * UI_VIEW_FILES_MAX
 	uv_u(b, `,"page":`, u64(page))
 	uv_u(b, `,"pages":`, u64((len(rows) + UI_VIEW_FILES_MAX - 1) / UI_VIEW_FILES_MAX))
 	prefix := strings.concatenate({root, "/"}, context.temp_allocator)
 	strings.write_string(b, `,"visible":[`)
-	for r, i in rows[start:min(start + UI_VIEW_FILES_MAX, len(rows))] {
-		if i > 0 do strings.write_byte(b, ',')
-		uv_s(b, `{"path":`, r.path)
-		uv_s(b, `,"rel":`, strings.trim_prefix(r.path, prefix))
+	n := 0
+	for r in rows[start:min(start + UI_VIEW_FILES_MAX, len(rows))] {
+		rel := r.path == root ? "" : strings.trim_prefix(r.path, prefix)
+		path := r.path
+		if web {
+			if !within(path, root) || changes_credential(path) || fs_credential_named(path) || fs_real(path) != path do continue
+			path = fmt.tprintf("%s/%s", handle, rel)
+		}
+		if n > 0 do strings.write_byte(b, ',')
+		n += 1
+		uv_s(b, `{"path":`, path)
+		uv_s(b, `,"rel":`, rel)
 		uv_s(b, `,"name":`, r.name)
 		if r.kind == .Dir {
 			uv_b(b, `,"dir":`, true)
 			uv_b(b, `,"expanded":`, r.expanded)
 		}
 		if r.ignored do uv_b(b, `,"ignored":`, true)
-		if r.error != "" do uv_s(b, `,"error":`, r.error)
+		if r.error != "" do uv_s(b, `,"error":`, web ? uv_red(r.error, false) : r.error)
 		if r.more > 0 do uv_u(b, `,"more":`, u64(r.more))
 		strings.write_byte(b, '}')
 	}
@@ -2450,7 +2478,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 
 
 @(private = "file")
-uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bool) {
+uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, browser: bool) {
 	strings.write_string(b, `,"outline_symbols":[`)
 	if paths do for x, i in cp.outline {
 		if i > 0 do strings.write_byte(b, ',')
@@ -2493,18 +2521,27 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: boo
 			if t.id == o.active_tab do selected = t.id
 		}
 	}
+	// Browser Changes needs the active tab and relative file statuses, not the Mac's
+	// selected diff or a checkout path. The supervisor supplies only an allowed repo.
+	if browser && cp.changes != nil do if t := active_tab(); t != nil && t.machine == 0 {
+		if tab, ok := t.kind.(Changes_Tab); ok && tab.root == cp.changes.root do selected = t.id
+	}
 	uv_u(b, `],"selected":`, selected)
 	if count, ok := cp.changes_count.?; paths && ok do uv_u(b, `,"count":`, u64(count))
 	r, view := cp.changes, cp.changes_view
-	if paths && r != nil {
-		uv_s(b, `,"root":`, r.root)
+	show := r != nil && (paths || browser && selected != 0)
+	if show {
+		if paths do uv_s(b, `,"root":`, r.root)
 		uv_s(b, `,"branch":`, r.branch)
 		uv_b(b, `,"loading":`, r.loading)
 		uv_s(b, `,"error":`, uv_red(r.err, paths))
 	}
 	strings.write_string(b, `,"files":[`)
-	if paths && r != nil do for &f, i in r.files {
-		if i > 0 do strings.write_byte(b, ',')
+	n = 0
+	if show do for &f in r.files {
+		if browser && (f.credential || filepath.is_abs(f.path) || strings.contains(f.path, "../")) do continue
+		if n > 0 do strings.write_byte(b, ',')
+		n += 1
 		uv_s(b, `{"path":`, f.path)
 		uv_s(b, `,"status":`, change_status_wire(f.status))
 		uv_s(b, `,"scope":`, enum_wire_name(f.scope))
@@ -2513,7 +2550,7 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: boo
 		uv_b(b, `,"binary":`, f.binary)
 		uv_b(b, `,"untracked":`, f.status == '?')
 		if f.credential do uv_b(b, `,"credential":`, true)
-		if view != nil && view.tab_id == selected && changes_is_selected(view, f) {
+		if paths && view != nil && view.tab_id == selected && changes_is_selected(view, f) {
 			uv_b(b, `,"selected":`, true)
 			uv_b(b, `,"diff_loading":`, view.diff_loading)
 			uv_b(b, `,"showing_staged":`, changes_view_showing_staged(view, &f))

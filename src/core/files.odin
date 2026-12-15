@@ -475,6 +475,7 @@ Files_View :: struct {
 	cache_gen:    u64,
 	files_list:   rawptr, // filter mode: the project file list the results are from
 	built:        bool,
+	web:          bool, // a browser filters its own rows; never use the window's cached selection
 	builds:       int, // how many rebuilds (tests)
 	repo_checked: string, // the root whose repository was registered (owned)
 	// UI state (ui_files.odin)
@@ -694,11 +695,11 @@ files_type_match :: proc(rows: []Files_Row, from: int, prefix: string) -> int {
 }
 
 // The rows of the tree at root, rebuilt if anything they show changed.
-files_rows :: proc(root: string) -> []Files_Row {
+files_rows :: proc(root: string, web := false) -> []Files_Row {
 	if root == "" do return nil
 	files_list: rawptr
-	if state.files.filter != "" do files_list = raw_data(fs_project_files(root))
-	if files_ui.built && files_ui.root == root && files_ui.state_gen == files_state_gen && files_ui.cache_gen == files_cache_gen && files_ui.files_list == files_list do return files_ui.rows[:]
+	if !web && state.files.filter != "" do files_list = raw_data(fs_project_files(root))
+	if files_ui.built && files_ui.web == web && files_ui.root == root && files_ui.state_gen == files_state_gen && files_ui.cache_gen == files_cache_gen && files_ui.files_list == files_list do return files_ui.rows[:]
 	if files_ui.repo_checked != root {
 		// the repository's status, once per root (git runs once here; codes come from a worker)
 		fs_git_repo(root)
@@ -710,18 +711,19 @@ files_rows :: proc(root: string) -> []Files_Row {
 	a := virtual.arena_allocator(&files_ui.arena)
 	files_ui.rows = make([dynamic]Files_Row, a)
 	files_ui.root = strings.clone(root, a)
-	if state.files.filter != "" {
+	files_ui.web = web
+	if !web && state.files.filter != "" {
 		files_filter_rows(root, a)
 	} else {
 		open := make(map[string]bool, context.temp_allocator)
 		for d in files_expanded_dirs(root) do open[d] = true
 		walk_roots = fs_roots_for(Caller{kind = .UI}) // once per rebuild (realpath per project)
-		walk_hide = state.files.hide_ignored
+		walk_hide = !web && state.files.hide_ignored
 		walk_hidden = make(map[string]bool, context.temp_allocator)
 		files_walk(&files_ui, root, "", 0, false, open, a)
 		walk_roots = nil
 		// rows the user cannot see are never selected (nothing hidden is trashed or moved)
-		if walk_hide || len(walk_hidden) > 0 do files_sel_drop_hidden(&files_ui, root, walk_hidden)
+		if !web && (walk_hide || len(walk_hidden) > 0) do files_sel_drop_hidden(&files_ui, root, walk_hidden)
 		walk_hide, walk_hidden = false, nil
 		// listings of folders no longer shown are dropped: memory follows what is open
 		drop := make([dynamic]string, context.temp_allocator)
@@ -768,6 +770,8 @@ file_mod_hidden :: proc(root, full, rel_local: string) -> bool {
 
 // Appends dir's entries (and open folders' below them) to v's rows.
 files_walk :: proc(v: ^Files_View, dir, rel: string, depth: int, ignored: bool, open: map[string]bool, a: runtime.Allocator) {
+	// The local window can follow a folder link out of the checkout. A browser cannot.
+	if v.web && (fs_real(dir) != dir || !within(dir, v.root) || fs_credential_place(dir)) do return
 	d := files_dir(dir, ignored)
 	walked[dir] = true
 	if d.err != "" {

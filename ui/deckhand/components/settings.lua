@@ -428,6 +428,9 @@ local LIMITS = {{"max_cost", "Per run ($)"}, {"timeout", "Timeout (seconds)"}, {
 local ACTION_LABELS = {control_token = "Copy", main_folder = "Choose folder…", chats_dir = "Choose folder…", rescan = "Rescan",
 	refresh_shell_env = "Refresh", reload_all_pi = "Reload", restart_all_claude = "Restart", jobs = "Show jobs"}
 
+local WEB_ACTIONS = {rescan = "rescan", refresh_shell_env = "refresh_shell_env", reload_all_pi = "pi_reload_all",
+	restart_all_claude = "claude_restart_changed", jobs = "set_left_tab"}
+
 local function control(p, st, r)
 	local id, cmd = r.id, r.command
 	local locked = p.web and r.this_mac_only
@@ -517,7 +520,11 @@ local function control(p, st, r)
 	elseif id == "subfolders" then return ui.button{key = "open_subfolders", label = st.folders and "Hide" or "Show folders", h = 29, bg = "pop", border = "line",
 		disabled = p.web or #p.folders == 0, on_press = ui.intent("folders")}
 	elseif ACTION_LABELS[id] and (r.action or "") ~= "" then
-		return ui.button{key = key, label = ACTION_LABELS[id], h = 29, bg = "pop", border = "line", disabled = p.web, on_press = native(r.action, {setting = id}),
+		local act = native(r.action, {setting = id})
+		if p.web and WEB_ACTIONS[id] then
+			act = id == "jobs" and ui.intent("show_jobs") or deck.act(WEB_ACTIONS[id], id == "restart_all_claude" and {all = true} or nil)
+		end
+		return ui.button{key = key, label = ACTION_LABELS[id], h = 29, bg = "pop", border = "line", disabled = p.web and not WEB_ACTIONS[id], on_press = act,
 			id == "restart_all_claude" and ui.tooltip{key = "tip", "Restart every idle Claude tab now (each resumes its conversation; background work stops); busy ones once idle"} or false}
 	end
 end
@@ -540,7 +547,7 @@ local function row(p, st, r, search)
 		N(ui.row, {key = "title", gap = 6, wrap = true},
 			ui.text{key = "label", (r.label:gsub("…$", "")), weight = "semibold"},
 			(r.badge or "") ~= "" and ui.badge{key = "applies", r.badge, tone = "muted"},
-			r.this_mac_only and (search or p.web) and local_only()),
+			(r.this_mac_only or p.web and (ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders")) and not WEB_ACTIONS[r.id] and (search or p.web) and local_only()),
 		search and ui.text{key = "where", PAGE[sid].name .. " · " .. scope(p, sid), fg = "hi"},
 		(r.hint or "") ~= "" and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
 		not search and ACTION_LABELS[r.id] and type(r.value) == "string" and r.value ~= "" and ui.text{key = "value", r.value, tone = "secondary", wrap = true})
@@ -830,6 +837,10 @@ return ui.component{
 	render = function(p, st) return dialog(p, st, false) end,
 	compact = function(p, st) return dialog(p, st, true) end,
 	intents = {
+		show_jobs = function()
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(deck.act("set_left_tab", {tab = "jobs"}))
+		end,
 		edit_prompt = function()
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			deck.actions.dispatch(native("agent_prompt"))

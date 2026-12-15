@@ -117,6 +117,8 @@ Ui_Supervisor :: struct {
 	relayed:      int,
 	tree:         uiir.Tree, // the single live web link's last relayed tree
 	ticket:       json.Integer,
+	explorer_hash: u64,
+	explorer_page: int,
 	owner:        u64, // a new browser link must not inherit drafts or private replies
 	events:       map[json.Integer]Ui_Event_Origin,
 	effects_refused: int,
@@ -139,7 +141,10 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 	client := ui_supervisor_client_id()
 	switch type {
 	case "ui.subscribe":
-		if ui_sup.owner != 0 && ui_sup.owner != window_link_serial() do ui_supervisor_stop()
+		if ui_sup.owner != 0 && ui_sup.owner != window_link_serial() {
+			ui_supervisor_stop()
+			ui_sup.explorer_page = 0
+		}
 		ui_sup.owner = window_link_serial()
 		if !ui_supervisor_running() {
 			if err := ui_supervisor_start(); err != "" {
@@ -397,6 +402,15 @@ ui_supervisor_views :: proc() {
 	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
 	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web"}
 	view := ui_supervisor_cp()^
+	root := ui_web_files_root()
+	if key := ui_view_hash(root); key != ui_sup.explorer_hash do ui_sup.explorer_hash, ui_sup.explorer_page = key, 0
+	view.explorer, view.explorer_page = root != "", ui_sup.explorer_page
+	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {
+		if list_index(fs_roots_for({kind = .UI, web = true}), c.root) >= 0 && !fs_credential_place(c.root) {
+			view.changes = changes_repo(c.root)
+			changes_ask(view.changes)
+		}
+	}
 	view.jobs = jobs_view() // in memory: every send (a run going now moves every second)
 	cp := &view
 	full := len(ui_sup.sent) == 0
@@ -603,6 +617,67 @@ ui_supervisor_origin :: proc(o: json.Object) -> Ui_Event_Origin {
 	return {}
 }
 
+// Resolve handles only for the current projected checkout. Refuse even a dangling
+// symlink along a not-yet-created path. The command still runs its own fs_check.
+@(private = "file")
+ui_web_file_path :: proc(root, path: string) -> string {
+	prefix := fmt.tprintf("%s/", ui_web_root_id(root))
+	if len(path) > 4096 || !strings.has_prefix(path, prefix) || strings.contains_any(path, "\x00\\") do return ""
+	rel := path[len(prefix):]
+	if fs_in_git(rel) do return ""
+	full := root
+	for part in strings.split(rel, "/", context.temp_allocator) {
+		if part == "" || part == "." || part == ".." do return ""
+		full = fmt.tprintf("%s/%s", full, part)
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(full, context.temp_allocator), &st) == .OK {
+			if posix.S_ISLNK(st.st_mode) do return ""
+		} else if posix.errno() != .ENOENT do return ""
+	}
+	if fs_real(full) != full || !within(full, root) || fs_credential_named(full) || changes_credential(full) || fs_credential_place(full) do return ""
+	return full
+}
+
+@(private = "file")
+ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
+	args := args
+	keys: []string
+	switch id {
+	case "open_file":
+		// The New tab form also opens a path typed by the user, outside the explorer.
+		if state.layout.left_tab != .Files && !strings.has_prefix(string(args["path"].(json.String) or_else ""), "@") do return true
+		keys = {"path"}
+	case "files_expand", "create_file", "create_dir", "delete_path": keys = {"path"}
+	case "rename_path", "fs_copy": keys = {"from", "to"}
+	case "restore_path": keys = {}
+	case: return true
+	}
+	root := ui_web_files_root()
+	if root == "" || ui_view_hash(root) != ui_sup.explorer_hash do return false
+	if id == "restore_path" {
+		for f in fs_trashed do if f.id == string(args["id"].(json.String) or_else "") {
+			return within(f.path, root) && ui_web_file_path(root, fmt.tprintf("%s%s", ui_web_root_id(root), f.path[len(root):])) == f.path
+		}
+		return false
+	}
+	if id == "delete_path" && "paths" in args {
+		paths, ok := args["paths"].(json.Array)
+		if !ok || len(paths) == 0 || len(paths) > 500 || "path" in args do return false
+		for &x in paths {
+			full := ui_web_file_path(root, string(x.(json.String) or_else ""))
+			if full == "" do return false
+			x = json.String(full)
+		}
+		return true
+	}
+	for k in keys {
+		full := ui_web_file_path(root, string(args[k].(json.String) or_else ""))
+		if full == "" do return false
+		args[k] = json.String(full)
+	}
+	return true
+}
+
 @(private = "file")
 ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, approved: bool) -> string {
 	e, _ := effect.(json.Object)
@@ -611,7 +686,22 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	id := string(d["action"].(json.String) or_else "")
 	kind, named := d["kind"].(json.String)
 	if id == "" || (!named && "kind" in d) do return "Invalid UI action"
-	if kind == "native" do return "This action is only available at the Mac"
+	if kind == "native" {
+		// These two have a browser equivalent: refresh the listing or change this
+		// browser's page. Neither invokes a window action or changes Mac preferences.
+		if origin.trust != .Bundled || origin.provider != "deckhand" || ui_web_files_root() == "" do return "This action is only available at the Mac"
+		switch id {
+		case "files_refresh": files_refresh()
+		case "explorer_page":
+			args, _ := d["args"].(json.Object)
+			page := args["page"].(json.Integer) or_else -1
+			if page < 0 || page > FILES_ROWS_MAX / UI_VIEW_FILES_MAX do return "Invalid page"
+			ui_sup.explorer_page = int(page)
+		case: return "This action is only available at the Mac"
+		}
+		ui_sup.sent_version = ~state.version
+		return ""
+	}
 	if named && kind != "core" && !(kind == "mod" && origin.trust == .Mod) do return "Unsupported UI action"
 	switch origin.trust {
 	case .Bundled:
@@ -627,6 +717,11 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	args, ok := d["args"].(json.Object)
 	if !ok && "args" in d do return "Invalid UI action arguments"
 	if !ok do args = make(json.Object, context.temp_allocator)
+	if origin.trust == .Bundled && !ui_web_file_args(id, args) {
+		why := "File unavailable or checkout changed. Refresh and try again."
+		link_web_result(id, fail(why), 0)
+		return why
+	}
 	args["type"] = json.String(id) // never an argument's type
 	text, err := json.marshal(args, {}, context.temp_allocator)
 	if err != nil do return "Invalid UI action arguments"
@@ -654,10 +749,11 @@ ui_supervisor_effect :: proc(msg: string) {
 	}
 	effects, ok := o["effects"].(json.Array)
 	// A stale press (e.g. a toggle changed) has no provider and no effects.
-	if ok && len(effects) == 0 && string(o["client"].(json.String) or_else "") == client && (o["provider"].(json.String) or_else "?") == "" && (o["trust"].(json.String) or_else "?") == "" do return
-	if !ok || string(o["client"].(json.String) or_else "") != client ||
-	   string(o["provider"].(json.String) or_else "") != origin.provider ||
-	   string(o["trust"].(json.String) or_else "") != uiir.TRUST_NAMES[origin.trust] {
+	same_client := string(o["client"].(json.String) or_else "") == client
+	provider := string(o["provider"].(json.String) or_else "?")
+	trust := string(o["trust"].(json.String) or_else "?")
+	if ok && same_client && len(effects) == 0 && provider == "" && trust == "" do return
+	if !ok || !same_client || provider != origin.provider || trust != uiir.TRUST_NAMES[origin.trust] {
 		ui_sup.effects_refused += 1
 		window_link_toast("UI event refused. Try again.", true)
 		return

@@ -149,6 +149,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			{"id":"agent_name","section":"atlas","label":"Atlas name","command":"set_agent_name"},
 			{"id":"review_model","section":"atlas","label":"Learning model"},{"id":"investigator_model","section":"atlas","label":"Investigator model"},
 			{"id":"memory_fts_retention_days","section":"atlas","label":"Retention","command":"set_memory_fts_retention"},
+			{"id":"rescan","section":"sessions","label":"Rescan","action":"rescan","command":"rescan"},
+			{"id":"refresh_shell_env","section":"sessions","label":"Refresh","action":"refresh_shell_env","command":"refresh_shell_env"},
+			{"id":"reload_all_pi","section":"sessions","label":"Reload","action":"reload_all_pi","command":"pi_reload_all"},
+			{"id":"restart_all_claude","section":"sessions","label":"Restart","action":"restart_all_claude","command":"claude_restart_changed"},
+			{"id":"jobs","section":"jobs","label":"Jobs","action":"show_jobs","command":"set_left_tab"},
 			{"id":"main_folder","section":"sessions","label":"Main folder","action":"home_dir","value":"/notes"},
 			{"id":"subfolders","section":"sessions","label":"Subfolders"},
 			{"id":"agy_accounts","section":"agents","label":"Antigravity accounts"},
@@ -245,6 +250,13 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				testing.expect_value(t, waveb_find(tr, "folder:jobs"), 0)
 			} else {
 				testing.expect_value(t, waveb_find(tr, "reveal:main"), 0)
+				for tc in ([][2]string{{"rescan","rescan"},{"refresh_shell_env","refresh_shell_env"},{"reload_all_pi","pi_reload_all"},{"restart_all_claude","claude_restart_changed"}}) {
+					key := fmt.tprintf("control:%s", tc[0])
+					testing.expect(t, .Disabled not_in tr.nodes[waveb_find(tr, key)].flags)
+					waveb_fire(t, &h, p, key, "press", "", `"kind":"core"`, fmt.tprintf(`"action":"%s"`, tc[1]))
+				}
+				section(t, &h, p, "jobs")
+				waveb_fire(t, &h, p, "control:jobs", "press", "", `"action":"set_left_tab"`, `"tab":"jobs"`)
 				section(t, &h, p, "atlas")
 				waveb_fire(t, &h, p, "sub:learning")
 				testing.expect_value(t, waveb_find(tr, "input:review_model"), 0)

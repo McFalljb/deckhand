@@ -50,13 +50,18 @@ end
 -- Project Files: a nested tree (folders first, as the core lists them), or with a filter (the
 -- Explorer's, Project Find's) the matching files flat. Enter in the filter opens the first hit.
 local function project_files(p, st)
-	if p.web then return false end
-	local q = ((st.filter or "") .. " " .. (p.find or "")):match("^%s*(.-)%s*$")
+	if p.web and p.root == "" then return ui.text{key = "project_empty", "Select a local project to browse files.", tone = "muted", wrap = true} end
+	local q = ((st.filter or "") .. " " .. (p.web and st.find or p.find or "")):match("^%s*(.-)%s*$")
 	local rows, first = {}, nil
+	local entries = p.entries
+	if p.web and st.hide_ignored then
+		entries = {}
+		for _, e in ipairs(p.entries) do if not e.ignored then entries[#entries + 1] = e end end
+	end
 	visible = {}
 	local shown = {}
-	for _, e in ipairs(p.entries) do
-		if p.paths[e.path] and (q == "" or not e.dir and matches(p.live and st.filter or q, e.rel or e.name)) then
+	for _, e in ipairs(entries) do
+		if p.paths[e.path] and (q == "" or not e.dir and matches(not p.web and p.live and st.filter or q, e.rel or e.name)) then
 			visible[#visible + 1], shown[e.path] = e, true
 		end
 	end
@@ -88,8 +93,8 @@ local function project_files(p, st)
 			on_toggle = shown[e.path] and ui.intent("extend", {path = e.path, toggle = true}) or nil, table.unpack(kids or {})}
 	end
 	if q ~= "" then
-		for _, e in ipairs(p.entries) do
-			if not e.dir and matches(p.live and st.filter or q, e.rel or e.name) then rows[#rows + 1] = item(e) end
+		for _, e in ipairs(entries) do
+			if not e.dir and matches(not p.web and p.live and st.filter or q, e.rel or e.name) then rows[#rows + 1] = item(e) end
 		end
 	else
 		-- Entries come depth first, folders first: close each folder when the next path leaves it.
@@ -99,7 +104,7 @@ local function project_files(p, st)
 			local parent = stack[#stack].kids
 			parent[#parent + 1] = item(top.entry, top.kids)
 		end
-		for _, e in ipairs(p.entries) do
+		for _, e in ipairs(entries) do
 			local rel = e.rel or e.name
 			while #stack > 1 and rel:sub(1, #stack[#stack].prefix) ~= stack[#stack].prefix do close_folder() end
 			if e.dir then
@@ -117,10 +122,16 @@ local function project_files(p, st)
 	return ui.scroll{key = "project_scroll", grow = 1, ui.tree{key = "project", label = "Project files", table.unpack(rows)}}, first
 end
 
+-- On web the host resolves the checkout handles before sending fs_copy.
+local function copy_action(p, from, to)
+	local args = {from = from, to = to, unique = true}
+	return p.web and ui.intent("copy_file", {args = args, root = p.root, seq = p.seq}) or deck.act("fs_copy", args)
+end
+
 -- A paste goes into the selected folder, a selected file's parent, or the checkout root.
 -- Refuse known clashes here; rename_path checks the actual filesystem, including unlisted files.
 local function file_ops(p, st)
-	if p.web or p.root == "" then return false end
+	if p.root == "" then return false end
 	if drop then
 		local move = drop.internal and not p.paths[drop.to]
 		return ui.column{key = "drop", gap = 4, pad = 6, bg = "pop", border = "line", radius = "radius.md",
@@ -145,14 +156,14 @@ local function file_ops(p, st)
 		elseif p.paths[paste_path] then refused = "Name taken"
 		else paste = ui.intent("move", {to = paste_path, seq = p.seq}) end
 	elseif pasted then
-		paste = deck.act("fs_copy", {from = st.copied, to = paste_path, unique = true})
+		paste = copy_action(p, st.copied, paste_path)
 	end
 	local bar = ui.row{key = "file_ops", gap = 3, wrap = true, role = "toolbar", label = "Project files",
 		ui.button{key = "new_file", h = 27, pad = {0, 5}, label = "File", icon = "new_file", fg = "hi", selected = st.op == "file", on_press = ui.intent("op", {op = "file"})},
 		ui.button{key = "new_folder", h = 27, pad = {0, 5}, label = "Folder", icon = "new_folder", fg = "hi", selected = st.op == "folder", on_press = ui.intent("op", {op = "folder"})},
 		ui.button{key = "refresh", h = 27, pad = {0, 5}, label = "Refresh", icon = "refresh", fg = "muted", on_press = {kind = "native", action = "files_refresh", args = {}}},
-		ui.toggle{key = "show_ignored", label = "Show ignored files", h = 25, on = p.show_ignored,
-			on_toggle = deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
+		ui.toggle{key = "show_ignored", label = "Show ignored files", h = 25, on = p.web and not st.hide_ignored or not p.web and p.show_ignored,
+			on_toggle = p.web and ui.intent("ignored") or deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
 		cut and ui.text{key = "cut_target", "Move " .. pasted .. " → " .. (dest == p.root and "Project root" or dest:sub(#p.root + 2) .. "/"),
 			w = 194, clip = true, tone = "secondary"} or false,
 		clip and ui.button{key = "paste", label = "Paste " .. #clip.paths .. " items", h = 25, on_press = paste} or false,
@@ -175,16 +186,17 @@ local function file_ops(p, st)
 			ui.row{key = "multi", gap = 4, align = "center",
 				ui.text{key = "count", count .. " selected", grow = 1},
 				ui.button{key = "actions", label = "Actions…", h = 25, on_press = ui.intent("multi_menu")},
+				p.web and ui.button{key = "undo_here", label = "Undo batch · at your Mac", disabled = true} or false,
 				ui.button{key = "trash", shortcut = "cmd+backspace", label = "Trash", h = 25, on_press = trash}},
 			multi.menu and ui.menu{key = "multi_menu", w = 210, on_toggle = ui.intent("dismiss_batch"),
 				ui.menu_item{key = "trash", label = "Move " .. count .. " items to Trash", on_press = trash},
 				ui.separator{key = "after_trash"},
-				ui.menu_item{key = "cut", label = "Cut", on_press = ui.intent("batch", {op = "cut"})},
-				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("batch", {op = "copy"})},
-				ui.menu_item{key = "duplicate", label = "Duplicate", on_press = ui.intent("batch", {op = "duplicate"})},
+				ui.menu_item{key = "cut", label = p.web and "Cut · at your Mac" or "Cut", disabled = p.web, on_press = ui.intent("batch", {op = "cut"})},
+				ui.menu_item{key = "copy", label = p.web and "Copy · at your Mac" or "Copy", disabled = p.web, on_press = ui.intent("batch", {op = "copy"})},
+				ui.menu_item{key = "duplicate", label = p.web and "Duplicate · at your Mac" or "Duplicate", disabled = p.web, on_press = ui.intent("batch", {op = "duplicate"})},
 				ui.separator{key = "after_duplicate"},
-				ui.menu_item{key = "paths", label = "Copy paths", on_press = ui.intent("batch", {op = "paths"})},
-				ui.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})}} or false}
+				ui.menu_item{key = "paths", label = p.web and "Copy paths · at your Mac" or "Copy paths", disabled = p.web, on_press = ui.intent("batch", {op = "paths"})},
+				ui.menu_item{key = "relative", label = p.web and "Copy relative paths · at your Mac" or "Copy relative paths", disabled = p.web, on_press = ui.intent("batch", {op = "relative"})}} or false}
 	end
 	if st.op == "" or (not source and st.op ~= "file" and st.op ~= "folder") then return bar end
 	if st.op == "selected" then
@@ -204,13 +216,13 @@ local function file_ops(p, st)
 				ui.button{key = "cancel_trash", label = "Cancel", on_press = ui.intent("op", {op = "rename"})},
 				ui.button{key = "confirm_trash", label = "Confirm Trash", tone = "error", on_press = ui.intent("trash", {path = source, seq = p.seq})}}}
 	end
-	local name = st.name:gsub("^/+", "")
+	local name = p.web and st.name or st.name:gsub("^/+", "")
 	local target = (p.root:gsub("/+$", "")) .. "/" .. name
 	local taken = target ~= source and p.paths[target]
-	local ok = not taken and name ~= "" and not name:find("%.%.") and target ~= source
+	local ok = not taken and name ~= "" and name:sub(1, 1) ~= "/" and not name:find("%.%.") and target ~= source
 	local act
 	if ok and st.op == "file" then
-		act = p.live and {kind = "native", action = "create_and_open", args = {path = target}} or deck.act("create_file", {path = target})
+		act = p.live and not p.web and {kind = "native", action = "create_and_open", args = {path = target}} or deck.act("create_file", {path = target})
 	elseif ok and st.op == "folder" then act = deck.act("create_dir", {path = target})
 	elseif ok and st.op == "rename" then act = deck.act("rename_path", {from = st.from, to = target}) end
 	local submit = act and ui.intent("submit_name", {act = act, seq = p.seq}) or nil
@@ -222,8 +234,8 @@ local function file_ops(p, st)
 		source and ui.row{key = "selection", gap = 3, wrap = true,
 			ui.button{key = "cut", h = 25, label = "Cut", on_press = ui.intent("cut", {root = p.root})},
 			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy")},
-			ui.button{key = "duplicate", h = 25, label = "Duplicate", on_press = deck.act("fs_copy", {from = source, to = source, unique = true})},
-			ui.button{key = "reveal", h = 25, label = "Reveal in Finder", icon = "reveal", on_press = deck.act("reveal_in_finder", {path = source})},
+			ui.button{key = "duplicate", h = 25, label = "Duplicate", on_press = copy_action(p, source, source)},
+			ui.button{key = "reveal", h = 25, label = p.web and "Reveal in Finder · at your Mac" or "Reveal in Finder", icon = "reveal", disabled = p.web, on_press = not p.web and deck.act("reveal_in_finder", {path = source}) or nil},
 			ui.button{key = "trash", shortcut = "cmd+backspace", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
 		} or false,
 		ui.row{key = "file_form", gap = 5, pad = 6, bg = "pop", radius = "radius.md", border = "line", wrap = true,
@@ -264,13 +276,13 @@ local function explorer(p, st, doc)
 		},
 		#rows > 0 and ui.scroll{key = "open_scroll", max_h = 160, ui.tree{key = "files", label = "Open files", gap = 2, table.unpack(rows)}} or ui.text{key = "empty", "No open files", tone = "muted"},
 		ui.separator{key = "open_line"},
-		not p.web and p.root ~= "" and ui.button{key = "project_search", label = "Find in project  ⇧⌘F", icon = "search", fg = "hi",
+		p.root ~= "" and ui.button{key = "project_search", label = p.web and "Find in project · at your Mac" or "Find in project  ⇧⌘F", icon = "search", fg = "hi", disabled = p.web,
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
 		ui.field{key = "find", bg = "bg_field", value = st.find, placeholder = "Filter project paths", on_change = ui.intent("find"),
-			on_submit = (st.find ~= "" or p.find ~= "") and deck.act("set_files_filter", {text = st.find}) or nil},
+			on_submit = p.web and first or not p.web and (st.find ~= "" or p.find ~= "") and deck.act("set_files_filter", {text = st.find}) or nil},
 		ui.text{key = "project_title", "Project files", weight = "semibold", tone = "secondary"},
 		file_ops(p, st),
-		not p.web and p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
+		p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
 			ui.button{key = "prev_page", label = "Previous", disabled = p.page == 0,
 				on_press = {kind = "native", action = "explorer_page", args = {page = p.page - 1}}},
 			ui.text{key = "page", (p.page + 1) .. " / " .. p.pages, tone = "muted", w = "grow"},
@@ -284,21 +296,22 @@ local function checkout(p, st)
 	local kids = {ui.icon{key = "branch", name = "branch", fg = "muted"},
 		ui.text{key = "label", wrap = true, p.checkouts[1] and ("Checkout · " .. p.checkouts[1]) or "Checkout · the project's folder", tone = "secondary"},
 		ui.spacer{key = "gap", grow = 1},
-		ui.button{key = "changes", h = 27, pad = {0, 8}, label = "Changes", bg = "sel", fg = "hi", disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = p.root}) or nil},
+		ui.button{key = "changes", h = 27, pad = {0, 8}, label = "Changes", bg = "sel", fg = "hi", disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil},
 	}
 	return ui.row{key = "checkout", wrap = true, bg = "rail", pad = {5, 12}, gap = 6, align = "center", table.unpack(kids)}
 end
 
-local function outline(p)
+local function outline(p, st)
 	local rows = {}
-	for i, sym in ipairs(p.symbols) do
-		rows[i] = ui.button{key = "symbol:" .. i, label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true,
+	for i, sym in ipairs(p.symbols) do if not st.picking or matches(st.symbol_query or "", sym.name) then
+		rows[#rows + 1] = ui.button{key = "symbol:" .. i, label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true,
 			pad = {0, 4, 0, 4 + 10 * (sym.depth or 0)}, h = 26, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
-	end
+	end end
 	return ui.column{key = "outline", w = 200, h = "grow", pad = 10, gap = 6, bg = "rail",
 		ui.text{key = "title", "Outline", weight = "semibold", fg = "muted"},
-		not p.web and ui.button{key = "goto", h = 27, pad = {0, 8}, label = "Go to symbol…  ⇧⌘O", on_press = {kind = "native", action = "goto_symbol", args = {}}} or false,
-		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", "No symbols", tone = "muted"},
+		ui.button{key = "goto", h = 27, pad = {0, 8}, label = st.picking and "Cancel" or "Go to symbol…", on_press = ui.intent("pick_symbol")},
+		st.picking and ui.field{key = "symbol_query", placeholder = "Filter symbols", value = st.symbol_query or "", on_change = ui.intent("symbol_query")} or false,
+		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", p.web and #p.symbols == 0 and "Symbols come from the Mac’s editor" or "No symbols", wrap = true, tone = "muted"},
 	}
 end
 
@@ -328,7 +341,7 @@ local function editor(d, st, p)
 		ui.separator{key = "doc_line"},
 		ui.row{key = "doc_body", grow = 1,
 			ui.surface{key = "editor", kind = (md and not st.source) and "markdown" or "editor", view = "doc:" .. d.doc, grow = 1, min_w = 200, min_h = 120},
-			st.outline and d.tab == p.active and outline(p) or false,
+			st.outline and d.tab == p.active and outline(p, st) or false,
 		},
 	}
 end
@@ -349,6 +362,9 @@ return ui.component{
 				if (d.doc or 0) ~= 0 then in_session[d.doc] = true end
 			end
 		end
+		local web = (v.client or {}).platform == "web"
+		-- A browser checkout is an opaque handle, never a native snapshot's path.
+		if web and not (fv.root or ""):match("^@%x+$") then fv = {} end
 		local paths = {}
 		for _, e in ipairs(fv.visible or fv.entries or {}) do
 			if not e.more and not e.error and e.path == (fv.root or "") .. "/" .. (e.rel or e.name) then paths[e.path] = e.dir and "dir" or "file" end
@@ -358,7 +374,7 @@ return ui.component{
 		local result = (v.window or {}).last_result or {}
 		local restore = result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
 		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
-		return {batch_undo = (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
+		return {batch_undo = (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web = web,
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
@@ -404,6 +420,13 @@ return ui.component{
 		}
 	end,
 	intents = {
+		pick_symbol = function(st) st.picking, st.symbol_query = not st.picking, "" end,
+		symbol_query = function(st, a) st.symbol_query = a.value or "" end,
+		ignored = function(st) st.hide_ignored = not st.hide_ignored end,
+		copy_file = function(st, a)
+			st.copy_root, st.copy_seq = a.root, a.seq
+			deck.actions.dispatch(deck.act("fs_copy", a.args))
+		end,
 		filter = function(st, a) st.filter = a.value or "" end,
 		find = function(st, a) st.find = a.value or "" end,
 		open = function(st, a)

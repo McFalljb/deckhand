@@ -692,7 +692,68 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	out := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(out, `"command":"changes_commit"`) && strings.contains(out, `"ok":false`) && !strings.contains(out, "not for Lua"), out)
 	clear(&ui_sup.wbuf)
+	root := tk_dir(t, "restore-web")
+	tk_shell_session(root)
+	state.layout.left_tab = .Files
+	ui_sup.explorer_hash = ui_view_hash(fs_real(root))
+	link_web_result("delete_path", {ok = true, data = fmt.tprintf(`{{"trashed":1,"restore":[{{"id":"restore-one","path":"%s/a.txt"}}]}}`, fs_real(root))}, 0)
+	restored := string(ui_sup.wbuf[:])
+	testing.expect(t, strings.contains(restored, "restore-one") && strings.contains(restored, "/a.txt") && !strings.contains(restored, root), "scoped single-file undo")
+	clear(&ui_sup.wbuf)
 	window_link_for_test().serial += 1
 	uist_send(t, end, msg)
 	testing.expect_value(t, len(ui_sup.wbuf), 0)
+}
+
+// The web file tree uses an opaque checkout id, never an absolute path. Even a
+// second known project is not a valid destination through the current checkout.
+@(test)
+ui_supervisor_project_files :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	saved := ui_sup
+	defer ui_sup = saved
+	ui_sup = {}
+	defer uist_free()
+	defer files_test_cleanup()
+	_, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	window_link_for_test().web = true
+	dir := tk_dir(t, "web-files")
+	root, other := fmt.tprintf("%s/repo", dir), fmt.tprintf("%s/other", dir)
+	testing.expect(t, tk_write(fmt.tprintf("%s/notes.md", root)))
+	testing.expect(t, tk_write(fmt.tprintf("%s/other.md", other)))
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(other, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/out", root), context.temp_allocator)) == .OK)
+	tk_shell_session(root)
+	append(&state.projects, Project{id = 2, cwd = strings.clone(other)})
+	state.layout.left_tab = .Files
+	state.files.hide_ignored = true
+	ui_sup.explorer_hash = ui_view_hash(fs_real(root))
+	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+	alias := json_path(view, "root")
+	if !testing.expect(t, alias != "" && strings.contains(view, `"rel":"notes.md"`) && !strings.contains(view, dir), view) do return
+	client := ui_supervisor_client_id()
+	ui_sup.subscribers[strings.clone(client)] = true
+	create :: proc(client, path: string) {
+		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled}
+		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"create_file","args":{{"path":"%s"}}}}}}]}}`, client, path))
+	}
+	for suffix in ([]string{"", "../other/bad", "/abs", "out/bad", "private.pem", "a//b"}) {
+		before := ui_sup.effects_refused
+		create(client, fmt.tprintf("%s/%s", alias, suffix))
+		testing.expectf(t, ui_sup.effects_refused == before + 1, "refused %s", suffix)
+	}
+	create(client, fmt.tprintf("%s/bad", other))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/bad", other)))
+	create(client, fmt.tprintf("%s/good", alias))
+	testing.expect(t, os.is_file(fmt.tprintf("%s/good", root)))
+	changes := Changes_Repo{root = fs_real(root), files = make([dynamic]Change_File, context.temp_allocator)}
+	append(&changes.files, Change_File{path = "private.pem", credential = true}, Change_File{path = "notes.md", staged = .All, status = 'M'})
+	state.open_sessions[0].tabs[0].kind = Changes_Tab{root = changes.root}
+	changes_view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{changes = &changes})
+	testing.expect(t, strings.contains(changes_view, `"selected":11`) && strings.contains(changes_view, `"path":"notes.md"`) && !strings.contains(changes_view, root) && !strings.contains(changes_view, "private.pem"), "only relative non-credential changes")
+	state.current_session, state.selected_project = 0, 2
+	create(client, fmt.tprintf("%s/stale", alias))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/stale", other)) && !os.exists(fmt.tprintf("%s/stale", root)))
+	testing.expect(t, state.files.hide_ignored, "the browser does not alter the Mac's preference")
 }

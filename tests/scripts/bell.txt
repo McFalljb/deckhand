@@ -7,11 +7,14 @@ wait 300
 assert_state notifications.count 0
 shot bell/empty-bar
 # aaaa-1 starts working; then bbbb-2 takes the screen, so aaaa-1 runs in the background
-clickid sess 1
+# Saved sessions now launch from Projects; the Bridge only lists open sessions.
+clicknode open:projects
+clicknode resume:aaaa-1
 waitfor aaaa-1 10000
 eventually
 assert_state open_sessions.0.tabs.0.agent working
-clickid sess 0
+clicknode open:projects
+clicknode resume:bbbb-2
 waitfor bbbb-2 10000
 # the window goes to the background before bbbb-2 opens its dialog
 window back
@@ -37,10 +40,10 @@ window front
 assert_state notifications.unread 1
 shot bell/badge
 # the bell: its button, then the popover
-hover bell
+hovernode header/open:bell
 eventually
-assert_tip Notifications
-clickid bell
+assert_tip Notifications · 1 unread
+clicknode header/open:bell
 eventually
 assert_state focus.id notifications
 shot bell/popover-dark
@@ -52,10 +55,12 @@ ui_command {"type":"set_appearance","mode":"dark"}
 command {"type":"notifications_clear"}
 assert_result error not allowed for this caller
 # the newest first: bbbb-2's (read), then aaaa-1's: a click focuses aaaa-1 and reads it
-hover bellrow 1
+# The destination is visible directly on each row, including the associated tab.
+hovernode notices/n:* 1
 eventually
-assert_tip Go to this session
-clickid bellrow 1
+assert_node n:*/copy/title 1 Import recipes from a CSV export
+assert_node n:*/action 1 Open tab
+clicknode notices/n:* 1
 eventually
 assert_state focus.kind terminal
 assert_state notifications.unread 0
@@ -65,27 +70,33 @@ assert_result data.notifications.1.read true
 # Settings › Notifications' grid: Bell (finished off, then on again), macOS and Sound for needs you
 key comma cmd
 wait 300
-clickid spi @Notifications
+clicknode rail/section:notifications
 wait 300
 shot bell/gear
-clickid spi @bell_finished
+clicknode finished/bell:finished
 eventually
 assert_state settings.bell.finished false
-clickid spi @bell_finished
+# Allow the toggle to repaint before the second click dispatches its new value.
+wait 150
+clicknode finished/bell:finished
 eventually
 assert_state settings.bell.finished true
 assert_state settings.bell.macos.waiting background
-clickid spi @bell_os_waiting
+clicknode waiting/os:waiting
 eventually
 assert_state settings.bell.macos.waiting always
-clickid spi @bell_os_waiting
+eventually
+assert_node waiting/os:waiting Always
+clicknode waiting/os:waiting
 eventually
 assert_state settings.bell.macos.waiting never
-clickid spi @bell_os_waiting
+eventually
+assert_node waiting/os:waiting Never
+clicknode waiting/os:waiting
 eventually
 assert_state settings.bell.macos.waiting background
 assert_state settings.bell.sound.waiting tink
-clickid spi @bell_sound_waiting
+clicknode waiting/sound:waiting
 eventually
 assert_state settings.bell.sound.waiting glass
 key escape
@@ -95,7 +106,7 @@ wait 300
 wait 10000
 command {"type":"pi_prompt","tab_id":$pitab,"text":"working"}
 command {"type":"pi_prompt","tab_id":$pitab,"text":"later:idle"}
-clickid sess 0
+clicknode group:*/row:*/session:$open1
 waitfor bbbb-2 10000
 eventually
 assert_state notifications.unread 1
@@ -103,7 +114,7 @@ shot bell/badge-1280
 resize 800 600
 wait 400
 shot bell/badge-800
-clickid bell
+clicknode header/open:bell
 wait 300
 shot bell/popover-800
 key escape
@@ -114,17 +125,19 @@ command {"type":"set_layout","left_open":true}
 resize 1280 800
 wait 400
 # idle with the popover open: no frames
-clickid bell
+clicknode header/open:bell
 wait 500
 cpu_begin
 wait 3000
 cpu_end bell-open-idle
-# Mark all read, then Clear (the header's buttons)
-clickid bell_markall
+# Mark all read and Clear now share the notification actions menu.
+clicknode deckhand.notifications/header/more
+clicknode notification_menu/read_all
 wait 200
 assert_state notifications.unread 0
 assert_state notifications.count 3
-clickid bell_clear
+clicknode deckhand.notifications/header/more
+clicknode notification_menu/clear
 eventually
 assert_state notifications.count 0
 shot bell/cleared

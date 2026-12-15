@@ -82,6 +82,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   On a paired desktop browser or phone, you can use the same panel buttons and **Steer** or
   **Message** fields. If an action needs confirmation, tap **Confirm** in the bar to send it.
   In Claude Code and Antigravity, **Open transcript** opens the available transcript in a tab.
+  An excerpt’s **Transcript** line shows just the filename. Messages may still contain paths.
   **Usage** stays at the bottom; **Details ↗** opens the dashboard, as does **Usage** in the
   palette. An update never takes the keyboard.
 - **Atlas** (⌘J): Atlas's violet Control Center takes the panes' place with **← Back** and four

@@ -1318,7 +1318,7 @@ extract_jsonl_entry :: proc(line: string) -> string {
 }
 
 @(private = "file")
-write_subagent_transcript_excerpt :: proc(tab_id: u64, a: Agent, real_path: string, web: bool) -> (string, bool) {
+write_subagent_transcript_excerpt :: proc(tab_id: u64, a: Agent, real_path: string) -> (string, bool) {
 	if !strings.has_suffix(real_path, ".jsonl") do return "", false
 	raw, rok := read_regular_tail(real_path, SUBAGENT_TRANSCRIPT_READ_MAX)
 	if !rok do return "", false
@@ -1345,7 +1345,7 @@ write_subagent_transcript_excerpt :: proc(tab_id: u64, a: Agent, real_path: stri
 	fmt.sbprintf(&md, "- **Status:** %s\n", a.done ? "Done" : "Running")
 	if a.model != "" do fmt.sbprintf(&md, "- **Model:** `%s`\n", memory_redact(a.model, context.temp_allocator))
 	if a.desc != "" do fmt.sbprintf(&md, "- **Task:** %s\n", memory_redact(a.desc, context.temp_allocator))
-	fmt.sbprintf(&md, "- **Transcript:** `%s`\n\n---\n\n", memory_redact(web ? filepath.base(real_path) : real_path, context.temp_allocator))
+	fmt.sbprintf(&md, "- **Transcript:** `%s`\n\n---\n\n", memory_redact(filepath.base(real_path), context.temp_allocator))
 
 	text := string(raw)
 	entries := make([dynamic]string, 0, 64, context.temp_allocator)
@@ -1396,15 +1396,14 @@ claude_panel_action_apply :: proc(sess: ^Open_Session, tab: ^Tab, c: Panel_Actio
 	real, use_excerpt, ok := subagent_transcript_allowed(a.transcript_path, sess != nil ? sess.cwd : "")
 	if !ok do return fail("subagent transcript path is not allowed or unavailable"), false
 
-	web := caller_from_web(caller)
 	open_path := real
 	if use_excerpt {
-		ex, wok := write_subagent_transcript_excerpt(tab.id, a^, real, web)
+		ex, wok := write_subagent_transcript_excerpt(tab.id, a^, real)
 		if !wok do return fail("could not read subagent transcript"), false
 		open_path = ex
 	}
 	r, changed := show_file_apply(Show_File{session = sess != nil ? sess.id : 0, path = open_path}, caller)
-	if !web do return r, changed
+	if !caller_from_web(caller) do return r, changed
 	// The browser uses the tab id. Neither show_file's data.path nor its failure
 	// hints (which may include the session directory) belong in the result/event.
 	if !r.ok do return fail("could not open subagent transcript"), changed

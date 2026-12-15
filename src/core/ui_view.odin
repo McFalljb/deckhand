@@ -1047,7 +1047,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if !first do strings.write_byte(&b, ',')
 			first = false
 			uv_u(&b, `{"id":`, p.id)
-			uv_s(&b, `,"summary":`, p.summary)
+			// A browser can take the view after a prompt was parked on the Mac.
+			uv_s(&b, `,"summary":`, scope.web ? uv_red(p.summary, false) : p.summary)
 			uv_s(&b, `,"class":`, enum_wire_name(p.class))
 			strings.write_byte(&b, '}')
 		}

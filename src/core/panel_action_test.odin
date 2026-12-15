@@ -303,6 +303,29 @@ panel_action_paired_browser :: proc(t: ^testing.T) {
 	_ = run_command(Bridge_Done{request_id = 73, ok = true}, {kind = .Internal})
 }
 
+// A prompt parked on the Mac can later be viewed from a paired browser.
+@(test)
+panel_action_mac_prompt_web_views :: proc(t: ^testing.T) {
+	pa_begin(t)
+	_, _ = pa_make_pi_tab(10, 101)
+	testing.expect(t, pa_set_stop(text = "Updating /Users/private/repo"))
+	r := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, {kind = .UI})
+	testing.expect_value(t, r.error, "needs_confirmation")
+	if !testing.expect_value(t, len(state.pending_confirmations), 1) do return
+	parked := state.pending_confirmations[0]
+	defer delete(parked.token)
+	defer delete(parked.summary)
+	defer command_free(parked.command, context.allocator)
+	web, _ := ui_view_json(&state, "attention", {web = true})
+	testing.expect(t, strings.contains(web, "Updating repo") && !strings.contains(web, "/Users/private"), "browser sees the row without its host folder")
+	mac, _ := ui_view_json(&state, "attention", {})
+	testing.expect(t, strings.contains(mac, "Updating /Users/private/repo"), "the Mac keeps its original summary")
+	s := state
+	s.focus_widget = "palette"
+	palette, _ := ui_view_json(&s, "actions", {web = true})
+	testing.expect(t, strings.contains(palette, fmt.tprintf(`"type":"cancel_confirmation","id":%d`, parked.id)) && !strings.contains(palette, "Updating"), "palette targets the prompt by id without its summary")
+}
+
 @(test)
 panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
 	pa_begin(t)
@@ -1033,14 +1056,19 @@ panel_subagent_transcript_refuses_agy_and_redacts_secrets :: proc(t: ^testing.T)
 	testing.expect(t, !strings.contains(ex_text, secret_gh), "GitHub token redacted in excerpt body and header")
 	testing.expect(t, strings.contains(ex_text, "Using keys"), "non-secret text preserved")
 
-	testing.expect(t, strings.contains(ex_text, fs_real(claude_jsonl)), "native header retains the transcript path")
+	testing.expect(t, strings.contains(ex_text, "- **Transcript:** `sub-1.jsonl`\n") && !strings.contains(ex_text, fs_real(claude_proj)), "native header names only the transcript file")
 	web := Caller{kind = .UI, web = true}
 	for id, i in ([]string{"direct-1", "cl-1"}) {
 		r := run_command(Panel_Action{tab_id = 301, panel = "subagents", row = id, action = "open"}, web)
 		testing.expect(t, r.ok && r.created_id == (i == 0 ? r_dir.created_id : r_cl.created_id) && r.data == "", "web opens the same tab by id, without show_file's path")
 	}
 	web_bytes, web_err := os.read_entire_file(ex_path, context.temp_allocator)
-	testing.expect(t, web_err == nil && strings.contains(string(web_bytes), "sub-1.jsonl") && !strings.contains(string(web_bytes), fs_real(claude_proj)), "web header names only the transcript file")
+	testing.expect(t, web_err == nil && string(web_bytes) == ex_text, "Mac then web: shared excerpt is unchanged")
+	reopened := run_command(Panel_Action{tab_id = 301, panel = "subagents", row = "cl-1", action = "open"}, ui)
+	testing.expect(t, reopened.ok && reopened.created_id == r_cl.created_id, "the Mac reopens the same tab")
+	defer delete(reopened.data)
+	mac_bytes, mac_err := os.read_entire_file(ex_path, context.temp_allocator)
+	testing.expect(t, mac_err == nil && string(mac_bytes) == string(web_bytes), "web then Mac: shared excerpt is unchanged")
 
 	// Stale excerpt (>24h) was swept on excerpt creation.
 	_, stale_err := os.stat(stale_ex, context.temp_allocator)

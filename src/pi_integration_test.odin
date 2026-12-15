@@ -510,3 +510,27 @@ pi_extension_change_offers_a_restart :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "extra", on = false}, {kind = .UI}).ok)
 	testing.expect(t, !core.reload_outdated(t0) && !core.restart_bar_shows())
 }
+
+// pi_reload_extras must not re-stat extension folders on every frame while settings_gen is unchanged.
+@(test)
+pi_reload_extras_caches_across_frames :: proc(t: ^testing.T) {
+	saved_frames := core.app_frames_called
+	saved_gen := core.settings_gen
+	defer {
+		core.app_frames_called = saved_frames
+		core.settings_gen = saved_gen
+	}
+	core.app_frames_called = 100
+	core.settings_gen += 1
+	before := core.pi_reload_extras_scans
+	v1 := core.pi_reload_extras()
+	testing.expect_value(t, core.pi_reload_extras_scans, before + 1)
+	for _ in 0 ..< 10 {
+		core.app_frames_called += 1
+		testing.expect_value(t, core.pi_reload_extras(), v1)
+	}
+	testing.expect_value(t, core.pi_reload_extras_scans, before + 1)
+	core.settings_gen += 1
+	_ = core.pi_reload_extras()
+	testing.expect_value(t, core.pi_reload_extras_scans, before + 2)
+}

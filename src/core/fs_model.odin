@@ -469,12 +469,28 @@ fs_check_write :: proc(path: string, caller: Caller) -> (abs, root: string, err:
 
 // ---- git status ----
 
+// Fast in-process git toplevel check (stat .git up the parent chain: handles regular
+// repos, worktrees and submodules without spawning a synchronous `git` subprocess on
+// the frame thread). Temp-allocated.
+@(private = "file")
+git_toplevel_fast :: proc(dir: string) -> string {
+	d := fs_real(dir)
+	if d == "" do return ""
+	for {
+		dotgit := d == "/" ? "/.git" : strings.concatenate({d, "/.git"}, context.temp_allocator)
+		k := path_kind(dotgit)
+		if k == .Dir || k == .File do return d
+		parent := filepath.dir(d)
+		if parent == d || parent == "" || parent == "." do return ""
+		d = parent
+	}
+}
+
 @(private = "file")
 status_for :: proc(dir: string) -> ^Git_Status {
 	for &s in fs_model.status do if within(dir, s.root) do return &s
-	top := git_toplevel(strings.concatenate({dir, "/x"}, context.temp_allocator))
+	top := git_toplevel_fast(dir)
 	if top == "" do return nil
-	top = fs_real(top)
 	for &s in fs_model.status do if s.root == top do return &s
 	append(&fs_model.status, Git_Status{root = strings.clone(top)})
 	return &fs_model.status[len(fs_model.status) - 1]

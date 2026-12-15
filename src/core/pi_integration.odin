@@ -479,17 +479,25 @@ integration_load_list :: proc(dir, given: string) -> (args: []string, extras: u6
 	return out[:], extras, h == 0 ? 1 : h
 }
 
-// The current optional extensions for both the restart bar and the palette. The
-// restart bar asks this for every pi tab on every frame: the value now is worked out once per frame
-// and settings change (pi_integration_extras stats the integration's folders). Unit tests draw no
-// frames (frames_called 0): no cache.
+PI_RELOAD_EXTRAS_TTL :: 5 * time.Second
+pi_reload_extras_scans: int // counter: how often pi_reload_extras actually stat'd extension dirs
+
+// The current optional extensions for both the restart bar and the palette. Cached by
+// settings_gen and integration dir with a TTL so the frame thread doesn't stat every
+// extension directory on every frame. Unit tests with app_frames_called == 0 bypass the cache.
 pi_reload_extras :: proc() -> u64 {
 	@(static) cache: struct {
-		frame, gen, value: u64,
+		at:    time.Tick,
+		gen:   u64,
+		dir:   u64,
+		value: u64,
 	}
 	if app_frames_called == 0 do return pi_integration_extras()
-	if cache.frame != app_frames_called || cache.gen != settings_gen {
-		cache = {frame = app_frames_called, gen = settings_gen, value = pi_integration_extras()}
+	dir_h := ui_view_hash(pi_integration_dir())
+	now := time.tick_now()
+	if cache.at == {} || cache.gen != settings_gen || cache.dir != dir_h || time.tick_diff(cache.at, now) >= PI_RELOAD_EXTRAS_TTL {
+		pi_reload_extras_scans += 1
+		cache = {at = now, gen = settings_gen, dir = dir_h, value = pi_integration_extras()}
 	}
 	return cache.value
 }

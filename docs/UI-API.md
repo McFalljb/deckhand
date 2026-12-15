@@ -112,7 +112,8 @@ For a native editor page, `ui.dialog{replace_parent = true}` takes the place of 
 bundled modal without discarding that page's state. `ui.field{wrap = true, code = true}` uses
 monospaced source with a line-number gutter. `ui.button{save_key = true}` accepts ⌘S in the
 topmost bundled modal. A visible bundled `ui.button` can set `shortcut` to `f2` or
-`cmd+backspace` for an Explorer action, or `j` / `k` for the Changes viewer. A focused
+`cmd+backspace` for an Explorer action, `cmd+z` for a focused undo button, or `j` / `k` for the Changes viewer.
+A focused
 text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 

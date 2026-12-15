@@ -1739,14 +1739,13 @@ ui_bridge_focus_try :: proc(b: ^UI_Host_Bridge) {
 	} else if r.layouts >= UI_BRIDGE_FOCUS_LAYOUTS do r^ = {}
 }
 
-// The field keyed key under the node keyed under (a component's placement) takes the focus. True:
-// it did.
+// Focus the requested field or bundled button below a component's placement.
 ui_bridge_focus_key :: proc(b: ^UI_Host_Bridge, under, key: string) -> bool {
 	if b == nil || !b.has_shown do return false
 	t := &b.shown
-	for n, i in t.nodes {
+	for &n, i in t.nodes {
 		if i == 0 || uiir.str_get(t, n.key) != key do continue
-		if n.kind != .Field && !(n.kind == .Button && key == "undo_batch" && uit_trusted(t, &n)) do continue
+		if n.kind != .Field && !(n.kind == .Button && uit_trusted(t, &n)) do continue
 		inside := false
 		for p := n.parent; p != 0 && !inside; p = t.nodes[p].parent do inside = uiir.str_get(t, t.nodes[p].key) == under
 		if !inside do continue

@@ -58,12 +58,15 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
 - **The work column**, with project tabs at its top: **Session · IDE · Jobs · Tools · Settings**.
-  **Session** shows the session you are looking at: its tab strip (each tab named by its title,
-  harness or kind, with an unsaved-changes dot, **Preview**, its permission mode and what needs
-  you, and **+** for a floating new-tab menu) over its panes (pi, a shell, a file, the session's changes, a
-  browser or an app tab). Close a tab with its **×**. Esc or a click outside a menu closes it.
-  **IDE** is the project's files and the editor ([The Files
-  tab](#the-files-tab); ⇧⌘E). **Jobs** shows this project's [jobs](#the-jobs-tab) and
+  Each project session has two independent tab strips. **Session** holds the agent, shells,
+  browser pages, apps and Atlas views. **IDE** holds editors, Markdown previews and Changes
+  ([The Files tab](#the-files-tab); ⇧⌘E). Opening a file switches to IDE, whether you use the
+  Explorer, ⌘P or a link in a terminal. **Open to the side** splits the IDE, not Session.
+  Each strip remembers its focused tab, panes and splits. Switch back to **Session** to pick
+  up where you left off. A phone and a Mac can choose different project tabs.
+  Close a tab with **×**. Closing the last file leaves an empty editor; closing a shell or
+  browser leaves files alone. Closing the session closes both sets of tabs.
+  **Jobs** shows this project's [jobs](#the-jobs-tab) and
   **Tools** shows which tools are enabled here. Counts follow the session's project, or the
   selected project when no session is open. Use the back button to return to the session.
   View › Sessions, Files, Jobs, **Project tools** and **Project settings** select the same tabs.
@@ -1310,7 +1313,7 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
 - **To open a browser tab** (a web page, Chromium inside Deckhand), pick **New browser tab** in
   the **+** menu, the File menu or the palette: a blank page opens with the keyboard in its
   address field. Type an address and press Enter (or **Go**). See [Browser tabs](#browser-tabs).
-- **To switch tabs**, click one or press ⌘1–⌘9; ⇧⌘] and ⇧⌘[ go to the next and previous tab.
+- **To switch tabs**, click one or press ⌘1–⌘9 in the visible strip; ⇧⌘] and ⇧⌘[ go to the next and previous tab.
   ⌥⌘↓ and ⌥⌘↑ go to the next and previous open session (Window menu).
 - **To go back to the session you were just in**, press `` ⌥⌘` `` (**Recent session**, Window menu or the
   palette): it switches between the last two sessions you looked at, as ⌘-Tab does between apps,
@@ -1365,14 +1368,12 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   the running tabs of that kind on their conversations, after you confirm. A pi tab on an older Deckhand pi integration shows
   **Restart to update pi**, and a Claude Code tab whose Claude Code was updated **Restart to update
   Claude Code** ([Hot reload](#hot-reload)). Antigravity tabs show neither.
-- **To split the centre into panes**, press ⌘D (**Split pane right**) or ⇧⌘D (**Split pane
+- **To split Session into panes**, press ⌘D (**Split pane right**) or ⇧⌘D (**Split pane
   down**), or pick either at the end of the **+** menu (the ⌄ beside **+**, or a pane's own
   **+**) or a tab's right-click menu: the pane with the keyboard splits in two and a new shell opens in the new half. A
-  session has at most 8 panes, and a split needs room for two panes of at least 240 × 140
-  points. Once split, each pane has its own strip of tabs (they leave the title bar), with a
-  **+** whose menu opens a new shell, Claude, browser or app tab in that pane; the pane with the
-  keyboard has an accent line under its strip, which glides to the next pane's strip when the
-  keyboard moves. The other panes are dimmed slightly (their content, not their strip), so the one
+  session has at most 8 panes in each set, and a split needs room for two panes of at least 240 × 140
+  points. In **IDE**, the same shortcuts split off the active file when its pane has another file.
+  Each strip lists tabs across its own panes. The other panes are dimmed slightly (their content, not their strip), so the one
   you type in stands out; turn **Dim inactive panes** off in Settings › Appearance, the View
   menu or the palette. Click in a pane to give it the keyboard (the click also acts there, so a click in a
   shell starts a selection at once), or press ⌃⌘←, ⌃⌘→, ⌃⌘↑ or ⌃⌘↓ (**Focus pane left**,
@@ -1412,10 +1413,9 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   - Each session's panes come back when Deckhand restarts: the same splits and sizes, the
     same tabs in each pane, the tab each pane showed, and the pane with the keyboard.
   - **Agents and panes.** A session's pi or Claude tab can't split panes or move tabs; it sees
-    which tabs sit side by side, and the tabs it opens (a file it shows, a page, an app, a
-    page its click opened) go behind what you see, in the pane that holds its own tab (a file
-    right next to it), wherever you have moved that tab. Tabs you open go in the pane with the
-    keyboard.
+    which tabs sit side by side. Pages and apps it opens go behind what you see in the pane
+    that holds its own tab. Files it shows open in the IDE without switching you away from
+    Session. Tabs you open go in the focused pane of their own set.
     Atlas can split, move and focus panes when you ask it to.
 - **If pi exits** (it crashed, failed to start, or you quit it), its tab keeps its last output
   under a bar that says how it ended ("pi exited (code 1)", or the signal that stopped it, such
@@ -2279,11 +2279,10 @@ project when no session is open. Use **Session** to go back.
   a recent host folder at your Mac.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).
-- **Explorer**: the open files: the session's file tabs, each marked **Preview** or **Pinned** (and
-  ● while it has unsaved changes), then files open elsewhere (another session, a browser) as
-  **Open elsewhere**. **Filter files** narrows the list (and Project files) as you type.
-- **Filter project paths**: type and press Enter to narrow **Project files** by path. Use
-  **Find in project** (⇧⌘F) to search file contents instead.
+- **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.
+  Press Enter to open the first match. **Find in project** (⇧⌘F) searches file contents instead.
+  Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
+  Use ⌘P or the palette to reach files in other sessions.
 - **Project files**: click a folder to expand or collapse it, or a file to preview it.
   Double-click a file to keep it open. **Show ignored files** includes gitignored rows, dimmed.
   Large trees have **Previous** and **Next**. The Explorer doesn't scan your home folder or `/` as a project.
@@ -4284,7 +4283,7 @@ What the browser draws itself:
   full host paths; **Copy relative paths** copies checkout-relative names. Drag rows within
   the tree, to the editor or onto **Session** [as on the Mac](#the-files-tab). Copying across
   checkouts and Finder drops stay at the Mac. **Show ignored files** starts with the Mac's
-  setting; changing it affects only this browser. Submit **Filter project paths** to search across the checkout.
+  setting; changing it affects only this browser. Type in **Find a file** to search across the checkout; Enter opens the first match.
   **Find in project** searches file contents. Use **Quick Open** to search by name or path.
   In **New tab**, enter a checkout-relative path. Symlinks and credential files aren't available.
 - **Editor tabs** edit the core's one copy of the file, the same document as at the Mac

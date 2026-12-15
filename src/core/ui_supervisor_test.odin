@@ -982,12 +982,12 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	}
 	state.focus_widget = ""
 	state.layout.left_tab = .Files
-	session_show_tab(&state.open_sessions[0], 11)
 	changes := Changes_Repo{root = fs_real(root), files = make([dynamic]Change_File, context.temp_allocator)}
 	append(&changes.files, Change_File{path = "private.pem", credential = true}, Change_File{path = "notes.md", staged = .All, status = 'M'})
-	state.open_sessions[0].tabs[0].kind = Changes_Tab{root = changes.root}
+	change := pane_add_tab(cur(), Tab{id = new_id(), kind = Changes_Tab{root = strings.clone(changes.root)}}).id
+	session_show_tab(cur(), change)
 	changes_view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{changes = &changes})
-	testing.expect(t, strings.contains(changes_view, `"selected":11`) && strings.contains(changes_view, `"path":"notes.md"`) && !strings.contains(changes_view, root) && !strings.contains(changes_view, "private.pem"), "only relative non-credential changes")
+	testing.expect(t, strings.contains(changes_view, fmt.tprintf(`"selected":%d`, change)) && strings.contains(changes_view, `"path":"notes.md"`) && !strings.contains(changes_view, root) && !strings.contains(changes_view, "private.pem"), "only relative non-credential changes")
 	state.focus_widget = "settings_instructions"
 	for name in ([]string{"AGENTS.md", "CLAUDE.md"}) {
 		path := fmt.tprintf("%s/%s", root, name)
@@ -1119,7 +1119,7 @@ viewport_batch :: proc(t: ^testing.T) {
 	root := tk_dir(t, "batch-view")
 	tk_shell_session(root)
 	a, b := fmt.tprintf("%s/a", root), fmt.tprintf("%s/b", root)
-	assert(tk_write(a) && tk_write(b) && tk_write(fmt.tprintf("%s/to/keep", root)))
+	assert(tk_write(a) && tk_write(b) && tk_write(fmt.tprintf("%s/to/keep", root)) && tk_write(fmt.tprintf("%s/c", root)))
 	viewport_test_device("A")
 	ui_sup.owner = viewport_live
 	ui_sup.subscribers[strings.clone(ui_supervisor_client_id())] = true
@@ -1136,7 +1136,7 @@ viewport_batch :: proc(t: ^testing.T) {
 	paths := fmt.tprintf(`{{"paths":["%s/a","%s/b"],"dir":"%s/to"}}`, h, h, h)
 	// Real browser dispatch into a pipe: never start a shell or send a newline.
 	{
-		tab := session_focused_tab(cur())
+		tab := session_work_tab(cur())
 		tab.status, tab.has_term = .Running, true
 		defer tab.status, tab.has_term = .Exited, false
 		term := new(Term)
@@ -1224,15 +1224,16 @@ viewport_batch :: proc(t: ^testing.T) {
 	}
 	files_rows(root, true)
 	viewport_wait_files(t, root)
-	testing.expect_value(t, batch("explorer_open_side", fmt.tprintf(`{{"path":"%s/a copy"}}`, h)), "")
-	testing.expect(t, len(cur().panes) == 2 && cur().active_tab != 11, "split the opened tab, not a new shell")
+	testing.expect_value(t, batch("drop_open", fmt.tprintf(`{{"path":"%s/a copy"}}`, h)), "")
+	testing.expect_value(t, batch("explorer_open_side", fmt.tprintf(`{{"path":"%s/c"}}`, h)), "")
+	testing.expect(t, len(cur().ide.panes) == 2 && len(cur().panes) == 1 && cur().panes[0].active == 11, "split the opened tab, not a new shell")
 	state.layout.left_tab = .Files
 	for path in ([]string{x, "@dead/a copy"}) {
 		testing.expect(t, batch("drop_open", fmt.tprintf(`{{"path":%q}}`, path)) != "", "no raw or stale path")
 	}
-	pane := cur().panes[0].id
+	pane := cur().ide.panes[0].id
 	testing.expect_value(t, batch("drop_open", fmt.tprintf(`{{"path":"%s/a copy copy","pane":%d}}`, h, pane)), "")
-	testing.expect(t, cur().focused_pane == pane && len(cur().tabs) == 3, "open in the designated pane")
+	testing.expect(t, cur().ide.focused_pane == pane && len(cur().tabs) == 4, "open in the designated pane")
 	state.layout.left_tab = .Files
 	for files_only in ([]bool{false, true}) {
 		if files_only do cur().agent = .Files
@@ -1240,7 +1241,7 @@ viewport_batch :: proc(t: ^testing.T) {
 		testing.expect(t, (json_path(view, "terminal_here") == "true") == !files_only && !strings.contains(view, root), "session capability without host paths")
 	}
 	testing.expect(t, batch("explorer_open_terminal", fmt.tprintf(`{{"path":"%s/to"}}`, h)) != "", "report refusal in a Files session")
-	testing.expect(t, len(cur().tabs) == 3, "terminal still subject to core refusal")
+	testing.expect(t, len(cur().tabs) == 4, "terminal still subject to core refusal")
 }
 
 @(test)

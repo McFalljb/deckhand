@@ -260,14 +260,9 @@ Open_Session :: struct {
 	mtime:         time.Time, // session_file's modification time then
 	comments:      [dynamic]Pending_Comment, // made on this session's tabs, for its pi (comments.odin); at most COMMENTS_MAX
 	attach:        Comments_Attach, // their delivery to the pi tab's bridge (not in the snapshot)
-	// its panes (panes.odin; docs/plans/split-panes.md): a binary layout tree whose leaves are
-	// the panes, each showing one of its tabs. One pane for now. Not saved, not in the snapshot.
-	panes:         [dynamic]Pane,
-	nodes:         [dynamic]Layout_Node, // the tree, nodes[root]
-	root:          int,
-	focused_pane:  u64, // the pane that gets the keyboard
-	pane_mru:             [dynamic]u64, // panes most recently focused last: where focus goes when one closes
-	zoomed_pane:          u64, // the pane filling the panes' area (zoom_pane; 0 = none): follows the session, never saved; cleared by a split, a close or focus moving to another pane (panes.odin)
+	// Independent, live layouts. Pane ids are unique across both; tabs stay in one array.
+	using session_tree: Pane_Tree,
+	ide: Pane_Tree,
 	origin_job:                 string, // a job run opened it: the job's id ("" = none; jobs_control.odin)
 	origin_run:                 string, // ...and that run (its folder's name)
 }

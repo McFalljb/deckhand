@@ -325,7 +325,7 @@ caller_target_pane :: proc(caller: Caller, pane_id: u64, allow_own_home := false
 caller_target_split :: proc(caller: Caller, split_id: u64, allow_own_home := false) -> (^Open_Session, string) {
 	allowed := allow_own_home ? home_target_allowed(caller) : home_caller_allowed(caller)
 	for &s in state.open_sessions {
-		for n in s.nodes do if !n.leaf && n.id == split_id {
+		for tree in ([]^Pane_Tree{&s.session_tree, &s.ide}) do for n in tree.nodes do if !n.leaf && n.id == split_id {
 			if s.home && !allowed do return nil, HOME_CALLER_REFUSED
 			return &s, ""
 		}

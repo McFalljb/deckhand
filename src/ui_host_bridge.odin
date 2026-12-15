@@ -2330,7 +2330,7 @@ ui_bridge_live_panes :: proc() {
 	// p.frame: its surface; p.rect: below its bars there, where its tab's content draws (pane_chrome.odin);
 	// a pane whose tab is not on screen (Atlas's page stands in for the panes, a zoom hides it) has
 	// none: no press or wheel falls through to a terminal the user cannot see (pane_at, in_pane)
-	for &p in cs.panes {
+	for &p in core.visible_tree(cs).panes {
 		if r, vis := ui_bridge_interactive_rect(p.active); vis {
 			p.frame = r
 			p.rect = r
@@ -2344,7 +2344,7 @@ ui_bridge_live_panes :: proc() {
 		if r, vis := ui_bridge_interactive_rect(t.id); vis {
 			app.pane = r
 			if p := core.session_focused_pane(cs); p != nil {
-				if len(cs.panes) == 0 do p.rect, p.frame = r, r
+				if len(core.visible_tree(cs).panes) == 0 do p.rect, p.frame = r, r
 				if c, ok := pane_content_rect(p); ok do app.pane = c
 			}
 		}
@@ -2443,7 +2443,7 @@ ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 	if layer != .Surfaces do return
 	t := active_view()
 	typing := state.focus_widget == "" && !ui_bridge_field_focused()
-	if cs := core.cur(); cs != nil && len(cs.panes) > 1 {
+	if cs := core.cur(); cs != nil && len(core.visible_tree(cs).panes) > 1 {
 		panes_draw(cs, t, typing)
 	} else if p := core.focused_pane(); p != nil {
 		pane_draw(p, t, typing)

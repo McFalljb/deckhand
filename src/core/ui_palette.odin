@@ -105,9 +105,10 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 		}
 	}
 	sid, pid := current, s.selected_project
-	tab := session_focused_tab(cs)
-	tid := session_focused_id(cs)
-	pane := cs != nil ? cs.focused_pane : 0
+	tab := session_focused_tab(cs, s)
+	tid := session_focused_id(cs, s)
+	tree := visible_tree(cs, s)
+	pane := tree != nil ? tree.focused_pane : 0
 	pi := cs != nil && !cs.home ? cs.pi_session_id : ""
 	browser := tab != nil && tab_kind_name(tab.kind) == "browser"
 	local_session := cs != nil && cs.machine == 0
@@ -323,26 +324,26 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "sort_chats", "Sort chats (next order)", Set_Sort{section = .Chats, by = Sort_By((int(s.sidebar.sort[.Chats]) + 1) % len(Sort_By))})
 	row(b, "split_right", "Split pane right", Split_Pane{direction = .Right}, cs != nil, keys = "⌘D")
 	row(b, "split_down", "Split pane down", Split_Pane{direction = .Down}, cs != nil, keys = "⇧⌘D")
-	row(b, "close_pane", "Close pane (its tabs stay)", Close_Pane{pane}, pane != 0 && len(cs.panes) > 1, keys = "⇧⌘W")
-	row(b, "equalize_panes", "Even out panes", Equalize_Panes{session = sid}, cs != nil && len(cs.panes) > 1)
-	row(b, "zoom_pane", "Zoom pane", Zoom_Pane{pane = pane}, cs != nil && len(cs.panes) > 1, keys = "⇧⌘↩")
-	left := cs != nil && len(cs.nodes) > 0 ? pane_neighbour(cs, pane, .Left) : u64(0)
+	row(b, "close_pane", "Close pane (its tabs stay)", Close_Pane{pane}, pane != 0 && len(tree.panes) > 1, keys = "⇧⌘W")
+	row(b, "equalize_panes", "Even out panes", Equalize_Panes{session = sid}, cs != nil && len(tree.panes) > 1)
+	row(b, "zoom_pane", "Zoom pane", Zoom_Pane{pane = pane}, cs != nil && len(tree.panes) > 1, keys = "⇧⌘↩")
+	left := cs != nil && len(tree.nodes) > 0 ? pane_neighbour(cs, pane, .Left) : u64(0)
 	row(b, "focus_pane_left", "Focus pane left", Focus_Pane{direction = "left"}, left != 0, keys = "⌃⌘←")
 	row(b, "move_tab_left", "Move tab to the pane left", Move_Tab{tab_id = tid, pane = left, index = -1}, left != 0 && tid != 0, keys = "⌃⇧⌘←")
-	right := cs != nil && len(cs.nodes) > 0 ? pane_neighbour(cs, pane, .Right) : u64(0)
+	right := cs != nil && len(tree.nodes) > 0 ? pane_neighbour(cs, pane, .Right) : u64(0)
 	row(b, "focus_pane_right", "Focus pane right", Focus_Pane{direction = "right"}, right != 0, keys = "⌃⌘→")
 	row(b, "move_tab_right", "Move tab to the pane right", Move_Tab{tab_id = tid, pane = right, index = -1}, right != 0 && tid != 0, keys = "⌃⇧⌘→")
-	up := cs != nil && len(cs.nodes) > 0 ? pane_neighbour(cs, pane, .Up) : u64(0)
+	up := cs != nil && len(tree.nodes) > 0 ? pane_neighbour(cs, pane, .Up) : u64(0)
 	row(b, "focus_pane_up", "Focus pane up", Focus_Pane{direction = "up"}, up != 0, keys = "⌃⌘↑")
 	row(b, "move_tab_up", "Move tab to the pane above", Move_Tab{tab_id = tid, pane = up, index = -1}, up != 0 && tid != 0, keys = "⌃⇧⌘↑")
-	down := cs != nil && len(cs.nodes) > 0 ? pane_neighbour(cs, pane, .Down) : u64(0)
+	down := cs != nil && len(tree.nodes) > 0 ? pane_neighbour(cs, pane, .Down) : u64(0)
 	row(b, "focus_pane_down", "Focus pane down", Focus_Pane{direction = "down"}, down != 0, keys = "⌃⌘↓")
 	row(b, "move_tab_down", "Move tab to the pane below", Move_Tab{tab_id = tid, pane = down, index = -1}, down != 0 && tid != 0, keys = "⌃⇧⌘↓")
 	step :: proc(ids: []u64, current: u64, delta: int) -> u64 {
 		for id, i in ids do if id == current do return ids[(i + delta + len(ids)) % len(ids)]
 		return len(ids) > 0 ? ids[0] : 0
 	}
-	strip := pane_strip(cs, cs != nil ? session_focused_pane(cs) : nil)
+	strip := pane_strip(cs, cs != nil ? session_focused_pane(cs, s) : nil)
 	// The desktop browser's shortcuts sheet uses the action list, not the Mac menu bar.
 	if settings_focus(s.focus_widget) || s.focus_widget == "shortcuts" {
 		for i in 0 ..< 9 {

@@ -148,9 +148,11 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 		uv_mix(&h, current, u64(transmute(u32)pane_centre.w), u64(transmute(u32)pane_centre.h), u64(transmute(u32)pane_centre.scale))
 		for &o in s.open_sessions {
 			if o.id == current do for &t in o.tabs do uv_mix(&h, t.pane)
-			uv_mix(&h, o.id, u64(files_ad_hoc(&o)), o.focused_pane, o.zoomed_pane, ui_view_hash(uv_tab_kind_of(&o, o.active_tab)), u64(o.root), u64(len(o.panes)), u64(len(o.nodes)))
-			for &p in o.panes do uv_mix(&h, p.id, p.active, ui_view_hash(uv_tab_kind_of(&o, p.active)), u64(p.slot))
-			for &n in o.nodes do uv_mix(&h, u64(n.leaf), n.pane, n.id, u64(n.dir), u64(transmute(u32)n.ratio), u64(n.a), u64(n.b))
+			for tree in ([]^Pane_Tree{&o.session_tree, &o.ide}) {
+				uv_mix(&h, o.id, u64(files_ad_hoc(&o)), tree.focused_pane, tree.zoomed_pane, o.active_tab, ui_view_hash(uv_tab_kind_of(&o, o.active_tab)), u64(tree.root), u64(len(tree.panes)), u64(len(tree.nodes)))
+				for &p in tree.panes do uv_mix(&h, p.id, p.active, ui_view_hash(uv_tab_kind_of(&o, p.active)), u64(p.slot))
+				for &n in tree.nodes do uv_mix(&h, u64(n.leaf), n.pane, n.id, u64(n.dir), u64(transmute(u32)n.ratio), u64(n.a), u64(n.b))
+			}
 		}
 		return &c.panes, h, 0
 	case "agents":
@@ -537,7 +539,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"session_title":`, title)
 			uv_u(&b, `,"main_tab":`, session_main_tab(&os))
 			uv_b(&b, `,"home":`, os.home)
-			if t := session_focused_tab(&os); t != nil && os.machine == 0 && os.project_id == cp.project && !scope.hub && cp.applied != "" {
+			if t := session_focused_tab(&os, s); t != nil && os.machine == 0 && os.project_id == cp.project && !scope.hub && cp.applied != "" {
 				uv_applied_tab(&b, t, cp, paths)
 			}
 			uv_u(&b, `,"pending_comments":`, u64(comments_open_count(&os)))
@@ -553,6 +555,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `{"id":`, t.id)
 			uv_u(&b, `,"session":`, os.id)
 			uv_s(&b, `,"kind":`, tab_kind_name(t.kind))
+			uv_s(&b, `,"set":`, ide_kind(t.kind) ? "ide" : "session")
 			uv_s(&b, `,"title":`, t.title)
 			uv_s(&b, `,"status":`, enum_wire_name(t.status))
 			uv_b(&b, `,"pinned":`, t.pinned)
@@ -646,47 +649,52 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if !first do strings.write_byte(&b, ',')
 			first = false
 			uv_u(&b, `{"session":`, os.id)
-			uv_u(&b, `,"focused":`, os.focused_pane)
-			uv_u(&b, `,"zoomed":`, os.zoomed_pane)
-			uv_s(&b, `,"active_kind":`, uv_tab_kind_of(&os, os.active_tab))
-			strings.write_string(&b, `,"panes":[`)
-			for p, j in os.panes {
-				if j > 0 do strings.write_byte(&b, ',')
-				uv_u(&b, `{"id":`, p.id)
-				uv_u(&b, `,"active":`, p.active)
-				uv_s(&b, `,"kind":`, uv_tab_kind_of(&os, p.active)) // what the Desk's root draws it as
-				uv_u(&b, `,"slot":`, u64(max(p.slot, 0)))
-				if len(os.panes) > 1 do for dir in Pane_Dir {
-					if to := pane_neighbour(&os, p.id, dir); to != 0 do fmt.sbprintf(&b, `,"%s":%d`, enum_wire_name(dir), to)
-				}
-				strings.write_byte(&b, '}')
-			}
-			strings.write_byte(&b, ']')
-			// Destination → source pane ID → axis letters. Only the current
-			// session has a tab strip; left/right and up/down each share room.
-			if os.id == current && len(os.panes) > 0 {
-				strings.write_string(&b, `,"split_axes":{`)
-				for to, i in os.panes {
-					if i > 0 do strings.write_byte(&b, ',')
-					fmt.sbprintf(&b, `"%d":{{`, to.id)
-					for from, j in os.panes {
-						if j > 0 do strings.write_byte(&b, ',')
-						fmt.sbprintf(&b, `"%d":"`, from.id)
-						if _, why := pane_split_check(&os, to.id, .Right, from.id); why == "" do strings.write_byte(&b, 'x')
-						if _, why := pane_split_check(&os, to.id, .Down, from.id); why == "" do strings.write_byte(&b, 'y')
-						strings.write_byte(&b, '"')
+			for tree, i in ([]^Pane_Tree{&os.session_tree, &os.ide}) {
+				active := tree_active(tree)
+				if i == 0 && len(os.panes) + len(os.ide.panes) == 0 do active = os.active_tab
+				uv_u(&b, i == 0 ? `,"active":` : `,"ide":{"active":`, active)
+				uv_u(&b, `,"focused":`, tree.focused_pane)
+				uv_u(&b, `,"zoomed":`, tree.zoomed_pane)
+				uv_s(&b, `,"active_kind":`, uv_tab_kind_of(&os, active))
+				strings.write_string(&b, `,"panes":[`)
+				for p, j in tree.panes {
+					if j > 0 do strings.write_byte(&b, ',')
+					uv_u(&b, `{"id":`, p.id)
+					uv_u(&b, `,"active":`, p.active)
+					uv_s(&b, `,"kind":`, uv_tab_kind_of(&os, p.active)) // what the Desk's root draws it as
+					uv_u(&b, `,"slot":`, u64(max(p.slot, 0)))
+					if len(tree.panes) > 1 do for dir in Pane_Dir {
+						if to := pane_neighbour(&os, p.id, dir); to != 0 do fmt.sbprintf(&b, `,"%s":%d`, enum_wire_name(dir), to)
 					}
 					strings.write_byte(&b, '}')
 				}
-				strings.write_byte(&b, '}')
+				strings.write_byte(&b, ']')
+				// Destination → source pane ID → axis letters. Only the current
+				// session has a tab strip; left/right and up/down each share room.
+				if os.id == current && len(tree.panes) > 0 {
+					strings.write_string(&b, `,"split_axes":{`)
+					for to, i in tree.panes {
+						if i > 0 do strings.write_byte(&b, ',')
+						fmt.sbprintf(&b, `"%d":{{`, to.id)
+						for from, j in tree.panes {
+							if j > 0 do strings.write_byte(&b, ',')
+							fmt.sbprintf(&b, `"%d":"`, from.id)
+							if _, why := pane_split_check(&os, to.id, .Right, from.id); why == "" do strings.write_byte(&b, 'x')
+							if _, why := pane_split_check(&os, to.id, .Down, from.id); why == "" do strings.write_byte(&b, 'y')
+							strings.write_byte(&b, '"')
+						}
+						strings.write_byte(&b, '}')
+					}
+					strings.write_byte(&b, '}')
+				}
+				// the layout tree (W09 D03): a leaf {"pane"}; a split {"split" (set_split's id), "dir"
+				// (right: side by side; down: stacked), "per_mille" and "per_100k" (child a's share), "a", "b"}
+				if tree.root >= 0 && tree.root < len(tree.nodes) {
+					strings.write_string(&b, `,"layout":`)
+					uv_layout(&b, tree, tree.root, 0)
+				}
 			}
-			// the layout tree (W09 D03): a leaf {"pane"}; a split {"split" (set_split's id), "dir"
-			// (right: side by side; down: stacked), "per_mille" and "per_100k" (child a's share), "a", "b"}
-			if os.root >= 0 && os.root < len(os.nodes) {
-				strings.write_string(&b, `,"layout":`)
-				uv_layout(&b, &os, os.root, 0)
-			}
-			strings.write_byte(&b, '}')
+			strings.write_string(&b, "}}")
 		}
 		strings.write_string(&b, "]}")
 	case "files":
@@ -837,7 +845,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if !os.home && !files_ad_hoc(&os) do open += 1
 		}
 		active: u64
-		if cur != nil do if t := session_focused_tab(cur); t != nil do active = t.id
+		if cur != nil do if t := session_focused_tab(cur, s); t != nil do active = t.id
 		uv_u(&b, `{"current_session":`, current)
 		uv_u(&b, `,"active_tab":`, active)
 		// The address and mode counts need no subscription to every session or job update.
@@ -1717,7 +1725,7 @@ uv_tab_kind_of :: proc(os: ^Open_Session, tab: u64) -> string {
 }
 
 @(private = "file")
-uv_layout :: proc(b: ^strings.Builder, os: ^Open_Session, i, depth: int) {
+uv_layout :: proc(b: ^strings.Builder, os: ^Pane_Tree, i, depth: int) {
 	n := os.nodes[i]
 	if n.leaf || depth > PANES_MAX || n.a < 0 || n.a >= len(os.nodes) || n.b < 0 || n.b >= len(os.nodes) {
 		uv_u(b, `{"pane":`, n.pane)

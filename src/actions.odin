@@ -745,12 +745,12 @@ ACTIONS := [?]Action {
 	{id = "split_down", label = "Split pane down", keys = "⇧⌘D", make = proc() -> (core.Command, bool) {return pane_split_action(.Down)}},
 	{id = "close_pane", label = "Close pane (its tabs stay)", keys = "⇧⌘W", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || len(cs.panes) <= 1 do return nil, false
-		return core.Close_Pane{pane = cs.focused_pane}, true
+		if cs == nil || len(core.visible_tree(cs).panes) <= 1 do return nil, false
+		return core.Close_Pane{pane = core.visible_tree(cs).focused_pane}, true
 	}},
 	{id = "equalize_panes", label = "Even out panes", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || len(cs.panes) <= 1 do return nil, false
+		if cs == nil || len(core.visible_tree(cs).panes) <= 1 do return nil, false
 		return core.Equalize_Panes{session = cs.id}, true
 	}},
 	// the focused pane fills the session's pane area, and back (ui_pane_motion.odin)

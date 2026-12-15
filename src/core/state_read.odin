@@ -219,7 +219,7 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 					err = fmt.tprintf("%s: not an object", name)
 					return err
 				}
-				for f in SESSION_PANE_FIELDS do if e := wire_read_field(obj, &p.os, type_info_of(Open_Session), f, a); e != "" {
+				for f in SESSION_PANE_FIELDS do if e := wire_read_field(obj, &p.os.session_tree, type_info_of(Pane_Tree), f, a); e != "" {
 					err = fmt.tprintf("%s.%s", name, e)
 					return err
 				}
@@ -244,8 +244,9 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 		err = "state.full: no sessions section"
 		return err
 	}
+	for &os in fixed.open_sessions do if e := layout_problem(&os.ide); e != "" do return fmt.tprintf("ide:%d: %s", os.id, e)
 	for &p in panes do if !p.gone {
-		if e := layout_problem(&p.os); e != "" {
+		if e := layout_problem(&p.os.session_tree); e != "" {
 			err = fmt.tprintf("panes:%d: %s", p.session, e)
 			return err
 		}
@@ -303,7 +304,8 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 			// open sessions that stay keep their tabs and panes (their own sections carry them)
 			for &ns in fixed.open_sessions do for &old in r.open_sessions do if old.id == ns.id {
 				ns.tabs, old.tabs = old.tabs, {}
-				for f in SESSION_PANE_FIELDS do field_swap(&ns, &old, type_info_of(Open_Session), f)
+				ns.session_tree, old.session_tree = old.session_tree, {}
+				for &np in ns.ide.panes do for op in old.ide.panes do if op.id == np.id do np.rect, np.frame = op.rect, op.frame
 			}
 		}
 		for f in sec.fields do field_swap(r, &fixed, ti, f)
@@ -339,7 +341,7 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 		// a pane that stays keeps the window's own layout (rect, frame: not on the wire) until the
 		// window lays out again: an event handled before then (a click that focused its pane) finds it
 		for &np in p.os.panes do for op in os.panes do if op.id == np.id do np.rect, np.frame = op.rect, op.frame
-		for f in SESSION_PANE_FIELDS do field_swap(os, &p.os, type_info_of(Open_Session), f)
+		os.session_tree, p.os.session_tree = p.os.session_tree, os.session_tree
 		wire_free(&p.os, type_info_of(Open_Session), a)
 	}
 	tab_of := make(map[u64]^Tab, context.temp_allocator)
@@ -380,7 +382,7 @@ replica_session :: proc(r: ^State, id: u64) -> ^Open_Session {
 // Why an open session's layout tree cannot be walked ("" = it can): root and every node's
 // a, b and parent point into nodes (parent -1: the root).
 @(private = "file")
-layout_problem :: proc(os: ^Open_Session) -> string {
+layout_problem :: proc(os: ^Pane_Tree) -> string {
 	n := len(os.nodes)
 	if n == 0 {
 		if os.root != 0 do return "root with no nodes"

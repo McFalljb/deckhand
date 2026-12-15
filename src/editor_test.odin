@@ -123,9 +123,9 @@ document_drop_focus :: proc(t: ^testing.T) {
 	dir := setup()
 	s := core.cur()
 	core.session_panes_init(s)
-	first := s.active_tab
+	first := open(t, write(dir, "first.txt", "first")).tab_id
 	ed := open(t, write(dir, "existing.txt", "one"))
-	r := core.run_command(core.Split_Pane{pane = s.focused_pane, direction = .Right, tab_id = ed.tab_id}, {kind = .UI})
+	r := core.run_command(core.Split_Pane{pane = s.ide.focused_pane, direction = .Right, tab_id = ed.tab_id}, {kind = .UI})
 	if !testing.expect(t, r.ok, r.error) do return
 	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = first}, {kind = .UI}).ok)
 	b: UI_Host_Bridge
@@ -148,7 +148,7 @@ document_drop_focus :: proc(t: ^testing.T) {
 	}
 	args["path"] = json.String(write(dir, "second.txt", "two"))
 	testing.expect_value(t, ui_bridge_native(&b, "drop_open", args), "")
-	testing.expect_value(t, core.cur().focused_pane, r.created_id)
+	testing.expect_value(t, core.cur().ide.focused_pane, r.created_id)
 	testing.expect_value(t, core.active_tab().title, "second.txt")
 }
 

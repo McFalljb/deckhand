@@ -176,13 +176,13 @@ show host
 # -- this Mac's window: each one goes to it as one call, and its answer comes back
 set window here
 > {"type":"browser_open","session":10,"url":"https://x.example/"}
-  ! host call browser_open tab=13 req=66 caller=ui
-  [ui] {"ok":true,"created_id":13}
-  ~ panels:13.# = 0
-  ~ panes:10.panes[0].active = 13
-  ~ sessions.open_sessions[0].active_tab = 13
+  ! host call browser_open tab=14 req=66 caller=ui
+  [ui] {"ok":true,"created_id":14}
+  ~ panels:14.# = 0
+  ~ panes:10.panes[0].active = 14
+  ~ sessions.open_sessions[0].active_tab = 14
   ~ tabs:10.# = 6
-  ~ tabs:10[5] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 13, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:10[5] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 14, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
 > {"type":"browser_navigate","tab_id":102,"url":"https://y.example/"}
   ! host call browser_navigate tab=0 req=67 caller=ui
   [ui] {"ok":true}
@@ -224,14 +224,14 @@ set window here
   ! host call browser_agent_stop tab=0 req=79 caller=ui
   [ui] {"ok":true}
 > {"type":"new_app_tab","session":10,"argv":["/bin/true"]}
-  ! host call new_app_tab tab=14 req=80 caller=ui
-  [ui] {"ok":true,"created_id":14}
-  ~ panels:14.# = 0
-  ~ panes:10.panes[0].active = 14
-  ~ sessions.open_sessions[0].active_tab = 14
+  ! host call new_app_tab tab=15 req=80 caller=ui
+  [ui] {"ok":true,"created_id":15}
+  ~ panels:15.# = 0
+  ~ panes:10.panes[0].active = 15
+  ~ sessions.open_sessions[0].active_tab = 15
   ~ sessions.open_sessions[0].shown_at = <now>
   ~ tabs:10.# = 7
-  ~ tabs:10[6] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 14, kind.app_tab.app_status = "starting", kind.app_tab.argv.# = 1, kind.app_tab.argv[0] = "/bin/true", kind.app_tab.cwd = "/tmp/proj", kind.app_tab.exit_code = -1, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "true", unseen = false, waiting = false}
+  ~ tabs:10[6] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 15, kind.app_tab.app_status = "starting", kind.app_tab.argv.# = 1, kind.app_tab.argv[0] = "/bin/true", kind.app_tab.cwd = "/tmp/proj", kind.app_tab.exit_code = -1, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "true", unseen = false, waiting = false}
 > {"type":"app_restart","tab_id":103}
   ! host call app_restart tab=0 req=81 caller=ui
   [ui] {"ok":true}
@@ -249,14 +249,15 @@ set window here
   ! host call app_inspect tab=0 req=85 caller=ui
   [ui] {"ok":true}
 > {"type":"open_file","path":"$HOME/new.txt","session":10}
-  ! host call open_file tab=15 req=86 caller=ui
-  [ui] {"ok":true,"created_id":15}
-  ~ panels:15.# = 0
-  ~ panes:10.panes[0].active = 15
-  ~ sessions.open_sessions[0].active_tab = 15
+  ! host call open_file tab=16 req=86 caller=ui
+  [ui] {"ok":true,"created_id":16}
+  ~ panels:16.# = 0
+  ~ sessions.open_sessions[0].active_tab = 16
+  ~ sessions.open_sessions[0].ide.panes[0].active = 16
   ~ sessions.open_sessions[0].shown_at = <now> (changed)
   ~ tabs:10.# = 8
-  ~ tabs:10[7] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 15, kind.editor_tab.path = "$HOME/new.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "file", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "new.txt", unseen = false, waiting = false}
+  ~ tabs:10[7] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 16, kind.editor_tab.path = "$HOME/new.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "file", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "new.txt", unseen = false, waiting = false}
+  ~ view.layout.left_tab = "files"
 > {"type":"editor_state","tab_id":104}
   ! host call editor_state tab=0 req=87 caller=ui
   [ui] {"ok":true}
@@ -270,14 +271,14 @@ set window here
   ! host call set_wrap tab=0 req=90 caller=ui
   [ui] {"ok":true}
 > {"type":"markdown_open","path":"$HOME/new.md","session":10}
-  ! host call markdown_open tab=16 req=91 caller=ui
-  [ui] {"ok":true,"created_id":16}
-  ~ panels:16.# = 0
-  ~ panes:10.panes[0].active = 16
-  ~ sessions.open_sessions[0].active_tab = 16
+  ! host call markdown_open tab=17 req=91 caller=ui
+  [ui] {"ok":true,"created_id":17}
+  ~ panels:17.# = 0
+  ~ sessions.open_sessions[0].active_tab = 17
+  ~ sessions.open_sessions[0].ide.panes[0].active = 17
   ~ sessions.open_sessions[0].shown_at = <now> (changed)
   ~ tabs:10.# = 9
-  ~ tabs:10[8] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 16, kind.markdown_tab.path = "$HOME/new.md", kind.markdown_tab.source = false, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "new.md", unseen = false, waiting = false}
+  ~ tabs:10[8] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 17, kind.markdown_tab.path = "$HOME/new.md", kind.markdown_tab.source = false, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "new.md", unseen = false, waiting = false}
 > {"type":"markdown_view","tab_id":105,"source":true}
   ! host call markdown_view tab=0 req=92 caller=ui
   [ui] {"ok":true}
@@ -286,13 +287,14 @@ set window here
   ! host call markdown_scroll tab=0 req=93 caller=ui
   [ui] {"ok":true}
 > {"type":"terminal_link","tab_id":101,"url":"https://z.example/"}
-  ! host call terminal_link tab=17 req=94 caller=ui
-  [ui] {"ok":true,"created_id":17}
-  ~ panels:17.# = 0
-  ~ panes:10.panes[0].active = 17
-  ~ sessions.open_sessions[0].active_tab = 17
+  ! host call terminal_link tab=18 req=94 caller=ui
+  [ui] {"ok":true,"created_id":18}
+  ~ panels:18.# = 0
+  ~ panes:10.panes[0].active = 18
+  ~ sessions.open_sessions[0].active_tab = 18
   ~ tabs:10.# = 10
-  ~ tabs:10[9] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 17, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://z.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:10[9] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 18, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://z.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ view.layout.left_tab = "sessions"
 show host
   waiting=0 answers=0
 
@@ -303,14 +305,14 @@ set current_session 20
   ~ sessions.current_session = 20
 as panel:101
 > {"type":"browser_open","url":"https://user:pw@x.example/p"}
-  ! host call browser_open tab=18 req=95 caller=panel
-  [panel:101] {"ok":true,"created_id":18}
-  ~ panels:18.# = 0
+  ! host call browser_open tab=19 req=95 caller=panel
+  [panel:101] {"ok":true,"created_id":19}
+  ~ panels:19.# = 0
   ~ tabs:10.# = 11
-  ~ tabs:10[10] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 18, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/p", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:10[10] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 19, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/p", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
 set host refuse
 > {"type":"browser_open","url":"https://x.example/q"}
-  ! host call browser_open tab=19 req=96 caller=panel
+  ! host call browser_open tab=20 req=96 caller=panel
   [panel:101] {"ok":false,"error":"the window says no"}
 > {"type":"browser_navigate","tab_id":102,"url":"https://moved.example/"}
   ! host call browser_navigate tab=0 req=97 caller=panel
@@ -326,15 +328,15 @@ set host ok
   [panel:101] {"ok":false,"error":"file: addresses are opened by the user only"}
 as ui
 > {"type":"new_app_tab","session":10,"argv":["/bin/true"],"title":"t"}
-  ! host call new_app_tab tab=20 req=101 caller=ui
-  [ui] {"ok":true,"created_id":20}
-  ~ panels:20.# = 0
-  ~ panes:10.panes[0].active = 20
+  ! host call new_app_tab tab=21 req=101 caller=ui
+  [ui] {"ok":true,"created_id":21}
+  ~ panels:21.# = 0
+  ~ panes:10.panes[0].active = 21
   ~ sessions.current_session = 10
-  ~ sessions.open_sessions[0].active_tab = 20
+  ~ sessions.open_sessions[0].active_tab = 21
   ~ sessions.open_sessions[0].shown_at = <now> (changed)
   ~ tabs:10.# = 12
-  ~ tabs:10[11] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 20, kind.app_tab.app_status = "starting", kind.app_tab.argv.# = 1, kind.app_tab.argv[0] = "/bin/true", kind.app_tab.cwd = "/tmp/proj", kind.app_tab.exit_code = -1, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "t", unseen = false, waiting = false}
+  ~ tabs:10[11] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 21, kind.app_tab.app_status = "starting", kind.app_tab.argv.# = 1, kind.app_tab.argv[0] = "/bin/true", kind.app_tab.cwd = "/tmp/proj", kind.app_tab.exit_code = -1, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "t", unseen = false, waiting = false}
 
 # -- late answers (the window does not answer at once): pending, then finished with the record;
 # never answered: timeout at the deadline; answered pending: the window's finished ends it, one
@@ -342,15 +344,15 @@ as ui
 set host silent
 as script
 > {"type":"browser_open","session":10,"url":"https://late.example/"}
-  ! host call browser_open tab=21 req=102 caller=script
+  ! host call browser_open tab=22 req=102 caller=script
   [script] {"ok":true,"pending":true}
 set answer
-  ! finished req=102 {"ok":true,"created_id":21}
-  ~ panels:21.# = 0
-  ~ panes:10.panes[0].active = 21
-  ~ sessions.open_sessions[0].active_tab = 21
+  ! finished req=102 {"ok":true,"created_id":22}
+  ~ panels:22.# = 0
+  ~ panes:10.panes[0].active = 22
+  ~ sessions.open_sessions[0].active_tab = 22
   ~ tabs:10.# = 13
-  ~ tabs:10[12] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 21, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://late.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:10[12] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 22, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://late.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
 > {"type":"browser_reload","tab_id":102}
   ! host call browser_reload tab=0 req=103 caller=script
   [script] {"ok":true,"pending":true}
@@ -467,9 +469,9 @@ as ui
 as control
 > {"type":"close_tab","tab_id":102}
   ! window parked "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running." by_user
-  [control] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.","by":"user","id":22}}
+  [control] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.","by":"user","id":23}}
   ~ confirmations.pending_confirmations.# = 1
-  ~ confirmations.pending_confirmations[0] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "control", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 102, command.type = "close_tab", id = 22, key = "", summary = "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.", token = "<token#1>"}
+  ~ confirmations.pending_confirmations[0] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "control", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 102, command.type = "close_tab", id = 23, key = "", summary = "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.", token = "<token#1>"}
 set as_host {"close_tab":{"tab_id":102,"confirm":"$token"}}
   $token = "<token#1>"
   [tab_host] {"ok":false,"error":"not allowed for this caller"}
@@ -477,13 +479,13 @@ as ui
 > {"type":"set_confirm_policy","caller":"tab_host","class":"tab_close","mode":"auto"}
   [ui] {"ok":false,"error":"ui, internal, tab_host and mod callers have fixed policies"}
 set as_host {"browser_popup_open":{"opener":202,"url":"https://pop.example/"}}
-  ! window View_Open tab_id=23 kind=Browser_Tab{url = "https://pop.example/", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
-  [tab_host] {"ok":true,"created_id":23}
-  ~ panels:23.# = 0
-  ~ panes:20.panes[0].active = 23
-  ~ sessions.open_sessions[1].active_tab = 23
+  ! window View_Open tab_id=24 kind=Browser_Tab{url = "https://pop.example/", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
+  [tab_host] {"ok":true,"created_id":24}
+  ~ panels:24.# = 0
+  ~ panes:20.panes[0].active = 24
+  ~ sessions.open_sessions[1].active_tab = 24
   ~ tabs:20.# = 3
-  ~ tabs:20[2] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 23, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:20[2] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 24, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 3, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
 set as_host {"browser_popup_open":{"opener":101,"url":"https://pop.example/"}}
   [tab_host] {"ok":false,"error":"not a browser tab"}
 set window send {"v":1,"type":"tab_host.event","id":"e1","now":true,"command":{"set_theme":{"name":"warm"}}}
@@ -521,22 +523,22 @@ set host ok
 set as_host {"browser_popup_open":{"opener":202,"url":"file:///etc/passwd"}}
   [tab_host] {"ok":false,"error":"file: addresses open from a file: page only"}
 set as_host {"browser_popup_open":{"opener":202,"url":"https://pop.example/"}}
-  ! window View_Open tab_id=24 kind=Browser_Tab{url = "https://pop.example/", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
-  [tab_host] {"ok":true,"created_id":24}
-  ~ panels:24.# = 0
-  ~ panes:20.panes[0].active = 24
-  ~ sessions.open_sessions[1].active_tab = 24
-  ~ tabs:20.# = 4
-  ~ tabs:20[3] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 24, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
-fixture tab 106 session=10 kind=browser url=file:///tmp/a.html
-set as_host {"browser_popup_open":{"opener":106,"url":"file:///tmp/b.html"}}
-  ! window View_Open tab_id=25 kind=Browser_Tab{url = "file:///tmp/b.html", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
+  ! window View_Open tab_id=25 kind=Browser_Tab{url = "https://pop.example/", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
   [tab_host] {"ok":true,"created_id":25}
   ~ panels:25.# = 0
-  ~ panes:10.panes[0].active = 25
-  ~ sessions.open_sessions[0].active_tab = 25
+  ~ panes:20.panes[0].active = 25
+  ~ sessions.open_sessions[1].active_tab = 25
+  ~ tabs:20.# = 4
+  ~ tabs:20[3] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 25, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 3, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+fixture tab 106 session=10 kind=browser url=file:///tmp/a.html
+set as_host {"browser_popup_open":{"opener":106,"url":"file:///tmp/b.html"}}
+  ! window View_Open tab_id=26 kind=Browser_Tab{url = "file:///tmp/b.html", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
+  [tab_host] {"ok":true,"created_id":26}
+  ~ panels:26.# = 0
+  ~ panes:10.panes[0].active = 26
+  ~ sessions.open_sessions[0].active_tab = 26
   ~ tabs:10.# = 15
-  ~ tabs:10[14] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 25, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "file:///tmp/b.html", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:10[14] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 26, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "file:///tmp/b.html", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
 
 # -- open_file in the background (the window's Settings page over alpha: no current session,
 # alpha shown before): the new tab in alpha's focused pane, shown there, the screen unmoved; an
@@ -551,16 +553,15 @@ set current_session 0
 set shown_before 10
   ~ sessions.shown_before = 10
 > {"type":"open_file","path":"$HOME/other.txt","session":10,"background":true}
-  ! host call open_file tab=26 req=132 caller=ui
-  [ui] {"ok":true,"created_id":26}
-  ~ panels:26.# = 0
-  ~ panes:10.panes[0].active = 26
-  ~ sessions.open_sessions[0].active_tab = 26
+  ! host call open_file tab=27 req=132 caller=ui
+  [ui] {"ok":true,"created_id":27}
+  ~ panels:27.# = 0
+  ~ sessions.open_sessions[0].active_tab = 27
+  ~ sessions.open_sessions[0].ide.panes[0].active = 27
   ~ tabs:10.# = 16
-  ~ tabs:10[15] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 26, kind.editor_tab.path = "$HOME/other.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "file", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "other.txt", unseen = false, waiting = false}
+  ~ tabs:10[15] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 27, kind.editor_tab.path = "$HOME/other.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "file", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "other.txt", unseen = false, waiting = false}
 > {"type":"focus_tab","tab_id":101}
   [ui] {"ok":true}
-  ~ panes:10.panes[0].active = 101
   ~ sessions.current_session = 10
   ~ sessions.open_sessions[0].active_tab = 101
   ~ sessions.open_sessions[0].shown_at = <now> (changed)
@@ -570,14 +571,14 @@ set current_session 0
 set shown_before 10
   ~ sessions.shown_before = 10
 > {"type":"open_file","path":"$HOME/other.txt","session":10,"background":true}
-  [ui] {"ok":true,"created_id":26}
-  ~ panes:10.panes[0].active = 26
-  ~ sessions.open_sessions[0].active_tab = 26
+  [ui] {"ok":true,"created_id":27}
+  ~ sessions.open_sessions[0].active_tab = 27
 > {"type":"open_file","path":"$HOME/other.txt","session":10}
-  [ui] {"ok":true,"created_id":26}
+  [ui] {"ok":true,"created_id":27}
   ~ sessions.current_session = 10
   ~ sessions.open_sessions[0].shown_at = <now> (changed)
   ~ sessions.shown_before = 0
+  ~ view.layout.left_tab = "files"
 
 # -- the core's checks inside the commands: a pi tab opens browser tabs in its own session only,
 # and drives only browser tabs; a control caller names the session
@@ -592,11 +593,11 @@ as control
 > {"type":"browser_open","url":"https://x.example/"}
   [control] {"ok":false,"error":"session is needed (which session the browser tab belongs to)"}
 > {"type":"browser_open","session":20,"url":"https://x.example/"}
-  ! host call browser_open tab=27 req=140 caller=control
-  [control] {"ok":true,"created_id":27}
-  ~ panels:27.# = 0
+  ! host call browser_open tab=28 req=140 caller=control
+  [control] {"ok":true,"created_id":28}
+  ~ panels:28.# = 0
   ~ tabs:20.# = 5
-  ~ tabs:20[4] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 27, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:20[4] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 28, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 3, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
 
 # -- Home (Atlas's session): a caller outside it opens and drives nothing there; its own pi tab and
 # the user may
@@ -616,23 +617,23 @@ as panel:101
   [panel:101] {"ok":false,"error":"only the user shows or acts on Atlas"}
 as panel:301
 > {"type":"browser_open","url":"https://x.example/"}
-  ! host call browser_open tab=29 req=144 caller=panel
-  [panel:301] {"ok":true,"created_id":29}
-  ~ panels:29.# = 0
+  ! host call browser_open tab=30 req=144 caller=panel
+  [panel:301] {"ok":true,"created_id":30}
+  ~ panels:30.# = 0
   ~ tabs:30.# = 3
-  ~ tabs:30[2] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 29, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 28, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:30[2] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 30, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 29, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
 > {"type":"browser_reload","tab_id":302}
   ! host call browser_reload tab=0 req=145 caller=panel
   [panel:301] {"ok":true}
 as ui
 > {"type":"browser_open","session":30,"url":"https://x.example/"}
-  ! host call browser_open tab=30 req=146 caller=ui
-  [ui] {"ok":true,"created_id":30}
-  ~ panels:30.# = 0
-  ~ panes:30.panes[0].active = 30
-  ~ sessions.open_sessions[2].active_tab = 30
+  ! host call browser_open tab=31 req=146 caller=ui
+  [ui] {"ok":true,"created_id":31}
+  ~ panels:31.# = 0
+  ~ panes:30.panes[0].active = 31
+  ~ sessions.open_sessions[2].active_tab = 31
   ~ tabs:30.# = 4
-  ~ tabs:30[3] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 30, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 28, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:30[3] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 31, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 29, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
 
 # -- the browser bar's commands: back and forward only with history, the popup bar only with a
 # blocked popup (opened in the opener's session, or just closed), the rest go to the window
@@ -656,14 +657,15 @@ set as_host {"browser_update":{"tab_id":102,"what":["nav","blocked"],"can_back":
   ! host call browser_forward tab=0 req=153 caller=ui
   [ui] {"ok":true}
 > {"type":"browser_popup","tab_id":102,"open":true}
-  ! host call browser_popup tab=31 req=154 caller=ui
-  [ui] {"ok":true,"created_id":31}
-  ~ panels:31.# = 0
-  ~ panes:10.panes[0].active = 31
-  ~ sessions.open_sessions[0].active_tab = 31
+  ! host call browser_popup tab=32 req=154 caller=ui
+  [ui] {"ok":true,"created_id":32}
+  ~ panels:32.# = 0
+  ~ panes:10.panes[0].active = 32
+  ~ sessions.open_sessions[0].active_tab = 32
   ~ tabs:10.# = 17
-  ~ tabs:10[16] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 31, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:10[16] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 32, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
   ~ tabs:10[1].kind.browser_tab.blocked_popup = ""
+  ~ view.layout.left_tab = "sessions"
 set as_host {"browser_update":{"tab_id":102,"what":["blocked"],"blocked":"https://pop2.example/"}}
   [tab_host] {"ok":true}
   ~ tabs:10[1].kind.browser_tab.blocked_popup = "https://pop2.example/"
@@ -706,16 +708,17 @@ set as_host {"browser_update":{"tab_id":102,"what":["blocked"],"blocked":"https:
 # keep_buffer goes to the window
 as ui
 > {"type":"diff_file","tab_id":104,"against":"head"}
-  ! host call diff_file tab=32 req=167 caller=ui
-  [ui] {"ok":true,"created_id":32}
-  ~ panels:32.# = 0
-  ~ panes:10.panes[0].active = 32
-  ~ sessions.open_sessions[0].active_tab = 32
+  ! host call diff_file tab=33 req=167 caller=ui
+  [ui] {"ok":true,"created_id":33}
+  ~ panels:33.# = 0
+  ~ sessions.open_sessions[0].active_tab = 33
+  ~ sessions.open_sessions[0].ide.panes[0].active = 33
   ~ tabs:10.# = 18
-  ~ tabs:10[17] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 32, kind.editor_tab.path = "/tmp/x.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "diff_head", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "x.txt ↔ HEAD", unseen = false, waiting = false}
+  ~ tabs:10[17] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 33, kind.editor_tab.path = "/tmp/x.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "diff_head", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "x.txt ↔ HEAD", unseen = false, waiting = false}
+  ~ view.layout.left_tab = "files"
 > {"type":"diff_file","tab_id":104,"against":"head"}
-  ! host call diff_file tab=32 req=168 caller=ui
-  [ui] {"ok":true,"created_id":32}
+  ! host call diff_file tab=33 req=168 caller=ui
+  [ui] {"ok":true,"created_id":33}
 > {"type":"diff_file","tab_id":104,"against":"file"}
   [ui] {"ok":false,"error":"against: head or disk"}
 > {"type":"reload_file","tab_id":104}
@@ -724,9 +727,9 @@ as ui
 as script
 > {"type":"reload_file","tab_id":104}
   ! window parked "A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?" by_user
-  [script] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?","by":"user","id":33}}
+  [script] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?","by":"user","id":34}}
   ~ confirmations.pending_confirmations.# = 2
-  ~ confirmations.pending_confirmations[1] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "script", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 104, command.type = "reload_file", id = 33, key = "", summary = "A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?", token = "<token#2>"}
+  ~ confirmations.pending_confirmations[1] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "script", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 104, command.type = "reload_file", id = 34, key = "", summary = "A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?", token = "<token#2>"}
 > {"type":"keep_buffer","tab_id":104}
   ! host call keep_buffer tab=0 req=172 caller=script
   [script] {"ok":true}
@@ -741,9 +744,9 @@ fixture tab 108 session=10 kind=app
   ~ settings.settings.confirm_close.app = "always"
 > {"type":"app_close","tab_id":107}
   ! window parked "Close \"tab 107\" in /tmp/proj · alpha? Its process is still running."
-  [ui] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"token":"<token#3>","summary":"Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.","by":"caller","id":34}}
+  [ui] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"token":"<token#3>","summary":"Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.","by":"caller","id":35}}
   ~ confirmations.pending_confirmations.# = 3
-  ~ confirmations.pending_confirmations[2] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "ui", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 107, command.type = "close_tab", id = 34, key = "", summary = "Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.", token = "<token#3>"}
+  ~ confirmations.pending_confirmations[2] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "ui", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 107, command.type = "close_tab", id = 35, key = "", summary = "Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.", token = "<token#3>"}
 > {"type":"app_close","tab_id":107,"confirm":$last(token)}
   $last(token) = "<token#3>"
   ! window View_Drop tab_id=107

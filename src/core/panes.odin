@@ -4,20 +4,15 @@ import "core:fmt"
 
 // Panes: an open session's tabs side by side (docs/plans/split-panes.md).
 //
-// Each open session has a binary layout tree (Open_Session.nodes, nodes[root]) whose leaves are
-// its panes (Open_Session.panes). A pane shows one of its tabs (Pane.active); a tab knows its
-// pane (Tab.pane), so a pane's strip is s.tabs filtered by pane and every loop over s.tabs still
-// sees every tab. One pane is focused (Open_Session.focused_pane): its active tab is the one
-// active_tab(), key_tab(), every action and every tick that means "the keyboard's tab" use, and
-// s.active_tab mirrors it for the snapshot and the many readers of that field.
+// Each session owns two binary layout trees. A pane shows one tab (Pane.active);
+// Tab.pane identifies its leaf and pane ids are unique across both trees. The
+// device's mode chooses which focused pane has the keyboard, never which tree
+// owns a tab. The session's flat tabs array still owns every tab exactly once.
 //
 // Two words, two helpers, nothing implicit:
 //   - focused (tab_focused): the focused pane's active tab of the current session;
 //   - on screen (tab_on_screen): the active tab of any pane of the current session.
 // Ticks loop over tabs and ask one of them. With one pane they are the same tab.
-//
-// For now every session has exactly one pane and no command splits it: the tree operations
-// below are complete and tested, the commands, layout and keys come later (the plan's P2).
 //
 // All writes go through these helpers: session_panes_init (a new session), session_show_tab
 // (a tab comes to the front), pane_add_tab (a new tab), pane_tab_gone (a tab closed),
@@ -28,8 +23,57 @@ import "core:fmt"
 // being built) reads as one implicit pane holding every tab, its active tab s.active_tab; its
 // first write gives it its real pane.
 
-PANES_MAX :: 8 // panes per session
+PANES_MAX :: 8 // panes per tree
 RATIO_MIN :: 0.05 // a split's share of either child, at least
+
+Pane_Tree :: struct {
+	panes: [dynamic]Pane,
+	nodes: [dynamic]Layout_Node,
+	root: int,
+	focused_pane: u64,
+	pane_mru: [dynamic]u64,
+	zoomed_pane: u64,
+}
+
+ide_kind :: proc(kind: Tab_Kind) -> bool {
+	switch _ in kind {
+	case Editor_Tab, Markdown_Tab, Changes_Tab: return true
+	case Pi_Tab, Claude_Tab, Shell_Tab, Browser_Tab, App_Tab, Atlas_View_Tab: return false
+	}
+	return false
+}
+
+tree_for_set :: proc(s: ^Open_Session, ide: bool) -> ^Pane_Tree {
+	if s == nil do return nil
+	return ide ? &s.ide : &s.session_tree
+}
+
+visible_tree :: proc(s: ^Open_Session, desk: ^State = nil) -> ^Pane_Tree {
+	if s == nil do return nil
+	// A background session keeps the set it last focused. The current
+	// device's mode must never redirect a background agent's open.
+	ide := s.agent == .Files || s.active_tab != 0 && s.active_tab == tree_active(&s.ide)
+	view := desk != nil ? desk : &state
+	if s.id == view.current_session && (view.layout.left_tab == .Files || view.layout.left_tab == .Sessions) do ide = view.layout.left_tab == .Files
+	return tree_for_set(s, s.machine == 0 && ide)
+}
+
+tree_for_pane :: proc(s: ^Open_Session, id: u64) -> ^Pane_Tree {
+	if s == nil do return nil
+	for tree in ([]^Pane_Tree{&s.session_tree, &s.ide}) do if tree_pane(tree, id) != nil do return tree
+	return nil
+}
+
+tree_pane :: proc(tree: ^Pane_Tree, id: u64) -> ^Pane {
+	if tree != nil do for &p in tree.panes do if p.id == id do return &p
+	return nil
+}
+
+tree_active :: proc(tree: ^Pane_Tree) -> u64 {
+	if tree == nil do return 0
+	if p := tree_pane(tree, tree.focused_pane); p != nil do return p.active
+	return len(tree.panes) > 0 ? tree.panes[0].active : 0
+}
 
 Pane :: struct {
 	id:     u64, // new_id(); runtime only
@@ -72,17 +116,19 @@ Layout_Node :: struct {
 
 session_pane :: proc(s: ^Open_Session, id: u64) -> ^Pane {
 	if s == nil do return nil
-	for &p in s.panes do if p.id == id do return &p
-	return nil
+	if p := tree_pane(&s.session_tree, id); p != nil do return p
+	return tree_pane(&s.ide, id)
 }
 
 // The session's focused pane (nil: no session). A session with no panes yet gets its implicit
 // one (id 0, slot 0, showing s.active_tab): a copy, only for reading.
-session_focused_pane :: proc(s: ^Open_Session) -> ^Pane {
+session_focused_pane :: proc(s: ^Open_Session, desk: ^State = nil) -> ^Pane {
 	if s == nil do return nil
-	if p := session_pane(s, s.focused_pane); p != nil do return p
-	if len(s.panes) > 0 do return &s.panes[0]
-	implicit_pane = Pane{active = s.active_tab}
+	tree := visible_tree(s, desk)
+	if p := tree_pane(tree, tree.focused_pane); p != nil do return p
+	if len(tree.panes) > 0 do return &tree.panes[0]
+	implicit_pane = Pane{}
+	if len(s.panes) + len(s.ide.panes) == 0 do implicit_pane.active = s.active_tab
 	return &implicit_pane
 }
 
@@ -100,15 +146,15 @@ pane_of_tab :: proc(s: ^Open_Session, tab_id: u64) -> ^Pane {
 }
 
 // The id of the tab the session's focused pane shows (0 = none).
-session_focused_id :: proc(s: ^Open_Session) -> u64 {
+session_focused_id :: proc(s: ^Open_Session, desk: ^State = nil) -> u64 {
 	if s == nil do return 0
-	if p := session_focused_pane(s); p != nil do return p.active
+	if p := session_focused_pane(s, desk); p != nil do return p.active
 	return s.active_tab // no panes yet: the one implicit pane
 }
 
 // The session's focused tab, or nil.
-session_focused_tab :: proc(s: ^Open_Session) -> ^Tab {
-	id := session_focused_id(s)
+session_focused_tab :: proc(s: ^Open_Session, desk: ^State = nil) -> ^Tab {
+	id := session_focused_id(s, desk)
 	if id == 0 do return nil
 	for &t in s.tabs do if t.id == id do return &t
 	return nil
@@ -118,8 +164,8 @@ session_focused_tab :: proc(s: ^Open_Session) -> ^Tab {
 // another pane's zoom hides.
 session_tab_shown :: proc(s: ^Open_Session, tab_id: u64) -> bool {
 	if s == nil || tab_id == 0 do return false
-	if len(s.panes) == 0 do return s.active_tab == tab_id
-	for p in s.panes do if p.active == tab_id do return !pane_zoom_hidden(s, p.id) // every pane's: pages and apps too (live in every pane)
+	if len(s.panes) + len(s.ide.panes) == 0 do return s.active_tab == tab_id
+	for p in visible_tree(s).panes do if p.active == tab_id do return !pane_zoom_hidden(s, p.id) // every pane's: pages and apps too (live in every pane)
 	return false
 }
 
@@ -131,16 +177,17 @@ session_tab_shown :: proc(s: ^Open_Session, tab_id: u64) -> bool {
 // moves to another pane (pane_focus).
 
 // The session's zoomed pane (0: none): one of its panes, while it has more than one.
-session_zoomed :: proc(s: ^Open_Session) -> u64 {
+session_zoomed :: proc(os: ^Open_Session) -> u64 {
+	s := visible_tree(os)
 	if s == nil || s.zoomed_pane == 0 || len(s.panes) <= 1 do return 0
-	if session_pane(s, s.zoomed_pane) == nil do return 0
+	if tree_pane(s, s.zoomed_pane) == nil do return 0
 	return s.zoomed_pane
 }
 
 // The zoom ends (pane_focus, pane_split, pane_remove, zoom_pane false): every pane is drawn
 // again. True when one was zoomed: the caller marks what shows now seen (pane_zoom_seen) once
 // the tree is as it will be.
-pane_zoom_end :: proc(s: ^Open_Session) -> bool {
+pane_zoom_end :: proc(s: ^Pane_Tree) -> bool {
 	was := s.zoomed_pane != 0
 	s.zoomed_pane = 0
 	return was
@@ -192,11 +239,16 @@ pane_changes :: proc(p: ^Pane) -> ^Changes_View {
 	return changes_view(t.id)
 }
 
-// The ids of pane p's tabs in strip order (p nil or implicit: every tab of s). Temp-allocated.
+// The ids in strip order (p nil or implicit: every tab of the visible set). Temp-allocated.
 pane_strip :: proc(s: ^Open_Session, p: ^Pane) -> []u64 {
 	out := make([dynamic]u64, context.temp_allocator)
 	if s == nil do return out[:]
-	for t in s.tabs do if p == nil || p.id == 0 || t.pane == p.id do append(&out, t.id)
+	for t in s.tabs {
+		if p == nil || p.id == 0 {
+			if s.machine == 0 && tree_for_set(s, ide_kind(t.kind)) != visible_tree(s) do continue
+		} else if t.pane != p.id do continue
+		append(&out, t.id)
+	}
 	return out[:]
 }
 
@@ -209,37 +261,61 @@ pane_tab_count :: proc(s: ^Open_Session, pane_id: u64) -> int {
 
 // ---- writing ----
 
-// Gives a session its one pane, holding every tab, showing s.active_tab (else its first tab).
-// Every session made gets it (open_new_session, Restore_Session, Home, Claude's); a session that
-// already has panes keeps them.
+// The first tab in a set gives it a leaf. An empty IDE has no pane, so it
+// cannot inherit the Session keyboard target or accidentally start a shell.
+tree_init :: proc(tree: ^Pane_Tree) {
+	if len(tree.panes) != 0 do return
+	id := new_id()
+	append(&tree.panes, Pane{id = id})
+	append(&tree.nodes, Layout_Node{id = id, leaf = true, pane = id, parent = -1})
+	tree.focused_pane = id
+	append(&tree.pane_mru, id)
+}
+
 session_panes_init :: proc(s: ^Open_Session) {
-	if len(s.panes) > 0 do return
-	p := Pane{id = new_id(), active = s.active_tab}
-	if p.active == 0 && len(s.tabs) > 0 do p.active = s.tabs[0].id
-	append(&s.panes, p)
-	clear(&s.nodes)
-	append(&s.nodes, Layout_Node{id = p.id, leaf = true, pane = p.id, parent = -1})
-	s.root = 0
-	s.focused_pane = p.id
-	clear(&s.pane_mru)
-	append(&s.pane_mru, p.id)
-	for &t in s.tabs do t.pane = p.id
-	s.active_tab = p.active
+	if len(s.panes) + len(s.ide.panes) > 0 do return
+	if len(s.tabs) == 0 && s.agent != .Files do tree_init(&s.session_tree)
+	for &t in s.tabs {
+		tree := tree_for_set(s, ide_kind(t.kind))
+		tree_init(tree)
+		t.pane = tree.focused_pane
+		if tree.panes[0].active == 0 || t.id == s.active_tab do tree.panes[0].active = t.id
+	}
+	mirror_sync(s)
 }
 
-// Frees a session's panes (close_session).
+tree_free :: proc(tree: ^Pane_Tree) {
+	delete(tree.panes)
+	delete(tree.nodes)
+	delete(tree.pane_mru)
+	tree^ = {}
+}
+
 session_panes_free :: proc(s: ^Open_Session) {
-	delete(s.panes)
-	delete(s.nodes)
-	delete(s.pane_mru)
-	s.panes, s.nodes, s.pane_mru = {}, {}, {}
-	s.focused_pane, s.root, s.zoomed_pane = 0, 0, 0
+	tree_free(&s.session_tree)
+	tree_free(&s.ide)
 }
 
-// Keeps s.active_tab equal to the focused pane's active tab.
-@(private = "file")
+// Only the legacy active_tab mirror is device-relative. Never exchange trees.
 mirror_sync :: proc(s: ^Open_Session) {
-	if p := session_focused_pane(s); p != nil do s.active_tab = p.active
+	if s == nil || len(s.panes) + len(s.ide.panes) == 0 do return
+	s.active_tab = tree_active(visible_tree(s))
+}
+
+// Choose the device's canvas only after the foreground focus was allowed.
+// Background opens and restore select a leaf without navigating the user.
+reveal_tab_set :: proc(s: ^Open_Session, ide: bool) {
+	if s == nil || s.id != state.current_session do return
+	state.layout.left_tab = ide ? .Files : .Sessions
+	mirror_sync(s)
+}
+
+// Explorer insert/drop and project harness information address the Session
+// selection even when the device is looking at the IDE.
+session_work_tab :: proc(s: ^Open_Session) -> ^Tab {
+	if s == nil do return nil
+	if len(s.panes) + len(s.ide.panes) == 0 do return session_focused_tab(s)
+	return pane_tab(s, tree_pane(&s.session_tree, s.focused_pane))
 }
 
 // Tab `tab_id` comes to the front of its pane; focus: its pane is focused too (the tab gets the
@@ -250,7 +326,10 @@ session_show_tab :: proc(s: ^Open_Session, tab_id: u64, focus := true) {
 	p := pane_adopt(s, tab_id)
 	if p == nil do return
 	p.active = tab_id
-	if focus do pane_focus(s, p.id)
+	if focus {
+		if s.id != state.current_session do s.active_tab = tab_id
+		pane_focus(s, p.id)
+	}
 	mirror_sync(s)
 }
 
@@ -259,9 +338,11 @@ session_show_tab :: proc(s: ^Open_Session, tab_id: u64, focus := true) {
 // shown tab (what the mirror said). nil: no such tab, or s has no panes.
 pane_adopt :: proc(s: ^Open_Session, tab_id: u64) -> ^Pane {
 	if p := pane_of_tab(s, tab_id); p != nil do return p
-	fp := session_pane(s, s.focused_pane)
-	if fp == nil do return nil
 	for &t in s.tabs do if t.id == tab_id {
+		tree := tree_for_set(s, ide_kind(t.kind))
+		tree_init(tree)
+		fp := tree_pane(tree, tree.focused_pane)
+		if fp == nil do return nil
 		t.pane = fp.id
 		if s.active_tab == tab_id do fp.active = tab_id
 		return fp
@@ -271,15 +352,16 @@ pane_adopt :: proc(s: ^Open_Session, tab_id: u64) -> ^Pane {
 
 // Pane `pane_id` gets the keyboard (most recent in pane_mru).
 pane_focus :: proc(s: ^Open_Session, pane_id: u64) {
-	if session_pane(s, pane_id) == nil do return
-	ended := s.zoomed_pane != pane_id && pane_zoom_end(s) // the keyboard leaves the zoomed pane: the layout comes back
+	tree := tree_for_pane(s, pane_id)
+	if tree == nil do return
+	ended := tree.zoomed_pane != pane_id && pane_zoom_end(tree) // the keyboard leaves the zoomed pane: the layout comes back
 	defer if ended do pane_zoom_seen(s)
-	s.focused_pane = pane_id
-	for id, i in s.pane_mru do if id == pane_id {
-		ordered_remove(&s.pane_mru, i)
+	tree.focused_pane = pane_id
+	for id, i in tree.pane_mru do if id == pane_id {
+		ordered_remove(&tree.pane_mru, i)
 		break
 	}
-	append(&s.pane_mru, pane_id)
+	append(&tree.pane_mru, pane_id)
 	mirror_sync(s)
 }
 
@@ -301,6 +383,8 @@ open_pane :: proc(s: ^Open_Session, caller: Caller) -> u64 {
 pane_add_tab :: proc(s: ^Open_Session, tab: Tab, pane: u64 = 0, after: u64 = 0) -> ^Tab {
 	session_panes_init(s)
 	t := tab
+	tree := tree_for_set(s, ide_kind(t.kind))
+	tree_init(tree)
 	at := len(s.tabs)
 	t.pane = pane
 	if after != 0 do for o, i in s.tabs do if o.id == after {
@@ -308,10 +392,8 @@ pane_add_tab :: proc(s: ^Open_Session, tab: Tab, pane: u64 = 0, after: u64 = 0) 
 		t.pane = o.pane
 		break
 	}
-	if session_pane(s, t.pane) == nil {
-		fp := session_focused_pane(s)
-		t.pane = fp != nil ? fp.id : 0
-	}
+	if tree_pane(tree, t.pane) == nil do t.pane = tree.focused_pane
+	assert(tree_pane(tree, t.pane) != nil)
 	at = max(at, session_pinned_count(s)) // pinned leading tabs stay at the front in canonical order
 	inject_at(&s.tabs, at, t)
 	if p := session_pane(s, t.pane); p != nil && p.active == 0 do p.active = t.id // an empty pane (being built) shows it
@@ -330,7 +412,11 @@ pane_tab_gone :: proc(s: ^Open_Session, tab_id: u64) {
 		p.active = pane_next_tab(s, pane_id, tab_id)
 		mirror_sync(s)
 	}
-	if p.active == 0 && len(s.panes) > 1 do pane_remove(s, pane_id)
+	if p.active == 0 {
+		tree := tree_for_pane(s, pane_id)
+		if len(tree.panes) > 1 do pane_remove(s, pane_id)
+		else if tree == &s.ide do tree_free(tree)
+	}
 }
 
 // The tab of pane `pane_id` that takes over from `gone`: the one after it in the pane, else the
@@ -359,21 +445,21 @@ pane_next_tab :: proc(s: ^Open_Session, pane_id, gone: u64) -> u64 {
 // only when the caller then closes one). The caller gives the new
 // pane a tab (pane_add_tab or pane_move_tab) before anything reads it.
 pane_split :: proc(s: ^Open_Session, pane_id: u64, dir: Split_Dir, first := false, limit := PANES_MAX) -> u64 {
-	if s == nil || len(s.panes) >= limit do return 0
-	session_panes_init(s)
-	leaf := node_of_pane(s, pane_id)
+	tree := tree_for_pane(s, pane_id)
+	if tree == nil || len(tree.panes) >= limit do return 0
+	leaf := node_of_pane(tree, pane_id)
 	if leaf < 0 do return 0
 	np := Pane{id = new_id()}
-	append(&s.panes, np)
-	if pane_zoom_end(s) do pane_zoom_seen(s) // a new pane is seen (it gets its tab next)
-	old := s.nodes[leaf]
-	nl := len(s.nodes)
-	append(&s.nodes, Layout_Node{id = old.id, leaf = true, pane = old.pane, parent = leaf}) // the old pane, moved down
-	append(&s.nodes, Layout_Node{id = np.id, leaf = true, pane = np.id, parent = leaf})
+	append(&tree.panes, np)
+	if pane_zoom_end(tree) do pane_zoom_seen(s) // a new pane is seen (it gets its tab next)
+	old := tree.nodes[leaf]
+	nl := len(tree.nodes)
+	append(&tree.nodes, Layout_Node{id = old.id, leaf = true, pane = old.pane, parent = leaf}) // the old pane, moved down
+	append(&tree.nodes, Layout_Node{id = np.id, leaf = true, pane = np.id, parent = leaf})
 	a, b := nl, nl + 1
 	if first do a, b = b, a
-	s.nodes[leaf] = Layout_Node{id = new_id(), dir = dir, ratio = 0.5, a = a, b = b, parent = old.parent}
-	panes_reslot(s)
+	tree.nodes[leaf] = Layout_Node{id = new_id(), dir = dir, ratio = 0.5, a = a, b = b, parent = old.parent}
+	panes_reslot(tree)
 	return np.id
 }
 
@@ -381,61 +467,63 @@ pane_split :: proc(s: ^Open_Session, pane_id: u64, dir: Split_Dir, first := fals
 // parent's place. Focus, if it had it, goes to the most recently focused pane left. The last pane
 // is never removed.
 pane_remove :: proc(s: ^Open_Session, pane_id: u64) {
-	if s == nil || len(s.panes) <= 1 do return
-	leaf := node_of_pane(s, pane_id)
+	tree := tree_for_pane(s, pane_id)
+	if tree == nil || len(tree.panes) <= 1 do return
+	leaf := node_of_pane(tree, pane_id)
 	if leaf < 0 do return
-	parent := s.nodes[leaf].parent
+	parent := tree.nodes[leaf].parent
 	if parent < 0 do return
-	ended := pane_zoom_end(s) // the tree changes: every pane is seen again
+	ended := pane_zoom_end(tree) // the tree changes: every pane is seen again
 	defer if ended do pane_zoom_seen(s)
-	sib := s.nodes[parent].a == leaf ? s.nodes[parent].b : s.nodes[parent].a
+	sib := tree.nodes[parent].a == leaf ? tree.nodes[parent].b : tree.nodes[parent].a
 	// the sibling's subtree moves up into the parent's slot
-	moved := s.nodes[sib]
-	moved.parent = s.nodes[parent].parent
-	s.nodes[parent] = moved
+	moved := tree.nodes[sib]
+	moved.parent = tree.nodes[parent].parent
+	tree.nodes[parent] = moved
 	if !moved.leaf {
-		s.nodes[moved.a].parent = parent
-		s.nodes[moved.b].parent = parent
+		tree.nodes[moved.a].parent = parent
+		tree.nodes[moved.b].parent = parent
 	}
-	nodes_drop(s, {leaf, sib})
-	for p, i in s.panes do if p.id == pane_id {
-		ordered_remove(&s.panes, i)
+	nodes_drop(tree, {leaf, sib})
+	for p, i in tree.panes do if p.id == pane_id {
+		ordered_remove(&tree.panes, i)
 		break
 	}
-	for id, i in s.pane_mru do if id == pane_id {
-		ordered_remove(&s.pane_mru, i)
+	for id, i in tree.pane_mru do if id == pane_id {
+		ordered_remove(&tree.pane_mru, i)
 		break
 	}
-	if s.focused_pane == pane_id {
+	if tree.focused_pane == pane_id {
 		next: u64
-		if len(s.pane_mru) > 0 do next = s.pane_mru[len(s.pane_mru) - 1]
-		if session_pane(s, next) == nil do next = s.panes[0].id
+		if len(tree.pane_mru) > 0 do next = tree.pane_mru[len(tree.pane_mru) - 1]
+		if session_pane(s, next) == nil do next = tree.panes[0].id
 		pane_focus(s, next)
 	}
-	panes_reslot(s)
+	panes_reslot(tree)
 	mirror_sync(s)
 }
 
 // Unsplits pane `pane_id`: its tabs join the nearest pane of its sibling (after that pane's
 // tabs; the pane's active tab is active there), then it is removed. Nothing stops.
 pane_close :: proc(s: ^Open_Session, pane_id: u64) {
-	if s == nil || len(s.panes) <= 1 do return
-	leaf := node_of_pane(s, pane_id)
-	if leaf < 0 || s.nodes[leaf].parent < 0 do return
-	parent := s.nodes[leaf].parent
-	is_a := s.nodes[parent].a == leaf
-	sib := is_a ? s.nodes[parent].b : s.nodes[parent].a
+	tree := tree_for_pane(s, pane_id)
+	if tree == nil || len(tree.panes) <= 1 do return
+	leaf := node_of_pane(tree, pane_id)
+	if leaf < 0 || tree.nodes[leaf].parent < 0 do return
+	parent := tree.nodes[leaf].parent
+	is_a := tree.nodes[parent].a == leaf
+	sib := is_a ? tree.nodes[parent].b : tree.nodes[parent].a
 	// the sibling's leaf next to the closing pane: its first when the pane was before it, else its last
 	to := sib
-	for !s.nodes[to].leaf do to = is_a ? s.nodes[to].a : s.nodes[to].b
-	target := s.nodes[to].pane
+	for !tree.nodes[to].leaf do to = is_a ? tree.nodes[to].a : tree.nodes[to].b
+	target := tree.nodes[to].pane
 	p := session_pane(s, pane_id)
 	shown := p.active
 	moving := make([dynamic]u64, context.temp_allocator)
 	for t in s.tabs do if t.pane == pane_id do append(&moving, t.id)
 	for id in moving do pane_move_tab(s, id, target, remove_empty = false)
 	if tp := session_pane(s, target); tp != nil && shown != 0 do tp.active = shown
-	focused := s.focused_pane == pane_id
+	focused := tree.focused_pane == pane_id
 	pane_remove(s, pane_id)
 	if focused do pane_focus(s, target)
 	mirror_sync(s)
@@ -449,7 +537,7 @@ pane_move_tab :: proc(s: ^Open_Session, tab_id: u64, to: u64, index := -1, remov
 	if s == nil || session_pane(s, to) == nil do return false
 	from_i := -1
 	for t, i in s.tabs do if t.id == tab_id do from_i = i
-	if from_i < 0 do return false
+	if from_i < 0 || tree_pane(tree_for_set(s, ide_kind(s.tabs[from_i].kind)), to) == nil do return false
 	from := s.tabs[from_i].pane
 	if from != to {
 		if p := session_pane(s, from); p != nil && p.active == tab_id do p.active = pane_next_tab(s, from, tab_id)
@@ -485,7 +573,7 @@ pane_move_tab :: proc(s: ^Open_Session, tab_id: u64, to: u64, index := -1, remov
 // The neighbouring pane of `pane_id` in direction dir: of the panes whose centre lies that way,
 // the nearest (by the tree's geometry, not the window's). 0 = none.
 pane_neighbour :: proc(s: ^Open_Session, pane_id: u64, dir: Pane_Dir) -> u64 {
-	rects := pane_rects(s, {0, 0, 1000, 1000}, 0, 0, 0)
+	rects := pane_rects(tree_for_pane(s, pane_id), {0, 0, 1000, 1000}, 0, 0, 0)
 	from: [4]f32
 	found := false
 	for r in rects do if r.pane == pane_id {
@@ -525,14 +613,14 @@ Pane_Rect :: struct {
 // the room left after the divider (`divider` px), kept so neither child is under its minimum
 // (min_w, min_h per pane, summed along the split); when the room is too small for both minimums,
 // the ratio alone decides (panes are squeezed, never hidden). Temp-allocated.
-pane_rects :: proc(s: ^Open_Session, rect: [4]f32, divider, min_w, min_h: f32) -> []Pane_Rect {
+pane_rects :: proc(s: ^Pane_Tree, rect: [4]f32, divider, min_w, min_h: f32) -> []Pane_Rect {
 	out := make([dynamic]Pane_Rect, context.temp_allocator)
 	if s == nil do return out[:]
 	if len(s.nodes) == 0 {
 		for p in s.panes do append(&out, Pane_Rect{p.id, rect})
 		return out[:]
 	}
-	walk :: proc(s: ^Open_Session, n: int, r: [4]f32, div, mw, mh: f32, out: ^[dynamic]Pane_Rect) {
+	walk :: proc(s: ^Pane_Tree, n: int, r: [4]f32, div, mw, mh: f32, out: ^[dynamic]Pane_Rect) {
 		node := s.nodes[n]
 		if node.leaf {
 			append(out, Pane_Rect{node.pane, r})
@@ -548,7 +636,7 @@ pane_rects :: proc(s: ^Open_Session, rect: [4]f32, divider, min_w, min_h: f32) -
 
 // Split node's two children's rects inside r, as pane_rects lays them out.
 @(private = "file")
-split_sides :: proc(s: ^Open_Session, node: Layout_Node, r: [4]f32, div, mw, mh: f32) -> (a, b: [4]f32) {
+split_sides :: proc(s: ^Pane_Tree, node: Layout_Node, r: [4]f32, div, mw, mh: f32) -> (a, b: [4]f32) {
 	across := node.dir == .Right
 	total := (across ? r.z : r.w) - div
 	ma := node_min(s, node.a, across, div, across ? mw : mh)
@@ -562,9 +650,9 @@ split_sides :: proc(s: ^Open_Session, node: Layout_Node, r: [4]f32, div, mw, mh:
 }
 
 // Split `split`'s rect inside `rect`, as pane_rects lays the tree out. False: no such split.
-pane_split_rect :: proc(s: ^Open_Session, split: u64, rect: [4]f32, divider, min_w, min_h: f32) -> ([4]f32, bool) {
+pane_split_rect :: proc(s: ^Pane_Tree, split: u64, rect: [4]f32, divider, min_w, min_h: f32) -> ([4]f32, bool) {
 	if s == nil || len(s.nodes) == 0 do return {}, false
-	walk :: proc(s: ^Open_Session, n: int, r: [4]f32, split: u64, div, mw, mh: f32) -> ([4]f32, bool) {
+	walk :: proc(s: ^Pane_Tree, n: int, r: [4]f32, split: u64, div, mw, mh: f32) -> ([4]f32, bool) {
 		node := s.nodes[n]
 		if node.leaf do return {}, false
 		if node.id == split do return r, true
@@ -577,7 +665,7 @@ pane_split_rect :: proc(s: ^Open_Session, split: u64, rect: [4]f32, divider, min
 
 // The least size of node n's subtree along one axis (across: widths), m per pane.
 @(private = "file")
-node_min :: proc(s: ^Open_Session, n: int, across: bool, div, m: f32) -> f32 {
+node_min :: proc(s: ^Pane_Tree, n: int, across: bool, div, m: f32) -> f32 {
 	node := s.nodes[n]
 	if node.leaf do return m
 	a, b := node_min(s, node.a, across, div, m), node_min(s, node.b, across, div, m)
@@ -586,7 +674,7 @@ node_min :: proc(s: ^Open_Session, n: int, across: bool, div, m: f32) -> f32 {
 }
 
 // Sets a split's ratio, clamped to [RATIO_MIN, 1 - RATIO_MIN]. False: no such split.
-pane_set_ratio :: proc(s: ^Open_Session, split: u64, ratio: f32) -> bool {
+pane_set_ratio :: proc(s: ^Pane_Tree, split: u64, ratio: f32) -> bool {
 	for &n in s.nodes do if !n.leaf && n.id == split {
 		n.ratio = clamp(ratio, RATIO_MIN, 1 - RATIO_MIN)
 		return true
@@ -595,10 +683,10 @@ pane_set_ratio :: proc(s: ^Open_Session, split: u64, ratio: f32) -> bool {
 }
 
 // The leaves' panes in order (left to right, top to bottom). Temp-allocated.
-pane_leaf_order :: proc(s: ^Open_Session) -> []u64 {
+pane_leaf_order :: proc(s: ^Pane_Tree) -> []u64 {
 	out := make([dynamic]u64, context.temp_allocator)
 	if s == nil || len(s.nodes) == 0 do return out[:]
-	walk :: proc(s: ^Open_Session, n: int, out: ^[dynamic]u64) {
+	walk :: proc(s: ^Pane_Tree, n: int, out: ^[dynamic]u64) {
 		if s.nodes[n].leaf {
 			append(out, s.nodes[n].pane)
 			return
@@ -612,7 +700,7 @@ pane_leaf_order :: proc(s: ^Open_Session) -> []u64 {
 
 // Puts s.panes in leaf order and numbers their slots.
 @(private = "file")
-panes_reslot :: proc(s: ^Open_Session) {
+panes_reslot :: proc(s: ^Pane_Tree) {
 	order := pane_leaf_order(s)
 	for id, i in order {
 		for j in i ..< len(s.panes) do if s.panes[j].id == id {
@@ -625,14 +713,14 @@ panes_reslot :: proc(s: ^Open_Session) {
 
 // The index in s.nodes of pane `pane_id`'s leaf, -1 = none.
 @(private = "file")
-node_of_pane :: proc(s: ^Open_Session, pane_id: u64) -> int {
+node_of_pane :: proc(s: ^Pane_Tree, pane_id: u64) -> int {
 	for n, i in s.nodes do if n.leaf && n.pane == pane_id do return i
 	return -1
 }
 
 // Takes nodes out of s.nodes, fixing every index into it.
 @(private = "file")
-nodes_drop :: proc(s: ^Open_Session, drop: []int) {
+nodes_drop :: proc(s: ^Pane_Tree, drop: []int) {
 	remap := make([]int, len(s.nodes), context.temp_allocator)
 	j := 0
 	for i in 0 ..< len(s.nodes) {
@@ -663,24 +751,33 @@ nodes_drop :: proc(s: ^Open_Session, drop: []int) {
 // tab, showing one of its own; s.active_tab the focused pane's; the tree's leaves exactly the
 // panes, parents and ratios right; at most PANES_MAX; Home one pane; the main tab first.
 session_check :: proc(s: ^Open_Session) -> string {
-	if s == nil || len(s.panes) == 0 do return "" // no panes yet: its implicit one, whole by definition
+	if s == nil || len(s.panes) + len(s.ide.panes) == 0 do return ""
+	for t in s.tabs {
+		tree := tree_for_set(s, s.machine == 0 && ide_kind(t.kind))
+		if tree_pane(tree, t.pane) == nil do return fmt.tprintf("tab %d in wrong tree (%d)", t.id, t.pane)
+	}
+	if s.active_tab != tree_active(&s.session_tree) && s.active_tab != tree_active(&s.ide) do return "active tab is not focused in either tree"
+	if why := tree_check(s, &s.session_tree); why != "" do return why
+	return tree_check(s, &s.ide)
+}
+
+tree_check :: proc(os: ^Open_Session, s: ^Pane_Tree) -> string {
+	if len(s.panes) == 0 do return ""
 	if len(s.panes) > PANES_MAX do return fmt.tprintf("%d panes", len(s.panes))
-	for t in s.tabs do if session_pane(s, t.pane) == nil do return fmt.tprintf("tab %d in no pane (%d)", t.id, t.pane)
 	for p in s.panes {
-		n := pane_tab_count(s, p.id)
+		n := pane_tab_count(os, p.id)
 		if n == 0 do return fmt.tprintf("pane %d has no tab", p.id)
-		owner := pane_of_tab(s, p.active)
+		owner := pane_of_tab(os, p.active)
 		if owner == nil || owner.id != p.id do return fmt.tprintf("pane %d shows tab %d, not one of its own", p.id, p.active)
 	}
-	fp := session_pane(s, s.focused_pane)
+	fp := tree_pane(s, s.focused_pane)
 	if fp == nil do return "no focused pane"
-	if s.active_tab != fp.active do return fmt.tprintf("active_tab %d is not the focused pane's %d", s.active_tab, fp.active)
 	if s.root < 0 || s.root >= len(s.nodes) || s.nodes[s.root].parent != -1 do return "bad root"
 	leaves := 0
 	for n, i in s.nodes {
 		if n.leaf {
 			leaves += 1
-			if session_pane(s, n.pane) == nil do return fmt.tprintf("leaf %d: no pane %d", i, n.pane)
+			if tree_pane(s, n.pane) == nil do return fmt.tprintf("leaf %d: no pane %d", i, n.pane)
 			continue
 		}
 		if n.a < 0 || n.a >= len(s.nodes) || n.b < 0 || n.b >= len(s.nodes) do return fmt.tprintf("split %d: bad children", i)
@@ -714,7 +811,7 @@ workspace_panes_check :: proc() -> string {
 
 // The least sizes along split node n's direction of its two children (min_w or min_h per pane,
 // dividers between them).
-pane_split_mins :: proc(s: ^Open_Session, n: int, divider, min_w, min_h: f32) -> (a, b: f32) {
+pane_split_mins :: proc(s: ^Pane_Tree, n: int, divider, min_w, min_h: f32) -> (a, b: f32) {
 	node := s.nodes[n]
 	across := node.dir == .Right
 	m := across ? min_w : min_h
@@ -723,7 +820,7 @@ pane_split_mins :: proc(s: ^Open_Session, n: int, divider, min_w, min_h: f32) ->
 
 // The share split node n gives child a in `total` px (its size less the divider): its ratio, kept
 // so neither side is under its minimum when there is room for both, as pane_rects does.
-pane_split_share :: proc(s: ^Open_Session, n: int, ratio, total, scale: f32) -> f32 {
+pane_split_share :: proc(s: ^Pane_Tree, n: int, ratio, total, scale: f32) -> f32 {
 	if total <= 0 do return ratio
 	div, mw, mh := pane_mins(scale)
 	ma, mb := pane_split_mins(s, n, div, mw, mh)
@@ -744,15 +841,15 @@ terms_on_screen :: proc() -> []^Term {
 	out := make([dynamic]^Term, context.temp_allocator)
 	s := cur()
 	if s == nil do return out[:]
-	for &p in s.panes do if !pane_zoom_hidden(s, p.id) do if t := pane_term(&p); t != nil do append(&out, t)
+	for &p in visible_tree(s).panes do if !pane_zoom_hidden(s, p.id) do if t := pane_term(&p); t != nil do append(&out, t)
 	return out[:]
 }
 
 // The least size of s's whole tree along one axis (across: widths) with pane `grow` split that way
 // (two panes and a divider where it is), min_w or min_h per pane: what the centre needs for it.
-pane_room_need :: proc(s: ^Open_Session, grow: u64, across: bool, divider, min_w, min_h: f32) -> f32 {
+pane_room_need :: proc(s: ^Pane_Tree, grow: u64, across: bool, divider, min_w, min_h: f32) -> f32 {
 	if s == nil || len(s.nodes) == 0 do return across ? 2 * min_w + divider : 2 * min_h + divider
-	walk :: proc(s: ^Open_Session, n: int, grow: u64, across: bool, div, m: f32) -> f32 {
+	walk :: proc(s: ^Pane_Tree, n: int, grow: u64, across: bool, div, m: f32) -> f32 {
 		node := s.nodes[n]
 		if node.leaf do return node.pane == grow ? 2 * m + div : m
 		a, b := walk(s, node.a, grow, across, div, m), walk(s, node.b, grow, across, div, m)
@@ -776,6 +873,11 @@ panes_tree_check :: proc(s: ^Open_Session) -> string {
 		if seen_tabs[tab.id] do return fmt.tprintf("duplicate tab id %d", tab.id)
 		seen_tabs[tab.id] = true
 	}
+	if why := tree_shape_check(&s.session_tree); why != "" do return why
+	return tree_shape_check(&s.ide)
+}
+
+tree_shape_check :: proc(s: ^Pane_Tree) -> string {
 	if len(s.panes) == 0 do return ""
 
 	n_panes := len(s.panes)
@@ -792,7 +894,7 @@ panes_tree_check :: proc(s: ^Open_Session) -> string {
 
 	visited := make([]bool, len(s.nodes), context.temp_allocator)
 	seen_nodes := make(map[u64]bool, len(s.nodes), context.temp_allocator)
-	walk :: proc(s: ^Open_Session, idx, expected_parent: int, visited: []bool, seen_nodes: ^map[u64]bool) -> string {
+	walk :: proc(s: ^Pane_Tree, idx, expected_parent: int, visited: []bool, seen_nodes: ^map[u64]bool) -> string {
 		if idx < 0 || idx >= len(s.nodes) do return fmt.tprintf("node index %d out of range", idx)
 		if visited[idx] do return fmt.tprintf("cycle or shared child at node %d", idx)
 		visited[idx] = true

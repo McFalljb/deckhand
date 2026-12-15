@@ -72,7 +72,6 @@ pt_two :: proc() -> Two {
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("pi-two"), cwd = "/tmp/pt"}
 	append(&s.tabs, core.Tab{id = x.pi, kind = core.Pi_Tab{}, title = "pi", status = .Running, agent = .Idle, pane = x.a})
 	append(&s.tabs, core.Tab{id = x.shell, kind = core.Shell_Tab{}, title = "shell 1", status = .Running, pane = x.a})
-	append(&s.tabs, core.Tab{id = x.editor, kind = core.Editor_Tab{path = "/tmp/pt/a.txt"}, title = "a.txt", status = .Running, pane = x.b})
 	append(&s.tabs, core.Tab{id = x.browser, kind = core.Browser_Tab{url = "about:blank"}, title = "Browser", status = .Running, pane = x.b})
 	append(&s.tabs, core.Tab{id = x.app_id, kind = core.App_Tab{}, title = "app", status = .Running, pane = x.b})
 	append(&s.panes, core.Pane{id = x.a, active = x.shell, slot = 0}, core.Pane{id = x.b, active = x.browser, slot = 1})
@@ -82,6 +81,7 @@ pt_two :: proc() -> Two {
 	s.focused_pane = x.b
 	append(&s.pane_mru, x.a, x.b)
 	s.active_tab = x.browser
+	core.pane_add_tab(&s, core.Tab{id = x.editor, kind = core.Editor_Tab{path = "/tmp/pt/a.txt"}, title = "a.txt", status = .Running})
 	append(&state.open_sessions, s)
 	state.current_session = s.id
 	x.s = &state.open_sessions[0]
@@ -516,17 +516,17 @@ panes_agent_opens_land_in_its_pane :: proc(t: ^testing.T) {
 	}
 
 	pi := core.Caller{kind = .Panel, tab_id = x.pi}
-	sf_id := lands(t, x, opened, core.run_command(core.Show_File{path = "notes.txt"}, pi), x.a, "show_file")
+	sf_id := lands(t, x, opened, core.run_command(core.Show_File{path = "notes.txt"}, pi), x.s.ide.focused_pane, "show_file")
 	_, _, sf_idx := core.find_tab(sf_id)
 	testing.expect_value(t, sf_idx, 1)
 	lands(t, x, opened, core.run_command(core.Browser_Open{url = "https://a.example"}, pi), x.a, "browser_open")
 	app_in_a := lands(t, x, opened, core.run_command(core.New_App_Tab{name = "fake"}, pi), x.a, "new_app_tab")
 	testing.expect(t, core.session_pane(x.s, x.a).active == x.shell && core.session_pane(x.s, x.b).active == x.browser && x.s.focused_pane == x.b)
 
-	// User Open_File lands front in focused pane B.
+	// User Open_File lands in front in the IDE without changing pane B.
 	core.run_command(core.Close_Tab{tab_id = sf_id}, {kind = .Internal})
 	uf := core.run_command(core.Open_File{path = fmt.tprintf("%s/notes.txt", dir), session = x.s.id}, PT_UI)
-	testing.expect(t, uf.ok && core.pane_of_tab(x.s, uf.created_id).id == x.b && x.s.active_tab == uf.created_id)
+	testing.expect(t, uf.ok && core.pane_of_tab(x.s, uf.created_id).id == x.s.ide.focused_pane && x.s.active_tab == uf.created_id && x.s.focused_pane == x.b)
 	core.run_command(core.Close_Tab{tab_id = uf.created_id}, {kind = .Internal})
 	core.session_show_tab(x.s, x.browser)
 
@@ -548,7 +548,7 @@ panes_agent_opens_land_in_its_pane :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.pane_of_tab(x.s, app_in_a).id, x.a)
 	testing.expect(t, core.run_command(core.Close_Pane{pane = x.a}, PT_UI).ok && core.pane_of_tab(x.s, x.pi).id == x.b)
 	lands(t, x, opened, core.run_command(core.Browser_Open{url = "https://d.example"}, pi), x.b, "after pane close")
-	np := core.run_command(core.Split_Pane{pane = x.b, direction = .Right, tab_id = x.editor}, PT_UI).created_id
+	np := core.run_command(core.Split_Pane{pane = x.b, direction = .Right, tab_id = x.shell}, PT_UI).created_id
 	u := core.run_command(core.Browser_Open{url = "https://e.example"}, PT_UI)
 	append(opened, u.created_id)
 	testing.expect(t, u.ok && core.pane_of_tab(x.s, u.created_id).id == np && x.s.active_tab == u.created_id)

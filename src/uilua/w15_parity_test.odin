@@ -602,7 +602,21 @@ tab_close_targets :: proc(t: ^testing.T) {
 		{"editor", "", 0, false, false},
 	}) {
 		w15_set(&h, "tabs", fmt.tprintf(`{{"main_tab":%d,"home":%v,"files_only":%v,"items":[{{"id":10,"session":5,"kind":%q,"harness":%q,"pinned":%v,"title":"First","pane":1}}]}}`, tc.main, tc.home, tc.main == 0, tc.kind, tc.harness, tc.pinned))
+		if tc.main == 0 {
+			w15_set(&h, "status", `{"current_session":5,"active_tab":10,"left_tab":"files"}`)
+			w15_set(&h, "docs", `{"items":[{"session":5,"tab":10,"kind":"editor","doc":4,"name":"First"}]}`)
+		}
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+			if tc.main == 0 {
+				if p == PROFILE_COMPACT {
+					e := w15_fire(t, &h, p, "press", "", "deckhand.ide", "file:10")
+					testing.expect(t, w15_effect(e, `"action":"focus_tab","args":{"tab_id":10}`))
+					continue
+				}
+				e := w15_fire(t, &h, p, "press", "", "deckhand.ide", "tabs", "close:10")
+				testing.expect(t, w15_effect(e, `"action":"close_tab","args":{"tab_id":10}`))
+				continue
+			}
 			row, key := p == PROFILE_DESKTOP ? "tabs" : "tab_tools", p == PROFILE_DESKTOP ? "close:10" : "close"
 			testing.expectf(t, w15_has(&h, p, "deckhand.work", row, key) == (tc.main == 0), "strip close: %v", tc)
 			w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:10")

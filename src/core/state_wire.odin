@@ -80,12 +80,7 @@ STATE_WIRE_SKIPS := [?]Wire_Skip {
 	{"Pane", "rect", .Window_Only, "framebuffer pixels the window lays out (§10.2)"},
 	{"Pane", "frame", .Window_Only, "framebuffer pixels the window lays out (§10.2)"},
 	{"Open_Session", "tabs", .Section, "tabs:<session id>"},
-	{"Open_Session", "panes", .Section, "panes:<session id>"},
-	{"Open_Session", "nodes", .Section, "panes:<session id>"},
-	{"Open_Session", "root", .Section, "panes:<session id>"},
-	{"Open_Session", "focused_pane", .Section, "panes:<session id>"},
-	{"Open_Session", "pane_mru", .Section, "panes:<session id>"},
-	{"Open_Session", "zoomed_pane", .Section, "panes:<session id>"},
+	{"Open_Session", "session_tree", .Section, "panes:<session id>"},
 	{"Tab", "panels", .Section, "panels:<tab id>"},
 	{"Tab", "action_items", .Section, "action_items:<tab id>"},
 }
@@ -262,7 +257,7 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 		wire_write(&b, &os.tabs, type_info_of(type_of(os.tabs)))
 		append(&out, [2]string{section_name(SECTION_TABS, os.id), strings.to_string(b)})
 		p := strings.builder_make(context.temp_allocator)
-		wire_write_fields(&p, &os, type_info_of(Open_Session), SESSION_PANE_FIELDS[:])
+		wire_write_fields(&p, &os.session_tree, type_info_of(Pane_Tree), SESSION_PANE_FIELDS[:])
 		append(&out, [2]string{section_name(SECTION_PANES, os.id), strings.to_string(p)})
 	}
 	for &os in s.open_sessions do for &t in os.tabs {

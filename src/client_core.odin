@@ -691,8 +691,8 @@ client_layout_facts :: proc(f: ^core.Window_Facts) {
 	f.exe = exe // the bundle the core's updates replace (update.odin's update_window_exe)
 	cs := core.cur()
 	if cs == nil do return
-	panes := make([]core.Pane_Fact, len(cs.panes), context.temp_allocator)
-	for p, i in cs.panes do panes[i] = {session = cs.id, pane = p.id, rect = p.rect, frame = p.frame}
+	panes := make([]core.Pane_Fact, len(core.visible_tree(cs).panes), context.temp_allocator)
+	for p, i in core.visible_tree(cs).panes do panes[i] = {session = cs.id, pane = p.id, rect = p.rect, frame = p.frame}
 	f.panes = panes
 }
 

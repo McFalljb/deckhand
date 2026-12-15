@@ -705,7 +705,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64, quiet_home
 		if tab := session_file_tab(s, p, false); tab != nil {
 			if !tab_host_up() do return no_window(), false
 			session_show_tab(s, tab.id)
-			focus_session(s.id, caller)
+			focus_file_session(s.id, caller, false)
 			id := tab.id // (by id across routed, as above)
 			if c.anchor != "" do routed(Markdown_Scroll{tab_id = id, anchor = c.anchor}, caller, request_id)
 			return {ok = true, created_id = id}, true
@@ -845,7 +845,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			// an agent's (a pi or Claude tab's) opens behind the user's view, as its browser tabs;
 			// the user's, a script's and Home's come to the front
 			session_show_tab(s, tab_id)
-			focus_session(s.id, caller)
+			if focus_session(s.id, caller) do reveal_tab_set(s, false)
 		}
 		r.created_id = tab_id
 		return true
@@ -876,7 +876,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			if et, is := old.kind.(Editor_Tab); is do delete(et.path)
 			delete(old.title)
 			tab.pane = old.pane // in its place: its pane, and shown where it was shown
-			for &pn in s.panes do if pn.active == old.id do pn.active = tab.id
+			for &pn in s.ide.panes do if pn.active == old.id do pn.active = tab.id
 			old^ = tab
 		} else {
 			pane_add_tab(s, tab)
@@ -892,7 +892,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 		if s == nil do return false
 		pane_add_tab(s, Tab{id = tab_id, kind = Markdown_Tab{path = strings.clone(c.path)}, title = strings.clone(filepath.base(c.path)), status = .Running})
 		session_show_tab(s, tab_id)
-		focus_session(s.id, caller)
+		focus_file_session(s.id, caller, false)
 		r.created_id = tab_id
 		return true
 	case Diff_File:
@@ -904,6 +904,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			pane_add_tab(s, Tab{id = tab_id, kind = Editor_Tab{path = path, view = c.against}, title = title_for(path, c.against), status = .Running})
 		}
 		session_show_tab(s, tab_id)
+		reveal_tab_set(s, true)
 		r.created_id = tab_id
 		return true
 	case Markdown_Set_View:
@@ -997,7 +998,10 @@ browser_record_add :: proc(s: ^Open_Session, tab_id: u64, url: string, backgroun
 	title := url == BROWSER_BLANK ? "New tab" : "Browser"
 	tab := Tab{id = tab_id, kind = Browser_Tab{url = strings.clone(browser_url_public(url))}, title = strings.clone(title), status = .Running}
 	pane_add_tab(s, tab, pane = pane)
-	if !background do session_show_tab(s, tab_id)
+	if !background {
+		session_show_tab(s, tab_id)
+		reveal_tab_set(s, false)
+	}
 }
 
 // What CEF reported, into the tab's record (the tab_host caller's, or Deckhand's own). title: the

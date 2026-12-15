@@ -53,7 +53,7 @@ pane_shown :: proc(p: ^core.Pane) -> bool {
 // A press: records its pane (capture) and focuses it when it has not the keyboard.
 pane_press :: proc(e: ^sapp.Event) {
 	s := core.cur()
-	if s == nil || len(s.panes) <= 1 do return
+	if s == nil || len(core.visible_tree(s).panes) <= 1 do return
 	if overlay_active() do return
 	p := pane_at(e.mouse_x, e.mouse_y)
 	if p == nil {
@@ -61,7 +61,7 @@ pane_press :: proc(e: ^sapp.Event) {
 		return
 	}
 	pointer_capture = {pane = p.id}
-	if p.id == s.focused_pane do return
+	if p.id == core.visible_tree(s).focused_pane do return
 	client_call(core.Focus_Pane{pane = p.id}) // now: this same click acts in it
 	// the click's own drag must outlive the focus change (drags_follow_focus)
 	if tab := core.active_tab(); tab != nil do app.drag_tab = tab.id
@@ -142,7 +142,7 @@ pane_at :: proc(x, y: f32) -> ^core.Pane {
 	s := core.cur()
 	if s == nil do return nil
 	laid := false
-	for &p in s.panes {
+	for &p in core.visible_tree(s).panes {
 		if core.pane_zoom_hidden(s, p.id) do continue // another pane's zoom hides it: never hit
 		r := p.frame.z > 0 ? p.frame : p.rect
 		if r.z <= 0 do continue
@@ -161,14 +161,14 @@ tab_rect :: proc(tab_id: u64) -> [4]f32 {
 	p := core.session_pane(s, tab.pane)
 	if p != nil && s.id == state.current_session && p.rect.z > 0 do return p.rect // below its bars (pane_chrome.odin)
 	if r, vis := surface_rect(tab_id); vis && r.z > 0 do return r
-	if p == nil || len(s.panes) <= 1 || app.centre.z <= 0 do return app.pane
-	for r in core.pane_rects(s, app.centre, px(core.BORDER_W), px(core.PANE_MIN_W), px(core.PANE_MIN_H)) do if r.pane == p.id do return r.rect
+	if p == nil || len(core.visible_tree(s).panes) <= 1 || app.centre.z <= 0 do return app.pane
+	for r in core.pane_rects(core.tree_for_pane(s, tab.pane), app.centre, px(core.BORDER_W), px(core.PANE_MIN_W), px(core.PANE_MIN_H)) do if r.pane == p.id do return r.rect
 	return app.pane
 }
 
 // The panes' tabs on screen (a zoom hides the others).
 panes_draw :: proc(cs: ^core.Open_Session, t: ^Term_View, typing: bool) {
-	for &p in cs.panes {
+	for &p in core.visible_tree(cs).panes {
 		if core.pane_zoom_hidden(cs, p.id) do continue
 		pane_draw(&p, t, typing)
 	}
@@ -209,14 +209,14 @@ pane_key :: proc(e: ^sapp.Event) -> bool {
 
 pane_split_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
 	cs := core.cur()
-	if cs == nil || len(cs.panes) >= core.PANES_MAX do return nil, false
+	if cs == nil || len(core.visible_tree(cs).panes) >= core.PANES_MAX do return nil, false
 	return core.Split_Pane{direction = d}, true
 }
 
 pane_focus_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
 	cs := core.cur()
-	if cs == nil || len(cs.panes) <= 1 do return nil, false
-	if core.pane_neighbour(cs, cs.focused_pane, d) == 0 do return nil, false
+	if cs == nil || len(core.visible_tree(cs).panes) <= 1 do return nil, false
+	if core.pane_neighbour(cs, core.visible_tree(cs).focused_pane, d) == 0 do return nil, false
 	return core.Focus_Pane{direction = core.enum_wire_name(d)}, true
 }
 
@@ -226,15 +226,15 @@ pane_move_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
 	core.session_panes_init(cs)
 	tab := core.session_focused_id(cs)
 	if tab == 0 do return nil, false
-	if n := core.pane_neighbour(cs, cs.focused_pane, d); n != 0 do return core.Move_Tab{tab_id = tab, pane = n, index = -1}, true
-	if core.pane_tab_count(cs, cs.focused_pane) <= 1 || len(cs.panes) >= core.PANES_MAX do return nil, false
-	return core.Split_Pane{pane = cs.focused_pane, direction = d, tab_id = tab}, true
+	if n := core.pane_neighbour(cs, core.visible_tree(cs).focused_pane, d); n != 0 do return core.Move_Tab{tab_id = tab, pane = n, index = -1}, true
+	if core.pane_tab_count(cs, core.visible_tree(cs).focused_pane) <= 1 || len(core.visible_tree(cs).panes) >= core.PANES_MAX do return nil, false
+	return core.Split_Pane{pane = core.visible_tree(cs).focused_pane, direction = d, tab_id = tab}, true
 }
 
 // ⇧⌘↩, the menus' Zoom pane / Restore panes: the focused pane's zoom toggles.
 pane_zoom_action :: proc() -> (core.Command, bool) {
 	cs := core.cur()
-	if cs == nil || len(cs.panes) <= 1 do return nil, false
+	if cs == nil || len(core.visible_tree(cs).panes) <= 1 do return nil, false
 	return core.Zoom_Pane{}, true
 }
 

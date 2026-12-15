@@ -367,9 +367,11 @@ state_wire_completeness :: proc(t: ^testing.T) {
 		os.tabs = tabs
 		os.id = u64(i + 1)
 		// the layout tree's indices must point into nodes (the replica refuses others)
-		for &nd in os.nodes do nd.a, nd.b, nd.parent = 1, 1, 0
-		os.nodes[0].parent = -1
-		os.root = 1
+		for tree in ([]^Pane_Tree{&os.session_tree, &os.ide}) {
+			for &nd in tree.nodes do nd.a, nd.b, nd.parent = 1, 1, 0
+			tree.nodes[0].parent = -1
+			tree.root = 1
+		}
 	}
 	// copilot_history is sent in its own grow-only array after claude_history (state_wire.odin)
 	// and re-merged by `used` descending on the replica (state_read.odin): set descending `used`

@@ -1,13 +1,13 @@
 # Split panes' commands (panes_commands.odin, panes.odin): split, close, focus, move a tab, the
 # dividers; a closed tab hands over within its pane, and a pane its last tab leaves closes. Most
 # parts start from a session split in two: pane A (left) holds the pi tab and a shell and shows
-# the shell, pane B holds an editor, a browser and an app, shows the browser and has the keyboard.
+# the shell, pane B holds a shell, a browser and an app, shows the browser and has the keyboard.
 # Who may run them: tests/authority/matrix.golden. The room and ratios from the centre's size the
 # window sent: tests/cmd/panes_room.cmd. What the window draws from them (the bell, keys, a
 # Markdown preview): src/panes_test.odin.
 
 # -- split_pane with a tab: it moves into the new pane, which gets the keyboard (created_id: the pane); left and up put the new pane first; refusals
-fixture session id=10 title=two tabs=101:pi.idle,102,103:editor,104:browser,105:app panes=101,102*|103,104*,105
+fixture session id=10 title=two tabs=101:pi.idle,102,103,104:browser,105:app panes=101,102*|103,104*,105
 > {"type":"split_pane","pane":$pane(103),"direction":"down","tab_id":103}
 > {"type":"split_pane","pane":$pane(101),"direction":"left","tab_id":102,"focus":false}
 > {"type":"split_pane","pane":$pane(105),"direction":"up","tab_id":105}
@@ -55,7 +55,7 @@ check panes
 
 # -- close_pane: its tabs join the neighbour's nearest pane, which shows the tab it showed and takes the keyboard (not the pane used before); the pi tab still first (nothing stops); the last pane stays
 fixture clear sessions
-fixture session id=40 title=two tabs=401:pi.idle,402,403:editor,404:browser,405:app panes=401,402*|403,404*,405
+fixture session id=40 title=two tabs=401:pi.idle,402,403,404:browser,405:app panes=401,402*|403,404*,405
 > {"type":"split_pane","pane":$pane(405),"direction":"down","tab_id":405}
 > {"type":"focus_pane","pane":$pane(401)}
 > {"type":"focus_pane","pane":$pane(405)}
@@ -67,7 +67,7 @@ check panes
 
 # -- the last tab of a pane closes it; the keyboard goes to the pane used before it
 fixture clear sessions
-fixture session id=50 title=two tabs=501:pi.idle,502,503:editor,504:browser,505:app panes=501,502*|503,504*,505
+fixture session id=50 title=two tabs=501:pi.idle,502,503,504:browser,505:app panes=501,502*|503,504*,505
 > {"type":"split_pane","pane":$pane(502),"direction":"down","tab_id":502}
 > {"type":"focus_pane","pane":$pane(503)}
 > {"type":"focus_pane","pane":$pane(501)}
@@ -87,7 +87,7 @@ check panes
 
 # -- focus_pane: by id or direction (left, right, up, down, each taken and, at an edge, refused; next and prev wrap); the pane's tab gets the keyboard
 fixture clear sessions
-fixture session id=70 title=two tabs=701:pi.idle,702,703:editor,704:browser,705:app panes=701,702*|703,704*,705
+fixture session id=70 title=two tabs=701:pi.idle,702,703,704:browser,705:app panes=701,702*|703,704*,705
 set current_session 70
 > {"type":"focus_pane","direction":"left"}
 > {"type":"focus_pane","direction":"left"}
@@ -106,7 +106,7 @@ set current_session 70
 
 # -- move_tab: into another pane at an index or the end, or a reorder within its pane; the pi tab moves but stays first; nothing lands before it; the keyboard follows the focused tab; a pane it leaves empty closes
 fixture clear sessions
-fixture session id=80 title=two tabs=801:pi.idle,802,803:editor,804:browser,805:app panes=801,802*|803,804*,805
+fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app panes=801,802*|803,804*,805
 > {"type":"move_tab","tab_id":804,"pane":$pane(801),"index":0}
 > {"type":"move_tab","tab_id":801,"pane":$pane(803)}
 > {"type":"move_tab","tab_id":804,"pane":$pane(802)}
@@ -116,7 +116,7 @@ check panes
 
 # -- set_split clamps to RATIO_MIN (bad ratios refused); equalize_panes gives equal panes equal room along each direction, a split across counting as one
 fixture clear sessions
-fixture session id=90 title=two tabs=901:pi.idle,902,903:editor,904:browser,905:app panes=901,902*|903,904*,905
+fixture session id=90 title=two tabs=901:pi.idle,902,903,904:browser,905:app panes=901,902*|903,904*,905
 set current_session 90
 > {"type":"set_split","split":$split(901),"ratio":0.7}
 > {"type":"set_split","split":$split(901),"ratio":0.999}

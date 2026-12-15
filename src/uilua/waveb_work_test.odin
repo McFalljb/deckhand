@@ -172,8 +172,8 @@ waveb_work :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":7,"kind":"editor","name":"a.txt","doc":8}]}`))
 	host_update(&h)
 	I :: "deckhand.ide"
-	work_expect(t, work_event(t, &h, "checkout", "changes"), `"action":"set_left_tab","args":{"keep_layout":true,"tab":"sessions"}`)
-	if testing.expect_value(t, len(h.effects), 2) do work_expect(t, h.effects[0].json, `"action":"changes_open","args":{"path":"/p","session":5}`)
+	work_expect(t, work_event(t, &h, "checkout", "changes"), `"action":"changes_open","args":{"path":"/p","session":5}`)
+	testing.expect_value(t, len(h.effects), 1)
 	work_expect(t, work_event(t, &h, W, "recover"), `"action":"holder_recover"`)
 	work_event(t, &h, "doc_bar", "outline", "toggle")
 	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, I, "symbol:1")].sem.label), "Ship")
@@ -802,9 +802,10 @@ waveb_work_web :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "duplicate"), `"action":"fs_copy"`)
 	work_expect(t, work_event(t, &h, I, "show_ignored", "toggle"), `"action":"set_files_hide_ignored"`)
 	work_expect(t, work_event(t, &h, I, "project_search"), `"action":"search_project"`)
-	work_event(t, &h, I, "find", "change", `{"value":"text"}`)
-	work_expect(t, work_event(t, &h, I, "find", "submit"), `"action":"set_files_filter"`)
-	work_event(t, &h, I, "find", "change", `{"value":""}`)
+	work_expect(t, work_event(t, &h, I, "filter", "change", `{"value":"b.txt"}`), `"action":"set_files_filter","args":{"text":"b.txt"}`)
+	testing.expect(t, work_node(tr, I, "path:a.txt") == 0 && work_node(tr, I, "path:b.txt") != 0)
+	work_expect(t, work_event(t, &h, I, "filter", "submit"), `"action":"open_file","args":{"path":"@abc/b.txt"`)
+	work_expect(t, work_event(t, &h, I, "filter", "change", `{"value":""}`), `"action":"set_files_filter","args":{"text":""}`)
 	work_event(t, &h, I, "path:a.txt", "context")
 	work_event(t, &h, I, "path:b.txt", "select")
 	work_event(t, &h, "multi", "actions")
@@ -858,5 +859,42 @@ job_form_focus_new :: proc(t: ^testing.T) {
 		work_event(t, &h, "form", "cancel")
 		assert(host_reload(&h, &pkg))
 		testing.expect(t, work_node(tr, "deckhand.jobs", "form") == 0, "second focus also stays consumed across reload")
+	}
+}
+
+@(test)
+project_tab_sets :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"shell"},{"session":5,"id":8,"kind":"editor","title":"code"},{"session":5,"id":9,"kind":"changes","title":"Changes"}]}`))
+	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":8,"kind":"editor","name":"code","doc":4},{"session":5,"tab":9,"kind":"changes","name":"","title":"Changes","doc":0}],"open":[{"id":14,"name":"elsewhere.txt"}]}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	host_activate(&h, PROFILE_COMPACT)
+	for platform in ([]string{"macos", "web"}) {
+		assert(host_set_view(&h, "client", fmt.tprintf(`{{"platform":%q}}`, platform)))
+		for ide in ([]bool{false, true}) {
+			assert(host_set_view(&h, "status", ide ? `{"current_session":5,"active_tab":8,"left_tab":"files"}` : `{"current_session":5,"active_tab":7,"left_tab":"sessions"}`))
+			host_update(&h)
+			for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+				tr := &h.profiles[profile].tree
+				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:7") != 0, !ide)
+				for key in ([]string{"tab:8", "tab:9"}) {
+					testing.expect_value(t, work_node(tr, "deckhand.work", key), 0)
+					item := profile == PROFILE_DESKTOP ? key : fmt.tprintf("file:%s", key[4:])
+					testing.expect_value(t, work_node(tr, "deckhand.ide", item) != 0, ide)
+				}
+				testing.expect_value(t, work_node(tr, "deckhand.ide", "tab:7"), 0)
+				if ide && profile == PROFILE_DESKTOP {
+					for key in ([]string{"open_scroll", "open_line", "file:8", "doc:14", "find"}) do testing.expectf(t, work_node(tr, "explorer", key) == 0, "duplicate sidebar entry: %s", key)
+					testing.expect(t, work_node(tr, "explorer", "filter") != 0 && work_node(tr, "tabs", "tab:8") != 0)
+				}
+			}
+		}
 	}
 }

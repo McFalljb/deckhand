@@ -111,9 +111,10 @@ api_schema_json :: proc(frame: string) -> string {
 	os_st := runtime.type_info_base(type_info_of(Open_Session)).variant.(runtime.Type_Info_Struct)
 	fmt.sbprintf(&b, ",\n      {{\"name\": \"%s<session>\", \"type\": \"%s\"}}", SECTION_TABS, field_type(os_st, "tabs"))
 	fmt.sbprintf(&b, ",\n      {{\"name\": \"%s<session>\", \"fields\": [", SECTION_PANES)
+	pane_st := runtime.type_info_base(type_info_of(Pane_Tree)).variant.(runtime.Type_Info_Struct)
 	for f, j in SESSION_PANE_FIELDS {
 		if j > 0 do strings.write_string(&b, ", ")
-		fmt.sbprintf(&b, "{{\"name\": \"%s\", \"type\": \"%s\"}}", f, field_type(os_st, f))
+		fmt.sbprintf(&b, "{{\"name\": \"%s\", \"type\": \"%s\"}}", f, field_type(pane_st, f))
 	}
 	tab_st := runtime.type_info_base(type_info_of(Tab)).variant.(runtime.Type_Info_Struct)
 	fmt.sbprintf(&b, "]}},\n      {{\"name\": \"%s<tab>\", \"type\": \"%s\"}}\n    ],\n    \"types\": {{\n", SECTION_PANELS, field_type(tab_st, "panels"))

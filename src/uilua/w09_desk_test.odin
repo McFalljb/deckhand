@@ -397,9 +397,9 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
 	tree := &h.profiles[PROFILE_DESKTOP].tree
 	strip := w9_path(tree, "deckhand.work", "tabs")
-	for id in 10 ..= 21 do testing.expectf(t, w9_under(tree, strip, fmt.tprintf("tab:%d", id)) != 0, "tab %d in the strip", id)
+	for id in 10 ..= 21 do testing.expectf(t, (w9_under(tree, strip, fmt.tprintf("tab:%d", id)) != 0) == (id != 16 && id != 19 && id != 20), "Session strip membership of tab %d", id)
 	texts := w9_texts(tree, strip)
-	for want in ([]string{"pi", "Claude Code", "Codex", "Antigravity", "Copilot", "Editor", "Browser", "App", "Markdown", "Changes", "Atlas", "Shell", "●", "Preview", "plan", "2 comments", "Waiting"}) {
+	for want in ([]string{"pi", "Claude Code", "Codex", "Antigravity", "Copilot", "Browser", "App", "Atlas", "Shell", "plan", "2 comments", "Waiting"}) {
 		testing.expectf(t, strings.contains(texts, want), "the strip says %q", want)
 	}
 	testing.expect(t, .Selected in tree.nodes[w9_under(tree, strip, "tab:11")].flags, "the focused tab is active")
@@ -459,10 +459,11 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	for c in ([][3]string{{"16", "keep", `"action":"keep_tab","args":{"tab_id":16}`}, {"17", "comments", `"action":"comments_send_now","args":{"session":5,"tab_id":17}`},
 		{"19", "source", `"action":"markdown_view","args":{"source":true,"tab_id":19}`}}) {
 		h.view_rev += 1
-		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%s,"machine":0}}`, c[0]))
+		file := c[1] != "comments"
+		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%s,"machine":0,"left_tab":%q}}`, c[0], file ? "files" : "sessions"))
 		host_update(&h)
 		event := c[1] == "source" ? "toggle" : "press"
-		eff := w9_fire(t, &h, PROFILE_DESKTOP, event, "", "deckhand.work", "tab_tools", c[1])
+		eff := w9_fire(t, &h, PROFILE_DESKTOP, event, "", file ? "deckhand.ide" : "deckhand.work", file ? "doc_bar" : "tab_tools", c[1])
 		testing.expectf(t, w9_effect(eff, c[2]), "%s: %v", c[1], eff)
 	}
 	// the core's layout tree: pane 1 | (pane 2 over pane 3), each split with its own ratio key and share
@@ -513,21 +514,23 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	testing.expectf(t, w9_effect(eff, `"action":"set_left_tab","args":{"keep_layout":true,"tab":"files"}`), "the IDE mode sets the left tab, a hidden navigator kept hidden: %v", eff)
 	host_set_view(&h, "files", `{"filter":"","hide_ignored":false,"roots":1,"checkouts":1,"left_tab":"files","checkout_names":["deckhand-wt"],"entries":[]}`)
 	host_update(&h)
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.ide", "explorer", "file:16")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.ide", "tabs", "tab:16")
+	testing.expect(t, w9_effect(eff, `"action":"focus_tab","args":{"tab_id":16}`))
+	host_set_view(&h, "status", `{"current_session":5,"active_tab":16,"left_tab":"files"}`)
+	host_update(&h)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, uiir.uiir_check(tree), "")
 	ed := tree.nodes[w9_path(tree, "deckhand.ide", "editor")]
 	testing.expect(t, ed.kind == .Surface && ed.surface.kind == .Editor && ed.surface.view == 4 && ed.surface.view_kind == 2, "doc:4 in the core's editor")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
-	testing.expect(t, tree.nodes[w9_path(tree, "deckhand.ide", "find")].events[.Submit] == 0, "an empty query: no submit")
-	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"todo"}`, "deckhand.ide", "find")
-	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.ide", "find")
+	testing.expect(t, tree.nodes[w9_path(tree, "deckhand.ide", "filter")].events[.Submit] == 0, "an empty query: no submit")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"todo"}`, "deckhand.ide", "filter")
 	testing.expectf(t, w9_effect(eff, `"action":"set_files_filter","args":{"text":"todo"}`), "project find filters the Files tree: %v", eff)
-	// Project Files is in the IDE itself (deck.view.files.entries): no button to another tab
+	host_set_view(&h, "files", `{"filter":"todo","root":"/p","visible":[{"path":"/p/TODO.md","name":"TODO.md"},{"path":"/p/todo.txt","name":"todo.txt"}]}`)
+	host_update(&h)
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.ide", "filter")
+	testing.expect(t, w9_effect(eff, `"action":"open_file"`, `"path":"/p/TODO.md"`), "Enter opens the first project match")
 	testing.expect(t, w9_path(tree, "deckhand.ide", "show_files") == 0 && w9_path(tree, "deckhand.ide", "worktrees") == 0, "no dead Show in Files / Worktrees")
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.ide", "explorer", "doc:6")
-	tree = &h.profiles[PROFILE_DESKTOP].tree
-	testing.expect(t, tree.nodes[w9_path(tree, "deckhand.ide", "editor")].surface.view == 6, "a file open elsewhere: its document")
 	testing.expect_value(t, len(h.diags), 0)
 }
 

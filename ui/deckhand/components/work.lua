@@ -572,7 +572,7 @@ local function view(p, st, compact)
 		ui.separator{key = "mode_line"},
 		cur == "sessions" and strip(p, st, compact) or false,
 		p.can_app and app_form(p, st, compact) or false,
-		cur == "sessions" and p.changes and ui.use("deckhand.changes", {key = "changes"}) or false,
+		(cur == "sessions" or cur == "ide") and p.changes and ui.use("deckhand.changes", {key = "changes"}) or false,
 		p.ask and comments_ask(p.ask, compact) or false,
 	}
 end
@@ -591,23 +591,26 @@ return ui.component{
 		local apps = reply.command == "app_declared" and reply.ok and reply.data
 		local seq = reply.seq or 0
 		if not app_floor or not apps or apps.session ~= cur then app_floor = seq end
-		local tabs, changes, lost, ask, insert = {}, false, st.holder_lost, nil, false
-		for _, t in ipairs(tv.items or {}) do
-			if t.session == cur then
-				tabs[#tabs + 1] = t
-				if t.comments_ask then ask = t end
-				if t.id == st.active_tab then
-					changes, lost = t.kind == "changes", lost or t.holder_lost
-					insert = (t.kind == "shell" or t.kind == "pi" or t.kind == "claude") and t.status == "running" and (t.machine or 0) == 0
-				end
-			end
-		end
+		local active = st.active_tab or 0
 		local leaves, zoomed, focused_pane = {}, 0, 0
 		for _, s in ipairs(pv.sessions or {}) do
 			if s.session == cur then
+				active = s.active or active
 				zoomed, focused_pane = s.zoomed or 0, s.focused or 0
 				leaves = {table.unpack(s.panes or {})}
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
+			end
+		end
+		local tabs, changes, lost, ask, insert = {}, false, st.holder_lost, nil, false
+		for _, t in ipairs(tv.items or {}) do
+			if t.session == cur then
+				if t.set ~= "ide" and t.kind ~= "editor" and t.kind ~= "markdown" and t.kind ~= "changes" then tabs[#tabs + 1] = t end
+				if t.comments_ask then ask = t end
+				if t.id == st.active_tab then changes = t.kind == "changes" end
+				if t.id == active then
+					lost = lost or t.holder_lost
+					insert = (t.kind == "shell" or t.kind == "pi" or t.kind == "claude") and t.status == "running" and (t.machine or 0) == 0
+				end
 			end
 		end
 		local ws, project = v.workspaces or {}, "Deckhand"
@@ -641,7 +644,7 @@ return ui.component{
 		end
 		local window = v.window or {}
 		local result = window.last_result or {}
-		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
+		return {session = cur, active = active, tabs = tabs, panes = #leaves, zoomed = zoomed,
 			main_tab = tv.main_tab, session_home = tv.home, insert = insert,
 			request = window.request or {}, tips = window.status_tips or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,

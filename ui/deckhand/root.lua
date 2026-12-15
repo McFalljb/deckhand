@@ -178,9 +178,13 @@ return ui.component{
 	select = function(v)
 		local st, pv, av = v.status or {}, v.panes or {}, v.attention or {}
 		local cur = st.current_session or 0
+		local tab = st.left_tab or (v.files or {}).left_tab or "sessions"
+		local active = st.active_tab or 0
 		local leaves, zoomed, tree, kind, focused, split_axes = {}, 0, nil, "", 0, nil
 		for _, x in ipairs(pv.sessions or {}) do
 			if x.session == cur then
+				if tab == "files" and x.ide then x = x.ide end
+				active = x.active or active
 				leaves, zoomed, tree, kind = {table.unpack(x.panes or {})}, x.zoomed or 0, x.layout, x.active_kind or ""
 				focused = x.focused or (leaves[1] or {}).id or 0
 				split_axes = x.split_axes
@@ -196,7 +200,6 @@ return ui.component{
 			end
 		end
 		local fw = st.focus_widget or ""
-		local tab = st.left_tab or (v.files or {}).left_tab or "sessions"
 		-- window.request outlives its overlay, including native Escape and Cmd-K.
 		-- The inactive component observes it without mounting any dialog controls.
 		local id = ((v.window or {}).request or {}).id or ""
@@ -208,7 +211,7 @@ return ui.component{
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
 		end
 		return {
-			web = web, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
+			web = web, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = active, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
 			left_tab = tab, workspace = st.workspace ~= nil, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),

@@ -1616,7 +1616,7 @@ link_layout_apply :: proc(f: ^Window_Facts) {
 	for pf in f.panes {
 		s := find_session(pf.session)
 		if s == nil do continue
-		for &p in s.panes do if p.id == pf.pane do p.rect, p.frame = pf.rect, pf.frame
+		if p := session_pane(s, pf.pane); p != nil do p.rect, p.frame = pf.rect, pf.frame
 	}
 }
 

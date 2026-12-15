@@ -747,7 +747,8 @@ Restore_Session :: struct {
 	tabs:          []Restore_Tab, // the tabs after the pi tab (agent claude: all of them, the main Claude tab first)
 	home:          bool, // the Home session (no project, no other tabs; session dir and cwd are Deckhand's)
 	agent:         Session_Agent, // claude: a Claude-only session; pi_session_id is its Claude session id
-	layout:        Restore_Layout, // its panes ({}: one pane)
+	layout:        Restore_Layout, // Session panes ({}: one pane)
+	ide_layout:    Restore_Layout, // IDE panes
 	pi_pane:       Maybe(int), // with a layout: the pi tab's saved pane (nil, unset = not known: the focused pane); a Claude-only session's main tab is tabs[0]
 	pi_active:     bool, // with a layout: the pi tab was its pane's shown tab
 	pi_held:       u32, // the pi tab's (Home's) session holder terminal (Restore_Tab.held)
@@ -1879,11 +1880,11 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			if path_kind(p) != .Dir do return fail("not a folder"), false
 			cwd = p
 		}
-		if c.pane != 0 && session_pane(s, c.pane) == nil do return fail("no such pane in this session"), false
+		if c.pane != 0 && tree_pane(&s.session_tree, c.pane) == nil do return fail("no such pane in this session"), false
 		id, err := shell_tab_start(s, cwd, c.pane)
 		if err != "" do return fail(err), false
 		session_show_tab(s, id)
-		focus_session(s.id, caller)
+		if focus_session(s.id, caller) do reveal_tab_set(s, false)
 		return {ok = true, created_id = id}, true
 	case Close_Tab:
 		s, tab, i := find_tab(c.tab_id)
@@ -1923,8 +1924,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Focus_Tab:
 		s, tab, _, terr := caller_target_tab(caller, c.tab_id)
 		if tab == nil do return fail(terr), false
+		ide := ide_kind(tab.kind)
 		session_show_tab(s, tab.id) // and its pane gets the keyboard
-		focus_session(s.id, caller)
+		if focus_session(s.id, caller) && caller.kind != .Internal do reveal_tab_set(s, ide)
 		return {ok = true}, true
 	case Copy_Selection:
 		_, tab, _ := find_tab(c.tab_id)
@@ -3071,8 +3073,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = "Chat", status = .Not_Started, held = c.pi_held, pinned = true})
 			home_ensure_pinned_tabs(&s)
 			s.active_tab = s.tabs[0].id
-			restore_tabs(&s, c.tabs, c.layout, c.pi_pane, c.pi_active)
-			if s.active_tab == 0 do session_show_tab(&s, s.tabs[0].id)
+			restore_tabs(&s, c.tabs, c.layout, c.pi_pane, c.pi_active, c.ide_layout)
+			if tree_active(&s.session_tree) == 0 do session_show_tab(&s, s.tabs[0].id)
 			append(&state.open_sessions, s)
 			state.home = s.id
 			sync_home_open()
@@ -3104,8 +3106,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = "pi", status = .Not_Started, held = c.pi_held})
 		s.id = new_id()
-		restore_tabs(&s, c.tabs, c.layout, c.pi_pane, c.pi_active)
-		if s.active_tab == 0 do session_show_tab(&s, s.tabs[0].id)
+		restore_tabs(&s, c.tabs, c.layout, c.pi_pane, c.pi_active, c.ide_layout)
+		if tree_active(&s.session_tree) == 0 do session_show_tab(&s, s.tabs[0].id)
 		append(&state.open_sessions, s)
 		emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 		return {ok = true, created_id = s.id}, true
@@ -3116,7 +3118,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 // The saved tabs of a restored session, after what it has (Restore_Session), not started; then
 // its saved panes (layout: restore_panes, panes_restore.odin), the tabs it had already (the pi
 // tab) in pane `pi_pane`. Tabs that do not come back (restore_tab) leave their panes' places.
-restore_tabs :: proc(s: ^Open_Session, tabs: []Restore_Tab, layout: Restore_Layout = {}, pi_pane: Maybe(int) = nil, pi_active := false) {
+restore_tabs :: proc(s: ^Open_Session, tabs: []Restore_Tab, layout: Restore_Layout = {}, pi_pane: Maybe(int) = nil, pi_active := false, ide_layout: Restore_Layout = {}) {
 	session_panes_init(s) // one pane (a Claude-only session's: empty until its main tab)
 	places := make([dynamic]Restore_Place, context.temp_allocator)
 	for t, i in s.tabs {
@@ -3147,7 +3149,8 @@ restore_tabs :: proc(s: ^Open_Session, tabs: []Restore_Tab, layout: Restore_Layo
 		append(&places, Restore_Place{tab = added, pane = rt.pane.? or_else -1, active = rt.pane_active})
 		if rt.active do session_show_tab(s, added)
 	}
-	restore_panes(s, layout, places[:])
+	restore_panes(s, &s.session_tree, layout, places[:])
+	restore_panes(s, &s.ide, ide_layout, places[:])
 }
 
 // One saved tab back into s (its focused pane), not started; its id, 0 when it does not come
@@ -3840,8 +3843,9 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	}
 	// a session made current is laid out again; until then its panes' rects come from its tree
 	// inside the window's last centre (tab_rect, panes.odin)
-	if id != state.current_session do if s := find_session(id); s != nil do for &p in s.panes do p.rect, p.frame = {}, {}
+	if id != state.current_session do if s := find_session(id); s != nil do for tree in ([]^Pane_Tree{&s.session_tree, &s.ide}) do for &p in tree.panes do p.rect, p.frame = {}, {}
 	state.current_session = id
+	mirror_sync(cur())
 	viewport_mac_files().standalone = false
 	sync_home_open()
 	state.shown_before = 0 // a session on screen: the Deck view's is over (Show_No_Session)

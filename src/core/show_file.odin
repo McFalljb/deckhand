@@ -138,7 +138,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 	}
 	front :: proc(s: ^Open_Session, id: u64, caller: Caller) {
 		session_show_tab(s, id)
-		focus_session(s.id, caller)
+		focus_file_session(s.id, caller, false)
 	}
 	// already open (the same kind of tab): not opened twice; scrolled to what was asked
 	for &tab in s.tabs {

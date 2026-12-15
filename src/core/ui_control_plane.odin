@@ -337,11 +337,7 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 	for &os_ in s.open_sessions {
 		if os_.id != s.current_session do continue
 		project = os_.project_id
-		if t := session_focused_tab(&os_); t != nil {
-			// IDE focus is a document, not a change of project harness.
-			if s.layout.left_tab != .Sessions && os_.session_tab != 0 {
-				for &x in os_.tabs do if x.id == os_.session_tab do t = &x
-			}
+		if t := session_work_tab(&os_); t != nil {
 			#partial switch _ in t.kind {
 			case Pi_Tab, Claude_Tab:
 				harness = enum_wire_name(tab_harness(t^))

@@ -470,6 +470,16 @@ test("desktop attention keys follow bundled tab and session rows, not fields or 
   assert.equal(key("Digit2"), false);
   assert.ok(key("Digit1", true));
   assert.equal(sent.at(-1)?.node, "0x21");
+  // Changing project mode replaces the strip, not the session shortcuts.
+  m.gen++;
+  m.nodes[1].c = ["0x31"];
+  m.nodes.splice(2, 3, { id: "0x31", p: "0x10", k: "tab", key: "tab:31", t: "draft.md", f: { shortcut: 9 }, e: { press: 1 } });
+  link.emit(m);
+  assert.ok(key("Digit1"));
+  assert.equal(sent.at(-1)?.node, "0x31", "IDE file instead of the former Session shell");
+  assert.equal(key("Digit2"), false);
+  assert.ok(key("Digit1", true));
+  assert.equal(sent.at(-1)?.node, "0x21");
   for (const back of [false, true]) {
     assert.ok(key("KeyA", true, back));
     assert.deepEqual(runs.at(-1), { type: "next_needing_you", back });
@@ -479,8 +489,8 @@ test("desktop attention keys follow bundled tab and session rows, not fields or 
   assert.ok(c.paletteKey({ key: "A", code: "KeyQ", metaKey: true, altKey: true } as KeyboardEvent, true));
   assert.deepEqual(runs.at(-1), { type: "next_needing_you", back: false });
   m.gen++;
-  m.nodes[5].k = "dialog";
-  m.nodes[5].fl = ["modal"];
+  m.nodes[3].k = "dialog";
+  m.nodes[3].fl = ["modal"];
   link.emit(m);
   assert.equal(key("Digit1"), false);
   assert.equal(key("KeyA", true), false);

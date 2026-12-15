@@ -879,7 +879,7 @@ claude_open :: proc(s: ^Open_Session, cwd, resume: string, args: []string, calle
 	pane_add_tab(s, tab, pane = open_pane(s, caller))
 	if focus {
 		session_show_tab(s, tab.id)
-		focus_session(s.id, caller)
+		if focus_session(s.id, caller) do reveal_tab_set(s, false)
 	}
 	acct := account
 	if resume != "" {
@@ -975,9 +975,9 @@ claude_restore_session :: proc(p: ^Project, c: Restore_Session) -> (Result, bool
 	if !harness_tab_id_ok(c.tabs[0].harness, c.pi_session_id) do return fail("not a Claude session id"), false
 	if claude_open_tab(c.pi_session_id) != 0 do return fail("this session is already open"), false
 	s := Open_Session{agent = .Claude, pi_session_id = strings.clone(c.pi_session_id), project_id = p.id, cwd = strings.clone(p.cwd), restored = true, missing = !os.is_dir(p.cwd)}
-	restore_tabs(&s, c.tabs, c.layout) // its main tab is c.tabs[0], with its own saved pane
+	restore_tabs(&s, c.tabs, c.layout, ide_layout = c.ide_layout) // its main tab is c.tabs[0], with its own saved pane
 	s.id = new_id()
-	if s.active_tab == 0 do session_show_tab(&s, s.tabs[0].id)
+	if tree_active(&s.session_tree) == 0 do session_show_tab(&s, s.tabs[0].id)
 	append(&state.open_sessions, s)
 	emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 	return {ok = true, created_id = s.id}, true

@@ -127,7 +127,9 @@ focus_file_session :: proc(id: u64, caller: Caller, quiet_home: bool) -> bool {
 	old := quiet_home_focus
 	quiet_home_focus = quiet_home
 	defer quiet_home_focus = old
-	return focus_session(id, caller)
+	if !focus_session(id, caller) do return false
+	reveal_tab_set(cur(), true)
+	return true
 }
 
 open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (Result, bool) {

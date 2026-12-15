@@ -47,17 +47,17 @@ local function extend(st, a)
 	end
 end
 
--- Project Files: a nested tree (folders first, as the core lists them), or with a filter (the
--- Explorer's, Project Find's) the matching files flat. Enter in the filter opens the first hit.
+-- Project Files: show matches immediately while the core searches the entire
+-- checkout. Keep its order so Enter opens the highest-ranked visible hit.
 local function project_files(p, st)
 	if p.web and p.root == "" then return ui.text{key = "project_empty", "Select a local project to browse files.", tone = "muted", wrap = true} end
-	local q = ((st.filter or "") .. " " .. (p.find or "")):match("^%s*(.-)%s*$")
+	local q = (st.filter or p.filter):match("^%s*(.-)%s*$")
 	local rows, first = {}, nil
 	local entries = p.entries
 	visible = {}
 	local shown = {}
 	for _, e in ipairs(entries) do
-		if p.paths[e.path] and (q == "" or not e.dir and matches(p.live and st.filter or q, e.rel or e.name)) then
+		if p.paths[e.path] and (q == "" or not e.dir and matches(q, e.rel or e.name)) then
 			visible[#visible + 1], shown[e.path] = e, true
 		end
 	end
@@ -96,7 +96,7 @@ local function project_files(p, st)
 	end
 	if q ~= "" then
 		for _, e in ipairs(entries) do
-			if not e.dir and matches(p.live and st.filter or q, e.rel or e.name) then rows[#rows + 1] = item(e) end
+			if not e.dir and matches(q, e.rel or e.name) then rows[#rows + 1] = item(e) end
 		end
 	else
 		-- Entries come depth first, folders first: close each folder when the next path leaves it.
@@ -188,7 +188,7 @@ local function file_ops(p, st)
 		local reason = not p.insert and (p.session == 0 and "No session" or "Focus a running local terminal or agent in Session") or nil
 		return ui.menu_item{key = relative and "insert_relative" or "insert", desc = reason, disabled = not p.insert,
 			label = relative and "Insert relative path" or "Insert path in " .. (p.insert or "Session"),
-			on_press = p.insert and ui.intent("insert", {tab_id = p.active, relative = relative}) or nil}
+			on_press = p.insert and ui.intent("insert", {tab_id = p.session_active, relative = relative}) or nil}
 	end
 	local selection
 	if multi or st.op == "selected" and source then
@@ -301,40 +301,16 @@ local function file_ops(p, st)
 	}
 end
 
-local function explorer(p, st, doc)
-	local rows, has_preview = {}, false
-	for _, d in ipairs(p.docs) do
-		if matches(st.filter, d.name ~= "" and d.name or d.title) then
-			local marks = {}
-			if d.preview then has_preview = true end
-			if d.dirty then marks[#marks + 1] = "●" end
-			marks[#marks + 1] = d.preview and "Preview" or "Pinned"
-			rows[#rows + 1] = ui.tree_item{key = "file:" .. d.tab, label = d.name ~= "" and d.name or d.title,
-				icon = d.kind == "markdown" and "file_doc" or "file_code", desc = table.concat(marks, " · "), selected = d.doc ~= 0 and d.doc == doc,
-				on_press = ui.intent("open", {active = p.active, doc = d.doc, tab = d.tab, reveal = p.live and not p.web})}
-		end
-	end
-	for _, o in ipairs(p.open) do
-		if not p.in_session[o.id] and matches(st.filter, o.name) then
-			rows[#rows + 1] = ui.tree_item{key = "doc:" .. o.id, label = o.name, desc = o.dirty and "● Open elsewhere" or "Open elsewhere",
-				icon = "file", selected = o.id == doc, on_press = ui.intent("open", {active = p.active, doc = o.id, tab = 0})}
-		end
-	end
-	-- Leave room for the preview so opening it cannot move the clicked row.
-	local open_height = math.min(160, 32 * (#rows + (has_preview and 0 or 1)))
+local function explorer(p, st)
 	local tree, first = project_files(p, st)
 	return ui.column{key = "explorer", gap = 7, w = 228, h = "grow", pad = {10, 9}, bg = "rail",
 		ui.text{key = "title", "Files", weight = "semibold"},
 		ui.row{key = "search", pad = {0, 6}, bg = "bg_field", border = "line", radius = "radius.md", align = "center",
 			ui.icon{key = "icon", name = "search", fg = "muted"},
-			ui.field{key = "filter", bg = "bg_field", border = "bg_field", w = "grow", value = st.filter, placeholder = "Find a file · ↵ open", on_change = ui.intent("filter"), on_submit = first},
+			ui.field{key = "filter", bg = "bg_field", border = "bg_field", w = "grow", value = st.filter or p.filter, placeholder = "Find a file · ↵ open", on_change = ui.intent("filter"), on_submit = first},
 		},
-		#rows > 0 and ui.scroll{key = "open_scroll", h = open_height, ui.tree{key = "files", label = "Open files", gap = 2, table.unpack(rows)}} or ui.text{key = "empty", "No open files", h = open_height, tone = "muted"},
-		ui.separator{key = "open_line"},
 		p.root ~= "" and ui.button{key = "project_search", label = "Find in project  ⇧⌘F", icon = "search", fg = "hi",
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
-		ui.field{key = "find", bg = "bg_field", value = st.find, placeholder = "Filter project paths", on_change = ui.intent("find"),
-			on_submit = (st.find ~= "" or p.find ~= "") and deck.act("set_files_filter", {text = st.find}) or nil},
 		ui.row{key = "project_header", align = "center",
 			ui.text{key = "project_title", "Project files", grow = 1, weight = "semibold", tone = "secondary"},
 			#visible > 0 and ui.button{key = "select_all", label = "Select all", h = 25, shortcut = "cmd+a", on_press = ui.intent("select_all")} or false},
@@ -399,7 +375,16 @@ end
 local function editor(d, st, p)
 	local pane = d and p.tab_panes[d.tab]
 	local open = ui.intent("drop_open", {root = p.root, accept_drag = true, accept_files = not p.web, pane = pane or p.focused, focused = not pane or pane == p.focused})
-	if d == nil or d.doc == 0 then
+	if d and d.kind == "changes" then
+		if not p.web then return ui.surface{key = "diff", kind = "diff", view = "tab:" .. d.tab, grow = 1, on_drop = open} end
+		local f = d.tab == p.active and p.change or nil
+		local notice = not f and "Select a changed file" or f.diff_loading and "Loading diff…" or f.diff_notice
+		return ui.column{key = "diff", grow = 1, on_drop = open,
+			notice and notice ~= "" and ui.text{key = "notice", notice, wrap = true} or false,
+			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
+				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
+	end
+	if d == nil then
 		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open,
 			ui.text{key = "drop_open", "Choose a file or drop one here to open it.", tone = "muted", on_drop = open}}
 	end
@@ -409,7 +394,9 @@ local function editor(d, st, p)
 	if not p.web then bar[#bar + 1] = ui.row{key = "drop_open", pad = {6, 10}, bg = "sel", radius = "radius.md", on_drop = open,
 		ui.text{key = "hint", "Drop a file to open", tone = "secondary"}} end
 	if d.preview then bar[#bar + 1] = ui.button{key = "keep", h = 27, pad = {0, 8}, label = "Keep open", bg = "sel", fg = "hi", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
-	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = st.source, on_toggle = ui.intent("source")} end
+	local source = p.web and st.source or p.sources[d.tab]
+	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = source,
+		on_toggle = p.web and ui.intent("source") or deck.act("markdown_view", {tab_id = d.tab, source = not source})} end
 	if not md and d.tab == p.active then
 		if not p.web then
 			bar[#bar + 1] = ui.button{key = "find_file", icon = "search", h = 27, pad = {0, 5}, on_press = {kind = "native", action = "find_in_file"}, ui.tooltip{key = "tip", "Find in file"}}
@@ -422,10 +409,26 @@ local function editor(d, st, p)
 		ui.row{key = "doc_bar", wrap = true, bg = "rail", pad = {5, 12}, gap = 6, align = "center", table.unpack(bar)},
 		ui.separator{key = "doc_line"},
 		ui.row{key = "doc_body", grow = 1,
-			ui.surface{key = "editor", on_drop = open, kind = (md and not st.source) and "markdown" or "editor", view = "doc:" .. d.doc, grow = 1, min_w = 200, min_h = 120},
+			ui.surface{key = "editor", on_drop = open, kind = (md and not source) and "markdown" or "editor", view = (d.doc or 0) ~= 0 and "doc:" .. d.doc or "tab:" .. d.tab, grow = 1, min_w = 200, min_h = 120},
 			st.outline and d.tab == p.active and outline(p, st) or false,
 		},
 	}
+end
+
+-- A split's id is also its ratio key, just as on the Session canvas.
+local function editors(p, st, node, weight)
+	if node.pane then
+		local active = p.shown[node.pane]
+		for _, d in ipairs(p.docs) do
+			if d.tab == active then return ui.column{key = "pane:" .. node.pane, grow = weight, editor(d, st, p)} end
+		end
+		return nil
+	end
+	local share = (node.per_100k or 50000) / 100000
+	local a, b = editors(p, st, node.a, share), editors(p, st, node.b, 1 - share)
+	if not a or not b then return a or b end
+	return ui.split{key = "split:" .. node.split, grow = weight, dir = node.dir == "down" and "vertical" or nil,
+		ratio_key = "split:" .. node.split, on_change = deck.act("set_split", {split = node.split}), a, b}
 end
 
 -- The browser receives a single restore handle instead of a stack serial.
@@ -433,26 +436,35 @@ end
 local undo
 return ui.component{
 	id = "deckhand.ide",
-	state = {schema = 1, retain = {"filter", "find", "outline", "source", "doc", "tab", "opened_from", "hide_ignored"}, defaults = {filter = "", find = "", doc = 0, tab = 0, source = false, outline = false, op = "", name = "", from = "", copied = "", directory = false, trash_path = "", trash_seq = 0}},
+	state = {schema = 1, retain = {"outline", "source", "hide_ignored"}, defaults = { source = false, outline = false, op = "", name = "", from = "", copied = "", directory = false, trash_path = "", trash_seq = 0}},
 	select = function(v)
 		local st, dv, fv = v.status or {}, v.docs or {}, v.files or {}
 		local cur = st.current_session or 0
-		local docs, in_session, tab_panes, focused = {}, {}, {}, nil
-		local insert
+		local docs, tab_panes, sources, focused = {}, {}, {}, nil
+		local insert, change
+		local session_active, ide, shown = st.active_tab, {}, {}
+		for _, s in ipairs((v.panes or {}).sessions or {}) do
+			if s.session == cur then
+				session_active, ide = s.active or session_active, s.ide or {}
+				focused = ide.focused or s.focused
+				for _, pane in ipairs(ide.panes or {}) do shown[pane.id] = pane.active end
+			end
+		end
+		local active = ide.active or st.active_tab or 0
+		local changes = fv.changes or {}
+		if changes.selected == active then
+			for _, f in ipairs(changes.files or {}) do if f.selected then change = f; break end end
+		end
 		for _, t in ipairs((v.tabs or {}).items or {}) do
 			if t.session == cur then
-				tab_panes[t.id] = t.pane
-				if t.id == st.active_tab and (t.kind == "shell" or t.kind == "pi" or t.kind == "claude") and t.status == "running" and (t.machine or 0) == 0 then
+				tab_panes[t.id], sources[t.id] = t.pane, t.source
+				if t.id == session_active and (t.kind == "shell" or t.kind == "pi" or t.kind == "claude") and t.status == "running" and (t.machine or 0) == 0 then
 					insert = (t.title or "") ~= "" and t.title or t.kind
 				end
 			end
 		end
-		for _, s in ipairs((v.panes or {}).sessions or {}) do if s.session == cur then focused = s.focused end end
 		for _, d in ipairs(dv.items or {}) do
-			if d.session == cur then
-				docs[#docs + 1] = d
-				if (d.doc or 0) ~= 0 then in_session[d.doc] = true end
-			end
+			if d.session == cur then docs[#docs + 1] = d end
 		end
 		local web = (v.client or {}).platform == "web"
 		-- A browser checkout is an opaque handle, never a native snapshot's path.
@@ -474,36 +486,36 @@ return ui.component{
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
-			terminal_here = fv.terminal_here == true, insert = insert, session = cur, tab_panes = tab_panes, focused = focused, docs = docs, in_session = in_session, open = dv.open or {}, recent = (v.workspaces or {}).recent_folders or {},
+			terminal_here = fv.terminal_here == true, insert = insert, session = cur, sources = sources, tab_panes = tab_panes, focused = focused, docs = docs, recent = (v.workspaces or {}).recent_folders or {},
 			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "Deckhand host",
 			can_open = (v.workspaces or {}).open_folder ~= false, can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
 			workspace = st.workspace, path = not web and st.workspace_path or nil,
 			legacy_focus = st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
 			live = fv.visible ~= nil, page = fv.page or 0, pages = fv.pages or 0,
-			active = st.active_tab or 0, paths = paths, entries = fv.visible or fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
+			active = active, session_active = session_active, change = change, shown = shown, layout = (ide.zoomed or 0) == 0 and ide.layout, paths = paths, entries = fv.visible or fv.entries or {}, filter = fv.filter or "", root = fv.root or ""}
 	end,
 	render = function(p, st, ctx)
-		local cur, tabs = nil, {}
-		local tab = st.opened_from == p.active and st.tab ~= 0 and st.tab or p.active
+		local cur, tabs, number = nil, {}, 0
+		local tab = p.active
 		for _, d in ipairs(p.docs) do
 			if d.tab == tab then cur = d end
-			if d.doc ~= 0 then
-				tabs[#tabs + 1] = ui.tab{key = "tab:" .. d.tab, label = (d.name ~= "" and d.name or d.title) .. (d.dirty and " •" or ""),
-					active = d.tab == tab, icon = d.kind == "markdown" and "file_doc" or "file_code", h = 36, max_w = 160, clip = true,
-					on_press = ui.intent("open", {active = p.active, doc = d.doc, tab = d.tab, reveal = p.live and not p.web})}
-				tabs[#tabs + 1] = ui.button{key = "close:" .. d.tab, icon = "close", h = 24, w = 22, pad = {0, 4}, tone = "muted",
-					on_press = deck.act("close_tab", {tab_id = d.tab})}
+			local shortcut
+			if number < 9 and (not p.focused or p.focused == 0 or p.tab_panes[d.tab] == p.focused) then
+				number = number + 1
+				shortcut = "cmd+" .. number
 			end
-		end
-		if st.doc ~= 0 and st.tab == 0 and st.opened_from == p.active then
-			for _, o in ipairs(p.open) do if o.id == st.doc then cur = {doc = o.id, tab = 0, name = o.name, title = o.name, dirty = o.dirty, kind = "editor"} end end
+			tabs[#tabs + 1] = ui.tab{key = "tab:" .. d.tab, shortcut = shortcut, label = (d.name ~= "" and d.name or d.title) .. (d.dirty and " •" or ""),
+				active = d.tab == tab, icon = d.kind == "markdown" and "file_doc" or "file_code", h = 36, max_w = 160, clip = true,
+				on_press = ui.intent("open", {tab = d.tab, reveal = p.live and not p.web and d.kind ~= "changes"})}
+			tabs[#tabs + 1] = ui.button{key = "close:" .. d.tab, icon = "close", h = 24, w = 22, pad = {0, 4}, tone = "muted",
+				on_press = deck.act("close_tab", {tab_id = d.tab})}
 		end
 		return ui.column{key = "ide", grow = 1, role = "region",
 			checkout(p, st), ui.separator{key = "bar_line"},
-			ui.row{key = "panes", grow = 1, explorer(p, st, cur and cur.doc or 0), ui.separator{key = "pane_line"},
+			ui.row{key = "panes", grow = 1, explorer(p, st), ui.separator{key = "pane_line"},
 				ui.column{key = "workspace", grow = 1,
 					#tabs > 0 and ui.scroll{key = "tab_scroll", axis = "x", h = 36, ui.tabs{key = "tabs", table.unpack(tabs)}} or false,
-					editor(cur, st, p)}},
+					p.layout and p.layout.split and editors(p, st, p.layout, 1) or editor(cur, st, p)}},
 		}
 	end,
 	compact = function(p, st, ctx)
@@ -514,7 +526,7 @@ return ui.component{
 		end
 		return ui.column{key = "ide", gap = 4,
 			checkout(p, st),
-			#rows > 0 and ui.column{key = "files", gap = 2, table.unpack(rows)} or ui.text{key = "empty", "No open files", h = open_height, tone = "muted"},
+			#rows > 0 and ui.column{key = "files", gap = 2, table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
 		}
 	end,
 	intents = {
@@ -526,18 +538,16 @@ return ui.component{
 			st.copy_root, st.copy_seq = a.root, a.seq
 			deck.actions.dispatch(deck.act("fs_copy", a.args))
 		end,
-		filter = function(st, a) st.filter = a.value or "" end,
-		find = function(st, a) st.find = a.value or "" end,
-		open = function(st, a)
-			st.doc, st.tab, st.opened_from = a.doc or 0, a.tab or 0, a.active
-			if st.tab ~= 0 then
-				deck.actions.dispatch(deck.act("focus_tab", {tab_id = st.tab}))
-				if a.reveal then deck.actions.dispatch{kind = "native", action = "files_reveal_active", args = {}} end
-			end
+		filter = function(st, a)
+			st.filter = a.value or ""
+			deck.actions.dispatch(deck.act("set_files_filter", {text = st.filter}))
+		end,
+		open = function(_, a)
+			deck.actions.dispatch(deck.act("focus_tab", {tab_id = a.tab}))
+			if a.reveal then deck.actions.dispatch{kind = "native", action = "files_reveal_active", args = {}} end
 		end,
 		changes = function(st, a)
 			deck.actions.dispatch(deck.act("changes_open", a))
-			deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true}))
 		end,
 		insert = function(st, a)
 			if multi then multi.menu = false else st.op = "selected" end

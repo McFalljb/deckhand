@@ -402,3 +402,49 @@ viewport_attention_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
 	testing.expect_value(t, state.focus_widget, "palette")
 }
+
+// A foreground file belongs to the IDE. A second device can use Session
+// without taking that file (or the split containing it) out of the IDE.
+@(test)
+viewport_ide_panes :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	root := tk_dir(t, "ide-panes")
+	tk_shell_session(root)
+	s := cur()
+	session_panes_init(s)
+	terminal := s.tabs[0].id
+	left := s.focused_pane
+	ui := Caller{kind = .UI}
+	viewport_test_device("phone")
+	phone := Caller{kind = .UI, web = true, web_device = viewport_live}
+	ids: [2]u64
+	for &id, i in ids {
+		path := fmt.tprintf("%s/test%d.txt", root, i)
+		assert(tk_write(path, "hello"))
+		r := run_command(Show_File{path = path}, phone)
+		if !testing.expect(t, r.ok, r.error) do return
+		id = r.created_id
+	}
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	testing.expect_value(t, len(pane_strip(s, session_pane(s, left))), 1)
+	r := run_command(Split_Pane{tab_id = ids[1], direction = .Right}, phone)
+	if !testing.expect(t, r.ok, r.error) do return
+	testing.expect(t, !run_command(Move_Tab{tab_id = ids[0], pane = left}, phone).ok)
+	viewport_test_device("")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
+	testing.expect_value(t, session_focused_id(s), terminal)
+	testing.expect(t, run_command(Focus_Tab{tab_id = terminal}, ui).ok)
+	viewport_test_device("phone")
+	testing.expect_value(t, session_focused_id(s), ids[1])
+	testing.expect_value(t, session_focused_pane(s).id, r.created_id)
+	state.settings.confirm_close[.Editor] = .Never
+	for id in ids do testing.expect(t, run_command(Close_Tab{tab_id = id}, phone).ok)
+	testing.expect_value(t, session_focused_id(s), 0)
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	viewport_test_device("")
+	testing.expect_value(t, session_focused_id(s), terminal)
+	testing.expect_value(t, session_check(s), "")
+}

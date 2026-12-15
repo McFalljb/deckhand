@@ -260,13 +260,13 @@ close_obj :: proc(w: ^W) {strings.write_byte(&w.b, '}'); w.first = false}
 // decimals), per saved tab its pane, per pane the saved tab it shows, the focused pane. Panes
 // are numbered in leaf order, tabs by their place in the saved list (every tab is written).
 @(private = "file")
-write_panes :: proc(w: ^W, s: ^Open_Session) {
+write_panes :: proc(w: ^W, os: ^Open_Session, s: ^Pane_Tree, key: string) {
 	order := pane_leaf_order(s)
 	index :: proc(order: []u64, id: u64) -> int {
 		for x, i in order do if x == id do return i
 		return 0
 	}
-	node :: proc(w: ^W, s: ^Open_Session, order: []u64, n: int) {
+	node :: proc(w: ^W, s: ^Pane_Tree, order: []u64, n: int) {
 		x := s.nodes[n]
 		open_obj(w)
 		if x.leaf do ki(w, "pane", index(order, x.pane))
@@ -281,13 +281,13 @@ write_panes :: proc(w: ^W, s: ^Open_Session) {
 		}
 		close_obj(w)
 	}
-	k(w, "panes")
+	k(w, key)
 	open_obj(w)
 	k(w, "tree")
 	node(w, s, order, s.root)
 	k(w, "tab_pane")
 	strings.write_byte(&w.b, '[')
-	for t, j in s.tabs {
+	for t, j in os.tabs {
 		if j > 0 do strings.write_byte(&w.b, ',')
 		strings.write_int(&w.b, index(order, t.pane))
 	}
@@ -297,12 +297,11 @@ write_panes :: proc(w: ^W, s: ^Open_Session) {
 	for id, i in order {
 		if i > 0 do strings.write_byte(&w.b, ',')
 		at := 0
-		if p := session_pane(s, id); p != nil do for t, j in s.tabs do if t.id == p.active do at = j
+		if p := tree_pane(s, id); p != nil do for t, j in os.tabs do if t.id == p.active do at = j
 		strings.write_int(&w.b, at)
 	}
 	strings.write_byte(&w.b, ']')
-	f := session_focused_pane(s)
-	ki(w, "focused", f != nil ? index(order, f.id) : 0)
+	ki(w, "focused", index(order, s.focused_pane))
 	close_obj(w)
 }
 
@@ -313,7 +312,7 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 	strings.write_byte(&w.b, '[')
 	for tab, j in s.tabs {
 		if j > 0 do strings.write_byte(&w.b, ',')
-		if tab.id == s.active_tab do active = j
+		if tab.id == tree_active(&s.session_tree) do active = j
 		open_obj(w)
 		if av, is_av := tab.kind.(Atlas_View_Tab); is_av {
 			ks(w, "kind", "atlas_view")
@@ -437,7 +436,8 @@ workspace_json :: proc() -> string {
 		if p != nil && p.group == .Chats do kb(&w, "chat", true)
 		active := write_session_tabs(&w, s)
 		ki(&w, "active_tab", active)
-		if len(s.panes) > 1 do write_panes(&w, s) // one pane: no key (the file as before panes)
+		if len(s.panes) > 1 do write_panes(&w, s, &s.session_tree, "panes")
+		if len(s.ide.panes) > 0 do write_panes(&w, s, &s.ide, "ide_panes")
 		if s.origin_job != "" { 	// a job run opened it (jobs_control.odin): "from job X" after a restart too
 			ks(&w, "origin_job", s.origin_job)
 			ks(&w, "origin_run", s.origin_run)
@@ -465,7 +465,8 @@ workspace_json :: proc() -> string {
 		if non_default {
 			active := write_session_tabs(&w, hs)
 			ki(&w, "active_tab", active)
-			if len(hs.panes) > 1 do write_panes(&w, hs)
+			if len(hs.panes) > 1 do write_panes(&w, hs, &hs.session_tree, "panes")
+			if len(hs.ide.panes) > 0 do write_panes(&w, hs, &hs.ide, "ide_panes")
 		}
 		close_obj(&w)
 	}
@@ -1086,7 +1087,7 @@ workspace_restore :: proc(text: string) -> string {
 		want_active, _ := so["active_tab"].(json.Integer)
 		saved_tabs, _ := so["tabs"].(json.Array)
 		// the saved panes: by the saved tab's place, before dropped tabs shift the places (panes_parse)
-		layout, tab_pane, pane_active := panes_parse(so["panes"], len(saved_tabs))
+		layout, ide_layout, tab_pane, pane_active := saved_layouts(so, saved_tabs)
 		pi_pane: Maybe(int)
 		pi_active := false
 		pi_held: u32
@@ -1099,11 +1100,11 @@ workspace_restore :: proc(text: string) -> string {
 			}
 			if kind == "editor" {
 				// a file tab: reopens when its session starts (unsaved edits are not kept)
-				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Editor, cwd = path, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Editor, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
 				continue
 			}
 			if kind == "markdown" {
-				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
 				continue
 			}
 			if kind == "browser" {
@@ -1131,7 +1132,7 @@ workspace_restore :: proc(text: string) -> string {
 		}
 		scwd, _ := so["cwd"].(json.String) // a worktree of the project (Restore_Session checks it)
 		no_file, _ := so["no_file"].(json.Boolean) // saved before pi wrote its session file
-		r := claude ? run(Restore_Session{project_id = p.id, pi_session_id = id, tabs = tabs[:], agent = .Claude, layout = layout}) : run(Restore_Session{project_id = p.id, pi_session_id = id, session_dir = dir, cwd = scwd != pcwd ? string(scwd) : "", tabs = tabs[:], layout = layout, pi_pane = pi_pane, pi_active = pi_active, pi_held = pi_held, no_file = bool(no_file)})
+		r := claude ? run(Restore_Session{project_id = p.id, pi_session_id = id, tabs = tabs[:], agent = .Claude, layout = layout, ide_layout = ide_layout}) : run(Restore_Session{project_id = p.id, pi_session_id = id, session_dir = dir, cwd = scwd != pcwd ? string(scwd) : "", tabs = tabs[:], layout = layout, ide_layout = ide_layout, pi_pane = pi_pane, pi_active = pi_active, pi_held = pi_held, no_file = bool(no_file)})
 		if r.ok && has_current && i64(i) == i64(current) {
 			if s := find_session(r.created_id); s != nil do persist.focus_tab = s.active_tab
 		}
@@ -1157,7 +1158,7 @@ workspace_restore :: proc(text: string) -> string {
 			tabs := make([dynamic]Restore_Tab, context.temp_allocator)
 			want_active, _ := h["active_tab"].(json.Integer)
 			saved_tabs, _ := h["tabs"].(json.Array)
-			layout, tab_pane, pane_active := panes_parse(h["panes"], len(saved_tabs))
+			layout, ide_layout, tab_pane, pane_active := saved_layouts(h, saved_tabs)
 			pi_pane: Maybe(int)
 			pi_active := false
 			pi_held := held_of(h)
@@ -1177,11 +1178,11 @@ workspace_restore :: proc(text: string) -> string {
 					continue
 				}
 				if kind == "editor" {
-					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Editor, cwd = path, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Editor, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
 					continue
 				}
 				if kind == "markdown" {
-					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
 					continue
 				}
 				if kind == "browser" {
@@ -1205,7 +1206,7 @@ workspace_restore :: proc(text: string) -> string {
 				cwd, _ := to["cwd"].(json.String)
 				append(&tabs, Restore_Tab{kind = .Shell, title = one_line(title, context.temp_allocator), cwd = cwd, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], held = held})
 			}
-			run(Restore_Session{pi_session_id = id, home = true, tabs = tabs[:], layout = layout, pi_pane = pi_pane, pi_active = pi_active, pi_held = pi_held})
+			run(Restore_Session{pi_session_id = id, home = true, tabs = tabs[:], layout = layout, ide_layout = ide_layout, pi_pane = pi_pane, pi_active = pi_active, pi_held = pi_held})
 		}
 		if m, mok := h["model_applied"].(json.String); mok {
 			delete(state.home_model)
@@ -1362,6 +1363,21 @@ workspace_restore :: proc(text: string) -> string {
 	return ""
 }
 
+// Old workspaces used one tree. Restore it independently for each kind,
+// dropping empty leaves on each side. New layouts index the same saved tabs.
+@(private = "file")
+saved_layouts :: proc(o: json.Object, tabs: json.Array) -> (layout, ide: Restore_Layout, pane: []int, active: []bool) {
+	layout, pane, active = panes_parse(o["panes"], len(tabs))
+	if "ide_panes" not_in o do return layout, layout, pane, active
+	files, file_pane, file_active := panes_parse(o["ide_panes"], len(tabs))
+	for v, i in tabs {
+		tab, _ := v.(json.Object)
+		kind, _ := tab["kind"].(json.String)
+		if kind == "editor" || kind == "markdown" do pane[i], active[i] = file_pane[i], file_active[i]
+	}
+	return layout, files, pane, active
+}
+
 // An open session's saved "panes" (write_panes) for a session saved with `ntabs` tabs: its
 // layout, and per saved tab its pane (-1 = not known) and whether its pane showed it. The shape
 // is checked here: not an object, a tree that is not one (a node neither a pane nor a split of
@@ -1408,7 +1424,7 @@ panes_parse :: proc(v: json.Value, ntabs: int) -> (layout: Restore_Layout, tab_p
 	if node(o["tree"], &nodes) != 0 do return
 	n := 0
 	for x in nodes do if x.leaf do n += 1
-	if n <= 1 || n > PANES_MAX do return
+	if n < 1 || n > PANES_MAX do return
 	seen := make([]bool, n, context.temp_allocator)
 	for x in nodes do if x.leaf {
 		if x.pane >= n || seen[x.pane] do return

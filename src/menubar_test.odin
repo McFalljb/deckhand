@@ -201,7 +201,14 @@ menubar_enable_and_check_rules :: proc(t: ^testing.T) {
 		e, _ = state_of(id)
 		testing.expectf(t, e, "%s in an editor", id)
 	}
-	// tabs: next and previous with two; Tab 2 exists, Tab 3 does not
+	// The agent isn't an IDE tab; only a second file enables Tab 2.
+	e, _ = state_of("tab_2")
+	testing.expect(t, !e)
+	second := fmt.tprintf("%s/b.txt", dir)
+	assert(os.write_entire_file(second, "second") == nil)
+	r2 := core.run_command(core.Open_File{path = second}, {kind = .Script})
+	if !testing.expect(t, r2.ok, r2.error) do return
+	defer editor_drop(r2.created_id)
 	e, _ = state_of("next_tab")
 	testing.expect(t, e)
 	e, _ = state_of("tab_2")
@@ -210,7 +217,7 @@ menubar_enable_and_check_rules :: proc(t: ^testing.T) {
 	testing.expect(t, !e)
 	cmd, ok := action_by_id("next_tab").make()
 	testing.expect(t, ok)
-	if ft, is := cmd.(core.Focus_Tab); is do testing.expect_value(t, ft.tab_id, state.open_sessions[0].tabs[0].id) // round to the pi tab
+	if ft, is := cmd.(core.Focus_Tab); is do testing.expect_value(t, ft.tab_id, r.created_id) // round to the first file
 	// one session: nothing to step to
 	e, _ = state_of("next_session")
 	testing.expect(t, !e)

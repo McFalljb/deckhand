@@ -133,6 +133,7 @@ viewport_switch :: proc(key: u64) {
 	for &session in state.open_sessions {
 		tabs := v.tabs[session.id]
 		session.session_tab, session.editor_tab = tabs[0], tabs[1]
+		if session.id == state.current_session do mirror_sync(&session)
 	}
 	delete(v.tabs)
 	s := &state.sidebar
@@ -156,7 +157,8 @@ viewport_stale :: proc(cmd: Command, c: Caller) -> bool {
 	if c.kind != .UI do return false
 	#partial switch _ in cmd {
 	case Copy_Path, Session_Info: return c.web
-	case Next_Needing_You, Show_No_Session, Focus_Session, Focus_Tab, Open_Workspace, Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
+	case Next_Needing_You, Show_No_Session, Focus_Session, Focus_Tab, Open_Workspace, Open_File, Markdown_Open, Show_File, Changes_Open,
+	     Split_Pane, Focus_Pane, Zoom_Pane, Equalize_Panes, Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
 	     Set_Files_Hide_Ignored, Files_Set_Root, Files_Expand, Files_Collapse_All, Files_Reveal,
 	     Set_Sidebar_View, Set_Sidebar_Folded, Set_Row_Expanded, Set_Filter: return true
 	}

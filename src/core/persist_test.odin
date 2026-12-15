@@ -182,7 +182,7 @@ persist_seeded_disk_round_trip :: proc(t: ^testing.T) {
 			if testing.expect(t, p.cwd == fmt.tprintf("%s/p%d", dir, j) && p.name == name && p.by_hand, label) do projects += 1
 			s := state.open_sessions[j]
 			testing.expect(t, s.project_id == p.id && s.pi_session_id == fmt.tprintf("session-%d", j), label)
-			if !testing.expect(t, len(s.tabs) == 9 && s.active_tab == s.tabs[active].id, label) do return
+			if !testing.expect(t, len(s.tabs) == 9 && tree_active(tree_for_set(&s, active == 2 || active == 3)) == s.tabs[active].id, label) do return
 			sessions += 1
 			web, ok := s.tabs[4].kind.(Browser_Tab)
 			testing.expect(t, ok && web.url == "https://example.invalid/a?q=1#f" && s.tabs[4].title == "文", label)
@@ -280,4 +280,27 @@ persist_atomic_faults :: proc(t: ^testing.T) {
 	testing.expect(t, write_atomic(fmt.tprintf("%s/child", path), "refuse") != "", "parent is a file")
 	after, aerr := os.read_entire_file(path, context.temp_allocator)
 	testing.expect(t, aerr == nil && string(after) == string(data))
+}
+
+@(test)
+persist_legacy_mixed_panes :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "legacy-layout")
+	tk_env(t, "HOME", root)
+	assert(tk_write(fmt.tprintf("%s/a.txt", root)) && tk_write(fmt.tprintf("%s/b.md", root)))
+	legacy :: `{"v":1,"projects":[{"cwd":"$ROOT"}],"open_sessions":[{"pi_session_id":"old","cwd":"$ROOT",
+	"tabs":[{"kind":"pi"},{"kind":"editor","path":"$ROOT/a.txt"},{"kind":"shell"},{"kind":"markdown","path":"$ROOT/b.md"}],
+	"panes":{"tree":{"split":"right","ratio":0.4,"a":{"pane":0},"b":{"pane":1}},"tab_pane":[0,0,1,1],"active":[1,2],"focused":1},"active_tab":2}]}`
+	text, _ := strings.replace_all(legacy, "$ROOT", root, context.temp_allocator)
+	persist_init(root)
+	assert(tk_write(persist.path, text))
+	persist_load()
+	for i in 0 ..< 2 {
+		if !testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 4) do return
+		s := &state.open_sessions[0]
+		testing.expect_value(t, session_check(s), "")
+		for tab in s.tabs do testing.expect_value(t, pane_tab_count(s, tab.pane), 1)
+		testing.expect(t, strings.contains(workspace_json(), `"ide_panes"`))
+		if i == 0 && !persist_disk_cycle(t, root, "mixed panes") do return
+	}
 }

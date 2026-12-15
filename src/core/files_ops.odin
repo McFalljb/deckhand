@@ -500,7 +500,7 @@ files_batch_paths :: proc(root: string, paths: []string, page: int, web := false
 // Both runners have checked these paths against the displayed Explorer page.
 // A changed focus never redirects the user's paste to a different program.
 files_insert_paths :: proc(root: string, paths: []string, args: json.Object) -> (Send_Text, string) {
-	tab := session_focused_tab(cur())
+	tab := session_work_tab(cur())
 	if tab == nil || tab.machine != 0 || tab.id != u64(args["tab_id"].(json.Integer) or_else 0) do return {}, "Focus a local terminal or agent again"
 	kind := pane_drop_tab_of(tab)
 	if args["relative"].(json.Boolean) or_else false {

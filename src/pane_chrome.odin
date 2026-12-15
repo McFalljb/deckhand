@@ -211,7 +211,7 @@ surface_field_event :: proc(e: ^sapp.Event) -> bool {
 surface_doc_tab :: proc(cs: ^core.Open_Session, doc: u64) -> u64 {
 	if cs == nil || doc == 0 do return 0
 	match: u64
-	for &p in cs.panes {
+	for &p in core.visible_tree(cs).panes {
 		if e := editor_of(p.active); e != nil && u64(e.doc) == doc {
 			if p.active == cs.active_tab do return p.active
 			match = p.active
@@ -224,7 +224,7 @@ surface_doc_tab :: proc(cs: ^core.Open_Session, doc: u64) -> u64 {
 surface_pane :: proc(view: u64) -> ^core.Pane {
 	cs := core.cur_view()
 	if cs == nil do return nil
-	for &p in cs.panes do if p.active == view do return &p
+	for &p in core.visible_tree(cs).panes do if p.active == view do return &p
 	if t := core.pane_shown(core.session_focused_pane(cs)); t != nil && t.id == view do return core.session_focused_pane(cs)
 	return nil
 }

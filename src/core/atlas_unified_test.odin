@@ -236,7 +236,7 @@ atlas_unified_selection_and_home_open_mirror :: proc(t: ^testing.T) {
 		}
 	}
 
-	// A tab pick dismisses a deep link even on the same session, but not IDE mode.
+	// A tab pick dismisses a deep link and reveals its own project mode.
 	project_tab := find_session(s1).tabs[0].id
 	testing.expect(t, run_command(Set_Focus{widget = "atlas"}, AU_UI).ok)
 	testing.expect(t, run_command(Focus_Tab{tab_id = project_tab}, {kind = .Control, tab_id = project_tab}).ok)
@@ -245,7 +245,7 @@ atlas_unified_selection_and_home_open_mirror :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.focus_widget, "")
 	testing.expect(t, run_command(Set_Left_Tab{tab = .Files}, AU_UI).ok)
 	testing.expect(t, run_command(Focus_Tab{tab_id = project_tab}, AU_UI).ok)
-	testing.expect(t, state.layout.left_tab == .Files)
+	testing.expect(t, state.layout.left_tab == .Sessions)
 
 	// Focus_Session directly on Atlas sets home_open=true and saves s1
 	testing.expect(t, run_command(Focus_Session{session = state.home}, AU_UI).ok)

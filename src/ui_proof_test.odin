@@ -612,7 +612,7 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(b.host.diags), 0)
 	// the desk: two (or more) tabs, a split terminal + editor, Settings, the approval over it
 	tabs := proof_find(tree, "tabs")
-	testing.expect(t, tabs != 0 && proof_find(tree, "tab:7", tabs) != 0 && proof_find(tree, "tab:8", tabs) != 0, "the tab strip")
+	testing.expect(t, tabs != 0 && proof_find(tree, "tab:7", tabs) != 0 && proof_find(tree, "tab:9", tabs) != 0 && proof_find(tree, "tab:8", tabs) == 0, "the Session strip excludes files")
 	split := proof_find(tree, "panes")
 	if split == 0 do split = proof_find(tree, "split:1")
 	testing.expect(t, split != 0 && tree.nodes[split].kind == .Split, "the panes split")
@@ -2897,6 +2897,7 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 	p := point(t, &b, "editor_empty")
 	testing.expect(t, ui_bridge_drop_files(p.x, p.y, {"/p/a.md"}))
 	testing.expect(t, proof_ran("open_file") == 1 && proof_ran("open_workspace") == 0)
+	assert(uilua.host_set_view(&b.host, "panes", `{"sessions":[{"session":5,"ide":{"active":7,"focused":2,"panes":[{"id":2,"active":7,"kind":"editor"}]}}]}`))
 	assert(uilua.host_set_view(&b.host, "tabs", `{"items":[{"session":5,"id":7,"pane":2,"kind":"editor","title":"a.md"}]}`))
 	assert(uilua.host_set_view(&b.host, "docs", `{"items":[{"session":5,"tab":7,"doc":8,"name":"a.md","kind":"editor"}]}`))
 	uilua.host_update(&b.host)

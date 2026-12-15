@@ -1093,7 +1093,7 @@ explorer_row_actions :: proc(t: ^testing.T) {
 	ok := ui_bridge_init(&b, {ui_dir = #directory + "/../ui", run = proc(cmd: core.Command) -> core.Result {
 		#partial switch x in cmd {
 		case core.Send_Text:
-			assert(x.generated && x.tab_id == core.cur().active_tab)
+			assert(x.generated && x.tab_id == core.session_work_tab(core.cur()).id)
 			return core.fail(x.text) // intercept before the terminal
 		case core.New_Shell_Tab:
 			assert(x.cwd == fmt.tprintf("%s/folder", core.cur().cwd) && x.session == state.current_session)
@@ -1108,7 +1108,7 @@ explorer_row_actions :: proc(t: ^testing.T) {
 	args["path"] = json.String(file)
 	{
 		args := make(json.Object, context.temp_allocator)
-		tab := core.session_focused_tab(core.cur())
+		tab := core.session_work_tab(core.cur())
 		before := tab^
 		defer tab^ = before
 		paths := make(json.Array, context.temp_allocator)
@@ -1136,8 +1136,10 @@ explorer_row_actions :: proc(t: ^testing.T) {
 	testing.expect(t, ui_bridge_native(&b, "explorer_open_terminal", args) != "shell intercepted", "sibling checkout cannot launch a terminal")
 	core.files_checkout_drop(0)
 	session.cwd = old_cwd
+	fwrite(dir, "first.txt", "first")
+	assert(core.run_command(core.Show_File{path = "first.txt"}, {kind = .UI}).ok)
 	testing.expect_value(t, ui_bridge_native(&b, "explorer_open_side", args), "")
-	testing.expect(t, len(core.cur().panes) == 2 && len(core.cur().tabs) == 2, "show the file on the right")
+	testing.expect(t, len(core.cur().ide.panes) == 2 && len(core.cur().panes) == 1 && len(core.cur().tabs) == 3, "show the file on the right")
 	state.layout.left_tab = .Files
 	for &tab in core.cur().tabs do if et, is := &tab.kind.(core.Editor_Tab); is do et.preview = true
 	view, _ := core.ui_view_json(state, "files", {}, &core.Ui_Control_Plane{explorer = true})

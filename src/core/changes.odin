@@ -1068,7 +1068,7 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 		for tab in s.tabs {
 			if ct, is := tab.kind.(Changes_Tab); is && ct.root == root {
 				session_show_tab(s, tab.id)
-				focus_session(s.id, caller)
+				focus_file_session(s.id, caller, false)
 				changes_refresh(changes_repo(root))
 				return {ok = true, created_id = tab.id}, true
 			}
@@ -1078,7 +1078,7 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 		tab := Tab{id = new_id(), kind = Changes_Tab{root = strings.clone(root)}, title = strings.clone(title), status = .Running}
 		pane_add_tab(s, tab)
 		session_show_tab(s, tab.id)
-		focus_session(s.id, caller)
+		focus_file_session(s.id, caller, false)
 		changes_view_new(tab.id, root)
 		return {ok = true, created_id = tab.id}, true
 	case Changes_List:

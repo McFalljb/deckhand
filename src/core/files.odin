@@ -85,21 +85,8 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 		if mac := viewport_mac_files(); tab == .Sessions && mac.standalone {
 			mac.standalone = false
 		} else if !left_atlas && state.layout.left_tab == tab && (state.layout.left_open || c.keep_layout) do return {ok = true}, false
-		// IDE document focus must not replace the terminal the user left in
-		// Session. A closed/moved tab is simply absent from this session.
-		if s := cur(); caller.kind == .UI && s != nil && s.machine == 0 && !s.home && s.agent != .Files && tab != state.layout.left_tab {
-			if state.layout.left_tab == .Sessions do s.session_tab = s.active_tab
-			if active := session_focused_tab(s); active != nil {
-				#partial switch _ in active.kind {
-				case Editor_Tab, Markdown_Tab:
-					if state.layout.left_tab == .Files do s.editor_tab = active.id
-					if tab == .Sessions && s.session_tab != 0 do session_show_tab(s, s.session_tab)
-				case:
-					if tab == .Files && s.editor_tab != 0 do session_show_tab(s, s.editor_tab)
-				}
-			}
-		}
 		state.layout.left_tab = tab
+		if tab == .Files || tab == .Sessions do mirror_sync(cur())
 		if !c.keep_layout do state.layout.left_open = true // the tab must show
 		return {ok = true}, true
 	case Set_Files_Filter:

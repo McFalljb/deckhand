@@ -1533,12 +1533,13 @@ setup_json :: proc(f: ^Jw) {
 @(private = "file")
 panes_json :: proc(b: ^strings.Builder, o: ^Jw, os: Open_Session) {
 	s := os
+	tree := visible_tree(&s)
 	fp := session_focused_pane(&s)
 	kv_u64(o, "focused_pane", fp != nil ? fp.id : 0)
 	if z := session_zoomed(&s); z != 0 do kv_u64(o, "zoomed_pane", z) // zoom_pane: the others are hidden
 	key(o, "panes")
 	strings.write_byte(b, '[')
-	if len(s.panes) == 0 && fp != nil {
+	if len(tree.panes) == 0 && fp != nil {
 		po := obj_begin(b)
 		kv_u64(&po, "id", 0)
 		kv_u64(&po, "slot", 0)
@@ -1547,7 +1548,7 @@ panes_json :: proc(b: ^strings.Builder, o: ^Jw, os: Open_Session) {
 		write_ids(b, pane_strip(&s, fp))
 		obj_end(&po)
 	}
-	for &p, i in s.panes {
+	for &p, i in tree.panes {
 		if i > 0 do strings.write_byte(b, ',')
 		po := obj_begin(b)
 		kv_u64(&po, "id", p.id)
@@ -1563,9 +1564,9 @@ panes_json :: proc(b: ^strings.Builder, o: ^Jw, os: Open_Session) {
 		obj_end(&po)
 	}
 	strings.write_byte(b, ']')
-	if len(s.nodes) == 0 do return
+	if len(tree.nodes) == 0 do return
 	key(o, "layout")
-	node :: proc(b: ^strings.Builder, s: ^Open_Session, n: int) {
+	node :: proc(b: ^strings.Builder, s: ^Pane_Tree, n: int) {
 		x := s.nodes[n]
 		if x.leaf {
 			fmt.sbprintf(b, `{{"pane":%d}}`, x.pane)
@@ -1577,7 +1578,7 @@ panes_json :: proc(b: ^strings.Builder, o: ^Jw, os: Open_Session) {
 		node(b, s, x.b)
 		strings.write_byte(b, '}')
 	}
-	node(b, &s, s.root)
+	node(b, tree, tree.root)
 }
 
 @(private = "file")

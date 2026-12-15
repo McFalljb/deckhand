@@ -257,6 +257,12 @@ tree is refused unless that node's action is unchanged.
   in `workspaces.machines[].harnesses` (`pi`, `claude`, `codex`) describe each machine's launch
   options. Web omits dock roots, sources and mount paths. Live resources in both
   `workspaces.docks` and `workspaces.dock_recipes` carry a mode-specific `live_write_warning`.
+  - `tabs.items[].set` is `"ide"` for `editor`, `markdown` and `changes`, `"session"` otherwise.
+    `panes.sessions[]` describes Session; its `ide` object describes IDE. Both expose `active`
+    (tab ID, 0 if empty), `active_kind`, `focused`, `zoomed`, `panes`, and, where applicable,
+    `layout` and `split_axes`. Pane and split IDs are unique across both trees. `status.active_tab`
+    follows the current device's `status.left_tab`. Number shortcuts count tabs of the visible
+    focused pane. For a path drop onto Session use the Session `active`, not the IDE's.
   - `sessions.open[]` and `tabs.items[]` expose `waiting`, `question`, `unseen` and `done`.
     `done` is an explicit program completion (OSC 7501), not inferred from inactivity. `unseen`
     can also be set manually. An open action item sets `question` even during work; queued

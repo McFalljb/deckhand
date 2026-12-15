@@ -25,10 +25,11 @@ Restore_Place :: struct {
 
 // Gives s (its tabs restored into one pane, s.active_tab the saved active tab) the saved
 // layout. No layout, or one pane: s stays as it is.
-restore_panes :: proc(s: ^Open_Session, layout: Restore_Layout, places: []Restore_Place) {
+restore_panes :: proc(os: ^Open_Session, s: ^Pane_Tree, layout: Restore_Layout, places: []Restore_Place) {
+	if len(s.panes) == 0 do return
 	n := layout.panes
 	if len(layout.nodes) == 0 || n <= 1 || n > PANES_MAX || len(layout.nodes) != 2 * n - 1 do return
-	one_pane_active := s.active_tab
+	one_pane_active := tree_active(s)
 
 	// the tree, checked again: a tree (each node below its parent, one parent each), every pane one leaf
 	seen := make([]bool, n, context.temp_allocator)
@@ -62,7 +63,8 @@ restore_panes :: proc(s: ^Open_Session, layout: Restore_Layout, places: []Restor
 	focus := ids[clamp(layout.focused, 0, n - 1)]
 
 	// every tab into its saved pane (not known: the focused one)
-	for &t in s.tabs {
+	for &t in os.tabs {
+		if tree_for_set(os, ide_kind(t.kind)) != s do continue
 		t.pane = focus
 		for pl in places do if pl.tab == t.id {
 			if pl.pane >= 0 && pl.pane < n do t.pane = ids[pl.pane]
@@ -73,13 +75,13 @@ restore_panes :: proc(s: ^Open_Session, layout: Restore_Layout, places: []Restor
 	// there; else its first
 	for &p in s.panes {
 		for pl in places do if pl.active {
-			if owner := pane_of_tab(s, pl.tab); owner != nil && owner.id == p.id {
+			if owner := pane_of_tab(os, pl.tab); owner != nil && owner.id == p.id {
 				p.active = pl.tab
 				break
 			}
 		}
-		if p.active == 0 do if owner := pane_of_tab(s, one_pane_active); owner != nil && owner.id == p.id do p.active = one_pane_active
-		if p.active == 0 do for t in s.tabs do if t.pane == p.id {
+		if p.active == 0 do if owner := pane_of_tab(os, one_pane_active); owner != nil && owner.id == p.id do p.active = one_pane_active
+		if p.active == 0 do for t in os.tabs do if t.pane == p.id {
 			p.active = t.id
 			break
 		}
@@ -89,7 +91,7 @@ restore_panes :: proc(s: ^Open_Session, layout: Restore_Layout, places: []Restor
 	s.focused_pane = focus
 	clear(&s.pane_mru)
 	append(&s.pane_mru, focus)
-	panes_drop_empty(s)
+	panes_drop_empty(os, s)
 	// leaf order and slots
 	order := pane_leaf_order(s)
 	sorted := make([dynamic]Pane, 0, len(s.panes))
@@ -100,28 +102,31 @@ restore_panes :: proc(s: ^Open_Session, layout: Restore_Layout, places: []Restor
 	}
 	delete(s.panes)
 	s.panes = sorted
-	if session_pane(s, focus) == nil && len(order) > 0 do focus = order[0]
+	if tree_pane(s, focus) == nil && len(order) > 0 do focus = order[0]
 	clear(&s.pane_mru)
 	s.focused_pane = 0
-	pane_focus(s, focus)
+	pane_focus(os, focus)
 
-	if err := session_check(s); err != "" {
+	if err := tree_check(os, s); err != "" {
 		log_ln("Deckhand: a saved pane layout was not restored:", err)
-		session_panes_free(s)
-		s.active_tab = one_pane_active
-		session_panes_init(s)
+		tree_free(s)
+		tree_init(s)
+		for &t in os.tabs do if tree_for_set(os, ide_kind(t.kind)) == s do t.pane = s.focused_pane
+		s.panes[0].active = one_pane_active
+		mirror_sync(os)
 	}
 }
 
 // Removes s's panes that hold no tab (pane_remove: the tree closes over each), never the last;
 // stops at one pane_remove cannot take.
-panes_drop_empty :: proc(s: ^Open_Session) {
+panes_drop_empty :: proc(os: ^Open_Session, tree: ^Pane_Tree = nil) {
+	s := tree != nil ? tree : &os.session_tree
 	for {
 		empty: u64
-		for p in s.panes do if pane_tab_count(s, p.id) == 0 do empty = p.id
+		for p in s.panes do if pane_tab_count(os, p.id) == 0 do empty = p.id
 		if empty == 0 || len(s.panes) <= 1 do break
 		n := len(s.panes)
-		pane_remove(s, empty)
+		pane_remove(os, empty)
 		if len(s.panes) == n do break // not removable (not in the tree): session_check refuses s
 	}
 }

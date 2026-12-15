@@ -49,7 +49,7 @@ w15_modes_polish :: proc(t: ^testing.T) {
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		host_activate(&h, p)
 		tree := &h.profiles[p].tree
-		for key in ([]string{"card:p1", "file:10", "tool:skill:review", "tool:skill:lint", "template:base", "plan:pi", "grant:1", "group:3", "comp:deckhand.ide", "res:api", "dock:beacon"}) {
+		for key in ([]string{"card:p1", p == PROFILE_DESKTOP ? "tab:10" : "file:10", "tool:skill:review", "tool:skill:lint", "template:base", "plan:pi", "grant:1", "group:3", "comp:deckhand.ide", "res:api", "dock:beacon"}) {
 			testing.expectf(t, lookup(tree, key) != 0, "%d: populated %s", p, key)
 		}
 		if p == PROFILE_DESKTOP {

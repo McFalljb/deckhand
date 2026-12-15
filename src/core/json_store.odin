@@ -312,3 +312,33 @@ proposal_store_write :: proc(cache: ^Proposal_Store_Cache, real_dir, path, body:
 	if !ok do cache.valid = false
 	return ok, err
 }
+
+// The two proposal stores are oldest first. Prefer removing inert legacy rows,
+// then the oldest live rows. Compact the caller's copy to match the saved JSON.
+@(private = "package")
+proposal_store_fit :: proc(entries: []$T, rows: []string, header: string, max_count, max_bytes: int) -> (body: string, kept: []T) {
+	count := len(rows)
+	size := len(header) + len("]}\n") + max(0, count - 1)
+	for row in rows do size += len(row)
+	for retired in ([]bool{true, false}) {
+		for e, i in entries {
+			if count <= max_count && size <= max_bytes do break
+			if (e.retired_json != "") != retired do continue
+			size -= len(rows[i]) + 1
+			rows[i] = ""
+			count -= 1
+		}
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, header)
+	n := 0
+	for row, i in rows {
+		if row == "" do continue
+		if n > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, row)
+		entries[n] = entries[i]
+		n += 1
+	}
+	strings.write_string(&b, "]}\n")
+	return strings.to_string(b), entries[:n]
+}

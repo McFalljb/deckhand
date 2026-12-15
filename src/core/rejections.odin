@@ -133,6 +133,11 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 		id, _ := o["id"].(json.String)
 		sig, _ := o["signature"].(json.String)
 		surf, _ := o["target_surface"].(json.String)
+		if surf == "case" {
+			expires := i64(o["expires_ts"].(json.Float) or_else 0)
+			if expires <= 0 do expires = i64(o["created_ts"].(json.Float) or_else 0) + 30 * 86400
+			if expires <= time.time_to_unix(time.now()) do continue
+		}
 		if surf != "customization" {
 			raw, merr := json.marshal(item, {}, context.temp_allocator)
 			if merr != nil do return entries, "cannot preserve retired dismissal"
@@ -170,15 +175,13 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry) -> (ok: bool, er
 	real_dir, derr := memory_ensure_dir_nofollow(dir)
 	if derr != "" do return false, derr
 
-	if len(entries) > REJECTION_STORE_MAX_ENTRIES do return false, "dismissal history full"
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"version":1,"entries":[`)
+	rows := make([]string, len(entries), context.temp_allocator)
 	for e, i in entries {
-		if i > 0 do strings.write_byte(&b, ',')
 		if e.retired_json != "" {
-			strings.write_string(&b, e.retired_json)
+			rows[i] = e.retired_json
 			continue
 		}
+		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"id":`); json_quote(&b, e.id)
 		strings.write_string(&b, `,"signature":`); json_quote(&b, e.signature)
 		strings.write_string(&b, `,"target_surface":`); json_quote(&b, e.target_surface)
@@ -187,13 +190,13 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry) -> (ok: bool, er
 		strings.write_string(&b, `,"reason":`); json_quote(&b, e.reason)
 		fmt.sbprintf(&b, `,"created_ts":%d`, e.created_ts)
 		strings.write_byte(&b, '}')
+		rows[i] = strings.to_string(b)
 	}
-	strings.write_string(&b, "]}\n")
-	if strings.builder_len(b) > REJECTION_STORE_MAX_BYTES do return false, "dismissal history full"
-	wok, werr := proposal_store_write(&rejection_cache.meta, real_dir, path, strings.to_string(b))
+	body, kept := proposal_store_fit(entries, rows, `{"version":1,"entries":[`, REJECTION_STORE_MAX_ENTRIES, REJECTION_STORE_MAX_BYTES)
+	wok, werr := proposal_store_write(&rejection_cache.meta, real_dir, path, body)
 	if wok {
 		file, _ := proposal_store_stat(path)
-		rejection_cache_store_locked(file, entries)
+		rejection_cache_store_locked(file, kept)
 	}
 	return wok, werr
 }

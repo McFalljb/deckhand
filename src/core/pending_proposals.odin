@@ -464,45 +464,19 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 	real_dir, derr := memory_ensure_dir_nofollow(dir)
 	if derr != "" do return false, derr
 
-	start := len(entries) > PENDING_PROPOSALS_MAX_ENTRIES ? len(entries) - PENDING_PROPOSALS_MAX_ENTRIES : 0
-	cand := entries[start:]
-	serialized := make([]string, len(cand), context.temp_allocator)
-	for p, i in cand {
-		eb := strings.builder_make(context.temp_allocator)
-		pending_proposal_serialize_one(&eb, p)
-		serialized[i] = strings.to_string(eb)
+	rows := make([]string, len(entries), context.temp_allocator)
+	for p, i in entries {
+		b := strings.builder_make(context.temp_allocator)
+		pending_proposal_serialize_one(&b, p)
+		rows[i] = strings.to_string(b)
 	}
-
-	// Enforce PENDING_PROPOSALS_MAX_BYTES by dropping oldest proposals first so
-	// pending-proposals.json can never exceed the load limit.
-	header :: `{"version":2,"proposals":[`
-	footer :: "]}\n"
-	total_bytes := len(header) + len(footer)
-	keep_rel := len(serialized)
-	for i := len(serialized) - 1; i >= 0; i -= 1 {
-		add := len(serialized[i]) + (keep_rel < len(serialized) ? 1 : 0)
-		if total_bytes + add > PENDING_PROPOSALS_MAX_BYTES {
-			break
-		}
-		total_bytes += add
-		keep_rel = i
-	}
-	keep_from := start + keep_rel
-	for p in entries[:keep_from] do if p.retired_json != "" do return false, "Inbox full; cannot discard retired proposals"
-
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, header)
-	for i in keep_rel ..< len(serialized) {
-		if i > keep_rel do strings.write_byte(&b, ',')
-		strings.write_string(&b, serialized[i])
-	}
-	strings.write_string(&b, footer)
-	wok, werr := proposal_store_write(&pending_proposals_cache.meta, real_dir, path, strings.to_string(b))
+	body, kept := proposal_store_fit(entries, rows, `{"version":2,"proposals":[`, PENDING_PROPOSALS_MAX_ENTRIES, PENDING_PROPOSALS_MAX_BYTES)
+	wok, werr := proposal_store_write(&pending_proposals_cache.meta, real_dir, path, body)
 	if wok {
 		pending_proposals_disk_writes += 1
-		pending_proposals_count_cached = pending_proposals_active_count(entries[keep_from:])
+		pending_proposals_count_cached = pending_proposals_active_count(kept)
 		file, _ := proposal_store_stat(path)
-		pending_proposals_cache_store_locked(file, entries[keep_from:])
+		pending_proposals_cache_store_locked(file, kept)
 	}
 	return wok, werr
 }

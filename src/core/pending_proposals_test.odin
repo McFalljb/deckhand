@@ -269,3 +269,27 @@ pending_proposals_persisted_legacy_cards_refuse_approve_and_dismiss_cleanly :: p
 	testing.expect(t, read_err == nil)
 	for kind in retired_kinds do testing.expect(t, strings.contains(string(disk_after), fmt.tprintf("Legacy %s card", kind)))
 }
+
+@(test)
+pending_proposals_full_store :: proc(t: ^testing.T) {
+	_, alloc := pp_fx_begin(t, "full")
+	context.allocator = alloc
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":2,"proposals":[`)
+	for i in 0 ..< PENDING_PROPOSALS_MAX_ENTRIES {
+		if i > 0 do strings.write_byte(&b, ',')
+		kind := i == 1 ? "policy" : "customization"
+		fmt.sbprintf(&b, `{{"id":"old%d","kind":%q,"signature":"old%d"}}`, i, kind, i)
+	}
+	strings.write_string(&b, `]}`)
+	path := pending_proposals_path(context.temp_allocator)
+	testing.expect(t, tk_write(path, strings.to_string(b)))
+	for i in 0 ..< 2 {
+		id, _, err := pending_proposals_stage({kind = "customization", signature = fmt.tprintf("new%d", i)})
+		testing.expect(t, err == "", err)
+		pending_proposals_reset_cache_for_test()
+		count, _, raw, ok := pp_list(t)
+		testing.expect(t, ok && count == PENDING_PROPOSALS_MAX_ENTRIES && strings.contains(raw, id))
+		testing.expect_value(t, strings.contains(raw, `"id":"old0"`), i == 0)
+	}
+}

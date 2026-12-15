@@ -27,7 +27,7 @@ rejections_record_block_list_restore_and_caller_gates :: proc(t: ^testing.T) {
 	home_root = data_d
 	os.make_directory_all(fmt.tprintf("%s/metrics", data_d))
 	rpath := rejection_store_path(context.temp_allocator)
-	legacy := `{"version":1,"entries":[{"id":"rej_old","target_surface":"case","signature":"old","expires_ts":12345}]}`
+	legacy := `{"version":1,"entries":[{"id":"rej_old","target_surface":"case","signature":"old","expires_ts":4102444800},{"id":"expired","target_surface":"case","signature":"expired","expires_ts":1}]}`
 	testing.expect(t, os.write_entire_file(rpath, transmute([]u8)legacy) == nil)
 
 	sig := rej_test_sig("lesson", "Always run foo before bar")
@@ -73,10 +73,33 @@ rejections_record_block_list_restore_and_caller_gates :: proc(t: ^testing.T) {
 	testing.expect(t, !b4 && e4 == "", "restored signature must no longer be blocked")
 
 	contents, read_err := os.read_entire_file(rpath, context.temp_allocator)
-	testing.expect(t, read_err == nil && strings.contains(string(contents), "rej_old") && strings.contains(string(contents), "12345"))
+	testing.expect(t, read_err == nil && strings.contains(string(contents), "rej_old") && !strings.contains(string(contents), "expired"))
 
 	// P2-A6: Corrupt rejected-proposals.json returns an error so callers fail closed.
 	_ = os.write_entire_file(rpath, transmute([]u8)string("{corrupt json"))
 	_, e_corrupt := rejection_is_blocked(sig, "customization", skey)
 	testing.expect(t, e_corrupt != "", "corrupt rejection store must surface error for fail-closed handling")
+}
+
+@(test)
+rejections_full_store :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	tk_atlas_use(t, tk_atlas_dirs(t, "dismissals-full"))
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":1,"entries":[`)
+	for i in 0 ..< REJECTION_STORE_MAX_ENTRIES {
+		if i > 0 do strings.write_byte(&b, ',')
+		surface := i == 1 ? "policy" : "customization"
+		fmt.sbprintf(&b, `{{"id":"old%d","target_surface":%q,"signature":"old%d"}}`, i, surface, i)
+	}
+	strings.write_string(&b, `]}`)
+	testing.expect(t, tk_write(rejection_store_path(), strings.to_string(b)))
+	for i in 0 ..< 2 {
+		sig := fmt.tprintf("new%d", i)
+		_, ok, err := rejection_record(sig, "customization", "", "", "")
+		testing.expect(t, ok, err)
+		ls := run_command(Rejection_List{}, {kind = .UI})
+		testing.expect(t, ls.ok && strings.contains(ls.data, sig) && strings.contains(ls.data, `"count":500`))
+		testing.expect_value(t, strings.contains(ls.data, `"id":"old0"`), i == 0)
+	}
 }

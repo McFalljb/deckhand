@@ -73,6 +73,12 @@ tk_ui_fonts :: proc() -> bool {
 	// text measuring (Clay's callback) runs in it, in later tests too: never a test's own allocator
 	core.app_context = context
 	core.app_context.allocator = runtime.heap_allocator()
+	// The first text_run may be outside Clay's callback. Don't let these
+	// process-wide caches capture that test's tracking allocator on first use.
+	context.allocator = core.app_context.allocator
+	font.runs_by_key = make(map[u64]u32)
+	font.runs = make([dynamic]Run)
+	font.run_glyphs = make([dynamic]Run_Glyph)
 	app.dpi = 1
 	font.size = ATLAS_MIN
 	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)

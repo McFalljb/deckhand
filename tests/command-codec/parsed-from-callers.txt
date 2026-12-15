@@ -165,6 +165,7 @@ Browser_Upload_Answer.allow
 Browser_Upload_Answer.tab_id
 Browser_Zoom.step
 Browser_Zoom.tab_id
+Cancel_Confirmation.id
 Cancel_Confirmation.token
 Catalog_List.compare
 Catalog_List.harness
@@ -358,6 +359,7 @@ Files_Collapse_All.root
 Files_Expand.expanded
 Files_Expand.path
 Files_Reveal.path
+Files_Reveal.tab
 Files_Set_Root.base
 Files_Set_Root.path
 Find_Files.limit
@@ -501,8 +503,10 @@ Markdown_Follow.confirm
 Markdown_Follow.tab_id
 Markdown_Follow.url
 Markdown_Open.anchor
+Markdown_Open.guide
 Markdown_Open.path
 Markdown_Open.session
+Markdown_Open.tab
 Markdown_Scroll.anchor
 Markdown_Scroll.line
 Markdown_Scroll.tab_id

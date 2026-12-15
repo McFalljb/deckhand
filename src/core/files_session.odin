@@ -17,7 +17,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
-Open_Workspace :: struct {path: string `cmd:"log=len"`}
+Open_Workspace :: struct {path: string `cmd:"log=len,full"`}
 RECENT_FOLDERS_MAX :: 12
 
 // A folder only acquires a Files session when its first document opens. The

@@ -1429,3 +1429,73 @@ client_width_class :: proc(t: ^testing.T) {
 		testing.expect_value(t, host_renders(h, PROFILE_COMPACT, "modx.width"), phone)
 	}
 }
+
+@(test)
+host_update_skips_clean_compose_and_lazy_view :: proc(t: ^testing.T) {
+	p := with_files(t, {
+		"deckhand/root.lua", `return ui.component{
+			id = "deckhand.root", api = 1,
+			state = {schema = 1, defaults = {show = false}},
+			select = function(v)
+				local s = v.status or {}
+				return {n = s.n or 0}
+			end,
+			render = function(p, st)
+				return ui.column{key = "root",
+					ui.text{key = "n", tostring(p.n)},
+					ui.button{key = "btn", label = "Toggle", on_press = ui.intent("flip")},
+					st.show and ui.use("deckhand.lazy", {key = "lazy"}) or false,
+				}
+			end,
+			intents = {flip = function(st) st.show = not st.show end},
+		}`,
+	}, {
+		"deckhand/components/lazy.lua", `return ui.component{
+			id = "deckhand.lazy", api = 1,
+			select = function(v) return {v = (v.settings or {}).v or "none"} end,
+			render = function(p) return ui.text{key = "lazy_val", p.v} end,
+		}`,
+	})
+	defer package_destroy(&p)
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	testing.expect(t, host_set_view(&h, "status", `{"n":1}`, canonical = true))
+	testing.expect(t, host_reload(&h, &p))
+	c0 := h.composes
+	// Unchanged views: host_update must not recompose.
+	changed := host_update(&h)
+	testing.expect(t, !changed[PROFILE_DESKTOP])
+	testing.expect_value(t, h.composes, c0)
+	// Unsubscribed selector change: host_update must not recompose.
+	testing.expect(t, !host_selector_used(&h, "settings"))
+	testing.expect(t, host_selector_used(&h, "status"))
+	testing.expect(t, host_set_view(&h, "settings", `{"v":"old"}`, canonical = true))
+	changed = host_update(&h)
+	testing.expect(t, !changed[PROFILE_DESKTOP])
+	testing.expect_value(t, h.composes, c0)
+	// Lazy on_view_miss supplies fresh view when the component mounts.
+	Miss :: struct {
+		h:      ^Host,
+		called: int,
+	}
+	miss := Miss{h = &h}
+	h.on_view_miss = proc(ud: rawptr, sel: string) {
+		m := (^Miss)(ud)
+		if sel == "settings" {
+			m.called += 1
+			host_set_view(m.h, "settings", `{"v":"fresh"}`, canonical = true)
+		}
+	}
+	h.view_miss_ud = &miss
+	btn := h.profiles[PROFILE_DESKTOP].tree.nodes[find_key(&h.profiles[PROFILE_DESKTOP].tree, "btn")].id
+	ok, err := host_event(&h, PROFILE_DESKTOP, btn, "press", "", h.profiles[PROFILE_DESKTOP].gen)
+	testing.expectf(t, ok, "%s", err)
+	changed = host_update(&h)
+	testing.expect(t, changed[PROFILE_DESKTOP])
+	testing.expect_value(t, h.composes, c0 + 1)
+	testing.expect_value(t, miss.called, 1)
+	tree := &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, uiir.str_get(tree, tree.nodes[find_key(tree, "deckhand.lazy")].text), "fresh")
+	testing.expect(t, host_selector_used(&h, "settings"))
+}

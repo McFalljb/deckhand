@@ -130,6 +130,7 @@ Profile :: struct {
 	prev:      uiir.Tree, // the one before (a patch's base)
 	has_prev:  bool,
 	gen:       u64, // tree.generation
+	diag_sig:  u64, // hash of h.diags when this tree was composed
 	recovery:  bool, // tree is the pre-Lua recovery tree (no good generation)
 	inst:      map[uiir.Node_Id]string, // tree's nodes with an intent -> their instance key (owned)
 }
@@ -184,8 +185,10 @@ Host :: struct {
 	inspect_rev:  u64,
 	ui_dir, data_dir, mods_dir: string, // where package paths live on this machine ("": unknown)
 	// counters (rule 5: the hard branches ran)
-	reloads, reload_failures, quarantines, late_failures, renders: int,
+	reloads, reload_failures, quarantines, late_failures, renders, composes: int,
 	inspect_builds: int, // snapshots inspect_refresh built (only while a unit reads it)
+	on_view_miss:   proc(ud: rawptr, selector: string), // optional lazy view projector (called during render)
+	view_miss_ud:   rawptr,
 }
 
 host_init :: proc(h: ^Host, allocator := context.allocator) {
@@ -338,9 +341,10 @@ unit_free :: proc(u: ^Unit) {
 
 // ---- deck.view ----
 
-// Sets one selector's JSON (canonicalized; "" or "null" drops it). A changed value bumps its
-// revision: the units that read it re-render at the next host_update.
-host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
+// Sets one selector's JSON (canonicalized unless canonical=true for already-deterministic
+// core.ui_view_json output; "" or "null" drops it). A changed value bumps its revision:
+// the units that read it re-render at the next host_update.
+host_set_view :: proc(h: ^Host, selector, text: string, canonical := false) -> bool {
 	context.allocator = h.allocator
 	if selector == "web_result" && h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], "window")
 	if text == "" || text == "null" {
@@ -353,8 +357,12 @@ host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
 		}
 		return true
 	}
-	canon, ok := uiir.canonical_json(text, context.temp_allocator)
-	if !ok do return false
+	canon := text
+	if !canonical {
+		ok: bool
+		canon, ok = uiir.canonical_json(text, context.temp_allocator)
+		if !ok do return false
+	}
 	// A save is a transition, not a visibility flag. Deliver it before a later
 	// delta can replace last_result, including when several arrive in one frame.
 	if h.job_submit != 0 && selector == (h.platform == "web" ? "web_result" : "window") && strings.contains(canon, `"save_serial":`) {
@@ -401,6 +409,16 @@ view_rev_of :: proc(h: ^Host, selector: string) -> u64 {
 	return 0
 }
 
+// True when at least one placed unit in an active profile currently subscribes to selector.
+host_selector_used :: proc(h: ^Host, selector: string) -> bool {
+	if h.cur == nil do return false
+	for p in 0 ..< len(h.profiles) {
+		if !h.profiles[p].active do continue
+		for _, u in h.cur.units[p] do if selector in u.deps do return true
+	}
+	return false
+}
+
 @(private)
 host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
 	h := (^Host)(ud)
@@ -409,6 +427,7 @@ host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
 	if selector == "web_result" || (selector == "window" || selector == "library") && !h.bundled_view do return "", false
 	// Web never receives the native window. Its own result-only view is bundled-only too.
 	selector := selector == "window" && h.platform == "web" ? "web_result" : selector
+	if h.on_view_miss != nil && selector != "client" do h.on_view_miss(h.view_miss_ud, selector)
 	if u := h.recording; u != nil {
 		if _, has := u.deps[selector]; !has do u.deps[strings.clone(selector, h.allocator)] = view_rev_of(h, selector)
 	}
@@ -918,6 +937,7 @@ mark_all_dirty :: proc(g: ^Generation) {
 @(private)
 profile_commit :: proc(h: ^Host, p: u8, t: ^uiir.Tree, inst: map[uiir.Node_Id]string, recovery := false) -> bool {
 	pr := &h.profiles[p]
+	pr.diag_sig = diag_sig(h.diags[:])
 	inst_free(h, &pr.inst)
 	pr.inst = inst
 	if pr.has {
@@ -936,6 +956,31 @@ profile_commit :: proc(h: ^Host, p: u8, t: ^uiir.Tree, inst: map[uiir.Node_Id]st
 	return true
 }
 
+@(private)
+diag_sig :: proc(diags: []Diag) -> u64 {
+	h := u64(0xcbf29ce484222325)
+	mix_s :: proc(h: ^u64, s: string) {
+		for i in 0 ..< len(s) do h^ = (h^ ~ u64(s[i])) * 0x100000001b3
+		h^ = (h^ ~ 0xff) * 0x100000001b3
+	}
+	for d in diags {
+		mix_s(&h, d.provider)
+		mix_s(&h, d.component)
+		mix_s(&h, d.file)
+		mix_s(&h, d.text)
+		h = (h ~ (u64(d.line) << 8 | u64(d.level))) * 0x100000001b3
+	}
+	return h
+}
+
+@(private)
+profile_needs_compose :: proc(h: ^Host, g: ^Generation, p: int, dsig: u64) -> bool {
+	pr := &h.profiles[p]
+	if !pr.has || pr.recovery || len(g.units[p]) == 0 || pr.diag_sig != dsig do return true
+	for _, u in g.units[p] do if u.dirty do return true
+	return false
+}
+
 // Composes every active profile of the current generation and commits what changed.
 // changed[p]: profile p has a new tree. A render failure from a provider that is not bundled
 // (a late failure), or a whole tree refused with such a provider in it (compose_blame),
@@ -945,10 +990,13 @@ profile_commit :: proc(h: ^Host, p: u8, t: ^uiir.Tree, inst: map[uiir.Node_Id]st
 host_update :: proc(h: ^Host) -> (changed: [2]bool) {
 	if h.cur == nil do return
 	invalidate(h, h.cur)
+	dsig := diag_sig(h.diags[:])
 	quarantine: string
 	clean := true
 	for p in 0 ..< len(h.profiles) {
 		if !h.profiles[p].active do continue
+		if !profile_needs_compose(h, h.cur, p, dsig) do continue
+		h.composes += 1
 		t, err, failed, inst := compose(h, h.cur, u8(p), h.profiles[p].gen + 1, &h.diags)
 		for f in failed {
 			clean = false
@@ -960,6 +1008,7 @@ host_update :: proc(h: ^Host) -> (changed: [2]bool) {
 			host_diag(&h.diags, "", h.root, "", 0, DIAG_ERROR, fmt.tprintf("the tree does not validate: %s", err))
 			continue
 		}
+		h.profiles[p].diag_sig = diag_sig(h.diags[:])
 		if profile_commit(h, u8(p), &t, inst) do changed[p] = true
 	}
 	entered := !clean && note_failure(h) // only a reload that commits clears fail_count

@@ -3629,3 +3629,39 @@ desk_drag_targets :: proc(t: ^testing.T) {
 		testing.expect_value(t, proof_ran("split_pane"), 1)
 	}
 }
+
+// ui_bridge_watch uses a stat-only stamp before reading/hashing Lua files, and
+// ui_bridge_sync_views skips projecting unmounted selectors on unrelated state bumps.
+@(test)
+ui_bridge_watch_stat_stamp_and_lazy_views :: proc(t: ^testing.T) {
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = #directory + "/../ui", profile = uilua.PROFILE_DESKTOP})) do return
+	defer ui_bridge_destroy(&b)
+	reads0 := b.counters.pkg_reads
+	// Advance past UI_BRIDGE_WATCH: unchanged files must not re-read/re-hash the package.
+	later := time.tick_add(b.watch_at, UI_BRIDGE_WATCH + time.Millisecond)
+	testing.expect(t, !ui_bridge_watch(&b, later))
+	testing.expect_value(t, b.counters.pkg_reads, reads0)
+	// Explicit reload_want still reads.
+	ui_bridge_request_reload(&b)
+	testing.expect(t, ui_bridge_watch(&b, later))
+	testing.expect_value(t, b.counters.pkg_reads, reads0 + 1)
+
+	s: core.State
+	s.version = 1
+	s.settings.setup_seen = true
+	ui_bridge_sync_views(&b, &s)
+	// With Tools/Mods/Usage/Docs/Library closed, toggling right_open must skip unmounted selectors.
+	proj0 := b.counters.views_projected
+	s.layout.right_open = !s.layout.right_open
+	s.version += 1
+	ui_bridge_sync_views(&b, &s)
+	projected := b.counters.views_projected - proj0
+	testing.expectf(t, projected > 0 && projected < len(core.UI_VIEW_SELECTORS) - 3, "expected lazy projection (<%d), got %d", len(core.UI_VIEW_SELECTORS) - 3, projected)
+	testing.expect(t, !uilua.host_selector_used(&b.host, "library"))
+	// Opening the palette lazily projects "library" on demand during render.
+	s.focus_widget = "palette"
+	s.version += 1
+	testing.expect(t, ui_bridge_sync_views(&b, &s))
+	testing.expect(t, uilua.host_selector_used(&b.host, "library"))
+}

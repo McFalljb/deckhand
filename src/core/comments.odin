@@ -38,6 +38,7 @@ Comment_Source :: enum u8 {
 	Browser, // a browser tab's page (browser_comment_add)
 	App, // an app tab's frame, an Inspect box (app_comment_add)
 	Code, // a diff or editor line (code_comment_add)
+	UI, // Deckhand itself: explicitly addressed to a session, not a tab
 }
 
 Pending_Comment :: struct {
@@ -119,6 +120,22 @@ Comment_Add :: struct {
 	line:     int `cmd:"omit,nonneg"`,
 	end_line: int `cmd:"omit,nonneg"`,
 	hunk:     string `cmd:"omit,red=bytes"`,
+}
+// A user pick, never a path to read or a tab to infer the destination from.
+Inspect_Comment :: struct {
+	session:   u64,
+	component: string `cmd:"red=bytes"`,
+	provider:  string `cmd:"red=bytes"`,
+	file:      string `cmd:"red=path"`,
+	path:      string `cmd:"red=bytes"`,
+	role:      string `cmd:"red=bytes"`,
+	label:     string `cmd:"red=bytes"`,
+	visible:   string `cmd:"red=bytes"`,
+	props:     string `cmd:"red=bytes"`,
+	client:    string `cmd:"red=bytes"`,
+	width:     int `cmd:"nonneg"`,
+	height:    int `cmd:"nonneg"`,
+	text:      string `cmd:"red=bytes"`,
 }
 Comment_Edit :: struct {
 	comment_id: u64,
@@ -553,6 +570,56 @@ comments_close_act :: proc(s: ^Open_Session, tab_id: u64, choice: Comments_Choic
 	}
 }
 
+comment_refuse :: proc(crop, msg: string) -> (Result, bool) {
+	if crop != "" do os.remove(crop)
+	return fail(msg), false
+}
+
+// Same bounds, eviction, delivery and revision bookkeeping for every source.
+@(private = "file")
+comment_enqueue :: proc(s: ^Open_Session, c: Comment_Add, crop: string) -> (Result, bool) {
+	text := strings.trim_space(c.text)
+	if text == "" do return comment_refuse(crop, "the comment is empty")
+	if comments_open_count(s) >= COMMENTS_MAX do return comment_refuse(crop, fmt.tprintf("too many comments waiting for this session's pi (max %d): send or clear them first", COMMENTS_MAX))
+	// Keep total stored comments bounded at COMMENTS_MAX by evicting the oldest resolved one.
+	for len(s.comments) >= COMMENTS_MAX {
+		evicted := false
+		for x, i in s.comments {
+			if x.resolved {
+				comment_remove(s, i)
+				evicted = true
+				break
+			}
+		}
+		if !evicted do break
+	}
+	file := cut_utf8(strings.trim_space(one_line(c.file, context.temp_allocator)), COMMENT_WHAT_MAX)
+	line := max(c.line, 0)
+	end_line := line > 0 ? max(c.end_line, line) : 0
+	hunk := cut_utf8(strings.trim_space(one_line(c.hunk, context.temp_allocator)), COMMENT_WHAT_MAX)
+	what_raw := strings.trim_space(one_line(c.what, context.temp_allocator))
+	if what_raw == "" && c.source == .Code && file != "" {
+		what_raw = code_comment_what(file, line, end_line, hunk)
+	}
+	pc := Pending_Comment {
+		id       = new_id(),
+		rev      = 1,
+		source   = c.source,
+		tab_id   = c.tab_id,
+		what     = strings.clone(cut_utf8(what_raw, COMMENT_WHAT_MAX)),
+		text     = strings.clone(cut_utf8(text, COMMENT_TEXT_MAX)),
+		crop     = strings.clone(crop),
+		created  = time.now(),
+		file     = strings.clone(file),
+		line     = line,
+		end_line = end_line,
+		hunk     = strings.clone(hunk),
+	}
+	append(&s.comments, pc)
+	comments_sync(s)
+	return {ok = true, created_id = pc.id}, true
+}
+
 comments_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, changed: bool) {
 	#partial switch c in cmd {
 	case Comment_Add:
@@ -560,61 +627,25 @@ comments_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Res
 		crop, crop_ok := comments_crop_ok(c.crop) // the resolved path, used from here on
 		if !crop_ok do return fail("crop: not one of Deckhand's comment crops"), false
 		s, tab, _ := find_tab(c.tab_id)
-		refuse :: proc(crop, msg: string) -> (Result, bool) {
-			if crop != "" do os.remove(crop)
-			return fail(msg), false
-		}
-		if tab == nil do return refuse(crop, "no such tab")
-		if why := files_only_refusal(s, "comments to an agent"); why != "" do return refuse(crop, why) // no agent to take them
+		if tab == nil do return comment_refuse(crop, "no such tab")
+		if why := files_only_refusal(s, "comments to an agent"); why != "" do return comment_refuse(crop, why) // no agent to take them
 		switch c.source {
-		case .Browser: if _, is := tab.kind.(Browser_Tab); !is do return refuse(crop, "not a browser tab")
-		case .App:     if _, is := tab.kind.(App_Tab); !is do return refuse(crop, "not an app tab")
+		case .UI: return comment_refuse(crop, "use inspect_comment")
+		case .Browser: if _, is := tab.kind.(Browser_Tab); !is do return comment_refuse(crop, "not a browser tab")
+		case .App:     if _, is := tab.kind.(App_Tab); !is do return comment_refuse(crop, "not an app tab")
 		case .Code:
 			_, is_ed := tab.kind.(Editor_Tab)
 			_, is_ch := tab.kind.(Changes_Tab)
 			_, is_md := tab.kind.(Markdown_Tab)
-			if !is_ed && !is_ch && !is_md do return refuse(crop, "not an editor or changes tab")
+			if !is_ed && !is_ch && !is_md do return comment_refuse(crop, "not an editor or changes tab")
 		}
-		text := strings.trim_space(c.text)
-		if text == "" do return refuse(crop, "the comment is empty")
-		if comments_open_count(s) >= COMMENTS_MAX do return refuse(crop, fmt.tprintf("too many comments waiting for this session's pi (max %d): send or clear them first", COMMENTS_MAX))
-		// Keep total stored comments bounded at COMMENTS_MAX by evicting the oldest resolved one.
-		for len(s.comments) >= COMMENTS_MAX {
-			evicted := false
-			for x, i in s.comments {
-				if x.resolved {
-					comment_remove(s, i)
-					evicted = true
-					break
-				}
-			}
-			if !evicted do break
-		}
-		file := cut_utf8(strings.trim_space(one_line(c.file, context.temp_allocator)), COMMENT_WHAT_MAX)
-		line := max(c.line, 0)
-		end_line := line > 0 ? max(c.end_line, line) : 0
-		hunk := cut_utf8(strings.trim_space(one_line(c.hunk, context.temp_allocator)), COMMENT_WHAT_MAX)
-		what_raw := strings.trim_space(one_line(c.what, context.temp_allocator))
-		if what_raw == "" && c.source == .Code && file != "" {
-			what_raw = code_comment_what(file, line, end_line, hunk)
-		}
-		pc := Pending_Comment {
-			id       = new_id(),
-			rev      = 1,
-			source   = c.source,
-			tab_id   = c.tab_id,
-			what     = strings.clone(cut_utf8(what_raw, COMMENT_WHAT_MAX)),
-			text     = strings.clone(cut_utf8(text, COMMENT_TEXT_MAX)),
-			crop     = strings.clone(crop),
-			created  = time.now(),
-			file     = strings.clone(file),
-			line     = line,
-			end_line = end_line,
-			hunk     = strings.clone(hunk),
-		}
-		append(&s.comments, pc)
-		comments_sync(s)
-		return {ok = true, created_id = pc.id}, true
+		return comment_enqueue(s, c, crop)
+	case Inspect_Comment:
+		s := find_session(c.session)
+		if s == nil || c.session == 0 do return fail("no such session"), false
+		if why := files_only_refusal(s, "comments to an agent"); why != "" do return fail(why), false
+		if c.client != "native" && c.client != "web" && c.client != "phone" do return fail("unknown Inspect client"), false
+		return comment_enqueue(s, {source = .UI, what = inspect_what(c), text = c.text}, "")
 	case Comment_Edit:
 		s, pc, _ := comment_find(c.comment_id)
 		if pc == nil do return fail("no such comment"), false
@@ -739,6 +770,50 @@ comments_crop_path :: proc() -> string {
 }
 
 // ---- sources ----
+
+// A development build knows its ui/ folder. Only the project id crosses the web hello.
+inspect_project :: proc(ui_dir: string) -> u64 {
+	if ui_dir == "" do return 0
+	root, _ := filepath.clean(ui_dir, context.temp_allocator)
+	for &p in state.projects do if p.group == .Projects && p.machine == 0 && p.cwd != "" && filepath.dir(root) == p.cwd do return p.id
+	return 0
+}
+
+// Resolve once, when the client enters Inspect.
+inspect_default :: proc(ui_dir: string) -> u64 {
+	if s := find_session(state.current_session); s != nil && s.agent != .Files do return s.id
+	project := inspect_project(ui_dir)
+	local, recent: ^Open_Session
+	for &s in state.open_sessions {
+		if s.agent == .Files do continue
+		if recent == nil || s.shown_at > recent.shown_at do recent = &s
+		if project != 0 && s.project_id == project && (local == nil || s.shown_at > local.shown_at) do local = &s
+	}
+	if local != nil do return local.id
+	return recent != nil ? recent.id : 0
+}
+
+// Keep the root and, most importantly, the key of the actual pick.
+inspect_key_path :: proc(path: string) -> string {
+	if len(path) <= 104 do return path
+	start := len(path) - 64
+	for start < len(path) && path[start] & 0xc0 == 0x80 do start += 1
+	return fmt.tprintf("%s…%s", cut_utf8(path, 37), path[start:])
+}
+
+// Bound each field separately so even a very long key path leaves room for the other fields.
+inspect_what :: proc(c: Inspect_Comment) -> string {
+	cut :: proc(s: string, n: int) -> string {return one_line(cut_utf8(s, n), context.temp_allocator)}
+	file := cut(c.file, 128)
+	if strings.has_prefix(file, "user/") {
+		file = fmt.tprintf("<data>/ui/%s", file[5:])
+	} else if strings.has_prefix(file, "mods/") {
+		if slash := strings.index_byte(file[5:], '/'); slash > 0 do file = fmt.tprintf("<data>/%s/ui/%s", file[:5+slash], file[6+slash:])
+	} else do file = fmt.tprintf("ui/%s", file)
+	return fmt.tprintf("%s (%s) %s · %s · role=%s label=%s text=%s %s · %s %dx%d",
+		cut(c.component, 56), cut(c.provider, 36), file, cut(inspect_key_path(c.path), 104), cut(c.role, 20), cut(c.label, 48),
+		cut(c.visible, 56), cut(c.props, 60), cut(c.client, 8), clamp(c.width, 0, 65535), clamp(c.height, 0, 65535))
+}
 
 // A browser comment's label (temp allocator): the picked element, or the area, then the page's
 // title and address. What the page controls (the element's text, the title, the address) is

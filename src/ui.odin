@@ -403,6 +403,7 @@ ui_bridge_host_overlays :: proc() {
 	pane_chrome_overlays(w, h) // a surface's menu, the outline, a link's tip (pane_chrome.odin)
 	if mod_prompt_open() do mod_prompt_layout(w, h)
 	toast_layout(w, h)
+	if inspect.on do inspect_layout(w, h)
 }
 
 // A host overlay's layer (claimed by its Clay elements; nothing when it is not laid out): blocks
@@ -513,6 +514,7 @@ confirm_bar :: proc(pc: core.Pending_Confirmation) {
 // The focused host text field, its text element and its box: a mod's prompt's, else a surface
 // bar's (pane_chrome.odin). The tree draws its own fields' carets.
 focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
+	if inspect.composing do return &inspect.field, clay.ID("inspect_text"), clay.ID("inspect_input")
 	if !mod_prompt_open() do return surface_focused_field()
 	if state.mod_prompt.kind == .Input do return &mod_prompt_ui.field, clay.ID("mod_prompt_field"), clay.ID("mod_prompt_input")
 	if mod_prompt_pick_searchable() do return &mod_prompt_ui.filter, clay.ID("mod_prompt_filter_text"), clay.ID("mod_prompt_filter_box")

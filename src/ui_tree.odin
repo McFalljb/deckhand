@@ -2158,7 +2158,6 @@ uit_text :: proc(s: string, cfg: clay.TextElementConfig) {
 
 // ---- after the layout ----
 
-@(private = "file")
 uit_box :: proc(e: clay.ElementId) -> (r: [4]f32, ok: bool) {
 	d := clay.GetElementData(e)
 	if !d.found do return {}, false
@@ -2166,7 +2165,6 @@ uit_box :: proc(e: clay.ElementId) -> (r: [4]f32, ok: bool) {
 	return {b.x, b.y, b.width, b.height}, true
 }
 
-@(private = "file")
 uit_meet :: proc(a, b: [4]f32) -> [4]f32 {
 	x0, y0 := max(a.x, b.x), max(a.y, b.y)
 	x1, y1 := min(a.x + a.z, b.x + b.z), min(a.y + a.w, b.y + b.w)

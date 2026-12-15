@@ -1292,6 +1292,7 @@ Command :: union {
 	Job_Owner_Reassign,
 	Open_Workspace, // a local IDE folder or file (files_session.odin)
 	Search_Chats,
+	Inspect_Comment, // session-addressed UI picks (comments.odin)
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -2997,7 +2998,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return claude_wait_apply(c, caller, request_id) // claude_wait.odin
 	case Claude_Wait_Tick:
 		return claude_wait_tick_apply()
-	case Comment_Add, Comment_Edit, Comment_Delete, Comment_Resolve, Comments_Clear, Comments_Send_Now, Comments_Ask_Cancel, Pi_Attached:
+	case Comment_Add, Inspect_Comment, Comment_Edit, Comment_Delete, Comment_Resolve, Comments_Clear, Comments_Send_Now, Comments_Ask_Cancel, Pi_Attached:
 		return comments_apply(cmd, caller, request_id)
 	case Browser_Open, Browser_Navigate, Browser_Back, Browser_Forward, Browser_Reload, Browser_Stop, Browser_Update, Browser_Popup_Open:
 		return tab_host_apply(cmd, caller, request_id) // browser tabs

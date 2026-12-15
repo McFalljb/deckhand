@@ -958,6 +958,7 @@ ACTIONS := [?]Action {
 	}},
 	// the Lua root's dialogs by their focus (ui/deckhand/root.lua OVERLAYS)
 	{id = "show_fleet", label = "Fleet", make = proc() -> (core.Command, bool) {return lua_focus("fleet")}, ui = proc() {lua_overlay_toggle("fleet")}},
+	{id = "inspect_ui", label = "Inspect UI", keys = "⌥⌘U", make = proc() -> (core.Command, bool) {return nil, true}, ui = inspect_toggle},
 	{id = "edit_ui", label = "Edit UI…", make = proc() -> (core.Command, bool) {return lua_focus("edit_ui")}, ui = proc() {lua_overlay_toggle("edit_ui")}},
 	{id = "new_dry_dock", label = "New Dry Dock…", make = proc() -> (core.Command, bool) {return lua_focus("dry_dock")}, ui = proc() {lua_overlay_toggle("dry_dock")}},
 	{id = "files_collapse_all", label = "Collapse all folders", make = proc() -> (core.Command, bool) {

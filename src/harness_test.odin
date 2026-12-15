@@ -713,3 +713,24 @@ launch_waits_for_the_pi_lookup :: proc(t: ^testing.T) {
 	testing.expect(t, is, "--claude: a Claude session at once")
 	testing.expect(t, h_wait_lookup())
 }
+
+@(test)
+inspect_new_session_is_project_scoped :: proc(t: ^testing.T) {
+	context.allocator = h_reset()
+	defer h_done()
+	h_both()
+	core.state.settings.last_harness = .Pi
+	pid := core.run_command(core.Add_Project{cwd = h_dir("inspect")}, H_UI).created_id
+	cmd, ok := inspect_new_session(core.find_project(pid))
+	if !testing.expect(t, ok) do return
+	r := core.run_command(cmd, H_UI)
+	if !testing.expect(t, r.ok, r.error) do return
+	s := core.find_session(r.created_id)
+	if !testing.expect(t, s != nil) do return
+	testing.expect_value(t, s.project_id, pid)
+	testing.expect(t, pid != 0 && core.find_project(pid).group == .Projects)
+	for &p in ([]core.Project{{id = pid, group = .Chats}, {group = .Projects}}) {
+		_, allowed := inspect_new_session(&p)
+		testing.expect(t, !allowed)
+	}
+}

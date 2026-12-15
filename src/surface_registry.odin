@@ -188,7 +188,6 @@ reg_diag :: proc(format: string, args: ..any) {
 	append(d, fmt.aprintf(format, ..args, allocator = d.allocator))
 }
 
-@(private = "file")
 rect_has :: proc(r: [4]f32, x, y: f32) -> bool {return x >= r.x && y >= r.y && x < r.x + r.z && y < r.y + r.w}
 
 @(private = "file")

@@ -526,3 +526,18 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
   .uit-split-row > .uit-split-handle { width: 12px; background: transparent; border-left: 1px solid var(--uit-c-line); }
   .uit-split-col > .uit-split-handle { height: 12px; background: transparent; border-top: 1px solid var(--uit-c-line); }
 }
+
+/* Inspect sits outside the desk's popups: its shield owns every click and tap. */
+.uit-inspect-ui, .uit-inspect-shield { position: absolute; inset: 0; }
+.uit-inspect-ui { z-index: 38; }
+.uit-inspect-shield { cursor: crosshair; touch-action: none; }
+.uit-inspect-highlight { position: fixed; pointer-events: none; outline: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.uit-inspect-highlight span { display: block; background: var(--accent); color: var(--text-on-accent); width: max-content; max-width: 80vw; overflow: hidden; white-space: nowrap; padding: 4px; }
+.uit-inspect-bar, .uit-inspect-compose, .uit-inspect-review { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: fit-content; max-width: 100%; padding: 8px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.uit-inspect-bar { margin-top: env(safe-area-inset-top); }
+.uit-inspect-bar select, .uit-inspect-input { color: var(--text); background: var(--bg-app); font: inherit; font-size: 16px; min-height: 36px; border-radius: var(--radius-sm); border: 1px solid var(--border); padding: 4px; max-width: min(48vw, 320px); }
+.uit-inspect-compose { position: absolute; width: min(400px, 100%); }
+.uit-inspect-input, .uit-inspect-compose strong { width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.uit-inspect-review { display: block; width: min(540px, 100%); max-height: 65%; overflow: auto; overflow-wrap: anywhere; }
+.uit-inspect-review > div { padding: 8px; border-bottom: 1px solid var(--border); }
+.uit-inspect-ui .btn { min-height: 36px; }

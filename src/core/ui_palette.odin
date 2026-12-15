@@ -365,6 +365,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	deck, can_toggle := deck_view_action(web = true)
 	row(b, "deck_view", "Toggle Deck view", deck, can_toggle, keys = "⇧⌘\\")
 	row(b, "markdown_preview", "Markdown preview", Markdown_Set_View{tab_id = tid, source = !source}, markdown, keys = "⇧⌘V")
+	row(b, "inspect_ui", "Inspect UI", nil, keys = "⌥⌘U", device = true)
 	row(b, "app_inspect", "Inspect app boxes", App_Inspect{tab_id = tid, on = true}, tab != nil && tab_kind_name(tab.kind) == "app")
 	row(b, "use_previous_core", "Use previous core", nil, reason = "Window lifecycle")
 	row(b, "restart_session_holder", "Restart session holder", nil, reason = "Window lifecycle")

@@ -91,6 +91,7 @@ local function row(s, p)
 			ui.column{key = "copy", w = "grow", gap = 3,
 				ui.text{key = "title", p.dense and host and (host .. " · " .. title(s)) or title(s), tone = offline and "muted" or nil, weight = active and "semibold" or nil, clip = true},
 				not p.dense and ui.text{key = "meta", meta, h = 15, tone = tone or "muted", clip = true} or false},
+			(s.comments or 0) > 0 and ui.badge{key = "comments", s.comments .. (s.comments == 1 and " comment" or " comments"), tone = "accent"} or false,
 			p.dense and tone and ui.icon{key = "status", name = "mark_idle", tone = tone} or false,
 			(tip or p.dense) and ui.tooltip{key = "info", tip or meta} or false},
 		p.phone and ui.button{key = "actions", label = "…", on_press = ui.intent("row_menu", {session = s.id})} or false,

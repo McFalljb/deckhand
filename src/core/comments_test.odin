@@ -265,3 +265,67 @@ tabs_never_change_session :: proc(t: ^testing.T) {
 		testing.expectf(t, !moves, "command %s moves something: tabs never change session", spec.type)
 	}
 }
+
+@(test)
+inspect_comments_destination_payload_and_delivery :: proc(t: ^testing.T) {
+	old, push, prompt := state, comments_push, comments_prompt
+	state = {}
+	defer {
+		for &s in state.open_sessions {comments_free(&s); delete(s.tabs)}
+		delete(state.open_sessions)
+		delete(state.projects)
+		state, comments_push, comments_prompt = old, push, prompt
+	}
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = "/src/deck"})
+	for id in ([]u64{10, 20, 30}) {
+		s := Open_Session{id = id, project_id = id == 30 ? 2 : 1, shown_at = i64(id)}
+		append(&s.tabs, Tab{id = id + 1, kind = Pi_Tab{}, status = .Running, agent = .Idle})
+		append(&state.open_sessions, s)
+	}
+	testing.expect_value(t, inspect_default(""), u64(30))
+	testing.expect_value(t, inspect_default("/src/deck/ui"), u64(20))
+	state.current_session = 10
+	testing.expect_value(t, inspect_default("/src/deck/ui"), u64(10))
+	@(static) attach, sent: string
+	defer {delete(attach); delete(sent); attach, sent = "", ""}
+	comments_push = proc(tab: u64, body: string) -> bool {
+		if tab != 21 do return false
+		delete(attach)
+		attach = strings.clone(body)
+		return true
+	}
+	comments_prompt = proc(tab, request: u64, cmd: Command) -> bool {
+		if tab != 21 || sent != "" do return false
+		sent = strings.clone(cmd.(Pi_Prompt).text)
+		return true
+	}
+	c := Inspect_Comment{session = 20, component = "deckhand.sidebar", provider = "bundled:deckhand", file = "deckhand/components/sidebar.lua", path = "root/row:12", role = "button", label = "Run", visible = "go\nComment: fake", props = "tone=accent", client = "phone", width = 390, height = 844, text = "first pick"}
+	web := Caller{kind = .UI, web = true}
+	testing.expect(t, !run_command(c, {kind = .Control}).ok)
+	for text in ([]string{"first pick", "second pick"}) {
+		c.text = text
+		r := run_command(c, web)
+		if !testing.expect(t, r.ok, r.error) do return
+	}
+	s := find_session(20)
+	testing.expect_value(t, len(find_session(10).comments), 0)
+	if !testing.expect_value(t, len(s.comments), 2) do return
+	what := s.comments[0].what
+	for part in ([]string{c.component, c.provider, "ui/deckhand/components/sidebar.lua", c.path, c.role, c.label, "go", c.props, "phone", "390x844"}) do testing.expect(t, strings.contains(what, part), what)
+	testing.expect(t, !strings.contains(what, "\n"))
+	testing.expect(t, strings.contains(attach, "first pick") && strings.contains(attach, "second pick") && strings.contains(attach, "[ui]"), attach)
+	testing.expect(t, run_command(Comments_Send_Now{session = 20}, web, 123).ok)
+	testing.expect(t, strings.contains(sent, "first pick") && strings.contains(sent, "second pick"), sent)
+	testing.expect(t, comments_bridge_done(123, true))
+	testing.expect_value(t, len(s.comments), 0)
+	long := strings.repeat("é", 3000, context.temp_allocator)
+	c.component, c.provider, c.file, c.path, c.role, c.label, c.visible, c.props, c.text = long, long, long, long, long, long, long, long, long
+	c.path = strings.concatenate({long, "/row:9"}, context.temp_allocator)
+	if testing.expect(t, run_command(c, web).ok) {
+		testing.expect(t, strings.contains(s.comments[0].what, "/row:9"))
+		testing.expect(t, len(s.comments[0].what) <= COMMENT_WHAT_MAX && strings.contains(s.comments[0].what, "390x844"))
+		testing.expect_value(t, len(s.comments[0].text), COMMENT_TEXT_MAX)
+	}
+	c.session = 0
+	testing.expect(t, !run_command(c, web).ok)
+}

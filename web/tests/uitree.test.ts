@@ -662,6 +662,7 @@ test("markdown: no HTML passes, links only http(s)/mailto", () => {
 // ---- the renderer ----
 
 const R = () => loadBundle(`
+  export { InspectUI } from "../uitree/InspectUI.tsx";
   export { UiTreeHost } from "../uitree/Host.tsx";
   export { UiTreeView, fieldDrafts, NodeView } from "../uitree/Renderer.tsx";
   export { SurfaceView, PlatformCard, MarkdownView, DiffView, parseUnified } from "../uitree/Surfaces.tsx";
@@ -1574,5 +1575,74 @@ for (const gesture of ["double click", "shortcuts", "file keys", "copy into fold
       }
     }
     client.stop();
+  });
+});
+
+
+test("Inspect UI consumes popup picks, pins the destination, and queues via the same command on desktop and phone", async () => {
+  const b = await R();
+  for (const phone of [false, true]) await withDom(b, async ({ root, press }) => {
+    const m = groupTree();
+    m.profile = phone ? "compact" : "desktop";
+    m.nodes[0].key = "deckhand.sidebar";
+    m.nodes[1].e = { toggle: 1 };
+    m.nodes[2].e = { press: 1 };
+    const tree = ok(b.decode(m) as any) as UiTree;
+    const sessions = { open_sessions: [{ id: 1, title: "One" }, { id: 2, title: "Two" }], current_session: 2 };
+    const { app, commands } = makeApp({ phone, sections: { sessions } });
+    let closed = false;
+    const events: unknown[] = [];
+    const show = () => b.render(b.h(b.AppCtx.Provider, { value: app },
+      b.h(b.UiTreeView, { tree, dispatch: (...args: unknown[]) => (events.push(args), true), surface: () => null }),
+      b.h(b.InspectUI, { tree, remembered: { current: 0 }, close: () => { closed = true; } })), root as any);
+    show();
+    await flush();
+    const item = root.one("uit-k-menu_item")!;
+    const shield = root.one("uit-inspect-shield")!;
+    Object.assign(root.ownerDocument, { elementsFromPoint: () => [shield, item] });
+    sessions.current_session = 1;
+    show();
+    const e = new FakeEvent("click", { bubbles: true, button: 0, clientX: 10 });
+    e.target = shield;
+    root.ownerDocument.dispatchEvent(e);
+    if (!e.propagationStopped) shield.dispatchEvent(e);
+    await flush();
+    assert.ok(e.defaultPrevented && root.one("uit-k-menu"));
+    assert.deepEqual(events, []);
+    root.one("uit-inspect-input")!.typeIn("Move this");
+    await flush();
+    root.button("Save")!.click();
+    await flush();
+    assert.equal(commands.length, 1);
+    const cmd = commands[0];
+    assert.equal(cmd.type, "inspect_comment");
+    assert.equal(cmd.session, 2);
+    assert.equal(cmd.component, "deckhand.sidebar");
+    assert.equal(cmd.path, "deckhand.sidebar/menu/i0");
+    assert.equal(cmd.visible, "Item 0");
+    assert.equal(cmd.text, "Move this");
+    assert.equal(cmd.client, phone ? "phone" : "web");
+    press("Escape");
+    assert.ok(closed);
+  });
+});
+
+
+test("Inspect UI on a hub sends without suggesting the mirrored queue is empty", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const tree = ok(b.decode(groupTree()) as any) as UiTree;
+    const session = 3 * 2 ** 40 + 9;
+    const { app, commands } = makeApp({ sections: {
+      sessions: { current_session: session, open_sessions: [{ id: session, machine: 3 }] },
+      machines: { machines: [{ no: 3, name: "nuc" }] },
+    } });
+    b.render(b.h(b.AppCtx.Provider, { value: app }, b.h(b.InspectUI, { tree, remembered: { current: 0 }, close() {} })), root as any);
+    await flush();
+    assert.match(root.textContent, /Review on nuc/);
+    assert.doesNotMatch(root.textContent, /Review \(0\)/);
+    root.button("Send now")!.click();
+    await flush();
+    assert.deepEqual(commands, [{ type: "comments_send_now", session }]);
   });
 });

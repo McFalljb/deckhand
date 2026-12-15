@@ -577,6 +577,7 @@ frame :: proc "c" () {
 	if ui_wants_frame() do app.redraw = true // a fade or a shine is moving
 	if toast_tick() do app.redraw = true // a menu choice's outcome went away (toast.odin)
 	if md_images_tick() do app.redraw = true // Markdown images decoded off the main thread (markdown_view.odin)
+	if inspect.on do inspect_poll()
 	if ui_async_tick() do app.redraw = true // non-blocking replies (client_async.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)
@@ -745,6 +746,15 @@ event :: proc(e: ^sapp.Event) {
 	defer client_drain()
 	// the press's pane lets go (pane_geometry.odin); leaving the window keeps it (the release may come back)
 	defer if e.type == .MOUSE_UP || e.type == .UNFOCUSED do pane_release()
+	if e.type == .KEY_DOWN && e.key_code == .U && e.modifiers == sapp.MODIFIER_SUPER | sapp.MODIFIER_ALT {
+		if !e.key_repeat do inspect_toggle()
+		return
+	}
+	if inspect.on {
+		tree_state: ^UI_Tree_State
+		if ui_bridge_live != nil do tree_state = &ui_bridge_live.tree_state
+		if inspect_event(tree_state, e) {app.redraw = true; return}
+	}
 	term_links_event(e) // ⌘ down or up, before anything takes the key (term_links.odin)
 	drags_follow_focus()
 	confirm_bar_sync_focus() // a tab switch the last event or a command made
@@ -1351,7 +1361,9 @@ utf16_unit :: proc(pending: ^u32, cp: u32) -> (rune, bool) {
 ime_commit :: proc(text: string) {
 	if !autotest_allows_input() do return
 	ime_set_marked("", 0)
-	if ui_bridge_ime_commit(text) { 	// a focused field of the live tree (ui_host_bridge.odin)
+	if inspect.composing {
+		tf_insert(&inspect.field, core.cut_utf8(text, core.COMMENT_TEXT_MAX))
+	} else if ui_bridge_ime_commit(text) { 	// a focused field of the live tree (ui_host_bridge.odin)
 	} else if f, _, _ := focused_field(); f != nil {
 		tf_insert(f, text) // a mod's prompt (ui_mod_prompt.odin)
 	} else if mod_prompt_open() { // modal: never leak the text to the terminal behind it
@@ -1373,7 +1385,7 @@ ime_set_marked :: proc(text: string, caret: int) {
 	}
 	// a Lua dialog (or Atlas's page) covers the terminal and no field of it has the keyboard: the
 	// same (ime_commit would drop the text)
-	if text != "" && !ui_bridge_field_focused() && ui_bridge_keys_contained() {
+	if text != "" && !inspect.composing && !ui_bridge_field_focused() && ui_bridge_keys_contained() {
 		ime_os_cancel()
 		return
 	}
@@ -1382,7 +1394,7 @@ ime_set_marked :: proc(text: string, caret: int) {
 	ime.marked = strings.clone(text)
 	ime.caret = caret
 	app.redraw = true
-	if ui_bridge_ime_marked(text, caret) do return // a focused field of the live tree shows it (ui_host_bridge.odin)
+	if inspect.composing || ui_bridge_ime_marked(text, caret) do return // a focused field of the live tree shows it (ui_host_bridge.odin)
 	if t := key_view(); t != nil do t.changed = true
 }
 

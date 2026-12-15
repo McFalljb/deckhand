@@ -2054,6 +2054,30 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
   `--deny-url`, `--sandbox`, `--no-sandbox`, and `--no-auto-update`. Session/plugin/MCP/print/ACP/remote
   flags are refused. `--allow-all` and `--yolo` show the **bypass** badge.
 
+### Inspect UI
+
+Choose **View → Inspect UI**, search for **Inspect UI** in the palette, or press **⌥⌘U**
+(Ctrl+Alt+U on a non-Mac browser). Hover to see a component and its key. Click or tap to
+write a note, then choose **Save**. The click doesn't activate the control or dismiss a menu
+or dialog. Pick as many items as you like. **Done**, Esc or the shortcut leaves Inspect.
+
+**Comments go to:** shows which session will get your notes. It starts with the session you
+were viewing, otherwise a recent session (preferring this build's project when known). Pick
+another open session, an open **Atlas**, or **New session in** a project to start one there.
+Inspect remembers your choice while it's open on this device and across toggles. Changing
+focus doesn't redirect your comments. A closed destination needs a fresh choice.
+
+**Review** lists that session's queue; use **Edit** or **Delete** to change it. The sidebar
+badge counts open comments. **Send now** sends them together once the agent is ready, even if
+you're looking at another session. Otherwise they go with your next message to that session.
+On another machine, **Review on** names the machine that holds the queue; its comments aren’t
+mirrored here, but you can still send the batch from here.
+For a new session, wait for startup and use **Send now** for the first message.
+
+Each pick includes the component, provider, source path, keys, role, label, short visible
+text, selected properties, client and window size. Native surfaces such as a terminal or
+editor are identified by kind and tab or view, without capturing their contents or an image.
+
 ### Comments for the agent
 
 You can point at part of a tab and write a note for the session's agent; open notes wait in the
@@ -2077,7 +2101,7 @@ Either way a bar ("Comment on `src/main.odin:42`:", "Comment on button “Save�
   app, Changes, editor and Markdown tabs: "2 comments will go with your next message", with
   **Review Queue**, **Send to agent** and **Clear**. Type your next message as usual: open
   comments go with it, after your text, and are cleared once the agent has them.
-- **Review Queue** opens the unified per-session panel combining **Code**, **Browser** and **App**
+- **Review Queue** opens the unified per-session panel combining **Code**, **Browser**, **App** and **UI**
   comments:
   - **Source filter pills** (**All**, **Code**, **Browser**, **App**) with live counts, plus an
     **Open** / **All** status filter.

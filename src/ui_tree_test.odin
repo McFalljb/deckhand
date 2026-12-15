@@ -227,14 +227,20 @@ ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
 	defer ui_tree_state_destroy(&s)
 	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
 	s.on_event, s.user = uitt_on_event, &evs
-	for show, k in ([3]bool{false, true, false}) {
+	for show, k in ([4]bool{false, true, false, true}) {
 		b := uitt_builder(u64(k + 1))
 		act := uiir.builder_action(&b, "session.new")
 		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "desk"})
 		uiir.builder_open(&b, {kind = .Row, layout = {h = {kind = .Fixed, v = 40}}}, {key = "bar"})
 		uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, act)}, {key = "trigger", text = "+"})
 		if show {
-			uiir.builder_open(&b, {kind = .Menu, layout = {w = {kind = .Fixed, v = 180}}}, {key = "menu"})
+			menu_node := uiir.Node{kind = .Menu, layout = {w = {kind = .Fixed, v = 180}}}
+			if k == 3 {
+				menu_node.events = uitt_ev(.Toggle, act)
+				s.anchor = {0, 0, 40, 40}
+				clear(&evs)
+			}
+			uiir.builder_open(&b, menu_node, {key = "menu"})
 			uiir.builder_leaf(&b, {kind = .Menu_Item, events = uitt_ev(.Press, act)}, {key = "item", text = "Shell"})
 			uiir.builder_close(&b)
 		}
@@ -252,6 +258,31 @@ ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
 		if show {
 			item := tree.nodes[uiir_find(&tree, "item")].id
 			r, ok := uitt_box(&s, item)
+			// Inspect hit-tests the open popup, not the canvas beneath, without activating either.
+			old := inspect
+			inspect = {}
+			defer inspect = old
+			e := sapp.Event{type = .MOUSE_MOVE, mouse_x = r.x + 5, mouse_y = r.y + 5, mouse_button = .LEFT}
+			testing.expect_value(t, menubar_key_action(.U, sapp.MODIFIER_SUPER | sapp.MODIFIER_ALT), "inspect_ui")
+			testing.expect(t, !inspect_event(&s, &e) && inspect.hover == 0 && inspect.pick == nil)
+			inspect.on = true
+			popup := s.popup
+			if k == 3 do testing.expect(t, popup != 0)
+			for kind in ([]sapp.Event_Type{.MOUSE_MOVE, .MOUSE_DOWN, .MOUSE_UP}) {
+				e.type = kind
+				testing.expect(t, inspect_event(&s, &e))
+				testing.expect_value(t, inspect.hover, item)
+			}
+			testing.expect(t, s.popup == popup && len(evs) == 0 && inspect.composing)
+			if pick, picked := inspect.pick.(core.Inspect_Comment); testing.expect(t, picked) {
+				testing.expect_value(t, pick.visible, "Shell")
+				testing.expect_value(t, pick.path, "desk/bar/menu/item")
+			}
+			cmds, _, _ := uitt_frames(&s, &tree, extra = proc() {inspect_layout(UW, UH)})
+			uitt_check(t, &s, "Inspect UI")
+			text := uitt_texts(cmds)
+			testing.expect(t, strings.contains(text, "Comments go to:") && strings.contains(text, "Save") && strings.contains(text, "Shell"), text)
+			testing.expect(t, inspect_event(&s, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}) && !inspect.on)
 			testing.expect(t, ok && r.y >= canvas.y && uitt_click(&s, item))
 			if testing.expect_value(t, len(evs), 1) do testing.expect_value(t, evs[0].node, item)
 		}
@@ -695,6 +726,14 @@ ui_tree_surface_placement :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.z, 300)
 	testing.expect_value(t, r.w, 200)
 	testing.expect_value(t, r.x, 10)
+	old := inspect
+	inspect = {on = true}
+	inspect_point(&s, box.x + 1, box.y + 1, true)
+	if pick, ok := inspect.pick.(core.Inspect_Comment); testing.expect(t, ok) {
+		testing.expect(t, strings.contains(pick.label, "editor") && strings.contains(pick.label, "77") && pick.visible == "", pick.label)
+	}
+	inspect_cancel()
+	inspect = old
 
 	// a second tree placing the same view interactively in the same frame: a mirror, with a diagnostic
 	bt := mk(t, "b", 77, 100, 50)

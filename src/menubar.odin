@@ -110,6 +110,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "filter"},
 	}},
 	{title = "View", sub = []Bar_Item {
+		{action = "inspect_ui", check = proc() -> bool {return inspect.on}},
 		{action = "toggle_left", check = proc() -> bool {return state.layout.left_open}},
 		{action = "show_sessions", title = "Sessions", check = proc() -> bool {return left_tab_shown(.Sessions)}},
 		{action = "attention_view", title = "Attention view", check = proc() -> bool {return left_tab_shown(.Sessions) && state.sidebar.view == .Attention}},

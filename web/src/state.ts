@@ -67,6 +67,7 @@ export interface OpenSession {
   home?: boolean;
   title: string;
   shown_at?: number;
+  comments?: { id: number; what: string; text: string; resolved?: boolean }[];
   origin_job?: string; // a job run opened it (its id; "" = none)
   origin_run?: string; // ...and that run
 }
@@ -324,6 +325,9 @@ export class Store {
   }
   get selectedProject(): number {
     return this.sec("projects").selected_project ?? 0;
+  }
+  get docs(): { id: number; path: string; tabs: number[] }[] {
+    return this.sec("docs").docs ?? [];
   }
   get openSessions(): OpenSession[] {
     return this.sec("sessions").open_sessions ?? [];

@@ -1180,6 +1180,10 @@ ui_bridge_finished :: proc(ev: core.Event) {
 	f, ok := ev.(core.Finished_Event)
 	if !ok do return
 	// The pending reply and private completion may arrive in the same read.
+	if inspect.on {
+		inspect_poll()
+		if inspect.request != 0 && inspect.request == f.request_id do inspect_result(f.result)
+	}
 	if b.chat_async.active do ui_bridge_chat_poll(b)
 	if b.chat_request != 0 && b.chat_request == f.request_id && b.chat_sock == rawptr(client.sock) {
 		b.chat_request = 0

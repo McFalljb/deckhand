@@ -1737,6 +1737,7 @@ web_hello_data :: proc(name: string) -> string {
 	json_quote(&b, machine_here_name())
 	fmt.sbprintf(&b, `,"os":"%s","arch":"%s"}},"snapshot":["%s"],"build":`, ODIN_OS_STRING, ODIN_ARCH_STRING, SNAPSHOT_VT)
 	json_quote(&b, core_build())
+	if project := inspect_project(ui_host_ui_dir_find()); project != 0 do fmt.sbprintf(&b, `,"ui_project":%d`, project)
 	strings.write_byte(&b, '}')
 	return strings.to_string(b)
 }

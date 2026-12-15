@@ -279,6 +279,7 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "restore_session", args = "project_id, pi_session_id, session_dir, tabs, home?", does = "a saved session back into the state, not started", who = .Internal},
 	// pending comments (comments.odin; docs/BROWSER.md §3.6–3.7)
 	{type = "comment_add", args = "source, tab_id, what, text, crop?, file?, line?, end_line?, hunk?", does = "a source (browser picker, app Inspect box, or diff/editor code line) adds a comment for the tab's session's agent", who = .Internal},
+	{type = "inspect_comment", args = "session, component, provider, file, path, role, label, visible, props, client, width, height, text", does = "queue a Deckhand UI pick and note for the named session", who = .User},
 	{type = "comment_edit", args = "comment_id, text", does = "change a pending comment's text", who = .Anyone},
 	{type = "comment_delete", args = "comment_id", does = "remove a pending comment (and its crop)", who = .Anyone},
 	{type = "comment_resolve", args = "comment_id, resolved", does = "mark a pending comment resolved (true) or open again (false); resolved comments stay in the review queue and are skipped when sending to the agent", who = .Anyone},

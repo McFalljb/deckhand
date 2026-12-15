@@ -478,6 +478,7 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `notifications_clear` | | **user only**: removes every entry |
 | `set_notifications` | `finished`?, `waiting`?, `errors`?, `jobs`?, `macos`?, `sound`?, `os`?, `dock`? | **this Mac's user only** (`User_Here`: never an agent, a pi tab, a script or another machine's core): per group (`finished`, `waiting` = needs you, `errors` = errors and exits, `jobs`), three independent settings: whether the bell collects it (`finished`… booleans, all on by default); `macos`: `{"<group>": "never" \| "background" \| "always" \| "default"}`, when its entries also raise a macOS notification (background = Deckhand is not in front; default: background, finished never); `sound`: `{"<group>": "none" \| "tink" \| "glass" \| "pop" \| "ping" \| "purr" \| "hero" \| "bottle" \| "basso" \| "default"}`, a macOS system sound that plays while Deckhand is in the background, or also in front when the group's `macos` is `always` (default: `tink` for waiting, none for the rest); a job's finished run raises neither (its job's `notify` does). `os` sets every group's `macos` at once (false = never, true = the defaults; files saved before per-group settings, where a group off in the bell also had no banner: such a file restores it as `never` with no sound); it is still saved as `false` while every group is never, for an older build. `jobs` `never` also stops a job's own banners (`notify: always`, the auto-pause nudge). A macOS notification of a group set to `always` is shown by macOS also while Deckhand is in front; any other is not. `dock`: whether the window badges its Dock icon with the number of open sessions waiting for the user, this Mac's and online machines' (default on; macOS). `get_state`'s `settings.bell` lists every group's `macos` and `sound` as they apply (defaults filled in) and `os` (any group's `macos` is not never) |
 | `pi_prompt` | `tab_id`, `text`, `images`? | sent to the pi tab's bridge as `pi.prompt` (§4); **long-running**; refused while the tab is `waiting` (not for `question`). `images`: `[{"mime", "data"}]`, base64 data, `image/png`, `image/jpeg`, `image/gif` or `image/webp`, at most 8 and 2 MB decoded in all (the request line's 1 MiB limit applies to callers too) |
+| `inspect_comment` | `session`, `component`, `provider`, `file`, `path`, `role`, `label`, `visible`, `props`, `client`, `width`, `height`, `text` | User only (including paired browsers). Queue a UI pick for that open session, never the current session by implication. `created_id` is the comment. The file and root-to-node key path are data, not paths to read. See Pending comments. |
 | `comment_edit` | `comment_id`, `text` | a pending comment's new text (not empty; cut to 2000 bytes) |
 | `comment_delete` | `comment_id` | removes a pending comment and its crop |
 | `comments_clear` | `session` | removes an open session's pending comments |
@@ -894,16 +895,19 @@ never saved and their text is never logged (counts, events and ids only).
 
 ### Pending comments
 
-Comments the user makes on part of a tab (a browser page; later an app's Inspect boxes, Markdown,
-diffs: docs/BROWSER.md §3.6–3.7, `src/core/comments.odin`) belong to the open session that holds the
-tab and go to **that session's** pi, whichever session is on screen.
+Tab comments belong to the session holding that tab. A Deckhand UI pick has `source: "ui"`,
+`tab_id: 0` and no crop. `inspect_comment` names its destination explicitly. It stores the pick
+as a one-line `what` (600 bytes); maximum input bytes for component/provider/package file/key
+path/role/label/visible text/props are 56/36/128/104/20/48/56/60. Client is `native`, `web`
+or `phone`; logical width and height are bounded to 0–65535. The note is at most 2000 bytes.
+When known, the browser hello includes `ui_project`, the id of the project holding this build’s `ui/`.
 
-- **In the snapshot**, per open session: `comments`: `[{id, source ("browser" | "app"), tab_id,
+- **In the snapshot**, per open session: `comments`: `[{id, source ("browser" | "app" | "code" | "ui"), tab_id,
   what, text, crop, created}]` (`what`: what was picked, one line; `crop`: a PNG path or `""`),
   and while there are any, `comments_wait` (why they wait: `""` = they go with the next message)
   and `comments_sending`. At most 20 per session. Top level: `comments_ask` `{session, tab_id}`
   while the close prompt shows (`tab_id` 0: the session). Not saved across a relaunch.
-- **Added** only by Deckhand's own sources (`comment_add` is internal). Changed with
+- **Added** by Deckhand's tab sources (`comment_add` is internal) or `inspect_comment`. Changed with
   `comment_edit`, `comment_delete`, `comments_clear`, `comments_send_now` (above).
 - **Delivery** (§4): whenever the set changes, and after every handshake of the session's pi
   bridge, Deckhand sends it `pi.attach` (or `pi.attach_clear` once none are left, and after every

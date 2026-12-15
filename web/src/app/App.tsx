@@ -13,6 +13,7 @@ import { Link, type LinkStatus, type WindowRequest } from "../link.ts";
 import { currentPushEnv, disablePush, enablePush, fetchPushConfig, pushSupportState, sendTestPush, type PushSupportState } from "../push.ts";
 import { pairScreen } from "../ui/pair.ts";
 import { UiTreeClient } from "../uitree/store.ts";
+import { InspectUI } from "../uitree/InspectUI.tsx";
 import { UiTreeHost } from "../uitree/Host.tsx";
 import { HandoffGuard } from "../uitree/inspector.ts";
 import { AppCtx, IS_MAC, NO_OVERLAY, textSizeKey, useApp, type App, type Overlay, type ToastAction } from "./ctx.ts";
@@ -77,6 +78,7 @@ function Root() {
         viewport: () => ({ w: window.innerWidth, h: window.innerHeight, scale: window.devicePixelRatio || 1 }),
         paletteDevice(id, tab, doc) {
           switch (id) {
+            case "inspect_ui": return setOverlayState((o) => ({ ...o, inspect: !o.inspect }));
             case "text_reset": return setTermFont(0);
             case "text_bigger": return setTermFont(termFontSize() + 1);
             case "text_smaller": return setTermFont(termFontSize() - 1);
@@ -203,6 +205,12 @@ function Root() {
     vv();
     // terminal text size: ⌘= ⌘- ⌘0 (Ctrl+Shift off a Mac), never the page's zoom
     const onKey = (e: KeyboardEvent) => {
+      if (guard.owner && ui.controlled && ui.tree && e.code === "KeyU" && e.altKey && (IS_MAC ? e.metaKey : e.ctrlKey) && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) setOverlayState((o) => ({ ...o, inspect: !o.inspect }));
+        return;
+      }
       if (guard.owner && ui.paletteKey(e, IS_MAC)) {
         e.preventDefault();
         e.stopPropagation();
@@ -397,6 +405,7 @@ export function recoveryWhy(ui: UiTreeClient | undefined): RecoveryWhy {
 export function Main(props: { guard?: HandoffGuard }) {
   const app = useApp();
   const ui = app.ui;
+  const remembered = useRef(0);
   if (!app.store.ready) return <div class="loading">Connecting…</div>;
   const why = recoveryWhy(ui);
   if (why) return <Recovery why={why} />;
@@ -405,6 +414,8 @@ export function Main(props: { guard?: HandoffGuard }) {
   return (
     <div class={"main-shell" + (stale ? " stale" : "")}>
       <UiTreeHost client={ui!} guard={props.guard} />
+      {app.overlay.inspect && ui!.controlled && props.guard?.owner && !stale &&
+        <InspectUI tree={ui!.tree} remembered={remembered} close={() => app.setOverlay({ inspect: false })} />}
     </div>
   );
 }

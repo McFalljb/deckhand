@@ -178,7 +178,7 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 		for &o in s.open_sessions {
 			if files_ad_hoc(&o) do continue
 			uv_mix(&h, o.id, o.project_id, ui_view_hash(o.title), u64(o.home), u64(o.missing), o.machine, u64(o.agent), u64(open_session_harness(&o)), o.active_tab, u64(len(o.tabs)))
-			uv_mix(&h, ui_view_hash(o.pi_session_id), u64(o.shown_at), u64(session_quick_status(&o)), u64(o.origin_job != ""), ui_view_hash(o.cwd), u64(session_pi_tab(&o) != nil))
+			uv_mix(&h, ui_view_hash(o.pi_session_id), u64(o.shown_at), u64(comments_open_count(&o)), u64(session_quick_status(&o)), u64(o.origin_job != ""), ui_view_hash(o.cwd), u64(session_pi_tab(&o) != nil))
 			for &t in o.tabs {
 				v := tab_status_view(t)
 				uv_mix(&h, u64(v.dot), u64(v.state), u64(t.waiting), u64(t.unseen), u64(t.question), u64(tab_open_action_items_count(t)), u64(t.agent), u64(t.status))
@@ -450,6 +450,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"pi_session_id":`, os.pi_session_id)
 			uv_b(&b, `,"hidden":`, os.pi_session_id != "" && uv_has(s.sidebar.hidden_sessions[:], os.pi_session_id))
 			uv_u(&b, `,"shown_at":`, u64(max(os.shown_at, 0) / 1_000_000_000))
+			if n := comments_open_count(&os); n > 0 do uv_u(&b, `,"comments":`, u64(n))
 			uv_b(&b, `,"waiting":`, waiting)
 			uv_b(&b, `,"unseen":`, unseen)
 			uv_b(&b, `,"question":`, question)
@@ -919,7 +920,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default",
 				"reveal_in_finder", "worktree_cleanup", "worktree_session", "files_set_root",
 				"memory_list", "memory_curate", "memory_write", "skill_write", "instruction_plan", "instructions_set",
-				"new_shell_tab", "new_claude_session", "changes_open"}) {
+				"inspect_comment", "new_shell_tab", "new_claude_session", "changes_open"}) {
 				allowed := web_may_run(id, command_spec(id).who)
 				if id == "memory_write" || id == "skill_write" do allowed = allowed && s.settings.atlas_learns && !s.settings.learning_paused
 				if id == "skill_write" && s.settings.dial_atlas_skills == .Strict do allowed = false

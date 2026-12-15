@@ -123,6 +123,24 @@ rt_window_send :: proc(channel: u32, kind: cw.Kind, payload: string) {
 }
 
 @(test)
+inspect_remote_destination :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sid, _ := rt_begin()
+	defer rt_end_test()
+	for cmd, i in ([]Command{Inspect_Comment{session = sid, text = "reorder this", client = "web"}, Comments_Send_Now{session = sid}}) {
+		r := run_command(cmd, {kind = .UI, web = true}, u64(i+1))
+		if !testing.expect(t, r.ok && r.pending, r.error) do return
+		sent := rt_last_text()
+		testing.expect_value(t, json_path(sent, "command.type"), command_type(cmd))
+		testing.expect_value(t, json_path(sent, "command.session"), "9")
+		testing.expect_value(t, json_path(sent, "on_behalf.kind"), "ui")
+		machine_route_reply(3, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, json_path(sent, "id")))
+	}
+	testing.expect_value(t, len(rt_finished), 2)
+	testing.expect_value(t, len(find_session(sid).comments), 0)
+}
+
+@(test)
 route_by_id :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	sid, tid := rt_begin(up = false)

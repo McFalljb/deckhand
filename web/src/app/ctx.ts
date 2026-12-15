@@ -9,6 +9,7 @@ import type { Store } from "../state.ts";
 import type { UiTreeClient } from "../uitree/store.ts";
 
 export interface Overlay {
+  inspect?: boolean;
   link: string | null; // a URL waiting for a tap
   copy: string | null; // text to copy by hand (no async clipboard here)
   select: string | null; // a terminal's text to select from (Term.tsx PhoneTerm's Select text)

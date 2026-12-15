@@ -280,7 +280,7 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 	}
 	tools := catalog_launch("copilot", cwd, s)
 	extra_plugins := make([dynamic]string, 0, 3, context.temp_allocator)
-	for d in skills_launch_dirs_for("copilot", cwd, tools = &tools) {
+	for d in skills_launch_dirs_for("copilot", cwd, tools = &tools, tab_id = tab_id) {
 		append(&extra_plugins, d)
 	}
 	if agents_plugin := copilot_staged_agents_plugin_dir(tab_id, cwd, context.temp_allocator, &tools); agents_plugin != "" {
@@ -288,6 +288,7 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 	}
 	args, awhy := copilot_args(cli, plugin, sid, user, extra_plugins[:])
 	if awhy != "" {
+		skills_assignment_forget(tab_id)
 		copilot_staged_forget(tab_id)
 		if minted do delete(sid)
 		why = fmt.tprintf("Copilot can't start: %s.", awhy)
@@ -300,6 +301,7 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 	append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli)))
 	append(&env, fmt.tprintf("DECKHAND_COPILOT_SESSION=%s", sid))
 	if !term_start(t, argv[:], cwd, env_with_legacy(env[:]), {kind = .Copilot}) {
+		skills_assignment_forget(tab_id)
 		copilot_staged_forget(tab_id)
 		if minted do delete(sid)
 		socket_forget_tab(tab_id)

@@ -1073,7 +1073,7 @@ skills_copilot_plugin_ready :: proc(plugin_dir: string) -> bool {
 
 // Returns the deterministic harness-skills directories to pass at launch time for a
 // given harness ("pi" | "claude" | "codex" | "copilot") and working directory `cwd`.
-skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator, profile_dirs: ^[dynamic]string = nil, pi_blocked: ^bool = nil, tools: ^Catalog_Launch = nil) -> (dirs: []string) {
+skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator, profile_dirs: ^[dynamic]string = nil, pi_blocked: ^bool = nil, tools: ^Catalog_Launch = nil, tab_id: u64 = 0) -> (dirs: []string) {
 	h := scope_normalize_harness(harness)
 	if h == "" do return nil
 	exp_root := skills_harness_export_root(context.temp_allocator)
@@ -1151,7 +1151,8 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 	}
 	if tools != nil {
 		filtered := make([dynamic]string, allocator)
-		for dir in out {
+		assignment := Skill_Assignment{harness = h == "claude" ? "claude" : "copilot"}
+		for dir, i in out {
 			mount := h == "pi" ? dir : fmt.tprintf("%s/skills", dir)
 			entries, err := os.read_all_directory_by_path(mount, context.temp_allocator)
 			if err != nil do continue
@@ -1171,10 +1172,12 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 					// pi accepts a checked skill folder as well as a whole root.
 					for name in keep do append(&filtered, fmt.aprintf("%s/%s", dir, name, allocator = allocator))
 				} else if staged := skills_assigned_plugin_locked(real_exp, dir, h, tools.workspace, keep[:], held[:]); staged != "" {
+					assignment.mounts[i] = ui_view_hash(staged)
 					append(&filtered, strings.clone(staged, allocator))
 				}
 			}
 		}
+		if tab_id != 0 && assignment.mounts != {} do skills_assignment_pin_locked(tab_id, assignment)
 		return filtered[:]
 	}
 	return out[:]

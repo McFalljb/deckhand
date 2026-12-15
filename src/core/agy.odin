@@ -308,7 +308,7 @@ agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
 		return false
 	}
 	// A changed library default affects this shared profile, never one project's choice.
-	_, _ = skills_sync_harnesses_locked()
+	if !skills_agy_current_locked(root) do _, _ = skills_sync_harnesses_locked()
 	return agy_sync_managed_plugin_link(profile_dir, "deckhand-skills", plugin_dir)
 }
 

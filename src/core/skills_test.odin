@@ -1854,6 +1854,32 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	testing.expect_value(t, projection(b), before)
 	testing.expect(t, run_command(reset, ui).ok)
 	testing.expect_value(t, projection(a), before)
+	// No saved argv on adoption: unknown Claude mounts must survive, but
+	// Copilot's last reference has gone. A symlink under the staging root
+	// gives the pruner no permission to roam.
+	parent := fmt.tprintf("%s/claude-assigned-projects", skills_harness_export_root())
+	other := fmt.tprintf("%s/outside", e.root)
+	marker := fmt.tprintf("%s/skills/untouched", other)
+	testing.expect(t, tk_write(marker, "keep"))
+	symlink := fmt.tprintf("%s/0123456789abcdef", parent)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(other, context.temp_allocator), strings.clone_to_cstring(symlink, context.temp_allocator)) == .OK)
+	adopted := Tab{id = 9001, kind = Claude_Tab{harness = .Claude}}
+	skills_assignment_adopt(adopted.id, .Claude)
+	_, refresh_err := skills_sync_harnesses()
+	testing.expect_value(t, refresh_err, "")
+	for h, i in ([]string{"claude", "copilot"}) {
+		dirs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s-assigned-projects", skills_harness_export_root(), h), context.temp_allocator)
+		testing.expect_value(t, len(dirs), i == 0 ? 2 : 0)
+	}
+	tab_free_kind(&adopted)
+	_, refresh_err = skills_sync_harnesses()
+	testing.expect(t, os.is_file(marker) && memory_is_symlink_path(symlink))
+	os.remove(symlink)
+	testing.expect_value(t, refresh_err, "")
+	for h in ([]string{"claude", "copilot"}) {
+		dirs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s-assigned-projects", skills_harness_export_root(), h), context.temp_allocator)
+		testing.expect_value(t, len(dirs), 0)
+	}
 	// Removing the optional registration extension must not leave its
 	// dependent Crew and workflow prompts labelled Loaded. Native prompts
 	// remain the harness's own and shadow a same-named bundled workflow.
@@ -1895,4 +1921,25 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 		dirs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s-assigned-projects", skills_harness_export_root(), h), context.temp_allocator)
 		for d in dirs do testing.expect(t, !os.exists(fmt.tprintf("%s/skills/keep-me/SKILL.md", d.fullpath)))
 	}
+}
+
+@(test)
+agent_setup_agy_sync :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	e := sk_env_begin(t, "agy-sync")
+	for i in 0 ..< 200 {
+		name := fmt.tprintf("test-%d", i)
+		testing.expect(t, tk_write(fmt.tprintf("%s/skills/%s/SKILL.md", e.notes, name), fmt.tprintf("---\nname: %s\ndescription: Test skill\n---\nRun tests.\n", name)))
+	}
+	count, err := skills_sync_harnesses()
+	testing.expect(t, count == 200 && err == "", err)
+	profile := fmt.tprintf("%s/default", agy_profiles_root())
+	os.make_directory_all(profile)
+	start := time.tick_now()
+	testing.expect(t, agy_sync_profile_plugin_link(profile))
+	fmt.printf("agy 200 unchanged sync=%v\n", time.tick_since(start))
+	mount := fmt.tprintf("%s/config/plugins/deckhand-skills/skills/test-0/SKILL.md", profile)
+	testing.expect(t, os.is_file(mount))
+	testing.expect(t, tk_write(catalog_file_path(), `{"v":1,"globals":[{"id":"skill:test-0","mode":"off","origin":"user"}]}`))
+	testing.expect(t, agy_sync_profile_plugin_link(profile) && !os.is_file(mount))
 }

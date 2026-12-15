@@ -2391,7 +2391,7 @@ ui_tree_windowed_rows :: proc(t: ^testing.T) {
 		b := uitt_builder()
 		press := uiir.builder_action(&b, "session.new")
 		uiir.builder_open(&b, {kind = .Focus_Group, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "group"})
-		uiir.builder_open(&b, {kind = .Scroll, layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 180}, gap = 1}}, {key = key})
+		uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Column, w = {kind = .Grow}, h = {kind = .Fixed, v = 180}, gap = 1}}, {key = key})
 		count := key == "project_scroll" ? 500 : 60
 		for i in 0 ..< count {
 			label := fmt.tprintf("Row %d", i)
@@ -2945,6 +2945,10 @@ ui_tree_rail_reflow :: proc(t: ^testing.T) {
 	uiir.builder_leaf(&b, {kind = .Text, flags = {.Wrap}, layout = {w = {kind = .Grow}}}, {key = "name", text = "Harbor"})
 	uiir.builder_leaf(&b, {kind = .Text, flags = {.Wrap}}, {key = "host", text = "Studio"})
 	uiir.builder_close(&b)
+	uiir.builder_open(&b, {kind = .Row, flags = {.Wrap}, layout = {gap = 8}}, {key = "scope"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Wrap}}, {key = "setting", text = "Default harness"})
+	uiir.builder_leaf(&b, {kind = .Badge}, {key = "source", text = "Global"})
+	uiir.builder_close(&b)
 	uiir.builder_open(&b, {kind = .Row, flags = {.Wrap}, layout = {gap = 8}}, {key = "tools"})
 	uiir.builder_leaf(&b, {kind = .Text, flags = {.Elide_End}, layout = {w = {kind = .Grow}}}, {key = "title", text = "Project settings"})
 	uiir.builder_leaf(&b, {kind = .Button}, {key = "view", text = "View"})
@@ -2967,6 +2971,8 @@ ui_tree_rail_reflow :: proc(t: ^testing.T) {
 	testing.expectf(t, card.x + card.z <= rail.z && box(&s, "prose").w > box(&s, "name").w, "card %v rail %v", card, rail)
 	host, header := box(&s, "host"), box(&s, "header")
 	testing.expectf(t, abs(host.y + host.w/2 - header.w/2) < 1 && host.x > 0.7*rail.z, "host %v header %v", host, header)
+	source, setting := box(&s, "source"), box(&s, "setting")
+	testing.expectf(t, abs(source.x + source.z - rail.z) < 1 && setting.w == host.w, "source %v setting %v", source, setting)
 	badge, view := box(&s, "badge"), box(&s, "view")
 	testing.expectf(t, badge.x > view.x && abs(badge.y + badge.w/2 - view.y - view.w/2) < 1, "view %v badge %v", view, badge)
 	filled := false

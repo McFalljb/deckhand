@@ -1011,6 +1011,20 @@ ui_tree_wrap_changed :: proc(s: ^UI_Tree_State) -> bool {
 	return false
 }
 
+// Wrapped and elided labels fill their line, except for inline metadata after
+// a flexible leading item. Line packing and the actual Clay box must agree.
+@(private = "file")
+uit_flex_text :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
+	if n.kind != .Text || n.layout.w.kind != .Fit do return false
+	if .Clip in n.flags || .Elide_End in n.flags || .Elide_Middle in n.flags do return true
+	if .Wrap not_in n.flags do return false
+	if n.parent != 0 {
+		p := &t.nodes[n.parent]
+		if p.kind == .Row && t.nodes[p.first_child].layout.w.kind == .Grow do return false
+	}
+	return true
+}
+
 // A row that wraps (flex-wrap): its children in lines of as many as fit, by the widths they got
 // last frame, in the room its nearest ancestor of a set or grown width leaves (less the padding
 // between): a row of buttons never runs past its column (into the panes, where its hit regions
@@ -1044,7 +1058,7 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 				for c != 0 {
 					cw := f32(0)
 					child := &t.nodes[c]
-					if child.layout.w.kind == .Grow {
+					if child.layout.w.kind == .Grow || uit_flex_text(t, child) {
 						// A flexible title can yield space to the trailing actions. Its
 						// previous expanded width would strand them on a second line.
 						scale := child.layout.h.kind == .Fit ? max(1, font_config.ui_pt / 13) : f32(1)
@@ -1526,7 +1540,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		// A horizontal Clay clip expands grown children to the longest line.
 		// Only an x-axis scroll wants that; the native scissor clips both axes.
 		d.clip = {horizontal = n.layout.dir == .Row, vertical = true, childOffset = {-off.x, -off.y}}
-		if d.border.width == {} {
+		if n.layout.dir == .Column && d.border.width == {} {
 			content := clay.GetScrollContainerData(elem)
 			if content.found && content.contentDimensions.height > content.scrollContainerDimensions.height + off.y + 0.5 {
 				d.border = {color = cc(pal.strong), width = {bottom = pu(1)}}
@@ -1578,11 +1592,8 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		d := uit_decl(w, n, .Row)
 		elide := .Elide_End in n.flags || .Elide_Middle in n.flags
 		wrap, clipped := !elide && .Wrap in n.flags, elide || .Clip in n.flags
-		// A fit label in a row (e.g. a machine after a grown project name)
-		// takes its own width rather than half of the available space.
-		in_row := (parent.dir.? or_else uiir.Dir.Column) == .Row
-		if (clipped || wrap && !in_row) && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
-		if in_row do d.layout.childAlignment.y = .Center
+		if uit_flex_text(t, n) do d.layout.sizing.width = clay.SizingGrow()
+		if dir, ok := parent.dir.?; ok && dir == .Row do d.layout.childAlignment.y = .Center
 		text := uiir.str_get(t, n.text)
 		width := d.layout.sizing.width
 		// Clay ids contain a tree index. The prior box can be an unrelated

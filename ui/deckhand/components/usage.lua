@@ -88,7 +88,7 @@ local function view(p, st, compact)
 		cards[i] = k.button{key = "period:" .. key, label = range[2], hide_label = true, w = "grow", pad = 8, selected = active,
 			on_press = ui.intent("period", {id = key}), ui.column{key = "card", gap = 4,
 				ui.text{key = "label", range[2], fg = active and "accent" or "text_secondary", weight = "semibold"},
-				ui.text{key = "total", amount(p.totals[key]), wrap = true}}}
+				next(p.totals) and ui.text{key = "total", amount(p.totals[key]), wrap = true} or false}}
 	end
 	local split, period = p.breakdown, st.period
 	if split then
@@ -117,7 +117,8 @@ local function view(p, st, compact)
 			ui.text{key = "caption", "Compare token totals and cost in USD by period.", w = "grow", wrap = true, tone = "secondary"},
 			k.button{key = "refresh", label = reading and "Refreshing…" or "Refresh", icon = "refresh", loading = reading, on_press = deck.act("refresh_usage")},
 		},
-		(compact and ui.column or ui.row){key = "periods", gap = 8, table.unpack(cards)},
+		(compact and next(p.totals) and ui.column or ui.row){key = "periods", gap = 8, wrap = true, table.unpack(cards)},
+		not next(p.totals) and #rows > 0 and ui.text{key = "missing", "Token totals and costs not reported.", tone = "secondary", wrap = true} or false,
 		#rows > 0 and ui.scroll{key = "accounts", max_h = compact and 350 or 436, gap = 8, table.unpack(rows)}
 			or k.feedback{key = "empty", kind = "empty", label = "No usage reported yet", detail = "Refresh to check the accounts on this Mac."},
 		#rows > 0 and ui.text{key = "hint", "Plan limits follow each account’s reset time, not the selected period.", tone = "secondary", wrap = true} or false,

@@ -85,7 +85,7 @@ local function checklist(p, st, busy)
 		rows[#rows + 1] = ui.column{key = "harness:" .. h.id, bg = open and "bg_panel" or nil, radius = "radius.md",
 			ui.row{key = "header", gap = 8, min_h = 32, align = "center", pad = {0, 8},
 				ui.icon{key = "icon", name = "harness_" .. h.id, fg = h.state == "ok" and "accent" or "text_secondary"},
-				k.button{key = "expand:" .. h.id, label = h.name, icon = open and "chevron_down" or "chevron_right", weight = "medium", w = "grow",
+				k.button{key = "expand:" .. h.id, label = h.name, intent = "quiet", justify = "start", icon = open and "chevron_down" or "chevron_right", weight = "medium", w = "grow",
 					on_press = ui.intent("expand", {id = h.id})},
 				ui.badge{key = "state", status, tone = h.state == "ok" and "done" or h.state == "missing" and "muted" or "waiting"}},
 			table.unpack(children)}
@@ -222,7 +222,10 @@ return ui.component{
 	id = "deckhand.setup",
 	state = {schema = 2, retain = {"main", "chats", "main_seq", "chats_seq", "page", "options", "editing", "label"}},
 	select = function(v)
-		local web = (v.client or {}).platform ~= "macos"
+		local client = v.client or {}
+		local local_window = (client.caps or {}).local_window
+		if local_window == nil then local_window = client.platform == "macos" end
+		local web = not local_window
 		local s = not web and (v.window or {}).setup or {}
 		local folders = choices(s, (v.workspaces or {}).items or {})
 		local r = (v.window or {}).last_result or {}

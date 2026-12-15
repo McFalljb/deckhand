@@ -154,13 +154,15 @@ def constant(name):
 
 def registry():
     source = Path("src/core/settings_registry.odin").read_text().split("SETTINGS := [?]Setting {")[1].split("\n}")[0]
+    commands = Path("src/core/command_table.odin").read_text()
+    local_only = set(re.findall(r'\{type = "(\w+)"[^\n]*who = \.User_Here', commands))
     rows = []
     for line in source.splitlines():
         if not line.strip().startswith("{id = "):
             continue
         row = {k: string or enum.lower() for k, string, enum in re.findall(r'(\w+) = (?:"([^"]*)"|\.(\w+))', line)}
         row["choices"] = [{"action": a, "name": n} for a, n in re.findall(r'\{"([^"]+)", "([^"]+)"\}', line)]
-        row.update(value={"switch": True, "stepper": 14}.get(row["kind"], ""), badge="")
+        row.update(value={"switch": True, "stepper": 14}.get(row["kind"], ""), badge="", this_mac_only=row.get("command") in local_only)
         rows.append(row)
     return rows
 

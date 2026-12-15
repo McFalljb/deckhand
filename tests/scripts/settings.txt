@@ -13,7 +13,8 @@ assert_focused nav/header/search
 assert_node nav/rail WORKSPACE|Appearance|Inspector|Notifications|Sessions & files|CODING|Harnesses|Instructions|Tool library|ATLAS & AUTOMATION|Atlas|Job defaults|SYSTEM|Machines|Safety
 assert_node header/breadcrumb Settings / Instructions
 assert_node header/scope-tag Shared + proj
-assert_node header/esc ✕
+assert_no_node header/esc
+# A single close control belongs to the renderer; Esc exercises that same toggle.
 assert_node footer/done Done
 assert_drawn Shared AGENTS.md
 shot settings/page-dark
@@ -25,7 +26,7 @@ clicknode rail/section:atlas
 eventually
 assert_node header/breadcrumb Settings / Atlas
 assert_node header/scope-tag Global
-assert_drawn Atlas learns
+assert_drawn Agent memory
 shot settings/atlas-dark
 clicknode rail/section:tools
 eventually
@@ -75,7 +76,7 @@ assert_drawn Keyboard & Menus
 clicknode header/search
 type reminder
 eventually
-assert_drawn 1 of 77 settings
+assert_drawn 1 of 75 settings
 assert_node setting:pi_ext_notes/head/title/label Session-note reminder
 assert_state settings.pi_extensions.notes false
 clicknode setting:pi_ext_notes/control:pi_ext_notes
@@ -94,19 +95,19 @@ assert_drawn Session-note reminder
 clicknode header/search
 type reminder
 eventually
-assert_drawn 1 of 77 settings
+assert_drawn 1 of 75 settings
 # the Esc button: the search first (Settings stays, on its section)
 clicknode header/back
 eventually
 assert_no_node content/results
 assert_state focus.id settings
 wait 250
-# ---- Atlas & Memory's Atlas learns switch: found by the search, this Mac's only
+# ---- Atlas’s Agent memory switch: found by the search, this Mac's only
 clicknode header/search
-type atlas learns
+type agent memory
 eventually
-assert_drawn Atlas learns
-assert_drawn Master switch for Atlas
+assert_drawn Agent memory
+assert_drawn Let agents read and write shared memory and skills across sessions
 assert_drawn Only you, at this Mac
 # a search that matches nothing says so; no credentials, whatever is typed
 clicknode header/back
@@ -133,7 +134,7 @@ assert_drawn Reduce motion
 # (the click keeps the keyboard off the search: a tab takes no focus)
 assert_focused -
 # ---- Close Settings itself (the keyboard returns to the pane)
-clicknode header/esc
+key escape
 eventually
 assert_state focus.kind terminal
 # ⌘, again shows it, ⌘, closes it

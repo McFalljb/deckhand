@@ -120,7 +120,10 @@ return ui.component{
 	id = "deckhand.project_settings",
 	state = {schema = 1, defaults = {selected = ""}},
 	select = function(v)
-		local st, web = v.status or {}, (v.client or {}).platform ~= "macos"
+		local client = v.client or {}
+		local local_window = (client.caps or {}).local_window
+		if local_window == nil then local_window = client.platform == "macos" end
+		local st, web = v.status or {}, not local_window
 		local tools, settings = v.tools or {}, v.settings or {}
 		local project = tools.project
 		if type(project) ~= "table" or project.id ~= st.session_project or st.workspace then project = nil end

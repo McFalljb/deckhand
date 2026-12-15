@@ -131,12 +131,12 @@ local function machines(p, st)
 		local paging = st.page_for == m.no and allowed.machine_open_page ~= false
 		local action = m.action or (m.update == "button" and "Update") or (m.status == "needs_login" and "Log in…")
 		local install = action == "Install…" or action == "Update" or action == "Retry" or action == "Cancel"
-		local restricted = allowed.machine_rename == false or allowed.machine_remove == false or allowed.machine_open_page == false
+		local restricted = p.web or allowed.machine_rename == false or allowed.machine_remove == false or allowed.machine_open_page == false
 			or install and allowed.machine_install == false or action == "Log in…" and allowed.machine_login == false
 			or action == "Keep running…" and allowed.machine_linger == false
 		host_note = host_note or restricted
 		local key = "machine:" .. m.no
-		local editing = st.edit == key and allowed.machine_rename ~= false
+		local editing = st.edit == key and not p.web and allowed.machine_rename ~= false
 		kids[#kids + 1] = N(ui.column, {key = key, gap = 8, pad = {8, 0}},
 			N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
 				ui.text{key = "name", m.name, weight = "medium", wrap = true},
@@ -145,16 +145,16 @@ local function machines(p, st)
 				ui.spacer{key = "gap", grow = 1},
 				k.button{key = "connect", label = action == "Try again" and action or m.status == "taken" and "Take back" or (online and "Reconnect" or "Connect"), disabled = p.allowed.machine_connect == false,
 					on_press = deck.act("machine_connect", {no = m.no})},
-				install and k.button{key = "update", label = action, disabled = allowed.machine_install == false,
+				install and k.button{key = "update", label = action, disabled = p.web or allowed.machine_install == false,
 					on_press = deck.act("machine_install", {no = m.no, cancel = action == "Cancel" or nil})},
-				action == "Log in…" and k.button{key = "login", label = action, disabled = allowed.machine_login == false,
+				action == "Log in…" and k.button{key = "login", label = action, disabled = p.web or allowed.machine_login == false,
 					on_press = deck.act("machine_login", {no = m.no})},
-				action == "Keep running…" and k.button{key = "linger", label = action, disabled = allowed.machine_linger == false,
+				action == "Keep running…" and k.button{key = "linger", label = action, disabled = p.web or allowed.machine_linger == false,
 					on_press = deck.act("machine_linger", {no = m.no})},
-				k.button{key = "page", label = paging and "Cancel" or "Open page…", disabled = allowed.machine_open_page == false or not online,
+				k.button{key = "page", label = paging and "Cancel" or "Open page…", disabled = p.web or allowed.machine_open_page == false or not online,
 					on_press = ui.intent("page", {no = m.no})},
-				k.button{key = "rename", label = "Rename…", intent = "quiet", disabled = allowed.machine_rename == false, on_press = ui.intent("edit", {id = key})},
-				k.button{key = "remove", label = "Remove…", intent = "danger", disabled = allowed.machine_remove == false, on_press = deck.act("machine_remove", {no = m.no})}),
+				k.button{key = "rename", label = "Rename…", intent = "quiet", disabled = p.web or allowed.machine_rename == false, on_press = ui.intent("edit", {id = key})},
+				k.button{key = "remove", label = "Remove…", intent = "danger", disabled = p.web or allowed.machine_remove == false, on_press = deck.act("machine_remove", {no = m.no})}),
 			m.why and ui.text{key = "why", m.why, wrap = true, tone = "secondary"},
 			editing and ui.column{key = "rename_row", gap = 8,
 				input(st, key, m.name, "Machine name"),
@@ -202,25 +202,23 @@ local PHASE = {none = "Up to date", checking = "Checking…", downloading = "Dow
 local function updates(p)
 	local u = p.updates
 	local _, s = p.mods()
-	local phase = u.phase or "none"
+	local phase = u.phase or "Not checked"
 	local offer = u.offered and phase ~= "downloading" and phase ~= "ready"
 	return N(k.card, {key = "update-status", role = "group", label = "Updates"},
 		N(ui.column, {key = "version", gap = 8},
 			ui.text{key = "current", "Deckhand " .. ((u.current or "") ~= "" and u.current or "development build"), weight = "medium"},
-			(u.latest or "") ~= "" and ui.badge{key = "latest", "Latest " .. u.latest, tone = "accent"},
+			(u.latest or "") ~= "" and k.key_value{key = "latest", label = "Latest", value = u.latest, stacked = p.compact},
 			k.key_value{key = "signed", label = "Signature", value = u.signed and "Signed release" or "No signature seen", stacked = p.compact},
-			ui.badge{key = "phase", (offer and phase ~= "failed") and "Update available" or (PHASE[phase] or phase),
-				tone = phase == "failed" and "error" or (phase == "ready" and "done" or (phase == "downloading" and "running" or "muted"))}),
+			k.key_value{key = "phase", label = "Status", value = (offer and phase ~= "failed") and "Update available" or (PHASE[phase] or phase), stacked = p.compact}),
 		(phase == "failed" and (u.message or "") ~= "") and ui.text{key = "message", u.message, tone = "error", wrap = true, live = "polite"},
 		(u.cannot or "") ~= "" and ui.text{key = "cannot", u.cannot, tone = "secondary", wrap = true},
-		p.web and k.feedback{key = "here", kind = "mac", label = "Check for updates", host = p.host, detail = "Updates change the installed app."},
 		N(k.toolbar, {key = "update_actions", label = "Update actions"},
-			k.button{key = "check", label = phase == "checking" and "Checking…" or "Check for updates", disabled = p.web or phase == "checking" or phase == "downloading",
+			k.button{key = "check", label = phase == "checking" and "Checking…" or "Check for updates", disabled = phase == "checking" or phase == "downloading",
 				on_press = deck.act("update_check", {})},
-			offer and k.button{key = "download", disabled = p.web, label = "Download update", on_press = deck.act("update_download", {})},
-			offer and k.button{key = "later", disabled = p.web, label = "Later", on_press = deck.act("update_later", {})},
-			offer and k.button{key = "skip", disabled = p.web, label = "Skip this version", on_press = deck.act("update_skip", {})},
-			(phase == "ready" and u.can_install) and k.button{key = "install", disabled = p.web, label = "Restart to update", on_press = deck.act("update_install", {})}),
+			offer and k.button{key = "download", label = "Download update", on_press = deck.act("update_download", {})},
+			offer and k.button{key = "later", label = "Later", on_press = deck.act("update_later", {})},
+			offer and k.button{key = "skip", label = "Skip this version", on_press = deck.act("update_skip", {})},
+			(phase == "ready" and u.can_install) and k.button{key = "install", label = "Restart to update", on_press = deck.act("update_install", {})}),
 		s.mods_paused and ui.badge{key = "paused", "Paused by you", tone = "waiting"})
 end
 
@@ -347,12 +345,16 @@ local function notifications(p)
 				w = width, disabled = p.web or not next_value,
 				on_press = deck.act("set_notifications", {[arg] = {[row.kind] = next_value}})}
 		end
-		rows[#rows + 1] = ui.row{key = row.kind, gap = 4, align = "center", wrap = p.compact,
-			ui.text{key = "kind", title(row.kind), w = "grow", wrap = true},
-			ui.toggle{key = "bell:" .. row.kind, label = title(row.kind) .. " bell", clip = true, w = 48, disabled = p.web,
-				on = row.bell, on_toggle = deck.act("set_notifications", {[row.kind] = not row.bell})},
-			cycle("os", "macos", p.compact and "fit" or "30%"), cycle("sound", "sound", p.compact and "fit" or "24%"),
-		}
+		local label = ui.text{key = "kind", title(row.kind), w = "grow", wrap = true}
+		local bell = ui.toggle{key = "bell:" .. row.kind, label = title(row.kind) .. " bell", clip = true, w = 48, disabled = p.web,
+			on = row.bell, on_toggle = deck.act("set_notifications", {[row.kind] = not row.bell})}
+		if p.compact then
+			rows[#rows + 1] = ui.column{key = row.kind, gap = 4,
+				ui.row{key = "activity", align = "center", label, bell},
+				k.toolbar{key = "choices", label = title(row.kind), cycle("os", "macos"), cycle("sound", "sound")}}
+		else
+			rows[#rows + 1] = ui.row{key = row.kind, gap = 4, align = "center", label, bell, cycle("os", "macos", "30%"), cycle("sound", "sound", "24%")}
+		end
 	end
 	return ui.column{key = "grid", gap = 8, table.unpack(rows)}
 end
@@ -390,14 +392,17 @@ local function accounts(p, st, harness, name)
 			k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = cancel}, save}
 	end
 	local adding = form.id == harness
-	rows[1] = k.toolbar{key = "new", label = "Accounts", w = "grow",
-		ui.text{key = "title", name .. " accounts", wrap = true, weight = "semibold", w = "grow"},
-		(agy or harness == "claude" and #list > 1) and k.button{key = "scan:" .. harness, label = "Scan again", intent = "quiet", on_press = deck.act("rescan")} or false,
+	local actions_below = p.compact and not add
+	local scan = (agy or harness == "claude" and #list > 1) and k.button{key = "scan:" .. harness, label = "Scan again", intent = "quiet", on_press = deck.act("rescan")} or false
+	local add_controls = k.toolbar{key = "add-actions", label = "Add accounts",
 		k.button{key = "pick:" .. harness, label = "Add folder…", icon = "folder_open", disabled = not add, on_press = add and native(harness .. "_account_add") or nil},
 		k.button{key = "manual:" .. harness, label = "Add account…", disabled = not add, on_press = ui.intent("account", {id = harness, mode = "add"})},
 		agy and k.button{key = "profile", label = "Create profile…", disabled = not add, on_press = ui.intent("account", {id = harness, mode = "profile"})} or false}
+	rows[1] = k.toolbar{key = "new", label = "Accounts", w = "grow",
+		ui.text{key = "title", name .. " accounts", wrap = true, weight = "semibold", w = "grow", min_w = 120},
+		scan, not actions_below and add_controls or false}
 	if not add or not default or p.allowed.reveal_in_finder == false then
-		rows[#rows + 1] = k.feedback{key = "here", kind = "mac", host = p.host, label = "Add folders, reveal accounts or set defaults", detail = "These actions use local folders and sign-in settings."}
+		rows[#rows + 1] = k.feedback{key = "here", kind = "mac", host = p.host, label = "Add folders, reveal accounts or set defaults", detail = not p.compact and "These actions use local folders and sign-in settings." or nil}
 	end
 	if adding and add then
 		local profile = form.mode == "profile"
@@ -453,6 +458,7 @@ local function accounts(p, st, harness, name)
 				a.is_default and k.status{key = "badge:" .. id, state = "success", label = "Default"} or false,
 				k.icon_button{key = "more:" .. id, label = "More actions for " .. a.name, icon = "more", on_press = menu}}, extra or false}
 	end
+	if actions_below then rows[#rows + 1] = add_controls end
 	return ui.column{key = "accounts", gap = 8, table.unpack(rows)}
 end
 
@@ -554,7 +560,7 @@ end
 local function control(p, st, r)
 	local id, cmd = r.id, r.command
 	local locked = p.web and r.this_mac_only
-	if cmd == "set_remote_machines" or cmd == "set_machines_reachable" then locked = p.allowed[cmd] == false end
+	if cmd == "set_remote_machines" or cmd == "set_machines_reachable" then locked = p.web or p.allowed[cmd] == false end
 	if cmd == "set_atlas_learns" or cmd == "set_prompt_recall" or cmd == "set_memory_cross_project" then
 		locked = not p.allowed[cmd] or (id == "prompt_recall_enabled" and not p.memory)
 	end
@@ -601,7 +607,7 @@ local function control(p, st, r)
 	elseif id == "web_devices" then return web(p)
 	elseif id == "machine_add" then
 		if p.machines.enabled == false then return nil end
-		if p.allowed.machine_add == false then return ui.text{key = "here", "Add at your Mac · " .. p.host, tone = "secondary", wrap = true} end
+		if p.web or p.allowed.machine_add == false then return ui.text{key = "here", "Add at your Mac · " .. p.host, tone = "secondary", wrap = true} end
 		if st.highlight ~= id and not st.adding then return k.button{key = "add-machine", label = "Add machine…", on_press = ui.intent("adding")} end
 		local submit = ui.intent("add_machine", {back = p.target == "machine_add"})
 		return ui.column{key = "machine-form", gap = 8, input(st, "machine_name", "", "Machine name"),
@@ -634,7 +640,7 @@ local function control(p, st, r)
 				update and ui.badge{key = "available", "Update available", tone = "waiting"},
 				extras and k.button{key = "checks:" .. harness, label = "Checks", icon = st.checks == harness and "chevron_down" or "chevron_right",
 					on_press = ui.intent("checks", {id = harness})},
-				h.id == "agy" and item and item.offer and k.button{key = "install", disabled = p.web, label = installed and "Update" or "Install",
+				h.id == "agy" and item and item.offer and k.button{key = "install", label = installed and "Update" or "Install",
 					on_press = deck.act("install_agy", {})})
 		end end
 	elseif id == "setup" then return k.button{key = key, label = "Set up…", bg = "sel", on_press = p.web and ui.intent("setup_preview") or native("setup")}
@@ -668,6 +674,7 @@ end
 local function row(p, st, r, search)
 	local sid = place(r)
 	local inline = r.kind == "switch" or r.kind == "stepper" or r.kind == "status" or ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders" or r.id == "atlas_model"
+	if p.compact and r.kind ~= "switch" then inline = false end
 	local highlighted = st.highlight == r.id and not r.id:match("_accounts$")
 	local jump = search and ui.intent("section", {id = sid, highlight = r.id, direct = p.start ~= nil}) or nil
 	local head = N(ui.column, {key = "head", gap = 4, w = (inline or search) and "grow" or nil, on_press = jump},
@@ -821,7 +828,7 @@ local COMPONENT = {overlays = "settings_overlays", tools = "tools", instructions
 	edit_ui = "edit_ui", skills = "settings_skills", crew = "settings_crew"}
 local function section(p, sid, st)
 	local out = {}
-	if PURPOSE[sid] then out[1] = ui.text{key = "purpose", PURPOSE[sid], tone = "secondary", wrap = true} end
+	if PURPOSE[sid] and not (sid == "harnesses" and st.highlight and st.highlight:match("_accounts$")) then out[1] = ui.text{key = "purpose", PURPOSE[sid], tone = "secondary", wrap = true} end
 	if COMPONENT[sid] then
 		out[#out + 1] = ui.use("deckhand." .. COMPONENT[sid], {key = sid, grow = 1})
 		return out
@@ -831,7 +838,7 @@ local function section(p, sid, st)
 		links[#links + 1] = k.button{key = "sub:" .. page.id, label = page.name, intent = "quiet", icon = "chevron_right", on_press = ui.intent("section", {id = page.id, direct = p.start ~= nil})}
 	end end
 	if sid == "harnesses" then
-		out[#out + 1] = N(ui.row, {key = "harness-summary", gap = 8, wrap = true, align = "center"},
+		out[#out + 1] = not st.highlight and N(ui.row, {key = "harness-summary", gap = 8, wrap = true, align = "center"},
 			ui.text{key = "title", "pi, Claude Code, Codex, Antigravity and Copilot", tone = "secondary", wrap = true, w = "grow"},
 			(not p.web or not p.compact) and k.button{key = "checklist", label = "Setup checklist…", on_press = p.web and ui.intent("setup_preview") or deck.act("setup_sheet", {open = true})})
 		if not p.compact then
@@ -927,7 +934,11 @@ local function dialog(p, st, compact)
 	local body = list and rail or (searching and {results(p, st)} or section(p, sec, st))
 	local close = ui.intent("close")
 	local editing = not searching and sec == "harnesses" and account_form(st, p.reply).id
-	local back = editing and ui.intent("account") or not searching and st.edit and ui.intent("edit") or not searching and st.limits and ui.intent("limits") or ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil})
+	local back = ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil})
+	if editing then back = ui.intent("account")
+	elseif not searching and st.edit then back = ui.intent("edit")
+	elseif not searching and st.limits then back = ui.intent("limits")
+	elseif not searching and st.model then back = ui.intent("model") end
 	local library = sec == "tools" and not searching and not list
 	local content = library and ui.column or ui.scroll
 	return ui.dialog{key = "settings", label = "Settings", modal = true, gap = 1, pad = 1, w = compact and "grow" or (library and 1120 or 960),
@@ -937,9 +948,9 @@ local function dialog(p, st, compact)
 		ui.row{key = "header", gap = 8, align = "center", pad = {8, 16}, min_h = 48,
 			(searching or (not list and (parent or compact))) and k.button{key = "back", label = searching and "‹ Back" or (parent and "‹ " .. PAGE[parent].name or "‹ Settings"), fg = "accent", on_press = back} or false,
 			k.title{key = "breadcrumb", label = list and "Settings" or ((compact and "" or "Settings / ") .. (searching and "Search" or PAGE[sec].name)), w = "grow"},
-			ui.badge{key = "scope-tag", searching and "All scopes" or scope(p, sec), fg = "accent"}},
+			ui.badge{key = "scope-tag", searching and "All scopes" or scope(p, sec), fg = "accent", max_w = compact and 96 or 320, clip = true}},
 		ui.separator{key = "top"},
-		compact and ui.column{key = "nav", search(st)} or false,
+		compact and (list or searching) and ui.column{key = "nav", search(st)} or false,
 		ui.row{key = "body", grow = 1, gap = 0, align = "stretch",
 			not compact and ui.column{key = "nav", w = 228, pad = 12, gap = 2, bg = "bg_sidebar",
 				search(st), ui.scroll{key = "rail", grow = 1, gap = 2, role = "tablist", label = "Settings sections", table.unpack(rail)}} or false,

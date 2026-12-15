@@ -7,7 +7,9 @@
 -- through the ledger (instruction_plan apply); Undo takes one back (ledger_undo).
 --
 -- The local window supplies the user-requested Markdown preview, never persisted.
+
 local k = ui.kit
+
 local function N(ctor, props, ...)
 	for i = 1, select("#", ...) do
 		local c = select(i, ...)
@@ -15,6 +17,7 @@ local function N(ctor, props, ...)
 	end
 	return ctor(props)
 end
+
 local KIND_NAMES = {
 	shared = "Shared", project = "Project",
 	harness_addition = "Harness addition", native_unmanaged = "Native file (unmanaged)",
@@ -22,6 +25,7 @@ local KIND_NAMES = {
 local DELIVERY_TONES = {managed = "accent", native = "secondary", excluded = "muted"}
 local FRESH_TONES = {fresh = "done", stale = "waiting", none = "muted"}
 local HARNESS_NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
+
 local function layer(l, i)
 	return N(ui.row, {key = "layer:" .. i, gap = 8, align = "center", wrap = true, role = "listitem"},
 		ui.text{key = "order", tostring(i) .. ".", tone = "secondary"},
@@ -31,6 +35,7 @@ local function layer(l, i)
 		not l.present and ui.badge{key = "missing", "missing", tone = "secondary"},
 		(l.reason or "") ~= "" and ui.text{key = "reason", l.reason, tone = "secondary", wrap = true})
 end
+
 local function plan_card(plan)
 	local layers, conflicts = {}, {}
 	for i, l in ipairs(plan.layers or {}) do layers[#layers + 1] = layer(l, i) end
@@ -51,6 +56,7 @@ local function plan_card(plan)
 		ui.column{key = "layers",  gap = 8, role = "list", table.unpack(layers)},
 		#conflicts > 0 and ui.column{key = "conflict-list", gap = 2, table.unpack(conflicts)})
 end
+
 local function file_card(key, title, file, local_user, scope, seq)
 	local path = file.path or ""
 	local available = path ~= "" or (file.doc or 0) > 0
@@ -61,9 +67,10 @@ local function file_card(key, title, file, local_user, scope, seq)
 			ui.text{key = "name", title, weight = "medium", wrap = true},
 			ui.text{key = "path", display ~= "" and display or ((file.name or "") ~= "" and file.name or not local_user and scope or "Set the main folder in Settings first"), tone = "secondary", desc = path, wrap = true},
 			file.reason and ui.text{key = "reason", file.reason, tone = "secondary", wrap = true} or false},
-		(not local_user or available) and k.button{key = "edit", disabled = not local_user and not file.handle, label = not local_user and not file.handle and "Mac only" or file.create and "Create & edit" or local_user and "Edit" or "Open file", intent = "quiet",
+		(local_user and available or not local_user and file.handle) and k.button{key = "edit", label = file.create and "Create & edit" or local_user and "Edit" or "Open file", intent = "quiet",
 			on_press = local_user and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq}) or file.handle and ui.intent("project_edit", {path = file.handle, create = file.create}) or nil} or false}
 end
+
 local function editor(p, st, file, compact)
 	local x, reply = st.editing, p.reply
 	local name = x.path:match("[^/]+$") or "AGENTS.md"
@@ -129,6 +136,7 @@ local function editor(p, st, file, compact)
 				ui.text{key = "origin", "Return to " .. p.origin, tone = "secondary", w = "grow", clip = true},
 				k.button{key = "done", label = "Done", border = "border", bg = "bg_panel", disabled = st.leaving, on_press = close}}}}
 end
+
 local function adoption(p, st, l, i, plan, name)
 	local path = p.can_adopt and l.path or ""
 	local r = p.reply.command == "instructions_adopt" and p.reply.ok and p.reply.data or {}
@@ -158,6 +166,7 @@ local function adoption(p, st, l, i, plan, name)
 					on_press = deck.act("instructions_adopt", {source_path = path, target = r.target, mode = r.target == harness and mode or nil,
 						archive_source = archive, cleanup_symlinks = archive, expected_digest = r.digest})}}))
 end
+
 local function body(p, st, ctx)
 	local pills, cards, unsupported = {}, {}, {}
 	local plan = p.plans[1]
@@ -179,7 +188,7 @@ local function body(p, st, ctx)
 		local active = x.harness == harness
 		if HARNESS_NAMES[x.harness] then pills[#pills + 1] = ui.tab{key = "harness:" .. x.harness, label = x.harness == "claude" and "Claude" or HARNESS_NAMES[x.harness] or x.harness,
 			icon = HARNESS_NAMES[x.harness] and "harness_" .. x.harness or "file_agent", active = active, bg = active and "sel" or "bg_field",
-			h = 29, on_press = ui.intent("harness", {id = x.harness})} end
+			min_h = 32, on_press = ui.intent("harness", {id = x.harness})} end
 		if not active then cards[#cards + 1] = plan_card(x) end
 	end
 	for _, h in ipairs(p.unsupported) do unsupported[#unsupported + 1] = HARNESS_NAMES[h] or h end
@@ -195,7 +204,7 @@ local function body(p, st, ctx)
 	return N(ui.column, {key = "instructions", gap = 12, role = "region", label = "Shared instructions"},
 		ui.text{key = "intro", "Write the common rules once. Add only what a project or harness does differently.", tone = "secondary", wrap = true},
 		not p.local_user and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true},
-		not p.local_user and ui.text{key = "reason", "Shared files and delivery rules affect every project on this host.", tone = "secondary", wrap = true},
+		not p.local_user and ui.text{key = "reason", "Shared files and delivery rules affect every project on this host. Open available project files here.", tone = "secondary", wrap = true},
 		file_card("shared", "Shared AGENTS.md", p.shared, p.local_user, "Global", p.seq),
 		p.project and file_card("project", "Project instructions · AGENTS.md", layers.project or {}, p.local_user, p.project.label or "Project", p.seq),
 		p.project and layers["CLAUDE.md"] and file_card("CLAUDE.md", "Claude Code · CLAUDE.md", layers["CLAUDE.md"], p.local_user, p.project.label or "Project", p.seq),
@@ -219,6 +228,7 @@ local function body(p, st, ctx)
 		#unsupported > 0 and ui.text{key = "unsupported", "No instruction support: " .. table.concat(unsupported, ", "), tone = "secondary", wrap = true},
 		table.unpack(cards))
 end
+
 -- The window has a single result slot. Keep the acknowledged leave across later replies.
 local finished
 return ui.component{

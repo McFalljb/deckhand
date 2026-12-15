@@ -37,9 +37,9 @@ local function overlay(st)
 	if st.open == "folder" then
 		return ui.column{key = "folder", gap = 4, pad = 6, bg = "bg_panel", border = "line", radius = "radius.md",
 			ui.text{key = "hint", "A folder on this machine (a typed path; never an upload)", tone = "muted"},
-			ui.field{key = "path", value = st.path, placeholder = "~/code/project", on_change = ui.intent("path"),
-				on_submit = st.path ~= "" and deck.act("add_project", {cwd = st.path}) or nil},
-			ui.button{key = "add", label = "Open", disabled = st.path == "", on_press = st.path ~= "" and deck.act("add_project", {cwd = st.path}) or nil},
+			ui.field{key = "path", value = st.path, placeholder = "Absolute folder path on this Mac", on_change = ui.intent("path"),
+				on_submit = st.path ~= "" and ui.intent("add") or nil},
+			ui.button{key = "add", label = "Open", disabled = st.path == "", on_press = st.path ~= "" and ui.intent("add") or nil},
 		}
 	end
 	return false
@@ -118,6 +118,11 @@ return ui.component{
 			else st.open = st.open == a.id and "" or a.id end
 		end,
 		path = function(st, a) st.path = a.value or "" end,
+		add = function(st)
+			deck.actions.dispatch(deck.act("add_project", {cwd = st.path}))
+			st.path, st.open, st.drawer = "", "", false
+			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
+		end,
 		drawer = function(st) st.drawer = not st.drawer end,
 	},
 }

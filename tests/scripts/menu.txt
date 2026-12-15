@@ -149,17 +149,25 @@ assert_state open_sessions.0.tabs.# 2
 # ---- Window: sessions in order
 menu new_chat
 eventually
-# New Session, Chats chosen (⌘N selects it), pi first; Start
+# New chat (⌘N) is independent of the selected project, pi first; Start
 assert_state focus.id picker
-clicknode launch/modes/create
-eventually
 assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
-assert_node deckhand.picker/projects/list/row:*/project:*/copy/name proj
-assert_node deckhand.picker/projects/list/row:*/project:*/copy/name 1 Chats
+assert_no_node deckhand.picker/projects
+assert_node launch/actions/start Start in Chats
 clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 2
 assert_state open_sessions.1.id $session
+menu new_session
+eventually
+assert_state focus.id picker
+assert_node deckhand.picker/projects/list/row:*/project:*/copy/name proj
+assert_node deckhand.picker/projects/filters/count 1
+assert_node launch/actions/start Start in proj
+key escape
+eventually
+assert_state focus.kind terminal
+assert_state open_sessions.# 2
 assert_menu next_session enabled
 menu prev_session
 assert_state open_sessions.0.id $session
@@ -210,8 +218,6 @@ assert_state focus.kind terminal
 menu_key 45 n cmd menu
 eventually
 assert_state focus.id picker
-clicknode launch/modes/create
-eventually
 clicknode harnesses/harness:claude
 clicknode launch/actions/start
 waitstate 5000 open_sessions.2.agent claude

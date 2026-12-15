@@ -19,7 +19,7 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 		defer host_destroy(&h)
 		h.view_rev = 1
 		for v in ([][2]string{
-			{"workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor","cwd":"~/code/harbor","repo":true},{"id":2,"label":"Chats"},` +
+			{"workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor","cwd":"~/code/harbor","repo":true},{"id":2,"label":"Chats"},{"id":6,"label":"Conversations","group":"chats"},` +
 				`{"id":3,"label":"Home","cwd":"~"},{"id":4,"label":"Home alias","cwd":"/Users/test"},{"id":5,"label":"Parent","cwd":"~/notes/.."}],` +
 				`"machines":[{"no":3,"name":"Builder","status":"offline"}]}`},
 			{"actions", `{"live":true,"items":[{"id":"close_tab","title":"Close tab","enabled":false},{"id":"new_chat","title":"New chat","shortcut":"⌘N","enabled":true}]}`},
@@ -95,6 +95,7 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				key, event, want = "query", "submit", `"action":"select_project"`
 			case "picker":
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "project:1")].flags, "selected project")
+				testing.expect(t, lookup(tr, comp, "project:6") == 0, "Chats is not a project, even with no history")
 				fire(t, &h, profile, comp, "filter", "change", `{"value":"chats"}`)
 				testing.expect(t, lookup(tr, comp, "project:1") == 0, "filter narrows projects")
 				key, event, want = "filter", "submit", `"project_id":2`
@@ -127,6 +128,9 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			title := uiir.str_get(tr, tr.nodes[lookup(tr, comp, "title")].text)
 			testing.expect(t, title != "Inbox" && title != "Machines" && title != "Account limits" && title != "Coding agent", title)
 			fire(t, &h, profile, comp, key, event)
+			if id == "picker" {
+				testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"select_project"`), "Enter selects a project named Chats, never starts a chat: %v", h.effects[:])
+			}
 			testing.expectf(t, len(h.effects) > 0 && strings.contains(h.effects[len(h.effects)-1].json, want), "%s: %v", id, h.effects[:])
 		}
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])

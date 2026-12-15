@@ -14,14 +14,14 @@ local function view(p, st, compact)
 				ui.icon{key = "icon", name = "deck", fg = "hi"},
 				ui.text{key = "title", "Deckhand", weight = "semibold", role = "heading"},
 			},
-			ui.text{key = "subtitle", "Start a session or open a project folder.", tone = "muted"},
+			ui.text{key = "subtitle", "Open a folder to add a project, then start a session.", tone = "muted"},
 			ui.row{key = "actions", gap = 8, justify = "center",
 				ui.button{key = "new", label = "New session", icon = "plus", h = 32, bg = "hi", fg = "text_on_accent",
 					weight = "semibold", radius = "radius.md", on_press = deck.act("set_focus", {widget = "picker"})},
 				ui.button{key = "folder", label = "Open folder…", icon = "folder_open", h = 32, bg = "pop", radius = "radius.md",
 					on_press = p.web and ui.intent("folder") or {kind = "native", action = "add_project"}},
 			},
-			p.web and st.folder and ui.field{key = "path", w = "grow", bg = "bg_field", placeholder = "Folder on this Mac · Enter to open",
+			p.web and st.folder and ui.field{key = "path", w = "grow", bg = "bg_field", placeholder = "Absolute folder path on this Mac · Enter to add project",
 				on_submit = ui.intent("add")} or false,
 			not compact and ui.separator{key = "line", w = "grow"} or false,
 			not compact and ui.row{key = "shortcuts", gap = 12, table.unpack(hints)} or false,
@@ -41,6 +41,7 @@ return ui.component{
 			if (a.value or "") == "" then return end
 			st.folder = false
 			deck.actions.dispatch(deck.act("add_project", {cwd = a.value}))
+			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
 		end,
 	},
 }

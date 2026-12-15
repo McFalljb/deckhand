@@ -2298,8 +2298,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 						mid := (text_width(line[:off], kind_) + text_width(line[:off + size], kind_)) / 2
 						if x - b.x >= mid do off += size
 					}
-					f.field.cursor = uit_snap(txt, span.x + off)
-					f.field.anchor = f.field.cursor
+					tf_click(&f.field, uit_snap(txt, span.x + off), app.clicks, false)
 				} else do tf_end(&f.field, false)
 			}
 		}

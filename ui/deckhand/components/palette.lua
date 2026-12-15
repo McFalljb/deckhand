@@ -33,13 +33,16 @@ local function matches(q, s)
 end
 
 local function results(p, st)
-	local out, projects = {}, {}
+	local out, projects, secondary = {}, {}, {}
 	local query = st.query
 	local function add(key, label, group, icon, act, disabled, detail)
 		local recent = query == "" and key == st.recent and not disabled
-		if not recent and (#out >= 60 or not matches(query, label)) then return end
+		if not recent and #out >= 60 then return end
+		local direct = matches(query, label)
+		if not direct and (not detail or #secondary >= 60 or not matches(query, label .. " " .. detail)) then return end
 		local row = {key = key, label = label, group = group, icon = icon, act = act, disabled = disabled, detail = detail}
-		if recent then
+		if not direct then secondary[#secondary + 1] = row
+		elseif recent then
 			if #out == 60 then out[60] = nil end
 			table.insert(out, 1, row)
 		else out[#out + 1] = row end
@@ -57,7 +60,7 @@ local function results(p, st)
 		elseif query:match("^%d+$") then jump("line", "Go to line " .. query, tonumber(query)) end
 		return out
 	end
-	if query == "" then
+	if query == "" or p.web then
 		local function quick(key, title, icon, act)
 			add("quick:" .. key, title, "Action", icon, act)
 		end
@@ -66,18 +69,19 @@ local function results(p, st)
 		quick("instructions", "Shared instructions", "file", settings)
 		quick("library", "Tool library", "file_package", library)
 		quick("new", "New session", "plus", deck.act("set_focus", {widget = "picker"}))
+		if p.web then quick("chat", "New chat", "chat", nil) end
 		quick("dock", "Create Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
 		quick("inbox", "Atlas inbox", "file_agent", p.live and {kind = "native", action = "atlas_tab_inbox"} or deck.act("set_home", {open = true}))
 		quick("bridge", "The Bridge · Sessions", "file_shell", deck.act("set_left_tab", {tab = "sessions"}))
 		quick("crew", "Crew · Subagent profiles", "file_agent", library)
 		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_home", {open = true}))
 		quick("settings", "Settings", "sliders", settings)
-		quick("folder", "Open folder…", "folder_open", p.web and deck.act("set_focus", {widget = "picker"}) or {kind = "native", action = "add_project"})
+		quick("folder", "Open folder…", "folder_open", not p.web and {kind = "native", action = "add_project"} or nil)
 		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
 	end
-	for _, pr in ipairs(p.projects) do projects[pr.id] = (pr.name ~= "" and pr.name) or pr.label end
+	for _, pr in ipairs(p.projects) do projects[pr.id] = pr.group == "chats" and "Chats" or (pr.name ~= "" and pr.name) or pr.label end
 	for _, s in ipairs(p.sessions) do
 		if not s.home then
 			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", "chat",
@@ -99,7 +103,9 @@ local function results(p, st)
 		if not e.dir then add("path:" .. (e.rel or e.name), e.name, "File", "file", deck.act("open_file", {path = e.path}), false, e.rel) end
 	end
 	for _, pr in ipairs(p.projects) do
-		add("project:" .. pr.id, projects[pr.id], "Project", "folder", deck.act("select_project", {project_id = pr.id}), pr.missing, pr.cwd)
+		if pr.group ~= "chats" then
+			add("project:" .. pr.id, projects[pr.id], "Project", "folder", deck.act("select_project", {project_id = pr.id}), pr.missing, pr.cwd)
+		end
 	end
 	if p.live then
 		for _, a in ipairs(p.actions) do
@@ -111,14 +117,20 @@ local function results(p, st)
 	for _, a in ipairs(p.mod_actions) do
 		add("mod:" .. a.mod .. ":" .. a.id, a.title, "Action", "file_package", deck.act("mod.action", {mod_id = a.mod, action_id = a.id}), false, a.mod)
 	end
+	for i = 1, math.min(#secondary, 60 - #out) do out[#out + 1] = secondary[i] end
 	return out
 end
 
 local function run(r)
+	if not r.act then return ui.intent("form", {key = r.key}) end
 	return ui.intent("run", {act = r.act, recent = (r.key:match("^action:") or r.key:match("^quick:")) and r.key or nil})
 end
 
 local function view(p, st, compact)
+	if st.form == "quick:chat" then return ui.column{key = "form", ui.use("deckhand.picker", {key = "chat_controls"})} end
+	if st.form == "quick:folder" then
+		return ui.field{key = "path", placeholder = "Absolute folder path on this Mac · Enter to add project", w = "grow", on_submit = ui.intent("add")}
+	end
 	local rows, first = {}, nil
 	for _, r in ipairs(results(p, st)) do
 		if not first and not r.disabled then first = r end
@@ -158,12 +170,18 @@ return ui.component{
 	compact = function(p, st) return view(p, st, true) end,
 	intents = {
 		query = function(st, a) st.query = a.value or "" end,
+		form = function(st, a) st.form = a.key end,
+		add = function(st, a)
+			if (a.value or "") == "" then return end
+			deck.actions.dispatch(deck.act("add_project", {cwd = a.value}))
+			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
+		end,
 		-- a row: the palette closes, then what it names runs (an action that opens a dialog of its
 		-- own keeps the focus it sets)
 		run = function(st, a)
 			st.query = ""
 			if a.recent then st.recent = a.recent end
-			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(deck.act("set_focus", {widget = a.act.action == "select_project" and "picker" or ""}))
 			if type(a.act) == "table" then deck.actions.dispatch(a.act) end
 		end,
 	},

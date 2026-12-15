@@ -163,6 +163,7 @@ return ui.component{
 		local id = ((v.window or {}).request or {}).id or ""
 		local target = id == "peek_next_needing_you" and "fleet" or
 			(id == "new_session_flags" or id:match("^new_%a+_tab_flags$")) and "picker"
+		local library = id == "new_chat" or id == "new_session" or id == "projects" or id == "rename_project"
 		local open = (st.session_count or 0) > 0
 		if cur == 0 and not st.session_count then
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
@@ -175,7 +176,8 @@ return ui.component{
 			settings = fw == "settings" or fw == "settings_tools" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
-			overlay = OVERLAYS[fw] and fw or "", idle = target and target ~= fw and OVERLAYS[target].component,
+			overlay = OVERLAYS[fw] and fw or "", idle = target and target ~= fw and OVERLAYS[target].component
+				or library and fw ~= "picker" and "deckhand.projects",
 		}
 	end,
 	render = function(p, st, ctx)

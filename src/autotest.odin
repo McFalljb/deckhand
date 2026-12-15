@@ -971,6 +971,10 @@ autotest_step :: proc() {
 		case "clicktext":
 			d := clay.GetElementData(clay.ID(args[1]))
 			f, _, _ := focused_field()
+			if t, s, i := script_node_find(args[1], 0); i != 0 && t.nodes[i].id == s.focused && t.nodes[i].kind == .Field {
+				d = clay.GetElementData(s.items[s.focused].text)
+				if field, ok := &s.fields[s.focused]; ok do f = &field.field
+			}
 			if !d.found || f == nil {
 				script_fail("clicktext: no such field", args[1])
 				continue

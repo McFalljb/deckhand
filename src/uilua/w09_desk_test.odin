@@ -824,3 +824,49 @@ w09_root_is_narrow :: proc(t: ^testing.T) {
 	testing.expect(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.root") > root0, "a pane change re-renders the root")
 	testing.expect_value(t, len(h.diags), 0)
 }
+
+// A browser has no native folder chooser or action table. Adding a folder must
+// never start an agent, even when the new project's display name is Chats.
+@(test)
+w09_library_web :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone("web")
+		h.view_rev = 1
+		host_set_view(&h, "workspaces", `{"items":[{"id":8,"group":"chats","label":"Chats"}]}`)
+		host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":false},{"id":"claude","installed":true},{"id":"codex","installed":true}]}`)
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		w9_fire(t, &h, p, "press", "", "deckhand.welcome", "folder")
+		e := w9_fire(t, &h, p, "submit", `{"value":"/code/Chats"}`, "deckhand.welcome", "path")
+		testing.expectf(t, len(e) == 2 && w9_effect(e, `"action":"add_project"`, `"cwd":"/code/Chats"`) && w9_effect(e, `"widget":"picker"`), "%v", e)
+		host_set_view(&h, "workspaces", `{"selected":2,"items":[{"id":8,"group":"chats","label":"Chats"},{"id":2,"label":"Chats"}]}`)
+		w9_focus(&h, "picker")
+		testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.picker", "project:2")].flags && w9_path(tr, "deckhand.picker", "project:8") == 0)
+		w9_fire(t, &h, p, "press", "", "deckhand.picker", "create")
+		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
+		testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":2`, `"harness":"claude"`), "%v", e)
+		for source in ([]string{"projects", "chats", "palette"}) {
+			w9_focus(&h, "")
+			w9_focus(&h, source == "palette" ? "palette" : "picker")
+			if source == "palette" {
+				e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:chat")
+			} else {
+				if source == "chats" do w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "chats")
+				e = w9_fire(t, &h, p, "press", "", fmt.tprintf("deckhand.%s", source), "footer", "new_chat")
+			}
+			testing.expect(t, !w9_effect(e, `"action":"new_chat"`) && !w9_effect(e, `"action":"select_project"`) && w9_path(tr, "deckhand.picker", "projects") == 0, source)
+			w9_fire(t, &h, p, "press", "", "deckhand.picker", "harness:codex")
+			e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
+			testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"harness":"codex"`), "%s: %v", source, e)
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+		}
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}

@@ -58,6 +58,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		for &p, i in s.projects {
 			if i > 0 do strings.write_byte(&b, ',')
 			uv_u(&b, `{"id":`, p.id)
+			if p.group == .Chats do uv_s(&b, `,"group":`, "chats")
 			uv_s(&b, `,"label":`, uv_project_label(&p, bases, paths))
 			uv_s(&b, `,"name":`, p.name)
 			uv_u(&b, `,"machine":`, p.machine)
@@ -152,6 +153,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"missing":`, os.missing)
 			uv_u(&b, `,"machine":`, os.machine)
 			uv_s(&b, `,"agent":`, enum_wire_name(os.agent))
+			if os.agent == .Claude do uv_s(&b, `,"harness":`, enum_wire_name(open_session_harness(&os)))
 			uv_u(&b, `,"active_tab":`, os.active_tab)
 			uv_u(&b, `,"tabs":`, u64(len(os.tabs)))
 			// the Bridge's row (W09 D02): pinned, recency and what needs the user, from its tabs

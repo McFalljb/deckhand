@@ -18,10 +18,10 @@ waveb_bridge :: proc(t: ^testing.T) {
 		defer host_destroy(&h)
 		h.view_rev = 1
 		for v in ([][2]string{
-			{"workspaces", `{"selected":1,"items":[{"id":3,"label":"Beacon","pinned":true},{"id":1,"label":"Harbor"},{"id":2,"label":"Chats","cwd":"/Users/test/Deckhand/chats"}],"machines":[{"no":2,"name":"Studio","status":"offline"}]}`},
+			{"workspaces", `{"selected":1,"items":[{"id":3,"label":"Beacon","pinned":true},{"id":1,"label":"Harbor"},{"id":2,"group":"chats","label":"Chats","cwd":"/Users/test/Deckhand/chats"}],"machines":[{"no":2,"name":"Studio","status":"offline"}]}`},
 			{"sessions", `{"open":[{"id":4,"project":1,"title":"Fix checkout","active_tab":10,"waiting":true},{"id":5,"project":1,"title":"Tests","working":true},{"id":6,"project":2,"title":"Plan"}],` +
-				`"history":[{"id":"old","project_id":1,"title":"Previous","resume_id":"saved"},{"id":"missing","project_id":1,"gone":true}],` +
-				`"chat_history":[{"id":"chat","project_id":2,"title":"Planning"},{"id":"lost","project_id":2,"gone":true}]}`},
+				`"history":[{"id":"old","project_id":1,"title":"Previous","resume_id":"saved"},{"id":"missing","project_id":1,"gone":true},{"id":"other","project_id":3,"title":"Release plan","harness":"codex"}],` +
+				`"chat_history":[{"id":"chat","project_id":2,"title":"Planning","harness":"codex"},{"id":"lost","project_id":2,"gone":true}]}`},
 			{"agents", `{"items":[{"session":4,"tab":10,"state":"idle","harness":"pi","waiting":true}]}`},
 			{"notifications", `{"unread":2}`},
 			{"usage", `{"totals":{"today":{"tokens":41,"cost":1.5},"week":{"tokens":52,"cost":2.75},"month":{"tokens":63,"cost":3}},"items":[{"source":"pi","status":"ok","provider":"Test","extra_spend":"extra usage $5","models":[{"model":"sample","week":{"tokens":37,"cost":1}}]}]}`},
@@ -125,6 +125,12 @@ waveb_bridge :: proc(t: ^testing.T) {
 			if c[0] == "chat" {
 				e := fire(t, &h, p, node(tr, "chats", node(tr, "footer", node(tr, "deckhand.projects"))))
 				testing.expect(t, strings.contains(e, `"widget":"picker"`), "Chats keeps picker focus")
+				query := node(tr, "query", node(tr, "deckhand.chats"))
+				fire(t, &h, p, query, "change", `{"value":"codex plan"}`)
+				testing.expect(t, node(tr, "open:6") == 0 && node(tr, "resume:chat") != 0, "chat title and harness search")
+				e = fire(t, &h, p, query, "submit")
+				testing.expect(t, strings.contains(e, `"pi_session_id":"chat"`), e)
+				fire(t, &h, p, query, "change", `{"value":""}`)
 			}
 			gone := node(tr, fmt.tprintf("resume:%s", c[1]))
 			testing.expect(t, gone != 0 && .Disabled in tr.nodes[gone].flags && tr.nodes[gone].events[.Press] == 0, "gone is inert")
@@ -147,6 +153,10 @@ waveb_bridge :: proc(t: ^testing.T) {
 		for k in ([]string{"quick:instructions", "quick:library", "quick:new", "quick:dock", "quick:inbox", "quick:bridge", "quick:crew", "quick:log", "quick:settings", "quick:folder", "quick:jobs", "quick:tools", "quick:deck"}) do testing.expect(t, node(tr, k) != 0, k)
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "hint", node(tr, "deckhand.palette"))].text), "↑ ↓ Navigate   ↵ Open   Esc Close")
 		for n in tr.nodes do testing.expect(t, !strings.contains(uiir.str_get(tr, n.text), "not for palette"))
+		testing.expect(t, node(tr, "project:2", node(tr, "deckhand.palette")) == 0, "no Select Project for Chats")
+		fire(t, &h, p, node(tr, "query"), "change", `{"value":"beacon release"}`)
+		resume := fire(t, &h, p, node(tr, "query"), "submit")
+		testing.expect(t, strings.contains(resume, `"project_id":3`) && strings.contains(resume, `"pi_session_id":"other"`), resume)
 		for q in ([]string{"@par", ":11"}) {
 			status(&h, `{"focus_widget":"palette","active_tab":10}`)
 			fire(t, &h, p, node(tr, "query"), "change", fmt.tprintf(`{{"value":%q}}`, q))
@@ -180,6 +190,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		testing.expect(t, node(tr, "flags") == 0 && node(tr, "create", node(tr, "deckhand.picker")) != 0, "Escape consumes tab flags")
 		fire(t, &h, p, node(tr, "filter", node(tr, "deckhand.picker")), "change", `{"value":"Beacon"}`)
 		testing.expect(t, node(tr, "resume:old") == 0 && node(tr, "empty_history") == 0, "fallback project has not been scanned")
+		testing.expect(t, node(tr, "resume:other") != 0, "saved sessions are available before a disk scan")
 		e = fire(t, &h, p, node(tr, "load_recent"))
 		testing.expect(t, strings.contains(e, `"action":"select_project"`) && strings.contains(e, `"project_id":3`), e)
 		status(&h, `{"focus_widget":""}`)
@@ -188,6 +199,24 @@ waveb_bridge :: proc(t: ^testing.T) {
 		fire(t, &h, p, node(tr, "project:3"))
 		e = fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
 		testing.expect(t, strings.contains(e, `"action":"new_claude_tab"`) && strings.contains(e, `"project_id":3`) && !strings.contains(e, `"session":`), e)
+		status(&h, `{"focus_widget":""}`)
+		host_set_view(&h, "window", `{"request":{"id":"new_chat","serial":9}}`)
+		host_set_view(&h, "sessions", `{}`)
+		status(&h, picker)
+		testing.expectf(t, node(tr, "project:1", node(tr, "deckhand.picker")) == 0, "chat launcher is independent of projects (%d)", p)
+		fire(t, &h, p, node(tr, "harness:codex"))
+		e = fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
+		for w in ([]string{`"action":"new_claude_session"`, `"harness":"codex"`, `"project_id":2`}) do testing.expectf(t, strings.contains(e, w), "%s: %s", w, e)
+		status(&h, `{}`)
+		status(&h, picker)
+		testing.expect(t, node(tr, "project:1") != 0 && node(tr, "project:2") == 0, "chat request consumed")
+		status(&h, `{}`)
+		host_set_view(&h, "window", `{"request":{"id":"rename_project","serial":10},"rename_name":"~/code/harbor"}`)
+		status(&h, picker)
+		field := node(tr, "rename_text")
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[field].text), "~/code/harbor")
+		fire(t, &h, p, field, "submit", `{"value":"Dockyard"}`)
+		testing.expectf(t, len(h.effects) == 2 && strings.contains(h.effects[0].json, `"action":"rename_project"`) && strings.contains(h.effects[0].json, `"project_id":1`) && strings.contains(h.effects[0].json, `"name":"Dockyard"`) && strings.contains(h.effects[1].json, `"widget":""`), "%v", h.effects[:])
 		if p == PROFILE_DESKTOP {
 			side := node(tr, "deckhand.sidebar")
 			// A global page owns selection, not the session still running underneath it.

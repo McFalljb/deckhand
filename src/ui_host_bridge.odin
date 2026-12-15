@@ -451,6 +451,13 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 	strings.write_string(&b, `{"atlas_section":`)
 	core.json_quote(&b, ui_bridge_atlas_want.section)
 	fmt.sbprintf(&b, `,"atlas_serial":%d`, ui_bridge_atlas_want.serial)
+	if ui_bridge_requested.id == "rename_project" && s.focus_widget == "picker" {
+		for &p in s.projects do if p.id == s.selected_project && p.group != .Chats {
+			strings.write_string(&b, `,"rename_name":`)
+			core.json_quote(&b, core.project_name(p))
+			break
+		}
+	}
 	if ui_bridge_requested.id != "" {
 		fmt.sbprintf(&b, `,"request":{{"id":"%s","serial":%d,"tab":%d}}`, ui_bridge_requested.id, ui_bridge_requested.serial, ui_bridge_requested.tab)
 	}
@@ -1270,12 +1277,13 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 ui_bridge_focus_req: struct {
 	under, key: string, // literals
 	layouts:    int, // the layouts that did not find it
+	select_all: bool,
 }
 
 UI_BRIDGE_FOCUS_LAYOUTS :: 2
 
-ui_bridge_focus_want :: proc(under, key: string) {
-	ui_bridge_focus_req = {under, key, 0}
+ui_bridge_focus_want :: proc(under, key: string, select_all := false) {
+	ui_bridge_focus_req = {under, key, 0, select_all}
 	app.redraw = true
 }
 
@@ -1284,7 +1292,10 @@ ui_bridge_focus_try :: proc(b: ^UI_Host_Bridge) {
 	r := &ui_bridge_focus_req
 	if r.key == "" do return
 	r.layouts += 1
-	if ui_bridge_focus_key(b, r.under, r.key) || r.layouts >= UI_BRIDGE_FOCUS_LAYOUTS do r^ = {}
+	if ui_bridge_focus_key(b, r.under, r.key) {
+		if r.select_all do if f, ok := &b.tree_state.fields[b.tree_state.focused]; ok do tf_select_all(&f.field)
+		r^ = {}
+	} else if r.layouts >= UI_BRIDGE_FOCUS_LAYOUTS do r^ = {}
 }
 
 // The field keyed key under the node keyed under (a component's placement) takes the focus. True:

@@ -98,7 +98,8 @@ new_session_ui :: proc(pid: u64) {
 		if h, ok := core.harness_of(items[0].cmd); ok do client_internal(core.Set_Last_Harness{harness = h})
 		ui_do_menu(items[0].cmd, p.group == .Chats ? "New chat" : "New session")
 	case:
-		if p.id != state.selected_project do ui_do(core.Select_Project{p.id})
+		if p.group != .Chats && p.id != state.selected_project do ui_do(core.Select_Project{p.id})
+		ui_bridge_request(p.group == .Chats ? "new_chat" : "new_session")
 		ui_do(core.Set_Focus{"picker"})
 	}
 }
@@ -142,11 +143,18 @@ ACTIONS := [?]Action {
 		return core.New_Chat{project_id = c.id}, true
 	}, ui = proc() {if c := core.chats_project(); c != nil do new_session_ui(c.id)}},
 	{id = "new_session", label = "New session", keys = "⇧⌘N", make = proc() -> (core.Command, bool) {
-		if core.find_project(state.selected_project) == nil do return nil, false
+		if p := core.find_project(state.selected_project); p == nil || p.group == .Chats do return core.Set_Focus{"picker"}, true
 		return core.New_Chat{project_id = state.selected_project}, true
-	}, ui = proc() {new_session_ui(state.selected_project)}, detail = proc() -> string {
+	}, ui = proc() {
+		if p := core.find_project(state.selected_project); p != nil && p.group != .Chats {
+			new_session_ui(p.id)
+		} else {
+			ui_bridge_request("projects")
+			ui_do(core.Set_Focus{"picker"})
+		}
+	}, detail = proc() -> string {
 		p := core.find_project(state.selected_project)
-		return p != nil ? fmt.tprintf("in %s", core.project_name(p^)) : ""
+		return p != nil && p.group != .Chats ? fmt.tprintf("in %s", core.project_name(p^)) : ""
 	}},
 	{id = "claude_skip_permissions", make = proc() -> (core.Command, bool) {
 		return core.Set_Claude_Default_Flags{skip_permissions = !state.settings.claude_skip_permissions, harness = .Claude}, true
@@ -663,6 +671,13 @@ ACTIONS := [?]Action {
 		if action_folder == "" do return core.Add_Project{}, true // listing: always available
 		return core.Add_Project{cwd = action_folder}, true
 	}},
+	{id = "rename_project", label = "Rename project", make = proc() -> (core.Command, bool) {
+		p := core.find_project(state.selected_project)
+		return core.Set_Focus{"picker"}, p != nil && p.group != .Chats
+	}, prepare = proc() {
+		ui_bridge_request("rename_project")
+		ui_bridge_focus_want("deckhand.projects", "rename_text", select_all = true)
+	}},
 	// the left column (sidebar.odin): pins, hiding, filter, sort
 	// the Bridge's session filter (deckhand.sidebar's field) takes the keyboard; Esc clears it
 	{id = "filter", label = "Filter projects and sessions", keys = "⌥⇧⌘F", make = proc() -> (core.Command, bool) {return nil, true}, ui = proc() {
@@ -1170,7 +1185,13 @@ action_run_deferred :: proc() {
 		delete(action_folder)
 		action_folder = ""
 	}
-	if action_folder != "" do run_action(a, menu)
+	if action_folder == "" do return
+	run_action(a, menu)
+	if a.id == "add_project" {
+		// Add_Project selects the folder. Show it without starting a session.
+		ui_bridge_request("projects")
+		ui_do(core.Set_Focus{"picker"})
+	}
 }
 
 // menu: the context menu row's label that ran it (its outcome is shown, menu_result).

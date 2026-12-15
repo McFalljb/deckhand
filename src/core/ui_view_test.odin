@@ -1083,7 +1083,9 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 	s.layout.left_tab = .Files
 	win, _ := uvt_all(&s, {}, nil)
 	web, _ := uvt_all(&s, {web = true}, nil)
-	testing.expect(t, strings.contains(win["workspaces"], `"target":"build-alias"`) && !strings.contains(web["workspaces"], "build-alias"), "match SSH target only on this Mac")
+	// the palette matches a machine's ssh target from Settings' view, on this Mac only; workspaces never carries it
+	testing.expect(t, strings.contains(win["settings"], `"target":"build-alias"`) && !strings.contains(web["settings"], "build-alias"), "match SSH target only on this Mac")
+	testing.expect(t, !strings.contains(win["workspaces"], "build-alias") && !strings.contains(web["workspaces"], "build-alias"), "no ssh target in workspaces")
 	for texts in ([]map[string]string{win, web}) {
 		for sel, text in texts {
 			_, err := json.parse_string(text, allocator = context.temp_allocator)

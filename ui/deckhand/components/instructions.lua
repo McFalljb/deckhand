@@ -24,9 +24,9 @@ local function layer(l, i, harness, mode)
 	local delivery = l.delivery == "managed" and "Sent by Deckhand" or l.delivery == "native" and ("Read by " .. harness .. " itself") or ("Not sent: " .. reason)
 	return ui.row{key = "layer:" .. i, gap = 8, min_h = 28, align = "center", wrap = true, role = "listitem",
 		ui.text{key = "order", tostring(i) .. ".", tone = "secondary"},
-		ui.text{key = "name", (l.name or "") ~= "" and l.name or "AGENTS.md", weight = "medium", wrap = true},
+		ui.text{key = "name", (l.name or "") ~= "" and l.name or "AGENTS.md", weight = "medium"},
 		ui.text{key = "kind", kind or "Harness file", tone = "secondary"},
-		ui.text{key = "delivery", delivery, tone = "secondary", wrap = true}}
+		ui.text{key = "delivery", delivery, tone = "secondary"}}
 end
 
 local function file_card(p, key, title, file, scope, note)
@@ -42,7 +42,7 @@ local function file_card(p, key, title, file, scope, note)
 			ui.text{key = "path", desc, tone = "secondary", w = "grow", elide = "middle"},
 			file.reason and ui.text{key = "reason", file.reason, tone = "secondary", wrap = true} or false},
 		k.button{key = "edit", label = create and "Create" or web_file and "Open file" or "Edit", intent = "quiet", disabled = not available,
-			on_press = web_file and ui.intent("project_edit", {path = file.handle, create = file.create}) or available and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = p.seq}) or nil}}
+			on_press = web_file and ui.intent("project_edit", {path = file.handle, create = file.create}) or available and ui.intent("edit", {key = key, path = path, scope = scope, create = create, doc = file.doc or 0, dirty = file.dirty, seq = p.seq}) or nil}}
 end
 
 local function editor(p, st, file, compact)
@@ -119,7 +119,7 @@ local function adoption(p, st, l, i, plan, name)
 	local mode = st.mode_seq == p.seq and st.adopt_mode or (plan.mode == "replace" and "replace" or "append")
 	local archive = r.can_archive == true and st.keep_source_seq ~= p.seq
 	return N(ui.column, {key = "native:" .. i, gap = 8},
-		ui.text{key = "path", path ~= "" and path or l.name or "Native file", tone = "secondary", wrap = true},
+		ui.text{key = "path", path ~= "" and path or l.name or "Harness file", tone = "secondary", wrap = true},
 		ui.row{key = "targets", gap = 8, wrap = true,
 			k.button{key = "global", label = "Copy into shared AGENTS.md…", disabled = path == "",
 				on_press = path ~= "" and deck.act("instructions_adopt", {source_path = path, target = "global"}) or nil},
@@ -131,7 +131,7 @@ local function adoption(p, st, l, i, plan, name)
 			r.target == harness and ui.row{key = "delivery", gap = 8, wrap = true,
 				k.button{key = "append", label = MODES.append, selected = mode == "append", on_press = ui.intent("adopt_mode", {seq = p.seq, mode = "append"})},
 				k.button{key = "replace", label = MODES.replace, selected = mode == "replace", on_press = ui.intent("adopt_mode", {seq = p.seq, mode = "replace"})}},
-			ui.toggle{key = "archive", label = archive and "Archive native copy (recommended)" or "Archive native copy", disabled = not r.can_archive, on = archive,
+			ui.toggle{key = "archive", label = archive and "Archive original (recommended)" or "Archive original", disabled = not r.can_archive, on = archive,
 				on_toggle = ui.intent("archive", {seq = p.seq})},
 			not r.can_archive and ui.text{key = "archive-reason", r.has_symlink_ancestor and "Archive disabled: inside a symlinked folder (copy-only)" or "Archive disabled: source is read-only (copy-only)", tone = "secondary", wrap = true},
 			ui.row{key = "actions", gap = 8, wrap = true,
@@ -178,14 +178,14 @@ local function body(p, st, ctx)
 			local filename = (f.name or "") ~= "" and f.name or (id == "claude" and "CLAUDE" or id) .. ".md"
 			local current, buttons = x.mode or "inherit", {}
 			for _, choice in ipairs({"inherit", "append", "replace"}) do
-				buttons[#buttons + 1] = k.button{key = choice, label = MODES[choice], intent = "quiet", dense = true,
+				buttons[#buttons + 1] = k.button{key = choice, label = MODES[choice], intent = "quiet", dense = true, pad = compact and {4, 2} or nil,
 					selected = choice == current, disabled = not p.local_user, on_press = p.local_user and deck.act("instructions_set", {target = id, mode = choice}) or nil}
 			end
 			local path = p.local_user and f.path or ""
 			modes[#modes + 1] = N(ui.column, {key = key, gap = 4},
 				(compact and ui.column or ui.row){key = "row", gap = 6, align = compact and "start" or "center", wrap = true,
 					ui.text{key = "name", title, weight = "medium", w = compact and "grow" or 94},
-					ui.row{key = "mode:" .. id, gap = 2, wrap = true, pad = 2, bg = "bg_field", radius = "radius.md", table.unpack(buttons)},
+					ui.row{key = "mode:" .. id, gap = 2, wrap = not compact, pad = 2, bg = "bg_field", radius = "radius.md", table.unpack(buttons)},
 					ui.row{key = "file", gap = 4, align = "center", wrap = true,
 						ui.text{key = "filename", filename .. (current == "inherit" and " (not sent)" or ""), tone = "secondary", wrap = true},
 						k.button{key = "edit", label = f.present and "Edit" or "Create", intent = "quiet", dense = true, disabled = path == "",
@@ -202,6 +202,7 @@ local function body(p, st, ctx)
 	end
 	for i, c in ipairs(plan and plan.conflicts or {}) do
 		local text = c:gsub("^duplicate: (.+)", "%1 have the same text. Sent once."):gsub("^replace mode: native files still load beside the harness addition", name .. " still reads its own files.")
+			:gsub("^replace mode with no addition: the harness gets no shared rules", name .. " gets no shared rules because its file is empty.")
 		conflicts[i] = ui.text{key = "conflict:" .. i, text, tone = "waiting", wrap = true, role = "alert"}
 	end
 	for _, h in ipairs(p.unsupported) do unsupported[#unsupported + 1] = HARNESSES[h] or h end
@@ -209,10 +210,12 @@ local function body(p, st, ctx)
 	if p.reply.command == "instruction_plan" and p.reply.ok and p.reply.data and (p.reply.data.project_id == project or p.local_user and p.reply.data.workspace == (p.project and p.project.workspace or "")) then
 		for _, x in ipairs(p.reply.data.plans or {}) do if x.harness == harness then preview = x.managed_text end end
 	end
+	local why = (plan and plan.reason or ""):gsub("^the last apply failed: ", "Couldn’t write the plan: ")
+		:gsub("^the plan changed since it was applied$", "The plan has changed since it was written.")
 	local expanded = not embedded or st.expanded
 	local full = st.full and expanded
 	local function heading(key, text) return ui.text{key = key, text, weight = "semibold", wrap = true} end
-	return N(ui.column, {key = "instructions", gap = embedded and 6 or 10, role = "region", label = "Instructions"},
+	return N(ui.column, {key = "instructions", gap = embedded and 6 or 8, role = "region", label = "Instructions"},
 		not embedded and ui.text{key = "intro", "Write shared rules once. Each harness and project can add its own.", tone = "secondary", wrap = true},
 		not p.local_user and not embedded and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true},
 		not embedded and heading("base", "1   Shared · every harness"),
@@ -237,12 +240,12 @@ local function body(p, st, ctx)
 			N(ui.column, {key = "plan:" .. harness, gap = 6},
 				ui.column{key = "layers", gap = 4, role = "list", table.unpack(layers)},
 				#conflicts > 0 and ui.column{key = "conflicts", gap = 4, table.unpack(conflicts)},
-				(plan.reason or "") ~= "" and ui.text{key = "why", plan.reason, tone = "secondary", wrap = true},
+				why ~= "" and ui.text{key = "why", why, tone = "secondary", wrap = true},
 				k.toolbar{key = "evidence", label = "Plan files",
 					ui.text{key = "freshness", EVIDENCE[plan.evidence] or EVIDENCE.none, tone = "secondary"},
 					TIMING[plan.apply] and ui.text{key = "timing", TIMING[plan.apply], tone = "secondary"} or false,
 					k.button{key = "preview", label = full and "Hide full text" or "Show full text", disabled = not p.can_preview, on_press = ui.intent("full", {project = project, id = harness, fetch = preview == nil and p.can_preview})},
-					(plan.change_id or 0) > 0 and k.button{key = "undo", label = "Undo last apply", intent = "quiet", disabled = not p.local_user, on_press = p.local_user and deck.act("ledger_undo", {change_id = plan.change_id}) or nil} or false}),
+					(plan.change_id or 0) > 0 and k.button{key = "undo", label = "Undo last write", intent = "quiet", disabled = not p.local_user, on_press = p.local_user and deck.act("ledger_undo", {change_id = plan.change_id}) or nil} or false}),
 			p.reply.command == "instruction_plan" and not p.reply.ok and k.feedback{key = "error", kind = "error", label = "Couldn’t load instructions", detail = p.reply.error},
 			full and preview and (preview ~= "" and ui.markdown{key = "text", src = preview} or ui.text{key = "empty-text", "No text sent by Deckhand.", tone = "secondary"})),
 		not embedded and #native > 0 and k.button{key = "found", label = "Found in harness files (" .. #native .. ")", intent = "quiet", icon = st.found and "chevron_down" or "chevron_right", on_press = ui.intent("found")},
@@ -309,7 +312,10 @@ return ui.component{
 		end,
 		edit = function(st, a)
 			st.editing, st.preview, st.leaving, st.pending = a, false, false, nil
-			if a.path ~= "" then deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true})) end
+			if a.path ~= "" then
+				if a.create and a.doc == 0 then deck.actions.dispatch(deck.act("create_file", {path = a.path})) end
+				deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true}))
+			end
 		end,
 		create = function(st)
 			deck.actions.dispatch(deck.act("create_file", {path = st.editing.path}))

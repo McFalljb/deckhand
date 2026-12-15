@@ -2585,19 +2585,19 @@ Open **Settings → Instructions** to see three layers:
    the shared rules. An empty replacement leaves the harness with no shared rules. These
    choices apply across projects, not just to the one you’re looking at.
 3. **This project** shows the project’s `AGENTS.md` and `CLAUDE.md`. These files stay in the
-   project. Edit them here or in its **Tools** tab.
+   project. Choose **Create** for a missing file, or **Edit** here or in its **Tools** tab.
 
 In **What pi will receive**, choose another harness to see its reading order. **Sent by
 Deckhand** means Deckhand supplies the text. **Read by Claude Code itself**, for example,
 means that Claude Code reads the file directly. **Not sent** explains what was skipped,
 including duplicate text. **Show full text** previews Deckhand’s part. **More → Write plan
 files** (`instruction_plan`) writes a copy of each plan, not a new set of rules. **Undo last
-apply** reverses that write. The date status refers to those files, not to a running agent.
+write** reverses that write. The date status refers to those files, not to a running agent.
 
 **Found in harness files → Copy into shared AGENTS.md…** or **Copy into pi.md…** previews
 an import (`instructions_adopt`). Check the destination and choose **Confirm copy** or
 **Confirm overwrite**. This replaces the destination’s contents; it doesn’t merge them.
-**Archive native copy (recommended)** backs up the source and removes verified symlinks.
+**Archive original (recommended)** backs up the source and removes verified symlinks.
 Turn it off to keep the original. Read-only or symlinked sources are copy-only. **Cancel**
 leaves the files alone. If a source changes, preview it again.
 
@@ -2607,7 +2607,9 @@ leaves the files alone. If a source changes, preview it again.
   palette). Pick a skill, Crew profile, prompt or extension. Under **Where it applies**,
   check the projects you want and choose **Save projects**. Search for any project by name.
   **All projects** turns on the library default, including for future projects. **Only the
-  projects I choose** turns it off. Changing the default asks first; explicit choices stay.
+  projects I choose** turns it off. Changing the default asks first. Projects you turned
+  on will follow the new **All projects** default. Returning a switch to the library default
+  clears that project’s choice, except when overriding a setup template.
 - **From a project:** open **Tools**, or **Project settings → Instructions & tools** below
   **Session defaults**. Turn a tool on or off here, or choose **Add from library…** to turn
   several on together. **… → Use library default** removes this project’s choice. **Where
@@ -2616,9 +2618,17 @@ leaves the files alone. If a source changes, preview it again.
 A batch is one change (`catalog_set_activations`); **Undo** reverses it (`ledger_undo`).
 **Existing Off choices now take effect** when you start a new agent, including choices
 from setup templates and Dry Docks. pi, Claude Code, Codex and Copilot use project choices.
-Standalone Antigravity uses the same library defaults in every project. Check **Compare projects** before starting work. It
-opens with **Only differences** selected; you can filter **Projects**, **Dry Docks** or
-**Overrides**, trace one item, or select a cell to edit its project. The command palette’s
+Jobs follow the same project choices: a job that runs in a project's folder gets only the
+tools that are on for that project. Standalone Antigravity uses the same library defaults
+in every project.
+
+**Filter** by harness or by **Library**, **Project only**, **Off by default** or
+**Set differently in a project**.
+In project tools, **Show** also offers **On here** and **Off here**.
+
+Check **Compare projects** before starting work. It opens with **Only differences**
+selected; you can filter **Projects**, **Dry Docks** or
+**Overrides**, trace one item, or select a cell to edit a registered project. The command palette’s
 **Compare projects’ tools** opens the same comparison. On a phone, pick an item instead
 of scrolling a wide table. **Why is it on?** shows the steps that determined the result.
 
@@ -2802,7 +2812,7 @@ Only these: never sessions, logs or sign-ins. Each pi extension's config file an
 has one, are here too.
 
 The card also has **Deckhand's pi extensions**: extra pi extensions that ship with Deckhand, each
-a switch with what it does and its default. They apply to pi tabs (not jobs). Only you can change
+a switch with what it does and its default. They set the defaults for pi tabs. Only you can change
 them (Atlas and other agents can't). A change applies when a pi tab next starts; running tabs get
 the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deckhand updates them.
 
@@ -3077,7 +3087,7 @@ second line tells you where each one applies. Search by name, file or project, o
 - **Filter → Found in harness files → Copy into Deckhand…** previews a copy (`skill_adopt`).
   If the name is taken, edit **New skill name** and choose **Preview new name**. Choose
   **All projects**, **Only current project** or several projects, then **Confirm copy**.
-  **Archive native copy and clean up symlinks** is off by default. Read-only and symlinked
+  **Archive original and clean up symlinks** is off by default. Read-only and symlinked
   sources stay in place. To copy several, use the library’s **… → Copy all found skills…**,
   review the list, then **Copy listed skills** (`skills_adopt_all`). **Trust changed files…**
   in the same menu trusts changed sibling files for all non-archived skills after confirmation

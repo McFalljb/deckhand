@@ -34,12 +34,23 @@ agent_setup_scopes :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "tool:skill:test")
 			waveb_fire(t, &h, p, "where")
 		}
-		if !testing.expect(t, waveb_find(tr, "project:7") != 0, "library checklist") do continue
-		for key in ([]string{"project:7", "project:8", "all-projects", "chosen-projects"}) {
+		if !testing.expect(t, waveb_find(tr, "ws:7") != 0, "library checklist") do continue
+		for key in ([]string{"ws:7", "ws:8", "all-projects", "chosen-projects"}) {
 			i := waveb_find(tr, key)
 			testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == web, "%s: %s", platform, key)
 		}
-		testing.expect(t, .Selected not_in tr.nodes[waveb_find(tr, "project:7")].flags && .Selected in tr.nodes[waveb_find(tr, "project:8")].flags)
+		for key, i in ([]string{"ws:7", "ws:8"}) {
+			testing.expect(t, .Selected not_in tr.nodes[waveb_find(tr, key)].flags, "checked is not row selection")
+			testing.expect(t, has(texts_in(tr, key, "label"), i == 0 ? "Harbor" : "Workshop"))
+			testing.expect(t, has(texts_in(tr, key, "state"), i == 0 ? "Off for this project" : "On"))
+			check := tr.nodes[waveb_find(tr, fmt.tprintf("%s/check", key))]
+			testing.expect_value(t, uiir.str_get(tr, check.text), i == 0 ? "" : "✓")
+			if testing.expect(t, check.style.border > 0) do testing.expect_value(t, uiir.str_get(tr, tr.theme.tokens[int(check.style.border)-1].name), "line_strong")
+		}
+		for key in ([]string{"ws:7/state", "ws:8/state", "find/count", "head/kind"}) {
+			i := waveb_find(tr, key)
+			testing.expectf(t, i != 0 && .Wrap not_in tr.nodes[i].flags, "%s should fit the text, not stretch", key)
+		}
 		if web {
 			testing.expect(t, has(texts_in(tr, "", "here"), "At your Mac · Studio"))
 			for key in ([]string{"head/new", "head/bulk", "actions/edit", "actions/more", "lock", "target-harness:pi"}) {
@@ -57,10 +68,10 @@ agent_setup_scopes :: proc(t: ^testing.T) {
 			}
 			for n in tr.nodes do testing.expect(t, !strings.contains(uiir.str_get(tr, n.text), "/private/"))
 		} else {
-			waveb_fire(t, &h, p, "project:7")
-			waveb_fire(t, &h, p, "project:8")
+			waveb_fire(t, &h, p, "ws:7")
+			waveb_fire(t, &h, p, "ws:8")
 			testing.expect_value(t, len(h.effects), 0)
-			waveb_fire(t, &h, p, "save-projects", "press", "", `"action":"catalog_set_activations"`, `"7/skill:test=on"`, `"8/skill:test=off"`)
+			waveb_fire(t, &h, p, "save-projects", "press", "", `"action":"catalog_set_activations"`, `"7/skill:test=inherit"`, `"8/skill:test=off"`)
 			testing.expect_value(t, len(h.effects), 1)
 		}
 		for tab in ([]string{"project_settings", "tools"}) {
@@ -79,10 +90,10 @@ agent_setup_scopes :: proc(t: ^testing.T) {
 				waveb_fire(t, &h, p, "actions/trace")
 				testing.expect(t, waveb_find(tr, "trace/here") != 0)
 			} else {
-				waveb_fire(t, &h, p, "switch:skill:test", "toggle", "", `"action":"catalog_set_activations"`, `"7/skill:test=on"`)
+				waveb_fire(t, &h, p, "switch:skill:test", "toggle", "", `"action":"catalog_set_activations"`, `"7/skill:test=inherit"`)
 				waveb_fire(t, &h, p, "add-library")
 				waveb_fire(t, &h, p, "add:skill:test")
-				waveb_fire(t, &h, p, "turn-on", "press", "", `"changes":["7/skill:test=on"]`)
+				waveb_fire(t, &h, p, "turn-on", "press", "", `"changes":["7/skill:test=inherit"]`)
 				waveb_fire(t, &h, p, "head/new")
 				waveb_fire(t, &h, p, "new:skills")
 				for key in ([]string{"name", "description", "body"}) do waveb_fire(t, &h, p, fmt.tprintf("field:%s/%s", key, key), "change", `{"value":"test"}`)
@@ -183,8 +194,97 @@ agent_setup_compare_budget :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(h.diags) == 0 && waveb_find(tr, "row:skill:40") != 0 && waveb_find(tr, "row:skill:41") == 0, "%v", h.diags[:]) do return
 	waveb_fire(t, &h, p, "tools-last")
 	waveb_fire(t, &h, p, "projects-last")
-	waveb_fire(t, &h, p, "row:skill:55/ws:15")
-	waveb_fire(t, &h, p, "project:55")
+	waveb_fire(t, &h, p, "row:skill:55/ws:55")
+	waveb_fire(t, &h, p, "ws:55")
 	waveb_fire(t, &h, p, "save-projects", "press", "", `"changes":["55/skill:55=off"]`)
 	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+}
+
+// An inspect-only harness can still receive tools. A shared profile notice
+// belongs with that harness, never with a definition limited to another one.
+@(test)
+agent_setup_receivers :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	host_init(&h)
+	h.view_rev = 1
+	assert(host_set_view(&h, "status", `{"left_tab":"tools","session_project":7}`))
+	assert(host_set_view(&h, "settings", `{"can_manage_tools":true,"subagent_native":[{"name":"Review","harness":"agy","path":"/profiles/review.md"}],"skills":[{"name":"limited","harnesses":["pi"]}]}`))
+	assert(host_set_view(&h, "tools", `{"project":{"id":7,"label":"Harbor","harness":"agy"},"adapters":[{"id":"agy","name":"Antigravity"},{"id":"codex","name":"Codex"}],
+		"caps":[{"harness":"agy","kind":"skills","ops":["inspect","restart"],"note":"agy uses one shared profile · the same in every project"},{"harness":"agy","kind":"subagents","ops":["inspect"]},{"harness":"codex","kind":"skills","ops":["inspect"]},{"harness":"codex","kind":"prompts","ops":["inspect"]}],
+		"catalog":{"items":[{"id":"skill:test","name":"test","kind":"skills","global":{"on":true}},
+		{"id":"skill:limited","name":"limited","kind":"skills","global":{"on":true}},
+		{"id":"profile:project:qa","name":"qa","kind":"subagents","local":true,"global":{"on":true}},
+		{"id":"prompt:codex:lint","name":"lint","kind":"prompts","global":{"on":true}}]}}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	p :: PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	note :: "Antigravity uses one shared profile · the same in every project"
+	testing.expect(t, has(texts_in(tr, "tools", "capability"), note))
+	for key in ([]string{"harnesses/label", "row/runtime", "group/count"}) {
+		i := waveb_find(tr, key)
+		testing.expectf(t, i != 0 && .Wrap not_in tr.nodes[i].flags, "%s is inline", key)
+	}
+	waveb_fire(t, &h, p, "harness:agy")
+	testing.expect(t, waveb_find(tr, "tool:skill:test") != 0 && waveb_find(tr, "tool:profile:project:qa") != 0)
+	testing.expect(t, waveb_find(tr, "tool:skill:limited") == 0 && waveb_find(tr, "tool:prompt:codex:lint") == 0)
+	testing.expect(t, has(texts_in(tr, "query", "show"), "Show · Antigravity"))
+	waveb_fire(t, &h, p, "harness:codex")
+	testing.expect(t, waveb_find(tr, "tool:skill:test") != 0 && waveb_find(tr, "tool:prompt:codex:lint") != 0)
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"focus_widget":"settings_tools"}`))
+	host_update(&h)
+	testing.expect(t, has(texts_in(tr, "assignment", "capability"), note))
+	waveb_fire(t, &h, p, "tool:skill:limited")
+	testing.expect_value(t, waveb_find(tr, "capability"), 0)
+	waveb_fire(t, &h, p, "tool:profile:project:qa")
+	testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "actions/more")].flags)
+	waveb_fire(t, &h, p, "query/show")
+	testing.expect(t, waveb_find(tr, "filter:Off by default") != 0 && waveb_find(tr, "filter:Disabled") == 0 && waveb_find(tr, "filter:Library") != 0)
+	waveb_fire(t, &h, p, "filter:Found in harness files")
+	testing.expect(t, has(texts_in(tr, "detail", "harness"), "Antigravity"))
+	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+}
+
+// The same action may restore the library default or override a setup. A
+// missing projection must not leave stale editable assignments in the tree.
+@(test)
+agent_setup_assignment_sources :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	host_init(&h)
+	h.view_rev = 1
+	assert(host_set_view(&h, "status", `{"left_tab":"inventory"}`))
+	assert(host_set_view(&h, "settings", `{"can_manage_tools":true}`))
+	assert(host_set_view(&h, "workspaces", `{"items":[{"id":1,"label":"One"},{"id":2,"label":"Two"},{"id":3,"label":"Three"}]}`))
+	assert(host_set_view(&h, "tools", `{"catalog":{"items":[{"id":"skill:test","name":"test","kind":"skills","global":{"on":false},"assign":{"all":false,"on":3,"of":3,"projects":[
+		{"ws":1,"label":"One","on":true},{"ws":2,"label":"Two","on":true},{"ws":3,"label":"Three","on":true}]}}]},
+		"compare":{"workspaces":[{"project":1,"label":"One"},{"project":2,"label":"Two"},{"project":3,"label":"Three"},{"project":0,"label":"Other"},{"project":0,"label":"Dock"}],
+		"rows":[{"id":"skill:test","cells":[{"source":"workspace"},{"source":"template"},{"source":"workspace"},{"source":"missing"},{"source":"missing"}]}]},
+		"templates":{"links":[{"project":3,"overrides":[{"id":"skill:test","mode":"on"}]}]}}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	p :: PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	for key in ([]string{"labels/ws:other:4", "labels/ws:other:5"}) {
+		i := waveb_find(tr, key)
+		testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s cannot pin a missing project", key)
+	}
+	waveb_fire(t, &h, p, "row:skill:test/ws:other:4")
+	testing.expect_value(t, waveb_find(tr, "unpin"), 0)
+	for key in ([]string{"ws:1", "ws:2", "ws:3"}) do waveb_fire(t, &h, p, key)
+	waveb_fire(t, &h, p, "save-projects", "press", "", `"changes":["1/skill:test=inherit","2/skill:test=off","3/skill:test=off"]`)
+	waveb_fire(t, &h, p, "ws:1")
+	h.view_rev += 1
+	assert(host_set_view(&h, "tools", `{"catalog":{"items":[{"id":"skill:test","name":"test","kind":"skills","global":{"on":false},"assign":{"all":false,"on":3,"of":3}}]}}`))
+	host_update(&h)
+	testing.expect(t, waveb_find(tr, "ws:1") == 0 && waveb_find(tr, "save-projects") == 0, "no stale checklist or implicit write")
+	waveb_fire(t, &h, p, "query/compare")
+	testing.expect(t, waveb_find(tr, "labels/ws:1") == 0 && waveb_find(tr, "row:skill:test") == 0, "no made-up cells")
+	testing.expectf(t, len(h.diags) == 0 && uiir.uiir_check(tr) == "", "%v", h.diags[:])
 }

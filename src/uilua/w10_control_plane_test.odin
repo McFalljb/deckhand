@@ -566,6 +566,8 @@ w10_instructions_preview :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.instructions") do return
 	tr := &h.profiles[0].tree
+	for key in ([]string{"name", "delivery"}) do testing.expect(t, .Wrap not_in tr.nodes[find_in(tr, "layer:1", key)].flags, "inline labels must not stretch")
+	testing.expect(t, tr.nodes[tr.nodes[first_key(tr, "unsupported")].parent].layout.gap <= 8, "leave clearance above the footer")
 	for layer, i in ([]string{"Read by pi itself", "Sent by Deckhand", "Not sent: Nothing extra is chosen"}) {
 		testing.expectf(t, has(texts_in(tr, fmt.tprintf("layer:%d", i+1), "delivery"), layer), "pi layer %d: %s", i+1, layer)
 	}
@@ -589,7 +591,22 @@ w10_instructions_preview :: proc(t: ^testing.T) {
 	press(t, &h, 0, first_key(tr, "more"), "more")
 	press(t, &h, 0, first_key(tr, "apply"), "apply")
 	testing.expect(t, effect_has(&h, `"action":"instruction_plan"`, `"apply":true`, `"project_id":1`))
+	w10_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"project_files":[{"name":"CLAUDE.md","path":"/harbor/CLAUDE.md","present":false}],
+		"plans":[{"harness":"claude","mode":"replace","reason":"the last apply failed: disk full","conflicts":["replace mode with no addition: the harness gets no shared rules"]}]}}`)
+	testing.expect(t, has(texts_in(tr, "CLAUDE.md", "edit"), "Create"))
+	testing.expect(t, has(texts_in(tr, "plan:claude", "why"), "Couldn’t write the plan: disk full"))
+	testing.expect(t, has(texts_in(tr, "plan:claude", "conflict:1"), "Claude Code gets no shared rules because its file is empty."))
+	press(t, &h, 0, find_in(tr, "CLAUDE.md", "edit"), "create")
+	testing.expect(t, effect_has(&h, `"action":"create_file"`, `"path":"/harbor/CLAUDE.md"`))
+	press(t, &h, 0, find_in(tr, "editor", "back"), "back")
+	w10_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"project_files":[{"name":"CLAUDE.md","path":"/harbor/CLAUDE.md","present":true}],
+		"plans":[{"harness":"claude","reason":"the plan changed since it was applied"}]}}`)
+	testing.expect(t, has(texts_in(tr, "CLAUDE.md", "edit"), "Edit"))
+	testing.expect(t, has(texts_in(tr, "plan:claude", "why"), "The plan has changed since it was written."))
 	host_activate(&h, PROFILE_COMPACT)
+	compact := &h.profiles[PROFILE_COMPACT].tree
+	modes := first_key(compact, "mode:claude")
+	testing.expect(t, modes != 0 && .Wrap not_in compact.nodes[modes].flags, "keep the mode strip on one line")
 	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
 }
 
@@ -613,7 +630,7 @@ w10_native_adoption :: proc(t: ^testing.T) {
 	testing.expect_value(t, find_in(tr, "native:1", "replace"), 0)
 	testing.expect(t, find_in(tr, "native:1", "overwrite") != 0)
 	archive := find_in(tr, "native:1", "archive")
-	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[archive].sem.label), "recommended"))
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[archive].sem.label), "Archive original (recommended)")
 	for enabled in ([]bool{true, false}) {
 		if !enabled do press(t, &h, 0, archive, "keep source", "toggle")
 		host_effects_clear(&h)
@@ -648,6 +665,7 @@ w10_native_adoption :: proc(t: ^testing.T) {
 	testing.expect_value(t, find_in(tr, "skill:1", "project:3"), 0)
 	press(t, &h, 0, find_in(tr, "skill:1", "only"), "current project")
 	press(t, &h, 0, find_in(tr, "skill:1", "project:2"), "second project")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_in(tr, "skill:1", "archive")].sem.label), "Archive original and clean up symlinks")
 	press(t, &h, 0, find_in(tr, "skill:1", "archive"), "archive skill", "toggle")
 	press(t, &h, 0, find_in(tr, "skill:1", "confirm"), "adopt skill")
 	testing.expect(t, effect_has(&h, `"action":"skill_adopt"`, `"expected_digest":"after"`, `"name":"review-team"`, `"projects":"/repo/one,/repo/two"`, `"archive_source":true`, `"cleanup_symlinks":true`))
@@ -700,7 +718,7 @@ w10_tool_library :: proc(t: ^testing.T) {
 	press(t, &h, 0, first_key(tr, "show"), "filter")
 	press(t, &h, 0, first_key(tr, "filter:All"), "show all")
 	press(t, &h, 0, first_key(tr, "switch:extension:guardrails"), "add", "toggle")
-	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"1/extension:guardrails=on"`))
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"1/extension:guardrails=inherit"`))
 	press(t, &h, 0, first_key(tr, "options:skill:review"), "select review")
 	press(t, &h, 0, find_in(tr, "actions", "inherit"), "inherit")
 	testing.expect(t, effect_has(&h, `"1/skill:review=inherit"`))
@@ -740,7 +758,7 @@ w10_tool_library :: proc(t: ^testing.T) {
 	testing.expect(t, !effect_has(&h, `"action":"catalog_set_activations"`), "wait for confirmation")
 	press(t, &h, 0, find_in(tr, "global-confirm", "apply"), "confirm")
 	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"0/prompt:fix=on"`), "a global default")
-	// a harness filter: what that harness can turn on (claude: skills only of these)
+	// a harness filter: what that harness can receive (claude: skills only of these)
 	press(t, &h, 0, first_key(tr, "show"), "filters")
 	press(t, &h, 0, find_in(&h.profiles[0].tree, "harnesses", "harness:claude"), "harness")
 	tr = &h.profiles[0].tree
@@ -989,8 +1007,37 @@ w10_tool_library_native_controls :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(e, `"name":"guardrails"`) && strings.contains(e, `"on":true`) && effect_of(&h, "catalog_set_activations") == "", "set_pi_extension: %v", h.effects[:])
 	press(t, &h, 0, first_key(tr, "tool:prompt:fix"), "prompt")
 	press(t, &h, 0, first_key(tr, "all-projects"), "default")
+	testing.expect(t, has(texts_in(tr, "global-confirm", "impact"), "Projects you turned on will follow the default. New projects will start with this tool on."))
 	press(t, &h, 0, find_in(tr, "global-confirm", "apply"), "confirm")
 	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"0/prompt:fix=on"`), "a catalog global")
+}
+
+// Compare is an entry point into the same Settings dialog, not a second dialog.
+@(test)
+agent_setup_navigation :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	host_init(&h)
+	h.view_rev = 1
+	assert(host_set_view(&h, "status", `{"left_tab":"inventory"}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	p :: PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	testing.expect(t, waveb_find(tr, "overview") != 0, "opens Compare")
+	waveb_fire(t, &h, p, "section:appearance", "press", "", `"widget":"settings"`)
+	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`))
+	w10_view(&h, "status", `{"left_tab":"sessions","focus_widget":"settings"}`)
+	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Appearance"))
+	waveb_fire(t, &h, p, "footer/done", "press", "", `"action":"set_focus"`, `"widget":""`)
+	w10_view(&h, "status", `{"left_tab":"sessions"}`)
+	testing.expect(t, waveb_find(tr, "deckhand.settings") == 0 && len(h.diags) == 0)
+	// Even if a direct section request takes priority, Done must leave inventory.
+	w10_view(&h, "status", `{"left_tab":"inventory","focus_widget":"settings_tools"}`)
+	waveb_fire(t, &h, p, "footer/done", "press", "", `"action":"set_focus"`, `"widget":""`)
+	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`))
 }
 
 // The workspace in the inspector, not the active session, owns every override.
@@ -1005,18 +1052,18 @@ workspace_inventory_management :: proc(t: ^testing.T) {
 	w10_view(&h, "status", `{"left_tab":"inventory"}`)
 	tr := &h.profiles[0].tree
 	testing.expect(t, .Wrap not_in tr.nodes[find_in(tr, "overview", "head")].flags, "inventory toolbar centers its title as one row")
-	for key in ([]string{"project:2", "choose", "choice:skill:review", "filter:Overrides"}) {
+	for key in ([]string{"ws:2", "choose", "choice:skill:review", "filter:Overrides"}) {
 		press(t, &h, 0, first_key(tr, key), key)
 	}
-	testing.expect(t, .Selected in tr.nodes[first_key(tr, "project:2")].flags, "picked project survives filtering")
-	label := tr.nodes[first_key(tr, "project:2")]
+	testing.expect(t, .Selected in tr.nodes[first_key(tr, "ws:2")].flags, "picked project survives filtering")
+	label := tr.nodes[first_key(tr, "ws:2")]
 	cell := find_in(tr, "row:skill:review", "ws:2")
 	testing.expect(t, label.layout.w.v > 0 && label.layout.w.v == tr.nodes[cell].layout.w.v && label.layout.justify == tr.nodes[cell].layout.justify, "matching project column")
 	press(t, &h, 0, cell, "inspect harbor")
-	testing.expect(t, first_key(tr, "project:1") == 0 && first_key(tr, "project:2") != 0, "cell pins only harbor")
-	press(t, &h, 0, first_key(tr, "project:2"), "turn on for harbor")
+	testing.expect(t, first_key(tr, "ws:1") == 0 && first_key(tr, "ws:2") != 0, "cell pins only harbor")
+	press(t, &h, 0, first_key(tr, "ws:2"), "turn on for harbor")
 	press(t, &h, 0, first_key(tr, "save-projects"), "save")
-	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"changes":["2/skill:review=on"]`), "only the selected workspace")
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"changes":["2/skill:review=inherit"]`), "only the selected workspace")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 
@@ -1117,12 +1164,13 @@ w10_tools_many_projects :: proc(t: ^testing.T) {
 			w10_view(&h, "window", strings.concatenate({`{"last_result":{"seq":1,"command":"skill_list","ok":true,"data":{"edit":{"name":"check","path":"/skills/check/SKILL.md","version":3,"hash":"original","description":"Test","text":"Steps","harnesses":[],"projects":["/repo-1","/repo-2"],"project_roots":{`, strings.to_string(roots), `}}}}}`}, context.temp_allocator))
 			press(t, &h, 0, first_key(tr, "sharing"), "sharing")
 		} else do w10_view(&h, "status", `{"left_tab":"inventory"}`)
-		if !testing.expectf(t, first_key(tr, "project:1") != 0 && first_key(tr, "project:1600") == 0 && len(h.diags) == 0, "%s must page 1600 projects: %v", component, h.diags[:]) do continue
+		prefix := sharing ? "project:" : "ws:"
+		if !testing.expectf(t, first_key(tr, fmt.tprintf("%s1", prefix)) != 0 && first_key(tr, fmt.tprintf("%s1600", prefix)) == 0 && len(h.diags) == 0, "%s must page 1600 projects: %v", component, h.diags[:]) do continue
 		press(t, &h, 0, first_key(tr, "projects-last"), "last page")
-		press(t, &h, 0, first_key(tr, "project:1600"), "last project")
+		press(t, &h, 0, first_key(tr, fmt.tprintf("%s1600", prefix)), "last project")
 		search := sharing ? "project-search" : "tool_search"
 		press(t, &h, 0, first_key(tr, search), "search all", "change", `{"value":"Harbor 812"}`)
-		testing.expect(t, first_key(tr, "project:812") != 0 && first_key(tr, "project:1600") == 0, "narrowing resets pagination")
+		testing.expect(t, first_key(tr, fmt.tprintf("%s812", prefix)) != 0 && first_key(tr, fmt.tprintf("%s1600", prefix)) == 0, "narrowing resets pagination")
 		press(t, &h, 0, first_key(tr, search), "clear", "change", `{"value":""}`)
 		if sharing {
 			testing.expect(t, .Selected in tr.nodes[first_key(tr, "project:1600")].flags, "last selection remains pinned after search")
@@ -1165,7 +1213,7 @@ w10_customization_authority :: proc(t: ^testing.T) {
 		if web {
 			testing.expect(t, has(texts_in(tr, "deckhand.agent_setup", "here"), "At your Mac · Studio"))
 			w10_view(&h, "status", `{"focus_widget":"settings_tools","host_name":"Studio"}`)
-			for key in ([]string{"all-projects", "chosen-projects", "project:1", "project:2", "target-harness:pi", "more", "lock"}) {
+			for key in ([]string{"all-projects", "chosen-projects", "ws:1", "ws:2", "target-harness:pi", "more", "lock"}) {
 				i := find_in(tr, "detail", key)
 				testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s", key)
 			}
@@ -1182,6 +1230,7 @@ w10_customization_authority :: proc(t: ^testing.T) {
 				fmt.tprintf(`"archive_source":%v`, archive), fmt.tprintf(`"cleanup_symlinks":%v`, archive)))
 		}
 		press(t, &h, 0, first_key(tr, "crew-adopt"), "review")
+		testing.expect(t, has(texts_in(tr, "bulk", "hint"), "Copy profiles found in harness files. Existing Deckhand profiles are skipped."))
 		testing.expect(t, !effect_has(&h, `"action":"subagents_adopt_all"`))
 		press(t, &h, 0, first_key(tr, "confirm-crew"), "adopt crew")
 		testing.expect(t, effect_has(&h, `"action":"subagents_adopt_all"`, `"archive_native":false`, `"scope":"global"`))

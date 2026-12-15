@@ -62,13 +62,13 @@ local function summary(p, t)
 	local x, a = p.defs[t.id] or {}, t.assign
 	if t.kind == "mods" then return "Deckhand itself" end
 	local harness = targets(t, x)
-	if t.found_by_harness then return (t["local"] and ((p.project or {}).label or "This project") or "Library") .. " · Found by " .. harness .. " itself" end
+	if t.found_by_harness then return (t["local"] and p.owner[t.id] or "Library") .. " · Found by " .. harness .. " itself" end
 	if t.kind == "mcp" or t.plugin or t.native then
 		return "Managed by " .. harness .. ((x.account or "") ~= "" and " · " .. x.account or "")
 	end
 	local where = default(t) and "All projects" or "Off by default"
 	if t.archived then where = "Archived"
-	elseif t["local"] then where = ((p.project or {}).label or "This project") .. " only"
+	elseif t["local"] then where = (p.owner[t.id] or "This project") .. " only"
 	elseif x.scope_invalid then where = "Limit unreadable"
 	elseif a and a.on == 0 then where = t.global.source == "restricted" and "Limited in file" or "No projects"
 	elseif a and a.on < a.of then where = a.all and "All projects but " .. (a.of - a.on) or a.on .. " of " .. a.of .. " projects"
@@ -132,14 +132,15 @@ end
 
 local function change(ws, id, mode) return ws .. "/" .. id .. "=" .. mode end
 
-local function page(st, count)
+local function page(st, count, tools)
+	local prefix = tools and "tools" or "projects"
 	local pages = math.ceil(count / PAGE)
-	local n = math.max(1, math.min(st.page or 1, pages))
+	local n = math.max(1, math.min((tools and st.tool_page or not tools and st.page) or 1, pages))
 	local function turn(key, label, to)
-		return k.button{key = "projects-" .. key, label = label, dense = true, disabled = to < 1 or to > pages or n == to, on_press = ui.intent("page", {page = to})}
+		return k.button{key = prefix .. "-" .. key, label = label, dense = true, disabled = to < 1 or to > pages or n == to, on_press = ui.intent("page", {page = to, tools = tools})}
 	end
-	return (n - 1) * PAGE + 1, pages > 1 and k.toolbar{key = "pages", label = "Projects",
-		text("page", n .. " / " .. pages), turn("first", "First", 1), turn("previous", "Previous", n - 1), turn("next", "Next", n + 1), turn("last", "Last", pages)}
+	return (n - 1) * PAGE + 1, pages > 1 and k.toolbar{key = prefix .. "-pages", label = prefix,
+		text("page", n .. " / " .. pages .. " · " .. prefix), turn("first", "First", 1), turn("previous", "Previous", n - 1), turn("next", "Next", n + 1), turn("last", "Last", pages)}
 end
 
 local function checklist(p, st, t)
@@ -197,7 +198,7 @@ end
 local function harnesses(p, t, x)
 	local labels, chosen, controls = {}, {}, {}
 	local skill = t.kind == "skills"
-	if not skill and t.kind ~= "subagents" then return text("sharing-harnesses", "Harnesses: " .. targets(t, x)) end
+	if not skill and t.kind ~= "subagents" then return nil end
 	for id in (x.harness or table.concat(x.harnesses or {}, ",")):gmatch("[^, ]+") do chosen[id], labels[#labels + 1] = true, id end
 	local function button(id, label)
 		local list = {}
@@ -218,7 +219,7 @@ local function harnesses(p, t, x)
 	button("", "All")
 	for _, id in ipairs({"pi", "claude", "codex", "agy", "copilot"}) do button(id, HARNESS[id]) end
 	return ui.column{key = "harnesses", gap = 4,
-		ui.text{key = "sharing-harnesses", "Harnesses: " .. targets(t, x), weight = "medium", wrap = true},
+		ui.text{key = "label", "Harnesses", weight = "medium"},
 		k.toolbar{key = "chips", label = "Harnesses", table.unpack(controls)}}
 end
 
@@ -256,12 +257,12 @@ local function detail(p, st, t)
 	local key = p.slot[t.id]
 	local mod = p.mods[t.id]
 	local held = mod and (mod.status == "disabled" or mod.status == "disabled_blame" or mod.status == "pending_approval")
-	local scope = t["local"] and "This project" or "Library"
+	local scope = t["local"] and (p.owner[t.id] or "This project") or "Library"
 	local function assignment_panel()
 		local projects = table.concat(x.projects or {}, ", ")
 		return N(ui.column, {key = "assignment", gap = 10},
 			checklist(p, st, t), harnesses(p, t, x),
-			text("works", "Works with: " .. targets(t, x)),
+			text("sharing-harnesses", "Works with: " .. targets(t, x)),
 			p.note[t.kind] and text("capability", p.note[t.kind]),
 			(skill or crew) and edit and text("sharing-projects", "Limit: " .. (x.scope_invalid and "Unreadable" or projects ~= "" and projects or "None") .. " · Edit › Limit"),
 			(skill or crew) and edit and (projects ~= "" or x.scope_invalid) and file and k.button{key = "limit", label = "Edit limit", on_press = ui.intent("source", {path = path, kind = t.kind, limit = true})})
@@ -309,6 +310,7 @@ end
 local function matches(p, st, t, kind, adding)
 	if kind ~= "all" and t.kind ~= kind then return false end
 	local f, x = st.show, p.defs[t.id] or {}
+	if p.local_scope and t["local"] and (t.here or {}).source == "missing" then return false end
 	local here = p.project and assignment(p, t, p.project)
 	if adding then
 		if not switchable(t) or t["local"] or here.on or reason(t, here) then return false end
@@ -448,30 +450,42 @@ local function compare(p, st)
 		choices[#choices + 1] = k.menu_item{key = "choice:" .. id, label = label, selected = st.track == id, on_press = ui.intent("track", {id = id})}
 	end
 	pick("", "All tools · counts")
-	local tracked
+	-- Count the visible project columns, but materialize controls for only
+	-- forty tools as well. Even a dense 40 × 40 page fits the IR node cap.
+	local tracked, tools = nil, {}
 	for _, t in ipairs(p.items) do if switchable(t) then
 		pick(t.id, t.name)
 		if st.track == t.id then tracked = t end
-		local cells, on, differs = {}, 0, false
+		local on, differs = 0, false
 		for j, w in ipairs(visible) do
 			local r = assignment(p, t, w)
 			if r.on then
 				on, w.active = on + 1, (w.active or 0) + 1
 				w[t.kind] = (w[t.kind] or 0) + 1
 			end
-			local diff = r.on ~= default(t)
-			if diff then differs = true end
-			if not p.compact then
-				cells[j] = k.button{key = "ws:" .. j, label = reason(t, r) and "—" or r.on and "On" or "Off", w = 112, intent = "quiet", selected = diff,
-					on_press = ui.intent("select", {id = t.id, ws = w.id}), ui.tooltip{key = "tip", w.label .. " · " .. (reason(t, r) or t.name)}}
-			end
+			if r.on ~= default(t) then differs = true end
 		end
 		if (not differences or differs or st.track == t.id) and (st.track == "" or st.track == t.id) then
-			matrix[#matrix + 1] = p.compact and k.button{key = "row:" .. t.id, min_h = 44, label = t.name .. " · On in " .. on .. " of " .. #visible .. " projects", selected = differs,
-				on_press = ui.intent("select", {id = t.id})} or ui.row{key = "row:" .. t.id, selected = differs, gap = 4, align = "center",
-				ui.text{key = "tool", t.name, w = 150, elide = "end"}, ui.text{key = "global", default(t) and "On" or "Off", w = 68, justify = "center"}, table.unpack(cells)}
+			tools[#tools + 1] = {tool = t, on = on, differs = differs}
 		end
 	end end
+	local start, tool_pages = page(st, #tools, true)
+	for i = start, math.min(start + PAGE - 1, #tools) do
+		local row, cells = tools[i], {}
+		local t = row.tool
+		if p.compact then
+			matrix[#matrix + 1] = k.button{key = "row:" .. t.id, min_h = 44, label = t.name .. " · On in " .. row.on .. " of " .. #visible .. " projects", selected = row.differs,
+				on_press = ui.intent("select", {id = t.id, ws = st.ws})}
+		else
+			for j, w in ipairs(visible) do
+				local r = assignment(p, t, w)
+				cells[j] = k.button{key = "ws:" .. j, label = reason(t, r) and "—" or r.on and "On" or "Off", w = 112, intent = "quiet", selected = r.on ~= default(t),
+					on_press = ui.intent("select", {id = t.id, ws = w.id}), ui.tooltip{key = "tip", w.label .. " · " .. (reason(t, r) or t.name)}}
+			end
+			matrix[#matrix + 1] = ui.row{key = "row:" .. t.id, selected = row.differs, gap = 4, align = "center",
+				ui.text{key = "tool", t.name, w = 150, elide = "end"}, ui.text{key = "global", default(t) and "On" or "Off", w = 68, justify = "center"}, table.unpack(cells)}
+		end
+	end
 	local totals = {}
 	for j, w in ipairs(visible) do
 		if w.id == st.ws then
@@ -486,10 +500,10 @@ local function compare(p, st)
 				ui.text{key = "count", (w.active or 0) .. " on", tone = "secondary", justify = "center"}}, ui.tooltip{key = "tip", label}}
 	end
 	local grid = ui.column{key = "matrix", gap = 4,
-		p.compact and ui.column{key = "labels", gap = 4, table.unpack(cols)} or ui.row{key = "labels", gap = 4, align = "center",
-			ui.text{key = "label", "Tool", w = 150}, ui.text{key = "global", "Library", w = 68, justify = "center"}, table.unpack(cols)},
+		not p.compact and ui.row{key = "labels", gap = 4, align = "center",
+			ui.text{key = "label", "Tool", w = 150}, ui.text{key = "global", "Library", w = 68, justify = "center"}, table.unpack(cols)} or false,
 		#matrix == 0 and text("empty", "No matching differences") or false, table.unpack(matrix)}
-	return N(ui.column, {key = "overview", gap = 8, grow = 1},
+	return N(p.compact and ui.scroll or ui.column, {key = "overview", gap = 8, grow = 1},
 		k.toolbar{key = "head", label = "Compare projects", wrap = false,
 			k.title{key = "title", label = "Compare projects", w = "grow"},
 			k.button{key = "library", label = "‹ Tool library", intent = "quiet", on_press = ui.intent("compare", {close = true})}},
@@ -498,12 +512,13 @@ local function compare(p, st)
 			k.button{key = "choose", icon = "chevron_down", label = tracked and tracked.name or "All tools · counts", on_press = ui.intent("menu", {id = "track"})},
 			ui.toggle{key = "differences", label = "Only differences", on = differences, on_toggle = ui.intent("every")}},
 		st.menu == "track" and ui.scroll{key = "choices", max_h = 160, k.menu{key = "options", label = "Trace tool", on_toggle = ui.intent("menu"), table.unpack(choices)}},
-		paging,
+		paging, tool_pages,
 		ui.row{key = "summary", gap = 8, align = "center", text("count", #hits .. " projects and Dry Docks"),
 			st.ws and k.button{key = "selected", label = st.workspace, on_press = ui.intent("unpin")} or false},
 		#totals > 0 and k.toolbar{key = "counts", label = "Enabled by kind", table.unpack(totals)},
-		ui.scroll{key = "compare", grow = 1, #hits == 0 and k.feedback{key = "empty", label = "No matching projects", kind = "no_matches", action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}}
-			or p.compact and grid or ui.scroll{key = "columns", axis = "x", grid}})
+		(p.compact and ui.column or ui.scroll){key = "compare", grow = not p.compact and 1 or nil, #hits == 0 and k.feedback{key = "empty", label = "No matching projects", kind = "no_matches", action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}}
+			or p.compact and grid or ui.scroll{key = "columns", axis = "x", grid}},
+		p.compact and ui.column{key = "labels", gap = 4, table.unpack(cols)})
 end
 
 local function project_row(p, st, t)
@@ -511,7 +526,9 @@ local function project_row(p, st, t)
 	local can = switchable(t)
 	local blocked = reason(t, r)
 	local actual = t.here or {}
-	local status = not r.on and actual.runtime == "confirmed_loaded" and "Off here" or STATUS[actual.runtime] or "Not checked"
+	local status = STATUS[actual.runtime] or "Not checked"
+	if st.harness ~= "" and st.harness ~= p.project.harness then status = "Not checked" end
+	if not r.on and status == "Loaded" then status = "Off here" end
 	local description = summary(p, t)
 	if t.found_by_harness then description = description .. " · Can’t be turned off here" end
 	if can then
@@ -608,10 +625,10 @@ local function body(p, st, ctx)
 	local answered = st.submitted and (p.reply.seq or 0) > st.submitted.seq
 	local created = answered and (p.reply.command ~= st.submitted.command or p.reply.ok)
 	local prompt = created and st.new == "prompts" and p.reply.command == "prompt_create" and p.reply.ok and (p.reply.data or {}).path
-	local list = project and ui.column{key = "list", gap = 10, table.unpack(rows)} or N(ui.row, {key = "grid", grow = 1, bg = "bg_sidebar", border = "border", radius = "radius.md"},
+	local list = (project or p.compact) and ui.column{key = "list", gap = project and 10 or 2, table.unpack(rows)} or N(ui.row, {key = "grid", grow = 1, bg = "bg_sidebar", border = "border", radius = "radius.md"},
 		ui.scroll{key = "list", w = push and "grow" or "38%", h = "grow", pad = 6, gap = 2, role = "list", table.unpack(rows)},
 		not push and selected and ui.separator{key = "divider"}, not push and selected and detail(p, st, selected))
-	local page = N(project and not embedded and ui.scroll or ui.column, {key = "tools", gap = 8, pad = project and not embedded and (p.compact and 10 or 16) or 0, grow = not embedded and 1 or nil, role = "region", label = project and "Agent setup" or "Tool library"},
+	local page = N((project or p.compact) and not embedded and ui.scroll or ui.column, {key = "tools", gap = 8, pad = project and not embedded and (p.compact and 10 or 16) or 0, grow = not embedded and 1 or nil, role = "region", label = project and "Agent setup" or "Tool library"},
 		head, not p.manage and text("here", "At your Mac · " .. p.host),
 		not project and not p.manage and p.agent_write and ui.use("deckhand.settings_skills", {key = "web-skill"}),
 		#create > 0 and k.menu{key = "new-menu", label = "New", on_toggle = ui.intent("menu"), table.unpack(create)},
@@ -639,7 +656,7 @@ local function select_view(v)
 	local manage = v.client.caps.local_window == true and s.can_manage_tools == true
 	local reply = manage and (v.window or {}).last_result or {}
 	local project = type(tools.project) == "table" and tools.project or nil
-	local p = {items = {}, defs = {}, slot = {}, assignment = {}, matrix = {}, different = {}, override = {}, labels = {}, templates = {}, exts = {}, mods = {}, allowed = {}, note = {},
+	local p = {items = {}, defs = {}, slot = {}, assignment = {}, matrix = {}, different = {}, override = {}, labels = {}, templates = {}, owner = {}, exts = {}, mods = {}, allowed = {}, note = {},
 		project = project, registry = ws.items or {}, docks = ws.docks or {}, compare = tools.compare or {}, adapters = tools.adapters or {}, undo = tools.undo or {},
 		manage = manage, host = status.host_name or "Deckhand host", inventory = status.left_tab == "inventory", error = catalog.error, small = v.client.width_class == "narrow",
 		reply = reply, edit_path = ((reply.data or {}).edit or {}).path, starters = s.subagent_templates or {}, agent_write = (status.allowed or {}).skill_write}
@@ -674,9 +691,13 @@ local function select_view(v)
 			if project then p.override[project.id] = true end
 		end
 		local by_id = {}
+		if t["local"] then
+			p.owner[t.id] = project and t.here and t.here.source ~= "missing" and project.label or "Another project"
+		end
 		for _, row in ipairs((t.assign or {}).projects or {}) do
 			local id = tonumber(row.ws) or row.ws
 			by_id[id] = row
+			if t["local"] and (row.why or "") == "" then p.owner[t.id] = row.label end
 			if row.set == "on" or row.set == "off" then p.override[id], p.different[t.id] = true, true end
 		end
 		p.assignment[t.id] = by_id
@@ -712,6 +733,7 @@ local function select_view(v)
 end
 
 local function clear(st)
+	st.tool_page = 1
 	st.kind, st.harness, st.tool_search, st.show, st.menu, st.filter, st.page, st.track = "all", "", "", "All", nil, "All", 1, ""
 end
 
@@ -739,8 +761,8 @@ return ui.component{
 		trace = function(st, a) st.trace = st.trace ~= a.id and a.id or nil end,
 		more = function(st, a) st.more = st.more ~= a.id and a.id or nil end,
 		compare = function(st, a) clear(st); st.compare, st.ws, st.detail = not a.close, nil, false end,
-		every = function(st) st.every = not st.every end,
-		page = function(st, a) st.page = a.page end,
+		every = function(st) st.every, st.tool_page = not st.every, 1 end,
+		page = function(st, a) if a.tools then st.tool_page = a.page else st.page = a.page end end,
 		track = function(st, a) st.track, st.menu = a.id, nil end,
 		filter = function(st, a) st.filter, st.page = a.name, 1 end,
 		workspace = function(st, a) st.ws, st.workspace = a.id, a.label end,

@@ -321,8 +321,9 @@ w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
 			slot: u32
 			for k in keyed(tr, c) do if tr.nodes[k].kind == .Slot { slot = k; break } // not the embedded Instructions inside Settings
 			root := slot != 0 ? tr.nodes[slot].first_child : 0
-			testing.expectf(t, slot != 0 && tr.nodes[slot].kind == .Slot && root != 0 && tr.nodes[root].kind == kinds[i] && uiir.str_get(tr, tr.nodes[root].key) == c,
-				"profile %d: %s renders its %v", p, c, kinds[i])
+			kind := p == PROFILE_COMPACT && c == "deckhand.agent_setup" ? uiir.Node_Kind.Scroll : kinds[i]
+			testing.expectf(t, slot != 0 && tr.nodes[slot].kind == .Slot && root != 0 && tr.nodes[root].kind == kind && uiir.str_get(tr, tr.nodes[root].key) == c,
+				"profile %d: %s renders its %v", p, c, kind)
 		}
 		term := first_key(tr, "terminal")
 		testing.expect(t, term != 0 && tr.nodes[term].surface.kind == .Terminal, "the terminal is still there")

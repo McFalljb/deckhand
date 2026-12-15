@@ -121,3 +121,44 @@ agent_setup_files :: proc(t: ^testing.T) {
 	waveb_fire(t, &h, p, "prompt-save", "press", "", `"action":"instructions_finish"`, `"path":"/commands/ship.md"`, `"doc_id":12`)
 	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 }
+
+// Comparison is bounded in both dimensions. A full page must never exceed the
+// renderer budget, and filtering or paging must not change cell ownership.
+@(test)
+agent_setup_compare_budget :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	host_init(&h)
+	h.view_rev = 1
+	tools, projects := strings.builder_make(context.temp_allocator), strings.builder_make(context.temp_allocator)
+	strings.write_string(&tools, `{"catalog":{"items":[`)
+	strings.write_string(&projects, `{"items":[`)
+	for i in 1 ..= 55 {
+		if i > 1 {
+			strings.write_byte(&tools, ',')
+			strings.write_byte(&projects, ',')
+		}
+		fmt.sbprintf(&tools, `{{"id":"skill:%d","name":"Test %d","kind":"skills","global":{{"on":true}}}}`, i, i)
+		fmt.sbprintf(&projects, `{{"id":%d,"label":"Project %d","machine":0}}`, i, i)
+	}
+	strings.write_string(&tools, `]}}`)
+	strings.write_string(&projects, `]}`)
+	assert(host_set_view(&h, "tools", strings.to_string(tools)))
+	assert(host_set_view(&h, "workspaces", strings.to_string(projects)))
+	assert(host_set_view(&h, "settings", `{"can_manage_tools":true}`))
+	assert(host_set_view(&h, "status", `{"left_tab":"inventory"}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	p :: PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	waveb_fire(t, &h, p, "differences", "toggle")
+	if !testing.expectf(t, len(h.diags) == 0 && waveb_find(tr, "row:skill:40") != 0 && waveb_find(tr, "row:skill:41") == 0, "%v", h.diags[:]) do return
+	waveb_fire(t, &h, p, "tools-last")
+	waveb_fire(t, &h, p, "projects-last")
+	waveb_fire(t, &h, p, "row:skill:55/ws:15")
+	waveb_fire(t, &h, p, "project:55")
+	waveb_fire(t, &h, p, "save-projects", "press", "", `"changes":["55/skill:55=off"]`)
+	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+}

@@ -5,7 +5,7 @@
 
 import type { ComponentChildren } from "preact";
 
-export type IconName = "alert" | "keyboard" | "more" | "compose" | "send";
+export type IconName = "alert" | "keyboard" | "browser" | "compose" | "send";
 
 function paths(name: IconName): ComponentChildren {
   switch (name) {
@@ -17,8 +17,8 @@ function paths(name: IconName): ComponentChildren {
       return <><path d="M13 8.5V13a.5.5 0 0 1-.5.5h-9A.5.5 0 0 1 3 13V4a.5.5 0 0 1 .5-.5H8" /><path d="M7 9.5 7.4 7.6 12.6 2.4l1.5 1.5L8.9 9.1Z" /></>;
     case "send":
       return <path d="M8 13V3.5M4 7.25 8 3.25l4 4" />;
-    case "more":
-      return <><circle cx="3.5" cy="8" r="1" class="fill" /><circle cx="8" cy="8" r="1" class="fill" /><circle cx="12.5" cy="8" r="1" class="fill" /></>;
+    case "browser":
+      return <><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M2 6h12M4 4.25h.1M6 4.25h.1" /></>;
   }
 }
 

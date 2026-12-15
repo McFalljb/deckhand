@@ -598,7 +598,7 @@ function DeviceButton() {
   const app = useApp();
   return (
     <button type="button" class="device-btn" aria-label="This browser" title="This browser" onClick={() => app.setOverlay({ device: true })}>
-      <Icon name="more" size={14} />
+      <Icon name="browser" size={16} />
     </button>
   );
 }

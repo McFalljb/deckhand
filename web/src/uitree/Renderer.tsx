@@ -633,7 +633,8 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   }
   const rich = n.kind === "button" || n.kind === "menu_item" || n.kind === "tree_item";
   const desc = n.sem.desc && n.kind !== "field" ? <span id={descId(n.id)} class={rich ? "uit-desc uit-cut" : "uit-sr"}>{n.sem.desc}</span> : null;
-  const icon = n.icon || (trusted ? stockIcon(n.key) : "");
+  // A rich Lua row can already supply its own icon as a child.
+  const icon = n.icon || (trusted && !n.children.some((id) => env.tree.nodes.get(id)?.kind === "icon") ? stockIcon(n.key) : "");
   const label = n.text || n.sem.label;
   const nav = n.focus.nav || KIND_NAV[n.kind] || 0;
 

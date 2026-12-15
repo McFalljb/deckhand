@@ -1014,6 +1014,7 @@ Command :: union {
 	Open_Workspace, // a local IDE folder or file (files_session.odin)
 	Search_Chats,
 	Inspect_Comment, // session-addressed UI picks (comments.odin)
+	Forget_Workspace,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1172,7 +1173,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	when TEST_HOOKS && ODIN_TEST {
 		if after_command_check != nil do after_command_check(cmd) // check the derived state, also after refusals
 		#partial switch _ in cmd {
-		case Open_Workspace, Add_Project, Files_Set_Root, Rescan_Done, Set_Home, Set_Left_Tab, Focus_Session, Show_No_Session: files_workspace_check()
+		case Open_Workspace, Forget_Workspace, Add_Project, Files_Set_Root, Rescan_Done, Set_Home, Set_Left_Tab, Focus_Session, Show_No_Session: files_workspace_check()
 		}
 	}
 	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
@@ -1287,7 +1288,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	#partial switch _ in cmd {
 	case Search_Chats:
 		return caller.kind == .UI && !caller_from_hub(caller)
-	case Open_Workspace:
+	case Open_Workspace, Forget_Workspace:
 		return fs_user_here(caller)
 	case Pi_Session_Update, Pi_Status_Update:
 		if pi_report_refused(caller) do return false
@@ -2637,6 +2638,12 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return tab_host_apply(cmd, caller, request_id) // editor: the window hosts it (tabhost_route.odin)
 	case Doc_Open, Doc_Edit, Doc_Save, Doc_Reload, Doc_Keep, Doc_Compare, Doc_Undo, Doc_Redo, Doc_Close, Doc_Recover:
 		return doc_apply(cmd, caller) // the core's documents (doc_service.odin)
+	case Forget_Workspace:
+		f := viewport_mac_files()
+		if list_index(f.recent_folders[:], c.path) < 0 do return fail("Not a recent folder"), false
+		if f.standalone && f.recent_folders[0] == c.path do f.standalone = false
+		forget_workspace(c.path, clear_tree = true)
+		return {ok = true}, true
 	case Open_Workspace:
 		return open_workspace(c, caller, request_id)
 	case Set_Left_Tab, Files_Expand, Files_Collapse_All, Files_Reveal, Set_Files_Filter, Set_Files_Hide_Ignored:

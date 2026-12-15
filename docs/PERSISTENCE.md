@@ -104,10 +104,14 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   `"origin_run"` (its run's folder name), so the sidebar still says "from job X" after a restart.
   An older Deckhand ignores them; an `origin_job` that is not a job id is dropped on restore.
 - A project's Files session (no agent, file tabs only; `src/core/files_session.odin`) is not in
-  `open_sessions` but in its own key, `"files_sessions":[{"project","tabs":[{"kind":"editor"|"markdown","path"}],"active_tab","current"?}]`,
+  `open_sessions` but in its own key, `"files_sessions":[{"project","tabs":[{"kind":"editor"|"markdown","path"}],"active_tab","ide_panes"?,"current"?}]`,
   so an older Deckhand ignores it and keeps the rest. On restore a project no longer listed is
   skipped, and each file must still pass the open rules (a regular file, not a sign-in, inside the
   project or the checkout its Files tree shows); one with no file left does not come back.
+  Standalone IDE folders use the same tabs and split layout in `files.folder_sessions`, keyed
+  by `folder` instead of `project`. Only the 12 entries in `files.recent_folders` qualify,
+  with up to 64 tabs each. A missing folder keeps its layout until reconnected; its files
+  are checked again before reopening. Removing the entry also forgets its expanded folders.
 - A Claude-only session (docs/CLAUDE-TABS.md §1) is saved in `open_sessions` as
   `{"agent":"claude","claude_session_id","pi_session_id":"","cwd","project","tabs":[{"kind":"claude",…},…],"active_tab"}`:
   `tabs[0]` is its main Claude tab (same id; a Codex-only session's is `"kind":"codex"`), never a

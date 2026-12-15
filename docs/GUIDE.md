@@ -2351,14 +2351,20 @@ project when no session is open. Use **Session** to go back.
   Atlas’s pi. If Home isn’t available, the file opens in the current local session.
   Elsewhere, opening a folder (or a file's containing folder)
   doesn't add a project or start an agent. **Recent folders** remembers the last 12 such
-  folders. A **Missing** entry stays in the list after a restart. Reconnect the volume,
-  then open the folder again.
-  **Add as project** brings open file tabs from that folder and its subfolders into the
+  folders. The collapsible **Folders** section in the sidebar appears when this list isn't
+  empty. Click a folder there, choose it in **Recent folders** or the palette, use
+  **Open in IDE…** (⌘O), or drop it on the editor to return to its open files and Markdown
+  tabs, active tab, splits and expanded folders, even after a restart. A **Missing** entry
+  keeps its layout. Reconnect the volume, then open the folder again.
+  In a folder's **…** menu, **Reveal in Finder** shows it on the Mac. **Remove from recents**
+  (`forget_workspace`) forgets the entry and saved layout without closing open documents,
+  losing edits or deleting anything on disk.
+  **Add as project** removes the recent entry and brings open file tabs from that folder and its subfolders into the
   project. Your home folder, credential folders and harness account folders can't be
   standalone workspaces. Files such as `.env.example` open just as they do in the Files
   tree. Managed sign-in and agent state files remain unavailable.
-  On web and phone, use an existing project; open or promote
-  a recent host folder at your Mac.
+  On web and phone, use an existing project. If you see recent folder names, the rows
+  are disabled: open, promote or remove a recent folder at your Mac.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).
 - **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.

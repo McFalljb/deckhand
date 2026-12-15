@@ -19,6 +19,7 @@ import "core:strings"
 import "core:time"
 
 Open_Workspace :: struct {path: string `cmd:"log=len,full"`}
+Forget_Workspace :: struct {path: string `cmd:"log=len,full"`}
 RECENT_FOLDERS_MAX :: 12
 WORKSPACE_MISSING :: "This folder or file is missing. Reconnect the volume or choose another location."
 
@@ -101,8 +102,20 @@ workspace_reconcile :: proc(p: ^Project) {
 	for &s in state.open_sessions do if files_ad_hoc(&s) && owns(s.cwd, root, checkout) do s.project_id = p.id
 }
 
-forget_workspace :: proc(root: string) {
+forget_workspace :: proc(root: string, clear_tree := false) {
 	f := viewport_mac_files()
+	if clear_tree do for fr, i in f.expanded do if fr.root == root {
+		for d in fr.dirs do delete(d)
+		delete(fr.dirs)
+		delete(fr.root)
+		ordered_remove(&f.expanded, i)
+		files_state_gen += 1
+		break
+	}
+	if data, ok := persist.offline_files[root]; ok {
+		delete_key(&persist.offline_files, root)
+		delete(data)
+	}
 	list_remove(&f.missing_folders, root)
 	list_remove(&f.recent_folders, root)
 }
@@ -113,7 +126,7 @@ remember_workspace :: proc(root: string, missing := false) {
 	forget_workspace(root)
 	inject_at(recent, 0, strings.clone(root))
 	if missing do append(&f.missing_folders, strings.clone(root))
-	if len(recent) > RECENT_FOLDERS_MAX do forget_workspace(recent[RECENT_FOLDERS_MAX])
+	if len(recent) > RECENT_FOLDERS_MAX do forget_workspace(recent[RECENT_FOLDERS_MAX], clear_tree = true)
 	assert(len(recent) <= RECENT_FOLDERS_MAX && recent[0] == root)
 }
 
@@ -148,6 +161,7 @@ open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (R
 		if err != "" do return fail(err), false
 		mac := viewport_mac_files()
 		if !mac.standalone && !files_ad_hoc(cur()) do mac.back_session = state.current_session
+		if data, ok := persist.offline_files[root]; ok do restore_offline_files(root, data)
 		remember_workspace(root)
 		files := files_session_of(0, root)
 		focus_session(files != nil ? files.id : 0, caller)
@@ -382,13 +396,13 @@ files_restore_ok :: proc(p: ^Project, path: string) -> bool {
 	rp := fs_real(path)
 	if settings_credential(rp) do return false
 	root := fs_real(p.cwd)
-	return within(rp, root) || within(rp, files_root_for(root))
+	return within(rp, root) || p.id != 0 && within(rp, files_root_for(root))
 }
 
 // One saved Files session back (persist.odin): its project's, with the tabs that still pass
 // files_restore_ok, not started (they open when it is shown). nil = nothing came back.
-files_session_restore :: proc(p: ^Project, tabs: []Restore_Tab) -> ^Open_Session {
-	if p == nil || p.machine != 0 || files_session_of(p.id) != nil || !os.is_dir(p.cwd) do return nil
+files_session_restore :: proc(p: ^Project, tabs: []Restore_Tab, layout: Restore_Layout = {}) -> ^Open_Session {
+	if p == nil || p.machine != 0 || files_session_of(p.id, p.cwd) != nil || !os.is_dir(p.cwd) do return nil
 	keep := make([dynamic]Restore_Tab, context.temp_allocator)
 	for rt in tabs {
 		if rt.kind != .Editor && rt.kind != .Markdown do continue
@@ -396,7 +410,7 @@ files_session_restore :: proc(p: ^Project, tabs: []Restore_Tab) -> ^Open_Session
 	}
 	if len(keep) == 0 do return nil
 	s := Open_Session{id = new_id(), agent = .Files, project_id = p.id, cwd = strings.clone(p.cwd), restored = true}
-	restore_tabs(&s, keep[:])
+	restore_tabs(&s, keep[:], ide_layout = layout)
 	if len(s.tabs) == 0 {
 		session_panes_free(&s)
 		delete(s.tabs)

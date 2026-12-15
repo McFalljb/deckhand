@@ -245,7 +245,6 @@ files_is_open :: proc(path: string) -> bool {
 // Adds or removes rel in root's expanded list; true if it changed. The
 // root moves to the front (most recently used); past FILES_ROOTS_MAX the
 // last one goes, past FILES_EXPANDED_MAX a root's oldest folder.
-@(private = "file")
 files_set_expanded :: proc(root, rel: string, on: bool) -> bool {
 	at := -1
 	for fr, i in state.files.expanded do if fr.root == root do at = i

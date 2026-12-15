@@ -15,6 +15,9 @@ DOC_PROTOCOL :: #load("../docs/PROTOCOL.md", string)
 
 @(test)
 docs_cover_actions_and_commands :: proc(t: ^testing.T) {
+	for label in ([]string{"Folders", "Open in IDE…", "Recent folders", "Add as project", "Remove from recents", "Reveal in Finder"}) {
+		testing.expectf(t, strings.contains(core.ATLAS_GUIDE, fmt.tprintf("**%s**", label)), "docs/GUIDE.md does not mention folder action %q", label)
+	}
 	for a in ACTIONS {
 		testing.expectf(t, strings.contains(core.ATLAS_GUIDE, a.label), "docs/GUIDE.md does not mention action %q (%s)", a.label, a.id)
 		if a.keys != "" do testing.expectf(t, strings.contains(core.ATLAS_GUIDE, a.keys), "docs/GUIDE.md does not list shortcut %s (%s)", a.keys, a.id)

@@ -1299,3 +1299,94 @@ files_cold_dir_async_on_frame_thread :: proc(t: ^testing.T) {
 	rows1 := core.files_rows(dir, web = false)
 	testing.expect_value(t, len(rows1), 2)
 }
+
+// An IDE-only folder owns its documents, not a project or an agent. Going
+// offline for two saves must be indistinguishable from reopening straight away.
+@(test)
+files_workspace_restore :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fsetup()
+	state.projects, state.open_sessions, state.current_session = {}, {}, 0
+	root := fmt.tprintf("%s/Sketch", dir)
+	away := fmt.tprintf("%s/offline", dir)
+	folder := fmt.tprintf("%s/src", root)
+	a, b := fmt.tprintf("%s/a.txt", folder), fmt.tprintf("%s/b.md", root)
+	fwrite(root, "src/a.txt", "a")
+	fwrite(root, "b.md", "# b")
+	me := core.Caller{kind = .UI}
+	for cmd in ([]core.Command{core.Open_Workspace{path = root}, core.Files_Expand{path = folder, expanded = true}, core.Open_File{path = a}, core.Markdown_Open{path = b}}) {
+		r := core.run_command(cmd, me)
+		if !testing.expectf(t, r.ok, "%s: %s", core.command_type(cmd), r.error) do return
+	}
+	s := core.cur()
+	if !testing.expect(t, s != nil && len(s.tabs) == 2) do return
+	r := core.run_command(core.Split_Pane{pane = s.ide.focused_pane, direction = .Down, tab_id = s.tabs[1].id}, me)
+	if !testing.expect(t, r.ok, r.error) do return
+	saved := strings.clone(core.workspace_json(), context.temp_allocator)
+	for offline in ([]bool{false, true}) {
+		data := saved
+		if offline {
+			assert(os.rename(root, away) == nil)
+			for _ in 0 ..< 2 {
+				state^ = {}
+				testing.expect_value(t, core.workspace_restore(data), "")
+				testing.expect(t, len(state.files.missing_folders) == 1 && len(state.open_sessions) == 0)
+				testing.expect(t, !core.run_command(core.Open_Workspace{path = root}, me).ok)
+				data = strings.clone(core.workspace_json(), context.temp_allocator)
+			}
+			assert(os.rename(away, root) == nil)
+		} else {
+			state^ = {}
+			testing.expect_value(t, core.workspace_restore(data), "")
+		}
+		testing.expect(t, core.run_command(core.Open_Workspace{path = root}, me).ok)
+		core.files_workspace_check()
+		s = core.cur()
+		if !testing.expectf(t, core.files_ad_hoc(s) && len(s.tabs) == 2 && len(state.projects) == 0, "restore both documents, offline=%v", offline) do continue
+		et, editor := s.tabs[0].kind.(core.Editor_Tab)
+		mt, markdown := s.tabs[1].kind.(core.Markdown_Tab)
+		testing.expect(t, editor && et.path == a && markdown && mt.path == b)
+		testing.expect(t, len(s.ide.panes) == 2 && s.ide.nodes[s.ide.root].dir == .Down && s.tabs[0].pane != s.tabs[1].pane)
+		testing.expect(t, s.active_tab == s.tabs[1].id && s.ide.focused_pane == s.tabs[1].pane)
+		testing.expect(t, core.files_is_open(folder) && len(state.files.missing_folders) == 0)
+		added := core.run_command(core.Add_Project{cwd = root}, me)
+		testing.expect(t, added.ok && s.project_id == added.created_id && len(state.files.recent_folders) == 0)
+		project := strings.clone(core.workspace_json(), context.temp_allocator)
+		state^ = {}
+		testing.expect_value(t, core.workspace_restore(project), "")
+		testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].ide.panes) == 2 && len(state.open_sessions[0].tabs) == 2)
+	}
+	// An existing workspace has just paths and a project without ide_panes.
+	state^ = {}
+	legacy := fmt.tprintf(`{{"v":1,"files":{{"recent_folders":[%q]}},"projects":[{{"cwd":%q}}],"files_sessions":[{{"project":%q,"tabs":[{{"kind":"editor","path":%q}}]}}]}}`, away, root, root, a)
+	testing.expect_value(t, core.workspace_restore(legacy), "")
+	testing.expect(t, len(state.files.recent_folders) == 1 && len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 1)
+}
+
+@(test)
+files_workspace_forget :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := fsetup()
+	state.projects, state.open_sessions, state.current_session = {}, {}, 0
+	fwrite(root, "src/a.txt", "a")
+	me := core.Caller{kind = .UI}
+	assert(core.run_command(core.Open_Workspace{path = root}, me).ok)
+	assert(core.run_command(core.Files_Expand{path = fmt.tprintf("%s/src", root), expanded = true}, me).ok)
+	r := core.run_command(core.Open_File{path = fmt.tprintf("%s/src/a.txt", root)}, me)
+	if !testing.expect(t, r.ok, r.error) do return
+	e := editor_of(r.created_id)
+	ed_insert(e, "draft")
+	cmd, why := core.parse_command(fmt.tprintf(`{{"type":"forget_workspace","path":%q}}`, root), context.temp_allocator)
+	if !testing.expect_value(t, why, "") do return
+	for caller in ([]core.Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Control}}) {
+		testing.expect(t, !core.run_command(cmd, caller).ok && len(state.files.recent_folders) == 1)
+	}
+	testing.expect(t, core.run_command(cmd, me).ok)
+	testing.expect(t, editor_of(r.created_id) == e && editor_dirty(e) && tb_text(&e.buf, context.temp_allocator) == "drafta")
+	saved := strings.clone(core.workspace_json(), context.temp_allocator)
+	testing.expect(t, !strings.contains(saved, root))
+	state^ = {}
+	testing.expect_value(t, core.workspace_restore(saved), "")
+	testing.expect(t, len(state.files.recent_folders) == 0 && len(state.files.expanded) == 0)
+	testing.expect(t, core.run_command(core.Open_Workspace{path = root}, me).ok && core.cur() == nil)
+}

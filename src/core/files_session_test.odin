@@ -80,6 +80,12 @@ workspace_refusals :: proc(t: ^testing.T) {
 		testing.expectf(t, !r.ok && strings.contains(r.error, c[1]), "%s: expected %s, got %s", c[0], c[1], r.error)
 		testing.expectf(t, state_full_json(&state) == before, "%s changed state", c[0])
 	}
+	// A saved path is not authority, even when it comes with saved tabs.
+	for path in ([]string{home, fmt.tprintf("%s/.ssh", home), pi, account}) {
+		data := fmt.tprintf(`{{"v":1,"files":{{"recent_folders":[%q],"folder_sessions":[{{"folder":%q,"tabs":[{{"kind":"editor","path":%q}}]}}]}}}}`, path, path, file)
+		testing.expect_value(t, workspace_restore(data), "")
+		testing.expectf(t, len(state.files.recent_folders) == 0 && len(state.open_sessions) == 0, "restored refused root: %s", path)
+	}
 }
 
 @(test)

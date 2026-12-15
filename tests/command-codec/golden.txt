@@ -4288,6 +4288,22 @@ Inspect_Comment.c	red	{"type":"inspect_comment","session":5000001296,"component"
 Inspect_Comment.c	var	{"inspect_comment":{"session":5000001296,"component":"https://user:pass@host1297.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1297#frag","provider":"https://user:pass@host1298.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1298#frag","file":"https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag","path":"https://user:pass@host1300.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1300#frag","role":"https://user:pass@host1301.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1301#frag","label":"https://user:pass@host1302.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1302#frag","visible":"https://user:pass@host1303.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1303#frag","props":"https://user:pass@host1304.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1304#frag","client":"https://user:pass@host1305.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1305#frag","width":-3,"height":-3,"text":"https://user:pass@host1308.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1308#frag"}}
 Inspect_Comment.c	dump	Inspect_Comment{session=5000001296, component="https://user:pass@host1297.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1297#frag", provider="https://user:pass@host1298.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1298#frag", file="https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag", path="https://user:pass@host1300.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1300#frag", role="https://user:pass@host1301.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1301#frag", label="https://user:pass@host1302.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1302#frag", visible="https://user:pass@host1303.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1303#frag", props="https://user:pass@host1304.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1304#frag", client="https://user:pass@host1305.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1305#frag", width=-3, height=-3, text="https://user:pass@host1308.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1308#frag"}
 Inspect_Comment.c	p.wire	err missing field width
+Forget_Workspace.zero	log	{"type":"forget_workspace","path":0}
+Forget_Workspace.zero	wire	{"type":"forget_workspace","path":""}
+Forget_Workspace.zero	var	{"forget_workspace":{"path":""}}
+Forget_Workspace.zero	p.log	err path must be a string
+Forget_Workspace.a	log	{"type":"forget_workspace","path":17}
+Forget_Workspace.a	wire	{"type":"forget_workspace","path":"s1299 \"q\\\" \n\t ✓"}
+Forget_Workspace.a	var	{"forget_workspace":{"path":"s1299 \"q\\\" \n\t ✓"}}
+Forget_Workspace.a	p.log	err path must be a string
+Forget_Workspace.b	log	{"type":"forget_workspace","path":26}
+Forget_Workspace.b	wire	{"type":"forget_workspace","path":"user:pw@bare1299.example/x"}
+Forget_Workspace.b	var	{"forget_workspace":{"path":"user:pw@bare1299.example/x"}}
+Forget_Workspace.b	p.log	err path must be a string
+Forget_Workspace.c	log	{"type":"forget_workspace","path":119}
+Forget_Workspace.c	wire	{"type":"forget_workspace","path":"https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag"}
+Forget_Workspace.c	var	{"forget_workspace":{"path":"https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag"}}
+Forget_Workspace.c	p.log	err path must be a string
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	0b05d19f01826996 21
@@ -4437,6 +4453,7 @@ doc_undo	parse.digest	cb725c8ff71ffd3a 21
 doc_redo	parse.digest	54e2ef0dbe13ad5a 21
 doc_close	parse.digest	44ba55f312566c5e 41
 doc_recover	parse.digest	c7cab3a2ae478abe 31
+forget_workspace	parse.digest	fc8c3221d9e0a2af 21
 open_workspace	parse.digest	b9b5f67891556db7 21
 set_left_tab	parse.digest	c3e3fce6852ef61d 31
 files_expand	parse.digest	6c560c1325b2387d 31

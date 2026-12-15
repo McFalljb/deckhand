@@ -223,7 +223,7 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 // checks, notifications), a mod's prompt and the browser bars: this Mac's user's.
 @(private = "file")
 AM_USER_HERE := [?]string {
-	"set_confirm_policy", "set_pi_path", "set_home_dir", "set_folder", "job_save", "open_workspace",
+	"set_confirm_policy", "set_pi_path", "set_home_dir", "set_folder", "job_save", "open_workspace", "forget_workspace",
 	"add_claude_account", "set_claude_account_default", "add_antigravity_account", "set_antigravity_account_default",
 	"holder_replace", "set_update_check", "set_notify", "mod_ui_prompt_reply",
 	"browser_permission", "browser_dialog", "browser_upload_answer", "browser_popup", "browser_download", "browser_external", "browser_agent_take_over",
@@ -242,6 +242,7 @@ user_here_refused_changes_nothing :: proc(t: ^testing.T) {
 		Set_Home_Dir{path = dir},
 		Set_Folder{kind = .Jobs, path = dir},
 		Open_Workspace{path = dir},
+		Forget_Workspace{path = dir},
 		Job_Save{path = fmt.tprintf("%s/job.md", dir), text = "---\nname: x\n---\n"},
 		Add_Claude_Account{dir = dir, harness = .Claude},
 		Set_Claude_Account_Default{account = dir, harness = .Claude},

@@ -644,6 +644,7 @@ Open_File.session
 Open_Session_Cmd.pi_session_id
 Open_Session_Cmd.project_id
 Open_Workspace.path
+Forget_Workspace.path
 Panel_Action.action
 Panel_Action.confirm
 Panel_Action.panel

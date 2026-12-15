@@ -26,6 +26,7 @@ WORKSPACE_MAX :: 4 * 1024 * 1024 // bigger is not ours: treated as corrupt
 SAVE_DELAY :: time.Second
 
 Persist :: struct {
+	offline_files: map[string]string, // missing recent folder → deferred IDE snapshot, never a filesystem grant
 	path:          string, // "" = persistence off
 	gen:           u64, // bumped by commands that change saved data (persist_on_event)
 	saved_gen:     u64, // gen at the last save check
@@ -532,6 +533,7 @@ workspace_json :: proc() -> string {
 		if len(mac.files.recent_folders) > 0 {
 			k(&w, "recent_folders")
 			write_strings(&w.b, mac.files.recent_folders[:])
+			write_files_sessions(&w, standalone = true)
 		}
 		if mac.files.hide_ignored do kb(&w, "hide_ignored", true)
 		close_obj(&w)
@@ -870,6 +872,8 @@ workspace_restore :: proc(text: string) -> string {
 	ver, has_v := root["v"].(json.Integer)
 	if !has_v do return "no version"
 	if ver != WORKSPACE_VERSION do return fmt.tprintf("unknown version %d (Deckhand reads %d)", ver, WORKSPACE_VERSION)
+	for _, data in persist.offline_files do delete(data)
+	clear(&persist.offline_files)
 	delete(held_holder)
 	held_holder = ""
 	if hs, hok := root["holder"].(json.String); hok && len(hs) <= 64 do held_holder = strings.clone(string(hs)) // the held ids' holder (holder_adopt_all)
@@ -1241,6 +1245,7 @@ workspace_restore :: proc(text: string) -> string {
 			root, why := workspace_path(real, kind)
 			if (why == "" || why == WORKSPACE_MISSING) && file_project(root) == nil do remember_workspace(root, missing = why == WORKSPACE_MISSING)
 		}
+		read_folder_sessions(fo)
 		if b, bok := fo["hide_ignored"].(json.Boolean); bok do run(Set_Files_Hide_Ignored{hide = bool(b)})
 		// first the checkouts the trees show (worktrees: their folders become tree roots); gone ones are dropped
 		checkouts, _ := fo["checkouts"].(json.Array)
@@ -1257,7 +1262,14 @@ workspace_restore :: proc(text: string) -> string {
 			dirs, _ := ro["dirs"].(json.Array)
 			if !strings.has_prefix(r, "/") do continue
 			for dv in dirs do if d, dok := dv.(json.String); dok && d != "" && !strings.has_prefix(d, "/") {
-				run(Files_Expand{path = strings.concatenate({r, "/", d}, context.temp_allocator), expanded = true})
+				path := strings.concatenate({r, "/", d}, context.temp_allocator)
+				// A recent folder isn't a filesystem grant. Restore its relative
+				// tree state without making it current or adding it to fs_roots.
+				if list_index(state.files.recent_folders[:], string(r)) >= 0 {
+					clean, _ := filepath.clean(string(d), context.temp_allocator)
+					if clean != d || clean == "." || clean == ".." || strings.has_prefix(clean, "../") || fs_in_git(clean) do continue
+					if list_index(state.files.missing_folders[:], string(r)) >= 0 || path_kind(path) == .Dir do files_set_expanded(string(r), clean, true)
+				} else do run(Files_Expand{path = path, expanded = true})
 			}
 		}
 	}
@@ -1519,62 +1531,85 @@ sb_group :: proc(c: Set_Bell, g: Bell_Group) -> Maybe(bool) {
 	return nil
 }
 
-// The projects' Files sessions (files_session.odin), by project folder: their file tabs (a file
-// view's or Markdown tab's path) and which one was active; "current" when one was on screen. Its
-// own key, so an older Deckhand (which reads open_sessions only) leaves them out and keeps the rest.
+// Separate arrays keep standalone roots out of the project lookup and its
+// restore budget. Both layouts index only the document tabs actually saved.
 @(private = "file")
-write_files_sessions :: proc(w: ^W) {
+write_files_sessions :: proc(w: ^W, standalone := false) {
+	mac := viewport_mac_files()
 	n := 0
-	for &s in state.open_sessions {
-		if s.agent != .Files || s.machine != 0 do continue
-		p := find_project(s.project_id)
-		if p == nil do continue
-		paths := 0
-		for tab in s.tabs {
-			if et, is := tab.kind.(Editor_Tab); is && et.view == .File do paths += 1
-			if _, is := tab.kind.(Markdown_Tab); is do paths += 1
-		}
-		if paths == 0 do continue
+	begin :: proc(w: ^W, standalone: bool, n: int) {
 		if n == 0 {
-			strings.write_string(&w.b, ",\n")
-			w.first = true
-			k(w, "files_sessions")
+			if !standalone {
+				strings.write_string(&w.b, ",\n")
+				w.first = true
+			}
+			k(w, standalone ? "folder_sessions" : "files_sessions")
 			strings.write_byte(&w.b, '[')
 		} else do strings.write_string(&w.b, ",\n")
+	}
+	for &source in state.open_sessions {
+		if source.agent != .Files || source.machine != 0 || files_ad_hoc(&source) != standalone do continue
+		root := source.cwd
+		if standalone {
+			if list_index(mac.recent_folders[:], root) < 0 do continue
+		} else {
+			p := find_project(source.project_id)
+			if p == nil do continue
+			root = p.cwd
+		}
+		s := source
+		s.tabs = make([dynamic]Tab, context.temp_allocator)
+		for tab in source.tabs {
+			if len(s.tabs) >= FILES_TABS_MAX do break
+			#partial switch t in tab.kind {
+			case Editor_Tab:   if t.view == .File && t.path != "" do append(&s.tabs, tab)
+			case Markdown_Tab: if t.path != "" do append(&s.tabs, tab)
+			}
+		}
+		if len(s.tabs) == 0 do continue
+		begin(w, standalone, n)
 		n += 1
 		open_obj(w)
-		ks(w, "project", p.cwd)
-		k(w, "tabs")
-		strings.write_byte(&w.b, '[')
-		active, j := 0, 0
-		for tab in s.tabs {
-			path, kind := "", ""
-			if et, is := tab.kind.(Editor_Tab); is && et.view == .File do path, kind = et.path, "editor"
-			if mt, is := tab.kind.(Markdown_Tab); is do path, kind = mt.path, "markdown"
-			if path == "" do continue
-			if j > 0 do strings.write_byte(&w.b, ',')
-			if tab.id == tree_active(&s.ide) do active = j
-			j += 1
-			open_obj(w)
-			ks(w, "kind", kind)
-			ks(w, "path", path)
-			close_obj(w)
-		}
-		strings.write_byte(&w.b, ']')
+		ks(w, standalone ? "folder" : "project", root)
+		write_session_tabs(w, &s)
+		active := 0
+		for tab, i in s.tabs do if tab.id == tree_active(&s.ide) do active = i
 		ki(w, "active_tab", active)
-		if s.id == state.current_session || (state.current_session == 0 && s.id == state.shown_before) do kb(w, "current", true)
+		if len(s.ide.panes) > 1 do write_panes(w, &s, &s.ide, "ide_panes")
+		if !standalone && (s.id == state.current_session || (state.current_session == 0 && s.id == state.shown_before)) do kb(w, "current", true)
 		close_obj(w)
+	}
+	if standalone do for path in mac.missing_folders do if data, ok := persist.offline_files[path]; ok {
+		begin(w, standalone, n)
+		n += 1
+		strings.write_string(&w.b, data)
 	}
 	if n > 0 do strings.write_byte(&w.b, ']')
 }
 
-// The saved Files sessions back: a project that is not listed (removed, or its folder renamed) or
-// gone is skipped, and so is each file the open rules refuse now (files_restore_ok); one with no
-// file left does not come back. Never anything else of the workspace.
+@(private = "file")
+read_file_tabs :: proc(o: json.Object, tabs: ^[dynamic]Restore_Tab, active := true) -> Restore_Layout {
+	want, _ := o["active_tab"].(json.Integer)
+	saved, _ := o["tabs"].(json.Array)
+	layout, pane, shown := panes_parse(o["ide_panes"], min(len(saved), FILES_TABS_MAX))
+	for tv, j in saved {
+		if j >= FILES_TABS_MAX || len(tabs) >= FILES_TABS_MAX do break
+		to, tok := tv.(json.Object)
+		if !tok do continue
+		kind, _ := to["kind"].(json.String)
+		path, _ := to["path"].(json.String)
+		if !strings.has_prefix(path, "/") || (kind != "editor" && kind != "markdown") do continue
+		tab := Restore_Tab{kind = kind == "editor" ? .Editor : .Markdown, cwd = string(path), active = active && i64(j) == i64(want)}
+		if active do tab.pane, tab.pane_active = known(pane[j]), shown[j]
+		append(tabs, tab)
+	}
+	return layout
+}
+
+// Multiple folders promoted into one project share a single restored session.
 @(private = "file")
 read_files_sessions :: proc(root: json.Object, has_current: bool) {
-	// Multiple folders promoted into one project share a single restored session.
-	Group :: struct {project: ^Project, tabs: [dynamic]Restore_Tab, current: bool}
+	Group :: struct {project: ^Project, tabs: [dynamic]Restore_Tab, current: bool, layout: Restore_Layout}
 	groups := make([dynamic]Group, context.temp_allocator)
 	list, _ := root["files_sessions"].(json.Array)
 	for v, i in list {
@@ -1585,8 +1620,6 @@ read_files_sessions :: proc(root: json.Object, has_current: bool) {
 		if !strings.has_prefix(pcwd, "/") do continue
 		p := project_by_cwd(string(pcwd))
 		if p == nil do continue
-		want, _ := o["active_tab"].(json.Integer)
-		saved, _ := o["tabs"].(json.Array)
 		group: ^Group
 		for &g in groups do if g.project == p do group = &g
 		if group == nil {
@@ -1596,21 +1629,44 @@ read_files_sessions :: proc(root: json.Object, has_current: bool) {
 		current, _ := o["current"].(json.Boolean)
 		active := len(group.tabs) == 0 || current
 		if current do group.current = true
-		for tv, j in saved {
-			if j >= FILES_TABS_MAX || len(group.tabs) >= FILES_TABS_MAX do break
-			to, tok := tv.(json.Object)
-			if !tok do continue
-			kind, _ := to["kind"].(json.String)
-			path, _ := to["path"].(json.String)
-			if !strings.has_prefix(path, "/") do continue
-			switch kind {
-			case "editor":   append(&group.tabs, Restore_Tab{kind = .Editor, cwd = string(path), active = active && i64(j) == i64(want)})
-			case "markdown": append(&group.tabs, Restore_Tab{kind = .Markdown, cwd = string(path), active = active && i64(j) == i64(want)})
-			}
-		}
+		layout := read_file_tabs(o, &group.tabs, active)
+		if active do group.layout = layout
 	}
 	for g in groups {
-		s := files_session_restore(g.project, g.tabs[:])
+		s := files_session_restore(g.project, g.tabs[:], g.layout)
 		if s != nil && g.current && !has_current do persist.focus_tab = s.active_tab
 	}
+}
+
+// Only roots admitted by workspace_path during recent-folder restore qualify.
+// Keep a disconnected volume's bounded snapshot off the live session list;
+// its documents must pass the same file checks when it comes back.
+@(private = "file")
+read_folder_sessions :: proc(fo: json.Object) {
+	list, _ := fo["folder_sessions"].(json.Array)
+	for v in list[:min(len(list), RECENT_FOLDERS_MAX)] {
+		o, ok := v.(json.Object)
+		if !ok do continue
+		path, _ := o["folder"].(json.String)
+		i := list_index(state.files.recent_folders[:], string(path))
+		if i < 0 do continue
+		root := state.files.recent_folders[i]
+		if list_index(state.files.missing_folders[:], root) >= 0 {
+			tabs, _ := o["tabs"].(json.Array)
+			if len(tabs) > FILES_TABS_MAX || root in persist.offline_files do continue
+			if data, err := json.marshal(o, {sort_maps_by_key = true}); err == nil do persist.offline_files[root] = string(data)
+		} else do restore_folder_files(root, o)
+	}
+}
+
+restore_offline_files :: proc(root, data: string) {
+	v, err := jg.parse_string(data, .JSON, true, context.temp_allocator)
+	if o, ok := v.(json.Object); err == nil && ok do restore_folder_files(root, o)
+}
+
+@(private = "file")
+restore_folder_files :: proc(root: string, o: json.Object) {
+	tabs := make([dynamic]Restore_Tab, context.temp_allocator)
+	layout := read_file_tabs(o, &tabs)
+	files_session_restore(&Project{cwd = root}, tabs[:], layout)
 }

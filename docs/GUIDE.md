@@ -2607,7 +2607,9 @@ leaves the files alone. If a source changes, preview it again.
   palette). Pick a skill, Crew profile, prompt or extension. Under **Where it applies**,
   check the projects you want and choose **Save projects**. Search for any project by name.
   **All projects** turns on the library default, including for future projects. **Only the
-  projects I choose** turns it off. Changing the default asks first; explicit choices stay.
+  projects I choose** turns it off. Changing the default asks first. Projects you turned
+  on will follow the new **All projects** default. Returning a switch to the library default
+  clears that project’s choice, except when overriding a setup template.
 - **From a project:** open **Tools**, or **Project settings → Instructions & tools** below
   **Session defaults**. Turn a tool on or off here, or choose **Add from library…** to turn
   several on together. **… → Use library default** removes this project’s choice. **Where
@@ -2616,9 +2618,12 @@ leaves the files alone. If a source changes, preview it again.
 A batch is one change (`catalog_set_activations`); **Undo** reverses it (`ledger_undo`).
 **Existing Off choices now take effect** when you start a new agent, including choices
 from setup templates and Dry Docks. pi, Claude Code, Codex and Copilot use project choices.
-Standalone Antigravity uses the same library defaults in every project. Check **Compare projects** before starting work. It
+Standalone Antigravity uses the same library defaults in every project. **Filter** by harness
+or by **Library**, **Project only**, **Off by default** or **Set differently in a project**.
+In project tools, **Show** also offers **On here** and **Off here**.
+Check **Compare projects** before starting work. It
 opens with **Only differences** selected; you can filter **Projects**, **Dry Docks** or
-**Overrides**, trace one item, or select a cell to edit its project. The command palette’s
+**Overrides**, trace one item, or select a cell to edit a registered project. The command palette’s
 **Compare projects’ tools** opens the same comparison. On a phone, pick an item instead
 of scrolling a wide table. **Why is it on?** shows the steps that determined the result.
 

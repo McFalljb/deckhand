@@ -718,7 +718,7 @@ w10_tool_library :: proc(t: ^testing.T) {
 	press(t, &h, 0, first_key(tr, "show"), "filter")
 	press(t, &h, 0, first_key(tr, "filter:All"), "show all")
 	press(t, &h, 0, first_key(tr, "switch:extension:guardrails"), "add", "toggle")
-	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"1/extension:guardrails=on"`))
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"1/extension:guardrails=inherit"`))
 	press(t, &h, 0, first_key(tr, "options:skill:review"), "select review")
 	press(t, &h, 0, find_in(tr, "actions", "inherit"), "inherit")
 	testing.expect(t, effect_has(&h, `"1/skill:review=inherit"`))
@@ -758,7 +758,7 @@ w10_tool_library :: proc(t: ^testing.T) {
 	testing.expect(t, !effect_has(&h, `"action":"catalog_set_activations"`), "wait for confirmation")
 	press(t, &h, 0, find_in(tr, "global-confirm", "apply"), "confirm")
 	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"0/prompt:fix=on"`), "a global default")
-	// a harness filter: what that harness can turn on (claude: skills only of these)
+	// a harness filter: what that harness can receive (claude: skills only of these)
 	press(t, &h, 0, first_key(tr, "show"), "filters")
 	press(t, &h, 0, find_in(&h.profiles[0].tree, "harnesses", "harness:claude"), "harness")
 	tr = &h.profiles[0].tree
@@ -1007,6 +1007,7 @@ w10_tool_library_native_controls :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(e, `"name":"guardrails"`) && strings.contains(e, `"on":true`) && effect_of(&h, "catalog_set_activations") == "", "set_pi_extension: %v", h.effects[:])
 	press(t, &h, 0, first_key(tr, "tool:prompt:fix"), "prompt")
 	press(t, &h, 0, first_key(tr, "all-projects"), "default")
+	testing.expect(t, has(texts_in(tr, "global-confirm", "impact"), "Projects you turned on will follow the default. New projects will start with this tool on."))
 	press(t, &h, 0, find_in(tr, "global-confirm", "apply"), "confirm")
 	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"0/prompt:fix=on"`), "a catalog global")
 }
@@ -1051,18 +1052,18 @@ workspace_inventory_management :: proc(t: ^testing.T) {
 	w10_view(&h, "status", `{"left_tab":"inventory"}`)
 	tr := &h.profiles[0].tree
 	testing.expect(t, .Wrap not_in tr.nodes[find_in(tr, "overview", "head")].flags, "inventory toolbar centers its title as one row")
-	for key in ([]string{"project:2", "choose", "choice:skill:review", "filter:Overrides"}) {
+	for key in ([]string{"ws:2", "choose", "choice:skill:review", "filter:Overrides"}) {
 		press(t, &h, 0, first_key(tr, key), key)
 	}
-	testing.expect(t, .Selected in tr.nodes[first_key(tr, "project:2")].flags, "picked project survives filtering")
-	label := tr.nodes[first_key(tr, "project:2")]
+	testing.expect(t, .Selected in tr.nodes[first_key(tr, "ws:2")].flags, "picked project survives filtering")
+	label := tr.nodes[first_key(tr, "ws:2")]
 	cell := find_in(tr, "row:skill:review", "ws:2")
 	testing.expect(t, label.layout.w.v > 0 && label.layout.w.v == tr.nodes[cell].layout.w.v && label.layout.justify == tr.nodes[cell].layout.justify, "matching project column")
 	press(t, &h, 0, cell, "inspect harbor")
-	testing.expect(t, first_key(tr, "project:1") == 0 && first_key(tr, "project:2") != 0, "cell pins only harbor")
-	press(t, &h, 0, first_key(tr, "project:2"), "turn on for harbor")
+	testing.expect(t, first_key(tr, "ws:1") == 0 && first_key(tr, "ws:2") != 0, "cell pins only harbor")
+	press(t, &h, 0, first_key(tr, "ws:2"), "turn on for harbor")
 	press(t, &h, 0, first_key(tr, "save-projects"), "save")
-	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"changes":["2/skill:review=on"]`), "only the selected workspace")
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activations"`, `"changes":["2/skill:review=inherit"]`), "only the selected workspace")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 
@@ -1163,12 +1164,13 @@ w10_tools_many_projects :: proc(t: ^testing.T) {
 			w10_view(&h, "window", strings.concatenate({`{"last_result":{"seq":1,"command":"skill_list","ok":true,"data":{"edit":{"name":"check","path":"/skills/check/SKILL.md","version":3,"hash":"original","description":"Test","text":"Steps","harnesses":[],"projects":["/repo-1","/repo-2"],"project_roots":{`, strings.to_string(roots), `}}}}}`}, context.temp_allocator))
 			press(t, &h, 0, first_key(tr, "sharing"), "sharing")
 		} else do w10_view(&h, "status", `{"left_tab":"inventory"}`)
-		if !testing.expectf(t, first_key(tr, "project:1") != 0 && first_key(tr, "project:1600") == 0 && len(h.diags) == 0, "%s must page 1600 projects: %v", component, h.diags[:]) do continue
+		prefix := sharing ? "project:" : "ws:"
+		if !testing.expectf(t, first_key(tr, fmt.tprintf("%s1", prefix)) != 0 && first_key(tr, fmt.tprintf("%s1600", prefix)) == 0 && len(h.diags) == 0, "%s must page 1600 projects: %v", component, h.diags[:]) do continue
 		press(t, &h, 0, first_key(tr, "projects-last"), "last page")
-		press(t, &h, 0, first_key(tr, "project:1600"), "last project")
+		press(t, &h, 0, first_key(tr, fmt.tprintf("%s1600", prefix)), "last project")
 		search := sharing ? "project-search" : "tool_search"
 		press(t, &h, 0, first_key(tr, search), "search all", "change", `{"value":"Harbor 812"}`)
-		testing.expect(t, first_key(tr, "project:812") != 0 && first_key(tr, "project:1600") == 0, "narrowing resets pagination")
+		testing.expect(t, first_key(tr, fmt.tprintf("%s812", prefix)) != 0 && first_key(tr, fmt.tprintf("%s1600", prefix)) == 0, "narrowing resets pagination")
 		press(t, &h, 0, first_key(tr, search), "clear", "change", `{"value":""}`)
 		if sharing {
 			testing.expect(t, .Selected in tr.nodes[first_key(tr, "project:1600")].flags, "last selection remains pinned after search")
@@ -1211,7 +1213,7 @@ w10_customization_authority :: proc(t: ^testing.T) {
 		if web {
 			testing.expect(t, has(texts_in(tr, "deckhand.agent_setup", "here"), "At your Mac · Studio"))
 			w10_view(&h, "status", `{"focus_widget":"settings_tools","host_name":"Studio"}`)
-			for key in ([]string{"all-projects", "chosen-projects", "project:1", "project:2", "target-harness:pi", "more", "lock"}) {
+			for key in ([]string{"all-projects", "chosen-projects", "ws:1", "ws:2", "target-harness:pi", "more", "lock"}) {
 				i := find_in(tr, "detail", key)
 				testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s", key)
 			}

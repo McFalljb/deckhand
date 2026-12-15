@@ -512,7 +512,7 @@ ui_supervisor_browser_intent :: proc(t: ^testing.T) {
 	end, attached := core_attach_window(proc() {})
 	if !testing.expect(t, attached) do return
 	defer core_detach_window()
-	window_link_for_test().web = true
+	viewport_test_device("first")
 	defer uist_free()
 	if !uist_start(t, #directory + "/../../build/deckhand-ui-host") do return
 	defer ui_supervisor_stop()
@@ -542,12 +542,20 @@ ui_supervisor_browser_intent :: proc(t: ^testing.T) {
 	}
 	uist_send(t, end, `{"type":"ui.unsubscribe"}`)
 	testing.expect_value(t, len(ui_sup.events), 0)
-	// Even after an explicit unsubscribe the lingering host contains private state.
+	// A new link from the same device keeps the host, another device must not.
 	starts := ui_sup.starts
 	window_link_for_test().serial += 1
 	uist_send(t, end, sub)
 	uist_read_full(t, end)
+	testing.expect_value(t, ui_sup.starts, starts)
+	uist_send(t, end, `{"type":"ui.unsubscribe"}`)
+	viewport_test_device("second")
+	window_link_for_test().serial += 1
+	uist_send(t, end, sub)
+	uist_read_full(t, end)
 	testing.expect_value(t, ui_sup.starts, starts + 1)
+	window_link_web_revoked("second")
+	testing.expect(t, !ui_supervisor_running(), "revoke drops private drafts")
 }
 
 // Press a component from a real user file or approved mod in the host's package.
@@ -697,17 +705,20 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	end, attached := core_attach_window(proc() {})
 	if !testing.expect(t, attached) do return
 	defer core_detach_window()
-	window_link_for_test().web = true
+	viewport_test_device("again")
+	ui_sup.owner = web_device_key("again")
 	ui_sup.subscribers[strings.clone(ui_supervisor_client_id())] = true
 	// An id-less, unfollowed request has no finished message to clean up its entry.
 	l := window_link_for_test()
 	sock: cw.Sock_Transport
 	l.sock = &sock
 	link_web_result("fs_copy", {pending = true}, 31)
-	testing.expect_value(t, len(l.web_results), 0)
+	testing.expect_value(t, len(ui_sup.web_results), 0)
 	l.following[32] = false
 	link_web_result("fs_copy", {pending = true}, 32)
-	testing.expect_value(t, l.web_results[32].name, "fs_copy")
+	testing.expect_value(t, ui_sup.web_results[32].name, "fs_copy")
+	l.following[33] = false
+	link_web_result("job_create", {pending = true}, 33, save_serial = 44)
 	l.sock = nil
 	msg := `{"type":"command","id":"w","now":true,"command":{"type":"changes_commit","tab_id":999,"message":"not for Lua"}}`
 	uist_send(t, end, msg)
@@ -726,7 +737,7 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"changes_commit","ok":false`), "failed draft on overflow/refusal: %s", provider)
 		clear(&ui_sup.wbuf)
 	}
-	append(&state.pending_confirmations, Pending_Confirmation{command = Delete_Path{path = "/unused"}, caller = {kind = .UI, web = true}, token = "fixture"})
+	append(&state.pending_confirmations, Pending_Confirmation{command = Delete_Path{path = "/unused"}, caller = {kind = .UI, web = true, web_device = viewport_live}, token = "fixture"})
 	uist_send(t, end, window_msg_command(Cancel_Confirmation{token = "fixture"}, "cancel", now = true))
 	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"delete_path","ok":false`) && !strings.contains(string(ui_sup.wbuf[:]), "fixture"), "dismissed")
 	clear(&ui_sup.wbuf)
@@ -748,6 +759,20 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	ui_supervisor_chat_tick()
 	ui_supervisor_chat_tick()
 	testing.expect_value(t, strings.count(string(ui_sup.wbuf[:]), `"command":"search_chats"`), 1)
+	// A late result and a due timer belong to the first device, even if the
+	// next viewer has Chats open too. Neither may use the next viewer's focus.
+	l.following[34] = false
+	link_web_result("search_chats", {pending = true}, 34)
+	chat_search_delay(&ui_sup.chat_timer, {project_id = 999, serial = 11, query = term})
+	ui_sup.chat_timer.at._nsec -= i64(250 * time.Millisecond)
+	viewport_test_device("other")
+	state.focus_widget = "picker:chats"
+	before := ui_sup.web_result_seq
+	window_link_finished(Finished_Event{request_id = 34, result = {ok = true, data = `{"serial":10,"hits":[]}`}})
+	testing.expect_value(t, ui_sup.web_result_seq, before)
+	ui_supervisor_chat_tick()
+	testing.expect_value(t, ui_sup.chat_timer.cmd.query, term)
+	viewport_test_device("again")
 	// Closing Chats cancels the timer and keeps late replies from replacing
 	// the next screen's last_result, even when the query has already started.
 	chat_search_delay(&ui_sup.chat_timer, {project_id = 999, serial = 11, query = term})
@@ -757,9 +782,9 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	ui_supervisor_chat_tick()
 	testing.expect(t, ui_sup.chat_timer.cmd.query == "" && ui_sup.effects_refused == refused, "no search after leaving Chats")
 	link_web_result("find_files", {ok = true}, 0)
-	seq := l.web_result_seq
+	seq := ui_sup.web_result_seq
 	link_web_result("search_chats", {ok = true, data = `{"serial":11,"hits":[]}`}, 0)
-	testing.expect_value(t, l.web_result_seq, seq)
+	testing.expect_value(t, ui_sup.web_result_seq, seq)
 	clear(&ui_sup.wbuf)
 	// Only an originating preset, not a field in a browser's command or
 	// effect, can acknowledge the waiting Create.
@@ -803,6 +828,20 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	window_link_for_test().serial += 1
 	uist_send(t, end, msg)
 	testing.expect_value(t, len(ui_sup.wbuf), 0)
+	// A completion while the device is away must still release its draft.
+	core_detach_window()
+	ui_supervisor_link_check()
+	window_link_finished(Finished_Event{request_id = 33, result = fail("save failed")})
+	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"save_serial":44`), "a parked job draft receives its own save outcome")
+	window_link_finished(Finished_Event{request_id = 32, result = fail("copy failed")})
+	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"fs_copy","ok":false`), "completion while detached")
+	clear(&ui_sup.wbuf)
+	_, again := core_attach_window(proc() {})
+	assert(again)
+	viewport_test_device("again")
+	ui_sup.subscribers[strings.clone(ui_supervisor_client_id())] = true
+	link_web_result("changes_commit", fail("retry"), 0)
+	testing.expect(t, !strings.contains(string(ui_sup.wbuf[:]), `"seq":1,`) && strings.contains(string(ui_sup.wbuf[:]), `"command":"changes_commit"`), "sequence survives reconnect")
 }
 
 // The web file tree uses an opaque checkout id, never an absolute path. Even a

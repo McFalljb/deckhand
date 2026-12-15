@@ -4129,6 +4129,8 @@ or search text. Only the Mac's layout is saved on disk. Taking the view back res
 layout. Each device remembers its Project Settings tab and which tabs to return to in Session
 and IDE. The selected project, session, open tabs, pane splits and documents stay shared.
 A folder opened without adding a project stays at the Mac.
+A brief disconnect (under 60 seconds) keeps your forms and drafts if no other browser
+takes over. Unpairing removes the device’s view and drafts.
 
 A browser draws the same Lua interface as the window ([The window](#the-window)), composed by the
 core: The Bridge and the session list, the work column (Sessions · IDE · Jobs · Tools), the

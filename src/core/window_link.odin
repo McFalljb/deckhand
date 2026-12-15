@@ -132,8 +132,6 @@ Window_Link :: struct {
 	tab_facts:  map[u64]Tab_Facts,
 	next_ask:   u64,
 	asking:     [dynamic]Link_Ask, // requests waiting for their reply (nested: one inside another's answer)
-	web_result_seq: u64,
-	web_results: map[u64]Web_Outcome, // pending request -> outcome owned by this link
 	following:  map[u64]bool, // over core.sock: its commands answered pending, true: send finished; false: toast an intent failure
 	hub:        bool, // another machine's core, not a window (window_sock.odin's hub door; §10.4 M6-A)
 	hub_from:   string, // heap: that machine's name
@@ -248,7 +246,6 @@ core_detach_window :: proc(keep_transport := false) {
 	gone_following := make([dynamic]u64, 0, len(link.following), context.temp_allocator)
 	for req_id in link.following do append(&gone_following, req_id)
 	delete(link.following)
-	delete(link.web_results)
 	state_sent_free(&link.sent)
 	if link.sock != nil {
 		cw.sock_flush(link.sock) // what is queued (a last toast) goes if the socket takes it now
@@ -1000,13 +997,15 @@ link_follow :: proc(r: Result, request_id: u64, send_finished := true) {
 // {"type":"finished","request_id":N,"result":{...}}. Main thread.
 window_link_finished :: proc(ev: Event) {
 	f, ok := ev.(Finished_Event)
-	if !ok || link == nil || link.sock == nil do return
+	if !ok do return
+	// Completion belongs to the retained VM even between two links from its device.
+	if outcome, pending := ui_sup.web_results[f.request_id]; pending {
+		delete_key(&ui_sup.web_results, f.request_id)
+		link_web_result(outcome.name, f.result, 0, save_serial = outcome.save_serial, followed = true)
+	}
+	if link == nil || link.sock == nil do return
 	send_finished := link.following[f.request_id]
 	if _, had := delete_key(&link.following, f.request_id); !had do return
-	if outcome, pending := link.web_results[f.request_id]; pending {
-		delete_key(&link.web_results, f.request_id)
-		link_web_result(outcome.name, f.result, 0, save_serial = outcome.save_serial)
-	}
 	if !send_finished {
 		link_effect_result(f.result)
 		return
@@ -1283,12 +1282,12 @@ link_web_command :: proc(raw: string) -> (Command, string) {
 
 @(private)
 ui_supervisor_chat_tick :: proc() {
-	if !chat_search_due(&ui_sup.chat_timer) || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
+	if !chat_search_due(&ui_sup.chat_timer) || ui_sup.owner != viewport_live || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
 	if state.focus_widget != "picker:chats" {
 		chat_search_delay(&ui_sup.chat_timer)
 		return
 	}
-	for _, outcome in link.web_results do if outcome.name == "search_chats" do return
+	for _, outcome in ui_sup.web_results do if outcome.name == "search_chats" do return
 	cmd := chat_search_take(&ui_sup.chat_timer)
 	link_run(cmd, link_command_caller(nil), "", true, "", effect = true)
 }
@@ -1299,9 +1298,12 @@ Web_Outcome :: struct {name: string, save_serial: u64}
 // Mirror only outcomes consumed by the bundled web controls. Never send a confirmation,
 // arbitrary Result.data, or the native window selector to the headless host.
 @(private)
-link_web_result :: proc(name: string, r: Result, request: u64, query := "", save_serial := u64(0)) {
-	if !ui_supervisor_running() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
-	if name == "search_chats" && state.focus_widget != "picker:chats" do return
+link_web_result :: proc(name: string, r: Result, request: u64, query := "", save_serial := u64(0), followed := false) {
+	if !ui_supervisor_running() do return
+	attached := ui_sup.owner == viewport_live && window_link_web() && ui_supervisor_client_id() in ui_sup.subscribers
+	if !attached && !followed do return
+	// Unlike a saved draft, Chats results require the owner’s live picker.
+	if name == "search_chats" && (!attached || state.focus_widget != "picker:chats") do return
 	switch name {
 	case "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
@@ -1319,15 +1321,15 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	if r.pending {
 		// link_follow owns the lifetime. An id-less command is not followed.
 		if request in link.following {
-			if link.web_results == nil do link.web_results = make(map[u64]Web_Outcome, runtime.heap_allocator())
-			link.web_results[request] = {name, save_serial}
+			if ui_sup.web_results == nil do ui_sup.web_results = make(map[u64]Web_Outcome, runtime.heap_allocator())
+			ui_sup.web_results[request] = {name, save_serial}
 		}
 		return
 	}
 	if r.error == "needs_confirmation" do return
-	link.web_result_seq += 1
+	ui_sup.web_result_seq += 1
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, link.web_result_seq, name, r.ok)
+	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, ui_sup.web_result_seq, name, r.ok)
 	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
 	if name == "job_create" && save_serial != 0 do fmt.sbprintf(&b, `,"save_serial":%d`, save_serial)
 	if name == "job_runs" && r.ok {
@@ -1390,7 +1392,7 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 			strings.write_string(&b, `]}`)
 		}
 	}
-	if name == "delete_path" && r.ok {
+	if attached && name == "delete_path" && r.ok {
 		// Only a single-item undo for this checkout, never a Trash path or raw data.
 		deleted: struct {trashed: int, restore: []struct {path, id: string}}
 		root := ui_web_files_root()
@@ -1698,6 +1700,7 @@ window_link_web_device :: proc() -> string {return link != nil && link.web ? lin
 window_link_web_revoked :: proc(device: string) {
 	key := web_device_key(device)
 	defer viewport_drop(key)
+	if key != 0 && key == ui_sup.owner do ui_supervisor_stop()
 	if link == nil || !link.web || link.web_device != device do return
 	link_send(fmt.tprintf(`{{"v":%d,"type":"web.revoked"}}`, PROTOCOL_VERSION))
 	log_ln("Deckhand: a revoked browser's link is let go:", link_who())

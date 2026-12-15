@@ -123,7 +123,9 @@ Ui_Supervisor :: struct {
 	ticket:       json.Integer,
 	explorer_hash: u64,
 	explorer_page: int,
-	owner:        u64, // a new browser link must not inherit drafts or private replies
+	owner:        u64, // paired device; ticket authority is still the individual link
+	web_result_seq: u64,
+	web_results: map[u64]Web_Outcome, // followed request -> command and originating save serial
 	events:       map[json.Integer]Ui_Event_Origin,
 	effects_refused: int,
 }
@@ -145,11 +147,11 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 	client := ui_supervisor_client_id()
 	switch type {
 	case "ui.subscribe":
-		if ui_sup.owner != 0 && ui_sup.owner != window_link_serial() {
+		if ui_sup.owner != 0 && ui_sup.owner != viewport_live {
 			ui_supervisor_stop()
 			ui_sup.explorer_page = 0
 		}
-		ui_sup.owner = window_link_serial()
+		ui_sup.owner = viewport_live
 		if !ui_supervisor_running() {
 			if err := ui_supervisor_start(); err != "" {
 				log_ln("Deckhand: the UI host did not start:", err)
@@ -230,7 +232,8 @@ ui_supervisor_tick :: proc() {
 		ui_supervisor_stop("ui_changed")
 		return
 	}
-	ui_supervisor_views()
+	// A parked VM must never be fed the next viewer’s filters.
+	if len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live do ui_supervisor_views()
 	ui_supervisor_theme()
 	ui_supervisor_flush()
 	ui_supervisor_read()
@@ -1232,6 +1235,9 @@ ui_supervisor_start :: proc() -> string {
 
 @(private = "file")
 ui_supervisor_close :: proc() {
+	delete(ui_sup.web_results)
+	ui_sup.web_results = nil
+	ui_sup.owner, ui_sup.web_result_seq = 0, 0
 	ui_supervisor_clear_events()
 	for fd in ([]^posix.FD{&ui_sup.stdin_fd, &ui_sup.stdout_fd, &ui_sup.keepalive_fd}) {
 		if fd^ >= 0 do posix.close(fd^)

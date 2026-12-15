@@ -40,6 +40,9 @@ wait 400
 hovernode tree:3/switch:3
 eventually
 assert_node tree:3/switch:3/tip worktree · $homedir/proj-b-dirty
+assert_tip worktree · $homedir/proj-b-dirty
+# Ahead/behind is now on the row, not in its tip.
+assert_drawn ↑1  2 changed
 assert_node checkout_menu/branches Branches without a worktree · vs main
 sweep tree:3/switch:3 60
 hovernode tree:3/switch:3

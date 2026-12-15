@@ -97,6 +97,7 @@ package main
 //                              at each point a second move (the jitter of a still hand) must
 //                              keep the hover: fails where it flips (hover drawn from a layout
 //                              that the hover itself changes)
+//   assert_ui_diag TEXT       the last live UI diagnostic reads TEXT
 //   assert_tip [TEXT]          the tooltip showing now is TEXT ("label keys"); none without TEXT
 //   waitexit [MS]              until the child process has exited
 //   assert_not_drawn TEXT      no text drawn in the window (a fresh layout) contains TEXT
@@ -1666,7 +1667,7 @@ script_is_check :: proc(cmd: string) -> bool {
 	     "assert_image_textures", "assert_opened", "assert_menurows", "assert_revealed", "assert_toast", "assert_clipboard", "assert_notice",
 	     "assert_files", "assert_not_files", "assert_rows", "assert_link", "assert_drawn_selection", "assert_screen",
 	     "assert_not_screen", "assert_selection", "assert_pane_selection", "assert_pane_cols", "hittest", "assert_in_window", "assert_under", "assert_window",
-	     "assert_menu", "assert_state", "assert_result", "assert_finished", "assert_tip", "assert_node", "assert_no_node", "assert_palette", "assert_focused":
+	     "assert_menu", "assert_state", "assert_result", "assert_finished", "assert_ui_diag", "assert_tip", "assert_node", "assert_no_node", "assert_palette", "assert_focused":
 		return true
 	}
 	return false
@@ -1737,12 +1738,18 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		ok = has == (cmd == "assert_files")
 		if cmd == "assert_files" do msg = ok ? fmt.tprint("assert ok: files rows contain", fmt.tprintf("%q", want)) : fmt.tprintf("ASSERT FAILED files rows: %q not in %q", want, got)
 		else do msg = ok ? fmt.tprint("assert ok: files rows lack", fmt.tprintf("%q", want)) : fmt.tprintf("ASSERT FAILED files rows: %q in %q", want, got)
+	case "assert_ui_diag":
+		got := ""
+		if b := ui_bridge_live; b != nil && len(b.host.diags) > 0 do got = b.host.diags[len(b.host.diags)-1].text
+		ok = got == rest
+		msg = ok ? fmt.tprint("assert ok: UI diagnostic", got) : fmt.tprintf("ASSERT FAILED UI diagnostic: got %q, want %q", got, rest)
 	case "assert_tip":
+		want := expand_vars(rest)
 		// the live tree's tooltip shown now (its hovered or focused node's): TEXT, "-" none
 		got := script_tree_tip()
 		if got == "" do got = "-"
-		ok = got == rest
-		msg = ok ? fmt.tprint("assert ok: tooltip", fmt.tprintf("%q", got)) : fmt.tprintf("ASSERT FAILED tooltip: got %q, want %q", got, rest)
+		ok = got == want
+		msg = ok ? fmt.tprint("assert ok: tooltip", fmt.tprintf("%q", got)) : fmt.tprintf("ASSERT FAILED tooltip: got %q, want %q", got, want)
 	case "assert_node":
 		// assert_node KEYPATH [N] TEXTS: the texts and labels laid out under the node, "|"-joined (autotest_tree.odin)
 		xr := expand_vars(rest)

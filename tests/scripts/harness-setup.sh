@@ -70,6 +70,10 @@ chk "nothing ran" '[ ! -e "$H1/install-argv.txt" ]'
 # 2. missing: the stand-in installs
 H2="$W/home-missing"
 mkdir -p "$H2"
+# A lagging checklist view: only the presentation is stale, not the running install.
+cat > "$W/stale.json" <<'EOF'
+{"window":{"setup":{"agents":[{"id":"pi","kind":"harness","name":"pi","state":"missing","action":"install","command":"Install pi","runnable":true}]}}}
+EOF
 run missing "$H2" DECKHAND_INSTALL_CMD="$ROOT/tests/scripts/fake-install.sh" FAKE_INSTALL_SLOW=4
 P="curl --proto '=https' --proto-redir '=https' -fsSL"
 printf 'claude\t%s https://claude.ai/install.sh | bash\npi\t%s https://pi.dev/install.sh | sh\npi-subagents\t%s install npm:pi-subagents@0.84.0\n' "$P" "$P" "$H2/.pi/agent/bin/pi" > "$W/install-argv-want.txt"

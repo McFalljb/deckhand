@@ -563,6 +563,8 @@ setup_install_refusals :: proc(t: ^testing.T) {
 	core.harness_run = {status = .Running, term_id = 42}
 	args["item"] = json.String("claude")
 	for id in ([]string{"setup_run", "setup_close"}) do testing.expect_value(t, ui_bridge_native(&b, id, args), "an install is running")
+	// The core independently refuses a request that raced the window gate.
+	testing.expect(t, strings.has_prefix(core.harness_run_start("pi"), "Another install is running"))
 	testing.expect_value(t, core.harness_run.term_id, 42)
 }
 

@@ -71,7 +71,7 @@ set_sidebar_folded                           anyone        Y  Y   Y   Y   Y     
 set_sidebar_view                             user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_row_expanded                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 set_filter                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
-reveal                                       user_control  Y  Y   Y   Y   Y      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+reveal                                       user_control  Y  Y   .   Y   Y      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 copy_path                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 session_info                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
 set_home_dir                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -162,7 +162,7 @@ create_file                                  anyone        Y  Y   Y   Y   Y     
 create_dir                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
 rename_path                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
 delete_path                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
-reveal_in_finder                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+reveal_in_finder                             anyone        Y  Y   .   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 keep_tab                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
 fs_copy                                      anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
 fs_copy_done                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .

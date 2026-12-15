@@ -117,7 +117,7 @@ end
 -- Match memory_write's marker check, including [REDACTED JWT] and [REDACTED PRIVATE KEY].
 local function redacted(text) return text:find("[REDACTED", 1, true) ~= nil end
 
-local function note(st, x, web)
+local function note(st, x, web, host)
 	local show = st.note == x.id
 	local body = x.body or x.text or ""
 	local masked = redacted(body)
@@ -135,6 +135,7 @@ local function note(st, x, web)
 			ui.button{key = "lock", label = x.locked and "Unlock" or "Lock", disabled = web or x.archived, on_press = curate(x.locked and "unlock" or "lock")}),
 		show and ui.text{key = "metadata", table.concat({x.date or "", x.project or "", x.source or ""}, " · "), tone = "secondary", wrap = true},
 		show and ui.text{key = "body", body, wrap = true},
+		show and web and ui.text{key = "write_reason", "Edit at your Mac · " .. host .. ". Edits from a browser count as agent writes.", tone = "muted", wrap = true},
 		show and masked and ui.text{key = "redacted", "Contains redacted text — edit in file on disk", tone = "waiting", wrap = true},
 		show and edit and ui.field{key = "edit_body", value = st.text, bg = "bg_field", on_change = ui.intent("text")},
 		show and N(ui.row, {key = "actions", gap = 5, wrap = true},
@@ -147,14 +148,14 @@ local function note(st, x, web)
 end
 
 local function memory(p, st)
-	local m, web = p.memory, p.web
+	local m, web = p.memory, p.allowed.memory_curate == false
 	local enabled = m.atlas_learns == true and not m.learning_paused
 	local allowed = p.allowed
 	local page, err = reply(p, st, "memory_list")
 	local notes, seen = {}, {}
 	for _, list in ipairs({m.recent or {}, page and page.items or {}}) do
 		for _, x in ipairs(list) do
-			if not seen[x.id] and matches(st, x) then notes[#notes + 1] = note(st, x, web) end
+			if not seen[x.id] and matches(st, x) then notes[#notes + 1] = note(st, x, web, p.host) end
 			seen[x.id] = true
 		end
 	end
@@ -181,7 +182,7 @@ local function memory(p, st)
 		chips(st, "kind", {"all", "user", "memory", "fact", "preference", "lesson", "project"}),
 		ui.column{key = "notes", gap = 7, role = "list", table.unpack(notes)},
 		err and ui.text{key = "page_error", err, tone = "error", wrap = true},
-		cursor.has_more and (cursor.next_cursor or "") ~= "" and ui.button{key = "more", label = "Load more", disabled = web,
+		cursor.has_more and (cursor.next_cursor or "") ~= "" and ui.button{key = "more", label = "Load more", disabled = allowed.memory_list == false,
 			on_press = request(p, "memory_list", {after = cursor.next_cursor})},
 		#notes == 0 and ui.text{key = "empty", st.query ~= "" and "No notes match" or "No notes yet", tone = "muted"})
 end

@@ -34,7 +34,7 @@ local function machine(p, m, compact)
 			ui.text{key = "sessions", count .. (count == 1 and " session" or " sessions"), tone = "muted"},
 		},
 		ui.badge{key = "status", status, tone = tone},
-		m.no ~= 0 and ui.button{key = "connect", label = "Reconnect", h = 27, tone = "secondary", disabled = p.web,
+		m.no ~= 0 and ui.button{key = "connect", label = m.status == "taken" and "Take back" or online and "Reconnect" or "Connect", h = 27, tone = "secondary", disabled = not p.connect,
 			on_press = deck.act("machine_connect", {no = m.no})} or false,
 		count > 0 and ui.button{key = "open", label = "Open", h = 27, fg = "hi", bg = "pop", radius = "radius.md", disabled = not online,
 			on_press = leave(deck.act("focus_session", {session = p.first[m.no]}))} or false,
@@ -96,7 +96,7 @@ return ui.component{
 			defaults.consumed = r.serial or 0
 			return {closed = true}
 		end
-		return {serial = request and r.serial or 0, tab = request and r.tab or 0, agents = ag.items or {}, machines = ws.machines or {}, count = count, first = first, web = (v.client or {}).platform == "web"}
+		return {serial = request and r.serial or 0, tab = request and r.tab or 0, agents = ag.items or {}, machines = ws.machines or {}, count = count, first = first, connect = ((v.status or {}).allowed or {}).machine_connect ~= false}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

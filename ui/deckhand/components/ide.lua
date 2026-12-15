@@ -230,7 +230,7 @@ local function file_ops(p, st)
 			ui.button{key = "cut", h = 25, label = "Cut", on_press = ui.intent("cut", {root = p.root})},
 			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy")},
 			ui.button{key = "duplicate", h = 25, label = "Duplicate", on_press = copy_action(p, source, source)},
-			ui.button{key = "reveal", h = 25, label = p.web and "Reveal in Finder · at your Mac" or "Reveal in Finder", icon = "reveal", disabled = p.web, on_press = not p.web and deck.act("reveal_in_finder", {path = source}) or nil},
+			ui.button{key = "reveal", h = 25, label = not p.can_reveal and "Reveal in Finder · at your Mac · " .. p.host or "Reveal in Finder", icon = "reveal", disabled = not p.can_reveal, on_press = p.can_reveal and deck.act("reveal_in_finder", {path = source}) or nil},
 			ui.button{key = "trash", shortcut = "cmd+backspace", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
 		} or false,
 		ui.row{key = "file_form", gap = 5, pad = 6, bg = "pop", radius = "radius.md", border = "line", wrap = true,
@@ -306,8 +306,8 @@ local function checkout(p, st)
 	end
 	return ui.column{key = "workspace_bar", bg = "rail",
 		ui.row{key = "checkout", wrap = true, pad = {5, 12}, gap = 6, align = "center",
-			ui.button{key = "workspace_open", label = p.web and "Open folder… · at your Mac" or "Open folder…", icon = "folder_open", h = 28,
-				disabled = p.web, on_press = not p.web and {kind = "native", action = "open_folder"} or nil,
+			ui.button{key = "workspace_open", label = not p.can_open and "Open folder… · at your Mac · " .. p.host or "Open folder…", icon = "folder_open", h = 28,
+				disabled = not p.can_open, on_press = p.can_open and {kind = "native", action = "open_folder"} or nil,
 				ui.tooltip{key = "tip", "Open a folder or file without adding a project · ⌘O"}},
 			#p.recent > 0 and ui.button{key = "recent_folders", label = "Recent folders", h = 28, selected = st.recent == true,
 				icon = st.recent and "chevron_up" or "chevron_down", on_press = ui.intent("recent")} or false,
@@ -327,9 +327,9 @@ local function outline(p, st)
 	return ui.column{key = "outline", w = 200, h = "grow", pad = 10, gap = 6, bg = "rail",
 		ui.text{key = "title", "Outline", weight = "semibold", fg = "muted"},
 		ui.button{key = "goto", h = 27, pad = {0, 8}, label = not p.web and "Go to symbol…  ⇧⌘O" or st.picking and "Cancel" or "Go to symbol…",
-			on_press = p.web and ui.intent("pick_symbol") or {kind = "native", action = "goto_symbol", args = {}}},
+			disabled = p.web_outline and #p.symbols == 0, on_press = p.web and ui.intent("pick_symbol") or {kind = "native", action = "goto_symbol", args = {}}},
 		p.web and st.picking and ui.field{key = "symbol_query", placeholder = "Filter symbols", value = st.symbol_query or "", on_change = ui.intent("symbol_query")} or false,
-		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", p.web and #p.symbols == 0 and "Symbols come from the Mac’s editor" or "No symbols", wrap = true, tone = "muted"},
+		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", p.web and #p.symbols == 0 and "Symbols open in the Mac window for now" or "No symbols", wrap = true, tone = "muted"},
 	}
 end
 
@@ -392,13 +392,14 @@ return ui.component{
 		local result = (v.window or {}).last_result or {}
 		local restore = result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
 		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
-		return {batch_undo = fv.explorer_undo or (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web = web,
+		return {batch_undo = fv.explorer_undo or (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web_outline = (fv.root or ""):sub(1, 1) == "@", web = web,
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
 			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, recent = (v.workspaces or {}).recent_folders or {},
-			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "",
+			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "Deckhand host",
+			can_open = (v.workspaces or {}).open_folder ~= false, can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
 			workspace = st.workspace, path = not web and st.workspace_path or nil,
 			legacy_focus = st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
 			live = fv.visible ~= nil, page = fv.page or 0, pages = fv.pages or 0,

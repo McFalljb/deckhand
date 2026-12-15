@@ -45,7 +45,7 @@ ui_palette_pi_updated :: proc(s: ^State, t: ^Tab, extras: u64) -> bool {
 	return (v != "" && t.reload.version != "" && t.reload.version != v) || t.reload.extras != extras || t.reload.integration_stale
 }
 
-ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current, extras: u64) {
+ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current, extras: u64, symbols: bool) {
 	strings.write_string(out, `{"allowed":{`)
 	// Commands with a dynamic argument supplied by the row.
 	for id, i in ([]string{"machine_connect", "machine_login", "machine_install", "machine_linger", "machine_open_page", "machine_remove", "add_project", "new_app_tab"}) {
@@ -178,10 +178,14 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current, extras: u6
 	row(b, "edit_pi_settings", "Edit pi settings (settings.json)", nil, reason = "Local settings files")
 	row(b, "edit_pi_models", "Edit pi models (models.json)", nil, reason = "Local settings files")
 	row(b, "edit_pi_agents_md", "Edit global AGENTS.md", nil, reason = "Local settings files")
-	row(b, "edit_project_settings", "Edit project pi settings (.pi/settings.json)", nil, reason = "Local settings files")
+	// Settings and Shortcuts only list the keys. Resolve file handles for an open palette only.
+	root := s == &state && ui_focus_widget(s.focus_widget) == "palette" ? ui_web_files_root() : ""
+	pi_settings := ui_web_project_file(root, ".pi/settings.json")
+	claude_settings := ui_web_project_file(root, ".claude/settings.json")
+	row(b, "edit_project_settings", "Edit project pi settings (.pi/settings.json)", Show_File{path = pi_settings}, pi_settings != "")
 	row(b, "edit_claude_settings", "Edit Claude settings (settings.json)", nil, reason = "Local settings files")
 	row(b, "edit_claude_md", "Edit global CLAUDE.md", nil, reason = "Local settings files")
-	row(b, "edit_claude_project_settings", "Edit project Claude settings", nil, reason = "Local settings files")
+	row(b, "edit_claude_project_settings", "Edit project Claude settings", Show_File{path = claude_settings}, claude_settings != "")
 	row(b, "settings_refresh", "Refresh settings files", nil, reason = "Local settings files")
 	row(b, "claude_held_send", "Claude: send the waiting message now", Claude_Held_Op{tab_id = tid, op = "send"}, held)
 	row(b, "claude_held_drop", "Claude: drop the waiting messages", Claude_Held_Op{tab_id = tid, op = "drop"}, held)
@@ -363,12 +367,12 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current, extras: u6
 	row(b, "markdown_edit", "Open in editor", Markdown_Open{tab = tid}, markdown && local_session)
 	row(b, "files_reveal_active", "Reveal active file in Files", Files_Reveal{tab = tid}, file)
 	row(b, "files_collapse_all", "Collapse all folders", nil, reason = "Native project tree")
-	row(b, "files_refresh", "Refresh files", nil, reason = "Native project tree")
+	row(b, "files_refresh", "Refresh files", nil, root != "", device = true)
 	row(b, "search_project", "Search in project…", Set_Focus{"project_search"}, keys = "⇧⌘F")
 	row(b, "user_guide", "Deckhand user guide", Markdown_Open{guide = true}, local_session && agent_guide_path() != "")
 	row(b, "save_file", "Save", save, save.doc_id != 0, keys = "⌘S")
 	row(b, "find_in_file", "Find in file", nil, editor, keys = "⌘F", device = true)
-	row(b, "goto_symbol", "Go to symbol…", nil, keys = "⇧⌘O", reason = "Window editor buffer")
+	row(b, "goto_symbol", "Go to symbol…", nil, editor, keys = "⇧⌘O", reason = "Symbols open in the Mac window for now", device = symbols)
 	row(b, "goto_line", "Go to line…", nil, editor, keys = "⌘L", device = true)
 	row(b, "select_next_occurrence", "Select next occurrence", nil, reason = "Not in the web editor")
 	row(b, "select_all_occurrences", "Select all occurrences", nil, keys = "⇧⌘L", reason = "Not in the web editor")
@@ -379,7 +383,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current, extras: u6
 	row(b, "term_find", "Find in terminal", nil, terminal, device = true)
 	row(b, "term_prev_prompt", "Previous prompt", nil, terminal, keys = "⇧⌘↑", device = true)
 	row(b, "term_next_prompt", "Next prompt", nil, terminal, keys = "⇧⌘↓", device = true)
-	row(b, "edit_ui", "Edit UI…", nil, reason = "Window UI editor")
+	row(b, "edit_ui", "Edit UI…", Set_Focus{"edit_ui"})
 	row(b, "files_reveal_finder", "Reveal in Finder", nil, reason = "Finder")
 	row(b, "reveal_file", "Reveal in Finder", nil, reason = "Finder")
 	row(b, "atlas_inbox_approve", "Atlas Inbox: turn on selected", nil, reason = "Local proposal decision")

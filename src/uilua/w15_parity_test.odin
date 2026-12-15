@@ -11,7 +11,7 @@ package uilua
 //   right-click opens its menu and never closes the tab by itself (Close inside the menu does);
 //   New tab opens Codex, Antigravity, Copilot and an app tab;
 // - Continue elsewhere… sends pi_handoff with the row's own arguments; Settings › Machines sends
-//   machine_connect, machine_remove and machine_open_page (disabled in a browser);
+//   machine_connect, and the Mac-only machine_remove and machine_open_page;
 // - the IDE's New file, New folder and Rename send create_file, create_dir and rename_path inside
 //   the project; a pending comment's Edit sends comment_edit.
 // Every action named or carried is a command of src/core/command_table.odin.
@@ -668,7 +668,7 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 		tree := &h.profiles[p].tree
 		testing.expect(t, .Disabled in tree.nodes[w15_path(tree, "deckhand.settings", "machine:3", "page")].flags, "an offline machine: no page")
 	}
-	// a browser: the machine buttons are this Mac's user's only
+	// A browser can reconnect, without any machine-management authority.
 	{
 		wp: Package
 		defer package_destroy(&wp)
@@ -678,7 +678,9 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 			w15_set(&w, "status", `{"current_session":5,"active_tab":10,"machine":0,"focus_widget":"settings"}`)
 			w15_section(t, &w, PROFILE_DESKTOP, "machines")
 			wt := &w.profiles[PROFILE_DESKTOP].tree
-			for k in ([]string{"connect", "remove", "page", "update"}) do testing.expectf(t, .Disabled in wt.nodes[w15_path(wt, "deckhand.settings", "machine:2", k)].flags, "web: %s disabled", k)
+			eff := w15_fire(t, &w, PROFILE_DESKTOP, "press", "", "deckhand.settings", "machine:2", "connect")
+			testing.expect(t, w15_effect(eff, `"action":"machine_connect"`, `"no":2`))
+			for k in ([]string{"remove", "page", "update"}) do testing.expectf(t, .Disabled in wt.nodes[w15_path(wt, "deckhand.settings", "machine:2", k)].flags, "web: %s disabled", k)
 		}
 	}
 	w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0}`)
@@ -767,25 +769,32 @@ launch_flows :: proc(t: ^testing.T) {
 		h: Host
 		defer host_destroy(&h)
 		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
-		w15_set(&h, "workspaces", `{"selected":1,"host":"Studio","items":[{"id":1,"name":"Harbor","branch":"fix/timeout"},{"id":2,"group":"chats"}],"recent_folders":[{"id":"@42","label":"Beacon","path":"/code/Beacon"}]}`)
-		w15_set(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true,"accounts":["personal","work"]},{"id":"agy","installed":false}]}`)
+		w15_set(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"selected":1,"host":"Studio","items":[{{"id":1,"name":"Harbor","branch":"fix/timeout"}},{{"id":2,"group":"chats"}}],"recent_folders":[{{"id":"@42","label":"Beacon","path":"/code/Beacon"}}]}}`, platform == "macos"))
+		w15_set(&h, "settings", fmt.tprintf(`{{"can_manage_tools":%v,"harnesses":[{{"id":"pi","installed":true}},{{"id":"codex","installed":true,"accounts":["personal","work"]}},{{"id":"agy","installed":false}}]}}`, platform == "macos"))
 		w15_set(&h, "tools", `{"templates":{"items":[{"id":"review","name":"Review","harness":"codex"}]}}`)
 		e := w15_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
 		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new","session_project":2}`)
 		for key in ([]string{"current", "pick", "chat", "dock", "add", "folder"}) do testing.expectf(t, w15_has(&h, p, "new_menu", "results", key), "%s: %s", platform, key)
-		e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "folder")
-		testing.expect(t, w15_effect(e, platform == "web" ? `"widget":"picker:open_folder"` : `"action":"open_folder"`))
+		if platform == "web" {
+			tr := &h.profiles[p].tree
+			i := w15_path(tr, "new_menu", "results", "folder")
+			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "Studio"), "no dead folder dialog")
+		} else {
+			e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "folder")
+			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
+		}
 		e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "current")
 		testing.expect(t, w15_effect(e, `"widget":"picker:new_session"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_session","session_project":2}`)
 		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:agy") && !w15_has(&h, p, "deckhand.picker", "project:2"))
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "harness:codex")
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "account:2")
-		w15_fire(t, &h, p, "press", "", "deckhand.picker", "preset:review")
+		if platform == "macos" do w15_fire(t, &h, p, "press", "", "deckhand.picker", "preset:review")
+		else do testing.expect(t, .Disabled in h.profiles[p].tree.nodes[w15_path(&h.profiles[p].tree, "deckhand.picker", "preset:review")].flags)
 		w15_fire(t, &h, p, "change", `{"value":"timeout"}`, "deckhand.picker", "filter")
 		e = w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
-		testing.expect(t, w15_effect(e, `"action":"new_claude_session"`, `"project_id":1`, `"account":"work"`) && w15_effect(e, `"action":"setup_template_apply"`, `"template_id":"review"`))
+		testing.expect(t, w15_effect(e, `"action":"new_claude_session"`, `"project_id":1`, `"account":"work"`) && w15_effect(e, `"action":"setup_template_apply"`, `"template_id":"review"`) == (platform == "macos"))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
 		testing.expect(t, !w15_has(&h, p, "flags_toggle") && !w15_has(&h, p, "preset:review"))
 		e = w15_fire(t, &h, p, "press", "", "chat_launch", "start")
@@ -800,7 +809,7 @@ launch_flows :: proc(t: ^testing.T) {
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"open_folder"}`)
 		if platform == "web" {
 			tr := &h.profiles[p].tree
-			testing.expect(t, uiir.str_get(tr, tr.nodes[w15_path(tr, "recent:@42", "note")].text) == "at your Mac · Studio")
+			testing.expect(t, w15_path(tr, "recent:@42") == 0 && .Disabled in tr.nodes[w15_path(tr, "open_folder", "browse")].flags)
 		} else {
 			e = w15_fire(t, &h, p, "press", "", "open_folder", "recent:@42")
 			testing.expect(t, w15_effect(e, `"action":"open_workspace"`, `"path":"/code/Beacon"`))
@@ -810,8 +819,14 @@ launch_flows :: proc(t: ^testing.T) {
 		w15_set(&h, "status", `{"focus_widget":"palette"}`)
 		e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:new_menu")
 		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
-		e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:folder")
-		testing.expect(t, w15_effect(e, platform == "web" ? `"widget":"picker:open_folder"` : `"action":"open_folder"`))
+		if platform == "web" {
+			tr := &h.profiles[p].tree
+			i := w15_path(tr, "deckhand.palette", "quick:folder")
+			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "Studio"), "no dead folder dialog")
+		} else {
+			e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:folder")
+			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
+		}
 		w15_fire(t, &h, p, "change", `{"value":"Beacon"}`, "deckhand.palette", "query")
 		if platform == "web" {
 			tr := &h.profiles[p].tree
@@ -920,4 +935,37 @@ launch_targets :: proc(t: ^testing.T) {
 		e = w15_fire(t, &h, p, "press", "", "add_project", "repo:101")
 		testing.expect(t, w15_effect(e, `"cwd":"/folder/100"`))
 	}
+}
+
+@(test)
+web_row_menus :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:], "web") do return
+	D :: PROFILE_DESKTOP
+	tr := &h.profiles[D].tree
+	w15_set(&h, "workspaces", `{"selected":1,"host":"Studio","items":[{"id":1,"label":"Harbor"}],"machines":[{"no":2,"name":"buildbox","status":"online"}],"allowed":{"machine_connect":true,"machine_add":false,"reveal":false}}`)
+	w15_set(&h, "status", `{"current_session":5,"session_project":1,"host_name":"Studio","allowed":{"worktree_cleanup":true}}`)
+	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "machine:2")
+	e := w15_fire(t, &h, D, "press", "", "machine_menu", "connect")
+	testing.expect(t, w15_effect(e, `"action":"machine_connect"`, `"no":2`))
+	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:5")
+	for key in ([]string{"info", "copy_path", "copy_info", "send", "reveal"}) {
+		i := w15_path(tr, "row_menu", key)
+		testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (key == "reveal"), "session: %s", key)
+	}
+	e = w15_fire(t, &h, D, "press", "", "row_menu", "info")
+	testing.expect(t, w15_effect(e, `"action":"session_info"`, `"pi_session_id":"pi-5"`))
+	w15_set(&h, "web_result", `{"last_result":{"seq":1,"command":"session_info","ok":true,"data":{"id":"pi-5","text":"Session facts"}}}`)
+	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "session_info")), "Session facts"))
+	w15_set(&h, "files", `{"worktrees":[{"branch":"review","path":"@abc","current":true,"cleanable":true}]}`)
+	actions := ([]string{`"action":"files_set_root"`, `"action":"worktree_session"`, `"action":"worktree_cleanup"`})
+	for key, i in ([]string{"switch:1", "session:1", "cleanup:1"}) {
+		w15_fire(t, &h, D, "press", "", "deckhand.work", "checkout")
+		e = w15_fire(t, &h, D, "press", "", "checkout_menu", key)
+		testing.expectf(t, w15_effect(e, actions[i], `"path":"@abc"`), "%s uses a handle", key)
+	}
+	testing.expect(t, strings.contains(w15_texts(tr, tr.root), "Confirm at your Mac · Studio"))
 }

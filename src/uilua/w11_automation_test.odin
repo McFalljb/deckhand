@@ -375,6 +375,18 @@ w11_atlas_in_a_browser :: proc(t: ^testing.T) {
 	ap := w11_in(tr, "card:p1", "approve")
 	testing.expect(t, ap != 0 && .Disabled in tr.nodes[ap].flags && w11_in(tr, "card:p1", "at_mac") != 0, "Approve is at the Mac")
 	w11_narrow(t, tr, "inbox")
+	w11_tap(t, &h, C, "deckhand.atlas", "section:memory")
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"allowed":{"memory_curate":false,"memory_list":true}}`))
+	assert(host_set_view(&h, "atlas", `{"memory":{"has_more":true,"next_cursor":"pos:1"}}`))
+	host_update(&h)
+	w11_tap(t, &h, C, "memory", "more")
+	w11_sent(t, &h, "memory_list", `"after":"pos:1"`)
+	h.view_rev += 1
+	assert(host_set_view(&h, "web_result", `{"last_result":{"command":"memory_list","ok":true,"seq":2,"data":{"items":[{"id":"extra","kind":"fact","tier":"loaded","body":"hello"}]}}}`))
+	host_update(&h)
+	w11_tap(t, &h, C, "note:extra", "expand")
+	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[w11_in(tr, "note:extra", "write_reason")].text), "agent writes"))
 }
 
 @(test)

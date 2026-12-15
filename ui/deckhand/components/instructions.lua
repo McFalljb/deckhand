@@ -64,8 +64,8 @@ local function file_card(key, title, file, local_user, scope, seq)
 		ui.column{key = "title", w = "grow", gap = 4,
 			ui.text{key = "name", title, weight = "semibold", wrap = true},
 			ui.text{key = "path", display ~= "" and display or ((file.name or "") ~= "" and file.name or not local_user and scope or "Set the main folder in Settings first"), tone = "muted", clip = true}},
-		(not local_user or available) and ui.button{key = "edit", disabled = not local_user, label = "Edit here →", h = 29, pad = {0, 8}, bg = "pop", border = "line",
-			on_press = local_user and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq}) or nil} or false}
+		(not local_user or available) and ui.button{key = "edit", disabled = not local_user and not file.handle, label = "Edit here →", h = 29, pad = {0, 8}, bg = "pop", border = "line",
+			on_press = local_user and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq}) or file.handle and ui.intent("project_edit", {path = file.handle}) or nil} or false}
 end
 
 local function editor(p, st, file, compact)
@@ -169,7 +169,7 @@ local function body(p, st, ctx)
 	for _, h in ipairs(p.unsupported) do unsupported[#unsupported + 1] = HARNESS_NAMES[h] or h end
 	local project = p.project and p.project.id or 0
 	local preview
-	if p.reply.command == "instruction_plan" and p.reply.ok and p.reply.data and p.reply.data.workspace == (p.project and p.project.workspace or "") then
+	if p.reply.command == "instruction_plan" and p.reply.ok and p.reply.data and (p.reply.data.project_id == project or p.local_user and p.reply.data.workspace == (p.project and p.project.workspace or "")) then
 		for _, x in ipairs(p.reply.data.plans or {}) do if x.harness == harness then preview = x.managed_text end end
 	end
 	local adopt = {}
@@ -198,7 +198,7 @@ local function body(p, st, ctx)
 		plan and ui.column{key = "effective", gap = 12, pad = 15, bg = "rail", border = "line", radius = "radius.md",
 			ui.row{key = "head", gap = 6, align = "center", ui.icon{key = "icon", name = "eye", fg = "hi"},
 				ui.text{key = "title", "What " .. name .. " will receive", weight = "semibold", w = "grow", wrap = true},
-				p.local_user and ui.button{key = "preview", label = "Preview", on_press = deck.act("instruction_plan", {project_id = project, harness = harness})} or false},
+				ui.button{key = "preview", label = "Preview", disabled = not p.can_preview, on_press = deck.act("instruction_plan", {project_id = project, harness = harness})}},
 			preview and preview ~= "" and ui.markdown{key = "text", src = preview} or false, plan_card(plan)},
 		layers.harness_addition and HARNESS_NAMES[harness] and ui.row{key = "mode", gap = 5, wrap = true,
 			ui.button{key = "inherit", label = "Inherit", selected = plan.mode == "inherit", disabled = not p.local_user, on_press = deck.act("instructions_set", {target = harness, mode = "inherit"})},
@@ -218,9 +218,10 @@ return ui.component{
 	select = function(v)
 		local t = v.tools or {}
 		local ins = t.instructions or {}
-		local local_user = (v.client or {}).platform == "macos"
-		local reply = local_user and (v.window or {}).last_result or {}
 		local status = v.status or {}
+		local allowed = status.allowed or {}
+		local local_user = allowed.instructions_set ~= false and (v.settings or {}).can_manage_tools ~= false
+		local reply = (v.window or {}).last_result or {}
 		local origin = (t.project or {}).label or "workspace"
 		for _, x in ipairs((v.sessions or {}).open or {}) do
 			if x.id == status.current_session and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
@@ -231,13 +232,17 @@ return ui.component{
 		local seq = reply.seq or 0
 		if reply.command == "instructions_finish" and reply.ok then finished = {seq = seq, doc = (reply.data or {}).doc_id} end
 		if reply.command ~= "instruction_plan" and reply.command ~= "doc_open" and reply.command ~= "instructions_adopt" and reply.command ~= "open_file" and reply.command ~= "instructions_finish" and reply.command ~= "create_file" then reply = {} end
-		return {shared = ins.shared or {}, project_files = local_user and ins.project_files or {}, plans = ins.plans or {}, unsupported = ins.unsupported or {},
+		return {shared = ins.shared or {}, project_files = ins.project_files or {}, can_preview = allowed.instruction_plan ~= false, plans = ins.plans or {}, unsupported = ins.unsupported or {},
 			host = status.host_name or "Deckhand host", origin = origin, seq = seq, finished = finished, docs = (v.docs or {}).open or {},
 			project = type(t.project) == "table" and t.project or nil, local_user = local_user, reply = reply}
 	end,
 	render = body, compact = body,
 	intents = {
 		harness = function(st, a) st.harness = a.id end,
+		project_edit = function(st, a)
+			deck.actions.dispatch(deck.act("show_file", {path = a.path}))
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+		end,
 		edit = function(st, a)
 			st.editing, st.preview, st.leaving, st.pending = a, false, false, nil
 			if a.path ~= "" then deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true})) end

@@ -155,7 +155,7 @@ viewport_stale :: proc(cmd: Command, c: Caller) -> bool {
 	}
 	if c.kind != .UI do return false
 	#partial switch _ in cmd {
-	case Next_Needing_You, Show_No_Session, Focus_Session, Focus_Tab, Open_Workspace, Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
+	case Copy_Path, Session_Info, Next_Needing_You, Show_No_Session, Focus_Session, Focus_Tab, Open_Workspace, Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
 	     Set_Files_Hide_Ignored, Files_Set_Root, Files_Expand, Files_Collapse_All, Files_Reveal,
 	     Set_Sidebar_View, Set_Sidebar_Folded, Set_Row_Expanded, Set_Filter: return true
 	}

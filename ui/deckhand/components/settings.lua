@@ -99,8 +99,7 @@ local TERM_MIN, TERM_MAX = 9, 28
 
 -- Settings › Machines: each machine's Connect (machine_connect: connect now, or Take back), Log in
 -- (machine_login, when its ssh wants a password), Open page (machine_open_page: a port of its own
--- 127.0.0.1 in a browser tab here) and Remove (machine_remove: the core asks first). This Mac's
--- user's only: a browser sees them disabled.
+-- 127.0.0.1 in a browser tab here) and Remove (machine_remove: the core asks first). Connect is available to paired browsers.
 local function machines(p, st)
 	local kids = {}
 	-- digits only: tonumber would take "0x1F90", "1e3", "3000.5", "-1" and " 3000 "
@@ -114,7 +113,7 @@ local function machines(p, st)
 				ui.badge{key = "status", m.status, tone = online and "done" or "muted"},
 				(m.version or "") ~= "" and ui.text{key = "version", m.version, tone = "muted"},
 				ui.spacer{key = "gap", grow = 1},
-				ui.button{key = "connect", label = m.status == "taken" and "Take back" or (online and "Reconnect" or "Connect"), disabled = p.web,
+				ui.button{key = "connect", label = m.status == "taken" and "Take back" or (online and "Reconnect" or "Connect"), disabled = p.allowed.machine_connect == false,
 					on_press = deck.act("machine_connect", {no = m.no})},
 				m.update == "button" and ui.button{key = "update", label = "Update", disabled = p.web,
 					on_press = deck.act("machine_install", {no = m.no}),
@@ -328,8 +327,9 @@ local function account_args(harness, account, label)
 end
 
 local function accounts(p, st, harness)
-	if p.web then return local_only(p) end
 	local rows, agy = {}, harness == "agy"
+	local add = p.allowed[agy and "add_antigravity_account" or "add_claude_account"] ~= false
+	local default = p.allowed[agy and "set_antigravity_account_default" or "set_claude_account_default"] ~= false
 	local list = p.settings[harness .. "_accounts"] or {}
 	for _, a in ipairs(list) do
 		if agy and #list == 1 then break end -- a single profile needs only the Add row
@@ -343,7 +343,7 @@ local function accounts(p, st, harness)
 				N(ui.column, {key = "title", gap = 2, w = "grow"},
 					ui.text{key = "name", a.name, weight = "medium", wrap = true},
 					detail ~= "" and ui.text{key = "detail", detail, tone = "muted", wrap = true}),
-				ui.button{key = "default:" .. (harness == "claude" and a.id or id), label = a.is_default and "Default" or "Make default", h = 29, disabled = a.is_default,
+				ui.button{key = "default:" .. (harness == "claude" and a.id or id), label = a.is_default and "Default" or "Make default", h = 29, disabled = a.is_default or not default,
 					on_press = deck.act(agy and "set_antigravity_account_default" or "set_claude_account_default", account_args(harness, a.id))},
 				a.can_remove and ui.button{key = "remove:" .. id, label = "Remove…", h = 29, on_press = ui.intent("remove_account", {id = id})}),
 			st.removing == id and a.can_remove and ui.row{key = "confirm", gap = 6, align = "center", wrap = true,
@@ -360,17 +360,18 @@ local function accounts(p, st, harness)
 	args.dir = st.draft[dir]
 	-- On a fresh Mac the first scan may be needed even to show a second profile.
 	local profile = st.draft.agy_profile or ""
-	table.insert(rows, agy and 1 or #rows + 1, ui.column{key = "new", gap = 5,
-		N(ui.row, {key = "folder", gap = 6, align = "center"}, input(st, dir, "", "Account folder"),
+	table.insert(rows, agy and 1 or #rows + 1, N(ui.column, {key = "new", gap = 5},
+		(not add or not default) and local_only(p),
+		N(ui.row, {key = "folder", gap = 6, align = "center"}, add and input(st, dir, "", "Account folder"),
 			(agy or harness == "claude" and #list > 1) and ui.button{key = "scan:" .. harness, label = "Scan again", h = 29, bg = "pop", border = "line",
 				on_press = deck.act("rescan", {})}),
-		ui.row{key = "add:" .. harness, gap = 6, input(st, label, "", "Optional name"),
-			ui.button{key = "add", label = "Add account", h = 29, bg = "sel", disabled = (args.dir or "") == "",
-				on_press = deck.act(agy and "add_antigravity_account" or "add_claude_account", args)}},
-		agy and ui.row{key = "new:agy", gap = 6,
+		N(ui.row, {key = "add:" .. harness, gap = 6}, add and input(st, label, "", "Optional name"),
+			ui.button{key = "add", label = "Add account", h = 29, bg = "sel", disabled = not add or (args.dir or "") == "",
+				on_press = deck.act(agy and "add_antigravity_account" or "add_claude_account", args)}),
+		add and agy and ui.row{key = "new:agy", gap = 6,
 			input(st, "agy_profile", "", "New profile ID (lowercase letters, digits and -)"),
 			ui.button{key = "create", label = "Create profile", h = 29, bg = "sel", disabled = profile == "",
-				on_press = deck.act("add_antigravity_account", {name = profile})}} or false})
+				on_press = deck.act("add_antigravity_account", {name = profile})}}))
 	return ui.column{key = "accounts", gap = 12, table.unpack(rows)}
 end
 

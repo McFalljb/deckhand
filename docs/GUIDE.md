@@ -4208,7 +4208,28 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
   partly staged file switch **Staged**/**Unstaged** to compare its hunks. **Open** opens
   the file at the first hunk. Each device keeps its own selection. Large diffs show a bounded
   preview. You can stage and commit here; a failed commit keeps your message. The Outline picker
-  needs symbols from the Mac editor. Browser, app and image tabs show at the Mac.
+  needs symbols from the Mac editor. Without them, **Go to symbol…** says
+  “Symbols open in the Mac window for now”. **Refresh files** updates the browser’s tree.
+  Browser, app and image tabs show at the Mac.
+- **Worktrees** lets you open a checkout in Files or start a **New session** there.
+  **Clean up…** checks eligibility, then asks you to **Confirm at your Mac · <host>**.
+  **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with
+  `folder_id`), without showing the host path. **Open folder…** and **Reveal in Finder**
+  stay at the Mac.
+- **Session info**, **Copy session info**, **Send to Atlas** and **Copy path** work from
+  the row menu. Copy in the browser’s dialog to put text on that device’s clipboard.
+  Folder and transcript paths appear as opaque `@` handles, not absolute Mac paths.
+- In **Machines** or **Fleet**, use **Connect**, **Reconnect** or **Take back**.
+  Under **Harnesses**, **Rename**, **Remove…** and **Scan again** work here; **Add account**
+  and **Make default** require the Mac.
+- **Instructions** lets you **Preview** the plan and **Edit here →** opens project
+  `AGENTS.md` and `CLAUDE.md` in the active editable checkout. The shared file and
+  applying instructions stay on the Mac. The palette can open project pi and Claude
+  settings files and **Edit UI…** for inspection. Setup templates **Apply · Live**,
+  **Apply · Pinned**, **Unlink**, **Sync** and **Save** require the Mac.
+- In **Atlas → Memory**, **Load more** reads another page of redacted notes.
+  Use **Edit** on memory notes and **Create skill** at the Mac: edits from a browser
+  count as agent writes.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
   The Inspector's proposal count opens Atlas; reviewing proposals still needs the Mac.

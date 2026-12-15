@@ -126,6 +126,7 @@ Ui_Supervisor :: struct {
 	owner:        u64, // paired device; ticket authority is still the individual link
 	web_result_seq: u64,
 	find: struct {root, query: string, serial: u64, started: time.Tick, waiting: u64},
+	web_cleanup: map[u64]bool, // Mac-owned cleanup confirmation IDs for this VM
 	web_results: map[u64]Web_Outcome, // followed request -> command and originating save serial
 	events:       map[json.Integer]Ui_Event_Origin,
 	effects_refused: int,
@@ -421,6 +422,7 @@ ui_supervisor_views :: proc() {
 	root := ui_web_files_root()
 	if key := ui_view_hash(root); key != viewer.explorer_hash do viewer.explorer_hash, viewer.explorer_page = key, 0
 	view.explorer, view.explorer_page = root != "", viewer.explorer_page
+	if root != "" && wt_switchable_base(root) do view.worktrees = wt_repo_for(root)
 	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {
 		if list_index(fs_roots_for({kind = .UI, web = true}), c.root) >= 0 && !fs_credential_place(c.root) {
 			view.changes = changes_repo(c.root)
@@ -709,6 +711,16 @@ ui_web_file_path :: proc(root, path: string) -> string {
 	return full
 }
 
+// Fixed project-file shortcuts obey the same root, link and credential rules as the explorer.
+@(private)
+ui_web_project_file :: proc(root, name: string) -> string {
+	if root == "" do return ""
+	handle := fmt.tprintf("%s/%s", ui_web_root_id(root), name)
+	path := ui_web_file_path(root, handle)
+	if path == "" || !os.is_file(path) || settings_credential(path) do return ""
+	return handle
+}
+
 @(private)
 ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 	args := args
@@ -720,11 +732,24 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 		keys = {"path"}
 	case "open_file", "show_file", "files_expand", "create_file", "create_dir", "delete_path": keys = {"path"}
 	case "rename_path", "fs_copy": keys = {"from", "to"}
-	case "restore_path": keys = {}
+	case "restore_path", "worktree_session", "files_set_root", "worktree_cleanup": keys = {}
 	case: return true
 	}
 	root := ui_web_files_root()
 	if root == "" || ui_view_hash(root) != viewer.explorer_hash do return false
+	if id == "worktree_session" || id == "files_set_root" || id == "worktree_cleanup" {
+		if "base" in args || "confirm" in args || !wt_switchable_base(root) do return false
+		handle := string(args["path"].(json.String) or_else "")
+		repo := wt_repo_for(root, counts = false)
+		if repo == nil || !repo.loaded do return false
+		for &x in repo.checkouts {
+			if handle != ui_web_root_id(x.path) do continue
+			if wt_sibling_err(root, x.path, true) != "" || fs_credential_place(x.path, fresh = true) do return false
+			args["path"] = json.String(x.path)
+			return true
+		}
+		return false
+	}
 	if id == "restore_path" {
 		for f in fs_trashed do if f.id == string(args["id"].(json.String) or_else "") {
 			return within(f.path, root) && ui_web_file_path(root, fmt.tprintf("%s%s", ui_web_root_id(root), f.path[len(root):])) == f.path
@@ -1300,6 +1325,8 @@ ui_supervisor_start :: proc() -> string {
 @(private = "file")
 ui_supervisor_close :: proc() {
 	ui_view_cache_free(&ui_sup.views)
+	delete(ui_sup.web_cleanup)
+	ui_sup.web_cleanup = nil
 	delete(ui_sup.web_results)
 	ui_sup.web_results = nil
 	ui_sup.owner, ui_sup.web_result_seq = 0, 0

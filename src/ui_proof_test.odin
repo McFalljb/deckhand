@@ -1323,6 +1323,14 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 		testing.expectf(t, id not_in seen && string(r["title"].(json.String)) != "", "%s unique and named", id)
 		seen[id] = true
 		why := string(r["reason"].(json.String) or_else "")
+		switch id {
+		case "goto_symbol":
+			testing.expect_value(t, why, "Symbols open in the Mac window for now")
+		case "edit_ui", "files_refresh", "edit_project_settings", "edit_claude_project_settings":
+			testing.expectf(t, why == "", "%s has a Lua browser action", id)
+		case "reveal_file", "files_reveal_finder", "open_folder":
+			testing.expectf(t, why != "" && !r["enabled"].(json.Boolean), "%s is Mac-only in Lua", id)
+		}
 		if id == "atlas_learns" do testing.expect(t, why == "set_atlas_learns" && "command" not_in r, "Agent memory is a Mac-only toggle")
 		if id == "confirm_pending" do testing.expect(t, why != "" && "command" not_in r, "only the Mac can confirm from the palette")
 		if id == "cancel_pending" do testing.expect(t, "token" not_in r["command"].(json.Object), "cancel does not carry a token")
@@ -1373,6 +1381,38 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 	testing.expect(t, seen["atlas_learns"], "Agent memory is discoverable in the palette")
 	fmt.printfln("Web palette: %d rows, %d unavailable: %v", len(seen), len(mac), mac[:])
 	for a in ACTIONS do if !a.no_palette do testing.expectf(t, seen[a.id], "%s missing from web palette", a.id)
+	// Compare the actual Lua IDE and palette controls against the same projection,
+	// both without a symbol source and with one. Neither may advertise a dead picker.
+	pkg: uilua.Package
+	defer uilua.package_destroy(&pkg)
+	if !testing.expect_value(t, uilua.package_read_bundled(&pkg, PROOF_UI_DIR), "") do return
+	h: uilua.Host
+	uilua.host_init(&h)
+	defer uilua.host_destroy(&h)
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	h.view_rev = 1
+	for pair in ([][2]string{{"files", `{"left_tab":"files","root":"@abc"}`}, {"docs", `{"items":[{"session":5,"tab":8,"kind":"editor","name":"main.odin","doc":23}]}`}, {"tabs", `{"items":[{"id":8,"kind":"editor"}]}`}, {"status", `{"current_session":5,"active_tab":8,"left_tab":"files","focus_widget":"palette"}`}}) do assert(uilua.host_set_view(&h, pair[0], pair[1]))
+	if !testing.expect(t, uilua.host_reload(&h, &pkg)) do return
+	tr := &h.profiles[0].tree
+	for e in ([][3]string{{"outline", "toggle", ""}, {"query", "change", `{"value":"Go to symbol"}`}}) {
+		ok, why := uilua.host_event(&h, 0, proof_id(tr, e[0]), e[1], e[2])
+		testing.expect(t, ok, why)
+		uilua.host_update(&h)
+	}
+	for present in ([]bool{false, true}) {
+		cp: core.Ui_Control_Plane
+		if present do cp.outline = {{name = "entry", line = 1}}
+		actions, _ := core.ui_view_json(&core.state, "actions", {web = true}, &cp)
+		h.view_rev += 1
+		assert(uilua.host_set_view(&h, "actions", actions))
+		if present do assert(uilua.host_set_view(&h, "files", `{"left_tab":"files","root":"@abc","outline_symbols":[{"name":"entry","line":1}]}`))
+		uilua.host_update(&h)
+		for key in ([]string{"goto", "action:goto_symbol"}) {
+			i := proof_find(tr, key)
+			testing.expectf(t, i != 0 && (.Disabled not_in tr.nodes[i].flags) == present, "%s matches projected symbols (%v)", key, present)
+		}
+	}
 	core.state.focus_widget = "shortcuts"
 	keyboard, _ := core.ui_view_json(&core.state, "actions", {web = true})
 	for i in 1 ..= 9 {

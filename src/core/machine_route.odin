@@ -300,6 +300,7 @@ machine_route :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 // and comes back through the mirror.
 @(private = "file")
 route_add_project :: proc(c: Add_Project) -> (r: Result, refused: bool) {
+	if c.folder_id != "" do return fail("a dock id is local to this machine"), true
 	m: ^Machine_View
 	for &x in state.machines do if x.no == c.machine do m = &x
 	if m == nil do return fail("no such machine"), true

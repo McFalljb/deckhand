@@ -25,7 +25,7 @@ local function actions(p, st)
 			on_press = ui.intent("open", {id = o[1]})}
 		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
-	row1[#row1 + 1] = ui.button{key = "folder", label = "Open folder…", on_press = deck.act("set_focus", {widget = "picker:open_folder"})}
+	row1[#row1 + 1] = ui.button{key = "folder", label = "Open folder…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil, on_press = not p.folder_note and deck.act("set_focus", {widget = "picker:open_folder"}) or nil}
 	row2[#row2 + 1] = ui.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
 	row2[#row2 + 1] = ui.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
 	row2[#row2 + 1] = ui.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
@@ -61,7 +61,8 @@ return ui.component{
 	select = function(v)
 		local a, n, status = v.attention or {}, v.notifications or {}, v.navigation or v.status or {}
 		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.focus_widget == "atlas")
-		return {home_open = visible, web = (v.client or {}).platform == "web", mac = (v.client or {}).platform == "macos",
+		local ws = v.workspaces or {}
+		return {folder_note = ws.open_folder == false and " · at your Mac · " .. (ws.host or "Deckhand host") or nil, home_open = visible, web = (v.client or {}).platform == "web", mac = (v.client or {}).platform == "macos",
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			session_keys = a.session_keys or {}, needing = a.needing_you or 0,
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,

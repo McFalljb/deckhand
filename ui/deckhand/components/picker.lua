@@ -139,8 +139,8 @@ local function launch(p, st, pr, n, compact)
 	end
 	for _, template in ipairs(p.templates) do
 		if not tab and not pr.remote and template.harness == id then
-			if template.id == (st.preset_project == pr.id and st.preset or (remembered.project == pr.id and remembered.preset)) then preset = template.id end
-			presets[#presets + 1] = ui.button{key = "preset:" .. template.id, label = template.name, selected = preset == template.id,
+			if p.templates_allowed and template.id == (st.preset_project == pr.id and st.preset or (remembered.project == pr.id and remembered.preset)) then preset = template.id end
+			presets[#presets + 1] = ui.button{key = "preset:" .. template.id, label = template.name, selected = preset == template.id, disabled = not p.templates_allowed,
 				on_press = ui.intent("preset", {id = template.id, selected = preset == template.id, project = pr.id})}
 		end
 	end
@@ -183,7 +183,7 @@ local function launch(p, st, pr, n, compact)
 		creating and (compact and ui.row or ui.tabs){key = "harnesses", label = "Primary terminal", gap = 4, wrap = compact, table.unpack(tabs)} or false,
 		creating and missing and ui.text{key = "missing", NAMES[id] .. " is not installed", tone = "waiting"} or false,
 		creating and #accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,
-		creating and #presets > 0 and ui.row{key = "presets", gap = 4, wrap = true, ui.text{key = "hint", "Apply setup to project", tone = "muted"}, table.unpack(presets)} or false,
+		creating and #presets > 0 and ui.row{key = "presets", gap = 4, wrap = true, ui.text{key = "hint", "Apply setup to project" .. (p.templates_allowed and "" or p.note), tone = "muted"}, table.unpack(presets)} or false,
 		flags and ui.field{key = "flags", value = st.flags, placeholder = "Extra flags · saved defaults apply automatically", h = 30, bg = "bg_field",
 			on_change = ui.intent("flags"), on_submit = start} or false,
 		not argv and ui.text{key = "invalid", "Finish the quote or escape before starting", tone = "waiting"} or false}
@@ -270,7 +270,8 @@ local function context_menu(p, st, m)
 	local function item(key, label, act, opts)
 		local args = opts or {}
 		args.act = act
-		items[#items + 1] = ui.menu_item{key = key, label = label, on_press = ui.intent("choose", args)}
+		local blocked = act and p.allowed[act.action] == false
+		items[#items + 1] = ui.menu_item{key = key, label = blocked and label .. p.note or label, disabled = blocked, on_press = not blocked and ui.intent("choose", args) or nil}
 	end
 	local pid = m.project
 	local function moves(x, sid)
@@ -327,10 +328,8 @@ local function context_menu(p, st, m)
 		for _, by in ipairs({"recent", "name", "created", "attention"}) do
 			item("sort:" .. by, "Sessions by " .. (by == "recent" and "recent activity" or by), deck.act("set_sort", {section = "sessions", by = by}))
 		end
-		if not p.web then
-			item("reveal", "Reveal in Finder", deck.act("reveal", {project_id = pid}))
-			item("copy_path", "Copy path", deck.act("copy_path", {project_id = pid}))
-		end
+		item("reveal", "Reveal in Finder", deck.act("reveal", {project_id = pid}))
+		item("copy_path", "Copy path", deck.act("copy_path", {project_id = pid}))
 		item("hide", pr.hidden and "Show" or "Hide", deck.act("set_hidden", {project_id = pid, hidden = not pr.hidden}))
 	else
 		local x
@@ -348,7 +347,7 @@ local function context_menu(p, st, m)
 			item("continue:" .. target.to_project_id, "Continue on " .. target.label, deck.act("pi_handoff", {
 				project_id = pid, pi_session_id = sid, to_project_id = target.to_project_id, run = target.run, folder = target.folder}), {close = true})
 		end
-		if not p.web and (x.record or m.open or (x.harness or "pi") == "pi") then
+		if p.allowed.session_info ~= false and (x.record or m.open or (x.harness or "pi") == "pi") then
 			item("info", "Session info", deck.act("session_info", args), {info = {sid = sid, project = pid, seq = p.reply.seq or 0}})
 			if x.transcript or (x.harness or x.agent or "pi") == "pi" then
 				item("reveal", "Reveal in Finder", deck.act("reveal", args))
@@ -456,7 +455,8 @@ return ui.component{
 			request = request and r or {}, session = status.current_session or ss.current or 0,
 			templates = (st.creating or request or ctx.placement == "new_session" or ctx.placement == "choose") and ((v.tools or {}).templates or {}).items or {},
 			open = ss.open or {}, history = {}, project_sort = ws.sort, sort = ss.sort, show_hidden = ss.show_hidden,
-			agent = ss.agent_name or "Atlas", web = (v.client or {}).platform == "web", reply = reply.command == "session_info" and reply or {}}
+			templates_allowed = (v.settings or {}).can_manage_tools ~= false, allowed = ws.allowed or {},
+			note = " · at your Mac · " .. (status.host_name or ws.host or "Deckhand host"), agent = ss.agent_name or "Atlas", reply = reply.command == "session_info" and reply or {}}
 		local machines, branches = {}, library.branches or {}
 		local active_branches = {}
 		for _, w in ipairs(not header and (v.files or {}).worktrees or {}) do if w.path then active_branches[w.path] = w.branch end end

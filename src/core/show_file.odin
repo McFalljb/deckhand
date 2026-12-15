@@ -105,6 +105,15 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 	// an iCloud file not downloaded: reading it would wait for the download, on the main thread
 	if agent && show_file_flags(p) & SF_DATALESS != 0 do return refuse("not_downloaded", "an iCloud file that is not downloaded", "ask the user to download it (Finder: Download Now), or tell them its path"), false
 	md := md_is_markdown_path(p)
+	// Instructions › Edit here requests editable source, not the read-only
+	// Markdown preview. Only the checked files in the active checkout qualify.
+	if md && caller_from_web(caller) && settings_focus(state.focus_widget) {
+		name := filepath.base(p)
+		if name == "AGENTS.md" || name == "CLAUDE.md" {
+			root := ui_web_files_root()
+			if filepath.dir(p) == root && ui_web_project_file(root, name) != "" do md = false
+		}
+	}
 	anchor := strings.trim_prefix(c.anchor, "#")
 	if anchor != "" && !md do return refuse("anchor_not_markdown", "anchor is for Markdown files (a heading id)", "use line for other files"), false
 	// what the editor would refuse (stat and one chunk): refused here, with no tab that only says why

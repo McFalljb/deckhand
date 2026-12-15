@@ -186,7 +186,7 @@ local function results(p, st)
 		quick("crew", "Crew · Subagent profiles", "file_agent", deck.act("set_focus", {widget = "settings_crew"}))
 		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_focus", {widget = "atlas:log"}))
 		if query == "" or not p.live then quick("settings", "Settings", "sliders", settings) end
-		add("quick:folder", "Open folder…", "Action", "folder_open", p.web and deck.act("set_focus", {widget = "picker:open_folder"}) or {kind = "native", action = "open_folder"}, false, p.web and "At your Mac" or "⌘O")
+		add("quick:folder", "Open folder…", "Action", "folder_open", p.can_open and {kind = "native", action = "open_folder"}, not p.can_open, not p.can_open and "At your Mac · " .. p.host or "⌘O")
 		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
@@ -205,7 +205,7 @@ local function results(p, st)
 	-- authority as the native window. An install in progress offers Cancel.
 	local function local_row(key, title, kind, icon, command, args, disabled, detail)
 		local denied = p.web and not p.allowed[command]
-		add(key, title, kind, icon, args and deck.act(command, args), denied or disabled, detail, denied and "At your Mac")
+		add(key, title, kind, icon, args and deck.act(command, args), denied or disabled, detail, denied and "At your Mac · " .. p.host)
 	end
 	for _, m in ipairs(p.machines) do
 		local action = m.action or (m.status == "offline" and "Connect" or "")
@@ -279,14 +279,18 @@ local function results(p, st)
 	elseif p.web and #p.actions > 0 then
 		for _, a in ipairs(p.actions) do
 			local command, act = a.command
-			if a.device then
+			if a.device and a.id == "files_refresh" then
+				act = {kind = "native", action = "files_refresh"}
+			elseif a.device and a.id == "goto_symbol" then
+				act = {symbols = true}
+			elseif a.device then
 				act = {device = a.id, tab = p.active, doc = p.doc}
 			elseif command then
 				act = command_action(command)
 			end
 			if a.id == "deck_view" then add("quick:all_sessions", "Deck: every session", "Action", "deck", act, not a.enabled) end
-			local detail = (a.reason or a.local_edit) and "At your Mac" or a.shortcut
-			if a.reason == "Not in the web editor" then detail = a.reason end
+			local detail = (a.reason or a.local_edit) and "At your Mac · " .. p.host or a.shortcut
+			if a.reason == "Not in the web editor" or a.id == "goto_symbol" and a.reason then detail = a.reason end
 			add("action:" .. a.id, a.title, "Action", "play", act, not act or not a.enabled, detail)
 		end
 	else
@@ -307,6 +311,7 @@ end
 
 local function run(r)
 	if not r.act then return ui.intent("form", {key = r.key, label = r.label}) end
+	if r.act.symbols then return ui.intent("symbols") end
 	if r.act.device then return ui.intent("palette_device", {id = r.act.device, tab = r.act.tab, doc = r.act.doc}) end
 	if r.act.action == "browser_find" and r.act.kind ~= "native" then return ui.intent("form", {key = r.key, tab = r.act.args.tab_id}) end
 	local remember = stable(r.identity) and r.identity or nil
@@ -391,7 +396,7 @@ return ui.component{
 		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {}, show_hidden = ss.show_hidden,
 			index = not files_only and (v.library or {}).history or {}, recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
-			allowed = av.allowed or {}, files_only = files_only,
+			can_open = ws.open_folder ~= false, allowed = av.allowed or {}, files_only = files_only,
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},
@@ -416,6 +421,7 @@ return ui.component{
 		close = function() deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end,
 		page = function(st, a) st.page = a.index end,
 		form = function(st, a) st.form, st.label, st.query, st.browser = a.key, a.label, "", a.tab end,
+		symbols = function(st) st.query, st.page = "@", nil end,
 		palette_device = function() deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end,
 		browser_find = function(st, a)
 			if not st.browser or (a.value or "") == "" then return end

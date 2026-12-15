@@ -77,12 +77,12 @@ local function open_action(p, d, tab, session)
 	if not d.project then
 		return ui.intent("new", {id = d.id, name = d.name, description = d.description})
 	end
-	if d.project == 0 and (p.web or (d.root or "") == "") then return nil end
+	if d.project == 0 and not p.add_dock and (d.root or "") == "" then return nil end
 	local s = session or (p.sessions[d.project] or {})[1]
 	-- An open session is definitive. Do not guess at the most recent session
 	-- or offer New session while the cross-project index is still loading.
 	if p.loading and not tab and not session and d.project > 0 and (not s or s.project_id) then return nil end
-	return ui.intent("open", {project = d.project, root = d.root, tab = tab,
+	return ui.intent("open", {project = d.project, root = d.root, folder_id = p.add_dock and d.id or nil, tab = tab,
 		session = s and not s.project_id and s.id or nil, recent = s and s.project_id and (s.resume_id or s.id) or nil})
 end
 
@@ -149,8 +149,8 @@ local function inspector(p, st, d, compact)
 						on_press = not p.web and ui.intent("new", {name = d.name .. " copy", dock = d.id}) or nil},
 					ui.button{key = "save_template", label = "Save as template", disabled = p.web or #d.resources == 0,
 						on_press = not p.web and #d.resources > 0 and ui.intent("save", {dock = d.id, name = d.name, description = p.notes[d.recipe] or ""}) or nil},
-					ui.button{key = "reveal", label = "Reveal in Finder", disabled = p.web or not d.root,
-						on_press = not p.web and d.root and deck.act("reveal_in_finder", {path = d.root}) or nil},
+					ui.button{key = "reveal", label = "Reveal in Finder", disabled = not p.can_reveal or not d.root,
+						on_press = p.can_reveal and d.root and deck.act("reveal_in_finder", {path = d.root}) or nil},
 					ui.button{key = "manifest", label = "View manifest", on_press = ui.intent("manifest", {id = d.id})}} or false}
 			if st.manifest == d.id then
 				local lines = {d.name, d.root or "", "ID: " .. d.id, "Template: " .. ((d.recipe or "") ~= "" and d.recipe or "None")}
@@ -460,7 +460,8 @@ return ui.component{
 		local ws, status = v.workspaces or {}, v.status or {}
 		local web = (v.client or {}).platform == "web"
 		local host = (ws.host or "") ~= "" and ws.host or "Deckhand host"
-		local p = {view = v, web = web, host = host, local_note = "Create and edit at your Mac · " .. host,
+		local p = {view = v, web = web, add_dock = (status.allowed or {}).add_project == true,
+			can_reveal = (status.allowed or {}).reveal_in_finder ~= false, host = host, local_note = "Create and edit at your Mac · " .. host,
 			direct = status.focus_widget == "dry_dock" and ctx.placement ~= "yard", right = status.right_open ~= false,
 			selected = ws.selected, docks = ws.docks or {}, recipes = ws.dock_recipes or {},
 			projects = {}, open = {}, sessions = {}, notes = {}, example = {}}
@@ -545,7 +546,7 @@ return ui.component{
 		manifest = function(st, a) st.manifest = a.id end,
 		open = function(st, a)
 			if a.project > 0 then deck.actions.dispatch(deck.act("select_project", {project_id = a.project}))
-			else deck.actions.dispatch(deck.act("add_project", {cwd = a.root})) end
+			else deck.actions.dispatch(deck.act("add_project", a.folder_id and {folder_id = a.folder_id} or {cwd = a.root})) end
 			if a.tab then deck.actions.dispatch(mode(a.tab)); return end
 			if a.session then deck.actions.dispatch(deck.act("focus_session", {session = a.session}))
 			elseif a.recent then deck.actions.dispatch(deck.act("open_session", {project_id = a.project, pi_session_id = a.recent})) end

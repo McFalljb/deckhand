@@ -185,6 +185,14 @@ session_info_apply :: proc(c: Session_Info, caller: Caller) -> (Result, bool) {
 	if c.to == "agent" && caller.kind != .UI && caller.kind != .Internal do return fail("only the user sends to the agent"), false
 	f, text, err := session_info_build(c.project_id, c.pi_session_id)
 	if err != "" do return fail(err), false
+	if caller_from_web(caller) {
+		// Both the direct result and the originating browser's clipboard are path-free.
+		if f.file != "" do f.file = ui_web_root_id(f.file)
+		if f.cwd != "" do f.cwd = ui_web_root_id(f.cwd)
+		f.id, f.created = uv_red(f.id, false), uv_red(f.created, false)
+		f.project, f.title, f.model = uv_red(f.project, false), uv_red(f.title, false), uv_red(f.model, false)
+		text = session_info_text(f)
+	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"text":`)
 	json_quote(&b, text)

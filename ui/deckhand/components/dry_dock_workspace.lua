@@ -83,6 +83,7 @@ local function view(p, st, compact)
 	for _, x in ipairs(p.docks) do
 		if x.id ~= d.id then
 			local act = (x.project or 0) > 0 and deck.act("select_project", {project_id = x.project}) or
+				p.add_dock and deck.act("add_project", {folder_id = x.id}) or
 				((x.root or "") ~= "" and deck.act("add_project", {cwd = x.root}) or nil)
 			other[#other + 1] = ui.button{key = "dock:" .. x.id, label = x.name .. " →", fg = (ui.tokens.dock_accent or "green"), disabled = not act, on_press = act}
 		end
@@ -110,7 +111,7 @@ return ui.component{
 		local ws = v.workspaces or {}
 		local selected = ws.selected or 0
 		for _, d in ipairs(ws.docks or {}) do if selected > 0 and d.project == selected then
-			return {docks = ws.docks, dock = d, mode = (v.status or {}).left_tab,
+			return {docks = ws.docks, dock = d, add_dock = ((v.status or {}).allowed or {}).add_project == true, mode = (v.status or {}).left_tab,
 				host = (v.client or {}).platform == "web" and ((ws.host or "") ~= "" and ws.host or "Deckhand host") or nil}
 		end end
 		return {}

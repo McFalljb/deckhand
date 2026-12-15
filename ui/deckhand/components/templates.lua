@@ -97,13 +97,13 @@ local function template_card(p, t)
 			l and #(l.overrides or {}) > 0 and ui.badge{key = "overrides", #l.overrides .. " local override" .. (#l.overrides == 1 and "" or "s"), tone = "waiting"}),
 		preview,
 		N(ui.row, {key = "actions", gap = 4, justify = "end", wrap = true},
-			pid ~= 0 and not l and ui.button{key = "live", h = 27, pad = {0, 8}, label = "Apply · Live", bg = "sel", fg = "hi",
+			pid ~= 0 and not l and ui.button{key = "live", disabled = p.locked, h = 27, pad = {0, 8}, label = "Apply · Live", bg = "sel", fg = "hi",
 				on_press = deck.act("setup_template_apply", {template_id = t.id, project_id = pid, mode = "live"})},
-			pid ~= 0 and not l and ui.button{key = "pinned", h = 27, pad = {0, 8}, label = "Apply · Pinned", fg = "hi",
+			pid ~= 0 and not l and ui.button{key = "pinned", disabled = p.locked, h = 27, pad = {0, 8}, label = "Apply · Pinned", fg = "hi",
 				on_press = deck.act("setup_template_apply", {template_id = t.id, project_id = pid, mode = "pinned"})},
-			l and ui.button{key = "unlink", h = 27, pad = {0, 8}, label = "Unlink", on_press = deck.act("setup_template_unlink", {project_id = pid})},
-			linked > 0 and ui.button{key = "sync", h = 27, pad = {0, 8}, label = "Sync " .. linked .. " Live", fg = "hi", bg = "sel", icon = "refresh", on_press = deck.act("setup_template_sync", {template_id = t.id})},
-			ui.button{key = "edit", h = 27, pad = {0, 8}, label = "Edit", on_press = ui.intent("edit", {id = t.id, name = t.name, harness = t.harness})}))
+			l and ui.button{key = "unlink", disabled = p.locked, h = 27, pad = {0, 8}, label = "Unlink", on_press = deck.act("setup_template_unlink", {project_id = pid})},
+			linked > 0 and ui.button{key = "sync", disabled = p.locked, h = 27, pad = {0, 8}, label = "Sync " .. linked .. " Live", fg = "hi", bg = "sel", icon = "refresh", on_press = deck.act("setup_template_sync", {template_id = t.id})},
+			ui.button{key = "edit", disabled = p.locked, h = 27, pad = {0, 8}, label = "Edit", on_press = ui.intent("edit", {id = t.id, name = t.name, harness = t.harness})}))
 end
 
 -- the selections a new template saves: this project's own choices (its workspace entries, a
@@ -143,7 +143,7 @@ local function editor(p, st)
 		ui.field{key = "name", bg = "bg_field", value = st.name, placeholder = "Setup name", on_change = ui.intent("name")},
 		ui.text{key = "what", #args.selections .. " tools on " .. harness .. " (references only: never credentials or approvals)", tone = "muted", wrap = true},
 		ui.row{key = "actions", gap = 4, justify = "end", wrap = true,
-			ui.button{key = "save", h = 27, pad = {0, 8}, fg = "hi", bg = "sel", label = "Save", disabled = st.name == "" or missing, on_press = deck.act("setup_template_save", args)},
+			ui.button{key = "save", h = 27, pad = {0, 8}, fg = "hi", bg = "sel", label = "Save", disabled = p.locked or st.name == "" or missing, on_press = deck.act("setup_template_save", args)},
 			ui.button{key = "cancel", h = 27, pad = {0, 8}, label = "Cancel", on_press = ui.intent("cancel")},
 		},
 	}
@@ -155,11 +155,12 @@ local function body(p, st, compact)
 	local undo = p.undo.area == "templates" and (p.undo.change_id or 0) > 0
 	return N(ui.column, {key = "templates", gap = 10, grow = 1, role = "region", label = "Setup templates"},
 		context_line(p),
+		p.locked and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "muted", wrap = true},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.text{key = "title", "Setup templates", weight = "semibold"},
 			ui.spacer{key = "gap", grow = 1},
 			undo and ui.button{key = "undo", h = 27, pad = {0, 8}, fg = "hi", bg = "selected", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
-			not st.editing and ui.button{key = "new", h = 27, pad = {0, 8}, label = "Save setup…", icon = "plus", bg = "sel", fg = "hi", on_press = ui.intent("edit", {id = "", name = "", harness = ""}), disabled = not p.project}),
+			not st.editing and ui.button{key = "new", h = 27, pad = {0, 8}, label = "Save setup…", icon = "plus", bg = "sel", fg = "hi", on_press = ui.intent("edit", {id = "", name = "", harness = ""}), disabled = p.locked or not p.project}),
 		(p.error or "") ~= "" and ui.text{key = "error", p.error, tone = "error", wrap = true, role = "alert"},
 		st.editing and editor(p, st),
 		#cards == 0 and ui.text{key = "empty", "No setups saved yet", tone = "muted"},
@@ -173,6 +174,7 @@ return ui.component{
 		local t = v.tools or {}
 		local tp = t.templates or {}
 		return {
+			locked = (v.settings or {}).can_manage_tools == false, host = (v.status or {}).host_name or "Deckhand host",
 			templates = tp.items or {}, links = tp.links or {}, error = tp.error, undo = t.undo or {},
 			items = (t.catalog or {}).items or {}, project = type(t.project) == "table" and t.project or nil,
 		}

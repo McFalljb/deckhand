@@ -24,8 +24,8 @@ local function new_menu(p, compact, close)
 	row("chat", "New chat", "chat", start(p.chat and {id = p.chat}, true))
 	row("dock", "New Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
 	row("add", "Add project…", "plus", deck.act("set_focus", {widget = "picker:add_project"}))
-	row("folder", "Open folder…", "folder_open", p.web and deck.act("set_focus", {widget = "picker:open_folder"}) or
-		ui.intent("run", {act = {kind = "native", action = "open_folder"}}))
+	row("folder", "Open folder…" .. p.folder_note, "folder_open", p.can_open and
+		ui.intent("run", {act = {kind = "native", action = "open_folder"}}) or nil)
 	return ui.dialog{key = "new", title = "New…", modal = true, w = compact and "grow" or 390, on_toggle = close,
 		ui.focus_group{key = "new_menu", nav = "vertical", ui.column{key = "results", gap = 3, table.unpack(rows)}}}
 end
@@ -80,6 +80,9 @@ local function view(p, st, compact)
 		local close = deck.act("set_focus", {widget = ""})
 		if mode == "new" then
 			dialog = new_menu(p, compact, close)
+		elseif mode == "open_folder" and not p.can_open then
+			dialog = ui.dialog{key = "open_folder", title = "Open folder…", modal = true, on_toggle = close,
+				ui.button{key = "browse", label = "Open folder…" .. p.folder_note, disabled = true}, ui.button{key = "cancel", label = "Cancel", on_press = close}}
 		elseif mode == "add_project" or mode == "open_folder" then
 			dialog = folders(p, st, compact, close, mode == "add_project")
 		elseif mode == "rename_project" then
@@ -103,7 +106,7 @@ local function view(p, st, compact)
 				ui.separator{key = "footer_line"},
 				ui.row{key = "footer", pad = {8, 12}, gap = 6, wrap = compact,
 					ui.button{key = "folder", icon = "folder_open", label = "Add project…", tone = "muted", on_press = deck.act("set_focus", {widget = "picker:add_project"})},
-					ui.button{key = "open_folder", label = "Open folder…", tone = "muted", on_press = deck.act("set_focus", {widget = "picker:open_folder"})},
+					ui.button{key = "open_folder", label = "Open folder…" .. p.folder_note, tone = "muted", disabled = not p.can_open, on_press = p.can_open and deck.act("set_focus", {widget = "picker:open_folder"}) or nil},
 					p.missing and ui.button{key = "forget", label = "Forget missing", on_press = deck.act("projects_forget_missing")} or false,
 					ui.text{key = "gap", compact and "" or "Still in " .. p.place, tone = "muted", clip = true, w = "grow"},
 					ui.button{key = "new_chat", label = "New chat", icon = "chat", border = "line", disabled = not p.chat, on_press = p.chat and open("new_chat") or nil},
@@ -161,7 +164,8 @@ return ui.component{
 		if not active then consumed = serial end
 		focused = active
 		local place = ({inventory = "All workspace tools", all_jobs = "All jobs", files = "IDE", jobs = "Jobs", tools = "Tools", docks = "Dry Docks"})[status.left_tab]
-		return {current = current, only = only, host = ws.host or "This Mac", recent = ws.recent_folders or {},
+		return {can_open = ws.open_folder ~= false, folder_note = ws.open_folder == false and " · at your Mac · " .. (ws.host or "Deckhand host") or "",
+			current = current, only = only, host = ws.host or "This Mac", recent = ws.recent_folders or {},
 			repositories = folders.repositories or {}, loading = folders.loading,
 			place = place or (status.home_open and "Atlas") or (active and (v.tabs or {}).session_title or "Sessions"), projects = count, chats = n, chat = id, missing = missing, focused = active,
 			selected = ws.selected, name = window.rename_name, target = target, request = serial > consumed and r.id, serial = serial,

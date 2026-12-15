@@ -99,6 +99,18 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	// before git listed it: refused (the scan starts)
 	testing.expect_value(t, ls(wt, web).error, FS_NOT_IN_PROJECT)
 	if !testing.expect(t, rd_scan(proj), "scanned") do return
+	// Only a listed checkout of the current repository can round-trip a browser handle.
+	viewer.explorer_hash = ui_view_hash(proj)
+	web_files, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{worktrees = wt_repo_for(proj)})
+	testing.expect(t, strings.contains(web_files, ui_web_root_id(wt)) && !strings.contains(web_files, base), "worktree menu with no host paths")
+	for action in ([]string{"worktree_session", "files_set_root", "worktree_cleanup"}) {
+		for path in ([]string{wt, ui_web_root_id(other_wt), ui_web_root_id(fake), ui_web_root_id(wt)}) {
+			args := make(json.Object, context.temp_allocator)
+			args["path"] = json.String(path)
+			ok := ui_web_file_args(action, args)
+			testing.expectf(t, ok == (path == ui_web_root_id(wt)) && (!ok || args["path"].(json.String) == json.String(wt)), "%s: only a listed handle", action)
+		}
+	}
 	// the read check answers from the last scan: a file changed in a checkout (the counts stale)
 	// starts no scan, however often the page polls
 	if repo := wt_repo_for(proj, counts = false); repo != nil {

@@ -201,7 +201,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	switch selector {
 	case "actions":
 		if scope.web && !scope.hub && (ui_focus_widget(s.focus_widget) == "palette" || settings_focus(s.focus_widget) || s.focus_widget == "shortcuts") {
-			ui_palette_actions(&b, s, current, cp.pi_extras)
+			ui_palette_actions(&b, s, current, cp.pi_extras, len(cp.outline) > 0)
 		} else do strings.write_string(&b, `{"items":[]}`)
 	case "library":
 		if scope.library != nil && !scope.hub && (ui_library_wanted(s) || ui_focus_widget(s.focus_widget) == "picker" || ui_focus_widget(s.focus_widget) == "palette") {
@@ -225,6 +225,16 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			host := s.live.machine
 			if host == "" && s == &state do host = machine_here_name(cached_only = true)
 			uv_s(&b, `,"host":`, host)
+			uv_b(&b, `,"open_folder":`, caller_may({kind = .UI, web = scope.web}, Open_Workspace{}))
+			// The sidebar subscribes to workspaces, not per-tab focus changes.
+			if scope.web {
+				strings.write_string(&b, `,"allowed":{`)
+				for id, i in ([]string{"machine_connect", "machine_add", "machine_remove", "machine_login", "machine_open_page", "machine_rename", "reveal", "session_info", "copy_path"}) {
+					if i > 0 do strings.write_byte(&b, ',')
+					fmt.sbprintf(&b, `"%s":%v`, id, web_may_run(id, command_spec(id).who))
+				}
+				strings.write_byte(&b, '}')
+			}
 		}
 		strings.write_string(&b, `,"recent_folders":[`)
 		if !scope.hub do for path, i in s.files.recent_folders {
@@ -371,7 +381,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			title := os.title
 			if os.agent == .Claude && os.machine == 0 && s == &state {
 				title = uv_red(open_session_title(&os, false), paths)
-				if rec, _ := claude_record(os.pi_session_id); rec != nil && paths do uv_b(&b, `,"transcript":`, rec.transcript != "")
+				if rec, _ := claude_record(os.pi_session_id); rec != nil && !scope.hub do uv_b(&b, `,"transcript":`, rec.transcript != "")
 			}
 			uv_s(&b, `,"title":`, title)
 			uv_b(&b, `,"home":`, os.home)
@@ -425,12 +435,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		strings.write_byte(&b, ']')
 		if scope.cache == nil {
-			uv_history(&b, s, paths)
+			uv_history(&b, s, paths, scope.web && !scope.hub)
 		} else {
 			e := &scope.cache.history
 			if e.hash == 0 || e.stamp != history {
 				rows := strings.builder_make(context.temp_allocator)
-				uv_history(&rows, s, paths)
+				uv_history(&rows, s, paths, scope.web && !scope.hub)
 				uv_store(e, history, strings.to_string(rows))
 			}
 			strings.write_string(&b, e.text)
@@ -810,7 +820,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			fmt.sbprintf(&b, `"%s":%v`, command_type(cmd), caller_may(caller, cmd))
 		}
 		if scope.web {
-			for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default"}) {
+			for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default",
+				"machine_connect", "reveal_in_finder", "add_project", "worktree_cleanup", "worktree_session", "files_set_root",
+				"memory_list", "memory_curate", "instruction_plan", "instructions_set"}) {
 				fmt.sbprintf(&b, `,"%s":%v`, id, web_may_run(id, command_spec(id).who))
 			}
 		}
@@ -910,7 +922,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			strings.write_byte(&b, '}')
 		}
 		strings.write_byte(&b, ']')
-		uv_tools(&b, s, cp, paths)
+		uv_tools(&b, s, cp, paths, scope.web && !scope.hub && s == &state)
 		strings.write_byte(&b, '}')
 	case "mods":
 		uv_u(&b, `{"panels":`, u64(len(s.mod_panels)))
@@ -967,8 +979,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "attention":
 		// a confirmation's id, summary and class: never its token, command or key
 		strings.write_string(&b, `{"confirmations":[`)
-		for &p, i in s.pending_confirmations {
-			if i > 0 do strings.write_byte(&b, ',')
+		first := true
+		for &p in s.pending_confirmations {
+			if _, cleanup := p.command.(Worktree_Cleanup); cleanup && !paths do continue
+			if !first do strings.write_byte(&b, ',')
+			first = false
 			uv_u(&b, `{"id":`, p.id)
 			uv_s(&b, `,"summary":`, p.summary)
 			uv_s(&b, `,"class":`, enum_wire_name(p.class))
@@ -1019,7 +1034,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 // The core lists pi files for the selected project and Chats. Its saved harness records
 // cover all projects; a disk scan supplements the two lists without duplicating a record.
 @(private = "file")
-uv_history :: proc(b: ^strings.Builder, s: ^State, paths: bool) {
+uv_history :: proc(b: ^strings.Builder, s: ^State, paths, browser: bool) {
 	projects := make(map[string]u64, context.temp_allocator)
 	chat_id: u64
 	for &p in s.projects do if p.machine == 0 {
@@ -1071,11 +1086,11 @@ uv_history :: proc(b: ^strings.Builder, s: ^State, paths: bool) {
 				if paths {
 					uv_s(b, `,"resume_id":`, x.id)
 					if source == 0 && x.path != "" do uv_s(b, `,"session_path":`, x.path)
-					if session_harness(x) != .Pi && s == &state {
-						if rec, _ := claude_record(x.id); rec != nil {
-							if source != 2 do uv_b(b, `,"record":`, true)
-							uv_b(b, `,"transcript":`, rec.transcript != "")
-						}
+				}
+				if (paths || browser) && session_harness(x) != .Pi && s == &state {
+					if rec, _ := claude_record(x.id); rec != nil {
+						if source != 2 do uv_b(b, `,"record":`, true)
+						uv_b(b, `,"transcript":`, rec.transcript != "")
 					}
 				}
 				strings.write_byte(b, '}')
@@ -2052,7 +2067,7 @@ uv_doc :: proc(s: ^State, path: string) -> (id: u64, dirty: bool) {
 // and in the focused project, the workspace comparison, setup templates and their links, and the
 // effective instruction plans.
 @(private = "file")
-uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bool) {
+uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, browser: bool) {
 	strings.write_string(b, `,"kinds":[`)
 	for k in Cap_Kind {
 		if k != min(Cap_Kind) do strings.write_byte(b, ',')
@@ -2199,14 +2214,19 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	if paths do uv_s(b, `,"path":`, cp.shared_path)
 	strings.write_string(b, `},"project_files":[`)
 	// Use the exact path even for an instruction file that hasn't been created.
-	if paths && cp.has_project && cp.workspace != "" do for name, i in ([]string{"AGENTS.md", "CLAUDE.md"}) {
+	root := browser && cp.has_project ? ui_web_files_root() : ""
+	if (paths || browser) && cp.has_project && cp.workspace != "" do for name, i in ([]string{"AGENTS.md", "CLAUDE.md"}) {
 		if i > 0 do strings.write_byte(b, ',')
 		path := fmt.tprintf("%s/%s", strings.trim_right(cp.workspace, "/"), name)
 		d, changed := uv_doc(s, path)
 		uv_s(b, `{"name":`, name)
-		uv_s(b, `,"path":`, path)
-		uv_u(b, `,"doc":`, d)
-		uv_b(b, `,"dirty":`, changed)
+		if paths {
+			uv_s(b, `,"path":`, path)
+			uv_u(b, `,"doc":`, d)
+			uv_b(b, `,"dirty":`, changed)
+		} else if root == cp.workspace {
+			if handle := ui_web_project_file(root, name); handle != "" do uv_s(b, `,"handle":`, handle)
+		}
 		strings.write_byte(b, '}')
 	}
 	strings.write_string(b, `],"plans":[`)
@@ -2416,23 +2436,7 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	uv_u(b, `,"memory_used":`, u64(max(m.memory_used, 0)))
 	uv_u(b, `,"memory_cap":`, u64(max(m.memory_cap, 0)))
 	strings.write_string(b, `},"recent":[`)
-	for &x, i in a.memory.items {
-		if i > 0 do strings.write_byte(b, ',')
-		uv_s(b, `{"id":`, x.id)
-		uv_u(b, `,"version":`, u64(max(x.version, 0)))
-		uv_s(b, `,"tier":`, x.tier)
-		uv_s(b, `,"kind":`, x.kind)
-		uv_s(b, `,"source":`, x.source)
-		uv_s(b, `,"project":`, paths ? x.project : uv_base(x.project))
-		uv_s(b, `,"date":`, x.date)
-		uv_b(b, `,"locked":`, x.locked)
-		uv_s(b, `,"file":`, paths ? x.file : uv_base(x.file))
-		uv_s(b, `,"preview":`, uv_red(x.preview, paths))
-		uv_s(b, `,"title":`, uv_red(x.preview, paths))
-		uv_s(b, `,"body":`, uv_red(x.text, paths))
-		uv_b(b, `,"archived":`, x.archived)
-		strings.write_byte(b, '}')
-	}
+	uv_memory_items(b, a.memory.items, paths)
 	// the Ship's Log (Activity & Audit): the ledger's changes, newest first, and adoptions
 	uv_s(b, `]},"log":{"error":`, uv_red(a.ledger_error != "" ? a.ledger_error : a.ledger.reject_reason, paths))
 	uv_b(b, `,"rejected":`, a.ledger.rejected)
@@ -2797,7 +2801,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 @(private = "file")
 uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, browser: bool) {
 	strings.write_string(b, `,"outline_symbols":[`)
-	if paths do for x, i in cp.outline {
+	if paths || browser do for x, i in cp.outline {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_s(b, `{"name":`, x.name)
 		uv_s(b, `,"kind":`, x.kind)
@@ -2821,16 +2825,19 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 	}
 	strings.write_string(b, `],"worktrees":[`)
 	repo := cp.worktrees
-	root := paths && repo != nil && len(repo.checkouts) > 0 ? uv_files_root(s) : ""
-	if paths && repo != nil do for &x, i in repo.checkouts {
-		if i > 0 do strings.write_byte(b, ',')
+	root := repo != nil && len(repo.checkouts) > 0 ? uv_files_root(s) : ""
+	first := true
+	if (paths || browser) && repo != nil do for &x in repo.checkouts {
+		if browser && (x.missing || x.bare || fs_credential_place(x.path)) do continue
+		if !first do strings.write_byte(b, ',')
+		first = false
 		uv_s(b, `{"branch":`, x.branch)
-		uv_s(b, `,"path":`, x.path)
+		uv_s(b, `,"path":`, paths ? x.path : ui_web_root_id(x.path))
 		uv_b(b, `,"current":`, x.path == root)
 		uv_b(b, `,"cleanable":`, wt_cleanable(repo, x))
 		for c in s.live.cleanups do if c.path == x.path {
 			if c.phase != "" do uv_s(b, `,"cleanup":`, c.phase)
-			if c.error != "" do uv_s(b, `,"cleanup_error":`, c.error)
+			if c.error != "" do uv_s(b, `,"cleanup_error":`, uv_red(c.error, paths))
 			break
 		}
 		fmt.sbprintf(b, `,"dirty":%d}}`, x.dirty)
@@ -2892,4 +2899,26 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 		fmt.sbprintf(b, `,"additions":%d,"deletions":%d}}`, f.added, f.removed)
 	}
 	strings.write_string(b, "]}")
+}
+
+// First page and private Load more replies share one allowlist and redaction policy.
+@(private)
+uv_memory_items :: proc(b: ^strings.Builder, items: []Atlas_Wire_Memory_Item, paths: bool) {
+	for &x, i in items {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"id":`, x.id)
+		uv_u(b, `,"version":`, u64(max(x.version, 0)))
+		uv_s(b, `,"tier":`, x.tier)
+		uv_s(b, `,"kind":`, x.kind)
+		uv_s(b, `,"source":`, uv_red(x.source, paths))
+		uv_s(b, `,"project":`, paths ? x.project : uv_base(x.project))
+		uv_s(b, `,"date":`, x.date)
+		uv_b(b, `,"locked":`, x.locked)
+		uv_s(b, `,"file":`, paths ? x.file : uv_base(x.file))
+		uv_s(b, `,"preview":`, uv_red(x.preview, paths))
+		uv_s(b, `,"title":`, uv_red(x.preview, paths))
+		uv_s(b, `,"body":`, uv_red(x.text, paths))
+		uv_b(b, `,"archived":`, x.archived)
+		strings.write_byte(b, '}')
+	}
 }

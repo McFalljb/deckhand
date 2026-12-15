@@ -154,7 +154,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
 		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
-		assert(host_set_view(&h, "status", `{"focus_widget":"settings","active_tab":7}`))
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"focus_widget":"settings","active_tab":7,"allowed":{{"machine_connect":true,"add_claude_account":%v,"set_claude_account_default":%v,"add_antigravity_account":%v,"set_antigravity_account_default":%v}}}}`, platform == "macos", platform == "macos", platform == "macos", platform == "macos")))
 		assert(host_set_view(&h, "tabs", `{"items":[{"id":7,"session":5,"kind":"editor","title":"AGENTS.md"}]}`))
 		assert(host_set_view(&h, "docs", `{"items":[{"tab":7,"kind":"editor","name":"AGENTS.md","path":"/project/AGENTS.md","doc":99}]}`))
 		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"shared":{"path":"/shared/AGENTS.md","doc":77,"dirty":true}},"catalog":{"items":[
@@ -167,7 +167,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			{"id":"dial_mods","label":"Mods","command":"set_safety_dial"},
 			{"id":"confirm_policy","label":"Confirm"},{"id":"confirm_close","label":"Close"},
 			{"id":"notify_grid","section":"notifications","label":"Notify"},{"id":"job_limits","section":"jobs","label":"Limits"},
-			{"id":"machine_add","section":"machines","label":"Add"},{"id":"web_pair","label":"Pair"},
+			{"id":"machines","section":"machines","label":"Machines"},{"id":"machine_add","section":"machines","label":"Add"},{"id":"web_pair","label":"Pair"},
 			{"id":"agent_name","section":"atlas","label":"Atlas name","command":"set_agent_name"},
 			{"id":"memory_fts_retention_days","section":"atlas","label":"Retention","command":"set_memory_fts_retention"},
 			{"id":"rescan","section":"sessions","label":"Rescan","action":"rescan","command":"rescan"},
@@ -183,7 +183,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"codex_accounts":[{"id":"shell","name":"shell","is_default":true,"can_remove":false},{"id":"work","name":"work","can_remove":true}],
 			"choices":{"models":[{"id":"local/model"}],"memory_fts_retention":[30,90,365,0],"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"],"close_confirm":["auto","always","never"],"os":["always","never"],"sound":["none","pop"]},
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
-			"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
+			"machines":{"items":[{"no":2,"name":"Studio","status":"taken"}]},"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
 			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
 			"subagent_project":"/repo/harbor",
 			"subagent_templates":[{"id":"blank","title":"Blank"},{"id":"worker","title":"Worker"},{"id":"security-auditor","title":"Security Auditor"},{"id":"test-writer","title":"Test Writer"},{"id":"blender-artist","title":"Blender Artist"},{"id":"docs-writer","title":"Docs Writer"},{"id":"migration-worker","title":"Migration Worker"}],
@@ -227,6 +227,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				waveb_fire(t, h, p, key)
 			}
 			section(t, &h, p, "machines")
+			waveb_fire(t, &h, p, "head/connect", "press", "", `"action":"machine_connect"`, `"no":2`)
 			waveb_fire(t, &h, p, "sub:web")
 			code := waveb_find(tr, "pair-code")
 			if platform == "macos" {
@@ -283,7 +284,15 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			section(t, &h, p, "harnesses")
 			if platform == "web" {
-				for key in ([]string{"default:codex:work", "account:agy:team", "input:agy_dir", "scan:agy", "scan:claude"}) do testing.expect_value(t, waveb_find(tr, key), 0)
+				for key in ([]string{"default:codex:work", "default:agy:team", "add:agy/add"}) {
+					i := waveb_find(tr, key)
+					testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s is Mac-only", key)
+				}
+				testing.expect_value(t, waveb_find(tr, "input:agy_dir"), 0)
+				waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
+				waveb_fire(t, &h, p, "rename:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"account":"team"`)
+				waveb_fire(t, &h, p, "remove:codex:work")
+				waveb_fire(t, &h, p, "confirm:codex:work", "press", "", `"action":"remove_claude_account"`, `"harness":"codex"`)
 				testing.expect_value(t, waveb_find(tr, "input:pi_default_flags"), 0)
 				waveb_fire(t, &h, p, "sub:crew")
 				for key in ([]string{"new-profile", "native-files", "edit:custom", "archive:custom", "file", "shadow"}) do testing.expect_value(t, waveb_find(tr, key), 0)
@@ -486,7 +495,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		delete(h.platform)
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
-		assert(host_set_view(&h, "workspaces", `{"items":[{"id":1,"label":"Other"},{"id":2,"label":"Harbor"}],"selected":1,"recent_folders":[{"id":4,"label":"Sketch","path":"/host/Sketch"},{"id":5,"label":"Archive","path":"/host/Archive","missing":true}]}`))
+		assert(host_set_view(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"items":[{{"id":1,"label":"Other"}},{{"id":2,"label":"Harbor"}}],"selected":1,"recent_folders":[{{"id":4,"label":"Sketch","path":"/host/Sketch"}},{{"id":5,"label":"Archive","path":"/host/Archive","missing":true}}]}}`, platform == "macos")))
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"sessions"}`))
 		assert(host_set_view(&h, "tabs", `{"project_sessions":3,"project_jobs":2,"project_tools":1}`))
 		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","project_account":"Work"}]}`))

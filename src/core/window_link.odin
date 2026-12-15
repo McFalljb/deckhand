@@ -910,9 +910,9 @@ link_facts_free :: proc() {
 
 // A confirmation was parked (confirm_gate): the window hears it at once; its record comes with
 // the next delta (window_state_changed).
-window_confirmation_parked :: proc(summary: string, by_user: bool) {
+window_confirmation_parked :: proc(summary: string, by_user: bool, mac_only := false) {
 	window_state_changed()
-	if link == nil do return
+	if link == nil || mac_only && window_link_web() do return
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"confirmation.parked","summary":`, PROTOCOL_VERSION)
 	json_quote(&b, summary)
@@ -997,12 +997,21 @@ link_follow :: proc(r: Result, request_id: u64, send_finished := true) {
 // Every event (emit_event): a finished the window follows, as
 // {"type":"finished","request_id":N,"result":{...}}. Main thread.
 window_link_finished :: proc(ev: Event) {
+	// A Mac approval starts a second worker, with the approving request's id.
+	if c, ok := ev.(Command_Event); ok && c.confirmation in ui_sup.web_cleanup {
+		delete_key(&ui_sup.web_cleanup, c.confirmation)
+		if c.result.pending do ui_sup.web_results[c.request_id] = {"worktree_cleanup", 0}
+		else do link_web_result("worktree_cleanup", c.result, 0, followed = true)
+	}
 	f, ok := ev.(Finished_Event)
 	if !ok do return
 	// Completion belongs to the retained VM even between two links from its device.
 	if outcome, pending := ui_sup.web_results[f.request_id]; pending {
 		delete_key(&ui_sup.web_results, f.request_id)
-		link_web_result(outcome.name, f.result, 0, save_serial = outcome.save_serial, followed = true)
+		if outcome.name == "worktree_cleanup" && f.result.error == "needs_confirmation" && f.result.confirm_id != 0 {
+			if ui_sup.web_cleanup == nil do ui_sup.web_cleanup = make(map[u64]bool, runtime.heap_allocator())
+			ui_sup.web_cleanup[f.result.confirm_id] = true
+		} else do link_web_result(outcome.name, f.result, 0, save_serial = outcome.save_serial, followed = true)
 	}
 	if c := &viewer.copies; c.request != 0 && c.request == f.request_id && c.serial == window_link_serial() {
 		if f.result.ok {
@@ -1315,7 +1324,7 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	// Unlike a saved draft, Chats results require the owner’s live picker.
 	if name == "search_chats" && (!attached || state.focus_widget != "picker:chats") do return
 	switch name {
-	case "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
+	case "memory_list", "session_info", "instruction_plan", "worktree_cleanup", "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
 		if r.ok {
 			switch name {
@@ -1342,6 +1351,40 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, ui_sup.web_result_seq, name, r.ok)
 	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
 	if name == "job_create" && save_serial != 0 do fmt.sbprintf(&b, `,"save_serial":%d`, save_serial)
+	if name == "memory_list" && r.ok {
+		page: Atlas_Wire_Memory_List
+		if decoded, _ := atlas_wire_decode(r.data, &page); decoded {
+			uv_b(&b, `,"data":{"has_more":`, page.has_more)
+			uv_s(&b, `,"next_cursor":`, uv_red(page.next_cursor, false))
+			strings.write_string(&b, `,"items":[`)
+			uv_memory_items(&b, page.items, false)
+			strings.write_string(&b, `]}`)
+		}
+	}
+	if name == "session_info" && r.ok {
+		info: struct {id, text: string}
+		if decoded, _ := atlas_wire_decode(r.data, &info); decoded {
+			uv_s(&b, `,"data":{"id":`, uv_red(info.id, false))
+			uv_s(&b, `,"text":`, uv_red(info.text, false))
+			strings.write_byte(&b, '}')
+		}
+	}
+	if name == "instruction_plan" && r.ok {
+		preview: struct {workspace: string, plans: []struct {harness, managed_text: string}}
+		if decoded, _ := atlas_wire_decode(r.data, &preview); decoded {
+			// Match by project id, never by the private workspace path.
+			pid: u64
+			if p := project_by_cwd(preview.workspace); p != nil do pid = p.id
+			fmt.sbprintf(&b, `,"data":{{"project_id":%d,"plans":[`, pid)
+			for x, i in preview.plans {
+				if i > 0 do strings.write_byte(&b, ',')
+				uv_s(&b, `{"harness":`, x.harness)
+				uv_s(&b, `,"managed_text":`, uv_red(x.managed_text, false))
+				strings.write_byte(&b, '}')
+			}
+			strings.write_string(&b, `]}`)
+		}
+	}
 	if name == "job_runs" && r.ok {
 		// Only the fields shown by the history list. The original result also
 		// names absolute summary paths and sessions opened by the agent.

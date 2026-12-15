@@ -35,7 +35,7 @@ local function session_info(s, to)
 end
 
 local function local_record(s, p)
-	return not p.web and (s.machine or 0) == 0 and (s.project or 0) ~= 0 and (s.pi_session_id or "") ~= ""
+	return p.allowed.session_info ~= false and (s.machine or 0) == 0 and (s.project or 0) ~= 0 and (s.pi_session_id or "") ~= ""
 end
 
 local function waiting(s)
@@ -233,13 +233,13 @@ local function list(p, st)
 	else
 		local mine = {}
 		groups(p, here, mine)
-		local here_menu = not p.web and ui.intent("machine", {no = 0}) or nil
+		local here_menu = ui.intent("machine", {no = 0})
 		kids[#kids + 1] = ui.tree_item{key = "machine:0", focus_order = -1, label = "This Mac", desc = here_menu and "…" or nil,
 			on_press = here_menu, on_context = here_menu, table.unpack(mine)}
 		for _, m in ipairs(p.machines) do
 			local theirs = {}
 			groups(p, away[m.no] or {}, theirs)
-			local menu = not p.web and ui.intent("machine", {no = m.no}) or nil
+			local menu = ui.intent("machine", {no = m.no})
 			kids[#kids + 1] = ui.tree_item{key = "machine:" .. m.no, focus_order = -1, label = m.name,
 				desc = (MACHINE_STATUS[m.status] or m.status) .. (menu and "  …" or ""), tone = m.status == "online" and "done" or "muted",
 				on_press = menu, on_context = menu,
@@ -346,11 +346,13 @@ local function sort_menu(p, st)
 end
 
 local function machine_menu(p, st)
-	if not st.machine or p.web then return false end
+	if not st.machine then return false end
 	local items = {}
 	local function item(key, label, act, disabled)
-		items[#items + 1] = ui.menu_item{key = key, label = label, disabled = disabled,
-			on_press = ui.intent("machine_do", {key = key, act = act})}
+		local command = act and act.action or ({add = "machine_add", page = "machine_open_page", rename = "machine_rename"})[key]
+		local blocked = p.allowed[command] == false
+		items[#items + 1] = ui.menu_item{key = key, label = blocked and label .. p.note or label, disabled = disabled or blocked,
+			on_press = not blocked and ui.intent("machine_do", {key = key, act = act}) or nil}
 	end
 	if st.machine == 0 then
 		item("add", "Add a machine…")
@@ -359,8 +361,8 @@ local function machine_menu(p, st)
 		for _, x in ipairs(p.machines) do if x.no == st.machine then m = x end end
 		if not m then return false end
 		local online = m.status == "online"
+		item("connect", m.status == "taken" and "Take back" or online and "Reconnect" or "Connect", deck.act("machine_connect", {no = m.no}))
 		if not online then
-			item("connect", m.status == "taken" and "Take back" or "Connect", deck.act("machine_connect", {no = m.no}))
 			item("login", "Log in…", deck.act("machine_login", {no = m.no}), m.status ~= "needs_login")
 		end
 		if online and m.hub_add_project then item("folder", "Add folder on " .. m.name .. "…") end
@@ -374,7 +376,7 @@ end
 
 local function machine_prompt(p, st)
 	local ask = st.machine_prompt
-	if not ask or p.web then return false end
+	if not ask then return false end
 	local name = p.machine_name[ask.no]
 	if ask.no ~= 0 and not name then return false end
 	local title, key, hint
@@ -397,7 +399,8 @@ local function row_menu(p, st)
 	local known = local_record(s, p)
 	local file = known and (s.agent ~= "claude" or s.transcript)
 	local function item(key, label, act)
-		return ui.menu_item{key = key, label = label, on_press = ui.intent("action", {act = act})}
+		local blocked = p.allowed[act.action] == false
+		return ui.menu_item{key = key, label = blocked and label .. p.note or label, disabled = blocked, on_press = not blocked and ui.intent("action", {act = act}) or nil}
 	end
 	local tabs = {}
 	if s.pinned and s.pin_index then
@@ -480,7 +483,6 @@ return ui.component{
 	state = {schema = 1, defaults = {collapsed = false, query = "", menu = 0, rename = 0, rename_text = ""}, persist = {"collapsed"}},
 	select = function(v)
 		local ws, ss = v.workspaces or {}, v.sessions or {}
-		local web = (v.client or {}).platform == "web"
 		local reply = (v.window or {}).last_result or {}
 		local group_of, machine_name = {}, {}
 		for _, pr in ipairs(ws.items or {}) do
@@ -494,7 +496,7 @@ return ui.component{
 		end
 		for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
 		-- The core projects global-page selection here, so focus changes alone never invalidate this list.
-		return {web = web, reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
+		return {allowed = ws.allowed or {}, note = " · at your Mac · " .. (ws.host or "Deckhand host"), reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
 			harnesses = (v.settings or {}).harnesses or {}, open = ss.open or {}, current = ss.current or 0, selected = not ss.global_view and ss.current, group_of = group_of,
 			machines = ws.machines or {}, machine_name = machine_name, page_activity = (v.window or {}).page_activity or {},
 			tips = (v.window or {}).status_tips or {},

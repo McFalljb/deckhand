@@ -803,6 +803,13 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	for want in ([]string{`"command":"job_runs"`, `"job":"review"`, `"run":"123"`, `"turns":4`, `"cost":1.25`, "Checked"}) do testing.expectf(t, strings.contains(history, want), "browser job history: %s", want)
 	for hidden in ([]string{"summary_path", "private/", "/Users/", "do-not-send"}) do testing.expectf(t, !strings.contains(history, hidden), "redacted history: %s", hidden)
 	clear(&ui_sup.wbuf)
+	link_web_result("memory_list", {ok = true, data = `{"items":[{"id":"note","text":"Read /Users/test/private/notes","file":"memory/recall/facts.md","refs":["do-not-send"],"project":"/Users/test/private/Harbor"}],"has_more":true,"next_cursor":"pos:2"}`}, 0)
+	link_web_result("instruction_plan", {ok = true, data = `{"workspace":"","plans":[{"harness":"pi","managed_text":"Preview /Users/test/private/notes","layers":[{"path":"do-not-send"}]}]}`}, 0)
+	link_web_result("session_info", {ok = true, data = `{"id":"s1","text":"Session facts","file":"do-not-send"}`}, 0)
+	page := string(ui_sup.wbuf[:])
+	for want in ([]string{`"id":"note"`, `"next_cursor":"pos:2"`, `"project":"Harbor"`, `"file":"facts.md"`, "Read", "Preview", "Session facts"}) do testing.expectf(t, strings.contains(page, want), "browser result: %s", want)
+	for hidden in ([]string{"do-not-send", "private/", "/Users/", "memory/recall/"}) do testing.expectf(t, !strings.contains(page, hidden), "private result: %s", hidden)
+	clear(&ui_sup.wbuf)
 	root := tk_dir(t, "restore-web")
 	tk_shell_session(root)
 	state.layout.left_tab = .Files
@@ -831,6 +838,20 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	window_link_for_test().serial += 1
 	uist_send(t, end, msg)
 	testing.expect_value(t, len(ui_sup.wbuf), 0)
+	// The check's confirmation is the Mac's; its outcome follows the originating browser.
+	for approved in ([]bool{false, true}) {
+		ui_sup.web_results[45] = {"worktree_cleanup", 0}
+		window_link_finished(Finished_Event{request_id = 45, result = {error = "needs_confirmation", confirm_id = 77}})
+		if approved {
+			window_link_finished(Command_Event{request_id = 46, command = Worktree_Cleanup{}, confirmation = 77, result = {pending = true}})
+			window_link_finished(Finished_Event{request_id = 46, result = {ok = true}})
+		} else {
+			append(&state.pending_confirmations, Pending_Confirmation{id = 77, command = Worktree_Cleanup{}, caller = {kind = .UI}})
+			testing.expect(t, run_command(Cancel_Confirmation{id = 77}, {kind = .UI}).ok)
+		}
+		testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), approved ? `"command":"worktree_cleanup","ok":true` : `"command":"worktree_cleanup","ok":false`))
+		clear(&ui_sup.wbuf)
+	}
 	// A completion while the device is away must still release its draft.
 	core_detach_window()
 	ui_supervisor_link_check()
@@ -878,6 +899,15 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	alias := json_path(view, "root")
 	if !testing.expect(t, alias != "" && strings.contains(view, `"rel":"notes.md"`) && !strings.contains(view, dir), view) do return
 	testing.expect(t, alias != fmt.tprintf("@%x", ui_view_hash(fs_real(root))) && alias == ui_web_root_id(fs_real(root)), "opaque, stable handle")
+	for name in ([]string{"AGENTS.md", "CLAUDE.md", ".pi/settings.json", ".claude/settings.json"}) do assert(tk_write(fmt.tprintf("%s/%s", root, name), "{}"))
+	state.focus_widget = "palette"
+	tools, _ := ui_view_json(&state, "tools", {web = true}, &Ui_Control_Plane{has_project = true, workspace = root, project = 1})
+	palette, _ := ui_view_json(&state, "actions", {web = true})
+	for name in ([]string{"AGENTS.md", "CLAUDE.md", ".pi/settings.json", ".claude/settings.json"}) {
+		payload := strings.has_suffix(name, ".md") ? tools : palette
+		testing.expectf(t, strings.contains(payload, fmt.tprintf("%s/%s", alias, name)) && !strings.contains(payload, root), "handle for %s", name)
+	}
+	state.focus_widget = ""
 	client := ui_supervisor_client_id()
 	ui_sup.subscribers[strings.clone(client)] = true
 	for actor in ([]struct {provider, trust: string, level: uiir.Trust}{
@@ -926,6 +956,15 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 		testing.expect_value(t, ui_sup.effects_refused, before)
 		testing.expect_value(t, len(state.open_sessions[0].tabs), 3)
 	}
+	// Edit here opens the editable source, not a read-only Markdown preview.
+	for name in ([]string{"AGENTS.md", "CLAUDE.md"}) {
+		state.focus_widget = "settings_instructions"
+		v, _ := json.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"action":"show_file","args":{{"path":"%s/%s"}}}}}}`, alias, name), allocator = context.temp_allocator)
+		testing.expect_value(t, ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false), "")
+		ed, editable := active_tab().kind.(Editor_Tab)
+		testing.expectf(t, editable && ed.path == fmt.tprintf("%s/%s", root, name), "%s editable", name)
+	}
+	state.focus_widget = ""
 	state.layout.left_tab = .Files
 	session_show_tab(&state.open_sessions[0], 11)
 	changes := Changes_Repo{root = fs_real(root), files = make([dynamic]Change_File, context.temp_allocator)}
@@ -1174,4 +1213,57 @@ viewport_changes :: proc(t: ^testing.T) {
 	testing.expect(t, len(viewer.changes.diff) < uiir.MAX_TEXT && strings.contains(s, "truncated"), "bounded preview")
 	testing.expect_value(t, press("changes_open_hunk", "new.txt"), "")
 	testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
+}
+
+@(test)
+web_parity_authority :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	web := Caller{kind = .UI, web = true}
+	for id in ([]string{"reveal_in_finder", "reveal"}) {
+		testing.expectf(t, !web_may_run(id, command_spec(id).who), "%s cannot open Finder from a browser", id)
+	}
+	root := fs_real(tk_dir(t, "dock-web"))
+	append(&state.dry_docks, Dry_Dock{id = "beacon", name = "Beacon", root_dir = root})
+	append(&state.files.recent_folders, "/only/on/mac")
+	for id in ([]string{"missing", ui_web_root_id("/only/on/mac"), "beacon"}) {
+		cmd, err := parse_command(fmt.tprintf(`{{"type":"add_project","folder_id":"%s"}}`, id), context.temp_allocator)
+		if !testing.expectf(t, err == "", "folder_id parses: %s", err) do continue
+		r := run_command(cmd, web)
+		testing.expect_value(t, r.ok, id == "beacon")
+		testing.expect_value(t, len(state.projects), id == "beacon" ? 1 : 0)
+		if r.ok do testing.expect_value(t, find_project(r.created_id).cwd, root)
+	}
+}
+
+@(test)
+web_session_clipboard :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	end, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	root := tk_dir(t, "web-clipboard")
+	tk_shell_session(root)
+	path := fmt.tprintf("%s/session.jsonl", root)
+	assert(tk_write(path, fmt.tprintf(`{{"type":"session","id":"s10","cwd":"%s","timestamp":"/Users/test/private/stamp"}}`, root)))
+	append(&state.sessions, Session{id = "s10", path = path})
+	viewport_test_device("A")
+	browser := Caller{kind = .UI, web = true, web_device = viewport_live}
+	for cmd in ([]Command{Copy_Path{project_id = 1}, Copy_Path{project_id = 1, pi_session_id = "s10"}, Session_Info{project_id = 1, pi_session_id = "s10", to = "clipboard"}}) {
+		r := run_command(cmd, browser)
+		testing.expectf(t, r.ok && !strings.contains(r.data, root) && !strings.contains(r.data, "/Users/"), "scoped %s: %s", command_type(cmd), r.error)
+		copied := ""
+		for {
+			f, err := cw.mem_recv(end, context.temp_allocator)
+			if err != .None do break
+			if json_path(string(f.payload), "request.op") == "clipboard_set" do copied = json_path(string(f.payload), "request.text")
+		}
+		testing.expect(t, strings.contains(copied, "@") && !strings.contains(copied, root) && !strings.contains(copied, "/Users/"), "only the browser receives redacted text")
+		if r.data != "" do testing.expect_value(t, copied, json_path(r.data, "text"))
+	}
+	for device in ([]string{"B", ""}) {
+		viewport_test_device(device)
+		for cmd in ([]Command{Copy_Path{project_id = 1}, Session_Info{project_id = 1, pi_session_id = "s10", to = "clipboard"}}) {
+			testing.expect(t, !run_command(cmd, browser).ok, "a queued copy cannot target another viewer")
+		}
+	}
 }

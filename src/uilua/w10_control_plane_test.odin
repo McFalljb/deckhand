@@ -1075,3 +1075,30 @@ w10_settings_deep_link_departure :: proc(t: ^testing.T) {
 	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Tool library"))
 	testing.expect_value(t, first_key(tr, "setting:pi_default_flags"), 0)
 }
+
+@(test)
+w10_browser_instructions_and_templates :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.instructions", "deckhand.templates", "deckhand.settings_skills") do return
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	w10_view(&h, "settings", `{"can_manage_tools":false}`)
+	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"instruction_plan":true,"instructions_set":false}}`)
+	tr := &h.profiles[0].tree
+	for key in ([]string{"live", "pinned", "unlink", "sync", "new"}) {
+		i := find_in(tr, "deckhand.templates", key)
+		testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "Mac-only template: %s", key)
+	}
+	testing.expect(t, has(texts_in(tr, "locked", "here"), "Edit at your Mac · Studio. Edits from a browser count as agent writes."))
+	w10_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"project_files":[{"name":"AGENTS.md","handle":"@abc/AGENTS.md"},{"name":"CLAUDE.md","handle":"@abc/CLAUDE.md"}],"plans":[{"harness":"pi","apply":"reload","evidence":"fresh","layers":[]}]}}`)
+	testing.expect(t, .Disabled in tr.nodes[find_in(tr, "shared", "edit")].flags)
+	for key in ([]string{"project", "CLAUDE.md"}) {
+		press(t, &h, 0, find_in(tr, key, "edit"), key)
+		testing.expect(t, effect_has(&h, `"action":"show_file"`, key == "project" ? `"path":"@abc/AGENTS.md"` : `"path":"@abc/CLAUDE.md"`))
+	}
+	press(t, &h, 0, find_in(tr, "effective", "preview"), "preview")
+	testing.expect(t, effect_has(&h, `"action":"instruction_plan"`, `"project_id":1`) && !effect_has(&h, `"apply":true`))
+}

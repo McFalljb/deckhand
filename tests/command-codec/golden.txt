@@ -119,13 +119,13 @@ Claude_Rename.c	wire	{"type":"claude_rename","claude_session_id":"https://user:p
 Claude_Rename.c	var	{"claude_rename":{"claude_session_id":"https://user:pass@host30.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret30#frag","title":"https://user:pass@host31.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret31#frag"}}
 Claude_Rename.c	p.log	ok Claude_Rename{claude_session_id="https://user:pass@host30.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret30#frag", title="<redacted 115 bytes>"}
 Add_Project.zero	log	{"type":"add_project","cwd":""}
-Add_Project.zero	var	{"add_project":{"cwd":"","machine":0}}
-Add_Project.a	log	{"type":"add_project","cwd":"s33 \"q\\\" \n\t ✓","machine":35}
-Add_Project.a	var	{"add_project":{"cwd":"s33 \"q\\\" \n\t ✓","machine":35}}
-Add_Project.b	log	{"type":"add_project","cwd":"timer wk33: wait","machine":5000000034}
-Add_Project.b	var	{"add_project":{"cwd":"timer wk33: wait","machine":5000000034}}
-Add_Project.c	log	{"type":"add_project","cwd":"https://user:pass@host33.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret33#frag","machine":5000000034}
-Add_Project.c	var	{"add_project":{"cwd":"https://user:pass@host33.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret33#frag","machine":5000000034}}
+Add_Project.zero	var	{"add_project":{"cwd":"","machine":0,"folder_id":""}}
+Add_Project.a	log	{"type":"add_project","cwd":"s33 \"q\\\" \n\t ✓","machine":35,"folder_id":"s35 \"q\\\" \n\t ✓"}
+Add_Project.a	var	{"add_project":{"cwd":"s33 \"q\\\" \n\t ✓","machine":35,"folder_id":"s35 \"q\\\" \n\t ✓"}}
+Add_Project.b	log	{"type":"add_project","cwd":"timer wk33: wait","machine":5000000034,"folder_id":"shell sh35: run it"}
+Add_Project.b	var	{"add_project":{"cwd":"timer wk33: wait","machine":5000000034,"folder_id":"shell sh35: run it"}}
+Add_Project.c	log	{"type":"add_project","cwd":"https://user:pass@host33.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret33#frag","machine":5000000034,"folder_id":"https://user:pass@host35.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret35#frag"}
+Add_Project.c	var	{"add_project":{"cwd":"https://user:pass@host33.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret33#frag","machine":5000000034,"folder_id":"https://user:pass@host35.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret35#frag"}}
 Select_Project.zero	log	{"type":"select_project","project_id":0}
 Select_Project.zero	var	{"select_project":{"project_id":0}}
 Select_Project.a	log	{"type":"select_project","project_id":37}
@@ -4719,7 +4719,7 @@ Search_Chats.c	var	{"search_chats":{"query":"https://user:pass@host1431.example.
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	aa64cefeed9f75a4 21
-add_project	parse.digest	88264658f871846c 31
+add_project	parse.digest	d25632fb304ad477 41
 select_project	parse.digest	15558432aecb5ca8 21
 rename_project	parse.digest	729a5416558f0c8a 31
 open_session	parse.digest	d548b5270f8a476c 31

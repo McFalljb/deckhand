@@ -29,8 +29,9 @@ import "core:time"
 pi_prompt_send := socket_bridge_send
 
 Add_Project :: struct {
-	cwd:     string, // added at the top if not listed yet (and shown again if hidden), then selected
+	cwd:     string `cmd:"opt"`, // added at the top if not listed yet (and shown again if hidden), then selected
 	machine: u64 `cmd:"omit"`, // another machine's number (0 = this Mac): added there, by its core (machine_route.odin)
+	folder_id: string `cmd:"omit"`, // an existing Dry Dock, instead of cwd
 }
 Select_Project :: struct {
 	project_id: u64,
@@ -1363,9 +1364,11 @@ caller_from_web :: proc(c: Caller) -> bool {return c.web || (c.kind == .UI && wi
 // The User_Here commands a browser may still send: view state, not authority (the Deck, the
 // Sessions column's view, a machine's Take back).
 WEB_USER_HERE_OK := [?]string{"show_no_session", "set_sidebar_view", "machine_connect", "set_files_hide_ignored"}
-// The user's commands a browser may not send (they hand out or widen authority; copy_control_token
+// The user's commands a browser may not send (they launch Finder or widen authority; copy_control_token
 // is User_Here, refused already).
 WEB_REFUSED := [?]string{
+	"reveal",
+	"reveal_in_finder",
 	"instructions_set",
 	"instructions_adopt",
 	"skill_set_scope",
@@ -1711,9 +1714,15 @@ close_tab_apply :: proc(c: Close_Tab, caller: Caller, request_id: u64) -> (r: Re
 apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, changed: bool) {
 	switch c in cmd {
 	case Add_Project:
-		if c.cwd == "" do return fail("cwd is empty"), false
 		if c.machine != 0 do return fail("no such machine"), false // machine_route.odin sends (or refuses) every other machine's
 		want := c.cwd
+		if c.folder_id != "" {
+			// Only the UI's projected docks, never a Mac recent or an ad-hoc folder.
+			if caller.kind != .UI || caller_from_hub(caller) || want != "" do return fail("expected a local dock id instead of cwd"), false
+			for &d in state.dry_docks do if d.id == c.folder_id {want = d.root_dir; break}
+			if want == "" do return fail("unknown folder id"), false
+		}
+		if want == "" do return fail("cwd is empty"), false
 		if caller.hub {
 			// the user at another machine's window adding a folder of this machine (machine_route.odin):
 			// it must be one, and nothing here is relative to this core's own working directory
@@ -2448,6 +2457,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Copy_Path:
 		path, err := sidebar_path(c.project_id, c.pi_session_id)
 		if err != "" do return fail(err), false
+		if caller_from_web(caller) do path = ui_web_root_id(path)
 		window_clipboard_set(path)
 		return {ok = true}, false
 	case Restore_Sidebar:
@@ -3239,7 +3249,8 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 		r = {error = "needs_confirmation", confirm_summary = p.summary, confirm_id = p.id}
 		if caller.kind == .UI || mode == .Trusted do r.confirm_token = p.token
 		else do r.confirm_by_user = true
-		window_confirmation_parked(p.summary, r.confirm_by_user) // the bar shows it (window_link.odin)
+		_, cleanup := cmd.(Worktree_Cleanup)
+		window_confirmation_parked(p.summary, r.confirm_by_user, mac_only = cleanup) // the bar shows it (window_link.odin)
 		return r, false, true
 	}
 	for p, i in state.pending_confirmations {
@@ -3266,6 +3277,10 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 
 pending_confirmation_remove :: proc(i: int) {
 	p := state.pending_confirmations[i]
+	if p.id != confirmation_consumed && p.id in ui_sup.web_cleanup {
+		delete_key(&ui_sup.web_cleanup, p.id)
+		link_web_result("worktree_cleanup", fail("Cancelled"), 0, followed = true)
+	}
 	if p.caller.mod_id != "" do delete(p.caller.mod_id, runtime.heap_allocator())
 	if p.key != "" do delete(p.key, runtime.heap_allocator())
 	ordered_remove(&state.pending_confirmations, i)

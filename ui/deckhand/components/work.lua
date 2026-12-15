@@ -407,7 +407,7 @@ local function address(p, st, cur)
 		ui.text{key = "session_title", title, weight = "semibold", w = "grow", clip = true},
 		ui.text{key = "machine", p.machine, max_w = 110, tone = "muted", clip = true},
 		not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", h = 24, max_w = 130, clip = true, bg = "pop", tone = "muted",
-			on_press = not p.web and ui.intent("checkouts") or nil, disabled = p.web, ui.tooltip{key = "tip", p.web and "Worktrees · at your Mac" or "Worktrees"}} or false,
+			on_press = ui.intent("checkouts"), ui.tooltip{key = "tip", "Worktrees"}} or false,
 		sessions and p.session ~= 0 and ui.button{key = "pane_actions", icon = "more", h = 28, pad = {0, 5},
 			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes"), ui.tooltip{key = "tip", "Split or zoom pane"}} or false,
 		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
@@ -423,17 +423,17 @@ local function worktrees(p)
 		local label = (w.branch or "") ~= "" and w.branch or "Detached HEAD"
 		local count = (w.dirty or -1) >= 0 and (" · " .. w.dirty .. " changed") or ""
 		rows[#rows + 1] = ui.menu_item{key = "switch:" .. i, label = (w.current and "✓ " or "") .. label .. count .. " · " .. w.path,
-			w = "grow", clip = true, on_press = ui.intent("switch", {path = w.path}), ui.tooltip{key = "tip", w.path}}
-		if p.project_id ~= 0 then
+			w = "grow", clip = true, disabled = p.allowed.files_set_root == false, on_press = ui.intent("switch", {path = w.path}), ui.tooltip{key = "tip", w.path}}
+		if p.project_id ~= 0 and p.allowed.worktree_session ~= false then
 			rows[#rows + 1] = ui.menu_item{key = "session:" .. i, label = "New session in " .. label, icon = "harness_pi", w = "grow", clip = true,
 				on_press = ui.intent("switch", {path = w.path, project_id = p.project_id})}
 		end
 		-- The core decides eligibility, rechecks on a worker and asks in its protected confirmation bar.
-		if w.cleanable and not p.web then
+		if w.cleanable and p.allowed.worktree_cleanup ~= false then
 			local busy = w.cleanup == "checking" or w.cleanup == "removing"
 			local action = w.cleanup == "checking" and "Checking…" or (w.cleanup == "removing" and "Removing…" or "Clean up…")
 			rows[#rows + 1] = ui.menu_item{key = "cleanup:" .. i, label = action .. " · " .. label, tone = busy and "muted" or "error",
-				w = "grow", clip = true, disabled = busy, on_press = not busy and ui.intent("cleanup", {path = w.path, seq = p.seq}) or nil,
+				w = "grow", clip = true, disabled = busy, on_press = not busy and ui.intent("cleanup", {path = w.path, seq = p.seq, web_result = p.confirm_host and "worktree_cleanup" or nil}) or nil,
 				ui.tooltip{key = "tip", w.cleanup_error or ("Check " .. w.path .. " and review removal")}}
 		end
 	end
@@ -466,6 +466,7 @@ local function view(p, st, compact)
 			ui.menu_item{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", desc = "⇧⌘↩",
 				disabled = p.panes < 2 and p.zoomed == 0, on_press = ui.intent("tab_do", {op = "zoom"})}} or false,
 		st.checkouts and not p.chat and worktrees(p) or false,
+		p.confirm_host and st.cleanup_seq and p.seq <= st.cleanup_seq and ui.text{key = "confirm_cleanup", "Confirm at your Mac · " .. p.confirm_host, tone = "muted"} or false,
 		p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, pad = {4, 12}, role = "alert",
 			ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
 			ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false,
@@ -541,7 +542,7 @@ return ui.component{
 			app_seq = seq > app_floor and seq or nil, apps = seq > app_floor and apps.apps or nil,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
 			root = (fv.root or ""):match("^@%x+$"), changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
-			project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
+			allowed = st.allowed or {}, confirm_host = st.host_name, project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
 			checkout = checkout or fv.branch or (#(fv.worktrees or {}) > 0 and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
 			counts = {sessions = tv.project_sessions, jobs = tv.project_jobs, tools = tv.project_tools},
 			pane_ids = pane_ids, focused_pane = focused_pane, left_tab = st.left_tab or fv.left_tab or "sessions"}

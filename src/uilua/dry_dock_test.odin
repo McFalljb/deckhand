@@ -241,3 +241,19 @@ dry_dock_create_form :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(h.diags), 0)
 }
+
+@(test)
+dry_dock_web_promotion :: proc(t: ^testing.T) {
+	pkg := dd_pkg(t, DD_PLACE_CREATE)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !dd_start(t, &h, &pkg) do return
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"allowed":{"add_project":true}}`))
+	host_update(&h)
+	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_create", "dock:beacon")
+	testing.expect(t, len(h.effects) > 0 && strings.contains(h.effects[0].json, `"folder_id":"beacon"`) && !strings.contains(h.effects[0].json, `"cwd"`))
+}

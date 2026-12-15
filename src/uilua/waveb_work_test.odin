@@ -754,9 +754,12 @@ waveb_work_web :: proc(t: ^testing.T) {
 	host_update(&h)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "file_form", "error")].text), "Already exists")
 	work_event(t, &h, "doc_bar", "outline", "toggle")
+	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "outline", "goto")].flags)
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "outline", "no_symbols")].text), "Symbols open in the Mac window for now")
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"@abc","outline_symbols":[{"name":"entry","line":1}]}`))
+	host_update(&h)
 	work_event(t, &h, "outline", "goto")
 	testing.expect(t, work_node(tr, "outline", "symbol_query") != 0)
-	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[work_node(tr, "outline", "no_symbols")].text), "Mac"))
 }
 
 @(test)

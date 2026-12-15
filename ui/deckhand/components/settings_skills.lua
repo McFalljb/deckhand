@@ -100,7 +100,7 @@ return ui.component{
 					on_press = deck.act("skill_write", {op = "add", name = st.name, description = st.description, body = st.body})}}
 				or ui.row{key = "locked", gap = 6, wrap = true,
 					ui.button{key = "create", label = "Create skill", disabled = true},
-					ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "muted"}}, table.unpack(rows)}
+					ui.text{key = "here", "Edit at your Mac · " .. p.host .. ". Edits from a browser count as agent writes.", tone = "muted", wrap = true}}, table.unpack(rows)}
 	end,
 	intents = {
 		trust = function(st, a)

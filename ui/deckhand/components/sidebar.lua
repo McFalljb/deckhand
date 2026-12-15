@@ -706,7 +706,7 @@ local function navigator(v, st, phone, drawer)
 	end
 	local empty = open and n == 0 and p.filtered and k.feedback{key = "no_match", kind = "no_matches", label = "No matching sessions",
 		action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("reset")}} or false
-	local rows = ui.column{key = "sessions", w = "grow", gap = 4, table.unpack(kids)}
+	local rows = (open or n > 0) and ui.column{key = "sessions", w = "grow", gap = 4, table.unpack(kids)} or false
 	return (drawer and ui.column or ui.focus_group){key = "sidebar", nav = "vertical", grow = not drawer and 1 or nil, w = "grow", role = "navigation",
 		st.collapsed and ui.use("deckhand.bridge", {key = "session_keys"}) or false,
 		not drawer and open and ui.row{key = "search", pad = {0, 12, 8, 12},

@@ -152,7 +152,7 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	if !w13_load(t, &h, data, mods, W13_ROOT) do return
 	D :: PROFILE_DESKTOP
 	tr := &h.profiles[D].tree
-	testing.expect(t, w13_text(tr, "OPEN SESSIONS", "nav") != 0, "the stock sidebar")
+	testing.expect(t, w13_text(tr, "Sessions", "nav") != 0, "the stock sidebar")
 
 	// inspect: the stock sidebar, its source and where a copy goes
 	c, ok := w13_comp(&h, "deckhand.sidebar")
@@ -166,7 +166,7 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	testing.expect(t, created && err == "" && path == ov, "copied")
 	stock := w13_read(UI_DIR + "/deckhand/components/sidebar.lua")
 	testing.expect_value(t, w13_read(ov), stock)
-	edited, _ := strings.replace(stock, `"OPEN SESSIONS"`, `"My sessions"`, 1, context.temp_allocator)
+	edited, _ := strings.replace(stock, `"Sessions"`, `"My sessions"`, 1, context.temp_allocator)
 	testing.expect(t, edited != stock, "an edit")
 	w13_write(ov, edited)
 	_, created, err = host_user_copy(&h, "deckhand.sidebar")
@@ -176,7 +176,7 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	// hot reload: the edit shows
 	if !w13_load(t, &h, data, mods, W13_ROOT) do return
 	tr = &h.profiles[D].tree
-	testing.expect(t, w13_text(tr, "My sessions", "nav") != 0 && w13_text(tr, "OPEN SESSIONS", "nav") == 0, "the edited sidebar")
+	testing.expect(t, w13_text(tr, "My sessions", "nav") != 0 && w13_text(tr, "Sessions", "nav") == 0, "the edited sidebar")
 	c, _ = w13_comp(&h, "deckhand.sidebar")
 	testing.expect(t, c.status == "modified" && c.provider == USER_PROVIDER && c.overridden, "inspect: modified by the user")
 	testing.expect_value(t, uiir.uiir_check(tr), "")
@@ -213,7 +213,7 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	// Restore default (Edit UI): the bundled sidebar, not the override, not a mod
 	w13_press(t, &h, D, w13_key(&h.profiles[D].tree, "default", "conflict:deckhand.sidebar"), "restore default")
 	tr = &h.profiles[D].tree
-	testing.expect(t, w13_text(tr, "OPEN SESSIONS", "nav") != 0 && w13_text(tr, "My sessions") == 0 && w13_text(tr, "side from moda") == 0 && w13_text(tr, "side from modb") == 0, "the bundled sidebar again")
+	testing.expect(t, w13_text(tr, "Sessions", "nav") != 0 && w13_text(tr, "My sessions") == 0 && w13_text(tr, "side from moda") == 0 && w13_text(tr, "side from modb") == 0, "the bundled sidebar again")
 	saved := strings.clone(host_winners_json(&h, context.temp_allocator), context.temp_allocator)
 	testing.expect_value(t, saved, `{"deckhand.sidebar":"deckhand"}`)
 	testing.expect_value(t, uiir.uiir_check(tr), "")
@@ -225,7 +225,7 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	w13_host(&h2, data, mods)
 	testing.expect(t, host_winners_load(&h2, saved), "the map loads")
 	if w13_load(t, &h2, data, mods, W13_ROOT) {
-		testing.expect(t, w13_text(&h2.profiles[D].tree, "OPEN SESSIONS", "nav") != 0 && w13_text(&h2.profiles[D].tree, "My sessions") == 0, "the same choice")
+		testing.expect(t, w13_text(&h2.profiles[D].tree, "Sessions", "nav") != 0 && w13_text(&h2.profiles[D].tree, "My sessions") == 0, "the same choice")
 	}
 	testing.expect(t, !host_winners_load(&h2, `{"x":1}`), "not a map of strings: refused")
 
@@ -284,7 +284,7 @@ w13_broken_mods_keep_their_source :: proc(t: ^testing.T) {
 		testing.expectf(t, w13_text(tr, "old panel") == 0 && w13_key(tr, "boom.panel") == 0, "profile %d: the broken mods are out", p)
 		w13_terminal(t, tr, "broken mods")
 	}
-	testing.expect(t, w13_text(&h.profiles[0].tree, "OPEN SESSIONS") != 0, "the stock sidebar's title")
+	testing.expect(t, w13_text(&h.profiles[0].tree, "Sessions") != 0, "the stock sidebar's title")
 	testing.expect_value(t, len(h.excluded), 3)
 	testing.expect(t, !h.safe_mode && h.fail_count == 0, "no failure counted: the UI loaded")
 	// clear, actionable diagnostics: file, line, error, provider, component

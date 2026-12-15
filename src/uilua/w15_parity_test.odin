@@ -235,7 +235,7 @@ bridge_menu_parity :: proc(t: ^testing.T) {
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
 	D :: PROFILE_DESKTOP
 	w15_set(&h, "workspaces", `{"selected":2,"items":[{"id":1,"name":"Repo","pinned":true,"pin_index":0,"pin_count":2,"targets":[{"project_id":8,"label":"New session on Build"}]},{"id":2,"name":"Other"},{"id":8,"name":"Repo","machine":2}],"machines":[{"no":2,"name":"Build","status":"online"}]}`)
-	w15_set(&h, "sessions", `{"current":5,"open":[{"id":4,"project":1,"agent":"pi","pi_rename":true,"pi_session_id":"pi-4","pinned":true,"pin_index":1,"pin_count":2,"handoff":[{"project_id":1,"pi_session_id":"pi-4","to_project_id":8,"folder":"/remote/repo","run":"run7","label":"Build"}]},{"id":5,"project":2}]}`)
+	w15_set(&h, "sessions", `{"current":5,"open":[{"id":4,"project":1,"agent":"pi","pi_rename":true,"pi_session_id":"pi-4","pinned":true,"pin_index":1,"pin_count":2,"handoff":[{"project_id":1,"pi_session_id":"pi-4","to_project_id":8,"folder":"/remote/repo","run":"run7","label":"Build"}]},{"id":5,"project":2},{"id":6,"project":1}]}`)
 	w15_set(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true,"accounts":["home","work"]}]}`)
 	for key in ([]string{"move_up", "continue:8", "rename"}) {
 		w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:4")

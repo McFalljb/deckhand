@@ -125,7 +125,7 @@ bundled_package_composes :: proc(t: ^testing.T) {
 	ct := &h.profiles[PROFILE_COMPACT].tree
 	testing.expect_value(t, uiir.uiir_check(ct), "")
 	terminal_ok(t, ct, 7, "compact")
-	testing.expect(t, ct.nodes[find_key(ct, "deckhand.sidebar")].kind == .Tabs, "compact: the sidebar is a tab strip")
+	testing.expect(t, ct.nodes[find_key(ct, "deckhand.sidebar")].kind == .Column, "compact: the sidebar is a vertical list")
 	testing.expect_value(t, ui_count_kind(ct, .Tree_Item), 0)
 }
 

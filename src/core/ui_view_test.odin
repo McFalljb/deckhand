@@ -1355,6 +1355,7 @@ ui_library_worker :: proc(t: ^testing.T) {
 		testing.expect_value(t, loading, `{"loading":true}`)
 		testing.expect(t, ui_library_poll(&cache, wait = true))
 		text, hash := ui_view_json(&s, "library", scope)
+		text = strings.clone(text, context.temp_allocator)
 		testing.expectf(t, strings.contains(text, `"1":"feature/billing"`) && strings.contains(text, `"id":"saved"`) && strings.contains(text, `"title":"Rebuild"`), "%s", text)
 		testing.expect(t, !strings.contains(text, "Sidechain") && !strings.contains(text, "transcripts") && !strings.contains(text, ".skip"))
 		testing.expect(t, strings.contains(text, "Other account") == !web)
@@ -1366,6 +1367,32 @@ ui_library_worker :: proc(t: ^testing.T) {
 		testing.expect(t, hash == h && again == text && hash == ui_view_hash(text))
 		refused, _ := ui_view_json(&s, "library", {library = &cache, hub = true})
 		testing.expect_value(t, refused, "{}")
+		// Even an indexed-only row (another project or outside MAX_SESSIONS)
+		// must follow live visibility and pin changes without a disk scan.
+		append(&s.sidebar.hidden_sessions, "saved")
+		append(&s.sidebar.pinned_sessions, "first", "saved")
+		s.focus_widget = "picker:projects"
+		ui_library_request(&cache, &s, &cp, web)
+		marked, _ := ui_view_json(&s, "library", scope)
+		testing.expect(t, cache.worker == nil && strings.contains(marked, `"id":"saved"`) && strings.contains(marked, `"hidden":true`) && strings.contains(marked, `"pin_index":1`), marked)
+		testing.expect(t, !strings.contains(marked, "Code/sample"), "repository paths stay on Add project")
+		clear(&s.sidebar.hidden_sessions)
+		clear(&s.sidebar.pinned_sessions)
+		s.focus_widget = "picker:add_project"
+		ui_library_request(&cache, &s, &cp, web)
+		unmarked, _ := ui_view_json(&s, "library", scope)
+		testing.expect(t, cache.worker == nil && cache.repos.worker == nil && unmarked == text, "both caches stay warm after switching pages")
+		// Exercise repeated cold refreshes, including both independent native
+		// workers. Each must retire its pending snapshot and leave identical JSON.
+		for _ in 0..<32 {
+			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+			cache.at, cache.repos.at = {}, {}
+			ui_library_request(&cache, &s, &cp, web)
+			testing.expect(t, ui_library_poll(&cache, wait = true))
+			testing.expect(t, cache.pending == nil && cache.repos.pending == nil)
+			cold, _ := ui_view_json(&s, "library", scope)
+			testing.expect_value(t, cold, text)
+		}
 		for sel in ([]string{"library", "navigation", "workspaces", "sessions", "actions"}) {
 			if sel == "actions" && !web do continue // the native action table has its own window benchmark
 			if sel == "actions" do s.focus_widget = "palette"
@@ -1409,4 +1436,61 @@ project_launch_account :: proc(t: ^testing.T) {
 			testing.expect(t, !strings.contains(text, "private-"), "no account directory")
 		}
 	}
+}
+
+// A long conversation cannot crowd other matching chats out of the first
+// fifty, and only the local and paired UIs may ask, in their own scope.
+@(test)
+search_chats_scope :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	base := tk_dir(t, "search-chats")
+	tk_env(t, "HOME", base)
+	tk_env(t, "DECKHAND_DATA_DIR", base)
+	cmd, why := parse_command_ui(`{"type":"search_chats","project_id":42,"query":"windmill","serial":7}`, context.temp_allocator)
+	if !testing.expect(t, why == "", why) do return
+	for caller in ([]Caller{{kind = .UI, hub = true}, {kind = .Script}, {kind = .Control}, {kind = .Internal}, {kind = .Mod, mod_caps = MOD_CAPS_ALL}}) {
+		testing.expect_value(t, run_command(cmd, caller).error, "not allowed for this caller")
+	}
+	append(&state.projects, Project{id = 42, cwd = strings.clone(base)})
+	testing.expect(t, !run_command(cmd, {kind = .UI}).ok, "not a Chats folder")
+	state.projects[len(state.projects)-1].group = .Chats
+	db, err := sq.open_readwrite(memory_db_path())
+	if !testing.expect(t, err == "", err) do return
+	defer sq.close(db)
+	err = sq.exec(db, fmt.tprintf(`CREATE TABLE sources (path,project_path,harness,title,session_id,mtime_ns,kind,is_subagent,account_id);
+		CREATE TABLE chunks (source_path,role);
+		CREATE VIRTUAL TABLE transcript_fts USING fts5(title,body);
+		WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < 53)
+		INSERT INTO sources SELECT n, CASE WHEN n=53 THEN '/other' ELSE '%s' END,
+		CASE WHEN n=52 THEN 'claude' ELSE 'pi' END,'Chat','sess_'||printf('%%016x',n),n,'transcript',0,CASE WHEN n=52 THEN 'other' ELSE '' END FROM ids;
+		WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < 80)
+		INSERT INTO chunks SELECT 1,'user' FROM ids;
+		INSERT INTO chunks SELECT path,'assistant' FROM sources;
+		INSERT INTO transcript_fts(rowid,title,body) SELECT rowid,'Chat','private windmill' FROM chunks;`, base))
+	if !testing.expect(t, err == "", err) do return
+	for web in ([]bool{false, true}) {
+		r := run_command(cmd, {kind = .UI, web = web})
+		if !testing.expect(t, r.ok, r.error) do continue
+		data: struct {serial: int, hits: []struct {session_id: string}}
+		decoded, _ := atlas_wire_decode(r.data, &data)
+		testing.expect(t, decoded && data.serial == 7 && len(data.hits) == 50, r.data)
+		seen := make(map[string]bool, context.temp_allocator)
+		for hit in data.hits do seen[hit.session_id] = true
+		testing.expect(t, len(seen) == 50 && !seen["sess_0000000000000035"] && seen["sess_0000000000000034"] == !web)
+		testing.expect(t, !strings.contains(r.data, "private") && !strings.contains(r.data, base))
+	}
+	// Real UI requests get a pending reply and precisely one private result.
+	@(static) completed: int
+	completed = 0
+	old := window.test_event
+	defer window.test_event = old
+	window.test_event = proc(ev: Event) {
+		if f, ok := ev.(Finished_Event); ok && f.request_id == 7007 && f.private && f.result.ok && strings.contains(f.result.data, `"serial":7`) do completed += 1
+	}
+	defer async_job_pool_shutdown(&chat_search_pool)
+	r := run_command(cmd, {kind = .UI}, request_id = 7007)
+	testing.expect(t, r.ok && r.pending && completed == 0)
+	if !testing.expect(t, async_job_pool_wait(&chat_search_pool)) do return
+	memory_sync_tick()
+	testing.expect_value(t, completed, 1)
 }

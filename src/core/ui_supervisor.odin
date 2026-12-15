@@ -72,6 +72,7 @@ Ui_Event_Origin :: struct {
 
 Ui_Supervisor :: struct {
 	library:      Ui_Library,
+	chat_timer:   Chat_Search_Timer,
 	pid:          i32,
 	stdin_fd:     posix.FD, // ours to write (the host's stdin: a socket)
 	stdout_fd:    posix.FD, // ours to read
@@ -233,6 +234,7 @@ ui_supervisor_tick :: proc() {
 	ui_supervisor_theme()
 	ui_supervisor_flush()
 	ui_supervisor_read()
+	ui_supervisor_chat_tick()
 }
 
 UI_HOST_PACKAGE_CHECK :: 2 * time.Second
@@ -597,6 +599,7 @@ ui_bridge_untrusted_may :: proc(action_id: string) -> bool {
 
 @(private = "file")
 ui_supervisor_clear_events :: proc() {
+	chat_search_delay(&ui_sup.chat_timer)
 	uiir.tree_destroy(&ui_sup.tree)
 	for _, ev in ui_sup.events do delete(ev.provider)
 	delete(ui_sup.events)
@@ -754,6 +757,13 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	args["type"] = json.String(id) // never an argument's type
 	text, err := json.marshal(args, {}, context.temp_allocator)
 	if err != nil do return "Invalid UI action arguments"
+	if id == "search_chats" {
+		if origin.trust != .Bundled do return "Only bundled Chats can search"
+		cmd, why := parse_command_ui(string(text), context.temp_allocator)
+		if why != "" do return why
+		chat_search_delay(&ui_sup.chat_timer, cmd.(Search_Chats))
+		return ""
+	}
 	return link_web_effect(string(text), origin.trust == .User, origin.save_serial)
 }
 

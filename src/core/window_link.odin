@@ -268,6 +268,7 @@ core_detach_window :: proc(keep_transport := false) {
 	free(link, heap)
 	link = nil
 	for req_id in gone_following {
+		async_job_pool_cancel(&chat_search_pool, req_id, "the requester's connection closed")
 		memory_query_cancel(req_id, "the requester's connection closed")
 	}
 	tab_host_detached() // what the window owed ends: no_window (tabhost_route.odin)
@@ -1272,6 +1273,14 @@ link_web_effect :: proc(raw: string, user_file: bool, save_serial := u64(0)) -> 
 }
 
 @(private)
+ui_supervisor_chat_tick :: proc() {
+	if !chat_search_due(&ui_sup.chat_timer) || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
+	for _, outcome in link.web_results do if outcome.name == "search_chats" do return
+	cmd := chat_search_take(&ui_sup.chat_timer)
+	link_run(cmd, link_command_caller(nil), "", true, "", effect = true)
+}
+
+@(private)
 Web_Outcome :: struct {name: string, save_serial: u64}
 
 // Mirror only outcomes consumed by the bundled web controls. Never send a confirmation,
@@ -1280,7 +1289,7 @@ Web_Outcome :: struct {name: string, save_serial: u64}
 link_web_result :: proc(name: string, r: Result, request: u64, query := "", save_serial := u64(0)) {
 	if !ui_supervisor_running() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
 	switch name {
-	case "memory_search", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
+	case "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
 		if r.ok {
 			switch name {
@@ -1350,12 +1359,12 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 			strings.write_string(&b, `]}`)
 		}
 	}
-	if name == "memory_search" && r.ok {
+	if name == "search_chats" && r.ok {
 		// Chats intersects handles with this device's rows. No excerpts, account
 		// labels, project paths or raw memory replies go to the UI host.
-		hits: struct {hits: []struct {session_id: string}}
+		hits: struct {serial: u64, hits: []struct {session_id: string}}
 		if decoded, _ := atlas_wire_decode(r.data, &hits); decoded {
-			strings.write_string(&b, `,"data":{"hits":[`)
+			fmt.sbprintf(&b, `,"data":{{"serial":%d,"hits":[`, hits.serial)
 			n := 0
 			for h in hits.hits {
 				if !memory_session_id_valid(h.session_id) do continue

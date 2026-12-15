@@ -2831,6 +2831,7 @@ memory_sync_shutdown :: proc() {
 	}
 	delete(waiters)
 	memory_read_session_shutdown()
+	async_job_pool_shutdown(&chat_search_pool)
 	memory_query_shutdown()
 	memory_query_db_close()
 	memory_project_label_cache_reset()
@@ -3784,6 +3785,7 @@ memory_sync_tick :: proc() {
 	}
 
 	memory_read_session_tick()
+	async_job_pool_tick(&chat_search_pool)
 	memory_query_tick()
 
 	if kick_periodic {

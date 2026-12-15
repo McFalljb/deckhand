@@ -731,9 +731,23 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	uist_send(t, end, window_msg_command(Cancel_Confirmation{token = "fixture"}, "cancel", now = true))
 	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"delete_path","ok":false`) && !strings.contains(string(ui_sup.wbuf[:]), "fixture"), "dismissed")
 	clear(&ui_sup.wbuf)
-	link_web_result("memory_search", {ok = true, data = `{"hits":[{"session_id":"sess_fedcba9876543210","excerpt":"private prose","project":"/private/path"},{"session_id":"/private/other"}]}`}, 0)
+	link_web_result("search_chats", {ok = true, data = `{"serial":17,"hits":[{"session_id":"sess_fedcba9876543210","excerpt":"private prose","project":"/private/path"},{"session_id":"/private/other"}]}`}, 0)
 	matches := string(ui_sup.wbuf[:])
-	testing.expect(t, strings.contains(matches, `"session_id":"sess_fedcba9876543210"`) && !strings.contains(matches, "private"), "only opaque transcript handles")
+	testing.expect(t, strings.contains(matches, `"serial":17`) && strings.contains(matches, `"session_id":"sess_fedcba9876543210"`) && !strings.contains(matches, "private"), "only opaque transcript handles")
+	clear(&ui_sup.wbuf)
+	// No project 999 exists. If any read crosses the command boundary it
+	// immediately answers with an error visible on this subscribed link.
+	term := "deployment"
+	for i in 1..=10 {
+		ui_sup.events[i64(i)] = {l.serial, strings.clone("deckhand"), .Bundled, "", 0}
+		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":%d,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"search_chats","args":{{"project_id":999,"serial":%d,"query":"%s"}}}}}}]}}`, i, client, i, term[:i]))
+	}
+	testing.expect(t, !strings.contains(string(ui_sup.wbuf[:]), `"command":"search_chats"`), "typing is local until the pause")
+	testing.expect_value(t, ui_sup.chat_timer.cmd.query, term)
+	ui_sup.chat_timer.at._nsec -= i64(250 * time.Millisecond)
+	ui_supervisor_chat_tick()
+	ui_supervisor_chat_tick()
+	testing.expect_value(t, strings.count(string(ui_sup.wbuf[:]), `"command":"search_chats"`), 1)
 	clear(&ui_sup.wbuf)
 	// Only an originating preset, not a field in a browser's command or
 	// effect, can acknowledge the waiting Create.

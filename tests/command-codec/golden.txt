@@ -4704,6 +4704,18 @@ Open_Workspace.c	log	{"type":"open_workspace","path":119}
 Open_Workspace.c	wire	{"type":"open_workspace","path":"https://user:pass@host1428.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1428#frag"}
 Open_Workspace.c	var	{"open_workspace":{"path":"https://user:pass@host1428.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1428#frag"}}
 Open_Workspace.c	p.log	err path must be a string
+Search_Chats.zero	log	{"type":"search_chats","query":"","project_id":0,"serial":0}
+Search_Chats.zero	red	{"type":"search_chats","query":0,"project_id":0,"serial":0}
+Search_Chats.zero	var	{"search_chats":{"query":"","project_id":0,"serial":0}}
+Search_Chats.a	log	{"type":"search_chats","query":"s1431 \"q\\\" \n\t ✓","project_id":33,"serial":34}
+Search_Chats.a	red	{"type":"search_chats","query":17,"project_id":33,"serial":34}
+Search_Chats.a	var	{"search_chats":{"query":"s1431 \"q\\\" \n\t ✓","project_id":33,"serial":34}}
+Search_Chats.b	log	{"type":"search_chats","query":"https://user:pw@host1431.example/p?q=1#f","project_id":5000001432,"serial":5000001433}
+Search_Chats.b	red	{"type":"search_chats","query":40,"project_id":5000001432,"serial":5000001433}
+Search_Chats.b	var	{"search_chats":{"query":"https://user:pw@host1431.example/p?q=1#f","project_id":5000001432,"serial":5000001433}}
+Search_Chats.c	log	{"type":"search_chats","query":"https://user:pass@host1431.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1431#frag","project_id":5000001432,"serial":5000001433}
+Search_Chats.c	red	{"type":"search_chats","query":119,"project_id":5000001432,"serial":5000001433}
+Search_Chats.c	var	{"search_chats":{"query":"https://user:pass@host1431.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1431#frag","project_id":5000001432,"serial":5000001433}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	aa64cefeed9f75a4 21
@@ -5023,6 +5035,7 @@ browser_edit	parse.digest	d92637baf065a634 31
 browser_devtools	parse.digest	a6aefa6de3af7c2e 51
 browser_external	parse.digest	0fcc95fb9fe5129e 21
 browser_download	parse.digest	7bf4cf11921bd111 31
+search_chats	parse.digest	a55c603d2529c529 41
 memory_search	parse.digest	db43602f84ac23af 121
 memory_open	parse.digest	3c008a2344505810 41
 memory_sessions	parse.digest	46c3eac3abd848b6 121

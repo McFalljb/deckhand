@@ -155,3 +155,41 @@ client_core_wait_timeout_path_changed_and_other_login :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Field changes schedule a read; they must never wait for or start an FTS
+// query on every keystroke.
+@(test)
+chat_search_burst :: proc(t: ^testing.T) {
+	env, alloc := cc_setup(t)
+	context.allocator = alloc
+	b := UI_Host_Bridge{}
+	b.pending = make([dynamic]UI_Bridge_Event, context.temp_allocator)
+	old, focus, event := ui_bridge_live, state.focus_widget, core.window.test_event
+	ui_bridge_live, state.focus_widget, core.window.test_event = &b, "picker:chats", ui_bridge_finished
+	defer {
+		ui_bridge_live, state.focus_widget, core.window.test_event = old, focus, event
+		core.chat_search_delay(&b.chat_timer)
+		client_async_drop(&b.chat_async)
+		delete(client.pending)
+	}
+	term := "deployment"
+	for i in 1..=10 {
+		ok, why := ui_bridge_dispatch(&b, {route = .Command, trust = .Bundled, kind = .Core, action_id = "search_chats",
+			args = fmt.tprintf(`{{"project_id":2,"serial":%d,"query":"%s"}}`, i, term[:i])})
+		testing.expect(t, ok, why)
+	}
+	ui_bridge_chat_tick(&b)
+	testing.expect_value(t, cc_read_id(&env.fc.core, `"search_chats"`), "")
+	testing.expect_value(t, b.chat_timer.cmd.query, term)
+	b.chat_timer.at._nsec -= i64(250 * time.Millisecond)
+	ui_bridge_chat_tick(&b)
+	ui_bridge_chat_tick(&b)
+	id := cc_read_id(&env.fc.core, `"deployment"`)
+	if !testing.expect(t, id != "" && b.chat_async.active, "one nonblocking read for the final text") do return
+	testing.expect_value(t, cc_read_id(&env.fc.core, `"search_chats"`), "")
+	// A fast core can return both frames in one read, before the next tick.
+	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","request_id":81,"result":{{"ok":true,"pending":true}}}}`, id))
+	cc_send(t, &env.fc.core, `{"type":"finished","request_id":81,"result":{"ok":true,"data":{"serial":10,"hits":[]}}}`)
+	client_io(20)
+	testing.expect(t, !b.chat_async.active && b.chat_request == 0 && strings.contains(b.result_json, `"serial":10`), b.result_json)
+}

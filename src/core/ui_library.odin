@@ -1,32 +1,44 @@
 package core
 
-// One read-only worker per UI host. Its input owns every string: a Rescan,
+// Independent history and repository scans per UI host. Its input owns every string: a Rescan,
 // handoff or account change can replace the live stores while the worker runs.
 import "base:runtime"
+import "core:c"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:thread"
 import "core:time"
 import sq "../sqlite"
 
 Ui_Library :: struct {
+	using history: Library_Cache,
+	repos: Library_Cache,
+	view: string,
+	view_stamp, view_hash: u64,
+}
+
+Library_Cache :: struct {
 	worker: ^thread.Thread,
 	pending, ready: ^Library_Scan,
 	stamp: u64,
 	at: time.Tick,
 }
 
+Library_Row :: struct {id: string, end: int}
+
 Library_Scan :: struct {
 	arena: virtual.Arena,
 	stamp: u64,
-	web: bool,
+	web, discover: bool,
 	main, home: string,
 	projects: map[string]u64,
 	scope: Memory_Scope,
+	rows: [dynamic]Library_Row,
 	json: string,
 	hash: u64,
 }
@@ -41,6 +53,13 @@ library_free :: proc(scan: ^Library_Scan) {
 // Never wait for a running worker on the frame. A window replica advances
 // its private view generation; only the owning core advances State.version.
 ui_library_poll :: proc(cache: ^Ui_Library, wait := false) -> bool {
+	history := library_poll(&cache.history, wait)
+	repos := library_poll(&cache.repos, wait)
+	return history || repos
+}
+
+@(private = "file")
+library_poll :: proc(cache: ^Library_Cache, wait: bool) -> bool {
 	if cache.worker == nil || (!wait && !thread.is_done(cache.worker)) do return false
 	thread.join(cache.worker)
 	thread.destroy(cache.worker)
@@ -59,6 +78,8 @@ ui_library_poll :: proc(cache: ^Ui_Library, wait := false) -> bool {
 ui_library_free :: proc(cache: ^Ui_Library) {
 	ui_library_poll(cache, wait = true)
 	library_free(cache.ready)
+	library_free(cache.repos.ready)
+	delete(cache.view, runtime.heap_allocator())
 	cache^ = {}
 }
 
@@ -77,15 +98,22 @@ ui_library_wanted :: proc(s: ^State) -> bool {
 
 ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane, web: bool) {
 	if !ui_library_wanted(s) do return
-	main := !web && s.focus_widget == "picker:add_project" ? s.settings.home_dir : ""
 	sc := Memory_Scope{allow_pi = true, all_accounts = !web}
 	for h in cp.harnesses {
 		if h.id == "claude" do sc.claude_account = h.chosen_dir
 		if h.id == "codex" do sc.codex_account = h.chosen_dir
 	}
-	discover := !web && s.focus_widget == "picker:add_project"
-	stamp := ui_view_hash(fmt.tprintf("%v:%v:%s\x00%s\x00%s", web, discover, main, sc.claude_account, sc.codex_account))
-	for &p in s.projects do if p.machine == 0 && !p.missing do stamp = (stamp ~ ui_view_hash(p.cwd) ~ p.id) * 1099511628211
+	projects: u64
+	for &p in s.projects do if p.machine == 0 && !p.missing do projects = (projects ~ ui_view_hash(p.cwd) ~ p.id) * 1099511628211
+	stamp := projects ~ ui_view_hash(fmt.tprintf("%v:%s\x00%s", web, sc.claude_account, sc.codex_account))
+	library_request(&cache.history, s, stamp, web, sc, false)
+	if !web && s.focus_widget == "picker:add_project" {
+		library_request(&cache.repos, s, projects ~ ui_view_hash(s.settings.home_dir), false, {}, true)
+	}
+}
+
+@(private = "file")
+library_request :: proc(cache: ^Library_Cache, s: ^State, stamp: u64, web: bool, sc: Memory_Scope, discover: bool) {
 	cache.stamp = stamp
 	if cache.ready != nil && stamp != cache.ready.stamp {
 		library_free(cache.ready)
@@ -99,20 +127,25 @@ ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane,
 	x.web, x.stamp, x.scope = web, stamp, sc
 	x.scope.claude_account = strings.clone(sc.claude_account, a)
 	x.scope.codex_account = strings.clone(sc.codex_account, a)
-	x.main = strings.clone(main, a)
-	if discover do x.home = os.get_env("HOME", a)
+	x.discover = discover
+	if discover {
+		x.main = strings.clone(s.settings.home_dir, a)
+		x.home = os.get_env("HOME", a)
+	}
 	x.projects = make(map[string]u64, a)
 	for &p in s.projects do if p.machine == 0 && p.cwd != "" && !p.missing do x.projects[strings.clone(p.cwd, a)] = p.id
+	// A nil init context lets Odin destroy the thread's default temp arena.
+	cache.worker = thread.create_and_start_with_poly_data(x, library_worker)
+	if cache.worker == nil {library_free(x); return}
 	cache.pending = x
-	cache.worker = thread.create_and_start_with_poly_data(x, library_worker, runtime.default_context())
 }
 
 @(private = "file")
 library_worker :: proc(x: ^Library_Scan) {
 	defer if platform.wake != nil do platform.wake()
 	b := strings.builder_make(virtual.arena_allocator(&x.arena))
-	strings.write_string(&b, `{"repositories":[`)
-	if !x.web && (x.main != "" || x.home != "") {
+	if x.discover {
+		strings.write_string(&b, `,"repositories":[`)
 		roots := make([dynamic]string, context.temp_allocator)
 		if x.main != "" do append(&roots, x.main, fmt.tprintf("%s/projects", x.main))
 		if x.home != "" do for name in ([]string{"Projects", "projects", "Developer", "Code", "code", "src", "workspace", "workspace/projects"}) do append(&roots, fmt.tprintf("%s/%s", x.home, name))
@@ -135,8 +168,17 @@ library_worker :: proc(x: ^Library_Scan) {
 			if i > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, path)
 		}
+		strings.write_byte(&b, ']')
+	} else {
+		library_sessions(&b, x)
 	}
-	strings.write_string(&b, `],"branches":{`)
+	x.json = strings.to_string(b)
+	x.hash = ui_view_hash(x.json)
+}
+
+@(private = "file")
+library_sessions :: proc(b: ^strings.Builder, x: ^Library_Scan) {
+	strings.write_string(b, `{"branches":{`)
 	n := 0
 	for dir, id in x.projects {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -144,16 +186,14 @@ library_worker :: proc(x: ^Library_Scan) {
 		if err != "" || !strings.has_prefix(head, "ref: refs/heads/") do continue
 		branch := strings.trim_space(strings.trim_prefix(head, "ref: refs/heads/"))
 		if branch == "" || strings.has_prefix(branch, "/") || strings.contains_any(branch, "\n\r\x00") do continue
-		if n > 0 do strings.write_byte(&b, ',')
+		if n > 0 do strings.write_byte(b, ',')
 		n += 1
-		fmt.sbprintf(&b, `"%d":`, id)
-		json_quote(&b, branch)
+		fmt.sbprintf(b, `"%d":`, id)
+		json_quote(b, branch)
 	}
-	strings.write_string(&b, `},"history":[`)
-	if dir := data_dir(context.temp_allocator); dir != "" do library_history(&b, x, fmt.tprintf("%s/%s", real_path(dir), MEMORY_DB_NAME))
-	strings.write_string(&b, `]}`)
-	x.json = strings.to_string(b)
-	x.hash = ui_view_hash(x.json)
+	strings.write_string(b, `},"history":[`)
+	if dir := data_dir(context.temp_allocator); dir != "" do library_history(b, x, fmt.tprintf("%s/%s", real_path(dir), MEMORY_DB_NAME))
+	strings.write_string(b, `]}`)
 }
 
 // Supplement the selected project's listing from the existing index, scoped
@@ -200,6 +240,164 @@ library_history :: proc(b: ^strings.Builder, x: ^Library_Scan, path: string) {
 		uv_s(b, `,"title":`, uv_red(cut_utf8(sq.column_text(st, 3), 160), !x.web))
 		uv_s(b, `,"memory_id":`, sq.column_text(st, 4))
 		fmt.sbprintf(b, `,"updated_ts":%d`, max(0, sq.column_int64(st, 5)))
+		context.allocator = virtual.arena_allocator(&x.arena)
+		append(&x.rows, Library_Row{strings.clone(id), len(strings.to_string(b^))})
 		strings.write_byte(b, '}')
 	}
+}
+
+// Overlay only the indexed rows' visibility and pin order. A sidebar edit
+// changes this projection immediately, without restarting either worker.
+@(private)
+library_json :: proc(cache: ^Ui_Library, s: ^State) -> (string, u64) {
+	x := cache.ready
+	repos := !x.web && s.focus_widget == "picker:add_project" ? cache.repos.ready : nil
+	hidden, pins := s.sidebar.hidden_sessions[:], s.sidebar.pinned_sessions[:]
+	if repos == nil && len(hidden) + len(pins) == 0 do return x.json, x.hash
+	stamp := x.hash
+	if repos != nil do stamp ~= repos.hash
+	for list in ([][]string{hidden, pins}) {
+		stamp = (stamp ~ u64(len(list))) * 1099511628211
+		for id in list do stamp = (stamp ~ ui_view_hash(id)) * 1099511628211
+	}
+	if cache.view != "" && cache.view_stamp == stamp do return cache.view, cache.view_hash
+	marks := make(map[string]struct {hide: bool, pin: int}, context.temp_allocator)
+	for id in hidden do marks[id] = {hide = true}
+	for id, i in pins do marks[id] = {hide = marks[id].hide, pin = i + 1}
+	b := strings.builder_make(context.temp_allocator)
+	start := 0
+	if len(marks) > 0 do for row in x.rows {
+		mark, marked := marks[row.id]
+		if !marked do continue
+		strings.write_string(&b, x.json[start:row.end])
+		start = row.end
+		uv_b(&b, `,"hidden":`, mark.hide)
+		if mark.pin > 0 do fmt.sbprintf(&b, `,"pinned":true,"pin_index":%d,"pin_count":%d`, mark.pin - 1, len(pins))
+	}
+	strings.write_string(&b, x.json[start:len(x.json)-1])
+	if repos != nil do strings.write_string(&b, repos.json)
+	strings.write_byte(&b, '}')
+	delete(cache.view, runtime.heap_allocator())
+	cache.view = strings.clone(strings.to_string(b), runtime.heap_allocator())
+	cache.view_stamp, cache.view_hash = stamp, ui_view_hash(cache.view)
+	return cache.view, cache.view_hash
+}
+
+// An edit replaces the previous timer. Only the host retaining the mounted
+// Chats field may dispatch the resulting read, after a quiet quarter-second.
+Search_Chats :: struct {
+	query: string `cmd:"red=len"`,
+	project_id, serial: u64,
+}
+
+Chat_Search_Timer :: struct {
+	cmd: Search_Chats,
+	at: time.Tick,
+}
+
+chat_search_delay :: proc(timer: ^Chat_Search_Timer, cmd := Search_Chats{}) {
+	delete(timer.cmd.query, runtime.heap_allocator())
+	timer^ = {cmd, time.tick_now()}
+	timer.cmd.query = strings.clone(strings.trim_space(cmd.query), runtime.heap_allocator())
+}
+
+chat_search_due :: proc(timer: ^Chat_Search_Timer) -> bool {
+	return timer.cmd.query != "" && time.tick_since(timer.at) >= 250 * time.Millisecond
+}
+
+chat_search_take :: proc(timer: ^Chat_Search_Timer) -> Search_Chats {
+	cmd := timer.cmd
+	cmd.query = strings.clone(cmd.query, context.temp_allocator)
+	chat_search_delay(timer)
+	return cmd
+}
+
+@(private)
+chat_search_pool := Async_Job_Pool{label = "search_chats", max_workers = 2}
+
+@(private = "file")
+Chat_Search_Job :: struct {
+	scope: Memory_Scope,
+	path, folder, query: string,
+	serial: u64,
+}
+
+@(private = "file")
+chat_search_free :: proc(raw: rawptr) {
+	job := (^Chat_Search_Job)(raw)
+	heap := runtime.heap_allocator()
+	delete(job.path, heap)
+	delete(job.folder, heap)
+	delete(job.query, heap)
+	delete(job.scope.claude_account, heap)
+	delete(job.scope.codex_account, heap)
+	delete(job.scope.copilot_account, heap)
+	free(job, heap)
+}
+
+// Scope on the owning core. The worker gets only a copy, never live State.
+@(private)
+search_chats_apply :: proc(c: Search_Chats, caller: Caller, request_id: u64) -> Result {
+	p := find_project(c.project_id)
+	if p == nil || p.group != .Chats || p.machine != 0 || p.missing || p.cwd == "" do return fail("Chats folder unavailable")
+	if c.serial == 0 || len(c.query) > 4096 || strings.trim_space(c.query) == "" do return fail("Invalid chat search")
+	sc, why := memory_resolve_search_scope(caller, {all_accounts = !caller_from_web(caller)})
+	if why != "" do return fail(why)
+	heap := runtime.heap_allocator()
+	job := new(Chat_Search_Job, heap)
+	job.path = strings.clone(memory_db_path(), heap)
+	job.folder = strings.clone(p.cwd, heap)
+	job.query = strings.clone(c.query, heap)
+	job.serial = c.serial
+	job.scope = sc
+	job.scope.claude_account = strings.clone(sc.claude_account, heap)
+	job.scope.codex_account = strings.clone(sc.codex_account, heap)
+	job.scope.copilot_account = strings.clone(sc.copilot_account, heap)
+	return async_job_pool_submit(&chat_search_pool, request_id, caller, time.tick_now(), job, chat_search_run, chat_search_free)
+}
+
+@(private = "file")
+chat_search_cancelled :: proc "c" (userdata: rawptr) -> c.int {
+	return userdata != nil && sync.atomic_load((^bool)(userdata)) ? 1 : 0
+}
+
+@(private = "file")
+chat_search_run :: proc(raw: rawptr, cancelled: ^bool, allocator: runtime.Allocator) -> (data: string, err: string) {
+	job := (^Chat_Search_Job)(raw)
+	out := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&out, `{{"serial":%d,"hits":[`, job.serial)
+	expr, _, count := memory_fts_parse(job.query, use_or = false)
+	if db, why := sq.open_readonly_wal(job.path); why == "" && db != nil {
+		defer sq.close(db)
+		if count > 0 {
+			sq.progress_handler(db, 10_000, chat_search_cancelled, rawptr(cancelled))
+			defer sq.progress_handler(db, 0, nil, nil)
+			// Match the actual Chats folder, not other worktrees in a canonical
+			// project. Group before LIMIT; never fetch message text or tool output.
+			q := strings.builder_make(context.temp_allocator)
+			strings.write_string(&q, `SELECT s.session_id FROM transcript_fts
+				JOIN chunks c ON c.rowid=transcript_fts.rowid JOIN sources s ON s.path=c.source_path
+				WHERE transcript_fts MATCH ?1 AND s.project_path=?2 AND s.kind='transcript'
+				AND s.is_subagent=0 AND s.session_id!='' AND c.role!='tool'`)
+			binds := make([dynamic]string, context.temp_allocator)
+			append(&binds, expr, job.folder)
+			_ = memory_append_sources_scope_where(&q, &binds, job.scope)
+			strings.write_string(&q, ` GROUP BY s.session_id ORDER BY max(s.mtime_ns) DESC, s.session_id LIMIT 50`)
+			if st, err := sq.prepare(db, strings.to_string(q)); err == "" {
+				defer sq.finalize(st)
+				for v, i in binds do sq.bind_text(st, i+1, v)
+				first := true
+				for sq.step(st) == sq.ROW {
+					id := sq.column_text(st, 0)
+					if !memory_session_id_valid(id) do continue
+					if !first do strings.write_byte(&out, ',')
+					first = false
+					uv_s(&out, `{"session_id":`, id)
+					strings.write_byte(&out, '}')
+				}
+			}
+		}
+	}
+	strings.write_string(&out, `]}`)
+	return strings.clone(strings.to_string(out), allocator), ""
 }

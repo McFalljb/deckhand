@@ -853,6 +853,9 @@ Rule_Propose.target_kind
 Rule_Propose.why
 Rule_Prune.min_age_days
 Save_File.tab_id
+Search_Chats.project_id
+Search_Chats.query
+Search_Chats.serial
 Select_Project.project_id
 Send_Text.generated
 Send_Text.tab_id

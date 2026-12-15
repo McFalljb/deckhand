@@ -583,6 +583,7 @@ frame :: proc "c" () {
 	dh_cef_pump_due() // CEF's pump when its timer is overdue (cef_macos.m)
 	if browser_frames_tick() do app.redraw = true // browser tabs: a frame CEF painted (browser.odin)
 	if browser_polish_pending_tick() do app.redraw = true // blocked popups held back a second (browser_polish.odin)
+	ui_bridge_chat_tick(ui_bridge_live)
 	if job_form_validation_due(ui_bridge_live) do app.redraw = true
 	if term_search_pending_tick() do app.redraw = true // throttled live terminal search settle (term_search.odin)
 	if browser_agent_tick() do app.redraw = true // agents' reads, waits, screenshots, recordings (browser_agent.odin)

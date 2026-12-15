@@ -604,7 +604,9 @@ closing the session you're working in.
   index. Large lists have **Previous** and **Next**; searching matches across pages.
 - For a conversation outside a project, choose **New chat**. Find earlier conversations under
   **Chats**. Search by title or indexed message text; choose a harness to narrow the list.
-  Content matches use the memory index (in a browser, only the allowed default accounts).
+  Titles match as you type. After a brief pause, **search_chats** checks the memory index for up
+  to 50 matching conversations (in a browser, only the allowed default accounts). **Show hidden**
+  in Chats applies only to this dialog, not Projects or the sidebar.
   **…** offers **Rename** for running pi chats and saved harness records, **Hide** or **Show**,
   and **Close chat** for an open conversation. Nothing here deletes transcript files.
   Choosing a project doesn't change where chats run.

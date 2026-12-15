@@ -19,6 +19,7 @@ JSON_SCHEMA_DRAFT :: "https://json-schema.org/draft/2020-12/schema"
 caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
 	if caller.kind == .Mod do return mod_caller_allows_spec(caller, s)
+	if s.type == "search_chats" do return caller.kind == .UI && !caller_from_hub(caller)
 	if s.type == "notify_post" do return false
 	if caller.job_run != 0 && job_command_type(s.type) do return false // a job run's connection (jobs_control.odin)
 	if s.who == .User_Here && caller_from_hub(caller) do return false
@@ -36,6 +37,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 // flags only, never the attached link's.
 hello_method :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
+	if s.type == "search_chats" do return caller.kind == .UI && !caller.hub
 	if caller.web && !web_may_run(s.type, s.who) do return false
 	if retired_owner_only_cmd_type(s.type) && !retired_owner_caller_ok(caller, caller_resolved = true) do return false
 	if s.who == .Report && (caller.hub || caller.web) do return false // a pi tab's reports (pi_report_refused)
@@ -410,6 +412,7 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "claude.turn", data_schema = `{"type":"object","properties":{"recall_available":{"type":"boolean"}}}`},
 	{type = "claude.comments", data_schema = `{"type":"object","properties":{"count":{"type":"integer","minimum":0},"attachment_id":{"type":"integer","minimum":0},"text":{"type":"string"},"images":{"type":"array","items":{"type":"object"}},"more":{"type":"integer","minimum":0}}}`},
 	{type = "browser_popup", created_id = true},
+	{type = "search_chats", data_schema = `{"type":"object","properties":{"serial":{"type":"integer"},"hits":{"type":"array","items":{"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"]}}},"required":["serial","hits"]}`},
 	{type = "memory_search", data_schema = `{"type":"object","properties":{"total":{"type":"integer","minimum":0},"fenced":{"type":"boolean"},"indexing":{"type":"boolean"},"partial":{"type":"boolean"},"note":{"type":"string"},"hits":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"session_id":{"type":"string"},"kind":{"type":"string"},"harness":{"type":"string"},"role":{"type":"string"},"score":{"type":"number"},"date":{"type":"string"},"project":{"type":"string"},"account":{"type":"string"},"title":{"type":"string"},"excerpt":{"type":"string"},"line_or_turn_start":{"type":"integer","minimum":0},"line_or_turn_end":{"type":"integer","minimum":0}},"required":["id","kind","score","date","excerpt","line_or_turn_start","line_or_turn_end"]}}},"required":["total","fenced","note","hits"]}`},
 	{type = "memory_open", data_schema = `{"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string"},"harness":{"type":"string"},"date":{"type":"string"},"project":{"type":"string"},"account":{"type":"string"},"title":{"type":"string"},"line_or_turn_start":{"type":"integer","minimum":0},"line_or_turn_end":{"type":"integer","minimum":0},"fenced":{"type":"boolean"},"note":{"type":"string"},"content":{"type":"string"}},"required":["id","kind","date","line_or_turn_start","line_or_turn_end","fenced","note","content"]}`},
 	{type = "memory_sessions", data_schema = `{"type":"object","properties":{"total":{"type":"integer","minimum":0},"indexing":{"type":"boolean"},"fenced":{"type":"boolean"},"note":{"type":"string"},"sessions":{"type":"array","items":{"type":"object","properties":{"session_id":{"type":"string"},"harness":{"type":"string"},"project":{"type":"string"},"account":{"type":"string"},"model":{"type":"string"},"date":{"type":"string"},"title":{"type":"string"},"turn_count":{"type":"integer"},"chunks_complete":{"type":"boolean"},"skipped_oversized_lines":{"type":"integer","minimum":0},"tool_calls":{"type":"integer","minimum":0},"max_err_streak":{"type":"integer","minimum":0},"interrupts":{"type":"integer","minimum":0},"episode_summary":{"type":"string"}},"required":["session_id","harness","project","date","title","turn_count","chunks_complete","skipped_oversized_lines","tool_calls","max_err_streak","interrupts"]}}},"required":["total","fenced","note","sessions"]}`},
@@ -562,6 +565,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "set_job_limits", example = `{"type":"set_job_limits","max_cost":2.0,"timeout":600}`},
 	{type = "claude.background", example = `{"type":"claude.background","event":"snapshot","tasks":[{"id":"t1","kind":"shell","status":"running"}]}`},
 	{type = "set_split", example = `{"type":"set_split","split":1,"ratio":0.5}`},
+	{type = "search_chats", example = `{"type":"search_chats","project_id":1,"query":"planning","serial":1}`},
 	{type = "memory_search", example = `{"type":"memory_search","query":"sqlite wal","limit":5}`},
 	{type = "memory_open", example = `{"type":"memory_open","id":"mem_0123456789abcdef","before":2,"after":2}`},
 	{type = "memory_sessions", example = `{"type":"memory_sessions","harness":"pi","limit":20}`},

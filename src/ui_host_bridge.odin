@@ -145,6 +145,10 @@ UI_Host_Bridge :: struct {
 	palette_open: bool,
 	inbox_args: [3]string, // the reviewed card's bundled actions when the palette opened
 	setup_serial: u64, // first result number reserved for this opening
+	chat_timer: core.Chat_Search_Timer,
+	chat_async: Client_Async,
+	chat_request: u64,
+	chat_sock: rawptr,
 	job_validate: uiir.Node_Id, // last field edited; validation waits for a pause
 	job_validate_at: time.Tick,
 	job_validate_delay: time.Duration,
@@ -206,6 +210,8 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	for k in b.view_hashes do delete(k)
 	delete(b.view_hashes)
 	for &ev in b.pending do ui_bridge_event_free(&ev, b.pending.allocator)
+	core.chat_search_delay(&b.chat_timer)
+	client_async_drop(&b.chat_async)
 	core.ui_library_free(&b.library)
 	delete(b.quick_query, b.pending.allocator)
 	delete(b.pending)
@@ -1018,6 +1024,10 @@ ui_bridge_refuse :: proc(b: ^UI_Host_Bridge, provider, why: string) -> string {
 // doesn't overwrite a preview before its consumer has rendered it.
 @(private = "file")
 ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result {
+	if c, ok := cmd.(core.Search_Chats); ok {
+		core.chat_search_delay(&b.chat_timer, c)
+		return {ok = true}
+	}
 	id := core.command_type(cmd)
 	trash, deleting := cmd.(core.Delete_Path)
 	batch := deleting && trash.undoable && len(trash.paths) > 1 && b == ui_bridge_live && b.cfg.run == nil
@@ -1070,6 +1080,35 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result 
 	return res
 }
 
+// Never wait on the frame for the core's acknowledgement, even when the
+// core is in a separate process. Read its private request id before take.
+@(private = "file")
+ui_bridge_chat_poll :: proc(b: ^UI_Host_Bridge) {
+	id := client.pending[b.chat_async.req_id] or_else 0
+	status, res := client_async_poll(&b.chat_async)
+	if status != .Done do return
+	if res.pending && id != 0 {
+		b.chat_request, b.chat_sock = id, rawptr(client.sock)
+	} else do ui_bridge_result(b, "search_chats", res)
+}
+
+ui_bridge_chat_tick :: proc(b: ^UI_Host_Bridge) {
+	if b == nil do return
+	if b.chat_async.active do ui_bridge_chat_poll(b)
+	if b.chat_request != 0 && (client.lost || b.chat_sock != rawptr(client.sock)) do b.chat_request = 0
+	if b.chat_async.active || b.chat_request != 0 || !core.chat_search_due(&b.chat_timer) do return
+	cmd := core.chat_search_take(&b.chat_timer)
+	if b.cfg.run != nil {
+		ui_bridge_result(b, "search_chats", b.cfg.run(cmd))
+		return
+	}
+	if state.focus_widget != "picker:chats" do return
+	b.chat_sock = rawptr(client.sock)
+	res, ready, err := client_async_start(&b.chat_async, cmd, out_req_id = &b.chat_request)
+	if err != "" do res = core.fail(err)
+	if ready || err != "" do ui_bridge_result(b, "search_chats", res)
+}
+
 // Only the pending request issued by this window can supply a private result.
 // Finished also carries other callers' events in process, so never capture by type.
 ui_bridge_finished :: proc(ev: core.Event) {
@@ -1077,6 +1116,14 @@ ui_bridge_finished :: proc(ev: core.Event) {
 	if b == nil do return
 	f, ok := ev.(core.Finished_Event)
 	if !ok do return
+	// The pending reply and private completion may arrive in the same read.
+	if b.chat_async.active do ui_bridge_chat_poll(b)
+	if b.chat_request != 0 && b.chat_request == f.request_id && b.chat_sock == rawptr(client.sock) {
+		b.chat_request = 0
+		if b.chat_timer.cmd.query == "" do ui_bridge_result(b, "search_chats", f.result)
+		app.redraw = true
+		return
+	}
 	c := &b.copies
 	// The socket can deliver both the pending reply and its completion in
 	// one read. Keep only non-private replies for this call, matched by id below.
@@ -1105,7 +1152,7 @@ ui_bridge_finished :: proc(ev: core.Event) {
 ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result, save_serial := u64(0)) {
 	if b.cfg.platform == "web" || res.remote != 0 || res.pending do return
 	if res.ok && res.data == "" && id != "changes_commit" && id != "action_item_answer" && save_serial == 0 do return
-	b.query_request = 0
+	if id != "search_chats" do b.query_request = 0
 	out := strings.builder_make(context.temp_allocator)
 	b.result_seq += 1
 	b.pair_until, b.pair_seen = 0, false

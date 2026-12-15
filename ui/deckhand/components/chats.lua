@@ -1,5 +1,6 @@
 -- The Chats folder is a real project id for launch/resume, but never for select_project.
 local PAGE = 60
+local search_serial = 0
 local SORTS = {recent = "Recent activity", name = "Name", created = "Created", attention = "Needs you first"}
 
 local function priority(x)
@@ -71,7 +72,7 @@ local function view(p, st, ctx)
 	end
 	local handles, hits, filters, available, seen = {}, {}, {}, {}, {}
 	for _, x in ipairs(p.index) do if x.project_id == p.id then handles[x.id] = x.memory_id end end
-	if st.after and (p.reply.seq or 0) > st.after and p.reply.ok and p.reply.command == "memory_search" then
+	if st.serial and p.reply.ok and p.reply.command == "search_chats" and (p.reply.data or {}).serial == st.serial then
 		for _, hit in ipairs((p.reply.data or {}).hits or {}) do if hit.session_id then hits[hit.session_id] = true end end
 	end
 	local function add(x)
@@ -168,7 +169,7 @@ local function view(p, st, ctx)
 			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("rename")}} or
 		ui.focus_group{key = "body", nav = "vertical", pad = compact and 12 or 22, gap = 14,
 			ui.text{key = "subtitle", "Conversations outside your projects, with their own instructions in the Chats folder.", wrap = true, tone = "muted"},
-			ui.field{key = "query", value = st.query, icon = "search", placeholder = "Search titles and indexed messages", h = 33, bg = "bg_field", border = "line", on_change = ui.intent("query", {project = p.id, seq = p.reply.seq, web = p.web}), on_submit = first and run(first) or nil},
+			ui.field{key = "query", value = st.query, icon = "search", placeholder = "Search titles and indexed messages", h = 33, bg = "bg_field", border = "line", on_change = ui.intent("query", {project = p.id}), on_submit = first and run(first) or nil},
 			ui.row{key = "filters", gap = 3, wrap = true, table.unpack(filters)},
 			pages > 1 and ui.row{key = "pages", gap = 6, align = "center",
 				ui.button{key = "prev", label = "Previous", h = 25, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
@@ -203,7 +204,7 @@ return ui.component{
 		for _, h in ipairs(settings.harnesses or {}) do harness[h.id] = h end
 		local last = (st.last or {}).harness or settings.last_harness
 		return view({history = history, index = not creating and (v.library or {}).history or {}, reply = not creating and (v.window or {}).last_result or {},
-			web = (v.client or {}).platform == "web", show_hidden = ss.show_hidden, sort = ss.chat_sort or "recent", open = ss.open or {}, id = id, path = path, available = available,
+			show_hidden = st.show_hidden, sort = ss.chat_sort or "recent", open = ss.open or {}, id = id, path = path, available = available,
 			harness = harness, default = harness[last] and harness[last].installed and last or nil}, st, ctx)
 	end,
 	intents = {
@@ -223,8 +224,7 @@ return ui.component{
 			if a.act then deck.actions.dispatch(a.act) end
 		end,
 		hidden = function(st, a)
-			st.sorting = false
-			deck.actions.dispatch(deck.act("set_filter", {show_hidden = a.show}))
+			st.sorting, st.show_hidden, st.page = false, a.show, nil
 		end,
 		rename = function(st, a) st.menu, st.rename = nil, a.sid and a or nil end,
 		save = function(st, a)
@@ -234,19 +234,17 @@ return ui.component{
 				deck.act("claude_rename", {claude_session_id = r.sid, title = a.value or ""}))
 		end,
 		query = function(st, a)
-			st.query, st.page, st.after, st.menu = a.value or "", nil, nil, nil
-			if a.project and st.query:find("%S") then
-				st.after = a.seq or 0
-				deck.actions.dispatch(deck.act("memory_search", {query = st.query, project_id = a.project, kind = "transcript", limit = 50,
-					all_accounts = not a.web or nil}))
-			end
+			search_serial = search_serial + 1
+			st.query, st.page, st.serial, st.menu = a.value or "", nil, search_serial, nil
+			-- Both hosts debounce this effect. Clearing also cancels a pending read.
+			if a.project then deck.actions.dispatch(deck.act("search_chats", {query = st.query, project_id = a.project, serial = st.serial})) end
 		end,
 		page = function(st, a) st.page = a.index end,
 		run = function(st, a)
 			if a.act and (a.act.action == "new_chat" or a.act.action == "new_claude_session") then
 				st.last = {harness = a.act.args.harness or "pi", account = a.act.args.account}
 			end
-			st.create, st.harness, st.account = nil, nil, nil
+			st.create, st.harness, st.account, st.show_hidden = nil, nil, nil, nil
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			if a.act then deck.actions.dispatch(a.act) end
 		end,

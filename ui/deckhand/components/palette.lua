@@ -242,7 +242,7 @@ local function results(p, st)
 		for _, x in ipairs(p.sessions) do if x.pi_session_id then seen[x.pi_session_id] = true end end
 		for _, list in ipairs({p.history, p.chats, p.index}) do
 			for _, s in ipairs(list) do
-				if not seen[s.id] then
+				if not seen[s.id] and (not s.hidden or p.show_hidden) then
 					seen[s.id] = true
 					-- Codex disk rows are resumable only in the selected project's listing.
 					local select = s.indexed and s.harness == "codex" and s.project_id ~= chat_id and s.project_id or nil
@@ -382,7 +382,7 @@ return ui.component{
 			machines[i] = setmetatable({target = targets[m.no]}, {__index = m})
 		end
 		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and (v.client or {}).platform ~= "web"
-		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
+		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {}, show_hidden = ss.show_hidden,
 			index = not files_only and (v.library or {}).history or {}, recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
 			allowed = av.allowed or {}, files_only = files_only,

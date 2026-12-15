@@ -181,8 +181,9 @@ An event on a node of an older tree is refused unless that node's action is unch
 - `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `navigation`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`. `deck.view.client` is
   `{profile, platform, caps}` (`platform` is `"web"` in a browser). Projections never carry
   confirmation tokens, secrets or terminal output. `deck.view.workspaces.docks_active` is true
-  while the yard is open. On web, `workspaces.host` names the core machine for local-only
-  actions; dock roots, sources and mount paths are still omitted. Live resources in both
+  while the yard is open. `workspaces.host` names the core machine on native and web. The booleans
+  in `workspaces.machines[].harnesses` (`pi`, `claude`, `codex`) describe each machine's launch
+  options. Web omits dock roots, sources and mount paths. Live resources in both
   `workspaces.docks` and `workspaces.dock_recipes` carry a mode-specific `live_write_warning`.
   - `status.session_project` follows the active session, else the selected project. `status.left_tab`
     maps Session, IDE, Jobs, Tools and Settings to `sessions`, `files`, `jobs`, `tools` and
@@ -200,8 +201,9 @@ An event on a node of an older tree is refused unless that node's action is unch
     `project_account` is present when the project supplied that choice.
   - `navigation` carries `focus_widget`, optional
     `focus_target`, `left_tab`, `left_open` and `home_open` without the active tab or pane geometry.
-    The bundled-only `library` selector reads an immutable worker snapshot while the finder or
-    palette is open. It carries branch labels, indexed history and, on the Mac only, suggested folders.
+    The bundled-only `library` selector reads an immutable worker snapshot while the finder, palette
+    or Dry Dock yard is open. It carries branch labels and indexed history with live hidden and pin
+    state. Only Add project on the Mac includes separately cached suggested folders.
     The browser's bundled Chats search receives opaque transcript handles, not message excerpts.
 - `deck.ui`: `deck.ui.extend`, `deck.ui.replace`, `deck.ui.layout`, `deck.ui.theme`, `deck.ui.command`, `deck.ui.keybinding`, `deck.ui.inspect`, `deck.ui.restore`, `deck.ui.choose` (and `deck.ui.api`):
   - `deck.ui.extend(slot, component_id, {order = n})`: place a component in a slot, ordered by

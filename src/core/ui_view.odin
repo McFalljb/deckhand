@@ -64,7 +64,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		} else do strings.write_string(&b, `{"items":[]}`)
 	case "library":
 		if scope.library != nil && !scope.hub && (ui_library_wanted(s) || ui_focus_widget(s.focus_widget) == "picker" || ui_focus_widget(s.focus_widget) == "palette") {
-			if x := scope.library.ready; x != nil && x.web == scope.web do return x.json, x.hash
+			if x := scope.library.ready; x != nil && x.web == scope.web do return library_json(scope.library, s)
 			if scope.library.worker != nil do return `{"loading":true}`, ui_view_hash(`{"loading":true}`)
 		}
 		return "{}", ui_view_hash("{}")

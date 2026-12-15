@@ -1109,6 +1109,27 @@ viewport_batch :: proc(t: ^testing.T) {
 	testing.expect_value(t, batch("explorer_undo", `{"serial":1}`), "")
 	testing.expect(t, os.exists(a) && os.exists(b), "both items restored")
 	testing.expect(t, batch("explorer_undo", `{"serial":1}`) != "", "no replay")
+	// The second source disappears after planning. A normal command error is
+	// not enough: the user also needs the number left in the stopped batch.
+	files_rows(root, true)
+	viewport_wait_files(t, root)
+	x, y := fmt.tprintf("%s/a copy", root), fmt.tprintf("%s/b copy", root)
+	assert(os.exists(x) && os.exists(y))
+	testing.expect_value(t, batch("explorer_copy", fmt.tprintf(`{{"paths":["%s/a copy","%s/b copy"]}}`, h, h)), "")
+	assert(os.remove(y) == nil)
+	for _ in 0 ..< 1000 {
+		inbox_drain()
+		ui_web_copy_step()
+		if viewer.copies.root == "" && !fs_copy_in_flight() do break
+		time.sleep(5*time.Millisecond)
+	}
+	reported := false
+	for {
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		if err != .None do break
+		if json_path(string(f.payload), "type") == "toast" && strings.contains(json_path(string(f.payload), "text"), "1 remaining") do reported = true
+	}
+	testing.expect(t, reported, "copy stopped with one item remaining")
 }
 
 @(test)

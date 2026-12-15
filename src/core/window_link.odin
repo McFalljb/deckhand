@@ -1010,7 +1010,7 @@ window_link_finished :: proc(ev: Event) {
 			c.skipped += len(skipped)
 			c.done += 1
 			c.request = 0
-		} else do ui_web_copies_clear(c)
+		} else do ui_web_copy_stopped(c, f.result.error)
 	}
 	if link == nil || link.sock == nil do return
 	send_finished := link.following[f.request_id]

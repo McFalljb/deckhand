@@ -114,22 +114,38 @@ ui_web_batch :: proc(id, root: string, o: json.Object) -> string {
 	return ""
 }
 
+// A stopped queue cannot resume from a confirmation: that token authorizes
+// only the current command, never the rest of the selection.
+ui_web_copy_stopped :: proc(c: ^Web_Copies, why: string) {
+	why := why
+	remaining := len(c.items) - c.done
+	if why == "needs_confirmation" {
+		why = "confirm this item separately"
+		remaining -= 1
+	}
+	window_link_toast(fmt.tprintf("Copy stopped: %s; %d remaining", why, remaining), true)
+	ui_web_copies_clear(c)
+}
+
 // Only the exact pending request's Finished advances this queue. No link handoff
 // can start another item, and no queued item can answer a confirmation.
 ui_web_copy_step :: proc() {
 	c := &viewer.copies
 	if c.root == "" || c.request != 0 do return
 	if !web_batch_current(c.serial, c.session, c.root) {
-		window_link_toast("Copy stopped: checkout changed", true)
+		ui_web_copy_stopped(c, "checkout changed")
 	} else if c.done == len(c.items) {
 		window_link_toast(fmt.tprintf("Copied %d items; %d skipped", c.done, c.skipped), false)
+		ui_web_copies_clear(c)
 	} else if it := c.items[c.done]; web_batch_item(c.root, it) {
 		reply: Web_Batch_Result
 		why := link_web_effect(command_wire_json(Fs_Copy{from = it.from, to = it.to, unique = it.unique}), false, &reply)
-		if why == "" && reply.result.pending && reply.request != 0 && c.serial == window_link_serial() {
+		if c.root == "" || c.serial != window_link_serial() do return // detached during dispatch
+		if why == "" && reply.result.pending && reply.request != 0 {
 			c.request = reply.request
 			return
 		}
-	} else do window_link_toast("Copy stopped: file changed", true)
-	ui_web_copies_clear(c)
+		if why == "" do why = reply.result.error
+		ui_web_copy_stopped(c, why)
+	} else do ui_web_copy_stopped(c, "file changed")
 }

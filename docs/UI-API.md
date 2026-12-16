@@ -184,6 +184,11 @@ dragging from inside does not close it. Set `dismiss = false` to omit the button
 click dismissal without changing Esc. A dialog without `on_toggle` has neither. These rules
 also apply to non-modal and mod dialogs; a mod cannot dismiss a host modal.
 
+Internal to bundled components: an inline `ui.field` with `dismiss=false` and `on_toggle`
+protects its nearest bundled dialog from outside clicks and ×. Esc sends the field’s toggle
+first, so it can cancel an unsaved draft. This does not cross provider boundaries or apply to
+fields outside dialogs. User and mod fields cannot claim dialog dismissal.
+
 `ui.dialog{placement = "end"}` requests a full-height trailing sheet on desktop (default
 width 380; override with `w`). A compact client keeps its bottom sheet. Default `"center"`
 uses the standard dialog. Placement changes no permissions or dismissal rules. Mod sheets

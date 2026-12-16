@@ -1531,3 +1531,26 @@ picker_new_session_does_not_subscribe_to_library :: proc(t: ^testing.T) {
 	host_update(&h)
 	testing.expect(t, host_selector_used(&h, "library"), "History mode subscribes to library")
 }
+
+// An override must not lock a bundled dialog or capture its Escape key.
+@(test)
+inline_dismiss_trust :: proc(t: ^testing.T) {
+	field :: `return ui.component{id="deckhand.harness", render=function()
+		return ui.column{ui.field{key="override", dismiss=false, on_toggle=deck.act("rescan")}}
+	end}`
+	pkg := with_files(t, {"user/components/harness.lua", field})
+	defer package_destroy(&pkg)
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	p :: PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	waveb_fire(t, &h, p, "section:harnesses")
+	waveb_fire(t, &h, p, "sub:pi")
+	testing.expect(t, waveb_find(tr, "override") != 0 && .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags)
+	waveb_fire(t, &h, p, "deckhand.settings", "toggle")
+	testing.expect(t, len(h.effects) == 0 && waveb_find(tr, "overview") > 0)
+}

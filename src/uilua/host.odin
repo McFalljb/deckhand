@@ -800,6 +800,23 @@ copy_node :: proc(c: ^Compose, frag: ^uiir.Tree, i: u32, comp: ^Component, place
 	}
 	for len(c.owners) <= int(at) {append(&c.owners, nil); append(&c.placers, "")}
 	c.owners[at], c.placers[at] = comp, c.placer
+	// A bundled inline draft may live in a different component from the
+	// dialog that owns Esc. Stop at that dialog or a provider boundary.
+	if n.kind == .Field && .No_Dismiss in n.flags {
+		t := c.b.tree
+		t.nodes[at].flags -= {.No_Dismiss}
+		if n.events[.Toggle] != 0 {
+			for j := at; j != 0; j = t.nodes[j].parent {
+				parent := &t.nodes[j]
+				if t.providers[parent.provider].trust != .Bundled || parent.flags & {.Hidden, .Disabled} != {} do break
+				if parent.kind == .Dialog {
+					parent.flags += {.No_Dismiss}
+					t.nodes[at].flags += {.No_Dismiss}
+					break
+				}
+			}
+		}
+	}
 	if intent && len(c.insts) > 0 do c.inst[c.b.tree.nodes[at].id] = strings.clone(c.insts[len(c.insts) - 1], c.h.allocator)
 	inst := len(c.insts) > 0 ? c.insts[len(c.insts) - 1] : ""
 	if n.kind == .Slot {
@@ -1151,6 +1168,17 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 		pa := pr.prev.actions[pr.prev.nodes[pi].events[ek]]
 		if pa.kind != a.kind || uiir.str_get(&pr.prev, pa.id) != id || uiir.str_get(&pr.prev, pa.args_json) != args {
 			return false, "a stale generation: the node's action changed"
+		}
+	}
+	if ek == .Toggle && n.kind == .Dialog && .No_Dismiss in n.flags && t.providers[n.provider].trust == .Bundled {
+		// Route through the field's own component and instance, never a nested dialog.
+		for j := n.first_child; j != 0; {
+			x := &t.nodes[j]
+			if x.kind == .Field && .No_Dismiss in x.flags do return host_event(h, p, x.id, event, gen = gen)
+			if x.kind != .Dialog && x.first_child != 0 {j = x.first_child; continue}
+			for j != idx && t.nodes[j].next_sibling == 0 do j = t.nodes[j].parent
+			if j == idx do break
+			j = t.nodes[j].next_sibling
 		}
 	}
 	value_event := (ek == .Change || ek == .Submit) && args_json != "" && args_json != "{}"

@@ -12,6 +12,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "core"
+import "syntax"
 
 @(test)
 editor_perf_50k :: proc(t: ^testing.T) {
@@ -19,9 +20,9 @@ editor_perf_50k :: proc(t: ^testing.T) {
 	// the parse budget is wall time: on a busy machine (a CI runner, other builds, the other test
 	// processes) this file's full parse can pass the 500 ms budget and drop to plain text (by
 	// design), so the budget is looser here; the bounds below are CPU time
-	old_budget := syntax_budget
-	defer syntax_budget = old_budget
-	syntax_budget = 3 * time.Second
+	old_budget := syntax.syntax_budget
+	defer syntax.syntax_budget = old_budget
+	syntax.syntax_budget = 3 * time.Second
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
 	if tmp == "" do tmp = "/tmp"
 	path := fmt.tprintf("%s/deckhand-perf-%d.c", strings.trim_right(tmp, "/"), time.now()._nsec)

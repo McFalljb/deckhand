@@ -71,36 +71,6 @@ has_prefix_lower :: proc(s, lower: string) -> bool {
 	return true
 }
 
-// The highlighting language for a fence's info string (a name or an
-// extension: go, js, ts, py, sh…), nil = plain.
-md_code_language :: proc(info: string) -> ^Language {
-	word := info
-	for i in 0 ..< len(word) do if word[i] == ' ' || word[i] == '\t' || word[i] == '{' || word[i] == ',' {
-		word = word[:i]
-		break
-	}
-	if word == "" do return nil
-	name := strings.to_lower(word, context.temp_allocator)
-	switch name {
-	case "golang":                          name = "go"
-	case "js", "jsx", "mjs", "cjs", "node": name = "javascript"
-	case "ts":                              name = "typescript"
-	case "py", "python3":                   name = "python"
-	case "sh", "bash", "zsh", "console", "shell-session", "shellscript": name = "shell"
-	case "rs":                              name = "rust"
-	case "md":                              name = "markdown"
-	case "yml":                             name = "yaml"
-	case "h":                               name = "c"
-	case "c++", "cxx", "hpp":               name = "cpp"
-	case "objective-c", "objectivec", "objective-c++", "objc++": name = "objc"
-	case "htm", "xhtml":                    name = "html"
-	case "makefile", "mk", "mak":           name = "make"
-	case "docker", "containerfile":         name = "dockerfile"
-	}
-	if l := language_by_name(name); l != nil do return l
-	return language_for_path(strings.concatenate({"x.", name}, context.temp_allocator))
-}
-
 // ---- layout model ----
 
 Md_Ink :: enum u8 {

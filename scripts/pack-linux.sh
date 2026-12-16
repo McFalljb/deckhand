@@ -34,6 +34,8 @@ S=$B/$TOP
 mkdir -p "$S" "$OUT"
 # the browser client, embedded in the core (Node 22.18+; never the placeholder in a release)
 DECKHAND_WEB_REQUIRED=1 scripts/build-web.sh
+# shared editor grammars (src/syntax): build/ts.a
+scripts/build-tree-sitter.sh
 # the zstd decoder the core links (src/zstd, vendor/zstd): build/zstd/libzstddec.a
 scripts/build-zstd.sh
 # SQLite the core links, read only (src/sqlite, vendor/sqlite): build/sqlite/libsqlite3.a

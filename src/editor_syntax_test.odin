@@ -8,10 +8,11 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "core"
+import "syntax"
 
 @(test)
 syntax_queries_compile :: proc(t: ^testing.T) {
-	for &l in LANGUAGES {
+	for &l in syntax.LANGUAGES {
 		testing.expectf(t, language_load(&l), "%s: %s", l.name, l.error)
 	}
 }
@@ -44,12 +45,23 @@ Case :: struct {
 @(private = "file")
 check_lang :: proc(t: ^testing.T, lang, src: string, cases: []Case, loc := #caller_location) {
 	b: Text_Buffer
-	tb_init(&b, transmute([]u8)strings.clone(src))
+	tb_init(&b, transmute([]u8)strings.clone(src[:len(src)/2]))
+	tb_insert(&b, tb_len(&b), src[len(src)/2:])
 	defer tb_destroy(&b)
 	sx: Syntax
 	syntax_open(&sx, language_by_name(lang), &b)
 	defer syntax_close(&sx)
 	testing.expectf(t, sx.tree != nil, "%s: no tree", lang, loc = loc)
+	// The browser passes a flat snapshot, the editor a segmented piece table.
+	flat := syntax.snapshot(src)
+	other: Syntax
+	syntax.syntax_open(&other, language_by_name(lang), &flat)
+	defer syntax_close(&other)
+	scratch: [dynamic]u8
+	defer delete(scratch)
+	want := syntax_tokens(&sx, &b, 0, len(src), &scratch)
+	got := syntax.syntax_tokens(&other, &flat, 0, len(src), &scratch)
+	testing.expect_value(t, string(transmute([]u8)got), string(transmute([]u8)want), loc = loc)
 	for c in cases {
 		got := token_at(&sx, &b, src, c.needle, c.nth)
 		testing.expectf(t, got == c.want, "%s: %q -> %v, want %v", lang, c.needle, got, c.want, loc = loc)

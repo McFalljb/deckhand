@@ -17,6 +17,9 @@ cd deckhand
 ./build.sh scenes NAME        # one scene again, after a fix
 ```
 
+For Lua presentation changes, hot-reload and inspect the development window while iterating.
+Run the integration checks above on the finished change, not after every visual edit.
+
 Scenes run the real app in test mode, with a fake `HOME`, a fake pi and no network; they never
 start a real `pi`, `claude` or `codex`. Run `--all` only for a change to the build or the runner, and
 before a release ([What to run](docs/TESTING.md#what-to-run)). Scenes in the `paid` tier run a

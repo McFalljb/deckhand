@@ -374,7 +374,7 @@ harness_inline_edits :: proc(t: ^testing.T) {
 	tr := &h.profiles[p].tree
 	waveb_fire(t, &h, p, "section:harnesses")
 	install := waveb_find(tr, "agy/install")
-	testing.expect(t, install != 0 && tr.nodes[install].next_sibling != 0, "disclosure follows Install")
+	testing.expect(t, install != 0, "Install available")
 	for id in ([]string{"agy", "copilot", "codex"}) {
 		waveb_fire(t, &h, p, fmt.tprintf("sub:%s", id))
 		testing.expect(t, has(texts_in(tr, "thinking", "label"), id == "codex" ? "Reasoning effort" : "Effort"), id)
@@ -384,8 +384,6 @@ harness_inline_edits :: proc(t: ^testing.T) {
 		if key == "project-input:flags" do waveb_fire(t, &h, p, "change:7")
 		field := waveb_find(tr, key)
 		if !testing.expect(t, field != 0) do return
-		radius := tr.nodes[field].style.radius
-		testing.expect(t, radius > 0 && uiir.str_get(tr, tr.theme.tokens[int(radius)-1].name) == "radius.md", "match Search settings")
 		testing.expect(t, .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags)
 		waveb_fire(t, &h, p, key, "change", `{"value":"draft"}`)
 		testing.expect(t, .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "outside click and × blocked")

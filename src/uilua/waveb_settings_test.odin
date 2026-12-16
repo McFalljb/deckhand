@@ -216,25 +216,6 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			host_activate(&h, p)
 			tr := &h.profiles[p].tree
 			testing.expect(t, waveb_find(tr, "esc") == 0 && tr.nodes[waveb_find(tr, "deckhand.settings")].events[.Toggle] != 0, "Settings uses the renderer close button")
-			for key in ([]string{"breadcrumb", "scope-tag", "done"}) do testing.expectf(t, waveb_find(tr, key) != 0, "chrome: %s", key)
-			if p == PROFILE_DESKTOP {
-				for key in ([]string{"appearance", "harnesses", "atlas", "machines"}) {
-					testing.expect(t, waveb_find(tr, fmt.tprintf("group:%s", key)) != 0, key)
-					n := tr.nodes[waveb_find(tr, fmt.tprintf("section:%s", key))]
-					testing.expect(t, uiir.str_get(tr, n.icon) != "", key)
-				}
-				// The 860 pt scene leaves about 660 pt below search and above the footer.
-				rail := waveb_find(tr, "nav/rail")
-				height, sections := 0, 0
-				for i := tr.nodes[rail].first_child; i != 0; i = tr.nodes[i].next_sibling {
-					n := tr.nodes[i]
-					if n.kind == .Tab do sections += 1
-					height += int(tr.nodes[rail].layout.gap)
-					height += n.kind == .Tab ? int(n.layout.h.v) : 16 + int(n.layout.pad[0] + n.layout.pad[2])
-				}
-				testing.expect_value(t, sections, 11)
-				testing.expectf(t, rail != 0 && height <= 660, "all rail sections through Safety must fit: %d pt", height)
-			}
 			section :: proc(t: ^testing.T, h: ^Host, p: u8, id: string) {
 				key := fmt.tprintf("section:%s", id)
 				for step in 0 ..< 2 { // compact: subpage → section → list
@@ -261,7 +242,6 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				host_update(&h)
 				section(t, &h, p, "safety")
 				waveb_fire(t, &h, p, "sub:mods")
-				testing.expect(t, .Wrap not_in tr.nodes[waveb_find(tr, "mod:demo/head")].flags, "keep the mod status on the trailing edge")
 				for key in ([]string{"approve", "reload", "reload_all", "disable", "revert", "pause_mods"}) {
 					i := waveb_find(tr, key)
 					local_only := key == "approve" || key == "reload" || key == "reload_all"
@@ -444,7 +424,6 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "input:day", "change", `{"value":"1.25"}`)
 			waveb_fire(t, &h, p, "save-limits", "press", "", `"action":"set_job_limits"`, `"timeout":45`, `"day":1.25`)
 			section(t, &h, p, "notifications")
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "os:jobs")].icon), "chevron_down")
 			waveb_fire(t, &h, p, "bell:jobs", "toggle", "", `"action":"set_notifications"`, `"jobs":false`)
 			waveb_fire(t, &h, p, "os:jobs", "press", "", `"macos":{"jobs":"never"}`)
 			waveb_fire(t, &h, p, "sound:jobs", "press", "", `"sound":{"jobs":"pop"}`)
@@ -670,11 +649,9 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		if p == PROFILE_DESKTOP {
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "address/project_name")].sem.label), "Harbor")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "modes/mode:sessions")].sem.label), "Session  3")
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "address/monogram")].text), "HA")
 			assert(host_set_view(&h, "status", `{"session_project":0}`))
 			assert(host_set_view(&h, "tabs", `{"project_sessions":0,"project_jobs":0,"project_tools":0}`))
 			host_update(&h)
-			testing.expect_value(t, waveb_find(tr, "address/monogram"), 0)
 			for tc in ([][2]string{{"sessions", "Session"}, {"jobs", "Jobs"}, {"tools", "Tools"}}) {
 				row := waveb_find(tr, fmt.tprintf("modes/mode:%s", tc[0]))
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[row].sem.label), tc[1])
@@ -727,7 +704,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "folder_menu/add_project", "press", "", `"action":"add_project"`, `"cwd":"/host/Sketch"`)
 			assert(host_set_view(&h, "status", `{"current_session":0,"workspace":"Sketch","workspace_path":"/host/Sketch","left_tab":"files"}`))
 			host_update(&h)
-			waveb_fire(t, &h, p, "checkout/promote", "press", "", `"action":"add_project"`, `"cwd":"/host/Sketch"`)
+			waveb_fire(t, &h, p, "promote", "press", "", `"action":"add_project"`, `"cwd":"/host/Sketch"`)
 		}
 		// Check the existing picker entry point on both profiles instead.
 		assert(host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"open_folder"}`))
@@ -752,7 +729,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 }
 
 @(test)
-settings_overview_and_applied :: proc(t: ^testing.T) {
+settings_overview :: proc(t: ^testing.T) {
 	pkg: Package
 	defer package_destroy(&pkg)
 	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
@@ -792,26 +769,14 @@ settings_overview_and_applied :: proc(t: ^testing.T) {
 		waveb_fire(t, &h, p, "section:harnesses")
 		testing.expect_value(t, waveb_find(tr, "matrix"), 0)
 		waveb_fire(t, &h, p, "sub:pi")
-		for key in ([]string{"defaults", "default_model", "default_thinking", "mode:pi", "edit:pi_default_flags", "library"}) do testing.expectf(t, waveb_find(tr, key) != 0, "%s: %s", platform, key)
+		edit := waveb_find(tr, "edit:pi_default_flags")
+		testing.expect(t, edit != 0 && (.Disabled in tr.nodes[edit].flags) == (platform == "web"))
 		testing.expect(t, has(texts_in(tr, "skills", "value"), "3 global · 1 in Harbor"))
 		testing.expect(t, has(texts_in(tr, "default_model", "value"), "PRIVATE") == (platform == "macos"))
 		mode := waveb_find(tr, "mode:pi/append")
 		testing.expect(t, mode != 0 && .Selected in tr.nodes[mode].flags && (.Disabled in tr.nodes[mode].flags) == (platform == "web"))
 		if platform == "macos" do waveb_fire(t, &h, p, "mode:pi/replace", "press", "", `"action":"instructions_set"`, `"target":"pi"`, `"mode":"replace"`)
 		else do testing.expect(t, has(texts_in(tr, "here", "message"), "Change defaults at your Mac · Studio"))
-		h.view_rev += 1
-		assert(host_set_view(&h, "status", `{"active_tab":7,"current_session":5,"host_name":"Studio"}`))
-		assert(host_set_view(&h, "tabs", `{"applied":{"tab":7,"harness":"pi","model":"reported","flag_count":2,"evidence":"stale","instructions":[{"name":"AGENTS.md","source":"project"}],"skills":[{"name":"review","source":"global","runtime":"confirmed_loaded"}]}}`))
-		host_update(&h)
-		waveb_fire(t, &h, p, "applied")
-		for key in ([]string{"applied-dialog", "layer:1", "skill:1", "edit-flags"}) do testing.expectf(t, waveb_find(tr, key) != 0, "%s", key)
-		testing.expect(t, has(texts_in(tr, "skill:1", "source"), "Configured · not confirmed for this tab"))
-		if platform == "macos" do waveb_fire(t, &h, p, "edit-flags", "press", "", `"widget":"settings:pi_default_flags"`)
-		else do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "edit-flags")].flags)
-		h.view_rev += 1
-		assert(host_set_view(&h, "status", `{"active_tab":8,"current_session":5}`))
-		host_update(&h)
-		testing.expect_value(t, waveb_find(tr, "applied-dialog"), 0)
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}
 }

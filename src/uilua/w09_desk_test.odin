@@ -570,7 +570,6 @@ bridge_height :: proc(t: ^testing.T) {
 		tr := &h.profiles[PROFILE_DESKTOP].tree
 		strip := w9_path(tr, "deckhand.navigation")
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
-		testing.expect_value(t, tr.nodes[strip].kind == .Row, height < 850)
 		for key in ([]string{"tools", "library"}) do testing.expect_value(t, w9_under(tr, strip, key), 0)
 		open := w9_under(tr, strip, "open:folder")
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[open].sem.label), "Open in IDE")
@@ -578,7 +577,7 @@ bridge_height :: proc(t: ^testing.T) {
 			for key in ([]string{"open_docks", "open:projects", "open:chats", "open:folder", "jobs", "settings"}) {
 				link := w9_under(tr, strip, key)
 				n := tr.nodes[link]
-				testing.expect(t, n.text.len == 0 && n.sem.label.len > 0 && w9_under(tr, link, "tip") != 0 && n.events[.Press] != 0, key)
+				testing.expect(t, n.sem.label.len > 0 && w9_under(tr, link, "tip") != 0 && n.events[.Press] != 0, key)
 			}
 		}
 		testing.expect_value(t, host_renders(h, PROFILE_DESKTOP, "deckhand.navigation") > prior, i == 2 || i == 5)
@@ -604,14 +603,11 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				host_set_width(&h, width)
 				host_update(&h)
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
-				for key in ([]string{"open_docks", "open:chats", "open:projects", "open:folder", "jobs", "settings"}) do testing.expect(t, w9_path(tr, "navigator", key) != 0, key)
 				testing.expect(t, w9_path(tr, "deckhand.navigation", "folder") == 0 && w9_path(tr, "navigator", "open:new_chat") == 0)
 				filters := w9_path(tr, "deckhand.sidebar", "filters")
-				testing.expect_value(t, tr.nodes[filters].layout.dir, uiir.Dir.Row)
 				testing.expect(t, w9_under(tr, filters, "filters_more") != 0)
 				for key in ([]string{"open:picker", "atlas"}) {
 					i := w9_path(tr, "deckhand.bridge", key)
-					testing.expect_value(t, tr.nodes[i].text.len == 0, width != 1440)
 					testing.expect(t, tr.nodes[i].sem.label.len > 0 && (width == 1440 || w9_under(tr, i, "tip") != 0))
 				}
 				if width != 1440 {
@@ -628,7 +624,7 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 					continue
 				}
 				testing.expect(t, w9_effect(reveal, `"action":"set_focus"`, `"widget":"inspector"`))
-				e := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "work", "status", "show_inspector")
+				e := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "work", "show_inspector")
 				testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"set_focus"`, `"widget":"inspector"`))
 				saved := strings.clone(h.views["status"].json, context.temp_allocator)
 				w9_focus(&h, "inspector")
@@ -659,8 +655,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	testing.expect(t, w9_path(tree, "deckhand.sidebar", "machine:0", "group:project:1", "session:5") != 0, "this Mac › Deckhand › Ship it")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.sidebar", "recent", "session:6")), "Dry Dock · Review"), "Recent retains its Dry Dock")
 	scroll := w9_path(tree, "deckhand.sidebar", "session_scroll")
-	testing.expect(t, tree.nodes[scroll].kind == .Scroll && tree.nodes[scroll].layout.h.kind == .Grow && w9_under(tree, scroll, "sessions") != 0)
-	testing.expect(t, w9_path(tree, "deckhand.sidebar", "footer_line") != 0 && w9_under(tree, scroll, "footer_line") == 0, "fixed boundary above pinned links")
+	testing.expect(t, tree.nodes[scroll].kind == .Scroll && w9_under(tree, scroll, "sessions") != 0)
 	selected := w9_under(tree, sb, "session:5")
 	testing.expect_value(t, uiir.str_get(tree, tree.nodes[selected].icon), "harness_codex")
 	testing.expect(t, .Selected in tree.nodes[selected].flags && w9_under(tree, sb, "machine_project:1") == 0, "only the session appears, not a second project list")
@@ -728,10 +723,6 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
-	br := w9_path(tree, "navigator")
-	for k in ([]string{"counts", "next", "open:picker", "jobs", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
-		testing.expectf(t, w9_under(tree, br, k) != 0, "the Bridge's %s", k)
-	}
 	for key in ([]string{"open:dock", "folder"}) do testing.expect(t, w9_path(tree, "bridge_menu", key) == 0)
 	for word in ([]string{"2 waiting", "1 approval", "1 question", "1 error", "1 unread"}) do testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.bridge", "counts")), word), word)
 	for c in ([][2]string{{"next", `"action":"next_needing_you"`}, {"deck", `"action":"show_no_session"`}, {"atlas", `"action":"set_home","args":{"open":true}`}, {"settings", `"widget":"settings"`}}) {

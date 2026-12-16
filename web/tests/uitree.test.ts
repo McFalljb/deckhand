@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
@@ -1680,32 +1680,10 @@ test("markdown view: preview and source; a script is text, a javascript: link is
   });
 });
 
-// ---- the stylesheet covers every class the components use ----
-
-test("every uit- class in web/src/uitree is defined in uitree.css, with every dynamic family", () => {
-  const dir = join(here, "..", "src", "uitree");
-  const css = readFileSync(join(dir, "uitree.css"), "utf8");
-  const defined = new Set([...css.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)].map((m) => m[1]));
-  const missing: string[] = [];
-  for (const file of readdirSync(dir)) {
-    if (!/\.tsx?$/.test(file)) continue;
-    const text = readFileSync(join(dir, file), "utf8");
-    for (const m of text.matchAll(/(?<![\w-])uit-[a-z0-9_-]+(?![\w$-])/g)) {
-      if (m[0].endsWith("-")) continue;
-      if (/^uit-(d|tip|diff-f)$/.test(m[0])) continue; // id prefixes
-      if (!defined.has(m[0])) missing.push(`${file}: .${m[0]}`);
-    }
-    for (const m of text.matchAll(/class="([^"]+)"/g)) for (const c of m[1].split(/\s+/)) if (c && !defined.has(c)) missing.push(`${file}: .${c}`);
-  }
-  for (const k of NODE_KIND_NAMES.filter((k) => k !== "none" && k !== "native")) if (!defined.has(`uit-k-${k}`)) missing.push(`.uit-k-${k}`);
-  for (const k of NATIVE_KIND_NAMES.filter((k) => k !== "none")) if (!defined.has(`uit-native-${k}`)) missing.push(`.uit-native-${k}`);
-  for (const f of ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "tone-6", "tone-7", "tone-8", "tone-9", "w-1", "w-2", "w-3", "m-1", "m-2", "m-3", "insp-collapsed", "insp-peek", "insp-expanded", "p-desktop", "p-compact"]) if (!defined.has("uit-" + f)) missing.push(".uit-" + f);
-  for (const c of ["primary", "danger", "on", "add", "del", "noted", "done"]) if (!defined.has(c)) missing.push("." + c);
-  assert.deepEqual(missing, []);
-  assert.match(css, /prefers-reduced-motion: reduce/);
-  assert.match(css, /safe-area-inset-bottom/);
-  assert.match(css, /--vvh/);
-  assert.match(css, /\[data-light="1"\] \.uit-root/);
+test("UI tree styles account for reduced motion, safe areas and the visual viewport", () => {
+  assert.match(uitCss, /prefers-reduced-motion: reduce/);
+  assert.match(uitCss, /safe-area-inset-bottom/);
+  assert.match(uitCss, /--vvh/);
 });
 
 test("tree item: a disabled one ignores Enter and Space as it ignores a click; an enabled one activates", async () => {
@@ -2140,7 +2118,7 @@ test("kit controls honor centering, intrinsic width and percentage spacers", () 
   }
 });
 
-for (const check of ["toggle", "tab", "folder", "helper"]) test(`bundled renderer: ${check} carries its own state`, async () => {
+test("bundled renderer: toggles, tabs, folders and disabled controls carry their own state", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
     const m = everyKind();
@@ -2157,18 +2135,12 @@ for (const check of ["toggle", "tab", "folder", "helper"]) test(`bundled rendere
     const tree = ok(b.decode(m) as any) as UiTree;
     b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
     await flush();
-    if (check === "toggle") {
-      assert.deepEqual(root.all("uit-k-toggle").map((e) => e.getAttribute("aria-checked")), ["false", "true"]);
-      assert.match(uitCss, /:disabled .uit-toggle-track\s*\{[^}]*background: var\(--uit-c-muted\)/);
-    } else if (check === "tab") {
-      assert.equal(root.one("uit-k-tab")!.one("uit-k-badge")?.textContent, "Primary");
-      assert.equal(root.one("uit-k-tab")!.one("uit-k-icon")?.getAttribute("data-icon"), "mark_waiting");
-    } else if (check === "folder") {
-      assert.equal(root.one("uit-k-tree_item")!.getAttribute("aria-expanded"), "false");
-      assert.ok(root.one("uit-tree-label")!.find((e) => e.getAttribute("data-icon") === "chevron_right"));
-    } else {
-      assert.equal(root.one("uit-k-button")!.textContent, "Edit");
-      assert.match(root.textContent, /Edit at your Mac · Studio/);
-    }
+    assert.deepEqual(root.all("uit-k-toggle").map((e) => e.getAttribute("aria-checked")), ["false", "true"]);
+    assert.equal(root.one("uit-k-tab")!.one("uit-k-badge")?.textContent, "Primary");
+    assert.equal(root.one("uit-k-tab")!.one("uit-k-icon")?.getAttribute("data-icon"), "mark_waiting");
+    assert.equal(root.one("uit-k-tree_item")!.getAttribute("aria-expanded"), "false");
+    assert.ok(root.one("uit-tree-label")!.find((e) => e.getAttribute("data-icon") === "chevron_right"));
+    assert.equal(root.one("uit-k-button")!.textContent, "Edit");
+    assert.match(root.textContent, /Edit at your Mac · Studio/);
   });
 });

@@ -490,6 +490,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	active := make([dynamic]string, context.temp_allocator)
 	caps := harness_caps_rows()
 	rows := catalog_rows(defs, cp.workspace)
+	roots := make(map[string]string, context.temp_allocator)
 	tools := make([]Ui_Cp_Tool, len(rows), context.temp_allocator)
 	for &d, i in rows {
 		t := &tools[i]
@@ -501,13 +502,13 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		if t.local do t.all = false
 		here := false
 		if cp.has_project {
-			t.project = catalog_resolve(&f, defs, pctx, d.id)
+			t.project = catalog_resolve(&f, defs, pctx, d.id, roots = &roots)
 			if t.project.on do append(&active, d.id)
 			here = t.project.on
 			// A target rejected before scope evaluation can still be on for
 			// another harness. Ask the resolver for the workspace choice alone.
 			if t.project.source == .Unsupported || t.project.source == .External {
-				here = catalog_resolve(&f, defs, {workspace = cp.workspace}, d.id).on
+				here = catalog_resolve(&f, defs, {workspace = cp.workspace}, d.id, roots = &roots).on
 			}
 		}
 		kind, ok := cap_kind_parse(d.kind)
@@ -581,7 +582,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		}
 		n := 0
 		for k, j in keys {
-			r := catalog_resolve(&f, choices, {workspace = k}, d.id, explain = false)
+			r := catalog_resolve(&f, choices, {workspace = k}, d.id, explain = false, roots = &roots)
 			if cp.assignments {
 				c := &cp.compare[i]
 				c.cells[j] = {r.on, r.source}

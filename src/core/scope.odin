@@ -576,26 +576,37 @@ scope_model_matches :: proc(pattern, actual: string) -> bool {
 
 // ---- scope matching (fail-closed plain AND filter) ----
 
+// A read-only projection can reuse the filesystem walk for identical paths
+// within that projection. Callers making policy decisions get a fresh walk.
+@(private = "file")
+scope_root_for_match :: proc(path: string, roots: ^map[string]string) -> string {
+	if roots == nil do return scope_canonical_repo_root(path)
+	if root, ok := roots[path]; ok do return root
+	root := scope_canonical_repo_root(path)
+	roots[path] = root
+	return root
+}
+
 // Whether a single `scope_projects` entry matches `actual_proj_canon` (already canonicalized
 // via `scope_canonical_repo_root`). Shared by `scope_matches` and scoped inventory/list
 // projection so project matching and path redaction can never drift.
 @(private = "package")
-scope_project_entry_matches :: proc(scope_entry, actual_proj_canon: string) -> bool {
+scope_project_entry_matches :: proc(scope_entry, actual_proj_canon: string, roots: ^map[string]string = nil) -> bool {
 	if actual_proj_canon == "" do return false
-	canon_p := scope_canonical_repo_root(scope_entry, context.temp_allocator)
+	canon_p := scope_root_for_match(scope_entry, roots)
 	return canon_p != "" && (actual_proj_canon == canon_p || (canon_p != "/" && strings.has_prefix(actual_proj_canon, fmt.tprintf("%s/", canon_p))))
 }
 
-scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: string) -> bool {
+scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: string, roots: ^map[string]string = nil) -> bool {
 	// Fail closed: an invalid/unparseable scope NEVER falls back to global.
 	if scope.invalid do return false
 
 	if len(scope.projects) > 0 {
-		actual_proj := scope_canonical_repo_root(project_root, context.temp_allocator)
+		actual_proj := scope_root_for_match(project_root, roots)
 		if actual_proj == "" do return false
 		matched := false
 		for p in scope.projects {
-			if scope_project_entry_matches(p, actual_proj) {
+			if scope_project_entry_matches(p, actual_proj, roots) {
 				matched = true
 				break
 			}

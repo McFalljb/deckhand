@@ -8,6 +8,7 @@ package core
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -776,6 +777,11 @@ agent_setup_sources :: proc(t: ^testing.T) {
 		found += 1
 	}
 	testing.expect_value(t, found, 4)
+	// A path that reappears between scans must wait for rediscovery before
+	// its project-local prompts and profiles enter the library again.
+	find_project(42).missing = true
+	for d in catalog_native_defs() do testing.expect(t, d.project != e.proj_dir, d.id)
+	find_project(42).missing = false
 	testing.expect(t, !os.exists(catalog_file_path()))
 	r := w8_obj(t, run_command(Catalog_Set_Activations{changes = {"42/profile:project:custom=off", "43/subagent:custom=off"}}, ui))
 	ui_cp_catalog(&cp)
@@ -869,6 +875,42 @@ agent_setup_exhaustive :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+// Resolving the assignment matrix should walk each distinct project path
+// once per snapshot, not retain a new filesystem walk for every matrix cell.
+@(test)
+agent_setup_scoped_projection :: proc(t: ^testing.T) {
+	e := w8_begin(t, "scope-cost")
+	for i in 3..<50 {
+		cwd := fmt.tprintf("%s/project-%d", e.root, i)
+		os.make_directory_all(cwd)
+		append(&state.projects, Project{id = u64(42+i), cwd = cwd})
+	}
+	defs := make([]Tool_Def, 24, context.temp_allocator)
+	for &d, i in defs {
+		d = w8_def(fmt.tprintf("sk:limited-%d", i), "skills", true)
+		d.projects = make([dynamic]string, context.temp_allocator)
+		append(&d.projects, e.proj_dir, e.proj_b)
+	}
+	w8_seed_catalog(t, defs)
+	state.layout.left_tab = .Tools
+	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	{
+		context.temp_allocator = virtual.arena_allocator(&scratch)
+		start := thread_cpu_now()
+		ui_cp_catalog(&cp)
+		fmt.printfln("scoped tools 24x50: %v, %d bytes", thread_cpu_since(start), scratch.total_used)
+	}
+	testing.expect_value(t, len(cp.tools), len(defs))
+	for x in cp.tools {
+		testing.expect(t, x.on == 2 && x.of == 50 && x.project.on && !x.global.on)
+		for p in x.projects do testing.expect_value(t, p.on, p.ws.key == e.proj_dir || p.ws.key == e.proj_b)
+	}
+	testing.expectf(t, scratch.total_used < 3 * 1024 * 1024, "scoped tools retained %d bytes", scratch.total_used)
 }
 
 // Same desk, before and after opening the assignment matrix. Include the

@@ -18,7 +18,7 @@ const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chro
   // Keep the backing window at least as large as every desktop override.
   // A smaller headless surface can tile instead of painting the resized viewport.
   '--headless', '--window-size=1440,900', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
-  '--disable-sync', '--host-resolver-rules=MAP * ~NOTFOUND', '--no-first-run', '--no-default-browser-check',
+  '--disable-sync', '--host-resolver-rules=MAP * ~NOTFOUND', '--no-first-run', '--no-default-browser-check', '--use-mock-keychain', '--password-store=basic',
   '--remote-debugging-pipe', `--user-data-dir=${dir}/profile`, 'about:blank',
 ], {stdio: ['ignore','ignore','ignore','pipe','pipe'], env: {HOME: dir, PATH:'/usr/bin:/bin'}});
 const exit = once(chrome, 'exit');

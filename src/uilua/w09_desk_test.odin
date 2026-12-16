@@ -663,7 +663,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	testing.expect(t, w9_path(tree, "deckhand.sidebar", "footer_line") != 0 && w9_under(tree, scroll, "footer_line") == 0, "fixed boundary above pinned links")
 	selected := w9_under(tree, sb, "session:5")
 	testing.expect_value(t, uiir.str_get(tree, tree.nodes[selected].icon), "harness_codex")
-	testing.expect(t, .Selected in tree.nodes[selected].flags && .Selected not_in tree.nodes[w9_under(tree, sb, "machine_project:1")].flags, "only the session is selected")
+	testing.expect(t, .Selected in tree.nodes[selected].flags && w9_under(tree, sb, "machine_project:1") == 0, "only the session appears, not a second project list")
 	remote := w9_path(tree, "deckhand.sidebar", "machine:2")
 	testing.expect_value(t, uiir.str_get(tree, tree.nodes[w9_path(tree, "deckhand.sidebar", "session:8", "status")].icon), "mark_offline")
 	testing.expect(t, w9_under(tree, remote, "session:8") != 0 && strings.contains(w9_texts(tree, remote), "Offline"), "buildbox's session under its header, with the link's status")

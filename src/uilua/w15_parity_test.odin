@@ -1420,7 +1420,7 @@ bridge_machines :: proc(t: ^testing.T) {
 	for on in ([]bool{false, true}) {
 		w15_set(&h, "workspaces", fmt.tprintf(`{{"host":"Studio","machines_enabled":%v,"machines":[],"items":[{{"id":1,"label":"local"}}]}}`, on))
 		testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "machine:0") == on)
-		testing.expect(t, w15_has(&h, D, "machine:0", "machine_project:1") == on, "local projects before the first link")
+		testing.expect(t, !w15_has(&h, D, "machine:0", "machine_project:1"), "project browsing belongs in Projects")
 		if testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "add_machine"), "Add with no machines") {
 			e := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "add_machine")
 			testing.expect(t, w15_effect(e, on ? `"widget":"settings:machine_add"` : `"widget":"settings:machines"`))
@@ -1431,11 +1431,13 @@ bridge_machines :: proc(t: ^testing.T) {
 	for path in ([][2]string{{"machine:0", "Studio"}, {"machine:0", "this Mac"}, {"machine:2", "Online"}, {"machine:2", "Needs you 1"}, {"machine:2", "Working 1"}, {"machine:4", "Install failed"}, {"pinned", "nuc"}, {"recent", "nuc"}}) {
 		testing.expectf(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.sidebar", path[0])), path[1]), "%v", path)
 	}
-	for key in ([]string{"dot", "new:8", "machine_session:old"}) do testing.expect(t, w15_has(&h, D, "machine:2", key), key)
-	// The remote project's + sits on its own row; no New session row follows a selected local project.
-	testing.expect(t, w15_has(&h, D, "machine:2", "project_row:8", "new:8"), "remote + on its row")
+	testing.expect(t, w15_has(&h, D, "machine:2", "dot"))
+	for key in ([]string{"group:projects:2", "project_row:8", "machine_session:old"}) do testing.expect(t, !w15_has(&h, D, "machine:2", key), key)
+	w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"projects"}`)
+	for key in ([]string{"project:1", "project:8", "resume:old"}) do testing.expect(t, w15_has(&h, D, "deckhand.picker", key), key)
+	w15_set(&h, "status", `{"current_session":5}`)
 	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":1,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online"}]}`)
-	testing.expect(t, w15_has(&h, D, "machine:0", "machine_project:1") && !w15_has(&h, D, "machine:0", "new:1"), "no row under the selected local project")
+	testing.expect(t, !w15_has(&h, D, "machine:0", "machine_project:1") && !w15_has(&h, D, "machine:0", "new:1"), "no duplicate selected project")
 	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":8,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online","hub_add_project":true},{"no":3,"name":"box","status":"online","hub_add_project":true},{"no":4,"name":"lab","status":"not_installed","label":"Install failed","action":"Retry"}]}`)
 	testing.expect(t, w15_has(&h, D, "machine:3", "add_folder"))
 	if testing.expect(t, w15_has(&h, D, "machine:4", "action")) {
@@ -1520,7 +1522,8 @@ bridge_machine_actions :: proc(t: ^testing.T) {
 	w15_set(&h, "status", `{"current_session":4,"focus_widget":"palette","allowed":{"pi_handoff":false}}`)
 	testing.expect(t, w15_has(&h, D, "deckhand.palette", "remote:8") && .Disabled in tr.nodes[w15_path(tr, "deckhand.palette", "continue:8")].flags)
 	w15_set(&h, "status", `{"current_session":4}`)
-	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "machine_session:previous")
+	w15_set(&h, "sessions", `{"filter":"api","current":4,"open":[{"id":4,"project":1,"agent":"pi","pi_session_id":"local"}],"history":[{"id":"previous","project_id":1,"harness":"pi"}]}`)
+	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "resume:previous")
 	testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "row_menu", "continue:8")].flags)
 	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:4")
 	menu := w15_texts(tr, w15_path(tr, "row_menu"))
@@ -1534,8 +1537,9 @@ bridge_machine_actions :: proc(t: ^testing.T) {
 	w15_set(&h, "workspaces", changed)
 	testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "message") && !w15_has(&h, D, "deckhand.sidebar", "deckhand.picker", "start"), "never retarget the pending launch")
 	w15_fire(t, &h, D, "toggle", "", "deckhand.sidebar", "deckhand.picker")
-	w15_fire(t, &h, D, "press", "", "machine:7", "new:8")
-	e = w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "deckhand.picker", "start")
+	w15_set(&h, "status", `{"current_session":4,"focus_widget":"picker","focus_target":"projects"}`)
+	w15_fire(t, &h, D, "press", "", "library", "deckhand.picker", "project:8")
+	e = w15_fire(t, &h, D, "press", "", "library", "deckhand.picker", "create")
 	testing.expect(t, w15_effect(e, `"action":"new_chat"`, `"project_id":8`, `"launch_revision":"r2"`))
 	w15_set(&h, "status", `{"focus_widget":"settings","focus_target":"machine_add"}`)
 	w15_set(&h, "settings", `{"machines":{"enabled":false},"items":[{"id":"machines","section":"machines","label":"Machines"},{"id":"machine_add","section":"machines","label":"Add a machine…"}]}`)

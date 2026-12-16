@@ -712,18 +712,19 @@ connect** on it, and one that is not a Mac or Linux says so; fix it there, then 
 again**. Deckhand retries an offline machine on its own, less and less often, but never one that
 needs you (to log in, or to allow this Mac) until you click.
 
-**Its sessions and projects.** Under the header are its open sessions, then its projects, drawn
-as this Mac's (an open session's age is not known here) and thinned by the filter and the
-Running, Waiting and Pinned chips. Its projects are the folders where pi or Claude Code have
+**Its sessions and projects.** The desktop Bridge shows open sessions under the machine
+header. It doesn't repeat the project library. Open **Projects** and choose **Remote** to
+browse the machine's projects and saved sessions. Its projects are the folders where pi or Claude Code have
 sessions there, and the folders you add with **Add folder on nuc…** (its **…** menu, and under a
 machine with no projects yet): type the folder's path on that machine in the field
 (`~/code/app` or `/srv/app`; there is no file browser of another machine). That machine's
 Deckhand checks it is a folder there and keeps the project as if you had added it at its own
 window; it is offered only while both Deckhands are new enough. The palette names the machine of
 items on another one (*… · on nuc*). Click an open session to show it, or a project's session to
-open it there. The **+** (**New session**) on one of its project rows starts one there, with that machine's own coding
-agents and accounts (Codex only once that machine's Deckhand starts Codex tabs; an older one says
-to update it). On a machine with no coding agent yet, that **+** still opens a session:
+open it there. Choose **New session** in Projects (on the phone's Machines sheet, **+** on the
+project row) to start one there, with that machine's own coding agents and accounts (Codex only
+once that machine's Deckhand starts Codex tabs; an older one says to update it).
+On a machine with no coding agent yet, you can still open a session:
 its pi tab says pi is missing and how to install it, and a shell tab beside it (⌘T) is a terminal
 there to install pi, Claude Code or Codex from. Such a session (pi never started, so pi has no
 file for it) is kept across core restarts and updates while a shell, Claude or Codex tab in it

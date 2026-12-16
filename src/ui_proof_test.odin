@@ -1987,6 +1987,41 @@ w14_r1_project_files_open_unopened :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.fs_stats.list_runs_sync, sync)
 }
 
+// Long session names must elide before the divider. The Bridge's trailing
+// controls must stay visible when its split loses width, including on regrowth.
+@(test)
+bridge_fits_split :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	// Reproduce a child retaining the previous rail's intrinsic width.
+	dir := proof_data_dir("bridgefits", {"components/wide.lua", `return ui.component{
+		id = "user.wide", slot = "workspace.navigator", order = 40,
+		render = function() return ui.row{key = "wide", w = 362, h = 1} end}`})
+	defer proof_rm(dir)
+	s := proof_state()
+	s.layout.left_open, s.layout.right_open = true, true
+	s.settings.remote_machines = true
+	clear(&s.pending_confirmations)
+	s.open_sessions[0].pi_session_id = "saved"
+	s.open_sessions[0].title = strings.repeat("very-long-session-name-", 8, context.temp_allocator)
+	for i in 2..=27 do append(&s.projects, core.Project{id = u64(i), name = fmt.tprintf("Example long project name %d", i), cwd = fmt.tprintf("/tmp/project-%d", i)})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	for size in ([][2]int{{1860, 413}, {1400, 306}, {1400, 200}, {1400, 360}, {1200, 300}, {1860, 300}, {1400, 300}}) {
+		s.layout.left_width = f32(size.y)
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		for _ in 0..<3 do proof_frame(t, &b, "bridge resize", width = f32(size.x))
+		tr := ui_bridge_tree(&b)
+		divider := clay.GetElementData(uit_elem(&b.tree_state, proof_find(tr, "rail:left"), .Split))
+		if !testing.expect(t, divider.found) do return
+		for key in ([]string{"navigator", "hide_rail", "filters_more", "session:4"}) {
+			r, ok := proof_box(&b, proof_id(tr, key, proof_find(tr, "rail:left")))
+			testing.expectf(t, ok && r.z > 0 && r.x + r.z <= divider.boundingBox.x + 0.5, "%v: %s %v past divider %v", size, key, r, divider.boundingBox.x)
+		}
+	}
+}
+
 // R1 (UX P1): what the layout says is what shows: ⌘B (left_open) hides the navigator, ⌥⌘B
 // (right_open) the inspector; the left tab picks deckhand.work's mode (sessions, files → IDE,
 // jobs), and a mode tab clicked sets the left tab (the menus' checkmarks follow).

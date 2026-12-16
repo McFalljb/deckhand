@@ -192,16 +192,17 @@ local function page_range(st, key, rows, count, size)
 	return (page - 1) * size + 1, math.min(count, page * size)
 end
 
--- The core mirrors history only for the selected project. Search and quick
--- filters have their own paged results below the machine tree.
+-- Desktop project browsing and history live in the Projects popup. The
+-- phone's separate Machines sheet keeps its touch launch controls.
 local function machine_projects(p, st, m, kids)
 	if p.filtered then return end
 	local projects, online = p.by_machine[m.no] or {}, m.status == "online"
-	if online and #projects == 0 and m.hub_add_project then
+	if online and not p.has_projects[m.no] and m.hub_add_project then
 		local denied = p.allowed.add_project == false
 		kids[#kids + 1] = ui.button{key = "add_folder", icon = "plus", label = "Add folder on " .. m.name .. "…" .. (denied and p.note or ""),
 			h = 30, fg = "hi", disabled = denied, on_press = not denied and ui.intent("machine_do", {key = "folder", no = m.no}) or nil}
 	end
+	if not p.phone then return end
 	local key, rows = "projects:" .. m.no, {}
 	local visible = {}
 	for _, pr in ipairs(projects) do if not pr.hidden or p.show_hidden then visible[#visible + 1] = pr end end
@@ -643,7 +644,7 @@ end
 local function props(v, card)
 	local ws, ss = v.workspaces or {}, v.sessions or {}
 	local reply = (v.window or {}).last_result or {}
-	local group_of, machine_name, by_machine = {}, {}, {}
+	local group_of, machine_name, by_machine, has_projects = {}, {}, {}, {}
 	local machines = ws.machines_enabled ~= false and ws.machines or {}
 	if #machines > 0 then machine_name[0] = "this Mac" end
 	for _, m in ipairs(machines) do machine_name[m.no] = m.name end
@@ -656,8 +657,11 @@ local function props(v, card)
 		if not card or pr.id == project then
 			if not card and pr.group ~= "chats" then
 				local no = pr.machine or 0
-				by_machine[no] = by_machine[no] or {}
-				table.insert(by_machine[no], pr)
+				has_projects[no] = true
+				if v.client.profile == "compact" then
+					by_machine[no] = by_machine[no] or {}
+					table.insert(by_machine[no], pr)
+				end
 			end
 			local name = (pr.name ~= nil and pr.name ~= "") and pr.name or pr.label or "Project"
 			group_of[pr.id] = pr.group == "chats" and {key = "chats", label = "Chats"} or
@@ -675,6 +679,7 @@ local function props(v, card)
 	-- The core projects global-page selection here, so focus changes alone never invalidate this list.
 	p.host = ws.host and ws.host ~= "" and ws.host or "This Mac"
 	p.enabled, p.by_machine, p.selected_project = ws.machines_enabled == true or #machines > 0, by_machine, ws.selected
+	p.has_projects = has_projects
 	p.facts, p.offline = {}, {}
 	for _, m in ipairs(((v.settings or {}).machines or {}).items or {}) do p.facts[m.no] = m end
 	for _, m in ipairs(machines) do p.offline[m.no] = m.status ~= "online" end

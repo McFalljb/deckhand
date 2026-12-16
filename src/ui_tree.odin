@@ -1153,6 +1153,18 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 	}
 	d: clay.ElementDeclaration
 	d.layout.sizing = {uit_axis(l.w), uit_axis(l.h)}
+	// Each side of a two-way split already has a sized, clipped wrapper.
+	// Clay treats Grow inside a clip as scrollable: a wide descendant can
+	// keep the entire rail at its previous width after the divider moves.
+	// Fill the wrapper instead. The split itself enforces the two minima.
+	if n.parent != 0 && w.t.nodes[n.parent].kind == .Split {
+		first := w.t.nodes[n.parent].first_child
+		second := w.t.nodes[first].next_sibling
+		if second != 0 && w.t.nodes[second].next_sibling == 0 {
+			if l.w.kind == .Grow do d.layout.sizing.width = clay.SizingPercent(1)
+			if l.h.kind == .Grow do d.layout.sizing.height = clay.SizingPercent(1)
+		}
+	}
 	d.layout.padding = {pu(f32(l.pad[3]) * scale), pu(f32(l.pad[1]) * scale), pu(f32(l.pad[0]) * scale), pu(f32(l.pad[2]) * scale)}
 	d.layout.childGap = pu(f32(l.gap) * scale)
 	row := false

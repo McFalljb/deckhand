@@ -4261,3 +4261,46 @@ view_tool_library :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, false, "missing View › Tool library")
 }
+
+// Settings reuses the manifest. Only Setup may own the terminal, and neither
+// placement accepts an install command from the UI.
+@(test)
+settings_harness_install :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old, focus, live, probe, clip := core.harness_run, state.focus_widget, ui_bridge_live, core.harness_facts_probe, win_os.set_clipboard
+	defer {
+		core.harness_run, state.focus_widget, ui_bridge_live, core.harness_facts_probe, win_os.set_clipboard = old, focus, live, probe, clip
+	}
+	b: UI_Host_Bridge
+	b.cfg.platform = "macos"
+	ui_bridge_live = &b
+	core.harness_facts_probe = proc() -> core.Harness_Facts {return {}}
+	@(static) copied: string
+	win_os.set_clipboard = proc(s: string) {copied = strings.clone(s, context.temp_allocator)}
+	args := make(json.Object, context.temp_allocator)
+	args["item"] = json.String("not-a-manifest-id")
+	for widget in ([]string{"setup", "settings", "settings:pi_default_flags"}) {
+		state.focus_widget = widget
+		testing.expect_value(t, ui_bridge_native(&b, "setup_run", args), "no such item")
+		testing.expect_value(t, state.focus_widget, widget)
+	}
+	state.focus_widget = "settings"
+	if !testing.expect_value(t, ui_bridge_native(&b, "setup_refresh", nil), "") do return
+	it := core.harness_item("claude")
+	if !testing.expect(t, it != nil && it.runnable && it.command != "") do return
+	command := strings.clone(it.command, context.temp_allocator)
+	args["item"], args["preview"] = json.String("claude"), json.String(command)
+	testing.expect_value(t, ui_bridge_native(&b, "setup_copy", args), "")
+	testing.expect_value(t, copied, command)
+	testing.expect_value(t, ui_bridge_native(&b, "setup_run", args), "no such item")
+	delete_key(&args, "preview")
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {
+		if c, ok := cmd.(core.Setup_Sheet); ok && c.open {state.focus_widget = "setup"; return {ok = true}}
+		return core.fail("expected Setup")
+	}
+	testing.expect_value(t, ui_bridge_native(&b, "setup_run", args), "")
+	testing.expect_value(t, state.focus_widget, "setup")
+	// Race the queued request with a held sheet. Never start an installer.
+	core.harness_run = {status = .Running, term_id = 42}
+	core.inbox_drain()
+}

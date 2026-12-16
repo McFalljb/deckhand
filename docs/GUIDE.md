@@ -91,10 +91,9 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
 - **The Inspector** (⌥⌘B), the right column: what the session on screen publishes, in sections
   that each fold on their own: confirmations and what is waiting, **Action items**
   (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
-  status and model; select a worker for **Reply**, **Pause** and **Stop** where its row offers them),
-  **Background shells**, other agent and mod panels, and **Context** (harness, model and
-  project tools). **Context** beside the session tabs reveals the Inspector, even when it's
-  already open. **Needs you** in the session Inspector shows the waiting count when nonzero.
+  status and available actions), **Background shells**, and other agent and mod panels.
+  On phones, **Context** also shows the harness, model and project tools. On desktop,
+  the **Context** button beside the session tabs reveals the Inspector. **Needs you** in the session Inspector shows the waiting count when nonzero.
   Choose it to go to the **Next session that needs you**. The pinned heading follows the selected tab. **Process: Running** means a process
   is alive, not necessarily working. On a shell, the panels below it cover the whole session.
   If a remote machine goes offline, **Last reported** shows its last known activity and

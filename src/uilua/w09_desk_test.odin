@@ -861,7 +861,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
 	tree := &h.profiles[PROFILE_DESKTOP].tree
 	ins := w9_path(tree, "deckhand.inspector")
-	for k in ([]string{"confirm:7", "attention", "section:questions", "section:todos", "section:crew", "section:shells", "section:panels", "section:context", "user.w9_panel", "crew", "todo", "questions"}) {
+	for k in ([]string{"confirm:7", "attention", "section:questions", "section:todos", "section:crew", "section:shells", "section:panels", "user.w9_panel", "crew", "todo", "questions"}) {
 		testing.expectf(t, w9_under(tree, ins, k) != 0, "the Inspector's %s", k)
 	}
 	attention := tree.nodes[w9_under(tree, ins, "attention")]
@@ -886,7 +886,6 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "todo")), "1/2"), "todo progress")
 	open_usage := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.navigation", "usage")
 	testing.expect(t, w9_effect(open_usage, `"action":"set_focus"`, `"widget":"usage"`), "open the dashboard without dispatching Refresh")
-	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "section:context")), "1 tool enabled for this project"), "context")
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "section:crew", "row:w1") != 0 && w9_path(tree, "deckhand.inspector", "section:panels", "row:d1") != 0, "Crew and other panels")
 	testing.expect(t, w9_path(tree, "section:todos", "row:t1") == 0, "completed rows are tucked away")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:todos", "completed")
@@ -932,6 +931,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	ct = &h.profiles[PROFILE_COMPACT].tree
 	testing.expect_value(t, uiir.uiir_check(ct), "")
 	testing.expect(t, w9_path(ct, "deckhand.inspector", "section:crew", "row:w1") != 0 && w9_path(ct, "deckhand.inspector", "user.w9_panel") != 0, "expanded: every section and the mod's")
+	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "deckhand.inspector", "section:context")), "1 tool enabled for this project"), "phone project tools")
 	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "deckhand.inspector", "section:usage")), "42% used"), "phone usage")
 	visited := w9_fire(t, &h, PROFILE_COMPACT, "press", "", "section:notices", "notice:3")
 	testing.expect(t, w9_effect(visited, `"action":"notifications_mark_read"`, `"id":3`) && w9_effect(visited, `"action":"focus_session"`, `"session":4`), "the phone Inspector reads and opens a notice")

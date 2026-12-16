@@ -625,7 +625,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "agents", `{"items":[{"session":5,"tab":7,"harness":"pi","state":"working","action_items":[{"id":"q","rev":3,"status":"open","title":"Ship?","context":"Review","mode":"single","free_text":true,"options":[{"label":"Yes"},{"label":"No"}]}],"panels":[{"id":"todos","rows":[{"id":"todo","text":"Test"}]},{"id":"extra","title":"Extra","rows":[{"id":"info","text":"Info"}]},{"id":"crew","rows":[{"id":"a","text":"Alpha"},{"id":"b","text":"Beta"},{"id":"c","text":"Gamma"},{"id":"d","text":"Delta"}]},{"id":"shells","rows":[{"id":"shell","text":"Build"}]}]},{"session":5,"tab":8,"harness":"claude","state":"idle","panels":[{"id":"subagents","rows":[{"id":"task","title":"Plan","chips":["Read","Todos 1/3"]}]}]}]}`))
 	host_update(&h)
 	I :: "deckhand.inspector"
-	for k in ([]string{"folder:api", "section:questions", "q:7:q", "answer", "section:todos", "section:crew", "section:shells", "section:panels", "section:context"}) do testing.expectf(t, work_node(tr, I, k) != 0, "Dry Dock: %s", k)
+	for k in ([]string{"folder:api", "section:questions", "q:7:q", "answer", "section:todos", "section:crew", "section:shells", "section:panels"}) do testing.expectf(t, work_node(tr, I, k) != 0, "Dry Dock: %s", k)
 	work_event(t, &h, "q:7:q", "answer")
 	testing.expect(t, work_node(tr, "answer_dialog", "fallback") == 0)
 	edge := tr.nodes[work_node(tr, I, "q:7:q")].style.border
@@ -679,7 +679,11 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 		host_update(&h)
 		testing.expect(t, (work_node(tr, I, "panel:8:subagents") != 0) == (id != 7), "agent panels follow focus, other tabs aggregate")
 		testing.expect(t, work_node(tr, I, "q:7:q") != 0, "questions stay visible across tabs")
-		if id == 8 do testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "chips", "chip:2")].text), "Todos 1/3")
+		if id == 8 {
+			work_event(t, &h, "row:task", "inspect")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "chips", "chip:2")].text), "Todos 1/3")
+			work_event(t, &h, "drill", "back")
+		}
 	}
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"home_open":true,"holder_lost":true}`))
 	assert(host_set_view(&h, "atlas", `{"status":{"model":"Sonnet","pending_proposals":4}}`))

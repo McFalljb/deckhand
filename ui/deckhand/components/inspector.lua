@@ -474,15 +474,17 @@ local function sections(p, st, s, counts, compact)
 	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), tone = "muted"})
 	add("panels", s.panels)
 	if p.dock then kids[#kids + 1] = workspace_details(p) end
-	if compact then add("usage", usage_rows(p)) end
-	add("context", context_rows(p))
-	if compact then add("notices", notices(p)) end
+	if compact then
+		add("usage", usage_rows(p))
+		add("context", context_rows(p))
+		add("notices", notices(p))
+	end
 	return kids
 end
 
 local answer_request
 local function pick(v)
-	local a, ag, st, tl = v.attention or {}, v.agents or {}, v.desk or v.status or {}, v.tools or {}
+	local a, ag, st = v.attention or {}, v.agents or {}, v.desk or v.status or {}
 	local phone = v.client.profile == "compact"
 	local n, us = phone and v.notifications or {}, phone and v.usage or {}
 	local web = not v.client.caps.local_window
@@ -495,6 +497,7 @@ local function pick(v)
 	end
 	local agents = {}
 	for _, x in ipairs(ag.items or {}) do if x.session == cur then agents[#agents + 1] = x end end
+	local tl = (phone or mode == "files" or mode == "tools") and v.tools or {}
 	local project, on = "", 0
 	if type(tl.project) == "table" then
 		project = tl.project.label or ""

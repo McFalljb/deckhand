@@ -180,7 +180,12 @@ web_view_cached :: proc(sections: [][2]string) -> [][2]string {
 	quick := [3]bool{sb.only_running, sb.only_waiting, sb.only_pinned}
 	h = hash.fnv64a(transmute([]u8)sb.filter, h)
 	h = hash.fnv64a(mem.ptr_to_bytes(&quick), h)
-	nk := web_view_new_key()
+	// Share one project-settings snapshot between the cache key and picker rows.
+	choices: Project_Harness_File
+	if len(claude_accounts(.Claude)) >= 2 || len(claude_accounts(.Codex)) >= 2 {
+		choices, _, _ = project_harness_load()
+	}
+	nk := web_view_new_key(&choices)
 	h = hash.fnv64a(mem.ptr_to_bytes(&nk), h)
 	// the tabs' bars: some change with time alone (a Claude tab's hooks silent past their grace)
 	h = hash.fnv64a(transmute([]u8)web_bars_json(), h)
@@ -194,7 +199,7 @@ web_view_cached :: proc(sections: [][2]string) -> [][2]string {
 	clear(&web_view_last.sections)
 	if web_view_last.sections == nil do web_view_last.sections = make([dynamic][2]string, heap)
 	web_view_computing = true
-	web_view_build(&web_view_last.sections)
+	web_view_build(&web_view_last.sections, &choices)
 	web_view_computing = false
 	web_view_last.key = h
 	web_view_last.builds += 1
@@ -227,7 +232,7 @@ put :: proc(out: ^[dynamic][2]string, name: string, b: ^strings.Builder) {
 }
 
 @(private = "file")
-web_view_build :: proc(out: ^[dynamic][2]string) {
+web_view_build :: proc(out: ^[dynamic][2]string, choices: ^Project_Harness_File) {
 	sb := &state.sidebar
 	// ---- web: the small part (fleet, Open, Attention, the Deck) ----
 	b := strings.builder_make(context.temp_allocator)
@@ -254,7 +259,7 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 		fmt.sbprintf(&b, "%d", w.pid)
 	}
 	strings.write_string(&b, `],"new":`)
-	web_view_new_choices(&b)
+	web_view_new_choices(&b, choices)
 	fmt.sbprintf(&b, `,"atlas":%v`, atlas_offered()) // Atlas's button before its first start (pi: web_view_new_key)
 	strings.write_string(&b, `,"atlas_files_dir":`)
 	json_quote(&b, home_files_dir())
@@ -398,13 +403,13 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 // each project whose picker differs from its kind's list (its last used account first: the native
 // picker's own rows, new_session_choices).
 @(private = "file")
-web_view_new_choices :: proc(b: ^strings.Builder) {
+web_view_new_choices :: proc(b: ^strings.Builder, choices: ^Project_Harness_File) {
 	// the picker's rows: Claude Code and Codex once per account while there are several (the
 	// default's first is the core's pick, or p's own), each with its account ("" = the core's pick)
-	rows :: proc(b: ^strings.Builder, p: ^Project) {
+	rows :: proc(b: ^strings.Builder, p: ^Project, choices: ^Project_Harness_File) {
 		strings.write_byte(b, '[')
 		n := 0
-		for it in new_session_choices(p, "") {
+		for it in new_session_choices(p, "", choices) {
 			h, ok := harness_of(it.cmd)
 			if !ok do continue
 			if n > 0 do strings.write_byte(b, ',')
@@ -419,9 +424,9 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 		}
 		strings.write_byte(b, ']')
 	}
-	list :: proc(b: ^strings.Builder, no: u64, group: Sidebar_Group) {
+	list :: proc(b: ^strings.Builder, no: u64, group: Sidebar_Group, choices: ^Project_Harness_File) {
 		p := Project{id = no << MACHINE_ID_SHIFT, machine = no, group = group}
-		rows(b, &p)
+		rows(b, &p, choices)
 	}
 	// New Claude tab / New Codex tab there: once per account while there are several (this
 	// machine's; claude_account_items), [] while that harness is not there
@@ -460,9 +465,9 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 		no := i == 0 ? 0 : state.machines[i - 1].no
 		if i > 0 do strings.write_byte(b, ',')
 		fmt.sbprintf(b, `{{"machine":%d,"projects":`, no)
-		list(b, no, .Projects)
+		list(b, no, .Projects, choices)
 		strings.write_string(b, `,"chats":`)
-		list(b, no, .Chats)
+		list(b, no, .Chats, choices)
 		strings.write_string(b, `,"claude_tab":`)
 		tabs(b, no, .Claude)
 		strings.write_string(b, `,"codex_tab":`)
@@ -471,7 +476,7 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 		tabs(b, no, .Copilot)
 		strings.write_string(b, `,"note":`)
 		json_quote(b, no == 0 ? NO_HARNESS : machine_no_harness_note(no))
-		if no == 0 do web_view_new_project_rows(b, rows)
+		if no == 0 do web_view_new_project_rows(b, rows, choices)
 		strings.write_byte(b, '}')
 	}
 	strings.write_byte(b, ']')
@@ -480,21 +485,21 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 // This machine's projects whose New session picker is not their kind's list (with several
 // accounts, its last used account first: claude_account_pick): ,"project_rows":[{project, rows}].
 @(private = "file")
-web_view_new_project_rows :: proc(b: ^strings.Builder, rows: proc(b: ^strings.Builder, p: ^Project)) {
+web_view_new_project_rows :: proc(b: ^strings.Builder, rows: proc(b: ^strings.Builder, p: ^Project, choices: ^Project_Harness_File), choices: ^Project_Harness_File) {
 	if len(claude_accounts(.Claude)) < 2 && len(claude_accounts(.Codex)) < 2 do return
 	strings.write_string(b, `,"project_rows":[`)
 	kinds: [Sidebar_Group]string
 	for g in Sidebar_Group do if g == .Projects || g == .Chats {
 		p := Project{group = g}
 		k := strings.builder_make(context.temp_allocator)
-		rows(&k, &p)
+		rows(&k, &p, choices)
 		kinds[g] = strings.to_string(k)
 	}
 	n := 0
 	for &p in state.projects {
 		if p.machine != 0 || (p.group != .Projects && p.group != .Chats) do continue
 		r := strings.builder_make(context.temp_allocator)
-		rows(&r, &p)
+		rows(&r, &p, choices)
 		if strings.to_string(r) == kinds[p.group] do continue
 		if n > 0 do strings.write_byte(b, ',')
 		n += 1
@@ -507,7 +512,7 @@ web_view_new_project_rows :: proc(b: ^strings.Builder, rows: proc(b: ^strings.Bu
 // harnesses this machine has and the last used one; with several accounts, each project's pick
 // (claude_account_pick: its last used account, from the history no section carries).
 @(private = "file")
-web_view_new_key :: proc() -> u64 {
+web_view_new_key :: proc(choices: ^Project_Harness_File) -> u64 {
 	k := u64(state.settings.last_harness)
 	if pi_installed() do k |= 1 << 8
 	if claude_installed() do k |= 1 << 9
@@ -516,7 +521,7 @@ web_view_new_key :: proc() -> u64 {
 	if agy_installed() do k |= 1 << 12
 	for h in ([2]Harness{.Claude, .Codex}) do if len(claude_accounts(h)) >= 2 {
 		for &p in state.projects do if p.machine == 0 {
-			k = hash.fnv64a(transmute([]u8)claude_account_pick(&p, h), k)
+			k = hash.fnv64a(transmute([]u8)claude_account_pick(&p, h, choices), k)
 		}
 	}
 	return k

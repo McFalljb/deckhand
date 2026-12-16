@@ -38,7 +38,10 @@ project_harness_check :: proc(h: Harness, x: Project_Harness) -> string {
 	return harness_args_check(h, harness_model_args(h, x.model, x.thinking, options))
 }
 
+when ODIN_TEST {project_harness_loads: int}
+
 project_harness_load :: proc() -> (f: Project_Harness_File, write: W08_Write, err: string) {
+	when ODIN_TEST {project_harness_loads += 1}
 	dir := catalog_dir()
 	if dir == "" do return {}, {}, "no data directory"
 	write.id, write.path = PROJECT_HARNESS_LEDGER, fmt.tprintf("%s/project-harnesses.json", dir)

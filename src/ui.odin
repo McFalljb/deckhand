@@ -188,11 +188,26 @@ ui_tree_tip_tick :: proc(s: ^UI_Tree_State, now: time.Tick) -> bool {
 	return true
 }
 
-// A fade or shine is moving, a tip is due, or layout revealed a culled row.
+// All visible working marks share one clock. Advance by elapsed time, never
+// by the number of paints (or the number of marks on screen).
+@(private = "file")
+spin_start: time.Tick
+@(private = "file")
+spin_step: u8
+@(private = "file")
+spin_drawn: bool
+
+@(private = "file")
+spin_phase :: proc(now: time.Tick) -> u8 {
+	return u8(time.tick_diff(spin_start, now) / (time.Second / PULSE_FPS) % SPIN_STEPS)
+}
+
 ui_wants_frame :: proc() -> bool {
 	if ui_bridge_live == nil do return animating || shine_drawn
 	s := &ui_bridge_live.tree_state
-	return ui_tree_tip_tick(s, time.tick_now()) || animating || shine_drawn || s.reflow || s.animating
+	now := time.tick_now()
+	return ui_tree_tip_tick(s, now) || animating || shine_drawn || s.reflow || s.animating ||
+	       (spin_drawn && spin_phase(now) != spin_step)
 }
 
 Flash :: struct {
@@ -384,7 +399,7 @@ ui_layout_pass: u64
 // The frame's layout: the Lua tree with the host's protected layers over it (ui_host_bridge.odin).
 ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_layout_pass += 1
-	animating, shine_drawn = false, false
+	animating, shine_drawn, spin_drawn = false, false, false
 	ui_win_w = w
 	ui_win_h = h
 	confirm_bar_sync_focus()
@@ -764,6 +779,16 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 			sgl.begin_quads()
 		case .Custom:
 			ic, col, param := icon_of_command(cmd)
+			if ic == .Mark_Working && col.a != 0 && ui_bridge_live != nil && !ui_bridge_live.tree_state.reduce_motion {
+				clip, visible := ui_scissor_intersection(scissor_stack[:], b)
+				if !visible || clip.z <= 0 || clip.w <= 0 || clip.x >= ui_win_w || clip.y >= ui_win_h do continue
+				if !spin_drawn {
+					now := time.tick_now()
+					if spin_start == {} do spin_start = now
+					spin_step, spin_drawn = spin_phase(now), true
+				}
+				param = spin_step
+			}
 			x, y, iw, ih := icon_draw_box(cmd) // a flashing mark pops about its centre (status_mark_el)
 			draw_icon(ic, x, y, iw, ih, col, param)
 		case .None, .Image, .OverlayColorStart, .OverlayColorEnd:

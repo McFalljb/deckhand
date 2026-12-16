@@ -79,7 +79,7 @@ const ICONS: Record<string, string> = {
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 7v.2",
   mark_idle: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0", mark_exited: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M9 12h6",
   harness_agy: "M2 18Q7 4 12 4t10 14M8 18h8", harness_copilot: "M3 7q9-6 18 0v7l-5 5H8l-5-5zM3 8l3 5h4l2-5 2 5h4l3-5M1 10v4M23 10v4",
-  mark_working: "M12 4a8 8 0 1 0 8 8M16 5l1 1M19 8l.5 1M12 8v4l3 2",
+  mark_working: "M12 3a9 9 0 1 0 9 9M20 8l.1.1M17 4.5l.1.1",
   mark_waiting: "M6 3h12v4l-5 5 5 5v4H6v-4l5-5-5-5z", mark_auth: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
   mark_permission: "M12 3l8 3v6q0 5-8 9-8-4-8-9V6zM9 12l2 2 4-4",
   alert: "M12 3l10 17H2zM12 9v4m0 3v.1", dot: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",

@@ -847,7 +847,7 @@ own shape as well as its colour, so you can tell them apart without the colour:
 | Mark | Meaning |
 |---|---|
 | a quiet small dot | open, nothing going on (or not reporting yet); a row that is not open has no mark |
-| a turning arc (blue-green) | working; it holds still with **Reduce motion** |
+| a turning arc (blue-green) | working; the same arc appears in Crew and the session list. It holds still with **Reduce motion**. |
 | a pie (blue-green) | working, and it said how far along it is: filled that far |
 | a shield (amber) | it wants a yes or no: permission to run a tool or make an edit |
 | **?** (amber) | it asked you something (faint amber: its last answer ended with a question, or an idle pi tab has open action items in the right sidebar) |

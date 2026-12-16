@@ -236,6 +236,8 @@
 .uit-p-compact .uit-k-dialog[data-uit-placement="end"] { width: 100% !important; align-self: end; border-radius: 16px 16px 0 0 !important; padding-bottom: max(16px, env(safe-area-inset-bottom)) !important; }
 .uit-dialog-layer.uit-dialog-mod > .uit-k-dialog[data-uit-placement="end"] { max-height: calc(var(--vvh, 100dvh) - 128px); }
 @media (prefers-reduced-motion: no-preference) {
+  .uit-icon[data-icon="mark_working"] { animation: uit-spin 1.2s steps(12) infinite; }
+  @keyframes uit-spin { to { transform: rotate(1turn); } }
   .uit-k-dialog[data-uit-placement="end"] { animation: uit-sheet-in min(var(--uit-sheet), 200ms) cubic-bezier(.2,.7,.2,1); }
   @keyframes uit-sheet-in { from { translate: 24px 0; } }
   .uit-p-compact .uit-k-dialog[data-uit-placement="end"] { animation-name: uit-pull-up; }

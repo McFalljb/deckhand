@@ -4291,7 +4291,16 @@ prompt_dialog_bounds :: proc(t: ^testing.T) {
 			r, ok := proof_box(&b, proof_id(tr, key, proof_find(tr, "deckhand.settings")))
 			testing.expectf(t, shown && ok && r.z > 0 && r.x >= detail.x && r.x+r.z <= detail.x+detail.z+1, "%s at %v: %v inside %v", key, size, r, detail)
 		}
-		if !testing.expect(t, proof_click(&b, proof_id(tr, fmt.tprintf("tool:prompt:pi:%s", name)))) do return
+		// Exercise a resize too: elision must not retain the prior width.
+		proof_frame(t, &b, "Prompts expanded", width = 1669, height = 1110)
+		for _ in 0 ..< 2 do proof_frame(t, &b, "Prompts resized", width = size.x, height = size.y)
+		tr = ui_bridge_tree(&b)
+		row := proof_find(tr, fmt.tprintf("tool:prompt:pi:%s", name))
+		list, found := proof_box(&b, proof_id(tr, "list", proof_find(tr, "grid", proof_find(tr, "deckhand.settings"))))
+		title := proof_id(tr, "name", row)
+		r, ok := proof_box(&b, title)
+		testing.expectf(t, found && ok && r.x+r.z < list.x+list.z && strings.has_suffix(b.tree_state.elisions[title].shown, "…"), "long title %v inside list %v", r, list)
+		if !testing.expect(t, row != 0 && proof_click(&b, tr.nodes[row].id)) do return
 		for dialog in ([]string{"deckhand.settings", "deckhand.tool_editor"}) {
 			for _ in 0 ..< 2 do proof_frame(t, &b, dialog, width = size.x, height = size.y)
 			tr = ui_bridge_tree(&b)

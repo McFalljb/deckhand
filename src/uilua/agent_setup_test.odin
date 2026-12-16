@@ -296,7 +296,7 @@ agent_setup_bundled_prompt :: proc(t: ^testing.T) {
 	pkg: Package
 	defer package_destroy(&pkg)
 	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
-	for existing in ([]bool{true, false}) {
+	for via_view in ([]bool{true, false}) do for existing in ([]bool{true, false}) {
 		h: Host
 		host_init(&h)
 		defer host_destroy(&h)
@@ -319,8 +319,8 @@ agent_setup_bundled_prompt :: proc(t: ^testing.T) {
 		waveb_fire(t, &h, p, "actions/view", "press", "", `"action":"open_file"`, `"path":"/pi/prompts/review.md"`, `"background":true`)
 		testing.expect_value(t, tr.nodes[waveb_find(tr, "prompt-editor")].surface.view, 10)
 		testing.expect_value(t, waveb_find(tr, "prompt-save"), 0)
-		waveb_fire(t, &h, p, "tool-cancel")
-		waveb_fire(t, &h, p, "actions/copy-prompt", "press", "", `"action":"prompt_create"`, `"from":"prompt:pi:review"`, `"name":"review"`, `"scope":"global"`, `"harness":"pi"`)
+		if !via_view do waveb_fire(t, &h, p, "tool-cancel")
+		waveb_fire(t, &h, p, via_view ? "header/copy-prompt" : "actions/copy-prompt", "press", "", `"action":"prompt_create"`, `"from":"prompt:pi:review"`, `"name":"review"`, `"scope":"global"`, `"harness":"pi"`)
 		h.view_rev += 1
 		if existing {
 			assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"prompt_create","ok":false,"error":"You already have a copy","data":{"path":"/user/review.md"}}}`))

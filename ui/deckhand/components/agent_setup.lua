@@ -290,7 +290,7 @@ local function detail(p, st, t)
 	local function action()
 		if not edit or not file then return nil end
 		if external or readonly and not prompt then return ui.intent("file", {path = path}) end
-		return ui.intent("source", {path = path, kind = t.kind, readonly = readonly})
+		return ui.intent("source", {path = path, kind = t.kind, view = readonly and t.id or nil, seq = p.reply.seq or 0})
 	end
 	local state = t.archived and "Archived" or t.native and "Found in harness files" or x.builtin and "Built-in" or skill and x.trusted == false and "Needs review"
 	local switch = switchable(t)
@@ -590,7 +590,7 @@ local function project_row(p, st, t)
 			k.button{key = "elsewhere", label = can and "Where else it’s on" or "Details", on_press = ui.intent("select", {id = t.id})},
 			can and k.button{key = "trace", label = "Why is it on?", on_press = ui.intent("trace", {id = t.id})},
 			(t.kind == "skills" or t.kind == "subagents" or t.kind == "prompts") and not t.native and not t.archived and k.button{key = readonly and "view" or "edit", label = readonly and "View" or "Edit", disabled = not file,
-				on_press = file and ui.intent(readonly and t.kind ~= "prompts" and "file" or "source", {path = path, kind = t.kind, readonly = readonly}) or nil}),
+				on_press = file and ui.intent(readonly and t.kind ~= "prompts" and "file" or "source", {path = path, kind = t.kind, view = readonly and t.id or nil, seq = p.reply.seq or 0}) or nil}),
 		open and st.trace == t.id and not st.detail and trace(p, t))
 end
 
@@ -634,7 +634,10 @@ local function body(p, st, ctx)
 				w = "grow", gap = 8, min_h = 48, pad = 8, radius = "radius.md", align = "center", on_press = ui.intent("select", {id = t.id}),
 				ui.icon{key = "icon", name = ICON[t.kind], fg = "text_secondary"},
 				ui.column{key = "copy", w = "grow", gap = 4,
-					ui.row{key = "head", gap = 4, align = "center", ui.text{key = "name", t.name, weight = "medium", w = "grow", elide = "end"},
+					ui.row{key = "head", gap = 4, align = "center",
+						t.kind == "prompts" and ui.column{key = "title", w = "grow", clip = true,
+							ui.text{key = "name", t.name, weight = "medium", w = "100%", elide = "end"}} or
+							ui.text{key = "name", t.name, weight = "medium", w = "grow", elide = "end"},
 						badge and ui.badge{key = "status", badge, tone = "secondary"} or false},
 					text("scope", summary(p, t))}}
 		end
@@ -661,7 +664,9 @@ local function body(p, st, ctx)
 	local created = answered and (p.reply.command ~= st.submitted.command or p.reply.ok)
 	local prompt = created and st.new == "prompts" and p.reply.command == "prompt_create" and p.reply.ok and (p.reply.data or {}).path
 	p.copy = st.submitted and st.submitted.copy and p.copy and p.copy.seq == st.submitted.seq + 1 and p.copy
-	local editing = p.copy and p.copy.ok and (p.copy.doc or 0) > 0 and p.copy.path or st.editing
+	local copied = p.copy and p.copy.ok and (p.copy.doc or 0) > 0 and p.copy.path
+	local editing = copied or st.editing
+	local prefix = copied and "prompt:" .. st.serial or st.prompt
 	local list = (project or p.compact) and ui.column{key = "list", gap = project and 10 or 2, table.unpack(rows)} or N(ui.row, {key = "grid", grow = 1, bg = "bg_sidebar", border = "border", radius = "radius.md"},
 		ui.scroll{key = "list", w = push and "grow" or "38%", h = "grow", pad = 6, gap = 2, role = "list", table.unpack(rows)},
 		not push and selected and ui.separator{key = "divider"}, not push and selected and detail(p, st, selected))
@@ -685,7 +690,7 @@ local function body(p, st, ctx)
 		push and selected and st.detail and k.dialog{key = "pushed", label = selected.name, placement = "end", w = p.compact and "grow" or 510, h = "grow", on_toggle = ui.intent("back"),
 			k.button{key = "back-list", label = project and "‹ Project tools" or "‹ Tool library", intent = "quiet", on_press = ui.intent("back")},
 			not p.manage and text("here", "At your Mac · " .. p.host) or false, detail(p, st, selected)},
-		p.manage and editing and (st.prompt or not p.edit_path or p.edit_path == editing) and ui.use("deckhand.tool_editor", {key = (st.prompt and st.prompt .. ":" or st.limit and "limit:" or "editor:") .. editing:gsub("%%", "%%25"):gsub("/", "%%2F")}))
+		p.manage and editing and (st.prompt or not p.edit_path or p.edit_path == editing) and ui.use("deckhand.tool_editor", {key = (prefix and prefix .. ":" or st.limit and "limit:" or "editor:") .. editing:gsub("%%", "%%25"):gsub("/", "%%2F")}))
 	return page
 end
 
@@ -863,7 +868,9 @@ return ui.component{
 			st.prompt, st.submitted = nil, nil
 			if a.kind == "prompts" then
 				st.serial = (st.serial or 0) + 1
-				st.prompt = (a.readonly and "view:" or "prompt:") .. st.serial
+				-- View can issue the same copy command as the detail panel.
+				if a.view then st.submitted = {command = "prompt_create", seq = a.seq, copy = a.view} end
+				st.prompt = (a.view and "view:" or "prompt:") .. st.serial
 				deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true}))
 			else deck.actions.dispatch(deck.act(a.kind == "skills" and "skill_list" or "subagent_profiles_get", {edit_path = a.path})) end
 		end,

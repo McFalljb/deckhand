@@ -14,8 +14,10 @@ package core
 //     after them (harness_with_defaults; a default the tab names itself is left out), as the
 //     setting is NOW: never saved into a tab's or a record's flags. Claude Code and Codex: the
 //     starts claude_start makes with `defaults` (the user's new tab, session, chat, resume, restore
-//     and restart). pi: the user's new session (new_chat, worktree_session); pi keeps a session's
-//     model itself when it resumes. Agents', scripts' and panels' starts never get them.
+//     and restart). pi: the user's new session (new_chat, worktree_session). Agents', scripts'
+//     and panels' starts never get global flags. A new pi tab from history gets project choices;
+//     restoring or restarting an existing tab (including hot reload) replays its explicit args
+//     and current project options, not project model/thinking: otherwise pi keeps /model picks.
 //   - Independent project choices (harness_project.odin) are read again at every launch,
 //     including resumes. Non-user launches get only safe project options, never global flags.
 

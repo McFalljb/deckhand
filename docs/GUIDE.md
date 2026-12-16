@@ -1823,8 +1823,10 @@ hooks or tools are refused, and the field's row says why before anything starts 
 flag, never its value). Claude Code's own `--settings` is allowed, as your `settings.json` is: a flag or
 setting that turns hooks off (`disableAllHooks`) leaves the tab without Deckhand's status, rows,
 comments and held messages, and the bar over the tab says so. Claude and Codex
-tabs keep their flags (a resume, a restore and your Restart use them again); a pi session uses them
-when it starts (pi itself remembers the session's model when it resumes). These flags are yours
+tabs keep their flags (a resume, a restore and your Restart use them again). Restoring or restarting
+an open pi tab keeps its explicit flags and re-reads project options, but not the project's model or
+thinking. Without an explicit model, pi keeps the session's own choice, including `/model` changes.
+Opening a new pi tab from history uses the project's model and thinking. These flags are yours
 only: Atlas, scripts and apps cannot pass them. For another machine's project they go there as you
 typed them: that machine's Deckhand checks them and adds its own default flags, never this Mac's
 (its Deckhand must be 0.7.0 or later). A Claude or Codex tab whose permission mode is not the

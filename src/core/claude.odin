@@ -745,7 +745,7 @@ record_free :: proc(r: Claude_Record) {
 	delete(r.account)
 }
 
-@(private = "file")
+@(private = "package")
 clone_strings :: proc(list: []string) -> []string {
 	out := make([]string, len(list))
 	for a, i in list do out[i] = strings.clone(a)
@@ -982,7 +982,9 @@ tab_free_kind :: proc(tab: ^Tab) {
 	if pt, is_pi := &tab.kind.(Pi_Tab); is_pi {
 		delete(pt.model)
 		delete(pt.thinking)
-		pt.model, pt.thinking = "", ""
+		for a in pt.extra do delete(a)
+		delete(pt.extra)
+		pt^ = {}
 		return
 	}
 	ct, is := &tab.kind.(Claude_Tab)

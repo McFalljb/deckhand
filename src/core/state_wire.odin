@@ -65,6 +65,7 @@ STATE_WIRE_SKIPS := [?]Wire_Skip {
 	{"Open_Session", "checked", .Core_Only, "the session-file poll's last tick (a monotonic clock of the core's process)"},
 	{"Open_Session", "title_size", .Core_Only, "the title cache: session_file's size when the title was read"},
 	{"Open_Session", "mtime", .Core_Only, "the title cache: session_file's modification time then"},
+	{"Pi_Tab", "extra", .Core_Only, "private launch arguments for restarts"},
 	{"Tab_Reload", "inflight", .Core_Only, "the request id of what went to the bridge"},
 	{"Tab_Reload", "pid", .Core_Only, "the old pi's process while a restart waits for it to exit"},
 	{"Tab_Reload", "stopped", .Core_Only, "when it was hung up on (a monotonic clock of the core's process)"},

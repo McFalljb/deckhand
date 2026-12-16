@@ -73,6 +73,45 @@ rv_keyed :: proc(id: string) -> int {
 	return n
 }
 
+// New history tabs inherit project choices; restoring the same tab replays only its own model.
+@(test)
+project_harness_pi_restore :: proc(t: ^testing.T) {
+	context.allocator = rv_reset()
+	defer tk_reset()
+	data := tk_dir(t, "pi-restore")
+	tk_home(t, data)
+	ledger_reset(data)
+	defer ledger_reset()
+	tk_env_keep(t, "HOME")
+	tk_env(t, "DECKHAND_CMD", `printf '%s\n' "$@" > received`)
+	id := new_uuid()
+	dir, pid := rv_store_project(t, "pi-history", id)
+	for c in ([]Set_Project_Harness{{pid, .Pi, "model", "project-model"}, {pid, .Pi, "thinking", "high"}, {pid, .Pi, "flags", "--offline"}}) do testing.expect(t, run_command(c, RV_UI).ok)
+	file := fmt.tprintf("%s/received", dir)
+	history := run_command(Open_Session_Cmd{pid, id}, RV_UI)
+	if !testing.expect(t, history.ok && tk_wait_exited(find_session(history.created_id).tabs[0].id), history.error) do return
+	testing.expect(t, strings.contains(hx_read(file), "--session\n") && strings.contains(hx_read(file), "--model\nproject-model\n"))
+	start := run_command(New_Chat{project_id = pid, args = {"--model", "explicit-model"}}, RV_UI)
+	if !testing.expect(t, start.ok, start.error) do return
+	s := find_session(start.created_id)
+	if !testing.expect(t, tk_wait_exited(s.tabs[0].id)) do return
+	testing.expect(t, strings.contains(hx_read(file), "--model\nexplicit-model\n"))
+	os.remove(file)
+	s.session_file = fmt.tprintf("%s/2026-10-30T11-00-00-000Z_%s.jsonl", find_project(pid).dir, s.pi_session_id)
+	testing.expect(t, tk_write(s.session_file, fmt.tprintf(`{{"type":"session","version":3,"id":"%s","cwd":"%s"}}`+"\n", s.pi_session_id, dir)))
+	persist_init(data)
+	persist_save()
+	tk_reset()
+	persist_init(data)
+	persist_load()
+	if !testing.expect(t, persist.restored_clean && len(state.open_sessions) == 2) do return
+	restored := &state.open_sessions[1]
+	r := run_command(Focus_Session{session = restored.id}, RV_UI)
+	if !testing.expect(t, r.ok && tk_wait_exited(restored.tabs[0].id), r.error) do return
+	args := hx_read(file)
+	testing.expect(t, strings.contains(args, "--session\n") && strings.contains(args, "--model\nexplicit-model\n") && strings.contains(args, "--offline") && !strings.contains(args, "--thinking") && !strings.contains(args, "project-model"), args)
+}
+
 // A Claude tab cannot claim a pi session's id (a prompt-injected Claude reporting its own pi
 // session's id would make the pi row resume Claude); open_session finds the pi file first; a
 // history entry with a pi id (older data) is not a second row; two open Claude-only sessions

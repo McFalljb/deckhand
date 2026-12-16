@@ -713,8 +713,10 @@ is for that request only: Chromium keeps nothing (after a reload the page's perm
   switches. Apply the project's model, thinking and options only within each path's allowed
   flags. An explicit job or role choice wins.
 
-Project options replace global options; model and thinking inherit independently. pi still
-uses its own session defaults on resume when there is no project choice. Its tab option
+Project options replace global options; model and thinking inherit independently. A new pi tab
+from history gets the project's model and thinking. Restoring or restarting an existing pi tab
+(including hot reload) replays explicit start arguments and reads current project options except
+model and thinking. Without an explicit model pi keeps the session's own choice. Its tab option
 allowlist also applies to peer tabs and handoffs. Automated non-pi starts take only standalone
 `--verbose` (Claude), `--no-alt-screen` and `--strict-config` (Codex), `--sandbox` (agy) or
 `--no-auto-update` (Copilot) besides model and thinking. pi sub-agents use the model of the

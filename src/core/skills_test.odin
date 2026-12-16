@@ -1819,7 +1819,10 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 					testing.expect(t, tk_wait_exited(id))
 					file, err := os.read_entire_file(path, context.temp_allocator)
 					os.remove(path)
-					testing.expectf(t, err == nil && strings.contains(string(file), model) && strings.contains(string(file), option[h]), "%v step %d: current choices", h, i)
+					testing.expectf(t, err == nil && strings.contains(string(file), option[h]), "%v step %d: current options", h, i)
+					if h == .Pi {
+						testing.expect(t, !strings.contains(string(file), "--model") && !strings.contains(string(file), "--thinking"), "pi keeps its session's choices")
+					} else do testing.expectf(t, strings.contains(string(file), model), "%v step %d: current model", h, i)
 					if account != "" do testing.expectf(t, strings.contains(string(file), account), "%v step %d: account changed", h, i)
 				}
 			}
@@ -1855,7 +1858,9 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 					file := fmt.tprintf("%s/received", b)
 					args, err := os.read_entire_file(file, context.temp_allocator)
 					os.remove(file)
-					testing.expectf(t, strings.contains(string(args), "changed-2"), "%v step %d: wrong project model", h, i)
+					if h == .Pi {
+						testing.expect(t, strings.contains(string(args), option[h]) && !strings.contains(string(args), "--model") && !strings.contains(string(args), "--thinking"))
+					} else do testing.expectf(t, strings.contains(string(args), "changed-2"), "%v step %d: wrong project model", h, i)
 					testing.expectf(t, err == nil && strings.contains(string(args), "/keep-me/SKILL.md") && !strings.contains(string(args), "/drop-me/SKILL.md"), "%v step %d: wrong checkout", h, i)
 				}
 			}

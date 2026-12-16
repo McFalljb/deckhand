@@ -3642,7 +3642,7 @@ start_restored_tabs :: proc(s: ^Open_Session, claude := false, allow_home_pi := 
 					agent_started = time.tick_now()
 				}
 			} else {
-				ok = start_pi(t, &tab, s.pi_session_id, s.session_file, s.session_dir, s.cwd, socket_pi_env({kind = .Panel, tab_id = tab.id}), project_id = s.project_id)
+				ok = start_pi(t, &tab, s.pi_session_id, s.session_file, s.session_dir, s.cwd, socket_pi_env({kind = .Panel, tab_id = tab.id}), tab.kind.(Pi_Tab).extra, project_id = s.project_id, restarting = true)
 			}
 			if !ok do socket_forget_tab(tab.id)
 		case Shell_Tab:
@@ -3733,6 +3733,7 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 		drop_term(tab.id)
 		return fail("could not start pi"), false
 	}
+	if len(extra) > 0 do tab.kind = Pi_Tab{extra = clone_strings(extra)}
 	s := Open_Session {
 		id                         = new_id(),
 		pi_session_id              = strings.clone(pi_session_id),
@@ -3902,7 +3903,7 @@ EXPECT_CWD_SH :: `if [ -n "${DECKHAND_EXPECT_CWD:-}" ] || [ -n "${DECKHAND_EXPEC
 
 // atlas: Atlas's start (its desk skill, through the same folder as its -e).
 @(private = "file")
-start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false, project_id: u64 = 0, defaults := false) -> bool {
+start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false, project_id: u64 = 0, defaults := false, restarting := false) -> bool {
 	argv: [dynamic]string
 	// A login shell finds pi on the user's PATH (from Finder or the Dock, PATH
 	// is the interactive shell's: login_env.odin). DECKHAND_CMD replaces pi (benchmarks: e.g.
@@ -3976,7 +3977,9 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 		append(&argv, ..extra) // agent_extra_args
 		append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill
 	} else {
-		append(&argv, ..harness_with_defaults(.Pi, extra, project_harness_for(tools.workspace, .Pi, t), defaults))
+		choice := project_harness_for(tools.workspace, .Pi, t)
+		if restarting do choice.model, choice.thinking = "", ""
+		append(&argv, ..harness_with_defaults(.Pi, extra, choice, defaults))
 	}
 	ok := term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}, no_fallback = no_fallback, expect_dev = expect_dev, expect_ino = expect_ino) // + PI_KIT_NOTES_DIR (folders.odin)
 	if ok && len(integration) != 0 do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab.id)

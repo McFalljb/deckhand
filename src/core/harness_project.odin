@@ -177,12 +177,56 @@ project_harness_removal_refusal :: proc(h: Harness, dir: string) -> string {
 	if err != "" do return "cannot check which projects use this account"
 	names := make([dynamic]string, context.temp_allocator)
 	for x in f.choices do if x.harness == enum_wire_name(h) && x.account == dir {
-		name := filepath.base(x.workspace)
-		if p := project_by_cwd(x.workspace); p != nil && project_name(p^) != "" do name = project_name(p^)
+		p := project_by_cwd(x.workspace) // local .Projects only
+		if p == nil do continue
+		name := project_name(p^)
+		if name == "" do name = filepath.base(x.workspace)
 		append(&names, uv_label(name, false))
 	}
 	if len(names) == 0 do return ""
 	return fmt.tprintf("This account is used by %s. Choose Use default in those projects first.", strings.join(names[:], ", ", context.temp_allocator))
+}
+
+// Forget only rows belonging to the projects actually removed. An unreadable
+// file stays intact for the Mac's explicit reset; orphan rows never block removal.
+project_harness_forget :: proc(removed: map[string]bool) {
+	w08_lock()
+	defer w08_unlock()
+	f, write, err := project_harness_load()
+	if err != "" do return
+	n := len(f.choices)
+	#reverse for x, i in f.choices do if removed[x.workspace] do ordered_remove(&f.choices, i)
+	if len(f.choices) == n do return
+	r, changed := project_harness_save(write, f, "forget missing projects")
+	if !r.ok do log_fln("Deckhand: could not prune forgotten projects' harness settings")
+	if changed {
+		if ui_control_plane_undo.area == "harnesses" do ui_control_plane_undo = {}
+		ui_control_plane_bump({.Stores})
+	}
+}
+
+project_account_available :: proc(account: string, h: Harness) -> bool {
+	if h == .Agy {
+		a, ok := agy_account_by_dir(account)
+		return ok && !a.missing
+	}
+	return claude_account_known(account, h)
+}
+
+// A reset may undo back to unreadable bytes. For a readable snapshot, check
+// only references being restored, not unchanged choices in other projects.
+project_harness_undo_refusal :: proc(text: string) -> string {
+	old, err := project_harness_decode(text)
+	if err != "" do return ""
+	current, _, _ := project_harness_load()
+	for x in old.choices do if x.account != "" {
+		for h in ([]Harness{.Claude, .Codex, .Agy}) do if x.harness == enum_wire_name(h) {
+			if x.account != project_harness_choice(current.choices[:], x.workspace, h).account && !project_account_available(x.account, h) {
+				return "Cannot undo: a project account is no longer available. Add it again first."
+			}
+		}
+	}
+	return ""
 }
 
 // Before routing or creating the pi host of a new tab: refuse an unavailable
@@ -222,10 +266,7 @@ project_launch_refusal :: proc(cmd: Command, caller: Caller, private_data: ^stri
 	code, message := "project_harness_unreadable", "Couldn't read this project's harness settings."
 	if err == "" {
 		account := project_harness_choice(file.choices[:], p.cwd, h).account
-		if account == "" do return {}, false
-		if h == .Agy {
-			if a, ok := agy_account_by_dir(account); ok && !a.missing do return {}, false
-		} else if claude_account_known(account, h) do return {}, false
+		if account == "" || project_account_available(account, h) do return {}, false
 		code, message = "project_account_unavailable", "This project's account is unavailable. Choose another account or use the default."
 	}
 	data := fmt.tprintf(`{{"code":%q,"project_id":%d,"harness":%q}}`, code, pid, enum_wire_name(h))

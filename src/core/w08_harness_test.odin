@@ -1033,6 +1033,9 @@ project_harness_settings :: proc(t: ^testing.T) {
 		testing.expect_value(t, strings.contains(text, "private-provider"), !scope.web && !scope.hub)
 		testing.expect_value(t, strings.count(text, `"flags_source":"project"`), 1)
 	}
+	saved := w8_read(path)
+	bulk := run_command(Ledger_Undo{since_ts = 1}, ui)
+	testing.expect(t, bulk.ok && w8_read(path) == saved, bulk.data)
 	for step in 0..<3 {
 		if step == 1 do testing.expect(t, run_command(Set_Project_Harness{43, .Pi, "thinking", "", ""}, ui).ok)
 		if step == 2 do testing.expect(t, run_command(Set_Project_Harness{43, .Pi, "all", "", ""}, ui).ok)
@@ -1070,6 +1073,47 @@ harness_model_round_trip :: proc(t: ^testing.T) {
 			testing.expect(t, strings.contains(flags_join(args), other[h]))
 		}
 	}
+}
+
+@(test)
+project_harness_account_lifetime :: proc(t: ^testing.T) {
+	e := w8_begin(t, "project-harness-accounts")
+	tk_env(t, "HOME", e.home_dir)
+	tk_env(t, "PATH", "/usr/bin:/bin")
+	ui := Caller{kind = .UI}
+	path := fmt.tprintf("%s/project-harnesses.json", e.data_root)
+	for h in ([]Harness{.Codex, .Agy}) {
+		other := tk_dir(t, "other-account")
+		add: Command = Add_Claude_Account{dir = other, label = "Work", harness = h}
+		if h == .Agy do add = Add_Antigravity_Account{dir = other, label = "Work"}
+		if !testing.expect(t, run_command(add, ui).ok) do continue
+		testing.expect(t, run_command(Set_Project_Harness{43, h, "account", "Work", ""}, ui).ok)
+		os.remove_all(other)
+		claude_accounts_gen += 1
+		agy_accounts_gen += 1
+		r := run_command(New_Claude_Session{project_id = 43, harness = h}, ui)
+		testing.expectf(t, !r.ok && json_path(r.data, "code") == "project_account_unavailable" && len(state.open_sessions) == 0, "%v: %s", h, r.error)
+	}
+	add := Add_Claude_Account{dir = tk_dir(t, "claude-other"), label = "Work", harness = .Claude}
+	set := Set_Project_Harness{44, .Claude, "account", "Work", ""}
+	remove := Remove_Claude_Account{account = "Work", harness = .Claude}
+	testing.expect(t, run_command(add, ui).ok && run_command(set, ui).ok)
+	clear := run_command(Set_Project_Harness{44, .Claude, "account", "", ""}, ui)
+	cid := u64(w8_num(w8_obj(t, clear), "change_id"))
+	testing.expect(t, run_command(remove, ui).ok)
+	saved := w8_read(path)
+	testing.expect(t, !run_command(Ledger_Undo{change_id = cid}, ui).ok && w8_read(path) == saved, "undo cannot resurrect a removed account")
+	testing.expect(t, run_command(add, ui).ok && run_command(Ledger_Undo{change_id = cid}, ui).ok)
+	testing.expect_value(t, project_harness_for(e.proj_c, .Claude).account, add.dir)
+	p := find_project(44)
+	p.group = .Chats
+	testing.expect_value(t, project_harness_removal_refusal(.Claude, add.dir), "")
+	p.group = .Projects
+	os.remove_all(e.proj_c)
+	testing.expect(t, run_command(Projects_Forget_Missing{cwds = {e.proj_c}}, ui).ok && find_project(44) == nil)
+	testing.expect(t, !strings.contains(w8_read(path), e.proj_c) && strings.contains(w8_read(path), e.proj_b))
+	r := run_command(remove, ui)
+	testing.expect(t, r.ok, r.error)
 }
 
 @(test)

@@ -3551,8 +3551,9 @@ Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs
 #### Ship's Log (Activity & Audit)
 The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
 (`ledger_undo`) to reverse a change or **Undo since…** to undo a series of changes after
-confirmation. **Dismissed** shows remembered decisions; restore one to allow similar
-requests again. Archived adoptions and removed skills can also be restored.
+confirmation. **Undo since…** skips project harness settings. Undo those changes individually
+on the Mac; if an account was removed, add it again before restoring it. **Dismissed** shows
+remembered decisions; restore one to allow similar requests again. Archived adoptions and removed skills can also be restored.
 
 If Deckhand cannot safely read the change ledger or its Undo recovery record, it leaves the file in place and refuses ledger changes, Undo, and managed skill and policy activation. Preserve the ledger and backups. Skill verification also waits for readable history and for any interrupted Undo of that skill to finish. If Deckhand cannot safely disconnect an affected Antigravity plugin, it stops the pi launch. Once the original history is readable again, retry the operation; restart affected agents to refresh their skills.
 

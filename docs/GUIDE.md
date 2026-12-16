@@ -1460,6 +1460,8 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
     tab to split, move or close it. **Keep open** turns a **Preview** into a permanent tab.
   - **To resize panes**, drag the line between them; double-click it to make the two sides
     equal. **Even out panes** (palette, Window menu) gives every pane equal room.
+    Terminals follow the visible pane when you resize the window or toggle the Inspector,
+    even when there are more tabs than fit in the strip.
   - **To unsplit**, press ⇧⌘W (**Close pane (its tabs stay)**): the pane goes and its tabs join
     the pane next to it; nothing is closed.
   - **To zoom a pane**, press ⇧⌘↩ (**Zoom pane**: Window menu, palette, or the end of the pane's

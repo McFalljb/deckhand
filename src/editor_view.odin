@@ -444,7 +444,6 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32, settings := false) {
 }
 
 // Clips the quads that follow to a rectangle (framebuffer px).
-@(private = "file")
 sgl_scissor :: proc(x, y, w, h: f32) {
 	sgl.end()
 	sgl.scissor_rect(i32(x), i32(y), i32(w), i32(h), true)

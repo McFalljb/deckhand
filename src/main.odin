@@ -1100,6 +1100,9 @@ pane_draw :: proc(p: ^core.Pane, t: ^Term_View, typing: bool) {
 	if r.z <= 0 || r.w <= 0 do return
 	v := tab_view(tab.kind) // nil: a kind this window does not know (a newer core's; nothing to draw)
 	if v == nil || v.draw == nil do return
+	// During resize the terminal stream may still hold the old, wider grid.
+	if tab.has_term do sgl_scissor(r.x, r.y, r.z, r.w)
+	defer if tab.has_term do sgl_scissor(0, 0, 1 << 15, 1 << 15)
 	v.draw(tab.id, r.x, r.y, r.z, r.w)
 	if pt := term_view_peek(tab.id); pt != nil && pt == t && typing do term_draw_marked(pt, ime.marked, ime.caret)
 }

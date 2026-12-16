@@ -1821,10 +1821,11 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		t := script_pane_term(args[0])
 		cs := core.cur()
 		w: f32
-		if cs != nil do for p in cs.panes do if p.slot == int(num(args[0])) do w = p.rect.z
+		frame: [4]f32
+		if cs != nil do for p in cs.panes do if p.slot == int(num(args[0])) do w, frame = p.rect.z, p.frame
 		want := u16(max(2, int((w - 2 * term_pad()) / font.cell_w)))
-		ok = t != nil && t.cols == want && t.w == w
-		msg = ok ? fmt.tprint("assert ok: pane", args[0], "cols =", want) : fmt.tprintf("ASSERT FAILED pane %s cols: got %d (%.0f px), want %d (%.0f px)", args[0], t != nil ? t.cols : 0, t != nil ? t.w : 0, want, w)
+		ok = t != nil && t.cols == want && t.w == w && t.x >= frame.x && t.x + t.w <= frame.x + frame.z
+		msg = ok ? fmt.tprint("assert ok: pane", args[0], "cols =", want) : fmt.tprintf("ASSERT FAILED pane %s cols: got %d (%v px), want %d (%v px), frame %v", args[0], t != nil ? t.cols : 0, t != nil ? t.w : 0, want, w, frame)
 	case "assert_pane_selection":
 		slot, _, want := strings.partition(strings.trim_space(expand_vars(rest)), " ")
 		t := script_pane_term(slot)

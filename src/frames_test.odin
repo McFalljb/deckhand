@@ -393,6 +393,12 @@ frames_local_ring_never_hands_out_a_held_slot :: proc(t: ^testing.T) {
 		testing.expect_value(t, dh_frames_surface_count(b.tab_id), 2 * FRAME_SLOTS)
 		testing.expect_value(t, dh_frames_local_slot_state(b.tab_id, gen, slot), FRAMES_SLOT_DECKHAND)
 	}
+	// A bounded peak is not enough: the newest size must reach the screen.
+	if !testing.expect_value(t, dh_frames_local_acquire(b.tab_id, 513, 8, &gen, &slot, &tex, &surf), 1) do return
+	dh_frames_local_frame(b.tab_id, gen, slot, 2, 513, 8)
+	dh_frames_poll(b.tab_id, &p)
+	ring_take(&b.ring, p.gen, p.slot, p.seq, p.tick)
+	testing.expect(t, b.ring.shown_seq == 2 && p.content_w == 513, "the final resize is shown")
 	dh_frames_chan_close(TAB + 1)
 	dh_frames_peers() // the Mach queue finished draining the closed channels
 	testing.expect_value(t, dh_frames_local_chans(), 0)

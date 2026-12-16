@@ -18,7 +18,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		defer host_destroy(&h)
 		h.view_rev = 1
 		for v in ([][2]string{
-			{"workspaces", `{"selected":1,"items":[{"id":3,"label":"Beacon","pinned":true},{"id":1,"label":"Harbor"},{"id":2,"group":"chats","label":"Chats","cwd":"/Users/test/Deckhand/chats"}],"machines":[{"no":2,"name":"Studio","status":"offline"}]}`},
+			{"workspaces", `{"selected":1,"can_forget_missing":true,"items":[{"id":3,"label":"Beacon","pinned":true},{"id":1,"label":"Harbor"},{"id":2,"group":"chats","label":"Chats","cwd":"/Users/test/Deckhand/chats"}],"machines":[{"no":2,"name":"Studio","status":"offline"}]}`},
 			{"sessions", `{"open":[{"id":4,"project":1,"title":"Fix checkout","active_tab":10,"waiting":true},{"id":5,"project":1,"title":"Tests","working":true},{"id":6,"project":2,"title":"Plan"}],` +
 				`"history":[{"id":"old","project_id":1,"title":"Previous","resume_id":"saved"},{"id":"missing","project_id":1,"gone":true},{"id":"other","project_id":3,"title":"Release plan","harness":"codex"}],` +
 				`"chat_history":[{"id":"chat","project_id":2,"title":"Planning","harness":"codex"},{"id":"lost","project_id":2,"gone":true}]}`},
@@ -128,6 +128,8 @@ waveb_bridge :: proc(t: ^testing.T) {
 		}
 		status(&h, `{"focus_widget":"picker"}`)
 		check(t, &h, p)
+		forget := node(tr, "forget", node(tr, "footer", node(tr, "deckhand.projects")))
+		testing.expect(t, strings.contains(fire(t, &h, p, forget), `"action":"projects_forget_missing"`))
 		for c in ([][4]string{{"old", "missing", "1", "saved"}, {"chat", "lost", "2", "chat"}}) {
 			if c[0] == "chat" {
 				e := fire(t, &h, p, node(tr, "chats", node(tr, "footer", node(tr, "deckhand.projects"))))

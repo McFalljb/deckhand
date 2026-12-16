@@ -291,7 +291,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_byte(&b, ']')
 		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Projects]))
 		// The library is flat, but shares the core's project order, pins and visibility rules.
-		// Never drop projects from the common selector: other consumers need every project.
+		// Retained missing projects only contribute to the library cleanup action.
 		ranks: map[u64]int
 		if s == &state && ui_focus_widget(s.focus_widget) == "picker" {
 			ranks = make(map[u64]int, context.temp_allocator)
@@ -300,9 +300,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `,"items":[`)
 		bases := uv_project_bases(s)
 		can_launch := !scope.hub && caller_may({kind = .UI, web = scope.web}, New_Chat{}) && s.settings.remote_machines && len(s.machines) > 0
-		first_project := true
+		first_project, missing_local := true, false
 		for &p in s.projects {
-			if p.missing do continue // retained for recovery, not a selectable project
+			if p.missing {
+				missing_local ||= p.group == .Projects && p.machine == 0
+				continue
+			}
 			if !first_project do strings.write_byte(&b, ',')
 			first_project = false
 			uv_u(&b, `{"id":`, p.id)
@@ -325,9 +328,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if paths do uv_s(&b, `,"cwd":`, p.cwd)
 			strings.write_byte(&b, '}')
 		}
+		strings.write_byte(&b, ']')
+		if missing_local && !scope.hub && caller_may({kind = .UI, web = scope.web}, Projects_Forget_Missing{}) do uv_b(&b, `,"can_forget_missing":`, true)
 		// Machine actions use the same install/update state as Settings. Ssh targets stay in the
 		// settings view only (the palette matches them from there), never in workspaces.
-		strings.write_string(&b, `],"machines":[`)
+		strings.write_string(&b, `,"machines":[`)
 		for &m, i in s.machines {
 			if i > 0 do strings.write_byte(&b, ',')
 			uv_u(&b, `{"no":`, m.no)

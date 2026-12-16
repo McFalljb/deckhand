@@ -115,7 +115,7 @@ local function project_list(p, st, compact)
 		ui.scroll{key = "list", grow = not compact and 1 or nil, max_h = compact and 168 or nil, gap = 4, table.unpack(rows)},
 		p.browsing and k.toolbar{key = "footer", label = "Library",
 			k.button{key = "chats", label = "Chats", icon = "chat", intent = "quiet", on_press = deck.act("set_focus", {widget = "picker:chats"})},
-			p.missing and k.button{key = "forget", label = "Forget missing", intent = "quiet", on_press = deck.act("projects_forget_missing")} or false} or false}, filter
+			p.can_forget_missing and k.button{key = "forget", label = "Forget missing", intent = "quiet", on_press = deck.act("projects_forget_missing")} or false} or false}, filter
 end
 
 local function launch(p, st, pr, n, compact)
@@ -514,6 +514,7 @@ return ui.component{
 			end
 		end
 		for _, j in ipairs(not header and not creating and not st.history and (v.jobs or {}).items or {}) do if j.owner_project then p.jobs[j.owner_project] = (p.jobs[j.owner_project] or 0) + 1 end end
+		p.can_forget_missing = ws.can_forget_missing
 		local current = status.session_project
 		if ctx.placement == "new_session" and (current or 0) == 0 then
 			for _, x in ipairs(p.open) do if x.id == ss.current and not x.home then current = x.project end end
@@ -529,7 +530,6 @@ return ui.component{
 				if x.id == p.session_project then p.chat_tab = {id = x.id, name = "Chats", host = host, path = x.cwd or "", missing = x.missing} end
 			else
 				if ctx.placement == "new_session" and not x.missing and (x.id == ws.selected or not p.initial and x.id == current) then p.initial = x.id end
-				if x.missing then p.missing = true end
 				p.has_projects = true
 				if names[name] then p.duplicates[name] = true end
 				names[name] = true

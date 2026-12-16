@@ -812,7 +812,9 @@ your own hidden list is never changed.
 - **Missing folders are skipped.** A session transcript doesn’t add a deleted worktree or an
   unplugged drive to Projects. Missing folders don’t count toward Projects or tool assignments,
   even with **Show hidden** on. Open sessions stay accessible. Deckhand keeps your history and
-  saved project details. When a folder returns, **Rescan sessions** in the palette brings it back.
+  saved project details. **Forget missing** in Projects removes missing local entries unless
+  they’re pinned, open or have work waiting. It doesn’t delete session files.
+  When a folder returns, **Rescan sessions** in the palette brings it back.
 
 Under **Show hidden** a hidden project carries its reason: **temp** or **hidden** (hidden by you). To see every folder as its own top-level row again, turn off **Tidy
 project list** in Settings › Sessions & files (or the palette); it is on by default and remembered.

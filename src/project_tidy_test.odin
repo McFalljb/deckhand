@@ -150,6 +150,7 @@ tidy_hiding :: proc(t: ^testing.T) {
 	for web in ([]bool{false, true}) {
 		view, _ := core.ui_view_json(state, "workspaces", {web = web})
 		testing.expect(t, !strings.contains(view, "deleted-worktree") && !strings.contains(view, "unplugged"), "no disabled rows in the desk")
+		testing.expect_value(t, core.json_path(view, "can_forget_missing") == "true", core.caller_may({kind = .UI, web = web}, core.Projects_Forget_Missing{}))
 	}
 	testing.expect_value(t, tt_rows(), "kept")
 	testing.expect_value(t, len(state.sidebar.hidden_projects), 0) // never the user's list
@@ -207,6 +208,9 @@ tidy_hiding :: proc(t: ^testing.T) {
 	os.remove(stale)
 	core.rescan_now()
 	testing.expect(t, tt_project(stale) == nil, "a rescan drops a vanished worktree")
+	testing.expect(t, core.run_command(core.Projects_Forget_Missing{}, {kind = .UI}).ok)
+	view, _ := core.ui_view_json(state, "workspaces", {})
+	testing.expect(t, core.json_path(view, "can_forget_missing") != "true", "orphan transcripts alone do not offer Forget missing")
 	// saved and restored (default on is not written)
 	core.persist_init(w)
 	text := strings.clone(core.workspace_json(), context.temp_allocator)

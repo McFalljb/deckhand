@@ -130,6 +130,13 @@ apply_scan :: proc(scan: ^Scan_Result) {
 	heap := context.allocator
 	context.allocator = virtual.arena_allocator(&scan.arena)
 	kept := make([dynamic]Project)
+	// A dropped checkout gets a fresh id on rediscovery. Avoid resolving every
+	// new project's path at startup when no local workspace needs adoption.
+	has_workspace := len(viewport_mac_files().recent_folders) > 0
+	for &s in state.open_sessions do if files_ad_hoc(&s) {
+		has_workspace = true
+		break
+	}
 	returned := make([dynamic]u64, context.temp_allocator)
 	// the Chats folder's store entry is Chats, not a project
 	chats: Project
@@ -156,7 +163,10 @@ apply_scan :: proc(scan: ^Scan_Result) {
 			if o.name != "" do p.name = strings.clone(o.name)
 		}
 		if p.missing && !p.by_hand && p.name == "" && project_pinned(p) < 0 && (p.id == 0 || !project_open(p.id)) do continue
-		if p.id == 0 do p.id = new_id()
+		if p.id == 0 {
+			p.id = new_id()
+			if has_workspace && !p.missing do append(&returned, p.id)
+		}
 		scan.projects[n] = p
 		n += 1
 	}

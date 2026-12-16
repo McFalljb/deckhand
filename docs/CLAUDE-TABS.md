@@ -1,9 +1,14 @@
 # Claude Code tabs
 
-How Deckhand runs [Claude Code](https://code.claude.com) as a first-class tab: the tab, the
-bundled plugin and its `deckhand` command, the credential and its threat model, resume and
-restore, comments, and how text from agents is kept out of a half-typed prompt. The user's view
-is in [GUIDE.md](GUIDE.md#claude-code-tabs); the wire format in [PROTOCOL.md](PROTOCOL.md)
+**Using Claude Code?** Start with the [current user guide](GUIDE.md#claude-code-tabs).
+Check **Settings → Harnesses → Claude Code**, then choose a project in **Projects** and
+start **New session** (⇧⌘N) with Claude Code. To add Claude beside an existing agent, use
+**New Claude tab** (⌥⌘T). Deckhand loads its [plugin](../integrations/claude-code/README.md)
+for the tab; you don't need to install it separately.
+
+**Design reference.** The sections below describe the [Claude Code](https://code.claude.com)
+integration, including its original UI and implementation decisions. Menu names and locations
+can differ from today's desktop. For the wire format see [PROTOCOL.md](PROTOCOL.md)
 (§2 tokens, §3 "Claude Code tabs"). Code: `src/core/claude.odin`, `src/ui_claude.odin`, `src/core/claude_panels.odin`, `src/core/claude_status.odin`, `src/core/dead_tab.odin`,
 `src/core/claude_reload.odin`, `src/ui_claude_reload.odin`, `src/core/claude_accounts.odin`, `src/core/claude_disk.odin`,
 `integrations/claude-code/`, `tools/deckhand-cli/`. Codex tabs reuse this machinery (a Claude tab

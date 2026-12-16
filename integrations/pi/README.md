@@ -1,18 +1,31 @@
 # Deckhand's pi integration
 
-What makes pi feel native in Deckhand's **pi tabs** and lets **Atlas** drive Deckhand. Deckhand
-ships this folder inside `Deckhand.app` (`Contents/Resources/pi`) and starts every pi tab with
-one `-e <folder>/extensions/<name>` per extension in `extensions.json` (the required ones, and
-optional ones the user turned on, in that order). `-e` loads them for that run only: nothing is
-written to `~/.pi`, and pi outside Deckhand runs exactly as before. It needs pi 1.4.0 or newer (`PI_MIN_VERSION`; an older pi starts without it)
-([docs/HARNESSES.md](../../docs/HARNESSES.md), the design).
+Deckhand loads these extensions for [pi tabs](../../docs/GUIDE.md#pi-in-deckhand) and Atlas.
+You don't need to install them in `~/.pi`. They don't change how pi runs outside Deckhand.
+
+1. Check **Settings → Harnesses → pi**. Use **pi 1.4.0 or newer** (`PI_MIN_VERSION`);
+   an older pi starts without the integration. After updating, restart the tab.
+2. Start **New session** with pi in your project. Use `/login` in the tab if needed.
+3. Ask pi to show you a file (`desk_show`), or open a [browser tab](../../docs/BROWSER.md)
+   in that session and **Annotate** a page. Send a normal message, not a slash command,
+   to include your comments.
+
+To change optional extensions, use **Deckhand’s pi extensions** on the same settings page
+on your Mac. Changes apply at the tab's next start. For example, enable `shell` for background
+work and `/shells`. The `agents` extension needs `pi-subagents` for its Crew roles.
+
+## Extension reference
+
+Deckhand passes `-e <folder>/extensions/<name>` for each required or enabled extension in
+`extensions.json` order, for that run only. The manifest supplies defaults until you choose.
+See [the integration design](../../docs/HARNESSES.md).
 
 | Extension | What it does | Active when |
 |---|---|---|
 | `bridge` | The tab's connection to Deckhand ([docs/PROTOCOL.md](../../docs/PROTOCOL.md) §4): `pi.session`, `pi.status`, `pi.prompt`, `pi.wait_idle`, `pi.reload` (`/deckhand-reload`), comments (`pi.attach`, the `input` hook), panels (`panel.set`), and other extensions' commands over its connection | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, interactive TUI |
 | `desk` | Atlas's tools: `desk_state`, `desk_run`, `desk_prompt`, `desk_wait`, `desk_watch`, `desk_events`, `app_call`, `app_screenshot`, `app_input`, `app_events` | also `DECKHAND_CONTROL_TOKEN` (Home only, in the TUI; and an `access: full` job run, JSON mode with `DECKHAND_JOB`) |
 | `browser` | `browser_*` (read and act), `desk_show` (show the user a file in a tab next to the pi tab: Markdown rendered, others in the editor) and a pi tab's `app_*` tools, for its own session's tabs | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
-| `panels` | The Todos (rpiv-todo), Subagents (pi-subagents) and Shells (`kit:shell:rows`) panels | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
+| `panels` | The Todos (rpiv-todo), Crew (pi-subagents) and Shells (`kit:shell:rows`) panels | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
 | `antigravity` | Google Antigravity through the user's own `agy acp` (ACP): a provider per account (`antigravity`, `antigravity-<name>`, each with its own agy profile and sign-in method) and their models in `/model`, `/antigravity` (status, add, login, logout, remove, models, approvals, path; `/antigravity login` alone signs in the default account); bridges all active non-built-in pi extension tools (`browser_*`, `desk_show`, `app_*`, `desk_*`, `shell`, `todo`, `subagent`, etc.) into agy via a local MCP server (`lib/agy-mcp.ts`, `deckhand-pi`) and forwards pi skills and extension prompt sections; the `antigravity` tool (hand a self-contained task to a fresh agy session; agy says whether an account is signed in, never a file check); the default account signs in and runs in agy's keychain, the others in their own profiles; agy's approvals answered as pi's own tools are (allowed once; guardrails rules, read-only and actual credential files as in `lib/agy-approvals.ts`; `/antigravity approvals ask` confirms everything; [HARNESSES.md §3a](../../docs/HARNESSES.md#3a-antigravity-in-pi-tabs-preview)) | an agy binary found (the path set by `/antigravity path`, else `agy` on `PATH`); otherwise only `/antigravity` (where to get agy; setting its path turns the rest on in the same session) |
 | `guardrails` | Optional, on by default. The user's ask/block rules on shell commands (`<agent-dir>/extensions/guardrails/config.json`, a project's `.pi/guardrails.json`), read-only with `PI_KIT_READONLY=1`, secrets redacted from tool output, `/guardrails`; and, even when stepped back, sibling tool calls of one message (`lib/tool-batch.ts`): a built-in `read` that hits ENOENT while an earlier sibling `bash` naming the path (as a whole path) runs waits for it (until it ends, or Esc) and reads again with the session's image setting, a `subagent` whose missing `cwd` (a per-task one resolved against the call's) such a `bash` names is blocked with a re-issue note (its `tool_call` runs before any sibling starts, so it cannot wait), and a `subagent` whose `{tasks|chain, task}` or `args` is over 15 KB has its largest task texts (over 512 bytes, with no `{task}`/`{previous}`/`{outputs.<name>}` placeholder; `chain[].parallel[]` included) moved until it fits to 0600 brief files in `$TMPDIR/deckhand-briefs/<session id>/` (pruned after 7 days at session start); nothing for a call or item on another `machine` | always; steps back for another guardrails (below) |
 | `shell` | Optional, on by default. `bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`; rows on `kit:shell:rows` (the Shells panel, the bridge's blockers); a `pi-subagents` background-work provider, so `bg_wait` blocks until a running `bash_bg` task ends (listed only while a `bg_wait` call is open, never a task under a `monitor`; notices held meanwhile go into the run as one steer when it returns) | not in read-only sessions |
@@ -22,9 +35,9 @@ written to `~/.pi`, and pi outside Deckhand runs exactly as before. It needs pi 
 | `notes` | Optional, off by default. A notes reminder: past `PI_KIT_NOTES_REMIND_PERCENT` (75) of the context, one note to update the session note (in `PI_KIT_NOTES_DIR` when set) | not in pi-subagents children |
 | `action-items` | Optional, on by default. Non-blocking `action_item` tool for questions, choices, or clarifications persisted on the session branch and published via `action_items.set`; user answers (`pi.action_item_answer`) queue as `answered_pending` while working and deliver as one batched `followUp` custom message when the turn ends (or immediately when idle) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, interactive TUI, not in a pi-subagents child (`lib/subagent-child.ts`) or `PI_KIT_READONLY=1` |
 
-Optional ones are the user's switches under **Deckhand's pi extensions** (Settings › Harnesses & Accounts ›
-pi; `extensions.json` `default` until chosen; only the user at this Mac changes them) and apply at
-a tab's next start. `skills/deckhand-desk` is Atlas's desk
+## Working alongside other extensions
+
+`skills/deckhand-desk` is Atlas's desk
 skill, passed with `--skill` to Atlas only. It has its own name because pi lists `--skill` paths
 last and keeps the first skill of a name.
 

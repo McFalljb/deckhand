@@ -1,17 +1,28 @@
 # Codex tabs
 
-How Deckhand runs the [Codex CLI](https://github.com/openai/codex) as a tab (new in 0.4.0; built
-in #112): what works, what does not yet, how it was tested, and the rules that keep it safe. The user's view is in
-[GUIDE.md](GUIDE.md#codex-tabs); the wire in [PROTOCOL.md](PROTOCOL.md) ("Claude Code tabs":
-`harness`). Code: `src/core/codex.odin`, and the Claude tab's code it shares
+Use the [Codex CLI](https://github.com/openai/codex) in a project with your own model,
+sandbox and approval settings. For the full integration use **Codex 0.163.0 or later**.
+Earlier versions back to 0.157.0 run as plain terminals without Deckhand's hooks or tools;
+older versions won't start ([version checks](#5-installed-version-signed-in)).
+
+1. Check **Settings → Harnesses → Codex** for installation and accounts. To use another
+   `CODEX_HOME`, choose **Add account** and select or enter the existing folder.
+2. Choose the project in **Projects**, then **New session** (⇧⌘N) and **Codex**. To work
+   beside another agent instead, use **New Codex tab** in the current session's palette.
+3. Sign in if prompted and send your first message. That's when Codex starts the conversation
+   and Deckhand can list it. Choose **Resume** on its row to continue later.
+
+See [Codex tabs](GUIDE.md#codex-tabs) for daily use. The reference below covers the integration
+(introduced in 0.4.0, #112) and its [wire format](PROTOCOL.md#claude-code-tabs).
+Code: `src/core/codex.odin` and the shared Claude tab implementation
 ([CLAUDE-TABS.md](CLAUDE-TABS.md)): `src/core/claude.odin`, `claude_status.odin`, `dead_tab.odin`,
 `tools/deckhand-cli/hooks.odin`.
 
 **One record, two harnesses.** A Codex tab is a Claude tab record (`Claude_Tab`, `Claude_Record`)
-with `harness = .Codex` (on the state stream and in the history: the `codex` bool, as before). Everything that is not about Claude Code itself is shared as it is: the tab's
-token and its process check, OSC 7501 status (marks, the bell, the fleet pill, ⌥⌘A, the Attention
-and Deck views), the hooks' `claude.session` and `claude.turn` reports, held prompts, the dead-tab
-bar and Restart, history rows and Resume, the session's place in the left column. A Codex-only
+with `harness = .Codex` (on the state stream and in the history: the `codex` bool, as before).
+Shared features include the tab's
+token and its process check, OSC 7501 status (marks, the bell, ⌥⌘A), the hooks' `claude.session` and
+`claude.turn` reports, held prompts, the dead-tab bar and Restart, history rows and Resume. A Codex-only
 session is an open session with `agent: "claude"` whose main tab is a Codex tab. In the snapshot
 and the wire a Codex tab and its history entry carry `"harness": "codex"`; Claude's fields and
 formats are unchanged. The workspace saves a Codex tab as kind `"codex"` (an older Deckhand drops
@@ -19,13 +30,10 @@ it, never starting `claude` on its id) and its history entry with `"codex": true
 
 ## What works
 
-- **New session** (the picker lists Codex once `codex` is found), **New Codex tab** in a project's
-  or session's menu, `new_claude_session` / `new_claude_tab` with `"harness": "codex"`.
+- **Start commands**: `new_claude_session` / `new_claude_tab` with `"harness": "codex"`.
 - **Status** from Codex's own OSC 7501 (`state=idle|working|blocked:kind=permission|done|clear`,
   `app=codex`), as for any program: the same marks and counts as a Claude tab.
-- **Its row** in the project's sessions once its first prompt ran (Codex starts its session, and
-  so its SessionStart hook, lazily: before that the tab has no session id and no row), titled by
-  that prompt; **Resume** from the row runs `codex resume <id>`; a restored tab resumes when shown.
+- **Resume** runs `codex resume <id>`. Restored tabs resume when first shown.
 - **Held prompts** (`claude_prompt`, Atlas, scripts), with a stricter rule than Claude's (below).
 - **Bars**: signed out, hooks not running; a Codex older than 0.163.0 runs as a plain tab with a
   bar (0.157.0 or later; older ones are not started, §5); not installed.
@@ -36,7 +44,6 @@ it, never starting `claude` on its id) and its history entry with `"codex": true
 - **Sessions found on disk** (§2b): Codex conversations of the project's folder in
   `~/.codex/sessions/` (and each account's home) are rows; a click runs `codex resume <id>`.
   Folders where only Codex ran are projects, as Claude-only ones are.
-- **Palette**: **New Codex tab** in the session on screen.
 - **Deckhand's tools** (phase 2a): the `deckhand` command's show, browser and app commands, as MCP
   tools of a per-run stdio server (§7).
 - **Deckhand's subagents** (`src/core/subagent_export.odin`): on Codex 0.163.0+, enabled Deckhand
@@ -167,15 +174,15 @@ $SHELL -l -c '<CODEX_ACCOUNT_SH><CODEX_TAB_CMD>' codex resume <id> <user flags> 
   **approves for you** (`--approve-for-me`); never a safer-sounding one. Codex reports no mode:
   a Codex tab with no badge is not known to be in the default mode (a mode changed inside Codex
   or set in `config.toml` or a profile is not seen).
-- **Default Codex flags** (`set_harness_flags` with `"harness": "codex"`, Settings › Harnesses & Accounts ›
-  Codex › **Default flags…**, the palette's **Default Codex flags…**; `User_Here`; blank in a hub's
+- **Default Codex flags** (`set_harness_flags` with `"harness": "codex"`, Settings › Harnesses ›
+  Codex › **Defaults for new tabs**, the palette's **Default Codex flags…**; `User_Here`; blank in a hub's
   or a browser's state stream): one line, checked by `codex_args_check` when set
   and again when used, put before the tab's own flags at each start the user makes (the same starts
   as full access below); a default flag the tab's flags name too (`-m` and `--model` are one, a `-c`
   by its key) is left out; never saved into a tab or its history entry
   (`harness_with_defaults`, `core/harness_flags.odin`).
 - **Full access in new Codex tabs** (`set_claude_default_flags` with `"harness": "codex"`, off by
-  default; Settings › Harnesses & Accounts › Codex and the palette): `User_Here`, so only the user at this
+  default; Settings › Harnesses › Codex and the palette): `User_Here`, so only the user at this
   Mac changes it (never an agent, a script or a machine allowed to connect). Turning it on is
   confirmed (`CODEX_FULL_ACCESS_CONFIRM`). It adds `--dangerously-bypass-approvals-and-sandbox` after
   the tab's flags at each start the user makes (as Claude's skip-permissions: new tab or session,
@@ -357,7 +364,7 @@ commands either.
   `command -v codex` (on a worker; there meanwhile), never run: the lookup pi and Claude Code use
   too (`harness_installed`, [HARNESSES.md §6](HARNESSES.md#6-the-harness-manifest)). Its version
   is read from the path either one found. The checklist (Settings →
-  Harnesses & Accounts) has a Codex row: Install runs `npm install -g @openai/codex@latest` after the
+  Harnesses) has a Codex row: Install runs `npm install -g @openai/codex@latest` after the
   user's click, as for the other harnesses.
 - **Version**: read from the install's own files, without running `codex`: the npm package's
   `package.json` next to where `codex` links, Homebrew's `Caskroom/codex/<v>/`, or Codex's own
@@ -410,7 +417,7 @@ Claude's accounts code with harness `.Codex` (`src/core/claude_accounts.odin`; d
 
 - **Which**: the default, `CODEX_HOME` as tabs get it when absolute (never HOME or above it), else
   `~/.codex` (`codex_home`); `~/.codex` too while `CODEX_HOME` names another; then the folders the
-  user added (Settings › Harnesses & Accounts › Codex › **Add account…**, a folder picker; the wire's
+  user added (Settings › Harnesses › Codex › **Add account**, choose or type a folder path; the wire's
   `add_claude_account` with `"harness":"codex"`). Nothing is looked for (Claude's found folders
   have no Codex equivalent). The folder must exist: **Deckhand never makes or writes a home**. A
   home is refused when it is HOME or above it, holds a project, the main folder or the chats
@@ -436,8 +443,8 @@ Claude's accounts code with harness `.Codex` (`src/core/claude_accounts.odin`; d
   name. Another machine's project or session: one row (its own accounts there).
 - **Found sessions** (§2b): each account's `sessions/` is scanned (the caps per home); a row
   resumes under the home it was found in.
-- **Settings** (Harnesses & Accounts › Codex, once Codex is installed): with several accounts each with
-  **Rename…**, **Make default**, **Remove**; **Add account…** (one account: **More accounts…**).
+- **Settings** (Harnesses › Codex): open an account's menu for **Rename**, **Use for new tabs**
+  or **Remove…** (when available).
   `rename_claude_account`, `remove_claude_account`, `set_claude_account_default` take
   `"harness":"codex"`; all `user` only, as Claude's. Saved as `codex_accounts`,
   `codex_account_last`, `codex_account_default`; the snapshot lists `codex_accounts` as
@@ -445,7 +452,7 @@ Claude's accounts code with harness `.Codex` (`src/core/claude_accounts.odin`; d
 - Not done: the setup sheet's accounts step (Claude's lists found folders; Codex finds none)
   and a copy button for the sign-in command. The settings bar (§9) is per account: a home's
   file marks only its tabs.
-- **Settings files** (Harnesses & Accounts › Codex › Advanced): each home's `CODEX_CONFIG_FILES` and
+- **Settings files** (Harnesses › Codex › Codex configuration files): each home's `CODEX_CONFIG_FILES` and
   `CODEX_CONFIG_FOLDERS` (one group per account once there are several), edited by the user as
   Claude's; `CODEX_VIEW_FILES`/`CODEX_VIEW_FOLDERS` (`hooks.json`, `hooks/`) read-only in the editor
   (`codex_view_only`); never a Create. A save is refused over a credentials or state file by any

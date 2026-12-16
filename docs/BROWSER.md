@@ -1,15 +1,24 @@
 # Browser tabs
 
-A browser in a Deckhand tab, with annotation built in as in Codex: switch to comment mode, click an
-element or drag over an area, write a comment, and it goes to the session's agent with your next
-message, with a cropped screenshot. Agents can also read and drive the page; the tab shows when
-they do, with **Stop** and **Take over**. How to use it: [GUIDE.md, Browser
-tabs](GUIDE.md#browser-tabs). The commands' fields and codes: [PROTOCOL.md "Browser
-tabs"](PROTOCOL.md#browser-tabs).
+Use a browser tab to show your agent a problem on a web page without leaving the project.
+For feedback about **Deckhand itself**, use [Inspect UI](GUIDE.md#inspect-ui) (⌥⌘U).
+To **use Deckhand from another device**, see [Web access](GUIDE.md#deckhand-in-a-browser).
 
-The engine is **CEF** (Chromium inside the tab). Built: pages, navigation, the toolbar, popups,
-dialogs, downloads, permissions, comment mode, agent reads and agent actions. Not built: search
-in the address field, per-site permissions, a comments chip and list in the toolbar, Adjust mode.
+1. Open a local session from **Projects**. In the command palette, choose **New browser tab**.
+   Enter a URL such as `localhost:3000` and press Return. The address field doesn't search.
+   If your dev server printed a link in the session's terminal, ⇧⌘-click it instead.
+2. Choose **Annotate** (⇧⌘.). Click an element or drag a rectangle, write a note and choose
+   **Add**. Click a numbered badge to edit it. Press Esc to leave comment mode.
+3. In the same session, send a message to pi, Claude Code or Codex, for example “Fix the
+   layout I marked, then check it at this width.” Open comments go with your message.
+   The crop captures the page **when you pick**, so check for private information first.
+
+**Before signing in:** all sessions share one Chromium profile. Agents can read and act on
+sites without per-site approval, including sites where you're signed in. **Take over** pauses
+an agent on that tab until you choose **Hand back**. See [agent controls and limits](#42-safety).
+
+For everyday controls see [Browser tabs](GUIDE.md#browser-tabs). The rest of this page covers
+how Deckhand embeds Chromium (CEF), handles annotations and routes [browser commands](PROTOCOL.md#browser-tabs).
 
 **Where it runs.** Browser tabs live in the **window** process. The core (`Deckhand Core.app`)
 keeps each tab's record (session, URL, title, loading state) and checks every `browser_*`
@@ -21,8 +30,8 @@ event, a caller that may only report. With no window attached, a routed command 
 their tabs stay, and the pages load again when shown. See [How Deckhand
 runs](GUIDE.md#how-deckhand-runs).
 
-**Only this machine's.** Another machine's agents never drive this Mac's CEF: a browser tab is
-always its own machine's, in a window there. A core whose sessions are viewed from another
+**Browser tabs stay on their machine.** Agents on another machine cannot drive this Mac's
+browser. A core whose sessions are viewed from another
 machine (or one with no window at all, such as a Linux core) answers its agents' browser commands
 `browser_not_here` at once; this Mac's core drops any tab host message from another machine, and
 the window opens no page for another machine's tab ("Shown on its machine only"). A link
@@ -311,10 +320,10 @@ State reports each tab's `page`: `open`, `opening`, `waiting`, `unloaded` or `cl
   (`COMMENT_WHAT_MAX` 600).
 - A crop of the page (`browser_box_crop`), taken when the page answers the pick, before the bar
   moves the page.
-- **Form values never leave the page:** an input's, textarea's or select's value and editable
+- **The text label omits form values:** an input's, textarea's or select's value and editable
   content's text become "[value hidden]", with the field's name, label and type instead.
   Residual: a page that copies a value into a `title` or `aria-label`, or a custom select that
-  shows its value as plain text.
+  shows its value as plain text. The crop can still show visible values.
 
 ### 3.5 Markers on screen, editing, navigation
 
@@ -324,15 +333,13 @@ are not saved.
 
 ### 3.6 Pending comments in Deckhand
 
-One path every source feeds (`src/core/comments.odin`, `src/ui_comments.odin`): the browser's
-picker, an app tab's Inspect boxes. A source writes a crop and adds the comment: source, tab, a
-one-line `what`, the user's text, the crop, the time.
+Browser picks, app Inspect boxes, code comments and [Inspect UI](GUIDE.md#inspect-ui) notes
+share a session's pending list (`src/core/comments.odin`). Browser and app picks include a
+crop; code comments identify the file and line. Inspect UI targets a session explicitly.
 
-- Comments belong to the tab's session (at most 20), show in its State (`comments`,
-  `comments_wait`) and are changed with `comment_edit`, `comment_delete`, `comments_clear`,
-  `comments_send_now` (PROTOCOL.md "Pending comments").
-- A strip on the session's agent tab (and on its browser and app tabs) says how many will go with
-  the next message, with **View**, **Send now** and **Clear**.
+- State exposes `comments` and `comments_wait`. A session holds at most 20 comments.
+  Only unresolved comments go to the agent. Commands: `comment_edit`, `comment_delete`,
+  `comments_clear`, `comments_send_now` (PROTOCOL.md “Pending comments”).
 - Closing a tab with comments asks: **Send and close**, **Drop and close**, **Cancel**.
 - Crops are files in `<data dir>/comments/`, removed with the comment and at quit.
 
@@ -441,8 +448,8 @@ By decision 4 (§8), agents read and act on any site without asking. What holds 
 - **Visible activity:** the agent strip ("pi is clicking “Buy”") with **Stop** and **Take over**,
   a brief ring at each click, and, for a tab not on screen, a dot in the tab bar and "… is using a
   page" on the session row. **Take over** (or the user's own click or key in the page) pauses every
-  agent call on the tab (`user_has_control`) until **Hand back**. Agent actions never focus a tab
-  or change what the user sees.
+  agent call on the tab (`user_has_control`) until **Hand back**. Agent actions never focus a tab,
+  but can change the page you are looking at.
 - Actions on one tab run one at a time, 30 s each. The requester's `cancel` or closed connection
   ends its actions. Typed text is never logged.
 
@@ -456,7 +463,7 @@ By decision 4 (§8), agents read and act on any site without asking. What holds 
 | Comment bar | Add, Cancel; editing: Save, Cancel, Delete |
 | Agent strip | Stop, Take over / Hand back |
 | Bars in the pane | Popup blocked: Open; Permission: Allow, Block; JS dialog: OK, Cancel; Crash: Reload; Download: Allow, Block, Cancel, Open, Show in Finder; Upload: Allow, Block |
-| Tab bar `+`, File menu and palette | New browser tab |
+| Command palette | New browser tab |
 
 ## 6. Build plan
 

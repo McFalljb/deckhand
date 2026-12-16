@@ -121,6 +121,10 @@ ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane,
 	for dir in claude_dirs do projects = (projects ~ ui_view_hash(dir)) * 1099511628211
 	for &p in s.projects do if p.machine == 0 && !p.missing do projects = (projects ~ ui_view_hash(p.cwd) ~ p.id) * 1099511628211
 	stamp := projects ~ ui_view_hash(fmt.tprintf("%v:%s\x00%s", web, sc.claude_account, sc.codex_account))
+	stamp ~= s.selected_project
+	for list in ([][]Claude_Disk{s.claude_disk[:], s.claude_disk_chats[:]}) do for &d in list {
+		if d.listed && d.harness == .Claude do stamp = (stamp ~ ui_view_hash(d.path) ~ u64(d.modified._nsec)) * 1099511628211
+	}
 	library_request(&cache.history, s, stamp, web, sc, false, claude_dirs)
 	if !web && s.focus_widget == "picker:add_project" {
 		library_request(&cache.repos, s, projects ~ ui_view_hash(s.settings.home_dir), false, {}, true)
@@ -130,10 +134,11 @@ ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane,
 @(private = "file")
 library_request :: proc(cache: ^Library_Cache, s: ^State, stamp: u64, web: bool, sc: Memory_Scope, discover: bool, claude_dirs: []string = nil) {
 	cache.stamp = stamp
-	if cache.ready != nil && stamp != cache.ready.stamp {
-		library_free(cache.ready)
-		cache.ready = nil
-	}
+	// A different project invalidates the result, not the file verdicts. Move
+	// those into the replacement scan before retiring the previous arena.
+	prior := cache.ready
+	if prior != nil && stamp != prior.stamp do cache.ready = nil
+	defer if prior != cache.ready do library_free(prior)
 	if cache.worker != nil || cache.ready != nil && time.tick_since(cache.at) < 30*time.Second do return
 	context.allocator = runtime.heap_allocator()
 	x := new(Library_Scan)
@@ -154,9 +159,9 @@ library_request :: proc(cache: ^Library_Cache, s: ^State, stamp: u64, web: bool,
 			if d.listed && d.harness == .Claude && d.path != "" do x.transcripts[strings.clone(d.path, a)] = d.modified._nsec
 		}
 		// Transfer the verdicts, never references into the old scan's arena.
-		if cache.ready != nil {
-			x.previous = cache.ready.checked
-			cache.ready.checked = nil
+		if prior != nil {
+			x.previous = prior.checked
+			prior.checked = nil
 		}
 		x.checked = make(map[Library_Stamp]bool, runtime.heap_allocator())
 	}
@@ -225,28 +230,37 @@ library_sessions :: proc(b: ^strings.Builder, x: ^Library_Scan) {
 	strings.write_byte(b, ']')
 	// Only emit matching IDs, not paths or transcript content. Finish the SQLite
 	// query first; this work never holds a reader open or runs on input frames.
-	roots := make(map[string]bool, context.temp_allocator)
+	roots := make(map[string]string, context.temp_allocator)
 	for dir in x.claude_dirs do if dir != "" {
-		if root := fs_real(fmt.tprintf("%s/projects", dir)); root != "" do roots[root] = true
+		alias := fmt.tprintf("%s/projects", dir)
+		if root := fs_real(alias); root != "" do roots[alias], roots[root] = root, root
 	}
-	mirrors := make([dynamic]string, virtual.arena_allocator(&x.arena))
+	// An ID may appear in more than one account. Any conflicting or unknown
+	// copy wins over a mirror, since the palette deduplicates by ID.
+	verdict := make(map[string]bool, virtual.arena_allocator(&x.arena))
 	for path, mtime in x.transcripts {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		root := filepath.dir(filepath.dir(path))
-		if !roots[root] || !strings.has_suffix(path, ".jsonl") do continue
+		alias := filepath.dir(filepath.dir(path))
+		root := roots[alias]
+		if !strings.has_suffix(path, ".jsonl") do continue
 		id := strings.trim_suffix(filepath.base(path), ".jsonl")
 		if !claude_id_ok(id) || strings.has_prefix(id, "c1a0deb0-1d6e-") do continue
-		key := Library_Stamp{ui_view_hash(path), mtime}
+		if prior, seen := verdict[id]; seen && !prior do continue
+		if root == "" {verdict[id] = false; continue}
+		file := path
+		if alias != root do file = fmt.tprintf("%s/%s/%s.jsonl", root, filepath.base(filepath.dir(path)), id)
+		key := Library_Stamp{ui_view_hash(file), mtime}
 		mirror, cached := x.previous[key]
-		if !cached do mirror = library_bridge_mirror(path, root)
+		if !cached do mirror = library_bridge_mirror(file, root)
 		x.checked[key] = mirror
-		if mirror do append(&mirrors, id)
+		verdict[id] = mirror
 	}
+	mirrors := make([dynamic]string, context.temp_allocator)
+	for id, mirror in verdict do if mirror do append(&mirrors, id)
 	if len(mirrors) > 0 {
 		slice.sort(mirrors[:])
 		strings.write_string(b, `,"bridge_mirrors":{`)
 		for id, i in mirrors {
-			if i > 0 && mirrors[i-1] == id do continue
 			if i > 0 do strings.write_byte(b, ',')
 			json_quote(b, id)
 			strings.write_string(b, `:true`)
@@ -274,8 +288,23 @@ library_bridge_mirror :: proc(path, root: string) -> bool {
 		n += more
 	}
 	head := string(buf[:n])
-	if stamp.size > i64(n) do head = head[:strings.last_index_byte(head, '\n') + 1]
-	return claude_bridge_mirror(head)
+	if stamp.size <= i64(n) do return claude_bridge_mirror(head)
+	// A real CLI turn may have been appended anywhere after the import. Only
+	// confirmed candidates need the second pass. If we can't check it, keep it.
+	end := strings.last_index_byte(head, '\n') + 1
+	if stamp.size > MEMORY_MAX_TRANSCRIPT_BYTES || !claude_bridge_mirror(head[:end]) do return false
+	rest := make([]u8, int(stamp.size) - end, context.temp_allocator)
+	copy(rest, buf[end:n])
+	for got := int(n) - end; got < len(rest); {
+		more := posix.read(fd, &rest[got], uint(len(rest)) - uint(got))
+		if more <= 0 do return false
+		got += int(more)
+	}
+	lines := string(rest)
+	for line in strings.split_lines_iterator(&lines) {
+		if strings.contains(line, `"promptId"`) && !strings.contains(line, `"entrypoint":"sdk-ts"`) do return false
+	}
+	return true
 }
 
 // Supplement the selected project's listing from the existing index, scoped

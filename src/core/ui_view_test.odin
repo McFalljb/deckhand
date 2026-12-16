@@ -1458,9 +1458,9 @@ ui_library_worker :: proc(t: ^testing.T) {
 	cp.harnesses[1].chosen_dir = account
 	cp.harnesses[1].account_dirs = uvt_slice([]string{account})
 	mirror := fmt.tprintf("%s/projects/example/legacy-mirror.jsonl", account)
-	testing.expect(t, tk_write(mirror,
-		`{"type":"user","entrypoint":"cli","version":"2.1.83","gitBranch":"HEAD","slug":"calm-blue-river","message":{"role":"user"}}`+"\n"+
-		`{"type":"assistant","requestId":"req_syn_abcdef012345456789abcdef","message":{"role":"assistant","id":"msg_syn_0123456789ab4def81234567"}}`+"\n"))
+	imported :: `{"type":"user","entrypoint":"cli","version":"2.1.83","gitBranch":"HEAD","slug":"calm-blue-river","message":{"role":"user"}}`+"\n"+
+		`{"type":"assistant","requestId":"req_syn_abcdef012345456789abcdef","message":{"role":"assistant","id":"msg_syn_0123456789ab4def81234567"}}`+"\n"
+	testing.expect(t, tk_write(mirror, imported))
 	db, why := sq.open_readwrite(memory_db_path())
 	if !testing.expect(t, why == "", why) do return
 	defer sq.close(db)
@@ -1530,6 +1530,36 @@ ui_library_worker :: proc(t: ^testing.T) {
 			s.focus_widget = "picker:add_project"
 		}
 	}
+	// Switching to a project with an unindexed disk row must refresh the warm
+	// cache. The account itself can be an alias; never follow a transcript link.
+	alias := fmt.tprintf("%s/alias", base)
+	testing.expect(t, os.symlink(account, alias) == nil)
+	cp.harnesses[1].chosen_dir = alias
+	cp.harnesses[1].account_dirs = uvt_slice([]string{alias})
+	s.focus_widget = "palette"
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	path := fmt.tprintf("%s/projects/another/disk-copy.jsonl", alias)
+	testing.expect(t, tk_write(path, imported))
+	s.claude_disk = make([dynamic]Claude_Disk, context.temp_allocator)
+	append(&s.claude_disk, Claude_Disk{id = "disk-copy", path = path, harness = .Claude, listed = true})
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	result, _ := ui_view_json(&s, "library", {library = &cache})
+	testing.expect(t, strings.contains(result, `"disk-copy":true`), "new disk mirror under an account alias")
+	// An interactive prompt after the bounded head makes a real session. A
+	// second, untouched copy with the same ID must not hide it either.
+	later := strings.concatenate({imported, strings.repeat(`{"type":"attachment"}`+"\n", 4000, context.temp_allocator),
+		`{"type":"user","entrypoint":"cli","promptId":"real","message":{"role":"user"}}`+"\n"}, context.temp_allocator)
+	testing.expect(t, tk_write(path, later))
+	s.claude_disk[0].modified = time.now()
+	second := fmt.tprintf("%s/projects/another/legacy-mirror.jsonl", account)
+	testing.expect(t, tk_write(second, later))
+	append(&s.claude_disk, Claude_Disk{id = "legacy-mirror", path = second, harness = .Claude, listed = true})
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	visible, _ := ui_view_json(&s, "library", {library = &cache})
+	testing.expect(t, !strings.contains(visible, `"bridge_mirrors"`), "keep resumed sessions even with duplicate IDs")
 }
 
 // No default chosen: the configured last-used account precedes the shell

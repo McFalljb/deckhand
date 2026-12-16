@@ -469,7 +469,7 @@ local function view(p, st, compact)
 		ui.text{key = "lost", "Session holder disconnected", tone = "waiting", grow = 1},
 		ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}} or false
 	if p.home and cur == "sessions" then return ui.column{key = "work", holder} end
-	local inline = not compact and cur == "sessions" and p.session ~= 0 and not p.overlay_rails
+	local inline = not compact and not p.overlay_rails
 	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck", settings = "sliders"}
 	for _, m in ipairs(MODES) do
 		local n = p.counts[m.id]

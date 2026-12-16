@@ -241,6 +241,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   };
 
   const name = props.title || props.target.path || (client.docId ? `Document ${client.docId}` : "Document");
+  const markdown = /\.(md|markdown|mdx)$/i.test(name);
   return (
     <div class="uit-editor" ref={editor} onKeyDown={onKey}>
       <div class="uit-editor-bar" role="toolbar" aria-label={`Edit ${name}`}>
@@ -333,7 +334,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
           </div>
         </div>
       )}
-      {!client.loading && <div class="uit-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{syntax === null && view.length > 0 && " · Large file · colours off"}</div>}
+      {!client.loading && <div class="uit-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{markdown && " · Markdown"} · UTF-8{syntax === null && view.length > 0 && " · Large file · colours off"}</div>}
     </div>
   );
 }

@@ -868,7 +868,7 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
     await flush();
     assert.equal(root.one("uit-gutter"), null, "a fixed-height gutter cannot match soft wraps");
     assert.deepEqual(root.all("uit-wrap-number").map((e) => e.textContent), ["1", "2", "3"]);
-    assert.match(root.one("uit-editor-status")!.textContent, /Ln 2, Col 1.*LF/);
+    assert.match(root.one("uit-editor-status")!.textContent, /Ln 2, Col 1.*LF.*Markdown · UTF-8/);
     assert.ok(b.editorPalette("toggle_wrap", 9, 0));
     assert.ok(b.editorPalette("find_in_file", 9, 0));
     await flush();
@@ -973,6 +973,8 @@ test("WebEditor: State's docs section ({docs, docs_recoverable}) reaches the edi
     await settle(a.deliver);
     await flush();
     assert.deepEqual(a.runs[0], { type: "doc_open", path: "/work/notes.md", attach: true, interactive: true });
+    assert.ok(root.button("Find") && root.button("Wrap") && root.button("Save"));
+    assert.match(root.one("uit-editor-status")!.textContent, /Ln 1, Col 1.*UTF-8/);
     assert.equal(root.one("uit-conflict"), null);
     a.sections.set("docs", { docs: [{ id: 7, path: server.path, tabs: [9], conflict: true }], docs_recoverable: [] });
     a.notify();

@@ -1080,6 +1080,10 @@ ui_bridge_show :: proc(b: ^UI_Host_Bridge) -> ^uiir.Tree {
 // invariants. err: why nothing was built, or the invariant that broke (also kept in last_check).
 ui_bridge_frame :: proc(b: ^UI_Host_Bridge, frame: u64, bounds: [4]f32, extra: proc() = nil) -> (cmds: clay.ClayArray(clay.RenderCommand), ok: bool, err: string) {
 	b.counters.frames += 1
+	if g := b.host.cur; g != nil && g.number != b.tree_state.editor_gen {
+		uit_editors_clear(&b.tree_state)
+		b.tree_state.editor_gen = g.number
+	}
 	t := ui_bridge_show(b)
 	clay.SetLayoutDimensions({bounds.x + bounds.z, bounds.y + bounds.w})
 	// Usually one correction: an old slot's width → the current one. In a
@@ -2695,21 +2699,77 @@ ui_bridge_instructions_modal :: proc(b: ^UI_Host_Bridge) -> bool {
 	return i != 0 && uit_trusted(s.tree, &s.tree.nodes[i]) && .Replace_Parent in s.tree.nodes[i].flags
 }
 
-// Only the trusted, topmost editor receives input. Preview and the confirmation
-// replace the surface, so neither can type into the buffer behind it.
-@(private = "file")
-ui_bridge_instruction_surface :: proc(b: ^UI_Host_Bridge) -> (editor: ^Editor, rect: [4]f32) {
-	if b == nil || !ui_bridge_instructions_modal(b) do return
+// A bar field borrows the modal's keyboard, never State.focus_widget. The
+// visible top layer and its bundled provider are checked again at input time.
+ui_bridge_modal_editor :: proc(b: ^UI_Host_Bridge, ev: ^sapp.Event = nil) -> ^Editor {
+	if b == nil || b.cfg.platform != "macos" do return nil
 	s := &b.tree_state
-	for &entry in surface_registry.surfaces {
-		if !entry.visible || !entry.interactive || entry.kind != .Editor || entry.layer != .Modal do continue
-		it, ok := s.items[entry.node]
-		if !ok || it.modal != s.top_modal do continue
-		n := &s.tree.nodes[it.index]
-		if !uit_trusted(s.tree, n) || n.surface.view_kind != 2 do continue
-		if e := instructions_editor(n.surface.view); e != nil && e.tab_id == entry.view do return e, entry.clip
+	if s.top_modal == 0 || s.tree == nil || s.popup != 0 do return nil
+	pointer := ev != nil && (ev.type == .MOUSE_DOWN || ev.type == .MOUSE_UP || ev.type == .MOUSE_MOVE || ev.type == .MOUSE_SCROLL)
+	shortcut := ev != nil && ev.type == .KEY_DOWN && ev.modifiers & sapp.MODIFIER_SUPER != 0 && (ev.key_code == .F || ev.key_code == .G || ev.key_code == .L)
+	for id, m in s.embedded {
+		it, ok := s.items[id]
+		if !ok || !m.seen || m.clip.z <= 0 || m.clip.w <= 0 || it.modal != s.top_modal || !uit_trusted(s.tree, &s.tree.nodes[it.index]) do continue
+		e := uit_editor_get(m)
+		if e == nil || e.modal_node != u64(id) do continue
+		if pointer {
+			r := m.clip
+			if !e.dragging && !app.field_drag && (ev.mouse_x < r.x || ev.mouse_x >= r.x+r.z || ev.mouse_y < r.y || ev.mouse_y >= r.y+r.w) do continue
+		} else if s.focused != id && (s.focused in s.embedded || s.focused in s.fields && !shortcut) do continue
+		return e
 	}
-	return
+	return nil
+}
+
+editor_modal_active :: proc(e: ^Editor) -> bool {
+	return e != nil && ui_bridge_modal_editor(ui_bridge_live) == e
+}
+
+// The same Change intent as a plain field. Use the latest local generation
+// when several keystrokes land between two frames (including Undo and IME).
+ui_bridge_editor_changed :: proc(e: ^Editor, before: u64) {
+	if e.gen == before || e.tab_id != 0 || !editor_modal_active(e) do return
+	b := ui_bridge_live
+	s := &b.tree_state
+	s.key_tree = ui_bridge_key_tree(b)
+	defer s.key_tree = nil
+	uit_dispatch(s, s.items[uiir.Node_Id(e.modal_node)].index, .Change, tb_text(&e.buf, context.temp_allocator))
+	ui_bridge_drain(b)
+}
+
+@(private = "file")
+ui_bridge_editor_event :: proc(b: ^UI_Host_Bridge, e: ^Editor, ev: ^sapp.Event) -> bool {
+	context.allocator = runtime.heap_allocator()
+	before := e.gen
+	defer ui_bridge_editor_changed(e, before)
+	if ev.type == .MOUSE_DOWN || ev.type == .KEY_DOWN && b.tree_state.focused in b.tree_state.fields {
+		ui_tree_focus(&b.tree_state, uiir.Node_Id(e.modal_node))
+		ui_bridge_drain(b)
+	}
+	#partial switch ev.type {
+	case .MOUSE_DOWN, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL:
+		if ev.type == .MOUSE_DOWN {
+			if ev.mouse_button == .LEFT && editor_bar_click(e, ev.mouse_x, ev.mouse_y) {
+				if _, _, box := editor_focused_field(e); e.modal_focus != "" && inside(box, ev.mouse_x, ev.mouse_y) do surface_field_event(ev)
+				return true
+			}
+			if !inside(ed_cid(e, "ed_body"), ev.mouse_x, ev.mouse_y) do return true
+			e.modal_focus = ""
+		}
+		if app.field_drag && e.modal_focus != "" && surface_field_event(ev) do return true
+		if v := e.modal_preview; v != nil {
+			if ev.type == .MOUSE_SCROLL do md_preview_scroll(v, ev, scroll_info_current())
+			return true
+		}
+	case .KEY_DOWN, .KEY_UP, .CHAR, .CLIPBOARD_PASTED:
+		if ev.key_code == .ESCAPE && e.bar == .None do return false
+		if ev.modifiers & sapp.MODIFIER_SUPER != 0 && ev.key_code == .S do return false // Lua's Save
+		if e.bar != .None && ev.key_code == .ESCAPE && ev.type == .KEY_DOWN do return editor_bar_key(e, ev)
+		if e.modal_focus != "" do return editor_bar_key(e, ev) || surface_field_event(ev)
+		if v := e.modal_preview; v != nil do return md_preview_event(v, e, ev) || ev.type != .KEY_DOWN
+	case: return false
+	}
+	return editor_event(e, ev, settings = true)
 }
 
 // Setup has one non-tab terminal. While it runs, the sheet contains only
@@ -2733,7 +2793,17 @@ ui_bridge_install_surface :: proc(b: ^UI_Host_Bridge) -> uiir.Node_Id {
 ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 	if b := ui_bridge_live; b != nil && b.tree_state.tree != nil {
 		if layer == .Modal && owner == b.tree_state.top_modal {
-			if e, r := ui_bridge_instruction_surface(b); e != nil && r.z > 0 && r.w > 0 do editor_draw(e, r.x, r.y, r.z, r.w, settings = true)
+			s := &b.tree_state
+			for id, m in s.embedded {
+				if s.items[id].modal != owner do continue
+				e := uit_editor_get(m)
+				if e == nil do continue
+				body, ok := uit_box(ed_cid(e, "ed_body"))
+				r := uit_meet(body, m.clip)
+				if !ok || r.z <= 0 || r.w <= 0 do continue
+				if v := e.modal_preview; v != nil do md_draw(v, e, r.x, r.y, r.z, r.w)
+				else do editor_draw(e, r.x, r.y, r.z, r.w, settings = true)
+			}
 		}
 		for &entry in surface_registry.surfaces {
 			if !entry.visible || entry.interactive || entry.kind != .Terminal || entry.layer != layer do continue
@@ -2961,7 +3031,7 @@ ui_bridge_key_tab :: proc() -> ^core.Tab {
 // it (never to the terminal under it), and the panes' keys are left alone.
 ui_bridge_field_focused :: proc() -> bool {
 	b := ui_bridge_live
-	return b != nil && b.tree_state.focused != 0 && b.tree_state.focused in b.tree_state.fields
+	return b != nil && (b.tree_state.focused in b.tree_state.fields || ui_bridge_modal_editor(b) != nil)
 }
 
 // Only a visible bundled action may take a workspace key. Text input and
@@ -3075,20 +3145,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 			}
 		}
 	}
-	if ed, r := ui_bridge_instruction_surface(b); ed != nil {
-		#partial switch e.type {
-		case .MOUSE_DOWN, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL:
-			inside := e.mouse_x >= r.x && e.mouse_x < r.x + r.z && e.mouse_y >= r.y && e.mouse_y < r.y + r.w
-			if (inside || ed.dragging) && editor_event(ed, e, settings = true) do return true
-		case .KEY_DOWN, .KEY_UP, .CHAR, .CLIPBOARD_PASTED:
-			// Escape and Save belong to the dialog; pane-specific bars cannot open here.
-			chord := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0
-			if e.key_code != .ESCAPE && !(chord && e.key_code == .S) {
-				if chord && (e.key_code == .F || e.key_code == .G || e.key_code == .L) do return true
-				if editor_event(ed, e, settings = true) do return true
-			}
-		}
-	}
+	if ed := ui_bridge_modal_editor(b, e); ed != nil && ui_bridge_editor_event(b, ed, e) do return true
 	#partial switch e.type {
 	case .MOUSE_MOVE:
 		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y)
@@ -3147,7 +3204,9 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 				if it, ok := s.items[n.id]; ok && it.modal == s.top_modal {
 					// A keystroke and ⌘S can arrive before the next layout. Like
 					// Enter, flush Change first; never save the preceding snapshot.
-					if f, has := &s.fields[s.focused]; has && f.dirty {
+					if s.key_tree != nil && ui_bridge_modal_editor(b) != nil {
+						b.save_after_change = n.id
+					} else if f, has := &s.fields[s.focused]; has && f.dirty {
 						if len(s.marked) > 0 do return true
 						if field, found := s.items[s.focused]; found && field.modal == s.top_modal {
 							if f.live {
@@ -3211,8 +3270,13 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 // The input method's committed text for a focused tree field (ime_commit). True: it took it.
 ui_bridge_ime_commit :: proc(text: string) -> bool {
 	if ui_bridge_overlay_active() || native_widget_focused() do return false
-	if ed, _ := ui_bridge_instruction_surface(ui_bridge_live); ed != nil {
+	if ed := ui_bridge_modal_editor(ui_bridge_live); ed != nil {
+		if ed.modal_focus != "" do return false // the focused native bar field
+		if ed.modal_preview != nil do return true
+		context.allocator = runtime.heap_allocator()
+		before := ed.gen
 		editor_ime_commit(ed, text)
+		ui_bridge_editor_changed(ed, before)
 		return true
 	}
 	if !ui_bridge_field_focused() do return false
@@ -3225,7 +3289,7 @@ ui_bridge_ime_commit :: proc(text: string) -> bool {
 ui_bridge_ime_marked :: proc(text: string, caret: int) -> bool {
 	b := ui_bridge_live
 	if b == nil do return false
-	if ui_bridge_overlay_active() || native_widget_focused() || !ui_bridge_field_focused() {
+	if ui_bridge_overlay_active() || native_widget_focused() || !ui_bridge_field_focused() || ui_bridge_modal_editor(b) != nil {
 		if len(b.tree_state.marked) > 0 do ui_tree_ime(&b.tree_state, "")
 		return false
 	}

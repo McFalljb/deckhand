@@ -227,6 +227,7 @@ md_of_pane :: proc(p: ^core.Pane) -> (^Md_View, ^Editor, ^core.Tab) {
 
 // The view of an editor showing its Markdown preview (nil otherwise).
 md_preview_for :: proc(e: ^Editor) -> ^Md_View {
+	if e != nil && e.modal_node != 0 do return e.modal_preview
 	if e == nil || e.refused != "" || e.tab_id == 0 do return nil
 	return md_preview(e.tab_id)
 }
@@ -2088,7 +2089,7 @@ md_preview_event :: proc(v: ^Md_View, e: ^Editor, ev: ^sapp.Event, tab_id: u64 =
 		}
 		return true
 	case .KEY_DOWN:
-		if state.focus_widget != "" || menu.open do return false
+		if e.modal_node == 0 && state.focus_widget != "" || menu.open do return false
 		step := px(MD_SCROLL_LINE)
 		page := max(h - step, step)
 		#partial switch ev.key_code {

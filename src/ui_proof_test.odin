@@ -4391,3 +4391,252 @@ settings_harness_install :: proc(t: ^testing.T) {
 	core.harness_run = {status = .Running, term_id = 42}
 	core.inbox_drain()
 }
+
+@(private = "file")
+editor_label :: proc(commands: clay.ClayArray(clay.RenderCommand), text: string) -> (r: [4]f32) {
+	cmds := commands
+	for i in 0 ..< cmds.length {
+		c := clay.RenderCommandArray_Get(&cmds, i)
+		if c.commandType != .Text do continue
+		v := c.renderData.text.stringContents
+		if string(v.chars[:v.length]) != text do continue
+		bb := c.boundingBox
+		return {bb.x, bb.y, bb.width, bb.height}
+	}
+	return
+}
+
+// An embedded code editor owns Find (including Escape), but never the
+// window's focus or the file's save path. Exercise the real Lua CAS form.
+@(test)
+settings_editor_chrome :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.focus_widget = "settings_tools"
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	old, focus := ui_bridge_live, state.focus_widget
+	ui_bridge_live, state.focus_widget = &b, s.focus_widget
+	defer ui_bridge_live, state.focus_widget = old, focus
+	assert(uilua.host_set_view(&b.host, "settings", `{"can_manage_tools":true,"skills":[{"name":"check","path":"/skills/check/SKILL.md","source":"deckhand","version":2}]}`))
+	assert(uilua.host_set_view(&b.host, "tools", `{"catalog":{"items":[]}}`))
+	uilua.host_update(&b.host)
+	for key in ([]string{"kind:skills", "tool:skill:check", "edit"}) {
+		proof_frame(t, &b, key)
+		tr := ui_bridge_tree(&b)
+		under := key == "edit" ? proof_find(tr, "detail", proof_find(tr, "deckhand.settings")) : 0
+		if !testing.expectf(t, proof_activate(&b, proof_id(tr, key, under)), "activate %s", key) do return
+	}
+	assert(uilua.host_set_view(&b.host, "window", `{"last_result":{"seq":2,"command":"skill_list","ok":true,"data":{"edit":{"path":"/skills/check/SKILL.md","name":"check","hash":"snapshot","version":2,"description":"Test skill","text":"# First\nSecond"}}}}`))
+	uilua.host_update(&b.host)
+	proof_frame(t, &b, "skill")
+	cmds := proof_frame(t, &b, "skill settled")
+	field := proof_id(ui_bridge_tree(&b), "tool-source")
+	if !testing.expect(t, field != 0, "skill opened in Settings") do return
+	for label in ([]string{"Find", "Replace", "Go to line", "Wrap", "Preview", "Ln 1, Col 1", "Markdown · UTF-8"}) do testing.expectf(t, editor_label(cmds, label).z > 0, "modal editor shows %s", label)
+	ui_tree_focus(&b.tree_state, field)
+	e := b.tree_state.embedded[field].draft
+	if !testing.expect(t, e != nil && e.wrap && e.path == "" && e.tab_id == 0 && e.doc == 0) do return
+	click :: proc(r: [4]f32) -> bool {
+		x, y := r.x+r.z/2, r.y+r.w/2
+		taken := proof_ev(.MOUSE_DOWN, x = x, y = y)
+		proof_ev(.MOUSE_UP, x = x, y = y)
+		return taken
+	}
+	// Headless frames lay out the editor without drawing the GPU text grid.
+	r, _ := uit_box(ed_cid(e, "ed_body"))
+	e.area = {x = r.x+40, y = r.y, w = r.z-50, h = r.w, cw = 8, lh = 20, cols = 60, rows = 12}
+	testing.expect(t, proof_ev(.MOUSE_DOWN, x = r.x+56, y = r.y+10))
+	testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .MOUSE_MOVE, mouse_x = r.x+96, mouse_y = r.y+10, modifiers = sapp.MODIFIER_LMB}))
+	proof_ev(.MOUSE_UP, x = r.x+96, y = r.y+10)
+	testing.expect_value(t, ed_selected_text(e), "First")
+	testing.expect(t, click(editor_label(cmds, "Wrap")))
+	cmds = proof_frame(t, &b, "unwrapped")
+	testing.expect(t, !e.wrap && ed_selected_text(e) == "First", "wrap persists and preserves selection")
+	testing.expect(t, click(editor_label(cmds, "Preview")))
+	cmds = proof_frame(t, &b, "preview")
+	testing.expect(t, editor_label(cmds, "Replace").z == 0 && click(editor_label(cmds, "Source")))
+	cmds = proof_frame(t, &b, "source")
+	testing.expect(t, click(editor_label(cmds, "Go to symbol")))
+	testing.expect(t, ed_outline.open && z_for_popover() > Z_MODAL && z_for_popover() < Z_MODAL_PROMPT)
+	ed_outline_close()
+	cmd_f := sapp.Event{type = .KEY_DOWN, key_code = .F, modifiers = sapp.MODIFIER_SUPER}
+	testing.expect(t, ui_bridge_live_event(&cmd_f))
+	cmds = proof_frame(t, &b, "Find")
+	if !testing.expect(t, editor_label(cmds, "Aa").z > 0 && state.focus_widget == s.focus_widget, "Find stays in the dialog") do return
+	testing.expect(t, proof_ev(.CHAR, ch = 'S'))
+	testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .G, modifiers = sapp.MODIFIER_SUPER}))
+	testing.expect_value(t, ed_selected_text(e), "S")
+	cmd_f.modifiers |= sapp.MODIFIER_ALT
+	testing.expect(t, ui_bridge_live_event(&cmd_f) && e.bar == .Replace)
+	testing.expect(t, proof_ev(.KEY_DOWN, .ESCAPE))
+	cmds = proof_frame(t, &b, "Find closed")
+	testing.expect(t, editor_label(cmds, "Aa").z == 0 && field in b.tree_state.items)
+	testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .L, modifiers = sapp.MODIFIER_SUPER}))
+	proof_ev(.CHAR, ch = '2')
+	proof_ev(.KEY_DOWN, .ENTER)
+	cmds = proof_frame(t, &b, "jump")
+	testing.expect(t, editor_label(cmds, "Ln 2, Col 1").z > 0)
+	cmds = proof_frame(t, &b, "narrow editor", width = 640)
+	if !testing.expect(t, click(editor_label(cmds, "More…")) && menu.open, "More keeps hidden actions reachable") do return
+	defer menu_close()
+	testing.expect(t, z_for_popover() > Z_MODAL && z_for_popover() < Z_MODAL_PROMPT)
+	for item, i in menu_items() do if item.label == "Wrap" {
+		menu_run(i)
+		break
+	}
+	testing.expect(t, !menu.open && e.wrap && state.focus_widget == s.focus_widget, "More targets the dialog")
+	b.host.view_rev += 1
+	assert(uilua.host_set_view(&b.host, "window", `{"last_result":{"seq":3,"command":"skill_list","ok":true,"data":{"edit":{"path":"/skills/check/SKILL.md","name":"check","hash":"new","version":3,"description":"Test skill","text":"# First\nReverted"}}}}`))
+	uilua.host_update(&b.host)
+	cmds = proof_frame(t, &b, "refreshed file")
+	e = b.tree_state.embedded[field].draft
+	if !testing.expect(t, e != nil && editor_label(cmds, "Ln 2, Col 1").z > 0) do return
+	testing.expect_value(t, tb_text(&e.buf, context.temp_allocator), "# First\nReverted")
+	testing.expect(t, proof_ev(.KEY_DOWN, .ESCAPE))
+	proof_frame(t, &b, "back to library")
+	testing.expect(t, field not_in b.tree_state.items && len(b.tree_state.embedded) == 0)
+}
+
+// Exercise both writers against actual, isolated files. A second writer can
+// change the file without changing the frontmatter version.
+@(test)
+settings_editor_cas :: proc(t: ^testing.T) {
+	context.allocator = core.tk_state(t)
+	if !proof_setup(t) do return
+	dir := core.tk_dir(t, "settings-editor")
+	core.tk_home(t, dir)
+	for key in ([]string{"HOME", "DECKHAND_DATA_DIR", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME", "COPILOT_HOME"}) do core.tk_env(t, key, dir)
+	state.settings.home_dir = fmt.tprintf("%s/notes", dir)
+	state.settings.atlas_learns = true
+	state.settings.dial_atlas_skills = .Balanced
+	core.ledger_reset(dir)
+	defer core.ledger_reset()
+	defer core.memory_sync_reset()
+	body :: "1. Run `make test` and verify exit 0.\n2. Run `git status` and check the working tree is clean.\n\n## Error Recovery\n- Failure: run `make clean` and rebuild.\n"
+	for crew in ([]bool{false, true}) {
+		path := crew ? fmt.tprintf("%s/instructions/agents/reviewer.md", state.settings.home_dir) : core.skill_file_path("check")
+		initial := crew ? "# Review\nReview the patch.\n" : "---\nname: check\ndescription: Test skill\nversion: 1\n---\n\n" + body
+		if !testing.expect(t, core.tk_write(path, initial)) do return
+		s := proof_state()
+		clear(&s.pending_confirmations)
+		s.focus_widget = "settings_tools"
+		b: UI_Host_Bridge
+		defer ui_bridge_destroy(&b)
+		if !proof_open(t, &b, &s, "") do return
+		old, focus := ui_bridge_live, state.focus_widget
+		ui_bridge_live, state.focus_widget = &b, s.focus_widget
+		defer ui_bridge_live, state.focus_widget = old, focus
+		b.cfg.run = proc(cmd: core.Command) -> core.Result {return core.run_command(cmd, {kind = .UI})}
+		settings := crew ? `{"can_manage_tools":true,"subagent_profiles":[{"id":"reviewer","name":"Reviewer","scope":"global","path":"PATH"}]}` : `{"can_manage_tools":true,"skills":[{"name":"check","path":"PATH","source":"deckhand","version":1}]}`
+		view, _ := strings.replace_all(settings, "PATH", path, context.temp_allocator)
+		assert(uilua.host_set_view(&b.host, "settings", view))
+		assert(uilua.host_set_view(&b.host, "tools", `{"catalog":{"items":[]}}`))
+		uilua.host_update(&b.host)
+		receipt :: proc(b: ^UI_Host_Bridge) {
+			b.host.view_rev += 1
+			assert(uilua.host_set_view(&b.host, "window", fmt.tprintf(`{{"last_result":%s}}`, b.result_json)))
+			uilua.host_update(&b.host)
+		}
+		for key in ([]string{crew ? "kind:subagents" : "kind:skills", crew ? "tool:subagent:reviewer" : "tool:skill:check"}) {
+			proof_frame(t, &b, key)
+			if !testing.expectf(t, proof_activate(&b, proof_id(ui_bridge_tree(&b), key)), "select %s", key) do return
+		}
+		for stale in ([]bool{false, true}) {
+			proof_frame(t, &b, "detail")
+			tr := ui_bridge_tree(&b)
+			if !testing.expect(t, proof_activate(&b, proof_id(tr, "edit", proof_find(tr, "detail", proof_find(tr, "deckhand.settings"))))) do return
+			receipt(&b)
+			proof_frame(t, &b, "edit")
+			id := proof_id(tr, "tool-source")
+			if !testing.expectf(t, id != 0 && id in b.tree_state.embedded, "open %s: %s", path, b.result_json) do return
+			ui_tree_focus(&b.tree_state, id)
+			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .DOWN, modifiers = sapp.MODIFIER_SUPER}))
+			testing.expect(t, proof_ev(.CHAR, ch = 'x'))
+			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .Z, modifiers = sapp.MODIFIER_SUPER}))
+			ime_set_marked("改", 3)
+			testing.expect_value(t, ime.marked, "改")
+			ime_commit("\nEdited ✓")
+			proof_frame(t, &b, "edited")
+			text := uiir.str_get(tr, tr.nodes[proof_find(tr, "tool-source")].text)
+			if !testing.expectf(t, strings.has_suffix(text, "\nEdited ✓") && !strings.contains(text, "x\nEdited"), "Lua draft after undo and IME: %q", text) do return
+			if !stale {
+				testing.expect(t, uilua.host_reload(&b.host, nil))
+				proof_frame(t, &b, "hot reload")
+				testing.expect(t, strings.has_suffix(uiir.str_get(tr, tr.nodes[proof_find(tr, "tool-source")].text), "\nEdited ✓"))
+			} else do assert(core.tk_write(path, fmt.tprintf("%s\nOutside edit", initial)))
+			if crew do testing.expect(t, proof_click(&b, proof_id(tr, "tool-save")))
+			else do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .S, modifiers = sapp.MODIFIER_SUPER}))
+			receipt(&b)
+			proof_frame(t, &b, "save result")
+			disk, _ := os.read_entire_file(path, context.temp_allocator)
+			if stale {
+				why := crew ? "subagent profile changed on disk (expected_hash mismatch)" : "Skill changed on disk. Reopen it before saving."
+				testing.expect_value(t, string(disk), fmt.tprintf("%s\nOutside edit", initial))
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[proof_find(tr, "error", proof_find(tr, "deckhand.tool_editor"))].text), why)
+			} else if !testing.expectf(t, strings.contains(string(disk), "Edited ✓"), "save: %s", b.result_json) do return
+			testing.expect(t, proof_click(&b, proof_id(tr, "tool-cancel")))
+			proof_frame(t, &b, "leave")
+			if stale {
+				testing.expect(t, ui_bridge_modal_editor(&b) == nil && proof_click(&b, proof_id(tr, "tool-discard")))
+				proof_frame(t, &b, "discard")
+			}
+			testing.expect_value(t, len(b.tree_state.embedded), 0)
+		}
+	}
+}
+
+// A real bundled file, already open in Atlas, remains read-only in the
+// Tool library. The modal's toolbar cannot target the workspace behind it.
+@(test)
+settings_editor_document :: proc(t: ^testing.T) {
+	context.allocator = core.tk_state(t)
+	if !proof_setup(t) do return
+	dir := core.tk_dir(t, "editor-bundle")
+	core.tk_env(t, "HOME", dir)
+	core.tk_home(t, dir)
+	core.tk_shell_session(dir)
+	state.home = state.current_session
+	state.focus_widget = "settings_tools"
+	path := fmt.tprintf("%s/Deckhand.app/Contents/Resources/prompts/review.md", dir)
+	assert(core.tk_write(path, "# Review\nCheck the changes."))
+	e := new(Editor)
+	e.doc, e.tab_id = 16, core.new_id()
+	assert(editor_load(e, path))
+	append(&state.open_sessions[0].tabs, core.Tab{id = e.tab_id, kind = core.Editor_Tab{}})
+	editors[e.tab_id] = e
+	defer {
+		delete_key(&editors, e.tab_id)
+		editor_free(e)
+	}
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.focus_widget = state.focus_widget
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	old := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old
+	assert(uilua.host_set_view(&b.host, "settings", `{"can_manage_tools":true}`))
+	assert(uilua.host_set_view(&b.host, "tools", fmt.tprintf(`{{"catalog":{{"items":[{{"id":"prompt:pi:review","name":"review","kind":"prompts","owner":"deckhand","origin":"%s","doc":16,"global":{{"on":true}}}}]}}}}`, path)))
+	uilua.host_update(&b.host)
+	tr := ui_bridge_tree(&b)
+	for key in ([]string{"kind:prompts", "view"}) {
+		proof_frame(t, &b, key)
+		if !testing.expectf(t, proof_activate(&b, proof_id(tr, key, proof_find(tr, "deckhand.settings"))), "click %s", key) do return
+	}
+	cmds := proof_frame(t, &b, "bundled prompt")
+	for label in ([]string{"Make an editable copy", "Find", "Go to line", "Wrap", "Preview", "Markdown · UTF-8"}) do testing.expectf(t, editor_label(cmds, label).z > 0, "missing %s", label)
+	testing.expect(t, e.readonly && proof_find(tr, "prompt-save") == 0 && editor_label(cmds, "Replace").z == 0)
+	testing.expect(t, proof_ev(.CHAR, ch = 'x'))
+	testing.expect_value(t, e.gen, 0)
+	testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .F, modifiers = sapp.MODIFIER_SUPER | sapp.MODIFIER_ALT}))
+	testing.expect(t, e.bar == .Find && state.focus_widget == "settings_tools")
+	testing.expect(t, proof_ev(.KEY_DOWN, .ESCAPE))
+	testing.expect(t, proof_click(&b, proof_id(tr, "tool-cancel")))
+	proof_frame(t, &b, "library")
+	testing.expect(t, e.modal_node == 0 && len(b.tree_state.embedded) == 0)
+}

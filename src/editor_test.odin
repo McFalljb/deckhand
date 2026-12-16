@@ -546,6 +546,8 @@ editor_buttons_and_menu :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, menu.open, "toolbar overflow opens a menu (%d commands)", cmds.length)
 	if menu.open {
+		target, ok := menu.target.(Menu_Editor)
+		testing.expect(t, ok && target.tab_id == e.tab_id && target.embedded == nil && z_for_popover() == Z_POPOVER, "More still targets the pane editor")
 		for want in ([]string{"Find", "Replace", "Go to line", "Wrap", "Reveal"}) {
 			found := false
 			for it in menu_items() do if it.label == want && (it.action != "" || it.editor != .None) do found = true
@@ -1011,6 +1013,10 @@ editor_prose_scroll :: proc(t: ^testing.T) {
 		editor_event(e, &ev, settings = true)
 		testing.expect(t, e.wrap)
 		testing.expect_value(t, e.scroll_x, 0)
+		editor_set_wrap(e, false)
+		editor_layout(e, m, true)
+		testing.expect(t, !e.wrap, "Settings only supplies the initial wrap choice")
+		editor_set_wrap(e, true)
 		row_breaks(e, long, m.cols, &e.breaks)
 		for start, i in e.breaks {
 			next := i+1 < len(e.breaks) ? e.breaks[i+1] : len(long)

@@ -213,8 +213,6 @@ local function editor(p, st, ctx)
 	-- Skill content and scope have distinct CAS commands. Keep the current
 	-- draft in place until saved, including after a refused write.
 	local pinned = not crew and dirty
-	local preview = st.preview == seq
-	local _, breaks = text:gsub("\n", "")
 	local name = crew and x.role .. ".md" or "SKILL.md"
 	local scope = x.scope == "project" and "Project" or "Global"
 	local path = (x.path or ""):gsub("^/Users/[^/]+/", "~/")
@@ -270,11 +268,11 @@ local function editor(p, st, ctx)
 			field("tools", "Tools", "Allowed tools", true), field("exclude_tools", "Excluded tools", "Excluded tools", true),
 			field("mcp_servers", "MCP servers", "Server names", true)}
 	else
-		body = ui.scroll{key = "fields", grow = 1, w = "grow", bg = "bg_field", gap = 6,
-			not crew and not preview and ui.field{key = "tool-description", value = description, placeholder = "Description", wrap = true,
+		body = ui.column{key = "fields", grow = 1, w = "grow", bg = "bg_field", gap = 6,
+			not crew and ui.field{key = "tool-description", value = description, placeholder = "Description", wrap = true,
 				bg = "bg_field", pad = {10, 16}, on_change = change("description")} or false,
-			preview and ui.markdown{key = "markdown", src = text, pad = 16} or ui.field{key = "tool-source", code = true, value = text, placeholder = crew and "Subagent prompt" or "Markdown",
-				w = "grow", wrap = true, min_h = compact and 265 or 460, pad = {16, 8}, bg = "bg_field", on_change = change("text")}}
+			ui.field{key = "tool-source", code = true, value = text, placeholder = crew and "Subagent prompt" or "Markdown",
+				w = "grow", wrap = true, grow = 1, bg = "bg_field", on_change = change("text")}}
 	end
 	local scope_save = not crew and tab == "sharing"
 	local ready = dirty and not pending and not incomplete and not unsupported and not long and (scope_save or text:find("%S") and (crew or description:find("%S")))
@@ -301,7 +299,6 @@ local function editor(p, st, ctx)
 				kit.toolbar{key = "bar", label = "File actions", min_h = 48, pad = {0, 12}, bg = "bg_panel",
 					ui.spacer{key = "space", grow = 1},
 					ui.text{key = "dirty", dirty and "● Unsaved" or saved and "Saved" or "", tone = dirty and "waiting" or "done"},
-					tab == "prompt" and not long and x.path and kit.button{key = "preview", label = preview and "Source" or "Preview", on_press = ui.intent("preview", {seq = seq})} or false,
 					save_button("tool-save")},
 				x.path and ui.row{key = "tabs", gap = 5, pad = {4, 12}, wrap = true, align = "center", page("prompt", crew and "Prompt" or "Skill"),
 					crew and page("profile", "Profile") or false, page("sharing", "Limit"),
@@ -312,9 +309,7 @@ local function editor(p, st, ctx)
 				compact and ui.text{key = "path", path, elide = "middle", tone = "secondary"} or false,
 				not r.ok and ui.text{key = "error", r.error or "Could not edit this file", tone = "error", wrap = true, pad = 10} or false,
 				long and dirty and ui.text{key = "limit", "Shorten this draft to save it here.", tone = "waiting"} or false,
-				body,
-				ui.row{key = "status", pad = {7, 16}, bg = "bg_panel", ui.text{key = "lines", (breaks + 1) .. " lines", w = "grow", tone = "secondary"},
-					ui.text{key = "format", "Markdown · UTF-8", tone = "secondary"}}}},
+				body}},
 		confirm and ui.dialog{key = "confirm", modal = true, w = 440, gap = 12, pad = 18, on_toggle = ui.intent("keep"),
 			ui.text{key = "question", "Save changes before leaving?", weight = "semibold"}, ui.text{key = "file", name, tone = "secondary"},
 			kit.toolbar{key = "actions", label = "Unsaved changes", kit.button{key = "tool-discard", label = "Discard", intent = "danger", on_press = ui.intent("leave", {seq = seq, close = st.close})},
@@ -328,7 +323,7 @@ end
 
 return ui.component{
 	id = "deckhand.tool_editor",
-	state = {schema = 2, defaults = {}, retain = {"done", "closed", "seq", "changes", "page_seq", "page", "submitted", "saving", "operation", "preview", "search_seq", "search"}},
+	state = {schema = 2, defaults = {}, retain = {"done", "closed", "seq", "changes", "page_seq", "page", "submitted", "saving", "operation", "search_seq", "search"}},
 	select = function(v)
 		local local_user = v.client.caps.local_window == true
 		local reply = local_user and (v.window or {}).last_result or {}
@@ -360,7 +355,7 @@ return ui.component{
 			deck.actions.dispatch(deck.act("prompt_create", a))
 		end,
 		page = function(st, a)
-			st.page_seq, st.page, st.preview = a.seq, a.page, nil
+			st.page_seq, st.page = a.seq, a.page
 			if a.projects then st.base_seq, st.base_projects = a.seq, a.projects end
 		end,
 		change = function(st, a) update(st, a.seq, a.field, a.value == nil and "" or a.value) end,
@@ -426,7 +421,6 @@ return ui.component{
 			if a.close then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 		end,
 		keep = function(st) st.confirm = nil end,
-		preview = function(st, a) st.preview = st.preview ~= a.seq and a.seq or nil end,
 		open = function(st, a)
 			st.closed = a.seq
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))

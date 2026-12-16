@@ -54,8 +54,10 @@ local function header(p)
 		p.mac and ui.spacer{key = "lights", w = 92} or false,
 		ui.icon{key = "skipper", name = "skipper", w = 22, h = 22},
 		ui.spacer{key = "mark_gap", w = 3},
+		-- Let the split shrink the wordmark without the previous frame's text width pushing controls out.
 		p.mac and p.tight and ui.spacer{key = "gap", grow = 1} or
-			ui.text{key = "title", "Deckhand", weight = "semibold", role = "heading", w = "grow", clip = true, elide = "end"},
+			ui.column{key = "wordmark", w = "grow", clip = true,
+				ui.text{key = "title", "Deckhand", weight = "semibold", role = "heading", w = "grow", clip = true, elide = "end"}},
 		k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", dense = true,
 			fg = p.unread > 0 and "accent" or "text_secondary", on_press = ui.intent("open", {id = "bell"})},
 		k.icon_button{key = "hide_rail", icon = "sidebar_left", label = "Hide Bridge", dense = true, on_press = deck.act("set_layout", {left_open = false})},

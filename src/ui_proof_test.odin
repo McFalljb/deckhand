@@ -86,7 +86,7 @@ proof_state :: proc(settings_open := false) -> core.State {
 	a := context.temp_allocator
 	s: core.State
 	s.version = 41
-	// Mirror State's defaults: a zero width requests the tight Bridge without Quick switch.
+	// Mirror State's defaults: a zero width requests the tight Bridge.
 	s.layout.left_open, s.layout.right_open = true, true
 	s.layout.left_width, s.layout.right_width = core.LEFT_WIDTH_DEFAULT, core.RIGHT_WIDTH_DEFAULT
 	s.projects = make([dynamic]core.Project, a)
@@ -2006,6 +2006,7 @@ bridge_fits_split :: proc(t: ^testing.T) {
 	s.settings.remote_machines = true
 	clear(&s.pending_confirmations)
 	s.open_sessions[0].pi_session_id = "saved"
+	s.open_sessions[0].tabs[0].agent = .Error
 	s.open_sessions[0].title = strings.repeat("very-long-session-name-", 8, context.temp_allocator)
 	for i in 2..=27 do append(&s.projects, core.Project{id = u64(i), name = fmt.tprintf("Example long project name %d", i), cwd = fmt.tprintf("/tmp/project-%d", i)})
 	b: UI_Host_Bridge
@@ -2019,7 +2020,7 @@ bridge_fits_split :: proc(t: ^testing.T) {
 		tr := ui_bridge_tree(&b)
 		divider := clay.GetElementData(uit_elem(&b.tree_state, proof_find(tr, "rail:left"), .Split))
 		if !testing.expect(t, divider.found) do return
-		for key in ([]string{"navigator", "hide_rail", "filters_more", "session:4"}) {
+		for key in ([]string{"navigator", "open:bell", "hide_rail", "open:fleet", "next", "search", "more", "filters_more", "session:4"}) {
 			r, ok := proof_box(&b, proof_id(tr, key, proof_find(tr, "rail:left")))
 			testing.expectf(t, ok && r.z > 0 && r.x + r.z <= divider.boundingBox.x + 0.5, "%v: %s %v past divider %v", size, key, r, divider.boundingBox.x)
 		}
@@ -2642,17 +2643,18 @@ bridge_menu_fit :: proc(t: ^testing.T) {
 	if !proof_open(t, &b, &s, "") do return
 	row, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "session:4"))
 	testing.expect(t, ui_bridge_pointer(&b, .Down, row.x + 6, row.y + 6, 1))
-	for x in ([]f32{20, 704, 360}) {
-		b.tree_state.anchor = {x, 276, 200, 48}
-		proof_frame(t, &b, "context menu", width = 924, height = 600)
+	for size in ([][2]f32{{20, 600}, {704, 600}, {360, 600}, {360, 320}}) {
+		x, height := size.x, size.y
+		b.tree_state.anchor = {x, height/2 - 24, 200, 48}
+		proof_frame(t, &b, "context menu", width = 924, height = height)
 		tr := ui_bridge_tree(&b)
 		menu := proof_find(tr, "row_menu")
 		if !testing.expect(t, menu != 0) do return
 		id := tr.nodes[menu].id
 		r, ok := proof_box(&b, id)
 		scroll := b.tree_state.items[id].role == .Scroll
-		testing.expectf(t, ok && scroll == (x == 360), "anchor %v: %v, scroll %v", x, r, scroll)
-		if x != 360 {
+		testing.expectf(t, ok && r.y >= 0 && r.y + r.w <= height && scroll == (height == 320), "anchor %v: %v, scroll %v", size, r, scroll)
+		if height == 600 {
 			last, found := proof_box(&b, proof_id(tr, "close", menu))
 			testing.expectf(t, found && (r.x >= x+200 || r.x+r.z <= x) && last.y + last.w <= r.y + r.w, "beside the trigger: menu %v, last %v", r, last)
 		}
@@ -2690,7 +2692,11 @@ bundled_popup_first_frame :: proc(t: ^testing.T) {
 		}
 		proof_focus(t, &b, &s, "")
 	}
-	b.tree_state.hover = proof_id(ui_bridge_tree(&b), "search", proof_find(ui_bridge_tree(&b), "header"))
+	tr := ui_bridge_tree(&b)
+	r, shown := proof_box(&b, proof_id(tr, "search", proof_find(tr, "counts")))
+	if !testing.expect(t, shown) do return
+	ui_bridge_pointer(&b, .Move, r.x + r.z/2, r.y + r.w/2)
+	testing.expect(t, ui_tree_tip_tick(&b.tree_state, time.tick_add(b.tree_state.tip_since, TIP_DELAY)))
 	proof_popup(t, &b, "Quick switch tooltip")
 }
 
@@ -2715,7 +2721,7 @@ desk_one_tooltip :: proc(t: ^testing.T) {
 		testing.expectf(t, want == "" ? len(tips) == 0 : len(tips) == 1 && tips[0] == want, "tips %v, want %q", tips[:], want, loc = loc)
 	}
 	tr := ui_bridge_tree(&b)
-	search := proof_id(tr, "search", proof_find(tr, "header"))
+	search := proof_id(tr, "search", proof_find(tr, "counts"))
 	trigger := proof_id(tr, "new", proof_find(tr, "strip"))
 	// Hover wins in either tree order, but only after the full delay.
 	for pair in ([]struct {focus, hover: uiir.Node_Id, first, last: string}{
@@ -4336,9 +4342,10 @@ bridge_short_rail :: proc(t: ^testing.T) {
 			button, shown := proof_box(&b, proof_id(tree, key, header))
 			testing.expectf(t, shown && button.x >= px(LIGHTS_X + LIGHTS_W) && button.x + button.z <= rail.x + rail.z, "%s clear of traffic lights: %v", key, button)
 		}
-		for key in ([]string{"search", "more"}) {
-			button, shown := proof_box(&b, proof_id(tree, key, proof_find(tree, "deckhand.bridge")))
-			testing.expectf(t, shown && button.x >= rail.x && button.x + button.z <= rail.x + rail.z, "%s stays in the Bridge: %v", key, button)
+		counts := proof_find(tree, "counts", proof_find(tree, "deckhand.bridge"))
+		for key in ([]string{"open:fleet", "search", "more"}) {
+			button, shown := proof_box(&b, proof_id(tree, key, counts))
+			testing.expectf(t, shown && button.z > 0 && button.x >= rail.x && button.x + button.z <= rail.x + rail.z, "%s stays in the Bridge: %v", key, button)
 		}
 		if size.y >= 850 {
 			testing.expect(t, tree.nodes[strip].kind == .Column, "labelled links")

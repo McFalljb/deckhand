@@ -1246,7 +1246,7 @@ are already included in the account totals.
 
 **Claude Code's rows** get their numbers two ways, each with its own switch in Settings › Harnesses › Claude Code (both on by default; only you can change them):
 
-- **Show Claude usage (wraps your status line)**: a Claude tab reports its account's 5-hour and
+- **Show plan usage in the status line**: a Claude tab reports its account's 5-hour and
   weekly percent, their reset times and any spend limit each time Claude Code redraws its status
   line, so the row stays current while you work. Deckhand starts the tab with its own status line
   (`deckhand statusline`, through `--settings`); that command sends Deckhand only those numbers,
@@ -1266,7 +1266,7 @@ are already included in the account totals.
   numbers again (an idle tab redrawing) changes nothing, and within one 5-hour or weekly window a
   percent never goes down, so an idle tab's older numbers never hide newer ones. Turning it off
   applies to tabs started or restarted after.
-- **Check Claude usage in the background (starts claude briefly)**: while the section is shown,
+- **Check plan usage in the background**: while the section is shown,
   every 5 minutes (and with **Refresh usage**), for an account none of whose tabs gave numbers in
   the last 5 minutes, Deckhand starts `claude` headless with that account's `CLAUDE_CONFIG_DIR`
   (as its tabs get it), asks it for its usage (`get_usage`, the same numbers as Claude Code's
@@ -1766,6 +1766,8 @@ secret.
   A profile ID uses lowercase letters, digits and hyphens. For a typed path or a new profile,
   choose a **Sign-in method**: Google account, Gemini Enterprise, Gemini API key or Agent Platform.
   Gemini Enterprise requires both the **Google Cloud project** and the **Google Cloud location**.
+  For Agent Platform, enter both to use Application Default Credentials, or leave both blank
+  to use an API key.
   Don’t use your home folder or a folder holding a project, main, chats or data folder, a
   Claude Code config folder or a Codex home.
 - Each row shows the method, last model count when available, and sign-in evidence. **Rename**
@@ -1782,7 +1784,7 @@ secret.
   from a file whether you are signed in: agy is asked each time, and only when agy says there is
   no sign-in are you asked to sign in. agy 1.5.18 falls back to the keychain's sign-in for an
   account with none of its own, so a second Google account would run, and be billed, as your
-  keychain account. Deckhand refuses that: the row says **no sign-in of its own**, and pi says
+  keychain account. Deckhand refuses that: the row says **No saved sign-in detected**, and pi says
   `Antigravity account "work" has no sign-in of its own (it would run as default's). Run
   /antigravity login work.` until you do. An account with its own sign-in file always uses it,
   even if it once held the keychain. Removing the keychain account signs it out of the keychain
@@ -1838,7 +1840,7 @@ the palette: **Default Claude Code flags…**, **Default Codex flags…**, **Def
 when you save it. They go before a tab's own flags each time you start that agent yourself (for
 Claude Code and Codex: a new tab, session or chat, your resume, a restored tab you show, your
 Restart; for pi: a new session), and a default the tab's own flags name too is left out, so
-`--model opus` on a tab beats a default `--model sonnet`. Like **Skip permissions in new tabs**
+`--model opus` on a tab beats a default `--model sonnet`. Like **Skip permission prompts in new tabs**
 they are never stored with a tab and never reach a tab Atlas, a script, a pi tab or an app starts.
 Only you, at this Mac, can change them: not an agent, a script, another machine or a paired
 browser.
@@ -2676,7 +2678,7 @@ close the sheet and use **‹ Tool library** to return to the list.
   Atlas or another agent, not by a script, not by another machine viewing this one. These are
   the settings that bound what other machines and agents may do here: **Allow other machines to
   connect**, **Machines over SSH** and your machines list, the pi extensions, and the default
-  flags (Claude Code's **Skip permissions in new tabs**, Codex's **Full access in new Codex
+  flags (Claude Code's **Skip permission prompts in new tabs**, Codex's **Full access in new Codex
   tabs**, and each agent's **Default … flags…**); the caller confirmation rules, the pi binary
   path for jobs, your folders, the accounts new Claude Code, Codex and Antigravity tabs start
   with (adding one, making one the default), and checking for updates; your notifications too. **Next start** and **Next launch** badges say when a change
@@ -2752,6 +2754,8 @@ you used, not a global setting. Choose a row to manage that harness. On a phone,
   other three, **Add account → Choose a folder…** opens the Mac picker. **Type a folder path…**
   accepts an **Account folder** and **Optional name**. Adding a folder doesn’t sign you in.
   Use **Sign in…** to start the chosen Claude Code or Codex tab or see the Antigravity steps.
+  Starting a tab requires an installed harness and a local session (not Files only) or a
+  selected local project when no session is open.
   **Used for new tabs** marks the global choice, even if another account is named Default.
   Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**, **Use for
   new tabs**, **Start a tab with this account**, **Reveal in Finder** or **Remove…**. Save or
@@ -2771,15 +2775,22 @@ you used, not a global setting. Choose a row to manage that harness. On a phone,
   default**, then **Last used** for accounts. **Harness** means the harness’s own setting or
   your shell’s account. Project launch options replace the global options, not the model or
   thinking fields. **Use default** beside a field clears just that choice; beside the row it
-  clears all choices for that harness in that project. **Undo** reverses a saved change.
-  If a chosen account is unavailable, **Choose account…** opens Project settings or **Use
-  default** clears the choice. If settings can’t be read, **Open settings** to investigate, or
-  **Use default for now** on the Mac to retry without changing the saved settings.
+  clears all choices for that harness in that project. **Undo** appears on the changed project’s
+  row and its Harnesses page. Project options that bypass permission prompts need approval
+  on your Mac before they’re saved. While editing a model or launch options in Settings, click
+  **Save** to apply the edit or **Cancel** (Esc) to discard it. Clicking outside won’t close it.
+  If a chosen account is unavailable, **Choose account…** opens settings for that project or
+  **Use default** clears the choice. If settings can’t be read, choose **Open settings** or
+  **Use default for now**. On the Mac, the launch dialog retries the same start, including
+  the checkout and launch options. The bell starts a fresh session in that project instead.
+  Neither changes the saved settings. **Reset project harness settings** on the Mac clears
+  harness choices for **all projects**. Undo that reset on the Harnesses overview.
 - **Instructions.** **Nothing extra**, **Add to shared** and **Replace shared** change the
   harness addition (`instructions_set`), not project files. Edit or create the file in place.
   Expand **What … receives** to see the order, or **Open Instructions** for the full stack.
 - **Tools.** Compare counts globally and in the current project. **Open in Tool library**
-  filters by harness. Plugins and MCP servers listed by a harness aren’t connection tests.
+  filters by harness. **Clear filters** also clears that selection. Plugins and MCP servers
+  listed by a harness aren’t connection tests.
   **Setup templates** manage tool choices. **Project settings → Instructions & tools** has
   the same files and switches as Project tools.
 - **Install & updates.** Review the command before **Copy command**, **Install** or **Update**.
@@ -3061,15 +3072,15 @@ notes takes over from Deckhand's. Your pi tab starts either way.
 
 **Claude Code.** Once Claude Code has a config folder (`~/.claude` or your `CLAUDE_CONFIG_DIR`):
 `settings.json`, `CLAUDE.md`, `keybindings.json`, and the folders `agents`, `skills`, `commands`,
-`output-styles`, `rules`. With that folder there, also **Skip permissions in new tabs** (for
+`output-styles`, `rules`. With that folder there, also **Skip permission prompts in new tabs** (for
 `--dangerously-skip-permissions`) with a warning line (see [Claude Code tabs](#claude-code-tabs)),
 and your [Claude accounts](#claude-accounts) with **Add Claude account…**; each account has its
-own files. Two switches for the USAGE section: **Show Claude usage (wraps your status line)** and
-**Check Claude usage in the background (starts claude briefly)** ([Usage](#usage)). The hooks
+own files. Two switches for the USAGE section: **Show plan usage in the status line** and
+**Check plan usage in the background** ([Usage](#usage)). The hooks
 bar's **Show settings** opens this card, scrolled into view and outlined a moment.
 
-**Plugins** and **MCP servers (user)** list what Claude Code has, by name only (with several
-accounts, each row names its account). Plugins come from `enabledPlugins` in `settings.json`,
+**Plugins · managed by Claude Code** and **MCP servers · managed by Claude Code** list what
+Claude Code has, by name only (with several accounts, each row names its account). Plugins come from `enabledPlugins` in `settings.json`,
 each marked enabled or disabled; turn one on or off with `/plugin` in Claude Code, and running
 Claude tabs then offer **Restart** (plugins load when Claude starts). The MCP servers are your
 user-scope ones (`claude mcp add --scope user`), each with its transport (stdio, http, sse);
@@ -4224,9 +4235,9 @@ the best 100 project matches as it searches. Open documents also appear. In an e
 
 On the Mac, type a machine name to connect, log in or remove it. For an online machine, **Open
 web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
-on that machine when supported. **Default flags…**,
-**Add a machine** and **Machines settings** jump
-to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
+on that machine when supported. The **Default flags…** actions include the harness name in the
+palette (for example, **Default Codex flags…**) and open **Launch options** on that page.
+**Add a machine** and **Machines settings** jump to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
 
 On desktop web, use the magnifying glass in The Bridge or ⌘K (Ctrl+K off the Mac).

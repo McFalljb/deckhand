@@ -307,7 +307,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
           <div class="uit-code-stack">
             {/* Mirror at the textarea's exact width. Only the textarea edits,
                 selects, handles IME and exposes its value to screen readers. */}
-            {painted && <div class={`uit-mirror${wrap ? " uit-wrap-lines" : ""}${tokens ? " uit-painted" : ""}`} ref={mirror} aria-hidden="true">
+            {painted && <div class={`uit-code-mirror${wrap ? " uit-wrap-lines" : ""}${tokens ? " uit-painted" : ""}`} ref={mirror} aria-hidden="true">
               {painted}
             </div>}
             <textarea

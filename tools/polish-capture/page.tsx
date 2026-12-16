@@ -104,6 +104,10 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
       const box = brand.getBoundingClientRect();
       if (box.top < 0 || box.bottom > innerHeight || !brand.closest('.uit-k-scroll').clientHeight) throw new Error('Welcome is unreachable');
     }
+    if (screen === 'ide-editor' && innerWidth > innerHeight) {
+      document.querySelector('.uit-code').scrollIntoView({block: 'center'});
+      await frame();
+    }
     if (screen === 'navigator') await click('Sessions');
     if (screen === 'session-tools') await click('Session tools');
     if (screen === 'questions') await click('1 question');
@@ -185,6 +189,11 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
   if (screen === 'ide-editor') {
     const fn = document.querySelector('.syn-function');
     check(fn?.textContent === 'resumeCart' && getComputedStyle(fn).color !== getComputedStyle(fn.parentElement).color, 'expected syntax colours');
+    const area = document.querySelector('.uit-code');
+    const box = area.getBoundingClientRect(), ink = document.querySelector('.syn-keyword').getBoundingClientRect();
+    const style = getComputedStyle(area);
+    check(Math.abs(ink.left - box.left - parseFloat(style.paddingLeft)) < 1 && Math.abs(ink.top - box.top - parseFloat(style.paddingTop)) < 5,
+      'syntax and editable text origins differ');
   }
   if (screen === 'ide-split') {
     const code = document.querySelector('.uit-code');

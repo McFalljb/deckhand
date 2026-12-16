@@ -25,6 +25,7 @@ import "core:time"
 // a project is its cwd, a session is pi's session id + cwd (+ session dir).
 
 Pi_Tab :: struct {
+	extra: []string, // explicit per-start arguments only, replayed on restore and restart
 	// pi's model as its bridge last reported it (pi.status): "provider/id" and the thinking level;
 	// "" = not reported (an older bridge, or none connected). Not saved.
 	model:    string,

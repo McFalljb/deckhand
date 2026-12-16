@@ -2167,7 +2167,9 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 	}
 	uv_u(b, `],"undo":{"change_id":`, cp.undo_change)
 	uv_s(b, `,"area":`, cp.undo_area)
-	strings.write_string(b, `},"harnesses":[`)
+	if cp.undo_area == "harnesses" do uv_u(b, `,"project_id":`, cp.undo_project)
+	uv_b(b, `},"project_harnesses_invalid":`, cp.project_harnesses_invalid)
+	strings.write_string(b, `,"harnesses":[`)
 	bases := uv_project_bases(s)
 	labels := make(map[u64]string, context.temp_allocator)
 	for &p in s.projects do if p.machine == 0 && p.group == .Projects do labels[p.id] = uv_project_label(&p, bases, paths)

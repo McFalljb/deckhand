@@ -1719,7 +1719,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	for h in ([]Harness{.Pi, .Claude, .Codex, .Copilot, .Agy}) {
 		harness_found[h] = .Yes
 		option := [Harness]string{.Pi = "--offline", .Claude = "--verbose", .Codex = "--no-alt-screen", .Agy = "--sandbox", .Copilot = "--no-auto-update"}
-		for c in ([]Set_Project_Harness{{pa, h, "model", "project-model"}, {pa, h, "thinking", "high"}, {pa, h, "flags", option[h]}}) {
+		for c in ([]Set_Project_Harness{{pa, h, "model", "project-model", ""}, {pa, h, "thinking", "high", ""}, {pa, h, "flags", option[h], ""}}) {
 			r := run_command(c, ui)
 			testing.expectf(t, r.ok, "%v %s: %s", h, c.field, r.error)
 		}
@@ -1733,7 +1733,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 			r := run_command(add, ui)
 			testing.expect(t, r.ok, r.error)
 			if h == .Codex do codex_login_set(.Signed_In, account)
-			r = run_command(Set_Project_Harness{pa, h, "account", "Second"}, ui)
+			r = run_command(Set_Project_Harness{pa, h, "account", "Second", ""}, ui)
 			testing.expect(t, r.ok, r.error)
 			remove: Command = Remove_Claude_Account{account = "Second", harness = h}
 			if h == .Agy do remove = Remove_Antigravity_Account{account = "Second"}
@@ -1802,7 +1802,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 			if account != "" && pid == pa {
 				testing.expectf(t, strings.contains(got, account), "%v did not receive the account", h)
 				other := claude_accounts(h)[0].label
-				change := run_command(Set_Project_Harness{pa, h, "account", other}, ui)
+				change := run_command(Set_Project_Harness{pa, h, "account", other, ""}, ui)
 				testing.expect(t, change.ok, change.error)
 			}
 			if pid == pa {
@@ -1813,13 +1813,16 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 						tab.status, tab.exit = .Not_Started, {}
 					}
 					model := fmt.tprintf("changed-%d", i)
-					testing.expect(t, run_command(Set_Project_Harness{pa, h, "model", model}, ui).ok)
+					testing.expect(t, run_command(Set_Project_Harness{pa, h, "model", model, ""}, ui).ok)
 					restarted := run_command(start, ui)
 					if !testing.expect(t, restarted.ok, restarted.error) do continue
 					testing.expect(t, tk_wait_exited(id))
 					file, err := os.read_entire_file(path, context.temp_allocator)
 					os.remove(path)
-					testing.expectf(t, err == nil && strings.contains(string(file), model) && strings.contains(string(file), option[h]), "%v step %d: current choices", h, i)
+					testing.expectf(t, err == nil && strings.contains(string(file), option[h]), "%v step %d: current options", h, i)
+					if h == .Pi {
+						testing.expect(t, !strings.contains(string(file), "--model") && !strings.contains(string(file), "--thinking"), "pi keeps its session's choices")
+					} else do testing.expectf(t, strings.contains(string(file), model), "%v step %d: current model", h, i)
 					if account != "" do testing.expectf(t, strings.contains(string(file), account), "%v step %d: account changed", h, i)
 				}
 			}
@@ -1855,7 +1858,9 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 					file := fmt.tprintf("%s/received", b)
 					args, err := os.read_entire_file(file, context.temp_allocator)
 					os.remove(file)
-					testing.expectf(t, strings.contains(string(args), "changed-2"), "%v step %d: wrong project model", h, i)
+					if h == .Pi {
+						testing.expect(t, strings.contains(string(args), option[h]) && !strings.contains(string(args), "--model") && !strings.contains(string(args), "--thinking"))
+					} else do testing.expectf(t, strings.contains(string(args), "changed-2"), "%v step %d: wrong project model", h, i)
 					testing.expectf(t, err == nil && strings.contains(string(args), "/keep-me/SKILL.md") && !strings.contains(string(args), "/drop-me/SKILL.md"), "%v step %d: wrong checkout", h, i)
 				}
 			}

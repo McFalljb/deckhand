@@ -73,6 +73,45 @@ rv_keyed :: proc(id: string) -> int {
 	return n
 }
 
+// New history tabs inherit project choices; restoring the same tab replays only its own model.
+@(test)
+project_harness_pi_restore :: proc(t: ^testing.T) {
+	context.allocator = rv_reset()
+	defer tk_reset()
+	data := tk_dir(t, "pi-restore")
+	tk_home(t, data)
+	ledger_reset(data)
+	defer ledger_reset()
+	tk_env_keep(t, "HOME")
+	tk_env(t, "DECKHAND_CMD", `printf '%s\n' "$@" > received`)
+	id := new_uuid()
+	dir, pid := rv_store_project(t, "pi-history", id)
+	for c in ([]Set_Project_Harness{{pid, .Pi, "model", "project-model", ""}, {pid, .Pi, "thinking", "high", ""}, {pid, .Pi, "flags", "--offline", ""}}) do testing.expect(t, run_command(c, RV_UI).ok)
+	file := fmt.tprintf("%s/received", dir)
+	history := run_command(Open_Session_Cmd{pid, id}, RV_UI)
+	if !testing.expect(t, history.ok && tk_wait_exited(find_session(history.created_id).tabs[0].id), history.error) do return
+	testing.expect(t, strings.contains(hx_read(file), "--session\n") && strings.contains(hx_read(file), "--model\nproject-model\n"))
+	start := run_command(New_Chat{project_id = pid, args = {"--model", "explicit-model"}}, RV_UI)
+	if !testing.expect(t, start.ok, start.error) do return
+	s := find_session(start.created_id)
+	if !testing.expect(t, tk_wait_exited(s.tabs[0].id)) do return
+	testing.expect(t, strings.contains(hx_read(file), "--model\nexplicit-model\n"))
+	os.remove(file)
+	s.session_file = fmt.tprintf("%s/2026-10-30T11-00-00-000Z_%s.jsonl", find_project(pid).dir, s.pi_session_id)
+	testing.expect(t, tk_write(s.session_file, fmt.tprintf(`{{"type":"session","version":3,"id":"%s","cwd":"%s"}}`+"\n", s.pi_session_id, dir)))
+	persist_init(data)
+	persist_save()
+	tk_reset()
+	persist_init(data)
+	persist_load()
+	if !testing.expect(t, persist.restored_clean && len(state.open_sessions) == 2) do return
+	restored := &state.open_sessions[1]
+	r := run_command(Focus_Session{session = restored.id}, RV_UI)
+	if !testing.expect(t, r.ok && tk_wait_exited(restored.tabs[0].id), r.error) do return
+	args := hx_read(file)
+	testing.expect(t, strings.contains(args, "--session\n") && strings.contains(args, "--model\nexplicit-model\n") && strings.contains(args, "--offline") && !strings.contains(args, "--thinking") && !strings.contains(args, "project-model"), args)
+}
+
 // A Claude tab cannot claim a pi session's id (a prompt-injected Claude reporting its own pi
 // session's id would make the pi row resume Claude); open_session finds the pi file first; a
 // history entry with a pi id (older data) is not a second row; two open Claude-only sessions
@@ -237,8 +276,11 @@ rv_history_checked_on_load :: proc(t: ^testing.T) {
 	testing.expect(t, r3 != nil && len(r3.title) <= CLAUDE_TITLE_MAX)
 }
 
+@(private = "file")
+launch_broadcast: string
+
 // An implicit start must not silently change identity. The recovery command
-// carries no argv/path, and only the Mac can use it, for that one failure.
+// carries argv/path only in the Mac reply, for that one failure.
 @(test)
 project_harness_launch_recovery :: proc(t: ^testing.T) {
 	context.allocator = rv_reset()
@@ -253,7 +295,7 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 	for name in ([]string{"DECKHAND_CMD", "DECKHAND_CLAUDE_CMD"}) do tk_env(t, name, `printf '%s\n' "$@" "$CLAUDE_CONFIG_DIR" > received`)
 	other := tk_dir(t, "launch-other")
 	testing.expect(t, run_command(Add_Claude_Account{dir = other, label = "Other", harness = .Claude}, RV_UI).ok)
-	set := Set_Project_Harness{pid, .Claude, "account", "Other"}
+	set := Set_Project_Harness{pid, .Claude, "account", "Other", ""}
 	testing.expect(t, run_command(set, RV_UI).ok)
 	os.remove_all(other)
 	claude_accounts_gen += 1
@@ -282,6 +324,11 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 	}
 	// Sidebar › New tab sends the session, not the project. Exactly one bell
 	// entry answers the start, even when the launch has a private retry.
+	old_event := window.test_event
+	defer window.test_event, launch_broadcast = old_event, ""
+	window.test_event = proc(e: Event) {
+		if _, ok := e.(Command_Event); ok do launch_broadcast = event_json(e)
+	}
 	before := len(state.notices.items)
 	tab := run_command(New_Claude_Tab{session = start.created_id, harness = .Claude}, RV_UI)
 	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
@@ -294,15 +341,33 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 		testing.expect_value(t, json_path(view, "items.0.harness"), "claude")
 		testing.expect(t, !strings.contains(view, `"retry"`))
 	}
+	broadcast := launch_broadcast
+	testing.expect(t, !strings.contains(broadcast, `"retry"`) && json_path(broadcast, "result.data.code") == "project_harness_unreadable")
+	testing.expect(t, strings.contains(command_json(retry, redact = true), `"use_default_for_now":true`))
 	testing.expect_value(t, json_path(tab.data, "retry.session"), fmt.tprint(start.created_id))
 	testing.expect_value(t, json_path(tab.data, "retry.type"), "new_claude_tab")
 	testing.expect_value(t, json_path(tab.data, "retry.use_default_for_now"), "true")
-	for caller in ([]Caller{RV_UI, {kind = .UI, web = true}}) {
+	testing.expect_value(t, json_path(tab.data, "retry.command.session"), fmt.tprint(start.created_id))
+	launch.cwd = fmt.tprintf("%s/sub", dir)
+	os.make_directory(launch.cwd)
+	for caller in ([]Caller{RV_UI, {kind = .UI, web = true}, {kind = .UI, hub = true}}) {
 		refused := run_command(launch, caller)
 		testing.expect(t, !refused.ok && json_path(refused.data, "code") == "project_harness_unreadable")
-		testing.expect_value(t, strings.contains(refused.data, `"retry"`), !caller.web)
-		testing.expect(t, !strings.contains(refused.data, "private-model") && !strings.contains(refused.data, dir))
+		testing.expect(t, !strings.contains(launch_broadcast, `"retry"`) && !strings.contains(launch_broadcast, "private-model"))
+		if caller.web || caller.hub {
+			testing.expect(t, !strings.contains(refused.data, `"retry"`) && !strings.contains(refused.data, "private-model") && !strings.contains(refused.data, dir))
+			continue
+		}
+		resend := launch
+		resend.use_default_for_now = true
+		testing.expect(t, strings.contains(refused.data, fmt.tprintf(`"command":%s`, command_wire_json(resend))))
+		again := run_command(resend, caller)
+		testing.expect(t, again.ok && tk_wait_exited(find_session(again.created_id).tabs[0].id))
+		testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/received", launch.cwd)), "private-model"))
+		resend.cwd = tk_dir(t, "outside")
+		testing.expect(t, !run_command(resend, caller).ok, "retry rechecks cwd")
 	}
+	launch.cwd = ""
 	launch.account = claude_accounts(.Claude)[0].label
 	for cmd in ([]Command{retry, launch, New_Chat{project_id = pid}}) {
 		res := run_command(cmd, RV_UI)
@@ -311,5 +376,28 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 		if command_type(cmd) == "new_claude_session" do testing.expect(t, strings.contains(hx_read(file), cmd.(New_Claude_Session).account == "" ? "global-model" : "private-model"))
 	}
 	testing.expect(t, !run_command(New_Claude_Session{project_id = pid, harness = .Claude}, RV_UI).ok)
+	testing.expect_value(t, hx_read(path), "{")
+	cp := ui_control_plane_gather(atlas = false, settings = false)
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		text, _ := ui_view_json(&state, "settings", scope, &cp)
+		testing.expect_value(t, json_path(text, "project_harnesses_invalid"), "true")
+		testing.expect(t, !strings.contains(text, path) && !strings.contains(text, "cannot read project harness settings"))
+	}
+	reset, why := parse_command(`{"type":"reset_project_harnesses"}`, context.temp_allocator)
+	if !testing.expect_value(t, why, "") do return
+	for caller in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Mod}, RV_SCRIPT, RV_CONTROL, {kind = .Internal}}) {
+		testing.expect(t, !run_command(reset, caller).ok && hx_read(path) == "{")
+	}
+	fixed := run_command(reset, RV_UI)
+	if !testing.expect(t, fixed.ok && json_path(hx_read(path), "v") == "1", fixed.error) do return
+	cp = ui_control_plane_gather(atlas = false, settings = false)
+	text, _ := ui_view_json(&state, "settings", {}, &cp)
+	testing.expect_value(t, json_path(text, "project_harnesses_invalid"), "false")
+	testing.expect_value(t, json_path(text, "undo.area"), "harnesses")
+	testing.expect_value(t, json_path(text, "undo.project_id"), "0")
+	testing.expect_value(t, json_path(text, "undo.change_id"), json_path(fixed.data, "change_id"))
+	started := run_command(New_Claude_Session{project_id = pid, harness = .Claude}, RV_UI)
+	testing.expect(t, started.ok && tk_wait_exited(find_session(started.created_id).tabs[0].id))
+	testing.expect(t, run_command(Ledger_Undo{change_id = cp.undo_change}, RV_UI).ok)
 	testing.expect_value(t, hx_read(path), "{")
 }

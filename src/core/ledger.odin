@@ -3108,6 +3108,14 @@ ledger_file_restore :: proc(m: Ledger_Member, phase: Ledger_Phase, bdfd: posix.F
 	defer posix.close(bak)
 	bst: posix.stat_t
 	if posix.fstat(bak, &bst) != .OK || ledger_is_cred_inode(u64(bst.st_dev), u64(bst.st_ino), credential_ids()) do return "invalid or credential backup"
+	if preview && phase == .Available && e.id == PROJECT_HARNESS_LEDGER {
+		// Validate the very bytes covered by the ledger hash, before publishing a restore.
+		if !posix.S_ISREG(bst.st_mode) || bst.st_size < 0 || i64(bst.st_size) > LEDGER_BACKUP_MAX do return "invalid restore file"
+		data := make([]u8, int(bst.st_size), context.temp_allocator)
+		if int(posix.pread(bak, raw_data(data), len(data), 0)) != len(data) do return "cannot read project settings backup"
+		if ledger_payload_hash(LEDGER_FILE_DOMAIN, string(data), context.temp_allocator) != after do return "backup snapshot hash mismatch"
+		return project_harness_undo_refusal(string(data))
+	}
 	if preview || t.digest == after {
 		digest, err := ledger_restore_hash(bak, bst, LEDGER_BACKUP_MAX)
 		if err != "" do return err
@@ -3270,7 +3278,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 		if single {
 			if c.change_id != 0 ? e.change_id != c.change_id : e.id != c.id do continue
 		} else {
-			if seen[e.id] do continue
+			if e.id == PROJECT_HARNESS_LEDGER || seen[e.id] do continue
 			ch := ledger_change_for(&d, e.change_id)
 			if ch != nil && (!ch.undoable || ch.ts < c.since_ts) do continue
 			if ch == nil && (e.ts < c.since_ts || (ledger_group_for(&d, e.change_id) == nil && e.prev_snapshot_path == "" && e.status != .Out_Of_Band)) do continue

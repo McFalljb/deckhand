@@ -2,10 +2,10 @@ New_Claude_Session.zero	log	{"type":"new_claude_session","project_id":0}
 New_Claude_Session.zero	var	{"new_claude_session":{"project_id":0,"cwd":"","args":[],"account":"","harness":"pi","launch_revision":"","use_default_for_now":false}}
 New_Claude_Session.zero	dump	New_Claude_Session{project_id=0, cwd="", args=nil, account="", harness=.Pi, launch_revision="", use_default_for_now=false}
 New_Claude_Session.zero	p.wire	ok New_Claude_Session{project_id=0, cwd="", args=nil, account="", harness=.Claude, launch_revision="", use_default_for_now=false}
-New_Claude_Session.a	log	{"type":"new_claude_session","project_id":4,"account":"s8 \"q\\\" \n\t ✓","cwd":"s4 \"q\\\" \n\t ✓","argc":2}
+New_Claude_Session.a	log	{"type":"new_claude_session","project_id":4,"account":"s8 \"q\\\" \n\t ✓","cwd":"s4 \"q\\\" \n\t ✓","argc":2,"use_default_for_now":true}
 New_Claude_Session.a	wire	{"type":"new_claude_session","project_id":4,"cwd":"s4 \"q\\\" \n\t ✓","args":["s6 \"q\\\" \n\t ✓","s7 \"q\\\" \n\t ✓"],"account":"s8 \"q\\\" \n\t ✓","launch_revision":"s11 \"q\\\" \n\t ✓","use_default_for_now":true}
 New_Claude_Session.a	var	{"new_claude_session":{"project_id":4,"cwd":"s4 \"q\\\" \n\t ✓","args":["s6 \"q\\\" \n\t ✓","s7 \"q\\\" \n\t ✓"],"account":"s8 \"q\\\" \n\t ✓","harness":"claude","launch_revision":"s11 \"q\\\" \n\t ✓","use_default_for_now":true}}
-New_Claude_Session.a	p.log	ok New_Claude_Session{project_id=4, cwd="s4 \"q\\\" \n\t ✓", args=nil, account="s8 \"q\\\" \n\t ✓", harness=.Claude, launch_revision="", use_default_for_now=false}
+New_Claude_Session.a	p.log	ok New_Claude_Session{project_id=4, cwd="s4 \"q\\\" \n\t ✓", args=nil, account="s8 \"q\\\" \n\t ✓", harness=.Claude, launch_revision="", use_default_for_now=true}
 New_Claude_Session.b	log	{"type":"new_claude_session","project_id":5000000003,"harness":"copilot","account":"subagent","cwd":"user:pw@bare4.example/x","argc":1}
 New_Claude_Session.b	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot","launch_revision":"shell sh10: run it"}
 New_Claude_Session.b	var	{"new_claude_session":{"project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot","launch_revision":"shell sh10: run it","use_default_for_now":false}}
@@ -4345,19 +4345,28 @@ Set_Harness_Model.c	wire	{"type":"set_harness_model","harness":"copilot","model"
 Set_Harness_Model.c	var	{"set_harness_model":{"harness":"copilot","model":"https://user:pass@host1310.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1310#frag","thinking":"https://user:pass@host1311.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1311#frag"}}
 Set_Harness_Model.c	p.log	ok Set_Harness_Model{harness=.Copilot, model="<redacted 119 bytes>", thinking="<redacted 119 bytes>"}
 Set_Project_Harness.zero	log	{"type":"set_project_harness","project_id":0,"harness":"pi","field":""}
-Set_Project_Harness.zero	var	{"set_project_harness":{"project_id":0,"harness":"pi","field":"","value":""}}
-Set_Project_Harness.a	log	{"type":"set_project_harness","project_id":12,"harness":"claude","field":"s1314 \"q\\\" \n\t ✓","value":"<redacted 17 bytes>"}
-Set_Project_Harness.a	wire	{"type":"set_project_harness","project_id":12,"harness":"claude","field":"s1314 \"q\\\" \n\t ✓","value":"s1315 \"q\\\" \n\t ✓"}
-Set_Project_Harness.a	var	{"set_project_harness":{"project_id":12,"harness":"claude","field":"s1314 \"q\\\" \n\t ✓","value":"s1315 \"q\\\" \n\t ✓"}}
-Set_Project_Harness.a	p.log	ok Set_Project_Harness{project_id=12, harness=.Claude, field="s1314 \"q\\\" \n\t ✓", value="<redacted 17 bytes>"}
-Set_Project_Harness.b	log	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"user:pw@bare1314.example/x","value":"<redacted 20 bytes>"}
-Set_Project_Harness.b	wire	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"user:pw@bare1314.example/x","value":"shell sh1315: run it"}
-Set_Project_Harness.b	var	{"set_project_harness":{"project_id":5000001311,"harness":"copilot","field":"user:pw@bare1314.example/x","value":"shell sh1315: run it"}}
-Set_Project_Harness.b	p.log	ok Set_Project_Harness{project_id=5000001311, harness=.Copilot, field="user:pw@bare1314.example/x", value="<redacted 20 bytes>"}
-Set_Project_Harness.c	log	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","value":"<redacted 119 bytes>"}
-Set_Project_Harness.c	wire	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","value":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag"}
-Set_Project_Harness.c	var	{"set_project_harness":{"project_id":5000001311,"harness":"copilot","field":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","value":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag"}}
-Set_Project_Harness.c	p.log	ok Set_Project_Harness{project_id=5000001311, harness=.Copilot, field="https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag", value="<redacted 119 bytes>"}
+Set_Project_Harness.zero	var	{"set_project_harness":{"project_id":0,"harness":"pi","field":"","value":"","confirm":""}}
+Set_Project_Harness.a	log	{"type":"set_project_harness","project_id":12,"harness":"claude","field":"s1314 \"q\\\" \n\t ✓","value":"<redacted 17 bytes>","confirm":"s1316 \"q\\\" \n\t ✓"}
+Set_Project_Harness.a	red	{"type":"set_project_harness","project_id":12,"harness":"claude","field":"s1314 \"q\\\" \n\t ✓","value":"<redacted 17 bytes>","confirm":"<redacted>"}
+Set_Project_Harness.a	wire	{"type":"set_project_harness","project_id":12,"harness":"claude","field":"s1314 \"q\\\" \n\t ✓","value":"s1315 \"q\\\" \n\t ✓","confirm":"s1316 \"q\\\" \n\t ✓"}
+Set_Project_Harness.a	var	{"set_project_harness":{"project_id":12,"harness":"claude","field":"s1314 \"q\\\" \n\t ✓","value":"s1315 \"q\\\" \n\t ✓","confirm":"s1316 \"q\\\" \n\t ✓"}}
+Set_Project_Harness.a	p.log	ok Set_Project_Harness{project_id=12, harness=.Claude, field="s1314 \"q\\\" \n\t ✓", value="<redacted 17 bytes>", confirm="s1316 \"q\\\" \n\t ✓"}
+Set_Project_Harness.b	log	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"user:pw@bare1314.example/x","value":"<redacted 20 bytes>","confirm":"https://user:pw@host1316.example/p?q=1#f"}
+Set_Project_Harness.b	red	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"user:pw@bare1314.example/x","value":"<redacted 20 bytes>","confirm":"<redacted>"}
+Set_Project_Harness.b	wire	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"user:pw@bare1314.example/x","value":"shell sh1315: run it","confirm":"https://user:pw@host1316.example/p?q=1#f"}
+Set_Project_Harness.b	var	{"set_project_harness":{"project_id":5000001311,"harness":"copilot","field":"user:pw@bare1314.example/x","value":"shell sh1315: run it","confirm":"https://user:pw@host1316.example/p?q=1#f"}}
+Set_Project_Harness.b	p.log	ok Set_Project_Harness{project_id=5000001311, harness=.Copilot, field="user:pw@bare1314.example/x", value="<redacted 20 bytes>", confirm="https://user:pw@host1316.example/p?q=1#f"}
+Set_Project_Harness.c	log	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","value":"<redacted 119 bytes>","confirm":"https://user:pass@host1316.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1316#frag"}
+Set_Project_Harness.c	red	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","value":"<redacted 119 bytes>","confirm":"<redacted>"}
+Set_Project_Harness.c	wire	{"type":"set_project_harness","project_id":5000001311,"harness":"copilot","field":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","value":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag","confirm":"https://user:pass@host1316.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1316#frag"}
+Set_Project_Harness.c	var	{"set_project_harness":{"project_id":5000001311,"harness":"copilot","field":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","value":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag","confirm":"https://user:pass@host1316.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1316#frag"}}
+Set_Project_Harness.c	p.log	ok Set_Project_Harness{project_id=5000001311, harness=.Copilot, field="https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag", value="<redacted 119 bytes>", confirm="https://user:pass@host1316.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1316#frag"}
+Reset_Project_Harnesses.zero	log	{"type":"reset_project_harnesses"}
+Reset_Project_Harnesses.zero	var	{"reset_project_harnesses":{}}
+Reset_Project_Harnesses.a	log	{"type":"reset_project_harnesses"}
+Reset_Project_Harnesses.a	var	{"reset_project_harnesses":{}}
+Reset_Project_Harnesses.b	log	{"type":"reset_project_harnesses"}
+Reset_Project_Harnesses.b	var	{"reset_project_harnesses":{}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	0b05d19f01826996 21
@@ -4468,7 +4477,8 @@ set_pi_extension	parse.digest	e6b7baf7cc8fd425 31
 set_claude_default_flags	parse.digest	a908009b0f9a5529 31
 set_harness_flags	parse.digest	e0dc1c65f3aac3ae 31
 set_harness_model	parse.digest	934966ce6d972f9e 41
-set_project_harness	parse.digest	c43211bdf92e5a3e 51
+set_project_harness	parse.digest	cb66279b4f2d9f26 61
+reset_project_harnesses	parse.digest	e7170369c4ebcfcf 11
 set_confirm_policy	parse.digest	1ced7ff92dd2f21f 41
 set_close_confirm	parse.digest	1a41f8f00ccab742 31
 pi.session	parse.digest	3c393f18c8e06939 51

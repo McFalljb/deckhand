@@ -81,6 +81,8 @@ web_view_section :: proc(t: ^testing.T) {
 	state = State{}
 }
 
+project_harness_loads: int
+
 // The New session picker's choices a browser gets ("web".new): the native picker's
 // (new_session_choices) per machine and kind of project, one row per harness, the last used first;
 // a change of what is installed computes the section again.
@@ -144,6 +146,12 @@ web_view_new_choices_section :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.settings.last_harness, Harness.Codex)
 	web_note_harness(New_Chat{project_id = 1}, {kind = .UI, web = true})
 	testing.expect_value(t, state.settings.last_harness, Harness.Pi)
+	// One snapshot supplies both the cache key and all the picker's project rows.
+	testing.expect(t, run_command(Add_Claude_Account{dir = tk_dir(t, "web-other"), label = "Work", harness = .Claude}, {kind = .UI}).ok)
+	for i in 1..=5 do append(&state.projects, Project{id = u64(i), cwd = tk_dir(t, "web-project")})
+	before := project_harness_loads
+	_ = new_of()
+	testing.expect_value(t, project_harness_loads - before, 1)
 }
 
 // A browser's status strip ("webbars": tab_bars.odin): the native bars' text per tab, with only the

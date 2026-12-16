@@ -148,7 +148,7 @@ agy_args_check :: proc(args: []string) -> string {
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
 		if a == "" || len(a) > 1024 || strings.contains_any(a, "\x00\r\n") do return "an extra flag is empty, too long or has a line break"
-		if !strings.has_prefix(a, "-") do return fmt.tprintf("%q is not a flag (agy would take a word for a subcommand or a prompt)", a)
+		if !strings.has_prefix(a, "-") do return fmt.tprintf("%s is not a flag (agy would take a word for a subcommand or a prompt)", flag_shown(a))
 		name, _, val := strings.partition(a, "=")
 		has_val := strings.contains(a, "=")
 		for r in AGY_FLAGS_REFUSED do if name == r[0] do return fmt.tprintf("%s is refused: %s", r[0], r[1])
@@ -167,7 +167,7 @@ agy_args_check :: proc(args: []string) -> string {
 				return fmt.tprintf("%s is a switch: give it alone (or =true, =false)", name)
 			}
 		}
-		if !known do return fmt.tprintf("%s is not a flag Deckhand passes to agy (allowed: --model, --effort, --mode, --add-dir, --agent, --dangerously-skip-permissions, --sandbox)", name)
+		if !known do return fmt.tprintf("%s is not a flag Deckhand passes to agy (allowed: --model, --effort, --mode, --add-dir, --agent, --dangerously-skip-permissions, --sandbox)", flag_shown(a))
 	}
 	return ""
 }

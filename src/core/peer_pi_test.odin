@@ -904,7 +904,7 @@ peer_pi_project_harness :: proc(t: ^testing.T) {
 	os.make_directory(sub)
 	ui := Caller{kind = .UI}
 	testing.expect(t, run_command(Set_Harness_Flags{harness = .Pi, flags = "--verbose"}, ui).ok)
-	for c in ([]Set_Project_Harness{{pid, .Pi, "model", "project-model"}, {pid, .Pi, "thinking", "high"}, {pid, .Pi, "flags", "--offline"}}) {
+	for c in ([]Set_Project_Harness{{pid, .Pi, "model", "project-model", ""}, {pid, .Pi, "thinking", "high", ""}, {pid, .Pi, "flags", "--offline", ""}}) {
 		r := run_command(c, ui)
 		testing.expect(t, r.ok, r.error)
 	}

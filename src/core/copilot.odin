@@ -138,7 +138,7 @@ copilot_args_check :: proc(args: []string) -> string {
 	}
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
-		if !strings.has_prefix(a, "-") do return fmt.tprintf("%q is not a flag (copilot would take a word for a subcommand or a prompt)", a)
+		if !strings.has_prefix(a, "-") do return fmt.tprintf("%s is not a flag (copilot would take a word for a subcommand or a prompt)", flag_shown(a))
 		name, _, val := strings.partition(a, "=")
 		has_val := strings.contains(a, "=")
 		for r in COPILOT_FLAGS_REFUSED do if name == r[0] do return fmt.tprintf("%s is refused: %s", r[0], r[1])
@@ -157,7 +157,7 @@ copilot_args_check :: proc(args: []string) -> string {
 				return fmt.tprintf("%s is a switch: give it alone", name)
 			}
 		}
-		if !known do return fmt.tprintf("%s is not a flag Deckhand passes to copilot (allowed: --model, --effort, --reasoning-effort, --agent, --add-dir, --allow-all, --yolo, --allow-tool, --deny-tool, --allow-url, --deny-url, --sandbox, --no-sandbox, --no-auto-update)", name)
+		if !known do return fmt.tprintf("%s is not a flag Deckhand passes to copilot (allowed: --model, --effort, --reasoning-effort, --agent, --add-dir, --allow-all, --yolo, --allow-tool, --deny-tool, --allow-url, --deny-url, --sandbox, --no-sandbox, --no-auto-update)", flag_shown(a))
 	}
 	return ""
 }

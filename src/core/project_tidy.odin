@@ -144,14 +144,17 @@ project_forgettable :: proc(p: Project) -> bool {
 // folder is missing (projects_drop_forgotten).
 projects_forget_missing :: proc(cwds: []string) -> (Result, bool) {
 	removed := 0
+	forgotten := make(map[string]bool, context.temp_allocator)
 	for i := len(state.projects) - 1; i >= 0; i -= 1 {
 		p := state.projects[i]
 		if !project_forgettable(p) do continue
 		if len(cwds) > 0 && !slice.contains(cwds, p.cwd) do continue
 		if forgotten_index(p.cwd) < 0 do append(&state.settings.forgotten_projects, Forgotten_Project{cwd = strings.clone(p.cwd), name = strings.clone(p.name), by_hand = p.by_hand, added = p.added})
+		forgotten[p.cwd] = true
 		ordered_remove(&state.projects, i)
 		removed += 1
 	}
+	if removed > 0 do project_harness_forget(forgotten)
 	if removed > 0 && find_project(state.selected_project) == nil {
 		// the selected one went: the first project's sessions instead (as apply_scan)
 		state.selected_project = 0

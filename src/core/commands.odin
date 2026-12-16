@@ -1021,6 +1021,7 @@ Command :: union {
 	Prompt_Create,
 	Set_Harness_Model,
 	Set_Project_Harness,
+	Reset_Project_Harnesses,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1147,6 +1148,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	confirmation_consumed = 0
 	defer confirmation_consumed = outer_consumed
 	// the gate: a job run's connection, not for jobs nor after its run (jobs_control.odin); then who may
+	private_data: string
 	why := job_caller_refusal(caller, cmd)
 	if why == "" && !caller_may(caller, cmd) do why = "not allowed for this caller"
 	if why == "" && viewport_stale(cmd, caller) do why = "the view changed"
@@ -1155,7 +1157,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	}
 	if why != "" {
 		r = fail(why)
-	} else if refused, posted := project_launch_refusal(cmd, caller); refused.error != "" {
+	} else if refused, posted := project_launch_refusal(cmd, caller, &private_data); refused.error != "" {
 		r, changed = refused, posted
 	} else if mr, routed := machine_route(cmd, caller, request_id); routed {
 		r = mr // another machine's session, tab or project: run there, or refused (machine_route.odin)
@@ -1191,6 +1193,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 		}
 	}
 	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
+	if private_data != "" do r.data = private_data // launch retry: only in the caller's reply
 	return r
 }
 
@@ -1300,7 +1303,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
 	#partial switch _ in cmd {
-	case Search_Chats:
+	case Search_Chats, Reset_Project_Harnesses:
 		return caller.kind == .UI && !caller_from_hub(caller)
 	case Open_Workspace, Forget_Workspace:
 		return fs_user_here(caller)
@@ -2202,7 +2205,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Harness_Model:
 		return harness_model_apply(c)
 	case Set_Project_Harness:
-		return project_harness_apply(c)
+		return project_harness_apply(c, caller)
+	case Reset_Project_Harnesses:
+		return project_harness_reset()
 	case Set_Harness_Flags:
 		return harness_flags_apply(c) // harness_flags.odin
 	case Set_Agent_Name:
@@ -3171,6 +3176,9 @@ same_target :: proc(a, b: Command) -> bool {
 		y, ok := b.(Quit)
 		ok = ok && x.stop_sessions == y.stop_sessions
 		return ok
+	case Set_Project_Harness:
+		y, ok := b.(Set_Project_Harness)
+		return ok && x.project_id == y.project_id && x.harness == y.harness && x.field == y.field && x.value == y.value
 	case Set_Claude_Default_Flags:
 		y, ok := b.(Set_Claude_Default_Flags)
 		return ok && x.skip_permissions == y.skip_permissions && x.harness == y.harness
@@ -3642,7 +3650,7 @@ start_restored_tabs :: proc(s: ^Open_Session, claude := false, allow_home_pi := 
 					agent_started = time.tick_now()
 				}
 			} else {
-				ok = start_pi(t, &tab, s.pi_session_id, s.session_file, s.session_dir, s.cwd, socket_pi_env({kind = .Panel, tab_id = tab.id}), project_id = s.project_id)
+				ok = start_pi(t, &tab, s.pi_session_id, s.session_file, s.session_dir, s.cwd, socket_pi_env({kind = .Panel, tab_id = tab.id}), tab.kind.(Pi_Tab).extra, project_id = s.project_id, restarting = true)
 			}
 			if !ok do socket_forget_tab(tab.id)
 		case Shell_Tab:
@@ -3733,6 +3741,7 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 		drop_term(tab.id)
 		return fail("could not start pi"), false
 	}
+	if len(extra) > 0 do tab.kind = Pi_Tab{extra = clone_strings(extra)}
 	s := Open_Session {
 		id                         = new_id(),
 		pi_session_id              = strings.clone(pi_session_id),
@@ -3902,7 +3911,7 @@ EXPECT_CWD_SH :: `if [ -n "${DECKHAND_EXPECT_CWD:-}" ] || [ -n "${DECKHAND_EXPEC
 
 // atlas: Atlas's start (its desk skill, through the same folder as its -e).
 @(private = "file")
-start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false, project_id: u64 = 0, defaults := false) -> bool {
+start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false, project_id: u64 = 0, defaults := false, restarting := false) -> bool {
 	argv: [dynamic]string
 	// A login shell finds pi on the user's PATH (from Finder or the Dock, PATH
 	// is the interactive shell's: login_env.odin). DECKHAND_CMD replaces pi (benchmarks: e.g.
@@ -3976,7 +3985,9 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 		append(&argv, ..extra) // agent_extra_args
 		append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill
 	} else {
-		append(&argv, ..harness_with_defaults(.Pi, extra, project_harness_for(tools.workspace, .Pi, t), defaults))
+		choice := project_harness_for(tools.workspace, .Pi, t)
+		if restarting do choice.model, choice.thinking = "", ""
+		append(&argv, ..harness_with_defaults(.Pi, extra, choice, defaults))
 	}
 	ok := term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}, no_fallback = no_fallback, expect_dev = expect_dev, expect_ino = expect_ino) // + PI_KIT_NOTES_DIR (folders.odin)
 	if ok && len(integration) != 0 do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab.id)

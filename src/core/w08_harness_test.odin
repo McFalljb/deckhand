@@ -1003,7 +1003,7 @@ project_harness_settings :: proc(t: ^testing.T) {
 	testing.expectf(t, r.ok && cid > 0, "no undo id: %s %s", r.error, r.data)
 	path := fmt.tprintf("%s/project-harnesses.json", e.data_root)
 	before := w8_read(path)
-	for invalid in ([]Set_Project_Harness{{43, .Pi, "flags", "--model nested"}, {43, .Pi, "flags", "--session stolen"}, {43, .Pi, "account", "Work"}, {43, .Claude, "account", "unknown"}, {43, .Pi, "thinking", "not-a-level"}, {0, .Pi, "model", "other"}}) {
+	for invalid in ([]Set_Project_Harness{{43, .Pi, "flags", "--model nested", ""}, {43, .Pi, "flags", "--session stolen", ""}, {43, .Pi, "account", "Work", ""}, {43, .Claude, "account", "unknown", ""}, {43, .Pi, "thinking", "not-a-level", ""}, {0, .Pi, "model", "other", ""}}) {
 		testing.expect(t, !run_command(invalid, ui).ok)
 		testing.expect_value(t, w8_read(path), before)
 	}
@@ -1020,21 +1020,25 @@ project_harness_settings :: proc(t: ^testing.T) {
 			text, _ := ui_view_json(&state, "settings", {web = browser}, &cp)
 			testing.expect_value(t, json_path(text, "undo.change_id"), undo ? "0" : fmt.tprint(cid))
 			testing.expect_value(t, json_path(text, "undo.area"), undo ? "" : "harnesses")
+			if !undo do testing.expect_value(t, json_path(text, "undo.project_id"), "43")
 			testing.expect_value(t, strings.count(text, `"model_source":"project"`), undo ? 0 : 1)
 			testing.expect_value(t, strings.contains(text, "private-model"), !browser && !undo)
 		}
 	}
 	testing.expect(t, run_command(Set_Harness_Flags{.Pi, "--offline --model global:low"}, ui).ok)
-	for c in ([]Set_Project_Harness{{43, .Pi, "flags", "--provider private-provider"}, {43, .Pi, "thinking", "high"}}) do testing.expect(t, run_command(c, ui).ok)
+	for c in ([]Set_Project_Harness{{43, .Pi, "flags", "--provider private-provider", ""}, {43, .Pi, "thinking", "high", ""}}) do testing.expect(t, run_command(c, ui).ok)
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		cp := ui_control_plane_gather(atlas = false, settings = false)
 		text, _ := ui_view_json(&state, "settings", scope, &cp)
 		testing.expect_value(t, strings.contains(text, "private-provider"), !scope.web && !scope.hub)
 		testing.expect_value(t, strings.count(text, `"flags_source":"project"`), 1)
 	}
+	saved := w8_read(path)
+	bulk := run_command(Ledger_Undo{since_ts = 1}, ui)
+	testing.expect(t, bulk.ok && w8_read(path) == saved, bulk.data)
 	for step in 0..<3 {
-		if step == 1 do testing.expect(t, run_command(Set_Project_Harness{43, .Pi, "thinking", ""}, ui).ok)
-		if step == 2 do testing.expect(t, run_command(Set_Project_Harness{43, .Pi, "all", ""}, ui).ok)
+		if step == 1 do testing.expect(t, run_command(Set_Project_Harness{43, .Pi, "thinking", "", ""}, ui).ok)
+		if step == 2 do testing.expect(t, run_command(Set_Project_Harness{43, .Pi, "all", "", ""}, ui).ok)
 		args := harness_with_defaults(.Pi, nil, project_harness_for(e.proj_b, .Pi))
 		_, model, level := harness_flag_summary(.Pi, args)
 		testing.expect_value(t, model, "global")
@@ -1068,5 +1072,81 @@ harness_model_round_trip :: proc(t: ^testing.T) {
 			testing.expect_value(t, level, thinking)
 			testing.expect(t, strings.contains(flags_join(args), other[h]))
 		}
+	}
+}
+
+@(test)
+project_harness_account_lifetime :: proc(t: ^testing.T) {
+	e := w8_begin(t, "project-harness-accounts")
+	tk_env(t, "HOME", e.home_dir)
+	tk_env(t, "PATH", "/usr/bin:/bin")
+	ui := Caller{kind = .UI}
+	path := fmt.tprintf("%s/project-harnesses.json", e.data_root)
+	for h in ([]Harness{.Codex, .Agy}) {
+		other := tk_dir(t, "other-account")
+		add: Command = Add_Claude_Account{dir = other, label = "Work", harness = h}
+		if h == .Agy do add = Add_Antigravity_Account{dir = other, label = "Work"}
+		if !testing.expect(t, run_command(add, ui).ok) do continue
+		testing.expect(t, run_command(Set_Project_Harness{43, h, "account", "Work", ""}, ui).ok)
+		os.remove_all(other)
+		claude_accounts_gen += 1
+		agy_accounts_gen += 1
+		r := run_command(New_Claude_Session{project_id = 43, harness = h}, ui)
+		testing.expectf(t, !r.ok && json_path(r.data, "code") == "project_account_unavailable" && len(state.open_sessions) == 0, "%v: %s", h, r.error)
+	}
+	add := Add_Claude_Account{dir = tk_dir(t, "claude-other"), label = "Work", harness = .Claude}
+	set := Set_Project_Harness{44, .Claude, "account", "Work", ""}
+	remove := Remove_Claude_Account{account = "Work", harness = .Claude}
+	testing.expect(t, run_command(add, ui).ok && run_command(set, ui).ok)
+	clear := run_command(Set_Project_Harness{44, .Claude, "account", "", ""}, ui)
+	cid := u64(w8_num(w8_obj(t, clear), "change_id"))
+	testing.expect(t, run_command(remove, ui).ok)
+	saved := w8_read(path)
+	testing.expect(t, !run_command(Ledger_Undo{change_id = cid}, ui).ok && w8_read(path) == saved, "undo cannot resurrect a removed account")
+	testing.expect(t, run_command(add, ui).ok && run_command(Ledger_Undo{change_id = cid}, ui).ok)
+	testing.expect_value(t, project_harness_for(e.proj_c, .Claude).account, add.dir)
+	p := find_project(44)
+	p.group = .Chats
+	testing.expect_value(t, project_harness_removal_refusal(.Claude, add.dir), "")
+	p.group = .Projects
+	os.remove_all(e.proj_c)
+	testing.expect(t, run_command(Projects_Forget_Missing{cwds = {e.proj_c}}, ui).ok && find_project(44) == nil)
+	testing.expect(t, !strings.contains(w8_read(path), e.proj_c) && strings.contains(w8_read(path), e.proj_b))
+	r := run_command(remove, ui)
+	testing.expect(t, r.ok, r.error)
+}
+
+@(test)
+project_harness_bypass_confirmation :: proc(t: ^testing.T) {
+	e := w8_begin(t, "project-harness-bypass")
+	ui := Caller{kind = .UI}
+	path := fmt.tprintf("%s/project-harnesses.json", e.data_root)
+	for c in ([]Set_Project_Harness{
+		{43, .Claude, "flags", "--dangerously-skip-permissions", ""},
+		{43, .Claude, "flags", "--permission-mode bypassPermissions", ""},
+		{43, .Claude, "flags", "--permission-mode=bypassPermissions", ""},
+		{43, .Codex, "flags", "--dangerously-bypass-approvals-and-sandbox", ""},
+		{43, .Copilot, "flags", "--yolo", ""}, {43, .Copilot, "flags", "--allow-all", ""},
+		{43, .Agy, "flags", "--dangerously-skip-permissions", ""},
+		{43, .Agy, "flags", "--dangerously-skip-permissions=true", ""},
+	}) {
+		before := w8_read(path)
+		r := run_command(c, ui)
+		if !testing.expectf(t, !r.ok && r.error == "needs_confirmation" && r.confirm_token != "" && len(state.pending_confirmations) == 1 && w8_read(path) == before, "%s: %s", c.value, r.error) do continue
+		if c.harness == .Claude do testing.expect_value(t, r.confirm_summary, CLAUDE_SKIP_CONFIRM)
+		altered := c
+		altered.confirm = r.confirm_token
+		altered.value = fmt.tprintf("%s %s", c.value, c.value)
+		testing.expect(t, !run_command(altered, ui).ok && w8_read(path) == before)
+		for pid in ([]int{44, 43}) {
+			cmd, why := parse_command(fmt.tprintf(`{{"type":"set_project_harness","project_id":%d,"harness":%q,"field":"flags","value":%q,"confirm":%q}}`, pid, enum_wire_name(c.harness), c.value, r.confirm_token), context.temp_allocator)
+			testing.expect_value(t, why, "")
+			testing.expect(t, !run_command(cmd, {kind = .UI, web = true}).ok)
+			testing.expect_value(t, run_command(cmd, ui).ok, pid == 43)
+			if pid != 43 do testing.expect_value(t, w8_read(path), before)
+		}
+		choice := project_harness_for(e.proj_b, c.harness)
+		testing.expect(t, choice.flags == c.value && len(state.pending_confirmations) == 0)
+		testing.expect_value(t, len(harness_with_defaults(c.harness, nil, choice, false)), 0)
 	}
 }

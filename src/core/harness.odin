@@ -369,7 +369,7 @@ harness_of :: proc(cmd: Command) -> (h: Harness, ok: bool) {
 // The rows for a new session in p (in cwd, a checkout of it; "" = its folder): one per installed
 // harness, Claude Code once per account while there are several (the one this project would use
 // first), the last used harness first, numbered 1-9 (temp).
-new_session_choices :: proc(p: ^Project, cwd: string) -> []Menu_Item {
+new_session_choices :: proc(p: ^Project, cwd: string, choices: ^Project_Harness_File = nil) -> []Menu_Item {
 	out := make([dynamic]Menu_Item, context.temp_allocator)
 	if p == nil do return out[:]
 	// the last used first, then the others in their order
@@ -428,7 +428,7 @@ new_session_choices :: proc(p: ^Project, cwd: string) -> []Menu_Item {
 				append(&out, Menu_Item{label = HARNESSES[h].name, icon = harness_icon(h), cmd = base})
 				continue
 			}
-			pick := claude_account_pick(p, h)
+			pick := claude_account_pick(p, h, choices)
 			for pass in 0 ..< 2 { 	// the pick first, then the others in their order
 				for a in accts {
 					if (a.dir == pick) != (pass == 0) do continue

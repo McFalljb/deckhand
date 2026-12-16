@@ -411,6 +411,12 @@ claude_accounts_routing_and_legacy :: proc(t: ^testing.T) {
 	core.run_command(core.Claude_Session_Report{tab_id = core.find_session(r3.created_id).tabs[0].id, session_id = sid_home, source = "startup"}, CA_SCRIPT)
 	testing.expect(t, !core.run_command(core.New_Claude_Session{project_id = pid, account = "/tmp", harness = .Claude}, CA_CONTROL).ok && !core.run_command(core.New_Claude_Session{project_id = pid, account = "nope", harness = .Claude}, CA_CONTROL).ok && core.run_command(core.New_Claude_Tab{project_id = pid, account = "work", harness = .Claude}, CA_CONTROL).ok)
 	_ = ca_wait_file(env.envf)
+	// A chosen default beats the latest conversation here (the shell account).
+	testing.expect(t, core.run_command(core.Set_Claude_Account_Default{account = "Work", harness = .Claude}, CA_UI).ok)
+	os.remove(env.envf)
+	chosen := core.run_command(core.New_Claude_Session{project_id = pid, harness = .Claude}, CA_UI)
+	testing.expect(t, chosen.ok && strings.contains(ca_wait_file(env.envf), fmt.tprintf("CLAUDE_CONFIG_DIR=%s\n", work)))
+	ca_close(t, chosen.created_id)
 	ca_close(t, r.created_id)
 	os.remove(env.envf)
 	rr := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = sid}, CA_UI)

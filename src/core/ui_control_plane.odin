@@ -44,6 +44,7 @@ ui_control_plane_bump :: proc(parts: bit_set[Ui_Cp_Part]) {
 // The last undoable change shared by the control-plane views. ledger_undo takes the whole group back.
 ui_control_plane_undo: struct {
 	change_id: u64,
+	project_id: u64, // harnesses: 0 for the global reset
 	area:      string, // "tools" | "templates" | "harnesses" | "atlas" (a literal)
 }
 
@@ -169,6 +170,7 @@ Ui_Control_Plane :: struct {
 	explorer_page:   int,
 	gathered:        bool,
 	harnesses:       []Ui_Cp_Harness,
+	project_harnesses_invalid: bool,
 	applied:         string, // path-free instruction and skill evidence for the focused project/harness
 	// the focused project (the current session's) and its tab's harness
 	project:         u64,
@@ -195,6 +197,7 @@ Ui_Control_Plane :: struct {
 	pi_extensions:   []Pi_Optional_Extension, // the integration's optional extensions, each on or off now
 	undo_change:     u64, // ui_control_plane_undo's
 	undo_area:       string,
+	undo_project:    u64,
 	// W11 automation (the "atlas" and "jobs" projections)
 	atlas:           Ui_Cp_Atlas,
 	jobs:            []Job_View, // jobs.odin jobs_view: each job beyond its row
@@ -224,8 +227,9 @@ UI_CP_MEMORY_LIMIT :: 50
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
 	#partial switch c in cmd {
-	case Set_Project_Harness:
-		if id := ui_cp_data_u64(r.data, `"change_id":`); id != 0 do ui_control_plane_undo = {id, "harnesses"}
+	case Set_Project_Harness, Reset_Project_Harnesses:
+		edit, _ := cmd.(Set_Project_Harness)
+		if id := ui_cp_data_u64(r.data, `"change_id":`); id != 0 do ui_control_plane_undo = {id, edit.project_id, "harnesses"}
 		ui_control_plane_bump({.Stores})
 	case Prompt_Create:
 		ui_control_plane_bump({.Stores})
@@ -236,7 +240,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		is_catalog = is_catalog || batch
 		id := ui_cp_data_u64(r.data, `"sync_change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `"change_id":`)
-		if id != 0 do ui_control_plane_undo = {id, is_catalog ? "tools" : "templates"}
+		if id != 0 do ui_control_plane_undo = {id, 0, is_catalog ? "tools" : "templates"}
 	case Grant_Create, Grant_Pause, Grant_Resume, Grant_Revoke, Grant_Narrow, Grant_Undo_Group:
 		ui_control_plane_bump({.Stores})
 	case Ledger_Undo:
@@ -249,7 +253,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		ui_control_plane_bump({.Stores, .Atlas}) // a customization may change any store
 		id := ui_cp_data_u64(r.data, `"change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `change_id\":`)
-		if id != 0 do ui_control_plane_undo = {id, "atlas"}
+		if id != 0 do ui_control_plane_undo = {id, 0, "atlas"}
 		else if ui_control_plane_undo.area == "atlas" do ui_control_plane_undo = {}
 	case Proposal_Dismiss, Rejection_Restore,
 	     Memory_Write, Remember, Memory_Curate, Memory_Rebuild, Adoption_Restore, Adoption_Purge, Set_Mods_Paused,
@@ -303,9 +307,9 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	defer fs_real_memo = prev_memo
 	cp.gathered = true
 	project, harness := ui_control_plane_focus(&state)
-	cp.harnesses = ui_cp_harnesses(find_project(project))
+	cp.harnesses, cp.project_harnesses_invalid = ui_cp_harnesses(find_project(project))
 	cp.pi_extensions = pi_integration_optional(cp.harnesses[int(Harness.Pi)].version)
-	cp.undo_change, cp.undo_area = ui_control_plane_undo.change_id, ui_control_plane_undo.area
+	cp.undo_change, cp.undo_area, cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
 	// the focused project and harness
 	if project != 0 {
 		if ws, err := catalog_workspace_key(project); err == "" && ws != "" {
@@ -380,9 +384,9 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 }
 
 @(private = "file")
-ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
+ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 	out := make([]Ui_Cp_Harness, len(Harness), context.temp_allocator)
-	file, _, _ := project_harness_load()
+	file, _, err := project_harness_load()
 	for h in Harness {
 		x := &out[int(h)]
 		x.id = enum_wire_name(h)
@@ -460,7 +464,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 		}
 		x.projects = rows[:]
 	}
-	return out
+	return out, err != ""
 }
 
 @(private = "package")

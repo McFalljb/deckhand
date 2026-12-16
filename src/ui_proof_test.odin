@@ -2939,6 +2939,8 @@ return ui.component{id = "user.badge", select = function(v) return {leaked = v.w
 			testing.expect_value(t, core.json_path(win, "last_result.data.project_id"), "1")
 			testing.expect_value(t, core.json_path(win, "last_result.data.harness"), "claude")
 			testing.expect_value(t, core.json_path(win, "last_result.data.retry.session"), i == 0 ? "<missing>" : "10")
+			testing.expect_value(t, core.json_path(win, "last_result.data.retry.command.session"), i == 0 ? "<missing>" : "10")
+			testing.expect_value(t, core.json_path(win, "last_result.data.retry.command.use_default_for_now"), i == 0 ? "<missing>" : "true")
 		}
 		for sel in core.UI_VIEW_SELECTORS {
 			view, _ := core.ui_view_json(&core.state, sel, {web = true, platform = "web"})

@@ -96,7 +96,7 @@ The first message on a connection is `hello`:
   `browser_external`, `browser_agent_take_over`), and the
   settings that bound what other machines and agents may do here: `set_machines_reachable`,
   `set_remote_machines`, `set_pi_extension`, `set_claude_default_flags`, `set_harness_flags`,
-  `set_harness_model`, `set_project_harness`,
+  `set_harness_model`, `set_project_harness`, `reset_project_harnesses`,
   `set_confirm_policy`, `set_pi_path`, `set_home_dir`, `set_folder`, `job_save`, the accounts new
   tabs start with (`add_claude_account`, `set_claude_account_default`, `add_antigravity_account`,
   `set_antigravity_account_default`), `set_update_check` and `set_notify`, and web access's
@@ -251,7 +251,8 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `setup_sheet` | `open` | **user only**; the first-run sheet: open (step 1), or close. Closing marks `settings.setup_seen`: it does not open by itself again. It opens by itself at start while `home_dir` is unset and `setup_seen` is false (test mode: only with `DECKHAND_FIRST_RUN=1`) |
 | `set_claude_default_flags` | `skip_permissions`, `harness`?, `confirm`? | **this Mac's user only** (`User_Here`: never an agent, a script, a pi tab or another machine's core); default Claude Code flags for each start of a Claude tab the user makes (off by default; Settings › Harnesses & Accounts › Claude Code, the palette). Turning it on is always confirmed by the user (`needs_confirmation` with the warning; resend with `confirm`). `skip_permissions`: `--dangerously-skip-permissions` is added after the tab's flags at the start of a `new_claude_tab`, `new_claude_session` or `claude_resume` whose caller is `ui`, a restored tab when shown, and the user's restart (not when the flags name it or set `--permission-mode`; not past 16 flags). It is never saved into a tab's flags or the history, so turning it off takes it from every later start. Never an agent's, a script's, a panel's or an app's start. Saved; `settings.claude_skip_permissions` in the snapshot. With `"harness": "codex"`: Codex tabs' **Full access in new Codex tabs**, `--dangerously-bypass-approvals-and-sandbox` at the same starts of a Codex tab, the same way (confirmed; not when the tab's flags set `-s`, `-a`, `--approve-for-me`, a `-c` of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, or name it); `settings.codex_full_access` |
 | `set_harness_model` | `harness`, `model`, `thinking` | **this Mac's user only** (`User_Here`). Replace both choices in the global launch line, retaining all other options. Send the current other value to change one; `""` clears. Uses the same five harness ids and validation as `set_harness_flags`. |
-| `set_project_harness` | `project_id`, `harness`, `field`, `value`? | **this Mac's user only** (`User_Here`). Set `account` (a listed account id for Claude, Codex or agy), `model`, `thinking` or `flags` (one line without model or thinking options). Empty or omitted `value` inherits that field. `field:"all"` without a value resets the four. Returns `data:{change_id}` for local `ledger_undo` (0 for no change). See [Harness choices at launch](#harness-choices-at-launch). |
+| `set_project_harness` | `project_id`, `harness`, `field`, `value`?, `confirm`? | **this Mac's user only** (`User_Here`). Set `account` (a listed account id for Claude, Codex or agy), `model`, `thinking` or `flags` (one line without model or thinking options). Empty or omitted `value` inherits that field. `field:"all"` without a value resets the four. Saving permission-bypass flags requires confirmation: resend the same project, harness, field and value with `confirm`. Returns `data:{change_id}` for local `ledger_undo` (0 for no change). See [Harness choices at launch](#harness-choices-at-launch). |
+| `reset_project_harnesses` | — | **Mac UI only** (`User_Here`). Replace all project overrides, even an invalid settings file, with empty v1 settings. Returns `data:{change_id}` for local `ledger_undo` (0 for no change). |
 | `set_harness_flags` | `harness`, `flags` | **this Mac's user only** (`User_Here`); Settings › Harnesses › **Launch options**: one line of flags for `harness` (`pi`, `claude`, `codex`, `agy` or `copilot`), split as a shell splits words (quotes honoured, nothing expanded; `""` = none) and checked by that harness's rule (a refusal says why). At each start of that harness whose caller is `ui` (Claude and Codex: the same starts as `set_claude_default_flags`; pi: `new_chat`, `worktree_session`) they go before the tab's own `args`; a default the tab's args name too (Codex: short and long one flag, `-c` by its key) is left out; all of them past 16 flags. Never saved into a tab or the history; never an agent's, a script's, a panel's or an app's start. Saved (`<harness>_flags` in `workspace.json`'s settings); not in `get_state`'s snapshot and blank in a hub's or a paired browser's state stream (flags may hold a secret); in events and the log by length only (`new_chat`'s `args` by count), and a refusal names a flag, never its value |
 | `set_pi_extension` | `name`, `on` | **this Mac's user only** (`User_Here`: never an agent, a script, a pi tab or another machine's core); turn one of the pi integration's optional extensions (`integrations/pi/extensions.json` `required: false`: `guardrails`, `shell`, `notes`) on or off. Each pi start loads it with `-e` or not (docs/HARNESSES.md §3); running tabs keep theirs, and a running pi tab that started with others is offered a restart (`pi_restart_updated`, the "pi extensions changed" bar). Refused for a name that is not an optional extension of this build. Saved; `settings.pi_extensions` (`{name: on}`, the effective value, default from the manifest) in the snapshot |
 | `set_pinned` | one of `cwd`, `project_id`, `pi_session_id`; `pinned`, `index`? | pins (or unpins) a project or a session (a project's or a chat; `pi_session_id` may be a Claude session id of `claude_sessions`: its row) at the top of its left-column section; `index` places it among the pinned and moves an already pinned one. Pinning needs a known target; unpinning also clears entries for projects (`cwd`) or sessions that are gone. A full list (500) drops entries whose folder is gone, else its oldest |
@@ -713,8 +714,10 @@ is for that request only: Chromium keeps nothing (after a reload the page's perm
   switches. Apply the project's model, thinking and options only within each path's allowed
   flags. An explicit job or role choice wins.
 
-Project options replace global options; model and thinking inherit independently. pi still
-uses its own session defaults on resume when there is no project choice. Its tab option
+Project options replace global options; model and thinking inherit independently. A new pi tab
+from history gets the project's model and thinking. Restoring or restarting an existing pi tab
+(including hot reload) replays explicit start arguments and reads current project options except
+model and thinking. Without an explicit model pi keeps the session's own choice. Its tab option
 allowlist also applies to peer tabs and handoffs. Automated non-pi starts take only standalone
 `--verbose` (Claude), `--no-alt-screen` and `--strict-config` (Codex), `--sandbox` (agy) or
 `--no-auto-update` (Copilot) besides model and thinking. pi sub-agents use the model of the
@@ -726,17 +729,23 @@ read it at launch. Worktrees use their project's folder, Dry Docks their own pro
 run folder and handoffs their destination. Undo of this ledger item is Mac-only. Removing a
 referenced account is refused with the project names: use the default in those projects first.
 
-`settings.undo:{change_id,area}` mirrors `tools.undo`. A `set_project_harness` change sets
-`area:"harnesses"` and a positive `change_id` for `ledger_undo` on the Mac. Undo clears the
-pair to `0`, `""`. Global `set_harness_model` edits are not ledger changes.
+`settings.project_harnesses_invalid` is true on read or validation failure; the view includes
+neither a file path nor error details. A missing file is not invalid. The Mac can reset an
+invalid file if the original bytes can be backed up. Undo restores those exact bytes.
+
+`settings.undo:{change_id,area}` mirrors `tools.undo`. For `area:"harnesses"`, Settings adds
+`project_id` (the edited project, or `0` for a reset of all projects). Send the positive
+`change_id` to `ledger_undo` on the Mac. Undo clears the pair to `0`, `""`. Bulk `since_ts`
+never undoes these changes. Undo refuses to restore unavailable accounts. Forgetting missing
+projects prunes their overrides. Global `set_harness_model` edits are not ledger changes.
 
 An unavailable implicit account returns `data:{code:"project_account_unavailable",project_id,
 harness}`. Choose another account or clear that field. Unreadable settings instead return
 `data:{code:"project_harness_unreadable",project_id,harness}`. Only this Mac's UI gets an
-additional `data.retry:{type,project_id|session,harness,use_default_for_now:true}`. It re-creates
-a plain start for that project and harness. If other args matter (a prompt, a worktree name),
-the UI component that sent the start keeps them and re-sends its own command with
-`use_default_for_now:true`. The retry object never carries paths, prompts or flags. The boolean
+additional `data.retry:{type,project_id|session,harness,use_default_for_now:true,command}`.
+`retry.command` is the original flat wire command with `use_default_for_now:true`, including
+any `cwd` and flags. Re-send that command; its arguments are checked again. The outer fields
+support a plain start when no component owns the command. No retry is broadcast. The boolean
 is accepted only from this Mac's UI while settings are unreadable, for one start, never saved.
 Explicit or bound accounts, pi and Copilot do not need this fallback: unavailable options alone
 leave the normal defaults in place, with a terminal note.

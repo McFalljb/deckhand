@@ -1823,8 +1823,10 @@ hooks or tools are refused, and the field's row says why before anything starts 
 flag, never its value). Claude Code's own `--settings` is allowed, as your `settings.json` is: a flag or
 setting that turns hooks off (`disableAllHooks`) leaves the tab without Deckhand's status, rows,
 comments and held messages, and the bar over the tab says so. Claude and Codex
-tabs keep their flags (a resume, a restore and your Restart use them again); a pi session uses them
-when it starts (pi itself remembers the session's model when it resumes). These flags are yours
+tabs keep their flags (a resume, a restore and your Restart use them again). Restoring or restarting
+an open pi tab keeps its explicit flags and re-reads project options, but not the project's model or
+thinking. Without an explicit model, pi keeps the session's own choice, including `/model` changes.
+Opening a new pi tab from history uses the project's model and thinking. These flags are yours
 only: Atlas, scripts and apps cannot pass them. For another machine's project they go there as you
 typed them: that machine's Deckhand checks them and adds its own default flags, never this Mac's
 (its Deckhand must be 0.7.0 or later). A Claude or Codex tab whose permission mode is not the
@@ -1841,7 +1843,13 @@ Restart; for pi: a new session), and a default the tab's own flags name too is l
 `--model opus` on a tab beats a default `--model sonnet`. Like **Skip permissions in new tabs**
 they are never stored with a tab and never reach a tab Atlas, a script, a pi tab or an app starts.
 Only you, at this Mac, can change them: not an agent, a script, another machine or a paired
-browser.
+browser. When you save project options that skip permission prompts, Deckhand asks you to
+confirm. Cancelling leaves your project options unchanged.
+
+If Deckhand can’t read your project harness settings, **Reset project harness settings**
+(`reset_project_harnesses`) on the Mac clears the overrides for **all** projects, not the global
+defaults. **Undo** restores the previous file, including any errors. To keep working without
+resetting, **Use default for now** retries just that start with its original folder and flags.
 
 **Without Claude Code.** If only pi is installed, **New session…** preselects pi and **New chat**
 in **New…** starts pi directly. The Claude-only menu rows (**New Claude tab**) are not shown.
@@ -3547,8 +3555,9 @@ Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs
 #### Ship's Log (Activity & Audit)
 The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
 (`ledger_undo`) to reverse a change or **Undo since…** to undo a series of changes after
-confirmation. **Dismissed** shows remembered decisions; restore one to allow similar
-requests again. Archived adoptions and removed skills can also be restored.
+confirmation. **Undo since…** skips project harness settings. Undo those changes individually
+on the Mac; if an account was removed, add it again before restoring it. **Dismissed** shows
+remembered decisions; restore one to allow similar requests again. Archived adoptions and removed skills can also be restored.
 
 If Deckhand cannot safely read the change ledger or its Undo recovery record, it leaves the file in place and refuses ledger changes, Undo, and managed skill and policy activation. Preserve the ledger and backups. Skill verification also waits for readable history and for any interrupted Undo of that skill to finish. If Deckhand cannot safely disconnect an affected Antigravity plugin, it stops the pi launch. Once the original history is readable again, retry the operation; restart affected agents to refresh their skills.
 

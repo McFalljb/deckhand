@@ -428,6 +428,7 @@ write_command_hook :: proc(w: ^Jw, cmd: Command, mode: Cmd_Mode) -> bool {
 		if c.account != "" do kv_str(w, "account", c.account)
 		if c.cwd != "" do kv_str(w, "cwd", c.cwd)
 		if len(c.args) > 0 do kv_u64(w, "argc", u64(len(c.args)))
+		if c.use_default_for_now do kv_bool(w, "use_default_for_now", true)
 	case Browser_Update: // what changed (what)
 		kv_u64(w, "tab_id", c.tab_id)
 		if .Url in c.what do kv_str(w, "url", mode == .Red ? browser_url_redacted(c.url) : c.url)

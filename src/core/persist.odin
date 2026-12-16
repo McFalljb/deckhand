@@ -335,6 +335,10 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 		if held := tab_held(tab.id); held != 0 {
 			ki(w, "held", int(held)) // its process runs on in the session holder
 		}
+		if pt, is_pi := tab.kind.(Pi_Tab); is_pi && len(pt.extra) > 0 {
+			k(w, "args")
+			write_strings(&w.b, pt.extra)
+		}
 		if _, is_shell := tab.kind.(Shell_Tab); is_shell {
 			ks(w, "title", tab.title)
 			ks(w, "cwd", shell_cwd(s^, tab))
@@ -1080,12 +1084,14 @@ workspace_restore :: proc(text: string) -> string {
 		pi_pane: Maybe(int)
 		pi_active := false
 		pi_held: u32
+		pi_args := make([dynamic]string, context.temp_allocator)
 		for tv, j in saved_tabs {
 			to, _ := tv.(json.Object)
 			kind, _ := to["kind"].(json.String)
 			held := held_of(to)
 			if j == 0 && kind == "pi" {
 				pi_pane, pi_active, pi_held = known(tab_pane[0]), pane_active[0], held
+				if a, ok := to["args"].(json.Array); ok do for v in a do if x, ok := v.(json.String); ok do append(&pi_args, string(x))
 			}
 			if kind == "editor" {
 				// a file tab: reopens when its session starts (unsaved edits are not kept)
@@ -1122,6 +1128,9 @@ workspace_restore :: proc(text: string) -> string {
 		scwd, _ := so["cwd"].(json.String) // a worktree of the project (Restore_Session checks it)
 		no_file, _ := so["no_file"].(json.Boolean) // saved before pi wrote its session file
 		r := claude ? run(Restore_Session{project_id = p.id, pi_session_id = id, tabs = tabs[:], agent = .Claude, layout = layout, ide_layout = ide_layout}) : run(Restore_Session{project_id = p.id, pi_session_id = id, session_dir = dir, cwd = scwd != pcwd ? string(scwd) : "", tabs = tabs[:], layout = layout, ide_layout = ide_layout, pi_pane = pi_pane, pi_active = pi_active, pi_held = pi_held, no_file = bool(no_file)})
+		if r.ok && !claude && len(pi_args) > 0 && pi_args_check(pi_args[:]) == "" {
+			find_session(r.created_id).tabs[0].kind = Pi_Tab{extra = clone_strings(pi_args[:])}
+		}
 		if r.ok && has_current && i64(i) == i64(current) {
 			if s := find_session(r.created_id); s != nil do persist.focus_tab = s.active_tab
 		}

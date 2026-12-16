@@ -471,10 +471,13 @@ claude_account_selection :: proc(p: ^Project, h: Harness, accounts: []Claude_Acc
 	return
 }
 
-claude_account_pick :: proc(p: ^Project, harness: Harness) -> string {
+claude_account_pick :: proc(p: ^Project, harness: Harness, file: ^Project_Harness_File = nil) -> string {
 	if harness == .Copilot do return env_default(harness)
 	choice: Project_Harness
-	if p != nil && p.machine == 0 do choice = project_harness_for(p.cwd, harness)
+	if p != nil && p.machine == 0 && p.cwd != "" {
+		if file != nil do choice = project_harness_choice(file.choices[:], p.cwd, harness)
+		else do choice = project_harness_for(p.cwd, harness)
+	}
 	pick, _, _ := claude_account_selection(p, harness, claude_accounts(harness), choice.account)
 	return pick.dir != "" ? pick.dir : env_default(harness)
 }

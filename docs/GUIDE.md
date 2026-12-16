@@ -4234,6 +4234,10 @@ session**. Add a second word to narrow the results, for example a tab name and i
 Stronger matches come first. Up to eight recent choices break ties and appear first on reopening,
 followed by recently viewed sessions and chats, then saved conversations, newest first. Results
 appear immediately; history from the local index can arrive while you type.
+Quick switch skips saved Claude copies made by Pi’s Claude Bridge when it recognizes the
+Bridge ID or an older synthetic import. Open sessions, pinned sessions and conversations
+started in Deckhand still appear. An SDK launch alone isn’t enough to hide a session.
+This affects only Quick switch, not Projects, transcripts or the memory index.
 Use ↑/↓ or Tab to move (J/K also work on list rows, not while typing), Enter to run, ⌘1–⌘9 for a numbered row and Esc to close. Grey rows
 aren't available right now. Actions use the same confirmations as their buttons. Settings files
 are checked when opened, not when searching; a missing or disallowed file shows a message.

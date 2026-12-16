@@ -401,3 +401,22 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Ledger_Undo{change_id = cp.undo_change}, RV_UI).ok)
 	testing.expect_value(t, hx_read(path), "{")
 }
+
+@(test)
+claude_bridge_mirror_evidence :: proc(t: ^testing.T) {
+	user :: `{"type":"user","entrypoint":"cli","version":"2.1.83","gitBranch":"HEAD","slug":"calm-blue-river","message":{"role":"user","content":"hello"}}` + "\n"
+	reply :: `{"type":"assistant","requestId":"req_syn_abcdef012345456789abcdef","message":{"role":"assistant","id":"msg_syn_0123456789ab4def81234567"}}` + "\n"
+	sdk :: `{"type":"assistant","entrypoint":"sdk-cli","message":{"role":"assistant","id":"msg_real"}}` + "\n"
+	resumed :: `{"type":"user","entrypoint":"cli","promptId":"interactive","message":{"role":"user","content":"continue"}}` + "\n"
+	testing.expect(t, claude_bridge_mirror(user + reply + sdk))
+	pair :: user + reply
+	for text in ([]string{user + sdk, reply + user, pair + resumed, pair + "{\n", pair[:len(pair) - 3]}) {
+		testing.expect(t, !claude_bridge_mirror(text))
+	}
+	for field in ([]string{"cli", "2.1.83", "HEAD", "calm-blue-river", "requestId", "msg_syn_", "abcdef012345456789abcdef"}) {
+		changed, _ := strings.replace_all(user + reply, field, "", context.temp_allocator)
+		testing.expect(t, !claude_bridge_mirror(changed), field)
+	}
+	quoted, _ := strings.replace_all(user, "hello", `msg_syn_0123456789ab4def81234567 req_syn_abcdef012345456789abcdef`, context.temp_allocator)
+	testing.expect(t, !claude_bridge_mirror(strings.concatenate({quoted, sdk}, context.temp_allocator)))
+}

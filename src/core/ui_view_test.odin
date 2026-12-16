@@ -1454,13 +1454,21 @@ ui_library_worker :: proc(t: ^testing.T) {
 	cache: Ui_Library
 	defer ui_library_free(&cache)
 	cp := uvt_cp()
+	account := fmt.tprintf("%s/.claude", base)
+	cp.harnesses[1].chosen_dir = account
+	cp.harnesses[1].account_dirs = uvt_slice([]string{account})
+	mirror := fmt.tprintf("%s/projects/example/legacy-mirror.jsonl", account)
+	testing.expect(t, tk_write(mirror,
+		`{"type":"user","entrypoint":"cli","version":"2.1.83","gitBranch":"HEAD","slug":"calm-blue-river","message":{"role":"user"}}`+"\n"+
+		`{"type":"assistant","requestId":"req_syn_abcdef012345456789abcdef","message":{"role":"assistant","id":"msg_syn_0123456789ab4def81234567"}}`+"\n"))
 	db, why := sq.open_readwrite(memory_db_path())
 	if !testing.expect(t, why == "", why) do return
 	defer sq.close(db)
 	why = sq.exec(db, fmt.tprintf(`CREATE TABLE sources (path,project_path,harness,title,session_id,mtime_ns,kind,is_subagent,account_id);
 		INSERT INTO sources VALUES ('/transcripts/2026_saved.jsonl','%s','pi','Rebuild','sess_1234567890abcdef',1000000000,'transcript',0,''),
 		('/transcripts/aaaaaaaa.jsonl','%s','claude','Other account','sess_fedcba9876543210',0,'transcript',0,'other'),
-		('/transcripts/2026_side.jsonl','%s','pi','Sidechain','sess_1234567890000000',0,'transcript',1,'');`, project, project, project))
+		('/transcripts/2026_side.jsonl','%s','pi','Sidechain','sess_1234567890000000',0,'transcript',1,''),
+		('%s','%s','claude','Import','sess_1234567890000001',0,'transcript',0,'%s');`, project, project, project, mirror, project, account))
 	if !testing.expect(t, why == "", why) do return
 	for web in ([]bool{false, true}) {
 		ui_library_request(&cache, &s, &cp, web)
@@ -1473,6 +1481,7 @@ ui_library_worker :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(text, `"1":"feature/billing"`) && strings.contains(text, `"id":"saved"`) && strings.contains(text, `"title":"Rebuild"`), "%s", text)
 		testing.expect(t, !strings.contains(text, "Sidechain") && !strings.contains(text, "transcripts") && !strings.contains(text, ".skip"))
 		testing.expect(t, strings.contains(text, "Other account") == !web)
+		testing.expect(t, strings.contains(text, `"bridge_mirrors":{"legacy-mirror":true}`) && strings.contains(text, `"title":"Import"`) && !strings.contains(text, "req_syn_") && !strings.contains(text, account), "only Quick switch filters legacy mirrors")
 		for folder in ([]string{"Code/sample", "projects/new", base}) do testing.expect(t, strings.contains(text, folder) == !web, folder)
 		testing.expect(t, !strings.contains(text, "main/added"))
 		ui_library_request(&cache, &s, &cp, web)

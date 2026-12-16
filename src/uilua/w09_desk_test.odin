@@ -1280,6 +1280,20 @@ w09_palette_web :: proc(t: ^testing.T) {
 	bigger := w9_path(tr, "deckhand.palette", "action:text_bigger")
 	testing.expect_value(t, uiir.str_get(tr, tr.actions[tr.nodes[bigger].events[.Press]].id), "palette_device")
 	testing.expect(t, .Disabled in tr.nodes[w9_path(tr, "deckhand.palette", "quick:inbox")].flags, "quick alias respects atlas_offered")
+	// Same titles: only Claude Bridge provenance removes a saved result, regardless
+	// of whether it arrived from the selected folder, Chats or the library index.
+	host_set_view(&h, "sessions", `{"history":[
+		{"id":"c1a0deb0-1d6e-4812-b123-123456789abc","harness":"claude","title":"Harbor","project_id":7},
+		{"id":"real","harness":"claude","title":"Harbor","project_id":7},
+		{"id":"old","harness":"claude","title":"Harbor","project_id":7}],
+		"chat_history":[{"id":"pinned","harness":"claude","pinned":true,"title":"Harbor","project_id":7}]}`)
+	host_set_view(&h, "library", `{"bridge_mirrors":{"old":true,"pinned":true,"pi":true},"history":[
+		{"id":"old","harness":"claude","title":"Harbor","project_id":7},
+		{"id":"pi","harness":"pi","title":"Harbor","project_id":7}]}`)
+	host_update(&h)
+	w9_fire(t, &h, p, "change", `{"value":"Harbor"}`, "deckhand.palette", "query")
+	for id in ([]string{"real", "pinned", "pi"}) do testing.expect(t, w9_path(tr, "deckhand.palette", fmt.tprintf("session:%s", id)) != 0, id)
+	for id in ([]string{"old", "c1a0deb0-1d6e-4812-b123-123456789abc"}) do testing.expect(t, w9_path(tr, "deckhand.palette", fmt.tprintf("session:%s", id)) == 0, id)
 	w9_fire(t, &h, p, "change", `{"value":"new session"}`, "deckhand.palette", "query")
 	e := w9_fire(t, &h, p, "press", "", "deckhand.palette", "action:new_session")
 	testing.expect(t, w9_effect(e, `"widget":"picker:new_session"`), "search opens the selected project's launcher")

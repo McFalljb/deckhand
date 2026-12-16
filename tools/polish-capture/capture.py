@@ -23,7 +23,7 @@ def matrix(platform):
                 names = [n for n in names if n not in ("edit-ui", "tool-editor", "setup", "first-run")]
                 names += ["disconnected", "pairing", "gate"]
             for name in names:
-                if theme != THEMES[0] and name not in KEY:
+                if theme != THEMES[0] and name not in KEY and not (name == "ide-editor" and platform != "native"):
                     continue
                 sizes = {"native": ["1440x900"], "web": ["1440x900", "1024x700"], "phone": ["390x844", "844x390"]}[
                     platform

@@ -190,6 +190,12 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     const fn = document.querySelector('.syn-function');
     check(fn?.textContent === 'resumeCart' && getComputedStyle(fn).color !== getComputedStyle(fn.parentElement).color, 'expected syntax colours');
     const area = document.querySelector('.uit-code');
+    const mirror = document.querySelector('.uit-code-mirror');
+    check(mirror.scrollWidth === area.scrollWidth, 'syntax and editable scroll widths differ');
+    // The host's ink must win even if this browser prefers the opposite appearance.
+    mirror.style.setProperty('--ui-editor-syntax-function', '#010203');
+    check(getComputedStyle(fn).color === 'rgb(1, 2, 3)', 'editor ignored host syntax override');
+    mirror.style.removeProperty('--ui-editor-syntax-function');
     const box = area.getBoundingClientRect(), ink = document.querySelector('.syn-keyword').getBoundingClientRect();
     const style = getComputedStyle(area);
     check(Math.abs(ink.left - box.left - parseFloat(style.paddingLeft)) < 1 && Math.abs(ink.top - box.top - parseFloat(style.paddingTop)) < 5,

@@ -60,8 +60,9 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   after the sessions in the scrolling list. Below the divider are [Dry Docks](#dry-docks), **Projects**,
   **Chats**, **All jobs**, [Usage](#usage) and **Settings** (⌘,).
   In a short window these become one row of icons with counts, leaving more room for sessions.
-  Hover over an icon for its name. **Projects** opens a two-pane finder, with long paths
-  shortened in the middle so the session list stays in view. **Chats** lists
+  Hover over an icon for its name. **Projects** opens a two-pane finder. Each row shows
+  the project or folder name above its path, so you can distinguish same-named folders.
+  Long paths shorten in the middle so the session list stays in view. **Chats** lists
   conversations outside projects. Both let you resume earlier work. For tools shared across projects, open
   **Settings → Tool library**.
 - **The work column**, with project modes at its top: **Session · IDE · Jobs · Tools · Settings**.

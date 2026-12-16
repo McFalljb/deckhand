@@ -336,6 +336,23 @@ ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
 	}
 }
 
+// Session activity has the same priority as on web, independent of tab order.
+@(test)
+inspect_activity_order :: proc(t: ^testing.T) {
+	old := inspect
+	defer inspect = old
+	inspect.baseline = inspect_generation()
+	s: core.Open_Session
+	defer delete(s.tabs)
+	states := []core.Tab{{agent = .Idle}, {agent = .Error}, {question = true}, {agent = .Working}}
+	labels := []string{"Idle", "Error", "Needs you", "Working"}
+	for a, i in states do for b, j in states {
+		clear(&s.tabs)
+		append(&s.tabs, a, b)
+		testing.expect_value(t, inspect_status(&s), labels[max(i, j)])
+	}
+}
+
 // Drag to every edge, then shrink and grow the viewport. The handle must
 // remain reachable regardless of docking side or collapsed state.
 @(test)

@@ -49,11 +49,9 @@ inspect_status :: proc(sess: ^core.Open_Session) -> string {
 	if inspect_generation() > inspect.baseline do return "UI reloaded"
 	if sess == nil do return "Not linked"
 	for &tab in sess.tabs do if tab.agent == .Working do return "Working"
-	for &tab in sess.tabs {
-		if tab.question || tab.waiting do return "Needs you"
-		if tab.agent == .Error do return "Error"
-		if tab.agent == .Idle do return "Idle"
-	}
+	for &tab in sess.tabs do if tab.question || tab.waiting do return "Needs you"
+	for &tab in sess.tabs do if tab.agent == .Error do return "Error"
+	for &tab in sess.tabs do if tab.agent == .Idle do return "Idle"
 	return "Linked"
 }
 

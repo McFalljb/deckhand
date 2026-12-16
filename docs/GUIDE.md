@@ -3681,8 +3681,8 @@ and says so.
 Use **Jobs** in a project (palette: **Show jobs**) or **All jobs** in the Bridge. Job notes
 live in `<main folder>/jobs/`. Choose **New job…** to open the [job sheet](#the-job-sheet).
 **Pause all jobs** / **Resume all jobs** affects the named host, including jobs outside your
-current filters. Other machines are unaffected. Hover over a shortened host name in the Jobs
-header to see the full name. See **Settings › Job defaults** for limits.
+current filters. Other machines are unaffected. On the desktop All jobs page, this control sits
+below the list. Hover over a shortened host name to see it in full. See **Settings › Job defaults** for limits.
 
 **Other machines' jobs** run on their own machine, on its schedule, even while this Mac sleeps.
 They are listed after this Mac's, under each machine's name (greyed while it is not online, with its
@@ -3695,19 +3695,20 @@ While Machines over SSH is on, this Mac's own jobs sit under a header of the sam
 Mac's name, *this Mac*, and their count. Click a machine's header (this Mac's too) to fold its jobs, as a
 group folds.
 
-Jobs are grouped by **who they belong to**: each of your projects that has jobs (by name), then
-**Atlas**, **Chats** and **Other**. A group's row shows its name and how many jobs it has (a dot
-while one has an unread run). Click its chevron to fold it; click the row to go to the project,
-to Atlas or to Chats; on Other it folds. Hover it
-for **+**: a new job for that group. Folding lasts until Deckhand quits.
+On desktop, **All jobs** keeps the Bridge on the left. The next column lists jobs by machine
+and owner. Search by job, owner, host or folder, use **Running**, **Attention** or **Paused**,
+or choose **Filter by owner** beside the search box. **Attention** includes broken notes,
+failed runs and jobs waiting for you. Select a local job to see its **Definition**, **Runs**
+and **Note** in the main area. No Inspector is needed. **Edit job…** opens the complete
+saved definition, not the shortened prompt preview. **Note** also has the enable, reassign
+and delete controls. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
 sheet lists is reassigned too, and Atlas needs no main folder here; where it runs (`folder:`), its
 id and its run history (each run's folder) stay as they were. **Jobs** in a workspace starts
-with that workspace. **All jobs** in the Bridge opens a separate page grouped by machine and
-owner. Select a job for its **Overview**, **Runs** and **Note** in the Inspector. **Note**
-includes editing, enablement, reassignment and deletion. The back arrow returns to the desk.
+with that workspace. The owner choices use the same project list as **Projects** on this Mac.
+Search or page through longer lists. Missing folders are never offered; their saved jobs remain.
 
 A job belongs to:
 
@@ -3737,7 +3738,9 @@ job with an owner, run folder and schedule. **View job…** shows a read-only su
 complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
 
-- **Name** and **Steps** come first, then the schedule.
+- Enter a **Name** and describe the task under **Steps**. The default **Manual** schedule
+  runs only when you choose **Run now**. Choose **Create**, or **Save** for an existing job.
+  **Cancel** asks before discarding edits. If the note changed on disk, the form keeps your draft.
 - **Belongs to** (a project, Atlas, Chats or Standalone); **Runs in** (the run folder,
   which defaults to the owner's folder). Select an owner before overriding the folder for a new
   job. Changing an existing job's owner leaves its run folder alone.

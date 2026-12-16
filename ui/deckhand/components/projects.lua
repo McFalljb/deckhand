@@ -161,7 +161,7 @@ return ui.component{
 		for _, x in ipairs(ws.items or {}) do
 			if x.group == "chats" then
 				if (x.machine or 0) == 0 and not x.missing then id = x.id end
-			else
+			elseif k.project_listed(x, ss.show_hidden) then
 				count = count + 1
 			end
 		end
@@ -189,7 +189,7 @@ return ui.component{
 				end
 			end
 			for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
-			for _, x in ipairs(ws.items or {}) do if x.group ~= "chats" then
+			for _, x in ipairs(ws.items or {}) do if k.project_listed(x, ss.show_hidden) then
 				local remote = (x.machine or 0) ~= 0
 				local label = k.project_name(x)
 				ide[#ide + 1] = {id = x.id, label = remote and label .. " · " .. (machines[x.machine] or "Remote") or label,

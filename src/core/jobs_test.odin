@@ -300,6 +300,11 @@ jobs_commands_callers :: proc(t: ^testing.T) {
 	// the job list has no approval fields
 	jl := run_command(Job_List{}, ctl)
 	for k in ([]string{`"approved"`, `"draft"`, `"changed"`, `"diff"`, `"hash"`}) do testing.expectf(t, !strings.contains(jl.data, k), "job_list: no %s", k)
+	// The window has a State replica, not the scheduler. Its preview should
+	// change on a prompt-only edit without adding prompt text to job_list.
+	window, _ := ui_view_json(&state, "jobs", {})
+	testing.expect_value(t, json_path(window, "items.0.prompt"), "List PRs.")
+	testing.expect(t, !strings.contains(jl.data, "List PRs."))
 	// a file edit to the prompt: still enabled, runs as edited
 	path := strings.clone(state.jobs[0].path, context.temp_allocator)
 	data, _ := os.read_entire_file(path, context.temp_allocator)
@@ -308,6 +313,8 @@ jobs_commands_callers :: proc(t: ^testing.T) {
 	jobs_scan(true)
 	run_command(Jobs_Sync{})
 	testing.expect(t, state.jobs[0].enabled && state.jobs[0].err == "", "an edited note stays enabled")
+	window, _ = ui_view_json(&state, "jobs", {})
+	testing.expect_value(t, json_path(window, "items.0.prompt"), "List PRs and issues.")
 	// the controls: Disable (the user's), Pause (anyone)
 	testing.expect(t, !run_command(Job_Set_Enabled{job = id, on = false}, ctl).ok, "enable/disable is the user's")
 	testing.expect(t, run_command(Job_Set_Enabled{job = id, on = false}, ui).ok)

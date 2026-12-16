@@ -535,7 +535,7 @@ return ui.component{
 				names[name] = true
 			end
 			-- A hidden project with open sessions still has a Bridge menu (Show).
-			local listed = (x.rank and x.rank > 0) or (not x.rank and (not x.hidden or p.show_hidden))
+			local listed = k.project_listed(x, p.show_hidden)
 			if x.group ~= "chats" and (header == x.id or listed or ctx.placement == "new_session" and x.id == ws.selected) then
 				-- Older selectors have no core order: keep their selected, pinned, then listed order.
 				local rank = x.rank or (#ws.items + i)

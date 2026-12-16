@@ -213,7 +213,7 @@ local function machine_projects(p, st, m, kids)
 	if not p.phone then return end
 	local key, rows = "projects:" .. m.no, {}
 	local visible = {}
-	for _, pr in ipairs(projects) do if not pr.hidden or p.show_hidden then visible[#visible + 1] = pr end end
+	for _, pr in ipairs(projects) do if k.project_listed(pr, p.show_hidden) then visible[#visible + 1] = pr end end
 	local first, last = page_range(st, key, rows, #visible, 24)
 	for i = first, last do
 		local pr = visible[i]
@@ -366,8 +366,9 @@ local function library(p, st, query, kids)
 		for _, x in ipairs(source) do
 			local g = p.group_of[x.project_id or x.id]
 			local name = projects and g and g.label or title(x)
-			if not x.missing and not x.gone and (not projects or x.group ~= "chats")
-				and (projects or not p.open_ids[x.resume_id or x.id]) and (p.show_hidden or not x.hidden) and (not p.pinned or x.pinned)
+			local listed = projects and k.project_listed(x, p.show_hidden) or not projects and not x.missing and not x.gone
+				and not p.open_ids[x.resume_id or x.id] and (p.show_hidden or not x.hidden)
+			if listed and (not p.pinned or x.pinned)
 				and (p.enabled or not g or not g.remote) and matches(query, name, x.cwd or "", g and g.label or "", x.harness or "", g and g.host or "") then
 				matches_in_group[#matches_in_group + 1] = x
 			end

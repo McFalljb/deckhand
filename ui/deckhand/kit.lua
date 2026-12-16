@@ -73,6 +73,59 @@ function kit.status(p)
 	return ui.badge(p)
 end
 
+-- All destination pickers use workspaces.items. A picker rank incorporates the
+-- core's visibility exceptions (e.g. a hidden project with waiting work).
+function kit.project_listed(x, show_hidden)
+	if x.group == "chats" or x.missing then return false end
+	if x.rank then return x.rank > 0 end
+	return show_hidden or not (x.hidden or x.tidied)
+end
+
+function kit.local_projects(v)
+	local projects, show_hidden = {}, (v.sessions or {}).show_hidden
+	for _, x in ipairs((v.workspaces or {}).items or {}) do
+		if (x.machine or 0) == 0 and kit.project_listed(x, show_hidden) then
+			projects[#projects + 1] = {id = x.id, label = kit.project_name(x), cwd = x.cwd}
+		end
+	end
+	return projects
+end
+
+-- Search the full list, but only mount one page of controls. A large library
+-- must never consume the component's node budget just to open a form.
+function kit.project_choices(p)
+	local query, found, page_size = (p.query or ""):lower(), {}, 6
+	local current
+	for _, x in ipairs(p.projects) do
+		if x.id == p.selected then current = x end
+		if query == "" or x.label:lower():find(query, 1, true) or (x.cwd or ""):lower():find(query, 1, true) then
+			found[#found + 1] = x
+		end
+	end
+	local pages = math.max(1, math.ceil(#found / page_size))
+	local page = math.min(p.page or 1, pages)
+	local buttons = p.leading or {}
+	local function choice(x)
+		buttons[#buttons + 1] = kit.button{key = p.prefix .. x.id, label = x.label, max_w = 240, clip = true,
+			selected = x.id == p.selected, dense = true, intent = "quiet", on_press = p.pick(x),
+			ui.tooltip{key = "tip", (x.cwd or "") ~= "" and x.cwd or x.label}}
+	end
+	for i = (page - 1) * page_size + 1, math.min(page * page_size, #found) do
+		choice(found[i])
+		if found[i] == current then current = nil end
+	end
+	if current then choice(current) end
+	return ui.column{key = "owners", w = "grow", gap = 6,
+		#p.projects > page_size and ui.field{key = "filter", label = "Find a project or Dry Dock", placeholder = "Find a project or Dry Dock",
+			value = p.query or "", w = "grow", h = 32, bg = "bg_field", border = "line_strong", on_change = p.search} or false,
+		ui.row{key = "choices", w = "grow", gap = 4, wrap = true, table.unpack(buttons)},
+		#found == 0 and query ~= "" and ui.text{key = "empty", "No matching projects", tone = "secondary"} or false,
+		pages > 1 and ui.row{key = "pages", gap = 6, align = "center",
+			kit.button{key = "prev", label = "Previous", dense = true, disabled = page == 1, on_press = p.move(page - 1)},
+			ui.text{key = "page", page .. " / " .. pages, tone = "secondary"},
+			kit.button{key = "next", label = "Next", dense = true, disabled = page == pages, on_press = p.move(page + 1)}} or false}
+end
+
 -- The core may disambiguate equal folder names with a path. Project rows
 -- already show the path separately; never shorten a user-supplied name.
 function kit.project_name(project)

@@ -77,7 +77,12 @@ local function pause_job(j)
 		on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id})}
 end
 
-local function groups(p, st)
+local function attention(j)
+	return j.broken or j.last_status == "needs_you" or #(j.needs_you or {}) > 0
+		or j.last_status == "failed" and j.last_headline ~= "stopped by the user"
+end
+
+local function groups(p, st, split)
 	local scope, query = scope_of(p, st), st.query:lower()
 	local list, hosts = {}, {}
 	local function machine(no, name, status)
@@ -93,6 +98,9 @@ local function groups(p, st)
 		if kind == "project" then kind = p.docks[j.owner_project] and "docks" or "projects" end
 		local owner = owner_label(j)
 		local match = scope == "all" or scope == kind or (scope == "project" and j.owner_project == p.project)
+		if split and st.activity and st.activity ~= "all" then
+			match = match and (st.activity == "running" and j.running or st.activity == "attention" and attention(j) or st.activity == "paused" and j.paused)
+		end
 		if group and (source ~= p.remote or group.no ~= 0) and match and table.concat({j.name, owner, group.name, j.folder or ""}, " "):lower():find(query, 1, true) then
 			-- Keep the row under the pointer while its owner picker is open.
 			local label = group.no == 0 and st.reassign == j.id and st.original_group or owner
@@ -135,19 +143,18 @@ local function kill_switch(p, split)
 end
 
 -- Reassign owner: a workspace, Atlas, Chats or none (job_owner_reassign keeps folder and run_dir)
-local function reassign(p, j)
+local function reassign(p, st, j)
 	local kids = {}
-	for _, w in ipairs(p.workspaces) do
-		kids[#kids + 1] = k.button{key = "to:" .. w.id, label = w.label, selected = j.owner_project == w.id,
-			on_press = deck.act("job_owner_reassign", {job = j.id, project_id = w.id})}
-	end
 	for _, o in ipairs({{"atlas", "Atlas"}, {"chats", "Chats"}, {"none", "None"}}) do
 		kids[#kids + 1] = k.button{key = "to:" .. o[1], label = o[2], selected = j.owner_kind == o[1],
 			on_press = deck.act("job_owner_reassign", {job = j.id, owner = o[1]})}
 	end
 	return ui.column{key = "reassign", gap = 4, role = "group", label = "Reassign owner",
 		ui.text{key = "title", "Owner (where it runs and its run folders stay)", tone = "secondary", wrap = true},
-		ui.row{key = "owners", gap = 4, wrap = true, table.unpack(kids)},
+		k.project_choices{projects = p.workspaces, leading = kids, selected = j.owner_project, prefix = "to:",
+			query = st.owner_query, page = st.owner_page, search = ui.intent("owner_filter"),
+			move = function(page) return ui.intent("owner_page", {page = page}) end,
+			pick = function(w) return deck.act("job_owner_reassign", {job = j.id, project_id = w.id}) end},
 	}
 end
 
@@ -214,7 +221,7 @@ local function job_row(p, st, j, web, group, compact)
 				k.button{key = "owner", label = "Reassign owner…", intent = "quiet", on_press = ui.intent("reassign", {id = j.id, group = group})},
 				k.button{key = "delete", label = "Delete job…", intent = "danger", disabled = running, on_press = deck.act("job_delete", {job = j.id})}},
 			open and running and ui.text{key = "delete_help", "Stop the run before deleting this job.", tone = "secondary", wrap = true},
-			st.reassign == j.id and reassign(p, j),
+			st.reassign == j.id and reassign(p, st, j),
 			open and history(p, j, compact))}
 end
 
@@ -234,16 +241,16 @@ local function definition(j)
 		ui.column{key = "job", grow = 3, min_w = 240, gap = 16,
 			k.title{key = "title", label = "Job definition"},
 			ui.column{key = "step", bg = "bg_field", border = "line_strong", radius = "radius.md", min_h = 144,
-				ui.text{key = "label", "Prompt", weight = "medium", pad = 12, bg = "bg_panel"},
-				ui.text{key = "prompt", (j.prompt or "") ~= "" and j.prompt or "No prompt available", wrap = true, pad = 12}},
+				ui.text{key = "label", "Prompt preview", weight = "medium", pad = 12, w = "grow", bg = "bg_panel"},
+				ui.text{key = "prompt", (j.prompt or "") ~= "" and j.prompt or "Open the job note to see all steps.", wrap = true, pad = 12}},
 			k.key_value{key = "schedule", label = "Schedule", value = j.schedule or "Manual", stacked = true},
 			k.key_value{key = "owner", label = "Belongs to", value = owner_label(j), stacked = true},
 			(j.folder or "") ~= "" and k.key_value{key = "folder", label = "Runs in", value = j.folder, stacked = true} or false},
 		N(ui.column, {key = "settings", grow = 2, min_w = 200, gap = 14},
 			k.title{key = "title", label = "Run settings"},
 			k.key_value{key = "model", label = "Model", value = (j.model or "") ~= "" and j.model or "Use job default", stacked = true},
-			(j.access or "") ~= "" and k.key_value{key = "access", label = "Access", value = j.access, stacked = true},
-			(j.notify or "") ~= "" and k.key_value{key = "notify", label = "Notify", value = j.notify, stacked = true},
+			(j.access or "") ~= "" and k.key_value{key = "access", label = "Access", value = j.access == "read" and "Read only" or j.access == "full" and "Full" or j.access, stacked = true},
+			(j.notify or "") ~= "" and k.key_value{key = "notify", label = "Notify", value = ({attention = "Needs attention", always = "Always", never = "Never"})[j.notify] or j.notify, stacked = true},
 			(j.max_turns or 0) > 0 and k.key_value{key = "turns", label = "Max turns", value = j.max_turns},
 			(j.timeout or 0) > 0 and k.key_value{key = "timeout", label = "Timeout", value = duration(j.timeout)},
 			ui.separator{key = "line"},
@@ -283,7 +290,7 @@ local function details(p, st, j, group, empty)
 			note and k.button{key = "edit", label = p.web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})},
 			note and ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
 			note and k.button{key = "reassign_owner", label = "Reassign owner…", on_press = ui.intent("reassign", {id = j.id, group = group})},
-			note and st.reassign == j.id and reassign(p, j),
+			note and st.reassign == j.id and reassign(p, st, j),
 			note and k.button{key = "delete", label = "Delete job…", intent = "danger", disabled = j.running, on_press = deck.act("job_delete", {job = j.id})},
 			note and j.running and ui.text{key = "delete_help", "Stop the run before deleting this job.", tone = "secondary", wrap = true})}
 end
@@ -302,7 +309,7 @@ local function body(p, st, compact)
 	if not p.global then filters[#filters + 1] = ui.tab{key = "project", label = p.project_label ~= "" and p.project_label or "This project", min_h = 32,
 		active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})} end
 	local total, running, waiting = 0, 0, 0
-	local visible, selected, owner = groups(p, st)
+	local visible, selected, owner = groups(p, st, split)
 	local headers = p.enabled and scope ~= "project"
 	if split and not (headers and st.folded["machine:0"]) then
 		for _, group in ipairs(visible[1].owners) do
@@ -332,7 +339,7 @@ local function body(p, st, compact)
 			end
 		end
 	end
-	local filtered = st.query ~= "" or scope ~= "project" and scope ~= "all"
+	local filtered = st.query ~= "" or scope ~= "project" and scope ~= "all" or split and (st.activity or "all") ~= "all"
 	local search = ui.field{key = "search", min_h = 32, min_w = 160, w = "grow", bg = "bg_field", border = "line_strong", value = st.query,
 		label = "Filter jobs", placeholder = "Job, owner, host or folder", on_change = ui.intent("search")}
 	local empty = total == 0 and k.feedback{key = "empty", kind = filtered and "no_matches" or "empty",
@@ -348,11 +355,19 @@ local function body(p, st, compact)
 		scope == "all" and st.query == "" and p.enabled and p.other_machines > 0 and ui.text{key = "remote", p.other_machines .. " on other machines", tone = "secondary"} or false}
 	local items = (compact and ui.column or ui.scroll){key = "list", grow = not compact and 1 or nil, gap = 4, pad = {0, 0, 24, 0}, role = "list", table.unpack(rows)}
 	if split then
-		local sidebar = ui.column{key = "jobs", w = p.narrow and 254 or 320, gap = 10, pad = {12, 14}, bg = "bg_sidebar", role = "region", label = "Jobs",
+		local activity = {}
+		for _, f in ipairs({{"all", "All"}, {"running", "Running"}, {"attention", "Attention"}, {"paused", "Paused"}}) do
+			activity[#activity + 1] = k.button{key = f[1], label = f[2], dense = true, pad = {4, 6}, intent = "quiet",
+				selected = (st.activity or "all") == f[1], on_press = ui.intent("activity", {id = f[1]})}
+		end
+		local sidebar = ui.column{key = "jobs", w = p.narrow and 272 or 324, gap = 10, pad = {12, 14}, bg = "bg_sidebar", role = "region", label = "Jobs",
 			ui.row{key = "address", min_h = 40, gap = 6, align = "center", wrap = true, pad = p.clearance and {0, 0, 0, 32} or nil,
 				k.button{key = "back", label = "← Back", intent = "quiet", pad = {4, 0}, on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
 				k.title{key = "title", label = "All jobs", w = "grow"}, sheet, view},
-			search, ui.row{key = "scope", gap = 2, wrap = true, role = "group", label = "Scope", table.unpack(filters)},
+			ui.row{key = "find", gap = 6, align = "center", search,
+				k.icon_button{key = "owners", label = "Filter by owner", icon = "sliders", selected = st.owners or scope ~= "all", on_press = ui.intent("owners")}},
+			ui.row{key = "activity", gap = 2, wrap = true, role = "group", label = "Activity", table.unpack(activity)},
+			(st.owners or scope ~= "all") and ui.row{key = "scope", gap = 8, wrap = true, role = "group", label = "Scope", table.unpack(filters)} or false,
 			metrics, items, ui.separator{key = "line"},
 			kill_switch(p, true)}
 		return ui.row{key = "all_jobs", grow = 1, align = "stretch", sidebar, details(p, st, selected, owner, empty)}
@@ -388,14 +403,15 @@ return ui.component{
 				end
 			end
 		end
-		for _, w in ipairs(j.workspaces or {}) do if w.id == project then label = w.label end end
+		local projects = k.local_projects(v)
+		for _, w in ipairs(projects) do if w.id == project then label = w.label end end
 		local ws, docks, machines = v.workspaces or {}, {}, {}
 		for _, d in ipairs(ws.docks or {}) do if (d.project or 0) ~= 0 then docks[d.project] = true end end
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
 		return {
 			host = ws.host or "This Mac", enabled = ws.machines_enabled == true or (ws.machines_enabled ~= false and #(ws.machines or {}) > 0),
 			links = ws.machines or {}, remote = j.remote or {}, docks = docks, machines = machines, global = st.left_tab == "all_jobs", narrow = (v.client.width_class or "wide") ~= "wide", back = back,
-			items = j.items or {}, runs = j.runs or {}, workspaces = j.workspaces or {}, paused = j.paused == true,
+			items = j.items or {}, runs = j.runs or {}, workspaces = projects, paused = j.paused == true,
 			limit_reached = j.limit_reached == true, other_machines = j.other_machines or 0,
 			project = project, project_label = label, web = not local_window, clearance = local_window and st.left_open == false,
 		}
@@ -410,7 +426,9 @@ return ui.component{
 			deck.actions.dispatch(deck.act("job_runs", {job = a.id, limit = 30}))
 		end,
 		scope = function(st, a) st.scope, st.open, st.reassign = a.scope, "", "" end,
-		clear = function(st) st.query, st.scope, st.filter, st.reassign = "", "all", "all", "" end,
+		clear = function(st) st.query, st.scope, st.filter, st.reassign, st.activity = "", "all", "all", "", "all" end,
+		activity = function(st, a) st.activity, st.open, st.reassign, st.detail = a.id, "", "", "Overview" end,
+		owners = function(st) st.owners = not st.owners end,
 		search = function(st, a) st.query = a.value or "" end,
 		filter = function(st, a) st.filter, st.open, st.reassign, st.detail = a.scope, "", "", "Overview" end,
 		detail = function(st, a) st.detail = a.tab end,
@@ -418,6 +436,11 @@ return ui.component{
 			st.open = a.pick and a.id or (st.open == a.id and "" or a.id)
 			st.detail, st.reassign = "Overview", ""
 		end,
-		reassign = function(st, a) st.reassign, st.original_group = st.reassign == a.id and "" or a.id, a.group end,
+		owner_filter = function(st, a) st.owner_query, st.owner_page = a.value, 1 end,
+		owner_page = function(st, a) st.owner_page = a.page end,
+		reassign = function(st, a)
+			st.reassign, st.original_group = st.reassign == a.id and "" or a.id, a.group
+			st.owner_query, st.owner_page = "", 1
+		end,
 	},
 }

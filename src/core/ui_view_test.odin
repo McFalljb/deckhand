@@ -160,14 +160,14 @@ uvt_atlas :: proc(cp: ^Ui_Control_Plane) {
 	a.adoptions = {adoptions = uvt_slice([]Atlas_Wire_Adoption{{id = "a1", kind = "skill", harness = "claude", source_path = "/Users/someone/secret-path/.claude/skills/review", dest_path = "/Users/someone/secret-path/notes/skills/review", ts = 5}})}
 	a.mods = {enabled = true, mods = uvt_slice([]Atlas_Wire_Mod{{id = "compact", name = "Compact", status = "pending_approval", hash = "abc123", pending_caps = uvt_slice([]string{"display"}), last_error = "/Users/someone/secret-path/mods/compact/init.lua:3: boom"}})}
 	a.memory = {total = 1, items = uvt_slice([]Atlas_Wire_Memory_Item{{id = "mem_1", tier = "loaded", kind = "fact", file = "memory/MEMORY.md", project = "/Users/someone/secret-path/repo", preview = "api_key = " + GH_SEKRIT}})}
-	cp.jobs = uvt_slice([]Job_View{{id = "nightly", model = "anthropic/x", prompt = "Check /Users/someone/secret-path/repo",
-		timeout = 600, steps = 1, owner_project = 1, running = true, run = "2026-12-14-0100", started = 100, duration = 30, log_tail = "ran in /Users/someone/secret-path/repo"}})
+	cp.jobs = uvt_slice([]Job_View{{id = "nightly", owner_project = 1, running = true, run = "2026-12-14-0100", started = 100, duration = 30, log_tail = "ran in /Users/someone/secret-path/repo"}})
 }
 
 // A job of this Mac's, owned by project 1, with its folder and history lines naming paths (temp).
 @(private = "file")
 uvt_jobs :: proc(s: ^State) {
 	r := Job_Row{id = "nightly", name = "Nightly", path = "/Users/someone/secret-path/notes/jobs/nightly.md", project = "~/secret-path/repo", folder = "/Users/someone/secret-path/repo",
+		model = "anthropic/x", preview = "Check /Users/someone/secret-path/repo", timeout = 600, steps = 1,
 		schedule = "daily 09:00", enabled = true, running = true, owner = .Project, owner_name = "~/secret-path/repo", last_status = "ok", last_run = "2026-12-13-0900"} // two projects named repo: its label
 	r.recent = make([dynamic]string, context.temp_allocator)
 	append(&r.recent, "ok: built /Users/someone/secret-path/repo")
@@ -716,18 +716,22 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		testing.expectf(t, jerr == nil, "jobs parses: %s", jt)
 		if jerr != nil do continue
 		testing.expect(t, flag(jv, "paused"), "the kill switch")
-		for k in ([]string{"unread", "limit_reached", "other_machines", "limits", "workspaces"}) do testing.expectf(t, k in jv.(json.Object), "jobs has %s", k)
+		for k in ([]string{"unread", "limit_reached", "other_machines", "limits"}) do testing.expectf(t, k in jv.(json.Object), "jobs has %s", k)
+		testing.expect(t, "workspaces" not_in jv.(json.Object), "job owners use the desk's single workspaces list")
 		job := arr(jv, "items")[0]
 		testing.expect(t, str(job, "id") == "nightly" && str(job, "schedule") == "daily 09:00" && flag(job, "enabled"), "the job's row as it was")
 		testing.expect(t, num(job, "owner_project") == 1 && str(job, "owner_kind") == "project" && str(job, "owner") == (local ? "~/secret-path/repo" : "repo"), "its owner (a label that is a folder: its name for a browser)")
 		testing.expect(t, num(job, "timeout") == 600 && str(job, "model") == "anthropic/x" && str(job, "harness") == "pi", "its note")
+		testing.expect_value(t, str(job, "prompt"), local ? "Check /Users/someone/secret-path/repo" : "Check repo")
 		testing.expect(t, "run_dir" not_in job.(json.Object), "never a run folder, in any scope")
 		testing.expect_value(t, "folder" in job.(json.Object), local)
 		testing.expect_value(t, len(arr(job, "history")), 1)
 		runs := arr(jv, "runs")
 		testing.expect(t, len(runs) == 1 && str(runs[0], "job_id") == "nightly" && num(runs[0], "duration") == 30, "the run going now")
 		testing.expect_value(t, str(runs[0], "log_tail"), local ? "ran in /Users/someone/secret-path/repo" : "ran in repo")
-		ws := arr(jv, "workspaces")
+		wt, _ := ui_view_json(&s, "workspaces", scope, &cp)
+		wv, _ := json.parse_string(wt, allocator = context.temp_allocator)
+		ws := arr(wv, "items")
 		testing.expectf(t, len(ws) == 2 && num(ws[0], "id") == 1 && str(ws[0], "label") == "repo" && str(ws[1], "label") == "acme", "the workspaces a job may belong to, by their shown names: %v", ws)
 	}
 	// nil: the same keys, the lists empty

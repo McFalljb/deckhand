@@ -88,6 +88,15 @@ limit_fail :: proc() -> int {return state.settings.job_limits.fail_pause > 0 ? s
 // A job as the Jobs tab and job_list show it (State.jobs).
 Job_Row :: struct {
 	id:            string,
+	// The window has no scheduler. Carry only the bounded, redacted UI preview;
+	// job_list and get_state still use write_job_rows without these fields.
+	preview:       string,
+	model:         string,
+	timeout:       i64,
+	max_turns:     int,
+	steps:         int,
+	access:        Job_Access,
+	notify:        Job_Notify,
 	name:          string,
 	path:          string, // the note
 	project:       string, // for_project as written ("" = none; the owner: jobs_owner.odin)
@@ -136,6 +145,7 @@ Job :: struct {
 	size:          i64,
 	arena:         virtual.Arena,
 	def:           Job_Def,
+	preview:       string, // redacted once per note revision, in arena
 	gone:          bool, // its note was removed (kept while a run finishes)
 	dup_of:        string,
 	// state.json
@@ -716,7 +726,15 @@ job_reparse :: proc(j: ^Job) {
 	_ = virtual.arena_init_growing(&j.arena)
 	text := ""
 	if data, err := os.read_entire_file(j.path, context.temp_allocator); err == nil && len(data) <= JOB_NOTE_MAX do text = string(data)
-	j.def = job_parse(text, j.path, virtual.arena_allocator(&j.arena))
+	a := virtual.arena_allocator(&j.arena)
+	j.def = job_parse(text, j.path, a)
+	p := one_line(redact_secrets(j.def.prompt), context.temp_allocator)
+	if len(p) > JOB_VIEW_PROMPT_MAX {
+		cut := JOB_VIEW_PROMPT_MAX
+		for cut > 0 && p[cut] & 0xC0 == 0x80 do cut -= 1
+		p = fmt.tprintf("%s…", p[:cut])
+	}
+	j.preview = strings.clone(p, a)
 	if text == "" && j.def.err == "" do j.def.err = "cannot read the note (or it is over 256 KB)"
 	if j.def.id != old_id || !j.loaded do job_load(j)
 }
@@ -2227,6 +2245,13 @@ jobs_rows_build :: proc() -> bool {
 		d := j.def
 		row := Job_Row {
 			id            = strings.clone(d.id),
+			preview       = strings.clone(j.preview),
+			model         = strings.clone(d.model),
+			timeout       = d.timeout,
+			max_turns     = d.max_turns,
+			steps         = len(d.steps),
+			access        = d.access,
+			notify        = d.notify,
 			name          = strings.clone(d.name),
 			path          = strings.clone(j.path),
 			project       = strings.clone(d.for_project),
@@ -2261,13 +2286,9 @@ jobs_rows_build :: proc() -> bool {
 
 jobs_rows_free_all :: proc() {jobs_rows_free()}
 
-// What deck.view's "jobs" shows of a job beyond its row (ui_control_plane.odin): its note's
-// limits, model, prompt and owner project and its run going now (never a run folder). The prompt
-// and the run's text are redacted (redact_secrets) and cut short.
+// Live scheduler details beyond the job's row (never a run folder).
 Job_View :: struct {
-	id, model, prompt:          string,
-	timeout:                    i64, // seconds; 0 = the global limit
-	max_turns, steps:           int,
+	id:                         string,
 	owner_project:              u64, // the owning project (jobs_owner.odin; 0 = Atlas, Chats or Other)
 	running:                    bool, // the fields below are its run's
 	run:                        string, // the run folder's name
@@ -2288,16 +2309,8 @@ jobs_view :: proc() -> []Job_View {
 	for &row in state.jobs {
 		j := job_by_id(row.id)
 		if j == nil do continue
-		d := j.def
-		v := Job_View{id = row.id, model = d.model, timeout = d.timeout, max_turns = d.max_turns, steps = len(d.steps)}
+		v := Job_View{id = row.id}
 		if o := job_owner_of(row, projects); o.kind == .Project do v.owner_project = o.project
-		p := one_line(redact_secrets(d.prompt), context.temp_allocator)
-		if len(p) > JOB_VIEW_PROMPT_MAX {
-			cut := JOB_VIEW_PROMPT_MAX
-			for cut > 0 && p[cut] & 0xC0 == 0x80 do cut -= 1
-			p = fmt.tprintf("%s…", p[:cut])
-		}
-		v.prompt = p
 		if r := j.run; r != nil {
 			v.running, v.run, v.scheduled_at, v.started = true, r.name, r.scheduled_at, r.started
 			v.duration = max(now - r.started, 0)
@@ -2322,6 +2335,8 @@ jobs_view :: proc() -> []Job_View {
 jobs_rows_free :: proc() {
 	for &r in state.jobs {
 		delete(r.id)
+		delete(r.preview)
+		delete(r.model)
 		delete(r.name)
 		delete(r.path)
 		delete(r.project)
@@ -2345,18 +2360,19 @@ jobs_rows_free :: proc() {
 	clear(&state.jobs)
 }
 
-// The rows as JSON (state snapshot, job_list).
+// Internal change detection includes edits that affect only the preview.
+@(private = "file")
 jobs_rows_json :: proc(rows: []Job_Row, allocator: runtime.Allocator) -> string {
 	b := strings.builder_make(allocator)
-	write_job_rows(&b, rows, false)
+	write_job_rows(&b, rows, false, include_preview = true)
 	return strings.to_string(b)
 }
 
-write_job_rows :: proc(b: ^strings.Builder, rows: []Job_Row, only_unread: bool) {
+write_job_rows :: proc(b: ^strings.Builder, rows: []Job_Row, only_unread: bool, include_preview := false) {
 	strings.write_byte(b, '[')
 	first := true
 	projects := owner_projects()
-	for r in rows {
+	for &r in rows {
 		if only_unread && r.unread == 0 do continue
 		if !first do strings.write_byte(b, ',')
 		first = false
@@ -2376,6 +2392,7 @@ write_job_rows :: proc(b: ^strings.Builder, rows: []Job_Row, only_unread: bool) 
 		}
 		strings.write_byte(b, '{')
 		s(b, "id", r.id, false)
+		if include_preview do uv_job_preview(b, &r, true)
 		s(b, "name", r.name)
 		s(b, "path", r.path)
 		s(b, "project", r.project)

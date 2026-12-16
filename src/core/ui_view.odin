@@ -154,13 +154,14 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 		uv_mix(&h, s.selected_project, u64(s.settings.remote_machines), u64(s.layout.left_tab == .Docks), ui_view_hash(host), u64(s.sidebar.sort[.Projects]))
 		uv_mix_list(&h, s.sidebar.pinned_projects[:])
 		uv_mix_list(&h, s.sidebar.hidden_projects[:])
-		missing := false
+		uv_mix(&h, u64(s.settings.tidy_off))
+		tidy := false
 		for &p in s.projects {
-			uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name), p.machine, u64(p.missing), u64(p.repo))
-			missing ||= p.missing
+			uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name), p.machine, u64(p.missing), u64(p.temp), u64(p.repo))
+			tidy ||= p.missing || p.temp
 		}
-		// An open session protects its project from Forget missing.
-		if missing do for &o in s.open_sessions do if !o.home do uv_mix(&h, o.project_id)
+		// An open session protects its project from tidying and Forget missing.
+		if tidy do for &o in s.open_sessions do if !o.home do uv_mix(&h, o.project_id)
 		return &c.workspaces, h, 0
 	case "panes":
 		// Split previews also depend on the active session's tab distribution and room.
@@ -329,7 +330,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if can_launch && p.machine == 0 && p.group == .Projects {
 				uv_machine_targets(&b, s, &p)
 			}
-			uv_b(&b, `,"hidden":`, uv_has(s.sidebar.hidden_projects[:], p.cwd))
+			reason := project_hide_reason(p, s)
+			uv_b(&b, `,"hidden":`, reason == .User)
+			if reason == .Temp do uv_b(&b, `,"tidied":`, true)
 			if ranks != nil && p.machine == 0 && p.group == .Projects do uv_u(&b, `,"rank":`, u64(ranks[p.id]))
 			if paths do uv_s(&b, `,"cwd":`, p.cwd)
 			strings.write_byte(&b, '}')
@@ -2004,7 +2007,7 @@ uv_base :: proc(path: string) -> string {
 uv_project_bases :: proc(s: ^State) -> map[string]Project_Display_Base {
 	bases := make(map[string]Project_Display_Base, context.temp_allocator)
 	for &q in s.projects {
-		if q.group != .Projects || q.name != "" do continue
+		if q.group != .Projects || q.missing || q.name != "" do continue
 		base := filepath.base(q.cwd)
 		if cur, ok := bases[base]; ok {
 			if cur.id != q.id do bases[base] = {count = cur.count + 1, id = cur.id}
@@ -2848,16 +2851,21 @@ uv_job :: proc(b: ^strings.Builder, s: ^State, j: ^Job_Row, cp: ^Ui_Control_Plan
 	uv_s(b, `,"last_run":`, j.last_run)
 	uv_s(b, `,"harness":`, "pi") // a job's agent is pi (jobs_run.odin)
 	if paths do uv_s(b, `,"folder":`, j.folder) // never its run folder (the header's rule, every scope)
-	if v == nil do return
-	uv_s(b, `,"model":`, v.model)
-	uv_s(b, `,"prompt":`, uv_text(v.prompt, paths))
-	uv_u(b, `,"timeout":`, u64(max(v.timeout, 0)))
-	uv_u(b, `,"max_turns":`, u64(max(v.max_turns, 0)))
-	uv_u(b, `,"steps":`, u64(max(v.steps, 0)))
+	uv_job_preview(b, j, paths)
 }
 
-// The jobs' globals (W11): the kill switch, the limits, the runs going now, and the workspaces a
-// job may belong to (job_owner_reassign).
+@(private = "package")
+uv_job_preview :: proc(b: ^strings.Builder, j: ^Job_Row, paths: bool) {
+	uv_s(b, `,"model":`, uv_text(j.model, paths))
+	uv_s(b, `,"prompt":`, uv_text(j.preview, paths))
+	uv_s(b, `,"access":`, enum_wire_name(j.access))
+	uv_s(b, `,"notify":`, enum_wire_name(j.notify))
+	uv_u(b, `,"timeout":`, u64(max(j.timeout, 0)))
+	uv_u(b, `,"max_turns":`, u64(max(j.max_turns, 0)))
+	uv_u(b, `,"steps":`, u64(max(j.steps, 0)))
+}
+
+// The jobs' globals. Owner choices come from workspaces.items, never another scan of s.projects.
 @(private = "file")
 uv_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bool) {
 	l := &s.settings.job_limits
@@ -2879,18 +2887,6 @@ uv_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bo
 		uv_u(b, `,"turns":`, u64(max(v.turns, 0)))
 		uv_u(b, `,"exit_code":`, u64(max(v.exit_code, 0)))
 		uv_s(b, `,"log_tail":`, uv_text(v.log_tail, paths)) // redacted (jobs_view), no folder for a browser or a hub
-		strings.write_byte(b, '}')
-	}
-	strings.write_string(b, `],"workspaces":[`)
-	n = 0
-	bases := uv_project_bases(s)
-	for &p in s.projects {
-		if p.group != .Projects || p.machine != 0 do continue
-		if n > 0 do strings.write_byte(b, ',')
-		n += 1
-		uv_u(b, `{"id":`, p.id)
-		uv_s(b, `,"label":`, uv_project_label(&p, bases, paths))
-		uv_b(b, `,"missing":`, p.missing)
 		strings.write_byte(b, '}')
 	}
 	strings.write_byte(b, ']')

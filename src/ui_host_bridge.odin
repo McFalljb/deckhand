@@ -1780,6 +1780,15 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		if !valid || page < 0 || page > core.FILES_ROWS_MAX do return "invalid page"
 		b.explorer_page = int(page)
 		ui_bridge_window_gen += 1
+	case "job_form_close":
+		if b.cfg.platform != "macos" do return "not the local Jobs page"
+		b.job_validate = 0
+		// The Lua form already confirmed discard. Retire the window's last
+		// load so a different placement cannot replay it after a reload.
+		switch core.json_path(b.result_json, "command") {
+		case "job_form_load", "job_form_parse", "job_form_new":
+			ui_bridge_result(b, "job_form_close", {ok = true, data = `{}`})
+		}
 	case "job_form_load", "job_form_save", "job_form_preview", "job_form_parse", "job_form_validate", "job_schedule":
 		o, _ := args.(json.Object)
 		if b.cfg.platform != "macos" do return "not the local Jobs page"

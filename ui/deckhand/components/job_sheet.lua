@@ -60,6 +60,9 @@ local function leave(st, action)
 		return
 	end
 	if focus_new then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
+	-- A result belongs to one placement. Don't replay a closed edit in the
+	-- other Jobs page when an appearance change reloads the package.
+	if not web and not d.place and d.loaded then native("job_form_close", {}) end
 	st.draft, incoming, parsed, preview, validation = nil, nil, {}, {}, {}
 end
 local function save(st, a)
@@ -84,7 +87,7 @@ end
 
 local function field(key, value, hint, index, which)
 	return ui.field{key = key, label = hint, value = value or "", placeholder = hint, bg = "bg_field", border = "line_strong", w = "grow",
-		h = which == "text" and 88 or 32, code = which == "text", on_change = ui.intent("field", {key = which or key, index = index})}
+		h = which == "text" and 148 or 32, code = which == "text", wrap = which == "text", on_change = ui.intent("field", {key = which or key, index = index})}
 end
 local function chips(key, current, values)
 	local buttons = {}
@@ -203,8 +206,7 @@ return ui.component{
 		local w, status = v.window or {}, v.status or {}
 		web = v.client.caps.local_window ~= true
 		local r, req = w.last_result or {}, w.request or {}
-		local folders, owners, items = {}, {}, {}
-		for _, x in ipairs((v.workspaces or {}).items or {}) do folders[x.id] = x.cwd end
+		local owners, items = {}, {}
 		for _, j in ipairs((v.jobs or {}).items or {}) do owners[j.id], items[j.id] = j.owner_project, j end
 		local boot = (w.boot or "") .. ":"
 		local native_request = not web and req.id == "job_new" and boot .. req.serial
@@ -247,7 +249,7 @@ return ui.component{
 				elseif r.command == "job_form_validate" then validation = r end
 			end
 		end
-		return {workspaces = (v.jobs or {}).workspaces or {}, folders = folders, owners = owners, web = web, items = items,
+		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items,
 			host = status.host_name or "Deckhand host", request = request, loaded = loaded, history = history, seq = last_seq,
 			models = ((v.settings or {}).choices or {}).models or {}, reply = reply, preview = preview, validation = validation}
 	end,
@@ -272,24 +274,22 @@ return ui.component{
 		end
 		local d = draft(st)
 		if d and d.place ~= place then d = nil end
-		local new = not place and k.button{key = "new", icon = "plus", label = "New job…", on_press = ui.intent("new")} or false
+		local new = not place and k.button{key = "new", icon = "plus", label = "New job…", intent = "primary", on_press = ui.intent("new")} or false
 		if not d or (p.reply.seq > d.seq and p.reply.ok) then
 			if place then return ui.row{key = "closed", hidden = true} end
 			return ui.column{key = "launcher", new, p.reply.command == "job_form_load" and ui.text{key = "error", p.reply.error, tone = "error", wrap = true} or false}
 		end
 		local f = d.form
 		local close, owners = ui.intent(d.confirm and "keep" or "leave", {action = "cancel"}), {}
-		local function owner(id, special, label, path)
-			local selected = d.owner or (not d.changed_owner and p.owners[d.job])
-			local on = id and selected == id or special and f.for_project == special or path and f.for_project == path
-			owners[#owners + 1] = k.button{key = "for:" .. (id or special), label = label, selected = on or false, intent = "quiet", dense = true, on_press = ui.intent("owner", {id = id, special = special, folder = path})}
+		local selected = d.owner or (not d.changed_owner and p.owners[d.job])
+		for _, o in ipairs({{"none", "Standalone"}, {"atlas", "Atlas"}, {"chats", "Chats"}}) do
+			owners[#owners + 1] = k.button{key = "for:" .. o[1], label = o[2], selected = f.for_project == o[1],
+				intent = "quiet", dense = true, on_press = ui.intent("owner", {special = o[1]})}
 		end
-		owner(nil, "none", "Standalone")
-		owner(nil, "atlas", "Atlas")
-		owner(nil, "chats", "Chats")
-		for _, w in ipairs(p.workspaces) do
-			if w.label:lower():find((d.filter or ""):lower(), 1, true) then owner(w.id, nil, w.label, p.folders[w.id]) end
-		end
+		local choices = k.project_choices{projects = p.workspaces, leading = owners, selected = selected, prefix = "for:",
+			query = d.filter, page = d.owner_page, search = ui.intent("field", {key = "filter"}),
+			move = function(page) return ui.intent("owner_page", {page = page}) end,
+			pick = function(w) return ui.intent("owner", {id = w.id, folder = w.cwd}) end}
 		local check = (p.validation.seq or 0) > d.seq and p.validation or {}
 		local info = check.data or {}
 		local note = d.preview and (p.preview.seq or 0) > d.seq and p.preview
@@ -303,14 +303,15 @@ return ui.component{
 		local expression = not every and not at and f.schedule ~= "manual" and f.schedule ~= "0 * * * *"
 		local custom = d.custom == true or (d.custom == nil and expression)
 		local current = p.items[d.job] or {}
-		local body = ui.scroll{key = "body", w = "grow", max_h = 452,
-			ui.column{key = "fields", w = "100%", gap = 8, pad = {4, 0, 12, 0},
-				note and note.ok and ui.markdown{key = "note", src = note.data.note} or false,
+		local definition = ui.column{key = "definition", w = "grow", min_w = 340, gap = 10,
 				k.field{key = "name", label = "Name", value = f.name, placeholder = "Job name", on_change = ui.intent("field", {key = "name"})},
 				(current.running or current.paused) and ui.row{key = "state", gap = 8, wrap = true,
 					current.running and k.status{key = "running", state = "working", label = "Running"} or false,
 					current.paused and k.status{key = "paused", state = "idle", icon = "pause", label = "Paused"} or false} or false,
 				ui.text{key = "instructions", d.readonly and "Steps · prompt preview" or "Steps", weight = "medium"}, steps(f, info.hints or {}),
+				ui.text{key = "agent", "Model", weight = "medium"}, model(p, d, "model"),
+				ui.text{key = "harness", "Runs pi · Limits: Settings › Job defaults", tone = "secondary", wrap = true}}
+		local settings = ui.column{key = "fields", w = "grow", min_w = 300, gap = 8,
 				ui.text{key = "when", "Schedule", weight = "medium"}, chips("schedule", f.schedule, PRESETS),
 				every and ui.row{key = "count", gap = 8, align = "center", ui.text{key = "prefix", "Every"}, field("every_n", every, "N"), ui.text{key = "hours", "hours"}} or false,
 				at and ui.row{key = "time", gap = 8, align = "center", ui.text{key = "prefix", "At"}, field("at", at, "HH:MM")} or false,
@@ -318,22 +319,23 @@ return ui.component{
 				not custom and expression and ui.text{key = "expression", f.schedule, tone = "secondary", wrap = true} or false,
 				custom and k.field{key = "schedule", label = "Interval, date or cron", value = f.schedule, help = "For example, every 30m or 15 8 * * *", on_change = ui.intent("field", {key = "schedule"})} or false,
 				info.schedule == f.schedule and info.line and ui.text{key = "next", info.line, tone = info.valid and "secondary" or "error", wrap = true} or false,
-				ui.text{key = "owner_title", "Belongs to", weight = "medium"},
-				#p.workspaces > 8 and field("filter", d.filter, "Find a project or Dry Dock") or false,
-				ui.row{key = "owners", gap = 4, wrap = true, table.unpack(owners)},
+				ui.separator{key = "owner_line"}, ui.text{key = "owner_title", "Belongs to", weight = "medium"},
+				choices,
 				ui.text{key = "where", "Runs in", weight = "medium"},
 				field("folder", f.folder, d.readonly and "On " .. p.host or "Use the owner's folder"),
-				ui.text{key = "agent", "Model", weight = "medium"}, model(p, d, "model"),
-				ui.text{key = "access_title", "Access", weight = "medium"}, chips("access", f.access, {{"Read only", "read"}, {"Full", "full"}}),
+				ui.separator{key = "access_line"}, ui.text{key = "access_title", "Access", weight = "medium"}, chips("access", f.access, {{"Read only", "read"}, {"Full", "full"}}),
 				ui.text{key = "notify_title", "Notify", weight = "medium"}, chips("notify", f.notify, {{"Always", "always"}, {"Needs attention", "attention"}, {"Never", "never"}}),
-				ui.text{key = "harness", "Runs pi · Limits: Settings › Job defaults", tone = "secondary", wrap = true},
 				k.button{key = "advanced", label = "Advanced", icon = d.advanced and "chevron_down" or "chevron_right", on_press = ui.intent("advanced")},
-				d.advanced and advanced(p, d) or false}}
+				d.advanced and advanced(p, d) or false}
+		local body = ui.scroll{key = "body", w = "grow", grow = 1, gap = 12, pad = {8, 0, 12, 0},
+			note and note.ok and ui.markdown{key = "note", src = note.data.note} or false,
+			ui.row{key = "columns", w = "grow", gap = 24, wrap = true, align = "start", definition, settings}}
 		if p.web then read_only(body, not d.job) end
-		if raw then body = ui.field{key = "source", value = raw, code = true, wrap = true, h = 420, bg = "bg_field", on_change = ui.intent("note")} end
-		if d.history then body = ui.scroll{key = "history_body", max_h = 452, pad = 12, run_history(p, d)} end
+		if raw then body = ui.field{key = "source", value = raw, code = true, wrap = true, w = "grow", grow = 1, bg = "bg_field", on_change = ui.intent("note")} end
+		if d.history then body = ui.scroll{key = "history_body", grow = 1, pad = 12, run_history(p, d)} end
 		return ui.column{key = "launcher", new,
-			k.dialog{key = "form", pad = 12, gap = 4, dismiss = false, label = title, header = k.dialog_header{label = title, close = close}, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
+			k.dialog{key = "form", pad = 20, gap = 8, dismiss = false, label = title, header = k.dialog_header{label = title, close = close},
+				desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 960, h = "grow", max_h = 740, on_toggle = close,
 				(not p.web or d.job) and k.toolbar{key = "head", label = "Job definition",
 					d.job and k.button{key = "history", label = d.history and "Back" or "Run history", on_press = ui.intent("history")} or false,
 					not p.web and not d.history and k.button{key = "edit_note", label = raw and "Back to form" or "Edit as note", on_press = raw and ui.intent("parse") or ui.intent("save", {preview = true, as_note = true})} or false,
@@ -389,7 +391,7 @@ return ui.component{
 		query = function(st, a) edit(st).query = a.value or "" end,
 		field = function(st, a)
 			local d, value = edit(st), a.value or ""
-			if a.key == "filter" then d.filter = value; return end
+			if a.key == "filter" then d.filter, d.owner_page = value, 1; return end
 			local f = d.form
 			if a.key == "every_n" then
 				d.every_n, f.schedule = value, "every " .. value .. "h"
@@ -404,6 +406,7 @@ return ui.component{
 			end
 			changed(d)
 		end,
+		owner_page = function(st, a) edit(st).owner_page = a.page end,
 		owner = function(st, a)
 			local d = edit(st)
 			d.owner, d.form.for_project, d.changed_owner = a.id, a.special, true

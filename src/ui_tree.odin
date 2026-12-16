@@ -2712,9 +2712,14 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if state.sheet_focus != 0 && state.top_modal == 0 {
 			for f in reg.focus_order do if f == state.sheet_return {uit_set_focus(state, f); break}
 			state.sheet_focus = 0
-		} else if sheet, ok := state.items[state.top_modal]; ok && .End_Sheet in state.tree.nodes[sheet.index].flags {
-			state.sheet_focus, state.sheet_return = state.top_modal, state.anchor_node
-			uit_set_focus(state, modal_target(state))
+		} else if sheet, ok := state.items[state.top_modal]; ok {
+			// A pointer launch leaves no focus to restore. Never steal it from
+			// a field when a dialog becomes non-dismissible during an edit.
+			n := &state.tree.nodes[sheet.index]
+			if .End_Sheet in n.flags || (state.focused == 0 && .No_Dismiss in n.flags && n.kind == .Dialog && uit_trusted(state.tree, n)) {
+				state.sheet_focus, state.sheet_return = state.top_modal, state.anchor_node
+				uit_set_focus(state, modal_target(state))
+			}
 		}
 	}
 	// Move into a newly opened bundled menu once. Preserve the invoker

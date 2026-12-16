@@ -125,10 +125,11 @@ project_open :: proc(snapshot: ^State, id: u64) -> bool {
 
 // Why a project row is hidden; .None = shown. Pinned or open beat the
 // automatic reasons (waiting work: sidebar_projects).
-project_hide_reason :: proc(p: Project) -> Hide_Reason {
-	if project_hidden(p) do return .User
-	if state.settings.tidy_off || !(p.temp || p.missing) do return .None
-	if project_pinned(p) >= 0 || project_open(&state, p.id) do return .None
+project_hide_reason :: proc(p: Project, snapshot: ^State = nil) -> Hide_Reason {
+	s := snapshot != nil ? snapshot : &state
+	if list_index(s.sidebar.hidden_projects[:], p.cwd) >= 0 do return .User
+	if s.settings.tidy_off || !(p.temp || p.missing) do return .None
+	if list_index(s.sidebar.pinned_projects[:], p.cwd) >= 0 || project_open(s, p.id) do return .None
 	return p.temp ? .Temp : .Missing
 }
 

@@ -474,7 +474,7 @@ return ui.component{
 		end
 		for _, pr in ipairs(ws.items or {}) do
 			names[pr.id] = (pr.name or "") ~= "" and pr.name or pr.label
-			if pr.group ~= "chats" and (pr.machine or 0) == 0 and (web or (pr.cwd or "") ~= "") then
+			if k.project_listed(pr, ss.show_hidden) and (pr.machine or 0) == 0 and (web or (pr.cwd or "") ~= "") then
 				local list = p.open[pr.id] and p.projects or closed
 				list[#list + 1] = pr
 			end

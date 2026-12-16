@@ -150,6 +150,9 @@ tidy_hiding :: proc(t: ^testing.T) {
 	for web in ([]bool{false, true}) {
 		view, _ := core.ui_view_json(state, "workspaces", {web = web})
 		testing.expect(t, !strings.contains(view, "deleted-worktree") && !strings.contains(view, "unplugged"), "no disabled rows in the desk")
+		jobs, _ := core.ui_view_json(state, "jobs", {web = web})
+		testing.expect(t, !strings.contains(jobs, "unplugged"), "a retained missing project is not a job owner choice")
+		testing.expect(t, strings.contains(view, `"tidied":true`), "all project pickers can distinguish temporary folders")
 		testing.expect_value(t, core.json_path(view, "can_forget_missing") == "true", core.caller_may({kind = .UI, web = web}, core.Projects_Forget_Missing{}))
 	}
 	testing.expect_value(t, tt_rows(), "kept")

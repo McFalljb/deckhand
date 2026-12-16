@@ -3082,15 +3082,20 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	defer proof_rm(dir)
 	s := proof_state()
 	clear(&s.pending_confirmations)
-	s.layout.left_tab = .Jobs
+	// A large owner list must not push the job name's hit target outside the form.
+	for i in 2 ..= 1575 {
+		label := fmt.tprintf("workspace-%d", i)
+		append(&s.projects, core.Project{id = u64(i), label = label, name = label, cwd = fmt.tprintf("/tmp/%s", label)})
+	}
+	s.layout.left_tab = .All_Jobs
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
 	prev, tab := ui_bridge_live, state.layout.left_tab
 	defer ui_bridge_live, state.layout.left_tab = prev, tab
-	ui_bridge_live, state.layout.left_tab = &b, .Jobs
+	ui_bridge_live, state.layout.left_tab = &b, .All_Jobs
 	tree := ui_bridge_tree(&b)
-	testing.expect(t, proof_activate(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
+	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
 	proof_popup(t, &b, "new job")
 	for key in ([]sapp.Keycode{.K, .J}) {
 		e := sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = sapp.MODIFIER_SUPER}
@@ -3098,6 +3103,9 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	}
 	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
 	testing.expect(t, field != 0 && b.tree_state.focused == field, "job name receives initial focus")
+	box, _ := proof_box(&b, b.tree_state.top_modal)
+	r, visible := proof_box(&b, field)
+	testing.expectf(t, visible && r.x >= box.x && r.x + r.z <= box.x + box.z, "job name %v inside form %v", r, box)
 	ui_tree_focus(&b.tree_state, field)
 	seq := b.result_seq
 	for ch in "Check" {

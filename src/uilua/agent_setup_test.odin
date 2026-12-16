@@ -246,6 +246,16 @@ agent_setup_receivers :: proc(t: ^testing.T) {
 	testing.expect(t, waveb_find(tr, "filter:Off by default") != 0 && waveb_find(tr, "filter:Disabled") == 0 && waveb_find(tr, "filter:Library") != 0)
 	waveb_fire(t, &h, p, "filter:Found in harness files")
 	testing.expect(t, has(texts_in(tr, "detail", "harness"), "Antigravity"))
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+	host_update(&h)
+	waveb_fire(t, &h, p, "section:harnesses")
+	waveb_fire(t, &h, p, "sub:agy")
+	waveb_fire(t, &h, p, "library")
+	testing.expect(t, has(texts_in(tr, "query", "show"), "Filter · Antigravity"))
+	waveb_fire(t, &h, p, "tool_search", "change", `{"value":"no such tool"}`)
+	waveb_fire(t, &h, p, "clear")
+	testing.expect(t, has(texts_in(tr, "query", "show"), "Filter") && waveb_find(tr, "tool:prompt:codex:lint") != 0, "clear the preset, too")
 	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 }
 

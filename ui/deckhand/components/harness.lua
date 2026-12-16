@@ -8,6 +8,14 @@ local LEVELS = {
 }
 local SOURCE = {project = "This project", global = "Global default", last_used = "Last used", harness = "Harness"}
 local function has_accounts(id) return id == "claude" or id == "codex" or id == "agy" end
+local EFFORT = {codex = "Reasoning effort", agy = "Effort", copilot = "Effort"}
+
+local function undo_button(p, project)
+	local undo = p.settings.undo or {}
+	if undo.area ~= "harnesses" or (undo.change_id or 0) <= 0 or undo.project_id ~= project then return nil end
+	return k.button{key = "undo-harness", label = "Undo", intent = "quiet", disabled = p.web,
+		on_press = not p.web and deck.act("ledger_undo", {change_id = undo.change_id}) or nil}
+end
 
 local function save(p, id, project, field, value)
 	if p.web then return nil end
@@ -38,6 +46,7 @@ local function editor(p, st, id, project)
 		local rejected = p.refused and st.submitted and st.submitted.field == field and st.submitted.value
 		local value = st[field] or rejected or saved
 		local changed = saved ~= value
+		local cancel = changed and ui.intent("input", {field = field}) or nil
 		local menu = field == "model" and id == "pi"
 		local key = project and "project-input:" .. field or "value"
 		local clear = project and project[field .. "_source"] == "project"
@@ -46,9 +55,10 @@ local function editor(p, st, id, project)
 			menu and k.button{key = key, label = p.web and "Set at your Mac" or saved ~= "" and saved or own, w = "grow", justify = "start",
 				icon = "chevron_down", disabled = locked, on_press = not locked and ui.intent("pick") or nil} or
 			ui.field{key = key, label = title, value = value, placeholder = p.web and "Set at your Mac" or own, w = "grow", min_h = 32,
-				bg = "bg_field", border = "line_strong", disabled = locked, on_change = not locked and ui.intent("input", {field = field}) or nil},
+				bg = "bg_field", border = "line_strong", radius = "radius.md", disabled = locked, dismiss = not changed,
+				on_toggle = not p.by_project and cancel or nil, on_change = not locked and ui.intent("input", {field = field}) or nil},
 			changed and k.toolbar{key = "actions", label = title,
-				k.button{key = "cancel:" .. field, label = "Cancel", intent = "quiet", on_press = ui.intent("input", {field = field})},
+				k.button{key = "cancel:" .. field, label = "Cancel", intent = "quiet", on_press = cancel},
 				k.button{key = "save:" .. field, label = "Save", intent = "primary", disabled = locked, on_press = change(field, value)}} or
 			clear and k.button{key = "clear:" .. field, label = "Use default", intent = "quiet", on_press = change(field)} or false})
 		if menu and st.picking and not locked then
@@ -77,7 +87,7 @@ local function editor(p, st, id, project)
 			intent = "quiet", dense = true, selected = not p.web and thinking == level, disabled = locked, on_press = change("thinking", level)}
 	end
 	add((p.compact and ui.column or ui.row){key = "default_thinking", align = p.compact and "start" or "center", gap = 8,
-		ui.text{key = "label", id == "codex" and "Reasoning effort" or (id == "agy" or id == "copilot") and "Effort" or "Thinking", w = p.compact and "grow" or 130, tone = "secondary"},
+		ui.text{key = "label", EFFORT[id] or "Thinking", w = p.compact and "grow" or 130, tone = "secondary"},
 		ui.row{key = project and "project-levels" or "levels", gap = 2, wrap = true, w = "grow", table.unpack(levels)}})
 	if project then
 		entry("flags", "Launch options")
@@ -107,12 +117,13 @@ local function project_row(p, st, h, x, by_project)
 	end
 	local own = NAMES[id] .. "’s own setting"
 	fact("model", "Model", p.web and "Private" or (x.model or "") ~= "" and x.model or own)
-	fact("thinking", "Thinking", p.web and "Private" or (x.thinking or "") ~= "" and x.thinking or own)
+	fact("thinking", EFFORT[id] or "Thinking", p.web and "Private" or (x.thinking or "") ~= "" and x.thinking or own)
 	local n = x.flag_count or 0
 	fact("flags", "Launch options", not p.web and (x.flags or "") ~= "" and x.flags or n .. (n == 1 and " option" or " options"))
 	return ui.column{key = by_project and "harness:" .. id or "project:" .. x.project_id, gap = 6,
 		k.toolbar{key = "head", label = name,
 			ui.text{key = "name", name, weight = "semibold", w = "grow", min_w = 90, wrap = true},
+			not by_project and undo_button(p, x.project_id) or false,
 			custom and k.button{key = "reset:" .. x.project_id, label = "Use default", intent = "quiet", disabled = locked, on_press = save(p, id, x, "all")} or false,
 			k.button{key = "change:" .. x.project_id, label = editing and "Done" or "Change", disabled = locked,
 				on_press = not locked and ui.intent("edit", {key = not editing and key or nil}) or nil}},
@@ -137,7 +148,8 @@ local function notice(p, st)
 		retry = {type = data.harness == "pi" and "new_chat" or "new_claude_session", project_id = data.project_id, harness = data.harness}
 	end
 	local function action(op)
-		return ui.intent("notice", {op = op, id = item.id, project = data.project_id, harness = data.harness, retry = op == "retry" and retry or nil})
+		return ui.intent("notice", {op = op, id = item.id, project = data.project_id, harness = data.harness,
+			leave = p.session_project and p.session_project ~= data.project_id, web = p.web, retry = op == "retry" and retry or nil})
 	end
 	return (item.id and k.card or k.dialog){key = "failure", label = "Couldn’t start this tab", w = (item.id or p.compact) and "grow" or 460,
 		on_toggle = not item.id and action("cancel") or nil,
@@ -157,6 +169,7 @@ local function render(v, st, ctx)
 	if local_window == nil then local_window = client.platform == "macos" end
 	local p = {compact = ctx.profile == "compact", web = not local_window, host = status.host_name or "Deckhand host", allowed = status.allowed or {}}
 	local id = ctx.placement
+	p.session_project = (status.current_session or 0) > 0 and (status.session_project or 0) or nil
 	if id:match("^launch:") then
 		p.item = (v.window or {}).last_result
 		return notice(p, st)
@@ -173,15 +186,23 @@ local function render(v, st, ctx)
 	p.models = (p.settings.choices or {}).models or {}
 	local rows = {}
 	local function add(x) rows[#rows + 1] = x end
+	if not NAMES[id] and p.settings.project_harnesses_invalid then
+		return k.card{key = "recovery", k.feedback{key = "invalid", kind = "error", label = "Project harness settings can't be read",
+			action = p.web and k.feedback{key = "reset-here", kind = "mac", host = p.host, label = "Reset project harness settings"} or
+				k.button{key = "reset-harnesses", label = "Reset project harness settings", intent = "danger",
+					on_press = deck.act("reset_project_harnesses", {})}}}
+	end
+	if id == "overview-recovery" then
+		return k.toolbar{key = "reset", label = "Project harness settings",
+			ui.text{key = "label", "Project harness settings reset", w = "grow", wrap = true}, undo_button(p, 0)}
+	end
 	if NAMES[id] then
 		add(editor(p, st, id))
 	else
 		local project = tonumber(id:match("^project:(%d+)$"))
+		p.by_project = project
 		local harness = id:match("^projects:(%w+)$")
-		local undo = p.settings.undo or {}
-		add(k.section{key = "heading", label = project and "Harnesses" or "Projects",
-			action = undo.area == "harnesses" and (undo.change_id or 0) > 0 and k.button{key = "undo-harness", label = "Undo", intent = "quiet",
-				disabled = p.web, on_press = not p.web and deck.act("ledger_undo", {change_id = undo.change_id}) or nil} or nil})
+		add(k.section{key = "heading", label = project and "Harnesses" or "Projects", action = project and undo_button(p, project) or nil})
 		add(ui.text{key = "order", "This project takes priority over the global default, then the last account used.", tone = "secondary", wrap = true})
 		if p.web then add(k.feedback{key = "here", kind = "mac", label = "Change project settings", host = p.host}) end
 		local count = 0
@@ -202,9 +223,8 @@ local function render(v, st, ctx)
 				k.button{key = "next", label = "Next", disabled = start + 10 > count, on_press = ui.intent("page", {start = start + 10})}})
 		end
 	end
-	if st.command == reply.command and st.seq and p.seq > st.seq then
-		if p.refused then add(k.feedback{key = "error", kind = "error", label = "Couldn’t save changes", detail = reply.error})
-		elseif not p.settings.undo and ((reply.data or {}).change_id or 0) > 0 then add(k.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = reply.data.change_id})}) end
+	if p.refused and reply.error ~= "needs_confirmation" then
+		add(k.feedback{key = "error", kind = "error", label = "Couldn’t save changes", detail = reply.error})
 	end
 	return (NAMES[id] and ui.column or k.card){key = "choices", gap = 10, table.unpack(rows)}
 end
@@ -219,14 +239,26 @@ return ui.component{
 			st.dismissed = not a.id
 			if a.id then deck.actions.dispatch(deck.act("notifications_mark_read", {id = a.id})) end
 			if a.op == "settings" then
+				if a.leave and a.web then
+					deck.actions.dispatch(deck.act("set_focus", {widget = "settings:" .. a.harness .. "_accounts"}))
+					return
+				end
 				deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+				if a.leave then deck.actions.dispatch(deck.act("show_no_session")) end
 				deck.actions.dispatch(deck.act("select_project", {project_id = a.project}))
 				deck.actions.dispatch(deck.act("set_left_tab", {tab = "project_settings", keep_layout = true}))
 			elseif a.op == "default" then
 				deck.actions.dispatch(deck.act("set_project_harness", {project_id = a.project, harness = a.harness, field = "account"}))
-			elseif a.op == "retry" then
+			elseif a.op == "retry" and not a.web then
 				local x = a.retry
-				if x.type == "new_chat" or x.type == "new_claude_session" or x.type == "new_claude_tab" then
+				if x.command then
+					-- The local reply carries the refused start, including its checkout
+					-- and argv. Strip the wire discriminator before dispatch.
+					local args, kind = x.command, x.command.type
+					if kind ~= "new_chat" and kind ~= "worktree_session" and kind ~= "new_claude_session" and kind ~= "new_claude_tab" then return end
+					args.type, args.use_default_for_now = nil, true
+					deck.actions.dispatch(deck.act(kind, args))
+				elseif x.type == "new_chat" or x.type == "new_claude_session" or x.type == "new_claude_tab" then
 					if a.id then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 					deck.actions.dispatch(deck.act(x.type, {project_id = x.project_id, session = x.session, harness = x.type ~= "new_chat" and x.harness or nil, use_default_for_now = true}))
 				end
@@ -234,8 +266,8 @@ return ui.component{
 		end,
 		pick = function(st) st.picking = not st.picking end,
 		input = function(st, a) st[a.field], st.command, st.submitted = a.value, nil, nil end,
-		edit = function(st, a) st.edit, st.picking, st.model, st.flags, st.submitted = a.key, nil, nil, nil, nil end,
-		page = function(st, a) st.start, st.edit, st.picking, st.model, st.flags, st.submitted = a.start, nil, nil, nil, nil, nil end,
+		edit = function(st, a) st.edit, st.picking, st.model, st.flags, st.submitted, st.command = a.key, nil, nil, nil, nil, nil end,
+		page = function(st, a) st.start, st.edit, st.picking, st.model, st.flags, st.submitted, st.command = a.start, nil, nil, nil, nil, nil, nil end,
 		save = function(st, a)
 			st.command, st.seq, st.picking = a.command, a.seq, nil
 			if a.field == "all" then st.edit, st.model, st.flags = nil, nil, nil end

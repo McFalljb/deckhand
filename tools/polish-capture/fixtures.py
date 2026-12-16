@@ -455,9 +455,11 @@ def scenario(name, theme, mode, platform):
             account = {"claude": "Studio", "codex": "Work", "agy": "Lab"}.get(h["id"], "")
             project = dict(project_id=w["id"], name=w["label"], account="Client previews" if local else account,
                            account_source="project" if local else "global", model_source="global" if h["id"] == "pi" else "harness",
-                           thinking_source="project" if local else "global", flags_source="harness", flag_count=0)
+                           thinking_source="project" if local else "global" if h["id"] == "pi" else "harness",
+                           flags_source="harness", flag_count=0)
             if platform == "native":
-                project.update(model="anthropic/sonnet" if h["id"] == "pi" else "", thinking="high" if local else "", flags="")
+                project.update(model="anthropic/sonnet" if h["id"] == "pi" else "",
+                               thinking="high" if local or h["id"] == "pi" else "", flags="")
             h["projects"].append(project)
     t = v["tools"]
     for h in HARNESSES:

@@ -441,9 +441,9 @@ local function accounts(p, st, harness)
 					on_press = ui.intent("account_input", {field = "method", value = method[1]})}
 			end
 			enterprise = args.method == "oauth-business"
-			if enterprise then
+			if enterprise or args.method == "agent-platform" then
 				args.gcp_project, args.gcp_location = form.gcp_project or "", form.gcp_location or ""
-				invalid = not args.gcp_project:find("%S") or not args.gcp_location:find("%S")
+				invalid = enterprise and (not args.gcp_project:find("%S") or not args.gcp_location:find("%S"))
 			end
 			if form.method or form.gcp_project or form.gcp_location then p.dirty = true end
 		end
@@ -455,8 +455,10 @@ local function accounts(p, st, harness)
 			not profile and k.field{key = "input:" .. harness .. "_label", label = "Optional name", value = form.label or "", on_change = ui.intent("account_input", {field = "label"})} or false,
 			agy and ui.text{key = "method", "Sign-in method", weight = "medium"} or false,
 			agy and k.toolbar{key = "methods", label = "Sign-in method", table.unpack(methods)} or false,
-			enterprise and k.field{key = "gcp_project", label = "Google Cloud project", value = args.gcp_project, on_change = ui.intent("account_input", {field = "gcp_project"})} or false,
-			enterprise and k.field{key = "gcp_location", label = "Google Cloud location", value = args.gcp_location, on_change = ui.intent("account_input", {field = "gcp_location"})} or false,
+			args.gcp_project and k.field{key = "gcp_project", label = "Google Cloud project", value = args.gcp_project, on_change = ui.intent("account_input", {field = "gcp_project"})} or false,
+			args.gcp_location and k.field{key = "gcp_location", label = "Google Cloud location", value = args.gcp_location,
+				help = not enterprise and "Both fields are optional. Fill in both to use Application Default Credentials." or nil,
+				on_change = ui.intent("account_input", {field = "gcp_location"})} or false,
 			actions(profile and "new:agy" or "add:" .. harness, "New account", k.button{key = profile and "create" or "add", label = busy and "Adding…" or profile and "Create profile" or "Add account",
 				intent = "primary", loading = busy, disabled = invalid or not value:find("%S"), on_press = not invalid and save or nil})}
 	end
@@ -480,8 +482,11 @@ local function accounts(p, st, harness)
 		end
 		local menu = ui.intent("account", {id = id, mode = "menu"})
 		local extra
-		local start = not p.web and not a.missing and p.allowed.new_claude_tab ~= false
-		local launch = start and ui.intent("launch_account", {account = a.name, harness = harness, session = p.session}) or nil
+		local session = (p.session or 0) > 0 and p.session or nil
+		local start = not p.web and not a.missing and p.allowed.new_claude_tab ~= false and p.local_target
+			and (p.harnesses[harness] or {}).installed and (session or (p.project_id or 0) > 0)
+		local launch = start and ui.intent("launch_account", {account = a.id, harness = harness,
+			session = session, project_id = not session and p.project_id or nil}) or nil
 		local signin = agy and not p.web and ui.intent("account", {id = id, mode = "login"}) or launch
 		if mode == "menu" then
 			extra = k.menu{key = "menu", label = "Actions for " .. a.name, on_toggle = cancel,
@@ -926,19 +931,21 @@ local function status(p, id, overview)
 			summary[#summary + 1] = n .. (n == 1 and " tool" or " tools")
 		end
 	end
+	local offer = overview and id == "agy" and item and item.offer and not installed
+	local next_icon = ui.icon{key = "next", name = "chevron_right", fg = "text_secondary"}
 	local content = k.list_row{key = overview and "row" or "setting:" .. id .. "_status", label = title, pad = {4, 0},
 		bg = not overview and p.highlight == id .. "_status" and "sel" or nil,
 		leading = ui.icon{key = "icon", name = "harness_" .. id, fg = "accent", w = 20, h = 20},
 		content = ui.column{key = "copy", gap = 4, w = "grow", controls,
 			overview and ui.text{key = "summary", table.concat(summary, " · "), tone = "secondary", wrap = true} or false},
-		trailing = overview and ui.icon{key = "next", name = "chevron_right", fg = "text_secondary"} or
-			k.button{key = "more", label = "More", icon = "chevron_down", on_press = ui.intent("more")}}
+		trailing = not overview and k.button{key = "more", label = "More", icon = "chevron_down", on_press = ui.intent("more")} or
+			not offer and next_icon or false}
 	if not overview then return content end
 	local open = k.button{key = "sub:" .. id, label = title, intent = "quiet", hide_label = true, w = "grow", pad = {6, 4},
 		on_press = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory}), content}
-	if id == "agy" and item and item.offer and not installed then
+	if offer then
 		return ui.row{key = "agy", align = "center", gap = 8, open, k.button{key = "install", label = item.offer,
-			disabled = p.allowed.install_agy == false, on_press = deck.act("install_agy", {})}}
+			disabled = p.allowed.install_agy == false, on_press = deck.act("install_agy", {})}, next_icon}
 	end
 	return open
 end
@@ -954,10 +961,13 @@ local function overview(p)
 		rows[#rows + 1] = status(p, id, true)
 	end
 	local last = PAGE[p.settings.last_harness or "pi"]
+	local undo = p.settings.undo or {}
+	local reset = undo.area == "harnesses" and undo.project_id == 0 and (undo.change_id or 0) > 0
 	return {
 		(p.compact and ui.column or ui.row){key = "harness-summary", gap = 8, align = p.compact and "start" or "center",
 			ui.text{key = "title", "The coding agents Deckhand starts. Choose one to manage its accounts, defaults, instructions and tools.", tone = "secondary", wrap = true, w = "grow"},
 			k.button{key = "checklist", label = "Setup checklist…", on_press = checklist(p)}},
+		(p.settings.project_harnesses_invalid or reset) and ui.use("deckhand.harness", {key = "overview-recovery"}) or false,
 		k.card{key = "overview", gap = 2, pad = {4, 10}, table.unpack(rows)},
 		ui.text{key = "last", "Listed first in New session: " .. (last or PAGE.pi).name .. " (the last one you used)", wrap = true, tone = "secondary"},
 		k.toolbar{key = "related", label = "Related settings", link(p, "sub:templates", "Setup templates", "templates"), rules_link(p),
@@ -973,9 +983,9 @@ local function harness_page(p, st, id)
 	end
 	local header = status(p, id, false)
 	local more = st.more and k.menu{key = "more-menu", label = name, on_toggle = ui.intent("more"),
-		k.menu_item{key = "checklist", label = "Setup checklist…", on_press = checklist(p)},
-		id == "pi" and k.menu_item{key = "reload", label = "Reload all pi tabs", on_press = deck.act("pi_reload_all", {})} or false,
-		(id == "claude" or id == "codex") and k.menu_item{key = "restart", label = "Restart all " .. name .. " tabs…", on_press = deck.act("claude_restart_changed", {harness = id, all = true})} or false}
+		k.menu_item{key = "checklist", label = "Setup checklist…", on_press = p.web and ui.intent("setup_preview") or ui.intent("more", {action = checklist(p)})},
+		id == "pi" and k.menu_item{key = "reload", label = "Reload all pi tabs", on_press = ui.intent("more", {action = deck.act("pi_reload_all", {})})} or false,
+		(id == "claude" or id == "codex") and k.menu_item{key = "restart", label = "Restart all " .. name .. " tabs…", on_press = ui.intent("more", {action = deck.act("claude_restart_changed", {harness = id, all = true})})} or false}
 	local out = {header, more or false}
 	local list = id ~= "pi" and id ~= "copilot"
 	local account = list and accounts(p, st, id) or ui.column{key = "accounts", gap = 8,
@@ -1043,6 +1053,7 @@ local function harness_page(p, st, id)
 	if id == "pi" or id == "claude" or id == "codex" then
 		out[#out + 1] = k.button{key = "files", label = name .. " configuration files", icon = "chevron_right", disabled = p.web,
 			on_press = not p.web and ui.intent("files", {group = id}) or nil}
+		if p.web and id == "pi" then out[#out + 1] = k.feedback{key = "files-here", kind = "mac", host = p.host, label = "Open configuration files"} end
 	end
 	return out
 end
@@ -1215,8 +1226,12 @@ return ui.component{
 		local w = not remote and window or {}
 		local project = (t.project or {}).label or ""
 		local origin = project ~= "" and project or "workspace"
+		local local_target = (status.machine or 0) == 0 and not (v.tabs or {}).files_only and not status.workspace
 		for _, x in ipairs((v.sessions or {}).open or {}) do
-			if x.id == status.current_session and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
+			if x.id == status.current_session then
+				local_target = local_target and (x.machine or 0) == 0 and not x.missing and not x.home
+				if (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
+			end
 		end
 		for _, x in ipairs((v.tabs or {}).items or {}) do
 			if x.id == status.active_tab and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
@@ -1252,7 +1267,7 @@ return ui.component{
 		return {inventory = inventory, compare = inventory and ((status.focus_widget or "") == "" or status.focus_widget == "atlas"),
 			preview = (status.allowed or {}).instruction_plan ~= false and ((t.project or {}).id or 0), start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
 			memory = (s.safety or {}).atlas_learns, project = project, project_id = (t.project or {}).id, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
-			harnesses = harnesses, checklist = checklist, upgrade = upgrade, updates_count = updates_count, defaults = w.flag_defaults or {},
+			harnesses = harnesses, checklist = checklist, upgrade = upgrade, updates_count = updates_count, defaults = w.flag_defaults or {}, local_target = local_target,
 			caps = t.caps or {}, templates = (t.templates or {}).items or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			check = w.last_result and w.last_result.command == "mod_check" and w.last_result,
 			adopting = w.last_result and (w.last_result.data or {}).dry_run and ({skill_adopt = "tools", skills_adopt_all = "tools", instructions_adopt = "instructions"})[w.last_result.command],
@@ -1267,7 +1282,7 @@ return ui.component{
 			st.restart = not st.restart
 			if a.confirm then deck.actions.dispatch(deck.act("restart_without_mods", {})) end
 		end,
-		setup_preview = function(st) st.setup_preview = not st.setup_preview end,
+		setup_preview = function(st) st.setup_preview, st.more = not st.setup_preview, false end,
 		show_jobs = function()
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			deck.actions.dispatch(deck.act("set_left_tab", {tab = "jobs"}))
@@ -1276,7 +1291,10 @@ return ui.component{
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			deck.actions.dispatch(native("agent_prompt"))
 		end,
-		more = function(st) st.more = not st.more end,
+		more = function(st, a)
+			st.more = not a.action and not st.more
+			if a.action then deck.actions.dispatch(a.action) end
+		end,
 		all_accounts = function(st) st.all_accounts = not st.all_accounts end,
 		launch_account = function(st, a)
 			st.account = nil
@@ -1313,6 +1331,9 @@ return ui.component{
 		end,
 		account_input = function(st, a)
 			if not st.account then return end
+			if a.field == "method" and a.value ~= "oauth-business" and a.value ~= "agent-platform" then
+				st.account.gcp_project, st.account.gcp_location = nil, nil
+			end
 			st.account[a.field], st.account.command = a.value or "", nil
 		end,
 		save_account = function(st, a)

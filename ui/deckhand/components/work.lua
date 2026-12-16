@@ -314,10 +314,13 @@ local function strip(p, st, compact)
 			comment_list(focused, p, st),
 		}
 	end
+	-- Adding a comment must not push the destination agent tab out of reach.
+	local comments = focused and ((focused.comments or 0) > 0 or #(focused.comment_list or {}) > 0)
+	local tools = tab_tools(focused, p, st, compact)
 	return ui.column{key = "strip",
 		ui.row{key = "tab_row", min_h = 38, pad = {0, 8}, gap = 4, bg = "bg_app",
 			ui.use("deckhand.tab_strip", {key = "session_strip", grow = 1}),
-			tab_tools(focused, p, st, compact),
+			not comments and tools or false,
 			kit.icon_button{key = "new", label = "New tab", icon = "plus", dense = true, selected = st.new_open, on_press = ui.intent("new_menu", {count = not p.web and not p.chat})},
 			kit.button{key = "context", label = "Context", dense = true,
 				on_press = p.overlay_rails and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})},
@@ -325,6 +328,7 @@ local function strip(p, st, compact)
 		st.new_open and kit.menu{key = "new_menu", label = "New tab", w = 192, on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
 		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
+		comments and tools and ui.row{key = "comment_actions", pad = {4, 8}, tools} or false,
 		alerts(focused, p, st), open_file,
 		comment_list(focused, p, st),
 	}

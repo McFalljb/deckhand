@@ -513,9 +513,12 @@ start fresh.
 **What survives what:**
 
 - **⌘Q, or closing the window**: pi, Claude, shells and jobs keep running, schedules too.
-  Browser pages close and load again when you open Deckhand; app tabs stop.
+  Browser pages close and load again when you open Deckhand. **App tabs stop with the window.**
+  If you reconnect to the same background core, the tab stays open. Choose **Restart** to run
+  the app again. This starts a new process; it can't recover unsaved state inside the app.
 - **[An update](#updates)**: sessions keep running, and their screens come back as they were.
-  Pages reload and app tabs restart. A job run has up to two minutes to finish, then stops
+  Pages reload. Restart stopped apps from their tabs, or use **+ → App tab…** if the tab is gone.
+  A job run has up to two minutes to finish, then stops
   ("stopped (update)").
 - **Deckhand Core crashes**: sessions keep running in the holder, and their screens are rebuilt
   from the last 1 MiB they printed. A job run in progress stops.
@@ -4632,7 +4635,8 @@ available":
 - **Restart to update**: replaces Deckhand and restarts the window. Your sessions **carry on
   through the update**: the new window installs its Deckhand Core, and the running one hands your
   sessions over to it, each screen exactly as it was (a pi turn keeps running). Browser pages
-  reload and app tabs restart. A job run gets up to two minutes to finish, then stops ("stopped
+  reload. Reopen apps from **+ → App tab…** or use **Restart** on a retained tab.
+  A job run gets up to two minutes to finish, then stops ("stopped
   (update)"). Deckhand asks first only when something would stop (an app tab, a job, unsaved
   files). Kept Claude tabs keep the plugin they started with until you restart them; the plugin
   bar offers it ([Claude tabs](#claude-tabs-claude-code-settings-and-updates)). Kept pi tabs

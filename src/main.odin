@@ -267,6 +267,7 @@ init_separate :: proc(note := "") -> bool {
 		}
 		os.exit(1)
 	}
+	app_restore_stopped()
 	wlog(fmt.tprintf("attached to the background core, pid %d", client.core_pid))
 	if core.autotest_active do fmt.printfln("[autotest] core: attached to pid %d", client.core_pid)
 	if note != "" do toast_show(note)

@@ -1,4 +1,13 @@
 # tests/scripts/two-process.sh, run 2: a new window attaches to the same core: the same shell, as it was.
+# A retained app tab must not silently show an empty surface or auto-run a command.
+waitstate 5000 open_sessions.0.tabs.2.app_status exited
+eventually
+assert_drawn Restart
+clickid app_restart
+app_waitstatus running 20000
+app_waitframe 5 20000
+assert_app_pixel 5 5 202830
+command {"type":"focus_tab","tab_id":$strip1}
 waitfor MARK-42 15000
 wait 800
 screen_hashes

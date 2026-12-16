@@ -97,9 +97,18 @@ test("compact: visual viewport resize triggers the keyboard layout even with a t
   await withDom(b, async ({ root }) => {
     const vv = Object.assign(root.ownerDocument.createElement("div"), { height: 844, offsetTop: 0 });
     Object.assign(window, { innerHeight: 844, visualViewport: vv });
-    const saved = { location: globalThis.location, fetch: globalThis.fetch };
+    // start() opens the link: give it a socket that never connects, so nothing real outlives the
+    // test (Node 22's WebSocket fails later with an ErrorEvent the fake DOM's Event rejects).
+    class InertSocket {
+      static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+      readyState = 0; binaryType = "";
+      onopen = null; onmessage = null; onclose = null; onerror = null;
+      send() {}
+      close() { this.readyState = 3; }
+    }
+    const saved = { location: globalThis.location, fetch: globalThis.fetch, WebSocket: globalThis.WebSocket };
     try {
-      Object.assign(globalThis, { location: { hash: "" }, fetch: async () => ({ ok: false }) });
+      Object.assign(globalThis, { location: { hash: "" }, fetch: async () => ({ ok: false }), WebSocket: InertSocket });
       b.start(root);
       await flush();
       for (const height of [844, 400, 570, 571, 844]) {

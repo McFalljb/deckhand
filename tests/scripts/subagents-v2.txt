@@ -71,7 +71,7 @@ ui_command {"type":"subagent_profiles_get"}
 assert_result ok true
 assert_result data.profiles.# 7
 
-# 4. Quick switch's Crew shortcut opens Settings → Crew & Subagents.
+# 4. Quick switch's Crew shortcut opens Settings → Tool library → Crew.
 key k cmd
 eventually
 assert_focused deckhand.palette/query
@@ -87,7 +87,12 @@ eventually
 # the Crew kind selected, which uilua w10_control_plane_test proves (no skills listed).
 assert_node header/breadcrumb Settings / Tool library
 assert_drawn Crew
-scrollnode body/content -120
+# The library lists profile titles; select the clone to verify its exact slug in the scrollable details.
+assert_node tool:subagent:perf-auditor-clone/copy/head/name Perf Auditor Clone
+clicknode tool:subagent:perf-auditor-clone
+eventually
+assert_node detail/name Perf Auditor Clone
+scrollnode grid/detail -120
 eventually
 assert_drawn perf-auditor-clone
 shot subagents-v2/settings-subagents
@@ -120,7 +125,11 @@ assert_node results/action:atlas_tab_skills_rules/copy/title Atlas: Instructions
 key enter
 eventually
 assert_node header/breadcrumb Settings / Tool library
-scrollnode body/content -120
+assert_node tool:subagent:perf-auditor-clone/copy/head/name Perf Auditor Clone
+clicknode tool:subagent:perf-auditor-clone
+eventually
+assert_node detail/name Perf Auditor Clone
+scrollnode grid/detail -120
 eventually
 assert_drawn perf-auditor-clone
 key escape

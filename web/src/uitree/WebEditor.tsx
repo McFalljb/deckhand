@@ -23,7 +23,7 @@ function paint(text: string, start: number, tokens: Uint8Array) {
     while (end < text.length && tokens[start + end] === kind) end++;
     const value = text.slice(i, end);
     const name = `syn-${TOKEN[kind]}`;
-    parts.push(kind ? <span class={name} style={{ color: `var(--${name})` }}>{value}</span> : value);
+    parts.push(kind ? <span class={name} style={{ color: `var(--ui-editor-syntax-${TOKEN[kind]}, var(--${name}))` }}>{value}</span> : value);
     i = end;
   }
   return parts;
@@ -54,6 +54,8 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   const area = useRef<HTMLTextAreaElement>(null);
   const gutter = useRef<HTMLDivElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLDivElement>(null);
+  const syncScroll = useRef<() => void>(() => {});
   const findBox = useRef<HTMLInputElement>(null);
   const [find, setFind] = useState<string | null>(null);
   const editor = useRef<HTMLDivElement>(null);
@@ -70,6 +72,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   }, []);
   useEffect(() => {
     const key = props.target.tabId ? `tab:${props.target.tabId}` : `doc:${props.target.docId}`;
+    let pendingFocus: MutationObserver | undefined;
     editors.set(key, (id, line) => {
       const el = area.current;
       if (!el) return false;
@@ -84,17 +87,29 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
           pos = el.value.indexOf("\n", pos) + 1;
           if (!pos) return false;
         }
-        el.focus();
+        // DialogLayer restores its trigger synchronously when clearing inert.
+        // Focus after that cleanup, not while the editor is still blocked.
+        pendingFocus?.disconnect();
+        const blocked = el.closest("[inert]");
+        if (blocked) {
+          pendingFocus = new MutationObserver(() => {
+            pendingFocus?.disconnect();
+            el.focus({ preventScroll: true });
+          });
+          pendingFocus.observe(blocked, { attributeFilter: ["inert"] });
+        } else el.focus({ preventScroll: true });
         el.setSelectionRange(pos, pos);
         client.select([pos, pos]);
         bump();
-        const row = mirror.current?.children?.[line - 1] as HTMLElement | undefined;
+        const row = wrap ? mirror.current?.children?.[line - 1] as HTMLElement | undefined : undefined;
         el.scrollTop = Math.max(0, (row?.offsetTop ?? (line - 1) * 20) - el.clientHeight / 2);
+        el.scrollLeft = 0;
+        syncScroll.current();
       } else return false;
       return true;
     });
-    return () => { editors.delete(key); };
-  }, [client, narrow]);
+    return () => { pendingFocus?.disconnect(); editors.delete(key); };
+  }, [client, narrow, wrap]);
   const [compare, setCompare] = useState<DiffLine[] | null>(null);
 
   useEffect(() => {
@@ -151,49 +166,61 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   const lines = useMemo(() => view.split("\n"), [view]);
   const syntax = client.syntax;
   const tokens = syntax?.length && syntax.length === view.length ? syntax : undefined;
-  // Plain off-screen lines preserve scroll geometry without a DOM node per token.
+  // Non-wrapped rows are exactly 20px tall. Wrapped rows must stay mounted
+  // to measure their real heights, but only the viewport needs token spans.
   const [range, setRange] = useState([0, 128]);
+  const first = lines.length <= 128 ? 0 : Math.min(range[0], lines.length);
+  const last = lines.length <= 128 ? lines.length : Math.min(range[1], lines.length);
+  const padding = { paddingTop: first * 20, paddingBottom: (lines.length - last) * 20 };
   const painted = useMemo(() => {
-    if (!wrap && !tokens) return null;
     let start = 0;
-    return lines.map((text, i) => {
-      const visible = lines.length <= 128 || (i >= range[0] && i < range[1]);
-      const content = tokens && text && visible ? paint(text, start, tokens) : text || " ";
+    if (!wrap) for (let i = 0; i < first; i++) start += lines[i].length + 1;
+    return (wrap ? lines : lines.slice(first, last)).map((text, index) => {
+      const i = wrap ? index : first + index;
+      const content = tokens && text && i >= first && i < last ? paint(text, start, tokens) : text || " ";
       start += text.length + 1;
       return <div key={i}>{wrap && <span class="uit-wrap-number">{i + 1}</span>}{content}</div>;
     });
-  }, [lines, tokens, wrap, range]);
-  const syncScroll = () => {
+  }, [lines, tokens, wrap, first, last]);
+  const numbers = useMemo(() => Array.from({ length: last - first }, (_, i) =>
+    <div key={first + i} class="uit-ln">{first + i + 1}</div>), [first, last]);
+  // Palette callbacks and the long-lived ResizeObserver need the latest range.
+  syncScroll.current = () => {
     const el = area.current;
-    if (!el) return;
-    if (gutter.current) gutter.current.scrollTop = el.scrollTop;
-    if (mirror.current) {
-      mirror.current.scrollTop = el.scrollTop;
-      mirror.current.scrollLeft = el.scrollLeft;
-      if (!tokens || lines.length <= 128) return;
-      let first = Math.floor(el.scrollTop / 20);
-      if (wrap) {
-        // A logical line can occupy several visual lines. Find its real top.
-        const rows = mirror.current.children;
-        let lo = 0, hi = rows.length;
-        while (lo + 1 < hi) {
-          const mid = (lo + hi) >>> 1;
-          if ((rows[mid] as HTMLElement).offsetTop <= el.scrollTop) lo = mid;
-          else hi = mid;
-        }
-        first = lo;
-      }
-      const last = first + Math.ceil(el.clientHeight / 20);
-      if ((first < range[0] + 16 && range[0] > 0) || last > range[1] - 16) setRange([Math.max(0, first - 64), last + 64]);
+    if (!el || !mirror.current) return;
+    const top = el.scrollTop, left = el.scrollLeft, height = el.clientHeight;
+    if (gutter.current && sheet.current) {
+      // Match the textarea even when its longest line is outside the DOM,
+      // and account for classic horizontal scrollbars below the last row.
+      sheet.current.style.width = `${el.scrollWidth}px`;
+      gutter.current.style.height = `${height}px`;
+      gutter.current.scrollTop = top;
     }
+    mirror.current.scrollTop = top;
+    mirror.current.scrollLeft = left;
+    if (lines.length <= 128) return;
+    let row = Math.floor(top / 20);
+    if (wrap) {
+      // A logical line can occupy several visual lines. Find its real top.
+      const rows = mirror.current.children;
+      let lo = 0, hi = rows.length;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >>> 1;
+        if ((rows[mid] as HTMLElement).offsetTop <= top) lo = mid;
+        else hi = mid;
+      }
+      row = lo;
+    }
+    const end = row + Math.ceil(height / 20);
+    if ((row < range[0] + 16 && range[0] > 0) || end > range[1] - 16) setRange([Math.max(0, row - 64), end + 64]);
   };
+  useLayoutEffect(() => syncScroll.current(), [client.loading, wrap, lines]);
   useLayoutEffect(() => {
-    syncScroll();
-    if (!area.current || !tokens || lines.length <= 128) return;
-    const observer = new ResizeObserver(syncScroll);
+    if (!area.current) return;
+    const observer = new ResizeObserver(() => syncScroll.current());
     observer.observe(area.current);
     return () => observer.disconnect();
-  }, [painted]);
+  }, [client.loading]);
   const caret = client.viewSelection[1];
   const line = view.slice(0, caret).split("\n").length;
   const column = Array.from(view.slice(view.lastIndexOf("\n", caret - 1) + 1, caret)).length + 1;
@@ -302,14 +329,14 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
       ) : (
         <div class="uit-editor-body" style={{ "--digits": `${String(lines.length).length}ch` }}>
           {!wrap && <div class="uit-gutter" ref={gutter} aria-hidden="true">
-            {lines.map((_, i) => <div key={i} class="uit-ln">{i + 1}</div>)}
+            <div style={padding}>{numbers}</div>
           </div>}
           <div class="uit-code-stack">
             {/* Mirror at the textarea's exact width. Only the textarea edits,
                 selects, handles IME and exposes its value to screen readers. */}
-            {painted && <div class={`uit-code-mirror${wrap ? " uit-wrap-lines" : ""}${tokens ? " uit-painted" : ""}`} ref={mirror} aria-hidden="true">
-              {painted}
-            </div>}
+            <div class={`uit-code-mirror${wrap ? " uit-wrap-lines" : ""}${tokens ? " uit-painted" : ""}`} ref={mirror} aria-hidden="true">
+              {wrap ? painted : <div class="uit-code-sheet" ref={sheet}><div style={padding}>{painted}</div></div>}
+            </div>
             <textarea
               ref={area}
               class="uit-code"
@@ -327,13 +354,13 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
                 client.select([el.selectionStart, el.selectionEnd]);
                 bump();
               }}
-              onScroll={syncScroll}
+              onScroll={syncScroll.current}
               onBlur={() => client.flushNow()}
             />
           </div>
         </div>
       )}
-      {!client.loading && <div class="uit-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{syntax === null && view.length > 0 && " · Large file · colours off"}</div>}
+      {!client.loading && <div class="uit-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{client.syntaxOff && view.length > 0 && (client.syntaxOff === "large" ? " · Large file · colours off" : " · Colours off")}</div>}
     </div>
   );
 }

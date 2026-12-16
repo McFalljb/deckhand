@@ -316,11 +316,24 @@ export interface DocOptions {
 
 type OpenArgs = { path: string } | { tab_id: number };
 
+// A textarea edit is in LF-folded UTF-16 units, just like the colour runs.
+// Preserve the two unchanged ends; a fresh Uint8Array starts as Plain.
+function spliceSyntax(tokens: Uint8Array, from: string, to: string): Uint8Array | undefined {
+  if (tokens.length !== from.length || to.length > 512 << 10) return;
+  const [op] = diffOp(from, to);
+  if (!op) return tokens;
+  const next = new Uint8Array(to.length);
+  next.set(tokens.subarray(0, op.at));
+  next.set(tokens.subarray(op.at + op.del), op.at + op.ins.length);
+  return next;
+}
+
 export class DocClient {
   docId = 0;
   rev = 0; // the last revision the core confirmed (snap, patch or our ack)
   savedRev = 0; // -1: an earlier one, not known (the core said dirty)
-  private code?: { rev: number; tokens: Uint8Array | null };
+  private code?: { rev: number; tokens: Uint8Array | null; off?: "large" | "unavailable" };
+  private projected?: Uint8Array; // local colours, never used as a wire splice base
   confirmed = ""; // the text at rev
   sent: string | null = null; // confirmed + our batch in flight
   pending: DocOp[] | null = null; // that batch, against confirmed
@@ -380,17 +393,24 @@ export class DocClient {
     this.offs = [];
   }
 
-  // Document presentation is optional. Keep the last delivered base even while
-  // typing; never paint its positions over a different revision or IME text.
-  get syntax(): Uint8Array | null | undefined {
-    if (this.composing || this.sent !== null || this.local !== this.confirmed || this.code?.rev !== this.rev) return;
-    return this.code.tokens;
+  get syntax(): Uint8Array | undefined {
+    if (!this.composing) return this.projected;
+  }
+
+  get syntaxOff() {
+    return this.code?.off;
+  }
+
+  private projectSyntax(): void {
+    const tokens = this.code?.rev === this.rev && this.code.tokens;
+    this.projected = tokens ? spliceSyntax(tokens, lfView(this.confirmed), this.view) : undefined;
   }
 
   private onSyntax(m: any): void {
-    if (!this.interactive || !this.docId || m.doc_id !== this.docId || !Number.isSafeInteger(m.rev) || m.rev < this.rev || m.rev < (this.code?.rev ?? 0)) return;
+    if (!this.interactive || !this.docId || m.doc_id !== this.docId || !Number.isSafeInteger(m.rev) || m.rev < (this.code?.rev ?? 0)) return;
     if (m.off === true) {
-      this.code = { rev: m.rev, tokens: null };
+      if (m.rev < this.rev) return;
+      this.code = { rev: m.rev, tokens: null, off: m.reason === "unavailable" ? "unavailable" : "large" };
     } else {
       const limit = 512 << 10; // DOC_SYNTAX_MAX
       const base = m.base === undefined ? new Uint8Array() : this.code?.rev === m.base ? this.code?.tokens : null;
@@ -413,6 +433,10 @@ export class DocClient {
       tokens.set(base.subarray(at + del), pos);
       this.code = { rev: m.rev, tokens };
     }
+    // An ack can overtake a frame needed as the base of the next splice.
+    // Retain that base without painting its positions over our typing.
+    if (m.rev !== this.rev) return;
+    this.projectSyntax();
     this.changed();
   }
 
@@ -535,6 +559,7 @@ export class DocClient {
     this.docId = Number(d.doc_id ?? d.doc) || this.docId;
     if (serialOf(d.link_serial) !== null) this.serial = serialOf(d.link_serial)!;
     this.code = undefined;
+    this.projected = undefined;
     this.counts.snaps++;
     const wasLoading = this.loading;
     let base = this.confirmed;
@@ -613,6 +638,7 @@ export class DocClient {
     }
     const r2 = transform(r1, typed, !mineFirst);
     this.local = applyOps(this.sent ?? this.confirmed, transform(typed, r1, mineFirst));
+    this.projectSyntax(); // never carry local positions across a remote patch
     this.selection = [mapPos(this.selection[0], r2, false), mapPos(this.selection[1], r2, false)];
     this.changed();
   }
@@ -635,6 +661,7 @@ export class DocClient {
     this.counts.acks++;
     this.confirmed = this.sent;
     this.rev = rev;
+    if (this.code?.rev === rev) this.projectSyntax(); // a frame ahead of its ack
     this.sent = null;
     this.pending = null;
     this.changed();
@@ -649,6 +676,7 @@ export class DocClient {
   // local changed (the page's whole text in local's line ends): selection is where the caret is now.
   edit(text: string, selection?: [number, number]): boolean {
     if (this.readonly || this.loading) return false;
+    if (this.projected) this.projected = spliceSyntax(this.projected, this.view, lfView(text));
     this.local = text;
     if (selection) this.selection = selection;
     this.changed();
@@ -767,6 +795,7 @@ export class DocClient {
       this.error = "";
       // the disk's text replaces our typing: none of it goes again
       this.local = this.confirmed;
+      this.projected = undefined;
       this.unsure = null;
       this.sent = null;
       this.pending = null;

@@ -4416,9 +4416,12 @@ What the browser draws itself:
   preview. You can stage and commit here; a failed commit keeps your message.
   **Refresh files** updates the browser’s tree. The browser and phone use the same syntax colours
   and symbols as the Mac, even with its window closed. Choose **Outline → Go to symbol…**
-  (⇧⌘O or Ctrl+Shift+O), or start a Quick switch search with `@`. Type part of a name, then
-  press Enter or tap a result to jump to its line. **Large file · colours off** means the editor
-  is showing plain text; browser highlighting is limited to 512 KiB of source or colour data.
+  (⇧⌘O or Ctrl+Shift+O from the IDE), or start a Quick switch search with `@`. Type part of a
+  name, then press Enter or tap a result to jump to its line. While you type, the last outline
+  stays visible and unchanged text keeps its colours until fresh results arrive.
+  **Large file · colours off** means the file or its colour data exceeded 512 KiB.
+  **Colours off** on its own means highlighting was unavailable, for example because parsing
+  took too long.
   Browser, app and image tabs show at the Mac.
 - **Worktrees** lets you open a checkout in Files or start a **New session** there.
   In **Changes**, select another checkout to review it without switching the Files tree.

@@ -1016,6 +1016,41 @@ test("WebEditor IME: another client's edit arriving mid-composition is kept when
   });
 });
 
+test("pending typing splices only the edited UTF-16 units; never the delivered base", async () => {
+  const a = connect(new Server("ab\r\n😀c"), 1);
+  const c = new DocClient(a.link, { tabId: 9 }, { interactive: true });
+  await c.open();
+  a.entry.queue.push({ type: "doc.syntax", doc_id: 7, rev: 1, runs: [34, 16, 35, 20] });
+  a.deliver();
+  c.editView("a文b\n😀c");
+  assert.deepEqual(Array.from(c.syntax ?? []), [2, 0, 2, 0, 3, 3, 4]);
+  c.editView("a文b\nc");
+  assert.deepEqual(Array.from(c.syntax ?? []), [2, 0, 2, 0, 4]);
+  c.flushNow();
+  await settle(a.deliver);
+  assert.deepEqual(Array.from(c.syntax ?? []), [2, 0, 2, 0, 4]);
+  c.setComposing(true);
+  assert.equal(c.syntax, undefined);
+  c.setComposing(false);
+  a.entry.queue.push({ type: "doc.syntax", doc_id: 7, rev: 2, base: 1, at: 1, del: 4, runs: [34, 16] });
+  a.deliver();
+  assert.deepEqual(Array.from(c.syntax ?? []), [2, 2, 2, 0, 4]);
+  for (const text of ["x", "xy"]) {
+    c.editView(text + "a文b\nc");
+    c.flushNow();
+    await settle(a.deliver);
+  }
+  // Rev 3 reached the browser after ack 4. Do not paint it, but rev 4
+  // still uses it as a base, exactly as the server does.
+  a.entry.queue.push({ type: "doc.syntax", doc_id: 7, rev: 3, base: 2, at: 0, runs: [21] });
+  a.deliver();
+  assert.deepEqual(Array.from(c.syntax ?? []), [0, 0, 2, 2, 2, 0, 4]);
+  a.entry.queue.push({ type: "doc.syntax", doc_id: 7, rev: 4, base: 3, at: 1, runs: [23] });
+  a.deliver();
+  assert.deepEqual(Array.from(c.syntax ?? []), [5, 7, 2, 2, 2, 0, 4]);
+  c.dispose();
+});
+
 test("browser code: versioned colours, CRLF and emoji, symbol selection jumps in the named editor", async () => {
   const b = await loadBundle(`export { WebEditor, editorPalette } from "../uitree/WebEditor.tsx";`);
   await withDom(b, async ({ root }) => {
@@ -1057,15 +1092,23 @@ test("browser code: versioned colours, CRLF and emoji, symbol selection jumps in
     assert.equal(root.one("syn-function")!.textContent, "world");
     await send({ rev: 1, off: true });
     assert.ok(root.one("syn-function"));
-    await send({ rev: 2, off: true });
+    await send({ rev: 2, off: true }); // older hosts have no reason
+    assert.match(root.one("uit-editor-status")!.textContent, /Large file · colours off/);
+    await send({ rev: 2, off: true, reason: "unavailable" });
+    assert.match(root.one("uit-editor-status")!.textContent, /Colours off/);
+    assert.doesNotMatch(root.one("uit-editor-status")!.textContent, /Large file/);
+    await send({ rev: 2, off: true, reason: "large" });
     assert.match(root.one("uit-editor-status")!.textContent, /Large file · colours off/);
     assert.equal(root.one("syn-keyword"), null);
     assert.equal(area.value, "# 😀\ndef world():\n    return 1");
+    area.typeIn(area.value + "2");
+    await flush();
+    assert.match(root.one("uit-editor-status")!.textContent, /Large file · colours off/);
   });
 });
 
 test("5k editor lines: only visible lines plus overscan need coloured spans", async () => {
-  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+  const b = await loadBundle(`export { WebEditor, editorPalette } from "../uitree/WebEditor.tsx";`);
   await withDom(b, async ({ root }) => {
     const lines = Array.from({ length: 5000 }, (_, i) => `let n = ${i};\n`);
     const a = connect(new Server(lines.join("")), 1);
@@ -1078,6 +1121,16 @@ test("5k editor lines: only visible lines plus overscan need coloured spans", as
     const area = root.one("uit-code")!;
     assert.ok(root.all("syn-number").length < 500);
     assert.equal(root.one("syn-number")!.textContent, "0");
+    const mirror = root.one("uit-code-mirror")!;
+    assert.ok(mirror.findAll(() => true).length < 1000 && root.all("uit-ln").length < 500);
+    area.typeIn("x" + area.value);
+    await flush();
+    assert.equal(root.one("uit-code-mirror"), mirror);
+    assert.equal(root.one("syn-keyword")?.textContent, "let");
+    assert.ok(b.editorPalette("goto_symbol", 9, 0, 4980));
+    assert.ok(area.scrollTop > 90000);
+    assert.equal(mirror.scrollTop, area.scrollTop);
+    assert.equal(root.one("uit-gutter")!.scrollTop, area.scrollTop);
     area.scrollTop = 4980 * 20;
     area.dispatchEvent(new FakeEvent("scroll"));
     await flush();

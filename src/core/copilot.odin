@@ -162,9 +162,6 @@ copilot_args_check :: proc(args: []string) -> string {
 	return ""
 }
 
-// The user's default flags before the tab's own (Settings' Default flags; temp; never saved).
-copilot_with_defaults :: proc(args: []string) -> []string {return harness_with_defaults(.Copilot, args)}
-
 // Inline JSON for --additional-mcp-config (temp): Deckhand's local stdio MCP server.
 // Copilot CLI local stdio MCP servers only inherit PATH and minimal platform vars, so Deckhand's
 // transport vars are passed via `${VAR}` env expansion — zero secret values ever appear in argv.
@@ -247,7 +244,7 @@ copilot_start_path_why :: proc(bin: string) -> string {
 
 // ---- the start ----
 
-copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, flags := true, defaults := false) -> (ok: bool, why: string) {
+copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, user: []string) -> (ok: bool, why: string) {
 	bin := harness_path(.Copilot)
 	if hook_env(.Copilot_Cmd) == "" {
 		if why = copilot_start_path_why(bin); why != "" {
@@ -263,13 +260,11 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 	}
 	cli := claude_cli_path()
 	plugin := copilot_plugin_dir()
-	user := flags ? ct.args : nil
 	if e := copilot_args_check(user); e != "" {
 		why = fmt.tprintf("Copilot can't start with this tab's flags: %s.", e)
 		term_note(t, why)
 		return false, why
 	}
-	if defaults do user = copilot_with_defaults(user)
 	// Mint a UUID if the tab has no session id yet (exact resume via --session-id <uuid>).
 	// Keep it local until copilot_args and term_start succeed so failures never mutate ct.session_id.
 	sid := ct.session_id

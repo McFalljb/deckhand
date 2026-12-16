@@ -68,14 +68,14 @@ harness_tab_id_ok :: proc(h: Harness, id: string) -> bool {
 }
 
 // args with the user's defaults for h as the settings are now (temp; never saved).
-harness_tab_defaults :: proc(h: Harness, args: []string) -> []string {
+harness_tab_defaults :: proc(h: Harness, args: []string, choice: Project_Harness, user: bool) -> []string {
+	if !user do return harness_with_defaults(h, args, choice, user = false)
 	switch h {
-	case .Codex:       return codex_with_defaults(args)
-	case .Agy:         return agy_with_defaults(args)
-	case .Copilot:     return copilot_with_defaults(args)
+	case .Codex:       return codex_with_defaults(args, choice)
+	case .Agy, .Copilot: return harness_with_defaults(h, args, choice)
 	case .Claude, .Pi:
 	}
-	return claude_with_defaults(args)
+	return claude_with_defaults(args, choice)
 }
 
 // Whether h is installed, as new tabs would find it.

@@ -226,7 +226,7 @@ harness_flags_no_secret_in_errors :: proc(t: ^testing.T) {
 		r := run_command(cmd, {kind = .UI})
 		testing.expectf(t, !r.ok && !strings.contains(r.error, SECRET), "%v: %q", cmd, r.error)
 	}
-	for cmd in ([]Command{Set_Harness_Flags{harness = .Pi, flags = "--model " + SECRET}, New_Chat{project_id = 1, args = {"--model", SECRET}}, New_Claude_Tab{session = 1, args = {"--x", SECRET}, harness = .Claude}, New_Claude_Session{project_id = 1, harness = .Codex, args = {"-c", "k=" + SECRET}}}) {
+	for cmd in ([]Command{Set_Project_Harness{project_id = 1, harness = .Claude, field = "flags", value = SECRET}, Set_Harness_Model{harness = .Pi, model = SECRET, thinking = SECRET}, Set_Harness_Flags{harness = .Pi, flags = "--model " + SECRET}, New_Chat{project_id = 1, args = {"--model", SECRET}}, New_Claude_Tab{session = 1, args = {"--x", SECRET}, harness = .Claude}, New_Claude_Session{project_id = 1, harness = .Codex, args = {"-c", "k=" + SECRET}}}) {
 		ev := event_json(Command_Event{command = cmd, result = {error = "refused"}})
 		testing.expectf(t, !strings.contains(ev, SECRET), "%s", ev)
 		testing.expectf(t, !strings.contains(command_json(cmd, redact = true), SECRET), "the log: %v", cmd)
@@ -293,4 +293,31 @@ harness_flags_history_load :: proc(t: ^testing.T) {
 hf_reset :: proc() {
 	context.allocator = tk_reset()
 	core_detach_window()
+}
+
+// Agent/script launches never inherit global flags or project permission
+// switches. An explicit model, including Codex config syntax, wins independently.
+@(test)
+harness_automated_starts :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	state.settings.claude_skip_permissions, state.settings.codex_full_access = true, true
+	cases := [?]struct {h: Harness, line, safe: string}{
+		{.Claude, "--verbose --dangerously-skip-permissions", "--verbose"},
+		{.Codex, "--no-alt-screen --dangerously-bypass-approvals-and-sandbox", "--no-alt-screen"},
+		{.Copilot, "--allow-all --no-auto-update", "--no-auto-update"},
+		{.Agy, "--dangerously-skip-permissions --sandbox", "--sandbox"},
+	}
+	for c in cases {
+		state.settings.harness_flags[c.h] = strings.clone("--model global")
+		choice := Project_Harness{model = "project", thinking = "high", flags = c.line}
+		explicit: []string = {"--model", "own"}
+		if c.h == .Codex do explicit = {"-c", `model="own"`}
+		args := harness_tab_defaults(c.h, explicit, choice, false)
+		_, model, level := harness_flag_summary(c.h, args)
+		testing.expect_value(t, model, "own")
+		testing.expect_value(t, level, "high")
+		testing.expect_value(t, flags_join(harness_options(c.h, args)), c.safe)
+		testing.expect(t, !slice.contains(args, "project") && !slice.contains(args, "global"))
+		testing.expect_value(t, len(harness_tab_defaults(c.h, nil, {}, false)), 0)
+	}
 }

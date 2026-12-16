@@ -41,14 +41,23 @@ ui_control_plane_bump :: proc(parts: bit_set[Ui_Cp_Part]) {
 	ui_control_plane_rev += 1
 	for p in parts do ui_control_plane_part_rev[p] += 1
 }
-// The last tool activation or setup template change (its ledger change: ledger_undo takes the
-// whole group back), for the Tools and Templates Undo.
+// The last undoable change shared by the control-plane views. ledger_undo takes the whole group back.
 ui_control_plane_undo: struct {
 	change_id: u64,
-	area:      string, // "tools" | "templates" (a literal)
+	area:      string, // "tools" | "templates" | "harnesses" | "atlas" (a literal)
+}
+
+Ui_Cp_Harness_Project :: struct {
+	project_id: u64,
+	account, account_source: string,
+	model, thinking, flags: string,
+	model_source, thinking_source, flags_source: string,
+	flag_count: int,
 }
 
 Ui_Cp_Harness :: struct {
+	projects:        []Ui_Cp_Harness_Project,
+	codex_login:     []Codex_Login,
 	flag_count:       int,
 	instruction_mode: string,
 	global_tools, project_tools: [Cap_Kind]int,
@@ -215,6 +224,9 @@ UI_CP_MEMORY_LIMIT :: 50
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
 	#partial switch c in cmd {
+	case Set_Project_Harness:
+		if id := ui_cp_data_u64(r.data, `"change_id":`); id != 0 do ui_control_plane_undo = {id, "harnesses"}
+		ui_control_plane_bump({.Stores})
 	case Prompt_Create:
 		ui_control_plane_bump({.Stores})
 	case Catalog_Set_Activation, Catalog_Set_Activations, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
@@ -262,7 +274,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		// is process-local, so the window replica needs its own fresh folder list.
 		if replica_process do claude_accounts_refresh()
 		ui_control_plane_bump({.Stores})
-	case Instructions_Set, Set_Harness_Flags, Set_Pi_Extension, Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
+	case Instructions_Set, Set_Harness_Model, Set_Harness_Flags, Set_Pi_Extension, Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
 	     Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account, Set_Antigravity_Account_Default:
 		ui_control_plane_bump({.Stores})
 	}
@@ -370,10 +382,16 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 @(private = "file")
 ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 	out := make([]Ui_Cp_Harness, len(Harness), context.temp_allocator)
+	file, _, _ := project_harness_load()
 	for h in Harness {
 		x := &out[int(h)]
 		x.id = enum_wire_name(h)
-		x.flag_count, _, _ = harness_flag_summary(h, harness_default_args(h))
+		args := harness_default_args(h)
+		count, model, thinking := harness_flag_summary(h, args)
+		x.flag_count = count
+		options := harness_options(h, args)
+		flags := flags_join(options)
+		flag_count, _, _ := harness_flag_summary(h, options)
 		x.name = x.id
 		for a in harness_adapters() do if a.id == x.id do x.name = a.name
 		for it in state.live.checklist {
@@ -407,55 +425,40 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 		}
 		if h == .Codex do x.signed_out = codex_login_state() == .Signed_Out
 		accts: []Claude_Account
-		if h == .Agy {
-			x.agy_accounts = agy_accounts()
-			x.accounts = make([]string, len(x.agy_accounts), context.temp_allocator)
-			x.account_dirs = make([]string, len(x.accounts), context.temp_allocator)
-			for a, i in x.agy_accounts {
-				x.account_dirs[i] = a.dir
-				x.accounts[i] = a.label
-				if a.chosen do x.chosen = a.label
-				if a.source == .Default do x.shell_account = a.label
-			}
-		} else if h == .Claude || h == .Codex {
+		if h == .Agy do x.agy_accounts = agy_accounts()
+		if h == .Claude || h == .Codex || h == .Agy {
 			accts = claude_accounts(h)
-			labels := make([]string, len(accts), context.temp_allocator)
+			x.accounts = make([]string, len(accts), context.temp_allocator)
 			x.account_dirs = make([]string, len(accts), context.temp_allocator)
+			if h == .Codex do x.codex_login = make([]Codex_Login, len(accts), context.temp_allocator)
 			for a, i in accts {
-				x.account_dirs[i] = strings.clone(a.dir, context.temp_allocator)
-				labels[i] = strings.clone(a.label, context.temp_allocator)
-				if a.chosen do x.chosen, x.chosen_dir = labels[i], a.dir
-				if a.default do x.shell_account = labels[i]
-			}
-			x.accounts = labels
-		}
-		// Mirror claude_account_pick using this inventory only. Calling it here
-		// would resolve profile paths and read account files again.
-		if project != nil && project.machine == 0 && len(x.accounts) > 0 {
-			last := claude_account_last_of(h)^
-			x.launch_account = x.shell_account
-			if h == .Agy {
-				for a in x.agy_accounts {
-					if a.chosen && a.source != .Default {x.launch_account = a.label; break}
-					if a.dir == last do x.launch_account = a.label
-				}
-			} else {
-				chosen := h == .Codex ? state.settings.codex_account_default : state.settings.claude_account_default
-				for a in accts {
-					if a.dir == chosen {x.launch_account = a.label; break}
-					if a.dir == last do x.launch_account = a.label
-				}
-			}
-			for &r in state.claude_history {
-				if r.harness != h || r.project != project.cwd || r.account == "" do continue
-				if h == .Agy {
-					for a in x.agy_accounts do if a.dir == r.account do x.project_account = a.label
-				} else {
-					for a in accts do if a.dir == r.account do x.project_account = a.label
-				}
-				if x.project_account != "" {x.launch_account = x.project_account; break}
+				x.account_dirs[i], x.accounts[i] = a.dir, a.label
+				if a.chosen do x.chosen, x.chosen_dir = a.label, a.dir
+				if a.default do x.shell_account = a.label
+				if h == .Codex do x.codex_login[i] = codex_login_state(a.dir)
 			}
 		}
+		rows := make([dynamic]Ui_Cp_Harness_Project, context.temp_allocator)
+		for &p in state.projects {
+			if p.machine != 0 || p.cwd == "" do continue
+			choice := project_harness_choice(file.choices[:], p.cwd, h)
+			pick, source, history := claude_account_selection(&p, h, accts, choice.account)
+			if project != nil && p.id == project.id do x.launch_account, x.project_account = pick.label, history
+			if p.group != .Projects do continue
+			row := Ui_Cp_Harness_Project{project_id = p.id, account = pick.label, account_source = source,
+				model = model, thinking = thinking, flags = flags, flag_count = flag_count,
+				model_source = model != "" ? "global" : "harness", thinking_source = thinking != "" ? "global" : "harness",
+				flags_source = flags != "" ? "global" : "harness"}
+			if choice.model != "" do row.model, row.model_source = choice.model, "project"
+			if choice.thinking != "" do row.thinking, row.thinking_source = choice.thinking, "project"
+			if choice.flags != "" {
+				row.flags, row.flags_source = choice.flags, "project"
+				words, _ := flags_split(row.flags)
+				row.flag_count, _, _ = harness_flag_summary(h, words)
+			}
+			append(&rows, row)
+		}
+		x.projects = rows[:]
 	}
 	return out
 }

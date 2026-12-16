@@ -256,7 +256,7 @@ as panel:301
 set exited 301
   [internal] {"ok":true}
   ~ notifications.notices.items.# = 1
-  ~ notifications.notices.items[0] = {at = <now>, claude = false, codex = false, from_mod = false, id = 23, job_id = "", kind = "exited", machine = 0, pi_session_id = "s30", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 30, summary = "", tab_id = 301, title = "gamma"}
+  ~ notifications.notices.items[0] = {at = <now>, claude = false, code = "", codex = false, from_mod = false, harness = "", id = 23, job_id = "", kind = "exited", machine = 0, pi_session_id = "s30", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 30, summary = "", tab_id = 301, title = "gamma"}
   ~ sessions.open_sessions[0].attach.sent.# = 0
   ~ sessions.open_sessions[0].attach.sent[0] gone
   ~ sessions.open_sessions[0].attach.sent_id = 0

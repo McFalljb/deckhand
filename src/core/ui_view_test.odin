@@ -773,7 +773,7 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		{Proposal_Dismiss{id = "p"}, {.Atlas}}, {Memory_Rebuild{}, {.Atlas}}, {Job_Run_Now{}, {}}, {Job_Owner_Reassign{}, {}},
 		{Catalog_Set_Activation{}, {.Stores}}, {Grant_Pause{}, {.Stores}}, {Ledger_Undo{}, {.Stores, .Atlas}}, {Mod_Approve{id = "m"}, {.Stores, .Atlas}},
 		{Proposal_Approve{id = "p"}, {.Stores, .Atlas}},
-		{Instructions_Set{}, {.Stores}}, {Set_Harness_Flags{}, {.Stores}}, {Mod_Check{}, {.Atlas}},
+		{Instructions_Set{}, {.Stores}}, {Set_Harness_Flags{}, {.Stores}}, {Set_Harness_Model{}, {.Stores}}, {Set_Project_Harness{}, {.Stores}}, {Mod_Check{}, {.Atlas}},
 	}
 	before_query := ui_control_plane_rev
 	ui_control_plane_note(Mod_Check{}, {ok = true}, .Control)
@@ -1524,7 +1524,7 @@ ui_library_worker :: proc(t: ^testing.T) {
 }
 
 // No default chosen: the configured last-used account precedes the shell
-// default. A project's own last account still wins, and only labels travel.
+// default. An explicit global default outranks history. Without it, project history wins.
 @(test)
 project_launch_account :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)
@@ -1541,8 +1541,9 @@ project_launch_account :: proc(t: ^testing.T) {
 	state.settings.claude_account_last = state.settings.claude_accounts[0].dir
 	append(&state.projects, Project{id = 1, cwd = "/project"})
 	state.selected_project = 1
-	for label, step in ([]string{"Work", "Other", "Work"}) {
+	for label, step in ([]string{"Work", "Other", "Other", "Work"}) {
 		if step == 1 do state.settings.claude_account_default = state.settings.claude_accounts[1].dir
+		if step == 3 do state.settings.claude_account_default, state.settings.claude_account_last = "", state.settings.claude_accounts[1].dir
 		if step == 2 do append(&state.claude_history, Claude_Record{harness = .Claude, project = "/project", account = state.settings.claude_accounts[0].dir})
 		testing.expect_value(t, claude_account_pick(&state.projects[0], .Claude), fmt.tprintf("%s/private-%s", home, label))
 		cp := ui_control_plane_gather(atlas = false, settings = false)
@@ -2029,4 +2030,20 @@ codex_version_async_does_not_block_frame_thread :: proc(t: ^testing.T) {
 		time.sleep(10 * time.Millisecond)
 	}
 	testing.expect_value(t, codex_version_of(bin), "0.199.0")
+}
+
+@(test)
+harness_account_sign_in_projection :: proc(t: ^testing.T) {
+	s: State
+	cp := Ui_Control_Plane{gathered = true, has_project = true, harnesses = {
+		{id = "codex", installed = true, accounts = {"Work"}, codex_login = {.Signed_Out}},
+		{id = "agy", agy_accounts = {{name = "one", label = "One", sign_in = .Keychain}}},
+	}}
+	cp.harnesses[0].global_tools[.Prompts] = 3
+	cp.harnesses[1].project_tools[.Prompts] = 2
+	for web in ([]bool{false, true}) {
+		text, _ := ui_view_json(&s, "settings", {web = web}, &cp)
+		for field in ([]string{`"sign_in":"signed_out"`, `"sign_in":"keychain"`}) do testing.expect_value(t, strings.contains(text, field), !web)
+		for count in ([]string{`"prompts":3`, `"prompts":2`}) do testing.expect(t, strings.contains(text, count))
+	}
 }

@@ -610,12 +610,14 @@ New_App_Tab.title
 New_Chat.args
 New_Chat.launch_revision
 New_Chat.project_id
+New_Chat.use_default_for_now
 New_Claude_Session.account
 New_Claude_Session.args
 New_Claude_Session.cwd
 New_Claude_Session.harness
 New_Claude_Session.launch_revision
 New_Claude_Session.project_id
+New_Claude_Session.use_default_for_now
 New_Claude_Tab.account
 New_Claude_Tab.args
 New_Claude_Tab.cwd
@@ -623,6 +625,7 @@ New_Claude_Tab.harness
 New_Claude_Tab.project_id
 New_Claude_Tab.resume
 New_Claude_Tab.session
+New_Claude_Tab.use_default_for_now
 New_Shell_Tab.cwd
 New_Shell_Tab.pane
 New_Shell_Tab.session
@@ -799,6 +802,9 @@ Set_Folder.kind
 Set_Folder.path
 Set_Harness_Flags.flags
 Set_Harness_Flags.harness
+Set_Harness_Model.harness
+Set_Harness_Model.model
+Set_Harness_Model.thinking
 Set_Hidden.cwd
 Set_Hidden.hidden
 Set_Hidden.pi_session_id
@@ -845,6 +851,10 @@ Set_Pinned.index
 Set_Pinned.pi_session_id
 Set_Pinned.pinned
 Set_Pinned.project_id
+Set_Project_Harness.field
+Set_Project_Harness.harness
+Set_Project_Harness.project_id
+Set_Project_Harness.value
 Set_Prompt_Recall.on
 Set_Reduce_Motion.on
 Set_Remote_Machines.on
@@ -1027,5 +1037,6 @@ Worktree_Cleanup.confirm
 Worktree_Cleanup.path
 Worktree_Session.path
 Worktree_Session.project_id
+Worktree_Session.use_default_for_now
 Zoom_Pane.pane
 Zoom_Pane.zoom

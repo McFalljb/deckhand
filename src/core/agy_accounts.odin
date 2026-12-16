@@ -1110,6 +1110,7 @@ agy_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: 
 		// the keychain's account (the shared rule, accounts_make): removed here, its keychain sign-in
 		// would pass to the next keychain account. A pi tab's remove signs it out first.
 		if a.keyring do return fail(agy_keyring_remove_hint(a.name)), false
+		if why := project_harness_removal_refusal(.Agy, a.dir); why != "" do return fail(why), false
 		if caller.kind != .Internal && (c.ask || c.confirm != "") {
 			label := a.label != "" ? a.label : a.name
 			question := fmt.tprintf("Remove %s from Deckhand? Its folder is untouched and stays guarded. You can add it again any time.", label)

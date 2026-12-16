@@ -297,7 +297,7 @@ describe_and_list_commands_visibility :: proc(t: ^testing.T) {
 		{kind = .Panel, tab_id = 1, claude = true},
 	}
 	// Explicit hub and web gate checks (Item 5)
-	for cmd_name in ([]string{"machine_add", "set_machines_reachable", "web_pair"}) {
+	for cmd_name in ([]string{"machine_add", "set_machines_reachable", "web_pair", "set_harness_model", "set_project_harness"}) {
 		testing.expectf(t, !run_command(Describe{command = cmd_name}, {kind = .UI, hub = true}).ok, "hub caller must not describe User_Here command %s", cmd_name)
 		testing.expectf(t, !run_command(Describe{command = cmd_name}, {kind = .UI, web = true}).ok, "web caller must not describe %s", cmd_name)
 	}

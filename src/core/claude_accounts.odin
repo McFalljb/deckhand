@@ -90,7 +90,7 @@ Remove_Claude_Account :: struct {
 	confirm: string `cmd:"omit,red=token"`,
 	ask:     bool `cmd:"ui,omit"`, // always confirm (Settings Remove…: UI only, not on the wire)
 }
-// The account new Claude (.Codex: Codex) sessions start with (unless their project last used
+// The account new Claude (.Codex: Codex) sessions start with (unless their project chose
 // another): its label or folder; "" = the environment's default again.
 Set_Claude_Account_Default :: struct {
 	account: string `cmd:"opt"`,
@@ -454,19 +454,29 @@ claude_account_tag :: proc(account: string, harness: Harness) -> string {
 	return path_tilde(d)
 }
 
-// The account a new Claude (.Codex: Codex, .Agy: Antigravity) session of p starts with: the
-// project's last used, else the default the user chose, else the last used anywhere, else the
-// environment's default (each only while configured).
-claude_account_pick :: proc(p: ^Project, harness: Harness) -> string {
-	if p != nil do for r in state.claude_history do if r.harness == harness && r.project == p.cwd && r.account != "" && claude_account_known(r.account, harness) do return r.account
-	if harness == .Agy {
-		for a in agy_accounts() do if a.chosen && a.source != .Default do return a.dir
-		if l := state.settings.agy_account_last; l != "" && claude_account_known(l, .Agy) do return l
-		return env_default(.Agy)
+// Launch and Settings use the same inventory and precedence. Keep the last
+// account used here separately: it need not be the one we would start today.
+claude_account_selection :: proc(p: ^Project, h: Harness, accounts: []Claude_Account, override: string) -> (pick: Claude_Account, source, history: string) {
+	if len(accounts) == 0 do return {}, "harness", ""
+	pick, source = accounts[0], "harness"
+	last := claude_account_last_of(h)^
+	for a in accounts do if a.dir == last do pick, source = a, "last_used"
+	if p != nil do for r in state.claude_history {
+		if r.harness != h || r.project != p.cwd || r.account == "" do continue
+		for a in accounts do if a.dir == r.account do pick, source, history = a, "last_used", a.label
+		if history != "" do break
 	}
-	if d := chosen_of(harness)^; d != "" && claude_account_known(d, harness) do return d
-	if l := claude_account_last_of(harness)^; l != "" && claude_account_known(l, harness) do return l
-	return env_default(harness)
+	for a in accounts do if a.chosen && !a.default do pick, source = a, "global"
+	if override != "" do for a in accounts do if a.dir == override do pick, source = a, "project"
+	return
+}
+
+claude_account_pick :: proc(p: ^Project, harness: Harness) -> string {
+	if harness == .Copilot do return env_default(harness)
+	choice: Project_Harness
+	if p != nil && p.machine == 0 do choice = project_harness_for(p.cwd, harness)
+	pick, _, _ := claude_account_selection(p, harness, claude_accounts(harness), choice.account)
+	return pick.dir != "" ? pick.dir : env_default(harness)
 }
 
 // What a Claude tab's environment gets for its account (claude_start): nothing for the default;
@@ -703,6 +713,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		claude_harness_check(c.harness)
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" || d == "" do return fail(err != "" ? err : "account is needed"), false
+		if why := project_harness_removal_refusal(c.harness, d); why != "" do return fail(why), false
 		if d == env_default(c.harness) do return fail(fmt.tprintf("the default account stays (it is what `%s` uses in your shell)", harness_word(c.harness))), false
 		if caller.kind != .Internal && (c.ask || c.confirm != "") {
 			label := claude_account_label_now(d, c.harness)

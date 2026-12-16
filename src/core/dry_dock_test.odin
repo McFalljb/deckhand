@@ -547,6 +547,18 @@ dry_dock_in_the_workspaces_view :: proc(t: ^testing.T) {
 	}
 	result := dd_run(t, Set_Focus{widget = "picker:new_session"})
 	testing.expect(t, result.ok && state.selected_project == project, "the idle dock goes straight to New session in that project")
+	// The dock's own folder is the launch workspace, not a mounted resource.
+	ledger_reset(e.data)
+	defer ledger_reset()
+	tk_env(t, "DECKHAND_CMD", `printf '%s\n' "$@" > dock-argv`)
+	tk_env(t, "SHELL", "/bin/sh")
+	testing.expect(t, dd_run(t, Set_Project_Harness{project, .Pi, "model", "dock-model"}).ok)
+	started := dd_run(t, New_Chat{project_id = project})
+	if testing.expect(t, started.ok, started.error) {
+		testing.expect(t, tk_wait_exited(find_session(started.created_id).tabs[0].id))
+		args := hx_read(fmt.tprintf("%s/dock-argv", find_project(project).cwd))
+		testing.expect(t, strings.contains(args, "--model\ndock-model\n"))
+	}
 	// the docks' part (a project's own label is the projects list's, as before)
 	docks_of :: proc(text: string) -> string {return text[strings.index(text, `"docks":`):]}
 	testing.expect(t, strings.contains(docks_of(win), e.dir), "the window's docks have their paths")

@@ -538,9 +538,20 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s/tab.args; exec sleep 60`, fx.dir))
 	repo := hx_mkdir(fx, "repo")
 	_ = os.write_entire_file(fmt.tprintf("%s/items.json", fx.dir), transmute([]u8)hx_items({"repo", repo, "", "Fix CVE", "details"}))
-	hx_note(fx, "ha", "", "Find what needs fixing.", "Fix {title}: {item_file}", "handoff_model: anthropic/claude-sonnet-4-5")
+	ledger_reset(fx.data)
+	defer ledger_reset()
+	ui := Caller{kind = .UI}
+	project := run_command(Add_Project{cwd = repo}, ui).created_id
+	for c in ([]Set_Project_Harness{{project, .Pi, "model", "project-model"}, {project, .Pi, "thinking", "high"}}) {
+		r := run_command(c, ui)
+		testing.expect(t, r.ok, r.error)
+	}
+	testing.expect(t, run_command(Set_Harness_Flags{harness = .Pi, flags = "--verbose"}, ui).ok)
+	hx_note(fx, "ha", "", "Find what needs fixing.", "Fix {title}: {item_file}", "handoff_model: anthropic/claude-sonnet-4-5", fmt.tprintf("folder: %s", repo))
 	r1 := hx_run(t, "ha")
 	dir := hx_run_dir(fx, "ha", r1)
+	job_args := hx_read(fmt.tprintf("%s/pi.args", fx.dir))
+	testing.expect(t, strings.contains(job_args, "--model\nproject-model\n") && strings.contains(job_args, "--thinking\nhigh\n") && !strings.contains(job_args, "--verbose\n"))
 	testing.expect_value(t, r1.last_status, "ok")
 	testing.expect_value(t, r1.last_headline, "opened 1 session")
 	pre := hx_read(fmt.tprintf("%s/preamble.md", dir))
@@ -558,6 +569,8 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 			time.sleep(HX_POLL)
 		}
 		testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/tab.args", fx.dir)), "--model\nanthropic/claude-sonnet-4-5\n"), hx_read(fmt.tprintf("%s/tab.args", fx.dir)))
+		tab_args := hx_read(fmt.tprintf("%s/tab.args", fx.dir))
+		testing.expect(t, !strings.contains(tab_args, "project-model") && !strings.contains(tab_args, "--verbose") && strings.contains(tab_args, "--thinking\nhigh\n"))
 		testing.expect_value(t, hx_read(fmt.tprintf("%s/handoff/repo.md", dir)), "details")
 		t_ := terms[session_pi_tab(s).id]
 		testing.expect(t, t_ != nil, "its terminal")

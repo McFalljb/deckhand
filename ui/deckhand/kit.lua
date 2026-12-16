@@ -75,18 +75,27 @@ end
 
 -- All destination pickers use workspaces.items. A picker rank incorporates the
 -- core's visibility exceptions (e.g. a hidden project with waiting work).
-function kit.project_listed(x, show_hidden)
+function kit.project_listed(x, show_hidden, searching)
 	if x.group == "chats" or x.missing then return false end
+	-- Tidy removes rows from browsing, never from an explicit search.
+	if searching then return show_hidden or not x.hidden end
 	if x.rank then return x.rank > 0 end
 	return show_hidden or not (x.hidden or x.tidied)
 end
 
 function kit.local_projects(v)
-	local projects, show_hidden = {}, (v.sessions or {}).show_hidden
+	local projects, labels, show_hidden = {}, {}, (v.sessions or {}).show_hidden
 	for _, x in ipairs((v.workspaces or {}).items or {}) do
 		if (x.machine or 0) == 0 and kit.project_listed(x, show_hidden) then
-			projects[#projects + 1] = {id = x.id, label = kit.project_name(x), cwd = x.cwd}
+			-- Owner buttons have no separate path row. Keep the core's disambiguated
+			-- label and distinguish any remaining collisions on path-free clients.
+			local label = (x.label or "") ~= "" and x.label or kit.project_name(x)
+			labels[label] = (labels[label] or 0) + 1
+			projects[#projects + 1] = {id = x.id, label = label, cwd = x.cwd}
 		end
+	end
+	for _, x in ipairs(projects) do
+		if labels[x.label] > 1 then x.label = x.label .. " · #" .. x.id end
 	end
 	return projects
 end

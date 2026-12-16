@@ -314,7 +314,7 @@ local function results(p, st, limit)
 	end
 	files()
 	for _, pr in ipairs(p.projects) do
-		if k.project_listed(pr, p.show_hidden) then
+		if k.project_listed(pr, p.show_hidden or #words > 0, #words > 0) then
 			add("project:" .. pr.id, on_machine(projects[pr.id], project_hosts[pr.id]), "Project", "folder", deck.act("select_project", {project_id = pr.id}), pr.missing, pr.cwd)
 		end
 	end

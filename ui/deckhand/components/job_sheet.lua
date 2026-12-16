@@ -62,7 +62,7 @@ local function leave(st, action)
 	if focus_new then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 	-- A result belongs to one placement. Don't replay a closed edit in the
 	-- other Jobs page when an appearance change reloads the package.
-	if not web and not d.place and d.loaded then native("job_form_close", {}) end
+	if not web and d.loaded then native("job_form_close", {}) end
 	st.draft, incoming, parsed, preview, validation = nil, nil, {}, {}, {}
 end
 local function save(st, a)

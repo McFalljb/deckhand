@@ -359,14 +359,14 @@ end
 -- broad search cannot put thousands of rows into a single tree.
 local function library(p, st, query, kids)
 	if p.running or p.waiting or (not p.pinned and not query:find("%S")) then return 0 end
-	local count = 0
+	local count, searching = 0, query:find("%S") ~= nil
 	for _, source in ipairs({p.projects, p.history, p.chats}) do
 		local rows, projects, matches_in_group = {}, source == p.projects, {}
 		local label = projects and "Projects" or source == p.chats and "Saved chats" or "Saved sessions"
 		for _, x in ipairs(source) do
 			local g = p.group_of[x.project_id or x.id]
 			local name = projects and g and g.label or title(x)
-			local listed = projects and k.project_listed(x, p.show_hidden) or not projects and not x.missing and not x.gone
+			local listed = projects and k.project_listed(x, p.show_hidden, searching) or not projects and not x.missing and not x.gone
 				and not p.open_ids[x.resume_id or x.id] and (p.show_hidden or not x.hidden)
 			if listed and (not p.pinned or x.pinned)
 				and (p.enabled or not g or not g.remote) and matches(query, name, x.cwd or "", g and g.label or "", x.harness or "", g and g.host or "") then

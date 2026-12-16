@@ -267,7 +267,18 @@ bridge_menu_parity :: proc(t: ^testing.T) {
 		w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "group:project:1", "project_more")
 		w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "job")
 		if !testing.expectf(t, w15_path(&h.profiles[D].tree, "deckhand.sidebar", "form", "cancel") != 0, "sidebar job opening %d", attempt) do return
+		if attempt == 2 {
+			w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "form", "edit_note")
+			w15_set(&h, "window", `{"last_result":{"seq":1,"command":"job_form_preview","ok":true,"data":{"note":"# Draft"}}}`)
+			w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "form", "edit_note")
+			w15_set(&h, "window", `{"last_result":{"seq":2,"command":"job_form_parse","ok":true,"data":{"form":{"name":"Draft","schedule":"manual","steps":[{"kind":1,"text":"Review"}]}}}}`)
+		}
 		w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "form", "cancel")
+		if attempt == 2 {
+			e = w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "form", "discard")
+			testing.expect(t, w15_effect(e, `"action":"job_form_close"`), "retire the parsed project draft before switching Jobs pages")
+			w15_set(&h, "window", `{"last_result":{"seq":3,"command":"job_form_close","ok":true}}`)
+		}
 	}
 	w15_set(&h, "status", `{"focus_widget":"picker"}`)
 	for key in ([]string{"new:codex:2", "remote:8", "flags:codex", "job"}) {
@@ -334,6 +345,13 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 	testing.expect(t, w15_effect(e, `"action":"open_session"`, `"pi_session_id":"old"`), "Enter resumes the matching saved session")
 	w15_set(&h, "sessions", `{"filter":"","history":[{"id":"old","title":"parser","project_id":1}]}`)
 	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.sidebar", "resume:old"), "external Clear filter restores open sessions")
+	w15_set(&h, "workspaces", `{"items":[{"id":42,"label":"tempfixture","tidied":true},{"id":43,"label":"tempfixture missing","missing":true}]}`)
+	w15_set(&h, "sessions", `{"filter":"tempfixture"}`)
+	w15_set(&h, "status", `{"focus_widget":"palette"}`)
+	w15_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"tempfixture"}`, "deckhand.palette", "query")
+	for part in ([]string{"deckhand.sidebar", "deckhand.palette"}) {
+		testing.expectf(t, w15_has(&h, PROFILE_DESKTOP, part, "project:42") && !w15_has(&h, PROFILE_DESKTOP, part, "project:43"), "%s finds temporary but not missing folders", part)
+	}
 }
 
 // Switching views and sorting are independent preferences on web and phone too.

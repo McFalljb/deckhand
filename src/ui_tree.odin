@@ -2713,11 +2713,12 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 			for f in reg.focus_order do if f == state.sheet_return {uit_set_focus(state, f); break}
 			state.sheet_focus = 0
 		} else if sheet, ok := state.items[state.top_modal]; ok {
-			// A pointer launch leaves no focus to restore. Never steal it from
-			// a field when a dialog becomes non-dismissible during an edit.
+			// Record every opening, even when it needs no initial focus. A draft
+			// can make an existing dialog non-dismissible without reopening it.
+			state.sheet_focus, state.sheet_return = state.top_modal, 0
 			n := &state.tree.nodes[sheet.index]
 			if .End_Sheet in n.flags || (state.focused == 0 && .No_Dismiss in n.flags && n.kind == .Dialog && uit_trusted(state.tree, n)) {
-				state.sheet_focus, state.sheet_return = state.top_modal, state.anchor_node
+				state.sheet_return = state.anchor_node
 				uit_set_focus(state, modal_target(state))
 			}
 		}

@@ -1334,6 +1334,11 @@ settings_tab_drafts :: proc(t: ^testing.T) {
 		testing.expect(t, !ui_bridge_can_leave_settings(&b), "unsaved edit survives echo")
 		tr = ui_bridge_tree(&b)
 		testing.expect(t, .No_Dismiss in tr.nodes[proof_find(tr, "deckhand.settings")].flags, "outside click guarded")
+		// Clicking off a draft must not trigger the dialog's initial focus again.
+		ui_tree_focus(&b.tree_state, 0)
+		proof_frame(t, &b, "blurred")
+		testing.expect(t, b.tree_state.focused == 0, "guarding an open dialog does not focus its search box")
+		ui_tree_focus(&b.tree_state, id)
 		testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .BACKSPACE}))
 		proof_frame(t, &b, "reverted")
 		ui_bridge_drain(&b)

@@ -20,8 +20,13 @@ command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){prin
 command {"type":"new_shell_tab","session":$session}
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t5 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 command {"type":"new_shell_tab","session":$session}
-command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t6 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
+# The reference replays every byte at the final grid size, not a history of resizes.
+# Fit the focused shell before echoing the counter command into it.
 command {"type":"focus_tab","tab_id":$last}
+waitfor $ 10000
+eventually
+assert_pane_cols 0
+command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"t6 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 waitfor t6 c5 10000
 assert_state open_sessions.0.tabs.# 7
 assert_state open_sessions.0.tabs.6.held 7

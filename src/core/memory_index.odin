@@ -205,6 +205,8 @@ memory_email_re_ok: bool
 // so concurrent matching from main thread and background sync worker is data-race-free.
 @(private = "file")
 memory_regex_init :: proc() {
+	context.temp_allocator = runtime.default_temp_allocator(&runtime.global_default_temp_allocator_data)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	heap := runtime.heap_allocator()
 	if re, err := regex.create(MEMORY_PEM_PATTERN, {}, heap, context.temp_allocator); err == nil {
 		memory_pem_re = re
@@ -232,7 +234,7 @@ memory_redact_pem_preserve_lines :: proc(s: string, cap: ^regex.Capture) -> stri
 		at := 0
 		changed := false
 		for at <= len(out) {
-			c, ok := regex.match_with_preallocated_capture(memory_pem_re, out[at:], cap)
+			c, ok := redaction_match(memory_pem_re, out[at:], cap)
 			if !ok || c == 0 do break
 			m := cap.pos[0]
 			if m[1] <= m[0] {
@@ -256,7 +258,7 @@ memory_redact_pem_preserve_lines :: proc(s: string, cap: ^regex.Capture) -> stri
 		}
 	}
 	if memory_pem_open_re_ok && strings.contains(out, "PRIVATE KEY-----") {
-		if c, ok := regex.match_with_preallocated_capture(memory_pem_open_re, out, cap); ok && c > 0 {
+		if c, ok := redaction_match(memory_pem_open_re, out, cap); ok && c > 0 {
 			start := cap.pos[0][0]
 			b := strings.builder_make(context.temp_allocator)
 			strings.write_string(&b, out[:start])
@@ -278,14 +280,14 @@ memory_redact :: proc(s: string, allocator := context.temp_allocator) -> string 
 	cap := regex.preallocate_capture(context.temp_allocator)
 	pem_clean := memory_redact_pem_preserve_lines(s, &cap)
 	out := redact_secrets(pem_clean)
-	if !memory_email_re_ok {
+	if !memory_email_re_ok || !strings.contains(out, "@") {
 		return allocator == context.temp_allocator ? out : strings.clone(out, allocator)
 	}
 	b := strings.builder_make(context.temp_allocator)
 	at := 0
 	changed := false
 	for at <= len(out) {
-		c, ok := regex.match_with_preallocated_capture(memory_email_re, out[at:], &cap)
+		c, ok := redaction_match(memory_email_re, out[at:], &cap)
 		if !ok || c == 0 do break
 		m := cap.pos[0]
 		if m[1] <= m[0] {

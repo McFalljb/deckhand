@@ -1023,6 +1023,8 @@ redactions_valid: [len(REDACTIONS)]bool
 // so concurrent matching from multiple threads is data-race-free.
 @(private = "file")
 redactions_init :: proc() {
+	context.temp_allocator = runtime.default_temp_allocator(&runtime.global_default_temp_allocator_data)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	heap := runtime.heap_allocator()
 	for red, i in REDACTIONS {
 		re, err := regex.create(red.pattern, red.flags, heap, context.temp_allocator)
@@ -1042,6 +1044,16 @@ redactions_all_valid :: proc() -> bool {
 	return true
 }
 
+// A preallocated capture doesn't include the regex VM's thread lists. Rewind
+// that scratch after each match, even when the caller's arena is a long-lived
+// snapshot. Capture positions are values and the strings borrow only the input.
+@(private = "package")
+redaction_match :: proc(re: regex.Regular_Expression, text: string, capture: ^regex.Capture) -> (int, bool) {
+	context.temp_allocator = runtime.default_temp_allocator(&runtime.global_default_temp_allocator_data)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	return regex.match_with_preallocated_capture(re, text, capture)
+}
+
 // s with secret-shaped strings replaced, as the bundled guardrails do for
 // tool output (the key=value rule included: a summary is prose, not code).
 // Temp allocator.
@@ -1056,7 +1068,7 @@ redact_secrets :: proc(s: string) -> string {
 		at := 0
 		changed := false
 		for at <= len(out) {
-			c, ok := regex.match_with_preallocated_capture(re, out[at:], &cap)
+			c, ok := redaction_match(re, out[at:], &cap)
 			if !ok || c == 0 do break
 			m := cap.pos[0]
 			if m[1] <= m[0] { 	// an empty match: step over one byte

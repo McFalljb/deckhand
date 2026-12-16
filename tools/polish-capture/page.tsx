@@ -145,7 +145,9 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     check(!!strip === (innerHeight / zoom < 850), 'wrong link presentation');
     if (strip) {
       const buttons = [...strip.querySelectorAll('button')];
-      check(buttons.length === 7 && strip.querySelectorAll('.uit-k-badge').length === 4, 'missing links or counts');
+      const destinations = ['open_docks', 'open:projects', 'open:chats', 'open:folder', 'jobs', 'settings'];
+      check(buttons.map(b => b.dataset.uitKey).join() === destinations.join(), 'wrong Bridge destinations');
+      check(strip.querySelectorAll('.uit-k-badge').length === 4, 'missing Bridge counts');
       let end = rail.left;
       for (const button of buttons) {
         const r = button.getBoundingClientRect();

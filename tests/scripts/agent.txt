@@ -56,7 +56,10 @@ type atlas model
 eventually
 assert_palette 0 action:agent_model
 key escape
-wait 200
+# The palette can still cover the terminal after core focus has cleared.
+# Check the actual dismissal before clicking through to Atlas.
+eventually
+assert_no_node deckhand.palette/query
 clickid terminal
 eventually
 assert_state focus.id <missing>

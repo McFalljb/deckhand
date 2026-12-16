@@ -247,24 +247,24 @@ ACTIONS := [?]Action {
 		if cs == nil || cs.missing || !core.copilot_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Copilot}, true
 	}},
-	// The picker consumes the request once (window.request.serial), then runs the
-	// chosen harness command with the user's flags. Opening it never starts an agent.
+	// Carry the form in the focus command, as on web. A separate window request
+	// can be consumed by the idle picker before the core changes focus.
 	{id = "new_session_flags", label = "New session with flags…", make = proc() -> (core.Command, bool) {
 		p := core.find_project(state.selected_project) // a chat has its own New chat, without flags
-		return core.Set_Focus{"picker"}, p != nil && p.group != .Chats
-	}, prepare = proc() {ui_bridge_request("new_session_flags")}},
+		return core.Set_Focus{"picker:new_session_flags"}, p != nil && p.group != .Chats
+	}},
 	{id = "new_claude_tab_flags", label = "New Claude tab with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing && core.claude_offered(core.cur().id)
-	}, prepare = proc() {ui_bridge_request("new_claude_tab_flags")}},
+		return core.Set_Focus{"picker:new_claude_tab_flags"}, core.cur() != nil && !core.cur().missing && core.claude_offered(core.cur().id)
+	}},
 	{id = "new_codex_tab_flags", label = "New Codex tab with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing && core.codex_offered(core.cur().id)
-	}, prepare = proc() {ui_bridge_request("new_codex_tab_flags")}},
+		return core.Set_Focus{"picker:new_codex_tab_flags"}, core.cur() != nil && !core.cur().missing && core.codex_offered(core.cur().id)
+	}},
 	{id = "new_agy_tab_flags", label = "New Antigravity tab with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing && core.agy_offered(core.cur().id)
-	}, prepare = proc() {ui_bridge_request("new_agy_tab_flags")}},
+		return core.Set_Focus{"picker:new_agy_tab_flags"}, core.cur() != nil && !core.cur().missing && core.agy_offered(core.cur().id)
+	}},
 	{id = "new_copilot_tab_flags", label = "New Copilot tab with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing && core.copilot_offered(core.cur().id)
-	}, prepare = proc() {ui_bridge_request("new_copilot_tab_flags")}},
+		return core.Set_Focus{"picker:new_copilot_tab_flags"}, core.cur() != nil && !core.cur().missing && core.copilot_offered(core.cur().id)
+	}},
 	{id = "claude_held_send", label = "Claude: send the waiting message now", make = proc() -> (core.Command, bool) {
 		t := core.active_tab()
 		if t == nil do return nil, false

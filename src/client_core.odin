@@ -735,7 +735,7 @@ client_call_wait :: proc(cmd: core.Command, wait: time.Duration, as: core.Caller
 live_agy_phase: core.Agy_Install_Phase
 @(private = "file")
 live_agy_step: string
-// The core's watched config folders as client_live_mirror last synced them (state.live.watch).
+// The core's config folders at the last watch_sync (state.live.watch).
 @(private = "file")
 live_watch: [dynamic]string
 @(private = "file")
@@ -785,10 +785,19 @@ watch_roots_sig :: proc() -> u64 {
 }
 
 client_live_watch_reset :: proc() {
-	for f in live_watch do delete(f, runtime.heap_allocator())
-	clear(&live_watch)
+	client_live_watch_synced(nil)
 	live_watch_roots_sig = 0
 	live_watch_roots_has = false
+}
+
+// A Watch_Sync request can run between frames while pi restarts. Remember
+// the folders that sync used, even if the next frame sees the old list again.
+client_live_watch_synced :: proc(want: []string) {
+	if live_watch_same(want) do return
+	for f in live_watch do delete(f, runtime.heap_allocator())
+	clear(&live_watch)
+	if live_watch.allocator.procedure == nil do live_watch.allocator = runtime.heap_allocator()
+	for f in want do append(&live_watch, strings.clone(f, runtime.heap_allocator()))
 }
 
 // A separate core's runtime the window follows each frame (the replica's live section): its install
@@ -815,11 +824,6 @@ client_live_mirror :: proc(at: time.Tick = {}) {
 	// pi's config folders the core wants watched (live.watch), plus local project/session/checkout
 	// roots while any file tab is open: only sync on change or retry due
 	watch_changed := !live_watch_same(state.live.watch)
-	if watch_changed {
-		client_live_watch_reset()
-		if live_watch.allocator.procedure == nil do live_watch.allocator = runtime.heap_allocator()
-		for f in state.live.watch do append(&live_watch, strings.clone(f, runtime.heap_allocator()))
-	}
 	roots_sig := watch_roots_sig()
 	roots_changed := false
 	if !live_watch_roots_has {

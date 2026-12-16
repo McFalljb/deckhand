@@ -198,6 +198,15 @@ client_live_mirror_gates_watch_sync :: proc(t: ^testing.T) {
 	// After recovery, unchanged frames stay idle.
 	client_live_mirror(time.tick_add(t1, WATCH_RETRY_FIRST + 50 * time.Millisecond))
 	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 3)
+
+	// During a pi restart a Watch_Sync request can see no running tabs between
+	// frames. The next frame sees the original folders again and must re-arm them.
+	state.live.watch = nil
+	watch_sync()
+	testing.expect_value(t, len(watched_folders()), 0)
+	state.live.watch = w2
+	client_live_mirror()
+	testing.expect_value(t, len(watched_folders()), 2)
 }
 
 // A failed watcher whose wanted set later returns to what is already watched (e.g. empty after

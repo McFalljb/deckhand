@@ -85,6 +85,7 @@ watch_folder :: proc(folder: string) {
 // such a folder) is followed by the stat poll alone.
 watch_sync :: proc(at: time.Tick = {}) {
 	watch_sync_runs_for_test += 1
+	if core.replica_process do client_live_watch_synced(state.live.watch)
 	now := at == {} ? time.tick_now() : at
 	want := make([dynamic]string, context.temp_allocator)
 	home := core.fs_real(os.get_env("HOME", context.temp_allocator))

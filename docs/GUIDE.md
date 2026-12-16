@@ -3374,7 +3374,8 @@ the project's `.claude/settings.json` (**Create** when missing), `.claude/settin
 
 pi reads its settings, extensions, skills, prompts, themes and instructions files (`AGENTS.md`,
 `CLAUDE.md`) when it starts or on `/reload`. Deckhand watches those files while a pi tab runs and
-tells you when a running pi has an old copy.
+tells you when a running pi has an old copy. After a restart, Deckhand resumes watching for
+changes, including edits to extension source files.
 
 **The bar.** About a second after a change, a bar below the session tabs on this Mac says, for
 example, "pi settings changed — Reload 2 idle tabs · 1 busy when idle". It covers affected tabs

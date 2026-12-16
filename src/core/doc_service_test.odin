@@ -1153,3 +1153,38 @@ doc_patch_from_disk_says_saved :: proc(t: ^testing.T) {
 	delete(seen)
 	seen = {}
 }
+
+// Even a writable bundle, opened through a link or with overwrite, is not
+// a user file. An identically named file outside it remains editable.
+@(test)
+doc_bundle_readonly :: proc(t: ^testing.T) {
+	dir, a := doc_env(t)
+	context.allocator = a
+	source := fmt.tprintf("%s/Deckhand-preview.app/Contents/Resources/pi/prompts/review.md", dir)
+	alias := fmt.tprintf("%s/link.md", dir)
+	assert(tk_write(source, "original"))
+	posix.symlink(strings.clone_to_cstring(source, context.temp_allocator), strings.clone_to_cstring(alias, context.temp_allocator))
+	for path in ([]string{alias, source}) {
+		id, _ := opened(t, {path = path, attach = true})
+		testing.expect(t, !edit(id, 0, `{"at":0,"del":0,"ins":"x"}`).ok)
+		r := run_command(Doc_Save{doc_id = id, overwrite_disk = "missing"}, DOC_UI)
+		testing.expectf(t, !r.ok && strings.contains(r.error, "read-only"), "%v", r)
+	}
+	data, _ := os.read_entire_file_from_path(source, context.temp_allocator)
+	testing.expect_value(t, string(data), "original")
+	// Re-resolve on save too: a parent may become a link after opening.
+	staged := fmt.tprintf("%s/staged", dir)
+	staged_file := fmt.tprintf("%s/review.md", staged)
+	assert(tk_write(staged_file, "original"))
+	staged_id, _ := opened(t, {path = staged_file, attach = true})
+	testing.expect(t, edit(staged_id, 0, `{"at":0,"del":0,"ins":"x"}`).ok)
+	assert(os.rename(staged, fmt.tprintf("%s/old", dir)) == nil)
+	posix.symlink(strings.clone_to_cstring(strings.trim_suffix(source, "/review.md"), context.temp_allocator), strings.clone_to_cstring(staged, context.temp_allocator))
+	r := run_command(Doc_Save{doc_id = staged_id}, DOC_UI)
+	testing.expect(t, !r.ok && strings.contains(r.error, "read-only") && doc_dirty(doc_find(Doc_Id(staged_id))))
+	user := fmt.tprintf("%s/prompts/review.md", dir)
+	assert(tk_write(user, "original"))
+	id, _ := opened(t, {path = user, attach = true})
+	testing.expect(t, edit(id, 0, `{"at":0,"del":0,"ins":"x"}`).ok)
+	testing.expect(t, run_command(Doc_Save{doc_id = id}, DOC_UI).ok)
+}

@@ -170,11 +170,26 @@ docs_live: [dynamic]^Doc
 // originator of a doc_edit gets its reply as the ack instead of its own patch). Tests swap it.
 doc_patch_hook: proc(d: ^Doc, b: ^Doc_Batch) = doc_patch_broadcast
 
+// Protect the signed resources even when the window and core run from
+// different versions. Bare builds ship the same pi files beside the binary.
+doc_bundled :: proc(path: string) -> bool {
+	real := fs_real(path)
+	if i := strings.index(real, ".app/Contents/"); i >= 0 {
+		name := filepath.base(real[:i])
+		if strings.has_prefix(name, "Deckhand") || strings.has_prefix(name, "pi-desk") do return true
+	}
+	if strings.contains(real, "/prompts/") || strings.contains(real, "/skills/") {
+		if pi := pi_integration_dir(); pi != "" && within(real, fs_real(pi)) do return true
+	}
+	return false
+}
+
 // Settings edits a snapshot through the owning skill/profile writer. Don't
 // compete with a dirty editor (including a second path to the same file).
 @(private = "package")
 tool_edit_check :: proc(path, expected_path: string) -> string {
 	if path != expected_path do return "Tool location changed. Reopen the file."
+	if doc_bundled(path) do return "Bundled with Deckhand · read-only"
 	_, st := path_stat(path)
 	if d := doc_by_key({path = path, dev = st.dev, ino = st.inode}); d != nil && (doc_dirty(d) || d.conflict != nil || d.readonly) {
 		return "Resolve the open editor’s changes before editing this tool."
@@ -622,7 +637,8 @@ doc_open_path :: proc(path: string, client: Doc_Client, tab_id: u64 = 0, attach 
 		d.base = base
 		d.saved_is_base = true
 		doc_detect_format(d)
-		if codex_view_only(real) do doc_set_readonly(d, "Codex's hooks are read-only here")
+		if doc_bundled(real) do doc_set_readonly(d, "Bundled with Deckhand · read-only")
+		else if codex_view_only(real) do doc_set_readonly(d, "Codex's hooks are read-only here")
 		else if g := agent_guide_path(); g != "" && (g == real || g == path) do doc_set_readonly(d, "Atlas's copy of the guide (rewritten at start)")
 		d.recovery = doc_recovery_class(real, len(data), d.readonly)
 		append(&docs_live, d)
@@ -731,6 +747,7 @@ doc_journal_flush_all :: proc() {
 doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: string) {
 	if rev != 0 && rev != d.rev do return fmt.tprintf("rev %d is not the document's (%d)", rev, d.rev)
 	if d.readonly do return fmt.tprintf("not saved: %s", d.readonly_why)
+	if doc_bundled(d.key.path) do return "not saved: Bundled with Deckhand · read-only"
 	if settings_credential(d.key.path) do return SAVE_REFUSED_CREDENTIAL
 	if codex_view_only(d.key.path) do return SAVE_REFUSED_CODEX
 	// a JSON settings file pi reads: only what pi can read (as the window's save_file)

@@ -163,6 +163,7 @@ Prompt_Create :: struct {
 	scope:      string `cmd:"red=bytes"`,
 	project_id: u64    `cmd:"omit"`,
 	name:       string `cmd:"red=bytes"`,
+	from:       string `cmd:"omit,red=bytes"`,
 }
 
 prompt_dir :: proc(harness, ws: string) -> string {
@@ -192,9 +193,29 @@ prompt_create_apply :: proc(c: Prompt_Create, caller: Caller) -> (Result, bool) 
 	dir := prompt_dir(c.harness, ws)
 	if dir == "" do return fail("expected pi or claude and a safe prompt folder"), false
 	path := fmt.tprintf("%s/%s.md", dir, c.name)
-	if os.exists(path) || memory_is_symlink_path(path) || settings_credential_name(path) do return fail("prompt already exists or name is reserved"), false
+	if memory_is_symlink_path(path) || settings_credential_name(path) || doc_bundled(path) do return fail("prompt already exists or name is reserved"), false
+	body := ""
+	if c.from != "" {
+		// The only bundled prompt source is the pi integration. Resolve
+		// its catalog id here, never accept a caller-supplied source path.
+		pi := pi_integration_dir()
+		if c.scope != "global" || c.harness != "pi" || c.from != fmt.tprintf("prompt:pi:%s", c.name) || pi == "" do return fail("expected a bundled pi prompt with the same name"), false
+		source := fmt.tprintf("%s/prompts/%s.md", pi, c.name)
+		if memory_is_symlink_path(source) || !within(fs_real(source), fs_real(pi)) do return fail("not a bundled prompt"), false
+		data, _, refused := doc_disk_read(source, context.temp_allocator)
+		if refused != "" do return fail(refused), false
+		body = string(data)
+		if os.is_file(path) {
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, `{"path":`)
+			json_quote(&b, path)
+			strings.write_byte(&b, '}')
+			return {error = "You already have a copy", data = strings.to_string(b)}, false
+		}
+	}
+	if os.exists(path) do return fail("prompt already exists or name is reserved"), false
 	cid, why := ledger_commit_files([]Ledger_File_Edit{{
-		root = dir,
+		root = dir, after = body,
 		item = {id = fmt.tprintf("prompt:%s:%s:%s", c.harness, customization_sha256_hex(ws)[:16], c.name), kind = .Prompt, path = path,
 		        who = customization_ledger_who(caller), why = "create prompt", diff_summary = c.name},
 	}})
@@ -202,6 +223,17 @@ prompt_create_apply :: proc(c: Prompt_Create, caller: Caller) -> (Result, bool) 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"change_id":%d,"path":`, cid)
 	json_quote(&b, path)
+	changed := false
+	if c.from != "" {
+		// Commit first. A missing window cannot undo a successful creation.
+		doc: Doc_Id
+		if tab_host_up() {
+			r, ch := tab_host_apply(Open_File{path = path, background = true}, caller, 0)
+			changed = ch
+			if d := doc_by_key({path = fs_real(path)}); r.ok && d != nil do doc = d.id
+		}
+		fmt.sbprintf(&b, `,"doc_id":%d`, doc)
+	}
 	strings.write_byte(&b, '}')
-	return {ok = true, data = strings.to_string(b)}, false
+	return {ok = true, data = strings.to_string(b)}, changed
 }

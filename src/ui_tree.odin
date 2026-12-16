@@ -1714,9 +1714,15 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		fg := ctx.fg
 		if .Selected in n.flags && .Disabled not_in n.flags {
 			if n.kind == .Tab {
-				d.backgroundColor = {}
-				d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
-				d.cornerRadius = {}
+				// A vertical tab list (Settings) selects a row, not a horizontal tab.
+				parent_node := &t.nodes[n.parent]
+				if parent_node.kind == .Scroll && parent_node.layout.dir != .Row && parent_node.sem.role == 7 { // tablist
+					d.border = {color = cc(pal.accent), width = {left = pu(2)}}
+				} else {
+					d.backgroundColor = {}
+					d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
+					d.cornerRadius = {}
+				}
 			} else if n.kind == .Button && n.layout.w.kind == .Grow && n.first_child != 0 {
 				d.border = {color = cc(pal.accent), width = {left = pu(2)}}
 			}

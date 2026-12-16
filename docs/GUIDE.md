@@ -892,8 +892,13 @@ machine's name in the navigator (that machine's alone, also while it is folded; 
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
 **With no session open**, the Welcome card offers **New session** or, if you have no projects,
-**Add project…**. **Recent work** offers recent saved sessions and the last selected project when
-available. Opening a session restores your Inspector layout. Use **New…** for other ways to start.
+**Add project…**. Below the start button, **Recent work** lists saved sessions and the last
+selected project when available. Opening a session restores your Inspector layout. Use **New…**
+for other ways to start.
+
+In the tab strip, a bell means unread output, not necessarily a finished turn. A question mark
+means an open question; an hourglass marks a wait. The active tab has an underline, while the
+selected section in Settings has a tinted background and a leading edge.
 
 **The Attention view** turns the Sessions tab into one list of your open sessions on every
 machine, ordered by what needs you. Switch with **By project | Attention** at the top of the

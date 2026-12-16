@@ -12,7 +12,7 @@ end
 local function marks(t)
 	local m = {}
 	if t.dirty then m[#m + 1] = "●" end
-	if t.waiting then m[#m + 1] = "Waiting" elseif t.question then m[#m + 1] = "Question" elseif t.unseen then m[#m + 1] = t.agent == "working" and "Unread" or "Finished · Unread"
+	if t.waiting then m[#m + 1] = "Waiting" elseif t.question then m[#m + 1] = "Question" elseif t.unseen then m[#m + 1] = t.done and "Finished · Unread" or "Unread"
 	elseif t.done then m[#m + 1] = "Finished" end
 	if t.agent == "working" then m[#m + 1] = "Working" elseif t.agent == "error" then m[#m + 1] = "Error" end
 	if t.status == "exited" then m[#m + 1] = "Exited" end
@@ -24,15 +24,24 @@ end
 
 local ICON = {pi = "harness_pi", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell", claude = "harness_claude", codex = "harness_codex",
 	browser = "eye", changes = "file_doc", editor = "file_code", markdown = "file_doc", app = "deck"}
+-- Unread output is not evidence that a turn has finished.
+local function state_mark(t)
+	if t.waiting then return "mark_waiting", "waiting" end
+	if t.agent == "error" then return "mark_error", "error" end
+	if t.question then return "mark_question", "question" end
+	if t.unseen then return "bell", t.agent == "working" and "running" or "text_secondary" end
+	if t.done then return "check", "done" end
+end
+
 local function tab(t, p, compact, shortcut, index)
+	local mark, ink = state_mark(t)
 	local d = marks(t)
 	local tip = t.exit_message or p.tips["tab:" .. t.id] or (p.ide and t.title ~= "" and t.title) or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
 	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = (t.preview and "Preview · " or "") .. (t.title ~= "" and t.title or kind_label(t)) .. (t.dirty and " •" or ""),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
 		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 192, clip = true, min_h = compact and 44 or 38,
 		fg = t.id == p.active and "accent" or "text_secondary", weight = t.id == p.active and "medium" or nil,
-		tone = t.waiting and "waiting" or t.agent == "error" and "error" or (t.done or t.unseen) and "done" or nil,
-		(t.waiting or t.question or t.unseen or t.done) and ui.icon{key = "state", name = t.waiting and "mark_waiting" or t.question and "mark_question" or t.unseen and "mark_idle" or "check", tone = t.waiting and "waiting" or t.question and "secondary" or "done"} or false,
+		mark and ui.icon{key = "state", name = mark, fg = ink} or false,
 		on_press = p.reveal and t.kind ~= "changes" and ui.intent("open", {tab = t.id}) or deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
 		on_drag = ui.intent("source", {kind = "tab", id = t.id, pane = t.pane, index = index, pinned = t.pinned or t.id == p.main_tab}),

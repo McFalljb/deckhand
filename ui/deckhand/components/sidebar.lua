@@ -392,7 +392,7 @@ local ROW_OPS = {
 }
 
 local function view_bar(p, st)
-	local filters = {key = "filters", gap = 4, pad = {0, 8, 2, 8}}
+	local filters = {key = "filters", gap = 4, pad = {0, 8, p.short and 2 or 4, 8}}
 	local menu = {key = "filter_menu", label = "Session filters", w = 180, on_toggle = ui.intent("filters")}
 	local active = {}
 	local function option(id, label, on, extra)
@@ -400,7 +400,7 @@ local function view_bar(p, st)
 		local press = ui.intent("view", {id = id, on = not on})
 		if p.wide and not extra then
 			filters[#filters + 1] = k.button{key = "view:" .. id, label = label, selected = on, intent = "quiet", dense = true,
-				pad = 4, w = id == "all" and "fit" or "grow", focus_order = -1, on_press = press}
+				pad = id == "all" and {4, 8} or 4, w = id == "all" and "fit" or "grow", focus_order = -1, on_press = press}
 		elseif st.filters then
 			menu[#menu + 1] = k.menu_item{key = "view:" .. id, label = label, selected = on, icon = on and "check" or nil, on_press = press}
 		end
@@ -708,6 +708,7 @@ end
 local function navigator(v, st, phone, drawer)
 	local p = props(v)
 	p.phone, p.drawer = phone, drawer
+	p.short = v.client.height_class == "short"
 	p.wide = v.client.width_class == "wide" and ((v.desk or {}).left_width or 300) >= 270
 	if phone and not drawer then p.view = "projects" end
 	local kids, n = list(p, st)
@@ -728,7 +729,7 @@ local function navigator(v, st, phone, drawer)
 	return (drawer and ui.column or ui.focus_group){key = "sidebar", nav = "vertical", grow = not drawer and 1 or nil, w = "100%", role = "navigation",
 		st.collapsed and ui.use("deckhand.bridge", {key = "session_keys"}) or false,
 		not drawer and open and ui.row{key = "search", pad = {0, 8, 4, 8},
-			ui.field{key = "filter", icon = "search", w = "grow", h = 28, value = query, label = "Find projects and sessions", placeholder = "Find sessions",
+			ui.field{key = "filter", icon = "search", w = "grow", h = p.short and 28 or 32, value = query, label = "Find projects and sessions", placeholder = p.wide and "Find projects and sessions" or "Find sessions",
 				bg = "bg_field", border = "line_strong", radius = "radius.md", on_change = ui.intent("query"), on_submit = p.first, on_toggle = ui.intent("clear_filter")}} or false,
 		not drawer and view_bar(p, st) or false,
 		sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),

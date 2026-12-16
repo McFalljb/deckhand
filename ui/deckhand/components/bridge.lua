@@ -18,8 +18,8 @@ local function counts(p)
 	add(p.unread, "unread")
 	local detail = table.concat(list, " · ")
 	local summary = #list == 0 and "Fleet" or (#list > 2 or p.tight) and p.needing > 0 and (p.needing .. (p.needing == 1 and " needs attention" or " need attention")) or detail
-	return ui.row{key = "counts", h = not p.phone and 28 or nil, min_h = p.phone and 32 or nil, pad = {0, 8}, align = "center",
-		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = 4, hide_label = true, icon = "deck", w = "grow",
+	return ui.row{key = "counts", h = not p.phone and (p.short and 28 or 32) or nil, min_h = p.phone and 32 or nil, pad = {0, 8}, align = "center",
+		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = 4, hide_label = true, icon = "deck", w = "grow", fg = "text_secondary",
 			on_press = ui.intent("open", {id = "fleet"}),
 			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite", tone = p.waiting > 0 and "waiting" or p.errors > 0 and "error" or "secondary"},
 			ui.tooltip{key = "detail", "Fleet · " .. (#list > 0 and detail or "No alerts")}},
@@ -68,7 +68,7 @@ return ui.component{
 		local a, n, status = v.attention or {}, v.notifications or {}, v.desk or v.navigation or v.status or {}
 		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.atlas_focus or status.focus_widget == "atlas")
 		local phone = v.client.profile == "compact"
-		return {phone = phone, tight = not phone and (v.client.width_class ~= "wide" or (status.left_width or 300) < 270), home_open = visible, mac = v.client.caps.local_window,
+		return {phone = phone, short = v.client.height_class == "short", tight = not phone and (v.client.width_class ~= "wide" or (status.left_width or 300) < 270), home_open = visible, mac = v.client.caps.local_window,
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			session_keys = a.session_keys or {}, needing = a.needing_you or 0,
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
@@ -86,10 +86,10 @@ return ui.component{
 		end
 		return ui.column{key = "bridge", role = "navigation", w = "100%",
 			header(p), ui.separator{key = "header_line"},
-			ui.row{key = "primary", pad = {4, 8, 0, 8}, gap = 8,
+			ui.row{key = "primary", pad = {p.short and 4 or 8, 8, 0, 8}, gap = 8,
 				k.button{key = "open:picker", label = "New…", icon = "plus", hide_label = p.tight, h = 28, dense = true, w = "grow", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more"),
 					p.tight and ui.tooltip{key = "tip", "New…"} or false},
-				k.button{key = "atlas", label = "Atlas", icon = "file_agent", hide_label = p.tight, h = 28, dense = true, w = "grow", fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_bg, border = ui.tokens.atlas_line, selected = p.home_open, on_press = p.atlas_action,
+				k.button{key = "atlas", label = "Atlas", icon = "file_agent", hide_label = p.tight, h = 28, dense = true, w = "grow", fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_bg, border = ui.tokens.atlas_line, selected_bg = "atlas_sel", selected = p.home_open, on_press = p.atlas_action,
 					ui.tooltip{key = "tip", "Toggle Atlas ⌘J"},
 					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = ui.tokens.atlas_accent or "purple"} or false},
 			},

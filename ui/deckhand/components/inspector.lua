@@ -426,6 +426,7 @@ local function sections(p, st, s, counts, compact)
 	local kids = {}
 	if p.mode == "atlas" then
 		local h = p.atlas.status or {}
+		local pending = h.pending_proposals or p.atlas.pending or 0
 		kids[1] = ui.column{key = "atlas_health", pad = 12, gap = 10, bg = "atlas_bg", border = "atlas_line", radius = "radius.md",
 			ui.row{key = "status", gap = 6,
 				ui.text{key = "title", "Atlas", fg = "atlas_accent", weight = "semibold", grow = 1}},
@@ -434,7 +435,7 @@ local function sections(p, st, s, counts, compact)
 					on_press = p.web and deck.act("agent_model_picker", {}) or {kind = "native", action = "agent_model", args = {}},
 					ui.tooltip{key = "tip", "Change the model: pi's model selector ⌃L"}},
 				ui.text{key = "name", (h.model or "") ~= "" and h.model or "Default", w = "grow", clip = true, tone = "muted"}},
-			ui.button{key = "inbox", label = (h.pending_proposals or p.atlas.pending or 0) .. " proposals in Inbox →", fg = "atlas_accent",
+			ui.button{key = "inbox", label = pending .. (pending == 1 and " proposal in Inbox →" or " proposals in Inbox →"), fg = "atlas_accent",
 				on_press = p.web and deck.act("set_home", {open = true}) or {kind = "native", action = "atlas_tab_inbox", args = {}}}}
 	end
 	local function add(id, list, extra)
@@ -443,9 +444,10 @@ local function sections(p, st, s, counts, compact)
 	local crew = {}
 	if counts.running > 0 then crew[#crew + 1] = counts.running .. " working" end
 	if counts.waiting > 0 then crew[#crew + 1] = counts.waiting .. " waiting" end
-	add("questions", s.questions, ui.text{key = "questions", counts.questions .. " open", tone = "muted"})
+	add("questions", s.questions, ui.text{key = "questions", counts.questions .. " open", tone = "muted", fg = counts.questions > 0 and "question" or nil})
 	add("todos", s.todos, ui.text{key = "todo", counts.todo_done .. "/" .. counts.todo_all, tone = "muted"})
-	add("crew", s.crew, ui.text{key = "crew", #crew > 0 and table.concat(crew, " · ") or tostring(counts.crew), tone = "secondary"})
+	add("crew", s.crew, ui.text{key = "crew", #crew > 0 and table.concat(crew, " · ") or tostring(counts.crew), tone = "secondary",
+		fg = counts.waiting > 0 and counts.running == 0 and "waiting" or nil})
 	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), tone = "muted"})
 	add("panels", s.panels)
 	if p.dock then kids[#kids + 1] = workspace_details(p) end
@@ -570,7 +572,7 @@ return ui.component{
 			ui.badge{key = "unread", total > 0 and (total .. " need you") or "Inspector", tone = "accent", live = "polite"},
 			counts.todo_all > 0 and ui.badge{key = "todo", counts.todo_done .. "/" .. counts.todo_all, tone = "secondary"} or false,
 			counts.crew > 0 and ui.badge{key = "crew", counts.crew .. " crew", tone = "secondary"} or false,
-			counts.questions > 0 and ui.badge{key = "questions", counts.questions .. " questions", fg = "question"} or false,
+			counts.questions > 0 and ui.badge{key = "questions", counts.questions .. (counts.questions == 1 and " question" or " questions"), fg = "question"} or false,
 			ui.spacer{key = "gap", grow = 1},
 			st.size ~= "collapsed" and ui.button{key = "collapse_sheet", label = "Collapse", on_press = ui.intent("size", {size = "collapsed"})} or false,
 			st.size ~= "expanded" and ui.button{key = "expand", label = st.size == "collapsed" and "Peek" or "Expand",

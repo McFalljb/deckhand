@@ -177,6 +177,7 @@
 .uit-k-tab { flex: none; padding-inline: 10px; max-width: 220px; font-size: .78125rem; color: var(--uit-c-muted); border-radius: 0; }
 .uit-k-tab[aria-selected="true"] { color: var(--uit-c-accent); box-shadow: inset 0 -2px currentColor; }
 [role="tablist"].uit-k-scroll > .uit-k-tab { max-width: none; font-size: .8125rem; }
+[role="tablist"].uit-k-scroll > .uit-k-tab[aria-selected="true"] { box-shadow: inset 2px 0 var(--uit-c-accent); }
 .uit-k-tree_item { display: flex; flex-direction: column; }
 .uit-tree-label { transition: --uit-wash var(--uit-fast) ease-out; display: flex; align-items: center; gap: 8px; min-height: var(--uit-row); padding: 4px 8px; border-radius: 6px; cursor: pointer; }
 .uit-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

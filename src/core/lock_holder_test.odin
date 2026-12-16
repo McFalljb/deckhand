@@ -196,9 +196,11 @@ lock_holder_restart_core_verified :: proc(t: ^testing.T) {
 	macos := filepath.join({dir, "Deckhand Core.app", "Contents", "MacOS"}, context.temp_allocator) or_else ""
 	testing.expect_value(t, os.make_directory_all(macos), nil)
 	exe := filepath.join({macos, CORE_SERVE_BIN}, context.temp_allocator) or_else ""
-	_, _, cp := run_bounded_exit("", {"/bin/cp", "/bin/sleep", exe}, 10 * time.Second)
-	if !testing.expect(t, cp, "a copy of sleep as deckhand-core-serve") do return
-	when ODIN_OS == .Darwin do run_bounded_exit("", {"/usr/bin/codesign", "-f", "-s", "-", exe}, 30 * time.Second) // a copy of a platform binary runs only re-signed
+	// A renamed /bin/sleep may be a multicall binary (Ubuntu's uutils dispatches by argv[0])
+	// or need re-signing (macOS). Build a sleeper under the core's own name instead.
+	src := "#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n"
+	out, code, ran := run_bounded_exit("", {"/usr/bin/cc", "-x", "c", "-", "-o", exe}, 10 * time.Second, src, merge_stderr = true)
+	if !testing.expectf(t, ran && code == 0, "build stand-in core: %s", out) do return
 	r: Job_Run
 	if !lh_spawn_holder(t, &r, dir, exe) do return
 	pid := r.pid // its thread sets r.pid to 0 once it reaped it (kill(-0) is our own group)

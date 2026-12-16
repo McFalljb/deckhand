@@ -21,6 +21,7 @@ import "core:time"
 import "core"
 import "syntax"
 import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
 trashed: [dynamic]string
@@ -984,4 +985,82 @@ editor_indent_keeps_select_all :: proc(t: ^testing.T) {
 	ed_indent_lines(e, true)
 	testing.expect_value(t, text_of(e), "hello\nworld\nchanged\n")
 	testing.expect_value(t, ed_selected_text(e), "hello\nworld\nchanged\n")
+}
+
+// Follow in text columns, including the return trip from far right. A Settings
+// surface also wraps an already-open document and ignores sideways scrolling.
+@(test)
+editor_prose_scroll :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := setup()
+	long := strings.repeat("the report ", 24, context.temp_allocator)
+	m := Layout_Metrics{x = 400, y = 300, w = 320, h = 360, cols = 40, rows = 20, cw = 8, lh = 18}
+	for file in ([]string{"review.md", "AGENTS.md", "main.ts"}) {
+		e := open(t, write(dir, file, long))
+		for col in ([]int{28, 120, 28}) {
+			ed_goto(e, 1, col)
+			editor_layout(e, m, false)
+			testing.expect(t, !e.wrap)
+			if col == 28 do testing.expect_value(t, e.scroll_x, 0)
+			else do testing.expect(t, e.scroll_x > 0)
+		}
+		if file == "main.ts" do continue
+		ev := sapp.Event{type = .MOUSE_SCROLL, scroll_x = -12}
+		editor_event(e, &ev, settings = true)
+		editor_layout(e, m, true)
+		editor_event(e, &ev, settings = true)
+		testing.expect(t, e.wrap)
+		testing.expect_value(t, e.scroll_x, 0)
+		row_breaks(e, long, m.cols, &e.breaks)
+		for start, i in e.breaks {
+			next := i+1 < len(e.breaks) ? e.breaks[i+1] : len(long)
+			testing.expect(t, next-start <= m.cols)
+		}
+		testing.expect_value(t, text_of(e), long)
+	}
+}
+
+// The copy's receipt must identify the document in the background editor,
+// not the matching basename in the integration, with no open on refusal.
+@(test)
+editor_prompt_copy :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := setup()
+	data := fmt.tprintf("%s/data", dir)
+	os.make_directory_all(data)
+	core.tk_env(t, "DECKHAND_DATA_DIR", data)
+	core.tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/agent", dir))
+	core.tk_env(t, "DECKHAND_CMD", "true")
+	core.ledger_reset(data)
+	defer core.ledger_reset()
+	pi := pi_integration_for_test(t)
+	defer pi_integration_test_done(pi)
+	body :: "---\ndescription: Review\n---\nReview ${1:-my work}.\n"
+	source := write(pi, "prompts/review.md", body)
+	bundled := open(t, source)
+	testing.expect(t, bundled.readonly)
+	s := core.cur()
+	s.home, state.home, s.tabs[0].status = true, s.id, .Running
+	cmd, err := core.parse_command(`{"type":"prompt_create","harness":"pi","scope":"global","name":"review","from":"prompt:pi:review"}`, context.temp_allocator)
+	if !testing.expect_value(t, err, "") do return
+	ui := core.Caller{kind = .UI}
+	r := core.run_command(cmd, ui)
+	if !testing.expect(t, r.ok, r.error) do return
+	path := fmt.tprintf("%s/agent/prompts/review.md", dir)
+	testing.expect_value(t, read(path), body)
+	testing.expect_value(t, core.json_path(r.data, "path"), path)
+	e := editor_of(core.session_focused_id(s))
+	if !testing.expect(t, e != nil && e.doc != 0 && !e.readonly && e != bundled) do return
+	testing.expect_value(t, e.path, path)
+	testing.expect_value(t, core.json_path(r.data, "doc_id"), fmt.tprint(e.doc))
+	tabs := len(s.tabs)
+	core.session_show_tab(s, bundled.tab_id)
+	before := core.session_focused_id(s)
+	testing.expect_value(t, before, bundled.tab_id)
+	r = core.run_command(cmd, ui)
+	testing.expect(t, !r.ok && r.error == "You already have a copy")
+	testing.expect_value(t, core.json_path(r.data, "path"), path)
+	testing.expect_value(t, len(s.tabs), tabs)
+	testing.expect_value(t, core.session_focused_id(s), before)
+	testing.expect_value(t, read(source), body)
 }

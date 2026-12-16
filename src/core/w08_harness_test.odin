@@ -955,3 +955,33 @@ agent_setup_project_instructions :: proc(t: ^testing.T) {
 		testing.expect(t, "present" in file && w8_bool(file, "present") == present)
 	}
 }
+
+@(test)
+agent_setup_prompt_copy :: proc(t: ^testing.T) {
+	e := w8_begin(t, "promptcopy")
+	pi := fmt.tprintf("%s/pi", e.root)
+	old := pi_integration_override
+	pi_integration_override = pi
+	defer pi_integration_override = old
+	assert(tk_write(fmt.tprintf("%s/extensions.json", pi), `{}`))
+	body :: "---\ndescription: Review\n---\nAssess the change.\n"
+	assert(tk_write(fmt.tprintf("%s/prompts/review.md", pi), body))
+	ui := Caller{kind = .UI}
+	path := fmt.tprintf("%s/.pi/agent/prompts/review.md", e.home_dir)
+	for from in ([]string{"skill:review", "prompt:pi:other", "prompt:claude:review", "prompt:pi:review"}) {
+		cmd, err := parse_command(fmt.tprintf(`{{"type":"prompt_create","harness":"pi","scope":"global","name":"review","from":%q}}`, from), context.temp_allocator)
+		if !testing.expect_value(t, err, "") do return
+		if from != "prompt:pi:review" {
+			testing.expect(t, !run_command(cmd, ui).ok && !os.exists(path))
+			continue
+		}
+		for denied in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Mod}}) do testing.expect(t, !run_command(cmd, denied).ok && !os.exists(path))
+		receipt := w8_obj(t, run_command(cmd, ui))
+		testing.expect_value(t, w8_str(receipt, "path"), path)
+		testing.expect(t, w8_num(receipt, "change_id") > 0)
+		testing.expect_value(t, w8_read(path), body)
+		assert(tk_write(path, "my copy"))
+		testing.expect(t, !run_command(cmd, ui).ok)
+		testing.expect_value(t, w8_read(path), "my copy")
+	}
+}

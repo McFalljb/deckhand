@@ -190,7 +190,7 @@ editor_load :: proc(e: ^Editor, path: string) -> bool {
 	syntax_open(&e.sx, len(data) <= SYNTAX_MAX_BYTES ? language_for_path(path) : nil, &e.buf)
 	detect_format(e)
 	// Atlas's copy of the user guide (agent.odin) is rewritten at startup: never edited
-	if editor_guide_copy(path) do e.readonly = true
+	if editor_guide_copy(path) || core.doc_bundled(path) do e.readonly = true
 	// Codex's hooks (hooks.json, hooks/): shown, never written (its config files are the user's to edit)
 	e.codex_view_only = core.codex_view_only(path)
 	if e.codex_view_only do e.readonly = true
@@ -239,6 +239,7 @@ editor_save :: proc(e: ^Editor) -> string {
 	// Codex's hooks, by any name: what the path leads to now, not only what it was when opened
 	if core.settings_credential(e.path) || core.settings_credential(target) do return SAVE_REFUSED_CREDENTIAL
 	if core.codex_view_only(e.path) || core.codex_view_only(target) do return SAVE_REFUSED_CODEX
+	if core.doc_bundled(target) do return "not saved: Bundled with Deckhand · read-only"
 	dir, base := filepath.split(target)
 	tmp := fmt.tprintf("%s/.%s.deckhand-%d.tmp", dir, base, time.now()._nsec)
 	f, err := os.open(tmp, {.Write, .Create, .Excl}, mode)

@@ -143,9 +143,7 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 	case core.Set_Wrap:
 		_, _, e := editor_tab(c.tab_id)
 		if e == nil do return core.fail("no such editor tab"), false
-		e.wrap = c.on
-		e.scroll_x, e.top_sub = 0, 0
-		e.follow = true
+		editor_set_wrap(e, c.on)
 		app.redraw = true
 		return {ok = true}, false
 	case core.Git_Head_Done:

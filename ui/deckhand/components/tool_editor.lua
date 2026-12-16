@@ -118,24 +118,30 @@ end
 local last_read
 local function editor(p, st, ctx)
 	local r = p.reply
-	local prompt = ctx.placement:match("^prompt:%d+:(%%2F.+)$")
+	local mode, prompt = ctx.placement:match("^(%a+):%d+:(%%2F.+)$")
 	if prompt then
 		if st.done then return ui.spacer{key = "idle", h = 0} end
 		local path = prompt:gsub("%%2F", "/"):gsub("%%25", "%%")
-		local doc, dirty = 0, false
+		local readonly, source = mode == "view", nil
+		local copy = r.command == "prompt_create" and r.ok and r.data
+		local doc, dirty = copy and copy.path == path and copy.doc_id or 0, false
 		-- The selected project may change while the file is opening. Only
 		-- bind the document projected for this exact source, never its name.
 		for _, t in ipairs(p.tools) do if t.kind == "prompts" and t.origin == path then
-			doc, dirty = t.doc or 0, t.dirty
+			if readonly then source = {from = t.id, name = t.name, harness = t.id:match("^prompt:([^:]+):"), scope = "global"} end
+			if (t.doc or 0) ~= 0 then doc, dirty = t.doc, t.dirty end
 		end end
 		local back = ui.intent("prompt-back")
-		return kit.dialog{key = "prompt", label = "Edit prompt", replace_parent = true, dismiss = false, w = ctx.profile == "compact" and "grow" or 960, grow = 1, max_h = 700, on_toggle = back,
-			kit.toolbar{key = "header", label = "Prompt file",
+		return kit.dialog{key = "prompt", label = readonly and "View prompt" or "Edit prompt", replace_parent = true, dismiss = false, w = ctx.profile == "compact" and "grow" or 960, grow = 1, max_h = 700, on_toggle = back,
+			kit.toolbar{key = "header", label = "Prompt file", wrap = false,
 				kit.button{key = "tool-cancel", label = "‹ Tool library", on_press = back},
-				ui.text{key = "file", path:gsub("^/Users/[^/]+/", "~/"), w = "grow", elide = "middle"},
+				ui.column{key = "location", w = "grow", clip = true,
+					ui.text{key = "file", path:gsub("^/Users/[^/]+/", "~/"), w = "100%", elide = "middle"}},
+				readonly and ui.text{key = "bundled", "Bundled with Deckhand · read-only", tone = "secondary"} or false,
+				readonly and kit.button{key = "copy-prompt", label = "Make an editable copy", disabled = not source, on_press = source and ui.intent("copy-prompt", source) or nil} or
 				kit.button{key = "prompt-save", label = "Save", save_key = true, intent = "primary", disabled = not dirty or doc == 0,
 					on_press = {kind = "native", action = "instructions_finish", args = {path = path, doc_id = doc, discard = false, close = false}}}},
-			dirty and ui.text{key = "dirty", "Unsaved changes stay open in the editor.", tone = "waiting", wrap = true} or false,
+			not readonly and dirty and ui.text{key = "dirty", "Unsaved changes stay open in the editor.", tone = "waiting", wrap = true} or false,
 			(r.command == "open_file" or r.command == "instructions_finish") and r.ok == false and ui.text{key = "error", r.error, tone = "error", wrap = true} or false,
 			doc ~= 0 and ui.surface{key = "prompt-editor", kind = "editor", view = "doc:" .. doc, grow = 1} or ui.text{key = "opening", "Waiting for this prompt…", tone = "secondary"}}
 	end
@@ -349,6 +355,10 @@ return ui.component{
 	render = editor,
 	intents = {
 		["prompt-back"] = function(st) st.done = true end,
+		["copy-prompt"] = function(st, a)
+			st.done = true
+			deck.actions.dispatch(deck.act("prompt_create", a))
+		end,
 		page = function(st, a)
 			st.page_seq, st.page, st.preview = a.seq, a.page, nil
 			if a.projects then st.base_seq, st.base_projects = a.seq, a.projects end

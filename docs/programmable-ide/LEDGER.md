@@ -2,7 +2,7 @@
 
 - **Base commit:** `643a9c1d419710a75b7ac17a0f461774065a4175` (`origin/main`, `v0.25.0`)
 - **Integration branch:** `feat/programmable-ide`
-- **Integration worktree:** `/Users/mcfalljb/workspace/projects/deckhand-worktrees/programmable-ide`
+- **Integration worktree:** `../deckhand-worktrees/programmable-ide` (a sibling of the main checkout)
 - **Toolchain:** Odin `dev-2026-09` (`/nix/store/vgy4q9k86lszpf7ccc8isqgiyzw75pf6-odin-dev-2026-09/bin/odin`), Xcode clang (`/usr/bin/clang`), Node `v24.19.0`, Python `3.14.5`
 - **Subagent model:** `claude-bridge-work/claude-opus-5-5`
 

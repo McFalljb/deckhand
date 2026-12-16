@@ -11,7 +11,10 @@ import "core"
 harness_table_maps_every_harness :: proc(t: ^testing.T) {
 	seen: map[core.Icon]core.Harness
 	defer delete(seen)
+	names := [core.Harness]string{.Pi = "harness_pi", .Claude = "harness_claude", .Codex = "harness_codex", .Agy = "harness_agy", .Copilot = "harness_copilot"}
 	for m, h in core.HARNESSES {
+		testing.expect_value(t, uit_icon(names[h]), core.harness_icon(h))
+		testing.expect_value(t, uit_icon(names[h], true), m.glyph)
 		testing.expectf(t, m.name != "", "%v has a name", h)
 		testing.expectf(t, m.glyph != .None, "%v has a fallback glyph", h)
 		testing.expectf(t, icon_logo(m.glyph) == .None, "%v's glyph is a plain glyph", h)

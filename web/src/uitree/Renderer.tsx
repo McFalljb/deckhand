@@ -11,6 +11,8 @@
 import { GLYPHS } from "../app/icons.tsx";
 import mark from "../../../assets/icon/Mark.svg";
 import tile from "../../../assets/icon/deckhand.svg";
+import piMark from "../../../assets/harness/pi.svg";
+import clawd from "../../../assets/harness/clawd.svg";
 import { Component, createContext, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ACTION_KIND, FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
@@ -102,8 +104,12 @@ function stockIcon(key: string): string {
   if (key.startsWith("project:")) return "folder";
   return "";
 }
-export function UiIcon({ name }: { name: string }) {
+export function UiIcon({ name, dimmed = false }: { name: string; dimmed?: boolean }) {
   const key = name.toLowerCase().replace(/[- ]/g, "_");
+  const symbol = ALIASES[key];
+  if (!dimmed && (symbol === "pi" || symbol === "claude")) {
+    return <img class={`uit-icon uit-mark-${symbol}`} data-icon={name} src={symbol === "pi" ? piMark : clawd} alt="" />;
+  }
   if (key === "skipper" || key === "deckhand") {
     return <img class="uit-icon" data-icon={name} src={key === "skipper" ? mark : tile} alt="" />;
   }
@@ -1035,11 +1041,11 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         </span>
       );
     case "icon":
-      return <span {...attrs} data-icon={n.icon || n.text} aria-hidden={n.sem.label ? undefined : "true"} role={n.sem.label ? "img" : attrs.role}><UiIcon name={n.icon || n.text} />{desc}</span>;
+      return <span {...attrs} data-icon={n.icon || n.text} aria-hidden={n.sem.label ? undefined : "true"} role={n.sem.label ? "img" : attrs.role}><UiIcon name={n.icon || n.text} dimmed={disabled} />{desc}</span>;
     case "badge":
       return (
         <span {...attrs}>
-          {icon ? <UiIcon name={icon} /> : null}
+          {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
           {n.text}
           {desc}
         </span>
@@ -1063,7 +1069,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       const helper = disabled && n.kind === "button" && label && n.sem.desc.startsWith(`${label} `);
       const button = (
         <button {...attrs} type="button" disabled={disabled} aria-pressed={selected && n.kind === "button" ? "true" : undefined} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
-          {icon ? <UiIcon name={icon} /> : null}
+          {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
           {caption()}
           {!helper && desc}
           {kids()}
@@ -1095,7 +1101,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         }}>
           <span class="uit-tree-label" draggable={draggable || undefined} style={trusted && !desc && n.key.startsWith("path:") ? { contentVisibility: "auto" } : undefined}>
             {folder && <UiIcon name={n.children.length ? "chevron_down" : "chevron_right"} />}
-            {icon ? <UiIcon name={icon} /> : null}
+            {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
             <span class="uit-label">{label}</span>
             {desc}
           </span>
@@ -1105,7 +1111,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "tab":
       return (
         <button {...attrs} type="button" role="tab" draggable={draggable || undefined} aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch(pickSelect(n))}>
-          {icon ? <UiIcon name={icon} /> : null}
+          {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
           {caption()}
           {desc}
           {kids()}

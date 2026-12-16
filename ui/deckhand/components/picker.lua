@@ -144,7 +144,7 @@ local function launch(p, st, pr, n, compact)
 	for _, key in ipairs(ORDER) do
 		if harnesses[key] and harnesses[key].installed then
 			local active = key == id
-			tabs[#tabs + 1] = k.button{key = "harness:" .. key, label = NAMES[key], selected = active, intent = "quiet",
+			tabs[#tabs + 1] = k.button{key = "harness:" .. key, label = NAMES[key], icon = "harness_" .. key, selected = active, intent = "quiet",
 				disabled = tab ~= nil and key ~= tab, on_press = ui.intent("harness", {id = key})}
 		end
 	end

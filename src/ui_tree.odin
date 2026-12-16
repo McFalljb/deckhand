@@ -1310,8 +1310,8 @@ uit_wash :: proc(w: ^Walker, n: ^uiir.Node) -> core.Rgba {
 	return with_alpha(w.pal.hover, f.value)
 }
 
-@(private = "file")
-uit_icon :: proc(name: string) -> core.Icon {
+@(private = "package")
+uit_icon :: proc(name: string, dimmed := false) -> core.Icon {
 	if name == "" do return .None
 	names := reflect.enum_field_names(core.Icon)
 	vals := reflect.enum_field_values(core.Icon)
@@ -1324,7 +1324,11 @@ uit_icon :: proc(name: string) -> core.Icon {
 			if b >= 'A' && b <= 'Z' do b += 32
 			if a != b do continue outer
 		}
-		return core.Icon(vals[i])
+		ic := core.Icon(vals[i])
+		// A Lua harness name identifies the agent, not a request for the
+		// fallback glyph. Respect the same logo policy as native rows.
+		if ic != .None do for m, h in core.HARNESSES do if ic == m.glyph || ic == m.logo do return core.harness_row_icon(h, dimmed)
+		return ic
 	}
 	return .None
 }
@@ -1685,7 +1689,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		name := uiir.str_get(t, n.icon)
 		if name == "" do name = uiir.str_get(t, n.text)
 		size := f32(ICON_SIZE)
-		ic := uit_icon(name)
+		ic := uit_icon(name, .Disabled in n.flags)
 		if ic == .Skipper || ic == .Deckhand {
 			if n.layout.w.kind == .Fixed do size = clamp(n.layout.w.v, 16, 128)
 			ctx.fg = {255, 255, 255, 255}
@@ -1706,7 +1710,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if d.backgroundColor == {} do d.backgroundColor = cc(with_alpha(col, 0.06))
 		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM))
 		if clay.UI(elem)(d) {
-			if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, col, ICON_SIZE_SM)
+			if ic := uit_icon(uiir.str_get(t, n.icon), .Disabled in n.flags); ic != .None do icon(ic, col, ICON_SIZE_SM)
 			if label := uiir.str_get(t, n.text); label != "" do clay.TextDynamic(label, txt_single(col, FONT_UI_SMALL))
 		}
 	case .Markdown, .Diff:
@@ -1745,7 +1749,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
 			if uit_row_offscreen(w, ctx, elem, n) do return
-			ic := uit_icon(uiir.str_get(t, n.icon))
+			ic := uit_icon(uiir.str_get(t, n.icon), .Disabled in n.flags)
 			if ic != .None do icon(ic, fg, ICON_SIZE_SM)
 			label := uit_label(w, n)
 			if .Clip in n.flags || n.kind == .Menu_Item && ctx.popup_w > 0 {
@@ -1814,7 +1818,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			if clay.UI(uit_elem(s, i, .Label))(ld) {
 				if uit_row_offscreen(w, ctx, elem, n) do return
 				if n.first_child != 0 do icon(s.collapsed[id] ? .Chevron_Right : .Chevron_Down, pal.muted, ICON_SIZE_SM)
-				ic := uit_icon(uiir.str_get(t, n.icon))
+				ic := uit_icon(uiir.str_get(t, n.icon), .Disabled in n.flags)
 				if ic != .None do icon(ic, pal.accent, ICON_SIZE_SM)
 				room := uit_room(w, elem) - f32(pad.left + pad.right)
 				if ic != .None do room -= px(ICON_SIZE_SM + 8)
@@ -2204,7 +2208,7 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 		}
 	}
 	room := uit_room(w, elem, multi) - f32(d.layout.padding.left + d.layout.padding.right)
-	ic := uit_icon(uiir.str_get(t, n.icon))
+	ic := uit_icon(uiir.str_get(t, n.icon), .Disabled in n.flags)
 	if ic != .None {
 		d.layout.childGap = pu(7)
 		room -= px(ICON_SIZE_SM + 7)

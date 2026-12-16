@@ -123,6 +123,9 @@
 .uit-k-icon { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; }
 .uit-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 .uit-k-icon > img.uit-icon { width: 100%; height: 100%; }
+/* Match the native pixel grids without changing the space taken by a glyph. */
+.uit-mark-pi { transform: scale(1.45); }
+.uit-mark-claude { transform: scale(1.21); }
 .uit-k-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, currentColor 6%, transparent); color: var(--uit-c-accent); font-size: .71875rem; font-weight: 500; white-space: nowrap; }
 .uit-k-markdown { min-width: 0; }
 .uit-k-diff { min-width: 0; }
@@ -553,7 +556,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-session [data-uit-key="strip"] [data-uit-key="tabs"] { padding-inline: 11px; }
 .uit-session [data-uit-key="strip"] .uit-k-tab, .uit-session .uit-insp-jump { flex: none; padding-inline: 9px; gap: 6px; }
 .uit-session [data-uit-key="strip"] [data-uit-key="tabs"] { overflow-x: auto; flex-wrap: nowrap; }
-.uit-session [data-uit-key="strip"] .uit-k-tab > .uit-icon { display: none; }
+.uit-session [data-uit-key="strip"] .uit-k-tab > .uit-icon:not([data-icon^="harness_"]) { display: none; }
 .uit-session .uit-insp-jump { border: none; background: none; font: inherit; font-weight: 550; color: var(--uit-c-muted); min-height: var(--uit-tap); cursor: pointer; }
 .uit-session [data-uit-key="strip"] .uit-k-tab[aria-selected="true"] { color: var(--uit-c-accent) !important; box-shadow: inset 0 -2px currentColor; }
 .uit-p-compact .uit-k-tab { font-size: 13px; font-weight: 550; }

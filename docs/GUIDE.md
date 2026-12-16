@@ -1716,7 +1716,8 @@ it runs as a tab of a pi session). The list comes from Deckhand's own record of 
 Claude sessions it ran, plus the Claude conversations you ran outside Deckhand (below).
 
 **Every row shows its agent:** pi's logo for pi, Clawd (Claude Code's little orange mascot) for
-Claude Code, a `>_` prompt for Codex, also on the tabs and in the **New session** picker.
+Claude Code, a `>_` prompt for Codex, an arch for Antigravity and a visor for Copilot.
+The same marks appear on tabs and in the **New session** picker.
 With more than one Claude account, Claude rows and tabs also show the account's name.
 
 **Claude sessions you ran outside Deckhand** (in a terminal, an IDE) are rows too: Deckhand lists

@@ -745,6 +745,26 @@ test("renderer: the welcome tile and small mark use the actual SVGs, not tinted 
   });
 });
 
+test("renderer: harnesses use their original marks and distinct fallback glyphs", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    for (const [id, file] of [["pi", "pi.svg"], ["claude", "clawd.svg"]]) {
+      b.render(b.h(b.UiIcon, { name: `harness_${id}` }), root as any);
+      const img = root.find((e) => e.tagName === "IMG");
+      assert.ok(img, id);
+      assert.equal(await (await fetch(img.getAttribute("src")!)).text(), readFileSync(join(here, "../../assets/harness", file), "utf8"));
+    }
+    const paths = new Set<string>();
+    for (const id of ["codex", "agy", "copilot", "unknown"]) {
+      b.render(b.h(b.UiIcon, { name: `harness_${id}` }), root as any);
+      const d = root.find((e) => e.localName === "path")?.getAttribute("d");
+      assert.ok(d);
+      paths.add(d);
+    }
+    assert.equal(paths.size, 4);
+  });
+});
+
 test("renderer: code and tabular text keep distinct roles on the wire", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

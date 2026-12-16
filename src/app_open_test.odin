@@ -51,7 +51,10 @@ ao_reset :: proc(t: ^testing.T) -> (a, b, home: u64, dir: string) {
 
 @(private = "file")
 ao_done :: proc(dir: string) {
-	for s in state.open_sessions do for tab in s.tabs do if _, is := tab.kind.(core.App_Tab); is do core.run_command(core.Close_Tab{tab_id = tab.id}, {kind = .Internal})
+	// Close removes the tab from this array. Walk backwards so no view survives into the next test.
+	for s in state.open_sessions {
+		#reverse for tab in s.tabs do if _, is := tab.kind.(core.App_Tab); is do core.run_command(core.Close_Tab{tab_id = tab.id}, {kind = .Internal})
+	}
 	os.remove_all(dir)
 }
 

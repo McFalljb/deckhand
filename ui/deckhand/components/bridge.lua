@@ -21,7 +21,7 @@ local function counts(p)
 	add(p.questions, p.questions == 1 and "question" or "questions")
 	add(p.unread, "unread")
 	local detail = table.concat(list, " · ")
-	local summary = #list == 0 and "Fleet" or (#list > 2 or p.tight) and p.needing > 0 and (p.needing .. (p.needing == 1 and " needs attention" or " need attention")) or detail
+	local summary = #list == 0 and "Fleet" or (#list > 1 or p.tight) and p.needing > 0 and (p.needing .. (p.needing == 1 and " needs attention" or " need attention")) or detail
 	return ui.row{key = "counts", h = not p.phone and (p.short and 28 or 32) or nil, min_h = p.phone and 32 or nil, pad = {0, 8}, align = "center",
 		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = 4, hide_label = true, icon = "deck", w = "grow", fg = "text_secondary",
 			on_press = ui.intent("open", {id = "fleet"}),
@@ -50,10 +50,10 @@ local function actions(p)
 end
 
 local function header(p)
-	return ui.row{key = "header", h = 40, pad = {0, 4, 0, p.mac and 0 or 10}, align = "center",
+	return ui.row{key = "header", h = 40, pad = {0, 2, 0, p.mac and 0 or 10}, align = "center",
 		p.mac and ui.spacer{key = "lights", w = 92} or false,
-		ui.icon{key = "skipper", name = "skipper", w = 24, h = 24},
-		ui.spacer{key = "mark_gap", w = 4},
+		ui.icon{key = "skipper", name = "skipper", w = 22, h = 22},
+		ui.spacer{key = "mark_gap", w = 3},
 		p.mac and p.tight and ui.spacer{key = "gap", grow = 1} or
 			ui.text{key = "title", "Deckhand", weight = "semibold", role = "heading", w = "grow", clip = true, elide = "end"},
 		k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", dense = true,

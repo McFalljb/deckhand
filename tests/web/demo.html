@@ -1,18 +1,37 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>Recipe Box</title>
+<html lang="en"><head><meta charset="utf-8"><title>Recipe Box</title>
 <style>
-body { margin: 0; font: 15px -apple-system, system-ui, sans-serif; background: #faf7f2; color: #2b2622; }
-header { padding: 18px 28px; background: #c2593b; color: #fff; font-size: 20px; font-weight: 600; }
-main { padding: 24px 28px; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
-.card { background: #fff; border-radius: 10px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
-.card h2 { margin: 0 0 6px; font-size: 16px; } .card p { margin: 0; color: #7a6f66; font-size: 13px; }
-button { margin: 0 28px; padding: 8px 14px; border: 0; border-radius: 6px; background: #2b2622; color: #fff; font-size: 14px; }
+* { box-sizing:border-box }
+body { margin:0; color:#243e33; background:#faf7ee; font:15px -apple-system,system-ui,sans-serif }
+header,article { display:flex; align-items:center; justify-content:space-between; gap:14px }
+header { padding:18px 6%; background:#234c3e; color:#fffaf0; font:bold 24px Georgia,serif }
+button { padding:9px 14px; border:0; border-radius:20px; background:#ffdb92; color:#233e32; font-weight:600 }
+main { margin:6% auto; width:88%; max-width:740px }
+section { position:relative; overflow:hidden; padding:28px 24px; background:#ffe5c4; border-radius:16px }
+section svg { position:absolute; width:43%; right:-3%; top:50%; transform:translateY(-50%) }
+small { color:#a04823; font-size:11px; letter-spacing:1.4px; font-weight:700 }
+h1 { font:normal clamp(30px,7vw,46px)/1.04 Georgia,serif; margin:16px 0 }
+h2 { margin:32px 0 10px; font:24px Georgia,serif }
+article { padding:16px 0; border-bottom:1px solid #dadbca }
+article div { flex:1 }
+strong { font:600 18px Georgia,serif }
+p { margin:5px 0 0; color:#636d62; font-size:13px }
+time { font-size:13px; font-variant-numeric:tabular-nums }
+i { width:12px; height:12px; background:var(--color); border-radius:50% }
 </style></head>
-<body><header>Recipe Box</header>
-<p style="margin: 18px 28px 0"><button>Import CSV…</button></p>
+<body><header>Recipe Box <button>Import CSV…</button></header>
 <main>
-<div class="card"><h2>Shakshuka</h2><p>Eggs, tomatoes, peppers · 30 min</p></div>
-<div class="card"><h2>Lemon risotto</h2><p>Arborio, lemon, parmesan · 40 min</p></div>
-<div class="card"><h2>Miso salmon</h2><p>Salmon, white miso, rice · 25 min</p></div>
-<div class="card"><h2>Pasta e ceci</h2><p>Chickpeas, ditalini, rosemary · 35 min</p></div>
+<section><small>THIS WEEK</small><h1>Good food,<br>short lists.</h1>Four weeknight recipes
+<svg viewBox="0 0 220 220" aria-hidden="true">
+  <g fill="#396547"><path d="M120 91Q194 72 193 7Q118 16 120 91"/><path d="M120 91Q93 11 22 26Q47 82 120 91"/></g>
+  <circle cx="133" cy="141" r="69" fill="#e96e34"/>
+  <path d="M133 80Q119 54 132 38" fill="none" stroke="#234c3e" stroke-width="6" stroke-linecap="round"/>
+  <g transform="translate(72 152) rotate(18)"><circle r="61" fill="#f7ae36"/><circle r="53" fill="#ffcf74" stroke="#fff6cf" stroke-width="5"/>
+    <path d="M0 -53V53M-53 0H53M-37 -37L37 37M37 -37L-37 37" stroke="#fff6cf" stroke-width="4"/><circle r="6" fill="#fff6cf"/></g>
+</svg></section>
+<h2>Recently added</h2>
+<article><i style="--color:#cc5931"></i><div><strong>Shakshuka</strong><p>Eggs, tomatoes, peppers</p></div><time>30 min</time></article>
+<article><i style="--color:#e6ac2e"></i><div><strong>Lemon risotto</strong><p>Arborio, lemon, parmesan</p></div><time>40 min</time></article>
+<article><i style="--color:#f58f68"></i><div><strong>Miso salmon</strong><p>Salmon, white miso, rice</p></div><time>25 min</time></article>
+<article><i style="--color:#508761"></i><div><strong>Pasta e ceci</strong><p>Chickpeas, ditalini, rosemary</p></div><time>35 min</time></article>
 </main></body></html>

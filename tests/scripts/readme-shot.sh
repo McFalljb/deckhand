@@ -1,10 +1,10 @@
 #!/bin/sh
 # The README's clip and screenshot (docs/images/deckhand-demo.gif, deckhand.png):
 # demo data only. A fake HOME with three made-up projects and a few chats, a demo
-# pi that draws a made-up conversation and publishes a todos panel
-# (tests/scripts/demo-pi.py, never a real pi), a Markdown tab dragged into a split
-# and a browser tab on a local test page (tests/web/demo.html); dark graphite,
-# 1400x860. The clip's frames are Deckhand's own `shot`s of its hidden test
+# pi that draws a made-up conversation and publishes Todos and Crew
+# (tests/scripts/demo-pi.py, never a real pi), the IDE Markdown preview and
+# a split browser tab on a local test page (tests/web/demo.html); dark,
+# 1680x1000. The clip's frames are Deckhand's own `shot`s of its hidden test
 # window (readme-shot.txt: readme/frames/NN-MS shows for MS ms), joined by ffmpeg.
 # Needs a CEF build (./build.sh) and ffmpeg. Writes build/shots/readme/deckhand.png,
 # deckhand-demo.gif and deckhand-demo.mp4; copy them to docs/images/ after
@@ -37,7 +37,7 @@ session() {
   touch -t "$(date -v-"$2"H +%Y%m%d%H%M.%S)" "$f"
 }
 P="$FAKE_HOME/code"
-session "$P/recipe-box" 1 r1 "Import recipes from a CSV export"
+session "$P/recipe-box" 1 r1 "Import recipes from CSV"
 session "$P/recipe-box" 5 r2 "Why does the search index miss accents?"
 session "$P/recipe-box" 30 r3 "Add a shopping list view"
 session "$P/recipe-box" 70 r4 "Paginate the search results"
@@ -91,7 +91,8 @@ fi
 # the clip: each frame once, held for its MS (ffmpeg's concat list; -fps_mode vfr keeps the GIF small), 1280 px wide
 FFMPEG=$(command -v ffmpeg || echo /opt/homebrew/bin/ffmpeg)
 LIST="$W/frames.txt"
-: > "$LIST"
+# Lead with the finished split view so the poster frame shows the whole desk.
+printf "file '%s'\nduration 1.6\n" "$ROOT/build/shots/readme/deckhand.png" > "$LIST"
 last=
 for f in build/shots/readme/frames/*.png; do
   ms=$(basename "$f" .png | sed 's/.*-//')
@@ -103,6 +104,6 @@ VF="scale=1280:-2:flags=lanczos"
 "$FFMPEG" -loglevel error -y -f concat -safe 0 -i "$LIST" -fps_mode vfr \
   -vf "$VF,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
   build/shots/readme/deckhand-demo.gif
-"$FFMPEG" -loglevel error -y -f concat -safe 0 -i "$LIST" -vf "$VF,format=yuv420p" \
-  -c:v libx264 -crf 26 -preset slow -movflags +faststart -an build/shots/readme/deckhand-demo.mp4
+"$FFMPEG" -loglevel error -y -f concat -safe 0 -i "$LIST" -vf "scale=1680:-2:flags=lanczos,format=yuv420p" \
+  -c:v libx264 -crf 17 -preset medium -movflags +faststart -an build/shots/readme/deckhand-demo.mp4
 ls -l build/shots/readme

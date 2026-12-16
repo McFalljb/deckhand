@@ -265,7 +265,6 @@ function h.flatten(spec, appearance)
 		end
 	end
 	walk("", toks, 0)
-	table.sort(out, function(a, b) return a[1] < b[1] end)
 	return out
 end
 -- render()'s view of ui.state: reads see the state (nested tables too), writes raise. A rawset
@@ -1520,6 +1519,9 @@ ui_vm_theme_tokens :: proc(vm: ^UI_VM, module, appearance: string, allocator := 
 		tokens[i] = {strings.clone(name, allocator), strings.clone(value, allocator)}
 		lua_pop(L, 3)
 	}
+	// Lua compares strings with strcoll. Match theme_check and token lookup's
+	// byte order even if the native app changes locale between reloads.
+	slice.sort_by(tokens, proc(a, b: [2]string) -> bool {return a[0] < b[0]})
 	return tokens, ""
 }
 

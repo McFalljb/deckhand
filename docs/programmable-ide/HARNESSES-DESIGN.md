@@ -363,3 +363,32 @@ during render. The harness placement must keep that rule.
 5. **"Listed first in New session"**: keep it as the last harness used, or make it a real setting?
    *Recommend keeping last used, labelled honestly. A real default is a core change with no
    request behind it yet.*
+
+## 6. Approved contract addendum (supersedes §3c and Q3)
+
+Both commands are `User_Here` (this Mac only), return the usual `ok` or error, and accept
+`harness` = `pi | claude | codex | agy | copilot`.
+
+- `set_harness_model {harness, model, thinking}` replaces **both** strings in the global flags
+  line. Send the current other value when editing one; `""` clears. Other options survive.
+- `set_project_harness {project_id, harness, field, value?}` edits one local project setting.
+  `field` = `account | model | thinking | flags`; `value` is a string (account row `id` for
+  Claude Code, Codex or agy; a model id; a thinking level; or a launch options line).
+  Omitted or empty value = Use default for that field. `field:"all"` with no value resets
+  this project's choices for that harness. Changes are undoable. Project options replace
+  global options; model and thinking are independent (use their fields, not the options line).
+  Project > global > last used, where applicable. Removing a referenced account is refused
+  with the project names; offer Use default in those projects.
+
+Additive fields in `settings` (no change to `default_flags` or `flag_defaults`):
+
+- Local only: `codex_accounts[].sign_in` = `unknown | asking | signed_in | signed_out`,
+  `agy_accounts[].sign_in` = `no | yes | keychain | key | adc` (`no` = no saved sign-in
+  detected, not proof of sign-out).
+- `harnesses[].global_tools.prompts` and `.project_tools.prompts`: counts like `skills`.
+- `harnesses[].projects[]`: `{project_id:number, name:string, account:string, account_source,
+  model_source, thinking_source, flags_source, flag_count:number, model?, thinking?, flags?}`.
+  Values are effective, `account` a display label (empty if unavailable or private). Sources
+  are `project | global | last_used | harness` (`harness` = its own setting / shell account).
+  Only local views get the strings `model`, `thinking` and `flags` (the options line without
+  model/thinking); `flag_count` counts these options. Never send paths or flag values to web.

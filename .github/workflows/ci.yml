@@ -205,10 +205,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { pkg: src, files: "build/deckhand-core-tests*", artifact: unit-build-src }
+          - { pkg: src, files: "build/deckhand-core-tests* build/deckhand-ui-host*", artifact: unit-build-src }
           # src/core/mod_host_test.odin runs build/deckhand-mod-host, src/core/launchd_test.odin the
-          # signed holders with test hooks (build.sh's hooks job)
-          - { pkg: src/core, files: "build/deckhand-core-unit-tests* build/deckhand-mod-host* build/deckhand-core-hooks build/deckhand-core-swapped", artifact: unit-build-core }
+          # signed holders with test hooks (build.sh's hooks job); the UI supervisor tests (src/core)
+          # and the W06 proofs (src) run the headless UI host, build/deckhand-ui-host
+          - { pkg: src/core, files: "build/deckhand-core-unit-tests* build/deckhand-mod-host* build/deckhand-ui-host* build/deckhand-core-hooks build/deckhand-core-swapped", artifact: unit-build-core }
     name: unit build (${{ matrix.pkg }})
     steps:
       - uses: actions/checkout@v4
@@ -335,8 +336,9 @@ jobs:
           job holder-hooks odin build src/holder -out:build/deckhand-core-hooks -define:DECKHAND_TEST_HOOKS=true
           job cli odin build tools/deckhand-cli -out:build/deckhand-cli -o:none
           job mod-host odin build tools/deckhand-mod-host -out:build/deckhand-mod-host -o:none
-          # the programmable UI on Linux: the headless UI host and the Lua UI runtime type-check, the UI IR's tests build
-          job check-ui-host odin check tools/deckhand-ui-host -target:linux_amd64
+          # the programmable UI on Linux: the headless UI host builds (the core's UI supervisor tests run it),
+          # the Lua UI runtime type-checks, the UI IR's tests build
+          job ui-host odin build tools/deckhand-ui-host -out:build/deckhand-ui-host -o:none
           job check-uilua odin check src/uilua -no-entry-point -target:linux_amd64
           job check-uiir odin check src/uiir -no-entry-point -target:linux_amd64
           job uiir-tests odin build src/uiir -build-mode:test -out:build/uiir-tests

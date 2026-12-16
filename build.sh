@@ -603,7 +603,9 @@ case "$MODE" in
     rm -f build/test/.checks-done
     # the holder with test hooks, which the unit tests and the holder's own (wires) run: first
     # (`test build src`: the window's tests don't run it)
-    if [ $part != build ] || [ "$unit_pkg" != src ]; then test_start hooks build_core_hooks; test_start ui-host test_ui_host; fi
+    if [ $part != build ] || [ "$unit_pkg" != src ]; then test_start hooks build_core_hooks; fi
+    # the headless UI host: the core's UI supervisor tests and the window's W06 proofs run it
+    test_start ui-host test_ui_host
     # The unit tests are the longest job: then, and their tests start as soon as their binaries
     # exist. Then the slowest jobs first so shorter checks pack cleanly into the sliding pool.
     case $part in

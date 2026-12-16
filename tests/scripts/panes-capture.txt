@@ -38,9 +38,8 @@ assert_state open_sessions.0.ide.panes.1.active_tab $strip3
 clicknode tabs/tab:$strip3
 wait 300
 assert_state open_sessions.0.ide.active_tab $strip3
-# The IDE now gives multi-tab strips a separate row above the 40pt document bar.
-# Line 1 centres at y=277; at 19pt per line drag from line 5 in A to line 10's height in B.
-drag 600 353 945 448 held
+# Drag from line 5 in A to line 10's height in B (19pt per line).
+drag 600 313 945 408 held
 eventually
 assert_state open_sessions.0.ide.active_tab $strip2
 command {"type":"editor_state","tab_id":$strip2}

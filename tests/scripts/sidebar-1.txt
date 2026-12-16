@@ -104,10 +104,10 @@ eventually
 assert_no_node session_info
 rclicknode group:*/row:*/session:$open1
 eventually
-assert_node row_menu/copy_info Copy session info
-assert_node row_menu/send Send to Atlas
 shot sidebar/session-menu
-clicknode row_menu/copy_info
+clicknode row_menu/info
+eventually
+clicknode session_info/actions/copy_info
 eventually
 assert_clipboard id: b1
 assert_clipboard title: Fix the flaky test

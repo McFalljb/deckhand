@@ -42,55 +42,108 @@ Case :: struct {
 	want:   Syntax_Token,
 }
 
+// 4e37e6e1 window syntax_tokens, recorded on the same split piece tables:
+// one hex digit per byte, in LF / CRLF / lone CR order. Compare both readers
+// with that independent baseline, not just with one another.
 @(private = "file")
-check_lang :: proc(t: ^testing.T, lang, src: string, cases: []Case, loc := #caller_location) {
-	b: Text_Buffer
-	tb_init(&b, transmute([]u8)strings.clone(src[:len(src)/2]))
-	tb_insert(&b, tb_len(&b), src[len(src)/2:])
-	defer tb_destroy(&b)
-	sx: Syntax
-	syntax_open(&sx, language_by_name(lang), &b)
-	defer syntax_close(&sx)
-	testing.expectf(t, sx.tree != nil, "%s: no tree", lang, loc = loc)
-	// The browser passes a flat snapshot, the editor a segmented piece table.
-	flat := syntax.snapshot(src)
-	other: Syntax
-	syntax.syntax_open(&other, language_by_name(lang), &flat)
-	defer syntax_close(&other)
-	scratch: [dynamic]u8
-	defer delete(scratch)
-	want := syntax_tokens(&sx, &b, 0, len(src), &scratch)
-	got := syntax.syntax_tokens(&other, &flat, 0, len(src), &scratch)
-	testing.expect_value(t, string(transmute([]u8)got), string(transmute([]u8)want), loc = loc)
-	for c in cases {
-		got := token_at(&sx, &b, src, c.needle, c.nth)
-		testing.expectf(t, got == c.want, "%s: %q -> %v, want %v", lang, c.needle, got, c.want, loc = loc)
+check_lang :: proc(t: ^testing.T, lang, original: string, baseline: [3]string, cases: []Case, loc := #caller_location) {
+	for eol, variant in ([]string{"\n", "\r\n", "\r"}) {
+		src, _ := strings.replace_all(original, "\n", eol, context.temp_allocator)
+		b: Text_Buffer
+		tb_init(&b, transmute([]u8)strings.clone(src[:len(src)/2]))
+		tb_insert(&b, tb_len(&b), src[len(src)/2:])
+		defer tb_destroy(&b)
+		sx: Syntax
+		syntax_open(&sx, language_by_name(lang), &b)
+		defer syntax_close(&sx)
+		testing.expectf(t, sx.tree != nil, "%s: no tree", lang, loc = loc)
+		// The browser passes a flat snapshot, the editor a segmented piece table.
+		flat := syntax.snapshot(src)
+		other: Syntax
+		syntax.syntax_open(&other, language_by_name(lang), &flat)
+		defer syntax_close(&other)
+		scratch: [dynamic]u8
+		defer delete(scratch)
+		want := syntax_tokens(&sx, &b, 0, len(src), &scratch)
+		got := syntax.syntax_tokens(&other, &flat, 0, len(src), &scratch)
+		testing.expect_value(t, string(transmute([]u8)got), string(transmute([]u8)want), loc = loc)
+		digits := "0123456789abcdef"
+		bytes := make([]u8, len(want), context.temp_allocator)
+		for tok, i in want do bytes[i] = digits[tok]
+		testing.expect_value(t, string(bytes), baseline[variant], loc = loc)
+		if variant != 0 do continue
+		for c in cases {
+			got := token_at(&sx, &b, src, c.needle, c.nth)
+			testing.expectf(t, got == c.want, "%s: %q -> %v, want %v", lang, c.needle, got, c.want, loc = loc)
+		}
 	}
 }
 
 @(test)
 syntax_spans :: proc(t: ^testing.T) {
-	check_lang(t, "c", "#include <stdio.h>\n// hi\nint main(void) { return 42; }\n", {{"#include", 0, .Keyword}, {"// hi", 0, .Comment}, {"int", 0, .Type}, {"main", 0, .Function}, {"return", 0, .Keyword}, {"42", 0, .Number}})
-	check_lang(t, "odin", "package main\n\nimport \"core:fmt\"\n\nmain :: proc() {\n\tfmt.println(\"hi\") // say\n\tx := 3\n}\n", {{"package", 0, .Keyword}, {"\"core:fmt\"", 0, .String}, {"proc", 0, .Keyword}, {"// say", 0, .Comment}, {"3", 0, .Number}})
-	check_lang(t, "python", "def f(x):\n    return 'a' # c\n", {{"def", 0, .Keyword}, {"f(x", 0, .Function}, {"'a'", 0, .String}, {"# c", 0, .Comment}})
-	check_lang(t, "typescript", "const n: number = 1;\nfunction g(): string { return `x` }\n", {{"const", 0, .Keyword}, {"number", 0, .Type}, {"g", 0, .Function}, {"`x`", 0, .String}})
-	check_lang(t, "tsx", "const a = <div className=\"x\">hi</div>;\n", {{"div", 0, .Tag}, {"\"x\"", 0, .String}})
-	check_lang(t, "json", "{\"a\": [1, true, \"s\"]}\n", {{"1", 0, .Number}, {"true", 0, .Constant}, {"\"s\"", 0, .String}})
-	check_lang(t, "go", "package main\n\nfunc main() {\n\tprintln(\"x\")\n}\n", {{"package", 0, .Keyword}, {"func", 0, .Keyword}, {"main", 1, .Function}, {"\"x\"", 0, .String}})
-	check_lang(t, "rust", "fn main() { let s = \"x\"; }\n", {{"fn", 0, .Keyword}, {"main", 0, .Function}, {"\"x\"", 0, .String}})
-	check_lang(t, "shell", "# c\necho \"hi\" $HOME\n", {{"# c", 0, .Comment}, {"\"hi\"", 0, .String}})
-	check_lang(t, "yaml", "key: value # c\nn: 3\n", {{"key", 0, .Property}, {"# c", 0, .Comment}, {"3", 0, .Number}})
-	check_lang(t, "toml", "[table]\nkey = \"v\" # c\n", {{"key", 0, .Property}, {"\"v\"", 0, .String}, {"# c", 0, .Comment}})
-	check_lang(t, "markdown", "# Title\n\ntext\n", {{"Title", 0, .Heading}})
-	check_lang(t, "cpp", "#include <vector>\n// c\nnamespace a { class B { public: int f() { return 1; } }; }\nauto s = \"x\";\n", {{"#include", 0, .Keyword}, {"// c", 0, .Comment}, {"namespace", 0, .Keyword}, {"class", 0, .Keyword}, {"\"x\"", 0, .String}, {"1;", 0, .Number}})
-	check_lang(t, "objc", "#import <Foundation/Foundation.h>\n// c\n@interface A : NSObject\n@end\nNSString *s = @\"x\";\n", {{"#import", 0, .Keyword}, {"// c", 0, .Comment}, {"@interface", 0, .Keyword}, {"\"x\"", 0, .String}})
-	check_lang(t, "html", "<!-- c -->\n<a href=\"x\">hi</a>\n", {{"<!-- c", 0, .Comment}, {"a href", 0, .Tag}, {"href", 0, .Attribute}, {"x\"", 0, .String}})
-	check_lang(t, "css", "/* c */\n@media screen { a { color: red; width: 2px; } }\n", {{"/* c", 0, .Comment}, {"@media", 0, .Keyword}, {"color", 0, .Property}, {"2px", 0, .Number}})
-	check_lang(t, "lua", "-- c\nlocal function f() return \"x\" end\n", {{"-- c", 0, .Comment}, {"local", 0, .Keyword}, {"function", 0, .Keyword}, {"\"x\"", 0, .String}})
-	check_lang(t, "zig", "// c\nconst std = @import(\"std\");\npub fn main() void {}\n", {{"// c", 0, .Comment}, {"const", 0, .Keyword}, {"\"std\"", 0, .String}, {"fn", 0, .Keyword}, {"main", 0, .Function}})
-	check_lang(t, "make", "# c\nifeq ($(A),1)\nall: b\n\techo \"x\"\nendif\n", {{"# c", 0, .Comment}, {"ifeq", 0, .Keyword}})
-	check_lang(t, "dockerfile", "# c\nFROM alpine:3\nRUN echo \"x\"\n", {{"# c", 0, .Comment}, {"FROM", 0, .Keyword}, {"RUN", 0, .Keyword}})
-	check_lang(t, "ini", "; c\n[sec]\nkey = v\n", {{"; c", 0, .Comment}, {"sec", 0, .Type}, {"key", 0, .Property}})
+	check_lang(t, "c", "#include <stdio.h>\n// hi\nint main(void) { return 42; }\n",
+		{"222222220333333333011111088807777088880000222222055d000", "22222222033333333300111111088807777088880000222222055d0000", "2222222203333333331111111111111111111111111111111111111"},
+		{{"#include", 0, .Keyword}, {"// hi", 0, .Comment}, {"int", 0, .Type}, {"main", 0, .Function}, {"return", 0, .Keyword}, {"42", 0, .Number}})
+	check_lang(t, "odin", "package main\n\nimport \"core:fmt\"\n\nmain :: proc() {\n\tfmt.println(\"hi\") // say\n\tx := 3\n}\n",
+		{"22222220666600222222033333333330066660dd02222dd0d00666d2222222d3333d01111110060cc050d0", "222222206666000022222203333333333000066660dd02222dd0d000666d2222222d3333d011111100060cc0500d00", "22222220666600222222033333333330066660dd02222dd0d00666d2222222d3333d01111110060cc050d0"},
+		{{"package", 0, .Keyword}, {"\"core:fmt\"", 0, .String}, {"proc", 0, .Keyword}, {"// say", 0, .Comment}, {"3", 0, .Number}})
+	check_lang(t, "python", "def f(x):\n    return 'a' # c\n",
+		{"22207000000000222222033301110", "2220700000000002222220333011110", "22207000000000222222033301111"},
+		{{"def", 0, .Keyword}, {"f(x", 0, .Function}, {"'a'", 0, .String}, {"# c", 0, .Comment}})
+	check_lang(t, "typescript", "const n: number = 1;\nfunction g(): string { return `x` }\n",
+		{"2222200008888880c05d02222222207dd008888880d022222203330d0", "2222200008888880c05d002222222207dd008888880d022222203330d00", "2222200008888880c05d02222222207dd008888880d022222203330d0"},
+		{{"const", 0, .Keyword}, {"number", 0, .Type}, {"g", 0, .Function}, {"`x`", 0, .String}})
+	check_lang(t, "tsx", "const a = <div className=\"x\">hi</div>;\n",
+		{"22222000c0dbbb0aaaaaaaaac333d00ddbbbdd0", "22222000c0dbbb0aaaaaaaaac333d00ddbbbdd00", "22222000c0dbbb0aaaaaaaaac333d00ddbbbdd0"},
+		{{"div", 0, .Tag}, {"\"x\"", 0, .String}})
+	check_lang(t, "json", "{\"a\": [1, true, \"s\"]}\n",
+		{"0333000500666600333000", "03330005006666003330000", "0333000500666600333000"},
+		{{"1", 0, .Number}, {"true", 0, .Constant}, {"\"s\"", 0, .String}})
+	check_lang(t, "go", "package main\n\nfunc main() {\n\tprintln(\"x\")\n}\n",
+		{"22222220000000222207777000000777777703330000", "2222222000000000222207777000000077777770333000000", "22222220000000222207777000000777777703330000"},
+		{{"package", 0, .Keyword}, {"func", 0, .Keyword}, {"main", 1, .Function}, {"\"x\"", 0, .String}})
+	check_lang(t, "rust", "fn main() { let s = \"x\"; }\n",
+		{"2207777dd0d022200000333d0d0", "2207777dd0d022200000333d0d00", "2207777dd0d022200000333d0d0"},
+		{{"fn", 0, .Keyword}, {"main", 0, .Function}, {"\"x\"", 0, .String}})
+	check_lang(t, "shell", "# c\necho \"hi\" $HOME\n",
+		{"11107777033330c99990", "111107777033330c999900", "11111111111111111111"},
+		{{"# c", 0, .Comment}, {"\"hi\"", 0, .String}})
+	check_lang(t, "yaml", "key: value # c\nn: 3\n",
+		{"999d033333011109d050", "999d0333330111009d0500", "999d033333011109d050"},
+		{{"key", 0, .Property}, {"# c", 0, .Comment}, {"3", 0, .Number}})
+	check_lang(t, "toml", "[table]\nkey = \"v\" # c\n",
+		{"d88888d09999c933391110", "d88888d009999c9333911190", "d88888d08880c008001110"},
+		{{"key", 0, .Property}, {"\"v\"", 0, .String}, {"# c", 0, .Comment}})
+	check_lang(t, "markdown", "# Title\n\ntext\n",
+		{"d0eeeee0000000", "d0eeeee0000000000", "d0eeeee0000000"},
+		{{"Title", 0, .Heading}})
+	check_lang(t, "cpp", "#include <vector>\n// c\nnamespace a { class B { public: int f() { return 1; } }; }\nauto s = \"x\";\n",
+		{"2222222203333333301111022222222200000222220800022222200888070000022222205d0000d0008888000c0333d0", "222222220333333330011111022222222200000222220800022222200888070000022222205d0000d00008888000c0333d00", "222222220333333331111111111111111111111111111111111111111111111111111111111111111111111111111111"},
+		{{"#include", 0, .Keyword}, {"// c", 0, .Comment}, {"namespace", 0, .Keyword}, {"class", 0, .Keyword}, {"\"x\"", 0, .String}, {"1;", 0, .Number}})
+	check_lang(t, "objc", "#import <Foundation/Foundation.h>\n// c\n@interface A : NSObject\n@end\nNSString *s = @\"x\";\n",
+		{"22222220333333333333333333333333301111022222222220900099999999022220888888880c90c0d333d0", "222222203333333333333333333333333001111102222222222090009999999900222200888888880c90c0d333d00", "2222222033333333333333333333333331111111111111111111111111111111111111111111111111111111"},
+		{{"#import", 0, .Keyword}, {"// c", 0, .Comment}, {"@interface", 0, .Keyword}, {"\"x\"", 0, .String}})
+	check_lang(t, "html", "<!-- c -->\n<a href=\"x\">hi</a>\n",
+		{"11111111110db0aaaa0030d00ddbd0", "111111111100db0aaaa0030d00ddbd00", "11111111110db0aaaa0030d00ddbd0"},
+		{{"<!-- c", 0, .Comment}, {"a href", 0, .Tag}, {"href", 0, .Attribute}, {"x\"", 0, .String}})
+	check_lang(t, "css", "/* c */\n@media screen { a { color: red; width: 2px; } }\n",
+		{"1111111022222200000000d0b0d099999d0000d099999d0588d0d0d0", "11111110022222200000000d0b0d099999d0000d099999d0588d0d0d00", "1111111022222200000000d0b0d099999d0000d099999d0588d0d0d0"},
+		{{"/* c", 0, .Comment}, {"@media", 0, .Keyword}, {"color", 0, .Property}, {"2px", 0, .Number}})
+	check_lang(t, "lua", "-- c\nlocal function f() return \"x\" end\n",
+		{"111102222202222222207dd0222222033302220", "1111002222202222222207dd02222220333022200", "111102222202222222207dd0222222033302220"},
+		{{"-- c", 0, .Comment}, {"local", 0, .Keyword}, {"function", 0, .Keyword}, {"\"x\"", 0, .String}})
+	check_lang(t, "zig", "// c\nconst std = @import(\"std\");\npub fn main() void {}\n",
+		{"111102222208880c02222222d33333dd022202207777dd088880dd0", "1111102222208880c02222222d33333dd0022202207777dd088880dd00", "1111111111111111111111111111111111111111111111111111111"},
+		{{"// c", 0, .Comment}, {"const", 0, .Keyword}, {"\"std\"", 0, .String}, {"fn", 0, .Keyword}, {"main", 0, .Function}})
+	check_lang(t, "make", "# c\nifeq ($(A),1)\nall: b\n\techo \"x\"\nendif\n",
+		{"111022220ddd6dd0d0666d0000000000000222220", "1111022220ddd6dd0d00666d0000000000000002222200", "11111111111111111111111111111111111111111"},
+		{{"# c", 0, .Comment}, {"ifeq", 0, .Keyword}})
+	check_lang(t, "dockerfile", "# c\nFROM alpine:3\nRUN echo \"x\"\n",
+		{"111022220000000c002220000000000", "1111022220000000c00022200000000000", "1111111111111111111111111111111"},
+		{{"# c", 0, .Comment}, {"FROM", 0, .Keyword}, {"RUN", 0, .Keyword}})
+	check_lang(t, "ini", "; c\n[sec]\nkey = v\n",
+		{"1111d888d09990c000", "11111d888d009990c0000", "0000d000d00000c000"},
+		{{"; c", 0, .Comment}, {"sec", 0, .Type}, {"key", 0, .Property}})
 }
 
 // File names and Markdown fence names reach the new languages.
@@ -174,6 +227,14 @@ syntax_markdown_enriched :: proc(t: ^testing.T) {
 		l := language_by_name(name)
 		testing.expectf(t, l != nil && language_load(l), "%s: %s", name, l.error if l != nil else "no such language")
 	}
+	// A last lone CR is content, as is the first CR in CRCRLF.
+	check_lang(t, "markdown", "---\nk: v\n---\r",
+		{"0000000000000", "000000000000000", "0000000000000"},
+		nil)
+	check_lang(t, "markdown", "---\r\r\nk: v\n---\n",
+		{"000000000000000", "000000000000000000", "000000000000000"},
+		nil)
+
 	// 1. YAML frontmatter (--- ... ---) + heading + inline spans
 	src := `---
 name: atlas-helper
@@ -189,7 +250,9 @@ Use ` + "`editor_save`" + ` with **strong text** and __under bold__ and snake__c
 See [Deckhand](https://example.com/docs) or <https://example.org>.
 <!-- html comment -->
 `
-	check_lang(t, "markdown", src, {
+	check_lang(t, "markdown", src,
+		{"ddd09999d0333333333333099999999999d033333333333333333309999999d06666099999d0550111111111110ddd00d0eeeeeee0000003333333333333000000eeeeeeeeeeeeeee00000eeeeeeeeeeeeee00000000000000000000000000ffffffffffffffffffffffffffffffffffff0000fffffffffffffffffffff001111111111111111111110", "ddd009999d03333333333330099999999999d0333333333333333333009999999d066660099999d055001111111111100ddd0000d0eeeeeee000000003333333333333000000eeeeeeeeeeeeeee00000eeeeeeeeeeeeee000000000000000000000000000ffffffffffffffffffffffffffffffffffff0000fffffffffffffffffffff00011111111111111111111100", "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d0eeeeeee0000003333333333333000000eeeeeeeeeeeeeee00000eeeeeeeeeeeeee00000000000000000000000000ffffffffffffffffffffffffffffffffffff0000fffffffffffffffffffff001111111111111111111110"},
+		{
 		{"---", 0, .Punctuation},
 		{"name", 0, .Property},
 		{"\"Helps with tasks\"", 0, .String},
@@ -212,7 +275,9 @@ See [Deckhand](https://example.com/docs) or <https://example.org>.
 
 	// 2. YAML frontmatter closed with "..."
 	src_dots := "---\ntitle: \"Guide\"\n...\n\n# Intro\n"
-	check_lang(t, "markdown", src_dots, {
+	check_lang(t, "markdown", src_dots,
+		{"ddd099999d033333330ddd00d0eeeee0", "ddd0099999d0333333300ddd0000d0eeeee00", "dddd00000000000000000000d0eeeee0"},
+		{
 		{"title", 0, .Property},
 		{"\"Guide\"", 0, .String},
 		{"...", 0, .Punctuation},
@@ -221,7 +286,9 @@ See [Deckhand](https://example.com/docs) or <https://example.org>.
 
 	// 3. Thematic breaks without YAML key: value are NOT treated as frontmatter
 	src_hr := "---\n\nPlain paragraph\n\n---\n"
-	check_lang(t, "markdown", src_hr, {
+	check_lang(t, "markdown", src_hr,
+		{"00000000000000000000000000", "0000000000000000000000000000000", "00000000000000000000000000"},
+		{
 		{"Plain", 0, .Plain},
 	})
 
@@ -230,7 +297,9 @@ See [Deckhand](https://example.com/docs) or <https://example.org>.
 		"```json\n{\"key\": [123, false, \"val\"]}\n```\n\n" +
 		"```sh\n# shell comment\necho \"hello\"\n```\n\n" +
 		"~~~python\ndef greet(arg):\n    return 'ok'\n~~~\n"
-	check_lang(t, "markdown", src_fences, {
+	check_lang(t, "markdown", src_fences,
+		{"ddd8888366660dd02222dd0d0060cc05501111111111111110d0ddd30ddd8888303333300055500666660033333000ddd30ddd88311111111111111107777033333330ddd30ddd888888322207777700000000000222222033330ddd3", "ddd88883366660dd02222dd0d00060cc055011111111111111100d00ddd3300ddd888833033333000555006666600333330000ddd3300ddd88331111111111111111077770333333300ddd3300ddd888888332220777770000000000002222220333300ddd33", "ddd8888366660dd02222dd0d0060cc05501111111111111110d0ddd30ddd8888303333300055500666660033333000ddd30ddd88311111111111111111111111111111ddd30ddd888888322207777700000000000222222033330ddd3"},
+		{
 		{"odin", 0, .Type},
 		{"proc", 0, .Keyword},
 		{"99", 0, .Number},
@@ -251,7 +320,9 @@ See [Deckhand](https://example.com/docs) or <https://example.org>.
 
 	// 5. Inline pass must NOT alter text inside fenced code blocks
 	src_fence_inline := "```odin\n// **not bold** `not inline` [not link](x)\n```\n"
-	check_lang(t, "markdown", src_fence_inline, {
+	check_lang(t, "markdown", src_fence_inline,
+		{"ddd888831111111111111111111111111111111111111111110ddd3", "ddd88883311111111111111111111111111111111111111111100ddd33", "ddd888831111111111111111111111111111111111111111110ddd3"},
+		{
 		{"**not bold**", 0, .Comment},
 		{"`not inline`", 0, .Comment},
 		{"[not link](x)", 0, .Comment},

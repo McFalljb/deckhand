@@ -49,5 +49,8 @@ source_line_start :: proc(b: ^Source, line: int) -> int {
 source_line :: proc(b: ^Source, line: int, scratch: ^[dynamic]u8) -> string {
 	start := source_line_start(b, line)
 	end := source_line_start(b, line + 1)
-	return strings.trim_right(source_slice(b, start, end-start, scratch), "\r\n")
+	// Match tb_line_end: a lone trailing CR is part of the final line.
+	text := source_slice(b, start, end-start, scratch)
+	if strings.has_suffix(text, "\n") do return strings.trim_suffix(text[:len(text)-1], "\r")
+	return text
 }

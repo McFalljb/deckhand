@@ -141,8 +141,12 @@ node_text :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node) -> string {
 	e := int(ts_node_end_byte(n))
 	if e <= s || e > ctx.buf.length do return ""
 	// Cap symbol name text so malformed/huge expressions never bloat the UI.
-	nbytes := min(e - s, 160)
-	raw := source_slice(ctx.buf, s, nbytes, ctx.scratch)
+	raw := source_slice(ctx.buf, s, min(e - s, 161), ctx.scratch)
+	if len(raw) > 160 {
+		end := 160
+		for end > 0 && raw[end] & 0xc0 == 0x80 do end -= 1
+		raw = raw[:end]
+	}
 	// Keep single line, trimmed.
 	if nl := strings.index_any(raw, "\r\n"); nl >= 0 do raw = raw[:nl]
 	return strings.trim_space(raw)

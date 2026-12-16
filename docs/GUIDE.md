@@ -816,6 +816,10 @@ project list** in Settings › Sessions & files (or the palette); it is on by de
 
 ### Status marks
 
+In the Bridge, an amber **!** above the agent icon means a session is waiting for you or
+has an open question or action item. It can appear while the agent is still working.
+The red **!** at the other end of a row means an error.
+
 A mark on a tab says what the program in it is doing, and a mark after a session's row says the
 same for the most urgent of its tabs (a project's row: of its open sessions). Each status has its
 own shape as well as its colour, so you can tell them apart without the colour:

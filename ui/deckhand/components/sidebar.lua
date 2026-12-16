@@ -77,12 +77,20 @@ local function row(s, p)
 	local action = deck.act("focus_session", {session = s.id, reopen = true})
 	local menu = ui.intent("row_menu", {session = s.id})
 	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. meta)
+	local glyph = k.session_icon(s, g and g.key == "chats")
+	local alert = not p.offline[s.machine] and (waiting(s) or s.question)
+	-- A little amber ! above the agent, inside the usual icon slot. Keep the
+	-- separate status mark: it distinguishes a question from a blocking wait.
+	local head = alert and ui.column{key = "attention", w = 14, align = "center", gap = p.dense and 1 or 2,
+		ui.spacer{key = "stroke", w = p.dense and 3 or 5, h = p.dense and 4 or 11, bg = "waiting", radius = "radius.sm"},
+		ui.spacer{key = "dot", w = p.dense and 2 or 4, h = p.dense and 2 or 4, bg = "waiting", radius = "radius.sm"},
+		ui.icon{key = "agent", name = glyph}} or nil
 	local button = k.list_row{key = "session:" .. s.id, label = title(s), secondary = not p.dense and meta or nil,
-		title_elide = "end", secondary_elide = "end", icon = k.session_icon(s, g and g.key == "chats"), selected = active,
+		title_elide = "end", secondary_elide = "end", icon = not alert and glyph or nil, leading = head, selected = active,
 		on_press = p.phone and ui.intent("action", {act = action}) or action,
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, tone = tone} or nil}
-	button[4] = ui.tooltip{key = "info", tip}
+	button[#button + 1] = ui.tooltip{key = "info", tip}
 	local result = ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center", button,
 		p.phone and k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu} or false,
 		not p.phone and local_record(s, p) and k.icon_button{key = "info:" .. s.id, focus_order = -1, dense = true, icon = "info", label = "Session info: copy it, or send it to " .. p.agent,

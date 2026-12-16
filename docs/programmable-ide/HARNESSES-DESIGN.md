@@ -392,3 +392,13 @@ Additive fields in `settings` (no change to `default_flags` or `flag_defaults`):
   are `project | global | last_used | harness` (`harness` = its own setting / shell account).
   Only local views get the strings `model`, `thinking` and `flags` (the options line without
   model/thinking); `flag_count` counts these options. Never send paths or flag values to web.
+
+**Unavailable project account.** An unbound implicit account start fails with
+`code:"project_account_unavailable"` or `code:"project_harness_unreadable"`, with
+`data:{project_id,harness}`. For the former, offer **Choose account…** (Project settings ›
+Harnesses) and **Use default** (`set_project_harness` with `field:"account"`, no value).
+For the latter, offer **Open settings** and **Use default for now**: retry the start with
+`use_default_for_now:true` (optional boolean on `new_claude_tab`, `new_claude_session`,
+`new_chat`, `worktree_session`; this Mac's UI only, only on unreadable settings; never saved).
+Explicit accounts and bound conversations keep their identity. Unreadable options alone
+(including pi) do not block launch: a terminal note says it started with defaults.

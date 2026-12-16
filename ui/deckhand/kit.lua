@@ -73,6 +73,14 @@ function kit.status(p)
 	return ui.badge(p)
 end
 
+-- The core may disambiguate equal folder names with a path. Project rows
+-- already show the path separately; never shorten a user-supplied name.
+function kit.project_name(project)
+	if (project.name or "") ~= "" then return project.name end
+	local label = project.label or ""
+	return label:match("/([^/]+)/?$") or (label ~= "" and label) or "Project"
+end
+
 -- Rows with their own controls use content instead of nesting buttons. Only
 -- that column can wrap: the leading glyph and trailing rail stay in place.
 function kit.list_row(p)

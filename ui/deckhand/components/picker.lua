@@ -87,7 +87,7 @@ local function project_list(p, st, compact)
 		local active = chosen == x
 		local menu = not x.remote and ui.intent("menu", {project = x.id}) or nil
 		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", align = "center", gap = 4,
-			k.list_row{key = "project:" .. x.id, copy_clip = not compact, label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
+			k.list_row{key = "project:" .. x.id, copy_clip = not compact, title_elide = "end", label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
 				secondary = x.path ~= "" and x.path or x.branch, secondary_elide = "middle",
 				status = x.missing and k.status{key = "missing", state = "error", label = "Missing"} or nil,
 				on_context = menu, disabled = x.missing, on_press = not x.missing and ui.intent("project", {id = x.id}) or nil},
@@ -540,9 +540,7 @@ return ui.component{
 				-- Older selectors have no core order: keep their selected, pinned, then listed order.
 				local rank = x.rank or (#ws.items + i)
 				if not ws.sort and not x.rank then rank = x.id == ws.selected and 0 or x.pinned and i or rank end
-				-- Duplicate folder labels include the path, already shown on the second line.
-				local folder = (x.name or "") == "" and (x.cwd or "") ~= "" and name:match("/([^/]+)/?$")
-				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = folder or name, path = x.cwd or "", host = host, branch = branch, remote = remote, harnesses = remote_harnesses[x.machine], missing = x.missing, revision = x.launch_revision,
+				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = k.project_name(x), path = x.cwd or "", host = host, branch = branch, remote = remote, harnesses = remote_harnesses[x.machine], missing = x.missing, revision = x.launch_revision,
 					pinned = x.pinned == true, pin_index = x.pin_index, pin_count = x.pin_count, targets = x.targets, hidden = x.hidden, search = table.concat({name, x.cwd or "", host, branch}, " "):lower()}
 			end
 		end

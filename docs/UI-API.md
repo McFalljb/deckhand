@@ -143,6 +143,8 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   `waiting`, `question`, `approval`, `error`, `blocked`, `ready`, `idle`, `stopped`, `offline`,
   `success`, `unknown` (fallback). Optional `label` and `icon` override the defaults. This is
   a status, never an approval control.
+- `ui.kit.project_name(project)`: the display name for a workspace row that shows its path
+  separately. Keeps custom names intact and shortens path labels to the folder name.
 - `ui.kit.session_icon`: `k.session_icon(session, is_chat)` returns the chat glyph for a chat,
   otherwise the session’s harness glyph, falling back to a project folder when unknown.
 - `ui.kit.status_icon`: returns the glyph name for a status, not a control. Use beside a visible

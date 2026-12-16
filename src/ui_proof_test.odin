@@ -1431,6 +1431,35 @@ palette_qualified_window_views :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ui_bridge_window_json(&s), `"rename_name":"deckhand"`), "shared rename prefilled without a window request")
 }
 
+// The palette closes before the separate core echoes the new picker focus. Layouts
+// between the two must not consume the destination or the initial selection.
+@(test)
+palette_delayed_rename :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	old, live, request, focus := core.state, ui_bridge_live, ui_bridge_requested, ui_bridge_focus_req
+	defer core.state, ui_bridge_live, ui_bridge_requested, ui_bridge_focus_req = old, live, request, focus
+	core.state = proof_state()
+	s := &core.state
+	clear(&s.pending_confirmations)
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, s, "") do return
+	ui_bridge_live = &b
+	proof_focus(t, &b, s, "palette")
+	a := action_by_id("rename_project")
+	cmd, ok := a.make()
+	if !testing.expect(t, ok, "rename available") do return
+	if a.prepare != nil do a.prepare()
+	s.focus_widget, s.version = "", s.version + 1
+	for _ in 0 ..< UI_BRIDGE_FOCUS_LAYOUTS do ui_bridge_live_layout(PROOF_W, PROOF_H)
+	s.focus_widget, s.version = cmd.(core.Set_Focus).widget, s.version + 1
+	ui_bridge_live_layout(PROOF_W, PROOF_H)
+	id := proof_id(ui_bridge_tree(&b), "rename_text")
+	f, found := &b.tree_state.fields[id]
+	if !testing.expect(t, found && b.tree_state.focused == id, "Rename opened with the name focused") do return
+	testing.expect_value(t, tf_selected_text(&f.field), "deckhand")
+}
+
 // A new native palette entry must either have a web command or an explicit
 // platform reason. Never trust a per-row permission written independently.
 @(test)

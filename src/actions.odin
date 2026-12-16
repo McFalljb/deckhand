@@ -666,10 +666,7 @@ ACTIONS := [?]Action {
 	}},
 	{id = "rename_project", label = "Rename project", make = proc() -> (core.Command, bool) {
 		p := core.find_project(state.selected_project)
-		return core.Set_Focus{"picker"}, p != nil && p.group != .Chats
-	}, prepare = proc() {
-		ui_bridge_request("rename_project")
-		ui_bridge_focus_want("deckhand.projects", "rename_text", select_all = true)
+		return core.Set_Focus{"picker:rename_project"}, p != nil && p.group != .Chats
 	}},
 	// the left column (sidebar.odin): pins, hiding, filter, sort
 	// the Bridge's session filter (deckhand.sidebar's field) takes the keyboard; Esc clears it

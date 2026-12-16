@@ -89,6 +89,19 @@ return ui.component{
 			end
 			return ui.row{key = "session_keys", hidden = true, table.unpack(keys)}
 		end
+		if ctx.placement == "slim" then
+			return ui.column{key = "rail", role = "navigation", label = "Bridge", w = 48, h = "grow", bg = "bg_sidebar",
+				align = "center", gap = 6, pad = {p.mac and 44 or 8, 0, 8, 0},
+				k.icon_button{key = "show_bridge", icon = "sidebar_left", label = "Show Bridge · ⌘B", on_press = deck.act("set_layout", {left_open = true})},
+				k.icon_button{key = "open:picker", icon = "plus", label = "New… · ⌘N", intent = "primary", on_press = ui.intent("open", {id = "picker"})},
+				k.icon_button{key = "atlas", icon = "file_agent", label = "Atlas · ⌘J", selected = p.home_open, fg = "atlas_accent", on_press = p.atlas_action},
+				search(),
+				k.icon_button{key = "open:projects", icon = "folder", label = "Projects", on_press = ui.intent("open", {id = "projects"})},
+				k.icon_button{key = "open:fleet", icon = "deck", label = "Fleet · " .. p.needing .. " need attention", fg = p.needing > 0 and "waiting" or nil, on_press = ui.intent("open", {id = "fleet"})},
+				ui.spacer{key = "gap", grow = 1},
+				k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", fg = p.unread > 0 and "accent" or nil, on_press = ui.intent("open", {id = "bell"})},
+				k.icon_button{key = "settings", icon = "sliders", label = "Settings · ⌘,", on_press = deck.act("set_focus", {widget = "settings"})}}
+		end
 		return ui.column{key = "bridge", role = "navigation", w = "100%",
 			header(p), ui.separator{key = "header_line"},
 			ui.row{key = "primary", pad = {p.short and 4 or 8, 8, 0, 8}, gap = 8,

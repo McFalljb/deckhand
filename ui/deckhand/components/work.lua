@@ -347,15 +347,16 @@ local function address(p, st, cur, modes)
 	local name = p.dock or p.project
 	local title = ({ide = "Editor", jobs = "Jobs", tools = "Tools", settings = "Settings"})[cur] or p.title
 	return ui.row{key = "address", min_h = 46, pad = {0, 8, 0, 12}, gap = 8, bg = p.dock and "dock_bg" or "bg_sidebar", align = "center",
-		p.clearance and ui.spacer{key = "lights", w = 72} or false,
+		p.clearance and ui.spacer{key = "lights", w = 32} or false,
 		p.chat and ui.icon{key = "chat", name = "chat", fg = "hi"} or
 			p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or
 			monogram and ui.badge{key = "monogram", monogram:upper(), fg = "hi", bg = "sel"} or false,
 		kit.button{key = "project_name", label = name, dense = true, border = "line_strong", fg = p.dock and "dock_accent" or nil, pad = {4, 8}, weight = "medium", max_w = 144, clip = true,
 			on_press = deck.act("set_focus", {widget = "picker"}), ui.tooltip{key = "tip", name}},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
-		ui.row{key = "title_space", w = "grow", min_w = 64,
-			ui.text{key = "session_title", title, weight = "semibold", w = "100%", elide = "end"}},
+		ui.column{key = "title_space", w = "grow", min_w = 64, clip = true,
+			ui.text{key = "session_title", title, weight = "semibold", w = "100%", elide = "end"},
+			ui.use("deckhand.location", {key = "context", w = "grow"})},
 		modes or false,
 		kit.button{key = "inspect_ui", label = "Inspect", icon = "compose", dense = true, border = "line_strong",
 			on_press = ui.intent("inspect_ui", {web = p.web}), ui.tooltip{key = "tip", "Inspect UI · point at an element or region"}},

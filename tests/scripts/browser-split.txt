@@ -7,8 +7,8 @@ wait 1500
 web_open tests/web/browser.html
 web_waitpaint 10000
 web_title ready 5000
-# Sharing the session title row gives the page back the 40-point mode bar.
-web_assert view 853x705
+# The page extends to the bottom of the window beneath the shared header.
+web_assert view 853x738
 # the page splits off into its own pane right of the pi tab's (⌃⇧⌘→); the keyboard goes back left
 key right cmd ctrl shift
 waitstate 5000 open_sessions.0.panes.# 2
@@ -20,7 +20,7 @@ wait 300
 assert_state open_sessions.0.tabs.1.on_screen true
 web_assert hidden no
 web_assert focused no
-web_assert view 422x705
+web_assert view 422x738
 web_js document.getElementById('swatch').style.background = '#0000ff'
 web_pixel 300 40 0000FF 5000
 shot browser-split/beside-pi
@@ -40,7 +40,7 @@ web_title v=ab 5000
 wait 700
 divider pane 0 120
 wait 800
-web_assert view 302x705
+web_assert view 302x738
 web_js document.title = 'w=' + innerWidth
 web_title w=302 5000
 # (after the resize: the agent's strip, on its own row in a pane this narrow, would take the

@@ -51,7 +51,7 @@ waveb_atlas_destinations :: proc(t: ^testing.T) {
 			wb_update(t, &h, "status", fmt.tprintf(`{{"home_open":true,"left_tab":%q}}`, tab))
 			atlas := dd_under(tr, dd_under(tr, tr.root, "deckhand.bridge"), "atlas")
 			testing.expect(t, atlas != 0 && .Selected not_in tr.nodes[atlas].flags && dd_under(tr, tr.root, "deckhand.atlas") == 0, tab)
-			if p == PROFILE_DESKTOP {
+			if p == PROFILE_DESKTOP && (tab == "files" || tab == "jobs" || tab == "tools") {
 				address := dd_texts(tr, dd_under(tr, tr.root, "deckhand.location"))
 				testing.expectf(t, address != "" && !strings.contains(address, "Atlas"), "%s: %q", tab, address)
 			}

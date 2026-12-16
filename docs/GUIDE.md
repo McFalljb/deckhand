@@ -52,8 +52,10 @@ For developers: [commands and protocol](PROTOCOL.md), [building Deckhand](DEVELO
 ### Find work in the Bridge
 
 Look for Skipper, the orange-capped robot, and the **Deckhand** wordmark at the top left of
-the Bridge title bar. **⌘B** hides or shows the sidebar. Drag a column divider to resize it;
-double-click to reset its width.
+the Bridge title bar. On desktop, **⌘B** collapses the Bridge to a narrow strip of icons.
+Use the top icon or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects,
+Fleet, Notifications and Settings stay within reach. Hover over an icon for its name.
+Drag a column divider to resize it; double-click to reset its width.
 
 - **Sessions** lists **open sessions**, not all your projects. Select a card to switch.
   Use **Find sessions** to narrow the list, then ↓ and Space to [peek](#peek) or Enter to open.
@@ -76,6 +78,7 @@ for their names.
 
 ### Switch project modes
 
+The desktop header shows the machine and, for splits, the pane count or **Zoomed** under the title.
 Use the row in or below the project title bar. A solid accent marks the mode and an underline
 marks the active tab. The **View** menu calls these **Sessions**, **Files**, **Jobs**,
 **Project tools** and **Project settings**.

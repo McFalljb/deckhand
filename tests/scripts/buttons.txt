@@ -85,12 +85,14 @@ assert_focused deckhand.palette/query
 key escape
 eventually
 assert_state focus.kind terminal
-# ---- Launch another chat from the work bar even with the Bridge hidden.
+# ---- Launch another chat from Projects with the Bridge collapsed.
 clicknode deckhand.bridge/header/hide_rail
 eventually
 assert_state layout.left_open false
+assert_in_window show_bridge
+assert_in_window deckhand.bridge/settings
 shot buttons/left-hidden
-clicknode address/project_name
+clicknode deckhand.bridge/open:projects
 # Projects now links to Chats, which owns the New chat footer.
 clicknode footer/chats
 eventually
@@ -100,7 +102,7 @@ clicknode chat_launch/actions/start
 eventually
 assert_state open_sessions.# 3
 assert_state open_sessions.2.cwd $homedir/Chats
-clicknode status/show_bridge
+clicknode show_bridge
 eventually
 assert_state layout.left_open true
 clicknode deckhand.inspector/header/address/hide_inspector

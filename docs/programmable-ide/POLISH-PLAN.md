@@ -216,6 +216,21 @@ It is a way to start work, not a lifecycle. There are no ship or scrap flows (se
 - Measure ⌘K, ⌘P, ⌘N, project switch, tab switch and session launch.
 - Report before and after numbers next to v0.25.0.
 
+**Follow-up profile (`907cd2ea`).** Optimized build, six projects, fake agents, 40 opens
+per run after warm-up. Times below are p50 / p99 in ms; at this sample size p99 is the
+slowest sample, not a stable estimate.
+
+- Native Settings (separate core, ⌘, to first drawn tree): **9.89 / 17.93**. View sync
+  took 5.95 / 11.63, including 3.18 / 6.18 in `host_update`. Projection itself took
+  0.46 / 1.12 and the passive harness check 0.34 / 0.70.
+- Desktop web palette (loopback Chrome, Bridge search click to DOM): **15.7 / 21.5**;
+  next task **18.5 / 24.6** (not a paint timestamp). A second, instrumented run saw
+  **16.3 / 50.1** to DOM. The ~84 KB tree message arrived at 7.9 / 42.0 and the
+  remaining work to DOM took 7.9 / 10.0. The tail moved before the message arrived.
+
+Neither profile identified a single local change worth making. These are measurements
+of the same code, not a before/after speedup.
+
 ## Wave 3 — beyond the list (proposed; the user approves which go in)
 
 - **Session overview cards:** harness, model, account, cost/usage, last activity and status. One

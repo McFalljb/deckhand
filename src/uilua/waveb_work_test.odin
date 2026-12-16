@@ -748,8 +748,8 @@ waveb_work_web :: proc(t: ^testing.T) {
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		tree := &h.profiles[p].tree
 		i := work_node(tree, "navigation", "open")
-		testing.expect(t, i != 0 && .Disabled in tree.nodes[i].flags && tree.nodes[i].events[.Press] == 0, "sibling file has no dead Open action")
-		testing.expect(t, has(texts_in(tree, "changes", "open_at_mac"), "Open at your Mac · Deckhand host — this file isn’t shared."))
+		testing.expect(t, i != 0 && .Disabled not_in tree.nodes[i].flags && tree.nodes[i].events[.Press] != 0, "a listed sibling opens on this device")
+		testing.expect(t, work_node(tree, "changes", "open_at_mac") == 0)
 	}
 	testing.expect(t, work_node(tr, "files", "unstage") != 0)
 	testing.expect(t, work_node(tr, "deckhand.work", "recover") == 0)

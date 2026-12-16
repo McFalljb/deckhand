@@ -38,8 +38,7 @@ ui_palette_repo :: proc(cs: ^Open_Session) -> bool {
 	return p != nil && p.repo
 }
 
-// Use the restart bar's live mask once for the whole projection. A headless
-// core has no window frame counter to amortize this lookup across tabs.
+// Use the restart bar's live mask once for the whole projection.
 ui_palette_pi_state :: proc(s: ^State) -> (running, updated: bool) {
 	extras: u64
 	for &os in s.open_sessions do if t := session_pi_tab(&os); t != nil && t.status == .Running {

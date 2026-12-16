@@ -4419,7 +4419,8 @@ What the browser draws itself:
   Browser, app and image tabs show at the Mac.
 - **Worktrees** lets you open a checkout in Files or start a **New session** there.
   In **Changes**, select another checkout to review it without switching the Files tree.
-  If the editor can’t access that checkout, **Open** is disabled with “Opens in the Mac window for now”.
+  **Open** lets you edit and save a file there on the web or phone, too. The checkout must
+  be a verified worktree listed by Git for that project. Files still uses its own selected folder.
   **Clean up…** checks eligibility, then asks you to **Confirm at your Mac**. You can confirm
   or cancel from another Mac connected as a hub, but not from the browser.
   **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with

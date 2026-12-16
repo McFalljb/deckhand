@@ -30,6 +30,9 @@ Agreed groups (user, 2026-12-15; the full list with `file:line` is in review art
 
 ## Not an exception
 
+P8: Changes › Open, edit and save work on web and phone for listed, verified sibling
+worktrees of the project. This does not grant Files operations in that checkout.
+
 P2: Settings › Tool library, Compare projects, Why is it on?, the ordered instruction preview
 and both project views stay available on the web and phone. A phone pushes the detail, then
 shows Where it applies as a sheet. Project files with a Files handle still offer Open file

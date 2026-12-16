@@ -8,6 +8,7 @@ package core
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -169,11 +170,32 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	testing.expect_value(t, ls(other_wt, web).error, FS_NOT_IN_PROJECT)
 	testing.expect(t, !run_command(Find_Files{root = other_wt, query = "o"}, web).ok, "an unknown repository's worktree")
 	testing.expect_value(t, ls(fake, web).error, FS_NOT_IN_PROJECT)
+	// Only a paired browser gets document access to a listed sibling. The
+	// final component is a file here, so a link there must be checked too.
+	file := fmt.tprintf("%s/a.txt", wt)
+	for by in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = own_tab}}) do testing.expect(t, !run_command(Doc_Open{path = file}, by).ok)
+	outside := fmt.tprintf("%s/outside.txt", base)
+	assert(tk_write(outside, "outside"))
+	link := fmt.tprintf("%s/link", wt)
+	assert(posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(link, context.temp_allocator)) == .OK)
+	// A local editor may already have the document: its ID confers no access.
+	refuse_doc :: proc(t: ^testing.T, path: string, web: Caller) {
+		local := run_command(Doc_Open{path = path}, {kind = .UI})
+		if !testing.expect(t, local.ok, local.error) do return
+		id, ok := strconv.parse_u64(json_path(local.data, "doc_id"))
+		assert(ok && id != 0)
+		testing.expect(t, !run_command(Doc_Open{path = path}, web).ok, path)
+		testing.expect(t, !run_command(Doc_Edit{doc_id = id, ops = []string{`{"at":0,"del":0,"ins":"x"}`}}, web).ok, path)
+		testing.expect(t, !run_command(Doc_Save{doc_id = id}, web).ok, path)
+	}
+	for path in ([]string{outside, fmt.tprintf("%s/../outside.txt", wt), link, fmt.tprintf("%s/o.txt", other_wt), fmt.tprintf("%s/f.txt", fake)}) do refuse_doc(t, path, web)
 	// made after the last scan: not until it is listed
 	rd_git(proj, "worktree", "add", "-q", "-b", "late", late)
 	testing.expect_value(t, ls(late, web).error, FS_NOT_IN_PROJECT)
+	refuse_doc(t, fmt.tprintf("%s/a.txt", late), web)
 	rd_scan(proj)
 	testing.expect(t, ls(late, web).ok, "listed now")
+	testing.expect(t, run_command(Doc_Open{path = fmt.tprintf("%s/a.txt", late)}, web).ok, "listed now")
 
 	// a symlinked path resolves as for a root: the worktree's real path
 	r := ls(alias, web)

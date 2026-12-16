@@ -568,9 +568,8 @@ Some things are never Lua's, whatever the trust:
 - The browser's `files.changes.files` marks the selected row with `selected`, `diff_loading`
   and `showing_staged`. `diff` is the redacted unified preview for that row, bounded below
   the 16 KiB IR string limit; `diff_notice` explains truncation or a failed read. A binary
-  or credential file never supplies a diff. A listed sibling checkout can supply a diff
-  without being an editor root. When `files.changes.open_at_mac` is true, disable Open
-  and show “Opens in the Mac window for now”.
+  or credential file never supplies a diff. **Open** also works for a verified sibling
+  checkout listed by Git for the project. It does not change the Files root.
 - A user or mod file cannot claim the bundled provider (its files are refused), and a provider
   mixing user and mod files loads none of them.
 - `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can

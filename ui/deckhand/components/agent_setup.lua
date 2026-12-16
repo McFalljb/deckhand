@@ -27,6 +27,10 @@ local function text(key, value, inline)
 	return ui.text{key = key, value, tone = "secondary", wrap = not inline}
 end
 
+local function path_line(key, value)
+	return ui.text{key = key, value, tone = "secondary", w = "100%", elide = "middle", desc = value}
+end
+
 local function search(key, label, value)
 	return ui.row{key = "search:" .. key, gap = 6, min_h = 32, w = "grow", min_w = 135, pad = {0, 8}, align = "center", bg = "bg_field", border = "border", radius = "radius.md",
 		ui.icon{key = "icon", name = "search", fg = "text_secondary"},
@@ -284,7 +288,7 @@ local function detail(p, st, t)
 			checklist(p, st, t), harnesses(p, t, x),
 			text("sharing-harnesses", "Works with: " .. targets(t, x)),
 			p.note[t.kind] and receives(p, t, "agy") and text("capability", p.note[t.kind]),
-			(skill or crew) and edit and not readonly and text("sharing-projects", "Limit: " .. (x.scope_invalid and "Unreadable" or projects ~= "" and projects or "None") .. " · Edit › Limit"),
+			(skill or crew) and edit and not readonly and path_line("sharing-projects", "Limit: " .. (x.scope_invalid and "Unreadable" or projects ~= "" and projects or "None") .. " · Edit › Limit"),
 			(skill or crew) and edit and not readonly and (projects ~= "" or x.scope_invalid) and file and k.button{key = "limit", label = "Edit limit", on_press = ui.intent("source", {path = path, kind = t.kind, limit = true})})
 	end
 	local function action()
@@ -332,8 +336,8 @@ local function detail(p, st, t)
 		crew and normal and text("model-info", "Model: " .. ((x.model or "") ~= "" and x.model or "Harness default") .. ((x.thinking or "") ~= "" and " · Thinking: " .. x.thinking or "")),
 		crew and edit and x.lines and x.estimated_tokens and text("size", x.lines .. " lines · ~" .. x.estimated_tokens .. " tokens"),
 		prompt and edit and file and ui.column{key = "location", w = "grow", clip = true,
-			ui.text{key = "file", "Saved in: " .. scope .. " · " .. path:gsub("^/Users/[^/]+/", "~/"), tone = "secondary", w = "100%", elide = "middle"}},
-		edit and not prompt and not external and not is_mod and normal and text("file", "Saved in: " .. scope .. (file and " · " .. path:gsub("^/Users/[^/]+/", "~/") or x.builtin and " · Built-in" or "")),
+			path_line("file", "Saved in: " .. scope .. " · " .. path:gsub("^/Users/[^/]+/", "~/"))},
+		edit and not prompt and not external and not is_mod and normal and path_line("file", "Saved in: " .. scope .. (file and " · " .. path:gsub("^/Users/[^/]+/", "~/") or x.builtin and " · Built-in" or "")),
 		crew and edit and not file and text("missing", "Set a main folder to edit this profile."),
 		skill and normal and not readonly and ui.toggle{key = "lock", label = "Protect from agent edits", on = t.locked, disabled = not edit or not x.version,
 			on_toggle = edit and x.version and deck.act("skill_write", {op = "update", name = x.name, expected_version = x.version, locked = not t.locked, unlock = t.locked == true}) or nil})
@@ -603,7 +607,13 @@ local function body(p, st, ctx)
 	local inventory = ctx.placement == "inventory" or ctx.placement == "deckhand.agent_setup" and p.inventory
 	p.spaces = p.awaiting and {} or projects(p)
 	if st.compare or inventory and st.compare == nil then return ui.column{key = "library", grow = 1, compare(p, st)} end
-	local kind = st.kind or ctx.placement:match("^tools:(.+)") or "all"
+	local kind = st.kind or ctx.placement:match("^tools:(%w+)") or "all"
+	local filter = ctx.placement:match("^tools:%w+:(%w+)$")
+	if filter and not st.chosen_harness then
+		local copy = {}
+		for k, v in pairs(st) do copy[k] = v end
+		copy.harness, st = filter, copy
+	end
 	local selected, first, rows = nil, nil, {}
 	local matched = {}
 	for _, t in ipairs(p.items) do if matches(p, st, t, kind, false) then
@@ -812,7 +822,7 @@ end
 return ui.component{
 	id = "deckhand.agent_setup",
 	state = {schema = 1, defaults = {harness = "", show = "All", filter = "All", track = ""},
-		retain = {"selected", "detail", "editing", "serial", "prompt", "limit", "kind", "tool_search", "harness", "show", "new", "draft", "target", "path", "submitted"}},
+		retain = {"selected", "detail", "editing", "serial", "prompt", "limit", "kind", "tool_search", "harness", "chosen_harness", "show", "new", "draft", "target", "path", "submitted"}},
 	select = select_view, render = body, compact = body,
 	intents = {
 		clear = clear, select = select_item,
@@ -820,7 +830,7 @@ return ui.component{
 		kind = function(st, a) st.kind, st.menu, st.tool_search, st.selected = a.kind, nil, "", nil end,
 		menu = function(st, a) st.menu = st.menu ~= a.id and a.id or nil end,
 		show = function(st, a) st.show, st.menu, st.selected = a.name, nil, nil end,
-		harness = function(st, a) st.harness, st.menu = a.id, nil end,
+		harness = function(st, a) st.harness, st.menu, st.chosen_harness = a.id, nil, true end,
 		row = function(st, a) st.selected, st.trace = st.selected ~= a.id and a.id or nil, nil end,
 		back = function(st) st.detail, st.where, st.trace, st.more = false, nil, nil, nil end,
 		where = function(st) st.where = not st.where end,

@@ -63,15 +63,16 @@ the document does not switch the Files tree.
   is unchanged except that the `look` row gained Study 06 (`git diff 643a9c1d -- src/core/settings_registry.odin`).
   - An action that only sets the focus to `"settings"` opens the dialog on the **last-used section**.
     By default that is "instructions" (`settings.lua:760`, `:802`).
-  - Only five focus names jump to a section: `shortcuts`, `settings_tools`, `settings_crew`,
-    `settings_mods` and `settings_instructions` (`settings.lua:820`).
+  - The section focus names include: `shortcuts`, `settings_tools`, `settings_crew`,
+    `settings_mods` and `settings_instructions`. Qualified `settings:<harness>_default_flags`
+    and `settings:<harness>_accounts` links also open the named harness and highlight the row.
 
 ## Summary counts
 
 | Area | Items | OK | PARTIAL | MISSING | BROKEN | Other |
 |---|---|---|---|---|---|---|
-| `ACTIONS` ids in v0.25.0, Mac | 250 | 213 | 28 | 3 | 6 | — |
-| … of which still in `src/actions.odin` | 233 | 206 | 21 | 0 | 6 | — |
+| `ACTIONS` ids in v0.25.0, Mac | 250 | 218 | 23 | 3 | 6 | — |
+| … of which still in `src/actions.odin` | 233 | 211 | 16 | 0 | 6 | — |
 | … of which removed from `src/actions.odin` (capability judged) | 17 | 7 | 7 | 3 | 0 | — |
 | `ACTIONS` ids, web/phone where v0.25.0's web had the outcome | 48 | 41 | 5 | 1 | 0 | 1 n/a (`User_Here`) |
 | Menu leaf items (v0.25.0) | 114 | 104 | 10 | 0 | 0 | — |
@@ -123,11 +124,11 @@ How to read the columns:
 | `claude_skip_permissions` | palette; Settings › Harnesses & Accounts (`claude_skip_permissions`) | palette; Settings › Harnesses · `actions.odin:159` | OK | — |  |
 | `claude_usage_statusline` | palette; Settings › Harnesses & Accounts (`claude_usage_statusline`) | palette; Settings › Harnesses · `actions.odin:163` | OK | — |  |
 | `claude_usage_background` | palette; Settings › Harnesses & Accounts (`claude_usage_background`) | palette; Settings › Harnesses · `actions.odin:166` | OK | — |  |
-| `claude_default_flags` | palette; Settings › Harnesses & Accounts (`claude_default_flags`) | palette; Settings › Harnesses · `actions.odin:170`; field + Save in Settings › Harnesses (`settings.lua:454-456`) | PARTIAL | — | Opens Settings on the last-used section, not the flags field (`actions.odin:170-185`); legacy opened the field for editing (`settings_page_flags_edit`). |
-| `codex_default_flags` | palette; Settings › Harnesses & Accounts (`codex_default_flags`) | palette; Settings › Harnesses · `actions.odin:173`; field + Save in Settings › Harnesses (`settings.lua:454-456`) | PARTIAL | — | Opens Settings on the last-used section, not the flags field (`actions.odin:170-185`); legacy opened the field for editing (`settings_page_flags_edit`). |
-| `agy_default_flags` | palette; Settings › Harnesses & Accounts (`agy_default_flags`) | palette; Settings › Harnesses · `actions.odin:176`; field + Save in Settings › Harnesses (`settings.lua:454-456`) | PARTIAL | — | Opens Settings on the last-used section, not the flags field (`actions.odin:170-185`); legacy opened the field for editing (`settings_page_flags_edit`). |
-| `copilot_default_flags` | palette; Settings › Harnesses & Accounts (`copilot_default_flags`) | palette; Settings › Harnesses · `actions.odin:179`; field + Save in Settings › Harnesses (`settings.lua:454-456`) | PARTIAL | — | Opens Settings on the last-used section, not the flags field (`actions.odin:170-185`); legacy opened the field for editing (`settings_page_flags_edit`). |
-| `pi_default_flags` | palette; Settings › Harnesses & Accounts (`pi_default_flags`) | palette; Settings › Harnesses · `actions.odin:182`; field + Save in Settings › Harnesses (`settings.lua:454-456`) | PARTIAL | — | Opens Settings on the last-used section, not the flags field (`actions.odin:170-185`); legacy opened the field for editing (`settings_page_flags_edit`). |
+| `claude_default_flags` | palette; Settings › Harnesses & Accounts (`claude_default_flags`) | palette → Settings › Harnesses › Claude Code › Launch options (`settings:claude_default_flags`) | OK | — | Opens the editable field with Save on the Mac. |
+| `codex_default_flags` | palette; Settings › Harnesses & Accounts (`codex_default_flags`) | palette → Settings › Harnesses › Codex › Launch options (`settings:codex_default_flags`) | OK | — | Opens the editable field with Save on the Mac. |
+| `agy_default_flags` | palette; Settings › Harnesses & Accounts (`agy_default_flags`) | palette → Settings › Harnesses › Antigravity › Launch options (`settings:agy_default_flags`) | OK | — | Opens the editable field with Save on the Mac. |
+| `copilot_default_flags` | palette; Settings › Harnesses & Accounts (`copilot_default_flags`) | palette → Settings › Harnesses › Copilot › Launch options (`settings:copilot_default_flags`) | OK | — | Opens the editable field with Save on the Mac. |
+| `pi_default_flags` | palette; Settings › Harnesses & Accounts (`pi_default_flags`) | palette → Settings › Harnesses › pi › Launch options (`settings:pi_default_flags`) | OK | — | Opens the editable field with Save on the Mac. |
 | `codex_full_access` | palette; Settings › Harnesses & Accounts (`codex_full_access`) | palette; Settings › Harnesses · `actions.odin:185` | OK | — |  |
 | `chats_dir` | palette; Settings › Sessions, Folders & Safety (`chats_dir`) | palette; Settings › Sessions & files · `actions.odin:188`; Settings › Sessions & files folders (`settings.lua:509-518`, `:553-566`) | OK | — |  |
 | `chats_dir_default` | palette; Settings › Sessions, Folders & Safety (`chats_dir`) | palette; Settings › Sessions & files · `actions.odin:195`; Settings › Sessions & files folders (`settings.lua:509-518`, `:553-566`) | OK | — |  |

@@ -906,15 +906,13 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 				detail = text
 			}
 			field(&b, `,"detail":`, detail)
-			if s.focus_widget == "setup" {
-				field(&b, `,"why":`, r.why)
-				if it.note != "" && it.note != detail do field(&b, `,"note":`, it.note)
-				if r.kind == .Harness && it.where_ != "" && r.detect != .Agy do field(&b, `,"layout":`, core.INSTALL_LAYOUT_NAMES[it.layout])
-				if it.action != .None {
-					field(&b, `,"action":`, core.enum_wire_name(it.action))
-					if it.command != "" do field(&b, `,"command":`, it.command)
-					fmt.sbprintf(&b, `,"runnable":%v`, it.runnable)
-				}
+			field(&b, `,"why":`, r.why)
+			if it.note != "" && it.note != detail do field(&b, `,"note":`, it.note)
+			if r.kind == .Harness && it.where_ != "" && r.detect != .Agy do field(&b, `,"layout":`, core.INSTALL_LAYOUT_NAMES[it.layout])
+			if it.action != .None {
+				field(&b, `,"action":`, core.enum_wire_name(it.action))
+				if it.command != "" do field(&b, `,"command":`, it.command)
+				fmt.sbprintf(&b, `,"runnable":%v`, it.runnable)
 			}
 			strings.write_byte(&b, '}')
 		}
@@ -1788,6 +1786,17 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 			}
 		}
 		ui_bridge_result(b, id, job_sheet_result(b, id, o), serial)
+	case "agy_login_copy":
+		if b != ui_bridge_live || b.cfg.platform != "macos" || core.ui_focus_widget(state.focus_widget) != "settings" do return "not the local Settings window"
+		o, _ := args.(json.Object)
+		name := string(o["account"].(json.String) or_else "")
+		for a in core.agy_accounts() do if a.name == name && len(o) == 1 {
+			if win_os.set_clipboard == nil do return "clipboard unavailable"
+			clipboard_set(fmt.tprintf("/antigravity login %s", a.name))
+			toast_show("Command copied")
+			return ""
+		}
+		return "unknown account"
 	case "account_reveal":
 		if b != ui_bridge_live || b.cfg.platform != "macos" || (!core.settings_focus(state.focus_widget) && state.focus_widget != "shortcuts") do return "not the local Settings window"
 		o, _ := args.(json.Object)
@@ -1877,7 +1886,8 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 	case "setup_run", "setup_close":
 		// Only bundled native actions reach here. The local window supplies the
 		// command it projected; the core checks its own current plan again.
-		if b != ui_bridge_live || b.cfg.platform != "macos" || state.focus_widget != "setup" || !core.fs_user_here({kind = .UI}) do return "not the local setup sheet"
+		settings := id == "setup_run" && core.ui_focus_widget(state.focus_widget) == "settings"
+		if b != ui_bridge_live || b.cfg.platform != "macos" || (!settings && state.focus_widget != "setup") || !core.fs_user_here({kind = .UI}) do return "not the local setup sheet"
 		if core.harness_run_holds_sheet() do return "an install is running"
 		if id == "setup_close" {
 			client_internal(core.Harness_Install{dismiss = true})
@@ -1888,11 +1898,17 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		it := core.harness_item(item)
 		if it == nil || len(o) != 1 do return "no such item"
 		if !it.runnable || it.command == "" do return "not a runnable item"
-		client_internal(core.Harness_Install{item = item, command = it.command})
+		// Opening Setup can refresh the checklist. Preserve the exact validated
+		// command for the core's stale-click check; never borrow across the call.
+		command := strings.clone(it.command, context.temp_allocator)
+		if settings {
+			if result := ui_bridge_run(b, core.Setup_Sheet{open = true}); !result.ok do return result.error
+		}
+		client_internal(core.Harness_Install{item = item, command = command})
 	case "setup_copy", "setup_refresh":
 		// A bundled local click only. The preview is a stale-click guard, never
 		// clipboard input or a command to execute. Harness_Install stays internal.
-		if b.cfg.platform != "macos" || state.focus_widget != "setup" do return "not the local setup sheet"
+		if b.cfg.platform != "macos" || (state.focus_widget != "setup" && core.ui_focus_widget(state.focus_widget) != "settings") do return "not the local setup sheet"
 		if core.harness_run_holds_sheet() do return "an install is running"
 		core.harness_checklist_refresh(passive = true)
 		ui_bridge_window_gen += 1
@@ -2132,6 +2148,27 @@ ui_bridge_settings_files :: proc(b: ^UI_Host_Bridge, o: json.Object) -> core.Res
 	for r in core.settings_file_rows() do if !core.settings_setting_row(r.path) do append(&rows, r)
 	if dir := core.settings_project_pi(cwd); dir != "" {
 		append(&rows, core.Settings_File_Row{group = "project", label = ".pi", path = dir, kind = .Folder, exists = true})
+	}
+	// A harness link narrows this same allowlist, including folder paging
+	// and subsequent opens. Resolve account labels exactly, never as paths.
+	if "group" in o || "account" in o {
+		group := string(o["group"].(json.String) or_else "")
+		if group != "pi" && group != "claude" && group != "codex" do return core.fail("Unknown harness file group.")
+		if query != "" do return core.fail("Choose a harness or search files, not both.")
+		all := !("account" in o)
+		if !all {
+			account := string(o["account"].(json.String) or_else "")
+			if group == "pi" || account == "" do return core.fail("Unknown account.")
+			accounts := core.claude_accounts(group == "claude" ? .Claude : .Codex)
+			known := false
+			for a in accounts do if a.label == account {known = true; break}
+			if !known do return core.fail("Unknown account.")
+			if len(accounts) > 1 do group = fmt.tprintf("%s:%s", group, account)
+		}
+		prefix := fmt.tprintf("%s:", group)
+		filtered := make([dynamic]core.Settings_File_Row, context.temp_allocator)
+		for r in rows do if r.group == group || all && strings.has_prefix(r.group, prefix) do append(&filtered, r)
+		rows = filtered
 	}
 	files := make([dynamic]core.Settings_File_Row, context.temp_allocator)
 	folder := ""

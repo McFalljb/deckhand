@@ -134,8 +134,28 @@ local function accounts(p, st)
 	return ui.scroll{key = "profiles", max_min_h = 320, gap = 12, table.unpack(rows)}
 end
 
-local function view(p, st, compact)
-	if compact and p.web then
+local function view(p, st, ctx)
+	local compact = ctx.profile == "compact"
+	local harness = ctx.placement:match("^harness:(%w+)$")
+	if harness then
+		local rows = {}
+		if p.web then
+			local update = false
+			for _, h in ipairs(p.settings.harnesses or {}) do if h.id == harness then update = h.installed end end
+			rows[1] = k.feedback{key = "here", kind = "mac", label = "Manage installation", host = p.host}
+			rows[2] = k.toolbar{key = "actions", label = "Installation",
+				k.button{key = "copy", label = "Copy command", disabled = true},
+				k.button{key = "run", label = update and "Update" or "Install", disabled = true}}
+		else
+			for _, a in ipairs(p.agents) do if a.harness == harness then
+				rows[#rows + 1] = item(a, p.run.status == "running")
+			end end
+		end
+		rows[#rows + 1] = k.button{key = "refresh", label = "Check again", disabled = p.web or p.run.status == "running",
+			on_press = not p.web and {kind = "native", action = "setup_refresh"} or nil}
+		return ui.column{key = "checklist", gap = 8, table.unpack(rows)}
+	end
+	if compact and p.web and ctx.placement ~= "preview" then
 		return ui.column{key = "setup", pad = 12, gap = 8,
 			ui.text{key = "host", "Continue Setup at your Mac · " .. p.host, wrap = true}}
 	end
@@ -257,8 +277,7 @@ return ui.component{
 			picks = picks, error = (r.seq or 0) > opened and r.command == "setup_done" and not r.ok and r.error or nil,
 			folders = folders, agents = s.agents or {}, run = s.run or {}, home = s.home_dir or "", suggested = s.suggested or "", why = s.why or "", web = web}
 	end,
-	render = function(p, st) return view(p, st) end,
-	compact = function(p, st) return view(p, st, true) end,
+	render = view, compact = view,
 	intents = {
 		terminal = function(st, a) st.terminal = a.id end,
 		expand = function(st, a) st.expanded = st.expanded ~= a.id and a.id or nil end,

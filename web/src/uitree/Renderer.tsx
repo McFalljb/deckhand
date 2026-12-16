@@ -349,9 +349,25 @@ function usePopupInput(env: { current: RenderEnv }) {
 // A dialog resets the surrounding focus group, just as in the native tree.
 // While a bundled modal is open, even a previously focused row behind it
 // must not receive Enter/Space. Leave the host's protected controls alone.
-function DialogLayer(props: { modal: boolean; trusted: boolean; children: ComponentChildren }) {
+function DialogLayer(props: { settings: boolean; modal: boolean; trusted: boolean; children: ComponentChildren }) {
   const ref = useRef<HTMLDivElement>(null);
   const blocked = useRef<HTMLElement[]>([]);
+  // Compact Settings swaps the contents of one modal. The opener is removed,
+  // so keep its key rather than trying to focus a detached DOM element.
+  const subpage = useRef("");
+  useLayoutEffect(() => {
+    if (!props.settings) return;
+    const layer = ref.current!;
+    const trigger = menuTrigger.get(layer.closest(".uit-root")!);
+    const key = trigger?.getAttribute("data-uit-key");
+    if (!subpage.current && key?.startsWith("sub:") && !layer.contains(trigger!)) {
+      subpage.current = key;
+      layer.querySelectorAll<HTMLElement>('[data-uit-key="back"]')[0]?.focus();
+    } else if (subpage.current) {
+      const row = Array.from(layer.querySelectorAll<HTMLElement>('[data-ui-trusted="1"]')).find((el) => el.getAttribute("data-uit-key") === subpage.current);
+      if (row) { subpage.current = ""; row.focus(); }
+    }
+  });
   // Every element beside the dialog's branch, up to its focus group, including ones the group
   // renders while the dialog is open (a row that appears behind it): run after each render.
   const block = () => {
@@ -1111,7 +1127,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       const first = env.tree.nodes.get(n.children[0]);
       const header = dismiss && !n.text && first?.kind === "row" && first.layout.w.kind === "fit" ? content.shift() : null;
       return (
-        <DialogLayer modal={modal} trusted={trusted}>
+        <DialogLayer modal={modal} trusted={trusted} settings={trusted && n.key === "deckhand.settings" && env.tree.profile === "compact"}>
           <div
             {...attrs}
             tabIndex={attrs.tabIndex ?? -1}

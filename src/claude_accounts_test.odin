@@ -325,6 +325,59 @@ settings_account_reveal :: proc(t: ^testing.T) {
 	}
 }
 
+// Filtering uses the account identity, not a text search: Work and Workshop
+// have overlapping names. Neither a bogus group nor a path broadens the list.
+@(test)
+settings_harness_files :: proc(t: ^testing.T) {
+	env, alloc := ca_begin(t)
+	context.allocator = alloc
+	b: UI_Host_Bridge
+	b.cfg.platform = "macos"
+	b.pending = make([dynamic]UI_Bridge_Event)
+	defer delete(b.pending)
+	defer delete(b.result_json)
+	old, focus, clip := ui_bridge_live, state.focus_widget, win_os.set_clipboard
+	defer ui_bridge_live, state.focus_widget, win_os.set_clipboard = old, focus, clip
+	ui_bridge_live, state.focus_widget = &b, "settings"
+	for name in ([]string{"Work", "Workshop"}) {
+		dir := ca_mkdir(env.home, name)
+		ca_config(dir, false)
+		r := core.run_command(core.Add_Claude_Account{harness = .Claude, dir = dir, label = name}, CA_UI)
+		if !testing.expect(t, r.ok, r.error) do return
+	}
+	args := make(json.Object, context.temp_allocator)
+	args["group"] = json.String("claude")
+	testing.expect_value(t, ui_bridge_native(&b, "settings_files", args), "")
+	list := b.result_json
+	testing.expect(t, strings.contains(list, "/Work/") && strings.contains(list, "/Workshop/"), "both accounts")
+	testing.expect(t, !strings.contains(list, "Codex") && !strings.contains(list, "pi (global)"), "no unrelated groups")
+	args["account"] = json.String("Work")
+	testing.expect_value(t, ui_bridge_native(&b, "settings_files", args), "")
+	one := b.result_json
+	testing.expect(t, strings.contains(one, "/Work/") && !strings.contains(one, "/Workshop/"), "one exact account")
+	for invalid in ([]string{"unknown", env.home}) {
+		args["account"] = json.String(invalid)
+		ui_bridge_native(&b, "settings_files", args)
+		testing.expect_value(t, core.json_path(b.result_json, "ok"), "false")
+	}
+	delete_key(&args, "account")
+	args["group"] = json.String("other")
+	ui_bridge_native(&b, "settings_files", args)
+	testing.expect_value(t, core.json_path(b.result_json, "ok"), "false")
+	delete_key(&args, "group")
+	@(static) copied: string
+	win_os.set_clipboard = proc(s: string) {copied = strings.clone(s, context.temp_allocator)}
+	args["account"] = json.String("default")
+	testing.expect_value(t, ui_bridge_native(&b, "agy_login_copy", args), "")
+	testing.expect_value(t, copied, "/antigravity login default")
+	args["account"] = json.String("not-a-profile")
+	testing.expect(t, ui_bridge_native(&b, "agy_login_copy", args) != "")
+	b.cfg.platform = "web"
+	args["account"] = json.String("default")
+	testing.expect(t, ui_bridge_native(&b, "agy_login_copy", args) != "")
+	testing.expect(t, ui_bridge_native(&b, "settings_files", args) != "")
+}
+
 // ---- 3. Start env, stickiness, resume immutability, removed refusal & legacy unstamped ----
 
 @(test)

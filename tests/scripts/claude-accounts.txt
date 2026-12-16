@@ -10,6 +10,20 @@ wait 200
 shot claude-accounts/rows-light
 ui_command {"type":"set_appearance","mode":"dark"}
 wait 100
+# The harness deep link lands on its own Accounts section. A project choice
+# must round-trip through the effective launch view before the picker opens.
+ui_command {"type":"set_focus","widget":"settings:claude_accounts"}
+eventually
+assert_node header/breadcrumb Settings / Claude Code
+assert_node account:claude:Work/head/title/name Work
+ui_command {"type":"set_project_harness","project_id":$project,"harness":"claude","field":"account","value":"Work"}
+assert_result ok true
+eventually
+assert_node project:$project/values/account/value Work
+assert_node project:$project/values/account/source This project
+clicknode footer/done
+eventually
+assert_state focus.kind terminal
 # Projects → New session: Claude Code offers both accounts, independent of the history rows.
 clicknode open:projects
 eventually

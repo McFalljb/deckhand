@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from fixtures import CODE, DESKTOP, IDE, KEY, MARKDOWN, PHONE, THEMES, TRANSCRIPT, scenario
+from fixtures import CODE, DESKTOP, HARNESSES, IDE, KEY, MARKDOWN, PHONE, THEMES, TRANSCRIPT, scenario
 
 HERE = Path(__file__).resolve().parent
 REPORT = Path.home() / "Documents/Deckhand-UX-Review/polish-report"
@@ -28,7 +28,8 @@ def matrix(platform):
                 sizes = {"native": ["1440x900"], "web": ["1440x900", "1024x700"], "phone": ["390x844", "844x390"]}[
                     platform
                 ]
-                if platform == "native" and name in ("settings-tools", "settings-instructions", "project-tools", "project-settings"):
+                if platform == "native" and (name in ("settings-tools", "settings-instructions", "project-tools", "project-settings", "settings-harnesses", "settings-crew-detail")
+                                             or name.removeprefix("settings-") in HARNESSES):
                     sizes.append("1024x700")
                 if name in IDE:
                     # Native Settings stops at Large; proof tests drive exact font scales.
@@ -272,7 +273,7 @@ def native(dir, rows):
                     prefix = {"outline": "doc_bar/", "select_all": "project_header/"}
                     lines.append("clicknode " + prefix.get(event, "") + event)
                 continue
-            if event.startswith("sub:"):
+            if event.startswith("sub:") and event[4:] not in HARNESSES:
                 page = event[4:]
                 lines += ["clicknode nav/header/search", "type " + page, "clicknode goto:" + page]
                 continue
@@ -287,10 +288,17 @@ def native(dir, rows):
             lines.append("key u alt cmd")
         if name == "answer":
             lines += ["eventually", "assert_drawn Guest checkout"]
-        if name in IDE and size != "1440x900":
+        harness = name.removeprefix("settings-")
+        if harness in HARNESSES:
+            lines += ["eventually", "assert_in_window setting:" + harness + "_status"]
+        if name == "settings-crew-detail":
+            lines += ["eventually", "assert_node detail/name Reviewer"]
+        if (name in IDE or harness in HARNESSES or name == "settings-crew-detail") and size != "1440x900":
             # Present at full size first: the Mac may cache a previous small
             # window's contents when it is fully occluded between shots.
             lines += ["toast_clear", "resize 1440 900", "wait 120", "resize " + size.replace("x", " ")]
+        if harness in HARNESSES or name == "settings-crew-detail":
+            lines += ["wait 250"]
         lines += ["toast_clear", "wait 90", f"shot {dir.name}/{i}", "wait 1"]
         if name == "ide-split":
             lines += ['ui_command {"type":"close_pane","pane":$last}', "assert_result ok true"]

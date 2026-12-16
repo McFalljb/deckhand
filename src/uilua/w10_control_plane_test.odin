@@ -345,6 +345,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	SECTIONS := [?]string{"appearance", "inspector", "notifications", "browser", "harnesses", "instructions", "tools", "atlas", "jobs", "machines", "safety"}
 	SUBPAGES := [?][2]string{
 		{"appearance", "updates"}, {"appearance", "keyboard"}, {"appearance", "edit_ui"}, {"harnesses", "templates"},
+		{"harnesses", "pi"}, {"harnesses", "claude"}, {"harnesses", "codex"}, {"harnesses", "agy"}, {"harnesses", "copilot"},
 		{"harnesses", "overlays"}, {"atlas", "learning"}, {"machines", "web"}, {"safety", "agent_access"},
 		{"safety", "confirmations"}, {"safety", "mods"},
 	}
@@ -398,7 +399,10 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 			id := pair[1]
 			if !press(t, &h, D, find_in(tr, "content", fmt.tprintf("sub:%s", id)), id) do continue
 			testing.expect_value(t, uiir.uiir_check(tr), "")
-			for key, n in placed(tr) do seen[key] += n
+			for key, n in placed(tr) {
+				if sid == "harnesses" do testing.expectf(t, strings.has_prefix(key, fmt.tprintf("%s_", id)), "%s belongs only on its own page, not %s", key, id)
+				seen[key] += n
+			}
 			switch id {
 			case "agent_access", "edit_ui", "templates", "policies", "overlays": testing.expectf(t, first_key(tr, id) != 0, "%s places its component", id)
 			}

@@ -148,8 +148,9 @@ local function body(p, st, ctx)
 	local project = p.project and p.project.id or 0
 	local label = p.project and p.project.label or ""
 	local embedded = ctx.placement:match("^project:(.*)")
-	local target = st.harness or (embedded and embedded ~= "" and embedded) or (p.project or {}).harness or "pi"
-	local plan, files, modes, choices, native, unsupported = p.plans[1], {shared = p.shared}, {}, {}, {}, {}
+	local single = ctx.placement:match("^harness:(%w+)$")
+	local target = single or st.harness or ctx.placement:match("^instructions:(%w+)$") or (embedded and embedded ~= "" and embedded) or (p.project or {}).harness or "pi"
+	local plan, files, modes, choices, native, unsupported = not single and p.plans[1], {shared = p.shared}, {}, {}, {}, {}
 	for _, f in ipairs(p.project_files) do files[f.name == "AGENTS.md" and "project" or f.name] = f end
 	for _, x in ipairs(p.plans) do
 		if x.harness == target then plan = x end
@@ -166,7 +167,7 @@ local function body(p, st, ctx)
 	if st.editing and not (st.pending and p.finished and p.finished.seq == st.pending.seq and p.finished.doc == st.pending.doc) then
 		return editor(p, st, files[st.editing.key], compact)
 	end
-	local harness = plan and plan.harness or "pi"
+	local harness = plan and plan.harness or single or "pi"
 	local name = HARNESSES[harness] or harness
 	local for_project = label ~= "" and " in " .. label or ""
 	local mode = plan and plan.mode or "inherit"
@@ -175,7 +176,7 @@ local function body(p, st, ctx)
 		local title = HARNESSES[id] or id
 		choices[#choices + 1] = k.menu_item{key = "harness:" .. id, label = title, selected = id == harness,
 			on_press = ui.intent("harness", {id = id, project = project, fetch = p.can_preview})}
-		if not embedded and HARNESSES[id] then
+		if not embedded and HARNESSES[id] and (not single or id == single) then
 			local key, f = "file:" .. id, files["file:" .. id] or {}
 			local filename = (f.name or "") ~= "" and f.name or (id == "claude" and "CLAUDE" or id) .. ".md"
 			local current, buttons = x.mode or "inherit", {}
@@ -192,6 +193,7 @@ local function body(p, st, ctx)
 						ui.text{key = "filename", filename .. (current == "inherit" and " (not sent)" or ""), tone = "secondary", wrap = true},
 						k.button{key = "edit", label = f.present and "Edit" or "Create", intent = "quiet", dense = true, disabled = path == "",
 							on_press = path ~= "" and ui.intent("edit", {key = key, path = path, scope = title, doc = f.doc or 0, dirty = f.dirty, seq = p.seq}) or nil}}},
+				single and path ~= "" and ui.text{key = "path", path:gsub("^/Users/[^/]+/", "~/"), w = "grow", tone = "secondary", elide = "middle"},
 				current == "replace" and (not f.present or f.bytes == 0) and ui.text{key = "warning", title .. " gets no shared rules while " .. filename .. " is empty.", tone = "waiting", wrap = true})
 		end
 	end
@@ -214,22 +216,25 @@ local function body(p, st, ctx)
 	end
 	local why = (plan and plan.reason or ""):gsub("^the last apply failed: ", "Couldn’t write the plan: ")
 		:gsub("^the plan changed since it was applied$", "The plan has changed since it was written.")
-	local expanded = not embedded or st.expanded
+	local expanded = not (embedded or single) or st.expanded
 	local full = st.full and expanded
 	local function heading(key, text) return ui.text{key = key, text, weight = "semibold", wrap = true} end
 	return N(ui.column, {key = "instructions", gap = embedded and 6 or 8, role = "region", label = "Instructions"},
-		not embedded and ui.text{key = "intro", "Write shared rules once. Each harness and project can add its own.", tone = "secondary", wrap = true},
-		not p.local_user and not embedded and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true},
-		not embedded and heading("base", "1   Shared · every harness"),
-		not embedded and file_card(p, "shared", "Shared AGENTS.md", files.shared, "Library"),
-		#modes > 0 and heading("harnesses", "2   Each harness"),
+		single and not p.local_user and k.feedback{key = "here", kind = "mac", host = p.host, label = "Edit instructions"},
+		not embedded and not single and ui.text{key = "intro", "Write shared rules once. Each harness and project can add its own.", tone = "secondary", wrap = true},
+		not p.local_user and not embedded and not single and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true},
+		not embedded and not single and heading("base", "1   Shared · every harness"),
+		not embedded and not single and file_card(p, "shared", "Shared AGENTS.md", files.shared, "Library"),
+		not single and #modes > 0 and heading("harnesses", "2   Each harness"),
 		#modes > 0 and ui.column{key = "additions", gap = compact and 10 or 4, table.unpack(modes)},
+		single and k.button{key = "expand", label = "What " .. name .. " receives" .. for_project, intent = "quiet", icon = expanded and "chevron_down" or "chevron_right",
+			on_press = ui.intent("expand", {project = project, id = harness, fetch = p.can_preview})},
 		embedded and k.toolbar{key = "section", label = "Instructions",
 			ui.text{key = "title", "Instructions", w = "grow", weight = "semibold"},
 			k.button{key = "expand", label = expanded and "Hide preview" or "What " .. name .. " gets", intent = "quiet", on_press = ui.intent("expand", {project = project, id = harness, fetch = p.can_preview})}},
-		p.project and not embedded and heading("local", "3   This project · " .. label),
-		p.project and file_card(p, "project", "AGENTS.md", files.project or {}, label, embedded and "This project"),
-		p.project and files["CLAUDE.md"] and (not embedded or harness == "claude") and file_card(p, "CLAUDE.md", "CLAUDE.md", files["CLAUDE.md"], label, "Read by Claude Code itself"),
+		p.project and not embedded and not single and heading("local", "3   This project · " .. label),
+		p.project and not single and file_card(p, "project", "AGENTS.md", files.project or {}, label, embedded and "This project"),
+		p.project and not single and files["CLAUDE.md"] and (not embedded or harness == "claude") and file_card(p, "CLAUDE.md", "CLAUDE.md", files["CLAUDE.md"], label, "Read by Claude Code itself"),
 		embedded and k.toolbar{key = "global", label = "Library instructions",
 			ui.text{key = "summary", "Shared AGENTS.md · " .. name .. ": " .. (MODES[mode] or MODES.inherit), w = "grow", tone = "secondary", wrap = true},
 			k.button{key = "edit:agents_md", label = "Open in Settings", intent = "quiet", on_press = ui.intent("open", {project = project, fetch = p.can_preview})}},
@@ -237,7 +242,7 @@ local function body(p, st, ctx)
 		plan and expanded and N(k.card, {key = "effective", gap = 8},
 			k.toolbar{key = "head", label = "Instruction preview",
 				ui.text{key = "title", "What " .. name .. " will receive" .. for_project, weight = "semibold", w = "grow", wrap = true},
-				k.button{key = "pick-harness", label = name, icon = "chevron_down", on_press = ui.intent("pick")}},
+				not single and k.button{key = "pick-harness", label = name, icon = "chevron_down", on_press = ui.intent("pick")} or false},
 			st.picking and k.menu{key = "choose", label = "Harness", on_toggle = ui.intent("pick"), table.unpack(choices)},
 			N(ui.column, {key = "plan:" .. harness, gap = 6},
 				ui.column{key = "layers", gap = 4, role = "list", table.unpack(layers)},
@@ -250,12 +255,12 @@ local function body(p, st, ctx)
 					(plan.change_id or 0) > 0 and k.button{key = "undo", label = "Undo last write", intent = "quiet", disabled = not p.local_user, on_press = p.local_user and deck.act("ledger_undo", {change_id = plan.change_id}) or nil} or false}),
 			p.reply.command == "instruction_plan" and not p.reply.ok and k.feedback{key = "error", kind = "error", label = "Couldn’t load instructions", detail = p.reply.error},
 			full and preview and (preview ~= "" and ui.markdown{key = "text", src = preview} or ui.text{key = "empty-text", "No text sent by Deckhand.", tone = "secondary"})),
-		not embedded and #native > 0 and k.button{key = "found", label = "Found in harness files (" .. #native .. ")", intent = "quiet", icon = st.found and "chevron_down" or "chevron_right", on_press = ui.intent("found")},
-		not embedded and st.found and ui.column{key = "adoptions", gap = 8, table.unpack(native)},
-		not embedded and k.button{key = "more", label = "More", icon = "chevron_down", disabled = not p.local_user, on_press = ui.intent("more")},
-		not embedded and st.more and p.local_user and ui.text{key = "explain", "Save a copy of each harness’s plan. This doesn’t change the rules agents receive.", tone = "secondary", wrap = true},
-		not embedded and st.more and p.local_user and k.button{key = "apply", label = "Write plan files", disabled = not plan, on_press = deck.act("instruction_plan", {project_id = project, apply = true})},
-		#unsupported > 0 and not embedded and ui.text{key = "unsupported", "No instruction support: " .. table.concat(unsupported, ", "), tone = "secondary", wrap = true})
+		not embedded and not single and #native > 0 and k.button{key = "found", label = "Found in harness files (" .. #native .. ")", intent = "quiet", icon = st.found and "chevron_down" or "chevron_right", on_press = ui.intent("found")},
+		not embedded and not single and st.found and ui.column{key = "adoptions", gap = 8, table.unpack(native)},
+		not embedded and not single and k.button{key = "more", label = "More", icon = "chevron_down", disabled = not p.local_user, on_press = ui.intent("more")},
+		not embedded and not single and st.more and p.local_user and ui.text{key = "explain", "Save a copy of each harness’s plan. This doesn’t change the rules agents receive.", tone = "secondary", wrap = true},
+		not embedded and not single and st.more and p.local_user and k.button{key = "apply", label = "Write plan files", disabled = not plan, on_press = deck.act("instruction_plan", {project_id = project, apply = true})},
+		#unsupported > 0 and not embedded and not single and ui.text{key = "unsupported", "No instruction support: " .. table.concat(unsupported, ", "), tone = "secondary", wrap = true})
 end
 
 local function fetch(a)

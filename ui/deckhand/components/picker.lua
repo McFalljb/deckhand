@@ -132,8 +132,14 @@ local function launch(p, st, pr, n, compact)
 	local h, tabs, accounts, presets = harnesses[id], {}, {}, {}
 	local account, preset
 	local remembered = st.last and st.last.harness == id and st.last or {}
+	-- Display the projected choice without turning it into an explicit account:
+	-- the core must still resolve it (or refuse a missing project account).
+	local effective
+	for _, project in ipairs(h and h.projects or {}) do
+		if project.project_id == pr.id then effective = project.account; break end
+	end
 	for _, name in ipairs(h and h.accounts or {}) do
-		if name == (st.account or remembered.account) then account = name end
+		if name == (st.account or not effective and remembered.account) then account = name end
 	end
 	for _, key in ipairs(ORDER) do
 		if harnesses[key] and harnesses[key].installed then
@@ -143,7 +149,7 @@ local function launch(p, st, pr, n, compact)
 		end
 	end
 	for i, a in ipairs(h and h.accounts or {}) do
-		accounts[i] = k.button{key = "account:" .. i, label = a, intent = "quiet", selected = (account or h.chosen) == a, on_press = ui.intent("account", {name = a})}
+		accounts[i] = k.button{key = "account:" .. i, label = a, intent = "quiet", selected = (account or effective or h.chosen) == a, on_press = ui.intent("account", {name = a})}
 	end
 	for _, template in ipairs(p.templates) do
 		if not tab and not pr.remote and template.harness == id then

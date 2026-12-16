@@ -104,15 +104,15 @@ assert_tip Show Claude Code's settings files (Settings → Harnesses)
 clicknode status_actions/settings
 eventually
 assert_state focus.id settings
-# The warning deep-links to Harnesses with the Claude Code status promoted above pi.
-assert_node header/breadcrumb Settings / Harnesses
-assert_node setting:claude_status/head/title/label Claude Code
+# The warning deep-links to the Claude Code page.
+assert_node header/breadcrumb Settings / Claude Code
+assert_node control:claude_status/name Claude Code
 assert_drawn Claude Code
 assert_in_window setting:claude_status
 shot claude-feeds/hooks-settings
 hovernode rail/section:harnesses
 eventually
-assert_tip Harnesses & Accounts
+assert_tip Harnesses
 shot claude-feeds/nav-tip
 # File search is explicit; find Claude's settings.json where its hooks are.
 clicknode nav/header/search
@@ -121,11 +121,16 @@ eventually
 clicknode config-search
 eventually
 assert_drawn permissions, hooks, env, model (applied live)
-# Esc clears the search, then goes back to the tab, its bar still up
-key escape
-wait 200
+# Esc clears the search, backs out of the subpage, then returns to the tab.
 key escape
 eventually
+assert_node header/breadcrumb Settings / Claude Code
+key escape
+eventually
+assert_node header/breadcrumb Settings / Harnesses
+key escape
+eventually
+assert_state focus.kind terminal
 assert_drawn Deckhand's Claude Code hooks aren't running here
 clicknode status_actions/dismiss
 wait 300

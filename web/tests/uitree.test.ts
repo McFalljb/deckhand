@@ -1403,6 +1403,32 @@ test("context-clicking a tab replaces the + menu and Close tab works on the firs
   });
 });
 
+test("compact Settings: opening a harness and going back restores the row", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    let page = false;
+    const draw = async () => {
+      const m = groupTree();
+      m.profile = "compact";
+      m.nodes = [{ id: "0x1", k: "dialog", key: "deckhand.settings", fl: ["modal"], c: page ? ["0x4"] : ["0x2", "0x3"] },
+        ...(page ? [{ id: "0x4", k: "button", p: "0x1", key: "back", t: "‹ Harnesses", e: { press: 1 } }] :
+          [{ id: "0x2", k: "button", p: "0x1", key: "sub:pi", t: "pi", e: { press: 1 } },
+           { id: "0x3", k: "button", p: "0x1", key: "sub:claude", t: "Claude Code", e: { press: 1 } }])];
+      const tree = ok(b.decode(m) as any) as UiTree;
+      const dispatch = () => { page = !page; return true; };
+      b.render(b.h(b.UiTreeView, { tree, dispatch, surface: () => null }), root as any);
+      await flush();
+    };
+    await draw();
+    const row = root.all("uit-k-button")[1];
+    row.focus(); row.click(); await draw();
+    const back = root.one("uit-k-button")!;
+    assert.equal(root.ownerDocument.activeElement === back, true, "Back gets keyboard focus");
+    back.click(); await draw();
+    assert.equal(root.ownerDocument.activeElement === root.all("uit-k-button")[1], true, "return to Claude Code, not pi");
+  });
+});
+
 test("compact Tool library: closing the assignment sheet and detail restores each opener", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

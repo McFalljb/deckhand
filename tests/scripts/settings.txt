@@ -53,7 +53,14 @@ assert_drawn Where it applies
 # ---- a section from the rail: Harnesses, its summary of the agents and pi's extension switches
 clicknode rail/section:harnesses
 eventually
-assert_node content/harness-summary/title pi, Claude Code, Codex, Antigravity and Copilot
+assert_node content/harness-summary/title The coding agents Deckhand starts. Choose one to manage its accounts, defaults, instructions and tools.
+assert_node control:pi_status/name pi
+assert_node control:claude_status/name Claude Code
+assert_no_node setting:pi_ext_notes
+clicknode sub:pi
+eventually
+assert_node header/breadcrumb Settings / pi
+assert_node header/back ‹ Harnesses
 assert_node setting:pi_ext_notes/head/title/label Session-note reminder
 assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
@@ -97,7 +104,7 @@ assert_state settings.pi_extensions.notes false
 shot settings/search-dark
 clicknode jump:pi_ext_notes
 eventually
-assert_node header/breadcrumb Settings / Harnesses
+assert_node header/breadcrumb Settings / pi
 assert_drawn Session-note reminder
 clicknode nav/header/search
 type reminder

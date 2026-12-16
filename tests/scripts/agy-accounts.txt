@@ -22,7 +22,7 @@ eventually
 clicknode scan:agy
 eventually
 assert_node account:agy:default/head/title/name Default
-assert_node badge:agy:default Default
+assert_node badge:agy:default Used for new tabs
 assert_node account:agy:gemini/head/title/name Gemini
 assert_node account:agy:work/head/title/name Work
 assert_node account:agy:lab/head/title/name Lab
@@ -40,6 +40,8 @@ resize 1400 860
 wait 200
 assert_state antigravity_accounts.# 4
 # The folder form refuses HOME without changing the list.
+clicknode add-account
+eventually
 clicknode manual:agy
 eventually
 clicknode input:agy_dir
@@ -107,7 +109,7 @@ clicknode more:agy:work
 eventually
 clicknode default:agy:work
 eventually
-assert_node badge:agy:work Default
+assert_node badge:agy:work Used for new tabs
 assert_no_node badge:agy:default
 assert_state antigravity_accounts.0.name default
 assert_state antigravity_accounts.0.signed_in keychain

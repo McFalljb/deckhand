@@ -222,7 +222,10 @@ return ui.component{
 		local fw = st.focus_widget or ""
 		-- window.request outlives its overlay, including native Escape and Cmd-K.
 		-- The inactive component observes it without mounting any dialog controls.
-		local id = ((v.window or {}).request or {}).id or ""
+		local window = v.window or {}
+		local id = (window.request or {}).id or ""
+		local reply = window.last_result or {}
+		local code = reply.ok == false and (reply.data or {}).code
 		local target = id == "peek_next_needing_you" and "fleet" or
 			(id == "new_session_flags" or id:match("^new_%a+_tab_flags$")) and "picker"
 		local library = id == "new_chat" or id == "new_session" or id == "projects" or id == "rename_project"
@@ -233,7 +236,8 @@ return ui.component{
 		local global = tab == "docks" or tab == "inventory" or tab == "all_jobs"
 		local welcome = tab == "sessions" and cur == 0 and active == 0 and not open and fw ~= "atlas" and not st.home_open
 		return {
-			setup = not web or (v.window or {}).setup ~= nil,
+			setup = not web or window.setup ~= nil,
+			launch = (code == "project_account_unavailable" or code == "project_harness_unreadable") and reply.seq or nil,
 			overlay_rails = overlay_rails, inspect = fw == "inspector", sheet = overlay_rails and fw == "inspector" and not global and not welcome,
 			web = web, offline = offline, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = active, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
 			left_tab = tab, project = st.session_project or 0, workspace = st.workspace ~= nil, global = global,
@@ -293,6 +297,7 @@ return ui.component{
 			overlay(p),
 			p.sheet and ui.dialog{key = "inspector_sheet", label = "Inspector", placement = "end", modal = true, bg = "bg_overlay",
 				on_toggle = deck.act("set_focus", {widget = ""}), ui.slot("workspace.inspector", {key = "inspector", grow = 1})} or nil,
+			p.launch and ui.use("deckhand.harness", {key = "launch:" .. p.launch}) or nil,
 			approvals(p, true))
 	end,
 	compact = function(p, st, ctx)
@@ -310,6 +315,7 @@ return ui.component{
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p, true),
+			p.launch and ui.use("deckhand.harness", {key = "launch:" .. p.launch}) or nil,
 			approvals(p, true))
 	end,
 }

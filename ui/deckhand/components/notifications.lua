@@ -13,7 +13,9 @@ local function view(p, st, compact)
 		local place = (n.place or "") ~= "" and " · " .. n.place or ""
 		local action = destination and (tab and "Open tab" or "Open session") or not n.read and "Mark read" or nil
 		local detail = (n.read and "Read" or "Unread") .. (title ~= kind and " · " .. kind or "") .. place
-		if action then
+		if n.code == "project_account_unavailable" or n.code == "project_harness_unreadable" then
+			rows[#rows + 1] = ui.use("deckhand.harness", {key = "notice:" .. n.id})
+		elseif action then
 			rows[#rows + 1] = k.list_row{key = "n:" .. n.id, label = title, icon = ICON[n.kind] or "bell", secondary = detail,
 				status = ui.text{key = "action", action, tone = "accent"},
 				[4] = ui.tooltip{key = "tip", action .. ": " .. title},

@@ -253,7 +253,7 @@ doc_find_path :: proc(path: string) -> u64 {
 	return 0
 }
 
-// Only an attached browser gets the current revision's colours and outline.
+// Only an attached browser gets current colours and the last delivered outline.
 // The browser's own edits (no doc.patch echo) still produce a compact splice.
 @(test)
 doc_wire_browser_code :: proc(t: ^testing.T) {
@@ -297,7 +297,9 @@ doc_wire_browser_code :: proc(t: ^testing.T) {
 		outline := doc_syntax_outline(7)
 		testing.expect(t, len(outline) == 1 && outline[0].name == "hello" && outline[0].line == 2)
 		testing.expect(t, dw_edit(opened.doc_id, 0, {at = 12, del = 5, ins = "world"}, web).ok)
-		testing.expect_value(t, len(doc_syntax_outline(7)), 0)
+		outline = doc_syntax_outline(7)
+		testing.expect(t, len(outline) == 1 && outline[0].name == "hello", "last delivered outline until replaced")
+		testing.expect(t, read(&peer) == "", "no stale colours")
 		finish()
 		frame = read(&peer)
 		testing.expect(t, strings.contains(frame, `"rev":1`) && strings.contains(frame, `"base":0`) && strings.contains(frame, `"runs":[]`), frame)
@@ -305,25 +307,95 @@ doc_wire_browser_code :: proc(t: ^testing.T) {
 		testing.expect(t, len(outline) == 1 && outline[0].name == "world")
 		testing.expect(t, dw_edit(opened.doc_id, 1, {at = 0, ins = "# stale\n"}, web).ok)
 		doc_service_tick()
+		outline = doc_syntax_outline(7)
+		testing.expect(t, len(outline) == 1 && outline[0].name == "world", "keep outline during job")
 		testing.expect(t, dw_edit(opened.doc_id, 2, {at = 0, ins = "# newest\n"}, web).ok)
 		finish()
 		finish()
-		testing.expect(t, strings.contains(read(&peer), `"rev":3`) && read(&peer) == "")
+		frame = read(&peer)
+		testing.expect(t, strings.contains(frame, `"rev":3`) && strings.contains(frame, `"base":1`) && read(&peer) == "", frame)
 		// Oversize documents never enter the parser. A new open resets the base.
 		big := strings.repeat("#", DOC_SYNTAX_MAX + 1, context.temp_allocator)
 		testing.expect(t, dw_edit(opened.doc_id, 3, {at = 0, ins = big}, web).ok)
 		finish()
 		frame = read(&peer)
-		testing.expect(t, strings.contains(frame, `"off":true`) && len(frame) < 128, frame)
+		testing.expect(t, strings.contains(frame, `"off":true`) && strings.contains(frame, `"reason":"large"`) && len(frame) < 128, frame)
 		testing.expect(t, dw_edit(opened.doc_id, 4, {at = 0, del = len(big)}, web).ok)
 		finish()
 		frame = read(&peer)
 		testing.expect(t, strings.contains(frame, `"runs":[`) && !strings.contains(frame, `"base":`), frame)
 		testing.expect_value(t, len(doc_syntax_outline(7)), 1)
-		clear(&state.projects)
-		testing.expect_value(t, len(doc_syntax_outline(7)), 0)
-		testing.expect(t, dw_edit(opened.doc_id, 5, {at = 0, ins = "# hidden\n"}, Caller{kind = .Internal}).ok)
+		d := doc_find(Doc_Id(opened.doc_id))
+		// Reattach before delivery, including the same file in another pane.
+		doc_attach(d, doc_client_of(web), 7, true)
+		doc_service_tick()
+		testing.expect(t, doc_syntax_job != nil)
+		testing.expect(t, run_command(Doc_Open{path = path, tab_id = 8, attach = true, interactive = true}, web).ok)
+		finish()
+		finish()
+		frame = read(&peer)
+		testing.expect(t, strings.contains(frame, `"runs":[`) && !strings.contains(frame, `"base":`) && read(&peer) == "", frame)
+		for tab in ([]u64{7, 8}) do testing.expect_value(t, len(doc_syntax_outline(tab)), 1)
+		testing.expect_value(t, len(doc_syntax_outline(9)), 0)
+		fake.web = false
+		for hub in ([]bool{false, true}) {
+			fake.hub = hub
+			fake.serial += 1
+			finish()
+			testing.expect_value(t, len(doc_syntax_outline(7)), 0)
+			testing.expect_value(t, read(&peer), "")
+		}
+		fake.web, fake.hub = true, false
+		testing.expect(t, len(doc_syntax_outline(7)) == 0, "reconnect")
+		finish()
+		frame = read(&peer)
+		testing.expect(t, strings.contains(frame, `"runs":[`) && !strings.contains(frame, `"base":`), frame)
+
+		// Both are ready on the next tick. The edited first doc must yield a turn.
+		other := strings.concatenate({dir, "/other.py"}, context.temp_allocator)
+		prefix := strings.repeat("a", 159, context.temp_allocator)
+		tk_write(other, strings.concatenate({"# comment\rdef ", prefix, "é():\r    pass\r"}, context.temp_allocator))
+		doc_attach(d, doc_client_of(web), 7, true)
+		doc_service_tick()
+		r = run_command(Doc_Open{path = other, tab_id = 9, attach = true, interactive = true}, web)
+		second, ok2 := doc_open_reply_parse(r.data)
+		if !testing.expect(t, ok2) do return
+		testing.expect(t, dw_edit(opened.doc_id, 5, {at = 0, ins = "# moved\n"}, web).ok)
+		if doc_syntax_job != nil do thread.join(doc_syntax_job.worker)
+		doc_service_tick()
+		testing.expect(t, doc_syntax_job != nil && u64(doc_syntax_job.id) == second.doc_id, "second document's turn")
+		finish()
+		finish()
+		outline = doc_syntax_outline(9)
+		testing.expect(t, len(outline) == 1 && outline[0].line == 2 && outline[0].name == prefix, "lone CR and whole UTF-8 name")
+		testing.expect(t, read(&peer) != "" && read(&peer) != "" && read(&peer) == "", "one delivery per document")
+		other_doc := doc_find(Doc_Id(second.doc_id))
+		doc_attach(other_doc, doc_client_of(web), 9, true)
+		doc_service_tick()
+		testing.expect(t, doc_syntax_job != nil && doc_syntax_job.id == other_doc.id)
+		testing.expect(t, doc_detach(other_doc, doc_client_of(web), 9, false))
 		finish()
 		testing.expect_value(t, read(&peer), "")
+		testing.expect_value(t, len(doc_syntax_outline(9)), 0)
+
+		// A closed transport refuses the send; no new parse on the next tick.
+		transport: cw.Mem_Transport
+		fake.core_end, fake.win_end = cw.mem_open(&transport)
+		defer cw.mem_destroy(&transport)
+		cw.mem_close(fake.win_end)
+		fake.sock = nil
+		doc_attach(d, doc_client_of(web), 7, true)
+		finish()
+		testing.expect(t, doc_syntax_job == nil && d.code.rev == d.rev && len(d.code.tokens) == 0, "no retry after refused send")
+		fake.sock = &core_side
+		fake.serial += 1
+		finish()
+		testing.expect(t, read(&peer) != "" && len(doc_syntax_outline(7)) == 1)
+		clear(&state.projects)
+		testing.expect_value(t, len(doc_syntax_outline(7)), 0)
+		testing.expect(t, dw_edit(opened.doc_id, 6, {at = 0, ins = "# hidden\n"}, Caller{kind = .Internal}).ok)
+		finish()
+		testing.expect_value(t, read(&peer), "")
+		testing.expect(t, d.code.rev == d.rev, "refusal remembered for this revision")
 	}
 }

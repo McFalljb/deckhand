@@ -24,11 +24,16 @@ Doc_Syntax_Job :: struct {
 	prev, result: Doc_Syntax,
 	frame: string,
 	worker: ^thread.Thread,
+	large: bool,
+	reset: bool, // core only: doc_open/detach invalidated prev, not just this revision
 	cancel, done: bool, // atomic
 }
 
 @(private = "package")
 doc_syntax_job: ^Doc_Syntax_Job
+
+@(private = "file")
+doc_syntax_next: int
 
 @(private = "file")
 doc_syntax_free :: proc(code: ^Doc_Syntax) {
@@ -41,14 +46,23 @@ doc_syntax_free :: proc(code: ^Doc_Syntax) {
 
 // A new doc_open needs a full frame even if this browser already saw this rev.
 doc_syntax_reset :: proc(d: ^Doc) {
-	if j := doc_syntax_job; j != nil && j.id == d.id do sync.atomic_store(&j.cancel, true)
+	if j := doc_syntax_job; j != nil && j.id == d.id {
+		j.reset = true
+		sync.atomic_store(&j.cancel, true)
+	}
 	doc_syntax_free(&d.code)
 }
 
 @(private = "package")
 doc_syntax_attached :: proc(d: ^Doc, client: u64, tab: u64 = 0) -> bool {
-	for a in d.attachments do if a.client.kind == .Web && a.client.link_serial == client && a.interactive && (tab == 0 || tab == a.tab_id) do return true
-	return false
+	// A split can have several attached tabs but only one interactive bit.
+	interactive, attached := false, tab == 0
+	for a in d.attachments {
+		if a.client.kind != .Web || a.client.link_serial != client do continue
+		interactive ||= a.interactive
+		attached ||= a.tab_id == tab
+	}
+	return interactive && attached
 }
 
 // Borrowed by exactly one Lua view projection. No symbol names in State or events.
@@ -61,9 +75,12 @@ doc_syntax_outline :: proc(tab: u64) -> []Ui_Outline_Symbol {
 		for id in row.tabs do if id == tab do attached = true
 		if !attached do continue
 		d := doc_find(row.id)
-		if d == nil || d.code.client != client || d.code.link != window_link_serial() || d.code.rev != d.rev do continue
-		if !doc_syntax_attached(d, client, tab) do continue
-		if _, err := doc_path_for(d.key.path, caller); err == "" do return d.code.outline
+		if d == nil || !doc_syntax_attached(d, client, tab) do continue
+		// While reparsing, the worker owns the immutable last delivery.
+		code := &d.code
+		if j := doc_syntax_job; j != nil && j.id == d.id && !j.reset do code = &j.prev
+		if code.client != client || code.link != window_link_serial() || len(code.outline) == 0 do continue
+		if _, err := doc_path_for(d.key.path, caller); err == "" do return code.outline
 	}
 	return nil
 }
@@ -99,8 +116,10 @@ doc_syntax_frame :: proc(j: ^Doc_Syntax_Job) -> string {
 		}
 		delete(j.result.tokens)
 		j.result.tokens = nil
+		j.large = true
 	}
-	return strings.concatenate({strings.to_string(b)[:off], `,"off":true}`})
+	reason := j.large ? "large" : "unavailable"
+	return strings.concatenate({strings.to_string(b)[:off], `,"off":true,"reason":"`, reason, `"}`})
 }
 
 @(private = "file")
@@ -113,6 +132,10 @@ doc_syntax_worker :: proc(j: ^Doc_Syntax_Job) {
 		if platform.wake != nil do platform.wake()
 	}
 	if j.text != "" && !sync.atomic_load(&j.cancel) {
+		// Tree-sitter counts LF rows. Match the textarea on lone CRs too,
+		// in the worker's private copy without shifting byte offsets.
+		bytes := transmute([]u8)j.text
+		for ch, i in bytes do if ch == '\r' && (i+1 == len(bytes) || bytes[i+1] != '\n') do bytes[i] = '\n'
 		source := syntax.snapshot(j.text)
 		sx: syntax.Syntax
 		syntax.syntax_open(&sx, j.lang, &source, &j.cancel)
@@ -149,7 +172,8 @@ doc_syntax_tick :: proc(docs: []^Doc, shutdown := false) {
 	link := window_link_serial()
 	if j := doc_syntax_job; j != nil {
 		d := doc_find(j.id)
-		current := web && d != nil && j.result.client == client && j.result.link == link && j.result.rev == d.rev && doc_syntax_attached(d, client)
+		attached := web && d != nil && !j.reset && j.result.client == client && j.result.link == link && doc_syntax_attached(d, client)
+		current := attached && j.result.rev == d.rev
 		if !current do sync.atomic_store(&j.cancel, true)
 		if !shutdown && !sync.atomic_load(&j.done) do return
 		thread.join(j.worker)
@@ -157,8 +181,13 @@ doc_syntax_tick :: proc(docs: []^Doc, shutdown := false) {
 		if current && !sync.atomic_load(&j.cancel) {
 			if _, err := doc_path_for(d.key.path, caller); err == "" && window_link_send_doc(j.frame) {
 				d.code, j.result = j.result, {}
-				ui_sup.sent_version = ~state.version
+			} else {
+				d.code = {client = client, link = link, rev = d.rev}
 			}
+			ui_sup.sent_version = ~state.version
+		} else if attached && j.result.rev != d.rev {
+			// Still the same reader: its next splice uses the last delivery.
+			d.code, j.prev = j.prev, {}
 		}
 		doc_syntax_free(&j.prev)
 		doc_syntax_free(&j.result)
@@ -167,23 +196,29 @@ doc_syntax_tick :: proc(docs: []^Doc, shutdown := false) {
 		doc_syntax_job = nil
 	}
 	if !web do return
-	for d in docs {
+	for offset in 0 ..< len(docs) {
+		i := (doc_syntax_next + offset) % len(docs)
+		d := docs[i]
 		if !doc_syntax_attached(d, client) do continue
 		if d.code.client != client || d.code.link != link do doc_syntax_free(&d.code)
 		if d.code.client == client && d.code.rev == d.rev do continue
 		lang := syntax.language_for_path(d.key.path)
-		if lang == nil {
+		if _, err := doc_path_for(d.key.path, caller); lang == nil || err != "" {
+			doc_syntax_free(&d.code)
 			d.code = {client = client, link = link, rev = d.rev}
 			continue
 		}
-		if _, err := doc_path_for(d.key.path, caller); err != "" do continue
 		h := runtime.heap_allocator()
 		j := new_clone(Doc_Syntax_Job{id = d.id, lang = lang, prev = d.code, result = {client = client, link = link, rev = d.rev}}, h)
-		if tb_len(&d.buf) <= DOC_SYNTAX_MAX do j.text = tb_text(&d.buf, h)
+		j.large = tb_len(&d.buf) > DOC_SYNTAX_MAX
+		if !j.large do j.text = tb_text(&d.buf, h)
+		doc_syntax_next = i + 1
 		j.worker = thread.create_and_start_with_poly_data(j, doc_syntax_worker)
 		if j.worker == nil {
 			delete(j.text, h)
 			free(j, h)
+			doc_syntax_free(&d.code)
+			d.code = {client = client, link = link, rev = d.rev}
 			return
 		}
 		d.code, doc_syntax_job = {}, j

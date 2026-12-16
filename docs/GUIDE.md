@@ -3680,7 +3680,8 @@ and says so.
 Use **Jobs** in a project or **All jobs** in the Bridge (palette: "Show jobs"). Job notes
 live in `<main folder>/jobs/`. Choose **New job…** to open the [job sheet](#the-job-sheet).
 **Pause all jobs** / **Resume all jobs** affects the named host, including jobs outside your
-current filters. Other machines are unaffected. See **Settings › Job defaults** for limits.
+current filters. Other machines are unaffected. Hover over a shortened host name in the Jobs
+header to see the full name. See **Settings › Job defaults** for limits.
 
 **Other machines' jobs** run on their own machine, on its schedule, even while this Mac sleeps.
 They are listed after this Mac's, under each machine's name (greyed while it is not online, with its

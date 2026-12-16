@@ -204,7 +204,7 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
   useLayoutEffect(() => {
     const group = ref.current!;
     const key = group.getAttribute("data-uit-key");
-    if (group.getAttribute("data-ui-trusted") && (key === "palette" || key === "quick_open")) {
+    if (group.getAttribute("data-ui-trusted") && (key === "palette" || key === "quick_open" || key === "goto_symbol")) {
       navItems(group).find((el) => el.getAttribute("data-uit-key") === "query")?.focus({ preventScroll: true });
     }
   }, []);

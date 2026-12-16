@@ -594,6 +594,25 @@ test("collapsed Bridge and Files use only declared bundled session shortcuts, ou
   });
 });
 
+for (const profile of ["desktop", "compact"] as const) test(`Go to symbol works outside editor focus with a bundled editor (${profile})`, () => {
+  const { link, runs } = fakeLink();
+  const c = new UiTreeClient(link, { profile: () => profile, viewport: () => ({ w: 900, h: 600, scale: 1 }) });
+  c.start();
+  const m = groupTree();
+  m.profile = profile;
+  const key = (mac: boolean) => c.paletteKey({ key: "O", shiftKey: true, metaKey: mac, ctrlKey: !mac } as KeyboardEvent, mac);
+  link.emit(m);
+  assert.equal(key(true), false);
+  m.gen++;
+  Object.assign(m.nodes[7], { k: "surface", sf: { k: "editor", view: "0x7", vk: 1 } });
+  link.emit(m);
+  for (const mac of [true, false]) {
+    assert.ok(key(mac));
+    assert.deepEqual(runs.at(-1), { type: "set_focus", widget: "palette:goto_symbol" });
+  }
+  c.stop();
+});
+
 test("device palette actions use the bundled preset, never event arguments or another provider", () => {
   const { link, runs } = fakeLink();
   const seen: unknown[] = [];
@@ -603,13 +622,14 @@ test("device palette actions use the bundled preset, never event arguments or an
   const m = groupTree();
   m.actions = [{ id: "palette_device", args: { id: "find_in_file", tab: 12, doc: 9 }, kind: 2 }];
   m.actions.push({ id: "palette_device", args: { id: "goto_symbol", tab: 12, doc: 9, line: 4 }, kind: 2 });
-  m.nodes[6].e = { submit: 2 };
+  Object.assign(m.nodes[6], { t: "find", e: { submit: 2 } });
   m.providers.push({ id: "mod.x", trust: "mod" });
   m.nodes[2].e = { press: 1 };
   Object.assign(m.nodes[3], { e: { press: 1 }, pv: 1 });
   link.emit(m);
   assert.ok(c.dispatch("0x11", "press", { id: "text_reset" }));
   assert.ok(c.dispatch("0x12", "press"));
+  for (const value of ["findz", ""]) assert.equal(c.dispatch("0x21", "submit", { value }), false);
   assert.ok(c.dispatch("0x21", "submit", { value: "find", line: 99 }));
   assert.deepEqual(seen, [["find_in_file", 12, 9, undefined], ["goto_symbol", 12, 9, 4]]);
   assert.deepEqual(runs, []);
@@ -1224,6 +1244,19 @@ test("Quick switch gives its live query keyboard focus on opening", async () => 
     b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
     await flush();
     assert.equal(root.ownerDocument.activeElement?.getAttribute("data-uit-key"), "query");
+    const old = root.ownerDocument.activeElement!;
+    old.typeIn("symbol");
+    Object.assign(m.nodes[1], { key: "goto_symbol", id: "0x30" });
+    m.nodes[0].c[0] = "0x30";
+    for (const node of m.nodes.slice(2, 5)) node.p = "0x30";
+    m.nodes[1].c[0] = "0x31";
+    Object.assign(m.nodes[2], { id: "0x31", t: "" });
+    b.render(b.h(b.UiTreeView, { tree: ok(b.decode(m) as any), dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    assert.equal(root.ownerDocument.activeElement?.getAttribute("data-uit-key"), "query");
+    assert.equal(root.ownerDocument.activeElement?.value, "");
+    assert.notEqual(root.ownerDocument.activeElement, old);
+    b.fieldDrafts.clear();
   });
 });
 

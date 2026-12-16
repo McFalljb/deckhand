@@ -876,17 +876,37 @@ waveb_work_web :: proc(t: ^testing.T) {
 	host_update(&h)
 	work_expect(t, work_event(t, &h, "outline", "goto"), `"widget":"palette:goto_symbol"`)
 	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"editor"}]}`))
+	P :: "deckhand.palette"
+	assert(host_set_view(&h, "actions", `{"items":[{"id":"goto_symbol","title":"Go to symbol…","device":true,"enabled":true}]}`))
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"files","focus_widget":"palette"}`))
+	host_update(&h)
+	work_event(t, &h, P, "query", "change", `{"value":"symbol"}`)
+	work_expect(t, work_event(t, &h, P, "query", "submit", `{"value":"symbol"}`), `"widget":"palette:goto_symbol"`)
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"files","focus_widget":"palette","focus_target":"goto_symbol"}`))
 	host_update(&h)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		tree := &h.profiles[p].tree
 		field := work_node(tree, "deckhand.palette", "query")
+		testing.expect(t, work_node(tree, "goto_symbol", "query") != 0, "fresh query focus group")
+		testing.expect_value(t, uiir.str_get(tree, tree.nodes[field].text), "")
 		if !testing.expect(t, field != 0 && tree.nodes[field].events[.Submit] != 0, "Enter jumps to the first symbol") do continue
 		action := tree.actions[tree.nodes[field].events[.Submit]]
 		testing.expect_value(t, uiir.str_get(tree, action.id), "palette_device")
 		args := uiir.str_get(tree, action.args_json)
 		testing.expectf(t, strings.contains(args, `"line":1`) && strings.contains(args, `"tab":7`) && strings.contains(args, `"id":"goto_symbol"`), "%s", args)
 	}
+	work_event(t, &h, P, "query", "change", `{"value":"ent"}`)
+	for stale in ([]string{`{"value":"xyz"}`, `{"value":""}`}) do testing.expect_value(t, work_event(t, &h, P, "query", "submit", stale), "")
+	work_expect(t, work_event(t, &h, P, "query", "submit", `{"value":"ent"}`), `"widget":""`)
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, P, "query")].text), "")
+	work_event(t, &h, P, "query", "change", `{"value":"ent"}`)
+	work_expect(t, work_event(t, &h, P, "symbol:1"), `"widget":""`)
+	work_event(t, &h, P, "query", "change", `{"value":"zzz"}`)
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "empty", "message")].text), "No matching results")
+	work_event(t, &h, P, "query", "change", `{"value":""}`)
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"@abc","outline_symbols":[]}`))
+	host_update(&h)
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "empty", "message")].text), "No symbols")
 }
 
 @(test)

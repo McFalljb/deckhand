@@ -336,7 +336,7 @@ local function results(p, st, limit)
 				if a.device and a.id == "files_refresh" then
 					act = {kind = "native", action = "files_refresh"}
 				elseif a.device and a.id == "goto_symbol" then
-					act = {symbols = true}
+					act = deck.act("set_focus", {widget = "palette:goto_symbol"})
 				elseif a.device then
 					act = {device = a.id, tab = p.active, doc = p.doc}
 				elseif command then
@@ -368,7 +368,6 @@ end
 local function run(r)
 	if not r.act then return ui.intent("form", {key = r.key, label = r.label}) end
 	if r.act.launch then return ui.intent("launch", r.act) end
-	if r.act.symbols then return ui.intent("symbols") end
 	if r.act.device then return ui.intent("palette_device", {id = r.act.device, tab = r.act.tab, doc = r.act.doc, line = r.act.line}) end
 	if r.act.action == "browser_find" and r.act.kind ~= "native" then return ui.intent("form", {key = r.key, tab = r.act.args.tab_id}) end
 	local remember = stable(r.identity) and r.identity or nil
@@ -391,8 +390,9 @@ local function view(p, st, compact)
 	end
 	local rows, first = {}, nil
 	local found, total = results(p, st, (st.page or 1) * PAGE)
-	local searching = p.quick.query == st.query and not p.quick.done
-	if p.web and st.root == p.root and st.after then searching = (p.reply.seq or 0) <= st.after end
+	local symbols = p.symbols_only or st.query:sub(1, 1) == "@"
+	local searching = not symbols and p.quick.query == st.query and not p.quick.done
+	if not symbols and p.web and st.root == p.root and st.after then searching = (p.reply.seq or 0) <= st.after end
 	local pages = math.max(1, math.ceil(total / PAGE))
 	local page = math.min(st.page or 1, pages)
 	for i = (page - 1) * PAGE + 1, math.min(#found, page * PAGE) do
@@ -413,12 +413,12 @@ local function view(p, st, compact)
 			ui.text{key = "type", session and (r.disabled and "Missing" or r.act.action == "open_session" and "Resume" or "Open") or r.group, tone = "secondary"},
 			(r.key == "quick:folder" or r.key == "action:open_folder") and ui.tooltip{key = "tip", "Open a project or folder in the IDE"} or false}
 	end
-	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 8, role = "region",
+	local group = ui.focus_group{key = p.symbols_only and "goto_symbol" or p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 8, role = "region",
 		ui.field{key = "query", label = p.symbols_only and "Go to symbol" or p.files_only and "Search files" or "Quick switch", icon = "search", value = st.query, placeholder = p.symbols_only and "Filter symbols" or p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", min_h = 32, bg = "bg_field", border = "line_strong",
 			on_change = ui.intent("query", {find = p.find, root = p.web and not p.symbols_only and p.root or nil, seq = p.reply.seq, web_result = p.web and p.root and "find_files" or nil}), on_submit = first and run(first) or nil,
 			on_toggle = p.web and ui.intent("close") or nil},
 		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 288 or 360, gap = 1, table.unpack(rows)}
-			or k.feedback{key = "empty", kind = searching and "loading" or "no_matches", label = searching and "Searching project files…" or "No matching results",
+			or k.feedback{key = "empty", kind = searching and "loading" or "no_matches", label = searching and "Searching project files…" or symbols and #p.symbols == 0 and "No symbols" or "No matching results",
 				action = not searching and st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = "", find = p.find, root = p.web and not p.symbols_only and p.root or nil})} or false},
 		pages > 1 and k.toolbar{key = "pages", label = "Result pages",
 			k.button{key = "prev", label = "Previous", dense = true, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
@@ -428,6 +428,9 @@ local function view(p, st, compact)
 		not compact and ui.separator{key = "line"} or false,
 		ui.text{key = "hint", compact and (searching and "Searching…" or "Tap a result to open it.") or searching and "↑ ↓ Navigate   ↵ Open   Esc Close   ·   Searching…" or "↑ ↓ Navigate   ↵ Open   Esc Close", tone = "secondary"},
 	}
+	-- The host replaces the component root's key with its placement ID.
+	-- Keep the browser focus group below it so changing modes remounts the field.
+	return p.web and ui.column{key = "panel", w = compact and "grow" or 498, group} or group
 end
 
 return ui.component{
@@ -493,8 +496,11 @@ return ui.component{
 		close = function() deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end,
 		page = function(st, a) st.page = a.index end,
 		form = function(st, a) st.form, st.label, st.query, st.browser = a.key, a.label, "", a.tab end,
-		symbols = function(st) st.query, st.page = "@", nil end,
-		palette_device = function() deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end,
+		palette_device = function(st, a)
+			if a.value and a.value ~= st.query then return end
+			st.query, st.page, st.root, st.after = "", nil, nil, nil
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+		end,
 		browser_find = function(st, a)
 			if not st.browser or (a.value or "") == "" then return end
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))

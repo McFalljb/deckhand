@@ -1472,13 +1472,19 @@ export class UiTreeClient {
   // palette uses displayed slots, including disabled rows.
   paletteKey(e: KeyboardEvent, mac: boolean): boolean {
     const t = this.tree;
-    if (!t || t.profile !== "desktop" || !this.controlled || !this.link.up || e.isComposing) return false;
+    if (!t || !this.controlled || !this.link.up || e.isComposing) return false;
     if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return false;
     if (e.ctrlKey && (e.target as Element | null)?.closest?.(".term-host")) return false;
     // AltGr can look like Ctrl+Alt. Even without an AltGraph flag, never
     // reinterpret a composed character (e.g. ą or @) as a physical key.
     if (!mac && e.altKey && e.getModifierState?.("AltGraph")) return false;
     const key = (mac || !e.altKey) && /^Digit[1-9]$/.test(e.code) ? e.code.slice(-1) : e.key.toLowerCase();
+    if (key === "o" && e.shiftKey && !e.altKey) {
+      if (!preorder(t).some((n) => n.surface.kind === "editor" && !(n.flags & FLAG.hidden) && t.providers[n.provider]?.trust === "bundled")) return false;
+      if (!e.repeat) void this.link.run({ type: "set_focus", widget: "palette:goto_symbol" });
+      return true;
+    }
+    if (t.profile !== "desktop") return false;
     if (!mac && /^[1-9]$/.test(key) && !(e.target as Element | null)?.closest?.(".uit-root")) return false;
     if (key === "n" && e.shiftKey && !e.altKey) {
       if (!e.repeat) void this.link.run({ type: "set_focus", widget: "picker:new_session" });
@@ -1493,7 +1499,7 @@ export class UiTreeClient {
     if (!attention && (e.shiftKey || !(e.altKey ? /^[1-6]$/ : /^[knp1-9]$/).test(key))) return false;
     const bundled = (n: UiNode) => t.providers[n.provider]?.trust === "bundled";
     const nodes = preorder(t);
-    const group = nodes.find((n) => n.kind === "focus_group" && (n.key === "palette" || n.key === "quick_open" || n.key === "new_menu") && bundled(n));
+    const group = nodes.find((n) => n.kind === "focus_group" && (n.key === "palette" || n.key === "quick_open" || n.key === "goto_symbol" || n.key === "new_menu") && bundled(n));
     if (key === "n") {
       if (!e.repeat) void this.link.run({ type: "set_focus", widget: group?.key === "new_menu" ? "" : "picker:new" });
       return true;
@@ -1556,10 +1562,13 @@ export class UiTreeClient {
     if (a.kind === ACTION_KIND.core) {
       return this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, provider: provider.id, component: n.component, action: a.id, args });
     }
+    const device = provider.trust === "bundled" && a.kind === ACTION_KIND.intent && a.id === "palette_device";
+    // Enter can overtake the tree patch for a live query. Never jump to its old first row.
+    if (device && event === "submit" && args.value !== n.text) return false;
     const sent = this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, args });
     // The intent closes Quick switch. Only the bundled row can also address
     // this browser's own buffer, and only with its preset (not event data).
-    if (sent && provider.trust === "bundled" && a.kind === ACTION_KIND.intent && a.id === "palette_device") {
+    if (sent && device) {
       const { id, tab, doc, line } = JSON.parse(a.args || "{}") ?? {};
       if (typeof id === "string" && Number.isSafeInteger(tab) && Number.isSafeInteger(doc)) this.opts.paletteDevice?.(id, tab, doc, line);
     }

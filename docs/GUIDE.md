@@ -663,7 +663,7 @@ closing the session you're working in.
 - **Needs you** shows one list of your open sessions grouped as **Needs you**, **Finished**,
   **Working** and **Idle**.
 - **Sort** chooses the order of sessions: **Recent**, **Name**, **Created** and **Needs you
-  first**.
+  first**. By default, **Active** lists open sessions most recent first.
 - **Hidden** also lists the sessions you hid. A session that needs you shows either way.
 - **…** opens the menu of the session on screen.
 

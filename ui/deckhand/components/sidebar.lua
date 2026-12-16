@@ -165,7 +165,7 @@ local function groups(p, list, kids)
 	for _, s in ipairs(p.grouped and p.sort == "recent" and list or sorted(list, p.sort)) do
 		local g = p.group_of[s.project or 0] or {key = "chats", label = "Chats"}
 		if not p.grouped then
-			g = g.dock and {key = "docks", label = "Dry Docks"} or {key = "recent", label = SORT_LABEL[p.sort] or "Recent"}
+			g = g.dock and {key = "docks", label = "Dry Docks"} or {key = "recent", label = p.sort ~= "recent" and SORT_LABEL[p.sort] or "Active"}
 		end
 		if not by[g.key] then
 			by[g.key] = {g = g, rows = {}}

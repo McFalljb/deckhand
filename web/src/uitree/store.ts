@@ -1223,7 +1223,7 @@ export class UiTreeClient {
     root?: string;
     profile: () => "desktop" | "compact";
     viewport: () => UiViewport;
-    paletteDevice?: (id: string, tab: number, doc: number) => void;
+    paletteDevice?: (id: string, tab: number, doc: number, line?: number) => void;
   };
   private profileNow: "desktop" | "compact";
   private viewportClass = "";
@@ -1560,8 +1560,8 @@ export class UiTreeClient {
     // The intent closes Quick switch. Only the bundled row can also address
     // this browser's own buffer, and only with its preset (not event data).
     if (sent && provider.trust === "bundled" && a.kind === ACTION_KIND.intent && a.id === "palette_device") {
-      const { id, tab, doc } = JSON.parse(a.args || "{}") ?? {};
-      if (typeof id === "string" && Number.isSafeInteger(tab) && Number.isSafeInteger(doc)) this.opts.paletteDevice?.(id, tab, doc);
+      const { id, tab, doc, line } = JSON.parse(a.args || "{}") ?? {};
+      if (typeof id === "string" && Number.isSafeInteger(tab) && Number.isSafeInteger(doc)) this.opts.paletteDevice?.(id, tab, doc, line);
     }
     return sent;
   }

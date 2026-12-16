@@ -1469,7 +1469,7 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 		why := string(r["reason"].(json.String) or_else "")
 		switch id {
 		case "goto_symbol":
-			testing.expect_value(t, why, "Symbols open in the Mac window for now")
+			testing.expect(t, why == "" && bool(r["device"].(json.Boolean) or_else false) && !bool(r["enabled"].(json.Boolean)), "a browser action, disabled until symbols arrive")
 		}
 		if id == "atlas_learns" do testing.expect(t, why == "set_atlas_learns" && "command" not_in r, "Agent memory is a Mac-only toggle")
 		if id == "confirm_pending" do testing.expect(t, why != "" && "command" not_in r, "only the Mac can confirm from the palette")

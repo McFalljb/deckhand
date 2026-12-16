@@ -1015,3 +1015,73 @@ test("WebEditor IME: another client's edit arriving mid-composition is kept when
     assert.equal(area.value, ">> a日本b");
   });
 });
+
+test("browser code: versioned colours, CRLF and emoji, symbol selection jumps in the named editor", async () => {
+  const b = await loadBundle(`export { WebEditor, editorPalette } from "../uitree/WebEditor.tsx";`);
+  await withDom(b, async ({ root }) => {
+    const server = new Server("# 😀\r\ndef hello():\r\n    return 1");
+    const a = connect(server, 1);
+    let client: any = null;
+    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c) }), root as any);
+    await flush();
+    await settle(a.deliver);
+    const area = root.one("uit-code")!;
+    const send = async (data: object) => {
+      a.entry.queue.push({ type: "doc.syntax", doc_id: 7, rev: 1, ...data });
+      await settle(a.deliver);
+      await flush();
+    };
+    const mod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? { metaKey: true } : { ctrlKey: true };
+    area.dispatchEvent(new FakeEvent("keydown", { key: "o", shiftKey: true, bubbles: true, ...mod }));
+    assert.deepEqual(a.runs.at(-1), { type: "set_focus", widget: "palette:goto_symbol" });
+    const runs = [65, 16, 50, 16, 87, 128, 98, 16, 21];
+    await send({ doc_id: 8, runs });
+    assert.equal(root.one("syn-keyword"), null);
+    await send({ runs });
+    assert.deepEqual(root.all("syn-keyword").map((e) => e.textContent), ["def", "return"]);
+    assert.equal(root.one("syn-function")!.textContent, "hello");
+    assert.equal(root.one("syn-comment")!.textContent, "# 😀");
+    assert.ok(b.editorPalette("goto_symbol", 9, 0, 2));
+    assert.equal(area.selectionStart, 5);
+    assert.equal(b.editorPalette("goto_symbol", 8, 0, 2), false);
+    assert.ok(b.editorPalette("toggle_wrap", 9, 0));
+    await flush();
+    assert.equal(root.one("syn-function")!.textContent, "hello");
+    area.value = area.value.replace("hello", "world");
+    area.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    client.flushNow();
+    await settle(a.deliver);
+    await flush();
+    assert.equal(root.one("syn-function"), null, "never paint an older revision over typing");
+    await send({ rev: 2, base: 1, at: 9, del: 5, runs: [87] });
+    assert.equal(root.one("syn-function")!.textContent, "world");
+    await send({ rev: 1, off: true });
+    assert.ok(root.one("syn-function"));
+    await send({ rev: 2, off: true });
+    assert.match(root.one("uit-editor-status")!.textContent, /Large file · colours off/);
+    assert.equal(root.one("syn-keyword"), null);
+    assert.equal(area.value, "# 😀\ndef world():\n    return 1");
+  });
+});
+
+test("5k editor lines: only visible lines plus overscan need coloured spans", async () => {
+  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+  await withDom(b, async ({ root }) => {
+    const lines = Array.from({ length: 5000 }, (_, i) => `let n = ${i};\n`);
+    const a = connect(new Server(lines.join("")), 1);
+    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 } }), root as any);
+    await flush();
+    await settle(a.deliver);
+    a.entry.queue.push({ type: "doc.syntax", doc_id: 7, rev: 1, runs: lines.flatMap((_, i) => [50, 80, String(i).length * 16 + 5, 32]) });
+    await settle(a.deliver);
+    await flush();
+    const area = root.one("uit-code")!;
+    assert.ok(root.all("syn-number").length < 500);
+    assert.equal(root.one("syn-number")!.textContent, "0");
+    area.scrollTop = 4980 * 20;
+    area.dispatchEvent(new FakeEvent("scroll"));
+    await flush();
+    assert.equal(root.all("syn-number").at(-1)!.textContent, "4999");
+    assert.ok(root.all("syn-number").length < 500);
+  });
+});

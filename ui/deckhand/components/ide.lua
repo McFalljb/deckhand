@@ -383,18 +383,19 @@ end
 
 local function outline(p, st)
 	local rows = {}
-	for i, sym in ipairs(p.symbols) do if not p.web or not st.picking or matches(st.symbol_query or "", sym.name) then
+	for i, sym in ipairs(p.symbols) do
 		-- Up to 2,000 symbols: keep each row to one IR node.
 		rows[#rows + 1] = k.button{key = "symbol:" .. i, intent = "quiet", justify = "start", w = "grow", clip = true,
 			label = sym.name .. "  ·  " .. sym.line .. (sym.kind and "  ·  " .. sym.kind or ""),
-			pad = {4, 4, 4, 4 + 8 * math.min(4, sym.depth or 0)}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
-	end end
+			pad = {4, 4, 4, 4 + 8 * math.min(4, sym.depth or 0)}, on_press = p.web and
+				ui.intent("palette_device", {id = "goto_symbol", tab = p.active, doc = 0, line = sym.line, sheet = p.small}) or
+				deck.act("goto", {tab_id = p.active, line = sym.line})}
+	end
 	return ui.column{key = "outline", w = p.small and "grow" or 216, h = "grow", pad = 12, gap = 8, bg = "bg_sidebar",
 		not p.small and k.section{key = "title", label = "Outline"} or false,
-		k.button{key = "goto", intent = "quiet", w = "grow", clip = true, label = not p.web and "Go to symbol…  ⇧⌘O" or st.picking and "Cancel" or "Go to symbol…",
-			disabled = p.web_outline and #p.symbols == 0, on_press = p.web and ui.intent("pick_symbol") or {kind = "native", action = "goto_symbol", args = {}}},
-		p.web and st.picking and ui.field{key = "symbol_query", label = "Filter symbols", placeholder = "Filter symbols", value = st.symbol_query or "", on_change = ui.intent("symbol_query")} or false,
-		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", p.web and #p.symbols == 0 and "View symbols at your Mac · " .. p.host .. " — no outline shared." or "No symbols", wrap = true, tone = "muted"},
+		k.button{key = "goto", intent = "quiet", w = "grow", clip = true, label = not p.web and "Go to symbol…  ⇧⌘O" or "Go to symbol…",
+			disabled = p.web and #p.symbols == 0, on_press = p.web and ui.intent("pick_symbol", {sheet = p.small}) or {kind = "native", action = "goto_symbol", args = {}}},
+		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", "No symbols", wrap = true, tone = "muted"},
 	}
 end
 
@@ -533,7 +534,7 @@ return ui.component{
 		local show_changes = false
 		for _, doc in ipairs(docs) do if doc.tab == active and doc.kind == "changes" and (st.left_tab or fv.left_tab) == "files" then show_changes = true end end
 		return {show_changes = show_changes, compact = client.profile == "compact", local_window = local_window, small = client.width_class ~= "wide", narrow = client.width_class == "narrow" and client.profile == "desktop",
-			undo_trash = web or (v.window or {}).explorer_undo_trash, batch_undo = fv.explorer_undo or (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web_outline = (fv.root or ""):sub(1, 1) == "@", web = web,
+			undo_trash = web or (v.window or {}).explorer_undo_trash, batch_undo = fv.explorer_undo or (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web = web,
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
@@ -578,8 +579,11 @@ return ui.component{
 	end,
 	intents = {
 		files_open = function(st) st.files_open = not st.files_open end,
-		pick_symbol = function(st) st.picking, st.symbol_query = not st.picking, "" end,
-		symbol_query = function(st, a) st.symbol_query = a.value or "" end,
+		pick_symbol = function(st, a)
+			if a.sheet then st.outline = false end
+			deck.actions.dispatch(deck.act("set_focus", {widget = "palette:goto_symbol"}))
+		end,
+		palette_device = function(st, a) if a.sheet then st.outline = false end end,
 		copy_file = function(st, a)
 			if st.op == "menu" then st.op = "selected" end
 			st.copy_root, st.copy_seq = a.root, a.seq

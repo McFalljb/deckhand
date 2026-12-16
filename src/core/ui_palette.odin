@@ -381,7 +381,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "user_guide", "Deckhand user guide", Markdown_Open{guide = true}, local_session && agent_guide_path() != "")
 	row(b, "save_file", "Save", save, save.doc_id != 0, keys = "⌘S")
 	row(b, "find_in_file", "Find in file", nil, editor, keys = "⌘F", device = true)
-	row(b, "goto_symbol", "Go to symbol…", nil, editor, keys = "⇧⌘O", reason = "Symbols open in the Mac window for now", device = symbols)
+	row(b, "goto_symbol", "Go to symbol…", nil, editor && symbols, keys = "⇧⌘O", device = true)
 	row(b, "goto_line", "Go to line…", nil, editor, keys = "⌘L", device = true)
 	row(b, "select_next_occurrence", "Select next occurrence", nil, reason = "Not in the web editor")
 	row(b, "select_all_occurrences", "Select all occurrences", nil, keys = "⇧⌘L", reason = "Not in the web editor")

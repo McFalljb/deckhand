@@ -71,7 +71,7 @@ end
 local function results(p, st, limit)
 	local out, projects, sessions, recent, words = {}, {}, {}, {}, {}
 	local total = 0
-	local query = st.query:lower()
+	local query = (p.symbols_only and "@" or "") .. st.query:lower()
 	local prefix = query:sub(1, 1)
 	if prefix == "@" or prefix == ":" then query = query:sub(2) end
 	for word in query:gmatch("%S+") do words[#words + 1] = word end
@@ -116,7 +116,9 @@ local function results(p, st, limit)
 	if prefix == "@" or prefix == ":" then
 		local function jump(key, label, line)
 			if p.tab > 0 and line and line > 0 and line <= 2147483647 then
-				add(key, label, "Line " .. line, "file", deck.act("goto", {tab_id = p.tab, line = line}))
+				local act = p.web and prefix == "@" and {device = "goto_symbol", tab = p.tab, doc = p.doc, line = line}
+					or deck.act("goto", {tab_id = p.tab, line = line})
+				add(key, label, "Line " .. line, "file", act)
 			end
 		end
 		if prefix == "@" then
@@ -342,7 +344,7 @@ local function results(p, st, limit)
 				end
 				if a.id == "deck_view" then add("quick:all_sessions", "Deck: every session", "Action", "deck", act, not a.enabled) end
 				local detail = (a.reason or a.local_edit) and "At your Mac · " .. p.host or a.shortcut
-				if a.reason == "Not in the web editor" or a.reason and (a.id == "goto_symbol" or a.id == "edit_project_settings" or a.id == "edit_claude_project_settings") then detail = a.reason end
+				if a.reason == "Not in the web editor" or a.reason and (a.id == "edit_project_settings" or a.id == "edit_claude_project_settings") then detail = a.reason end
 				local blocked = a.id == "machine_add" and p.machine_allowed and p.machine_allowed.machine_add == false
 				add(key, a.title, "Action", "play", act, blocked or not act or not a.enabled, blocked and ("at your Mac · " .. p.host) or detail)
 			end
@@ -367,7 +369,7 @@ local function run(r)
 	if not r.act then return ui.intent("form", {key = r.key, label = r.label}) end
 	if r.act.launch then return ui.intent("launch", r.act) end
 	if r.act.symbols then return ui.intent("symbols") end
-	if r.act.device then return ui.intent("palette_device", {id = r.act.device, tab = r.act.tab, doc = r.act.doc}) end
+	if r.act.device then return ui.intent("palette_device", {id = r.act.device, tab = r.act.tab, doc = r.act.doc, line = r.act.line}) end
 	if r.act.action == "browser_find" and r.act.kind ~= "native" then return ui.intent("form", {key = r.key, tab = r.act.args.tab_id}) end
 	local remember = stable(r.identity) and r.identity or nil
 	return ui.intent("run", {act = r.act, recent = remember, select = r.select, preview = r.preview})
@@ -412,12 +414,12 @@ local function view(p, st, compact)
 			(r.key == "quick:folder" or r.key == "action:open_folder") and ui.tooltip{key = "tip", "Open a project or folder in the IDE"} or false}
 	end
 	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 8, role = "region",
-		ui.field{key = "query", label = p.files_only and "Search files" or "Quick switch", icon = "search", value = st.query, placeholder = p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", min_h = 32, bg = "bg_field", border = "line_strong",
-			on_change = ui.intent("query", {find = p.find, root = p.web and p.root or nil, seq = p.reply.seq, web_result = p.web and p.root and "find_files" or nil}), on_submit = first and run(first) or nil,
+		ui.field{key = "query", label = p.symbols_only and "Go to symbol" or p.files_only and "Search files" or "Quick switch", icon = "search", value = st.query, placeholder = p.symbols_only and "Filter symbols" or p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", min_h = 32, bg = "bg_field", border = "line_strong",
+			on_change = ui.intent("query", {find = p.find, root = p.web and not p.symbols_only and p.root or nil, seq = p.reply.seq, web_result = p.web and p.root and "find_files" or nil}), on_submit = first and run(first) or nil,
 			on_toggle = p.web and ui.intent("close") or nil},
 		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 288 or 360, gap = 1, table.unpack(rows)}
 			or k.feedback{key = "empty", kind = searching and "loading" or "no_matches", label = searching and "Searching project files…" or "No matching results",
-				action = not searching and st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = "", find = p.find, root = p.web and p.root or nil})} or false},
+				action = not searching and st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = "", find = p.find, root = p.web and not p.symbols_only and p.root or nil})} or false},
 		pages > 1 and k.toolbar{key = "pages", label = "Result pages",
 			k.button{key = "prev", label = "Previous", dense = true, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
 			ui.text{key = "page", page .. " / " .. pages, tone = "secondary", w = "grow"},
@@ -465,7 +467,7 @@ return ui.component{
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {}, preview = (status.allowed or {}).instruction_plan ~= false and ((tl.project or {}).id or 0),
-			active = tab, doc = doc or 0, tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,
+			symbols_only = web and status.focus_target == "goto_symbol", active = tab, doc = doc or 0, tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,
 			live = not web and av.live == true, actions = av.items or {}, entries = web and (fv.preview or {}) or fv.entries or {}}
 	end,
 	render = function(p, st) return view(p, st, false) end,

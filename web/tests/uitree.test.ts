@@ -598,18 +598,20 @@ test("device palette actions use the bundled preset, never event arguments or an
   const { link, runs } = fakeLink();
   const seen: unknown[] = [];
   const c = new UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }),
-    paletteDevice: (id, tab, doc) => seen.push([id, tab, doc]) });
+    paletteDevice: (id, tab, doc, line) => seen.push([id, tab, doc, line]) });
   c.start();
   const m = groupTree();
   m.actions = [{ id: "palette_device", args: { id: "find_in_file", tab: 12, doc: 9 }, kind: 2 }];
+  m.actions.push({ id: "palette_device", args: { id: "goto_symbol", tab: 12, doc: 9, line: 4 }, kind: 2 });
+  m.nodes[6].e = { submit: 2 };
   m.providers.push({ id: "mod.x", trust: "mod" });
   m.nodes[2].e = { press: 1 };
   Object.assign(m.nodes[3], { e: { press: 1 }, pv: 1 });
   link.emit(m);
   assert.ok(c.dispatch("0x11", "press", { id: "text_reset" }));
   assert.ok(c.dispatch("0x12", "press"));
-  assert.ok(c.dispatch("0x21", "submit", { value: "find" }));
-  assert.deepEqual(seen, [["find_in_file", 12, 9], ["find_in_file", 12, 9]]);
+  assert.ok(c.dispatch("0x21", "submit", { value: "find", line: 99 }));
+  assert.deepEqual(seen, [["find_in_file", 12, 9, undefined], ["goto_symbol", 12, 9, 4]]);
   assert.deepEqual(runs, []);
   c.stop();
 });

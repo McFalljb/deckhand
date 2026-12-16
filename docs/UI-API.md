@@ -192,7 +192,11 @@ in memory; the wire still carries only the names.
 
 For a native editor page, `ui.dialog{replace_parent = true}` takes the place of its containing
 bundled modal without discarding that page's state. `ui.field{wrap = true, code = true}` uses
-monospaced source with a line-number gutter. `ui.button{save_key = true}` accepts ⌘S in the
+monospaced source with a line-number gutter. In a bundled native modal, a bundled multiline
+code field uses the IDE editor, with Find, soft wrap and Markdown preview. Its in-memory
+buffer has no path or document ID: edits emit `on_change`, a changed `value` replaces the
+draft, and only the dialog can save. User overrides and non-modal fields keep the plain
+field. `ui.button{save_key = true}` accepts ⌘S in the
 topmost bundled modal. A visible bundled `ui.button` can set `shortcut` to `f2` or
 `cmd+backspace` for an Explorer action, `cmd+z` for a focused undo button, `j` / `k` for the
 Changes viewer, or `a` / `d` / `x` for Approve / Dismiss / Not now on a reviewed Inbox card.

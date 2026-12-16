@@ -102,6 +102,10 @@ Editor :: struct {
 	frac:        f32, // px of that row scrolled off the top
 	scroll_x:    f32, // px (no wrap)
 	wrap:        bool,
+	modal_node:  u64, // bundled modal surface or code field, never a pane id
+	modal_focus: string, // bar field; the window's focus still belongs to the dialog
+	modal_preview: ^Md_View,
+	wrap_initialized: bool,
 	follow:      bool, // scroll so the cursor is visible at the next draw
 	view_rows:   int, // text rows that fit (last draw)
 	area:        Layout_Metrics, // where it was last drawn (mouse hits; editor_view.odin)
@@ -146,6 +150,7 @@ editor_dirty :: proc(e: ^Editor) -> bool {
 top_group :: proc(e: ^Editor) -> u64 {return len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0}
 
 editor_free :: proc(e: ^Editor) {
+	md_view_free(e.modal_preview)
 	doc_win_view_gone(e, close = false) // the core's document stays (its view goes with the tab: editor_drop)
 	ed_outline_close_for(e)
 	tb_destroy(&e.buf)

@@ -2650,9 +2650,13 @@ or **Make an editable copy** to open a same-named prompt in your own pi agent’
 folder. **Your copy replaces the bundled one** for new pi sessions. If the file already
 exists, choose **Open your copy**. Deckhand won’t overwrite it or save into the app bundle.
 
-**Edit** opens the file in place. Prompts, instructions and skill Markdown wrap to the
-editor width without adding line breaks. **Save** (⌘S) keeps it open. **Preview** switches between
-Markdown and source for skills and Crew. If the read fails, **Retry** reads the same file;
+**Edit** opens prompts, instructions, skills and Crew profiles in place on your Mac.
+Use **Find** (⌘F), **Replace** (⌥⌘F), next match (⌘G), **Go to line** (⌘L) or **Go to symbol**
+when the file has headings. Escape closes Find before leaving the editor. **Wrap** starts
+on and never adds line breaks. **Preview** renders the current Markdown draft; **Source**
+returns to editing. Look in **More…** when space is tight. The status bar shows line,
+column, language and encoding. **Save** (⌘S) keeps the file open. Skills and Crew still
+check the file for conflicting changes before saving. If the read fails, **Retry** reads the same file;
 any previous successful read is shown read-only. Resolve a change made in another editor
 before saving. Large files open in the full editor. **Back to Tool library** returns to the
 selected item; **Done** closes Settings.

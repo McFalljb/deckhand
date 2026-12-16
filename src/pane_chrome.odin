@@ -120,6 +120,7 @@ ui_text_input_inner :: proc(text_id: clay.ElementId, f: ^Text_Field, placeholder
 
 // The focused field of a surface's bar, its text element and its box (the focus widget names it).
 surface_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
+	if ed := ui_bridge_modal_editor(ui_bridge_live); ed != nil do return editor_focused_field(ed)
 	old := ids_pane_begin(core.focused_pane())
 	defer ids_pane_end(old)
 	switch state.focus_widget {
@@ -128,7 +129,7 @@ surface_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.Elemen
 	case "browser_prompt": return &page_prompt_field, cid("pg_prompt_text"), cid("pg_prompt_box")
 	case "term_find":      return term_search_focused_field() // term_search.odin
 	case "comment_new":    return &annot_draft_field, cid("annot_draft_text"), cid("annot_draft_box") // browser_annotate.odin
-	case "editor_find", "editor_replace", "editor_goto": return editor_focused_field() // editor_view.odin
+	case "editor_find", "editor_replace", "editor_goto": return editor_focused_field(active_editor()) // editor_view.odin
 	}
 	return nil, {}, {}
 }
@@ -273,6 +274,7 @@ chrome_layer :: proc(ids: []clay.ElementId, layer: Layer) {
 // The floating pieces of the surfaces' chrome over everything else (ui_bridge_host_overlays):
 // a surface's menu, the editor's outline, a terminal link's URL tip.
 pane_chrome_overlays :: proc(w, h: f32) {
+	if t, ok := menu.target.(Menu_Editor); ok && t.embedded != nil && !editor_modal_active(t.embedded) do menu_close()
 	if menu.open {
 		chrome_layer({clay.ID("menu_shadow", 0), clay.ID("menu_shadow", 1), clay.ID("menu")}, layer_of_z(z_for_popover()))
 		menu_layout(w, h)
@@ -351,7 +353,9 @@ menu_close :: proc() {
 menu_items :: proc() -> []core.Menu_Item {
 	items := make([dynamic]core.Menu_Item, context.temp_allocator)
 	switch t in menu.target {
-	case Menu_Editor:    editor_menu_items(t.tab_id, &items, t.overflow)
+	case Menu_Editor:
+		if t.embedded == nil do editor_menu_items(t.tab_id, &items, t.overflow)
+		else if editor_modal_active(t.embedded) do editor_menu_items(t.tab_id, &items, t.overflow, t.embedded)
 	case Menu_Browser:   browser_menu_items(t, &items)
 	case Menu_Term_Link: term_link_menu_items(t, &items)
 	}
@@ -364,6 +368,16 @@ menu_run :: proc(i: int) {
 	if i < 0 || i >= len(items) || items[i].sep || items[i].note do return
 	it := items[i]
 	target := menu.target
+	if t, ok := target.(Menu_Editor); ok && t.embedded != nil {
+		at := menu.at
+		menu_close()
+		if editor_modal_active(t.embedded) {
+			before := t.embedded.gen
+			editor_modal_tool(t.embedded, it.action, it.editor, at)
+			ui_bridge_editor_changed(t.embedded, before)
+		}
+		return
+	}
 	if it.action != "" {
 		menu_close()
 		action_run(it.action, it.label)

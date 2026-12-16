@@ -426,10 +426,21 @@ UI_Tree_Event :: struct {
 	route:            UI_Tree_Route,
 }
 
+// A document belongs to Atlas (resolve it again after every command). A
+// field owns only a window-local buffer, never a path or a document id.
+Embedded_Editor :: struct {
+	draft: ^Editor,
+	doc:   u64,
+	clip:  [4]f32,
+	seen:  bool,
+}
+
 UI_Tree_State :: struct {
 	allocator:   runtime.Allocator,
 	// client-local, by Node_Id (pruned when the node leaves the tree)
 	fields:      map[uiir.Node_Id]UI_Tree_Field,
+	embedded:    map[uiir.Node_Id]Embedded_Editor,
+	editor_gen:  u64, // Lua generation that owns these field bindings
 	scroll:      map[uiir.Node_Id][2]f32,
 	laid_out_y:  map[uiir.Node_Id]f32, // scroll positions of the last committed row boxes
 	last_bounds: [4]f32,
@@ -525,6 +536,7 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 		uit_salt_next += 1
 	}
 	s.fields = make(map[uiir.Node_Id]UI_Tree_Field, allocator)
+	s.embedded = make(map[uiir.Node_Id]Embedded_Editor, allocator)
 	s.scroll = make(map[uiir.Node_Id][2]f32, allocator)
 	s.laid_out_y = make(map[uiir.Node_Id]f32, allocator)
 	s.splits = make(map[u64]f32, allocator)
@@ -543,6 +555,8 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 }
 
 ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
+	uit_editors_clear(s)
+	delete(s.embedded)
 	for _, &f in s.fields do delete(f.field.buf)
 	delete(s.fields)
 	delete(s.scroll)
@@ -586,6 +600,10 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	if s.row_target != 0 && (!s.row_drag || int(s.row_target) >= len(s.tree.nodes)) do return "stale drag target"
 	live := make(map[uiir.Node_Id]bool, len(s.tree.nodes), context.temp_allocator)
 	for n, i in s.tree.nodes do if i > 0 do live[n.id] = true
+	for id, m in s.embedded {
+		if id not_in live do return "editor without a live owner"
+		if e := m.draft; e != nil && (e.path != "" || e.tab_id != 0 || e.doc != 0 || e.modal_node != u64(id)) do return "a draft must be local to its field"
+	}
 	for id in s.fields do if id not_in live do return fmt.tprintf("field %x kept for a node not in the tree", u64(id))
 	for id in s.scroll do if id not_in live do return fmt.tprintf("scroll %x kept for a node not in the tree", u64(id))
 	for id in s.laid_out_y do if id not_in live do return fmt.tprintf("layout kept for a node not in the tree: %x", u64(id))
@@ -863,6 +881,7 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 // above run once per frame, and only the final pass is committed.
 ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	t, reg, bounds := state.tree, &surface_registry, state.last_bounds
+	for _, &m in state.embedded do m.seen = false
 	clear(&state.items)
 	clear(&state.order)
 	clear(&state.clips)
@@ -1744,7 +1763,12 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			if label := uit_label(w, n); label != "" && .Clip not_in n.flags do clay.TextDynamic(label, txt_single(ctx.fg, weight))
 		}
 	case .Field:
-		uit_field(w, i, ctx, elem, focusable, hit)
+		if trusted && ctx.layer == .Modal && .Code in n.flags && .Wrap in n.flags {
+			d := uit_decl(w, n, .Column)
+			d.layout.padding = {}
+			uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+			if clay.UI(elem)(d) do uit_editor(w, n, elem, nil)
+		} else do uit_field(w, i, ctx, elem, focusable, hit)
 	case .Tree_Item:
 		d := uit_decl(w, n, .Column)
 		bg, pad := to_rgba(d.backgroundColor), d.layout.padding
@@ -1832,7 +1856,9 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			// the bars in a box of the surface's own size (a percent box has no content size): they
 			// never make the surface wider than its place, even in a split's clipping pane, where a
 			// grown child takes its content's size; inside it they shrink to fit as in any box
-			if !mirror && !instructions do if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) do pane_chrome_layout(view)
+			if instructions {
+				if e := instructions_editor(n.surface.view); e != nil do uit_editor(w, n, elem, e)
+			} else if !mirror do if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) do pane_chrome_layout(view)
 		}
 	case .Native:
 		uit_native(w, i, parent)
@@ -2057,6 +2083,62 @@ uit_field_rows :: proc(text: string, room: f32, kind: Font_Kind) -> [][2]int {
 		if text[lo] == '\n' do lo += 1
 	}
 	return rows[:]
+}
+
+uit_editor_get :: proc(m: Embedded_Editor) -> ^Editor {
+	return m.draft != nil ? m.draft : instructions_editor(m.doc)
+}
+
+@(private = "file")
+uit_editor_release :: proc(m: ^Embedded_Editor) {
+	context.allocator = runtime.heap_allocator()
+	if e := uit_editor_get(m^); e != nil {
+		if target, ok := menu.target.(Menu_Editor); ok && target.embedded == e do menu_close()
+		ed_outline_close_for(e)
+		if m.draft != nil do editor_free(e)
+		else {
+			if e.bar != .None do close_bar(e)
+			md_view_free(e.modal_preview)
+			e.modal_node, e.modal_preview, e.modal_focus, e.wrap_initialized = 0, nil, "", false
+		}
+	}
+	m^ = {}
+}
+
+uit_editors_clear :: proc(s: ^UI_Tree_State) {
+	for _, &m in s.embedded do uit_editor_release(&m)
+	clear(&s.embedded)
+}
+
+@(private = "file")
+uit_editor :: proc(w: ^Walker, n: ^uiir.Node, elem: clay.ElementId, doc: ^Editor) {
+	context.allocator = runtime.heap_allocator()
+	s := w.s
+	if n.id not_in s.embedded do s.embedded[n.id] = {}
+	m := &s.embedded[n.id]
+	if m.doc != n.surface.view do uit_editor_release(m)
+	m.doc, m.seen = n.surface.view, true
+	e := doc
+	if e == nil {
+		text := uiir.str_get(w.t, n.text)
+		e = m.draft
+		// A Lua-side refresh wins. Never undo across two file snapshots.
+		if e == nil || tb_slice(&e.buf, 0, tb_len(&e.buf), &e.scratch) != text {
+			cursor, wrap := 0, true
+			if e != nil {
+				cursor, wrap = uit_snap(text, min(e.cursor, len(text))), e.wrap
+				uit_editor_release(m)
+			}
+			e = new(Editor)
+			e^ = {view = .File, cursor = cursor, anchor = cursor, mc_search_pos = -1, goal_col = -1, follow = true, wrap = wrap, wrap_initialized = true}
+			tb_init(&e.buf, transmute([]u8)strings.clone(text))
+			syntax_open(&e.sx, language_by_name("markdown"), &e.buf)
+			detect_format(e)
+			m.draft, m.seen = e, true
+		}
+		e.readonly = .Disabled in n.flags || n.events[.Change] == 0
+	}
+	editor_embedded_layout(e, u64(n.id), uit_room(w, elem, true))
 }
 
 @(private = "file")
@@ -2525,6 +2607,19 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}
 	surface_registry_commit(cmds)
+	for id, &m in state.embedded {
+		it, ok := state.items[id]
+		if !ok || !m.seen {
+			uit_editor_release(&m)
+			delete_key(&state.embedded, id)
+			continue
+		}
+		m.clip = {}
+		if m.draft == nil do continue // only an interactive registered document can lend its tab
+		r, _ := uit_box(it.elem)
+		m.clip = uit_meet(r, it.clip >= 0 ? rects[it.clip] : win)
+		for &layer in reg.layers do if layer.owner == it.owner do layer.surfaces = true
+	}
 	// A read-only terminal and the in-place Instructions editor paint after their owning
 	// dialog, clipped by all scroll parents. Only the editor receives input.
 	for &entry in reg.surfaces do if entry.visible {
@@ -2544,6 +2639,9 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if !ok || !uit_trusted(state.tree, &state.tree.nodes[it.index]) do continue
 		if instructions && state.tree.nodes[it.index].surface.view_kind != 2 do continue
 		entry.clip = uit_meet(entry.rect, it.clip >= 0 ? rects[it.clip] : win)
+		if instructions do if m, found := &state.embedded[entry.node]; found {
+			if e := uit_editor_get(m^); e != nil && e.tab_id == entry.view do m.clip = entry.clip
+		}
 		for &layer in reg.layers do if layer.owner == it.owner do layer.surfaces = true
 	}
 	// Prefer a visible input over title-bar controls, without changing Tab order.

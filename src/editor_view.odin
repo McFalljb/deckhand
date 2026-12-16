@@ -60,7 +60,7 @@ metrics :: proc(e: ^Editor, x, y, w, h: f32) -> (m: Layout_Metrics) {
 	m.x = x + gutter
 	m.y = y
 	m.w = max(w - gutter - px(SP_2), m.cw)
-	m.h = max(h - m.lh, m.lh) // the status line
+	m.h = max(e.modal_node != 0 ? h : h - m.lh, m.lh) // embedded status is in Clay
 	m.cols = max(int(m.w / m.cw), 8)
 	m.rows = max(int(m.h / m.lh), 1)
 	return
@@ -202,9 +202,17 @@ editor_set_wrap :: proc(e: ^Editor, on: bool) {
 	e.follow = true
 }
 
+// An Atlas document may have been open before the dialog. Apply the prose
+// default once, before its first toolbar layout (or a standalone draw).
+@(private = "file")
+editor_initial_wrap :: proc(e: ^Editor) {
+	if e.wrap_initialized do return
+	editor_set_wrap(e, true)
+	e.wrap_initialized = true
+}
+
 editor_layout :: proc(e: ^Editor, m: Layout_Metrics, settings: bool) {
-	// Prompt and instruction dialogs can reuse an existing Atlas tab.
-	if settings && !e.wrap do editor_set_wrap(e, true)
+	if settings do editor_initial_wrap(e)
 	e.area, e.area_drawn = m, true // its own: each pane draws its editor (panes.odin); cleared each draw pass (editors_frame_begin)
 	e.view_rows = m.rows
 	if e.follow do follow_cursor(e, m)
@@ -230,7 +238,7 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32, settings := false) {
 	}
 	m := metrics(e, x, y, w, h)
 	editor_layout(e, m, settings)
-	if e.view == .File do git_gutter_update(e)
+	if e.view == .File && e.tab_id != 0 do git_gutter_update(e)
 	if e.bar == .Find || e.bar == .Replace do find_update(e)
 	n := tb_line_count(&e.buf)
 	e.top = clamp(e.top, 0, n - 1)
@@ -390,7 +398,7 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32, settings := false) {
 		sub = 0
 	}
 	// cursor(s) (and an input method's composition at primary)
-	focused := settings || (state.focus_widget == "" && core.tab_focused(e.tab_id))
+	focused := settings ? e.modal_focus == "" && editor_modal_active(e) : state.focus_widget == "" && core.tab_focused(e.tab_id)
 	caret_col := focused ? core.term_colors().cursor : th.text_muted
 	caret_w := max(px(CARET_W), 1)
 	if !e.readonly {
@@ -432,14 +440,7 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32, settings := false) {
 			}
 		}
 	}
-	if settings {
-		line, col := ed_line_col(e, e.cursor)
-		y0 := y + h - m.lh
-		draw_rect(x, y0, w, px(core.BORDER_W), th.border)
-		draw_text(x + px(16), y0, fmt.tprintf("Ln %d, Col %d", line, col), th.text_muted, .UI_Small)
-		format := "Markdown · UTF-8"
-		draw_text(x + w - px(16) - text_width(format, .UI_Small), y0, format, th.text_muted, .UI_Small)
-	} else do draw_status_line(e, x, y + h - m.lh, w, m.lh)
+	if !settings do draw_status_line(e, x, y + h - m.lh, w, m.lh)
 }
 
 // Clips the quads that follow to a rectangle (framebuffer px).
@@ -558,8 +559,8 @@ editor_text_hit :: proc(e: ^Editor, mx, my: f32) -> bool {
 	return pane_inside(p, pid(p, "terminal"), mx, my)
 }
 
-@(private = "file")
 ed_cid :: proc(e: ^Editor, name: string, i: u32 = 0) -> clay.ElementId {
+	if e.modal_node != 0 do return clay.ID(fmt.tprintf("%s:modal:%d", name, e.modal_node), i)
 	return cid(name, i)
 }
 
@@ -804,6 +805,15 @@ find_free :: proc(f: ^Find) {
 	delete(f.error)
 }
 
+editor_focus :: proc(e: ^Editor) -> string {
+	return e.modal_node != 0 ? e.modal_focus : state.focus_widget
+}
+
+editor_focus_set :: proc(e: ^Editor, field: string) {
+	if e.modal_node != 0 do e.modal_focus = field
+	else do ui_do(core.Set_Focus{field})
+}
+
 open_bar :: proc(e: ^Editor, bar: Editor_Bar) {
 	ime_cancel()
 	switch bar {
@@ -811,13 +821,13 @@ open_bar :: proc(e: ^Editor, bar: Editor_Bar) {
 		lo, hi := ed_selection(e)
 		if hi > lo && hi - lo < 200 && tb_line_of(&e.buf, lo) == tb_line_of(&e.buf, hi) do tf_set(&e.find.query, ed_selected_text(e))
 		else do tf_select_all(&e.find.query)
-		e.bar = bar
+		e.bar = e.modal_node != 0 && (e.readonly || md_preview_for(e) != nil) ? .Find : bar
 		e.find.current = -1
-		ui_do(core.Set_Focus{"editor_find"})
+		editor_focus_set(e, "editor_find")
 	case .Goto:
 		tf_set(&e.find.goto_line, "")
 		e.bar = .Goto
-		ui_do(core.Set_Focus{"editor_goto"})
+		editor_focus_set(e, "editor_goto")
 	case .None:
 	}
 	app.redraw = true
@@ -828,7 +838,7 @@ close_bar :: proc(e: ^Editor) {
 	clear(&e.find.matches)
 	delete(e.find.key)
 	e.find.key = ""
-	if strings.has_prefix(state.focus_widget, "editor_") do ui_do(core.Set_Focus{""})
+	if strings.has_prefix(editor_focus(e), "editor_") do editor_focus_set(e, "")
 	app.redraw = true
 }
 
@@ -967,24 +977,14 @@ goto_run :: proc(e: ^Editor) {
 }
 
 // The focused bar field (ui.odin's focused_field asks), with its Clay ids.
-editor_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
-	e := active_editor()
-	if e == nil do return nil, {}, {}
-	if e.tab_id == 0 {
-		switch state.focus_widget {
-		case "editor_find":    return &e.find.query, clay.ID("ed_find_text"), clay.ID("ed_find_box")
-		case "editor_replace": return &e.find.replace, clay.ID("ed_replace_text"), clay.ID("ed_replace_box")
-		case "editor_goto":    return &e.find.goto_line, clay.ID("ed_goto_text"), clay.ID("ed_goto_box")
-		}
-		return nil, {}, {}
+editor_focused_field :: proc(e: ^Editor) -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
+	if e == nil do return
+	switch editor_focus(e) {
+	case "editor_find":    return &e.find.query, ed_cid(e, "ed_find_text"), ed_cid(e, "ed_find_box")
+	case "editor_replace": return &e.find.replace, ed_cid(e, "ed_replace_text"), ed_cid(e, "ed_replace_box")
+	case "editor_goto":    return &e.find.goto_line, ed_cid(e, "ed_goto_text"), ed_cid(e, "ed_goto_box")
 	}
-	p := core.focused_pane() // the focused pane's ids (its editor has the keyboard), wherever the pointer is
-	switch state.focus_widget {
-	case "editor_find":    return &e.find.query, pid(p, "ed_find_text"), pid(p, "ed_find_box")
-	case "editor_replace": return &e.find.replace, pid(p, "ed_replace_text"), pid(p, "ed_replace_box")
-	case "editor_goto":    return &e.find.goto_line, pid(p, "ed_goto_text"), pid(p, "ed_goto_box")
-	}
-	return nil, {}, {}
+	return
 }
 
 editor_bar_focused :: proc() -> bool {return strings.has_prefix(state.focus_widget, "editor_")}
@@ -1004,7 +1004,9 @@ editor_bar_key :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 	if cmd {
 		#partial switch ev.key_code {
 		case .G: find_step(e, shift ? -1 : 1)
-		case .F: if alt && !e.readonly && md_preview_for(e) == nil do e.bar = .Replace
+		case .F:
+			if e.modal_node != 0 do open_bar(e, alt ? .Replace : .Find)
+			else if alt && !e.readonly && md_preview_for(e) == nil do e.bar = .Replace
 		case .L: if !alt && !shift && md_preview_for(e) == nil do open_bar(e, .Goto)
 		case .S: editor_save_for(e)
 		case .Z: if shift do ed_redo(e); else do ed_undo(e)
@@ -1018,7 +1020,7 @@ editor_bar_key :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		app.key_taken = true
 		return true
 	case .ENTER, .KP_ENTER:
-		switch state.focus_widget {
+		switch editor_focus(e) {
 		case "editor_find":    find_step(e, shift ? -1 : 1)
 		case "editor_replace": if alt do replace_all(e); else do replace_one(e)
 		case "editor_goto":    goto_run(e)
@@ -1027,7 +1029,7 @@ editor_bar_key :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		return true
 	case .TAB:
 		if e.bar == .Replace {
-			ui_do(core.Set_Focus{state.focus_widget == "editor_find" ? "editor_replace" : "editor_find"})
+			editor_focus_set(e, editor_focus(e) == "editor_find" ? "editor_replace" : "editor_find")
 			return true
 		}
 	}
@@ -1038,14 +1040,35 @@ editor_bar_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 	return editor_bar_key(pane_editor(p), ev)
 }
 
+// The owning dialog already supplies the path and its own Save action.
+editor_embedded_layout :: proc(e: ^Editor, node: u64, width: f32) {
+	e.modal_node = node
+	editor_initial_wrap(e)
+	if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) {
+		editor_bars_layout_for(e, width, true)
+		if clay.UI(ed_cid(e, "ed_body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}}) {}
+		th := theme()
+		if clay.UI()({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(26))}, padding = {pu(16), pu(16), 0, 0}, childAlignment = {y = .Center}},
+			backgroundColor = cc(th.bg_app), border = {color = cc(th.border), width = {top = pu(core.BORDER_W)}},
+		}) {
+			line, col := ed_line_col(e, e.cursor)
+			clay.TextDynamic(fmt.tprintf("Ln %d, Col %d", line, col), txt_single(th.text_muted, FONT_UI_SMALL))
+			grow()
+			lang := e.sx.lang != nil ? e.sx.lang.name : "plain text"
+			clay.TextDynamic(fmt.tprintf("%s · UTF-8", lang == "markdown" ? "Markdown" : lang), txt_single(th.text_muted, FONT_UI_SMALL))
+		}
+	}
+}
+
 // Clay: the bars above the editor text for any Editor (pane or embedded Atlas tab).
 editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 	if e == nil do return
 	th := theme()
 	bw := clay.SizingGrow({max = avail_w})
 	if e.view != .Changes do toolbar_layout(e, avail_w) // a Changes tab has its own bars (ui_changes.odin)
-	if e.view == .File && !e.image_tab && e.refused == "" do breadcrumbs_layout(e, avail_w)
-	if e.disk_changed {
+	if e.modal_node == 0 && e.view == .File && !e.image_tab && e.refused == "" do breadcrumbs_layout(e, avail_w)
+	if e.disk_changed && e.modal_node == 0 {
 		{
 			if clay.UI(ed_cid(e, "ed_banner"))({
 				clip = {horizontal = true}, // its host's width at most
@@ -1076,7 +1099,7 @@ editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 		if e.bar == .Goto {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H - 2 * SP_1))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				clay.Text("Go to line", txt(th.text_secondary))
-				bar_field(ed_cid(e, "ed_goto_box"), ed_cid(e, "ed_goto_text"), &e.find.goto_line, "line or line:column", state.focus_widget == "editor_goto" && has_keys)
+				bar_field(ed_cid(e, "ed_goto_box"), ed_cid(e, "ed_goto_text"), &e.find.goto_line, "line or line:column", editor_focus(e) == "editor_goto" && has_keys)
 				clay.TextDynamic(fmt.tprintf("1–%d", tb_line_count(&e.buf)), txt_single(th.text_muted))
 			}
 			return
@@ -1084,7 +1107,7 @@ editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 		f := &e.find
 		in_preview := md_preview_for(e) != nil
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H - 2 * SP_1))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			bar_field(ed_cid(e, "ed_find_box"), ed_cid(e, "ed_find_text"), &f.query, "Find", state.focus_widget == "editor_find" && has_keys)
+			bar_field(ed_cid(e, "ed_find_box"), ed_cid(e, "ed_find_text"), &f.query, "Find", editor_focus(e) == "editor_find" && has_keys)
 			bar_toggle(ed_cid(e, "ed_case"), "Aa", f.case_sensitive)
 			bar_toggle(ed_cid(e, "ed_regex"), ".*", f.regex)
 			count := "No results"
@@ -1095,12 +1118,12 @@ editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 			grow()
 			ui_button(ed_cid(e, "ed_prev"), "↑", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_prev")))
 			ui_button(ed_cid(e, "ed_next"), "↓", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_next")))
-			if !in_preview do ui_button(ed_cid(e, "ed_replace_toggle"), e.bar == .Replace ? "Hide replace" : "Replace", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_replace_toggle")))
+			if !in_preview && (e.modal_node == 0 || !e.readonly) do ui_button(ed_cid(e, "ed_replace_toggle"), e.bar == .Replace ? "Hide replace" : "Replace", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_replace_toggle")))
 			ui_button(ed_cid(e, "ed_close"), "×", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_close")))
 		}
 		if e.bar == .Replace && !in_preview {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H - 2 * SP_1))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				bar_field(ed_cid(e, "ed_replace_box"), ed_cid(e, "ed_replace_text"), &f.replace, "Replace", state.focus_widget == "editor_replace" && has_keys)
+				bar_field(ed_cid(e, "ed_replace_box"), ed_cid(e, "ed_replace_text"), &f.replace, "Replace", editor_focus(e) == "editor_replace" && has_keys)
 				ui_button(ed_cid(e, "ed_replace_one"), "Replace", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_replace_one")))
 				ui_button(ed_cid(e, "ed_replace_all"), "All", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_replace_all")))
 			}
@@ -1169,12 +1192,15 @@ editor_bar_click :: proc(e: ^Editor, mx, my: f32) -> bool {
 	case hit(e, "ed_case"):    e.find.case_sensitive = !e.find.case_sensitive
 	case hit(e, "ed_regex"):   e.find.regex = !e.find.regex
 	case hit(e, "ed_replace_toggle"):
-		if md_preview_for(e) == nil do e.bar = e.bar == .Replace ? .Find : .Replace
+		if md_preview_for(e) == nil && (e.modal_node == 0 || !e.readonly) {
+			e.bar = e.bar == .Replace ? .Find : .Replace
+			if e.modal_node != 0 do editor_focus_set(e, "editor_find")
+		}
 	case hit(e, "ed_replace_one"): replace_one(e)
 	case hit(e, "ed_replace_all"): replace_all(e)
-	case hit(e, "ed_find_box"):    if state.focus_widget != "editor_find" do ui_do(core.Set_Focus{"editor_find"})
-	case hit(e, "ed_replace_box"): if state.focus_widget != "editor_replace" do ui_do(core.Set_Focus{"editor_replace"})
-	case hit(e, "ed_goto_box"):    if state.focus_widget != "editor_goto" do ui_do(core.Set_Focus{"editor_goto"})
+	case hit(e, "ed_find_box"):    if editor_focus(e) != "editor_find" do editor_focus_set(e, "editor_find")
+	case hit(e, "ed_replace_box"): if editor_focus(e) != "editor_replace" do editor_focus_set(e, "editor_replace")
+	case hit(e, "ed_goto_box"):    if editor_focus(e) != "editor_goto" do editor_focus_set(e, "editor_goto")
 	case hit(e, "ed_bar"), hit(e, "ed_banner"):
 	case:
 		return false
@@ -1223,6 +1249,7 @@ editor_takes_cmd_d :: proc() -> bool {
 
 Menu_Editor :: struct {
 	tab_id: u64,
+	embedded: ^Editor, // valid only while its modal owns the input
 	overflow: int, // 0: right-click, otherwise the first hidden toolbar button plus one
 }
 
@@ -1285,8 +1312,8 @@ editor_menu_items_for :: proc(e: ^Editor, items: ^[dynamic]core.Menu_Item) {
 }
 
 // The right-click menu's rows (ui_sidebar.odin's menu draws and runs them).
-editor_menu_items :: proc(tab_id: u64, items: ^[dynamic]core.Menu_Item, overflow := 0) {
-	e := editor_for_menu(tab_id)
+editor_menu_items :: proc(tab_id: u64, items: ^[dynamic]core.Menu_Item, overflow := 0, embedded: ^Editor = nil) {
+	e := embedded != nil ? embedded : editor_for_menu(tab_id)
 	if overflow == 0 {
 		editor_menu_items_for(e, items)
 	} else if e != nil {
@@ -1314,7 +1341,7 @@ editor_tools :: proc(e: ^Editor) -> []Tool {
 	out := make([dynamic]Tool, context.temp_allocator)
 	file := e.view == .File && e.refused == ""
 	text := e.refused == ""
-	if e.tab_id != 0 && md_view_of(e.tab_id) != nil {
+	if e.modal_node == 0 && e.tab_id != 0 && md_view_of(e.tab_id) != nil {
 		// A Markdown tab already has the IDE document bar’s Source switch.
 		preview := md_preview(e.tab_id) != nil
 		if text do append(&out, Tool{label = "Find", act = "find_in_file", enabled = true, on = e.bar == .Find, step = .Find, gap = true})
@@ -1327,7 +1354,7 @@ editor_tools :: proc(e: ^Editor) -> []Tool {
 		return out[:]
 	}
 	preview := md_preview_for(e) != nil
-	if file do append(&out, Tool{label = "Save", act = "save_file", enabled = editor_dirty(e) || e.missing})
+	if file && e.modal_node == 0 do append(&out, Tool{label = "Save", act = "save_file", enabled = editor_dirty(e) || e.missing})
 	if text && !e.readonly && !preview {
 		append(&out, Tool{label = "Undo", tip = "Undo", keys = "⌘Z", enabled = len(e.undo) > 0, step = .Undo, gap = true})
 		append(&out, Tool{label = "Redo", tip = "Redo", keys = "⇧⌘Z", enabled = len(e.redo) > 0, step = .Redo})
@@ -1339,6 +1366,11 @@ editor_tools :: proc(e: ^Editor) -> []Tool {
 			append(&out, Tool{label = "Go to line", act = "goto_line", enabled = true, on = e.bar == .Goto, step = .Goto})
 			append(&out, Tool{label = "Wrap", act = "toggle_wrap", enabled = true, on = e.wrap, gap = true})
 		}
+	}
+	if e.modal_node != 0 {
+		if file && (core.md_is_markdown_path(e.path) || e.sx.lang != nil && e.sx.lang.name == "markdown") do append(&out, Tool{label = preview ? "Source" : "Preview", act = "markdown_preview", enabled = true, on = preview})
+		if len(editor_symbols(e)) > 0 do append(&out, Tool{label = "Go to symbol", act = "goto_symbol", enabled = true, gap = true})
+		return out[:]
 	}
 	if file && e.tab_id != 0 && e.git.in_repo do append(&out, Tool{label = "Diff", act = "diff_head", enabled = true})
 	if file && core.md_is_markdown_path(e.path) do append(&out, Tool{label = preview ? "Source" : "Preview", act = "markdown_preview", enabled = true, on = preview, gap = preview})
@@ -1360,7 +1392,7 @@ toolbar_layout :: proc(e: ^Editor, host_w: f32) {
 	if toolbar_width(tools) > avail do avail -= text_w("More…") + px(2 * SP_3 + GAP_BUTTONS)
 	for shown > 0 && toolbar_width(tools[:shown]) > avail do shown -= 1
 	for shown > 0 && shown < len(tools) && !tools[shown].gap do shown -= 1 // whole groups
-	show_path := e.tab_id != 0 // Atlas file header already displays the file path
+	show_path := e.tab_id != 0 && e.modal_node == 0 // Atlas file header already displays the file path
 	path := show_path ? core.fs_display(e.path) : ""
 	path_room := show_path ? avail - toolbar_width(tools[:shown]) - px(GAP_GROUP) : 0
 	if clay.UI(ed_cid(e, "ed_tools"))({
@@ -1408,18 +1440,36 @@ toolbar_width :: proc(tools: []Tool) -> f32 {
 	return w
 }
 
+// An embedded toolbar and its overflow menu must never run a workspace action.
+editor_modal_tool :: proc(e: ^Editor, act: string, step: core.Editor_Action, at: [2]f32) {
+	switch act {
+	case "toggle_wrap": editor_set_wrap(e, !e.wrap)
+	case "markdown_preview":
+		close_bar(e)
+		if e.modal_preview == nil do e.modal_preview = md_view_alloc()
+		else {
+			md_view_free(e.modal_preview)
+			e.modal_preview = nil
+		}
+	case "goto_symbol": ed_outline_toggle(e, at, true)
+	case: editor_run_action_for(e, step)
+	}
+	app.redraw = true
+}
+
 // A click on the toolbar. True if it hit a button.
 @(private = "file")
 toolbar_click :: proc(e: ^Editor) -> bool {
 	for t, i in editor_tools(e) {
 		if id := ed_cid(e, "ed_more", u32(i)); clay.PointerOver(id) {
 			b := clay.GetElementData(id).boundingBox
-			menu_open(Menu_Editor{tab_id = e.tab_id, overflow = i + 1}, {b.x, b.y + b.height})
+			menu_open(Menu_Editor{tab_id = e.tab_id, embedded = e.modal_node != 0 ? e : nil, overflow = i + 1}, {b.x, b.y + b.height})
 			return true
 		}
 		if !clay.PointerOver(ed_cid(e, "ed_tool", u32(i))) do continue
 		if !t.enabled do return true
-		if t.act != "" do action_run(t.act) // as from the palette (prepare included)
+		if e.modal_node != 0 do editor_modal_tool(e, t.act, t.step, app.pointer)
+		else if t.act != "" do action_run(t.act) // as from the palette (prepare included)
 		else if t.step != .None do editor_run_action_for(e, t.step)
 		return true
 	}
@@ -1654,7 +1704,7 @@ breadcrumbs_click :: proc(e: ^Editor) -> bool {
 ed_outline_layout :: proc(w, h: f32) {
 	if !ed_outline.open do return
 	e := ed_outline.editor
-	if e == nil || e != active_editor() || e.view != .File || e.image_tab || e.refused != "" {
+	if e == nil || (e != active_editor() && !editor_modal_active(e)) || e.view != .File || e.image_tab || e.refused != "" {
 		ed_outline_close()
 		return
 	}
@@ -1692,9 +1742,9 @@ ed_outline_layout :: proc(w, h: f32) {
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_POPOVER},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = z_for_popover()},
 	}) {
-		overlay_shadow("ed_outline_shadow", Z_POPOVER)
+		overlay_shadow("ed_outline_shadow", z_for_popover())
 		// Header row
 		if clay.UI()({
 			layout = {
@@ -1796,7 +1846,7 @@ ed_outline_step :: proc(d: int) {
 ed_outline_event :: proc(ev: ^sapp.Event) -> bool {
 	if !ed_outline.open do return false
 	e := ed_outline.editor
-	if e == nil || e != active_editor() {
+	if e == nil || (e != active_editor() && !editor_modal_active(e)) {
 		ed_outline_close()
 		return false
 	}

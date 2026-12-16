@@ -57,11 +57,8 @@ local function editor(p, st, file, compact)
 	for _, d in ipairs(p.docs) do if d.id == doc then dirty = d.dirty end end
 	local result = (reply.seq or 0) > x.seq and reply or {}
 	local err = result.ok == false and result.error or (result.command == "open_file" and (result.data or {}).refused)
-	local data = result.command == "doc_open" and result.ok and result.data or {}
-	local preview = data.doc_id == doc and data.text
 	local back = ui.intent("leave", {dirty = dirty, close = false})
 	local close = ui.intent("leave", {dirty = dirty, close = true})
-	local source = ui.intent("preview")
 	local function save(leave, discard)
 		return ui.intent("finish", {doc_id = doc, leave = leave, discard = discard, seq = p.seq})
 	end
@@ -79,10 +76,6 @@ local function editor(p, st, file, compact)
 		content = ui.column{key = "opening", grow = 1, pad = 16, gap = 12,
 			ui.text{key = "status", err or "Waiting for the document…", tone = err and "error" or "muted", wrap = true},
 			err == "no such file" and k.button{key = "create", label = "Create " .. name, on_press = ui.intent("create")} or false}
-	elseif st.preview then
-		content = ui.scroll{key = "preview-body", grow = 1, pad = 16,
-			preview and #preview <= 16384 and ui.markdown{key = "markdown", src = preview}
-				or ui.text{key = "message", preview and "This document is too large to preview." or "Preview unavailable.", tone = "secondary"}}
 	else
 		content = ui.surface{key = "shared-editor", kind = "editor", view = "doc:" .. doc, grow = 1, min_w = 120}
 	end
@@ -99,14 +92,11 @@ local function editor(p, st, file, compact)
 					ui.row{key = "bar", min_h = 48, align = "center", gap = compact and 4 or 8, pad = compact and {0, 8} or {0, 12, 0, 18},
 						not compact and ui.text{key = "context", x.path:gsub("^/Users/[^/]+/", "~/"), tone = "secondary", w = "grow", clip = true, desc = x.path} or false,
 						ui.text{key = "dirty", dirty and "Unsaved" or "", tone = "waiting", w = "grow", clip = true},
-						k.button{key = st.preview and "source" or "preview", label = st.preview and "Source" or "Preview", border = "border",
-							disabled = st.leaving or doc == 0 or x.path == "", on_press = st.preview and source or ui.intent("preview", {path = x.path})},
 						k.button{key = "save", save_key = true, intent = "primary", label = compact and "Save" or "Save ⌘S",
 							disabled = not dirty or st.leaving, on_press = save(false, false)}},
 					ui.separator{key = "rule"},
 					doc ~= 0 and err and ui.text{key = "error", err, role = "alert", tone = "error", wrap = true, pad = 8} or false,
-					content,
-					st.preview and ui.text{key = "format", "Markdown · UTF-8", tone = "secondary", pad = {8, 16}} or false}},
+					content}},
 			ui.separator{key = "bottom"},
 			ui.row{key = "bar", min_h = 48, pad = {8, 16}, align = "center", gap = 8,
 				ui.text{key = "origin", "Return to " .. p.origin, tone = "secondary", w = "grow", clip = true},
@@ -271,7 +261,7 @@ end
 local finished
 return ui.component{
 	id = "deckhand.instructions",
-	state = {schema = 1, defaults = {}, retain = {"editing", "harness", "preview", "pending"}},
+	state = {schema = 1, defaults = {}, retain = {"editing", "harness", "pending"}},
 	select = function(v)
 		local t = v.tools or {}
 		local ins = t.instructions or {}
@@ -318,7 +308,7 @@ return ui.component{
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 		end,
 		edit = function(st, a)
-			st.editing, st.preview, st.leaving, st.pending = a, false, false, nil
+			st.editing, st.leaving, st.pending = a, false, nil
 			if a.path ~= "" then
 				if a.create and a.doc == 0 then deck.actions.dispatch(deck.act("create_file", {path = a.path})) end
 				deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true}))
@@ -328,18 +318,14 @@ return ui.component{
 			deck.actions.dispatch(deck.act("create_file", {path = st.editing.path}))
 			deck.actions.dispatch(deck.act("open_file", {path = st.editing.path, background = true}))
 		end,
-		preview = function(st, a)
-			st.preview = a.path ~= nil
-			if a.path then deck.actions.dispatch(deck.act("doc_open", {path = a.path})) end
-		end,
 		leave = function(st, a)
 			if a.dirty then st.leaving, st.close = true, a.close; return end
-			st.editing, st.leaving, st.preview = nil, false, false
+			st.editing, st.leaving = nil, false
 			if a.close then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 		end,
 		finish = function(st, a)
 			if a.discard and st.editing.dirty then return end
-			st.pending, st.leaving, st.preview = a.leave and {seq = a.seq + 1, doc = a.doc_id} or nil, false, false
+			st.pending, st.leaving = a.leave and {seq = a.seq + 1, doc = a.doc_id} or nil, false
 			deck.actions.dispatch({kind = "native", action = "instructions_finish", args = {path = st.editing.path,
 				doc_id = a.doc_id, discard = a.discard, close = a.leave and st.close or false}})
 		end,

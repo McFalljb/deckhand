@@ -31,6 +31,9 @@ overlay_active :: proc() -> bool {
 
 // Z-index for a popover: above an open modal.
 z_for_popover :: proc() -> i16 {
+	// Above the owning Lua modal, below the host's confirmation layer.
+	if t, ok := menu.target.(Menu_Editor); ok && editor_modal_active(t.embedded) do return Z_MODAL_PROMPT - 1
+	if ed_outline.open && editor_modal_active(ed_outline.editor) do return Z_MODAL_PROMPT - 1
 	return modal_open() ? Z_MODAL_POPOVER : Z_POPOVER
 }
 

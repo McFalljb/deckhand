@@ -66,9 +66,9 @@ double-click to reset its width.
   **Memory** and **Ship's Log**. Press ⌘J again to return.
 - **Fleet** summarizes activity across machines. Press **⌥⌘A** to visit the next session
   needing you. The **bell** opens [Notifications](#notifications), a history of events.
-- **Bridge actions** (**…** in the header, or right-click **New…**) offers **Search** (⌘K),
-  **Fleet**, **Notifications**, **Usage**, **Inspect UI** and **Deck**. Use **Search** if
-  the Quick switch magnifying glass isn't visible. Press **⌘/** to look up shortcuts.
+- Click the magnifying glass beside the Fleet summary for **Quick switch** (⌘K).
+  The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
+  **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**, **Open in IDE**,
 **All jobs**, [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
@@ -4241,7 +4241,8 @@ followed by recently viewed sessions and chats, then saved conversations, newest
 appear immediately; history from the local index can arrive while you type.
 
 Quick switch skips saved Claude copies made by Pi’s Claude Bridge when it recognizes the
-Bridge ID or an older synthetic import. Open sessions, pinned sessions and conversations
+Bridge ID or an older synthetic import. Older copies can appear briefly while Deckhand
+checks their origin in the background. Open sessions, pinned sessions and conversations
 started in Deckhand still appear. An SDK launch alone isn’t enough to hide a session.
 This affects only Quick switch, not Projects, transcripts or the memory index.
 

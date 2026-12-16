@@ -153,6 +153,17 @@ app_restart_close_own_session :: proc(t: ^testing.T) {
 	// its own: restart goes through (the program is not there: it could not start), close closes
 	r = core.run_command(core.App_Restart{tab_id = mine}, pi)
 	testing.expectf(t, r.error == "could not start the app", "restart reached the app: %s", r.error)
+	// The core's previous connection can still appear in the first snapshot
+	// after a window replacement. A stopped tab cannot accept a call.
+	{
+		fc: Tk_Fake_Client
+		tk_fake_client(t, &fc)
+		defer tk_fake_client_done(&fc)
+		_, stopped, _ := core.find_tab(mine)
+		stopped.live.app_connected = true
+		call, _ := app_apply(core.App_Call{tab_id = mine, method = "tab.describe"}, pi, 1)
+		testing.expect(t, !call.ok && !call.pending && strings.contains(call.data, "tab_gone"), "reject a stopped app immediately")
+	}
 	r = core.run_command(core.App_Close{tab_id = mine}, pi)
 	testing.expectf(t, r.ok, "close its own: %s", r.error)
 	_, tab, _ = core.find_tab(mine)

@@ -530,6 +530,10 @@ app_sock_send :: proc(tab_id: u64, line: string) -> bool {
 @(private = "file")
 app_sock_connected :: proc(tab_id: u64) -> bool {
 	if !client_separate() do return core.socket_app_connected(tab_id)
+	// A retained tab has no process until Restart, even if the first replica
+	// still shows the previous window's connection. A closing tab has already
+	// left apps and must still be able to send tab.quit.
+	if a := app_of(tab_id); a != nil && a.pid == 0 do return false
 	_, tab, _ := find_tab(tab_id)
 	return tab != nil && tab.live.app_connected
 }

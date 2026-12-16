@@ -61,7 +61,9 @@ finish() { # n [killed]: the app ended; its log has no failure (and, unless kill
 }
 
 # 1: keep_sessions on, 6 counting shells, quit (a handover)
-start 1; finish 1
+# The holder inherits this environment and can launch the next core itself.
+# The simulated update isn't installed until just before the crash in run 2.
+start 1 DECKHAND_HOLDER_REV=installed; finish 1
 [ -n "$(holders)" ] || { echo "no session holder running after run 1"; exit 1; }
 # it runs from Deckhand Core.app (test mode: the bundle's own binary, in place; holder_install), and
 # the app attached to it after checking its code (trust.peer_dr_check)
@@ -84,10 +86,12 @@ fi
 start 2
 wait_log 2 "screen_hash"
 for _ in $(seq 50); do [ "$(grep -c 'hello ok' "$W/bridge.log")" -ge 2 ] && break; sleep 0.2; done
+printf '99\n' > "$W/data/test-holder-rev"
 kill -9 "$APP"
+# Collect run 2's log before the supervisor can append run 3's startup to it.
+finish 2 killed
 # a separate core is Deckhand's other half: it crashes with it
 [ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ] && pkill -9 -f "deckhand-core-serve serve --run $RUN" || true
-finish 2 killed
 [ "$(grep -c 'hello ok' "$W/bridge.log")" -ge 2 ] || { echo "the kept pi's bridge did not reconnect after the relaunch:"; cat "$W/bridge.log"; exit 1; }
 ! grep -q "can't reach Deckhand" "$W/run2.log" || { echo "run 2: a kept session can't reach Deckhand (its token was not kept)"; exit 1; }
 python3 - "$W/run1.log" "$W/run2.log" "$ROOT/build/keep-sessions-before.json" "$ROOT/build/keep-sessions-after.json" "$ROOT/build/keep-sessions-before.txt" "$ROOT/build/keep-sessions-after.txt" <<'PY'
@@ -122,9 +126,11 @@ grep -q "holder upgraded: ok true, adopted false, holder_rev" "$W/run2.log" || {
 [ ! -f "$W/data/handover.json" ] || { echo "handover.json left after it was read"; exit 1; }
 
 # 3: a crash restart: from the tails, inexact, the same processes; then Stop All Sessions
-# DECKHAND_HOLDER_REV: the app takes its bundled holder for a newer one, so it upgrades the running
-# holder by itself once the adopt is done (holder_upgrade_tick), as after an update
-start 3 DECKHAND_HOLDER_REV=99; finish 3
+# Exercise the supervisor winning the race to relaunch the core, rather than
+# relying on the window to launch it with the newer bundled revision.
+if [ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ]; then wait_log 3 "holder attached: previous crash"; fi
+start 3 DECKHAND_HOLDER_REV=installed; finish 3
+rm "$W/data/test-holder-rev"
 grep -q "holder upgraded: ok true, adopted false, holder_rev" "$W/run3.log" || { echo "run 3: the older holder was not upgraded at attach"; exit 1; }
 [ "$(grep -c "holder upgraded:" "$W/run3.log")" = 1 ] || { echo "run 3: more than one automatic upgrade"; exit 1; }
 python3 - "$W/run3.log" "$ROOT/build/keep-sessions-before.json" "$ROOT/build/keep-sessions-crash.json" <<'PY'

@@ -127,7 +127,7 @@ local function view(p, st, compact)
 		elseif mode == "rename_project" then
 			local name = st.renaming == opening and st.name or p.name
 			dialog = k.dialog{key = "rename", label = "Rename project", w = compact and "grow" or 420, on_toggle = close,
-				k.field{key = "rename_text", label = "Project name", value = name, help = "Leave empty to use the folder name.",
+				k.field{key = "rename_text", label = "Project name", value = name, selected = not p.web, help = "Leave empty to use the folder name.",
 					on_change = ui.intent("name"), on_submit = ui.intent("rename", {project = p.selected})},
 				footer = k.toolbar{key = "actions", label = "Rename project", justify = "end",
 					k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = close},

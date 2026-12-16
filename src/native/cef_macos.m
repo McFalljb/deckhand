@@ -345,8 +345,9 @@ static void CEF_CALLBACK on_before_cmdline(cef_app_t* self, const cef_string_t* 
     // --disable-background-networking: it stops Safe Browsing updates too.
     add_switch(cl, "disable-sync");
     add_switch(cl, "disable-component-update");
-    // the update client still checks (on-demand components): to a dead loopback port
-    add_switch_value(cl, "component-updater", "url-source=http://127.0.0.1:9/");
+    // The updater still checks on demand. Even the dead loopback URL triggers
+    // Chromium's IPv6 route probe, so give offline tests no HTTP endpoint.
+    add_switch_value(cl, "component-updater", offline ? "url-source=about:blank" : "url-source=http://127.0.0.1:9/");
     add_switch(cl, "disable-domain-reliability");
     add_switch(cl, "disable-default-apps");
     add_switch(cl, "disable-breakpad");

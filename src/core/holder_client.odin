@@ -1282,7 +1282,15 @@ holder_upgrade_unavailable :: proc() -> string {
 // HOLDER_REV, or in a test build DECKHAND_HOLDER_REV (a scene makes the running holder look old).
 @(private = "file")
 holder_rev_bundled :: proc() -> i64 {
-	if v := hook_env(.Holder_Rev); v != "" {
+	when TEST_HOOKS {
+		v := hook_env(.Holder_Rev)
+		// The supervisor inherits the original core's environment. A simulated install
+		// must also reach a core it relaunches before the next window starts.
+		if autotest_active && v == "installed" {
+			data, err := os.read_entire_file(fmt.tprintf("%s/test-holder-rev", home_root), context.temp_allocator)
+			if err != nil do return HOLDER_REV
+			v = strings.trim_space(string(data))
+		}
 		if n, ok := strconv.parse_i64(v); ok do return n
 	}
 	return HOLDER_REV

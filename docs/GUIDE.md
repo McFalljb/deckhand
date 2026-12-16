@@ -669,7 +669,7 @@ closing the session you're working in.
 when it fits there but not above or below. The menu includes **Pin** (or **Unpin**), **Hide** (or **Show**),
 **Mark as unread**, **Rename project…**, **Close session** (it asks first) and **Cancel**. A right
 click alone changes nothing. **Right-click a project's header** to rename it: type the name and
-**Save** (empty: the folder's name). On a phone, open **Sessions** for search and the vertical session list. **Filters** reveals **Waiting** and **Pinned**. Tap a row’s **…** to act on that session.
+**Save** (empty: the folder's name). On the Mac, **⌘K → Rename project** selects the current name so you can type to replace it. On a phone, open **Sessions** for search and the vertical session list. **Filters** reveals **Waiting** and **Pinned**. Tap a row’s **…** to act on that session.
 
 **Other machines** (with **Machines over SSH** on, as it is by default). **+ Add a machine…** at
 the end of the sidebar (or **Add a machine…** in the palette) opens the add field in Settings ›

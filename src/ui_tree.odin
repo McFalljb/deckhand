@@ -2794,7 +2794,8 @@ uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 			f := UI_Tree_Field{field = {multiline = .Wrap in s.tree.nodes[it.index].flags}}
 			f.field.buf = make([dynamic]u8, s.allocator)
 			tf_insert(&f.field, uiir.str_get(s.tree, s.tree.nodes[it.index].text))
-			f.field.anchor = f.field.cursor
+			// Select the initial value when the field takes focus, never on a later layout.
+			if .Selected in s.tree.nodes[it.index].flags do tf_select_all(&f.field)
 			s.fields[to] = f
 		}
 	}

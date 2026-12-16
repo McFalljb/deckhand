@@ -154,6 +154,7 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   Use `label_w` to align a group (default 96), or `stacked` on narrow panels. `trailing` adds a node after the value.
 - `ui.kit.field`: wraps a normal field, retaining its key and events. The label, `help` and
   `error` stay beside it. `k.field{key="name", label="Name", value=st.name, help="Required", error=st.error, on_change=ui.intent("edit")}`.
+  On Mac, `selected = true` selects the initial text when the field takes focus. Re-rendering does not reselect it.
 - `ui.kit.feedback`: `k.feedback{key="state", kind="mac", label="Choose a folder", host=p.host}`
   appends “at your Mac · <host>”. Other `kind` values: `empty`, `no_matches`, `loading`,
   `error`, `unavailable`. Supply a specific message in `label`, optional `detail` and a real

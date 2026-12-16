@@ -413,6 +413,9 @@ mirror_job_owner_fields :: proc(t: ^testing.T) {
 	append(&r.jobs, Job_Row{id = strings.clone("a"), name = strings.clone("A"), owner = Job_Owner_Kind(77), owner_name = strings.clone("x")})
 	append(&r.jobs, Job_Row{id = strings.clone("b"), name = strings.clone("B"), owner = .Project, owner_name = strings.clone("garden")})
 	append(&r.jobs, Job_Row{id = strings.clone("c"), name = strings.clone("C")})
+	// Preserve a user pause for the Attention filter, not arbitrary peer text.
+	r.jobs[0].last_status = strings.clone(JOB_STOPPED_PAUSED)
+	r.jobs[1].last_status = strings.clone("stopped (other)")
 	m: Machine_Mirror
 	mirror_merge(3, &r, &m)
 	defer mirror_drop(3, &m)
@@ -420,6 +423,8 @@ mirror_job_owner_fields :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.machine_jobs[0].owner, Job_Owner_Kind.Other)
 	testing.expect_value(t, state.machine_jobs[1].owner_name, "garden")
 	testing.expect_value(t, state.machine_jobs[2].owner_name, "")
+	testing.expect_value(t, state.machine_jobs[0].last_status, JOB_STOPPED_PAUSED)
+	testing.expect_value(t, state.machine_jobs[1].last_status, "unknown")
 }
 
 when TEST_HOOKS && ODIN_TEST {

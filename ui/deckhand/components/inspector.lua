@@ -4,7 +4,7 @@
 -- folding on its own: Needs you (pending confirmations as the protected native approval: Odin
 -- draws and answers it, Lua never sees its token; waiting as a counted Next action),
 -- Questions (an agent's action items: choices and a reply draft of their own, never the
--- terminal's), Todos, Crew (subagents: status, model, reply, pause and stop, through the row's
+-- terminal's), Todos, Crew (subagents: status, model, output and controls through the row's
 -- own actions: panel.action, which asks to confirm where the row says so), Background shells,
 -- other agent panels, Context (harness, model, project tools), Usage and notifications on
 -- phones, and the inspector.sections slot (mod panels). An update re-renders it,
@@ -51,15 +51,15 @@ local function crew_state(r)
 end
 
 -- Crew is for monitoring and stopping runs. The parent session directs the work.
-local CREW_ACTION = {open = true, ["open-diff"] = true, ["toggle-group"] = true,
-	stop = true, ["stop-run"] = true, interrupt = true, kill = true}
-local function panel_row(a, panel, r, rkey, st, p, expanded)
+local CREW_ICON = {open = "eye", ["open-diff"] = "branch", ["toggle-group"] = "chevron_down",
+	stop = "close", ["stop-run"] = "close", interrupt = "pause", kill = "close"}
+local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 	local acts, replies, seen = {}, {}, {}
 	local allowed = p.panel_actions
 	local sec = PANEL_SECTION[panel.id]
-	local member = sec == "crew" and not r.head and (r.indent or 0) == 0
-	local list = member and #panel.rows > 1 and (not expanded or st.row == "")
-	local brief = sec == "crew" and not expanded
+	local member = sec == "crew" and not r.head
+	local brief = member and (not expanded or st.row == "")
+	local indent = r.indent or 0
 	local draft = false
 	local rk = tostring(a.tab) .. ":" .. panel.id .. ":" .. rkey
 	for j, x in ipairs(r.actions or {}) do
@@ -78,10 +78,20 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 					k.button{key = "send", label = x.label, disabled = not ready,
 						on_press = ready and deck.act("panel.action", args) or nil}}
 			end
-		elseif not list and (sec ~= "crew" or CREW_ACTION[x.id]) then
+		elseif sec ~= "crew" or (CREW_ICON[x.id] and not (parent_stop and x.id == "stop-run")) then
 			local danger = x.id == "stop" or x.id == "stop-run" or x.id == "kill" or x.id == "interrupt"
-			acts[#acts + 1] = k.button{key = "act:" .. key, label = x.label .. (x.asks and "…" or ""), intent = danger and "danger" or "secondary",
+			local action = {key = "act:" .. key, label = x.label .. (x.asks and "…" or ""),
 				disabled = not allowed, on_press = allowed and deck.act("panel.action", args) or nil}
+			if member then
+				action.icon = CREW_ICON[x.id]
+				if x.id == "toggle-group" and x.label:match("^Expand") then action.icon = "chevron_right" end
+				action.dense = true
+				action.intent = danger and "danger" or "quiet"
+				acts[#acts + 1] = k.icon_button(action)
+			else
+				action.intent = danger and "danger" or "secondary"
+				acts[#acts + 1] = k.button(action)
+			end
 		end
 	end
 	local label = ((r.title or "") ~= "" and r.title) or r.text or ""
@@ -93,39 +103,34 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 	local done = r.badge == "done" or r.tone == "success"
 	local state_icon = done and "success" or r.badge == "running" and "working" or r.badge
 	local icon = sec == "shells" and "file_shell" or k.status_icon(state_icon and state_icon ~= "" and state_icon or "idle")
-	local elapsed = sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+m%s*%d+s)")
-		or (sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+s)%f[%W]"))
+	local elapsed = member and r.title ~= "" and ((r.text or ""):match("(%d+m%s*%d+s)") or (r.text or ""):match("(%d+s)%f[%W]"))
 	local status = r.badge and r.badge:gsub("^%l", string.upper)
 	local tone = TONE[r.tone]
-	if list then
-		local state, badge = crew_state(r)
-		local task = (r.subtitle or "") ~= "" and r.subtitle or nil
-		return ui.column{key = rkey, w = "grow",
-			k.list_row{key = "inspect", label = label, title_elide = "end", secondary_elide = "end", secondary = task,
-				status = badge ~= "" and k.status{key = "badge", state = state, label = badge} or nil,
-				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active})}}
-	end
-	local inspect = not expanded and (sec == "shells" or member) and (r.indent or 0) == 0 and label:find("%S")
+	local inspect = (brief or (not expanded and sec == "shells")) and indent == 0 and label:find("%S")
 	local state
 	if member then state, status = crew_state(r) end
 	local chips = {}
 	for i, chip in ipairs(r.chips or {}) do chips[i] = ui.badge{key = "chip:" .. i, chip, tone = "muted"} end
-	return ui.column{key = rkey, gap = brief and 2 or 4, pad = {brief and 2 or 4, 4 + 8 * (r.indent or 0)},
-		ui.row{key = "line", gap = 6, align = "center",
+	return ui.column{key = rkey, w = member and "100%" or nil, gap = brief and 2 or 4,
+		pad = member and {2, 4, 2, 4 + 16 * indent} or {4, 4 + 8 * indent},
+		ui.row{key = "line", w = member and "100%" or nil, gap = 6, align = "center",
 			not member and ui.icon{key = "icon", name = icon, tone = tone or "secondary"} or false,
 			inspect and k.button{key = "inspect", label = label, intent = "quiet", pad = 0, grow = 1, justify = "start", clip = true,
-				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active})}
-				or ui.text{key = "text", label, weight = member and "medium" or nil, grow = 1, wrap = expanded, elide = not expanded and "end" or nil},
-			member and status ~= "" and k.status{key = "badge", state = state, label = status} or false,
+				hide_label = member, dense = member, on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active}),
+				member and ui.text{key = "name", label, w = "grow", weight = "medium", clip = true, elide = "end"} or false}
+				or ui.text{key = "text", label, weight = member and "medium" or nil, grow = 1, clip = brief, wrap = expanded and not brief, elide = (not expanded or brief) and "end" or nil},
 			(r.badge or "") ~= "" and sec ~= "crew" and ui.badge{key = "badge", status, tone = tone or "secondary"} or false,
-			elapsed and ui.text{key = "elapsed", elapsed, tone = "muted"} or false,
+			member and #acts > 0 and ui.row{key = "acts", align = "center", table.unpack(acts)} or false,
 			inspect and sec == "shells" and ui.icon{key = "more", name = "chevron_right", tone = "muted"} or false,
 		},
-		expanded and r.text ~= label and ui.text{key = "detail", r.text, wrap = true, tone = "secondary"} or false,
+		member and (status ~= "" or elapsed) and ui.row{key = "state", align = "center", gap = 6, wrap = true,
+			status ~= "" and k.status{key = "badge", state = state, label = status} or false,
+			elapsed and ui.text{key = "elapsed", elapsed, tone = "muted"} or false} or false,
+		expanded and not brief and r.text ~= label and ui.text{key = "detail", r.text, wrap = true, tone = "secondary"} or false,
 		(draft or (r.subtitle or "") ~= "") and ui.text{key = "sub", (draft and "Draft · " or "") .. (r.subtitle or ""), tone = "secondary",
-			wrap = not brief, elide = brief and "end" or nil} or false,
-		#chips > 0 and ui.row{key = "chips", wrap = true, gap = 4, table.unpack(chips)} or false,
-		#acts > 0 and k.toolbar{key = "acts", label = "Panel actions", table.unpack(acts)} or false,
+			w = brief and "100%" or nil, clip = brief, wrap = not brief, elide = brief and "end" or nil} or false,
+		not brief and #chips > 0 and ui.row{key = "chips", wrap = true, gap = 4, table.unpack(chips)} or false,
+		not member and #acts > 0 and k.toolbar{key = "acts", label = "Panel actions", table.unpack(acts)} or false,
 		#replies > 0 and ui.column{key = "reply", gap = 4, table.unpack(replies)} or false,
 	}
 end
@@ -152,7 +157,7 @@ local function gather(p, st)
 			local sec = PANEL_SECTION[panel.id] or "panels"
 			local rows, seen = {}, {}
 			local expanded = st.section == sec and st.session == p.session and st.active == p.active
-			local show = true
+			local show, group_stop = true, false
 			for i, r in ipairs(panel.rows or {}) do
 				local rkey = "row:" .. unique_key(seen, r.id, i)
 				if not r.head and (r.indent or 0) == 0 then
@@ -164,6 +169,9 @@ local function gather(p, st)
 							show = completed
 						end
 					elseif sec == "crew" then
+						-- Pi repeats the same whole-run action on every workflow step.
+						group_stop = false
+						for _, x in ipairs(r.actions or {}) do if x.id == "stop-run" then group_stop = true end end
 						crew_n = crew_n + 1
 						if crew_n > 3 and not expanded then show = false end
 						local state = crew_state(r)
@@ -172,9 +180,9 @@ local function gather(p, st)
 						elseif state == "success" then crew_done = crew_done + 1 end
 					elseif sec == "shells" and not (panel.id == "background" and (r.tone == "dim" or r.tone == "muted")) then shells = shells + 1 end
 				end
-				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p, expanded) end
+				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p, expanded, group_stop and (r.indent or 0) > 0) end
 			end
-			s[sec][#s[sec] + 1] = ui.column{key = "panel:" .. a.tab .. ":" .. panel.id, gap = 2,
+			s[sec][#s[sec] + 1] = ui.column{key = "panel:" .. a.tab .. ":" .. panel.id, w = sec == "crew" and "100%" or nil, gap = 2,
 				sec == "panels" and ui.text{key = "title", panel.title ~= "" and panel.title or panel.id, weight = "medium"} or false,
 				table.unpack(rows)}
 		end

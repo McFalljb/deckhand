@@ -55,8 +55,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   Session cards scroll above a divider;
   the current session is highlighted instead of highlighting its project as well. Each card shows the session name, project and status,
   with a disconnected link for an offline session; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
-  unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
-  session**. If you’ve opened folders without adding them as projects, **Folders** appears
+  unread**, **Restart session** and **Close session**. Use **New…** to start work, **+** to add a tab
+  to the focused session, and **Projects** to rename a project. If you’ve opened folders without adding them as projects, **Folders** appears
   after the sessions in the scrolling list. Below the divider are [Dry Docks](#dry-docks), **Projects**,
   **Chats**, **All jobs**, [Usage](#usage) and **Settings** (⌘,).
   In a short window these become one row of icons with counts, leaving more room for sessions.
@@ -107,7 +107,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   Drag its divider to set your preferred maximum width.
   When space is tight, **New…** and **Atlas** show just their icons. On the Mac, look for
   **Search** (⌘K) in **Bridge actions** (the **…** button) beside the window controls.
-  **Crew** shows progress and stop controls. Direct subagents through the parent session,
+  **Crew** shows progress, with **Ⅱ** to interrupt or a red **×** to stop when supported.
+  Hover for the action and its scope. Direct subagents through the parent session,
   not the Inspector. On a paired desktop browser or phone, tap **Confirm** in the bar when
   an action needs confirmation.
   In Claude Code and Antigravity, **Open transcript** opens the available transcript in a tab.
@@ -293,18 +294,17 @@ level, context usage (`42k/200k` or raw tokens when no limit is known), and curr
 running. Cards are ordered waiting/attention first, then running/queued/paused, then finished
 (newest first within each group), capped at 24 cards plus `+N more` for additional cards;
 completed runs stay for 5 minutes and other ended runs for 10 minutes. At this Mac (never from a
-paired browser or another machine, and disabled in read-only or child sessions), click a card to
+paired browser or another machine, and disabled in read-only or child sessions), use the eye button when available to
 open the child's output file inside its run folder (falling back to its transcript or session file
 inside pi's sessions directory, or — while running before output files exist — a live-refreshing
 transcript peek snapshot via `pi-subagents`; a child whose session is saved outside pi's sessions
-directory cannot be opened from its card) in a tab, or click a grouped workflow header to collapse
-or expand its child cards. Use the parent session to steer, reply to, resume or re-run a
+directory cannot be opened from its card) in a tab, or use the chevron to collapse or expand a workflow. Use the parent session to steer, reply to, resume or re-run a
 subagent. The Inspector keeps task summaries to one line until you open the details.
 Depending on the run, you can **Open Diff** for a writer’s worktree, collapse or expand a
 workflow group, **Interrupt** (pauses a running single-step
 native pi child), **Stop run** (stops a queued or paused single run, a single-card workflow, or an
-external CLI run), or **Stop whole run** (stops the whole live multi-step workflow from any of its
-cards; runners whose capabilities disallow stopping, such as external jobs, show no stop action).
+external CLI run), or **Stop whole run** (the **×** on the workflow header stops the entire run,
+not one step). Runners that don’t support stopping, such as external jobs, show no stop action.
 Destructive control actions always ask in
 Deckhand's confirmation bar (`Run “<action>” on “<card>” (Subagents, <session>)?`) before
 anything is sent; if the run finishes or its state changes while the bar is up, Confirm sends
@@ -667,7 +667,7 @@ closing the session you're working in.
 
 **Right-click a session row** for its menu. On the Mac, a tall menu opens beside the row
 when it fits there but not above or below. The menu includes **Pin** (or **Unpin**), **Hide** (or **Show**),
-**Mark as unread**, **Rename project…**, **Close session** (it asks first) and **Cancel**. A right
+**Mark as unread** and **Close session** (it asks first). A right
 click alone changes nothing. **Right-click a project's header** to rename it: type the name and
 **Save** (empty: the folder's name). On the Mac, **⌘K → Rename project** selects the current name so you can type to replace it. On a phone, open **Sessions** for search and the vertical session list. **Filters** reveals **Waiting** and **Pinned**. Tap a row’s **…** to act on that session.
 
@@ -974,9 +974,8 @@ WORKING  3 ───────────────────────
   shows the details with **Copy session info** and **Send to Atlas**. The latter puts them in
   Atlas's input without sending them. If you renamed Atlas, the menu uses your agent's name.
   **Reveal in Finder** and **Copy path** refer to the session file.
-- Depending on the project, machines and installed agents, the menu also offers **New session
-  in project**, **Rename project…**, **New Claude tab here** (or another agent) and **Continue
-  on …** to pick up the session on another machine.
+- **Continue this conversation on …**, when available, picks up that session on another machine.
+  For a new tab, focus the session first and use **+**. Start new sessions from **New…** or **Projects**.
 - Since no session is on screen, nothing you type, paste, click or scroll reaches one, and none is
   marked seen: a session that finishes meanwhile stays unread. Shortcuts that act on a tab (⌘W,
   ⌘T, split…) do nothing, as with no session open; the ones that go somewhere (⌥⌘A, the session
@@ -1066,8 +1065,8 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   Open Sessions. In **Group by project**, the **…** on a project heading opens the same menu as
   its row in Projects or Start work. Choose New session, a new tab with a specific account,
   **with flags…** to enter extra arguments, or **New job for this project…**. Projects also offer
-  Pin, Rename…, the session order, Reveal in Finder, Copy path and Hide. Chats has no project menu. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Copy
-  session info, Send to Atlas, [Peek](#peek) (open sessions that can be peeked), Mark as unread
+  Pin, Rename…, the session order, Reveal in Finder, Copy path and Hide. Chats has no project menu. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Session
+  info, [Peek](#peek) (open sessions that can be peeked), Mark as unread
   (open sessions; Mark as read when it is), Hide, Restart session and Close session. Another
   machine's open session, while that machine is online, offers Peek, Mark as unread (or read) and
   Restart session; its other rows have no menu yet.
@@ -1085,7 +1084,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 - **To give Atlas a session's details**, hover the session and click **ⓘ**: a menu shows the
   session's info (its id, session file, project, folder, title, when it was created and last
   changed, and its model when the session file's header names one) with **Copy session info** and
-  **Send to Atlas**. The same two are on the session's right-click menu. The info is a short
+  **Send to Atlas**. You can also right-click the open session and choose **Session info**. The info is a short
   block of `key: value` lines that Atlas can use to look the session up; Deckhand reads only the
   session file's first line (its header) and the file's dates, never the conversation. **Send to
   Atlas** switches to Atlas's Chat tab and puts the block into Atlas's input without sending it: type
@@ -1352,7 +1351,7 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   to the app. Agents drive it with `app_call` (any method the app offers; they ask it
   with `tab.describe`), `app_input`, `app_events` and `app_screenshot` (see PROTOCOL.md).
 - **To open a Claude tab** (Claude Code in a terminal), pick **New Claude tab** in the **+**
-  menu, the File menu or the palette, or **New Claude tab here** in a session row's menu, or
+  menu, the File menu or the palette, or
   press ⌥⌘T. See
   [Claude Code tabs](#claude-code-tabs).
 - **To open a browser tab** (a web page, Chromium inside Deckhand), pick **New browser tab** in
@@ -2054,7 +2053,7 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 `deckhand-cli mcp` (`--additional-mcp-config`) loaded per run without writing to `~/.copilot/`.
 
 - **Start one**: **New session** and pick **Copilot** (listed once `copilot` is installed),
-  **New Copilot tab** in a project's menu, **New Copilot tab here** in a session's menu, or the
+  **New Copilot tab** in a project's menu, the tab strip's **+** menu or the
   palette's **New Copilot tab** (in the session on screen). **New Copilot tab with flags…** (the
   tab strip's **+**, a project's menu) asks for flags on one line first; **Default
   Copilot flags…** (Settings › Harnesses › Copilot, or the palette) sets defaults for every
@@ -4467,8 +4466,8 @@ What the browser draws itself:
   `folder_id`), without showing the host path. **Open in IDE…** opens local projects in the
   browser too. Recent folders show names only. **Choose folder…**, opening standalone folders,
   **Reveal in Finder** and adding a folder already open in the IDE stay at the Mac.
-- **Session info**, **Copy session info**, **Send to Atlas** and **Copy path** work from
-  the row menu. Copy in the browser’s dialog to put text on that device’s clipboard.
+- The open session's row menu offers **Copy path** and **Session info**. Open **Session info**
+  for **Copy session info** and **Send to Atlas**. Copy in the browser’s dialog to put text on that device’s clipboard.
   **Copy path** and **Copy session info** include the full folder or transcript path.
   **Send to Atlas** pastes the same text into Atlas without sending the message. If the
   paste fails, the browser gets that text to copy instead.

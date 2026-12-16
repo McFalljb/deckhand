@@ -457,7 +457,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	h.view_rev = 1
 	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"jobs","holder_lost":true}`))
-	assert(host_set_view(&h, "jobs", `{"items":[{"id":"a","name":"Review","owner_kind":"project","owner_project":1,"owner":"Harbor","schedule":"manual","running":true,"enabled":true},{"id":"b","name":"Docs","owner_kind":"atlas","schedule":"manual","enabled":true},{"id":"c","name":"Sweep","owner_kind":"other","owner":"Other","folder":"/src","schedule":"manual"}]}`))
+	assert(host_set_view(&h, "jobs", `{"items":[{"id":"a","name":"Review","owner_kind":"project","owner_project":1,"owner":"Harbor","schedule":"manual","running":true,"enabled":true},{"id":"b","name":"Docs","owner_kind":"atlas","schedule":"manual","enabled":true,"last_status":"timeout"},{"id":"c","name":"Sweep","owner_kind":"other","owner":"Other","folder":"/src","schedule":"manual","last_status":"failed","last_headline":"stopped by the user"}]}`))
 	assert(host_set_view(&h, "workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor"}]}`))
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	host_activate(&h, PROFILE_COMPACT)
@@ -624,6 +624,8 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_event(t, &h, J, "clear")
 	work_event(t, &h, "activity", "running")
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") == 0, "show only running jobs")
+	work_event(t, &h, "activity", "attention")
+	testing.expect(t, work_node(tr, J, "job:b") != 0 && work_node(tr, J, "job:c") == 0, "include a timeout but not a user stop")
 	work_event(t, &h, "activity", "all")
 	work_event(t, &h, "find", "owners")
 	work_event(t, &h, "scope", "projects")

@@ -44,18 +44,28 @@ local function scope_of(p, st)
 	return st.scope
 end
 
+local function stopped(j)
+	return (j.last_status or ""):match("^stopped") or j.last_status == "failed" and j.last_headline == "stopped by the user"
+end
+
+local function attention(j)
+	local s = j.last_status or ""
+	return j.broken or #(j.needs_you or {}) > 0 or
+		(s ~= "" and s ~= "ok" and s ~= "quiet" and s ~= "unchanged" and not stopped(j))
+end
+
 local function status(j)
 	if j.running then return k.status{key = "running", label = "Running", state = "working"} end
 	if j.broken then return k.status{key = "status", label = "Invalid note", state = "error"} end
 	if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then return k.status{key = "status", label = "Needs you", state = "waiting"} end
 	if j.queued then return k.status{key = "status", label = "Queued", state = "ready", icon = "clock"} end
-	if (j.last_status or ""):match("^stopped") or j.last_status == "failed" and j.last_headline == "stopped by the user" then
+	if stopped(j) then
 		return k.status{key = "status", state = "stopped"}
 	end
 	if j.paused and ((j.last_status or "") == "" or j.last_status == "ok") then return false end
 	if j.last_status == "ok" then return k.status{key = "status", label = "Passed", state = "success"} end
 	if (j.last_status or "") ~= "" then
-		return k.status{key = "status", label = j.last_status:gsub("_", " "), state = (j.last_status == "quiet" or j.last_status == "unchanged") and "idle" or "error"}
+		return k.status{key = "status", label = j.last_status:gsub("_", " "), state = attention(j) and "error" or "idle"}
 	end
 	if j.enabled == false then return k.status{key = "status", label = "Disabled", state = "idle"} end
 	return k.status{key = "status", state = j.enabled and "ready" or "unknown"}
@@ -75,11 +85,6 @@ local function pause_job(j)
 	return k.button{key = j.paused and "resume" or "pause_one", label = j.paused and "Resume job" or "Pause job",
 		icon = j.paused and "play" or "pause", intent = "quiet",
 		on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id})}
-end
-
-local function attention(j)
-	return j.broken or j.last_status == "needs_you" or #(j.needs_you or {}) > 0
-		or j.last_status == "failed" and j.last_headline ~= "stopped by the user"
 end
 
 local function groups(p, st, split)
@@ -248,7 +253,8 @@ local function definition(j)
 			(j.folder or "") ~= "" and k.key_value{key = "folder", label = "Runs in", value = j.folder, stacked = true} or false},
 		N(ui.column, {key = "settings", grow = 2, min_w = 200, gap = 14},
 			k.title{key = "title", label = "Run settings"},
-			k.key_value{key = "model", label = "Model", value = (j.model or "") ~= "" and j.model or "Use job default", stacked = true},
+			j.model ~= nil and k.key_value{key = "model", label = "Model", value = j.model ~= "" and j.model or "Use job default", stacked = true}
+				or ui.text{key = "unavailable", "Open the job note for run settings.", tone = "secondary", wrap = true},
 			(j.access or "") ~= "" and k.key_value{key = "access", label = "Access", value = j.access == "read" and "Read only" or j.access == "full" and "Full" or j.access, stacked = true},
 			(j.notify or "") ~= "" and k.key_value{key = "notify", label = "Notify", value = ({attention = "Needs attention", always = "Always", never = "Never"})[j.notify] or j.notify, stacked = true},
 			(j.max_turns or 0) > 0 and k.key_value{key = "turns", label = "Max turns", value = j.max_turns},

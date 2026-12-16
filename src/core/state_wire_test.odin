@@ -778,6 +778,7 @@ state_wire_dry_docks_paths_window_only :: proc(t: ^testing.T) {
 state_wire_workspace_is_local :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)
 	ROOT :: "/local/sketch"
+	append(&state.jobs, Job_Row{preview = strings.clone("Review " + ROOT), model = strings.clone(ROOT + "/model"), steps = 1})
 	append(&state.files.recent_folders, strings.clone(ROOT))
 	append(&state.files.missing_folders, strings.clone(ROOT))
 	append(&state.files.expanded, Files_Root{root = strings.clone(ROOT)})
@@ -799,6 +800,7 @@ state_wire_workspace_is_local :: proc(t: ^testing.T) {
 	state.current_session = s.id
 	local := state_full_json(&state)
 	testing.expect(t, strings.contains(local, ROOT))
+	testing.expect(t, strings.contains(local, "Review " + ROOT) && strings.contains(local, ROOT + "/model"))
 	when TEST_HOOKS {
 		web, hub := Window_Link{web = true}, Window_Link{hub = true}
 		for link in ([]^Window_Link{&web, &hub}) {

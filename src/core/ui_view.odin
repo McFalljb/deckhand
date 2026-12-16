@@ -2856,6 +2856,9 @@ uv_job :: proc(b: ^strings.Builder, s: ^State, j: ^Job_Row, cp: ^Ui_Control_Plan
 
 @(private = "package")
 uv_job_preview :: proc(b: ^strings.Builder, j: ^Job_Row, paths: bool) {
+	// Valid definitions always have a step. A pre-preview core supplies none;
+	// its zero-value access and notification enums are not actual settings.
+	if j.steps == 0 do return
 	uv_s(b, `,"model":`, uv_text(j.model, paths))
 	uv_s(b, `,"prompt":`, uv_text(j.preview, paths))
 	uv_s(b, `,"access":`, enum_wire_name(j.access))

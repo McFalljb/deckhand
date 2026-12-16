@@ -734,6 +734,11 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		ws := arr(wv, "items")
 		testing.expectf(t, len(ws) == 2 && num(ws[0], "id") == 1 && str(ws[0], "label") == "repo" && str(ws[1], "label") == "acme", "the workspaces a job may belong to, by their shown names: %v", ws)
 	}
+	// A replica from an older core has no definition. Never infer permissions
+	// or notification settings from zero-initialized enums.
+	s.jobs[0] = Job_Row{id = "older"}
+	legacy, _ := ui_view_json(&s, "jobs", {})
+	for key in ([]string{"model", "access", "notify"}) do testing.expect_value(t, json_path(legacy, fmt.tprintf("items.0.%s", key)), "<missing>")
 	// nil: the same keys, the lists empty
 	at, _ := ui_view_json(&s, "atlas", {web = true})
 	testing.expect(t, strings.contains(at, `"inbox":{"error":"","count":0,"items":[]}`) && strings.contains(at, `"gathered":false`), "no snapshot: empty lists")

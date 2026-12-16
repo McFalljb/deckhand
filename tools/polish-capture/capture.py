@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from fixtures import CODE, DESKTOP, IDE, KEY, MARKDOWN, PHONE, THEMES, TRANSCRIPT, scenario
+from fixtures import CODE, DESKTOP, HARNESSES, IDE, KEY, MARKDOWN, PHONE, THEMES, TRANSCRIPT, scenario
 
 HERE = Path(__file__).resolve().parent
 REPORT = Path.home() / "Documents/Deckhand-UX-Review/polish-report"
@@ -28,7 +28,8 @@ def matrix(platform):
                 sizes = {"native": ["1440x900"], "web": ["1440x900", "1024x700"], "phone": ["390x844", "844x390"]}[
                     platform
                 ]
-                if platform == "native" and name in ("settings-tools", "settings-instructions", "project-tools", "project-settings"):
+                if platform == "native" and (name in ("settings-tools", "settings-instructions", "project-tools", "project-settings", "settings-harnesses", "settings-crew-detail")
+                                             or name.removeprefix("settings-") in HARNESSES):
                     sizes.append("1024x700")
                 if name in IDE:
                     # Native Settings stops at Large; proof tests drive exact font scales.
@@ -272,7 +273,7 @@ def native(dir, rows):
                     prefix = {"outline": "doc_bar/", "select_all": "project_header/"}
                     lines.append("clicknode " + prefix.get(event, "") + event)
                 continue
-            if event.startswith("sub:"):
+            if event.startswith("sub:") and event[4:] not in HARNESSES:
                 page = event[4:]
                 lines += ["clicknode nav/header/search", "type " + page, "clicknode goto:" + page]
                 continue

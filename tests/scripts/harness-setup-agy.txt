@@ -34,7 +34,7 @@ clickid confirm_yes
 eventually 30000
 assert_toast agy 1.5.25 is at ~/.local/bin/agy
 eventually
-assert_node control:agy_status/state 1.5.25
+assert_node control:agy_status/state Installed 1.5.25
 assert_no_node control:agy_status/install
 assert_no_node control:agy_status/available
 shot harness-setup/agy-installed-dark

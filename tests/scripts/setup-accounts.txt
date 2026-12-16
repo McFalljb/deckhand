@@ -38,5 +38,10 @@ key comma cmd
 eventually
 clicknode rail/section:harnesses
 eventually
+clicknode sub:claude
+eventually
+assert_node header/breadcrumb Settings / Claude Code
+assert_node account:claude:Job/head/title/name Job
+assert_node badge:claude:Job Used for new tabs
 shot setup/settings-accounts-dark
 quit

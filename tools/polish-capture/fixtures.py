@@ -20,12 +20,13 @@ IDE = {
     "ide-130": ["dir:pi-claude-bridge"], "ide-150": ["dir:pi-claude-bridge"],
 }
 MARKDOWN = "# Checkout redirects\n\nKeep guest carts across redirects.\n\n## Recovery\n\nRestore the saved session first.\n"
+HARNESSES = ("pi", "claude", "codex", "agy", "copilot")
 PAGES = {
     "appearance": "keyboard updates edit_ui",
     "inspector": "",
     "notifications": "",
     "browser": "",
-    "harnesses": "templates crew skills overlays",
+    "harnesses": "templates crew skills overlays " + " ".join(HARNESSES),
     "instructions": "",
     "tools": "",
     "atlas": "learning",
@@ -96,7 +97,9 @@ DESKTOP = [
 ]
 for parent, children in PAGES.items():
     DESKTOP += ["settings-" + page for page in [parent, *children.split()]]
+DESKTOP.append("settings-crew-detail")
 PHONE = [
+    "settings-crew-detail",
     "welcome",
     "pairing",
     "gate",
@@ -125,6 +128,7 @@ PHONE = [
     "settings-notifications",
     "settings-machines",
     "settings-harnesses",
+    *("settings-" + h for h in HARNESSES),
     "settings-instructions",
     "settings-tools",
     "project-tools",
@@ -365,7 +369,12 @@ def base():
             {
                 "id": k,
                 "name": n,
-                "installed": True,
+                "installed": bool(version),
+                "flag_count": 2 if k == "pi" else 0,
+                "instruction_mode": "append" if k == "pi" else "inherit",
+                "global_tools": {"skills": 8, "subagents": 3, "prompts": 2},
+                "project_tools": {"skills": 6, "subagents": 2, "prompts": 2},
+                "update_available": k == "claude",
                 "version": version,
                 "accounts": accounts if k == "claude" else [],
                 "chosen": "Studio" if k == "claude" else "",
@@ -374,8 +383,12 @@ def base():
                 ("pi", "pi", "0.70.0"),
                 ("claude", "Claude Code", "2.1.0"),
                 ("codex", "Codex", "0.91.2"),
+                ("agy", "Antigravity", ""),
+                ("copilot", "Copilot", "1.0.120"),
             ]
         ],
+        codex_accounts=[dict(id="work", name="Work", is_default=True, can_remove=True)],
+        agy_accounts=[dict(id="lab", name="Lab", is_default=True, can_remove=True)],
         claude_accounts=[
             {"id": str(i), "name": n, "method": "Subscription", "is_default": i == 1, "can_remove": i != 1}
             for i, n in enumerate(accounts)
@@ -397,7 +410,7 @@ def base():
     )
     v["window"]["setup"] = {
         "suggested": "/Workspace/Notes",
-        "agents": [dict(h, kind="harness", state="ok") for h in s["harnesses"]],
+        "agents": [dict(h, kind="harness", harness=h["id"], detail=h["version"] or "Not installed", state="ok" if h["installed"] else "missing") for h in s["harnesses"]],
     }
     return v
 
@@ -428,7 +441,28 @@ def scenario(name, theme, mode, platform):
     tab = TABS.get(name, "sessions")
     st["left_tab"] = files["left_tab"] = tab
     s["can_manage_tools"] = platform == "native"
+    if platform == "native":
+        v["window"].update(default_flags={"pi": "--model anthropic/sonnet --thinking high"}, flag_defaults={"pi": dict(model="anthropic/sonnet", thinking="high")})
+        v["window"]["setup"]["agents"][3]["offer"] = "Install agy…"
+        s["codex_accounts"][0]["sign_in"] = "signed_out"
+        s["agy_accounts"][0].update(method="Google account", sign_in="yes")
+    for h in s["harnesses"]:
+        h["projects"] = []
+        for w in v["workspaces"]["items"]:
+            if w["machine"] or w["group"] == "chats":
+                continue
+            local = h["id"] == "claude" and w["id"] == 1
+            account = {"claude": "Studio", "codex": "Work", "agy": "Lab"}.get(h["id"], "")
+            project = dict(project_id=w["id"], name=w["label"], account="Client previews" if local else account,
+                           account_source="project" if local else "global", model_source="global" if h["id"] == "pi" else "harness",
+                           thinking_source="project" if local else "global", flags_source="harness", flag_count=0)
+            if platform == "native":
+                project.update(model="anthropic/sonnet" if h["id"] == "pi" else "", thinking="high" if local else "", flags="")
+            h["projects"].append(project)
     t = v["tools"]
+    for h in HARNESSES:
+        if not any(x["harness"] == h for x in t["instructions"]["plans"]):
+            t["instructions"]["plans"].append(dict(harness=h, mode="inherit", layers=[]))
     t["project"].update(workspace="/Workspace/Harbor")
     t["instructions"]["project_files"] = [dict(name=n, path="/Workspace/Harbor/" + n) if platform == "native"
                                            else dict(name=n, handle="@abc/" + n) for n in ("AGENTS.md", "CLAUDE.md")]
@@ -455,6 +489,12 @@ def scenario(name, theme, mode, platform):
     if name.startswith("settings-") or name == "tool-editor" or (name == "failed-edit" and platform == "native"):
         st["focus_widget"] = "settings"
         section = name.removeprefix("settings-") if name.startswith("settings-") else "skills"
+        if section == "crew-detail":
+            section = "crew"
+            s["subagent_profiles"][0].update(
+                path="/Workspace/Notes/Engineering/Projects/Harbor/Shared-Deckhand-Settings/Tool-Library/Team-profiles/Crew/checkout-rollout/perf-auditor-clone.md",
+                projects=["/Workspace/Engineering/Projects/Harbor/checkout/desktop/Internationalization/checkout-service"],
+            )
         parent = next((p for p, c in PAGES.items() if section in c.split()), section)
         if section in ("skills", "crew"):
             events.append("section:tools")
@@ -463,6 +503,8 @@ def scenario(name, theme, mode, platform):
             events.append("kind:skills" if section == "skills" else "kind:subagents")
         else:
             events.append("section:" + parent)
+        if name == "settings-crew-detail":
+            events.append("tool:subagent:reviewer")
         if section != parent and section not in ("skills", "crew"):
             events.append("sub:" + section)
         if name in ("tool-editor", "failed-edit"):

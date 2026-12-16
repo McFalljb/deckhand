@@ -288,7 +288,7 @@ eventually
 assert_state focus.id settings
 hovernode rail/section:harnesses
 eventually
-assert_tip Harnesses & Accounts
+assert_tip Harnesses
 clicknode footer/done
 eventually
 assert_state focus.kind terminal

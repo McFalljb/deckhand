@@ -138,17 +138,17 @@ line_parsable :: proc(line: string) -> bool {
 
 // Legacy Pi Claude Bridge copies start with cc-session-io's CLI-shaped user and
 // synthetic reply. A later interactive CLI prompt makes the copy a conversation
-// in its own right. The caller supplies complete lines from a bounded head.
+// in its own right. Only continue with complete lines after a confirmed head.
 @(private = "package")
-claude_bridge_mirror :: proc(head: string) -> bool {
-	if !strings.contains(head, "msg_syn_") || !strings.contains(head, "req_syn_") do return false
+claude_bridge_mirror :: proc(lines: string, confirmed_head := false) -> bool {
+	if !confirmed_head && (!strings.contains(lines, "msg_syn_") || !strings.contains(lines, "req_syn_")) do return false
 	synthetic :: proc(id, prefix: string) -> bool {
 		if len(id) != len(prefix) + 24 || !strings.has_prefix(id, prefix) do return false
 		for c in id[len(prefix):] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do return false
 		return true
 	}
-	user, reply := false, false
-	rest := head
+	user, reply := confirmed_head, confirmed_head
+	rest := lines
 	for line in strings.split_lines_iterator(&rest) {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		if !line_parsable(line) do return false

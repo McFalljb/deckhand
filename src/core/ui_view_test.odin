@@ -1547,9 +1547,20 @@ ui_library_worker :: proc(t: ^testing.T) {
 	testing.expect(t, ui_library_poll(&cache, wait = true))
 	result, _ := ui_view_json(&s, "library", {library = &cache})
 	testing.expect(t, strings.contains(result, `"disk-copy":true`), "new disk mirror under an account alias")
+	// Records beyond the head still need to be complete, including the last one.
+	long := strings.concatenate({imported, strings.repeat(`{"type":"attachment"}`+"\n", 4000, context.temp_allocator)}, context.temp_allocator)
+	sdk :: `{"type":"user","entrypoint":"sdk-ts","promptId":"sdk","message":{"role":"user"}}`+"\n"
+	for tail in ([]string{sdk, `{"type":"user"`, "{\n" + sdk}) {
+		testing.expect(t, tk_write(path, strings.concatenate({long, tail}, context.temp_allocator)))
+		s.claude_disk[0].modified = time.now()
+		ui_library_request(&cache, &s, &cp, false)
+		testing.expect(t, ui_library_poll(&cache, wait = true))
+		view, _ := ui_view_json(&s, "library", {library = &cache})
+		testing.expect(t, strings.contains(view, `"disk-copy":true`) == (tail == sdk), tail)
+	}
 	// An interactive prompt after the bounded head makes a real session. A
 	// second, untouched copy with the same ID must not hide it either.
-	later := strings.concatenate({imported, strings.repeat(`{"type":"attachment"}`+"\n", 4000, context.temp_allocator),
+	later := strings.concatenate({long,
 		`{"type":"user","entrypoint":"cli","promptId":"real","message":{"role":"user"}}`+"\n"}, context.temp_allocator)
 	testing.expect(t, tk_write(path, later))
 	s.claude_disk[0].modified = time.now()

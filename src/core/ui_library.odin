@@ -297,36 +297,31 @@ library_bridge_mirror :: proc(x: ^Library_Scan, path, root: string, budget: ^i64
 library_bridge_read :: proc(fd: posix.FD, size: i64, budget: ^i64) -> bool {
 	// cc-session-io writes its version before the first message. Don't read
 	// a full transcript chunk for the common native and SDK-only cases.
-	buf: [CLAUDE_DISK_CHUNK]u8
-	n := posix.read(fd, &buf[0], 1024)
+	buf: [CLAUDE_DISK_CHUNK + 1]u8 // room for a maximum-length line and its newline
+	n := int(posix.read(fd, &buf[0], 1024))
 	if n <= 0 do return false
 	budget^ -= i64(n)
 	if !strings.contains(string(buf[:n]), `"2.1.83"`) do return false
-	if size > i64(n) {
-		more := posix.read(fd, &buf[n], uint(len(buf)) - uint(n))
-		if more <= 0 do return false
-		n += more
-		budget^ -= i64(more)
+	// Carry only the unfinished record across reads. An oversized record or
+	// any uncertainty about a later turn keeps the transcript visible.
+	remaining := int(size) - n
+	confirmed := false
+	for {
+		for remaining > 0 && n < len(buf) {
+			more := int(posix.read(fd, &buf[n], uint(min(remaining, len(buf) - n))))
+			if more <= 0 do return false
+			n += more
+			remaining -= more
+			budget^ -= i64(more)
+		}
+		end := n
+		if remaining > 0 do end = strings.last_index_byte(string(buf[:n]), '\n') + 1
+		if end == 0 || !claude_bridge_mirror(string(buf[:end]), confirmed) do return false
+		if remaining <= 0 do return true
+		confirmed = true
+		copy(buf[:], buf[end:n])
+		n -= end
 	}
-	head := string(buf[:n])
-	if size <= i64(n) do return claude_bridge_mirror(head)
-	// A real CLI turn may have been appended anywhere after the import. Only
-	// confirmed candidates need the second pass. If we can't check it, keep it.
-	end := strings.last_index_byte(head, '\n') + 1
-	if !claude_bridge_mirror(head[:end]) do return false
-	budget^ -= size - i64(n)
-	rest := make([]u8, int(size) - end, context.temp_allocator)
-	copy(rest, buf[end:n])
-	for got := int(n) - end; got < len(rest); {
-		more := posix.read(fd, &rest[got], uint(len(rest)) - uint(got))
-		if more <= 0 do return false
-		got += int(more)
-	}
-	lines := string(rest)
-	for line in strings.split_lines_iterator(&lines) {
-		if strings.contains(line, `"promptId"`) && !strings.contains(line, `"entrypoint":"sdk-ts"`) do return false
-	}
-	return true
 }
 
 // Supplement the selected project's listing from the existing index, scoped

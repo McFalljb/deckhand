@@ -99,6 +99,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
   In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
   The Bridge keeps its usual share of a standard window and shrinks in smaller ones.
+  On the Mac, long machine names shorten to keep session rows inside the Bridge.
   Drag its divider to set your preferred maximum width.
   When space is tight, **New…** and **Atlas** show just their icons. On the Mac, look for
   **Search** (⌘K) in **Bridge actions** (the **…** button) beside the window controls.

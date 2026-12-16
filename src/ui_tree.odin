@@ -1637,7 +1637,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if flow {
 			room = uit_popup_room(ctx.popup_w, d)
 		} else {
-			room = width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem, wrap || elide)
+			room = width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem, wrap || clipped)
 			room -= f32(d.layout.padding.left + d.layout.padding.right)
 		}
 		shown := elide ? uit_elide(s, id, text, room, weight, .Elide_Middle in n.flags) : ui_tree_text_lines(text, room, weight, wrap, clipped)
@@ -1657,7 +1657,15 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		uit_clip_kids(w, &d, elem, &ctx)
 		if n.layout.justify == 2 do d.layout.childAlignment.x = .Center
 		if clay.UI(elem)(d) {
-			if shown != "" do clay.TextDynamic(shown, txt_wrap(ctx.fg, weight, flow ? .Words : .Newlines, n.layout.justify == 2 ? .Center : .Left))
+			if shown != "" {
+				cfg := txt_wrap(ctx.fg, weight, flow ? .Words : .Newlines, n.layout.justify == 2 ? .Center : .Left)
+				// A stretched label takes its column's width. Let only its height feed
+				// back into sizing, or Clay widens clipped panes to the last pass's
+				// longest word. Rows still need intrinsic widths to divide the space.
+				if !flow && (wrap || clipped) && width.type == .Grow && parent.dir == uiir.Dir.Column {
+					if clay.UI()({layout = {sizing = {clay.SizingFixed(1), clay.SizingFit()}, layoutDirection = .TopToBottom, childAlignment = d.layout.childAlignment}}) do clay.TextDynamic(shown, cfg)
+				} else do clay.TextDynamic(shown, cfg)
+			}
 			uit_kids(w, n, ctx)
 		}
 	case .Icon:

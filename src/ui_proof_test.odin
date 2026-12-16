@@ -339,6 +339,8 @@ w05_proof_a_inspector_live :: proc(t: ^testing.T) {
 	dir := proof_data_dir("w05", {"components/crew.lua", CREW_LUA}, {"components/badge.lua", BADGE_LUA}, {"components/framed.lua", FRAMED_LUA})
 	defer proof_rm(dir)
 	s := proof_state()
+	// An unbroken name wider than the Inspector must not stretch its siblings.
+	s.open_sessions[0].tabs[1].title = strings.repeat("検証作業", 10, context.temp_allocator)
 	b: UI_Host_Bridge
 	ok := ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, data_dir = dir, profile = uilua.PROFILE_DESKTOP, run = proof_run})
 	defer testing.expect_value(t, lua.ui_vm_live_count(), vms0) // after the bridge goes (deferred below: runs first)
@@ -395,9 +397,10 @@ w05_proof_a_inspector_live :: proc(t: ^testing.T) {
 	cmds := proof_frame(t, &b, "crew update")
 
 	// #577: the CJK / emoji / ZWJ name wraps on rune boundaries, every codepoint kept, at every width
-	name := proof_id(tree, "name", proof_find(tree, "worker:40"))
-	nb, nok := proof_box(&b, name)
-	testing.expectf(t, nok && nb.w > 20, "the name wrapped onto more than one line in the inspector (nok=%v nb=%v)", nok, nb)
+	for worker in ([]string{"worker:40", "worker:41"}) {
+		r, ok := proof_box(&b, proof_id(tree, "name", proof_find(tree, worker)))
+		testing.expectf(t, ok && r.w > 20 && r.x + r.z <= PROOF_W + 0.5, "%s wrapped onto multiple lines inside the Inspector: %v", worker, r)
+	}
 	want := strings.join(strings.fields(PROOF_CJK, context.temp_allocator), "", context.temp_allocator)
 	for width in 1 ..= 200 {
 		lines: string
@@ -4252,6 +4255,9 @@ bridge_short_rail :: proc(t: ^testing.T) {
 	defer proof_rm(dir)
 	s := proof_state()
 	clear(&s.pending_confirmations)
+	// A long machine name (like a CI runner's) must not push session targets under the terminal.
+	s.settings.remote_machines = true
+	s.live.machine = strings.repeat("runner01", 8, context.temp_allocator)
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
@@ -4264,11 +4270,15 @@ bridge_short_rail :: proc(t: ^testing.T) {
 		rail, _ := proof_box(&b, proof_id(tree, "navigator"))
 		list, _ := proof_box(&b, proof_id(tree, "session_scroll"))
 		testing.expectf(t, list.w > rail.w/2 && list.y >= rail.y && list.y + list.w <= rail.y + rail.w, "visible sessions %v dominate %v", list, rail)
+		row, shown := proof_box(&b, proof_id(tree, "session:4"))
+		work, _ := proof_box(&b, proof_id(tree, "work"))
+		testing.expectf(t, shown && row.x + row.z <= work.x, "session %v clear of work %v", row, work)
 		testing.expectf(t, rail.z >= core.LEFT_MIN - 0.5 && rail.z <= previous + 0.5, "Bridge shrinks with the window: %v", rail)
 		previous = rail.z
 		if size.x == 1400 {
 			// A responsive Bridge must preserve the default window's Study 06 proportions.
-			work, _ := proof_box(&b, proof_id(tree, "work"))
+			testing.expect(t, proof_click(&b, proof_id(tree, "session:4")), "the other session takes the click")
+			testing.expect_value(t, proof_ran("focus_session"), 1)
 			testing.expectf(t, abs(rail.z - 261) < 0.5 && abs(work.z - 854) < 0.5, "default Bridge %v and workspace %v", rail, work)
 		}
 		header := proof_find(tree, "header", proof_find(tree, "deckhand.bridge"))

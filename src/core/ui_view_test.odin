@@ -1549,8 +1549,19 @@ ui_library_worker :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(result, `"disk-copy":true`), "new disk mirror under an account alias")
 	// Records beyond the head still need to be complete, including the last one.
 	long := strings.concatenate({imported, strings.repeat(`{"type":"attachment"}`+"\n", 4000, context.temp_allocator)}, context.temp_allocator)
-	sdk :: `{"type":"user","entrypoint":"sdk-ts","promptId":"sdk","message":{"role":"user"}}`+"\n"
-	for tail in ([]string{sdk, `{"type":"user"`, "{\n" + sdk}) {
+	// Only a known SDK prompt can still be a mirror, in the head or a later chunk.
+	prompt :: `"promptId":"prompt","message":{"role":"user"}}`+"\n"
+	sdk :: `{"type":"user","entrypoint":"sdk-ts",` + prompt
+	for tail in ([]string{
+		sdk, `{"type":"user"`, "{\n" + sdk,
+		`{"type":"user",` + prompt,
+		`{"type":"user","entrypoint":"",` + prompt,
+		`{"type":"user","entrypoint":false,` + prompt,
+		`{"type":"user","entrypoint":"unknown",` + prompt,
+		`{"type":"user","entrypoint":"cli",` + prompt,
+	}) {
+		short := strings.concatenate({imported, tail}, context.temp_allocator)
+		testing.expect(t, claude_bridge_mirror(short) == (tail == sdk), tail)
 		testing.expect(t, tk_write(path, strings.concatenate({long, tail}, context.temp_allocator)))
 		s.claude_disk[0].modified = time.now()
 		ui_library_request(&cache, &s, &cp, false)

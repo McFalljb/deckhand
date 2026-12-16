@@ -163,7 +163,7 @@ claude_bridge_mirror :: proc(lines: string, confirmed_head := false) -> bool {
 		if role, _ := msg["role"].(json.String); role != typ do return false
 		if typ == "user" {
 			entry, _ := o["entrypoint"].(json.String)
-			if entry == "cli" && "promptId" in o do return false
+			if "promptId" in o && entry != "sdk-ts" do return false
 			if user do continue
 			version, _ := o["version"].(json.String)
 			branch, _ := o["gitBranch"].(json.String)

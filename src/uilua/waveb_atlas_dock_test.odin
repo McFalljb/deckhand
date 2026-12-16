@@ -102,10 +102,10 @@ waveb_atlas_replies_and_browsing :: proc(t: ^testing.T) {
 		wb_update(t, &h, "atlas", WB_ATLAS)
 		wb_update(t, &h, "status", `{"home_open":true,"current_session":5,"active_tab":7}`)
 		tr := &h.profiles[p].tree
-		// The navigator also has a button named atlas. Locate the actual page by its strip.
-		strip := dd_under(tr, tr.root, "sections")
-		if !testing.expect(t, strip != 0, "Atlas strip") do continue
-		a := tr.nodes[strip].parent
+		// Scope to the Atlas page, independent of how its tab strip is wrapped.
+		a := dd_under(tr, tr.root, "deckhand.atlas")
+		strip := dd_under(tr, a, "sections")
+		if !testing.expect(t, a != 0 && strip != 0, "Atlas strip") do continue
 		for key in ([]string{"terminal", "notes_warning", "pending"}) do testing.expect(t, dd_under(tr, a, key) != 0, key)
 		for key in ([]string{"section:jobs", "section:mods", "section:tools", "section:controls"}) do testing.expect(t, dd_under(tr, a, key) == 0, key)
 		for key in ATLAS_SECTIONS do testing.expect(t, dd_under(tr, strip, fmt.tprintf("section:%s", key)) != 0, key)

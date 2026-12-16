@@ -289,7 +289,7 @@ local function body(p, st, compact)
 		end
 	end
 	return N(ui.column, {key = "atlas", bg = "bg_app", grow = 1, role = "main", label = "Atlas"},
-		ui.row{key = "header", min_h = 46, pad = {0, 12}, gap = 8, align = "center", bg = "atlas_bg", border = "atlas_line",
+		ui.row{key = "header", min_h = 46, pad = {0, 12, 0, p.clearance and 48 or 12}, gap = 8, align = "center", bg = "atlas_bg", border = "atlas_line",
 			ui.icon{key = "mark", name = "atlas", fg = "atlas_accent"}, ui.text{key = "name", p.name, weight = "semibold", fg = "atlas_accent"},
 			ui.text{key = "divider", "/", tone = "secondary"},
 			ui.text{key = "section", sec == "chat" and "Across projects" or title, weight = "semibold", w = "grow", clip = true},
@@ -325,7 +325,7 @@ return ui.component{
 			if s.id == (desk.return_session or desk.current_session) and not s.home and (s.title or "") ~= "" then back = s.title; break end
 		end
 		return {
-			back = back, right = desk.right_open ~= false, sheet = (v.client.width_class or "wide") ~= "wide",
+			back = back, clearance = local_window and desk.left_open == false, right = desk.right_open ~= false, sheet = (v.client.width_class or "wide") ~= "wide",
 			allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
 			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = (w.boot or "") .. ":" .. (w.atlas_serial or 0), result = w.last_result or {},
 			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,

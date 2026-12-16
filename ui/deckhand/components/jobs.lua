@@ -303,7 +303,7 @@ local function body(p, st, compact)
 	end
 	local filtered = st.query ~= "" or scope ~= "project" and scope ~= "all"
 	local list = N(compact and ui.scroll or ui.column, {key = "jobs", gap = 8, pad = compact and 8 or {8, 16}, grow = 1, role = "region", label = "Jobs"},
-		p.global and ui.row{key = "address", min_h = 46, gap = 8, align = "center",
+		p.global and ui.row{key = "address", min_h = 46, gap = 8, align = "center", pad = p.clearance and {0, 0, 0, 32} or nil,
 			ui.icon{key = "clock", name = "clock", fg = "accent"}, ui.text{key = "title", "Jobs", weight = "medium", w = "grow"},
 			k.button{key = "back", label = "← Back", intent = "quiet", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
 			not compact and not p.right and k.icon_button{key = "inspector", label = "Toggle job details", icon = "sidebar_right", on_press = deck.act("set_layout", {right_open = true})} or false},
@@ -357,7 +357,7 @@ return ui.component{
 			links = ws.machines or {}, remote = j.remote or {}, docks = docks, machines = machines, global = st.left_tab == "all_jobs", right = st.right_open ~= false, back = back,
 			items = j.items or {}, runs = j.runs or {}, workspaces = j.workspaces or {}, paused = j.paused == true,
 			limit_reached = j.limit_reached == true, other_machines = j.other_machines or 0,
-			project = project, project_label = label, web = not local_window,
+			project = project, project_label = label, web = not local_window, clearance = local_window and st.left_open == false,
 		}
 	end,
 	render = function(p, st, ctx) return body(p, st, false) end,

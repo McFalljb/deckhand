@@ -151,7 +151,8 @@ Notice :: struct {
 	id:            u64,
 	at:            time.Time,
 	kind:          Notice_Kind,
-	project_id:    u64, // sessions: its project (or Chats)
+	project_id:    u64, // a session's project (or Chats), or the project of a refused start
+	code, harness: string, // implicit start refusal; no private retry in the bell
 	session:       u64, // sessions: the open session id (0 = a job)
 	tab_id:        u64, // sessions: its pi tab
 	pi_session_id: string, // sessions: reopens it once it was closed
@@ -439,8 +440,11 @@ notify_session :: proc(s: ^Open_Session, tab: ^Tab, kind: Notice_Kind, tab_shown
 // no job): what, and why. In the bell whatever the groups: it answers the
 // user's own action (Send to Atlas: the only word of where the text went);
 // its banner and sound as the Errors row says.
-notify_failed :: proc(what, why: string) {
-	notice_post(Notice{kind = .Error, place = notice_text(what), title = notice_text(why)}, any_group = true)
+notify_failed :: proc(what, why: string, code := "", project_id := u64(0), harness := "") -> bool {
+	return notice_post(Notice{
+		kind = .Error, place = notice_text(what), title = notice_text(why),
+		code = strings.clone(code), project_id = project_id, harness = strings.clone(harness),
+	}, any_group = true)
 }
 
 // Informational notice in the bell (e.g. Atlas Balanced-mode skill write announcement).
@@ -720,6 +724,8 @@ notice_text :: proc(s: string) -> string {
 }
 
 notice_free :: proc(n: ^Notice) {
+	delete(n.code)
+	delete(n.harness)
 	delete(n.pi_session_id)
 	delete(n.title)
 	delete(n.place)

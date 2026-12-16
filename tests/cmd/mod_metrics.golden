@@ -192,7 +192,7 @@ show mod_breaker
   [ui] {"ok":true,"data":{"id":"cb_mod_1","status":"disabled","reverted":false}}
   @ data/mod-state.json mods.cb_mod_1.hold = "disabled"
   ~ notifications.notices.items.# = 1
-  ~ notifications.notices.items[0] = {at = <now>, claude = false, codex = false, from_mod = false, id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "2 of 5 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
+  ~ notifications.notices.items[0] = {at = <now>, claude = false, code = "", codex = false, from_mod = false, harness = "", id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "2 of 5 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
   ~ settings.settings.mods_paused = true
 show mod_breaker
   tripped=true agent_changes=5 reverted=2

@@ -41,11 +41,10 @@ ui_control_plane_bump :: proc(parts: bit_set[Ui_Cp_Part]) {
 	ui_control_plane_rev += 1
 	for p in parts do ui_control_plane_part_rev[p] += 1
 }
-// The last tool activation or setup template change (its ledger change: ledger_undo takes the
-// whole group back), for the Tools and Templates Undo.
+// The last undoable change shared by the control-plane views. ledger_undo takes the whole group back.
 ui_control_plane_undo: struct {
 	change_id: u64,
-	area:      string, // "tools" | "templates" (a literal)
+	area:      string, // "tools" | "templates" | "harnesses" | "atlas" (a literal)
 }
 
 Ui_Cp_Harness_Project :: struct {

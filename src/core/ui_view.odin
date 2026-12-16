@@ -138,7 +138,10 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 		uv_mix(&h, ui_view_hash(s.focus_widget), u64(s.layout.left_tab), u64(s.layout.left_open), u64(s.home_open))
 		return &c.navigation, h, 0
 	case "notifications":
-		for &n in s.notices.items do uv_mix(&h, n.id, u64(n.kind), ui_view_hash(n.title), ui_view_hash(n.place), u64(n.read), n.session, n.tab_id, ui_view_hash(n.job_id), n.machine, u64(time.to_unix_seconds(n.at)))
+		for &n in s.notices.items {
+			uv_mix(&h, n.id, u64(n.kind), ui_view_hash(n.title), ui_view_hash(n.place), u64(n.read), n.session, n.tab_id, ui_view_hash(n.job_id), n.machine, u64(time.to_unix_seconds(n.at)))
+			if n.code != "" do uv_mix(&h, ui_view_hash(n.code), n.project_id, ui_view_hash(n.harness))
+		}
 		uv_mix(&h, u64(s.live.web.listening), u64(len(s.live.web.devices)))
 		for &d in s.live.web.devices do uv_mix(&h, u64(d.linked), ui_view_hash(d.name))
 		return &c.notifications, h, 0
@@ -1069,6 +1072,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"kind":`, enum_wire_name(n.kind))
 			uv_s(&b, `,"title":`, n.title)
 			uv_s(&b, `,"place":`, n.place)
+			if n.code != "" {
+				uv_s(&b, `,"code":`, n.code)
+				uv_u(&b, `,"project_id":`, n.project_id)
+				uv_s(&b, `,"harness":`, n.harness)
+			}
 			uv_b(&b, `,"read":`, n.read)
 			uv_u(&b, `,"session":`, n.session)
 			uv_u(&b, `,"tab":`, n.tab_id)
@@ -2157,7 +2165,9 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_b(b, `,"current":`, l[0] == enum_wire_name(s.settings.theme))
 		strings.write_string(b, `,"appearances":["dark","light"]}`)
 	}
-	strings.write_string(b, `],"harnesses":[`)
+	uv_u(b, `],"undo":{"change_id":`, cp.undo_change)
+	uv_s(b, `,"area":`, cp.undo_area)
+	strings.write_string(b, `},"harnesses":[`)
 	bases := uv_project_bases(s)
 	labels := make(map[u64]string, context.temp_allocator)
 	for &p in s.projects do if p.machine == 0 && p.group == .Projects do labels[p.id] = uv_project_label(&p, bases, paths)

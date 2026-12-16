@@ -988,6 +988,8 @@ project_harness_settings :: proc(t: ^testing.T) {
 		cp := ui_control_plane_gather(atlas = false, settings = false)
 		for browser in ([]bool{false, true}) {
 			text, _ := ui_view_json(&state, "settings", {web = browser}, &cp)
+			testing.expect_value(t, json_path(text, "undo.change_id"), undo ? "0" : fmt.tprint(cid))
+			testing.expect_value(t, json_path(text, "undo.area"), undo ? "" : "harnesses")
 			testing.expect_value(t, strings.count(text, `"model_source":"project"`), undo ? 0 : 1)
 			testing.expect_value(t, strings.contains(text, "private-model"), !browser && !undo)
 		}

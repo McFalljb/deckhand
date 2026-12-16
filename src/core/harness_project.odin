@@ -135,7 +135,7 @@ project_harness_removal_refusal :: proc(h: Harness, dir: string) -> string {
 // Before routing or creating the pi host of a new tab: refuse an unavailable
 // implicit account rather than quietly starting the conversation as someone else.
 // A bound conversation and a named account have their own checks in claude_apply.
-project_launch_refusal :: proc(cmd: Command, caller: Caller) -> Result {
+project_launch_refusal :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 	pid, session: u64
 	h: Harness
 	once, implicit: bool
@@ -147,40 +147,39 @@ project_launch_refusal :: proc(cmd: Command, caller: Caller) -> Result {
 	case New_Claude_Tab:
 		pid, session, h, once = c.project_id, c.session, c.harness, c.use_default_for_now
 		implicit = c.account == "" && c.resume == ""
-	case: return {}
+	case: return {}, false
 	}
-	if !once && (!implicit || h == .Copilot) do return {}
+	if !once && (!implicit || h == .Copilot) do return {}, false
 	local := caller.kind == .UI && !caller_from_web(caller) && !caller_from_hub(caller)
-	if once && !local do return fail("Only this Mac's user can use defaults for one start.")
+	if once && !local do return fail("Only this Mac's user can use defaults for one start."), false
 	if session != 0 {
 		s, _ := caller_target_session(caller, session)
-		if s == nil do return once ? fail("no such local session") : Result{}
+		if s == nil do return once ? fail("no such local session") : Result{}, false
 		pid = s.project_id
 	}
 	p := find_project(pid)
 	if p == nil || p.machine != 0 || p.group != .Projects || p.cwd == "" {
-		return once ? fail("choose a project on this Mac") : Result{}
+		return once ? fail("choose a project on this Mac") : Result{}, false
 	}
 	file, _, err := project_harness_load()
 	if once {
-		if err == "" do return fail("Project settings are readable again. Start normally.")
-		return {}
+		if err == "" do return fail("Project settings are readable again. Start normally."), false
+		return {}, false
 	}
+	code, message := "project_harness_unreadable", "Couldn't read this project's harness settings."
+	retry := ""
 	if err == "" {
 		account := project_harness_choice(file.choices[:], p.cwd, h).account
-		if account == "" do return {}
+		if account == "" do return {}, false
 		if h == .Agy {
-			if a, ok := agy_account_by_dir(account); ok && !a.missing do return {}
-		} else if claude_account_known(account, h) do return {}
-		return {error = "This project's account is unavailable. Choose another account or use the default.",
-			data = fmt.tprintf(`{{"code":"project_account_unavailable","project_id":%d,"harness":%q}}`, pid, enum_wire_name(h))}
-	}
-	// Results can also be broadcast. No args, paths or other caller content.
-	retry := ""
-	if local {
+			if a, ok := agy_account_by_dir(account); ok && !a.missing do return {}, false
+		} else if claude_account_known(account, h) do return {}, false
+		code, message = "project_account_unavailable", "This project's account is unavailable. Choose another account or use the default."
+	} else if local {
+		// A plain retry only for this Mac's UI. Never include caller-supplied args or paths.
 		target := session == 0 ? fmt.tprintf(`"project_id":%d`, pid) : fmt.tprintf(`"session":%d`, session)
 		retry = fmt.tprintf(`,"retry":{{"type":%q,%s,"harness":%q,"use_default_for_now":true}}`, command_type(cmd), target, enum_wire_name(h))
 	}
-	return {error = "Couldn't read this project's harness settings.",
-		data = fmt.tprintf(`{{"code":"project_harness_unreadable","project_id":%d,"harness":%q%s}}`, pid, enum_wire_name(h), retry)}
+	data := fmt.tprintf(`{{"code":%q,"project_id":%d,"harness":%q%s}}`, code, pid, enum_wire_name(h), retry)
+	return {error = message, data = data}, notify_failed(harness_title(h), message, code, pid, enum_wire_name(h))
 }

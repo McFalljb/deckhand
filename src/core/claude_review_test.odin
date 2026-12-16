@@ -260,6 +260,9 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 	launch := New_Claude_Session{project_id = pid, harness = .Claude, args = {"--model", "private-model"}}
 	r := run_command(launch, RV_UI)
 	if !testing.expect(t, !r.ok && json_path(r.data, "code") == "project_account_unavailable" && len(state.open_sessions) == 0, r.error) do return
+	notices, _ := ui_view_json(&state, "notifications", {})
+	testing.expect_value(t, json_path(notices, "items.#"), "1")
+	testing.expect_value(t, json_path(notices, "items.0.code"), "project_account_unavailable")
 	set.value = ""
 	cleared := run_command(set, RV_UI)
 	testing.expect(t, cleared.ok && json_path(cleared.data, "change_id") != "0")
@@ -277,7 +280,20 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 	for bypass in ([]Command{retry, New_Chat{project_id = pid, use_default_for_now = true}, Worktree_Session{project_id = pid, path = dir, use_default_for_now = true}, New_Claude_Tab{session = start.created_id, harness = .Claude, use_default_for_now = true}}) {
 		for caller in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, RV_SCRIPT, RV_CONTROL, {kind = .Internal}}) do testing.expect(t, !run_command(bypass, caller).ok)
 	}
+	// Sidebar › New tab sends the session, not the project. Exactly one bell
+	// entry answers the start, even when the launch has a private retry.
+	before := len(state.notices.items)
 	tab := run_command(New_Claude_Tab{session = start.created_id, harness = .Claude}, RV_UI)
+	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
+		view, _ := ui_view_json(&state, "notifications", scope)
+		testing.expect_value(t, json_path(view, "items.#"), fmt.tprint(before + 1))
+		testing.expect_value(t, json_path(view, "items.0.kind"), "error")
+		testing.expect_value(t, json_path(view, "items.0.title"), tab.error)
+		testing.expect_value(t, json_path(view, "items.0.code"), "project_harness_unreadable")
+		testing.expect_value(t, json_path(view, "items.0.project_id"), fmt.tprint(pid))
+		testing.expect_value(t, json_path(view, "items.0.harness"), "claude")
+		testing.expect(t, !strings.contains(view, `"retry"`))
+	}
 	testing.expect_value(t, json_path(tab.data, "retry.session"), fmt.tprint(start.created_id))
 	testing.expect_value(t, json_path(tab.data, "retry.type"), "new_claude_tab")
 	testing.expect_value(t, json_path(tab.data, "retry.use_default_for_now"), "true")

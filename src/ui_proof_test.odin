@@ -2857,6 +2857,7 @@ desk_menu_in_editable_copy :: proc(t: ^testing.T) {
 
 @(test)
 ui_bridge_private_results :: proc(t: ^testing.T) {
+	context.allocator = core.tk_state(t)
 	if !proof_setup(t) do return
 	s := proof_state()
 	s.settings.harness_flags[.Pi] = "--example"
@@ -2916,6 +2917,34 @@ return ui.component{id = "user.badge", select = function(v) return {leaked = v.w
 	s.live.web.pairing = 0
 	ui_bridge_sync_views(&b, &s)
 	testing.expect(t, !strings.contains(b.host.views["window"].json, `"last_result"`), "consuming the code clears it")
+	// The bundled selector reads window.last_result as p.reply, including a
+	// refusal's data. Only that private view can carry the one-start retry.
+	{
+		core.tk_home(t, dir)
+		core.tk_env(t, "HOME", dir)
+		core.tk_env(t, "DECKHAND_CLAUDE_CMD", "exit 1")
+		project := core.tk_dir(t, "private-start")
+		core.tk_shell_session(project)
+		b.cfg.run = proc(cmd: core.Command) -> core.Result {return core.run_command(cmd, {kind = .UI})}
+		choice := fmt.tprintf(`{{"v":1,"choices":[{{"workspace":%q,"harness":"claude","account":"/missing-account"}}]}}`, project)
+		for code, i in ([]string{"project_account_unavailable", "project_harness_unreadable"}) {
+			testing.expect(t, core.tk_write(fmt.tprintf("%s/project-harnesses.json", dir), i == 0 ? choice : "{"))
+			ran, why := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = "new_claude_tab", args = `{"session":10,"harness":"claude"}`})
+			testing.expect(t, !ran && why != "")
+			ui_bridge_sync_views(&b, &s)
+			win := b.host.views["window"].json
+			testing.expect_value(t, core.json_path(win, "last_result.command"), "new_claude_tab")
+			testing.expect_value(t, core.json_path(win, "last_result.ok"), "false")
+			testing.expect_value(t, core.json_path(win, "last_result.data.code"), code)
+			testing.expect_value(t, core.json_path(win, "last_result.data.project_id"), "1")
+			testing.expect_value(t, core.json_path(win, "last_result.data.harness"), "claude")
+			testing.expect_value(t, core.json_path(win, "last_result.data.retry.session"), i == 0 ? "<missing>" : "10")
+		}
+		for sel in core.UI_VIEW_SELECTORS {
+			view, _ := core.ui_view_json(&core.state, sel, {web = true, platform = "web"})
+			testing.expect(t, !strings.contains(view, `"retry"`), sel)
+		}
+	}
 	prev := ui_bridge_live
 	ui_bridge_live = &b
 	defer ui_bridge_live = prev

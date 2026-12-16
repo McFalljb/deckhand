@@ -371,6 +371,7 @@ Both commands are `User_Here` (this Mac only), return the usual `ok` or error, a
 
 - `set_harness_model {harness, model, thinking}` replaces **both** strings in the global flags
   line. Send the current other value when editing one; `""` clears. Other options survive.
+  Like other global settings, this has no ledger change or Undo.
 - `set_project_harness {project_id, harness, field, value?}` edits one local project setting.
   `field` = `account | model | thinking | flags`; `value` is a string (account row `id` for
   Claude Code, Codex or agy; a model id; a thinking level; or a launch options line).
@@ -382,6 +383,9 @@ Both commands are `User_Here` (this Mac only), return the usual `ok` or error, a
 
 Additive fields in `settings` (no change to `default_flags` or `flag_defaults`):
 
+- `undo:{change_id:number, area:string}` mirrors `tools.undo`. Offer **Undo** for
+  `set_project_harness` when `area == "harnesses"` and `change_id > 0`; send `ledger_undo`
+  with that id on the Mac. After undo the pair is `0`, `""`.
 - Local only: `codex_accounts[].sign_in` = `unknown | asking | signed_in | signed_out`,
   `agy_accounts[].sign_in` = `no | yes | keychain | key | adc` (`no` = no saved sign-in
   detected, not proof of sign-out).
@@ -402,3 +406,8 @@ For the latter, offer **Open settings** and **Use default for now**: retry the s
 `new_chat`, `worktree_session`; this Mac's UI only, only on unreadable settings; never saved).
 Explicit accounts and bound conversations keep their identity. Unreadable options alone
 (including pi) do not block launch: a terminal note says it started with defaults.
+
+The Mac's bundled `window.last_result` (`p.reply`) carries the refusal's `data` even on
+`ok:false`. Each refused implicit start also posts one bell entry in `notifications.items[]`:
+`{kind:"error", title, place, code, project_id, harness, …}`. `title` is the error and `place`
+the harness name. Use `code` for the recovery buttons above; the bell never carries `retry`.

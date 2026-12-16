@@ -716,6 +716,10 @@ read it at launch. Worktrees use their project's folder, Dry Docks their own pro
 run folder and handoffs their destination. Undo of this ledger item is Mac-only. Removing a
 referenced account is refused with the project names: use the default in those projects first.
 
+`settings.undo:{change_id,area}` mirrors `tools.undo`. A `set_project_harness` change sets
+`area:"harnesses"` and a positive `change_id` for `ledger_undo` on the Mac. Undo clears the
+pair to `0`, `""`. Global `set_harness_model` edits are not ledger changes.
+
 An unavailable implicit account returns `data:{code:"project_account_unavailable",project_id,
 harness}`. Choose another account or clear that field. Unreadable settings instead return
 `data:{code:"project_harness_unreadable",project_id,harness}`. Only this Mac's UI gets an
@@ -726,6 +730,11 @@ the UI component that sent the start keeps them and re-sends its own command wit
 is accepted only from this Mac's UI while settings are unreadable, for one start, never saved.
 Explicit or bound accounts, pi and Copilot do not need this fallback: unavailable options alone
 leave the normal defaults in place, with a terminal note.
+
+The Mac's bundled `window.last_result` includes `data` on these refusals (`ok:false`). Each
+refused implicit start also adds one `notifications.items[]` entry with `kind:"error"`,
+`title` (the error), `place` (the harness name) and the same `code`, `project_id` and `harness`
+as the reply. The bell carries no `retry`, paths or options.
 
 `settings.harnesses[].projects[]` gives `project_id`, `name`, `account` (display label),
 `flag_count` and `account_source`, `model_source`, `thinking_source`, `flags_source`

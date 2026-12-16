@@ -1155,8 +1155,8 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	}
 	if why != "" {
 		r = fail(why)
-	} else if refused := project_launch_refusal(cmd, caller); refused.error != "" {
-		r = refused
+	} else if refused, posted := project_launch_refusal(cmd, caller); refused.error != "" {
+		r, changed = refused, posted
 	} else if mr, routed := machine_route(cmd, caller, request_id); routed {
 		r = mr // another machine's session, tab or project: run there, or refused (machine_route.odin)
 	} else {

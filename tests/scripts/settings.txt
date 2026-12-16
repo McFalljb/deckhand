@@ -53,9 +53,9 @@ assert_drawn Where it applies
 # ---- a section from the rail: Harnesses, its summary of the agents and pi's extension switches
 clicknode rail/section:harnesses
 eventually
-assert_node content/harness-summary/title The coding agents Deckhand starts.
-assert_node overview/sub:pi pi
-assert_node overview/sub:claude Claude Code
+assert_node content/harness-summary/title The coding agents Deckhand starts. Choose one to manage its accounts, defaults, instructions and tools.
+assert_node control:pi_status/name pi
+assert_node control:claude_status/name Claude Code
 assert_no_node setting:pi_ext_notes
 clicknode sub:pi
 eventually

@@ -59,8 +59,9 @@ current controls and paired-browser limits.
   is unchanged except that the `look` row gained Study 06 (`git diff 643a9c1d -- src/core/settings_registry.odin`).
   - An action that only sets the focus to `"settings"` opens the dialog on the **last-used section**.
     By default that is "instructions" (`settings.lua:760`, `:802`).
-  - Only five focus names jump to a section: `shortcuts`, `settings_tools`, `settings_crew`,
-    `settings_mods` and `settings_instructions` (`settings.lua:820`).
+  - The section focus names include: `shortcuts`, `settings_tools`, `settings_crew`,
+    `settings_mods` and `settings_instructions`. Qualified `settings:<harness>_default_flags`
+    and `settings:<harness>_accounts` links also open the named harness and highlight the row.
 
 ## Summary counts
 

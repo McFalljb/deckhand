@@ -33,8 +33,10 @@ local function editor(p, st, id, project)
 	local function add(node) rows[#rows + 1] = node end
 	local function change(field, value) return save(p, id, project, field, value) end
 	local function entry(field, title)
-		local saved = p.web and "" or current[field] or ""
-		local value = st[field] or saved
+		local inherited = project and current[field .. "_source"] ~= "project"
+		local saved = (p.web or inherited) and "" or current[field] or ""
+		local rejected = p.refused and st.submitted and st.submitted.field == field and st.submitted.value
+		local value = st[field] or rejected or saved
 		local changed = saved ~= value
 		local menu = field == "model" and id == "pi"
 		local key = project and "project-input:" .. field or "value"
@@ -143,7 +145,7 @@ local function notice(p, st)
 		ui.text{key = "reason", role = "alert", wrap = true, account and "This project's account is unavailable. Choose another account or use the default." or "Couldn't read this project's harness settings."},
 		p.web and k.feedback{key = "here", kind = "mac", label = "Change project settings", host = p.host} or false,
 		k.toolbar{key = "actions", label = "Project settings",
-			k.button{key = "cancel", label = item.id and "Mark read" or "Cancel", intent = "quiet", on_press = action("cancel")},
+			not item.read and k.button{key = "cancel", label = item.id and "Mark read" or "Cancel", intent = "quiet", on_press = action("cancel")} or false,
 			k.button{key = "settings", label = account and "Choose account…" or "Open settings", on_press = action("settings")},
 			account and k.button{key = "use-default", label = "Use default", disabled = p.web, on_press = not p.web and action("default") or nil} or false,
 			retry and k.button{key = "retry-default", label = "Use default for now", on_press = action("retry")} or false}}
@@ -166,6 +168,7 @@ local function render(v, st, ctx)
 	end
 	local w = local_window and v.window or {}
 	local reply = w.last_result or {}
+	p.refused = st.command == reply.command and st.seq and (reply.seq or 0) > st.seq and not reply.ok
 	p.settings, p.defaults, p.seq = v.settings or {}, w.flag_defaults or {}, reply.seq or 0
 	p.models = (p.settings.choices or {}).models or {}
 	local rows = {}
@@ -200,7 +203,7 @@ local function render(v, st, ctx)
 		end
 	end
 	if st.command == reply.command and st.seq and p.seq > st.seq then
-		if not reply.ok then add(k.feedback{key = "error", kind = "error", label = "Couldn’t save changes", detail = reply.error})
+		if p.refused then add(k.feedback{key = "error", kind = "error", label = "Couldn’t save changes", detail = reply.error})
 		elseif not p.settings.undo and ((reply.data or {}).change_id or 0) > 0 then add(k.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = reply.data.change_id})}) end
 	end
 	return (NAMES[id] and ui.column or k.card){key = "choices", gap = 10, table.unpack(rows)}
@@ -213,7 +216,7 @@ return ui.component{
 	render = render, compact = render,
 	intents = {
 		notice = function(st, a)
-			st.dismissed = true
+			st.dismissed = not a.id
 			if a.id then deck.actions.dispatch(deck.act("notifications_mark_read", {id = a.id})) end
 			if a.op == "settings" then
 				deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
@@ -230,12 +233,14 @@ return ui.component{
 			end
 		end,
 		pick = function(st) st.picking = not st.picking end,
-		input = function(st, a) st[a.field] = a.value end,
-		edit = function(st, a) st.edit, st.picking, st.model, st.flags = a.key, nil, nil, nil end,
-		page = function(st, a) st.start, st.edit, st.model, st.flags = a.start, nil, nil, nil end,
+		input = function(st, a) st[a.field], st.command, st.submitted = a.value, nil, nil end,
+		edit = function(st, a) st.edit, st.picking, st.model, st.flags, st.submitted = a.key, nil, nil, nil, nil end,
+		page = function(st, a) st.start, st.edit, st.picking, st.model, st.flags, st.submitted = a.start, nil, nil, nil, nil, nil end,
 		save = function(st, a)
 			st.command, st.seq, st.picking = a.command, a.seq, nil
 			if a.field == "all" then st.edit, st.model, st.flags = nil, nil, nil end
+			local value = a.command == "set_project_harness" and a.args.value or a.args[a.field]
+			st.submitted = value and {field = a.field, value = value} or nil
 			st[a.field] = nil
 			deck.actions.dispatch(deck.act(a.command, a.args))
 		end,

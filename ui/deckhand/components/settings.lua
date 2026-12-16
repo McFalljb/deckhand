@@ -393,6 +393,8 @@ end
 
 local SIGN_IN = {no = "No saved sign-in detected", yes = "Saved sign-in", asking = "Checking sign-in…", signed_in = "Signed in", signed_out = "Not signed in", keychain = "Uses the Mac keychain", key = "API key", adc = "Application Default Credentials", unknown = "Sign-in not checked"}
 
+-- Account and launch-option drafts stay with the dialog that handles Esc
+-- and guards against dismissal while a field contains unsaved changes.
 local function accounts(p, st, harness)
 	local rows, agy = {}, harness == "agy"
 	local add_cmd = agy and "add_antigravity_account" or "add_claude_account"
@@ -471,6 +473,11 @@ local function accounts(p, st, harness)
 		local auth = not p.web and SIGN_IN[a.sign_in]
 		if auth then details[#details + 1] = auth end
 		if not p.web and a.missing then details[#details + 1] = "Folder missing" end
+		for _, x in ipairs((p.harnesses[harness] or {}).projects or {}) do
+			if x.project_id == p.project_id and x.account == a.name then
+				details[#details + 1] = x.name .. (x.account_source == "last_used" and " used this last" or " uses this account")
+			end
+		end
 		local menu = ui.intent("account", {id = id, mode = "menu"})
 		local extra
 		local start = not p.web and not a.missing and p.allowed.new_claude_tab ~= false
@@ -540,7 +547,9 @@ local function integrations(p, harness, mcp)
 			local state = mcp and (x.transport or "") or (x.enabled and "Enabled" or "Disabled")
 			rows[#rows + 1] = ui.row{key = "item:" .. i, gap = 8, wrap = true,
 				ui.text{key = "name", x.name, weight = "medium"}, ui.text{key = "account", x.account or "", tone = "secondary"},
-				state ~= "" and ui.badge{key = "state", state, tone = "secondary"} or false}
+				state ~= "" and ui.badge{key = "state", state, tone = "secondary"} or false,
+				mcp and k.button{key = "open", label = "Open settings file", intent = "quiet", disabled = p.web or (x.origin or "") == "",
+					on_press = not p.web and (x.origin or "") ~= "" and ui.intent("file", {path = x.origin}) or nil} or false}
 		end
 	end
 	if #rows == 0 then return k.feedback{key = "none", kind = "empty", label = mcp and "No MCP servers configured" or "No plugins configured"} end
@@ -635,7 +644,7 @@ end
 
 local function control(p, st, r)
 	local id, cmd = r.id, r.command
-	local locked = p.web and (r.this_mac_only or r.section == "agents") or p.allowed[cmd] == false
+	local locked = p.web and r.this_mac_only or r.section == "agents" and (p.web or p.allowed[cmd] == false)
 	if cmd == "set_remote_machines" or cmd == "set_machines_reachable" then locked = p.web or p.allowed[cmd] == false end
 	if cmd == "set_atlas_learns" or cmd == "set_prompt_recall" or cmd == "set_memory_cross_project" then
 		locked = not p.allowed[cmd] or (id == "prompt_recall_enabled" and not p.memory)
@@ -908,7 +917,7 @@ local function status(p, id, overview)
 			if (h.chosen or "") ~= "" then summary[2] = h.chosen .. " for new tabs" end
 		end
 		local defaults = p.defaults[id] or {}
-		if (defaults.model or "") ~= "" then summary[#summary + 1] = defaults.model end
+		if (defaults.model or "") ~= "" then summary[#summary + 1] = "Model: " .. defaults.model end
 		if (defaults.thinking or "") ~= "" then summary[#summary + 1] = defaults.thinking end
 		if MODES[h.instruction_mode] then summary[#summary + 1] = "Instructions: " .. MODES[h.instruction_mode] end
 		if h.global_tools then
@@ -992,6 +1001,9 @@ local function harness_page(p, st, id)
 	end
 	if id == "pi" then defaults[#defaults + 1] = link(p, "job-defaults", "pi binary for jobs", "jobs") end
 	local tools = {k.section{key = "title", label = "Tools", action = link(p, "library", "Open in Tool library", "tools", id)}}
+	if p.web and (id == "claude" or id == "codex") then
+		tools[#tools + 1] = k.feedback{key = "here", kind = "mac", host = p.host, label = "Open configuration files"}
+	end
 	local setups = 0
 	for _, x in ipairs(p.templates) do if x.harness == id then setups = setups + 1 end end
 	for _, pair in ipairs({{"skills", "Skills"}, {"subagents", "Crew"}, {"prompts", "Prompts"}, {"extensions", "Extensions"}, {"mcp", "MCP servers"}}) do
@@ -1149,7 +1161,7 @@ local function dialog(p, st, ctx)
 	local close = ui.intent("close", {inventory = p.inventory, compare = p.compare})
 	local editing = not searching and parent == "harnesses" and account_form(st, p.reply).id
 	local back = ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil, inventory = p.inventory, compare = p.compare})
-	local navigate = back
+	local navigate = parent == "harnesses" and back
 	if st.files then back = ui.intent("files")
 	elseif st.more then back = ui.intent("more")
 	elseif editing then back = ui.intent("account")
@@ -1163,7 +1175,7 @@ local function dialog(p, st, ctx)
 		grow = 1, bg = "bg_overlay", radius = "radius.xl", role = "dialog", on_toggle = back,
 		dismiss = not p.dirty and not (p.adopting == sec and not list and not searching),
 		ui.row{key = "header", gap = 8, align = "center", pad = {8, 16}, min_h = 48,
-			(searching or (not list and (parent or compact))) and k.button{key = "back", label = searching and "‹ Back" or (parent and "‹ " .. PAGE[parent].name or "‹ Settings"), fg = "accent", on_press = navigate} or false,
+			(searching or (not list and (parent or compact))) and k.button{key = "back", label = searching and "‹ Back" or (parent and "‹ " .. PAGE[parent].name or "‹ Settings"), fg = "accent", on_press = navigate or back} or false,
 			k.title{key = "breadcrumb", label = list and "Settings" or ((compact and "" or "Settings / ") .. (searching and "Search" or PAGE[sec].name)), w = "grow"},
 			ui.badge{key = "scope-tag", searching and "All scopes" or scope(p, sec), fg = "accent", max_w = compact and 96 or 320, clip = true}},
 		ui.separator{key = "top"},
@@ -1239,7 +1251,7 @@ return ui.component{
 		end
 		return {inventory = inventory, compare = inventory and ((status.focus_widget or "") == "" or status.focus_widget == "atlas"),
 			preview = (status.allowed or {}).instruction_plan ~= false and ((t.project or {}).id or 0), start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
-			memory = (s.safety or {}).atlas_learns, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
+			memory = (s.safety or {}).atlas_learns, project = project, project_id = (t.project or {}).id, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			harnesses = harnesses, checklist = checklist, upgrade = upgrade, updates_count = updates_count, defaults = w.flag_defaults or {},
 			caps = t.caps or {}, templates = (t.templates or {}).items or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			check = w.last_result and w.last_result.command == "mod_check" and w.last_result,
@@ -1270,6 +1282,10 @@ return ui.component{
 			st.account = nil
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			deck.actions.dispatch(deck.act("new_claude_tab", a))
+		end,
+		file = function(_, a)
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(deck.act("open_file", {path = a.path}))
 		end,
 		files = function(st, a)
 			st.files, st.account = a.group and a or nil, nil

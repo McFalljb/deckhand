@@ -121,11 +121,16 @@ eventually
 clicknode config-search
 eventually
 assert_drawn permissions, hooks, env, model (applied live)
-# Esc clears the search, then goes back to the tab, its bar still up
-key escape
-wait 200
+# Esc clears the search, backs out of the subpage, then returns to the tab.
 key escape
 eventually
+assert_node header/breadcrumb Settings / Claude Code
+key escape
+eventually
+assert_node header/breadcrumb Settings / Harnesses
+key escape
+eventually
+assert_state focus.kind terminal
 assert_drawn Deckhand's Claude Code hooks aren't running here
 clicknode status_actions/dismiss
 wait 300

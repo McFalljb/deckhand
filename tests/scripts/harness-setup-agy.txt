@@ -24,7 +24,7 @@ eventually
 clicknode jump:agy_status
 eventually
 assert_node control:agy_status/state Not installed
-assert_node control:agy_status/install Install
+assert_node control:agy_status/install Install agy…
 clicknode control:agy_status/install
 eventually
 assert_state pending_confirmations.# 1

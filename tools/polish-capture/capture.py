@@ -288,10 +288,17 @@ def native(dir, rows):
             lines.append("key u alt cmd")
         if name == "answer":
             lines += ["eventually", "assert_drawn Guest checkout"]
-        if name in IDE and size != "1440x900":
+        harness = name.removeprefix("settings-")
+        if harness in HARNESSES:
+            lines += ["eventually", "assert_in_window setting:" + harness + "_status"]
+        if name == "settings-crew-detail":
+            lines += ["eventually", "assert_node detail/name Reviewer"]
+        if (name in IDE or harness in HARNESSES or name == "settings-crew-detail") and size != "1440x900":
             # Present at full size first: the Mac may cache a previous small
             # window's contents when it is fully occluded between shots.
             lines += ["toast_clear", "resize 1440 900", "wait 120", "resize " + size.replace("x", " ")]
+        if harness in HARNESSES or name == "settings-crew-detail":
+            lines += ["wait 250"]
         lines += ["toast_clear", "wait 90", f"shot {dir.name}/{i}", "wait 1"]
         if name == "ide-split":
             lines += ['ui_command {"type":"close_pane","pane":$last}', "assert_result ok true"]

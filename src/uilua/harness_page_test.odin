@@ -136,3 +136,53 @@ harness_launch_refused :: proc(t: ^testing.T) {
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}
 }
+
+// A model or thinking edit sends both current values. A refused edit stays
+// visible so the user can correct it; success follows the fresh projection.
+@(test)
+harness_global_model :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	for web in ([]bool{false, true}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone(web ? "web" : "macos")
+		h.view_rev = 1
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+		assert(host_set_view(&h, "settings", `{"choices":{"models":[{"id":"vendor/one"}]},"items":[{"id":"pi_ext_notes","section":"agents","kind":"switch","label":"Session-note reminder","command":"set_pi_extension","ext":"notes"}],"harnesses":[{"id":"pi"},{"id":"claude"},{"id":"codex"},{"id":"agy"},{"id":"copilot"}]}`))
+		assert(host_set_view(&h, "window", `{"flag_defaults":{"pi":{"model":"vendor/two","thinking":"high"},"claude":{"model":"sonnet","thinking":"high"}}}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		p :: PROFILE_DESKTOP
+		tr := &h.profiles[p].tree
+		waveb_fire(t, &h, p, "section:harnesses")
+		for id in ([]string{"pi", "claude", "codex", "agy", "copilot"}) {
+			waveb_fire(t, &h, p, fmt.tprintf("sub:%s", id))
+			for key in ([]string{"default_model/value", "levels/thinking:low", "refresh"}) {
+				i := waveb_find(tr, key)
+				testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == web, "%s %s", id, key)
+			}
+			if id == "pi" do testing.expect_value(t, .Disabled in tr.nodes[waveb_find(tr, "control:pi_ext_notes")].flags, web)
+			if !web {
+				waveb_fire(t, &h, p, "thinking:low", "press", "", `"action":"set_harness_model"`, fmt.tprintf(`"harness":%q`, id), `"thinking":"low"`)
+				if id == "pi" {
+					testing.expect(t, strings.contains(h.effects[0].json, `"model":"vendor/two"`))
+					waveb_fire(t, &h, p, "default_model/value")
+					waveb_fire(t, &h, p, "model:1", "press", "", `"model":"vendor/one"`, `"thinking":"high"`)
+					waveb_fire(t, &h, p, "control:pi_ext_notes", "toggle", "", `"action":"set_pi_extension"`, `"name":"notes"`, `"on":true`)
+				} else if id == "claude" {
+					waveb_fire(t, &h, p, "default_model/value", "change", `{"value":"bad value"}`)
+					waveb_fire(t, &h, p, "save:model", "press", "", `"model":"bad value"`, `"thinking":"high"`)
+					h.view_rev += 1
+					assert(host_set_view(&h, "window", `{"flag_defaults":{"claude":{"model":"sonnet","thinking":"high"}},"last_result":{"seq":1,"command":"set_harness_model","ok":false,"error":"Check model"}}`))
+					host_update(&h)
+					testing.expect(t, has(texts_in(tr, "default_model", "value"), "bad value"), "keep the rejected model")
+				}
+			}
+			waveb_fire(t, &h, p, "header/back")
+		}
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}

@@ -28,6 +28,8 @@ Library_Cache :: struct {
 	pending, ready: ^Library_Scan,
 	stamp: u64,
 	at: time.Tick,
+	palette: bool,
+	checked: map[Disk_Stamp]bool, // lent to the sole history worker until join
 }
 
 Library_Row :: struct {id: string, end: int}
@@ -41,13 +43,12 @@ Library_Scan :: struct {
 	scope: Memory_Scope,
 	rows: [dynamic]Library_Row,
 	claude_dirs: []string,
-	transcripts: map[string]i64, // scoped Claude paths and modification times, worker only
-	previous, checked: map[Library_Stamp]bool,
+	transcripts: map[string]bool, // scoped Claude paths, worker only
+	previous, checked: map[Disk_Stamp]bool,
+	more: bool,
 	json: string,
 	hash: u64,
 }
-
-Library_Stamp :: struct {path_hash: u64, mtime: i64}
 
 @(private = "file")
 library_free :: proc(scan: ^Library_Scan) {
@@ -72,6 +73,9 @@ library_poll :: proc(cache: ^Library_Cache, wait: bool) -> bool {
 	thread.join(cache.worker)
 	thread.destroy(cache.worker)
 	cache.worker = nil
+	// A superseded snapshot still did valid file work. Only the worker may
+	// reuse it, and only after checking the live file's identity and stamp.
+	cache.checked, cache.pending.checked = cache.pending.checked, nil
 	if cache.pending.stamp != cache.stamp {
 		library_free(cache.pending)
 		cache.pending = nil
@@ -80,6 +84,7 @@ library_poll :: proc(cache: ^Library_Cache, wait: bool) -> bool {
 	library_free(cache.ready)
 	cache.ready, cache.pending = cache.pending, nil
 	cache.at = time.tick_now()
+	if cache.ready.more do cache.at = {}
 	return true
 }
 
@@ -87,6 +92,7 @@ ui_library_free :: proc(cache: ^Ui_Library) {
 	ui_library_poll(cache, wait = true)
 	library_free(cache.ready)
 	library_free(cache.repos.ready)
+	delete(cache.history.checked)
 	delete(cache.view, runtime.heap_allocator())
 	cache^ = {}
 }
@@ -110,6 +116,9 @@ ui_library_wanted :: proc(s: ^State) -> bool {
 }
 
 ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane, web: bool) {
+	palette := s.focus_widget == "palette"
+	if palette && !cache.history.palette do cache.history.at = {}
+	cache.history.palette = palette
 	if !ui_library_wanted(s) do return
 	sc := Memory_Scope{allow_pi = true, all_accounts = !web}
 	claude_dirs: []string
@@ -134,11 +143,10 @@ ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane,
 @(private = "file")
 library_request :: proc(cache: ^Library_Cache, s: ^State, stamp: u64, web: bool, sc: Memory_Scope, discover: bool, claude_dirs: []string = nil) {
 	cache.stamp = stamp
-	// A different project invalidates the result, not the file verdicts. Move
-	// those into the replacement scan before retiring the previous arena.
-	prior := cache.ready
-	if prior != nil && stamp != prior.stamp do cache.ready = nil
-	defer if prior != cache.ready do library_free(prior)
+	if cache.ready != nil && cache.ready.stamp != stamp {
+		library_free(cache.ready)
+		cache.ready = nil
+	}
 	if cache.worker != nil || cache.ready != nil && time.tick_since(cache.at) < 30*time.Second do return
 	context.allocator = runtime.heap_allocator()
 	x := new(Library_Scan)
@@ -154,16 +162,12 @@ library_request :: proc(cache: ^Library_Cache, s: ^State, stamp: u64, web: bool,
 	} else {
 		x.claude_dirs = make([]string, len(claude_dirs), a)
 		for dir, i in claude_dirs do if !web || dir == sc.claude_account do x.claude_dirs[i] = strings.clone(dir, a)
-		x.transcripts = make(map[string]i64, a)
+		x.transcripts = make(map[string]bool, a)
 		for list in ([][]Claude_Disk{s.claude_disk[:], s.claude_disk_chats[:]}) do for &d in list {
-			if d.listed && d.harness == .Claude && d.path != "" do x.transcripts[strings.clone(d.path, a)] = d.modified._nsec
+			if d.listed && d.harness == .Claude && d.path != "" do x.transcripts[strings.clone(d.path, a)] = true
 		}
-		// Transfer the verdicts, never references into the old scan's arena.
-		if prior != nil {
-			x.previous = prior.checked
-			prior.checked = nil
-		}
-		x.checked = make(map[Library_Stamp]bool, runtime.heap_allocator())
+		x.previous, cache.checked = cache.checked, nil
+		x.checked = make(map[Disk_Stamp]bool, runtime.heap_allocator())
 	}
 	x.projects = make(map[string]u64, a)
 	for &p in s.projects do if p.machine == 0 && p.cwd != "" && !p.missing do x.projects[strings.clone(p.cwd, a)] = p.id
@@ -238,7 +242,10 @@ library_sessions :: proc(b: ^strings.Builder, x: ^Library_Scan) {
 	// An ID may appear in more than one account. Any conflicting or unknown
 	// copy wins over a mirror, since the palette deduplicates by ID.
 	verdict := make(map[string]bool, virtual.arena_allocator(&x.arena))
-	for path, mtime in x.transcripts {
+	// Unchecked candidates stay visible. Bound cold work to a transcript's
+	// worth of bytes per pass, finishing the last file before yielding.
+	budget := i64(MEMORY_MAX_TRANSCRIPT_BYTES)
+	for path in x.transcripts {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		alias := filepath.dir(filepath.dir(path))
 		root := roots[alias]
@@ -249,11 +256,7 @@ library_sessions :: proc(b: ^strings.Builder, x: ^Library_Scan) {
 		if root == "" {verdict[id] = false; continue}
 		file := path
 		if alias != root do file = fmt.tprintf("%s/%s/%s.jsonl", root, filepath.base(filepath.dir(path)), id)
-		key := Library_Stamp{ui_view_hash(file), mtime}
-		mirror, cached := x.previous[key]
-		if !cached do mirror = library_bridge_mirror(file, root)
-		x.checked[key] = mirror
-		verdict[id] = mirror
+		verdict[id] = library_bridge_mirror(x, file, root, &budget)
 	}
 	mirrors := make([dynamic]string, context.temp_allocator)
 	for id, mirror in verdict do if mirror do append(&mirrors, id)
@@ -273,27 +276,46 @@ library_sessions :: proc(b: ^strings.Builder, x: ^Library_Scan) {
 }
 
 @(private = "file")
-library_bridge_mirror :: proc(path, root: string) -> bool {
+library_bridge_mirror :: proc(x: ^Library_Scan, path, root: string, budget: ^i64) -> bool {
 	fd, stamp, ok := memory_open_regular_fd(path, false, expect_root_real = root)
 	if !ok do return false
 	defer posix.close(fd)
+	if cached, hit := x.previous[stamp]; hit {
+		x.checked[stamp] = cached
+		return cached
+	}
+	if stamp.size > MEMORY_MAX_TRANSCRIPT_BYTES do return false
+	if budget^ <= 0 {x.more = true; return false}
+	mirror := library_bridge_read(fd, stamp.size, budget)
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || stamp_of_stat(&sb) != stamp do return false
+	x.checked[stamp] = mirror
+	return mirror
+}
+
+@(private = "file")
+library_bridge_read :: proc(fd: posix.FD, size: i64, budget: ^i64) -> bool {
 	// cc-session-io writes its version before the first message. Don't read
 	// a full transcript chunk for the common native and SDK-only cases.
 	buf: [CLAUDE_DISK_CHUNK]u8
 	n := posix.read(fd, &buf[0], 1024)
-	if n <= 0 || !strings.contains(string(buf[:n]), `"2.1.83"`) do return false
-	if stamp.size > i64(n) {
+	if n <= 0 do return false
+	budget^ -= i64(n)
+	if !strings.contains(string(buf[:n]), `"2.1.83"`) do return false
+	if size > i64(n) {
 		more := posix.read(fd, &buf[n], uint(len(buf)) - uint(n))
 		if more <= 0 do return false
 		n += more
+		budget^ -= i64(more)
 	}
 	head := string(buf[:n])
-	if stamp.size <= i64(n) do return claude_bridge_mirror(head)
+	if size <= i64(n) do return claude_bridge_mirror(head)
 	// A real CLI turn may have been appended anywhere after the import. Only
 	// confirmed candidates need the second pass. If we can't check it, keep it.
 	end := strings.last_index_byte(head, '\n') + 1
-	if stamp.size > MEMORY_MAX_TRANSCRIPT_BYTES || !claude_bridge_mirror(head[:end]) do return false
-	rest := make([]u8, int(stamp.size) - end, context.temp_allocator)
+	if !claude_bridge_mirror(head[:end]) do return false
+	budget^ -= size - i64(n)
+	rest := make([]u8, int(size) - end, context.temp_allocator)
 	copy(rest, buf[end:n])
 	for got := int(n) - end; got < len(rest); {
 		more := posix.read(fd, &rest[got], uint(len(rest)) - uint(got))
@@ -346,7 +368,7 @@ library_history :: proc(b: ^strings.Builder, x: ^Library_Scan, path: string) {
 		mtime := sq.column_int64(st, 5)
 		if harness == "claude" {
 			file := sq.column_text(st, 0)
-			if file not_in x.transcripts do x.transcripts[strings.clone(file, virtual.arena_allocator(&x.arena))] = mtime
+			if file not_in x.transcripts do x.transcripts[strings.clone(file, virtual.arena_allocator(&x.arena))] = true
 		}
 		if n > 0 do strings.write_byte(b, ',')
 		n += 1

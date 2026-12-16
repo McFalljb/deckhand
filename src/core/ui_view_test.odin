@@ -1560,6 +1560,19 @@ ui_library_worker :: proc(t: ^testing.T) {
 	testing.expect(t, ui_library_poll(&cache, wait = true))
 	visible, _ := ui_view_json(&s, "library", {library = &cache})
 	testing.expect(t, !strings.contains(visible, `"bridge_mirrors"`), "keep resumed sessions even with duplicate IDs")
+	// The index still says mtime=0. Resume its copy outside Deckhand and leave
+	// the project: the duplicate can no longer rescue it from a stale verdict.
+	clear(&s.claude_disk)
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	before, _ := ui_view_json(&s, "library", {library = &cache})
+	testing.expect(t, strings.contains(before, `"legacy-mirror":true`))
+	testing.expect(t, tk_write(mirror, later))
+	s.selected_project += 1
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	after, _ := ui_view_json(&s, "library", {library = &cache})
+	testing.expect(t, !strings.contains(after, `"bridge_mirrors"`), "a stale index cannot hide an externally resumed session")
 }
 
 // No default chosen: the configured last-used account precedes the shell

@@ -6,8 +6,8 @@
 -- Questions (an agent's action items: choices and a reply draft of their own, never the
 -- terminal's), Todos, Crew (subagents: status, model, reply, pause and stop, through the row's
 -- own actions: panel.action, which asks to confirm where the row says so), Background shells,
--- other agent panels, Usage (per harness and account), Context (harness, model, project tools),
--- the notifications, and the inspector.sections slot (mod panels). An update re-renders it,
+-- other agent panels, Context (harness, model, project tools), Usage and notifications on
+-- phones, and the inspector.sections slot (mod panels). An update re-renders it,
 -- never takes focus. Reads deck.view.attention, .notifications, .agents, .status, .usage,
 -- .tools, .tabs and .client.
 local k = ui.kit
@@ -188,28 +188,24 @@ local function gather(p, st)
 	return s, {questions = open_q, todo_done = todo_done, todo_all = todo_all, crew = crew_n, waiting = waiting, running = running, shells = shells}
 end
 
--- The Inspector shows the last snapshot. Only opening Details (or a row) asks
--- the window to show Usage; rendering or unfolding must never refresh accounts.
+-- Phone rows show the last snapshot. Only tapping a row opens Usage.
 local USAGE_NOTES = {signed_out = "Signed out", no_limits = "No plan limits", error = "Read failed", unknown = "Not read yet"}
-local function usage_rows(p, folded)
+local function usage_rows(p)
 	local rows = {}
 	for i, u in ipairs(p.usage) do
-		local bars, tip, best = {}, {}, nil
+		local bars, tip = {}, {}
 		if (u.plan or "") ~= "" then tip[#tip + 1] = u.plan .. " plan" end
 		for _, w in ipairs(u.bars or {}) do
 			local main = (w.name or "") == ""
 			local pct = w.passed and "reset" or w.known and (w.used .. "%") or "?"
 			local text = (w.label or "limit") .. " " .. pct
 			tip[#tip + 1] = (main and "" or w.name .. " ") .. text
-			if main then
-				if not w.passed and w.known and (not best or w.used > best.used) then best = w end
-				if not folded and #bars < 2 then
-					local value = not w.passed and w.known and w.used
-					local color = (u.stale or not value) and "text_secondary" or value >= 95 and "error" or value >= 80 and "waiting" or "running"
-					bars[#bars + 1] = ui.row{key = "window:" .. (#bars + 1), grow = 1, gap = 4, align = "center",
-						ui.text{key = "share", text .. (value and #u.bars == 1 and " used" or ""), fg = color},
-						value and progress("meter", value, 100, color) or false}
-				end
+			if main and #bars < 2 then
+				local value = not w.passed and w.known and w.used
+				local color = (u.stale or not value) and "text_secondary" or value >= 95 and "error" or value >= 80 and "waiting" or "running"
+				bars[#bars + 1] = ui.row{key = "window:" .. (#bars + 1), grow = 1, gap = 4, align = "center",
+					ui.text{key = "share", text .. (value and #u.bars == 1 and " used" or ""), fg = color},
+					value and progress("meter", value, 100, color) or false}
 			end
 		end
 		local note = USAGE_NOTES[u.status]
@@ -222,8 +218,6 @@ local function usage_rows(p, folded)
 		if (u.also_count or 0) > 0 then tip[#tip + 1] = (u.also_count + 1) .. " homes" end
 		if u.failed then tip[#tip + 1] = "Read failed" end
 		local status = u.reading and "Reading…" or u.limit_hit and "Limit reached" or u.failed and "Read failed" or note
-		if folded and best then status = (best.label or "limit") .. " " .. best.used .. "%" end
-		if folded and not status then status = "No new data" end
 		if not local_usage and (u.age or "") ~= "" then status = status and (status .. " · " .. u.age) or u.age end
 		rows[#rows + 1] = k.button{key = "usage:" .. i, label = "Open Usage for " .. (u.label or u.source or "account"), hide_label = true, intent = "quiet", w = "grow", pad = 0,
 			on_press = deck.act("set_focus", {widget = "usage"}),
@@ -453,29 +447,15 @@ local function sections(p, st, s, counts, compact)
 	if p.dock then kids[#kids + 1] = workspace_details(p) end
 	if compact then add("usage", usage_rows(p)) end
 	add("context", context_rows(p))
-	add("notices", notices(p))
+	if compact then add("notices", notices(p)) end
 	return kids
-end
-
-local function usage(p)
-	local folded = p.usage_folded
-	local rows = usage_rows(p, folded)
-	return ui.column{key = "section:usage", pad = {8, 12}, gap = 4,
-		ui.row{key = "heading", gap = 4, align = "center", wrap = true,
-			k.button{key = "title", label = "Usage", intent = "quiet", icon = folded and "chevron_right" or "chevron_down", pad = 0, weight = "semibold",
-				on_press = deck.act("set_sidebar_folded", {section = "usage", folded = not folded})},
-			ui.text{key = "where", p.usage_host, tone = "secondary", clip = true},
-			ui.spacer{key = "gap", grow = 1},
-			k.button{key = "details", label = "Details ↗", intent = "quiet", on_press = deck.act("set_focus", {widget = "usage"})},
-		},
-		#rows > 0 and ui.scroll{key = "summary", max_h = folded and 96 or 128, gap = 4, table.unpack(rows)}
-			or ui.text{key = "none", "No usage reported", tone = "muted"},
-	}
 end
 
 local answer_request
 local function pick(v)
-	local a, n, ag, st, us, tl = v.attention or {}, v.notifications or {}, v.agents or {}, v.desk or v.status or {}, v.usage or {}, v.tools or {}
+	local a, ag, st, tl = v.attention or {}, v.agents or {}, v.desk or v.status or {}, v.tools or {}
+	local phone = v.client.profile == "compact"
+	local n, us = phone and v.notifications or {}, phone and v.usage or {}
 	local web = not v.client.caps.local_window
 	local cur = st.current_session or 0
 	-- A menu deep link can show Atlas over an unrelated project session.
@@ -543,9 +523,9 @@ local function pick(v)
 	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
 	return {answer = answer_request, sheet = (v.client.width_class or "wide") ~= "wide", offline = offline, agent = agent, tab = tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, atlas = mode == "atlas" and v.atlas or {}, tools = (tl.catalog or {}).items or {},
-		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
+		confirmations = a.confirmations or {}, waiting = a.waiting or 0, items = n.items or {},
 		panel_actions = (st.allowed or {})["panel.action"] == true,
-		agents = agents, usage_host = st.host_name or "This Mac", usage = us.items or {}, usage_folded = us.folded, project = project, tools_on = on, web = web}
+		agents = agents, usage = us.items or {}, project = project, tools_on = on, web = web}
 end
 
 return ui.component{
@@ -561,7 +541,6 @@ return ui.component{
 		return ui.column{key = "inspector", grow = 1, role = "complementary",
 			header(p), ui.separator{key = "header_line"},
 			ui.scroll{key = "sections", w = "grow", grow = 1, pad = {0, 12}, table.unpack(kids)},
-			ui.separator{key = "usage_line"}, (p.mode == "sessions" and p.session ~= 0 or p.mode == "atlas") and usage(p) or false,
 		}
 	end,
 	-- Study 03's pull-up Inspector: collapsed, peek, expanded (only the user opens it)

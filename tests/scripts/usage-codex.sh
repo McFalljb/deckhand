@@ -1,14 +1,14 @@
 #!/bin/sh
-# The USAGE section against a fake Codex app-server (docs/GUIDE.md "Usage"; src/core/usage*.odin):
+# The Usage dashboard against a fake Codex app-server (docs/GUIDE.md "Usage"; src/core/usage*.odin):
 # never a real codex. tests/scripts/fake-codex.py's app-server mode answers initialize and
 # account/rateLimits/read for each Codex home as Codex would: the default home and "Work" signed in
 # (Work near its limits), "Twin" signed in to the default's account (merged into its row), "Key"
 # with an API key (no plan limits), "Out" signed out. Each home's auth.json is a FIFO: the fake
 # fails a run that finds a reader holding it open, and this script checks at the end that none
 # does (Deckhand never reads auth.json; nothing under a home is written).
-# Run 1 (usage-codex-1.txt): the accounts, their reads (one at a time), the rows, the hover, a
-# narrow column, Refresh usage, folded. Run 2 (usage-codex-2.txt): after a restart the rows come
-# back from the saved workspace with their age. No automatic read until the Usage dashboard opens.
+# Run 1 (usage-codex-1.txt): the dashboard, reads (one at a time), Refresh usage, and the legacy
+# fold setting. Run 2 (usage-codex-2.txt): after a restart the rows come back with their age.
+# No automatic read until the Usage dashboard opens.
 # Then the fake's log is checked. Writes build/usage-codex/ and build/shots/usage-codex/.
 # Usage: tests/scripts/usage-codex.sh
 set -eu
@@ -73,7 +73,7 @@ for n in 1 2; do
   fi
   if [ $n = 1 ]; then
     cp "$LOG" "$W/usage-run1.log" 2>/dev/null || true
-    # ten minutes pass before the restart: every read due again (but folded: none until unfolded)
+    # ten minutes pass before the restart: every read due again (none until the dashboard opens)
     python3 -I - "$W/data/workspace.json" <<'PY'
 import json, sys, time
 p = sys.argv[1]

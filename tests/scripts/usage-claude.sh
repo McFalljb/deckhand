@@ -1,5 +1,5 @@
 #!/bin/sh
-# The USAGE section's Claude Code rows (docs/GUIDE.md "Usage"; docs/CLAUDE-TABS.md §6c;
+# The Usage dashboard's Claude Code rows (docs/GUIDE.md "Usage"; docs/CLAUDE-TABS.md §6c;
 # src/core/usage_claude.odin) against the fake claude (tests/scripts/fake-claude.py): never a real
 # claude, never the user's ~/.claude. Three config folders: the default (~/.claude: a status line
 # of the user's, live numbers in fake-rate-limits.json, and a background answer), "Work" (a Max

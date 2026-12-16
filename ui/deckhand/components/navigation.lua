@@ -10,9 +10,10 @@ return ui.component{
 			return k.button{strip = p.strip, intent = "quiet", dense = true, justify = "start", clip = true, key = key, icon = icon, label = label, desc = desc, w = "grow", selected = selected, on_press = action}
 		end
 		return (p.strip and ui.row or ui.column){key = "actions", pad = p.strip and {0, 2, 2, 2} or {0, 8, 8, 8}, role = "navigation",
-			p.strip and ui.use("deckhand.dry_dock_reopen", {key = "pinned_docks", w = "17%"}) or false,
-			ui.slot("picker.library", {key = "library_links", w = p.strip and "50%" or nil}),
+			p.strip and ui.use("deckhand.dry_dock_reopen", {key = "pinned_docks", w = "14%"}) or false,
+			ui.slot("picker.library", {key = "library_links", w = p.strip and "43%" or nil}),
 			nav("jobs", "clock", "All jobs", (p.jobs or 0) > 0 and tostring(p.jobs) or nil, deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}), p.tab == "all_jobs"),
+			nav("usage", "info", "Usage", nil, deck.act("set_focus", {widget = "usage"})),
 			not p.strip and ui.separator{key = "settings_line"} or false,
 			nav("settings", "sliders", "Settings", "⌘,", deck.act("set_focus", {widget = "settings"}))}
 	end,

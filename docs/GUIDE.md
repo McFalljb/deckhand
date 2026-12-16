@@ -58,7 +58,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
   session**. If you’ve opened folders without adding them as projects, **Folders** appears
   after the sessions in the scrolling list. Below the divider are [Dry Docks](#dry-docks), **Projects**,
-  **Chats**, **All jobs** and **Settings** (⌘,).
+  **Chats**, **All jobs**, [Usage](#usage) and **Settings** (⌘,).
   In a short window these become one row of icons with counts, leaving more room for sessions.
   Hover over an icon for its name. **Projects** opens a two-pane finder, with long paths
   shortened in the middle so the session list stays in view. **Chats** lists
@@ -91,8 +91,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   that each fold on their own: confirmations and what is waiting, **Action items**
   (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
   status and model; select a worker for **Reply**, **Pause** and **Stop** where its row offers them),
-  **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
-  project tools) and the notifications. **Context** beside the session tabs reveals the Inspector, even when it's
+  **Background shells**, other agent and mod panels, and **Context** (harness, model and
+  project tools). **Context** beside the session tabs reveals the Inspector, even when it's
   already open. **Needs you** in the session Inspector shows the waiting count when nonzero.
   Choose it to go to the **Next session that needs you**. The pinned heading follows the selected tab. **Process: Running** means a process
   is alive, not necessarily working. On a shell, the panels below it cover the whole session.
@@ -110,8 +110,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **Message** fields. If an action needs confirmation, tap **Confirm** in the bar to send it.
   In Claude Code and Antigravity, **Open transcript** opens the available transcript in a tab.
   An excerpt’s **Transcript** line shows just the filename. Messages may still contain paths.
-  **Usage** stays at the bottom; **Details ↗** opens the dashboard, as does **Usage** in the
-  palette. An update never takes the keyboard.
+  An update never takes the keyboard.
 - **Atlas** (⌘J): Atlas's violet Control Center takes the panes' place with **← Back** and four
   tabs: **Chat**, **Inbox**, **Memory**, and **Ship's
   Log** (recorded changes with **Undo**, confirmed bulk **Undo since**, and **Restore**). Settings,
@@ -705,9 +704,8 @@ and **Cancel** while an install runs. Its **…** (or a right click) has **Conne
 **Take back**, **Add folder on nuc…**, **Open web page…**, **Rename…**, **Remove…** and
 **Machines settings…**; this Mac's **…** has **Add a machine…** and **Machines settings…**. Click
 a header (this Mac's too) to fold it: a folded machine shows only its sessions that wait for you,
-and its header counts its open sessions. **Needs you** and **Working** count just that machine,
-even when folded; offline machines show neither count. With more than one machine, the
-session's second line names it in **Pinned**, **Recent**, **Needs you** and search results too.
+and its header counts its open sessions. With more than one machine, the session's second
+line names it in **Pinned**, **Recent**, **Needs you** and search results too.
 This Mac's fold is saved; other machines' last until
 Deckhand quits. A machine that refuses this Mac says to turn on **Allow other machines to
 connect** on it, and one that is not a Mac or Linux says so; fix it there, then click **Try
@@ -1176,70 +1174,52 @@ macOS window:
 
 ### Usage
 
-The **USAGE** section at the bottom of the right sidebar (below Todos, Subagents and Background
-shells) shows how much of each coding-agent account's plan limits and recent local token/cost spend
-you have used: one row per Codex account (Settings › Harnesses › Codex), once Codex is
+Choose **Usage** beside **All jobs** in the left navigator to open the dashboard. The button
+stays pinned below the session list and becomes an icon in short windows. You can also choose
+**Usage** from **Bridge actions** or the command palette (⌘K).
+
+The dashboard shows plan limits and recent token counts and costs on this Mac:
+one card per Codex account (Settings › Harnesses › Codex), once Codex is
 installed; one per Claude Code account (Settings › Harnesses › Claude Code: each config folder
-its own row, even two folders signed in to one account), once Claude Code is installed; and one per
+its own card, even two folders signed in to one account), once Claude Code is installed; and one per
 provider used in pi sessions over the last 30 days — **Antigravity** (per account) and every other
 pi provider (Anthropic, OpenAI, Google, OpenRouter, OpenCode, and custom providers), aggregated
 incrementally from `~/.pi/agent/sessions/` with zero network calls and zero credential reads.
-Other machines' accounts come later. The Inspector shows the latest snapshot. Open **Details**
-for the Usage dashboard. **Today**, **Last 7 days** and **Last 30 days** compare token
+
+**Today**, **Last 7 days** and **Last 30 days** compare token
 counts and USD costs. **Current plan limits** use the account’s own reset times, independent
 of this selection. Missing totals read **Not reported**. **Parent vs Subagents** appears when the local scan has subagent
-activity. Choose **Today**, **7d** or **30d** to compare totals and runs by role. These tokens
-are already included in the account totals.
+activity. It breaks down runs, tokens, costs and average duration by role. With more than 16 roles,
+those past the first 15 count together as `other`. Subagent tokens are already included in the
+account totals.
 
-- **A row**: the account's name and how old its numbers are (*4m ago*), then one bar per limit
-  window: **5h** (the five-hour window) and **wk** (the weekly one), each with the percent used
-  and when it resets (*resets 15:40*, or *Tue 9:00* further off). A bar turns amber from 80% and
-  red from 95%, or when Codex says a limit is reached (the row then also says *limit reached*);
-  the percent is always written beside it, so the colour is never the only sign; *?* is a
-  percent Codex did not say. A reset time already gone when Codex answered reads *reset passed*.
-  A narrow column drops the reset time first.
-- **Instead of bars**: *not read yet*; *no plan limits (API key)* (an account signed in with an
-  API key has no plan windows; a Claude Code account on *Bedrock*, *Vertex* or another provider
-  says which); *signed out* (sign in on Codex's own screen in a Codex tab of that account, or run
-  `CODEX_HOME=<its folder> codex login`; for Claude Code, `/login` in a Claude tab of that
-  account); *can't read: …* (the agent could not answer, and why).
-- **Point at a row** for the plan, every window (a model's own limits too: Claude Code's weekly
-  Opus and Sonnet windows), credits or Claude Code's extra usage and spend, where the numbers come
-  from (*Codex app-server*, *Claude status line* or *background check*), the account's folder and
-  when it was read, and why the last read failed, if it did.
-- **Folded** (click **USAGE**): one line per account, its fullest window (*5h 82% · 4m ago*).
-- **Room for the rest**: the section takes at most about a third of the sidebar's height; more
-  accounts scroll inside it. While the tab has open **Action items**, USAGE folds on its own; click
-  **USAGE** to unfold it anyway on that tab (until it has no open Action item; other tabs with open items keep it folded). That click never changes your own fold.
-- **Old numbers**: a row read more than an hour ago fades. Once a window's reset time has passed
-  since the read, it says *reset at 15:40, no new data* instead of an old percent. A read that
-  fails keeps the last numbers (the hover says why). After a restart the last numbers show again,
-  with their age.
-- **Full Usage page**: click **Details** in the USAGE header, click any row in the USAGE section,
-  or run **Usage** from the command palette to open the full Usage view in the centre — showing all
-  plan-limit accounts (including per-model windows like Claude Code's Opus and Sonnet limits), a
-  Today / 7d / 30d breakdown of tokens, USD cost, and top models across every pi and Antigravity
-  provider, and a **Subagents Breakdown** section (hidden when zero 30-day subagent spend exists,
-  and showing a period-accurate empty state when the selected period has no subagent activity) with
-  the **Parent vs Subagents** spend split and **By Role** table (`deckhand.worker`,
-  `deckhand.reviewer`, `deckhand.researcher`, custom roles: runs, tokens, USD cost, and average
-  duration — capping at 16 rows and folding overflow roles past 15 into an `other` bucket so By Role
-  always sums to the Subagents total). Click **Refresh** (or press **R**; the button shows
-  **Refreshing…** while a refresh is in flight) to re-read usage now, or press Esc / click **Close**
-  to return to your session.
+- **Account cards** show the plan, source and age of the numbers when available, along with any
+  credits or extra spend. Each limit window shows the percent used and its reset time in UTC,
+  including separate windows for models such as Claude Code's Opus and Sonnet. A bar turns amber
+  from 80% and red from 95%. **Unknown** means the account didn't report a percentage.
+- **Instead of bars**: **Not read yet**, **No plan limits** (for example, an API key has no plan
+  windows) or **Signed out**. Sign in on Codex's own screen in a Codex tab of that account, or run
+  `CODEX_HOME=<its folder> codex login`; for Claude Code, use `/login` in a Claude tab of that
+  account.
+- **Old numbers**: bars fade after an hour. Once a window's reset time has passed since the read,
+  it says **No new data** instead of an old percent. If a read fails, the card shows
+  **Read failed** and keeps the last numbers.
+  After a restart the last numbers show again, with their age.
+- **Local totals**: choose a period to see tokens and USD costs by provider and top model.
   Antigravity rows count the tokens agy really spent: a subagent's reply shows its context size to
   pi, but Deckhand counts its real totals, and agy's compactions are counted with the next reply.
   The summaries pi writes when it compacts or summarizes a branch are counted with the model that
   wrote them, for every provider (before, a pi summary's tokens were not counted at all).
-- **When it reads**: only while you can see the section: the right sidebar open, the section
-  unfolded and in view (or the full Usage page open), and the window shown (not hidden, minimised, on another Space or behind a
-  locked screen). Then every 5
-  minutes, and 30 seconds after a turn in a Codex tab of that account ends (at most once a minute
-  per account), one account at a time. A Claude Code account's background check waits while one
-  of its tabs gave newer numbers (below). **Refresh usage** (the palette) reads every account now,
-  folded or not; it is yours only (agents and scripts can't run it).
+- **Automatic refresh**: while the dashboard is open and the window visible, Deckhand checks
+  plan limits every 5 minutes, one account at a time. It also checks a Codex account 30 seconds
+  after a turn ends (at most once a minute per account). A Claude Code background check waits
+  if a tab recently reported numbers (below). Deckhand scans local pi sessions once when a window
+  first appears, then every 30 seconds while the dashboard is visible.
+- **Refresh** checks now. The palette's **Refresh usage** works even with the dashboard closed.
+  Both check Codex accounts, Claude Code accounts with background checks enabled and local pi
+  providers already found. Only you can request a refresh, not agents or scripts.
 - **Two folders, one account**: when two Codex homes are signed in to the same ChatGPT account
-  they share one row (the first one's), and the hover names both folders.
+  they share one card, which shows the number of homes.
 - **Where the numbers come from**: Deckhand asks Codex itself. It runs `codex app-server` with the
   account's `CODEX_HOME` (as its tabs get it), asks it for the account's rate limits, and stops it;
   Codex makes the request with its own sign-in. **Deckhand never reads `auth.json` or any other
@@ -1274,9 +1254,10 @@ are already included in the account totals.
   numbers again (an idle tab redrawing) changes nothing, and within one 5-hour or weekly window a
   percent never goes down, so an idle tab's older numbers never hide newer ones. Turning it off
   applies to tabs started or restarted after.
-- **Check plan usage in the background**: while the section is shown,
-  every 5 minutes (and with **Refresh usage**), for an account none of whose tabs gave numbers in
-  the last 5 minutes, Deckhand starts `claude` headless with that account's `CLAUDE_CONFIG_DIR`
+- **Check plan usage in the background**: every 5 minutes while the dashboard is visible,
+  Deckhand checks accounts whose tabs haven’t reported numbers in the last 5 minutes. A manual
+  refresh checks even accounts with recent reports. For each check, Deckhand starts `claude` headless with that
+  account's `CLAUDE_CONFIG_DIR`
   (as its tabs get it), asks it for its usage (`get_usage`, the same numbers as Claude Code's
   `/usage`, with the weekly model windows) and stops it, one account at a time, after at most 30
   seconds. It never sends a prompt, so no model is called; Claude Code fetches the numbers with
@@ -2009,7 +1990,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   `CODEX_HOME`, else `~/.codex`) sets nothing. Like `~/.codex`, every account's sign-in, sessions
   and state stay out of the editor and Files (its `config.toml`, `AGENTS.md`, `prompts/`,
   `skills/`, `rules/` are yours). [CODEX.md](CODEX.md) has the details.
-- **Usage**: each account's 5-hour and weekly limits show in the right sidebar's USAGE section,
+- **Usage**: each account's 5-hour and weekly limits show in the Usage dashboard,
   read from Codex itself ([Usage](#usage)).
 
 ### Antigravity tabs
@@ -3110,7 +3091,7 @@ notes takes over from Deckhand's. Your pi tab starts either way.
 `output-styles`, `rules`. With that folder there, also **Skip permission prompts in new tabs** (for
 `--dangerously-skip-permissions`) with a warning line (see [Claude Code tabs](#claude-code-tabs)),
 and your [Claude accounts](#claude-accounts) with **Add Claude account…**; each account has its
-own files. Two switches for the USAGE section: **Show plan usage in the status line** and
+own files. Two switches for the Usage dashboard: **Show plan usage in the status line** and
 **Check plan usage in the background** ([Usage](#usage)). The hooks
 bar's **Show settings** opens this card, scrolled into view and outlined a moment.
 
@@ -4196,7 +4177,7 @@ The bell (right-click **New…** on The Bridge and choose **Notifications**) col
 | Another machine's | its own bell's entries, and its jobs that need you, named with the machine (a job: *machine · project · job*) ([Machines over SSH](#projects-sessions-and-chats)) |
 
 - The bell shows the unread count. Open it for the newest entries first. Choose an entry
-  in the bell or Inspector to mark it read and jump to its tab or session. An entry with no
+  in the bell to mark it read and jump to its tab or session. An entry with no
   destination can be marked read in place. Reading a notification never answers a question.
 - Open **Notification actions** (the **…** button) for **Mark all read** and **Clear notifications**.
 - Looking at a session marks its entries read. Entries from the same session within 10 seconds
@@ -5238,10 +5219,10 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Reduce motion |  | |
 | Dim inactive panes |  | on or off |
 | Rescan sessions |  | look for projects and sessions again (pi's session store, Claude Code's transcripts, Codex's rollouts) |
-| Refresh usage |  | read every coding-agent account's plan limits now, for the USAGE section (Codex's own app-server, Claude Code's background check, one account at a time), folded or not; yours only ([Usage](#usage)) |
-| Usage |  | open the full Usage page in the centre (plan limits, per-model windows, and Today / 7d / 30d token and cost totals across all pi and Antigravity providers) ([Usage](#usage)) |
-| Show Claude usage (wraps your status line) |  | on or off: new Claude tabs report their plan numbers to the USAGE section through Deckhand's status line, which runs yours ([Usage](#usage)) |
-| Check Claude usage in the background (starts claude briefly) |  | on or off: the USAGE section's Claude Code rows are also read by a headless `claude` every 5 minutes while shown ([Usage](#usage)) |
+| Refresh usage |  | refresh plan limits and local totals even with the dashboard closed; yours only ([Usage](#usage)) |
+| Usage |  | open the Usage dashboard (plan limits, per-model windows, and Today / 7d / 30d token and cost totals across all pi and Antigravity providers) ([Usage](#usage)) |
+| Show Claude usage (wraps your status line) |  | on or off: new Claude tabs report their plan numbers to the dashboard through Deckhand's status line, which runs yours ([Usage](#usage)) |
+| Check Claude usage in the background (starts claude briefly) |  | on or off: a headless `claude` checks accounts without recent tab reports every 5 minutes while the dashboard is visible ([Usage](#usage)) |
 | Refresh shell environment |  | ask your login shell for its environment again (started from the Dock or Finder); new tabs use it, open tabs keep theirs |
 | Tidy project list |  | on or off: see [A tidy project list](#a-tidy-project-list) |
 | Keep sessions running when Deckhand quits |  | on by default: on or off (Settings › Sessions & chats) |

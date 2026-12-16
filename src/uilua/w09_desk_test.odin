@@ -870,7 +870,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
 	tree := &h.profiles[PROFILE_DESKTOP].tree
 	ins := w9_path(tree, "deckhand.inspector")
-	for k in ([]string{"confirm:7", "attention", "section:questions", "section:todos", "section:crew", "section:shells", "section:panels", "section:usage", "section:context", "section:notices", "notice:3", "user.w9_panel", "crew", "todo", "questions"}) {
+	for k in ([]string{"confirm:7", "attention", "section:questions", "section:todos", "section:crew", "section:shells", "section:panels", "section:context", "user.w9_panel", "crew", "todo", "questions"}) {
 		testing.expectf(t, w9_under(tree, ins, k) != 0, "the Inspector's %s", k)
 	}
 	attention := tree.nodes[w9_under(tree, ins, "attention")]
@@ -890,18 +890,10 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	}
 	host_set_view(&h, "status", W9_VIEWS[2][1])
 	host_update(&h)
-	visited := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:notices", "notice:3")
-	testing.expect(t, w9_effect(visited, `"action":"notifications_mark_read"`, `"id":3`) && w9_effect(visited, `"action":"focus_session"`, `"session":4`), "the Inspector also reads and opens a notice")
+	testing.expect(t, w9_under(tree, ins, "section:notices") == 0 && w9_path(tree, "deckhand.bridge", "open:bell") != 0, "notifications live behind the bell")
 	testing.expect(t, tree.nodes[w9_under(tree, ins, "confirm:7")].native == .Approval, "the confirmation is the protected native approval")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "todo")), "1/2"), "todo progress")
-	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "section:usage")), "42% used"), "usage")
-	fold_usage := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:usage", "title")
-	testing.expect(t, w9_effect(fold_usage, `"action":"set_sidebar_folded"`, `"section":"usage"`, `"folded":true`), "persist the Inspector's Usage fold")
-	host_set_view(&h, "usage", `{"folded":true,"items":[{"label":"Work","status":"ok","age":"2h ago","stale":true,"bars":[{"label":"5h","used":91,"known":true,"passed":true},{"label":"wk","used":30,"known":true},{"name":"Opus","used":98,"known":true}]}]}`)
-	host_update(&h)
-	line := w9_texts(tree, w9_path(tree, "section:usage", "usage:1"))
-	testing.expectf(t, strings.contains(line, "wk 30% · 2h ago") && !strings.contains(line, "91%"), "folded: fullest unexpired main window, not the model's: %s", line)
-	open_usage := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:usage", "usage:1")
+	open_usage := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.navigation", "usage")
 	testing.expect(t, w9_effect(open_usage, `"action":"set_focus"`, `"widget":"usage"`), "open the dashboard without dispatching Refresh")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "section:context")), "1 tool enabled for this project"), "context")
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "section:crew", "row:w1") != 0 && w9_path(tree, "deckhand.inspector", "section:panels", "row:d1") != 0, "Crew and other panels")
@@ -950,6 +942,9 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	ct = &h.profiles[PROFILE_COMPACT].tree
 	testing.expect_value(t, uiir.uiir_check(ct), "")
 	testing.expect(t, w9_path(ct, "deckhand.inspector", "section:crew", "row:w1") != 0 && w9_path(ct, "deckhand.inspector", "user.w9_panel") != 0, "expanded: every section and the mod's")
+	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "deckhand.inspector", "section:usage")), "42% used"), "phone usage")
+	visited := w9_fire(t, &h, PROFILE_COMPACT, "press", "", "section:notices", "notice:3")
+	testing.expect(t, w9_effect(visited, `"action":"notifications_mark_read"`, `"id":3`) && w9_effect(visited, `"action":"focus_session"`, `"session":4`), "the phone Inspector reads and opens a notice")
 	w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "collapse_sheet")
 	ct = &h.profiles[PROFILE_COMPACT].tree
 	testing.expect(t, w9_path(ct, "deckhand.inspector", "sections") == 0, "collapsed again")

@@ -272,7 +272,7 @@ local function machine_section(p, st, m, sessions)
 				ui.tooltip{key = "tip", "Machine actions"}}},
 		blocked and ui.text{key = "local_only", "at your Mac · " .. p.host, tone = "muted", wrap = true} or false,
 		why ~= "" and (not online or facts.update == "command_only") and ui.text{key = "problem", why, wrap = true, max_h = 36, clip = true, tone = "muted"} or false,
-		online and count.open > 0 and ui.text{key = "counts", "Needs you " .. count.needs .. " · Working " .. count.working,
+		p.phone and online and count.open > 0 and ui.text{key = "counts", "Needs you " .. count.needs .. " · Working " .. count.working,
 			pad = {0, 8}, tone = "secondary", clip = true} or false}
 	if closed then
 		for _, s in ipairs(sessions) do if waiting(s) then
@@ -334,8 +334,10 @@ local function list(p, st)
 			local no = s.machine or 0
 			local c = p.count[no] or {open = 0, needs = 0, working = 0}
 			p.count[no], c.open = c, c.open + 1
-			if tier(s) == 1 then c.needs = c.needs + 1 end
-			if working(s) then c.working = c.working + 1 end
+			if p.phone then
+				if tier(s) == 1 then c.needs = c.needs + 1 end
+				if working(s) then c.working = c.working + 1 end
+			end
 		end end
 		if not (p.filtered or p.drawer) or #here > 0 then kids[#kids + 1] = machine_section(p, st, {no = 0, name = p.host, label = "this Mac", status = "online"}, here) end
 		for _, m in ipairs(p.machines) do

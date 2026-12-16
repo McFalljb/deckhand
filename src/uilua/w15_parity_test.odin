@@ -1428,10 +1428,11 @@ bridge_machines :: proc(t: ^testing.T) {
 	}
 	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":8,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online","hub_add_project":true},{"no":3,"name":"box","status":"online","hub_add_project":true},{"no":4,"name":"lab","status":"not_installed","label":"Install failed","action":"Retry"}]}`)
 	w15_set(&h, "sessions", `{"current":5,"open":[{"id":4,"title":"Bug","machine":2,"project":8,"pinned":true,"waiting":true},{"id":5,"title":"Desk","project":1},{"id":6,"title":"Fix","machine":2,"project":8,"shown_at":42,"working":true}],"history":[{"id":"old","title":"Prior work","project_id":8}]}`)
-	for path in ([][2]string{{"machine:0", "Studio"}, {"machine:0", "this Mac"}, {"machine:2", "Online"}, {"machine:2", "Needs you 1"}, {"machine:2", "Working 1"}, {"machine:4", "Install failed"}, {"pinned", "nuc"}, {"recent", "nuc"}}) {
+	for path in ([][2]string{{"machine:0", "Studio"}, {"machine:0", "this Mac"}, {"machine:2", "Online"}, {"machine:4", "Install failed"}, {"pinned", "nuc"}, {"recent", "nuc"}}) {
 		testing.expectf(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.sidebar", path[0])), path[1]), "%v", path)
 	}
 	testing.expect(t, w15_has(&h, D, "machine:2", "dot"))
+	for m in ([]string{"machine:0", "machine:2"}) do testing.expect(t, !w15_has(&h, D, m, "counts"), m)
 	for key in ([]string{"group:projects:2", "project_row:8", "machine_session:old"}) do testing.expect(t, !w15_has(&h, D, "machine:2", key), key)
 	w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"projects"}`)
 	for key in ([]string{"project:1", "project:8", "resume:old"}) do testing.expect(t, w15_has(&h, D, "deckhand.picker", key), key)

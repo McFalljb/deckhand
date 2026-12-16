@@ -276,8 +276,11 @@ rv_history_checked_on_load :: proc(t: ^testing.T) {
 	testing.expect(t, r3 != nil && len(r3.title) <= CLAUDE_TITLE_MAX)
 }
 
+@(private = "file")
+launch_broadcast: string
+
 // An implicit start must not silently change identity. The recovery command
-// carries no argv/path, and only the Mac can use it, for that one failure.
+// carries argv/path only in the Mac reply, for that one failure.
 @(test)
 project_harness_launch_recovery :: proc(t: ^testing.T) {
 	context.allocator = rv_reset()
@@ -321,6 +324,11 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 	}
 	// Sidebar › New tab sends the session, not the project. Exactly one bell
 	// entry answers the start, even when the launch has a private retry.
+	old_event := window.test_event
+	defer window.test_event, launch_broadcast = old_event, ""
+	window.test_event = proc(e: Event) {
+		if _, ok := e.(Command_Event); ok do launch_broadcast = event_json(e)
+	}
 	before := len(state.notices.items)
 	tab := run_command(New_Claude_Tab{session = start.created_id, harness = .Claude}, RV_UI)
 	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
@@ -333,15 +341,33 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 		testing.expect_value(t, json_path(view, "items.0.harness"), "claude")
 		testing.expect(t, !strings.contains(view, `"retry"`))
 	}
+	broadcast := launch_broadcast
+	testing.expect(t, !strings.contains(broadcast, `"retry"`) && json_path(broadcast, "result.data.code") == "project_harness_unreadable")
+	testing.expect(t, strings.contains(command_json(retry, redact = true), `"use_default_for_now":true`))
 	testing.expect_value(t, json_path(tab.data, "retry.session"), fmt.tprint(start.created_id))
 	testing.expect_value(t, json_path(tab.data, "retry.type"), "new_claude_tab")
 	testing.expect_value(t, json_path(tab.data, "retry.use_default_for_now"), "true")
-	for caller in ([]Caller{RV_UI, {kind = .UI, web = true}}) {
+	testing.expect_value(t, json_path(tab.data, "retry.command.session"), fmt.tprint(start.created_id))
+	launch.cwd = fmt.tprintf("%s/sub", dir)
+	os.make_directory(launch.cwd)
+	for caller in ([]Caller{RV_UI, {kind = .UI, web = true}, {kind = .UI, hub = true}}) {
 		refused := run_command(launch, caller)
 		testing.expect(t, !refused.ok && json_path(refused.data, "code") == "project_harness_unreadable")
-		testing.expect_value(t, strings.contains(refused.data, `"retry"`), !caller.web)
-		testing.expect(t, !strings.contains(refused.data, "private-model") && !strings.contains(refused.data, dir))
+		testing.expect(t, !strings.contains(launch_broadcast, `"retry"`) && !strings.contains(launch_broadcast, "private-model"))
+		if caller.web || caller.hub {
+			testing.expect(t, !strings.contains(refused.data, `"retry"`) && !strings.contains(refused.data, "private-model") && !strings.contains(refused.data, dir))
+			continue
+		}
+		resend := launch
+		resend.use_default_for_now = true
+		testing.expect(t, strings.contains(refused.data, fmt.tprintf(`"command":%s`, command_wire_json(resend))))
+		again := run_command(resend, caller)
+		testing.expect(t, again.ok && tk_wait_exited(find_session(again.created_id).tabs[0].id))
+		testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/received", launch.cwd)), "private-model"))
+		resend.cwd = tk_dir(t, "outside")
+		testing.expect(t, !run_command(resend, caller).ok, "retry rechecks cwd")
 	}
+	launch.cwd = ""
 	launch.account = claude_accounts(.Claude)[0].label
 	for cmd in ([]Command{retry, launch, New_Chat{project_id = pid}}) {
 		res := run_command(cmd, RV_UI)

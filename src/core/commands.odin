@@ -1148,6 +1148,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	defer confirmation_consumed = outer_consumed
 	// the gate: a job run's connection, not for jobs nor after its run (jobs_control.odin); then who may
 	why := job_caller_refusal(caller, cmd)
+	private_data: string
 	if why == "" && !caller_may(caller, cmd) do why = "not allowed for this caller"
 	if why == "" && viewport_stale(cmd, caller) do why = "the view changed"
 	when TEST_HOOKS {
@@ -1155,7 +1156,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	}
 	if why != "" {
 		r = fail(why)
-	} else if refused, posted := project_launch_refusal(cmd, caller); refused.error != "" {
+	} else if refused, posted := project_launch_refusal(cmd, caller, &private_data); refused.error != "" {
 		r, changed = refused, posted
 	} else if mr, routed := machine_route(cmd, caller, request_id); routed {
 		r = mr // another machine's session, tab or project: run there, or refused (machine_route.odin)
@@ -1192,6 +1193,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	}
 	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
 	return r
+	if private_data != "" do r.data = private_data // launch retry: only in the caller's reply
 }
 
 // What follows a command that changed State: what is derived from it, the version, the window

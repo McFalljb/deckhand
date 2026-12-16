@@ -81,6 +81,8 @@ web_view_section :: proc(t: ^testing.T) {
 	state = State{}
 }
 
+project_harness_loads: int
+
 // The New session picker's choices a browser gets ("web".new): the native picker's
 // (new_session_choices) per machine and kind of project, one row per harness, the last used first;
 // a change of what is installed computes the section again.

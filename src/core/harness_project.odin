@@ -38,8 +38,6 @@ project_harness_check :: proc(h: Harness, x: Project_Harness) -> string {
 	return harness_args_check(h, harness_model_args(h, x.model, x.thinking, options))
 }
 
-when ODIN_TEST {project_harness_loads: int}
-
 project_harness_load :: proc() -> (f: Project_Harness_File, write: W08_Write, err: string) {
 	when ODIN_TEST {project_harness_loads += 1}
 	dir := catalog_dir()
@@ -138,7 +136,7 @@ project_harness_removal_refusal :: proc(h: Harness, dir: string) -> string {
 // Before routing or creating the pi host of a new tab: refuse an unavailable
 // implicit account rather than quietly starting the conversation as someone else.
 // A bound conversation and a named account have their own checks in claude_apply.
-project_launch_refusal :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
+project_launch_refusal :: proc(cmd: Command, caller: Caller, private_data: ^string) -> (Result, bool) {
 	pid, session: u64
 	h: Harness
 	once, implicit: bool
@@ -170,7 +168,6 @@ project_launch_refusal :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		return {}, false
 	}
 	code, message := "project_harness_unreadable", "Couldn't read this project's harness settings."
-	retry := ""
 	if err == "" {
 		account := project_harness_choice(file.choices[:], p.cwd, h).account
 		if account == "" do return {}, false
@@ -178,11 +175,17 @@ project_launch_refusal :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 			if a, ok := agy_account_by_dir(account); ok && !a.missing do return {}, false
 		} else if claude_account_known(account, h) do return {}, false
 		code, message = "project_account_unavailable", "This project's account is unavailable. Choose another account or use the default."
-	} else if local {
-		// A plain retry only for this Mac's UI. Never include caller-supplied args or paths.
-		target := session == 0 ? fmt.tprintf(`"project_id":%d`, pid) : fmt.tprintf(`"session":%d`, session)
-		retry = fmt.tprintf(`,"retry":{{"type":%q,%s,"harness":%q,"use_default_for_now":true}}`, command_type(cmd), target, enum_wire_name(h))
 	}
-	data := fmt.tprintf(`{{"code":%q,"project_id":%d,"harness":%q%s}}`, code, pid, enum_wire_name(h), retry)
+	data := fmt.tprintf(`{{"code":%q,"project_id":%d,"harness":%q}}`, code, pid, enum_wire_name(h))
+	if err != "" && local {
+		// Only the local caller gets its original command back, never the event or bell.
+		retry := cmd
+		#partial switch &c in retry {
+		case New_Claude_Session: c.use_default_for_now = true
+		case New_Claude_Tab:     c.use_default_for_now = true
+		}
+		target := session == 0 ? fmt.tprintf(`"project_id":%d`, pid) : fmt.tprintf(`"session":%d`, session)
+		private_data^ = fmt.tprintf(`%s,"retry":{{"type":%q,%s,"harness":%q,"use_default_for_now":true,"command":%s}}}}`, data[:len(data)-1], command_type(cmd), target, enum_wire_name(h), command_wire_json(retry))
+	}
 	return {error = message, data = data}, notify_failed(harness_title(h), message, code, pid, enum_wire_name(h))
 }

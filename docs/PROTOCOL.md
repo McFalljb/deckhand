@@ -735,10 +735,10 @@ pair to `0`, `""`. Global `set_harness_model` edits are not ledger changes.
 An unavailable implicit account returns `data:{code:"project_account_unavailable",project_id,
 harness}`. Choose another account or clear that field. Unreadable settings instead return
 `data:{code:"project_harness_unreadable",project_id,harness}`. Only this Mac's UI gets an
-additional `data.retry:{type,project_id|session,harness,use_default_for_now:true}`. It re-creates
-a plain start for that project and harness. If other args matter (a prompt, a worktree name),
-the UI component that sent the start keeps them and re-sends its own command with
-`use_default_for_now:true`. The retry object never carries paths, prompts or flags. The boolean
+additional `data.retry:{type,project_id|session,harness,use_default_for_now:true,command}`.
+`retry.command` is the original flat wire command with `use_default_for_now:true`, including
+any `cwd` and flags. Re-send that command; its arguments are checked again. The outer fields
+support a plain start when no component owns the command. No retry is broadcast. The boolean
 is accepted only from this Mac's UI while settings are unreadable, for one start, never saved.
 Explicit or bound accounts, pi and Copilot do not need this fallback: unavailable options alone
 leave the normal defaults in place, with a terminal note.

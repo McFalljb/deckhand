@@ -2,10 +2,10 @@ New_Claude_Session.zero	log	{"type":"new_claude_session","project_id":0}
 New_Claude_Session.zero	var	{"new_claude_session":{"project_id":0,"cwd":"","args":[],"account":"","harness":"pi","launch_revision":"","use_default_for_now":false}}
 New_Claude_Session.zero	dump	New_Claude_Session{project_id=0, cwd="", args=nil, account="", harness=.Pi, launch_revision="", use_default_for_now=false}
 New_Claude_Session.zero	p.wire	ok New_Claude_Session{project_id=0, cwd="", args=nil, account="", harness=.Claude, launch_revision="", use_default_for_now=false}
-New_Claude_Session.a	log	{"type":"new_claude_session","project_id":4,"account":"s8 \"q\\\" \n\t ✓","cwd":"s4 \"q\\\" \n\t ✓","argc":2}
+New_Claude_Session.a	log	{"type":"new_claude_session","project_id":4,"account":"s8 \"q\\\" \n\t ✓","cwd":"s4 \"q\\\" \n\t ✓","argc":2,"use_default_for_now":true}
 New_Claude_Session.a	wire	{"type":"new_claude_session","project_id":4,"cwd":"s4 \"q\\\" \n\t ✓","args":["s6 \"q\\\" \n\t ✓","s7 \"q\\\" \n\t ✓"],"account":"s8 \"q\\\" \n\t ✓","launch_revision":"s11 \"q\\\" \n\t ✓","use_default_for_now":true}
 New_Claude_Session.a	var	{"new_claude_session":{"project_id":4,"cwd":"s4 \"q\\\" \n\t ✓","args":["s6 \"q\\\" \n\t ✓","s7 \"q\\\" \n\t ✓"],"account":"s8 \"q\\\" \n\t ✓","harness":"claude","launch_revision":"s11 \"q\\\" \n\t ✓","use_default_for_now":true}}
-New_Claude_Session.a	p.log	ok New_Claude_Session{project_id=4, cwd="s4 \"q\\\" \n\t ✓", args=nil, account="s8 \"q\\\" \n\t ✓", harness=.Claude, launch_revision="", use_default_for_now=false}
+New_Claude_Session.a	p.log	ok New_Claude_Session{project_id=4, cwd="s4 \"q\\\" \n\t ✓", args=nil, account="s8 \"q\\\" \n\t ✓", harness=.Claude, launch_revision="", use_default_for_now=true}
 New_Claude_Session.b	log	{"type":"new_claude_session","project_id":5000000003,"harness":"copilot","account":"subagent","cwd":"user:pw@bare4.example/x","argc":1}
 New_Claude_Session.b	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot","launch_revision":"shell sh10: run it"}
 New_Claude_Session.b	var	{"new_claude_session":{"project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot","launch_revision":"shell sh10: run it","use_default_for_now":false}}

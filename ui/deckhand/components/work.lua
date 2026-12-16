@@ -358,6 +358,8 @@ local function address(p, st, cur)
 		not p.chat and p.checkout and kit.button{key = "checkout", label = "Worktrees · " .. p.checkout, hide_label = true, icon = "branch", dense = true, max_w = 120, tone = "secondary",
 			on_press = ui.intent("checkouts"), ui.text{key = "branch", p.checkout, elide = "middle", max_w = 88},
 			ui.tooltip{key = "tip", "Worktrees and branches of this repository"}} or false,
+		kit.button{key = "inspect_ui", label = "Inspect", icon = "compose", dense = true, intent = "quiet",
+			on_press = ui.intent("inspect_ui", {web = p.web}), ui.tooltip{key = "tip", "Inspect UI · point at an element or region"}},
 		sessions and p.session ~= 0 and kit.icon_button{key = "pane_actions", icon = "more", dense = true, label = "Split or zoom pane",
 			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes")} or false,
 		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
@@ -590,6 +592,9 @@ return ui.component{
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
 	intents = {
+		inspect_ui = function(_, a)
+			if not a.web then deck.actions.dispatch{kind = "native", action = "inspect_ui"} end
+		end,
 		insert_paths = function(_, a)
 			local src = a.payload
 			if not src or src.kind ~= "file" then return end

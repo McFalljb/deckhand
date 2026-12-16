@@ -632,6 +632,12 @@ test("device palette actions use the bundled preset, never event arguments or an
   for (const value of ["findz", ""]) assert.equal(c.dispatch("0x21", "submit", { value }), false);
   assert.ok(c.dispatch("0x21", "submit", { value: "find", line: 99 }));
   assert.deepEqual(seen, [["find_in_file", 12, 9, undefined], ["goto_symbol", 12, 9, 4]]);
+  m.gen++;
+  m.actions[0] = { id: "inspect_ui", args: {}, kind: 2 };
+  link.emit(m);
+  assert.ok(c.dispatch("0x11", "press"));
+  assert.ok(c.dispatch("0x12", "press"));
+  assert.deepEqual(seen.slice(2), [["inspect_ui", 0, 0, undefined]], "only the bundled title-bar button enters Inspect");
   assert.deepEqual(runs, []);
   c.stop();
 });
@@ -1954,6 +1960,7 @@ test("Inspect UI consumes popup picks, pins the destination, and queues via the 
   for (const phone of [false, true]) await withDom(b, async ({ root, press }) => {
     const m = groupTree();
     m.profile = phone ? "compact" : "desktop";
+    Object.assign(window, { innerWidth: phone ? 390 : 1280, innerHeight: 800 });
     m.nodes[0].key = "inventory";
     m.nodes[0].src = { file: "deckhand/components/agent_setup.lua", component: "deckhand.agent_setup" };
     for (const n of m.nodes) n.cp = 7;
@@ -1970,6 +1977,10 @@ test("Inspect UI consumes popup picks, pins the destination, and queues via the 
     show();
     await flush();
     const item = root.one("uit-k-menu_item")!;
+    assert.equal(root.button("Navigate")!.getAttribute("aria-pressed"), "true");
+    assert.ok(!root.one("uit-inspect-shield"));
+    root.button("Annotate")!.click();
+    await flush();
     const shield = root.one("uit-inspect-shield")!;
     Object.assign(root.ownerDocument, { elementsFromPoint: () => [shield, item] });
     sessions.current_session = 1;
@@ -1994,7 +2005,27 @@ test("Inspect UI consumes popup picks, pins the destination, and queues via the 
     assert.equal(cmd.visible, "Item 0");
     assert.equal(cmd.text, "Move this");
     assert.equal(cmd.client, phone ? "phone" : "web");
-    press("Escape");
+    assert.equal(cmd.width, phone ? 390 : 1280);
+    assert.equal(cmd.height, 800);
+    assert.equal(root.button("Annotate")!.getAttribute("aria-pressed"), "true");
+    root.button("Region")!.click();
+    await flush();
+    for (const [type, x, y] of [["pointerdown", 71, 52], ["pointermove", 31, 41], ["pointerup", 11, 22]] as const) {
+      root.one("uit-inspect-shield")!.dispatchEvent(Object.assign(new FakeEvent(type, { bubbles: true, pointerId: 1, button: 0, clientX: x }), { clientY: y }));
+      await flush();
+    }
+    root.one("uit-inspect-input")!.typeIn("Align these");
+    await flush();
+    root.button("Save")!.click();
+    await flush();
+    assert.equal(commands[1].props, "region=11,22,60,30");
+    assert.equal(commands[1].visible, "");
+    assert.equal(commands[1].session, 2);
+    assert.deepEqual(events, []);
+    root.button("Navigate")!.click();
+    await flush();
+    assert.ok(!root.one("uit-inspect-shield"));
+    root.button("Done")!.click();
     assert.ok(closed);
   });
 });
@@ -2035,6 +2066,8 @@ test("Inspect UI never retargets a closed choice to the current session", async 
     await flush();
     const select = root.find((el) => el.localName === "select")!;
     assert.match(select.textContent, /Choose session/);
+    root.button("Annotate")!.click();
+    await flush();
     const item = root.one("uit-k-menu_item")!;
     const shield = root.one("uit-inspect-shield")!;
     Object.assign(root.ownerDocument, { elementsFromPoint: () => [shield, item] });

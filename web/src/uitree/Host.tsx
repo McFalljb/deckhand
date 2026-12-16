@@ -113,6 +113,7 @@ export function UiTreeHost(props: {
             <button type="button" aria-label="Sessions" aria-expanded={drawer === "sessions"} onClick={() => toggle("sessions")}><UiIcon name={drawer === "sessions" ? "x" : "chevron_left"} /></button>
             <span class="uit-grow"><b class="uit-cut" title={session.title}>{session.title || "Untitled"}</b><small class="uit-cut">{subtitle}</small></span>
             {questions ? <button type="button" class="uit-session-count" aria-label={`${questions} question${questions === 1 ? "" : "s"}`} onClick={() => inspectorJump.current?.("questions")}><UiIcon name="question" /><b>{questions}</b></button> : null}
+            <button type="button" aria-label="Inspect UI" aria-pressed={!!app.overlay.inspect} onClick={() => current() && app.setOverlay({ inspect: !app.overlay.inspect })}><UiIcon name="compose" /></button>
             <button type="button" aria-label="Session tools" aria-expanded={drawer === "tools"} onClick={() => toggle("tools")}><UiIcon name={drawer === "tools" ? "x" : "more"} /></button>
           </header>
         ) : null}

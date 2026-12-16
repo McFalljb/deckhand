@@ -1,7 +1,13 @@
 # Inspect UI
 
-A client-local pointer mode, not a change to the session on screen. Pick against the last
-rendered native UI tree / Clay boxes or the DOM's `data-uit-*` nodes. Capture the pointer
+A client-local floating toolbar, not a change to the session on screen. Navigate passes
+input through. Annotate, Region and temporary Option picks capture input before the desk.
+A region records `region=x,y,width,height` in logical window units in `props`, anchored to
+the component at its midpoint. Collapse restores Navigate. Dragging the grip snaps near
+each edge; the toolbar doesn't change the work area's size. Agent activity and a UI
+reload are independent observations, not evidence a requested fix was applied.
+
+Pick against the last rendered native UI tree / Clay boxes or the DOM's `data-uit-*` nodes. Capture the pointer
 before popup dismissal or surface input, and snapshot only on pick. A surface contributes its
 kind and tab identity, not its contents. No screenshot; no hit pass while off.
 

@@ -1562,12 +1562,14 @@ export class UiTreeClient {
     if (a.kind === ACTION_KIND.core) {
       return this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, provider: provider.id, component: n.component, action: a.id, args });
     }
-    const device = provider.trust === "bundled" && a.kind === ACTION_KIND.intent && a.id === "palette_device";
+    const bundledIntent = provider.trust === "bundled" && a.kind === ACTION_KIND.intent;
+    const device = bundledIntent && a.id === "palette_device";
     // Enter can overtake the tree patch for a live query. Never jump to its old first row.
     if (device && event === "submit" && args.value !== n.text) return false;
     const sent = this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, args });
     // The intent closes Quick switch. Only the bundled row can also address
     // this browser's own buffer, and only with its preset (not event data).
+    if (sent && bundledIntent && a.id === "inspect_ui" && event === "press") this.opts.paletteDevice?.("inspect_ui", 0, 0);
     if (sent && device) {
       const { id, tab, doc, line } = JSON.parse(a.args || "{}") ?? {};
       if (typeof id === "string" && Number.isSafeInteger(tab) && Number.isSafeInteger(doc)) this.opts.paletteDevice?.(id, tab, doc, line);

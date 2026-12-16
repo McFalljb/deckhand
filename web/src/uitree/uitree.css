@@ -713,21 +713,37 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
   .uit-split-col > .uit-split-handle { height: 12px; background: transparent; border-top: 1px solid var(--uit-c-line); }
 }
 
-/* Inspect sits outside the desk's popups: its shield owns every click and tap. */
-.uit-inspect-ui { order: -1; flex: none; z-index: 38; }
+/* The inspector floats above the desk. Only a tool, never Navigate, adds a shield. */
+.uit-inspect-ui { --pick: #f69940; position: absolute; inset: 8px; z-index: 38; pointer-events: none; }
+.uit-inspect-ui > :not(.uit-inspect-highlight) { pointer-events: auto; }
 .uit-inspect-shield { position: fixed; inset: 0; cursor: crosshair; touch-action: none; }
-.uit-inspect-highlight { position: fixed; pointer-events: none; outline: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.uit-inspect-highlight span { display: block; background: var(--accent); color: var(--text-on-accent); width: max-content; max-width: 80vw; overflow: hidden; white-space: nowrap; padding: 4px; }
+.uit-inspect-highlight { position: fixed; pointer-events: none; outline: 2px solid var(--pick); background: color-mix(in srgb, var(--pick) 12%, transparent); }
+.uit-inspect-highlight span { display: block; background: var(--pick); color: #211811; width: max-content; max-width: 80vw; overflow: hidden; white-space: nowrap; padding: 4px; }
 .uit-inspect-bar, .uit-inspect-compose, .uit-inspect-review { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: fit-content; max-width: 100%; padding: 8px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); }
-.uit-inspect-bar { width: 100%; border-radius: 0; justify-content: center; gap: 8px; }
+.uit-inspect-bar, .uit-inspect-compose, .uit-inspect-review { box-sizing: border-box; box-shadow: 0 6px 28px #0004; }
+.uit-inspect-bar { position: absolute; width: min(100%, 494px); gap: 4px; padding: 6px; border-radius: 12px; }
+.uit-inspect-bar.mini { width: fit-content; }
+.uit-inspect-tools, .uit-inspect-target { display: flex; width: 100%; gap: 4px; align-items: center; }
+.uit-inspect-target label { flex: 1 1 0; min-width: 0; }
+.uit-inspect-target .btn { flex: none; }
+.uit-inspect-tools [aria-pressed] { flex: 1 1 auto; }
+.uit-inspect-tools .btn, .uit-inspect-target .btn { padding-inline: 8px; font-size: 13px; white-space: nowrap; min-width: 0; }
+.uit-inspect-tools .btn[aria-pressed="true"] { background: var(--pick); color: #211811; border-color: transparent; }
+.uit-inspect-tools .uit-inspect-grip { cursor: grab; touch-action: none; user-select: none; font-size: 18px; }
+.uit-inspect-grip:active { cursor: grabbing; }
+.uit-inspect-target span { max-width: 26%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+@media (max-width: 480px) {
+  .uit-inspect-tools .btn, .uit-inspect-target .btn { font-size: 12px; padding-inline: 4px; }
+  .uit-inspect-tools, .uit-inspect-target { gap: 2px; }
+}
 .uit-inspect-bar select, .uit-inspect-input { color: var(--text); background: var(--bg-app); font: inherit; font-size: 16px; min-height: 36px; border-radius: var(--radius-sm); border: 1px solid var(--border); padding: 4px; max-width: min(48vw, 320px); }
-.uit-inspect-bar label { min-width: 0; }
-.uit-inspect-bar select { appearance: none; max-width: min(100%, 34rem); padding-inline: 10px 28px; text-overflow: ellipsis;
+.uit-inspect-tools .uit-inspect-grip, .uit-inspect-tools [aria-label="Collapse Inspect"] { min-width: 30px; }
+.uit-inspect-bar select { appearance: none; box-sizing: border-box; min-width: 0; width: 100%; max-width: 100%; padding-inline: 10px 28px; text-overflow: ellipsis;
   background: linear-gradient(45deg, transparent 50%, currentColor 50%) right 14px center / 5px 5px no-repeat,
     linear-gradient(135deg, currentColor 50%, transparent 50%) right 9px center / 5px 5px no-repeat var(--bg-field); }
 .uit-inspect-compose { position: absolute; width: min(400px, 100%); }
 .uit-inspect-input, .uit-inspect-compose strong { width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.uit-inspect-review { position: absolute; display: block; width: min(540px, 100%); max-height: 65%; overflow: auto; overflow-wrap: anywhere; }
+.uit-inspect-review { position: absolute; display: block; width: min(540px, 100%); max-height: min(65%, 100% - 125px); overflow: auto; overflow-wrap: anywhere; }
 .uit-inspect-review > div { padding: 8px; border-bottom: 1px solid var(--border); }
 .uit-inspect-ui .btn { min-height: 36px; }
 @media (pointer: coarse) { .uit-inspect-ui :is(.btn, select, input) { min-height: 44px; } }

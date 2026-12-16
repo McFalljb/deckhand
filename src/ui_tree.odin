@@ -890,11 +890,6 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	old_popup := state.popup
 	state.top_modal, state.popup = 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
-	if inspect.on && ui_bridge_live != nil && state == &ui_bridge_live.tree_state {
-		bar := min(bounds.w, inspect_bar_height())
-		bounds.y += bar
-		bounds.w -= bar
-	}
 	win := reg.win
 	if win.z <= 0 || win.w <= 0 do win = bounds
 	hoist, hoisted := uit_hoisted(t)

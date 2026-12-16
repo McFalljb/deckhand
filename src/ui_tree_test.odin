@@ -267,7 +267,31 @@ ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
 			testing.expect_value(t, menubar_key_action(.U, sapp.MODIFIER_SUPER | sapp.MODIFIER_ALT), "inspect_ui")
 			testing.expect(t, !inspect_event(&s, &e) && inspect.hover == 0 && inspect.pick == nil)
 			inspect.on = true
+			// A visible toolbar is not itself a pointer grab. Navigate leaves
+			// the desk alone until the user chooses a tool or holds Option.
+			for kind in ([]sapp.Event_Type{.MOUSE_MOVE, .MOUSE_DOWN, .MOUSE_UP, .MOUSE_SCROLL}) {
+				e.type = kind
+				testing.expect(t, !inspect_event(&s, &e))
+			}
 			popup := s.popup
+			_, _, _ = uitt_frames(&s, &tree, extra = proc() {inspect_layout(UW, UH)})
+			for key in ([]string{"inspect_collapse", "inspect_expand"}) {
+				btn := clay.GetElementData(clay.ID(key))
+				if !testing.expect(t, btn.found, key) do return
+				inspect_press(&s, btn.boundingBox.x + 2, btn.boundingBox.y + 2)
+				_, _, _ = uitt_frames(&s, &tree, extra = proc() {inspect_layout(UW, UH)})
+				testing.expect_value(t, inspect.mini, key == "inspect_collapse")
+			}
+			// Option-click is a temporary pick, including when Option is
+			// released before the mouse. Never leak the release to the desk.
+			e.type, e.modifiers = .MOUSE_DOWN, sapp.MODIFIER_ALT
+			testing.expect(t, inspect_event(&s, &e))
+			e.type, e.modifiers = .MOUSE_UP, 0
+			testing.expect(t, inspect_event(&s, &e) && inspect.composing && inspect.mode == .Navigate)
+			inspect_cancel()
+			tool := clay.GetElementData(clay.ID("inspect_annotate"))
+			if !testing.expect(t, tool.found) do return
+			inspect_press(&s, tool.boundingBox.x + 2, tool.boundingBox.y + 2)
 			if k == 3 {
 				testing.expect(t, popup != 0)
 				testing.expect_value(t, s.focused, item)
@@ -285,10 +309,51 @@ ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
 			cmds, _, _ := uitt_frames(&s, &tree, extra = proc() {inspect_layout(UW, UH)})
 			uitt_check(t, &s, "Inspect UI")
 			text := uitt_texts(cmds)
-			testing.expect(t, strings.contains(text, "Comments go to:") && strings.contains(text, "Save") && strings.contains(text, "Shell"), text)
-			testing.expect(t, inspect_event(&s, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}) && !inspect.on)
+			for want in ([]string{"Navigate", "Annotate", "Region", "Save", "Shell"}) do testing.expect(t, strings.contains(text, want), text)
+			esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+			testing.expect(t, inspect_event(&s, &esc) && inspect.on && !inspect.composing)
+			tool = clay.GetElementData(clay.ID("inspect_region"))
+			if !testing.expect(t, tool.found) do return
+			inspect_press(&s, tool.boundingBox.x + 2, tool.boundingBox.y + 2)
+			for reverse in ([]bool{false, true}) {
+				dx: f32 = reverse ? -4 : 4
+				for kind in ([]sapp.Event_Type{.MOUSE_DOWN, .MOUSE_MOVE, .MOUSE_UP}) {
+					e.type = kind
+					e.mouse_x = r.x + 6 + (kind == .MOUSE_DOWN ? dx : -dx)
+					e.mouse_y = r.y + 6 + (kind == .MOUSE_DOWN ? dx : -dx)
+					testing.expect(t, inspect_event(&s, &e))
+				}
+				if pick, picked := inspect.pick.(core.Inspect_Comment); testing.expect(t, picked) {
+					testing.expect(t, strings.contains(pick.props, "region=") && pick.path == "desk/bar/menu/item" && pick.visible == "")
+					testing.expect_value(t, inspect.box, [4]f32{r.x + 2, r.y + 2, 8, 8})
+				}
+				testing.expect(t, inspect_event(&s, &esc) && inspect.on)
+			}
+			testing.expect(t, inspect_event(&s, &esc) && !inspect.on)
 			testing.expect(t, ok && r.y >= canvas.y && uitt_click(&s, item))
 			if testing.expect_value(t, len(evs), 1) do testing.expect_value(t, evs[0].node, item)
+		}
+	}
+}
+
+// Drag to every edge, then shrink and grow the viewport. The handle must
+// remain reachable regardless of docking side or collapsed state.
+@(test)
+inspect_toolbar_docking :: proc(t: ^testing.T) {
+	if !uitt_setup(t) do return
+	old := inspect
+	defer inspect = old
+	inspect = {on = true, window = {1100, 720}}
+	for mini in ([]bool{false, true}) {
+		inspect.mini = mini
+		inspect.bar_rect = inspect_bar_box(1100, 720)
+		for u in ([]f32{0, 1}) do for v in ([]f32{0, 1}) {
+			inspect_move_bar(u*1100, v*720, true)
+			testing.expect(t, inspect.pos.u == u && inspect.pos.v == v && !inspect.dragging)
+			for w in ([]f32{900, 520, 1200}) {
+				r := inspect_bar_box(w, 500)
+				testing.expect(t, r.x >= 0 && r.x+r.z <= w && r.y >= 0 && r.y+r.w <= 500)
+			}
 		}
 	}
 }

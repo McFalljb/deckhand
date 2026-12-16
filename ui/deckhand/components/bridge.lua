@@ -33,6 +33,7 @@ local function actions(p)
 			on_press = ui.intent("open", {id = o[1]})}
 		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
+	row2[#row2 + 1] = k.button{key = "inspect_ui", label = "Inspect UI", icon = "compose", on_press = ui.intent("inspect_ui", {web = not p.mac})}
 	row2[#row2 + 1] = k.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
 	row2[#row2 + 1] = k.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
 	row2[#row2 + 1] = k.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
@@ -99,6 +100,7 @@ return ui.component{
 				k.menu_item{key = "open:fleet", label = "Fleet", icon = "deck", on_press = ui.intent("open", {id = "fleet"})},
 				k.menu_item{key = "open:bell", label = "Notifications", icon = "bell", desc = tostring(p.unread), on_press = ui.intent("open", {id = "bell"})},
 				k.menu_item{key = "open:usage", label = "Usage", icon = "clock", on_press = ui.intent("open", {id = "usage"})},
+				k.menu_item{key = "inspect_ui", label = "Inspect UI", icon = "compose", on_press = ui.intent("inspect_ui", {web = not p.mac})},
 				k.menu_item{key = "deck", label = "Deck", icon = "deck", on_press = ui.intent("deck")}} or false,
 		}
 	end,
@@ -113,6 +115,10 @@ return ui.component{
 		}
 	end,
 	intents = {
+		inspect_ui = function(st, a)
+			st.more, st.drawer = false, false
+			if not a.web then deck.actions.dispatch{kind = "native", action = "inspect_ui"} end
+		end,
 		more = function(st) st.more = not st.more end,
 		deck = function(st) st.more = false; deck.actions.dispatch(deck.act("show_no_session")) end,
 		open = function(st, a)

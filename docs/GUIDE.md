@@ -2116,12 +2116,22 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 
 ### Inspect UI
 
-Choose **View → Inspect UI**, search for **Inspect UI** in the palette, or press **⌥⌘U**
-(Ctrl+Alt+U on a non-Mac browser). Hover to see a component and its key. Click or tap to
-write a note, then choose **Save**. The click doesn't activate the control or dismiss a menu
-or dialog. Pick as many items as you like. **Done**, Esc or the shortcut leaves Inspect.
+Click **Inspect** in the project title bar, choose **Inspect UI** in Bridge actions or
+**View → Inspect UI**, search the palette, or press **⌥⌘U** (Ctrl+Alt+U on a non-Mac
+browser). On a phone, tap the pencil in the session header. The floating toolbar follows
+you between sessions, menus and dialogs without resizing your terminal.
 
-**Comments go to:** shows which session will get your notes. It starts with the session you
+- **Navigate** starts selected. Use Deckhand normally. Hold Option (Alt) to pick temporarily.
+- **Annotate** highlights the element under the pointer. Click or tap it to write a note,
+  then choose **Save**. Picking doesn't activate the control or dismiss its menu.
+- **Region** lets you drag a rectangle. The note includes its position and size in window
+  coordinates and the component at its center, not a screenshot. Option-drag also works in Navigate.
+
+The orange tool stays selected for repeated picks. Drag the dotted handle to move the toolbar;
+release near a window edge to dock it. **−** collapses it to an **Inspect** pill and returns to
+Navigate. Click the pill to expand. Escape cancels a pick or draft first. **Done** leaves Inspect.
+
+The **session selector** shows which session will get your notes. It starts with the session you
 were viewing, otherwise a recent session (preferring this build's project when known). Pick
 another open session, an open **Atlas**, or **New session in** a project to start one there.
 Inspect remembers your choice while it's open on this device and across toggles. Changing
@@ -2133,6 +2143,8 @@ you're looking at another session. Otherwise they go with your next message to t
 On another machine, **Review on** names the machine that holds the queue; its comments aren’t
 mirrored here, but you can still send the batch from here.
 For a new session, wait for startup and use **Send now** for the first message.
+The toolbar shows agent activity. **UI reloaded** means the host loaded a new UI version;
+inspect the result yourself. Saving a note does not itself edit code or grant permissions.
 
 Each pick includes the component, provider, source path, keys, role, label, short visible
 text, selected properties, client and window size. Native surfaces such as a terminal or
@@ -2730,8 +2742,8 @@ Study 06, Ghostty, Graphite and Warm each have light and dark palettes. The phon
 session header, Inspector and composer follow the chosen look too. A focus ring marks
 the keyboard target; a filled row or underlined tab marks the selection. Opening a dialog
 does not show a ring or tooltip. Use Tab or arrow keys to move focus and see tips. Focus or hover
-a shortened path to see its full value. Inspect UI reserves a separate strip above the desk
-for its destination and review controls. In a short dialog, scroll the form above its actions.
+a shortened path to see its full value. Inspect UI floats over the desk; drag its handle to
+uncover a control. In a short dialog, scroll the form above its actions.
 A side sheet opens at the right of the desktop and from the bottom on a phone. It uses the
 same close and cancellation rules as a centered dialog.
 

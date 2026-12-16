@@ -116,7 +116,7 @@ scan_projects :: proc(scan: ^Scan_Result) {
 		if newest == nil do continue
 		cwd := header_cwd(newest.fullpath)
 		if cwd == "" do cwd = decode_dir_name(d.name)
-		append(&scan.projects, Project{dir = strings.clone(d.fullpath), cwd = cwd, label = short_label(cwd), newest = newest.modification_time, created = oldest.modification_time, missing = !os.exists(cwd), repo = is_repo_root(cwd)})
+		append(&scan.projects, Project{dir = strings.clone(d.fullpath), cwd = cwd, label = short_label(cwd), newest = newest.modification_time, created = oldest.modification_time, missing = !os.is_dir(cwd), repo = is_repo_root(cwd)})
 	}
 	claude_scan_projects(&scan.projects) // folders where only Claude Code or Codex ran (claude_disk.odin)
 	slice.sort_by(scan.projects[:], proc(a, b: Project) -> bool {return time.diff(b.newest, a.newest) < 0})
@@ -142,6 +142,9 @@ apply_scan :: proc(scan: ^Scan_Result) {
 		}
 		if chats.dir == "" do chats.dir = strings.clone(pi_store_dir(chats.cwd))
 	}
+	// History outlives a checkout. Keep only explicit or live references to a
+	// missing folder, before assigning ids or publishing the scan to the desk.
+	n := 0
 	for &p in scan.projects {
 		p.id = 0
 		for o in state.projects {
@@ -152,8 +155,12 @@ apply_scan :: proc(scan: ^Scan_Result) {
 			p.by_hand = o.by_hand
 			if o.name != "" do p.name = strings.clone(o.name)
 		}
+		if p.missing && !p.by_hand && p.name == "" && project_pinned(p) < 0 && (p.id == 0 || !project_open(p.id)) do continue
 		if p.id == 0 do p.id = new_id()
+		scan.projects[n] = p
+		n += 1
 	}
+	resize(&scan.projects, n)
 	chats_id: u64
 	for o in state.projects {
 		if o.machine != 0 do continue // another machine's: added again below (machines_projects_again)
@@ -171,7 +178,7 @@ apply_scan :: proc(scan: ^Scan_Result) {
 				for s in state.open_sessions do if s.project_id == o.id do open = true
 				if !open do continue
 			}
-			missing := !os.exists(o.cwd)
+			missing := !os.is_dir(o.cwd)
 			if o.missing && !missing do append(&returned, o.id)
 			append(&kept, Project{id = o.id, cwd = strings.clone(o.cwd), label = strings.clone(o.label), name = strings.clone(o.name), added = o.added, by_hand = o.by_hand, claude = o.claude, missing = missing, repo = is_repo_root(o.cwd)})
 		}

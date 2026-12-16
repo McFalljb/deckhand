@@ -137,9 +137,20 @@ tidy_hiding :: proc(t: ^testing.T) {
 	tt_session(home, fmt.tprintf("%s/run-xyz", tmp), "t-1", 1, time.Hour)
 	tt_session(home, fmt.tprintf("%s/run-abc", tmp), "t-2", 2, time.Hour)
 	gone := fmt.tprintf("%s/unplugged", w)
-	tt_session(home, gone, "m-1", 1, time.Hour, gone = true)
+	// Keep the user's explicit entry for recovery, but never import a dead
+	// worktree just because a harness still has a transcript there.
+	tt_session(home, gone, "m-1", 1, time.Hour)
+	testing.expect(t, core.run_command(core.Add_Project{cwd = gone}, {kind = .UI}).ok)
+	os.remove(gone)
+	stale := fmt.tprintf("%s/deleted-worktree", w)
+	tt_session(home, stale, "m-2", 1, time.Hour, gone = true)
 	tt_session(home, fmt.tprintf("%s/kept", w), "k-1", 1, 2 * time.Hour)
 	core.rescan_now()
+	testing.expect(t, tt_project(stale) == nil, "no project for an orphan transcript")
+	for web in ([]bool{false, true}) {
+		view, _ := core.ui_view_json(state, "workspaces", {web = web})
+		testing.expect(t, !strings.contains(view, "deleted-worktree") && !strings.contains(view, "unplugged"), "no disabled rows in the desk")
+	}
 	testing.expect_value(t, tt_rows(), "kept")
 	testing.expect_value(t, len(state.sidebar.hidden_projects), 0) // never the user's list
 	// Show hidden: all, with the reason
@@ -187,9 +198,15 @@ tidy_hiding :: proc(t: ^testing.T) {
 	os.remove(gone)
 	core.rescan_now()
 	testing.expect_value(t, tt_rows(), "kept")
-	// off: all shown
+	// off: all saved projects shown, still no orphan transcripts
 	core.run_command(core.Set_Tidy_Projects{on = false}, {kind = .UI})
 	testing.expect_value(t, len(core.sidebar_projects()), 4)
+	os.make_directory_all(stale)
+	core.rescan_now()
+	testing.expect(t, tt_project(stale) != nil, "the transcript is rediscovered when its folder returns")
+	os.remove(stale)
+	core.rescan_now()
+	testing.expect(t, tt_project(stale) == nil, "a rescan drops a vanished worktree")
 	// saved and restored (default on is not written)
 	core.persist_init(w)
 	text := strings.clone(core.workspace_json(), context.temp_allocator)

@@ -98,7 +98,7 @@ uv_mix_list :: proc(h: ^u64, list: []string) {
 uv_history_stamp :: proc(s: ^State, seed: u64) -> u64 {
 	h := seed
 	if len(s.sessions) + len(s.claude_disk) > 0 do uv_mix(&h, s.selected_project)
-	for &p in s.projects do if p.machine == 0 do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd))
+	for &p in s.projects do if p.machine == 0 && !p.missing do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd))
 	uv_mix_list(&h, s.sidebar.pinned_sessions[:])
 	uv_mix_list(&h, s.sidebar.hidden_sessions[:])
 	for &o in s.open_sessions {
@@ -132,7 +132,7 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 		uv_mix(&h, cp.tools_generation, cp.undo_change, ui_view_hash(cp.undo_area))
 		for &a in s.mod_actions do uv_mix(&h, ui_view_hash(a.mod_id), ui_view_hash(a.action_id), ui_view_hash(a.title), ui_view_hash(a.subtitle))
 		for &d in s.docs do uv_mix(&h, u64(d.id), ui_view_hash(d.path), u64(d.dirty))
-		for &p in s.projects do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name))
+		for &p in s.projects do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name), u64(p.missing))
 		return &c.tools, h, 0
 	case "navigation":
 		uv_mix(&h, ui_view_hash(s.focus_widget), u64(s.layout.left_tab), u64(s.layout.left_open), u64(s.home_open))
@@ -300,8 +300,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `,"items":[`)
 		bases := uv_project_bases(s)
 		can_launch := !scope.hub && caller_may({kind = .UI, web = scope.web}, New_Chat{}) && s.settings.remote_machines && len(s.machines) > 0
-		for &p, i in s.projects {
-			if i > 0 do strings.write_byte(&b, ',')
+		first_project := true
+		for &p in s.projects {
+			if p.missing do continue // retained for recovery, not a selectable project
+			if !first_project do strings.write_byte(&b, ',')
+			first_project = false
 			uv_u(&b, `{"id":`, p.id)
 			if p.group == .Chats do uv_s(&b, `,"group":`, "chats")
 			uv_s(&b, `,"label":`, uv_project_label(&p, bases, paths))
@@ -1158,7 +1161,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 uv_history :: proc(b: ^strings.Builder, s: ^State, paths, browser: bool) {
 	projects := make(map[string]u64, context.temp_allocator)
 	chat_id: u64
-	for &p in s.projects do if p.machine == 0 {
+	for &p in s.projects do if p.machine == 0 && !p.missing {
 		projects[p.cwd] = p.id
 		if p.group == .Chats do chat_id = p.id
 	}

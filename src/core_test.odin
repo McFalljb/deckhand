@@ -333,7 +333,11 @@ panel_commands :: proc(t: ^testing.T) {
 @(test)
 ids_stable_across_rescan_and_add_project :: proc(t: ^testing.T) {
 	context.allocator = reset()
-	fake_home({"/w/one", "/w/two"}, {"aaaa-1", "bbbb-2"})
+	root := core.tk_dir(t, "rescan-projects")
+	one, two := fmt.aprintf("%s/one", root), fmt.aprintf("%s/two", root)
+	os.make_directory_all(one)
+	os.make_directory_all(two)
+	fake_home({one, two}, {"aaaa-1", "bbbb-2"})
 	core.rescan_now()
 	testing.expect_value(t, len(state.projects), 2)
 	ids := map[string]u64{}
@@ -344,14 +348,14 @@ ids_stable_across_rescan_and_add_project :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.projects[0].cwd, "/w/new") // inserted at the top...
 	for p in state.projects[1:] do testing.expect_value(t, p.id, ids[p.cwd]) // ...without moving ids
 	testing.expect_value(t, state.selected_project, r.created_id)
-	core.run_command(core.Rename_Project{project_id = ids["/w/one"], name = "One"}, script)
+	core.run_command(core.Rename_Project{project_id = ids[one], name = "One"}, script)
 
 	core.rescan_now()
 	testing.expect_value(t, len(state.projects), 3) // hand-added project kept
 	for p in state.projects {
 		if p.cwd == "/w/new" do testing.expect_value(t, p.id, r.created_id)
 		else do testing.expect_value(t, p.id, ids[p.cwd])
-		if p.cwd == "/w/one" do testing.expect_value(t, p.name, "One")
+		if p.cwd == one do testing.expect_value(t, p.name, "One")
 	}
 	// same ids through the async Rescan
 	res := core.run_command(core.Rescan{}, script, 77)

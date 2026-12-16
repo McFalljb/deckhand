@@ -444,7 +444,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 		}
 		rows := make([dynamic]Ui_Cp_Harness_Project, context.temp_allocator)
 		for &p in state.projects {
-			if p.machine != 0 || p.cwd == "" do continue
+			if p.machine != 0 || p.missing || p.cwd == "" do continue
 			choice := project_harness_choice(file.choices[:], p.cwd, h)
 			pick, source, history := claude_account_selection(&p, h, accts, choice.account)
 			if project != nil && p.id == project.id do x.launch_account, x.project_account = pick.label, history
@@ -536,7 +536,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	projects := make(map[string]^Project, context.temp_allocator)
 	project_count := 0
 	for &p in state.projects {
-		if p.machine != 0 || p.cwd == "" do continue
+		if p.machine != 0 || p.missing || p.cwd == "" do continue
 		key, _ := filepath.clean(p.cwd, context.temp_allocator)
 		if key in projects do continue
 		projects[key] = &p

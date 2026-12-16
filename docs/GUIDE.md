@@ -831,13 +831,12 @@ your own hidden list is never changed.
   the rows above a match; the selected project and work waiting for you are never tucked away
   inside a collapsed row. A row kept open that way does not react to clicks (no hand pointer;
   its tooltip says why) and your saved choice for it stays as it was.
-- **Missing folders are hidden.** A project whose folder is gone (deleted, or on a drive that is
-  not plugged in) is hidden unless pinned, open or waiting for you. **Show hidden** lists it,
-  greyed and tagged **folder missing**, and the filter finds it. It comes back by itself at the next scan once the folder
-  is there again (**Rescan sessions** in the palette scans now).
+- **Missing folders are skipped.** A session transcript doesn’t add a deleted worktree or an
+  unplugged drive to Projects. Missing folders don’t count toward Projects or tool assignments,
+  even with **Show hidden** on. Open sessions stay accessible. Deckhand keeps your history and
+  saved project details. When a folder returns, **Rescan sessions** in the palette brings it back.
 
-Under **Show hidden** every hidden project carries its reason: **temp**, **folder missing**, or
-**hidden** (hidden by you). To see every folder as its own top-level row again, turn off **Tidy
+Under **Show hidden** a hidden project carries its reason: **temp** or **hidden** (hidden by you). To see every folder as its own top-level row again, turn off **Tidy
 project list** in Settings › Sessions & chats (or the palette); it is on by default and remembered.
 
 ### Status marks
@@ -3281,7 +3280,7 @@ holder ends every session Deckhand runs on that machine.
 
 - **Keep sessions running when Deckhand quits** and **Run sessions in a background core** (both
   on by default): see [How Deckhand runs](#how-deckhand-runs).
-- **Tidy project list** (on by default): hide temp and missing folders, nest subfolders and group
+- **Tidy project list** (on by default): hide temp folders, nest subfolders and group
   sibling folders (see [A tidy project list](#a-tidy-project-list)).
 - **Chats**: **Chats folder…** (see
   [Chats settings](#chats-settings)), and the chats folder's instructions,
@@ -3372,10 +3371,8 @@ While no main folder is set, it offers **Set up…**.
 folder that no longer exists (it is hidden when there are none). It counts the ones Deckhand may
 drop: not pinned, with no open tab and no work waiting. **Remove…** asks in the row, listing them:
 "Remove N missing projects from Deckhand's list? Their session history stays on disk; a project
-comes back if its folder does." **Remove N** takes them out of the project list (and out of
-**Show hidden**); nothing on disk is deleted, and a toast says how many went. **Cancel** or Esc
-keeps them. The sidebar's **Show hidden** view has a **Remove missing projects…** link under the
-projects that opens this row.
+comes back if its folder does." **Remove N** removes the saved entries; nothing on disk is
+deleted, and a toast says how many went. **Cancel** or Esc keeps them.
 
 ### Deckhand
 
@@ -5330,7 +5327,9 @@ component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) o
 (`deck.ui.replace`), and add themes. A mod's components live in `<data_dir>/mods/<id>/ui/`.
 **Edit UI** lists every component, who provides it and its status (Bundled, Modified, Added,
 Conflict, Error). Filter by component or provider, then expand the component name for
-**Open source**, **Edit copy** (when available) and restore actions. **Reload UI** reloads all components. When two mods replace the same component,
+**Open source**, **Edit copy** (when available) and restore actions. The bundled UI’s Lua memory
+budget grows on demand for large workspaces, from 32 MiB up to 256 MiB. User components and mods
+keep their separate fixed limits. **Reload UI** reloads all components. When two mods replace the same component,
 neither applies until you pick one in its **Conflict Chooser** (or **Restore default**). A file
 with an error, or written for another UI API revision, is left out with its exact error, file and
 line, the stock component stands in, and the file itself is never changed. From a browser, the

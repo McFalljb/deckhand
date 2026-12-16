@@ -1014,6 +1014,6 @@ found_project :: proc(projects: ^[dynamic]Project, c: string, newest, oldest: ti
 	}
 	if !found {
 		cc := strings.clone(c)
-		append(projects, Project{cwd = cc, label = short_label(cc), newest = newest, created = oldest, missing = !os.exists(cc), repo = is_repo_root(cc), claude = true})
+		append(projects, Project{cwd = cc, label = short_label(cc), newest = newest, created = oldest, missing = !os.is_dir(cc), repo = is_repo_root(cc), claude = true})
 	}
 }

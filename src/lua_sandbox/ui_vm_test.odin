@@ -19,6 +19,24 @@ uvt_load :: proc(trusted: bool, src: string) -> (err: string, took: time.Duratio
 	return err, time.tick_since(t0)
 }
 
+// The bundled UI must remain usable above the old 32 MiB ceiling. A user
+// component cannot use the same workload to grow its sandbox.
+@(test)
+ui_vm_large_bundled_heap :: proc(t: ^testing.T) {
+	for trusted in ([]bool{false, true}) {
+		vm, why := ui_vm_create({trusted = trusted}, context.temp_allocator)
+		if !testing.expect(t, vm != nil, why) do return
+		defer ui_vm_destroy(vm)
+		err := ui_vm_load(vm, "large", `local rows = {}; for i=1,36 do rows[i] = ("x"):rep(1024*1024) end; return rows`, "deckhand", "large.lua", context.temp_allocator)
+		if !trusted {
+			testing.expect(t, strings.contains(err, "memory"), "untrusted UI is still bounded")
+			continue
+		}
+		if !testing.expect(t, err == "", err) do return
+		testing.expect_value(t, ui_vm_load(vm, "next", "return 1", "deckhand", "next.lua", context.temp_allocator), "")
+	}
+}
+
 @(test)
 ui_vm_untrusted_patterns_refuse_backtracking :: proc(t: ^testing.T) {
 	refused := []string {

@@ -1572,7 +1572,8 @@ viewport_explorer_submit :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)
 	saved := ui_sup
 	defer ui_sup = saved
-	bin := uist_fake("exec cat >/dev/null")
+	// Drain views without closing stdout: EOF stops the host and cancels Enter.
+	bin := uist_fake("while IFS= read -r line; do :; done")
 	defer os.remove(bin)
 	defer uist_free()
 	if !uist_start(t, bin) do return
@@ -1607,20 +1608,24 @@ viewport_explorer_submit :: proc(t: ^testing.T) {
 	testing.expect_value(t, effect("main"), "")
 	testing.expect_value(t, effect("main", true), "")
 	testing.expect_value(t, state.files.filter, "main")
+	when TEST_HOOKS do test_files_filter_one_path = true
 	ui_supervisor_tick()
+	when TEST_HOOKS do test_files_filter_one_path = false
 	q := &viewer.files.filter
-	if !testing.expect(t, !q.done && len(q.hits) > 0, "first slice has a shallow hit") do return
-	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
-	testing.expect_value(t, json_path(view, "filter_pending"), "true")
-	testing.expect_value(t, len(cur().tabs), 1)
+	when TEST_HOOKS do testing.expect_value(t, q.next, 1)
+	if !testing.expect(t, !q.done && len(q.hits) == 1 && q.hits[0].rel == "domain.txt", "first slice has a shallow hit") do return
 	for _ in 0 ..< len(paths) {
+		if !testing.expect(t, ui_supervisor_running(), "host stays attached during ranking") do return
+		view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+		if !testing.expect_value(t, json_path(view, "filter_pending"), "true") do return
+		testing.expect_value(t, len(cur().tabs), 1)
 		ui_supervisor_tick()
 		if q.done do break
 	}
 	ui_supervisor_tick()
 	if !testing.expect(t, q.done && len(cur().tabs) == 2, "exactly one open after ranking") do return
 	testing.expect_value(t, active_tab().title, "main")
-	view, _ = ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
 	testing.expect(t, json_path(view, "filter_pending") != "true")
 }
 

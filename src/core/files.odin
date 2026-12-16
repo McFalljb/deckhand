@@ -95,6 +95,7 @@ FILES_FILTER_MAX :: 500 // filter matches shown
 
 when TEST_HOOKS {
 	test_files_dir_max: int // > 0: override FILES_DIR_MAX for tests (compiled out of release builds)
+	test_files_filter_one_path: bool // a zero budget stops quick_open_step after the first path
 }
 
 // Bumped by every change to State.files: the rows are rebuilt.
@@ -826,7 +827,9 @@ files_filter_step :: proc(v: ^Files_View, root, query: string) -> bool {
 	q := &v.filter
 	if query == "" && q.query == "" do return false
 	restarted := q.query != query || q.root != root || q.revision != fs_model.files[root].revision
-	if !quick_open_step(q, root, query, explorer = true) do return false
+	budget := time.Millisecond
+	when TEST_HOOKS do if test_files_filter_one_path do budget = 0
+	if !quick_open_step(q, root, query, budget, explorer = true) do return false
 	if q.done || q.query == "" do v.built = false
 	return restarted || q.done || q.query == ""
 }

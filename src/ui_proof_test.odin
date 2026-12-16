@@ -4332,10 +4332,13 @@ bridge_short_rail :: proc(t: ^testing.T) {
 			testing.expect_value(t, proof_ran("focus_session"), 1)
 		}
 		header := proof_find(tree, "header", proof_find(tree, "deckhand.bridge"))
-		for key in ([]string{"search", "open:bell", "more", "hide_rail"}) {
-			if key == "search" && size.x < 1200 do continue
+		for key in ([]string{"skipper", "open:bell", "hide_rail"}) {
 			button, shown := proof_box(&b, proof_id(tree, key, header))
 			testing.expectf(t, shown && button.x >= px(LIGHTS_X + LIGHTS_W) && button.x + button.z <= rail.x + rail.z, "%s clear of traffic lights: %v", key, button)
+		}
+		for key in ([]string{"search", "more"}) {
+			button, shown := proof_box(&b, proof_id(tree, key, proof_find(tree, "deckhand.bridge")))
+			testing.expectf(t, shown && button.x >= rail.x && button.x + button.z <= rail.x + rail.z, "%s stays in the Bridge: %v", key, button)
 		}
 		if size.y >= 850 {
 			testing.expect(t, tree.nodes[strip].kind == .Column, "labelled links")

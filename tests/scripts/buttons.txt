@@ -354,7 +354,7 @@ key escape
 eventually
 assert_state focus.kind terminal
 # ---- action tooltips: label and shortcut after a rest, hidden again on click
-hovernode header/search
+hovernode counts/search
 wait 100
 assert_tip -
 eventually

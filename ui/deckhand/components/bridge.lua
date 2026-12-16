@@ -4,6 +4,10 @@ local k = ui.kit
 local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "picker:chats", folder = "picker:open_folder", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
 local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"folder", "Open in IDE", "folder_open"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Notifications"}}
 
+local function search()
+	return k.icon_button{key = "search", icon = "search", dense = true, label = "Quick switch · ⌘K", on_press = ui.intent("open", {id = "palette"})}
+end
+
 -- One line, including when an update changes the number of active categories.
 -- The full breakdown is available without moving search or the session rows.
 local function counts(p)
@@ -23,7 +27,9 @@ local function counts(p)
 			on_press = ui.intent("open", {id = "fleet"}),
 			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite", tone = p.waiting > 0 and "waiting" or p.errors > 0 and "error" or "secondary"},
 			ui.tooltip{key = "detail", "Fleet · " .. (#list > 0 and detail or "No alerts")}},
-		p.needing > 0 and k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")} or false}
+		p.needing > 0 and k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")} or false,
+		not p.phone and search() or false,
+		not p.phone and k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, on_press = ui.intent("more")} or false}
 end
 
 local function actions(p)
@@ -43,19 +49,15 @@ local function actions(p)
 	}
 end
 
-local function search()
-	return k.icon_button{key = "search", icon = "search", dense = true, label = "Quick switch · ⌘K", on_press = ui.intent("open", {id = "palette"})}
-end
-
 local function header(p)
-	return ui.row{key = "header", h = 40, pad = {0, 8}, align = "center",
-		p.mac and ui.spacer{key = "lights", w = 84} or ui.text{key = "title", "Bridge", weight = "semibold", role = "heading", clip = true},
-		ui.spacer{key = "gap", grow = 1},
-		-- Search is also the first item in Bridge actions.
-		not (p.mac and p.tight) and search() or false,
+	return ui.row{key = "header", h = 40, pad = {0, 4, 0, p.mac and 0 or 10}, align = "center",
+		p.mac and ui.spacer{key = "lights", w = 92} or false,
+		ui.icon{key = "skipper", name = "skipper", w = 24, h = 24},
+		ui.spacer{key = "mark_gap", w = 4},
+		p.mac and p.tight and ui.spacer{key = "gap", grow = 1} or
+			ui.text{key = "title", "Deckhand", weight = "semibold", role = "heading", w = "grow", clip = true, elide = "end"},
 		k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", dense = true,
 			fg = p.unread > 0 and "accent" or "text_secondary", on_press = ui.intent("open", {id = "bell"})},
-		k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, on_press = ui.intent("more")},
 		k.icon_button{key = "hide_rail", icon = "sidebar_left", label = "Hide Bridge", dense = true, on_press = deck.act("set_layout", {left_open = false})},
 	}
 end

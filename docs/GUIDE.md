@@ -2653,7 +2653,13 @@ prompt files directly; those files can’t be turned off per project in Deckhand
 **Edit** after creating one. Creation does not offer Undo. The project menu also offers `AGENTS.md`
 when it’s missing.
 
-**Edit** opens the file in place. **Save** (⌘S) keeps it open. **Preview** switches between
+**Bundled with Deckhand · read-only** marks a built-in prompt. Choose **View** to read it,
+or **Make an editable copy** to open a same-named prompt in your own pi agent’s `prompts/`
+folder. **Your copy replaces the bundled one** for new pi sessions. If the file already
+exists, choose **Open your copy**. Deckhand won’t overwrite it or save into the app bundle.
+
+**Edit** opens the file in place. Prompts, instructions and skill Markdown wrap to the
+editor width without adding line breaks. **Save** (⌘S) keeps it open. **Preview** switches between
 Markdown and source for skills and Crew. If the read fails, **Retry** reads the same file;
 any previous successful read is shown read-only. Resolve a change made in another editor
 before saving. Large files open in the full editor. **Back to Tool library** returns to the

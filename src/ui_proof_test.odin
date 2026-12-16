@@ -4261,3 +4261,52 @@ view_tool_library :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, false, "missing View › Tool library")
 }
+
+// In Settings a long unbroken slug or path must not widen either dialog,
+// push controls past its edge, or crowd the prompt editor's Back button.
+@(test)
+prompt_dialog_bounds :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	for size in ([][2]f32{{1669, 1110}, {1024, 700}}) {
+		b: UI_Host_Bridge
+		defer ui_bridge_destroy(&b)
+		s := proof_state()
+		clear(&s.pending_confirmations)
+		s.focus_widget = "settings_tools"
+		if !proof_open(t, &b, &s, "") do return
+		name := strings.repeat("review-", 9, context.temp_allocator)
+		path := fmt.tprintf("/Users/harbor/%s/.pi/agent/prompts/%s.md", name, name)
+		assert(uilua.host_set_view(&b.host, "settings", `{"can_manage_tools":true}`))
+		assert(uilua.host_set_view(&b.host, "tools", fmt.tprintf(`{{"catalog":{{"items":[
+			{{"id":"prompt:pi:review","name":"review","kind":"prompts","owner":"deckhand","origin":"/Deckhand.app/Contents/Resources/pi/prompts/review.md","doc":16,"global":{{"on":true}}}},
+			{{"id":"prompt:pi:%s","name":"%s","kind":"prompts","owner":"pi","found_by_harness":true,"origin":"%s","doc":17,"global":{{"on":true}}}}]}}}}`, name, name, path)))
+		uilua.host_update(&b.host)
+		proof_frame(t, &b, "Prompts", width = size.x, height = size.y)
+		tr := ui_bridge_tree(&b)
+		if !testing.expect(t, proof_activate(&b, proof_id(tr, "kind:prompts"))) do return
+		proof_frame(t, &b, "Bundled", width = size.x, height = size.y)
+		tr = ui_bridge_tree(&b)
+		detail, shown := proof_box(&b, proof_id(tr, "detail", proof_find(tr, "deckhand.settings")))
+		for key in ([]string{"view", "copy-prompt"}) {
+			r, ok := proof_box(&b, proof_id(tr, key, proof_find(tr, "deckhand.settings")))
+			testing.expectf(t, shown && ok && r.z > 0 && r.x >= detail.x && r.x+r.z <= detail.x+detail.z+1, "%s at %v: %v inside %v", key, size, r, detail)
+		}
+		if !testing.expect(t, proof_click(&b, proof_id(tr, fmt.tprintf("tool:prompt:pi:%s", name)))) do return
+		for dialog in ([]string{"deckhand.settings", "deckhand.tool_editor"}) {
+			for _ in 0 ..< 2 do proof_frame(t, &b, dialog, width = size.x, height = size.y)
+			tr = ui_bridge_tree(&b)
+			root := proof_find(tr, dialog)
+			box, visible := proof_box(&b, proof_id(tr, dialog))
+			if !testing.expect(t, root != 0 && visible) do return
+			keys := dialog == "deckhand.settings" ? []string{"grid", "detail", "compare", "file"} : []string{"tool-cancel", "file", "prompt-save", "prompt-editor"}
+			for key in keys {
+				r, ok := proof_box(&b, proof_id(tr, key, root))
+				testing.expectf(t, ok && r.z > 0 && r.x >= box.x && r.x+r.z <= box.x+box.z+1, "%s at %v: %v inside %v", key, size, r, box)
+			}
+			if dialog == "deckhand.settings" {
+				edit := proof_id(tr, "edit", proof_find(tr, "detail", root))
+				if !testing.expectf(t, proof_click(&b, edit), "edit button %v, %v", edit, b.host.diags[:]) do return
+			}
+		}
+	}
+}

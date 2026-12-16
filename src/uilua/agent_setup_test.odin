@@ -288,3 +288,58 @@ agent_setup_assignment_sources :: proc(t: ^testing.T) {
 	testing.expect(t, waveb_find(tr, "labels/ws:1") == 0 && waveb_find(tr, "row:skill:test") == 0, "no made-up cells")
 	testing.expectf(t, len(h.diags) == 0 && uiir.uiir_check(tr) == "", "%v", h.diags[:])
 }
+
+// View never offers Save. Copy uses a catalog id, binds only the new file,
+// and leaves the existing user file alone on a competing create.
+@(test)
+agent_setup_bundled_prompt :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	for existing in ([]bool{true, false}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		h.view_rev = 1
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings_tools"}`))
+		assert(host_set_view(&h, "settings", `{"can_manage_tools":true}`))
+		assert(host_set_view(&h, "tools", `{"catalog":{"items":[
+			{"id":"prompt:pi:review","name":"review","kind":"prompts","owner":"deckhand","origin":"/pi/prompts/review.md","doc":10,"dirty":true,"global":{"on":true}},
+			{"id":"prompt:pi:delegate","name":"delegate","kind":"prompts","origin":"/Deckhand-1.app/Contents/Resources/pi/prompts/delegate.md","global":{"on":true}},
+			{"id":"prompt:pi:research","name":"research","kind":"prompts","bundled":true,"origin":"/pi/prompts/research.md","global":{"on":true}}]}}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		p :: PROFILE_DESKTOP
+		tr := &h.profiles[p].tree
+		for key in ([]string{"tool:prompt:pi:delegate", "tool:prompt:pi:research", "tool:prompt:pi:review"}) {
+			waveb_fire(t, &h, p, key)
+			testing.expect(t, waveb_find(tr, "actions/edit") == 0 && waveb_find(tr, "actions/view") != 0 && waveb_find(tr, "actions/copy-prompt") != 0)
+		}
+		testing.expect(t, has(texts_in(tr, "detail", "bundled"), "Bundled with Deckhand · read-only"))
+		testing.expect(t, has(texts_in(tr, "detail", "replaces"), "Your copy replaces the bundled one"))
+		waveb_fire(t, &h, p, "actions/view", "press", "", `"action":"open_file"`, `"path":"/pi/prompts/review.md"`, `"background":true`)
+		testing.expect_value(t, tr.nodes[waveb_find(tr, "prompt-editor")].surface.view, 10)
+		testing.expect_value(t, waveb_find(tr, "prompt-save"), 0)
+		waveb_fire(t, &h, p, "tool-cancel")
+		waveb_fire(t, &h, p, "actions/copy-prompt", "press", "", `"action":"prompt_create"`, `"from":"prompt:pi:review"`, `"name":"review"`, `"scope":"global"`, `"harness":"pi"`)
+		h.view_rev += 1
+		if existing {
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"prompt_create","ok":false,"error":"You already have a copy","data":{"path":"/user/review.md"}}}`))
+			host_update(&h)
+			testing.expect_value(t, waveb_find(tr, "prompt-editor"), 0)
+			waveb_fire(t, &h, p, "open-copy", "press", "", `"action":"open_file"`, `"path":"/user/review.md"`)
+		} else {
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"prompt_create","ok":true,"data":{"path":"/user/review.md","doc_id":17}}}`))
+			host_update(&h)
+			testing.expect_value(t, tr.nodes[waveb_find(tr, "prompt-editor")].surface.view, 17)
+		}
+		h.view_rev += 1
+		assert(host_set_view(&h, "tools", `{"catalog":{"items":[{"id":"prompt:pi:review","name":"review","kind":"prompts","owner":"pi","origin":"/user/review.md","doc":17,"dirty":true,"global":{"on":true}}]}}`))
+		host_update(&h)
+		waveb_fire(t, &h, p, "prompt-save", "press", "", `"action":"instructions_finish"`, `"path":"/user/review.md"`, `"doc_id":17`)
+		h.view_rev += 1
+		assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"command":"instructions_finish","ok":true,"data":{"doc_id":17}}}`))
+		host_update(&h)
+		testing.expect_value(t, tr.nodes[waveb_find(tr, "prompt-editor")].surface.view, 17)
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}

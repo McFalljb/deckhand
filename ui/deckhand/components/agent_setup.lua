@@ -256,6 +256,10 @@ local function trace(p, t)
 	return k.card{key = "trace", steps("global", "Library", t.global), steps("here", (p.project or {}).label or "This project", t.here), table.unpack(cells)}
 end
 
+local function bundled(t, path)
+	return t.bundled or t.kind == "prompts" and t.owner == "deckhand" or (path or ""):match("/Deckhand[^/]*%.app/Contents/") ~= nil
+end
+
 local function detail(p, st, t)
 	local x = p.defs[t.id] or {}
 	local edit = p.manage
@@ -265,7 +269,10 @@ local function detail(p, st, t)
 	local external = t.kind == "mcp" or t.plugin
 	local is_mod = t.kind == "mods"
 	local normal = not t.native and not t.archived
-	local editable = normal and (skill or crew or t.kind == "prompts")
+	local readonly = bundled(t, path)
+	local prompt = t.kind == "prompts"
+	local copy = p.copy and st.submitted.copy == t.id and p.copy
+	local editable = normal and (skill or crew or prompt)
 	local more = st.more == t.id and edit
 	local key = p.slot[t.id]
 	local mod = p.mods[t.id]
@@ -277,19 +284,24 @@ local function detail(p, st, t)
 			checklist(p, st, t), harnesses(p, t, x),
 			text("sharing-harnesses", "Works with: " .. targets(t, x)),
 			p.note[t.kind] and receives(p, t, "agy") and text("capability", p.note[t.kind]),
-			(skill or crew) and edit and text("sharing-projects", "Limit: " .. (x.scope_invalid and "Unreadable" or projects ~= "" and projects or "None") .. " · Edit › Limit"),
-			(skill or crew) and edit and (projects ~= "" or x.scope_invalid) and file and k.button{key = "limit", label = "Edit limit", on_press = ui.intent("source", {path = path, kind = t.kind, limit = true})})
+			(skill or crew) and edit and not readonly and text("sharing-projects", "Limit: " .. (x.scope_invalid and "Unreadable" or projects ~= "" and projects or "None") .. " · Edit › Limit"),
+			(skill or crew) and edit and not readonly and (projects ~= "" or x.scope_invalid) and file and k.button{key = "limit", label = "Edit limit", on_press = ui.intent("source", {path = path, kind = t.kind, limit = true})})
 	end
 	local function action()
 		if not edit or not file then return nil end
-		if external then return ui.intent("file", {path = path}) end
-		return ui.intent("source", {path = path, kind = t.kind})
+		if external or readonly and not prompt then return ui.intent("file", {path = path}) end
+		return ui.intent("source", {path = path, kind = t.kind, readonly = readonly})
 	end
 	local state = t.archived and "Archived" or t.native and "Found in harness files" or x.builtin and "Built-in" or skill and x.trusted == false and "Needs review"
 	local switch = switchable(t)
 	return N(ui.scroll, {key = "detail", grow = 1, gap = 10, pad = p.compact and 4 or 14, bg = "bg_panel"},
 		k.toolbar{key = "head", label = "Tool details", text("kind", LABEL[t.kind]:upper(), true), state and ui.badge{key = "state", state, tone = "secondary"} or false},
-		ui.text{key = "name", t.name, role = "heading", weight = "semibold", wrap = true},
+		-- Constrain each unbroken slug and path to its column before elision.
+		prompt and ui.column{key = "prompt-heading", w = "grow", clip = true,
+			ui.text{key = "name", t.name, role = "heading", weight = "semibold", w = "100%", elide = "end"}} or
+			ui.text{key = "name", t.name, role = "heading", weight = "semibold", wrap = true},
+		readonly and text("bundled", "Bundled with Deckhand · read-only"),
+		readonly and prompt and text("replaces", "Your copy replaces the bundled one"),
 		(x.description or "") ~= "" and edit and text("description", x.description),
 		x.pi_native_wins and edit and text("shadow", "pi uses its own copy with this name"),
 		external and text("external", summary(p, t) .. " · Read-only"),
@@ -302,10 +314,15 @@ local function detail(p, st, t)
 				on_press = edit and mod and (held and deck.act("mod_approve", {id = mod.id, hash = mod.hash}) or deck.act("mod_disable", {id = mod.id})) or nil},
 			k.button{key = "edit-files", label = "Edit files", disabled = not edit, on_press = edit and deck.act("set_focus", {widget = "edit_ui"}) or nil}},
 		N(k.toolbar, {key = "actions", label = "Tool actions"},
-			(editable or external) and k.button{key = "edit", label = external and "Open settings file" or "Edit", disabled = not file, on_press = action()},
-			(skill or crew) and not t.native and k.button{key = "more", label = "More", icon = "chevron_down", disabled = not edit or not key, on_press = edit and key and ui.intent("more", {id = t.id}) or nil},
+			(editable or external) and k.button{key = readonly and "view" or "edit", label = readonly and "View" or external and "Open settings file" or "Edit", disabled = not file, on_press = action()},
+			readonly and prompt and k.button{key = "copy-prompt", label = "Make an editable copy", disabled = not file,
+				on_press = file and ui.intent("create", {command = "prompt_create", seq = p.reply.seq or 0,
+					args = {from = t.id, name = t.name, harness = t.id:match("^prompt:([^:]+):"), scope = "global"}}) or nil},
+			(skill or crew) and not readonly and not t.native and k.button{key = "more", label = "More", icon = "chevron_down", disabled = not edit or not key, on_press = edit and key and ui.intent("more", {id = t.id}) or nil},
 			switch and k.button{key = "trace", label = "Why is it on?", intent = "quiet", on_press = ui.intent("trace", {id = t.id})}),
-		key and (more or t.native) and ui.use(skill and "deckhand.settings_skills" or "deckhand.settings_crew", {key = key}),
+		copy and (not copy.ok or (copy.doc or 0) == 0) and k.feedback{key = "copy-result", label = copy.ok and "Prompt copied" or copy.error, kind = copy.ok and "info" or "error",
+			action = copy.path and k.button{key = "open-copy", label = "Open your copy", on_press = ui.intent("source", {path = copy.path, kind = "prompts"})} or nil},
+		key and not readonly and (more or t.native) and ui.use(skill and "deckhand.settings_skills" or "deckhand.settings_crew", {key = key}),
 		st.trace == t.id and trace(p, t),
 		switch and not p.compact and ui.text{key = "where-title", "Where it applies", weight = "semibold"},
 		switch and (p.compact and k.button{key = "where", label = "Where it applies", icon = "chevron_right", on_press = ui.intent("where")} or assignment_panel()),
@@ -314,9 +331,11 @@ local function detail(p, st, t)
 		crew and normal and text("role", "Role: " .. ((x.role or "") ~= "" and x.role or x.id or t.name) .. ((x.mode or "") ~= "" and " · " .. x.mode or "")),
 		crew and normal and text("model-info", "Model: " .. ((x.model or "") ~= "" and x.model or "Harness default") .. ((x.thinking or "") ~= "" and " · Thinking: " .. x.thinking or "")),
 		crew and edit and x.lines and x.estimated_tokens and text("size", x.lines .. " lines · ~" .. x.estimated_tokens .. " tokens"),
-		edit and not external and not is_mod and normal and text("file", "Saved in: " .. scope .. (file and " · " .. path:gsub("^/Users/[^/]+/", "~/") or x.builtin and " · Built-in" or "")),
+		prompt and edit and file and ui.column{key = "location", w = "grow", clip = true,
+			ui.text{key = "file", "Saved in: " .. scope .. " · " .. path:gsub("^/Users/[^/]+/", "~/"), tone = "secondary", w = "100%", elide = "middle"}},
+		edit and not prompt and not external and not is_mod and normal and text("file", "Saved in: " .. scope .. (file and " · " .. path:gsub("^/Users/[^/]+/", "~/") or x.builtin and " · Built-in" or "")),
 		crew and edit and not file and text("missing", "Set a main folder to edit this profile."),
-		skill and normal and ui.toggle{key = "lock", label = "Protect from agent edits", on = t.locked, disabled = not edit or not x.version,
+		skill and normal and not readonly and ui.toggle{key = "lock", label = "Protect from agent edits", on = t.locked, disabled = not edit or not x.version,
 			on_toggle = edit and x.version and deck.act("skill_write", {op = "update", name = x.name, expected_version = x.version, locked = not t.locked, unlock = t.locked == true}) or nil})
 end
 
@@ -555,6 +574,7 @@ local function project_row(p, st, t)
 	local edit = p.manage and not blocked
 	local path = x.path or t.origin or ""
 	local file = p.manage and path:sub(1, 1) == "/"
+	local readonly = bundled(t, path)
 	return N(ui.column, {key = "tool:" .. t.id, gap = 6},
 		ui.row{key = "row", min_h = 44, gap = 8, align = "center",
 			can and not blocked and ui.toggle{key = "switch:" .. t.id, label = t.name, clip = true, min_h = 44, on = r.on, disabled = not edit,
@@ -569,8 +589,8 @@ local function project_row(p, st, t)
 			can and k.button{key = "inherit", label = "Use library default", disabled = not edit, on_press = edit and batch({change(r.ws, t.id, "inherit")}) or nil},
 			k.button{key = "elsewhere", label = can and "Where else it’s on" or "Details", on_press = ui.intent("select", {id = t.id})},
 			can and k.button{key = "trace", label = "Why is it on?", on_press = ui.intent("trace", {id = t.id})},
-			(t.kind == "skills" or t.kind == "subagents" or t.kind == "prompts") and not t.native and not t.archived and k.button{key = "edit", label = "Edit", disabled = not file,
-				on_press = file and ui.intent("source", {path = path, kind = t.kind}) or nil}),
+			(t.kind == "skills" or t.kind == "subagents" or t.kind == "prompts") and not t.native and not t.archived and k.button{key = readonly and "view" or "edit", label = readonly and "View" or "Edit", disabled = not file,
+				on_press = file and ui.intent(readonly and t.kind ~= "prompts" and "file" or "source", {path = path, kind = t.kind, readonly = readonly}) or nil}),
 		open and st.trace == t.id and not st.detail and trace(p, t))
 end
 
@@ -640,6 +660,8 @@ local function body(p, st, ctx)
 	local answered = st.submitted and (p.reply.seq or 0) > st.submitted.seq
 	local created = answered and (p.reply.command ~= st.submitted.command or p.reply.ok)
 	local prompt = created and st.new == "prompts" and p.reply.command == "prompt_create" and p.reply.ok and (p.reply.data or {}).path
+	p.copy = st.submitted and st.submitted.copy and p.copy and p.copy.seq == st.submitted.seq + 1 and p.copy
+	local editing = p.copy and p.copy.ok and (p.copy.doc or 0) > 0 and p.copy.path or st.editing
 	local list = (project or p.compact) and ui.column{key = "list", gap = project and 10 or 2, table.unpack(rows)} or N(ui.row, {key = "grid", grow = 1, bg = "bg_sidebar", border = "border", radius = "radius.md"},
 		ui.scroll{key = "list", w = push and "grow" or "38%", h = "grow", pad = 6, gap = 2, role = "list", table.unpack(rows)},
 		not push and selected and ui.separator{key = "divider"}, not push and selected and detail(p, st, selected))
@@ -663,20 +685,28 @@ local function body(p, st, ctx)
 		push and selected and st.detail and k.dialog{key = "pushed", label = selected.name, placement = "end", w = p.compact and "grow" or 510, h = "grow", on_toggle = ui.intent("back"),
 			k.button{key = "back-list", label = project and "‹ Project tools" or "‹ Tool library", intent = "quiet", on_press = ui.intent("back")},
 			not p.manage and text("here", "At your Mac · " .. p.host) or false, detail(p, st, selected)},
-		p.manage and st.editing and (st.prompt or not p.edit_path or p.edit_path == st.editing) and ui.use("deckhand.tool_editor", {key = (st.prompt and "prompt:" .. st.prompt .. ":" or st.limit and "limit:" or "editor:") .. st.editing:gsub("%%", "%%25"):gsub("/", "%%2F")}))
+		p.manage and editing and (st.prompt or not p.edit_path or p.edit_path == editing) and ui.use("deckhand.tool_editor", {key = (st.prompt and st.prompt .. ":" or st.limit and "limit:" or "editor:") .. editing:gsub("%%", "%%25"):gsub("/", "%%2F")}))
 	return page
 end
 
+-- A save replaces last_result. Keep only the local copy receipt keyed by
+-- sequence, so the dialog stays on the exact file the command created.
+local last_copy
 local function select_view(v)
 	local tools, s, status, ws = v.tools or {}, v.settings or {}, v.status or {}, v.workspaces or {}
 	local catalog, templates = tools.catalog or {}, tools.templates or {}
 	local manage = v.client.caps.local_window == true and s.can_manage_tools == true
 	local reply = manage and (v.window or {}).last_result or {}
+	if not manage then last_copy = nil
+	elseif reply.command == "prompt_create" then
+		local data = reply.data or {}
+		last_copy = {seq = reply.seq, path = data.path, doc = data.doc_id, ok = reply.ok, error = reply.error}
+	end
 	local project = type(tools.project) == "table" and tools.project or nil
 	local p = {items = {}, defs = {}, slot = {}, assignment = {}, matrix = {}, setup = {}, different = {}, override = {}, labels = {}, templates = {}, owner = {}, exts = {}, mods = {}, allowed = {}, note = {},
 		project = project, registry = ws.items or {}, docks = ws.docks or {}, compare = tools.compare or {}, adapters = tools.adapters or {}, undo = tools.undo or {},
 		manage = manage, host = status.host_name or "Deckhand host", inventory = status.left_tab == "inventory", error = catalog.error, small = v.client.width_class == "narrow",
-		reply = reply, edit_path = ((reply.data or {}).edit or {}).path, starters = s.subagent_templates or {}, agent_write = (status.allowed or {}).skill_write}
+		reply = reply, copy = last_copy, edit_path = ((reply.data or {}).edit or {}).path, starters = s.subagent_templates or {}, agent_write = (status.allowed or {}).skill_write}
 	local seen = {}
 	local function add(t, x, slot)
 		if not t.id or not LABEL[t.kind] then return end
@@ -815,7 +845,11 @@ return ui.component{
 		target = function(st, a) st.target, st.path, st.menu = a.id, a.path, nil end,
 		input = function(st, a) st.draft[a.key] = a.value or "" end,
 		create = function(st, a)
-			st.submitted = {command = a.command, seq = a.seq}
+			st.submitted = {command = a.command, seq = a.seq, copy = a.args.from}
+			if a.args.from then
+				st.serial, st.editing, st.new = (st.serial or 0) + 1, nil, nil
+				st.prompt = "prompt:" .. st.serial
+			end
 			deck.actions.dispatch(deck.act(a.command, a.args))
 		end,
 		file = function(st, a)
@@ -826,9 +860,10 @@ return ui.component{
 		end,
 		source = function(st, a)
 			st.editing, st.limit, st.new = a.path, a.limit, nil
-			st.prompt = a.kind == "prompts" and (st.serial or 0) + 1 or nil
-			st.serial = st.prompt or st.serial
+			st.prompt, st.submitted = nil, nil
 			if a.kind == "prompts" then
+				st.serial = (st.serial or 0) + 1
+				st.prompt = (a.readonly and "view:" or "prompt:") .. st.serial
 				deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true}))
 			else deck.actions.dispatch(deck.act(a.kind == "skills" and "skill_list" or "subagent_profiles_get", {edit_path = a.path})) end
 		end,

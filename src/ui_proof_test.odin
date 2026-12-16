@@ -3209,6 +3209,7 @@ attention_answer_keys :: proc(t: ^testing.T) {
 	if !proof_open(t, &b, &s, dir) do return
 	ui_bridge_live = &b
 	defer ui_bridge_live = nil
+	draft :: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten"
 	for pass in 0 ..< 2 {
 		tr := ui_bridge_tree(&b)
 		if !testing.expect(t, proof_activate(&b, proof_id(tr, "answer", proof_find(tr, "q:7:q")))) do return
@@ -3223,13 +3224,18 @@ attention_answer_keys :: proc(t: ^testing.T) {
 			proof_frame(t, &b, "pick")
 			testing.expect(t, ui_bridge_keys_contained(), "unhandled typing stays out of the session behind Answer")
 			ui_tree_focus(&b.tree_state, response)
-			testing.expect(t, ui_bridge_text(&b, "draft"))
+			testing.expect(t, ui_bridge_text(&b, draft))
+			proof_frame(t, &b, "paste a long reply")
+			proof_frame(t, &b, "reveal the insertion point")
+			caret, found := uit_box(ui_tree_elem(&b.tree_state, response, .Caret))
+			view, visible := proof_box(&b, proof_id(ui_bridge_tree(&b), "reply", dlg))
+			testing.expectf(t, found && visible && caret.y >= view.y && caret.y + caret.w <= view.y + view.w, "caret %v inside reply viewport %v", caret, view)
 			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ENTER}))
 			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}))
 			proof_frame(t, &b, "defer")
 			testing.expect_value(t, proof_ran("action_item_answer"), 0)
 		} else {
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[proof_find(tr, "response", dlg)].text), "draft\n")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[proof_find(tr, "response", dlg)].text), draft + "\n")
 			testing.expect(t, .Selected in tr.nodes[proof_find(tr, "choice:2", dlg)].flags)
 			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .J}))
 			testing.expect_value(t, b.tree_state.focused, proof_id(tr, "choice:2", dlg))

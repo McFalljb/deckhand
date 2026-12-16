@@ -33,8 +33,13 @@ local function question(a, q, st, p, compact)
 		end
 		if open then
 			local mark = multi and (on and "☑" or "☐") or (on and "◉" or "○")
-			choices[i] = k.button{key = "choice:" .. i, label = (i <= 9 and i .. "   " or "") .. mark .. "   " .. o.label, desc = o.description,
-				selected = on, w = "grow", justify = "start", min_h = 44, border = on and "accent" or "border", on_press = pick}
+			choices[i] = k.button{key = "choice:" .. i, label = (i <= 9 and i .. "   " or "") .. mark .. "   " .. o.label, hide_label = true,
+				selected = on, w = "grow", justify = "start", min_h = 44, pad = {8, 12}, gap = 10, on_press = pick,
+				ui.text{key = "mark", mark, fg = on and "accent" or "text_secondary"},
+				ui.column{key = "copy", w = "grow", gap = 3,
+					ui.text{key = "label", o.label, weight = "medium", wrap = true},
+					(o.description or "") ~= "" and ui.text{key = "description", o.description, tone = "secondary", wrap = true} or false},
+				i <= 9 and ui.badge{key = "shortcut", tostring(i), tone = "muted"} or false}
 		end
 	end
 	local text = free and draft:find("%S") and draft or nil
@@ -60,20 +65,31 @@ local function question(a, q, st, p, compact)
 			on_press = ready and deck.act("action_item_answer", args) or nil} or false,
 		queued and ui.text{key = "pending", "The agent hasn’t received this answer yet.", tone = "secondary", wrap = true} or false,
 		open and k.dialog{key = "answer_dialog", label = "Action item" .. (p.project ~= "" and " · " .. p.project or ""),
-			w = compact and "grow" or 530, on_toggle = close,
-			ui.scroll{key = "body", w = "grow", max_h = compact and 380 or 420, gap = 12,
-				ui.text{key = "agent", a.harness .. " · " .. p.title, tone = "secondary", wrap = true},
-				ui.text{key = "title", q.title, weight = "semibold", wrap = true},
-				(q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
-				#choices > 0 and ui.focus_group{key = "options", nav = "vertical", w = "grow", gap = 8, table.unpack(choices)} or false,
-				free and k.field{key = "response", label = "Response", value = draft, wrap = true, h = 72, on_change = change, on_submit = submit,
-					error = #draft > 4096 and "Response exceeds 4096 bytes" or nil} or false,
-				(fallback or ""):find("%S") and ui.text{key = "fallback", "Without an answer: " .. fallback, tone = "secondary", wrap = true} or false,
-				replied and ui.text{key = "error", p.reply.error, tone = "error", wrap = true, role = "alert"} or false,
-				ui.text{key = "delivery", a.state == "working" and "Queues for the next turn" or "Sends when idle", tone = "secondary", wrap = true}},
-			footer = k.toolbar{key = "footer", label = "Answer actions", justify = "end", w = "grow",
-				k.button{key = "cancel", label = "Cancel", on_press = close},
-				k.button{key = "submit", label = queued and "Update answer" or "Submit", desc = "⌘↩", intent = submit and "primary" or "quiet", disabled = not submit, on_press = submit}},
+			w = compact and "grow" or 680, on_toggle = close, gap = 12,
+			header = ui.row{key = "source", align = "center", gap = 8,
+				ui.badge{key = "kind", queued and "Queued answer" or "Action item", fg = "question", bg = "sel"},
+				ui.text{key = "agent", (p.project ~= "" and p.project .. "  /  " or "") .. a.harness .. (p.title ~= "" and " · " .. p.title or ""),
+					w = "grow", elide = "end", tone = "secondary"}},
+			ui.scroll{key = "body", w = "grow", max_h = compact and 380 or 540, gap = 12, pad = {2, 4},
+				k.title{key = "title", label = q.title, w = "grow"},
+				(q.context or "") ~= "" and ui.column{key = "context_frame", w = "grow", bg = "bg_field", radius = "radius.md", pad = 12,
+					ui.markdown{key = "context", src = q.context}} or false,
+				#choices > 0 and ui.focus_group{key = "options", nav = "vertical", w = "grow", gap = 6,
+					ui.text{key = "hint", multi and "Choose one or more" or "Choose one", tone = "secondary"}, table.unpack(choices)} or false,
+				(fallback or ""):find("%S") and ui.column{key = "plan", gap = 4,
+					ui.text{key = "heading", "If you don’t answer", weight = "medium"},
+					ui.text{key = "fallback", fallback, tone = "secondary", wrap = true}} or false},
+			footer = ui.column{key = "footer", w = "grow", gap = 10,
+				ui.separator{key = "line"},
+				free and ui.scroll{key = "reply", w = "grow", max_h = 144, pad = 2,
+					k.field{key = "response", label = #choices > 0 and "Additional note (optional)" or "Your answer", value = draft,
+						wrap = true, min_h = 76, on_change = change, on_submit = submit}} or false,
+				k.toolbar{key = "actions", label = "Answer actions", w = "grow", wrap = false,
+					#draft > 4096 and ui.text{key = "limit", "Response exceeds 4096 bytes", tone = "error", role = "alert", w = "grow", wrap = true}
+						or replied and ui.text{key = "error", p.reply.error, tone = "error", wrap = true, role = "alert", w = "grow"}
+						or ui.text{key = "delivery", a.state == "working" and "Queues for the next turn" or "Sends when idle", tone = "secondary", w = "grow", wrap = true},
+					k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = close},
+					k.button{key = "submit", label = queued and "Update answer" or "Submit", desc = "⌘↩", intent = submit and "primary" or "quiet", disabled = not submit, on_press = submit}}},
 		} or false,
 	}
 end

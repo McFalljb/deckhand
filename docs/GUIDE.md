@@ -1141,10 +1141,10 @@ macOS window:
 - **Answering:** press **⌘K**, choose **Answer open action item** and press Return to open the
   first open question, or click **Answer…** in the Inspector. The palette action is unavailable
   if no question is open. To revise a queued response, click **Edit answer…** in the Inspector.
-  The overlay shows the asking tab/session, title, framed Markdown
-  context (rendered strictly as data), optional fallback plan ("Agent's plan if you don't answer"),
-  choices, and multi-line answer box (capped at 4,096 bytes). Clicking outside the card closes it
-  without sending.
+  The dialog identifies the project and session. The question, Markdown context (rendered as
+  data), choices with descriptions, and **If you don’t answer** plan scroll together. When
+  available, **Your answer** or **Additional note (optional)** stays below them (4,096 bytes
+  maximum). Clicking outside closes the dialog without sending.
 - **Drafts and edited questions:** **Esc**, **×**, or **Cancel** keeps your choices and typed
   text in memory for this question. Reopen it to continue. A previously queued answer stays
   queued. If the agent changes a question, review the current choices before answering again.
@@ -1154,8 +1154,8 @@ macOS window:
   move between choices, the answer box, Cancel, and Submit, **⌘↩** to submit, and **Esc** to close.
   You can press **⌘↩** immediately after a number; it submits the new choice without waiting for the highlight.
 - **Long content:** everything wraps inside the card, long unbroken paths and URLs too (in the
-  context, the choices, your answer and the footer's message), and the card's body scrolls while
-  **Cancel** and **Submit** stay in view. Tabbing into the answer box, typing, **Return**, pasting,
+  context, the choices, your answer and the footer's message). Long replies scroll separately
+  while **Cancel** and **Submit** stay in view. Tabbing into the answer box, typing, **Return**, pasting,
   an input method's text, the arrow keys, **Home**/**End**, ⌘←/⌘→, **Delete** and **Backspace**
   scroll it back into view, keeping the line with the caret on screen.
 - **Delivery and editing:** answers submitted while the agent is working queue as **queued** and

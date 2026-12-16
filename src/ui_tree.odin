@@ -369,6 +369,7 @@ UI_Tree_Field :: struct {
 	dirty: bool, // typed since the node's text was last taken (a draft)
 	live:  bool, // typed since the last frame: its Change goes with the next one (uit_field_edited)
 	sent:  bool, // the draft as it is went as a Change (leaving the field does not send it again)
+	reveal: bool, // follow the caret after editing, not while the user scrolls back to read
 	// Enter came before that Change went: the Change now, the Submit with the next frame's tree
 	// (built after the Change: an action that names the typed value names it then)
 	submit: bool,
@@ -2598,6 +2599,26 @@ uit_meet :: proc(a, b: [4]f32) -> [4]f32 {
 	return {x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}
 }
 
+// Reveal a keyboard target in its nearest scroll container, not the whole dialog.
+@(private = "file")
+uit_reveal :: proc(s: ^UI_Tree_State, index: u32, box: [4]f32) {
+	for p := s.tree.nodes[index].parent; p != 0; p = s.tree.nodes[p].parent {
+		id := s.tree.nodes[p].id
+		sc := s.items[id]
+		if sc.role != .Scroll do continue
+		view, ok := uit_box(sc.elem)
+		if !ok || view.w <= 0 do return
+		delta := min(box.y - view.y, 0) + max(box.y + box.w - view.y - view.w, 0)
+		if delta != 0 {
+			off := s.scroll[id]
+			off.y = max(0, off.y + delta)
+			s.scroll[id] = off
+			s.reflow = true
+		}
+		return
+	}
+}
+
 // The frame's hit regions (each clipped by its clipping ancestors, explicitly) and focus order
 // (within the topmost blocking dialog when there is one) from the laid-out boxes, then the
 // registry's commit, then focus restored if the focused node is gone (§5.5: the same node, its
@@ -2616,6 +2637,14 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 			if state.culled > 0 && (r.w > c.window_size.y || r.z > c.window_size.x) do state.reflow = true
 		}
 		rects[k] = uit_meet(r, c.parent >= 0 ? rects[c.parent] : win)
+	}
+	if f, ok := &state.fields[state.focused]; ok && f.reveal && f.field.multiline {
+		if it, laid_out := state.items[state.focused]; laid_out {
+			if caret, found := uit_box(uit_elem(state, it.index, .Caret)); found {
+				uit_reveal(state, it.index, caret)
+				f.reveal = false
+			}
+		}
 	}
 	for id in state.order {
 		it := state.items[id]
@@ -2823,6 +2852,7 @@ uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 			if .Selected in s.tree.nodes[it.index].flags do tf_select_all(&f.field)
 			s.fields[to] = f
 		}
+		if f, ok := &s.fields[to]; ok do f.reveal = true
 	}
 }
 
@@ -3322,6 +3352,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		case .UP, .DOWN:
 			if f.field.multiline {
 				tf_line_move(&f.field, e.key_code == .UP ? -1 : 1)
+				f.reveal = true
 				return true
 			}
 		case .ESCAPE:
@@ -3350,6 +3381,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 			before := len(f.field.buf)
 			text_before := strings.clone(tf_text(&f.field), context.temp_allocator)
 			if tf_edit_key(&f.field, e) {
+				f.reveal = true
 				if len(f.field.buf) != before || tf_text(&f.field) != text_before do uit_field_edited(s, it.index, f)
 				return true
 			}
@@ -3435,22 +3467,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 			if !uit_dispatch(s, other.index, .Select) do return true
 		}
 		target := s.items[items[to]]
-		if box, found := uit_box(target.elem); found {
-			for p := t.nodes[target.index].parent; p != 0; p = t.nodes[p].parent {
-				id := t.nodes[p].id
-				sc := s.items[id]
-				if sc.role != .Scroll do continue
-				view, ok := uit_box(sc.elem)
-				if !ok do break
-				delta := min(box.y - view.y, 0) + max(box.y + box.w - view.y - view.w, 0)
-				if delta != 0 {
-					off := s.scroll[id]
-					off.y = max(0, off.y + delta)
-					s.scroll[id] = off
-				}
-				break
-			}
-		}
+		if box, found := uit_box(target.elem); found do uit_reveal(s, target.index, box)
 		ui_tree_focus(s, items[to], keyboard = true)
 		return true
 	}
@@ -3477,17 +3494,18 @@ ui_tree_text_input :: proc(s: ^UI_Tree_State, text: string) -> bool {
 // typed (leaving the field sends it again only when the tree has not caught up)
 @(private = "file")
 uit_field_edited :: proc(s: ^UI_Tree_State, idx: u32, f: ^UI_Tree_Field) {
-	f.dirty, f.live, f.sent = true, true, false
+	f.dirty, f.live, f.sent, f.reveal = true, true, false, true
 }
 
 // The input method's composition in the focused field ("" ends it) and its caret (bytes in it).
 ui_tree_ime :: proc(s: ^UI_Tree_State, marked: string, caret := 0) {
 	clear(&s.marked)
 	s.ime_caret = 0
-	if s.focused == 0 || s.focused not_in s.fields do return
-	if !utf8.valid_string(marked) do return
+	f, ok := &s.fields[s.focused]
+	if s.focused == 0 || !ok || !utf8.valid_string(marked) do return
 	append(&s.marked, marked)
 	s.ime_caret = uit_snap(marked, caret)
+	f.reveal = true
 }
 
 // A field's text as the hand has it (its draft, else the node's) and its caret.

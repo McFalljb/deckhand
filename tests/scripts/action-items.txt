@@ -31,7 +31,7 @@ eventually
 assert_node answer_dialog/body/title Choose cache strategy
 key 1
 eventually
-assert_node answer_dialog/body/options/choice:1 0 1   ◉   Redis
+assert_node answer_dialog/body/options/choice:1/mark ◉
 key enter cmd
 eventually
 assert_no_node answer_dialog

@@ -4511,7 +4511,7 @@ What the browser draws itself:
   but not notes in recall.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
-  The Inspector's proposal count opens Atlas; reviewing proposals still needs the Mac.
+  Check **Inbox** in Atlas for the proposal count. Reviewing proposals still needs the Mac.
 - **What only this Mac's user may do** (approving or dismissing Inbox cards,
   Undo since, approving a mod, the settings marked *Only you, at this Mac*) shows disabled with
   *at your Mac*. The rest (answering questions and permission prompts,

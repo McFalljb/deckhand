@@ -89,7 +89,8 @@ waveb_bridge :: proc(t: ^testing.T) {
 			fire(t, &h, p, node(tr, "session:4", side), "context")
 			menu := node(tr, "row_menu")
 			testing.expect(t, menu != 0 && node(tr, "cancel", menu) == 0)
-			for k in ([]string{"peek", "focus", "pin", "hide", "unread", "restart", "new", "rename_project", "close"}) do testing.expect(t, node(tr, k, menu) != 0, k)
+			focus := fire(t, &h, p, node(tr, "focus", menu))
+			testing.expect(t, strings.contains(focus, `"action":"focus_session","args":{"session":4}`) && node(tr, "row_menu") == 0)
 			// The core owns focus. An external Escape sends no component intent.
 			entries := 0
 			for round in 0 ..< 3 {

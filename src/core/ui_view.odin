@@ -1124,6 +1124,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"unseen":`, u64(unseen))
 		uv_u(&b, `,"questions":`, u64(questions))
 		uv_u(&b, `,"errors":`, u64(errors))
+		// The Bridge needs the count, not Atlas's full inbox, history and audit log.
+		uv_u(&b, `,"pending_proposals":`, u64(max(0, cp.atlas.proposals.count)))
 		uv_u(&b, `,"needing_you":`, u64(len(needing_you(hub = scope.hub, questions = true, snapshot = s))))
 		if s == &state && !scope.hub && scope.profile != "compact" {
 			strings.write_string(&b, `,"session_keys":[`)

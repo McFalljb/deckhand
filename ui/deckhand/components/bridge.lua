@@ -72,7 +72,7 @@ return ui.component{
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			session_keys = a.session_keys or {}, needing = a.needing_you or 0,
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
-			errors = a.errors or 0, unread = n.unread or 0, proposals = ((v.atlas or {}).status or {}).pending_proposals or (v.atlas or {}).pending or 0}
+			errors = a.errors or 0, unread = n.unread or 0, proposals = a.pending_proposals or 0}
 	end,
 	render = function(p, st, ctx)
 		-- Only mounted when Open Sessions is collapsed or the rail is absent.

@@ -3014,7 +3014,7 @@ ui_window_store_snapshot :: proc(t: ^testing.T) {
 	defer ui_bridge_destroy(&b)
 	if !testing.expect(t, ok) do return
 	ui_bridge_sync_views(&b, state)
-	testing.expect(t, strings.contains(b.host.views["atlas"].json, `"gathered":true`))
+	testing.expect(t, strings.contains(b.host.views["attention"].json, `"pending_proposals":`))
 	testing.expect(t, strings.contains(b.host.views["settings"].json, `"harnesses":[{`))
 	args := make(json.Object, context.temp_allocator)
 	args["text"] = json.String("marker")
@@ -3022,6 +3022,11 @@ ui_window_store_snapshot :: proc(t: ^testing.T) {
 	ui_bridge_search_step(&b.search)
 	ui_bridge_sync_views(&b, state)
 	testing.expect(t, strings.contains(b.host.views["files"].json, `"line":2`) && strings.contains(b.host.views["files"].json, "second: marker"))
+	// Atlas details are requested on opening it, not by the sidebar badge.
+	state.focus_widget = "atlas"
+	state.version += 1
+	ui_bridge_sync_views(&b, state)
+	testing.expect(t, strings.contains(b.host.views["atlas"].json, `"gathered":true`))
 	for id in ([]string{"new_session_flags", "new_claude_tab_flags", "new_codex_tab_flags", "new_agy_tab_flags", "new_copilot_tab_flags", "peek_next_needing_you", "search_project", "goto_symbol", "files_reveal_active"}) do testing.expectf(t, action_by_id(id) != nil, "action: %s", id)
 }
 
@@ -3946,6 +3951,7 @@ ui_bridge_watch_stat_stamp_and_lazy_views :: proc(t: ^testing.T) {
 	projected := b.counters.views_projected - proj0
 	testing.expectf(t, projected > 0 && projected < len(core.UI_VIEW_SELECTORS) - 3, "expected lazy projection (<%d), got %d", len(core.UI_VIEW_SELECTORS) - 3, projected)
 	testing.expect(t, !uilua.host_selector_used(&b.host, "library"))
+	testing.expect(t, !uilua.host_selector_used(&b.host, "atlas"), "the Bridge badge must not subscribe to the full Atlas history")
 	// Opening the palette lazily projects "library" on demand during render.
 	s.focus_widget = "palette"
 	s.version += 1

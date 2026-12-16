@@ -616,6 +616,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/browser_annotate.odin", "on_cef_devtools", "jg.parse", "", ""},
 		{"src/browser_annotate.odin", "on_cef_devtools", "jg.parse", "", ""},
 		{"src/browser_annotate.odin", "on_cef_devtools", "jg.parse_string", "", ""}, // a page's binding payload
+		{"src/core/claude_disk.odin", "claude_bridge_mirror", "jg.parse", "", ""}, // Claude transcript lines, same limit as found_read
 		{"src/core/claude_disk.odin", "found_read", "jg.parse", "", ""}, // Claude transcripts (seen 16 deep)
 		{"src/core/claude_disk.odin", "transcript_cwd", "jg.parse", "", ""},
 		{"src/core/memory_parsers.odin", "memory_parse_jsonl_object", "jg.parse", "", ""}, // Claude/pi/Codex transcripts (CLAUDE_DISK_CHUNK cap + json_depth_ok first)

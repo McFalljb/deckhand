@@ -183,13 +183,32 @@ follow_cursor :: proc(e: ^Editor, m: Layout_Metrics) {
 	// horizontal (no wrap)
 	if !e.wrap {
 		x := f32(disp_col(text, e.cursor - ls)) * m.cw
-		edge := f32(4) * m.cw
-		if x < e.scroll_x + edge do e.scroll_x = max(x - edge, 0)
-		if x > e.scroll_x + m.w - edge do e.scroll_x = x - m.w + edge
+		// On the return trip from far right, restore the line start as
+		// soon as both it and the caret fit. Don't strand a left margin.
+		if x + m.cw <= m.w {
+			e.scroll_x = 0
+		} else {
+			edge := min(f32(4) * m.cw, m.w / 2)
+			e.scroll_x = clamp(e.scroll_x, x - m.w + edge, x - edge)
+		}
 	}
 }
 
 // ---- drawing ----
+
+editor_set_wrap :: proc(e: ^Editor, on: bool) {
+	e.wrap = on
+	e.scroll_x, e.top_sub = 0, 0
+	e.follow = true
+}
+
+editor_layout :: proc(e: ^Editor, m: Layout_Metrics, settings: bool) {
+	// Prompt and instruction dialogs can reuse an existing Atlas tab.
+	if settings && !e.wrap do editor_set_wrap(e, true)
+	e.area, e.area_drawn = m, true // its own: each pane draws its editor (panes.odin); cleared each draw pass (editors_frame_begin)
+	e.view_rows = m.rows
+	if e.follow do follow_cursor(e, m)
+}
 
 editor_draw :: proc(e: ^Editor, x, y, w, h: f32, settings := false) {
 	th := theme()
@@ -210,10 +229,8 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32, settings := false) {
 		return
 	}
 	m := metrics(e, x, y, w, h)
-	e.area, e.area_drawn = m, true // its own: each pane draws its editor (panes.odin); cleared each draw pass (editors_frame_begin)
-	e.view_rows = m.rows
+	editor_layout(e, m, settings)
 	if e.view == .File do git_gutter_update(e)
-	if e.follow do follow_cursor(e, m)
 	if e.bar == .Find || e.bar == .Replace do find_update(e)
 	n := tb_line_count(&e.buf)
 	e.top = clamp(e.top, 0, n - 1)

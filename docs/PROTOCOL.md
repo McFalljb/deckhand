@@ -595,6 +595,16 @@ The core owns open files' text (`src/core/doc_service.odin`, design: `docs/progr
 `{"v":1,"type":"doc.patch","doc_id":D,"rev":R,"saved_rev":S,"dirty":B,"origin_serial":"N","ops":[{"at":A,"del":L,"ins":"…"}]}`.
 `ops` is the batch as the core applied it, on the document at `rev - 1`; `origin_serial` is the sender's client serial (a decimal string: a u64), so a client moves its unsent edits over the batch in the core's order (at one place the lower serial's insert goes first). The client whose `doc_edit` it is gets no patch (the reply's `rev` is its ack); its own `doc_undo`/`doc_redo` and the core's own batches (a reload, a clean document following its file) do come as patches. A revision gap, ops that do not fit, or a batch too large for a frame (`"resnap":true`, no `ops`): the client opens the document again (`doc_open`) and sends its unsent edits on that text. The Mac's window edits through these too (`src/doc_client.odin`): its typing goes as `doc_edit` batches at the frame's end, so every view of a file (two tabs, a browser) holds the same text, and a window that closes or crashes with unsaved edits finds them again in the open document.
 
+**Browser code** (optional): a paired browser with an interactive attachment can receive
+`{"v":1,"type":"doc.syntax","doc_id":D,"rev":R,"runs":[...]}`. Each integer is `16 * length + token`
+(`src/syntax/syntax.odin`'s `Syntax_Token`, plain = 0), in UTF-16 units of the textarea with CRLF
+folded to LF, not edit offsets. With `base`, `at` and `del`, replace `del` units at `at` in the token
+array at `base` with these runs. An empty splice advances the revision. Paint only matching text;
+`doc_open` starts a fresh base. Inputs and frames each cap at 512 KiB; `off:true` replaces `runs` for
+a plain-text fallback. The same parse feeds the active tab's `files.outline_symbols` in the Lua view.
+Neither is State or an event. The core checks attachment, caller and file reach again before publishing.
+
+
 **Recovery copies** (`src/core/doc_journal.odin`): an unsaved document's text is journaled in `<data dir>/recovery/` (the folder `0700`, a file `0600` per document, opened `O_NOFOLLOW`), 500 ms after the last edit (synced at most every 2 s; at once on a core handover, at quit and when its last view closes): a snapshot of the text, then each batch, each record with a CRC (a torn last one is ignored). Never journaled: credentials and secrets by name or place (`.env*`, `*.pem`, `*.key`, `id_*`, keychains, Antigravity profiles, Deckhand's own token files), read-only documents, one over 8 MiB; at most 64 MiB in all (orphaned copies go first; then the document's row says `off_storage` and editing goes on). A copy goes when its document is saved or discarded; an orphan after 14 days. The row's `recovery` says which (`eligible`, `excluded_sensitive`, `excluded_size`, `excluded_readonly`, `off_storage`).
 
 ### Browser tabs

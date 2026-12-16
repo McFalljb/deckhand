@@ -27,6 +27,7 @@ import "core:text/regex"
 import "core:time"
 import "core:sync"
 
+// Wire ordinals in doc.syntax (4 bits): do not reorder.
 Syntax_Token :: enum u8 {
 	Plain,
 	Comment,
@@ -45,6 +46,8 @@ Syntax_Token :: enum u8 {
 	Heading,
 	Link,
 }
+
+#assert(int(Syntax_Token.Link) < 16)
 
 foreign import tslib "../../build/ts.a"
 
@@ -401,6 +404,7 @@ md_code_language :: proc(info: string) -> ^Language {
 
 Syntax :: struct {
 	lang:      ^Language,
+	cancel:    ^bool, // optional worker cancellation flag
 	parser:    TS_Parser,
 	tree:      TS_Tree,
 	stale:     bool, // edited since the last parse
@@ -432,10 +436,10 @@ ts_read :: proc "c" (payload: rawptr, byte_index: u32, position: TS_Point, bytes
 }
 
 // Starts highlighting for lang (nil: plain text) and parses b once.
-syntax_open :: proc(sx: ^Syntax, lang: ^Language, b: ^Source) {
+syntax_open :: proc(sx: ^Syntax, lang: ^Language, b: ^Source, cancel: ^bool = nil) {
 	syntax_close(sx)
 	if lang == nil || !language_load(lang) do return
-	sx.lang = lang
+	sx.lang, sx.cancel = lang, cancel
 	sx.parser = ts_parser_new()
 	if !ts_parser_set_language(sx.parser, lang.ts()) {
 		ts_parser_delete(sx.parser)
@@ -487,9 +491,11 @@ syntax_reparse :: proc(sx: ^Syntax, b: ^Source) {
 	input := TS_Input{payload = b, read = ts_read}
 	t0 := time.tick_now()
 	// within syntax_budget, or no highlighting for this file (plain text)
-	deadline := time.tick_add(time.tick_now(), syntax_budget)
-	opts := TS_Parse_Options{payload = &deadline, progress_callback = proc "c" (st: ^TS_Parse_State) -> bool {
-		return time.tick_diff((^time.Tick)(st.payload)^, time.tick_now()) > 0
+	Limit :: struct {deadline: time.Tick, cancel: ^bool}
+	limit := Limit{time.tick_add(time.tick_now(), syntax_budget), sx.cancel}
+	opts := TS_Parse_Options{payload = &limit, progress_callback = proc "c" (st: ^TS_Parse_State) -> bool {
+		p := (^Limit)(st.payload)
+		return (p.cancel != nil && sync.atomic_load(p.cancel)) || time.tick_diff(p.deadline, time.tick_now()) > 0
 	}}
 	t := ts_parser_parse_with_options(sx.parser, sx.tree, input, opts)
 	if t == nil {
@@ -532,6 +538,7 @@ syntax_tokens :: proc(sx: ^Syntax, b: ^Source, lo, hi: int, scratch: ^[dynamic]u
 	m: TS_Query_Match
 	ci: u32
 	for ts_query_cursor_next_capture(sx.cursor, &m, &ci) {
+		if sx.cancel != nil && sync.atomic_load(sx.cancel) do return nil
 		cap := m.captures[ci]
 		tok := l.tokens[cap.index]
 		if tok == .Plain do continue

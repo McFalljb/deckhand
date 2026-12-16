@@ -154,7 +154,13 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 		uv_mix(&h, s.selected_project, u64(s.settings.remote_machines), u64(s.layout.left_tab == .Docks), ui_view_hash(host), u64(s.sidebar.sort[.Projects]))
 		uv_mix_list(&h, s.sidebar.pinned_projects[:])
 		uv_mix_list(&h, s.sidebar.hidden_projects[:])
-		for &p in s.projects do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name), p.machine, u64(p.missing), u64(p.repo))
+		missing := false
+		for &p in s.projects {
+			uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name), p.machine, u64(p.missing), u64(p.repo))
+			missing ||= p.missing
+		}
+		// An open session protects its project from Forget missing.
+		if missing do for &o in s.open_sessions do if !o.home do uv_mix(&h, o.project_id)
 		return &c.workspaces, h, 0
 	case "panes":
 		// Split previews also depend on the active session's tab distribution and room.
@@ -303,7 +309,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		first_project, missing_local := true, false
 		for &p in s.projects {
 			if p.missing {
-				missing_local ||= p.group == .Projects && p.machine == 0
+				missing_local ||= project_forget_candidate(s, p)
 				continue
 			}
 			if !first_project do strings.write_byte(&b, ',')

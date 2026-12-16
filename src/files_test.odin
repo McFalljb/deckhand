@@ -1084,33 +1084,42 @@ files_workspace_reappears :: proc(t: ^testing.T) {
 @(test)
 files_workspace_rediscovered :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := fsetup()
-	core.tk_env(t, "HOME", dir)
-	core.tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi", dir))
-	state.projects, state.open_sessions, state.current_session = {}, {}, 0
-	root := fmt.tprintf("%s/repo", dir)
-	path := fmt.tprintf("%s/src/a.txt", root)
-	fwrite(core.pi_store_dir(root), "session.jsonl", fmt.tprintf(`{{"type":"session","id":"test","cwd":%q}}` + "\n", root))
-	core.rescan_now(claude = false)
-	for p in state.projects do testing.expect(t, p.cwd != root)
-	fwrite(root, "src/a.txt", "draft")
-	opened := core.run_command(core.Open_Workspace{path = path}, {kind = .UI})
-	if !testing.expect(t, opened.ok && core.files_ad_hoc(core.cur()), opened.error) do return
-	core.rescan_now(claude = false)
-	if !testing.expect(t, !core.files_ad_hoc(core.cur()) && core.cur().active_tab == opened.created_id, "rescan adopts the open file") do return
-	for restart in ([]bool{false, true}) {
-		if restart {
-			saved := strings.clone(core.workspace_json(), context.temp_allocator)
-			state^ = {}
-			core.rescan_now(claude = false)
-			testing.expect_value(t, core.workspace_restore(saved), "")
+	for forgotten in ([]bool{false, true}) {
+		dir := fsetup()
+		core.tk_env(t, "HOME", dir)
+		core.tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi", dir))
+		state.projects, state.open_sessions, state.current_session = {}, {}, 0
+		root := fmt.tprintf("%s/repo", dir)
+		path := fmt.tprintf("%s/src/a.txt", root)
+		if forgotten {
+			ui := core.Caller{kind = .UI}
+			testing.expect(t, core.run_command(core.Add_Project{cwd = root}, ui).ok)
+			r := core.run_command(core.Projects_Forget_Missing{}, ui)
+			testing.expect(t, r.ok && core.json_path(r.data, "removed") == "1", r.error)
+		} else {
+			fwrite(core.pi_store_dir(root), "session.jsonl", fmt.tprintf(`{{"type":"session","id":"test","cwd":%q}}` + "\n", root))
 		}
-		core.files_workspace_check()
-		if !testing.expect(t, len(state.files.recent_folders) == 0 && len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 1) do return
-		s := &state.open_sessions[0]
-		p := core.find_project(s.project_id)
-		et, editor := s.tabs[0].kind.(core.Editor_Tab)
-		testing.expect(t, p != nil && p.cwd == root && editor && et.path == path)
+		core.rescan_now(claude = false)
+		for p in state.projects do testing.expect(t, p.cwd != root)
+		fwrite(root, "src/a.txt", "draft")
+		opened := core.run_command(core.Open_Workspace{path = path}, {kind = .UI})
+		if !testing.expect(t, opened.ok && core.files_ad_hoc(core.cur()), opened.error) do return
+		core.rescan_now(claude = false)
+		if !testing.expect(t, !core.files_ad_hoc(core.cur()) && core.cur().active_tab == opened.created_id, "rescan adopts the open file") do return
+		for restart in ([]bool{false, true}) {
+			if restart {
+				saved := strings.clone(core.workspace_json(), context.temp_allocator)
+				state^ = {}
+				core.rescan_now(claude = false)
+				testing.expect_value(t, core.workspace_restore(saved), "")
+			}
+			core.files_workspace_check()
+			if !testing.expect(t, len(state.files.recent_folders) == 0 && len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 1) do return
+			s := &state.open_sessions[0]
+			p := core.find_project(s.project_id)
+			et, editor := s.tabs[0].kind.(core.Editor_Tab)
+			testing.expect(t, p != nil && p.cwd == root && p.by_hand == forgotten && editor && et.path == path)
+		}
 	}
 }
 

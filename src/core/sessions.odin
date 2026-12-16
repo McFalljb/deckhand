@@ -130,14 +130,18 @@ apply_scan :: proc(scan: ^Scan_Result) {
 	heap := context.allocator
 	context.allocator = virtual.arena_allocator(&scan.arena)
 	kept := make([dynamic]Project)
-	// A dropped checkout gets a fresh id on rediscovery. Avoid resolving every
-	// new project's path at startup when no local workspace needs adoption.
+	// Compare availability across the whole scan, including forgotten projects
+	// restored without transcripts. Skip the comparison on a cold start.
 	has_workspace := len(viewport_mac_files().recent_folders) > 0
 	for &s in state.open_sessions do if files_ad_hoc(&s) {
 		has_workspace = true
 		break
 	}
-	returned := make([dynamic]u64, context.temp_allocator)
+	available: map[u64]bool
+	if has_workspace {
+		available = make(map[u64]bool, context.temp_allocator)
+		for &p in state.projects do if p.group == .Projects && p.machine == 0 && !p.missing do available[p.id] = true
+	}
 	// the Chats folder's store entry is Chats, not a project
 	chats: Project
 	if home_root != "" {
@@ -157,16 +161,12 @@ apply_scan :: proc(scan: ^Scan_Result) {
 		for o in state.projects {
 			if o.group != .Projects || o.machine != 0 || o.cwd != p.cwd do continue
 			p.id = o.id
-			if o.missing && !p.missing do append(&returned, p.id)
 			p.added = o.added
 			p.by_hand = o.by_hand
 			if o.name != "" do p.name = strings.clone(o.name)
 		}
-		if p.missing && !p.by_hand && p.name == "" && project_pinned(p) < 0 && (p.id == 0 || !project_open(p.id)) do continue
-		if p.id == 0 {
-			p.id = new_id()
-			if has_workspace && !p.missing do append(&returned, p.id)
-		}
+		if p.missing && !p.by_hand && p.name == "" && project_pinned(p) < 0 && (p.id == 0 || !project_open(&state, p.id)) do continue
+		if p.id == 0 do p.id = new_id()
 		scan.projects[n] = p
 		n += 1
 	}
@@ -189,7 +189,6 @@ apply_scan :: proc(scan: ^Scan_Result) {
 				if !open do continue
 			}
 			missing := !os.is_dir(o.cwd)
-			if o.missing && !missing do append(&returned, o.id)
 			append(&kept, Project{id = o.id, cwd = strings.clone(o.cwd), label = strings.clone(o.label), name = strings.clone(o.name), added = o.added, by_hand = o.by_hand, claude = o.claude, missing = missing, repo = is_repo_root(o.cwd)})
 		}
 	}
@@ -209,7 +208,9 @@ apply_scan :: proc(scan: ^Scan_Result) {
 	}
 	current_scan = scan
 	context.allocator = heap
-	for id in returned do if p := find_project(id); p != nil do workspace_reconcile(p)
+	if has_workspace do for &p in state.projects {
+		if p.group == .Projects && p.machine == 0 && !p.missing && !available[p.id] do workspace_reconcile(&p)
+	}
 	if p := find_project(state.selected_project); p == nil || p.group != .Projects {
 		state.selected_project = 0
 		for q in state.projects do if q.group == .Projects {

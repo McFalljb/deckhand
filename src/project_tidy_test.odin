@@ -211,6 +211,11 @@ tidy_hiding :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Projects_Forget_Missing{}, {kind = .UI}).ok)
 	view, _ := core.ui_view_json(state, "workspaces", {})
 	testing.expect(t, core.json_path(view, "can_forget_missing") != "true", "orphan transcripts alone do not offer Forget missing")
+	// A file at the old path is not the return of the forgotten folder.
+	assert(os.write_entire_file(gone, []u8{1}) == nil)
+	core.rescan_now()
+	testing.expect(t, tt_project(gone) == nil && core.forgotten_index(gone) >= 0)
+	os.remove(gone)
 	// saved and restored (default on is not written)
 	core.persist_init(w)
 	text := strings.clone(core.workspace_json(), context.temp_allocator)
@@ -484,4 +489,24 @@ tidy_name_ignores_hidden :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.project_display(state.projects[0]), "app")
 	state.projects[1].missing = false
 	testing.expect_value(t, core.project_display(state.projects[0]), "~/projects/app")
+}
+
+// The picker uses the supplied snapshot, including when the only missing
+// project gains or loses an open session without a project list change.
+@(test)
+tidy_forget_available :: proc(t: ^testing.T) {
+	context.allocator = tt_reset()
+	s := new(core.State, context.temp_allocator)
+	cache: core.Ui_View_Cache
+	defer core.ui_view_cache_free(&cache)
+	append(&s.projects, core.Project{id = 1, group = .Projects, cwd = "/gone", missing = true})
+	for pinned in ([]bool{false, true}) {
+		if pinned do append(&s.sidebar.pinned_projects, "/gone")
+		for open in ([]bool{false, true, false}) {
+			clear(&s.open_sessions)
+			if open do append(&s.open_sessions, core.Open_Session{id = 2, project_id = 1})
+			view, _ := core.ui_view_json(s, "workspaces", {cache = &cache})
+			testing.expect_value(t, core.json_path(view, "can_forget_missing") == "true", !pinned && !open)
+		}
+	}
 }

@@ -69,7 +69,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   In wide desktop windows, all five modes share the title bar. Long session names end in
   an ellipsis. In narrower windows the modes have their own row.
   Project initials appear only for a project, and mode counts appear only when nonzero.
-  A quiet fill marks the project mode; an underline marks the active tab. Each project session
+  A solid accent marks the selected mode; an underline marks the active tab. Each project session
   has two independent tab strips. **Session** holds the agent, shells,
   browser pages, apps and Atlas views. **IDE** holds editors, Markdown previews and Changes
   ([The Files tab](#the-files-tab); ⇧⌘E). Opening a file switches to IDE, whether you use the
@@ -2365,8 +2365,9 @@ project when no session is open. Use **Session** to go back.
 - **Open in IDE** in the Bridge sidebar opens the same chooser as ⌘O, **File › Open in IDE…**,
   **New… › Open in IDE…** (⌘N then ⌘5) or **Open in IDE…** in the palette. On a phone,
   expand the Bridge drawer. Choose a project to return to its IDE, including saved tabs,
-  splits and expanded folders, or choose a standalone folder from **Folders**. Type part of
-  a name to filter the list. Use ↑ and ↓ to move, Enter to open and Esc to cancel.
+  splits and expanded folders, or choose a standalone folder from **Folders**. As in **Projects**,
+  the name appears above the path. Filter by name or path, use ↑ and ↓ to move, Enter to open
+  and Esc to cancel.
 - **Choose folder…** (Mac): Browse a folder or file without adding a project. Press Enter
   when the chooser first opens to go straight to the Mac picker.
   Choose **Open file…** (⌘P) in the empty desktop editor to search by name or enter an absolute path on the Mac. You can also drop a folder or file
@@ -2471,9 +2472,9 @@ project when no session is open. Use **Session** to go back.
 
 ### Worktrees
 
-Click the branch name (or **Checkouts**) in the work bar to open **Worktrees**. A tick marks
-what the IDE shows. Hover the branch name for **Worktrees and branches of this repository**.
-Select a checkout to show it in Files without changing the session’s folder.
+In **IDE**, click the branch name (or **Checkouts**) beside **Changes** to open **Worktrees**.
+A tick marks what the IDE shows. Selecting a checkout changes the file tree for sessions
+sharing that base folder. It doesn’t switch Git branches or move running agents or terminals.
 Only projects at the repo’s top folder can switch. For a project in a subfolder, the menu explains
 why switching is disabled; the browser doesn’t list the other checkouts.
 

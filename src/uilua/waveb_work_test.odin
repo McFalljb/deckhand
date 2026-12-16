@@ -134,7 +134,7 @@ waveb_work :: proc(t: ^testing.T) {
 	W :: "deckhand.work"
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "tab:7", "tip")].text), "Claude Code · model opus")
 	work_event(t, &h, "tab_row", "new")
-	for pair in ([][2]string{{"new:shell", "New shell tab ⌘T"}, {"atlas", "Toggle Atlas ⌘J"}, {"checkout", "Worktrees and branches of this repository"}}) {
+	for pair in ([][2]string{{"new:shell", "New shell tab ⌘T"}, {"atlas", "Toggle Atlas ⌘J"}}) {
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, pair[0], "tip")].text), pair[1])
 	}
 	work_expect(t, work_event(t, &h, "new_menu", "new:claude"), `"action":"new_claude_tab","args":{"session":5}`)
@@ -159,8 +159,11 @@ waveb_work :: proc(t: ^testing.T) {
 	work_event(t, &h, "new_menu", "new:markdown")
 	work_event(t, &h, "open_file", "path", "change", `{"value":"notes.md"}`)
 	work_expect(t, work_event(t, &h, "open_file", "open"), `"action":"markdown_open","args":{"path":"notes.md","session":5}`)
-	work_event(t, &h, W, "checkout")
-	work_expect(t, work_event(t, &h, W, "switch:1"), `"action":"files_set_root","args":{"path":"/q"}`)
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"files"}`))
+	host_update(&h)
+	work_event(t, &h, "checkout", "picker")
+	work_expect(t, work_event(t, &h, "checkout_menu", "switch:1"), `"action":"files_set_root","args":{"path":"/q"}`)
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"holder_lost":true}`))
 	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"claude","harness":"codex","title":"Codex","model":"gpt-5.5"}],"claude_reload":{"message":"Settings changed","can":true,"files":["~/CLAUDE.md"]}}`))
 	host_update(&h)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "tab:7", "tip")].text), "Codex · model gpt-5.5")
@@ -252,7 +255,9 @@ waveb_work_files :: proc(t: ^testing.T) {
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	host_activate(&h, PROFILE_COMPACT)
 	tr := &h.profiles[PROFILE_DESKTOP].tree
-	work_event(t, &h, "address", "checkout")
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"files"}`))
+	host_update(&h)
+	work_event(t, &h, "checkout", "picker")
 	testing.expect(t, work_node(tr, "checkout_menu", "cleanup:1") == 0)
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "checkout_menu", "cleanup:3")].flags)
 	work_expect(t, work_event(t, &h, "checkout_menu", "cleanup:2"), `"action":"worktree_cleanup","args":{"path":"/q"}`)

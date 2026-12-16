@@ -1298,12 +1298,13 @@ web_row_menus :: proc(t: ^testing.T) {
 	w15_set(&h, "web_result", `{"last_result":{"seq":1,"command":"session_info","ok":true,"data":{"id":"pi-5","text":"Session facts"}}}`)
 	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "session_info")), "Session facts"))
 	w15_set(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true},{"id":"agy","installed":false}]}`)
+	w15_set(&h, "status", `{"left_tab":"files","current_session":5,"session_project":1,"host_name":"Studio","allowed":{"worktree_cleanup":true,"files_set_root":true,"worktree_session":true,"new_claude_session":true,"new_shell_tab":true,"changes_open":true,"reveal_in_finder":false}}`)
 	w15_set(&h, "files", `{"worktrees":[{"branch":"review","path":"@abc","current":true,"cleanable":true,"ahead":2,"behind":1,"merged":true,"locked":true}],"worktree_branches":[{"name":"other","subject":"Pending fix"}]}`)
 	for pair in ([][2]string{{"switch:1", `"action":"files_set_root","args":{"path":"@abc"}`}, {"terminal", `"action":"new_shell_tab","args":{"cwd":"@abc","session":5}`},
 		{"changes", `"action":"changes_open","args":{"path":"@abc","session":5}`}, {"copy_path", `"action":"worktree_copy","args":{"path":"@abc"}`},
 		{"copy_branch", `"action":"worktree_copy","args":{"branch":"review","path":"@abc"}`}, {"harness:pi", `"action":"worktree_session","args":{"path":"@abc","project_id":1}`},
 		{"harness:codex", `"action":"new_claude_session","args":{"cwd":"@abc","harness":"codex","project_id":1}`}, {"cleanup:1", `"action":"worktree_cleanup","args":{"path":"@abc"}`}}) {
-		w15_fire(t, &h, D, "press", "", "deckhand.work", "checkout")
+		w15_fire(t, &h, D, "press", "", "checkout", "picker")
 		if pair[0] != "switch:1" && pair[0] != "cleanup:1" {
 			w15_fire(t, &h, D, "press", "", "checkout_menu", "actions:1")
 			if !testing.expect(t, w15_has(&h, D, "checkout_menu", "reveal")) do return
@@ -1328,10 +1329,11 @@ worktree_picker :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "status", `{"left_tab":"files","current_session":5,"session_project":1}`)
 	w15_set(&h, "files", `{"worktree_switchable":false,"worktrees":[{"branch":"main","path":"/repo","ahead":2,"behind":1,"merged":true,"locked":true},{"path":"/gone","missing":true,"prunable":true}],"worktree_branches":[{"name":"other","subject":"Pending fix"}]}`)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		tr := &h.profiles[p].tree
-		w15_fire(t, &h, p, "press", "", "deckhand.work", "checkout")
+		w15_fire(t, &h, p, "press", "", "checkout", "picker")
 		for label in ([]string{"↑2", "↓1", "merged", "locked", "missing", "prunable", "top folder", "Branches without a worktree"}) do testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "checkout_menu")), label), label)
 		testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "checkout_menu", "switch:1")].flags)
 		if !testing.expect(t, w15_has(&h, p, "checkout_menu", "filter")) do return
@@ -1339,7 +1341,7 @@ worktree_picker :: proc(t: ^testing.T) {
 		testing.expect(t, !w15_has(&h, p, "checkout_menu", "switch:1") && w15_has(&h, p, "checkout_menu", "branch:1"))
 		e := w15_fire(t, &h, p, "press", "", "checkout_menu", "branch:1")
 		testing.expect(t, w15_effect(e, `"action":"worktree_copy","args":{"branch":"other"}`))
-		w15_fire(t, &h, p, "press", "", "deckhand.work", "checkout")
+		w15_fire(t, &h, p, "press", "", "checkout", "picker")
 		w15_fire(t, &h, p, "press", "", "checkout_menu", "actions:1")
 		e = w15_fire(t, &h, p, "press", "", "checkout_menu", "reveal")
 		testing.expect(t, w15_effect(e, `"action":"reveal_in_finder","args":{"path":"/repo"}`))

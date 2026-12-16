@@ -351,21 +351,18 @@ local function address(p, st, cur, modes)
 		p.chat and ui.icon{key = "chat", name = "chat", fg = "hi"} or
 			p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or
 			monogram and ui.badge{key = "monogram", monogram:upper(), fg = "hi", bg = "sel"} or false,
-		kit.button{key = "project_name", label = name, intent = "quiet", fg = p.dock and "dock_accent" or "text_secondary", pad = 4, weight = "medium", max_w = 144, clip = true,
+		kit.button{key = "project_name", label = name, dense = true, border = "line_strong", fg = p.dock and "dock_accent" or nil, pad = {4, 8}, weight = "medium", max_w = 144, clip = true,
 			on_press = deck.act("set_focus", {widget = "picker"}), ui.tooltip{key = "tip", name}},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
 		ui.row{key = "title_space", w = "grow", min_w = 64,
 			ui.text{key = "session_title", title, weight = "semibold", w = "100%", elide = "end"}},
 		modes or false,
-		not p.chat and p.checkout and kit.button{key = "checkout", label = "Worktrees · " .. p.checkout, hide_label = true, icon = "branch", dense = true, max_w = 120, tone = "secondary",
-			on_press = ui.intent("checkouts"), ui.text{key = "branch", p.checkout, elide = "middle", max_w = 88},
-			ui.tooltip{key = "tip", "Worktrees and branches of this repository"}} or false,
-		kit.button{key = "inspect_ui", label = "Inspect", icon = "compose", dense = true, intent = "quiet",
+		kit.button{key = "inspect_ui", label = "Inspect", icon = "compose", dense = true, border = "line_strong",
 			on_press = ui.intent("inspect_ui", {web = p.web}), ui.tooltip{key = "tip", "Inspect UI · point at an element or region"}},
 		sessions and p.session ~= 0 and kit.icon_button{key = "pane_actions", icon = "more", dense = true, label = "Split or zoom pane",
-			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes")} or false,
+			intent = "secondary", border = "line_strong", fg = (st.panes or p.zoomed ~= 0) and "hi" or "text_secondary", on_press = ui.intent("panes")} or false,
 		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
-			h = 29, max_w = 175, clip = true, border = "line", on_press = mode(p, "sessions")} or false,
+			h = 29, max_w = 175, clip = true, border = "line_strong", on_press = mode(p, "sessions")} or false,
 	}
 end
 
@@ -462,7 +459,21 @@ local function worktrees(p, st, compact)
 		table.unpack(rows)}
 end
 
-local function view(p, st, compact)
+local function view(p, st, compact, placement)
+	if placement == "ide_checkout" then
+		if p.chat or not p.checkout then return ui.row{key = "none", hidden = true} end
+		return ui.column{key = "worktrees",
+			kit.button{key = "picker", label = "Worktrees · " .. p.checkout, hide_label = true, icon = "branch", dense = true,
+				border = "line_strong", selected = st.checkouts, on_press = ui.intent("checkouts"),
+				ui.text{key = "branch", p.checkout, elide = "middle", max_w = compact and 90 or 180},
+				ui.icon{key = "more", name = "chevron_down", tone = "secondary"},
+				ui.tooltip{key = "tip", "Worktrees and branches of this repository"}},
+			st.checkouts and worktrees(p, st, compact) or false,
+			p.confirm_host and st.cleanup_seq and p.seq <= st.cleanup_seq and ui.text{key = "confirm_cleanup", "Confirm at your Mac · " .. p.confirm_host, tone = "muted"} or false,
+			p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, role = "alert",
+				ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
+				ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false}
+	end
 	local modes = {}
 	local cur = MODE_OF[p.left_tab] or "sessions"
 	local holder = p.lost and not p.web and ui.row{key = "holder", role = "alert", pad = {5, 12}, bg = "pop", gap = 8, align = "center", wrap = true,
@@ -473,9 +484,9 @@ local function view(p, st, compact)
 	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck", settings = "sliders"}
 	for _, m in ipairs(MODES) do
 		local n = p.counts[m.id]
-		modes[#modes + 1] = kit.button{intent = "quiet", dense = true, key = "mode:" .. m.id, label = m.label .. (not compact and n and n > 0 and ("  " .. n) or ""),
-			icon = not compact and not inline and icons[m.id] or nil, selected = cur == m.id, pad = {4, compact and 4 or inline and 5 or 8},
-			fg = cur == m.id and "accent" or "text_secondary",
+		modes[#modes + 1] = kit.button{intent = cur == m.id and "primary" or "secondary", dense = true, key = "mode:" .. m.id, label = m.label .. (not compact and n and n > 0 and ("  " .. n) or ""),
+			icon = not compact and not inline and icons[m.id] or nil, selected = cur == m.id, pad = {4, compact and 4 or 8},
+			border = cur == m.id and "accent" or "line_strong",
 			on_press = mode(p, m.id),
 			on_drop = m.id == "sessions" and cur == "ide" and p.insert and ui.intent("insert_paths", {accept_drag = true, tab_id = p.active}) or nil}
 	end
@@ -485,18 +496,12 @@ local function view(p, st, compact)
 	return ui.column{key = "work", bg = "rail",
 		not compact and address(p, st, cur, inline and navigation) or ui.row{key = "context", pad = {4, 9}, gap = 6,
 			ui.text{key = "project", p.project, w = "grow", weight = "medium", clip = true},
-			not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", max_w = 144, clip = true, on_press = ui.intent("checkouts")} or
 			ui.text{key = "location", p.machine, tone = "muted", max_w = 144, clip = true}}, holder,
 		st.panes and cur == "sessions" and p.session ~= 0 and kit.menu{key = "pane_menu", label = "Pane actions", w = 196, on_toggle = ui.intent("dismiss"),
 			kit.menu_item{key = "split_right", label = "Split right", desc = "⌘D", on_press = ui.intent("tab_do", {op = "split_right"})},
 			kit.menu_item{key = "split_down", label = "Split down", desc = "⇧⌘D", on_press = ui.intent("tab_do", {op = "split_down"})},
 			kit.menu_item{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", desc = "⇧⌘↩",
 				disabled = p.panes < 2 and p.zoomed == 0, on_press = ui.intent("tab_do", {op = "zoom"})}} or false,
-		st.checkouts and not p.chat and worktrees(p, st, compact) or false,
-		p.confirm_host and st.cleanup_seq and p.seq <= st.cleanup_seq and ui.text{key = "confirm_cleanup", "Confirm at your Mac · " .. p.confirm_host, tone = "muted"} or false,
-		p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, pad = {4, 12}, role = "alert",
-			ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
-			ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false,
 		not inline and navigation or false,
 		ui.separator{key = "mode_line"},
 		cur == "sessions" and strip(p, st, compact) or false,
@@ -593,8 +598,8 @@ return ui.component{
 			counts = {sessions = tv.project_sessions, jobs = tv.project_jobs, tools = tv.project_tools},
 			left_tab = st.left_tab or fv.left_tab or "sessions"}
 	end,
-	render = function(p, st, ctx) return view(p, st, false) end,
-	compact = function(p, st, ctx) return view(p, st, true) end,
+	render = function(p, st, ctx) return view(p, st, false, ctx.placement) end,
+	compact = function(p, st, ctx) return view(p, st, true, ctx.placement) end,
 	intents = {
 		inspect_ui = function(_, a)
 			if not a.web then deck.actions.dispatch{kind = "native", action = "inspect_ui"} end

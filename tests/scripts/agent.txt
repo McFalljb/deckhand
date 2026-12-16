@@ -43,8 +43,8 @@ assert_screen project: demo
 shot agent/send-to-atlas
 # the Model button: pi's selector in Atlas's terminal
 eventually
-assert_node atlas_health/model/name opencode-go/deepseek-v4.1-flash
-clicknode atlas_health/model/picker
+assert_node tab_bar/model_picker Model
+clicknode tab_bar/model_picker
 waitfor [model selector] 5000
 assert_state focus.id <missing>
 shot agent/model-selector

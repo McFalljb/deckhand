@@ -3459,7 +3459,7 @@ when the build session finishes").
   open from Atlas open as ordinary tabs of its Home session, which keeps its own tab strip and
   split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the active tab, never Atlas itself).
 - **Files opened from Atlas**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
-- **The Inspector beside Atlas** (⌥⌘B) shows its status and a **Model** picker.
+- In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
 - **Where it works**: Atlas starts in your [main folder](#your-folders), or in the data dir's
@@ -3584,7 +3584,7 @@ An **Undo** can restore files before reporting an error. Atlas refreshes the Cha
 
 ### Its model
 
-Click **Model** in the Atlas Inspector or choose **Atlas's model…** in the palette. This opens pi's own model selector (Ctrl+L) in Atlas Chat. Your pick stays with Atlas's session. To change the starting model for new sessions, use **Settings → Atlas**.
+Click **Model** in Atlas Chat or choose **Atlas's model…** in the palette. This opens pi's own model selector (Ctrl+L) in Atlas Chat. Your pick stays with Atlas's session. To change the starting model for new sessions, use **Settings → Atlas**.
 
 The `agent_model` setting ("provider/id", optionally ":thinking") is the model Atlas starts a
 new session with; when it changes, Atlas uses it from its next start.

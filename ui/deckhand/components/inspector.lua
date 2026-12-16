@@ -447,20 +447,6 @@ local function sections(p, st, s, counts, compact)
 			table.unpack(s[st.section])}}
 	end
 	local kids = {}
-	if p.mode == "atlas" then
-		local h = p.atlas.status or {}
-		local pending = h.pending_proposals or p.atlas.pending or 0
-		kids[1] = ui.column{key = "atlas_health", pad = 12, gap = 10, bg = "atlas_bg", border = "atlas_line", radius = "radius.md",
-			ui.row{key = "status", gap = 6,
-				ui.text{key = "title", "Atlas", fg = "atlas_accent", weight = "semibold", grow = 1}},
-			ui.row{key = "model", gap = 6, align = "center",
-				ui.button{key = "picker", label = "Model", icon = "chevron_down", h = 28, pad = {0, 6}, fg = "atlas_accent", bg = "atlas_sel",
-					on_press = p.web and deck.act("agent_model_picker", {}) or {kind = "native", action = "agent_model", args = {}},
-					ui.tooltip{key = "tip", "Change the model: pi's model selector ⌃L"}},
-				ui.text{key = "name", (h.model or "") ~= "" and h.model or "Default", w = "grow", clip = true, tone = "muted"}},
-			ui.button{key = "inbox", label = pending .. (pending == 1 and " proposal in Inbox →" or " proposals in Inbox →"), fg = "atlas_accent",
-				on_press = p.web and deck.act("set_home", {open = true}) or {kind = "native", action = "atlas_tab_inbox", args = {}}}}
-	end
 	local function add(id, list, extra)
 		if #list > 0 then kids[#kids + 1] = fold(st, id, list, extra, id == "questions" and request or nil) end
 	end
@@ -554,7 +540,7 @@ local function pick(v)
 	local r = (v.window or {}).request or {}
 	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
 	return {answer = answer_request, sheet = (v.client.width_class or "wide") ~= "wide", offline = offline, agent = agent, tab = tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
-		symbols = files.outline_symbols or {}, atlas = mode == "atlas" and v.atlas or {}, tools = (tl.catalog or {}).items or {},
+		symbols = files.outline_symbols or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, items = n.items or {},
 		panel_actions = (st.allowed or {})["panel.action"] == true,
 		agents = agents, usage = us.items or {}, project = project, tools_on = on, web = web}

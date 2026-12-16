@@ -250,6 +250,13 @@ w11_components_render_in_both_profiles :: proc(t: ^testing.T) {
 				testing.expect(t, !h.profiles[p].recovery, "not the recovery tree")
 				tab := tr.nodes[w11_in(tr, "deckhand.atlas", fmt.tprintf("section:%s", sid))]
 				testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
+				if sid == "chat" {
+					host_effects_clear(&h)
+					w11_tap(t, &h, p, "deckhand.atlas", "model_picker")
+					w11_sent(t, &h, platform == "web" ? "agent_model_picker" : "agent_model")
+				} else {
+					testing.expect(t, w11_in(tr, "deckhand.atlas", "model_picker") == 0, "only Chat opens the model picker")
+				}
 				if p == PROFILE_COMPACT do w11_narrow(t, tr, sid)
 			}
 		}

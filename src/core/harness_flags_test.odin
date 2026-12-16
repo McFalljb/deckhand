@@ -220,6 +220,15 @@ harness_flags_no_secret_in_errors :: proc(t: ^testing.T) {
 		claude_args_check({"--resume=" + SECRET}),
 	}
 	for e in checks do testing.expectf(t, e != "" && !strings.contains(e, SECRET), "%q", e)
+	for h in Harness {
+		for text in ([]string{"--add-dir /x " + SECRET, "--x:" + SECRET}) {
+			value := h == .Claude ? "--resume=" + SECRET : text
+			cmd := Set_Project_Harness{project_id = 1, harness = h, field = "flags", value = value}
+			why := project_harness_check(h, {flags = value})
+			ev := event_json(Command_Event{command = cmd, result = fail(why)})
+			testing.expectf(t, why != "" && !strings.contains(ev, SECRET), "%v: %s", h, ev)
+		}
+	}
 	testing.expect_value(t, pi_args_check({"--api-key=" + SECRET}), pi_args_check({"--api-key"})) // named, refused as itself
 	// through the commands: the error, and the event agents and the log see
 	for cmd in ([]Command{Set_Harness_Flags{harness = .Pi, flags = "--api-key=" + SECRET}, Set_Harness_Flags{harness = .Codex, flags = "--x:" + SECRET}, New_Chat{project_id = 1, args = {SECRET}}}) {

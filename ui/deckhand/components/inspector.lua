@@ -50,25 +50,27 @@ local function crew_state(r)
 	return badge, (r.badge or ""):gsub("^%l", string.upper)
 end
 
--- A panel can offer several prompts (Steer, Message) and ordinary actions.
--- Keep every draft scoped to its tab, panel, row and action.
+-- Crew is for monitoring and stopping runs. The parent session directs the work.
+local CREW_ACTION = {open = true, ["open-diff"] = true, ["toggle-group"] = true,
+	stop = true, ["stop-run"] = true, interrupt = true, kill = true}
 local function panel_row(a, panel, r, rkey, st, p, expanded)
 	local acts, replies, seen = {}, {}, {}
 	local allowed = p.panel_actions
 	local sec = PANEL_SECTION[panel.id]
 	local member = sec == "crew" and not r.head and (r.indent or 0) == 0
 	local list = member and #panel.rows > 1 and (not expanded or st.row == "")
+	local brief = sec == "crew" and not expanded
 	local draft = false
 	local rk = tostring(a.tab) .. ":" .. panel.id .. ":" .. rkey
 	for j, x in ipairs(r.actions or {}) do
 		local key = unique_key(seen, x.id, j)
 		local args = {tab_id = a.tab, panel = panel.id, row = r.id, action = x.id}
 		if (x.prompt or "") ~= "" then
-			local id = rk .. ":" .. key
-			args.text = st.drafts[id] or ""
-			local filled = args.text:find("%S") ~= nil
-			draft = draft or filled
-			if not list then
+			if sec ~= "crew" then
+				local id = rk .. ":" .. key
+				args.text = st.drafts[id] or ""
+				local filled = args.text:find("%S") ~= nil
+				draft = draft or filled
 				local ready = allowed and filled
 				replies[#replies + 1] = ui.row{key = "reply:" .. key, align = "end", gap = 8,
 					k.field{key = "draft", label = x.prompt, value = args.text, disabled = not allowed,
@@ -76,7 +78,7 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 					k.button{key = "send", label = x.label, disabled = not ready,
 						on_press = ready and deck.act("panel.action", args) or nil}}
 			end
-		elseif not list then
+		elseif not list and (sec ~= "crew" or CREW_ACTION[x.id]) then
 			local danger = x.id == "stop" or x.id == "stop-run" or x.id == "kill" or x.id == "interrupt"
 			acts[#acts + 1] = k.button{key = "act:" .. key, label = x.label .. (x.asks and "…" or ""), intent = danger and "danger" or "secondary",
 				disabled = not allowed, on_press = allowed and deck.act("panel.action", args) or nil}
@@ -99,7 +101,7 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 		local state, badge = crew_state(r)
 		local task = (r.subtitle or "") ~= "" and r.subtitle or nil
 		return ui.column{key = rkey, w = "grow",
-			k.list_row{key = "inspect", label = label, title_elide = "end", secondary_elide = "end", secondary = draft and ("Draft · " .. (task or "Message")) or task,
+			k.list_row{key = "inspect", label = label, title_elide = "end", secondary_elide = "end", secondary = task,
 				status = badge ~= "" and k.status{key = "badge", state = state, label = badge} or nil,
 				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active})}}
 	end
@@ -108,7 +110,7 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 	if member then state, status = crew_state(r) end
 	local chips = {}
 	for i, chip in ipairs(r.chips or {}) do chips[i] = ui.badge{key = "chip:" .. i, chip, tone = "muted"} end
-	return ui.column{key = rkey, gap = 4, pad = {4, 4 + 8 * (r.indent or 0)},
+	return ui.column{key = rkey, gap = brief and 2 or 4, pad = {brief and 2 or 4, 4 + 8 * (r.indent or 0)},
 		ui.row{key = "line", gap = 6, align = "center",
 			not member and ui.icon{key = "icon", name = icon, tone = tone or "secondary"} or false,
 			inspect and k.button{key = "inspect", label = label, intent = "quiet", pad = 0, grow = 1, justify = "start", clip = true,
@@ -120,7 +122,8 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 			inspect and sec == "shells" and ui.icon{key = "more", name = "chevron_right", tone = "muted"} or false,
 		},
 		expanded and r.text ~= label and ui.text{key = "detail", r.text, wrap = true, tone = "secondary"} or false,
-		(draft or (r.subtitle or "") ~= "") and ui.text{key = "sub", (draft and "Draft · " or "") .. (r.subtitle or ""), tone = "secondary", wrap = true} or false,
+		(draft or (r.subtitle or "") ~= "") and ui.text{key = "sub", (draft and "Draft · " or "") .. (r.subtitle or ""), tone = "secondary",
+			wrap = not brief, elide = brief and "end" or nil} or false,
 		#chips > 0 and ui.row{key = "chips", wrap = true, gap = 4, table.unpack(chips)} or false,
 		#acts > 0 and k.toolbar{key = "acts", label = "Panel actions", table.unpack(acts)} or false,
 		#replies > 0 and ui.column{key = "reply", gap = 4, table.unpack(replies)} or false,

@@ -907,16 +907,13 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"after lunch"}`, "deckhand.inspector", "section:questions", "draft")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:questions", "send")
 	testing.expectf(t, w9_effect(eff, `"action":"action_item_answer"`, `"text":"after lunch"`), "a reply: %v", eff)
-	// Crew: pause and stop are the row's own actions; a reply its own draft
+	// Crew can stop the worker without taking over the parent session's prompts.
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:crew", "row:w1", "act:stop")
 	testing.expectf(t, w9_effect(eff, `"action":"panel.action","args":{"action":"stop","panel":"subagents","row":"w1","tab_id":10}`), "stop: %v", eff)
-	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"look at auth"}`, "deckhand.inspector", "section:crew", "row:w1", "draft")
-	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:crew", "row:w1", "send")
-	testing.expectf(t, w9_effect(eff, `"action":"reply"`, `"text":"look at auth"`), "reply: %v", eff)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, uiir.str_get(tree, tree.nodes[w9_path(tree, "deckhand.inspector", "section:questions", "draft")].text) == "after lunch", "the question's draft stays its own")
 	crew := w9_texts(tree, w9_path(tree, "section:crew"))
-	testing.expectf(t, strings.contains(crew, "Draft") && strings.contains(crew, "Working"), "%s", crew)
+	testing.expectf(t, strings.contains(crew, "Working"), "%s", crew)
 	// a section folds and unfolds (toggle-off identity)
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:crew", "fold")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
@@ -999,7 +996,7 @@ W9_AGENTS_ROWS :: `{"items":[` +
 	`{"session":5,"tab":10,"kind":"pi","state":"working","status":"running","waiting":false,"question":true,"unseen":false,"blockers":0,"harness":"pi","model":"opus",` +
 	`"action_items":[{"id":"q1","rev":3,"title":"Ship now?","context":"","mode":"single","status":"open","free_text":true,"options":[{"label":"Ship","description":""},{"label":"Wait","description":""}]},` +
 	`{"id":"q2","rev":1,"title":"Which targets?","context":"","mode":"multi","status":"open","free_text":false,"options":[{"label":"mac","description":""},{"label":"linux","description":""},{"label":"web","description":""}]}],` +
-	`"panels":[{"id":"subagents","title":"Crew","rows":[{"id":"w1","text":"Reviewer","title":"","subtitle":"opus","badge":"running","tone":"accent","head":false,"indent":0,` +
+	`"panels":[{"id":"review","title":"Review","rows":[{"id":"w1","text":"Reviewer","title":"","subtitle":"opus","badge":"running","tone":"accent","head":false,"indent":0,` +
 	`"actions":[{"id":"stop","label":"Stop","asks":true,"prompt":""},{"id":"steer","label":"Steer","asks":false,"prompt":"Steer the reviewer"},{"id":"message","label":"Message","asks":false,"prompt":"Message the reviewer"}]}]}]},` +
 	`{"session":5,"tab":12,"kind":"claude","state":"working","status":"running","waiting":false,"question":true,"unseen":false,"blockers":0,"harness":"claude","model":"",` +
 	`"action_items":[{"id":"q1","rev":1,"title":"Which branch?","context":"","mode":"open","status":"open","free_text":true,"options":[]}],` +
@@ -1056,7 +1053,7 @@ w09_inspector_rows_and_answers :: proc(t: ^testing.T) {
 	for k in ([]string{"row:sh1", "row:sh1#2", "row:sh1#3"}) do testing.expectf(t, w9_under(tree, sh, k) != 0, "shells %s", k)
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "panel:13:shells", "row:sh1", "acts", "act:kill#2") != 0, "a repeated action id its own key")
 	for q in ([]string{"q:10:q1", "q:10:q2", "q:12:q1"}) do w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", q, "quick")
-	// The same worker can accept two different prompt commands. Editing one
+	// A non-Crew panel can accept two different prompt commands. Editing one
 	// doesn't change the text (or action) posted by the other.
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"check auth"}`, "row:w1", "reply:steer", "draft")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"see ticket"}`, "row:w1", "reply:message", "draft")
@@ -1115,7 +1112,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 			testing.expect_value(t, uiir.uiir_check(tree), "")
 			ins := w9_path(tree, "deckhand.inspector")
 			if w9_path(tree, "section:questions", "opt:1") == 0 do w9_fire(t, &h, p, "press", "", "deckhand.inspector", "section:questions", "quick")
-			for k, j in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}, {"deckhand.inspector", "section:crew", "row:w1", "draft"}}) {
+			for k, j in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}}) {
 				i := w9_path(tree, ..k)
 				testing.expectf(t, i != 0, "%s: %v shown", what, k)
 				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == (j == 0 ? web : !allowed), "%s: %v respects its own permission", what, k)
@@ -1130,11 +1127,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 			}
 			testing.expectf(t, (answers > 0) == !web, "%s: %d answers", what, answers)
 			testing.expectf(t, (actions > 0) == allowed, "%s: %d panel actions", what, actions)
-			if web && allowed {
-				w9_fire(t, &h, p, "change", `{"value":"Check Safari"}`, "section:crew", "row:w1", "draft")
-				eff := w9_fire(t, &h, p, "press", "", "section:crew", "row:w1", "send")
-				testing.expectf(t, w9_effect(eff, `"action":"panel.action"`, `"action":"reply"`, `"text":"Check Safari"`), "%s: %v", what, eff)
-			}
+			testing.expectf(t, w9_path(tree, "section:crew", "row:w1", "draft") == 0, "%s: only the parent session directs Crew", what)
 		}
 		if web {
 			dt := &h.profiles[PROFILE_DESKTOP].tree

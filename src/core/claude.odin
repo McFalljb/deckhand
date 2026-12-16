@@ -112,17 +112,19 @@ New_Claude_Tab :: struct {
 	cwd:        string `cmd:"omit"`, // a folder inside the project ("" = the session's)
 	resume:     string `cmd:"omit"`, // a Claude session id to resume ("" = a new conversation)
 	args:       []string `cmd:"omit,log=len:argc,full"`, // extra flags; the user's (and scripts') only
-	account:    string `cmd:"omit"`, // a configured account's label or folder ("" = the resumed entry's, else the last used)
+	account:    string `cmd:"omit"`, // a configured account's label or folder ("" = the resumed entry's, else the project or global default, then history)
 	harness:    Harness `cmd:"codec=harness_ct"`, // .Claude, or .Codex: a Codex tab instead (codex.odin; wire: harness "codex"): account is a Codex account
+	use_default_for_now: bool `cmd:"omit"`,
 }
 // A Claude-only session in a project (its main tab a Claude tab, no pi tab).
 New_Claude_Session :: struct {
 	project_id: u64,
 	cwd:        string `cmd:"omit"`,
 	args:       []string `cmd:"omit,log=len:argc,full"`,
-	account:    string `cmd:"omit"`, // a configured account's label or folder ("" = the project's last used, else the last used)
+	account:    string `cmd:"omit"`, // a configured account's label or folder ("" = the project or global default, then history)
 	harness:    Harness `cmd:"codec=harness_ct"`, // .Claude, or .Codex: a Codex-only session instead (codex.odin; wire: harness "codex"): account is a Codex account
 	launch_revision: string `cmd:"omit,log=bytes,full"`, // same remote launch guard as New_Chat
+	use_default_for_now: bool `cmd:"omit"`,
 }
 // A Deckhand title for a Claude session of the history (the user's; "" = none).
 Claude_Rename :: struct {
@@ -484,16 +486,16 @@ claude_tab_cmd :: proc(bin := "") -> string {
 // the command's refusal (a start that fails drops its tab, and a hub forwarding it sees only this).
 claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, flags := true, defaults := false) -> (ok: bool, why: string) {
 	claude_harness_check(ct.harness)
-	// the mode its flags set, as they go (its hooks may say otherwise later: claude_mode.odin)
-	{
-		margs := flags ? ct.args : nil
-		if defaults do margs = harness_tab_defaults(ct.harness, margs)
-		claude_mode_started(tab_id, ct, margs)
-	}
+	// Resolve once for both the mode display and the actual argv. Never save
+	// defaults on ct or change the account of a bound transcript.
+	workspace, _ := catalog_workspace_key(s.project_id)
+	choice := project_harness_for(workspace, ct.harness, t)
+	args := harness_tab_defaults(ct.harness, flags ? ct.args : nil, choice, defaults)
+	claude_mode_started(tab_id, ct, args)
 	switch ct.harness {
-	case .Codex:       return codex_start(s, t, tab_id, ct, cwd, flags, defaults) // codex.odin: its own flags' rule and account; no plugin
-	case .Agy:         return agy_start(s, t, tab_id, ct, cwd, flags, defaults) // agy.odin: a plain tab on agy's own sign-in
-	case .Copilot:     return copilot_start(s, t, tab_id, ct, cwd, flags, defaults) // copilot.odin: plugin + MCP + --session-id
+	case .Codex:       return codex_start(s, t, tab_id, ct, cwd, args) // codex.odin: its own flags' rule and account; no plugin
+	case .Agy:         return agy_start(s, t, tab_id, ct, cwd, args) // agy.odin: a plain tab on agy's own sign-in
+	case .Copilot:     return copilot_start(s, t, tab_id, ct, cwd, args) // copilot.odin: plugin + MCP + --session-id
 	case .Claude, .Pi: // claude, below (.Pi: never, claude_harness_check)
 	}
 	plugin := claude_plugin_dir()
@@ -521,8 +523,6 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	for sdir in skills_launch_dirs_for("claude", cwd, tools = &tools, tab_id = tab_id) {
 		append(&argv, "--plugin-dir", sdir)
 	}
-	args := flags ? ct.args : nil // the user's; an agent's restart starts without them (§3)
-	if defaults do args = claude_with_defaults(args)
 	if agents_json := claude_agents_arg_for_launch(args, cwd, context.temp_allocator, &tools); agents_json != "" {
 		append(&argv, "--agents", agents_json)
 	}
@@ -680,8 +680,8 @@ CLAUDE_SKIP_CONFIRM :: "Start the Claude tabs you start with --dangerously-skip-
 // switches after. A default is left out when the flags already name it, and skipping permissions
 // when they set a permission mode; all of them when they would go past CLAUDE_ARGS_MAX
 // (silently: the tab starts with its own flags). Temp.
-claude_with_defaults :: proc(args_in: []string) -> []string {
-	args := harness_with_defaults(.Claude, args_in)
+claude_with_defaults :: proc(args_in: []string, choice := Project_Harness{}) -> []string {
+	args := harness_with_defaults(.Claude, args_in, choice)
 	defaults := claude_default_args()
 	if len(defaults) == 0 do return args
 	given :: proc(args: []string, names: ..string) -> bool {

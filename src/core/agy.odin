@@ -172,9 +172,6 @@ agy_args_check :: proc(args: []string) -> string {
 	return ""
 }
 
-// The user's default flags before the tab's own (Settings' Default flags; temp; never saved).
-agy_with_defaults :: proc(args: []string) -> []string {return harness_with_defaults(.Agy, args)}
-
 // The arguments after `agy` (temp; AGY_TAB_CMD adds --app_data_dir before them): the tab's
 // conversation to resume, then the user's flags.
 agy_args :: proc(resume: string, user: []string) -> (args: []string, why: string) {
@@ -358,7 +355,7 @@ agy_sync_subagents_plugin_link :: proc(profile_dir: string, tab_id: u64 = 0, too
 // Starts agy in the tab's terminal (claude_start's .Agy). Passes the account's profile
 // (--gemini_dir, --app_data_dir antigravity-acp), maintains the Deckhand skills/hooks plugin
 // symlink for managed profiles, and passes the scoped hook token when deckhand-cli is available.
-agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, flags := true, defaults := false) -> (ok: bool, why: string) {
+agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, user: []string = nil) -> (ok: bool, why: string) {
 	acct_dir := claude_account_dir(ct.account, .Agy)
 	acct, has_acct := agy_account_by_dir(acct_dir)
 	if ct.account != "" && !has_acct {
@@ -371,13 +368,11 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		term_note(t, why)
 		return false, why
 	}
-	user := flags ? ct.args : nil
 	if e := agy_args_check(user); e != "" { // a saved tab: checked again at every start
 		why = fmt.tprintf("Antigravity can't start with this tab's flags: %s.", e)
 		term_note(t, why)
 		return false, why
 	}
-	if defaults do user = agy_with_defaults(user)
 	args, awhy := agy_args(ct.session_id, user)
 	if awhy != "" {
 		why = fmt.tprintf("Antigravity can't start: %s.", awhy)

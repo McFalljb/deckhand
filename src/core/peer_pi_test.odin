@@ -887,3 +887,31 @@ peer_pi_review_round1_fixes :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Pi_Tab_Send{tab_id = peer_sw, message = "hi"}, owner, request_id = 1201).ok, "pi_tab_send must fail after peer switched sessions")
 	testing.expect(t, !run_command(Pi_Tab_Close{tab_id = peer_sw}, owner).ok, "pi_tab_close must fail after peer switched sessions")
 }
+
+// A peer starts behind the owner in a subdirectory. Its explicit model wins,
+// the project supplies the other choices, and global flags never reach it.
+@(test)
+peer_pi_project_harness :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	peer_begin(t)
+	root, data := tk_dir(t, "peer-root"), tk_dir(t, "peer-data")
+	tk_home(t, data)
+	ledger_reset(data)
+	defer ledger_reset()
+	tk_env(t, "DECKHAND_CMD", `printf '%s\n' "$@" > peer-argv`)
+	pid, _, tab := peer_test_setup_owner(root)
+	sub := fmt.tprintf("%s/sub", root)
+	os.make_directory(sub)
+	ui := Caller{kind = .UI}
+	testing.expect(t, run_command(Set_Harness_Flags{harness = .Pi, flags = "--verbose"}, ui).ok)
+	for c in ([]Set_Project_Harness{{pid, .Pi, "model", "project-model"}, {pid, .Pi, "thinking", "high"}, {pid, .Pi, "flags", "--offline"}}) {
+		r := run_command(c, ui)
+		testing.expect(t, r.ok, r.error)
+	}
+	r := run_command(Pi_Tab_Open{cwd = sub, model = "role-model"}, {kind = .Panel, tab_id = tab})
+	if !testing.expect(t, r.ok, r.error) do return
+	testing.expect(t, tk_wait_exited(r.created_id))
+	args := hx_read(fmt.tprintf("%s/peer-argv", sub))
+	testing.expect(t, strings.contains(args, "--model\nrole-model\n") && strings.contains(args, "--thinking\nhigh\n") && strings.contains(args, "--offline\n"))
+	testing.expect(t, !strings.contains(args, "project-model") && !strings.contains(args, "--verbose"))
+}

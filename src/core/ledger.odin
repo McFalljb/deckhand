@@ -3285,7 +3285,9 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 		for m in g.members do seen[m.entry.id] = true
 		plan := Ledger_Restore{group = g, targets = make([]Ledger_Target, len(g.members), context.temp_allocator)}
 		for m, i in g.members {
-			if ledger_retired(m.entry) {
+			if m.entry.id == PROJECT_HARNESS_LEDGER && (caller_from_web(caller) || caller_from_hub(caller)) {
+				err = "Undo project harness settings at your Mac"
+			} else if ledger_retired(m.entry) {
 				err = "Atlas learning was retired"
 			} else {
 				err = ledger_file_restore(m, g.phase, bdfd, &plan.targets[i], true)

@@ -16,6 +16,8 @@ package core
 //     starts claude_start makes with `defaults` (the user's new tab, session, chat, resume, restore
 //     and restart). pi: the user's new session (new_chat, worktree_session); pi keeps a session's
 //     model itself when it resumes. Agents', scripts' and panels' starts never get them.
+//   - Independent project choices (harness_project.odin) are read again at every launch,
+//     including resumes. Non-user launches get only safe project options, never global flags.
 
 import "core:fmt"
 import "core:strings"
@@ -24,6 +26,12 @@ import "core:strings"
 Set_Harness_Flags :: struct {
 	harness: Harness `cmd:"names=harness,codec=harness_key"`,
 	flags:   string `cmd:"opt,red=len:flags_bytes"`, // one line, split as a shell splits words (flags_split); "" = none
+}
+
+Set_Harness_Model :: struct {
+	harness:  Harness `cmd:"names=harness,codec=harness_key"`,
+	model:    string `cmd:"log=bytes,full"`,
+	thinking: string `cmd:"log=bytes,full"`,
 }
 
 FLAGS_TEXT_MAX :: 4096
@@ -228,7 +236,7 @@ flag_key :: proc(h: Harness, a, next: string) -> string {
 	if h == .Codex && name == "--config" {
 		kv := has_val ? val : next
 		key, _, _ := strings.partition(kv, "=")
-		return strings.concatenate({"--config:", strings.trim_space(key)}, context.temp_allocator)
+		return strings.concatenate({"--config:", strings.trim(strings.trim_space(key), `"'`)}, context.temp_allocator)
 	}
 	return name
 }
@@ -264,20 +272,110 @@ harness_flag_summary :: proc(h: Harness, args: []string) -> (count: int, model, 
 	return
 }
 
-// args with the user's defaults for h as the setting is NOW before them (temp): a default whose
-// flag args name too is left out (with the words after it, up to the next flag); all of them past
-// CLAUDE_ARGS_MAX or when the whole does not pass h's rule. Never saved: the callers pass this to
-// the start only.
-harness_with_defaults :: proc(h: Harness, args: []string) -> []string {
-	defaults := harness_default_args(h)
+// All spellings of the same launch choice shadow each other (including Codex -c).
+@(private = "file")
+launch_key :: proc(h: Harness, a, next: string) -> string {
+	key := flag_key(h, a, next)
+	switch key {
+	case "--config:model": return "--model"
+	case "--config:model_reasoning_effort", "--effort", "--reasoning-effort": return "--thinking"
+	}
+	return key
+}
+
+// Remove exactly one value per model/effort flag, never trailing Claude prompt words.
+harness_options :: proc(h: Harness, args: []string) -> []string {
+	out := make([dynamic]string, 0, len(args), context.temp_allocator)
+	for i := 0; i < len(args); i += 1 {
+		a := args[i]
+		next := i+1 < len(args) ? args[i+1] : ""
+		key := launch_key(h, a, next)
+		if key != "--model" && key != "--thinking" {
+			append(&out, a)
+			continue
+		}
+		if !strings.contains(a, "=") && !(h == .Codex && a[1] != '-' && len(a) > 2) && !strings.has_prefix(next, "-") do i += 1
+	}
+	return out[:]
+}
+
+harness_model_args :: proc(h: Harness, model, thinking: string, options: []string) -> []string {
+	out := make([dynamic]string, 0, len(options)+4, context.temp_allocator)
+	append(&out, ..options)
+	if model != "" do append(&out, "--model", model)
+	if thinking != "" {
+		switch h {
+		case .Pi: append(&out, "--thinking", thinking)
+		case .Codex: append(&out, "-c", fmt.tprintf(`model_reasoning_effort="%s"`, thinking))
+		case .Claude, .Agy, .Copilot: append(&out, "--effort", thinking)
+		}
+	}
+	return out[:]
+}
+
+harness_model_check :: proc(h: Harness, model, thinking: string) -> string {
+	if strings.has_prefix(model, "-") || strings.contains_any(model, " \t\r\n\x00") do return "use one model id, not a flag"
+	if thinking != "" {
+		if h == .Pi && !agent_thinking_valid(thinking) do return "unknown pi thinking level"
+		for c in thinking do if c < 'a' || c > 'z' do return "use a thinking level, not a flag"
+	}
+	args := harness_model_args(h, model, thinking, nil)
+	if why := harness_args_check(h, args); why != "" do return why
+	_, m, level := harness_flag_summary(h, args)
+	if model != m || thinking != level do return "set thinking separately from the model"
+	return ""
+}
+
+harness_model_apply :: proc(c: Set_Harness_Model) -> (Result, bool) {
+	if why := harness_model_check(c.harness, c.model, c.thinking); why != "" do return fail(why), false
+	args := harness_default_args(c.harness)
+	if len(args) == 0 && state.settings.harness_flags[c.harness] != "" do return fail("check the saved launch options first"), false
+	out := harness_model_args(c.harness, c.model, c.thinking, harness_options(c.harness, args))
+	return harness_flags_apply({harness = c.harness, flags = flags_join(out)})
+}
+
+// Project options replace global options independently of model and thinking. Never
+// give automated starts the user's flags or permission switches. pi's tab allowlist
+// already excludes session, extension, prompt and tool-selection arguments.
+harness_with_defaults :: proc(h: Harness, args: []string, choice := Project_Harness{}, user := true) -> []string {
+	defaults := user ? harness_default_args(h) : nil
+	if choice.flags != "" || choice.model != "" || choice.thinking != "" {
+		_, model, thinking := harness_flag_summary(h, defaults)
+		if choice.model != "" do model = choice.model
+		if choice.thinking != "" do thinking = choice.thinking
+		options := harness_options(h, defaults)
+		if choice.flags != "" {
+			options, _ = flags_split(choice.flags)
+			if !user && h != .Pi {
+				// Only known, standalone switches. In particular do not replay
+				// permission modes, mounts, agent definitions or free-form config.
+				safe := make([dynamic]string, context.temp_allocator)
+				for a in options {
+					switch h {
+					case .Claude:  if a == "--verbose" do append(&safe, a)
+					case .Codex:   if a == "--no-alt-screen" || a == "--strict-config" do append(&safe, a)
+					case .Agy:     if a == "--sandbox" do append(&safe, a)
+					case .Copilot: if a == "--no-auto-update" do append(&safe, a)
+					case .Pi:
+					}
+				}
+				options = safe[:]
+			}
+		}
+		defaults = harness_model_args(h, model, thinking, options)
+	}
 	if len(defaults) == 0 do return args
 	named := make(map[string]bool, context.temp_allocator)
-	for a, i in args do if k := flag_key(h, a, i + 1 < len(args) ? args[i + 1] : ""); k != "" do named[k] = true
+	for a, i in args do if k := launch_key(h, a, i + 1 < len(args) ? args[i + 1] : ""); k != "" do named[k] = true
+	if h == .Pi {
+		_, _, level := harness_flag_summary(h, args)
+		if level != "" do named["--thinking"] = true
+	}
 	out := make([dynamic]string, 0, len(defaults) + len(args), context.temp_allocator)
 	for i := 0; i < len(defaults); {
 		j := i + 1
 		for j < len(defaults) && !strings.has_prefix(defaults[j], "-") do j += 1
-		k := flag_key(h, defaults[i], i + 1 < len(defaults) ? defaults[i + 1] : "")
+		k := launch_key(h, defaults[i], i + 1 < len(defaults) ? defaults[i + 1] : "")
 		if k == "" || !named[k] do append(&out, ..defaults[i:j])
 		i = j
 	}

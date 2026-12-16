@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -1697,7 +1698,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	tk_env(t, "DECKHAND_COPILOT_PLUGIN", fmt.tprintf("%s/integrations/copilot", wd))
 	for name in ([]string{"DECKHAND_CMD", "DECKHAND_CLAUDE_CMD", "DECKHAND_CODEX_CMD", "DECKHAND_COPILOT_CMD", "DECKHAND_AGY_CMD"}) {
 		tk_env(t, name, `{
-			printf '%s\n' "$@" "$DECKHAND_TOOLS_OFF"
+			printf '%s\n' "$@" "$DECKHAND_TOOLS_OFF" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
 			for dir in "$@"; do
 				case "$dir" in /*) ;; *) continue;; esac
 				for f in "$dir"/agents/*.md "$dir"/skills/*/SKILL.md "$dir"/*/SKILL.md "$dir"/SKILL.md; do
@@ -1717,6 +1718,28 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(catalog_file_path(), seed))
 	for h in ([]Harness{.Pi, .Claude, .Codex, .Copilot, .Agy}) {
 		harness_found[h] = .Yes
+		option := [Harness]string{.Pi = "--offline", .Claude = "--verbose", .Codex = "--no-alt-screen", .Agy = "--sandbox", .Copilot = "--no-auto-update"}
+		for c in ([]Set_Project_Harness{{pa, h, "model", "project-model"}, {pa, h, "thinking", "high"}, {pa, h, "flags", option[h]}}) {
+			r := run_command(c, ui)
+			testing.expectf(t, r.ok, "%v %s: %s", h, c.field, r.error)
+		}
+		// A chosen folder must reach the process, not just the picker. Change
+		// the choice after the first run: the bound tab must keep its account.
+		account := ""
+		if h == .Claude || h == .Codex || h == .Agy {
+			account = tk_dir(t, "other-account")
+			add: Command = Add_Claude_Account{dir = account, label = "Second", harness = h}
+			if h == .Agy do add = Add_Antigravity_Account{dir = account, label = "Second"}
+			r := run_command(add, ui)
+			testing.expect(t, r.ok, r.error)
+			if h == .Codex do codex_login_set(.Signed_In, account)
+			r = run_command(Set_Project_Harness{pa, h, "account", "Second"}, ui)
+			testing.expect(t, r.ok, r.error)
+			remove: Command = Remove_Claude_Account{account = "Second", harness = h}
+			if h == .Agy do remove = Remove_Antigravity_Account{account = "Second"}
+			refusal := run_command(remove, ui)
+			testing.expect(t, !refusal.ok && strings.contains(refusal.error, filepath.base(a)), refusal.error)
+		}
 		for pid in ([]u64{pa, pb}) {
 			cwd := pid == pa ? a : b
 			cmd: Command = New_Claude_Session{project_id = pid, harness = h}
@@ -1772,6 +1795,34 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 			testing.expect(t, err == nil)
 			os.remove(path)
 			got := string(raw)
+			testing.expectf(t, strings.contains(got, "--model\nproject-model\n") == (pid == pa), "%v model in %s", h, got)
+			effort := h == .Codex ? `model_reasoning_effort="high"` : h == .Pi ? "--thinking\nhigh\n" : "--effort\nhigh\n"
+			testing.expectf(t, strings.contains(got, effort) == (pid == pa), "%v effort in %s", h, got)
+			testing.expectf(t, strings.contains(got, option[h]) == (pid == pa), "%v options", h)
+			if account != "" && pid == pa {
+				testing.expectf(t, strings.contains(got, account), "%v did not receive the account", h)
+				other := claude_accounts(h)[0].label
+				change := run_command(Set_Project_Harness{pa, h, "account", other}, ui)
+				testing.expect(t, change.ok, change.error)
+			}
+			if pid == pa {
+				if h != .Pi do testing.expect_value(t, len(tab.kind.(Claude_Tab).args), 0)
+				for start, i in ([]Command{Focus_Session{session = session.id}, Focus_Session{session = session.id, reopen = true}, Restart_Session{session = session.id}}) {
+					if i == 0 {
+						drop_term(id)
+						tab.status, tab.exit = .Not_Started, {}
+					}
+					model := fmt.tprintf("changed-%d", i)
+					testing.expect(t, run_command(Set_Project_Harness{pa, h, "model", model}, ui).ok)
+					restarted := run_command(start, ui)
+					if !testing.expect(t, restarted.ok, restarted.error) do continue
+					testing.expect(t, tk_wait_exited(id))
+					file, err := os.read_entire_file(path, context.temp_allocator)
+					os.remove(path)
+					testing.expectf(t, err == nil && strings.contains(string(file), model) && strings.contains(string(file), option[h]), "%v step %d: current choices", h, i)
+					if account != "" do testing.expectf(t, strings.contains(string(file), account), "%v step %d: account changed", h, i)
+				}
+			}
 			if h == .Agy {
 				row, _ := harness_caps_row("agy", .Skills)
 				testing.expect(t, .Local_Activate not_in row.ops && strings.contains(row.note, "shared profile"))
@@ -1804,6 +1855,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 					file := fmt.tprintf("%s/received", b)
 					args, err := os.read_entire_file(file, context.temp_allocator)
 					os.remove(file)
+					testing.expectf(t, strings.contains(string(args), "changed-2"), "%v step %d: wrong project model", h, i)
 					testing.expectf(t, err == nil && strings.contains(string(args), "/keep-me/SKILL.md") && !strings.contains(string(args), "/drop-me/SKILL.md"), "%v step %d: wrong checkout", h, i)
 				}
 			}

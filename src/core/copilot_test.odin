@@ -441,7 +441,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 	ct_fail := Claude_Tab{harness = .Copilot, args = {"--unknown-flag"}}
 	tm_fail: Term
 	defer term_free(&tm_fail)
-	ok_fail, why_fail := copilot_start(s, &tm_fail, 99999, &ct_fail, dir, flags = true)
+	ok_fail, why_fail := copilot_start(s, &tm_fail, 99999, &ct_fail, dir, ct_fail.args)
 	testing.expect(t, !ok_fail && why_fail != "", "bad flags fail copilot_start")
 	testing.expect_value(t, ct_fail.session_id, "")
 
@@ -450,7 +450,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 	ct_fail2 := Claude_Tab{harness = .Copilot}
 	tm_fail2: Term
 	defer term_free(&tm_fail2)
-	ok_fail2, why_fail2 := copilot_start(s, &tm_fail2, 99998, &ct_fail2, dir, flags = true)
+	ok_fail2, why_fail2 := copilot_start(s, &tm_fail2, 99998, &ct_fail2, dir, ct_fail2.args)
 	testing.expect(t, !ok_fail2 && why_fail2 != "", "missing deckhand-cli fails copilot_start")
 	testing.expect_value(t, ct_fail2.session_id, "")
 }

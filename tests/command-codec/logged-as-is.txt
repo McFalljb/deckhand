@@ -278,6 +278,7 @@ Set_Pi_Extension.name
 Set_Pi_Path.path
 Set_Pinned.cwd
 Set_Pinned.pi_session_id
+Set_Project_Harness.field
 Set_Row_Expanded.path
 Set_Unread.pi_session_id
 Set_Web_Listen.address

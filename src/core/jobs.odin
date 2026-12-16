@@ -1651,7 +1651,11 @@ job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, pro
 	append(&argv, pi, "--mode", "json", "--session-dir", session_dir, "--session-id", session_id)
 	append(&argv, ..pi_job_memory_args(tools))
 	append(&argv, ..desk) // access: full: the desk extension and skill (pi_job_desk_args)
-	if model != "" do append(&argv, "--model", model)
+	choice: Project_Harness
+	if tools != nil do choice = project_harness_for(tools.workspace, .Pi)
+	explicit: []string
+	if model != "" do explicit = {"--model", model}
+	append(&argv, ..harness_with_defaults(.Pi, explicit, choice, user = false))
 	if access == .Read {
 		ro := PI_READONLY_ARGS
 		append(&argv, ..ro[:])

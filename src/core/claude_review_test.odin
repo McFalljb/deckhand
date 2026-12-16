@@ -236,3 +236,64 @@ rv_history_checked_on_load :: proc(t: ^testing.T) {
 	r3, _ := claude_record("aaaa1111-0000-4000-8000-000000000003")
 	testing.expect(t, r3 != nil && len(r3.title) <= CLAUDE_TITLE_MAX)
 }
+
+// An implicit start must not silently change identity. The recovery command
+// carries no argv/path, and only the Mac can use it, for that one failure.
+@(test)
+project_harness_launch_recovery :: proc(t: ^testing.T) {
+	context.allocator = rv_reset()
+	defer tk_reset()
+	data := tk_dir(t, "launch-data")
+	tk_home(t, data)
+	tk_env(t, "HOME", tk_dir(t, "launch-home"))
+	tk_env(t, "CLAUDE_CONFIG_DIR", tk_dir(t, "launch-default"))
+	ledger_reset(data)
+	defer ledger_reset()
+	dir, pid := rv_project(t, "launch-recovery")
+	for name in ([]string{"DECKHAND_CMD", "DECKHAND_CLAUDE_CMD"}) do tk_env(t, name, `printf '%s\n' "$@" "$CLAUDE_CONFIG_DIR" > received`)
+	other := tk_dir(t, "launch-other")
+	testing.expect(t, run_command(Add_Claude_Account{dir = other, label = "Other", harness = .Claude}, RV_UI).ok)
+	set := Set_Project_Harness{pid, .Claude, "account", "Other"}
+	testing.expect(t, run_command(set, RV_UI).ok)
+	os.remove_all(other)
+	claude_accounts_gen += 1
+	launch := New_Claude_Session{project_id = pid, harness = .Claude, args = {"--model", "private-model"}}
+	r := run_command(launch, RV_UI)
+	if !testing.expect(t, !r.ok && json_path(r.data, "code") == "project_account_unavailable" && len(state.open_sessions) == 0, r.error) do return
+	set.value = ""
+	cleared := run_command(set, RV_UI)
+	testing.expect(t, cleared.ok && json_path(cleared.data, "change_id") != "0")
+	testing.expect(t, run_command(Set_Harness_Model{.Claude, "global-model", ""}, RV_UI).ok)
+	start := run_command(launch, RV_UI)
+	if !testing.expect(t, start.ok, start.error) do return
+	testing.expect(t, tk_wait_exited(find_session(start.created_id).tabs[0].id))
+	file := fmt.tprintf("%s/received", dir)
+	testing.expect(t, strings.contains(hx_read(file), "private-model") && !strings.contains(hx_read(file), "global-model"))
+	path := fmt.tprintf("%s/project-harnesses.json", data)
+	retry, err := parse_command(fmt.tprintf(`{{"type":"new_claude_session","project_id":%d,"harness":"claude","use_default_for_now":true}}`, pid), context.temp_allocator)
+	testing.expect_value(t, err, "")
+	testing.expect(t, !run_command(retry, RV_UI).ok, "no bypass when settings are readable")
+	testing.expect(t, tk_write(path, "{"))
+	for bypass in ([]Command{retry, New_Chat{project_id = pid, use_default_for_now = true}, Worktree_Session{project_id = pid, path = dir, use_default_for_now = true}, New_Claude_Tab{session = start.created_id, harness = .Claude, use_default_for_now = true}}) {
+		for caller in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, RV_SCRIPT, RV_CONTROL, {kind = .Internal}}) do testing.expect(t, !run_command(bypass, caller).ok)
+	}
+	tab := run_command(New_Claude_Tab{session = start.created_id, harness = .Claude}, RV_UI)
+	testing.expect_value(t, json_path(tab.data, "retry.session"), fmt.tprint(start.created_id))
+	testing.expect_value(t, json_path(tab.data, "retry.type"), "new_claude_tab")
+	testing.expect_value(t, json_path(tab.data, "retry.use_default_for_now"), "true")
+	for caller in ([]Caller{RV_UI, {kind = .UI, web = true}}) {
+		refused := run_command(launch, caller)
+		testing.expect(t, !refused.ok && json_path(refused.data, "code") == "project_harness_unreadable")
+		testing.expect_value(t, strings.contains(refused.data, `"retry"`), !caller.web)
+		testing.expect(t, !strings.contains(refused.data, "private-model") && !strings.contains(refused.data, dir))
+	}
+	launch.account = claude_accounts(.Claude)[0].label
+	for cmd in ([]Command{retry, launch, New_Chat{project_id = pid}}) {
+		res := run_command(cmd, RV_UI)
+		if !testing.expect(t, res.ok, res.error) do continue
+		testing.expect(t, tk_wait_exited(find_session(res.created_id).tabs[0].id))
+		if command_type(cmd) == "new_claude_session" do testing.expect(t, strings.contains(hx_read(file), cmd.(New_Claude_Session).account == "" ? "global-model" : "private-model"))
+	}
+	testing.expect(t, !run_command(New_Claude_Session{project_id = pid, harness = .Claude}, RV_UI).ok)
+	testing.expect_value(t, hx_read(path), "{")
+}

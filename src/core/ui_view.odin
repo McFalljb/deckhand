@@ -2158,6 +2158,9 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		strings.write_string(b, `,"appearances":["dark","light"]}`)
 	}
 	strings.write_string(b, `],"harnesses":[`)
+	bases := uv_project_bases(s)
+	labels := make(map[u64]string, context.temp_allocator)
+	for &p in s.projects do if p.machine == 0 && p.group == .Projects do labels[p.id] = uv_project_label(&p, bases, paths)
 	for &h, i in cp.harnesses {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_s(b, `{"id":`, h.id)
@@ -2173,10 +2176,32 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 			for name, j in ([]string{"global_tools", "project_tools"}) {
 				if j == 1 && !cp.has_project do break
 				counts := j == 0 ? h.global_tools : h.project_tools
-				fmt.sbprintf(b, `,"%s":{{"skills":%d,"subagents":%d,"extensions":%d,"mcp":%d}}`, name, counts[.Skills], counts[.Subagents], counts[.Extensions], counts[.MCP])
+				fmt.sbprintf(b, `,"%s":{{"skills":%d,"subagents":%d,"extensions":%d,"mcp":%d,"prompts":%d}}`, name, counts[.Skills], counts[.Subagents], counts[.Extensions], counts[.MCP], counts[.Prompts])
 			}
 		}
-		strings.write_string(b, `,"accounts":[`)
+		strings.write_string(b, `,"projects":[`)
+		listed_project := false
+		for &p in h.projects {
+			label, listed := labels[p.project_id]
+			if !listed do continue
+			if listed_project do strings.write_byte(b, ',')
+			listed_project = true
+			uv_u(b, `{"project_id":`, p.project_id)
+			uv_s(b, `,"name":`, label)
+			uv_s(b, `,"account":`, !paths && strings.index_any(p.account, "/\\@") >= 0 ? "" : p.account)
+			uv_s(b, `,"account_source":`, p.account_source)
+			uv_s(b, `,"model_source":`, p.model_source)
+			uv_s(b, `,"thinking_source":`, p.thinking_source)
+			uv_s(b, `,"flags_source":`, p.flags_source)
+			uv_u(b, `,"flag_count":`, u64(p.flag_count))
+			if paths {
+				uv_s(b, `,"model":`, p.model)
+				uv_s(b, `,"thinking":`, p.thinking)
+				uv_s(b, `,"flags":`, p.flags)
+			}
+			strings.write_byte(b, '}')
+		}
+		strings.write_string(b, `],"accounts":[`)
 		listed := false
 		for a in h.accounts {
 			if !paths && strings.contains(a, "@") do continue
@@ -2919,6 +2944,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 					uv_b(b, `,"can_remove":`, a.source != .Default && !a.keyring)
 					if paths {
 						uv_s(b, `,"method":`, agy_method_label(a.method))
+						uv_s(b, `,"sign_in":`, enum_wire_name(a.sign_in))
 						if a.models >= 0 do uv_u(b, `,"models":`, u64(a.models))
 						if a.missing do uv_b(b, `,"missing":`, true)
 					}
@@ -2926,7 +2952,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 				}
 				continue
 			}
-			for a in h.accounts {
+			for a, i in h.accounts {
 				if !paths && strings.index_any(a, "/\\@") >= 0 do continue
 				if listed do strings.write_byte(b, ',')
 				listed = true
@@ -2934,6 +2960,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 				uv_s(b, `,"name":`, a)
 				uv_b(b, `,"is_default":`, a == h.chosen)
 				uv_b(b, `,"can_remove":`, a != h.shell_account)
+				if paths && id == "codex" && i < len(h.codex_login) do uv_s(b, `,"sign_in":`, enum_wire_name(h.codex_login[i]))
 				strings.write_byte(b, '}')
 			}
 		}

@@ -1,0 +1,186 @@
+package core
+
+// Like the catalog, project launch choices belong to the Mac's data directory,
+// keyed by the local workspace folder. Never trust launch flags from a checkout.
+// A separate ledger item keeps browser-authorized catalog undo from changing them.
+import "core:fmt"
+import "core:path/filepath"
+import "core:strings"
+import jg "../jsonguard"
+
+Set_Project_Harness :: struct {
+	project_id: u64,
+	harness:    Harness `cmd:"names=harness,codec=harness_key"`,
+	field:      string,
+	value:      string `cmd:"omit,log=bytes,full"`,
+}
+
+PROJECT_HARNESS_LEDGER :: "setup:project-harnesses"
+
+Project_Harness :: struct {
+	workspace, harness: string,
+	account:            string, // configured folder, stable across label changes
+	model, thinking, flags: string,
+}
+
+Project_Harness_File :: struct {
+	v:       int,
+	choices: [dynamic]Project_Harness,
+}
+
+project_harness_check :: proc(h: Harness, x: Project_Harness) -> string {
+	if why := harness_model_check(h, x.model, x.thinking); why != "" do return why
+	if len(x.flags) > FLAGS_TEXT_MAX || strings.contains_any(x.flags, "\x00\r\n") do return "use one line of launch options"
+	options, err := flags_split(x.flags)
+	if err != "" do return err
+	if why := harness_args_check(h, options); why != "" do return why
+	if len(harness_options(h, options)) != len(options) do return "set model and thinking separately from launch options"
+	return harness_args_check(h, harness_model_args(h, x.model, x.thinking, options))
+}
+
+project_harness_load :: proc() -> (f: Project_Harness_File, write: W08_Write, err: string) {
+	dir := catalog_dir()
+	if dir == "" do return {}, {}, "no data directory"
+	write.id, write.path = PROJECT_HARNESS_LEDGER, fmt.tprintf("%s/project-harnesses.json", dir)
+	write.before, write.exists, err = w08_read(write.path)
+	f.v = 1
+	if err != "" || !write.exists do return
+	if jg.unmarshal_string(write.before, &f, allocator = context.temp_allocator) != nil || f.v != 1 || len(f.choices) > CATALOG_MAX_WORKSPACES * len(Harness) {
+		return {}, {}, "cannot read project harness settings; file left unchanged"
+	}
+	for x in f.choices {
+		valid := false
+		for h in Harness do if x.harness == enum_wire_name(h) {
+			valid = project_harness_check(h, x) == ""
+			break
+		}
+		if !valid do return {}, {}, "invalid project harness settings; file left unchanged"
+	}
+	return
+}
+
+project_harness_choice :: proc(rows: []Project_Harness, workspace: string, h: Harness) -> Project_Harness {
+	for x in rows do if x.workspace == workspace && x.harness == enum_wire_name(h) do return x
+	return {}
+}
+
+project_harness_for :: proc(workspace: string, h: Harness, t: ^Term = nil) -> Project_Harness {
+	if workspace == "" do return {}
+	f, _, err := project_harness_load()
+	if err != "" && t != nil do term_note(t, "Couldn't read this project's harness settings · started with defaults")
+	return project_harness_choice(f.choices[:], workspace, h)
+}
+
+project_harness_apply :: proc(c: Set_Project_Harness) -> (Result, bool) {
+	ws, why := catalog_workspace_key(c.project_id)
+	if why != "" do return fail(why), false
+	if ws == "" || find_project(c.project_id).group != .Projects do return fail("choose a project on this Mac"), false
+	w08_lock()
+	defer w08_unlock()
+	f, write, err := project_harness_load()
+	if err != "" do return fail(err), false
+	// Seed a real, empty v1 baseline so even the first choice is undoable.
+	if !write.exists do write.before, write.seed_empty = w08_encode(f), true
+	index := -1
+	x := Project_Harness{workspace = ws, harness = enum_wire_name(c.harness)}
+	for row, i in f.choices do if row.workspace == ws && row.harness == x.harness {
+		index, x = i, row
+		break
+	}
+	value := strings.trim_space(c.value)
+	switch c.field {
+	case "account":
+		if c.harness == .Pi || c.harness == .Copilot do return fail("this harness manages its own account"), false
+		x.account, err = claude_account_resolve(value, c.harness)
+		if err != "" do return fail("choose an account listed for this harness"), false
+	case "model": x.model = value
+	case "thinking": x.thinking = value
+	case "flags": x.flags = value
+	case "all":
+		if value != "" do return fail("reset takes no value"), false
+		x = {}
+	case: return fail("choose account, model, thinking, flags or all"), false
+	}
+	if e := project_harness_check(c.harness, x); e != "" do return fail(e), false
+	if x.account == "" && x.model == "" && x.thinking == "" && x.flags == "" {
+		if index < 0 do return {ok = true, data = `{"change_id":0}`}, false
+		ordered_remove(&f.choices, index)
+	} else if index >= 0 {
+		f.choices[index] = x
+	} else {
+		if len(f.choices) >= CATALOG_MAX_WORKSPACES * len(Harness) do return fail("too many project harness settings"), false
+		if f.choices == nil do f.choices = make([dynamic]Project_Harness, context.temp_allocator)
+		append(&f.choices, x)
+	}
+	write.after = w08_encode(f)
+	if write.after == "" do return fail("cannot save project harness settings"), false
+	cid, cerr := w08_commit({write}, "user", "project harness settings", fmt.tprintf("%s · %s", enum_wire_name(c.harness), c.field))
+	if cerr != "" do return fail(cerr), false
+	return {ok = true, data = fmt.tprintf(`{{"change_id":%d}}`, cid)}, cid != 0
+}
+
+project_harness_removal_refusal :: proc(h: Harness, dir: string) -> string {
+	f, _, err := project_harness_load()
+	if err != "" do return "cannot check which projects use this account"
+	names := make([dynamic]string, context.temp_allocator)
+	for x in f.choices do if x.harness == enum_wire_name(h) && x.account == dir {
+		name := filepath.base(x.workspace)
+		if p := project_by_cwd(x.workspace); p != nil && project_name(p^) != "" do name = project_name(p^)
+		append(&names, uv_label(name, false))
+	}
+	if len(names) == 0 do return ""
+	return fmt.tprintf("This account is used by %s. Choose Use default in those projects first.", strings.join(names[:], ", ", context.temp_allocator))
+}
+
+// Before routing or creating the pi host of a new tab: refuse an unavailable
+// implicit account rather than quietly starting the conversation as someone else.
+// A bound conversation and a named account have their own checks in claude_apply.
+project_launch_refusal :: proc(cmd: Command, caller: Caller) -> Result {
+	pid, session: u64
+	h: Harness
+	once, implicit: bool
+	#partial switch c in cmd {
+	case New_Chat: pid, once = c.project_id, c.use_default_for_now
+	case Worktree_Session: pid, once = c.project_id, c.use_default_for_now
+	case New_Claude_Session:
+		pid, h, once, implicit = c.project_id, c.harness, c.use_default_for_now, c.account == ""
+	case New_Claude_Tab:
+		pid, session, h, once = c.project_id, c.session, c.harness, c.use_default_for_now
+		implicit = c.account == "" && c.resume == ""
+	case: return {}
+	}
+	if !once && (!implicit || h == .Copilot) do return {}
+	local := caller.kind == .UI && !caller_from_web(caller) && !caller_from_hub(caller)
+	if once && !local do return fail("Only this Mac's user can use defaults for one start.")
+	if session != 0 {
+		s, _ := caller_target_session(caller, session)
+		if s == nil do return once ? fail("no such local session") : Result{}
+		pid = s.project_id
+	}
+	p := find_project(pid)
+	if p == nil || p.machine != 0 || p.group != .Projects || p.cwd == "" {
+		return once ? fail("choose a project on this Mac") : Result{}
+	}
+	file, _, err := project_harness_load()
+	if once {
+		if err == "" do return fail("Project settings are readable again. Start normally.")
+		return {}
+	}
+	if err == "" {
+		account := project_harness_choice(file.choices[:], p.cwd, h).account
+		if account == "" do return {}
+		if h == .Agy {
+			if a, ok := agy_account_by_dir(account); ok && !a.missing do return {}
+		} else if claude_account_known(account, h) do return {}
+		return {error = "This project's account is unavailable. Choose another account or use the default.",
+			data = fmt.tprintf(`{{"code":"project_account_unavailable","project_id":%d,"harness":%q}}`, pid, enum_wire_name(h))}
+	}
+	// Results can also be broadcast. No args, paths or other caller content.
+	retry := ""
+	if local {
+		target := session == 0 ? fmt.tprintf(`"project_id":%d`, pid) : fmt.tprintf(`"session":%d`, session)
+		retry = fmt.tprintf(`,"retry":{{"type":%q,%s,"harness":%q,"use_default_for_now":true}}`, command_type(cmd), target, enum_wire_name(h))
+	}
+	return {error = "Couldn't read this project's harness settings.",
+		data = fmt.tprintf(`{{"code":"project_harness_unreadable","project_id":%d,"harness":%q%s}}`, pid, enum_wire_name(h), retry)}
+}

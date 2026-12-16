@@ -414,8 +414,8 @@ CODEX_FULL_ACCESS_CONFIRM :: "Start the Codex tabs you start with --dangerously-
 // (harness_with_defaults), then full access (--dangerously-bypass-approvals-and-sandbox), left
 // out when the flags already choose how Codex asks or sandboxes (codex_args_choose_access; Codex
 // refuses it beside -a or --approve-for-me), or past CLAUDE_ARGS_MAX. Temp.
-codex_with_defaults :: proc(args_in: []string) -> []string {
-	args := harness_with_defaults(.Codex, args_in)
+codex_with_defaults :: proc(args_in: []string, choice := Project_Harness{}) -> []string {
+	args := harness_with_defaults(.Codex, args_in, choice)
 	if !state.settings.codex_full_access || len(args) + 1 > CLAUDE_ARGS_MAX || codex_args_choose_access(args) do return args
 	list := make([dynamic]string, 0, len(args) + 1, context.temp_allocator)
 	append(&list, ..args)
@@ -425,8 +425,7 @@ codex_with_defaults :: proc(args_in: []string) -> []string {
 
 // Starts codex in the tab's terminal (claude_start for a Codex tab): the login shell, CODEX_TAB_CMD
 // and codex_args; the environment of a Claude tab (the socket, the tab's token, the CLI's path).
-// flags: the tab's own flags (an agent's restart starts without them); defaults: a start the user
-// makes, with the default flags as set now (codex_with_defaults). Its account: CODEX_HOME for a
+// user: the allowed flags for this start (claude_start). Its account: CODEX_HOME for a
 // home the user added (none for the default), set again after the login profile.
 // Why a Codex start can't go yet ("" = it can): no binary to read its version from (codex counts as
 // installed only because the login shell has not answered, or gave no clear answer), so the
@@ -437,7 +436,7 @@ codex_start_path_why :: proc(bin: string) -> string {
 	return "Deckhand can't find the Codex your login shell starts, so it can't check its version: install it, or add its folder to PATH in your shell's login profile, then Restart."
 }
 
-codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, flags := true, defaults := false) -> (ok: bool, why: string) {
+codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, user: []string) -> (ok: bool, why: string) {
 	// the codex this start runs, decided once: its version is checked and the tab is told its
 	// folder (codex_tab_cmd), so the tab never starts another copy than the one checked
 	bin := harness_path(.Codex) // by stat, else what the login shell named
@@ -465,13 +464,11 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 		return false, why
 	}
 	cli := claude_cli_path()
-	user := flags ? ct.args : nil
 	if e := codex_args_check(user); e != "" { // a saved tab or entry: checked again at every start
 		why = fmt.tprintf("Codex can't start with this tab's flags: %s.", e)
 		term_note(t, why)
 		return false, why
 	}
-	if defaults do user = codex_with_defaults(user)
 	tools := catalog_launch("codex", cwd, s)
 	args: []string
 	awhy: string

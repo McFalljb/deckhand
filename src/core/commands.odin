@@ -49,6 +49,7 @@ New_Chat :: struct {
 	project_id: u64,
 	args:       []string `cmd:"omit,red=len:argc"`, // pi's extra flags (pi_args_check); the user's (and scripts') only
 	launch_revision: string `cmd:"omit,log=bytes,full"`, // the remote picker's core run and folder, checked before routing
+	use_default_for_now: bool `cmd:"omit"`,
 }
 Focus_Session :: struct {
 	session: u64, // open session id
@@ -1018,6 +1019,8 @@ Command :: union {
 	Forget_Workspace,
 	Catalog_Set_Activations,
 	Prompt_Create,
+	Set_Harness_Model,
+	Set_Project_Harness,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1152,6 +1155,8 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	}
 	if why != "" {
 		r = fail(why)
+	} else if refused := project_launch_refusal(cmd, caller); refused.error != "" {
+		r = refused
 	} else if mr, routed := machine_route(cmd, caller, request_id); routed {
 		r = mr // another machine's session, tab or project: run there, or refused (machine_route.odin)
 	} else {
@@ -1524,15 +1529,14 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// pi's flags (harness_flags.odin): the user's own, then the defaults at the user's start
 		if len(c.args) > 0 && caller.kind != .UI && caller.kind != .Script && caller.kind != .Internal do return fail("only the user sets pi's flags"), false
 		if e := pi_args_check(c.args); e != "" do return fail(e), false
-		return open_new_session(p^, new_uuid(), "", extra = caller.kind == .UI ? harness_with_defaults(.Pi, c.args) : c.args, caller = caller)
+		return open_new_session(p^, new_uuid(), "", extra = c.args, caller = caller)
 	case Worktree_Session:
 		p := find_project(c.project_id)
 		at, err := wt_session_check(p, c.path, listed = true)
 		if err != "" do return fail(err), false
-		extra := caller.kind == .UI ? harness_with_defaults(.Pi, nil) : nil // the user's: pi's default flags
-		if at == fs_real(p.cwd) do return open_new_session(p^, new_uuid(), "", extra = extra, caller = caller)
+		if at == fs_real(p.cwd) do return open_new_session(p^, new_uuid(), "", caller = caller)
 		// kept with the project's sessions (its store), running in the checkout
-		return open_new_session(p^, new_uuid(), "", cwd = at, session_dir = p.dir != "" ? p.dir : pi_store_dir(p.cwd), extra = extra, caller = caller)
+		return open_new_session(p^, new_uuid(), "", cwd = at, session_dir = p.dir != "" ? p.dir : pi_store_dir(p.cwd), caller = caller)
 	case Focus_Session:
 		if c.session == 0 do return fail("no such session"), false
 		s, err := caller_target_session(caller, c.session)
@@ -2195,6 +2199,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		on^ = c.skip_permissions
 		settings_gen += 1 // the Settings tab's row
 		return {ok = true}, true
+	case Set_Harness_Model:
+		return harness_model_apply(c)
+	case Set_Project_Harness:
+		return project_harness_apply(c)
 	case Set_Harness_Flags:
 		return harness_flags_apply(c) // harness_flags.odin
 	case Set_Agent_Name:
@@ -3720,7 +3728,7 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 		os.make_directory_all(p.cwd) // made on the first chat, with its instructions (folders.odin)
 		chats_instructions_ensure(date_stamp())
 	}
-	if !start_pi(new_term(tab.id), &tab, pi_session_id, path, session_dir, at, env, extra, project_id = p.id, fork = fork, expect_dev = expect_dev, expect_ino = expect_ino, no_fallback = no_fallback) {
+	if !start_pi(new_term(tab.id), &tab, pi_session_id, path, session_dir, at, env, extra, project_id = p.id, defaults = caller.kind == .UI && path == "" && fork == "", fork = fork, expect_dev = expect_dev, expect_ino = expect_ino, no_fallback = no_fallback) {
 		socket_forget_tab(tab.id)
 		drop_term(tab.id)
 		return fail("could not start pi"), false
@@ -3894,7 +3902,7 @@ EXPECT_CWD_SH :: `if [ -n "${DECKHAND_EXPECT_CWD:-}" ] || [ -n "${DECKHAND_EXPEC
 
 // atlas: Atlas's start (its desk skill, through the same folder as its -e).
 @(private = "file")
-start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false, project_id: u64 = 0) -> bool {
+start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false, project_id: u64 = 0, defaults := false) -> bool {
 	argv: [dynamic]string
 	// A login shell finds pi on the user's PATH (from Finder or the Dock, PATH
 	// is the interactive shell's: login_env.odin). DECKHAND_CMD replaces pi (benchmarks: e.g.
@@ -3964,8 +3972,12 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	if fork != "" do append(&argv, "--fork", fork) // Atlas (home_session_start) and a conversation from another machine (pi_handoff.odin): copied into session pi_session_id, here
 	if path != "" do append(&argv, "--session", path)
 	else do append(&argv, "--session-id", pi_session_id)
-	append(&argv, ..extra) // Atlas's (agent_extra_args)
-	if atlas do append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill (pi_integration.odin), as agent_extra_args gave it before
+	if atlas {
+		append(&argv, ..extra) // agent_extra_args
+		append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill
+	} else {
+		append(&argv, ..harness_with_defaults(.Pi, extra, project_harness_for(tools.workspace, .Pi, t), defaults))
+	}
 	ok := term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}, no_fallback = no_fallback, expect_dev = expect_dev, expect_ino = expect_ino) // + PI_KIT_NOTES_DIR (folders.odin)
 	if ok && len(integration) != 0 do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab.id)
 	return ok

@@ -394,8 +394,8 @@ Additive fields in `settings` (no change to `default_flags` or `flag_defaults`):
   model/thinking); `flag_count` counts these options. Never send paths or flag values to web.
 
 **Unavailable project account.** An unbound implicit account start fails with
-`code:"project_account_unavailable"` or `code:"project_harness_unreadable"`, with
-`data:{project_id,harness}`. For the former, offer **Choose account…** (Project settings ›
+`data:{code,project_id,harness}` (`project_account_unavailable` or `project_harness_unreadable`).
+The latter also includes Mac-only `data.retry:{type,project_id|session,harness,use_default_for_now:true}`. For the former, offer **Choose account…** (Project settings ›
 Harnesses) and **Use default** (`set_project_harness` with `field:"account"`, no value).
 For the latter, offer **Open settings** and **Use default for now**: retry the start with
 `use_default_for_now:true` (optional boolean on `new_claude_tab`, `new_claude_session`,

@@ -51,6 +51,7 @@ Worktree_Cleanup :: struct {
 Worktree_Session :: struct {
 	project_id: u64,
 	path:       string,
+	use_default_for_now: bool `cmd:"omit"`,
 }
 // Internal: a worker read a repository's worktrees and branches.
 Worktrees_Done :: struct {

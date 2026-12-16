@@ -955,3 +955,86 @@ agent_setup_project_instructions :: proc(t: ^testing.T) {
 		testing.expect(t, "present" in file && w8_bool(file, "present") == present)
 	}
 }
+
+// Exercise the public commands, including the wire names consumed by Settings.
+@(test)
+project_harness_settings :: proc(t: ^testing.T) {
+	e := w8_begin(t, "project-harness")
+	tk_env(t, "HOME", e.home_dir)
+	tk_env(t, "PATH", "/usr/bin:/bin")
+	ui := Caller{kind = .UI}
+	web := Caller{kind = .UI, web = true}
+	cmd, err := parse_command(`{"type":"set_project_harness","project_id":43,"harness":"pi","field":"model","value":"private-model"}`, context.temp_allocator)
+	testing.expect_value(t, err, "")
+	if err != "" do return
+	testing.expect(t, !run_command(cmd, web).ok)
+	r := run_command(cmd, ui)
+	cid := u64(w8_num(w8_obj(t, r), "change_id"))
+	testing.expectf(t, r.ok && cid > 0, "no undo id: %s %s", r.error, r.data)
+	path := fmt.tprintf("%s/project-harnesses.json", e.data_root)
+	before := w8_read(path)
+	for invalid in ([]Set_Project_Harness{{43, .Pi, "flags", "--model nested"}, {43, .Pi, "flags", "--session stolen"}, {43, .Pi, "account", "Work"}, {43, .Claude, "account", "unknown"}, {43, .Pi, "thinking", "not-a-level"}, {0, .Pi, "model", "other"}}) {
+		testing.expect(t, !run_command(invalid, ui).ok)
+		testing.expect_value(t, w8_read(path), before)
+	}
+	for undo in ([]bool{false, true}) {
+		if undo {
+			testing.expect(t, !run_command(Ledger_Undo{change_id = cid}, web).ok)
+			testing.expect(t, !run_command(Ledger_Undo{id = PROJECT_HARNESS_LEDGER}, {kind = .UI, hub = true}).ok)
+			testing.expect_value(t, w8_read(path), before)
+			u := run_command(Ledger_Undo{change_id = cid}, ui)
+			testing.expect(t, u.ok, u.error)
+		}
+		cp := ui_control_plane_gather(atlas = false, settings = false)
+		for browser in ([]bool{false, true}) {
+			text, _ := ui_view_json(&state, "settings", {web = browser}, &cp)
+			testing.expect_value(t, strings.count(text, `"model_source":"project"`), undo ? 0 : 1)
+			testing.expect_value(t, strings.contains(text, "private-model"), !browser && !undo)
+		}
+	}
+	testing.expect(t, run_command(Set_Harness_Flags{.Pi, "--offline --model global:low"}, ui).ok)
+	for c in ([]Set_Project_Harness{{43, .Pi, "flags", "--provider private-provider"}, {43, .Pi, "thinking", "high"}}) do testing.expect(t, run_command(c, ui).ok)
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		cp := ui_control_plane_gather(atlas = false, settings = false)
+		text, _ := ui_view_json(&state, "settings", scope, &cp)
+		testing.expect_value(t, strings.contains(text, "private-provider"), !scope.web && !scope.hub)
+		testing.expect_value(t, strings.count(text, `"flags_source":"project"`), 1)
+	}
+	for step in 0..<3 {
+		if step == 1 do testing.expect(t, run_command(Set_Project_Harness{43, .Pi, "thinking", ""}, ui).ok)
+		if step == 2 do testing.expect(t, run_command(Set_Project_Harness{43, .Pi, "all", ""}, ui).ok)
+		args := harness_with_defaults(.Pi, nil, project_harness_for(e.proj_b, .Pi))
+		_, model, level := harness_flag_summary(.Pi, args)
+		testing.expect_value(t, model, "global")
+		testing.expect_value(t, level, step == 0 ? "high" : "low")
+		testing.expect_value(t, flags_join(harness_options(.Pi, args)), step == 2 ? "--offline" : "--provider private-provider")
+	}
+}
+
+@(test)
+harness_model_round_trip :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	ui := Caller{kind = .UI}
+	other := [Harness]string{.Pi = "--offline", .Claude = `--add-dir '/a b'`, .Codex = "--search", .Agy = "--sandbox", .Copilot = "--no-auto-update"}
+	old := [Harness]string{.Pi = "--model old:low", .Claude = "--model=old --effort low", .Codex = `-c model=old -c model_reasoning_effort=low`, .Agy = "--model old --effort=low", .Copilot = "--model old --reasoning-effort low"}
+	for h in Harness {
+		for model in ([]string{"new-model", ""}) do for thinking in ([]string{"high", ""}) {
+			line := fmt.tprintf("%s %s", old[h], other[h])
+			testing.expect(t, run_command(Set_Harness_Flags{harness = h, flags = line}, ui).ok)
+			text := fmt.tprintf(`{{"type":"set_harness_model","harness":%q,"model":%q,"thinking":%q}}`, enum_wire_name(h), model, thinking)
+			cmd, err := parse_command(text, context.temp_allocator)
+			testing.expect_value(t, err, "")
+			if err != "" do return
+			testing.expect(t, !run_command(cmd, {kind = .UI, web = true}).ok)
+			testing.expect(t, !run_command(Set_Harness_Model{h, "--help", "high"}, ui).ok)
+			testing.expect_value(t, state.settings.harness_flags[h], line)
+			r := run_command(cmd, ui)
+			testing.expectf(t, r.ok, "%s: %s", text, r.error)
+			args := harness_default_args(h)
+			_, m, level := harness_flag_summary(h, args)
+			testing.expect_value(t, m, model)
+			testing.expect_value(t, level, thinking)
+			testing.expect(t, strings.contains(flags_join(args), other[h]))
+		}
+	}
+}

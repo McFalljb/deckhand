@@ -809,7 +809,7 @@ local function select_view(v)
 end
 
 local function clear(st)
-	st.tool_page = 1
+	st.tool_page, st.chosen_harness = 1, true
 	st.kind, st.harness, st.tool_search, st.show, st.menu, st.filter, st.page, st.track = "all", "", "", "All", nil, "All", 1, ""
 end
 

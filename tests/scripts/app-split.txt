@@ -37,8 +37,8 @@ eventually 5000
 assert_state open_sessions.0.tabs.1.ring_w 423
 assert_state open_sessions.0.tabs.1.on_screen true
 assert_state open_sessions.0.tabs.2.on_screen true
-# The revised address and project-mode rows take six more points above each pane.
-web_assert view 426x665
+# Both panes gain the 40 points saved by the combined session header.
+web_assert view 426x705
 # a click in the app: its pane gets the keyboard, the app the click (its own coordinates)
 app_click 100 80
 app_waitlog "event":"mouse","action":"down","button":"left","x":100.0,"y":80.0 3000
@@ -52,8 +52,8 @@ web_title chk z=false
 wait 700
 divider pane 0 -120
 waitstate 5000 open_sessions.0.tabs.1.ring_w 543
-assert_state open_sessions.0.tabs.1.ring_h 665
-web_assert view 306x665
+assert_state open_sessions.0.tabs.1.ring_h 705
+web_assert view 306x705
 app_waitframe 5 5000
 assert_app_pixel 5 5 202830
 quit

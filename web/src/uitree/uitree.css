@@ -281,6 +281,7 @@
 .uit-p-desktop [data-ui-trusted][data-uit-key="explorer"] { width: 15rem !important; overflow-y: auto; }
 .uit-p-desktop [data-uit-key="explorer"] > [data-uit-key="project_scroll"] { min-height: 7rem !important; }
 .uit-p-desktop [data-uit-key="mode_scroll"] { height: auto !important; overflow-x: auto; flex: none; }
+.uit-p-desktop [data-uit-key="address"] > [data-uit-key="mode_scroll"] { flex-shrink: 1; }
 [data-uit-key="modes"] { overflow-x: auto; }
 [data-uit-key="modes"] > button { flex: none !important; }
 .uit-p-desktop [data-uit-key="navigator"] [data-uit-key="primary"] > .uit-k-button { flex: 1 0 44%; justify-content: center; }

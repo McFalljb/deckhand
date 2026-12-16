@@ -65,6 +65,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   conversations outside projects. Both let you resume earlier work. For tools shared across projects, open
   **Settings → Tool library**.
 - **The work column**, with project modes at its top: **Session · IDE · Jobs · Tools · Settings**.
+  In a wide desktop session, the modes share the title bar. Long session names end in an
+  ellipsis. In narrower windows the modes have their own row.
   Project initials appear only for a project, and mode counts appear only when nonzero.
   A quiet fill marks the project mode; an underline marks the active tab. Each project session
   has two independent tab strips. **Session** holds the agent, shells,

@@ -341,7 +341,7 @@ local function mode(p, m)
 	return ui.intent("mode", {mode = m, left_tab = p.left_tab})
 end
 
-local function address(p, st, cur)
+local function address(p, st, cur, modes)
 	local sessions = cur == "sessions"
 	local monogram = p.project_id ~= 0 and p.project:match("^%a%a?")
 	local name = p.dock or p.project
@@ -354,7 +354,9 @@ local function address(p, st, cur)
 		kit.button{key = "project_name", label = name, intent = "quiet", fg = p.dock and "dock_accent" or "text_secondary", pad = 4, weight = "medium", max_w = 144, clip = true,
 			on_press = deck.act("set_focus", {widget = "picker"}), ui.tooltip{key = "tip", name}},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
-		ui.text{key = "session_title", title, weight = "semibold", w = "grow", elide = "end"},
+		ui.row{key = "title_space", w = "grow", min_w = 64,
+			ui.text{key = "session_title", title, weight = "semibold", w = "100%", elide = "end"}},
+		modes or false,
 		not p.chat and p.checkout and kit.button{key = "checkout", label = "Worktrees · " .. p.checkout, hide_label = true, icon = "branch", dense = true, max_w = 120, tone = "secondary",
 			on_press = ui.intent("checkouts"), ui.text{key = "branch", p.checkout, elide = "middle", max_w = 88},
 			ui.tooltip{key = "tip", "Worktrees and branches of this repository"}} or false,
@@ -467,17 +469,21 @@ local function view(p, st, compact)
 		ui.text{key = "lost", "Session holder disconnected", tone = "waiting", grow = 1},
 		ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}} or false
 	if p.home and cur == "sessions" then return ui.column{key = "work", holder} end
+	local inline = not compact and cur == "sessions" and p.session ~= 0 and not p.overlay_rails
 	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck", settings = "sliders"}
 	for _, m in ipairs(MODES) do
 		local n = p.counts[m.id]
 		modes[#modes + 1] = kit.button{intent = "quiet", dense = true, key = "mode:" .. m.id, label = m.label .. (not compact and n and n > 0 and ("  " .. n) or ""),
-			icon = not compact and icons[m.id] or nil, selected = cur == m.id, pad = {4, compact and 4 or 8},
+			icon = not compact and not inline and icons[m.id] or nil, selected = cur == m.id, pad = {4, compact and 4 or inline and 5 or 8},
 			fg = cur == m.id and "accent" or "text_secondary",
 			on_press = mode(p, m.id),
 			on_drop = m.id == "sessions" and cur == "ide" and p.insert and ui.intent("insert_paths", {accept_drag = true, tab_id = p.active}) or nil}
 	end
+	local navigation = compact and ui.tabs{key = "modes", role = "toolbar", label = "Project modes", min_h = 48, pad = {0, 8}, gap = 4, table.unpack(modes)}
+		or ui.scroll{key = "mode_scroll", axis = "x", h = inline and "fit" or 40, pad = inline and 0 or {4, 8},
+			ui.row{key = "modes", role = "toolbar", label = "Project modes", nav = "horizontal", gap = 4, table.unpack(modes)}}
 	return ui.column{key = "work", bg = "rail",
-		not compact and address(p, st, cur) or ui.row{key = "context", pad = {4, 9}, gap = 6,
+		not compact and address(p, st, cur, inline and navigation) or ui.row{key = "context", pad = {4, 9}, gap = 6,
 			ui.text{key = "project", p.project, w = "grow", weight = "medium", clip = true},
 			not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", max_w = 144, clip = true, on_press = ui.intent("checkouts")} or
 			ui.text{key = "location", p.machine, tone = "muted", max_w = 144, clip = true}}, holder,
@@ -491,9 +497,7 @@ local function view(p, st, compact)
 		p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, pad = {4, 12}, role = "alert",
 			ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
 			ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false,
-		compact and ui.tabs{key = "modes", role = "toolbar", label = "Project modes", min_h = 48, pad = {0, 8}, gap = 4, table.unpack(modes)}
-			or ui.scroll{key = "mode_scroll", axis = "x", h = 40, pad = {4, 8},
-				ui.row{key = "modes", role = "toolbar", label = "Project modes", nav = "horizontal", gap = 4, table.unpack(modes)}},
+		not inline and navigation or false,
 		ui.separator{key = "mode_line"},
 		cur == "sessions" and strip(p, st, compact) or false,
 		p.can_app and app_form(p, st, compact) or false,

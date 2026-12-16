@@ -296,7 +296,7 @@ local function mods(p, st)
 			#(m.pending_caps or {}) > 0 and ui.text{key = "caps", "Requests: " .. table.concat(m.pending_caps, ", "), tone = "waiting", wrap = true},
 			(m.last_error or "") ~= "" and ui.text{key = "error", m.last_error, tone = "error", wrap = true},
 			N(ui.row, {key = "actions", gap = 8, wrap = true},
-				(m.status == "pending_approval" or held) and k.button{key = "approve", label = held and "Enable" or "Approve", disabled = p.web, bg = "sel",
+				(m.status == "pending_approval" or held) and k.button{key = "approve", label = held and "Enable" or "Approve", disabled = p.web,
 					on_press = deck.act("mod_approve", {id = m.id, hash = m.hash})},
 				m.status ~= "disabled" and k.button{key = "disable", label = "Disable", on_press = deck.act("mod_disable", {id = m.id})},
 				k.button{key = "revert", label = "Revert", on_press = deck.act("mod_revert", {id = m.id})},
@@ -588,10 +588,10 @@ local function pairing(p)
 	local remaining = p.now and data["until"] and data["until"] - p.now or data.expires_in or 0
 	local expiry = data["until"] and string.format(" · %02d:%02d UTC", data["until"] // 3600 % 24, data["until"] // 60 % 60) or ""
 	return ui.column{key = "pairing", gap = 8,
-		k.button{key = "control:web_pair", label = "Pair a browser", bg = "sel", fg = "accent",
+		k.button{key = "control:web_pair", label = "Pair a browser", intent = "primary",
 			disabled = not p.web_access.listening, on_press = deck.act("web_pair", {})},
-		data.code and remaining > 0 and ui.column{key = "code", bg = "sel", radius = "radius.md", pad = 12, gap = 8,
-			ui.text{key = "title", "ONE-TIME PAIRING CODE", tone = "secondary"},
+		data.code and remaining > 0 and k.card{key = "code",
+			ui.text{key = "title", "One-time pairing code", weight = "medium"},
 			ui.text{key = "pair-code", tostring(data.code), weight = "bold", fg = "accent"},
 			ui.text{key = "address", data.address or "", wrap = true},
 			ui.text{key = "expiry", (p.now and "Expires in " or "Valid for ") .. remaining .. " seconds" .. expiry, tone = "secondary"}} or false,
@@ -719,7 +719,7 @@ local function control(p, st, r)
 	elseif id == "machines" then return machines(p, st)
 	elseif id:match("_plugins$") then return integrations(p, harness, false)
 	elseif id == "claude_mcp" then return integrations(p, harness, true)
-	elseif id == "setup" then return k.button{key = key, label = "Set up…", bg = "sel", on_press = p.web and ui.intent("setup_preview") or native("setup")}
+	elseif id == "setup" then return k.button{key = key, label = "Set up…", on_press = p.web and ui.intent("setup_preview") or native("setup")}
 	elseif id == "shortcuts" and #p.menus > 0 then return k.button{key = key, label = st.hide_keys and "Show shortcuts" or "Hide shortcuts", on_press = ui.intent("keys")}
 	elseif id == "main_folder" and not p.web then
 		local main = p.folders[1]
@@ -820,17 +820,17 @@ local function config_files(p, query, filter)
 			if not group then
 				group = {key = "group:" .. i, gap = 0, pad = {0, 12}, bg = "bg_panel", border = "border", radius = "radius.md", role = "group", label = file.group}
 				groups[file.group] = group
-				kids[#kids + 1] = ui.text{key = "heading:" .. i, file.group:upper(), tone = "secondary", weight = "medium", pad = {12, 0, 2, 0}}
+				kids[#kids + 1] = ui.text{key = "heading:" .. i, file.group, weight = "semibold", wrap = true, pad = {8, 0, 0, 0}}
 				kids[#kids + 1] = group
 			else group[#group + 1] = ui.separator{key = "line:" .. i} end
 			local browse, create = file.op == "folder", file.op == "create"
 			group[#group + 1] = ui.row{key = "file:" .. i, gap = 8, pad = {12, 0}, min_h = 64, align = "center",
 				ui.icon{key = "icon", name = browse and "folder" or "file_doc", fg = "accent"},
 				N(ui.column, {key = "head", gap = 4, w = "grow"},
-					ui.text{key = "name", file.label, weight = "semibold", wrap = true},
+					ui.text{key = "name", file.label, weight = "medium", wrap = true},
 					ui.text{key = "path", file.display_path or file.path, tone = "secondary", wrap = true},
 					(file.detail or "") ~= "" and ui.text{key = "detail", file.detail, tone = "secondary", wrap = true}),
-				k.button{key = "config-" .. file.op, label = browse and "Browse ›" or create and "Create" or "Open →", bg = create and "sel" or "pop", border = "border",
+				k.button{key = "config-" .. file.op, label = browse and "Browse ›" or create and "Create" or "Open →",
 					disabled = not browse and data.needs_session, on_press = files({op = file.op, path = file.path, session = data.session, query = query})}}
 			count = count + 1
 		end
@@ -1161,7 +1161,7 @@ local function dialog(p, st, ctx)
 			if s.group then rail[#rail + 1] = ui.text{key = "group:" .. s.id, s.group, pad = {12, 8, 4, 8}, weight = "medium", tone = "secondary"} end
 			local active = not searching and (parent or sec) == s.id
 			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, icon = s.icon, w = "grow", min_h = compact and 44 or 32, pad = {4, 8}, radius = "radius.md",
-				label = s.name, active = active, bg = active and "sel" or nil, fg = "text",
+				label = s.name, active = active, bg = active and "sel" or nil, fg = active and "accent" or "text", weight = active and "medium" or nil,
 				on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, inventory = p.inventory, preview = s.id == "instructions" and p.preview or nil}),
 				s.id == "harnesses" and p.updates_count > 0 and ui.badge{key = "updates", p.updates_count .. (p.updates_count == 1 and " update" or " updates"), tone = "waiting"} or false,
 				s.id == "harnesses" and ui.tooltip{key = "tip", "Harnesses"} or false}

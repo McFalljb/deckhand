@@ -477,7 +477,8 @@ def scenario(name, theme, mode, platform):
             on = tool["here"]["on"] if w["id"] == 1 else default and (w["id"] != 2 or tool["id"] != "skill:review")
             projects.append(dict(ws=w["id"], label=w["label"], on=on, set="inherit" if on == default else "on" if on else "off", why=""))
         tool["assign"] = dict(all=default, on=sum(r["on"] for r in projects), of=len(projects), projects=projects)
-    v["navigation"] = st
+    # Keep the work strip and Inspector on the fixture's session, not the live scene's.
+    v["desk"] = v["navigation"] = st
     focus, _, target = FOCUS.get(name, "").partition(":")
     st["focus_widget"] = focus
     if target:

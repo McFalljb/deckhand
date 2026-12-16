@@ -107,9 +107,8 @@ panes_fit_terms :: proc() {
 // The rect a terminal tab is sized to (framebuffer px): where the tree placed its surface, else
 // its pane's, else tab_rect.
 term_target_rect :: proc(tab_id: u64) -> [4]f32 {
-	s, tab, _ := find_tab(tab_id)
-	if s == nil || tab == nil || s.id != state.current_session do return tab_rect(tab_id)
-	p := core.pane_of_tab(s, tab_id)
+	// Use the panes ui_bridge_live_panes just placed, not the in-process client's replica.
+	p := core.pane_of_tab(core.cur_view(), tab_id)
 	if p == nil || p.frame.z <= 0 do return tab_rect(tab_id)
 	if p.active == tab_id && p.rect.z > 0 do return p.rect // below its bars (pane_chrome.odin)
 	return p.frame // the pane's surface: the bars there are the shown tab's

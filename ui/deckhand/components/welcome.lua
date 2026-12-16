@@ -15,14 +15,16 @@ local function view(p, compact)
 	end
 	return ui.column{key = "welcome", grow = 1, pad = compact and 8 or 16, align = "center", justify = "center", role = "region",
 		ui.scroll{key = "content", w = "grow", max_w = 520,
-		k.card{key = "card", w = "grow", pad = compact and 12 or 24, gap = 12,
-			ui.row{key = "brand", w = "grow", gap = 8, align = "center",
+		k.card{key = "card", w = "grow", pad = compact and 12 or 24, gap = 16,
+			ui.row{key = "brand", w = "grow", gap = 12, align = "center",
 				ui.icon{key = "icon", name = "deckhand", w = 64, h = 64},
-				k.title{key = "title", label = "Welcome to Deckhand", w = "grow"}},
-			ui.text{key = "subtitle", p.available and "Start a session in a project." or "Add a project folder to start a session.", tone = "secondary", wrap = true},
+				ui.column{key = "intro", w = "grow", gap = 4,
+					k.title{key = "title", label = "Welcome to Deckhand", w = "grow"},
+					ui.text{key = "subtitle", p.available and "Choose a project and an agent to start." or "Add a project folder to start your first session.", tone = "secondary", wrap = true}}},
 			k.toolbar{key = "actions", label = "Start work",
-				k.button{key = p.available and "new" or "folder", label = p.available and "New session" or "Add project…", icon = "plus", intent = "primary",
+				k.button{key = p.available and "new" or "folder", label = p.available and "New session" or "Add project…", icon = "plus", intent = "primary", w = "grow",
 					on_press = deck.act("set_focus", {widget = p.available and "picker:new_session" or "picker:add_project"})}},
+			#recent > 0 and ui.separator{key = "recent_line"} or false,
 			#recent > 0 and ui.column{key = "recent", gap = 4, w = "grow",
 				k.section{key = "heading", label = "Recent work"}, table.unpack(recent)} or false}}}
 end

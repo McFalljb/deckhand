@@ -126,7 +126,8 @@ end
 
 local function kill_switch(p)
 	return k.toolbar{key = "kill", label = "All jobs on " .. p.host,
-		ui.text{key = "state", (p.paused and "All jobs are paused · " or "") .. p.host, tone = "secondary", wrap = true},
+		ui.text{key = "state", (p.paused and "All jobs are paused · " or "") .. p.host, tone = "secondary", w = 210, clip = true,
+			ui.tooltip{key = "tip", p.host}},
 		p.limit_reached and k.status{key = "limit", label = "Spending limit reached", state = "error"} or false,
 		k.button{key = p.paused and "resume" or "pause", label = p.paused and "Resume all jobs" or "Pause all jobs",
 			icon = p.paused and "play" or "pause",

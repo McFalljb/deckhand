@@ -8,7 +8,7 @@ end
 function kit.button(p)
 	named(p)
 	-- A pinned destination keeps its button identity, action and selection.
-	-- Stack the small count under its glyph so seven fit at the rail minimum.
+	-- Stack the count below its glyph so the strip fits at the rail minimum.
 	if p.strip then
 		local count = tonumber(p.desc)
 		p[1] = ui.column{key = "tile", align = "center",

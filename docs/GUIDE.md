@@ -215,7 +215,7 @@ Accounts and Layout. These steps and the agent checks are optional.
 
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or
   **Not installed**. Deckhand finds them by looking where the binary links to; it never runs one
-  to ask. One agent is enough; Settings › **Harnesses & Accounts** has each one's install and
+  to ask. One agent is enough; Settings › **Harnesses** has each one's install and
   update commands and its accounts. Expand an agent to review the exact command. On the
   Mac, **Install** or **Update** runs it in Setup’s terminal. Type answers there or press
   **Control-C** to interrupt it. Setup stays open until the command exits. **Show terminal**
@@ -325,8 +325,8 @@ them current with the todo tool.]`) and shown as a visible one-line entry in the
 With Google's Antigravity CLI installed (`agy` on your `PATH`, or another path set with
 `/antigravity path`; version 1.5.1 or newer, 1.5.25 recommended), a pi tab can use your Antigravity models. Without it, only
 **`/antigravity`** is there: it links to Google's download page for agy and offers to set agy's
-path (Settings › Harnesses & Accounts can also install it for you: **Install agy…**, see
-[Harnesses & Accounts](#harnesses--accounts)); once it is set, the rest turns on in the same tab. Deckhand runs your own agy for each pi session (`agy acp`) and agy does the whole
+path (Settings › Harnesses can also install it for you: **Install agy…**, see
+[Harnesses](#harnesses)); once it is set, the rest turns on in the same tab. Deckhand runs your own agy for each pi session (`agy acp`) and agy does the whole
 turn: its model, its tools, its own instructions. Deckhand never reads or stores your Google
 sign-in; agy keeps it.
 
@@ -1164,14 +1164,14 @@ macOS window:
   then **Update answer**.
 - **Attention:** while the agent works, its status stays working; once it becomes idle with open
   action items still unanswered, the session shows a **?** mark.
-- **Turning it off:** toggle **Action items** (`action-items`) in Settings › Harnesses & Accounts › pi.
+- **Turning it off:** toggle **Action items** (`action-items`) in Settings › Harnesses › pi.
 
 ### Usage
 
 The **USAGE** section at the bottom of the right sidebar (below Todos, Subagents and Background
 shells) shows how much of each coding-agent account's plan limits and recent local token/cost spend
-you have used: one row per Codex account (Settings › Harnesses & Accounts › Codex), once Codex is
-installed; one per Claude Code account (Settings › Harnesses & Accounts › Claude Code: each config folder
+you have used: one row per Codex account (Settings › Harnesses › Codex), once Codex is
+installed; one per Claude Code account (Settings › Harnesses › Claude Code: each config folder
 its own row, even two folders signed in to one account), once Claude Code is installed; and one per
 provider used in pi sessions over the last 30 days — **Antigravity** (per account) and every other
 pi provider (Anthropic, OpenAI, Google, OpenRouter, OpenCode, and custom providers), aggregated
@@ -1244,8 +1244,7 @@ are already included in the account totals.
   it doesn't start your MCP servers. Codex marks this request as experimental: after a Codex
   update a row may say *can't read* until Deckhand follows.
 
-**Claude Code's rows** get their numbers two ways, each with its own switch in Settings › Harnesses &
-Accounts › Claude Code (both on by default; only you can change them):
+**Claude Code's rows** get their numbers two ways, each with its own switch in Settings › Harnesses › Claude Code (both on by default; only you can change them):
 
 - **Show Claude usage (wraps your status line)**: a Claude tab reports its account's 5-hour and
   weekly percent, their reset times and any spend limit each time Claude Code redraws its status
@@ -1733,26 +1732,22 @@ Bedrock, Vertex) need no folder and keep working as before; Deckhand never store
   shell when it is set, else `~/.claude`. It is always there and cannot be removed.
 - Deckhand **finds** others by looking (no file is read) for Claude Code's account file in
   `~/.claude*` folders and in `~/.config/claude*` (or `$XDG_CONFIG_HOME/claude*`).
-- **Add account…** (Settings › Harnesses & Accounts › Claude Code, or the palette: **Add Claude account…**)
+- **Add account → Choose a folder…** (Settings › Harnesses › Claude Code, or the palette: **Add Claude account…**)
   adds any folder, with a folder picker; not your home folder, nor one that holds a project,
   the main folder or the chats folder (Deckhand keeps an account's folder out of the editor and
   Files).
 
-With one account nothing changes: no names on rows. With several, **New session**'s picker lists
-**Claude Code · Name** once per account (the project's last account first, else your default,
-else the last one used), the menus list one **New Claude tab · Name** row per account, and every
-Claude tab starts with its account's folder (`CLAUDE_CONFIG_DIR`, set again after your login
-profile ran; the default gets nothing). In Settings › Harnesses & Accounts, the **Claude Code** card
-lists each account with **Rename…**, **Make default** and **Remove…** (asks for confirmation in the
-confirm bar before dropping it from Deckhand's list; its folder is untouched), then **Add account…** and **Scan again** (look for
-folders again; with one account there is only a quiet **More accounts…** row); each account
-also has its own settings files. Agents may start Claude
-under an account you configured, never a folder of their own.
+With several accounts, **New session** offers a choice. The project’s choice wins, then the
+global default, then the last account used. The menus list **New Claude tab · Name** for
+each account. Deckhand sets `CLAUDE_CONFIG_DIR` after your login profile runs (no extra
+variable for your shell’s account). In Settings › Harnesses › Claude Code, use **…** to
+**Rename**, **Use for new tabs**, **Open its settings files** or **Remove…**. **Find accounts
+again** looks for folders. Agents may use a configured account, never a folder of their own.
 
 #### Antigravity accounts
 
-pi's [Antigravity accounts](#google-antigravity-in-pi-tabs-preview) are listed beside Claude's, in
-Settings › Harnesses & Accounts › **Antigravity**, once agy is installed (or there are several). An
+pi's [Antigravity accounts](#google-antigravity-in-pi-tabs-preview) are listed in
+Settings › Harnesses › **Antigravity**. An
 account is an **agy profile**, the folder agy keeps its sign-in, settings and
 conversations in (`~/.gemini` for agy itself), with its sign-in method. The list is one file Deckhand and pi share,
 `~/Library/Application Support/Deckhand/antigravity/accounts.json`: change it in Settings or with
@@ -1767,23 +1762,22 @@ secret.
   listed, but Deckhand protects it like an agy profile. Names come from the
   folder (`~/.gemini-work` → **Work**). Found folders are used where they are: never copied,
   moved or deleted.
-- **Add account…** (or the palette's **Add Antigravity account…**) adds any folder with a folder
-  picker; not your home folder, nor one that holds a project, the main, chats or data folder, a
+- **Add account** (palette: **Add Antigravity account…**) lets you **Choose a folder…**, **Type a folder path…** or start a **New profile…**.
+  A profile ID uses lowercase letters, digits and hyphens. For a typed path or a new profile,
+  choose a **Sign-in method**: Google account, Gemini Enterprise, Gemini API key or Agent Platform.
+  Gemini Enterprise requires both the **Google Cloud project** and the **Google Cloud location**.
+  Don’t use your home folder or a folder holding a project, main, chats or data folder, a
   Claude Code config folder or a Codex home.
-- Each row shows the sign-in method, whether it is signed in (Deckhand only checks that agy's
-  sign-in file is there; it never reads it), how many models agy listed for it last, and its
-  folder. **Rename…** changes its name in lists (its provider in `/model` keeps its id),
-  **Make default** picks the account pi's `antigravity` tool and the `/antigravity` commands use
-  when you name none, **Remove…** asks for confirmation in the confirm bar before taking it off the
-  list (its folder is untouched and is not found again; add it again to bring it back). **Scan again** looks for profiles again. With one
-  account there is only a quiet **More accounts…** row.
-- **Signing in** is in a pi tab: `/antigravity login <name>` (the row says which). New accounts
-  appear in pi's `/model` after the tab's next start or `/reload`.
+- Each row shows the method, last model count when available, and sign-in evidence. **Rename**
+  changes the display name, not the provider ID. **Use for new tabs** also picks the account used
+  by pi’s `/antigravity` commands when you name none. **Find accounts again** looks for profiles.
+- **Sign in…** shows `/antigravity login <name>`. **Copy** (`agy_login_copy`) copies just that
+  command on the Mac. Run it in a pi tab. The account appears in `/model` after a restart or `/reload`.
 - **The keychain.** agy signs a Google account in to one entry in the macOS keychain that every
   profile shares, unless it is told to keep the sign-in in the profile. One account uses the
   keychain: the default account (unless another one already does), as plain `agy` on this Mac
   does. It signs in and runs there, so a sign-in you already have keeps working after pi or
-  Deckhand restarts. Its row says **signed in through the system keychain (not checked)**. Every
+  Deckhand restarts. Its row says **Uses the Mac keychain**. Every
   other account signs in to its own profile. Deckhand never reads the keychain and never decides
   from a file whether you are signed in: agy is asked each time, and only when agy says there is
   no sign-in are you asked to sign in. agy 1.5.18 falls back to the keychain's sign-in for an
@@ -1806,8 +1800,7 @@ flags. They start when you show them: if Atlas opens such a session first, its C
 wait ("not started") until you do, so your flags never run for an agent.
 
 **Skipping permission prompts by default.** If you want your own Claude tabs to start with
-`--dangerously-skip-permissions`, turn on **Skip permissions in new tabs** in Settings › Harnesses &
-Accounts › Claude Code (⌘,), or use the palette's **Skip permissions in new tabs**. It is off until you turn it on. With
+`--dangerously-skip-permissions`, turn on **Skip permission prompts in new tabs** in Settings › Harnesses › Claude Code (⌘,), or use the palette's **Skip permissions in new tabs**. It is off until you turn it on. With
 it, Claude edits files and runs commands without asking you first, so turn it on only if you
 trust what you run it on; Deckhand asks you to confirm when you turn it on. It applies each time
 you start Claude yourself: a new Claude tab, session or chat, your own resume, a restored tab when
@@ -1840,7 +1833,7 @@ A Codex tab shows only what its start flags allowed (**bypass**, **full access**
 no badge there does not mean Codex asks first, since a mode set inside Codex or in its config is
 not seen. The badge is information, not a lock.
 
-**Default flags.** Settings › Harnesses & Accounts has a **Default flags…** row in each agent's card (in
+**Launch options.** Settings › Harnesses has a **Launch options** row on each agent’s page (in
 the palette: **Default Claude Code flags…**, **Default Codex flags…**, **Default Antigravity flags…**, **Default Copilot flags…**, **Default pi flags…**): one line each, checked by the same rule
 when you save it. They go before a tab's own flags each time you start that agent yourself (for
 Claude Code and Codex: a new tab, session or chat, your resume, a restored tab you show, your
@@ -1943,7 +1936,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   messages, comments or Deckhand's tools), and a bar says how to update; **Restart** the tab after
   updating. A Codex older than 0.157.0 does not start: the tab, and the refusal, say how to update
   for how it was installed (`npm install -g @openai/codex@latest` for npm; Codex's own installer run
-  again for its standalone install), as does Settings › **Harnesses & Accounts**.
+  again for its standalone install), as does Settings › **Harnesses**.
 - **Deckhand's tools**: Codex can show you files in tabs and use your session's browser and app
   tabs, as Claude can with the `deckhand` command (here Deckhand's MCP tools, for that run only).
   Codex asks you before a tool that changes something, if your approval settings say so.
@@ -1955,7 +1948,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   `model_reasoning_effort`, `developer_instructions`, and `[features] shell_tool = false` when shell
   access is excluded; never `sandbox_mode`, `approval_policy`, or `mcp_servers`), and is skipped if
   you pass `-c agents.enabled=false`.
-- **Full access by default**: turn on **Full access in new Codex tabs** in Settings › Harnesses & Accounts
+- **Full access by default**: turn on **Full access in new Codex tabs** in Settings › Harnesses
   › Codex (⌘,) or the palette to start your own Codex tabs with
   `--dangerously-bypass-approvals-and-sandbox`: Codex then edits files and runs commands without
   asking you, outside its sandbox. Deckhand asks you to confirm when you turn it on. It applies when
@@ -1986,13 +1979,12 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   new Codex tabs** is each machine's own setting: the switch on this Mac does not apply to Codex
   tabs started on another machine.
 - **Accounts**: a Codex account is a Codex home (the folder `CODEX_HOME` names). Make the folder
-  yourself, then add it in Settings › Harnesses & Accounts › Codex › **Add account…** (or **More
-  accounts…**, or the palette's **Add Codex account…**); Deckhand never creates or writes into it. Sign in on Codex's own screen in that
+  yourself, then add it in Settings › Harnesses › Codex › **Add account** (or the palette's **Add Codex account…**); Deckhand never creates or writes into it. Sign in on Codex's own screen in that
   account's first tab, or run `CODEX_HOME=<that folder> codex login` in a terminal. With several,
   New session's picker lists **Codex · Name** once per account, the menus **New Codex tab · Name**,
   and tabs and rows show the account's name; each tab runs with its account's `CODEX_HOME` (set
   again after your login profile), its conversations found on disk resume there, and Settings
-  lists each with **Rename…**, **Make default** and **Remove**. Your default account (your shell's
+  lists each with **Rename**, **Use for new tabs** and **Remove…**. Your default account (your shell's
   `CODEX_HOME`, else `~/.codex`) sets nothing. Like `~/.codex`, every account's sign-in, sessions
   and state stay out of the editor and Files (its `config.toml`, `AGENTS.md`, `prompts/`,
   `skills/`, `rules/` are yours). [CODEX.md](CODEX.md) has the details.
@@ -2023,7 +2015,7 @@ default folder, and the tab says so.
   here** in a session's menu, or the palette's **New Antigravity tab** (in the session on screen).
   **New Antigravity tab with flags…** (the tab strip's **+**, a project's menu) asks
   for flags first.
-- **Accounts**: Antigravity tabs share the accounts listed in Settings › Harnesses & Accounts › Antigravity
+- **Accounts**: Antigravity tabs share the accounts listed in Settings › Harnesses › Antigravity
   (`accounts.json`, see [Antigravity accounts](#antigravity-accounts)). With one account there is no
   account UI; with several, the picker and menus list each account and tabs show their account's
   name. Only the keychain account uses the system keychain; every other account runs with file token
@@ -2065,7 +2057,7 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
   **New Copilot tab** in a project's menu, **New Copilot tab here** in a session's menu, or the
   palette's **New Copilot tab** (in the session on screen). **New Copilot tab with flags…** (the
   tab strip's **+**, a project's menu) asks for flags on one line first; **Default
-  Copilot flags…** (Settings › Harnesses & Accounts › Copilot, or the palette) sets defaults for every
+  Copilot flags…** (Settings › Harnesses › Copilot, or the palette) sets defaults for every
   Copilot tab you start.
 - **Session resume**: Deckhand gives each tab its own UUID via `--session-id <uuid>`, records it
   in Copilot history (`copilot_sessions` in `workspace.json`), and resumes the exact session on
@@ -2617,7 +2609,7 @@ leaves the files alone. If a source changes, preview it again.
   on will follow the new **All projects** default. Returning a switch to the library default
   clears that project’s choice, except when overriding a setup template.
 - **From a project:** open **Tools**, or **Project settings → Instructions & tools** below
-  **Session defaults**. Turn a tool on or off here, or choose **Add from library…** to turn
+  **Harnesses**. Turn a tool on or off here, or choose **Add from library…** to turn
   several on together. **… → Use library default** removes this project’s choice. **Where
   else it’s on** shows the other projects. **Library** opens global settings.
 
@@ -2742,51 +2734,63 @@ Jobs; point at a cell for its rule), **Badge the Dock icon** and **Atlas's notif
 (Atlas's macOS notifications while Deckhand is in the background). See
 [Notifications](#notifications).
 
-### Harnesses & Accounts
+### Harnesses
 
-In **Harnesses → Harness overlays**, review the version and commands before choosing
-**Approve** or **Reject**. **Use as template…** makes a separate proposal, like **New overlay…**.
-**Save as new overlay** does not approve the original. Review commands on the named Mac.
+In **Settings → Harnesses**, compare pi, Claude Code, Codex, Antigravity and Copilot.
+Each row shows installation and update status, accounts, instructions and tools where
+available. The sidebar counts updates. **Listed first in New session** is the last harness
+you used, not a global setting. Choose a row to manage that harness. On a phone, tap
+**‹ Harnesses** to go back.
 
-Shared Global instructions, per-harness overrides, unified multi-file skills, and non-destructive native adoption are managed in **Settings → Instructions**, **Settings → Tool library → Crew** and **Settings → Tool library → Skills**.
+- **Accounts.** pi uses `/login` in a pi tab; Copilot signs in inside its own tab. For the
+  other three, **Add account → Choose a folder…** opens the Mac picker. **Type a folder path…**
+  accepts an **Account folder** and **Optional name**. Adding a folder doesn’t sign you in.
+  Use **Sign in…** to start the chosen Claude Code or Codex tab or see the Antigravity steps.
+  **Used for new tabs** marks the global choice, even if another account is named Default.
+  Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**, **Use for
+  new tabs**, **Start a tab with this account**, **Reveal in Finder** or **Remove…**. Save or
+  press Enter to rename; leave the field blank to reset the name. A refusal keeps your edit.
+  Cancel or Esc discards the edit. Removal asks first and leaves the folder in place. Projects
+  using that account must switch first. For Claude Code and Codex, **Open its settings files**
+  shows the account’s files. The pi page also links to its configuration files.
+- **Defaults for new tabs.** Pick a pi model or type a model ID for another harness. Choose
+  **Thinking**, **Reasoning effort** or **Effort**. `set_harness_model` preserves other options.
+  **Launch options → Edit** changes the complete line (`set_harness_flags`). These defaults
+  affect tabs you start, not running tabs. The pi extension switches are the same **On for new
+  pi tabs** switches as in the Tool library. Claude Code has **Skip permission prompts in new
+  tabs**, **Show plan usage in the status line** and **Check plan usage in the background**.
+- **Projects.** Choose **Change** next to a project, or open **Project settings → Harnesses**
+  and choose the harness there. Each choice is independent: account (where supported), model,
+  thinking and launch options (`set_project_harness`). **This project** wins over **Global
+  default**, then **Last used** for accounts. **Harness** means the harness’s own setting or
+  your shell’s account. Project launch options replace the global options, not the model or
+  thinking fields. **Use default** beside a field clears just that choice; beside the row it
+  clears all choices for that harness in that project. **Undo** reverses a saved change.
+  If a chosen account is unavailable, **Choose account…** opens Project settings or **Use
+  default** clears the choice. If settings can’t be read, **Open settings** to investigate, or
+  **Use default for now** on the Mac to retry without changing the saved settings.
+- **Instructions.** **Nothing extra**, **Add to shared** and **Replace shared** change the
+  harness addition (`instructions_set`), not project files. Edit or create the file in place.
+  Expand **What … receives** to see the order, or **Open Instructions** for the full stack.
+- **Tools.** Compare counts globally and in the current project. **Open in Tool library**
+  filters by harness. Plugins and MCP servers listed by a harness aren’t connection tests.
+  **Setup templates** manage tool choices. **Project settings → Instructions & tools** has
+  the same files and switches as Project tools.
+- **Install & updates.** Review the command before **Copy command**, **Install** or **Update**.
+  Setup opens to show a running install. **Check again** refreshes the checklist. **More** also
+  opens the **Setup checklist…**, **Reload all pi tabs**, **Restart all Claude Code tabs…** or
+  **Restart all Codex tabs…**, depending on the harness. **Install rules** lists minimum versions
+  and commands proposed by you or a mod. Review them before **Approve** or **Reject**.
+  **Use as template…** makes a separate proposal, like **New overlay…**. **Save as new overlay**
+  does not approve the original.
 
-In **Settings → Harnesses → Compare defaults**, choose **pi**, **Claude Code**, **Codex**, **Antigravity** or
-**Copilot**. Each column shows the install state or version. The selected harness shows its
-accounts and default, model, thinking level, default flag count and instruction mode. **Default flags**
-opens the harness’s launch options (`set_harness_flags`); saving replaces
-that harness’s line for future sessions. **Nothing extra**, **Add to shared** and **Replace shared** change the harness
-addition (`instructions_set`), not the project file. Active tools compare global and current
-project counts. A server or plugin listed by a harness is not proof of an active connection.
-Use **Tool library** to edit a definition and **Compare projects** to trace overrides.
+A paired browser shows sources and option counts, not private values or paths. Mac-only
+controls name the host. **Rename**, **Remove…**, reload and restart remain available.
+On desktop, **What's applied to this tab** in the location bar compares reported model, saved
+account, flag counts, instruction layers and skills. Current configuration isn’t proof that a
+skill loaded. **Edit flags…** goes straight to the harness’s launch options on the Mac.
 
-For Claude Code, Codex or Antigravity, **Add folder…** opens the Mac folder picker. You can
-also choose **Add account…** to type the **Account folder** path and an **Optional name**, then choose **Add account**.
-The **✓ Default** badge identifies the default, even when a different account is named
-“Default”. Open **…** on an account (or right-click) for **Rename**, **Make default**,
-**Reveal in Finder** and, where allowed, **Remove…**. Removal asks first and leaves the
-folder in place. **Rename** opens only that row. **Save** or Enter commits the name;
-leave it blank to reset it. A rejected name stays in the field with the reason. **Cancel** or
-Esc discards that edit without closing Settings. Adding folders, revealing them and choosing
-the default are available at the named Mac.
-
-The project **Settings** tab labels each value with its source. **New session…** opens the
-launch choices. Use **Default flags** to change model and thinking defaults, **Instructions & tools**
-for the same project files and switches as **Project tools**.
-Changing a **Harness** default affects other projects too. On desktop, use **What's applied to
-this tab** in the location bar to compare the model reported by the session, saved account,
-flag counts, instruction layers and skills. Unknown means no evidence is available. Apply evidence
-and skills describe current configuration, not a historical launch record. A skill listed here
-is not confirmed loaded in this tab. **Edit flags…**
-opens the corresponding default on the Mac. A paired browser shows counts, not private flag values.
-**Edit at your Mac** identifies controls that require the named host.
-
-Each harness card starts with the
-[first run](#the-first-run)'s checklist: the harness (its version and how it was installed, or
-**Not installed**) and, once installed, Deckhand's integration (**Built in**) and the
-recommended items. **Setup checklist…** opens Setup, where you can review the command
-and run it on the Mac. **Check again** looks again.
-
-pi's card also has **Antigravity (through pi)**, and Antigravity's card has **Antigravity tabs**:
+pi's page also has **Antigravity (through pi)**, and Antigravity's page has **Antigravity tabs**:
 whether Google's Antigravity CLI (agy) is there for pi's Antigravity models (see
 [Google Antigravity in pi tabs](#google-antigravity-in-pi-tabs-preview)) and Antigravity tabs (see
 [Antigravity tabs](#antigravity-tabs)).
@@ -3319,7 +3323,7 @@ retry it. Restore write access and retry **Enable** to run that mod again.
 
 ### Harness overlays
 
-Under **Settings › Harnesses & Accounts**, **Harness overlays** lists what mods add to a coding
+Under **Settings › Harnesses**, **Install rules** lists what mods add to a coding
 agent's row: a minimum version, install and update commands (as they run, placeholders filled
 in) and status rules. **Approve** accepts a pending one; **Reject…** and **Remove…** ask first,
 in the row, and neither can be undone.
@@ -3408,7 +3412,7 @@ updated (for example `npm install -g` or `brew upgrade`), a bar says "pi updated
 Restart 2 idle tabs". **Restart** starts each idle tab's pi again on the same session; busy tabs
 restart once idle, with the same warning about background work. **Later** hides it until the
 next version. The same bar says "pi extensions changed" after you turn one of
-[Deckhand's pi extensions](#harnesses--accounts) on or off, or "Deckhand updated" when pi and
+[Deckhand's pi extensions](#harnesses) on or off, or "Deckhand updated" when pi and
 Atlas tabs kept across a Deckhand update run an older Deckhand version's pi integration (Details:
 "on an older Deckhand version"). Before stopping a tab, Deckhand asks its
 pi once more whether it is idle; if not, the tab waits. Atlas is a pi tab like the others: it is reloaded or restarted when idle, its
@@ -3528,7 +3532,7 @@ Manage these in **Settings → Instructions**, **Settings → Tool library → C
 - **Skills:** see [Skills](#skills) for creation, copying, verification, assignment and backups. Trust changed sibling files individually (`skill_trust_assets`) or together (`skills_trust_all`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (**Found in harness files**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Copy into Deckhand…** and, where writable, **Remove…**. Removing a direct symlink removes only the link. Read-only Copilot, `antigravity/profiles/` and symlinked parent directories are never removable.
 
 #### Mods (in Settings)
-Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses & Accounts → Harness overlays** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-memory-and-customizations) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
+Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses → Install rules** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-memory-and-customizations) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
 
 #### Ship's Log (Activity & Audit)
 The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
@@ -4214,7 +4218,7 @@ the best 100 project matches as it searches. Open documents also appear. In an e
 
 On the Mac, type a machine name to connect, log in or remove it. For an online machine, **Open
 web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
-on that machine when supported. **Default flags**,
+on that machine when supported. **Default flags…**,
 **Add a machine** and **Machines settings** jump
 to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
@@ -4433,8 +4437,8 @@ What the browser draws itself:
   paste fails, the browser gets that text to copy instead.
 - In the sidebar, **Connect** an offline machine or **Take back** one in use elsewhere.
   **Fleet** shows machine status with the session count. **Reconnect** restores a disconnected link; **Open** selects the first session on a connected machine.
-  Under **Harnesses**, **Rename**, **Remove…** and **Scan again** work here; **Add account**,
-  Antigravity’s **Create profile** and **Make default** require the Mac.
+  Under **Harnesses**, **Rename**, **Remove…** and **Find accounts again** work here; **Add account**,
+  Antigravity’s **New profile…** and **Use for new tabs** require the Mac.
 - **Instructions** lets you **Preview** the plan and **Edit here →** opens project
   `AGENTS.md` and `CLAUDE.md`. Choose **Create & edit →** for a missing file. If Files
   shows another worktree, switch it to the project checkout first. The shared file and
@@ -5077,7 +5081,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | New Antigravity tab |  | agy in the session on screen, on agy's own sign-in ([Antigravity tabs](#antigravity-tabs)) |
 | New Copilot tab |  | GitHub Copilot CLI in the session on screen, with Deckhand's plugin and MCP server ([Copilot tabs](#copilot-tabs)) |
 | New session with flags…, New Claude tab with flags…, New Codex tab with flags…, New Antigravity tab with flags…, New Copilot tab with flags… |  | open the picker for a single start |
-| Default Claude Code flags…, Default Codex flags…, Default Antigravity flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Harnesses & Accounts; only you, at this Mac) |
+| Default Claude Code flags…, Default Codex flags…, Default Antigravity flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Harnesses; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |

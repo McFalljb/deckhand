@@ -28,6 +28,14 @@ Agreed groups (user, 2026-12-15; the full list with `file:line` is in review art
 | P7 Host folders | Open in IDE… and Recent folders (open), Dry Dock create/duplicate/template/add folder/remove resource | Host file picker and local Dry Dock configuration |
 | P8 Window-only editor commands | Go-to-symbol buffer, multi-cursor, reopen closed tab, detach/attach window, use previous core, restart session holder, native settings-file editors | Exist only in the native window |
 
+**Harnesses (2026-12-15).** The overview and each harness page, including Projects and
+Project settings › Harnesses, are available on web and phone. Account sign-in, adding a
+profile, Use for new tabs, Reveal, configuration files, model/thinking (`set_harness_model`),
+Launch options, project choices (`set_project_harness`), Undo, the switches, instruction mode
+and editor, install/update, Copy command and install-rule review require the named Mac.
+Browsers see sources and option counts, never launch arguments, profile paths or private
+sign-in details. Rename and Remove, restart and reload still work on paired devices.
+
 ## Not an exception
 
 P2: Settings › Tool library, Compare projects, Why is it on?, the ordered instruction preview

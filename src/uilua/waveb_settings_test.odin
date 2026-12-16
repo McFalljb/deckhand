@@ -110,19 +110,23 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 		host_update(&h)
 		waveb_fire(t, &h, p, "section:harnesses")
 		if platform == "macos" {
-			waveb_fire(t, &h, p, "checks:pi")
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "check:pi-subagents/detail")].text), "Needs pi first")
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "detail:agy")].text), "Failed: invalid signature")
+			waveb_fire(t, &h, p, "sub:pi")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "item:pi-subagents/detail")].text), "Needs pi first")
+			waveb_fire(t, &h, p, "copy:pi", "press", "", `"action":"setup_copy"`, `"item":"pi"`)
+			waveb_fire(t, &h, p, "refresh", "press", "", `"action":"setup_refresh"`)
+			waveb_fire(t, &h, p, "header/back")
+			waveb_fire(t, &h, p, "sub:agy")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "item:agy/detail")].text), "Failed: invalid signature")
 			waveb_fire(t, &h, p, "control:agy_status/install", "press", "", `"action":"install_agy"`)
+			waveb_fire(t, &h, p, "header/back")
 			waveb_fire(t, &h, p, "harness-summary/checklist", "press", "", `"action":"setup_sheet"`, `"open":true`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"setup":{"agents":[{"id":"agy","harness":"agy","kind":"harness","state":"missing","detail":"Installing agy: checking"}]}}`))
 			host_update(&h)
-			testing.expect(t, waveb_find(tr, "control:agy_status/install") == 0, "never infer an offer from missing alone")
+			testing.expect(t, waveb_find(tr, "agy/install") == 0, "never infer an offer from missing alone")
 		} else {
 			testing.expect_value(t, waveb_find(tr, "control:agy_status/install"), 0)
-			if p == PROFILE_COMPACT do testing.expect_value(t, waveb_find(tr, "harness-summary/checklist"), 0)
-			else {
+			{
 				waveb_fire(t, &h, p, "harness-summary/checklist")
 				testing.expect(t, len(h.effects) == 0 && waveb_find(tr, "agents/status:pi") != 0, "read-only browser checklist never opens Mac Setup")
 				waveb_fire(t, &h, p, "steps/accounts")
@@ -301,6 +305,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				waveb_fire(t, &h, p, "sub:learning")
 			}
 			section(t, &h, p, "harnesses")
+			page :: proc(t: ^testing.T, h: ^Host, p: u8, id: string) {
+				if waveb_find(&h.profiles[p].tree, "overview") == 0 do waveb_fire(t, h, p, "header/back")
+				waveb_fire(t, h, p, fmt.tprintf("sub:%s", id))
+			}
+			page(t, &h, p, "agy")
 			// An account called Default isn't necessarily the selected account. Only the
 			// invoked row opens, and cancelling a refused edit doesn't close Settings.
 			testing.expect_value(t, waveb_find(tr, "input:account:agy:team"), 0)
@@ -322,12 +331,14 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "deckhand.settings", "toggle")
 			testing.expect(t, len(h.effects) == 0 && waveb_find(tr, "input:account:agy:team") == 0 && waveb_find(tr, "more:agy:team") != 0)
 			for tc in ([][2]string{{"claude", "work"}, {"codex", "work"}, {"agy", "team"}}) {
+				page(t, &h, p, tc[0])
 				id := fmt.tprintf("%s:%s", tc[0], tc[1])
 				pick, reveal := fmt.tprintf("pick:%s", tc[0]), fmt.tprintf("reveal:%s", id)
 				if platform == "web" {
 					waveb_fire(t, &h, p, fmt.tprintf("more:%s", id))
-					for key in ([]string{pick, reveal, fmt.tprintf("default:%s", tc[0] == "claude" ? tc[1] : id)}) do testing.expectf(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, "%s is Mac-only", key)
+					for key in ([]string{"add-account", reveal, fmt.tprintf("default:%s", tc[0] == "claude" ? tc[1] : id)}) do testing.expectf(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, "%s is Mac-only", key)
 				} else {
+					waveb_fire(t, &h, p, "add-account")
 					waveb_fire(t, &h, p, pick, "press", "", `"kind":"native"`, fmt.tprintf(`"action":"%s_account_add"`, tc[0]))
 					waveb_fire(t, &h, p, fmt.tprintf("more:%s", id))
 					waveb_fire(t, &h, p, reveal, "press", "", `"kind":"native"`, `"action":"account_reveal"`, fmt.tprintf(`"harness":%q`, tc[0]), fmt.tprintf(`"account":%q`, tc[1]))
@@ -335,19 +346,18 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				}
 			}
 			if platform == "web" {
-				for key in ([]string{"manual:agy", "profile"}) {
-					i := waveb_find(tr, key)
-					testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s is Mac-only", key)
-				}
+				testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "add-account")].flags, "the entire add menu is Mac-only")
 				testing.expect(t, has(texts_in(tr, "here", "message"), "Add folders, reveal accounts or set defaults at your Mac · Studio"))
 				testing.expect_value(t, waveb_find(tr, "input:agy_dir"), 0)
 				waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
 				waveb_fire(t, &h, p, "more:agy:team")
 				waveb_fire(t, &h, p, "rename:agy:team")
 				waveb_fire(t, &h, p, "save:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"account":"team"`)
+				page(t, &h, p, "codex")
 				waveb_fire(t, &h, p, "more:codex:work")
 				waveb_fire(t, &h, p, "remove:codex:work")
 				waveb_fire(t, &h, p, "confirm:codex:work", "press", "", `"action":"remove_claude_account"`, `"harness":"codex"`)
+				page(t, &h, p, "pi")
 				testing.expect_value(t, waveb_find(tr, "input:pi_default_flags"), 0)
 				section(t, &h, p, "tools")
 				kind(t, &h, p, "subagents")
@@ -356,11 +366,15 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				for key in ([]string{"new-profile", "native-files", "edit:custom", "archive:custom", "file", "shadow"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 				continue
 			}
+			page(t, &h, p, "pi")
+			waveb_fire(t, &h, p, "edit:pi_default_flags")
 			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--verbose"}`)
 			waveb_fire(t, &h, p, "save:pi_default_flags", "press", "", `"action":"set_harness_flags"`, `"harness":"pi"`, `"flags":"--verbose"`)
 			// Restore the saved value before the other profile uses this same Settings instance.
 			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--offline"}`)
+			page(t, &h, p, "claude")
 			waveb_fire(t, &h, p, "scan:claude", "press", "", `"action":"rescan"`)
+			page(t, &h, p, "agy")
 			waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
 			waveb_fire(t, &h, p, "more:agy:default")
 			testing.expect_value(t, waveb_find(tr, "remove:agy:default"), 0)
@@ -368,6 +382,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			for key in ([]string{"scan:codex", "remove:agy:locked"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "default:agy:locked")].flags)
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "title/detail")].text), "Google account · 3 models")
+			waveb_fire(t, &h, p, "add-account")
 			waveb_fire(t, &h, p, "manual:agy")
 			waveb_fire(t, &h, p, "input:agy_dir", "change", `{"value":"/profiles/lab"}`)
 			waveb_fire(t, &h, p, "add:agy/add", "press", "", `"action":"add_antigravity_account"`, `"dir":"/profiles/lab"`)
@@ -381,8 +396,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "remove:agy:team")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm:agy:team", "press", "", `"action":"remove_antigravity_account"`, `"account":"team"`)
+			page(t, &h, p, "claude")
 			waveb_fire(t, &h, p, "more:claude:work")
 			waveb_fire(t, &h, p, "default:work", "press", "", `"action":"set_claude_account_default"`, `"account":"work"`)
+			page(t, &h, p, "codex")
 			waveb_fire(t, &h, p, "more:codex:shell")
 			testing.expect_value(t, waveb_find(tr, "remove:codex:shell"), 0)
 			waveb_fire(t, &h, p, "more:codex:work")
@@ -501,6 +518,9 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "where")
 			check_sharing(t, tr)
+			for key in ([]string{"file", "sharing-projects"}) {
+				testing.expectf(t, .Elide_Middle in tr.nodes[waveb_find(tr, key)].flags, "%s must elide inside Crew detail", key)
+			}
 			if p == PROFILE_COMPACT {
 				waveb_fire(t, &h, p, "where-sheet", "toggle")
 				waveb_fire(t, &h, p, "back-list")
@@ -640,7 +660,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"host":"Studio","items":[{{"id":1,"label":"Other"}},{{"id":2,"label":"Harbor"}}],"selected":1,"recent_folders":[{{"id":4,"label":"Sketch","path":"/host/Sketch"}},{{"id":5,"label":"Archive","path":"/host/Archive","missing":true}}]}}`, platform == "macos")))
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"sessions"}`))
 		assert(host_set_view(&h, "tabs", `{"project_sessions":3,"project_jobs":2,"project_tools":1}`))
-		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","project_account":"Work"}]}`))
+		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","projects":[{"project_id":2,"account":"Work","account_source":"project"}]}]}`))
 		assert(host_set_view(&h, "tools", `{"project":{"id":2,"label":"Harbor"},"catalog":{"items":[{"id":"skill:a","name":"A","kind":"skills","here":{"on":true,"source":"workspace"}},
 			{"id":"subagent:worker","name":"Worker","kind":"subagents"},{"id":"mcp:claude:git","kind":"mcp","name":"git"},{"id":"extension:e","kind":"extensions","name":"E"}]},
 			"instructions":{"plans":[{"harness":"claude","mode":"append","layers":[]}],"project_files":[{"name":"AGENTS.md"},{"name":"CLAUDE.md"}]}}`))
@@ -663,20 +683,18 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		waveb_fire(t, &h, p, "mode:settings", "press", "", `"action":"set_left_tab"`, `"tab":"project_settings"`, `"keep_layout":true`)
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"project_settings"}`))
 		host_update(&h)
-		for key in ([]string{"default_harness", "default_account", "default_flags", "project", "CLAUDE.md", "skills", "subagents", "mcp", "extensions", "environment"}) {
+		for key in ([]string{"default_harness", "values/account", "values/flags", "project", "CLAUDE.md", "skills", "subagents", "mcp", "extensions", "environment"}) {
 			testing.expectf(t, waveb_find(tr, key) != 0, "project setting: %s", key)
 		}
 		account :: proc(tr: ^uiir.Tree) -> string {
-			row := waveb_find(tr, "default_account")
-			for n in tr.nodes do if uiir.str_get(tr, n.key) == "value" && tr.nodes[n.parent].parent == row do return uiir.str_get(tr, n.text)
-			return ""
+			return uiir.str_get(tr, tr.nodes[waveb_find(tr, "account/value")].text)
 		}
 		testing.expect_value(t, account(tr), "Work")
-		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","chosen":"Shell","launch_account":"Last used"}]}`))
+		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","chosen":"Shell","projects":[{"project_id":2,"account":"Last used","account_source":"last_used"}]}]}`))
 		host_update(&h)
 		testing.expect_value(t, account(tr), "Last used")
 		if platform == "web" {
-			assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","account_hidden":true}]}`))
+			assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","projects":[{"project_id":2,"account":"","account_source":"project"}]}]}`))
 			host_update(&h)
 			testing.expect_value(t, account(tr), "Account hidden · set at your Mac")
 		}
@@ -734,7 +752,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 }
 
 @(test)
-settings_matrix_and_applied :: proc(t: ^testing.T) {
+settings_overview_and_applied :: proc(t: ^testing.T) {
 	pkg: Package
 	defer package_destroy(&pkg)
 	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
@@ -747,9 +765,9 @@ settings_matrix_and_applied :: proc(t: ^testing.T) {
 		h.view_rev = 1
 		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
 		assert(host_set_view(&h, "status", `{"focus_widget":"settings","active_tab":7,"current_session":5,"host_name":"Studio","allowed":{"mod_check":true,"restart_without_mods":true}}`))
-		assert(host_set_view(&h, "settings", `{"items":[{"id":"prompt_recall_enabled","label":"Only-when-relevant notes","kind":"switch","section":"atlas","command":"set_prompt_recall","value":true}],"safety":{"atlas_learns":false},"harnesses":[{"id":"pi","name":"pi","installed":true,"version":"2.1","instruction_mode":"append","flag_count":2,"global_tools":{"skills":3},"project_tools":{"skills":1}}]}`))
+		assert(host_set_view(&h, "settings", `{"items":[{"id":"pi_default_flags","section":"agents","label":"Default flags…","command":"set_harness_flags"},{"id":"prompt_recall_enabled","label":"Only-when-relevant notes","kind":"switch","section":"atlas","command":"set_prompt_recall","value":true}],"safety":{"atlas_learns":false},"harnesses":[{"id":"pi","name":"pi","installed":true,"version":"2.1","instruction_mode":"append","flag_count":2,"global_tools":{"skills":3},"project_tools":{"skills":1}}]}`))
 		assert(host_set_view(&h, "window", `{"default_flags":{"pi":"--model PRIVATE --thinking high"},"flag_defaults":{"pi":{"model":"PRIVATE","thinking":"high"}}}`))
-		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"}}`))
+		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"plans":[{"harness":"pi","mode":"append"}]}}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		p :: PROFILE_DESKTOP
 		host_activate(&h, p)
@@ -773,14 +791,14 @@ settings_matrix_and_applied :: proc(t: ^testing.T) {
 		testing.expect(t, .Disabled not_in tr.nodes[waveb_find(tr, "mod-check")].flags && .Disabled in tr.nodes[waveb_find(tr, "restart-mods")].flags)
 		waveb_fire(t, &h, p, "section:harnesses")
 		testing.expect_value(t, waveb_find(tr, "matrix"), 0)
-		waveb_fire(t, &h, p, "compare")
-		for key in ([]string{"matrix", "default_model", "default_thinking", "instruction_mode", "edit:default_flags", "edit:skills"}) do testing.expectf(t, waveb_find(tr, key) != 0, "%s: %s", platform, key)
-		testing.expect(t, has(texts_in(tr, "skills", "value"), "3 global · 1 here"))
+		waveb_fire(t, &h, p, "sub:pi")
+		for key in ([]string{"defaults", "default_model", "default_thinking", "mode:pi", "edit:pi_default_flags", "library"}) do testing.expectf(t, waveb_find(tr, key) != 0, "%s: %s", platform, key)
+		testing.expect(t, has(texts_in(tr, "skills", "value"), "3 global · 1 in Harbor"))
 		testing.expect(t, has(texts_in(tr, "default_model", "value"), "PRIVATE") == (platform == "macos"))
-		mode := waveb_find(tr, "mode:append")
+		mode := waveb_find(tr, "mode:pi/append")
 		testing.expect(t, mode != 0 && .Selected in tr.nodes[mode].flags && (.Disabled in tr.nodes[mode].flags) == (platform == "web"))
-		if platform == "macos" do waveb_fire(t, &h, p, "mode:replace", "press", "", `"action":"instructions_set"`, `"target":"pi"`, `"mode":"replace"`)
-		else do testing.expect(t, has(texts_in(tr, "matrix", "here"), "Edit at your Mac · Studio"))
+		if platform == "macos" do waveb_fire(t, &h, p, "mode:pi/replace", "press", "", `"action":"instructions_set"`, `"target":"pi"`, `"mode":"replace"`)
+		else do testing.expect(t, has(texts_in(tr, "here", "message"), "Change defaults at your Mac · Studio"))
 		h.view_rev += 1
 		assert(host_set_view(&h, "status", `{"active_tab":7,"current_session":5,"host_name":"Studio"}`))
 		assert(host_set_view(&h, "tabs", `{"applied":{"tab":7,"harness":"pi","model":"reported","flag_count":2,"evidence":"stale","instructions":[{"name":"AGENTS.md","source":"project"}],"skills":[{"name":"review","source":"global","runtime":"confirmed_loaded"}]}}`))

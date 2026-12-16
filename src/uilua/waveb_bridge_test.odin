@@ -284,7 +284,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 			host_set_view(&h, "sessions", `{"current":4,"open":[{"id":4,"project":1,"pi_session_id":"s4"}]}`)
 			status(&h, `{}`)
 			testing.expect(t, .Selected in tr.nodes[node(tr, "session:4", side)].flags)
-			host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"pi","installed":true},{"id":"claude","installed":true}]}`)
+			host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"pi","installed":true},{"id":"claude","installed":true,"accounts":["Studio","Work"],"chosen":"Studio","projects":[{"project_id":1,"account":"Work","account_source":"project"}]}]}`)
 			host_set_view(&h, "sessions", `{"current":4,"open":[{"id":4,"project":1,"agent":"claude","pi_session_id":"s4","transcript":true}],"history":[{"id":"old","project_id":1,"harness":"pi"}]}`)
 			status(&h, `{}`)
 			fire(t, &h, p, node(tr, "session:4", side), "context")
@@ -316,6 +316,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 			e = fire(t, &h, p, node(tr, "copy_info", node(tr, "session_menu")))
 			testing.expect(t, strings.contains(e, `"action":"session_info","args":{"pi_session_id":"old","project_id":1,"to":"clipboard"}`), e)
 			fire(t, &h, p, node(tr, "create", node(tr, "deckhand.picker")))
+			testing.expect(t, .Selected in tr.nodes[node(tr, "account:2", node(tr, "deckhand.picker"))].flags, "New session shows the effective project account")
 			e = fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
 			testing.expect(t, strings.contains(e, `"action":"new_claude_session"`) && strings.contains(e, `"harness":"claude"`), e)
 			status(&h, `{}`)
@@ -329,9 +330,9 @@ waveb_bridge :: proc(t: ^testing.T) {
 			host_set_view(&h, "window", `{"request":{"id":"claude_status_settings","serial":11}}`)
 			host_set_view(&h, "settings", `{"items":[{"id":"pi_status","section":"agents","label":"pi","card":"pi","kind":"status"},{"id":"claude_status","section":"agents","label":"Claude Code","card":"Claude Code","kind":"status"}]}`)
 			status(&h, `{"focus_widget":"settings"}`)
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "breadcrumb")].text), "Settings / Harnesses")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "breadcrumb")].text), "Settings / Claude Code")
 			claude, pi := node(tr, "setting:claude_status"), node(tr, "setting:pi_status")
-			testing.expect(t, claude > 0 && claude < pi, "the silent hook's harness is first")
+			testing.expect(t, claude > 0 && pi == 0, "the silent hook opens its own harness")
 		}
 	}
 }

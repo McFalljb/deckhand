@@ -709,6 +709,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/dry_dock.odin", "dry_dock_resources_parse", "jg.unmarshal_string", "", ""}, // a command's resources: objects the command parser already read (a socket line, socket_line_max)
 		{"src/core/tool_catalog.odin", "catalog_load", "jg.unmarshal_string", "", ""}, // <data_dir>/tool-catalog.json (json_store_load size-capped)
 		{"src/core/tool_catalog.odin", "instruction_evidence_load", "jg.unmarshal_string", "", ""}, // <data_dir>/instruction-plans/evidence.json (json_store_load size-capped)
+		{"src/core/harness_project.odin", "project_harness_load", "jg.unmarshal_string", "", ""}, // <data_dir>/project-harnesses.json (w08_read: regular file, no symlinks, MEMORY_WRITE_FILE_MAX)
 		{"src/core/setup_templates.odin", "templates_load", "jg.unmarshal_string", "", ""}, // <data_dir>/setup-templates.json (json_store_load size-capped)
 		{"src/core/mod_exec.odin", "mod_exec_env", "jg.parse_string", "", ""}, // mod_exec's env: an object the command parser already read (a socket line, socket_line_max)
 		{"src/core/harness_overlay.odin", "overlay_store_load_locked", "jg.parse_string", "", ""}, // <data_dir>/harness-overlays.json (0600, HARNESS_OVERLAYS_MAX_BYTES)

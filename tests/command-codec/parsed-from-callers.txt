@@ -709,6 +709,7 @@ Pi_Tab_Status.tab_id
 Pi_Wait_Idle.tab_id
 Pi_Wait_Idle.timeout_ms
 Projects_Forget_Missing.cwds
+Prompt_Create.from
 Prompt_Create.harness
 Prompt_Create.name
 Prompt_Create.project_id

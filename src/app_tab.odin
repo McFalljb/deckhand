@@ -234,6 +234,9 @@ app_restore_stopped :: proc() {
 		for t in s.tabs {
 			at, ok := t.kind.(core.App_Tab)
 			if !ok || t.machine != 0 || core.id_machine(t.id) != 0 || app_of(t.id) != nil do continue
+			// A crashed window may not have disconnected its child. Retire that
+			// connection before any call or Restart can target the retained tab.
+			app_sock_forget(t.id)
 			// The record doesn't retain who launched it. Count restarts against the agent limit.
 			app_register(t.id, s.id, t.title, true)
 			if at.app_status != .Exited do append(&stopped, t.id)

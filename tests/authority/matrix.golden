@@ -472,6 +472,7 @@ catalog_set_activations                      user          Y  Y   Y   .   .     
 prompt_create                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_harness_model                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_project_harness                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+reset_project_harnesses                      user_here     Y  .   .   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: memory_cross_project false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script

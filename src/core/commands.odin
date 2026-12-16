@@ -1021,6 +1021,7 @@ Command :: union {
 	Prompt_Create,
 	Set_Harness_Model,
 	Set_Project_Harness,
+	Reset_Project_Harnesses,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1147,8 +1148,8 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	confirmation_consumed = 0
 	defer confirmation_consumed = outer_consumed
 	// the gate: a job run's connection, not for jobs nor after its run (jobs_control.odin); then who may
-	why := job_caller_refusal(caller, cmd)
 	private_data: string
+	why := job_caller_refusal(caller, cmd)
 	if why == "" && !caller_may(caller, cmd) do why = "not allowed for this caller"
 	if why == "" && viewport_stale(cmd, caller) do why = "the view changed"
 	when TEST_HOOKS {
@@ -1192,8 +1193,8 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 		}
 	}
 	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
-	return r
 	if private_data != "" do r.data = private_data // launch retry: only in the caller's reply
+	return r
 }
 
 // What follows a command that changed State: what is derived from it, the version, the window
@@ -1302,7 +1303,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
 	#partial switch _ in cmd {
-	case Search_Chats:
+	case Search_Chats, Reset_Project_Harnesses:
 		return caller.kind == .UI && !caller_from_hub(caller)
 	case Open_Workspace, Forget_Workspace:
 		return fs_user_here(caller)
@@ -2204,7 +2205,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Harness_Model:
 		return harness_model_apply(c)
 	case Set_Project_Harness:
-		return project_harness_apply(c)
+		return project_harness_apply(c, caller)
+	case Reset_Project_Harnesses:
+		return project_harness_reset()
 	case Set_Harness_Flags:
 		return harness_flags_apply(c) // harness_flags.odin
 	case Set_Agent_Name:
@@ -3173,6 +3176,9 @@ same_target :: proc(a, b: Command) -> bool {
 		y, ok := b.(Quit)
 		ok = ok && x.stop_sessions == y.stop_sessions
 		return ok
+	case Set_Project_Harness:
+		y, ok := b.(Set_Project_Harness)
+		return ok && x.project_id == y.project_id && x.harness == y.harness && x.field == y.field && x.value == y.value
 	case Set_Claude_Default_Flags:
 		y, ok := b.(Set_Claude_Default_Flags)
 		return ok && x.skip_permissions == y.skip_permissions && x.harness == y.harness

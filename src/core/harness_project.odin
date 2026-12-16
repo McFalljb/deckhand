@@ -8,11 +8,14 @@ import "core:path/filepath"
 import "core:strings"
 import jg "../jsonguard"
 
+Reset_Project_Harnesses :: struct {}
+
 Set_Project_Harness :: struct {
 	project_id: u64,
 	harness:    Harness `cmd:"names=harness,codec=harness_key"`,
 	field:      string,
 	value:      string `cmd:"omit,log=bytes,full"`,
+	confirm:    string `cmd:"omit,red=token"`,
 }
 
 PROJECT_HARNESS_LEDGER :: "setup:project-harnesses"
@@ -46,8 +49,13 @@ project_harness_load :: proc() -> (f: Project_Harness_File, write: W08_Write, er
 	write.before, write.exists, err = w08_read(write.path)
 	f.v = 1
 	if err != "" || !write.exists do return
-	if jg.unmarshal_string(write.before, &f, allocator = context.temp_allocator) != nil || f.v != 1 || len(f.choices) > CATALOG_MAX_WORKSPACES * len(Harness) {
-		return {}, {}, "cannot read project harness settings; file left unchanged"
+	f, err = project_harness_decode(write.before)
+	return
+}
+
+project_harness_decode :: proc(text: string) -> (f: Project_Harness_File, err: string) {
+	if jg.unmarshal_string(text, &f, allocator = context.temp_allocator) != nil || f.v != 1 || len(f.choices) > CATALOG_MAX_WORKSPACES * len(Harness) {
+		return {}, "cannot read project harness settings; file left unchanged"
 	}
 	for x in f.choices {
 		valid := false
@@ -55,7 +63,7 @@ project_harness_load :: proc() -> (f: Project_Harness_File, write: W08_Write, er
 			valid = project_harness_check(h, x) == ""
 			break
 		}
-		if !valid do return {}, {}, "invalid project harness settings; file left unchanged"
+		if !valid do return {}, "invalid project harness settings; file left unchanged"
 	}
 	return
 }
@@ -72,7 +80,40 @@ project_harness_for :: proc(workspace: string, h: Harness, t: ^Term = nil) -> Pr
 	return project_harness_choice(f.choices[:], workspace, h)
 }
 
-project_harness_apply :: proc(c: Set_Project_Harness) -> (Result, bool) {
+project_harness_reset :: proc() -> (Result, bool) {
+	w08_lock()
+	defer w08_unlock()
+	// Preserve the exact old bytes for Undo, even when they cannot be decoded.
+	_, write, err := project_harness_load()
+	if err != "" && !write.exists do return fail(err), false
+	if !write.exists do return {ok = true, data = `{"change_id":0}`}, false
+	return project_harness_save(write, {v = 1}, "reset project harness settings")
+}
+
+project_harness_warning :: proc(h: Harness, flags: string) -> string {
+	args, _ := flags_split(flags) // already validated
+	for a, i in args {
+		name, eq, value := strings.partition(a, "=")
+		switch h {
+		case .Claude:
+			if name == "--dangerously-skip-permissions" do return CLAUDE_SKIP_CONFIRM
+			if name == "--permission-mode" {
+				if eq == "" && i+1 < len(args) do value = args[i+1]
+				if value == "bypassPermissions" do return CLAUDE_SKIP_CONFIRM
+			}
+		case .Codex:
+			if name == "--dangerously-bypass-approvals-and-sandbox" do return CODEX_FULL_ACCESS_CONFIRM
+		case .Copilot:
+			if name == "--yolo" || strings.has_prefix(name, "--allow-all") do return "Save project options that let Copilot run commands and edit files without asking you first?"
+		case .Agy:
+			if name == "--dangerously-skip-permissions" && value != "false" do return "Save project options that let Antigravity run commands and edit files without asking you first?"
+		case .Pi: // no bypass switch on pi's allowlist
+		}
+	}
+	return ""
+}
+
+project_harness_apply :: proc(c: Set_Project_Harness, caller: Caller) -> (Result, bool) {
 	ws, why := catalog_workspace_key(c.project_id)
 	if why != "" do return fail(why), false
 	if ws == "" || find_project(c.project_id).group != .Projects do return fail("choose a project on this Mac"), false
@@ -103,6 +144,12 @@ project_harness_apply :: proc(c: Set_Project_Harness) -> (Result, bool) {
 	case: return fail("choose account, model, thinking, flags or all"), false
 	}
 	if e := project_harness_check(c.harness, x); e != "" do return fail(e), false
+	if c.field == "flags" {
+		if warning := project_harness_warning(c.harness, x.flags); warning != "" {
+			r, proceed, changed := confirm_gate(c, .Settings_Write, caller, c.confirm, warning, force_ask = true)
+			if !proceed do return r, changed
+		}
+	}
 	if x.account == "" && x.model == "" && x.thinking == "" && x.flags == "" {
 		if index < 0 do return {ok = true, data = `{"change_id":0}`}, false
 		ordered_remove(&f.choices, index)
@@ -113,9 +160,14 @@ project_harness_apply :: proc(c: Set_Project_Harness) -> (Result, bool) {
 		if f.choices == nil do f.choices = make([dynamic]Project_Harness, context.temp_allocator)
 		append(&f.choices, x)
 	}
+	return project_harness_save(write, f, fmt.tprintf("%s · %s", enum_wire_name(c.harness), c.field))
+}
+
+project_harness_save :: proc(before: W08_Write, f: Project_Harness_File, summary: string) -> (Result, bool) {
+	write := before
 	write.after = w08_encode(f)
 	if write.after == "" do return fail("cannot save project harness settings"), false
-	cid, cerr := w08_commit({write}, "user", "project harness settings", fmt.tprintf("%s · %s", enum_wire_name(c.harness), c.field))
+	cid, cerr := w08_commit({write}, "user", "project harness settings", summary)
 	if cerr != "" do return fail(cerr), false
 	return {ok = true, data = fmt.tprintf(`{{"change_id":%d}}`, cid)}, cid != 0
 }

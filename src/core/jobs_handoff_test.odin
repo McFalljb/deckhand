@@ -542,7 +542,7 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	defer ledger_reset()
 	ui := Caller{kind = .UI}
 	project := run_command(Add_Project{cwd = repo}, ui).created_id
-	for c in ([]Set_Project_Harness{{project, .Pi, "model", "project-model"}, {project, .Pi, "thinking", "high"}}) {
+	for c in ([]Set_Project_Harness{{project, .Pi, "model", "project-model", ""}, {project, .Pi, "thinking", "high", ""}}) {
 		r := run_command(c, ui)
 		testing.expect(t, r.ok, r.error)
 	}

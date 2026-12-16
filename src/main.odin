@@ -1303,6 +1303,7 @@ confirm_pending :: proc(token: string) {
 		case core.Changes_Discard: cmd = core.Changes_Discard{tab_id = c.tab_id, path = c.path, status = c.status, second = c.second, confirm = token}
 		case core.Markdown_Follow: cmd = core.Markdown_Follow{tab_id = c.tab_id, url = c.url, confirm = token}
 		case core.Set_Claude_Default_Flags: cmd = core.Set_Claude_Default_Flags{skip_permissions = c.skip_permissions, harness = c.harness, confirm = token}
+		case core.Set_Project_Harness: cmd = core.Set_Project_Harness{project_id = c.project_id, harness = c.harness, field = c.field, value = c.value, confirm = token}
 		case core.Machine_Remove: cmd = core.Machine_Remove{no = c.no, confirm = token}
 		case core.Remove_Claude_Account: cmd = core.Remove_Claude_Account{account = c.account, harness = c.harness, confirm = token}
 		case core.Remove_Antigravity_Account: cmd = core.Remove_Antigravity_Account{account = c.account, confirm = token}

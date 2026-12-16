@@ -1843,7 +1843,13 @@ Restart; for pi: a new session), and a default the tab's own flags name too is l
 `--model opus` on a tab beats a default `--model sonnet`. Like **Skip permissions in new tabs**
 they are never stored with a tab and never reach a tab Atlas, a script, a pi tab or an app starts.
 Only you, at this Mac, can change them: not an agent, a script, another machine or a paired
-browser.
+browser. When you save project options that skip permission prompts, Deckhand asks you to
+confirm. Cancelling leaves your project options unchanged.
+
+If Deckhand can’t read your project harness settings, **Reset project harness settings**
+(`reset_project_harnesses`) on the Mac clears the overrides for **all** projects, not the global
+defaults. **Undo** restores the previous file, including any errors. To keep working without
+resetting, **Use default for now** retries just that start with its original folder and flags.
 
 **Without Claude Code.** If only pi is installed, **New session…** preselects pi and **New chat**
 in **New…** starts pi directly. The Claude-only menu rows (**New Claude tab**) are not shown.

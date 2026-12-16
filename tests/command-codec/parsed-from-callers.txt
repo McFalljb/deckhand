@@ -852,6 +852,7 @@ Set_Pinned.index
 Set_Pinned.pi_session_id
 Set_Pinned.pinned
 Set_Pinned.project_id
+Set_Project_Harness.confirm
 Set_Project_Harness.field
 Set_Project_Harness.harness
 Set_Project_Harness.project_id

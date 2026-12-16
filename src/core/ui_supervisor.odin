@@ -608,7 +608,7 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	ui_sup.cp.atlas = ui_sup.atlas
 	ui_cp_apply_settings(&ui_sup.cp, ui_sup.settings)
 	// in memory: as they are now
-	ui_sup.cp.undo_change, ui_sup.cp.undo_area = ui_control_plane_undo.change_id, ui_control_plane_undo.area
+	ui_sup.cp.undo_change, ui_sup.cp.undo_area, ui_sup.cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
 	return &ui_sup.cp
 }
 

@@ -552,7 +552,7 @@ dry_dock_in_the_workspaces_view :: proc(t: ^testing.T) {
 	defer ledger_reset()
 	tk_env(t, "DECKHAND_CMD", `printf '%s\n' "$@" > dock-argv`)
 	tk_env(t, "SHELL", "/bin/sh")
-	testing.expect(t, dd_run(t, Set_Project_Harness{project, .Pi, "model", "dock-model"}).ok)
+	testing.expect(t, dd_run(t, Set_Project_Harness{project, .Pi, "model", "dock-model", ""}).ok)
 	started := dd_run(t, New_Chat{project_id = project})
 	if testing.expect(t, started.ok, started.error) {
 		testing.expect(t, tk_wait_exited(find_session(started.created_id).tabs[0].id))

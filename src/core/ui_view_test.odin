@@ -761,7 +761,7 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"customization"}`})
 	testing.expect(t, ui_control_plane_undo == {}, "a fix brief clears the Inbox's undo")
 	// another area's Undo (Tools, Templates) is not the Inbox's to clear
-	ui_control_plane_undo = {12, "tools"}
+	ui_control_plane_undo = {12, 0, "tools"}
 	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"customization"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 12 && ui_control_plane_undo.area == "tools", "the Tools' undo stays")
 	// which part the supervisor reads again: Atlas's commands Atlas's lists, the jobs' none (every
@@ -773,7 +773,7 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		{Proposal_Dismiss{id = "p"}, {.Atlas}}, {Memory_Rebuild{}, {.Atlas}}, {Job_Run_Now{}, {}}, {Job_Owner_Reassign{}, {}},
 		{Catalog_Set_Activation{}, {.Stores}}, {Grant_Pause{}, {.Stores}}, {Ledger_Undo{}, {.Stores, .Atlas}}, {Mod_Approve{id = "m"}, {.Stores, .Atlas}},
 		{Proposal_Approve{id = "p"}, {.Stores, .Atlas}},
-		{Instructions_Set{}, {.Stores}}, {Set_Harness_Flags{}, {.Stores}}, {Set_Harness_Model{}, {.Stores}}, {Set_Project_Harness{}, {.Stores}}, {Mod_Check{}, {.Atlas}},
+		{Instructions_Set{}, {.Stores}}, {Set_Harness_Flags{}, {.Stores}}, {Set_Harness_Model{}, {.Stores}}, {Set_Project_Harness{}, {.Stores}}, {Reset_Project_Harnesses{}, {.Stores}}, {Mod_Check{}, {.Atlas}},
 	}
 	before_query := ui_control_plane_rev
 	ui_control_plane_note(Mod_Check{}, {ok = true}, .Control)

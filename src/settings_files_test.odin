@@ -803,3 +803,33 @@ settings_files_json_and_save_contract :: proc(t: ^testing.T) {
 	ed_insert(ep, "x")
 	testing.expect(t, !core.run_command(core.Save_File{ep.tab_id}, ui).ok, "project .pi/settings.json checked")
 }
+
+@(test)
+settings_project_options_confirmation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, project := sf_setup(t)
+	data := core.tk_dir(t, "project-options")
+	core.w08_reset(data)
+	defer core.w08_reset()
+	core.ledger_reset(data)
+	defer core.ledger_reset()
+	path := fmt.tprintf("%s/project-harnesses.json", data)
+	cmd := core.Set_Project_Harness{project_id = state.selected_project, harness = .Claude, field = "flags", value = "--verbose --permission-mode bypassPermissions"}
+	for cancel in ([]bool{true, false}) {
+		r := core.run_command(cmd, ui)
+		if !testing.expect(t, r.error == "needs_confirmation" && !os.exists(path), r.error) do return
+		if cancel {
+			testing.expect(t, core.run_command(core.Cancel_Confirmation{token = r.confirm_token}, ui).ok && !os.exists(path))
+			continue
+		}
+		// The Mac window confirms the command it got from its core, not the redacted log copy.
+		replica: core.State
+		testing.expect_value(t, core.replica_apply(&replica, core.state_full_json(&core.state), context.temp_allocator), "")
+		if !testing.expect(t, len(replica.pending_confirmations) == 1) do return
+		p := replica.pending_confirmations[0]
+		testing.expect(t, p.command.(core.Set_Project_Harness) == cmd)
+		confirm_pending(p.token)
+		core.inbox_drain()
+		testing.expect(t, len(state.pending_confirmations) == 0 && core.project_harness_for(project, .Claude).flags == cmd.value)
+	}
+}

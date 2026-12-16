@@ -594,7 +594,9 @@ frame :: proc "c" () {
 	// the display link: the screen's maximum while an app or page on screen is live, else at most
 	// 120 (frames.odin)
 	platform_display_link_cap(display_link_cap(app_frames_live() || browser_frames_live()))
+	desk_flush()
 	if !app.redraw do return // nothing changed: keep the last frame on screen
+	draw_at := desk_stamp()
 	app.last_draw = time.tick_now()
 	// moved to a display with another scale, set_theme picked another look,
 	// set_text_size another size or set_terminal_text_size the terminals'
@@ -634,6 +636,7 @@ frame :: proc "c" () {
 
 	editors_frame_begin() // an editor takes hits only where this frame draws it (editor_view.odin)
 	annot_frame_begin() // and comment badges where this frame draws them (browser_annotate.odin)
+	paint_at := desk_stamp()
 	draw_begin(w, h)
 	// the tree's layers, each pane's tab (pages and apps too) at its surface's place, then the
 	// host's protected layers above them (surface_registry.odin paint_layers)
@@ -650,6 +653,12 @@ frame :: proc "c" () {
 	sgl.draw()
 	sg.end_pass()
 	sg.commit()
+	desk_measure(.Paint, paint_at)
+	desk_measure(.Frame, draw_at)
+	if desk_input.at != {} {
+		desk_measure(.InputToCommit, desk_input)
+		desk_input = {}
+	}
 	app_frames_committed() // slots this frame stopped showing go back once its GPU work is done
 	browser_frames_committed() // the same for browser tabs
 	app.redraw = font_frame_done() || md_texture_redraw // atlas changed or a Markdown texture needs alt text
@@ -717,7 +726,12 @@ event_os :: proc "c" (e: ^sapp.Event) {
 	}
 	if e.type == .MOUSE_SCROLL && !core.autotest_active do scroll_info_begin()
 	defer if e.type == .MOUSE_SCROLL do scroll_info_end()
+	// First key or click that requests a frame, through the next GPU submission.
+	measure := desk_input.at == {} && (e.type == .KEY_DOWN || e.type == .MOUSE_UP)
+	start: Desk_Stamp
+	if measure do start = desk_stamp()
 	event(e)
+	if measure && app.redraw do desk_input = start
 }
 
 // The overlays the Lua root shows on a focus (ui/deckhand/root.lua OVERLAYS, Settings): Esc the

@@ -7,6 +7,7 @@ import "core:testing"
 import "core:time"
 
 import "core"
+import "uilua"
 
 // window.log: stamped lines, redacted as job notes are, rotated past its cap into window.log.1.
 @(test)
@@ -34,6 +35,31 @@ window_log_redacts_and_rotates :: proc(t: ^testing.T) {
 		mode := st.mode & {.Read_Group, .Write_Group, .Read_Other, .Write_Other}
 		testing.expectf(t, mode == {}, "private: %v", st.mode)
 	}
+}
+
+// A UI failure must be visible offline even if no further frame commits.
+// Keep its category and origin, never the payload or any user's file name.
+@(test)
+window_diagnostics :: proc(t: ^testing.T) {
+	path := fmt.tprintf("%s/diagnostics.log", test_dir("desk-diagnostics"))
+	if !testing.expect(t, core.log_file_open(&desk_log, path)) do return
+	defer core.log_file_close(&desk_log)
+	uilua.diag_observer = desk_lua_issue
+	defer uilua.diag_observer = nil
+	h: uilua.Host
+	uilua.host_init(&h)
+	defer uilua.host_destroy(&h)
+	uilua.host_diag(&h.diags, "deckhand", "deckhand.settings", "deckhand/components/settings.lua", 19, uilua.DIAG_ERROR, "memory limit exceeded: private-input")
+	uilua.host_diag(&h.diags, "user", "private-input", "/private-input.lua", 4, uilua.DIAG_WARN, "private-input")
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(data), "error lua_memory_limit settings.lua:19 deckhand.settings"))
+	testing.expect(t, strings.contains(string(data), "warning ui_diagnostic ui:4 external"))
+	testing.expect(t, !strings.contains(string(data), "private-input"))
+	for _ in 0..<3 do desk_measure(.Layout, desk_stamp())
+	desk_flush(force = true)
+	desk_flush(force = true)
+	data, _ = os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, strings.count(string(data), "perf Layout window_log_test.odin:"), 1)
 }
 
 // A fresh temp folder for these tests (TMPDIR is the test process's own: tmpdir_test.odin).

@@ -107,6 +107,7 @@ run :: proc(c: ^Ctx, args: []string) -> int {
 		c.write_out(c, strings.concatenate({USAGE, "\n"}))
 		return len(args) == 0 ? 2 : 0
 	}
+	if args[0] == "diagnostics" && len(args) == 1 do return diagnostics_report(c)
 	if args[0] == "--skill" {
 		c.write_out(c, MANUAL)
 		return 0

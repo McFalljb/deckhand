@@ -260,6 +260,10 @@ diag_free :: proc(d: Diag) {
 	delete(d.text)
 }
 
+// The window observer gets the original component file, not a path parsed from error text.
+@(thread_local)
+diag_observer: proc(d: ^Diag, file: string)
+
 // Adds a diagnostic (copied). file/line: from Lua's "file:line: …" when the text has one.
 host_diag :: proc(diags: ^[dynamic]Diag, provider, component, file: string, line: u32, level: u8, text: string) {
 	f, l := file, line
@@ -270,6 +274,7 @@ host_diag :: proc(diags: ^[dynamic]Diag, provider, component, file: string, line
 	}
 	a := diags.allocator
 	append(diags, Diag{strings.clone(provider, a), strings.clone(component, a), strings.clone(f, a), strings.clone(text, a), l, level})
+	if diag_observer != nil do diag_observer(&diags[len(diags)-1], file)
 }
 
 // "deckhand/root.lua:12: attempt to …" -> ("deckhand/root.lua", 12).

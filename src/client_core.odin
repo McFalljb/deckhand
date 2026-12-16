@@ -640,6 +640,7 @@ client_outage_reset :: proc() {
 // The link ended (client_core_lost): why, as the window's log and a give-up's alert say it. The
 // first reason of an outage is kept (the later ones are its attempts').
 client_core_lost_why :: proc(why: string) {
+	desk_error("core_link_lost")
 	wlog(why)
 	if client.lost_why == "" do client.lost_why = strings.clone(why, runtime.heap_allocator())
 }
@@ -669,6 +670,7 @@ reconnect_allowed :: proc(since: ^time.Tick, count: ^int, now: time.Tick) -> boo
 // unsaved changes keeps the window open (QUIT_REQUESTED), and ⌘S still saves it (ui_do).
 @(private = "file")
 client_core_give_up :: proc(why: string) {
+	desk_error("core_reconnect_failed")
 	client.gave_up = true
 	if toast.sticky do toast_clear()
 	lost := client.lost_why != "" ? fmt.tprintf(" (first, %s)", client.lost_why) : ""

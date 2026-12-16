@@ -4896,6 +4896,19 @@ whose program exited before it reported its conversation id is not saved. Start 
 `deckhand-core` in the middle of an update can leave the new core running outside the unit until
 it is stopped once. No sessions are lost.
 
+**Why does the window feel slow?** Run `deckhand diagnostics` in a terminal, or use
+`/Applications/Deckhand.app/Contents/MacOS/deckhand-cli diagnostics`. It reads the local Mac’s
+`run/diagnostics.log` and `.1` without connecting to the core. The report ranks window operations
+by worst elapsed time and groups errors and warnings by category, component and source where known.
+`InputToCommit` measures a key or click requesting a redraw until the next GPU submission, not
+physical display time. `Frame` includes `ViewSync` (including `ControlPlane` and `Compose`),
+`Layout` and `Paint`; don’t add overlapping rows. CPU time is for the window thread. RSS and
+bundled Lua memory are observed sizes; `+RSS` and `+Lua` are the largest observed increases
+across a call, not all allocations. Performance totals flush about every ten seconds and on normal
+quit. Issues such as a Lua memory refusal or a lost core link log immediately. The two private
+files are capped at 1 MiB each. Diagnostics never send data off the Mac or record prompts,
+command arguments, document contents or raw error messages.
+
 **Where are the logs?** `commands.log` in the data dir (every command and its result), and
 `run/core.log` and `run/holder.log` (what Deckhand Core and the session holder print).
 `run/window.log` is the window's own: each time its link to the core ended and why, each

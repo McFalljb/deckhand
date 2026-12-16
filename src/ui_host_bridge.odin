@@ -541,7 +541,9 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 				core.changes_ask(local.changes)
 			}
 		} else {
+			started := desk_stamp()
 			local = core.ui_window_view()
+			desk_measure(.ControlPlane, started)
 			core.ui_library_request(&b.library, s, &local, false)
 		}
 		if local.changes != nil {
@@ -641,7 +643,10 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		b.host.on_view_miss = nil
 		b.host.view_miss_ud = nil
 	}
-	return uilua.host_update(&b.host)[b.cfg.profile] || quick_updated
+	compose_at := desk_stamp()
+	updated := uilua.host_update(&b.host)[b.cfg.profile]
+	desk_measure(.Compose, compose_at)
+	return updated || quick_updated
 }
 
 @(private = "file")
@@ -1150,7 +1155,10 @@ ui_bridge_drain :: proc(b: ^UI_Host_Bridge) {
 	for len(b.pending) > 0 {
 		ev := b.pending[0]
 		ordered_remove(&b.pending, 0)
-		ui_bridge_dispatch(b, ev)
+		started := desk_stamp()
+		ok, _ := ui_bridge_dispatch(b, ev)
+		desk_measure(.Dispatch, started)
+		if !ok do desk_error("dispatch_refused")
 		ui_bridge_event_free(&ev, b.pending.allocator)
 	}
 }
@@ -2442,6 +2450,7 @@ ui_bridge_live_start :: proc() {
 	if ui_bridge_live != nil do return
 	context.allocator = runtime.heap_allocator()
 	b := new(UI_Host_Bridge)
+	desk_log_open()
 	ui_bridge_init(b, {ui_dir = core.ui_host_ui_dir_find(), data_dir = core.home_root, mods_of = ui_bridge_live_mods, profile = uilua.PROFILE_DESKTOP})
 	ui_bridge_live = b
 }
@@ -2459,6 +2468,9 @@ ui_bridge_live_mods :: proc() -> []UI_Bridge_Mod {
 
 ui_bridge_live_stop :: proc() {
 	if ui_bridge_live == nil do return
+	desk_flush(force = true)
+	uilua.diag_observer = nil
+	core.log_file_close(&desk_log)
 	ui_bridge_destroy(ui_bridge_live)
 	free(ui_bridge_live)
 	ui_bridge_live = nil
@@ -2473,12 +2485,17 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_bridge_search_step(&b.search)
 	ui_bridge_copies_step(b)
 	point := px(1) * max(1, font_config.ui_pt / 13)
+	started := desk_stamp()
 	resized := uilua.host_set_width(&b.host, int(w / point), int(h / point))
 	if !ui_bridge_sync_views(b, state) && resized {
 		uilua.host_update(&b.host)
 		if ui_bridge_any_stale_used(b) do ui_bridge_sync_views(b, state)
 	}
+	desk_measure(.ViewSync, started)
+	started = desk_stamp()
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
+	desk_measure(.Layout, started)
+	if err != "" do desk_error("layout_failed")
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
 	if id := b.save_after_change; id != 0 {

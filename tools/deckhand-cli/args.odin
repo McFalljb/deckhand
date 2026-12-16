@@ -151,6 +151,7 @@ one_line_json :: proc(s: string) -> string {
 }
 
 USAGE :: `usage: deckhand COMMAND [ARGS]   (run inside a Deckhand Claude tab; deckhand --skill for the manual)
+  diagnostics  (local window performance and issues; works offline)
   tabs | open URL | navigate TAB URL | back|forward|reload|stop TAB
   read TAB [--mode text|outline|html] [--selector S] [--max N]
   screenshot TAB [--rect X,Y,W,H]

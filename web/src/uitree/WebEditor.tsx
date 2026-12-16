@@ -11,6 +11,24 @@ import { DiffView } from "./Surfaces.tsx";
 
 export type EditorLink = DocLink;
 
+// doc.syntax ordinals (src/syntax/syntax.odin). The generated CSS variables
+// are checked against the light and dark Lua palettes by tools/theme.mjs.
+const TOKEN = ["plain", "comment", "keyword", "string", "escape", "number", "constant", "function", "type", "property", "attribute", "tag", "operator", "punctuation", "heading", "link"];
+
+function paint(text: string, start: number, tokens: Uint8Array) {
+  const parts = [];
+  for (let i = 0; i < text.length;) {
+    const kind = tokens[start + i];
+    let end = i + 1;
+    while (end < text.length && tokens[start + end] === kind) end++;
+    const value = text.slice(i, end);
+    const name = `syn-${TOKEN[kind]}`;
+    parts.push(kind ? <span class={name} style={{ color: `var(--${name})` }}>{value}</span> : value);
+    i = end;
+  }
+  return parts;
+}
+
 // Like terminals, address the mounted view itself, not whichever element
 // happened to hold DOM focus before the palette took the keyboard.
 const editors = new Map<string, (id: string, line?: number) => boolean>();
@@ -35,6 +53,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   const bump = () => tick(0);
   const area = useRef<HTMLTextAreaElement>(null);
   const gutter = useRef<HTMLDivElement>(null);
+  const mirror = useRef<HTMLDivElement>(null);
   const findBox = useRef<HTMLInputElement>(null);
   const [find, setFind] = useState<string | null>(null);
   const editor = useRef<HTMLDivElement>(null);
@@ -59,7 +78,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
         queueMicrotask(() => findBox.current?.focus());
       } else if (id === "toggle_wrap") {
         setWrap((old) => !(old ?? narrow));
-      } else if (id === "goto_line" && line && Number.isSafeInteger(line) && line > 0) {
+      } else if ((id === "goto_line" || id === "goto_symbol") && line && Number.isSafeInteger(line) && line > 0) {
         let pos = 0;
         for (let i = 1; i < line; i++) {
           pos = el.value.indexOf("\n", pos) + 1;
@@ -69,7 +88,8 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
         el.setSelectionRange(pos, pos);
         client.select([pos, pos]);
         bump();
-        el.scrollTop = Math.max(0, (line - 1) * 20 - el.clientHeight / 2);
+        const row = mirror.current?.children?.[line - 1] as HTMLElement | undefined;
+        el.scrollTop = Math.max(0, (row?.offsetTop ?? (line - 1) * 20) - el.clientHeight / 2);
       } else return false;
       return true;
     });
@@ -129,6 +149,51 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
 
   const view = client.view;
   const lines = useMemo(() => view.split("\n"), [view]);
+  const syntax = client.syntax;
+  const tokens = syntax?.length && syntax.length === view.length ? syntax : undefined;
+  // Plain off-screen lines preserve scroll geometry without a DOM node per token.
+  const [range, setRange] = useState([0, 128]);
+  const painted = useMemo(() => {
+    if (!wrap && !tokens) return null;
+    let start = 0;
+    return lines.map((text, i) => {
+      const visible = lines.length <= 128 || (i >= range[0] && i < range[1]);
+      const content = tokens && text && visible ? paint(text, start, tokens) : text || " ";
+      start += text.length + 1;
+      return <div key={i}>{wrap && <span class="uit-wrap-number">{i + 1}</span>}{content}</div>;
+    });
+  }, [lines, tokens, wrap, range]);
+  const syncScroll = () => {
+    const el = area.current;
+    if (!el) return;
+    if (gutter.current) gutter.current.scrollTop = el.scrollTop;
+    if (mirror.current) {
+      mirror.current.scrollTop = el.scrollTop;
+      mirror.current.scrollLeft = el.scrollLeft;
+      if (!tokens || lines.length <= 128) return;
+      let first = Math.floor(el.scrollTop / 20);
+      if (wrap) {
+        // A logical line can occupy several visual lines. Find its real top.
+        const rows = mirror.current.children;
+        let lo = 0, hi = rows.length;
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >>> 1;
+          if ((rows[mid] as HTMLElement).offsetTop <= el.scrollTop) lo = mid;
+          else hi = mid;
+        }
+        first = lo;
+      }
+      const last = first + Math.ceil(el.clientHeight / 20);
+      if ((first < range[0] + 16 && range[0] > 0) || last > range[1] - 16) setRange([Math.max(0, first - 64), last + 64]);
+    }
+  };
+  useLayoutEffect(() => {
+    syncScroll();
+    if (!area.current || !tokens || lines.length <= 128) return;
+    const observer = new ResizeObserver(syncScroll);
+    observer.observe(area.current);
+    return () => observer.disconnect();
+  }, [painted]);
   const caret = client.viewSelection[1];
   const line = view.slice(0, caret).split("\n").length;
   const column = Array.from(view.slice(view.lastIndexOf("\n", caret - 1) + 1, caret)).length + 1;
@@ -150,6 +215,10 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   const onKey = (e: KeyboardEvent) => {
     if ((e as any).isComposing) return;
     switch (chord(e)) {
+      case "O":
+        e.preventDefault();
+        if (!e.repeat) void props.link.run({ type: "set_focus", widget: "palette:goto_symbol" });
+        return;
       case "s":
         e.preventDefault();
         void client.save();
@@ -232,38 +301,39 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
         <p class="uit-empty">Opening…</p>
       ) : (
         <div class="uit-editor-body" style={{ "--digits": `${String(lines.length).length}ch` }}>
-          {/* Mirror logical lines at the textarea's exact width so continuation rows
-              don't acquire a number. The actual editable text stays in the textarea. */}
-          {wrap ? <div class="uit-wrap-lines" ref={gutter} aria-hidden="true">
-            {lines.map((text, i) => <div key={i}><span class="uit-wrap-number">{i + 1}</span>{text || " "}</div>)}
-          </div> : <div class="uit-gutter" ref={gutter} aria-hidden="true">
+          {!wrap && <div class="uit-gutter" ref={gutter} aria-hidden="true">
             {lines.map((_, i) => <div key={i} class="uit-ln">{i + 1}</div>)}
           </div>}
-          <textarea
-            ref={area}
-            class="uit-code"
-            spellcheck={false}
-            aria-label={name}
-            readOnly={client.readonly}
-            wrap={wrap ? "soft" : "off"}
-            style={{ whiteSpace: wrap ? "pre-wrap" : "pre" }}
-            onInput={(e) => {
-              const el = e.currentTarget as HTMLTextAreaElement;
-              if (!client.editView(el.value, [el.selectionStart, el.selectionEnd])) el.value = client.view;
-            }}
-            onSelect={(e) => {
-              const el = e.currentTarget as HTMLTextAreaElement;
-              client.select([el.selectionStart, el.selectionEnd]);
-              bump();
-            }}
-            onScroll={(e) => {
-              if (gutter.current) gutter.current.scrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop;
-            }}
-            onBlur={() => client.flushNow()}
-          />
+          <div class="uit-code-stack">
+            {/* Mirror at the textarea's exact width. Only the textarea edits,
+                selects, handles IME and exposes its value to screen readers. */}
+            {painted && <div class={`uit-code-mirror${wrap ? " uit-wrap-lines" : ""}${tokens ? " uit-painted" : ""}`} ref={mirror} aria-hidden="true">
+              {painted}
+            </div>}
+            <textarea
+              ref={area}
+              class="uit-code"
+              spellcheck={false}
+              aria-label={name}
+              readOnly={client.readonly}
+              wrap={wrap ? "soft" : "off"}
+              style={{ whiteSpace: wrap ? "pre-wrap" : "pre" }}
+              onInput={(e) => {
+                const el = e.currentTarget as HTMLTextAreaElement;
+                if (!client.editView(el.value, [el.selectionStart, el.selectionEnd])) el.value = client.view;
+              }}
+              onSelect={(e) => {
+                const el = e.currentTarget as HTMLTextAreaElement;
+                client.select([el.selectionStart, el.selectionEnd]);
+                bump();
+              }}
+              onScroll={syncScroll}
+              onBlur={() => client.flushNow()}
+            />
+          </div>
         </div>
       )}
-      {!client.loading && <div class="uit-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}</div>}
+      {!client.loading && <div class="uit-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{syntax === null && view.length > 0 && " · Large file · colours off"}</div>}
     </div>
   );
 }

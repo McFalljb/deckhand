@@ -871,11 +871,22 @@ waveb_work_web :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "file_ops_box", "file_error")].text), "Already exists")
 	work_event(t, &h, "doc_bar", "outline", "toggle")
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "outline", "goto")].flags)
-	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "outline", "no_symbols")].text), "View symbols at your Mac · Deckhand host — no outline shared.")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "outline", "no_symbols")].text), "No symbols")
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"@abc","outline_symbols":[{"name":"entry","line":1}]}`))
 	host_update(&h)
-	work_event(t, &h, "outline", "goto")
-	testing.expect(t, work_node(tr, "outline", "symbol_query") != 0)
+	work_expect(t, work_event(t, &h, "outline", "goto"), `"widget":"palette:goto_symbol"`)
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"editor"}]}`))
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"files","focus_widget":"palette","focus_target":"goto_symbol"}`))
+	host_update(&h)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tree := &h.profiles[p].tree
+		field := work_node(tree, "deckhand.palette", "query")
+		if !testing.expect(t, field != 0 && tree.nodes[field].events[.Submit] != 0, "Enter jumps to the first symbol") do continue
+		action := tree.actions[tree.nodes[field].events[.Submit]]
+		testing.expect_value(t, uiir.str_get(tree, action.id), "palette_device")
+		args := uiir.str_get(tree, action.args_json)
+		testing.expectf(t, strings.contains(args, `"line":1`) && strings.contains(args, `"tab":7`) && strings.contains(args, `"id":"goto_symbol"`), "%s", args)
+	}
 }
 
 @(test)

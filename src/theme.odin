@@ -627,25 +627,6 @@ MD_CELL_PAD :: 8 // inside table cells
 MD_CHECK :: 13 // task item boxes
 MD_SCROLL_LINE :: 40 // arrow keys and one wheel step
 
-Syntax_Token :: enum u8 {
-	Plain,
-	Comment,
-	Keyword,
-	String,
-	Escape,
-	Number,
-	Constant,
-	Function,
-	Type,
-	Property,
-	Attribute,
-	Tag,
-	Operator,
-	Punctuation,
-	Heading,
-	Link,
-}
-
 Editor_Colors :: struct {
 	syntax:        [Syntax_Token]core.Rgba, // Plain = the text colour
 	line_number:   core.Rgba,

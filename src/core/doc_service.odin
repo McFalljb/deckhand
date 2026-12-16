@@ -125,6 +125,7 @@ Doc :: struct {
 	id:             Doc_Id,
 	key:            Doc_Key,
 	buf:            Text_Buffer,
+	code:           Doc_Syntax, // browser-only presentation cache, never in State
 	rev:            u64,
 	saved_rev:      u64,
 	saved_is_base:  bool, // the text at saved_rev is base's (false after Keep mine: the disk moved on)
@@ -664,6 +665,7 @@ doc_detect_format :: proc(d: ^Doc) {
 // A new attachment, or the caller's existing one for that tab; at most one interactive per client
 // (a newer interactive one takes it over).
 doc_attach :: proc(d: ^Doc, client: Doc_Client, tab_id: u64, interactive: bool, view := Editor_View.File) {
+	if interactive && client.kind == .Web do doc_syntax_reset(d)
 	if interactive do for &a in d.attachments do if a.client.link_serial == client.link_serial do a.interactive = false
 	for &a in d.attachments {
 		if a.client.link_serial == client.link_serial && a.tab_id == tab_id {
@@ -682,6 +684,7 @@ doc_detach :: proc(d: ^Doc, client: Doc_Client, tab_id: u64, discard: bool) -> (
 		a := d.attachments[i]
 		if a.client.link_serial == client.link_serial && (tab_id == 0 || a.tab_id == tab_id) do ordered_remove(&d.attachments, i)
 	}
+	if client.kind == .Web && !doc_syntax_attached(d, client.link_serial) do doc_syntax_reset(d)
 	if len(d.attachments) > 0 do return false
 	if doc_dirty(d) && !discard {
 		doc_journal_flush(d, true)
@@ -693,6 +696,7 @@ doc_detach :: proc(d: ^Doc, client: Doc_Client, tab_id: u64, discard: bool) -> (
 }
 
 doc_free :: proc(d: ^Doc) {
+	doc_syntax_reset(d)
 	for x, i in docs_live do if x == d {ordered_remove(&docs_live, i); break}
 	tb_destroy(&d.buf)
 	for b in d.history do doc_ops_free(b.ops)
@@ -709,6 +713,7 @@ doc_free :: proc(d: ^Doc) {
 
 // Every document closed (tests; the core's end).
 doc_service_reset :: proc() {
+	doc_syntax_tick(nil, shutdown = true)
 	for len(docs_live) > 0 do doc_free(docs_live[len(docs_live) - 1])
 	delete(docs_live)
 	docs_live = nil
@@ -894,6 +899,7 @@ doc_compare_text :: proc(d: ^Doc, against: string) -> (text: string, err: string
 // The core's periodic work: attached documents' disk checks (every EDITOR_POLL) and the journal's
 // idle flushes. True: a document changed (rows to sync).
 doc_service_tick :: proc() -> bool {
+	doc_syntax_tick(docs_live[:])
 	if len(docs_live) == 0 do return false
 	changed := false
 	now := time.tick_now()

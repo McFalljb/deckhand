@@ -19,6 +19,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "core"
+import "syntax"
 import clay "../build/clay-odin"
 
 @(private = "file")
@@ -741,9 +742,9 @@ review_big_files_are_plain_text :: proc(t: ^testing.T) {
 	e := open(t, write(dir, "huge.c", strings.to_string(b)))
 	testing.expect(t, e.sx.lang == nil, "over the limit: plain text")
 	// a parse that runs out of time falls back to plain text
-	old := syntax_budget
-	syntax_budget = 1 * time.Microsecond
-	defer syntax_budget = old
+	old := syntax.syntax_budget
+	syntax.syntax_budget = 1 * time.Microsecond
+	defer syntax.syntax_budget = old
 	f := open(t, write(dir, "slow.c", strings.to_string(b)[:SYNTAX_MAX_BYTES / 2]))
 	scratch: [dynamic]u8
 	defer delete(scratch)

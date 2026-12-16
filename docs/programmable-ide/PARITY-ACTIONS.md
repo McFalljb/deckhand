@@ -342,7 +342,7 @@ How to read the columns:
 | `term_prev_prompt` | Menu Edit; ⇧⌘↑; palette | Menu Edit (`menubar.odin:102`); ⇧⌘↑; palette · `actions.odin:856`; native terminal find bar (`term_search.odin`) | OK | — |  |
 | `term_next_prompt` | Menu Edit; ⇧⌘↓; palette | Menu Edit (`menubar.odin:103`); ⇧⌘↓; palette · `actions.odin:859`; native terminal find bar (`term_search.odin`) | OK | — |  |
 | `goto_line` | Menu Edit; ⌘L; palette | Menu Edit (`menubar.odin:104`); ⌘L; palette · `actions.odin:883`; palette `:` (`palette.lua:55`); native goto bar | OK | — |  |
-| `goto_symbol` | Menu Edit; ⇧⌘O; palette | Menu Edit (`menubar.odin:105`); ⇧⌘O; palette · `actions.odin:865`; IDE Outline "Go to symbol…" (`ide.lua:299`); native outline popup (`editor_view.odin:1434`); palette `@` (`palette.lua:47-57`) | OK | — |  |
+| `goto_symbol` | Menu Edit; ⇧⌘O; palette | Menu Edit (`menubar.odin:105`); ⇧⌘O; palette · `actions.odin:865`; IDE Outline "Go to symbol…" (`ide.lua`); native outline popup (`editor_view.odin:1434`); shared `@` palette (`palette.lua`); web and phone jump in `WebEditor.tsx` from Document Service symbols | OK | — |  |
 | `select_next_occurrence` | palette | palette · `actions.odin:893` | OK | — |  |
 | `select_all_occurrences` | Menu Edit; ⇧⌘L; palette | Menu Edit (`menubar.odin:94`); ⇧⌘L; palette · `actions.odin:901` | OK | — |  |
 | `add_cursor_above` | palette | palette · `actions.odin:909` | OK | — |  |

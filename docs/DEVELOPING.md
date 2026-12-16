@@ -59,14 +59,15 @@ On its first run `build.sh` also compiles the sokol C libraries, Clay (from the 
 `vendor/clay/clay.h` into `build/clay-odin/`, next to a copy of the submodule's Odin bindings), the
 CoreText text backend and stb_truetype. `src/` imports `build/clay-odin`, so `odin test src` and
 the editor's Odin tooling need one `./build.sh` first. (The submodule's prebuilt macOS `clay.a`
-targets macOS 15, so it is not used.) The core's two C libraries are compiled from `vendor/` into
+targets macOS 15, so it is not used.) The core's C libraries are compiled from `vendor/` into
 `build/`: zstd's decoder (it reads Codex's compressed rollouts) by `scripts/build-zstd.sh` from
 `vendor/zstd/zstddeclib.c` (zstd's own single-file decoder, generated from a release:
 `vendor/zstd/VERSION`) into `build/zstd/libzstddec.a`, which `src/zstd` links; and SQLite (to read
 Antigravity's conversation list, read only) by `scripts/build-sqlite.sh` from the amalgamation in
 `vendor/sqlite/` (`vendor/sqlite/VERSION`) into `build/sqlite/libsqlite3.a`, which `src/sqlite`
 links (never the system's libsqlite3; its only way to open a file is read only and immutable).
-`build.sh` and `tests/unit.py` run both, and so must anything that runs `odin build` or `odin
+`scripts/build-tree-sitter.sh` builds `build/ts.a` from `vendor/tree-sitter/` on macOS and Linux.
+`build.sh` and `tests/unit.py` run these scripts, and so must anything that runs `odin build` or `odin
 test` on `src/core`, `src/coremain` or `src` by hand (`odin check` does not need them).
 
 Odin has no incremental builds, so every `./build.sh` compiles everything again. The compiles
@@ -815,6 +816,10 @@ core/changes.odin, diff_view.odin  changes and their diff tabs
 core/settings_files.odin  Settings' files and rows: agents' settings files by an allowlist
 core/settings_registry.odin  every setting: its section, card, label, action and command
 ../ui/deckhand/components/settings.lua  Settings (⌘,): sections, search, cards
+syntax/             shared Tree-sitter queries, tokens and document symbols (build/ts.a).
+                    Borrowed UTF-8 snapshots or piece-table reads + incremental edits: native
+                    keeps zero-copy parsing, and a headless core needs no attached window.
+                    Imports neither core nor window; the Document Service owns access and revisions.
 editor*.odin, core/editor*_core.odin  editor tabs
 markdown*.odin      the Markdown parser and preview
 browser*.odin, core/browser*.odin  browser tabs (BROWSER.md); app_tab.odin, frames.odin app tabs (ENGINE-BRIDGE.md)

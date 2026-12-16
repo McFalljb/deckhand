@@ -1,6 +1,6 @@
 #!/bin/sh
 # macOS vendored C/Obj-C libraries compiled into static archives and cached via
-# scripts/cache-archive.sh: Sokol (Metal), Clay, Tree-sitter + grammars, and stb_truetype.
+# scripts/cache-archive.sh: Sokol (Metal), Clay, and stb_truetype.
 # Kept separate from build.sh so unrelated build/test edits do not invalidate the vendor cache.
 # Usage: scripts/build-vendor.sh   (from anywhere, on macOS)
 set -eu
@@ -56,36 +56,6 @@ if [ ! -f build/clay-odin/clay.odin ] || [ $CLAY_BIND/clay.odin -nt build/clay-o
   fi
   mv build/clay-odin/clay.odin.tmp build/clay-odin/clay.odin
 fi
-
-# Tree-sitter and the editor's grammars (vendor/tree-sitter, src/editor_syntax.odin).
-TS=vendor/tree-sitter
-build_ts() {
-  archive=$1 objs=$2
-  ts_cc() { clang -c -O2 -w "$@"; }
-  ts_wait() {
-    status=0
-    for pid in $pids; do wait "$pid" || status=1; done
-    pids= n_jobs=0
-    return "$status"
-  }
-  ts_start() {
-    ts_cc "$@" &
-    pids="$pids $!"; n_jobs=$((n_jobs + 1))
-    if [ "$n_jobs" -ge "$ts_jobs" ]; then ts_wait; fi
-  }
-  ts_jobs=6
-  if [ "$(sysctl -n hw.logicalcpu)" -lt 6 ]; then ts_jobs=3; fi
-  pids= n_jobs=0
-  ts_start -I"$TS/lib/include" -I"$TS/lib/src" "$TS/lib/src/lib.c" -o "$objs/lib.o"
-  for g in "$TS"/grammars/*/; do
-    n=$(basename "$g"); [ "$n" = common ] && continue
-    ts_start -I"$g/src" "$g/src/parser.c" -o "$objs/$n-parser.o"
-    if [ -f "$g/src/scanner.c" ]; then ts_start -I"$g/src" "$g/src/scanner.c" -o "$objs/$n-scanner.o"; fi
-  done
-  ts_wait
-  ar rcs "$archive" "$objs"/*.o
-}
-cached_archive build/ts.a clang build_ts scripts/cache-archive.sh scripts/build-vendor.sh "@tree:$TS"
 
 # stb_truetype (the text backend on other OSes; src/text_stb.odin).
 STB=$(odin root)/vendor/stb/src

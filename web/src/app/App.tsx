@@ -80,7 +80,7 @@ function Root() {
           const scale = Math.max(1, parseFloat(getComputedStyle(document.documentElement).fontSize) / 16);
           return { w: Math.floor(window.innerWidth / scale), h: Math.floor(window.innerHeight / scale), scale: window.devicePixelRatio || 1 };
         },
-        paletteDevice(id, tab, doc) {
+        paletteDevice(id, tab, doc, line) {
           switch (id) {
             case "inspect_ui": return setOverlayState((o) => ({ ...o, inspect: !o.inspect }));
             case "text_reset": return setTermFont(0);
@@ -94,6 +94,9 @@ function Root() {
             case "term_prev_prompt":
             case "term_next_prompt":
               if (!termFor(tab)?.jumpPrompt(id === "term_prev_prompt")) toast("No shell prompt in that direction");
+              return;
+            case "goto_symbol":
+              if (!editorPalette(id, tab, doc, line)) toast("Symbol not available");
               return;
             case "goto_line": {
               const line = window.prompt("Go to line");

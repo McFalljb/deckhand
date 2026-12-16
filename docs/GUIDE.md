@@ -4413,9 +4413,12 @@ What the browser draws itself:
   **Changes** as a unified diff. Select a file or use **j/k** to move between files. For a
   partly staged file switch **Staged**/**Unstaged** to compare its hunks. **Open** opens
   the file at the first hunk. Each device keeps its own selection. Large diffs show a bounded
-  preview. You can stage and commit here; a failed commit keeps your message. The Outline picker
-  needs symbols from the Mac editor. Without them, **Go to symbol…** says
-  “Symbols open in the Mac window for now”. **Refresh files** updates the browser’s tree.
+  preview. You can stage and commit here; a failed commit keeps your message.
+  **Refresh files** updates the browser’s tree. The browser and phone use the same syntax colours
+  and symbols as the Mac, even with its window closed. Choose **Outline → Go to symbol…**
+  (⇧⌘O or Ctrl+Shift+O), or start a Quick switch search with `@`. Type part of a name, then
+  press Enter or tap a result to jump to its line. **Large file · colours off** means the editor
+  is showing plain text; browser highlighting is limited to 512 KiB of source or colour data.
   Browser, app and image tabs show at the Mac.
 - **Worktrees** lets you open a checkout in Files or start a **New session** there.
   In **Changes**, select another checkout to review it without switching the Files tree.

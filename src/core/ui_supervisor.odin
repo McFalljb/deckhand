@@ -474,6 +474,9 @@ ui_supervisor_views :: proc() {
 	if ui_sup.sent_version == state.version && ui_sup.sent_centre == pane_centre && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
 	scope := Ui_View_Scope{cache = &ui_sup.views, web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
 	view := ui_supervisor_cp()^
+	if t := active_tab(); t != nil && t.machine == 0 && tab_kind_name(t.kind) == "editor" && files_workspace(&state) == "" {
+		view.outline = doc_syntax_outline(t.id)
+	}
 	ui_library_request(&ui_sup.library, &state, &view, true)
 	root := ui_web_files_root()
 	if key := ui_view_hash(root); key != viewer.explorer_hash do viewer.explorer_hash, viewer.explorer_page = key, 0

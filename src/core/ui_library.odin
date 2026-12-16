@@ -89,7 +89,7 @@ ui_library_wanted :: proc(s: ^State) -> bool {
 	focus := ui_focus_widget(s.focus_widget)
 	if focus == "picker" || focus == "palette" {
 		switch s.focus_widget {
-		case "palette:open_file", "picker:new", "picker:new_chat", "picker:open_folder",
+		case "palette:open_file", "palette:goto_symbol", "picker:new", "picker:new_chat", "picker:open_folder",
 		     "picker:new_session", "picker:choose", "picker:new_session_flags":
 			return false
 		}

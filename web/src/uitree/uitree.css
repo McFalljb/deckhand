@@ -452,8 +452,13 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-editor .uit-btn:disabled { opacity: 1; background: var(--uit-c-rail); border-color: var(--uit-c-line); color: var(--ui-text_disabled, var(--uit-c-muted)); }
 .uit-editor-body { position: relative; flex: 1; display: flex; min-height: 0; font: 13px/20px var(--uit-mono); }
 .uit-editor-status { padding: 4px 10px; border-top: 1px solid var(--uit-c-line); color: var(--uit-c-muted); text-align: right; font-size: .71875rem; }
+.uit-code-stack { display: flex; flex: 1; position: relative; min-width: 0; }
+.uit-code-mirror { position: absolute; inset: 0; pointer-events: none; user-select: none; visibility: hidden; tab-size: 4; white-space: pre; overflow: auto; padding: 6px 8px; }
+.uit-code-mirror.uit-painted { visibility: visible; color: var(--syn-plain); }
+.uit-painted + .uit-code { position: relative; color: transparent; caret-color: var(--syn-plain); }
+.uit-painted + .uit-code::selection { color: var(--syn-plain); background: var(--uit-c-sel); }
 .uit-wrap-lines, .uit-code[wrap="soft"] { padding: 6px 8px 6px calc(22px + var(--digits)); overflow-y: scroll; }
-.uit-wrap-lines { position: absolute; inset: 0; pointer-events: none; user-select: none; visibility: hidden; tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.uit-wrap-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
 .uit-wrap-number { position: absolute; visibility: visible; left: 6px; width: var(--digits); color: var(--uit-c-muted); text-align: right; }
 .uit-gutter { flex: none; overflow: hidden; padding: 6px 8px 6px 6px; color: var(--uit-c-muted); text-align: right; user-select: none; background: var(--uit-c-rail); border-right: 1px solid var(--uit-c-line); }
 .uit-ln { height: 20px; }

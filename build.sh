@@ -132,7 +132,9 @@ scripts/build-zstd.sh
 scripts/build-sqlite.sh
 # Lua 5.4.7 (vendor/lua/*.c) for `deckhand do` (src/lua_sandbox), for MACOS_MIN: build/lua/liblua.a
 scripts/build-lua.sh
-# macOS vendored static archives (Sokol, Clay, Tree-sitter, stb_truetype), cached separately from build.sh
+# Tree-sitter and the editor grammars, also linked by the headless core
+scripts/build-tree-sitter.sh
+# macOS vendored static archives (Sokol, Clay, stb_truetype), cached separately from build.sh
 scripts/build-vendor.sh
 
 # The native archives below: each rebuilt when its sources change, all at once (each one's rule in

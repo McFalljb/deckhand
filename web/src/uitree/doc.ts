@@ -320,6 +320,7 @@ export class DocClient {
   docId = 0;
   rev = 0; // the last revision the core confirmed (snap, patch or our ack)
   savedRev = 0; // -1: an earlier one, not known (the core said dirty)
+  private code?: { rev: number; tokens: Uint8Array | null };
   confirmed = ""; // the text at rev
   sent: string | null = null; // confirmed + our batch in flight
   pending: DocOp[] | null = null; // that batch, against confirmed
@@ -360,6 +361,7 @@ export class DocClient {
       link.onJson("doc.snap", (m) => this.onSnap(m)),
       link.onJson("doc.patch", (m) => this.onPatch(m)),
       link.onJson("doc.ack", (m) => this.onAck(m)),
+      link.onJson("doc.syntax", (m) => this.onSyntax(m)),
     );
   }
 
@@ -376,6 +378,42 @@ export class DocClient {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     for (const off of this.offs) off();
     this.offs = [];
+  }
+
+  // Document presentation is optional. Keep the last delivered base even while
+  // typing; never paint its positions over a different revision or IME text.
+  get syntax(): Uint8Array | null | undefined {
+    if (this.composing || this.sent !== null || this.local !== this.confirmed || this.code?.rev !== this.rev) return;
+    return this.code.tokens;
+  }
+
+  private onSyntax(m: any): void {
+    if (!this.interactive || !this.docId || m.doc_id !== this.docId || !Number.isSafeInteger(m.rev) || m.rev < this.rev || m.rev < (this.code?.rev ?? 0)) return;
+    if (m.off === true) {
+      this.code = { rev: m.rev, tokens: null };
+    } else {
+      const limit = 512 << 10; // DOC_SYNTAX_MAX
+      const base = m.base === undefined ? new Uint8Array() : this.code?.rev === m.base ? this.code?.tokens : null;
+      const at = m.at ?? 0, del = m.del ?? 0;
+      if (!base || !Array.isArray(m.runs) || !Number.isSafeInteger(at) || !Number.isSafeInteger(del) || at < 0 || del < 0 || at + del > base.length) return;
+      let size = base.length - del;
+      for (const run of m.runs) {
+        if (!Number.isSafeInteger(run) || run < 16 || run > (limit << 4) + 15) return;
+        size += run >>> 4;
+        if (size > limit) return;
+      }
+      const tokens = new Uint8Array(size);
+      tokens.set(base.subarray(0, at));
+      let pos = at;
+      for (const run of m.runs) {
+        const next = pos + (run >>> 4);
+        tokens.fill(run & 15, pos, next);
+        pos = next;
+      }
+      tokens.set(base.subarray(at + del), pos);
+      this.code = { rev: m.rev, tokens };
+    }
+    this.changed();
   }
 
   get dirty(): boolean {
@@ -496,6 +534,7 @@ export class DocClient {
     const sameDoc = !!this.docId && Number(d.doc_id ?? d.doc) === this.docId;
     this.docId = Number(d.doc_id ?? d.doc) || this.docId;
     if (serialOf(d.link_serial) !== null) this.serial = serialOf(d.link_serial)!;
+    this.code = undefined;
     this.counts.snaps++;
     const wasLoading = this.loading;
     let base = this.confirmed;
@@ -622,6 +661,7 @@ export class DocClient {
     if (on && !this.composing) this.domView = this.view;
     if (!on) this.domView = null;
     this.composing = on;
+    this.changed();
     if (!on) this.scheduleFlush();
   }
 

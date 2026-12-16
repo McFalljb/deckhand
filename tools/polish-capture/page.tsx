@@ -56,6 +56,11 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     },
     sendFrame() {},
     async run(cmd) {
+      // Recorded doc.syntax for fixtures.py's cart.ts from the core worker.
+      if (cmd.type === 'doc_open' && cmd.tab_id === 7 && screen === 'ide-editor') {
+        const runs = [98,16,66,16,29,16,72,29,16,120,16,29,16,66,16,147,29,32,849,16,98,16,130,16,167,29,144,120,29,128,72,29,16,29,48,82,112,28,128,29,73,29,48,34,16,29,28,96,44,96,29,89,29,105,16,60,16,21,29,16,29,80,98,96,29,48,29,48,98,96,29,16,29,16];
+        requestAnimationFrame(() => handlers.get('doc.syntax')?.({doc_id: 8, rev: 2, runs}));
+      }
       if (cmd.type === 'doc_open') return {ok: true, data: {doc_id: cmd.tab_id + 1, rev: 2, dirty: !screen.startsWith('ide-'), text: cmd.tab_id === 11 ? markdown : code}};
       return {ok: false, error: 'cart.ts changed on disk. Reopen the file to see the latest revision.'};
     },
@@ -98,6 +103,10 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
       await frame();
       const box = brand.getBoundingClientRect();
       if (box.top < 0 || box.bottom > innerHeight || !brand.closest('.uit-k-scroll').clientHeight) throw new Error('Welcome is unreachable');
+    }
+    if (screen === 'ide-editor' && innerWidth > innerHeight) {
+      document.querySelector('.uit-code').scrollIntoView({block: 'center'});
+      await frame();
     }
     if (screen === 'navigator') await click('Sessions');
     if (screen === 'session-tools') await click('Session tools');
@@ -176,6 +185,15 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
   if (screen === 'tools' && innerWidth >= 1440) {
     const count = document.querySelector('button [data-uit-key="columns"] .uit-k-text');
     check(count && getComputedStyle(count).fontVariantNumeric === 'tabular-nums', 'workspace digits not tabular');
+  }
+  if (screen === 'ide-editor') {
+    const fn = document.querySelector('.syn-function');
+    check(fn?.textContent === 'resumeCart' && getComputedStyle(fn).color !== getComputedStyle(fn.parentElement).color, 'expected syntax colours');
+    const area = document.querySelector('.uit-code');
+    const box = area.getBoundingClientRect(), ink = document.querySelector('.syn-keyword').getBoundingClientRect();
+    const style = getComputedStyle(area);
+    check(Math.abs(ink.left - box.left - parseFloat(style.paddingLeft)) < 1 && Math.abs(ink.top - box.top - parseFloat(style.paddingTop)) < 5,
+      'syntax and editable text origins differ');
   }
   if (screen === 'ide-split') {
     const code = document.querySelector('.uit-code');

@@ -26,7 +26,7 @@ Agreed groups (user, 2026-12-15; the full list with `file:line` is in review art
 | P5 Machines and web access | Machine Update/Log in/Open page/Remove/Add, SSH and web-access switches, listen address, Pair a browser, Revoke, Copy a control token | Credentials and remote access |
 | P6 OS integration | Notifications grid, Dock badge, Atlas notifications, Reveal in Finder (IDE, docks), Open in default browser, take over/hand back a browser tab, popups, downloads folder, update checks, Claude usage background check | macOS notifications, Finder and WebKit on the host |
 | P7 Host folders | Open in IDE… and Recent folders (open), Dry Dock create/duplicate/template/add folder/remove resource | Host file picker and local Dry Dock configuration |
-| P8 Window-only editor commands | Go-to-symbol buffer, multi-cursor, reopen closed tab, detach/attach window, use previous core, restart session holder, native settings-file editors | Exist only in the native window |
+| P8 Window-only editor commands | Multi-cursor, reopen closed tab, detach/attach window, use previous core, restart session holder, native settings-file editors | Exist only in the native window |
 
 ## Not an exception
 

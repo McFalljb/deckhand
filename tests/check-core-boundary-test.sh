@@ -17,6 +17,7 @@ import "core:fmt"
 import "core:sys/posix"
 import gh "../ghostty"
 import "../zstd"
+import "../syntax"
 import jg "../jsonguard"
 import "../holderwire"
 import "../uiir"
@@ -56,6 +57,8 @@ for p in jsonguard trust corewire updatesig; do
 done
 printf 'package holderwire\n\nimport "core:fmt"\nimport jg "../jsonguard"\n' > "$T/src/holderwire/clean.odin"
 printf 'package uiir\n\nimport "base:runtime"\nimport "core:fmt"\nimport jg "../jsonguard"\n' > "$T/src/uiir/clean.odin"
+mkdir -p "$T/src/syntax"
+printf 'package syntax\n\nforeign import tslib "../../build/ts.a"\n' > "$T/src/syntax/clean.odin"
 mkdir -p "$T/src/uilua"
 printf 'package uilua\n\nimport "core:fmt"\nimport "../uiir"\nimport jg "../jsonguard"\nimport lua "../lua_sandbox"\n' > "$T/src/uilua/clean.odin"
 "$CHECK" "$T" >/dev/null || { echo "check-core-boundary-test: a clean tree failed"; "$CHECK" "$T"; exit 1; }
@@ -71,6 +74,10 @@ plant() { # folder, what, line
   fi
   mv "$T/src/$1/clean.odin.bak" "$T/src/$1/clean.odin"
 }
+plant syntax "the core" 'import "../core"'
+plant syntax "the window" 'import "../"'
+plant syntax "a shim" 'foreign import dhframes "../../build/dh_frames.a"'
+plant core "a direct Tree-sitter link" 'foreign import tslib "../../build/ts.a"'
 plant core "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
 plant core "Clay" 'import clay "../../build/clay-odin"'
 plant core "the window package" 'import "../"'

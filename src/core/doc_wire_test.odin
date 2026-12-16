@@ -10,6 +10,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:thread"
 import cw "../corewire"
 
 @(private = "file")
@@ -250,4 +251,79 @@ doc_wire_tab_views_one_document :: proc(t: ^testing.T) {
 doc_find_path :: proc(path: string) -> u64 {
 	if d := doc_by_key({path = fs_real(path)}); d != nil do return u64(d.id)
 	return 0
+}
+
+// Only an attached browser gets the current revision's colours and outline.
+// The browser's own edits (no doc.patch echo) still produce a compact splice.
+@(test)
+doc_wire_browser_code :: proc(t: ^testing.T) {
+	when TEST_HOOKS {
+		dir, a := dw_env(t)
+		context.allocator = a
+		path := strings.concatenate({dir, "/code.py"}, context.temp_allocator)
+		tk_write(path, "# 😀\r\ndef hello():\r\n    return 1\r\n")
+		fds: [2]posix.FD
+		if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK) do return
+		core_side, peer: cw.Sock_Transport
+		cw.sock_open(&core_side, fds[0])
+		cw.sock_open(&peer, fds[1])
+		defer {cw.sock_destroy(&core_side); cw.sock_destroy(&peer)}
+		fake := Window_Link{web = true, web_device = "dev-a", sock = &core_side}
+		prev := window_link_swap_for_test(&fake)
+		viewport_switch(web_device_key(fake.web_device))
+		defer {
+			_ = window_link_swap_for_test(prev)
+			viewport_switch(web_device_key(window_link_web_device()))
+		}
+		web := Caller{kind = .UI, web = true, web_device = web_device_key(fake.web_device)}
+		r := run_command(Doc_Open{path = path, tab_id = 7, attach = true, interactive = true}, web)
+		opened, ok := doc_open_reply_parse(r.data)
+		if !testing.expect(t, ok) do return
+		read :: proc(peer: ^cw.Sock_Transport) -> string {
+			for {
+				f, err := cw.sock_recv(peer, context.temp_allocator)
+				if err != .None do return ""
+				if strings.contains(string(f.payload), `"doc.syntax"`) do return string(f.payload)
+			}
+		}
+		finish :: proc() {
+			doc_service_tick()
+			if doc_syntax_job != nil do thread.join(doc_syntax_job.worker)
+			doc_service_tick()
+		}
+		finish()
+		frame := read(&peer)
+		testing.expect(t, strings.contains(frame, `"rev":0`) && strings.contains(frame, `"runs":[65,16,50,`) && !strings.contains(frame, dir), frame)
+		outline := doc_syntax_outline(7)
+		testing.expect(t, len(outline) == 1 && outline[0].name == "hello" && outline[0].line == 2)
+		testing.expect(t, dw_edit(opened.doc_id, 0, {at = 12, del = 5, ins = "world"}, web).ok)
+		testing.expect_value(t, len(doc_syntax_outline(7)), 0)
+		finish()
+		frame = read(&peer)
+		testing.expect(t, strings.contains(frame, `"rev":1`) && strings.contains(frame, `"base":0`) && strings.contains(frame, `"runs":[]`), frame)
+		outline = doc_syntax_outline(7)
+		testing.expect(t, len(outline) == 1 && outline[0].name == "world")
+		testing.expect(t, dw_edit(opened.doc_id, 1, {at = 0, ins = "# stale\n"}, web).ok)
+		doc_service_tick()
+		testing.expect(t, dw_edit(opened.doc_id, 2, {at = 0, ins = "# newest\n"}, web).ok)
+		finish()
+		finish()
+		testing.expect(t, strings.contains(read(&peer), `"rev":3`) && read(&peer) == "")
+		// Oversize documents never enter the parser. A new open resets the base.
+		big := strings.repeat("#", DOC_SYNTAX_MAX + 1, context.temp_allocator)
+		testing.expect(t, dw_edit(opened.doc_id, 3, {at = 0, ins = big}, web).ok)
+		finish()
+		frame = read(&peer)
+		testing.expect(t, strings.contains(frame, `"off":true`) && len(frame) < 128, frame)
+		testing.expect(t, dw_edit(opened.doc_id, 4, {at = 0, del = len(big)}, web).ok)
+		finish()
+		frame = read(&peer)
+		testing.expect(t, strings.contains(frame, `"runs":[`) && !strings.contains(frame, `"base":`), frame)
+		testing.expect_value(t, len(doc_syntax_outline(7)), 1)
+		clear(&state.projects)
+		testing.expect_value(t, len(doc_syntax_outline(7)), 0)
+		testing.expect(t, dw_edit(opened.doc_id, 5, {at = 0, ins = "# hidden\n"}, Caller{kind = .Internal}).ok)
+		finish()
+		testing.expect_value(t, read(&peer), "")
+	}
 }

@@ -107,8 +107,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   Drag its divider to set your preferred maximum width.
   When space is tight, **New…** and **Atlas** show just their icons. On the Mac, look for
   **Search** (⌘K) in **Bridge actions** (the **…** button) beside the window controls.
-  **Crew** shows progress, with **Ⅱ** to interrupt or a red **×** to stop when supported.
-  Hover for the action and its scope. Direct subagents through the parent session,
+  **Crew** colors each card by status: blue for Working, green for Done and amber for Waiting.
+  Use the card’s **…** for details and available controls. Direct subagents through the parent session,
   not the Inspector. On a paired desktop browser or phone, tap **Confirm** in the bar when
   an action needs confirmation.
   In Claude Code and Antigravity, **Open transcript** opens the available transcript in a tab.
@@ -294,17 +294,16 @@ level, context usage (`42k/200k` or raw tokens when no limit is known), and curr
 running. Cards are ordered waiting/attention first, then running/queued/paused, then finished
 (newest first within each group), capped at 24 cards plus `+N more` for additional cards;
 completed runs stay for 5 minutes and other ended runs for 10 minutes. At this Mac (never from a
-paired browser or another machine, and disabled in read-only or child sessions), use the eye button when available to
+paired browser or another machine, and disabled in read-only or child sessions), use **… → Open** when available to
 open the child's output file inside its run folder (falling back to its transcript or session file
 inside pi's sessions directory, or — while running before output files exist — a live-refreshing
 transcript peek snapshot via `pi-subagents`; a child whose session is saved outside pi's sessions
-directory cannot be opened from its card) in a tab, or use the chevron to collapse or expand a workflow. Use the parent session to steer, reply to, resume or re-run a
+directory cannot be opened from its card) in a tab. Use **…** on the workflow to collapse or expand it. Use the parent session to steer, reply to, resume or re-run a
 subagent. The Inspector keeps task summaries to one line until you open the details.
 Depending on the run, you can **Open Diff** for a writer’s worktree, collapse or expand a
 workflow group, **Interrupt** (pauses a running single-step
 native pi child), **Stop run** (stops a queued or paused single run, a single-card workflow, or an
-external CLI run), or **Stop whole run** (the **×** on the workflow header stops the entire run,
-not one step). Runners that don’t support stopping, such as external jobs, show no stop action.
+external CLI run), or **Stop whole run** (in the workflow’s **…** menu, not an individual step’s). Runners that don’t support stopping, such as external jobs, show no stop action.
 Destructive control actions always ask in
 Deckhand's confirmation bar (`Run “<action>” on “<card>” (Subagents, <session>)?`) before
 anything is sent; if the run finishes or its state changes while the bar is up, Confirm sends

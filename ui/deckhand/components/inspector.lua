@@ -53,6 +53,8 @@ end
 -- Crew is for monitoring and stopping runs. The parent session directs the work.
 local CREW_ICON = {open = "eye", ["open-diff"] = "branch", ["toggle-group"] = "chevron_down",
 	stop = "close", ["stop-run"] = "close", interrupt = "pause", kill = "close"}
+local CREW_BG = {working = "selected", success = "dock_bg", waiting = "editor.find_match"}
+local CREW_EDGE = {working = "running", success = "done", waiting = "waiting", error = "error"}
 local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 	local acts, replies, seen = {}, {}, {}
 	local allowed = p.panel_actions
@@ -62,6 +64,12 @@ local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 	local indent = r.indent or 0
 	local draft = false
 	local rk = tostring(a.tab) .. ":" .. panel.id .. ":" .. rkey
+	local menu_open = member and st.crew_menu == rk
+	local has_menu = brief
+	local details = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active})
+	if menu_open and brief then
+		acts[1] = k.menu_item{key = "details", label = "View details", icon = "info", on_press = details}
+	end
 	for j, x in ipairs(r.actions or {}) do
 		local key = unique_key(seen, x.id, j)
 		local args = {tab_id = a.tab, panel = panel.id, row = r.id, action = x.id}
@@ -79,18 +87,19 @@ local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 						on_press = ready and deck.act("panel.action", args) or nil}}
 			end
 		elseif sec ~= "crew" or (CREW_ICON[x.id] and not (parent_stop and x.id == "stop-run")) then
+			has_menu = true
 			local danger = x.id == "stop" or x.id == "stop-run" or x.id == "kill" or x.id == "interrupt"
-			local action = {key = "act:" .. key, label = x.label .. (x.asks and "…" or ""),
-				disabled = not allowed, on_press = allowed and deck.act("panel.action", args) or nil}
-			if member then
+			local action = {key = "act:" .. key, label = x.label .. (x.asks and "…" or ""), disabled = not allowed}
+			if not member then
+				action.intent = danger and "danger" or "secondary"
+				action.on_press = allowed and deck.act("panel.action", args) or nil
+				acts[#acts + 1] = k.button(action)
+			elseif menu_open then
 				action.icon = CREW_ICON[x.id]
 				if x.id == "toggle-group" and x.label:match("^Expand") then action.icon = "chevron_right" end
-				action.dense = true
-				action.intent = danger and "danger" or "quiet"
-				acts[#acts + 1] = k.icon_button(action)
-			else
-				action.intent = danger and "danger" or "secondary"
-				acts[#acts + 1] = k.button(action)
+				action.intent = danger and "danger" or nil
+				action.on_press = allowed and ui.intent("crew_action", {act = deck.act("panel.action", args)}) or nil
+				acts[#acts + 1] = k.menu_item(action)
 			end
 		end
 	end
@@ -106,21 +115,25 @@ local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 	local elapsed = member and r.title ~= "" and ((r.text or ""):match("(%d+m%s*%d+s)") or (r.text or ""):match("(%d+s)%f[%W]"))
 	local status = r.badge and r.badge:gsub("^%l", string.upper)
 	local tone = TONE[r.tone]
-	local inspect = (brief or (not expanded and sec == "shells")) and indent == 0 and label:find("%S")
+	local inspect = (brief or (not expanded and sec == "shells" and indent == 0)) and label:find("%S")
 	local state
 	if member then state, status = crew_state(r) end
 	local chips = {}
 	for i, chip in ipairs(r.chips or {}) do chips[i] = ui.badge{key = "chip:" .. i, chip, tone = "muted"} end
-	return ui.column{key = rkey, w = member and "100%" or nil, gap = brief and 2 or 4,
-		pad = member and {2, 4, 2, 4 + 16 * indent} or {4, 4 + 8 * indent},
+	local body = ui.column{key = member and "card" or rkey, w = member and "grow" or nil, gap = brief and 2 or 4,
+		pad = member and {4, 8, 8, 8} or {4, 4 + 8 * indent},
+		bg = member and (CREW_BG[state] or "bg_elevated") or nil, radius = member and "radius.md" or nil,
 		ui.row{key = "line", w = member and "100%" or nil, gap = 6, align = "center",
 			not member and ui.icon{key = "icon", name = icon, tone = tone or "secondary"} or false,
 			inspect and k.button{key = "inspect", label = label, intent = "quiet", pad = 0, grow = 1, justify = "start", clip = true,
-				hide_label = member, dense = member, on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active}),
+				hide_label = member, dense = member, on_press = details,
 				member and ui.text{key = "name", label, w = "grow", weight = "medium", clip = true, elide = "end"} or false}
 				or ui.text{key = "text", label, weight = member and "medium" or nil, grow = 1, clip = brief, wrap = expanded and not brief, elide = (not expanded or brief) and "end" or nil},
 			(r.badge or "") ~= "" and sec ~= "crew" and ui.badge{key = "badge", status, tone = tone or "secondary"} or false,
-			member and #acts > 0 and ui.row{key = "acts", align = "center", table.unpack(acts)} or false,
+			member and has_menu and k.icon_button{key = "more", label = "Actions for " .. label,
+				icon = "more", dense = true, selected = menu_open, on_press = ui.intent("crew_menu", {row = rk})} or false,
+			menu_open and #acts > 0 and k.menu{key = "crew_actions", label = label, w = 218,
+				on_toggle = ui.intent("crew_menu"), table.unpack(acts)} or false,
 			inspect and sec == "shells" and ui.icon{key = "more", name = "chevron_right", tone = "muted"} or false,
 		},
 		member and (status ~= "" or elapsed) and ui.row{key = "state", align = "center", gap = 6, wrap = true,
@@ -133,6 +146,9 @@ local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 		not member and #acts > 0 and k.toolbar{key = "acts", label = "Panel actions", table.unpack(acts)} or false,
 		#replies > 0 and ui.column{key = "reply", gap = 4, table.unpack(replies)} or false,
 	}
+	if not member then return body end
+	return ui.row{key = rkey, w = "100%", pad = {0, 0, 0, 12 * indent},
+		ui.row{key = "edge", w = 3, h = "grow", bg = CREW_EDGE[state] or "border", radius = "radius.sm"}, body}
 end
 
 local function progress(key, done, total, color, width)
@@ -180,9 +196,12 @@ local function gather(p, st)
 						elseif state == "success" then crew_done = crew_done + 1 end
 					elseif sec == "shells" and not (panel.id == "background" and (r.tone == "dim" or r.tone == "muted")) then shells = shells + 1 end
 				end
-				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p, expanded, group_stop and (r.indent or 0) > 0) end
+				local child = sec == "crew" and (r.indent or 0) > 0
+				if show or (child and expanded and st.row == a.tab .. ":" .. panel.id .. ":" .. rkey) then
+					rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p, expanded, group_stop and child)
+				end
 			end
-			s[sec][#s[sec] + 1] = ui.column{key = "panel:" .. a.tab .. ":" .. panel.id, w = sec == "crew" and "100%" or nil, gap = 2,
+			s[sec][#s[sec] + 1] = ui.column{key = "panel:" .. a.tab .. ":" .. panel.id, w = sec == "crew" and "100%" or nil, gap = sec == "crew" and 6 or 2,
 				sec == "panels" and ui.text{key = "title", panel.title ~= "" and panel.title or panel.id, weight = "medium"} or false,
 				table.unpack(rows)}
 		end
@@ -592,12 +611,19 @@ return ui.component{
 			deck.actions.dispatch(deck.act("job_runs", {job = a.id, limit = 30}))
 		end,
 		completed = function(st, a) st.completed = st.completed ~= a.session and a.session or nil end,
+		crew_menu = function(st, a) st.crew_menu = a.row end,
+		crew_action = function(st, a)
+			st.crew_menu = nil
+			deck.actions.dispatch(a.act)
+		end,
 		fold = function(st, a)
+			st.crew_menu = nil
 			if a.request then st.seen_answer, st.section = a.request, "" end
 			st.folded[a.id] = a.request ~= nil or not st.folded[a.id]
 		end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
 		drill = function(st, a)
+			st.crew_menu = nil
 			st.seen_answer, st.active = answer_request, a.active
 			st.section, st.row, st.session = a.section or "", a.row or "", a.session or 0
 		end,

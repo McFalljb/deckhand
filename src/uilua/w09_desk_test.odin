@@ -899,6 +899,8 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:questions", "send")
 	testing.expectf(t, w9_effect(eff, `"action":"action_item_answer"`, `"text":"after lunch"`), "a reply: %v", eff)
 	// Crew can stop the worker without taking over the parent session's prompts.
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:crew", "row:w1", "more")
+	testing.expect(t, !w9_effect(eff, `"action":"panel.action"`), "opening the menu never operates on the worker")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:crew", "row:w1", "act:stop")
 	testing.expectf(t, w9_effect(eff, `"action":"panel.action","args":{"action":"stop","panel":"subagents","row":"w1","tab_id":10}`), "stop: %v", eff)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
@@ -1103,6 +1105,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 			testing.expect_value(t, uiir.uiir_check(tree), "")
 			ins := w9_path(tree, "deckhand.inspector")
 			if w9_path(tree, "section:questions", "opt:1") == 0 do w9_fire(t, &h, p, "press", "", "deckhand.inspector", "section:questions", "quick")
+			w9_fire(t, &h, p, "press", "", "section:crew", "row:w1", "more")
 			for k, j in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}}) {
 				i := w9_path(tree, ..k)
 				testing.expectf(t, i != 0, "%s: %v shown", what, k)
@@ -1110,14 +1113,17 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 			}
 			testing.expectf(t, w9_under(tree, ins, "at_mac") == 0, "%s: no Mac-only note on panel actions", what)
 			testing.expectf(t, w9_under(tree, ins, "confirm:7") != 0, "%s: the native approval stays", what)
-			answers, actions := 0, 0
-			for a in tree.actions[1:] {
-				id := uiir.str_get(tree, a.id)
-				if id == "action_item_answer" do answers += 1
-				if id == "panel.action" do actions += 1
-			}
+			answers := 0
+			for a in tree.actions[1:] do if uiir.str_get(tree, a.id) == "action_item_answer" do answers += 1
 			testing.expectf(t, (answers > 0) == !web, "%s: %d answers", what, answers)
-			testing.expectf(t, (actions > 0) == allowed, "%s: %d panel actions", what, actions)
+			if allowed {
+				eff := w9_fire(t, &h, p, "press", "", "section:crew", "row:w1", "act:stop")
+				testing.expectf(t, w9_effect(eff, `"action":"panel.action"`, `"action":"stop"`, `"row":"w1"`, `"tab_id":10`), "%s: %v", what, eff)
+				testing.expect(t, w9_path(tree, "row:w1", "act:stop") == 0, "choosing an action closes the menu")
+			} else {
+				stop := w9_path(tree, "section:crew", "row:w1", "act:stop")
+				testing.expect(t, tree.nodes[stop].events[.Press] == 0, "no stop dispatch without permission")
+			}
 			testing.expectf(t, w9_path(tree, "section:crew", "row:w1", "draft") == 0, "%s: only the parent session directs Crew", what)
 		}
 		if web {

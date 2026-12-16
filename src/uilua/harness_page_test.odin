@@ -23,7 +23,7 @@ harness_project_choices :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "status", `{"host_name":"Studio","focus_widget":"settings","focus_target":"claude_accounts","session_project":7}`))
 		assert(host_set_view(&h, "window", `{"default_flags":{"claude":"--hidden"},"flag_defaults":{"claude":{"model":"private-model","thinking":"high"}}}`))
 		assert(host_set_view(&h, "settings", `{"items":[{"id":"claude_accounts","section":"agents","label":"Accounts"},{"id":"claude_default_flags","section":"agents","command":"set_harness_flags","label":"Default flags…"}],
-			"undo":{"area":"harness","change_id":19},"claude_accounts":[{"id":"work","name":"Work","can_remove":true},{"id":"home","name":"Home"}],
+			"undo":{"area":"harnesses","change_id":19},"claude_accounts":[{"id":"work","name":"Work","can_remove":true},{"id":"home","name":"Home"}],
 			"harnesses":[{"id":"claude","name":"Claude Code","installed":true,"update_available":true,"projects":[
 			{"project_id":8,"name":"Dock","account":"Home","account_source":"last_used"},
 			{"project_id":7,"name":"Harbor","account":"Work","account_source":"project","model":"private-model","model_source":"global","thinking":"low","thinking_source":"project","flags":"--hidden","flags_source":"project","flag_count":1}]}]}`))

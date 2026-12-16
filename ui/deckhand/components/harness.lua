@@ -180,7 +180,7 @@ local function render(v, st, ctx)
 		local harness = id:match("^projects:(%w+)$")
 		local undo = p.settings.undo or {}
 		add(k.section{key = "heading", label = project and "Harnesses" or "Projects",
-			action = undo.area == "harness" and (undo.change_id or 0) > 0 and k.button{key = "undo-harness", label = "Undo", intent = "quiet",
+			action = undo.area == "harnesses" and (undo.change_id or 0) > 0 and k.button{key = "undo-harness", label = "Undo", intent = "quiet",
 				disabled = p.web, on_press = not p.web and deck.act("ledger_undo", {change_id = undo.change_id}) or nil} or nil})
 		add(ui.text{key = "order", "This project takes priority over the global default, then the last account used.", tone = "secondary", wrap = true})
 		if p.web then add(k.feedback{key = "here", kind = "mac", label = "Change project settings", host = p.host}) end

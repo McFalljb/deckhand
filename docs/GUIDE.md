@@ -100,13 +100,13 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   If a remote machine goes offline, **Last reported** shows its last known activity and
   process state. The Mac shows **Output unavailable** in place of the terminal. Choose
   **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
+  **Show Inspector** reopens it from the top-right corner. Open **Settings** from the bottom left.
   In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
   The Bridge keeps its usual share of a standard window and shrinks in smaller ones.
   On the Mac, long machine names shorten to keep session rows inside the Bridge.
   Drag its divider to set your preferred maximum width.
   When space is tight, **New…** and **Atlas** show just their icons. On the Mac, look for
   **Search** (⌘K) in **Bridge actions** (the **…** button) beside the window controls.
-  **Applied settings** beside the machine name shows the active tab’s configuration.
   **Crew** shows progress and stop controls. Direct subagents through the parent session,
   not the Inspector. On a paired desktop browser or phone, tap **Confirm** in the bar when
   an action needs confirmation.
@@ -2818,9 +2818,7 @@ you used, not a global setting. Choose a row to manage that harness. On a phone,
 
 A paired browser shows sources and option counts, not private values or paths. Mac-only
 controls name the host. **Rename**, **Remove…**, reload and restart remain available.
-On desktop, **What's applied to this tab** in the location bar compares reported model, saved
-account, flag counts, instruction layers and skills. Current configuration isn’t proof that a
-skill loaded. **Edit flags…** goes straight to the harness’s launch options on the Mac.
+Current configuration isn’t proof that a skill loaded.
 
 pi's page also has **Antigravity (through pi)**, and Antigravity's page has **Antigravity tabs**:
 whether Google's Antigravity CLI (agy) is there for pi's Antigravity models (see

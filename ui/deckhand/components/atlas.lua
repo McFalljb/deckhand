@@ -295,7 +295,8 @@ local function body(p, st, compact)
 			ui.text{key = "section", sec == "chat" and "Across projects" or title, weight = "semibold", w = "grow", clip = true},
 			kit.button{key = "back", label = "← Back", ui.tooltip{key = "tip", p.back}, border = "atlas_line", on_press = ui.intent("back", {focus = p.focus})},
 			kit.icon_button{key = "settings", label = "Open settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})},
-			not compact and not p.right and kit.icon_button{key = "inspector", label = "Toggle Inspector", icon = "sidebar_right", on_press = deck.act("set_layout", {right_open = true})} or false},
+			not compact and (p.sheet or not p.right) and kit.icon_button{key = "inspector", label = "Show Inspector", icon = "sidebar_right",
+				on_press = p.sheet and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false},
 		ui.scroll{key = "sections", axis = "x", bg = "atlas_bg", ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}},
 		ui.separator{key = "section_line"},
 		p.notes ~= "" and ui.text{key = "notes_warning", p.notes, pad = 8, role = "alert", tone = "waiting", wrap = true},
@@ -320,7 +321,8 @@ return ui.component{
 			if s.id == (desk.return_session or desk.current_session) and not s.home and (s.title or "") ~= "" then back = s.title; break end
 		end
 		return {
-			back = back, right = desk.right_open ~= false, allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
+			back = back, right = desk.right_open ~= false, sheet = (v.client.width_class or "wide") ~= "wide",
+			allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
 			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = (w.boot or "") .. ":" .. (w.atlas_serial or 0), result = w.last_result or {},
 			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,
 			notes = a.notes_warning or "", dismissed = a.dismissed_log or {},

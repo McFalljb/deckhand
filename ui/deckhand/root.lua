@@ -165,8 +165,6 @@ local function rails(p)
 				on_press = deck.act("set_layout", {left_open = true})} or false,
 			not p.welcome and ui.use("deckhand.location", {key = "address", w = "grow"}) or false,
 			p.status and ui.text{key = "state", p.status, tone = "muted"} or false,
-			inspect and not right and not p.sheet and ui.kit.icon_button{key = "show_inspector", icon = "sidebar_right", label = "Show Inspector", dense = true,
-				on_press = p.overlay_rails and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false,
 		},
 	}
 	if right then

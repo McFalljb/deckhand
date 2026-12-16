@@ -363,6 +363,9 @@ local function address(p, st, cur, modes)
 			intent = "secondary", border = "line_strong", fg = (st.panes or p.zoomed ~= 0) and "hi" or "text_secondary", on_press = ui.intent("panes")} or false,
 		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
 			h = 29, max_w = 175, clip = true, border = "line_strong", on_press = mode(p, "sessions")} or false,
+		p.inspector_closed and (not sessions or p.session ~= 0 or p.has_sessions) and kit.icon_button{
+			key = "show_inspector", icon = "sidebar_right", label = "Show Inspector", dense = true,
+			on_press = p.overlay_rails and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false,
 	}
 end
 
@@ -565,6 +568,8 @@ return ui.component{
 			if w.current then checkout = (w.branch or "") ~= "" and w.branch or "Detached HEAD" end
 		end
 		local web = not v.client.caps.local_window
+		-- Same breakpoint as root.lua: reveal the sheet without changing the saved rail.
+		local overlay_rails = v.client.profile ~= "compact" and (v.client.width_class or "wide") ~= "wide"
 		local allowed, harnesses = {}, {}
 		for _, id in ipairs({"new_shell_tab", "changes_open", "reveal_in_finder", "worktree_session", "new_claude_session", "files_set_root", "worktree_cleanup"}) do
 			local can = (st.allowed or {})[id]
@@ -583,8 +588,8 @@ return ui.component{
 			pi_reload = tv.pi_reload, pi_update = tv.pi_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = st.workspace or project, workspace = st.workspace, back = st.back_session, machine = host, chat = chat,
-			-- Same breakpoint as root.lua: reveal the sheet without changing the saved rail.
-			overlay_rails = v.client.profile ~= "compact" and (v.client.width_class or "wide") ~= "wide",
+			overlay_rails = overlay_rails, has_sessions = (st.session_count or 0) > 0,
+			inspector_closed = st.focus_widget ~= "inspector" and (overlay_rails or st.right_open == false),
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
 			-- Web and edited copies can't read private declaration replies. Offer the command form there.
 			command_only = v.window == nil or web,

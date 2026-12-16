@@ -309,7 +309,6 @@ local function header(p, compact)
 	return ui.column{key = "header", min_h = 48, pad = {8, 12}, gap = 4, bg = fill,
 		ui.row{key = "address", w = "grow", gap = 4, align = "center",
 			ui.text{key = "title", title, fg = fg, weight = "semibold", grow = 1, elide = "end"},
-			not compact and p.mode ~= "atlas" and k.icon_button{key = "settings", label = "Open Settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})} or false,
 			not compact and not p.sheet and k.icon_button{key = "hide_inspector", label = "Hide Inspector", icon = "sidebar_right", on_press = deck.act("set_layout", {right_open = false})} or false},
 		p.offline and k.status{key = "offline", state = "offline", label = "Offline · " .. p.offline} or session and ui.row{key = "subtitle", gap = 8, align = "center", wrap = true,
 			a and k.status{key = "activity", state = activity(a)} or ui.text{key = "scope", "Session panels", tone = "secondary"},

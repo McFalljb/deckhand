@@ -368,7 +368,7 @@ local function job_row(p, st, j, web, group, compact)
 			open and k.toolbar{key = "manage", label = "Manage " .. j.name, gap = 4,
 				ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
 				not compact and edit_form(j, web) or false,
-				not compact and k.button{intent = "quiet", key = "edit", label = web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
+				not compact and k.button{intent = "quiet", key = "edit", label = web and "Open note" or "Open in IDE", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
 				k.button{key = "owner", label = "Reassign owner…", intent = "quiet", on_press = ui.intent("reassign", {id = j.id, group = group})},
 				delete_job(j)},
 			st.reassign == j.id and reassign(p, st, j),
@@ -436,7 +436,7 @@ local function definition(j, data)
 			timeout ~= "" and fact("timeout", "Timeout", timeout) or false,
 			-- a job without steps: the core sends no model, access or notify
 			f.model == nil and ui.text{key = "unavailable", "Open the note for run settings.", fg = "text_secondary", pad = {10, 16}, wrap = true} or false},
-		k.group{key = "latest", label = "Latest run", action = k.button{key = "history", label = "Run history", intent = "quiet", dense = true, on_press = ui.intent("detail", {tab = "Runs"})},
+		k.group{key = "latest", label = "Latest run",
 			ui.text{key = "headline", latest, pad = {10, 16}, w = "grow", wrap = true}}}
 end
 
@@ -455,9 +455,8 @@ local function details(p, st, j, group, empty)
 	if year and MONTHS[tonumber(month)] then meta[#meta + 1] = "Last run " .. MONTHS[tonumber(month)] .. " " .. tonumber(day) .. ", " .. year end
 	local failed = st.loading_job == j.id and p.load_error
 	local more = st.more == j.id and k.menu{key = "job_menu", label = "Actions for " .. j.name, w = 240, on_toggle = ui.intent("more", {id = j.id}),
-		k.menu_item{key = "edit_form", label = p.web and "View job…" or "Edit job…",
-			on_press = p.web and ui.intent("view_job", {id = j.id}) or ui.intent("edit_job", {id = j.id})},
-		k.menu_item{key = "edit", label = p.web and "Open note" or "Edit note", on_press = ui.intent("pick", {action = deck.act("job_open", {job = j.id, what = "note"})})},
+		p.web and k.menu_item{key = "edit_form", label = "View job…", on_press = ui.intent("view_job", {id = j.id})} or false,
+		k.menu_item{key = "edit", label = p.web and "Open note" or "Open in IDE", on_press = ui.intent("pick", {action = deck.act("job_open", {job = j.id, what = "note"})})},
 		k.menu_item{key = "reassign_owner", label = "Reassign owner…", on_press = ui.intent("reassign", {id = j.id, group = group})},
 		delete_job(j, true)} or false
 	return ui.column{key = "details", grow = 1, align = "center", pad = p.narrow and {12, 16} or {20, 32},
@@ -469,6 +468,8 @@ local function details(p, st, j, group, empty)
 					ui.text{key = "schedule", table.concat(meta, " · "), fg = "text_secondary", wrap = true}},
 				ui.row{key = "actions", gap = 4, align = "center",
 					execution(p, j), pause_job(j),
+					-- Edit opens the job's form here, in place of these details (job_sheet's inline modal).
+					not p.web and k.button{key = "edit_form", label = "Edit", icon = "compose", intent = "quiet", on_press = ui.intent("edit_job", {id = j.id})} or false,
 					k.icon_button{key = "more", label = "More actions for " .. j.name, icon = "more", selected = st.more == j.id, on_press = ui.intent("more", {id = j.id})},
 					more}},
 			(j.progress or "") ~= "" and ui.text{key = "progress", j.progress, wrap = true, fg = "accent"},
@@ -486,7 +487,8 @@ local function details(p, st, j, group, empty)
 			note and ((j.model or "") ~= "" or (j.timeout or 0) > 0) and k.group{key = "limits", label = "Model and limits",
 				(j.model or "") ~= "" and fact("model", "Model", j.model) or false,
 				(j.timeout or 0) > 0 and fact("timeout", "Timeout", duration(j.timeout)) or false},
-			note and k.button{key = "edit", label = p.web and "Open note" or "Edit note", icon = "file", on_press = deck.act("job_open", {job = j.id, what = "note"})})}
+			note and k.button{key = "edit", label = p.web and "Open note" or "Edit note", icon = "file",
+				on_press = p.web and deck.act("job_open", {job = j.id, what = "note"}) or ui.intent("edit_job", {id = j.id})})}
 end
 
 -- The first-run state: what a job is, New job, and how a run works.

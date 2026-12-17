@@ -216,7 +216,7 @@ local function form_body(p, d, info, choices, inline)
 		if not owner and not d.changed_owner and (current.owner or "") ~= "" then owner = current.owner end
 	end
 	local advanced_open = inline and d.inline_advanced or not inline and d.advanced
-	return ui.column{key = "fields", w = "grow", max_w = 760, gap = 24,
+	return ui.column{key = "fields", w = "grow", max_w = not inline and 760 or nil, gap = 24,
 		k.field{key = "name", label = "Name", value = f.name, placeholder = "Give this job a name", on_change = ui.intent("field", {key = "name"})},
 		ui.column{key = "definition", w = "grow", gap = 8,
 			ui.text{key = "instructions", d.readonly and "Steps · prompt preview" or "Steps", size = "title", weight = "medium", pad = {0, 2}},
@@ -328,7 +328,7 @@ return ui.component{
 				elseif r.command == "job_form_validate" then validation = r end
 			end
 		end
-		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items,
+		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items, narrow = (v.client.width_class or "wide") ~= "wide",
 			host = status.host_name or "Deckhand host", request = request, loaded = loaded, history = history, seq = last_seq,
 			models = ((v.settings or {}).choices or {}).models or {}, reply = reply, preview = preview, validation = validation}
 	end,
@@ -414,15 +414,18 @@ return ui.component{
 			current.paused and k.status{key = "paused", state = "idle", icon = "pause", label = "Paused"} or false} or false
 		if inline then
 			footer.max_w, footer.w = 800, "grow"
+			-- The details page's column (jobs.lua details): centred, at most 800 wide, the same insets.
+			-- A dialog does not align its children; this column does.
 			return ui.column{key = "editor", ui.dialog{key = "form", label = title, replace_parent = true, modal = true, dismiss = false, bg = "bg_app",
-				desc = d.dirty and "Unsaved changes" or nil, on_toggle = close, w = "grow", h = "grow", align = "center", pad = {0, 16},
-				ui.column{key = "panel", max_w = 800, w = "grow", grow = 1, gap = 8, pad = {20, 0, 4, 0},
-					ui.row{key = "header", gap = 12, align = "center", min_h = 36, wrap = true, w = "grow",
-						ui.column{key = "title_box", gap = 2, grow = 1, min_w = 200,
-							ui.text{key = "title", current.name or title, role = "heading", size = "heading", weight = "semibold", wrap = true},
-							ui.text{key = "editing", d.job and "Editing the job note" or "A new job note", fg = "text_secondary"}},
-						status, tools},
-					ui.separator{key = "top"}, body, error_line, ui.separator{key = "bottom"}}, footer}}
+				desc = d.dirty and "Unsaved changes" or nil, on_toggle = close, w = "grow", h = "grow",
+				ui.column{key = "page", w = "grow", grow = 1, align = "center", pad = p.narrow and {12, 16, 0, 16} or {20, 32, 0, 32},
+					ui.column{key = "panel", max_w = 800, w = "grow", grow = 1, gap = 8, pad = {0, 0, 4, 0},
+						ui.row{key = "header", gap = 12, align = "center", min_h = 36, wrap = true, w = "grow",
+							ui.column{key = "title_box", gap = 2, grow = 1, min_w = 200,
+								ui.text{key = "title", current.name or title, role = "heading", size = "heading", weight = "semibold", wrap = true},
+								ui.text{key = "editing", d.job and "Editing the job note" or "A new job note", fg = "text_secondary"}},
+							status, tools},
+						ui.separator{key = "top"}, body, error_line, ui.separator{key = "bottom"}}, footer}}}
 		end
 		return ui.column{key = "launcher", new,
 			k.dialog{key = "form", pad = {16, 20}, gap = 8, dismiss = false, label = title,

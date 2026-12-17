@@ -39,9 +39,9 @@ assert_state layout.left_tab all_jobs
 clicknode deckhand.job_sheet/new
 eventually
 assert_focused field:name/name
-clicknode form/actions/cancel
+clicknode form/page/actions/cancel
 eventually
-assert_no_node form/actions/create
+assert_no_node form/page/actions/create
 clicknode job:blk1/head/name
 eventually
 shot jobs/all-overview-dark
@@ -311,21 +311,21 @@ clicknode header/actions/more
 eventually
 clicknode job_menu/edit_form
 eventually
-assert_node form/actions/create Save
+assert_node form/page/actions/create Save
 # The form takes the input but draws no scrim: a press outside it (the Bridge) closes a clean form,
 # never nothing (the window read as frozen); the next click works.
 click 130 560
 eventually
-assert_no_node form/actions/create
+assert_no_node form/page/actions/create
 clicknode header/actions/more
 eventually
 clicknode job_menu/edit_form
 eventually
-assert_node form/actions/create Save
+assert_node form/page/actions/create Save
 clicknode step:1/prompt
 key a cmd
 type Check the release build.
-clicknode form/actions/create
+clicknode form/page/actions/create
 eventually
 assert_file $notesdir/jobs/zz-sheet-job.md Check the release build.
 assert_node step/prompt Check the release build.
@@ -341,7 +341,7 @@ click 130 560
 eventually
 clicknode confirm/discard
 eventually
-assert_no_node form/actions/create
+assert_no_node form/page/actions/create
 assert_file $notesdir/jobs/zz-sheet-job.md # zz sheet job
 clicknode jobs/address/back
 eventually

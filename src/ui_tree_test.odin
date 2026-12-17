@@ -1744,6 +1744,43 @@ ui_tree_theme_tokens :: proc(t: ^testing.T) {
 	testing.expect(t, !out_of_range, "a token past the theme is unset")
 }
 
+// UI-API.md: bg = "accent/12" draws the accent at 12% of its alpha over what is beneath. The
+// golden patch_tint (bg 12, fg 40, border 99 percent of opaque tokens) resolves to alphas 31, 102
+// and 252, the alphas the browser's color-mix gives (web/tests/uitree.test.ts, "a tint is").
+@(test)
+ui_tree_tint_alpha :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	base, _ := os.read_entire_file("tests/ui-wire/v1/full_minimal.json", context.temp_allocator)
+	data, _ := os.read_entire_file("tests/ui-wire/v1/patch_tint.json", context.temp_allocator)
+	tree, err := uiir.decode_full(string(base))
+	if !testing.expect_value(t, err, "") do return
+	defer uiir.tree_destroy(&tree)
+	p, perr := uiir.decode_patch(string(data), context.temp_allocator)
+	if !testing.expect_value(t, perr, "") do return
+	ok, aerr := uiir.tree_apply_patch(&tree, p)
+	if !testing.expect(t, ok, aerr) do return
+	go, count := &tree.nodes[uiir_find(&tree, "go")], &tree.nodes[uiir_find(&tree, "count")]
+	accent, _ := ui_tree_token_color(&tree, go.style.bg)
+	bg, _ := ui_tree_token_color(&tree, go.style.bg, go.style.bg_alpha)
+	fg, _ := ui_tree_token_color(&tree, count.style.fg, count.style.fg_alpha)
+	edge, _ := ui_tree_token_color(&tree, count.style.border, count.style.border_alpha)
+	testing.expect_value(t, accent.a, 255)
+	testing.expect_value(t, bg, [4]u8{accent.r, accent.g, accent.b, 31}) // the colour kept, alpha scaled
+	testing.expect_value(t, [3]u8{fg.a, edge.a, bg.a}, [3]u8{102, 252, 31})
+	// a token with its own alpha keeps that share of it; 0 is the token as the theme gives it
+	b := uitt_builder(1)
+	half := uiir.builder_token(&b, "half", "#10203080")
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "x"})
+	half_tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&half_tree)
+	for pct in 0 ..= 99 {
+		c, _ := ui_tree_token_color(&half_tree, half, u8(pct))
+		want := pct == 0 ? 128 : (128 * pct + 50) / 100
+		testing.expectf(t, int(c.a) == want && c.rgb == [3]u8{0x10, 0x20, 0x30}, "%d%%: %v", pct, c)
+	}
+}
+
 // ---- round 1: the review's findings, each a test that failed before its fix ----
 
 @(private = "file")

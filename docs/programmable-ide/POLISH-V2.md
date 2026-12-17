@@ -159,6 +159,9 @@ shots with `tests/scripts/polish-capture.sh after --preview --screen ...`.
 - `ui.text` `size` (caption, body, title, heading, display), independent of `tone`; `medium` renders 500.
 - Kit v2 helpers (page, scope, group, setting, segmented, select, table, empty, master_detail).
 - `theme_check` drops the 3:1 floor for `line_strong`; `focus` keeps 3:1, text 4.5:1.
+- Tints (2026-12-17): any colour prop (`bg`, `fg`, `border`, and kit props passing one on) takes
+  `"<token>/<NN>"`, the token at NN% (1–99) of its alpha. Wire: `s.bg_alpha`, `s.fg_alpha`,
+  `s.border_alpha` (old clients ignore them and draw the plain token).
 
 Pending the user: new bundled theme names (Standard, Deckhand) extend `set_theme`'s values in
 `schema/released-v1.json`. Until approved, Graphite carries the Standard look.

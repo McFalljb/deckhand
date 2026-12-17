@@ -273,6 +273,12 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   `elide` keeps normal clipping/wrapping. Wire flags: `elide_middle`, `elide_end` (exclusive).
 - Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
+- Tints: a colour prop (`bg`, `fg`, `border`, and kit props that pass one on, such as `selected_bg`)
+  also takes `"<token>/<NN>"`, that token at NN percent of its alpha (NN is 1 to 99, no leading
+  zero), drawn over whatever is beneath. `ui.row{key = "note", bg = "warm/12", border = "warm/40", ...}`
+  is a warm wash with a stronger warm edge in every look. An unknown token or another suffix
+  (`accent/0`, `accent/100`, `accent/x`, `accent/12/3`) is refused like an unknown token, naming
+  the value. `radius` takes a token name only. Wire: `s.bg_alpha`, `s.fg_alpha`, `s.border_alpha`.
 - `tone`: `default`, `muted`, `secondary`, `accent`, `running`, `waiting`, `done`, `error`, `on_accent`.
 - `code` on text selects the monospaced font; on a multiline field it adds a source gutter. `tabular` on text gives digits equal advances without changing the rest of the typeface.
 - `weight`: `regular`, `medium`, `semibold`, `bold` (medium is a true 500 weight where the face has one).

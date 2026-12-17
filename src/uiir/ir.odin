@@ -71,6 +71,29 @@ Style :: struct {
 	bg, fg, border, radius: Token,
 	weight, tone, motion:   u8,
 	size:                   u8, // 0 unset (body, or caption for secondary/muted text), else UI_SIZE_NAMES
+	// A tint ("accent/12"): the token's colour at this percent of its own alpha, 0 = as the
+	// theme gives it, else TINT_MIN..TINT_MAX; set only beside its token.
+	bg_alpha, fg_alpha, border_alpha: u8,
+}
+TINT_MIN :: 1
+TINT_MAX :: 99
+
+// Splits a colour prop's value: "accent" -> ("accent", 0), "accent/12" -> ("accent", 12).
+// ok false for a malformed tint: an empty name, or a suffix that is not 1..99 written in
+// decimal without a leading zero ("accent/", "accent/0", "accent/100", "accent/07", "accent/x",
+// "accent/12/3"). The name is not looked up here.
+token_tint_split :: proc(s: string) -> (name: string, pct: u8, ok: bool) {
+	slash := -1
+	for i in 0 ..< len(s) do if s[i] == '/' {slash = i; break}
+	if slash < 0 do return s, 0, true
+	digits := s[slash + 1:]
+	if slash == 0 || len(digits) == 0 || len(digits) > 2 || digits[0] == '0' do return "", 0, false
+	v := 0
+	for ch in transmute([]u8)digits {
+		if ch < '0' || ch > '9' do return "", 0, false
+		v = v * 10 + int(ch - '0')
+	}
+	return s[:slash], u8(v), true
 }
 Semantics :: struct {
 	role:        u8,
@@ -560,6 +583,9 @@ node_fields_check :: proc(t: ^Tree, n: ^Node) -> string {
 	if int(n.provider) >= len(t.providers) do return "a node's provider is unknown"
 	ntok := Token(len(t.theme.tokens))
 	if n.style.bg > ntok || n.style.fg > ntok || n.style.border > ntok || n.style.radius > ntok do return "a token not in the theme"
+	for a in ([3][2]u16{{u16(n.style.bg_alpha), u16(n.style.bg)}, {u16(n.style.fg_alpha), u16(n.style.fg)}, {u16(n.style.border_alpha), u16(n.style.border)}}) {
+		if a[0] != 0 && (a[0] > TINT_MAX || a[1] == 0) do return "a tint out of 1..99 or without its token"
+	}
 	for r in n.events {
 		if r == 0 do continue
 		if int(r) >= len(t.actions) || t.actions[r].id.len == 0 do return "an event names no action"

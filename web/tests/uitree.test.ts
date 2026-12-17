@@ -42,7 +42,7 @@ test("golden full_minimal: decodes (text and object), passes uiir_check, re-enco
   assert.deepEqual(t.actions[2], { id: "ui.intent", args: '{"args":[1,2.5,"x"],"name":"pick"}', kind: 2 });
 });
 
-for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide", "patch_sheet"]) {
+for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide", "patch_sheet", "patch_tint"]) {
   test(`golden ${name}: re-encodes to its bytes, applies, and tree_diff of the result gives the vector again`, () => {
     const bytes = golden(name);
     const p = ok(decodePatchText(bytes));
@@ -1742,13 +1742,50 @@ test("tree item: a disabled one ignores Enter and Space as it ignores a click; a
 
 test("tokens: align and justify read as the Lua VM writes them (0 unset, start, center, end, stretch, between)", () => {
   const size = { kind: "fit" as const, v: 0, min: 0, max: 0 };
-  const style = { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0, size: 0 };
+  const style = emptyFields().style;
   const at = (align: number, justify: number) =>
     nodeStyle({ kind: "row", style, layout: { w: size, h: size, pad: [0, 0, 0, 0], gap: 0, dir: "row", align, justify, split: 0 } }, null);
   assert.equal(at(0, 0).alignItems, undefined);
   assert.equal(at(0, 0).justifyContent, undefined);
   assert.deepEqual([1, 2, 3, 4, 5].map((a) => at(a, 0).alignItems), ["flex-start", "center", "flex-end", "stretch", "stretch"]);
   assert.deepEqual([1, 2, 3, 4, 5].map((j) => at(0, j).justifyContent), ["flex-start", "center", "flex-end", "flex-start", "space-between"]);
+});
+
+// UI-API.md: bg = "accent/12" is the accent at 12% of its alpha over what is beneath. The golden
+// patch_tint (src/uiir golden_vectors) carries bg 12, fg 40 and border 99 percent; the window
+// resolves them to alphas 31, 102 and 252 (src/ui_tree_test.odin ui_tree_tint_alpha) and so does
+// the CSS: color-mix(in srgb, c p%, transparent) keeps c with its alpha times p (CSS Color 5).
+test("tokens: a tint is the token at its percent, as color-mix over transparent, the alpha the window draws", () => {
+  const a = applyPatch(full(), ok(decodePatchText(golden("patch_tint"))));
+  assert.ok(a.ok, a.ok ? "" : a.err);
+  const go = a.tree.nodes.get("0x5d7681a40affd61f")!, count = a.tree.nodes.get("0x5569a6aea7a661f0")!;
+  const mix = /^color-mix\(in srgb, var\(--uin-(\d+)\) (\d+)%, transparent\)$/;
+  const alpha = (css: string, tokenAlpha = 255) => {
+    const m = mix.exec(css);
+    assert.ok(m, css);
+    return Math.round(tokenAlpha * Number(m[2]) / 100);
+  };
+  // theme: accent #3b82f6, rail #111418 (opaque)
+  assert.equal(alpha(nodeStyle(go, "row").backgroundColor), 31);
+  assert.equal(alpha(nodeStyle(count, "row").color), 102);
+  assert.equal(alpha(nodeStyle(count, "row").border.replace("1px solid ", "")), 252);
+  // every percent, every colour prop; none is the plain token
+  const n = emptyFields("row");
+  n.style.bg = n.style.fg = n.style.border = 3;
+  for (let p = 1; p <= 99; p++) {
+    n.style.bg_alpha = n.style.fg_alpha = n.style.border_alpha = p;
+    const css = nodeStyle(n, null);
+    for (const v of [css.background, css.color, css.border.replace("1px solid ", "")]) assert.equal(v, `color-mix(in srgb, var(--uin-3) ${p}%, transparent)`);
+  }
+  n.style.bg_alpha = n.style.fg_alpha = n.style.border_alpha = 0;
+  assert.deepEqual([nodeStyle(n, null).background, nodeStyle(n, null).color], ["var(--uin-3)", "var(--uin-3)"]);
+  // uiir_check: a tint needs its token and stays in 1..99
+  const t = a.tree;
+  for (const [field, tok, v] of [["bg_alpha", "bg", 100], ["fg_alpha", "fg", 12]] as const) {
+    const bad = { ...go, style: { ...go.style, [field]: v, ...(field === "fg_alpha" ? { [tok]: 0 } : {}) } };
+    const r = applyOps(t, [{ op: "put", id: go.id, parent: go.parent, node: bad }]);
+    assert.ok(!r.ok && r.err.includes("tint"), field);
+  }
 });
 
 test("reviewed Inbox shortcuts respect text input, IME, repeat and disabled actions", async () => {

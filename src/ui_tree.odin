@@ -235,10 +235,14 @@ ui_tree_theme_resolve :: proc(t: ^uiir.Tree, light := false) -> UI_Tree_Theme {
 	return th
 }
 
-// A style token's colour (false: unset, out of range or not a colour: the default shows).
-ui_tree_token_color :: proc(t: ^uiir.Tree, tok: uiir.Token) -> (core.Rgba, bool) {
+// A style token's colour (false: unset, out of range or not a colour: the default shows); a
+// tint (pct 1..99, "accent/12") keeps that percent of the colour's alpha, composited over what is
+// beneath, as the browser's color-mix(in srgb, c pct%, transparent).
+ui_tree_token_color :: proc(t: ^uiir.Tree, tok: uiir.Token, pct: u8 = 0) -> (core.Rgba, bool) {
 	if tok == 0 || int(tok) > len(t.theme.tokens) do return {}, false
-	return ui_tree_parse_color(uiir.str_get(t, t.theme.tokens[tok - 1].value))
+	c, ok := ui_tree_parse_color(uiir.str_get(t, t.theme.tokens[tok - 1].value))
+	if ok && pct != 0 do c.a = u8((u32(c.a) * u32(min(pct, 100)) + 50) / 100)
+	return c, ok
 }
 
 // ---- text ----
@@ -1182,16 +1186,16 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 		if row do d.layout.childAlignment = {mx[m], ay[c]}
 		else do d.layout.childAlignment = {ax[c], my[m]}
 	}
-	if c, ok := ui_tree_token_color(w.t, n.style.bg); ok do d.backgroundColor = cc(c)
+	if c, ok := ui_tree_token_color(w.t, n.style.bg, n.style.bg_alpha); ok do d.backgroundColor = cc(c)
 	else if .Selected in n.flags && n.kind != .Toggle do d.backgroundColor = cc(w.pal.sel)
-	if c, ok := ui_tree_token_color(w.t, n.style.border); ok {
+	if c, ok := ui_tree_token_color(w.t, n.style.border, n.style.border_alpha); ok {
 		d.border = {color = cc(c), width = clay.BorderOutside(pu(1))}
 		if c == w.pal.warn {
 			if n.kind == .Column do d.border.width = {left = pu(2)}
 			else do d.border.color = cc(with_alpha(c, 0.45))
 		}
 		if n.kind == .Button && n.style.fg != 0 {
-			if tint, ok := ui_tree_token_color(w.t, n.style.fg); ok && tint != w.pal.warn {
+			if tint, ok := ui_tree_token_color(w.t, n.style.fg, n.style.fg_alpha); ok && tint != w.pal.warn {
 				d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), with_alpha(tint, 0.06)))
 				d.border.color = cc(with_alpha(tint, 0.30))
 			}
@@ -1234,7 +1238,7 @@ uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 	case 8:    c = w.pal.danger
 	case 9:    c = w.pal.on_accent
 	}
-	if fc, ok := ui_tree_token_color(w.t, n.style.fg); ok do c = fc
+	if fc, ok := ui_tree_token_color(w.t, n.style.fg, n.style.fg_alpha); ok do c = fc
 	if .Disabled in n.flags do c = w.pal.disabled
 	return c
 }

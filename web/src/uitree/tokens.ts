@@ -49,6 +49,9 @@ export function themeVars(theme: UiTheme): Record<string, string> {
 }
 
 const tok = (n: number) => `var(--uin-${n})`;
+// A tint ("accent/12", 1..99): the token at that percent of its alpha over what is beneath, as the
+// window's ui_tree_token_color.
+export const tint = (n: number, pct: number) => (pct ? `color-mix(in srgb, ${tok(n)} ${pct}%, transparent)` : tok(n));
 
 function sizeCss(s: Size, axis: "width" | "height", parentDir: "row" | "column" | null, out: Record<string, string>) {
   const main = parentDir === (axis === "width" ? "row" : "column");
@@ -113,10 +116,10 @@ export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"
   if (s.bg) {
     // A shorthand background would erase the search glyph and hover overlay.
     const layered = n.kind === "field" || n.kind === "button" || n.kind === "tab" || n.kind === "menu_item" || n.kind === "toggle";
-    out[layered ? "backgroundColor" : "background"] = tok(s.bg);
+    out[layered ? "backgroundColor" : "background"] = tint(s.bg, s.bg_alpha);
   }
-  if (s.fg) out.color = tok(s.fg);
-  if (s.border) out.border = `1px solid ${tok(s.border)}`;
+  if (s.fg) out.color = tint(s.fg, s.fg_alpha);
+  if (s.border) out.border = `1px solid ${tint(s.border, s.border_alpha)}`;
   if (s.radius) out.borderRadius = tok(s.radius);
   return out;
 }

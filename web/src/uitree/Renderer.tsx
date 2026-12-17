@@ -687,13 +687,15 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
       ctx.font = font;
       // A text sized by its content keeps its unabridged width as its preferred size (at most its
       // container's), like a tab title below: its box follows its room, never its own cut, so it
-      // settles when squeezed and grows back (the observer fires) when the room widens. A
-      // stretched column item already follows its container.
+      // settles when squeezed and grows back (the observer fires) when the room widens. It still
+      // gives way first, as when its basis was its cut, so a status word beside it keeps its
+      // width. A stretched column item already follows its container.
       if (fit) {
         const parent = el.parentElement && getComputedStyle(el.parentElement);
         if (!parent || parent.flexDirection.startsWith("row") || !/^(normal|stretch)$/.test(parent.alignItems)) {
           el.style.width = `${Math.ceil(ctx.measureText(node.text).width + pad)}px`;
           el.style.maxWidth = node.layout.w.max ? `min(100%, ${node.layout.w.max}px)` : "100%"; // keep max_w
+          el.style.flexShrink = "1000";
         }
       }
       // Not laid out (a closed phone drawer is display:none): show the full text and measure again

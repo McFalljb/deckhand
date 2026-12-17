@@ -821,13 +821,14 @@ test("renderer: without canvas, both elision modes keep the full label and use C
   });
 });
 
-// Elided text in a fake layout: a text sized by its content (fit) is as wide as what it shows, or
-// as its pinned width, at most the room its row gives it; a growing text takes the whole room;
-// nothing is laid out while hidden (display:none). The observer fires, like a ResizeObserver, only
-// for elements whose size changed since the last frame.
+// Elided text in a fake flex row: a text's basis is its pinned width, else what it shows (fit), or
+// 0 when it grows; an overflow is taken from each child by basis × flex-shrink, extra room goes to
+// growing children; nothing is laid out while hidden (display:none). The observer fires, like a
+// ResizeObserver, only for elements whose size changed since the last frame.
 async function elisionLayout(run: (x: {
   b: Bundle; root: FakeElement; frame: () => number; set: (o: { hidden?: boolean; room?: number }) => void;
-  render: (texts: { key: string; text: string; grow?: boolean }[]) => Promise<void>;
+  render: (texts: { key: string; text: string; grow?: boolean; plain?: boolean }[]) => Promise<void>;
+  width: (key: string) => number;
   shown: (key: string) => string;
 }) => Promise<void>) {
   // A bundle of its own: the measuring canvas is cached per module.
@@ -838,8 +839,16 @@ async function elisionLayout(run: (x: {
     const saved = { rect: proto.getBoundingClientRect, rects: proto.getClientRects, has: proto.hasAttribute, style: g.getComputedStyle, create: g.document.createElement };
     let hidden = false, room = 200;
     const own = (e: any) => e.childNodes.filter((c: any) => c.nodeType === 3).map((c: any) => c.data).join("");
-    const width = (e: any) => hidden ? 0 : e.getAttribute("data-uit-key")?.startsWith("grow") ? room
-      : Math.min(room, e.style.width ? parseFloat(e.style.width) : own(e).length * 8);
+    const grows = (e: any) => e.getAttribute("data-uit-key")?.startsWith("grow");
+    const basis = (e: any) => grows(e) ? 0 : Math.min(room, e.style.width ? parseFloat(e.style.width) : own(e).length * 8);
+    const width = (e: any) => {
+      if (hidden) return 0;
+      const row = e.parentNode.childNodes.filter((c: any) => c.nodeType === 1);
+      const total = row.reduce((n: number, c: any) => n + basis(c), 0);
+      if (total <= room) return grows(e) ? (room - total) / row.filter(grows).length : basis(e);
+      const weight = (c: any) => basis(c) * Number(c.style.flexShrink || 1);
+      return Math.max(0, basis(e) - (total - room) * weight(e) / row.reduce((n: number, c: any) => n + weight(c), 0));
+    };
     proto.getBoundingClientRect = function () {
       const w = width(this);
       return { left: 0, top: 0, right: w, bottom: hidden ? 0 : 20, width: w, height: hidden ? 0 : 20 };
@@ -877,12 +886,13 @@ async function elisionLayout(run: (x: {
         render: async (texts) => {
           const m = groupTree();
           m.nodes = [{ id: "0x1", k: "row", key: "heading", c: texts.map((_, i) => "0x" + (i + 2).toString(16)) },
-            ...texts.map((t, i) => ({ id: "0x" + (i + 2).toString(16), p: "0x1", k: "text", key: t.key, t: t.text, fl: ["elide_end"], ...(t.grow ? { l: { w: { k: "grow", v: 1 } } } : {}) }))];
+            ...texts.map((t, i) => ({ id: "0x" + (i + 2).toString(16), p: "0x1", k: "text", key: t.key, t: t.text, fl: t.plain ? [] : ["elide_end"], ...(t.grow ? { l: { w: { k: "grow", v: 1 } } } : {}) }))];
           const tree = ok(b.decode(m) as any) as UiTree;
           b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
           await flush();
         },
         shown: (key) => own(root.find((e) => e.getAttribute("data-uit-key") === key)),
+        width: (key) => root.find((e) => e.getAttribute("data-uit-key") === key)!.getBoundingClientRect().width,
       });
     } finally {
       Object.assign(proto, { getBoundingClientRect: saved.rect, getClientRects: saved.rects, hasAttribute: saved.has });
@@ -935,6 +945,16 @@ test("renderer: a text cut in a narrow room shows its full text again when the r
     set({ room: 400 });
     for (let i = 0; i < 4; i++) { frame(); await flush(); }
     assert.equal(shown("name"), "Field laptop");
+  });
+});
+
+test("renderer: an elided text gives way before the status word beside it", async () => {
+  await elisionLayout(async ({ set, render, frame, shown, width }) => {
+    set({ room: 160 });
+    await render([{ key: "status", text: "Unread", plain: true }, { key: "place", text: " · this Mac · Coastal forecast" }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.ok(width("status") > 47.9, `Unread keeps its width: ${width("status")}`); // gives way by basis × 1000
+    assert.ok(shown("place").endsWith("…") && shown("place").length * 8 <= width("place"), shown("place"));
   });
 });
 

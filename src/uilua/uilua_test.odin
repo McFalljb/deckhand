@@ -1552,6 +1552,9 @@ inline_dismiss_trust :: proc(t: ^testing.T) {
 	waveb_fire(t, &h, p, "section:harnesses")
 	waveb_fire(t, &h, p, "sub:pi")
 	testing.expect(t, waveb_find(tr, "override") != 0 && .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags)
-	// A harness is not a subpage of Harnesses: Esc closes Settings.
-	waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`)
+	// A harness is not a subpage of Harnesses: Esc closes Settings, and that is all it does (the
+	// override's own on_toggle, a rescan, never fires).
+	waveb_fire(t, &h, p, "deckhand.settings", "toggle")
+	testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_focus"`) && strings.contains(h.effects[0].json, `"widget":""`), "only the close: %v", h.effects[:])
+	for e in h.effects do testing.expect(t, !strings.contains(e.json, "rescan"))
 }

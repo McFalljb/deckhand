@@ -27,6 +27,9 @@ printf '{"type":"session","version":3,"id":"cccc-1","cwd":"%s"}\n' "$PROJ" \
 # Claude Code "installed": a stand-in, never run (the tab runs the fake below)
 . tests/scripts/claude-stub.sh
 claude_stub "$FAKE_HOME"
+# the user's own choice: Claude Code's fullscreen renderer (Inline mode overrides it in Deckhand)
+mkdir -p "$FAKE_HOME/.claude"
+printf '{"tui":"fullscreen"}\n' > "$FAKE_HOME/.claude/settings.json"
 # Codex and Copilot "installed" by npm (stand-in packages, never run: the tabs run the fakes)
 npm_stub() { # SCOPE/NAME BIN VERSION
   pkg="$W/npm/lib/node_modules/$1"
@@ -86,8 +89,8 @@ for line in open(run, encoding="utf-8", errors="replace"):
     if m:
         rails[int(m.group(2))] = json.loads(m.group(3))
 bad = []
-if len(rails) != 5:
-    bad.append(f"rails seen in {len(rails)} tabs, want 5 (pi, Claude, Codex, Copilot, Codex full screen)")
+if len(rails) != 6:
+    bad.append(f"rails seen in {len(rails)} tabs, want 6 (pi, Claude, Codex, Copilot, Codex and Claude full screen)")
 for tab, got in rails.items():
     # empty and slash-command titles make no mark, nor prompts sent on the alternate screen
     want = [t for t in titles.get(tab, []) if t and not t.startswith("/") and not t.startswith("Full screen:")]
@@ -100,8 +103,12 @@ slashes = sum(1 for ts in titles.values() for t in ts if t.startswith("/"))
 if slashes < 2:
     bad.append(f"slash commands reported: {slashes}, want 2 (the refusal ran)")
 full = sum(1 for ts in titles.values() for t in ts if t.startswith("Full screen:"))
-if full != 1:
-    bad.append(f"prompts reported from the alternate screen: {full}, want 1 (the refusal ran)")
+if full != 2:
+    bad.append(f"prompts reported from the alternate screen: {full}, want 2 (the refusal ran)")
+# Claude Code's renderer: "tui":"default" from Inline mode over the user's fullscreen, then theirs
+tuis = [json.loads(l)["tui"] for l in open(os.path.join(os.path.dirname(data), "claude.log")) if l.startswith('{"tui"')]
+if tuis != ["default", "fullscreen"]:
+    bad.append(f"Claude Code's renderers: {tuis}, want ['default', 'fullscreen']")
 # Codex's command lines: --no-alt-screen once in the first (Inline mode on), none in the second (off)
 runs = [json.loads(l)["argv"] for l in open(os.path.join(os.path.dirname(data), "codex.log")) if '"argv"' in l]
 inline = [r.count("--no-alt-screen") for r in runs]

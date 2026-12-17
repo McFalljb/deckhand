@@ -646,7 +646,9 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"session_project":1}`))
 	assert(host_set_view(&h, "workspaces", `{"selected":2,"docks":[{"project":1,"id":"d","name":"Port","resources":[{"alias":"api","method":"clone"}]}]}`))
-	assert(host_set_view(&h, "agents", `{"items":[{"session":5,"tab":7,"harness":"pi","state":"working","action_items":[{"id":"q","rev":3,"status":"open","title":"Ship?","context":"Review","mode":"single","free_text":true,"options":[{"label":"Yes"},{"label":"No"}]}],"panels":[{"id":"todos","rows":[{"id":"todo","text":"Test"}]},{"id":"extra","title":"Extra","rows":[{"id":"info","text":"Info"}]},{"id":"crew","rows":[{"id":"a","text":"Alpha"},{"id":"b","text":"Beta"},{"id":"c","text":"Gamma"},{"id":"d","text":"Delta"}]},{"id":"shells","rows":[{"id":"shell","text":"Build"}]}]},{"session":5,"tab":8,"harness":"claude","state":"idle","panels":[{"id":"subagents","rows":[{"id":"task","title":"Plan","chips":["Read","Todos 1/3"]}]}]}]}`))
+	assert(host_set_view(&h, "agents", `{"items":[{"session":5,"tab":7,"harness":"pi","state":"working","action_items":[{"id":"q","rev":3,"status":"open","title":"Ship?","context":"Review","mode":"single","free_text":true,"options":[{"label":"Yes"},{"label":"No"}]}],"panels":[{"id":"todos","rows":[{"id":"todo","text":"Test"}]},{"id":"extra","title":"Extra","rows":[{"id":"info","text":"Info"}]},{"id":"crew","rows":[{"id":"a","text":"Alpha"},{"id":"b","text":"Beta"},{"id":"c","text":"Gamma"},{"id":"d","text":"Delta"}]},{"id":"shells","rows":[{"id":"shell","text":"Build"}]}]},{"session":5,"tab":8,"harness":"claude","state":"idle","panels":[{"id":"subagents","rows":[` +
+		`{"id":"task","title":"Plan","text":"● Plan · 42s · Read","subtitle":"Find the bug","badge":"Running","chips":["sonnet","Read","Todos 1/3"],"actions":[{"id":"open","label":"Open transcript"}]},` +
+		`{"id":"","text":"▸ Read files","indent":1}]}]}]}`))
 	host_update(&h)
 	I :: "deckhand.inspector"
 	for k in ([]string{"folder:api", "section:questions", "q:7:q", "answer", "section:todos", "section:crew", "section:shells", "section:panels"}) do testing.expectf(t, work_node(tr, I, k) != 0, "Dry Dock: %s", k)
@@ -695,18 +697,32 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_event(t, &h, "section:crew", "view_all")
 	testing.expect(t, work_node(tr, "drill", "row:d") != 0)
 	work_event(t, &h, "drill", "back")
+	// A background shell opens its details; Esc (the dialog's toggle) puts them away.
 	work_event(t, &h, "row:shell", "inspect")
-	testing.expect(t, work_node(tr, "drill", "row:shell") != 0)
-	work_event(t, &h, "drill", "back")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "shell_dialog", "command")].text), "Build")
+	work_event(t, &h, I, "shell_dialog", "toggle")
+	testing.expect(t, work_node(tr, I, "shell_dialog") == 0, "Esc closes the shell's details")
 	for id in ([]int{7, 8, 9, 7}) {
-		assert(host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"session_project":1}}`, id)))
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"session_project":1,"allowed":{{"panel.action":true}}}}`, id)))
 		host_update(&h)
 		testing.expect(t, (work_node(tr, I, "panel:8:subagents") != 0) == (id != 7), "agent panels follow focus, other tabs aggregate")
 		testing.expect(t, work_node(tr, I, "q:7:q") != 0, "questions stay visible across tabs")
 		if id == 8 {
+			// Claude Code's card: model and todos at a glance; its details read every chip and
+			// its own todo lines, and offer the menu's Open transcript as the same panel.action.
+			testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[work_node(tr, "row:task", "meta")].text), "sonnet"), "the model on the card")
+			work_event(t, &h, "row:task", "more")
+			OPEN :: `"action":"panel.action","args":{"action":"open","panel":"subagents","row":"task","tab_id":8}`
+			work_expect(t, work_event(t, &h, "row:task", "act:open"), OPEN)
 			work_event(t, &h, "row:task", "inspect")
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "chips", "chip:2")].text), "Todos 1/3")
-			work_event(t, &h, "drill", "back")
+			for f in ([][2]string{{"model", "sonnet"}, {"tool", "Read"}, {"todo:1", "▸ Read files"}}) {
+				n := work_node(tr, "crew_dialog", f[0])
+				text := n == 0 ? "" : uiir.str_get(tr, tr.nodes[n].text)
+				for m in tr.nodes do if n != 0 && m.parent == n && uiir.str_get(tr, m.key) == "value" do text = uiir.str_get(tr, m.text)
+				testing.expectf(t, text == f[1], "details %s: %q", f[0], text)
+			}
+			work_expect(t, work_event(t, &h, "crew_dialog", "act:open"), OPEN)
+			testing.expect(t, work_node(tr, I, "crew_dialog") == 0, "an action puts the details away")
 		}
 	}
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"home_open":true,"holder_lost":true}`))

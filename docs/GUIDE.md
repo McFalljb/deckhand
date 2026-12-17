@@ -118,13 +118,21 @@ to the next session that needs you. Only the phone has a **Context** section for
 model and project tools. On a phone, **Usage** and **Notifications** also appear in the Inspector
 when there is information to show.
 
-- **Crew** shows subagents. Look for **Working** (blue), **Done** (green) or a waiting status
-  (amber). Working and waiting counts are separate. Choose **View all** if there are more
-  than three cards.
-- Choose **… → View details** for the full task. The same menu offers controls supported by
-  that run, such as **Open**, **Open Diff**, **Interrupt** or **Stop run**. For Claude Code and
-  Antigravity, **Open transcript** opens an available transcript in a tab. An excerpt's
-  **Transcript** line shows the filename; messages may still contain paths.
+- **Crew** shows subagents. Each card has the agent's name and time, its status (**Working**
+  in blue, **Done** in green, a waiting status in amber), the model, thinking level and context
+  use the harness reports, and the task. A thin bar under the card shows how full the context
+  is: amber from 80%, red from 95%. Working and waiting counts are separate. Choose **View
+  all** if there are more than three cards.
+- Choose a card for its details: the full task, model, thinking, context, current tool,
+  a workflow's steps (choose one for its own details) and Claude Code's todo list for that
+  subagent. **…** on the card and the buttons in its details offer the same controls supported
+  by that run, such as **Open**, **Open Diff**, **Interrupt** or **Stop run**. For Claude Code
+  and Antigravity, **Open transcript** opens an available transcript in a tab. An excerpt's
+  **Transcript** line shows the filename; messages may still contain paths. Esc, × or **Close**
+  puts the details away.
+- **Background shells** lists each shell's command and how long it has run (or that it ended
+  with processes left in its group). Choose one for its details: the whole command, its status,
+  what it watches and its controls, if the agent offers any.
 - **Give instructions in the parent session.** Crew has no controls to steer, reply to or
   resume a worker. Check the target in the confirmation bar before stopping a run.
 
@@ -281,8 +289,8 @@ dispatcher when an explicit `mcpServers` allowlist is set), and passing detached
 briefs via a `0600` temp file (`DECKHAND_WORKER_BRIEF_FILE`).
 
 **Follow a pi workflow in [Crew](#monitor-crew).** Expand a workflow to see its steps. Each
-card summarizes a task in one line. Use **… → View details** for more, including model,
-current tool, context usage and cost when reported. Waiting and attention cards come first.
+card shows its model, thinking level and context use. Choose a card for more, including its
+task and current tool. Waiting and attention cards come first.
 Completed runs stay for five minutes, other ended runs for ten.
 
 - **… → Open** is local to this Mac, not available in read-only or child sessions. It opens

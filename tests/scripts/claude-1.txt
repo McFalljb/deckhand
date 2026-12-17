@@ -147,7 +147,7 @@ assert_state open_sessions.0.tabs.3.panels.0.rows.1.badge Done
 wait 300
 assert_drawn Explore
 assert_drawn Done
-assert_node panel:$strip3:subagents/row:* Subagents
+assert_node panel:$strip3:subagents/row:*/inspect/card/line/name Explore
 # the pi tab's right column: pi's own (nothing from Claude)
 clicknode tabs/tab:$strip0
 eventually

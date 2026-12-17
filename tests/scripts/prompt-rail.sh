@@ -6,7 +6,8 @@
 # things that are not prompts (a trust dialog, a numbered menu, an API key at a login). Then, from
 # Deckhand's own event log and the scene's `assert_rail` lines: in every tab the rail's texts are
 # the prompt.submitted titles that are not empty, a slash command or sent full screen (the
-# alternate screen), in order, and none holds the key. A fake HOME, a temp data dir. Needs build/deckhand, build/deckhand-cli and build/claude-code
+# alternate screen: a Codex tab with Inline mode off), in order, and none holds the key; Codex's
+# command lines carry --no-alt-screen once with Inline mode on, none with it off. A fake HOME, a temp data dir. Needs build/deckhand, build/deckhand-cli and build/claude-code
 # (./build.sh), and a python3 with tomllib (3.11+) for the fake codex. Writes build/prompt-rail/ and
 # build/shots/prompt-rail/ (the rail at rest, its hover card, after a jump, after a click).
 # Usage: tests/scripts/prompt-rail.sh
@@ -85,8 +86,8 @@ for line in open(run, encoding="utf-8", errors="replace"):
     if m:
         rails[int(m.group(2))] = json.loads(m.group(3))
 bad = []
-if len(rails) != 4:
-    bad.append(f"rails seen in {len(rails)} tabs, want 4 (pi, Claude, Codex, Copilot)")
+if len(rails) != 5:
+    bad.append(f"rails seen in {len(rails)} tabs, want 5 (pi, Claude, Codex, Copilot, Codex full screen)")
 for tab, got in rails.items():
     # empty and slash-command titles make no mark, nor prompts sent on the alternate screen
     want = [t for t in titles.get(tab, []) if t and not t.startswith("/") and not t.startswith("Full screen:")]
@@ -101,6 +102,11 @@ if slashes < 2:
 full = sum(1 for ts in titles.values() for t in ts if t.startswith("Full screen:"))
 if full != 1:
     bad.append(f"prompts reported from the alternate screen: {full}, want 1 (the refusal ran)")
+# Codex's command lines: --no-alt-screen once in the first (Inline mode on), none in the second (off)
+runs = [json.loads(l)["argv"] for l in open(os.path.join(os.path.dirname(data), "codex.log")) if '"argv"' in l]
+inline = [r.count("--no-alt-screen") for r in runs]
+if inline != [1, 0]:
+    bad.append(f"--no-alt-screen in Codex's command lines: {inline}, want [1, 0]")
 for b in bad:
     print("FAILED:", b)
 sys.exit(1 if bad else 0)

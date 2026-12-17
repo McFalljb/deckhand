@@ -2117,6 +2117,7 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 	case "claude_usage_statusline": B(b, !st.claude_usage_statusline_off)
 	case "claude_usage_background": B(b, !st.claude_usage_background_off)
 	case "codex_full_access":       B(b, st.codex_full_access)
+	case "codex_inline":            B(b, !st.codex_inline_off)
 	case "agent_name":              S(b, st.agent_name != "" ? st.agent_name : AGENT_NAME_DEFAULT)
 	case "atlas_model":             S(b, st.agent_model)
 	case "atlas_learns":            B(b, st.atlas_learns)

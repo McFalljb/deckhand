@@ -1744,7 +1744,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(catalog_file_path(), seed))
 	for h in ([]Harness{.Pi, .Claude, .Codex, .Copilot, .Agy}) {
 		harness_found[h] = .Yes
-		option := [Harness]string{.Pi = "--offline", .Claude = "--verbose", .Codex = "--no-alt-screen", .Agy = "--sandbox", .Copilot = "--no-auto-update"}
+		option := [Harness]string{.Pi = "--offline", .Claude = "--verbose", .Codex = "--strict-config", .Agy = "--sandbox", .Copilot = "--no-auto-update"}
 		for c in ([]Set_Project_Harness{{pa, h, "model", "project-model", ""}, {pa, h, "thinking", "high", ""}, {pa, h, "flags", option[h], ""}}) {
 			r := run_command(c, ui)
 			testing.expectf(t, r.ok, "%v %s: %s", h, c.field, r.error)

@@ -133,7 +133,8 @@ waitfor answer line 12 to: /model 5000
 eventually 8000
 assert_state open_sessions.0.tabs.0.prompt_marks 3
 assert_rail 3
-# 3. Codex, signed out: a key typed at its login screen is no prompt; then one
+# 3. Codex, signed out: a key typed at its login screen is no prompt; then one. It runs inline
+# (Settings › Codex › Inline mode, on by default: --no-alt-screen), so its prompts get marks
 ui_command {"type":"new_claude_tab","session":$session,"harness":"codex"}
 assert_result ok true
 waitfor Sign in with ChatGPT 10000
@@ -141,6 +142,7 @@ type sk-ant-api03-FAKEKEYfake0123456789abcdefFAKEKEY
 key enter
 type login
 key enter
+waitfor FAKE CODEX INLINE 10000
 waitstate 10000 open_sessions.0.tabs.2.agent_status.osc7501.state idle
 wait 300
 assert_state open_sessions.0.tabs.2.prompt_marks 0
@@ -153,20 +155,6 @@ key enter
 waitfor PROMPT: Then the changelog 10000
 waitstate 10000 open_sessions.0.tabs.2.turn idle
 eventually
-assert_state open_sessions.0.tabs.2.prompt_marks 2
-assert_rail 2
-# full screen (the alternate screen, as Codex runs by default): its prompts get no mark
-type !alt
-key enter
-waitfor FULL SCREEN ON 5000
-type Full screen: fix the flaky test
-key enter
-waitfor PROMPT: Full screen: fix the flaky test 10000
-waitstate 10000 open_sessions.0.tabs.2.turn idle
-type !inline
-key enter
-waitfor INLINE AGAIN 5000
-wait 300
 assert_state open_sessions.0.tabs.2.prompt_marks 2
 assert_rail 2
 # 4. Copilot
@@ -186,6 +174,27 @@ waitstate 10000 open_sessions.0.tabs.3.turn idle
 eventually
 assert_state open_sessions.0.tabs.3.prompt_marks 2
 assert_rail 2
+# 5. Inline mode off: a new Codex tab runs full screen (the alternate screen, Codex's own
+# default), and its prompts get no mark
+ui_command {"type":"set_codex_inline","on":false}
+assert_result ok true
+assert_state settings.codex_inline false
+ui_command {"type":"new_claude_tab","session":$session,"harness":"codex"}
+assert_result ok true
+waitfor Sign in with ChatGPT 10000
+type login
+key enter
+waitfor FAKE CODEX FULL SCREEN 10000
+waitstate 10000 open_sessions.0.tabs.4.agent_status.osc7501.state idle
+type Full screen: fix the flaky test
+key enter
+waitfor PROMPT: Full screen: fix the flaky test 10000
+waitstate 10000 open_sessions.0.tabs.4.turn idle
+wait 300
+assert_state open_sessions.0.tabs.4.prompt_marks 0
+assert_rail 0
+ui_command {"type":"set_codex_inline","on":true}
+assert_result ok true
 ui_command {"type":"quit"}
 assert_result error needs_confirmation
 ui_command {"type":"quit","confirm":"$token"}

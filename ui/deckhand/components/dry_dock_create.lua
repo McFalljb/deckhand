@@ -221,11 +221,12 @@ local function yard(p, st, compact)
 			rows[#rows + 1] = k.button{key = "load_recent", label = "Load recent sessions", tone = "secondary",
 				on_press = deck.act("select_project", {project_id = d.project})}
 		end
-		-- One row of the list card. The pick button carries the neutral selection; the dock's
+		-- One row of the list card: the selected dock is tinted in the Dry Docks teal; its
 		-- sessions sit under its name.
-		cards[#cards + 1] = ui.column{key = "card:" .. key, pad = {4, 8}, gap = 2,
+		cards[#cards + 1] = ui.column{key = "card:" .. key, pad = {4, 8}, gap = 2, radius = "radius.md",
+			bg = active and "dock_sel" or nil, border = active and "dock_line" or nil,
 			ui.row{key = "head", gap = 8, min_h = 48, align = "center",
-				k.button{key = "pick:" .. d.id, label = d.name, hide_label = true, intent = "quiet", w = "grow", selected = active,
+				k.button{key = "pick:" .. d.id, label = d.name, hide_label = true, intent = "quiet", w = "grow", selected = active, selected_bg = "dock_sel",
 					on_press = ui.intent("pick", {id = d.id, show = not p.right}),
 					ui.icon{key = "icon", name = template and "deck" or "anchor", fg = template and "text" or "dock_accent"},
 					ui.column{key = "summary", w = "grow", gap = 2,
@@ -242,7 +243,8 @@ local function yard(p, st, compact)
 	local intro = "One session, multiple folders. Choose folders from different places and decide how each connects."
 	return ui.row{key = "dry_docks", grow = 1, bg = "bg_app", align = "start",
 		ui.column{key = "yard", w = "grow", h = "grow",
-			ui.row{key = "header", min_h = 48, gap = 8, align = "center", pad = {0, 12, 0, p.clearance and 48 or 16},
+			ui.row{key = "stripe", w = "grow", h = 2, bg = "dock_accent"},
+			ui.row{key = "header", min_h = 48, gap = 8, align = "center", pad = {0, 12, 0, p.clearance and 48 or 16}, bg = "dock_bg",
 				ui.icon{key = "anchor", name = "anchor", fg = "dock_accent"}, ui.text{key = "title", "Dry Docks", weight = "medium"},
 				ui.spacer{key = "space", w = "grow"},
 				k.button{key = "back_session", label = "←  " .. p.back, intent = "quiet", clip = true, max_w = compact and 144 or 320, on_press = mode("sessions")},
@@ -252,12 +254,18 @@ local function yard(p, st, compact)
 			-- A contained page: one centred column, as in Jobs and Settings, however wide the window.
 			ui.scroll{key = "items", grow = 1, ui.column{key = "frame", w = "grow", align = "center", pad = compact and 12 or {28, 32, 32, 32},
 				ui.column{key = "body", w = "grow", max_w = 760, gap = compact and 12 or 16,
-					k.page{key = "banner", label = "Dry Docks", desc = intro,
-						actions = ui.row{key = "actions", gap = 8, wrap = true,
+					ui.row{key = "banner", w = "grow", gap = 16, align = "center", pad = compact and 12 or {16, 20},
+						bg = "dock_bg", border = "dock_line", radius = "radius.lg",
+						ui.column{key = "copy", w = "grow", gap = 8,
+						ui.row{key = "head", w = "grow", gap = 8, align = "center", min_h = 32,
+							ui.text{key = "title", "Dry Docks", size = "heading", weight = "semibold", role = "heading", w = "grow", wrap = true},
+						ui.row{key = "actions", gap = 8, wrap = true,
 							not (compact and p.web) and k.button{key = "example", label = "Try an example",
 								on_press = ui.intent("new", {name = "Storefront refresh", resources = p.example, example = true})} or false,
-							k.button{key = "new", label = "Create Dry Dock", icon = "plus", intent = "primary", on_press = ui.intent("new")}},
-						scope = p.web and ui.text{key = "host", compact and p.local_note or "Opens a preview here · create and edit at your Mac · " .. p.host, fg = "text_secondary", wrap = true} or nil},
+							k.button{key = "new", label = "Create Dry Dock", icon = "plus", intent = "primary", on_press = ui.intent("new")}}},
+						ui.text{key = "desc", intro, fg = "text_secondary", wrap = true},
+						p.web and ui.text{key = "host", compact and p.local_note or "Opens a preview here · create and edit at your Mac · " .. p.host, fg = "text_secondary", wrap = true} or false},
+						not compact and ui.icon{key = "art", name = "anchor", w = 40, h = 40, fg = "dock_accent"} or false},
 					ui.column{key = "tabs", w = "grow", gap = 0,
 						ui.tabs{key = "sections", tab("docks", "Docks", #p.docks, not template), tab("recipes", "Templates", #p.recipes, template)},
 						ui.separator{key = "line"}},

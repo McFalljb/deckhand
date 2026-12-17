@@ -24,7 +24,7 @@ return ui.component{
 			end
 		end
 		local parts = {}
-		if machine then parts[#parts + 1] = "on " .. machine end
+		if machine then parts[#parts + 1] = machine end
 		if split then parts[#parts + 1] = split end
 		return {address = #parts > 0 and table.concat(parts, " · ") or nil}
 	end,

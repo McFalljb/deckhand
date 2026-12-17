@@ -1681,7 +1681,7 @@ With several accounts, **New session** offers a choice. The project’s choice w
 global default, then the last account used. The menus list **New Claude tab · Name** for
 each account. Deckhand sets `CLAUDE_CONFIG_DIR` after your login profile runs (no extra
 variable for your shell’s account). In Settings › Harnesses › Claude Code, use **…** to
-**Rename**, **Use for new tabs**, **Open its settings files** or **Remove…**. **Find accounts
+**Rename**, **Set as default**, **Open its settings files** or **Remove…**. **Find accounts
 again** looks for folders. Agents may use a configured account, never a folder of their own.
 
 #### Antigravity accounts
@@ -1711,9 +1711,9 @@ secret.
   Don’t use your home folder or a folder holding a project, main, chats or data folder, a
   Claude Code config folder or a Codex home.
 - Each row shows the method, last model count when available, and sign-in evidence. **Rename**
-  changes the display name, not the provider ID. **Use for new tabs** also picks the account used
+  changes the display name, not the provider ID. **Set as default** also picks the account used
   by pi’s `/antigravity` commands when you name none. **Find accounts again** looks for profiles.
-- **Sign in…** shows `/antigravity login <name>`. **Copy** (`agy_login_copy`) copies just that
+- **Sign in…** (in the account's **…** menu) shows `/antigravity login <name>`. **Copy** (`agy_login_copy`) copies just that
   command on the Mac. Run it in a pi tab. The account appears in `/model` after a restart or `/reload`.
 - **The keychain.** agy signs a Google account in to one entry in the macOS keychain that every
   profile shares, unless it is told to keep the sign-in in the profile. One account uses the
@@ -1934,7 +1934,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   New session's picker lists **Codex · Name** once per account, the menus **New Codex tab · Name**,
   and tabs and rows show the account's name; each tab runs with its account's `CODEX_HOME` (set
   again after your login profile), its conversations found on disk resume there, and Settings
-  lists each with **Rename**, **Use for new tabs** and **Remove…**. Your default account (your shell's
+  lists each with **Rename**, **Set as default** and **Remove…**. Your default account (your shell's
   `CODEX_HOME`, else `~/.codex`) sets nothing. Like `~/.codex`, every account's sign-in, sessions
   and state stay out of the editor and Files (its `config.toml`, `AGENTS.md`, `prompts/`,
   `skills/`, `rules/` are yours). [CODEX.md](CODEX.md) has the details.
@@ -2516,11 +2516,15 @@ does run the repository's configured clean filters (for example git-lfs) on chan
 **Settings** on The Bridge and the palette's **Settings…**; **Keyboard shortcuts** (⌘/) opens it
 at its **Keyboard & Menus** section. Esc closes the innermost thing first: the search, then the
 section, then Settings itself, and the keyboard goes back to the pane it came from. Only you, at
-this window, open it: not Atlas or another agent, not a script, not another machine.
+this window, open it: not Atlas or another agent, not a script, not another machine. The header
+names the page (for example **Settings / Harnesses / Claude Code**) and says where its settings
+apply: on this Mac, or to all projects, with the current project's own choices shown where a page
+has them. **Return to _where you were_** at the foot of the rail (**Done** on a phone) closes
+Settings.
 
 The rail has eleven sections: **Workspace** (**Appearance**, **Inspector**, **Notifications**,
 **Sessions & files**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
-**Atlas & Automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
+**Atlas & automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
 Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
 templates and defaults; **Tool library** for skills and Crew; **Machines** for Web & Phone; or **Safety** for agent
 access and mods. The search box on top searches every setting by its label and section
@@ -2704,28 +2708,30 @@ Appearance, Look and Text size are also in the View menu and the palette ([Quick
 
 ### Notifications settings
 
-The **Notify me about** grid (Bell, macOS and Sound for each kind: Needs you, Finished, Errors,
-Jobs; point at a cell for its rule), **Badge the Dock icon** and **Atlas's notifications**
+The **Notify me about** grid (a Bell switch and macOS and Sound menus for each kind: Needs you,
+Finished, Errors, Jobs), **Badge the Dock icon** and **Atlas's notifications**
 (Atlas's macOS notifications while Deckhand is in the background). See
 [Notifications](#notifications).
 
 ### Harnesses
 
 In **Settings → Harnesses**, compare pi, Claude Code, Codex, Antigravity and Copilot.
-Each row shows installation and update status, accounts, instructions and tools where
-available. The sidebar counts updates. **Listed first in New session** is the last harness
-you used, not a global setting. Choose a row to manage that harness. On a phone, tap
-**‹ Harnesses** to go back.
+The list on the left shows each harness's installation, update and sign-in status; choose one
+to see its details beside the list: accounts, defaults for new tabs, instructions, tools and
+install. Its projects' own choices follow under the list. The sidebar counts updates. **Listed
+first in New session** is the last harness you used, not a global setting. On a phone, the list
+and the details are separate pages; tap **‹ Harnesses** to go back.
 
 - **Accounts.** pi uses `/login` in a pi tab; Copilot signs in inside its own tab. For the
   other three, **Add account → Choose a folder…** opens the Mac picker. **Type a folder path…**
   accepts an **Account folder** and **Optional name**. Adding a folder doesn’t sign you in.
-  Use **Sign in…** to start the chosen Claude Code or Codex tab or see the Antigravity steps.
+  Use **Sign in…** in an account's **…** menu to start the chosen Claude Code or Codex tab or
+  see the Antigravity steps.
   Starting a tab requires an installed harness and a local session (not Files only) or a
   selected local project when no session is open.
-  **Used for new tabs** marks the global choice, even if another account is named Default.
-  Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**, **Use for
-  new tabs**, **Start a tab with this account**, **Reveal in Finder** or **Remove…**. Save or
+  The **Default** badge marks the global choice for new tabs, even if another account is named
+  Default. Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**,
+  **Set as default**, **Start a tab with this account**, **Reveal in Finder** or **Remove…**. Save or
   press Enter to rename; leave the field blank to reset the name. A refusal keeps your edit.
   Cancel or Esc discards the edit. Removal asks first and leaves the folder in place. Projects
   using that account must switch first. For Claude Code and Codex, **Open its settings files**
@@ -4504,7 +4510,7 @@ What the browser draws itself:
 - In the sidebar, **Connect** an offline machine or **Take back** one in use elsewhere.
   **Fleet** shows machine status with the session count. **Reconnect** restores a disconnected link; **Open** selects the first session on a connected machine.
   Under **Harnesses**, **Rename**, **Remove…** and **Find accounts again** work here; **Add account**,
-  Antigravity’s **New profile…** and **Use for new tabs** require the Mac.
+  Antigravity’s **New profile…** and **Set as default** require the Mac.
 - **Instructions** lets you **Preview** the plan and **Edit here →** opens project
   `AGENTS.md` and `CLAUDE.md`. Choose **Create & edit →** for a missing file. If Files
   shows another worktree, switch it to the project checkout first. The shared file and

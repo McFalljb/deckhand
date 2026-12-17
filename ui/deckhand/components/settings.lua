@@ -347,8 +347,7 @@ local function dropdown(st, key, label, value, options, disabled, action, w)
 		ui.button{key = "trigger", label = label, hide_label = true, w = w, min_w = w and nil or 160, min_h = 30, pad = {4, 8, 4, 10}, gap = 8, radius = "radius.md",
 			bg = "bg_field", border = "line_strong", justify = "start", disabled = disabled, on_press = ui.intent("choose", {id = key}),
 			ui.text{key = "value", current or "Choose…", w = "grow", clip = true, elide = "end", fg = current and "text" or "text_secondary"},
-			ui.icon{key = "chevron", name = "chevron_down", fg = "text_secondary"},
-			ui.tooltip{key = "tip", label .. (current and ": " .. current or "")}},
+			ui.icon{key = "chevron", name = "chevron_down", fg = "text_secondary"}},
 		open and k.menu{key = "options", label = label, on_toggle = ui.intent("choose"), table.unpack(items)} or false}
 end
 
@@ -441,7 +440,7 @@ local function accounts(p, st, harness)
 	local scan = (agy or harness == "claude" and #list > 1) and k.button{key = "scan:" .. harness, label = "Find accounts again", intent = "quiet", on_press = deck.act("rescan")} or false
 	local menu = adding and form.mode == "add-menu"
 	rows[1] = k.toolbar{key = "new", label = "Accounts", w = "grow",
-		ui.text{key = "title", "Accounts · " .. #list, weight = "semibold", w = "grow", min_w = 100}, scan,
+		ui.text{key = "title", "Accounts · " .. #list, weight = "semibold"}, ui.spacer{key = "space", w = 8}, scan,
 		k.button{key = "add-account", label = "Add account", icon = "chevron_down", disabled = not add,
 			on_press = add and ui.intent("account", {id = harness, mode = "add-menu"}) or nil}}
 	if menu and add then
@@ -519,7 +518,7 @@ local function accounts(p, st, harness)
 				k.menu_item{key = "rename:" .. id, label = "Rename", on_press = ui.intent("account", {id = id, mode = "rename", label = a.name})},
 				k.menu_item{key = "default:" .. (harness == "claude" and a.id or id), label = "Set as default", desc = "Use for new tabs", disabled = a.is_default or not default,
 					on_press = ui.intent("account", {action = deck.act(default_cmd, account_args(harness, a.id))})},
-				p.compact and k.menu_item{key = "signin:" .. id, label = "Sign in…", disabled = not signin, on_press = signin} or false,
+				k.menu_item{key = "signin:" .. id, label = "Sign in…", disabled = not signin, on_press = signin},
 				k.menu_item{key = "launch:" .. id, label = "Start a tab with this account", disabled = not start, on_press = launch},
 				not agy and k.menu_item{key = "files:" .. id, label = "Open its settings files", disabled = p.web or a.missing,
 					on_press = not p.web and ui.intent("files", {group = harness, account = a.id}) or nil} or false,
@@ -556,13 +555,12 @@ local function accounts(p, st, harness)
 		end
 		rows[#rows + 1] = ui.separator{key = "line:" .. id}
 		rows[#rows + 1] = ui.column{key = "account:" .. id, gap = 8,
-			ui.row{key = "head", w = "grow", gap = 8, align = "center", min_h = 44, wrap = true, on_context = menu,
-				ui.column{key = "title", gap = 3, w = "grow", min_w = 200,
+			ui.row{key = "head", w = "grow", gap = 8, align = "center", min_h = 44, on_context = menu,
+				ui.column{key = "title", gap = 3, w = "grow",
 					ui.text{key = "name", a.name, weight = "medium", wrap = true},
 					#details > 0 and ui.text{key = "detail", table.concat(details, " · "), tone = "secondary", wrap = true} or false,
 					p.compact and a.is_default and ui.badge{key = "badge:" .. id, "Default", tone = "secondary", desc = "Used for new tabs"} or false},
 				not p.compact and a.is_default and ui.badge{key = "badge:" .. id, "Default", tone = "secondary", desc = "Used for new tabs"} or false,
-				not p.compact and k.button{key = "signin:" .. id, label = "Sign in…", intent = "quiet", disabled = not signin, on_press = signin} or false,
 				k.icon_button{key = "more:" .. id, label = "More actions for " .. a.name, icon = "more", on_press = menu}}, extra or false}
 	end end
 	if #list > 5 then rows[#rows + 1] = k.button{key = "show-all", label = expanded and "Show fewer" or "Show all (" .. (#list - 3) .. " more)", intent = "quiet", on_press = ui.intent("all_accounts")} end
@@ -699,7 +697,7 @@ local function control(p, st, r)
 		end
 		local count = (p.harnesses[harness] or {}).flag_count or 0
 		return ui.row{key = key, gap = 8, align = "center",
-			ui.text{key = "value", value ~= "" and value or count .. (count == 1 and " option" or " options"), max_w = 260, elide = "middle", fg = "text_secondary"},
+			ui.text{key = "value", value ~= "" and value or count .. (count == 1 and " option" or " options"), max_w = 160, elide = "middle", fg = "text_secondary"},
 			k.button{key = "edit:" .. id, label = "Edit", disabled = locked, on_press = not locked and ui.intent("edit", {id = id}) or nil}}
 	elseif cmd == "set_safety_dial" then
 		local current = p.safety[id] or r.value
@@ -996,9 +994,20 @@ end
 local function harness_row(p, id, sid)
 	local x, title = harness_state(p, id), PAGE[id].name
 	local selected = sid == id
-	return ui.button{key = "sub:" .. id, label = title, hide_label = true, w = "grow", pad = {10, 14}, gap = 10, justify = "start", align = "start",
-		selected = selected, bg = selected and "sel" or nil, radius = "radius.md",
-		on_press = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory}),
+	local open = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory})
+	if sid ~= "harnesses" then
+		-- Beside a harness's details the list is names only (its state heads the details), so the
+		-- details keep their room on a narrow Mac.
+		local attention = x.available or x.auth
+		return ui.button{key = "sub:" .. id, label = title, hide_label = true, w = "grow", min_h = 34, pad = {6, 10}, gap = 8, justify = "start",
+			selected = selected, bg = selected and "sel" or nil, radius = "radius.md", on_press = open,
+			ui.icon{key = "icon", name = "harness_" .. id, fg = "text_secondary", w = 16, h = 16},
+			ui.text{key = "name", title, w = "grow", clip = true, elide = "end"},
+			attention and ui.icon{key = "attention", name = "mark_waiting", fg = "waiting", w = 14, h = 14} or false,
+			ui.tooltip{key = "tip", title .. " · " .. x.label .. (attention and " · " .. attention or "")}}
+	end
+	return ui.button{key = "sub:" .. id, label = title, hide_label = true, w = "grow", pad = {10, 10}, gap = 10, justify = "start", align = "start",
+		selected = selected, bg = selected and "sel" or nil, radius = "radius.md", on_press = open,
 		ui.icon{key = "icon", name = "harness_" .. id, fg = "text_secondary", w = 18, h = 18},
 		ui.column{key = sid == "harnesses" and "control:" .. id .. "_status" or "status:" .. id, w = "grow", gap = 2,
 			ui.text{key = "name", title, weight = "medium"},
@@ -1011,9 +1020,13 @@ end
 local function master(p, sid, detail)
 	local rows = {}
 	for _, id in ipairs(HARNESSES) do rows[#rows + 1] = harness_row(p, id, sid) end
-	return k.master_detail{key = sid == "harnesses" and "overview" or "harness-card", label = "Harnesses", list_w = 212,
+	local card = k.master_detail{key = sid == "harnesses" and "overview" or "harness-card", label = "Harnesses", list_w = sid == "harnesses" and 220 or 156,
 		list = ui.column{key = "harness-list", w = "grow", gap = 2, pad = 6, table.unpack(rows)},
 		detail = ui.column{key = "harness-detail", w = "grow", gap = 0, table.unpack(detail)}}
+	-- A clipping row never narrows its children, so the details would run past the card on a
+	-- narrow Mac; nothing in the card draws outside it.
+	card.clip = nil
+	return card
 end
 
 local function status(p, id, overview)
@@ -1029,7 +1042,7 @@ local function status(p, id, overview)
 			disabled = p.allowed.install_agy == false, on_press = deck.act("install_agy", {})} or false}
 	local offer = overview and id == "agy" and item and item.offer and not installed
 	local next_icon = ui.icon{key = "next", name = "chevron_right", fg = "text_secondary"}
-	local content = k.list_row{key = overview and "row" or "setting:" .. id .. "_status", label = title, pad = overview and {4, 0} or {16, 20},
+	local content = k.list_row{key = overview and "row" or "setting:" .. id .. "_status", label = title, pad = overview and {4, 0} or {16, 16},
 		bg = not overview and p.highlight == id .. "_status" and "sel" or nil,
 		leading = ui.icon{key = "icon", name = "harness_" .. id, fg = "text_secondary", w = 20, h = 20},
 		content = ui.column{key = "copy", gap = 4, w = "grow", controls,
@@ -1083,7 +1096,7 @@ local function overview(p)
 		for _, x in ipairs(more) do head[#head + 1] = x end
 		return head
 	end
-	head[#head + 1] = master(p, "harnesses", {ui.column{key = "overview-detail", w = "grow", gap = 16, pad = {16, 20}, table.unpack(more)}})
+	head[#head + 1] = master(p, "harnesses", {ui.column{key = "overview-detail", w = "grow", gap = 16, pad = {16, 16}, table.unpack(more)}})
 	return head
 end
 
@@ -1094,7 +1107,7 @@ local function harness_page(p, st, id)
 		local files = config_files(p, "", st.files)
 		local back_files = k.button{key = "back-files", label = "‹ " .. name, intent = "quiet", on_press = ui.intent("files")}
 		if p.compact then return {back_files, files} end
-		return {master(p, id, {ui.column{key = "files-pane", w = "grow", gap = 12, pad = {16, 20}, back_files, files}})}
+		return {master(p, id, {ui.column{key = "files-pane", w = "grow", gap = 12, pad = {16, 16}, back_files, files}})}
 	end
 	local header = status(p, id, false)
 	local more = st.more and k.menu{key = "more-menu", label = name, on_toggle = ui.intent("more"),
@@ -1107,7 +1120,7 @@ local function harness_page(p, st, id)
 		k.section{key = "title", label = "Accounts"},
 		ui.text{key = "note", id == "pi" and "pi signs in to providers itself: /login in a pi tab." or "Copilot signs in itself, in its first tab.", wrap = true, tone = "secondary"}}
 	local account_key = id .. "_accounts"
-	local account_card = ui.column{key = list and "setting:" .. account_key or "accounts", w = "grow", gap = 8, pad = {16, 20},
+	local account_card = ui.column{key = list and "setting:" .. account_key or "accounts", w = "grow", gap = 8, pad = {16, 16},
 		bg = st.highlight == account_key and "sel" or nil, account}
 	local defaults = {k.section{key = "heading", label = "Defaults for new tabs"},
 		ui.text{key = "help", "Added before a tab’s own options. Only for tabs you start, never an agent’s.", tone = "secondary", wrap = true},
@@ -1151,7 +1164,7 @@ local function harness_page(p, st, id)
 	for _, c in ipairs(integrations_rows) do tools[#tools + 1] = c end
 	tools[#tools + 1] = link(p, "sub:templates", "Setups for " .. name .. ": " .. setups, "templates")
 	local function panel(key, rows)
-		local card = ui.column{key = key, w = "grow", gap = 8, pad = {16, 20}, table.unpack(rows)}
+		local card = ui.column{key = key, w = "grow", gap = 8, pad = {16, 16}, table.unpack(rows)}
 		if highlighted == rows or (key == "tools" and highlighted == integrations_rows) then table.insert(out, 3, card) else out[#out + 1] = card end
 	end
 	out[#out + 1] = account_card
@@ -1309,8 +1322,7 @@ local function dialog(p, st, ctx)
 	elseif st.more then back = ui.intent("more")
 	elseif editing then back = ui.intent("account")
 	elseif not searching and st.edit then back = ui.intent("edit")
-	elseif not searching and st.limits then back = ui.intent("limits")
-	elseif st.choose then back = ui.intent("choose") end
+	elseif not searching and st.limits then back = ui.intent("limits") end
 	local library = sec == "tools" and not searching and not list
 	local content = library and ui.column or ui.scroll
 	-- One reading column: every page child is capped and centred (the harness list and its
@@ -1338,11 +1350,11 @@ local function dialog(p, st, ctx)
 		compact and not list and ui.row{key = "scope-line", pad = {8, 12, 0, 12}, scope_sentence(p, sec, searching)} or false,
 		compact and (list or searching) and ui.column{key = "nav", pad = {8, 12, 0, 12}, search(st)} or false,
 		ui.row{key = "body", grow = 1, gap = 0, align = "stretch",
-			not compact and ui.column{key = "nav", w = 220, pad = 12, gap = 2, bg = "bg_sidebar",
+			not compact and ui.column{key = "nav", w = 208, pad = 12, gap = 2, bg = "bg_sidebar",
 				search(st), ui.scroll{key = "rail", grow = 1, gap = 2, role = "tablist", label = "Settings sections", table.unpack(rail)},
 				ui.separator{key = "done_line"}, done} or false,
 			not compact and ui.separator{key = "rail_line"} or false,
-			content{key = "content", grow = 1, pad = compact and 12 or wide and 24 or {24, 32}, gap = 24, align = not compact and not library and "center" or nil,
+			content{key = "content", grow = 1, pad = compact and 12 or wide and {20, 16} or {24, 32}, gap = 24, align = not compact and not library and "center" or nil,
 				role = "main", label = PAGE[sec].name, table.unpack(body)}}}
 end
 
@@ -1523,7 +1535,8 @@ return ui.component{
 		end,
 		close = close_settings,
 		back = function(st, a)
-			if st.query ~= "" then st.query = ""
+			if st.choose then st.choose = nil -- an open dropdown first
+			elseif st.query ~= "" then st.query = ""
 			elseif a.inventory then close_settings(st, a)
 			elseif a.parent or (a.compact and (st.picked or a.direct)) then
 				st.account, st.more, st.filter, st.all_accounts, st.files = nil, nil, nil, nil, nil

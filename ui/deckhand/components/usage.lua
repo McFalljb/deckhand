@@ -87,7 +87,7 @@ local function view(p, st, compact)
 		local key, active = range[1], st.period == range[1]
 		cards[i] = k.button{key = "period:" .. key, label = range[2], hide_label = true, w = "grow", pad = 8, selected = active,
 			on_press = ui.intent("period", {id = key}), ui.column{key = "card", gap = 4,
-				ui.text{key = "label", range[2], fg = active and "accent" or "text_secondary", weight = "semibold"},
+				ui.text{key = "label", range[2], fg = active and "text" or "text_secondary", weight = "medium"},
 				next(p.totals) and ui.text{key = "total", amount(p.totals[key]), wrap = true} or false}}
 	end
 	local split, period = p.breakdown, st.period

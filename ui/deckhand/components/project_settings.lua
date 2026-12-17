@@ -7,7 +7,7 @@ local function body(p, st, ctx)
 	if not p.project then
 		return ui.column{key = "empty", grow = 1, pad = 16, gap = 12, align = "center", justify = "center",
 			ui.text{key = "title", p.workspace or "Project settings", weight = "semibold"},
-			ui.text{key = "hint", p.workspace and "Add this folder as a project to use Jobs, Tools and Settings." or "Choose a local project to see its settings.", tone = "muted", wrap = true},
+			ui.text{key = "hint", p.workspace and "Add this folder as a project to use Jobs, Tools and Settings." or "Choose a local project to see its settings.", fg = "text_secondary", wrap = true, justify = "center"},
 			p.workspace and k.button{key = "promote", label = p.path and "Add as project" or "Add as project at your Mac · " .. p.host, disabled = not p.path,
 				on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or k.button{key = "choose", label = "Projects…", on_press = deck.act("set_focus", {widget = "picker"})}}
 	end

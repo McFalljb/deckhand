@@ -311,19 +311,47 @@ def base():
         fallback="Keep both paths available.",
         options=[{"label": name} for name in ["Guest checkout", "Sign in first"]],
     )
+    # Crew and shells as pi's panels extension sends them (rows.ts, subagent-cards.ts) after the
+    # core's view projection: chips are labels in pi's order (model, thinking, context, tool, nested).
+    def act(id, label, asks=False, prompt=""):
+        return {"id": id, "label": label, "asks": asks, "prompt": prompt}
+
+    stop = act("stop", "Stop", True)
     crew = a["panels"][0]
     crew["rows"] = [
-        dict(crew["rows"][0], id=f"w{i}", text=name, subtitle=task, badge=state, tone=tone)
-        for i, (name, task, state, tone) in enumerate(
-            [
-                ("Reviewer", "Verify mobile coverage", "waiting", "waiting"),
-                ("Researcher", "Trace the redirect", "running", "accent"),
-                ("Designer", "Compare cart layouts", "question", "waiting"),
-                ("Builder", "Missing checkout fixture", "error", "error"),
-                ("Writer", "Waiting on screenshots", "blocked", "waiting"),
-            ]
-        )
+        dict(crew["rows"][0], id=id, text=text, title=title, subtitle=task, badge=badge, tone=tone, indent=indent, chips=chips, actions=actions,
+             head=not id)
+        for id, text, title, task, badge, tone, indent, chips, actions in [
+            ("", "Subagents · 3 running", "", "", "", "normal", 0, [], []),
+            ("w0", "! researcher 6m12s · contact_supervisor — Trace the redirect", "researcher",
+             "Trace where the guest cart is lost during the sign-in redirect and report the exact call site",
+             "Waiting on supervisor", "warning", 0, ["gpt-5", "medium", "164k/200k"],
+             [act("reply", "Reply to supervisor…", prompt="Reply to supervisor…"), stop]),
+            ("w1", "● reviewer 2m14s · read — Verify mobile coverage", "reviewer", "Verify mobile coverage for the checkout flow",
+             "Running", "accent", 0, ["claude-sonnet-4-5", "high", "84k/200k", "read"],
+             [act("steer", "Steer…", prompt="Steer subagent…"), act("open-diff", "Open Diff"), stop]),
+            ("g2", "● chain · 3 agents 4m40s", "chain · 3 agents", "", "Running", "accent", 0, ["1 active"],
+             [act("toggle-group", "Collapse"), act("stop-run", "Stop run", True)]),
+            ("g2:0", "  ✓ scout 1m02s — Map the checkout modules", "scout", "Map the checkout modules", "Done", "success", 1,
+             ["claude-haiku-4-5", "low", "22k/200k"], [act("stop-run", "Stop run", True)]),
+            ("g2:1", "  ● planner 3m38s · edit — Plan the cart restore", "planner", "Plan the cart restore", "Running", "accent", 1,
+             ["claude-opus-4-1", "xhigh", "191k/200k", "edit"], [act("stop-run", "Stop run", True)]),
+            ("g2:2", "  … worker — Apply the plan", "worker", "Apply the plan", "Queued", "muted", 1, [], [act("stop-run", "Stop run", True)]),
+            ("w3", "✗ builder 48s failed — Missing checkout fixture", "builder", "Build the checkout fixture", "Failed", "error", 0,
+             ["claude-sonnet-4-5", "48k/200k"], [act("rerun", "Re-run", True)]),
+            ("w4", "✓ writer 1m30s — Draft the release note", "writer", "Draft the release note", "Done", "success", 0,
+             ["claude-haiku-4-5", "12k tok"], []),
+        ]
     ]
+    shells = a["panels"][2]
+    shells["rows"] = [dict(shells["rows"][0], id="", text="Shells", head=True, badge="", tone="normal")]
+    for id, status, command, tone in [
+        ("sh1", "4m12s", "npm run dev -- --port 5173 --host 127.0.0.1", "accent"),
+        ("sh2", "38s · watching /error|fail/ · 2 matches", "npm test -- --watch src/checkout/cart.test.ts", "accent"),
+        ("sh3", "exited, processes left in its group", "./scripts/seed-db.sh --fixtures cart --reset", "warning"),
+    ]:
+        shells["rows"] += [dict(shells["rows"][0], id=id, text=f"{id} {status}", head=False, tone=tone),
+                           dict(shells["rows"][0], id=id, text=f"  {command}", head=False, tone="muted")]
     v["jobs"]["items"][0].update(
         name="Nightly checkout verification", owner="Harbor", model="Sonnet", last_headline="All tests passed"
     )

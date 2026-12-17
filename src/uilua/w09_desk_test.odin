@@ -896,8 +896,22 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:crew", "row:w1", "more")
 	testing.expect(t, !w9_effect(eff, `"action":"panel.action"`), "opening the menu never operates on the worker")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:crew", "row:w1", "act:stop")
-	testing.expectf(t, w9_effect(eff, `"action":"panel.action","args":{"action":"stop","panel":"subagents","row":"w1","tab_id":10}`), "stop: %v", eff)
-	tree = &h.profiles[PROFILE_DESKTOP].tree
+	STOP :: `"action":"panel.action","args":{"action":"stop","panel":"subagents","row":"w1","tab_id":10}`
+	testing.expectf(t, w9_effect(eff, STOP), "stop: %v", eff)
+	// Choosing the card opens its details: the same Stop, no prompt of its own; Esc and an action
+	// put them away.
+	for close in ([]string{"toggle", "act:stop"}) {
+		w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:crew", "row:w1", "inspect")
+		tree = &h.profiles[PROFILE_DESKTOP].tree
+		dlg := w9_path(tree, "deckhand.inspector", "crew_dialog")
+		if !testing.expect(t, dlg != 0, "the card's details") do break
+		testing.expectf(t, strings.contains(w9_texts(tree, dlg), "Working") && w9_under(tree, dlg, "draft") == 0, "%s", w9_texts(tree, dlg))
+		if close == "toggle" do eff = w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.inspector", "crew_dialog")
+		else do eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "crew_dialog", close)
+		testing.expectf(t, (close == "toggle") != w9_effect(eff, STOP), "%s: %v", close, eff)
+		tree = &h.profiles[PROFILE_DESKTOP].tree
+		testing.expect(t, w9_path(tree, "deckhand.inspector", "crew_dialog") == 0, close)
+	}
 	testing.expect(t, uiir.str_get(tree, tree.nodes[w9_path(tree, "deckhand.inspector", "section:questions", "draft")].text) == "after lunch", "the question's draft stays its own")
 	crew := w9_texts(tree, w9_path(tree, "section:crew"))
 	testing.expectf(t, strings.contains(crew, "Working"), "%s", crew)
@@ -1032,14 +1046,28 @@ w09_inspector_rows_and_answers :: proc(t: ^testing.T) {
 	sub := w9_path(tree, "deckhand.inspector", "panel:12:subagents")
 	bg := w9_path(tree, "deckhand.inspector", "panel:12:background")
 	testing.expect(t, sub != 0 && bg != 0, "Claude's panels are shown")
-	for k in ([]string{"row:#1", "row:a1", "row:#3", "row:#4", "row:#5"}) do testing.expectf(t, w9_under(tree, sub, k) != 0, "subagents %s", k)
+	// Crew leaves the panel's own heading to the section's; a card's todo lines are its details.
+	testing.expect(t, w9_under(tree, sub, "row:a1") != 0 && w9_under(tree, sub, "row:#1") == 0, "Claude's subagent card")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "row:a1", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	todos := w9_texts(tree, w9_path(tree, "crew_dialog", "todos"))
+	for want in ([]string{"▸ Read files", "○ Report", "+2 more"}) do testing.expectf(t, strings.contains(todos, want), "todos %s: %s", want, todos)
+	w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.inspector", "crew_dialog")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
 	for k in ([]string{"row:#1", "row:#2", "row:#3", "row:#4"}) do testing.expectf(t, w9_under(tree, bg, k) != 0, "background %s", k)
 	testing.expect(t, strings.contains(w9_texts(tree, bg), "npm run dev"), "every shell row")
 	// pi's continuation rows share their head's id (docs/PROTOCOL.md): each its own key
 	sh := w9_path(tree, "deckhand.inspector", "panel:13:shells")
 	testing.expect(t, sh != 0, "pi's shells panel is shown")
-	for k in ([]string{"row:sh1", "row:sh1#2", "row:sh1#3"}) do testing.expectf(t, w9_under(tree, sh, k) != 0, "shells %s", k)
-	testing.expect(t, w9_path(tree, "deckhand.inspector", "panel:13:shells", "row:sh1", "acts", "act:kill#2") != 0, "a repeated action id its own key")
+	// ... one entry: the command on the head's row; its actions in its details
+	testing.expect(t, w9_under(tree, sh, "row:sh1") != 0 && w9_under(tree, sh, "row:sh1#2") == 0, "one shell entry")
+	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, sh, "row:sh1")), "npm test"), "the shell's command")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "panel:13:shells", "row:sh1", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, w9_path(tree, "shell_dialog", "act:kill") != 0 && w9_path(tree, "shell_dialog", "act:kill#2") != 0, "a repeated action id its own key")
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "shell_dialog")), "watching"), "the shell's other lines")
+	w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.inspector", "shell_dialog")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
 	for q in ([]string{"q:10:q1", "q:10:q2", "q:12:q1"}) do w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", q, "quick")
 	// A non-Crew panel can accept two different prompt commands. Editing one
 	// doesn't change the text (or action) posted by the other.

@@ -409,7 +409,10 @@ claude_tick :: proc() {
 					if (v.source == .Osc7501 && (v.state == .Working || v.state == .Blocked)) || ct.turn == .Waiting do enter = false
 				case .Claude, .Pi, .Agy: // its Enter goes (an Antigravity tab never has one: agy.odin)
 				}
-				if t := term_of(tab.id); enter && t != nil && t.running do pty_write(&t.pty, transmute([]u8)string("\r"))
+				if t := term_of(tab.id); enter && t != nil && t.running {
+					prompt_submit(&tab, t, "", held = true) // the held text it pasted: a prompt mark (prompt_marks.odin)
+					pty_write(&t.pty, transmute([]u8)string("\r"))
+				}
 				window_state_changed()
 				continue
 			}

@@ -132,6 +132,7 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "set_appearance", args = "mode", does = "light or dark: system (follows the OS), light or dark; independent of the look", who = .Anyone},
 	{type = "set_reduce_motion", args = "on", does = "no fades, slides, pulsing dots, turning marks, status flashes or copy shines", who = .Anyone},
 	{type = "set_dim_panes", args = "on", does = "split panes: the ones without the keyboard dim slightly (default on)", who = .Anyone},
+	{type = "set_prompt_rail", args = "on", does = "agent tabs: a column of dots at the terminal's right edge, one per prompt, and ⇧⌘↑/↓ step between them (default on)", who = .Anyone},
 	{type = "set_text_size", args = "size", does = "the chrome's text: small, medium, default or large (terminals keep theirs)", who = .Anyone},
 	{type = "set_home_dir", args = "path, create?", does = `the main folder (sessions/, jobs/, memory/, atlas/, chats/; missing ones made, empty; "" = unset); create: make it first. set_notes_dir is the old name`, who = .User_Here},
 	{type = "set_folder", args = "kind, path", does = `a subfolder's override (kind: sessions|jobs|memory|atlas|chats; "" = <main>/<kind>); chats: where new chats run, the old folder becomes an ordinary project. set_chats_dir is the old name for chats`, who = .User_Here},

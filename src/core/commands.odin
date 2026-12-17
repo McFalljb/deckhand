@@ -390,6 +390,10 @@ Set_Reduce_Motion :: struct {
 Set_Dim_Panes :: struct {
 	on: bool,
 }
+// Agent tabs: a column of dots at the terminal's right edge, one per prompt (default on).
+Set_Prompt_Rail :: struct {
+	on: bool,
+}
 // The terminal and editor text size in points (0 = the look's own).
 Set_Terminal_Text_Size :: struct {
 	pt: int `cmd:"max=1000"`,
@@ -644,6 +648,7 @@ Command :: union {
 	Set_Theme,
 	Set_Reduce_Motion,
 	Set_Dim_Panes,
+	Set_Prompt_Rail,
 	Set_Terminal_Text_Size,
 	Set_Appearance,
 	Set_Text_Size,
@@ -2392,6 +2397,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if state.settings.dim_panes_off == !c.on do return {ok = true}, false
 		state.settings.dim_panes_off = !c.on
 		return {ok = true}, true
+	case Set_Prompt_Rail:
+		if state.settings.prompt_rail_off == !c.on do return {ok = true}, false
+		state.settings.prompt_rail_off = !c.on
+		return {ok = true}, true
 	case Set_Text_Size:
 		// the frame applies it (main.odin: fonts_apply when it changed)
 		if state.settings.text_size == c.size do return {ok = true}, false
@@ -2629,6 +2638,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if r, bad := bridge_target(tab, caller); bad do return r, false
 		if tab.waiting do return fail("pi is waiting for the user"), false
 		if err := prompt_images_check(c.images); err != "" do return fail(err), false
+		if t := term_of(c.tab_id); t != nil do prompt_submit(tab, t, c.text) // its prompt mark (prompt_marks.odin)
 		if !pi_prompt_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
 		if s != nil && memory_is_local_user(caller) {
 			peer_pi_on_ui_input(s, caller)
@@ -4000,6 +4010,7 @@ pump_all :: proc() {
 	for id, t in terms {
 		term_pump(t)
 		status_pump(id, t) // OSC 7501: the tab's new status, live records gone at exit (agent_status.odin)
+		prompt_pump(id, t) // prompt marks: confirmed, anchored, sent (prompt_marks.odin)
 		if !t.running {
 			if id == harness_run.term_id do harness_run_exited(t.exit) // the checklist's install (harness_install.odin)
 			else if _, tab, _ := find_tab(id); tab != nil && tab.status == .Running do run_command(Tab_Exited{tab_id = id, exit = t.exit})

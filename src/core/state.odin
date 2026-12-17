@@ -115,6 +115,8 @@ Tab :: struct {
 	// core has one (the window streams a copy), and it printed in the last TAB_OUTPUT_RECENT
 	has_term:      bool,
 	output_recent: bool,
+	// an agent tab: the prompts marked in its terminal (prompt_marks.odin; the core's; not saved)
+	prompt_marks:  int,
 	// what only the core's runtime knows of it, for a window in another process (tab_live_tick;
 	// not saved; zero in process, where the window's core reads its runtime itself)
 	live:          Tab_Live,
@@ -378,6 +380,7 @@ Settings :: struct {
 	appearance:    Appearance, // light or dark: system (follows the OS), light, dark
 	reduce_motion: bool, // no fades, no pulse
 	dim_panes_off: bool, // split panes: the ones without the keyboard are not dimmed (default: dimmed; set_dim_panes)
+	prompt_rail_off: bool, // agent tabs draw no prompt rail, and ⇧⌘↑/↓ step OSC 133 prompts only (default: drawn; set_prompt_rail)
 	text_size:     Text_Size, // the chrome's text (theme.odin); terminals keep their size
 	claude_skip_permissions: bool, // the user's default flag for Claude tabs THEY start (claude_with_defaults); user-only, off by default
 	codex_full_access: bool, // the same for Codex tabs: --dangerously-bypass-approvals-and-sandbox (codex_with_defaults)

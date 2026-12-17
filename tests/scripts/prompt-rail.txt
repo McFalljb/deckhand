@@ -1,0 +1,77 @@
+# The prompt rail (tests/scripts/prompt-rail.sh; docs/GUIDE.md "Prompt rail"): three prompts typed
+# into a Claude tab (a fake claude that answers each with 30 lines) are three marks, in the tab's
+# record (prompt_marks) and in the window's copy (the rail); a slash command is none. ⇧⌘↑ steps
+# from the live end to the newest prompt, then to older ones, each line in view at the top; ⇧⌘↓
+# steps back and past the last returns to the live end. A click on a dot jumps to its prompt.
+resize 1100 640
+command {"type":"add_project","cwd":"$homedir/proj"}
+command {"type":"rescan"}
+command {"type":"open_session","project_id":$project,"pi_session_id":"cccc-1"}
+assert_result ok true
+command {"type":"new_claude_tab","session":$session}
+assert_result ok true
+assert_state open_sessions.0.tabs.1.kind claude
+waitfor FAKE CLAUDE ARGS: --plugin-dir 10000
+waitstate 10000 open_sessions.0.tabs.1.turn idle
+assert_state open_sessions.0.tabs.1.prompt_marks 0
+type Fix the redirect bug when the cart is empty
+key enter
+waitfor answer line 30 to: Fix the redirect bug
+waitstate 10000 open_sessions.0.tabs.1.turn idle
+eventually
+assert_state open_sessions.0.tabs.1.prompt_marks 1
+type Add a test for the empty cart redirect
+key enter
+waitfor answer line 30 to: Add a test for the empty cart
+waitstate 10000 open_sessions.0.tabs.1.turn idle
+type Check the logs for other redirect loops
+key enter
+waitfor answer line 30 to: Check the logs for other
+waitstate 10000 open_sessions.0.tabs.1.turn idle
+eventually
+assert_state open_sessions.0.tabs.1.prompt_marks 3
+assert_rail 3
+# a slash command: its turn runs, no mark
+type /model
+key enter
+waitfor answer line 30 to: /model
+waitstate 10000 open_sessions.0.tabs.1.turn idle
+wait 300
+assert_state open_sessions.0.tabs.1.prompt_marks 3
+assert_rail 3
+shot prompt-rail/rest
+# ⇧⌘↑ from the live end: the newest prompt, then the older ones
+key up shift cmd
+assert_screen > Check the logs for other redirect loops
+key up shift cmd
+assert_screen > Add a test for the empty cart redirect
+assert_not_screen > Check the logs for other redirect loops
+key up shift cmd
+assert_screen > Fix the redirect bug when the cart is empty
+assert_not_screen > Add a test for the empty cart redirect
+shot prompt-rail/jump-first
+# ⇧⌘↓ back, then past the last: the live end
+key down shift cmd
+assert_screen > Add a test for the empty cart redirect
+assert_not_screen > Fix the redirect bug when the cart is empty
+key down shift cmd
+assert_screen > Check the logs for other redirect loops
+key down shift cmd
+assert_screen answer line 30 to: /model
+# the rail: hover the middle dot (its card), click the first
+rail hover 1
+shot prompt-rail/hover
+rail click 0
+assert_screen > Fix the redirect bug when the cart is empty
+assert_not_screen > Add a test for the empty cart redirect
+shot prompt-rail/click
+# off: no rail, the keys are the OSC 133 jump's again (none here: the view stays)
+ui_command {"type":"set_prompt_rail","on":false}
+assert_state settings.prompt_rail false
+key down shift cmd
+assert_screen > Fix the redirect bug when the cart is empty
+ui_command {"type":"set_prompt_rail","on":true}
+ui_command {"type":"quit"}
+assert_result error needs_confirmation
+ui_command {"type":"quit","confirm":"$token"}
+wait 2000

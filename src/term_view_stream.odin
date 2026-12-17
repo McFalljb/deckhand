@@ -85,6 +85,9 @@ Term_View :: struct {
 	// scrollback search (term_search.odin)
 	search:       Term_Search,
 	search_gen:   u64, // bumped on VT data, resize, snapshot, history decode
+	// the prompt rail (prompt_rail.odin): the core's marks placed in this copy
+	prompts:      [dynamic]View_Prompt,
+	rail:         View_Rail,
 }
 
 // What the window asked the core to size a tab's terminal to (term_fit_rect), by tab: asked
@@ -310,7 +313,7 @@ view_of_channel :: proc(channel: u32) -> ^Term_View {
 
 // ---- from the core (client.odin's client_on_frames) ----
 
-// term.attached, term.scroll.
+// term.attached, term.scroll, term.prompts.
 term_view_json :: proc(text: string) {
 	v, err := jg.parse_string(text, .JSON, true, context.temp_allocator)
 	if err != nil do return
@@ -330,6 +333,10 @@ term_view_json :: proc(text: string) {
 	case "term.scroll":
 		if tv := view_of_channel(u32(obj["channel"].(json.Integer) or_else 0)); tv != nil && tv.gt != nil {
 			view_scroll_bottom(tv)
+		}
+	case "term.prompts": // the prompt rail's marks at a byte offset (core/term_stream.odin)
+		if tv := view_of_channel(u32(obj["channel"].(json.Integer) or_else 0)); tv != nil && tv.gt != nil && !tv.stale {
+			prompt_view_message(tv, obj)
 		}
 	}
 }
@@ -415,6 +422,7 @@ view_snapshot :: proc(v: ^Term_View, blob: []u8) {
 	view_replace_gt(v, gt)
 	v.dec, v.dec_blob = dec, kept
 	v.offset = meta.offset
+	prompt_view_snapshot(v) // its marks come again after it (term.prompts)
 	v.snapshots += 1
 	core.gt_setup(v.gt, core.term_colors()) // the one helper the core's terminals use too (term.odin)
 	gh.terminal_get(v.gt, .Cols, &v.cols)

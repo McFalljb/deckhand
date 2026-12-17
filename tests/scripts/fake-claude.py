@@ -49,6 +49,7 @@ hooks.json) with realistic JSON on stdin, and the plugin's `deckhand` command, a
   a managed hooks policy).
 - `!orphan ARGS`: the CLI from a process that is NOT below the tab's (double fork: re-parented to
   launchd) with the same environment and token; logged as {"orphan": args, "exit", "out"}.
+- FAKE_CLAUDE_ANSWER_LINES: this many lines of answer after "working…" (scrollback for a scene).
 - FAKE_CLAUDE_OSC_LAG_MS: also report OSC 7501 working at a turn's start, and idle this long
   after its Stop hook (then print `OSC IDLE`): the two signals disagree for a while.
 - FAKE_CLAUDE_SESSION: the session id of a new conversation (else a new uuid4).
@@ -356,6 +357,8 @@ class Fake:
         if lag:
             osc7501("working")
         out("working…")
+        for i in range(int(os.environ.get("FAKE_CLAUDE_ANSWER_LINES", "0"))):
+            out(f"  answer line {i + 1} to: {line[:40]}")
         time.sleep(int(os.environ.get("FAKE_CLAUDE_TURN_MS", "300")) / 1000)
         if line in ("!fail", "!fail-wake"):
             self.run_hooks("StopFailure", {"error": "rate_limit", "error_details": "429 Too Many Requests", "last_assistant_message": "API Error: Rate limit reached"})

@@ -2179,7 +2179,24 @@ as it does anywhere else.
   **⇧⌘G** (or **↑**) to the previous match, scrolling scrollback into view and highlighting matches
   on the grid. **Esc** or **×** closes the bar and returns focus to the terminal.
 - **Jump between prompts**: press **⇧⌘↑** (**Previous prompt**) or **⇧⌘↓** (**Next prompt**) to
-  jump between shell prompts marked with OSC 133 semantic prompt integration.
+  jump between shell prompts marked with OSC 133 semantic prompt integration. In an agent tab
+  (pi, Claude Code, Codex, Antigravity, Copilot) they step between the prompts you sent there
+  instead, the ones the [prompt rail](#prompt-rail) shows: each lands near the top of the
+  terminal, and **⇧⌘↓** past the last one goes back to the live end.
+- <a id="prompt-rail"></a>**Prompt rail**: in an agent tab with two or more prompts, a small
+  column of dots sits at the right edge of the terminal, one per prompt you sent in that tab,
+  oldest at the top. The dot of the prompt at the top of what you see is larger, in the accent
+  colour. The dots are faint until the pointer comes near the right edge or you scroll, then fade
+  back after a moment. **Hover** a dot to see when you sent it and its first words; **click** it
+  to scroll that prompt near the top (its line flashes faintly); the **wheel** over the rail
+  steps one prompt per notch. Deckhand marks a prompt when you press Return while the agent is
+  waiting for you (or Quick reply, Atlas or the Bridge sends one), once the agent starts working
+  on it. A Return while the agent is working (steering or queueing a message), answering one of
+  its dialogs, an empty prompt or a slash command (`/model`) adds no dot. A hollow dot is a
+  prompt that scrolled out of the terminal's history; clicking it does nothing. When the screen is
+  cleared (`/clear`) the dots go; when the agent redraws the conversation (after a resize, say)
+  they find their prompts again. Turn it off in Settings › Appearance (**Prompt rail**) or the
+  View menu; ⇧⌘↑/↓ then jump between OSC 133 prompts only, as in a shell tab.
 - **To scroll**, use the wheel or trackpad (pi handles its own scrolling).
 - **To make the text bigger or smaller**, press ⌘+ or ⌘− (⌘0: back to the look's size), or use
   the View menu. It sets the terminals' and the editor's text size and is remembered.
@@ -2720,6 +2737,9 @@ New installations start with the **Study 06** look and **Dark** appearance.
   A fill marks the selected mode, an underline marks the active tab, and a ring shows keyboard focus.
 - **Dim inactive panes** (on by default): with split panes, the panes without the keyboard are
   dimmed slightly. Reduce motion keeps the dim and drops its fade.
+- **Prompt rail** (on by default): agent tabs show a dot per prompt you sent at the terminal's
+  right edge ([Prompt rail](#prompt-rail)). Reduce motion keeps the dots and drops their fades
+  and the jump's flash.
 
 Appearance, Look and Text size are also in the View menu and the palette ([Quick settings](#quick-settings)).
 
@@ -5065,8 +5085,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Find next, Find previous | ⌘G, ⇧⌘G | in the editor or terminal find bar |
 | Find in page | ⌘F | the browser tab on screen: the find bar |
 | Find in terminal | ⌘F | the terminal or agent tab on screen: the scrollback find bar |
-| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
-| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
+| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt (an agent tab: the previous prompt you sent) |
+| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt (an agent tab: the next prompt you sent) |
 | Search in project… | ⇧⌘F | find text in project files |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | in a browser tab: its address field |
@@ -5097,6 +5117,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Look ▸ Study 06, Graphite, Warm, Ghostty |  | |
 | Reduce motion |  | |
 | Dim inactive panes |  | split panes: the ones without the keyboard dim slightly (on by default) |
+| Prompt rail |  | agent tabs: a dot per prompt at the terminal's right edge; ⇧⌘↑/↓ step between them (on by default) |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text (9–28 pt; remembered) |
 | Zoom page in, Zoom page out, Page actual size | ⌘+, ⌘−, ⌘0 with a browser tab on screen | the page's zoom |
 | Developer tools |  | DevTools for the browser tab on screen |
@@ -5139,7 +5160,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌘V | Paste |
 | ⌘F | Find in terminal (screen and scrollback; single-line selection pre-fills) |
 | ⌘G, ⇧⌘G | Next match, previous match (while terminal find is open) |
-| ⇧⌘↑, ⇧⌘↓ | Previous prompt, Next prompt (OSC 133 shell prompt markers) |
+| ⇧⌘↑, ⇧⌘↓ | Previous prompt, Next prompt (OSC 133 shell prompt markers; in agent tabs, the prompts you sent) |
 | Shift+drag | Select while the program uses the mouse |
 | Shift+click | Extend the selection |
 | ⌘⌫, ⌥⌫ | Terminal: delete to line start, word back |
@@ -5325,8 +5346,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Save | ⌘S | |
 | Find in file | ⌘F | |
 | Find in terminal | ⌘F in a terminal tab | search the terminal screen and scrollback |
-| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
-| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
+| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt (an agent tab: the previous prompt you sent) |
+| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt (an agent tab: the next prompt you sent) |
 | Search in project… | ⇧⌘F | find text in project files |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | |

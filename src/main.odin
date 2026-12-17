@@ -932,6 +932,7 @@ event :: proc(e: ^sapp.Event) {
 	cs := core.cur_view()
 	kt := key_view()
 	ktab := ui_bridge_key_tab() // key_view's tab: the focused pane's, or Atlas's Chat on screen
+	if prompt_rail_event(mt, e) do return // the prompt rail's strip (prompt_rail.odin)
 	#partial switch e.type {
 	case .KEY_DOWN:
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 {
@@ -1105,6 +1106,7 @@ pane_draw :: proc(p: ^core.Pane, t: ^Term_View, typing: bool) {
 	if tab.has_term do sgl_scissor(r.x, r.y, r.z, r.w)
 	defer if tab.has_term do sgl_scissor(0, 0, 1 << 15, 1 << 15)
 	v.draw(tab.id, r.x, r.y, r.z, r.w)
+	if pt := term_view_peek(tab.id); pt != nil do prompt_rail_draw(pt) // an agent tab's prompt rail (prompt_rail.odin)
 	if pt := term_view_peek(tab.id); pt != nil && pt == t && typing do term_draw_marked(pt, ime.marked, ime.caret)
 }
 

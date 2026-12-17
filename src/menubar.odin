@@ -143,6 +143,7 @@ MENUBAR := [?]Bar_Item {
 		}},
 		{action = "reduce_motion"},
 		{action = "dim_panes"},
+		{action = "prompt_rail"},
 		SEP,
 		{action = "text_bigger"},
 		{action = "text_smaller"},

@@ -1262,8 +1262,8 @@ ui_tree_mod_dialog_never_blocks :: proc(t: ^testing.T) {
 
 // A bundled modal page drawn in place of a region (no scrim) leaves the rest of the window looking
 // live; a press there once vanished and the window read as frozen (All jobs' editor). With an
-// on_toggle the press reaches it; without one it is a sheet, scrim and all. Not modal: a page in
-// flow, nothing blocked.
+// enabled on_toggle the press reaches it; without one (or disabled) it is a sheet, its scrim showing
+// what blocks the press. Not modal: a page in flow, nothing blocked.
 @(test)
 ui_tree_inline_page_outside_press :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -1285,7 +1285,8 @@ ui_tree_inline_page_outside_press :: proc(t: ^testing.T) {
 		for _ in 0 ..< 5 do uiir.builder_close(&b)
 		return uitt_finish(t, &b)
 	}
-	for c in ([]struct {flags: uiir.Node_Flags, toggle: bool}{{{.Modal, .Replace_Parent, .No_Dismiss}, true}, {{.Modal, .Replace_Parent, .No_Dismiss}, false}, {{.Replace_Parent}, false}}) {
+	for c in ([]struct {flags: uiir.Node_Flags, toggle: bool}{{{.Modal, .Replace_Parent, .No_Dismiss}, true}, {{.Modal, .Replace_Parent, .No_Dismiss}, false},
+		{{.Modal, .Replace_Parent, .No_Dismiss, .Disabled}, true}, {{.Replace_Parent}, false}}) {
 		s: UI_Tree_State
 		ui_tree_state_init(&s)
 		defer ui_tree_state_destroy(&s)
@@ -1308,12 +1309,13 @@ ui_tree_inline_page_outside_press :: proc(t: ^testing.T) {
 		case .Modal not_in c.flags:
 			testing.expect(t, s.top_modal == 0 && scrims == 0, "a page, not modal: no layer")
 			testing.expect_value(t, pressed, 1)
-		case c.toggle:
+		case c.toggle && .Disabled not_in c.flags:
 			testing.expect(t, s.inline_modal == page && s.top_modal == page && scrims == 0, "drawn in place, no scrim")
 			testing.expect_value(t, toggled, 1)
 			testing.expect_value(t, pressed, 0)
 		case:
-			testing.expect(t, s.inline_modal == 0 && scrims == 1, "no on_toggle: a sheet with its scrim, never an in-place page")
+			testing.expectf(t, s.inline_modal == 0 && s.top_modal == page && scrims == 1, "%v: no enabled on_toggle: a sheet with its scrim, never an in-place page", c.flags)
+			testing.expectf(t, toggled == 0 && pressed == 0, "%v: the press outside lands on the scrim: nothing behind it, no close", c.flags)
 		}
 	}
 }

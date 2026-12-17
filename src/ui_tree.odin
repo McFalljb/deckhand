@@ -493,6 +493,8 @@ UI_Tree_State :: struct {
 	elisions:    map[uiir.Node_Id]UIT_Elision,
 	top_modal:   uiir.Node_Id,
 	inline_modal: uiir.Node_Id, // a modal drawn in place of a region (no scrim): an outside press asks it to close
+	page:        uiir.Node_Id, // a page drawn in place of a region's contents, not modal (All jobs' job form): Esc and ⌘S are its
+	page_focus:  uiir.Node_Id, // the page that last took the keyboard on opening
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
 	anchor_node, popup_trigger, menu_focus, menu_return: uiir.Node_Id,
@@ -598,12 +600,16 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	}
 	for _, r in s.splits do if r < 0.1 || r > 0.9 do return fmt.tprintf("split ratio %v out of [0.1, 0.9]", r)
 	if s.tree == nil do return ""
-	// An in-place modal blocks the whole window without a scrim: the rest looks live. An outside
-	// press must reach its on_toggle, or the window reads as frozen.
-	if s.inline_modal != 0 && s.inline_modal == s.top_modal {
-		it, ok := s.items[s.inline_modal]
-		if !ok || s.tree.nodes[it.index].events[.Toggle] == 0 do return "an in-place modal with no on_toggle: nothing outside it responds"
+	// A modal layer with no scrim (a page drawn in place of a region) looks like the live window
+	// around it, yet blocks it: an outside press must reach an enabled on_toggle (ui_tree_pointer),
+	// or the window reads as frozen.
+	for e in surface_registry.layers do if e.modal && e.blocks_below && !e.scrim {
+		it, ok := s.items[e.owner]
+		if !ok do continue // the host's (a sheet of its own)
+		n := &s.tree.nodes[it.index]
+		if e.owner != s.inline_modal || n.events[.Toggle] == 0 || .Disabled in n.flags do return "a modal with no scrim that an outside press cannot close"
 	}
+	if s.inline_modal != 0 && s.inline_modal != s.top_modal do return "an in-place modal that is not the front one"
 	if s.row_drag && (s.row_args == "" || s.active == 0 || s.row_typed && s.row_gen != s.tree.generation) do return "drag without a current source"
 	if s.row_target != 0 && (!s.row_drag || int(s.row_target) >= len(s.tree.nodes)) do return "stale drag target"
 	live := make(map[uiir.Node_Id]bool, len(s.tree.nodes), context.temp_allocator)
@@ -896,7 +902,7 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	clear(&state.wrap_widths)
 	state.animating = false
 	old_popup := state.popup
-	state.top_modal, state.popup, state.inline_modal = 0, 0, 0
+	state.top_modal, state.popup, state.inline_modal, state.page = 0, 0, 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
 	win := reg.win
 	if win.z <= 0 || win.w <= 0 do win = bounds
@@ -1374,11 +1380,16 @@ uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
 				ax := [6]clay.LayoutAlignmentX{.Left, .Left, .Center, .Right, .Left, .Left}
 				d.layout.childAlignment.x = ax[min(int(page.layout.align), 5)]
 				w.reg.elements[page.id] = elem
-				uit_item(w, i, ctx, elem)
-				if clay.UI(elem)(d) do uit_kids(w, page, ctx)
+				// its items' dialog: Esc in it reaches its on_toggle, ⌘S its Save (ui_bridge_live_event)
+				in_page := ctx
+				in_page.dialog, w.s.page = page.id, page.id
+				uit_item(w, i, in_page, elem)
+				if clay.UI(elem)(d) do uit_kids(w, page, in_page)
 				return
 			}
-			if page.events[.Toggle] != 0 { // no scrim: an outside press asks it to close (else a sheet, scrim and all)
+			// no scrim: an outside press asks it to close; with no enabled on_toggle to ask, a sheet,
+			// its scrim showing what is blocked
+			if page.events[.Toggle] != 0 && .Disabled not_in page.flags {
 				uit_dialog(w, i, ctx, elem, true, inline_page = true)
 				return
 			}
@@ -2791,6 +2802,19 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 			}
 		}
 	}
+	// A page drawn in place that guards a draft (no_dismiss: All jobs' job form) takes the keyboard
+	// once when it opens, as such a sheet does: its first field (once nothing modal is over it).
+	if state.page_focus != state.page && state.top_modal == 0 {
+		state.page_focus = state.page
+		if pg, ok := state.items[state.page]; ok && .No_Dismiss in state.tree.nodes[pg.index].flags {
+			for f in reg.focus_order {
+				if it := state.items[f]; it.dialog == state.page && state.tree.nodes[it.index].kind == .Field {
+					uit_set_focus(state, f)
+					break
+				}
+			}
+		}
+	}
 	// Move into a newly opened bundled menu once. Preserve the invoker
 	// separately: the menu item's own press also updates the popup anchor.
 	if state.menu_focus != state.popup {
@@ -3177,8 +3201,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				for i := it.index; i != 0; i = t.nodes[i].parent do if i == pop.index {inside = true; break}
 			}
 			// An in-place modal has no scrim to say the rest is blocked. An outside press asks it to
-			// close (its on_toggle: a clean form closes, a dirty one asks first), never silently nothing.
-			can := uit_dismissible(n) || front == s.inline_modal && n.events[.Toggle] != 0 && .Disabled not_in n.flags
+			// close (its on_toggle, enabled: uit_kids; a clean form closes, a dirty one asks first),
+			// never silently nothing.
+			can := uit_dismissible(n) || front == s.inline_modal
 			if kind == .Up && s.outside != 0 {
 				s.outside = 0
 				if !inside && can do uit_dispatch(s, pop.index, .Toggle, "false")

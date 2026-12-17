@@ -30,7 +30,8 @@ end
 local function draft(st)
 	if incoming and (incoming.fresh or incoming.request and st.request ~= incoming.request or incoming.loaded and st.loaded ~= incoming.loaded
 		or incoming.place and st.place ~= incoming.place) then return incoming end
-	return st.draft
+	-- A placement's state goes with it (All jobs left): a draft with unsaved changes is still the user's.
+	return st.draft or incoming and incoming.dirty and incoming or nil
 end
 local function edit(st)
 	local d = draft(st)
@@ -71,7 +72,7 @@ local function save(st, a)
 	local d = edit(st)
 	if not d or d.readonly or d.saving then return end
 	if not a.preview then
-		d.saving, d.error, st.sent = a.save_serial, nil, a.save_serial
+		d.saving, d.error, d.failed, st.sent = a.save_serial, nil, nil, a.save_serial
 		if focus_new then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 	end
 	local f = d.form
@@ -285,8 +286,6 @@ return ui.component{
 		local w, status = v.window or {}, v.status or {}
 		web = v.client.caps.local_window ~= true
 		local r, req = w.last_result or {}, w.request or {}
-		local owners, items = {}, {}
-		for _, j in ipairs((v.jobs or {}).items or {}) do owners[j.id], items[j.id] = j.owner_project, j end
 		local boot = (w.boot or "") .. ":"
 		local native_request = not web and req.id == "job_new" and boot .. req.serial
 		if status.focus_widget == "jobs" and status.focus_target == "new" then
@@ -323,16 +322,36 @@ return ui.component{
 							parsed = {}
 						end
 					else reply = r end
-				elseif r.command == "job_form_close" then reply = r
+				elseif r.command == "job_form_close" then
+					reply = r
+					-- Closed, the draft with it; but a form in All jobs keeps its changes (and a save in
+					-- flight) when the list picks another job.
+					if incoming and not (status.left_tab == "all_jobs" and (incoming.dirty or incoming.saving)) then incoming = nil end
 				elseif r.command == "job_form_preview" then preview = r
 				elseif r.command == "job_form_validate" then validation = r end
 			end
 		end
-		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items, narrow = (v.client.width_class or "wide") ~= "wide",
+		-- The jobs and the models only for a draft: the desk places this component for its guard
+		-- too, which reads neither (a view read is a subscription). A browser's read-only view
+		-- starts from the list.
+		local owners, items, models = {}, {}, {}
+		if web or incoming then
+			for _, j in ipairs((v.jobs or {}).items or {}) do owners[j.id], items[j.id] = j.owner_project, j end
+			models = ((v.settings or {}).choices or {}).models or {}
+		end
+		-- All jobs' selected job, as its details pane shows it (the window reads that job's note)
+		local selected = type(w.job_detail) == "table" and w.job_detail.job or nil
+		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items, narrow = (v.client.width_class or "wide") ~= "wide", selected = selected,
 			host = status.host_name or "Deckhand host", request = request, loaded = loaded, history = history, seq = last_seq,
-			models = ((v.settings or {}).choices or {}).models or {}, reply = reply, preview = preview, validation = validation}
+			models = models, reply = reply, preview = preview, validation = validation}
 	end,
 	render = function(p, st, ctx)
+		if ctx.placement == "guard" then
+			-- A draft with unsaved changes, on screen or not (All jobs left, another job picked): its
+			-- hidden mark holds quit, a new form and another job's form off it (job_sheet_modal).
+			if web or not (incoming and incoming.dirty) then return ui.row{key = "none", hidden = true} end
+			return ui.row{key = "draft", ui.dialog{key = "unsaved", hidden = true, modal = false, dismiss = false, label = incoming.job and "Edit job" or "New job", desc = "Unsaved changes"}}
+		end
 		if ctx.placement == "new_button" then
 			-- A new form would replace a draft with unsaved changes: save or discard it first.
 			return ui.row{key = "launch", k.button{key = "new", icon = "plus", label = "New job", intent = "primary", dense = true,
@@ -360,8 +379,13 @@ return ui.component{
 		local d = draft(st)
 		if d and d.place ~= place then d = nil end
 		local new = not place and k.button{key = "new", icon = "plus", label = "New job…", intent = "primary", on_press = ui.intent("new")} or false
-		-- All jobs' form: picking another job closes it from outside, never with unsaved changes.
-		if not d or (p.reply.seq > d.seq and p.reply.ok and not (inline and d.dirty and not d.saving and p.reply.command == "job_form_close")) then
+		-- All jobs' form: picking another job closes it from outside, never with unsaved changes or a
+		-- save in flight. A draft of another job than the list's waits on its own job (out of sight,
+		-- its changes still held): the list and the form never name different jobs, except while
+		-- a save is in flight or after it failed (its reason and the edits stay in sight).
+		local held = inline and (d and (d.dirty or d.saving))
+		local away = inline and d and d.job and p.selected and p.selected ~= d.job and not d.saving and not d.failed
+		if not d or away or (p.reply.seq > d.seq and p.reply.ok and not (held and p.reply.command == "job_form_close")) then
 			if inline or place then return ui.row{key = "closed", hidden = true} end
 			return ui.column{key = "launcher", new, p.reply.command == "job_form_load" and ui.text{key = "error", p.reply.error, tone = "error", wrap = true} or false}
 		end
@@ -423,7 +447,7 @@ return ui.component{
 			body.max_w = 800
 			return ui.column{key = "editor", grow = 1,
 				ui.dialog{key = "form", label = title, desc = d.dirty and "Unsaved changes" or nil, replace_parent = true, modal = false, dismiss = false,
-					w = "grow", h = "grow", align = "center", gap = 12, pad = p.narrow and {12, 16, 0, 16} or {20, 32, 0, 32},
+					w = "grow", h = "grow", align = "center", gap = 12, pad = p.narrow and {12, 16, 0, 16} or {20, 32, 0, 32}, on_toggle = close,
 					ui.row{key = "header", gap = 12, align = "center", min_h = 36, wrap = true, w = "grow", max_w = 800,
 						ui.column{key = "title_box", gap = 2, grow = 1, min_w = 200,
 							ui.text{key = "title", current.name or title, role = "heading", size = "heading", weight = "semibold", wrap = true},
@@ -441,7 +465,8 @@ return ui.component{
 	end,
 	intents = {
 		new = function(st)
-			st.request, st.loaded, st.draft = request, loaded, {form = blank(), seq = last_seq}
+			incoming = {form = blank(), seq = last_seq} -- the one draft (its guard and lists read it)
+			st.request, st.loaded, st.draft = request, loaded, incoming
 		end,
 		validate = function(st)
 			local d = st.draft
@@ -450,7 +475,7 @@ return ui.component{
 		save_result = function(st, r)
 			local d = st.draft
 			if not d or d.saving ~= r.save_serial or r.command ~= (web and "job_create" or "job_form_save") then return end
-			if not r.ok then d.saving, d.error = nil, r.error; return end
+			if not r.ok then d.saving, d.error, d.failed = nil, r.error, true; return end
 			st.draft, incoming, parsed, preview, validation = nil, nil, {}, {}, {}
 		end,
 		leave = function(st, a) leave(st, a.action) end,

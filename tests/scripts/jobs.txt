@@ -38,7 +38,7 @@ eventually
 assert_state layout.left_tab all_jobs
 clicknode deckhand.job_sheet/new
 eventually
-assert_in_window field:name/name
+assert_focused field:name/name
 clicknode form/actions/cancel
 eventually
 assert_no_node form/actions/create
@@ -63,6 +63,40 @@ assert_in_window form/source
 clicknode form/actions/cancel
 eventually
 assert_no_node form/actions/create
+# Picking another job after a result that is not the form's (Run history): an untouched form
+# closes; one with changes waits on its own job, and the list and the details agree.
+clicknode find/search
+type k1
+eventually
+clicknode job:blk1/head/name
+eventually
+clicknode header/actions/edit_form
+eventually
+assert_node form/actions/create Save
+clicknode header/head/history
+eventually
+clicknode job:ok1/head/name
+eventually
+assert_no_node form/actions/create
+assert_in_window job_details:ok1
+clicknode header/actions/edit_form
+eventually
+clicknode field:name/name
+type changed
+clicknode job:blk1/head/name
+eventually
+assert_no_node form/actions/create
+assert_in_window job_details:blk1
+clicknode job:ok1/head/name
+eventually
+assert_node form/actions/create Save
+clicknode form/actions/cancel
+eventually
+clicknode confirm/discard
+eventually
+assert_no_node form/actions/create
+clicknode job:blk1/head/name
+eventually
 clicknode detail/Overview
 eventually
 clicknode jobs/address/back

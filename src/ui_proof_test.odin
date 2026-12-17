@@ -3149,6 +3149,7 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 		testing.expectf(t, !ui_bridge_live_event(&e), "the in-place form leaves command %v to the window", key)
 	}
 	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
+	testing.expect(t, field != 0 && b.tree_state.focused == field, "job name receives initial focus")
 	box, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "form"))
 	r, visible := proof_box(&b, field)
 	testing.expectf(t, visible && r.x >= box.x && r.x + r.z <= box.x + box.z, "job name %v inside form %v", r, box)
@@ -3209,10 +3210,96 @@ job_form_in_place_keeps_window_live :: proc(t: ^testing.T) {
 	proof_click(&b, field)
 	for ch in "Check" do testing.expect(t, proof_ev(.CHAR, ch = ch))
 	proof_frame(t, &b, "edited")
+	ui_bridge_drain(&b) // the window's frame runs the field's Change (proof_frame does not)
+	proof_frame(t, &b, "edited")
 	testing.expect(t, job_sheet_modal(dirty_only = true), "unsaved changes in the in-place form")
 	testing.expect(t, !job_sheet_modal(), "and still no modal")
 	testing.expect_value(t, ui_bridge_native(&b, "job_form_new", make(json.Object, context.temp_allocator)), "Save or discard your job changes first")
 	testing.expect(t, proof_find(ui_bridge_tree(&b), "form") != 0, "the draft stays")
+	// Off the page (Back, another left tab), the form is not on screen but its changes still are
+	// the user's: quit asks, and no other job's form loads over them.
+	s.layout.left_tab, state.layout.left_tab = .Sessions, .Sessions
+	s.version += 1
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "left")
+	proof_frame(t, &b, "left")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "form") == 0, "the form left with the page")
+	defer toast_clear()
+	testing.expect(t, window_only_quit(core.Quit{}), "quit asks before dropping the draft off screen")
+	testing.expect(t, !app_closing())
+	s.layout.left_tab, state.layout.left_tab = .All_Jobs, .All_Jobs
+	s.version += 1
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "back")
+	proof_frame(t, &b, "back")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "form") != 0, "the draft is there on return")
+	load := make(json.Object, context.temp_allocator)
+	load["job"] = json.String("other")
+	testing.expect_value(t, ui_bridge_native(&b, "job_form_load", load), "Save or discard your job changes first")
+}
+
+// All jobs' in-place form keeps a sheet's keys: Esc cancels it (asking first when it has changes),
+// ⌘S presses its Save and never saves a file behind it.
+@(test)
+job_form_in_place_save_and_escape :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("jobinplacekeys")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .All_Jobs
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	prev, tab := ui_bridge_live, state.layout.left_tab
+	defer ui_bridge_live, state.layout.left_tab = prev, tab
+	ui_bridge_live, state.layout.left_tab = &b, .All_Jobs
+	open :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> uiir.Node_Id {
+		tree := ui_bridge_tree(b)
+		testing.expect(t, proof_click(b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
+		ui_bridge_sync_views(b, s)
+		proof_frame(t, b, "open")
+		proof_frame(t, b, "open")
+		field := proof_id(ui_bridge_tree(b), "name", proof_find(ui_bridge_tree(b), "form"))
+		proof_click(b, field)
+		return field
+	}
+	escape :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State, what: string) {
+		testing.expectf(t, proof_ev(.KEY_DOWN, .ESCAPE), "%s: Esc is the form's", what)
+		ui_bridge_sync_views(b, s)
+		proof_frame(t, b, what)
+		proof_frame(t, b, what)
+	}
+	field := open(t, &b, &s)
+	if !testing.expect(t, field != 0 && b.tree_state.focused == field, "the form is open") do return
+	escape(t, &b, &s, "clean")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "form") == 0, "Esc closes an untouched form")
+	field = open(t, &b, &s)
+	for ch in "Check" do testing.expect(t, proof_ev(.CHAR, ch = ch))
+	proof_frame(t, &b, "edited")
+	ui_bridge_drain(&b) // the window's frame runs the field's Change (proof_frame does not)
+	proof_frame(t, &b, "edited")
+	escape(t, &b, &s, "dirty")
+	tree := ui_bridge_tree(&b)
+	testing.expect(t, proof_find(tree, "form") != 0 && proof_find(tree, "discard") != 0, "Esc asks before dropping changes")
+	testing.expect(t, proof_click(&b, proof_id(tree, "keep", proof_find(tree, "form"))))
+	proof_frame(t, &b, "kept")
+	// ⌘S with the keyboard outside the form: taken, nothing saved (not the workspace's file either)
+	ui_tree_focus(&b.tree_state, 0)
+	seq := b.result_seq
+	save := sapp.Event{type = .KEY_DOWN, key_code = .S, modifiers = sapp.MODIFIER_SUPER}
+	testing.expect(t, ui_bridge_live_event(&save), "⌘S on the page is never the window's Save")
+	proof_frame(t, &b, "outside")
+	testing.expect_value(t, b.result_seq, seq)
+	// in it: the form's Save
+	proof_click(&b, field)
+	testing.expect(t, proof_ev(.CHAR, ch = 's'))
+	proof_frame(t, &b, "typed")
+	ui_bridge_drain(&b)
+	proof_frame(t, &b, "typed")
+	testing.expect(t, ui_bridge_live_event(&save), "⌘S is the form's")
+	ui_bridge_drain(&b)
+	testing.expect_value(t, core.json_path(b.result_json, "command"), "job_form_save")
 }
 
 @(test)

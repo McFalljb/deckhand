@@ -678,8 +678,8 @@ return ui.component{
 		filter = function(st, a) st.filter, st.open, st.reassign, st.detail = a.scope, "", "", "Overview" end,
 		detail = function(st, a) st.detail = a.tab end,
 		open = function(st, a)
-			-- Another job while the form is open in the details pane: an untouched form closes (the
-			-- window retires only a form with no edits since it opened; unsaved changes stay open).
+			-- Another job while the form is open in the details pane: an untouched form closes; one
+			-- with unsaved changes waits with its own job (job_sheet.lua).
 			if a.close then deck.actions.dispatch({kind = "native", action = "job_form_close", args = {}}) end
 			st.open = a.pick and a.id or (st.open == a.id and "" or a.id)
 			st.detail, st.reassign, st.more = "Overview", "", ""

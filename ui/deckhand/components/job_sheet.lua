@@ -107,7 +107,7 @@ end
 local function trigger(label, value, open, action)
 	return k.button{key = "pick", label = label .. ": " .. value, hide_label = true, bg = "bg_field", border = "line_strong", w = "grow", min_h = 32,
 		justify = "start", pad = {4, 8, 4, 10}, on_press = action,
-		ui.text{key = "value", value, w = "grow", clip = true}, ui.icon{key = "arrow", name = "chevron_down", fg = "text_secondary"}}
+		ui.text{key = "value", value, w = "grow", clip = true}, ui.icon{key = "arrow", name = open and "chevron_down" or "chevron_right", fg = "text_secondary"}}
 end
 local function model(p, d, key)
 	local value, query = d.form[key] or "", d.query or ""
@@ -201,7 +201,11 @@ local function form_body(p, d, info, choices, inline)
 	local at = d.at or h and (days == "*" or days == "1-5") and string.format("%02d:%02d", tonumber(h), tonumber(m))
 	local expression = not every and not at and f.schedule ~= "manual" and f.schedule ~= "0 * * * *"
 	local custom = d.custom == true or (d.custom == nil and expression)
-	local preset = every and "every 2h" or at and ((d.days == "1-5" or f.schedule:match("1%-5$")) and "0 7 * * 1-5" or "0 7 * * *") or f.schedule
+	-- The preset the schedule is a form of. A half-typed count or time ("every xh", "Invalid time")
+	-- selects none, so each preset can be pressed again to restore a valid schedule.
+	local preset = f.schedule
+	if every and f.schedule:match("^every %d+h$") then preset = "every 2h"
+	elseif at and h and (days == "*" or days == "1-5") then preset = days == "1-5" and "0 7 * * 1-5" or "0 7 * * *" end
 	local current = p.items[d.job] or {}
 	local owner = ({none = "Standalone", atlas = "Atlas", chats = "Chats"})[f.for_project]
 	local selected = d.owner or (not d.changed_owner and p.owners[d.job])

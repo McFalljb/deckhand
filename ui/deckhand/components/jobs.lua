@@ -34,47 +34,76 @@ local function duration(s)
 end
 
 -- A schedule in plain words, read only from what the note says (the sandbox has no clock, so
--- never a next run here): manual, every N[mhd], at YYYY-MM-DD HH:MM and common 5-field cron.
--- Anything else stays as written.
+-- never a next run here): manual, every N[mhd], at YYYY-MM-DD HH:MM and the cron forms whose
+-- fire times the words describe exactly (core jobs_cron.odin: a step starts at 0 and stops at
+-- the field's limit, so */N is only "every N" when N divides the hour or the day). Anything
+-- else stays as written: a wrong description is worse than the note's own text.
+local function cron_set(s, lo, hi) -- "a", "a-b" and lists of them; nil for anything else
+	local set = {}
+	for part in (s .. ","):gmatch("([^,]*),") do
+		local a, b = part:match("^(%d+)%-(%d+)$")
+		if not a then a = part:match("^(%d+)$"); b = a end
+		a, b = tonumber(a), tonumber(b)
+		if not a or a < lo or b > hi or a > b then return nil end
+		for v = a, b do set[v] = true end
+	end
+	return set
+end
+
 local function schedule_words(schedule)
 	local s = (schedule or ""):match("^%s*(.-)%s*$")
-	if s == "" or s == "manual" then return "Manual" end
+	if s == "manual" then return "Manual" end
 	local n, unit = s:match("^every (%d+)([mhd])$")
 	if n and tonumber(n) > 0 then
 		local name = ({m = "minute", h = "hour", d = "day"})[unit]
 		return tonumber(n) == 1 and "Every " .. name or "Every " .. tonumber(n) .. " " .. name .. "s"
 	end
-	local _, mo, d, at = s:match("^at (%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d:%d%d)$")
-	if mo and MONTHS[tonumber(mo)] then return "Once, " .. MONTHS[tonumber(mo)] .. " " .. tonumber(d) .. " at " .. at end
+	local y, mo, d, at = s:match("^at (%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d:%d%d)$")
+	if y then
+		local year, month, day, hh, mm = tonumber(y), tonumber(mo), tonumber(d), tonumber(at:sub(1, 2)), tonumber(at:sub(4, 5))
+		local leap = year % 4 == 0 and year % 100 ~= 0 or year % 400 == 0
+		local last = ({31, leap and 29 or 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31})[month]
+		if last and day >= 1 and day <= last and hh < 24 and mm < 60 then
+			return "Once, " .. MONTHS[month] .. " " .. day .. ", " .. year .. " at " .. at
+		end
+		return s
+	end
 	local f = {}
 	for x in s:gmatch("%S+") do f[#f + 1] = x end
 	if #f ~= 5 or f[4] ~= "*" then return s end
 	local m, h, dom, dow = f[1], f[2], f[3], f[5]
+	local minute = m:match("^%d%d?$") and tonumber(m) < 60 and tonumber(m)
+	local hour = h:match("^%d%d?$") and tonumber(h) < 24 and tonumber(h)
 	if dom == "*" and dow == "*" then
 		if m == "*" and h == "*" then return "Every minute" end
-		local every = m:match("^%*/(%d+)$")
-		if h == "*" and every and tonumber(every) > 1 then return "Every " .. tonumber(every) .. " minutes" end
-		if h == "*" and m:match("^%d%d?$") and tonumber(m) < 60 then
-			return tonumber(m) == 0 and "Every hour" or string.format("Every hour at :%02d", tonumber(m))
+		local every = tonumber(m:match("^%*/(%d+)$"))
+		if h == "*" and every then
+			if every == 1 then return "Every minute" end
+			return every < 60 and 60 % every == 0 and "Every " .. every .. " minutes" or s
 		end
-		every = h:match("^%*/(%d+)$")
-		if every and m == "0" and tonumber(every) > 1 then return "Every " .. tonumber(every) .. " hours" end
+		if h == "*" and minute then return minute == 0 and "Every hour" or string.format("Every hour at :%02d", minute) end
+		every = tonumber(h:match("^%*/(%d+)$"))
+		if every and minute then
+			local at_minute = minute == 0 and "" or string.format(" at :%02d", minute)
+			if every == 1 then return "Every hour" .. at_minute end
+			return every < 24 and 24 % every == 0 and "Every " .. every .. " hours" .. at_minute or s
+		end
 	end
-	if not (m:match("^%d%d?$") and h:match("^%d%d?$") and tonumber(m) < 60 and tonumber(h) < 24) then return s end
-	local time = string.format("%02d:%02d", tonumber(h), tonumber(m))
+	if not (minute and hour) then return s end
+	local time = string.format("%02d:%02d", hour, minute)
 	if dom ~= "*" then
 		local day = dow == "*" and dom:match("^%d%d?$") and tonumber(dom)
 		return day and day >= 1 and day <= 31 and "Monthly on day " .. day .. " at " .. time or s
 	end
 	if dow == "*" then return "Daily at " .. time end
-	if dow == "1-5" then return "Weekdays at " .. time end
-	if dow == "0,6" or dow == "6,0" then return "Weekends at " .. time end
-	local names = {}
-	for x in (dow .. ","):gmatch("([^,]*),") do
-		local i = x:match("^%d$") and tonumber(x)
-		if not WEEKDAYS[i] then return s end
-		names[#names + 1] = WEEKDAYS[i]
-	end
+	local set = cron_set(dow, 0, 7)
+	if not set then return s end
+	if set[7] then set[0], set[7] = true, nil end -- 7 is Sunday too
+	local names, count = {}, 0
+	for _, i in ipairs({1, 2, 3, 4, 5, 6, 0}) do if set[i] then names[#names + 1], count = WEEKDAYS[i], count + 1 end end
+	if count == 7 then return "Daily at " .. time end
+	if count == 5 and not set[0] and not set[6] then return "Weekdays at " .. time end
+	if count == 2 and set[0] and set[6] then return "Weekends at " .. time end
 	local list = #names == 1 and names[1] or table.concat(names, ", ", 1, #names - 1) .. " and " .. names[#names]
 	return list .. " at " .. time
 end
@@ -92,11 +121,13 @@ local function run_line(line)
 	local h, m, s = tail:match("^(%d+)h(%d+)m"), nil, nil
 	if not h then m, s = tail:match("^(%d+)m(%d+)s") end
 	if not h and not m then s = tail:match("^(%d+)s") end
+	local cost = tail:match("^%S*%s+%$(%d+%.%d+)")
 	local took = h and duration(tonumber(h) * 3600 + tonumber(tail:match("^%d+h(%d+)m")) * 60) or m and duration(tonumber(m) * 60 + tonumber(s)) or s and duration(tonumber(s)) or ""
 	local headline = status == "skipped" and (tail:gsub("^%((.-)%)", "%1")) or (tail:match("—%s*(.*)$") or "")
 	headline = headline:gsub("%s*·%s*%[run%]%b()%s*$", "")
 	local result = RESULTS[status] or {"idle", (status:gsub("_", " "):gsub("^%l", string.upper))}
 	if status == "failed" and headline == "stopped by the user" then result = {"stopped", "Stopped"} end
+	if cost then took = (took ~= "" and took .. " · " or "") .. "$" .. cost end
 	return {when = MONTHS[tonumber(mo)] .. " " .. tonumber(d) .. ", " .. hm, state = result[1], label = result[2], took = took, headline = headline}
 end
 
@@ -216,10 +247,13 @@ end
 -- local controls, a local note, or a selection in the local details pane.
 local function remote_row(j, machine)
 	local why = table.concat(j.needs_you or {}, " · ")
+	local line = {machine or nil}
+	if schedule_words(j.schedule) ~= "" then line[#line + 1] = schedule_words(j.schedule) end
+	line[#line + 1] = "Read only"
 	return ui.column{key = "remote:" .. j.machine .. ":" .. j.id, pad = {8, 12}, gap = 4,
 		ui.row{key = "head", gap = 8, align = "center", wrap = true,
 			ui.text{key = "name", j.name, wrap = true}, status(j), paused(j)},
-		ui.text{key = "schedule", (machine and machine .. " · " or "") .. schedule_words(j.schedule) .. " · Read only", fg = "text_secondary", size = "caption", clip = true},
+		ui.text{key = "schedule", table.concat(line, " · "), fg = "text_secondary", size = "caption", clip = true},
 		why ~= "" and ui.text{key = "why", why, tone = "waiting", wrap = true} or
 			(j.last_headline or "") ~= "" and ui.text{key = "headline", j.last_headline, fg = "text_secondary", size = "caption", wrap = true} or false}
 end
@@ -268,7 +302,7 @@ local function run_row(i, line)
 	return ui.row{key = "run:" .. i, w = "grow", gap = 12, pad = {8, 12}, min_h = 40, align = "center", wrap = true, role = "listitem", label = r.when .. " · " .. r.label,
 		ui.text{key = "when", r.when, w = 104, tabular = true, fg = "text_secondary"},
 		ui.row{key = "result", w = 116, k.status{key = "status", state = r.state, label = r.label}},
-		ui.text{key = "took", r.took, w = 64, tabular = true, fg = "text_secondary"},
+		ui.text{key = "took", r.took, w = 112, tabular = true, fg = "text_secondary"},
 		ui.text{key = "headline", r.headline, w = "grow", min_w = 160, wrap = true}}
 end
 
@@ -308,6 +342,7 @@ local function job_row(p, st, j, web, group, compact)
 	if (j.timeout or 0) > 0 then facts[#facts + 1] = "timeout " .. duration(j.timeout) end
 	local select = ui.intent("open", {id = j.id})
 	local schedule = schedule_words(j.schedule) .. (open and (j.folder or "") ~= "" and " · " .. j.folder or "")
+	schedule = schedule:gsub("^ · ", "")
 	local detail = open or scope_of(p, st) == "project" or p.project == 0
 	-- Keep job:<id>/head, actions and manage addressable by the Jobs scene.
 	return k.list_row{key = "row:" .. j.id, gap = 4, align = "start", pad = {8, 12}, radius = "radius.md", bg = open and "sel" or nil,
@@ -386,17 +421,19 @@ local function definition(j, data)
 				f == j and ui.text{key = "preview", "Prompt preview", fg = "text_secondary", size = "caption"} or false},
 			ui.column{key = "steps", gap = 8, w = "grow", table.unpack(cards)}),
 		k.group{key = "schedule", label = "Schedule",
-			fact("repeat", "Repeat", schedule_words(j.schedule)),
+			schedule_words(j.schedule) ~= "" and fact("repeat", "Repeat", schedule_words(j.schedule)) or false,
 			k.setting{key = "enabled_row", label = "Enabled", desc = j.enabled and "Runs on its schedule" or "Runs only when you choose Run now",
 				control = ui.toggle{key = "enabled", label = "Enabled", clip = true, w = 44, on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})}}},
 		k.group{key = "workspace", label = "Workspace",
 			fact("owner", "Belongs to", owner_label(j)), fact("folder", "Runs in", (j.folder or "") ~= "" and j.folder or "Owner’s folder")},
 		k.group{key = "settings", label = "Run settings",
-			fact("model", "Model", (f.model or "") ~= "" and f.model or "pi default"),
+			f.model ~= nil and fact("model", "Model", f.model ~= "" and f.model or "pi default") or false,
 			(f.access or "") ~= "" and fact("access", "Access", ({read = "Read only", full = "Full"})[f.access] or f.access) or false,
 			(f.notify or "") ~= "" and fact("notify", "Notify", ({attention = "Needs attention", always = "Always", never = "Never"})[f.notify] or f.notify) or false,
 			(tonumber(f.max_turns) or 0) > 0 and fact("turns", "Max turns", tostring(f.max_turns)) or false,
-			timeout ~= "" and fact("timeout", "Timeout", timeout) or false},
+			timeout ~= "" and fact("timeout", "Timeout", timeout) or false,
+			-- a job without steps: the core sends no model, access or notify
+			f.model == nil and ui.text{key = "unavailable", "Open the note for run settings.", fg = "text_secondary", pad = {10, 16}, wrap = true} or false},
 		k.group{key = "latest", label = "Latest run", action = k.button{key = "history", label = "Run history", intent = "quiet", dense = true, on_press = ui.intent("detail", {tab = "Runs"})},
 			ui.text{key = "headline", latest, pad = {10, 16}, w = "grow", wrap = true}}}
 end
@@ -411,7 +448,8 @@ local function details(p, st, j, group, empty)
 	end
 	local note = st.detail == "Note"
 	local year, month, day = (j.last_run or ""):match("^(%d%d%d%d)%-?(%d%d)%-?(%d%d)")
-	local meta = {schedule_words(j.schedule), owner_label(j)}
+	local meta = {owner_label(j)}
+	if schedule_words(j.schedule) ~= "" then table.insert(meta, 1, schedule_words(j.schedule)) end
 	if year and MONTHS[tonumber(month)] then meta[#meta + 1] = "Last run " .. MONTHS[tonumber(month)] .. " " .. tonumber(day) .. ", " .. year end
 	local failed = st.loading_job == j.id and p.load_error
 	local more = st.more == j.id and k.menu{key = "job_menu", label = "Actions for " .. j.name, w = 240, on_toggle = ui.intent("more", {id = j.id}),

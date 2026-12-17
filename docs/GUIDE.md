@@ -3703,7 +3703,8 @@ failed runs and jobs waiting for you. Select a local job to see its name, status
 in plain words (*Daily at 09:00*), with **Run now** or **Stop run** and **Pause job** or **Resume
 job** beside it, then its **Overview**, **Runs** and **Note**. **Overview** shows the steps, then
 the schedule (with **Enabled**), the workspace and the run settings. **Runs** lists each run's
-time, result, duration and headline. The job's **⋯** menu has **Edit job…** (**View job…** on
+time, result, duration, cost (when the run had one) and headline. A schedule the words
+can't describe exactly stays as written. The job's **⋯** menu has **Edit job…** (**View job…** on
 web), **Edit note** (**Open note** on web), **Reassign owner…** and **Delete job…**. On the Mac,
 **Edit job…** makes that same panel editable. **New job** uses the same space. **Save** and
 **Cancel** stay at the bottom. Editing loads the complete saved definition, never the shortened

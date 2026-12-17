@@ -118,25 +118,26 @@ is_repo_root :: proc(cwd: string) -> bool {
 }
 
 // Whether a session of the project is open.
-project_open :: proc(id: u64) -> bool {
-	for s in state.open_sessions do if !s.home && s.project_id == id do return true
+project_open :: proc(snapshot: ^State, id: u64) -> bool {
+	for &s in snapshot.open_sessions do if !s.home && s.project_id == id do return true
 	return false
 }
 
 // Why a project row is hidden; .None = shown. Pinned or open beat the
 // automatic reasons (waiting work: sidebar_projects).
-project_hide_reason :: proc(p: Project) -> Hide_Reason {
-	if project_hidden(p) do return .User
-	if state.settings.tidy_off || !(p.temp || p.missing) do return .None
-	if project_pinned(p) >= 0 || project_open(p.id) do return .None
+project_hide_reason :: proc(p: Project, snapshot: ^State = nil) -> Hide_Reason {
+	s := snapshot != nil ? snapshot : &state
+	if list_index(s.sidebar.hidden_projects[:], p.cwd) >= 0 do return .User
+	if s.settings.tidy_off || !(p.temp || p.missing) do return .None
+	if list_index(s.sidebar.pinned_projects[:], p.cwd) >= 0 || project_open(s, p.id) do return .None
 	return p.temp ? .Temp : .Missing
 }
 
-// Whether projects_forget_missing may take p out of the list: this Mac's, its folder gone, not
-// pinned, no open tab and no work waiting.
-project_forgettable :: proc(p: Project) -> bool {
-	if p.group != .Projects || p.machine != 0 || p.cwd == "" || os.exists(p.cwd) do return false
-	return project_pinned(p) < 0 && !project_open(p.id) && project_status(p.id) != .Waiting
+// Snapshot eligibility only. Waiting work belongs to an open session.
+// The command rechecks the folder and waiting status before removing anything.
+project_forget_candidate :: proc(s: ^State, p: Project) -> bool {
+	return p.group == .Projects && p.machine == 0 && p.cwd != "" &&
+	       list_index(s.sidebar.pinned_projects[:], p.cwd) < 0 && !project_open(s, p.id)
 }
 
 // Remove missing projects: the forgettable projects (cwds: only those; empty: all) leave the list
@@ -147,7 +148,7 @@ projects_forget_missing :: proc(cwds: []string) -> (Result, bool) {
 	forgotten := make(map[string]bool, context.temp_allocator)
 	for i := len(state.projects) - 1; i >= 0; i -= 1 {
 		p := state.projects[i]
-		if !project_forgettable(p) do continue
+		if !project_forget_candidate(&state, p) || os.is_dir(p.cwd) || project_status(p.id) == .Waiting do continue
 		if len(cwds) > 0 && !slice.contains(cwds, p.cwd) do continue
 		if forgotten_index(p.cwd) < 0 do append(&state.settings.forgotten_projects, Forgotten_Project{cwd = strings.clone(p.cwd), name = strings.clone(p.name), by_hand = p.by_hand, added = p.added})
 		forgotten[p.cwd] = true
@@ -178,7 +179,7 @@ projects_drop_forgotten :: proc(list: ^[dynamic]Project) {
 	fp := &state.settings.forgotten_projects
 	for i := len(fp) - 1; i >= 0; i -= 1 {
 		f := fp[i]
-		if !os.exists(f.cwd) do continue
+		if !os.is_dir(f.cwd) do continue
 		row: ^Project
 		for &p in list do if p.group == .Projects && p.machine == 0 && p.cwd == f.cwd {
 			row = &p
@@ -198,7 +199,7 @@ projects_drop_forgotten :: proc(list: ^[dynamic]Project) {
 	if len(fp) == 0 do return
 	for i := len(list) - 1; i >= 0; i -= 1 {
 		p := list[i]
-		if p.group != .Projects || p.machine != 0 || forgotten_index(p.cwd) < 0 || os.exists(p.cwd) || project_open(p.id) do continue
+		if p.group != .Projects || p.machine != 0 || forgotten_index(p.cwd) < 0 || os.is_dir(p.cwd) || project_open(&state, p.id) do continue
 		ordered_remove(list, i)
 	}
 }

@@ -19,9 +19,12 @@ beside shells, an editor, browser tabs and files. The app is Odin (`src/`, the c
   from the Xcode command line tools ([Requirements](docs/DEVELOPING.md#requirements)).
   That `PATH` makes `python3` Apple's 3.9; scenes whose fakes need `tomllib` want a Homebrew
   `python3` (3.11+) first.
-- Every change: `./build.sh test`, plus `./build.sh scenes --changed` if it touches the app or a
-  scene. A change in `web/`: `cd web && npm run check`. The full table:
-  [What to run](docs/TESTING.md#what-to-run).
+- During Lua presentation work, hot-reload the watched development copy and inspect the result.
+  Don’t rebuild, regenerate fixtures or run suites for each visual edit. If the preview stays
+  unchanged, check **Edit UI → Problems**: a rejected edit leaves the previous UI visible.
+- For behavior or reload changes, run the relevant contract checks. Before integration, run
+  `./build.sh test`, `./build.sh scenes --changed` for app/scene changes, and `cd web && npm run check`
+  for `web/`. See [What to run](docs/TESTING.md#what-to-run).
 - Never run scenes in the `paid` tier (they start a real pi against paid models), and never start
   a real `pi`, `claude` or `codex` from a test.
 
@@ -33,7 +36,8 @@ beside shells, an editor, browser tabs and files. The app is Odin (`src/`, the c
    bounds, arithmetic and bit-packing. Prefer round-trips, idempotence, unchanged state on refusal
    or agreement with a simple reference model to dozens of examples.
 3. **Test observable contracts.** Use the real command, wire, file or UI, not mocks that mirror
-   internals. A behaviour-preserving refactor must not break the test.
+   internals. Assert what a user can do, not incidental copy, styling, layout or widget paths.
+   Keep geometry checks where bounds, hit targets or scrolling are the behavior.
 4. **Specify before testing.** State the requirement or invariant from the docs or bug report before
    reading internals. Extend an existing check first. Show it fails on the bug or a deliberate fault.
 5. **Pair `always` with `sometimes`.** In properties, fuzzers and simulations, assert safety at each

@@ -36,7 +36,12 @@ assert_file $notesdir/atlas/ATLAS.md Custom prompt text
 clicknode deckhand.navigation/jobs
 eventually
 assert_state layout.left_tab all_jobs
-assert_node details/header/title Job details
+clicknode deckhand.job_sheet/new
+eventually
+assert_focused field:name/name
+clicknode form/actions/cancel
+eventually
+assert_no_node form/actions/create
 clicknode job:blk1/head/name
 eventually
 shot jobs/all-overview-dark
@@ -245,10 +250,10 @@ clicknode job:blk1/head/name
 eventually
 clicknode job:blk1/manage/owner
 eventually
-clicknode job:blk1/reassign/owners/to:atlas
+clicknode job:blk1/reassign/owners/choices/to:atlas
 eventually
 assert_state jobs.1.owner atlas
-clicknode job:blk1/reassign/owners/to:none
+clicknode job:blk1/reassign/owners/choices/to:none
 eventually
 assert_state jobs.1.owner other
 clicknode job:blk1/manage/owner
@@ -276,7 +281,7 @@ wait 200
 clicknode field:schedule/schedule
 key a cmd
 type 15 8 * * *
-clicknode fields/owners/for:* 3
+clicknode fields/owners/choices/for:* 3
 eventually
 assert_in_window form/actions/create
 assert_in_window form/actions/cancel
@@ -290,6 +295,38 @@ assert_state jobs.14.enabled true
 assert_file $notesdir/jobs/zz-sheet-job.md Check the build.
 assert_file $notesdir/jobs/zz-sheet-job.md enabled: true
 assert_file $notesdir/jobs/zz-sheet-job.md schedule: "15 8 * * *"
+# All Jobs loads the full saved note. Edit, save, reopen, then discard a second change.
+clicknode deckhand.navigation/jobs
+eventually
+clicknode find/search
+type zz sheet job
+eventually
+assert_node step/prompt Check the build.
+clicknode header/edit_form
+eventually
+assert_node form/actions/create Save
+clicknode step:1/prompt
+key a cmd
+type Check the release build.
+clicknode form/actions/create
+eventually
+assert_file $notesdir/jobs/zz-sheet-job.md Check the release build.
+assert_node step/prompt Check the release build.
+clicknode header/edit_form
+eventually
+assert_node step:1/prompt Check the release build.
+clicknode field:name/name
+type changed
+clicknode form/actions/cancel
+eventually
+clicknode confirm/discard
+eventually
+assert_no_node form/actions/create
+assert_file $notesdir/jobs/zz-sheet-job.md # zz sheet job
+clicknode jobs/address/back
+eventually
+clicknode modes/mode:jobs
+eventually
 # Edit opens the note itself (an editor tab); the Project scope lists it (proj's)
 clicknode scope/project
 eventually
@@ -325,6 +362,8 @@ assert_state settings.job_limits.day 0
 # ---- light
 ui_command {"type":"set_appearance","mode":"light"}
 wait 500
+# The discarded All Jobs edit must not reopen in project Jobs on a theme reload.
+assert_no_node form/actions/create
 shot jobs/list-light
 # ---- Settings › Job defaults: the jobs' settings; never a key
 key comma cmd

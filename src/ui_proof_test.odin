@@ -86,7 +86,7 @@ proof_state :: proc(settings_open := false) -> core.State {
 	a := context.temp_allocator
 	s: core.State
 	s.version = 41
-	// Mirror State's defaults: a zero width requests the tight Bridge without Quick switch.
+	// Mirror State's defaults: a zero width requests the tight Bridge.
 	s.layout.left_open, s.layout.right_open = true, true
 	s.layout.left_width, s.layout.right_width = core.LEFT_WIDTH_DEFAULT, core.RIGHT_WIDTH_DEFAULT
 	s.projects = make([dynamic]core.Project, a)
@@ -641,8 +641,9 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	testing.expect(t, settings != 0 && tree.nodes[settings].kind == .Dialog && .Modal in tree.nodes[settings].flags, "Settings is a modal over the desk")
 	box, has_box := proof_box(&b, proof_id(tree, "deckhand.settings"))
 	body, has_body := proof_box(&b, proof_id(tree, "body", settings))
-	testing.expectf(t, has_box && has_body && abs(box.w - min(px(740), PROOF_H - px(32))) < 1 && body.w > box.w / 2,
-	                "Settings grows up to its design cap and reserves its body between the bars (%v, %v)", box, body)
+	testing.expectf(t, has_box && has_body && box.y >= 0 && box.y + box.w <= PROOF_H && body.w > box.w / 2 &&
+	                body.y >= box.y && body.y + body.w <= box.y + box.w + 1,
+	                "Settings fits the window and reserves its body between the bars (%v, %v)", box, body)
 	testing.expect(t, approval != 0 && tree.nodes[approval].kind == .Dialog && proof_find(tree, "approve:3", approval) != 0, "the approval is over it")
 	native := proof_find(tree, "approve:3", approval)
 	testing.expect(t, native != 0 && tree.nodes[native].native == .Approval, "a protected native")
@@ -695,10 +696,13 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 		testing.expectf(t, editor.kind == .Surface && editor.surface.view_kind == 1 && editor.surface.view == 8 && proof_find(&last, "tab:7") == 0, "%s: IDE shows its own editor", name)
 		joined := strings.join(got, "\n", context.temp_allocator)
 		testing.expectf(t, !strings.contains(joined, "/tmp/deckhand") && !strings.contains(joined, "TOKEN-never-shown"), "%s: no path or token reaches a browser", name)
-		// the web test's fixture (web/tests/w06_desk_proof.test.ts): the binary's own bytes
-		when core.DECKHAND_UPDATE_TEST {
-			os.make_directory(PROOF_FIXTURES)
-			_ = os.write_entire_file(fmt.tprintf("%s/desk_%s.jsonl", PROOF_FIXTURES, name), transmute([]u8)strings.concatenate({joined, "\n"}, context.temp_allocator))
+		// Web replays a wire sample, not a snapshot of today's component layout.
+		// The live binary/in-process comparison above always runs.
+		if os.get_env("UI_WIRE_REGOLD", context.temp_allocator) == "1" {
+			os.make_directory_all(PROOF_FIXTURES)
+			path := fmt.tprintf("%s/desk_%s.jsonl", PROOF_FIXTURES, name)
+			data := strings.concatenate({joined, "\n"}, context.temp_allocator)
+			testing.expectf(t, os.write_entire_file(path, transmute([]u8)data) == nil, "write %s", path)
 		}
 	}
 }
@@ -1330,6 +1334,11 @@ settings_tab_drafts :: proc(t: ^testing.T) {
 		testing.expect(t, !ui_bridge_can_leave_settings(&b), "unsaved edit survives echo")
 		tr = ui_bridge_tree(&b)
 		testing.expect(t, .No_Dismiss in tr.nodes[proof_find(tr, "deckhand.settings")].flags, "outside click guarded")
+		// Clicking off a draft must not trigger the dialog's initial focus again.
+		ui_tree_focus(&b.tree_state, 0)
+		proof_frame(t, &b, "blurred")
+		testing.expect(t, b.tree_state.focused == 0, "guarding an open dialog does not focus its search box")
+		ui_tree_focus(&b.tree_state, id)
 		testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .BACKSPACE}))
 		proof_frame(t, &b, "reverted")
 		ui_bridge_drain(&b)
@@ -1987,6 +1996,42 @@ w14_r1_project_files_open_unopened :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.fs_stats.list_runs_sync, sync)
 }
 
+// Long session names must elide before the divider. The Bridge's trailing
+// controls must stay visible when its split loses width, including on regrowth.
+@(test)
+bridge_fits_split :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	// Reproduce a child retaining the previous rail's intrinsic width.
+	dir := proof_data_dir("bridgefits", {"components/wide.lua", `return ui.component{
+		id = "user.wide", slot = "workspace.navigator", order = 40,
+		render = function() return ui.row{key = "wide", w = 362, h = 1} end}`})
+	defer proof_rm(dir)
+	s := proof_state()
+	s.layout.left_open, s.layout.right_open = true, true
+	s.settings.remote_machines = true
+	clear(&s.pending_confirmations)
+	s.open_sessions[0].pi_session_id = "saved"
+	s.open_sessions[0].tabs[0].agent = .Error
+	s.open_sessions[0].title = strings.repeat("very-long-session-name-", 8, context.temp_allocator)
+	for i in 2..=27 do append(&s.projects, core.Project{id = u64(i), name = fmt.tprintf("Example long project name %d", i), cwd = fmt.tprintf("/tmp/project-%d", i)})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	for size in ([][2]int{{1860, 413}, {1400, 306}, {1400, 200}, {1400, 360}, {1200, 300}, {1860, 300}, {1400, 300}}) {
+		s.layout.left_width = f32(size.y)
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		for _ in 0..<3 do proof_frame(t, &b, "bridge resize", width = f32(size.x))
+		tr := ui_bridge_tree(&b)
+		divider := clay.GetElementData(uit_elem(&b.tree_state, proof_find(tr, "rail:left"), .Split))
+		if !testing.expect(t, divider.found) do return
+		for key in ([]string{"navigator", "open:bell", "hide_rail", "open:fleet", "next", "search", "more", "filters_more", "session:4"}) {
+			r, ok := proof_box(&b, proof_id(tr, key, proof_find(tr, "rail:left")))
+			testing.expectf(t, ok && r.z > 0 && r.x + r.z <= divider.boundingBox.x + 0.5, "%v: %s %v past divider %v", size, key, r, divider.boundingBox.x)
+		}
+	}
+}
+
 // R1 (UX P1): what the layout says is what shows: ⌘B (left_open) hides the navigator, ⌥⌘B
 // (right_open) the inspector; the left tab picks deckhand.work's mode (sessions, files → IDE,
 // jobs), and a mode tab clicked sets the left tab (the menus' checkmarks follow).
@@ -2603,17 +2648,18 @@ bridge_menu_fit :: proc(t: ^testing.T) {
 	if !proof_open(t, &b, &s, "") do return
 	row, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "session:4"))
 	testing.expect(t, ui_bridge_pointer(&b, .Down, row.x + 6, row.y + 6, 1))
-	for x in ([]f32{20, 704, 360}) {
-		b.tree_state.anchor = {x, 276, 200, 48}
-		proof_frame(t, &b, "context menu", width = 924, height = 600)
+	for size in ([][2]f32{{20, 600}, {704, 600}, {360, 600}, {360, 320}}) {
+		x, height := size.x, size.y
+		b.tree_state.anchor = {x, height/2 - 24, 200, 48}
+		proof_frame(t, &b, "context menu", width = 924, height = height)
 		tr := ui_bridge_tree(&b)
 		menu := proof_find(tr, "row_menu")
 		if !testing.expect(t, menu != 0) do return
 		id := tr.nodes[menu].id
 		r, ok := proof_box(&b, id)
 		scroll := b.tree_state.items[id].role == .Scroll
-		testing.expectf(t, ok && scroll == (x == 360), "anchor %v: %v, scroll %v", x, r, scroll)
-		if x != 360 {
+		testing.expectf(t, ok && r.y >= 0 && r.y + r.w <= height && scroll == (height == 320), "anchor %v: %v, scroll %v", size, r, scroll)
+		if height == 600 {
 			last, found := proof_box(&b, proof_id(tr, "close", menu))
 			testing.expectf(t, found && (r.x >= x+200 || r.x+r.z <= x) && last.y + last.w <= r.y + r.w, "beside the trigger: menu %v, last %v", r, last)
 		}
@@ -2651,7 +2697,11 @@ bundled_popup_first_frame :: proc(t: ^testing.T) {
 		}
 		proof_focus(t, &b, &s, "")
 	}
-	b.tree_state.hover = proof_id(ui_bridge_tree(&b), "search", proof_find(ui_bridge_tree(&b), "header"))
+	tr := ui_bridge_tree(&b)
+	r, shown := proof_box(&b, proof_id(tr, "search", proof_find(tr, "counts")))
+	if !testing.expect(t, shown) do return
+	ui_bridge_pointer(&b, .Move, r.x + r.z/2, r.y + r.w/2)
+	testing.expect(t, ui_tree_tip_tick(&b.tree_state, time.tick_add(b.tree_state.tip_since, TIP_DELAY)))
 	proof_popup(t, &b, "Quick switch tooltip")
 }
 
@@ -2676,7 +2726,7 @@ desk_one_tooltip :: proc(t: ^testing.T) {
 		testing.expectf(t, want == "" ? len(tips) == 0 : len(tips) == 1 && tips[0] == want, "tips %v, want %q", tips[:], want, loc = loc)
 	}
 	tr := ui_bridge_tree(&b)
-	search := proof_id(tr, "search", proof_find(tr, "header"))
+	search := proof_id(tr, "search", proof_find(tr, "counts"))
 	trigger := proof_id(tr, "new", proof_find(tr, "strip"))
 	// Hover wins in either tree order, but only after the full delay.
 	for pair in ([]struct {focus, hover: uiir.Node_Id, first, last: string}{
@@ -3014,7 +3064,7 @@ ui_window_store_snapshot :: proc(t: ^testing.T) {
 	defer ui_bridge_destroy(&b)
 	if !testing.expect(t, ok) do return
 	ui_bridge_sync_views(&b, state)
-	testing.expect(t, strings.contains(b.host.views["atlas"].json, `"gathered":true`))
+	testing.expect(t, strings.contains(b.host.views["attention"].json, `"pending_proposals":`))
 	testing.expect(t, strings.contains(b.host.views["settings"].json, `"harnesses":[{`))
 	args := make(json.Object, context.temp_allocator)
 	args["text"] = json.String("marker")
@@ -3022,6 +3072,11 @@ ui_window_store_snapshot :: proc(t: ^testing.T) {
 	ui_bridge_search_step(&b.search)
 	ui_bridge_sync_views(&b, state)
 	testing.expect(t, strings.contains(b.host.views["files"].json, `"line":2`) && strings.contains(b.host.views["files"].json, "second: marker"))
+	// Atlas details are requested on opening it, not by the sidebar badge.
+	state.focus_widget = "atlas"
+	state.version += 1
+	ui_bridge_sync_views(&b, state)
+	testing.expect(t, strings.contains(b.host.views["atlas"].json, `"gathered":true`))
 	for id in ([]string{"new_session_flags", "new_claude_tab_flags", "new_codex_tab_flags", "new_agy_tab_flags", "new_copilot_tab_flags", "peek_next_needing_you", "search_project", "goto_symbol", "files_reveal_active"}) do testing.expectf(t, action_by_id(id) != nil, "action: %s", id)
 }
 
@@ -3032,15 +3087,21 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	defer proof_rm(dir)
 	s := proof_state()
 	clear(&s.pending_confirmations)
-	s.layout.left_tab = .Jobs
+	// A large owner list must not push the job name's hit target outside the form.
+	for i in 2 ..= 1575 {
+		label := fmt.tprintf("workspace-%d", i)
+		append(&s.projects, core.Project{id = u64(i), label = label, name = label, cwd = fmt.tprintf("/tmp/%s", label)})
+	}
+	s.layout.left_tab = .All_Jobs
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
 	prev, tab := ui_bridge_live, state.layout.left_tab
 	defer ui_bridge_live, state.layout.left_tab = prev, tab
-	ui_bridge_live, state.layout.left_tab = &b, .Jobs
+	ui_bridge_live, state.layout.left_tab = &b, .All_Jobs
 	tree := ui_bridge_tree(&b)
-	testing.expect(t, proof_activate(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
+	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
+	ui_bridge_sync_views(&b, &s)
 	proof_popup(t, &b, "new job")
 	for key in ([]sapp.Keycode{.K, .J}) {
 		e := sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = sapp.MODIFIER_SUPER}
@@ -3048,7 +3109,16 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	}
 	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
 	testing.expect(t, field != 0 && b.tree_state.focused == field, "job name receives initial focus")
-	ui_tree_focus(&b.tree_state, field)
+	box, _ := proof_box(&b, b.tree_state.top_modal)
+	r, visible := proof_box(&b, field)
+	testing.expectf(t, visible && r.x >= box.x && r.x + r.z <= box.x + box.z, "job name %v inside form %v", r, box)
+	list, shown := proof_box(&b, proof_id(ui_bridge_tree(&b), "jobs", proof_find(ui_bridge_tree(&b), "all_jobs")))
+	prompt, editable := proof_box(&b, proof_id(ui_bridge_tree(&b), "prompt", proof_find(ui_bridge_tree(&b), "form")))
+	testing.expectf(t, shown && box.x >= list.x + list.z - 1, "editor %v occupies the detail pane, not the jobs list %v", box, list)
+	testing.expectf(t, editable && prompt.w >= px(240), "multiline prompt has room for extended editing: %v", prompt)
+	ui_tree_focus(&b.tree_state, 0)
+	proof_click(&b, field) // field focus moves on pointer down, not button release
+	testing.expect(t, field != 0 && b.tree_state.focused == field, "the inline editor receives pointer events")
 	seq := b.result_seq
 	for ch in "Check" {
 		testing.expect(t, proof_ev(.CHAR, ch = ch))
@@ -3169,6 +3239,7 @@ attention_answer_keys :: proc(t: ^testing.T) {
 	if !proof_open(t, &b, &s, dir) do return
 	ui_bridge_live = &b
 	defer ui_bridge_live = nil
+	draft :: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten"
 	for pass in 0 ..< 2 {
 		tr := ui_bridge_tree(&b)
 		if !testing.expect(t, proof_activate(&b, proof_id(tr, "answer", proof_find(tr, "q:7:q")))) do return
@@ -3183,13 +3254,18 @@ attention_answer_keys :: proc(t: ^testing.T) {
 			proof_frame(t, &b, "pick")
 			testing.expect(t, ui_bridge_keys_contained(), "unhandled typing stays out of the session behind Answer")
 			ui_tree_focus(&b.tree_state, response)
-			testing.expect(t, ui_bridge_text(&b, "draft"))
+			testing.expect(t, ui_bridge_text(&b, draft))
+			proof_frame(t, &b, "paste a long reply")
+			proof_frame(t, &b, "reveal the insertion point")
+			caret, found := uit_box(ui_tree_elem(&b.tree_state, response, .Caret))
+			view, visible := proof_box(&b, proof_id(ui_bridge_tree(&b), "reply", dlg))
+			testing.expectf(t, found && visible && caret.y >= view.y && caret.y + caret.w <= view.y + view.w, "caret %v inside reply viewport %v", caret, view)
 			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ENTER}))
 			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}))
 			proof_frame(t, &b, "defer")
 			testing.expect_value(t, proof_ran("action_item_answer"), 0)
 		} else {
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[proof_find(tr, "response", dlg)].text), "draft\n")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[proof_find(tr, "response", dlg)].text), draft + "\n")
 			testing.expect(t, .Selected in tr.nodes[proof_find(tr, "choice:2", dlg)].flags)
 			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .J}))
 			testing.expect_value(t, b.tree_state.focused, proof_id(tr, "choice:2", dlg))
@@ -3946,6 +4022,7 @@ ui_bridge_watch_stat_stamp_and_lazy_views :: proc(t: ^testing.T) {
 	projected := b.counters.views_projected - proj0
 	testing.expectf(t, projected > 0 && projected < len(core.UI_VIEW_SELECTORS) - 3, "expected lazy projection (<%d), got %d", len(core.UI_VIEW_SELECTORS) - 3, projected)
 	testing.expect(t, !uilua.host_selector_used(&b.host, "library"))
+	testing.expect(t, !uilua.host_selector_used(&b.host, "atlas"), "the Bridge badge must not subscribe to the full Atlas history")
 	// Opening the palette lazily projects "library" on demand during render.
 	s.focus_widget = "palette"
 	s.version += 1
@@ -4269,23 +4346,26 @@ bridge_short_rail :: proc(t: ^testing.T) {
 		strip := proof_find(tree, "deckhand.navigation")
 		rail, _ := proof_box(&b, proof_id(tree, "navigator"))
 		list, _ := proof_box(&b, proof_id(tree, "session_scroll"))
-		testing.expectf(t, list.w > rail.w/2 && list.y >= rail.y && list.y + list.w <= rail.y + rail.w, "visible sessions %v dominate %v", list, rail)
+		testing.expectf(t, list.y >= rail.y && list.y + list.w <= rail.y + rail.w, "sessions %v inside %v", list, rail)
 		row, shown := proof_box(&b, proof_id(tree, "session:4"))
+		testing.expectf(t, shown && row.w > 0 && row.y >= list.y && row.y + row.w <= list.y + list.w + 0.5, "session %v visible in %v", row, list)
 		work, _ := proof_box(&b, proof_id(tree, "work"))
 		testing.expectf(t, shown && row.x + row.z <= work.x, "session %v clear of work %v", row, work)
 		testing.expectf(t, rail.z >= core.LEFT_MIN - 0.5 && rail.z <= previous + 0.5, "Bridge shrinks with the window: %v", rail)
 		previous = rail.z
 		if size.x == 1400 {
-			// A responsive Bridge must preserve the default window's Study 06 proportions.
 			testing.expect(t, proof_click(&b, proof_id(tree, "session:4")), "the other session takes the click")
 			testing.expect_value(t, proof_ran("focus_session"), 1)
-			testing.expectf(t, abs(rail.z - 261) < 0.5 && abs(work.z - 854) < 0.5, "default Bridge %v and workspace %v", rail, work)
 		}
 		header := proof_find(tree, "header", proof_find(tree, "deckhand.bridge"))
-		for key in ([]string{"search", "open:bell", "more", "hide_rail"}) {
-			if key == "search" && size.x < 1200 do continue
+		for key in ([]string{"skipper", "open:bell", "hide_rail"}) {
 			button, shown := proof_box(&b, proof_id(tree, key, header))
 			testing.expectf(t, shown && button.x >= px(LIGHTS_X + LIGHTS_W) && button.x + button.z <= rail.x + rail.z, "%s clear of traffic lights: %v", key, button)
+		}
+		counts := proof_find(tree, "counts", proof_find(tree, "deckhand.bridge"))
+		for key in ([]string{"open:fleet", "search", "more"}) {
+			button, shown := proof_box(&b, proof_id(tree, key, counts))
+			testing.expectf(t, shown && button.z > 0 && button.x >= rail.x && button.x + button.z <= rail.x + rail.z, "%s stays in the Bridge: %v", key, button)
 		}
 		if size.y >= 850 {
 			testing.expect(t, tree.nodes[strip].kind == .Column, "labelled links")

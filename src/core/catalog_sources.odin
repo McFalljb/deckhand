@@ -46,7 +46,7 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 	for harness in ([2]string{"pi", "claude"}) {
 		append(&roots, Prompt_Root{harness, "", prompt_dir(harness, ""), harness})
 		if !global_only do for p in state.projects {
-			if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+			if p.machine != 0 || p.missing || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
 			ws, _ := filepath.clean(p.cwd, a)
 			if only_workspace != "" && ws != only_workspace do continue
 			append(&roots, Prompt_Root{harness, ws, prompt_dir(harness, ws), harness})

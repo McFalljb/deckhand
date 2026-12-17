@@ -38,8 +38,8 @@ local function mark(s)
 	return nil, nil
 end
 
-local function session_info(s, to)
-	return deck.act("session_info", {project_id = s.project, pi_session_id = s.pi_session_id, to = to})
+local function session_info(s)
+	return deck.act("session_info", {project_id = s.project, pi_session_id = s.pi_session_id})
 end
 
 local function local_record(s, p)
@@ -77,12 +77,20 @@ local function row(s, p)
 	local action = deck.act("focus_session", {session = s.id, reopen = true})
 	local menu = ui.intent("row_menu", {session = s.id})
 	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. meta)
+	local glyph = k.session_icon(s, g and g.key == "chats")
+	local alert = not p.offline[s.machine] and (waiting(s) or s.question)
+	-- A little amber ! above the agent, inside the usual icon slot. Keep the
+	-- separate status mark: it distinguishes a question from a blocking wait.
+	local head = alert and ui.column{key = "attention", w = 14, align = "center", gap = p.dense and 1 or 2,
+		ui.spacer{key = "stroke", w = p.dense and 3 or 5, h = p.dense and 4 or 11, bg = "waiting", radius = "radius.sm"},
+		ui.spacer{key = "dot", w = p.dense and 2 or 4, h = p.dense and 2 or 4, bg = "waiting", radius = "radius.sm"},
+		ui.icon{key = "agent", name = glyph}} or nil
 	local button = k.list_row{key = "session:" .. s.id, label = title(s), secondary = not p.dense and meta or nil,
-		title_elide = "end", secondary_elide = "end", icon = k.session_icon(s, g and g.key == "chats"), selected = active,
+		title_elide = "end", secondary_elide = "end", icon = not alert and glyph or nil, leading = head, selected = active,
 		on_press = p.phone and ui.intent("action", {act = action}) or action,
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, tone = tone} or nil}
-	button[4] = ui.tooltip{key = "info", tip}
+	button[#button + 1] = ui.tooltip{key = "info", tip}
 	local result = ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center", button,
 		p.phone and k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu} or false,
 		not p.phone and local_record(s, p) and k.icon_button{key = "info:" .. s.id, focus_order = -1, dense = true, icon = "info", label = "Session info: copy it, or send it to " .. p.agent,
@@ -165,7 +173,7 @@ local function groups(p, list, kids)
 	for _, s in ipairs(p.grouped and p.sort == "recent" and list or sorted(list, p.sort)) do
 		local g = p.group_of[s.project or 0] or {key = "chats", label = "Chats"}
 		if not p.grouped then
-			g = g.dock and {key = "docks", label = "Dry Docks"} or {key = "recent", label = SORT_LABEL[p.sort] or "Recent"}
+			g = g.dock and {key = "docks", label = "Dry Docks"} or {key = "recent", label = p.sort ~= "recent" and SORT_LABEL[p.sort] or "Active"}
 		end
 		if not by[g.key] then
 			by[g.key] = {g = g, rows = {}}
@@ -192,19 +200,20 @@ local function page_range(st, key, rows, count, size)
 	return (page - 1) * size + 1, math.min(count, page * size)
 end
 
--- The core mirrors history only for the selected project. Search and quick
--- filters have their own paged results below the machine tree.
+-- Desktop project browsing and history live in the Projects popup. The
+-- phone's separate Machines sheet keeps its touch launch controls.
 local function machine_projects(p, st, m, kids)
 	if p.filtered then return end
 	local projects, online = p.by_machine[m.no] or {}, m.status == "online"
-	if online and #projects == 0 and m.hub_add_project then
+	if online and not p.has_projects[m.no] and m.hub_add_project then
 		local denied = p.allowed.add_project == false
 		kids[#kids + 1] = ui.button{key = "add_folder", icon = "plus", label = "Add folder on " .. m.name .. "…" .. (denied and p.note or ""),
 			h = 30, fg = "hi", disabled = denied, on_press = not denied and ui.intent("machine_do", {key = "folder", no = m.no}) or nil}
 	end
+	if not p.phone then return end
 	local key, rows = "projects:" .. m.no, {}
 	local visible = {}
-	for _, pr in ipairs(projects) do if not pr.hidden or p.show_hidden then visible[#visible + 1] = pr end end
+	for _, pr in ipairs(projects) do if k.project_listed(pr, p.show_hidden) then visible[#visible + 1] = pr end end
 	local first, last = page_range(st, key, rows, #visible, 24)
 	for i = first, last do
 		local pr = visible[i]
@@ -271,7 +280,7 @@ local function machine_section(p, st, m, sessions)
 				ui.tooltip{key = "tip", "Machine actions"}}},
 		blocked and ui.text{key = "local_only", "at your Mac · " .. p.host, tone = "muted", wrap = true} or false,
 		why ~= "" and (not online or facts.update == "command_only") and ui.text{key = "problem", why, wrap = true, max_h = 36, clip = true, tone = "muted"} or false,
-		online and count.open > 0 and ui.text{key = "counts", "Needs you " .. count.needs .. " · Working " .. count.working,
+		p.phone and online and count.open > 0 and ui.text{key = "counts", "Needs you " .. count.needs .. " · Working " .. count.working,
 			pad = {0, 8}, tone = "secondary", clip = true} or false}
 	if closed then
 		for _, s in ipairs(sessions) do if waiting(s) then
@@ -333,8 +342,10 @@ local function list(p, st)
 			local no = s.machine or 0
 			local c = p.count[no] or {open = 0, needs = 0, working = 0}
 			p.count[no], c.open = c, c.open + 1
-			if tier(s) == 1 then c.needs = c.needs + 1 end
-			if working(s) then c.working = c.working + 1 end
+			if p.phone then
+				if tier(s) == 1 then c.needs = c.needs + 1 end
+				if working(s) then c.working = c.working + 1 end
+			end
 		end end
 		if not (p.filtered or p.drawer) or #here > 0 then kids[#kids + 1] = machine_section(p, st, {no = 0, name = p.host, label = "this Mac", status = "online"}, here) end
 		for _, m in ipairs(p.machines) do
@@ -348,15 +359,16 @@ end
 -- broad search cannot put thousands of rows into a single tree.
 local function library(p, st, query, kids)
 	if p.running or p.waiting or (not p.pinned and not query:find("%S")) then return 0 end
-	local count = 0
+	local count, searching = 0, query:find("%S") ~= nil
 	for _, source in ipairs({p.projects, p.history, p.chats}) do
 		local rows, projects, matches_in_group = {}, source == p.projects, {}
 		local label = projects and "Projects" or source == p.chats and "Saved chats" or "Saved sessions"
 		for _, x in ipairs(source) do
 			local g = p.group_of[x.project_id or x.id]
 			local name = projects and g and g.label or title(x)
-			if not x.missing and not x.gone and (not projects or x.group ~= "chats")
-				and (projects or not p.open_ids[x.resume_id or x.id]) and (p.show_hidden or not x.hidden) and (not p.pinned or x.pinned)
+			local listed = projects and k.project_listed(x, p.show_hidden, searching) or not projects and not x.missing and not x.gone
+				and not p.open_ids[x.resume_id or x.id] and (p.show_hidden or not x.hidden)
+			if listed and (not p.pinned or x.pinned)
 				and (p.enabled or not g or not g.remote) and matches(query, name, x.cwd or "", g and g.label or "", x.harness or "", g and g.host or "") then
 				matches_in_group[#matches_in_group + 1] = x
 			end
@@ -526,14 +538,6 @@ local function row_menu(p, session)
 	end
 	local moves = #tabs
 	local targets = g and g.targets or {}
-	for i, target in ipairs(targets) do if not target.continue_only then
-		if target.project_id > 0 then
-			tabs[#tabs + 1] = ui.kit.menu_item{key = "remote:" .. target.project_id, label = target.label, disabled = p.allowed.new_chat == false,
-				on_press = ui.intent("new", {project = target.project_id, revision = p.revisions[target.project_id]})}
-		else
-			tabs[#tabs + 1] = ui.kit.menu_item{key = "more:" .. i, label = target.label, disabled = true}
-		end
-	end end
 	if s.agent == "pi" and sid ~= "" and (s.saved or p.allowed.pi_handoff == false) then
 		for i, target in ipairs(targets) do
 			if target.can_continue then
@@ -553,23 +557,8 @@ local function row_menu(p, session)
 			item("continue:" .. target.to_project_id, "Continue this conversation on " .. target.label, deck.act("pi_handoff", {
 			project_id = s.project, pi_session_id = sid, to_project_id = target.to_project_id, run = target.run, folder = target.folder}))
 	end
-	if (s.agent == "claude" or s.agent == "pi") and (s.machine or 0) == 0 then
-		for _, h in ipairs(p.harnesses) do
-			if h.installed and h.id ~= "pi" then
-				local label = "New " .. (h.id == "claude" and "Claude" or h.name or h.id) .. " tab here"
-				if #(h.accounts or {}) > 1 then
-					for i, account in ipairs(h.accounts) do
-						tabs[#tabs + 1] = item("new:" .. h.id .. ":" .. i, label .. " · " .. account,
-							deck.act("new_claude_tab", {session = s.id, harness = h.id, account = account}))
-					end
-				else
-					tabs[#tabs + 1] = item("new:" .. h.id, label, deck.act("new_claude_tab", {session = s.id, harness = h.id}))
-				end
-			end
-		end
-	end
 	local path = {project_id = s.project, pi_session_id = sid}
-	local menu = {key = "row_menu", label = title(s), w = 390, on_toggle = ui.intent("row_menu"),
+	local menu = {key = "row_menu", label = title(s), w = #tabs > moves and 390 or 260, on_toggle = ui.intent("row_menu"),
 		ui.kit.menu_item{key = "peek", label = "Peek", desc = (s.active_tab or 0) == 0 and "No active tab" or "Space", disabled = (s.active_tab or 0) == 0,
 			on_press = ui.intent("peek", {tab = s.active_tab, title = title(s)})},
 		ui.kit.menu_item{key = "focus", label = "Focus", on_press = ui.intent("row_do", {op = "focus", session = s.id})},
@@ -582,39 +571,20 @@ local function row_menu(p, session)
 		known and ui.kit.menu_item{key = "info", label = "Session info", on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
 		file and item("reveal", "Reveal in Finder", deck.act("reveal", path)) or false,
 		file and item("copy_path", "Copy path", deck.act("copy_path", path)) or false,
-		known and item("copy_info", "Copy session info", session_info(s, "clipboard")) or false,
-		known and item("send", "Send to " .. p.agent, session_info(s, "agent")) or false,
 		known and ui.separator{key = "before_hide"} or false,
 		ui.kit.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "", desc = sid == "" and "Not saved" or nil,
 			on_press = ui.intent("row_do", {op = "hide", sid = sid, on = not s.hidden})},
 		ui.kit.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", desc = (s.active_tab or 0) == 0 and "No active tab" or nil, disabled = (s.active_tab or 0) == 0,
 			on_press = ui.intent("row_do", {op = "unread", seen = s.unseen, sid = s.unseen and sid ~= "" and sid or nil,
 				tab = (not s.unseen or sid == "") and s.active_tab or nil})},
-		g and g.project and ui.separator{key = "before_project"} or false,
-		g and g.project and ui.kit.menu_item{key = "new", label = "New session in project", desc = g.missing and "Missing folder" or nil, disabled = g.missing,
-			on_press = not g.missing and ui.intent("new", {project = g.project, revision = p.revisions[g.project]}) or nil} or false,
-		g and g.project and not g.remote and ui.kit.menu_item{key = "rename_project", label = "Rename project…",
-			on_press = ui.intent("rename", {project = g.project, name = g.name})} or false,
 		ui.separator{key = "before_close"},
 		ui.kit.menu_item{key = "restart", label = "Restart session", on_press = ui.intent("row_do", {op = "restart", session = s.id})},
 		ui.kit.menu_item{key = "close", label = "Close session", intent = "danger", on_press = ui.intent("row_do", {op = "close", session = s.id})},
 	}
-	-- Keep pin movement with Pin. Launch and continuation target this session,
-	-- not necessarily the current session shown by the tab strip.
+	-- Keep moves by Pin and handoff with the selected conversation.
 	if #tabs > moves then table.insert(tabs, moves + 1, ui.separator{key = "before_tabs"}) end
 	for i, tab in ipairs(tabs) do table.insert(menu, 4 + i, tab) end
 	return ui.kit.menu(menu)
-end
-
--- A project's name field (st.rename): Save renames it ("" = its folder's name again).
-local function rename_form(st)
-	if st.rename == 0 then return false end
-	return ui.column{key = "rename_form", gap = 8, pad = 8,
-		k.field{key = "rename_name", label = "Project name", value = st.rename_text, help = "Leave blank to use the folder name.",
-			on_change = ui.intent("rename_text"), on_submit = ui.intent("rename_save")},
-		k.toolbar{key = "actions", label = "Rename project", justify = "end",
-			k.button{key = "rename_cancel", label = "Cancel", on_press = ui.intent("rename", {project = st.rename})},
-			k.button{key = "rename_save", label = "Save", intent = "primary", on_press = ui.intent("rename_save")}}}
 end
 
 local function session_dialog(p, st)
@@ -643,21 +613,23 @@ end
 local function props(v, card)
 	local ws, ss = v.workspaces or {}, v.sessions or {}
 	local reply = (v.window or {}).last_result or {}
-	local group_of, machine_name, by_machine = {}, {}, {}
+	local group_of, machine_name, by_machine, has_projects = {}, {}, {}, {}
 	local machines = ws.machines_enabled ~= false and ws.machines or {}
 	if #machines > 0 then machine_name[0] = "this Mac" end
 	for _, m in ipairs(machines) do machine_name[m.no] = m.name end
-	local project, revisions = nil, {}
+	local project
 	if card then
 		for _, s in ipairs(ss.open or {}) do if s.id == card then project = s.project; break end end
 	end
 	for _, pr in ipairs(ws.items or {}) do
-		if pr.launch_revision then revisions[pr.id] = pr.launch_revision end
 		if not card or pr.id == project then
 			if not card and pr.group ~= "chats" then
 				local no = pr.machine or 0
-				by_machine[no] = by_machine[no] or {}
-				table.insert(by_machine[no], pr)
+				has_projects[no] = true
+				if v.client.profile == "compact" then
+					by_machine[no] = by_machine[no] or {}
+					table.insert(by_machine[no], pr)
+				end
 			end
 			local name = (pr.name ~= nil and pr.name ~= "") and pr.name or pr.label or "Project"
 			group_of[pr.id] = pr.group == "chats" and {key = "chats", label = "Chats"} or
@@ -668,13 +640,14 @@ local function props(v, card)
 	for _, d in ipairs(ws.docks or {}) do
 		if (d.project or 0) ~= 0 and (not card or d.project == project) then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name, dock = true} end
 	end
-	local p = {allowed = ws.allowed or {}, revisions = revisions, note = " · at your Mac · " .. (ws.host or "Deckhand host"),
+	local p = {allowed = ws.allowed or {}, note = " · at your Mac · " .. (ws.host or "Deckhand host"),
 		reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
-		harnesses = (v.settings or {}).harnesses or {}, open = ss.open or {}, group_of = group_of}
+		open = ss.open or {}, group_of = group_of}
 	if card then return p end
 	-- The core projects global-page selection here, so focus changes alone never invalidate this list.
 	p.host = ws.host and ws.host ~= "" and ws.host or "This Mac"
 	p.enabled, p.by_machine, p.selected_project = ws.machines_enabled == true or #machines > 0, by_machine, ws.selected
+	p.has_projects = has_projects
 	p.facts, p.offline = {}, {}
 	for _, m in ipairs(((v.settings or {}).machines or {}).items or {}) do p.facts[m.no] = m end
 	for _, m in ipairs(machines) do p.offline[m.no] = m.status ~= "online" end
@@ -691,12 +664,7 @@ end
 -- views, so changes to the desk cannot wake a second navigator.
 local function card_menu(v, st, card)
 	local popup
-	if st.launch then
-		popup = ui.use("deckhand.picker", {key = st.launch})
-	elseif st.rename ~= 0 then
-		popup = k.dialog{key = "rename_project", label = "Rename project", w = 480,
-			on_toggle = ui.intent("rename", {project = st.rename}), rename_form(st)}
-	elseif st.menu == nil then
+	if st.menu == nil then
 		popup = row_menu(props(v, card), card)
 	elseif st.peek or st.renaming or st.info then
 		popup = session_dialog(st.info and props(v, card), st)
@@ -734,7 +702,6 @@ local function navigator(v, st, phone, drawer)
 		not drawer and view_bar(p, st) or false,
 		sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),
 		row_menu(p, st.menu), session_dialog(p, st),
-		open and rename_form(st) or false,
 		(not phone or drawer) and st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
 		open and st.project_menu and ui.use("deckhand.picker", {key = "project:" .. st.project_menu .. ":" .. st.serial}) or false,
 		drawer and rows or ui.scroll{key = "session_scroll", grow = 1, min_h = 48, w = "100%", clip = true, pad = {0, 8}, rows, empty},
@@ -746,7 +713,7 @@ end
 return ui.component{
 	id = "deckhand.sidebar",
 	slot = "workspace.navigator",
-	state = {schema = 1, defaults = {collapsed = false, query = "", rename = 0, rename_text = ""}, persist = {"collapsed", "local_fold"}, retain = {"folded", "launch", "serial"}},
+	state = {schema = 1, defaults = {collapsed = false, query = ""}, persist = {"collapsed", "local_fold"}, retain = {"folded", "launch", "serial"}},
 	-- The host tracks only keys read from this lazy view, so a dismissed card menu subscribes to nothing.
 	select = function(v) return v end,
 	render = function(v, st, ctx)
@@ -882,18 +849,6 @@ return ui.component{
 			if a.op == "focus" or a.op == "close" then st.machines = false end
 			local op = ROW_OPS[a.op]
 			if op then deck.actions.dispatch(op(a)) end
-		end,
-		-- a project's Rename…: its name field, then Save (rename_project) or Cancel
-		rename = function(st, a)
-			st.menu = 0
-			if st.rename == a.project then st.rename = 0 else st.rename, st.rename_text = a.project or 0, a.name or "" end
-		end,
-		rename_text = function(st, a) st.rename_text = a.value or "" end,
-		rename_save = function(st)
-			if st.rename ~= 0 then
-				deck.actions.dispatch(deck.act("rename_project", {project_id = st.rename, name = st.rename_text}))
-			end
-			st.rename = 0
 		end,
 	},
 }

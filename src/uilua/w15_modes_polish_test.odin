@@ -93,7 +93,6 @@ w15_modes_polish :: proc(t: ^testing.T) {
 				for j := n.next_sibling; j != 0; j = tree.nodes[j].next_sibling {
 					testing.expectf(t, key != uiir.str_get(tree, tree.nodes[j].key), "%d: duplicate sibling %s", p, key)
 				}
-				if n.kind == .Row && (key == "actions" || key == "controls" || key == "methods") do testing.expectf(t, .Wrap in n.flags, "%s wraps", key)
 			}
 			for a in tree.actions[1:] {
 				id := uiir.str_get(tree, a.id)

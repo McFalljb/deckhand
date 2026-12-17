@@ -50,8 +50,7 @@ W11_JOBS :: `{"unread":1,"limit_reached":false,"other_machines":0,"paused":false
   "history":["ok: built","needs_you: one question"],"last_run":"r1","harness":"pi","model":"anthropic/x","prompt":"Check the build","timeout":600,"steps":1,"folder":"/Users/x/deckhand"},
  {"id":"weekly","name":"Weekly","schedule":"weekly","enabled":false,"running":false,"owner":"harbor","owner_kind":"project","owner_project":2,"history":[],"harness":"pi"},
  {"id":"digest","name":"Digest","schedule":"manual","enabled":true,"running":false,"owner":"Atlas","owner_kind":"atlas","owner_project":0,"history":[],"harness":"pi"}],
-"runs":[{"id":"r2","job_id":"nightly","status":"running","started_at":100,"duration":95,"turns":4,"exit_code":0,"log_tail":"compiling the core"}],
-"workspaces":[{"id":1,"label":"deckhand","missing":false},{"id":2,"label":"harbor","missing":false}]}`
+"runs":[{"id":"r2","job_id":"nightly","status":"running","started_at":100,"duration":95,"turns":4,"exit_code":0,"log_tail":"compiling the core"}]}`
 
 @(private = "file")
 w11_root :: proc(uses: ..string) -> string {
@@ -78,6 +77,7 @@ w11_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package, platform: string, uses
 	for v in FIXTURE_SMALL do assert(host_set_view(h, v[0], v[1]), v[0])
 	assert(host_set_view(h, "atlas", W11_ATLAS))
 	assert(host_set_view(h, "jobs", W11_JOBS))
+	assert(host_set_view(h, "workspaces", `{"selected":1,"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"}]}`))
 	delete(h.platform)
 	h.platform = strings.clone(platform)
 	ok := host_reload(h, pkg)
@@ -250,6 +250,13 @@ w11_components_render_in_both_profiles :: proc(t: ^testing.T) {
 				testing.expect(t, !h.profiles[p].recovery, "not the recovery tree")
 				tab := tr.nodes[w11_in(tr, "deckhand.atlas", fmt.tprintf("section:%s", sid))]
 				testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
+				if sid == "chat" {
+					host_effects_clear(&h)
+					w11_tap(t, &h, p, "deckhand.atlas", "model_picker")
+					w11_sent(t, &h, platform == "web" ? "agent_model_picker" : "agent_model")
+				} else {
+					testing.expect(t, w11_in(tr, "deckhand.atlas", "model_picker") == 0, "only Chat opens the model picker")
+				}
 				if p == PROFILE_COMPACT do w11_narrow(t, tr, sid)
 			}
 		}
@@ -427,6 +434,42 @@ w11_memory_capability :: proc(t: ^testing.T) {
 	}
 }
 
+// All jobs must open a usable draft even with a large workspace library.
+@(test)
+all_jobs_new_large_library :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w11_start(t, &h, &pkg, "macos", "deckhand.jobs") do return
+	D :: PROFILE_DESKTOP
+	owners := strings.builder_make(context.temp_allocator)
+	strings.write_string(&owners, `{"items":[`)
+	for i in 1 ..= uiir.MAX_NODES_PER_COMPONENT {
+		if i > 1 do strings.write_byte(&owners, ',')
+		fmt.sbprintf(&owners, `{{"id":%d,"label":"Workspace %d"}}`, i, i)
+	}
+	strings.write_string(&owners, `]}`)
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"left_tab":"all_jobs"}`))
+	assert(host_set_view(&h, "workspaces", strings.to_string(owners)))
+	host_update(&h)
+	w11_tap(t, &h, D, "deckhand.job_sheet", "new")
+	w11_sent(t, &h, "job_form_new")
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"job_form_new","ok":true,"data":{"for_project":"none","folder":""}}}`))
+	host_update(&h)
+	tr := &h.profiles[D].tree
+	if !testing.expectf(t, w11_in(tr, "form", "name") != 0, "New job opens an editable draft: %v", h.diags[:]) do return
+	w11_tap(t, &h, D, "form", "name", "change", `{"value":"Lint"}`)
+	w11_tap(t, &h, D, "form", "prompt", "change", `{"value":"Check the build"}`)
+	last := uiir.MAX_NODES_PER_COMPONENT
+	w11_tap(t, &h, D, "select:owner", "pick")
+	w11_tap(t, &h, D, "form", "filter", "change", fmt.tprintf(`{{"value":"Workspace %d"}}`, last))
+	w11_tap(t, &h, D, "form", fmt.tprintf("for:%d", last))
+	w11_tap(t, &h, D, "form", "create")
+	w11_sent(t, &h, "job_form_save", `"name":"Lint"`, fmt.tprintf(`"project_id":%d`, last))
+}
+
 @(test)
 w11_jobs :: proc(t: ^testing.T) {
 	pkg: Package
@@ -495,8 +538,14 @@ w11_jobs :: proc(t: ^testing.T) {
 	w11_sent(t, &h, "jobs_pause", `"job":"nightly"`)
 	w11_tap(t, &h, D, "job:nightly", "edit")
 	w11_sent(t, &h, "job_open", `"what":"note"`)
+	// Owners come from the same available, local projects as the desk. Older
+	// windows can still send missing entries; neither owner picker may offer them.
+	h.view_rev += 1
+	assert(host_set_view(&h, "workspaces", `{"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"},{"id":3,"label":"Gone","missing":true},{"id":4,"label":"Hidden","hidden":true},{"id":5,"label":"Temporary","tidied":true},{"id":6,"label":"Remote","machine":2},{"id":7,"label":"Chats","group":"chats"}]}`))
+	host_update(&h)
 	// Reassign owner: only the owner moves; never a folder or run_dir
 	w11_tap(t, &h, D, "job:nightly", "owner")
+	for id in 3 ..= 7 do testing.expect(t, w11_in(tr, "reassign", fmt.tprintf("to:%d", id)) == 0)
 	w11_tap(t, &h, D, "reassign", "to:2")
 	w11_sent(t, &h, "job_owner_reassign", `"job":"nightly"`, `"project_id":2`)
 	w11_tap(t, &h, D, "reassign", "to:atlas")
@@ -512,6 +561,7 @@ w11_jobs :: proc(t: ^testing.T) {
 	testing.expect(t, w11_in(tr, "job:nightly", "facts") != 0, "its model and timeout")
 	// New job: name, schedule, prompt, owner
 	w11_tap(t, &h, D, "head", "new")
+	for id in 3 ..= 7 do testing.expect(t, w11_in(tr, "form", fmt.tprintf("for:%d", id)) == 0)
 	w11_tap(t, &h, D, "form", "name", "change", `{"value":"Lint"}`)
 	w11_tap(t, &h, D, "form", "custom")
 	w11_tap(t, &h, D, "form", "schedule", "change", `{"value":"daily 08:00"}`)

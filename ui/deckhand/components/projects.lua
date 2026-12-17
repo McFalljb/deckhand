@@ -39,7 +39,7 @@ local function folders(p, st, compact, close, add)
 		local function matching(items)
 			local matches = {}
 			for _, x in ipairs(items) do
-				if x.label:lower():find(needle, 1, true) then matches[#matches + 1] = x end
+				if x.label:lower():find(needle, 1, true) or (x.path or ""):lower():find(needle, 1, true) then matches[#matches + 1] = x end
 			end
 			return matches
 		end
@@ -55,12 +55,10 @@ local function folders(p, st, compact, close, add)
 	if first <= #projects then heading("Projects") end
 	for i = first, math.min(#projects, last) do
 		local x = projects[i]
-		local initials = x.label:match("^%a%a?")
 		local action = not x.reason and ui.intent("ide", {project = x.id, session = x.session}) or nil
 		enter = enter or action
-		rows[#rows+1] = k.list_row{key = "project:" .. x.id, label = x.label, title_elide = "end",
-			leading = initials and ui.badge{key = "tile", initials:upper(), fg = "hi", bg = "sel"} or nil,
-			icon = not initials and "folder" or nil, secondary = x.reason or x.path, secondary_elide = "middle",
+		rows[#rows+1] = k.list_row{key = "project:" .. x.id, label = x.label, copy_clip = not compact, title_elide = "end",
+			secondary = x.reason or x.path, secondary_elide = "middle",
 			disabled = not action, on_press = action}
 	end
 	first, last = math.max(1, first - #projects), last - #projects
@@ -163,7 +161,7 @@ return ui.component{
 		for _, x in ipairs(ws.items or {}) do
 			if x.group == "chats" then
 				if (x.machine or 0) == 0 and not x.missing then id = x.id end
-			else
+			elseif k.project_listed(x, ss.show_hidden) then
 				count = count + 1
 			end
 		end
@@ -191,9 +189,9 @@ return ui.component{
 				end
 			end
 			for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
-			for _, x in ipairs(ws.items or {}) do if x.group ~= "chats" then
+			for _, x in ipairs(ws.items or {}) do if k.project_listed(x, ss.show_hidden) then
 				local remote = (x.machine or 0) ~= 0
-				local label = (x.name or "") ~= "" and x.name or x.label or "Project"
+				local label = k.project_name(x)
 				ide[#ide + 1] = {id = x.id, label = remote and label .. " · " .. (machines[x.machine] or "Remote") or label,
 					path = can_open and x.cwd or nil, session = best[x.id] and best[x.id].id,
 					reason = remote and "IDE isn't available for remote projects yet" or x.missing and "Missing" or nil}

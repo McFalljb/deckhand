@@ -211,6 +211,41 @@ app_tab_of :: proc(id: u64) -> (^core.Open_Session, ^core.Tab, ^core.App_Tab) {
 	return s, tab, at
 }
 
+// Register the window side without starting a process. Only New and Restart run argv.
+@(private = "file")
+app_register :: proc(tab_id, session: u64, title: string, by_agent: bool) -> ^App_Proc {
+	assert(app_of(tab_id) == nil)
+	a := new(App_Proc)
+	a.tab_id, a.session, a.by_agent = tab_id, session, by_agent
+	a.title = strings.clone(title)
+	a.sent_visible, a.hover, a.ring.shown_slot = -1, -1, -1
+	root := core.home_root != "" ? core.home_root : "build/test-data"
+	a.log_path = fmt.aprintf("%s/apps/%d.log", root, tab_id)
+	apps[tab_id] = a
+	return a
+}
+
+// A new window can inherit app records from the background core, but the old
+// window owned the processes and surfaces. Never replay a command on attach.
+app_restore_stopped :: proc() {
+	stopped := make([dynamic]u64, context.temp_allocator)
+	for s in state.open_sessions {
+		if s.machine != 0 do continue
+		for t in s.tabs {
+			at, ok := t.kind.(core.App_Tab)
+			if !ok || t.machine != 0 || core.id_machine(t.id) != 0 || app_of(t.id) != nil do continue
+			// A crashed window may not have disconnected its child. Retire that
+			// connection before any call or Restart can target the retained tab.
+			app_sock_forget(t.id)
+			// The record doesn't retain who launched it. Count restarts against the agent limit.
+			app_register(t.id, s.id, t.title, true)
+			if at.app_status != .Exited do append(&stopped, t.id)
+		}
+	}
+	// Reporting can pump the link and replace the replica being traversed above.
+	for id in stopped do tab_host_report(core.App_Update{tab_id = id, status = .Exited, exit_code = -1})
+}
+
 // ---- commands ----
 
 // The window's part of the app tab commands (the core checked the caller and the records first,
@@ -224,14 +259,7 @@ app_apply :: proc(cmd: core.Command, caller: core.Caller, request_id: u64, tab_i
 		if by_agent {
 			if running := app_agent_running(c.session); running >= APP_AGENT_MAX do return core.fail(fmt.tprintf("this session already has %d app tabs its agents opened running (or still closing): close one first (app_close)", running)), false
 		}
-		a := new(App_Proc)
-		a.tab_id = tab_id
-		a.title = strings.clone(c.title)
-		a.sent_visible = -1
-		a.hover = -1
-		a.ring.shown_slot = -1
-		a.session, a.by_agent = c.session, by_agent
-		apps[tab_id] = a
+		a := app_register(tab_id, c.session, c.title, by_agent)
 		started := app_spawn(a, c.argv, c.cwd) // the record follows (argv and cwd are the core's)
 		if !started do return {ok = true, created_id = tab_id, data = `{"started":false}`}, true
 		return {ok = true, created_id = tab_id}, true
@@ -502,6 +530,10 @@ app_sock_send :: proc(tab_id: u64, line: string) -> bool {
 @(private = "file")
 app_sock_connected :: proc(tab_id: u64) -> bool {
 	if !client_separate() do return core.socket_app_connected(tab_id)
+	// A retained tab has no process until Restart, even if the first replica
+	// still shows the previous window's connection. A closing tab has already
+	// left apps and must still be able to send tab.quit.
+	if a := app_of(tab_id); a != nil && a.pid == 0 do return false
 	_, tab, _ := find_tab(tab_id)
 	return tab != nil && tab.live.app_connected
 }
@@ -543,13 +575,8 @@ app_spawn :: proc(a: ^App_Proc, argv: []string, cwd: string) -> bool {
 	app_sock_forget(a.tab_id) // an old process's token and connection
 	app_fail_pending(a.tab_id, "the app restarted", "tab_gone", shots = false)
 	// the log: <data dir>/apps/<tab_id>.log
-	if a.log_path == "" {
-		root := core.home_root != "" ? core.home_root : "build/test-data"
-		dir, _ := filepath.join({root, "apps"}, context.temp_allocator)
-		os.make_directory_all(dir)
-		a.log_path = fmt.aprintf("%s/%d.log", dir, a.tab_id)
-	}
 	if a.out == nil {
+		os.make_directory_all(filepath.dir(a.log_path))
 		a.out = new(App_Out)
 		a.out.refs = 1
 		a.out.log_fd = posix.open(strings.clone_to_cstring(a.log_path, context.temp_allocator), {.WRONLY, .CREAT, .APPEND, .CLOEXEC}, {.IRUSR, .IWUSR})
@@ -1563,7 +1590,7 @@ app_bar_layout :: proc(p: ^core.Pane) {
 	restart, wait := false, false
 	switch at.app_status {
 	case .Exited:
-		text = fmt.tprintf("%s exited (code %d)", a.title, at.exit_code)
+		text = at.exit_code < 0 ? "App stopped when the window closed" : fmt.tprintf("%s exited (code %d)", a.title, at.exit_code)
 		restart = true
 	case .Not_Responding:
 		text = fmt.tprintf("%s is not responding", a.title)

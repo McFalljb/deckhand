@@ -1,9 +1,8 @@
-# The USAGE section's rows (tests/scripts/usage-section.sh; @RESET@: when Work's 5h window reset).
-# Folded at the start (saved so): one line per account, nothing read while folded.
+# The Usage dashboard's rows (tests/scripts/usage-section.sh; @RESET@: when Work's 5h window reset).
+# The legacy fold setting must not trigger a read or hide the sidebar button.
 wait 1500
 window_active on
 assert_state codex_installed true
-# Usage belongs to the session Inspector, not the empty Welcome screen.
 command {"type":"add_project","cwd":"$homedir"}
 assert_result ok true
 command {"type":"new_chat","project_id":$project}
@@ -18,13 +17,13 @@ assert_state usage.1.bars.0.passed true
 assert_state usage.1.bars.0.note reset at @RESET@, no new data
 assert_state usage.1.line wk 30% · 2h ago
 assert_state usage.2.line signed out · 3h ago
-assert_node usage:1/account/head/status 5h 42% · 4m ago
-assert_node usage:2/account/head/status wk 30% · 2h ago
-shot usage-section/folded
+assert_in_window deckhand.navigation/usage
+assert_no_node section:usage
+shot usage-section/sidebar
 wait 2000
 assert_state usage.0.tried_at 0
 assert_state usage.1.tried_at 0
-# unfolded while the app is hidden: still nothing read
+# Change the saved fold setting while hidden: still nothing read.
 hide
 wait 600
 ui_command {"type":"set_sidebar_folded","section":"usage","folded":false}
@@ -37,20 +36,18 @@ assert_state usage.0.tried_at 0
 assert_state usage.0.reading false
 assert_state usage.1.tried_at 0
 ui_command {"type":"set_focus","widget":""}
-# shown, but the right sidebar is closed (the section not drawn): still nothing read
-ui_command {"type":"set_layout","right_open":false}
+# Showing the Inspector does not read accounts. Usage opens even with it closed.
+ui_command {"type":"set_layout","right_open":true}
 unhide
 wait 2500
+assert_no_node section:usage
 assert_state usage.1.tried_at 0
 assert_state usage.2.tried_at 0
-# Even the open Inspector shows only the snapshot. Open Details to read due accounts.
-ui_command {"type":"set_layout","right_open":true}
-eventually
-assert_node usage:2/account/windows/window:1/share 5h reset
+ui_command {"type":"set_layout","right_open":false}
 wait 1500
 assert_state usage.1.tried_at 0
 assert_state usage.2.tried_at 0
-clicknode section:usage/heading/details
+clicknode deckhand.navigation/usage
 eventually
 assert_state focus.id usage
 waitstate 60000 usage.1.error failed to fetch codex rate limits: 503
@@ -63,25 +60,19 @@ assert_state usage.1.bars.1.percent 30
 assert_state usage.1.stale true
 eventually
 assert_node account:2/head/failed Read failed
+assert_node account:1/bars/bar:1/label/used 42%
+assert_node account:1/bars/bar:2/label/used 18%
+assert_node account:2/bars/bar:1/label/name 5h window
 assert_node account:2/bars/bar:1/label/used No new data
 assert_node account:2/bars/bar:2/label/used 30%
-shot usage-section/details
+shot usage-section/details-dark
+ui_command {"type":"set_appearance","mode":"light"}
+wait 200
+shot usage-section/details-light
+ui_command {"type":"set_appearance","mode":"dark"}
 # The dialog owns the close action, not the dashboard header.
 key escape
 eventually
 assert_no_node deckhand.usage
-shot usage-section/rows-dark
-ui_command {"type":"set_appearance","mode":"light"}
-wait 200
-shot usage-section/rows-light
-ui_command {"type":"set_appearance","mode":"dark"}
-# a narrow right sidebar: names cut, percents kept
-divider rail:right 120
-wait 300
-assert_node usage:1/account/windows/window:1/share 5h 42%
-assert_node usage:1/account/windows/window:2/share wk 18%
-shot usage-section/narrow
-clicknode section:usage/heading/title
-waitstate 5000 sidebar.folded.usage true
-shot usage-section/narrow-folded
+assert_in_window deckhand.navigation/usage
 quit

@@ -532,14 +532,15 @@ foreign libproc_cpu {
 	mach_timebase_info :: proc(info: ^Timebase) -> c.int ---
 }
 
+Rusage_Info_V0 :: struct {
+	uuid:                       [16]u8,
+	user_time, system_time:     u64, // mach absolute time units
+	pkg_idle_wkups, interrupt_wkups, pageins, wired_size, resident_size, phys_footprint, start, exit: u64,
+}
+
 // Another process's CPU seconds (user + system), 0 if unknown: a separate core's, for test mode's
 // per-process benchmarks (autotest.odin's cpu_end).
 pid_cpu_seconds :: proc(pid: i32) -> f64 {
-	Rusage_Info_V0 :: struct {
-		uuid:                       [16]u8,
-		user_time, system_time:     u64, // mach absolute time units
-		pkg_idle_wkups, interrupt_wkups, pageins, wired_size, resident_size, phys_footprint, start, exit: u64,
-	}
 	if pid <= 0 do return 0
 	ri: Rusage_Info_V0
 	if proc_pid_rusage(c.int(pid), 0, &ri) != 0 do return 0

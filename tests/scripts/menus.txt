@@ -14,6 +14,48 @@ command {"type":"open_session","project_id":$project,"pi_session_id":"b2"}
 assert_result ok true
 waitstate 15000 open_sessions.# 2
 waitstate 15000 open_sessions.1.tabs.0.status running
+# Inspect follows navigation, but the note still belongs to the session we
+# started from. An annotated button must not run its normal action.
+clicknode address/inspect_ui
+eventually
+assert_drawn Annotate
+clicknode row:*/session:$open0
+eventually
+assert_state current_session $open0
+clickid inspect_annotate
+clicknode view_bar/header/sort
+eventually
+assert_drawn Save
+assert_no_node sort_menu
+type Keep this menu visible
+clickid inspect_save
+eventually
+assert_state open_sessions.1.comments.# 1
+assert_state open_sessions.0.comments.# 0
+clickid inspect_review
+eventually
+assert_drawn Keep this menu visible
+shot menus/inspect-review
+clickid inspect_review
+ui_command {"type":"comments_clear","session":$open1}
+eventually
+assert_state open_sessions.1.comments.# 0
+clickid inspect_region
+drag 120 190 45 130 held
+eventually
+assert_drawn Save
+shot menus/inspect-region
+clickid inspect_cancel
+clickid inspect_collapse
+eventually
+assert_not_drawn Annotate
+clickid inspect_expand
+eventually
+assert_drawn Annotate
+clickid inspect_exit
+eventually
+assert_not_drawn Annotate
+clicknode row:*/session:$open1
 clicknode view_bar/header/sort
 eventually
 clicknode sort_menu/group
@@ -21,7 +63,7 @@ eventually
 # ==== the session row's menu (right-click; the … button is the current one's) ====
 rclicknode group:*/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|New Claude tab here|Session info|Reveal in Finder|Copy path|Copy session info|Send to Atlas|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
+assert_in_window deckhand.sidebar/row_menu/close
 shot menus/row-menu
 # Escape: closed, nothing changed
 key escape
@@ -36,7 +78,7 @@ assert_node pinned/row:*/session:$open0/copy/title Alpha work
 assert_no_node group:*/row:*/session:$open0
 rclicknode pinned/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Unpin|New Claude tab here|Session info|Reveal in Finder|Copy path|Copy session info|Send to Atlas|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
+assert_node row_menu/pin Unpin
 clicknode row_menu/pin
 eventually
 assert_no_node pinned
@@ -51,7 +93,7 @@ eventually
 assert_state sidebar.show_hidden true
 rclicknode group:*/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|New Claude tab here|Session info|Reveal in Finder|Copy path|Copy session info|Send to Atlas|Show|Mark as unread|New session in project|Rename project…|Restart session|Close session
+assert_node row_menu/hide Show
 clicknode row_menu/hide
 eventually
 clicknode view_bar/header/show_hidden
@@ -66,14 +108,15 @@ eventually
 clicknode row_menu/unread
 eventually
 waitstate 5000 open_sessions.0.tabs.0.agent_status.unseen true
-# Rename project…: its name field; Enter saves it; the header shows it
-rclicknode group:*/row:*/session:$open0
+# Rename from the project header, not the session menu. Enter saves the name.
+rclicknode group:project:*/heading/fold
 eventually
-clicknode row_menu/rename_project
+clicknode project_menu/rename
 eventually
-clicknode rename_form/field:rename_name/rename_name
+clicknode field:rename_name/rename_name
 eventually
-assert_focused deckhand.sidebar/rename_form/field:rename_name/rename_name
+assert_focused field:rename_name/rename_name
+key a cmd
 type Alpha One
 eventually
 key enter

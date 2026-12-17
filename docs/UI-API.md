@@ -143,6 +143,11 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   `waiting`, `question`, `approval`, `error`, `blocked`, `ready`, `idle`, `stopped`, `offline`,
   `success`, `unknown` (fallback). Optional `label` and `icon` override the defaults. This is
   a status, never an approval control.
+- `ui.kit.project_choices`: searchable, paged choices from `projects`, with `selected` id, optional `leading` buttons, key `prefix`, `query`, `page`, a `search` action and `pick(project)` and `move(page)` action builders. Used for creating, editing and reassigning jobs.
+- `ui.kit.project_listed`: `k.project_listed(project, show_hidden)` checks project visibility, including the core's picker rank and temporary-folder rules. Chats and missing folders aren't project choices.
+- `ui.kit.local_projects`: `k.local_projects(view)` returns the visible local projects in `workspaces.items` order. Use this for job owners; there is no separate `jobs.workspaces` list.
+- `ui.kit.project_name`: `k.project_name(project)` returns the display name for a workspace row that shows its path
+  separately. Keeps custom names intact and shortens path labels to the folder name.
 - `ui.kit.session_icon`: `k.session_icon(session, is_chat)` returns the chat glyph for a chat,
   otherwise the session’s harness glyph, falling back to a project folder when unknown.
 - `ui.kit.status_icon`: returns the glyph name for a status, not a control. Use beside a visible

@@ -450,7 +450,7 @@ catalog_targets_harness :: proc(d: Tool_Def, harness: string) -> bool {
 	return len(d.harnesses) == 0
 }
 
-catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context, id: string, explain := true) -> (r: Tool_Resolution) {
+catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context, id: string, explain := true, roots: ^map[string]string = nil) -> (r: Tool_Resolution) {
 	r.id = id
 	if explain do r.steps = make([dynamic]Resolve_Step, 0, 6, context.temp_allocator)
 	step :: proc(r: ^Tool_Resolution, s, outcome: string) {if cap(r.steps) > 0 do append(&r.steps, Resolve_Step{s, outcome})}
@@ -503,7 +503,7 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 			return
 		}
 		if required := catalog_required_extension(d, ctx.harness); required != "" && required != id {
-			if _, present := catalog_def_find(defs, required); present && !catalog_resolve(f, defs, ctx, required).on {
+			if _, present := catalog_def_find(defs, required); present && !catalog_resolve(f, defs, ctx, required, roots = roots).on {
 				step(&r, "target", "registration extension off")
 				stop(&r, .Restricted, fmt.tprintf("requires %s", required))
 				return
@@ -527,7 +527,7 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 			step(&r, "restriction", "model unknown")
 			stop(&r, .Restricted, "restricted to some models; the model is not known")
 			return
-		case !scope_matches(Artifact_Scope{projects = d.projects[:], models = d.models[:]}, ctx.workspace, "", ctx.model):
+		case !scope_matches(Artifact_Scope{projects = d.projects[:], models = d.models[:]}, ctx.workspace, "", ctx.model, roots):
 			step(&r, "restriction", "outside the scope")
 			stop(&r, .Restricted, "outside its project or model scope")
 			return

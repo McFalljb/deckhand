@@ -113,7 +113,7 @@ bundled_package_composes :: proc(t: ^testing.T) {
 	for p := tree.nodes[find_key(tree, "terminal")].parent; p != 0; p = tree.nodes[p].parent {
 		testing.expect(t, uiir.str_get(tree, tree.nodes[p].key) != "deckhand.work", "the root, not the work bar, owns the panes")
 	}
-	for key in ([]string{"navigator", "deckhand.sidebar", "session:4", "session:5", "deckhand.inspector", "notice:3"}) {
+	for key in ([]string{"navigator", "deckhand.sidebar", "session:4", "session:5", "deckhand.inspector", "sections"}) {
 		testing.expectf(t, find_key(tree, key) != 0, "%s is placed", key)
 	}
 	testing.expect(t, find_key(tree, "session:9") == 0, "Atlas's home session is not listed")
@@ -214,13 +214,13 @@ invalidation_follows_selectors :: proc(t: ^testing.T) {
 	testing.expect(t, !changed[0] && !changed[1], "no new tree")
 	testing.expect_value(t, h.profiles[0].gen, gen0)
 
-	// a notification: the inspector only (both profiles)
+	// Only the phone Inspector subscribes to notifications.
 	host_set_view(&h, "notifications", `{"unread":2,"items":[{"id":3,"kind":"finished","title":"Fix the build","read":false},{"id":4,"kind":"waiting","title":"Ship it","read":false}]}`)
 	host_update(&h)
 	c1 := counts(&h)
 	for p in 0 ..< 2 {
 		testing.expectf(t, c1[0][p] == c0[0][p] && c1[1][p] == c0[1][p], "profile %d: root and sidebar not re-evaluated (%v -> %v)", p, c0, c1)
-		testing.expectf(t, c1[2][p] == c0[2][p] + 1, "profile %d: the inspector re-rendered once", p)
+		testing.expectf(t, c1[2][p] == c0[2][p] + (p == int(PROFILE_COMPACT) ? 1 : 0), "profile %d: only the phone Inspector re-renders", p)
 	}
 	// the same JSON again (keys in another order): no revision, nothing re-renders
 	host_set_view(&h, "notifications", `{"items":[{"title":"Fix the build","id":3,"kind":"finished","read":false},{"id":4,"kind":"waiting","title":"Ship it","read":false}],"unread":2}`)
@@ -412,7 +412,7 @@ return ui.component{id = "user.framed", render = function(p, st, ctx) return ui.
 	if !start(t, &h, &pkg) do return
 	tree := &h.profiles[0].tree
 	f := find_key(tree, "banner")
-	testing.expect(t, f != 0 && find_key(tree, "notice:3") != 0, "the wrapper and the original")
+	testing.expect(t, f != 0 && find_key(tree, "sections") != 0, "the wrapper and the original")
 	// deck.ui.inspect finds the component and its source
 	info := host_inspect(&h, "user.framed")
 	testing.expectf(t, strings.contains(info, `"component":"user.framed"`) && strings.contains(info, `"provider":"user"`) && strings.contains(info, `"file":"user/components/framed.lua"`), "inspect: %s", info)
@@ -424,7 +424,7 @@ return ui.component{id = "modx.other", render = function() return ui.column{key 
 	defer package_destroy(&both)
 	testing.expect(t, host_reload(&h, &both), "loads")
 	tree = &h.profiles[0].tree
-	testing.expect(t, find_key(tree, "banner") == 0 && find_key(tree, "other") == 0 && find_key(tree, "notice:3") != 0, "a conflict: neither applies")
+	testing.expect(t, find_key(tree, "banner") == 0 && find_key(tree, "other") == 0 && find_key(tree, "sections") != 0, "a conflict: neither applies")
 	testing.expect(t, has_diag(&h, "", 0, "conflict"), "the conflict is surfaced")
 	host_choose(&h, "deckhand.inspector", "modx.other")
 	host_update(&h)
@@ -433,7 +433,7 @@ return ui.component{id = "modx.other", render = function() return ui.column{key 
 	host_restore(&h, "deckhand.inspector")
 	host_update(&h)
 	tree = &h.profiles[0].tree
-	testing.expect(t, find_key(tree, "other") == 0 && find_key(tree, "notice:3") != 0, "restore: the stock component")
+	testing.expect(t, find_key(tree, "other") == 0 && find_key(tree, "sections") != 0, "restore: the stock component")
 }
 
 // ui.state: an intent changes it, the persisted fields survive a reload, a schema change without

@@ -259,7 +259,9 @@ pane_content_rect :: proc(p: ^core.Pane) -> ([4]f32, bool) {
 	d := clay.GetElementData(pid(p, "terminal"))
 	if !d.found || d.boundingBox.width <= 0 || d.boundingBox.height <= 0 do return {}, false
 	b := d.boundingBox
-	return {b.x, b.y, b.width, b.height}, true
+	// A crowded tab strip can give Clay's child more width than its clipped
+	// surface. Size the grid and the PTY to the part the user can see.
+	return uit_meet(p.frame, {b.x, b.y, b.width, b.height}), true
 }
 
 // A floating piece of a surface's chrome as a layer of the registry above the surfaces (drawn

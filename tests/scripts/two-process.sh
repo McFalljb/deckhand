@@ -4,7 +4,8 @@
 # over core.sock after the mutual checks, and runs a shell tab in it. The window closes (its quit);
 # the core and the shell run on, and --ctl get_state still answers with no window. A second window
 # attaches to the same core and shows the same terminal: the same shell (its pid printed), the
-# same screen hash, and it still takes input. Then the core is stopped (SIGTERM): nothing is left.
+# same screen hash, and it still takes input. An app tab stops with the first window; the second
+# offers Restart, which must produce new frames. Then the core is stopped (SIGTERM): nothing is left.
 # A fake HOME, a fake pi, a temp data dir and a short runtime dir (never the user's).
 # Usage: tests/scripts/two-process.sh
 set -eu

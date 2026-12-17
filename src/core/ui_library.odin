@@ -11,6 +11,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:thread"
 import "core:time"
 import sq "../sqlite"
@@ -27,6 +28,8 @@ Library_Cache :: struct {
 	pending, ready: ^Library_Scan,
 	stamp: u64,
 	at: time.Tick,
+	palette: bool,
+	checked: map[Disk_Stamp]bool, // lent to the sole history worker until join
 }
 
 Library_Row :: struct {id: string, end: int}
@@ -39,6 +42,10 @@ Library_Scan :: struct {
 	projects: map[string]u64,
 	scope: Memory_Scope,
 	rows: [dynamic]Library_Row,
+	claude_dirs: []string,
+	transcripts: map[string]bool, // scoped Claude paths, worker only
+	previous, checked: map[Disk_Stamp]bool,
+	more: bool,
 	json: string,
 	hash: u64,
 }
@@ -46,6 +53,8 @@ Library_Scan :: struct {
 @(private = "file")
 library_free :: proc(scan: ^Library_Scan) {
 	if scan == nil do return
+	delete(scan.previous)
+	delete(scan.checked)
 	virtual.arena_destroy(&scan.arena)
 	free(scan, runtime.heap_allocator())
 }
@@ -64,6 +73,9 @@ library_poll :: proc(cache: ^Library_Cache, wait: bool) -> bool {
 	thread.join(cache.worker)
 	thread.destroy(cache.worker)
 	cache.worker = nil
+	// A superseded snapshot still did valid file work. Only the worker may
+	// reuse it, and only after checking the live file's identity and stamp.
+	cache.checked, cache.pending.checked = cache.pending.checked, nil
 	if cache.pending.stamp != cache.stamp {
 		library_free(cache.pending)
 		cache.pending = nil
@@ -72,6 +84,7 @@ library_poll :: proc(cache: ^Library_Cache, wait: bool) -> bool {
 	library_free(cache.ready)
 	cache.ready, cache.pending = cache.pending, nil
 	cache.at = time.tick_now()
+	if cache.ready.more do cache.at = {}
 	return true
 }
 
@@ -79,6 +92,7 @@ ui_library_free :: proc(cache: ^Ui_Library) {
 	ui_library_poll(cache, wait = true)
 	library_free(cache.ready)
 	library_free(cache.repos.ready)
+	delete(cache.history.checked)
 	delete(cache.view, runtime.heap_allocator())
 	cache^ = {}
 }
@@ -102,25 +116,34 @@ ui_library_wanted :: proc(s: ^State) -> bool {
 }
 
 ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane, web: bool) {
+	palette := s.focus_widget == "palette"
+	if palette && !cache.history.palette do cache.history.at = {}
+	cache.history.palette = palette
 	if !ui_library_wanted(s) do return
 	sc := Memory_Scope{allow_pi = true, all_accounts = !web}
+	claude_dirs: []string
 	for h in cp.harnesses {
-		if h.id == "claude" do sc.claude_account = h.chosen_dir
+		if h.id == "claude" do sc.claude_account, claude_dirs = h.chosen_dir, h.account_dirs
 		if h.id == "codex" do sc.codex_account = h.chosen_dir
 	}
 	projects: u64
+	for dir in claude_dirs do projects = (projects ~ ui_view_hash(dir)) * 1099511628211
 	for &p in s.projects do if p.machine == 0 && !p.missing do projects = (projects ~ ui_view_hash(p.cwd) ~ p.id) * 1099511628211
 	stamp := projects ~ ui_view_hash(fmt.tprintf("%v:%s\x00%s", web, sc.claude_account, sc.codex_account))
-	library_request(&cache.history, s, stamp, web, sc, false)
+	stamp ~= s.selected_project
+	for list in ([][]Claude_Disk{s.claude_disk[:], s.claude_disk_chats[:]}) do for &d in list {
+		if d.listed && d.harness == .Claude do stamp = (stamp ~ ui_view_hash(d.path) ~ u64(d.modified._nsec)) * 1099511628211
+	}
+	library_request(&cache.history, s, stamp, web, sc, false, claude_dirs)
 	if !web && s.focus_widget == "picker:add_project" {
 		library_request(&cache.repos, s, projects ~ ui_view_hash(s.settings.home_dir), false, {}, true)
 	}
 }
 
 @(private = "file")
-library_request :: proc(cache: ^Library_Cache, s: ^State, stamp: u64, web: bool, sc: Memory_Scope, discover: bool) {
+library_request :: proc(cache: ^Library_Cache, s: ^State, stamp: u64, web: bool, sc: Memory_Scope, discover: bool, claude_dirs: []string = nil) {
 	cache.stamp = stamp
-	if cache.ready != nil && stamp != cache.ready.stamp {
+	if cache.ready != nil && cache.ready.stamp != stamp {
 		library_free(cache.ready)
 		cache.ready = nil
 	}
@@ -136,6 +159,15 @@ library_request :: proc(cache: ^Library_Cache, s: ^State, stamp: u64, web: bool,
 	if discover {
 		x.main = strings.clone(s.settings.home_dir, a)
 		x.home = os.get_env("HOME", a)
+	} else {
+		x.claude_dirs = make([]string, len(claude_dirs), a)
+		for dir, i in claude_dirs do if !web || dir == sc.claude_account do x.claude_dirs[i] = strings.clone(dir, a)
+		x.transcripts = make(map[string]bool, a)
+		for list in ([][]Claude_Disk{s.claude_disk[:], s.claude_disk_chats[:]}) do for &d in list {
+			if d.listed && d.harness == .Claude && d.path != "" do x.transcripts[strings.clone(d.path, a)] = true
+		}
+		x.previous, cache.checked = cache.checked, nil
+		x.checked = make(map[Disk_Stamp]bool, runtime.heap_allocator())
 	}
 	x.projects = make(map[string]u64, a)
 	for &p in s.projects do if p.machine == 0 && p.cwd != "" && !p.missing do x.projects[strings.clone(p.cwd, a)] = p.id
@@ -199,7 +231,97 @@ library_sessions :: proc(b: ^strings.Builder, x: ^Library_Scan) {
 	}
 	strings.write_string(b, `},"history":[`)
 	if dir := data_dir(context.temp_allocator); dir != "" do library_history(b, x, fmt.tprintf("%s/%s", real_path(dir), MEMORY_DB_NAME))
-	strings.write_string(b, `]}`)
+	strings.write_byte(b, ']')
+	// Only emit matching IDs, not paths or transcript content. Finish the SQLite
+	// query first; this work never holds a reader open or runs on input frames.
+	roots := make(map[string]string, context.temp_allocator)
+	for dir in x.claude_dirs do if dir != "" {
+		alias := fmt.tprintf("%s/projects", dir)
+		if root := fs_real(alias); root != "" do roots[alias], roots[root] = root, root
+	}
+	// An ID may appear in more than one account. Any conflicting or unknown
+	// copy wins over a mirror, since the palette deduplicates by ID.
+	verdict := make(map[string]bool, virtual.arena_allocator(&x.arena))
+	// Unchecked candidates stay visible. Bound cold work to a transcript's
+	// worth of bytes per pass, finishing the last file before yielding.
+	budget := i64(MEMORY_MAX_TRANSCRIPT_BYTES)
+	for path in x.transcripts {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		alias := filepath.dir(filepath.dir(path))
+		root := roots[alias]
+		if !strings.has_suffix(path, ".jsonl") do continue
+		id := strings.trim_suffix(filepath.base(path), ".jsonl")
+		if !claude_id_ok(id) || strings.has_prefix(id, "c1a0deb0-1d6e-") do continue
+		if prior, seen := verdict[id]; seen && !prior do continue
+		if root == "" {verdict[id] = false; continue}
+		file := path
+		if alias != root do file = fmt.tprintf("%s/%s/%s.jsonl", root, filepath.base(filepath.dir(path)), id)
+		verdict[id] = library_bridge_mirror(x, file, root, &budget)
+	}
+	mirrors := make([dynamic]string, context.temp_allocator)
+	for id, mirror in verdict do if mirror do append(&mirrors, id)
+	if len(mirrors) > 0 {
+		slice.sort(mirrors[:])
+		strings.write_string(b, `,"bridge_mirrors":{`)
+		for id, i in mirrors {
+			if i > 0 do strings.write_byte(b, ',')
+			json_quote(b, id)
+			strings.write_string(b, `:true`)
+		}
+		strings.write_byte(b, '}')
+	}
+	strings.write_byte(b, '}')
+	delete(x.previous)
+	x.previous = nil
+}
+
+@(private = "file")
+library_bridge_mirror :: proc(x: ^Library_Scan, path, root: string, budget: ^i64) -> bool {
+	fd, stamp, ok := memory_open_regular_fd(path, false, expect_root_real = root)
+	if !ok do return false
+	defer posix.close(fd)
+	if cached, hit := x.previous[stamp]; hit {
+		x.checked[stamp] = cached
+		return cached
+	}
+	if stamp.size > MEMORY_MAX_TRANSCRIPT_BYTES do return false
+	if budget^ <= 0 {x.more = true; return false}
+	mirror := library_bridge_read(fd, stamp.size, budget)
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || stamp_of_stat(&sb) != stamp do return false
+	x.checked[stamp] = mirror
+	return mirror
+}
+
+@(private = "file")
+library_bridge_read :: proc(fd: posix.FD, size: i64, budget: ^i64) -> bool {
+	// cc-session-io writes its version before the first message. Don't read
+	// a full transcript chunk for the common native and SDK-only cases.
+	buf: [CLAUDE_DISK_CHUNK + 1]u8 // room for a maximum-length line and its newline
+	n := int(posix.read(fd, &buf[0], 1024))
+	if n <= 0 do return false
+	budget^ -= i64(n)
+	if !strings.contains(string(buf[:n]), `"2.1.83"`) do return false
+	// Carry only the unfinished record across reads. An oversized record or
+	// any uncertainty about a later turn keeps the transcript visible.
+	remaining := int(size) - n
+	confirmed := false
+	for {
+		for remaining > 0 && n < len(buf) {
+			more := int(posix.read(fd, &buf[n], uint(min(remaining, len(buf) - n))))
+			if more <= 0 do return false
+			n += more
+			remaining -= more
+			budget^ -= i64(more)
+		}
+		end := n
+		if remaining > 0 do end = strings.last_index_byte(string(buf[:n]), '\n') + 1
+		if end == 0 || !claude_bridge_mirror(string(buf[:end]), confirmed) do return false
+		if remaining <= 0 do return true
+		confirmed = true
+		copy(buf[:], buf[end:n])
+		n -= end
+	}
 }
 
 // Supplement the selected project's listing from the existing index, scoped
@@ -211,7 +333,7 @@ library_history :: proc(b: ^strings.Builder, x: ^Library_Scan, path: string) {
 	if err != "" || db == nil do return
 	defer sq.close(db)
 	q := strings.builder_make(context.temp_allocator)
-	strings.write_string(&q, `SELECT s.path, s.project_path, s.harness, s.title, s.session_id, s.mtime_ns/1000000000
+	strings.write_string(&q, `SELECT s.path, s.project_path, s.harness, s.title, s.session_id, s.mtime_ns
 		FROM sources s WHERE s.kind='transcript' AND s.is_subagent=0 AND s.session_id!=''`)
 	binds := make([dynamic]string, context.temp_allocator)
 	_ = memory_append_sources_scope_where(&q, &binds, x.scope)
@@ -238,6 +360,11 @@ library_history :: proc(b: ^strings.Builder, x: ^Library_Scan, path: string) {
 		case: continue
 		}
 		if !claude_id_ok(id) || !memory_session_id_valid(sq.column_text(st, 4)) do continue
+		mtime := sq.column_int64(st, 5)
+		if harness == "claude" {
+			file := sq.column_text(st, 0)
+			if file not_in x.transcripts do x.transcripts[strings.clone(file, virtual.arena_allocator(&x.arena))] = true
+		}
 		if n > 0 do strings.write_byte(b, ',')
 		n += 1
 		fmt.sbprintf(b, `{{"indexed":true,"project_id":%d`, project)
@@ -245,7 +372,7 @@ library_history :: proc(b: ^strings.Builder, x: ^Library_Scan, path: string) {
 		uv_s(b, `,"harness":`, harness)
 		uv_s(b, `,"title":`, uv_red(cut_utf8(sq.column_text(st, 3), 160), !x.web))
 		uv_s(b, `,"memory_id":`, sq.column_text(st, 4))
-		fmt.sbprintf(b, `,"updated_ts":%d`, max(0, sq.column_int64(st, 5)))
+		fmt.sbprintf(b, `,"updated_ts":%d`, max(0, mtime / 1_000_000_000))
 		context.allocator = virtual.arena_allocator(&x.arena)
 		append(&x.rows, Library_Row{strings.clone(id), len(strings.to_string(b^))})
 		strings.write_byte(b, '}')

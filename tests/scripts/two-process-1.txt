@@ -8,4 +8,8 @@ waitfor MARK-42 10000
 wait 800
 screen_hashes
 dump two-process-1
+# Unlike the shell, this process belongs to the window, not the holder.
+app_open build/fake-app
+app_waitframe 5 20000
+assert_app_pixel 5 5 202830
 quit_window

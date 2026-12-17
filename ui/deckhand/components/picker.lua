@@ -85,11 +85,9 @@ local function project_list(p, st, compact)
 	for i = lo, hi do
 		local x = list[i]
 		local active = chosen == x
-		local initials = x.name:match("^%a%a?")
 		local menu = not x.remote and ui.intent("menu", {project = x.id}) or nil
 		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", align = "center", gap = 4,
-			k.list_row{key = "project:" .. x.id, copy_clip = not compact, label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
-				leading = initials and ui.badge{key = "tile", initials:upper(), fg = "hi", bg = "sel"} or nil,
+			k.list_row{key = "project:" .. x.id, copy_clip = not compact, title_elide = "end", label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
 				secondary = x.path ~= "" and x.path or x.branch, secondary_elide = "middle",
 				status = x.missing and k.status{key = "missing", state = "error", label = "Missing"} or nil,
 				on_context = menu, disabled = x.missing, on_press = not x.missing and ui.intent("project", {id = x.id}) or nil},
@@ -117,7 +115,7 @@ local function project_list(p, st, compact)
 		ui.scroll{key = "list", grow = not compact and 1 or nil, max_h = compact and 168 or nil, gap = 4, table.unpack(rows)},
 		p.browsing and k.toolbar{key = "footer", label = "Library",
 			k.button{key = "chats", label = "Chats", icon = "chat", intent = "quiet", on_press = deck.act("set_focus", {widget = "picker:chats"})},
-			p.missing and k.button{key = "forget", label = "Forget missing", intent = "quiet", on_press = deck.act("projects_forget_missing")} or false} or false}, filter
+			p.can_forget_missing and k.button{key = "forget", label = "Forget missing", intent = "quiet", on_press = deck.act("projects_forget_missing")} or false} or false}, filter
 end
 
 local function launch(p, st, pr, n, compact)
@@ -144,7 +142,7 @@ local function launch(p, st, pr, n, compact)
 	for _, key in ipairs(ORDER) do
 		if harnesses[key] and harnesses[key].installed then
 			local active = key == id
-			tabs[#tabs + 1] = k.button{key = "harness:" .. key, label = NAMES[key], selected = active, intent = "quiet",
+			tabs[#tabs + 1] = k.button{key = "harness:" .. key, label = NAMES[key], icon = "harness_" .. key, selected = active, intent = "quiet",
 				disabled = tab ~= nil and key ~= tab, on_press = ui.intent("harness", {id = key})}
 		end
 	end
@@ -516,6 +514,7 @@ return ui.component{
 			end
 		end
 		for _, j in ipairs(not header and not creating and not st.history and (v.jobs or {}).items or {}) do if j.owner_project then p.jobs[j.owner_project] = (p.jobs[j.owner_project] or 0) + 1 end end
+		p.can_forget_missing = ws.can_forget_missing
 		local current = status.session_project
 		if ctx.placement == "new_session" and (current or 0) == 0 then
 			for _, x in ipairs(p.open) do if x.id == ss.current and not x.home then current = x.project end end
@@ -531,18 +530,17 @@ return ui.component{
 				if x.id == p.session_project then p.chat_tab = {id = x.id, name = "Chats", host = host, path = x.cwd or "", missing = x.missing} end
 			else
 				if ctx.placement == "new_session" and not x.missing and (x.id == ws.selected or not p.initial and x.id == current) then p.initial = x.id end
-				if x.missing then p.missing = true end
 				p.has_projects = true
 				if names[name] then p.duplicates[name] = true end
 				names[name] = true
 			end
 			-- A hidden project with open sessions still has a Bridge menu (Show).
-			local listed = (x.rank and x.rank > 0) or (not x.rank and (not x.hidden or p.show_hidden))
+			local listed = k.project_listed(x, p.show_hidden)
 			if x.group ~= "chats" and (header == x.id or listed or ctx.placement == "new_session" and x.id == ws.selected) then
 				-- Older selectors have no core order: keep their selected, pinned, then listed order.
 				local rank = x.rank or (#ws.items + i)
 				if not ws.sort and not x.rank then rank = x.id == ws.selected and 0 or x.pinned and i or rank end
-				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = name, path = x.cwd or "", host = host, branch = branch, remote = remote, harnesses = remote_harnesses[x.machine], missing = x.missing, revision = x.launch_revision,
+				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = k.project_name(x), path = x.cwd or "", host = host, branch = branch, remote = remote, harnesses = remote_harnesses[x.machine], missing = x.missing, revision = x.launch_revision,
 					pinned = x.pinned == true, pin_index = x.pin_index, pin_count = x.pin_count, targets = x.targets, hidden = x.hidden, search = table.concat({name, x.cwd or "", host, branch}, " "):lower()}
 			end
 		end

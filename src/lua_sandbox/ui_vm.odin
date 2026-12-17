@@ -27,7 +27,7 @@ package lua_sandbox
 // again. render() gets ui.state read-only.
 //
 // Budgets are per call (ui_budget_start): UI_DEFAULT_MAX_INSTRUCTIONS per render (§4.3: 2 M),
-// UI_DEFAULT_MAX_MEM for the VM (32 MiB, trusted).
+// UI_DEFAULT_MAX_MEM for the VM (32 MiB; the bundled desk can grow on demand).
 
 import "base:runtime"
 import "core:c"
@@ -42,6 +42,9 @@ import jg "../jsonguard"
 import "../uiir"
 
 UI_DEFAULT_MAX_MEM :: 32 * 1024 * 1024
+// A large Settings view peaked near 94 MiB. Allow a replacement while the old
+// view is still live, but keep a hard stop for a runaway bundled component.
+UI_BUNDLED_MAX_MEM :: 256 * 1024 * 1024
 UI_DEFAULT_MAX_INSTRUCTIONS :: i64(2_000_000)
 UI_DEFAULT_DEADLINE :: 1 * time.Second
 UI_MAX_MODULE_BYTES :: 256 * 1024
@@ -262,7 +265,6 @@ function h.flatten(spec, appearance)
 		end
 	end
 	walk("", toks, 0)
-	table.sort(out, function(a, b) return a[1] < b[1] end)
 	return out
 end
 -- render()'s view of ui.state: reads see the state (nested tables too), writes raise. A rawset
@@ -1197,7 +1199,10 @@ ui_vm_create :: proc(cfg: UI_Config, allocator := context.allocator) -> (vm: ^UI
 	vm = new(UI_VM, allocator)
 	vm.allocator = allocator
 	vm.cfg = cfg
-	if vm.cfg.max_mem_bytes <= 0 do vm.cfg.max_mem_bytes = UI_DEFAULT_MAX_MEM
+	if vm.cfg.max_mem_bytes <= 0 {
+		vm.cfg.max_mem_bytes = UI_DEFAULT_MAX_MEM
+		if cfg.trusted do vm.sb.grow_limit = UI_BUNDLED_MAX_MEM
+	}
 	if vm.cfg.max_instructions <= 0 do vm.cfg.max_instructions = UI_DEFAULT_MAX_INSTRUCTIONS
 	if vm.cfg.deadline <= 0 do vm.cfg.deadline = UI_DEFAULT_DEADLINE
 	vm.sb.cfg = Config {
@@ -1514,6 +1519,9 @@ ui_vm_theme_tokens :: proc(vm: ^UI_VM, module, appearance: string, allocator := 
 		tokens[i] = {strings.clone(name, allocator), strings.clone(value, allocator)}
 		lua_pop(L, 3)
 	}
+	// Lua compares strings with strcoll. Match theme_check and token lookup's
+	// byte order even if the native app changes locale between reloads.
+	slice.sort_by(tokens, proc(a, b: [2]string) -> bool {return a[0] < b[0]})
 	return tokens, ""
 }
 

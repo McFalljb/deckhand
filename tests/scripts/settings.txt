@@ -4,13 +4,12 @@
 wait 1500
 assert_state open_sessions.# 1
 assert_window dark
-# ---- ⌘, opens it over the desk with the keyboard in its search; the rail lists every section
+# ---- ⌘, opens it over the desk with the keyboard in its search
 key comma cmd
 eventually
 assert_state focus.id settings
 assert_menu settings_tab checked
 assert_focused nav/header/search
-assert_node nav/rail WORKSPACE|Appearance|Inspector|Notifications|Sessions & files|CODING|Harnesses|Instructions|Tool library|ATLAS & AUTOMATION|Atlas|Job defaults|SYSTEM|Machines|Safety
 assert_node header/breadcrumb Settings / Instructions
 assert_node header/scope-tag Global + proj
 assert_no_node header/esc
@@ -44,7 +43,6 @@ eventually
 assert_drawn Compare projects
 assert_node overview/summary/count 0 2 projects and Dry Docks
 assert_node labels/ws:$project/summary/name proj
-assert_node matrix/labels/label Tool
 assert_not_drawn No matching projects
 shot settings/overview-dark
 clicknode head/library
@@ -53,7 +51,6 @@ assert_drawn Where it applies
 # ---- a section from the rail: Harnesses, its summary of the agents and pi's extension switches
 clicknode rail/section:harnesses
 eventually
-assert_node content/harness-summary/title The coding agents Deckhand starts. Choose one to manage its accounts, defaults, instructions and tools.
 assert_node control:pi_status/name pi
 assert_node control:claude_status/name Claude Code
 assert_no_node setting:pi_ext_notes

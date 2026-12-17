@@ -10,8 +10,8 @@ waitfor ARGS: --session 15000
 clicknode modes/mode:ide
 eventually
 assert_state layout.left_tab files
-# ---- the switcher under the project's name; list_worktrees has the same state
-hovernode address/checkout
+# ---- the IDE checkout switcher; list_worktrees has the same state
+hovernode picker
 eventually
 assert_tip Worktrees and branches of this repository
 shot worktrees/closed
@@ -35,11 +35,10 @@ assert_result data.branches.1.name topic
 assert_result data.branches.1.ahead 1
 assert_result data.branches.0.merged true
 # ---- the menu: checkouts with their state, branches
-clicknode address/checkout
+clicknode picker
 wait 400
 hovernode tree:3/switch:3
 eventually
-assert_node tree:3/switch:3/tip worktree · $homedir/proj-b-dirty
 assert_tip worktree · $homedir/proj-b-dirty
 # Ahead/behind is now on the row, not in its tip.
 assert_drawn ↑1  2 changed
@@ -56,7 +55,7 @@ assert_files f.txt\n
 assert_files new.txt\n
 shot worktrees/switched
 # ---- its actions: a terminal there
-clicknode address/checkout
+clicknode picker
 wait 300
 hovernode tree:3/switch:3
 wait 200
@@ -67,8 +66,11 @@ clicknode checkout_menu/terminal
 eventually
 assert_state open_sessions.0.tabs.# 2
 assert_state open_sessions.0.tabs.1.cwd $homedir/proj-b-dirty
-# ---- Clean up the merged worktree: the confirmation bar first
-clicknode address/checkout
+# ---- Return to the IDE and clean up the merged worktree: the confirmation bar first
+clicknode modes/mode:ide
+eventually
+assert_state layout.left_tab files
+clicknode picker
 wait 300
 hovernode tree:2/switch:2
 wait 200
@@ -85,14 +87,14 @@ waitresult 10000 data.worktrees.# 4
 assert_result data.worktrees.1.path $homedir/proj-b-dirty
 # ---- light and dark
 command {"type":"set_appearance","mode":"light"}
-clicknode address/checkout
+clicknode picker
 wait 500
 shot worktrees/menu-light
 key escape
 wait 200
 command {"type":"set_appearance","mode":"dark"}
 # ---- a pi session in the dirty worktree, listed under the project
-clicknode address/checkout
+clicknode picker
 wait 300
 hovernode tree:2/switch:2
 wait 200
@@ -112,7 +114,7 @@ assert_result data.base $homedir/proj-b-dirty
 assert_result data.worktrees.0.path $homedir/proj
 shot worktrees/session-in-worktree
 # ---- the tree of this session shows the main checkout (kept for the relaunch)
-clicknode address/checkout
+clicknode picker
 wait 300
 clicknode tree:1/switch:1
 eventually

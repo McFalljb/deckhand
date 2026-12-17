@@ -137,9 +137,24 @@ tidy_hiding :: proc(t: ^testing.T) {
 	tt_session(home, fmt.tprintf("%s/run-xyz", tmp), "t-1", 1, time.Hour)
 	tt_session(home, fmt.tprintf("%s/run-abc", tmp), "t-2", 2, time.Hour)
 	gone := fmt.tprintf("%s/unplugged", w)
-	tt_session(home, gone, "m-1", 1, time.Hour, gone = true)
+	// Keep the user's explicit entry for recovery, but never import a dead
+	// worktree just because a harness still has a transcript there.
+	tt_session(home, gone, "m-1", 1, time.Hour)
+	testing.expect(t, core.run_command(core.Add_Project{cwd = gone}, {kind = .UI}).ok)
+	os.remove(gone)
+	stale := fmt.tprintf("%s/deleted-worktree", w)
+	tt_session(home, stale, "m-2", 1, time.Hour, gone = true)
 	tt_session(home, fmt.tprintf("%s/kept", w), "k-1", 1, 2 * time.Hour)
 	core.rescan_now()
+	testing.expect(t, tt_project(stale) == nil, "no project for an orphan transcript")
+	for web in ([]bool{false, true}) {
+		view, _ := core.ui_view_json(state, "workspaces", {web = web})
+		testing.expect(t, !strings.contains(view, "deleted-worktree") && !strings.contains(view, "unplugged"), "no disabled rows in the desk")
+		jobs, _ := core.ui_view_json(state, "jobs", {web = web})
+		testing.expect(t, !strings.contains(jobs, "unplugged"), "a retained missing project is not a job owner choice")
+		testing.expect(t, strings.contains(view, `"tidied":true`), "all project pickers can distinguish temporary folders")
+		testing.expect_value(t, core.json_path(view, "can_forget_missing") == "true", core.caller_may({kind = .UI, web = web}, core.Projects_Forget_Missing{}))
+	}
 	testing.expect_value(t, tt_rows(), "kept")
 	testing.expect_value(t, len(state.sidebar.hidden_projects), 0) // never the user's list
 	// Show hidden: all, with the reason
@@ -187,9 +202,23 @@ tidy_hiding :: proc(t: ^testing.T) {
 	os.remove(gone)
 	core.rescan_now()
 	testing.expect_value(t, tt_rows(), "kept")
-	// off: all shown
+	// off: all saved projects shown, still no orphan transcripts
 	core.run_command(core.Set_Tidy_Projects{on = false}, {kind = .UI})
 	testing.expect_value(t, len(core.sidebar_projects()), 4)
+	os.make_directory_all(stale)
+	core.rescan_now()
+	testing.expect(t, tt_project(stale) != nil, "the transcript is rediscovered when its folder returns")
+	os.remove(stale)
+	core.rescan_now()
+	testing.expect(t, tt_project(stale) == nil, "a rescan drops a vanished worktree")
+	testing.expect(t, core.run_command(core.Projects_Forget_Missing{}, {kind = .UI}).ok)
+	view, _ := core.ui_view_json(state, "workspaces", {})
+	testing.expect(t, core.json_path(view, "can_forget_missing") != "true", "orphan transcripts alone do not offer Forget missing")
+	// A file at the old path is not the return of the forgotten folder.
+	assert(os.write_entire_file(gone, []u8{1}) == nil)
+	core.rescan_now()
+	testing.expect(t, tt_project(gone) == nil && core.forgotten_index(gone) >= 0)
+	os.remove(gone)
 	// saved and restored (default on is not written)
 	core.persist_init(w)
 	text := strings.clone(core.workspace_json(), context.temp_allocator)
@@ -463,4 +492,24 @@ tidy_name_ignores_hidden :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.project_display(state.projects[0]), "app")
 	state.projects[1].missing = false
 	testing.expect_value(t, core.project_display(state.projects[0]), "~/projects/app")
+}
+
+// The picker uses the supplied snapshot, including when the only missing
+// project gains or loses an open session without a project list change.
+@(test)
+tidy_forget_available :: proc(t: ^testing.T) {
+	context.allocator = tt_reset()
+	s := new(core.State, context.temp_allocator)
+	cache: core.Ui_View_Cache
+	defer core.ui_view_cache_free(&cache)
+	append(&s.projects, core.Project{id = 1, group = .Projects, cwd = "/gone", missing = true})
+	for pinned in ([]bool{false, true}) {
+		if pinned do append(&s.sidebar.pinned_projects, "/gone")
+		for open in ([]bool{false, true, false}) {
+			clear(&s.open_sessions)
+			if open do append(&s.open_sessions, core.Open_Session{id = 2, project_id = 1})
+			view, _ := core.ui_view_json(s, "workspaces", {cache = &cache})
+			testing.expect_value(t, core.json_path(view, "can_forget_missing") == "true", !pinned && !open)
+		}
+	}
 }

@@ -44,14 +44,17 @@ rescan_when_window_active :: proc(t: ^testing.T) {
 		}
 		long_ago := time.tick_add(time.tick_now(), -core.RESCAN_ON_ACTIVE - time.Second)
 		// pi ran in a terminal: its session is in the store, not in Deckhand's list
-		d := fmt.tprintf("%s/sessions/--nowhere-outside--", base)
+		cwd := fmt.tprintf("%s/outside", base)
+		os.make_directory_all(cwd)
+		d := fmt.tprintf("%s/sessions/--outside--", base)
 		os.make_directory_all(d)
-		_ = os.write_entire_file(fmt.tprintf("%s/2026-11-16T10-00-00-000Z_s1.jsonl", d), transmute([]u8)string(`{"type":"session","version":3,"id":"s1","cwd":"/nowhere/outside"}` + "\n"))
-		listed :: proc() -> bool {
-			for p in state.projects do if p.cwd == "/nowhere/outside" do return true
+		header := fmt.tprintf(`{{"type":"session","version":3,"id":"s1","cwd":%q}}` + "\n", cwd)
+		_ = os.write_entire_file(fmt.tprintf("%s/2026-11-16T10-00-00-000Z_s1.jsonl", d), transmute([]u8)header)
+		listed :: proc(path: string) -> bool {
+			for p in state.projects do if p.cwd == path do return true
 			return false
 		}
-		testing.expect(t, !listed(), "not listed before")
+		testing.expect(t, !listed(cwd), "not listed before")
 		front :: proc(drain_after := true) {
 			app.window_active = false
 			client_test_facts()
@@ -86,7 +89,7 @@ rescan_when_window_active :: proc(t: ^testing.T) {
 			time.sleep(5 * time.Millisecond)
 		}
 		testing.expect(t, core.scan_thread == nil, "the Rescan finished")
-		testing.expect(t, listed(), "the outside session's project listed")
+		testing.expect(t, listed(cwd), "the outside session's project listed")
 		// it counts as the last scan: the next activation waits again
 		front()
 		testing.expect(t, core.scan_thread == nil, "just scanned: none")

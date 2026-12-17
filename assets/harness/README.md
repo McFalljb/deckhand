@@ -2,9 +2,9 @@
 
 The marks Deckhand shows for the agents it runs (session rows, tabs, the **New session** picker,
 the Claude account rows). These files are the reference copies, as obtained on 2026-11-04.
-The app does not read them at run time: `src/logos.odin` holds both marks as the same pixel
-grids (one character a cell) and rasterises them into the glyph atlas. If a mark changes,
-update both.
+The native window rasterises the matching grids in `src/logos.odin` into the glyph atlas.
+The web client bundles `pi.svg` and `clawd.svg` (the 17 × 10 grid from `clawd.txt`).
+If a mark changes, update both renderers.
 
 | File | Mark | Source | Colours | Terms |
 |---|---|---|---|---|
@@ -19,7 +19,7 @@ Until 2026-11-04 the Claude mark was Anthropic's spark (<https://claude.ai/favic
 Clawd replaced it as the mark of Claude Code itself rather than of Anthropic or Claude.
 
 **Switching Clawd off.** One constant decides whether it is shown:
-`LOGO_CLAUDE_ON :: #config(DECKHAND_CLAUDE_LOGO, true)` in `src/logos.odin`. For a build
+`LOGO_CLAUDE_ON :: #config(DECKHAND_CLAUDE_LOGO, true)` in `src/core/logos_core.odin`. For a native build
 without it, change its default to `false` (`./build.sh` passes no extra defines), or pass
 `-define:DECKHAND_CLAUDE_LOGO=false` when running `odin build src` / `odin test src` by hand.
 Every Claude row, tab and picker entry then shows the plain fallback glyph instead: an

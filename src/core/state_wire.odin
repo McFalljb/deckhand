@@ -189,6 +189,15 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 			for &d in s.docs_recoverable do if !workspace_local_path(s, roots, d.path) do append(&local.docs_recoverable, d)
 			s = &local
 		}
+		// Only the native window needs the note preview in its replica. The
+		// browser has the path-filtered Jobs selector; a hub needs neither.
+		if len(s.jobs) > 0 {
+			if s != &local do local = s^
+			local.jobs = make([dynamic]Job_Row, len(s.jobs), context.temp_allocator)
+			copy(local.jobs[:], source.jobs[:])
+			for &j in local.jobs do j.preview, j.model = "", ""
+			s = &local
+		}
 		if len(s.pending_confirmations) > 0 {
 			if s != &local do local = s^
 			local.pending_confirmations = make([dynamic]Pending_Confirmation, context.temp_allocator)

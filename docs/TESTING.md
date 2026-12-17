@@ -25,9 +25,10 @@ push to `main` and the rest nightly, so don't run the whole suite locally to sta
 
 | When | Command | Time (dev Mac) |
 |---|---|---|
-| Every change | `./build.sh test`, and `./build.sh scenes --changed` if it touches the app or a scene | test ~1–1.5 min; scenes ~0.5–2 min |
-| A change in `web/` (the browser client) | `cd web && npm run check`; `tests/web-smoke.py` after `./build.sh` if it touches the core's web side | seconds |
-| A change in `ui/`, `src/uiir`, `src/uilua`, `tools/deckhand-ui-host` or `web/src/uitree/` | `./build.sh test` (and `cd web && npm run check` for `web/`); one part alone: [The programmable UI](#the-programmable-ui). `ui/` and the UI host are app inputs, so `./build.sh scenes --changed` rebuilds for them | ~1 min |
+| Iterating on Lua presentation (copy, spacing, styling, placement) | Hot-reload and inspect the changed view in the development window. No rebuild, fixture refresh or suite per edit. | interactive |
+| Changing behavior, the Lua–Odin API or hot reload | Run the focused checks in [The programmable UI](#the-programmable-ui). | varies |
+| Before integration | `./build.sh test`, and `./build.sh scenes --changed` if the batch touches the app or a scene. `ui/` is an app input, so the scene runner may rebuild. | test ~1–1.5 min; scenes ~0.5–2 min |
+| Before integrating a change in `web/` (the browser client) | `cd web && npm run check`; `tests/web-smoke.py` after `./build.sh` if it touches the core's web side | seconds |
 | A change in `tests/formal/` or modeled core/holder rules | `cd tests/formal && npm ci && npm test` (lockfile-pinned Z3 SMT proofs + Quint simulation + ITF trace replay + negative-control mutants) | ~4–10 s |
 | A scene failed | that scene by name: `./build.sh scenes NAME` (the log says the script line it stopped at) | its own time |
 | A change to an `@all` file (the build, `vendor/`, the runner) or a large refactor | `./build.sh scenes --all` | ~3 min + the build |
@@ -175,6 +176,17 @@ For local-only search telemetry inspection, `python3 tests/memory_bench.py --met
 The Lua UI ([DEVELOPING.md](DEVELOPING.md#the-programmable-ui)) is tested at each of its layers.
 `./build.sh test` runs all of them but the web client's; each runs alone as below.
 
+**Live edits.** Check which `ui/` directory the development window actually watches. A packaged
+preview reads its bundled resources, not necessarily the checkout you're editing. Verify the
+changed view itself, not just a reload notification. If the old view stays up, inspect
+**Edit UI → Problems**, fix the reported error and save again. Don't restart to hide a failed reload.
+
+**What to keep automated.** Protect the file watcher, rejection of an invalid candidate without
+losing the last working UI, recovery on the next valid save, state and draft retention, safe mode,
+theme validation and the Lua–Odin contract. Test the outcome of a control (including who can use
+it), not a list of labels, colors or parent nodes. Layout matters when it affects access: clipping,
+scrolling, keyboard focus, readable contrast and reachable actions are behavior.
+
 | Part | Command | What it protects |
 |---|---|---|
 | `src/uiir` | `odin test src/uiir -out:build/uiir-tests` (`build.sh`'s wires job) | `uiir_check`'s refusals, the `ui.full`/`ui.patch` codec against the golden vectors in `tests/ui-wire/v1/` (`UI_WIRE_REGOLD=1` rewrites missing ones), `apply(old, diff(old, new)) == new` over generated trees |
@@ -183,6 +195,13 @@ The Lua UI ([DEVELOPING.md](DEVELOPING.md#the-programmable-ui)) is tested at eac
 | the core's side | `tests/unit.py --only NAME` with `src/core/ui_view_test.odin`'s and `ui_supervisor_test.odin`'s tests (they start `build/deckhand-ui-host`) | the `deck.view` projections and their redaction; the supervisor: subscribers, a dead or replaced host, the look, the user's and mods' files and pins sent to the host |
 | the window's side | `tests/unit.py` over `src/ui_tree_test.odin`, `src/surface_registry_test.odin`, `src/ui_proof_test.odin` | the native walker (layers, hits, focus, protected natives), the registry's invariants, the W05/W06 proofs, the W06 perf budget (`w06_perf_budget_measurement`: a desk frame's p95 under 4 ms, an update's under 8 ms) and `w14_no_legacy_screens` (no Odin screen builder comes back) |
 | `web/src/uitree/` | `cd web && npm run check`, or one file: `cd web && node --test tests/uitree.test.ts` (also `w06_desk_proof`, `phone_inspector`, `web_editor`, `w14_cutover`) | the renderer against the same golden trees, the phone Inspector and its handoff guard, the core-owned editor, and `w14_cutover.test.ts`: no legacy Preact screen is reachable from the page |
+
+The W06 desktop and phone samples in `tests/ui-wire/w06/` let the web client replay real
+host messages. The native proof compares the current binary with the in-process host on every
+run without rewriting these files. When deliberately refreshing the interop samples, run
+`UI_WIRE_REGOLD=1 python3 -I tests/unit.py --only w06_proof_b_integrated_desk_and_outside_mod`
+after preparing the build, review the diff, then run `cd web && npm run check`. This is separate
+from the frozen `v1` codec vectors; presentation edits need neither.
 
 ## Testing practices
 

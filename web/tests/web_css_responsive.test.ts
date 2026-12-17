@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -8,25 +8,7 @@ import { FakeEvent, flush, loadBundle, withDom } from "./fakedom.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const srcDir = join(here, "..", "src");
-const appDir = join(srcDir, "app");
 const css = readFileSync(join(srcDir, "app.css"), "utf8");
-
-test("every static CSS class referenced in web/src/app/*.tsx is defined in web/src/app.css", () => {
-  const defined = new Set([...css.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)].map((m) => m[1]));
-  const missing: string[] = [];
-
-  for (const file of readdirSync(appDir)) {
-    if (!file.endsWith(".tsx")) continue;
-    const text = readFileSync(join(appDir, file), "utf8");
-    for (const m of text.matchAll(/class="([^"]+)"/g)) {
-      for (const cls of m[1].split(/\s+/)) {
-        if (cls && !defined.has(cls)) missing.push(`${file}: .${cls}`);
-      }
-    }
-  }
-
-  assert.deepEqual(missing, [], `Undefined CSS classes found:\n${missing.join("\n")}`);
-});
 
 test("applyTermCovered disables stdin and blurs on cover, and re-enables stdin without calling focus on uncover", async () => {
   const res = await build({

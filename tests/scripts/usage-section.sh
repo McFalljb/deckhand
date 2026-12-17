@@ -1,10 +1,9 @@
 #!/bin/sh
-# The USAGE section's rows from a saved workspace (docs/GUIDE.md "Usage"; ui/deckhand/components/usage.lua):
+# The Usage dashboard's rows from a saved workspace (docs/GUIDE.md "Usage"; ui/deckhand/components/usage.lua):
 # a fresh read, one two hours old (faded) whose 5h window reset since, and a signed-out account.
-# It starts folded (one line per account, no read while folded); unfolded while the app is hidden
-# (still no read); shown with the Inspector closed and then open (no read). Details opens
-# the dashboard: the accounts due are read, not the fresh one (each read fails
-# here: the fake app-server answers an error, so the last good numbers stay and say why). A narrow column, light and dark.
+# Neither changing the legacy fold preference, opening Usage while hidden, nor showing the
+# Inspector triggers a read. With the Inspector closed, the sidebar button opens the dashboard:
+# only due accounts are read. Work's read fails, leaving its last good numbers. Light and dark.
 # Never a real codex: tests/scripts/fake-codex.py's app-server mode. Writes build/usage-section/
 # and build/shots/usage-section/. Usage: tests/scripts/usage-section.sh
 set -eu

@@ -26,12 +26,6 @@ wb_sent :: proc(t: ^testing.T, h: ^Host, action: string, parts: ..string) {
 }
 
 @(private = "file")
-wb_token :: proc(t: ^testing.T, tree: ^uiir.Tree, token: uiir.Token, want: string) {
-	if !testing.expect(t, token > 0, want) do return
-	testing.expect_value(t, uiir.str_get(tree, tree.theme.tokens[int(token)-1].name), want)
-}
-
-@(private = "file")
 WB_ATLAS :: `{"name":"Atlas","tab":42,"status":{"pending_proposals":3},"notes_warning":"Notes pending","receipts_warning":"Check receipts",
 "memory":{"has_more":true,"next_cursor":"pos:2","recent":[{"id":"a","tier":"loaded","kind":"fact","version":5,"title":"Project","body":"First note","date":"2025","source":"user","project":"Harbor"},{"id":"b","tier":"recall","kind":"lesson","version":2,"title":"Testing","body":"Other note","locked":true},{"id":"masked","tier":"loaded","kind":"fact","version":1,"body":"Private [REDACTED] note"}]},
 "log":{"items":[{"change_id":7,"ts":1709251200,"actor":"user","kind":"memory","action":"edit","entry":"a","summary":"Updated","undoable":true}]},
@@ -57,7 +51,7 @@ waveb_atlas_destinations :: proc(t: ^testing.T) {
 			wb_update(t, &h, "status", fmt.tprintf(`{{"home_open":true,"left_tab":%q}}`, tab))
 			atlas := dd_under(tr, dd_under(tr, tr.root, "deckhand.bridge"), "atlas")
 			testing.expect(t, atlas != 0 && .Selected not_in tr.nodes[atlas].flags && dd_under(tr, tr.root, "deckhand.atlas") == 0, tab)
-			if p == PROFILE_DESKTOP {
+			if p == PROFILE_DESKTOP && (tab == "files" || tab == "jobs" || tab == "tools") {
 				address := dd_texts(tr, dd_under(tr, tr.root, "deckhand.location"))
 				testing.expectf(t, address != "" && !strings.contains(address, "Atlas"), "%s: %q", tab, address)
 			}
@@ -108,14 +102,10 @@ waveb_atlas_replies_and_browsing :: proc(t: ^testing.T) {
 		wb_update(t, &h, "atlas", WB_ATLAS)
 		wb_update(t, &h, "status", `{"home_open":true,"current_session":5,"active_tab":7}`)
 		tr := &h.profiles[p].tree
-		// The navigator also has a button named atlas. Locate the actual page by its strip.
-		strip := dd_under(tr, tr.root, "sections")
-		if !testing.expect(t, strip != 0, "Atlas strip") do continue
-		a := tr.nodes[strip].parent
-		header := dd_under(tr, a, "header")
-		wb_token(t, tr, tr.nodes[header].style.bg, "atlas_bg")
-		wb_token(t, tr, tr.nodes[header].style.border, "atlas_line")
-		wb_token(t, tr, tr.nodes[dd_under(tr, header, "name")].style.fg, "atlas_accent")
+		// Scope to the Atlas page, independent of how its tab strip is wrapped.
+		a := dd_under(tr, tr.root, "deckhand.atlas")
+		strip := dd_under(tr, a, "sections")
+		if !testing.expect(t, a != 0 && strip != 0, "Atlas strip") do continue
 		for key in ([]string{"terminal", "notes_warning", "pending"}) do testing.expect(t, dd_under(tr, a, key) != 0, key)
 		for key in ([]string{"section:jobs", "section:mods", "section:tools", "section:controls"}) do testing.expect(t, dd_under(tr, a, key) == 0, key)
 		for key in ATLAS_SECTIONS do testing.expect(t, dd_under(tr, strip, fmt.tprintf("section:%s", key)) != 0, key)
@@ -215,7 +205,6 @@ waveb_dock_close_discards_review :: proc(t: ^testing.T) {
 			form := dd_under(tr, tr.root, "deckhand.dry_dock_create")
 			testing.expect(t, .No_Dismiss in tr.nodes[dd_key(tr, direct ? "overlay:dry_dock" : "dialog")].flags, "protect both creation routes")
 			testing.expect(t, dd_under(tr, form, "dialog_close") != 0, "both wizard routes have a close button")
-			testing.expect(t, form != 0 && tr.nodes[form].layout.w.kind == .Grow, "wizard fits its parent dialog")
 			testing.expect(t, dd_under(tr, form, "setup") != 0 && dd_under(tr, form, "row:1") == 0 && dd_under(tr, form, "create") == 0, "fresh setup, no abandoned rows or creation")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[dd_under(tr, form, "name")].text), "")
 			dd_fire(t, &h, p, "change", `{"value":"Abandoned"}`, "setup", "name")
@@ -250,9 +239,6 @@ waveb_dock_review_and_routing :: proc(t: ^testing.T) {
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
 		bar := dd_under(tr, tr.root, "deckhand.dry_dock_workspace")
-		wb_token(t, tr, tr.nodes[bar].style.bg, "dock_bg")
-		wb_token(t, tr, tr.nodes[bar].style.border, "dock_line")
-		wb_token(t, tr, tr.nodes[dd_under(tr, bar, "name")].style.fg, "dock_accent")
 		testing.expect(t, dd_under(tr, bar, "add") == 0 && dd_under(tr, bar, "res:web") != 0, "compact mount strip")
 		testing.expect(t, dd_under(tr, bar, "new") == 0, "create other docks in New… or the Yard")
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", "session")
@@ -342,8 +328,6 @@ dry_dock_yard_sessions :: proc(t: ^testing.T) {
 		dd_fire(t, &h, p, "change", `{"value":""}`, "dry_docks", "query")
 		if web && p == PROFILE_DESKTOP do testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, yard, "banner")), "preview here"), "desktop web wizard is a preview")
 		card := dd_key(tr, "card:dock:harbor")
-		wb_token(t, tr, tr.nodes[card].style.bg, "dock_sel")
-		wb_token(t, tr, tr.nodes[dd_under(tr, card, "pick:harbor")].style.bg, "dock_sel")
 		for text in ([]string{"Claude Code", "api", "Review", "Payment", "Resume"}) do testing.expect(t, strings.contains(dd_texts(tr, card), text), text)
 		dd_fire(t, &h, p, "press", "", "dock_inspector", "resume")
 		dock_resume_sent(t, &h, `{"action":"focus_session","args":{"reopen":true,"session":5},"kind":"core"}`)

@@ -272,7 +272,11 @@ local function results(p, st, limit)
 		for _, x in ipairs(p.sessions) do if x.pi_session_id then seen[x.pi_session_id] = true end end
 		for _, list in ipairs({p.history, p.chats, p.index}) do
 			for _, s in ipairs(list) do
-				if not seen[s.id] and (not s.hidden or p.show_hidden) then
+				-- Pi's Claude Bridge marks new mirrors at creation. The host recognizes
+				-- older imports off-thread. Explicitly opened or pinned sessions win.
+				local mirror = s.harness == "claude" and not s.pinned and not s.record and
+					(p.bridge_mirrors[s.id] or (#s.id == 36 and s.id:sub(1, 15) == "c1a0deb0-1d6e-4"))
+				if not mirror and not seen[s.id] and (not s.hidden or p.show_hidden) then
 					seen[s.id] = true
 					-- Codex disk rows are resumable only in the selected project's listing.
 					local select = s.indexed and s.harness == "codex" and s.project_id ~= chat_id and s.project_id or nil
@@ -310,7 +314,7 @@ local function results(p, st, limit)
 	end
 	files()
 	for _, pr in ipairs(p.projects) do
-		if pr.group ~= "chats" then
+		if k.project_listed(pr, p.show_hidden or #words > 0, #words > 0) then
 			add("project:" .. pr.id, on_machine(projects[pr.id], project_hosts[pr.id]), "Project", "folder", deck.act("select_project", {project_id = pr.id}), pr.missing, pr.cwd)
 		end
 	end
@@ -464,7 +468,8 @@ return ui.component{
 		end
 		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and not web
 		return {selected = ws.selected, projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {}, show_hidden = ss.show_hidden,
-			index = not files_only and (v.library or {}).history or {}, recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
+			index = not files_only and (v.library or {}).history or {}, bridge_mirrors = not files_only and (v.library or {}).bridge_mirrors or {},
+			recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
 			allowed = av.allowed or {}, machine_allowed = status.allowed or ws.allowed or av.allowed, files_only = files_only,
 			reply = web and window.last_result or {},

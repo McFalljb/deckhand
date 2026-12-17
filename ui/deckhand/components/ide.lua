@@ -375,6 +375,7 @@ local function checkout(p, st)
 	return k.toolbar{key = "checkout", label = "Workspace", bg = "rail", pad = {4, 12}, min_h = 40,
 		explorer and k.button{key = "show_files", intent = "quiet", label = "Explorer", selected = st.files_open, icon = "sidebar_left", on_press = ui.intent("files_open")} or false,
 		explorer and ui.spacer{key = "gap", grow = 1} or false,
+		ui.use("deckhand.work", {key = "ide_checkout"}),
 		p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project at your Mac · " .. p.host, min_h = 28, bg = "sel", fg = "hi",
 			disabled = not p.path, on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or
 		k.button{key = "changes", dense = true, icon = "branch", label = "Changes", intent = "quiet", selected = p.show_changes, disabled = p.session == 0,

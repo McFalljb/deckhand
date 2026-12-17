@@ -11,9 +11,11 @@ step by step. Every word on screen is made up for the picture.
 import json, os, re, shutil, sys
 
 args = sys.argv[1:]
-sid = "demo"
+sid, session_file = "demo", ""
 for i, a in enumerate(args):
     if a in ("--session", "--session-id") and i + 1 < len(args):
+        if a == "--session":
+            session_file = args[i + 1]
         sid = os.path.basename(args[i + 1]).split("_")[-1].replace(".jsonl", "")
 
 cols, rows = shutil.get_terminal_size((100, 40))
@@ -53,15 +55,19 @@ def live():
     def todos(done):
         names = ["Read the importer", "parseCsv with a header row", "Tests for quoted fields",
                  "Wire it to the Import button"]
-        rows = [{"text": "Todos %d/4" % done, "head": True}]
-        rows += [{"text": "✓ " + n, "tone": "dim"} if i < done else {"text": "○ " + n} for i, n in enumerate(names)]
+        rows = [{"text": n, "tone": "success" if i < done else "normal"} for i, n in enumerate(names)]
         send({"id": "p%d" % done, "type": "panel.set", "panel": "todos", "title": "Todos", "rows": rows})
+        crew = [{"id": who, "title": who, "text": task, "subtitle": task,
+                 "badge": "Done" if done >= finish else "Running"}
+                for who, task, finish in [("Reviewer", "Check quoted fields and delimiters", 3),
+                                          ("Researcher", "Compare the two CSV formats", 1)]]
+        send({"id": "crew%d" % done, "type": "panel.set", "panel": "subagents", "title": "Crew", "rows": crew})
 
     def status(agent):
         send({"id": "s" + agent, "type": "pi.status", "agent": agent, "waiting": False, "blockers": []})
 
     send({"id": "h", "type": "hello", "token": os.environ.get("DECKHAND_TOKEN", "")})
-    send({"id": "s", "type": "pi.session", "pi_session_id": sid, "session_file": "", "cwd": os.getcwd()})
+    send({"id": "s", "type": "pi.session", "pi_session_id": sid, "session_file": session_file, "cwd": os.getcwd()})
     status("idle")
     sock.setblocking(False)
     tty.setraw(0)
@@ -71,23 +77,22 @@ def live():
     items, typed, prompt = [], "", ""
     G = lambda s: ADD + s + RST + TOOL_BG
     steps = [
-        lambda: (items.append(("text", " I'll look at the existing importer and the fixture first.")), todos(0)),
+        lambda: (items.append(("text", " I'll look at the existing importer first.")), todos(0)),
         lambda: (items.append(("block", TOOL_BG, [BOLD + "read" + RST + TOOL_BG + " src/import.ts",
                                                  MUT + "  48 lines" + RST + TOOL_BG])), todos(1)),
         lambda: (items.append(("block", TOOL_BG, [BOLD + "edit" + RST + TOOL_BG + " src/import.ts",
-                                                 G("+ export function parseCsv(text: string): Recipe[] {"),
-                                                 G("+   const [header, ...rows] = text.trim().split(/\\r?\\n/);"),
-                                                 G("+   const cols = header.split(',');"),
-                                                 G("+   return rows.map((row) => toRecipe(cols, splitRow(row)));"),
+                                                 G("+ export function parseCsv(text: string) {"),
+                                                 G("+   const [head, ...rows] = readRows(text);"),
+                                                 G("+   return rows.map(row => toRecipe(head, row));"),
                                                  G("+ }")])), todos(2)),
         lambda: (items.append(("block", TOOL_BG, [BOLD + "$ npm test -- import" + RST + TOOL_BG,
                                                  OK + "  ✓ parses the header row" + RST + TOOL_BG,
                                                  OK + "  ✓ splits ingredients on semicolons" + RST + TOOL_BG,
                                                  OK + "  ✓ keeps quoted commas inside a field" + RST + TOOL_BG,
                                                  MUT + "  3 passed (212 ms)" + RST + TOOL_BG])), todos(3)),
-        lambda: (items.append(("text", " Done. " + BOLD + "parseCsv" + RST + " reads the header and maps each row to a")),
-                 items.append(("text", " " + BOLD + "Recipe" + RST + "; quoted fields may contain commas. The three new tests")),
-                 items.append(("text", " pass. Next I can wire it to the " + ACC + "Import" + RST + " button.")),
+        lambda: (items.append(("text", " " + BOLD + "parseCsv" + RST + " now handles quoted fields.")),
+                 items.append(("text", " All three tests pass.")),
+                 items.append(("text", " Next I can wire it to the " + ACC + "Import CSV" + RST + " button.")),
                  status("idle")),
     ]
     step, next_at, spin = -1, 0.0, 0
@@ -122,7 +127,7 @@ def live():
         bottom = rows - 4
         lines = lines[-(bottom - 1):]
         buf = E + "2J" + E + "H" + "\r\n".join(lines)
-        foot_l, foot_r = "~/code/recipe-box (main)", ("↑18k ↓2.4k  $0.031  9%  demo-model" if step >= 0 else "↑0 ↓0  $0.000  0%  demo-model")
+        foot_l, foot_r = "~/code/recipe-box (main)", ("↑18k ↓2.4k  $0.031  9%" if step >= 0 else "↑0 ↓0  $0.000  0%")
         buf += E + "%d;1H" % bottom + MUT + "─" * w + RST + "\r\n " + fit(typed, w - 2)[0] + "\r\n" + MUT + "─" * w + RST + "\r\n"
         buf += MUT + foot_l + " " * max(1, w - len(foot_l) - len(foot_r)) + foot_r + RST
         buf += E + "%d;%dH" % (bottom + 1, 2 + min(len(typed), w - 3))
@@ -144,8 +149,8 @@ def live():
                     prompt, typed = typed, ""
                     words, row = prompt.split(" "), ""
                     lines = []
-                    for wd in words:  # the prompt wrapped at 70 columns, as pi's own box does
-                        if len(row) + len(wd) + 1 > 70:
+                    for wd in words:  # keep the prompt readable after splitting the browser off
+                        if len(row) + len(wd) + 1 > 50:
                             lines.append(row)
                             row = ""
                         row = (row + " " + wd).strip()
@@ -214,7 +219,7 @@ shells = {"id": "p2", "v": 1, "type": "panel.set", "panel": "shells", "title": "
     {"text": "Shells", "head": True},
     {"text": "sh1 running 4m", "tone": "accent"},
     {"text": "  npm run dev", "tone": "muted"}]}
-msgs = [{"id": "s", "v": 1, "type": "pi.session", "pi_session_id": sid, "session_file": "", "cwd": os.getcwd()},
+msgs = [{"id": "s", "v": 1, "type": "pi.session", "pi_session_id": sid, "session_file": session_file, "cwd": os.getcwd()},
         {"id": "t", "v": 1, "type": "pi.status", "agent": "working" if sid == "g1" else "idle",
          "waiting": sid == "n1", "blockers": []}]
 if sid == "r1":

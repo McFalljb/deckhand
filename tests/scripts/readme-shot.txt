@@ -2,9 +2,8 @@
 # Each `shot readme/frames/NN-MS` is a frame of the clip, shown for MS milliseconds;
 # `shot readme/deckhand` is the screenshot.
 wait 800
-ui_command {"type":"set_theme","name":"graphite"}
 ui_command {"type":"set_appearance","mode":"dark"}
-resize 1400 860
+resize 1680 1000
 # the launch DIR opened a new chat in recipe-box: close it; open two other projects' sessions
 # (garden-planner working, notes waiting for you), then r1, played live (demo-pi.py live())
 waitfor Import 15000
@@ -20,7 +19,7 @@ command {"type":"add_project","cwd":"$homedir/code/recipe-box"}
 command {"type":"open_session","project_id":$last,"pi_session_id":"r1"}
 waitfor $0.000 15000
 wait 500
-shot readme/frames/00-1300
+shot readme/frames/00-360
 # the prompt, typed
 type Import recipes from a CSV
 shot readme/frames/01-120
@@ -44,31 +43,29 @@ shot readme/frames/09-1000
 waitfor Next I can wire 10000
 wait 300
 shot readme/frames/10-2000
-# a Markdown tab, then dragged to the right edge: a split
+# Read the project documentation in the IDE, then return to the session.
 ui_command {"type":"set_layout","right_open":false}
 command {"type":"markdown_open","path":"README.md"}
 eventually 10000
 assert_md Importing
 shot readme/frames/11-1200
-dragtab 1 by 220 160 hold
-shot readme/frames/12-150
-key escape
-dragtab 1 by 420 300 hold
-shot readme/frames/13-150
-key escape
-dragtab 1 right 0 hold
-shot readme/frames/14-1000
-key escape
-dragtab 1 right 0
-wait 600
-shot readme/frames/15-1600
-# a browser tab on the app beside the agent, in the right pane
+clicknode modes/mode:sessions
+wait 300
+# Open the local app and move the browser to its own pane beside the agent.
 command {"type":"browser_open","url":"deckhand-test://web/demo.html"}
 web_title Recipe Box 15000
 web_waitpaint 15000
 wait 500
-shot readme/frames/16-2800
+shot readme/frames/12-1300
+key right cmd ctrl shift
+waitstate 5000 open_sessions.2.panes.# 2
+wait 500
+shot readme/frames/14-1800
 ui_command {"type":"set_layout","right_open":true}
 wait 800
 shot readme/deckhand
+shot readme/frames/15-2300
+clicknode address/inspect_ui
+wait 250
+shot readme/frames/16-1750
 quit

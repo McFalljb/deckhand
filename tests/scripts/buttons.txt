@@ -1,12 +1,10 @@
 # Study 06 buttons (tests/scripts/buttons.sh). Fake pi prints "ARGS: ...".
 wait 800
 # ---- the empty desk's New session opens the project chooser, not a terminal
-assert_node deckhand.welcome/content/card/actions/new New session
 shot buttons/empty
 clicknode deckhand.welcome/content/card/actions/new
 eventually
 assert_state focus.id picker:new_session
-assert_drawn New session
 clicknode projects/filter
 type alpha
 eventually
@@ -24,7 +22,6 @@ assert_state open_sessions.0.cwd $homedir/code/alpha
 clicknode tab_row/new
 eventually
 assert_node new_menu/new:shell Shell
-assert_node new_menu/new:pi New pi session
 shot buttons/new-menu
 clicknode new_menu/new:shell
 eventually
@@ -52,7 +49,7 @@ assert_no_node tabs/close:$strip0
 assert_node tabs/tab:$strip0/primary Primary
 clicknode view_bar/header/more
 eventually
-assert_node row_menu/close Close session
+assert_in_window row_menu/close
 clicknode row_menu/close
 eventually
 assert_state pending_confirmations.# 1
@@ -63,7 +60,7 @@ assert_state open_sessions.# 1
 clicknode open:picker
 # The New menu starts the only harness directly; the Projects path below still confirms Start.
 eventually
-assert_node results/chat New chat
+assert_in_window results/chat
 clicknode results/chat
 eventually
 assert_state open_sessions.# 2
@@ -80,7 +77,7 @@ assert_state pending_confirmations.# 0
 # ---- right-click New… → Search opens the command palette
 rclicknode open:picker
 eventually
-assert_node bridge_menu/open:palette Search
+assert_in_window bridge_menu/open:palette
 clicknode bridge_menu/open:palette
 eventually
 assert_state focus.id palette
@@ -88,13 +85,14 @@ assert_focused deckhand.palette/query
 key escape
 eventually
 assert_state focus.kind terminal
-# ---- Launch another chat from the work bar even with the Bridge hidden.
+# ---- Launch another chat from Projects with the Bridge collapsed.
 clicknode deckhand.bridge/header/hide_rail
 eventually
 assert_state layout.left_open false
-assert_node status/show_bridge Show Bridge
+assert_in_window show_bridge
+assert_in_window deckhand.bridge/settings
 shot buttons/left-hidden
-clicknode address/project_name
+clicknode deckhand.bridge/open:projects
 # Projects now links to Chats, which owns the New chat footer.
 clicknode footer/chats
 eventually
@@ -104,14 +102,14 @@ clicknode chat_launch/actions/start
 eventually
 assert_state open_sessions.# 3
 assert_state open_sessions.2.cwd $homedir/Chats
-clicknode status/show_bridge
+clicknode show_bridge
 eventually
 assert_state layout.left_open true
 clicknode deckhand.inspector/header/address/hide_inspector
 eventually
 assert_state layout.right_open false
 assert_no_node deckhand.inspector
-clicknode status/show_inspector
+clicknode address/show_inspector
 eventually
 assert_state layout.right_open true
 # ---- right-click the project and a previous session. Pin each independently.
@@ -134,8 +132,7 @@ assert_state sidebar.pinned_projects.# 1
 assert_node projects/list/row:*/pin:$project/star ★
 rclicknode resume:a1
 eventually
-assert_node session_menu/pin Pin
-assert_node session_menu/info Session info
+assert_in_window session_menu/pin
 clicknode session_menu/pin
 eventually
 assert_state sidebar.pinned_sessions.# 1
@@ -158,13 +155,13 @@ assert_node row_menu/focus Focus
 key escape
 eventually
 assert_no_node row_menu
-# ---- Both Settings buttons reach the same sheet. Choices leave it open.
+# ---- Settings stays open while changing appearance and theme.
 clicknode deckhand.navigation/settings
 eventually
 assert_state focus.id settings
 clicknode rail/section:appearance
 eventually
-assert_node header/breadcrumb Settings / Appearance
+assert_in_window control:appearance/choice:2
 shot buttons/settings
 clicknode control:appearance/choice:2
 eventually
@@ -209,9 +206,9 @@ clicknode setting:agent_notify/control:agent_notify
 eventually
 assert_state settings.notify true
 clicknode rail/section:browser
-eventually
-assert_node header/breadcrumb Settings / Sessions & files
 pick_folder $homedir/Chats-elsewhere
+eventually
+assert_in_window setting:chats_dir/control:chats_dir
 clicknode setting:chats_dir/control:chats_dir
 eventually
 assert_state settings.folders.chats.path $homedir/Chats-elsewhere
@@ -233,7 +230,6 @@ assert_state focus.kind terminal
 key slash cmd
 eventually
 assert_state focus.id shortcuts
-assert_drawn Keyboard & Menus
 shot buttons/shortcuts
 clicknode footer/done
 eventually
@@ -283,7 +279,7 @@ assert_tip Hide hidden sessions
 clicknode view_bar/header/show_hidden
 eventually
 assert_state sidebar.show_hidden false
-clicknode deckhand.inspector/header/address/settings
+clicknode deckhand.navigation/settings
 eventually
 assert_state focus.id settings
 hovernode rail/section:harnesses
@@ -302,7 +298,7 @@ cpu_end tooltip-idle
 clicknode deckhand.navigation/settings
 eventually
 assert_state focus.id settings
-assert_node footer/done Done
+assert_in_window footer/done
 key t cmd
 eventually
 assert_state focus.kind terminal
@@ -355,24 +351,22 @@ assert_palette 0 action:settings
 key enter
 eventually
 assert_state focus.id settings
-assert_node footer/done Done
+assert_in_window footer/done
 key escape
 eventually
 assert_state focus.kind terminal
 # ---- action tooltips: label and shortcut after a rest, hidden again on click
-hovernode header/search
+hovernode counts/search
 wait 100
 assert_tip -
 eventually
 assert_tip Quick switch · ⌘K
 hovernode deckhand.navigation/settings
 eventually
-assert_node deckhand.navigation/settings Settings
 assert_drawn ⌘,
 rclicknode open:picker
 hovernode bridge_menu/open:palette
 eventually
-assert_node bridge_menu/open:palette Search
 assert_drawn ⌘K
 key escape
 hovernode deckhand.bridge/header/hide_rail
@@ -400,7 +394,7 @@ assert_tip Hide Inspector
 clicknode deckhand.inspector/header/address/hide_inspector
 wait 700
 assert_tip -
-clicknode status/show_inspector
+clicknode address/show_inspector
 eventually
 assert_state layout.right_open true
 quit

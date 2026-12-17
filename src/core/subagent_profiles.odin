@@ -884,7 +884,7 @@ subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocat
 
 	for p in state.projects {
 		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
-		if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+		if p.machine != 0 || p.missing || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
 		if only_workspace != "" {
 			key, _ := filepath.clean(p.cwd, context.temp_allocator)
 			if key != only_workspace do continue

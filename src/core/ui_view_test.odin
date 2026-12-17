@@ -160,14 +160,14 @@ uvt_atlas :: proc(cp: ^Ui_Control_Plane) {
 	a.adoptions = {adoptions = uvt_slice([]Atlas_Wire_Adoption{{id = "a1", kind = "skill", harness = "claude", source_path = "/Users/someone/secret-path/.claude/skills/review", dest_path = "/Users/someone/secret-path/notes/skills/review", ts = 5}})}
 	a.mods = {enabled = true, mods = uvt_slice([]Atlas_Wire_Mod{{id = "compact", name = "Compact", status = "pending_approval", hash = "abc123", pending_caps = uvt_slice([]string{"display"}), last_error = "/Users/someone/secret-path/mods/compact/init.lua:3: boom"}})}
 	a.memory = {total = 1, items = uvt_slice([]Atlas_Wire_Memory_Item{{id = "mem_1", tier = "loaded", kind = "fact", file = "memory/MEMORY.md", project = "/Users/someone/secret-path/repo", preview = "api_key = " + GH_SEKRIT}})}
-	cp.jobs = uvt_slice([]Job_View{{id = "nightly", model = "anthropic/x", prompt = "Check /Users/someone/secret-path/repo",
-		timeout = 600, steps = 1, owner_project = 1, running = true, run = "2026-12-14-0100", started = 100, duration = 30, log_tail = "ran in /Users/someone/secret-path/repo"}})
+	cp.jobs = uvt_slice([]Job_View{{id = "nightly", owner_project = 1, running = true, run = "2026-12-14-0100", started = 100, duration = 30, log_tail = "ran in /Users/someone/secret-path/repo"}})
 }
 
 // A job of this Mac's, owned by project 1, with its folder and history lines naming paths (temp).
 @(private = "file")
 uvt_jobs :: proc(s: ^State) {
 	r := Job_Row{id = "nightly", name = "Nightly", path = "/Users/someone/secret-path/notes/jobs/nightly.md", project = "~/secret-path/repo", folder = "/Users/someone/secret-path/repo",
+		model = "anthropic/x", preview = "Check /Users/someone/secret-path/repo", timeout = 600, steps = 1,
 		schedule = "daily 09:00", enabled = true, running = true, owner = .Project, owner_name = "~/secret-path/repo", last_status = "ok", last_run = "2026-12-13-0900"} // two projects named repo: its label
 	r.recent = make([dynamic]string, context.temp_allocator)
 	append(&r.recent, "ok: built /Users/someone/secret-path/repo")
@@ -716,20 +716,29 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		testing.expectf(t, jerr == nil, "jobs parses: %s", jt)
 		if jerr != nil do continue
 		testing.expect(t, flag(jv, "paused"), "the kill switch")
-		for k in ([]string{"unread", "limit_reached", "other_machines", "limits", "workspaces"}) do testing.expectf(t, k in jv.(json.Object), "jobs has %s", k)
+		for k in ([]string{"unread", "limit_reached", "other_machines", "limits"}) do testing.expectf(t, k in jv.(json.Object), "jobs has %s", k)
+		testing.expect(t, "workspaces" not_in jv.(json.Object), "job owners use the desk's single workspaces list")
 		job := arr(jv, "items")[0]
 		testing.expect(t, str(job, "id") == "nightly" && str(job, "schedule") == "daily 09:00" && flag(job, "enabled"), "the job's row as it was")
 		testing.expect(t, num(job, "owner_project") == 1 && str(job, "owner_kind") == "project" && str(job, "owner") == (local ? "~/secret-path/repo" : "repo"), "its owner (a label that is a folder: its name for a browser)")
 		testing.expect(t, num(job, "timeout") == 600 && str(job, "model") == "anthropic/x" && str(job, "harness") == "pi", "its note")
+		testing.expect_value(t, str(job, "prompt"), local ? "Check /Users/someone/secret-path/repo" : "Check repo")
 		testing.expect(t, "run_dir" not_in job.(json.Object), "never a run folder, in any scope")
 		testing.expect_value(t, "folder" in job.(json.Object), local)
 		testing.expect_value(t, len(arr(job, "history")), 1)
 		runs := arr(jv, "runs")
 		testing.expect(t, len(runs) == 1 && str(runs[0], "job_id") == "nightly" && num(runs[0], "duration") == 30, "the run going now")
 		testing.expect_value(t, str(runs[0], "log_tail"), local ? "ran in /Users/someone/secret-path/repo" : "ran in repo")
-		ws := arr(jv, "workspaces")
+		wt, _ := ui_view_json(&s, "workspaces", scope, &cp)
+		wv, _ := json.parse_string(wt, allocator = context.temp_allocator)
+		ws := arr(wv, "items")
 		testing.expectf(t, len(ws) == 2 && num(ws[0], "id") == 1 && str(ws[0], "label") == "repo" && str(ws[1], "label") == "acme", "the workspaces a job may belong to, by their shown names: %v", ws)
 	}
+	// A replica from an older core has no definition. Never infer permissions
+	// or notification settings from zero-initialized enums.
+	s.jobs[0] = Job_Row{id = "older"}
+	legacy, _ := ui_view_json(&s, "jobs", {})
+	for key in ([]string{"model", "access", "notify"}) do testing.expect_value(t, json_path(legacy, fmt.tprintf("items.0.%s", key)), "<missing>")
 	// nil: the same keys, the lists empty
 	at, _ := ui_view_json(&s, "atlas", {web = true})
 	testing.expect(t, strings.contains(at, `"inbox":{"error":"","count":0,"items":[]}`) && strings.contains(at, `"gathered":false`), "no snapshot: empty lists")
@@ -1454,13 +1463,21 @@ ui_library_worker :: proc(t: ^testing.T) {
 	cache: Ui_Library
 	defer ui_library_free(&cache)
 	cp := uvt_cp()
+	account := fmt.tprintf("%s/.claude", base)
+	cp.harnesses[1].chosen_dir = account
+	cp.harnesses[1].account_dirs = uvt_slice([]string{account})
+	mirror := fmt.tprintf("%s/projects/example/legacy-mirror.jsonl", account)
+	imported :: `{"type":"user","entrypoint":"cli","version":"2.1.83","gitBranch":"HEAD","slug":"calm-blue-river","message":{"role":"user"}}`+"\n"+
+		`{"type":"assistant","requestId":"req_syn_abcdef012345456789abcdef","message":{"role":"assistant","id":"msg_syn_0123456789ab4def81234567"}}`+"\n"
+	testing.expect(t, tk_write(mirror, imported))
 	db, why := sq.open_readwrite(memory_db_path())
 	if !testing.expect(t, why == "", why) do return
 	defer sq.close(db)
 	why = sq.exec(db, fmt.tprintf(`CREATE TABLE sources (path,project_path,harness,title,session_id,mtime_ns,kind,is_subagent,account_id);
 		INSERT INTO sources VALUES ('/transcripts/2026_saved.jsonl','%s','pi','Rebuild','sess_1234567890abcdef',1000000000,'transcript',0,''),
 		('/transcripts/aaaaaaaa.jsonl','%s','claude','Other account','sess_fedcba9876543210',0,'transcript',0,'other'),
-		('/transcripts/2026_side.jsonl','%s','pi','Sidechain','sess_1234567890000000',0,'transcript',1,'');`, project, project, project))
+		('/transcripts/2026_side.jsonl','%s','pi','Sidechain','sess_1234567890000000',0,'transcript',1,''),
+		('%s','%s','claude','Import','sess_1234567890000001',0,'transcript',0,'%s');`, project, project, project, mirror, project, account))
 	if !testing.expect(t, why == "", why) do return
 	for web in ([]bool{false, true}) {
 		ui_library_request(&cache, &s, &cp, web)
@@ -1473,6 +1490,7 @@ ui_library_worker :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(text, `"1":"feature/billing"`) && strings.contains(text, `"id":"saved"`) && strings.contains(text, `"title":"Rebuild"`), "%s", text)
 		testing.expect(t, !strings.contains(text, "Sidechain") && !strings.contains(text, "transcripts") && !strings.contains(text, ".skip"))
 		testing.expect(t, strings.contains(text, "Other account") == !web)
+		testing.expect(t, strings.contains(text, `"bridge_mirrors":{"legacy-mirror":true}`) && strings.contains(text, `"title":"Import"`) && !strings.contains(text, "req_syn_") && !strings.contains(text, account), "only Quick switch filters legacy mirrors")
 		for folder in ([]string{"Code/sample", "projects/new", base}) do testing.expect(t, strings.contains(text, folder) == !web, folder)
 		testing.expect(t, !strings.contains(text, "main/added"))
 		ui_library_request(&cache, &s, &cp, web)
@@ -1521,6 +1539,71 @@ ui_library_worker :: proc(t: ^testing.T) {
 			s.focus_widget = "picker:add_project"
 		}
 	}
+	// Switching to a project with an unindexed disk row must refresh the warm
+	// cache. The account itself can be an alias; never follow a transcript link.
+	alias := fmt.tprintf("%s/alias", base)
+	testing.expect(t, os.symlink(account, alias) == nil)
+	cp.harnesses[1].chosen_dir = alias
+	cp.harnesses[1].account_dirs = uvt_slice([]string{alias})
+	s.focus_widget = "palette"
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	path := fmt.tprintf("%s/projects/another/disk-copy.jsonl", alias)
+	testing.expect(t, tk_write(path, imported))
+	s.claude_disk = make([dynamic]Claude_Disk, context.temp_allocator)
+	append(&s.claude_disk, Claude_Disk{id = "disk-copy", path = path, harness = .Claude, listed = true})
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	result, _ := ui_view_json(&s, "library", {library = &cache})
+	testing.expect(t, strings.contains(result, `"disk-copy":true`), "new disk mirror under an account alias")
+	// Records beyond the head still need to be complete, including the last one.
+	long := strings.concatenate({imported, strings.repeat(`{"type":"attachment"}`+"\n", 4000, context.temp_allocator)}, context.temp_allocator)
+	// Only a known SDK prompt can still be a mirror, in the head or a later chunk.
+	prompt :: `"promptId":"prompt","message":{"role":"user"}}`+"\n"
+	sdk :: `{"type":"user","entrypoint":"sdk-ts",` + prompt
+	for tail in ([]string{
+		sdk, `{"type":"user"`, "{\n" + sdk,
+		`{"type":"user",` + prompt,
+		`{"type":"user","entrypoint":"",` + prompt,
+		`{"type":"user","entrypoint":false,` + prompt,
+		`{"type":"user","entrypoint":"unknown",` + prompt,
+		`{"type":"user","entrypoint":"cli",` + prompt,
+	}) {
+		short := strings.concatenate({imported, tail}, context.temp_allocator)
+		testing.expect(t, claude_bridge_mirror(short) == (tail == sdk), tail)
+		testing.expect(t, tk_write(path, strings.concatenate({long, tail}, context.temp_allocator)))
+		s.claude_disk[0].modified = time.now()
+		ui_library_request(&cache, &s, &cp, false)
+		testing.expect(t, ui_library_poll(&cache, wait = true))
+		view, _ := ui_view_json(&s, "library", {library = &cache})
+		testing.expect(t, strings.contains(view, `"disk-copy":true`) == (tail == sdk), tail)
+	}
+	// An interactive prompt after the bounded head makes a real session. A
+	// second, untouched copy with the same ID must not hide it either.
+	later := strings.concatenate({long,
+		`{"type":"user","entrypoint":"cli","promptId":"real","message":{"role":"user"}}`+"\n"}, context.temp_allocator)
+	testing.expect(t, tk_write(path, later))
+	s.claude_disk[0].modified = time.now()
+	second := fmt.tprintf("%s/projects/another/legacy-mirror.jsonl", account)
+	testing.expect(t, tk_write(second, later))
+	append(&s.claude_disk, Claude_Disk{id = "legacy-mirror", path = second, harness = .Claude, listed = true})
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	visible, _ := ui_view_json(&s, "library", {library = &cache})
+	testing.expect(t, !strings.contains(visible, `"bridge_mirrors"`), "keep resumed sessions even with duplicate IDs")
+	// The index still says mtime=0. Resume its copy outside Deckhand and leave
+	// the project: the duplicate can no longer rescue it from a stale verdict.
+	clear(&s.claude_disk)
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	before, _ := ui_view_json(&s, "library", {library = &cache})
+	testing.expect(t, strings.contains(before, `"legacy-mirror":true`))
+	testing.expect(t, tk_write(mirror, later))
+	s.selected_project += 1
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	after, _ := ui_view_json(&s, "library", {library = &cache})
+	testing.expect(t, !strings.contains(after, `"bridge_mirrors"`), "a stale index cannot hide an externally resumed session")
 }
 
 // No default chosen: the configured last-used account precedes the shell

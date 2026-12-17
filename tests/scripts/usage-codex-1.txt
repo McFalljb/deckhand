@@ -1,7 +1,7 @@
-# The USAGE section, run 1 (tests/scripts/usage-codex.sh; docs/GUIDE.md "Usage"): a fake Codex
+# The Usage dashboard, run 1 (tests/scripts/usage-codex.sh; docs/GUIDE.md "Usage"): a fake Codex
 # app-server per home. The accounts are read one at a time while the dashboard is open and the
 # window shown; Twin is the default's account (one row, both homes); Key has an API key; Out is
-# signed out. Then the hover, a narrow column, Refresh usage (from the palette), folded.
+# signed out. Then Refresh usage from the palette and save the legacy fold preference.
 wait 1500
 window_active on
 command {"type":"add_project","cwd":"$homedir/proj"}
@@ -11,14 +11,13 @@ ui_command {"type":"add_claude_account","dir":"$homedir/codex-twin","label":"Twi
 ui_command {"type":"add_claude_account","dir":"$homedir/codex-out","label":"Out","harness":"codex"}
 ui_command {"type":"add_claude_account","dir":"$homedir/codex-key","label":"Key","harness":"codex"}
 assert_state codex_accounts.# 5
-# Usage belongs to the session Inspector, not the empty Welcome screen.
 command {"type":"open_session","project_id":$project,"pi_session_id":"uuuu-1"}
 assert_result ok true
 eventually
 assert_state sidebar.folded.usage false
-# The Inspector alone never starts a read. Details opens the Usage dashboard.
+# The sidebar button alone never starts a read.
 assert_state usage.0.tried_at 0
-clicknode section:usage/heading/details
+clicknode deckhand.navigation/usage
 eventually
 assert_state focus.id usage
 # every account read (Key last); the twin merged into the default's row
@@ -48,28 +47,20 @@ assert_state usage.2.bars.# 0
 assert_state usage.3.label Key
 assert_state usage.3.note no plan limits (API key)
 eventually
+assert_node account:1/head/plan plus
 assert_node account:1/info/source Codex app-server · 2 homes
 assert_node account:1/bars/bar:1/label/used 42%
+assert_node account:1/bars/bar:2/label/used 18%
 assert_node account:1/credits Credits: none
+assert_node account:2/bars/bar:1/label/name 5h window
+assert_node account:2/bars/bar:1/label/used 85%
+assert_node account:2/bars/bar:2/label/name Weekly
+assert_node account:2/bars/bar:2/label/used 97%
 shot usage-codex/details
 # The dialog owns the close action, not the dashboard header.
 key escape
 eventually
 assert_no_node deckhand.usage
-shot usage-codex/section
-# Hover shows the number of homes, never their paths.
-hovernode summary/usage:1
-eventually
-assert_tip plus plan · 5h 42% · wk 18% · Credits: none · Codex app-server · 2 homes
-shot usage-codex/hover
-# a narrow right sidebar: every percent still shows
-divider rail:right 120
-wait 300
-assert_node usage:2/account/windows/window:1/share 5h 85%
-assert_node usage:2/account/windows/window:2/share wk 97%
-shot usage-codex/narrow
-divider rail:right -80
-wait 200
 # Refresh usage from the palette: every home read again (Key's now fails: its last good read stays)
 replace_in_file $homedir/codex-key/fake-usage.json apikey|error
 key k cmd
@@ -81,10 +72,9 @@ assert_palette 0 action:refresh_usage
 key enter
 waitstate 60000 usage.3.error failed to fetch codex rate limits: 503
 assert_state usage.3.status no_limits
-# folded: one line per account, its fullest window
-clicknode section:usage/heading/title
+assert_state usage.1.line wk 97% · now
+# Save the legacy fold preference for the restart.
+ui_command {"type":"set_sidebar_folded","section":"usage","folded":true}
 waitstate 5000 sidebar.folded.usage true
-eventually
-assert_node usage:2/account/head/status wk 97% · now
-shot usage-codex/folded
+assert_in_window deckhand.navigation/usage
 quit

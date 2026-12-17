@@ -980,6 +980,9 @@ heartbeat_ok :: proc(text: string) -> bool {
 
 @(private = "file")
 Redaction :: struct {
+	// Every alternative in pattern must contain at least one of these ASCII
+	// literals (lowercase for case-insensitive rules). Empty means always run.
+	literals: []string,
 	pattern: string,
 	flags:   regex.Flags,
 	keep:    int, // capture groups kept in front (1: $1, 3: $1…$3 around the secret)
@@ -988,27 +991,27 @@ Redaction :: struct {
 
 @(private = "file")
 REDACTIONS := [?]Redaction {
-	{`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`, {}, 0, "[REDACTED PRIVATE KEY]"},
-	{"(Authorization\\s*:\\s*(?:Bearer|Basic|Token)\\s+[\"']?)([^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
-	{`\bAKIA[0-9A-Z]{16}\b`, {}, 0, "[REDACTED]"},
-	{`\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}\b`, {}, 0, "[REDACTED]"},
-	{`\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}`, {}, 0, "[REDACTED]"},
-	{`\b(?:sk_live|sk_test|rk_live)_[A-Za-z0-9]+`, {}, 0, "[REDACTED]"},
-	{`\bglpat-[A-Za-z0-9_\-]{20,}`, {}, 0, "[REDACTED]"},
-	{`\bhf_[A-Za-z0-9]{20,}`, {}, 0, "[REDACTED]"},
-	{`\bnpm_[A-Za-z0-9]{20,}`, {}, 0, "[REDACTED]"},
-	{`\bxox[abprs]-[A-Za-z0-9\-]{10,}`, {}, 0, "[REDACTED]"},
-	{`\bAIza[0-9A-Za-z_\-]{35}\b`, {}, 0, "[REDACTED]"},
-	{`\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`, {}, 0, "[REDACTED JWT]"},
-	{`(\bBearer\s+["']?)([A-Za-z0-9._\-+/=]{16,})`, {.Case_Insensitive}, 1, "[REDACTED]"},
-	{`(\b[a-z][a-z0-9+.\-]*://[^:@/\s"']+:)([^@\s"']+)(@)`, {.Case_Insensitive}, 3, "[REDACTED]"},
-	{"(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token|access[-_]?token|refresh[-_]?token)(?:\\s*=\\s*|[ \\t]+)[\"']?)([^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
-	{"(\\b(?:mysql|mariadb|sshpass)\\b[^\\n;|&]*\\s-p[ \\t]*)('[^']*'|\"[^\"]*\"|[^\\s\\-\"'`,;][^\\s\"'`,;]*)", {.Case_Insensitive}, 1, "[REDACTED]"},
-	{"(\\bredis-cli\\b[^\\n;|&]*\\s-a[ \\t]+)('[^']*'|\"[^\"]*\"|[^\\s\\-\"'`,;][^\\s\"'`,;]*)", {.Case_Insensitive}, 1, "[REDACTED]"},
-	{"(\\bcurl\\b[^\\n;|&]*\\s(?:-u|--user)(?:\\s*=\\s*|[ \\t]+))('[^']*'|\"[^\"]*\"|[^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
-	{"(\\b(?:PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH|DB_PASS(?:WORD)?|STRIPE_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|AWS_SECRET_ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET)\\s*=\\s*)('[^']*'|\"[^\"]*\"|[^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
-	{"(\\b(?:password|passwd)\\s*=\\s*)('[^']+'|\"[^\"]+\")", {.Case_Insensitive}, 1, "[REDACTED]"},
-	{`((?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|auth)["']?\s*[:=]\s*["']?)([A-Za-z0-9_\-+/=.]{12,})`, {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"-----BEGIN "}, `-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`, {}, 0, "[REDACTED PRIVATE KEY]"},
+	{{"authorization"}, "(Authorization\\s*:\\s*(?:Bearer|Basic|Token)\\s+[\"']?)([^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"AKIA"}, `\bAKIA[0-9A-Z]{16}\b`, {}, 0, "[REDACTED]"},
+	{{"gh", "github_pat_"}, `\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}\b`, {}, 0, "[REDACTED]"},
+	{{"sk-"}, `\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}`, {}, 0, "[REDACTED]"},
+	{{"k_live_", "k_test_"}, `\b(?:sk_live|sk_test|rk_live)_[A-Za-z0-9]+`, {}, 0, "[REDACTED]"},
+	{{"glpat-"}, `\bglpat-[A-Za-z0-9_\-]{20,}`, {}, 0, "[REDACTED]"},
+	{{"hf_"}, `\bhf_[A-Za-z0-9]{20,}`, {}, 0, "[REDACTED]"},
+	{{"npm_"}, `\bnpm_[A-Za-z0-9]{20,}`, {}, 0, "[REDACTED]"},
+	{{"xox"}, `\bxox[abprs]-[A-Za-z0-9\-]{10,}`, {}, 0, "[REDACTED]"},
+	{{"AIza"}, `\bAIza[0-9A-Za-z_\-]{35}\b`, {}, 0, "[REDACTED]"},
+	{{"eyJ"}, `\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`, {}, 0, "[REDACTED JWT]"},
+	{{"bearer"}, `(\bBearer\s+["']?)([A-Za-z0-9._\-+/=]{16,})`, {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"://"}, `(\b[a-z][a-z0-9+.\-]*://[^:@/\s"']+:)([^@\s"']+)(@)`, {.Case_Insensitive}, 3, "[REDACTED]"},
+	{{"--"}, "(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token|access[-_]?token|refresh[-_]?token)(?:\\s*=\\s*|[ \\t]+)[\"']?)([^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"mysql", "mariadb", "sshpass"}, "(\\b(?:mysql|mariadb|sshpass)\\b[^\\n;|&]*\\s-p[ \\t]*)('[^']*'|\"[^\"]*\"|[^\\s\\-\"'`,;][^\\s\"'`,;]*)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"redis-cli"}, "(\\bredis-cli\\b[^\\n;|&]*\\s-a[ \\t]+)('[^']*'|\"[^\"]*\"|[^\\s\\-\"'`,;][^\\s\"'`,;]*)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"curl"}, "(\\bcurl\\b[^\\n;|&]*\\s(?:-u|--user)(?:\\s*=\\s*|[ \\t]+))('[^']*'|\"[^\"]*\"|[^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"="}, "(\\b(?:PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH|DB_PASS(?:WORD)?|STRIPE_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|AWS_SECRET_ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET)\\s*=\\s*)('[^']*'|\"[^\"]*\"|[^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"passw"}, "(\\b(?:password|passwd)\\s*=\\s*)('[^']+'|\"[^\"]+\")", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{{"passw", "secret", "token", "key", "auth"}, `((?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|auth)["']?\s*[:=]\s*["']?)([A-Za-z0-9_\-+/=.]{12,})`, {.Case_Insensitive}, 1, "[REDACTED]"},
 }
 
 @(private = "file")
@@ -1023,6 +1026,8 @@ redactions_valid: [len(REDACTIONS)]bool
 // so concurrent matching from multiple threads is data-race-free.
 @(private = "file")
 redactions_init :: proc() {
+	context.temp_allocator = runtime.default_temp_allocator(&runtime.global_default_temp_allocator_data)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	heap := runtime.heap_allocator()
 	for red, i in REDACTIONS {
 		re, err := regex.create(red.pattern, red.flags, heap, context.temp_allocator)
@@ -1042,21 +1047,51 @@ redactions_all_valid :: proc() -> bool {
 	return true
 }
 
+// A preallocated capture doesn't include the regex VM's thread lists. Rewind
+// that scratch after each match, even when the caller's arena is a long-lived
+// snapshot. Capture positions are values and the strings borrow only the input.
+@(private = "package")
+redaction_match :: proc(re: regex.Regular_Expression, text: string, capture: ^regex.Capture) -> (int, bool) {
+	context.temp_allocator = runtime.default_temp_allocator(&runtime.global_default_temp_allocator_data)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	return regex.match_with_preallocated_capture(re, text, capture)
+}
+
 // s with secret-shaped strings replaced, as the bundled guardrails do for
 // tool output (the key=value rule included: a summary is prose, not code).
 // Temp allocator.
 redact_secrets :: proc(s: string) -> string {
+	return redact_secrets_impl(s, true)
+}
+
+@(private = "package")
+redact_secrets_impl :: proc(s: string, prefilter: bool) -> string {
 	sync.once_do(&redactions_once, redactions_init)
 	out := s
-	cap := regex.preallocate_capture(context.temp_allocator)
+	lower: string
+	cap: regex.Capture
 	for red, i in REDACTIONS {
 		if !redactions_valid[i] do continue
+		if prefilter && len(red.literals) > 0 {
+			text := out
+			if .Case_Insensitive in red.flags {
+				if lower == "" do lower = strings.to_lower(out, context.temp_allocator)
+				text = lower
+			}
+			possible := false
+			for literal in red.literals do if strings.contains(text, literal) {
+				possible = true
+				break
+			}
+			if !possible do continue
+		}
+		if cap.pos == nil do cap = regex.preallocate_capture(context.temp_allocator)
 		re := redactions_compiled[i]
 		b := strings.builder_make(context.temp_allocator)
 		at := 0
 		changed := false
 		for at <= len(out) {
-			c, ok := regex.match_with_preallocated_capture(re, out[at:], &cap)
+			c, ok := redaction_match(re, out[at:], &cap)
 			if !ok || c == 0 do break
 			m := cap.pos[0]
 			if m[1] <= m[0] { 	// an empty match: step over one byte
@@ -1085,6 +1120,7 @@ redact_secrets :: proc(s: string) -> string {
 		if !changed do continue
 		if at < len(out) do strings.write_string(&b, out[at:])
 		out = strings.to_string(b)
+		lower = "" // later rules see the substituted text
 	}
 	return out
 }

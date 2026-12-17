@@ -64,7 +64,7 @@ Browser :: struct {
 	paint_w:     int, // the size CEF last painted at, or asked a ring for (px)
 	paint_h:     int,
 	paint_since: time.Tick, // when that size changed
-	last_ring:   time.Tick, // when the last ring was made
+	last_ring:   time.Tick, // last ring allocation attempt
 	title:       string,
 	loading:     bool,
 	painted:     u64, // frames received
@@ -286,7 +286,7 @@ on_cef_ring :: proc "c" (tab_id: u64, w, h: c.int) -> c.int {
 	b := browsers[tab_id]
 	if b == nil || !b.chan do return 0
 	browser_paint_size(b, int(w), int(h))
-	if b.ring.cur_gen != 0 && time.tick_diff(b.last_ring, time.tick_now()) < RING_SETTLE do return 0
+	if b.last_ring != {} && time.tick_diff(b.last_ring, time.tick_now()) < RING_SETTLE do return 0
 	return browser_ring_make(b, int(w), int(h)) ? 1 : 0
 }
 
@@ -304,25 +304,39 @@ browser_paint_size :: proc(b: ^Browser, w, h: int) {
 // once not on screen.
 @(private = "file")
 browser_ring_make :: proc(b: ^Browser, w, h: int) -> bool {
-	browser_free_rings(b) // room for it: rings nothing shows any more
-	rw, rh := ring_grid_up(w), ring_grid_up(h)
-	gen := dh_frames_ring_new(b.tab_id, c.int(rw), c.int(rh), app.dpi)
-	if gen == 0 do return false
-	g := Ring_Gen{gen = gen, w = rw, h = rh, scale = app.dpi}
+	g := browser_ring_allocate(b, w, h)
+	if g == nil do return false
 	for s in 0 ..< FRAME_SLOTS {
-		tex := dh_frames_slot_texture(b.tab_id, gen, c.int(s))
-		g.image[s] = sg.make_image({width = c.int(rw), height = c.int(rh), pixel_format = .BGRA8, mtl_texture = tex}).id
+		tex := dh_frames_slot_texture(b.tab_id, g.gen, c.int(s))
+		g.image[s] = sg.make_image({width = c.int(g.w), height = c.int(g.h), pixel_format = .BGRA8, mtl_texture = tex}).id
 		g.view[s] = sg.make_view({texture = {image = {g.image[s]}}}).id
 		browser_images += 1
 	}
-	append(&b.ring.gens, g)
-	if b.ring.cur_gen != 0 do b.ring.done_gen = b.ring.cur_gen
-	b.ring.cur_gen = gen
+	return true
+}
+
+// Allocate the local surfaces before wrapping them for drawing.
+@(private = "package")
+browser_ring_allocate :: proc(b: ^Browser, w, h: int) -> ^Ring_Gen {
+	// CEF paints synchronously on this thread. A second resize may arrive
+	// before the first replacement is shown. Retire the producer *before*
+	// allocating again; ring_freeable still protects the displayed frame.
+	if b.ring.cur_gen != 0 {
+		b.ring.done_gen = b.ring.cur_gen
+		if b.ring.cur_gen != b.ring.shown_gen do b.ring.cur_gen = 0
+	}
+	browser_free_rings(b)
+	assert(len(b.ring.gens) <= 1)
+	rw, rh := ring_grid_up(w), ring_grid_up(h)
+	gen := dh_frames_ring_new(b.tab_id, c.int(rw), c.int(rh), app.dpi)
 	b.last_ring = time.tick_now()
+	if gen == 0 do return nil
+	append(&b.ring.gens, Ring_Gen{gen = gen, w = rw, h = rh, scale = app.dpi})
+	b.ring.cur_gen = gen
 	b.rings_made += 1
 	b.ring_bytes += u64(rw) * u64(rh) * 4 * FRAME_SLOTS
 	b.surf_peak = max(b.surf_peak, int(dh_frames_surface_count(b.tab_id)))
-	return true
+	return &b.ring.gens[len(b.ring.gens) - 1]
 }
 
 // Whether the ring should be remade for paints of w x h px: it is too small
@@ -341,9 +355,12 @@ browser_ring_due :: proc(ring_w, ring_h, w, h: int, paint_since, last_ring, now:
 // browser_ring_due); CEF then paints the view again into it.
 @(private = "file")
 browser_ring_sizing :: proc(b: ^Browser, now: time.Tick) {
-	if b.cef == 0 || b.ring.cur_gen == 0 do return
-	cur := ring_gen(&b.ring, b.ring.cur_gen)
-	if cur == nil || !browser_ring_due(cur.w, cur.h, b.paint_w, b.paint_h, b.paint_since, b.last_ring, now) do return
+	if b.cef == 0 || b.last_ring == {} do return
+	// A failed replacement can leave no producer. Retry after the same settle
+	// interval, even if CEF has not delivered another paint.
+	rw, rh := 0, 0
+	if cur := ring_gen(&b.ring, b.ring.cur_gen); cur != nil do rw, rh = cur.w, cur.h
+	if !browser_ring_due(rw, rh, b.paint_w, b.paint_h, b.paint_since, b.last_ring, now) do return
 	if browser_ring_make(b, b.paint_w, b.paint_h) do dh_cef_invalidate(b.cef)
 }
 

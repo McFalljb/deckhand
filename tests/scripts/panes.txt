@@ -121,4 +121,16 @@ waitstate 3000 open_sessions.0.panes.# 1
 assert_state open_sessions.0.tabs.# 3
 assert_state open_sessions.0.panes.0.tabs.# 3
 shot panes/one
+# A crowded tab strip must not widen the terminal over the Inspector when shrinking.
+ui_command {"type":"set_layout","left_open":true,"right_open":true}
+command {"type":"new_shell_tab","session":$session}
+command {"type":"new_shell_tab","session":$session}
+command {"type":"new_shell_tab","session":$session}
+command {"type":"new_shell_tab","session":$session}
+command {"type":"new_shell_tab","session":$session}
+command {"type":"focus_tab","tab_id":$pitab}
+resize 1024 700
+shot panes/shrunk
+eventually
+assert_pane_cols 0
 quit

@@ -159,15 +159,6 @@ local function rails(p)
 		ui.use("deckhand.handoff", {key = "handoff"}),
 		not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
 		canvas(p, false),
-		not p.welcome and ui.separator{key = "status_line"} or false,
-		ui.row{key = "status", hidden = p.welcome and p.left, min_h = 32, pad = {0, 12}, gap = 8, bg = "rail", tone = "muted",
-			not p.left and ui.kit.icon_button{key = "show_bridge", icon = "sidebar_left", label = "Show Bridge", dense = true,
-				on_press = deck.act("set_layout", {left_open = true})} or false,
-			not p.welcome and ui.use("deckhand.location", {key = "address", w = "grow"}) or false,
-			p.status and ui.text{key = "state", p.status, tone = "muted"} or false,
-			inspect and not right and not p.sheet and ui.kit.icon_button{key = "show_inspector", icon = "sidebar_right", label = "Show Inspector", dense = true,
-				on_press = p.overlay_rails and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false,
-		},
 	}
 	if right then
 		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = outer_rest, h = p.mac and p.left and "100%" or nil, min_w = 720, body,
@@ -243,7 +234,6 @@ return ui.component{
 			left_tab = tab, project = st.session_project or 0, workspace = st.workspace ~= nil, global = global,
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			welcome = welcome,
-			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or nil),
 			settings = tab == "inventory" or fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
@@ -289,7 +279,10 @@ return ui.component{
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
 			-- first in the desk: no node is before it to push, cover or hide it
 			approvals(p, false),
-			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", rails(p)},
+			ui.row{key = "shell", grow = 1, bg = "bg", role = "main",
+				not p.left and ui.column{key = "slim_rail", w = 48, h = "100%", bg = "bg_sidebar",
+					ui.use("deckhand.bridge", {key = "slim", grow = 1})} or false,
+				rails(p)},
 			not p.left and ui.use("deckhand.bridge", {key = "session_keys"}) or nil,
 			ui.slot("workspace.overlay", {key = "overlay"}),
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,

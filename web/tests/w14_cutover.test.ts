@@ -318,6 +318,9 @@ test("the confirmation bar: the shell's own, outside the tree, above every layer
       p.app.overlay.inspect = true;
       shell(b, root, p.app);
       await flush();
+      assert.ok(!root.one("uit-inspect-shield"));
+      click(root.button("Annotate")!);
+      await flush();
       assert.ok(root.one("uit-inspect-shield"));
       const before = p.runs.length;
       click(c.button("Confirm")!);

@@ -189,7 +189,10 @@ remote_text :: proc(s: string, max: int, a: runtime.Allocator) -> string {
 // A job's status word: one this Mac knows, else "unknown".
 @(private = "file")
 remote_status :: proc(s: string) -> string {
-	if s == "" do return ""
+	// Intentional stops have no distinct icon but aren't unknown failures.
+	switch s {
+	case "", JOB_STOPPED_PAUSED, "stopped (quit)", "stopped (update)": return s
+	}
 	return job_status_icon(s) != "•" ? s : "unknown"
 }
 

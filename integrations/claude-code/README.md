@@ -1,11 +1,20 @@
 # Deckhand plugin for Claude Code
 
-Makes Claude Code feel native in Deckhand's **Claude tabs**, without an MCP server (no tool
-definitions in Claude's context):
+Deckhand loads this plugin automatically in [Claude Code tabs](../../docs/GUIDE.md#claude-code-tabs).
+Choose **New session** with Claude Code or **New Claude tab** (⌥⌘T) in an existing session.
+There's no separate plugin install or MCP server to configure.
+
+- Ask Claude to **show you a file**. `deckhand show` opens Markdown rendered or other text
+  in the editor beside the conversation.
+- To **report a page issue**, open a [browser tab](../../docs/BROWSER.md) in the same session,
+  choose **Annotate**, mark the problem and send Claude your next message. Use
+  [Inspect UI](../../docs/GUIDE.md#inspect-ui) for Deckhand's own controls instead.
+- To see what Claude can do, ask it to run `deckhand --skill` for the current command manual.
+
+## What the plugin provides
 
 - **`deckhand` command** (`bin/deckhand`, on the Bash tool's `PATH` while the plugin is enabled;
-  `pi-desk` (`bin/pi-desk`) is a kept alias from Deckhand's old name): `show` (show the user a file
-  in a tab next to the Claude tab: Markdown rendered, other text in the editor), your session's
+  `pi-desk` (`bin/pi-desk`) is a kept alias from Deckhand's old name): `show`, `memory`, `skill`, your session's
   browser tabs (tabs, open, read, screenshot, wait, click, type, press, scroll, select, hover,
   upload, console, network, comments) and app tabs (list-declared, open, restart, close, call,
   screenshot, input, events), and `state` (your session as data; when the user split it into
@@ -24,7 +33,7 @@ definitions in Claude's context):
   turn starts, ends or waits for the user (Deckhand types into the tab only when Claude is idle and
   nothing is typed), and UserPromptSubmit hands Claude the user's pending comments with the
   message. Async hooks (todos, tasks, subagents, background shells, model switches) feed the
-  right column's panels and print nothing. The full list: [docs/CLAUDE-TABS.md](../../docs/CLAUDE-TABS.md) §2.
+  activity panels and print nothing. The full list: [docs/CLAUDE-TABS.md](../../docs/CLAUDE-TABS.md) §2.
 - **Agents** (`agents/`): four bundled subagents matching Deckhand's pi integration — `worker`
   (isolated worktree implementation), `reviewer` (read-only adversarial review), `researcher`
   (read-only external web/docs/papers/talks research), and `simplifier` (read-only design &
@@ -36,10 +45,11 @@ user's Allow for uploads and downloads, Take over, Stop) are enforced by Deckhan
 
 ## How it is loaded
 
-Deckhand ships this folder inside `Deckhand.app` and starts every Claude tab as
-`claude --plugin-dir <app>/Contents/Resources/claude-code` (plus `--resume <id>` to resume):
-the plugin is loaded for that session only, and nothing is installed into your Claude Code
-configuration. Outside a Deckhand Claude tab the command says so and the hooks do nothing.
+Deckhand stages the bundled plugin with the enabled subagents and starts Claude Code with
+`claude --plugin-dir <staged-plugin>` (plus `--resume <id>` to resume). This loads the plugin
+for one run without installing it in your Claude Code configuration. See the
+[launch details](../../docs/CLAUDE-TABS.md#1-the-tab). Outside a Deckhand Claude tab the
+command explains the limitation and the hooks do nothing.
 
 ## Installing it yourself (optional, not needed for Deckhand)
 

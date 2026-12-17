@@ -74,6 +74,7 @@ Run_Result :: struct {
 Sandbox :: struct {
 	cfg:              Config,
 	mem_used:         int,
+	grow_limit:       int, // zero for fixed-budget sandboxes; only the bundled UI opts in
 	peak_mem:         int,
 	mem_exceeded:     bool,
 	instructions:     i64,
@@ -104,15 +105,17 @@ lua_alloc_cb :: proc "c" (ud: rawptr, ptr: rawptr, osize: c.size_t, nsize: c.siz
 		}
 		return nil
 	}
-	if nsize > c.size_t(sb.cfg.max_mem_bytes) {
-		sb.mem_exceeded = true
-		return nil
+	retained := sb.mem_used - old_size
+	if nsize > c.size_t(sb.cfg.max_mem_bytes - retained) {
+		if sb.grow_limit == 0 || nsize > c.size_t(sb.grow_limit - retained) {
+			sb.mem_exceeded = true
+			return nil
+		}
+		// Raise the allowance, not the allocation. Lua still requests and frees
+		// individual blocks, including when it collects an old view.
+		sb.cfg.max_mem_bytes = min(sb.grow_limit, max(2 * sb.cfg.max_mem_bytes, retained + int(nsize)))
 	}
-	new_used := sb.mem_used - old_size + int(nsize)
-	if new_used > sb.cfg.max_mem_bytes {
-		sb.mem_exceeded = true
-		return nil
-	}
+	new_used := retained + int(nsize)
 	p := libc.realloc(ptr, nsize)
 	if p == nil do return nil
 	sb.mem_used = new_used

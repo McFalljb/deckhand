@@ -18,7 +18,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		defer host_destroy(&h)
 		h.view_rev = 1
 		for v in ([][2]string{
-			{"workspaces", `{"selected":1,"items":[{"id":3,"label":"Beacon","pinned":true},{"id":1,"label":"Harbor"},{"id":2,"group":"chats","label":"Chats","cwd":"/Users/test/Deckhand/chats"}],"machines":[{"no":2,"name":"Studio","status":"offline"}]}`},
+			{"workspaces", `{"selected":1,"can_forget_missing":true,"items":[{"id":3,"label":"Beacon","pinned":true},{"id":1,"label":"Harbor"},{"id":2,"group":"chats","label":"Chats","cwd":"/Users/test/Deckhand/chats"}],"machines":[{"no":2,"name":"Studio","status":"offline"}]}`},
 			{"sessions", `{"open":[{"id":4,"project":1,"title":"Fix checkout","active_tab":10,"waiting":true},{"id":5,"project":1,"title":"Tests","working":true},{"id":6,"project":2,"title":"Plan"}],` +
 				`"history":[{"id":"old","project_id":1,"title":"Previous","resume_id":"saved"},{"id":"missing","project_id":1,"gone":true},{"id":"other","project_id":3,"title":"Release plan","harness":"codex"}],` +
 				`"chat_history":[{"id":"chat","project_id":2,"title":"Planning","harness":"codex"},{"id":"lost","project_id":2,"gone":true}]}`},
@@ -89,7 +89,8 @@ waveb_bridge :: proc(t: ^testing.T) {
 			fire(t, &h, p, node(tr, "session:4", side), "context")
 			menu := node(tr, "row_menu")
 			testing.expect(t, menu != 0 && node(tr, "cancel", menu) == 0)
-			for k in ([]string{"peek", "focus", "pin", "hide", "unread", "restart", "new", "rename_project", "close"}) do testing.expect(t, node(tr, k, menu) != 0, k)
+			focus := fire(t, &h, p, node(tr, "focus", menu))
+			testing.expect(t, strings.contains(focus, `"action":"focus_session","args":{"session":4}`) && node(tr, "row_menu") == 0)
 			// The core owns focus. An external Escape sends no component intent.
 			entries := 0
 			for round in 0 ..< 3 {
@@ -127,6 +128,8 @@ waveb_bridge :: proc(t: ^testing.T) {
 		}
 		status(&h, `{"focus_widget":"picker"}`)
 		check(t, &h, p)
+		forget := node(tr, "forget", node(tr, "footer", node(tr, "deckhand.projects")))
+		testing.expect(t, strings.contains(fire(t, &h, p, forget), `"action":"projects_forget_missing"`))
 		for c in ([][4]string{{"old", "missing", "1", "saved"}, {"chat", "lost", "2", "chat"}}) {
 			if c[0] == "chat" {
 				e := fire(t, &h, p, node(tr, "chats", node(tr, "footer", node(tr, "deckhand.projects"))))
@@ -232,10 +235,11 @@ waveb_bridge :: proc(t: ^testing.T) {
 		fire(t, &h, p, node(tr, "project:3"))
 		e = fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
 		testing.expect(t, strings.contains(e, `"action":"new_claude_tab"`) && strings.contains(e, `"project_id":3`) && !strings.contains(e, `"session":`), e)
-		status(&h, `{"current_session":6,"session_project":2}`)
 		host_set_view(&h, "files", `{"worktrees":[{"current":true,"branch":"main","path":"/code/Harbor"}]}`)
-		host_update(&h)
-		testing.expect(t, node(tr, "checkout", node(tr, "deckhand.work")) == 0, "no project checkout on a chat")
+		status(&h, `{"current_session":6,"session_project":2,"left_tab":"files"}`)
+		ide := node(tr, "deckhand.ide")
+		testing.expect(t, ide != 0 && node(tr, "picker", ide) == 0, "no project checkout on a chat")
+		status(&h, `{"current_session":6,"session_project":2}`)
 		fire(t, &h, p, node(tr, "new", node(tr, "strip")))
 		testing.expect(t, node(tr, "new_menu") != 0 && node(tr, "new:pi", node(tr, "new_menu")) == 0, "no project session from a Chat tab")
 		if p == PROFILE_DESKTOP {

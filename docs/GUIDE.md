@@ -1,149 +1,141 @@
 # Deckhand user guide
 
-Deckhand is a desktop app for coding agents: [pi](https://pi.dev),
-[Claude Code](https://code.claude.com) and [Codex](https://github.com/openai/codex). It keeps your
-projects and their sessions in one window:
-the list on the left, the agent's normal terminal screen in the middle, more tabs (shells, files,
-web pages) beside it, a built-in assistant, **Atlas**, in its own unified session, and **jobs**:
-prompts that pi runs for you on a schedule.
+Deckhand keeps your coding agents, terminals and files together on your Mac. Each agent runs
+in its own terminal, so you can use its usual commands. Switch sessions to work on something
+else without interrupting a turn.
 
-This guide covers what is in Deckhand today. Developers: the wire protocol and every command are in
-[PROTOCOL.md](PROTOCOL.md); building and the code in [DEVELOPING.md](DEVELOPING.md); the saved
-workspace in [PERSISTENCE.md](PERSISTENCE.md); the design of jobs (and what comes next for
-them) in [ATLAS.md](ATLAS.md).
+## Start your first session
 
-Every action has a button and most have a shortcut, and the menu bar lists them by menu (Deckhand,
-File, Edit, View, Window, Help). When you forget one: **⌘K** searches every action by name, and
-**⌘/** lists every shortcut, grouped like the menus.
+1. [Install Deckhand](#installing). In [Set up Deckhand](#the-first-run), choose a **Main folder**
+   for notes, chats and jobs. This is **not** the repository you want the agent to work in.
+   Check **Agents on this Mac** if you need to install an agent, then choose **Finish**.
+2. In the left sidebar (the **Bridge**), choose **New… → Add project…**. Pick your repository
+   or paste its full path. Adding a folder doesn't start an agent.
+3. Press **⇧⌘N** for **New session…**. Check the project, machine and agent (called a *harness*),
+   choose an account if needed, then press Enter. Try asking: *Where are the tests for this
+   project, and how do I run them? Don't change any files.*
+4. Press **⌘T** to run the tests yourself in a shell. Press **⌘P** to find a file by name.
+   It opens in **IDE**. Choose **Session** to return to the agent, or **IDE → Changes**
+   to review edits.
+5. To come back later, select the session in the Bridge. If you closed it, search with **⌘K**
+   and choose **Resume** on the saved conversation. **Open** returns to a session already open.
+
+Just want to look around? **⌘O** opens a folder or file without registering a project.
+For a conversation outside a project, choose **New… → New chat**.
+
+**Before you quit:** by default **⌘Q closes the window, not your sessions**. Shells and scheduled
+jobs can keep running. To stop them, choose **Deckhand → Quit Deckhand and Stop All Sessions…**.
+See [How Deckhand runs](#how-deckhand-runs) for what survives a restart.
 
 ## Contents
 
-1. [The window](#the-window) ([installing](#installing) and [the first run](#the-first-run))
-2. [How Deckhand runs](#how-deckhand-runs): the window, Deckhand Core, the session holder, ⌘Q
-3. [Projects, sessions and chats](#projects-sessions-and-chats)
-4. [Tabs](#tabs)
-5. [The terminal](#the-terminal)
-6. [Editor tabs](#editor-tabs)
-7. [The Files tab](#the-files-tab)
-8. [The Changes tab](#the-changes-tab)
-9. [The Settings page](#the-settings-page)
-10. [Hot reload](#hot-reload)
-11. [Atlas](#atlas)
-12. [Jobs](#jobs)
-13. [Notifications](#notifications)
-14. [The palette and quick settings](#the-palette-and-quick-settings)
-15. [Deckhand in a browser](#deckhand-in-a-browser)
-16. [Updates](#updates)
-17. [Your data](#your-data) (and [your folders](#your-folders))
-18. [Troubleshooting](#troubleshooting)
-19. [All shortcuts](#all-shortcuts)
-20. [All palette actions](#all-palette-actions)
-21. [Coming soon](#coming-soon)
+| I want to… | Go to |
+|---|---|
+| Find my way around | [The window](#the-window) · [Quick switch](#the-palette-and-quick-settings) · [All shortcuts](#all-shortcuts) · [All palette actions](#all-palette-actions) |
+| Start or resume work | [Projects, sessions and chats](#projects-sessions-and-chats) · [Everyday tasks](#everyday-tasks) · [Dry Docks](#dry-docks) |
+| Set up an agent | [pi](#pi-in-deckhand) · [Claude Code](#claude-code-tabs) · [Codex](#codex-tabs) · [Antigravity](#antigravity-tabs) · [Copilot](#copilot-tabs) · [Harnesses](#harnesses) |
+| Check on running work | [What needs you](#what-needs-you-everywhere) · [Status marks](#status-marks) · [Peek](#peek) · [Action items](#action-items) · [Crew](#monitor-crew) |
+| Manage alerts and costs | [Notifications](#notifications) · [Usage](#usage) |
+| Work beside an agent | [Tabs and splits](#tabs) · [Terminal](#the-terminal) · [Browser tabs](#browser-tabs) · [Comments](#comments-for-the-agent) |
+| Edit and review code | [Files](#the-files-tab) · [Editor](#editor-tabs) · [Markdown](#markdown-tabs) · [Worktrees](#worktrees) · [Changes](#the-changes-tab) |
+| Configure a project | [Settings](#the-settings-page) · [Instructions](#instructions) · [Assign tools](#assign-tools) · [Skills](#skills) · [Subagents](#subagents) |
+| Automate work | [Atlas](#atlas) · [Jobs](#jobs) · [Limits and safety stops](#limits-and-safety-stops) |
+| Connect another device | [Machines](#machines) · [Pair a browser](#deckhand-in-a-browser) · [Phone controls](#on-a-phone) |
+| Customize Deckhand | [Appearance](#appearance) · [Quick settings](#quick-settings) · [Inspect UI](#inspect-ui) · [Mods and capabilities](#mods-and-capabilities) · [Hot reload](#hot-reload) |
+| Update or recover | [Updates](#updates) · [Your data](#your-data) · [Backups](#backups) · [Troubleshooting](#troubleshooting) · [Diagnostics](#diagnose-a-slow-window) |
+
+For developers: [commands and protocol](PROTOCOL.md), [building Deckhand](DEVELOPING.md),
+[saved workspace](PERSISTENCE.md) and [Atlas internals](ATLAS.md).
 
 ## The window
 
-The window uses the Study 06 layout (with any look: [Appearance](#appearance)). From left to right:
+### Find work in the Bridge
 
-- **The navigator** (⌘B shows or hides it). **The Bridge** starts with **+ New…** for a new
-  session and **Atlas**, with a **Notifications** button and a one-line **Fleet** summary. Right-click
-  **New…** for **Search** (⌘K), **Fleet**, **Notifications**, **Usage** and
-  **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you.
-  Use **Find sessions**, **All**, **Needs you**, **Working** and **Filters** to narrow the list, the sort
-  button for order, and the eye to show hidden sessions. In a narrow Bridge, one button shows
-  the current filter and opens the full filter menu. From **Find sessions**, press ↓ to move
-  directly to the first visible session, then Space to peek or Enter to open it.
-  Session cards scroll above a divider;
-  the current session is highlighted instead of highlighting its project as well. Each card shows the session name, project and status,
-  with a disconnected link for an offline session; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
-  unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
-  session**. If you’ve opened folders without adding them as projects, **Folders** appears
-  after the sessions in the scrolling list. Below the divider are [Dry Docks](#dry-docks), **Projects**,
-  **Chats**, **All jobs** and **Settings** (⌘,).
-  In a short window these become one row of icons with counts, leaving more room for sessions.
-  Hover over an icon for its name. **Projects** opens a two-pane finder, with long paths
-  shortened in the middle so the session list stays in view. **Chats** lists
-  conversations outside projects. Both let you resume earlier work. For tools shared across projects, open
-  **Settings → Tool library**.
-- **The work column**, with project modes at its top: **Session · IDE · Jobs · Tools · Settings**.
-  Project initials appear only for a project, and mode counts appear only when nonzero.
-  A quiet fill marks the project mode; an underline marks the active tab. Each project session
-  has two independent tab strips. **Session** holds the agent, shells,
-  browser pages, apps and Atlas views. **IDE** holds editors, Markdown previews and Changes
-  ([The Files tab](#the-files-tab); ⇧⌘E). Opening a file switches to IDE, whether you use the
-  Explorer, ⌘P or a link in a terminal. **Open to the side** splits the IDE, not Session.
-  Each strip remembers its focused tab, panes and splits. Switch back to **Session** to pick
-  up where you left off. A phone and a Mac can choose different project modes.
-  Close a tab with **×**. Closing the last file leaves an empty editor; closing a shell or
-  browser leaves files alone. Closing the session closes both sets of tabs.
-  **Jobs** shows this project's [jobs](#the-jobs-tab) and
-  **Tools** lets you [assign tools](#assign-tools) and edit project instructions. Counts follow the session's project, or the
-  selected project when no session is open. Use the back button to return to the session.
-  View › Sessions, Files, Jobs, **Project tools** and **Project settings** select the same modes.
-  The **Settings** mode shows sources for launch defaults, instructions, environment and tools.
-  The harness is the global last choice; a project's last configured account takes precedence
-  over the harness default. Without either, the last account used by that harness takes
-  precedence over the environment default. Edit project AGENTS.md or CLAUDE.md in Instructions. Where there is
-  no per-project override, Edit opens the shared setting or configuration files instead.
-  **Settings** (⌘,) still opens over the window: see [The Settings page](#the-settings-page).
-- **The Inspector** (⌥⌘B), the right column: what the session on screen publishes, in sections
-  that each fold on their own: confirmations and what is waiting, **Action items**
-  (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
-  status and model; select a worker for **Reply**, **Pause** and **Stop** where its row offers them),
-  **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
-  project tools) and the notifications. **Context** beside the session tabs reveals the Inspector, even when it's
-  already open. **Needs you** in the session Inspector shows the waiting count when nonzero.
-  Choose it to go to the **Next session that needs you**. The pinned heading follows the selected tab. **Process: Running** means a process
-  is alive, not necessarily working. On a shell, the panels below it cover the whole session.
-  If a remote machine goes offline, **Last reported** shows its last known activity and
-  process state. The Mac shows **Output unavailable** in place of the terminal. Choose
-  **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
-  In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
-  The Bridge keeps its usual share of a standard window and shrinks in smaller ones.
-  On the Mac, long machine names shorten to keep session rows inside the Bridge.
-  Drag its divider to set your preferred maximum width.
-  When space is tight, **New…** and **Atlas** show just their icons. On the Mac, look for
-  **Search** (⌘K) in **Bridge actions** (the **…** button) beside the window controls.
-  **Applied settings** beside the machine name shows the active tab’s configuration.
-  On a paired desktop browser or phone, you can use the same panel buttons and **Steer** or
-  **Message** fields. If an action needs confirmation, tap **Confirm** in the bar to send it.
-  In Claude Code and Antigravity, **Open transcript** opens the available transcript in a tab.
-  An excerpt’s **Transcript** line shows just the filename. Messages may still contain paths.
-  **Usage** stays at the bottom; **Details ↗** opens the dashboard, as does **Usage** in the
-  palette. An update never takes the keyboard.
-- **Atlas** (⌘J): Atlas's violet Control Center takes the panes' place with **← Back** and four
-  tabs: **Chat**, **Inbox**, **Memory**, and **Ship's
-  Log** (recorded changes with **Undo**, confirmed bulk **Undo since**, and **Restore**). Settings,
-  Tools, Mods and Jobs live in their primary destinations instead of duplicating them here.
-  See [Atlas](#atlas).
+Look for Skipper, the orange-capped robot, and the **Deckhand** wordmark at the top left of
+the Bridge title bar. On desktop, **⌘B** collapses the Bridge to a narrow strip of icons.
+Use the top icon or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects,
+Fleet, Notifications and Settings stay within reach. Hover over an icon for its name.
+Drag a column divider to resize it; double-click to reset its width.
 
-While a newer Deckhand is offered, downloading or ready, **the update bar** sits over the work
-column (on the Mac and in a browser) with **Update**, **Later**, **Skip** and, once it is ready,
-**Restart to update** ([Updates](#updates)).
+- **Sessions** lists **open sessions**, not all your projects. Select a card to switch.
+  Use **Find sessions** to narrow the list, then ↓ and Space to [peek](#peek) or Enter to open.
+  A disconnected link marks an offline session.
+- **Projects** opens a two-pane finder for folders and their session history. Check the path
+  under the name if two folders look alike. **Chats** finds conversations outside projects.
+  Opening either library leaves your current session running. **Folders** lists recent folders
+  you opened without adding them as projects.
+- **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
+  **Memory** and **Ship's Log**. Press ⌘J again to return.
+- **Fleet** summarizes activity across machines. Press **⌥⌘A** to visit the next session
+  needing you. The **bell** opens [Notifications](#notifications), a history of events.
+- Click the magnifying glass beside the Fleet summary for **Quick switch** (⌘K).
+  The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
+  **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
-The palette (⌘K), **New…** (⌘N; ⇧⌘N opens New session), **Fleet**, **Usage**, the bell's notifications and
-**Edit UI** open as dialogs over the window. On the Mac, text wraps to the popup’s width as
-soon as it opens. To close the top popup, click outside it, click
-**×** (**Close**), or press **Esc**. Forms that protect a draft ignore outside clicks.
-In **New job…**, **Create Dry Dock** and the tool editor, × takes the same path as Cancel or Back,
-including any unsaved-changes prompt. ⌘T opens a shell tab in the session on screen. New-tab shortcuts close Settings first,
-even on pages with prefilled values. If you’re composing text, have an unsaved edit or need to
-answer a prompt, a message asks you to finish or cancel first. A click outside Settings won’t
-discard a visible draft. Save it or restore the original value to use the shortcut again.
-On macOS the window's traffic
-lights sit to the left of **The Bridge** in the header.
-Keyboard focus shows a tooltip immediately. Rest the pointer on another control for half a second
-and its tooltip replaces the first. Opening a menu or popover hides its button’s tooltip.
+Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**, **Open in IDE**,
+**All jobs**, [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
+for their names.
 
-In **Tools**, choose **Workspace** to manage the selected project's tools or **Library** for
-shared defaults. Search by name, owner or tool ID and filter by kind or harness. In a workspace,
-**Add from library…** shows tools not yet enabled. **Enable** and **Disable** change only this
-workspace; **Inherit** removes its override. Locked tools can't be changed here.
+### Switch project modes
 
-Every part of this layout is a Lua component, drawn natively here and by a browser from the same
-description; you and your mods can change, extend or replace any of them ([Lua UI components and
-Edit UI](#lua-ui-components-and-edit-ui)).
+The desktop header shows the machine and, for splits, the pane count or **Zoomed** under the title.
+Use the row in or below the project title bar. A solid accent marks the mode and an underline
+marks the active tab. The **View** menu calls these **Sessions**, **Files**, **Jobs**,
+**Project tools** and **Project settings**.
 
-To resize a column, drag its edge. To reset its width, double-click the edge.
+| Mode | What to do here |
+|---|---|
+| **Session** | Talk to the agent. Use **+** to add a shell, browser or app tab. |
+| **IDE** (⇧⌘E) | Browse files, edit code, preview Markdown or review Changes. The branch beside **Changes** opens the [checkout picker](#worktrees). |
+| **Jobs** | See [jobs for this project](#the-jobs-tab). Choose **All jobs** in the Bridge to see other projects and machines. |
+| **Tools** | [Assign tools](#assign-tools) and edit project instructions. Choose **Workspace** for this project or **Library** for shared defaults. |
+| **Settings** | See where the project's launch defaults, instructions, environment and tools come from. For app-wide preferences, use **⌘,** instead. |
+
+**Session and IDE have separate tabs and splits.** Opening a file from Explorer, ⌘P or a
+terminal link switches to IDE. **Open to the side** splits the IDE, not Session. Each mode
+remembers its focused tab. Close one with **×**. Closing the last file leaves an empty editor;
+closing the session closes both sets of tabs. A phone and Mac can choose different modes.
+
+Project controls follow the session's project, or the selected project if no session is open.
+The harness defaults to your last choice across projects. A project's last configured account
+wins over the harness default, then Deckhand tries the last account used with that harness,
+then the environment default. In **Instructions**, edit the project's `AGENTS.md` or `CLAUDE.md`.
+Where there isn't a project override, **Edit** opens the shared setting or configuration files.
+
+### Monitor Crew
+
+Open the **Inspector** on the right with **⌥⌘B**, **Show Inspector** or the **Context** button
+beside the session tabs. Close it with **Hide Inspector** or ⌥⌘B. In a narrow window it opens
+as a sheet; press Esc to close it.
+**Inspect** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
+
+The heading follows the selected tab. **Process: Running** means the process is alive, not
+necessarily busy. Even on a shell tab, **Action items**, **Todos**, **Crew**, **Background shells**
+and other panels describe the session. Fold each section independently. **Needs you** jumps
+to the next session that needs you. Only the phone has a **Context** section for the harness,
+model and project tools. On a phone, **Usage** and **Notifications** also appear in the Inspector
+when there is information to show.
+
+- **Crew** shows subagents. Look for **Working** (blue), **Done** (green) or a waiting status
+  (amber). Working and waiting counts are separate. Choose **View all** if there are more
+  than three cards.
+- Choose **… → View details** for the full task. The same menu offers controls supported by
+  that run, such as **Open**, **Open Diff**, **Interrupt** or **Stop run**. For Claude Code and
+  Antigravity, **Open transcript** opens an available transcript in a tab. An excerpt's
+  **Transcript** line shows the filename; messages may still contain paths.
+- **Give instructions in the parent session.** Crew has no controls to steer, reply to or
+  resume a worker. Check the target in the confirmation bar before stopping a run.
+
+If a machine goes offline, **Last reported** shows its last known state. On the Mac,
+**Output unavailable** replaces the terminal. Choose **Reconnect** before using session controls.
+
+### Close dialogs and confirm actions
+
+Click **×** (**Close**), press **Esc** or click outside the top dialog. Forms that protect a
+draft ignore outside clicks. In **New job…**, **Create Dry Dock** and the tool editor, × works
+like Cancel or Back, including any unsaved-changes prompt. New-tab shortcuts close Settings
+first. If you're composing text, editing a value or answering a prompt, finish or cancel it
+before trying again.
 
 When Deckhand needs you to confirm something (closing a running tab, quitting, removing an
 account), a bar appears above the tabs with **Cancel** and **Confirm** (plus a **1 of N** queue
@@ -211,7 +203,7 @@ Coming from pi-desk: see [From pi-desk to Deckhand](#from-pi-desk-to-deckhand).
 
 The first time Deckhand starts without a main folder, a **Set up Deckhand** dialog opens over the
 window. The orange-capped robot on Setup and the welcome screen is Skipper, Deckhand’s app icon.
-Start with the **Main folder**, then **Finish**. **More options** reveals Chats,
+Choose a **Main folder**, then **Finish**. **More options** reveals Chats,
 Accounts and Layout. These steps and the agent checks are optional.
 
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or
@@ -246,7 +238,7 @@ Accounts and Layout. These steps and the agent checks are optional.
 **Finish** (or Enter in the main field) checks both folders before changing either, makes
 missing standard folders (empty; nothing already there is moved) and closes the dialog.
 If a folder cannot be used, a notice says why. **Skip** (or Esc) closes it for good: jobs stay off, and
-the Jobs tab and Atlas offer **Set up Deckhand…**. Reopen it any time from Settings › Deckhand
+the Jobs tab and Atlas offer **Set up Deckhand…**. Reopen it any time from Settings › Appearance
 (**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up Deckhand…). Chats go to
 the main folder's `chats/` unless you pick another folder here or in Settings.
 
@@ -254,7 +246,7 @@ the main folder's `chats/` unless you pick another folder here or in Settings.
 
 Deckhand brings its own pi integration, so a pi tab needs nothing else installed: the status
 marks, Atlas's tools, waits and prompts between tabs, reloads, comments for the agent, the Todos
-and Subagents panels, and the agents' browser and app-tab tools all come from it. It ships inside
+and Crew panels, and the agents' browser and app-tab tools all come from it. It ships inside
 `Deckhand.app` and Deckhand loads it into every pi it starts (`pi -e`, for that run only). Nothing
 is installed into pi or written to `~/.pi`: pi outside Deckhand runs exactly as before.
 
@@ -265,7 +257,7 @@ with **Copy update command** (`pi update --self`) and **Dismiss**; the setup she
 then restart the tab.
 
 The Todos panel reads [rpiv-todo](https://www.npmjs.com/package/@juicesharp/rpiv-todo) and the
-Subagents panel [pi-subagents](https://www.npmjs.com/package/pi-subagents), when you have them
+Crew panel [pi-subagents](https://www.npmjs.com/package/pi-subagents), when you have them
 installed in pi; another extension that publishes those panels itself takes them over. Deckhand's
 bundled `agents` extension dynamically registers the four built-in roles (`deckhand.worker`,
 `deckhand.reviewer`, `deckhand.researcher`, `deckhand.simplifier`) plus your custom global profiles
@@ -276,44 +268,25 @@ agents or hijack skills) from unified YAML frontmatter without writer/read-only 
 subscription providers — `claude-bridge/*`, `antigravity/*`, `openai-codex/*` — so it never silently
 bills a direct paid API key), wiring bare-name `mcpDirectTools` (omitting the generic `mcp`
 dispatcher when an explicit `mcpServers` allowlist is set), and passing detached async worker memory
-briefs via a `0600` temp file (`DECKHAND_WORKER_BRIEF_FILE`). Each
-pi-subagents run (and each leaf step of a multi-step workflow, grouped under a collapsible
-`workflow · N agents` header card with a `▸`/`▾` chevron and indented child cards, plus expanded
-nested children) renders as a **Subagent card** showing the agent name, a two-line redacted task
-summary (recovered from the session's `subagent` tool calls across reloads and resumes, or the
-step's session name), a state badge (**Waiting on supervisor**, **Needs attention**, **Running**,
-**Queued**, **Paused**, **Done**, **Partial**, **Failed**, **Rejected**, or **Stopped** — waiting
-and needs-attention cards get a warning accent border and sort to the top), a live local elapsed
-counter, optional USD cost (`$0.14`) in the header, a thin context-occupancy bar along the bottom
-of the card (dim below 75%, amber 75–85%, red at 85%+), and compact chips for model, thinking
-level, context usage (`42k/200k` or raw tokens when no limit is known), and current tool while
-running. Cards are ordered waiting/attention first, then running/queued/paused, then finished
-(newest first within each group), capped at 24 cards plus `+N more` for additional cards;
-completed runs stay for 5 minutes and other ended runs for 10 minutes. At this Mac (never from a
-paired browser or another machine, and disabled in read-only or child sessions), click a card to
-open the child's output file inside its run folder (falling back to its transcript or session file
-inside pi's sessions directory, or — while running before output files exist — a live-refreshing
-transcript peek snapshot via `pi-subagents`; a child whose session is saved outside pi's sessions
-directory cannot be opened from its card) in a tab, or click a grouped workflow header to collapse
-or expand its child cards. Right-click a card for **Copy id** (always copies the run id) and —
-when supported for the run's current state — **Reply to supervisor…** (opens an inline prompt bar
-in the right sidebar to answer a waiting subagent), **Steer…** (opens an inline prompt bar to
-steer a running subagent), **Resume…** (opens an inline prompt bar to send a follow-up to a
-finished/failed/stopped run), **Re-run** (re-spawns a finished/failed/stopped single card with its
-original agent and task), **Open Changes / Diff** (opens the Changes view for a writer card's
-worktree), **Collapse / Expand** on workflow groups, **Interrupt** (pauses a running single-step
-native pi child), **Stop run** (stops a queued or paused single run, a single-card workflow, or an
-external CLI run), or **Stop whole run** (stops the whole live multi-step workflow from any of its
-cards; runners whose capabilities disallow stopping, such as external jobs, show no stop action).
-Prompted actions (**Steer…**, **Reply to supervisor…**, **Resume…**) open a compact inline input
-directly under the card (Enter sends, Esc cancels). Destructive control actions always ask in
-Deckhand's confirmation bar (`Run “<action>” on “<card>” (Subagents, <session>)?`) before
-anything is sent; if the run finishes or its state changes while the bar is up, Confirm sends
-nothing. Claude Code and standalone Antigravity tabs render matching structured **Subagent cards**
-in the right sidebar (with agent kind, task summary, **Running** / **Done** badge, live elapsed
-time, chips for model, current tool or tool count, and todo progress, indented live todo rows
-under running subagents, and click-to-open transcript when a local transcript path is reported). When
-`rpiv-todo` is loaded in a Deckhand pi tab, Deckhand also restates the session's open todos to the
+briefs via a `0600` temp file (`DECKHAND_WORKER_BRIEF_FILE`).
+
+**Follow a pi workflow in [Crew](#monitor-crew).** Expand a workflow to see its steps. Each
+card summarizes a task in one line. Use **… → View details** for more, including model,
+current tool, context usage and cost when reported. Waiting and attention cards come first.
+Completed runs stay for five minutes, other ended runs for ten.
+
+- **… → Open** is local to this Mac, not available in read-only or child sessions. It opens
+  the child's output inside its run folder, or a transcript or session file inside pi's
+  sessions directory. While the run is starting, `pi-subagents` can show a live transcript
+  preview. You can't open a child saved outside pi's sessions directory from its card.
+- **Open Diff** shows a writer's worktree. **Interrupt** pauses a running single-step native
+  pi child. **Stop run** stops a queued or paused single run, a single-card workflow or an
+  external CLI run. To stop a whole workflow, choose **Stop whole run** in the workflow's
+  **…** menu, not a step's menu. Runners such as external jobs may not support stopping.
+- Destructive actions ask in Deckhand's confirmation bar. If the run ends or changes state
+  before you confirm, Deckhand sends nothing.
+
+When `rpiv-todo` is loaded in a Deckhand pi tab, Deckhand also restates the session's open todos to the
 agent after compaction, after `/tree` or resume, and after a long stretch (40 assistant replies
 since the last full todo list) so open work survives compaction without the model having to
 remember. Each restatement is framed as a reference reminder (`[Deckhand reminder: this session's
@@ -543,9 +516,12 @@ start fresh.
 **What survives what:**
 
 - **⌘Q, or closing the window**: pi, Claude, shells and jobs keep running, schedules too.
-  Browser pages close and load again when you open Deckhand; app tabs stop.
+  Browser pages close and load again when you open Deckhand. **App tabs stop with the window.**
+  If you reconnect to the same background core, the tab stays open. Choose **Restart** to run
+  the app again. This starts a new process; it can't recover unsaved state inside the app.
 - **[An update](#updates)**: sessions keep running, and their screens come back as they were.
-  Pages reload and app tabs restart. A job run has up to two minutes to finish, then stops
+  Pages reload. Restart stopped apps from their tabs, or use **+ → App tab…** if the tab is gone.
+  A job run has up to two minutes to finish, then stops
   ("stopped (update)").
 - **Deckhand Core crashes**: sessions keep running in the holder, and their screens are rebuilt
   from the last 1 MiB they printed. A job run in progress stops.
@@ -586,7 +562,7 @@ comes up), the window offers **Use Previous Core** (the one from before the last
 Sessions in Deckhand Itself**. The palette's **Use previous core** does the first at any time;
 that choice holds until you install another version.
 
-**Settings that change this** (both on by default, both in Settings › Sessions & chats and the
+**Settings that change this** (both on by default, both in Settings › Sessions & files and the
 palette, and only you can change them):
 
 - **Keep sessions running when Deckhand quits**:
@@ -612,65 +588,67 @@ settings. The Developer ID will close that gap.
 
 ## Projects, sessions and chats
 
-- A **project** is a folder you work in. Its **sessions** are the pi sessions you ran there (pi
-  stores them in `~/.pi/agent/sessions`, or `$PI_CODING_AGENT_DIR/sessions` when you set that, a
-  leading `~` meaning your home folder as pi reads it; Deckhand lists them, it does not copy them).
-  pi's `PI_CODING_AGENT_SESSION_DIR` and its `sessionDir` setting are not followed yet: sessions
-  kept there do not show in Deckhand.
-- A **chat** is a conversation (pi, Claude Code or Codex) outside any project. Chats run in one
-  folder, the main folder's `chats/` (or `~/Chats` without a main folder, or the folder you
-  chose), so `cd <that folder> && pi --resume` finds them too. Codex Desktop's Chat-mode
-  conversations (each in its own folder under `~/Documents/Codex`) list in Chats too and resume in
-  their own folder. The chats folder has its own **chat
-  instructions** (`AGENTS.md`, which pi and Codex read there besides your global one): the
-  starter makes the agent a conversation partner and researcher, not a coding agent. It
-  explains, looks things up, cites sources and draws diagrams in text. Edit them with the
-  palette's **Edit chat instructions** or Settings › Sessions & chats
-  ([Chats settings](#chats-settings)).
-- An **open session** is a session running in Deckhand now, with its tabs.
-- A **Claude session** or **Codex session** is a [Claude Code](#claude-code-tabs) or
-  [Codex](#codex-tabs) conversation in a project: a session of its own, beside your pi sessions,
-  whose main tab is Claude or Codex, with no pi tab.
+A **project** is a folder. A **session** is a workspace with an agent's conversation and
+its tabs. You can have several sessions in the same project, each with a different agent.
+Use the Bridge for what's **open now**, **Projects** for a folder's history, or **Chats** for
+conversations outside projects.
 
-The Bridge lists your open sessions. **Projects** and **Chats** open separate libraries without
-closing the session you're working in.
+### Find a project or a conversation
 
-- To register a project, choose **New… → Add project…** or **+ Add project…** at the end of
-  the Projects list. Pick a folder or paste its absolute
-  path. On the Mac, choose a recent folder or one of the repositories found in the background
-  under the main folder, its projects directory and common code folders. Adding never starts an agent.
-- To start work, find a project by name, folder, branch or machine. Choose **New session**, select
-  the harness and optional flags, then **Start in** the named project. With a single choice,
-  **New session** starts directly; **Options…** opens the full dialog. Use **Pinned** or **Remote**
-  to narrow the list. Navigate with ↑/↓ and Enter. **IDE**, **Jobs** and **Tools** use that project.
-- To return to earlier work, choose **Open** on a running session or **Resume** under **Recent
-  sessions**. For other projects and chats, use **History** in Projects or search with ⌘K.
-  Lists include the current project's saved sessions and earlier sessions from the local transcript
-  index. Large lists have **Previous** and **Next**; searching matches across pages.
-- For a conversation outside a project, choose **New… → New chat** or **New chat** at the
-  bottom of **Chats**. Open Chats from the Bridge or while browsing Projects. Search by title or indexed message text; choose a harness to narrow the list.
-  Titles match as you type. After a brief pause, **search_chats** checks the memory index for up
-  to 50 matching conversations (in a browser, only the allowed default accounts). **Show hidden**
-  in Chats applies only to this dialog, not Projects or the sidebar.
-  **…** offers **Rename** for running pi chats and saved harness records, **Hide** or **Show**,
-  and **Close chat** for an open conversation. Nothing here deletes transcript files.
-  Choosing a project doesn't change where chats run.
+- **Add a folder.** Choose **New… → Add project…** or **+ Add project…** at the end of
+  **Projects**. Pick a folder or paste an absolute path and choose **Add project**. On the Mac,
+  recent folders and repositories found under the main folder, its projects directory and common code folders
+  are also offered. Adding a project never starts an agent.
+- **Start fresh.** Search **Projects** by name, folder, branch or machine. Narrow with **Pinned**
+  or **Remote**. Use ↑/↓ and Enter to select a project. Choose **New session** to review
+  [launch choices](#everyday-tasks). If there is only one setup, **New session** starts it
+  immediately. In that case, choose **Options…** to review it first.
+- **Continue work.** Choose **Open** on a running session or **Resume** under **Recent sessions**.
+  Use **History** in Projects or ⌘K to look beyond the current project. History includes
+  earlier conversations from the local transcript index. **Previous** and **Next** page through
+  large lists; search covers all pages.
 
-**The view bar** over the list:
+Deckhand lists pi's session files without copying them. It looks under `~/.pi/agent/sessions`
+or `$PI_CODING_AGENT_DIR/sessions` (a leading `~` means your home folder). It doesn't follow
+`PI_CODING_AGENT_SESSION_DIR` or pi's `sessionDir` setting. See also [Claude Code](#claude-code-tabs)
+and [Codex](#codex-tabs) for how those conversations resume.
 
-- **All** shows the projects list.
-- **Needs you** shows one list of your open sessions grouped as **Needs you**, **Finished**,
-  **Working** and **Idle**.
-- **Sort** chooses the order of sessions: **Recent**, **Name**, **Created** and **Needs you
-  first**.
-- **Hidden** also lists the sessions you hid. A session that needs you shows either way.
-- **…** opens the menu of the session on screen.
+### Chat outside a project
 
-**Right-click a session row** for its menu. On the Mac, a tall menu opens beside the row
-when it fits there but not above or below. The menu includes **Pin** (or **Unpin**), **Hide** (or **Show**),
-**Mark as unread**, **Rename project…**, **Close session** (it asks first) and **Cancel**. A right
-click alone changes nothing. **Right-click a project's header** to rename it: type the name and
-**Save** (empty: the folder's name). On the Mac, **⌘K → Rename project** selects the current name so you can type to replace it. On a phone, open **Sessions** for search and the vertical session list. **Filters** reveals **Waiting** and **Pinned**. Tap a row’s **…** to act on that session.
+Choose **New… → New chat** or **New chat** at the bottom of **Chats**. The selected project,
+templates and one-off flags don't affect new chats.
+
+- **Find a chat.** Open **Chats** in the Bridge or from Projects. Filter by harness or search
+  by title or message text. Titles match immediately. After a pause, `search_chats` checks
+  the memory index for up to 50 conversations (only allowed default accounts in a browser).
+- **Organize chats.** Use **…** for **Rename** on running pi chats and saved harness records,
+  **Hide** or **Show**, and **Close chat** on an open conversation. None deletes transcripts.
+  **Show hidden** here doesn't affect Projects or the sidebar.
+- **Find the files.** Chats run in the main folder's `chats/`, `~/Chats` without a main
+  folder, or the folder you choose. Running `pi --resume` there finds your pi chats.
+  Codex Desktop Chat-mode conversations under `~/Documents/Codex` resume in their own folders.
+- **Set the tone.** The starter `AGENTS.md` asks pi and Codex to explain, research and cite
+  sources rather than write code. They also read global instructions. Use **Edit chat instructions**
+  in the palette or [Chats settings](#chats-settings) to change it.
+
+### Filter open sessions
+
+- Press **⌥⇧⌘F** or use **Find sessions** in the Bridge. Text search can also bring up matching
+  projects, saved sessions and saved chats. Use ↑/↓ to move, Enter to open or Space to peek
+  at an open session. Esc clears the text. **Clear filters** resets the whole search.
+- **All** restores the open-session list and resets the filter buttons. **Needs you** groups
+  sessions by [attention](#what-needs-you-everywhere). **Working** and **Waiting** together
+  match either state. **Pinned** narrows those results. Find Waiting and Pinned under **Filters**;
+  a narrow Bridge puts all the choices under the current filter. On a phone, open **Sessions**.
+- Beside **Sessions**, use **Sort** for **Recent**, **Name**, **Created** or **Needs you first**.
+  Choose **Compact rows** to fit more sessions. **Group by project** is available when no
+  other machines are listed. The eye toggles **Show hidden**; **…** acts on the current session.
+- Right-click a card or use its **…** menu for [session actions](#everyday-tasks).
+  To rename a project, right-click its heading and choose **Rename…**, then **Save**.
+  Leave the name empty to use the folder name. On the Mac, **⌘K → Rename project** selects
+  the name so you can replace it.
+
+### Work on another machine
 
 **Other machines** (with **Machines over SSH** on, as it is by default). **+ Add a machine…** at
 the end of the sidebar (or **Add a machine…** in the palette) opens the add field in Settings ›
@@ -689,7 +667,7 @@ with **Machines over SSH is off** and the switch; your list is kept. On a phone,
 keep running, open a forwarded web page and continue a pi conversation at the named Mac.
 You can connect, select a project, start a fresh session and add a folder from the browser.
 
-**Its header.** This Mac's own sections (Open, Projects, Chats) sit under a header of their own:
+**Its header.** This Mac's open sessions have their own header:
 a green dot, this Mac's name and *this Mac*. Each machine follows under its name, with a dot
 (green online, amber when it needs you, red when its install failed, grey offline) and its status
 in a word or two (*Online*, *Offline*, *Connecting…*, *Needs you to log in*: the Jobs tab and
@@ -703,27 +681,27 @@ and **Cancel** while an install runs. Its **…** (or a right click) has **Conne
 **Take back**, **Add folder on nuc…**, **Open web page…**, **Rename…**, **Remove…** and
 **Machines settings…**; this Mac's **…** has **Add a machine…** and **Machines settings…**. Click
 a header (this Mac's too) to fold it: a folded machine shows only its sessions that wait for you,
-and its header counts its open sessions. **Needs you** and **Working** count just that machine,
-even when folded; offline machines show neither count. With more than one machine, the
-session's second line names it in **Pinned**, **Recent**, **Needs you** and search results too.
+and its header counts its open sessions. With more than one machine, the session's second
+line names it in **Pinned**, **Recent**, **Needs you** and search results too.
 This Mac's fold is saved; other machines' last until
 Deckhand quits. A machine that refuses this Mac says to turn on **Allow other machines to
 connect** on it, and one that is not a Mac or Linux says so; fix it there, then click **Try
 again**. Deckhand retries an offline machine on its own, less and less often, but never one that
 needs you (to log in, or to allow this Mac) until you click.
 
-**Its sessions and projects.** Under the header are its open sessions, then its projects, drawn
-as this Mac's (an open session's age is not known here) and thinned by the filter and the
-Running, Waiting and Pinned chips. Its projects are the folders where pi or Claude Code have
+**Its sessions and projects.** The desktop Bridge shows open sessions under the machine
+header. It doesn't repeat the project library. Open **Projects** and choose **Remote** to
+browse the machine's projects and saved sessions. Its projects are the folders where pi or Claude Code have
 sessions there, and the folders you add with **Add folder on nuc…** (its **…** menu, and under a
 machine with no projects yet): type the folder's path on that machine in the field
 (`~/code/app` or `/srv/app`; there is no file browser of another machine). That machine's
 Deckhand checks it is a folder there and keeps the project as if you had added it at its own
 window; it is offered only while both Deckhands are new enough. The palette names the machine of
 items on another one (*… · on nuc*). Click an open session to show it, or a project's session to
-open it there. The **+** (**New session**) on one of its project rows starts one there, with that machine's own coding
-agents and accounts (Codex only once that machine's Deckhand starts Codex tabs; an older one says
-to update it). On a machine with no coding agent yet, that **+** still opens a session:
+open it there. Choose **New session** in Projects (on the phone's Machines sheet, **+** on the
+project row) to start one there, with that machine's own coding agents and accounts (Codex only
+once that machine's Deckhand starts Codex tabs; an older one says to update it).
+On a machine with no coding agent yet, you can still open a session:
 its pi tab says pi is missing and how to install it, and a shell tab beside it (⌘T) is a terminal
 there to install pi, Claude Code or Codex from. Such a session (pi never started, so pi has no
 file for it) is kept across core restarts and updates while a shell, Claude or Codex tab in it
@@ -831,16 +809,21 @@ your own hidden list is never changed.
   the rows above a match; the selected project and work waiting for you are never tucked away
   inside a collapsed row. A row kept open that way does not react to clicks (no hand pointer;
   its tooltip says why) and your saved choice for it stays as it was.
-- **Missing folders are hidden.** A project whose folder is gone (deleted, or on a drive that is
-  not plugged in) is hidden unless pinned, open or waiting for you. **Show hidden** lists it,
-  greyed and tagged **folder missing**, and the filter finds it. It comes back by itself at the next scan once the folder
-  is there again (**Rescan sessions** in the palette scans now).
+- **Missing folders are skipped.** A session transcript doesn’t add a deleted worktree or an
+  unplugged drive to Projects. Missing folders don’t count toward Projects or tool assignments,
+  even with **Show hidden** on. Open sessions stay accessible. Deckhand keeps your history and
+  saved project details. **Forget missing** in Projects removes missing local entries unless
+  they’re pinned, open or have work waiting. It doesn’t delete session files.
+  When a folder returns, **Rescan sessions** in the palette brings it back.
 
-Under **Show hidden** every hidden project carries its reason: **temp**, **folder missing**, or
-**hidden** (hidden by you). To see every folder as its own top-level row again, turn off **Tidy
-project list** in Settings › Sessions & chats (or the palette); it is on by default and remembered.
+Under **Show hidden** a hidden project carries its reason: **temp** or **hidden** (hidden by you). To see every folder as its own top-level row again, turn off **Tidy
+project list** in Settings › Sessions & files (or the palette); it is on by default and remembered.
 
 ### Status marks
+
+In the Bridge, an amber **!** above the agent icon means a session is waiting for you or
+has an open question or action item. It can appear while the agent is still working.
+The red **!** at the other end of a row means an error.
 
 A mark on a tab says what the program in it is doing, and a mark after a session's row says the
 same for the most urgent of its tabs (a project's row: of its open sessions). Each status has its
@@ -849,7 +832,7 @@ own shape as well as its colour, so you can tell them apart without the colour:
 | Mark | Meaning |
 |---|---|
 | a quiet small dot | open, nothing going on (or not reporting yet); a row that is not open has no mark |
-| a turning arc (blue-green) | working; it holds still with **Reduce motion** |
+| a turning arc (blue-green) | working; the same arc appears in Crew and the session list. It holds still with **Reduce motion**. |
 | a pie (blue-green) | working, and it said how far along it is: filled that far |
 | a shield (amber) | it wants a yes or no: permission to run a tool or make an edit |
 | **?** (amber) | it asked you something (faint amber: its last answer ended with a question, or an idle pi tab has open action items in the right sidebar) |
@@ -900,35 +883,20 @@ In the tab strip, a bell means unread output, not necessarily a finished turn. A
 means an open question; an hourglass marks a wait. The active tab has an underline, while the
 selected section in Settings has a tinted background and a leading edge.
 
-**The Attention view** turns the Sessions tab into one list of your open sessions on every
-machine, ordered by what needs you. Switch with **By project | Attention** at the top of the
-Sessions tab, ⌥⌘. (**Attention view** in the View menu; **Toggle Attention view** in the
-palette); Deckhand remembers which one you use.
+**The Attention view** sorts open sessions across machines. Select **Needs you** in the Bridge
+or press **⌥⌘.** (**Attention view** in View; **Toggle Attention view** in the palette).
+Choose **All** for the usual list. Deckhand remembers the view.
 
-```
-NEEDS YOU  2
- api · Schema              9m · Which index?        nuc       ?
- web · Login page          3m · Apply these edits?  this Mac  ⚿
-FINISHED  1
- infra · Bump deps                              1m  studio    ✓
-WORKING  3
- deckhand · Relay                              12m  this Mac  ◜
-IDLE  4 ›
-```
+| Group | What it means |
+|---|---|
+| **Needs you** | Waiting for permission, an answer or login, stopped with an error, or a question while not working |
+| **Finished** | Finished while you were away |
+| **Working** | Still busy; a question alone doesn't mean work stopped |
+| **Idle** | Other open sessions |
 
-- **NEEDS YOU** is waiting for you (a permission, a question, a login), then stopped with an
-  error; **FINISHED** finished while you were not looking; **WORKING** is busy and needs nothing;
-  **IDLE** is every other open session (folded: click its heading to show them). An empty group
-  is left out.
-- Within a group, the one that has been in that state longest comes first. ⌥⌘A walks this same
-  order, starting after the session you are in.
-- Each row is an open session's row, as in the Open section: its project, title, how long, what it
-  asks, its mark, and the machine it runs on when you have more than one. Click a row (or press
-  Enter) to go to that session, on the tab that needs you. With the filter field focused (⌥⇧⌘F),
-  ↑ and ↓ move through the rows. The filter and the **Running**, **Waiting** and **Pinned** chips
-  work on the list too; waiting sessions always show.
-- Machine headings, Projects, Chats and **+ Add a machine…** are not shown here. The line at the
-  bottom ("3 machines · By project") goes back to the tree.
+Within a group, the most recently viewed session comes first. Choose a row to visit it.
+[Filters](#filter-open-sessions) still apply. If you're missing a session, clear them or
+use **⌥⌘A** to jump to work that needs you.
 
 **The Deck view** shows the whole fleet at a glance: the centre becomes a grid of cards, one for
 each open session on this Mac and on every machine that is online, grouped by **Needs you**,
@@ -976,9 +944,8 @@ WORKING  3 ───────────────────────
   shows the details with **Copy session info** and **Send to Atlas**. The latter puts them in
   Atlas's input without sending them. If you renamed Atlas, the menu uses your agent's name.
   **Reveal in Finder** and **Copy path** refer to the session file.
-- Depending on the project, machines and installed agents, the menu also offers **New session
-  in project**, **Rename project…**, **New Claude tab here** (or another agent) and **Continue
-  on …** to pick up the session on another machine.
+- **Continue this conversation on …**, when available, picks up that session on another machine.
+  For a new tab, focus the session first and use **+**. Start new sessions from **New…** or **Projects**.
 - Since no session is on screen, nothing you type, paste, click or scroll reaches one, and none is
   marked seen: a session that finishes meanwhile stays unread. Shortcuts that act on a tab (⌘W,
   ⌘T, split…) do nothing, as with no session open; the ones that go somewhere (⌥⌘A, the session
@@ -1037,12 +1004,9 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   **Add project…** and **Open in IDE…**, respectively.
   For a standalone chat, press **⌘N then ⌘2** or use File › New chat.
   If the browser reserves a shortcut, use the Bridge button instead.
-- **To add a project**, choose **Add project…** and pick a folder or paste its absolute path and press **Add project**.
-  You can also choose **Add as project** in the IDE. In a browser the path is on the host, not
-  an upload. **Open in IDE…** opens the IDE without adding a project. On the Mac, use the
-  palette to search recent folders by name. From a terminal, `build/deckhand DIR` adds DIR
-  and starts a session there.
-- **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it twice.
+- **To [add a project](#find-a-project-or-a-conversation)** from the IDE, use **Add as project**.
+  In a browser, the path is on the host, not an upload. **Open in IDE…** skips registration.
+  From a source build, `build/deckhand DIR` adds DIR and starts a session there.
 - **To start a session**, choose **New… › New session…** or press ⇧⌘N. The dialog highlights
   the selected or current project. Press Enter to start with the defaults, even with only one harness.
   Search by project, path, branch or machine. **+ Add project…** is the last row of the list in
@@ -1051,8 +1015,6 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   a harness, account and optional **Extra flags**. Press Enter or the named start button, such as
   **Start pi in Harbor**. With just one installed harness and no account choice, **New session**
   in Projects starts directly; **Options…** opens the form instead. `build/deckhand --claude DIR` starts a Claude session in DIR.
-- **To start a new chat**, choose **New chat** in **Chats** or **New…**. A chat uses
-  the Chats folder and saved defaults, never the selected project, a template or extra flags.
 - **Which agent starts.** Deckhand looks for pi, Claude Code and Codex the same way, as a new tab
   would find them: on your PATH, in the folder its own installer uses, in nvm's and fnm's folders
   (nvm loaded lazily too), then by asking your login shell (so one that another setup in
@@ -1063,13 +1025,12 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   To change the project on your Mac, choose a template and click **Apply setup to project**.
   This pins the setup for future sessions even if you cancel the launch. Start never applies a
   template on its own. Escape closes the dialog.
-- **To select a project**, click it; click it again to fold it.
 - **To act on a row**, right-click it (or ⌃-click). For the current session, use **…** in
-  Open Sessions. In **Group by project**, the **…** on a project heading opens the same menu as
+  **Sessions**. In **Group by project**, the **…** on a project heading opens the same menu as
   its row in Projects or Start work. Choose New session, a new tab with a specific account,
   **with flags…** to enter extra arguments, or **New job for this project…**. Projects also offer
-  Pin, Rename…, the session order, Reveal in Finder, Copy path and Hide. Chats has no project menu. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Copy
-  session info, Send to Atlas, [Peek](#peek) (open sessions that can be peeked), Mark as unread
+  Pin, Rename…, the session order, Reveal in Finder, Copy path and Hide. Chats has no project menu. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Session
+  info, [Peek](#peek) (open sessions that can be peeked), Mark as unread
   (open sessions; Mark as read when it is), Hide, Restart session and Close session. Another
   machine's open session, while that machine is online, offers Peek, Mark as unread (or read) and
   Restart session; its other rows have no menu yet.
@@ -1087,7 +1048,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 - **To give Atlas a session's details**, hover the session and click **ⓘ**: a menu shows the
   session's info (its id, session file, project, folder, title, when it was created and last
   changed, and its model when the session file's header names one) with **Copy session info** and
-  **Send to Atlas**. The same two are on the session's right-click menu. The info is a short
+  **Send to Atlas**. You can also right-click the open session and choose **Session info**. The info is a short
   block of `key: value` lines that Atlas can use to look the session up; Deckhand reads only the
   session file's first line (its header) and the file's dates, never the conversation. **Send to
   Atlas** switches to Atlas's Chat tab and puts the block into Atlas's input without sending it: type
@@ -1101,26 +1062,16 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   **…** → Rename… on its row (type the name, Enter): Deckhand asks that pi to name it, as `/name`
   does, so pi's own session list shows the name too. A Claude row: **…** → Rename….
 - **To hide** a project or session, use **…** → Hide. Nothing is deleted.
-- **To see hidden rows**, click the sort button on a section heading and tick **Show hidden**
-  (or the palette's "Show hidden projects and sessions"). Hidden rows then show, and their menu
-  offers **Show again**.
-- **To sort** a section, click the sort button on its heading: Recent activity, Name, Created or
-  Needs attention (sessions waiting for you or stopped with an error first, then those that
-  finished while you were away, then working ones, then the rest).
-  In **Chats**, the sort button orders open and previous conversations separately.
-- **To fold** a section, click its heading. A folded Open section still shows waiting sessions.
-- **To filter**, press ⌥⇧⌘F or type in the Bridge search field. Words match open sessions,
-  project names and paths, and saved session and chat titles. **Working** (Filter: running),
-  **Waiting** and **Pinned** also work on the phone. Under **Filters**, choose **Waiting** or **Pinned**. Working and Waiting together include either status; Pinned narrows those results. **All** resets
-  the chips. Esc in the field clears only the text; **Clear filter** resets both. From the field,
-  press ↑ or ↓ to move through the rows, Enter to open, or Space to peek at an open session.
+- **To see hidden rows**, use the eye beside **Sessions** or the palette's **Show hidden projects and sessions**.
+  Choose **Show** or **Show again** on a hidden row to restore it. See [Filter open sessions](#filter-open-sessions)
+  for sorting and search. In **Chats**, the sort button orders open and previous conversations separately.
 - **New sessions** started outside Deckhand (pi, Claude Code or Codex in a terminal, Codex
   Desktop) show when you come back to the window, or a paired browser connects: Deckhand looks
   again then, at most once every 3 minutes. To look now, run **Rescan sessions** from the palette.
 
 ### Chats settings
 
-In Settings › Sessions & chats, and the palette.
+In Settings › Sessions & files, and the palette.
 
 Chats start as full agents (pi, Claude Code or Codex), as in a project. What a chat's agent may
 do is up to the chats folder's own instructions, which you write: its `AGENTS.md` (pi and Codex;
@@ -1128,8 +1079,7 @@ do is up to the chats folder's own instructions, which you write: its `AGENTS.md
 
 - **Chats folder…** picks another folder for new chats; chats already in the old folder stay
   there, and that folder becomes an ordinary project. **Chats folder: back to the default**
-  undoes it (the main folder's `chats/`, or `~/Chats` without a main folder). The same as
-  Settings › Folders' chats row (see [Your folders](#your-folders)).
+  undoes it (the main folder's `chats/`, or `~/Chats` without a main folder). See [Your folders](#your-folders).
 
 ### Action items
 
@@ -1143,10 +1093,10 @@ macOS window:
 - **Answering:** press **⌘K**, choose **Answer open action item** and press Return to open the
   first open question, or click **Answer…** in the Inspector. The palette action is unavailable
   if no question is open. To revise a queued response, click **Edit answer…** in the Inspector.
-  The overlay shows the asking tab/session, title, framed Markdown
-  context (rendered strictly as data), optional fallback plan ("Agent's plan if you don't answer"),
-  choices, and multi-line answer box (capped at 4,096 bytes). Clicking outside the card closes it
-  without sending.
+  The dialog identifies the project and session. The question, Markdown context (rendered as
+  data), choices with descriptions, and **If you don’t answer** plan scroll together. When
+  available, **Your answer** or **Additional note (optional)** stays below them (4,096 bytes
+  maximum). Clicking outside closes the dialog without sending.
 - **Drafts and edited questions:** **Esc**, **×**, or **Cancel** keeps your choices and typed
   text in memory for this question. Reopen it to continue. A previously queued answer stays
   queued. If the agent changes a question, review the current choices before answering again.
@@ -1156,8 +1106,8 @@ macOS window:
   move between choices, the answer box, Cancel, and Submit, **⌘↩** to submit, and **Esc** to close.
   You can press **⌘↩** immediately after a number; it submits the new choice without waiting for the highlight.
 - **Long content:** everything wraps inside the card, long unbroken paths and URLs too (in the
-  context, the choices, your answer and the footer's message), and the card's body scrolls while
-  **Cancel** and **Submit** stay in view. Tabbing into the answer box, typing, **Return**, pasting,
+  context, the choices, your answer and the footer's message). Long replies scroll separately
+  while **Cancel** and **Submit** stay in view. Tabbing into the answer box, typing, **Return**, pasting,
   an input method's text, the arrow keys, **Home**/**End**, ⌘←/⌘→, **Delete** and **Backspace**
   scroll it back into view, keeping the line with the caret on screen.
 - **Delivery and editing:** answers submitted while the agent is working queue as **queued** and
@@ -1174,70 +1124,52 @@ macOS window:
 
 ### Usage
 
-The **USAGE** section at the bottom of the right sidebar (below Todos, Subagents and Background
-shells) shows how much of each coding-agent account's plan limits and recent local token/cost spend
-you have used: one row per Codex account (Settings › Harnesses › Codex), once Codex is
+Choose **Usage** below the Bridge session list to open the dashboard. The button
+becomes an icon in short windows. You can also choose
+**Usage** from **Bridge actions** or the command palette (⌘K).
+
+The dashboard shows plan limits and recent token counts and costs on this Mac:
+one card per Codex account (Settings › Harnesses › Codex), once Codex is
 installed; one per Claude Code account (Settings › Harnesses › Claude Code: each config folder
-its own row, even two folders signed in to one account), once Claude Code is installed; and one per
+its own card, even two folders signed in to one account), once Claude Code is installed; and one per
 provider used in pi sessions over the last 30 days — **Antigravity** (per account) and every other
 pi provider (Anthropic, OpenAI, Google, OpenRouter, OpenCode, and custom providers), aggregated
 incrementally from `~/.pi/agent/sessions/` with zero network calls and zero credential reads.
-Other machines' accounts come later. The Inspector shows the latest snapshot. Open **Details**
-for the Usage dashboard. **Today**, **Last 7 days** and **Last 30 days** compare token
+
+**Today**, **Last 7 days** and **Last 30 days** compare token
 counts and USD costs. **Current plan limits** use the account’s own reset times, independent
 of this selection. Missing totals read **Not reported**. **Parent vs Subagents** appears when the local scan has subagent
-activity. Choose **Today**, **7d** or **30d** to compare totals and runs by role. These tokens
-are already included in the account totals.
+activity. It breaks down runs, tokens, costs and average duration by role. With more than 16 roles,
+those past the first 15 count together as `other`. Subagent tokens are already included in the
+account totals.
 
-- **A row**: the account's name and how old its numbers are (*4m ago*), then one bar per limit
-  window: **5h** (the five-hour window) and **wk** (the weekly one), each with the percent used
-  and when it resets (*resets 15:40*, or *Tue 9:00* further off). A bar turns amber from 80% and
-  red from 95%, or when Codex says a limit is reached (the row then also says *limit reached*);
-  the percent is always written beside it, so the colour is never the only sign; *?* is a
-  percent Codex did not say. A reset time already gone when Codex answered reads *reset passed*.
-  A narrow column drops the reset time first.
-- **Instead of bars**: *not read yet*; *no plan limits (API key)* (an account signed in with an
-  API key has no plan windows; a Claude Code account on *Bedrock*, *Vertex* or another provider
-  says which); *signed out* (sign in on Codex's own screen in a Codex tab of that account, or run
-  `CODEX_HOME=<its folder> codex login`; for Claude Code, `/login` in a Claude tab of that
-  account); *can't read: …* (the agent could not answer, and why).
-- **Point at a row** for the plan, every window (a model's own limits too: Claude Code's weekly
-  Opus and Sonnet windows), credits or Claude Code's extra usage and spend, where the numbers come
-  from (*Codex app-server*, *Claude status line* or *background check*), the account's folder and
-  when it was read, and why the last read failed, if it did.
-- **Folded** (click **USAGE**): one line per account, its fullest window (*5h 82% · 4m ago*).
-- **Room for the rest**: the section takes at most about a third of the sidebar's height; more
-  accounts scroll inside it. While the tab has open **Action items**, USAGE folds on its own; click
-  **USAGE** to unfold it anyway on that tab (until it has no open Action item; other tabs with open items keep it folded). That click never changes your own fold.
-- **Old numbers**: a row read more than an hour ago fades. Once a window's reset time has passed
-  since the read, it says *reset at 15:40, no new data* instead of an old percent. A read that
-  fails keeps the last numbers (the hover says why). After a restart the last numbers show again,
-  with their age.
-- **Full Usage page**: click **Details** in the USAGE header, click any row in the USAGE section,
-  or run **Usage** from the command palette to open the full Usage view in the centre — showing all
-  plan-limit accounts (including per-model windows like Claude Code's Opus and Sonnet limits), a
-  Today / 7d / 30d breakdown of tokens, USD cost, and top models across every pi and Antigravity
-  provider, and a **Subagents Breakdown** section (hidden when zero 30-day subagent spend exists,
-  and showing a period-accurate empty state when the selected period has no subagent activity) with
-  the **Parent vs Subagents** spend split and **By Role** table (`deckhand.worker`,
-  `deckhand.reviewer`, `deckhand.researcher`, custom roles: runs, tokens, USD cost, and average
-  duration — capping at 16 rows and folding overflow roles past 15 into an `other` bucket so By Role
-  always sums to the Subagents total). Click **Refresh** (or press **R**; the button shows
-  **Refreshing…** while a refresh is in flight) to re-read usage now, or press Esc / click **Close**
-  to return to your session.
+- **Account cards** show the plan, source and age of the numbers when available, along with any
+  credits or extra spend. Each limit window shows the percent used and its reset time in UTC,
+  including separate windows for models such as Claude Code's Opus and Sonnet. A bar turns amber
+  from 80% and red from 95%. **Unknown** means the account didn't report a percentage.
+- **Instead of bars**: **Not read yet**, **No plan limits** (for example, an API key has no plan
+  windows) or **Signed out**. Sign in on Codex's own screen in a Codex tab of that account, or run
+  `CODEX_HOME=<its folder> codex login`; for Claude Code, use `/login` in a Claude tab of that
+  account.
+- **Old numbers**: bars fade after an hour. Once a window's reset time has passed since the read,
+  it says **No new data** instead of an old percent. If a read fails, the card shows
+  **Read failed** and keeps the last numbers.
+  After a restart the last numbers show again, with their age.
+- **Local totals**: choose a period to see tokens and USD costs by provider and top model.
   Antigravity rows count the tokens agy really spent: a subagent's reply shows its context size to
   pi, but Deckhand counts its real totals, and agy's compactions are counted with the next reply.
   The summaries pi writes when it compacts or summarizes a branch are counted with the model that
   wrote them, for every provider (before, a pi summary's tokens were not counted at all).
-- **When it reads**: only while you can see the section: the right sidebar open, the section
-  unfolded and in view (or the full Usage page open), and the window shown (not hidden, minimised, on another Space or behind a
-  locked screen). Then every 5
-  minutes, and 30 seconds after a turn in a Codex tab of that account ends (at most once a minute
-  per account), one account at a time. A Claude Code account's background check waits while one
-  of its tabs gave newer numbers (below). **Refresh usage** (the palette) reads every account now,
-  folded or not; it is yours only (agents and scripts can't run it).
+- **Automatic refresh**: while the dashboard is open and the window visible, Deckhand checks
+  plan limits every 5 minutes, one account at a time. It also checks a Codex account 30 seconds
+  after a turn ends (at most once a minute per account). A Claude Code background check waits
+  if a tab recently reported numbers (below). Deckhand scans local pi sessions once when a window
+  first appears, then every 30 seconds while the dashboard is visible.
+- **Refresh** checks now. The palette's **Refresh usage** works even with the dashboard closed.
+  Both check Codex accounts, Claude Code accounts with background checks enabled and local pi
+  providers already found. Only you can request a refresh, not agents or scripts.
 - **Two folders, one account**: when two Codex homes are signed in to the same ChatGPT account
-  they share one row (the first one's), and the hover names both folders.
+  they share one card, which shows the number of homes.
 - **Where the numbers come from**: Deckhand asks Codex itself. It runs `codex app-server` with the
   account's `CODEX_HOME` (as its tabs get it), asks it for the account's rate limits, and stops it;
   Codex makes the request with its own sign-in. **Deckhand never reads `auth.json` or any other
@@ -1272,9 +1204,10 @@ are already included in the account totals.
   numbers again (an idle tab redrawing) changes nothing, and within one 5-hour or weekly window a
   percent never goes down, so an idle tab's older numbers never hide newer ones. Turning it off
   applies to tabs started or restarted after.
-- **Check plan usage in the background**: while the section is shown,
-  every 5 minutes (and with **Refresh usage**), for an account none of whose tabs gave numbers in
-  the last 5 minutes, Deckhand starts `claude` headless with that account's `CLAUDE_CONFIG_DIR`
+- **Check plan usage in the background**: every 5 minutes while the dashboard is visible,
+  Deckhand checks accounts whose tabs haven’t reported numbers in the last 5 minutes. A manual
+  refresh checks even accounts with recent reports. For each check, Deckhand starts `claude` headless with that
+  account's `CLAUDE_CONFIG_DIR`
   (as its tabs get it), asks it for its usage (`get_usage`, the same numbers as Claude Code's
   `/usage`, with the weekly model windows) and stops it, one account at a time, after at most 30
   seconds. It never sends a prompt, so no model is called; Claude Code fetches the numbers with
@@ -1351,9 +1284,9 @@ only; agents cannot send them, and a browser or another machine can list docks b
 
 ## Tabs
 
-Each open session has one main tab, always first: **pi**, or **Claude** or **Codex** in a Claude or
-Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Codex tabs**,
-**editor tabs**, **browser tabs** and **app tabs**.
+In **Session**, the main agent tab comes first. Use **+** for more terminals, browser pages
+and apps. Opening an editor, Markdown preview or Changes takes you to the separate **IDE**
+tab strip. [Switch modes](#switch-project-modes) to get back to your previous tab.
 
 - **To open a shell tab**, click **+** in the tab strip or press ⌘T. It starts your login shell
   in the session's folder.
@@ -1371,7 +1304,7 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   to the app. Agents drive it with `app_call` (any method the app offers; they ask it
   with `tab.describe`), `app_input`, `app_events` and `app_screenshot` (see PROTOCOL.md).
 - **To open a Claude tab** (Claude Code in a terminal), pick **New Claude tab** in the **+**
-  menu, the File menu or the palette, or **New Claude tab here** in a session row's menu, or
+  menu, the File menu or the palette, or
   press ⌥⌘T. See
   [Claude Code tabs](#claude-code-tabs).
 - **To open a browser tab** (a web page, Chromium inside Deckhand), pick **New browser tab** in
@@ -1461,6 +1394,8 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
     tab to split, move or close it. **Keep open** turns a **Preview** into a permanent tab.
   - **To resize panes**, drag the line between them; double-click it to make the two sides
     equal. **Even out panes** (palette, Window menu) gives every pane equal room.
+    Terminals follow the visible pane when you resize the window or toggle the Inspector,
+    even when there are more tabs than fit in the strip.
   - **To unsplit**, press ⇧⌘W (**Close pane (its tabs stay)**): the pane goes and its tabs join
     the pane next to it; nothing is closed.
   - **To zoom a pane**, press ⇧⌘↩ (**Zoom pane**: Window menu, palette, or the end of the pane's
@@ -1664,7 +1599,7 @@ config). The plugin gives Claude:
   and what Claude is doing: its **todos** and **subagents** (each subagent's time, the tool it
   is using and its own todos), and its **Background** work (background shells, monitors and
   scheduled wakeups, as of Claude's last turn), shown in the right column while its tab is the
-  one on screen (the same look as pi's Todos and Subagents; on pi's tab you see pi's). Deckhand
+  one on screen (the same look as pi's Todos and Crew; on pi's tab you see pi's). Deckhand
   can't stop Claude's background shells: ask Claude to, or restart it. Background work doesn't
   change Claude's status mark: when its turn ends, it is done (a restart names what would stop).
   These hooks run in the background and add nothing to Claude's conversation;
@@ -1675,10 +1610,9 @@ config). The plugin gives Claude:
   immutable content-addressed plugin directory (`<data dir>/harness-skills/claude-deckhand/<sha>/`)
   passed via `--plugin-dir`, plus an optional `--agents` JSON flag (128 KiB cap, global user-owned
   agents only when `mcpServers` or `permissionMode` is set, never overriding Claude Code built-in
-  names, and skipped if you pass your own `--agents` flag). Running subagents render as structured
-  clickable **Subagent cards** in the right sidebar (with live elapsed time, model/tool/todo chips,
-  indented live todos, and click-to-open redacted local transcript excerpt — never opening
-  credential files and never forwarding `args.Prompt`); editing, creating, adopting, or resetting a
+  names, and skipped if you pass your own `--agents` flag). Track subagents in [Crew](#monitor-crew). **… → Open transcript**
+  opens the available transcript. Deckhand never opens credential files or
+  forwards `args.Prompt`. Changing profiles affects future launches: editing, creating, adopting, or resetting a
   profile flags running Claude tabs with the Restart bar.
 
 **When something is missing.** On a Claude Code older than 2.1.295 the status marks come from these
@@ -1706,15 +1640,15 @@ starts), its time is when you last used it, and its mark shows Claude's status w
 when its turn ended on an error such as a rate limit). Its **ⓘ** and menu have **Copy session
 info**, **Send to Atlas**, **Reveal in Finder** and **Copy path** (Claude Code's transcript file
 for it), as a pi row's; the info also names its model. Hover a Claude tab to see its model. **Pin**,
-**Hide**, the filter, the **Running**, **Waiting** and **Pinned** chips and **Sort sessions by
-attention** treat these rows like pi's (sorting by **created** uses their last use: Deckhand does
+**Hide**, the filter, the **Working**, **Waiting** and **Pinned** chips and **Needs you first** treat these rows like pi's (sorting by **created** uses their last use: Deckhand does
 not know when Claude Code made them). Click a closed one to resume it (`claude --resume`, with
 the extra flags it first ran with) in a Claude session; click an open one to go to it (also when
 it runs as a tab of a pi session). The list comes from Deckhand's own record of the last 100
 Claude sessions it ran, plus the Claude conversations you ran outside Deckhand (below).
 
 **Every row shows its agent:** pi's logo for pi, Clawd (Claude Code's little orange mascot) for
-Claude Code, a `>_` prompt for Codex, also on the tabs and in the **New session** picker.
+Claude Code, a `>_` prompt for Codex, an arch for Antigravity and a visor for Copilot.
+The same marks appear on tabs and in the **New session** picker.
 With more than one Claude account, Claude rows and tabs also show the account's name.
 
 **Claude sessions you ran outside Deckhand** (in a terminal, an IDE) are rows too: Deckhand lists
@@ -2004,7 +1938,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   `CODEX_HOME`, else `~/.codex`) sets nothing. Like `~/.codex`, every account's sign-in, sessions
   and state stay out of the editor and Files (its `config.toml`, `AGENTS.md`, `prompts/`,
   `skills/`, `rules/` are yours). [CODEX.md](CODEX.md) has the details.
-- **Usage**: each account's 5-hour and weekly limits show in the right sidebar's USAGE section,
+- **Usage**: each account's 5-hour and weekly limits show in the Usage dashboard,
   read from Codex itself ([Usage](#usage)).
 
 ### Antigravity tabs
@@ -2016,8 +1950,8 @@ agy's own prompts are the only approvals, and agy keeps updating itself as it do
 For managed Antigravity account profiles (never `~/.gemini/`), Deckhand links its managed
 `deckhand-skills` plugin (`config/plugins/deckhand-skills`) to share Deckhand skills and run
 `SessionStart` / `PostToolUse` / `SubagentStart` / `SubagentStop` hooks for memory, instructions,
-skill usage tracking, and structured right-sidebar **Subagent cards** (with click-to-open redacted
-local transcript excerpts, strictly excluding credentials and never sending `args.Prompt`), and
+skill usage tracking and [Crew](#monitor-crew) (**… → Open transcript** when available, with redacted local
+excerpts, excluding credentials and never sending `args.Prompt`), and
 maintains an atomic `config/plugins/deckhand-subagents` symlink to `<data dir>/harness-skills/agy-subagents/<sha>/`
 for global, non-project-restricted Deckhand subagents (cleanly unlinked when zero agents apply;
 project-scoped agents are omitted because an Antigravity profile is shared across tabs).
@@ -2070,7 +2004,7 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 `deckhand-cli mcp` (`--additional-mcp-config`) loaded per run without writing to `~/.copilot/`.
 
 - **Start one**: **New session** and pick **Copilot** (listed once `copilot` is installed),
-  **New Copilot tab** in a project's menu, **New Copilot tab here** in a session's menu, or the
+  **New Copilot tab** in a project's menu, the tab strip's **+** menu or the
   palette's **New Copilot tab** (in the session on screen). **New Copilot tab with flags…** (the
   tab strip's **+**, a project's menu) asks for flags on one line first; **Default
   Copilot flags…** (Settings › Harnesses › Copilot, or the palette) sets defaults for every
@@ -2113,12 +2047,26 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 
 ### Inspect UI
 
-Choose **View → Inspect UI**, search for **Inspect UI** in the palette, or press **⌥⌘U**
-(Ctrl+Alt+U on a non-Mac browser). Hover to see a component and its key. Click or tap to
-write a note, then choose **Save**. The click doesn't activate the control or dismiss a menu
-or dialog. Pick as many items as you like. **Done**, Esc or the shortcut leaves Inspect.
+Use this to point out something **in Deckhand itself**. To see session activity, open the
+[Inspector](#monitor-crew). For a web page, use the browser tab's **Inspect** (DevTools).
+For objects drawn by an app tab, use **Inspect app boxes** instead.
 
-**Comments go to:** shows which session will get your notes. It starts with the session you
+Click **Inspect** in the project title bar, choose **Inspect UI** in Bridge actions or
+**View → Inspect UI**, search the palette, or press **⌥⌘U** (Ctrl+Alt+U on a non-Mac
+browser). On a phone, tap the pencil in the session header. The floating toolbar follows
+you between sessions, menus and dialogs without resizing your terminal.
+
+- **Navigate** starts selected. Use Deckhand normally. Hold Option (Alt) to pick temporarily.
+- **Annotate** highlights the element under the pointer. Click or tap it to write a note,
+  then choose **Save**. Picking doesn't activate the control or dismiss its menu.
+- **Region** lets you drag a rectangle. The note includes its position and size in window
+  coordinates and the component at its center, not a screenshot. Option-drag also works in Navigate.
+
+The orange tool stays selected for repeated picks. Drag the dotted handle to move the toolbar;
+release near a window edge to dock it. **−** collapses it to an **Inspect** pill and returns to
+Navigate. Click the pill to expand. Escape cancels a pick or draft first. **Done** leaves Inspect.
+
+The **session selector** shows which session will get your notes. It starts with the session you
 were viewing, otherwise a recent session (preferring this build's project when known). Pick
 another open session, an open **Atlas**, or **New session in** a project to start one there.
 Inspect remembers your choice while it's open on this device and across toggles. Changing
@@ -2130,6 +2078,8 @@ you're looking at another session. Otherwise they go with your next message to t
 On another machine, **Review on** names the machine that holds the queue; its comments aren’t
 mirrored here, but you can still send the batch from here.
 For a new session, wait for startup and use **Send now** for the first message.
+The toolbar shows agent activity. **UI reloaded** means the host loaded a new UI version;
+inspect the result yourself. Saving a note does not itself edit code or grant permissions.
 
 Each pick includes the component, provider, source path, keys, role, label, short visible
 text, selected properties, client and window size. Native surfaces such as a terminal or
@@ -2369,8 +2319,9 @@ project when no session is open. Use **Session** to go back.
 - **Open in IDE** in the Bridge sidebar opens the same chooser as ⌘O, **File › Open in IDE…**,
   **New… › Open in IDE…** (⌘N then ⌘5) or **Open in IDE…** in the palette. On a phone,
   expand the Bridge drawer. Choose a project to return to its IDE, including saved tabs,
-  splits and expanded folders, or choose a standalone folder from **Folders**. Type part of
-  a name to filter the list. Use ↑ and ↓ to move, Enter to open and Esc to cancel.
+  splits and expanded folders, or choose a standalone folder from **Folders**. As in **Projects**,
+  the name appears above the path. Filter by name or path, use ↑ and ↓ to move, Enter to open
+  and Esc to cancel.
 - **Choose folder…** (Mac): Browse a folder or file without adding a project. Press Enter
   when the chooser first opens to go straight to the Mac picker.
   Choose **Open file…** (⌘P) in the empty desktop editor to search by name or enter an absolute path on the Mac. You can also drop a folder or file
@@ -2406,9 +2357,6 @@ project when no session is open. Use **Session** to go back.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
   visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
   The match count sits above the results. Each match shows the file and line; Enter opens the first.
-  In Quick switch and the Bridge, a session shows its harness icon when known, a folder for
-  other project sessions and a speech bubble for chats. Quick switch also shows the project and machine; **Open** returns to an open session
-  and **Resume** reopens a saved one.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
   Use ⌘P or the palette to reach files in other sessions.
 - **Project files**: folders start collapsed. Click a folder to expand or collapse it, or use
@@ -2475,15 +2423,16 @@ project when no session is open. Use **Session** to go back.
 
 ### Worktrees
 
-Click the branch name (or **Checkouts**) in the work bar to open **Worktrees**. A tick marks
-what the IDE shows. Hover the branch name for **Worktrees and branches of this repository**.
-Select a checkout to show it in Files without changing the session’s folder.
+In **IDE**, click the branch name (or **Checkouts**) beside **Changes** to open **Worktrees**.
+A tick marks the current checkout. **Select a row to browse its files; use Actions (…) to
+start work there.** Selecting a row changes the file tree for sessions sharing that base folder.
+It doesn’t switch Git branches or move running agents or terminals.
 Only projects at the repo’s top folder can switch. For a project in a subfolder, the menu explains
 why switching is disabled; the browser doesn’t list the other checkouts.
 
-- **Filter worktrees & branches…** matches a branch, checkout kind or path, or the last commit’s
-  subject. **Branches without a worktree** lists local branches not checked out, with their last
-  commit and age. A missing subject reads **branch (no worktree)**. **Copy branch name** copies
+- **Filter worktrees & branches…** matches checkout names, kinds and paths. For branches
+  without a worktree it searches the branch name and last commit subject. **Branches without
+  a worktree** lists those local branches with their last commit and age. A missing subject reads **branch (no worktree)**. **Copy branch name** copies
   one without checking it out. If you see **No matching worktrees or branches**, clear the filter.
 - **↑** and **↓** count commits ahead and behind the upstream branch, or the default branch if
   there’s no upstream. Branches without a worktree compare with the default branch. Badges also
@@ -2727,8 +2676,8 @@ Study 06, Ghostty, Graphite and Warm each have light and dark palettes. The phon
 session header, Inspector and composer follow the chosen look too. A focus ring marks
 the keyboard target; a filled row or underlined tab marks the selection. Opening a dialog
 does not show a ring or tooltip. Use Tab or arrow keys to move focus and see tips. Focus or hover
-a shortened path to see its full value. Inspect UI reserves a separate strip above the desk
-for its destination and review controls. In a short dialog, scroll the form above its actions.
+a shortened path to see its full value. Inspect UI floats over the desk; drag its handle to
+uncover a control. In a short dialog, scroll the form above its actions.
 A side sheet opens at the right of the desktop and from the bottom on a phone. It uses the
 same close and cancellation rules as a centered dialog.
 
@@ -2821,9 +2770,7 @@ you used, not a global setting. Choose a row to manage that harness. On a phone,
 
 A paired browser shows sources and option counts, not private values or paths. Mac-only
 controls name the host. **Rename**, **Remove…**, reload and restart remain available.
-On desktop, **What's applied to this tab** in the location bar compares reported model, saved
-account, flag counts, instruction layers and skills. Current configuration isn’t proof that a
-skill loaded. **Edit flags…** goes straight to the harness’s launch options on the Mac.
+Current configuration isn’t proof that a skill loaded.
 
 pi's page also has **Antigravity (through pi)**, and Antigravity's page has **Antigravity tabs**:
 whether Google's Antigravity CLI (agy) is there for pi's Antigravity models (see
@@ -3093,7 +3040,7 @@ notes takes over from Deckhand's. Your pi tab starts either way.
 `output-styles`, `rules`. With that folder there, also **Skip permission prompts in new tabs** (for
 `--dangerously-skip-permissions`) with a warning line (see [Claude Code tabs](#claude-code-tabs)),
 and your [Claude accounts](#claude-accounts) with **Add Claude account…**; each account has its
-own files. Two switches for the USAGE section: **Show plan usage in the status line** and
+own files. Two switches for the Usage dashboard: **Show plan usage in the status line** and
 **Check plan usage in the background** ([Usage](#usage)). The hooks
 bar's **Show settings** opens this card, scrolled into view and outlined a moment.
 
@@ -3147,7 +3094,7 @@ second line tells you where each one applies. Search by name, file or project, o
 **Settings › Tool library › Crew** lists Deckhand’s built-in profiles (`worker`, `reviewer`,
 `researcher`, `simplifier`) and your library and project profiles. Choose **New → Crew
 profile…** for a starter template. **Edit → Prompt** changes the instructions without
-replacing the configuration. **Profile** changes the description, mode, model, thinking,
+replacing the configuration. **Profile** changes the description, mode (`writer` or `read-only`), model, thinking,
 tools, skills and MCP servers. **Limit** sets harness and project restrictions.
 
 **More** offers **Change model… → Save model**, **Clone…** under a new slug, and **Reset to
@@ -3157,7 +3104,8 @@ If the file changed since it was opened, reopen it rather than overwriting the c
 
 **Filter → Found in harness files** shows profiles discovered in pi, Claude Code, Codex,
 Antigravity and Copilot. **Copy into Deckhand…** keeps the original; use a new slug if
-the name is taken. Look for the note if pi uses its own copy with the same name.
+the name is taken. Check for conflicts: a native profile may take precedence over Deckhand’s
+copy (`shadows_deckhand`) or share a name with a different harness’s profile (`cross_harness_collision`).
 The library’s **… → Copy all found profiles… → Copy profiles** copies the selected scope
 (`subagents_adopt_all`). Both bulk copy flows leave originals in place unless you choose
 **Archive originals where possible**. Backups are in **Activity & Audit**.
@@ -3279,9 +3227,11 @@ holder ends every session Deckhand runs on that machine.
 
 ### Sessions & chats
 
+Open **Settings › Sessions & files** for these controls:
+
 - **Keep sessions running when Deckhand quits** and **Run sessions in a background core** (both
   on by default): see [How Deckhand runs](#how-deckhand-runs).
-- **Tidy project list** (on by default): hide temp and missing folders, nest subfolders and group
+- **Tidy project list** (on by default): hide temp folders, nest subfolders and group
   sibling folders (see [A tidy project list](#a-tidy-project-list)).
 - **Chats**: **Chats folder…** (see
   [Chats settings](#chats-settings)), and the chats folder's instructions,
@@ -3314,6 +3264,8 @@ effective preview and the native instruction files Deckhand found (see
 project’s `AGENTS.md` or `CLAUDE.md`. Use **Activity & Audit** to restore an adoption backup.
 
 ### Extensions & mods
+
+Open **Settings › Safety › Mods** to manage Lua mods.
 
 The **Lua mods enabled** and **Mods may hide rows** switches, then **Run check** (each mod's files
 against what you approved), **Reload all** and **Restart without mods**. **Restart without
@@ -3365,25 +3317,27 @@ in the row, and neither can be undone.
 
 ### Folders
 
-The main folder (**Main folder…**) and **Subfolders** (choose **Open…**, then the folder to change), each one default or yours: see [Your folders](#your-folders).
+Under **Settings › Sessions & files**, choose **Main folder…** or expand **Subfolders** with
+**Show folders**, then **Change…** beside the folder. See [Your folders](#your-folders).
 While no main folder is set, it offers **Set up…**.
 
 **Missing project folders: N · Remove…** shows while some of this Mac's projects point at a
 folder that no longer exists (it is hidden when there are none). It counts the ones Deckhand may
 drop: not pinned, with no open tab and no work waiting. **Remove…** asks in the row, listing them:
 "Remove N missing projects from Deckhand's list? Their session history stays on disk; a project
-comes back if its folder does." **Remove N** takes them out of the project list (and out of
-**Show hidden**); nothing on disk is deleted, and a toast says how many went. **Cancel** or Esc
-keeps them. The sidebar's **Show hidden** view has a **Remove missing projects…** link under the
-projects that opens this row.
+comes back if its folder does." **Remove N** removes the saved entries; nothing on disk is
+deleted, and a toast says how many went. **Cancel** or Esc keeps them.
 
 ### Deckhand
 
-- **Check for updates automatically** (on by default): see [Updates](#updates).
+In **Settings › Appearance**, look for:
+
+- **Updates → Check for updates automatically** (on by default): see [Updates](#updates).
 - **Set up Deckhand…**: the [first run](#the-first-run) sheet again (coding agents, main folder,
   chats).
 - **Keyboard shortcuts** (⌘/): the shortcuts sheet.
-- **Copy a control token**: for `deckhand --ctl` (see [Updates](#updates), "Release builds").
+
+For **Copy a control token**, open **Settings › Safety**. Use it with `deckhand --ctl` (see [Updates](#updates), "Release builds").
 
 ### This project
 
@@ -3482,7 +3436,7 @@ looking at where `claude` points (it never runs it). When Claude Code updates it
 "Claude Code updated to 2.1.301 — Restart 1 idle Claude tab", with the same **Restart** and
 **Later**.
 
-**Restart all Claude tabs** (Settings › Sessions & chats, or ⌘K) restarts every running Claude tab the same way,
+**Restart all Claude tabs** (Settings › Sessions & files, or ⌘K) restarts every running Claude tab the same way,
 changed or not; Deckhand asks first. The palette also has the bars' two restarts (**Restart Claude
 tabs for changed settings**, **Restart Claude tabs on the new Claude Code**) and **Edit Claude
 settings (settings.json)**, **Edit global CLAUDE.md** and **Edit project Claude settings** (`.claude/settings.json`),
@@ -3510,7 +3464,7 @@ when the build session finishes").
   open from Atlas open as ordinary tabs of its Home session, which keeps its own tab strip and
   split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the active tab, never Atlas itself).
 - **Files opened from Atlas**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
-- **The Inspector beside Atlas** (⌥⌘B) shows its status and a **Model** picker.
+- In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
 - **Where it works**: Atlas starts in your [main folder](#your-folders), or in the data dir's
@@ -3551,23 +3505,70 @@ requests in a paired browser, but decisions must be made on the Mac.
 Use **Search notes** and expand **Filters** to combine a memory tier and kind. **Clear filters**
 resets the search and both selections when nothing matches.
 
-**What Atlas knows** browses every memory entry with `USER.md` / `MEMORY.md` capacity meters (side by side, stacked when narrow) and a detail dock under the list that grows with the entry and scrolls when it is long. **+ Remember** opens an inline drawer to add a note (`memory_write` `op = "add"`) with **Target** (User, Long-term or Recall), **Kind** (Fact, Preference, Lesson, Project), an optional **Project** and **Why**; **Save** shows **Saving…**, keeps your text if the core refuses, and reports the result only when the core replies. **Edit** in the detail dock edits the selected entry's text (and an optional why) in place and saves with `op = "update"` against the version you opened (if the entry changed meanwhile, the save is refused and your edit stays so you can retry).
+**What Atlas knows** lists notes with capacity meters for `USER.md` and `MEMORY.md`.
+Select an entry to see its details.
 
-**Search** runs full-width local search across Claude Code, pi, Codex and Copilot transcripts, memory notes, and skills, with filters for **Kind** (All, Transcript, Memory, Skill), **Harness** (All, pi, Claude, Codex, Copilot), **Role** (All, User, Assistant, Tool), **Project** (All projects or one picked project) and **All accounts**; plus quick-open chips for `USER.md`, `MEMORY.md` and `FORGOTTEN.md` (opened as editor tabs in Atlas), index stats, inline context expansion, and non-blocking **Rebuild Index** (incremental) and **Full rebuild** (`memory_rebuild` with `full: true`), both showing **Indexing…** and disabled while a rebuild runs.
+- **+ Remember** adds a note (`memory_write`, `op = "add"`). Choose a **Target** (User,
+  Long-term or Recall), **Kind** (Fact, Preference, Lesson or Project), and optionally a
+  **Project** and **Why**. Wait for **Save** to finish. If the core refuses, your text stays.
+- **Edit** updates the version you opened (`op = "update"`). If someone changed it meanwhile,
+  Deckhand refuses the save and keeps your edit so you can retry.
+- **Search** covers local Claude Code, pi, Codex and Copilot transcripts, memory notes and
+  skills. Narrow by **Kind**, **Harness**, **Role**, **Project** or account. Expand a hit for
+  context or open `USER.md`, `MEMORY.md` or `FORGOTTEN.md` in Atlas's editor.
+- **Rebuild Index** picks up changes. **Full rebuild** (`memory_rebuild` with `full: true`)
+  rebuilds from scratch. You can keep working while **Indexing…** appears.
 
 #### Instructions, subagents & skills (in Settings)
-Manage these in **Settings → Instructions**, **Settings → Tool library → Crew** and **Settings → Tool library → Skills**.
-- **Instructions:** the shared `AGENTS.md` and each harness’s optional file (`pi.md`,
-  `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`) are edited in [Settings](#the-settings-page).
-  Standalone Antigravity tabs using Deckhand-managed profiles receive Deckhand instructions, Loaded Memory, and active `agy` skills via `<data_dir>/harness-skills/agy-plugin/` (`plugin.json`, `hooks.json` with `SessionStart` and `PostToolUse` hooks, and `skills/`), while `pi` tabs using `antigravity/*` models set `DECKHAND_AGY_ACP=1` and deduplicate native plugin skills to prevent double-injection. Copilot tabs receive Deckhand instructions and Loaded Memory via `sessionStart` and active Copilot skills via `<data_dir>/harness-skills/copilot-plugin/` (and project-scoped `copilot-projects/<hash>/`) mounted with repeated `--plugin-dir`, while native `$COPILOT_HOME` and `.github/` instruction files remain read-only discovery (copy-only adoption; never writing to `~/.copilot/`). For order and duplicate handling, see **What pi will receive**.
-- **Settings → Tool library → Crew** ([Subagents](#subagents); `subagent_profiles_get`, `subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`, `subagent_profile_archive`, `subagent_profile_purge`, `subagent_adopt`, `subagents_adopt_all`) manages for Deckhand's four built-in subagent roles (`worker`, `reviewer`, `researcher`, `simplifier`) and custom global (`<main folder>/instructions/agents/<slug>.md`) or registered-project (`<project>/.deckhand/agents/<slug>.md`) Deckhand-managed profiles (stored as canonical `.md` files with optional YAML frontmatter — `description`, `mode` (`writer` | `read-only` on any role), `model`, `thinking`, `fallbackModels`, `crossProvider`, `tools`, `excludeTools`, `skills`, `mcpServers`, `harnesses`, `projects`, `async`, `timeoutMs` — up to 64 KiB edited / 128 KiB read):
-  - **Authoring & templates:** create custom global or project-scoped profiles from **7 starter templates** (`blank`, `worker`, `security-auditor`, `test-writer`, `blender-artist`, `docs-writer`, `migration-worker`), or **Clone…** any built-in or custom profile. **Reset to default…** snapshots a customized built-in before restoring it (`ledger_undo`).
-  - **Non-mutating 5-harness export:** on launch, Deckhand exports active subagents to all five harnesses without writing to `~/.pi`, `~/.claude`, `~/.gemini`, `~/.copilot`, or `~/.codex`: `pi` loads global and trusted-project profiles live, **Claude Code** receives a staged `--plugin-dir` (plus optional global `--agents` JSON up to 128 KiB for `mcpServers`/`permissionMode` unless you pass your own `--agents`), **Copilot** receives a staged `--plugin-dir` with `.agent.md` files (30,000-char body cap and `<server>/*` MCP tool entries), **Codex** receives per-agent `-c agents.deckhand_<slug>.config_file=…` TOML overlays (with `[features] shell_tool = false` when shell is excluded, never `sandbox_mode`), and **standalone Antigravity** (managed profiles only) receives global non-project-restricted agents via an atomic `deckhand-subagents` plugin symlink (unlinked when zero agents apply; project-scoped agents are omitted because an Antigravity profile is shared across tabs).
-  - **5-harness native discovery, shadowing & reversible adoption:** **Found in harness files** lists the native subagent files: it scans pi (`~/.pi/agent/agents/*.md`), Claude Code (`~/.claude/agents/*.md`, project `.claude/agents/*.md`), Antigravity (`~/.gemini/antigravity/agents/*.md`), Copilot (read-only `$COPILOT_HOME/agents/`, `.github/agents/`, `.copilot/agents/`), and Codex (`~/.codex/agents/*.toml`, `.codex/agents/*.toml`, parsed via built-in TOML parser), flags shadowing (`shadows_deckhand` / `cross_harness_collision`), and offers **Copy into Deckhand…**. Bulk copy can archive originals under `<data dir>/adoption-backups/<id>/` with `kind = "subagent"`; read-only Copilot sources stay in place.
-- **Skills:** see [Skills](#skills) for creation, copying, verification, assignment and backups. Trust changed sibling files individually (`skill_trust_assets`) or together (`skills_trust_all`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (**Found in harness files**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Copy into Deckhand…** and, where writable, **Remove…**. Removing a direct symlink removes only the link. Read-only Copilot, `antigravity/profiles/` and symlinked parent directories are never removable.
+
+These settings apply beyond Atlas. Choose what you want to change:
+
+- **What agents read:** [Settings → Instructions](#instructions) for shared `AGENTS.md` and
+  harness-specific `pi.md`, `CLAUDE.md`, `codex.md`, `agy.md` or `copilot.md`. Check **What pi
+  will receive** for order and duplicates.
+- **Who can do the work:** [Settings → Tool library → Crew](#subagents) for profiles, templates,
+  models and project restrictions. **Reset to default…** snapshots a customized built-in first
+  (`ledger_undo`). Profiles live in `<main folder>/instructions/agents/<slug>.md` or
+  `<project>/.deckhand/agents/<slug>.md`. pi loads project profiles only for trusted projects.
+  Standalone Antigravity shares a managed profile across tabs, so it gets global profiles
+  without project restrictions, not project-only agents.
+- **Which skills are available:** [Settings → Tool library → Skills](#skills). Review changes
+  to sibling files before trusting them individually (`skill_trust_assets`) or together
+  (`skills_trust_all`). [Compare projects](#assign-tools) to check exceptions.
+
+**What can change without approval?** With the **Atlas Skills** safety dial on **Free**, Atlas
+and local pi tabs can make customization changes directly. **Balanced** and **Strict** queue
+`CUSTOMIZATION` proposals in **Atlas › Inbox** for approval on this Mac. Mods, remote hubs and
+paired browsers can't make these changes. Only the local Mac user can run `skill_remove`.
+
+**What can a project agent see?** `skills_inventory` and `skill_list` are scoped to the
+session's project, harness and model. They include drafts and stale entries, not just what
+was loaded. The inventory includes native skills and hides other project names. A request
+for a different `project_id` is refused. Atlas, Home and the native window see the machine-wide
+catalogue. Model-specific skills reach a matching model through prompt-time recall, not by
+export to the harness folder. Recall excludes stale skills and active exports already advertised
+in `<available_skills>`. A pi tab using `antigravity/*` or `antigravity-<name>/*` also sees
+`agy` skills and native Antigravity skills (`via: "agy"`); that doesn't apply to Claude Bridge.
+
+**What happens to originals?** Use **Found in harness files → Copy into Deckhand…** to keep
+native files in place. For bulk copies with archiving, check `<data dir>/adoption-backups/<id>/`.
+Discovery groups links to the same file (`linked_paths`). Archiving with `cleanup_symlinks`
+records verified aliases in `manifest.json` so `adoption_restore` can recreate them. **Remove…**
+on a direct skill symlink removes only the link. Read-only Copilot sources, managed Antigravity
+profiles and files under symlinked parent directories aren't removable here.
+
+For the profile commands, see [PROTOCOL.md](PROTOCOL.md) (`subagent_profiles_get`,
+`subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`,
+`subagent_profile_archive`, `subagent_profile_purge`, `subagent_adopt`, `subagents_adopt_all`).
 
 #### Mods (in Settings)
-Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses → Install rules** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-memory-and-customizations) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
+
+Open **Settings → Safety → Mods** to [review, reload or pause Lua mods](#extensions--mods).
+Only the local Mac can **Approve** or **Enable** a mod, and approval applies to the reviewed
+hash. **Mods may hide rows** is off by default. For harness changes, use
+[Settings → Harnesses → Install rules](#harness-overlays) instead. **Reject…** and **Remove…**
+ask first. See [Atlas customizations](ATLAS.md#6a-memory-and-customizations) and
+[harness overlays](HARNESSES.md#6a-harness-rule-overlays) for safeguards and limits.
 
 #### Ship's Log (Activity & Audit)
 The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
@@ -3588,7 +3589,7 @@ An **Undo** can restore files before reporting an error. Atlas refreshes the Cha
 
 ### Its model
 
-Click **Model** in the Atlas Inspector or choose **Atlas's model…** in the palette. This opens pi's own model selector (Ctrl+L) in Atlas Chat. Your pick stays with Atlas's session. To change the starting model for new sessions, use **Settings → Atlas**.
+Click **Model** in Atlas Chat or choose **Atlas's model…** in the palette. This opens pi's own model selector (Ctrl+L) in Atlas Chat. Your pick stays with Atlas's session. To change the starting model for new sessions, use **Settings → Atlas**.
 
 The `agent_model` setting ("provider/id", optionally ":thinking") is the model Atlas starts a
 new session with; when it changes, Atlas uses it from its next start.
@@ -3600,7 +3601,7 @@ new session with; when it changes, Atlas uses it from its next start.
   (`<main folder>/atlas/ATLAS.md`) once the main folder is set (Deckhand copies the data dir's
   `atlas/ATLAS.md` there the first time, never over a file, and keeps the old one as a
   fallback); without a main folder, the data dir's copy is used and Atlas says so in a
-  line with **Set up Deckhand…**. Edit it in Settings › Atlas & jobs, or with the palette's "Atlas: edit prompt". Save, then
+  line with **Set up Deckhand…**. Edit it in Settings › Atlas, or with the palette's "Atlas: edit prompt". Save, then
   click **Reload** in the [hot-reload bar](#hot-reload) ("Atlas's prompt changed").
 - Your global **APPEND_SYSTEM.md** (pi's folder) is still added for Atlas, before ATLAS.md, as
   pi would.
@@ -3677,11 +3678,11 @@ and says so.
 
 ### The Jobs tab
 
-Use **Jobs** in a project or **All jobs** in the Bridge (palette: "Show jobs"). Job notes
+Use **Jobs** in a project (palette: **Show jobs**) or **All jobs** in the Bridge. Job notes
 live in `<main folder>/jobs/`. Choose **New job…** to open the [job sheet](#the-job-sheet).
 **Pause all jobs** / **Resume all jobs** affects the named host, including jobs outside your
-current filters. Other machines are unaffected. Hover over a shortened host name in the Jobs
-header to see the full name. See **Settings › Job defaults** for limits.
+current filters. Other machines are unaffected. On the desktop All jobs page, this control sits
+below the list. Hover over a shortened host name to see it in full. See **Settings › Job defaults** for limits.
 
 **Other machines' jobs** run on their own machine, on its schedule, even while this Mac sleeps.
 They are listed after this Mac's, under each machine's name (greyed while it is not online, with its
@@ -3694,19 +3695,22 @@ While Machines over SSH is on, this Mac's own jobs sit under a header of the sam
 Mac's name, *this Mac*, and their count. Click a machine's header (this Mac's too) to fold its jobs, as a
 group folds.
 
-Jobs are grouped by **who they belong to**: each of your projects that has jobs (by name), then
-**Atlas**, **Chats** and **Other**. A group's row shows its name and how many jobs it has (a dot
-while one has an unread run). Click its chevron to fold it; click the row to go to the project
-(its sessions in the Sessions tab), to Atlas or to Chats; on Other it folds. Hover it
-for **+**: a new job for that group. Folding lasts until Deckhand quits.
+On desktop, **All jobs** keeps the Bridge on the left. The next column lists jobs by machine
+and owner. Search by job, owner, host or folder, use **Running**, **Attention** or **Paused**,
+or choose **Filter by owner** beside the search box. **Attention** includes broken notes,
+failed runs and jobs waiting for you. Select a local job to see its **Definition**, **Runs**
+and **Note** in the main area. On the Mac, **Edit** makes that same panel editable. **New job**
+uses the same space. The prompt and steps sit beside the schedule, workspace and run settings;
+on narrower windows the settings follow the steps. **Save** and **Cancel** stay at the bottom.
+Editing loads the complete saved definition, never the shortened list preview. **Note** has the enable, reassign
+and delete controls. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
 sheet lists is reassigned too, and Atlas needs no main folder here; where it runs (`folder:`), its
 id and its run history (each run's folder) stay as they were. **Jobs** in a workspace starts
-with that workspace. **All jobs** in the Bridge opens a separate page grouped by machine and
-owner. Select a job for its **Overview**, **Runs** and **Note** in the Inspector. **Note**
-includes editing, enablement, reassignment and deletion. The back arrow returns to the desk.
+with that workspace. The owner choices use the same project list as **Projects** on this Mac.
+Search or page through longer lists. Missing folders are never offered; their saved jobs remain.
 
 A job belongs to:
 
@@ -3731,12 +3735,14 @@ Use **Open last report** to read the report. **Clear filters** returns to all jo
 ### The job sheet
 
 On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
-choose **Edit job…** in its row or details. In a paired desktop browser, create a single-prompt
+choose **Edit** in All jobs or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
 complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
 
-- **Name** and **Steps** come first, then the schedule.
+- Enter a **Name** and describe the task under **Steps**. The default **Manual** schedule
+  runs only when you choose **Run now**. Choose **Create**, or **Save** for an existing job.
+  **Cancel** asks before discarding edits. If the note changed on disk, the form keeps your draft.
 - **Belongs to** (a project, Atlas, Chats or Standalone); **Runs in** (the run folder,
   which defaults to the owner's folder). Select an owner before overriding the folder for a new
   job. Changing an existing job's owner leaves its run folder alone.
@@ -3747,7 +3753,8 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
   and choose **Use custom**. Then choose **Thinking**.
   Leave it blank for pi's default.
 - **Access** (read or full) and **Notify** (always, attention or never).
-- **Advanced**: Enabled (when editing; a new job is always enabled), active hours, max cost,
+- **Enabled** is beside **Job definition** when editing in All jobs and under **Advanced** in the project form. New jobs start enabled.
+- **Advanced**: active hours, max cost,
   timeout, max turns, touches (comma-separated paths; quote a path that holds a comma,
   as in `"src/a,b", docs/`), worktree, and the scripts' and handoff's settings:
   - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**
@@ -4169,7 +4176,9 @@ Deckhand connection") and write nothing.
 
 ## Notifications
 
-The bell (right-click **New…** on The Bridge and choose **Notifications**) collects what happened in sessions you were **not looking at**:
+Click the **bell** in the Bridge header or choose **Bridge actions → Notifications** to see
+what happened while you were looking elsewhere. To see what still needs a response, use
+[Needs you](#what-needs-you-everywhere) instead.
 
 | Entry | When |
 |---|---|
@@ -4181,7 +4190,7 @@ The bell (right-click **New…** on The Bridge and choose **Notifications**) col
 | Another machine's | its own bell's entries, and its jobs that need you, named with the machine (a job: *machine · project · job*) ([Machines over SSH](#projects-sessions-and-chats)) |
 
 - The bell shows the unread count. Open it for the newest entries first. Choose an entry
-  in the bell or Inspector to mark it read and jump to its tab or session. An entry with no
+  in the bell to mark it read and jump to its tab or session. An entry with no
   destination can be marked read in place. Reading a notification never answers a question.
 - Open **Notification actions** (the **…** button) for **Mark all read** and **Clear notifications**.
 - Looking at a session marks its entries read. Entries from the same session within 10 seconds
@@ -4235,13 +4244,26 @@ The bell (right-click **New…** on The Bridge and choose **Notifications**) col
 
 ### The palette (⌘K)
 
-Press ⌘K or select **Quick switch** (the magnifying glass on The Bridge, also on phone).
-The quick actions include **New…**. Search for any of its five commands individually.
-Type a few letters of an action, tab, session, project or file. They need only appear in order: `nsess` finds **New
-session**. Add a second word to narrow the results, for example a tab name and its session.
+**Quick switch** is the command palette. Press **⌘K**, click the magnifying glass in the
+Bridge, or use **Bridge actions → Search**. On a phone, expand the Bridge to find **Search**.
+
+- **Return to work:** search for a conversation. Check its project and machine, then choose
+  **Open** for an open session or **Resume** for a saved one. The icon identifies the harness
+  when known; a folder marks other project sessions and a speech bubble marks chats.
+- **Start something:** choose **New…** or search for one of its five commands directly.
+- **Find a file:** press **⌘P** to skip unrelated commands and conversations.
+
+Type a few letters in order: `nsess` finds **New session**. Add a second word to narrow the results, for example a tab name and its session.
 Stronger matches come first. Up to eight recent choices break ties and appear first on reopening,
 followed by recently viewed sessions and chats, then saved conversations, newest first. Results
 appear immediately; history from the local index can arrive while you type.
+
+Quick switch skips saved Claude copies made by Pi’s Claude Bridge when it recognizes the
+Bridge ID or an older synthetic import. Older copies can appear briefly while Deckhand
+checks their origin in the background. Open sessions, pinned sessions and conversations
+started in Deckhand still appear. An SDK launch alone isn’t enough to hide a session.
+This affects only Quick switch, not Projects, transcripts or the memory index.
+
 Use ↑/↓ or Tab to move (J/K also work on list rows, not while typing), Enter to run, ⌘1–⌘9 for a numbered row and Esc to close. Grey rows
 aren't available right now. Actions use the same confirmations as their buttons. Settings files
 are checked when opened, not when searching; a missing or disallowed file shows a message.
@@ -4260,7 +4282,7 @@ palette (for example, **Default Codex flags…**) and open **Launch options** on
 **Add a machine** and **Machines settings** jump to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
 
-On desktop web, use the magnifying glass in The Bridge or ⌘K (Ctrl+K off the Mac).
+On desktop web outside macOS, use **Ctrl+K**.
 Outside the palette, ⌘1–⌘9 switch tabs, ⌥⌘1–⌥⌘6 jump to listed sessions and ⌥⌘A / ⌥⇧⌘A
 visit the next or previous session needing you. With the Bridge hidden or collapsed, the numbered
 session shortcuts still use the normal open-session order, even in Files. Off the Mac, use Ctrl
@@ -4426,7 +4448,7 @@ A brief disconnect (under 60 seconds) keeps your forms and drafts if no other br
 takes over. Unpairing removes the device’s view and drafts.
 
 A browser draws the same Lua interface as the window ([The window](#the-window)), composed by the
-core: The Bridge and the session list, the work column (Sessions · IDE · Jobs · Tools), the
+core: the Bridge and the session list, the work column (Session · IDE · Jobs · Tools · Settings), the
 Inspector with Crew, Atlas's Control Center with its Ship's Log, Settings, Dry Docks and the
 dialogs. Your own Lua components and approved mods' show there too.
 
@@ -4464,7 +4486,7 @@ What the browser draws itself:
   **Colours off** on its own means highlighting was unavailable, for example because parsing
   took too long.
   Browser, app and image tabs show at the Mac.
-- **Worktrees** lets you open a checkout in Files or start a **New session** there.
+- **Worktrees** lets you open a checkout in Files or start a **New session here** from **Actions**.
   In **Changes**, select another checkout to review it without switching the Files tree.
   **Open** lets you edit and save a file there on the web or phone, too. The checkout must
   be a verified worktree listed by Git for that project. Files still uses its own selected folder.
@@ -4474,8 +4496,8 @@ What the browser draws itself:
   `folder_id`), without showing the host path. **Open in IDE…** opens local projects in the
   browser too. Recent folders show names only. **Choose folder…**, opening standalone folders,
   **Reveal in Finder** and adding a folder already open in the IDE stay at the Mac.
-- **Session info**, **Copy session info**, **Send to Atlas** and **Copy path** work from
-  the row menu. Copy in the browser’s dialog to put text on that device’s clipboard.
+- The open session's row menu offers **Copy path** and **Session info**. Open **Session info**
+  for **Copy session info** and **Send to Atlas**. Copy in the browser’s dialog to put text on that device’s clipboard.
   **Copy path** and **Copy session info** include the full folder or transcript path.
   **Send to Atlas** pastes the same text into Atlas without sending the message. If the
   paste fails, the browser gets that text to copy instead.
@@ -4500,7 +4522,7 @@ What the browser draws itself:
   but not notes in recall.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
-  The Inspector's proposal count opens Atlas; reviewing proposals still needs the Mac.
+  Check **Inbox** in Atlas for the proposal count. Reviewing proposals still needs the Mac.
 - **What only this Mac's user may do** (approving or dismissing Inbox cards,
   Undo since, approving a mod, the settings marked *Only you, at this Mac*) shows disabled with
   *at your Mac*. The rest (answering questions and permission prompts,
@@ -4518,11 +4540,10 @@ default size, instead of zooming the page. Every other key goes to the terminal 
 
 ### On a phone
 
-At 760 pixels wide or less, or in short touch-screen landscape, the page is the phone's: the same interface in its compact form (Phone
-Study 03): The Bridge as one row, the session list full width (or the Deck), then a session one
-tab at a time. Opening Deckhand on a phone without an explicit link (`#s/…`, `#deck`)
-lands directly on the **Deck** once initial state arrives whenever any session needs your
-attention (and stays where you navigate afterwards without hijacking you back).
+At 760 pixels wide or less, or in short touch-screen landscape, the Bridge fits on one row.
+The session list or Deck fills the screen. Open a session to see one tab at a time.
+If a session needs you, opening Deckhand takes you to the **Deck** unless you followed an
+explicit link (`#s/…`, `#deck`). After that, new alerts leave you where you are.
 On **Needs you** Deck cards, structured confirmations (**Confirm** / **Cancel**) and tab bar
 actions (such as held messages' **Send now** / **Drop**) act inline without leaving the Deck, open
 action items show a preview with **Answer** to open the session and its Panels sheet, and waiting
@@ -4530,18 +4551,17 @@ terminal prompts offer **Reply** / **Open** to jump straight into that tab witho
 keystrokes from the Deck. Inside a session, when another session or tab needs attention, a
 **Next** pill in the header (or a horizontal swipe across the session header bar) jumps straight
 to the next or previous waiting target in Deck attention order.
-A session also has a pull-up
-**Inspector** above the composer: collapsed it shows only a dot for an unread update and the Crew
-count; tap or pull it up to **Peek**, again (or **Expand**) for the Crew, background shells and mod
-panels. It never opens by itself and never takes the keyboard from the terminal. A reply to a
-Crew member is that worker's own draft (kept per session and device, never in the terminal's
-composer). **Crew** counts working and waiting members separately. A question alone doesn't
-mean work has stopped, and **Draft** appears beside the task, not in place of activity.
-**Close tab…** removes the selected worker tab and ends its process after confirmation. This
-isn't a command to stop an individual task. Pause is available only when the worker offers it.
+
+Pull up the **Inspector** above the composer to **Peek**. Pull again or tap **Expand** for
+[Crew](#monitor-crew), background shells, mod panels and **Context** (harness, model and
+project tools). The collapsed bar shows an unread dot and Crew count. It never opens itself
+or takes the keyboard. Use a worker's **…** for details and any available stop controls.
+Send instructions through the parent session, not the worker card.
+
 Under **Background shells**, use **Open shell** to see output in the terminal when it isn't
 available in the Inspector. While another device has the view, the **View here** / **Take Back** banner shows and
 nothing is sent from the Inspector until you tap it; a reconnect alone never takes the view back.
+
 **Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
 **Chat** tab) open with a persistent, auto-growing multi-line **message composer** docked under the
 terminal with autocorrect, autocapitalize, spellcheck and dictation enabled. Inside the composer,
@@ -4570,14 +4590,14 @@ sends there; while scrolled back, a floating **↓ Newest** button jumps back to
 two fingers on a terminal to adjust its text size (saved in this browser, as **Text smaller** / **Text larger**
 in the session menu). A tab whose program exited shows **Restart** (an agent's) and **Close** (any but
 pi's), as at the Mac. When the session's agents publish panels (pi's, or a Claude tab's Todos,
-Subagents and Background) or open action items, the panels button in the session's bar shows how
+Crew and Background shells) or open action items, the panels button in the session's bar shows how
 many and opens them in a sheet, kept up to date; folding one there doesn't fold it at the Mac.
 **Atlas** opens full screen with its sections as a strip of short names (**Chat**, **Inbox**,
 **Memory**, **Log** for the Ship's Log);
 its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
 phone's own: opening or closing it never switches to or leaves Atlas at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the
-Mac or taking the Mac's keyboard. The filter box and its chips (Running,
+Mac or taking the Mac's keyboard. The filter box and its chips (Working,
 Waiting, Pinned) are the phone's own: they never change the Mac's left column, nor another
 browser's.
 
@@ -4630,7 +4650,8 @@ available":
 - **Restart to update**: replaces Deckhand and restarts the window. Your sessions **carry on
   through the update**: the new window installs its Deckhand Core, and the running one hands your
   sessions over to it, each screen exactly as it was (a pi turn keeps running). Browser pages
-  reload and app tabs restart. A job run gets up to two minutes to finish, then stops ("stopped
+  reload. Reopen apps from **+ → App tab…** or use **Restart** on a retained tab.
+  A job run gets up to two minutes to finish, then stops ("stopped
   (update)"). Deckhand asks first only when something would stop (an app tab, a job, unsaved
   files). Kept Claude tabs keep the plugin they started with until you restart them; the plugin
   bar offers it ([Claude tabs](#claude-tabs-claude-code-settings-and-updates)). Kept pi tabs
@@ -4674,14 +4695,14 @@ is a new app to macOS after every rebuild. Who may control your sessions:
 
 **Release builds have no test or development switches**: no test mode, no `DECKHAND_*`
 overrides of where data and sockets live, and no token printed at start. To drive Deckhand from a
-terminal, take a token with **Copy a control token** (Settings › Deckhand, or the palette): it puts `export
+terminal, take a token with **Copy a control token** (Settings › Safety, or the palette): it puts `export
 DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard (only at this Mac's own window: never another machine's nor a browser's) for `deckhand --ctl`, `deckhand api`
 (`deckhand api list`, `deckhand api describe <command>`, `deckhand api call <command> ...`, backed
 by the `list_commands` and `describe` queries), or `deckhand do <file.lua>` (sandboxed Lua 5.4
 scripts running as a capability-bounded `mod` caller with `deck.call`, `deck.args`, and `deck.log`),
 which starts Deckhand Core if it isn't running.
 
-**Settings › Updates** (the **Updates & Mods / Safety Dial** section) shows the version and where
+**Settings › Appearance › Updates** shows the version and where
 the update stands (**Up to date**, **Checking…**, **Update available**, **Downloading…**, **Ready
 to install** or **Update failed** with its reason), with **Check for updates** and, as they
 apply, **Download update**, **Later**, **Skip this version** and **Restart to update**.
@@ -4691,7 +4712,7 @@ read-only copy (App Translocation: move `Deckhand.app` to Applications with Find
 from there). A development build (`build/Deckhand.app`) does not check for updates.
 
 **Check for Updates…** is in the Deckhand menu and the palette; it checks now, whatever the
-setting. **Check for updates automatically** (Settings › Deckhand, or the palette) turns the daily check
+setting. **Check for updates automatically** (Settings › Appearance › Updates, or the palette) turns the daily check
 off. Your choices (the setting, the skipped version, the last check's time) are in
 `<data dir>/update.json`.
 
@@ -4783,20 +4804,20 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
 |---|---|
 | `sessions/` | session notes (`sessions/…` in the notes root) |
 | `jobs/` | Atlas's job notes (see [Jobs](#jobs)) |
-| `memory/` | memory notes (for Atlas's shared memory, coming) |
+| `memory/` | shared [agent memory](#atlas--jobs) notes |
 | `atlas/` | Atlas's prompt `ATLAS.md` and `HEARTBEAT.md` |
 | `chats/` | where chats run, with their `AGENTS.md` (chat instructions) |
 
 - Setting the main folder makes the missing subfolders, empty. Nothing else in it is touched,
   and Deckhand **never moves files**: when you pick another main folder, the old one stays where
-  it is and Settings › Folders shows it as **Old main folder** with **Reveal** (in Finder).
-- **Each subfolder can live elsewhere.** Settings › **Folders** lists the main folder and
+  it is and Settings › Sessions & files › Folders shows it as **Old main folder** with **Reveal** (in Finder).
+- **Each subfolder can live elsewhere.** Settings › Sessions & files › **Folders** lists the main folder and
   each subfolder with its path and whether it is the **default** (inside the main folder) or
   **custom**. Each row has **Change…** (a folder picker), **Reset** (the circular arrow: back to
   the default) and **Reveal in Finder** (the folder icon). The main folder's row has
   **Change…** (palette: "Main folder…"), or **Set up…** while none is set. A sessions folder
   must be named `sessions` (session notes go to `sessions/` inside the notes root). A separate
-  chats folder is common: the chats row is the same as **Chats folder…** in Settings › Sessions & chats.
+  chats folder is common: the chats row is the same as **Chats folder…** in Settings › Sessions & files.
 - **The notes root.** Every pi, Claude Code, Codex, Antigravity and Copilot tab and every job run
   gets `PI_KIT_NOTES_DIR` set to the **sessions folder's parent**: the main folder unless you
   moved `sessions/`, then the folder that holds your `sessions/`; with no main folder, none. A
@@ -4810,7 +4831,7 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
   file and never beside an `AGENTS.override.md` or `CLAUDE.md` there (pi would read those
   instead). It never writes one when the chats folder is your home folder, `/`, or a folder
   that holds a project or a job's folder: pi applies `AGENTS.md` to every folder below it, so
-  those pi tabs would be told they are not coding agents. Settings › Sessions & chats › **Chat
+  those pi tabs would be told they are not coding agents. Settings › Sessions & files › **Chat
   instructions** still offers **Create** there if you want it. When an update ships a newer starter, Deckhand replaces yours only if you never
   edited it (keeping `AGENTS.md.bak-<date>`).
 
@@ -4898,6 +4919,33 @@ whose program exited before it reported its conversation id is not saved. Start 
 **A Linux machine's core runs outside its unit.** A `systemctl --user stop` or `restart` of
 `deckhand-core` in the middle of an update can leave the new core running outside the unit until
 it is stopped once. No sessions are lost.
+
+### Diagnose a slow window
+
+Repeat the slow action, then allow about ten seconds for the next performance summary.
+Run `deckhand diagnostics` in Terminal. If the command isn't on your path, use:
+
+```sh
+/Applications/Deckhand.app/Contents/MacOS/deckhand-cli diagnostics
+```
+
+The report works even when the core is offline. It reads `run/diagnostics.log` and its previous
+copy (`.1`) on this Mac. **No local diagnostics yet** means no usable entries were found.
+Open Deckhand, reproduce the delay and try again.
+
+Start with the slowest operation. Rows are ranked by worst elapsed time. Errors and warnings
+are grouped by category, component and source where known.
+
+`InputToCommit` measures a key or click requesting a redraw until the next GPU submission, not
+physical display time. `Frame` includes `ViewSync` (including `ControlPlane` and `Compose`),
+`Layout` and `Paint`; don’t add overlapping rows. CPU time is for the window thread. RSS and
+bundled Lua memory are observed sizes; `+RSS` and `+Lua` are the largest observed increases
+across a call, not all allocations. Performance totals flush about every ten seconds and on normal
+quit. Issues such as a Lua memory refusal or a lost core link log immediately. The two private
+files are capped at 1 MiB each. Diagnostics never send data off the Mac or record prompts,
+command arguments, document contents or raw error messages.
+
+### Find logs and recover the window
 
 **Where are the logs?** `commands.log` in the data dir (every command and its result), and
 `run/core.log` and `run/holder.log` (what Deckhand Core and the session holder print).
@@ -5001,11 +5049,11 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Menu item | Shortcut | Notes |
 |---|---|---|
 | Toggle left column | ⌘B | |
-| Sessions |  | the left column's Sessions tab |
-| Attention view | ⌥⌘. | the Sessions tab as one list across every machine, by what needs you, or back to the tree ([The Attention view](#what-needs-you-everywhere)) |
+| Sessions |  | the Session work area |
+| Attention view | ⌥⌘. | group open sessions across machines by what needs you, or return to All ([The Attention view](#what-needs-you-everywhere)) |
 | Deck view | ⇧⌘\ | the centre as a grid of cards, one per open session on every machine, or back to the session ([The Deck view](#what-needs-you-everywhere)) |
 | Files, Settings | ⇧⌘E (Files) | Files: the work column's IDE mode, the Files tab (⇧⌘E again: back to Sessions); Settings: the Settings dialog (⌘, is Deckhand › Settings…) |
-| Jobs |  | the left column's Jobs tab (Atlas's jobs) |
+| Jobs |  | the project's Jobs mode |
 | Fleet |  | every agent and subagent running, across sessions and machines |
 | Show changes |  | the Changes tab of the session's checkout |
 | Toggle right panels | ⌥⌘B | the right column |
@@ -5154,7 +5202,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Atlas's model… |  | pi's model selector in Atlas |
 | Atlas: edit prompt |  | open ATLAS.md |
 | Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Activity & Audit |  | switch to Atlas and open that pinned tab |
-| Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs |  | open Settings → Tool library → Crew, Settings → Safety → Mods, or the left sidebar's Jobs tab (where these moved) |
+| Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs |  | open Settings → Tool library → Crew, Settings → Safety → Mods, or All jobs |
 | Toggle Atlas | ⌘J | switch to Atlas or back to your previous session |
 | Atlas's notifications |  | Atlas's macOS notifications on/off |
 | Notifications |  | open the bell |
@@ -5184,7 +5232,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Recent session, Least recent session | `` ⌥⌘` ``, `` ⌥⇧⌘` `` | |
 | Go to open session 1–6 | ⌥⌘1–⌥⌘6 | |
 | Mark as unread, Mark all sessions as read | ⇧⌘U, ⌥⇧⌘U | |
-| Toggle Attention view | ⌥⌘. | the Sessions tab by what needs you, or by project |
+| Toggle Attention view | ⌥⌘. | switch between Needs you and All in the Bridge |
 | Toggle Deck view | ⇧⌘\ | the centre as a grid of every open session, or back |
 | Split pane right, Split pane down | ⌘D, ⇧⌘D | |
 | Close pane (its tabs stay) | ⇧⌘W | |
@@ -5210,14 +5258,14 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Reduce motion |  | |
 | Dim inactive panes |  | on or off |
 | Rescan sessions |  | look for projects and sessions again (pi's session store, Claude Code's transcripts, Codex's rollouts) |
-| Refresh usage |  | read every coding-agent account's plan limits now, for the USAGE section (Codex's own app-server, Claude Code's background check, one account at a time), folded or not; yours only ([Usage](#usage)) |
-| Usage |  | open the full Usage page in the centre (plan limits, per-model windows, and Today / 7d / 30d token and cost totals across all pi and Antigravity providers) ([Usage](#usage)) |
-| Show Claude usage (wraps your status line) |  | on or off: new Claude tabs report their plan numbers to the USAGE section through Deckhand's status line, which runs yours ([Usage](#usage)) |
-| Check Claude usage in the background (starts claude briefly) |  | on or off: the USAGE section's Claude Code rows are also read by a headless `claude` every 5 minutes while shown ([Usage](#usage)) |
+| Refresh usage |  | refresh plan limits and local totals even with the dashboard closed; yours only ([Usage](#usage)) |
+| Usage |  | open the Usage dashboard (plan limits, per-model windows, and Today / 7d / 30d token and cost totals across all pi and Antigravity providers) ([Usage](#usage)) |
+| Show Claude usage (wraps your status line) |  | on or off: new Claude tabs report their plan numbers to the dashboard through Deckhand's status line, which runs yours ([Usage](#usage)) |
+| Check Claude usage in the background (starts claude briefly) |  | on or off: a headless `claude` checks accounts without recent tab reports every 5 minutes while the dashboard is visible ([Usage](#usage)) |
 | Refresh shell environment |  | ask your login shell for its environment again (started from the Dock or Finder); new tabs use it, open tabs keep theirs |
 | Tidy project list |  | on or off: see [A tidy project list](#a-tidy-project-list) |
-| Keep sessions running when Deckhand quits |  | on by default: on or off (Settings › Sessions & chats) |
-| Run sessions in a background core |  | on by default: on or off (Settings › Sessions & chats) |
+| Keep sessions running when Deckhand quits |  | on by default: on or off (Settings › Sessions & files) |
+| Run sessions in a background core |  | on by default: on or off (Settings › Sessions & files) |
 | Machines over SSH |  | on by default: on or off; see [Settings › Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
@@ -5257,7 +5305,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Toggle soft wrap |  | |
 | Diff with HEAD |  | |
 | Files | ⇧⌘E | the Files tab |
-| Sessions and projects |  | the Sessions tab |
+| Sessions and projects |  | return to Session mode |
 | Project tools, Project settings |  | the current project’s tools or session defaults and tools |
 | Tool library |  | View → Tool library opens shared definitions and project assignments |
 | Fleet |  | every agent and subagent running |
@@ -5267,7 +5315,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Reveal active file in Files |  | open Files at the current editor’s file |
 | Reveal in Finder |  | the Files tab's project folder, or the editor's file |
 | Refresh settings files |  | read the settings files again and open the Settings page |
-| Show jobs |  | the Jobs tab |
+| Show jobs |  | jobs for this project; use All jobs in the Bridge for other projects |
 | New job |  | the job sheet: a form that writes a job note |
 | Answer open action item | | open the current agent’s first open question |
 | Atlas Inbox: turn on selected | A | approve the card opened with **Review change** |
@@ -5330,7 +5378,9 @@ component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) o
 (`deck.ui.replace`), and add themes. A mod's components live in `<data_dir>/mods/<id>/ui/`.
 **Edit UI** lists every component, who provides it and its status (Bundled, Modified, Added,
 Conflict, Error). Filter by component or provider, then expand the component name for
-**Open source**, **Edit copy** (when available) and restore actions. **Reload UI** reloads all components. When two mods replace the same component,
+**Open source**, **Edit copy** (when available) and restore actions. The bundled UI’s Lua memory
+budget grows on demand for large workspaces, from 32 MiB up to 256 MiB. User components and mods
+keep their separate fixed limits. **Reload UI** reloads all components. When two mods replace the same component,
 neither applies until you pick one in its **Conflict Chooser** (or **Restore default**). A file
 with an error, or written for another UI API revision, is left out with its exact error, file and
 line, the stock component stands in, and the file itself is never changed. From a browser, the
@@ -5339,14 +5389,4 @@ actions on this Mac's files are off ("At your Mac"). The reference is
 
 ## Coming soon
 
-Planned; this guide covers each once it ships:
-
-- Dragging Explorer rows out to other apps.
-
-- **Jobs after Stop All Sessions and across a restart of the Mac** (Deckhand Core started at
-  login), heartbeat jobs, and Atlas's shared memory (design:
-  [ATLAS.md](ATLAS.md)). Jobs already run while the window is closed.
-- **Several windows** on one Deckhand Core ([ROADMAP.md](ROADMAP.md)).
-- **Merging** from the Changes tab.
-- **Continue this conversation on another machine** for Claude Code and Codex sessions (pi's
-  works today; [#115](https://github.com/McFalljb/deckhand/issues/115)).
+See the [roadmap](ROADMAP.md) for planned work. This guide describes features available now.

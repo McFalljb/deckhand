@@ -159,6 +159,10 @@
 ---@field icon_button fun(props: table): UiNode
 ---@field key_value fun(props: table): UiNode
 ---@field list_row fun(props: table): UiNode
+---@field local_projects fun(view: table): table[]
+---@field project_choices fun(props: table): UiNode
+---@field project_listed fun(project: table, show_hidden?: boolean): boolean
+---@field project_name fun(project: table): string
 ---@field menu fun(props: table): UiNode
 ---@field menu_item fun(props: table): UiNode
 ---@field section fun(props: table): UiNode
@@ -323,7 +327,7 @@ return {
 	view_kinds = {"tab", "doc"},
 	trusts = {"bundled", "user", "mod"},
 	-- ui.* beside the node constructors (node_kinds minus "slot": ui.slot is its own)
-	kit = {"banner", "button", "card", "dialog", "dialog_header", "feedback", "field", "icon_button", "key_value", "list_row", "menu", "menu_item", "section", "session_icon", "status", "status_icon", "title", "toolbar"},
+	kit = {"banner", "button", "card", "dialog", "dialog_header", "feedback", "field", "icon_button", "key_value", "list_row", "local_projects", "menu", "menu_item", "project_choices", "project_listed", "project_name", "section", "session_icon", "status", "status_icon", "title", "toolbar"},
 	ui_functions = {"slot", "use", "component", "intent"},
 	deck_functions = {"log", "act", "exec"},
 	deck_ui = {"extend", "replace", "layout", "theme", "command", "keybinding", "inspect", "restore", "choose"},

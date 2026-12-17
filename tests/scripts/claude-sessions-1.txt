@@ -98,7 +98,6 @@ wait 200
 # its info (Deckhand's record)
 rclicknode group:*/row:*/session:$open0
 eventually
-assert_node row_menu Peek|Focus|Pin|New Claude tab here|Rename…|Session info|Reveal in Finder|Copy path|Copy session info|Send to Atlas|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
 clicknode row_menu/copy_path
 eventually
 assert_clipboard /.claude/projects/-fake/5e551011-1111-4222-8333-444455556666.jsonl
@@ -109,7 +108,9 @@ eventually
 assert_revealed /.claude/projects/-fake/5e551011-1111-4222-8333-444455556666.jsonl
 rclicknode group:*/row:*/session:$open0
 eventually
-clicknode row_menu/copy_info
+clicknode row_menu/info
+eventually
+clicknode session_info/actions/copy_info
 eventually
 assert_clipboard ```claude-session
 assert_clipboard model: claude-sonnet-5

@@ -631,6 +631,32 @@ skill_scope_fail_closed_and_rewrite_laws :: proc(t: ^testing.T) {
 	sk_check_snapshot(t)
 }
 
+// The caller may retain its arena for the entire UI refresh interval. Small skill
+// files must not leave a full set of validation scratch buffers per file there.
+@(test)
+skill_snapshot_scan_space :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := sk_env_begin(t, "scan-space")
+	N :: 8
+	for i in 0..<N {
+		path := fmt.tprintf("%s/skills/example-%d/SKILL.md", env.notes, i)
+		body := fmt.tprintf("---\nname: example-%d\ndescription: Check the current directory\n---\n\n%s\n", i, SK_GOOD_BODY)
+		testing.expect(t, tk_write(path, body))
+	}
+	skills_snapshot_reset_for_test()
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	recs, err := skills_list_records()
+	used := scratch.total_used
+	fmt.printfln("PERF cold scan of %d skills: %d bytes", N, used)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, len(recs), N)
+	for r in recs do testing.expect_value(t, r.problem, "")
+	testing.expectf(t, used < 1024 * 1024, "cold scan of %d small skills retained %d bytes", N, used)
+}
+
 @(test)
 skill_snapshot_cache_freshness_and_arena_safety :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)

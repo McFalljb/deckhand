@@ -1,35 +1,63 @@
-# Harnesses: what Deckhand ships, what it needs, what is optional
+# Harnesses: setup, accounts and integrations
 
-Deckhand runs three agent harnesses: **pi**, **Claude Code** and **Codex**. For each it brings its
-own integration and passes it per run, so the user installs only the harness and Deckhand itself
-writes nothing into the harness's config (setup's **Install** runs the harness's own installer, §7). This document covers what each integration does, how it is
-loaded, how it steps back when the user has something of their own, and how setup checks and
-installs the harnesses. The Claude and Codex tabs themselves: [CLAUDE-TABS.md](CLAUDE-TABS.md),
-[CODEX.md](CODEX.md).
+A harness is the command-line agent that runs in a tab. Open **Settings → Harnesses**
+to check what’s installed, then choose a harness. Install only the ones you use. You’ll
+need **pi** for [Atlas and agent jobs](ATLAS.md), even if you usually work in another tab.
 
-| | pi | Claude Code | Codex |
-|---|---|---|---|
-| Deckhand's part | `integrations/pi`: extensions, bundled subagents/skills/prompts/rules, Atlas's skill (§3) | `integrations/claude-code`: a plugin (hooks, the `deckhand` command, a skill, bundled subagents) (§5) | none on disk: hooks and an MCP server, both the bundled CLI (§5a) |
-| Loaded with | `-e <dir>` per extension | `--plugin-dir <dir>` | `-c hooks.…`, `-c hooks.state=…`, `-c mcp_servers.deckhand=…` |
-| Minimum | 1.4.0 (`PI_MIN_VERSION`) | 2.1.295 (`CLAUDE_MIN_VERSION`) | 0.163.0 (`CODEX_MIN_VERSION`) |
-| Older than that | starts without the integration; a bar with the update command | starts; status from the hooks only; a bar saying how to update | from 0.157.0 (`--no-daemon`): starts plain (no hooks, MCP server or token; nothing typed into it); a bar saying how to update. Older: not started; the tab says how to update |
-| Version read from | its `package.json`, never run | where `claude` links, never run | its install's files; else `codex --version` under a throwaway `CODEX_HOME` |
-| Accounts | — | config folders ([CLAUDE-TABS.md §1b](CLAUDE-TABS.md#1b-accounts)) | Codex homes ([CODEX.md §6a](CODEX.md#6a-accounts)) |
-| On another machine | yes | yes | when that machine's core starts Codex tabs (§6) |
-| Continue this conversation on <machine> | yes, pi 1.4.0 or later there | not yet ([#115](https://github.com/McFalljb/deckhand/issues/115)) | not yet (#115) |
+| Choose | Integration minimum | Where to sign in |
+|---|---|---|
+| [pi](#3-the-pi-integration) | 1.4.0 | `/login` in a pi tab. For [Antigravity through pi](#3a-antigravity-in-pi-tabs-preview), use `/antigravity`. |
+| [Claude Code](CLAUDE-TABS.md) | 2.1.295 | Select a Claude config folder, then **Sign in…**. [Accounts](CLAUDE-TABS.md#1b-accounts) |
+| [Codex](CODEX.md) | 0.163.0 | Select a Codex home, then **Sign in…**. [Accounts](CODEX.md#6a-accounts) |
+| [Antigravity](GUIDE.md#antigravity-tabs) | agy 1.5.1; 1.5.25 recommended | Choose a profile and follow **Sign in…**. [Profile and Keychain rules](#profiles-and-sign-in) |
+| [Copilot](GUIDE.md#copilot-tabs) | 1.0.119 | Sign in inside the Copilot tab. |
 
-Contents: 1. [Origin](#1-origin-pi-kit) ·
-2. [pi: loading from a path](#2-pi-loading-from-a-path) ·
-3. [The pi integration](#3-the-pi-integration) ·
-3a. [Antigravity in pi tabs](#3a-antigravity-in-pi-tabs-preview) ·
-4. [Overlap: how Deckhand steps back](#4-overlap-how-deckhand-steps-back) ·
-5. [Claude Code](#5-claude-code---plugin-dir) ·
-5a. [Codex](#5a-codex-hooks-per-run) ·
-6. [The harness manifest](#6-the-harness-manifest) ·
-6a. [Harness-rule overlays](#6a-harness-rule-overlays) ·
-6b. [Cross-harness Atlas integration](#6b-cross-harness-atlas-integration) ·
-7. [Install and update](#7-install-and-update) ·
-9. [Not verified](#9-not-verified-without-a-real-pi)
+### Set up a tab
+
+1. **Check the installer.** Review the command before choosing **Install** or **Update**.
+   If Deckhand offers **Copy** instead, run it yourself if you trust it. Recommended pi
+   packages are optional. [How detection works](#6-the-harness-manifest) · [Update commands](#7-install-and-update)
+2. **Choose an account on the Mac.** For Claude Code, Codex or Antigravity, open
+   **Add account → Choose a folder…** or **Type a folder path…**. For Antigravity you
+   can also choose **New profile…**. Adding a folder does **not** sign you in. To launch a
+   sign-in tab, use a local session (not Files only) or select a local project.
+3. **Pick a default.** In the account’s **…** menu choose **Use for new tabs**. Look for
+   **Used for new tabs**, not an account named “Default”. **Remove…** leaves a folder you
+   added in place; switch any projects using it first. Removing a managed Antigravity
+   profile via `/antigravity remove` is different: it can delete its history (§3a).
+4. **Override just one project** in **Project settings → Harnesses**. Account, model,
+   thinking and launch options are separate choices. For accounts, a project choice wins
+   over the global default, then the last account used. **Harness** leaves the choice to
+   the CLI or shell. Project launch options replace the global options; bypassing permission
+   prompts requires approval on your Mac. **Use default** clears an override.
+5. Start a **New session** or open a new tab. Changes to defaults don’t switch a running
+   tab. If a project account is unavailable, choose another account or clear the override.
+   For a remote project, [check the other machine](#other-machines), not this Mac’s setup.
+
+### Choose instructions and tools
+
+- **Settings → Instructions** manages shared `AGENTS.md` and per-harness overrides.
+- **Settings → Tool library** manages **Skills**, **Crew** (subagent profiles), prompts,
+  extensions and other tools. Pick a tool and edit **Where it applies** to change several
+  projects. Changing the library default asks first and can affect future projects.
+- For one project, open **Tools** or **Project settings → Instructions & tools**. Use
+  **Add from library…** or **… → Use library default**. Project choices apply to new pi,
+  Claude Code, Codex and Copilot sessions and to jobs running in that project’s folder.
+  Standalone Antigravity shares library defaults across projects. [Assign tools](GUIDE.md#assign-tools)
+- pi loads project Crew profiles only for trusted projects. For [skills](GUIDE.md#skills),
+  inspect changed sibling files before **Trust changed files…**. **Verify** previews the
+  checks. **Run checks** executes them as you, not in a sandbox.
+- A tool being available is not permission to change it. Review delegated changes under
+  **Settings → Safety → Agent Access** and pending requests in [Atlas → Inbox](ATLAS.md#6a-memory-and-customizations).
+
+### Integration reference
+
+[pi loading](#2-pi-loading-from-a-path) · [Extensions](#3-the-pi-integration) ·
+[Antigravity in pi](#3a-antigravity-in-pi-tabs-preview) · [Conflicts](#4-overlap-how-deckhand-steps-back) ·
+[Claude Code](#5-claude-code---plugin-dir) · [Codex](#5a-codex-hooks-per-run) ·
+[Standalone Antigravity and Copilot](#5b-standalone-antigravity-and-copilot) ·
+[Manifest](#6-the-harness-manifest) · [Install rules](#6a-harness-rule-overlays) ·
+[Shared context](#6b-cross-harness-atlas-integration) · [Verification limits](#9-not-verified-without-a-real-pi)
 
 **Where the integrations live.** In the app bundle: `Contents/Resources/pi` and
 `Contents/Resources/claude-code` in `Deckhand.app`, and `Contents/Resources/integrations/{pi,claude-code}`
@@ -44,11 +72,9 @@ its own folder (`src/core/core_versions.odin`).
 
 ## 1. Origin: pi-kit
 
-Every pi feature of Deckhand's (the bridge, panels, Atlas's desk tools, the browser and app-tab
-tools, and the optional guardrails, shell, notes, bundled subagents/skills/prompts, and model-rules) came from
-[pi-kit](https://github.com/McFalljb/pi-kit), and the extension API use is unchanged. §3's table
-names each extension's pi-kit source. The Claude integration was always Deckhand's own
-(`integrations/claude-code`, `--plugin-dir`).
+The original pi bridge, panels, desk and browser tools and several optional extensions
+came from [pi-kit](https://github.com/McFalljb/pi-kit). The table in §3 records their origins;
+the bundled code lives in `integrations/pi`. Claude Code’s plugin is Deckhand’s own.
 
 ## 2. pi: loading from a path
 
@@ -92,20 +118,44 @@ does, in load order.
 | Extension | From pi-kit | Active when |
 |---|---|---|
 | `bridge` | `extensions/desk-bridge` (+ `protocol.ts` → `lib/protocol.ts`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
-| `desk` | `extensions/desk` (+ `state.ts`, `commands.ts`, `app.ts` → `lib/`) | also `DECKHAND_CONTROL_TOKEN` (Atlas) |
+| `desk` | `extensions/desk` (+ `state.ts`, `commands.ts`, `app.ts` → `lib/`) | also `DECKHAND_CONTROL_TOKEN` (Atlas and full jobs) |
 | `browser` | `extensions/desk-browser` (+ `browser.ts` → `lib/`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
-| `panels` | `extensions/sidebar` (its data side; `rows.ts`, `subagent-cards.ts` → `lib/`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI; publishes structured Subagent cards from `pi-subagents` status RPC, `subagent:control-event`, session branch task scan, and mtime+size-cached per-run `status.json` under `PI_SUBAGENTS_TEMP_ROOT` / temp root, and handles `panel.action` (`open` via `show_file`, confirmed `interrupt`/`stop` via RPC; disabled when read-only or in a pi-subagents child); also restates open `rpiv-todo` tasks as a `deckhand-todos` custom message after compaction, `/tree`/resume, or 40 assistant messages (inert without `todo`, read-only, or in a pi-subagents child; unaffected by `panels:todos` claims; under virtual-model compaction inside `prepareRequest`, the restatement arrives one model call late because the turn's messages have already been sent; Deckhand's own `deliverAs: "steer"` senders announce on `deckhand:extension:steer`, while a third-party extension's own steer at a between-turns compaction can still cause one extra model call because it is not detectable in pi 1.8.0) |
+| `panels` | `extensions/sidebar` | interactive tab; Crew, Todos and background shells (details below) |
 | `antigravity` | Deckhand's own (ACP client after t3code's; `acp.ts`, `agy.ts`, `agy-accounts.ts`, `agy-approvals.ts`, `agy-login.ts`, `antigravity.ts` in `lib/`) | an agy binary found (§3a); every mode |
 | `guardrails` (optional, on) | `extensions/guardrails` (`core.ts` → `lib/guardrails.ts`) | always (every mode); read-only with `PI_KIT_READONLY=1` |
-| `shell` (optional, on) | `extensions/shell` (`lines.ts` → `lib/shell.ts`) | always but read-only sessions; `bash_bg` waits up to `FAST_EXIT_MS` (1 s) to answer fast-finishing commands inline without a notice; notices that arrive while a run is active are held until `agent_end` (or appended with `triggerTurn: false` on `agent_settled` after an abort so Esc, `/compact`, session switches and quit do not start a new run) and idle notices within `MERGE_WINDOW_MS` (250 ms) are coalesced into one bounded `deckhand-shell` follow-up message (working around pi 1.8.0's default `"one-at-a-time"` follow-up queue). Known limit: an abort during pi's post-run auto-compaction after a normal `agent_end` already flushed held notices can leave that follow-up queued until the next prompt. It is also a `pi-subagents` background-work provider (`deckhand-shell`, in the `Symbol.for("pi-subagents.background-work.v1")` registry, wake channel `deckhand-shell:task-ended`): `bg_wait` blocks until one of the session's running `bash_bg` tasks ends. Tasks are listed only while a `bg_wait` call is open in the session (`tool_execution_start` to `_end`; cleared at `agent_start`, `turn_end` and `agent_end`), and never a task under a `monitor` (a server or watcher), so `bg_wait({all: true})` does not wait on one. Provider work is read only inside a `bg_wait` call and by pi-subagents' `agent_end` drain (every child, and a headless parent), which is no tool call, so the end of a turn is unchanged: a child's tasks still die with it, and the drain never waits on them (it would fail the run after 30 min). Notices that arrive during a run stay held while a `bg_wait` is open; when the last open one returns, everything held goes in as ONE `deliverAs: "steer"` message (pi steers one queued message per turn), which pi injects right after `bg_wait`'s result. While that steer is not injected yet, later notices are held for `agent_end` as before. If Esc clears pi's queues before it is injected, it is appended at the aborted run's end (`triggerTurn: false`), like any notice held at an abort; a `bg_wait` that returns because the run is aborting (`ctx.signal.aborted`) steers nothing, so its notices take that same path once. Once the provider is registered, pi-subagents also declares `bg_wait` in pi tabs. |
+| `shell` (optional, on) | `extensions/shell` (`lines.ts` → `lib/shell.ts`) | except read-only sessions; background tasks, monitors and timers |
 | `notes` (optional, off) | `extensions/notes` | interactive and print runs, not pi-subagents children |
 | `agents` (optional, on) | `agents/`, `skills/`, `prompts/` (+ `researcher`, `simplifier`) | registers `deckhand.worker`, `deckhand.reviewer`, `deckhand.researcher`, `deckhand.simplifier` via `pi-subagents:runtime-agent-register:v1`; exposes bundled skills (excluding `deckhand-desk`) and prompts via `resources_discover` |
 | `model-rules` (optional, on) | `extensions/model-rules` + `rules/gpt.md` | GPT models only (`~/.pi/agent/rules/gpt.md` wins; steps back if `gpt_rules` is already set) |
-| `memory` (optional, on) | `extensions/memory` | not pi-subagents children; every tool but `memory_read` and `memory_note` (notes root, directly) goes through the core and refuses without a Deckhand connection; startup snapshot in Atlas and scheduled jobs only |
-| `skills/deckhand-desk` (Atlas) | `skills/desk` | `--skill`, Atlas only |
+| `memory` (optional, on) | `extensions/memory` | not pi-subagents children; every tool but `memory_read` and `memory_note` (notes root, directly) goes through the core and refuses without a Deckhand connection; see [startup context](ATLAS.md#6-memory) |
+| `action-items` (optional, on) | Deckhand | `action_item` in interactive tabs; steps back if another extension owns it |
+| `skills/deckhand-desk` | `skills/desk` | `--skill` for Atlas and full jobs |
 
 `lib/text.ts` carries the helpers the rows need from the shell and guardrails (`clip`,
 `redact`, `duration`).
+
+**Panel data.** `lib/rows.ts` and `lib/subagent-cards.ts` build Crew cards from
+pi-subagents status RPC, `subagent:control-event`, the session branch and cached per-run
+`status.json`. `panel.action` opens a file with `show_file` or requests a confirmed interrupt
+or stop via RPC. Controls are disabled in read-only and pi-subagents child sessions.
+`panels` restates open `rpiv-todo` tasks in a `deckhand-todos` message after compaction,
+`/tree`, resume or 40 assistant messages. This is independent of `panels:todos` claims and
+inert without `todo`, in read-only sessions or in children. Compaction inside `prepareRequest`
+delays the reminder one call. A third-party steer at compaction can cost an extra model call;
+Deckhand’s senders announce theirs on `deckhand:extension:steer`.
+
+**Background work.** `bash_bg` answers inline within `FAST_EXIT_MS` (1 s). Idle notices
+within `MERGE_WINDOW_MS` (250 ms) share a bounded `deckhand-shell` follow-up. During a run,
+notices wait for `agent_end`; after an abort they append at `agent_settled` without starting
+a turn. Aborting during post-run auto-compaction can leave a follow-up queued until the next prompt.
+
+The `deckhand-shell` provider (`Symbol.for("pi-subagents.background-work.v1")`, wake event
+`deckhand-shell:task-ended`) lets `bg_wait` wait for a task in this session. It lists tasks
+only during a `bg_wait` tool call, never a task under `monitor`. Neither `bg_wait({all: true})`
+nor a child’s end-of-turn drain waits on a monitored server. Child tasks die with the child.
+When the last wait returns, held notices share one `deliverAs: "steer"` message after the
+result. Later notices wait for `agent_end` until that steer is injected. Esc or a cancelled
+wait appends undelivered notices once at the aborted run’s end (`triggerTurn: false`).
 
 **Subagent children** (`lib/subagent-child.ts`). "A pi-subagents child" above and below means
 `isSubagentChild()`: `PI_SUBAGENT_CHILD=1`, and `PI_SUBAGENT_RUNNER_PID` either unset (or empty)
@@ -130,7 +180,7 @@ the brief nor removes it.
 **Loading** (`src/core/pi_integration.odin`). Every pi start (`start_pi`: a new tab, session or chat,
 Atlas, a restore, Restart, a dead tab's restart, a hot-reload restart) gets one
 `-e <dir>/extensions/<name>` per required extension, and per optional one turned on
-(`pi_extension_on`: the user's choice on the Settings page (Harnesses & Accounts › pi; `set_pi_extension`,
+(`pi_extension_on`: the user's choice on the Settings page (Harnesses › pi; `set_pi_extension`,
 this Mac's user only), else the manifest's `default`), in the manifest's order, before pi's own arguments.
 
 *The folder* (`pi_integration_launch_of`). An installed core runs from
@@ -185,10 +235,22 @@ command text scanned as written, and piping directly into a shell. Out of scope:
 config and mini-languages such as sed/awk scripts, `git -c`, `git fetch` refspecs, `--output` or
 `curl -o`; input the guard cannot see such as script files and plain `$VAR` command words; and
 interpreters. A finding is in scope only if it falls in an in-scope category or is a missing
-command word or wrapper. Chats are full pi (the former **Start chats read-only** is gone): what a
-chat's agent may do is the chats folder's `AGENTS.md`'s to say.
+command word or wrapper. Chats run full pi. The chats folder’s `AGENTS.md` supplies instructions, not a sandbox.
 
 ## 3a. Antigravity in pi tabs (preview)
+
+**Choose the route first.** In a pi tab, run `/antigravity` to check the CLI, accounts
+and models. Use `/antigravity login` for the default Google account, then `/model` to
+choose `antigravity/<model>` or `antigravity-<name>/<model>`. There’s no automatic account
+switch on quota exhaustion. To send only one task, the pi agent can call the `antigravity`
+tool instead. For agy’s own terminal and approval prompts, open a [standalone tab](#5b-standalone-antigravity-and-copilot).
+
+In pi, **allow** is the default, not a workspace boundary. Use `/antigravity approvals ask`
+for additional confirmation. This is a pi command, not a standalone agy setting.
+[Profiles and sign-in](#profiles-and-sign-in) · [Commands](#antigravity-commands) ·
+[Tool routing](#tool-routing) · [Approvals](#approval-rules) · [Models and sessions](#models-and-sessions)
+
+### Provider and delegation
 
 `extensions/antigravity` gives pi one provider per Antigravity account, backed by the user's own
 Google Antigravity CLI over ACP (`agy acp`: JSON-RPC 2.0, one message per line on stdio), as t3code
@@ -202,7 +264,7 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   needs `/antigravity path`); a few stats at load. No environment variable picks the binary (what Deckhand ships reads
   only the variables `scripts/check-env-reads.py` lists). Not found: the extension registers
   only `/antigravity`, which says where to get agy (1.5.25 or newer) and offers `/antigravity path`
-(on a Mac, Settings › Harnesses & Accounts can install it: **Install agy…**, §6);
+  (on a Mac, Settings › Harnesses can install it: **Install agy…**, §6);
   no provider, hook, status line or output. Found (at load, or when `/antigravity path` sets a path
   later in the session): the accounts' providers and hooks for
   `session_start`, `session_shutdown` and `session_before_compact` (pi takes providers and hooks
@@ -238,6 +300,9 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   the account's method always comes before `session/new`, as in t3code (agy picks its credential
   source from it). A sign-in link on agy's output, auth_required (-32000) or "No browser is
   available here" (-32603) mean "not signed in", and the error names the account's command.
+
+### Profiles and sign-in
+
 - **Accounts** (`lib/agy-accounts.ts`, after t3code's provider instances): `accounts.json` in
   `<data dir>/antigravity` (macOS `~/Library/Application Support/Deckhand`, or `pi-desk` when only
   that exists; Linux always `~/.local/share/deckhand`, as the core, never `$XDG_DATA_HOME`; tests
@@ -255,11 +320,11 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   it caches each account's model count for Deckhand's Settings. The account `default` is
   implicit (a Google account). Each account is a provider (`antigravity`, `antigravity-<name>`)
   and a profile, `profiles/<name>` (0700) or its `dir`: agy runs as `agy acp --gemini-dir <profile>
-  --app-data-dir antigravity-acp`, with the method in `antigravity-acp/settings.json`, and the
-  user's `~/.gemini` `config/skills`, `antigravity-cli/skills`, `config/skills.json`, `AGENTS.md`
+  --app-data-dir antigravity-acp`, with the method in `antigravity-acp/settings.json`, and, for managed profiles only, the
+  user’s `~/.gemini` `config/skills`, `antigravity-cli/skills`, `config/skills.json`, `AGENTS.md`
   and `GEMINI.md` linked in. No automatic switching, rotation or fallback between accounts.
 - **Deckhand's side** (`src/core/agy_accounts.odin`): the core is the accounts' UI (Settings ›
-  Harnesses & Accounts › Antigravity, the setup sheet's step, `add_antigravity_account`,
+  Harnesses › Antigravity, the setup sheet's step, `add_antigravity_account`,
   `rename_antigravity_account`, `remove_antigravity_account`, `set_antigravity_account_default`:
   the user's only, so an agent never names a folder). One file is the list, so pi outside Deckhand
   keeps working and neither side keeps a copy to drift: the core implements `agy-lock.ts`'s
@@ -365,6 +430,9 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   antigravity-<name>`), pi keeps the key in `~/.pi/agent/auth.json` (0600) like every API key, and
   passes it to the provider per turn; it reaches agy only in its process environment. `/logout`
   removes it.
+
+### Antigravity commands
+
 - **`/antigravity`** (`remove` needs `--yes` without a UI; accounts.json changes are made under a
   lock file and read again inside): the status (agy's path and version from an `initialize`, each account's
   provider, method, sign-in state and model count; "signed in" is the existence of agy's
@@ -372,12 +440,15 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   `add <name> [method]`, `login`, `logout` (agy's ACP `logout`, when advertised; the history
   stays; the keychain account's clears the one keychain entry, so the other Google accounts with
   no sign-in file of their own, which agy signs in from it, are named in a confirm first; without
-  a UI it is refused unless `--yes`), `remove` (confirmed; its provider unregistered and its profile deleted; `default` stays)
-  `models [name]`, `approvals [allow|ask] [name]` (shows or sets the account's approvals mode) and `path [/abs/agy]` (sets agy's path after the same check, or with no
+  a UI it is refused unless `--yes`), `remove` (confirmed; deletes a managed profile and its history, never an in-place folder;
+  `default` stays), `models [name]`, `approvals [allow|ask] [name]` (shows or sets the account's approvals mode) and `path [/abs/agy]` (sets agy's path after the same check, or with no
   argument clears it; every account's provider then runs the new binary). `/antigravity login`
   with no name signs in the default account. Gemini Enterprise
   signs in by agy's own browser flow (`authenticate`, its link shown, up to 5 minutes).
   `SUBSCRIPTION_REQUIRED` from agy becomes a message that links https://antigravity.google/docs/plans.
+
+### Tool routing
+
 - **Pi extension tools and system prompt bridge** (`lib/agy-mcp.ts`, `lib/agy-mcp-stdio.mjs`):
   all non-built-in pi tools active in the tab (`browser_*`, `desk_show`, `app_*`, Home's `desk_*`,
   `bash_bg`/`monitor`/`wake_later`, `todo`, `subagent`, and any installed pi extension tools —
@@ -485,6 +556,9 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
     This strips built-in tools down to `agy`'s always-present `manage_task` and persists across
     `session/resume`, while `agy-approvals.ts` `noToolsSession()` always enforces fail-closed
     refusal underneath on every `agy` version and in-place profile.
+
+### Approval rules
+
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a
   turn, and in probes, everything is declined as before: `answerAgentRequest`). agy stays in its
   `default` mode (fail closed, as above), where it asks, and each request is answered once: agy's
@@ -555,6 +629,9 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   own `auto` mode is not offered, reads of credential files are refused rather than always
   allowed, and the default is to allow everywhere (a pi tab's) rather than to ask or to keep
   changes inside the workspace.
+
+### Models and sessions
+
 - **Sign-in** (`lib/agy-login.ts`): `agy acp --login` in the account's profile; the accounts.google.com link is checked
   and shown, the pasted code (or the callback page's URL for this sign-in) is checked and written
   to agy's stdin as one line; agy stores the credential.
@@ -755,6 +832,23 @@ tab's bar explains. The details: [CODEX.md](CODEX.md).
 - Built and tested against a stand-in for Codex; checked against a real Codex 0.167.2 only for
   its argv, hook trust and MCP config ([CODEX.md](CODEX.md), "How it was tested").
 
+## 5b. Standalone Antigravity and Copilot
+
+**Antigravity** starts `agy` in the session folder. It uses its own sign-in, trust and
+permission prompts, not pi’s `/antigravity approvals` policy. A standalone tab uses the
+selected profile (`--gemini_dir`, `--app_data_dir antigravity-acp`); check the tab warning
+if the installed CLI falls back to its own default folder. Only Deckhand-managed profiles
+get the `config/plugins/deckhand-skills` and `deckhand-subagents` links. Because a profile
+can serve multiple projects, the latter exports only global, non-project-restricted Crew
+profiles. See [Antigravity tabs](GUIDE.md#antigravity-tabs).
+
+**Copilot** loads the bundled plugin via `--plugin-dir` and `deckhand-cli mcp` via
+`--additional-mcp-config` for that run. Deckhand passes `--session-id <uuid>` to resume
+the same conversation. It waits for the session hook rather than pressing Enter through
+login or trust dialogs. Automated pastes reject control characters and leading `/`, `!`
+or `@`. Native Copilot files are discovered read-only; adoption copies them rather than
+modifying `~/.copilot/`. See [Copilot tabs](GUIDE.md#copilot-tabs).
+
 ## 6. The harness manifest
 
 One data table, `HARNESS_MANIFEST` in
@@ -762,29 +856,18 @@ One data table, `HARNESS_MANIFEST` in
 covers the checklist only: a new harness adds its rows and its `Harness` value here, and code of
 its own elsewhere (its tab and how it starts, its integration, its flag rule, its sessions found
 on disk). Some of those places are an exhaustive `switch` on `Harness`, so the compiler names
-them (`harness_version_of`, `harness_args_check`, `disk_files`, `disk_first_line`). The
-setup sheet's first step and Settings → Harnesses & Accounts draw it (`src/ui_harness.odin`). Setup reads the user's harness config and never
-writes it.
+them (`harness_version_of`, `harness_args_check`, `disk_files`, `disk_first_line`). The setup sheet and **Settings → Harnesses** show the checklist.
 
-**A harness on the Claude tab kind.** Claude Code and Codex share the Claude tab kind: a
-Claude tab, its history record and the commands that start or configure one carry `harness:
-Harness` (`Claude_Tab.harness`, `Claude_Record.harness`, `New_Claude_Tab`, `New_Claude_Session`,
-the account commands, `Set_Claude_Default_Flags`), `.Claude` or `.Codex`; pi has `Pi_Tab`.
-`.Pi` is `Harness`'s zero value and never a Claude tab's: every literal sets the harness, and
-`claude_harness_check` fails a test (or a scene) that starts, records or restores one with
-`.Pi`. Another harness on this kind is a `Harness` value plus the arms the compiler then asks
-for: the exhaustive `switch`es where the harnesses differ (`claude_start`'s dispatch,
-`claude_harness_missing`, the accounts' settings and folders, `marked`, `claude_account_env`),
-plus the one-off `== .Codex` comparisons for wording and rules, which it does not list (search
-for `.Codex`). The wires keep their names: a command's `"harness":"codex"`, workspace.json's tab
-kind `"codex"`, the history's `"codex": true`, and on the state stream the `"codex"` bool
-(`STATE_WIRE_CODEX_BOOLS`, `src/core/state_wire.odin`), so a new harness on this kind needs a
-wire form of its own there too.
+**Tab representation.** pi has `Pi_Tab`. Claude Code, Codex, standalone Antigravity and
+Copilot share the Claude tab infrastructure. `Claude_Tab.harness` selects the implementation;
+`.Pi` is the enum’s zero value, never a valid Claude tab. Don’t infer the harness from a
+command name: Codex, for example, uses `"harness":"codex"` with Claude-family commands.
+See `src/core/state_wire.odin` for the state representation.
 
 **A row** (`Harness_Row`): `harness`; `id` (stable: the state snapshot, Settings rows, the
 runner); `name`; `kind` (`Harness`, `Built_In`: Deckhand's own, ships in the app, never installed,
 or `Third_Party`); `need` (`Required` or `Recommended`); `min_version`; `detect` (`Binary`,
-`Integration`, `Pi_Package` with `detect_arg` the npm name, `Agy`), always by looking, never by running;
+`Integration`, `Pi_Package` with `detect_arg` the npm name, `Agy`);
 `install` (the command when it is missing; "" for built-ins and for `antigravity`, whose
 Install agy… is its own code, below); `update` per install layout (§7) or
 `update_any` for a third-party item; `why` (one line); `source` (where the command comes from).
@@ -805,7 +888,7 @@ Install agy… is its own code, below); `update` per install layout (§7) or
 | `agy` | Antigravity | harness | required | 1.5.1 (`AGY_MIN_VERSION`) | `agy` via `agy_detect` (configured `agyPath`, tabs' PATH), `~/.local/bin/agy`, else the login shell's `command -v agy`; version from `agy-seen.json` (`agy_seen_version`). Never run | macOS, in Settings only: **Install agy…** / **Update agy…** (`agy_install.odin`, shared with `antigravity`); else "install agy 1.5.25+" and Google's link | antigravity.google/docs/getting-started, antigravity.google/cli/install.sh |
 | `copilot` | Copilot | harness | required | 1.0.119 (`COPILOT_MIN_VERSION`) | `copilot` on the tabs' PATH or `~/.local/bin/copilot`, else the login shell's `command -v copilot`; version from Homebrew Caskroom/Cellar or npm `@github/copilot` `package.json` (`copilot_version_of`). Never run | `brew install --cask copilot-cli` (updates via Homebrew or npm/bun/pnpm) | github.com/github/copilot-cli |
 
-Why these: pi-subagents and rpiv-todo feed the bundled `panels` extension's Subagents and Todos
+Why these: pi-subagents and rpiv-todo feed the bundled `panels` extension's Crew and Todos
 panels (§3); without them those panels stay empty. pi-ask-user (an `ask_user` tool), pi-web-access
 (web search and fetching) and rpiv-btw (`/btw` side questions) are the tools we recommend with pi.
 Each install is pinned to an exact version; advisories were checked on GitHub (the global advisory
@@ -855,7 +938,7 @@ refusing unsigned, ad-hoc and Apple-signed binaries.
 | `too_old` | a known version below `min_version`, pi's own or a project's `.pi/settings.json` npm pin (that one: a note to change it there, nothing run) | the version, the update command, **Update** (runnable layouts) or **Copy** |
 | `ok` | found, new enough, or its version unknown (never "too old" on a guess) | ✓, the version and layout |
 | `unchecked` | a pi package from a `git:` or local-path source in pi's own settings: its version cannot be checked | ? Found, version not checked; no Install (another copy would be a second one) |
-| `unchecked` (a harness's row) | the harness not found by stat while the login shell is still being asked (`command -v pi`, `claude` or `codex`): New session still offers it; the row is made again when the shell answers | ? Looking for pi (Claude Code, Codex) in the login shell… |
+| `unchecked` (a harness's row) | the harness not found by stat while the login shell is still being asked (`command -v <name>`): New session still offers it; the row is made again when the shell answers | Looking in the login shell… |
 | `built_in` | Deckhand's own integration, in the build | ✓ Built in |
 | `not_loaded` | in the build but pi is older than 1.4.0, or not in the build | why |
 | `needs_harness` | a third-party item whose harness is missing or too old | Needs pi first |
@@ -865,10 +948,9 @@ shell environment, and when a run ends; after Refresh shell environment and a ru
 `harness_installed` answers are dropped too, the login shell's included (after a run's end, pi's
 version is probed again as well), and a tab whose command exits 127 (not found) drops its own.
 
-**Whether a harness is installed** (`harness_installed`, `src/core/harness.odin`) is one lookup for
-all three, in the order a tab's own command finds it: the PATH new tabs get, then the folders its
+**Whether a harness is installed** (`harness_installed`, `src/core/harness.odin`) is checked in the order a tab's own command finds it: the PATH new tabs get, then the folders its
 own installer uses (`harness_folders`: pi's `$PI_CODING_AGENT_DIR/bin` and `~/.pi/agent/bin`,
-Claude Code's `~/.local/bin` and `~/.claude/local`, none for Codex; the same ones `PI_TAB_CMD` and
+Claude Code’s `~/.local/bin` and `~/.claude/local`, `~/.local/bin` for agy and Copilot, none for Codex; the same ones `PI_TAB_CMD` and
 `CLAUDE_TAB_CMD` fall back to), then the Node version managers' folders read from disk
 (`src/core/harness_node.odin`: nvm's under `$NVM_DIR` or `~/.nvm`, its default alias's version
 first, so nvm loaded lazily from `.zshrc` is found; fnm's default alias and versions), then the
@@ -902,19 +984,25 @@ for a Volta shim, and never to find Codex. Test mode never looks at PATH (`detec
 the login shell (unless `DECKHAND_REAL_PI=1`), only the fake HOME's install folders; unit tests ask
 the login shell only when a test turns `harness_lookup_in_unit_tests` on.
 
-**Other machines** (Machines over SSH, [GUIDE.md](GUIDE.md)). Each machine's core checks its own
+### Other machines
+
+With Machines over SSH, each machine's core checks its own
 harnesses with this manifest. This Mac shows that machine's checklist read-only under Settings ›
 Machines (`<machine>: <item>`, its state, the version found there and the command to run there,
 with **Copy**; at most 16 rows, the text cleaned: `machines[].checklist` in the state snapshot,
 PROTOCOL.md §5a). No harness is installed on another machine from here (`machine_install` installs
-only Deckhand's core). A new session on another machine offers only the harnesses its checklist
-lists as found (`ok`, `too_old` or `unchecked`; pi alone before its checklist arrives), Codex only
-when that core's hello lists `codex_tabs` (CODEX.md §8), and runs with that machine's own
-accounts, folders and default flags, never this Mac's (`machine_harnesses` in
-`src/core/harness.odin`). **Continue this conversation on <machine>** moves pi conversations only,
+only Deckhand’s core).
+
+Remote new sessions offer pi, Claude Code and Codex when listed as found (`ok`, `too_old`
+or `unchecked`; pi alone before the checklist arrives). Codex also requires `codex_tabs` in
+the remote core’s hello. Standalone Antigravity and Copilot tabs are local only. Remote tabs
+use that machine’s accounts, folders and flags, never this Mac’s (`machine_harnesses` in
+`src/core/harness.odin`). **Continue this conversation on _machine_** moves pi conversations only,
 from this Mac outward (GUIDE.md, [Projects, sessions and chats](GUIDE.md#projects-sessions-and-chats)).
 
 ## 6a. Harness-rule overlays
+
+Open **Settings → Harnesses → Install rules** to review overrides.
 
 `src/core/harness_overlay.odin` (`harness_overlay_list`, `harness_overlay_set`,
 `harness_overlay_approve`, `harness_overlay_remove`) lets the local user or an approved mod with the
@@ -939,17 +1027,25 @@ Three unconditional guards apply regardless of the Safety Dial:
 
 ## 6b. Cross-harness Atlas integration
 
-For the user-facing overview see [GUIDE.md — Atlas](GUIDE.md#atlas); for
-storage layout, Safety Dial matrix, and guards see [ATLAS.md §6a](ATLAS.md#6a-memory-and-customizations).
+The core separates **instructions**, **memory** and **skills**. With Agent memory on,
+participating integrations receive scoped Loaded context (`memory_loaded`). Managed
+instructions do not require Agent memory. Skills depend on activation, project, harness
+and model; a model-scoped skill is eligible for recall, not a global export.
 
-- **Cross-harness (`pi`, Claude Code, Codex):** `SessionStart` scoped Loaded memory snapshots
-  (`memory_loaded`), symlink-safe active skill mirroring to
-  `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`, and background FTS5 transcript
-  indexing + `session_stats` streak counting in `<data dir>/memory-index.db`.
+- pi loads the memory extension; Claude Code and Codex receive session hooks.
+- Managed Antigravity profiles link to `<data dir>/harness-skills/agy-plugin/`. pi’s
+  Antigravity route uses `DECKHAND_AGY_ACP=1` to avoid duplicate native skill injection.
+- Copilot loads `copilot-plugin/` and project-scoped `copilot-projects/<hash>/` under
+  `<data dir>/harness-skills/` with repeated `--plugin-dir` flags.
+
+See [Atlas storage and permissions](ATLAS.md#6a-memory-and-customizations) for the search
+index, approval rules and change history.
 
 ## 7. Install and update
 
-`src/core/harness_install.odin`. Deckhand works out a harness's
+For agy use [Install agy…](#6-the-harness-manifest). Copilot uses `brew install --cask copilot-cli`
+and supports Homebrew and npm/bun/pnpm updates. For the three CLIs below,
+`src/core/harness_install.odin` works out a harness’s
 layout from where its binary links to, without running it (`install_layout`).
 
 | Layout (by real path) | pi | Claude Code | Codex | Runs after a click? |

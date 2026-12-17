@@ -11,6 +11,8 @@
 import { GLYPHS } from "../app/icons.tsx";
 import mark from "../../../assets/icon/Mark.svg";
 import tile from "../../../assets/icon/deckhand.svg";
+import piMark from "../../../assets/harness/pi.svg";
+import clawd from "../../../assets/harness/clawd.svg";
 import { Component, createContext, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ACTION_KIND, FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
@@ -77,7 +79,7 @@ const ICONS: Record<string, string> = {
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 7v.2",
   mark_idle: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0", mark_exited: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M9 12h6",
   harness_agy: "M2 18Q7 4 12 4t10 14M8 18h8", harness_copilot: "M3 7q9-6 18 0v7l-5 5H8l-5-5zM3 8l3 5h4l2-5 2 5h4l3-5M1 10v4M23 10v4",
-  mark_working: "M12 4a8 8 0 1 0 8 8M16 5l1 1M19 8l.5 1M12 8v4l3 2",
+  mark_working: "M12 3a9 9 0 1 0 9 9M20 8l.1.1M17 4.5l.1.1",
   mark_waiting: "M6 3h12v4l-5 5 5 5v4H6v-4l5-5-5-5z", mark_auth: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
   mark_permission: "M12 3l8 3v6q0 5-8 9-8-4-8-9V6zM9 12l2 2 4-4",
   alert: "M12 3l10 17H2zM12 9v4m0 3v.1", dot: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
@@ -102,8 +104,12 @@ function stockIcon(key: string): string {
   if (key.startsWith("project:")) return "folder";
   return "";
 }
-export function UiIcon({ name }: { name: string }) {
+export function UiIcon({ name, dimmed = false }: { name: string; dimmed?: boolean }) {
   const key = name.toLowerCase().replace(/[- ]/g, "_");
+  const symbol = ALIASES[key];
+  if (!dimmed && (symbol === "pi" || symbol === "claude")) {
+    return <img class={`uit-icon uit-mark-${symbol}`} data-icon={name} src={symbol === "pi" ? piMark : clawd} alt="" />;
+  }
   if (key === "skipper" || key === "deckhand") {
     return <img class="uit-icon" data-icon={name} src={key === "skipper" ? mark : tile} alt="" />;
   }
@@ -1035,11 +1041,11 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         </span>
       );
     case "icon":
-      return <span {...attrs} data-icon={n.icon || n.text} aria-hidden={n.sem.label ? undefined : "true"} role={n.sem.label ? "img" : attrs.role}><UiIcon name={n.icon || n.text} />{desc}</span>;
+      return <span {...attrs} data-icon={n.icon || n.text} aria-hidden={n.sem.label ? undefined : "true"} role={n.sem.label ? "img" : attrs.role}><UiIcon name={n.icon || n.text} dimmed={disabled} />{desc}</span>;
     case "badge":
       return (
         <span {...attrs}>
-          {icon ? <UiIcon name={icon} /> : null}
+          {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
           {n.text}
           {desc}
         </span>
@@ -1063,7 +1069,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       const helper = disabled && n.kind === "button" && label && n.sem.desc.startsWith(`${label} `);
       const button = (
         <button {...attrs} type="button" disabled={disabled} aria-pressed={selected && n.kind === "button" ? "true" : undefined} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
-          {icon ? <UiIcon name={icon} /> : null}
+          {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
           {caption()}
           {!helper && desc}
           {kids()}
@@ -1095,7 +1101,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         }}>
           <span class="uit-tree-label" draggable={draggable || undefined} style={trusted && !desc && n.key.startsWith("path:") ? { contentVisibility: "auto" } : undefined}>
             {folder && <UiIcon name={n.children.length ? "chevron_down" : "chevron_right"} />}
-            {icon ? <UiIcon name={icon} /> : null}
+            {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
             <span class="uit-label">{label}</span>
             {desc}
           </span>
@@ -1105,7 +1111,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "tab":
       return (
         <button {...attrs} type="button" role="tab" draggable={draggable || undefined} aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch(pickSelect(n))}>
-          {icon ? <UiIcon name={icon} /> : null}
+          {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
           {caption()}
           {desc}
           {kids()}

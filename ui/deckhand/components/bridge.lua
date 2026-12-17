@@ -4,6 +4,10 @@ local k = ui.kit
 local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "picker:chats", folder = "picker:open_folder", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
 local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"folder", "Open in IDE", "folder_open"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Notifications"}}
 
+local function search()
+	return k.icon_button{key = "search", icon = "search", dense = true, label = "Quick switch · ⌘K", on_press = ui.intent("open", {id = "palette"})}
+end
+
 -- One line, including when an update changes the number of active categories.
 -- The full breakdown is available without moving search or the session rows.
 local function counts(p)
@@ -17,13 +21,15 @@ local function counts(p)
 	add(p.questions, p.questions == 1 and "question" or "questions")
 	add(p.unread, "unread")
 	local detail = table.concat(list, " · ")
-	local summary = #list == 0 and "Fleet" or (#list > 2 or p.tight) and p.needing > 0 and (p.needing .. (p.needing == 1 and " needs attention" or " need attention")) or detail
+	local summary = #list == 0 and "Fleet" or (#list > 1 or p.tight) and p.needing > 0 and (p.needing .. (p.needing == 1 and " needs attention" or " need attention")) or detail
 	return ui.row{key = "counts", h = not p.phone and (p.short and 28 or 32) or nil, min_h = p.phone and 32 or nil, pad = {0, 8}, align = "center",
 		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = 4, hide_label = true, icon = "deck", w = "grow", fg = "text_secondary",
 			on_press = ui.intent("open", {id = "fleet"}),
 			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite", tone = p.waiting > 0 and "waiting" or p.errors > 0 and "error" or "secondary"},
 			ui.tooltip{key = "detail", "Fleet · " .. (#list > 0 and detail or "No alerts")}},
-		p.needing > 0 and k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")} or false}
+		p.needing > 0 and k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")} or false,
+		not p.phone and search() or false,
+		not p.phone and k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, on_press = ui.intent("more")} or false}
 end
 
 local function actions(p)
@@ -33,6 +39,7 @@ local function actions(p)
 			on_press = ui.intent("open", {id = o[1]})}
 		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
+	row2[#row2 + 1] = k.button{key = "inspect_ui", label = "Inspect UI", icon = "compose", on_press = ui.intent("inspect_ui", {web = not p.mac})}
 	row2[#row2 + 1] = k.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
 	row2[#row2 + 1] = k.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
 	row2[#row2 + 1] = k.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
@@ -42,19 +49,17 @@ local function actions(p)
 	}
 end
 
-local function search()
-	return k.icon_button{key = "search", icon = "search", dense = true, label = "Quick switch · ⌘K", on_press = ui.intent("open", {id = "palette"})}
-end
-
 local function header(p)
-	return ui.row{key = "header", h = 40, pad = {0, 8}, align = "center",
-		p.mac and ui.spacer{key = "lights", w = 84} or ui.text{key = "title", "Bridge", weight = "semibold", role = "heading", clip = true},
-		ui.spacer{key = "gap", grow = 1},
-		-- Search is also the first item in Bridge actions.
-		not (p.mac and p.tight) and search() or false,
+	return ui.row{key = "header", h = 40, pad = {0, 2, 0, p.mac and 0 or 10}, align = "center",
+		p.mac and ui.spacer{key = "lights", w = 92} or false,
+		ui.icon{key = "skipper", name = "skipper", w = 22, h = 22},
+		ui.spacer{key = "mark_gap", w = 3},
+		-- Let the split shrink the wordmark without the previous frame's text width pushing controls out.
+		p.mac and p.tight and ui.spacer{key = "gap", grow = 1} or
+			ui.column{key = "wordmark", w = "grow", clip = true,
+				ui.text{key = "title", "Deckhand", weight = "semibold", role = "heading", w = "grow", clip = true, elide = "end"}},
 		k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", dense = true,
 			fg = p.unread > 0 and "accent" or "text_secondary", on_press = ui.intent("open", {id = "bell"})},
-		k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, on_press = ui.intent("more")},
 		k.icon_button{key = "hide_rail", icon = "sidebar_left", label = "Hide Bridge", dense = true, on_press = deck.act("set_layout", {left_open = false})},
 	}
 end
@@ -72,7 +77,7 @@ return ui.component{
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			session_keys = a.session_keys or {}, needing = a.needing_you or 0,
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
-			errors = a.errors or 0, unread = n.unread or 0, proposals = ((v.atlas or {}).status or {}).pending_proposals or (v.atlas or {}).pending or 0}
+			errors = a.errors or 0, unread = n.unread or 0, proposals = a.pending_proposals or 0}
 	end,
 	render = function(p, st, ctx)
 		-- Only mounted when Open Sessions is collapsed or the rail is absent.
@@ -83,6 +88,19 @@ return ui.component{
 					on_press = deck.act("focus_session", {session = id})}
 			end
 			return ui.row{key = "session_keys", hidden = true, table.unpack(keys)}
+		end
+		if ctx.placement == "slim" then
+			return ui.column{key = "rail", role = "navigation", label = "Bridge", w = 48, h = "grow", bg = "bg_sidebar",
+				align = "center", gap = 6, pad = {p.mac and 44 or 8, 0, 8, 0},
+				k.icon_button{key = "show_bridge", icon = "sidebar_left", label = "Show Bridge · ⌘B", on_press = deck.act("set_layout", {left_open = true})},
+				k.icon_button{key = "open:picker", icon = "plus", label = "New… · ⌘N", intent = "primary", on_press = ui.intent("open", {id = "picker"})},
+				k.icon_button{key = "atlas", icon = "file_agent", label = "Atlas · ⌘J", selected = p.home_open, fg = "atlas_accent", on_press = p.atlas_action},
+				search(),
+				k.icon_button{key = "open:projects", icon = "folder", label = "Projects", on_press = ui.intent("open", {id = "projects"})},
+				k.icon_button{key = "open:fleet", icon = "deck", label = "Fleet · " .. p.needing .. " need attention", fg = p.needing > 0 and "waiting" or nil, on_press = ui.intent("open", {id = "fleet"})},
+				ui.spacer{key = "gap", grow = 1},
+				k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", fg = p.unread > 0 and "accent" or nil, on_press = ui.intent("open", {id = "bell"})},
+				k.icon_button{key = "settings", icon = "sliders", label = "Settings · ⌘,", on_press = deck.act("set_focus", {widget = "settings"})}}
 		end
 		return ui.column{key = "bridge", role = "navigation", w = "100%",
 			header(p), ui.separator{key = "header_line"},
@@ -99,6 +117,7 @@ return ui.component{
 				k.menu_item{key = "open:fleet", label = "Fleet", icon = "deck", on_press = ui.intent("open", {id = "fleet"})},
 				k.menu_item{key = "open:bell", label = "Notifications", icon = "bell", desc = tostring(p.unread), on_press = ui.intent("open", {id = "bell"})},
 				k.menu_item{key = "open:usage", label = "Usage", icon = "clock", on_press = ui.intent("open", {id = "usage"})},
+				k.menu_item{key = "inspect_ui", label = "Inspect UI", icon = "compose", on_press = ui.intent("inspect_ui", {web = not p.mac})},
 				k.menu_item{key = "deck", label = "Deck", icon = "deck", on_press = ui.intent("deck")}} or false,
 		}
 	end,
@@ -113,6 +132,10 @@ return ui.component{
 		}
 	end,
 	intents = {
+		inspect_ui = function(st, a)
+			st.more, st.drawer = false, false
+			if not a.web then deck.actions.dispatch{kind = "native", action = "inspect_ui"} end
+		end,
 		more = function(st) st.more = not st.more end,
 		deck = function(st) st.more = false; deck.actions.dispatch(deck.act("show_no_session")) end,
 		open = function(st, a)

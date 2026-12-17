@@ -379,6 +379,26 @@ frames_local_ring_never_hands_out_a_held_slot :: proc(t: ^testing.T) {
 	testing.expect_value(t, dh_frames_surface_count(TAB), 0)
 	testing.expect_value(t, dh_frames_surface_total_local(), 0)
 	testing.expect_value(t, dh_frames_local_open(TAB + 1, dev) == 1 && dh_frames_surface_total() == 0, true)
+	// Resize twice before the first replacement reaches the screen. A slow
+	// paint must not strand a third ring or release the frame still shown.
+	b := Browser{tab_id = TAB + 1}
+	defer delete(b.ring.gens)
+	if !testing.expect(t, browser_ring_allocate(&b, 8, 8) != nil) do return
+	if !testing.expect_value(t, dh_frames_local_acquire(b.tab_id, 8, 8, &gen, &slot, &tex, &surf), 1) do return
+	dh_frames_local_frame(b.tab_id, gen, slot, 1, 8, 8)
+	dh_frames_poll(b.tab_id, &p)
+	ring_take(&b.ring, p.gen, p.slot, p.seq, p.tick)
+	for width in ([]int{257, 513}) {
+		if !testing.expect(t, browser_ring_allocate(&b, width, 8) != nil) do return
+		testing.expect_value(t, dh_frames_surface_count(b.tab_id), 2 * FRAME_SLOTS)
+		testing.expect_value(t, dh_frames_local_slot_state(b.tab_id, gen, slot), FRAMES_SLOT_DECKHAND)
+	}
+	// A bounded peak is not enough: the newest size must reach the screen.
+	if !testing.expect_value(t, dh_frames_local_acquire(b.tab_id, 513, 8, &gen, &slot, &tex, &surf), 1) do return
+	dh_frames_local_frame(b.tab_id, gen, slot, 2, 513, 8)
+	dh_frames_poll(b.tab_id, &p)
+	ring_take(&b.ring, p.gen, p.slot, p.seq, p.tick)
+	testing.expect(t, b.ring.shown_seq == 2 && p.content_w == 513, "the final resize is shown")
 	dh_frames_chan_close(TAB + 1)
 	dh_frames_peers() // the Mach queue finished draining the closed channels
 	testing.expect_value(t, dh_frames_local_chans(), 0)

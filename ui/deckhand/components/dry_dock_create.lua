@@ -242,7 +242,7 @@ local function yard(p, st, compact)
 	return ui.row{key = "dry_docks", grow = 1, bg = "bg_app", align = "start",
 		ui.column{key = "yard", w = "grow", h = "grow",
 			ui.row{key = "stripe", h = 2, bg = "dock_accent"},
-			ui.row{key = "header", min_h = 48, gap = 8, pad = {0, 12}, bg = "dock_bg",
+			ui.row{key = "header", min_h = 48, gap = 8, pad = {0, 12, 0, p.clearance and 48 or 12}, bg = "dock_bg",
 				ui.icon{key = "anchor", name = "anchor", fg = "dock_accent"}, ui.text{key = "title", "Dry Docks", weight = "semibold"},
 				ui.spacer{key = "space", w = "grow"},
 				k.button{key = "back_session", label = "←  " .. p.back, clip = true, max_w = compact and 144 or 320, border = "border", on_press = mode("sessions")},
@@ -447,7 +447,7 @@ return ui.component{
 		local ws, status = v.workspaces or {}, v.status or {}
 		local web = not local_window(v)
 		local host = (ws.host or "") ~= "" and ws.host or "Deckhand host"
-		local p = {view = v, web = web, add_dock = (status.allowed or {}).add_project == true,
+		local p = {view = v, web = web, clearance = not web and status.left_open == false, add_dock = (status.allowed or {}).add_project == true,
 			can_reveal = (status.allowed or {}).reveal_in_finder ~= false, host = host, local_note = "Create and edit at your Mac · " .. host,
 			direct = status.focus_widget == "dry_dock" and ctx.placement ~= "yard", right = status.right_open ~= false,
 			selected = ws.selected, docks = ws.docks or {}, recipes = ws.dock_recipes or {},
@@ -474,7 +474,7 @@ return ui.component{
 		end
 		for _, pr in ipairs(ws.items or {}) do
 			names[pr.id] = (pr.name or "") ~= "" and pr.name or pr.label
-			if pr.group ~= "chats" and (pr.machine or 0) == 0 and (web or (pr.cwd or "") ~= "") then
+			if k.project_listed(pr, ss.show_hidden) and (pr.machine or 0) == 0 and (web or (pr.cwd or "") ~= "") then
 				local list = p.open[pr.id] and p.projects or closed
 				list[#list + 1] = pr
 			end

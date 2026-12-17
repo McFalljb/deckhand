@@ -166,7 +166,29 @@ Pending the user: new bundled theme names (Standard, Deckhand) extend `set_theme
 Follow-up (user question): a machine-readable JSON Schema of the UI API (nodes, props, kit, tokens,
 selectors) generated from the same sources as `ui/api.lua`, for editor validation and mod tooling.
 
-## Tools
+## Testing rule (user, 2026-12-16)
+
+No tests that pin how a piece looks (sizes, colours, which row holds which control). Tests guard
+behaviour and contracts: actions still fire, Esc and dismissal work, wire round-trips, the parity
+guard, theme mirrors, contrast floors. A redesign that breaks a presentation-only assertion deletes it;
+one that breaks a behaviour assertion updates the scene path and keeps the assertion.
+
+## Lessons from the first lanes (stale base, stopped)
+
+- Scenes match each keyed ancestor exactly (unkeyed nodes get `row#3`-style keys): adding a wrapper
+  changes paths. Decide the structure, then update `tests/scripts/*.txt` in the same commit. Keep
+  hit targets as direct children of the node a scene asserts absence under (`options/missing`).
+- Settings: × and Esc are the `back` intent (search, then subpage, then close); a dirty draft blocks
+  dismissal. Keep a `done` path. `sub:<id>` links are found under `content`. Every setting belongs to
+  exactly one section.
+- Renderer: a selected vertical tab and a selected wide button draw a 2 px accent edge (neutral
+  selection needs that changed in `src/ui_tree.odin`); Lua cannot see the window size.
+- Jobs: the sandbox has no clock; "Next run" needs a core-provided string. Plain-word schedules can
+  be derived from `manual` / `every N[mhd]` / `at …` / 5-field cron; unknown stays raw.
+- `kit.segmented` gives the selected option no action; tests that press the current value must not.
+- Bundled Lua edits change the UI hash in `tests/ui-wire/w06/desk_*.jsonl`; `./build.sh test`
+  rewrites them; commit the refreshed files.
+
 
 - `tools/polish-capture/live.py SCREEN`: a live, isolated preview of one fixture screen that
   hot-reloads this checkout's `ui/`.

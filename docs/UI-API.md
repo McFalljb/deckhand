@@ -273,8 +273,10 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
 - `code` on text selects the monospaced font; on a multiline field it adds a source gutter. `tabular` on text gives digits equal advances without changing the rest of the typeface.
 - `weight`: `regular`, `medium`, `semibold`, `bold` (medium is a true 500 weight where the face has one).
 - `size` (text): `caption` (12), `body` (13), `title` (15, a section title), `heading` (18, once per surface),
-  `display` (24, an empty-state hero), in points at the Default text size and scaled with it. Size is
-  independent of `tone`: unset, text is `body`, except muted and secondary text, which stays `caption`.
+  `display` (24, an empty-state hero). The points are Study 06's at the Default text size; every look
+  keeps the steps from its body size (title +2, heading +5, display +11) and scales with the text
+  size setting. Size is independent of `tone`: unset, text is `body`, except muted and secondary text,
+  which stays `caption`. In the window `tabular` applies to `caption` and `body` only.
 - `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`. `justify="center"` centres `ui.text` lines horizontally.
 - `motion`: `hover`, `switch`, `slide`.
 - `nav` (`ui.focus_group`): `vertical`, `horizontal`, `grid`.

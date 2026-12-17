@@ -2457,7 +2457,8 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 				if clay.UI()({
 					layout = {sizing = {clay.SizingFixed(box.width + px(spread[k])), clay.SizingFixed(box.height + px(spread[k]))}},
 					backgroundColor = cc(c), cornerRadius = clay.CornerRadiusAll(px(14 + spread[k] / 2)),
-					floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, offset = {0, px(4 + spread[k] / 3)}, zIndex = z},
+					// from the dialog's own box: a user or mod dialog is placed top-centre, not centred
+					floating = {attachTo = .Root, offset = {box.x - px(spread[k]) / 2, box.y - px(spread[k]) / 2 + px(4 + spread[k] / 3)}, zIndex = z},
 				}) {}
 			}
 		}

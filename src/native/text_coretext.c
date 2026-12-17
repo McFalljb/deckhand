@@ -8,6 +8,7 @@
 //
 // Everything here runs on the main thread, and only on glyph-cache misses.
 
+#include <stdio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
@@ -65,7 +66,11 @@ static int add_face(CTFontRef f, int synth_bold) {
 	for (int i = 0; i < nfaces; i++) {
 		if (faces[i].synth_bold == synth_bold && CFEqual(faces[i].font, f)) return i;
 	}
-	if (nfaces == MAX_FACES) return 0; // table full: draw with the first face
+	if (nfaces == MAX_FACES) { // table full: draw with the first face, and say so once
+		static int warned;
+		if (!warned++) fprintf(stderr, "Deckhand: the font face table is full (%d faces); new faces draw with the first\n", MAX_FACES);
+		return 0;
+	}
 	CFRetain(f);
 	faces[nfaces].font = f;
 	faces[nfaces].color = (CTFontGetSymbolicTraits(f) & kCTFontTraitColorGlyphs) != 0;

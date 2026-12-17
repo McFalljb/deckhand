@@ -377,8 +377,8 @@
 .uit-w-2 { font-weight: 500; }
 .uit-w-3 { font-weight: 600; }
 .uit-w-4 { font-weight: 700; }
-.uit-k-text:is(.uit-w-3, .uit-w-4)[role="heading"] { font-size: 1.125rem; line-height: 1.33; font-weight: 600; letter-spacing: -.4px; }
-.uit-p-compact .uit-k-text[role="heading"] { font-size: 1.25rem; }
+.uit-k-text:is(.uit-w-3, .uit-w-4)[role="heading"]:not(.uit-sz) { font-size: 1.125rem; line-height: 1.33; font-weight: 600; letter-spacing: -.4px; }
+.uit-p-compact .uit-k-text[role="heading"]:not(.uit-sz) { font-size: 1.25rem; }
 .uit-m-1 { transition: --uit-wash var(--uit-fast) ease-out, color var(--uit-fast) ease-out; }
 .uit-m-2 { transition: opacity var(--uit-base) ease-out, transform var(--uit-base) ease-out; }
 .uit-m-3 { transition: transform var(--uit-sheet) cubic-bezier(0.2, 0.7, 0.2, 1); }

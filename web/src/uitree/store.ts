@@ -705,7 +705,7 @@ function sameStripped(a: NodeFields, b: NodeFields): boolean {
     a.kind === b.kind && a.provider === b.provider && a.component === b.component &&
     sameSize(la.w, lb.w) && sameSize(la.h, lb.h) && la.pad.every((x, i) => x === lb.pad[i]) && la.gap === lb.gap && la.dir === lb.dir &&
     la.align === lb.align && la.justify === lb.justify && la.split === lb.split &&
-    sa.bg === sb.bg && sa.fg === sb.fg && sa.border === sb.border && sa.radius === sb.radius && sa.weight === sb.weight && sa.tone === sb.tone && sa.motion === sb.motion &&
+    sa.bg === sb.bg && sa.fg === sb.fg && sa.border === sb.border && sa.radius === sb.radius && sa.weight === sb.weight && sa.size === sb.size && sa.tone === sb.tone && sa.motion === sb.motion &&
     a.sem.role === b.sem.role && a.sem.live === b.sem.live &&
     a.focus.on === b.focus.on && a.focus.order === b.focus.order && a.focus.nav === b.focus.nav && (a.focus.shortcut ?? 0) === (b.focus.shortcut ?? 0) &&
     EVENT_NAMES.every((_, i) => (a.events[i] ?? 0) === (b.events[i] ?? 0)) &&

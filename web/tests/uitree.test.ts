@@ -1093,10 +1093,20 @@ test("renderer: text size survives the wire and wins over a quiet tone", async (
     await flush();
     for (const size of [1, 2, 3, 4, 5]) assert.ok(root.one(`uit-sz-${size}`), `size ${size} has its class`);
     assert.equal(root.all("uit-sz").length, 5, "unset size adds no class");
+    // a patch that changes only size reaches the tree, and the diff sees it (store.ts sameStripped)
+    const applied = (ops: readonly PatchOp[] | null) => { const a = applyOps(tree, ops ?? []); assert.ok(a.ok, a.ok ? "" : a.err); return a.tree; };
+    const was = tree.nodes.get("0x9")!;
+    const grown = applied([{ op: "put", id: "0x9", parent: "0x1", node: { ...was, style: { ...was.style, size: 3 } } }]);
+    assert.equal(grown.nodes.get("0x9")!.style.size, 3, "a size-only put applies");
+    assert.equal(treeEqual(tree, grown)[0], false, "trees that differ only in size are not equal");
+    assert.equal(encodeFull(applied(treeDiff(tree, grown))), encodeFull(grown), "the diff carries the size");
   });
   // the caption-for-quiet-text rule must not reach text with an explicit size
   const quietRule = [...uitCss.matchAll(/([^{}]*\.uit-tone-2, \.uit-tone-3\)[^{}]*)\{[^{}]*font-size/g)].map(([, s]) => s);
   assert.ok(quietRule.length >= 2 && quietRule.every((s) => s.includes(":not(.uit-sz)")), quietRule.join(" | "));
+  // nor the heading rules: an explicit size wins on a heading too (as on native)
+  const headingRule = [...uitCss.matchAll(/([^{}]*\[role="heading"\][^{}]*)\{[^{}]*font-size/g)].map(([, s]) => s);
+  assert.ok(headingRule.length >= 2 && headingRule.every((s) => s.includes(":not(.uit-sz)")), headingRule.join(" | "));
 });
 
 test("renderer: bundled icons have vectors and status tones keep their wire identity", async () => {

@@ -299,14 +299,15 @@ function kit.select(p)
 		ui.icon{key = "chevron", name = "chevron_down", fg = "text_secondary"},
 		ui.tooltip{key = "tip", p.label .. (current and ": " .. current or "")}}
 	local items = {}
-	if p.open then
+	local open = p.open and not p.disabled -- a disabled select never keeps a live menu
+	if open then
 		for _, o in ipairs(p.options) do
 			items[#items + 1] = kit.menu_item{key = "option:" .. tostring(o[1]), label = o[2], desc = o[3], icon = o[1] == p.value and "mark_done" or nil,
 				on_press = p.action(o[1])}
 		end
 	end
 	return ui.column{key = p.key, gap = 0, trigger,
-		p.open and kit.menu{key = "options", label = p.label, on_toggle = p.toggle, w = p.menu_w, table.unpack(items)} or false}
+		open and kit.menu{key = "options", label = p.label, on_toggle = p.toggle, w = p.menu_w, table.unpack(items)} or false}
 end
 
 -- A table: a quiet header row and aligned rows with hairlines. columns: {{key, label, w
@@ -316,8 +317,12 @@ function kit.table(p)
 	named(p)
 	local function cell(c, v, head)
 		if type(v) == "string" then
-			return ui.text{key = "cell:" .. c.key, v, w = c.w or "grow", clip = true, elide = "end", tabular = c.tabular,
-				size = head and "caption" or nil, fg = (head or c.quiet) and "text_secondary" or nil, justify = c.align}
+			local t = {key = "cell:" .. c.key, v, w = c.w or "grow", clip = true, elide = "end", tabular = c.tabular,
+				size = head and "caption" or nil, fg = (head or c.quiet) and "text_secondary" or nil, justify = c.align == "center" and "center" or nil}
+			if c.align ~= "end" then return ui.text(t) end
+			-- text justifies only to the centre: an end-aligned cell is a row that puts its text at the end
+			t.key, t.w = "text", nil
+			return ui.row{key = "cell:" .. c.key, w = c.w or "grow", justify = "end", align = "center", clip = true, ui.text(t)}
 		end
 		return ui.row{key = "cell:" .. c.key, w = c.w or "grow", gap = 6, align = "center", justify = c.align, v or false}
 	end

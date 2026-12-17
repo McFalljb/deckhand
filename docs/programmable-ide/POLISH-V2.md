@@ -203,3 +203,26 @@ one that breaks a behaviour assertion updates the scene path and keeps the asser
   dropped that rule: fields move to `border_input`; focus stays ≥3:1; text stays ≥4.5:1.
 - Theme values are mirrored in `src/theme.odin` and `src/core/term_palette.odin` and checked by
   `cd web && npm run check`; change all three together.
+
+## Status (2026-12-17)
+
+Integrated on `feat/polish-v2-int` (foundation + Settings, Jobs, Launch, Desk lanes), each lane
+reviewed (Opus, medium) with findings fixed. Before/after captures: `~/Documents/Deckhand-UX-Review/polish-v2/index.html`
+(local only; fixture data).
+
+Waiting on the user:
+- New bundled theme names (Standard, a Deckhand signature look) extend `set_theme` (API change).
+  Until then Graphite carries the Standard look.
+- Jobs: the inline editor stacks steps above the settings (was side by side).
+- Desk: hide the tab strip for a single tab? (kept: "never hide tabs that exist"; scenes click it).
+- Desk: first session row at ~166 px (target 140 needs search + Sessions header in one row).
+
+Follow-ups:
+- Not yet polished: `settings_overlays.lua`, `templates.lua`, `agent_access.lua`, `settings_skills.lua`;
+  the IDE chrome; harness summaries on the Settings overview still break mid-phrase.
+- Mode track under a narrow header stretches full width (Desk).
+- CoreText face table never shrinks; it now warns once when full (title/display sizes fill it faster).
+- Tooling: the hidden live preview may not redraw after a Lua save or resize (relaunch per shot);
+  capture checks for the IDE outline (`details/symbol:1`) and the phone Tools screen are stale at v0.26.1.
+- A JSON Schema of the UI API generated from `ui/api.lua`'s sources (user question).
+- Replace `docs/DESIGN-STANDARD.md` with this standard once the user accepts the look.

@@ -466,7 +466,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, "deckhand.inspector", "delete_help") != 0, "running job explains disabled deletion")
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)
 	work_event(t, &h, "scope", "all")
-	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "job:c", "schedule")].text), "manual")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "job:c", "schedule")].text), "Manual")
 	testing.expect(t, work_node(tr, J, "metrics") != 0 && work_node(tr, J, "job:b") != 0)
 	work_event(t, &h, J, "search", "change", `{"value":"harbor"}`)
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") == 0)
@@ -492,6 +492,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "schedule")].text), "35 8 * * 1-5")
 	work_event(t, &h, "form", "schedule", "change", `{"value":"every 30m"}`)
 	work_event(t, &h, "form", "prompt", "change", `{"value":"Review changes"}`)
+	work_event(t, &h, "form", "add_step") // one Add step menu holds the step kinds
 	for k in ([]string{"model", "add:script", "add:follow-up", "add:handoff", "access", "notify", "advanced", "preview_note"}) {
 		testing.expectf(t, work_node(tr, "form", k) != 0, "Job form: %s", k)
 	}
@@ -506,6 +507,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_event(t, &h, "form", "folder", "change", `{"value":"/src"}`)
 	assert(host_set_view(&h, "workspaces", `{"selected":1,"items":[{"id":1,"label":"~/work/Harbor"},{"id":2,"label":"~/other/Harbor"}]}`))
 	host_update(&h)
+	work_event(t, &h, "select:owner", "pick")
 	one, two := work_node(tr, "form", "for:1"), work_node(tr, "form", "for:2")
 	testing.expect(t, one != 0 && two != 0 && uiir.str_get(tr, tr.nodes[one].sem.label) != uiir.str_get(tr, tr.nodes[two].sem.label), "owner choices distinguish same-named folders")
 	work_event(t, &h, "form", "for:1")
@@ -537,8 +539,10 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	host_update(&h)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "max_turns")].text), "10")
 	for k in ([]string{"open_editor", "history", "edit_note", "hint"}) do testing.expectf(t, work_node(tr, "form", k) != 0, "restored job feature: %s", k)
+	work_event(t, &h, "select:owner", "pick")
 	work_event(t, &h, "form", "for:atlas")
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "folder")].text), "~/src/repo")
+	work_event(t, &h, "form", "add_step")
 	work_event(t, &h, "form", "add:follow-up")
 	work_event(t, &h, "step:2", "text", "change", `{"value":"Summarize"}`)
 	work_event(t, &h, "form", "notify:Never")
@@ -618,6 +622,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") != 0 && work_node(tr, "deckhand.work", "modes") == 0)
 	work_event(t, &h, "job:b", "name")
 	testing.expect(t, len(h.effects) == 0, "selecting a job stays on the page")
+	work_event(t, &h, "details", "more") // Edit job… is in the job's ⋯ menu
 	work_expect(t, work_event(t, &h, "details", "edit_form"), `"action":"job_form_load","args":{"job":"b"}`)
 	work_event(t, &h, "detail", "Note")
 	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_open","args":{"job":"b","what":"note"}`)

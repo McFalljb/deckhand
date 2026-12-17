@@ -128,7 +128,9 @@ local function row(s, p, under)
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, fg = tone} or nil}
 	button[#button + 1] = ui.tooltip{key = "info", tip}
 	local result = ui.row{key = "row:" .. s.id, radius = "radius.md", align = "center", button,
-		p.phone and k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu} or false,
+		-- ⋯ on every row (right-click opens the same menu); quiet and out of the Tab order on desktop.
+		k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu,
+			dense = not p.phone or nil, focus_order = not p.phone and -1 or nil, fg = not p.phone and "text_secondary" or nil},
 		not p.phone and local_record(s, p) and k.icon_button{key = "info:" .. s.id, focus_order = -1, dense = true, icon = "info", fg = "text_secondary", label = "Session info: copy it, or send it to " .. p.agent,
 			on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
 		not p.phone and s.pinned and sid ~= "" and k.button{key = "pin:" .. s.id, focus_order = -1, label = "★", intent = "quiet", pad = 4, fg = "text_secondary",

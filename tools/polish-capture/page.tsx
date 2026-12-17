@@ -98,7 +98,7 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     }
     if (screen === 'welcome') {
       // In landscape the navigator can fill the viewport. The page below must still be reachable.
-      const brand = document.querySelector('[data-uit-key="brand"] img');
+      const brand = document.querySelector('[data-uit-key="intro"] img'); // the Deckhand mark atop Welcome
       if (brand.getBoundingClientRect().bottom > innerHeight) brand.scrollIntoView({block: 'center'});
       await frame();
       const box = brand.getBoundingClientRect();

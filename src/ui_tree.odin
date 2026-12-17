@@ -1438,8 +1438,7 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 	ctx.fg = uit_fg(w, n, parent.fg)
 	ctx.row, ctx.cell = false, false
 	w.veil = nil
-	// a dialog or popup menu floats in its own layer, outside a veiled parent's (uit_revealed)
-	if n.kind == .Dialog || n.kind == .Menu && n.events[.Toggle] != 0 do ctx.veiled = false
+	// (uiir.REVEAL_REFUSED: nothing that floats, scrolls or holds a surface is in a reveal node)
 	if n.style.reveal != 0 && !ctx.veiled && n.parent != 0 {
 		scope := t.nodes[n.parent].id
 		if k := len(w.s.reveal_scopes); k == 0 || w.s.reveal_scopes[k - 1] != scope do append(&w.s.reveal_scopes, scope)
@@ -1538,6 +1537,15 @@ uit_reveal_hover :: proc(s: ^UI_Tree_State) -> bool {
 	append(&s.reveal_hot, ..hot[:])
 	s.reveal_new = true
 	return true
+}
+
+// The pointer left the window (or the app stopped being active): nothing of the tree is under it,
+// no row is hovered, no tip starts. A later relayout under its last place reveals nothing.
+ui_tree_pointer_leave :: proc(s: ^UI_Tree_State) {
+	if !s.pointer_in && s.hover == 0 do return
+	s.pointer_in, s.hover, s.tip_since = false, 0, {}
+	if uit_reveal_hover(s) do app.redraw = true
+	app.redraw = true // its wash and tip go
 }
 
 // Keep every focus/hit target and its size, even when End, a range selection or

@@ -19,6 +19,8 @@ export const MAX_U16 = 0xffff;
 export const MAX_U32 = 0xffffffff;
 export const TINT_MAX = 99; // a tint's percent: 1..99 (uiir.TINT_MAX)
 export const REVEAL_HOVER = 1; // style.reveal: "hover" (uiir.REVEAL_HOVER)
+// the kinds a reveal is refused on (uiir.REVEAL_REFUSED): small row actions only
+export const REVEAL_REFUSED: ReadonlySet<string> = new Set(["stack", "split", "scroll", "virtual_list", "menu", "dialog", "tooltip", "slot", "surface", "native"]);
 
 export const PROFILE_NAMES = ["desktop", "compact"] as const;
 export type Profile = (typeof PROFILE_NAMES)[number];

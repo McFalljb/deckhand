@@ -301,7 +301,13 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   itself, a direct child of the row: `ui.row{key = "row:" .. id, ui.button{...},
   ui.kit.icon_button{key = "actions", icon = "more", label = "Actions", on_press = menu, reveal = "hover"}}`.
   Use it for actions only, never for state (a status mark, a pin). `false` or nil is always shown;
-  another value is refused naming it. Wire: `s.reveal` (1); a client without it draws the node always.
+  another value is refused naming it. It is for small row actions: it is refused on `ui.dialog`,
+  `ui.menu`, `ui.tooltip`, `ui.scroll`, `ui.virtual_list`, `ui.stack`, `ui.split`, `ui.surface`,
+  `ui.native`, `ui.slot` and a node with `clip = true`, and any of those inside a reveal node is
+  refused too, except a tooltip (the action's own, as `ui.kit.icon_button` adds). Open its menu as a
+  separate node (a `ui.kit.menu` elsewhere in the component), never inside it. Wire: `s.reveal`
+  (1; `uiir_check` and the browser refuse it on those kinds); a client without it draws the node
+  always.
 - `nav` (`ui.focus_group`): `vertical`, `horizontal`, `grid`.
 - `live`: `polite`, `assertive`.
 - `role`: `button`, `link`, `heading`, `list`, `listitem`, `tab`, `tablist`, `tree`, `treeitem`, `dialog`, `status`, `region`, `navigation`, `main`, `complementary`, `toolbar`, `menu`, `menuitem`, `textbox`, `checkbox`, `img`, `separator`, `alert`, `log`, `group`.

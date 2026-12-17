@@ -139,6 +139,7 @@ check_refuses_each_mutant :: proc(t: ^testing.T) {
 		{"a tint without its token", "tint", proc(t: ^Tree) {t.nodes[3].style.fg_alpha = 12}},
 		{"a tint over 99", "tint", proc(t: ^Tree) {t.nodes[3].style.bg_alpha = 100}},
 		{"an unknown reveal", "reveal", proc(t: ^Tree) {t.nodes[3].style.reveal = REVEAL_HOVER + 1}},
+		{"a reveal on a surface", "reveal", proc(t: ^Tree) {t.nodes[5].style.reveal = REVEAL_HOVER}},
 		{"an event to no action", "event", proc(t: ^Tree) {t.nodes[3].events[.Context] = 99}},
 		{"an event to a cleared action", "event", proc(t: ^Tree) {t.actions[1] = {}}},
 		{"a cleared action with args", "cleared", proc(t: ^Tree) {t.actions[2].id = {}}},
@@ -640,7 +641,8 @@ g_random_fields :: proc(g: ^G, n: ^Node, s: ^Node_Strs) {
 	}
 	n.layout = {size(), size(), {u16(rand.int_max(9)), 0, u16(rand.int_max(70000) % 65536), 2}, u16(rand.int_max(4)), Dir(rand.int_max(2)), u8(rand.int_max(4)), u8(rand.int_max(256)), u32(rand.int_max(3))}
 	tok :: proc(g: ^G) -> Token {return Token(rand.int_max(len(g.tokens) + 1))}
-	n.style = {tok(g), tok(g), tok(g), tok(g), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(6)), 0, 0, 0, u8(rand.int_max(REVEAL_HOVER + 1))}
+	n.style = {tok(g), tok(g), tok(g), tok(g), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(6)), 0, 0, 0, 0}
+	if n.kind not_in REVEAL_REFUSED do n.style.reveal = u8(rand.int_max(REVEAL_HOVER + 1))
 	tint :: proc(tok: Token) -> u8 {return tok == 0 || rand.int_max(2) == 0 ? 0 : u8(1 + rand.int_max(TINT_MAX))}
 	n.style.bg_alpha, n.style.fg_alpha, n.style.border_alpha = tint(n.style.bg), tint(n.style.fg), tint(n.style.border)
 	n.sem.role, n.sem.live = u8(rand.int_max(5)), u8(rand.int_max(2))
@@ -1288,4 +1290,36 @@ token_tint_split_sweep :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, accepted, 5 * 99) // sometimes: both sides ran
 	testing.expect(t, refused > 5 * 99)
+}
+
+// ---- reveal ----
+
+// The browser refuses a reveal on the same kinds (web/src/uitree/types.ts REVEAL_REFUSED), so the
+// window and the browser never disagree about a tree; and a reveal on any other kind is fine.
+@(test)
+reveal_refused_kinds_agree_with_the_browser :: proc(t: ^testing.T) {
+	data, err := os.read_entire_file("web/src/uitree/types.ts", context.temp_allocator)
+	if !testing.expect(t, err == nil, "reads web/src/uitree/types.ts (run from the repo root)") do return
+	src := string(data)
+	at := strings.index(src, "export const REVEAL_REFUSED")
+	if !testing.expect(t, at >= 0, "REVEAL_REFUSED in types.ts") do return
+	line := src[at:]
+	line = line[:strings.index_byte(line, '\n')]
+	refused := 0
+	for k in Node_Kind {
+		if k == .None do continue
+		in_ts := strings.contains(line, fmt.tprintf("%q", NODE_KIND_NAMES[k]))
+		testing.expectf(t, in_ts == (k in REVEAL_REFUSED), "%s: browser refuses %v, window %v", NODE_KIND_NAMES[k], in_ts, k in REVEAL_REFUSED)
+		tr := sample_tree()
+		tr.nodes[3].kind, tr.nodes[3].style.reveal = k, REVEAL_HOVER
+		if k == .Surface do tr.nodes[3].surface = {kind = .Terminal, view = 99, view_kind = 1}
+		if k == .Native do tr.nodes[3].native = .Attention
+		msg := uiir_check(&tr)
+		if k in REVEAL_REFUSED {
+			testing.expectf(t, strings.contains(msg, "reveal"), "%s with a reveal refused: %q", NODE_KIND_NAMES[k], msg)
+			refused += 1
+		} else do testing.expectf(t, !strings.contains(msg, "reveal"), "%s with a reveal: %q", NODE_KIND_NAMES[k], msg)
+		tree_destroy(&tr)
+	}
+	testing.expect_value(t, refused, card(REVEAL_REFUSED))
 }

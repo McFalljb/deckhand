@@ -1637,6 +1637,7 @@ UI_Walk :: struct {
 	err:      string,
 	err_line: u32,
 	err_buf:  [320]u8,
+	in_reveal: int, // reveal = "hover" nodes around the node walked
 }
 
 @(private = "file")
@@ -2091,7 +2092,8 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	if b, _ := ui_get_bool(L, idx, "active"); b do n.flags += {.Selected}
 	if b, _ := ui_get_bool(L, idx, "disabled"); b do n.flags += {.Disabled}
 	if b, _ := ui_get_bool(L, idx, "wrap"); b do n.flags += {.Wrap}
-	if b, _ := ui_get_bool(L, idx, "clip"); b do n.flags += {.Clip}
+	clip, _ := ui_get_bool(L, idx, "clip")
+	if clip do n.flags += {.Clip}
 	if n.kind == .Text {
 		if elide := ui_get_name(L, idx, "elide", {"", "end", "middle"}, w, line); elide != 0 {
 			n.flags += {.Clip}
@@ -2183,7 +2185,16 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		}
 		lua_pop(L, 1)
 	}
+	// reveal = "hover" is for small row actions: not on, nor around, what floats, scrolls, clips
+	// or holds another component or a surface (a tooltip inside one is its host's)
+	if n.style.reveal != 0 && (n.kind in uiir.REVEAL_REFUSED || clip) {
+		ui_walk_fail(w, line, "reveal = \"hover\" is for small row actions: not on %s", clip ? "a node with clip = true" : fmt.tprintf("ui.%s", kname))
+	} else if w.in_reveal > 0 && (n.kind in uiir.REVEAL_REFUSED && n.kind != .Tooltip || clip) {
+		ui_walk_fail(w, line, "%s inside a reveal = \"hover\" node: it is for small row actions", clip ? "clip = true" : fmt.tprintf("ui.%s", kname))
+	}
 	if w.err != "" || w.b.err != "" do return
+	if n.style.reveal != 0 do w.in_reveal += 1
+	defer if n.style.reveal != 0 do w.in_reveal -= 1
 
 	uiir.builder_open(&w.b, n, s)
 	defer uiir.builder_close(&w.b)

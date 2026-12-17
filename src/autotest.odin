@@ -1681,6 +1681,20 @@ script_is_check :: proc(cmd: string) -> bool {
 	return false
 }
 
+// Whether text is in a text cmds paint, as ui_draw paints them (ui_draw_pass): not a reveal
+// node's at rest.
+script_drawn :: proc(cmds: clay.ClayArray(clay.RenderCommand), text: string) -> bool {
+	pass := UI_Draw_Pass{veils = make([dynamic]u32, context.temp_allocator)}
+	found := false
+	for i in 0 ..< cmds.length {
+		c := &cmds.internalArray[i]
+		if !ui_draw_pass(&pass, c) || c.commandType != .Text do continue
+		t := c.renderData.text
+		if strings.contains(string(t.stringContents.chars[:t.stringContents.length]), text) do found = true
+	}
+	return found
+}
+
 // Runs check cmd (script_is_check) now: ok, and what the log says either way (temp-allocated).
 script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: string) {
 	at := &autotest
@@ -1692,14 +1706,7 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		msg = ok ? fmt.tprint("assert ok:", cmd, path) : fmt.tprintf("ASSERT FAILED %s %s %q", cmd, path, text)
 	case "assert_drawn", "assert_not_drawn":
 		// TEXT is (not) in any text drawn now
-		cmds := ui_layout(sapp.widthf(), sapp.heightf())
-		found := false
-		for i in 0 ..< cmds.length {
-			c := &cmds.internalArray[i]
-			if c.commandType != .Text do continue
-			t := c.renderData.text
-			if strings.contains(string(t.stringContents.chars[:t.stringContents.length]), rest) do found = true
-		}
+		found := script_drawn(ui_layout(sapp.widthf(), sapp.heightf()), rest)
 		app.redraw = true
 		ok = found == (cmd == "assert_drawn")
 		if cmd == "assert_drawn" do msg = ok ? fmt.tprint("assert ok: drawn", fmt.tprintf("%q", rest)) : fmt.tprintf("ASSERT FAILED drawn: %q is not on screen", rest)

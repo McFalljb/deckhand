@@ -3603,3 +3603,120 @@ ui_tree_reveal_pointer :: proc(t: ^testing.T) {
 	testing.expect(t, s.focused == 0 && !hits(more), "the focus elsewhere: at rest")
 	uitt_check(t, &s, "menu")
 }
+
+// ui_draw (ui_draw_pass): a reveal node at rest that clips its children, scrolled out of its scroll
+// area but still inside the window, has its own scissor empty: Clay's OverlayColorEnd falls inside
+// the skipped range. The veil must still close there, or nothing after it in the layer is painted.
+// Counts the texts ui_draw would paint (as ui_draw keeps its scissors), not a picture.
+@(test)
+ui_tree_reveal_veil_in_empty_scissor :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Column, w = {kind = .Fixed, v = 300}, h = {kind = .Fixed, v = 100}}}, {key = "list"})
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "top", text = "Top"})
+	uiir.builder_leaf(&b, {kind = .Spacer, layout = {h = {kind = .Fixed, v = 200}}}, {key = "gap"})
+	uiir.builder_open(&b, {kind = .Row, flags = {.Clip}, style = {reveal = uiir.REVEAL_HOVER}, layout = {w = {kind = .Fixed, v = 200}, h = {kind = .Fixed, v = 30}}}, {key = "hid"})
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "veiled", text = "Veiled"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "after", text = "After"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	cmds, _, _ := uitt_frames(&s, &tree)
+	hr, _ := uitt_box(&s, uitt_id(&tree, "hid"))
+	testing.expectf(t, hr.y > px(100) && hr.y + hr.w < UH, "the hidden row is below the list's view, inside the window: %v", hr)
+	painted := make([dynamic]string, context.temp_allocator)
+	pass := UI_Draw_Pass{veils = make([dynamic]u32, context.temp_allocator)}
+	stack := make([dynamic][4]f32, context.temp_allocator)
+	starts, skipped := 0, 0
+	for i in 0 ..< cmds.length {
+		c := &cmds.internalArray[i]
+		if c.commandType == .OverlayColorStart do starts += 1
+		was := pass.skipping
+		if !ui_draw_pass(&pass, c) {
+			if was > 0 do skipped += 1
+			continue
+		}
+		#partial switch c.commandType {
+		case .ScissorStart: // as ui_draw keeps them
+			next, visible := ui_scissor_intersection(stack[:], c.boundingBox)
+			if !visible do pass.skipping = 1
+			else do append(&stack, next)
+		case .ScissorEnd:
+			if len(stack) > 0 do pop(&stack)
+		case .Text:
+			append(&painted, string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]))
+		}
+	}
+	testing.expect(t, starts == 1 && skipped > 0, "the veil's start ran and its scissor was skipped (sometimes)")
+	testing.expectf(t, len(pass.veils) == 0, "every veil closed: %d open", len(pass.veils))
+	testing.expectf(t, len(painted) == 2 && painted[0] == "Top" && painted[1] == "After", "painted: %v", painted[:])
+	// a scene's assert_drawn / assert_not_drawn agree with what is painted (script_drawn)
+	testing.expect(t, script_drawn(cmds, "Top") && script_drawn(cmds, "After"), "assert_drawn: what is painted")
+	testing.expect(t, !script_drawn(cmds, "Veiled"), "assert_not_drawn: a reveal node's text at rest")
+}
+
+// The pointer leaving the window (or the app no longer active) hovers nothing: the row's ⋯ goes
+// back to rest at once, and a new tree laid out under the pointer's last place reveals nothing.
+// Through the window's routing (ui_bridge_live_event), as main's events reach it.
+@(test)
+ui_tree_reveal_pointer_leave :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	mk :: proc(t: ^testing.T, order: [2]string) -> uiir.Tree {
+		b := uitt_builder()
+		press := uiir.builder_action(&b, "ui.intent", `{"name":"x"}`, 2)
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+		for r in order {
+			uiir.builder_open(&b, {kind = .Row, events = uitt_ev(.Press, press), layout = {w = {kind = .Fixed, v = 400}, h = {kind = .Fixed, v = 32}}}, {key = r})
+			uiir.builder_leaf(&b, {kind = .Text, layout = {w = {kind = .Grow}}}, {key = "title", text = r})
+			uiir.builder_leaf(&b, {kind = .Button, style = {reveal = uiir.REVEAL_HOVER}, events = uitt_ev(.Press, press), layout = {w = {kind = .Fixed, v = 28}, h = {kind = .Fixed, v = 28}}}, {key = "more", text = "⋯"})
+			uiir.builder_close(&b)
+		}
+		uiir.builder_close(&b)
+		return uitt_finish(t, &b)
+	}
+	tree, swapped := mk(t, {"a", "b"}), mk(t, {"b", "a"})
+	defer uiir.tree_destroy(&tree)
+	defer uiir.tree_destroy(&swapped)
+	b: UI_Host_Bridge
+	s := &b.tree_state
+	ui_tree_state_init(s)
+	defer ui_tree_state_destroy(s)
+	prev := ui_bridge_live
+	defer ui_bridge_live = prev
+	ui_bridge_live = &b
+	hits :: proc(id: uiir.Node_Id) -> bool {
+		for h in surface_registry.hits do if h.node == id do return true
+		return false
+	}
+	more_of :: proc(row: uiir.Node_Id) -> uiir.Node_Id {return uiir.node_id_make("deckhand", row, "more")}
+	uitt_frames(s, &tree)
+	a, bb := uitt_id(&tree, "a"), uitt_id(&tree, "b")
+	ar, _ := uitt_box(s, a)
+	for kind in ([]sapp.Event_Type{.MOUSE_LEAVE, .UNFOCUSED}) {
+		ui_tree_pointer(s, .Move, ar.x + 20, ar.y + ar.w / 2)
+		uitt_frames(s, &tree)
+		testing.expectf(t, hits(more_of(a)) && s.hover != 0, "%v: hovered first", kind)
+		app.redraw = false
+		e := sapp.Event{type = kind}
+		ui_bridge_live_event(&e)
+		testing.expectf(t, app.redraw && s.hover == 0, "%v: a redraw, nothing hovered", kind)
+		uitt_frames(s, &tree)
+		testing.expectf(t, !hits(more_of(a)), "%v: the row's ⋯ at rest", kind)
+		// another order under the pointer's last place: the other row is there now, and stays at rest
+		uitt_frames(s, &swapped)
+		testing.expectf(t, !hits(more_of(a)) && !hits(more_of(bb)), "%v: a relayout reveals nothing", kind)
+		testing.expectf(t, s.hover == 0 && s.tip_since == {}, "%v: no tip starts", kind)
+		uitt_frames(s, &tree)
+		uitt_check(t, s, "leave")
+	}
+}

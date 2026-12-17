@@ -13,7 +13,7 @@ import {
   applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
-import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
 import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
 import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
@@ -2255,7 +2255,7 @@ test("reveal: a reveal-only change is a put of that node alone, and an unknown r
   const base = full();
   let puts = 0;
   for (const n of base.nodes.values()) {
-    if (n.id === base.root) continue; // a put names its parent: the root has none
+    if (n.id === base.root || REVEAL_REFUSED.has(n.kind)) continue; // a put names its parent: the root has none
     const ops = applyOps(base, [{ op: "put", id: n.id, parent: n.parent, node: { ...n, style: { ...n.style, reveal: 1 } } }]);
     assert.ok(ops.ok, ops.ok ? "" : ops.err);
     const d = treeDiff(base, ops.tree)!;
@@ -2265,7 +2265,7 @@ test("reveal: a reveal-only change is a put of that node alone, and an unknown r
     const bad = applyOps(base, [{ op: "put", id: n.id, parent: n.parent, node: { ...n, style: { ...n.style, reveal: 2 } } }]);
     assert.ok(!bad.ok && bad.err.includes("reveal"), n.key);
   }
-  assert.equal(puts, base.nodes.size - 1); // every node but the root
+  assert.equal(puts, [...base.nodes.values()].filter((n) => n.id !== base.root && !REVEAL_REFUSED.has(n.kind)).length); // every node that can take one
 });
 
 // The browser's half: the node keeps its place in the DOM, the focus order and the accessibility
@@ -2316,10 +2316,34 @@ test("reveal: the node is marked, its open menu's trigger too; never a guard; hi
   // the stylesheet: the hiding rule lives only in the hover-pointer block, beside the rule that
   // undoes it for the parent's hover, focus within, selection and open menu
   const css = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
-  const hide = css.indexOf(".uit-reveal { opacity: 0; pointer-events: none; }");
-  assert.ok(hide > 0 && css.split(".uit-reveal { opacity: 0").length === 2, "one hiding rule");
+  const hide = css.indexOf(".uit-reveal.uit-reveal.uit-reveal { opacity: 0; pointer-events: none; }");
+  assert.ok(hide > 0 && css.split("{ opacity: 0; pointer-events: none; }").length === 2, "one hiding rule");
   const block = css.lastIndexOf("@media", hide);
   assert.ok(css.slice(block, hide).startsWith("@media (hover: hover) and (pointer: fine) {") && !css.slice(block, hide).includes("}"), "hidden only where the pointer can hover");
   const show = css.slice(hide, css.indexOf("}", css.indexOf("opacity: 1", hide)));
   for (const s of [":hover", ":focus-within", ".uit-sel", "[data-uit-open]", "> .uit-reveal", "pointer-events: auto"]) assert.ok(show.includes(s), s);
+});
+
+// UI-API.md: reveal is for small row actions. A reveal on what floats, scrolls, stacks, splits or
+// holds a component, a surface or a native is refused by the decoder (as by uiir_check and the
+// walker), so a hidden dialog can never be a click target: swept over every kind, real decodes.
+test("reveal: refused on every kind in REVEAL_REFUSED, accepted on the rest", () => {
+  let refused = 0, accepted = 0;
+  for (const kind of NODE_KIND_NAMES.slice(1)) {
+    const node: any = { id: "0x2", p: "0x1", k: kind, key: "x", s: { reveal: 1 } };
+    if (kind === "surface") node.sf = { k: "terminal", view: "0x9", vk: 1 };
+    if (kind === "native") node.n = "attention";
+    const r = decodeFull({ v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x1", tokens: {} }, root: "0x1",
+      nodes: [{ id: "0x1", k: "row", key: "row", c: ["0x2"] }, node], actions: [], providers: [{ id: "deckhand", trust: "bundled" }] });
+    const why = r.ok ? "" : r.err;
+    if (REVEAL_REFUSED.has(kind)) {
+      assert.match(why, /reveal/, kind);
+      refused++;
+    } else {
+      assert.doesNotMatch(why, /reveal/, kind);
+      accepted++;
+    }
+  }
+  assert.equal(refused, REVEAL_REFUSED.size); // sometimes: both sides ran
+  assert.ok(accepted > 10);
 });

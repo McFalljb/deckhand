@@ -12,7 +12,7 @@
 import {
   API_REVISION, DIR_NAMES, EVENT_NAMES, FLAG, FLAG_NAMES, IR_WIRE, MAX_ACTIONS, MAX_DEPTH, MAX_NODES, MAX_NODES_PER_COMPONENT,
   MAX_SAFE_INT, MAX_STRINGS, MAX_TEXT, MAX_U16, MAX_U32, NATIVE_KIND_NAMES, NODE_KIND_NAMES, PROFILE_NAMES, SIZE_KIND_NAMES,
-  SURFACE_KIND_NAMES, REVEAL_HOVER, TINT_MAX, TRUST_NAMES, ACTION_KIND, emptyFields, eventAction,
+  SURFACE_KIND_NAMES, REVEAL_HOVER, REVEAL_REFUSED, TINT_MAX, TRUST_NAMES, ACTION_KIND, emptyFields, eventAction,
   type EventKind, type NodeFields, type PatchOp, type Profile, type Size, type UiAction, type UiDiag, type UiNode, type UiPatch,
   type UiProvider, type UiTheme, type UiTree, type UiViewport,
 } from "./types.ts";
@@ -620,6 +620,7 @@ function fieldsCheck(w: Work, n: NodeFields): string {
     if (a !== 0 && (a > TINT_MAX || tok === 0)) return "a tint out of 1..99 or without its token";
   }
   if (n.style.reveal > REVEAL_HOVER) return "an unknown reveal";
+  if (n.style.reveal && REVEAL_REFUSED.has(n.kind)) return "a reveal on a kind that cannot take it";
   for (const r of n.events) if (r !== 0 && (r >= w.actions.length || !w.actions[r])) return "an event names no action";
   for (const f of [n.layout.w.v, n.layout.w.min, n.layout.w.max, n.layout.h.v, n.layout.h.min, n.layout.h.max]) if (!Number.isFinite(f)) return "a size is not finite";
   if ((n.kind === "surface") !== (n.surface.kind !== "none")) return "a surface kind on a node that is not a surface (or none on one)";

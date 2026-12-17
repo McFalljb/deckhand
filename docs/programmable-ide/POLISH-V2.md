@@ -216,11 +216,14 @@ shots with `tests/scripts/polish-capture.sh after --preview --screen ...`.
 - Tints (2026-12-17): any colour prop (`bg`, `fg`, `border`, and kit props passing one on) takes
   `"<token>/<NN>"`, the token at NN% (1–99) of its alpha. Wire: `s.bg_alpha`, `s.fg_alpha`,
   `s.border_alpha` (old clients ignore them and draw the plain token).
-- Reveal (2026-12-17): `reveal = "hover"` on any node: laid out, but drawn and hit only while its
+- Reveal (2026-12-17): `reveal = "hover"` on a small row action: laid out, but drawn and hit only while its
   parent is hovered, focused within, selected (or has a selected child) or holds the open menu's
   trigger; Tab and screen readers reach it as ever; touch always shows it. Wire: `s.reveal` (old
   clients draw it always). The sidebar's row ⋯, ⓘ, project heading ⋯ and machine ⋯ use it on
-  desktop.
+  desktop. Refused on, and inside, a dialog, menu, tooltip, scroll, virtual list, stack, split,
+  surface, native, slot or `clip = true` node (a tooltip inside is fine): a floating layer, a
+  scroll's scissor or a surface would escape the window's veil and not the browser's opacity, so
+  the contract is cut to what both draw the same.
 
 Pending the user: new bundled theme names (Standard, Deckhand) extend `set_theme`'s values in
 `schema/released-v1.json`. Until approved, Graphite carries the Standard look.

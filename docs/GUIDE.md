@@ -688,7 +688,7 @@ wants a password, a host key or a code: a shell tab here runs `ssh` to it so you
 new chat if no session is open, and the link connects once you are in), **Connect**, **Take
 back**, **Try again**, **Install…**, **Retry** (a failed install), **Update** or **Keep
 running…** (see [Installing and updating other machines](#installing-and-updating-other-machines)),
-and **Cancel** while an install runs. Its **…** (or a right click) has **Connect**, **Log in…** or
+and **Cancel** while an install runs. Its **…** (shown while you point at the heading) or a right click has **Connect**, **Log in…** or
 **Take back**, **Add folder on nuc…**, **Open web page…**, **Rename…**, **Remove…** and
 **Machines settings…**; this Mac's **…** has **Add a machine…** and **Machines settings…**. Click
 a header (this Mac's too) to fold it: a folded machine shows only its sessions that wait for you,
@@ -1041,7 +1041,10 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   and click **Apply setup to project**.
   This pins the setup for future sessions even if you cancel the launch. Start never applies a
   template on its own. Escape closes the dialog.
-- **To act on a row**, right-click it (or ⌃-click). For the current session, use **…** in
+- **To act on a row**, right-click it (or ⌃-click), or click the **⋯** at its right end. On the
+  Mac and in a desktop browser the **⋯** (and a session's **ⓘ**) appear while you point at the row,
+  while it is selected or has the keyboard focus (Tab reaches them), and while their menu is open;
+  on a phone they are always shown. For the current session, use **…** in
   **Sessions**. In **Group by project**, the **…** on a project heading opens the same menu as
   its row in Projects or Start work. Choose New session, a new tab with a specific account,
   **with flags…** to enter extra arguments, or **New job for this project…**. Projects also offer

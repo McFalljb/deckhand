@@ -211,7 +211,7 @@ def base():
     v["atlas"]["tab"] = 3  # reuse the live fixture terminal
     v["agents"]["access"] = constant("W10_AGENTS")["access"]
     v["tools"]["project"]["label"] = "Harbor"
-    v["jobs"]["workspaces"][0]["label"] = "Harbor"
+    # job owners come from the shared "workspaces" view since v0.26.1 (ca6a0c1e)
     v["jobs"]["items"][0]["folder"] = "/Workspace/Harbor"
     for card, title in zip(
         v["atlas"]["inbox"]["items"],

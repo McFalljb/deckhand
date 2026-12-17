@@ -1,0 +1,1 @@
+{"v":1,"type":"ui.patch","base":812,"gen":813,"view_rev":4472,"ops":[["put","0x5d7681a40affd61f",{"k":"button","key":"go","p":"0x345c555856486d36","s":{"bg":1,"weight":2,"reveal":1},"sem":{"label":"Rename"},"f":{"on":true,"order":-1},"t":"Rename \"it\" — ü","e":{"press":1}}]]}

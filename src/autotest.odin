@@ -867,6 +867,14 @@ autotest_step :: proc() {
 				script_fail(cmd, why)
 				continue
 			}
+			// a reveal = "hover" node at rest (a row's ⋯) takes no click: the pointer comes onto it
+			// first, as a hand's does, and the click follows once it is drawn
+			if cmd != "hovernode" && script_node_veiled(point[:n]) {
+				send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
+				if script_retry(idx) do return
+				script_fail(cmd, "still hidden with the pointer on it")
+				continue
+			}
 			switch cmd {
 			case "hovernode":
 				send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
@@ -1690,6 +1698,20 @@ script_is_check :: proc(cmd: string) -> bool {
 	return false
 }
 
+// Whether text is in a text cmds paint, as ui_draw paints them (ui_draw_pass): not a reveal
+// node's at rest.
+script_drawn :: proc(cmds: clay.ClayArray(clay.RenderCommand), text: string) -> bool {
+	pass := UI_Draw_Pass{veils = make([dynamic]u32, context.temp_allocator)}
+	found := false
+	for i in 0 ..< cmds.length {
+		c := &cmds.internalArray[i]
+		if !ui_draw_pass(&pass, c) || c.commandType != .Text do continue
+		t := c.renderData.text
+		if strings.contains(string(t.stringContents.chars[:t.stringContents.length]), text) do found = true
+	}
+	return found
+}
+
 // Runs check cmd (script_is_check) now: ok, and what the log says either way (temp-allocated).
 script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: string) {
 	at := &autotest
@@ -1701,14 +1723,7 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		msg = ok ? fmt.tprint("assert ok:", cmd, path) : fmt.tprintf("ASSERT FAILED %s %s %q", cmd, path, text)
 	case "assert_drawn", "assert_not_drawn":
 		// TEXT is (not) in any text drawn now
-		cmds := ui_layout(sapp.widthf(), sapp.heightf())
-		found := false
-		for i in 0 ..< cmds.length {
-			c := &cmds.internalArray[i]
-			if c.commandType != .Text do continue
-			t := c.renderData.text
-			if strings.contains(string(t.stringContents.chars[:t.stringContents.length]), rest) do found = true
-		}
+		found := script_drawn(ui_layout(sapp.widthf(), sapp.heightf()), rest)
 		app.redraw = true
 		ok = found == (cmd == "assert_drawn")
 		if cmd == "assert_drawn" do msg = ok ? fmt.tprint("assert ok: drawn", fmt.tprintf("%q", rest)) : fmt.tprintf("ASSERT FAILED drawn: %q is not on screen", rest)
@@ -2132,6 +2147,19 @@ script_node_find :: proc(pattern: string, nth: int) -> (t: ^uiir.Tree, s: ^UI_Tr
 @(private = "file")
 node_within :: proc(t: ^uiir.Tree, i, a: u32) -> bool {
 	for at, d := i, 0; at != 0 && d <= uiir.MAX_DEPTH; at, d = t.nodes[at].parent, d + 1 do if at == a do return true
+	return false
+}
+
+// KEYPATH [N] is in a reveal = "hover" node at rest: what is hit at its centre is around it.
+script_node_veiled :: proc(args: []string) -> bool {
+	t, s, i := script_node_find(args[0], len(args) > 1 ? int(num(args[1])) : 0)
+	if i == 0 do return false
+	b, _ := script_node_box(s, i)
+	h, _ := surface_hit_at(b.x + b.width / 2, b.y + b.height / 2, false)
+	if h == nil do return false
+	it, ok := s.items[h.node]
+	if !ok || it.index == i || !node_within(t, i, it.index) do return false
+	for k, d := i, 0; k != 0 && k != it.index && d <= uiir.MAX_DEPTH; k, d = t.nodes[k].parent, d + 1 do if t.nodes[k].style.reveal != 0 do return true
 	return false
 }
 

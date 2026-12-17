@@ -485,6 +485,10 @@ UI_Tree_State :: struct {
 	bar_drag:    uiir.Node_Id, // the scroll area whose thumb is dragged
 	bar_axis:    int, // the dragged bar's axis (0: vertical, 1: horizontal)
 	bar_grab:    f32, // where on the thumb the press was (from its start, framebuffer px)
+	pointer:     [2]f32, // where the pointer last was (framebuffer px), once pointer_in
+	pointer_in:  bool,
+	reveal_new:  bool, // reveal_hot changed since the last commit: what the pointer is over may be a node just shown
+	reveal_hot:  [dynamic]uiir.Node_Id, // reveal scopes the pointer is over (uit_reveal_hover)
 	marked:      [dynamic]u8, // IME composition in the focused field
 	ime_caret:   int,
 	theme:       UI_Tree_Theme,
@@ -497,6 +501,7 @@ UI_Tree_State :: struct {
 	key_tree:    ^uiir.Tree, // newer local intent bindings, only during keyboard input
 	items:       map[uiir.Node_Id]UI_Tree_Item,
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
+	reveal_scopes: [dynamic]uiir.Node_Id, // the parents of nodes with reveal = "hover" (uit_revealed)
 	clips:       [dynamic]UI_Tree_Clip,
 	wrap_widths: [dynamic]UIT_Wrap_Width,
 	elisions:    map[uiir.Node_Id]UIT_Elision,
@@ -558,6 +563,8 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s.marked = make([dynamic]u8, allocator)
 	s.items = make(map[uiir.Node_Id]UI_Tree_Item, allocator)
 	s.order = make([dynamic]uiir.Node_Id, allocator)
+	s.reveal_scopes = make([dynamic]uiir.Node_Id, allocator)
+	s.reveal_hot = make([dynamic]uiir.Node_Id, allocator)
 	s.clips = make([dynamic]UI_Tree_Clip, allocator)
 	s.sheet_started = make(map[uiir.Node_Id]time.Tick, allocator)
 	s.elisions = make(map[uiir.Node_Id]UIT_Elision, allocator)
@@ -581,6 +588,8 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.marked)
 	delete(s.items)
 	delete(s.order)
+	delete(s.reveal_scopes)
+	delete(s.reveal_hot)
 	delete(s.clips)
 	delete(s.wrap_widths)
 	for _, e in s.elisions {delete(e.text, s.allocator); delete(e.shown, s.allocator)}
@@ -620,6 +629,7 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	for id in s.collapsed do if id not_in live do return fmt.tprintf("fold %x kept for a node not in the tree", u64(id))
 	for id in s.fades do if id not_in live do return fmt.tprintf("fade %x kept for a node not in the tree", u64(id))
 	if s.bar_drag != 0 && s.bar_drag not_in live do return "a scroll bar dragged for a node not in the tree"
+	for id in s.reveal_hot do if id not_in live do return "a reveal scope hovered for a node not in the tree"
 	if s.bar_axis < 0 || s.bar_axis > 1 do return "a scroll bar axis that is neither 0 nor 1"
 	return ""
 }
@@ -664,6 +674,7 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	if s.hover not_in live do s.hover = 0
 	if s.bar_hover not_in live do s.bar_hover = 0
 	if s.bar_drag not_in live do s.bar_drag = 0
+	for k := len(s.reveal_hot) - 1; k >= 0; k -= 1 do if s.reveal_hot[k] not_in live do ordered_remove(&s.reveal_hot, k)
 	if s.row_args != "" && s.row_typed && s.row_gen != t.generation {
 		// Never carry a target index into a different tree. A tab drag is
 		// generation-bound; only the identical bundled row can be rebound.
@@ -715,6 +726,8 @@ Walker :: struct {
 	budget:  int,
 	stable:  bool, // prior boxes belong to this tree at this scale and size
 	bounds:  [4]f32,
+	veil:    ^uiir.Node, // the node uit_decl gives UIT_VEIL (a reveal node at rest), while its kind lays it out
+	focus_at, trigger_at: u32, // the focused node's and the open popup's trigger's index (0: none)
 	win:     [4]f32,
 }
 
@@ -735,6 +748,7 @@ Ctx :: struct {
 	fg:     core.Rgba,
 	cell:   bool, // a table row's children are cells
 	row:    bool, // a table's children are rows
+	veiled: bool, // in a reveal node at rest: laid out, not drawn, no hit regions (uit_revealed)
 }
 
 // An element a node lays out (Node: its own; the rest: around or in it).
@@ -900,6 +914,7 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	clear(&state.order)
 	clear(&state.clips)
 	clear(&state.wrap_widths)
+	clear(&state.reveal_scopes)
 	state.animating = false
 	old_popup := state.popup
 	state.top_modal, state.popup = 0, 0
@@ -914,6 +929,8 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	w := Walker{s = state, t = t, reg = reg, stable = stable, pal = &state.theme.ui, host = &state.theme.host, hoisted = hoisted, bounds = bounds, win = win}
 	defer uit_frame_budget = max(0, budget - w.elems)
 	w.popups = !state.host_modal && !mod_prompt_open() && !uit_bundled_modal(t)
+	if state.focused != 0 do w.focus_at = uit_index(t, state.focused)
+	if old_popup != 0 && state.popup_trigger != 0 do w.trigger_at = uit_index(t, state.popup_trigger)
 	// the host's strip is laid out last: its natives' room is kept from the start
 	w.budget = max(0, budget - (len(hoist) + 1) * UIT_NODE_ELEMS)
 	if t.root == 0 do return
@@ -929,7 +946,11 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 		uit_node(&w, t.root, root)
 	}
 	// The trigger can precede its popup. Pick one tip only after both have been walked.
-	if state.popup != old_popup do state.popup_trigger = state.popup != 0 ? state.anchor_node : 0
+	if state.popup != old_popup {
+		state.popup_trigger = state.popup != 0 ? state.anchor_node : 0
+		// a reveal node shown for the old popup's trigger (or now for the new one's): once more
+		if len(state.reveal_scopes) > 0 do app.redraw = true
+	}
 	if w.hover_tip.id != 0 && state.hover != state.popup_trigger do uit_show_tip(&w, w.hover_tip)
 	else if w.focus_tip.id != 0 && state.focused != state.popup_trigger do uit_show_tip(&w, w.focus_tip)
 	w.budget = budget
@@ -1008,6 +1029,7 @@ uit_clip_push :: proc(s: ^UI_Tree_State, elem: clay.ElementId, parent: i32) -> i
 @(private = "file")
 uit_item :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, role := UI_Tree_Role.Node, event: uiir.Action_Ref = 0, hit := false, focus := false, id: uiir.Node_Id = 0) -> ^UI_Tree_Item {
 	nid := id != 0 ? id : w.t.nodes[i].id
+	hit := hit && !ctx.veiled // nothing in a reveal node at rest takes the pointer: it passes to what is around
 	w.s.items[nid] = UI_Tree_Item{index = i, elem = elem, clip = ctx.clip, owner = ctx.owner, group = ctx.igroup, nav = ctx.inav, dialog = ctx.dialog, modal = ctx.modal, role = role, event = event, hit = hit, focus = focus}
 	if hit || focus do append(&w.s.order, nid)
 	return &w.s.items[nid]
@@ -1223,6 +1245,7 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 	if .Clip in n.flags && (n.first_child != 0 || (n.kind != .Toggle && n.kind != .Text && n.kind != .Button && n.kind != .Menu_Item && n.kind != .Tab && n.kind != .Badge)) {
 		d.clip = {horizontal = true, vertical = true}
 	}
+	if n == w.veil do d.overlayColor = UIT_VEIL
 	return d
 }
 
@@ -1414,6 +1437,13 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 	ctx.dir = uit_child_dir(n)
 	ctx.fg = uit_fg(w, n, parent.fg)
 	ctx.row, ctx.cell = false, false
+	w.veil = nil
+	// (uiir.REVEAL_REFUSED: nothing that floats, scrolls or holds a surface is in a reveal node)
+	if n.style.reveal != 0 && !ctx.veiled && n.parent != 0 {
+		scope := t.nodes[n.parent].id
+		if k := len(w.s.reveal_scopes); k == 0 || w.s.reveal_scopes[k - 1] != scope do append(&w.s.reveal_scopes, scope)
+		if !uit_revealed(w, i) do ctx.veiled, w.veil = true, n
+	}
 	disabled := .Disabled in n.flags
 	focusable := !disabled && (n.focus.focusable || n.kind in INTERACTIVE_KINDS)
 	hit := !disabled && (n.kind in INTERACTIVE_KINDS || uit_has_event(n) || n.focus.focusable)
@@ -1444,6 +1474,78 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 uit_has_event :: proc(n: ^uiir.Node) -> bool {
 	for r in n.events do if r != 0 do return true
 	return false
+}
+
+// A reveal node at rest: Clay brackets its subtree with OverlayColorStart/End, which ui_draw
+// paints nothing between (the layout and focus order stay; uit_item gives it no hit regions).
+UIT_VEIL :: clay.Color{0, 0, 0, 1}
+
+// reveal = "hover" (UI-API.md): node i is drawn when its scope, its parent, is hovered (the
+// pointer over the parent's box with nothing else on top: uit_reveal_hover), holds the focus
+// (the parent or a node under it is focused), is selected or has a selected child (a toggle's
+// on does not count), or holds the trigger of the open popup (its ⋯ menu, a row's context menu).
+@(private = "file")
+uit_revealed :: proc(w: ^Walker, i: u32) -> bool {
+	t, s := w.t, w.s
+	scope := t.nodes[i].parent
+	if scope == 0 do return true
+	for id in s.reveal_hot do if id == t.nodes[scope].id do return true
+	under :: proc(t: ^uiir.Tree, at, scope: u32) -> bool {
+		for k, d := at, 0; k != 0 && d <= uiir.MAX_DEPTH; k, d = t.nodes[k].parent, d + 1 do if k == scope do return true
+		return false
+	}
+	if under(t, w.focus_at, scope) || under(t, w.trigger_at, scope) do return true
+	sel :: proc(n: ^uiir.Node) -> bool {return .Selected in n.flags && n.kind != .Toggle}
+	if sel(&t.nodes[scope]) do return true
+	for c := t.nodes[scope].first_child; c != 0; c = t.nodes[c].next_sibling do if sel(&t.nodes[c]) do return true
+	return false
+}
+
+// a is b, or one is under the other.
+@(private = "file")
+uit_related :: proc(t: ^uiir.Tree, a, b: u32) -> bool {
+	for k, d := a, 0; k != 0 && d <= uiir.MAX_DEPTH; k, d = t.nodes[k].parent, d + 1 do if k == b do return true
+	for k, d := b, 0; k != 0 && d <= uiir.MAX_DEPTH; k, d = t.nodes[k].parent, d + 1 do if k == a do return true
+	return false
+}
+
+// The reveal scopes (this frame's, uit_node's) the pointer is over: inside the scope's visible
+// box, and what takes the pointer there (if anything) is the scope, in it or around it, not a
+// popup, another tree or a blocking layer above it. true when that set changed (redraw).
+@(private = "file")
+uit_reveal_hover :: proc(s: ^UI_Tree_State) -> bool {
+	if len(s.reveal_scopes) == 0 && len(s.reveal_hot) == 0 do return false
+	hot := make([dynamic]uiir.Node_Id, context.temp_allocator)
+	if s.pointer_in && s.tree != nil {
+		x, y := s.pointer.x, s.pointer.y
+		h, layer := surface_hit_at(x, y, false)
+		top, mine := s.items[h != nil ? h.node : 0]
+		for id in s.reveal_scopes {
+			it, ok := s.items[id]
+			if !ok do continue
+			r, laid_out := uit_box(it.elem)
+			if !laid_out || !uit_contains(uit_meet(r, uit_clip_rect(s, it.clip, surface_registry.win)), x, y) do continue
+			if h == nil && layer >= 0 do continue // a blocking layer above
+			if h != nil && (!mine || !uit_related(s.tree, top.index, it.index)) do continue
+			append(&hot, id)
+		}
+	}
+	same := len(hot) == len(s.reveal_hot)
+	if same do for id, k in hot do if s.reveal_hot[k] != id {same = false; break}
+	if same do return false
+	clear(&s.reveal_hot)
+	append(&s.reveal_hot, ..hot[:])
+	s.reveal_new = true
+	return true
+}
+
+// The pointer left the window (or the app stopped being active): nothing of the tree is under it,
+// no row is hovered, no tip starts. A later relayout under its last place reveals nothing.
+ui_tree_pointer_leave :: proc(s: ^UI_Tree_State) {
+	if !s.pointer_in && s.hover == 0 do return
+	s.pointer_in, s.hover, s.tip_since = false, 0, {}
+	if uit_reveal_hover(s) do app.redraw = true
+	app.redraw = true // its wash and tip go
 }
 
 // Keep every focus/hit target and its size, even when End, a range selection or
@@ -2936,6 +3038,23 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}
 	surface_registry_commit(cmds)
+	// the layout moved under a still pointer (a scroll, a new tree): which rows it is over now
+	if uit_reveal_hover(state) do app.redraw = true
+	else if state.reveal_new {
+		// a reveal node now drawn under a still pointer is what it is over (its wash, its tip)
+		state.reveal_new = false
+		x, y := state.pointer.x, state.pointer.y
+		if h, _ := surface_hit_at(x, y, false); h != nil && h.node != state.hover && state.active == 0 && state.drag == 0 && state.row_args == "" && state.bar_drag == 0 {
+			if it, ok := state.items[h.node]; ok {
+				for k, d := it.index, 0; k != 0 && d <= uiir.MAX_DEPTH; k, d = state.tree.nodes[k].parent, d + 1 {
+					if state.tree.nodes[k].style.reveal == 0 do continue
+					state.hover, state.tip_since = h.node, time.tick_now()
+					app.redraw = true
+					break
+				}
+			}
+		}
+	}
 	for id, &m in state.embedded {
 		it, ok := state.items[id]
 		if !ok || !m.seen {
@@ -3325,6 +3444,8 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		if kind == .Move || kind == .Down do s.bar_drag = 0
 	}
 	id, it := uit_hit_node(s, x, y)
+	s.pointer, s.pointer_in = {x, y}, true
+	if kind == .Move && uit_reveal_hover(s) do app.redraw = true // a row's reveal nodes show or go
 	// the bar of the innermost scroll area around what is hit (none during a split or row drag)
 	bar, axis, thumb := uiir.Node_Id(0), 0, false
 	if s.drag == 0 && s.row_args == "" do bar, axis, thumb = uit_bar_at(s, it, x, y)

@@ -299,11 +299,10 @@
 [data-uit-key="modes"] > button { flex: none !important; }
 .uit-p-desktop [data-uit-key="navigator"] [data-uit-key="primary"] > .uit-k-button { flex: 1 0 44%; justify-content: center; }
 .uit-p-desktop [data-uit-key="open:picker"] { background: var(--uit-c-pop); border: 1px solid var(--uit-c-line); font-weight: 600; }
-.uit-p-desktop .uit-k-button[data-uit-key="atlas"] { color: var(--ui-atlas_accent); background-color: var(--ui-atlas_bg); border: 1px solid var(--ui-atlas_line); }
+.uit-p-desktop .uit-k-button[data-uit-key="atlas"] .uit-icon { color: var(--ui-atlas_accent); }
 .uit-p-desktop :is([data-uit-key="view_bar"], [data-uit-key="counts"]) { color: var(--uit-c-muted); font-size: .71875rem; }
 .uit-p-desktop [data-uit-key="view_bar"] > button { padding: 3px 5px; min-height: 24px; }
 .uit-p-desktop [data-uit-key="view_bar"] .uit-desc { display: none; }
-.uit-p-desktop [data-uit-key="deckhand.sidebar"] > [data-uit-key="header"] > [data-uit-key="title"] { letter-spacing: 1.1px; font-size: 10.5px; text-transform: uppercase; font-weight: 600; }
 /* The Lua row already carries its insets. Put them on the clickable label only. */
 .uit-p-desktop [data-uit-key="sessions"] .uit-k-tree_item[data-ui-trusted="1"][data-uit-key^="session:"] { padding: 0 !important; }
 .uit-p-desktop [data-uit-key="sessions"] .uit-tree-group { padding-left: 0; }
@@ -335,10 +334,7 @@
 .uit-p-desktop [data-uit-key="status"] { font-size: .71875rem; justify-content: space-between; }
 .uit-p-desktop [data-uit-key="deckhand.work"] :is([data-uit-key="tabs"], [data-uit-key="modes"]) { border-bottom: none; }
 .uit-p-desktop [data-uit-key="tab_row"] { background: color-mix(in srgb, var(--uit-c-bg) 72%, var(--uit-c-rail)); }
-.uit-p-desktop [data-uit-key="tab_row"] .uit-k-tab[aria-selected="true"] { background: color-mix(in srgb, var(--uit-c-accent) 7%, transparent); }
-.uit-p-desktop [data-uit-key="tab_row"] [data-uit-key="context"] { min-height: 26px; font-size: .71875rem; gap: 6px; }
 .uit-p-desktop [data-uit-key="modes"] .uit-k-tab { font-size: 12px; }
-[data-slot="inspector"] [data-uit-key^="section:"]:not(:has(> .uit-k-separator), [data-uit-key="section:usage"]) { padding-bottom: 9px; border-bottom: 1px solid var(--uit-c-line); }
 [data-slot="inspector"] [data-uit-key="fold"] { font-weight: 580; padding-inline: 2px; }
 [data-slot="inspector"] [data-uit-key^="q:"] { position: relative; border-radius: 8px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-question) 16%, transparent); }
 [data-slot="inspector"] [data-uit-key^="q:"]::before { content: ""; position: absolute; inset: 8px auto 8px 0; width: 2px; background: var(--ui-question, var(--uit-c-accent)); }
@@ -532,7 +528,6 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 /* No active session: lead with Bridge. An empty list leaves the rest to Welcome. */
 .uit-p-compact:not(.uit-session) [data-slot="navigator"] { flex: none; padding-inline: 16px; }
 .uit-p-compact [data-uit-key="no_session"] [data-uit-key="brand"] .uit-k-icon { width: 40px !important; height: 40px !important; }
-.uit-p-compact [data-uit-key="no_session"] [data-uit-key="card"] { gap: 8px !important; }
 .uit-p-compact [data-uit-key="no_session"] .uit-k-scroll { flex-shrink: 1; }
 @media (orientation: landscape) {
   /* Keep the file list/controls scrollable alongside the change, not on top of it. */

@@ -20,7 +20,7 @@ local function launch(p, st, compact)
 		local h = p.harness[key]
 		if h and h.installed then
 			id = id or key
-			choices[#choices + 1] = {key, NAMES[key], "harness:" .. key}
+			choices[#choices + 1] = {key, NAMES[key], "harness:" .. key, icon = "harness_" .. key}
 		end
 	end
 	local h, account, shown = p.harness[id], nil, nil

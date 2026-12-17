@@ -142,7 +142,7 @@ local function launch(p, st, pr, n, compact)
 	end
 	for _, key in ipairs(ORDER) do
 		if harnesses[key] and harnesses[key].installed then
-			tabs[#tabs + 1] = {key, NAMES[key], "harness:" .. key, disabled = tab ~= nil and key ~= tab}
+			tabs[#tabs + 1] = {key, NAMES[key], "harness:" .. key, icon = "harness_" .. key, disabled = tab ~= nil and key ~= tab}
 		end
 	end
 	-- Options are positions: menu keys stay short (option:N) for any account or template name.

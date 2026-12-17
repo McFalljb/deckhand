@@ -274,16 +274,18 @@ chrome_layer :: proc(ids: []clay.ElementId, layer: Layer) {
 }
 
 // The floating pieces of the surfaces' chrome over everything else (ui_bridge_host_overlays):
-// a surface's menu, the editor's outline, a terminal link's URL tip.
+// a surface's menu, the editor's outline, a terminal link's URL tip. The menu and the outline stay
+// in the tree's room, below the confirmation bar (host_bars_h), which nothing may cover.
 pane_chrome_overlays :: proc(w, h: f32) {
+	top := min(host_bars_h(), h)
 	if t, ok := menu.target.(Menu_Editor); ok && t.embedded != nil && !editor_modal_active(t.embedded) do menu_close()
 	if menu.open {
 		chrome_layer({clay.ID("menu_shadow", 0), clay.ID("menu_shadow", 1), clay.ID("menu")}, layer_of_z(z_for_popover()))
-		menu_layout(w, h)
+		menu_layout(w, h, top)
 	}
 	if ed_outline.open {
 		chrome_layer({clay.ID("ed_outline_shadow", 0), clay.ID("ed_outline_shadow", 1), clay.ID("ed_outline")}, layer_of_z(z_for_popover()))
-		ed_outline_layout(w, h)
+		ed_outline_layout(w, h, top)
 	}
 	chrome_layer({clay.ID("linktip")}, .Tooltip)
 	term_link_tip_layout() // a terminal link's URL while ⌘ is held (term_links.odin)
@@ -449,8 +451,8 @@ menu_step :: proc(d: int) {
 	menu.selected = i
 }
 
-// The open menu, floating at its anchor, above the surfaces.
-menu_layout :: proc(w, h: f32) {
+// The open menu, floating at its anchor, above the surfaces, in the window below top.
+menu_layout :: proc(w, h, top: f32) {
 	th := theme()
 	items := menu_items()
 	if len(items) == 0 {
@@ -464,7 +466,9 @@ menu_layout :: proc(w, h: f32) {
 		if !it.sep do need = max(need, menu_row_need(it))
 	}
 	box_w := clamp(need + px(2 * PAD_OVERLAY + 2 * PAD_ROW), px(MENU_W), px(MENU_W_MAX))
-	place := place_popover(menu.anchor, box_w, box_h, w, h)
+	a := menu.anchor
+	place := place_popover({a.x, a.y - top, a.z, a.w}, box_w, box_h, w, h - top)
+	place.y += top
 	inner := max(place.w - px(2 * PAD_OVERLAY + 2 * PAD_ROW), px(40))
 	z := z_for_popover()
 	if clay.UI(clay.ID("menu"))({

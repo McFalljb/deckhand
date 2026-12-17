@@ -287,16 +287,18 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 	return false
 }
 
-mod_prompt_layout :: proc(w, h: f32) {
+// The prompt and its scrim in the window below top: the confirmation bar and the quit notice stay
+// above it, uncovered and answerable (ui_bridge_host_overlays, main.odin's event).
+mod_prompt_layout :: proc(w, h, top: f32) {
 	if !mod_prompt_open() do return
 	mod_prompt_sync()
 	th := theme()
 	card_w := min(px(460), max(w - px(32), px(240)))
-	max_card_h := max(h - px(PALETTE_TOP + SP_4), px(160))
+	max_card_h := max(h - top - px(PALETTE_TOP + SP_4), px(160))
 	if clay.UI(clay.ID("mod_prompt_scrim"))({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h - top)}, padding = {0, 0, pu(PALETTE_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = Z_MODAL_PROMPT},
+		floating = {attachTo = .Root, offset = {0, top}, zIndex = Z_MODAL_PROMPT},
 	}) {
 		if clay.UI(clay.ID("mod_prompt_overlay"))({
 			layout = {

@@ -14,6 +14,7 @@ import "core:testing"
 import "core:time"
 import "core"
 import sapp "../vendor/sokol-odin/sokol/app"
+import clay "../build/clay-odin"
 
 @(private = "file")
 KP_UI :: core.Caller{kind = .UI}
@@ -471,4 +472,71 @@ new_tab_settings_focus :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	testing.expect_value(t, state.focus_widget, "")
 	testing.expect_value(t, len(core.cur().tabs), 2)
+}
+
+// A mod's prompt never traps the confirmation bar: while one is open the bar stays above it, its
+// Cancel and Confirm take their clicks (the prompt staying open, its field untouched), a click on
+// the bar focuses it and then Enter confirms there; unfocused, a typed key is the prompt's.
+@(test)
+confirm_bar_over_mod_prompt :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
+	kp_reset()
+	saved_prompt, live := state.mod_prompt, ui_bridge_live
+	defer {
+		if live == nil do ui_bridge_live_stop() // ui_layout started the window's: the next test starts without it
+		kp_reset()
+		state.mod_prompt = saved_prompt
+		confirm_bar_reset()
+	}
+	state.settings.confirm_close[.Shell] = .Always
+	running :: proc(id: u64) -> core.Tab {
+		x := kp_tab(id, core.Shell_Tab{}, cwd = "/tmp")
+		x.status = .Running
+		return x
+	}
+	kp_session(100, "/tmp", running(10), running(11))
+	state.current_session = 100
+	state.mod_prompt = {request_id = 1, mod_id = "m", kind = .Input, prompt = "Name?"}
+	lay :: proc() {
+		for _ in 0 ..< 2 do _ = ui_layout(1280, 800)
+		bar_layout_done()
+		bar_clicked = {}
+	}
+	centre :: proc(name: string) -> (x, y: f32, ok: bool) {
+		d := clay.GetElementData(clay.ID(name))
+		b := d.boundingBox
+		return b.x + b.width / 2, b.y + b.height / 2, d.found
+	}
+	press :: proc(x, y: f32) {
+		e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y}
+		event(&e)
+		core.inbox_drain()
+	}
+	// Cancel, clicked with the prompt open
+	close_tab_click(10)
+	core.inbox_drain()
+	lay()
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	if x, y, ok := centre("confirm_no"); testing.expect(t, ok, "Cancel laid out") do press(x, y)
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	testing.expect(t, mod_prompt_open(), "the prompt stays open")
+	_, kept, _ := core.find_tab(10)
+	testing.expect(t, kept != nil, "cancelled: the tab stays")
+	// a click on the bar focuses it; Enter confirms there, not in the prompt
+	close_tab_click(11)
+	core.inbox_drain()
+	lay()
+	if x, y, ok := centre("confirm_text"); testing.expect(t, ok, "the bar's summary laid out") do press(x, y)
+	testing.expect(t, confirm_bar_is_focused(), "the click focused the bar")
+	enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	event(&enter)
+	core.inbox_drain()
+	_, gone, _ := core.find_tab(11)
+	testing.expect(t, gone == nil, "Enter confirmed: the tab closed")
+	testing.expect(t, mod_prompt_open() && tf_text(&mod_prompt_ui.field) == "", "the prompt stays open, its field untouched")
+	// unfocused, typing is the prompt's
+	ch := sapp.Event{type = .CHAR, char_code = 'x'}
+	event(&ch)
+	testing.expect_value(t, tf_text(&mod_prompt_ui.field), "x")
 }

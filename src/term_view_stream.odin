@@ -101,6 +101,9 @@ Term_Fit :: struct {
 
 term_views: map[u64]^Term_View
 term_fits: map[u64]Term_Fit
+// The grids term_fit_rect asked for, each a terminal's (and its program's PTY) resize: a resource
+// counter for tests (a layout that moves nothing must not add one).
+term_grid_resizes: int
 // tests: where a view's input goes instead of its stream (no core attached)
 term_view_input_hook: proc(v: ^Term_View, bytes: []u8)
 // tests: the window takes DATA but never sends CREDIT (a window that has stopped reading)
@@ -184,6 +187,7 @@ term_fit_rect :: proc(tab_id: u64, x, y, w, h: f32) {
 	// follows at most every RESIZE_THROTTLE; the release resizes it exactly
 	if ui_bridge_split_dragging() && had && time.tick_since(f.resized) < RESIZE_THROTTLE do return
 	term_fits[tab_id] = {cols = cols, rows = rows, cell = {font.cell_w, font.cell_h}, resized = time.tick_now(), rect = {x, y, w, h}}
+	term_grid_resizes += 1
 	if !client_link_up() do return // no core to tell
 	client_frame(cw.JSON_CHANNEL, .Data, transmute([]u8)fmt.tprintf(`{{"v":%d,"type":"term.resize","tab_id":%d,"cols":%d,"rows":%d,"cell_w":%v,"cell_h":%v}}`, core.PROTOCOL_VERSION, tab_id, cols, rows, font.cell_w, font.cell_h))
 	client_pump()

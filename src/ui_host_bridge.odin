@@ -1091,6 +1091,8 @@ ui_bridge_show :: proc(b: ^UI_Host_Bridge) -> ^uiir.Tree {
 // One frame of the tree in bounds (framebuffer px): the registry begun, Clay's layout around
 // ui_tree_build (extra: the host's own overlays, in the same layout), the commit, the registry's
 // invariants. err: why nothing was built, or the invariant that broke (also kept in last_check).
+// The registry's window is the whole window, from its origin to bounds' far corner: the window
+// lays the tree out below its own bars (ui_bridge_live_layout), and their points stay theirs.
 ui_bridge_frame :: proc(b: ^UI_Host_Bridge, frame: u64, bounds: [4]f32, extra: proc() = nil) -> (cmds: clay.ClayArray(clay.RenderCommand), ok: bool, err: string) {
 	b.counters.frames += 1
 	if g := b.host.cur; g != nil && g.number != b.tree_state.editor_gen {
@@ -1105,7 +1107,7 @@ ui_bridge_frame :: proc(b: ^UI_Host_Bridge, frame: u64, bounds: [4]f32, extra: p
 	MAX_PASSES :: 4
 	for pass in 0 ..< MAX_PASSES {
 		surface_registry_begin(frame)
-		surface_registry.win = bounds
+		surface_registry.win = {0, 0, bounds.x + bounds.z, bounds.y + bounds.w}
 		// Clay retains every clipped element until this sweep. Give it no input:
 		// the tree owns the offsets, but retired menus and fields must release their slots.
 		clay.UpdateScrollContainers(false, {}, 0)
@@ -2539,7 +2541,9 @@ ui_bridge_live_stop :: proc() {
 }
 
 // The live window's layout (ui_layout in tree mode): the views, a reload the watch found, the
-// tree, and the host's own overlays and confirmation bar over it.
+// tree, and the host's own overlays and confirmation bar over it. The tree, its dialogs and menus
+// included, is laid out below the confirmation bar (host_bars_h: none, no room), so the bar never
+// covers a node of it: host_bars_check.
 ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	if ui_bridge_live == nil do ui_bridge_live_start()
 	b := ui_bridge_live
@@ -2548,17 +2552,19 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_bridge_copies_step(b)
 	point := px(1) * max(1, font_config.ui_pt / 13)
 	started := desk_stamp()
-	resized := uilua.host_set_width(&b.host, int(w / point), int(h / point))
+	top := min(host_bars_h(), h)
+	resized := uilua.host_set_width(&b.host, int(w / point), int((h - top) / point))
 	if !ui_bridge_sync_views(b, state) && resized {
 		uilua.host_update(&b.host)
 		if ui_bridge_any_stale_used(b) do ui_bridge_sync_views(b, state)
 	}
 	desk_measure(.ViewSync, started)
 	started = desk_stamp()
-	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
+	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, top, w, h - top}, ui_bridge_host_overlays) // (ui.odin)
 	desk_measure(.Layout, started)
 	if err != "" do desk_error("layout_failed")
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
+	when core.TEST_HOOKS do surface_registry_report(host_bars_check(&b.tree_state, w))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
 	if id := b.save_after_change; id != 0 {
 		b.save_after_change = 0

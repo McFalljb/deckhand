@@ -493,7 +493,6 @@ UI_Tree_State :: struct {
 	items:       map[uiir.Node_Id]UI_Tree_Item,
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
 	clips:       [dynamic]UI_Tree_Clip,
-	bars:        [dynamic]UIT_Bar_Slot, // the scroll areas laid out, each after its content (uit_bars)
 	wrap_widths: [dynamic]UIT_Wrap_Width,
 	elisions:    map[uiir.Node_Id]UIT_Elision,
 	top_modal:   uiir.Node_Id,
@@ -555,7 +554,6 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s.items = make(map[uiir.Node_Id]UI_Tree_Item, allocator)
 	s.order = make([dynamic]uiir.Node_Id, allocator)
 	s.clips = make([dynamic]UI_Tree_Clip, allocator)
-	s.bars = make([dynamic]UIT_Bar_Slot, allocator)
 	s.sheet_started = make(map[uiir.Node_Id]time.Tick, allocator)
 	s.elisions = make(map[uiir.Node_Id]UIT_Elision, allocator)
 	s.wrap_widths = make([dynamic]UIT_Wrap_Width, allocator)
@@ -579,7 +577,6 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.items)
 	delete(s.order)
 	delete(s.clips)
-	delete(s.bars)
 	delete(s.wrap_widths)
 	for _, e in s.elisions {delete(e.text, s.allocator); delete(e.shown, s.allocator)}
 	delete(s.elisions)
@@ -897,7 +894,6 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	clear(&state.items)
 	clear(&state.order)
 	clear(&state.clips)
-	clear(&state.bars)
 	clear(&state.wrap_widths)
 	state.animating = false
 	old_popup := state.popup
@@ -2685,22 +2681,17 @@ uit_reveal :: proc(s: ^UI_Tree_State, index: u32, box: [4]f32) {
 // A scroll area (a ui.scroll or virtual list, a menu or dialog that scrolls) shows a thin bar at
 // its trailing edge for each axis its content is longer than it on (right: vertical; bottom:
 // horizontal, a row scroll's only), and none on an axis it cannot scroll. The bar is drawn over the
-// content (the layout does not change) and its lane takes the pointer: drag the thumb, click the
-// track before or after it to page. Each lane's hit region is added after its area's content and
-// before what follows it (UIT_Bar_Slot.at), clipped as the area is: it covers only its content.
+// content (the layout does not change). It adds no hit region: a press goes to what is under the
+// point, then to the bar of the innermost scroll area around that (uit_bar_at) when it lands on the
+// thumb (a drag, while the left button is held), or on the track where nothing of the area's own
+// takes a press (a page). A control, a drop or a row drag under the track stays the control's.
 
-UIT_BAR_LANE :: 10 // the lane along the edge (logical px): the track, and the bar's hit region
+UIT_BAR_LANE :: 10 // the lane along the edge (logical px): the track the pointer finds the bar on
 UIT_BAR_THICK :: 5 // the thumb drawn at rest
 UIT_BAR_THICK_HOT :: 7 // the thumb (and a faint track) hovered or dragged
 UIT_BAR_INSET :: 2 // the thumb from the edge
 UIT_BAR_END :: 4 // the track from the area's corners
 UIT_BAR_MIN :: 24 // the shortest thumb
-
-UIT_Bar_Slot :: struct {
-	id:   uiir.Node_Id, // the scroll area's node
-	at:   int, // its lanes' place in the hit order: before UI_Tree_State.order[at]
-	clip: i32, // the area's own clip (its box within its clipping ancestors)
-}
 
 UIT_Bar :: struct {
 	track, thumb:       [4]f32, // the lane and the thumb's part of it (framebuffer px, lane-thick)
@@ -2793,7 +2784,6 @@ uit_clip_rect :: proc(s: ^UI_Tree_State, c: i32, win: [4]f32) -> [4]f32 {
 @(private = "file")
 uit_bars :: proc(w: ^Walker, id: uiir.Node_Id, elem: clay.ElementId, clip: i32, z: i16) {
 	s := w.s
-	append(&s.bars, UIT_Bar_Slot{id = id, at = len(s.order), clip = clip})
 	bars, has := uit_bars_of(s, id)
 	if !has[0] && !has[1] do return
 	box, _ := uit_box(elem)
@@ -2824,17 +2814,18 @@ uit_bars :: proc(w: ^Walker, id: uiir.Node_Id, elem: clay.ElementId, clip: i32, 
 	}
 }
 
-// The scroll area whose bar lane region h is, and the bar's axis (0: none).
+// The bar at (x, y) of the innermost scroll area around item it (what the point hits; it or an
+// ancestor), its axis, and whether the point is on its thumb (0: no bar there).
 @(private = "file")
-uit_bar_hit :: proc(s: ^UI_Tree_State, h: ^Hit_Region) -> (id: uiir.Node_Id, axis: int) {
-	if h == nil do return
-	for b in s.bars do for k in 0 ..< 2 do if h.node == uit_bar_id(b.id, k) do return b.id, k
+uit_bar_at :: proc(s: ^UI_Tree_State, it: ^UI_Tree_Item, x, y: f32) -> (id: uiir.Node_Id, axis: int, thumb: bool) {
+	if it == nil || s.tree == nil do return
+	for at, d := it.index, 0; at != 0 && d <= uiir.MAX_DEPTH; at, d = s.tree.nodes[at].parent, d + 1 {
+		nid := s.tree.nodes[at].id
+		if sc, ok := s.items[nid]; !ok || sc.role != .Scroll do continue
+		bars, has := uit_bars_of(s, nid)
+		for b, k in bars do if has[k] && uit_contains(b.track, x, y) do return nid, k, uit_contains(b.thumb, x, y)
+	}
 	return
-}
-
-@(private = "file")
-uit_bar_id :: proc(scroll: uiir.Node_Id, axis: int) -> uiir.Node_Id {
-	return uiir.node_id_make("deckhand.uit.bar", scroll, axis == 0 ? "y" : "x")
 }
 
 // Scroll area id's offset on axis set to v (an area at its origin keeps none).
@@ -2897,20 +2888,7 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 			}
 		}
 	}
-	// each scroll area's bar lanes after its content, before what follows it
-	next_bar := 0
-	bar_hits :: proc(state: ^UI_Tree_State, rects: [][4]f32, win: [4]f32, upto: int, next: ^int) {
-		for ; next^ < len(state.bars) && state.bars[next^].at <= upto; next^ += 1 {
-			slot := state.bars[next^]
-			bars, has := uit_bars_of(state, slot.id)
-			clip := uit_meet(slot.clip >= 0 ? rects[slot.clip] : win, win)
-			for b, k in bars do if has[k] && uit_meet(b.track, clip).z >= 0.5 && uit_meet(b.track, clip).w >= 0.5 {
-				hit_add({rect = b.track, clip = clip, has_clip = true, node = uit_bar_id(slot.id, k), owner = state.items[slot.id].owner})
-			}
-		}
-	}
-	for id, k in state.order {
-		bar_hits(state, rects, win, k, &next_bar)
+	for id in state.order {
 		it := state.items[id]
 		rect, ok := uit_box(it.elem)
 		if !ok || rect.z <= 0 || rect.w <= 0 do continue
@@ -2924,7 +2902,6 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if it.hit do hit_add({rect = rect, clip = clip, has_clip = true, node = id, event = it.event, owner = it.owner, tip = it.role == .Close ? "Close" : ""})
 		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}
-	bar_hits(state, rects, win, max(int), &next_bar)
 	surface_registry_commit(cmds)
 	for id, &m in state.embedded {
 		it, ok := state.items[id]
@@ -3028,11 +3005,7 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 
 @(private = "file")
 uit_hit_node :: proc(s: ^UI_Tree_State, x, y: f32) -> (uiir.Node_Id, ^UI_Tree_Item) {
-	return uit_hit_item(s, surface_hit(x, y))
-}
-
-@(private = "file")
-uit_hit_item :: proc(s: ^UI_Tree_State, h: ^Hit_Region) -> (uiir.Node_Id, ^UI_Tree_Item) {
+	h := surface_hit(x, y)
 	if h == nil do return 0, nil
 	if it, ok := &s.items[h.node]; ok do return h.node, it
 	return 0, nil
@@ -3308,19 +3281,24 @@ uit_file_keys :: proc(t: ^uiir.Tree, row: ^uiir.Node) -> bool {
 ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, button := 0, dx: f32 = 0, dy: f32 = 0, mods: u32 = 0) -> bool {
 	t := s.tree
 	if t == nil do return false
-	// a dragged thumb follows the pointer wherever it goes, until the release
-	if s.bar_drag != 0 && (kind == .Move || kind == .Up) {
-		uit_bar_drag(s, s.bar_axis == 0 ? y : x)
-		if kind == .Up do s.bar_drag = 0
-		return true
+	// a dragged thumb follows the pointer wherever it goes while the left button is held: a move
+	// without it (its release went elsewhere: a prompt, a menu, a surface) or a press ends the drag
+	if s.bar_drag != 0 {
+		if kind == .Move && mods & sapp.MODIFIER_LMB != 0 || kind == .Up && button == 0 {
+			uit_bar_drag(s, s.bar_axis == 0 ? y : x)
+			if kind == .Up do s.bar_drag = 0
+			return true
+		}
+		if kind == .Move || kind == .Down do s.bar_drag = 0
 	}
-	if kind == .Down do s.bar_drag = 0
-	hit := surface_hit(x, y)
-	id, it := uit_hit_item(s, hit)
-	// on a bar's lane: its scroll area is what is under the point (a popup's outside, the wheel)
-	bar, axis := uit_bar_hit(s, hit)
-	if bar != 0 do if sc, ok := &s.items[bar]; ok do id, it = bar, sc
-	if kind == .Move do s.bar_hover = bar
+	id, it := uit_hit_node(s, x, y)
+	// the bar of the innermost scroll area around what is hit (none during a split or row drag)
+	bar, axis, thumb := uiir.Node_Id(0), 0, false
+	if s.drag == 0 && s.row_args == "" do bar, axis, thumb = uit_bar_at(s, it, x, y)
+	if kind == .Move && bar != s.bar_hover {
+		s.bar_hover = bar
+		app.redraw = true // thin again (or thick) without another event
+	}
 	if s.row_args != "" {
 		if kind == .Down do ui_tree_cancel_row(s)
 		if kind == .Move || kind == .Up {
@@ -3430,9 +3408,10 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			return false
 		}
 	}
-	// the bar's own: a press drags its thumb or pages, never activates or focuses what is under it
-	if bar != 0 && s.drag == 0 {
-		switch kind {
+	// the bar's own: its thumb, or its track where the area itself is hit (no control of its own
+	// there). A press drags the thumb or pages, never activating or focusing what is under it.
+	if bar != 0 && (thumb || id == bar) {
+		#partial switch kind {
 		case .Move:
 			s.hover, s.tip_since = 0, {}
 			return true
@@ -3440,10 +3419,6 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			s.active, s.hover, s.tip_since = 0, 0, {}
 			if button == 0 do uit_bar_press(s, bar, axis, axis == 0 ? y : x)
 			return true
-		case .Up:
-			s.active = 0
-			return true
-		case .Wheel: // the area's, below
 		}
 	}
 	switch kind {

@@ -3146,11 +3146,11 @@ ui_tree_scrollbar_geometry :: proc(t: ^testing.T) {
 	testing.expectf(t, bars > 1000 && none > 1000 && pages > 30 && shortest > 100, "the sweep reached every side: %d thumbs (%d at their shortest), %d none, %d paged", bars, shortest, none, pages)
 }
 
-// The bar through the real pointer path: a list longer than its view has a bar at its right edge and a
-// list that fits has none (a press there reaches the row); a press on the bar's track pages and
-// activates no row; the thumb dragged past the end reaches the last offset and back past the start the
-// first; a row scroll's bar at its bottom does the same across; the wheel still scrolls; the state
-// agrees with itself throughout.
+// The bar through the real pointer path. A list longer than its view has a bar at its right edge,
+// one that fits none; a press on the track where the list itself is under it pages and presses
+// nothing; the thumb dragged (left button held) past the end reaches the last offset and back past
+// the start the first; a row scroll's bar at its bottom does the same across; the wheel over the bar
+// scrolls; the state agrees with itself throughout.
 @(test)
 ui_tree_scrollbar_pointer :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -3162,7 +3162,8 @@ ui_tree_scrollbar_pointer :: proc(t: ^testing.T) {
 	for list in ([]string{"long", "short"}) {
 		uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Column, w = {kind = .Fixed, v = 300}, h = {kind = .Fixed, v = 160}}}, {key = list})
 		for i in 0 ..< (list == "long" ? 40 : 2) {
-			uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press), layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 30}}}, {key = fmt.tprintf("%s:%d", list, i), text = fmt.tprintf("Row %d", i)})
+			// rows short of the right edge: the track is over the list itself
+			uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press), layout = {w = {kind = .Fixed, v = 200}, h = {kind = .Fixed, v = 30}}}, {key = fmt.tprintf("%s:%d", list, i), text = fmt.tprintf("Row %d", i)})
 		}
 		uiir.builder_close(&b)
 	}
@@ -3185,6 +3186,7 @@ ui_tree_scrollbar_pointer :: proc(t: ^testing.T) {
 	wr, _ := uitt_box(&s, wide)
 	room := f32(40 * 30) * px(1) - lr.w
 	wroom := f32(30 * 60 + 29 * 4) * px(1) - wr.z
+	held := u32(sapp.MODIFIER_LMB)
 	// drawn: something in the long list's right lane and the row scroll's bottom lane, nothing in the short list's
 	painted :: proc(cmds_in: clay.ClayArray(clay.RenderCommand), lane: [4]f32) -> bool {
 		cmds := cmds_in
@@ -3201,13 +3203,7 @@ ui_tree_scrollbar_pointer :: proc(t: ^testing.T) {
 	testing.expect(t, painted(cmds, {wr.x, wr.y + wr.w - edge, wr.z, edge}), "a row scroll wider than its view shows one at its bottom")
 	right := proc(r: [4]f32) -> f32 {return r.x + r.z - px(4)}
 
-	// no bar: the right edge is the row's
-	clear(&evs)
-	ui_tree_pointer(&s, .Down, right(sr), sr.y + px(10))
-	ui_tree_pointer(&s, .Up, right(sr), sr.y + px(10))
-	testing.expect_value(t, len(evs), 1)
 	// the bar: a press below the thumb pages and presses no row
-	clear(&evs)
 	testing.expect(t, ui_tree_pointer(&s, .Down, right(lr), lr.y + lr.w - px(10)), "the bar takes the press")
 	ui_tree_pointer(&s, .Up, right(lr), lr.y + lr.w - px(10))
 	paged := s.scroll[long].y
@@ -3222,20 +3218,20 @@ ui_tree_scrollbar_pointer :: proc(t: ^testing.T) {
 	pos, length, _ := uit_bar_thumb(lr.w, room + lr.w, paged, lr.w - 2 * px(UIT_BAR_END))
 	thumb_y := lr.y + px(UIT_BAR_END) + pos + length / 2
 	testing.expect(t, ui_tree_pointer(&s, .Down, right(lr), thumb_y), "the thumb takes the press")
-	ui_tree_pointer(&s, .Move, 5, 10_000) // anywhere: the drag follows the pointer
+	ui_tree_pointer(&s, .Move, 5, 10_000, mods = held) // anywhere: the drag follows the pointer
 	testing.expectf(t, abs(s.scroll[long].y - room) < 0.5, "dragged past the end: %v of %v", s.scroll[long].y, room)
 	uitt_frames(&s, &tree)
-	ui_tree_pointer(&s, .Move, 5, -10_000)
+	ui_tree_pointer(&s, .Move, 5, -10_000, mods = held)
 	testing.expectf(t, long not_in s.scroll, "dragged past the start: %v", s.scroll[long])
 	ui_tree_pointer(&s, .Up, 5, -10_000)
-	ui_tree_pointer(&s, .Move, right(lr), lr.y + lr.w / 2)
+	ui_tree_pointer(&s, .Move, right(lr), lr.y + lr.w / 2, mods = held)
 	testing.expectf(t, long not_in s.scroll && len(evs) == 1, "the release ends the drag")
 	uitt_frames(&s, &tree)
 	uitt_check(t, &s, "dragged")
 	// across: the row scroll's thumb from its start to past its end
 	bottom := wr.y + wr.w - px(4)
-	testing.expect(t, ui_tree_pointer(&s, .Down, wr.x + px(10), bottom), "the bottom bar takes the press")
-	ui_tree_pointer(&s, .Move, 10_000, bottom)
+	testing.expect(t, ui_tree_pointer(&s, .Down, wr.x + px(10), bottom), "the bottom bar's thumb takes the press")
+	ui_tree_pointer(&s, .Move, 10_000, bottom, mods = held)
 	ui_tree_pointer(&s, .Up, 10_000, bottom)
 	testing.expectf(t, abs(s.scroll[wide].x - wroom) < 0.5 && s.scroll[wide].y == 0 && len(evs) == 1, "dragged across: %v of %v", s.scroll[wide], wroom)
 	uitt_frames(&s, &tree)
@@ -3244,4 +3240,97 @@ ui_tree_scrollbar_pointer :: proc(t: ^testing.T) {
 	testing.expect(t, s.scroll[long].y > 0, "the wheel over the bar scrolls")
 	uitt_frames(&s, &tree)
 	uitt_check(t, &s, "across")
+}
+
+// What is under a bar's track stays its own. In a list of full-width rows and a strip of tabs, both
+// overflowing: a press on the track over a row or tab presses it and scrolls nothing; a drop there
+// finds the row; only the thumb takes a press. A drag ends when the left button is no longer held
+// (its release went elsewhere); another button's release does not end it. Two scroll areas sharing
+// an edge: the inner one's thumb is the inner one's. Leaving the bar asks for a redraw (its hover).
+@(test)
+ui_tree_scrollbar_beside_content :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	press := uiir.builder_action(&b, "session.new")
+	drop := uiir.builder_action(&b, "drop_row", `{"accept_drag":true}`, 2)
+	uiir.builder_open(&b, {kind = .Row, layout = {w = {kind = .Grow}, h = {kind = .Grow}, gap = 16, align = 1}}, {key = "root"})
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Fixed, v = 300}, gap = 8}}, {key = "left"})
+	uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Column, w = {kind = .Fixed, v = 300}, h = {kind = .Fixed, v = 160}}}, {key = "rows"})
+	for i in 0 ..< 40 do uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press, .Drop, drop), layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 30}}}, {key = fmt.tprintf("row:%d", i), text = fmt.tprintf("Row %d", i)})
+	uiir.builder_close(&b)
+	uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Row, w = {kind = .Fixed, v = 300}, h = {kind = .Fixed, v = 40}}}, {key = "tabs"})
+	uiir.builder_open(&b, {kind = .Tabs, layout = {gap = 4}}, {key = "strip"})
+	for i in 0 ..< 30 do uiir.builder_leaf(&b, {kind = .Tab, events = uitt_ev(.Press, press), layout = {w = {kind = .Fixed, v = 60}, h = {kind = .Fixed, v = 40}}}, {key = fmt.tprintf("tab:%d", i), text = fmt.tprintf("Tab %d", i)})
+	for _ in 0 ..< 3 do uiir.builder_close(&b)
+	// an outer list whose last child is an inner list flush with its right edge
+	uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Column, w = {kind = .Fixed, v = 300}, h = {kind = .Fixed, v = 300}}}, {key = "outer"})
+	uiir.builder_leaf(&b, {kind = .Text, layout = {h = {kind = .Fixed, v = 100}}}, {key = "head", text = "Head"})
+	uiir.builder_open(&b, {kind = .Scroll, layout = {dir = .Column, w = {kind = .Grow}, h = {kind = .Fixed, v = 150}}}, {key = "inner"})
+	for i in 0 ..< 30 do uiir.builder_leaf(&b, {kind = .Text, layout = {h = {kind = .Fixed, v = 30}}}, {key = fmt.tprintf("in:%d", i), text = fmt.tprintf("Line %d", i)})
+	uiir.builder_close(&b)
+	uiir.builder_leaf(&b, {kind = .Text, layout = {h = {kind = .Fixed, v = 400}}}, {key = "tail", text = "Tail"})
+	for _ in 0 ..< 2 do uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	rows, tabs, outer, inner := uitt_id(&tree, "rows"), uitt_id(&tree, "tabs"), uitt_id(&tree, "outer"), uitt_id(&tree, "inner")
+	rr, _ := uitt_box(&s, rows)
+	tr, _ := uitt_box(&s, tabs)
+	ir, _ := uitt_box(&s, inner)
+	held := u32(sapp.MODIFIER_LMB)
+	click :: proc(s: ^UI_Tree_State, x, y: f32) {ui_tree_pointer(s, .Down, x, y); ui_tree_pointer(s, .Up, x, y)}
+
+	// a row under the track, well below the thumb: the row's press, its drop, no scroll
+	x, y := rr.x + rr.z - px(4), rr.y + rr.w - px(15)
+	click(&s, x, y)
+	testing.expectf(t, len(evs) == 1 && rows not_in s.scroll, "the row under the track takes the press (%d events, %v)", len(evs), s.scroll[rows])
+	at := ui_tree_drop_target(&s, x, y)
+	testing.expectf(t, at != 0 && tree.nodes[at].id == uitt_id(&tree, "row:4"), "a drop on the track finds the row under it: %d", at)
+	// a tab under the strip's track, right of its thumb: the tab's press, no scroll
+	clear(&evs)
+	x, y = tr.x + tr.z - px(30), tr.y + tr.w - px(3)
+	click(&s, x, y)
+	testing.expectf(t, len(evs) == 1 && evs[0].node == uitt_id(&tree, "tab:4") && tabs not_in s.scroll, "the tab under the track takes the press (%d events, %v)", len(evs), s.scroll[tabs])
+	// the row list's thumb (back at its top) still drags, over a row
+	top :: proc(s: ^UI_Tree_State, tree: ^uiir.Tree, id: uiir.Node_Id) {delete_key(&s.scroll, id); uitt_frames(s, tree)}
+	top(&s, &tree, rows)
+	clear(&evs)
+	testing.expect(t, ui_tree_pointer(&s, .Down, rr.x + rr.z - px(4), rr.y + px(10)), "the thumb takes the press")
+	ui_tree_pointer(&s, .Move, rr.x, rr.y + rr.w * 0.5, mods = held)
+	mid := s.scroll[rows].y
+	testing.expectf(t, mid > 0 && len(evs) == 0, "the thumb over a row drags: %v, %d events", mid, len(evs))
+	// another button's release does not end it
+	ui_tree_pointer(&s, .Up, rr.x, rr.y, button = 1)
+	ui_tree_pointer(&s, .Move, rr.x, rr.y + rr.w * 0.75, mods = held)
+	testing.expectf(t, s.scroll[rows].y > mid, "a right release left the drag on: %v after %v", s.scroll[rows].y, mid)
+	ui_tree_pointer(&s, .Up, rr.x, rr.y + rr.w * 0.75)
+	// a move with the button up ends it (its release went to something else) and scrolls nothing
+	top(&s, &tree, rows)
+	ui_tree_pointer(&s, .Down, rr.x + rr.z - px(4), rr.y + px(10))
+	ui_tree_pointer(&s, .Move, rr.x, rr.y + rr.w * 0.5, mods = held)
+	dragged := s.scroll[rows].y
+	ui_tree_pointer(&s, .Move, rr.x, rr.y)
+	ui_tree_pointer(&s, .Move, rr.x, rr.y + 10_000, mods = held)
+	testing.expectf(t, dragged > 0 && s.scroll[rows].y == dragged, "a move without the button ended the drag: %v, was %v", s.scroll[rows].y, dragged)
+	uitt_frames(&s, &tree)
+	uitt_check(t, &s, "drags")
+	// the inner list's thumb, on the outer list's edge: the inner list's
+	testing.expect(t, ui_tree_pointer(&s, .Down, ir.x + ir.z - px(4), ir.y + px(10)), "the inner thumb takes the press")
+	ui_tree_pointer(&s, .Move, ir.x, ir.y + 10_000, mods = held)
+	ui_tree_pointer(&s, .Up, ir.x, ir.y + 10_000)
+	testing.expectf(t, s.scroll[inner].y > 0 && outer not_in s.scroll, "the inner list scrolled (%v), the outer did not (%v)", s.scroll[inner], s.scroll[outer])
+	uitt_frames(&s, &tree)
+	// hover: onto the bar, then off it to nothing: a redraw is asked for each time
+	ui_tree_pointer(&s, .Move, ir.x + ir.z - px(4), ir.y + ir.w - px(10))
+	app.redraw = false
+	ui_tree_pointer(&s, .Move, UW - 2, UH - 2)
+	testing.expect(t, app.redraw, "leaving the bar redraws it")
+	uitt_check(t, &s, "inner")
 }

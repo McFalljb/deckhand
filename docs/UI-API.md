@@ -306,7 +306,8 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
 A `ui.scroll` or `ui.virtual_list` (and a menu or dialog that scrolls) shows a thin scrollbar on
 each axis its content overflows, and none while the content fits: on the right for vertical
 scrolling, at the bottom for an `axis = "x"` scroll. On the Mac it overlays the content's edge and
-works with the pointer (drag the thumb, click the track to page); in a desktop browser it stays
+works with the pointer (drag the thumb; click the track to page where no control of the area is
+under it, else the control takes the click); in a desktop browser it stays
 visible, and on a phone the platform's own scroll indicator shows while scrolling.
 
 ### Events and actions

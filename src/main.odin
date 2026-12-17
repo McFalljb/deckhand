@@ -991,8 +991,9 @@ event :: proc(e: ^sapp.Event) {
 			return
 		}
 		// the top bar is the title bar: a press the tree left there moves the window, and a
-		// double-click zooms (or what the user set in System Settings)
-		if e.mouse_button == .LEFT && e.mouse_y < px(TAB_STRIP_H) {
+		// double-click zooms (or what the user set in System Settings); the tree starts below the
+		// host's bars (their presses are host_overlay_press's), so the top bar moves down with it
+		if e.mouse_button == .LEFT && e.mouse_y < host_bars_h() + px(TAB_STRIP_H) {
 			if app.clicks == 2 do window_titlebar_double_click()
 			else if app.clicks == 1 do window_drag()
 			return

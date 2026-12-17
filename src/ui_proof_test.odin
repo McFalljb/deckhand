@@ -660,7 +660,7 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	ui_bridge_sync_views(&b, &s)
 	proof_frame(t, &b, "settings closed")
 	tree = ui_bridge_tree(&b)
-	testing.expect(t, proof_find(tree, "deckhand.settings") == 0 && proof_find(tree, "approvals") != 0, "Settings closed: the approval at the top of the desk")
+	testing.expect(t, proof_find(tree, "deckhand.settings") == 0 && proof_find(tree, "approvals") == 0, "Settings closed: no approval row on the desk (the window lays it out below its own bar: w06_confirm_bar_room)")
 	testing.expect(t, proof_click(&b, proof_id(tree, "s:4")), "the user's row takes the click")
 	testing.expect_value(t, proof_ran("focus_session"), 1)
 	// typing reaches the terminal meanwhile: the tree leaves a plain key to the window
@@ -1047,7 +1047,7 @@ w06_confirm_bar_blocks_tree_click :: proc(t: ^testing.T) {
 	dir := proof_data_dir("w06bar")
 	defer proof_rm(dir)
 	s := proof_state()
-	clear(&s.pending_confirmations) // the desk's own approval row aside: its tab strip at the top, under the bar
+	clear(&s.pending_confirmations) // the tree laid out at the window's top (bounds {0, 0, …}), its tab strip under the bar
 	b: UI_Host_Bridge
 	ok := ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, data_dir = dir, profile = uilua.PROFILE_DESKTOP, run = proof_run})
 	defer ui_bridge_destroy(&b)
@@ -1099,6 +1099,118 @@ w06_confirm_bar_blocks_tree_click :: proc(t: ^testing.T) {
 	testing.expect(t, len(proof_runs) == 0 && b.counters.commands == before.commands && b.counters.events == before.events, "no tree button under the bar activated")
 	// the bar with the keyboard: keys are its own
 	testing.expect(t, ui_bridge_overlay_active() == confirm_bar_is_focused(), "the bar's focus is an overlay's")
+}
+
+// The host's bars (the quit notice, the confirmation bar) never cover a tree node: through the
+// window's own layout (ui_layout), the room they paint at the window's top is exactly the room the
+// tree leaves them (their box is {0, 0, width, quit_notice_h() + confirm_bar_h()}), no node of the
+// tree meets it, the desk starts at its bottom and runs to the window's, and with neither bar no
+// room is kept. The Inspector's own approval card is drawn as before (laid out, not empty). Swept
+// over window widths, summaries of one line up to past CONFIRM_LINES, the quit notice on and off,
+// and 0–3 pending confirmations.
+@(test)
+w06_confirm_bar_room :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	old, live, old_quit := core.state, ui_bridge_live, quit_notice
+	old_w, old_h := ui_win_w, ui_win_h
+	defer {
+		core.state, ui_bridge_live, quit_notice = old, live, old_quit
+		ui_win_w, ui_win_h = old_w, old_h
+		confirm_bar_reset()
+	}
+	core.state = proof_state()
+	s := &core.state
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, s, "") do return
+	ui_bridge_live = &b
+	summaries := [?]string {
+		"Close tab zsh",
+		"Delete the files the agent wrote under build/ and the worktree it made for the release branch, then close its tab",
+		strings.repeat("Remove the worktree and every file in it, ", 6, context.temp_allocator),
+		strings.repeat("A summary far longer than the bar will ever show in full. ", 60, context.temp_allocator),
+	}
+	tall, quit_and_bar, wrapped := 0, 0, 0 // sometimes: the cases that prove the hard branches ran
+	Case :: struct {
+		width: f32,
+		quit:  bool,
+		n, si: int,
+	}
+	cases := make([dynamic]Case, context.temp_allocator)
+	for width in ([]f32{f32(WINDOW_MIN_W), 900, PROOF_W, 1800}) {
+		for quit in ([]bool{false, true}) {
+			for n in 0 ..= 3 {
+				for si in 0 ..< len(summaries) {
+					if n == 0 && si > 0 do continue
+					append(&cases, Case{width, quit, n, si})
+				}
+			}
+		}
+	}
+	for c in cases {
+		width, quit, n, si := c.width, c.quit, c.n, c.si
+		summary := summaries[si]
+		quit_notice.shown = quit
+		s.pending_confirmations = make([dynamic]core.Pending_Confirmation, context.temp_allocator)
+		for k in 0 ..< n {
+			append(&s.pending_confirmations, core.Pending_Confirmation{token = fmt.tprintf("T%d", k), summary = summary, command = core.Close_Tab{tab_id = 9}, class = .Tab_Close, id = u64(3 + k)})
+		}
+		s.version += 1
+		what := fmt.tprintf("width %v, quit notice %v, %d confirmation(s), summary %d", width, quit, n, si)
+		for _ in 0 ..< 3 do ui_layout(width, PROOF_H)
+		room := quit_notice_h() + confirm_bar_h()
+		if room > px(BAR_H) do tall += 1
+		if quit && n > 0 do quit_and_bar += 1
+		if confirm_bar_h() > px(BAR_H) do wrapped += 1
+		tree := ui_bridge_tree(&b)
+		if !testing.expectf(t, tree != nil, "%s: a tree", what) do return
+		bd := clay.GetElementData(clay.ID("uit_confirm"))
+		if room == 0 {
+			testing.expectf(t, !bd.found, "%s: no bar, nothing laid out for one", what)
+		} else {
+			bar := [4]f32{bd.boundingBox.x, bd.boundingBox.y, bd.boundingBox.width, bd.boundingBox.height}
+			testing.expectf(t, bd.found && abs(bar.x) < 0.5 && abs(bar.y) < 0.5 && abs(bar.z - width) < 0.5 && abs(bar.w - room) < 0.5,
+				"%s: the bars' box %v is the room {0, 0, %v, %v}", what, bar, width, room)
+		}
+		testing.expectf(t, host_bars_check(&b.tree_state, width) == "", "%s: %s", what, host_bars_check(&b.tree_state, width))
+		if n > 0 && !quit {
+			// the topmost bar is where the title bar is: its words start past the traffic lights
+			for id in ([]string{"confirm_text", "confirm_count"}) {
+				if e := clay.GetElementData(clay.ID(id)); e.found do testing.expectf(t, e.boundingBox.x >= px(LIGHTS_X + LIGHTS_W), "%s: %s at %v, under the traffic lights", what, id, e.boundingBox.x)
+			}
+		}
+		desk, dok := proof_box(&b, tree.nodes[tree.root].id)
+		testing.expectf(t, dok && abs(desk.y - room) < 0.5 && abs(desk.y + desk.w - PROOF_H) < 0.5,
+			"%s: the desk %v starts at the bars' bottom %v and ends at the window's", what, desk, room)
+		shell, sok := proof_box(&b, proof_id(tree, "shell"))
+		testing.expectf(t, sok && abs(shell.y - room) < 0.5, "%s: the desk's first content %v starts at the bars' bottom %v", what, shell, room)
+		covered := 0
+		for i in 1 ..< len(tree.nodes) {
+			r, ok := proof_box(&b, tree.nodes[i].id)
+			if !ok || r.z <= 0 || r.w <= 0 do continue
+			if min(r.x + r.z, width) - max(r.x, 0) > 0.5 && min(r.y + r.w, room) - max(r.y, 0) > 0.5 {
+				if covered == 0 do testing.expectf(t, false, "%s: node %q %v under the bars (%v high)", what, uiir.str_get(tree, tree.nodes[i].key), r, room)
+				covered += 1
+			}
+		}
+		testing.expectf(t, covered == 0, "%s: %d node(s) under the bars", what, covered)
+		// nothing for the bar shows outside it: the only approval cards are the Inspector's own,
+		// one per confirmation, laid out as cards (where the window is wide enough to show it)
+		cards, stray := 0, 0
+		insp := proof_find(tree, "inspector")
+		for i in 1 ..< len(tree.nodes) {
+			if tree.nodes[i].native != .Approval do continue
+			r, ok := proof_box(&b, tree.nodes[i].id)
+			if !ok do continue
+			under := false
+			for p := tree.nodes[i].parent; p != 0; p = tree.nodes[p].parent do if p == insp do under = true
+			if !under do stray += 1
+			else if r.w > px(BAR_H) do cards += 1
+		}
+		testing.expectf(t, stray == 0, "%s: %d approval card(s) outside the Inspector", what, stray)
+		if width == 1800 do testing.expectf(t, insp != 0 && cards == n, "%s: %d Inspector approval card(s) drawn", what, cards)
+	}
+	testing.expectf(t, tall > 0 && quit_and_bar > 0 && wrapped > 0, "the sweep reached a tall bar (%d), the quit notice over a bar (%d), a wrapped summary (%d)", tall, quit_and_bar, wrapped)
 }
 
 // A Change queued during a frame (a dirty field that left the focus order: a modal opened over

@@ -430,6 +430,38 @@ ui_bridge_host_overlays :: proc() {
 	if inspect.on do inspect_layout(w, h)
 }
 
+// The height of the host's bars at the window's top: the quit notice and the confirmation bar
+// (0 with neither). The tree is laid out below it (ui_bridge_live_layout).
+host_bars_h :: proc() -> f32 {return quit_notice_h() + confirm_bar_h()}
+
+// The leading room of a host bar. The topmost one (the quit notice, else the confirmation bar) is
+// where the window's title bar is: the traffic lights, which the OS draws over the window's top
+// left (LIGHTS_X, LIGHTS_W), sit at its start, so its dot and words begin past them.
+// Logical px.
+host_bar_lead :: proc(topmost: bool) -> f32 {return topmost ? LIGHTS_X + LIGHTS_W + SP_2 : TERM_PAD}
+
+// "" when the host's bars and the tree s laid out in a window w wide agree (AGENTS.md rule 1): the
+// bars' box is the window's top host_bars_h() (nothing laid out for them without one), and the
+// tree starts at its bottom, so no node of the tree is under a bar. After each live layout
+// (ui_bridge_live_layout) in test builds.
+host_bars_check :: proc(s: ^UI_Tree_State, w: f32) -> string {
+	h := host_bars_h()
+	d := clay.GetElementData(clay.ID("uit_confirm"))
+	if h == 0 {
+		if d.found do return "host bars: laid out without a bar"
+	} else {
+		b := d.boundingBox
+		if !d.found || abs(b.x) > 0.5 || abs(b.y) > 0.5 || abs(b.width - w) > 0.5 || abs(b.height - h) > 0.5 {
+			return fmt.tprintf("host bars: their box %v is not the window's top %v", b, h)
+		}
+	}
+	if s.tree == nil || s.tree.root == 0 do return ""
+	if r := clay.GetElementData(uit_elem(s, s.tree.root, .Root)); r.found && abs(r.boundingBox.y - h) > 0.5 {
+		return fmt.tprintf("host bars: the tree starts at %v, not at their bottom %v", r.boundingBox.y, h)
+	}
+	return ""
+}
+
 // A host overlay's layer (claimed by its Clay elements; nothing when it is not laid out): blocks
 // everything below it, or takes the points it paints (a region of no tree node).
 @(private = "file")
@@ -481,7 +513,7 @@ confirm_queue_text :: proc() -> string {
 confirm_text :: proc(pc: core.Pending_Confirmation) -> (text: string, lines: int) {
 	bar_w := ui_win_w // the bar spans the window
 	focused := confirm_bar_is_focused()
-	used := px(2 * TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel")
+	used := px(host_bar_lead(!quit_notice.shown) + TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel")
 	if focused do used += px(SP_2) + text_w("Esc", FONT_UI_SMALL)
 	if pc.command != nil {
 		used += text_w("Confirm", WEIGHT_BOLD)
@@ -499,14 +531,14 @@ confirm_bar_h :: proc() -> f32 {
 	return max(px(BAR_H), f32(n) * text_line_height(.UI) + px(2 * SP_2))
 }
 
-// The oldest pending confirmation, as a bar above the tabs.
+// The oldest pending confirmation, as a bar above the tabs (under the quit notice, when it shows).
 confirm_bar :: proc(pc: core.Pending_Confirmation) {
 	th := theme()
 	focused := confirm_bar_is_focused()
 	text, _ := confirm_text(pc)
 	queue_lbl := confirm_queue_text()
 	if clay.UI(clay.ID("confirm_bar"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(confirm_bar_h())}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(confirm_bar_h())}, padding = {pu(host_bar_lead(!quit_notice.shown)), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
 		border = {color = cc(focused ? th.accent : th.border), width = {bottom = pu(focused ? FOCUS_RING_W : core.BORDER_W)}},
 	}) {

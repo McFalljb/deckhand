@@ -101,9 +101,12 @@ local function canvas(p, compact)
 	return p.atlas and ui.use("deckhand.atlas", {key = "atlas", grow = 1}) or panes(p, compact)
 end
 
--- A modal sheet must not trap the core's protected confirmation behind it.
+-- A modal sheet must not trap the core's protected confirmation behind it. On the desk itself only
+-- a browser points to its bar (in the page's flow, below the desk): the Mac's window lays the desk
+-- out below its own bar (ui.odin), so a card here would only sit under it.
 local function approvals(p, modal)
 	if modal ~= (p.settings or p.overlay == "setup" or p.sheet) then return nil end
+	if not modal and p.mac then return nil end
 	local kids = {}
 	for _, c in ipairs(p.confirmations) do
 		kids[#kids + 1] = ui.native{key = "approve:" .. c.id, kind = "approval", ref = "confirmation:" .. c.id, label = c.summary}

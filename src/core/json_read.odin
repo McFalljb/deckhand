@@ -421,7 +421,32 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 		coll_b, ok_cl := opt_bool_ok(o, "collapsed")
 		grp_s, ok_gr := opt_str_ok(o, "group_id")
 		wt_s, ok_wt := opt_str_ok(o, "worktree_cwd")
+		task_s, ok_tk := opt_str_ok(o, "task")
+		out_s, ok_out := opt_str_ok(o, "output")
+		cwd_s, ok_cwd := opt_str_ok(o, "cwd")
+		code_i, ok_code := opt_i64_ok(o, "exit_code")
+		tin, ok_ti := opt_i64_ok(o, "tokens_in")
+		tout, ok_to := opt_i64_ok(o, "tokens_out")
+		tcache, ok_tc := opt_i64_ok(o, "tokens_cache")
+		ctx_t, ok_ct := opt_i64_ok(o, "context_tokens")
+		ctx_l, ok_cl2 := opt_i64_ok(o, "context_limit")
+		think_s, ok_th := opt_str_ok(o, "thinking")
 		if !(ok1 && ok_cp && ok_t && ok2 && ok3 && ok4 && ok5 && ok6 && ok_pr && ok_pt && ok_cs && ok_in && ok_cl && ok_gr && ok_wt) do continue
+		if !(ok_tk && ok_out && ok_cwd && ok_code && ok_ti && ok_to && ok_tc && ok_ct && ok_cl2 && ok_th) do continue
+		if code_i < i64(min(i32)) || code_i > i64(max(i32)) do continue
+		tmp_skills: []string
+		if sv, has := o["skills"]; has {
+			arr, ok_a := sv.(json.Array)
+			if !ok_a || len(arr) > PANEL_SKILLS_MAX do continue
+			bad_s := false
+			tmp_skills = make([]string, len(arr), context.temp_allocator)
+			for x, si in arr {
+				str, ok_x := x.(json.String)
+				if !ok_x { bad_s = true; break }
+				tmp_skills[si] = str
+			}
+			if bad_s do continue
+		}
 
 		tmp_chips: []Panel_Chip
 		if cv, has := o["chips"]; has {
@@ -464,6 +489,17 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 		if cost_s != "" do out[i].cost_text = strings.clone(cost_s, r.a)
 		if grp_s != "" do out[i].group_id = strings.clone(grp_s, r.a)
 		if wt_s != "" do out[i].worktree_cwd = strings.clone(wt_s, r.a)
+		if task_s != "" do out[i].task = strings.clone(task_s, r.a)
+		if out_s != "" do out[i].output = strings.clone(out_s, r.a)
+		if cwd_s != "" do out[i].cwd = strings.clone(cwd_s, r.a)
+		if think_s != "" do out[i].thinking = strings.clone(think_s, r.a)
+		if _, has := o["exit_code"]; has do out[i].exit_code = int(code_i)
+		out[i].tokens_in, out[i].tokens_out, out[i].tokens_cache = tin, tout, tcache
+		out[i].context_tokens, out[i].context_limit = ctx_t, ctx_l
+		if len(tmp_skills) > 0 {
+			out[i].skills = make([]string, len(tmp_skills), r.a)
+			for k, si in tmp_skills do out[i].skills[si] = strings.clone(k, r.a)
+		}
 		out[i].started_ms, out[i].ended_ms, out[i].clickable = st_ms, en_ms, click_b
 		out[i].progress, out[i].progress_tone, out[i].indent, out[i].collapsed = prog_f, prog_tn, int(ind_i), coll_b
 		if len(tmp_chips) > 0 {

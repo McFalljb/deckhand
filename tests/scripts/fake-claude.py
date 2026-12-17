@@ -44,7 +44,10 @@ hooks.json) with realistic JSON on stdin, and the plugin's `deckhand` command, a
   Stop carries `background_tasks` (that shell and a monitor) and `session_crons` (a recurring
   check), as Claude Code's Stop does. `!bg-done`: nothing runs any more (the next Stops carry
   empty arrays). `!sub-work`: a subagent (Plan, agent-2) starts, calls tools (PreToolUse with its
-  agent_id) and writes its own todos (TodoWrite with its agent_id); it stays running.
+  agent_id) and writes its own todos (TodoWrite with its agent_id); it stays running. `!sub-done`:
+  it writes its transcript (`<transcript dir>/<session>/subagents/agent-agent-2.jsonl`: two
+  replies with their usage, the second one thinking) and stops (SubagentStop with
+  agent_transcript_path, as Claude Code names a subagent's transcript only then).
 - FAKE_CLAUDE_NO_HOOKS=1, or the argument `--fake-no-hooks`: no hook ever runs (`disableAllHooks`,
   a managed hooks policy).
 - `!orphan ARGS`: the CLI from a process that is NOT below the tab's (double fork: re-parented to
@@ -333,6 +336,18 @@ class Fake:
             ]
             self.tool("TodoWrite", {"todos": todos}, {"oldTodos": [], "newTodos": todos}, agent=agent)
             self.tool("Read", {"file_path": "/x/schema.sql"}, {"type": "text"}, agent=agent)
+        if line == "!sub-done":
+            sub = os.path.join(os.path.dirname(self.transcript), os.path.splitext(os.path.basename(self.transcript))[0], "subagents")
+            os.makedirs(sub, exist_ok=True)
+            path = os.path.join(sub, "agent-agent-2.jsonl")
+            def reply(mid, usage, thinking=False):
+                content = ([{"type": "thinking", "thinking": "FAKE SECRET THOUGHT"}] if thinking else []) + [{"type": "text", "text": "FAKE SECRET RESULT"}]
+                return json.dumps({"type": "assistant", "isSidechain": True, "agentId": "agent-2", "message": {"id": mid, "role": "assistant", "model": "claude-sonnet-4-5", "content": content, "usage": usage}})
+            with open(path, "w") as f:
+                f.write(json.dumps({"type": "user", "isSidechain": True, "agentId": "agent-2", "message": {"role": "user", "content": "FAKE SECRET PROMPT"}}) + "\n")
+                f.write(reply("msg_1", {"input_tokens": 900, "cache_creation_input_tokens": 12000, "cache_read_input_tokens": 0, "output_tokens": 400}) + "\n")
+                f.write(reply("msg_2", {"input_tokens": 300, "cache_creation_input_tokens": 1500, "cache_read_input_tokens": 12000, "output_tokens": 800}, thinking=True) + "\n")
+            self.run_hooks("SubagentStop", dict({"agent_id": "agent-2", "agent_type": "Plan", "agent_transcript_path": path, "last_assistant_message": "FAKE SECRET RESULT", "stop_hook_active": False}, **self.stop_extra()))
         if line == "!agent-done":
             self.run_hooks("SubagentStop", dict({"agent_id": "agent-1", "agent_type": "Explore", "agent_transcript_path": self.transcript, "last_assistant_message": "FAKE SECRET RESULT", "stop_hook_active": False}, **self.stop_extra()))
         if line.startswith("!model "):

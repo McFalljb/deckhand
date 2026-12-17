@@ -83,6 +83,22 @@ shot claude-feeds/subagent
 key escape
 eventually
 assert_no_node crew_dialog
+# Claude Code names its transcript when it stops: its tokens, context (the last reply's input with
+# cache reads and writes: 13.8k) and thinking from there, in its details
+type !sub-done
+key enter
+waitstate 8000 open_sessions.0.tabs.1.panels.0.rows.1.context_tokens 13800
+assert_state open_sessions.0.tabs.1.panels.0.rows.1.tokens_out 1200
+assert_state open_sessions.0.tabs.1.panels.0.rows.1.thinking on
+clicknode panel:$tab:subagents/row:*/inspect
+eventually
+assert_node crew_dialog/dialog_body/facts/context/value 14k tokens
+assert_node crew_dialog/dialog_body/facts/tokens/value 1k in · 1k out · 26k cached
+assert_node crew_dialog/dialog_body/facts/thinking/value On
+shot claude-feeds/subagent-done
+key escape
+eventually
+assert_no_node crew_dialog
 # 5. nothing runs any more: finished, and the dot is not working
 type !bg-done
 key enter

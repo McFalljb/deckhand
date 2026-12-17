@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { COMMAND_EVENT, MODE_EVENT, PANEL_ACTION_EVENT, PANELS_EVENT } from "../lib/protocol.ts";
-import { capPanelRows, deskPanels, PANEL_TEXT_MAX, type Run } from "../lib/rows.ts";
+import { capPanelRows, deskPanels, type Line, PANEL_TEXT_MAX, PANEL_WIRE_MAX_BYTES, type Run } from "../lib/rows.ts";
 import {
 	ATTENTION_GRACE_MS,
 	controlActionFor,
@@ -273,7 +273,7 @@ test("subagentCardRows & subagentCardTasks: all states, workflows, duplicate key
 	// 2. Workflows (tasks + chain), N5 duplicate workflowKeys, N1 truncation past SUBAGENT_CARDS_MAX (24), and branch recovery.
 	const tasksParsed = subagentCardTasks({ tasks: [{ agent: "deckhand.worker", task: "Implement slice A\nwith tests" }, { agent: "deckhand.worker", task: "Implement slice B" }] }, { asyncId: "wf-tasks" })!;
 	assert.equal(tasksParsed[0], "wf-tasks");
-	assert.equal(tasksParsed[1].get("task-1"), "Implement slice A with tests");
+	assert.equal(tasksParsed[1].get("task-1"), "Implement slice A\nwith tests"); // the whole task (its first two lines: the subtitle)
 	assert.equal(tasksParsed[1].get("task-2"), "Implement slice B");
 	const wfTasksRun: Run = {
 		id: "wf-tasks", kind: "workflow", label: "deckhand.worker, deckhand.worker", state: "running", startedAt: now - 40_000,
@@ -352,9 +352,9 @@ test("subagentCardRows & subagentCardTasks: all states, workflows, duplicate key
 		{ type: "message", message: { role: "toolResult", toolCallId: "tc-3", toolName: "subagent", isError: false, details: { asyncId: "run-3", runId: "run-3" } } },
 		{ type: "message", message: { role: "toolResult", toolCallId: "tc-4", toolName: "subagent", isError: false, details: { mode: "management", results: [] } } },
 	]);
-	assert.equal(recovered.get("run-1")?.get(""), "Implement cards with tests");
+	assert.equal(recovered.get("run-1")?.get(""), "Implement cards\nwith tests\nline 3"); // whole tasks survive a reload
 	assert.equal(recovered.get("run-2")?.get("task-1"), "Task A");
-	assert.equal(recovered.get("run-2")?.get("task-2"), "Task B part 2");
+	assert.equal(recovered.get("run-2")?.get("task-2"), "Task B\npart 2");
 	assert.equal(recovered.get("run-3")?.get("step-1"), "Step 1");
 	assert.equal(recovered.get("run-3")?.get("step-2-1"), "Branch 1");
 	assert.equal(recovered.get("run-3")?.get("step-2-2"), "Branch 2");
@@ -921,4 +921,97 @@ test("panels extension v2: live/finished peek + stale sweep, Steer, Reply channe
 		await h.f.fire("session_shutdown");
 		assert.equal(fs.existsSync(donePeekPath), false);
 	});
+});
+
+test("card details: the whole task, output's last lines, skills, token split and context ride on the row; bounded; absent when unknown", () => {
+	withScopeSync((s) => {
+		const now = 2_000_000_000_000;
+		const tmp = s.tempDir("dh-sub-details-");
+		const asyncRoot = path.join(tmp, "async-subagent-runs");
+		const secret = "sk-ant-api03-1234567890abcdefghijklmnopQRSTUVWXYZ1234567890";
+		// a long task of several paragraphs: the card's subtitle is its first two lines, the row carries it whole
+		const paragraphs = Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1}: ${"word ".repeat(30).trim()}.`);
+		const longTask = `Review the sidebar\nand the dialog\n\n${paragraphs.join("\n\n")}\nuse ${secret}`;
+		const parsed = subagentCardTasks({ agent: "deckhand.reviewer", task: longTask }, { asyncId: "run-d" })!;
+		// its output file: 60 lines, a private key block inside, a secret on the last line
+		const outLines = Array.from({ length: 60 }, (_, i) => `out ${i + 1}`);
+		outLines.splice(50, 0, "-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEAAAAA", "-----END OPENSSH PRIVATE KEY-----");
+		outLines.push(`token ${secret}`);
+		fs.mkdirSync(path.join(asyncRoot, "run-d"), { recursive: true });
+		const outFile = path.join(asyncRoot, "run-d", "output-0.log");
+		fs.writeFileSync(outFile, `${outLines.join("\n")}\n`);
+		writeRunStatus(asyncRoot, "run-d", { mode: "single", outputFile: outFile, steps: [{ agent: "deckhand.reviewer", outputFile: outFile, contextLimit: 200_000, skills: ["deckhand", "tdd"], tokens: { window: 84_000, input: 120_000, output: 9_000, cacheRead: 300_000, cacheWrite: 5_000, total: 434_000 } }] });
+		// a run whose output file lies outside its folder: never read
+		const outside = path.join(tmp, "outside.log");
+		fs.writeFileSync(outside, "outside text\n");
+		writeRunStatus(asyncRoot, "run-x", { mode: "single", outputFile: outside, steps: [{ agent: "w", outputFile: outside }] });
+		const cache = new SubagentStatusCache(asyncRoot, undefined, path.join(tmp, "sessions"));
+		const statuses = cache.sync(["run-d", "run-x", "run-none"]);
+		assert.equal(statuses.get("run-x")?.outputTail, undefined, "outside its run folder: not read");
+		const runs = [
+			singleRun({ id: "run-d", agent: "deckhand.reviewer", state: "running", startedAt: now - 5_000, model: "anthropic/claude-sonnet-4-5", thinking: "high" }),
+			singleRun({ id: "run-none", agent: "deckhand.worker", state: "running", startedAt: now - 5_000 }),
+		];
+		const { rows } = subagentCardRows({ runs, todos: [], shells: [], stepTasks: new Map([parsed]), statuses }, now);
+		const card = rows.find((r) => r.id === "run-d")!;
+		assert.equal(card.subtitle, "Review the sidebar and the dialog", "the subtitle stays its first two lines");
+		assert.ok(card.task!.includes("Paragraph 6") && card.task!.includes("\n\nParagraph 2"), "the whole task, its paragraphs kept");
+		assert.ok(!card.task!.includes(secret), "secrets redacted in the task");
+		const out = card.output!.split("\n");
+		assert.equal(out.length, 15, "at most 15 lines of output");
+		assert.equal(out[0], "out 48"); // 62 lines once the key block is one line: the last 15
+		assert.ok(card.output!.includes("[private key block redacted]") && !card.output!.includes("b3BlbnNzaC1rZXktdjEAAAAA"), "a key block dropped");
+		assert.ok(!card.output!.includes(secret), "secrets redacted in the output");
+		assert.deepEqual(card.skills, ["deckhand", "tdd"]);
+		assert.deepEqual([card.tokens_in, card.tokens_out, card.tokens_cache, card.context_tokens, card.context_limit, card.thinking], [120_000, 9_000, 305_000, 84_000, 200_000, "high"]);
+		// a card with nothing known carries none of them (older producers' rows look the same)
+		const bare = rows.find((r) => r.id === "run-none")!;
+		for (const k of ["task", "output", "skills", "tokens_in", "tokens_out", "tokens_cache", "context_tokens", "context_limit", "thinking"] as const) assert.equal(bare[k], undefined, k);
+		// the wire caps: a task past 4 KiB is cut, an output past 15 lines keeps its last ones
+		const capped = capPanelRows([{ text: "x", id: "a", task: "word ".repeat(2000), output: Array.from({ length: 100 }, (_, i) => `l${i}`).join("\n"), skills: Array.from({ length: 12 }, (_, i) => `s${i}`), exit_code: 2 }]);
+		assert.equal(Buffer.byteLength(capped[0].task!, "utf8") <= 4096, true);
+		assert.equal(capped[0].output!.split("\n").length, 15);
+		assert.equal(capped[0].output!.split("\n").at(-1), "l99");
+		assert.equal(capped[0].skills!.length, 8);
+		assert.equal(capped[0].exit_code, 2);
+		// the output file read again only when it changed
+		let reads = 0;
+		const orig = fs.readSync;
+		(fs as any).readSync = (...a: any[]) => ((reads += 1), (orig as any)(...a));
+		try {
+			cache.sync(["run-d"]);
+			assert.equal(reads, 0, "unchanged output: not read again");
+			fs.appendFileSync(outFile, "more\n");
+			assert.equal(cache.sync(["run-d"]).get("run-d")?.outputTail?.split("\n").at(-1), "more");
+			assert.equal(reads, 1);
+		} finally {
+			(fs as any).readSync = orig;
+		}
+	});
+});
+
+test("capPanelRows: a panel over its budget drops cards' details (outputs, then tasks, last first) before any card", () => {
+	// 4 workflows x 8 steps, each step a whole 4 KiB task and an output (both with quotes, which
+	// double on the wire): past the wire budget once bounded
+	const task = '"a" '.repeat(1024).trim(); // half quotes: a code-heavy task
+	const output = Array.from({ length: 40 }, (_, i) => `{"level":"info","step":"${String(i).padStart(2, "0")}","msg":"ok","a":"b","c":"d","e":"f","g":"h","i":"j","k":"l"}`).join("\n");
+	const rows: Line[] = [];
+	for (let g = 0; g < 4; g++) {
+		rows.push({ text: `● workflow ${g}`, id: `group:run-${g}`, badge: "Running", group_id: `run-${g}`, actions: [{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true }] });
+		for (let s = 0; s < 8; s++) rows.push({ text: `  ● step ${s}`, id: `run-${g}:step-${s}`, badge: "Running", indent: 1, task, output, actions: [{ id: "interrupt", label: "Interrupt", tone: "warning", confirm: true }] });
+	}
+	const whole = Buffer.byteLength(JSON.stringify(capPanelRows(rows, Number.MAX_SAFE_INTEGER)), "utf8"); // each row bounded, none dropped
+	assert.ok(whole > PANEL_WIRE_MAX_BYTES, `the panel is over its budget (${whole} bytes)`);
+	const capped = capPanelRows(rows);
+	assert.equal(capped.length, rows.length, "every card kept");
+	assert.ok(Buffer.byteLength(JSON.stringify(capped), "utf8") <= PANEL_WIRE_MAX_BYTES, "within the budget");
+	for (const [i, r] of capped.entries()) {
+		assert.equal(r.badge, rows[i]!.badge, `${r.id}: its status`);
+		assert.deepEqual(r.actions?.map((a) => a.id), rows[i]!.actions?.map((a) => a.id), `${r.id}: its controls`);
+	}
+	const steps = capped.filter((r) => r.indent === 1);
+	assert.ok(steps[0]!.output && steps[0]!.task, "the first cards keep their details");
+	assert.ok(!steps.at(-1)!.output, "the last cards' outputs go first");
+	const lastWithOutput = steps.findLastIndex((r) => r.output);
+	assert.ok(steps.slice(lastWithOutput + 1).every((r) => !r.output) && steps.slice(0, lastWithOutput + 1).every((r) => r.output), "outputs go from the last card up");
 });

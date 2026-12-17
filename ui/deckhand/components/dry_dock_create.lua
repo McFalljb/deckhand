@@ -206,7 +206,6 @@ local function yard(p, st, compact)
 		local entry, d = list[i], list[i].dock
 		local active, action = d == picked, open_action(p, d)
 		local key = (template and "recipe:" or "dock:") .. d.id
-		local bg = active and "dock_sel" or "bg_panel"
 		local rows = {}
 		local first, last, nav = page(#entry.sessions, st.session_dock == d.id and st.session_page or 1, "session", 3, d.id)
 		for j = first, last do
@@ -222,50 +221,53 @@ local function yard(p, st, compact)
 			rows[#rows + 1] = k.button{key = "load_recent", label = "Load recent sessions", tone = "secondary",
 				on_press = deck.act("select_project", {project_id = d.project})}
 		end
-		cards[#cards + 1] = ui.column{key = "card:" .. key, pad = {4, 8}, radius = "radius.md", bg = bg,
-			border = active and "dock_line" or "border",
-			ui.row{key = "head", gap = 8, min_h = 48,
-				k.button{key = "pick:" .. d.id, label = d.name, hide_label = true, intent = "quiet", w = "grow", selected = active, selected_bg = "dock_sel",
+		-- One row of the list card. The pick button carries the neutral selection; the dock's
+		-- sessions sit under its name.
+		cards[#cards + 1] = ui.column{key = "card:" .. key, pad = {4, 8}, gap = 2,
+			ui.row{key = "head", gap = 8, min_h = 48, align = "center",
+				k.button{key = "pick:" .. d.id, label = d.name, hide_label = true, intent = "quiet", w = "grow", selected = active,
 					on_press = ui.intent("pick", {id = d.id, show = not p.right}),
 					ui.icon{key = "icon", name = template and "deck" or "anchor", fg = template and "text" or "dock_accent"},
-					ui.column{key = "summary", w = "grow", gap = 4,
-						ui.text{key = "dock_title", d.name, weight = "semibold", clip = true},
+					ui.column{key = "summary", w = "grow", gap = 2,
+						ui.text{key = "dock_title", d.name, weight = "medium", clip = true},
 						ui.text{key = "folders_summary", entry.subtitle, fg = "text_secondary", clip = true}}},
 				k.button{key = key, label = template and "Use →" or "Open →", disabled = not action, on_press = action}},
-			#rows > 0 and ui.column{key = "sessions", ui.separator{key = "line"}, nav, table.unpack(rows)} or false}
+			#rows > 0 and ui.column{key = "sessions", gap = 0, pad = {0, 0, 4, 24}, nav, table.unpack(rows)} or false}
 		if compact and active and details then cards[#cards + 1] = details end
 	end
 	local function tab(key, text, count, on)
 		return ui.tab{key = key, label = text, min_h = 32, pad = {0, 8}, active = on, fg = on and "text" or "text_secondary",
 			on_press = ui.intent("recipes", {templates = key == "recipes"}), ui.badge{key = "count", tostring(count), fg = "text_secondary"}}
 	end
+	local intro = "One session, multiple folders. Choose folders from different places and decide how each connects."
 	return ui.row{key = "dry_docks", grow = 1, bg = "bg_app", align = "start",
 		ui.column{key = "yard", w = "grow", h = "grow",
-			ui.row{key = "stripe", h = 2, bg = "dock_accent"},
-			ui.row{key = "header", min_h = 48, gap = 8, pad = {0, 12, 0, p.clearance and 48 or 12}, bg = "dock_bg",
-				ui.icon{key = "anchor", name = "anchor", fg = "dock_accent"}, ui.text{key = "title", "Dry Docks", weight = "semibold"},
+			ui.row{key = "header", min_h = 48, gap = 8, align = "center", pad = {0, 12, 0, p.clearance and 48 or 16},
+				ui.icon{key = "anchor", name = "anchor", fg = "dock_accent"}, ui.text{key = "title", "Dry Docks", weight = "medium"},
 				ui.spacer{key = "space", w = "grow"},
-				k.button{key = "back_session", label = "←  " .. p.back, clip = true, max_w = compact and 144 or 320, border = "border", on_press = mode("sessions")},
+				k.button{key = "back_session", label = "←  " .. p.back, intent = "quiet", clip = true, max_w = compact and 144 or 320, on_press = mode("sessions")},
 				not details and k.icon_button{key = "sidebar", icon = "sidebar_right", label = "Toggle Dry Dock Inspector",
 					on_press = deck.act("set_layout", {right_open = true})} or false},
-			ui.row{key = "tabs", pad = {0, 12}, bg = "bg_panel", wrap = compact,
-				ui.tabs{key = "sections", tab("docks", "Docks", #p.docks, not template), tab("recipes", "Templates", #p.recipes, template)}},
 			ui.separator{key = "line"},
-			ui.scroll{key = "items", grow = 1, ui.column{key = "body", gap = 12, pad = compact and 12 or 16,
-				ui.row{key = "banner", gap = 8, pad = compact and 12 or 16, bg = "dock_bg", border = "dock_line", radius = "radius.lg",
-					ui.column{key = "copy", gap = 8, w = "grow",
-						k.section{key = "headline", label = "One session, multiple folders."},
-						ui.text{key = "summary", "Choose folders from different places and decide how each connects.", fg = "text_secondary", wrap = true},
-						ui.row{key = "actions", gap = 8, wrap = true,
-							k.button{key = "new", label = "Create Dry Dock", icon = "plus", intent = "primary", on_press = ui.intent("new")},
+			-- A contained page: one centred column, as in Jobs and Settings, however wide the window.
+			ui.scroll{key = "items", grow = 1, ui.column{key = "frame", w = "grow", align = "center", pad = compact and 12 or {28, 32, 32, 32},
+				ui.column{key = "body", w = "grow", max_w = 760, gap = compact and 12 or 16,
+					k.page{key = "banner", label = "Dry Docks", desc = intro,
+						actions = ui.row{key = "actions", gap = 8, wrap = true,
 							not (compact and p.web) and k.button{key = "example", label = "Try an example",
-								on_press = ui.intent("new", {name = "Storefront refresh", resources = p.example, example = true})} or false},
-						p.web and ui.text{key = "host", compact and p.local_note or "Opens a preview here · create and edit at your Mac · " .. p.host, fg = "text_secondary", wrap = true} or false},
-					not compact and ui.icon{key = "art", name = "anchor", fg = "dock_accent"} or false},
-				ui.field{key = "query", label = "Search Dry Docks", icon = "search", value = st.query, min_h = 32, bg = "bg_field", placeholder = "Find a dock, folder or agent", on_change = ui.intent("query")},
-				p.loading and k.feedback{key = "loading", label = "Loading recent sessions…", kind = "loading"} or false,
-				controls, #cards > 0 and ui.column{key = "cards", gap = 8, table.unpack(cards)} or k.feedback{key = "empty", label = st.query ~= "" and "No matching docks or templates" or (template and "No templates yet" or "No Dry Docks yet"), action = st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = ""})} or nil},
-				compact and not picked and details or false}}},
+								on_press = ui.intent("new", {name = "Storefront refresh", resources = p.example, example = true})} or false,
+							k.button{key = "new", label = "Create Dry Dock", icon = "plus", intent = "primary", on_press = ui.intent("new")}},
+						scope = p.web and ui.text{key = "host", compact and p.local_note or "Opens a preview here · create and edit at your Mac · " .. p.host, fg = "text_secondary", wrap = true} or nil},
+					ui.column{key = "tabs", w = "grow", gap = 0,
+						ui.tabs{key = "sections", tab("docks", "Docks", #p.docks, not template), tab("recipes", "Templates", #p.recipes, template)},
+						ui.separator{key = "line"}},
+					ui.field{key = "query", label = "Search Dry Docks", icon = "search", value = st.query, min_h = 32, bg = "bg_field", placeholder = "Find a dock, folder or agent", on_change = ui.intent("query")},
+					p.loading and k.feedback{key = "loading", label = "Loading recent sessions…", kind = "loading"} or false,
+					#cards > 0 and k.group{key = "cards", table.unpack(cards)} or k.empty{key = "empty", icon = "anchor", pad = {24, 16},
+						label = st.query ~= "" and "No matching docks or templates" or (template and "No templates yet" or "No Dry Docks yet"),
+						action = st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = ""})} or nil},
+					controls,
+					compact and not picked and details or false}}}},
 		not compact and details or false}
 end
 

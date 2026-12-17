@@ -300,8 +300,8 @@ const shellDetails = (t: PanelTask) => ({
 	...(t.output ? { output: t.output } : {}),
 });
 
-export const LOG_TAIL_LINES = 40; // a shell's output lines in Deckhand's dialog
-export const LOG_TAIL_BYTES = 4096;
+export const LOG_TAIL_LINES = 15; // a shell's output lines in Deckhand's dialog (lib/rows.ts PANEL_OUTPUT_LINES)
+export const LOG_TAIL_BYTES = 2048; // (PANEL_OUTPUT_MAX)
 export type LogTailCache = Map<string, { size: number; mtimeMs: number; text?: string }>;
 
 /**

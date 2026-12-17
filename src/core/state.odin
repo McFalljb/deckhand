@@ -242,8 +242,8 @@ PANEL_WORKTREE_CWD_MAX :: 512
 PANEL_INDENT_MAX :: 2
 PANEL_TASK_MAX :: 4096 // bytes of a row's task
 PANEL_TASK_LINES :: 120
-PANEL_OUTPUT_MAX :: 4096 // bytes of a row's output (its last lines)
-PANEL_OUTPUT_LINES :: 40
+PANEL_OUTPUT_MAX :: 2048 // bytes of a row's output (its last lines; Open output has the rest)
+PANEL_OUTPUT_LINES :: 15
 PANEL_SKILLS_MAX :: 8 // skills per row, each at most PANEL_CHIP_MAX bytes
 COLLAPSED_MAX :: 64
 

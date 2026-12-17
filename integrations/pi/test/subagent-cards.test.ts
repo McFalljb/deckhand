@@ -958,8 +958,8 @@ test("card details: the whole task, output's last lines, skills, token split and
 		assert.ok(card.task!.includes("Paragraph 6") && card.task!.includes("\n\nParagraph 2"), "the whole task, its paragraphs kept");
 		assert.ok(!card.task!.includes(secret), "secrets redacted in the task");
 		const out = card.output!.split("\n");
-		assert.equal(out.length, 40, "at most 40 lines of output");
-		assert.equal(out[0], "out 23"); // 62 lines once the key block is one line: the last 40
+		assert.equal(out.length, 15, "at most 15 lines of output");
+		assert.equal(out[0], "out 48"); // 62 lines once the key block is one line: the last 15
 		assert.ok(card.output!.includes("[private key block redacted]") && !card.output!.includes("b3BlbnNzaC1rZXktdjEAAAAA"), "a key block dropped");
 		assert.ok(!card.output!.includes(secret), "secrets redacted in the output");
 		assert.deepEqual(card.skills, ["deckhand", "tdd"]);
@@ -967,10 +967,10 @@ test("card details: the whole task, output's last lines, skills, token split and
 		// a card with nothing known carries none of them (older producers' rows look the same)
 		const bare = rows.find((r) => r.id === "run-none")!;
 		for (const k of ["task", "output", "skills", "tokens_in", "tokens_out", "tokens_cache", "context_tokens", "context_limit", "thinking"] as const) assert.equal(bare[k], undefined, k);
-		// the wire caps: a task past 4 KiB is cut, an output past 40 lines keeps its last ones
+		// the wire caps: a task past 4 KiB is cut, an output past 15 lines keeps its last ones
 		const capped = capPanelRows([{ text: "x", id: "a", task: "word ".repeat(2000), output: Array.from({ length: 100 }, (_, i) => `l${i}`).join("\n"), skills: Array.from({ length: 12 }, (_, i) => `s${i}`), exit_code: 2 }]);
 		assert.equal(Buffer.byteLength(capped[0].task!, "utf8") <= 4096, true);
-		assert.equal(capped[0].output!.split("\n").length, 40);
+		assert.equal(capped[0].output!.split("\n").length, 15);
 		assert.equal(capped[0].output!.split("\n").at(-1), "l99");
 		assert.equal(capped[0].skills!.length, 8);
 		assert.equal(capped[0].exit_code, 2);
@@ -991,16 +991,16 @@ test("card details: the whole task, output's last lines, skills, token split and
 });
 
 test("capPanelRows: a panel over its budget drops cards' details (outputs, then tasks, last first) before any card", () => {
-	// 4 workflows x 8 steps, each step a 3 KiB task and a 4 KiB output (JSON log lines: their
-	// quotes double on the wire): past the wire budget
-	const task = "Check the layout at every width and report. ".repeat(70).slice(0, 3072);
+	// 4 workflows x 8 steps, each step a whole 4 KiB task and an output (both with quotes, which
+	// double on the wire): past the wire budget once bounded
+	const task = '"a" '.repeat(1024).trim(); // half quotes: a code-heavy task
 	const output = Array.from({ length: 40 }, (_, i) => `{"level":"info","step":"${String(i).padStart(2, "0")}","msg":"ok","a":"b","c":"d","e":"f","g":"h","i":"j","k":"l"}`).join("\n");
 	const rows: Line[] = [];
 	for (let g = 0; g < 4; g++) {
 		rows.push({ text: `● workflow ${g}`, id: `group:run-${g}`, badge: "Running", group_id: `run-${g}`, actions: [{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true }] });
 		for (let s = 0; s < 8; s++) rows.push({ text: `  ● step ${s}`, id: `run-${g}:step-${s}`, badge: "Running", indent: 1, task, output, actions: [{ id: "interrupt", label: "Interrupt", tone: "warning", confirm: true }] });
 	}
-	const whole = rows.reduce((n, r) => n + Buffer.byteLength(JSON.stringify(r), "utf8") + 1, 2);
+	const whole = Buffer.byteLength(JSON.stringify(capPanelRows(rows, Number.MAX_SAFE_INTEGER)), "utf8"); // each row bounded, none dropped
 	assert.ok(whole > PANEL_WIRE_MAX_BYTES, `the panel is over its budget (${whole} bytes)`);
 	const capped = capPanelRows(rows);
 	assert.equal(capped.length, rows.length, "every card kept");

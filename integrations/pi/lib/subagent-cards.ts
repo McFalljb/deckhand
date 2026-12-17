@@ -35,7 +35,7 @@ export const ATTENTION_GRACE_MS = 5_000; // grace window when a control event ar
 
 const STATUS_MAX_BYTES = 256 * 1024;
 const SESSION_TAIL_BYTES = 512 * 1024;
-const OUTPUT_TAIL_READ = 8 * 1024; // bytes read from the end of a run's output file (twice PANEL_OUTPUT_MAX; rows.ts imports this module)
+const OUTPUT_TAIL_READ = 4 * 1024; // bytes read from the end of a run's output file (twice PANEL_OUTPUT_MAX; rows.ts imports this module)
 const AGY_MODEL_RE = /^antigravity(?:$|-|\/)/i;
 const AGY_PROVIDER_RE = /^antigravity(?:$|-)/i;
 const ROW_ID_RE = /^[A-Za-z0-9_.:-]+$/;

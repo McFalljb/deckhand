@@ -2153,6 +2153,7 @@ harness_account_sign_in_projection :: proc(t: ^testing.T) {
 // Resource counter (review P2): the agents selector's bytes with N rows carrying a whole task and
 // output, reported as a trend; it stays within what its rows may carry (PANEL_TASK_MAX and
 // PANEL_OUTPUT_MAX each, plus the row's own fields), and a row's new output moves only it.
+// Recorded: 155307 bytes with 24 rows, 6471 a row (output 15 lines / 2 KiB; it was 8663 at 4 KiB).
 @(test)
 ui_view_agents_bytes_with_row_details :: proc(t: ^testing.T) {
 	s := uvt_state()

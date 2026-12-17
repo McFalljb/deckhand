@@ -135,7 +135,7 @@ when there is information to show.
   puts the details away.
 - **Background shells** lists each shell's command and how long it has run (or that it ended
   with processes left in its group). Choose one for its details: the whole command, its status,
-  what it watches, its folder, exit code and start time, its latest output (the last 40 lines,
+  what it watches, its folder, exit code and start time, its latest output (the last 15 lines,
   secrets hidden) and its controls, if the agent offers any. **Open output** opens its whole log
   in a tab.
 - **Give instructions in the parent session.** Crew has no controls to steer, reply to or

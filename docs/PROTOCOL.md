@@ -1629,7 +1629,7 @@ widths, fonts, colours from tones).
   - `worktree_cwd`: optional git worktree path (max 512 bytes, one line) associated with a writer card.
   - Details for the row's dialog in the Inspector (each optional; older windows and clients ignore them; on an entry, set on its first row):
     - `task`: the whole task (a subagent's) or command (a shell's), several lines (line breaks and tabs kept, other controls become spaces), its first 4096 bytes and 120 lines. `subtitle` stays its one-line summary.
-    - `output`: the latest output, several lines: a shell's log tail, a subagent's latest output or result; its last 40 lines and 4096 bytes. Producers send it redacted and bounded (the pi integration redacts secrets and private key blocks first, and reads at most 8 KiB from a log's end, again only when the log changed).
+    - `output`: the latest output, several lines: a shell's log tail, a subagent's latest output or result; its last 15 lines and 2048 bytes (the row's default action, **Open output**, opens the whole log). Producers send it redacted and bounded (the pi integration redacts secrets and private key blocks first, and reads at most 4 KiB from a log's end, again only when the log changed).
     - `cwd`: the working directory, an absolute path (max 512 bytes, one line).
     - `exit_code`: its exit status, an integer (present only once it exited).
     - `skills`: up to 8 strings (each max 48 bytes, one line).

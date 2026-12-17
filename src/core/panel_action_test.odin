@@ -1223,7 +1223,7 @@ panel_row_details_bounds_and_round_trip :: proc(t: ^testing.T) {
 	r := tab.panels[0].rows[0]
 	testing.expect(t, strings.has_prefix(r.task, "First line\n\nSecond paragraph\tlong words") && len(r.task) <= PANEL_TASK_MAX, "the task's first bytes, its line breaks and tabs kept")
 	lines := strings.split(r.output, "\n", context.temp_allocator)
-	testing.expectf(t, len(lines) == PANEL_OUTPUT_LINES && lines[0] == "line 21 [31m" && lines[len(lines) - 1] == "line 60 [31m", "the output's last lines, controls out: %q", lines[0])
+	testing.expectf(t, len(lines) == PANEL_OUTPUT_LINES && lines[0] == "line 46 [31m" && lines[len(lines) - 1] == "line 60 [31m", "the output's last lines, controls out: %q", lines[0])
 	testing.expect(t, r.cwd == "/repo" && r.exit_code == -2 && r.thinking == "high", "cwd, exit code, thinking")
 	testing.expect(t, len(r.skills) == 2 && r.skills[1] == "deckhand", "skills")
 	testing.expect(t, r.tokens_in == 120000 && r.tokens_out == 9000 && r.tokens_cache == 305000 && r.context_tokens == 84000 && r.context_limit == 200000, "tokens")

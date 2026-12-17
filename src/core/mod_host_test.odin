@@ -1419,3 +1419,94 @@ mod_ui_files_covered_by_approval_and_drift :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "the link gone: loads again")
 	mh_check(t, "end")
 }
+
+// A card's click (mod_open.odin; docs/plans/mods-and-services.md §3.4–3.5): its target is the
+// version the user approved, never a pending one's; an action the mod has not registered and a mod
+// that is not running open the details, saying why; mod_list shows the approved target; a mod or
+// an agent never clicks or opens details, and their refusal changes nothing.
+@(test)
+mod_open_reads_the_approved_version :: proc(t: ^testing.T) {
+	_, alloc := mh_fx_init(t, "mod-open")
+	context.allocator = alloc
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	lua := "deck.log('card')\n"
+	state.settings.dial_mods = .Balanced
+	v1 := strings.concatenate({mh_toml("card", created_by = "agent"), "icon = \"clock\"\nopen = \"action:sync\"\n"}, context.temp_allocator)
+	testing.expect(t, run_command(Mod_Propose{id = "card", manifest_toml = v1, init_lua = lua}, ctl).ok)
+	testing.expect_value(t, mod_status(mod_host.mods["card"]), Mod_Status.Loaded)
+	// its action is not registered (yet): the details open, saying so
+	r := run_command(Mod_Open{mod_id = "card"}, ui)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"opened":"details"`) && strings.contains(r.data, "no action sync"), "unregistered: %v", r)
+	testing.expect(t, state.page_detail.page == "mods" && state.page_detail.id == "card" && state.layout.left_tab == .Mods, "the Mods page shows its details")
+	mh_check(t, "after_details")
+	// registered: the click runs it, as the mod
+	testing.expect(t, run_command(Mod_Register_Action{action_id = "sync", title = "Sync PRs"}, {kind = .Mod, mod_id = "card", mod_caps = {.Display}}).ok)
+	r = run_command(Mod_Open{mod_id = "card"}, ui)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"opened":"action"`), "registered: %v", r)
+	// a new version waits for approval and points elsewhere: the click still does what v1 says
+	v2 := strings.concatenate({mh_toml("card", created_by = "agent", caps = `"display", "run_process"`, ver = "2.0"), "open = \"url:http://127.0.0.1:9999/\"\n"}, context.temp_allocator)
+	testing.expect(t, run_command(Mod_Propose{id = "card", manifest_toml = v2, init_lua = lua}, ctl).ok)
+	testing.expect_value(t, mod_status(mod_host.mods["card"]), Mod_Status.Pending_Approval)
+	r = run_command(Mod_Open{mod_id = "card"}, ui)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"opened":"action"`), "pending v2 never moves the click: %v", r)
+	list := run_command(Mod_List{}, ui)
+	testing.expect(t, strings.contains(list.data, `"open":"action:sync"`) && strings.contains(list.data, `"icon":"clock"`), "mod_list shows the approved card")
+	// a mod (even this one, with every capability) and Atlas never click or open details: nothing changes
+	v, page, id, tab := state.version, strings.clone(state.page_detail.page, context.temp_allocator), strings.clone(state.page_detail.id, context.temp_allocator), state.layout.left_tab
+	for c in ([]Caller{{kind = .Mod, mod_id = "card", mod_caps = MOD_CAPS_ALL}, ctl}) {
+		testing.expectf(t, !run_command(Mod_Open{mod_id = "card"}, c).ok, "%v may not click a card", c.kind)
+		testing.expectf(t, c.kind != .Mod || !run_command(Set_Page_Detail{page = "mods", id = "other"}, c).ok, "%v may not open details", c.kind)
+	}
+	testing.expect(t, state.version == v && state.page_detail.page == page && state.page_detail.id == id && state.layout.left_tab == tab, "refused: nothing changed")
+	// turned off: its details, saying it is not running
+	testing.expect(t, run_command(Mod_Disable{id = "card"}, ui).ok)
+	r = run_command(Mod_Open{mod_id = "card"}, ui)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"opened":"details"`) && strings.contains(r.data, "not running"), "off: %v", r)
+	testing.expect(t, !run_command(Mod_Open{mod_id = "nope"}, ui).ok && !run_command(Mod_Open{mod_id = "../x"}, ui).ok, "unknown and bad ids are refused")
+	// set_page_detail: "mods" only, a mod's id or "" (closed)
+	testing.expect(t, run_command(Set_Page_Detail{page = "mods", id = ""}, ui).ok && state.page_detail.page == "", "closed")
+	testing.expect(t, !run_command(Set_Page_Detail{page = "jobs", id = "card"}, ui).ok && !run_command(Set_Page_Detail{page = "mods", id = "a/b"}, ui).ok)
+	testing.expect_value(t, state.page_detail.page, "")
+	mh_check(t, "end")
+}
+
+// mod_list says which version is approved (approved_hash) beside the one it shows (hash: a waiting
+// version's while one waits) and whether Revert has an earlier version (has_previous): a held mod
+// with a version waiting re-enables its approved version from approved_hash, and the waiting one
+// still waits (the Mods page's Enable; mods_page_test sweeps what each control sends).
+@(test)
+mod_list_says_which_version_is_approved :: proc(t: ^testing.T) {
+	_, alloc := mh_fx_init(t, "mod-approved-hash")
+	context.allocator = alloc
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	lua := "deck.log('card')\n"
+	state.settings.dial_mods = .Balanced
+	testing.expect(t, run_command(Mod_Propose{id = "card", manifest_toml = mh_toml("card", created_by = "agent"), init_lua = lua}, ctl).ok)
+	r := mod_host.mods["card"]
+	field :: proc(list, key: string) -> string {
+		i := strings.index(list, fmt.tprintf(`"%s":`, key))
+		if i < 0 do return "<none>"
+		rest := list[i + len(key) + 3:]
+		if strings.has_prefix(rest, `"`) do return rest[1:1 + strings.index_byte(rest[1:], '"')]
+		end := strings.index_any(rest, ",}")
+		return rest[:end]
+	}
+	list := run_command(Mod_List{}, ui).data
+	testing.expect_value(t, field(list, "approved_hash"), r.approved.hash)
+	testing.expect_value(t, field(list, "hash"), r.approved.hash)
+	testing.expect_value(t, field(list, "has_previous"), r.has_prev_backup ? "true" : "false")
+	v2 := mh_toml("card", created_by = "agent", caps = `"display", "exec"`, ver = "2.0")
+	testing.expect(t, run_command(Mod_Propose{id = "card", manifest_toml = v2, init_lua = lua}, ctl).ok)
+	testing.expect(t, run_command(Mod_Disable{id = "card"}, ui).ok)
+	if !testing.expect(t, r.has_candidate && r.hold == .Disabled, "held, with a version waiting") do return
+	v1, waiting := strings.clone(r.approved.hash, context.temp_allocator), strings.clone(r.candidate.hash, context.temp_allocator)
+	list = run_command(Mod_List{}, ui).data
+	testing.expect_value(t, field(list, "status"), "disabled")
+	testing.expect_value(t, field(list, "hash"), waiting)
+	testing.expect_value(t, field(list, "approved_hash"), v1)
+	testing.expect(t, run_command(Mod_Approve{id = "card", hash = field(list, "approved_hash")}, ui).ok, "Enable")
+	testing.expect(t, r.hold == .None && r.approved.hash == v1 && r.has_candidate && r.candidate.hash == waiting, "Enable ran the approved version; the waiting one still waits")
+	mh_check(t, "after_enable")
+}

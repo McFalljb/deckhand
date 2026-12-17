@@ -398,6 +398,10 @@ Set_Prompt_Rail :: struct {
 Set_Codex_Inline :: struct {
 	on: bool,
 }
+// Claude tabs run inline (--settings {"tui":"default"}: the terminal keeps their scrollback; default on).
+Set_Claude_Inline :: struct {
+	on: bool,
+}
 // The terminal and editor text size in points (0 = the look's own).
 Set_Terminal_Text_Size :: struct {
 	pt: int `cmd:"max=1000"`,
@@ -503,6 +507,8 @@ Restore_Tab :: struct {
 	pane_active: bool, // with a layout: the tab its pane showed
 	held:       u32, // its process runs in the session holder's terminal `held` (adopted at launch)
 	atlas_view: Atlas_View, // Atlas_View tabs: which pinned Atlas view (persist.odin)
+	ide:        bool, // Markdown tabs: the user opened it in the IDE (Markdown_Tab.ide; persist.odin)
+	origin_mod, origin_name: string, // browser tabs: the mod whose card opened it, and its name then (Browser_Tab.opened_by_mod)
 }
 // A restored session's saved panes (persist.odin panes_parse; restored by restore_panes in
 // panes_restore.odin). nodes[0] is the tree's root; no nodes: one pane holding every tab.
@@ -654,6 +660,7 @@ Command :: union {
 	Set_Dim_Panes,
 	Set_Prompt_Rail,
 	Set_Codex_Inline,
+	Set_Claude_Inline,
 	Set_Terminal_Text_Size,
 	Set_Appearance,
 	Set_Text_Size,
@@ -953,6 +960,9 @@ Command :: union {
 	Mod_UI_Prompt,
 	Mod_UI_Prompt_Reply,
 	Restart_Without_Mods,
+	// The Mods page: its details drawer and a card's click (mod_open.odin)
+	Set_Page_Detail,
+	Mod_Open,
 	// Harness-rule overlays with 3 mandatory guards (harness_overlay.odin; #191 item 13)
 	Harness_Overlay_List,
 	Harness_Overlay_Set,
@@ -2155,6 +2165,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_mod_ui_prompt_reply(c)
 	case Restart_Without_Mods:
 		return apply_restart_without_mods()
+	case Set_Page_Detail:
+		return apply_set_page_detail(c)
+	case Mod_Open:
+		return apply_mod_open(c, caller, request_id)
 	case Mod_Exec:
 		return apply_mod_exec(c, caller)
 	case Mod_Exec_Status:
@@ -2409,6 +2423,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Codex_Inline:
 		if state.settings.codex_inline_off == !c.on do return {ok = true}, false
 		state.settings.codex_inline_off = !c.on
+		return {ok = true}, true
+	case Set_Claude_Inline:
+		if state.settings.claude_inline_off == !c.on do return {ok = true}, false
+		state.settings.claude_inline_off = !c.on
 		return {ok = true}, true
 	case Set_Text_Size:
 		// the frame applies it (main.odin: fonts_apply when it changed)
@@ -2902,13 +2920,15 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 	}
 	if rt.kind == .Markdown {
 		if !regular_or_missing(rt.cwd) do return 0
-		return pane_add_tab(s, Tab{id = new_id(), kind = Markdown_Tab{path = strings.clone(rt.cwd)}, title = strings.clone(filepath.base(rt.cwd)), status = .Not_Started}).id
+		return pane_add_tab(s, Tab{id = new_id(), kind = Markdown_Tab{path = strings.clone(rt.cwd), ide = rt.ide && session_has_ide(s)}, title = strings.clone(filepath.base(rt.cwd)), status = .Not_Started}).id
 	}
 	if rt.kind == .Browser {
 		// rt.cwd is its URL; the page loads once the session is focused
 		url, err := browser_url_normalize(rt.cwd)
 		if err != "" do return 0
-		return pane_add_tab(s, Tab{id = new_id(), kind = Browser_Tab{url = strings.clone(url)}, title = strings.clone(rt.title != "" ? rt.title : "Browser"), status = .Not_Started}).id
+		bt := Browser_Tab{url = strings.clone(url)}
+		if mod_id_ok(rt.origin_mod) do bt.opened_by_mod, bt.opened_by_name = strings.clone(rt.origin_mod), strings.clone(cut_utf8(one_line(rt.origin_name != "" ? rt.origin_name : rt.origin_mod, context.temp_allocator), 128))
+		return pane_add_tab(s, Tab{id = new_id(), kind = bt, title = strings.clone(rt.title != "" ? rt.title : "Browser"), status = .Not_Started}).id
 	}
 	if rt.kind == .Claude {
 		claude_harness_check(rt.harness)

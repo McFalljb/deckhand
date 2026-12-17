@@ -180,6 +180,7 @@ Mod_Action.mod_id
 Mod_Approve.hash
 Mod_Approve.id
 Mod_Disable.id
+Mod_Open.mod_id
 Mod_Panel_Action.action_id
 Mod_Panel_Action.mod_id
 Mod_Panel_Action.panel_id
@@ -272,6 +273,8 @@ Set_Folder.path
 Set_Hidden.cwd
 Set_Hidden.pi_session_id
 Set_Home_Dir.path
+Set_Page_Detail.id
+Set_Page_Detail.page
 Set_Panel.panel
 Set_Panel_Collapsed.panel
 Set_Pi_Extension.name

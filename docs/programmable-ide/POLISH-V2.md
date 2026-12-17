@@ -156,6 +156,7 @@ chosen harness's segment (name and glyph) takes its token; the others stay quiet
 | Chats | `purple` | chat (also open chats' rows; shares Atlas's violet hue) |
 | Open in IDE | `green` | folder_open |
 | Jobs | `warm` | clock (nav, All jobs and Jobs headings, job notifications) |
+| Mods | `question` | file_package (nav, the Mods page's heading and its cards' default glyph; the nav dot uses `waiting`) |
 | Usage | `running` | info (nav, the Usage header; its meters already use `running`) |
 | Settings | `offline` | sliders (a quiet slate: Settings is a tool, not a place) |
 
@@ -283,8 +284,8 @@ Waiting on the user:
 - Desk: first session row at ~166 px (target 140 needs search + Sessions header in one row).
 
 Follow-ups:
-- Not yet polished: `settings_overlays.lua`, `templates.lua`, `agent_access.lua`, `settings_skills.lua`;
-  the IDE chrome; harness summaries on the Settings overview still break mid-phrase.
+- Not yet polished: the IDE chrome (Install rules, Setup templates, Agent Access and a skill's
+  More rows now use kit groups and setting rows like Instructions); harness summaries on the Settings overview still break mid-phrase.
 - Mode track under a narrow header stretches full width (Desk).
 - CoreText face table never shrinks; it now warns once when full (title/display sizes fill it faster).
 - Tooling: the hidden live preview may not redraw after a Lua save or resize (relaunch per shot);

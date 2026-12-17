@@ -930,8 +930,9 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	old_popup := state.popup
 	state.top_modal, state.popup, state.inline_modal = 0, 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
-	win := reg.win
-	if win.z <= 0 || win.w <= 0 do win = bounds
+	// the tree's room, its dialogs, sheets, menus and tips too: the live window's starts below its
+	// confirmation bar (ui_bridge_live_layout), which no node of the tree may cover
+	win := bounds
 	hoist, hoisted := uit_hoisted(t)
 	// what the frame's trees built before this one left (a registry frame not begun: begun here)
 	if !uit_frame_begun && uit_frame_of != reg.frame do ui_tree_frame_begin()
@@ -1243,7 +1244,8 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 			}
 		}
 	}
-	if .Disabled in n.flags && n.kind in INTERACTIVE_KINDS {
+	// (a switch says it with its faded track, never a filled box around it)
+	if .Disabled in n.flags && n.kind in INTERACTIVE_KINDS && n.kind != .Toggle {
 		d.backgroundColor = cc(w.pal.rail)
 		d.border = {}
 	}
@@ -1644,16 +1646,17 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			if !menu do anchor, _ = uit_box(uit_elem(s, n.parent)) // a legacy menu in a trigger row
 			width := px(max(180, n.layout.w.v) * scale)
 			trigger := anchor
-			if anchor.x > w.win.z / 2 do anchor.x += anchor.z - width
-			p := place_popover(anchor, width, h, w.win.z, w.win.w, max_h = w.win.w)
+			if anchor.x > w.win.x + w.win.z / 2 do anchor.x += anchor.z - width
+			p := uit_place_popover(w, anchor, width, h, max_h = w.win.w)
 			// When neither vertical side fits, use the space beside the row
 			// before putting the last actions behind a scroll boundary.
 			margin, gap := px(SP_2), px(SP_1)
 			if p.scrolling && h <= w.win.w - 2*margin {
 				right, left := trigger.x + trigger.z + gap, trigger.x - gap - width
-				if right + width <= w.win.z - margin || left >= margin {
-					p.x = right + width <= w.win.z - margin ? right : left
-					p.y, p.h, p.scrolling = clamp(trigger.y, margin, w.win.w - margin - h), h, false
+				x1 := w.win.x + w.win.z - margin
+				if right + width <= x1 || left >= w.win.x + margin {
+					p.x = right + width <= x1 ? right : left
+					p.y, p.h, p.scrolling = clamp(trigger.y, w.win.y + margin, w.win.y + w.win.w - margin - h), h, false
 				}
 			}
 			d.layout.sizing = {clay.SizingFixed(p.w), clay.SizingFixed(p.h)}
@@ -2545,7 +2548,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 		// laid-out bottom (last frame's) when it is there
 		bar_bottom := f32(0)
 		if bar := clay.GetElementData(clay.ID("confirm_bar")); bar.found do bar_bottom = bar.boundingBox.y + bar.boundingBox.height - w.win.y + px(SP_2)
-		top = max(px(UIT_MOD_DIALOG_TOP), px(TAB_STRIP_H) + quit_notice_h() + confirm_bar_h() + px(SP_2), bar_bottom)
+		top = max(px(UIT_MOD_DIALOG_TOP), px(TAB_STRIP_H) + quit_notice_h() + max(confirm_bar_h() - w.win.y, 0) + px(SP_2), bar_bottom)
 		maxh = max(w.win.w - top - px(UIT_MOD_DIALOG_BOTTOM), 0)
 	}
 	cap :: proc(a: clay.SizingAxis, least, hi: f32) -> clay.SizingAxis {
@@ -2577,7 +2580,9 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 		if child.kind == .Scroll && child.next_sibling != 0 && child.layout.h.kind != .Fixed && .Hidden not_in child.flags do grown = true
 	}
 	if !grown do d.clip = {vertical = true, childOffset = {0, -off.y}}
-	d.floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, zIndex = z}
+	// centred in the tree's room (Root's centre is the window's)
+	centre := [2]f32{w.win.x + w.win.z / 2 - w.reg.win.z / 2, w.win.y + w.win.w / 2 - w.reg.win.w / 2}
+	d.floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, offset = centre, zIndex = z}
 	if !trusted do d.floating = {attachTo = .Root, attachment = {.CenterTop, .CenterTop}, offset = {0, w.win.y + top}, zIndex = z}
 	if .End_Sheet in n.flags && t.profile == uilua.PROFILE_DESKTOP {
 		width := f32(380)
@@ -2683,6 +2688,15 @@ uit_tooltip :: proc(w: ^Walker, i: u32, ctx: Ctx, parent: Ctx) {
 	uit_offer_tip(w, host, {hit.elem, uit_elem(s, i), n.id, uiir.str_get(t, n.text), uit_trusted(t, n)})
 }
 
+// place_popover within the tree's room (w.win), which need not start at the window's origin.
+@(private = "file")
+uit_place_popover :: proc(w: ^Walker, anchor: [4]f32, pref_w, pref_h: f32, max_h: f32 = 0) -> Popover_Placement {
+	p := place_popover({anchor.x - w.win.x, anchor.y - w.win.y, anchor.z, anchor.w}, pref_w, pref_h, w.win.z, w.win.w, max_h = max_h)
+	p.x += w.win.x
+	p.y += w.win.y
+	return p
+}
+
 @(private = "file")
 uit_offer_tip :: proc(w: ^Walker, host: uiir.Node_Id, tip: UIT_Tip) {
 	if host == w.s.hover && w.s.tip_since == {} do w.hover_tip = tip
@@ -2695,7 +2709,7 @@ uit_show_tip :: proc(w: ^Walker, tip: UIT_Tip) {
 	b := clay.GetElementData(tip.anchor)
 	if !b.found || text == "" do return
 	pref_w := min(text_w(text, FONT_UI_SMALL) + px(2 * SP_2) + 1, px(280))
-	p := place_popover({b.boundingBox.x, b.boundingBox.y, b.boundingBox.width, b.boundingBox.height}, pref_w, px(26), w.win.z, w.win.w)
+	p := uit_place_popover(w, {b.boundingBox.x, b.boundingBox.y, b.boundingBox.width, b.boundingBox.height}, pref_w, px(26))
 	w.reg.elements[id] = elem
 	// a bundled tooltip on the Tooltip layer; another's on the Popover one's floor, under the host's
 	// popovers and every host modal and prompt (and not shown while one is open: uit_node)
@@ -2709,7 +2723,7 @@ uit_show_tip :: proc(w: ^Walker, tip: UIT_Tip) {
 		border = {color = cc(w.host.line), width = clay.BorderOutside(pu(1))},
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		clip = {horizontal = true, vertical = true},
-		floating = {attachTo = .Root, offset = {w.win.x + p.x, w.win.y + p.y}, zIndex = z, pointerCaptureMode = .Passthrough},
+		floating = {attachTo = .Root, offset = {p.x, p.y}, zIndex = z, pointerCaptureMode = .Passthrough},
 	}) {
 		uit_text(ui_tree_text_lines(text, p.w - px(2 * SP_2), FONT_UI_SMALL, wrap = true, max_lines = UIT_TIP_MAX_LINES), txt_wrap(w.host.fg, FONT_UI_SMALL, .Newlines))
 	}

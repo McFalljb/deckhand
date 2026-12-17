@@ -310,6 +310,7 @@ Left_Tab :: enum {
 	Inventory, // tools across workspaces
 	All_Jobs, // jobs across workspaces
 	Project_Settings, // project-specific settings, not the global Settings sheet
+	Mods, // the Mods page: every Lua mod as a card (ui/deckhand/components/mods.lua)
 }
 
 // The Files tab (files.odin): which folders are expanded, per tree root
@@ -401,6 +402,7 @@ Settings :: struct {
 	prompt_rail_off: bool, // agent tabs draw no prompt rail, and ⇧⌘↑/↓ step OSC 133 prompts only (default: drawn; set_prompt_rail)
 	text_size:     Text_Size, // the chrome's text (theme.odin); terminals keep their size
 	claude_skip_permissions: bool, // the user's default flag for Claude tabs THEY start (claude_with_defaults); user-only, off by default
+	claude_inline_off: bool, // Claude tabs start with the user's own tui setting (default: inline, "tui":"default" in --settings; claude_inline_settings; set_claude_inline)
 	codex_full_access: bool, // the same for Codex tabs: --dangerously-bypass-approvals-and-sandbox (codex_with_defaults)
 	codex_inline_off: bool, // Codex tabs start full screen, Codex's own default (default: inline, --no-alt-screen; codex_inline_args; set_codex_inline)
 	claude_usage_statusline_off: bool, // Claude tabs start without Deckhand's status line wrapper (usage_claude.odin; default: on); user-only
@@ -545,6 +547,7 @@ State :: struct {
 	shown_before:          u64, // the session show_no_session took off screen (the window's Deck view; 0: none): saved as current_session, cleared once any session shows or it closes
 	focus_widget:          string, // "" = the current tab's terminal has the keyboard
 	layout:                Layout,
+	page_detail:           Page_Detail, // the Mods page's details drawer (mod_open.odin; not saved)
 	pending_confirmations: [dynamic]Pending_Confirmation,
 	settings:              Settings,
 	home:                  u64, // the Home session (open session id; 0 = not made yet): Deckhand's own agent

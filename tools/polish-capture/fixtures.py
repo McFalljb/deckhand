@@ -46,6 +46,8 @@ TABS = {
     "ide": "files",
     "changes": "files",
     "loading": "files",
+    "mods": "mods",
+    "mods-detail": "mods",
 }
 FOCUS = {
     "new": "picker:new",
@@ -98,6 +100,8 @@ DESKTOP = [
 for parent, children in PAGES.items():
     DESKTOP += ["settings-" + page for page in [parent, *children.split()]]
 DESKTOP.append("settings-crew-detail")
+DESKTOP.append("settings-skill-more")  # a skill's More rows in the Tool library
+DESKTOP.append("settings-skill-bulk")  # the library's ⋯ box: bulk skill and Crew actions
 DESKTOP.append("kit-gallery")  # Edit UI › Kit gallery: every kit helper (POLISH-V2.md)
 PHONE = [
     "settings-crew-detail",
@@ -136,6 +140,12 @@ PHONE = [
     "settings-overlays",
     "settings-skills",
     "settings-crew",
+    "settings-templates",
+    "settings-agent_access",
+    "settings-skill-more",
+    "settings-skill-bulk",
+    "mods",
+    "mods-detail",
 ]
 KEY = {"ide-folder", "ide-tabs", "desk-busy", "settings", "picker", "inspector-agent", "session", "welcome", "first-run", "pairing", "gate", "navigator"}
 TITLE = "Keep guest carts across checkout redirects"
@@ -472,6 +482,38 @@ def base():
 BASE = base()
 
 
+def mod(id, name, status, caps=(), pending=(), **kw):
+    # hash: the shown version's (a waiting one's while one waits); approved_hash: the approved one's
+    m = dict(id=id, name=name, version="1.0", description="", created_by="user", status=status, hold="none",
+             hash=("c-" if pending else "h-") + id, approved_hash="h-" + id, has_previous=False,
+             caps=list(caps), pending_caps=list(pending), errors=0, last_error="", archived=False,
+             icon="file_package", open="details", open_label="Opens its details", claim="", use_count=0,
+             last_used="", actions=[])
+    m.update(kw)
+    return m
+
+
+# The Mods page's mods (deckhand.mods): one in every status, a page on this Mac, exec in amber.
+MODS = {"enabled": True, "paused": False, "dial": "balanced", "error": "", "loading": False, "items": [
+    mod("pr-dash", "PR Dashboard", "loaded", ["display", "network"], version="1.4", icon="clock",
+        description="Open pull requests across your projects, on a page served on this Mac.",
+        open="url:http://127.0.0.1:8787/prs", open_label="Opens 127.0.0.1:8787 in a browser tab", use_count=14, last_used="2h ago",
+        actions=[{"id": "refresh", "title": "Refresh PRs"}]),
+    mod("notes", "Sticky notes", "loaded", ["display"], version="0.3", icon="file_doc", use_count=3, last_used="1d ago",
+        description="A panel of notes beside your sessions."),
+    mod("runner", "Test runner", "pending_approval", ["display"], ["display", "exec"], version="2.0", created_by="agent",
+        icon="file_shell", description="Runs the project's tests when you save a file.", open="action:run",
+        open_label="Runs its action: Run tests", use_count=41, last_used="5m ago", has_previous=True),
+    mod("fetch", "Git fetch all", "loaded", ["display", "exec"], icon="branch", open="action:fetch", open_label="Runs its action: Git fetch all projects",
+        description="Fetches every project's remotes and lists what changed.", use_count=8, last_used="3d ago"),
+    mod("theme", "Night shift", "disabled", ["display"], ["display", "network"], hold="disabled", icon="eye",
+        description="Warmer colours after sunset: turned off, with a new version waiting."),
+    mod("bad", "Badge counter", "disabled_blame", ["display"], hold="blamed", errors=3, last_error="init.lua:3: attempt to index a nil value",
+        description="Counts open questions in the tab strip."),
+    mod("drift", "Clipboard ring", "out_of_band", ["display", "read_state"], description="Keeps the last ten copied snippets."),
+]}
+
+
 def scenario(name, theme, mode, platform):
     if name == "kit-gallery":
         v, events = scenario("settings-edit_ui", theme, mode, platform)
@@ -536,6 +578,10 @@ def scenario(name, theme, mode, platform):
         tool["assign"] = dict(all=default, on=sum(r["on"] for r in projects), of=len(projects), projects=projects)
     # Keep the work strip and Inspector on the fixture's session, not the live scene's.
     v["desk"] = v["navigation"] = st
+    if name in ("mods", "mods-detail", "settings-mods"):
+        v["atlas"]["mods"] = json.loads(json.dumps(MODS))
+    if name == "mods-detail":
+        st["page_detail"] = {"page": "mods", "id": "runner"}
     focus, _, target = FOCUS.get(name, "").partition(":")
     st["focus_widget"] = focus
     if target:
@@ -549,6 +595,8 @@ def scenario(name, theme, mode, platform):
     if name.startswith("settings-") or name == "tool-editor" or (name == "failed-edit" and platform == "native"):
         st["focus_widget"] = "settings"
         section = name.removeprefix("settings-") if name.startswith("settings-") else "skills"
+        if section in ("skill-more", "skill-bulk"):
+            section = "skills"
         if section == "crew-detail":
             section = "crew"
             s["subagent_profiles"][0].update(
@@ -565,6 +613,10 @@ def scenario(name, theme, mode, platform):
             events.append("section:" + parent)
         if name == "settings-crew-detail":
             events.append("tool:subagent:reviewer")
+        if name == "settings-skill-more":
+            events += ["tool:skill:review", "actions/more"]
+        if name == "settings-skill-bulk":
+            events.append("head/bulk")
         if section != parent and section not in ("skills", "crew"):
             events.append("sub:" + section)
         if name in ("tool-editor", "failed-edit"):

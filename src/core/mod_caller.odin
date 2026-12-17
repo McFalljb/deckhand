@@ -151,6 +151,10 @@ MOD_DENIED_COMMANDS := [?]string {
 	"skills_adopt_all",
 	"skills_trust_all",
 	"catalog_list",
+	// the Mods page (mod_open.odin): a mod neither opens a card's details nor clicks one (mod_open
+	// is the user's, above a mod's ceiling already)
+	"set_page_detail",
+	"mod_open",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.

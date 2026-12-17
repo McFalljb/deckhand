@@ -242,18 +242,17 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				host_update(&h)
 				section(t, &h, p, "safety")
 				waveb_fire(t, &h, p, "sub:mods")
-				for key in ([]string{"approve", "reload", "reload_all", "disable", "revert", "pause_mods"}) {
+				// Settings keeps the switches; each mod's buttons are on the Mods page (mods_page_test.odin)
+				for key in ([]string{"approve", "reload", "disable", "revert"}) do testing.expectf(t, waveb_find(tr, key) == 0, "%s: no per-mod %s in Settings", platform, key)
+				for key in ([]string{"reload_all", "pause_mods"}) {
 					i := waveb_find(tr, key)
-					local_only := key == "approve" || key == "reload" || key == "reload_all"
-					testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (platform == "web" && local_only), "%s: %s permission", platform, key)
+					testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (platform == "web" && key == "reload_all"), "%s: %s permission", platform, key)
 				}
-				if platform == "macos" {
-					waveb_fire(t, &h, p, "approve", "press", "", `"action":"mod_approve"`, `"id":"demo"`, `"hash":"abc"`)
-					waveb_fire(t, &h, p, "reload", "press", "", `"action":"mod_reload"`, `"id":"demo"`)
-					waveb_fire(t, &h, p, "reload_all", "press", "", `"action":"mod_reload"`)
-				}
-				waveb_fire(t, &h, p, "disable", "press", "", `"action":"mod_disable"`, `"id":"demo"`)
-				waveb_fire(t, &h, p, "revert", "press", "", `"action":"mod_revert"`, `"id":"demo"`)
+				row, words := waveb_find(tr, "mods_page"), ""
+				for n in tr.nodes do if row != 0 && uiir.str_get(tr, n.key) == "label" && tr.nodes[n.parent].parent == row do words = uiir.str_get(tr, n.text)
+				testing.expectf(t, words == "1 mod · 1 needs you", "Settings counts the mods that need you: %q", words)
+				if platform == "macos" do waveb_fire(t, &h, p, "reload_all", "press", "", `"action":"mod_reload"`)
+				waveb_fire(t, &h, p, "open_mods_page", "press", "", `"action":"set_left_tab"`, `"tab":"mods"`)
 				waveb_fire(t, &h, p, "pause_mods", "press", "", `"action":"set_mods_paused"`, `"paused":true`)
 				h.view_rev += 1
 				assert(host_set_view(&h, "atlas", `{"safety":{"mods_paused":true},"mods":{"items":[]}}`))

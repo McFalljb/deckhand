@@ -319,6 +319,7 @@ client_after_tick :: proc() {
 	if sweep do client.swept = now
 	if client.sock != nil do client_io(0)
 	else do core.window_link_flush(sweep)
+	client_mods_tick() // the core's mod list, asked without waiting (client_core.odin)
 	client_facts()
 }
 

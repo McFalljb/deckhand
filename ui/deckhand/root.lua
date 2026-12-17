@@ -89,6 +89,7 @@ local function canvas(p, compact)
 	if p.left_tab == "docks" then return ui.use("deckhand.dry_dock_create", {key = "yard", grow = 1}) end
 	if p.left_tab == "inventory" then return panes(p, compact) end
 	if p.left_tab == "all_jobs" then return ui.use("deckhand.jobs", {key = "all_jobs", grow = 1}) end
+	if p.left_tab == "mods" then return ui.use("deckhand.mods", {key = "mods", grow = 1}) end
 	if p.left_tab == "files" or p.left_tab == "changes" then return ui.use("deckhand.ide", {key = "ide", grow = 1}) end
 	if p.left_tab == "project_settings" or (p.workspace and (p.left_tab == "jobs" or p.left_tab == "tools")) then
 		return ui.use("deckhand.project_settings", {key = "project_settings", grow = 1})
@@ -101,9 +102,12 @@ local function canvas(p, compact)
 	return p.atlas and ui.use("deckhand.atlas", {key = "atlas", grow = 1}) or panes(p, compact)
 end
 
--- A modal sheet must not trap the core's protected confirmation behind it.
+-- A modal sheet must not trap the core's protected confirmation behind it. On the desk itself only
+-- a browser points to its bar (in the page's flow, below the desk): the Mac's window lays the desk
+-- out below its own bar (ui.odin), so a card here would only sit under it.
 local function approvals(p, modal)
 	if modal ~= (p.settings or p.overlay == "setup" or p.sheet) then return nil end
+	if not modal and p.mac then return nil end
 	local kids = {}
 	for _, c in ipairs(p.confirmations) do
 		kids[#kids + 1] = ui.native{key = "approve:" .. c.id, kind = "approval", ref = "confirmation:" .. c.id, label = c.summary}
@@ -224,7 +228,7 @@ return ui.component{
 		if cur == 0 and not st.session_count then
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
 		end
-		local global = tab == "docks" or tab == "inventory" or tab == "all_jobs"
+		local global = tab == "docks" or tab == "inventory" or tab == "all_jobs" or tab == "mods"
 		local welcome = tab == "sessions" and cur == 0 and active == 0 and not open and fw ~= "atlas" and not st.home_open
 		return {
 			setup = not web or window.setup ~= nil,
@@ -297,7 +301,8 @@ return ui.component{
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
 			approvals(p, false),
 			ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
-				ui.slot("workspace.navigator", {key = "navigator"}),
+				-- the Mods page fills a phone (its ← Back returns to the Bridge)
+				p.left_tab ~= "mods" and ui.slot("workspace.navigator", {key = "navigator"}) or false,
 				ui.use("deckhand.update_bar", {key = "update_bar"}),
 				ui.use("deckhand.handoff", {key = "handoff"}),
 				not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,

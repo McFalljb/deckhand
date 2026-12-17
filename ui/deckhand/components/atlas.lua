@@ -1,4 +1,7 @@
 -- Atlas keeps the Home terminal and three review surfaces. Settings and Jobs live at their own destinations.
+-- Atlas has no IDE: the tabs opened in its Home session (shells, browsers, files, Markdown
+-- previews, an agent's desk_show) follow the sections in its tab bar, and the one in front
+-- stands in for the section's page.
 local kit = ui.kit
 local function N(ctor, props, ...)
 	for i = 1, select("#", ...) do
@@ -17,6 +20,25 @@ local SECTIONS = {
 local ACTIVE_KINDS = {customization = true}
 local KIND_NAMES = {customization = "Customization"}
 local LOG_KINDS = {"all", "mod", "skill", "memory", "prompt"}
+local KIND = {shell = "Shell", editor = "Editor", markdown = "Markdown", browser = "Browser", app = "App", claude = "Claude Code", changes = "Changes", pi = "pi"}
+local SURFACE = {shell = "terminal", pi = "terminal", claude = "terminal", editor = "editor", browser = "browser",
+	app = "app", markdown = "markdown", changes = "diff"}
+
+-- ---- A tab opened in Atlas ----
+local function opened(p, t)
+	local kind = SURFACE[t.kind] or "terminal"
+	-- A Changes tab in a browser: this device's selected unified diff, as the Session canvas draws it
+	-- (root.lua), never the native window's diff surface
+	if kind == "diff" and p.web then
+		local f = p.change
+		local notice = not f and "Select a changed file" or f.diff_loading and "Loading diff…" or f.diff_notice
+		return ui.column{key = "diff", grow = 1, min_w = 200, min_h = 120,
+			notice and notice ~= "" and ui.text{key = "notice", notice, tone = "muted", pad = {12, 16}, wrap = true} or false,
+			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
+				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
+	end
+	return ui.surface{key = kind, kind = kind, view = "tab:" .. t.id, grow = 1, min_w = 200, min_h = 160}
+end
 
 -- ---- Chat ----
 local function chat(p)
@@ -276,35 +298,45 @@ local pages = {chat = chat, inbox = inbox, memory = memory, log = ship_log}
 local function body(p, st, compact)
 	local sec = p.target or (p.want ~= "" and p.want_serial ~= st.seen and p.want or st.section)
 	if not pages[sec] then sec = "inbox" end -- old Tools, Jobs and Mods menu requests
+	local shown = p.shown
 	local tabs, title = {}, ""
 	for _, item in ipairs(SECTIONS) do
-		local active = sec == item.id
-		if active then title = item.name end
+		local active = not shown and sec == item.id
+		if sec == item.id then title = item.name end
 		tabs[#tabs + 1] = ui.tab{key = "section:" .. item.id, min_h = 32, pad = {0, compact and 8 or 12},
 			label = item.name,
 			active = active, icon = item.id == "chat" and "file_shell" or nil, fg = (active or item.id == "inbox" and p.pending > 0) and "atlas_accent" or "text_secondary",
-			on_press = ui.intent("section", {id = item.id, serial = p.want_serial, direct = p.target ~= nil})}
+			on_press = ui.intent("section", {id = item.id, serial = p.want_serial, direct = p.target ~= nil, leave = shown and p.main ~= 0 and p.main or nil})}
 		if item.id == "inbox" and p.pending > 0 then
 			tabs[#tabs + 1] = ui.badge{key = "pending", tostring(p.pending), fg = "atlas_accent", bg = "atlas_sel"}
 		end
+	end
+	for _, t in ipairs(p.opened) do
+		local name = (t.title or "") ~= "" and t.title or KIND[t.kind] or t.kind
+		local active = shown ~= nil and shown.id == t.id
+		if active then title = name end
+		tabs[#tabs + 1] = ui.tab{key = "tab:" .. t.id, min_h = 32, pad = {0, compact and 8 or 12}, label = name,
+			active = active, fg = active and "atlas_accent" or "text_secondary", on_press = deck.act("focus_tab", {tab_id = t.id})}
+		tabs[#tabs + 1] = kit.icon_button{key = "close:" .. t.id, icon = "close", dense = true, label = "Close tab: " .. name,
+			on_press = deck.act("close_tab", {tab_id = t.id})}
 	end
 	return N(ui.column, {key = "atlas", bg = "bg_app", grow = 1, role = "main", label = "Atlas"},
 		ui.row{key = "header", min_h = 46, pad = {0, 12, 0, p.clearance and 48 or 12}, gap = 8, align = "center", bg = "atlas_bg", border = "atlas_line",
 			ui.icon{key = "mark", name = "atlas", fg = "atlas_accent"}, ui.text{key = "name", p.name, weight = "semibold", fg = "atlas_accent"},
 			ui.text{key = "divider", "/", tone = "secondary"},
-			ui.text{key = "section", sec == "chat" and "Across projects" or title, weight = "semibold", w = "grow", clip = true},
+			ui.text{key = "section", not shown and sec == "chat" and "Across projects" or title, weight = "semibold", w = "grow", clip = true},
 			kit.button{key = "back", label = "← Back", ui.tooltip{key = "tip", p.back}, border = "atlas_line", on_press = ui.intent("back", {focus = p.focus})},
 			kit.icon_button{key = "settings", label = "Open settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})},
 			not compact and (p.sheet or not p.right) and kit.icon_button{key = "inspector", label = "Show Inspector", icon = "sidebar_right",
 				on_press = p.sheet and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false},
 		ui.row{key = "tab_bar", align = "center", bg = "atlas_bg",
 			ui.scroll{key = "sections", axis = "x", grow = 1, ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}},
-			sec == "chat" and ui.button{key = "model_picker", label = "Model", icon = "chevron_down", min_h = 32, pad = {0, 8}, fg = "atlas_accent", bg = "atlas_sel",
+			not shown and sec == "chat" and ui.button{key = "model_picker", label = "Model", icon = "chevron_down", min_h = 32, pad = {0, 8}, fg = "atlas_accent", bg = "atlas_sel",
 				on_press = p.web and deck.act("agent_model_picker", {}) or {kind = "native", action = "agent_model", args = {}},
 				ui.tooltip{key = "tip", "Change the model: pi's model selector ⌃L"}} or false},
 		ui.separator{key = "section_line"},
 		p.notes ~= "" and ui.text{key = "notes_warning", p.notes, pad = 8, role = "alert", tone = "waiting", wrap = true},
-		sec == "chat" and chat(p) or ui.scroll{key = "content", grow = 1,
+		shown and opened(p, shown) or sec == "chat" and chat(p) or ui.scroll{key = "content", grow = 1,
 			ui.column{key = "page", pad = compact and 12 or 16, gap = 12,
 				kit.title{key = "heading", label = title}, pages[sec](p, st),
 				sec == "log" and ui.row{key = "links", gap = 8, wrap = true,
@@ -324,7 +356,26 @@ return ui.component{
 		for _, s in ipairs((v.sessions or {}).open or {}) do
 			if s.id == (desk.return_session or desk.current_session) and not s.home and (s.title or "") ~= "" then back = s.title; break end
 		end
+		-- the Home session's own tabs: its pinned ones are the sections; the rest follow them, and
+		-- the one in front (Atlas on screen) takes the page
+		local home, main, opened, shown = (v.sessions or {}).home or 0, 0, {}, nil
+		for _, t in ipairs((v.tabs or {}).items or {}) do
+			if home ~= 0 and t.session == home then
+				if t.pinned then
+					if main == 0 then main = t.id end
+				elseif t.kind ~= "atlas_view" then
+					opened[#opened + 1] = t
+					if desk.current_session == home and t.id == desk.active_tab then shown = t end
+				end
+			end
+		end
+		local change
+		local changes = (v.files or {}).changes or {}
+		if shown and shown.kind == "changes" and changes.selected == shown.id then
+			for _, f in ipairs(changes.files or {}) do if f.selected then change = f; break end end
+		end
 		return {
+			main = main, opened = opened, shown = shown, change = change,
 			back = back, clearance = local_window and desk.left_open == false, right = desk.right_open ~= false, sheet = (v.client.width_class or "wide") ~= "wide",
 			allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
 			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = (w.boot or "") .. ":" .. (w.atlas_serial or 0), result = w.last_result or {},
@@ -347,6 +398,8 @@ return ui.component{
 			st.section, st.pending, st.undo_since = a.id, nil, nil
 			st.seen = a.serial
 			if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "atlas"})) end
+			-- a tab opened in Atlas is in front: the section takes the page back (Chat's tab in front)
+			if a.leave then deck.actions.dispatch(deck.act("focus_tab", {tab_id = a.leave})) end
 		end,
 		request = function(st, a)
 			st.pending = a

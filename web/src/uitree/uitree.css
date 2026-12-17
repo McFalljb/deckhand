@@ -113,6 +113,10 @@
 [data-uit-key="popover"] { position: relative; }
 .uit-k-row.uit-wrap { flex-wrap: wrap; white-space: normal; }
 .uit-k-stack > * { grid-area: 1 / 1; }
+/* A layout box laid over a stack's first child takes no press itself, as natively (ui_tree.odin:
+   only what has an event is hit): its controls do, and the rest passes to what is under it. */
+.uit-k-stack > :is(.uit-k-row, .uit-k-column):not(:first-child) { pointer-events: none; }
+.uit-k-stack > :is(.uit-k-row, .uit-k-column):not(:first-child) :is(button, input, textarea, select, a, [data-uit-item], .uit-k-menu) { pointer-events: auto; }
 .uit-k-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
 .uit-k-split { display: flex; min-height: 0; min-width: 0; flex: 1; }
 .uit-split-row { flex-direction: row; }
@@ -381,6 +385,8 @@
   color: var(--ui-text_disabled, var(--uit-c-muted)) !important;
   background: var(--uit-c-rail) !important; box-shadow: none;
 }
+/* A switch says it is off-limits with its own faded track, never a filled box around it. */
+.uit-root .uit-dis.uit-k-toggle { background: transparent !important; }
 /* Isolate contributions without layout or paint containment: fixed tooltips use viewport coordinates. */
 .uit-from-mod { isolation: isolate; }
 .uit-k-slot.uit-from-mod, .uit-k-slot > .uit-from-mod { position: relative; z-index: 0; max-width: 100%; }

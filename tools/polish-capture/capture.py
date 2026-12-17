@@ -28,7 +28,8 @@ def matrix(platform):
                 sizes = {"native": ["1440x900"], "web": ["1440x900", "1024x700"], "phone": ["390x844", "844x390"]}[
                     platform
                 ]
-                if platform == "native" and (name in ("settings-tools", "settings-instructions", "project-tools", "project-settings", "settings-harnesses", "settings-crew-detail")
+                if platform == "native" and (name in ("settings-tools", "settings-instructions", "project-tools", "project-settings", "settings-harnesses", "settings-crew-detail",
+                                                          "settings-overlays", "settings-templates", "settings-agent_access", "settings-skills", "settings-skill-more", "settings-skill-bulk")
                                              or name.removeprefix("settings-") in HARNESSES):
                     sizes.append("1024x700")
                 if name in IDE:
@@ -43,6 +44,8 @@ def matrix(platform):
                             sizes = ["900x600"]
                         if name in ("ide-folder", "ide-editor", "ide-changes") and theme == "study06":
                             sizes += ["1024x700", "900x600"]
+                if name in ("mods", "mods-detail") and platform == "native":
+                    sizes.append("1024x700")
                 if name == "desk-busy" and theme == "study06":
                     sizes.append("900x600")
                 for size in sizes:
@@ -60,6 +63,8 @@ def matrix(platform):
 def description(name):
     return {
         "kit-gallery": "Edit UI › Kit gallery: every kit helper in its states",
+        "mods": "The Mods page: seven mods, one in every status, a page on this Mac and exec in amber",
+        "mods-detail": "The Mods page with a pending exec mod's details beside the cards",
         "desk-busy": "Pinned checkout work, 37 sessions, two remote machines and a Crew question",
         "desk-quiet": "Single session with no attention items",
         "welcome": "Returning user with projects, no sessions",
@@ -119,7 +124,10 @@ def wire(dir, row):
             if event == "drop":
                 source = next(n for n in tree["nodes"] if n.get("key") == "path:cart.ts")
                 target, kind, args = "dir:assets", "drop", {"source": source["id"], "zone": "center", "alt": False}
-            found = [n for n in tree["nodes"] if n.get("key") == target]
+            # "parent/key" names a node by its parent's key too, like the native scene paths
+            parent, _, leaf = target.rpartition("/")
+            ids = {n["id"]: n.get("key") for n in tree["nodes"]}
+            found = [n for n in tree["nodes"] if n.get("key") == leaf and (not parent or ids.get(n.get("p")) == parent)]
             if not found:
                 raise ValueError((name, event, "missing node"))
             node = found[0]
@@ -294,7 +302,7 @@ def native(dir, rows):
             lines += ["eventually", "assert_in_window setting:" + harness + "_status"]
         if name == "settings-crew-detail":
             lines += ["eventually", "assert_node detail/name Reviewer"]
-        if (name in IDE or harness in HARNESSES or name == "settings-crew-detail") and size != "1440x900":
+        if (name in IDE or name.startswith("settings-")) and size != "1440x900":
             # Present at full size first: the Mac may cache a previous small
             # window's contents when it is fully occluded between shots.
             lines += ["toast_clear", "resize 1440 900", "wait 120", "resize " + size.replace("x", " ")]

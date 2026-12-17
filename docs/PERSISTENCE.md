@@ -64,7 +64,8 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   Editor tabs save their file's `path` (diff views are not saved; unsaved edits are not kept:
   the tab reopens the file as it is on disk). Browser tabs save `url` and `title`
   (`{"kind":"browser","url":…,"title":…}`; not the back/forward list): they come back in their
-  own session and load once shown (docs/BROWSER.md §2.4). A user name and password in the
+  own session and load once shown (docs/BROWSER.md §2.4). A tab a mod's card opened (`mod_open`)
+  also saves `opened_by_mod` and `opened_by_name`, the label it keeps (**Opened by mod _name_**). A user name and password in the
   URL (`user:pw@`) are never saved (nor shown in State); the query string and fragment are kept as
   they are, and may hold sign-in tokens (an OAuth `code` or `access_token`). Unknown tab kinds are skipped on restore.
   Claude tabs save `{"kind":"claude","claude_session_id"?,"cwd","args"?,"account"?}` (docs/CLAUDE-TABS.md): Claude
@@ -90,7 +91,11 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   shows, `focused` the pane with the keyboard; `active_tab` stays the focused pane's shown tab.
   An IDE with open files saves `ide_panes` in the same format, even with one leaf so it
   remembers the active file. Both layouts index the same `tabs` array. Membership comes from
-  the tab kind, not the saved layout. When `ide_panes` is absent, the old `panes` tree is
+  the tab kind, not the saved layout: editors (and Changes) are IDE tabs; a Markdown tab is a
+  Session tab unless it says `"ide":true` (the user opened it in the IDE; its place is in
+  `ide_panes`); Atlas (`home`) has no IDE, so it never saves `ide_panes` or the flag. A Markdown
+  tab without the flag, or an Atlas tab, that an older Deckhand saved in `ide_panes` comes back
+  in the Session set, in its `panes` place (the first pane), not shown. When `ide_panes` is absent, the old `panes` tree is
   restored independently for Session and IDE, pruning each side's empty leaves.
   Pane ids, sizes, the focus history and drags are not saved.
   Restored with `restore_session` (`persist.odin` `panes_parse`, `panes_restore.odin`). The tabs

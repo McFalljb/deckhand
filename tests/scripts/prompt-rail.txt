@@ -12,7 +12,8 @@ command {"type":"rescan"}
 command {"type":"open_session","project_id":$project,"pi_session_id":"cccc-1"}
 assert_result ok true
 waitfor FAKE PI PROMPTS READY 10000
-# 1. Claude Code (a fake claude that answers each prompt with 60 lines)
+# 1. Claude Code (a fake claude that answers each prompt with 60 lines). The user's settings.json
+# says "tui":"fullscreen"; Inline mode (on by default) keeps the tab on the classic renderer
 command {"type":"new_claude_tab","session":$session}
 assert_result ok true
 assert_state open_sessions.0.tabs.1.kind claude
@@ -216,6 +217,24 @@ wait 300
 assert_state open_sessions.0.tabs.4.prompt_marks 0
 assert_rail 0
 ui_command {"type":"set_codex_inline","on":true}
+assert_result ok true
+# 6. Claude Code's Inline mode off: a new Claude tab takes the user's "tui":"fullscreen" (the
+# alternate screen), and its prompts get no mark
+ui_command {"type":"set_claude_inline","on":false}
+assert_result ok true
+assert_state settings.claude_inline false
+ui_command {"type":"new_claude_tab","session":$session}
+assert_result ok true
+waitfor FAKE CLAUDE FULL SCREEN 10000
+waitstate 10000 open_sessions.0.tabs.5.turn idle
+type Full screen: tidy the logs
+key enter
+waitfor answer line 60 to: Full screen: tidy the logs 10000
+waitstate 10000 open_sessions.0.tabs.5.turn idle
+wait 300
+assert_state open_sessions.0.tabs.5.prompt_marks 0
+assert_rail 0
+ui_command {"type":"set_claude_inline","on":true}
 assert_result ok true
 ui_command {"type":"quit"}
 assert_result error needs_confirmation

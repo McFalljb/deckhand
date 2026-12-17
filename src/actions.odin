@@ -191,6 +191,9 @@ ACTIONS := [?]Action {
 	{id = "codex_full_access", make = proc() -> (core.Command, bool) {
 		return core.Set_Claude_Default_Flags{skip_permissions = !state.settings.codex_full_access, harness = .Codex}, true
 	}, detail = proc() -> string {return state.settings.codex_full_access ? "Codex · on: --dangerously-bypass-approvals-and-sandbox in the tabs you start" : "Codex · off"}, done = proc() -> string {return turns("Codex full access", state.settings.codex_full_access)}},
+	{id = "claude_inline", title = proc() -> string {return "Claude inline mode"}, make = proc() -> (core.Command, bool) {
+		return core.Set_Claude_Inline{on = state.settings.claude_inline_off}, true
+	}, detail = proc() -> string {return state.settings.claude_inline_off ? "Claude Code · off: your tui setting" : "Claude Code · on: the classic renderer, the terminal keeps the scrollback"}, done = proc() -> string {return turns("Claude inline mode", !state.settings.claude_inline_off)}},
 	{id = "codex_inline", make = proc() -> (core.Command, bool) {
 		return core.Set_Codex_Inline{on = state.settings.codex_inline_off}, true
 	}, detail = proc() -> string {return state.settings.codex_inline_off ? "Codex · off: full screen" : "Codex · on: --no-alt-screen, the terminal keeps the scrollback"}, done = proc() -> string {return turns("Codex inline mode", !state.settings.codex_inline_off)}},
@@ -434,11 +437,15 @@ ACTIONS := [?]Action {
 	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings_mods"})}},
+	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .Mods, keep_layout = true})}},
 	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
 	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .All_Jobs, keep_layout = true})}},
+	// the Mods page: every Lua mod as a card (mods.lua, mod_open.odin)
+	{id = "show_mods", label = "Show mods", make = proc() -> (core.Command, bool) {
+		return core.Set_Left_Tab{tab = .Mods, keep_layout = true}, true
+	}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true

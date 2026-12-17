@@ -255,7 +255,9 @@ export interface AtlasWireMod {
   metric: string;
   status: string;
   hold: string;
-  hash: string;
+  hash: string; // the shown version's: a waiting one's while one waits
+  approved_hash: string; // the approved version's ("" none): what Enable sends
+  has_previous: boolean; // mod_revert has an earlier version
   caps: string[]; // approved capabilities
   pending_caps: string[]; // the candidate's capabilities
   errors: number;
@@ -269,6 +271,8 @@ export interface AtlasWireMod {
   archived: boolean;
   last_error: string;
   host_mode: string;
+  icon: string; // its card's glyph (mod_open.odin)
+  open: string; // what a click on its card does, from the approved version
   actions: AtlasWireModAction[];
 }
 

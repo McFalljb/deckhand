@@ -39,6 +39,10 @@ hooks.json) with realistic JSON on stdin, and the plugin's `deckhand` command, a
   FAKE_CLAUDE_KEEP_TRANSCRIPT=1: each prompt goes into it as Claude Code writes one (a `user`
   line, then the answer's `assistant` line), and a resumed session (--resume) draws its prompts
   (`> text`) and answers first, as the classic renderer does.
+- The renderer, as Claude Code picks it: the `tui` of the config dir's settings.json, under a
+  `--settings` JSON's, under CLAUDE_CODE_NO_FLICKER=1 (fullscreen) and
+  CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 (classic); unset: classic. "fullscreen": the prompt runs on
+  the alternate screen and prints `FAKE CLAUDE FULL SCREEN`. Logged as {"tui": value}.
 - `--settings JSON`: its hooks run too, after the plugin's (matcher "*" = every tool).
   FAKE_CLAUDE_IGNORE_SETTINGS=1: they do not (an older Claude Code that ignores them). `!bash CMD`: PreToolUse for the Bash tool with that command; `!tool NAME`:
   PreToolUse for that tool; each hook's exit and stdout are logged with the tool's input
@@ -588,6 +592,17 @@ def main():
                 line = line.strip()
                 if line and not line.startswith("#"):
                     fake.run_cli(shlex.split(line))
+    tui = (read_json(os.path.join(config_dir(), "settings.json"), {}) or {}).get("tui")
+    tui = (SETTINGS or {}).get("tui", tui)
+    if os.environ.get("CLAUDE_CODE_NO_FLICKER") == "1":
+        tui = "fullscreen"
+    if os.environ.get("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN") == "1":
+        tui = "default"
+    fake.log({"tui": tui})
+    full = tui == "fullscreen"
+    if full:
+        sys.stdout.write(ESC + "[?1049h")
+        out("FAKE CLAUDE FULL SCREEN")
     sys.stdout.write(ESC + "[?2004h")  # bracketed paste, as Claude Code turns on
     while True:
         sys.stdout.write("> ")
@@ -604,6 +619,8 @@ def main():
             continue
         fake.turn(line)
     sys.stdout.write(ESC + "[?2004l")
+    if full:
+        sys.stdout.write(ESC + "[?1049l")
     out("bye")
 
 

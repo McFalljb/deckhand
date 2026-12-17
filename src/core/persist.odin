@@ -65,7 +65,7 @@ persist_on_event :: proc(ev: Event) {
 		// the page's address and title are saved; loading and history are not
 		// (an empty `what`: a popup's new tab, saved)
 		if c := e.command.(Browser_Update); c.what != {} && c.what & {.Url, .Title} == {} do return
-	case Pi_Status_Update, Program_Status, Set_Unread, Mark_All_Read, Show_No_Session, Panel_Set, Panel_Remove, Action_Items_Set, Action_Item_Answer, Panel_Action, Set_Focus, Focus_Take, Focus_Release, Set_Files_Filter, Tab_Exited, Cancel_Confirmation, Bridge_Done, Agent_Model_Picker, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Update_Check, Update_Skip, Update_Later, Update_Download, Update_Install, Set_Update_Check, Update_Env, Update_Tick, Update_Checked, Update_Prepared, Install_Agy, Agy_Install_Step, Agy_Install_Done, Jobs_Sync, Jobs_Tick, Job_Run_Done, Job_Mark_Read, Job_Run_Now, Job_Stop, Job_Open, App_Update, App_Restart, App_Input, App_Call, App_Call_Done, App_Screenshot, App_Inspect, Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop, Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel, Claude_Comments, Claude_Prompt, Claude_Wait_Idle, Claude_Wait_Tick, Claude_Held_Op, Claude_Deliver, Claude_Todos, Claude_Task, Claude_Subagent, Claude_Background, Mod_Panel_Set, Mod_Panel_Remove, Mod_Panel_Action, Bar_Set, Bar_Remove, Mod_Style_Set, Mod_Style_Clear, Pi_Tab_Status, Pi_Tab_Send:
+	case Pi_Status_Update, Program_Status, Set_Page_Detail, Set_Unread, Mark_All_Read, Show_No_Session, Panel_Set, Panel_Remove, Action_Items_Set, Action_Item_Answer, Panel_Action, Set_Focus, Focus_Take, Focus_Release, Set_Files_Filter, Tab_Exited, Cancel_Confirmation, Bridge_Done, Agent_Model_Picker, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Update_Check, Update_Skip, Update_Later, Update_Download, Update_Install, Set_Update_Check, Update_Env, Update_Tick, Update_Checked, Update_Prepared, Install_Agy, Agy_Install_Step, Agy_Install_Done, Jobs_Sync, Jobs_Tick, Job_Run_Done, Job_Mark_Read, Job_Run_Now, Job_Stop, Job_Open, App_Update, App_Restart, App_Input, App_Call, App_Call_Done, App_Screenshot, App_Inspect, Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop, Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel, Claude_Comments, Claude_Prompt, Claude_Wait_Idle, Claude_Wait_Tick, Claude_Held_Op, Claude_Deliver, Claude_Todos, Claude_Task, Claude_Subagent, Claude_Background, Mod_Panel_Set, Mod_Panel_Remove, Mod_Panel_Action, Bar_Set, Bar_Remove, Mod_Style_Set, Mod_Style_Clear, Pi_Tab_Status, Pi_Tab_Send:
 		return
 	}
 	persist.gen += 1
@@ -344,7 +344,10 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 			ks(w, "cwd", shell_cwd(s^, tab))
 		}
 		if et, is_ed := tab.kind.(Editor_Tab); is_ed && et.view == .File do ks(w, "path", et.path) // diff views are not kept
-		if mt, is_md := tab.kind.(Markdown_Tab); is_md do ks(w, "path", mt.path)
+		if mt, is_md := tab.kind.(Markdown_Tab); is_md {
+			ks(w, "path", mt.path)
+			if ide_tab(s, tab.kind) && s.agent != .Files do kb(w, "ide", true) // opened in the IDE: its place is in "ide_panes"
+		}
 		if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
 			// Claude Code (claude.odin): its session (resumed on restore), folder and the user's flags
 			if ct.session_id != "" do ks(w, "claude_session_id", ct.session_id)
@@ -360,6 +363,10 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 			// its address now and its title (browser_nav.odin); the back/forward list is not kept
 			ks(w, "url", bt.url)
 			ks(w, "title", tab.title)
+			if bt.opened_by_mod != "" { // a mod's card opened it: the label stays (mod_open.odin)
+				ks(w, "opened_by_mod", bt.opened_by_mod)
+				ks(w, "opened_by_name", bt.opened_by_name)
+			}
 		}
 		close_obj(w)
 	}
@@ -707,6 +714,7 @@ workspace_json :: proc() -> string {
 	if st.text_size != .Default do ks(&w, "text_size", enum_wire_name(st.text_size))
 
 	if st.claude_skip_permissions do kb(&w, "claude_skip_permissions", true)
+	if st.claude_inline_off do kb(&w, "claude_inline", false)
 	if st.codex_full_access do kb(&w, "codex_full_access", true)
 	if st.codex_inline_off do kb(&w, "codex_inline", false)
 	if st.claude_usage_statusline_off do kb(&w, "claude_usage_statusline", false) // usage_claude.odin: on by default
@@ -920,6 +928,7 @@ workspace_restore :: proc(text: string) -> string {
 		if ts, tok := enum_of(st, "text_size", enum_wire_name([Text_Size]string)^); tok do run(Set_Text_Size{size = ts})
 		// chats_readonly (the removed Start chats read-only) in an older file: ignored
 		if sp, sok := st["claude_skip_permissions"].(json.Boolean); sok do run(Set_Claude_Default_Flags{skip_permissions = bool(sp), harness = .Claude})
+		if cl, clok := st["claude_inline"].(json.Boolean); clok do run(Set_Claude_Inline{on = bool(cl)})
 		if fa, fok := st["codex_full_access"].(json.Boolean); fok do run(Set_Claude_Default_Flags{skip_permissions = bool(fa), harness = .Codex})
 		if ci, cok := st["codex_inline"].(json.Boolean); cok do run(Set_Codex_Inline{on = bool(ci)})
 		if us, uok := st["claude_usage_statusline"].(json.Boolean); uok do run(Set_Claude_Usage{statusline = bool(us)})
@@ -1103,14 +1112,17 @@ workspace_restore :: proc(text: string) -> string {
 				continue
 			}
 			if kind == "markdown" {
-				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
+				ide, _ := to["ide"].(json.Boolean) // opened in the IDE (saved_layouts)
+				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || bool(ide) && ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j], ide = bool(ide)})
 				continue
 			}
 			if kind == "browser" {
 				// a web page (browser_nav.odin): its URL (in cwd), loaded once its session is focused
 				url, _ := to["url"].(json.String)
 				title, _ := to["title"].(json.String)
-				if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+				om, _ := to["opened_by_mod"].(json.String)
+				on, _ := to["opened_by_name"].(json.String)
+				if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], origin_mod = string(om), origin_name = string(on)})
 				continue
 			}
 			if kind == "claude" || kind == "codex" || kind == "agy" || kind == "copilot" {
@@ -1160,7 +1172,7 @@ workspace_restore :: proc(text: string) -> string {
 			tabs := make([dynamic]Restore_Tab, context.temp_allocator)
 			want_active, _ := h["active_tab"].(json.Integer)
 			saved_tabs, _ := h["tabs"].(json.Array)
-			layout, ide_layout, tab_pane, pane_active := saved_layouts(h, saved_tabs)
+			layout, ide_layout, tab_pane, pane_active := saved_layouts(h, saved_tabs, has_ide = false) // Atlas: no IDE view
 			pi_pane: Maybe(int)
 			pi_active := false
 			pi_held := held_of(h)
@@ -1184,13 +1196,16 @@ workspace_restore :: proc(text: string) -> string {
 					continue
 				}
 				if kind == "markdown" {
-					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					ide, _ := to["ide"].(json.Boolean) // opened in the IDE (saved_layouts)
+					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || bool(ide) && ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j], ide = bool(ide)})
 					continue
 				}
 				if kind == "browser" {
 					url, _ := to["url"].(json.String)
 					title, _ := to["title"].(json.String)
-					if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					om, _ := to["opened_by_mod"].(json.String)
+					on, _ := to["opened_by_name"].(json.String)
+					if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], origin_mod = string(om), origin_name = string(on)})
 					continue
 				}
 				if kind == "claude" || kind == "codex" || kind == "agy" || kind == "copilot" {
@@ -1375,15 +1390,21 @@ workspace_restore :: proc(text: string) -> string {
 
 // Old workspaces used one tree. Restore it independently for each kind,
 // dropping empty leaves on each side. New layouts index the same saved tabs.
+// has_ide: the session has an IDE view (not Atlas: session_has_ide). An editor's place comes from
+// "ide_panes", and a Markdown tab's when it says "ide" (the user opened it in the IDE: ide_kind).
+// A Markdown tab without it (an older Deckhand kept every preview in the IDE), and every tab of
+// Atlas, comes back in the Session set: its saved place there is its first pane, not shown.
 @(private = "file")
-saved_layouts :: proc(o: json.Object, tabs: json.Array) -> (layout, ide: Restore_Layout, pane: []int, active: []bool) {
+saved_layouts :: proc(o: json.Object, tabs: json.Array, has_ide := true) -> (layout, ide: Restore_Layout, pane: []int, active: []bool) {
 	layout, pane, active = panes_parse(o["panes"], len(tabs))
+	if !has_ide do return layout, {}, pane, active
 	if "ide_panes" not_in o do return layout, layout, pane, active
 	files, file_pane, file_active := panes_parse(o["ide_panes"], len(tabs))
 	for v, i in tabs {
 		tab, _ := v.(json.Object)
 		kind, _ := tab["kind"].(json.String)
-		if kind == "editor" || kind == "markdown" do pane[i], active[i] = file_pane[i], file_active[i]
+		ide, _ := tab["ide"].(json.Boolean)
+		if kind == "editor" || kind == "markdown" && ide do pane[i], active[i] = file_pane[i], file_active[i]
 	}
 	return layout, files, pane, active
 }

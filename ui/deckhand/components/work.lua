@@ -268,14 +268,18 @@ local function app_form(p, st, compact)
 				kit.button{key = "app_cancel", label = "Cancel", on_press = close}}}}
 end
 
-local function strip(p, st, compact)
-	local focused = p.focused
-	if p.session == 0 then return false end
-	-- A badge opens its own tab's editor until the first edit, cancel or list toggle.
+-- A badge opens its own tab's editor until the first edit, cancel or list toggle.
+local function comment_state(p, st)
 	local r = p.request
 	p.edit_serial = r.serial or 0
 	if r.id == "comment_edit" and r.tab == p.active and p.edit_serial > (st.edit_serial or 0) then p.marker = r.target end
 	p.comments_open = p.marker ~= nil or st.comments_open
+end
+
+local function strip(p, st, compact)
+	local focused = p.focused
+	if p.session == 0 then return false end
+	comment_state(p, st)
 	local new = {}
 	for _, k in ipairs({"shell", "claude", "codex", "agy", "copilot", "browser", not p.chat and "changes" or nil}) do
 		new[#new + 1] = kit.menu_item{key = "new:" .. k, label = HARNESS[k] or KIND[k], icon = ICON[k],
@@ -499,7 +503,18 @@ local function view(p, st, compact, placement)
 	local holder = p.lost and not p.web and ui.row{key = "holder", role = "alert", pad = {5, 12}, bg = "pop", gap = 8, align = "center", wrap = true,
 		ui.text{key = "lost", "Session holder disconnected", tone = "waiting", grow = 1},
 		ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}} or false
-	if p.home and cur == "sessions" then return ui.column{key = "work", holder} end
+	if p.home and cur == "sessions" then
+		-- Atlas's page lists the tabs opened in it (atlas.lua); the one in front keeps its own tools
+		-- here, without the session's bars, and a close with unsent comments still asks
+		local t = p.home_open and p.focused and not p.focused.pinned and p.focused or nil
+		if t then comment_state(p, st) end
+		return ui.column{key = "work", holder,
+			t and tab_tools(t, p, st, compact) or false,
+			t and alerts(t, {closed_page = p.closed_page, comments = p.comments, session = p.session, web = p.web}, st) or false,
+			t and comment_list(t, p, st) or false,
+			t and p.changes and ui.use("deckhand.changes", {key = "changes"}) or false,
+			p.ask and comments_ask(p.ask, compact) or false}
+	end
 	local inline = not compact and not p.overlay_rails
 	local modes = mode_buttons(p, cur, compact)
 	local navigation = compact and ui.tabs{key = "modes", role = "toolbar", label = "Project modes", min_h = 48, pad = {0, 8}, gap = 4, table.unpack(modes)}
@@ -605,7 +620,7 @@ return ui.component{
 			command_only = v.window == nil or web,
 			app_seq = seq > app_floor and seq or nil, apps = seq > app_floor and apps.apps or nil,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
-			root = (fv.root or ""):match("^@%x+$"), changes = changes, lost = lost, home = st.home_open or st.atlas_focus or st.focus_widget == "atlas", dock = dock, web = web,
+			root = (fv.root or ""):match("^@%x+$"), changes = changes, lost = lost, home = st.home_open or st.atlas_focus or st.focus_widget == "atlas", home_open = st.home_open == true, dock = dock, web = web,
 			branches = fv.worktree_branches or {}, switchable = fv.worktree_switchable ~= false, harnesses = harnesses,
 			comparison = (fv.worktree_default_branch or "") ~= "" and " · vs " .. fv.worktree_default_branch or "",
 			allowed = allowed, host = st.host_name or ws.host or "Deckhand host", confirm_host = st.host_name, project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,

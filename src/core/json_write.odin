@@ -1117,6 +1117,10 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 				kv_bool(&to, "can_back", bt.can_back)
 				kv_bool(&to, "can_forward", bt.can_forward)
 				if bt.blocked_popup != "" do kv_str(&to, "blocked_popup", browser_url_public(bt.blocked_popup)) // State keeps it as asked (Browser_Popup opens it)
+				if bt.opened_by_mod != "" { // a mod's card opened it (mod_open.odin)
+					kv_str(&to, "opened_by_mod", bt.opened_by_mod)
+					kv_str(&to, "opened_by_name", bt.opened_by_name)
+				}
 				// its page: open | waiting (no slot free) | unloaded (opens when shown) | closed (see the tab)
 				if page := window_browser_page(t.id); page != "" do kv_str(&to, "page", page)
 			}
@@ -1291,6 +1295,14 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_str(&l, "left_tab", enum_wire_name(s.layout.left_tab))
 		obj_end(&l)
 	}
+	// which global page's details are open (mod_open.odin): {page: "mods", id} or {page: ""}
+	key(&w, "page_detail")
+	{
+		pd := obj_begin(b)
+		kv_str(&pd, "page", s.page_detail.page)
+		kv_str(&pd, "id", s.page_detail.id)
+		obj_end(&pd)
+	}
 	key(&w, "files")
 	{
 		f := obj_begin(b)
@@ -1355,6 +1367,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_bool(&st, "light", s.settings.appearance == .System ? s.system_light : s.settings.appearance == .Light) // what shows now
 		kv_str(&st, "text_size", enum_wire_name(s.settings.text_size))
 		kv_bool(&st, "claude_skip_permissions", s.settings.claude_skip_permissions)
+		kv_bool(&st, "claude_inline", !s.settings.claude_inline_off)
 		kv_bool(&st, "codex_full_access", s.settings.codex_full_access)
 		kv_bool(&st, "codex_inline", !s.settings.codex_inline_off)
 		kv_bool(&st, "claude_usage_statusline", !s.settings.claude_usage_statusline_off)

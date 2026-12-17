@@ -136,12 +136,12 @@ remember_workspace :: proc(root: string, missing := false) {
 quiet_home_focus: bool
 
 @(private)
-focus_file_session :: proc(id: u64, caller: Caller, quiet_home: bool) -> bool {
+focus_file_session :: proc(id: u64, caller: Caller, quiet_home: bool, ide := true) -> bool {
 	old := quiet_home_focus
 	quiet_home_focus = quiet_home
 	defer quiet_home_focus = old
 	if !focus_session(id, caller) do return false
-	reveal_tab_set(cur(), true, caller)
+	reveal_tab_set(cur(), ide, caller) // the mode that shows the file's set (ide_tab)
 	return true
 }
 
@@ -180,7 +180,9 @@ open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (R
 		}
 	}
 	state.focus_widget = ""
-	files_apply(Set_Left_Tab{tab = .Files, keep_layout = true}, caller)
+	// Atlas's own document opens on Atlas's page, in its strip (it has no IDE view: session_has_ide);
+	// its folders still browse in the Files tree
+	if s == nil || session_has_ide(s) || kind != .File do files_apply(Set_Left_Tab{tab = .Files, keep_layout = true}, caller)
 	if kind == .File {
 		r, _ := tab_host_apply(Open_File{path = real}, caller, request_id, quiet_home = quiet_home)
 		return r, true

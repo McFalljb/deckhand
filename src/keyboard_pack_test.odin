@@ -14,6 +14,7 @@ import "core:testing"
 import "core:time"
 import "core"
 import sapp "../vendor/sokol-odin/sokol/app"
+import clay "../build/clay-odin"
 
 @(private = "file")
 KP_UI :: core.Caller{kind = .UI}
@@ -292,6 +293,44 @@ closed_tabs_reopen_sends_the_opens :: proc(t: ^testing.T) {
 	testing.expect(t, action_ok("reopen_closed_tab"))
 }
 
+// ⇧⌘T reopens a Markdown preview in the set it was closed from: one in the IDE in the IDE (and the
+// device in IDE mode), one in Session in Session, whichever mode the device is in when asked.
+@(test)
+closed_tabs_reopen_keeps_the_preview_set :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	kp_reset()
+	defer kp_reset()
+	dir := kp_dir()
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/a.md", dir)
+	_ = os.write_entire_file(path, transmute([]u8)string("# a\n"))
+	kp_session(100, dir)
+	state.current_session = 100
+	s := core.find_session(100)
+	for ide in ([]bool{true, false}) {
+		testing.expect(t, core.run_command(core.Set_Left_Tab{tab = ide ? .Files : .Sessions}, KP_UI).ok)
+		r := core.run_command(core.Markdown_Open{path = path, session = 100}, KP_UI)
+		if !testing.expect(t, r.ok, r.error) do return
+		_, tab, _ := find_tab(r.created_id)
+		testing.expect_value(t, core.ide_tab(s, tab.kind), ide)
+		close_tab_click(r.created_id)
+		core.inbox_drain()
+		// asked from the other mode
+		testing.expect(t, core.run_command(core.Set_Left_Tab{tab = ide ? .Sessions : .Files}, KP_UI).ok)
+		action_run("reopen_closed_tab")
+		core.inbox_drain()
+		again := core.session_focused_tab(s)
+		if !testing.expect(t, again != nil && again.id != r.created_id, "reopened") do return
+		_, is_md := again.kind.(core.Markdown_Tab)
+		testing.expectf(t, is_md && core.ide_tab(s, again.kind) == ide, "ide %v: reopened in its own set", ide)
+		testing.expectf(t, (state.layout.left_tab == .Files) == ide, "ide %v: in the mode that shows it", ide)
+		testing.expect_value(t, core.workspace_panes_check(), "")
+		close_tab_click(again.id)
+		core.inbox_drain()
+		closed_tabs_clear()
+	}
+}
+
 // mark_all_read decides in the core as it applies: an error that arrives after the window last saw
 // the tab finished (unseen) and before the command applies keeps its unseen flag and its record.
 // The user's at this Mac only; its count.
@@ -433,4 +472,71 @@ new_tab_settings_focus :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	testing.expect_value(t, state.focus_widget, "")
 	testing.expect_value(t, len(core.cur().tabs), 2)
+}
+
+// A mod's prompt never traps the confirmation bar: while one is open the bar stays above it, its
+// Cancel and Confirm take their clicks (the prompt staying open, its field untouched), a click on
+// the bar focuses it and then Enter confirms there; unfocused, a typed key is the prompt's.
+@(test)
+confirm_bar_over_mod_prompt :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
+	kp_reset()
+	saved_prompt, live := state.mod_prompt, ui_bridge_live
+	defer {
+		if live == nil do ui_bridge_live_stop() // ui_layout started the window's: the next test starts without it
+		kp_reset()
+		state.mod_prompt = saved_prompt
+		confirm_bar_reset()
+	}
+	state.settings.confirm_close[.Shell] = .Always
+	running :: proc(id: u64) -> core.Tab {
+		x := kp_tab(id, core.Shell_Tab{}, cwd = "/tmp")
+		x.status = .Running
+		return x
+	}
+	kp_session(100, "/tmp", running(10), running(11))
+	state.current_session = 100
+	state.mod_prompt = {request_id = 1, mod_id = "m", kind = .Input, prompt = "Name?"}
+	lay :: proc() {
+		for _ in 0 ..< 2 do _ = ui_layout(1280, 800)
+		bar_layout_done()
+		bar_clicked = {}
+	}
+	centre :: proc(name: string) -> (x, y: f32, ok: bool) {
+		d := clay.GetElementData(clay.ID(name))
+		b := d.boundingBox
+		return b.x + b.width / 2, b.y + b.height / 2, d.found
+	}
+	press :: proc(x, y: f32) {
+		e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y}
+		event(&e)
+		core.inbox_drain()
+	}
+	// Cancel, clicked with the prompt open
+	close_tab_click(10)
+	core.inbox_drain()
+	lay()
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	if x, y, ok := centre("confirm_no"); testing.expect(t, ok, "Cancel laid out") do press(x, y)
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	testing.expect(t, mod_prompt_open(), "the prompt stays open")
+	_, kept, _ := core.find_tab(10)
+	testing.expect(t, kept != nil, "cancelled: the tab stays")
+	// a click on the bar focuses it; Enter confirms there, not in the prompt
+	close_tab_click(11)
+	core.inbox_drain()
+	lay()
+	if x, y, ok := centre("confirm_text"); testing.expect(t, ok, "the bar's summary laid out") do press(x, y)
+	testing.expect(t, confirm_bar_is_focused(), "the click focused the bar")
+	enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	event(&enter)
+	core.inbox_drain()
+	_, gone, _ := core.find_tab(11)
+	testing.expect(t, gone == nil, "Enter confirmed: the tab closed")
+	testing.expect(t, mod_prompt_open() && tf_text(&mod_prompt_ui.field) == "", "the prompt stays open, its field untouched")
+	// unfocused, typing is the prompt's
+	ch := sapp.Event{type = .CHAR, char_code = 'x'}
+	event(&ch)
+	testing.expect_value(t, tf_text(&mod_prompt_ui.field), "x")
 }

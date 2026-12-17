@@ -401,6 +401,7 @@ Settings :: struct {
 	prompt_rail_off: bool, // agent tabs draw no prompt rail, and ⇧⌘↑/↓ step OSC 133 prompts only (default: drawn; set_prompt_rail)
 	text_size:     Text_Size, // the chrome's text (theme.odin); terminals keep their size
 	claude_skip_permissions: bool, // the user's default flag for Claude tabs THEY start (claude_with_defaults); user-only, off by default
+	claude_inline_off: bool, // Claude tabs start with the user's own tui setting (default: inline, "tui":"default" in --settings; claude_inline_settings; set_claude_inline)
 	codex_full_access: bool, // the same for Codex tabs: --dangerously-bypass-approvals-and-sandbox (codex_with_defaults)
 	codex_inline_off: bool, // Codex tabs start full screen, Codex's own default (default: inline, --no-alt-screen; codex_inline_args; set_codex_inline)
 	claude_usage_statusline_off: bool, // Claude tabs start without Deckhand's status line wrapper (usage_claude.odin; default: on); user-only

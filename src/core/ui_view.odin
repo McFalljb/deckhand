@@ -2114,6 +2114,7 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 	case "bell_dock":               B(b, !st.bell_dock_off)
 	case "agent_notify":            B(b, !st.notify_off)
 	case "claude_skip_permissions": B(b, st.claude_skip_permissions)
+	case "claude_inline":           B(b, !st.claude_inline_off)
 	case "claude_usage_statusline": B(b, !st.claude_usage_statusline_off)
 	case "claude_usage_background": B(b, !st.claude_usage_background_off)
 	case "codex_full_access":       B(b, st.codex_full_access)

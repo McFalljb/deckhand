@@ -1782,6 +1782,17 @@ you show it, and your Restart. It is never stored with a tab, so once you turn i
 those get it any more. Tabs and sessions that Atlas, a pi tab, a Claude tab or an app opens or
 restarts never get it.
 
+**Inline mode (keeps scrollback).** In Settings › Harnesses › Claude Code and the palette, on by
+default: Claude tabs keep Claude Code's classic renderer, in the terminal's own scrollback, so the
+[prompt rail](#prompt-rail), find and scrolling back reach the whole conversation. It applies even
+when your Claude Code settings choose fullscreen (`"tui": "fullscreen"`, or `/tui fullscreen`),
+in Deckhand only: Deckhand passes `"tui": "default"` in the `--settings` it starts Claude Code
+with, which comes before your own settings files; claude started outside Deckhand keeps your
+choice. A tab's own flags still win: a `--settings` of yours that sets `tui` or names a file is
+left as it is. Your organisation's managed settings, and `CLAUDE_CODE_NO_FLICKER=1` in the
+environment, still come first. Turn it off to use your own `tui` setting in Deckhand too; it
+applies from the next start.
+
 **Flags for a tab.** To start Claude Code, Codex or pi with command-line flags of your own (a
 model, a permission mode, `--mcp-config`, Codex's `-m`, `-s`, `-a`, `-p`, `--search`, pi's
 `--model` or `--thinking`), use **New Claude tab with flags…**, **New Codex tab with flags…** or **New Antigravity tab with flags…**
@@ -2215,9 +2226,10 @@ as it does anywhere else.
   steps one prompt per notch (a trackpad swipe: one prompt). With ⇧, ⌘, ⌥ or ⌃ held, or while
   the program uses the mouse, the pointer and wheel go to the terminal as usual. A dot comes from
   the agent's own report that it took a prompt (pi's bridge; Claude Code's, Codex's and Copilot's
-  hooks), and only while the agent draws inline, in the terminal's own scrollback. pi and Claude
-  Code do, and Codex does with **Inline mode** on (the default, [Codex tabs](#codex-tabs)). Copilot,
-  and Codex with Inline mode off, run full screen (the alternate screen: they scroll their own
+  hooks), and only while the agent draws inline, in the terminal's own scrollback. pi does, and
+  Claude Code and Codex do with their **Inline mode** on (the default, [Claude Code
+  tabs](#claude-code-tabs), [Codex tabs](#codex-tabs)). Copilot, and Claude Code or Codex with
+  Inline mode off and your own choice of full screen, run full screen (the alternate screen: they scroll their own
   transcript, there is no scrollback to jump through), so their prompts get no dot. Antigravity reports no
   prompts: no rail. Typing alone, a Return on one of its dialogs or menus, a code or key at a
   login, an empty prompt or a slash command (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,
@@ -5269,6 +5281,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
 | Inline mode (keeps scrollback) |  | on or off: Codex tabs start with `--no-alt-screen`, in the terminal's scrollback (default on; Settings › Harnesses › Codex) |
+| Claude inline mode |  | on or off: Claude tabs keep Claude Code's classic renderer, in the terminal's scrollback, even when your settings choose fullscreen (default on; Settings › Harnesses › Claude Code) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |
 | Add Codex account… |  | add a Codex home (`CODEX_HOME`) as an account (a folder picker) |
 | Claude: send the waiting message now |  | the Claude tab's held message goes into its prompt now |

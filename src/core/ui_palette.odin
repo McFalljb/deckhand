@@ -160,6 +160,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "machine_add", "", Set_Focus{"settings:machine_add"})
 	row(b, "machines_settings", "Machines settings…", Set_Focus{"settings:machines"}, st.remote_machines || st.machines_reachable)
 	row(b, "claude_skip_permissions", "", Set_Claude_Default_Flags{harness = .Claude, skip_permissions = !st.claude_skip_permissions})
+	row(b, "claude_inline", "Claude inline mode", Set_Claude_Inline{on = st.claude_inline_off})
 	row(b, "codex_full_access", "", Set_Claude_Default_Flags{harness = .Codex, skip_permissions = !st.codex_full_access})
 	row(b, "codex_inline", "", Set_Codex_Inline{on = st.codex_inline_off})
 	row(b, "claude_usage_statusline", "", Set_Claude_Usage{statusline = st.claude_usage_statusline_off})

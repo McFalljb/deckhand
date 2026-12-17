@@ -409,7 +409,8 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 
 // The host's own layers over the Lua tree, in its layout: the confirmation bar the approval
 // natives point at (in the room the tree leaves it at the window's top: host_bars_h) with the quit
-// notice under it (over the desk: it keeps no room), a mod's prompt and toasts. Each is a layer of
+// notice under it (over the desk: it keeps no room), a mod's prompt (below them both: the core's
+// confirmation is never trapped behind it) and toasts. Each is a layer of
 // the registry over the tree: a mod's prompt blocks everything below it; the bar and a toast take
 // the points they paint (a region of no tree node), so a click on the bar's Confirm, a prompt's
 // row or a toast's button never reaches a tree node under it (ui_bridge_live_event leaves the
@@ -420,13 +421,14 @@ ui_bridge_host_overlays :: proc() {
 	ui_bridge_overlay_layer({"mod_prompt_scrim"}, Z_MODAL_PROMPT, true)
 	ui_bridge_overlay_layer({"toast"}, Z_TOAST, false)
 	if quit_notice.shown || len(state.pending_confirmations) > 0 {
-		if clay.UI(clay.ID("uit_confirm"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, layoutDirection = .TopToBottom}, floating = {attachTo = .Root, zIndex = i16(Layer.Modal_Prompt)}}) {
+		// over a mod's prompt (Z_MODAL_PROMPT), in the same layer
+		if clay.UI(clay.ID("uit_confirm"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, layoutDirection = .TopToBottom}, floating = {attachTo = .Root, zIndex = i16(Layer.Modal_Prompt) + 1}}) {
 			if len(state.pending_confirmations) > 0 do confirm_bar(state.pending_confirmations[0])
 			quit_notice_bar() // the first close over a background core (quit_notice.odin)
 		}
 	}
 	pane_chrome_overlays(w, h) // a surface's menu, the outline, a link's tip (pane_chrome.odin)
-	if mod_prompt_open() do mod_prompt_layout(w, h)
+	if mod_prompt_open() do mod_prompt_layout(w, h, min(host_bars_h() + quit_notice_h(), h))
 	toast_layout(w, h)
 	if inspect.on do inspect_layout(w, h)
 }

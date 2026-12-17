@@ -142,7 +142,8 @@ account), a bar appears at the top of the window, above the tabs, with **Cancel*
 (plus a **1 of N** queue count when multiple confirmations wait; the Inspector lists every
 pending confirmation). The rest of the window, open sheets and menus included, moves down to make
 room for it, so the bar never covers a tab or a control, and you can still drag the window by its
-tab strip. Confirmations raised directly by your own local UI action
+tab strip. Nothing covers the bar either: a mod's prompt opens below it, and you can still click
+**Cancel** or **Confirm**, or click the bar and press **Enter** or **Esc**. Confirmations raised directly by your own local UI action
 auto-focus the bar (showing an accent border and `Esc` / `Enter` hints) while no modal sheet,
 picker, menu or text field has focus — press **Enter** to confirm or **Esc** to cancel, or type
 anything / click away / switch tabs to yield focus straight back to your active terminal, editor,

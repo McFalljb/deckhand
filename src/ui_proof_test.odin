@@ -1308,8 +1308,8 @@ w06_confirm_bar_room :: proc(t: ^testing.T) {
 // wrapped bar: a tree menu flipped up from near the bottom, at the right edge, beside its row when
 // neither end fits, near the top; a tree tooltip near the top; a surface's own menu (the window's,
 // pane_chrome.odin) flipped up from near the bottom and opened near the top, with nothing modal,
-// Settings or a mod's prompt open. None meets the bar's box, and nothing painted over the bar sits
-// on its Cancel or Confirm.
+// Settings or a mod's prompt open. None meets the bar's box, and nothing painted over the bar (a
+// mod's prompt's scrim neither) sits on its Cancel or Confirm.
 @(test)
 w06_confirm_bar_popovers :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
@@ -1408,7 +1408,7 @@ w06_confirm_bar_popovers :: proc(t: ^testing.T) {
 				if !testing.expectf(t, ok, "%s: open", what) do continue
 				host_menus += 1
 				testing.expectf(t, !meets(r, bar) && r.y + r.w <= H + 0.5, "%s: %v meets the bar %v", what, r, bar)
-				if modal != 2 do on_top(t, what) // a mod's prompt is modal: above everything, the bar too
+				on_top(t, what)
 				menu_close()
 			}
 		}

@@ -117,6 +117,7 @@ CLAUDE_CRONS_MAX :: 8 // session crons kept
 CLAUDE_CRONS_IN_MAX :: 32 // a snapshot with more crons is refused
 CLAUDE_PANELS_EVERY :: time.Second // running subagents' times redrawn
 CLAUDE_USAGE_CHUNK :: 1 << 20 // a subagent transcript's bytes read per hook report (agent_usage_read)
+CLAUDE_USAGE_STOP_MAX :: 8 << 20 // and at its stop, to its end, at most
 CLAUDE_AGENT_STALE :: 2 * time.Hour // a running subagent silent this long (its SubagentStop lost?): its time no longer redrawn
 
 // ---- runtime (not State, not saved) ----
@@ -166,6 +167,7 @@ Agent :: struct {
 // once, at its last report) and the last one's context (input + cache reads + cache writes).
 Claude_Usage :: struct {
 	off, size, mtime:    i64, // bytes read; the file's size and date at the last read
+	file:                [2]u64, // its device and inode then
 	tok_in, tok_out:     i64,
 	tok_cache:           i64,
 	ctx:                 i64,
@@ -293,14 +295,17 @@ claude_usage_lines :: proc(u: ^Claude_Usage, text: string) {
 }
 
 // Reads on in a subagent's transcript (Claude_Usage): only an allowed one (the same check as
-// Open transcript), only when its size or date changed, from the hook reports (never a frame).
+// Open transcript), only when its size or date changed, from the hook reports (never a frame):
+// CLAUDE_USAGE_CHUNK a report, and at its stop on to its end (at most CLAUDE_USAGE_STOP_MAX), so its
+// totals are whole once it is done. Another file at its path, or a shorter one, is read from its
+// start. Never anything but a regular file: opening a FIFO would block (O_NONBLOCK).
 @(private = "file")
-agent_usage_read :: proc(a: ^Agent, sess_cwd: string) {
+agent_usage_read :: proc(a: ^Agent, sess_cwd: string, to_end := false) {
 	if a.transcript_path == "" || !strings.has_suffix(a.transcript_path, ".jsonl") do return
 	real, _, ok := subagent_transcript_allowed(a.transcript_path, sess_cwd)
 	if !ok do return
 	cpath := strings.clone_to_cstring(real, context.temp_allocator)
-	fd := posix.open(cpath, {.NOFOLLOW})
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if fd < 0 do return
 	defer posix.close(fd)
 	sb: posix.stat_t
@@ -308,34 +313,38 @@ agent_usage_read :: proc(a: ^Agent, sess_cwd: string) {
 	u := &a.usage
 	size := i64(sb.st_size)
 	mtime := i64(sb.st_mtim.tv_sec) * 1e9 + i64(sb.st_mtim.tv_nsec)
-	if size == u.size && mtime == u.mtime do return
-	if size < u.off {
-		// rewritten: start again
+	file := [2]u64{u64(sb.st_dev), u64(sb.st_ino)}
+	if size == u.size && mtime == u.mtime && file == u.file do return
+	if size < u.off || (u.file != {} && file != u.file) {
+		// rewritten, or another file: start again
 		delete(u.msg_id)
 		u^ = {}
 	}
-	u.size, u.mtime = size, mtime
-	want := int(min(size - u.off, CLAUDE_USAGE_CHUNK))
-	if want <= 0 do return
-	buf := make([]u8, want, context.temp_allocator)
-	got := 0
-	for got < want {
-		n := posix.pread(fd, raw_data(buf[got:]), uint(want - got), posix.off_t(u.off + i64(got)))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do break
-		got += int(n)
+	u.size, u.mtime, u.file = size, mtime, file
+	budget := to_end ? i64(CLAUDE_USAGE_STOP_MAX) : i64(CLAUDE_USAGE_CHUNK)
+	for budget > 0 && u.off < size {
+		want := int(min(size - u.off, CLAUDE_USAGE_CHUNK, budget))
+		buf := make([]u8, want, context.temp_allocator)
+		got := 0
+		for got < want {
+			n := posix.pread(fd, raw_data(buf[got:]), uint(want - got), posix.off_t(u.off + i64(got)))
+			if n < 0 && posix.errno() == .EINTR do continue
+			if n <= 0 do break
+			got += int(n)
+		}
+		sync.atomic_add(&claude_disk_bytes_read, i64(got))
+		budget -= i64(max(got, 1))
+		text := string(buf[:got])
+		last := strings.last_index_byte(text, '\n')
+		if last < 0 {
+			// one line longer than a chunk: skip it; a line not yet complete: wait for it
+			if got == CLAUDE_USAGE_CHUNK do u.off += i64(got)
+			else do break
+			continue
+		}
+		claude_usage_lines(u, text[:last + 1])
+		u.off += i64(last + 1)
 	}
-	sync.atomic_add(&claude_disk_bytes_read, i64(got))
-	text := string(buf[:got])
-	last := strings.last_index_byte(text, '\n')
-	if last < 0 {
-		// one line longer than a chunk: skip it
-		if got == CLAUDE_USAGE_CHUNK do u.off += i64(got)
-		u.size = -1 // read again next time
-		return
-	}
-	claude_usage_lines(u, text[:last + 1])
-	u.off += i64(last + 1)
 	if u.off < size do u.size = -1 // more to read at the next report
 }
 
@@ -1133,7 +1142,7 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 				}
 				append(&w.agents, a)
 			}
-			if sess, _, _ := claude_tab_of(tab.id); sess != nil do if a := find_agent(w, c.agent_id); a != nil do agent_usage_read(a, sess.cwd)
+			if sess, _, _ := claude_tab_of(tab.id); sess != nil do if a := find_agent(w, c.agent_id); a != nil do agent_usage_read(a, sess.cwd, c.event == "stop")
 			render(tab, now)
 			return {ok = true}, true
 		}
@@ -1348,7 +1357,7 @@ subagent_transcript_may_open :: proc(path, sess_cwd: string) -> bool {
 @(private = "file")
 read_regular_tail :: proc(real_path: string, max_bytes: int) -> ([]u8, bool) {
 	cpath := strings.clone_to_cstring(real_path, context.temp_allocator)
-	fd := posix.open(cpath, {.NOFOLLOW})
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC}) // a FIFO would block; S_ISREG below refuses it
 	if fd < 0 do return nil, false
 	defer posix.close(fd)
 	sb: posix.stat_t

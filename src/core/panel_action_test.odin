@@ -1282,3 +1282,100 @@ panel_claude_subagent_usage_from_transcript :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Claude_Subagent{tab_id = 401, event = "start", agent_id = "ag-x", agent_type = "Evil", transcript_path = "/etc/passwd"}, cc).ok)
 	for p in tab.panels do if p.id == "subagents" do for x in p.rows do if x.id == "ag-x" do testing.expect(t, x.tokens_in == 0 && x.context_tokens == 0, "not read")
 }
+
+// Requirement (review P1): a subagent's transcript path is the agent's to name. A FIFO there
+// (mkfifo by anything the agent runs) never blocks the core: its reports, its row and Open
+// transcript return at once, and nothing is read from it.
+@(test)
+panel_claude_subagent_fifo_transcript_never_blocks :: proc(t: ^testing.T) {
+	pa_begin(t)
+	dir := tk_dir(t, "dh-claude-fifo")
+	fifo := fmt.tprintf("%s/agent-f.jsonl", dir)
+	if !testing.expect(t, posix.mkfifo(strings.clone_to_cstring(fifo, context.temp_allocator), {.IRUSR, .IWUSR}) == .OK, "mkfifo") do return
+	cs := Open_Session{id = 41, agent = .Claude, pi_session_id = strings.clone("fifo-sess"), cwd = strings.clone(dir), active_tab = 411}
+	append(&cs.tabs, Tab{id = 411, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&state.open_sessions, cs)
+	cc := Caller{kind = .Panel, tab_id = 411, claude = true}
+	before := sync.atomic_load(&claude_disk_bytes_read)
+	for ev in ([]string{"start", "tool", "stop"}) {
+		testing.expectf(t, run_command(Claude_Subagent{tab_id = 411, event = ev, agent_id = "ag-f", agent_type = "Explore", tool_name = "Read", transcript_path = fifo}, cc).ok, "%s returns", ev)
+	}
+	testing.expect_value(t, sync.atomic_load(&claude_disk_bytes_read) - before, i64(0))
+	r := run_command(Panel_Action{tab_id = 411, panel = "subagents", row = "ag-f", action = "default"}, Caller{kind = .UI})
+	testing.expect(t, !r.ok || r.created_id == 0, "a FIFO is not a transcript to open")
+}
+
+// Requirement (review P1): a row's task and output are the agent's text, read by every caller of
+// get_state (Atlas, job runs, mods, hubs): secrets in them are masked once, as they arrive, with
+// core's rules; the stored row and get_state never hold them.
+@(test)
+panel_row_details_secrets_masked_at_ingest :: proc(t: ^testing.T) {
+	pa_begin(t)
+	bridge := Caller{kind = .Panel, tab_id = 101}
+	_, tab := pa_make_pi_tab(10, 101)
+	SECRETS := [?]string {
+		"Authorization: Bearer abcdefghijklmnop1234", "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", "deploy --password hunter2pass", "cli --token tok_abcdefgh123",
+		"mysql -u root -pS3cretPw db", "curl -u alice:Pa55word https://x", "PGPASSWORD=pgS3cret psql", "STRIPE_KEY=rk_abcdef123", "CLIENT_SECRET=cs_abcdef123",
+		"sk_live_abcdefghijklmnop", "glpat-abcdefghijklmnopqrst", "hf_abcdefghijklmnopqrstuvwx", "npm_abcdefghijklmnopqrstuvwx",
+	}
+	LEAKS := [?]string {"abcdefghijklmnop1234", "dXNlcjpwYXNzd29yZDEyMw", "hunter2pass", "tok_abcdefgh123", "S3cretPw", "Pa55word", "pgS3cret", "rk_abcdef123", "cs_abcdef123",
+		"sk_live_abcdefghijklmnop", "glpat-abcdefghijklmnopqrst", "hf_abcdefghijklmnopqrstuvwx", "npm_abcdefghijklmnopqrstuvwx"}
+	text := strings.join(SECRETS[:], "\n", context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	json_quote(&b, text)
+	q := strings.to_string(b)
+	cmd, err := parse_command(fmt.tprintf(`{{"type":"panel.set","panel":"shells","rows":[{{"text":"sh1 5s","id":"sh1","task":%s,"output":%s}}]}}`, q, q), context.temp_allocator)
+	if !testing.expectf(t, err == "", "parse: %s", err) do return
+	ps := cmd.(Panel_Set)
+	ps.tab_id = 101
+	testing.expect(t, run_command(ps, bridge).ok)
+	r := tab.panels[0].rows[0]
+	testing.expect(t, strings.count(r.output, "\n") == len(SECRETS) - 1, "every line kept")
+	for c in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .Mod, mod_id = "m1", mod_caps = MOD_CAPS_ALL}, {kind = .Panel, tab_id = 101}}) {
+		got := run_command(Get_State{}, c)
+		testing.expectf(t, got.ok && strings.contains(got.data, `"id":"sh1"`), "%v reads the row: %s", c.kind, got.error)
+		for leak in LEAKS do testing.expectf(t, !strings.contains(got.data, leak), "%v: get_state holds %s", c.kind, leak)
+	}
+	for leak in LEAKS do testing.expectf(t, !strings.contains(r.task, leak) && !strings.contains(r.output, leak), "the stored row holds %s", leak)
+}
+
+// Requirement (review P2): a subagent's totals are whole once it stops, however much of its
+// transcript is still unread then (read to its end, bounded); a transcript rewritten (smaller, or
+// another file at that path) is read again from its start.
+@(test)
+panel_claude_subagent_usage_reads_to_end_at_stop :: proc(t: ^testing.T) {
+	pa_begin(t)
+	dir := tk_dir(t, "dh-claude-usage2")
+	path := fmt.tprintf("%s/agent-v.jsonl", dir)
+	reply :: proc(id: string, input, output: int) -> string {
+		return fmt.tprintf(`{{"type":"assistant","message":{{"id":"%s","role":"assistant","content":[{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":%d,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":%d}}}}}}`+"\n", id, input, output)
+	}
+	filler := strings.concatenate({`{"type":"user","message":{"role":"user","content":"`, strings.repeat("x", 8000, context.temp_allocator), `"}}`, "\n"}, context.temp_allocator)
+	body := strings.concatenate({reply("m1", 10, 1), strings.repeat(filler, 330, context.temp_allocator), reply("m2", 20, 2)}, context.temp_allocator) // about 2.6 MiB
+	_ = os.write_entire_file(path, transmute([]u8)body)
+	cs := Open_Session{id = 42, agent = .Claude, pi_session_id = strings.clone("usage2-sess"), cwd = strings.clone(dir), active_tab = 421}
+	append(&cs.tabs, Tab{id = 421, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&state.open_sessions, cs)
+	_, tab, _ := claude_tab_of(421)
+	cc := Caller{kind = .Panel, tab_id = 421, claude = true}
+	row :: proc(tab: ^Tab) -> Panel_Row {
+		for p in tab.panels do if p.id == "subagents" do for r in p.rows do if r.id == "ag-v" do return r
+		return {}
+	}
+	testing.expect(t, run_command(Claude_Subagent{tab_id = 421, event = "start", agent_id = "ag-v", agent_type = "Explore", transcript_path = path}, cc).ok)
+	testing.expect(t, run_command(Claude_Subagent{tab_id = 421, event = "stop", agent_id = "ag-v", transcript_path = path}, cc).ok)
+	r := row(tab)
+	testing.expectf(t, r.tokens_in == 30 && r.tokens_out == 3, "read to the end at its stop: %v in, %v out", r.tokens_in, r.tokens_out)
+	// rewritten smaller: from its start
+	_ = os.write_entire_file(path, transmute([]u8)reply("n1", 7, 4))
+	testing.expect(t, run_command(Claude_Subagent{tab_id = 421, event = "stop", agent_id = "ag-v", transcript_path = path}, cc).ok)
+	r = row(tab)
+	testing.expectf(t, r.tokens_in == 7 && r.tokens_out == 4, "a smaller file is read again: %v in", r.tokens_in)
+	// another file at that path, as large or larger: from its start
+	other := fmt.tprintf("%s/agent-v.new", dir)
+	_ = os.write_entire_file(other, transmute([]u8)strings.concatenate({reply("p1", 100, 5), reply("p2", 200, 6)}, context.temp_allocator))
+	testing.expect(t, os.rename(other, path) == nil)
+	testing.expect(t, run_command(Claude_Subagent{tab_id = 421, event = "stop", agent_id = "ag-v", transcript_path = path}, cc).ok)
+	r = row(tab)
+	testing.expectf(t, r.tokens_in == 300 && r.tokens_out == 11, "another file is read from its start: %v in", r.tokens_in)
+}

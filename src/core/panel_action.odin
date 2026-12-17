@@ -106,6 +106,28 @@ panel_clean_block :: proc(s: string, max_bytes, max_lines: int, tail: bool, allo
 	return strings.clone(out, allocator), true
 }
 
+// A row's task or output with its secrets masked (redact_secrets), once, as it arrives: get_state
+// gives rows to every caller that reads state (Atlas, job runs, mods, hubs), not only the views.
+// A producer sends the same text every second; the last PANEL_REDACT_KEEP results are kept, by text.
+PANEL_REDACT_KEEP :: 256
+@(private = "file")
+panel_redacted: map[string]string
+
+@(private = "file")
+panel_redact :: proc(s: string) -> string {
+	if s == "" do return ""
+	if out, ok := panel_redacted[s]; ok do return out
+	heap := runtime.heap_allocator()
+	if len(panel_redacted) >= PANEL_REDACT_KEEP {
+		for k, v in panel_redacted {delete(k, heap); delete(v, heap)}
+		clear(&panel_redacted)
+	}
+	if panel_redacted == nil do panel_redacted = make(map[string]string, PANEL_REDACT_KEEP, heap)
+	out := strings.clone(redact_secrets(s), heap)
+	panel_redacted[strings.clone(s, heap)] = out
+	return out
+}
+
 // Validates and sanitizes one Panel_Row for storage in State.
 // Any invalid structured field degrades the row to its plain `text` only.
 panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
@@ -164,11 +186,13 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 		ok: bool
 		task, ok = panel_clean_block(raw.task, PANEL_TASK_MAX, PANEL_TASK_LINES, false, context.temp_allocator)
 		if !ok do return plain
+		task = cut_utf8(panel_redact(task), PANEL_TASK_MAX)
 	}
 	if raw.output != "" {
 		ok: bool
 		output, ok = panel_clean_block(raw.output, PANEL_OUTPUT_MAX, PANEL_OUTPUT_LINES, true, context.temp_allocator)
 		if !ok do return plain
+		output = cut_utf8(panel_redact(output), PANEL_OUTPUT_MAX)
 	}
 	if raw.cwd != "" {
 		ok: bool

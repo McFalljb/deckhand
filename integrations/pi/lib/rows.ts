@@ -225,8 +225,21 @@ export function capPanelRows(rows: readonly Line[], maxBytes = PANEL_WIRE_MAX_BY
 	const budget = Math.max(1024, maxBytes - 512);
 	let used = 2; // "[]"
 	const limit = Math.min(base.length, PANEL_ROWS_MAX);
-	for (let i = 0; i < limit; i++) {
-		const c = capLine(base[i]);
+	const lines = base.slice(0, limit).map(capLine);
+	// Over the budget, cards give up their details (every output, then every task, the last card's
+	// first) before any card goes: each keeps its status and its controls (Stop, Interrupt).
+	const size = (r: Line) => Buffer.byteLength(JSON.stringify(r), "utf8") + 1;
+	let total = lines.reduce((n, r) => n + size(r), used);
+	for (const k of ["output", "task"] as const) {
+		for (let i = lines.length - 1; i >= 0 && total > budget; i--) {
+			const r = lines[i]!;
+			if (r[k] === undefined) continue;
+			const before = size(r);
+			delete r[k];
+			total -= before - size(r);
+		}
+	}
+	for (const c of lines) {
 		const sz = Buffer.byteLength(JSON.stringify(c), "utf8") + (out.length ? 1 : 0);
 		if (out.length > 0 && used + sz > budget) break;
 		out.push(c);

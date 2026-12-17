@@ -1635,7 +1635,7 @@ widths, fonts, colours from tones).
     - `skills`: up to 8 strings (each max 48 bytes, one line).
     - `tokens_in`, `tokens_out`, `tokens_cache`: non-negative integer token counts so far (`tokens_cache`: cache reads plus writes); `context_tokens`, `context_limit`: the context window in use now and its size. `0` or absent: not reported.
     - `thinking`: its thinking level (`"high"`), or `"on"` when only known to think (max 48 bytes).
-    The `task` and `output` are agent and user content: Deckhand never logs them (the bridge's `panel.set` log line counts rows); the window's and every client's view masks secrets in them, and a browser's or hub's shortens their paths to the last part, as for a row's `text`.
+    The `task` and `output` are agent and user content: Deckhand masks secrets in them as they arrive (core's redaction rules: tokens, keys, `Authorization` headers, `--password`/`--token` arguments, `PGPASSWORD=` and the like), so the stored row, `get_state` and every view hold them masked; it never logs them (the bridge's `panel.set` log line counts rows); a browser's or hub's view shortens their paths to the last part, as for a row's `text`. A panel over its wire budget loses its rows' `output`, then their `task` (the last rows' first), before it loses any row.
   Every structured field is validated and sanitized in core (control, bidi, invisible characters stripped; invalid UTF-8 rejected). A row whose structured fields fail validation degrades to its plain `text` rather than refusing the panel. `rows: []` is a valid, empty panel; the bridge sends `panel.remove` instead.
 - **Ownership.** Panels belong to the pi tab whose bridge sent them; only that tab's own
   connections may set or remove them. They are cleared when the tab exits or closes and when its
@@ -1645,8 +1645,9 @@ widths, fonts, colours from tones).
   tab's panels). A subagent's row carries its tokens, context (its last reply's input with cache
   reads and writes; Claude Code reports no window size) and `thinking: "on"` once a reply thinks,
   read from its transcript when one of its reports arrives: from where the last read stopped, at
-  most 1 MiB a time, not at all while the file is unchanged, and only a transcript its **Open
-  transcript** may open.
+  most 1 MiB a time (at its stop, on to the end, at most 8 MiB), not at all while the file is
+  unchanged, from its start again when the file is shorter or another one, and only a regular file
+  its **Open transcript** may open.
 - **Bounds** (per tab): at most 16 panels (`"too many panels (max 16)"`; replacing one is always
   fine); 200 rows across all of the tab's panels (a panel's rows past what its siblings leave
   become one `+N more` row); row text cut to 160 bytes, title to 128 (at a character boundary);

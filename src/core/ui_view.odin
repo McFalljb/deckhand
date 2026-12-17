@@ -1887,19 +1887,21 @@ uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
 
 // A row's details for its dialog (docs/PROTOCOL.md §5), each only when set: whether its
 // default action opens it (clickable), its cost, start and end, task, output, cwd, exit code,
-// skills, tokens, context and thinking. The task and output are the agent's text: secrets masked for every client,
-// paths cut to their last part for a browser or a hub, as the row's text is; never logged.
+// skills, tokens, context and thinking. The task and output are the agent's text: their secrets
+// were masked as they arrived (panel_row_sanitize); paths are cut to their last part for a browser
+// or a hub, as the row's text is; never logged.
 @(private = "file")
 uv_row_details :: proc(b: ^strings.Builder, r: ^Panel_Row, paths: bool) {
 	uv_b(b, `,"clickable":`, r.clickable)
 	if r.cost_text != "" do uv_s(b, `,"cost":`, r.cost_text)
 	if r.started_ms > 0 {
 		uv_u(b, `,"started_ms":`, u64(r.started_ms))
-		uv_s(b, `,"started_at":`, iso_local(r.started_ms / 1000)[11:16]) // local "14:05"
+		// "14:05" in this Mac's time zone: for its own window only (a browser or hub may be elsewhere)
+		if paths do uv_s(b, `,"started_at":`, iso_local(r.started_ms / 1000)[11:16])
 	}
 	if r.ended_ms > 0 do uv_u(b, `,"ended_ms":`, u64(r.ended_ms))
-	if r.task != "" do uv_s(b, `,"task":`, uv_red(r.task, paths))
-	if r.output != "" do uv_s(b, `,"output":`, uv_red(r.output, paths))
+	if r.task != "" do uv_s(b, `,"task":`, uv_text(r.task, paths)) // its secrets masked as it arrived
+	if r.output != "" do uv_s(b, `,"output":`, uv_text(r.output, paths))
 	if r.cwd != "" do uv_s(b, `,"cwd":`, uv_text(r.cwd, paths))
 	if code, has := r.exit_code.?; has do fmt.sbprintf(b, `,"exit_code":%d`, code)
 	if len(r.skills) > 0 {

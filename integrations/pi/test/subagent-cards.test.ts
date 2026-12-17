@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { COMMAND_EVENT, MODE_EVENT, PANEL_ACTION_EVENT, PANELS_EVENT } from "../lib/protocol.ts";
-import { capPanelRows, deskPanels, PANEL_TEXT_MAX, type Run } from "../lib/rows.ts";
+import { capPanelRows, deskPanels, type Line, PANEL_TEXT_MAX, PANEL_WIRE_MAX_BYTES, type Run } from "../lib/rows.ts";
 import {
 	ATTENTION_GRACE_MS,
 	controlActionFor,
@@ -988,4 +988,30 @@ test("card details: the whole task, output's last lines, skills, token split and
 			(fs as any).readSync = orig;
 		}
 	});
+});
+
+test("capPanelRows: a panel over its budget drops cards' details (outputs, then tasks, last first) before any card", () => {
+	// 4 workflows x 8 steps, each step a 3 KiB task and a 4 KiB output (JSON log lines: their
+	// quotes double on the wire): past the wire budget
+	const task = "Check the layout at every width and report. ".repeat(70).slice(0, 3072);
+	const output = Array.from({ length: 40 }, (_, i) => `{"level":"info","step":"${String(i).padStart(2, "0")}","msg":"ok","a":"b","c":"d","e":"f","g":"h","i":"j","k":"l"}`).join("\n");
+	const rows: Line[] = [];
+	for (let g = 0; g < 4; g++) {
+		rows.push({ text: `● workflow ${g}`, id: `group:run-${g}`, badge: "Running", group_id: `run-${g}`, actions: [{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true }] });
+		for (let s = 0; s < 8; s++) rows.push({ text: `  ● step ${s}`, id: `run-${g}:step-${s}`, badge: "Running", indent: 1, task, output, actions: [{ id: "interrupt", label: "Interrupt", tone: "warning", confirm: true }] });
+	}
+	const whole = rows.reduce((n, r) => n + Buffer.byteLength(JSON.stringify(r), "utf8") + 1, 2);
+	assert.ok(whole > PANEL_WIRE_MAX_BYTES, `the panel is over its budget (${whole} bytes)`);
+	const capped = capPanelRows(rows);
+	assert.equal(capped.length, rows.length, "every card kept");
+	assert.ok(Buffer.byteLength(JSON.stringify(capped), "utf8") <= PANEL_WIRE_MAX_BYTES, "within the budget");
+	for (const [i, r] of capped.entries()) {
+		assert.equal(r.badge, rows[i]!.badge, `${r.id}: its status`);
+		assert.deepEqual(r.actions?.map((a) => a.id), rows[i]!.actions?.map((a) => a.id), `${r.id}: its controls`);
+	}
+	const steps = capped.filter((r) => r.indent === 1);
+	assert.ok(steps[0]!.output && steps[0]!.task, "the first cards keep their details");
+	assert.ok(!steps.at(-1)!.output, "the last cards' outputs go first");
+	const lastWithOutput = steps.findLastIndex((r) => r.output);
+	assert.ok(steps.slice(lastWithOutput + 1).every((r) => !r.output) && steps.slice(0, lastWithOutput + 1).every((r) => r.output), "outputs go from the last card up");
 });

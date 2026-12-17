@@ -678,7 +678,7 @@ status colors, and 3:1 for `focus`. `line_strong` (a field's edge) has no contra
 identified by its fill, keyboard focus by the `focus` ring. Missing or invalid required tokens
 fall back to the default theme with a diagnostic.
 Radius values are now 4/6/10/14 for sm/md/lg/xl. `shadow` and `scrim` control floating elevation.
-`sel` is the selection fill (the bundled looks give the accent at 5–13% alpha; selected text keeps
+`sel` is the selection fill (the bundled looks give the accent at 8–13% alpha; selected text keeps
 4.5:1 on it over every surface, hovered or pressed). Selection: a selected, enabled node without a
 `border` of its own draws a 2 px leading edge when it is a `ui.tab` in a vertical tab list, a
 `ui.tree_item`, or a `ui.button` with `w = "grow"`, child nodes and no `justify = "center"`. The edge

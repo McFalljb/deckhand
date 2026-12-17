@@ -94,7 +94,7 @@ Desktop, logical points. Touch keeps its 44 pt targets.
 - **Controls:** height 28 dense / 32 default; radius 6 control, 10 group/card, 12 modal.
 - **Surfaces:** `bg_app` < `bg_sidebar` < `bg_panel` (group card) < `bg_overlay` (menu, modal).
   Edges are alpha over the surface: `border` 8%, `border_input` 11%, `hover` 4%, `pressed` 8%,
-  `sel` the accent at 5–13%, capped by the contrast test (selected text, secondary and muted text
+  `sel` the accent at 8–13%, capped by the contrast test (selected text, secondary and muted text
   and the accent stay ≥4.5:1 on `sel` over every surface, hovered and pressed). Modal: scrim ~60% black + shadow. No 3:1 rule for outlines: a field is
   identified by fill + edge; the focus ring carries contrast (≥3:1). Text stays ≥4.5:1.
 - **Colour** (user, 2026-12-17: more colour everywhere, superseding "accent only on actions"):

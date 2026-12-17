@@ -17,7 +17,7 @@ return {
 			text = "#e6e6e6",
 			text_secondary = "#c7ceda",
 			text_disabled = "#788292",
-			text_muted = "#b6c3d4",
+			text_muted = "#c0cbda",
 			text_on_accent = "#1d1f21",
 			border = "#373e49",
 			line_strong = "#ffffff24",
@@ -53,7 +53,7 @@ return {
 			green = "#cddd80",
 			warm = "#fbd48a",
 			purple = "#dcc1ff",
-			sel = "#a9d2ff0e",
+			sel = "#a9d2ff1a",
 			radius = {sm = "4", md = "6", lg = "10", xl = "14"},
 			motion = {fast = "120", base = "160", sheet = "200"},
 			term = {

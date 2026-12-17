@@ -681,6 +681,12 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
     const measure = () => {
       const style = getComputedStyle(el);
       const width = el.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      // Not laid out (a closed phone drawer is display:none): keep the full text. A cut to nothing
+      // would make a text sized by its content zero wide for good (the phone's machine names).
+      if (width <= 0) {
+        previous = "";
+        return setShown(node.text);
+      }
       // Chrome returns an empty font shorthand with tabular numerals.
       const font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
       const key = `${font}:${width}`;

@@ -821,6 +821,53 @@ test("renderer: without canvas, both elision modes keep the full label and use C
   });
 });
 
+// The phone's Bridge drawer is display:none until opened, so an elided text first measures zero
+// width. Its own content sets an intrinsic text's width (the machine heading's name beside a
+// growing status), so an empty first cut stayed empty: the heading lost the machine's name.
+test("renderer: elided text measured while hidden keeps its full text once shown", async () => {
+  // A bundle of its own: the measuring canvas is cached per module.
+  const b = await loadBundle(`export { UiTreeView } from "../uitree/Renderer.tsx";\nexport { decodeFull as decode } from "../uitree/store.ts";\n// hidden-elision`);
+  await withDom(b, async ({ root }) => {
+    const g = globalThis as any;
+    const proto = Object.getPrototypeOf(root);
+    const saved = { rect: proto.getBoundingClientRect, has: proto.hasAttribute, style: g.getComputedStyle, create: g.document.createElement };
+    const observers: (() => void)[] = [];
+    let hidden = true;
+    // What a text shows (its own text, not the floating tooltip of a cut).
+    const shown = (e: any) => e.childNodes.filter((c: any) => c.nodeType === 3).map((c: any) => c.data).join("");
+    // 8 px a character; a text is as wide as what it shows (fit), at most 200 px.
+    proto.getBoundingClientRect = function () {
+      const width = hidden ? 0 : Math.min(200, shown(this).length * 8);
+      return { left: 0, top: 0, right: width, bottom: 20, width, height: 20 };
+    };
+    g.getComputedStyle = () => ({ paddingLeft: "0", paddingRight: "0", fontWeight: "400", fontSize: "13px", fontFamily: "system-ui" });
+    g.document.createElement = (tag: string) => tag === "canvas"
+      ? { getContext: () => ({ font: "", measureText: (s: string) => ({ width: s.length * 8 }) }) }
+      : saved.create.call(g.document, tag);
+    g.ResizeObserver = class { constructor(cb: () => void) { observers.push(cb); } observe() {} disconnect() {} };
+    proto.hasAttribute ??= function (this: any, name: string) { return this.getAttribute(name) != null; };
+    try {
+      const m = groupTree();
+      m.nodes = [{ id: "0x1", k: "column", key: "sessions", c: ["0x2", "0x3"] },
+        { id: "0x2", p: "0x1", k: "text", key: "name", t: "Studio", fl: ["elide_end"] },
+        { id: "0x3", p: "0x1", k: "text", key: "name", t: "Field laptop", fl: ["elide_end"] }];
+      const tree = ok(b.decode(m) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+      await flush();
+      hidden = false; // the drawer opens
+      for (const cb of observers) cb();
+      await flush();
+      const names = root.findAll((e) => e.getAttribute("data-uit-key") === "name").map(shown);
+      assert.deepEqual(names, ["Studio", "Field laptop"], "this Mac's and a remote machine's names");
+    } finally {
+      proto.getBoundingClientRect = saved.rect;
+      proto.hasAttribute = saved.has;
+      g.getComputedStyle = saved.style;
+      g.document.createElement = saved.create;
+    }
+  });
+});
+
 test("a wider terminal reveals only an offscreen cursor and never moves vertical scrollback", async () => {
   const { revealTermCursor } = await R();
   for (const x of [-1, 0, 80, 90, 110]) {

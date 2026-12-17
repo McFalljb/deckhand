@@ -186,7 +186,7 @@ end
 local function edit_form(j, web, primary)
 	if web then return k.button{key = "edit_form", label = "View job…", intent = "quiet",
 		on_press = ui.intent("view_job", {id = j.id})} end
-	return k.button{key = "edit_form", label = primary and "Edit" or "Edit job…", min_h = primary and 36 or nil, pad = primary and {6, 15} or nil, intent = primary and "primary" or "quiet", on_press = {kind = "native", action = "job_form_load", args = {job = j.id}}}
+	return k.button{key = "edit_form", label = primary and "Edit" or "Edit job…", min_h = primary and 36 or nil, pad = primary and {6, 15} or nil, intent = primary and "primary" or "quiet", on_press = primary and ui.intent("edit_job", {id = j.id}) or {kind = "native", action = "job_form_load", args = {job = j.id}}}
 end
 
 local function job_row(p, st, j, web, group, compact)
@@ -261,7 +261,7 @@ local function fact(key, label, value)
 		ui.text{key = "value", value, w = "grow", min_h = 38, pad = {10, 12}, wrap = true, bg = "bg_field", border = "border", radius = "radius.md"}}
 end
 
-local function definition(j, data)
+local function definition(j, data, stack)
 	local f = data and data.job == j.id and data or j
 	local steps = f ~= j and f.steps or {{kind = 1, text = j.prompt}}
 	local cards = {}
@@ -279,15 +279,15 @@ local function definition(j, data)
 	local latest = j.last_headline or ""
 	if latest == "" then latest = (j.history or {})[1] or (j.running and "Running" or "No runs yet") end
 	local timeout = type(f.timeout) == "number" and f.timeout > 0 and duration(f.timeout) or type(f.timeout) == "string" and f.timeout or ""
-	return ui.row{key = "definition", gap = 32, wrap = true, align = "start", w = "grow",
-		ui.column{key = "job", grow = 3, min_w = 330, gap = 16,
+	return (stack and ui.column or ui.row){key = "definition", gap = stack and 24 or 32, wrap = not stack, align = "start", w = "grow",
+		ui.column{key = "job", w = "grow", min_w = not stack and 330 or nil, gap = 16,
 			k.section{key = "title", label = "Job definition", action = ui.badge{key = "enabled", j.enabled and "Enabled" or "Disabled", fg = j.enabled and "done" or "text_secondary"}},
 			fact("name", "Name", j.name), ui.column{key = "steps", gap = 14, w = "grow", table.unpack(cards)},
 			f.model ~= nil and fact("model", "Model", f.model ~= "" and f.model or "Use job default") or false,
 			ui.separator{key = "line"}, k.section{key = "latest", label = "Latest run"},
 			ui.text{key = "headline", latest, tone = "secondary", wrap = true},
 			k.button{key = "history", label = "View run history  →", intent = "quiet", fg = "accent", on_press = ui.intent("detail", {tab = "Runs"})}},
-		N(ui.column, {key = "settings", grow = 2, min_w = 240, max_w = 294, gap = 16},
+		N(ui.column, {key = "settings", w = "grow", min_w = not stack and 240 or nil, max_w = not stack and 294 or nil, gap = 16},
 			k.section{key = "title", label = "Schedule"}, fact("schedule", "Repeat", schedule_label(j.schedule)),
 			ui.separator{key = "owner_line"}, k.section{key = "workspace", label = "Workspace"},
 			fact("owner", "Belongs to", owner_label(j)), fact("folder", "Runs in", (j.folder or "") ~= "" and j.folder or "Owner’s folder"),
@@ -311,7 +311,7 @@ local function details(p, st, j, group, empty)
 	local note = st.detail == "Note"
 	local year, month, day = (j.last_run or ""):match("^(%d%d%d%d)%-?(%d%d)%-?(%d%d)")
 	local last = year and ("   ·   Last run " .. year .. "-" .. month .. "-" .. day) or ""
-	local failed = p.load_error
+	local failed = st.loading_job == j.id and p.load_error
 	return ui.column{key = "details", grow = 1, align = "center", pad = p.narrow and {12, 14} or {24, 28},
 		N(ui.scroll, {key = "job_details:" .. j.id, w = "grow", max_w = 1040, grow = 1, gap = 16},
 			ui.row{key = "location", gap = 8, align = "center", ui.icon{key = "folder", name = "folder", fg = "text_secondary"},
@@ -329,7 +329,7 @@ local function details(p, st, j, group, empty)
 			ui.tabs{key = "detail", label = "Job details", min_h = 34, table.unpack(tabs)},
 			ui.separator{key = "line"},
 			failed and ui.text{key = "load_error", failed, tone = "error", wrap = true},
-			st.detail == "Overview" and definition(j, p.definition),
+			st.detail == "Overview" and definition(j, p.definition, p.narrow),
 			st.detail == "Runs" and history(p, j, false),
 			note and (j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"},
 			note and (j.model or "") ~= "" and ui.text{key = "model", j.model, wrap = true},
@@ -481,6 +481,10 @@ return ui.component{
 	compact = function(p, st, ctx) return body(p, st, true) end,
 	intents = {
 		fold = function(st, a) st.folded[a.key] = not st.folded[a.key] end,
+		edit_job = function(st, a)
+			st.loading_job = a.id
+			deck.actions.dispatch({kind = "native", action = "job_form_load", args = {job = a.id}})
+		end,
 		view_job = function(st, a)
 			st.view_seq = (st.view_seq or 0) + 1
 			st.view_job = "view:" .. a.id .. ":" .. st.view_seq

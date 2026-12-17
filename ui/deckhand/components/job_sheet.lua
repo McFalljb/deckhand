@@ -217,14 +217,14 @@ local function inline_fields(p, d, info, choices, at, every, custom, expression,
 		if not owner and not d.changed_owner and (current.owner or "") ~= "" then owner = current.owner end
 	end
 	local preset = every and "every 2h" or at and ((d.days == "1-5" or f.schedule:match("1%-5$")) and "0 7 * * 1-5" or "0 7 * * *") or f.schedule
-	local definition = ui.column{key = "definition", grow = 3, min_w = 330, gap = 16,
+	local definition = ui.column{key = "definition", w = "grow", min_w = not p.stack and 330 or nil, gap = 16,
 		k.section{key = "head", label = "Job definition", action = d.job and enabled(f) or false},
 		k.field{key = "name", label = "Name", value = f.name, placeholder = "Give this job a name", min_h = 36, on_change = ui.intent("field", {key = "name"})},
 		steps(f, info.hints or {}, d),
 		ui.column{key = "agent", gap = 6,
 			ui.text{key = "label", "Model", weight = "medium"}, model(p, d, "model"),
 			ui.text{key = "harness", "Runs pi · Limits: Settings › Job defaults", tone = "secondary", wrap = true}}}
-	local settings = ui.column{key = "fields", grow = 2, min_w = 240, max_w = 294, gap = 16,
+	local settings = ui.column{key = "fields", w = "grow", min_w = not p.stack and 240 or nil, max_w = not p.stack and 294 or nil, gap = 16,
 		k.section{key = "when", label = "Schedule"},
 		ui.column{key = "repeat", gap = 6,
 			ui.row{key = "timing", gap = 10, align = "start",
@@ -244,6 +244,7 @@ local function inline_fields(p, d, info, choices, at, every, custom, expression,
 		select_field("access", "Access", ACCESS, f.access), select_field("notify", "Notify", NOTIFY, f.notify),
 		k.button{key = "advanced", label = "Advanced", icon = d.inline_advanced and "chevron_down" or "chevron_right", intent = "quiet", on_press = ui.intent("inline_advanced")},
 		d.inline_advanced and advanced(p, d, true) or false}
+	if p.stack then return ui.column{key = "columns", w = "grow", gap = 24, definition, settings} end
 	return ui.row{key = "columns", w = "grow", gap = 32, wrap = true, align = "start", definition, settings}
 end
 
@@ -326,7 +327,7 @@ return ui.component{
 				elseif r.command == "job_form_validate" then validation = r end
 			end
 		end
-		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items,
+		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items, stack = (v.client.width_class or "wide") ~= "wide",
 			host = status.host_name or "Deckhand host", request = request, loaded = loaded, history = history, seq = last_seq,
 			models = ((v.settings or {}).choices or {}).models or {}, reply = reply, preview = preview, validation = validation}
 	end,
@@ -436,7 +437,7 @@ return ui.component{
 			footer.max_w, footer.w = 1040, "grow"
 			local owner = current.owner_kind == "other" and "Standalone" or current.owner
 			return ui.column{key = "editor", ui.dialog{key = "form", label = title, replace_parent = true, modal = true, dismiss = false, bg = "bg_app",
-				desc = d.dirty and "Unsaved changes" or nil, on_toggle = close, w = "grow", h = "grow", align = "center", pad = {0, 24},
+				desc = d.dirty and "Unsaved changes" or nil, on_toggle = close, w = "grow", h = "grow", align = "center", pad = {0, p.stack and 12 or 24},
 				ui.column{key = "panel", max_w = 1040, w = "grow", grow = 1, gap = 12, pad = {22, 0, 6, 0},
 					ui.row{key = "location", gap = 8, align = "center", ui.icon{key = "folder", name = "folder", fg = "text_secondary"},
 						ui.text{key = "owner", owner and owner .. "  /  Jobs" or "All jobs", tone = "secondary", clip = true}},

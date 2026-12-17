@@ -75,8 +75,8 @@ Drag a column divider to resize it; double-click to reset its width.
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**, **Open in IDE**,
-**All jobs**, [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
-for their names.
+**All jobs**, [Mods](#the-mods-page), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
+for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
 
 ### Switch project modes
 
@@ -3308,17 +3308,15 @@ project’s `AGENTS.md` or `CLAUDE.md`. Use **Activity & Audit** to restore an a
 
 ### Extensions & mods
 
-Open **Settings › Safety › Mods** to manage Lua mods.
+Click **Mods** in the Bridge (palette: **Show mods**) to see and manage your Lua mods on
+[the Mods page](#the-mods-page). **Settings › Safety › Mods** keeps the switches for all of them.
 
 The **Lua mods enabled** and **Mods may hide rows** switches, then **Run check** (each mod's files
 against what you approved), **Reload all** and **Restart without mods**. **Restart without
 mods** asks first, right under the button: it pauses every mod and stops its host; **Resume
-mods** takes its place until you run them again. The installed mods are a list and a detail: a
-row shows the mod's name, status, version and errors; the detail's header holds **Approve** (a
-new version or new permissions) or **Enable**, **Disable**, **Revert** (back to the version you
-approved), **Reload** and **View init.lua**, and the detail lists what the mod may do, what
-waits for approval, its errors, uses and when it was last used. A mod that may run commands
-(`exec`) says **Can run any command on this Mac** in its detail and on its card in Atlas's
+mods** takes its place until you run them again. Below them, the number of mods and how many need
+you, and **Open Mods page →**. A mod that may run commands
+(`exec`) says **Can run any command on this Mac** on its card, in its details and on its card in Atlas's
 **Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
 setting (Free too). The version you approved keeps running until Deckhand restarts; after a
 restart the mod waits until you approve (or reject) the pending version, and never runs it
@@ -3350,6 +3348,50 @@ too many of one agent's changes, only that access is suspended, never your other
 Deckhand warns if it couldn't record every stop, save overlay removals, or keep the mods
 disabled across restarts. If an overlay removal couldn't be saved, **Disable** and **Enable**
 retry it. Restore write access and retry **Enable** to run that mod again.
+
+### The Mods page
+
+Click **Mods** in the Bridge, or choose **Show mods** in the palette (`set_left_tab` `mods`). Every
+installed mod is a card: its icon, name, version and who made it (**Made by you** or **Made by an
+agent**), its status, its description, what it may do (`exec` in amber, with **Can run any command
+on this Mac**), what a new version asks for, its last error, when it was last used and what a
+click on the card does. The header says how many are installed and on, with **Check mods**
+(`mod_check`), **Reload all** and **Settings…** (Settings › Safety › Mods). With nine mods or
+more, **Find a mod** and **Show** (**All**, **Needs you**, **On**, **Off**) narrow the cards.
+Cards that need you come first, then the ones that are on, then the ones that are off, each by
+name.
+
+A card's status is Settings' words: **On**, **Off**, **Needs approval** (a new version or new
+permissions waits for you), **Quarantined** (three errors in a row stopped it), **Changed outside
+Deckhand** (its files are not the ones you approved: **Run check**), **Error**, or **Paused**
+while [Restart without mods](#extensions--mods) holds every mod (**Resume** in the bar at the
+top). A mod needs you when it needs approval, changed outside Deckhand, was quarantined or has an
+error; the dot beside **Mods** in the Bridge counts those, the same cards **Needs you** shows.
+When Lua mods are off, the page says so with **Turn on…** (Settings › Safety › Mods). With no
+mods, **Ask Atlas to make one** opens Atlas's chat.
+
+The switch on a card turns the mod off (`mod_disable`) or on again (`mod_approve`, with the hash
+you approved: only at this Mac). A mod whose new version waits shows **Review…** instead: it opens
+the details, where **Approve** is. The **⋯** on a card has **Details**, **Reload** (at this Mac),
+**Revert** and **Disable**.
+
+Clicking a card does what the mod's `mod.toml` says (`open`, see [Mods and
+capabilities](#mods-and-capabilities)), from the version you approved, never one that waits; the
+card's footer says what in Deckhand's words (`mod_open`). **Opens its details** opens the mod's
+details beside the cards (in their place on a narrow window or a phone; `set_page_detail`, **×**
+closes them). **Runs _action_** runs one of the mod's palette actions, as the mod. **Opens
+_127.0.0.1:8787_ in a browser tab** opens that page on this Mac in a browser tab of the Deckhand
+session; the tab says **Opened by mod _name_** beside its address for as long as it is open,
+wherever the page goes, and after a restart. A second click while the page is still loading shows
+that tab instead of another. A mod that is off, a page or service from a paired browser (it opens
+at your Mac), and an action the mod has not registered open the details instead, saying why. A
+mod's service page is not available in this version of Deckhand: such a card opens the details.
+
+The details show the mod's status and who made it, **Approve** (a waiting version) or **Enable**
+(both at this Mac), **Disable**, **Revert** and **Reload**, what a click on its card does with
+**Open**, what it may do, what waits for your approval, its errors, how many times it was used
+and when, and its palette actions. From a paired browser, the page shows the same cards; Approve,
+Enable and Reload say **at your Mac**.
 
 ### Harness overlays
 
@@ -3606,7 +3648,8 @@ For the profile commands, see [PROTOCOL.md](PROTOCOL.md) (`subagent_profiles_get
 
 #### Mods (in Settings)
 
-Open **Settings → Safety → Mods** to [review, reload or pause Lua mods](#extensions--mods).
+Open **Settings → Safety → Mods** to [pause or reload all Lua mods](#extensions--mods); review,
+turn on or off and approve each one on [the Mods page](#the-mods-page) (**Open Mods page →**).
 Only the local Mac can **Approve** or **Enable** a mod, and approval applies to the reviewed
 hash. **Mods may hide rows** is off by default. For harness changes, use
 [Settings → Harnesses → Install rules](#harness-overlays) instead. **Reject…** and **Remove…**
@@ -5372,6 +5415,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Reveal in Finder |  | the Files tab's project folder, or the editor's file |
 | Refresh settings files |  | read the settings files again and open the Settings page |
 | Show jobs |  | jobs for this project; use All jobs in the Bridge for other projects |
+| Show mods |  | [the Mods page](#the-mods-page): every mod as a card |
 | New job |  | the job sheet: a form that writes a job note |
 | Answer open action item | | open the current agent’s first open question |
 | Atlas Inbox: turn on selected | A | approve the card opened with **Review change** |
@@ -5426,6 +5470,16 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   output. A command that times out does not count as one of the mod's errors. Example:
   [`examples/mods/git-fetch-all`](../examples/mods/git-fetch-all/) (palette: **Git fetch all
   projects**, results in a panel).
+- **A mod's card (`icon`, `open`):** `mod.toml` may name the card's `icon` (one of Deckhand's
+  icon names, such as `clock`, `bell`, `file_shell`, `anchor` or `file_package`, the default; not a status
+  mark, a coding agent's logo or Deckhand's own) and what a click on the card does, `open`:
+  `details` (the default), `action:<id>` (runs that palette action of the mod, as the mod),
+  `service:<name>` (not available yet: opens the details) or `url:<address>`, a page on this Mac
+  only: `http` or `https`, the host `localhost`, `127.0.0.1` or `[::1]`, and a port from 1024 to
+  65535 (`url:http://127.0.0.1:8787/prs`). Any other value is an error in `mod.toml`. Both are
+  part of the version you approve. The click is yours (`mod_open`, user only): a mod never clicks
+  a card or opens details (`set_page_detail`), Deckhand writes what the card says a click does,
+  and the browser tab it opens says which mod opened it.
 
 ### Lua UI components and Edit UI
 

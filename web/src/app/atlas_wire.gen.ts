@@ -269,6 +269,8 @@ export interface AtlasWireMod {
   archived: boolean;
   last_error: string;
   host_mode: string;
+  icon: string; // its card's glyph (mod_open.odin)
+  open: string; // what a click on its card does, from the approved version
   actions: AtlasWireModAction[];
 }
 

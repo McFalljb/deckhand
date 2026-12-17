@@ -2725,6 +2725,24 @@ UIT_NATIVE_RELOAD :: "Reload interface"
 // The id of a recovery notice's reload button.
 ui_tree_recover_id :: proc(native: uiir.Node_Id) -> uiir.Node_Id {return uiir.node_id_make("deckhand.uit.recover", native, "")}
 
+// What an origin label says: for "tab:<id>" (its ref), the tab's own origin (a mod's card opened
+// a browser tab: "Opened by mod <name>"; else "", drawn as nothing); without one, the provider that
+// placed it. Never the node's words: a tree says where the label goes, not what it says.
+uit_origin_text :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> string {
+	ref := uiir.str_get(t, n.text)
+	if strings.has_prefix(ref, "tab:") {
+		id, ok := strconv.parse_u64(ref[len("tab:"):], 10)
+		if !ok do return ""
+		_, tab, _ := find_tab(id)
+		if tab == nil do return ""
+		bt, is := tab.kind.(core.Browser_Tab)
+		if !is || bt.opened_by_mod == "" do return ""
+		return fmt.tprintf("Opened by mod %s", bt.opened_by_name != "" ? bt.opened_by_name : bt.opened_by_mod)
+	}
+	prov := int(n.provider) < len(t.providers) ? uiir.str_get(t, t.providers[n.provider].id) : "Deckhand"
+	return fmt.tprintf("From %s", prov)
+}
+
 // A protected native, in the host's palette and words; nothing of the node but its kind, its
 // provider (an origin's name) and a recovery's own detail (bundled only: uiir_check).
 @(private = "file")
@@ -2732,6 +2750,13 @@ uit_native :: proc(w: ^Walker, i: u32, ctx: Ctx) {
 	t := w.t
 	n := &t.nodes[i]
 	if uit_host_hidden(t, n) || !uit_room_for(w) do return
+	// An origin label placed for a tab ("tab:<id>", the bundled tab strip's) says who opened it
+	// from the tab's own record: "Opened by mod <name>" (mod_open.odin), or nothing at all.
+	origin := ""
+	if n.native == .Origin_Label {
+		origin = uit_origin_text(t, n)
+		if origin == "" do return
+	}
 	ctx := ctx
 	ctx.igroup, ctx.inav = ctx.group, ctx.nav
 	h := w.host
@@ -2744,14 +2769,13 @@ uit_native :: proc(w: ^Walker, i: u32, ctx: Ctx) {
 	case .Recovery:  edge = h.danger
 	}
 	if n.native == .Origin_Label {
-		prov := int(n.provider) < len(t.providers) ? uiir.str_get(t, t.providers[n.provider].id) : "Deckhand"
 		if clay.UI(elem)({
 			layout = {sizing = {clay.SizingFit(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(2), pu(2)}},
 			backgroundColor = cc(h.pop),
 			border = {color = cc(h.line), width = clay.BorderOutside(pu(1))},
 			cornerRadius = clay.CornerRadiusAll(px(9)),
 		}) {
-			clay.TextDynamic(fmt.tprintf("From %s", prov), txt_single(h.muted, FONT_UI_SMALL))
+			clay.TextDynamic(origin, txt_single(h.muted, FONT_UI_SMALL))
 		}
 		return
 	}

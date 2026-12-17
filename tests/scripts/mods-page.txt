@@ -1,0 +1,69 @@
+# The Mods page (tests/scripts/mods-page.sh): three mods in the data dir's mods folder, Lua mods
+# turned on, the Bridge's Mods, the cards, the details, the switch and a card's click.
+wait 1200
+assert_state open_sessions.# 1
+ui_command {"type":"set_mods_enabled","on":true}
+eventually
+assert_node deckhand.navigation/mods 3
+# ---- the Bridge's Mods: the count, and a dot while one needs you (runner asks to run commands)
+hovernode deckhand.navigation/mods/attention
+eventually
+assert_tip 1 mod needs you
+clicknode deckhand.navigation/mods
+eventually
+assert_state layout.left_tab mods
+assert_node page_header/summary 3 installed · 2 on
+# needs you first, then on by name
+assert_node mod:runner/open/copy/head/status Needs approval
+assert_node mod:notes/open/copy/head/status On
+assert_node mod:pr-dash/open/copy/head/status On
+assert_node mod:pr-dash/footer/click Opens 127.0.0.1:8787 in a browser tab
+assert_node mod:notes/footer/click Opens its details
+assert_node mod:runner/warning Can run any command on this Mac
+assert_in_window mod:runner
+shot mods-page/page-dark
+# ---- a card whose click opens its details: beside the cards, × closes them
+clicknode mod:notes/open
+eventually
+assert_state page_detail.id notes
+assert_node deckhand.mod_detail/header/title/name Sticky notes
+shot mods-page/detail-dark
+clicknode deckhand.mod_detail/header/close
+eventually
+assert_no_node deckhand.mod_detail/header
+# ---- the switch: off, then on again (at this Mac)
+clicknode mod:notes/footer/toggle
+eventually
+assert_node mod:notes/open/copy/head/status Off
+assert_node page_header/summary 3 installed · 1 on
+clicknode mod:notes/footer/toggle
+eventually
+assert_node mod:notes/open/copy/head/status On
+# ---- a new version that asks: Review… opens its details, where Approve is (not pressed)
+clicknode mod:runner/footer/review
+eventually
+assert_state page_detail.id runner
+assert_node may/warning Can run any command on this Mac
+assert_node content/actions/approve Approve
+clicknode deckhand.mod_detail/header/close
+eventually
+# ---- a card that opens a page: one browser tab, labelled with the mod's name
+clicknode mod:pr-dash/open
+eventually
+assert_state focus.kind browser
+assert_drawn Opened by mod PR Dashboard
+shot mods-page/opened-dark
+# ---- Settings › Safety › Mods: the switches and the link to the page, no per-mod buttons
+key comma cmd
+eventually
+clicknode rail/section:safety
+eventually
+clicknode sub:mods
+eventually
+assert_no_node mods/approve
+assert_node mods_page/copy/label 3 mods · 1 needs you
+shot mods-page/settings-dark
+clicknode open_mods_page
+eventually
+assert_state layout.left_tab mods
+assert_no_node rail/section:safety

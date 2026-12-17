@@ -275,32 +275,17 @@ local function title(value)
 	return (tostring(value):gsub("^%l", string.upper):gsub("_", " "))
 end
 
-local MOD_STATES = {
-	loaded = {"Active", "done"}, pending_approval = {"Pending approval", "waiting"}, disabled = {"Disabled", "muted"},
-	disabled_blame = {"Quarantined", "error"}, out_of_band = {"Changed outside Deckhand", "error"}, error = {"Error", "error"},
-}
+-- Settings › Safety › Mods: the switches that act on every mod (Pause, Reload all, Check, Restart
+-- without mods). Each mod has its card and details on the Mods page (deckhand.mods, one source).
+local NEEDS_YOU = {pending_approval = true, out_of_band = true, disabled_blame = true, error = true}
 local function mods(p, st)
 	local check = p.check
 	local can_check, can_restart = p.allowed.mod_check, p.allowed.restart_without_mods
 	local list, safety = p.mods()
-	local paused, rows = safety.mods_paused, {}
+	local paused, total, need = safety.mods_paused, 0, 0
 	for _, m in ipairs(list.items or {}) do
-		local held = m.status == "disabled" or m.status == "disabled_blame"
-		local status = MOD_STATES[m.status] or {title(m.status), "muted"}
-		rows[#rows + 1] = N(k.card, {key = "mod:" .. m.id},
-			k.list_row{key = "head",
-				content = ui.text{key = "name", (m.name or "") ~= "" and m.name or m.id, weight = "semibold", wrap = true, w = "grow"},
-				trailing = ui.row{key = "badges", gap = 8,
-					(m.version or "") ~= "" and ui.badge{key = "version", "v" .. m.version, tone = "secondary"} or false,
-					ui.badge{key = "status", status[1], tone = status[2]}}},
-			#(m.pending_caps or {}) > 0 and ui.text{key = "caps", "Requests: " .. table.concat(m.pending_caps, ", "), tone = "waiting", wrap = true},
-			(m.last_error or "") ~= "" and ui.text{key = "error", m.last_error, tone = "error", wrap = true},
-			N(ui.row, {key = "actions", gap = 8, wrap = true},
-				(m.status == "pending_approval" or held) and k.button{key = "approve", label = held and "Enable" or "Approve", disabled = p.web,
-					on_press = deck.act("mod_approve", {id = m.id, hash = m.hash})},
-				m.status ~= "disabled" and k.button{key = "disable", label = "Disable", on_press = deck.act("mod_disable", {id = m.id})},
-				k.button{key = "revert", label = "Revert", on_press = deck.act("mod_revert", {id = m.id})},
-				k.button{key = "reload", label = "Reload", disabled = p.web, on_press = deck.act("mod_reload", {id = m.id})}))
+		total = total + 1
+		if NEEDS_YOU[m.status] then need = need + 1 end
 	end
 	return N(ui.column, {key = "mods", gap = 12, role = "group", label = "Mods"},
 		ui.row{key = "head", gap = 8, align = "center", wrap = true,
@@ -317,7 +302,9 @@ local function mods(p, st)
 			k.button{key = "confirm-restart", label = "Restart without mods", on_press = ui.intent("restart", {confirm = true})}},
 		check and ui.text{key = "check-result", check.ok and ((check.data.checked or 0) .. " checked · " .. #(check.data.out_of_band or {}) .. " changed outside Deckhand") or check.error, tone = "secondary", wrap = true},
 		(list.error or "") ~= "" and ui.text{key = "error", list.error, tone = "error", wrap = true},
-		#rows == 0 and (list.error or "") == "" and k.feedback{key = "empty", kind = "empty", label = "No mods installed"}, table.unpack(rows))
+		k.group{key = "page", k.setting{key = "mods_page", label = total == 0 and "No mods installed" or total .. (total == 1 and " mod" or " mods") .. (need > 0 and " · " .. need .. (need == 1 and " needs you" or " need you") or ""),
+			desc = "Approve, turn on or off and review each mod on the Mods page.",
+			control = k.button{key = "open_mods_page", label = "Open Mods page →", on_press = ui.intent("mods_page")}}})
 end
 
 local function choice_label(v)
@@ -1469,6 +1456,11 @@ return ui.component{
 		restart = function(st, a)
 			st.restart = not st.restart
 			if a.confirm then deck.actions.dispatch(deck.act("restart_without_mods", {})) end
+		end,
+		-- Open Mods page →: Settings closes, the Mods page opens
+		mods_page = function()
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(deck.act("set_left_tab", {tab = "mods", keep_layout = true}))
 		end,
 		setup_preview = function(st) st.setup_preview, st.more = not st.setup_preview, false end,
 		show_jobs = function()

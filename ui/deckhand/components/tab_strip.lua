@@ -39,10 +39,13 @@ local function tab(t, p, compact, shortcut, index)
 	local tip = t.exit_message or p.tips["tab:" .. t.id] or (p.ide and t.title ~= "" and t.title) or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
 	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = (t.preview and "Preview · " or "") .. (t.title ~= "" and t.title or kind_label(t)) .. (t.dirty and " •" or ""),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
-		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 192, clip = true, min_h = compact and 44 or 38,
+		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = (t.opened_by_mod or "") ~= "" and 360 or 192, clip = true, min_h = compact and 44 or 38,
 		-- the active tab: its text and a 2 px underline in the text colour (no accent)
 		fg = t.id == p.active and "text" or "text_secondary", weight = t.id == p.active and "medium" or nil,
 		mark and ui.icon{key = "state", name = mark, fg = ink} or false,
+		-- a mod's card opened it: Deckhand's own label from the tab's record ("Opened by mod <name>"),
+		-- which no Lua file can place or word (mod_open.odin)
+		(t.opened_by_mod or "") ~= "" and ui.native{key = "origin", kind = "origin_label", ref = "tab:" .. t.id} or false,
 		on_press = p.reveal and t.kind ~= "changes" and ui.intent("open", {tab = t.id}) or deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
 		on_drag = ui.intent("source", {kind = "tab", id = t.id, pane = t.pane, index = index, pinned = t.pinned or t.id == p.main_tab}),

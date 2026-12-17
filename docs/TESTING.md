@@ -478,6 +478,7 @@ Typical times and tags are in `tests/scenes.txt`; each script's header says what
 | `setup` | the first-run sheet: vault detection, folders made, `PI_KIT_NOTES_DIR`, the Claude accounts step |
 | `markdown` | the Markdown tab: preview and source, find, live reload, links (external never opened), the built-in guide |
 | `settings` | Settings as files: the allowlist, credential files never shown, a dummy secret never drawn or logged |
+| `mods-page` | the Mods page with three mods in a temp data dir: the Bridge's count and dot, status words, needs-you first, details beside the cards, the switch off and on, Review… for a version that asks (never approved), a card's click opening a browser tab labelled **Opened by mod**, Settings › Safety › Mods without per-mod buttons. Their unit tests: `mod_open_test` (open and icon accepted iff a reference predicate says so, ~6000 values; the approval hash unchanged without them), `mod_open_reads_the_approved_version`, `mod_open_url_tab_keeps_its_label`, `mods_page_test` (status words swept against a table, the dot equals Needs you, filters partition, order ignores input order, every button's command and its web rule) |
 | `projects` | the Projects tree: repos, `_scratch` groups, nesting, hidden temp and missing folders, restore |
 | `restore` (smoke) | workspace save and restore through quit, lazy session start, a 20-session launch |
 | `term-links` (smoke) | terminal links: ⌘-hover and click, OSC 8, wrapped URLs, `javascript:` refused |

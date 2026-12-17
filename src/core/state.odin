@@ -308,6 +308,7 @@ Left_Tab :: enum {
 	Inventory, // tools across workspaces
 	All_Jobs, // jobs across workspaces
 	Project_Settings, // project-specific settings, not the global Settings sheet
+	Mods, // the Mods page: every Lua mod as a card (ui/deckhand/components/mods.lua)
 }
 
 // The Files tab (files.odin): which folders are expanded, per tree root
@@ -541,6 +542,7 @@ State :: struct {
 	shown_before:          u64, // the session show_no_session took off screen (the window's Deck view; 0: none): saved as current_session, cleared once any session shows or it closes
 	focus_widget:          string, // "" = the current tab's terminal has the keyboard
 	layout:                Layout,
+	page_detail:           Page_Detail, // the Mods page's details drawer (mod_open.odin; not saved)
 	pending_confirmations: [dynamic]Pending_Confirmation,
 	settings:              Settings,
 	home:                  u64, // the Home session (open session id; 0 = not made yet): Deckhand's own agent

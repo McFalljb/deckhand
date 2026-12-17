@@ -767,13 +767,13 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64, quiet_home
 
 // A browser tab at url in session s, as browser_open (its checks) with the tab's id known up front
 // (machine_page.odin keeps its forward with it, even when the window answers pending).
-browser_open_tab :: proc(s: ^Open_Session, url: string, caller: Caller, request_id: u64) -> (r: Result, changed: bool, tab_id: u64) {
+browser_open_tab :: proc(s: ^Open_Session, url: string, caller: Caller, request_id: u64, want_id: u64 = 0) -> (r: Result, changed: bool, tab_id: u64) {
 	if s.home && !home_target_allowed(caller) do return fail(HOME_CALLER_REFUSED), false, 0
 	if why := files_only_refusal(s, "a browser tab"); why != "" do return fail(why), false, 0
 	nurl, uerr := browser_url_normalize(url)
 	if uerr != "" do return fail(uerr), false, 0
 	if ferr := browser_file_check(caller, nurl); ferr != "" do return fail(ferr), false, 0
-	tab_id = new_id()
+	tab_id = want_id != 0 ? want_id : new_id()
 	r, changed = routed(Browser_Open{session = s.id, url = url}, caller, request_id, tab_id)
 	return
 }
@@ -996,7 +996,10 @@ browser_tab_title :: proc(title, url: string) -> string {
 @(private = "file")
 browser_record_add :: proc(s: ^Open_Session, tab_id: u64, caller: Caller, url: string, background := false, pane: u64 = 0) {
 	title := url == BROWSER_BLANK ? "New tab" : "Browser"
-	tab := Tab{id = tab_id, kind = Browser_Tab{url = strings.clone(browser_url_public(url))}, title = strings.clone(title), status = .Running}
+	bt := Browser_Tab{url = strings.clone(browser_url_public(url))}
+	// a mod's card opened it (mod_open.odin): its label stays for the tab's whole life
+	bt.opened_by_mod, bt.opened_by_name, _ = mod_open_take_origin(tab_id)
+	tab := Tab{id = tab_id, kind = bt, title = strings.clone(title), status = .Running}
 	pane_add_tab(s, tab, pane = pane)
 	if !background {
 		session_show_tab(s, tab_id)

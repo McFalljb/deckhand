@@ -9,4 +9,8 @@ Browser_Tab :: struct {
 	can_back:      bool,
 	can_forward:   bool,
 	blocked_popup: string, // the last popup refused for want of a user gesture ("" = none)
+	// a mod's card opened it (mod_open.odin): the mod's id and its name then (owned; "" = none).
+	// Never changed after: a redirect or navigation keeps "Opened by mod <name>" on the tab.
+	opened_by_mod:  string,
+	opened_by_name: string,
 }

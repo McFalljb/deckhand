@@ -26,6 +26,9 @@ export interface RenderEnv {
   sessionTabs?: { id: string; links: ComponentChildren };
   natives?: Partial<Record<NativeKind, (node: UiNode, tree: UiTree) => ComponentChildren>>;
   recover?(): void;
+  // Who opened a tab, from the host's own record (a mod's card: "Opened by mod <name>"; "" none):
+  // an origin_label placed for "tab:<id>" says this, never the node's words.
+  origin?(tabId: number): string;
 }
 
 // The env behind a stable box: a node drawn again reads the env of that moment, and an unchanged
@@ -768,7 +771,9 @@ function NativeView(props: { node: UiNode; env: RenderEnv }) {
   const { node, env } = props;
   const own = env.natives?.[node.native]?.(node, env.tree);
   const prov = env.tree.providers[node.provider];
-  const origin = `From ${prov?.id ?? "Deckhand"}`;
+  const tabRef = node.native === "origin_label" && /^tab:\d+$/.test(node.text) ? Number(node.text.slice(4)) : 0;
+  const origin = tabRef ? env.origin?.(tabRef) ?? "" : `From ${prov?.id ?? "Deckhand"}`;
+  if (node.native === "origin_label" && !origin) return null;
   let body: ComponentChildren = own;
   if (own === undefined) {
     switch (node.native) {

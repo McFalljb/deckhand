@@ -64,7 +64,8 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   Editor tabs save their file's `path` (diff views are not saved; unsaved edits are not kept:
   the tab reopens the file as it is on disk). Browser tabs save `url` and `title`
   (`{"kind":"browser","url":…,"title":…}`; not the back/forward list): they come back in their
-  own session and load once shown (docs/BROWSER.md §2.4). A user name and password in the
+  own session and load once shown (docs/BROWSER.md §2.4). A tab a mod's card opened (`mod_open`)
+  also saves `opened_by_mod` and `opened_by_name`, the label it keeps (**Opened by mod _name_**). A user name and password in the
   URL (`user:pw@`) are never saved (nor shown in State); the query string and fragment are kept as
   they are, and may hold sign-in tokens (an OAuth `code` or `access_token`). Unknown tab kinds are skipped on restore.
   Claude tabs save `{"kind":"claude","claude_session_id"?,"cwd","args"?,"account"?}` (docs/CLAUDE-TABS.md): Claude

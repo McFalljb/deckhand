@@ -781,6 +781,7 @@ core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dia
 core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 (schema v12) memory/transcript index with per-role subagent telemetry and typed Loaded/Recall memory store
 core/skills.odin, core/pending_proposals.odin, core/rejections.odin  shared skills, Inbox customization approvals and remembered dismissals (ATLAS.md §6a)
 core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin, core/mod_exec.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles, mods' commands (exec)
+core/mod_open.odin  a mod's card: mod.toml's icon and open, the Mods page's details (set_page_detail) and a card's click (mod_open)
 ui_mod_prompt.odin  interactive mod prompts (a protected host overlay over the Lua tree)
 lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)
 ../tools/deckhand-mod-host/  supervised Lua mod host child process
@@ -816,6 +817,7 @@ core/changes.odin, diff_view.odin  changes and their diff tabs
 core/settings_files.odin  Settings' files and rows: agents' settings files by an allowlist
 core/settings_registry.odin  every setting: its section, card, label, action and command
 ../ui/deckhand/components/settings.lua  Settings (⌘,): sections, search, cards
+../ui/deckhand/components/mods.lua, mod_detail.lua  the Mods page: every mod as a card, and one mod's details
 syntax/             shared Tree-sitter queries, tokens and document symbols (build/ts.a).
                     Borrowed UTF-8 snapshots or piece-table reads + incremental edits: native
                     keeps zero-copy parsing, and a headless core needs no attached window.

@@ -555,6 +555,7 @@ Mod_Exec.stdin
 Mod_Exec.timeout_s
 Mod_Exec_Cancel.exec_id
 Mod_Exec_Status.exec_id
+Mod_Open.mod_id
 Mod_Panel_Action.action_id
 Mod_Panel_Action.mod_id
 Mod_Panel_Action.panel_id
@@ -840,6 +841,8 @@ Set_Mod_Allow_Hide_Rows.on
 Set_Mods_Enabled.on
 Set_Mods_Paused.paused
 Set_Notify.on
+Set_Page_Detail.id
+Set_Page_Detail.page
 Set_Panel.open
 Set_Panel.panel
 Set_Panel_Collapsed.collapsed

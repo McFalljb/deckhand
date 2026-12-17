@@ -392,6 +392,8 @@ Atlas_Wire_Mod :: struct {
 	archived:          bool                    `json:"archived"`,
 	last_error:        string                  `json:"last_error"`,
 	host_mode:         string                  `json:"host_mode"`,
+	icon:              string                  `json:"icon"`, // its card's glyph (mod_open.odin)
+	open:              string                  `json:"open"`, // what a click on its card does, from the approved version
 	actions:           []Atlas_Wire_Mod_Action `json:"actions"`,
 }
 

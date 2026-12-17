@@ -89,6 +89,7 @@ local function canvas(p, compact)
 	if p.left_tab == "docks" then return ui.use("deckhand.dry_dock_create", {key = "yard", grow = 1}) end
 	if p.left_tab == "inventory" then return panes(p, compact) end
 	if p.left_tab == "all_jobs" then return ui.use("deckhand.jobs", {key = "all_jobs", grow = 1}) end
+	if p.left_tab == "mods" then return ui.use("deckhand.mods", {key = "mods", grow = 1}) end
 	if p.left_tab == "files" or p.left_tab == "changes" then return ui.use("deckhand.ide", {key = "ide", grow = 1}) end
 	if p.left_tab == "project_settings" or (p.workspace and (p.left_tab == "jobs" or p.left_tab == "tools")) then
 		return ui.use("deckhand.project_settings", {key = "project_settings", grow = 1})
@@ -224,7 +225,7 @@ return ui.component{
 		if cur == 0 and not st.session_count then
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
 		end
-		local global = tab == "docks" or tab == "inventory" or tab == "all_jobs"
+		local global = tab == "docks" or tab == "inventory" or tab == "all_jobs" or tab == "mods"
 		local welcome = tab == "sessions" and cur == 0 and active == 0 and not open and fw ~= "atlas" and not st.home_open
 		return {
 			setup = not web or window.setup ~= nil,

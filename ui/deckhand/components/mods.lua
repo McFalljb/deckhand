@@ -1,0 +1,242 @@
+-- deckhand.mods: the Mods page (left tab "mods", the Bridge's Mods; docs/GUIDE.md "The Mods page").
+-- Every Lua mod as a card: its glyph, name, who made it, its status in Settings' words, its
+-- description, what it may do (exec in amber, with its warning), when it was last used, what a
+-- click does (in Deckhand's words, from the version you approved: mod_open) and a switch (the
+-- Settings rules: Disable anywhere, Enable at this Mac, a pending version is reviewed in its
+-- details, never approved by the switch). Its details (deckhand.mod_detail) open beside the cards,
+-- or in their place on a narrow window or a phone; which mod's are open is the core's
+-- (set_page_detail, view.page_detail). Every button is a core command. Reads deck.view.atlas.mods.
+local k = ui.kit
+
+-- mod_status's words (src/core/mod_host.odin); while mods are paused, a mod that would run says so.
+local STATUS = {
+	loaded = {"On", "done"},
+	disabled = {"Off", "muted"},
+	pending_approval = {"Needs approval", "waiting"},
+	disabled_blame = {"Quarantined", "error"},
+	out_of_band = {"Changed outside Deckhand", "error"},
+	error = {"Error", "error"},
+}
+-- What needs you (deckhand.navigation's dot counts the same).
+local NEEDS = {pending_approval = true, out_of_band = true, disabled_blame = true, error = true}
+local FILTERS = {{"all", "All"}, {"needs", "Needs you"}, {"on", "On"}, {"off", "Off"}}
+
+local function pill(m, paused)
+	if paused and (m.status == "loaded" or m.status == "disabled" and m.hold == "none") then return "Paused", "waiting" end
+	local s = STATUS[m.status] or STATUS.error
+	return s[1], s[2]
+end
+
+-- On: it runs, or would but for the master switch or a pause (the switch then turns it off for good).
+local function running(m, active)
+	if m.status == "loaded" or m.status == "out_of_band" then return true end
+	return m.status == "disabled" and m.hold == "none" and not active
+end
+
+local function has(list, x)
+	for _, v in ipairs(list or {}) do if v == x then return true end end
+	return false
+end
+
+local function name_of(m) return (m.name or "") ~= "" and m.name or m.id end
+
+local function made_by(m)
+	local parts = {}
+	if (m.version or "") ~= "" then parts[#parts + 1] = "v" .. m.version end
+	parts[#parts + 1] = m.created_by == "agent" and "Made by an agent" or "Made by you"
+	return table.concat(parts, " · ")
+end
+
+-- The switch: Disable when on; Enable (at this Mac) when held off; Review… when a version waits.
+local function switch(p, m, name)
+	if m.status == "pending_approval" or m.status == "error" then
+		return k.button{key = "review", label = "Review…", dense = true, fg = "waiting",
+			on_press = deck.act("set_page_detail", {page = "mods", id = m.id})}
+	end
+	local on = running(m, p.active)
+	local enable = not on and not p.mac
+	return ui.toggle{key = "toggle", label = (on and "Turn off " or "Turn on ") .. name, on = on, disabled = enable,
+		on_toggle = on and deck.act("mod_disable", {id = m.id}) or not enable and deck.act("mod_approve", {id = m.id, hash = m.hash}) or nil,
+		enable and ui.tooltip{key = "tip", "Turn on at your Mac · " .. p.host} or nil}
+end
+
+local function card(p, st, m)
+	local name = name_of(m)
+	local word, tone = pill(m, p.paused)
+	local exec = has(m.caps, "exec") or has(m.pending_caps, "exec")
+	local caps = {}
+	for _, c in ipairs(m.caps or {}) do
+		caps[#caps + 1] = ui.badge{key = "cap:" .. c, c, fg = c == "exec" and "waiting" or "text_secondary"}
+	end
+	for _, c in ipairs(m.pending_caps or {}) do
+		if not has(m.caps, c) then caps[#caps + 1] = ui.badge{key = "asks:" .. c, c .. " (asks)", fg = "waiting"} end
+	end
+	-- A click: the core's mod_open (the approved version's target); on the web a page or service
+	-- opens at the Mac only, so there the card opens the details.
+	local remote = not p.mac and ((m.open or ""):match("^url:") or (m.open or ""):match("^service:"))
+	local click = remote and deck.act("set_page_detail", {page = "mods", id = m.id}) or deck.act("mod_open", {mod_id = m.id})
+	local label = (m.open_label or "Opens its details") .. (remote and " · at your Mac" or "")
+	local open = p.detail == m.id
+	local more = st.more == m.id and k.menu{key = "mod_menu", label = "Actions for " .. name, w = 220, on_toggle = ui.intent("more", {id = m.id}),
+		k.menu_item{key = "details", label = "Details", on_press = ui.intent("pick", {action = deck.act("set_page_detail", {page = "mods", id = m.id})})},
+		k.menu_item{key = "reload", label = "Reload", disabled = not p.mac, on_press = p.mac and ui.intent("pick", {action = deck.act("mod_reload", {id = m.id})}) or nil},
+		k.menu_item{key = "revert", label = "Revert", on_press = ui.intent("pick", {action = deck.act("mod_revert", {id = m.id})})},
+		m.status ~= "disabled" and k.menu_item{key = "disable", label = "Disable", intent = "danger", on_press = ui.intent("pick", {action = deck.act("mod_disable", {id = m.id})})} or false} or false
+	local needs = NEEDS[m.status]
+	return ui.column{key = "mod:" .. m.id, w = "grow", gap = 8, pad = 12, radius = "radius.lg", role = "listitem", label = name,
+		bg = open and "sel" or "bg_panel", border = m.status == "pending_approval" and "waiting/60" or needs and "error/45" or "border",
+		k.button{key = "open", label = name .. ": " .. label, hide_label = true, intent = "quiet", w = "grow", justify = "start", pad = 4, on_press = click,
+			ui.column{key = "copy", w = "grow", gap = 6,
+				ui.row{key = "head", w = "grow", gap = 10, align = "center",
+					ui.icon{key = "glyph", name = (m.icon or "") ~= "" and m.icon or "file_package", fg = "question"},
+					ui.column{key = "title", w = "grow", gap = 2,
+						ui.text{key = "name", name, weight = "medium", clip = true, elide = "end"},
+						ui.text{key = "by", made_by(m), size = "caption", fg = "text_secondary", clip = true, elide = "end"}},
+					ui.badge{key = "status", word, tone = tone}},
+				(m.description or "") ~= "" and ui.text{key = "description", m.description, fg = "text_secondary", wrap = true, max_h = 54, clip = true} or false}},
+		(#caps > 0 or exec) and ui.row{key = "caps", gap = 6, wrap = true, align = "center", table.unpack(caps)} or false,
+		exec and ui.text{key = "warning", "Can run any command on this Mac", size = "caption", fg = "waiting", wrap = true} or false,
+		m.status == "pending_approval" and #(m.pending_caps or {}) > 0 and ui.text{key = "requests", "Requests: " .. table.concat(m.pending_caps, ", "), size = "caption", fg = "waiting", wrap = true} or false,
+		(m.last_error or "") ~= "" and ui.text{key = "error", (m.status == "disabled_blame" and "3 errors in a row: quarantined · " or "") .. m.last_error,
+			size = "caption", fg = "error", clip = true, elide = "end"} or false,
+		ui.row{key = "footer", w = "grow", gap = 8, align = "center",
+			ui.text{key = "click", label, size = "caption", fg = "text_secondary", w = "grow", clip = true, elide = "end"},
+			ui.text{key = "used", (m.last_used or "") ~= "" and "Used " .. m.last_used or "Not used yet", size = "caption", fg = "text_secondary", tabular = true},
+			switch(p, m, name),
+			k.icon_button{key = "more", label = "More actions for " .. name, icon = "more", dense = true, selected = st.more == m.id,
+				reveal = not p.compact and "hover" or nil, on_press = ui.intent("more", {id = m.id})},
+			more}}
+end
+
+-- Needs you first, then on, then off; by name within each (stable: a card never moves under the
+-- pointer because another changed).
+local function ordered(p, st)
+	local rank = function(m) return NEEDS[m.status] and 0 or running(m, p.active) and 1 or 2 end
+	local q = (st.query or ""):lower()
+	local out = {}
+	for _, m in ipairs(p.items) do
+		local f = st.filter or "all"
+		local keep = f == "all" or f == "needs" and NEEDS[m.status] or f == "on" and not NEEDS[m.status] and running(m, p.active)
+			or f == "off" and not NEEDS[m.status] and not running(m, p.active)
+		if keep and q ~= "" then keep = (name_of(m) .. " " .. m.id .. " " .. (m.description or "")):lower():find(q, 1, true) ~= nil end
+		if keep then out[#out + 1] = m end
+	end
+	table.sort(out, function(a, b)
+		local ra, rb = rank(a), rank(b)
+		if ra ~= rb then return ra < rb end
+		local na, nb = name_of(a):lower(), name_of(b):lower()
+		if na ~= nb then return na < nb end
+		return a.id < b.id
+	end)
+	return out
+end
+
+local function bar(key, ink, text, action)
+	return ui.row{key = key, w = "grow", gap = 10, align = "center", pad = {10, 14}, radius = "radius.lg", role = "status",
+		bg = ink .. "/12", border = ink .. "/40",
+		ui.icon{key = "glyph", name = k.status_icon(ink == "waiting" and "waiting" or "offline"), fg = ink},
+		ui.text{key = "text", text, w = "grow", wrap = true}, action or false}
+end
+
+local function body(p, st, compact)
+	local cards, on, total = {}, 0, #p.items
+	for _, m in ipairs(p.items) do if running(m, p.active) and m.status ~= "pending_approval" then on = on + 1 end end
+	local list = ordered(p, st)
+	local drawer = p.detail ~= "" and not compact and not p.narrow
+	local full = p.detail ~= "" and (compact or p.narrow)
+	local cols = compact and 1 or (p.wide and not drawer) and 3 or (p.narrow and 1) or 2
+	local grid = {key = "cards", w = "grow", gap = 12, role = "list", label = "Mods"}
+	for i = 1, #list, cols do
+		local row = {key = "row:" .. ((i - 1) // cols + 1), w = "grow", gap = 12, align = "stretch"}
+		for j = i, i + cols - 1 do
+			row[#row + 1] = list[j] and card(p, st, list[j]) or ui.spacer{key = "pad:" .. j, w = "grow"}
+		end
+		grid[#grid + 1] = ui.row(row)
+	end
+	local actions = ui.row{key = "actions", gap = 6, align = "center", wrap = true,
+		k.button{key = "check", label = "Check mods", dense = true, disabled = not p.allowed.mod_check, on_press = p.allowed.mod_check and deck.act("mod_check", {}) or nil},
+		k.button{key = "reload_all", label = "Reload all", dense = true, disabled = not p.mac, on_press = p.mac and deck.act("mod_reload", {}) or nil},
+		k.button{key = "settings", label = "Settings…", dense = true, on_press = deck.act("set_focus", {widget = "settings_mods"})}}
+	local header = ui.column{key = "page_header", w = "grow", gap = 6,
+		ui.row{key = "head", w = "grow", gap = 8, align = "center", wrap = true,
+			ui.icon{key = "glyph", name = "file_package", fg = "question"}, -- the Mods area's colour (POLISH-V2.md Colour)
+			ui.text{key = "title", "Mods", size = "heading", weight = "semibold", role = "heading", w = "grow"},
+			not compact and actions or false},
+		ui.text{key = "summary", total == 0 and "No mods installed" or total .. " installed · " .. on .. " on", fg = "text_secondary", tabular = true},
+		compact and actions or false,
+		not p.mac and ui.text{key = "here", "Approve, turn on and reload at your Mac · " .. p.host, size = "caption", fg = "text_secondary", wrap = true} or false}
+	local content
+	if p.loading then
+		content = k.feedback{key = "loading", kind = "loading", label = "Loading mods…"}
+	elseif p.error ~= "" then
+		content = ui.column{key = "failed", w = "grow", gap = 8, pad = 16, radius = "radius.lg", bg = "error/10", border = "error/40", role = "alert",
+			ui.text{key = "message", "Could not list mods: " .. p.error, fg = "error", wrap = true},
+			k.button{key = "retry", label = "Retry", dense = true, disabled = not p.allowed.mod_check, on_press = p.allowed.mod_check and deck.act("mod_check", {}) or nil}}
+	elseif total == 0 then
+		content = k.empty{key = "empty", icon = "file_package", label = "No mods yet",
+			desc = "A mod adds panels, palette actions and its own buttons to Deckhand. Put one in your data folder's mods folder, or ask Atlas to make one.",
+			action = k.button{key = "ask_atlas", label = "Ask Atlas to make one", on_press = deck.act("set_focus", {widget = "atlas:chat"})}}
+	elseif #list == 0 then
+		content = k.feedback{key = "none", kind = "no_matches", label = "No matching mods",
+			action = k.button{key = "clear", label = "Clear filter", on_press = ui.intent("clear")}}
+	else
+		content = ui.column(grid)
+	end
+	local filter = total >= 9 and ui.row{key = "filter", w = "grow", gap = 8, align = "center", wrap = true,
+		ui.field{key = "search", label = "Find a mod", icon = "search", value = st.query or "", min_h = 32, w = "grow", min_w = 160, bg = "bg_field",
+			placeholder = "Find a mod", on_change = ui.intent("search")},
+		k.segmented{key = "show", label = "Show", value = st.filter or "all", options = (function()
+			local o = {}
+			for _, f in ipairs(FILTERS) do o[#o + 1] = {f[1], f[2], "show:" .. f[1]} end
+			return o
+		end)(), action = function(v) return ui.intent("filter", {id = v}) end}} or false
+	local page = ui.scroll{key = "page", grow = 1, ui.column{key = "frame", w = "grow", align = "center", pad = compact and 12 or {24, 32, 32, 32},
+		ui.column{key = "body", w = "grow", max_w = 1100, gap = compact and 12 or 16,
+			header,
+			p.paused and bar("paused", "waiting", "Mods are paused: none of them runs until you resume them.",
+				k.button{key = "resume", label = "Resume", dense = true, disabled = not p.mac, on_press = p.mac and deck.act("set_mods_paused", {paused = false}) or nil}) or false,
+			not p.enabled and bar("off", "offline", "Lua mods are off.",
+				k.button{key = "turn_on", label = "Turn on…", dense = true, on_press = deck.act("set_focus", {widget = "settings_mods"})}) or false,
+			filter, content}}}
+	if full then
+		return ui.column{key = "mods_page", grow = 1, bg = "bg_app", ui.use("deckhand.mod_detail", {key = "detail", grow = 1})}
+	end
+	return ui.row{key = "mods_page", grow = 1, bg = "bg_app", align = "stretch",
+		ui.column{key = "main", grow = 1, page},
+		drawer and ui.separator{key = "divider"} or false,
+		drawer and ui.column{key = "drawer", w = 420, bg = "bg_panel", role = "region", label = "Mod details",
+			ui.use("deckhand.mod_detail", {key = "detail", grow = 1})} or false}
+end
+
+return ui.component{
+	id = "deckhand.mods",
+	state = {schema = 1, defaults = {query = "", filter = "all", more = ""}, retain = {"query", "filter"}},
+	select = function(v)
+		local atlas = v.atlas
+		local mods = atlas and atlas.mods
+		local nav = v.navigation or {}
+		local client = v.client or {}
+		local mac = (client.caps or {}).local_window == true
+		return {
+			loading = mods == nil, error = mods and mods.error or "", items = mods and mods.items or {},
+			enabled = not mods or mods.enabled ~= false, paused = mods and mods.paused == true or false,
+			active = mods ~= nil and mods.enabled ~= false and mods.paused ~= true,
+			detail = (nav.page_detail or {}).page == "mods" and (nav.page_detail.id or "") or "",
+			allowed = (v.status or {}).allowed or {}, mac = mac, host = (v.status or {}).host_name or "Deckhand host",
+			wide = (client.width_class or "wide") == "wide", narrow = client.width_class == "narrow", compact = client.profile == "compact",
+		}
+	end,
+	render = function(p, st) return body(p, st, false) end,
+	compact = function(p, st) return body(p, st, true) end,
+	intents = {
+		more = function(st, a) st.more = st.more ~= a.id and a.id or "" end,
+		-- a ⋯ menu item: close the menu, then send its command
+		pick = function(st, a)
+			st.more = ""
+			deck.actions.dispatch(a.action)
+		end,
+		search = function(st, a) st.query = a.value or "" end,
+		filter = function(st, a) st.filter = a.id end,
+		clear = function(st) st.query, st.filter = "", "all" end,
+	},
+}

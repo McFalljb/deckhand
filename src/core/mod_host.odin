@@ -100,6 +100,8 @@ Mod_Manifest :: struct {
 	baseline_metric: f64, // -1 if unset
 	enabled:         bool,
 	capabilities:    Mod_Caps,
+	icon:            string, // its card's glyph: one of MOD_ICONS ("" = MOD_ICON_DEFAULT; mod_open.odin)
+	open:            string, // what a click on its card does: details | action:<id> | service:<name> | url:<loopback url> ("" = details)
 }
 
 Mod_Registered_Action :: struct {
@@ -277,7 +279,7 @@ mod_host: Mod_Host_State
 
 // ---- helpers & lifecycle ----
 
-@(private = "file")
+@(private)
 mod_host_ensure_init :: proc() {
 	if mod_host.init do return
 	a := runtime.heap_allocator()
@@ -398,6 +400,10 @@ mod_manifest_check :: proc(m: Mod_Manifest) -> string {
 	if len(m.claim) > MOD_CLAIM_MAX do return "manifest claim exceeds cap"
 	if len(m.metric) > MOD_METRIC_MAX do return "manifest metric exceeds cap"
 	if math.is_nan(m.baseline_metric) || math.is_inf(m.baseline_metric, 0) do return "non-finite manifest baseline_metric"
+	if m.icon != "" && !mod_icon_ok(m.icon) do return "invalid manifest icon"
+	if m.open != "" {
+		if _, _, ok := mod_open_parse(m.open); !ok do return "invalid manifest open"
+	}
 	return ""
 }
 
@@ -515,6 +521,8 @@ mod_manifest_free :: proc(m: ^Mod_Manifest) {
 	delete(m.created_by, a)
 	delete(m.claim, a)
 	delete(m.metric, a)
+	delete(m.icon, a)
+	delete(m.open, a)
 	m^ = {}
 }
 
@@ -532,6 +540,8 @@ mod_manifest_clone :: proc(m: Mod_Manifest, allocator := context.allocator) -> M
 		baseline_metric = m.baseline_metric,
 		enabled         = m.enabled,
 		capabilities    = m.capabilities,
+		icon            = strings.clone(m.icon, allocator),
+		open            = strings.clone(m.open, allocator),
 	}
 }
 
@@ -681,6 +691,9 @@ mod_host_reset :: proc(dir_override := "", no_spawn := false) {
 		delete(mod_host.hosts)
 		delete(mod_host.reaping)
 		delete(mod_host.last_action_ts)
+		// nil, not left pointing at freed memory: code that reads them before the next init
+		// (mod_list, the atlas view) iterates nothing, as before the first init
+		mod_host.mods, mod_host.hosts, mod_host.reaping, mod_host.last_action_ts = nil, nil, nil, nil
 		mod_host.init = false
 	}
 	mod_host.state_corrupt = false
@@ -972,6 +985,17 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 				caps += {cap}
 			}
 			out.capabilities = caps
+		case "icon":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok || !mod_icon_ok(v) do return {}, false, "icon must be one of Deckhand's icon names (docs/GUIDE.md, Mods and capabilities)"
+			out.icon = v
+		case "open":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok do return {}, false, "invalid open in mod.toml"
+			if _, _, pok := mod_open_parse(v); !pok {
+				return {}, false, "open must be details, action:<action id>, service:<name> or url:<http(s)://127.0.0.1, localhost or [::1] with a port from 1024>"
+			}
+			out.open = v
 		case:
 			return {}, false, fmt.tprintf("unknown key %q in mod.toml", key)
 		}
@@ -2569,6 +2593,13 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		json_quote(&b, err_txt)
 		strings.write_string(&b, `,"host_mode":`)
 		json_quote(&b, enum_wire_name(r.host_mode))
+		// its card (mod_open.odin): the glyph, and what a click does, from the version you approved
+		// only (a pending one changes neither until you approve it)
+		shown := r.has_approved ? &r.approved.manifest : dm
+		strings.write_string(&b, `,"icon":`)
+		json_quote(&b, shown != nil && shown.icon != "" ? shown.icon : MOD_ICON_DEFAULT)
+		strings.write_string(&b, `,"open":`)
+		json_quote(&b, r.has_approved && r.approved.manifest.open != "" ? r.approved.manifest.open : "details")
 		strings.write_string(&b, `,"actions":[`)
 		ac := 0
 		for act in state.mod_actions {

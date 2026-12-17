@@ -1080,6 +1080,25 @@ test("native recovery, confirmation and browser controls have a token-independen
   assert.doesNotMatch(focus[2], /var\(/);
 });
 
+test("renderer: text size survives the wire and wins over a quiet tone", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const texts = [1, 2, 3, 4, 5].map((size, i) => ({ id: `0x${(i + 2).toString(16)}`, p: "0x1", k: "text", key: `t${size}`, t: "Aa", s: { size, tone: 3 } }));
+    const quiet = { id: "0x9", p: "0x1", k: "text", key: "quiet", t: "Aa", s: { tone: 3 } };
+    const m = groupTree();
+    m.nodes = [{ id: "0x1", k: "column", key: "root", c: [...texts.map((n) => n.id), quiet.id] }, ...texts, quiet];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    assert.equal(encodeFull(ok(decodeFull(JSON.parse(encodeFull(tree))))), encodeFull(tree), "size round-trips");
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    for (const size of [1, 2, 3, 4, 5]) assert.ok(root.one(`uit-sz-${size}`), `size ${size} has its class`);
+    assert.equal(root.all("uit-sz").length, 5, "unset size adds no class");
+  });
+  // the caption-for-quiet-text rule must not reach text with an explicit size
+  const quietRule = [...uitCss.matchAll(/([^{}]*\.uit-tone-2, \.uit-tone-3\)[^{}]*)\{[^{}]*font-size/g)].map(([, s]) => s);
+  assert.ok(quietRule.length >= 2 && quietRule.every((s) => s.includes(":not(.uit-sz)")), quietRule.join(" | "));
+});
+
 test("renderer: bundled icons have vectors and status tones keep their wire identity", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
@@ -1713,7 +1732,7 @@ test("tree item: a disabled one ignores Enter and Space as it ignores a click; a
 
 test("tokens: align and justify read as the Lua VM writes them (0 unset, start, center, end, stretch, between)", () => {
   const size = { kind: "fit" as const, v: 0, min: 0, max: 0 };
-  const style = { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0 };
+  const style = { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0, size: 0 };
   const at = (align: number, justify: number) =>
     nodeStyle({ kind: "row", style, layout: { w: size, h: size, pad: [0, 0, 0, 0], gap: 0, dir: "row", align, justify, split: 0 } }, null);
   assert.equal(at(0, 0).alignItems, undefined);

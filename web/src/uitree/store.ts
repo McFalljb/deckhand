@@ -318,6 +318,7 @@ function writeNodeBody(n: NodeFields, parent: string, kids: readonly string[] | 
   u(s0, "weight", st.weight);
   u(s0, "tone", st.tone);
   u(s0, "motion", st.motion);
+  u(s0, "size", st.size);
   if (s0.length) p.push(`"s":{${s0.join(",")}}`);
   if (n.sem.role || n.sem.live || n.sem.label || n.sem.desc) {
     const m: string[] = [];
@@ -494,7 +495,7 @@ function readNodeBody(o: { [k: string]: JVal }): { n: NodeFields; parent: string
     const st = asObj(o.s, "s");
     n.style = {
       bg: optUint(st, "bg", MAX_U16), fg: optUint(st, "fg", MAX_U16), border: optUint(st, "border", MAX_U16), radius: optUint(st, "radius", MAX_U16),
-      weight: optUint(st, "weight", 255), tone: optUint(st, "tone", 255), motion: optUint(st, "motion", 255),
+      weight: optUint(st, "weight", 255), tone: optUint(st, "tone", 255), motion: optUint(st, "motion", 255), size: optUint(st, "size", 255),
     };
   }
   if (has(o, "sem")) {

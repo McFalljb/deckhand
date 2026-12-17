@@ -208,6 +208,155 @@ function kit.feedback(p)
 		p.detail and ui.text{key = "detail", p.detail, tone = "secondary", wrap = true} or false, p.action or false}
 end
 
+-- ---- v2: page, form and data patterns (POLISH-V2.md). Plain nodes, no new authority. ----
+
+-- A surface's header: one heading, an optional one-line description, an optional scope sentence
+-- (kit.scope) and trailing actions.
+function kit.page(p)
+	named(p)
+	return ui.column{key = p.key or "page_header", w = "grow", gap = 8,
+		ui.row{key = "head", w = "grow", gap = 8, align = "center", min_h = 32,
+			ui.text{key = "title", p.label, size = p.size or "heading", weight = "semibold", role = "heading", w = "grow", wrap = true},
+			p.actions or false},
+		p.desc and ui.text{key = "desc", p.desc, fg = "text_secondary", wrap = true} or false,
+		p.scope or false}
+end
+
+-- "Applying settings for [Global ⌄] on [This Mac ⌄]": strings are quiet words, nodes (selects,
+-- badges) sit inline. Names the scope once, instead of a badge on every page.
+function kit.scope(p)
+	named(p)
+	local row = {key = p.key or "scope", gap = 6, align = "center", wrap = true, role = "group", label = p.label}
+	for i, part in ipairs(p.parts) do
+		row[#row + 1] = type(part) == "string" and ui.text{key = "word:" .. i, part, fg = "text_secondary"} or part
+	end
+	return ui.row(row)
+end
+
+-- A titled group of rows: the title and an optional action sit outside, the rows inside one
+-- quiet card with hairlines between them. Children are rows (kit.setting or any row).
+function kit.group(p)
+	local kids = {}
+	for i = 1, #p do kids[#kids + 1] = p[i]; p[i] = nil end
+	local body, n = {key = "rows", w = "grow", gap = 0, bg = "bg_panel", border = "border", radius = "radius.lg", clip = true}, 0
+	for _, c in ipairs(kids) do if c then
+		if n > 0 then body[#body + 1] = ui.separator{key = "line:" .. tostring(c.key or n)} end
+		n = n + 1
+		body[#body + 1] = c
+	end end
+	local head = (p.label or p.action) and ui.row{key = "head", w = "grow", gap = 8, align = "center", pad = {0, 2}, min_h = 28,
+		p.label and ui.text{key = "title", p.label, size = "title", weight = "medium", w = "grow", wrap = true} or ui.spacer{key = "space", grow = 1},
+		p.count and ui.text{key = "count", tostring(p.count), fg = "text_secondary", tabular = true} or false,
+		p.action or false} or false
+	return ui.column{key = p.key, w = "grow", gap = 8, role = p.label and "group" or nil, label = p.label,
+		head, p.desc and ui.text{key = "desc", p.desc, fg = "text_secondary", wrap = true, pad = {0, 2}} or false,
+		n > 0 and ui.column(body) or false, p.footer or false}
+end
+
+-- One setting: label and an optional one-line description on the left, the control on the right.
+-- Narrow rows wrap the control under the text. `extra` goes under the description (a status, an
+-- error); `leading` is an icon column.
+function kit.setting(p)
+	named(p)
+	local copy = ui.column{key = "copy", w = "grow", min_w = 200, gap = 3,
+		ui.text{key = "label", p.label, wrap = true, fg = p.disabled and "text_disabled" or nil, weight = p.strong and "medium" or nil},
+		p.desc and ui.text{key = "desc", p.desc, size = "caption", fg = "text_secondary", wrap = true} or false,
+		p.extra or false}
+	return ui.row{key = p.key, w = "grow", gap = 16, align = "center", wrap = true, pad = p.pad or {10, 16}, min_h = p.desc and 56 or 44,
+		role = "listitem", label = p.label, bg = p.highlight and "sel" or nil,
+		p.leading or false, copy, p.control or false}
+end
+
+-- A segmented control for two to five exclusive choices: a recessed track with a raised
+-- selected segment. options: {{value, label[, key]}}; action(value) returns the action.
+function kit.segmented(p)
+	named(p)
+	local kids = {}
+	for i, o in ipairs(p.options) do
+		local value, label = o[1], o[2]
+		local on = value == p.value
+		kids[#kids + 1] = ui.button{key = o[3] or ("segment:" .. tostring(value)), label = label, selected = on,
+			bg = on and "bg_overlay" or nil, border = on and "border" or nil, fg = on and "text" or "text_secondary",
+			weight = on and "medium" or nil, radius = "radius.sm", min_h = p.dense and 22 or 24, pad = {2, 10}, justify = "center",
+			disabled = p.disabled or o.disabled, on_press = not on and p.action(value) or nil}
+	end
+	return ui.row{key = p.key, gap = 2, pad = 2, bg = "bg_field", border = "border", radius = "radius.md", align = "center",
+		role = "group", label = p.label, wrap = p.wrap, table.unpack(kids)}
+end
+
+-- A dropdown: a field-like trigger showing the current choice, and (while `open`) a floating menu
+-- of the options. The caller owns `open`; `toggle` opens and closes it, action(value) picks.
+-- options: {{value, label[, desc]}}. Bundled components float the menu; user and mod copies show
+-- it in place (the host keeps floating chrome bundled-only).
+function kit.select(p)
+	named(p)
+	local current
+	for _, o in ipairs(p.options) do if o[1] == p.value then current = o[2] end end
+	local trigger = ui.button{key = "trigger", label = p.label, hide_label = true, w = p.w, min_w = p.min_w or 160, max_w = p.max_w,
+		min_h = p.dense and 28 or 30, pad = {4, 8, 4, 10}, gap = 8, radius = "radius.md", bg = "bg_field", border = "line_strong",
+		justify = "start", disabled = p.disabled, on_press = p.toggle,
+		ui.text{key = "value", current or p.placeholder or "Choose…", w = "grow", clip = true, elide = "end", fg = current and "text" or "text_secondary"},
+		ui.icon{key = "chevron", name = "chevron_down", fg = "text_secondary"},
+		ui.tooltip{key = "tip", p.label .. (current and ": " .. current or "")}}
+	local items = {}
+	if p.open then
+		for _, o in ipairs(p.options) do
+			items[#items + 1] = kit.menu_item{key = "option:" .. tostring(o[1]), label = o[2], desc = o[3], icon = o[1] == p.value and "mark_done" or nil,
+				on_press = p.action(o[1])}
+		end
+	end
+	return ui.column{key = p.key, gap = 0, trigger,
+		p.open and kit.menu{key = "options", label = p.label, on_toggle = p.toggle, w = p.menu_w, table.unpack(items)} or false}
+end
+
+-- A table: a quiet header row and aligned rows with hairlines. columns: {{key, label, w
+-- ("grow" or points), align ("end" for numbers and actions), tabular}}; rows: {key, label,
+-- selected, cells = {[column key] = string or node}}.
+function kit.table(p)
+	named(p)
+	local function cell(c, v, head)
+		if type(v) == "string" then
+			return ui.text{key = "cell:" .. c.key, v, w = c.w or "grow", clip = true, elide = "end", tabular = c.tabular,
+				size = head and "caption" or nil, fg = (head or c.quiet) and "text_secondary" or nil, justify = c.align}
+		end
+		return ui.row{key = "cell:" .. c.key, w = c.w or "grow", gap = 6, align = "center", justify = c.align, v or false}
+	end
+	local head = {key = "columns", w = "grow", gap = 12, pad = {0, 12}, min_h = 28, align = "center"}
+	for _, c in ipairs(p.columns) do head[#head + 1] = cell(c, c.label or "", true) end
+	local body = {key = "rows", w = "grow", gap = 0, role = "list", label = p.label}
+	for i, r in ipairs(p.rows) do
+		if i > 1 then body[#body + 1] = ui.separator{key = "line:" .. tostring(r.key)} end
+		local row = {key = r.key, w = "grow", gap = 12, pad = {6, 12}, min_h = p.dense and 36 or 44, align = "center",
+			role = "listitem", label = r.label, selected = r.selected, bg = r.selected and "sel" or nil}
+		for _, c in ipairs(p.columns) do row[#row + 1] = cell(c, r.cells[c.key]) end
+		body[#body + 1] = ui.row(row)
+	end
+	return ui.column{key = p.key, w = "grow", gap = 0,
+		p.header ~= false and ui.row(head) or false,
+		p.header ~= false and ui.separator{key = "head_line"} or false,
+		ui.column(body)}
+end
+
+-- An empty, first-run or cleared state: a glyph, a title, one or two sentences, an action, and
+-- optional examples or explainer cards beneath.
+function kit.empty(p)
+	named(p)
+	return ui.column{key = p.key or "empty", w = "grow", gap = 16, align = "center", pad = p.pad or {32, 24}, role = "status",
+		p.icon and ui.icon{key = "glyph", name = p.icon, fg = "text_secondary"} or false,
+		ui.column{key = "copy", gap = 6, align = "center", max_w = 480,
+			ui.text{key = "title", p.label, size = "title", weight = "medium", justify = "center", wrap = true},
+			p.desc and ui.text{key = "desc", p.desc, fg = "text_secondary", justify = "center", wrap = true} or false},
+		p.action or false, p.extra or false}
+end
+
+-- A list beside the selected item's details, in one card (the harness and account pattern).
+function kit.master_detail(p)
+	return ui.row{key = p.key, w = "grow", gap = 0, align = "stretch", bg = "bg_panel", border = "border", radius = "radius.lg", clip = true,
+		ui.column{key = "list", w = p.list_w or 264, gap = 0, role = "list", label = p.label, p.list},
+		ui.separator{key = "split"},
+		ui.column{key = "detail", w = "grow", gap = 0, p.detail}}
+end
+
 function kit.card(p)
 	p.bg, p.border, p.radius = "bg_elevated", p.border or "border", "radius.lg"
 	p.gap, p.pad = p.gap or 8, p.pad or 12

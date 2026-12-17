@@ -2,8 +2,8 @@ package uilua
 
 // A Lua theme's resolved tokens (DR-04): flat (name, value) pairs sorted by name ("accent",
 // "term.ansi.1", "editor.syntax.comment", …), checked on every load by theme_check. The rules
-// require readable ink (including statuses) at 4.5:1 on the six surfaces, focus and control
-// outlines at 3:1, text on the accent 4.5:1, terminal text 4.5:1 (also on the
+// require readable ink (including statuses) at 4.5:1 on the six surfaces, the focus ring at 3:1
+// (field outlines, line_strong, are a quiet edge: a field is told by its fill, focus by the ring), text on the accent 4.5:1, terminal text 4.5:1 (also on the
 // terminal selection), its cursor 3:1, ANSI 1-6 and 9-14 3:1 (light: 1-6 4.5:1), and the
 // centre column's background is the terminal's. A theme that fails falls back to the default
 // with a diagnostic (reload.odin).
@@ -83,10 +83,10 @@ theme_check :: proc(tokens: [][2]string, light: bool) -> string {
 	for key in ([]string{"motion.fast", "motion.base", "motion.sheet"}) {
 		if ms, ok := strconv.parse_int(token_value(tokens, key)); !ok || ms < 0 || ms > 1000 do return fmt.tprintf("token %s must be 0–1000 ms", key)
 	}
-	for name in ([]string{"pressed", "text_disabled", "shadow", "scrim"}) do col(tokens, name, &err)
-	for name in ([]string{"text", "text_secondary", "text_muted", "accent", "running", "waiting", "done", "error", "question", "offline", "focus", "line_strong"}) {
+	for name in ([]string{"pressed", "text_disabled", "shadow", "scrim", "line_strong"}) do col(tokens, name, &err)
+	for name in ([]string{"text", "text_secondary", "text_muted", "accent", "running", "waiting", "done", "error", "question", "offline", "focus"}) {
 		ink := col(tokens, name, &err)
-		threshold := f32(name == "focus" || name == "line_strong" ? 3 : 4.5)
+		threshold := f32(name == "focus" ? 3 : 4.5)
 		for s in THEME_SURFACES do need(&err, fmt.tprintf("%s on %s", name, s), ink, col(tokens, s, &err), threshold)
 	}
 	accent := col(tokens, "accent", &err)

@@ -182,6 +182,30 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   reused; use a fit or grow height so it can shrink. A raw `ui.dialog` can likewise put a
   direct `ui.scroll` body before its action row. Dismissal is the normal `ui.dialog` contract.
 
+Page, form and data patterns (all stateless; the caller owns any open state):
+
+- `ui.kit.page`: `k.page{label="Jobs", desc="…", scope=k.scope{…}, actions=new_job}`. One heading
+  per surface, an optional one-line description and scope sentence, trailing actions.
+- `ui.kit.scope`: `k.scope{label="Scope", parts={"Applying settings for", project_select, "on", machine_select}}`.
+  Strings are quiet words; nodes sit inline.
+- `ui.kit.group`: `k.group{key="defaults", label="Defaults for new tabs", action=reset, row1, row2}`.
+  The title (and optional `count`, `desc`, `action`, `footer`) outside; the rows in one card with
+  hairlines between them.
+- `ui.kit.setting`: `k.setting{key="setting:x", label="Reduce motion", desc="…", control=toggle}`.
+  Label and one-line description left, control right; wraps under the text when narrow. Optional
+  `extra` (under the description), `leading`, `highlight`, `disabled`, `strong`.
+- `ui.kit.segmented`: `k.segmented{key="mode", label="Color mode", value=mode, options={{"system","System"},{"dark","Dark"}}, action=function(v) return deck.act("set_appearance", {mode=v}) end}`.
+  Two to five exclusive choices. An option's optional third entry is its button key.
+- `ui.kit.select`: `k.select{key="model", label="Model", value=v, options={{"a","A"},…}, open=st.open=="model", toggle=ui.intent("open",{id="model"}), action=function(v) return ui.intent("pick",{v=v}) end}`.
+  A field-like trigger and, while `open`, the options as a menu (floating in bundled components;
+  in place in user and mod components).
+- `ui.kit.table`: `k.table{key="jobs", label="Jobs", columns={{key="name",label="Name"},{key="next",label="Next run",w=120,align="end",tabular=true}}, rows={{key="job:1", cells={name=…, next="09:00"}}}}`.
+  A quiet header and aligned rows with hairlines; a cell is a string or a node. `header=false`
+  hides the header; `dense` shortens rows.
+- `ui.kit.empty`: `k.empty{label="No scheduled jobs yet", desc="…", icon="clock", action=new_job, extra=examples}`.
+- `ui.kit.master_detail`: `k.master_detail{key="harnesses", label="Harnesses", list=rows, detail=details}`.
+  A list beside the selected item's details, in one card.
+
 ### Props
 
 A `ui.dialog` with `on_toggle` has a **Close** (×) button. Clicking it or clicking outside
@@ -237,7 +261,7 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `size`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - `ui.text{key="path", path, w="grow", elide="middle"}` shortens a single line to its measured
   width, retaining both ends. `elide="end"` retains the beginning. Either takes precedence over
@@ -247,7 +271,10 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
 - `tone`: `default`, `muted`, `secondary`, `accent`, `running`, `waiting`, `done`, `error`, `on_accent`.
 - `code` on text selects the monospaced font; on a multiline field it adds a source gutter. `tabular` on text gives digits equal advances without changing the rest of the typeface.
-- `weight`: `regular`, `medium`, `semibold`, `bold`.
+- `weight`: `regular`, `medium`, `semibold`, `bold` (medium is a true 500 weight where the face has one).
+- `size` (text): `caption` (12), `body` (13), `title` (15, a section title), `heading` (18, once per surface),
+  `display` (24, an empty-state hero), in points at the Default text size and scaled with it. Size is
+  independent of `tone`: unset, text is `body`, except muted and secondary text, which stays `caption`.
 - `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`. `justify="center"` centres `ui.text` lines horizontally.
 - `motion`: `hover`, `switch`, `slide`.
 - `nav` (`ui.focus_group`): `vertical`, `horizontal`, `grid`.
@@ -633,7 +660,8 @@ appearance in use, else the default look is used with a diagnostic. Wave 4 adds 
 `text_disabled`, `line_strong`, `focus`, `pressed`, `question`, `offline`, `radius.xl` and
 `motion.fast`, `motion.base`, `motion.sheet` (decimal milliseconds, 0–1000; defaults 120/160/200).
 The six surfaces require a contrast of at least 4.5:1 for readable text, accents and
-status colors, and 3:1 for `focus` and `line_strong`. Missing or invalid required tokens
+status colors, and 3:1 for `focus`. `line_strong` (a field's edge) has no contrast floor: a field is
+identified by its fill, keyboard focus by the `focus` ring. Missing or invalid required tokens
 fall back to the default theme with a diagnostic.
 Radius values are now 4/6/10/14 for sm/md/lg/xl. `shadow` and `scrim` control floating elevation.
 `motion` selects the transition speed; pressed and focus feedback are immediate. Native UI

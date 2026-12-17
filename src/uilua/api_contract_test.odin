@@ -132,6 +132,7 @@ api_lua_matches_the_odin :: proc(t: ^testing.T) {
 	check(t, vm, "profiles", uiir.PROFILE_NAMES[:])
 	check(t, vm, "tones", lua.UI_TONE_NAMES[1:])
 	check(t, vm, "weights", lua.UI_WEIGHT_NAMES[1:])
+	check(t, vm, "sizes", lua.UI_SIZE_NAMES[1:])
 	check(t, vm, "aligns", lua.UI_ALIGN_NAMES[1:])
 	check(t, vm, "motions", lua.UI_MOTION_NAMES[1:])
 	check(t, vm, "navs", lua.UI_NAV_NAMES[1:])

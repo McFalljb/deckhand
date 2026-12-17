@@ -903,6 +903,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     n.style.tone ? `uit-tone-${n.style.tone}` : "",
     n.style.weight ? `uit-w-${n.style.weight}` : "",
     n.style.motion ? `uit-m-${Math.min(n.style.motion, 3)}` : "",
+    n.style.size ? `uit-sz uit-sz-${n.style.size}` : "",
     hasFlag(n, "clip") && !guard ? "uit-clip" : "",
     hasFlag(n, "wrap") ? "uit-wrap" : "",
     n.kind === "text" && hasFlag(n, "code") ? "uit-mono" : "",

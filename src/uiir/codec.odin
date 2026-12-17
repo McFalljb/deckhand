@@ -10,7 +10,7 @@ package uiir
 // A node: {"id" (ui.full only), "k" kind, "key", "p" parent id, "c" child ids (ui.full only),
 // "pv" provider index, "cp" component, "l" layout {"w","h": {"k","v","min","max"}, "pad",
 // "gap", "dir", "align", "justify", "split"}, "s" style {"bg","fg","border","radius" (token
-// numbers), "weight","tone","motion"}, "sem" {"role","label","desc","live"}, "f" focus {"on",
+// numbers), "weight","tone","motion","size"}, "sem" {"role","label","desc","live"}, "f" focus {"on",
 // "order","nav"}, "t" text, "i" icon, "e" {event: action}, "sf" surface {"k","view","vk"},
 // "n" native, "fl" [flags], "src" {"file","line","component"}}.
 
@@ -372,6 +372,7 @@ write_node_body :: proc(w: ^strings.Builder, t: ^Tree, n: ^Node, s: Node_Strs, p
 		field_u(w, &f, "weight", u64(st.weight))
 		field_u(w, &f, "tone", u64(st.tone))
 		field_u(w, &f, "motion", u64(st.motion))
+		field_u(w, &f, "size", u64(st.size))
 		strings.write_byte(w, '}')
 	}
 	if n.sem.role != 0 || n.sem.live != 0 || s.label != "" || s.desc != "" {
@@ -726,6 +727,7 @@ read_node_body :: proc(d: ^Dec, o: json.Object) -> (n: Node, s: Node_Strs, paren
 		n.style.weight = u8(opt_uint(d, st, "weight", 255))
 		n.style.tone = u8(opt_uint(d, st, "tone", 255))
 		n.style.motion = u8(opt_uint(d, st, "motion", 255))
+		n.style.size = u8(opt_uint(d, st, "size", 255))
 	}
 	if v, ok := o["sem"]; ok {
 		sem := as_obj(d, v, "sem")

@@ -337,7 +337,7 @@ uit_wrap :: proc(s: string, max_w: f32, max_lines: int, weight: u16) -> (text: s
 		n += 1
 		win := uit_fit_window(rest, max_w)
 		uit_fit_bytes += len(win)
-		fit := text_fit(win, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+		fit := text_fit(win, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight), font_id_medium(weight))
 		if n == max_lines || fit == len(rest) {
 			strings.write_string(&b, uit_clip(rest, max_w, weight))
 			break
@@ -1239,22 +1239,32 @@ uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 	return c
 }
 
-@(private = "file")
+@(private) // package: text_size_test checks the size and weight mapping
 uit_weight :: proc(n: ^uiir.Node) -> u16 {
-	// Heading semantics, not weight alone, distinguish a surface title.
-	if n.kind == .Text && n.sem.role == 3 && n.style.weight >= 3 do return FONT_UI_HEADING | WEIGHT_HEADER
 	font := u16(WEIGHT_REGULAR)
-	if (n.kind == .Text || n.kind == .Tree_Item && n.first_child != 0) && (n.style.tone == 2 || n.style.tone == 3) ||
-	   n.layout.h.kind == .Fixed && n.layout.h.v <= 25 {
-		font = FONT_UI_SMALL
+	// An explicit size (UI_SIZE_NAMES) wins. Unset: heading semantics (not weight alone) make a
+	// surface title, and quiet text and short fixed rows keep the caption size.
+	switch n.style.size {
+	case 1: font = FONT_UI_SMALL
+	case 2: font = FONT_UI
+	case 3: font = FONT_UI_TITLE
+	case 4: font = FONT_UI_HEADING
+	case 5: font = FONT_UI_DISPLAY
+	case:
+		if n.kind == .Text && n.sem.role == 3 && n.style.weight >= 3 do return FONT_UI_HEADING | WEIGHT_HEADER
+		if (n.kind == .Text || n.kind == .Tree_Item && n.first_child != 0) && (n.style.tone == 2 || n.style.tone == 3) ||
+		   n.layout.h.kind == .Fixed && n.layout.h.v <= 25 {
+			font = FONT_UI_SMALL
+		}
 	}
 	if n.kind == .Text {
 		if .Code in n.flags do font = FONT_MONO
 		else if .Tabular in n.flags do font |= FONT_TABULAR
 	}
 	switch n.style.weight {
-	case 2, 3: return font | WEIGHT_HEADER
-	case 4:    return font | WEIGHT_BOLD
+	case 2: return font | FONT_MEDIUM
+	case 3: return font | WEIGHT_HEADER
+	case 4: return font | WEIGHT_BOLD
 	}
 	return font
 }
@@ -2436,13 +2446,20 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 		}) {}
 	} else if modal {
 		// A floating decoration, never part of the hit tree or the dialog's sizing.
+		// Clay has no blur: stacked, widening, fading layers read as a soft shadow.
 		if prev := clay.GetElementData(elem); prev.found {
 			box := prev.boundingBox
-			if clay.UI()({
-				layout = {sizing = {clay.SizingFixed(box.width + px(8)), clay.SizingFixed(box.height + px(8))}},
-				backgroundColor = cc(pal.shadow), cornerRadius = clay.CornerRadiusAll(px(16)),
-				floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, offset = {0, px(6)}, zIndex = z},
-			}) {}
+			spread := [4]f32{2, 8, 18, 32}
+			fade := [4]f32{0.55, 0.3, 0.16, 0.08}
+			for k in 0 ..< 4 {
+				c := pal.shadow
+				c.a = u8(f32(c.a) * fade[k] * 1.6)
+				if clay.UI()({
+					layout = {sizing = {clay.SizingFixed(box.width + px(spread[k])), clay.SizingFixed(box.height + px(spread[k]))}},
+					backgroundColor = cc(c), cornerRadius = clay.CornerRadiusAll(px(14 + spread[k] / 2)),
+					floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, offset = {0, px(4 + spread[k] / 3)}, zIndex = z},
+				}) {}
+			}
 		}
 	}
 	uit_item(w, i, ctx, elem, role = .Scroll, hit = true)

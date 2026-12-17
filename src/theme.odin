@@ -402,7 +402,7 @@ THEMES := [core.Theme_Id]Theme {
 		atlas_sel      = {0x31, 0x2b, 0x49, 255},
 		atlas_line     = {0x49, 0x3e, 0x70, 255},
 		selection      = {0x98, 0xc3, 0xff, 39},
-		scrim          = {2, 4, 10, 156},
+		scrim          = {0x02, 0x04, 0x0a, 184},
 		shadow         = {0x03, 0x06, 0x0c, 89},
 		running        = {0x87, 0xd8, 0xea, 255},
 		waiting        = {0xff, 0xcf, 0x89, 255},
@@ -551,7 +551,7 @@ THEMES_LIGHT := [core.Theme_Id]Theme {
 		atlas_sel      = {0xea, 0xe3, 0xff, 255},
 		atlas_line     = {0xc8, 0xb9, 0xed, 255},
 		selection      = {0x25, 0x63, 0xeb, 32},
-		scrim          = {0x07, 0x15, 0x2d, 80},
+		scrim          = {0x07, 0x15, 0x2d, 107},
 		shadow         = {0x10, 0x2c, 0x51, 38},
 		running        = {0x08, 0x52, 0x65, 255},
 		waiting        = {0x70, 0x41, 0x00, 255},
@@ -582,7 +582,7 @@ theme_font_config :: proc(th: ^Theme) -> Font_Config {
 	cfg.ui_family = DEFAULT_UI_FAMILY
 	size := state.settings.text_size
 	if state.settings.theme == .Study06 && size == .Default {
-		cfg.ui_pt, cfg.ui_small_pt = 13, 11
+		cfg.ui_pt, cfg.ui_small_pt = 13, 12
 	} else {
 		cfg.ui_pt, cfg.ui_small_pt = TYPE_UI_PX[size][0], TYPE_UI_PX[size][1]
 	}

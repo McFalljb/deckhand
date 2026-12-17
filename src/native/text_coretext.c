@@ -74,6 +74,7 @@ static int add_face(CTFontRef f, int synth_bold) {
 }
 
 #define SEMIBOLD 0.3 // kCTFontWeightTrait of a semibold face (AppKit's NSFontWeightSemibold)
+#define MEDIUM 0.23 // and of a medium (500) face (NSFontWeightMedium)
 
 static int family_is(CTFontRef f, CFStringRef want) {
 	CFStringRef fam = CTFontCopyFamilyName(f);
@@ -120,10 +121,10 @@ int dh_face_open(const char *family, int len, double px, int traits) {
 
 	CTFontRef f = base;
 	int synth_bold = 0;
-	if (traits == 4) {
-		// the same family at semibold weight (SF Pro has it; families without
-		// one come back lighter: the caller uses bold instead)
-		CGFloat weight = SEMIBOLD;
+	if (traits == 4 || traits == 8) {
+		// the same family at semibold (4) or medium (8) weight (SF Pro has both;
+		// families without one come back otherwise: the caller falls back)
+		CGFloat weight = traits == 8 ? MEDIUM : SEMIBOLD;
 		CFNumberRef w = CFNumberCreate(NULL, kCFNumberCGFloatType, &weight);
 		const void *tk[] = {kCTFontWeightTrait};
 		const void *tv[] = {w};
@@ -146,7 +147,7 @@ int dh_face_open(const char *family, int len, double px, int traits) {
 			if (n) CFNumberGetValue(n, kCFNumberCGFloatType, &got);
 			CFRelease(tr);
 		}
-		if (got < SEMIBOLD - 0.05 || got > SEMIBOLD + 0.05) {
+		if (got < weight - 0.04 || got > weight + 0.04) {
 			CFRelease(v);
 			return -1;
 		}

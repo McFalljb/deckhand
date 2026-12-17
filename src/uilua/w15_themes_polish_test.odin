@@ -39,9 +39,9 @@ w15_alternate_look_small_text_contrast :: proc(t: ^testing.T) {
 				testing.expect(t, contrast_ratio(get(tokens, "text_on_accent"), primary) >= 4.5)
 				for surface in ([]string{"bg", "rail", "pop", "bg_panel", "bg_field", "bg_overlay", "sel", "selected", "atlas_bg", "atlas_sel", "dock_bg", "dock_sel"}) {
 					base := over(over(get(tokens, "bg_app"), get(tokens, surface)), layer)
-					for ink in ([]string{"fg", "muted", "text_muted", "hi", "green", "warm", "purple", "running", "error", "question", "offline", "atlas_accent", "dock_accent", "focus", "line_strong"}) {
+					for ink in ([]string{"fg", "muted", "text_muted", "hi", "green", "warm", "purple", "running", "error", "question", "offline", "atlas_accent", "dock_accent", "focus"}) {
 						fg, bg := get(tokens, ink), base
-						outline := ink == "focus" || ink == "line_strong"
+						outline := ink == "focus" // line_strong is a quiet field edge (POLISH-V2.md): no 3:1 rule
 						if !outline && ink != "fg" && ink != "muted" && ink != "text_muted" {
 							tint := fg
 							tint[3] = 15 // status badge, six percent over the row's interaction state

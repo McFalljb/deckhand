@@ -46,7 +46,7 @@ ui_error :: proc "c" (e: clay.ErrorData) {
 ui_measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfig, user: rawptr) -> clay.Dimensions {
 	context = core.app_context
 	kind, bold := font_id_split(config.fontId)
-	return {text_width(string(text.chars[:text.length]), kind, bold, font_id_italic(config.fontId), font_id_semibold(config.fontId)), text_line_height(kind)}
+	return {text_width(string(text.chars[:text.length]), kind, bold, font_id_italic(config.fontId), font_id_semibold(config.fontId), font_id_medium(config.fontId)), text_line_height(kind)}
 }
 
 // ---- token helpers ----
@@ -75,13 +75,13 @@ txt :: proc(col: core.Rgba, weight: u16 = WEIGHT_REGULAR) -> clay.TextElementCon
 
 text_w :: proc(s: string, weight: u16 = WEIGHT_REGULAR) -> f32 {
 	kind, bold := font_id_split(weight)
-	return text_width(s, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+	return text_width(s, kind, bold, font_id_italic(weight), font_id_semibold(weight), font_id_medium(weight))
 }
 
 // Clips s to max_w pixels (temp allocator when cut), with an ellipsis.
 clip :: proc(s: string, max_w: f32, weight: u16 = WEIGHT_REGULAR) -> string {
 	kind, bold := font_id_split(weight)
-	return text_clip(s, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+	return text_clip(s, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight), font_id_medium(weight))
 }
 
 // s as at most max_lines lines no wider than max_w, joined with "\n" (temp
@@ -97,7 +97,7 @@ wrap_clip :: proc(s: string, max_w: f32, max_lines: int, weight: u16 = WEIGHT_RE
 	for rest != "" {
 		if n > 0 do strings.write_byte(&b, '\n')
 		n += 1
-		fit := text_fit(rest, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+		fit := text_fit(rest, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight), font_id_medium(weight))
 		if n == max_lines || fit == len(rest) {
 			strings.write_string(&b, clip(rest, max_w, weight))
 			break
@@ -757,7 +757,7 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 			col := to_rgba(t.textColor)
 			if col.a == 0 do continue
 			kind, bold := font_id_split(t.fontId)
-			draw_text(b.x, b.y, string(t.stringContents.chars[:t.stringContents.length]), col, kind, bold, font_id_italic(t.fontId), font_id_semibold(t.fontId))
+			draw_text(b.x, b.y, string(t.stringContents.chars[:t.stringContents.length]), col, kind, bold, font_id_italic(t.fontId), font_id_semibold(t.fontId), font_id_medium(t.fontId))
 		case .Border:
 			draw_border(b.x, b.y, b.width, b.height, cmd.renderData.border)
 		case .ScissorStart:

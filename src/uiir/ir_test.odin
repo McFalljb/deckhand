@@ -637,7 +637,7 @@ g_random_fields :: proc(g: ^G, n: ^Node, s: ^Node_Strs) {
 	}
 	n.layout = {size(), size(), {u16(rand.int_max(9)), 0, u16(rand.int_max(70000) % 65536), 2}, u16(rand.int_max(4)), Dir(rand.int_max(2)), u8(rand.int_max(4)), u8(rand.int_max(256)), u32(rand.int_max(3))}
 	tok :: proc(g: ^G) -> Token {return Token(rand.int_max(len(g.tokens) + 1))}
-	n.style = {tok(g), tok(g), tok(g), tok(g), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(3))}
+	n.style = {tok(g), tok(g), tok(g), tok(g), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(6))}
 	n.sem.role, n.sem.live = u8(rand.int_max(5)), u8(rand.int_max(2))
 	n.focus = {rand.int_max(2) == 0, i16(rand.int_max(65536) - 32768), u8(rand.int_max(3)), 0}
 	n.events = {}

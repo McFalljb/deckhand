@@ -497,6 +497,9 @@ test_guards() {
   sh tests/scripts/install-test.sh
   # scripts/bundle-app.sh's Info.plist generator: valid XML and required TCC usage strings
   sh tests/bundle-plist-test.sh
+  # UI-only redesigns keep every action a screen had at 0.26.1 (docs/programmable-ide/POLISH-V2.md)
+  python3 -I scripts/check-ui-parity.py
+  sh tests/check-ui-parity-test.sh
   # every environment read names a known variable (test knobs go through hook_env)
   python3 -I scripts/check-env-reads.py
   sh tests/check-env-reads-test.sh

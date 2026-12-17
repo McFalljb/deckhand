@@ -70,6 +70,7 @@ Layout :: struct {
 Style :: struct {
 	bg, fg, border, radius: Token,
 	weight, tone, motion:   u8,
+	size:                   u8, // 0 unset (body, or caption for secondary/muted text), else UI_SIZE_NAMES
 }
 Semantics :: struct {
 	role:        u8,

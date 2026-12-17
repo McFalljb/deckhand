@@ -382,7 +382,7 @@
   --atlas-sel: #312b49;
   --atlas-line: #493e70;
   --selection: rgba(152, 195, 255, 0.153);
-  --scrim: rgba(2, 4, 10, 0.612);
+  --scrim: rgba(2, 4, 10, 0.722);
   --shadow: rgba(3, 6, 12, 0.349);
   --running: #87d8ea;
   --waiting: #ffcf89;
@@ -433,7 +433,7 @@
   --atlas-sel: #eae3ff;
   --atlas-line: #c8b9ed;
   --selection: rgba(37, 99, 235, 0.125);
-  --scrim: rgba(7, 21, 45, 0.314);
+  --scrim: rgba(7, 21, 45, 0.420);
   --shadow: rgba(16, 44, 81, 0.149);
   --running: #085265;
   --waiting: #704100;

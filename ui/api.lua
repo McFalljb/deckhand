@@ -12,6 +12,7 @@
 ---@alias UiSize number|"grow"|"fit"|string  -- a number (points), "grow", "fit" or "N%"
 ---@alias UiTone "default"|"muted"|"secondary"|"accent"|"running"|"waiting"|"done"|"error"|"on_accent"
 ---@alias UiWeight "regular"|"medium"|"semibold"|"bold"
+---@alias UiTextSize "caption"|"body"|"title"|"heading"|"display"  -- text size, independent of tone
 ---@alias UiAlign "start"|"center"|"end"|"stretch"|"between"
 ---@alias UiMotion "hover"|"switch"|"slide"
 ---@alias UiNav "vertical"|"horizontal"|"grid"
@@ -56,6 +57,7 @@
 ---@field border? UiToken
 ---@field radius? UiToken
 ---@field weight? UiWeight
+---@field size? UiTextSize      -- text size; unset: body, or caption for muted/secondary text
 ---@field tone? UiTone
 ---@field motion? UiMotion
 ---@field role? UiRole
@@ -303,6 +305,9 @@ return {
 	weights = {
 		"regular", "medium", "semibold", "bold",
 	},
+	sizes = {
+		"caption", "body", "title", "heading", "display",
+	},
 	aligns = {
 		"start", "center", "end", "stretch", "between",
 	},
@@ -327,7 +332,7 @@ return {
 	view_kinds = {"tab", "doc"},
 	trusts = {"bundled", "user", "mod"},
 	-- ui.* beside the node constructors (node_kinds minus "slot": ui.slot is its own)
-	kit = {"banner", "button", "card", "dialog", "dialog_header", "feedback", "field", "icon_button", "key_value", "list_row", "local_projects", "menu", "menu_item", "project_choices", "project_listed", "project_name", "section", "session_icon", "status", "status_icon", "title", "toolbar"},
+	kit = {"banner", "button", "card", "dialog", "dialog_header", "empty", "feedback", "field", "group", "icon_button", "key_value", "list_row", "local_projects", "master_detail", "menu", "menu_item", "page", "project_choices", "project_listed", "project_name", "scope", "section", "segmented", "select", "session_icon", "setting", "status", "status_icon", "table", "title", "toolbar"},
 	ui_functions = {"slot", "use", "component", "intent"},
 	deck_functions = {"log", "act", "exec"},
 	deck_ui = {"extend", "replace", "layout", "theme", "command", "keybinding", "inspect", "restore", "choose"},
@@ -340,7 +345,7 @@ return {
 		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "hide_label", "icon", "items", "justify",
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_double_click", "on_drag", "on_drop", "on_press", "on_select", "on_submit",
-		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "shortcut", "src",
+		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "shortcut", "size", "src",
 		"tabular", "text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
 	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections"},

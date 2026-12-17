@@ -90,6 +90,8 @@ UI_PHASE_NAMES := [UI_Phase]string {
 // The prop names the walker reads (ui/api.lua lists the same: uilua_test checks it).
 UI_TONE_NAMES := [?]string{"", "default", "muted", "secondary", "accent", "running", "waiting", "done", "error", "on_accent"}
 UI_WEIGHT_NAMES := [?]string{"", "regular", "medium", "semibold", "bold"}
+// Text sizes (uiir.Style.size): caption, body, title (section), heading (surface), display (hero).
+UI_SIZE_NAMES := [?]string{"", "caption", "body", "title", "heading", "display"}
 UI_ALIGN_NAMES := [?]string{"", "start", "center", "end", "stretch", "between"}
 UI_MOTION_NAMES := [?]string{"", "hover", "switch", "slide"}
 UI_NAV_NAMES := [?]string{"", "vertical", "horizontal", "grid"}
@@ -2028,6 +2030,7 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	n.style.weight = ui_get_name(L, idx, "weight", UI_WEIGHT_NAMES[:], w, line)
 	n.style.tone = ui_get_name(L, idx, "tone", UI_TONE_NAMES[:], w, line)
 	n.style.motion = ui_get_name(L, idx, "motion", UI_MOTION_NAMES[:], w, line)
+	n.style.size = ui_get_name(L, idx, "size", UI_SIZE_NAMES[:], w, line)
 
 	// semantics and focus
 	n.sem.role = ui_get_name(L, idx, "role", UI_ROLE_NAMES[:], w, line)

@@ -84,6 +84,7 @@ export interface Style {
   weight: number; // u8
   tone: number; // u8
   motion: number; // u8
+  size: number; // u8: 0 unset, else caption, body, title, heading, display
 }
 export interface Semantics {
   role: number; // u8
@@ -269,7 +270,7 @@ export function emptyFields(kind: NodeKind = "none"): NodeFields {
     provider: 0,
     component: 0,
     layout: { w: ZERO_SIZE, h: ZERO_SIZE, pad: [0, 0, 0, 0], gap: 0, dir: "row", align: 0, justify: 0, split: 0 },
-    style: { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0 },
+    style: { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0, size: 0 },
     sem: { role: 0, label: "", desc: "", live: 0 },
     focus: { on: false, order: 0, nav: 0 },
     text: "",

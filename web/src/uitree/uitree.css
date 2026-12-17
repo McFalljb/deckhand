@@ -117,8 +117,19 @@
 .uit-k-text { white-space: pre; }
 .uit-mono { font-family: var(--uit-mono); }
 .uit-tabular { font-variant-numeric: tabular-nums; }
-.uit-p-desktop .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-size: .71875rem; }
-.uit-p-compact .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-size: .8125rem; }
+.uit-p-desktop .uit-k-text:is(.uit-tone-2, .uit-tone-3):not(.uit-sz) { font-size: .75rem; }
+.uit-p-compact .uit-k-text:is(.uit-tone-2, .uit-tone-3):not(.uit-sz) { font-size: .8125rem; }
+/* size (UI_SIZE_NAMES): caption, body, title, heading, display; independent of tone. */
+.uit-p-desktop .uit-sz-1 { font-size: .75rem; line-height: 1rem; }
+.uit-p-desktop .uit-sz-2 { font-size: .8125rem; line-height: 1.125rem; }
+.uit-p-desktop .uit-sz-3 { font-size: .9375rem; line-height: 1.25rem; }
+.uit-p-desktop .uit-sz-4 { font-size: 1.125rem; line-height: 1.5rem; letter-spacing: -.01em; }
+.uit-p-desktop .uit-sz-5 { font-size: 1.5rem; line-height: 1.875rem; letter-spacing: -.015em; }
+.uit-p-compact .uit-sz-1 { font-size: .8125rem; line-height: 1.125rem; }
+.uit-p-compact .uit-sz-2 { font-size: .9375rem; line-height: 1.375rem; }
+.uit-p-compact .uit-sz-3 { font-size: 1.0625rem; line-height: 1.5rem; }
+.uit-p-compact .uit-sz-4 { font-size: 1.25rem; line-height: 1.75rem; letter-spacing: -.01em; }
+.uit-p-compact .uit-sz-5 { font-size: 1.75rem; line-height: 2.25rem; letter-spacing: -.015em; }
 :where(.uit-p-desktop) .uit-n.uit-fixed-h { min-height: 0; }
 .uit-k-icon { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; }
 .uit-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }

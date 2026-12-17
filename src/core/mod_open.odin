@@ -113,7 +113,8 @@ mod_open_label :: proc(open: string, action_title := "") -> string {
 	if !ok do return "Opens its details"
 	switch kind {
 	case .Details: return "Opens its details"
-	case .Action:  return fmt.tprintf("Runs %s", action_title != "" ? one_line(action_title, context.temp_allocator) : target)
+	// its own title after a colon: "Run tests" never reads "Runs Run tests"
+	case .Action:  return fmt.tprintf("Runs its action: %s", action_title != "" ? one_line(action_title, context.temp_allocator) : target)
 	case .Service: return "Opens its service's page (services are not available yet)"
 	case .Url:
 		host := target[strings.index(target, "://") + 3:]

@@ -477,8 +477,10 @@ BASE = base()
 
 
 def mod(id, name, status, caps=(), pending=(), **kw):
+    # hash: the shown version's (a waiting one's while one waits); approved_hash: the approved one's
     m = dict(id=id, name=name, version="1.0", description="", created_by="user", status=status, hold="none",
-             hash="h-" + id, caps=list(caps), pending_caps=list(pending), errors=0, last_error="", archived=False,
+             hash=("c-" if pending else "h-") + id, approved_hash="h-" + id, has_previous=False,
+             caps=list(caps), pending_caps=list(pending), errors=0, last_error="", archived=False,
              icon="file_package", open="details", open_label="Opens its details", claim="", use_count=0,
              last_used="", actions=[])
     m.update(kw)
@@ -486,20 +488,20 @@ def mod(id, name, status, caps=(), pending=(), **kw):
 
 
 # The Mods page's mods (deckhand.mods): one in every status, a page on this Mac, exec in amber.
-MODS = {"enabled": True, "paused": False, "dial": "balanced", "error": "", "items": [
+MODS = {"enabled": True, "paused": False, "dial": "balanced", "error": "", "loading": False, "items": [
     mod("pr-dash", "PR Dashboard", "loaded", ["display", "network"], version="1.4", icon="clock",
         description="Open pull requests across your projects, on a page served on this Mac.",
-        open="url:http://127.0.0.1:8787/prs", open_label="Opens 127.0.0.1:8787 in a browser tab", use_count=14, last_used="2 h ago",
+        open="url:http://127.0.0.1:8787/prs", open_label="Opens 127.0.0.1:8787 in a browser tab", use_count=14, last_used="2h ago",
         actions=[{"id": "refresh", "title": "Refresh PRs"}]),
-    mod("notes", "Sticky notes", "loaded", ["display"], version="0.3", icon="file_doc", use_count=3, last_used="yesterday",
+    mod("notes", "Sticky notes", "loaded", ["display"], version="0.3", icon="file_doc", use_count=3, last_used="1d ago",
         description="A panel of notes beside your sessions."),
     mod("runner", "Test runner", "pending_approval", ["display"], ["display", "exec"], version="2.0", created_by="agent",
         icon="file_shell", description="Runs the project's tests when you save a file.", open="action:run",
-        open_label="Runs Run tests", use_count=41, last_used="5 min ago"),
-    mod("fetch", "Git fetch all", "loaded", ["display", "exec"], icon="branch", open="action:fetch", open_label="Runs Git fetch all projects",
-        description="Fetches every project's remotes and lists what changed.", use_count=8, last_used="3 days ago"),
-    mod("theme", "Night shift", "disabled", ["display"], hold="disabled", icon="eye",
-        description="Warmer colours after sunset."),
+        open_label="Runs its action: Run tests", use_count=41, last_used="5m ago", has_previous=True),
+    mod("fetch", "Git fetch all", "loaded", ["display", "exec"], icon="branch", open="action:fetch", open_label="Runs its action: Git fetch all projects",
+        description="Fetches every project's remotes and lists what changed.", use_count=8, last_used="3d ago"),
+    mod("theme", "Night shift", "disabled", ["display"], ["display", "network"], hold="disabled", icon="eye",
+        description="Warmer colours after sunset: turned off, with a new version waiting."),
     mod("bad", "Badge counter", "disabled_blame", ["display"], errors=3, last_error="init.lua:3: attempt to index a nil value",
         description="Counts open questions in the tab strip."),
     mod("drift", "Clipboard ring", "out_of_band", ["display", "read_state"], description="Keeps the last ten copied snippets."),

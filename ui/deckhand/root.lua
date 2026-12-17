@@ -298,7 +298,8 @@ return ui.component{
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
 			approvals(p, false),
 			ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
-				ui.slot("workspace.navigator", {key = "navigator"}),
+				-- the Mods page fills a phone (its ← Back returns to the Bridge)
+				p.left_tab ~= "mods" and ui.slot("workspace.navigator", {key = "navigator"}) or false,
 				ui.use("deckhand.update_bar", {key = "update_bar"}),
 				ui.use("deckhand.handoff", {key = "handoff"}),
 				not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,

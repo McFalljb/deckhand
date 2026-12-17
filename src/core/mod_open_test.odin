@@ -148,8 +148,8 @@ MOD_HASH_GOLDEN :: "dc7049445d747f4ada9c0b5cf1355ca231be13eb5f24267d16c75e9787e2
 @(test)
 mod_open_label_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, mod_open_label("details"), "Opens its details")
-	testing.expect_value(t, mod_open_label("action:sync", "Sync PRs"), "Runs Sync PRs")
-	testing.expect_value(t, mod_open_label("action:sync"), "Runs sync")
+	testing.expect_value(t, mod_open_label("action:sync", "Sync PRs"), "Runs its action: Sync PRs")
+	testing.expect_value(t, mod_open_label("action:sync"), "Runs its action: sync")
 	testing.expect_value(t, mod_open_label("url:http://127.0.0.1:8787/prs?x=1"), "Opens 127.0.0.1:8787 in a browser tab")
 	testing.expect_value(t, mod_open_label("url:https://[::1]:9000"), "Opens [::1]:9000 in a browser tab")
 	testing.expect_value(t, mod_open_label("service:server"), "Opens its service's page (services are not available yet)")

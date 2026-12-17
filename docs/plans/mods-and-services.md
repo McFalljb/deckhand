@@ -972,3 +972,15 @@ Each finding was checked against the cited code before it was changed.
 - **S1** now runs before P3. The LaunchAgents fallback is its own approval item (C3). New tests:
   orphan reclaim, Stop All against a server that ignores `SIGHUP`, a real logout and reboot
   checklist, and "stop during stopping" and "holder not answering" in the depth-4 sweep.
+
+## 10. Decisions (2026-12-17)
+
+The user approved, after the Fable 5.2 review and the revision in §9:
+
+- **Mods page (P1) and card clicks (P2):** approved, including API items A1–A6. Built after the
+  polish v2 work lands.
+- **Services design:** approved as revised. Spike S1 (SMAppService for self-signed builds) runs
+  first; each later phase's API (B-series, C-series) is built phase by phase.
+- **Q1 Stop All:** stops services too (core stop sequence first; the confirm dialog lists them).
+- **Q13 Allow prompt:** an Allow bar in the agent's session and an Inbox card.
+- The other open questions keep their recommendations unless the user overrules them.

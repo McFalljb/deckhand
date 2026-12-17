@@ -1023,7 +1023,7 @@ end
 local function master(p, sid, detail)
 	local rows = {}
 	for _, id in ipairs(HARNESSES) do rows[#rows + 1] = harness_row(p, id, sid) end
-	local card = k.master_detail{key = sid == "harnesses" and "overview" or "harness-card", label = "Harnesses", list_w = sid == "harnesses" and 220 or 184,
+	local card = k.master_detail{key = sid == "harnesses" and "overview" or "harness-card", label = "Harnesses", list_w = sid == "harnesses" and 280 or 184,
 		list = ui.column{key = "harness-list", w = "grow", gap = 2, pad = 6, table.unpack(rows)},
 		detail = ui.column{key = "harness-detail", w = "grow", gap = 0, table.unpack(detail)}}
 	return card

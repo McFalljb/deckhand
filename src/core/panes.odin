@@ -80,7 +80,9 @@ markdown_to_ide :: proc(s: ^Open_Session, tab_id: u64) -> bool {
 		session_panes_init(s)
 		mt.ide = true
 		tree_init(&s.ide)
-		return pane_move_tab(s, tab_id, s.ide.focused_pane)
+		if pane_move_tab(s, tab_id, s.ide.focused_pane) do return true
+		mt.ide = false // refused: it stays a Session preview, flag and tree agreeing (session_check)
+		return false
 	}
 	return false
 }

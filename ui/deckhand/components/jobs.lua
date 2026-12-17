@@ -78,6 +78,7 @@ local function schedule_words(schedule)
 		if m == "*" and h == "*" then return "Every minute" end
 		local every = tonumber(m:match("^%*/(%d+)$"))
 		if h == "*" and every then
+			if every < 1 then return s end -- */0: the core refuses it; never divide by it
 			if every == 1 then return "Every minute" end
 			return every < 60 and 60 % every == 0 and "Every " .. every .. " minutes" or s
 		end
@@ -85,6 +86,7 @@ local function schedule_words(schedule)
 		every = tonumber(h:match("^%*/(%d+)$"))
 		if every and minute then
 			local at_minute = minute == 0 and "" or string.format(" at :%02d", minute)
+			if every < 1 then return s end
 			if every == 1 then return "Every hour" .. at_minute end
 			return every < 24 and 24 % every == 0 and "Every " .. every .. " hours" .. at_minute or s
 		end

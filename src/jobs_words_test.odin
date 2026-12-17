@@ -152,13 +152,13 @@ jobs_schedule_words_mean_the_core_schedule :: proc(t: ^testing.T) {
 	defer uilua.host_destroy(&h)
 	if !jw_start(t, &h, &pkg) do return
 	cases := make([dynamic]string, context.temp_allocator)
-	for n in 1 ..= 90 do append(&cases, fmt.tprintf("*/%d * * * *", n))
-	for n in 1 ..= 30 do append(&cases, fmt.tprintf("0 */%d * * *", n), fmt.tprintf("15 */%d * * *", n))
+	for n in 0 ..= 90 do append(&cases, fmt.tprintf("*/%d * * * *", n))
+	for n in 0 ..= 30 do append(&cases, fmt.tprintf("0 */%d * * *", n), fmt.tprintf("15 */%d * * *", n))
 	for m in ([]int{0, 5, 30, 59, 60}) do for x in ([]int{0, 9, 23, 24}) do append(&cases, fmt.tprintf("%d %d * * *", m, x))
 	for d in 0 ..= 8 do append(&cases, fmt.tprintf("30 8 * * %d", d))
 	append(&cases, "0 9 * * 1-5", "0 9 * * 0,6", "0 9 * * 6,0", "0 9 * * 6-7", "0 9 * * 0-6", "0 9 * * 1,4", "0 9 * * 0,7",
 		"0 9 * * 5-7", "0 9 * * 1-5/2", "0 9 * * 1,3,5", "0 9 1 * *", "0 9 31 * *", "0 9 1 * 1", "0 9 * 1 *", "* * * * *",
-		"15 * * * *", "*/15 9 * * *", "0 9-17 * * *", "00 09 * * *", "  0 9 * * *  ", "0 9 * * mon", "0 9 32 * *")
+		"15 * * * *", "*/15 9 * * *", "0 9-17 * * *", "00 09 * * *", "  0 9 * * *  ", "0 9 * * mon", "0 9 32 * *", "*/00 * * * *", "0 */00 * * *")
 	phrased, raw := 0, 0
 	for expr in cases {
 		words := jw_words(&h, expr)

@@ -294,7 +294,7 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 		schema_write_enum_vals(b, slice.enumerated_array(&TONE_NAMES))
 		strings.write_string(b, `,"confirm":{"type":"boolean"},"prompt":{"type":"string"}},"required":["id","label"],"additionalProperties":false}},"progress":{"type":"number","minimum":0,"maximum":1},"progress_tone":`)
 		schema_write_enum_vals(b, slice.enumerated_array(&TONE_NAMES))
-		strings.write_string(b, `,"cost_text":{"type":"string"},"indent":{"type":"integer","minimum":0,"maximum":2},"collapsed":{"type":"boolean"},"group_id":{"type":"string"},"worktree_cwd":{"type":"string"}},"required":["text"],"additionalProperties":false}}`)
+		strings.write_string(b, `,"cost_text":{"type":"string"},"indent":{"type":"integer","minimum":0,"maximum":2},"collapsed":{"type":"boolean"},"group_id":{"type":"string"},"worktree_cwd":{"type":"string"},"task":{"type":"string"},"output":{"type":"string"},"cwd":{"type":"string"},"exit_code":{"type":"integer"},"skills":{"type":"array","items":{"type":"string"}},"tokens_in":{"type":"integer","minimum":0},"tokens_out":{"type":"integer","minimum":0},"tokens_cache":{"type":"integer","minimum":0},"context_tokens":{"type":"integer","minimum":0},"context_limit":{"type":"integer","minimum":0},"thinking":{"type":"string"}},"required":["text"],"additionalProperties":false}}`)
 	case "harness_status_rules":
 		schema_prop_begin(b, n_props, f.key)
 		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"match_text":{{"type":"string"}},"target_status":`, HARNESS_OVERLAY_RULES_MAX)

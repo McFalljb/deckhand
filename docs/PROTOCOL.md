@@ -1631,13 +1631,27 @@ widths, fonts, colours from tones).
   - `indent`: optional nesting level (`0..2`) for indented child cards/rows with a left visual rail.
   - `collapsed`, `group_id`: optional collapsible group marker (`group_id` 1–64 ASCII `[A-Za-z0-9_.:-]`) rendering a chevron (`▸`/`▾`) on grouped workflow header cards.
   - `worktree_cwd`: optional git worktree path (max 512 bytes, one line) associated with a writer card.
+  - Details for the row's dialog in the Inspector (each optional; older windows and clients ignore them; on an entry, set on its first row):
+    - `task`: the whole task (a subagent's) or command (a shell's), several lines (line breaks and tabs kept, other controls become spaces), its first 4096 bytes and 120 lines. `subtitle` stays its one-line summary.
+    - `output`: the latest output, several lines: a shell's log tail, a subagent's latest output or result; its last 15 lines and 2048 bytes (the row's default action, **Open output**, opens the whole log). Producers send it redacted and bounded (the pi integration redacts secrets and private key blocks first, and reads at most 4 KiB from a log's end, again only when the log changed).
+    - `cwd`: the working directory, an absolute path (max 512 bytes, one line).
+    - `exit_code`: its exit status, an integer (present only once it exited).
+    - `skills`: up to 8 strings (each max 48 bytes, one line).
+    - `tokens_in`, `tokens_out`, `tokens_cache`: non-negative integer token counts so far (`tokens_cache`: cache reads plus writes); `context_tokens`, `context_limit`: the context window in use now and its size. `0` or absent: not reported.
+    - `thinking`: its thinking level (`"high"`), or `"on"` when only known to think (max 48 bytes).
+    The `task` and `output` are agent and user content: Deckhand masks secrets in them as they arrive (core's redaction rules: tokens, keys, `Authorization` headers, `--password`/`--token` arguments, `PGPASSWORD=` and the like), so the stored row, `get_state` and every view hold them masked; it never logs them (the bridge's `panel.set` log line counts rows); a browser's or hub's view shortens their paths to the last part, as for a row's `text`. A panel over its wire budget loses its rows' `output`, then their `task` (the last rows' first), before it loses any row.
   Every structured field is validated and sanitized in core (control, bidi, invisible characters stripped; invalid UTF-8 rejected). A row whose structured fields fail validation degrades to its plain `text` rather than refusing the panel. `rows: []` is a valid, empty panel; the bridge sends `panel.remove` instead.
 - **Ownership.** Panels belong to the pi tab whose bridge sent them; only that tab's own
   connections may set or remove them. They are cleared when the tab exits or closes and when its
   last bridge connection drops. A **Claude tab's** panels (`subagents`, `todos`) are built by
   Deckhand from its plugin's `claude.todos`, `claude.task` and `claude.subagent` reports (§3): its
   token never sends rows, and `panel.set` cannot reach a Claude tab (nor a Claude tab's token a pi
-  tab's panels).
+  tab's panels). A subagent's row carries its tokens, context (its last reply's input with cache
+  reads and writes; Claude Code reports no window size) and `thinking: "on"` once a reply thinks,
+  read from its transcript when one of its reports arrives: from where the last read stopped, at
+  most 1 MiB a time (at its stop, on to the end, at most 8 MiB), not at all while the file is
+  unchanged, from its start again when the file is shorter or another one, and only a regular file
+  its **Open transcript** may open.
 - **Bounds** (per tab): at most 16 panels (`"too many panels (max 16)"`; replacing one is always
   fine); 200 rows across all of the tab's panels (a panel's rows past what its siblings leave
   become one `+N more` row); row text cut to 160 bytes, title to 128 (at a character boundary);

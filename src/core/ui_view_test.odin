@@ -10,6 +10,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:log"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -50,7 +51,11 @@ uvt_state :: proc() -> State {
 	acts[0] = {id = "stop", label = "Stop", confirm = true}
 	// an extension's row: a path in its badge, an action's id, label and prompt, and the row's id
 	acts[1] = {id = "open /Users/someone/secret-path/repo/a.log", label = "Open /Users/someone/secret-path/repo/a.log", prompt = "Reply about /Users/someone/secret-path/repo"}
-	append(&rows, Panel_Row{id = "w1", text = "Reviewer in /Users/someone/secret-path/repo", badge = "running", tone = .Accent, actions = acts, worktree_cwd = "/Users/someone/secret-path/wt"})
+	skills := make([]string, 1, context.temp_allocator)
+	skills[0] = "tdd"
+	append(&rows, Panel_Row{id = "w1", text = "Reviewer in /Users/someone/secret-path/repo", badge = "running", tone = .Accent, actions = acts, worktree_cwd = "/Users/someone/secret-path/wt",
+		clickable = true, cost_text = "$0.42", task = "Fix /Users/someone/secret-path/repo/a.go\nthen test", output = "wrote /Users/someone/secret-path/repo/out.txt\ndone",
+		cwd = "/Users/someone/secret-path/repo", exit_code = 1, started_ms = 1_800_000_000_000, skills = skills, tokens_in = 120000, tokens_out = 9000, context_tokens = 84000, context_limit = 200000, thinking = "high"})
 	append(&rows, Panel_Row{id = "/Users/someone/secret-path/repo/b.log", text = "a log", badge = "in /Users/someone/secret-path/repo"})
 	append(&pi.panels, Panel{id = "subagents", title = "Crew", rows = rows})
 	append(&s.open_sessions, os_)
@@ -624,6 +629,20 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 			for leak in ([]string{"worktree_cwd", "/wt\""}) do testing.expectf(t, !strings.contains(text, leak), "%s (%v) leaks %q", sel, scope, leak)
 			if scope.web || scope.hub do for leak in ([]string{"someone@", `"target"`, ".codex\""}) do testing.expectf(t, !strings.contains(text, leak), "%s (%v) leaks %q", sel, scope, leak)
 			if sel != "settings" do testing.expectf(t, !strings.contains(text, "someone@"), "%s (%v): no machine's ssh target", sel, scope)
+		}
+		// a row's details (docs/PROTOCOL.md §5): every client (their secrets were masked as they
+		// arrived: panel_row_details_secrets_masked_at_ingest)
+		for w in ([]string{`"clickable":true`, `"cost":"$0.42"`, `"exit_code":1`, `"skills":["tdd"]`, `"tokens_in":120000`, `"tokens_out":9000`, `"context_tokens":84000`, `"context_limit":200000`, `"thinking":"high"`}) {
+			testing.expectf(t, strings.contains(texts["agents"], w), "agents (%v) has %s", scope, w)
+		}
+		testing.expectf(t, !strings.contains(texts["agents"], "tokens_cache"), "agents (%v): an unreported count left out", scope)
+		// a start time in this Mac's zone is for this Mac's window; another device has the raw time
+		testing.expectf(t, strings.contains(texts["agents"], `"started_ms":1800000000000`), "agents (%v): its start", scope)
+		testing.expectf(t, strings.contains(texts["agents"], `"started_at":`) == !(scope.web || scope.hub), "agents (%v): this Mac's clock time only in its window", scope)
+		if scope.web || scope.hub {
+			for w in ([]string{`"task":"Fix a.go\nthen test"`, `"cwd":"repo"`, `"output":"wrote out.txt\n`}) do testing.expectf(t, strings.contains(texts["agents"], w), "agents (%v): details by their last part: %s", scope, w)
+		} else {
+			testing.expect(t, strings.contains(texts["agents"], `"cwd":"/Users/someone/secret-path/repo"`) && strings.contains(texts["agents"], `"task":"Fix /Users/someone/secret-path/repo/a.go\nthen test"`), "this Mac's window sees them as they are")
 		}
 		if scope.web || scope.hub {
 			testing.expect(t, strings.contains(texts["agents"], `"context":"read NOTES.md"`) && strings.contains(texts["agents"], `"text":"Reviewer in repo"`) && strings.contains(texts["agents"], `"description":"see PLAN.md"`), "texts by their last part")
@@ -2129,4 +2148,31 @@ harness_account_sign_in_projection :: proc(t: ^testing.T) {
 		for field in ([]string{`"sign_in":"signed_out"`, `"sign_in":"keychain"`}) do testing.expect_value(t, strings.contains(text, field), !web)
 		for count in ([]string{`"prompts":3`, `"prompts":2`}) do testing.expect(t, strings.contains(text, count))
 	}
+}
+
+// Resource counter (review P2): the agents selector's bytes with N rows carrying a whole task and
+// output, reported as a trend; it stays within what its rows may carry (PANEL_TASK_MAX and
+// PANEL_OUTPUT_MAX each, plus the row's own fields), and a row's new output moves only it.
+// Recorded: 155307 bytes with 24 rows, 6471 a row (output 15 lines / 2 KiB; it was 8663 at 4 KiB).
+@(test)
+ui_view_agents_bytes_with_row_details :: proc(t: ^testing.T) {
+	s := uvt_state()
+	pi := &s.open_sessions[0].tabs[0]
+	pi.kind = Pi_Tab{}
+	N :: 24
+	rows := make([dynamic]Panel_Row, context.temp_allocator)
+	task := strings.repeat("word ", PANEL_TASK_MAX / 5, context.temp_allocator)
+	output := strings.repeat("line of output\n", PANEL_OUTPUT_MAX / 15, context.temp_allocator)
+	for i in 0 ..< N do append(&rows, Panel_Row{id = fmt.tprintf("w%d", i), text = "● worker 12s", badge = "Running", clickable = true, task = task, output = output})
+	pi.panels = make([dynamic]Panel, context.temp_allocator)
+	append(&pi.panels, Panel{id = "subagents", title = "Subagents", rows = rows})
+	_, base := uvt_all(&s, {web = true})
+	text, _ := ui_view_json(&s, "agents", {web = true})
+	per_row := len(text) / N
+	log.infof("agents selector: %d bytes with %d rows (%d a row)", len(text), N, per_row)
+	testing.expectf(t, len(text) <= N * (PANEL_TASK_MAX + PANEL_OUTPUT_MAX + 1024) + 64 * 1024, "agents %d bytes with %d rows", len(text), N)
+	// one row's output changes: agents moves, nothing else does
+	rows[3].output = "new line"
+	_, moved := uvt_all(&s, {web = true})
+	for sel in UI_VIEW_SELECTORS do testing.expectf(t, (moved[sel] != base[sel]) == (sel == "agents"), "%s moved: %v", sel, moved[sel] != base[sel])
 }

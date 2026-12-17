@@ -101,6 +101,17 @@ test("deskPanels Shells: clickable only when Deckhand's own shell serves them; w
 		{ text: "  check deploy", tone: "muted", id: "wk2" },
 		{ text: "+1 more · /shells", tone: "muted" },
 	]);
+
+	// A shell's details (its whole command, cwd, start, exit code, output) ride on its first row only,
+	// and only from Deckhand's own shell extension.
+	const detailed = [{ id: "sh3", status: "exited, processes left in its group", label: "npm run dev", warn: true, command: "npm run dev\n  --port 3000", cwd: "/repo", started: 1_000, code: 1, output: "\x1b[31mready\x1b[0m\npassword=supersecretvalue123" }];
+	const rich = deskPanels({ runs: [], todos: [], shells: detailed, ourShells: true } as any, 0).find((p) => p.panel === "shells")!;
+	assert.deepEqual(rich.rows.slice(1), [
+		{ text: "sh3 exited, processes left in its group", tone: "warning", id: "sh3", clickable: true, started_ms: 1_000, task: "npm run dev\n  --port 3000", output: "ready\npassword=[REDACTED]", cwd: "/repo", exit_code: 1 },
+		{ text: "  npm run dev", tone: "muted", id: "sh3", clickable: true },
+	]);
+	const plain = deskPanels({ runs: [], todos: [], shells: detailed } as any, 0).find((p) => p.panel === "shells")!;
+	for (const r of plain.rows) for (const k of ["task", "output", "cwd", "exit_code", "started_ms"]) assert.equal((r as any)[k], undefined, k);
 });
 
 test("panels extension: shells from another extension are not clickable; OUR_SHELL_ROWS are clickable", async () => {

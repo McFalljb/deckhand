@@ -43,6 +43,10 @@ import {
 	MAX_LINE,
 	noticeSummary,
 	panelRows,
+	logTail,
+	type LogTailCache,
+	LOG_TAIL_BYTES,
+	LOG_TAIL_LINES,
 	short,
 	splitLines,
 } from "../lib/shell.ts";
@@ -156,9 +160,9 @@ test("shell regex safety, leftover process groups, eviction, panels, check-in, a
 			now,
 		),
 		[
-			{ id: "sh1", status: "12s · watching /READY/ · 1 match", label: "sleep 30" },
-			{ id: "sh2", status: "1m15s · watching all lines · 3 lines", label: "tail -f log" },
-			{ id: "sh4", status: "exited, processes left in its group", label: "serve &", warn: true },
+			{ id: "sh1", status: "12s · watching /READY/ · 1 match", label: "sleep 30", command: "sleep 30", started: now - 12_000 },
+			{ id: "sh2", status: "1m15s · watching all lines · 3 lines", label: "tail -f log", command: "tail -f log", started: now - 75_000 },
+			{ id: "sh4", status: "exited, processes left in its group", label: "serve &", warn: true, command: "serve &", started: 0 },
 			{ id: "wk5", status: "wakes in 1m30s", label: "check the deploy" },
 		],
 	);
@@ -168,6 +172,42 @@ test("shell regex safety, leftover process groups, eviction, panels, check-in, a
 	assert.deepEqual(capped[5], { id: "", status: "+3 more · /shells", label: "" });
 	assert.equal(panelRows([], manyTimers, now, Infinity).length, 8);
 	assert.deepEqual(panelRows([], [], now), []);
+	// a shell's details for Deckhand's dialog: its whole command, cwd, exit code and output
+	const long = `npm run build -- --watch ${"--flag ".repeat(20).trim()}`;
+	assert.deepEqual(
+		panelRows([{ id: "sh5", command: long, cwd: "/repo", started: 5, ended: now, code: 3, leftover: true, output: "done" }], [], now)[0],
+		{ id: "sh5", status: "exited, processes left in its group", label: short(long), warn: true, command: long, cwd: "/repo", started: 5, code: 3, output: "done" },
+	);
+
+	// logTail: a log's last lines, redacted and key-filtered, bounded, read again only when it changed.
+	withScopeSync((sc) => {
+		const dir = sc.tempDir("dh-logtail-");
+		const log = path.join(dir, "out.log");
+		const cache: LogTailCache = new Map();
+		assert.equal(logTail(cache, path.join(dir, "missing.log")), undefined);
+		fs.writeFileSync(log, "");
+		assert.equal(logTail(cache, log), undefined, "an empty log: no output");
+		const body = [...Array.from({ length: 70 }, (_, i) => `line ${i + 1} ${"x".repeat(150)}`), "-----BEGIN RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA", "-----END RSA PRIVATE KEY-----", "password=supersecretvalue123"];
+		fs.writeFileSync(log, `${body.join("\n")}\n`);
+		const tail = logTail(cache, log)!;
+		const lines = tail.split("\n");
+		assert.ok(lines.length <= LOG_TAIL_LINES && Buffer.byteLength(tail, "utf8") <= LOG_TAIL_BYTES, "bounded");
+		assert.ok(tail.includes(KEY_REDACTED) && !tail.includes("MIIEpAIBAAKCAQEA"), "a key block dropped");
+		assert.ok(!tail.includes("supersecretvalue123"), "secrets redacted");
+		assert.match(lines[0], /^line \d+ x+$/);
+		const orig = fs.readSync;
+		let reads = 0;
+		(fs as any).readSync = (...a: any[]) => ((reads += 1), (orig as any)(...a));
+		try {
+			assert.equal(logTail(cache, log), tail);
+			assert.equal(reads, 0, "unchanged: not read again");
+			fs.appendFileSync(log, "the end\n");
+			assert.equal(logTail(cache, log)!.split("\n").at(-1), "the end");
+			assert.equal(reads, 1);
+		} finally {
+			(fs as any).readSync = orig;
+		}
+	});
 
 	const ciNow = 10_000_000;
 	const min = 60_000;

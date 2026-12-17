@@ -416,3 +416,49 @@ harness_inline_edits :: proc(t: ^testing.T) {
 	testing.expect(t, !has(texts_in(tr, "error", "detail"), "Not saved"), "Done clears the refusal")
 	waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`) // a clean Esc closes Settings
 }
+
+// Harnesses keeps showing the entry on screen: a harness opened by a deep link (a palette
+// request or the Claude hooks warning) stays selected after another section and the rail's
+// Harnesses tab, instead of jumping to the harness New session lists first.
+@(test)
+harness_deep_link_stays_selected :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	for c in ([][3]string{{"settings:codex_accounts", "Codex", "codex_accounts"}, {"claude_status_settings", "Claude Code", "claude_status"}}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		h.view_rev = 1
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+		assert(host_set_view(&h, "settings", fmt.tprintf(`{{"last_harness":"pi","items":[{{"id":%q,"section":"agents","label":"Accounts"}}],"harnesses":[{{"id":"pi"}},{{"id":"claude"}},{{"id":"codex"}}]}}`, c[2])))
+		assert(host_set_view(&h, "window", fmt.tprintf(`{{"request":{{"id":%q}}}}`, c[0])))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		p :: PROFILE_DESKTOP
+		tr := &h.profiles[p].tree
+		crumb := fmt.tprintf("Settings / Harnesses / %s", c[1])
+		testing.expectf(t, has(texts_in(tr, "header", "breadcrumb"), crumb), "%s opens %s", c[0], c[1])
+		waveb_fire(t, &h, p, "section:harnesses")
+		testing.expectf(t, has(texts_in(tr, "header", "breadcrumb"), crumb), "%s: Harnesses keeps %s", c[0], c[1])
+		waveb_fire(t, &h, p, "section:atlas")
+		waveb_fire(t, &h, p, "section:harnesses")
+		testing.expectf(t, has(texts_in(tr, "header", "breadcrumb"), crumb), "%s: back on Harnesses, still %s", c[0], c[1])
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+	// Settings reopening on a saved harness: Esc forgets the choice but the page stays on it.
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+	assert(host_set_view(&h, "settings", `{"last_harness":"pi","harnesses":[{"id":"pi"},{"id":"claude"},{"id":"codex"}]}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	p :: PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	waveb_fire(t, &h, p, "section:harnesses")
+	waveb_fire(t, &h, p, "sub:codex")
+	waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`)
+	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Harnesses / Codex"), "reopens on the saved harness")
+	waveb_fire(t, &h, p, "section:harnesses")
+	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Harnesses / Codex"), "the saved harness stays selected")
+}

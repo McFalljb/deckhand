@@ -48,8 +48,6 @@ local PURPOSE = {
 	web = "Pair browsers with this Mac and review their access.",
 	confirmations = "Choose when commands and closing tabs require confirmation.",
 	mods = "Review requested permissions and manage installed mods.",
-	templates = "Ready-made launch setups for each harness.",
-	overlays = "Version pins and install commands.",
 }
 local PAGE = {}
 for _, page in ipairs(PAGES) do PAGE[page.id] = page end
@@ -801,7 +799,7 @@ local function row(p, st, r, search)
 	local sid = place(r)
 	local below = not search and stacked(p, st, r)
 	local highlighted = st.highlight == r.id
-	local jump = search and ui.intent("section", {id = sid, highlight = r.id, direct = p.start ~= nil, inventory = p.inventory}) or nil
+	local jump = search and ui.intent("section", {id = sid, highlight = r.id, shown = p.shown, direct = p.start ~= nil, inventory = p.inventory}) or nil
 	local hint = (r.hint or "") ~= "" and (search or r.command ~= "set_harness_flags") and (r.id == "claude_usage_background" and "Starts claude briefly; never sends a prompt." or r.hint) or nil
 	local head = N(ui.column, {key = "head", gap = 3, w = "grow", min_w = not below and 200 or nil, on_press = jump},
 		N(ui.row, {key = "title", gap = 6, wrap = true, align = "center"},
@@ -930,7 +928,7 @@ local MODES = {inherit = "Nothing extra", append = "Add to shared", replace = "R
 -- A row that opens another page: its name, an optional one-line description and a chevron.
 local function nav_row(p, key, label, desc, id, harness, pad)
 	return ui.button{key = key, label = label, hide_label = true, w = "grow", min_h = desc and 56 or 44, pad = pad or {8, 16}, gap = 12, justify = "start",
-		on_press = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory, filter = harness,
+		on_press = ui.intent("section", {id = id, shown = p.shown, direct = p.start ~= nil, inventory = p.inventory, filter = harness,
 			preview = id == "instructions" and p.preview or nil}),
 		ui.column{key = "copy", w = "grow", gap = 3,
 			ui.text{key = "name", label, wrap = true},
@@ -939,7 +937,7 @@ local function nav_row(p, key, label, desc, id, harness, pad)
 end
 local function link(p, key, label, id, harness)
 	return k.button{key = key, label = label, intent = "quiet", icon = "chevron_right",
-		on_press = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory, filter = harness,
+		on_press = ui.intent("section", {id = id, shown = p.shown, direct = p.start ~= nil, inventory = p.inventory, filter = harness,
 			preview = id == "instructions" and p.preview or nil})}
 end
 
@@ -1003,7 +1001,7 @@ local function list_entry(p, id, sid, icon, title, caption, attention)
 	local selected = sid == id
 	return ui.button{key = "sub:" .. id, label = title, hide_label = true, w = "grow", min_h = 44, pad = {6, 10}, gap = 10, justify = "start",
 		selected = selected, bg = selected and "sel" or nil, radius = "radius.md",
-		on_press = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory}),
+		on_press = ui.intent("section", {id = id, shown = p.shown, direct = p.start ~= nil, inventory = p.inventory}),
 		ui.icon{key = "icon", name = icon, fg = "text_secondary", w = 16, h = 16},
 		ui.column{key = "copy", w = "grow", gap = 1,
 			ui.text{key = "name", title, clip = true, elide = "end"},
@@ -1053,7 +1051,7 @@ local function status(p, id, overview)
 			not offer and next_icon or false}
 	if not overview then return content end
 	local open = k.button{key = "sub:" .. id, label = title, intent = "quiet", hide_label = true, w = "grow", pad = {6, 4},
-		on_press = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory}), content}
+		on_press = ui.intent("section", {id = id, shown = p.shown, direct = p.start ~= nil, inventory = p.inventory}), content}
 	if offer then
 		return ui.row{key = "agy", align = "center", gap = 8, open, k.button{key = "install", label = item.offer,
 			disabled = p.allowed.install_agy == false, on_press = deck.act("install_agy", {})}, next_icon}
@@ -1095,9 +1093,9 @@ local function overview(p)
 	end
 	head[#head + 1] = k.card{key = "overview", gap = 2, pad = {4, 10}, table.unpack(rows)}
 	head[#head + 1] = k.card{key = "related", gap = 0, pad = 0, role = "list", label = "Related settings",
-		nav_row(p, "sub:templates", PAGE.templates.name, PURPOSE.templates, "templates"),
+		nav_row(p, "sub:templates", PAGE.templates.name, "Ready-made launch setups for each harness.", "templates"),
 		ui.separator{key = "line:overlays"},
-		nav_row(p, "sub:overlays", rules_label(p), PURPOSE.overlays, "overlays")}
+		nav_row(p, "sub:overlays", rules_label(p), "Version pins and install commands.", "overlays")}
 	return head
 end
 
@@ -1211,7 +1209,7 @@ local function section(p, sid, st)
 		local body = PAGE[sid].icon and harness_page(p, st, sid) or {master(p, sid, {ui.column{key = sid .. "-pane", w = "grow", gap = 12, pad = {16, 16},
 			ui.text{key = "title", PAGE[sid].name, size = "title", weight = "medium"},
 			-- (Install rules opens with its own one-line introduction.)
-			sid == "templates" and ui.text{key = "purpose", PURPOSE[sid], fg = "text_secondary", wrap = true} or false,
+			sid == "templates" and ui.text{key = "purpose", "Ready-made launch setups for each harness.", fg = "text_secondary", wrap = true} or false,
 			ui.use("deckhand." .. COMPONENT[sid], {key = sid, grow = 1})}})}
 		for _, c in ipairs(body) do out[#out + 1] = c end
 		return out
@@ -1283,7 +1281,7 @@ end
 local function results(p, st)
 	local words, secs, rows = split(st.query), {}, {}
 	for _, s in ipairs(PAGES) do if matches(words, s.name, s.id, s.words or "") then
-		secs[#secs + 1] = k.button{key = "goto:" .. s.id, label = s.name, icon = s.icon, on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, inventory = p.inventory, preview = s.id == "instructions" and p.preview or nil})}
+		secs[#secs + 1] = k.button{key = "goto:" .. s.id, label = s.name, icon = s.icon, on_press = ui.intent("section", {id = s.id, shown = p.shown, direct = p.start ~= nil, inventory = p.inventory, preview = s.id == "instructions" and p.preview or nil})}
 	end end
 	for _, r in ipairs(p.items) do
 		if matches(words, r.label, setting_label(r), r.hint or "", r.keywords or "", r.card or "", PAGE[place(r)].name) then rows[#rows + 1] = row(p, st, r, true) end
@@ -1329,6 +1327,9 @@ local function dialog(p, st, ctx)
 	if sec == "harnesses" and not compact then sec = PAGE[st.harness] and st.harness or first_harness(p) end
 	local parent = PAGE[sec].parent
 	local inplace = not compact and parent == "harnesses"
+	-- The Harnesses entry on screen, however it got there (a click, a deep link, a saved page):
+	-- every section intent carries it, so Harnesses keeps showing it while Settings is open.
+	p.shown = inplace and sec or nil
 	local searching, rail = st.query:find("%S") ~= nil, {}
 	local list = compact and not st.picked and not p.start and not searching
 	if not compact or list then
@@ -1337,7 +1338,7 @@ local function dialog(p, st, ctx)
 			local active = not searching and (parent or sec) == s.id
 			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, icon = s.icon, w = "grow", min_h = compact and 44 or 32, pad = {4, 8}, radius = "radius.md",
 				label = s.name, active = active, bg = active and "sel" or nil, fg = "text",
-				on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, inventory = p.inventory, preview = s.id == "instructions" and p.preview or nil}),
+				on_press = ui.intent("section", {id = s.id, shown = p.shown, direct = p.start ~= nil, inventory = p.inventory, preview = s.id == "instructions" and p.preview or nil}),
 				s.id == "harnesses" and p.updates_count > 0 and ui.badge{key = "updates", p.updates_count .. (p.updates_count == 1 and " update" or " updates"), tone = "waiting"} or false,
 				s.id == "harnesses" and ui.tooltip{key = "tip", "Harnesses"} or false}
 		end end
@@ -1537,7 +1538,8 @@ return ui.component{
 			st.account, st.restart, st.edit, st.limits, st.adding = nil, nil, nil, nil, nil
 			st.all_accounts, st.more, st.filter, st.files = nil, nil, a.filter, nil
 			st.section, st.query, st.picked, st.highlight, st.choose, st.folders = a.id, "", true, a.highlight, nil, false
-			if PAGE[a.id] and PAGE[a.id].parent == "harnesses" then st.harness = a.id end
+			if PAGE[a.id] and PAGE[a.id].parent == "harnesses" then st.harness = a.id
+			elseif PAGE[a.shown] then st.harness = a.shown end
 			-- A local link without an explicit direct flag also leaves a qualified focus.
 			if a.direct ~= false then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
 			if a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true})) end

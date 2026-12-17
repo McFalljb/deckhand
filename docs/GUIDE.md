@@ -2728,10 +2728,11 @@ on the left, with each one's installation status and a mark when an update or a 
 and the chosen harness's details beside it: accounts, defaults for new tabs, instructions, tools
 and install. Choosing another harness changes the details in place. Its projects' own choices
 follow under the card. Below the harnesses, **Setup templates** and **Install rules** open the same
-way. Harnesses opens on the harness **Listed first in New session** (the last harness you used, not
-a global setting; the line above the list names it), and keeps your choice while Settings is open.
-**Setup checklist…** sits beside that line. The sidebar counts updates. On a phone, the list and
-the details are separate pages; tap **‹ Harnesses** to go back.
+way. Whatever is selected, by you or by a link that opened Settings at a harness, stays selected
+while Settings is open; Settings closed on a harness reopens there. Otherwise Harnesses opens on
+the harness **Listed first in New session** (the last harness you used, not a global setting; the
+line above the list names it). **Setup checklist…** sits beside that line. The sidebar counts
+updates. On a phone, the list and the details are separate pages; tap **‹ Harnesses** to go back.
 
 - **Accounts.** pi uses `/login` in a pi tab; Copilot signs in inside its own tab. For the
   other three, **Add account → Choose a folder…** opens the Mac picker. **Type a folder path…**

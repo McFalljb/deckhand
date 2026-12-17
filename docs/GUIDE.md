@@ -2228,8 +2228,9 @@ as it does anywhere else.
   the agent's own report that it took a prompt (pi's bridge; Claude Code's, Codex's and Copilot's
   hooks), and only while the agent draws inline, in the terminal's own scrollback. pi does, and
   Claude Code and Codex do with their **Inline mode** on (the default, [Claude Code
-  tabs](#claude-code-tabs), [Codex tabs](#codex-tabs)). Copilot, and Claude Code or Codex with
-  Inline mode off and your own choice of full screen, run full screen (the alternate screen: they scroll their own
+  tabs](#claude-code-tabs), [Codex tabs](#codex-tabs)). Copilot, Codex with Inline mode off (its
+  own default), and Claude Code with Inline mode off when your own settings choose `"tui":
+  "fullscreen"` run full screen (the alternate screen: they scroll their own
   transcript, there is no scrollback to jump through), so their prompts get no dot. Antigravity reports no
   prompts: no rail. Typing alone, a Return on one of its dialogs or menus, a code or key at a
   login, an empty prompt or a slash command (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,

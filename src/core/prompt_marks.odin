@@ -10,8 +10,9 @@ package core
 //     a steering message the harness does not report as a prompt makes none; an empty title, a
 //     slash command ("/"), another machine's tab and the alternate screen neither (no scrollback to
 //     jump through). Deckhand starts Claude Code and Codex inline (their Inline mode settings,
-//     claude_inline_settings and codex_inline_args); Copilot, and those two with it off or the
-//     user's own choice of full screen, run there.
+//     claude_inline_settings and codex_inline_args). Run there: Copilot; Codex with it off (its own
+//     default is full screen); Claude Code with it off only when the user's own settings choose
+//     "tui": "fullscreen" (its default renderer is inline).
 //   - its text: prompt_preview(title) (redacted, one line, cut): the hover card's words. Its key
 //     (what its echo is looked for by) is the text's start before any redaction.
 //   - its anchor, once: a new mark is pending, on the cursor's row at the hook (a tracked

@@ -155,6 +155,20 @@ waitstate 10000 open_sessions.0.tabs.2.turn idle
 eventually
 assert_state open_sessions.0.tabs.2.prompt_marks 2
 assert_rail 2
+# full screen (the alternate screen, as Codex runs by default): its prompts get no mark
+type !alt
+key enter
+waitfor FULL SCREEN ON 5000
+type Full screen: fix the flaky test
+key enter
+waitfor PROMPT: Full screen: fix the flaky test 10000
+waitstate 10000 open_sessions.0.tabs.2.turn idle
+type !inline
+key enter
+waitfor INLINE AGAIN 5000
+wait 300
+assert_state open_sessions.0.tabs.2.prompt_marks 2
+assert_rail 2
 # 4. Copilot
 ui_command {"type":"new_claude_tab","session":$session,"harness":"copilot"}
 assert_result ok true

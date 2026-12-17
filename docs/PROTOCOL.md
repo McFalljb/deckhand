@@ -2042,8 +2042,9 @@ tab's record carries `has_term` (the core has its terminal: the window may attac
 never reads a core terminal. An agent tab's record (pi or a Claude tab) also carries
 `prompt_marks`, how many prompts the core marked in it (the prompt rail's dots, gone ones
 included): one per `prompt.submitted` with a title that is not a slash command, from Claude Code,
-Codex and Copilot's hooks and pi's bridge (Antigravity reports no prompt: none); `get_state` shows
-it on the tab too.
+Codex and Copilot's hooks and pi's bridge, sent while the terminal is on its primary screen (Codex
+and Copilot run on the alternate screen by default: none then; Antigravity reports no prompt:
+none); `get_state` shows it on the tab too.
 
 **Limits.** The core decodes a window message within 8× its length (at least 64 KiB, at most
 16 MiB; state messages get 64×, up to 512 MiB), and runs at most 512 of the window's commands

@@ -5,8 +5,8 @@
 # (fake-claude.py, fake-codex.py, fake-copilot.py: their hooks); never a real one. Prompts and
 # things that are not prompts (a trust dialog, a numbered menu, an API key at a login). Then, from
 # Deckhand's own event log and the scene's `assert_rail` lines: in every tab the rail's texts are
-# the prompt.submitted titles that are not empty or a slash command, in order, and none holds the
-# key. A fake HOME, a temp data dir. Needs build/deckhand, build/deckhand-cli and build/claude-code
+# the prompt.submitted titles that are not empty, a slash command or sent full screen (the
+# alternate screen), in order, and none holds the key. A fake HOME, a temp data dir. Needs build/deckhand, build/deckhand-cli and build/claude-code
 # (./build.sh), and a python3 with tomllib (3.11+) for the fake codex. Writes build/prompt-rail/ and
 # build/shots/prompt-rail/ (the rail at rest, its hover card, after a jump, after a click).
 # Usage: tests/scripts/prompt-rail.sh
@@ -88,7 +88,8 @@ bad = []
 if len(rails) != 4:
     bad.append(f"rails seen in {len(rails)} tabs, want 4 (pi, Claude, Codex, Copilot)")
 for tab, got in rails.items():
-    want = [t for t in titles.get(tab, []) if t and not t.startswith("/")]
+    # empty and slash-command titles make no mark, nor prompts sent on the alternate screen
+    want = [t for t in titles.get(tab, []) if t and not t.startswith("/") and not t.startswith("Full screen:")]
     print(f"tab {tab}: {len(titles.get(tab, []))} prompt.submitted, {len(got)} marks: {got}")
     if got != want:
         bad.append(f"tab {tab}: marks {got}, prompt.submitted {want}")
@@ -97,6 +98,9 @@ for tab, got in rails.items():
 slashes = sum(1 for ts in titles.values() for t in ts if t.startswith("/"))
 if slashes < 2:
     bad.append(f"slash commands reported: {slashes}, want 2 (the refusal ran)")
+full = sum(1 for ts in titles.values() for t in ts if t.startswith("Full screen:"))
+if full != 1:
+    bad.append(f"prompts reported from the alternate screen: {full}, want 1 (the refusal ran)")
 for b in bad:
     print("FAILED:", b)
 sys.exit(1 if bad else 0)

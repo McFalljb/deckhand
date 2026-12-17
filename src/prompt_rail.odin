@@ -15,8 +15,9 @@ package main
 // The rail sits in the pad right of the cell grid (its hit strip never covers a cell), and yields
 // to the terminal when the program tracks the mouse or a modifier is held (⇧-click, ⌘-click).
 // At rest the dots are faint (RAIL_REST_ALPHA of text_muted); a pointer move near the right edge
-// or a scroll wakes the rail, and it fades back RAIL_AWAKE_FOR later: the one frame that needs
-// is asked for then (prompt_rails_tick), never by drawing, so an idle window draws nothing. The
+// or a scroll wakes the rail, and it fades back RAIL_AWAKE_FOR later (or at once when the pointer
+// leaves the window): one frame is asked for then (prompt_rails_tick), and a fade asks for frames
+// only while it moves (rail_fade, on the frame's own clock), so an idle window draws nothing. The
 // dot of the prompt at or above the viewport's top is the accent, larger. A gone mark (trimmed
 // out of the scrollback) is a hollow dot that does nothing. Under Reduce motion nothing fades or
 // flashes. A snapshot's marks above the history decoded so far wait for the decoder (no forced
@@ -24,6 +25,7 @@ package main
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "core:time"
 import "core"
@@ -54,7 +56,12 @@ View_Rail :: struct {
 	jumps:   i64, // jumps made (the flash's stamp)
 	flash_y: u64, // the row the last jump flashed (screen)
 	applied: int, // term.prompts applied (tests)
+	fade_from, fade_to, fade_value: f32, // the rest-to-awake fade (rail_fade)
+	fade_t0: time.Tick,
 }
+
+// Marks' rows resolved from their tracked references (resource counter: once per mark a draw).
+rail_rows_resolved: int
 
 // ---- marks from the core ----
 
@@ -141,6 +148,7 @@ view_track_row :: proc(v: ^Term_View, y: u64) -> gh.Tracked_Grid_Ref {
 
 // Mark i's row in v's copy (screen); false: gone (or trimmed here).
 prompt_view_row :: proc(v: ^Term_View, i: int) -> (y: u64, ok: bool) {
+	rail_rows_resolved += 1
 	r := v.prompts[i].ref
 	if r == nil do return 0, false
 	out: gh.Point_Coordinate
@@ -174,7 +182,6 @@ prompt_rail_applies :: proc(v: ^Term_View) -> bool {
 prompt_rail_shown :: proc(v: ^Term_View) -> bool {return len(v.prompts) >= 2 && prompt_rail_applies(v)}
 
 // The rail's centre line and first dot (framebuffer px), and the gap between dots.
-@(private = "file")
 rail_geom :: proc(v: ^Term_View) -> (cx, y0, gap: f32) {
 	n := len(v.prompts)
 	cx = (rail_left(v) + v.x + v.w) / 2 // the middle of the pad right of the grid
@@ -194,25 +201,31 @@ prompt_rail_dot :: proc(v: ^Term_View, i: int) -> [2]f32 {
 @(private = "file")
 rail_left :: proc(v: ^Term_View) -> f32 {return min(v.x + term_pad() + f32(v.cols) * font.cell_w, v.x + v.w)}
 
-// The dot under (x, y), -1 if none: the narrow strip along the rail only, in the pad.
-@(private = "file")
+// The dot under (x, y), -1 if none: the narrow strip along the rail only, in the pad; the
+// nearest dot, within half the gap (at the ends, the hover dot's radius if that is more).
 rail_hit :: proc(v: ^Term_View, x, y: f32) -> int {
 	if !prompt_rail_shown(v) do return -1
 	cx, y0, gap := rail_geom(v)
 	if x < rail_left(v) || x >= v.x + v.w || abs(x - cx) > px(RAIL_HIT) / 2 do return -1
+	n := len(v.prompts)
+	i := gap > 0 ? int(math.round((y - y0) / gap)) : 0
+	i = clamp(i, 0, n - 1)
 	half := max(gap / 2, px(RAIL_DOT_HOVER) / 2)
-	i := int((y - y0 + half) / max(gap, 1))
-	if gap == 0 do i = 0
-	if y < y0 - half || i < 0 || i >= len(v.prompts) do return -1
+	if abs(y - (y0 + f32(i) * gap)) > half do return -1
 	return i
 }
 
-// The mark whose prompt is at or above the viewport's top (-1: the viewport is above them all).
-@(private = "file")
-rail_current :: proc(v: ^Term_View, sb: gh.Scrollbar) -> int {
-	cur := -1
-	for _, i in v.prompts do if y, ok := prompt_view_row(v, i); ok && y <= sb.offset + core.PROMPT_TOP_MARGIN do cur = i
-	return cur
+// Each mark's row in v's copy, resolved once (-1: gone or trimmed here), and the mark whose prompt
+// is at or above the viewport's top (-1: the viewport is above them all). A draw's one pass.
+rail_rows :: proc(v: ^Term_View, sb: gh.Scrollbar) -> (rows: []i64, cur: int) {
+	rows = make([]i64, len(v.prompts), context.temp_allocator)
+	cur = -1
+	for _, i in v.prompts {
+		y, ok := prompt_view_row(v, i)
+		rows[i] = ok ? i64(y) : -1
+		if ok && y <= sb.offset + core.PROMPT_TOP_MARGIN do cur = i
+	}
+	return
 }
 
 // ---- drawing ----
@@ -237,13 +250,45 @@ prompt_rails_tick :: proc(now: time.Tick) -> bool {
 	return due
 }
 
-// The pointer left the window or the window lost focus: no hover, no press, the rails sleep.
+// The pointer left the window or the window lost focus: no hover, no press, the rails fade back
+// now (one frame starts it; the fade asks for the rest).
 prompt_rails_reset :: proc() {
-	now := time.tick_now()
 	for _, v in term_views {
+		if v.rail.hover >= 0 || v.rail.awake != {} do app.redraw = true
 		v.rail.hover, v.rail.press, v.rail.stepped = -1, -1, false
-		if v.rail.sleep != {} do v.rail.sleep = now
+		v.rail.awake, v.rail.sleep = {}, {}
 	}
+}
+
+// Any pointer move (main.odin's event, before anything takes it): a hovered dot no longer under
+// the pointer lets go at once, whichever pane or part of the window the move went to, so the next
+// layout has no card for it.
+prompt_rails_pointer :: proc(x, y: f32) {
+	for _, v in term_views do if v.rail.hover >= 0 && rail_hit(v, x, y) != v.rail.hover {
+		v.rail.hover = -1
+		app.redraw = true
+	}
+}
+
+// v's rail opacity toward target (0 rest, 1 awake) at now, easing out over dur; while it moves a
+// frame is asked for (shine_frame). Under Reduce motion it jumps.
+@(private = "file")
+rail_fade :: proc(v: ^Term_View, now: time.Tick, target: f32, dur: time.Duration) -> f32 {
+	r := &v.rail
+	if r.fade_to != target do r.fade_from, r.fade_to, r.fade_t0 = r.fade_value, target, now
+	if state.settings.reduce_motion || r.fade_t0 == {} {
+		r.fade_value = target
+		return target
+	}
+	k := f32(time.duration_seconds(time.tick_diff(r.fade_t0, now)) / time.duration_seconds(dur))
+	if k >= 1 {
+		r.fade_value, r.fade_t0 = target, {}
+	} else {
+		e := 1 - (1 - k) * (1 - k) * (1 - k) // ease-out cubic
+		r.fade_value = r.fade_from + (r.fade_to - r.fade_from) * e
+		shine_frame()
+	}
+	return r.fade_value
 }
 
 // What a draw of v's rail reads and changes, at now: its opacity (0..1 over the rest's). A scroll
@@ -255,9 +300,8 @@ prompt_rail_update :: proc(v: ^Term_View, now: time.Tick) -> f32 {
 		if sb.offset + sb.len < sb.total do rail_wake(v, now) // a scroll (not the bottom following output)
 		v.rail.top = sb.offset
 	}
-	if v.rail.hover >= 0 && rail_hit(v, app.pointer.x, app.pointer.y) != v.rail.hover do v.rail.hover = -1 // the pointer left (another pane's moves)
 	awake := v.rail.awake != {} && time.tick_diff(v.rail.awake, now) < RAIL_AWAKE_FOR
-	k := fade(clay.ID("prompt_rail", u32(v.tab_id)), 0, awake ? 1 : 0, awake ? DUR_HOVER : DUR_SWITCH)
+	k := rail_fade(v, now, awake ? 1 : 0, awake ? DUR_HOVER : DUR_SWITCH)
 	return RAIL_REST_ALPHA + (1 - RAIL_REST_ALPHA) * k
 }
 
@@ -277,12 +321,11 @@ prompt_rail_draw :: proc(v: ^Term_View) {
 	}
 
 	cx, y0, gap := rail_geom(v)
-	cur := rail_current(v, sb)
+	rows, cur := rail_rows(v, sb)
 	bg := core.term_colors().bg
 	for _, i in v.prompts {
 		cy := y0 + f32(i) * gap
-		live := v.prompts[i].ref != nil || v.prompts[i].wait > 0 // waiting for the decoder: not gone
-		if v.prompts[i].ref != nil do if _, ok := prompt_view_row(v, i); !ok do live = false
+		live := rows[i] >= 0 || (v.prompts[i].ref == nil && v.prompts[i].wait > 0) // waiting for the decoder: not gone
 		d := px(RAIL_DOT)
 		col := with_alpha(th.text_muted, alpha)
 		if i == cur {
@@ -403,11 +446,13 @@ rail_yields_not :: proc(v: ^Term_View, e: ^sapp.Event) -> bool {
 prompt_rail_scroll :: proc(v: ^Term_View, e: ^sapp.Event, info: Native_Scroll_Info) -> bool {
 	if !rail_yields_not(v, e) || rail_hit(v, e.mouse_x, e.mouse_y) < 0 do return false
 	dy := info.valid ? info.delta_y : e.scroll_y
-	if dy == 0 && info.momentum_phase == NATIVE_SCROLL_PHASE_NONE do return false // sideways
 	step :: proc(v: ^Term_View, dy: f32) {prompt_rail_jump(v, dy > 0 ? -1 : 1, force = true)} // up the wheel: earlier prompts
 	if info.valid && info.precise {
-		if info.momentum_phase != NATIVE_SCROLL_PHASE_NONE do return true
+		// a gesture's phases first, a zero-delta one too (MAY_BEGIN, ENDED): the next one steps again
 		if info.phase & (NATIVE_SCROLL_PHASE_BEGAN | NATIVE_SCROLL_PHASE_MAY_BEGIN) != 0 do v.rail.acc, v.rail.stepped = 0, false
+		defer if info.phase & (NATIVE_SCROLL_PHASE_ENDED | NATIVE_SCROLL_PHASE_CANCELLED) != 0 do v.rail.acc, v.rail.stepped = 0, false
+		if info.momentum_phase != NATIVE_SCROLL_PHASE_NONE do return true
+		if dy == 0 do return info.delta_x == 0 // a sideways swipe is the terminal's
 		if !v.rail.stepped {
 			v.rail.acc += dy
 			if abs(v.rail.acc) * max(app.dpi, 1) >= font.cell_h { // a row's travel
@@ -415,9 +460,9 @@ prompt_rail_scroll :: proc(v: ^Term_View, e: ^sapp.Event, info: Native_Scroll_In
 				v.rail.stepped = true
 			}
 		}
-		if info.phase & (NATIVE_SCROLL_PHASE_ENDED | NATIVE_SCROLL_PHASE_CANCELLED) != 0 do v.rail.acc, v.rail.stepped = 0, false
 		return true
 	}
+	if dy == 0 do return false // sideways
 	if (v.rail.acc > 0 && dy < 0) || (v.rail.acc < 0 && dy > 0) do v.rail.acc = 0
 	v.rail.acc += dy
 	if abs(v.rail.acc) >= 1 { // a notch: one prompt, however far the wheel says it went

@@ -2196,7 +2196,7 @@ as it does anywhere else.
   on the grid. **Esc** or **×** closes the bar and returns focus to the terminal.
 - **Jump between prompts**: press **⇧⌘↑** (**Previous prompt**) or **⇧⌘↓** (**Next prompt**) to
   jump between shell prompts marked with OSC 133 semantic prompt integration. In an agent tab
-  (pi, Claude Code, Codex, Copilot) they step between the prompts you sent there
+  with prompt dots (see below) they step between the prompts you sent there
   instead, the ones the [prompt rail](#prompt-rail) shows: each lands near the top of the
   terminal, and **⇧⌘↓** past the last one goes back to the live end.
 - <a id="prompt-rail"></a>**Prompt rail**: in an agent tab with two or more prompts, a small
@@ -2207,10 +2207,13 @@ as it does anywhere else.
   to scroll that prompt near the top (its line flashes faintly); the **wheel** over the rail
   steps one prompt per notch (a trackpad swipe: one prompt). With ⇧, ⌘, ⌥ or ⌃ held, or while
   the program uses the mouse, the pointer and wheel go to the terminal as usual. A dot comes from
-  the agent's own report that it took a prompt: Claude Code, Codex and Copilot (their hooks) and
-  pi (its bridge); Antigravity reports none, so its tabs have no rail. Typing alone, a Return on
-  one of its dialogs or menus, a code or key at a login, an empty prompt or a slash command
-  (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,
+  the agent's own report that it took a prompt (pi's bridge; Claude Code's, Codex's and Copilot's
+  hooks), and only while the agent draws inline, in the terminal's own scrollback. pi and Claude
+  Code do; Codex and Copilot run full screen by default (the alternate screen: they scroll their
+  own transcript, there is no scrollback to jump through), so their prompts get no dot. Codex
+  started with `--no-alt-screen` (Extra flags) runs inline and gets them. Antigravity reports no
+  prompts: no rail. Typing alone, a Return on one of its dialogs or menus, a code or key at a
+  login, an empty prompt or a slash command (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,
   with secrets replaced by `<redacted>`. The dot sits on the line where the agent showed your
   prompt (else where the cursor was when it took it). A hollow dot is a prompt that scrolled out
   of the terminal's history; clicking it does nothing. When the agent clears the screen and

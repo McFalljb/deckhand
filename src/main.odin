@@ -764,6 +764,7 @@ event :: proc(e: ^sapp.Event) {
 	// the press's pane lets go (pane_geometry.odin); leaving the window keeps it (the release may come back)
 	defer if e.type == .MOUSE_UP || e.type == .UNFOCUSED do pane_release()
 	if e.type == .UNFOCUSED || e.type == .MOUSE_LEAVE do prompt_rails_reset() // no hover or press left on a prompt rail
+	if e.type == .MOUSE_MOVE do prompt_rails_pointer(e.mouse_x, e.mouse_y) // a prompt rail's hover lets go where the pointer left it
 	if e.type == .KEY_DOWN && e.key_code == .U && e.modifiers == sapp.MODIFIER_SUPER | sapp.MODIFIER_ALT {
 		if !e.key_repeat do inspect_toggle()
 		return

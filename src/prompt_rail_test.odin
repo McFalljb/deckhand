@@ -426,9 +426,10 @@ prompt_rail_press_released :: proc(t: ^testing.T) {
 	testing.expect(t, prompt_rail_event(v, &u) && v.rail.press == -1, "the left one is")
 }
 
-// An idle window draws nothing for the rail. The pointer rests near the edge after one move: the
-// rail asks for exactly one frame (when its awake time ends, for the fade back) over 5 s of 60 Hz
-// frames, under Reduce motion too (no fade frames there). The resource counter: frames asked for.
+// At rest a rail asks for no frames: a pointer move near the edge wakes it (its fade in asks for
+// frames while it moves), RAIL_AWAKE_FOR later one frame starts the fade back, which asks for
+// frames until it is at rest; then none for the rest of 5 s. Leaving the window while awake
+// starts the fade back at once. With motion on and under Reduce motion (no fades: one frame).
 @(test)
 prompt_rail_idle_asks_no_frames :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -437,26 +438,118 @@ prompt_rail_idle_asks_no_frames :: proc(t: ^testing.T) {
 	dpi, rm := app.dpi, state.settings.reduce_motion
 	defer {app.dpi = dpi; state.settings.reduce_motion = rm}
 	app.dpi = 1
-	state.settings.reduce_motion = true
 	v, _, _, _, _ := pr_rail(t, &p)
 	pointer := app.pointer
 	defer app.pointer = pointer
-	mv := pr_ev(.MOUSE_MOVE, v.x + v.w - 30, v.y + 10) // near the edge, on no dot
-	app.pointer = {mv.mouse_x, mv.mouse_y}
-	prompt_rail_event(v, &mv)
-	testing.expect(t, v.rail.sleep != {}, "the move woke it")
-	now := time.tick_now()
-	asked, awake_frames := 0, 0
-	for _ in 0 ..< 300 {
-		now = time.tick_add(now, 16 * time.Millisecond)
-		ui_frame_requests_reset()
-		due := prompt_rails_tick(now)
-		alpha := prompt_rail_update(v, now) // what a draw reads, the pointer still near the edge
-		if alpha > RAIL_REST_ALPHA do awake_frames += 1
-		if due || ui_wants_frame() do asked += 1
+	FRAME :: 16 * time.Millisecond
+	most := int((DUR_HOVER + DUR_SWITCH) / FRAME) + 4 // the fades' frames, and the one at the awake period's end
+	for reduce in ([]bool{true, false}) {
+		for leave in ([]bool{false, true}) {
+			state.settings.reduce_motion = reduce
+			now := time.tick_now()
+			mv := pr_ev(.MOUSE_MOVE, v.x + v.w - 30, v.y + 10) // near the edge, on no dot
+			app.pointer = {mv.mouse_x, mv.mouse_y}
+			v.rail.awake, v.rail.sleep = {}, {}
+			prompt_rail_event(v, &mv)
+			testing.expect(t, v.rail.sleep != {}, "the move woke it")
+			asked, awake_frames, late, unasked := 0, 0, 0, 0
+			alpha: f32
+			for f in 0 ..< 300 {
+				now = time.tick_add(now, FRAME)
+				ui_frame_requests_reset()
+				app.redraw = false
+				if leave && f == 20 do prompt_rails_reset() // the pointer left the window, the rail lit
+				due := prompt_rails_tick(now)
+				alpha = prompt_rail_update(v, now) // what a draw reads
+				if alpha > RAIL_REST_ALPHA do awake_frames += 1
+				if due || app.redraw || ui_wants_frame() {
+					asked += 1
+					if f >= 200 do late += 1
+				} else if alpha > RAIL_REST_ALPHA && alpha < 1 do unasked += 1 // mid-fade, no next frame
+			}
+			what := fmt.tprintf("reduce motion %v, leave %v", reduce, leave)
+			testing.expectf(t, alpha == RAIL_REST_ALPHA && late == 0 && unasked == 0, "%s: at rest at the end (%v), no late frames (%d), none missing mid-fade (%d)", what, alpha, late, unasked)
+			testing.expectf(t, awake_frames > 0 && awake_frames < (leave ? 40 : 150), "%s: lit for %d frames, then at rest", what, awake_frames)
+			if reduce && !leave do testing.expectf(t, asked == 1, "%s: frames asked for: %d (one: the fade back)", what, asked)
+			else do testing.expectf(t, asked >= 1 && asked <= most, "%s: frames asked for: %d (1..%d)", what, asked, most)
+		}
 	}
-	testing.expectf(t, asked == 1, "frames asked for over 5 s at rest: %d (one: the fade back)", asked)
-	testing.expectf(t, awake_frames > 0 && awake_frames < 300, "awake for a while (%d frames), then at rest", awake_frames)
+}
+
+// The dot under the pointer is the nearest one within half the gap, whatever the gap (many marks
+// close together): a sweep down the rail against that definition.
+@(test)
+prompt_rail_hit_nearest :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	dpi := app.dpi
+	defer app.dpi = dpi
+	app.dpi = 1
+	v, _, cx, _, _ := pr_rail(t, &p)
+	keep := v.prompts
+	defer v.prompts = keep
+	checked, wrong := 0, 0
+	for n in ([]int{2, 3, 7, 40, 120}) {
+		fake := make([dynamic]View_Prompt, n, context.temp_allocator)
+		v.prompts = fake
+		for h in ([]f32{120, 200, 400, 900}) {
+			v.h = h
+			_, y0, gap := rail_geom(v)
+			half := max(gap / 2, f32(RAIL_DOT_HOVER) / 2)
+			for y := v.y; y < v.y + v.h; y += 0.25 {
+				want := -1
+				best := max(f32)
+				for i in 0 ..< n do if d := abs(y - (y0 + f32(i) * gap)); d < best {
+					best, want = d, i
+				}
+				if best > half do want = -1
+				got := rail_hit(v, cx, y)
+				checked += 1
+				// a point halfway between two dots may go either way
+				if got != want && !(want >= 0 && got >= 0 && abs(abs(y - (y0 + f32(got) * gap)) - best) < 0.01) {
+					if wrong < 5 do testing.expectf(t, false, "%d marks, %v pt: y %v hits %d, the nearest is %d (gap %v)", n, h, y, got, want, gap)
+					wrong += 1
+				}
+			}
+		}
+	}
+	testing.expectf(t, wrong == 0 && checked > 1000, "%d of %d points hit another dot", wrong, checked)
+}
+
+// A hovered dot lets go when the pointer moves anywhere off it (another pane, the sidebar's tree),
+// at the move, so the next layout draws no card; a draw is asked for.
+@(test)
+prompt_rail_hover_lets_go :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	dpi := app.dpi
+	defer app.dpi = dpi
+	app.dpi = 1
+	v, _, cx, y0, gap := pr_rail(t, &p)
+	mv := pr_ev(.MOUSE_MOVE, cx, y0 + gap)
+	prompt_rail_event(v, &mv)
+	testing.expect(t, v.rail.hover == 1 && prompt_rail_card_view([]^Term_View{v}) == v, "hovered: its card")
+	prompt_rails_pointer(cx, y0 + gap) // still on it
+	testing.expect(t, v.rail.hover == 1, "on the dot: kept")
+	app.redraw = false
+	prompt_rails_pointer(v.x + v.w + 200, y0) // into another pane, or the tree: no event reaches v
+	testing.expect(t, v.rail.hover == -1 && app.redraw && prompt_rail_card_view([]^Term_View{v}) == nil, "left: no card, a draw asked for")
+}
+
+// A draw resolves each mark's row from its tracked reference once.
+@(test)
+prompt_rail_rows_once_a_draw :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	v, _, _, _, _ := pr_rail(t, &p)
+	sb: gh.Scrollbar
+	gh.terminal_get(v.gt, .Scrollbar, &sb)
+	n0 := rail_rows_resolved
+	rows, cur := rail_rows(v, sb)
+	testing.expectf(t, rail_rows_resolved - n0 == len(v.prompts) && len(rows) == 3 && cur == 2, "%d resolved for %d marks (current %d)", rail_rows_resolved - n0, len(v.prompts), cur)
 }
 
 // A reattach's list comes while the snapshot's history is still decoding: applying it decodes
@@ -528,6 +621,16 @@ prompt_rail_wheel_steps :: proc(t: ^testing.T) {
 	g.momentum_phase = NATIVE_SCROLL_PHASE_CHANGED
 	for _ in 0 ..< 30 do testing.expect(t, prompt_rail_scroll(v, &e, g), "momentum: taken, no step")
 	testing.expectf(t, v.rail.jumps - j0 == 1, "one gesture, one prompt: %d", v.rail.jumps - j0)
+	// a gesture ending with a zero delta, the next one beginning with one: it steps again
+	g = Native_Scroll_Info{valid = true, precise = true, delta_y = 4, phase = NATIVE_SCROLL_PHASE_CHANGED}
+	j0 = v.rail.jumps
+	for _ in 0 ..< 5 do prompt_rail_scroll(v, &e, g)
+	prompt_rail_scroll(v, &e, {valid = true, precise = true, phase = NATIVE_SCROLL_PHASE_ENDED})
+	prompt_rail_scroll(v, &e, {valid = true, precise = true, phase = NATIVE_SCROLL_PHASE_MAY_BEGIN})
+	g.delta_y = -4 // back down
+	for _ in 0 ..< 5 do prompt_rail_scroll(v, &e, g)
+	prompt_rail_scroll(v, &e, {valid = true, precise = true, phase = NATIVE_SCROLL_PHASE_ENDED})
+	testing.expectf(t, v.rail.jumps - j0 == 2, "two gestures, zero-delta phases between: %d prompts", v.rail.jumps - j0)
 	// a wheel: one prompt per notch, even a fast one
 	j0 = v.rail.jumps
 	e.scroll_y = 3

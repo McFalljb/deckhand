@@ -8,7 +8,8 @@ package core
 //     prompt_title (commands.odin). Both emit prompt.submitted and call prompt_marks_submitted.
 //     Antigravity has no prompt hook: no marks. A dialog's Return, a menu pick, a login's code or
 //     a steering message the harness does not report as a prompt makes none; an empty title, a
-//     slash command ("/"), another machine's tab and a full-screen program's neither.
+//     slash command ("/"), another machine's tab and the alternate screen neither (Codex and
+//     Copilot run there by default: no scrollback to jump through; Codex --no-alt-screen is inline).
 //   - its text: prompt_preview(title) (redacted, one line, cut): the hover card's words. Its key
 //     (what its echo is looked for by) is the text's start before any redaction.
 //   - its anchor, once: a new mark is pending, on the cursor's row at the hook (a tracked
@@ -19,11 +20,15 @@ package core
 //   - then nothing per pump: libghostty moves the reference through scrolling, trims and reflow;
 //     a reference with no value (trimmed out of the scrollback) is gone: a hollow dot, kept.
 //   - clears, from the byte stream (prompt_bytes: ESC[2J, ESC[3J, ESC c): the marks are stale
-//     (the windows get only the gone ones) until the output has been quiet PROMPT_SCAN_DELAY (at
-//     most PROMPT_STALE_MAX after the clear); then one formatter pass over the last
+//     until the output has been quiet PROMPT_SCAN_DELAY; then one formatter pass over the last
 //     PROMPT_REANCHOR_ROWS rows re-anchors them oldest first, each on the first row after the mark
 //     before that starts with its key (a TUI's redraw prints the conversation again). A mark not
 //     found goes; if none is left live, the gone ones go too (a clear took the conversation).
+//     Meanwhile they stay shown: a mark whose row the clear erased (ESC[3J takes the scrollback)
+//     is put back on its last row counted from the top, where a redraw that prints the same
+//     conversation again puts its line (no text read). A TUI that clears and redraws on every
+//     frame while it streams (Ink) is never quiet: then a forced re-anchor runs PROMPT_STALE_MAX
+//     after the clear and at most every PROMPT_REANCHOR_GAP, and moves only the marks it finds.
 //
 // The marks live on the core's Term (not State: rows change as output scrolls); the tab's count
 // is Tab.prompt_marks (get_state). A window's copy gets them as `term.prompts` at an exact
@@ -46,6 +51,7 @@ PROMPT_PUMP_EVERY :: 100 * time.Millisecond
 PROMPT_SCAN_DELAY :: 300 * time.Millisecond // a clear's re-anchor waits for this much quiet
 PROMPT_STALE_MAX :: 2 * time.Second // and at most this long after the clear
 PROMPT_REANCHOR_ROWS :: 50_000 // the rows a re-anchor reads at most (the newest)
+PROMPT_REANCHOR_GAP :: 5 * time.Second // a forced re-anchor (the output never quiet) at most this often
 PROMPT_WRAP_MIN :: 8 // a wrapped row matches a key's start this long
 
 Prompt_Mark :: struct {
@@ -55,19 +61,26 @@ Prompt_Mark :: struct {
 	key:     string, // what its echo starts with, normalized (owned; "": not looked for)
 	pending: bool, // its echo not looked for to the end yet
 	settle:  time.Tick, // looked for until then
+	y:       int, // its row (screen, from the top) when last placed: where a clear's redraw puts it back
+	restore: bool, // a clear took the scrollback: back on y when the screen reaches it again
 }
 
 Prompt_Marks :: struct {
 	list:           [dynamic]Prompt_Mark, // oldest first; gone ones first of all
-	stale:          bool, // a clear came: live marks are not shown until the re-anchor
+	stale:          bool, // a clear came: the re-anchor is due
 	stale_at:       time.Tick, // the clear
-	quiet_due:      time.Tick, // the re-anchor runs then (output pushes it back, to stale_at + PROMPT_STALE_MAX)
-	esc:            [3]u8, // the last bytes of the previous write (a clear split across writes)
+	output_at:      time.Tick, // the last output while stale
+	quiet_due:      time.Tick, // the re-anchor runs then (output pushes it back, to the cap)
+	forced_at:      time.Tick, // the last forced re-anchor
+	esc:            [3]u8, // an unfinished sequence the last write ended in (a clear split across writes)
 	esc_n:          int,
 	seen_offset:    u64, // the terminal's offset at the last anchor search
 	pumped:         time.Tick,
 	dirty:          bool, // changed since the windows were sent the list
 	formatted_rows: int, // rows read as text (resource counter)
+	normalized:     int, // rows normalized for matching (resource counter)
+	restored:       int, // marks put back on their row after a clear (tests)
+	fallbacks:      int, // marks left on the hook's row, no echo found (tests)
 	anchored:       int, // marks found on their echo (tests)
 	reanchors:      int, // re-anchor passes (tests)
 	dropped:        int, // marks a re-anchor did not find (tests)
@@ -243,9 +256,10 @@ prompt_marks_submitted :: proc(tab_id: u64, title: string, at: time.Time) {
 		text    = strings.clone(cut_utf8(text, PROMPT_TEXT_MAX)),
 		key     = strings.clone(prompt_key(text)),
 		pending = true,
-		settle  = time.tick_add(time.tick_now(), PROMPT_SETTLE),
+		settle  = time.tick_add(prompt_clock(), PROMPT_SETTLE),
+		y       = gt_total_rows(t.gt) - int(rows) + int(cy),
 	}
-	if !prompt_mark_move(t.gt, &m, gt_total_rows(t.gt) - int(rows) + int(cy)) {
+	if !prompt_mark_move(t.gt, &m, m.y) {
 		prompt_mark_free(&m)
 		return
 	}
@@ -259,53 +273,80 @@ prompt_marks_submitted :: proc(tab_id: u64, title: string, at: time.Time) {
 }
 
 // Bytes on their way into t's terminal (term_vt_write): a clear (ESC[2J, ESC[3J, ESC c, also
-// split across writes) makes the marks stale; any output pushes the re-anchor back.
+// split across writes) makes the marks stale; output while stale pushes the re-anchor back, to
+// PROMPT_STALE_MAX after the clear or PROMPT_REANCHOR_GAP after the last forced one.
 prompt_bytes :: proc(p: ^Prompt_Marks, bytes: []u8) {
-	if len(p.list) == 0 && !p.stale do return
-	clear_seen := false
-	// the carried tail and this write's head: a sequence split between them
-	if p.esc_n > 0 {
-		buf: [6]u8
-		n := copy(buf[:], p.esc[:p.esc_n])
-		n += copy(buf[n:], bytes[:min(len(bytes), 3)])
-		clear_seen = prompt_has_clear(buf[:n])
+	if len(bytes) == 0 do return
+	kind := 0
+	if len(p.list) > 0 || p.stale {
+		if p.esc_n > 0 { // the sequence the last write left unfinished, finished here?
+			buf: [6]u8
+			n := copy(buf[:], p.esc[:p.esc_n])
+			n += copy(buf[n:], bytes[:min(len(bytes), 3)])
+			kind = prompt_clear_kind(buf[:n])
+		}
+		kind = max(kind, prompt_clear_kind(bytes))
 	}
-	if !clear_seen do clear_seen = prompt_has_clear(bytes)
-	k := min(len(bytes), 3)
-	if k < 3 && p.esc_n > 0 { // a short write: keep what came before it too
-		keep: [6]u8
-		n := copy(keep[:], p.esc[:p.esc_n])
-		n += copy(keep[n:], bytes)
-		p.esc_n = min(n, 3)
-		copy(p.esc[:], keep[n - p.esc_n:n])
+	prompt_carry(p, bytes) // also with no marks: a stale tail would make a clear up later
+	clear_seen := kind > 0
+	if kind == 2 do for &m in p.list do if m.ref != nil do m.restore = true // its row went with the scrollback
+	if !clear_seen && !p.stale do return
+	now := prompt_clock()
+	if clear_seen && !p.stale do p.stale_at = now
+	p.stale = true // no list sent: the windows keep the marks where they are
+	p.output_at = now
+	cap_ := time.tick_add(p.stale_at, PROMPT_STALE_MAX)
+	if p.forced_at != {} do if again := time.tick_add(p.forced_at, PROMPT_REANCHOR_GAP); time.tick_diff(cap_, again) > 0 do cap_ = again
+	due := time.tick_add(now, PROMPT_SCAN_DELAY)
+	p.quiet_due = time.tick_diff(cap_, due) > 0 ? cap_ : due
+}
+
+// What this write leaves unfinished: the bytes from its last ESC when they start a clear
+// (ESC, ESC [, ESC [ 2, ESC [ 3), else nothing (a finished ESC c is never carried).
+@(private = "file")
+prompt_carry :: proc(p: ^Prompt_Marks, bytes: []u8) {
+	buf: [6]u8
+	tail: []u8
+	if len(bytes) >= 3 {
+		tail = bytes[len(bytes) - 3:]
 	} else {
-		p.esc_n = k
-		copy(p.esc[:], bytes[len(bytes) - k:])
+		n := copy(buf[:], p.esc[:p.esc_n])
+		n += copy(buf[n:], bytes)
+		tail = buf[max(0, n - 3):n]
 	}
-	now := time.tick_now()
-	if clear_seen {
-		if !p.stale do p.stale_at = now
-		p.stale = true
-		p.dirty = true
-	}
-	if p.stale {
-		due := time.tick_add(now, PROMPT_SCAN_DELAY)
-		cap_ := time.tick_add(p.stale_at, PROMPT_STALE_MAX)
-		p.quiet_due = time.tick_diff(cap_, due) > 0 ? cap_ : due
+	p.esc_n = 0
+	i := strings.last_index_byte(string(tail), 0x1b)
+	if i < 0 do return
+	switch string(tail[i:]) {
+	case "\x1b", "\x1b[", "\x1b[2", "\x1b[3":
+		p.esc_n = copy(p.esc[:], tail[i:])
 	}
 }
 
+// The clears in b: 0 none, 1 the screen (ESC[2J), 2 the scrollback too (ESC[3J, ESC c).
 @(private = "file")
-prompt_has_clear :: proc(b: []u8) -> bool {
+prompt_clear_kind :: proc(b: []u8) -> int {
+	kind := 0
 	for i := 0; i < len(b); {
 		j := strings.index_byte(string(b[i:]), 0x1b)
-		if j < 0 do return false
+		if j < 0 do break
 		r := string(b[i + j:])
-		if strings.has_prefix(r, "\x1b[2J") || strings.has_prefix(r, "\x1b[3J") || strings.has_prefix(r, "\x1bc") do return true
+		if strings.has_prefix(r, "\x1b[3J") || strings.has_prefix(r, "\x1bc") do return 2
+		if strings.has_prefix(r, "\x1b[2J") do kind = 1
 		i += j + 1
 	}
-	return false
+	return kind
 }
+
+// A row normalized for matching, counted (the resource counter).
+@(private = "file")
+prompt_norm_row :: proc(p: ^Prompt_Marks, row: string) -> string {
+	p.normalized += 1
+	return prompt_norm(row)
+}
+
+// The clock the marks go by (tests set their own).
+prompt_clock: proc "contextless" () -> time.Tick = time.tick_now
 
 // ---- each tick ----
 
@@ -313,7 +354,7 @@ prompt_has_clear :: proc(b: []u8) -> bool {
 // (term_stream_prompts) and the tab its count. pump_all, every tick (the work at most every
 // PROMPT_PUMP_EVERY).
 prompt_pump :: proc(tab_id: u64, t: ^Term) {
-	now := time.tick_now()
+	now := prompt_clock()
 	p := &t.prompts
 	if p.pumped != {} && time.tick_diff(p.pumped, now) < PROMPT_PUMP_EVERY && !p.dirty do return
 	p.pumped = now
@@ -332,7 +373,8 @@ prompt_pump :: proc(tab_id: u64, t: ^Term) {
 // The pump's work on p over gt at the terminal's byte offset (unit-tested).
 prompt_marks_step :: proc(p: ^Prompt_Marks, gt: gh.Terminal, offset: u64, now: time.Tick) {
 	if p.stale {
-		if time.tick_diff(p.quiet_due, now) >= 0 do prompt_reanchor(p, gt)
+		prompt_restore(p, gt)
+		if time.tick_diff(p.quiet_due, now) >= 0 do prompt_reanchor(p, gt, now)
 		return
 	}
 	// gone: trimmed out of the scrollback (a reference without a value); a pending one's row too
@@ -340,12 +382,13 @@ prompt_marks_step :: proc(p: ^Prompt_Marks, gt: gh.Terminal, offset: u64, now: t
 		if _, ok := prompt_mark_row(&m); !ok {
 			gh.tracked_grid_ref_free(m.ref)
 			m.ref = nil
-			if m.pending do m.pending = false
+			m.pending = false
 			p.dirty = true
 		}
 	}
 	prompt_marks_sort_gone(p)
-	// new marks: their echo in the active area, while the terminal takes output
+	// new marks: their echo in the active area, while the terminal takes output; each between
+	// the mark before and the next placed one
 	pending := false
 	for m in p.list do if m.pending do pending = true
 	if !pending do return
@@ -357,12 +400,22 @@ prompt_marks_step :: proc(p: ^Prompt_Marks, gt: gh.Terminal, offset: u64, now: t
 	top := max(0, total - int(rows))
 	lines: []string
 	read := false
-	for &m, i in p.list {
-		if !m.pending do continue
-		prev := -1 // below the mark before
+	for i := 0; i < len(p.list); {
+		m := &p.list[i]
+		if !m.pending {
+			i += 1
+			continue
+		}
+		prev, next := -1, max(int)
 		for j := i - 1; j >= 0; j -= 1 do if y, ok := prompt_mark_row(&p.list[j]); ok {
 			prev = y
 			break
+		}
+		for j in i + 1 ..< len(p.list) do if !p.list[j].pending {
+			if y, ok := prompt_mark_row(&p.list[j]); ok {
+				next = y
+				break
+			}
 		}
 		if look && m.key != "" {
 			if !read {
@@ -372,9 +425,9 @@ prompt_marks_step :: proc(p: ^Prompt_Marks, gt: gh.Terminal, offset: u64, now: t
 			}
 			for line, k in lines {
 				y := top + k
-				if y <= prev || !prompt_row_starts(prompt_norm(line), m.key) do continue
-				if prompt_mark_move(gt, &m, y) {
-					m.pending = false
+				if y <= prev || y >= next || !prompt_row_starts(prompt_norm_row(p, line), m.key) do continue
+				if prompt_mark_move(gt, m, y) {
+					m.pending, m.y = false, y
 					p.anchored += 1
 					p.dirty = true
 				}
@@ -383,34 +436,60 @@ prompt_marks_step :: proc(p: ^Prompt_Marks, gt: gh.Terminal, offset: u64, now: t
 		}
 		if m.pending && time.tick_diff(m.settle, now) >= 0 { // not found: the hook's row it stays on
 			m.pending = false
-			p.dirty = true // shown now
-			if y, ok := prompt_mark_row(&m); !ok || y <= prev { // out of order: no place for it
-				prompt_mark_free(&m)
+			p.dirty = true
+			if y, ok := prompt_mark_row(m); !ok || y <= prev { // out of order: no place for it (a later mark is never placed above its hook's row)
+				prompt_mark_free(m)
 				ordered_remove(&p.list, i)
 				p.dropped += 1
-				p.dirty = true
-				return // the list changed under the loop: the next pump goes on
+				continue
 			}
+			p.fallbacks += 1
+		}
+		i += 1
+	}
+}
+
+// While stale: a live mark whose rows a clear took with the scrollback goes back on its row
+// counted from the top (a redraw of the same conversation prints its line there), once the
+// screen reaches it again. No text read: the re-anchor checks it.
+@(private = "file")
+prompt_restore :: proc(p: ^Prompt_Marks, gt: gh.Terminal) {
+	total := -1
+	for &m in p.list do if m.restore && m.ref != nil {
+		if total < 0 do total = gt_total_rows(gt)
+		if m.y < total && prompt_mark_move(gt, &m, m.y) {
+			m.restore = false
+			p.restored += 1
+			p.dirty = true
 		}
 	}
 }
 
-// After a clear, once quiet: one formatter pass over the newest PROMPT_REANCHOR_ROWS rows; live
-// marks oldest first, each on the first row after the mark before that starts with its key. Not
-// found: it goes. None live left: the gone ones go too.
+// After a clear: one formatter pass over the newest PROMPT_REANCHOR_ROWS rows, each normalized
+// once; live marks oldest first, each on the first row after the mark before that starts with its
+// key. Quiet (no output for PROMPT_SCAN_DELAY): a mark not found goes, and when none is left live
+// the gone ones go too. Forced (the output goes on): only the ones found move; it stays stale
+// until all are found or the output is quiet.
 @(private = "file")
-prompt_reanchor :: proc(p: ^Prompt_Marks, gt: gh.Terminal) {
-	p.stale, p.stale_at, p.quiet_due = false, {}, {}
+prompt_reanchor :: proc(p: ^Prompt_Marks, gt: gh.Terminal, now: time.Tick) {
+	forced := time.tick_diff(p.output_at, now) < PROMPT_SCAN_DELAY
 	p.reanchors += 1
 	p.dirty = true
+	p.stale = false
 	screen: gh.Terminal_Screen
 	gh.terminal_get(gt, .Active_Screen, &screen)
-	if screen == .Alternate do return // a full-screen program cleared its own screen: ours stands
+	if screen == .Alternate { // a full-screen program cleared its own screen: ours stands
+		for &m in p.list do m.restore = false
+		return
+	}
 	total := gt_total_rows(gt)
 	lo := max(0, total - PROMPT_REANCHOR_ROWS)
 	lines := gt_rows_text(gt, lo, total - 1)
 	p.formatted_rows += len(lines)
+	norm := make([]string, len(lines), context.temp_allocator)
+	for l, k in lines do norm[k] = prompt_norm_row(p, l)
 	start := 0 // the line after the mark before
+	missed := false
 	for i := 0; i < len(p.list); {
 		m := &p.list[i]
 		if m.ref == nil {
@@ -418,19 +497,32 @@ prompt_reanchor :: proc(p: ^Prompt_Marks, gt: gh.Terminal) {
 			continue
 		}
 		found := -1
-		if m.key != "" do for k in start ..< len(lines) do if prompt_row_starts(prompt_norm(lines[k]), m.key) {
+		if m.key != "" do for k in start ..< len(norm) do if prompt_row_starts(norm[k], m.key) {
 			found = k
 			break
 		}
 		if found >= 0 && prompt_mark_move(gt, m, lo + found) {
-			m.pending = false
+			m.pending, m.y, m.restore = false, lo + found, false
 			start = found + 1
+			i += 1
+			continue
+		}
+		if forced {
+			missed = true
 			i += 1
 			continue
 		}
 		prompt_mark_free(m)
 		ordered_remove(&p.list, i)
 		p.dropped += 1
+	}
+	if forced {
+		p.forced_at = now
+		if missed { // the rest when the output is quiet, or at the next forced one
+			p.stale = true
+			p.quiet_due = time.tick_add(p.output_at, PROMPT_SCAN_DELAY)
+		}
+		return
 	}
 	live := false
 	for m in p.list do if m.ref != nil do live = true
@@ -455,14 +547,14 @@ prompt_marks_sort_gone :: proc(p: ^Prompt_Marks) {
 }
 
 // The marks as rows from the bottom of gt's screen (temp): what a window's copy is sent. Pending
-// marks are not shown yet; while stale (a clear, not re-anchored) only the gone ones are.
+// marks are not shown yet.
 prompt_rows :: proc(p: ^Prompt_Marks, gt: gh.Terminal) -> []Prompt_Row {
 	out := make([dynamic]Prompt_Row, 0, len(p.list), context.temp_allocator)
 	total := gt_total_rows(gt)
 	for &m in p.list {
 		r := Prompt_Row{from_bottom = -1, at = m.at, text = m.text}
 		if m.ref != nil {
-			if m.pending || p.stale do continue
+			if m.pending do continue
 			if y, ok := prompt_mark_row(&m); ok do r.from_bottom = i64(total - 1 - y) // else trimmed since the last pump: gone
 		}
 		append(&out, r)

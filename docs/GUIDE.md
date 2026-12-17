@@ -2849,15 +2849,19 @@ updates. On a phone, the list and the details are separate pages; tap **‹ Harn
 - **Tools.** Compare counts globally and in the current project. **Open in Tool library**
   filters by harness. **Clear filters** also clears that selection. Plugins and MCP servers
   listed by a harness aren’t connection tests.
-  **Setup templates** manage tool choices. **Project settings → Instructions & tools** has
+  **Setup templates** manage tool choices. Each setup first says how this project follows
+  it: **Live** (its later edits apply; **Synced** or **Sync pending**) or **Pinned** (one
+  revision), then what each choice would do here. **Apply · Live**, **Apply · Pinned**,
+  **Sync … Live projects** and **Unlink project** sit together below that. **Project settings → Instructions & tools** has
   the same files and switches as Project tools.
 - **Install & updates.** Review the command before **Copy command**, **Install** or **Update**.
   Setup opens to show a running install. **Check again** refreshes the checklist. **More** also
   opens the **Setup checklist…**, **Reload all pi tabs**, **Restart all Claude Code tabs…** or
   **Restart all Codex tabs…**, depending on the harness. **Install rules** lists minimum versions
-  and commands proposed by you or a mod. Review them before **Approve** or **Reject**.
-  **Use as template…** makes a separate proposal, like **New overlay…**. **Save as new overlay**
-  does not approve the original.
+  and commands proposed by you or a mod, waiting ones first. Review the submitted values
+  before **Approve** or **Reject**. **Use as template…** makes a separate proposal, like **New
+  overlay…**: the original stays above the copy, and **Approve** and **Reject** return when you
+  save or cancel it. **Save as new overlay** does not approve the original.
 
 A paired browser shows sources and option counts, not private values or paths. Mac-only
 controls name the host. **Rename**, **Remove…**, reload and restart remain available.
@@ -3163,8 +3167,10 @@ second line tells you where each one applies. Search by name, file or project, o
   **Edit** changes `SKILL.md`. Its front matter holds the description, `scope_harnesses`,
   `scope_projects`, `scope_models` and protection settings. **Protect from agent edits**
   locks it. If a limit can’t be read, choose both axes again before saving.
-- **More** includes **Activate** for a draft, **Archive…**, **Remove…**, **Verify** and
-  **Trust changed files…**. **Verify** (`skill_verify`) previews checks. Review the commands
+- **More** shows each concern on its own row: whether harnesses use the skill (**Activate**
+  for a draft, **Archive…**), **Checks** (**Verify**, **Trust changed files…**) and **Remove…**.
+  A skill found in harness files has **Copy into Deckhand…** and **Remove…** rows instead.
+  **Verify** (`skill_verify`) previews checks. Review the commands
   before **Run checks**: the temporary checkout is **not a sandbox**. Checks run as you and
   can access your home folder and network.
 - **Filter → Found in harness files → Copy into Deckhand…** previews a copy (`skill_adopt`).
@@ -3173,7 +3179,7 @@ second line tells you where each one applies. Search by name, file or project, o
   **Archive original and clean up symlinks** is off by default. Read-only and symlinked
   sources stay in place. To copy several, use the library’s **… → Copy all found skills…**,
   review the list, then **Copy listed skills** (`skills_adopt_all`). **Trust changed files…**
-  in the same menu trusts changed sibling files for all non-archived skills after confirmation
+  on the next row of the same menu trusts changed sibling files for all non-archived skills after confirmation
   (`skills_trust_all`).
 - **Filter → Archived or removed** lists archived skills and backups made by **Remove…**
   (`skill_remove`). **Restore** brings back an archived skill (`skill_write`, `unarchive`)
@@ -3392,7 +3398,8 @@ have.
 **Last use: Not reported** means no reliable date was supplied for a grant.
 Choose **Pause access**, **Resume access**, **Narrow…** or **Revoke access** under a grant (`grant_pause`, `grant_narrow`, `grant_revoke`);
 revoking stops further edits at once, survives a restart and undoes nothing by itself. If you undo
-too many of one agent's changes, only that access is suspended, never your other mods.
+too many of one agent's changes, only that access is suspended, never your other mods: the
+grant says so, and its **Resume access** sits with its other actions under it.
 
 **Disable** stops the mod even if Undo history is full. When disabling one or all mods,
 Deckhand warns if it couldn't record every stop, save overlay removals, or keep the mods

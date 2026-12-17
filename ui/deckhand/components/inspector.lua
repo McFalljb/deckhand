@@ -69,6 +69,12 @@ local function tokens(s)
 	n = tonumber(n)
 	return n and n * (unit == "k" and 1e3 or unit == "M" and 1e6 or 1)
 end
+-- A token count as the chips write it: 950, 12k, 1.2M.
+local function count(n)
+	if n >= 1e6 then return (string.format("%.1f", n / 1e6):gsub("%.0$", "")) .. "M" end
+	if n >= 1e3 then return string.format("%d", math.floor(n / 1e3 + 0.5)) .. "k" end
+	return tostring(math.floor(n))
+end
 local THINKING = {off = true, minimal = true, low = true, medium = true, high = true, xhigh = true, max = true}
 
 -- What a Crew card's chips say. A panel sends its chips as labels in its own order (pi: model,
@@ -94,8 +100,18 @@ local function crew_facts(r)
 		elseif i == 1 then f.model = c
 		else f.other[#f.other + 1] = c end
 	end
+	-- A row's details (docs/PROTOCOL.md §5) say it exactly where its chips don't: Claude Code
+	-- sends its context and thinking only there.
+	if not f.used and (r.context_tokens or 0) > 0 then
+		f.used = count(r.context_tokens)
+		if (r.context_limit or 0) > 0 then f.limit, f.ratio = count(r.context_limit), math.min(1, r.context_tokens / r.context_limit) end
+	end
+	if not f.thinking and (r.thinking or "") ~= "" then f.thinking = r.thinking end
 	return f
 end
+
+-- "on" from Claude Code (it reports thinking, not a level).
+local function thinking_text(t) return t:lower() == "on" and "thinking" or t .. " thinking" end
 
 -- Context fill: amber from 80%, red from 95% (the Usage meters' thresholds).
 local function fill_color(ratio, calm)
@@ -193,9 +209,9 @@ local function crew_card(e, st, p)
 	local state, status = crew_state(r)
 	local menu_open = st.crew_menu == e.rk
 	local acts = row_actions(a, e.panel, r, e.rk, st, p, true, e.parent_stop, "menu")
-	local meta, parts = {}, {f.model, f.thinking and f.thinking .. " thinking", f.steps, f.nested and f.nested .. " nested", f.tools,
-		f.todos and "todos " .. f.todos, f.used and not f.ratio and f.used .. " tokens"}
-	for i = 1, 7 do if parts[i] then meta[#meta + 1] = parts[i] end end
+	local meta, parts = {}, {f.model, f.thinking and thinking_text(f.thinking), f.steps, f.nested and f.nested .. " nested", f.tools,
+		f.todos and "todos " .. f.todos, f.used and not f.ratio and f.used .. " tokens", r.cost}
+	for i = 1, 8 do if parts[i] and parts[i] ~= "" then meta[#meta + 1] = parts[i] end end
 	local pct = f.ratio and math.max(1, math.floor(f.ratio * 100 + 0.5))
 	-- A long status ("Waiting on supervisor") keeps its own line: the model and thinking go below.
 	local meta_text = ui.text{key = "meta", table.concat(meta, " · "), size = "caption", fg = "text_secondary", w = "grow", elide = "end"}
@@ -387,20 +403,48 @@ local function details_dialog(p, st, details, compact)
 		if value and value ~= "" then facts[#facts + 1] = k.key_value{key = key, label = label, value = value} end
 	end
 	local function heading(key, label) return ui.text{key = key, label, size = "caption", weight = "medium", fg = "text_secondary"} end
+	-- The whole text, wrapped, never cut: the dialog's body scrolls when it is long.
+	local function block(key, label, text, code)
+		if (text or "") == "" then return false end
+		return ui.column{key = key, w = "grow", gap = 4, heading("label", label),
+			ui.column{key = "box", w = "grow", bg = code and "bg_field" or nil, radius = code and "radius.md" or nil, pad = code and {8, 10} or nil,
+				ui.text{key = "text", text, code = code, wrap = true, size = code and "caption" or nil}}}
+	end
+	-- Its default action (panel.action "default": pi's output log or transcript), unless one of
+	-- its own actions already opens it.
+	local function open_output(acts, r, label)
+		if not r.clickable then return end
+		for _, x in ipairs(r.actions or {}) do if x.id == "open" then return end end
+		local run = p.panel_actions and deck.act("panel.action", {tab_id = e.a.tab, panel = e.panel.id, row = r.id, action = "default"}) or nil
+		table.insert(acts, 1, k.button{key = "act:default", label = label, intent = "secondary", disabled = not run,
+			on_press = run and ui.intent("crew_action", {act = run}) or nil})
+	end
+	local function tokens_text(r)
+		local t = {}
+		if (r.tokens_in or 0) > 0 then t[#t + 1] = count(r.tokens_in) .. " in" end
+		if (r.tokens_out or 0) > 0 then t[#t + 1] = count(r.tokens_out) .. " out" end
+		if (r.tokens_cache or 0) > 0 then t[#t + 1] = count(r.tokens_cache) .. " cached" end
+		return table.concat(t, " · ")
+	end
 	if e.lines then
-		local f = shell_facts(e)
-		local acts, replies = row_actions(e.a, e.panel, e.r, e.rk, st, p, false, false, "dialog")
+		local f, r = shell_facts(e), e.r
+		local acts, replies = row_actions(e.a, e.panel, r, e.rk, st, p, false, false, "dialog")
+		open_output(acts, r, "Open output")
 		fact("status", "Status", f.status)
 		fact("runtime", "Running for", f.runtime)
 		fact("watch", "Output", f.watch and f.watch:gsub("^%l", string.upper))
+		fact("exit", "Exit code", r.exit_code and tostring(r.exit_code))
+		fact("started", "Started", r.started_at)
+		fact("cwd", "Folder", r.cwd)
 		fact("kind", "Tool", f.kind)
 		fact("id", "Shell", f.id)
 		for i, note in ipairs(f.notes) do fact("note:" .. i, "Note", note) end
 		acts[#acts + 1] = done
 		return k.dialog{key = "shell_dialog", label = "Background shell", w = w, on_toggle = close, gap = 12,
 			ui.column{key = "command_box", w = "grow", bg = "bg_field", radius = "radius.md", pad = {8, 10},
-				ui.text{key = "command", f.command, code = true, wrap = true}},
+				ui.text{key = "command", (r.task or "") ~= "" and r.task or f.command, code = true, wrap = true}},
 			#facts > 0 and ui.column{key = "facts", w = "grow", gap = 8, table.unpack(facts)} or false,
+			block("output", "Latest output", r.output, true),
 			#replies > 0 and ui.column{key = "reply", w = "grow", gap = 4, table.unpack(replies)} or false,
 			footer = k.toolbar{key = "actions", label = "Shell actions", wrap = false, table.unpack(acts)}}
 	end
@@ -408,10 +452,15 @@ local function details_dialog(p, st, details, compact)
 	local label, f = crew_label(r), crew_facts(r)
 	local state, status = crew_state(r)
 	local acts = row_actions(a, e.panel, r, e.rk, st, p, true, e.parent_stop, "dialog")
+	if #e.steps == 0 then open_output(acts, r, "Open output") end -- a run's own row: its default folds it
 	acts[#acts + 1] = done
 	fact("model", "Model", f.model)
-	fact("thinking", "Thinking", f.thinking)
+	fact("thinking", "Thinking", f.thinking and (f.thinking:lower() == "on" and "On" or f.thinking))
 	if f.used then fact("context", "Context", f.limit and (f.used .. " of " .. f.limit .. " tokens · " .. math.floor(f.ratio * 100 + 0.5) .. "%") or (f.used .. " tokens")) end
+	fact("tokens", "Tokens", tokens_text(r))
+	fact("cost", "Cost", r.cost)
+	fact("skills", "Skills", r.skills and table.concat(r.skills, ", "))
+	fact("started", "Started", r.started_at)
 	fact("tool", "Current tool", f.tool)
 	fact("tools", "Tool calls", f.tools)
 	if #e.notes == 0 then fact("todo_count", "Todos", f.todos) end
@@ -439,12 +488,12 @@ local function details_dialog(p, st, details, compact)
 			status ~= "" and k.status{key = "badge", state = state, label = status} or false,
 			ui.spacer{key = "gap", grow = 1},
 			took(r.text) and ui.text{key = "elapsed", took(r.text), fg = "text_secondary", tabular = true} or false},
-		(r.subtitle or "") ~= "" and ui.column{key = "task", w = "grow", gap = 4, heading("label", "Task"),
-			ui.text{key = "text", r.subtitle, wrap = true}} or false,
+		block("task", "Task", (r.task or "") ~= "" and r.task or r.subtitle),
 		#facts > 0 and ui.column{key = "facts", w = "grow", gap = 8, table.unpack(facts)} or false,
 		f.ratio and progress("context_bar", math.max(1, math.floor(f.ratio * 100 + 0.5)), 100, fill_color(f.ratio, "running")) or false,
 		#steps > 0 and ui.column{key = "steps", w = "grow", gap = 2, heading("label", "Steps" .. (f.steps and " · " .. f.steps or "")), table.unpack(steps)} or false,
 		#todos > 0 and ui.column{key = "todos", w = "grow", gap = 4, heading("label", "Todos" .. (f.todos and " " .. f.todos or "")), table.unpack(todos)} or false,
+		block("output", "Latest output", r.output, true),
 		footer = k.toolbar{key = "actions", label = "Crew actions", wrap = false, table.unpack(acts)}}
 end
 

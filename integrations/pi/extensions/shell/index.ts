@@ -64,6 +64,8 @@ import {
 	keyFilter,
 	lastLines,
 	lineMatcher,
+	type LogTailCache,
+	logTail,
 	MATCH_BUDGET_MS,
 	MATCH_CAP,
 	MAX_BATCH,
@@ -254,7 +256,20 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	const busy = () => running().length + wakes.size;
 
 	const leftover = (t: Task) => t.ended !== undefined && !groupGone(t);
-	const allRows = (cap?: number) => panelRows([...tasks.values()].map((t) => ({ ...t, leftover: leftover(t) })), [...wakes.values()], Date.now(), cap);
+	const tails: LogTailCache = new Map(); // the listed tasks' output, for Deckhand's dialog
+	const allRows = (cap?: number) => {
+		const listed = [...tasks.values()].map((t) => ({ ...t, leftover: leftover(t) }));
+		// its last output lines only where Deckhand shows them, read again only when its log changed
+		const live = new Set<string>();
+		for (const t of listed) {
+			if (!panels || (t.ended !== undefined && !t.leftover)) continue;
+			live.add(t.out);
+			const output = logTail(tails, t.out);
+			if (output) Object.assign(t, { output });
+		}
+		for (const f of tails.keys()) if (!live.has(f)) tails.delete(f);
+		return panelRows(listed, [...wakes.values()], Date.now(), cap);
+	};
 
 	/**
 	 * Update the footer and the widget; a 1 s tick keeps them current while anything is active.

@@ -7,14 +7,18 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ANSI, duration, redact } from "./text.ts";
+import { ANSI, block, duration, redact } from "./text.ts";
 import {
 	type Data,
 	type Line,
 	type PanelChip,
 	type PanelRowAction,
 	PANEL_ACTIONS_MAX,
+	PANEL_OUTPUT_LINES,
+	PANEL_OUTPUT_MAX,
 	PANEL_ROW_ID_MAX,
+	PANEL_TASK_LINES,
+	PANEL_TASK_MAX,
 	PANEL_SUBTITLE_MAX,
 	PANEL_TEXT_MAX,
 	type Run,
@@ -31,6 +35,7 @@ export const ATTENTION_GRACE_MS = 5_000; // grace window when a control event ar
 
 const STATUS_MAX_BYTES = 256 * 1024;
 const SESSION_TAIL_BYTES = 512 * 1024;
+const OUTPUT_TAIL_READ = 4 * 1024; // bytes read from the end of a run's output file (twice PANEL_OUTPUT_MAX; rows.ts imports this module)
 const AGY_MODEL_RE = /^antigravity(?:$|-|\/)/i;
 const AGY_PROVIDER_RE = /^antigravity(?:$|-)/i;
 const ROW_ID_RE = /^[A-Za-z0-9_.:-]+$/;
@@ -42,7 +47,7 @@ export type AttentionKind = "supervisor" | "attention";
 export interface AttentionEntry { kind: AttentionKind; at: number; seen: boolean }
 export type ControlActionId = "interrupt" | "stop-run";
 export interface ControlSpec { id: ControlActionId; label: string; tone: Tone }
-export interface StatusTokens { window?: number; windowPeak?: number; total?: number }
+export interface StatusTokens { window?: number; windowPeak?: number; total?: number; input?: number; output?: number; cache?: number }
 export interface SubagentLaunchMeta {
 	agent: string;
 	task: string;
@@ -60,11 +65,13 @@ export interface StatusStepInfo {
 	outputFile?: string; transcriptPath?: string; sessionFile?: string;
 	runnerType?: string; runnerStop?: boolean; runnerSteer?: boolean; runnerResume?: boolean;
 	currentTool?: string;
+	outputTail?: string; // its output file's last lines (SubagentStatusCache.sync)
 }
 export interface StatusInfo {
 	mode?: string; outputFile?: string; sessionFile?: string; cwd?: string;
 	thinking?: string; output?: string | boolean; skills?: string[] | string | boolean;
 	contextLimit?: number; totalTokens?: StatusTokens; costUsd?: number; steps?: StatusStepInfo[];
+	outputTail?: string; // its output file's last lines (SubagentStatusCache.sync)
 }
 export interface SubagentCardTarget {
 	rowId: string; runId: string; childRunId?: string; isMultiStep: boolean; live: boolean;
@@ -113,8 +120,18 @@ export function formatCostUsd(usd: number | undefined): string | undefined {
 function parseTokens(raw: unknown): StatusTokens | undefined {
 	if (!isObj(raw)) return undefined;
 	const w = posInt(raw.window), wp = posInt(raw.windowPeak), tot = posInt(raw.total);
-	if (w === undefined && wp === undefined && tot === undefined) return undefined;
-	return { ...(w !== undefined ? { window: w } : {}), ...(wp !== undefined ? { windowPeak: wp } : {}), ...(tot !== undefined ? { total: tot } : {}) };
+	const inp = posInt(raw.input), outp = posInt(raw.output);
+	const cr = posInt(raw.cacheRead), cw = posInt(raw.cacheWrite);
+	const cache = cr === undefined && cw === undefined ? undefined : (cr ?? 0) + (cw ?? 0);
+	if (w === undefined && wp === undefined && tot === undefined && inp === undefined && outp === undefined && cache === undefined) return undefined;
+	return {
+		...(w !== undefined ? { window: w } : {}),
+		...(wp !== undefined ? { windowPeak: wp } : {}),
+		...(tot !== undefined ? { total: tot } : {}),
+		...(inp !== undefined ? { input: inp } : {}),
+		...(outp !== undefined ? { output: outp } : {}),
+		...(cache !== undefined ? { cache } : {}),
+	};
 }
 
 function parseStatusJson(raw: unknown): StatusInfo | undefined {
@@ -280,6 +297,7 @@ export class SubagentStatusCache {
 	private readonly onRead?: () => void;
 	private readonly entries = new Map<string, { mtimeMs: number; size: number; data?: StatusInfo }>();
 	private readonly sessionEntries = new Map<string, { realPath: string; mtimeMs: number; size: number; usage?: SessionUsage }>();
+	private readonly outputEntries = new Map<string, { mtimeMs: number; size: number; text?: string }>();
 
 	constructor(asyncRoot?: string, onRead?: () => void, sessionsDir?: string | readonly string[]) {
 		this.root = path.resolve(asyncRoot ?? defaultAsyncRunsRoot());
@@ -406,9 +424,55 @@ export class SubagentStatusCache {
 		};
 	}
 
+	/**
+	 * The last lines of a run's output file (inside its own run folder, no symlinks), for its card's
+	 * dialog: at most OUTPUT_TAIL_READ bytes read from its end, only when its size or date changed.
+	 */
+	private readOutputTail(runId: string, file: string | undefined, liveOutputs: Set<string>): string | undefined {
+		if (!file) return undefined;
+		const checked = checkContainedFile(file, path.join(this.root, runId), true);
+		if (checked.status !== "ok") return undefined;
+		liveOutputs.add(checked.path);
+		let st: fs.Stats;
+		try { st = fs.lstatSync(checked.path); } catch { this.outputEntries.delete(checked.path); return undefined; }
+		if (!st.isFile() || st.size <= 0) { this.outputEntries.delete(checked.path); return undefined; }
+		const prev = this.outputEntries.get(checked.path);
+		if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) return prev.text;
+		let text: string | undefined;
+		let fd: number | undefined;
+		try {
+			fd = fs.openSync(checked.path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+			const fst = fs.fstatSync(fd);
+			if (fst.isFile() && fst.size > 0) {
+				const len = Math.min(fst.size, OUTPUT_TAIL_READ);
+				const buf = Buffer.allocUnsafe(len);
+				const n = fs.readSync(fd, buf, 0, len, fst.size - len);
+				let raw = buf.subarray(0, n).toString("utf8");
+				if (len < fst.size) raw = raw.slice(raw.indexOf("\n") + 1); // its first line may be cut
+				text = block(raw, PANEL_OUTPUT_LINES, PANEL_OUTPUT_MAX, true);
+			}
+		} catch {
+			text = undefined;
+		} finally {
+			if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+		}
+		this.outputEntries.set(checked.path, { mtimeMs: st.mtimeMs, size: st.size, text });
+		return text;
+	}
+
+	private withOutputTails(runId: string, info: StatusInfo, liveOutputs: Set<string>): StatusInfo {
+		const tail = this.readOutputTail(runId, info.outputFile, liveOutputs);
+		const steps = info.steps?.map((st) => {
+			const t = st.outputFile && st.outputFile !== info.outputFile ? this.readOutputTail(runId, st.outputFile, liveOutputs) : st.outputFile ? tail : undefined;
+			return t ? { ...st, outputTail: t } : st;
+		});
+		return { ...info, ...(steps ? { steps } : {}), ...(tail ? { outputTail: tail } : {}) };
+	}
+
 	sync(runIds: Iterable<string>): Map<string, StatusInfo> {
 		const live = new Set<string>();
 		const liveSessions = new Set<string>();
+		const liveOutputs = new Set<string>();
 		const out = new Map<string, StatusInfo>();
 		for (const rawId of runIds) {
 			if (typeof rawId !== "string" || !safeSegment(rawId)) continue;
@@ -421,7 +485,7 @@ export class SubagentStatusCache {
 			if (!st.isFile() || st.size <= 0 || st.size > STATUS_MAX_BYTES) { this.entries.delete(rawId); continue; }
 			const prev = this.entries.get(rawId);
 			if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
-				if (prev.data) out.set(rawId, this.withSessionOccupancy(prev.data, liveSessions));
+				if (prev.data) out.set(rawId, this.withOutputTails(rawId, this.withSessionOccupancy(prev.data, liveSessions), liveOutputs));
 				continue;
 			}
 			let parsed: StatusInfo | undefined;
@@ -439,16 +503,18 @@ export class SubagentStatusCache {
 				if (fd !== undefined) try { fs.closeSync(fd); } catch {}
 			}
 			this.entries.set(rawId, { mtimeMs: st.mtimeMs, size: st.size, data: parsed });
-			if (parsed) out.set(rawId, this.withSessionOccupancy(parsed, liveSessions));
+			if (parsed) out.set(rawId, this.withOutputTails(rawId, this.withSessionOccupancy(parsed, liveSessions), liveOutputs));
 		}
 		for (const id of this.entries.keys()) if (!live.has(id)) this.entries.delete(id);
 		for (const sf of this.sessionEntries.keys()) if (!liveSessions.has(sf)) this.sessionEntries.delete(sf);
+		for (const f of this.outputEntries.keys()) if (!liveOutputs.has(f)) this.outputEntries.delete(f);
 		return out;
 	}
 
 	clear(): void {
 		this.entries.clear();
 		this.sessionEntries.clear();
+		this.outputEntries.clear();
 	}
 }
 
@@ -480,6 +546,8 @@ export function cleanSubtitle(raw: unknown): string | undefined {
 
 const takeTwoLines = (t: unknown): string =>
 	typeof t === "string" ? t.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 2).join(" ") : "";
+/** A task as given, kept for its card's dialog (its first two lines are its subtitle): at most twice what a row carries. */
+const keepTask = (t: unknown): string => (typeof t === "string" ? t.slice(0, PANEL_TASK_MAX * 2).trim() : "");
 
 /**
  * Extracts `[runId, Map<stepKey, taskText>]` from a `subagent` tool call and result using
@@ -495,23 +563,23 @@ export function subagentCardTasks(input: unknown, details: unknown): [string, Ma
 	const map = new Map<string, string>();
 	if (Array.isArray(i.tasks)) {
 		i.tasks.forEach((item, idx) => {
-			const txt = takeTwoLines(item?.task);
+			const txt = keepTask(item?.task);
 			if (txt) map.set(`task-${idx + 1}`, txt);
 		});
 	} else if (Array.isArray(i.chain)) {
 		i.chain.forEach((step, idx) => {
 			if (step && typeof step === "object" && "parallel" in step && Array.isArray(step.parallel)) {
 				step.parallel.forEach((p, pIdx) => {
-					const txt = takeTwoLines(p?.task);
+					const txt = keepTask(p?.task);
 					if (txt) map.set(`step-${idx + 1}-${pIdx + 1}`, txt);
 				});
 			} else if (step && typeof step === "object" && !("parallel" in step)) {
-				const txt = takeTwoLines(step.task);
+				const txt = keepTask(step.task);
 				if (txt) map.set(`step-${idx + 1}`, txt);
 			}
 		});
 	} else {
-		const txt = takeTwoLines(i.task);
+		const txt = keepTask(i.task);
 		if (txt) map.set("", txt);
 	}
 	return map.size > 0 ? [id, map] : undefined;
@@ -816,7 +884,9 @@ function buildCard(
 	const rawTask = isMultiStep
 		? (wfKey ? d.stepTasks?.get(runId)?.get(wfKey) : undefined)
 		: (d.stepTasks?.get(runId)?.get("") ?? d.tasks?.get(runId)?.[0]);
-	const subtitle = cleanSubtitle(rawTask) ?? cleanSubtitle(stepInfo?.sessionName);
+	const subtitle = cleanSubtitle(takeTwoLines(rawTask)) ?? cleanSubtitle(stepInfo?.sessionName);
+	// the whole task for its dialog: the parent's call, else the launch's (single runs)
+	const task = block(rawTask ?? (!isMultiStep ? d.launchMeta?.get(runId)?.task : undefined), PANEL_TASK_LINES, PANEL_TASK_MAX);
 
 	const took = startedAt !== undefined ? ` ${duration(Math.max(0, (endedAt ?? now) - startedAt))}` : "";
 	const extra = cls.live ? (currentTool ? ` · ${one(currentTool)}` : "") : cls.badge === "Done" ? "" : ` ${cls.badge.toLowerCase()}`;
@@ -855,6 +925,10 @@ function buildCard(
 	const singleCollapsed = singleGroupId ? d.collapsedGroups?.has(singleGroupId) === true : false;
 	if (nestedCount > 0) chips.push({ label: `+${nestedCount} nested`, tone: "muted" });
 
+	// the dialog's details: skills, token split, the output's last lines
+	const skillsRaw = stepInfo?.skills ?? (!isMultiStep ? (d.launchMeta?.get(runId)?.skills ?? status?.skills) : undefined);
+	const skills = (Array.isArray(skillsRaw) ? skillsRaw : typeof skillsRaw === "string" ? skillsRaw.split(/[,\s]+/) : []).map((k) => one(k)).filter(Boolean);
+	const outputTail = stepInfo?.outputTail ?? (!isMultiStep ? status?.outputTail : undefined);
 	const costUsd = stepInfo?.costUsd ?? (!isMultiStep ? status?.costUsd : undefined);
 	const costText = formatCostUsd(costUsd);
 	const worktreeCwd = detectWorktreeCwd(stepInfo, status, isMultiStep, d.parentCwd);
@@ -924,6 +998,15 @@ function buildCard(
 		...(singleCollapsed ? { collapsed: true } : {}),
 		...(groupId ? { group_id: groupId } : {}),
 		...(worktreeCwd ? { worktree_cwd: worktreeCwd } : {}),
+		...(task ? { task } : {}),
+		...(outputTail ? { output: outputTail } : {}),
+		...(skills.length ? { skills } : {}),
+		...(tok?.input ? { tokens_in: tok.input } : {}),
+		...(tok?.output ? { tokens_out: tok.output } : {}),
+		...(tok?.cache ? { tokens_cache: tok.cache } : {}),
+		...(used !== undefined && used > 0 ? { context_tokens: used } : {}),
+		...(limit && limit > 0 ? { context_limit: limit } : {}),
+		...(thinkingRaw ? { thinking: one(thinkingRaw) } : {}),
 	};
 	const target: SubagentCardTarget = {
 		rowId,

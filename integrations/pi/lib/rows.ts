@@ -1,6 +1,6 @@
 // Pure helpers for the sidebar (unit-tested in test/unit.test.ts): plain-text rows, no styling.
 
-import { ANSI, clip, duration } from "./text.ts";
+import { ANSI, block, clip, duration } from "./text.ts";
 import { type AttentionEntry, type StatusInfo, type SubagentCardTarget, type SubagentLaunchMeta, subagentCardRows } from "./subagent-cards.ts";
 
 export type Tone = "accent" | "muted" | "dim" | "warning" | "success" | "error";
@@ -36,6 +36,18 @@ export interface Line {
 	collapsed?: boolean;
 	group_id?: string;
 	worktree_cwd?: string;
+	// Details for the row's dialog (docs/PROTOCOL.md §5); older windows ignore them.
+	task?: string; // the whole task or command, several lines (≤ PANEL_TASK_MAX)
+	output?: string; // the last lines of its output or result (≤ PANEL_OUTPUT_LINES, PANEL_OUTPUT_MAX)
+	cwd?: string;
+	exit_code?: number;
+	skills?: string[];
+	tokens_in?: number;
+	tokens_out?: number;
+	tokens_cache?: number;
+	context_tokens?: number;
+	context_limit?: number;
+	thinking?: string;
 }
 
 /** A run from pi-subagents' status reply (`data.asyncSnapshot.runs`); a parallel or chain run has its steps as children. */
@@ -67,6 +79,11 @@ export interface ShellRow {
 	status: string;
 	label: string;
 	warn?: boolean;
+	command?: string; // its whole command, cwd, start, exit code and output's last lines (the dialog's)
+	cwd?: string;
+	started?: number;
+	code?: number;
+	output?: string;
 }
 export interface Data {
 	runs: Run[];
@@ -75,7 +92,7 @@ export interface Data {
 	ourShells?: boolean; // true only when shells came from Deckhand's bundled shell extension (OUR_SHELL_ROWS)
 	hiddenTodos?: ReadonlySet<number>; // completed todo ids no longer listed (TodoView.hidden)
 	tasks?: ReadonlyMap<string, string[]>; // run id -> task line per step, from the parent's own subagent calls (plain fallback)
-	stepTasks?: ReadonlyMap<string, ReadonlyMap<string, string>>; // run id -> stepKey -> 2-line task text for subagent cards
+	stepTasks?: ReadonlyMap<string, ReadonlyMap<string, string>>; // run id -> stepKey -> task text for subagent cards (its first 2 lines: the subtitle)
 	finishedAt?: ReadonlyMap<string, number>; // run id -> when the sidebar first saw it finished (trackFinished)
 	statuses?: ReadonlyMap<string, StatusInfo>; // run id -> cached status.json view (SubagentStatusCache)
 	attention?: ReadonlyMap<string, AttentionEntry>; // runId (or childRunId:key) -> live control-event attention
@@ -104,6 +121,11 @@ export const PANEL_COST_MAX = 24;
 export const PANEL_GROUP_ID_MAX = 64;
 export const PANEL_WORKTREE_CWD_MAX = 512;
 export const PANEL_INDENT_MAX = 2;
+export const PANEL_TASK_MAX = 4096;
+export const PANEL_TASK_LINES = 120;
+export const PANEL_OUTPUT_MAX = 2048; // the dialog's Open output has the rest
+export const PANEL_OUTPUT_LINES = 15;
+export const PANEL_SKILLS_MAX = 8;
 export const PANEL_WIRE_MAX_BYTES = 256 * 1024;
 export const PANEL_ROWS_CAPPED = Symbol.for("deckhand:panel-rows-capped");
 
@@ -167,11 +189,26 @@ function capLine(r: Line): Line {
 	if (typeof r.worktree_cwd === "string" && r.worktree_cwd.startsWith("/") && Buffer.byteLength(r.worktree_cwd, "utf8") <= PANEL_WORKTREE_CWD_MAX) {
 		out.worktree_cwd = r.worktree_cwd;
 	}
+	const task = block(r.task, PANEL_TASK_LINES, PANEL_TASK_MAX);
+	if (task) out.task = task;
+	const output = block(r.output, PANEL_OUTPUT_LINES, PANEL_OUTPUT_MAX, true);
+	if (output) out.output = output;
+	if (typeof r.cwd === "string" && r.cwd.startsWith("/") && Buffer.byteLength(r.cwd, "utf8") <= PANEL_WORKTREE_CWD_MAX) out.cwd = r.cwd;
+	if (typeof r.exit_code === "number" && Number.isInteger(r.exit_code) && Math.abs(r.exit_code) <= 0x7fffffff) out.exit_code = r.exit_code;
+	if (Array.isArray(r.skills)) {
+		const skills = r.skills.map((k) => cutUtf8Bytes(one(k), PANEL_CHIP_MAX)).filter(Boolean).slice(0, PANEL_SKILLS_MAX);
+		if (skills.length) out.skills = skills;
+	}
+	for (const k of ["tokens_in", "tokens_out", "tokens_cache", "context_tokens", "context_limit"] as const) {
+		const n = r[k];
+		if (typeof n === "number" && Number.isSafeInteger(n) && n > 0) out[k] = n;
+	}
+	if (typeof r.thinking === "string" && one(r.thinking)) out.thinking = cutUtf8Bytes(one(r.thinking), PANEL_CHIP_MAX);
 	return out;
 }
 
 function trailingMoreCount(r: Line | undefined): number {
-	if (!r || r.tone !== "muted" || r.head || r.id || r.copy_id || r.title || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms || r.progress || r.progress_tone || r.cost_text || r.indent || r.collapsed || r.group_id || r.worktree_cwd) return 0;
+	if (!r || r.tone !== "muted" || r.head || r.id || r.copy_id || r.title || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms || r.progress || r.progress_tone || r.cost_text || r.indent || r.collapsed || r.group_id || r.worktree_cwd || r.task || r.output || r.cwd || r.exit_code !== undefined || r.skills?.length || r.tokens_in || r.tokens_out || r.tokens_cache || r.context_tokens || r.context_limit || r.thinking) return 0;
 	const m = /^\+(\d+) more$/.exec(String(r.text ?? ""));
 	if (!m) return 0;
 	const n = Number(m[1]);
@@ -188,8 +225,21 @@ export function capPanelRows(rows: readonly Line[], maxBytes = PANEL_WIRE_MAX_BY
 	const budget = Math.max(1024, maxBytes - 512);
 	let used = 2; // "[]"
 	const limit = Math.min(base.length, PANEL_ROWS_MAX);
-	for (let i = 0; i < limit; i++) {
-		const c = capLine(base[i]);
+	const lines = base.slice(0, limit).map(capLine);
+	// Over the budget, cards give up their details (every output, then every task, the last card's
+	// first) before any card goes: each keeps its status and its controls (Stop, Interrupt).
+	const size = (r: Line) => Buffer.byteLength(JSON.stringify(r), "utf8") + 1;
+	let total = lines.reduce((n, r) => n + size(r), used);
+	for (const k of ["output", "task"] as const) {
+		for (let i = lines.length - 1; i >= 0 && total > budget; i--) {
+			const r = lines[i]!;
+			if (r[k] === undefined) continue;
+			const before = size(r);
+			delete r[k];
+			total -= before - size(r);
+		}
+	}
+	for (const c of lines) {
 		const sz = Buffer.byteLength(JSON.stringify(c), "utf8") + (out.length ? 1 : 0);
 		if (out.length > 0 && used + sz > budget) break;
 		out.push(c);
@@ -302,8 +352,16 @@ function shellLines(rows: ShellRow[], interactive = false): Line[] {
 		else if (interactive) {
 			const isTask = !id.startsWith("wk");
 			const meta = isTask ? { id, clickable: true } : { id };
+			// its details (the dialog's) on the first row only
+			const details: Partial<Line> = {
+				...(r.command ? { task: r.command } : {}),
+				...(r.output ? { output: r.output } : {}),
+				...(typeof r.cwd === "string" && r.cwd ? { cwd: r.cwd } : {}),
+				...(typeof r.started === "number" && r.started > 0 ? { started_ms: r.started } : {}),
+				...(typeof r.code === "number" ? { exit_code: r.code } : {}),
+			};
 			out.push(
-				{ text: `${id} ${one(r.status)}`, tone: r.warn ? "warning" : "accent", ...meta },
+				{ text: `${id} ${one(r.status)}`, tone: r.warn ? "warning" : "accent", ...meta, ...details },
 				{ text: `  ${one(r.label)}`, tone: "muted", ...meta },
 			);
 		} else {

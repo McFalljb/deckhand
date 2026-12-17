@@ -77,6 +77,57 @@ panel_clean_text :: proc(s: string, max_bytes: int, allocator := context.allocat
 	return strings.clone(cut_utf8(one, max_bytes), allocator), true
 }
 
+// A several-line detail (a row's task or output): the action items' body filter (line breaks
+// kept, controls and hidden characters out), at most max_lines lines and max_bytes, the first ones
+// or, for an output (tail), the last ones. Rejects invalid UTF-8.
+panel_clean_block :: proc(s: string, max_bytes, max_lines: int, tail: bool, allocator := context.allocator) -> (clean: string, ok: bool) {
+	if !utf8.valid_string(s) do return "", false
+	src := s
+	// bound the work: never filter more than twice what can be kept
+	if len(src) > max_bytes * 2 {
+		if tail {
+			start := len(src) - max_bytes * 2
+			for start < len(src) && src[start] & 0xC0 == 0x80 do start += 1
+			src = src[start:]
+		} else do src = cut_utf8(src, max_bytes * 2)
+	}
+	ml := strings.trim_right_space(action_item_multiline(src, len(src) + 1, context.temp_allocator))
+	if !tail do ml = strings.trim_left(ml, "\n")
+	lines := strings.split(ml, "\n", context.temp_allocator)
+	if len(lines) > max_lines do lines = tail ? lines[len(lines) - max_lines:] : lines[:max_lines]
+	out := strings.join(lines, "\n", context.temp_allocator)
+	if len(out) > max_bytes {
+		if tail {
+			start := len(out) - max_bytes
+			for start < len(out) && out[start] & 0xC0 == 0x80 do start += 1
+			out = out[start:]
+		} else do out = cut_utf8(out, max_bytes)
+	}
+	return strings.clone(out, allocator), true
+}
+
+// A row's task or output with its secrets masked (redact_secrets), once, as it arrives: get_state
+// gives rows to every caller that reads state (Atlas, job runs, mods, hubs), not only the views.
+// A producer sends the same text every second; the last PANEL_REDACT_KEEP results are kept, by text.
+PANEL_REDACT_KEEP :: 256
+@(private = "file")
+panel_redacted: map[string]string
+
+@(private = "file")
+panel_redact :: proc(s: string) -> string {
+	if s == "" do return ""
+	if out, ok := panel_redacted[s]; ok do return out
+	heap := runtime.heap_allocator()
+	if len(panel_redacted) >= PANEL_REDACT_KEEP {
+		for k, v in panel_redacted {delete(k, heap); delete(v, heap)}
+		clear(&panel_redacted)
+	}
+	if panel_redacted == nil do panel_redacted = make(map[string]string, PANEL_REDACT_KEEP, heap)
+	out := strings.clone(redact_secrets(s), heap)
+	panel_redacted[strings.clone(s, heap)] = out
+	return out
+}
+
 // Validates and sanitizes one Panel_Row for storage in State.
 // Any invalid structured field degrades the row to its plain `text` only.
 panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
@@ -85,7 +136,7 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 		tone = raw.tone,
 		head = raw.head,
 	}
-	has_struct := raw.id != "" || raw.copy_id != "" || raw.title != "" || raw.subtitle != "" || raw.badge != "" || len(raw.chips) > 0 || raw.started_ms != 0 || raw.ended_ms != 0 || raw.clickable || len(raw.actions) > 0 || raw.progress != 0 || raw.progress_tone != .Normal || raw.cost_text != "" || raw.indent != 0 || raw.collapsed || raw.group_id != "" || raw.worktree_cwd != ""
+	has_struct := raw.id != "" || raw.copy_id != "" || raw.title != "" || raw.subtitle != "" || raw.badge != "" || len(raw.chips) > 0 || raw.started_ms != 0 || raw.ended_ms != 0 || raw.clickable || len(raw.actions) > 0 || raw.progress != 0 || raw.progress_tone != .Normal || raw.cost_text != "" || raw.indent != 0 || raw.collapsed || raw.group_id != "" || raw.worktree_cwd != "" || panel_row_has_details(raw)
 	if !has_struct do return plain
 
 	// Validate everything onto temp_allocator first; any failure returns plain with zero cleanup.
@@ -130,6 +181,38 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 		if !ok || wt_cwd == "" || !strings.has_prefix(wt_cwd, "/") do return plain
 	}
 
+	task, output, cwd, thinking: string
+	if raw.task != "" {
+		ok: bool
+		task, ok = panel_clean_block(raw.task, PANEL_TASK_MAX, PANEL_TASK_LINES, false, context.temp_allocator)
+		if !ok do return plain
+		task = cut_utf8(panel_redact(task), PANEL_TASK_MAX)
+	}
+	if raw.output != "" {
+		ok: bool
+		output, ok = panel_clean_block(raw.output, PANEL_OUTPUT_MAX, PANEL_OUTPUT_LINES, true, context.temp_allocator)
+		if !ok do return plain
+		output = cut_utf8(panel_redact(output), PANEL_OUTPUT_MAX)
+	}
+	if raw.cwd != "" {
+		ok: bool
+		cwd, ok = panel_clean_text(raw.cwd, PANEL_WORKTREE_CWD_MAX, context.temp_allocator)
+		if !ok || !strings.has_prefix(cwd, "/") do return plain
+	}
+	if raw.thinking != "" {
+		ok: bool
+		thinking, ok = panel_clean_text(raw.thinking, PANEL_CHIP_MAX, context.temp_allocator)
+		if !ok do return plain
+	}
+	if raw.tokens_in < 0 || raw.tokens_out < 0 || raw.tokens_cache < 0 || raw.context_tokens < 0 || raw.context_limit < 0 do return plain
+	if len(raw.skills) > PANEL_SKILLS_MAX do return plain
+	tmp_skills := make([]string, len(raw.skills), context.temp_allocator)
+	for k, i in raw.skills {
+		lbl, ok := panel_clean_text(k, PANEL_CHIP_MAX, context.temp_allocator)
+		if !ok || lbl == "" do return plain
+		tmp_skills[i] = lbl
+	}
+
 	tmp_chips := make([]Panel_Chip, len(raw.chips), context.temp_allocator)
 	for c, i in raw.chips {
 		lbl, ok := panel_clean_text(c.label, PANEL_CHIP_MAX, context.temp_allocator)
@@ -162,6 +245,17 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 	if cost_text != "" do out.cost_text = strings.clone(cost_text)
 	if raw.group_id != "" do out.group_id = strings.clone(raw.group_id)
 	if wt_cwd != "" do out.worktree_cwd = strings.clone(wt_cwd)
+	if task != "" do out.task = strings.clone(task)
+	if output != "" do out.output = strings.clone(output)
+	if cwd != "" do out.cwd = strings.clone(cwd)
+	if thinking != "" do out.thinking = strings.clone(thinking)
+	if len(tmp_skills) > 0 {
+		out.skills = make([]string, len(tmp_skills))
+		for k, i in tmp_skills do out.skills[i] = strings.clone(k)
+	}
+	out.exit_code = raw.exit_code
+	out.tokens_in, out.tokens_out, out.tokens_cache = raw.tokens_in, raw.tokens_out, raw.tokens_cache
+	out.context_tokens, out.context_limit = raw.context_tokens, raw.context_limit
 	if len(tmp_chips) > 0 {
 		out.chips = make([]Panel_Chip, len(tmp_chips))
 		for c, i in tmp_chips do out.chips[i] = {label = strings.clone(c.label), tone = c.tone}
@@ -188,9 +282,15 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 	return out
 }
 
+// Any of the dialog's details (task, output, cwd, exit code, skills, tokens, context, thinking).
+@(private = "file")
+panel_row_has_details :: proc(r: Panel_Row) -> bool {
+	return r.task != "" || r.output != "" || r.cwd != "" || r.exit_code != nil || len(r.skills) > 0 || r.tokens_in != 0 || r.tokens_out != 0 || r.tokens_cache != 0 || r.context_tokens != 0 || r.context_limit != 0 || r.thinking != ""
+}
+
 @(private = "file")
 panel_row_is_plain_struct :: proc(r: Panel_Row) -> bool {
-	return r.copy_id == "" && r.title == "" && r.subtitle == "" && r.badge == "" && len(r.chips) == 0 && r.started_ms == 0 && r.ended_ms == 0 && len(r.actions) == 0 && r.progress == 0 && r.progress_tone == .Normal && r.cost_text == "" && r.indent == 0 && !r.collapsed && r.group_id == "" && r.worktree_cwd == ""
+	return !panel_row_has_details(r) && r.copy_id == "" && r.title == "" && r.subtitle == "" && r.badge == "" && len(r.chips) == 0 && r.started_ms == 0 && r.ended_ms == 0 && len(r.actions) == 0 && r.progress == 0 && r.progress_tone == .Normal && r.cost_text == "" && r.indent == 0 && !r.collapsed && r.group_id == "" && r.worktree_cwd == ""
 }
 
 @(private = "file")
@@ -203,6 +303,15 @@ panel_row_strip_struct :: proc(r: ^Panel_Row) {
 	delete(r.cost_text)
 	delete(r.group_id)
 	delete(r.worktree_cwd)
+	delete(r.task)
+	delete(r.output)
+	delete(r.cwd)
+	delete(r.thinking)
+	for k in r.skills do delete(k)
+	delete(r.skills)
+	r.task, r.output, r.cwd, r.thinking, r.skills = "", "", "", "", nil
+	r.exit_code = nil
+	r.tokens_in, r.tokens_out, r.tokens_cache, r.context_tokens, r.context_limit = 0, 0, 0, 0, 0
 	for ch in r.chips do delete(ch.label)
 	delete(r.chips)
 	for a in r.actions {

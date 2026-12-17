@@ -110,7 +110,6 @@ local function row(s, p, under)
 	local rest = #parts > 0 and table.concat(parts, " · ") or nil
 	local action = deck.act("focus_session", {session = s.id, reopen = true})
 	local menu = ui.intent("row_menu", {session = s.id})
-	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. (desc and desc .. " · " or "") .. (s.hidden and "Hidden · " or "") .. full)
 	local glyph = k.session_icon(s, g and g.key == "chats")
 	local ink = glyph == "chat" and "purple" or BRAND[s.harness] or BRAND[s.agent]
 	local alert = not p.offline[s.machine] and (waiting(s) or s.question)
@@ -126,7 +125,6 @@ local function row(s, p, under)
 		on_press = p.phone and ui.intent("action", {act = action}) or action,
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, fg = tone} or nil}
-	button[#button + 1] = ui.tooltip{key = "info", tip}
 	local result = ui.row{key = "row:" .. s.id, radius = "radius.md", align = "center", button,
 		-- ⋯ on every row (right-click opens the same menu); on desktop quiet, out of the arrow order and
 		-- shown on hover, focus or selection (reveal), like the ⓘ; the ★ says a state, so it stays.
@@ -603,7 +601,9 @@ local function row_menu(p, session)
 			project_id = s.project, pi_session_id = sid, to_project_id = target.to_project_id, run = target.run, folder = target.folder}))
 	end
 	local path = {project_id = s.project, pi_session_id = sid}
+	local why = p.tips["session:" .. s.id]
 	local menu = {key = "row_menu", label = title(s), w = #tabs > moves and 390 or 260, on_toggle = ui.intent("row_menu"),
+		why and ui.kit.menu_item{key = "why", label = why, disabled = true} or false, why and ui.separator{key = "after_why"} or false,
 		ui.kit.menu_item{key = "peek", label = "Peek", desc = (s.active_tab or 0) == 0 and "No active tab" or "Space", disabled = (s.active_tab or 0) == 0,
 			on_press = ui.intent("peek", {tab = s.active_tab, title = title(s)})},
 		ui.kit.menu_item{key = "focus", label = "Focus", on_press = ui.intent("row_do", {op = "focus", session = s.id})},

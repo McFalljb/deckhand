@@ -2548,7 +2548,8 @@ Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnes
 templates and defaults; **Tool library** for skills and Crew; **Machines** for Web & Phone; or **Safety** for agent
 access and mods. The search box on top searches every setting by its label and section
 names and jumps straight to matching sections. **Instructions** edits the file in the same editor
-as an editor tab (one document, never a second copy); **Edit UI** is the [component
+as an editor tab (one document, never a second copy), in Settings’ place: **‹ Instructions**
+goes back and **Return to _where you were_** (**Done** on a phone) closes Settings; **Edit UI** is the [component
 explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
 section's controls. The sections below describe each setting where it lives.
 
@@ -2576,11 +2577,11 @@ Open **Settings → Instructions** to see three layers:
 In **What pi will receive**, choose another harness to see its reading order. **Sent by
 Deckhand** means Deckhand supplies the text. **Read by Claude Code itself**, for example,
 means that Claude Code reads the file directly. **Not sent** explains what was skipped,
-including duplicate text. **Show full text** previews Deckhand’s part. **More → Write plan
+including duplicate text. **Show full text** previews Deckhand’s part. **⋯ → Write plan
 files** (`instruction_plan`) writes a copy of each plan, not a new set of rules. **Undo last
 write** reverses that write. The date status refers to those files, not to a running agent.
 
-**Found in harness files → Copy into shared AGENTS.md…** or **Copy into pi.md…** previews
+**Found in harness files → Show → Copy into shared AGENTS.md…** or **Copy into pi.md…** previews
 an import (`instructions_adopt`). Check the destination and choose **Confirm copy** or
 **Confirm overwrite**. This replaces the destination’s contents; it doesn’t merge them.
 **Archive original (recommended)** backs up the source and removes verified symlinks.

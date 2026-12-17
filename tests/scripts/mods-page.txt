@@ -13,9 +13,9 @@ assert_drawn 3 installed · 2 on
 # ---- the Bridge's Mods: the count, and a dot while one needs you (runner asks to run commands)
 assert_node deckhand.navigation/mods Mods|3|1 mod needs you
 # needs you first, then on by name
-assert_node mod:runner/card/open/copy/head/status Needs approval
-assert_node mod:notes/card/open/copy/head/status On
-assert_node mod:pr-dash/card/open/copy/head/status On
+assert_node mod:runner/card/open/copy/head/title/meta/status Needs approval
+assert_node mod:notes/card/open/copy/head/title/meta/status On
+assert_node mod:pr-dash/card/open/copy/head/title/meta/status On
 assert_node mod:pr-dash/card/open/copy/click Opens 127.0.0.1:8787 in a browser tab
 assert_node mod:notes/card/open/copy/click Opens its details
 assert_node mod:runner/card/open/copy/warning Asks to run any command on this Mac
@@ -31,16 +31,16 @@ clicknode deckhand.mod_detail/header/close
 eventually
 assert_no_node deckhand.mod_detail/header
 # ---- the switch: off, then on again (at this Mac)
-clicknode mod:notes/card/side/control/toggle
+clicknode mod:notes/card/side/control/slot/toggle
 eventually
-assert_node mod:notes/card/open/copy/head/status Off
+assert_node mod:notes/card/open/copy/head/title/meta/status Off
 assert_drawn 3 installed · 1 on
-clicknode mod:notes/card/side/control/toggle
+clicknode mod:notes/card/side/control/slot/toggle
 eventually
-assert_node mod:notes/card/open/copy/head/status On
+assert_node mod:notes/card/open/copy/head/title/meta/status On
 # ---- a new version that asks: Review… opens its details, where Approve is, under what it asks
 # for (not pressed)
-clicknode mod:runner/card/side/control/review
+clicknode mod:runner/card/side/control/slot/review
 eventually
 assert_state page_detail.id runner
 assert_node asks/warning Can run any command on this Mac once approved

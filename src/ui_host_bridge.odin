@@ -2544,9 +2544,9 @@ ui_bridge_live_stop :: proc() {
 }
 
 // The live window's layout (ui_layout in tree mode): the views, a reload the watch found, the
-// tree, and the host's own overlays and confirmation bar over it. The tree is laid out below the
-// host's bars (the quit notice and the confirmation bar, host_bars_h: none, no room), so they
-// never cover a node of it: host_bars_check.
+// tree, and the host's own overlays and confirmation bar over it. The tree, its dialogs and menus
+// included, is laid out below the confirmation bar (host_bars_h: none, no room), so the bar never
+// covers a node of it: host_bars_check.
 ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	if ui_bridge_live == nil do ui_bridge_live_start()
 	b := ui_bridge_live

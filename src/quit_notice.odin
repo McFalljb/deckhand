@@ -121,7 +121,7 @@ quit_notice_answer :: proc(h: Hit_Quit_Notice) {
 @(private = "file")
 quit_notice_text :: proc() -> (text: string, lines: int) {
 	bar_w := ui_win_w
-	used := px(host_bar_lead(true) + TERM_PAD + DOT + SP_1 + 5 * SP_2 + 6 * SP_3) + text_w("Cancel") + text_w("Stop All Sessions and Quit…") + text_w("Close Window", WEIGHT_BOLD)
+	used := px(host_bar_lead(len(state.pending_confirmations) == 0) + TERM_PAD + DOT + SP_1 + 5 * SP_2 + 6 * SP_3) + text_w("Cancel") + text_w("Stop All Sessions and Quit…") + text_w("Close Window", WEIGHT_BOLD)
 	return wrap_clip(QUIT_NOTICE_TEXT, max(bar_w - used, px(80)), CONFIRM_LINES)
 }
 
@@ -132,13 +132,14 @@ quit_notice_h :: proc() -> f32 {
 	return max(px(BAR_H), f32(n) * text_line_height(.UI) + px(2 * SP_2))
 }
 
-// At the window's top, above the confirmation bar (a protected host overlay: ui.odin), with its look.
+// At the window's top, under the confirmation bar when one shows, over the desk (a protected host
+// overlay that keeps no room: ui.odin), with its look.
 quit_notice_bar :: proc() {
 	if !quit_notice.shown do return
 	th := theme()
 	text, _ := quit_notice_text()
 	if clay.UI(clay.ID("quit_notice"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(quit_notice_h())}, padding = {pu(host_bar_lead(true)), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(quit_notice_h())}, padding = {pu(host_bar_lead(len(state.pending_confirmations) == 0)), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
 		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 	}) {

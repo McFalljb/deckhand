@@ -408,7 +408,8 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 }
 
 // The host's own layers over the Lua tree, in its layout: the confirmation bar the approval
-// natives point at (with the quit notice above it), a mod's prompt and toasts. Each is a layer of
+// natives point at (in the room the tree leaves it at the window's top: host_bars_h) with the quit
+// notice under it (over the desk: it keeps no room), a mod's prompt and toasts. Each is a layer of
 // the registry over the tree: a mod's prompt blocks everything below it; the bar and a toast take
 // the points they paint (a region of no tree node), so a click on the bar's Confirm, a prompt's
 // row or a toast's button never reaches a tree node under it (ui_bridge_live_event leaves the
@@ -420,8 +421,8 @@ ui_bridge_host_overlays :: proc() {
 	ui_bridge_overlay_layer({"toast"}, Z_TOAST, false)
 	if quit_notice.shown || len(state.pending_confirmations) > 0 {
 		if clay.UI(clay.ID("uit_confirm"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, layoutDirection = .TopToBottom}, floating = {attachTo = .Root, zIndex = i16(Layer.Modal_Prompt)}}) {
-			quit_notice_bar() // the first close over a background core (quit_notice.odin)
 			if len(state.pending_confirmations) > 0 do confirm_bar(state.pending_confirmations[0])
+			quit_notice_bar() // the first close over a background core (quit_notice.odin)
 		}
 	}
 	pane_chrome_overlays(w, h) // a surface's menu, the outline, a link's tip (pane_chrome.odin)
@@ -430,34 +431,36 @@ ui_bridge_host_overlays :: proc() {
 	if inspect.on do inspect_layout(w, h)
 }
 
-// The height of the host's bars at the window's top: the quit notice and the confirmation bar
-// (0 with neither). The tree is laid out below it (ui_bridge_live_layout).
-host_bars_h :: proc() -> f32 {return quit_notice_h() + confirm_bar_h()}
+// The room the window keeps above the tree (ui_bridge_live_layout): the confirmation bar's (0
+// without one). Not the quit notice's: it shows over the desk for a moment (a close), and taking
+// room for it would resize every terminal and back. The bar's own height never changes with its
+// focus or its queue (confirm_text), so neither resizes one either.
+host_bars_h :: proc() -> f32 {return confirm_bar_h()}
 
-// The leading room of a host bar. The topmost one (the quit notice, else the confirmation bar) is
+// The leading room of a host bar. The topmost one (the confirmation bar, else the quit notice) is
 // where the window's title bar is: the traffic lights, which the OS draws over the window's top
 // left (LIGHTS_X, LIGHTS_W), sit at its start, so its dot and words begin past them.
 // Logical px.
 host_bar_lead :: proc(topmost: bool) -> f32 {return topmost ? LIGHTS_X + LIGHTS_W + SP_2 : TERM_PAD}
 
-// "" when the host's bars and the tree s laid out in a window w wide agree (AGENTS.md rule 1): the
-// bars' box is the window's top host_bars_h() (nothing laid out for them without one), and the
-// tree starts at its bottom, so no node of the tree is under a bar. After each live layout
-// (ui_bridge_live_layout) in test builds.
+// "" when the confirmation bar and the tree s laid out in a window w wide agree (AGENTS.md rule 1):
+// the bar's box is the window's top host_bars_h() (none laid out without one), and the tree starts
+// at its bottom (its dialogs, sheets and menus within it: ui_tree_layout), so no node of the tree is
+// under the bar. After each live layout (ui_bridge_live_layout) in test builds.
 host_bars_check :: proc(s: ^UI_Tree_State, w: f32) -> string {
 	h := host_bars_h()
-	d := clay.GetElementData(clay.ID("uit_confirm"))
+	d := clay.GetElementData(clay.ID("confirm_bar"))
 	if h == 0 {
-		if d.found do return "host bars: laid out without a bar"
+		if d.found do return "host bars: a confirmation bar laid out without one"
 	} else {
 		b := d.boundingBox
 		if !d.found || abs(b.x) > 0.5 || abs(b.y) > 0.5 || abs(b.width - w) > 0.5 || abs(b.height - h) > 0.5 {
-			return fmt.tprintf("host bars: their box %v is not the window's top %v", b, h)
+			return fmt.tprintf("host bars: the bar's box %v is not the window's top %v", b, h)
 		}
 	}
 	if s.tree == nil || s.tree.root == 0 do return ""
 	if r := clay.GetElementData(uit_elem(s, s.tree.root, .Root)); r.found && abs(r.boundingBox.y - h) > 0.5 {
-		return fmt.tprintf("host bars: the tree starts at %v, not at their bottom %v", r.boundingBox.y, h)
+		return fmt.tprintf("host bars: the tree starts at %v, not at the bar's bottom %v", r.boundingBox.y, h)
 	}
 	return ""
 }
@@ -508,18 +511,17 @@ confirm_queue_text :: proc() -> string {
 
 // The oldest pending confirmation's summary as the bar shows it: wrapped to
 // the room left of its buttons, at most CONFIRM_LINES lines (the last cut
-// with an ellipsis), so Cancel and Confirm always stay in the window.
+// with an ellipsis), so Cancel and Confirm always stay in the window. The
+// room keeps the focused bar's Esc and Enter hints and a queue count's badge
+// whether they show or not: focusing the bar or another confirmation queued
+// never changes its lines, so never the bar's height (and the terminals under it).
 @(private = "file")
 confirm_text :: proc(pc: core.Pending_Confirmation) -> (text: string, lines: int) {
 	bar_w := ui_win_w // the bar spans the window
-	focused := confirm_bar_is_focused()
-	used := px(host_bar_lead(!quit_notice.shown) + TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel")
-	if focused do used += px(SP_2) + text_w("Esc", FONT_UI_SMALL)
-	if pc.command != nil {
-		used += text_w("Confirm", WEIGHT_BOLD)
-		if focused do used += px(SP_2) + text_w("Enter", FONT_UI_SMALL)
-	}
-	if q := confirm_queue_text(); q != "" do used += text_w(q, FONT_UI_SMALL) + px(2 * SP_1 + 2 * SP_2)
+	used := px(host_bar_lead(true) + TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel")
+	used += px(SP_2) + text_w("Esc", FONT_UI_SMALL)
+	if pc.command != nil do used += text_w("Confirm", WEIGHT_BOLD) + px(SP_2) + text_w("Enter", FONT_UI_SMALL)
+	used += text_w("1 of 999", FONT_UI_SMALL) + px(2 * SP_1 + 2 * SP_2) // the queue count's badge
 	return wrap_clip(pc.summary, max(bar_w - used, px(80)), CONFIRM_LINES)
 }
 
@@ -531,14 +533,14 @@ confirm_bar_h :: proc() -> f32 {
 	return max(px(BAR_H), f32(n) * text_line_height(.UI) + px(2 * SP_2))
 }
 
-// The oldest pending confirmation, as a bar above the tabs (under the quit notice, when it shows).
+// The oldest pending confirmation, as a bar above the tabs (the quit notice, when it shows, under it).
 confirm_bar :: proc(pc: core.Pending_Confirmation) {
 	th := theme()
 	focused := confirm_bar_is_focused()
 	text, _ := confirm_text(pc)
 	queue_lbl := confirm_queue_text()
 	if clay.UI(clay.ID("confirm_bar"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(confirm_bar_h())}, padding = {pu(host_bar_lead(!quit_notice.shown)), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(confirm_bar_h())}, padding = {pu(host_bar_lead(true)), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
 		border = {color = cc(focused ? th.accent : th.border), width = {bottom = pu(focused ? FOCUS_RING_W : core.BORDER_W)}},
 	}) {

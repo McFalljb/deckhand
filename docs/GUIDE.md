@@ -139,9 +139,10 @@ before trying again.
 
 When Deckhand needs you to confirm something (closing a running tab, quitting, removing an
 account), a bar appears at the top of the window, above the tabs, with **Cancel** and **Confirm**
-(plus a **1 of N** queue count when multiple confirmations wait). The rest of the window moves
-down to make room for it, so the bar never covers a tab or a control, and you can still drag the
-window by its tab strip. Confirmations raised directly by your own local UI action
+(plus a **1 of N** queue count when multiple confirmations wait; the Inspector lists every
+pending confirmation). The rest of the window, open sheets and menus included, moves down to make
+room for it, so the bar never covers a tab or a control, and you can still drag the window by its
+tab strip. Confirmations raised directly by your own local UI action
 auto-focus the bar (showing an accent border and `Esc` / `Enter` hints) while no modal sheet,
 picker, menu or text field has focus — press **Enter** to confirm or **Esc** to cancel, or type
 anything / click away / switch tabs to yield focus straight back to your active terminal, editor,
@@ -503,9 +504,10 @@ Deckhand is three programs:
   Deckhand Core when it restarts or updates.
 
 **⌘Q closes only the window** (so do Quit in the Dock and closing the window). Your sessions,
-shells and jobs keep running. The first time, a bar at the top of the window says so, and the
-window stays open until you click one of its buttons: **Close Window** (or press ⌘Q again)
-closes it, and the bar doesn't come back; **Stop All Sessions and Quit…** is the menu item
+shells and jobs keep running. The first time, a bar at the top of the window (under the
+confirmation bar, if one shows) says so, and the window stays open until you click one of its
+buttons: **Close Window** (or press ⌘Q again) closes it, and the bar doesn't come back;
+**Stop All Sessions and Quit…** is the menu item
 below; **Cancel** keeps the window. If Deckhand's background core has stopped, the window just
 closes. Open Deckhand again and everything is as you left it, a turn that went on meanwhile
 included. Unsaved files keep the window open until you save or close them.

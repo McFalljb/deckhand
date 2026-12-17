@@ -102,8 +102,7 @@ local function project_list(p, st, compact)
 			action = p.has_projects and k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")} or nil}
 	end
 	rows[#rows + 1] = k.list_row{key = "folder", label = "+ Add project…", on_press = deck.act("set_focus", {widget = "picker:add_project"})}
-	-- Unkeyed: the scope buttons stay addressable as projects/filters/<scope>.
-	pills[1] = k.segmented{label = "Show projects", value = st.scope, dense = true,
+	pills[1] = k.segmented{key = "scope", label = "Show projects", value = st.scope, dense = true,
 		options = {{"All", "All", "All"}, {"Pinned", "Pinned", "Pinned"}, {"Remote", "Remote", "Remote"}},
 		action = function(v) return ui.intent("scope", {id = v}) end}
 	pills[2], pills[3] = ui.spacer{key = "gap", w = "grow"}, ui.text{key = "count", tostring(#list), fg = "text_secondary", tabular = true}

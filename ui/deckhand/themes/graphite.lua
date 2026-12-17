@@ -1,4 +1,4 @@
--- Standard: neutral surfaces, quiet alpha edges and a neutral selection; blue only for actions.
+-- Standard: neutral surfaces, quiet alpha edges, a light accent selection; blue for actions.
 return {
 	id = "deckhand.graphite",
 	name = "Graphite",
@@ -53,7 +53,7 @@ return {
 			green = "#9bd9a6",
 			warm = "#ffd37d",
 			purple = "#d2beff",
-			sel = "#ffffff12",
+			sel = "#a5c3ff1a",
 			radius = {sm = "4", md = "6", lg = "10", xl = "14"},
 			motion = {fast = "120", base = "160", sheet = "200"},
 			term = {
@@ -142,7 +142,7 @@ return {
 			green = "#09532f",
 			warm = "#713d00",
 			purple = "#513285",
-			sel = "#0000000d",
+			sel = "#20489f14",
 			radius = {sm = "4", md = "6", lg = "10", xl = "14"},
 			motion = {fast = "120", base = "160", sheet = "200"},
 			term = {

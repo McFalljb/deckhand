@@ -191,7 +191,7 @@
 .uit-k-tab { flex: none; padding-inline: 10px; max-width: 220px; font-size: .78125rem; color: var(--uit-c-muted); border-radius: 0; }
 .uit-k-tab[aria-selected="true"] { color: var(--uit-c-accent); box-shadow: inset 0 -2px currentColor; }
 [role="tablist"].uit-k-scroll > .uit-k-tab { max-width: none; font-size: .8125rem; }
-[role="tablist"].uit-k-scroll > .uit-k-tab[aria-selected="true"] { box-shadow: none; color: var(--uit-c-fg); background-color: var(--uit-c-sel); }
+[role="tablist"].uit-k-scroll > .uit-k-tab[aria-selected="true"] { box-shadow: inset 2px 0 var(--uit-c-accent); color: var(--uit-c-fg); background-color: var(--uit-c-sel); }
 .uit-k-tree_item { display: flex; flex-direction: column; }
 .uit-tree-label { transition: --uit-wash var(--uit-fast) ease-out; display: flex; align-items: center; gap: 8px; min-height: var(--uit-row); padding: 4px 8px; border-radius: 6px; cursor: pointer; }
 .uit-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -312,6 +312,7 @@
 .uit-p-desktop [data-uit-key="sessions"] [aria-expanded] > .uit-tree-label > .uit-desc { margin-left: auto; }
 .uit-p-desktop [data-uit-key="sessions"] [aria-selected="true"] > .uit-tree-label {
   background-color: var(--uit-c-sel);
+  box-shadow: inset 2px 0 var(--uit-c-accent);
 }
 .uit-p-desktop .uit-tree-label .uit-icon { color: var(--uit-c-accent); }
 .uit-p-desktop .uit-tree-label [data-icon$="claude"] { color: var(--uit-c-warm); }
@@ -327,7 +328,9 @@
   }
 }
 .uit-p-desktop [data-uit-key="navigator"] :is([data-uit-key="actions"], [data-uit-key="footer"]) .uit-icon:not(.uit-k-dialog *) { color: var(--uit-c-muted); }
-/* Rich rows supply their own title weight; metadata stays quiet when selected. */
+/* Rich rows supply their own title weight; metadata stays quiet when selected. Selection carries
+   the accent edge, as in the window. */
+.uit-k-button.uit-sel:has(> .uit-k-column):not(.uit-center), .uit-k-tree_item.uit-sel > .uit-tree-label { box-shadow: inset 2px 0 var(--uit-c-accent); }
 .uit-p-desktop .uit-sel .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-weight: 400; }
 .uit-p-desktop .uit-k-button > [data-uit-key="copy"] + [data-uit-key="action"] { font-size: .71875rem; }
 .uit-p-desktop [data-uit-key="deckhand.work"] > [data-uit-key="address"] .uit-k-button { padding-inline: 6px; gap: 0; }

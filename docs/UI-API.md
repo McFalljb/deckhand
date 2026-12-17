@@ -676,6 +676,8 @@ status colors, and 3:1 for `focus`. `line_strong` (a field's edge) has no contra
 identified by its fill, keyboard focus by the `focus` ring. Missing or invalid required tokens
 fall back to the default theme with a diagnostic.
 Radius values are now 4/6/10/14 for sm/md/lg/xl. `shadow` and `scrim` control floating elevation.
+`sel` is the selection fill (the bundled looks give the accent at 8–16% alpha); a selected vertical
+tab, tree item or wide button also draws a 2 px `accent` edge.
 `motion` selects the transition speed; pressed and focus feedback are immediate. Native UI
 text size and web base font size scale intrinsic control minimums and insets; use `min_h`
 instead of fixing text rows. Compact and coarse pointers have a minimum 44-point target.

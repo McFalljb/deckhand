@@ -226,7 +226,7 @@ end
 -- badges) sit inline. Names the scope once, instead of a badge on every page.
 function kit.scope(p)
 	named(p)
-	local row = {key = p.key or "scope", gap = 6, align = "center", wrap = true, role = "group", label = p.label}
+	local row = {key = p.key or "scope", gap = 6, align = "center", wrap = p.wrap, role = "group", label = p.label}
 	for i, part in ipairs(p.parts) do
 		row[#row + 1] = type(part) == "string" and ui.text{key = "word:" .. i, part, fg = "text_secondary"} or part
 	end

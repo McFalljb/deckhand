@@ -785,12 +785,13 @@ end
 -- The scope as a sentence ("Applies to all projects · showing Harbor"), named once in the header.
 local function scope_sentence(p, sid, searching)
 	local where = searching and "All scopes" or scope(p, sid)
-	local function strong(i, text) return ui.text{key = "scope:" .. i, text, weight = "medium", clip = true, elide = "end", max_w = 220} end
+	-- Only a project name can be long enough to elide; the fixed words never are.
+	local function strong(i, text, long) return ui.text{key = "scope:" .. i, text, weight = "medium", clip = long, elide = long and "end" or nil, max_w = long and 220 or nil} end
 	local parts
 	if searching then parts = {"Searching", strong(1, "every page")}
 	elseif where == "This Mac" then parts = {"Applies on", strong(1, "this Mac")}
 	elseif where == "Global" then parts = {"Applies to", strong(1, "all projects")}
-	else parts = {"Applies to", strong(1, "all projects"), "· showing", strong(2, p.project)} end
+	else parts = {"Applies to", strong(1, "all projects"), "· showing", strong(2, p.project, true)} end
 	return k.scope{key = "scope", label = "Scope: " .. where, parts = parts}
 end
 
@@ -1023,7 +1024,7 @@ end
 local function master(p, sid, detail)
 	local rows = {}
 	for _, id in ipairs(HARNESSES) do rows[#rows + 1] = harness_row(p, id, sid) end
-	local card = k.master_detail{key = sid == "harnesses" and "overview" or "harness-card", label = "Harnesses", list_w = sid == "harnesses" and 280 or 184,
+	local card = k.master_detail{key = sid == "harnesses" and "overview" or "harness-card", label = "Harnesses", list_w = sid == "harnesses" and 340 or 184,
 		list = ui.column{key = "harness-list", w = "grow", gap = 2, pad = 6, table.unpack(rows)},
 		detail = ui.column{key = "harness-detail", w = "grow", gap = 0, table.unpack(detail)}}
 	return card

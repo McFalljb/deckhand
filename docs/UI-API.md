@@ -187,7 +187,8 @@ Page, form and data patterns (all stateless; the caller owns any open state):
 
 - `ui.kit.page`: `k.page{label="Jobs", desc="…", scope=k.scope{…}, actions=new_job}`. One heading
   per surface, an optional one-line description and scope sentence, trailing actions.
-- `ui.kit.scope`: `k.scope{label="Scope", parts={"Applying settings for", project_select, "on", machine_select}}`.
+- `ui.kit.scope`: `k.scope{label="Scope", parts={"Applying settings for", project_select, "on", machine_select}}`. One line;
+  `wrap = true` lets the parts wrap.
   Strings are quiet words; nodes sit inline.
 - `ui.kit.group`: `k.group{key="defaults", label="Defaults for new tabs", action=reset, row1, row2}`.
   The title (and optional `count`, `desc`, `action`, `footer`) outside; the rows in one card with

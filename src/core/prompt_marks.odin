@@ -29,6 +29,16 @@ package core
 //     conversation again puts its line (no text read). A TUI that clears and redraws on every
 //     frame while it streams (Ink) is never quiet: then a forced re-anchor runs PROMPT_STALE_MAX
 //     after the clear and at most every PROMPT_REANCHOR_GAP, and moves only the marks it finds.
+//   - history (prompt_history.odin): a new grid (the process started, restarted, reloaded or
+//     resumed; a core that adopted the terminal) and a quiet re-anchor that dropped marks make a
+//     backfill due. Once the terminal has drawn and its output has been quiet PROMPT_HISTORY_QUIET
+//     (else PROMPT_HISTORY_FORCE after), the harness's own history (pi's session file, Claude
+//     Code's transcript) is read and its prompts are looked for in one formatter pass over the
+//     newest PROMPT_REANCHOR_ROWS rows: the most of them in order, each on a row that starts with
+//     its key (prompt_backfill). Found: a mark there (none where a mark is already); not found:
+//     none (no hollow dot for history). A pass that did not find them all
+//     runs again after more output, PROMPT_HISTORY_PASSES at most; a source not known yet (the
+//     bridge reports pi's session file after its start) is waited for PROMPT_HISTORY_WAIT.
 //
 // The marks live on the core's Term (not State: rows change as output scrolls); the tab's count
 // is Tab.prompt_marks (get_state). A window's copy gets them as `term.prompts` at an exact
@@ -37,6 +47,7 @@ package core
 // the rows read as text (the resource counter).
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "core:unicode"
@@ -53,6 +64,11 @@ PROMPT_STALE_MAX :: 2 * time.Second // and at most this long after the clear
 PROMPT_REANCHOR_ROWS :: 50_000 // the rows a re-anchor reads at most (the newest)
 PROMPT_REANCHOR_GAP :: 5 * time.Second // a forced re-anchor (the output never quiet) at most this often
 PROMPT_WRAP_MIN :: 8 // a wrapped row matches a key's start this long
+PROMPT_HISTORY_QUIET :: 500 * time.Millisecond // a backfill waits for this much quiet
+PROMPT_HISTORY_FORCE :: 5 * time.Second // or runs this long after it was due, quiet or not
+PROMPT_HISTORY_PASSES :: 3 // a backfill that missed prompts tries again this often, after more output
+PROMPT_HISTORY_WAIT :: 60 * time.Second // a backfill whose history is not known by then is given up
+PROMPT_BACKFILL_CANDS :: 64 // the rows a history prompt may go on, at most (its first ones)
 
 Prompt_Mark :: struct {
 	ref:     gh.Tracked_Grid_Ref, // nil: gone (trimmed away)
@@ -85,6 +101,13 @@ Prompt_Marks :: struct {
 	reanchors:      int, // re-anchor passes (tests)
 	dropped:        int, // marks a re-anchor did not find (tests)
 	refused:        int, // submissions that made no mark (tests)
+	out_at:         time.Tick, // the last output (prompt_bytes)
+	history_due:    bool, // a backfill pass is due (prompt_history_due)
+	history_since:  time.Tick, // since then
+	history_at:     time.Tick, // the last pass
+	history_seen:   u64, // the terminal's offset at the last pass (another waits for more output)
+	history_passes: int, // passes since it was due
+	backfilled:     int, // marks placed from the history (tests)
 }
 
 // One mark as a window gets it (temp).
@@ -114,6 +137,12 @@ prompt_marks_reset :: proc(p: ^Prompt_Marks) {
 	clear(&p.list)
 	p.stale, p.stale_at, p.quiet_due, p.esc_n = false, {}, {}, 0
 	if had do p.dirty = true
+	prompt_history_again(p) // the new grid's program draws the conversation again
+}
+
+// A backfill is due from now (prompt_history_due).
+prompt_history_again :: proc(p: ^Prompt_Marks) {
+	p.history_due, p.history_since, p.history_passes, p.history_seen = true, prompt_clock(), 0, max(u64)
 }
 
 // ---- the screen ----
@@ -152,17 +181,25 @@ gt_total_rows :: proc(gt: gh.Terminal) -> int {
 	return int(total)
 }
 
-// Where a TUI draws around its input and echoed prompts: box sides, prompt glyphs, bullets.
+// Where a TUI draws around its input and echoed prompts: box sides, prompt glyphs, bullets, and
+// what a Markdown line starts with (pi draws a user message as Markdown: `# ` of a heading, `- `
+// or `* ` of a list).
 @(private = "file")
 prompt_deco :: proc(r: rune) -> bool {
 	switch r {
-	case ' ', '\t', 0xa0, '│', '┃', '║', '|', '▌', '▎', '▍', '▏', '>', '›', '❯', '»', '❱', '•', '●', '⏺', '◆', '▸', '▶', '─', '━':
+	case ' ', '\t', 0xa0, '│', '┃', '║', '|', '▌', '▎', '▍', '▏', '>', '›', '❯', '»', '❱', '•', '●', '⏺', '◆', '▸', '▶', '─', '━', '#', '-', '*':
 		return true
 	}
 	return false
 }
 
-// s as one line, without the decoration a TUI puts around it, runs of spaces made one (temp).
+// Markdown's inline marks: pi draws a user message's **bold**, _italic_, `code` and ~~struck~~
+// without them, so neither the key nor the row keeps them.
+@(private = "file")
+prompt_md_mark :: proc(r: rune) -> bool {return r == '*' || r == '_' || r == '`' || r == '~'}
+
+// s as one line, without the decoration a TUI puts around it and Markdown's inline marks, runs of
+// spaces made one (temp).
 prompt_norm :: proc(s: string) -> string {
 	s := strings.trim_left_proc(s, prompt_deco)
 	s = strings.trim_right_proc(s, proc(r: rune) -> bool {return r == ' ' || r == '\t' || r == 0xa0 || r == '│' || r == '┃' || r == '║'})
@@ -173,6 +210,7 @@ prompt_norm :: proc(s: string) -> string {
 			space = true
 			continue
 		}
+		if prompt_md_mark(r) do continue
 		if space && strings.builder_len(b) > 0 do strings.write_byte(&b, ' ')
 		space = false
 		strings.write_rune(&b, r)
@@ -288,6 +326,7 @@ prompt_bytes :: proc(p: ^Prompt_Marks, bytes: []u8) {
 		kind = max(kind, prompt_clear_kind(bytes))
 	}
 	prompt_carry(p, bytes) // also with no marks: a stale tail would make a clear up later
+	if p.history_due do p.out_at = prompt_clock() // a backfill waits for quiet
 	clear_seen := kind > 0
 	if kind == 2 do for &m in p.list do if m.ref != nil do m.restore = true // its row went with the scrollback
 	if !clear_seen && !p.stale do return
@@ -360,6 +399,9 @@ prompt_pump :: proc(tab_id: u64, t: ^Term) {
 	p.pumped = now
 	_, tab, _ := find_tab(tab_id)
 	if t.gt != nil do prompt_marks_step(p, t.gt, t.offset, now)
+	if t.gt != nil && prompt_history_due(p, t.offset, now) {
+		if path, kind := prompt_history_source(tab_id); kind != .None do prompt_history_pass(p, t.gt, t.offset, now, prompt_history_read(path, kind))
+	}
 	if p.dirty {
 		p.dirty = false
 		term_stream_prompts(t)
@@ -489,7 +531,7 @@ prompt_reanchor :: proc(p: ^Prompt_Marks, gt: gh.Terminal, now: time.Tick) {
 	norm := make([]string, len(lines), context.temp_allocator)
 	for l, k in lines do norm[k] = prompt_norm_row(p, l)
 	start := 0 // the line after the mark before
-	missed := false
+	missed, dropped := false, false
 	for i := 0; i < len(p.list); {
 		m := &p.list[i]
 		if m.ref == nil {
@@ -515,7 +557,9 @@ prompt_reanchor :: proc(p: ^Prompt_Marks, gt: gh.Terminal, now: time.Tick) {
 		prompt_mark_free(m)
 		ordered_remove(&p.list, i)
 		p.dropped += 1
+		dropped = true
 	}
+	if dropped do prompt_history_again(p) // the history may have them where the redraw put them
 	if forced {
 		p.forced_at = now
 		if missed { // the rest when the output is quiet, or at the next forced one
@@ -574,6 +618,163 @@ prompt_rows_json :: proc(channel: u32, offset: u64, rows: []Prompt_Row) -> strin
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)
+}
+
+// ---- the history ----
+
+// Whether a backfill pass runs now: due, not waiting for a clear's re-anchor, PROMPT_HISTORY_QUIET
+// since it was due and new output since the last pass (none for the first), quiet PROMPT_HISTORY_QUIET (or
+// PROMPT_HISTORY_FORCE since it was due, a pass at most every PROMPT_HISTORY_QUIET). Given up
+// PROMPT_HISTORY_WAIT after it was due.
+prompt_history_due :: proc(p: ^Prompt_Marks, offset: u64, now: time.Tick) -> bool {
+	if !p.history_due || p.stale do return false
+	since := time.tick_diff(p.history_since, now)
+	if since >= PROMPT_HISTORY_WAIT {
+		p.history_due = false
+		return false
+	}
+	if offset == p.history_seen || since < PROMPT_HISTORY_QUIET do return false // the first pass needs no output: an adopted terminal may print none
+	if time.tick_diff(p.out_at, now) >= PROMPT_HISTORY_QUIET do return true
+	return since >= PROMPT_HISTORY_FORCE && (p.history_at == {} || time.tick_diff(p.history_at, now) >= PROMPT_HISTORY_QUIET)
+}
+
+// One backfill pass with hist (the history, oldest first): done when it found every prompt, or
+// after PROMPT_HISTORY_PASSES.
+prompt_history_pass :: proc(p: ^Prompt_Marks, gt: gh.Terminal, offset: u64, now: time.Tick, hist: []Prompt_History) {
+	p.history_seen, p.history_at = offset, now
+	p.history_passes += 1
+	if prompt_backfill(p, gt, hist) >= len(hist) || p.history_passes >= PROMPT_HISTORY_PASSES do p.history_due = false
+}
+
+// hist's prompts on their rows: of the rows that start with a prompt's key (its candidates), the
+// most prompts in order (each on a row below the one before); when two choices place as many, the
+// one with the newer prompts (an answer quoting an older prompt that is not on the screen any
+// more does not take the place of a newer one), each on its earliest row that keeps that (an
+// answer quoting its prompt does not move it). Placed here where no mark is; returns how many
+// prompts are on the screen (placed here, already marked, or a pending live mark's).
+prompt_backfill :: proc(p: ^Prompt_Marks, gt: gh.Terminal, hist: []Prompt_History) -> (matched: int) {
+	if len(hist) == 0 do return 0
+	total := gt_total_rows(gt)
+	lo := max(0, total - PROMPT_REANCHOR_ROWS)
+	lines := gt_rows_text(gt, lo, total - 1)
+	p.formatted_rows += len(lines)
+	// the rows by their first bytes (a key and any row it matches share its first PROMPT_KEY_MIN)
+	norm := make([]string, len(lines), context.temp_allocator)
+	by_start := make(map[string][dynamic]int, 64, context.temp_allocator)
+	for l, k in lines {
+		norm[k] = prompt_norm_row(p, l)
+		if len(norm[k]) < PROMPT_KEY_MIN do continue
+		st := norm[k][:PROMPT_KEY_MIN]
+		if st not_in by_start do by_start[st] = make([dynamic]int, context.temp_allocator)
+		append(&by_start[st], k)
+	}
+	taken := make(map[int]bool, len(p.list), context.temp_allocator)
+	waiting := make(map[string]bool, 4, context.temp_allocator) // pending live marks' keys: they are theirs
+	for &m in p.list {
+		if m.pending do waiting[m.key] = true
+		else if y, ok := prompt_mark_row(&m); ok do taken[y - lo] = true
+	}
+	// candidates: prompt i on row k; best[c] the most prompts in order ending with c
+	Cand :: struct {
+		i, k, best: int,
+	}
+	cands := make([dynamic]Cand, context.temp_allocator)
+	texts := make([]string, len(hist), context.temp_allocator)
+	keys := make([]string, len(hist), context.temp_allocator)
+	tree := make([]int, len(norm) + 1, context.temp_allocator) // a Fenwick tree of the best over rows (prefix max)
+	query :: proc(tree: []int, k: int) -> int { // the best over rows < k
+		b := 0
+		for x := k; x > 0; x -= x & -x do b = max(b, tree[x])
+		return b
+	}
+	update :: proc(tree: []int, k, v: int) { // row k's best is at least v
+		for x := k + 1; x < len(tree); x += x & -x do tree[x] = max(tree[x], v)
+	}
+	for h, i in hist {
+		texts[i] = prompt_preview(h.text)
+		keys[i] = prompt_key(texts[i])
+		if texts[i] == "" || texts[i][0] == '/' || keys[i] == "" do continue
+		if waiting[keys[i]] {
+			matched += 1
+			keys[i] = ""
+			continue
+		}
+		first := len(cands)
+		n := 0
+		rows_like, has := by_start[keys[i][:PROMPT_KEY_MIN]]
+		if !has do continue
+		for k in rows_like {
+			if !prompt_row_starts(norm[k], keys[i]) do continue
+			append(&cands, Cand{i = i, k = k, best = 1 + query(tree, k)})
+			n += 1
+			if n == PROMPT_BACKFILL_CANDS do break
+		}
+		for c in cands[first:] do update(tree, c.k, c.best) // after all of prompt i's: never two of one prompt in a chain
+	}
+	// the choice, newest prompt first: its earliest row with as many in order before it as wanted.
+	// That row is above the newer chosen one's: the newer one's best was counted from a row above
+	// it, of this prompt (whose earliest such row is no lower) or an older one (which would give
+	// this prompt's rows after it a higher best).
+	want := 0
+	for c in cands do want = max(want, c.best)
+	chosen := make([dynamic]Cand, context.temp_allocator)
+	for ci := len(cands) - 1; ci >= 0 && want > 0; {
+		i := cands[ci].i
+		start := ci
+		for start > 0 && cands[start - 1].i == i do start -= 1
+		pick := -1
+		for c, j in cands[start:ci + 1] do if c.best == want && (pick < 0 || c.k < cands[start + pick].k) do pick = j
+		if pick >= 0 {
+			append(&chosen, cands[start + pick])
+			want -= 1
+		}
+		ci = start - 1
+	}
+	found := make([dynamic]Prompt_Mark, context.temp_allocator)
+	for c in chosen {
+		matched += 1
+		if taken[c.k] do continue // its mark is there already
+		m := Prompt_Mark{at = hist[c.i].at, text = strings.clone(cut_utf8(texts[c.i], PROMPT_TEXT_MAX)), key = strings.clone(keys[c.i]), y = lo + c.k}
+		if !prompt_mark_move(gt, &m, m.y) {
+			prompt_mark_free(&m)
+			continue
+		}
+		append(&found, m)
+	}
+	if len(found) == 0 do return
+	// the list again: gone ones, then the placed ones by row, then the pending ones
+	Placed :: struct {
+		y: int,
+		m: Prompt_Mark,
+	}
+	gone := make([dynamic]Prompt_Mark, context.temp_allocator)
+	placed := make([dynamic]Placed, context.temp_allocator)
+	pend := make([dynamic]Prompt_Mark, context.temp_allocator)
+	for m in p.list {
+		m := m
+		if m.ref == nil {
+			append(&gone, m)
+		} else if m.pending {
+			append(&pend, m)
+		} else if y, ok := prompt_mark_row(&m); ok {
+			append(&placed, Placed{y, m})
+		} else {
+			append(&gone, m) // trimmed since the last pump: the next one says gone
+		}
+	}
+	for m in found do append(&placed, Placed{m.y, m})
+	slice.sort_by(placed[:], proc(a, b: Placed) -> bool {return a.y < b.y})
+	clear(&p.list)
+	append(&p.list, ..gone[:])
+	for x in placed do append(&p.list, x.m)
+	append(&p.list, ..pend[:])
+	for len(p.list) > PROMPT_MARKS_MAX { // the oldest go
+		prompt_mark_free(&p.list[0])
+		ordered_remove(&p.list, 0)
+	}
+	p.backfilled += len(found)
+	p.dirty = true
+	return
 }
 
 // ---- invariants ----

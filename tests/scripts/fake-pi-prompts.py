@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""A fake pi for tests/scripts/prompt-rail.sh (never the real one): a prompt `> ` in line mode (the
-terminal echoes what is typed), and each message reported to Deckhand as pi's bridge reports a
-turn (integrations/pi/extensions/bridge): pi.status working with its prompt_title, then
-FAKE_PI_ANSWER_LINES (default 12) lines `answer line N to: <first line>`, then pi.status idle.
+"""A fake pi for tests/scripts/prompt-rail.sh (never the real one): a prompt `> ` in line mode (what
+is typed is not echoed: pi's editor is cleared when a message is sent), and each message drawn as
+pi draws a user message (UserMessageComponent: Markdown on its own background, one column and one
+line of padding, inside OSC 133 A/B/C, **bold**, _italic_ and `code` without their marks) and
+reported to Deckhand as pi's bridge reports a turn (integrations/pi/extensions/bridge): pi.status
+working with its prompt_title, then FAKE_PI_ANSWER_LINES (default 12) lines `answer line N to:
+<first line>`, then pi.status idle. FAKE_PI_SESSION_FILE: pi's session file (JSON lines, as pi
+writes them): its user messages and answers are drawn at the start, as pi draws a resumed session,
+each message sent is appended to it (with its answer), and pi.session names it.
 A bracketed paste is one message, whatever its lines. Three commands that are not prompts (no
 status): `!trust` (a folder-trust dialog, answered with Return), `!menu` (a numbered menu, answered
 with its number) and `!login` (an API key, read without echo); each prints what it read as
@@ -10,6 +15,7 @@ with its number) and `!login` (an API key, read without echo); each prints what 
 pi.session, pi.status; Deckhand's replies go to FAKE_PI_LOG when it is set."""
 import json
 import os
+import re
 import socket
 import sys
 import termios
@@ -78,20 +84,76 @@ def read_line(echo=True):
     return line.replace(PASTE_START, "").replace(PASTE_END, "").rstrip("\r\n")
 
 
+SESSION = os.environ.get("FAKE_PI_SESSION_FILE", "")
+BG = ESC + "[48;5;236m"
+
+
+def draw_user(text):
+    """A user message as pi draws it (see the top)."""
+    md = re.sub(r"\*\*(.+?)\*\*|`(.+?)`|(?<!\w)_(.+?)_(?!\w)", lambda m: next(g for g in m.groups() if g is not None), text)
+    out(BG + ESC + "[K" + ESC + "[0m")
+    lines = md.split("\n")
+    for i, line in enumerate(lines):
+        zone = ESC + "]133;A\x07" if i == 0 else ""
+        out(zone + BG + " " + line + ESC + "[K" + ESC + "[0m")
+    out(ESC + "]133;B\x07" + ESC + "]133;C\x07" + BG + ESC + "[K" + ESC + "[0m")
+
+
+def answer(first):
+    for i in range(1, ANSWER + 1):
+        out(f"answer line {i} to: {first}")
+
+
+def history():
+    """The session file's messages, drawn as pi draws a resumed session."""
+    if not SESSION or not os.path.exists(SESSION):
+        return
+    for line in open(SESSION, encoding="utf-8"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        m = e.get("message") or {}
+        if e.get("type") != "message":
+            continue
+        content = m.get("content")
+        text = content if isinstance(content, str) else "\n".join(p.get("text", "") for p in content or [] if p.get("type") == "text")
+        if m.get("role") == "user":
+            draw_user(text)
+        elif m.get("role") == "assistant":
+            out(text)
+
+
+def remember(text):
+    if not SESSION:
+        return
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    with open(SESSION, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "message", "timestamp": now, "message": {"role": "user", "content": [{"type": "text", "text": text}]}}) + "\n")
+        f.write(json.dumps({"type": "message", "timestamp": now, "message": {"role": "assistant", "content": [{"type": "text", "text": f"answered: {text.splitlines()[0]}"}]}}) + "\n")
+
+
 def main():
     send({"id": "h", "type": "hello", "token": os.environ["DECKHAND_TOKEN"]})
-    send({"id": "s", "type": "pi.session", "pi_session_id": "cccc-1", "session_file": "", "cwd": os.getcwd()})
+    send({"id": "s", "type": "pi.session", "pi_session_id": "cccc-1", "session_file": SESSION, "cwd": os.getcwd()})
     status("idle")
+    history()
     sys.stdout.write(ESC + "[?2004h")  # bracketed paste, as pi's editor turns on
     out("FAKE PI PROMPTS READY")
+    if SESSION:  # how many times this session's pi started (a reload starts another)
+        with open(SESSION + ".starts", "a") as f:
+            f.write("x")
+        out(f"FAKE PI STARTS: {os.path.getsize(SESSION + '.starts')}")
     while True:
         sys.stdout.write("> ")
         sys.stdout.flush()
-        line = read_line()
+        line = read_line(echo=False)
         if line is None:
             return
         if not line.strip():
             continue
+        out("")  # the editor cleared
         if line == "!trust":
             out("Do you trust the files in this folder?")
             out("❯ 1. Yes, proceed")
@@ -113,10 +175,15 @@ def main():
             out("")
             out("LOGIN DONE")
             continue
+        if line.startswith("/"):  # a command: reported, but no message drawn or kept
+            status("working", line)
+            answer(line)
+            status("idle")
+            continue
+        draw_user(line)
         status("working", line)
-        first = line.split("\n")[0]
-        for i in range(1, ANSWER + 1):
-            out(f"answer line {i} to: {first}")
+        remember(line)
+        answer(line.split("\n")[0])
         status("idle")
 
 

@@ -8,6 +8,7 @@ package core
 
 import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -703,3 +704,203 @@ slice_clone :: proc(s: []u64) -> []u64 {
 	return out
 }
 
+
+// ---- the history (backfill) ----
+
+// A user message as pi draws it (UserMessageComponent: Markdown with one column and one line of
+// padding, on its own background; inline marks drawn without their * _ ` ~), then its answer.
+@(private = "file")
+pm_pi_block :: proc(p: ^Pm, drawn: string, answer := 2) {
+	BG :: "\x1b[48;5;236m"
+	pm_write(p, BG + "\x1b[K\x1b[0m\r\n")
+	pm_write(p, fmt.tprintf("\x1b]133;A\x07%s %s\x1b[K\x1b[0m\r\n", BG, drawn))
+	pm_write(p, "\x1b]133;B\x07\x1b]133;C\x07" + BG + "\x1b[K\x1b[0m\r\n")
+	for i in 0 ..< answer do pm_write(p, fmt.tprintf("answer %d to it\r\n", i))
+}
+
+@(private = "file")
+pm_hist :: proc(texts: ..string) -> []Prompt_History {
+	out := make([]Prompt_History, len(texts), context.temp_allocator)
+	for s, i in texts do out[i] = {text = s, at = time.from_nanoseconds(i64(i + 1) * 1_000_000_000)}
+	return out
+}
+
+// The history's prompts go on the rows the program drew them on, newest first, each above the
+// next newer one: a prompt not on the screen (trimmed, before a compaction) gets no mark, even
+// when a later answer quotes it; Markdown's marks do not hide a prompt; a second pass changes
+// nothing (one mark per prompt); a live mark (placed or pending) is never doubled; the newest
+// PROMPT_MARKS_MAX at most.
+@(test)
+prompt_marks_backfill :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pm_begin(cols = 80, rows = 40, kind = Pi_Tab{})
+	defer pm_end(&p)
+	pm := &p.tm.prompts
+	pm_pi_block(&p, "Fix the redirect bug when the cart is empty")
+	pm_pi_block(&p, "Rename foo_bar in the cart module") // typed: Rename `foo_bar` in the **cart** module
+	pm_write(&p, "Old prompt that scrolled away, quoted by an answer\r\n")
+	pm_pi_block(&p, "Add a test for the empty cart")
+	hist := pm_hist("Old prompt that scrolled away", "Fix the redirect bug when the cart is empty", "/model", "Rename `foo_bar` in the **cart** module", "Add a test for the empty cart")
+	got := prompt_backfill(pm, p.tm.gt, hist)
+	pm_step(t, &p)
+	testing.expectf(t, pm_texts(&p) == "Fix the redirect bug when the cart is empty|Rename `foo_bar` in the **cart** module|Add a test for the empty cart", "the drawn ones, in order: %s", pm_texts(&p))
+	testing.expectf(t, got == 3 && pm.backfilled == 3, "three found: %d %d", got, pm.backfilled)
+	idx := [3]int{1, 3, 4}
+	for m, i in pm.list do testing.expectf(t, strings.has_prefix(pm_row_text(&p, i), " ") && !m.pending && m.at == hist[idx[i]].at, "mark %d on its block, its history time: %q", i, pm_row_text(&p, i))
+	rows := pm.formatted_rows
+	again := prompt_backfill(pm, p.tm.gt, hist)
+	testing.expectf(t, again == 3 && len(pm.list) == 3 && pm.backfilled == 3 && pm.formatted_rows > rows, "a second pass: the same three, nothing new (%s)", pm_texts(&p))
+	// a live prompt, then the history with it: one mark
+	pm_submit(&p, "Then update its imports")
+	pm_pi_block(&p, "Then update its imports")
+	pm_step(t, &p, 10 * time.Millisecond)
+	hist2 := pm_hist("Fix the redirect bug when the cart is empty", "Rename `foo_bar` in the **cart** module", "Add a test for the empty cart", "Then update its imports")
+	prompt_backfill(pm, p.tm.gt, hist2)
+	pm_step(t, &p)
+	testing.expectf(t, len(pm.list) == 4 && pm.anchored == 1, "the live one not doubled: %s", pm_texts(&p))
+	// a pending live mark (its echo not drawn yet) is the history's newest: not doubled either
+	pm_submit(&p, "And the changelog too")
+	testing.expect(t, pm.list[len(pm.list) - 1].pending, "pending")
+	n := prompt_backfill(pm, p.tm.gt, pm_hist("Add a test for the empty cart", "Then update its imports", "And the changelog too"))
+	testing.expectf(t, n == 3 && len(pm.list) == 5, "the pending one is the live mark's: %s", pm_texts(&p))
+	pm_pi_block(&p, "And the changelog too")
+	pm_step(t, &p, 10 * time.Millisecond)
+	testing.expectf(t, len(pm.list) == 5 && !pm.list[4].pending, "and it lands on its block: %s", pm_texts(&p))
+}
+
+// Against a reference: random screens of up to six distinct prompts, each drawn or not (with
+// noise lines between, some starting like an older prompt's text), and a history of all of them:
+// the marks are exactly the drawn ones, in order, on their own rows; prompt_marks_check holds.
+@(test)
+prompt_marks_backfill_matches_reference :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	WORDS := [?]string{"Fix the login page", "Add the cart tests", "Rename the cache module", "Update the changelog now", "Check the deploy logs", "Tidy the README links"}
+	seed: u64 = 0x9e3779b97f4a7c15
+	next :: proc(s: ^u64) -> u64 {
+		s^ ~= s^ << 13
+		s^ ~= s^ >> 7
+		s^ ~= s^ << 17
+		return s^
+	}
+	cases, with_quotes := 0, 0
+	for c in 0 ..< 300 {
+		p := pm_begin(cols = 80, rows = 60, kind = Pi_Tab{})
+		n := 1 + int(next(&seed) % 6)
+		drawn := make([dynamic]string, context.temp_allocator)
+		texts := make([dynamic]string, context.temp_allocator)
+		quoted := false
+		undrawn := make([dynamic]string, context.temp_allocator)
+		for i in 0 ..< n {
+			text := WORDS[i]
+			append(&texts, text)
+			if next(&seed) % 3 == 0 {
+				append(&undrawn, text) // trimmed away, or before a compaction
+				continue
+			}
+			pm_pi_block(&p, text, int(next(&seed) % 3))
+			append(&drawn, text)
+			switch next(&seed) % 4 {
+			case 0: // its answer quotes it, below its block
+				pm_write(&p, fmt.tprintf("%s: done\r\n", text))
+				quoted = true
+			case 1: // its answer quotes an older prompt no longer on the screen
+				if len(undrawn) > 0 {
+					pm_write(&p, fmt.tprintf("%s, as asked before\r\n", undrawn[int(next(&seed) % u64(len(undrawn)))]))
+					quoted = true
+				}
+			}
+		}
+		prompt_backfill(&p.tm.prompts, p.tm.gt, pm_hist(..texts[:]))
+		if why := prompt_marks_check(&p.tm.prompts, p.tm.gt); why != "" do testing.expectf(t, false, "case %d: %s", c, why)
+		got := make([dynamic]string, context.temp_allocator)
+		for m, i in p.tm.prompts.list {
+			append(&got, m.text)
+			testing.expectf(t, pm_row_text(&p, i) == strings.concatenate({" ", m.text}, context.temp_allocator), "case %d: mark %d on %q", c, i, pm_row_text(&p, i))
+		}
+		testing.expectf(t, strings.join(got[:], "|") == strings.join(drawn[:], "|"), "case %d: %v, want %v", c, got[:], drawn[:])
+		cases += 1
+		if quoted do with_quotes += 1
+		pm_end(&p)
+	}
+	testing.expectf(t, with_quotes > 20, "sometimes an answer quotes a prompt: %d of %d", with_quotes, cases)
+}
+
+// When a backfill runs: due on a new grid and after a re-anchor that dropped marks; only after
+// the program drew something and its output was quiet PROMPT_HISTORY_QUIET (or PROMPT_HISTORY_FORCE
+// after, no more often than the quiet); a pass that missed prompts runs again only after new
+// output, PROMPT_HISTORY_PASSES at most; never while a clear's re-anchor waits; given up after
+// PROMPT_HISTORY_WAIT. Through the pump: a pi tab's session file is its history.
+@(test)
+prompt_marks_history_schedule :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pm_begin(cols = 80, rows = 30, kind = Pi_Tab{})
+	defer pm_end(&p)
+	pm := &p.tm.prompts
+	at :: proc(p: ^Pm, d: time.Duration) -> time.Tick {
+		p.now = time.tick_add(p.now, d)
+		pm_now = p.now
+		return p.now
+	}
+	testing.expect(t, pm.history_due, "a new grid: due")
+	testing.expect(t, !prompt_history_due(pm, p.tm.offset, at(&p, 100 * time.Millisecond)), "just due: not yet")
+	pm_pi_block(&p, "Fix the login page")
+	testing.expect(t, !prompt_history_due(pm, p.tm.offset, at(&p, 100 * time.Millisecond)), "output not quiet: not now")
+	testing.expect(t, prompt_history_due(pm, p.tm.offset, at(&p, PROMPT_HISTORY_QUIET)), "quiet: now")
+	prompt_history_pass(pm, p.tm.gt, p.tm.offset, p.now, pm_hist("Fix the login page", "Add the cart tests"))
+	testing.expect(t, pm.history_due && len(pm.list) == 1, "one of two found: due again")
+	testing.expect(t, !prompt_history_due(pm, p.tm.offset, at(&p, time.Second)), "but only after new output")
+	pm_pi_block(&p, "Add the cart tests")
+	testing.expect(t, prompt_history_due(pm, p.tm.offset, at(&p, PROMPT_HISTORY_QUIET)), "new output, quiet: now")
+	prompt_history_pass(pm, p.tm.gt, p.tm.offset, p.now, pm_hist("Fix the login page", "Add the cart tests"))
+	testing.expect(t, !pm.history_due && len(pm.list) == 2, "both found: done")
+	// a re-anchor that dropped a mark: due again; while a clear waits: not now
+	pm_write(&p, "\x1b[2J\x1b[3J\x1b[H")
+	pm_pi_block(&p, "Add the cart tests")
+	testing.expect(t, !prompt_history_due(pm, p.tm.offset, at(&p, PROMPT_HISTORY_QUIET)), "stale: the re-anchor first")
+	pm_quiet(t, &p)
+	testing.expectf(t, pm.history_due && len(pm.list) == 1, "the re-anchor dropped one: due (%s)", pm_texts(&p))
+	// never quiet: forced, at most every PROMPT_HISTORY_QUIET; PROMPT_HISTORY_PASSES at most
+	passes := 0
+	for i in 0 ..< 200 {
+		pm_write(&p, fmt.tprintf("tick %d\r\n", i))
+		if prompt_history_due(pm, p.tm.offset, at(&p, 100 * time.Millisecond)) {
+			prompt_history_pass(pm, p.tm.gt, p.tm.offset, p.now, pm_hist("Not on the screen at all"))
+			passes += 1
+		}
+	}
+	testing.expectf(t, passes == PROMPT_HISTORY_PASSES && !pm.history_due, "forced passes: %d", passes)
+	// given up when the source never comes
+	prompt_history_again(pm)
+	pm_write(&p, "more\r\n")
+	at(&p, PROMPT_HISTORY_WAIT)
+	testing.expect(t, !prompt_history_due(pm, p.tm.offset, p.now) && !pm.history_due, "given up")
+	// a terminal a core adopted prints nothing after it: the first pass still runs
+	{
+		adopted: Prompt_Marks
+		prompt_history_again(&adopted) // as term_adopt_gt's prompt_marks_reset
+		testing.expect(t, prompt_history_due(&adopted, 0, time.tick_add(pm_now, PROMPT_HISTORY_QUIET)), "offset 0, no output: the first pass runs")
+	}
+	// through the pump: the pi session's file (as the bridge reported it) is read
+	dir := fmt.tprintf("%s/dh-pm-history-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/s.jsonl", dir)
+	_ = os.write_entire_file(path, transmute([]u8)string(`{"type":"session","id":"x"}
+{"type":"message","timestamp":"2026-12-17T10:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"Fix the login page"}]}}
+{"type":"message","timestamp":"2026-12-17T10:01:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}
+{"type":"message","timestamp":"2026-12-17T10:02:00.000Z","message":{"role":"user","content":"Tidy the README links"}}
+`))
+	gh.terminal_free(p.tm.gt)
+	term_new_gt(p.tm)
+	s := &state.open_sessions[0]
+	s.agent = .Pi
+	s.session_file = strings.clone(path)
+	defer delete(s.session_file)
+	pm_pi_block(&p, "Fix the login page")
+	pm_pi_block(&p, "Tidy the README links")
+	at(&p, PROMPT_HISTORY_QUIET)
+	pm.pumped = {}
+	prompt_pump(PM_TAB, p.tm)
+	testing.expectf(t, pm_texts(&p) == "Fix the login page|Tidy the README links" && !pm.history_due, "from the session file: %s", pm_texts(&p))
+	testing.expect(t, time.to_unix_seconds(pm.list[0].at) == time.to_unix_seconds(time.Time{_nsec = 1797501600 * 1_000_000_000}), "its time from the file")
+}

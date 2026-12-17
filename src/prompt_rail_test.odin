@@ -642,3 +642,34 @@ prompt_rail_wheel_steps :: proc(t: ^testing.T) {
 	testing.expect(t, !prompt_rail_scroll(v, &side, {}), "a sideways wheel")
 	testing.expect(t, !prompt_rail_scroll(v, &side, {valid = true, precise = true, delta_x = 6, phase = NATIVE_SCROLL_PHASE_CHANGED}), "a sideways swipe")
 }
+
+// One prompt is a dot (the rail shows from the first), and marks the core placed from the
+// history (prompt_backfill) reach the window's copy as live ones do: on the same rows, clickable.
+@(test)
+prompt_rail_one_and_history :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	dpi := app.dpi
+	defer app.dpi = dpi
+	app.dpi = 1
+	v := term_view_of(PR_TAB)
+	v.x, v.y, v.w, v.h = 0, 0, 60 * 8 + 2 * TERM_PAD, 10 * 16 + 2 * TERM_PAD
+	text := pr_prompt(t, &p, 20)
+	pr_pump(t, &p, core.PROMPT_SETTLE)
+	core.term_streams_flush()
+	testing.expectf(t, len(v.prompts) == 1 && prompt_rail_shown(v), "one prompt: shown (%d)", len(v.prompts))
+	d := prompt_rail_dot(v, 0)
+	testing.expect(t, pr_press(v, d.x, d.y), "its dot is the rail's")
+	sb: gh.Scrollbar
+	gh.terminal_get(v.gt, .Scrollbar, &sb)
+	testing.expectf(t, strings.has_prefix(core.gt_row_text(v.gt, int(sb.offset) + core.PROMPT_TOP_MARGIN), fmt.tprintf("> %s", text)) || sb.offset == 0, "the click jumped to it")
+	// two prompts drawn before (a resumed conversation), placed from the history
+	pr_write(&p, "> an earlier prompt from the history\r\n  its answer\r\n> another one from before\r\n  answer\r\n")
+	hist := []core.Prompt_History{{text = "an earlier prompt from the history"}, {text = "another one from before"}}
+	got := core.prompt_backfill(&p.tm.prompts, p.tm.gt, hist)
+	pr_pump(t, &p)
+	testing.expectf(t, got == 2 && len(p.tm.prompts.list) == 3, "placed: %d", got)
+	testing.expectf(t, pr_agree(t, &p, "after the backfill") == 3, "the window's copy has all three, on the core's rows")
+	testing.expectf(t, len(v.prompts) == 3 && v.prompts[1].text == "an earlier prompt from the history", "in order: %v", len(v.prompts))
+}

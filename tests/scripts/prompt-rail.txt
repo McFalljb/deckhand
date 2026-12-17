@@ -91,9 +91,23 @@ waitstate 10000 open_sessions.0.tabs.1.turn idle
 eventually
 assert_state open_sessions.0.tabs.1.prompt_marks 6
 assert_rail 6
-# 2. pi (its tab is the session's first): not prompts first (nothing reported)
+# restart_session: a fresh claude resumes the conversation and draws it again; its dots come back
+# from the transcript (the history backfill)
+ui_command {"type":"restart_session","tab_id":$tab}
+assert_result error needs_confirmation
+ui_command {"type":"restart_session","tab_id":$tab,"confirm":"$token"}
+assert_result ok true
+waitfor --resume 0c1a0de0 15000
+eventually 10000
+assert_state open_sessions.0.tabs.1.prompt_marks 6
+assert_rail 6
+# 2. pi (its tab is the session's first). Its session had two prompts before Deckhand started:
+# their dots come from pi's session file as soon as pi has drawn them. Then not prompts (nothing
+# reported)
 clicknode tabs/tab:$pitab
-wait 300
+eventually 10000
+assert_state open_sessions.0.tabs.0.prompt_marks 2
+assert_rail 2
 type !trust
 key enter
 waitfor Do you trust the files in this folder? 5000
@@ -112,7 +126,7 @@ type sk-ant-api03-FAKEKEYfake0123456789abcdefFAKEKEY
 key enter
 waitfor LOGIN DONE 5000
 wait 500
-assert_state open_sessions.0.tabs.0.prompt_marks 0
+assert_state open_sessions.0.tabs.0.prompt_marks 2
 # typed; typed with an edit; a paste of two lines (one message); a slash command (none)
 type Fix the redirect bug when the cart is empty
 key enter
@@ -131,8 +145,16 @@ waitfor answer line 12 to: /model 5000
 # (the paste's echo shows its paste markers here, so its mark waits PROMPT_SETTLE for it, then
 # takes the row the cursor was on)
 eventually 8000
-assert_state open_sessions.0.tabs.0.prompt_marks 3
-assert_rail 3
+assert_state open_sessions.0.tabs.0.prompt_marks 5
+assert_rail 5
+# a new pi process on the same session (restart_session, as the Reload bar's restart): it draws the
+# session again, and every dot comes back
+ui_command {"type":"restart_session","tab_id":$pitab}
+assert_result ok true
+waitfor FAKE PI STARTS: 2 15000
+eventually 10000
+assert_state open_sessions.0.tabs.0.prompt_marks 5
+assert_rail 5
 # 3. Codex, signed out: a key typed at its login screen is no prompt; then one. It runs inline
 # (Settings › Codex › Inline mode, on by default: --no-alt-screen), so its prompts get marks
 ui_command {"type":"new_claude_tab","session":$session,"harness":"codex"}

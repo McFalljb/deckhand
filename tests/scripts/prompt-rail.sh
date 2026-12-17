@@ -22,8 +22,15 @@ PROJ="$FAKE_HOME/proj"
 mkdir -p "$PROJ" "$W/data" "$FAKE_HOME/.pi/agent/sessions/--proj--"
 [ -x build/deckhand ] || { echo "prompt-rail scene: build/deckhand missing (./build.sh)"; exit 1; }
 [ -x build/deckhand-cli ] && [ -f build/claude-code/.claude-plugin/plugin.json ] || { echo "build/deckhand-cli or build/claude-code missing: ./build.sh"; exit 1; }
-printf '{"type":"session","version":3,"id":"cccc-1","cwd":"%s"}\n' "$PROJ" \
-  > "$FAKE_HOME/.pi/agent/sessions/--proj--/2026-10-30T10-00-00-000Z_cccc-1.jsonl"
+PI_SESSION="$FAKE_HOME/.pi/agent/sessions/--proj--/2026-10-30T10-00-00-000Z_cccc-1.jsonl"
+# the pi session's history before Deckhand starts: two prompts and their answers, as pi writes them
+{
+  printf '{"type":"session","version":3,"id":"cccc-1","cwd":"%s"}\n' "$PROJ"
+  printf '{"type":"message","timestamp":"2026-10-30T10:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Earlier: tidy the **cart** styles"}]}}\n'
+  printf '{"type":"message","timestamp":"2026-10-30T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Tidied."}]}}\n'
+  printf '{"type":"message","timestamp":"2026-10-30T10:01:01.000Z","message":{"role":"user","content":"Earlier: bump the version"}}\n'
+  printf '{"type":"message","timestamp":"2026-10-30T10:01:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Bumped."}]}}\n'
+} > "$PI_SESSION"
 # Claude Code "installed": a stand-in, never run (the tab runs the fake below)
 . tests/scripts/claude-stub.sh
 claude_stub "$FAKE_HOME"
@@ -49,10 +56,11 @@ done
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/pdr.XXXXXX")
 HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/prompt-rail.txt \
   DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
-  DECKHAND_CMD="exec python3 -I '$ROOT/tests/scripts/fake-pi-prompts.py'" FAKE_PI_LOG="$W/pi.log" \
+  DECKHAND_CMD="exec python3 -I '$ROOT/tests/scripts/fake-pi-prompts.py'" FAKE_PI_LOG="$W/pi.log" FAKE_PI_SESSION_FILE="$PI_SESSION" \
   DECKHAND_CLAUDE_CMD="exec python3 -I '$ROOT/tests/scripts/fake-claude.py' \"\$@\"" \
   FAKE_CLAUDE_LOG="$W/claude.log" FAKE_CLAUDE_SESSION=0c1a0de0-3333-4222-8333-444455556666 \
   FAKE_CLAUDE_TURN_MS=200 FAKE_CLAUDE_ANSWER_LINES=60 \
+  FAKE_CLAUDE_PROJECTS="$FAKE_HOME/.claude/projects" FAKE_CLAUDE_KEEP_TRANSCRIPT=1 \
   DECKHAND_CODEX_BIN="$W/npm/bin/codex" FAKE_CODEX_SIGNED_OUT=1 \
   DECKHAND_CODEX_CMD="exec '$PY' -I '$ROOT/tests/scripts/fake-codex.py' \"\$@\"" \
   FAKE_CODEX_LOG="$W/codex.log" FAKE_CODEX_SESSION=01a1d0d6-5353-7ff3-9308-ff91070ad531 FAKE_CODEX_TURN_MS=200 \
@@ -86,12 +94,15 @@ for line in open(run, encoding="utf-8", errors="replace"):
     if m:
         rails[int(m.group(2))] = json.loads(m.group(3))
 bad = []
+EARLIER = ["Earlier: tidy the **cart** styles", "Earlier: bump the version"]
 if len(rails) != 5:
     bad.append(f"rails seen in {len(rails)} tabs, want 5 (pi, Claude, Codex, Copilot, Codex full screen)")
 for tab, got in rails.items():
     # empty and slash-command titles make no mark, nor prompts sent on the alternate screen
     want = [t for t in titles.get(tab, []) if t and not t.startswith("/") and not t.startswith("Full screen:")]
     print(f"tab {tab}: {len(titles.get(tab, []))} prompt.submitted, {len(got)} marks: {got}")
+    if got == EARLIER + want:  # the pi session's prompts from before Deckhand started (its history)
+        continue
     if got != want:
         bad.append(f"tab {tab}: marks {got}, prompt.submitted {want}")
     if any("FAKEKEY" in t or "sk-ant" in t for t in got):

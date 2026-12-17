@@ -36,6 +36,9 @@ hooks.json) with realistic JSON on stdin, and the plugin's `deckhand` command, a
   stdout is logged as {"session_start_out": …} (Deckhand's sessionTitle).
 - FAKE_CLAUDE_PROJECTS: a FAKE Claude config dir's projects/ folder (never the real one): the
   transcript path is <it>/-fake/<session>.jsonl and the file is created there (empty).
+  FAKE_CLAUDE_KEEP_TRANSCRIPT=1: each prompt goes into it as Claude Code writes one (a `user`
+  line, then the answer's `assistant` line), and a resumed session (--resume) draws its prompts
+  (`> text`) and answers first, as the classic renderer does.
 - `--settings JSON`: its hooks run too, after the plugin's (matcher "*" = every tool).
   FAKE_CLAUDE_IGNORE_SETTINGS=1: they do not (an older Claude Code that ignores them). `!bash CMD`: PreToolUse for the Bash tool with that command; `!tool NAME`:
   PreToolUse for that tool; each hook's exit and stdout are logged with the tool's input
@@ -283,7 +286,34 @@ class Fake:
         self.run_hooks("PreToolUse", base, tool=name)
         self.run_hooks("PostToolUse", dict(base, tool_response=response, duration_ms=3), tool=name)
 
+    def keep(self, line):
+        """The prompt and its answer in the transcript, as Claude Code writes them."""
+        if os.environ.get("FAKE_CLAUDE_KEEP_TRANSCRIPT") != "1" or not os.environ.get("FAKE_CLAUDE_PROJECTS"):
+            return
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        with open(self.transcript, "a") as f:
+            f.write(json.dumps({"type": "user", "isSidechain": False, "sessionId": self.session_id, "message": {"role": "user", "content": line}, "timestamp": now}) + "\n")
+            f.write(json.dumps({"type": "assistant", "isSidechain": False, "sessionId": self.session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}, "timestamp": now}) + "\n")
+
+    def replay(self):
+        """A resumed session's conversation, drawn first (the classic renderer: `> ` and the prompt)."""
+        if os.environ.get("FAKE_CLAUDE_KEEP_TRANSCRIPT") != "1" or not os.path.exists(self.transcript):
+            return
+        for raw in open(self.transcript):
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            m = e.get("message") or {}
+            if e.get("type") == "user" and isinstance(m.get("content"), str):
+                lines = m["content"].split("\n")
+                out("> " + lines[0], *["  " + x for x in lines[1:]])
+            elif e.get("type") == "assistant":
+                out("  Done.")
+
     def turn(self, line):
+        self.keep(line)
         ctx = ""
         raw = self.run_hooks("UserPromptSubmit", {"prompt": line}).strip()
         if raw:
@@ -546,6 +576,8 @@ def main():
     model = os.environ.get("FAKE_CLAUDE_MODEL", "claude-opus-5")
     if model != "-":
         start["model"] = model
+    if resume:
+        fake.replay()
     fake.log({"session_start_out": fake.run_hooks("SessionStart", start)})
     if os.environ.get("FAKE_CLAUDE_STATUS_START") == "1":
         status_line(fake)

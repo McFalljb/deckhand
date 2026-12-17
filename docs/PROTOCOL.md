@@ -2045,7 +2045,10 @@ never reads a core terminal. An agent tab's record (pi or a Claude tab) also car
 included): one per `prompt.submitted` with a title that is not a slash command, from Claude Code,
 Codex and Copilot's hooks and pi's bridge, sent while the terminal is on its primary screen (Codex
 runs inline unless `settings.codex_inline` is off or the user chose the alternate screen; Copilot
-runs on the alternate screen by default: none then; Antigravity reports no prompt: none); `get_state` shows it on the tab too.
+runs on the alternate screen by default: none then; Antigravity reports no prompt: none), and
+after a new terminal (a start, Reload, restart, resume, or a core adopting it) the prompts of
+the tab's own history that the program drew again (pi's session file, Claude Code's transcript:
+core/prompt_history.odin); `get_state` shows it on the tab too.
 
 **Limits.** The core decodes a window message within 8× its length (at least 64 KiB, at most
 16 MiB; state messages get 64×, up to 512 MiB), and runs at most 512 of the window's commands

@@ -14,7 +14,8 @@ package main
 //
 // The rail sits in the pad right of the cell grid (its hit strip never covers a cell), and yields
 // to the terminal when the program tracks the mouse or a modifier is held (⇧-click, ⌘-click).
-// At rest the dots are faint (RAIL_REST_ALPHA of text_muted); a pointer move near the right edge
+// At rest the dots are quiet but plainly there (RAIL_REST_ALPHA of text_muted; one prompt is one
+// dot); a pointer move near the right edge
 // or a scroll wakes the rail, and it fades back RAIL_AWAKE_FOR later (or at once when the pointer
 // leaves the window): one frame is asked for then (prompt_rails_tick), and a fade asks for frames
 // only while it moves (rail_fade, on the frame's own clock), so an idle window draws nothing. The
@@ -179,7 +180,7 @@ prompt_rail_applies :: proc(v: ^Term_View) -> bool {
 	return screen == .Primary
 }
 
-prompt_rail_shown :: proc(v: ^Term_View) -> bool {return len(v.prompts) >= 2 && prompt_rail_applies(v)}
+prompt_rail_shown :: proc(v: ^Term_View) -> bool {return len(v.prompts) >= 1 && prompt_rail_applies(v)} // one prompt is a dot too
 
 // The rail's centre line and first dot (framebuffer px), and the gap between dots.
 rail_geom :: proc(v: ^Term_View) -> (cx, y0, gap: f32) {

@@ -2545,6 +2545,39 @@ w14_r2_window_follows_the_look :: proc(t: ^testing.T) {
 	}
 }
 
+// Settings closes on one Esc after a pick from one of its dropdowns: the pick closes the menu,
+// the keyboard goes back to the dropdown's button, and Esc there is the dialog's.
+@(test)
+settings_dropdown_pick_then_escape_closes :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("dropesc")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations) // its approval sheet would sit above Settings
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	tree := proof_focus(t, &b, &s, "settings")
+	if !testing.expect(t, proof_activate(&b, proof_id(tree, "section:appearance")), "Appearance") do return
+	proof_frame(t, &b, "appearance")
+	tree = ui_bridge_tree(&b)
+	trigger := proof_id(tree, "trigger", proof_find(tree, "control:look"))
+	if !testing.expect(t, proof_click(&b, trigger), "the Look menu opens") do return
+	proof_frame(t, &b, "looks")
+	tree = ui_bridge_tree(&b)
+	if !testing.expect(t, proof_click(&b, proof_id(tree, "look:study06")), "Study 06 is picked") do return
+	proof_frame(t, &b, "picked")
+	proof_frame(t, &b, "picked")
+	tree = ui_bridge_tree(&b)
+	testing.expect(t, proof_ran("set_theme") == 1, "the pick ran")
+	testing.expect(t, proof_find(tree, "look:study06") == 0, "the pick closed the menu")
+	testing.expect_value(t, b.tree_state.focused, trigger) // the keyboard is back on the Look button
+	before := proof_ran("set_focus")
+	testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}), "Esc is the dialog's")
+	proof_frame(t, &b, "escape")
+	testing.expect_value(t, proof_ran("set_focus"), before + 1) // close_settings: set_focus{widget = ""}
+}
+
 // IDE → Welcome used the old IDE controls' widths: the subtitle took 15
 // lines and both rows stacked four high until the next input event.
 @(test)

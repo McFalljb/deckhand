@@ -469,6 +469,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "actions/remove")
 			waveb_fire(t, &h, p, "confirm_remove", "press", "", `"action":"skill_remove"`, `"name":"check"`, `"expected_version":2`)
 			section(t, &h, p, "inspector")
+			// A width dragged with the splitter is no preset: the menu still shows it as it is.
+			h.view_rev += 1
+			assert(host_set_view(&h, "status", `{"focus_widget":"settings","active_tab":7,"host_name":"Studio","right_open":true,"right_width":333}`))
+			host_update(&h)
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "trigger/value")].text), "333 pt")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "layout/reset")].sem.label), "Reset Inspector layout")
 			waveb_fire(t, &h, p, "layout/reset", "press", "", `"action":"set_layout"`, `"right_open":true`, `"right_width":284`)
 			testing.expect_value(t, len(h.effects), 1)

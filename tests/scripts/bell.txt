@@ -108,14 +108,9 @@ eventually
 clicknode sound:waiting:glass
 eventually
 assert_state settings.bell.sound.waiting glass
-# A bundled dropdown gives the keyboard back to its trigger. Today the first Esc there only
-# clears that focus (a renderer issue, reported with the Polish v2 Settings lane); the next
-# closes Settings.
-assert_focused sound:waiting/trigger
+assert_no_node sound:waiting:glass
 key escape
-wait 300
-key escape
-wait 300
+eventually
 assert_state focus.kind terminal
 # another run ends in the background (aaaa-1, now behind bbbb-2): the badge. More than
 # NOTICE_COALESCE (10 s) after aaaa-1's first entry, or the new one replaces it (count 2, not 3)

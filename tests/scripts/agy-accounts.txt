@@ -22,7 +22,7 @@ eventually
 clicknode scan:agy
 eventually
 assert_node account:agy:default/head/title/name Default
-assert_node badge:agy:default Default
+assert_node badge:agy:default Used for new tabs
 assert_node account:agy:gemini/head/title/name Gemini
 assert_node account:agy:work/head/title/name Work
 assert_node account:agy:lab/head/title/name Lab
@@ -109,7 +109,7 @@ clicknode more:agy:work
 eventually
 clicknode default:agy:work
 eventually
-assert_node badge:agy:work Default
+assert_node badge:agy:work Used for new tabs
 assert_no_node badge:agy:default
 assert_state antigravity_accounts.0.name default
 assert_state antigravity_accounts.0.signed_in keychain

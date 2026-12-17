@@ -3398,7 +3398,7 @@ seq_do :: proc(t: ^testing.T, b: ^UI_Host_Bridge, step: Seq_Step, seen: Seq_Seen
 	case .Back:
 		did.idle = !seq_click(b, "back", "address")
 	case .New_Button:
-		did.idle = !seq_click(b, "new", "launch")
+		did.idle = !seq_click(b, "new", "address") // (the placement's row is keyed by its component)
 	case .Menu_New:
 		did.idle = job_sheet_modal() // refused before anything runs (action_run)
 		action_run("job_new")
@@ -3407,14 +3407,21 @@ seq_do :: proc(t: ^testing.T, b: ^UI_Host_Bridge, step: Seq_Step, seen: Seq_Seen
 		did.refused = !core.run_command(core.Set_Focus{widget = "jobs:new"}, {kind = .UI}).ok
 		did.idle = did.refused // a refused command changes nothing
 	case .Project_New:
+		// the sidebar's (the sessions page's): grouped by project first, as the user does
 		tree := ui_bridge_tree(b)
-		more := proof_id(tree, "project_more", proof_find(tree, "deckhand.sidebar"))
+		sidebar := proof_find(tree, "deckhand.sidebar")
 		if form != 0 {
-			did.idle = !seq_click(b, "project_more", "deckhand.sidebar") // the user's pointer: outside the form
-		} else if did.idle = !proof_activate(b, more); !did.idle {
-			seq_settle(t, b)
+			did.idle = sidebar == 0 || !seq_click(b, "sort", "deckhand.sidebar") // the user's pointer: outside the form
+			break
+		}
+		did.idle = true
+		for key in ([]string{"sort", "group", "project_more", "job"}) {
 			tree = ui_bridge_tree(b)
-			proof_activate(b, proof_id(tree, "job", proof_find(tree, "deckhand.picker")))
+			at := proof_find(tree, "deckhand.sidebar")
+			if (key == "sort" || key == "group") && proof_id(tree, "project_more", at) != 0 do continue
+			if !proof_activate(b, proof_id(tree, key, at)) do break
+			did.idle = false
+			seq_settle(t, b)
 		}
 	case .Menu_Action:
 		did.idle = job_sheet_modal()
@@ -3524,13 +3531,20 @@ seq_reset :: proc(t: ^testing.T, b: ^UI_Host_Bridge, dirty: bool) -> (Seq_Seen, 
 }
 
 // All jobs' form is a modal drawn in place of the job's details (no scrim). Every sequence of three
-// of the user's actions around it (Seq_Step), from a clean form and from one with unsaved changes:
+// of the user's actions around it (Seq_Step), from a clean form and (the second test) from one with
+// unsaved changes:
 // after each step the edits are never lost (the same job's form shows them, or its note holds them,
 // or the user chose Discard), the window holds quit and new forms exactly while the form shown has
 // unsaved changes, at most one job form shows and it is the front modal, and the job selected in
 // the list only changes by a press on it with no form open.
 @(test)
-job_form_in_place_sequences :: proc(t: ^testing.T) {
+job_form_in_place_sequences_clean :: proc(t: ^testing.T) {seq_walk(t, dirty = false)}
+
+@(test)
+job_form_in_place_sequences_dirty :: proc(t: ^testing.T) {seq_walk(t, dirty = true)}
+
+@(private = "file")
+seq_walk :: proc(t: ^testing.T, dirty: bool) {
 	context.allocator = runtime.heap_allocator()
 	if !proof_setup(t) do return
 	dir := proof_data_dir("jobseq")
@@ -3549,8 +3563,9 @@ job_form_in_place_sequences :: proc(t: ^testing.T) {
 	total := 1
 	for _ in 0 ..< DEPTH do total *= n_steps
 	prompts, refusals, reloads_kept, saves, fails_kept, outside_closed, discards, ran, same_as_shorter := 0, 0, 0, 0, 0, 0, 0, 0, 0
+	reached: [Seq_Step]int // steps that reached the window
 	started := time.tick_now()
-	run: for dirty in ([]bool{false, true}) {
+	run: {
 		// a step that reached nothing (Seq_Did.idle) after this prefix: every sequence that starts
 		// with it is one without that step (the last step varies fastest: they come together)
 		dead: [DEPTH]Seq_Step
@@ -3574,6 +3589,7 @@ job_form_in_place_sequences :: proc(t: ^testing.T) {
 				tab, focus := state.layout.left_tab, strings.clone(state.focus_widget, context.temp_allocator)
 				did := seq_do(t, &b, step, before)
 				seen = seq_seen(&b)
+				if !did.idle do reached[step] += 1
 				at := fmt.tprintf("from a %s form, %v (step %d)", dirty ? "dirty" : "clean", steps[:k + 1], k + 1)
 				// what the window may not do while a form is open is refused before it runs
 				if before.form != 0 && (step == .Focus_New || step == .Menu_New || step == .Menu_Action) {
@@ -3630,10 +3646,11 @@ job_form_in_place_sequences :: proc(t: ^testing.T) {
 			ran += 1
 		}
 	}
-	fmt.printfln("job form sequences: %d ran and %d the same as a shorter one, of %d, in %v; prompts %d, refusals %d, reloads kept %d, saves %d, failed saves kept %d, outside presses closed %d, discards %d",
-		ran, same_as_shorter, 2 * total, time.tick_since(started), prompts, refusals, reloads_kept, saves, fails_kept, outside_closed, discards)
-	testing.expect(t, ran + same_as_shorter == 2 * total, "every sequence ran, or one without a step that reached nothing")
+	fmt.printfln("job form sequences from a %s form: %d ran and %d the same as a shorter one, of %d, in %v; prompts %d, refusals %d, reloads kept %d, saves %d, failed saves kept %d, outside presses closed %d, discards %d",
+		dirty ? "dirty" : "clean", ran, same_as_shorter, total, time.tick_since(started), prompts, refusals, reloads_kept, saves, fails_kept, outside_closed, discards)
+	testing.expect(t, ran + same_as_shorter == total, "every sequence ran, or one without a step that reached nothing")
 	testing.expect(t, prompts > 0 && refusals > 0 && reloads_kept > 0 && saves > 0 && fails_kept > 0 && outside_closed > 0 && discards > 0, "every kind of outcome happened")
+	for n, step in reached do testing.expectf(t, n > 0, "%v reached the window (%v)", step, reached)
 }
 
 // While Alpha's form has unsaved changes, what would open another form or close it from outside

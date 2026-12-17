@@ -21,7 +21,9 @@ function kit.button(p)
 	if intent == "primary" then
 		p.bg, p.fg, p.weight = "accent", "text_on_accent", "semibold"
 	elseif intent == "secondary" then
-		p.bg, p.border = p.bg or "bg_elevated", p.border or "border"
+		-- a tinted label gets a matching edge (its colour at 30%); an explicit border wins
+		local tinted = p.fg and not p.fg:find("/", 1, true) and p.fg .. "/30"
+		p.bg, p.border = p.bg or "bg_elevated", p.border or tinted or "border"
 	elseif intent == "danger" then
 		p.fg = "error"
 	else

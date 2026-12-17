@@ -94,17 +94,20 @@ Desktop, logical points. Touch keeps its 44 pt targets.
 - **Controls:** height 28 dense / 32 default; radius 6 control, 10 group/card, 12 modal.
 - **Surfaces:** `bg_app` < `bg_sidebar` < `bg_panel` (group card) < `bg_overlay` (menu, modal).
   Edges are alpha over the surface: `border` 8%, `border_input` 11%, `hover` 4%, `pressed` 8%,
-  `sel` the accent at 10–16% (Graphite 8–10%). Modal: scrim ~60% black + shadow. No 3:1 rule for outlines: a field is
+  `sel` the accent at 5–13%, capped by the contrast test (selected text, secondary and muted text
+  and the accent stay ≥4.5:1 on `sel` over every surface, hovered and pressed). Modal: scrim ~60% black + shadow. No 3:1 rule for outlines: a field is
   identified by fill + edge; the focus ring carries contrast (≥3:1). Text stays ≥4.5:1.
 - **Colour** (user, 2026-12-17: more colour everywhere, superseding "accent only on actions"):
   accent selection; per-area identity tints (Atlas violet, Dry Dock teal and the like tint their
   own area's header, banner and selection, not only a mark); harness brand colours on harness
   icons and rows; stronger status colour (a status glyph + word, and a tinted wash where a row or
   banner is about that status). Tints use the `"<token>/<NN>"` syntax (UI-API.md), so they follow
-  the look. Text keeps ≥4.5:1 on every tint, selected rows included (theme contrast tests).
-- **Selection:** the `sel` fill (an accent tint) plus a 2 px accent edge on selected rows, list
-  items, vertical tabs, tree items and wide buttons; a selected segment gets an accent edge.
-  Dry Docks and Atlas keep `dock_sel` / `atlas_sel`. Active tab: 2 px underline. Focus: ring.
+  the look. Selected text keeps ≥4.5:1 (theme contrast tests); other tints are the author's call.
+- **Selection:** the `sel` fill (an accent tint). A 2 px leading edge on a selected vertical tab,
+  tree item or growing button with children and no border of its own (UI-API.md "Themes" has the
+  exact rule; plain `ui.row` selections get the fill only); in Dry Docks and Atlas the edge is
+  `dock_accent` / `atlas_accent` on their `dock_sel` / `atlas_sel` fill. A selected segment gets an
+  `accent/45` edge. Active tab: 2 px underline. Focus: ring.
 - **Copy:** a label plus at most one line of description. Anything longer goes in a tooltip
   (an `info` glyph) or the guide. Schedules, times and sizes in words ("Daily at 09:00",
   "2 min ago").
@@ -190,8 +193,8 @@ one that breaks a behaviour assertion updates the scene path and keeps the asser
 - Settings: × and Esc are the `back` intent (search, then subpage, then close); a dirty draft blocks
   dismissal. Keep a `done` path. `sub:<id>` links are found under `content`. Every setting belongs to
   exactly one section.
-- Renderer: a selected vertical tab, a selected wide button and a selected tree item draw a 2 px
-  accent edge (`src/ui_tree.odin`, and `uitree.css` for the browser); Lua cannot see the window size.
+- Renderer: the selection edge is one rule, `uit_sel_edge` (`src/ui_tree.odin`) and `selEdge`
+  (`web/src/uitree/tokens.ts`), held together by `tests/ui-wire/sel-edge.txt`; Lua cannot see the window size.
 - Jobs: the sandbox has no clock; "Next run" needs a core-provided string. Plain-word schedules can
   be derived from `manual` / `every N[mhd]` / `at …` / 5-field cron; unknown stays raw.
 - `kit.segmented` gives the selected option no action; tests that press the current value must not.

@@ -127,7 +127,9 @@ nonempty `label` and stable `key`. Supply real actions; there are no implicit co
 Examples below use `local k = ui.kit` and intents supplied by the calling component.
 
 - `ui.kit.button`: `intent` is `primary`, `secondary` (default), `quiet` or `danger`.
-  `selected_bg` overrides the selected fill for non-primary controls.
+  `selected_bg` overrides the selected fill for non-primary controls. A secondary button with a
+  plain `fg` token and no `border` gets that colour at 30% as its edge (`fg = "accent"` →
+  `border = "accent/30"`).
   `dense` selects a 28-point desktop minimum instead of 30. `loading` disables the action;
   supply the in-progress label. `k.button{key="save", label="Save", intent="primary", on_press=ui.intent("save")}`.
 - `ui.kit.icon_button`: same, quiet by default, requires `icon`; keeps the name as a tooltip and
@@ -676,8 +678,12 @@ status colors, and 3:1 for `focus`. `line_strong` (a field's edge) has no contra
 identified by its fill, keyboard focus by the `focus` ring. Missing or invalid required tokens
 fall back to the default theme with a diagnostic.
 Radius values are now 4/6/10/14 for sm/md/lg/xl. `shadow` and `scrim` control floating elevation.
-`sel` is the selection fill (the bundled looks give the accent at 8–16% alpha); a selected vertical
-tab, tree item or wide button also draws a 2 px `accent` edge.
+`sel` is the selection fill (the bundled looks give the accent at 5–13% alpha; selected text keeps
+4.5:1 on it over every surface, hovered or pressed). Selection: a selected, enabled node without a
+`border` of its own draws a 2 px leading edge when it is a `ui.tab` in a vertical tab list, a
+`ui.tree_item`, or a `ui.button` with `w = "grow"`, child nodes and no `justify = "center"`. The edge
+is `<area>_accent` when the node's `bg` is `<area>_sel` (`dock_sel`, `atlas_sel`), else `accent`.
+Token names may not contain `/` (`"name/NN"` is a tint): a theme that has one is refused.
 `motion` selects the transition speed; pressed and focus feedback are immediate. Native UI
 text size and web base font size scale intrinsic control minimums and insets; use `min_h`
 instead of fixing text rows. Compact and coarse pointers have a minimum 44-point target.

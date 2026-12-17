@@ -14,6 +14,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:os"
 import "core:strings"
@@ -1779,6 +1780,100 @@ ui_tree_tint_alpha :: proc(t: ^testing.T) {
 		want := pct == 0 ? 128 : (128 * pct + 50) / 100
 		testing.expectf(t, int(c.a) == want && c.rgb == [3]u8{0x10, 0x20, 0x30}, "%d%%: %v", pct, c)
 	}
+}
+
+// UI-API.md "Selection": the window's selection edge is the browser's rule, case for case, over
+// the whole small domain (web/tests/uitree.test.ts writes the same outcomes, in the same order,
+// to tests/ui-wire/sel-edge.txt): '-' none, 'a' the accent, 'd' dock_accent, 't' atlas_accent.
+@(test)
+ui_tree_sel_edge_matches_the_browser :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	want, rerr := os.read_entire_file("tests/ui-wire/sel-edge.txt", context.temp_allocator)
+	if !testing.expect(t, rerr == nil, "tests/ui-wire/sel-edge.txt (run from the repo root)") do return
+	b := uitt_builder()
+	names := [?]string{"accent", "atlas_accent", "atlas_sel", "border", "dock_accent", "dock_sel", "sel"}
+	for name, i in names do uiir.builder_token(&b, name, fmt.tprintf("#%02x%02x%02x", i + 1, i + 1, i + 1))
+	uiir.builder_open(&b, {kind = .Column}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Scroll, layout = {dir = .Column}, sem = {role = 7}}, {key = "vtablist"})
+	uiir.builder_leaf(&b, {kind = .Row}, {key = "row"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	tok :: proc(name: string) -> uiir.Token {
+		for x, i in ([?]string{"accent", "atlas_accent", "atlas_sel", "border", "dock_accent", "dock_sel", "sel"}) do if x == name do return uiir.Token(i + 1)
+		return 0
+	}
+	accent := core.Rgba{1, 1, 1, 255}
+	got := strings.builder_make(context.temp_allocator)
+	for kind in ([]uiir.Node_Kind{.Button, .Tab, .Tree_Item, .Row}) do for parent in ([]string{"vtablist", "row"}) do for bg in ([]string{"", "sel", "dock_sel", "atlas_sel"}) {
+		for sel in ([]bool{false, true}) do for dis in ([]bool{false, true}) do for border in ([]bool{false, true}) {
+			for grow in ([]bool{false, true}) do for kids in ([]bool{false, true}) do for centred in ([]bool{false, true}) {
+				n := uiir.Node{kind = kind, parent = u32(uiir_find(&tree, parent))}
+				if sel do n.flags += {.Selected}
+				if dis do n.flags += {.Disabled}
+				if border do n.style.border = tok("border")
+				n.style.bg = tok(bg)
+				if grow do n.layout.w.kind = .Grow
+				if kids do n.first_child = 1
+				if centred do n.layout.justify = 2
+				c, ok := uit_sel_edge(&tree, &n, accent)
+				ch := byte('-')
+				if ok do ch = c == accent ? 'a' : c.r == u8(tok("dock_accent")) ? 'd' : c.r == u8(tok("atlas_accent")) ? 't' : '?'
+				strings.write_byte(&got, ch)
+			}
+		}
+	}
+	testing.expect_value(t, strings.to_string(got), strings.trim_space(string(want)))
+}
+
+// A button's own border wins over its tinted label (kit.segmented's accent/45 edge with fg =
+// "text"), as in the browser; a hover wash keeps its strength over a translucent ("x/12") fill,
+// as the browser layers it.
+@(test)
+ui_tree_border_and_wash_over_tints :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	saved := state.settings.reduce_motion
+	state.settings.reduce_motion = true
+	defer state.settings.reduce_motion = saved
+	b := uitt_builder()
+	accent := uiir.builder_token(&b, "accent", "#3080f0")
+	uiir.builder_token(&b, "hover", "#ffffff40")
+	text := uiir.builder_token(&b, "text", "#e0e0e0")
+	uiir.builder_open(&b, {kind = .Row}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Button, style = {fg = text, border = accent, border_alpha = 45}}, {key = "seg", text = "On"})
+	uiir.builder_leaf(&b, {kind = .Button, style = {bg = accent, bg_alpha = 12}, layout = {h = {min = 30}, pad = {4, 8, 4, 8}}}, {key = "wash", text = "Tinted"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	look :: proc(s: ^UI_Tree_State, tree: ^uiir.Tree) -> (edge, fill: core.Rgba) {
+		cmds, _, _ := uitt_frame(s, tree)
+		seg, _ := uitt_box(s, uitt_id(tree, "seg"))
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			bb := c.boundingBox
+			at := [4]f32{bb.x, bb.y, bb.width, bb.height}
+			if c.commandType == .Border && at == seg do edge = to_rgba(c.renderData.border.color)
+			if c.commandType == .Rectangle && c.id == ui_tree_elem(s, uitt_id(tree, "wash")).id do fill = to_rgba(c.renderData.rectangle.backgroundColor)
+		}
+		return
+	}
+	edge, rest := look(&s, &tree)
+	testing.expect_value(t, edge, core.Rgba{0x30, 0x80, 0xf0, 115}) // accent at 45%, not the label's colour
+	testing.expect_value(t, rest, core.Rgba{0x30, 0x80, 0xf0, 31})
+	box, _ := uitt_box(&s, uitt_id(&tree, "wash"))
+	ui_tree_pointer(&s, .Move, box.x + 1, box.y + 1)
+	_, hovered := look(&s, &tree)
+	// source over: alpha 64 + 31 * (1 - 64/255) = 87; colour weighted by each one's share
+	oa, ba := f32(64) / 255, f32(31) / 255
+	a := oa + ba * (1 - oa)
+	mixc :: proc(o, b: u8, oa, ba, a: f32) -> u8 {return u8(math.round((f32(o) * oa + f32(b) * ba * (1 - oa)) / a))}
+	testing.expect_value(t, hovered, core.Rgba{mixc(0xff, 0x30, oa, ba, a), mixc(0xff, 0x80, oa, ba, a), mixc(0xff, 0xf0, oa, ba, a), u8(math.round(a * 255))})
 }
 
 // ---- round 1: the review's findings, each a test that failed before its fix ----

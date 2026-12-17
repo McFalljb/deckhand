@@ -4,7 +4,7 @@
 // layout and style become an inline style of those properties only. Plus placePopover, the
 // native window's popover placement (src/ui_overlay.odin place_popover), for tooltips and menus.
 
-import type { Layout, Size, Style, UiNode, UiTheme } from "./types.ts";
+import { hasFlag, type Layout, type NodeFields, type Size, type Style, type UiNode, type UiTheme } from "./types.ts";
 
 // src/theme.odin / src/ui_overlay.odin, in CSS pixels (the window's px() at scale 1)
 export const SP_1 = 4;
@@ -122,6 +122,24 @@ export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"
   if (s.border) out.border = `1px solid ${tint(s.border, s.border_alpha)}`;
   if (s.radius) out.borderRadius = tok(s.radius);
   return out;
+}
+
+// The selection edge (UI-API.md, "Selection"; src/ui_tree.odin uit_sel_edge is the same rule): a
+// selected, enabled node without a border of its own draws a 2 px leading edge when it is a tab in
+// a vertical tab list, a tree item, or a button that grows across its row, holds child nodes and
+// is not centred. -1: no edge; 0: the accent; else the token number of the area's <area>_accent
+// when the fill is <area>_sel (Dry Docks' dock_sel, Atlas's atlas_sel).
+export function selEdge(n: NodeFields & { children: readonly string[] }, parent: NodeFields | undefined, theme: UiTheme): number {
+  if (!hasFlag(n, "selected") || hasFlag(n, "disabled") || n.style.border) return -1;
+  const verticalTab = n.kind === "tab" && parent?.kind === "scroll" && parent.layout.dir !== "row" && parent.sem.role === 7; // tablist
+  const grows = n.kind === "button" && n.layout.w.kind === "grow" && n.children.length > 0 && n.layout.justify !== 2;
+  if (!verticalTab && !grows && n.kind !== "tree_item") return -1;
+  const name = n.style.bg ? theme.tokens[n.style.bg - 1]?.[0] ?? "" : "";
+  if (name.length > 4 && name.endsWith("_sel")) {
+    const i = theme.tokens.findIndex(([k]) => k === name.slice(0, -4) + "_accent");
+    if (i >= 0) return i + 1;
+  }
+  return 0;
 }
 
 // The direction a container lays its children out in ("" for none: they stack or flow).

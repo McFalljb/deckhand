@@ -16,7 +16,7 @@ import clawd from "../../../assets/harness/clawd.svg";
 import { Component, createContext, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ACTION_KIND, FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
-import { childDir, nodeStyle, placePopover, themeVars } from "./tokens.ts";
+import { childDir, nodeStyle, placePopover, selEdge, themeVars } from "./tokens.ts";
 import { DiffView, MarkdownView } from "./Surfaces.tsx";
 
 export interface RenderEnv {
@@ -897,6 +897,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   const described = [n.sem.desc && n.kind !== "field" ? descId(n.id) : "", ...tips].filter(Boolean).join(" ");
   const selected = hasFlag(n, "selected");
   const disabled = hasFlag(n, "disabled");
+  const edge = selEdge(n, env.tree.nodes.get(n.parent), env.tree.theme);
   const cls = [
     "uit-n",
     `uit-k-${n.kind}`,
@@ -910,6 +911,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     n.kind === "text" && hasFlag(n, "tabular") ? "uit-tabular" : "",
     n.layout.justify === 2 ? "uit-center" : "",
     selected ? "uit-sel" : "",
+    edge >= 0 ? "uit-edge" : "",
     disabled ? "uit-dis" : "",
     n.layout.h.kind === "fixed" ? "uit-fixed-h" : "",
     n.kind === "slot" && n.layout.h.kind === "grow" ? "uit-grow-h" : "",
@@ -918,6 +920,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     guard ? "uit-guard" : "",
   ].filter(Boolean).join(" ");
   const style = nodeStyle(n, props.parentDir);
+  if (edge > 0) style["--uit-edge"] = `var(--uin-${edge})`;
   // Keep every row in the DOM and keyboard order. Fixed-height stock rows can
   // skip offscreen layout and paint without changing scroll geometry. Never
   // contain a floating tooltip: it must be able to leave the button's bounds.

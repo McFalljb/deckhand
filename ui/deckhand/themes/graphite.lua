@@ -53,7 +53,7 @@ return {
 			green = "#9bd9a6",
 			warm = "#ffd37d",
 			purple = "#d2beff",
-			sel = "#a5c3ff1a",
+			sel = "#a5c3ff10",
 			radius = {sm = "4", md = "6", lg = "10", xl = "14"},
 			motion = {fast = "120", base = "160", sheet = "200"},
 			term = {

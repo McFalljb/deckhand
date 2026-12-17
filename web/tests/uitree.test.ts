@@ -13,8 +13,8 @@ import {
   applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
-import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, emptyFields, type UiTree, type PatchOp } from "../src/uitree/types.ts";
-import { childDir, nodeStyle, placePopover, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
+import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
 import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
 
@@ -1752,23 +1752,23 @@ test("tokens: align and justify read as the Lua VM writes them (0 unset, start, 
 });
 
 // UI-API.md: bg = "accent/12" is the accent at 12% of its alpha over what is beneath. The golden
-// patch_tint (src/uiir golden_vectors) carries bg 12, fg 40 and border 99 percent; the window
-// resolves them to alphas 31, 102 and 252 (src/ui_tree_test.odin ui_tree_tint_alpha) and so does
-// the CSS: color-mix(in srgb, c p%, transparent) keeps c with its alpha times p (CSS Color 5).
-test("tokens: a tint is the token at its percent, as color-mix over transparent, the alpha the window draws", () => {
+// patch_tint (src/uiir golden_vectors) carries bg 12, fg 40 and border 99 percent; this pins that
+// the browser passes the wire's percent through unchanged into color-mix(in srgb, c p%,
+// transparent), which CSS Color 5 defines as c with its alpha times p. The window's own alphas for
+// the same vector are checked in src/ui_tree_test.odin (ui_tree_tint_alpha).
+test("tokens: a tint passes the wire's percent into color-mix over transparent, for every percent and colour prop", () => {
   const a = applyPatch(full(), ok(decodePatchText(golden("patch_tint"))));
   assert.ok(a.ok, a.ok ? "" : a.err);
   const go = a.tree.nodes.get("0x5d7681a40affd61f")!, count = a.tree.nodes.get("0x5569a6aea7a661f0")!;
   const mix = /^color-mix\(in srgb, var\(--uin-(\d+)\) (\d+)%, transparent\)$/;
-  const alpha = (css: string, tokenAlpha = 255) => {
+  const pct = (css: string) => {
     const m = mix.exec(css);
     assert.ok(m, css);
-    return Math.round(tokenAlpha * Number(m[2]) / 100);
+    return [Number(m[1]), Number(m[2])];
   };
-  // theme: accent #3b82f6, rail #111418 (opaque)
-  assert.equal(alpha(nodeStyle(go, "row").backgroundColor), 31);
-  assert.equal(alpha(nodeStyle(count, "row").color), 102);
-  assert.equal(alpha(nodeStyle(count, "row").border.replace("1px solid ", "")), 252);
+  assert.deepEqual(pct(nodeStyle(go, "row").backgroundColor), [1, 12]);
+  assert.deepEqual(pct(nodeStyle(count, "row").color), [1, 40]);
+  assert.deepEqual(pct(nodeStyle(count, "row").border.replace("1px solid ", "")), [2, 99]);
   // every percent, every colour prop; none is the plain token
   const n = emptyFields("row");
   n.style.bg = n.style.fg = n.style.border = 3;
@@ -1786,6 +1786,43 @@ test("tokens: a tint is the token at its percent, as color-mix over transparent,
     const r = applyOps(t, [{ op: "put", id: go.id, parent: go.parent, node: bad }]);
     assert.ok(!r.ok && r.err.includes("tint"), field);
   }
+});
+
+// UI-API.md "Selection": which selected nodes draw the 2 px edge, and in which colour, is one
+// rule in both renderers. Swept over the whole small domain (kind, parent, fill, and the six
+// flags and props it reads) in a fixed order; the outcome string is the one the window's
+// uit_sel_edge gives (src/ui_tree_test.odin ui_tree_sel_edge_matches_the_browser), so the two
+// renderers agree case by case.
+function selEdgeSweep(edgeOf: (c: { kind: string; parent: string; bg: string; sel: boolean; dis: boolean; border: boolean; grow: boolean; kids: boolean; centred: boolean }) => string): string {
+  let out = "";
+  for (const kind of ["button", "tab", "tree_item", "row"])
+    for (const parent of ["vtablist", "row"])
+      for (const bg of ["", "sel", "dock_sel", "atlas_sel"])
+        for (const sel of [false, true]) for (const dis of [false, true]) for (const border of [false, true])
+          for (const grow of [false, true]) for (const kids of [false, true]) for (const centred of [false, true])
+            out += edgeOf({ kind, parent, bg, sel, dis, border, grow, kids, centred });
+  return out;
+}
+
+test("selection edge: one rule with the window, the area's accent for its own fill", () => {
+  const theme = { hash: "0x1", tokens: [["accent", "#111111"], ["atlas_accent", "#222222"], ["atlas_sel", "#333333"], ["border", "#444444"], ["dock_accent", "#555555"], ["dock_sel", "#666666"], ["sel", "#777777"]] as const };
+  const tok = (name: string) => theme.tokens.findIndex(([k]) => k === name) + 1;
+  const got = selEdgeSweep((c) => {
+    const n = { ...emptyFields(c.kind as UiNode["kind"]), children: c.kids ? ["0x9"] : [] };
+    n.flags = (c.sel ? 1 << 4 : 0) | (c.dis ? 1 << 5 : 0);
+    n.style.border = c.border ? tok("border") : 0;
+    n.style.bg = c.bg ? tok(c.bg) : 0;
+    n.layout = { ...n.layout, w: { ...n.layout.w, kind: c.grow ? "grow" : "fit" } };
+    n.layout.justify = c.centred ? 2 : 0;
+    const parent = emptyFields(c.parent === "vtablist" ? "scroll" : "row");
+    if (c.parent === "vtablist") parent.layout.dir = "column", parent.sem.role = 7;
+    const e = selEdge(n, parent, theme);
+    return e < 0 ? "-" : e === 0 ? "a" : e === tok("dock_accent") ? "d" : e === tok("atlas_accent") ? "t" : "?";
+  });
+  const want = readFileSync(join(here, "..", "..", "tests", "ui-wire", "sel-edge.txt"), "utf8").trim();
+  assert.equal(got, want);
+  // sometimes: each outcome occurs
+  for (const ch of "-adt") assert.ok(got.includes(ch), ch);
 });
 
 test("reviewed Inbox shortcuts respect text input, IME, repeat and disabled actions", async () => {

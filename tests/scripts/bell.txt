@@ -83,21 +83,29 @@ clicknode finished/bell:finished
 eventually
 assert_state settings.bell.finished true
 assert_state settings.bell.macos.waiting background
-clicknode waiting/os:waiting
+clicknode os:waiting/trigger
+eventually
+clicknode os:waiting:always
 eventually
 assert_state settings.bell.macos.waiting always
 eventually
-assert_node waiting/os:waiting Always
-clicknode waiting/os:waiting
+assert_node os:waiting/trigger/value Always
+clicknode os:waiting/trigger
+eventually
+clicknode os:waiting:never
 eventually
 assert_state settings.bell.macos.waiting never
 eventually
-assert_node waiting/os:waiting Never
-clicknode waiting/os:waiting
+assert_node os:waiting/trigger/value Never
+clicknode os:waiting/trigger
+eventually
+clicknode os:waiting:background
 eventually
 assert_state settings.bell.macos.waiting background
 assert_state settings.bell.sound.waiting tink
-clicknode waiting/sound:waiting
+clicknode sound:waiting/trigger
+eventually
+clicknode sound:waiting:glass
 eventually
 assert_state settings.bell.sound.waiting glass
 key escape

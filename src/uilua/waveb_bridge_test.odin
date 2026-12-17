@@ -334,7 +334,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 			host_set_view(&h, "window", `{"request":{"id":"claude_status_settings","serial":11}}`)
 			host_set_view(&h, "settings", `{"items":[{"id":"pi_status","section":"agents","label":"pi","card":"pi","kind":"status"},{"id":"claude_status","section":"agents","label":"Claude Code","card":"Claude Code","kind":"status"}]}`)
 			status(&h, `{"focus_widget":"settings"}`)
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "breadcrumb")].text), "Settings / Claude Code")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "breadcrumb")].text), "Settings / Harnesses / Claude Code")
 			claude, pi := node(tr, "setting:claude_status"), node(tr, "setting:pi_status")
 			testing.expect(t, claude > 0 && pi == 0, "the silent hook opens its own harness")
 		}

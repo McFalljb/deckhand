@@ -14,14 +14,14 @@ wait 100
 # must round-trip through the effective launch view before the picker opens.
 ui_command {"type":"set_focus","widget":"settings:claude_accounts"}
 eventually
-assert_node header/breadcrumb Settings / Claude Code
+assert_node header/breadcrumb Settings / Harnesses / Claude Code
 assert_node account:claude:Work/head/title/name Work
 ui_command {"type":"set_project_harness","project_id":$project,"harness":"claude","field":"account","value":"Work"}
 assert_result ok true
 eventually
 assert_node project:$project/values/account/value Work
 assert_node project:$project/values/account/source This project
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 # Projects → New session: Claude Code offers both accounts, independent of the history rows.

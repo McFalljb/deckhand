@@ -105,7 +105,7 @@ clicknode status_actions/settings
 eventually
 assert_state focus.id settings
 # The warning deep-links to the Claude Code page.
-assert_node header/breadcrumb Settings / Claude Code
+assert_node header/breadcrumb Settings / Harnesses / Claude Code
 assert_node control:claude_status/name Claude Code
 assert_drawn Claude Code
 assert_in_window setting:claude_status
@@ -124,7 +124,7 @@ assert_drawn permissions, hooks, env, model (applied live)
 # Esc clears the search, backs out of the subpage, then returns to the tab.
 key escape
 eventually
-assert_node header/breadcrumb Settings / Claude Code
+assert_node header/breadcrumb Settings / Harnesses / Claude Code
 key escape
 eventually
 assert_node header/breadcrumb Settings / Harnesses

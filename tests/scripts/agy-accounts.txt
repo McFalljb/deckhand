@@ -22,7 +22,7 @@ eventually
 clicknode scan:agy
 eventually
 assert_node account:agy:default/head/title/name Default
-assert_node badge:agy:default Used for new tabs
+assert_node badge:agy:default Default
 assert_node account:agy:gemini/head/title/name Gemini
 assert_node account:agy:work/head/title/name Work
 assert_node account:agy:lab/head/title/name Lab
@@ -109,7 +109,7 @@ clicknode more:agy:work
 eventually
 clicknode default:agy:work
 eventually
-assert_node badge:agy:work Used for new tabs
+assert_node badge:agy:work Default
 assert_no_node badge:agy:default
 assert_state antigravity_accounts.0.name default
 assert_state antigravity_accounts.0.signed_in keychain
@@ -143,7 +143,7 @@ wait 500
 assert_state antigravity_accounts.# 4
 assert_state antigravity_accounts.2.label Research
 assert_no_node account:agy:lab
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 # Unlike folder choices, account changes are immediate. An unsaved rename

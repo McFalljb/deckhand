@@ -1033,12 +1033,12 @@ agent_setup_navigation :: proc(t: ^testing.T) {
 	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`))
 	w10_view(&h, "status", `{"left_tab":"sessions","focus_widget":"settings"}`)
 	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Appearance"))
-	waveb_fire(t, &h, p, "footer/done", "press", "", `"action":"set_focus"`, `"widget":""`)
+	waveb_fire(t, &h, p, "done", "press", "", `"action":"set_focus"`, `"widget":""`)
 	w10_view(&h, "status", `{"left_tab":"sessions"}`)
 	testing.expect(t, waveb_find(tr, "deckhand.settings") == 0 && len(h.diags) == 0)
 	// Even if a direct section request takes priority, Done must leave inventory.
 	w10_view(&h, "status", `{"left_tab":"inventory","focus_widget":"settings_tools"}`)
-	waveb_fire(t, &h, p, "footer/done", "press", "", `"action":"set_focus"`, `"widget":""`)
+	waveb_fire(t, &h, p, "done", "press", "", `"action":"set_focus"`, `"widget":""`)
 	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`))
 }
 

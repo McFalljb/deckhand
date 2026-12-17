@@ -376,7 +376,7 @@ clicknode rail/section:jobs
 eventually
 assert_node header/breadcrumb Settings / Job defaults
 assert_not_drawn sk-ant-api03
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 ui_command {"type":"set_appearance","mode":"dark"}

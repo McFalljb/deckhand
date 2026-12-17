@@ -165,7 +165,7 @@ clicknode new:agy/create
 eventually
 assert_state antigravity_accounts.1.label Work
 assert_state antigravity_accounts.1.source profile
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 key k cmd

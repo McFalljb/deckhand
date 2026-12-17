@@ -3140,14 +3140,16 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	tree := ui_bridge_tree(&b)
 	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
 	ui_bridge_sync_views(&b, &s)
-	proof_popup(t, &b, "new job")
+	proof_frame(t, &b, "new job")
+	proof_frame(t, &b, "new job")
+	// All jobs' form is a page in the details pane, not a sheet: the window keeps its shortcuts.
+	testing.expect(t, b.tree_state.top_modal == 0, "the in-place form is not modal")
 	for key in ([]sapp.Keycode{.K, .J}) {
 		e := sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = sapp.MODIFIER_SUPER}
-		testing.expectf(t, ui_bridge_live_event(&e), "job sheet consumes command %v", key)
+		testing.expectf(t, !ui_bridge_live_event(&e), "the in-place form leaves command %v to the window", key)
 	}
 	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
-	testing.expect(t, field != 0 && b.tree_state.focused == field, "job name receives initial focus")
-	box, _ := proof_box(&b, b.tree_state.top_modal)
+	box, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "form"))
 	r, visible := proof_box(&b, field)
 	testing.expectf(t, visible && r.x >= box.x && r.x + r.z <= box.x + box.z, "job name %v inside form %v", r, box)
 	list, shown := proof_box(&b, proof_id(ui_bridge_tree(&b), "jobs", proof_find(ui_bridge_tree(&b), "all_jobs")))
@@ -3174,13 +3176,13 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	testing.expect(t, !app_closing())
 }
 
-// All jobs' editor is a modal drawn in place of the details pane, with no scrim: the jobs list and
-// the Bridge beside it look live. A press there must reach the form (a clean one closes, a dirty
-// one asks to discard), never vanish: a press that did nothing read as a frozen window.
+// All jobs' editor is a page in the details pane, not a modal: the jobs list, Back and the Bridge
+// beside it still work while it is open (a press there once did nothing: the window read as
+// frozen). Unsaved changes still hold a new form off it.
 @(test)
-job_form_inline_outside_press :: proc(t: ^testing.T) {
+job_form_in_place_keeps_window_live :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
-	dir := proof_data_dir("joboutside")
+	dir := proof_data_dir("jobinplace")
 	defer proof_rm(dir)
 	s := proof_state()
 	clear(&s.pending_confirmations)
@@ -3191,39 +3193,26 @@ job_form_inline_outside_press :: proc(t: ^testing.T) {
 	prev, tab := ui_bridge_live, state.layout.left_tab
 	defer ui_bridge_live, state.layout.left_tab = prev, tab
 	ui_bridge_live, state.layout.left_tab = &b, .All_Jobs
-	open := proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> bool {
-		tree := ui_bridge_tree(b)
-		testing.expect(t, proof_click(b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
-		ui_bridge_sync_views(b, s)
-		proof_frame(t, b, "open")
-		proof_frame(t, b, "open")
-		return proof_find(ui_bridge_tree(b), "form") != 0 && b.tree_state.top_modal != 0
-	}
-	// the jobs list's centre: outside the form, inside the window
-	outside := proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) {
-		list, shown := proof_box(b, proof_id(ui_bridge_tree(b), "jobs", proof_find(ui_bridge_tree(b), "all_jobs")))
-		testing.expect(t, shown, "the jobs list is laid out beside the form")
-		form, _ := proof_box(b, b.tree_state.top_modal)
-		x, y := list.x + list.z / 2, list.y + list.w / 2
-		testing.expectf(t, x < form.x, "the press %v,%v is outside the form %v", x, y, form)
-		ui_bridge_pointer(b, .Down, x, y)
-		ui_bridge_pointer(b, .Up, x, y)
-		ui_bridge_sync_views(b, s)
-		proof_frame(t, b, "outside")
-		proof_frame(t, b, "outside")
-	}
-	if !testing.expect(t, open(t, &b, &s), "New job opens the in-place form") do return
-	outside(t, &b, &s)
-	testing.expect(t, proof_find(ui_bridge_tree(&b), "form") == 0 && b.tree_state.top_modal == 0, "a press outside closes a clean form")
-	if !testing.expect(t, open(t, &b, &s), "New job opens again") do return
+	tree := ui_bridge_tree(&b)
+	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "open")
+	proof_frame(t, &b, "open")
+	tree = ui_bridge_tree(&b)
+	if !testing.expect(t, proof_find(tree, "form") != 0, "New job opens the form in the details pane") do return
+	testing.expect(t, b.tree_state.top_modal == 0, "not modal")
+	back := proof_id(tree, "back", proof_find(tree, "all_jobs"))
+	ran := proof_ran("set_left_tab")
+	testing.expect(t, proof_click(&b, back), "Back beside the form takes the press")
+	testing.expect_value(t, proof_ran("set_left_tab"), ran + 1)
 	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
 	proof_click(&b, field)
 	for ch in "Check" do testing.expect(t, proof_ev(.CHAR, ch = ch))
 	proof_frame(t, &b, "edited")
-	outside(t, &b, &s)
-	tree := ui_bridge_tree(&b)
-	testing.expect(t, proof_find(tree, "form") != 0, "a dirty form stays open")
-	testing.expect(t, proof_find(tree, "discard", proof_find(tree, "confirm")) != 0, "and asks to discard the changes")
+	testing.expect(t, job_sheet_modal(dirty_only = true), "unsaved changes in the in-place form")
+	testing.expect(t, !job_sheet_modal(), "and still no modal")
+	testing.expect_value(t, ui_bridge_native(&b, "job_form_new", make(json.Object, context.temp_allocator)), "Save or discard your job changes first")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "form") != 0, "the draft stays")
 }
 
 @(test)

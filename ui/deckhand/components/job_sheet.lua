@@ -334,8 +334,9 @@ return ui.component{
 	end,
 	render = function(p, st, ctx)
 		if ctx.placement == "new_button" then
+			-- A new form would replace a draft with unsaved changes: save or discard it first.
 			return ui.row{key = "launch", k.button{key = "new", icon = "plus", label = "New job", intent = "primary", dense = true,
-				on_press = {kind = "native", action = "job_form_new", args = {}}}}
+				disabled = incoming ~= nil and incoming.dirty == true or nil, on_press = {kind = "native", action = "job_form_new", args = {}}}}
 		end
 		local inline = ctx.placement == "inline" and not p.web
 		local project = (ctx.placement or ""):match("^for:(%d+):%d+$")
@@ -359,7 +360,8 @@ return ui.component{
 		local d = draft(st)
 		if d and d.place ~= place then d = nil end
 		local new = not place and k.button{key = "new", icon = "plus", label = "New job…", intent = "primary", on_press = ui.intent("new")} or false
-		if not d or (p.reply.seq > d.seq and p.reply.ok) then
+		-- All jobs' form: picking another job closes it from outside, never with unsaved changes.
+		if not d or (p.reply.seq > d.seq and p.reply.ok and not (inline and d.dirty and not d.saving and p.reply.command == "job_form_close")) then
 			if inline or place then return ui.row{key = "closed", hidden = true} end
 			return ui.column{key = "launcher", new, p.reply.command == "job_form_load" and ui.text{key = "error", p.reply.error, tone = "error", wrap = true} or false}
 		end
@@ -404,7 +406,7 @@ return ui.component{
 					k.button{key = "discard", label = "Discard", intent = "danger", on_press = ui.intent("leave", {action = d.confirm})}} or
 				k.toolbar{key = "actions", label = "Job form actions", w = "grow", pad = {10, 0}, gap = 6,
 					ui.text{key = "state", state, fg = "text_secondary"},
-					d.job and k.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", intent = "quiet", dense = true, on_press = ui.intent("leave", {action = "editor"})} or false,
+					d.job and not inline and k.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", intent = "quiet", dense = true, on_press = ui.intent("leave", {action = "editor"})} or false,
 					d.job and not p.web and k.button{key = "reload", label = "Reload", intent = "quiet", dense = true, on_press = ui.intent("leave", {action = "reload"})} or false,
 					ui.spacer{key = "space", grow = 1}, k.button{key = "cancel", label = "Cancel", on_press = close},
 					k.button{key = "create", label = d.job and "Save" or "Create", save_key = true, intent = "primary", disabled = not ready or d.saving ~= nil,
@@ -413,19 +415,21 @@ return ui.component{
 			current.running and k.status{key = "running", state = "working", label = "Running"} or false,
 			current.paused and k.status{key = "paused", state = "idle", icon = "pause", label = "Paused"} or false} or false
 		if inline then
-			footer.max_w, footer.w = 800, "grow"
-			-- The details page's column (jobs.lua details): centred, at most 800 wide, the same insets.
-			-- A dialog does not align its children; this column does.
-			return ui.column{key = "editor", ui.dialog{key = "form", label = title, replace_parent = true, modal = true, dismiss = false, bg = "bg_app",
-				desc = d.dirty and "Unsaved changes" or nil, on_toggle = close, w = "grow", h = "grow",
-				ui.column{key = "page", w = "grow", grow = 1, align = "center", pad = p.narrow and {12, 16, 0, 16} or {20, 32, 0, 32},
-					ui.column{key = "panel", max_w = 800, w = "grow", grow = 1, gap = 8, pad = {0, 0, 4, 0},
-						ui.row{key = "header", gap = 12, align = "center", min_h = 36, wrap = true, w = "grow",
-							ui.column{key = "title_box", gap = 2, grow = 1, min_w = 200,
-								ui.text{key = "title", current.name or title, role = "heading", size = "heading", weight = "semibold", wrap = true},
-								ui.text{key = "editing", d.job and "Editing the job note" or "A new job note", fg = "text_secondary"}},
-							status, tools},
-						ui.separator{key = "top"}, body, error_line, ui.separator{key = "bottom"}}, footer}}}
+			-- In place of the job's details (jobs.lua; replace_parent, not modal: drawn in the details
+			-- region's place, the job list, the Bridge and the menus live beside it): the same centred
+			-- column, at most 800 wide, the same insets, Save and Cancel at the top. The window still
+			-- holds quit while it has unsaved changes (job_sheet_modal).
+			footer.max_w, footer.w, footer.pad = 800, "grow", {0, 0}
+			body.max_w = 800
+			return ui.column{key = "editor", grow = 1,
+				ui.dialog{key = "form", label = title, desc = d.dirty and "Unsaved changes" or nil, replace_parent = true, modal = false, dismiss = false,
+					w = "grow", h = "grow", align = "center", gap = 12, pad = p.narrow and {12, 16, 0, 16} or {20, 32, 0, 32},
+					ui.row{key = "header", gap = 12, align = "center", min_h = 36, wrap = true, w = "grow", max_w = 800,
+						ui.column{key = "title_box", gap = 2, grow = 1, min_w = 200,
+							ui.text{key = "title", current.name or title, role = "heading", size = "heading", weight = "semibold", wrap = true},
+							ui.text{key = "editing", d.job and "Editing the job note" or "A new job note", fg = "text_secondary"}},
+						status, tools},
+					footer, ui.separator{key = "top", max_w = 800}, error_line and ui.row{key = "error_row", w = "grow", max_w = 800, error_line} or false, body}}
 		end
 		return ui.column{key = "launcher", new,
 			k.dialog{key = "form", pad = {16, 20}, gap = 8, dismiss = false, label = title,

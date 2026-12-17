@@ -38,10 +38,10 @@ eventually
 assert_state layout.left_tab all_jobs
 clicknode deckhand.job_sheet/new
 eventually
-assert_focused field:name/name
-clicknode form/page/actions/cancel
+assert_in_window field:name/name
+clicknode form/actions/cancel
 eventually
-assert_no_node form/page/actions/create
+assert_no_node form/actions/create
 clicknode job:blk1/head/name
 eventually
 shot jobs/all-overview-dark
@@ -52,6 +52,17 @@ clicknode detail/Note
 eventually
 assert_node job_details:blk1/edit Edit note
 shot jobs/all-note-dark
+# Edit note edits in place: the form replaces the details, the note as text one click away.
+clicknode job_details:blk1/edit
+eventually
+assert_node form/actions/create Save
+assert_state layout.left_tab all_jobs
+clicknode header/head/edit_note
+eventually
+assert_in_window form/source
+clicknode form/actions/cancel
+eventually
+assert_no_node form/actions/create
 clicknode detail/Overview
 eventually
 clicknode jobs/address/back
@@ -307,41 +318,50 @@ clicknode find/search
 type zz sheet job
 eventually
 assert_node step/prompt Check the build.
-clicknode header/actions/more
+# Edit opens the form in place of the details: same page, the list, Back and the Bridge live.
+clicknode header/actions/edit_form
 eventually
-clicknode job_menu/edit_form
+assert_node form/actions/create Save
+assert_state layout.left_tab all_jobs
+assert_no_node job_details:*
+# Back while the form is open leaves the page (no click is swallowed); the form waits there.
+clicknode jobs/address/back
 eventually
-assert_node form/page/actions/create Save
-# The form takes the input but draws no scrim: a press outside it (the Bridge) closes a clean form,
-# never nothing (the window read as frozen); the next click works.
-click 130 560
+assert_state layout.left_tab sessions
+clicknode deckhand.navigation/jobs
 eventually
-assert_no_node form/page/actions/create
-clicknode header/actions/more
+assert_node form/actions/create Save
+# an untouched form closes when a job in the list is picked (the filter starts over on return)
+clicknode find/search
+type zz sheet job
 eventually
-clicknode job_menu/edit_form
+clicknode job:$job14/head/name
 eventually
-assert_node form/page/actions/create Save
+assert_no_node form/actions/create
+assert_node step/prompt Check the build.
+clicknode header/actions/edit_form
+eventually
 clicknode step:1/prompt
 key a cmd
 type Check the release build.
-clicknode form/page/actions/create
+clicknode form/actions/create
 eventually
 assert_file $notesdir/jobs/zz-sheet-job.md Check the release build.
 assert_node step/prompt Check the release build.
-clicknode header/actions/more
-eventually
-clicknode job_menu/edit_form
+clicknode header/actions/edit_form
 eventually
 assert_node step:1/prompt Check the release build.
 clicknode field:name/name
 type changed
-# a press outside a dirty form asks first
-click 130 560
+# unsaved changes stay open when the list is clicked; Cancel asks first
+clicknode job:$job14/head/name
+eventually
+assert_node form/actions/create Save
+clicknode form/actions/cancel
 eventually
 clicknode confirm/discard
 eventually
-assert_no_node form/page/actions/create
+assert_no_node form/actions/create
 assert_file $notesdir/jobs/zz-sheet-job.md # zz sheet job
 clicknode jobs/address/back
 eventually

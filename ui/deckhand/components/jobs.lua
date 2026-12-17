@@ -368,7 +368,7 @@ local function job_row(p, st, j, web, group, compact)
 			open and k.toolbar{key = "manage", label = "Manage " .. j.name, gap = 4,
 				ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
 				not compact and edit_form(j, web) or false,
-				not compact and k.button{intent = "quiet", key = "edit", label = web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
+				not compact and k.button{intent = "quiet", key = "edit", label = web and "Open note" or "Open in IDE", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
 				k.button{key = "owner", label = "Reassign owner…", intent = "quiet", on_press = ui.intent("reassign", {id = j.id, group = group})},
 				delete_job(j)},
 			st.reassign == j.id and reassign(p, st, j),
@@ -376,7 +376,7 @@ local function job_row(p, st, j, web, group, compact)
 end
 
 -- All jobs: the entire row selects; only the local selection gets actions.
-local function sidebar_row(j, selected)
+local function sidebar_row(j, selected, web)
 	local state = status(j) or paused(j)
 	local hint = state.label .. (j.paused and state.key ~= "paused" and " · Paused" or "")
 	return ui.column{key = "job:" .. j.id, role = "listitem", label = j.name, selected = selected,
@@ -384,7 +384,7 @@ local function sidebar_row(j, selected)
 			k.list_row{key = "name", label = j.name, secondary = schedule_words(j.schedule), copy_clip = true, min_h = 52,
 				-- The listitem carries the selection; a selected wide button would also draw an accent edge.
 				bg = selected and "sel" or nil,
-				on_press = ui.intent("open", {id = j.id, pick = true}),
+				on_press = ui.intent("open", {id = j.id, pick = true, close = not web or nil}),
 				leading = ui.column{key = "badges", pad = {2, 0, 18, 2},
 					ui.icon{key = state.key, name = state.icon, fg = state.fg, role = "status", label = hint}},
 				trailing = ui.tooltip{key = "tip", j.name .. " · " .. hint},
@@ -436,7 +436,7 @@ local function definition(j, data)
 			timeout ~= "" and fact("timeout", "Timeout", timeout) or false,
 			-- a job without steps: the core sends no model, access or notify
 			f.model == nil and ui.text{key = "unavailable", "Open the note for run settings.", fg = "text_secondary", pad = {10, 16}, wrap = true} or false},
-		k.group{key = "latest", label = "Latest run", action = k.button{key = "history", label = "Run history", intent = "quiet", dense = true, on_press = ui.intent("detail", {tab = "Runs"})},
+		k.group{key = "latest", label = "Latest run",
 			ui.text{key = "headline", latest, pad = {10, 16}, w = "grow", wrap = true}}}
 end
 
@@ -455,9 +455,8 @@ local function details(p, st, j, group, empty)
 	if year and MONTHS[tonumber(month)] then meta[#meta + 1] = "Last run " .. MONTHS[tonumber(month)] .. " " .. tonumber(day) .. ", " .. year end
 	local failed = st.loading_job == j.id and p.load_error
 	local more = st.more == j.id and k.menu{key = "job_menu", label = "Actions for " .. j.name, w = 240, on_toggle = ui.intent("more", {id = j.id}),
-		k.menu_item{key = "edit_form", label = p.web and "View job…" or "Edit job…",
-			on_press = p.web and ui.intent("view_job", {id = j.id}) or ui.intent("edit_job", {id = j.id})},
-		k.menu_item{key = "edit", label = p.web and "Open note" or "Edit note", on_press = ui.intent("pick", {action = deck.act("job_open", {job = j.id, what = "note"})})},
+		p.web and k.menu_item{key = "edit_form", label = "View job…", on_press = ui.intent("view_job", {id = j.id})} or false,
+		k.menu_item{key = "edit", label = p.web and "Open note" or "Open in IDE", on_press = ui.intent("pick", {action = deck.act("job_open", {job = j.id, what = "note"})})},
 		k.menu_item{key = "reassign_owner", label = "Reassign owner…", on_press = ui.intent("reassign", {id = j.id, group = group})},
 		delete_job(j, true)} or false
 	return ui.column{key = "details", grow = 1, align = "center", pad = p.narrow and {12, 16} or {20, 32},
@@ -469,6 +468,8 @@ local function details(p, st, j, group, empty)
 					ui.text{key = "schedule", table.concat(meta, " · "), fg = "text_secondary", wrap = true}},
 				ui.row{key = "actions", gap = 4, align = "center",
 					execution(p, j), pause_job(j),
+					-- Edit opens the job's form here, in place of these details (job_sheet's inline page).
+					not p.web and k.button{key = "edit_form", label = "Edit", icon = "compose", intent = "quiet", on_press = ui.intent("edit_job", {id = j.id})} or false,
 					k.icon_button{key = "more", label = "More actions for " .. j.name, icon = "more", selected = st.more == j.id, on_press = ui.intent("more", {id = j.id})},
 					more}},
 			(j.progress or "") ~= "" and ui.text{key = "progress", j.progress, wrap = true, fg = "accent"},
@@ -486,7 +487,8 @@ local function details(p, st, j, group, empty)
 			note and ((j.model or "") ~= "" or (j.timeout or 0) > 0) and k.group{key = "limits", label = "Model and limits",
 				(j.model or "") ~= "" and fact("model", "Model", j.model) or false,
 				(j.timeout or 0) > 0 and fact("timeout", "Timeout", duration(j.timeout)) or false},
-			note and k.button{key = "edit", label = p.web and "Open note" or "Edit note", icon = "file", on_press = deck.act("job_open", {job = j.id, what = "note"})})}
+			note and k.button{key = "edit", label = p.web and "Open note" or "Edit note", icon = "file",
+				on_press = p.web and deck.act("job_open", {job = j.id, what = "note"}) or ui.intent("edit_job", {id = j.id})})}
 end
 
 -- The first-run state: what a job is, New job, and how a run works.
@@ -554,7 +556,7 @@ local function body(p, st, compact)
 				if j.running then running = running + 1 end
 				if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then waiting = waiting + 1 end
 				if not closed then
-					rows[#rows + 1] = m.no ~= 0 and remote_row(j, not headers and m.name) or split and sidebar_row(j, j == selected) or job_row(p, st, j, p.web, group.label, compact)
+					rows[#rows + 1] = m.no ~= 0 and remote_row(j, not headers and m.name) or split and sidebar_row(j, j == selected, p.web) or job_row(p, st, j, p.web, group.label, compact)
 					if not split then rows[#rows + 1] = ui.separator{key = "line:" .. m.no .. ":" .. j.id} end
 				end
 			end
@@ -676,6 +678,9 @@ return ui.component{
 		filter = function(st, a) st.filter, st.open, st.reassign, st.detail = a.scope, "", "", "Overview" end,
 		detail = function(st, a) st.detail = a.tab end,
 		open = function(st, a)
+			-- Another job while the form is open in the details pane: an untouched form closes (the
+			-- window retires only a form with no edits since it opened; unsaved changes stay open).
+			if a.close then deck.actions.dispatch({kind = "native", action = "job_form_close", args = {}}) end
 			st.open = a.pick and a.id or (st.open == a.id and "" or a.id)
 			st.detail, st.reassign, st.more = "Overview", "", ""
 		end,

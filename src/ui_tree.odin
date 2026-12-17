@@ -1354,8 +1354,9 @@ uit_label :: proc(w: ^Walker, n: ^uiir.Node) -> string {
 
 @(private = "file")
 uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
-	// A bundled editor in the leading slot may replace a region's contents
-	// in flow. Keep the same input isolation as a sheet, not its floating box.
+	// A bundled page in the leading slot (a dialog with replace_parent) replaces a region's contents
+	// in flow. Not modal: just that, the window live around it (All jobs' editor). Modal: the same
+	// input isolation as a sheet, not its floating box.
 	t := w.t
 	if n.kind == .Column && n.sem.role == 12 && ctx.modal == 0 && uit_trusted(t, n) { // region
 		slot := &t.nodes[n.first_child]
@@ -1363,10 +1364,24 @@ uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
 		page := &t.nodes[root.first_child]
 		if slot.kind == .Slot && root.kind == .Column && page.kind == .Dialog &&
 		   slot.provider == n.provider && root.provider == n.provider && page.provider == n.provider &&
-		   .Hidden not_in (slot.flags | root.flags | page.flags) && .Replace_Parent in page.flags && .Modal in page.flags &&
-		   page.events[.Toggle] != 0 { // no scrim: an outside press asks it to close (else a sheet, scrim and all)
-			uit_dialog(w, root.first_child, ctx, uit_elem(w.s, root.first_child), true, inline_page = true)
-			return
+		   .Hidden not_in (slot.flags | root.flags | page.flags) && .Replace_Parent in page.flags {
+			i := root.first_child
+			elem := uit_elem(w.s, i)
+			if .Modal not_in page.flags {
+				d := uit_decl(w, page, .Column)
+				d.layout.sizing = {clay.SizingGrow(), clay.SizingGrow()}
+				// a column's cross axis, as the page asks (uit_decl aligns rows and columns only)
+				ax := [6]clay.LayoutAlignmentX{.Left, .Left, .Center, .Right, .Left, .Left}
+				d.layout.childAlignment.x = ax[min(int(page.layout.align), 5)]
+				w.reg.elements[page.id] = elem
+				uit_item(w, i, ctx, elem)
+				if clay.UI(elem)(d) do uit_kids(w, page, ctx)
+				return
+			}
+			if page.events[.Toggle] != 0 { // no scrim: an outside press asks it to close (else a sheet, scrim and all)
+				uit_dialog(w, i, ctx, elem, true, inline_page = true)
+				return
+			}
 		}
 	}
 	for c := n.first_child; c != 0; c = w.t.nodes[c].next_sibling do uit_node(w, c, ctx)

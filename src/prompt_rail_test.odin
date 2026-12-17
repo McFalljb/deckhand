@@ -667,7 +667,7 @@ prompt_rail_one_and_history :: proc(t: ^testing.T) {
 	// two prompts drawn before (a resumed conversation), placed from the history
 	pr_write(&p, "> an earlier prompt from the history\r\n  its answer\r\n> another one from before\r\n  answer\r\n")
 	hist := []core.Prompt_History{{text = "an earlier prompt from the history", counted = true}, {text = "another one from before", counted = true}}
-	got, _ := core.prompt_backfill(&p.tm.prompts, p.tm.gt, hist)
+	got, _ := core.prompt_backfill(&p.tm.prompts, p.tm.gt, hist, echo = true)
 	pr_pump(t, &p)
 	testing.expectf(t, got == 2 && len(p.tm.prompts.list) == 3, "placed: %d", got)
 	testing.expectf(t, pr_agree(t, &p, "after the backfill") == 3, "the window's copy has all three, on the core's rows")

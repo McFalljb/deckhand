@@ -778,7 +778,8 @@ prompt_marks_backfill :: proc(t: ^testing.T) {
 // quote of an older one not drawn. A history of all of them: the marks are exactly the drawn ones
 // with a key, in order, each on its echo, once (a live one is not placed again); needed counts
 // the ones with a key, matched the drawn ones of them; prompt_marks_check holds. Plain screens
-// carry only what plain text tells apart: quotes below (the earliest row is the echo).
+// carry only what plain text tells apart: quotes below (the earliest row is the echo); some
+// hold a "> " line of tool output, which is no echo there (only Claude Code's are: echo).
 @(test)
 prompt_marks_backfill_matches_reference :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -796,7 +797,7 @@ prompt_marks_backfill_matches_reference :: proc(t: ^testing.T) {
 		return s^
 	}
 	seen: struct {
-		live, early_live, above, below, newer, older, repeated, short, plain: int,
+		live, early_live, above, below, newer, older, repeated, short, plain, tool: int,
 	}
 	for c in 0 ..< 600 {
 		style := Style(c % 3)
@@ -821,7 +822,11 @@ prompt_marks_backfill_matches_reference :: proc(t: ^testing.T) {
 		switch style { // a message from before the history: the program marks its user messages
 		case .Pi: pm_pi_block(&p, "Something from before the history", 1)
 		case .Claude: pm_write(&p, "> Something from before the history\r\n")
-		case .Plain:
+		case .Plain: // pi with no zones (before 1.10): a "> " line in a tool's output is no echo
+			if c % 2 == 0 {
+				pm_write(&p, "> diff --git a/cart.ts b/cart.ts\r\n")
+				seen.tool += 1
+			}
 		}
 		// a live mark takes the first line after the mark before that starts like it (the live path):
 		// lines that start like a live prompt are written before what the screen still shows (the
@@ -886,7 +891,7 @@ prompt_marks_backfill_matches_reference :: proc(t: ^testing.T) {
 		if style == .Plain do seen.plain += 1
 		pm_step(t, &p)
 		live_before := len(p.tm.prompts.list)
-		matched, needed := prompt_backfill(&p.tm.prompts, p.tm.gt, pm_hist(..texts[:]))
+		matched, needed := prompt_backfill(&p.tm.prompts, p.tm.gt, pm_hist(..texts[:]), echo = style == .Claude)
 		if why := prompt_marks_check(&p.tm.prompts, p.tm.gt); why != "" do testing.expectf(t, false, "case %d: %s", c, why)
 		got := make([dynamic]string, context.temp_allocator)
 		for m, i in p.tm.prompts.list {
@@ -900,7 +905,7 @@ prompt_marks_backfill_matches_reference :: proc(t: ^testing.T) {
 		testing.expectf(t, needed == keyed && matched == len(want) && p.tm.prompts.backfilled == len(want) - live_before, "case %d: matched %d of %d, %d placed, %d live", c, matched, needed, p.tm.prompts.backfilled, live_before)
 		pm_end(&p)
 	}
-	testing.expectf(t, seen.live > 50 && seen.early_live > 30 && seen.above > 50 && seen.below > 50 && seen.newer > 50 && seen.older > 20 && seen.repeated > 100 && seen.short > 50 && seen.plain == 200, "sometimes each: %v", seen)
+	testing.expectf(t, seen.live > 50 && seen.early_live > 30 && seen.above > 50 && seen.below > 50 && seen.newer > 50 && seen.older > 20 && seen.repeated > 100 && seen.short > 50 && seen.plain == 200 && seen.tool > 50, "sometimes each: %v", seen)
 }
 
 // When a backfill runs: due on a new grid and after a re-anchor that dropped marks; only after

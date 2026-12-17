@@ -254,10 +254,10 @@ prompt_user_mark :: proc(raw: string) -> bool {
 }
 
 // Whether row y of gt's screen (raw: its text) is a user message as the program drew it: in
-// OSC 133's prompt zone (pi zones each one) or after "> " (Claude Code's echo of a prompt).
+// OSC 133's prompt zone (pi zones each one) or, when the harness is Claude Code (echo), after "> ".
 @(private = "file")
-prompt_user_row :: proc(gt: gh.Terminal, y: int, raw: string) -> bool {
-	if prompt_user_mark(raw) do return true
+prompt_user_row :: proc(gt: gh.Terminal, y: int, raw: string, echo: bool) -> bool {
+	if echo && prompt_user_mark(raw) do return true
 	ref := gh.Grid_Ref{size = size_of(gh.Grid_Ref)}
 	pt := gh.Point{tag = .Screen}
 	pt.value.coordinate = {0, u32(y)}
@@ -669,12 +669,12 @@ prompt_history_due :: proc(p: ^Prompt_Marks, offset: u64, now: time.Tick) -> boo
 	return since >= PROMPT_HISTORY_FORCE && (p.history_at == {} || time.tick_diff(p.history_at, now) >= PROMPT_HISTORY_QUIET)
 }
 
-// One backfill pass with hist (the history, oldest first): done when it found every prompt that
-// counts (prompt_backfill), or after PROMPT_HISTORY_PASSES.
-prompt_history_pass :: proc(p: ^Prompt_Marks, gt: gh.Terminal, offset: u64, now: time.Tick, hist: []Prompt_History) {
+// One backfill pass with hist (the history, oldest first; echo: Claude Code's, prompt_backfill):
+// done when it found every prompt that counts, or after PROMPT_HISTORY_PASSES.
+prompt_history_pass :: proc(p: ^Prompt_Marks, gt: gh.Terminal, offset: u64, now: time.Tick, hist: []Prompt_History, echo := false) {
 	p.history_seen, p.history_at = offset, now
 	p.history_passes += 1
-	if matched, needed := prompt_backfill(p, gt, hist); matched >= needed || p.history_passes >= PROMPT_HISTORY_PASSES {
+	if matched, needed := prompt_backfill(p, gt, hist, echo); matched >= needed || p.history_passes >= PROMPT_HISTORY_PASSES {
 		p.history_due = false
 		prompt_history_cache_free(&p.history_cache)
 	}
@@ -702,7 +702,7 @@ prompt_history_tick :: proc() {
 	}
 	if pick == nil do return
 	p := &pick.prompts
-	prompt_history_pass(p, pick.gt, pick.offset, now, prompt_history_cached(&p.history_cache, path, kind))
+	prompt_history_pass(p, pick.gt, pick.offset, now, prompt_history_cached(&p.history_cache, path, kind), echo = kind == .Claude)
 }
 
 // hist's prompts on their rows: of the rows that start with a prompt's key (its candidates), the
@@ -710,13 +710,14 @@ prompt_history_tick :: proc() {
 // one with the newer prompts (an answer quoting an older prompt that is not on the screen any
 // more does not take the place of a newer one), each on its earliest row that keeps that (an
 // answer quoting its prompt does not move it). Where the program marks its user messages (pi:
-// OSC 133's prompt zone; Claude Code: "> "), only such rows are candidates: an answer that quotes
+// OSC 133's prompt zone; Claude Code, echo: "> "; for another harness, such as an older pi with no
+// zones, a "> " line is tool output), only such rows are candidates: an answer that quotes
 // a prompt, above its echo or below, a bullet, never is. A prompt a live mark is (each live mark,
 // newest first, is the newest prompt before the last one's with its key) is not placed again: its
 // mark's row is its only candidate and the order keeps it (a pending mark's has none, it is the
 // newest). Placed here where no mark is; returns how many of the prompts that count (counted,
 // with a key: needed) are on the screen (placed here or a live mark's).
-prompt_backfill :: proc(p: ^Prompt_Marks, gt: gh.Terminal, hist: []Prompt_History) -> (matched, needed: int) {
+prompt_backfill :: proc(p: ^Prompt_Marks, gt: gh.Terminal, hist: []Prompt_History, echo := false) -> (matched, needed: int) {
 	if len(hist) == 0 do return
 	total := gt_total_rows(gt)
 	lo := max(0, total - PROMPT_REANCHOR_ROWS)
@@ -761,16 +762,17 @@ prompt_backfill :: proc(p: ^Prompt_Marks, gt: gh.Terminal, hist: []Prompt_Histor
 		}
 	}
 	// the rows the program drew as a user message (looked at only where a key matches); whether it
-	// marks them: it zoned a prompt since the grid was new, a "> " line, or a candidate is one
+	// marks them: it zoned a prompt since the grid was new, a "> " line (Claude Code), or a
+	// candidate is one
 	user := make(map[int]bool, 64, context.temp_allocator)
 	any_user := p.zoned
-	for l in lines do if !any_user && prompt_user_mark(l) do any_user = true
+	if echo do for l in lines do if !any_user && prompt_user_mark(l) do any_user = true
 	for i in 0 ..< len(hist) {
 		if keys[i] == "" || live[i] != -1 do continue
 		rows_like, has := by_start[keys[i][:PROMPT_KEY_MIN]]
 		if !has do continue
 		for k in rows_like do if k not_in user && prompt_row_starts(norm[k], keys[i]) {
-			user[k] = prompt_user_row(gt, lo + k, lines[k])
+			user[k] = prompt_user_row(gt, lo + k, lines[k], echo)
 			any_user ||= user[k]
 		}
 	}

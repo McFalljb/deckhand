@@ -25,9 +25,9 @@ local function new_menu(p, compact, close)
 	row("current", "New session…", "plus", deck.act("set_focus", {widget = "picker:new_session"}))
 	row("chat", "New chat", "chat", chat)
 	row("dock", "New Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
-	row("add", "Add project…", "plus", deck.act("set_focus", {widget = "picker:add_project"}))
+	row("add", "Add project…", "folder", deck.act("set_focus", {widget = "picker:add_project"}))
 	row("folder", "Open in IDE…", "folder_open", deck.act("set_focus", {widget = "picker:open_folder"}))
-	return k.dialog{key = "new", label = "New", w = compact and "grow" or 530, on_toggle = close,
+	return k.dialog{key = "new", label = "New", w = compact and "grow" or 420, on_toggle = close,
 		ui.focus_group{key = "new_menu", nav = "vertical", ui.scroll{key = "results", gap = 4, max_h = 360, table.unpack(rows)}}}
 end
 
@@ -101,7 +101,7 @@ local function folders(p, st, compact, close, add)
 		#rows > 0 and ui.column{key = "folders", gap = 4, table.unpack(rows)} or false,
 		pages > 1 and k.toolbar{key = "pages", label = "Folder pages",
 			k.button{key = "prev", label = "Previous", disabled = page == 1, on_press = ui.intent("page", {index = page - 1})},
-			ui.text{key = "page", page .. " / " .. pages, tone = "secondary"},
+			ui.text{key = "page", page .. " / " .. pages, fg = "text_secondary"},
 			k.button{key = "next", label = "Next", disabled = page == pages, on_press = ui.intent("page", {index = page + 1})}} or false,
 		not add and p.web and k.feedback{key = "here", kind = "mac", label = "Browse folders", host = p.host, action = choose} or false}
 	return k.dialog{key = add and "add_project" or "open_folder", label = add and "Add project" or "Open in IDE",

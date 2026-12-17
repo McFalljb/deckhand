@@ -413,8 +413,8 @@ local function view(p, st, compact)
 				ui.text{key = "title", r.label, clip = true, elide = "end", weight = "medium"},
 				second and ui.text{key = "detail", detail, clip = true, elide = path and "middle" or "end",
 					tone = session and "default" or "secondary", fg = session and "text_secondary" or nil} or false},
-			detail and not second and ui.text{key = "detail", detail, max_w = 156, clip = true, tone = "secondary"} or false,
-			ui.text{key = "type", session and (r.disabled and "Missing" or r.act.action == "open_session" and "Resume" or "Open") or r.group, tone = "secondary"},
+			detail and not second and ui.text{key = "detail", detail, max_w = 156, clip = true, fg = "text_secondary"} or false,
+			ui.text{key = "type", session and (r.disabled and "Missing" or r.act.action == "open_session" and "Resume" or "Open") or r.group, fg = "text_secondary"},
 			(r.key == "quick:folder" or r.key == "action:open_folder") and ui.tooltip{key = "tip", "Open a project or folder in the IDE"} or false}
 	end
 	local group = ui.focus_group{key = p.symbols_only and "goto_symbol" or p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 8, role = "region",
@@ -426,11 +426,11 @@ local function view(p, st, compact)
 				action = not searching and st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = "", find = p.find, root = p.web and not p.symbols_only and p.root or nil})} or false},
 		pages > 1 and k.toolbar{key = "pages", label = "Result pages",
 			k.button{key = "prev", label = "Previous", dense = true, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
-			ui.text{key = "page", page .. " / " .. pages, tone = "secondary", w = "grow"},
+			ui.text{key = "page", page .. " / " .. pages, fg = "text_secondary", w = "grow"},
 			k.button{key = "next", label = "Next", dense = true, disabled = page == pages, on_press = page < pages and ui.intent("page", {index = page + 1}) or nil}} or false,
 		st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
 		not compact and ui.separator{key = "line"} or false,
-		ui.text{key = "hint", compact and (searching and "Searching…" or "Tap a result to open it.") or searching and "↑ ↓ Navigate   ↵ Open   Esc Close   ·   Searching…" or "↑ ↓ Navigate   ↵ Open   Esc Close", tone = "secondary"},
+		ui.text{key = "hint", compact and (searching and "Searching…" or "Tap a result to open it.") or searching and "↑ ↓ Navigate   ↵ Open   Esc Close   ·   Searching…" or "↑ ↓ Navigate   ↵ Open   Esc Close", size = "caption", fg = "text_secondary"},
 	}
 	-- The host replaces the component root's key with its placement ID.
 	-- Keep the browser focus group below it so changing modes remounts the field.

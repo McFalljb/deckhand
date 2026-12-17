@@ -186,11 +186,11 @@ clicknode project_menu/copy_path
 eventually
 assert_clipboard /code/charlie
 # ---- Projects has its own filter and Pinned scope, independent of the Bridge.
-clicknode projects/filters/Pinned
+clicknode projects/filters/scope/Pinned
 eventually
 assert_node projects/filters/count 1
 assert_node projects/list/row:*/project:*/copy/title charlie
-clicknode projects/filters/All
+clicknode projects/filters/scope/All
 eventually
 assert_node projects/filters/count 4
 clicknode projects/filter

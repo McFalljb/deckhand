@@ -39,8 +39,10 @@ assert_node options/flags_toggle Extra flags
 clicknode harnesses/harness:claude
 eventually
 assert_no_node options/missing
-assert_node account/accounts Claude|Work
-clicknode accounts/account:2
+clicknode accounts/trigger
+eventually
+assert_node accounts/options Claude|Work
+clicknode accounts/options/option:2
 wait 100
 shot claude-accounts/picker-dark
 ui_command {"type":"set_appearance","mode":"light"}

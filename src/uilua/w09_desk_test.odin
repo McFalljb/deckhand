@@ -781,7 +781,8 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	testing.expect(t, .Disabled not_in tree.nodes[w9_path(tree, "deckhand.picker", "start")].flags, "the selected project: Start is on")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "harness:claude")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "project:2")
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "account:1")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "accounts", "trigger")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "accounts", "option:1")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "start")
 	testing.expectf(t, w9_effect(eff, `"action":"new_claude_session"`, `"harness":"claude"`, `"project_id":2`, `"account":"default"`), "Claude Code session: %v", eff)
 	testing.expect(t, w9_path(tree, "deckhand.picker", "harness:codex") == 0, "uninstalled Codex is not offered")
@@ -1193,7 +1194,8 @@ w09_library_web :: proc(t: ^testing.T) {
 		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
 		host_update(&h)
 		testing.expect(t, w9_path(tr, "deckhand.picker") == 0)
-		w9_fire(t, &h, p, "press", "", "chat_launch", "account:2")
+		w9_fire(t, &h, p, "press", "", "chat_launch", "accounts", "trigger")
+		w9_fire(t, &h, p, "press", "", "chat_launch", "accounts", "option:2")
 		e = w9_fire(t, &h, p, "press", "", "chat_launch", "start")
 		testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"account":"personal"`) && !w9_effect(e, `"action":"select_project"`), "%v", e)
 		host_set_view(&h, "status", `{"focus_widget":"picker"}`)
@@ -1211,8 +1213,9 @@ w09_library_web :: proc(t: ^testing.T) {
 		w9_focus(&h, "picker")
 		testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.picker", "project:2")].flags && w9_path(tr, "deckhand.picker", "project:8") == 0)
 		w9_fire(t, &h, p, "press", "", "deckhand.picker", "create")
-		for key in ([]string{"preset:coding", "apply_setup"}) {
+		for key in ([]string{"presets", "apply_setup"}) {
 			i := w9_path(tr, "deckhand.picker", key)
+			if key == "presets" do i = w9_under(tr, i, "trigger")
 			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && tr.nodes[i].events[.Press] == 0, "project setup requires the host")
 		}
 		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
@@ -1244,7 +1247,12 @@ w09_library_web :: proc(t: ^testing.T) {
 			for key in ([]string{"branch", "presets", "flags_toggle", "projects"}) do testing.expect(t, w9_under(tr, launch, key) == 0, key)
 			text := w9_texts(tr, launch)
 			testing.expect(t, strings.contains(text, "AGENTS.md") && strings.contains(text, "read-only by default"), text)
-			w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "harness:codex")
+			// The selected segment has no action: choose Codex only when another harness is selected.
+			codex := w9_path(tr, owner, "deckhand.chats", "harness:codex")
+			testing.expect(t, codex != 0, "Codex is offered")
+			if codex != 0 && tr.nodes[codex].events[.Press] != 0 {
+				w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "harness:codex")
+			}
 			e = w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "start")
 			testing.expectf(t, len(e) == 2 && w9_effect(e, `"widget":""`) && w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"harness":"codex"`), "%s: %v", source, e)
 			testing.expect_value(t, uiir.uiir_check(tr), "")

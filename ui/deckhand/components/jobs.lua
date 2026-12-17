@@ -309,6 +309,8 @@ local function details(p, st, j, group, empty)
 			min_h = 40, pad = {0, 12}, on_press = ui.intent("detail", {tab = label})}
 	end
 	local note = st.detail == "Note"
+	local year, month, day = (j.last_run or ""):match("^(%d%d%d%d)%-?(%d%d)%-?(%d%d)")
+	local last = year and ("   ·   Last run " .. year .. "-" .. month .. "-" .. day) or ""
 	local failed = p.load_error
 	return ui.column{key = "details", grow = 1, align = "center", pad = p.narrow and {12, 14} or {24, 28},
 		N(ui.scroll, {key = "job_details:" .. j.id, w = "grow", max_w = 1040, grow = 1, gap = 16},
@@ -319,7 +321,7 @@ local function details(p, st, j, group, empty)
 					ui.text{key = "name", j.name, role = "heading", weight = "bold", wrap = true}, status(j), paused(j)},
 				execution(p, j), pause_job(j), edit_form(j, p.web, true)},
 			ui.row{key = "meta", gap = 8, align = "center", ui.icon{key = "clock", name = "clock", fg = "text_secondary"},
-				ui.text{key = "schedule", schedule_label(j.schedule) .. ((j.last_run or "") ~= "" and "   ·   Last run " .. j.last_run:sub(1, 10) or ""), fg = "text_secondary", wrap = true}},
+				ui.text{key = "schedule", schedule_label(j.schedule) .. last, fg = "text_secondary", wrap = true}},
 			j.running and ui.text{key = "pause_help", PAUSE_HELP, tone = "secondary", wrap = true},
 			(j.progress or "") ~= "" and ui.text{key = "progress", j.progress, wrap = true, fg = "accent"},
 			(j.error or "") ~= "" and ui.text{key = "error", j.error, tone = "error", wrap = true},

@@ -212,7 +212,7 @@ return ui.component{
 				deck.actions.dispatch(deck.act("set_sort", {section = "chats", by = a.by}))
 			end
 		end,
-		create = function(st) st.create = true end,
+		create = function(st) st.create, st.open = true, nil end,
 		harness = function(st, a) st.harness, st.account, st.open = a.id, nil, nil end,
 		account = function(st, a) st.account, st.open = a.name, nil end,
 		open = function(st, a) st.open = st.open ~= a.id and a.id or nil end,
@@ -245,6 +245,7 @@ return ui.component{
 			if a.act and (a.act.action == "new_chat" or a.act.action == "new_claude_session") then
 				st.last = {harness = a.act.args.harness or "pi", account = a.act.args.account}
 			end
+			st.open = nil
 			st.create, st.harness, st.account, st.show_hidden = nil, nil, nil, nil
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			if a.act then deck.actions.dispatch(a.act) end

@@ -1248,7 +1248,9 @@ w09_library_web :: proc(t: ^testing.T) {
 			text := w9_texts(tr, launch)
 			testing.expect(t, strings.contains(text, "AGENTS.md") && strings.contains(text, "read-only by default"), text)
 			// The selected segment has no action: choose Codex only when another harness is selected.
-			if codex := w9_path(tr, owner, "deckhand.chats", "harness:codex"); codex != 0 && tr.nodes[codex].events[.Press] != 0 {
+			codex := w9_path(tr, owner, "deckhand.chats", "harness:codex")
+			testing.expect(t, codex != 0, "Codex is offered")
+			if codex != 0 && tr.nodes[codex].events[.Press] != 0 {
 				w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "harness:codex")
 			}
 			e = w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "start")

@@ -345,17 +345,17 @@ local function setup(p, st, compact)
 	local rows = {}
 	for i, r in ipairs(st.rows) do rows[i] = mount(i, r, errors[i], advance) end
 	local split = compact and ui.column or ui.row
-	local function input(key, value, placeholder, change, order)
-		return ui.field{key = key, label = placeholder, w = compact and "grow" or 320, min_h = 32, bg = "bg_field", border = "line_strong", radius = "radius.md",
+	local function input(key, label, value, placeholder, change, order)
+		return ui.field{key = key, label = label, w = compact and "grow" or 320, min_h = 32, bg = "bg_field", border = "line_strong", radius = "radius.md",
 			value = value, placeholder = placeholder, focus_order = order, on_change = change, on_submit = advance}
 	end
 	return ui.column{key = "setup", w = "grow", h = "grow",
 		ui.scroll{key = "body", grow = 1, max_h = 440, gap = 0,
 			ui.column{key = "form", w = "grow", pad = {12, 24, 16, 24},
 				k.group{key = "details",
-					k.setting{key = "dock_name", label = "Dock name", pad = {6, 16}, min_h = 48, control = input("name", st.name, "e.g. Checkout redesign", ui.intent("name"), 1)},
+					k.setting{key = "dock_name", label = "Dock name", pad = {6, 16}, min_h = 48, control = input("name", "Dock name", st.name, "e.g. Checkout redesign", ui.intent("name"), 1)},
 					k.setting{key = "dock_note", label = "Template note", desc = "Optional. Saved only with a template.", pad = {6, 16},
-						control = input("note", st.note, "Describe this setup", ui.intent("note"))}}},
+						control = input("note", "Template note", st.note, "Describe this setup", ui.intent("note"))}}},
 			ui.separator{key = "form_line"},
 			split{key = "split", align = "start", gap = 0,
 				sources(p, st, compact),

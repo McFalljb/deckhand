@@ -1020,8 +1020,10 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   (nvm loaded lazily too), then by asking your login shell (so one that another setup in
   `~/.zprofile` puts on PATH is found too); a tab starts the copy Deckhand found. It never runs
   them to find out. The launcher offers installed harnesses only: **pi**, **Claude Code**,
-  **Codex**, **Antigravity** and **Copilot**. Choose an account from the **Account** menu when
-  several are available; the project's model and thinking level show beneath it when set.
+  **Codex**, **Antigravity** and **Copilot**. Choose an account from the **Account** menu (it
+  shows whenever the harness has an account). For a project on this Mac, the model and thinking
+  level that will apply show beneath it, with where they come from: the project's own setting or
+  the global default ("From global settings"). Remote projects don't show them.
   The dialog remembers the last choice. Flags typed for one session are not saved as defaults.
   To change the project on your Mac, use the separate **Project setup** card: choose a template
   and click **Apply setup to project**.

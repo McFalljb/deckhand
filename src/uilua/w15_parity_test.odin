@@ -1040,6 +1040,10 @@ launch_flows :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(e), 0)
 			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "apply_setup")
 			testing.expect(t, len(e) == 1 && w15_effect(e, `"action":"setup_template_apply"`, `"template_id":"review"`, `"project_id":1`))
+			// No template clears the choice: Apply is off again.
+			w15_fire(t, &h, p, "press", "", "deckhand.picker", "presets", "trigger")
+			w15_fire(t, &h, p, "press", "", "deckhand.picker", "presets", "option:0")
+			testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "deckhand.picker", "apply_setup")].flags, "No template turns Apply off")
 		} else do testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "deckhand.picker", "presets", "trigger")].flags)
 		w15_fire(t, &h, p, "change", `{"value":"timeout"}`, "deckhand.picker", "filter")
 		e = w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")

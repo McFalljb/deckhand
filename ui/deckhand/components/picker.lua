@@ -217,7 +217,9 @@ local function launch(p, st, pr, n, compact)
 			#presets > 0 and k.group{key = "setup", label = "Project setup", desc = "Changes " .. pr.name .. " for every future session, not only this launch.",
 				k.setting{key = "template", label = "Setup template",
 					extra = not p.templates_allowed and ui.text{key = "host", "Change project tools" .. p.note:gsub("^ · ", " "), size = "caption", fg = "text_secondary", wrap = true} or nil,
-					control = select("presets", "Setup template", "preset", picked, presets, function(i) return ui.intent("preset", {id = presets[i].id, project = pr.id}) end)},
+					-- Option 0 clears the choice, so Apply is off again.
+					control = select("presets", "Setup template", "preset", picked, {{0, "No template"}, table.unpack(presets)},
+						function(i) return ui.intent("preset", {id = i > 0 and presets[i].id or "", project = pr.id}) end)},
 				ui.row{key = "apply", w = "grow", pad = {8, 16}, justify = "end",
 					k.button{key = "apply_setup", label = "Apply setup to project", dense = true, disabled = not preset,
 						on_press = preset and deck.act("setup_template_apply", {template_id = preset, project_id = pr.id, mode = "pinned"}) or nil}}} or false},

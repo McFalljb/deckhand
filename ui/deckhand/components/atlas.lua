@@ -25,8 +25,18 @@ local SURFACE = {shell = "terminal", pi = "terminal", claude = "terminal", edito
 	app = "app", markdown = "markdown", changes = "diff"}
 
 -- ---- A tab opened in Atlas ----
-local function opened(t)
+local function opened(p, t)
 	local kind = SURFACE[t.kind] or "terminal"
+	-- A Changes tab in a browser: this device's selected unified diff, as the Session canvas draws it
+	-- (root.lua), never the native window's diff surface
+	if kind == "diff" and p.web then
+		local f = p.change
+		local notice = not f and "Select a changed file" or f.diff_loading and "Loading diff…" or f.diff_notice
+		return ui.column{key = "diff", grow = 1, min_w = 200, min_h = 120,
+			notice and notice ~= "" and ui.text{key = "notice", notice, tone = "muted", pad = {12, 16}, wrap = true} or false,
+			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
+				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
+	end
 	return ui.surface{key = kind, kind = kind, view = "tab:" .. t.id, grow = 1, min_w = 200, min_h = 160}
 end
 
@@ -321,14 +331,12 @@ local function body(p, st, compact)
 				on_press = p.sheet and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false},
 		ui.row{key = "tab_bar", align = "center", bg = "atlas_bg",
 			ui.scroll{key = "sections", axis = "x", grow = 1, ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}},
-			shown and shown.kind == "markdown" and ui.toggle{key = "source", label = "Source", min_h = 32, on = shown.source,
-				on_toggle = deck.act("markdown_view", {tab_id = shown.id, source = not shown.source})} or false,
 			not shown and sec == "chat" and ui.button{key = "model_picker", label = "Model", icon = "chevron_down", min_h = 32, pad = {0, 8}, fg = "atlas_accent", bg = "atlas_sel",
 				on_press = p.web and deck.act("agent_model_picker", {}) or {kind = "native", action = "agent_model", args = {}},
 				ui.tooltip{key = "tip", "Change the model: pi's model selector ⌃L"}} or false},
 		ui.separator{key = "section_line"},
 		p.notes ~= "" and ui.text{key = "notes_warning", p.notes, pad = 8, role = "alert", tone = "waiting", wrap = true},
-		shown and opened(shown) or sec == "chat" and chat(p) or ui.scroll{key = "content", grow = 1,
+		shown and opened(p, shown) or sec == "chat" and chat(p) or ui.scroll{key = "content", grow = 1,
 			ui.column{key = "page", pad = compact and 12 or 16, gap = 12,
 				kit.title{key = "heading", label = title}, pages[sec](p, st),
 				sec == "log" and ui.row{key = "links", gap = 8, wrap = true,
@@ -361,8 +369,13 @@ return ui.component{
 				end
 			end
 		end
+		local change
+		local changes = (v.files or {}).changes or {}
+		if shown and shown.kind == "changes" and changes.selected == shown.id then
+			for _, f in ipairs(changes.files or {}) do if f.selected then change = f; break end end
+		end
 		return {
-			main = main, opened = opened, shown = shown,
+			main = main, opened = opened, shown = shown, change = change,
 			back = back, clearance = local_window and desk.left_open == false, right = desk.right_open ~= false, sheet = (v.client.width_class or "wide") ~= "wide",
 			allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
 			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = (w.boot or "") .. ":" .. (w.atlas_serial or 0), result = w.last_result or {},

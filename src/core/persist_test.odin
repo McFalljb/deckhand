@@ -306,6 +306,30 @@ persist_legacy_mixed_panes :: proc(t: ^testing.T) {
 	}
 }
 
+// A one-tree layout from before the IDE split whose focused pane, and another, leave the IDE
+// nothing (shells and a Markdown preview there): the IDE's empty leaves go, and the saved active
+// tab (an editor) is still the session's active tab, shown in the IDE. Dropping an empty leaf
+// while the focused one is still empty must not read as "no active tab" (restore_panes). (What a
+// later save keeps is the Session set's shown tab, "active_tab": a restore after it is not asked.)
+@(test)
+persist_legacy_active_tab_survives_empty_ide_leaf :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "legacy-active")
+	tk_env(t, "HOME", root)
+	assert(tk_write(fmt.tprintf("%s/a.txt", root)) && tk_write(fmt.tprintf("%s/b.md", root)))
+	legacy :: `{"v":1,"projects":[{"cwd":"$ROOT"}],"open_sessions":[{"pi_session_id":"old","cwd":"$ROOT",
+	"tabs":[{"kind":"pi"},{"kind":"editor","path":"$ROOT/a.txt"},{"kind":"shell"},{"kind":"markdown","path":"$ROOT/b.md"},{"kind":"shell"}],
+	"panes":{"tree":{"split":"right","ratio":0.4,"a":{"pane":0},"b":{"split":"down","ratio":0.5,"a":{"pane":1},"b":{"pane":2}}},"tab_pane":[0,0,1,2,1],"active":[1,2,3],"focused":1},"active_tab":1}]}`
+	text, _ := strings.replace_all(legacy, "$ROOT", root, context.temp_allocator)
+	if !testing.expect_value(t, workspace_restore(text), "") do return
+	if !testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 5) do return
+	s := &state.open_sessions[0]
+	testing.expect_value(t, workspace_panes_check(), "")
+	testing.expectf(t, s.active_tab == s.tabs[1].id && tree_active(&s.ide) == s.tabs[1].id, "the saved editor is still the active tab: %d", s.active_tab)
+	testing.expect(t, len(s.ide.panes) == 1 && len(s.session_tree.panes) == 3)
+	testing.expect(t, persist_disk_cycle(t, root, "legacy active"))
+}
+
 // An older Deckhand kept every Markdown tab, and Atlas's file tabs, in the IDE tree
 // ("ide_panes"): Atlas has no IDE view and a preview reads beside the agent, so they come back in
 // the Session set, in their session's first pane, not shown over what it showed. Editors of a

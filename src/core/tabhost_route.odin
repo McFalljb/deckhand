@@ -876,7 +876,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			if et, is := old.kind.(Editor_Tab); is do delete(et.path)
 			delete(old.title)
 			tab.pane = old.pane // in its place: its pane, and shown where it was shown
-			for &pn in s.ide.panes do if pn.active == old.id do pn.active = tab.id
+			if tree := tree_for_pane(s, old.pane); tree != nil do for &pn in tree.panes do if pn.active == old.id do pn.active = tab.id // its set's (Atlas: Session)
 			old^ = tab
 		} else {
 			pane_add_tab(s, tab)

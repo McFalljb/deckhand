@@ -2365,7 +2365,9 @@ project when no session is open. Use **Session** to go back.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
   visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
   The match count sits above the results. Each match shows the file and line; Enter opens the first.
-  Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
+  Your open files are in the IDE tab strip above the editor, not repeated in the sidebar. The IDE
+  lists only its own files: those open in Atlas, or in a session on another machine, stay in
+  that session's own tab strip.
   Use ⌘P or the palette to reach files in other sessions.
 - **Project files**: folders start collapsed. Click a folder to expand or collapse it, or use
   → to expand and ← to collapse. Deckhand remembers open folders per checkout. Click a file to preview it.
@@ -3473,9 +3475,12 @@ when the build session finishes").
   split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the active tab, never Atlas itself).
 - **Tabs opened in Atlas** follow the four sections in its tab bar: files and Markdown previews,
   files Atlas shows you (`desk_show`), shells and browser pages. Click one to show it in place of
-  the section, its **×** to close it, or a section to go back. Atlas has no IDE, so nothing opened
-  in it is kept there; a workspace saved by an older Deckhand with Atlas files in its IDE brings
-  them back in this strip.
+  the section, its **×** to close it, or a section to go back. The tab in front keeps its own
+  tools above the page (**Source**, **Keep open**, **Send comments**, **Reload**), and closing a
+  page with unsent comments asks first. Clicking a tab or a section brings Atlas's session to the
+  front: if Atlas never started since Deckhand opened, that starts it (nothing is sent to it).
+  Atlas has no IDE, so nothing opened in it is kept there; a workspace saved by an older Deckhand
+  with Atlas files in its IDE brings them back in this strip.
 - **Files opened from Atlas**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or

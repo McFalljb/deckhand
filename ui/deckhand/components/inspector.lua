@@ -12,7 +12,7 @@
 -- .tools, .tabs and .client.
 local k = ui.kit
 local SECTIONS = {questions = "Action items", todos = "Todos", crew = "Crew", shells = "Background shells",
-	panels = "Panels", usage = "Usage", context = "Context", notices = "Notifications"}
+	panels = "Panels", usage = "Usage", context = "Context", notices = "Notifications", outline = "Outline"}
 local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo = "todos", shells = "shells", background = "shells"}
 local TONE = {accent = "accent", muted = "muted", dim = "muted", warning = "waiting", success = "done", error = "error"}
 
@@ -459,6 +459,13 @@ local function sections(p, st, s, counts, compact)
 		fg = counts.waiting > 0 and counts.running == 0 and "waiting" or nil})
 	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), tone = "muted"})
 	add("panels", s.panels)
+	-- the Markdown preview in front: its headings (pick fills p.symbols only then)
+	local outline = {}
+	for i, sym in ipairs(p.symbols) do
+		outline[i] = k.button{key = "symbol:" .. i, icon = "file_code", intent = "quiet", justify = "start", w = "grow", clip = true,
+			label = sym.name .. "  ·  " .. sym.line, pad = {4, 4, 4, 4 + 8 * math.min(4, sym.depth or 0)}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
+	end
+	add("outline", outline)
 	if p.dock then kids[#kids + 1] = workspace_details(p) end
 	if compact then
 		add("usage", usage_rows(p))
@@ -491,13 +498,11 @@ local function pick(v)
 	end
 	local cur_project = st.session_project or 0
 	if mode == "sessions" and (st.home_open or st.atlas_focus or st.focus_widget == "atlas") then mode, project = "atlas", "Atlas" end
-	-- A Markdown preview is a Session tab: in front, the Inspector shows it as a document (its outline)
-	if mode == "sessions" then
-		for _, t in ipairs((v.tabs or {}).items or {}) do
-			if t.id == st.active_tab and t.session == cur and t.kind == "markdown" then mode = "files"; break end
-		end
-	end
 	local files = mode == "files" and v.files or {}
+	-- A Markdown preview in front of a session: its outline joins the session's sections (sections)
+	if mode == "sessions" then
+		for _, t in ipairs((v.tabs or {}).items or {}) do if t.id == st.active_tab and t.session == cur and t.kind == "markdown" then files = v.files or {} end end
+	end
 	local jobs = mode == "jobs" and v.jobs or {}
 	local dock, doc, job, host, tab, agent, change, offline
 	if mode == "sessions" and (st.machine or 0) ~= 0 then

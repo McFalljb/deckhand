@@ -384,3 +384,33 @@ file_tabs_stay_in_visible_strips :: proc(t: ^testing.T) {
 	// the branches that matter ran
 	testing.expectf(t, hits.atlas_file > 0 && hits.project_md > 0 && hits.ide_editor > 0 && hits.opened_atlas > 0 && hits.opened_md > 0 && hits.closed > 0, "%v", hits)
 }
+
+// A preview takes the place of the session's clean preview tab, in the pane and set that showed
+// it: in Atlas that is its Session set (it has no IDE), and nothing is left pointing at the old tab.
+@(test)
+atlas_preview_replaces_in_its_own_set :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tk_env(t, "SHELL", "/bin/sh")
+	_, b, _, _, _, _, _, _, _ := fh_begin()
+	defer fh_done()
+	state.home = b
+	hs := home_session()
+	hs.home, hs.cwd = true, strings.clone(fh_dir)
+	session_panes_init(hs)
+	facts := Window_Facts{}
+	fh_send(window_msg_facts(&facts)) // the window answers whether a buffer is dirty: none is
+	window_link_pump()
+	_ = os.write_entire_file(fmt.tprintf("%s/second.txt", fh_dir), transmute([]u8)string("y\n"))
+	ui := Caller{kind = .UI}
+	r1 := run_command(Open_File{path = fmt.tprintf("%s/new.txt", fh_dir), session = b, preview = true}, ui)
+	if !testing.expect(t, r1.ok, r1.error) do return
+	n := len(hs.tabs)
+	r2 := run_command(Open_File{path = fmt.tprintf("%s/second.txt", fh_dir), session = b, preview = true}, ui)
+	if !testing.expect(t, r2.ok, r2.error) do return
+	testing.expectf(t, len(hs.tabs) == n && r2.created_id != r1.created_id, "the preview was replaced: %d tabs, was %d", len(hs.tabs), n)
+	_, gone, _ := find_tab(r1.created_id)
+	testing.expect(t, gone == nil, "the old preview is gone")
+	for p in hs.session_tree.panes do testing.expect(t, p.active != r1.created_id, "no pane shows the old preview")
+	testing.expect(t, len(hs.ide.panes) == 0 && session_focused_id(hs) == r2.created_id)
+	testing.expect_value(t, workspace_panes_check(), "")
+}

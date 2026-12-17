@@ -687,7 +687,7 @@ local function props(v, card)
 	end
 	local p = {allowed = ws.allowed or {}, note = " · at your Mac · " .. (ws.host or "Deckhand host"),
 		reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
-		open = ss.open or {}, group_of = group_of}
+		open = ss.open or {}, group_of = group_of, tips = (v.window or {}).status_tips or {}}
 	if card then return p end
 	-- The core projects global-page selection here, so focus changes alone never invalidate this list.
 	p.host = ws.host and ws.host ~= "" and ws.host or "This Mac"
@@ -698,7 +698,7 @@ local function props(v, card)
 	for _, m in ipairs(machines) do p.offline[m.no] = m.status ~= "online" end
 	p.current, p.selected = ss.current or 0, not ss.global_view and ss.current
 	p.machines, p.machine_name = machines, machine_name
-	p.page_activity, p.tips = (v.window or {}).page_activity or {}, (v.window or {}).status_tips or {}
+	p.page_activity = (v.window or {}).page_activity or {}
 	p.query, p.running, p.waiting, p.pinned = ss.filter, ss.only_running, ss.only_waiting, ss.only_pinned
 	p.projects, p.history, p.chats = ws.items or {}, ss.history or {}, ss.chat_history or {}
 	p.view, p.sort, p.show_hidden = ss.view or "projects", ss.sort or "recent", ss.show_hidden == true

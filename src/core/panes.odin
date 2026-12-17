@@ -8,6 +8,9 @@ import "core:fmt"
 // Tab.pane identifies its leaf and pane ids are unique across both trees. The
 // device's mode chooses which focused pane has the keyboard, never which tree
 // owns a tab. The session's flat tabs array still owns every tab exactly once.
+// Which tree is the tab's kind's and its session's (ide_tab), never where it was opened from:
+// editors and Changes in the IDE, a Markdown preview in the Session set, and nothing in the IDE
+// of a session that has no IDE view to show it (Atlas, another machine's: session_has_ide).
 //
 // Two words, two helpers, nothing implicit:
 //   - focused (tab_focused): the focused pane's active tab of the current session;
@@ -35,20 +38,30 @@ Pane_Tree :: struct {
 	zoomed_pane: u64,
 }
 
-ide_kind :: proc(kind: Tab_Kind) -> bool {
+// The IDE is for editing code: editors and Changes. A Markdown preview is read beside the agent,
+// in the session's own strip, except in a Files session, which is all IDE.
+ide_kind :: proc(s: ^Open_Session, kind: Tab_Kind) -> bool {
 	switch _ in kind {
-	case Editor_Tab, Markdown_Tab, Changes_Tab: return true
+	case Editor_Tab, Changes_Tab: return true
+	case Markdown_Tab: return s.agent == .Files
 	case Pi_Tab, Claude_Tab, Shell_Tab, Browser_Tab, App_Tab, Atlas_View_Tab: return false
 	}
 	return false
 }
 
+// Whether s has an IDE view to show its IDE tree in. Atlas (Home) has none: its page stands in
+// for the panes and lists its own tabs; another machine's session shows only its Session set.
+session_has_ide :: proc(s: ^Open_Session) -> bool {
+	return s != nil && s.machine == 0 && !s.home
+}
+
 ide_tab :: proc(s: ^Open_Session, kind: Tab_Kind) -> bool {
-	return s.machine == 0 && ide_kind(kind)
+	return session_has_ide(s) && ide_kind(s, kind)
 }
 
 tree_for_set :: proc(s: ^Open_Session, ide: bool) -> ^Pane_Tree {
 	if s == nil do return nil
+	assert(!ide || session_has_ide(s), "the IDE tree of a session with no IDE view")
 	return ide ? &s.ide : &s.session_tree
 }
 
@@ -56,7 +69,7 @@ visible_tree :: proc(s: ^Open_Session, desk: ^State = nil) -> ^Pane_Tree {
 	if s == nil do return nil
 	// A background session keeps the set it last focused. The current
 	// device's mode must never redirect a background agent's open.
-	if s.machine != 0 do return &s.session_tree
+	if !session_has_ide(s) do return &s.session_tree
 	if s.agent == .Files do return &s.ide
 	view := desk != nil ? desk : &state
 	if s.id == view.current_session && (view.layout.left_tab == .Files || view.layout.left_tab == .Sessions) do return tree_for_set(s, view.layout.left_tab == .Files)
@@ -321,7 +334,7 @@ mirror_sync :: proc(s: ^Open_Session) {
 reveal_tab_set :: proc(s: ^Open_Session, ide: bool, caller: Caller) {
 	if caller.kind != .UI && state.layout.left_tab != .Files && state.layout.left_tab != .Sessions do return
 	if s == nil || s.id != state.current_session do return
-	state.layout.left_tab = ide ? .Files : .Sessions
+	state.layout.left_tab = ide && session_has_ide(s) ? .Files : .Sessions
 	mirror_sync(s)
 }
 
@@ -768,7 +781,8 @@ nodes_drop :: proc(s: ^Pane_Tree, drop: []int) {
 // ---- checks ----
 
 // What is wrong with s's panes ("" = nothing; a session with no panes yet is whole): every tab in
-// one of its panes; every pane with a
+// one of its panes, in the tree its kind belongs to (ide_tab); no IDE panes in a session with no
+// IDE view (a tab there is one the user cannot reach); every pane with a
 // tab, showing one of its own; s.active_tab the focused pane's; the tree's leaves exactly the
 // panes, parents and ratios right; at most PANES_MAX; Home one pane; the main tab first.
 session_check :: proc(s: ^Open_Session) -> string {
@@ -778,6 +792,7 @@ session_check :: proc(s: ^Open_Session) -> string {
 		if tree_pane(tree, t.pane) == nil do return fmt.tprintf("tab %d in wrong tree (%d)", t.id, t.pane)
 	}
 	if s.active_tab != tree_active(visible_tree(s)) do return "active tab is not the visible tree’s focused tab"
+	if !session_has_ide(s) && len(s.ide.panes) > 0 do return "IDE panes in a session with no IDE view"
 	for p in s.ide.panes do if tree_pane(&s.session_tree, p.id) != nil do return "duplicate pane id across sets"
 	if why := tree_check(s, &s.session_tree); why != "" do return why
 	return tree_check(s, &s.ide)

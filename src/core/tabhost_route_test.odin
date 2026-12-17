@@ -267,7 +267,8 @@ workspace_home_without_start :: proc(t: ^testing.T) {
 		fh.silent = late
 		r := run_command(Open_Workspace{path = path}, me, 42)
 		if !testing.expect(t, r.ok && r.pending == late, r.error) do continue
-		testing.expect(t, state.current_session == b && state.home_open && state.layout.left_tab == .Files)
+		// Atlas has no IDE: its page shows the document, in its own strip
+		testing.expect(t, state.current_session == b && state.home_open && state.layout.left_tab == .Sessions && len(hs.ide.panes) == 0)
 		testing.expect(t, hs.tabs[0].status == .Not_Started && hs.tabs[1].status == .Running)
 		harness_installed_probe[.Pi] = nil
 		if late {
@@ -282,4 +283,104 @@ workspace_home_without_start :: proc(t: ^testing.T) {
 		testing.expect(t, state.current_session == b && hs.tabs[0].status == .Not_Started && term_of(pi) == nil)
 		testing.expect(t, run_command(Set_Home{open = true}, me).ok && hs.tabs[0].status == .Running && term_of(pi) != nil)
 	}
+}
+
+// Where a file tab lands (panes.odin, ide_tab): a Markdown preview stays in its session's own tab
+// strip; an editor or Changes tab goes to the IDE only in a session that has one; Atlas (Home) has
+// no IDE view, so everything opened in it stays in its own strip. Every sequence of three steps
+// over Atlas and a project session (an agent's show_file, the user's markdown_open and open_file,
+// either mode, a close): after each, the panes keep their invariants (workspace_panes_check),
+// every tab is in the strip the UI reads its "set" for, and a tab the user opened is on screen in
+// the mode that shows it.
+@(test)
+file_tabs_stay_in_visible_strips :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tk_env(t, "SHELL", "/bin/sh")
+	Op :: enum {Show_Md, Show_Txt, Md_Open, Open_File, Files_Mode, Sessions_Mode, Close}
+	Step :: struct {op: Op, atlas: bool}
+	steps := make([dynamic]Step, context.temp_allocator)
+	for op in Op do for atlas in ([]bool{false, true}) {
+		if atlas && (op == .Files_Mode || op == .Sessions_Mode) do continue // the device's mode: no session
+		append(&steps, Step{op, atlas})
+	}
+	Hits :: struct {atlas_file, project_md, ide_editor, opened_atlas, opened_md, closed: int}
+	hits: Hits
+	run :: proc(t: ^testing.T, seq: []Step, h: ^Hits) -> bool {
+		a, b, _, _, _, _, _, pb, _ := fh_begin()
+		defer fh_done()
+		state.home = b
+		hs := home_session()
+		hs.home, hs.cwd = true, strings.clone(fh_dir)
+		state.settings.confirm_close[.Editor] = .Never // no window says whether a buffer is dirty
+		session_panes_init(find_session(a)) // as an opened or restored session has them
+		session_panes_init(hs)
+		atlas := Caller{kind = .Control, tab_id = pb} // Atlas's own token: it names the session
+		ui := Caller{kind = .UI}
+		md, txt := fmt.tprintf("%s/new.md", fh_dir), fmt.tprintf("%s/new.txt", fh_dir)
+		for step, i in seq {
+			s := find_session(step.atlas ? b : a)
+			r: Result
+			opened := false
+			switch step.op {
+			case .Show_Md:       r = run_command(Show_File{path = md, session = s.id}, atlas)
+			case .Show_Txt:      r = run_command(Show_File{path = txt, session = s.id}, atlas)
+			case .Md_Open:       r, opened = run_command(Markdown_Open{path = md, session = s.id}, ui), true
+			case .Open_File:     r, opened = run_command(Open_File{path = txt, session = s.id}, ui), true
+			case .Files_Mode:    r = run_command(Set_Left_Tab{tab = .Files}, ui)
+			case .Sessions_Mode: r = run_command(Set_Left_Tab{tab = .Sessions}, ui)
+			case .Close:
+				last := s.tabs[len(s.tabs) - 1].id
+				if len(s.tabs) < 3 do continue // only the file tabs the steps opened
+				r = run_command(Close_Tab{tab_id = last}, ui)
+				if r.ok do h.closed += 1
+			}
+			if !testing.expectf(t, r.ok, "%v step %d: %s", seq, i, r.error) do return false
+			if why := workspace_panes_check(); !testing.expectf(t, why == "", "%v step %d: %s", seq, i, why) do return false
+			view, _ := ui_view_json(&state, "tabs", {})
+			parsed, err := json.parse_string(view, parse_integers = true, allocator = context.temp_allocator)
+			if !testing.expect(t, err == nil, "tabs view parses") do return false
+			items, _ := parsed.(json.Object)["items"].(json.Array)
+			for v in items {
+				item := v.(json.Object)
+				session := u64(item["session"].(json.Integer))
+				kind := string(item["kind"].(json.String))
+				set := string(item["set"].(json.String))
+				file := kind == "editor" || kind == "markdown"
+				if session == b && file do h.atlas_file += 1
+				if session == a && kind == "markdown" do h.project_md += 1
+				if session == a && kind == "editor" && set == "ide" do h.ide_editor += 1
+				// Atlas shows no IDE; a Markdown preview is a session tab
+				if !testing.expectf(t, (session != b || set == "session") && (kind != "markdown" || set == "session"), "%v step %d: tab %v %s in the %s strip", seq, i, item["id"], kind, set) do return false
+				// an editor still goes to the IDE of a project session
+				if !testing.expectf(t, session != a || kind != "editor" || set == "ide", "%v step %d: an editor left the IDE", seq, i) do return false
+			}
+			if !opened do continue
+			// the user's open: on screen, in the mode that shows its strip
+			_, tab, _ := find_tab(r.created_id)
+			if !testing.expectf(t, tab != nil && state.current_session == s.id && session_focused_id(s) == tab.id, "%v step %d: the opened tab is focused", seq, i) do return false
+			ide := ide_tab(s, tab.kind)
+			if !testing.expectf(t, (state.layout.left_tab == .Files) == ide, "%v step %d: left_tab %v for a tab in the %s set", seq, i, state.layout.left_tab, ide ? "ide" : "session") do return false
+			if step.atlas {
+				h.opened_atlas += 1
+				testing.expect(t, state.home_open, "Atlas stays on screen")
+			}
+			if _, is := tab.kind.(Markdown_Tab); is do h.opened_md += 1
+		}
+		return true
+	}
+	seq: [3]Step
+	for x in steps {
+		seq[0] = x
+		if !run(t, seq[:1], &hits) do return
+		for y in steps {
+			seq[1] = y
+			if !run(t, seq[:2], &hits) do return
+			for z in steps {
+				seq[2] = z
+				if !run(t, seq[:3], &hits) do return
+			}
+		}
+	}
+	// the branches that matter ran
+	testing.expectf(t, hits.atlas_file > 0 && hits.project_md > 0 && hits.ide_editor > 0 && hits.opened_atlas > 0 && hits.opened_md > 0 && hits.closed > 0, "%v", hits)
 }

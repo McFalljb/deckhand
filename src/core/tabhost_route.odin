@@ -705,7 +705,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64, quiet_home
 		if tab := session_file_tab(s, p, false); tab != nil {
 			if !tab_host_up() do return no_window(), false
 			session_show_tab(s, tab.id)
-			focus_file_session(s.id, caller, false)
+			focus_file_session(s.id, caller, false, ide_tab(s, tab.kind))
 			id := tab.id // (by id across routed, as above)
 			if c.anchor != "" do routed(Markdown_Scroll{tab_id = id, anchor = c.anchor}, caller, request_id)
 			return {ok = true, created_id = id}, true
@@ -892,7 +892,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 		if s == nil do return false
 		pane_add_tab(s, Tab{id = tab_id, kind = Markdown_Tab{path = strings.clone(c.path)}, title = strings.clone(filepath.base(c.path)), status = .Running})
 		session_show_tab(s, tab_id)
-		focus_file_session(s.id, caller, false)
+		focus_file_session(s.id, caller, false, ide_tab(s, Markdown_Tab{}))
 		r.created_id = tab_id
 		return true
 	case Diff_File:
@@ -904,7 +904,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			pane_add_tab(s, Tab{id = tab_id, kind = Editor_Tab{path = path, view = c.against}, title = title_for(path, c.against), status = .Running})
 		}
 		session_show_tab(s, tab_id)
-		reveal_tab_set(s, true, caller)
+		reveal_tab_set(s, ide_tab(s, Editor_Tab{}), caller)
 		r.created_id = tab_id
 		return true
 	case Markdown_Set_View:

@@ -497,16 +497,18 @@ return ui.component{
 		if changes.selected == active then
 			for _, f in ipairs(changes.files or {}) do if f.selected then change = f; break end end
 		end
+		local sets = {}
 		for _, t in ipairs((v.tabs or {}).items or {}) do
 			if t.session == cur then
-				tab_panes[t.id], sources[t.id] = t.pane, t.source
+				tab_panes[t.id], sources[t.id], sets[t.id] = t.pane, t.source, t.set
 				if t.id == session_active and (t.kind == "shell" or t.kind == "pi" or t.kind == "claude") and t.status == "running" and (t.machine or 0) == 0 then
 					insert = (t.title or "") ~= "" and t.title or t.kind
 				end
 			end
 		end
+		-- Only the IDE set's documents: a Markdown preview sits in the session's own strip.
 		for _, d in ipairs(dv.items or {}) do
-			if d.session == cur then docs[#docs + 1] = d end
+			if d.session == cur and sets[d.tab] ~= "session" then docs[#docs + 1] = d end
 		end
 		local client = v.client or {}
 		local local_window = (client.caps or {}).local_window == true

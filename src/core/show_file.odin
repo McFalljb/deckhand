@@ -136,9 +136,9 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		json_quote(&b, path)
 		return fmt.aprintf(`{{"kind":%q,"path":%s,"session":%d,"already_open":%v}}`, kind, strings.to_string(b), session, again)
 	}
-	front :: proc(s: ^Open_Session, id: u64, caller: Caller) {
-		session_show_tab(s, id)
-		focus_file_session(s.id, caller, false)
+	front :: proc(s: ^Open_Session, tab: ^Tab, caller: Caller) {
+		session_show_tab(s, tab.id)
+		focus_file_session(s.id, caller, false, ide_tab(s, tab.kind))
 	}
 	// already open (the same kind of tab): not opened twice; scrolled to what was asked
 	for &tab in s.tabs {
@@ -156,7 +156,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 			return {ok = true, created_id = tab.id, data = data(kind, open_path, s.id, true)}, false
 		}
 		window_view_goto(tab.id, c.line, anchor) // the Markdown view scrolls, the editor goes to the line
-		if !agent do front(s, tab.id, caller)
+		if !agent do front(s, &tab, caller)
 		window_state_changed()
 		return {ok = true, created_id = tab.id, data = data(kind, open_path, s.id, true)}, true
 	}
@@ -181,7 +181,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		show_agent_tabs[tab.id] = caller.tab_id
 	}
 	if caller.kind == .Panel do panel_action_record_show_file(caller.tab_id, s.id, tab.id)
-	if !agent do front(s, tab.id, caller)
+	if !agent do front(s, &tab, caller)
 	window_state_changed()
 	return {ok = true, created_id = tab.id, data = data(kind, p, s.id, false)}, true
 }

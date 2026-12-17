@@ -1099,7 +1099,7 @@ workspace_restore :: proc(text: string) -> string {
 				continue
 			}
 			if kind == "markdown" {
-				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
+				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
 				continue
 			}
 			if kind == "browser" {
@@ -1156,7 +1156,7 @@ workspace_restore :: proc(text: string) -> string {
 			tabs := make([dynamic]Restore_Tab, context.temp_allocator)
 			want_active, _ := h["active_tab"].(json.Integer)
 			saved_tabs, _ := h["tabs"].(json.Array)
-			layout, ide_layout, tab_pane, pane_active := saved_layouts(h, saved_tabs)
+			layout, ide_layout, tab_pane, pane_active := saved_layouts(h, saved_tabs, has_ide = false) // Atlas: no IDE view
 			pi_pane: Maybe(int)
 			pi_active := false
 			pi_held := held_of(h)
@@ -1180,7 +1180,7 @@ workspace_restore :: proc(text: string) -> string {
 					continue
 				}
 				if kind == "markdown" {
-					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
 					continue
 				}
 				if kind == "browser" {
@@ -1371,15 +1371,20 @@ workspace_restore :: proc(text: string) -> string {
 
 // Old workspaces used one tree. Restore it independently for each kind,
 // dropping empty leaves on each side. New layouts index the same saved tabs.
+// has_ide: the session has an IDE view (not Atlas: session_has_ide). Only an editor's place
+// comes from "ide_panes" (ide_kind); a Markdown tab, and every tab of Atlas, that an older
+// Deckhand kept in the IDE comes back in the Session set: its saved place there is its first
+// pane, not shown.
 @(private = "file")
-saved_layouts :: proc(o: json.Object, tabs: json.Array) -> (layout, ide: Restore_Layout, pane: []int, active: []bool) {
+saved_layouts :: proc(o: json.Object, tabs: json.Array, has_ide := true) -> (layout, ide: Restore_Layout, pane: []int, active: []bool) {
 	layout, pane, active = panes_parse(o["panes"], len(tabs))
+	if !has_ide do return layout, {}, pane, active
 	if "ide_panes" not_in o do return layout, layout, pane, active
 	files, file_pane, file_active := panes_parse(o["ide_panes"], len(tabs))
 	for v, i in tabs {
 		tab, _ := v.(json.Object)
 		kind, _ := tab["kind"].(json.String)
-		if kind == "editor" || kind == "markdown" do pane[i], active[i] = file_pane[i], file_active[i]
+		if kind == "editor" do pane[i], active[i] = file_pane[i], file_active[i]
 	}
 	return layout, files, pane, active
 }

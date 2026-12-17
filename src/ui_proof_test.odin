@@ -3605,7 +3605,14 @@ explorer_large_outline :: proc(t: ^testing.T) {
 		s := proof_state()
 		clear(&s.pending_confirmations)
 		s.layout.left_tab = .Files
-		if owner == "deckhand.inspector" do s.open_sessions[1].tabs[1].kind = core.Markdown_Tab{}
+		if owner == "deckhand.inspector" {
+			// a Markdown tab is a Session tab (panes.odin ide_tab): its outline beside the session strip
+			s5 := &s.open_sessions[1]
+			s5.tabs[1].kind, s5.tabs[1].pane = core.Markdown_Tab{}, 2
+			s5.panes[1].active, s5.focused_pane, s5.active_tab = 8, 2, 8
+			s5.ide = {}
+			s.layout.left_tab = .Sessions
+		}
 		b: UI_Host_Bridge
 		defer ui_bridge_destroy(&b)
 		if !proof_open(t, &b, &s, "") do return

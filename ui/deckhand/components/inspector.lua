@@ -491,6 +491,12 @@ local function pick(v)
 	end
 	local cur_project = st.session_project or 0
 	if mode == "sessions" and (st.home_open or st.atlas_focus or st.focus_widget == "atlas") then mode, project = "atlas", "Atlas" end
+	-- A Markdown preview is a Session tab: in front, the Inspector shows it as a document (its outline)
+	if mode == "sessions" then
+		for _, t in ipairs((v.tabs or {}).items or {}) do
+			if t.id == st.active_tab and t.session == cur and t.kind == "markdown" then mode = "files"; break end
+		end
+	end
 	local files = mode == "files" and v.files or {}
 	local jobs = mode == "jobs" and v.jobs or {}
 	local dock, doc, job, host, tab, agent, change, offline

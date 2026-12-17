@@ -1047,6 +1047,9 @@ editor_prompt_copy :: proc(t: ^testing.T) {
 	testing.expect(t, bundled.readonly)
 	s := core.cur()
 	s.home, state.home, s.tabs[0].status = true, s.id, .Running
+	// Atlas has no IDE (panes.odin session_has_ide): its tabs as Atlas's own session lays them out
+	core.session_panes_free(s)
+	core.session_panes_init(s)
 	cmd, err := core.parse_command(`{"type":"prompt_create","harness":"pi","scope":"global","name":"review","from":"prompt:pi:review"}`, context.temp_allocator)
 	if !testing.expect_value(t, err, "") do return
 	ui := core.Caller{kind = .UI}

@@ -2013,7 +2013,7 @@ the size. A tab hidden for 2 s detaches.
 | window | `term.detach` `channel` | the stream ends |
 | window | `term.resize` `tab_id`, `cols`, `rows`, `cell_w`, `cell_h` | what the tab's pane fits; the core resizes the terminal and the PTY (it alone decides) |
 | core | `term.scroll` `channel` | the core typed or pasted into it: the copy scrolls to the bottom |
-| core | `term.prompts` `channel`, `offset`, `marks` | an agent tab's prompt marks (`src/core/prompt_marks.odin`), sent when they change and after each `SNAPSHOT`: `[{"from_bottom","at","text"}]`, oldest first; `from_bottom` is the mark's row counted up from the last row of the screen (history and active area) once the copy has parsed exactly `offset` bytes, `-1` gone (trimmed out of the scrollback); `at` Unix ms; `text` the prompt's first words (one line, at most 160 bytes). The core sends it in order with the stream's frames: after the `DATA` up to `offset` (a waiting `DATA` frame is cut there) and any `RESIZE` at `offset`; a newer list replaces one not sent yet. The window applies it only when its copy is at exactly `offset` (else drops it, as it treats a `RESIZE`) and tracks the rows itself from then on. Only to the window's own link (no hub, no browser); a window that does not know it logs it as unreadable and goes on |
+| core | `term.prompts` `channel`, `offset`, `marks` | an agent tab's prompt marks (`src/core/prompt_marks.odin`), sent when they change and after each `SNAPSHOT`: `[{"from_bottom","at","text"}]`, oldest first; `from_bottom` is the mark's row counted up from the last row of the screen (history and active area) once the copy has parsed exactly `offset` bytes, `-1` gone (trimmed out of the scrollback); `at` Unix ms; `text` the prompt's first line as `prompt.submitted`'s `title` gives it (redacted, at most 80 bytes). A mark not placed yet (its echo still looked for) is not listed; after a clear (`ESC[2J`, `ESC[3J`, `ESC c`) only the gone ones are, until the core places the others again on the redrawn rows. The core sends it in order with the stream's frames: after the `DATA` up to `offset` (a waiting `DATA` frame is cut there) and any `RESIZE` at `offset`; a newer list replaces one not sent yet. The window applies it only when its copy is at exactly `offset` (else drops it, as it treats a `RESIZE`) and tracks the rows itself from then on. Only to the window's own link (no hub, no browser); a window that does not know it logs it as unreadable and goes on |
 | core | `[ch] SNAPSHOT` | meta JSON + GHOSTSNP at the attach offset, screen first (the window draws at the codec's READY, history pages follow newest first); trimmed, oldest scrollback first, to fit one frame (then without Kitty images, then the screen alone); one that cannot be made yet is tried again after a back-off (50 ms, doubling to 2 s). Exempt from credit. A RESIZE the link refuses is replaced by a snapshot |
 | core | `[ch] DATA` | the bytes from the offset on, at most 64 KiB a frame, sent at the end of every core tick |
 | core | `[ch] RESIZE` | `{"offset","cols","rows","xpixel","ypixel"}`: applied after exactly the bytes before `offset` |
@@ -2025,9 +2025,11 @@ the size. A tab hidden for 2 s detaches.
 `copy_selection` copies the window's copy's selection (no window: `nothing selected`). A terminal
 tab's record carries `has_term` (the core has its terminal: the window may attach) and
 `output_recent` (it printed in the last 1.5 s: the tab strip's running placeholder), so the window
-never reads a core terminal. An agent tab's record (pi or a Claude tab: Claude Code, Codex,
-Antigravity, Copilot) also carries `prompt_marks`, how many prompts the core marked in it (the
-prompt rail's dots, gone ones included); `get_state` shows it on the tab too.
+never reads a core terminal. An agent tab's record (pi or a Claude tab) also carries
+`prompt_marks`, how many prompts the core marked in it (the prompt rail's dots, gone ones
+included): one per `prompt.submitted` with a title that is not a slash command, from Claude Code,
+Codex and Copilot's hooks and pi's bridge (Antigravity reports no prompt: none); `get_state` shows
+it on the tab too.
 
 **Limits.** The core decodes a window message within 8× its length (at least 64 KiB, at most
 16 MiB; state messages get 64×, up to 512 MiB), and runs at most 512 of the window's commands

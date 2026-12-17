@@ -32,7 +32,8 @@ package main
 //                              pane=SLOT: in that pane's terminal (else the focused tab's)
 //   rail hover|click|scroll I [DY]   the pointer on the active terminal's prompt rail dot I
 //                              (prompt_rail.odin): a move, a click, or the wheel by DY there
-//   assert_rail N              the active terminal's copy holds N prompt marks (prompt_rail.odin)
+//   assert_rail N              the active terminal's copy holds N prompt marks (prompt_rail.odin); the
+//                              log line has its tab and their texts
 //   assert_link URL|-          the terminal link underlined under the pointer (⌘ held), or none
 //   assert_drawn_selection N   the last drawn frame showed selected terminal cells (N > 0) or none (0)
 //   clicktext N NAME OFFSET    N quick clicks in a text element at byte OFFSET of its text
@@ -1840,7 +1841,9 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		t := active_view()
 		got := t != nil ? len(t.prompts) : -1
 		ok = got == int(num(rest))
-		msg = ok ? fmt.tprint("assert ok: prompt rail marks =", got) : fmt.tprintf("ASSERT FAILED prompt rail: %d marks, want %s", got, rest)
+		texts := make([dynamic]string, context.temp_allocator) // the scene compares them with prompt.submitted's titles
+		if t != nil do for m in t.prompts do append(&texts, m.text)
+		msg = ok ? fmt.tprintf("assert ok: prompt rail marks = %d tab %d texts %q", got, t.tab_id, texts[:]) : fmt.tprintf("ASSERT FAILED prompt rail: %d marks, want %s: %q", got, rest, texts[:])
 	case "assert_drawn_selection":
 		// assert_drawn_selection N: selected cells in the last frame drawn (N > 0: "some"; 0: none)
 		t := active_view()

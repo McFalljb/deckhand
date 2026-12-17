@@ -2191,23 +2191,28 @@ as it does anywhere else.
   on the grid. **Esc** or **×** closes the bar and returns focus to the terminal.
 - **Jump between prompts**: press **⇧⌘↑** (**Previous prompt**) or **⇧⌘↓** (**Next prompt**) to
   jump between shell prompts marked with OSC 133 semantic prompt integration. In an agent tab
-  (pi, Claude Code, Codex, Antigravity, Copilot) they step between the prompts you sent there
+  (pi, Claude Code, Codex, Copilot) they step between the prompts you sent there
   instead, the ones the [prompt rail](#prompt-rail) shows: each lands near the top of the
   terminal, and **⇧⌘↓** past the last one goes back to the live end.
 - <a id="prompt-rail"></a>**Prompt rail**: in an agent tab with two or more prompts, a small
-  column of dots sits at the right edge of the terminal, one per prompt you sent in that tab,
-  oldest at the top. The dot of the prompt at the top of what you see is larger, in the accent
+  column of dots sits in the margin right of the terminal's text, one per prompt you sent in
+  that tab, oldest at the top. The dot of the prompt at the top of what you see is larger, in the accent
   colour. The dots are faint until the pointer comes near the right edge or you scroll, then fade
   back after a moment. **Hover** a dot to see when you sent it and its first words; **click** it
   to scroll that prompt near the top (its line flashes faintly); the **wheel** over the rail
-  steps one prompt per notch. Deckhand marks a prompt when you press Return while the agent is
-  waiting for you (or Quick reply, Atlas or the Bridge sends one), once the agent starts working
-  on it. A Return while the agent is working (steering or queueing a message), answering one of
-  its dialogs, an empty prompt or a slash command (`/model`) adds no dot. A hollow dot is a
-  prompt that scrolled out of the terminal's history; clicking it does nothing. When the screen is
-  cleared (`/clear`) the dots go; when the agent redraws the conversation (after a resize, say)
-  they find their prompts again. Turn it off in Settings › Appearance (**Prompt rail**) or the
-  View menu; ⇧⌘↑/↓ then jump between OSC 133 prompts only, as in a shell tab.
+  steps one prompt per notch (a trackpad swipe: one prompt). With ⇧, ⌘, ⌥ or ⌃ held, or while
+  the program uses the mouse, the pointer and wheel go to the terminal as usual. A dot comes from
+  the agent's own report that it took a prompt: Claude Code, Codex and Copilot (their hooks) and
+  pi (its bridge); Antigravity reports none, so its tabs have no rail. Typing alone, a Return on
+  one of its dialogs or menus, a code or key at a login, an empty prompt or a slash command
+  (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,
+  with secrets replaced by `<redacted>`. The dot sits on the line where the agent showed your
+  prompt (else where the cursor was when it took it). A hollow dot is a prompt that scrolled out
+  of the terminal's history; clicking it does nothing. When the agent clears the screen and
+  prints the conversation again (after a resize, say) the dots find their prompts again; a
+  prompt not printed again, or a clear with nothing after it (`/clear`), loses its dot. Turn it
+  off in Settings › Appearance (**Prompt rail**) or the View menu; ⇧⌘↑/↓ then jump between OSC
+  133 prompts only, as in a shell tab.
 - **To scroll**, use the wheel or trackpad (pi handles its own scrolling).
 - **To make the text bigger or smaller**, press ⌘+ or ⌘− (⌘0: back to the look's size), or use
   the View menu. It sets the terminals' and the editor's text size and is remembered.

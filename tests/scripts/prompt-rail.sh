@@ -1,10 +1,14 @@
 #!/bin/sh
 # The prompt rail in quiet test mode (tests/scripts/prompt-rail.txt; docs/GUIDE.md "Prompt rail"):
-# three prompts typed into a Claude tab running a fake claude (tests/scripts/fake-claude.py, never
-# a real one) that answers each with 30 lines; the tab's prompt_marks, the window's rail, ⇧⌘↑/↓
-# and a click on a dot. A fake HOME and pi, a temp data dir. Needs build/deckhand,
-# build/deckhand-cli and build/claude-code (./build.sh). Writes build/prompt-rail/ and
-# build/shots/prompt-rail/ (the rail at rest, its hover card, after a jump).
+# a session whose pi tab runs a fake pi (tests/scripts/fake-pi-prompts.py: pi.status prompt_title
+# per message, as pi's bridge), then a Claude Code, a Codex and a Copilot tab running their fakes
+# (fake-claude.py, fake-codex.py, fake-copilot.py: their hooks); never a real one. Prompts and
+# things that are not prompts (a trust dialog, a numbered menu, an API key at a login). Then, from
+# Deckhand's own event log and the scene's `assert_rail` lines: in every tab the rail's texts are
+# the prompt.submitted titles that are not empty or a slash command, in order, and none holds the
+# key. A fake HOME, a temp data dir. Needs build/deckhand, build/deckhand-cli and build/claude-code
+# (./build.sh), and a python3 with tomllib (3.11+) for the fake codex. Writes build/prompt-rail/ and
+# build/shots/prompt-rail/ (the rail at rest, its hover card, after a jump, after a click).
 # Usage: tests/scripts/prompt-rail.sh
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -22,17 +26,79 @@ printf '{"type":"session","version":3,"id":"cccc-1","cwd":"%s"}\n' "$PROJ" \
 # Claude Code "installed": a stand-in, never run (the tab runs the fake below)
 . tests/scripts/claude-stub.sh
 claude_stub "$FAKE_HOME"
+# Codex and Copilot "installed" by npm (stand-in packages, never run: the tabs run the fakes)
+npm_stub() { # SCOPE/NAME BIN VERSION
+  pkg="$W/npm/lib/node_modules/$1"
+  mkdir -p "$pkg/bin" "$W/npm/bin"
+  printf '{"name":"%s","version":"%s"}\n' "$1" "$3" > "$pkg/package.json"
+  printf '#!/bin/sh\necho "stand-in %s (tests): never run" >&2\nexit 1\n' "$2" > "$pkg/bin/$2.js"
+  chmod 755 "$pkg/bin/$2.js"
+  ln -sf "$pkg/bin/$2.js" "$W/npm/bin/$2"
+}
+npm_stub @openai/codex codex 0.167.2
+npm_stub @github/copilot copilot 1.0.120
+# the fake codex needs tomllib (Python 3.11+), as tests/scripts/codex.sh finds it
+PY=
+for c in python3 python3.14 python3.13 python3.12 python3.11 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+  PY=$("$c" -I -c 'import sys, tomllib; print(sys.executable)' 2>/dev/null) && break
+  PY=
+done
+[ -n "$PY" ] || { echo "prompt-rail scene: no python3 with tomllib (Python 3.11+ needed; docs/DEVELOPING.md#requirements)"; exit 1; }
 # a short runtime dir: the socket path must fit sun_path
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/pdr.XXXXXX")
 HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/prompt-rail.txt \
-  DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" DECKHAND_CMD='exec sleep 600' \
+  DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
+  DECKHAND_CMD="exec python3 -I '$ROOT/tests/scripts/fake-pi-prompts.py'" FAKE_PI_LOG="$W/pi.log" \
   DECKHAND_CLAUDE_CMD="exec python3 -I '$ROOT/tests/scripts/fake-claude.py' \"\$@\"" \
   FAKE_CLAUDE_LOG="$W/claude.log" FAKE_CLAUDE_SESSION=0c1a0de0-3333-4222-8333-444455556666 \
-  FAKE_CLAUDE_TURN_MS=200 FAKE_CLAUDE_ANSWER_LINES=30 \
+  FAKE_CLAUDE_TURN_MS=200 FAKE_CLAUDE_ANSWER_LINES=60 \
+  DECKHAND_CODEX_BIN="$W/npm/bin/codex" FAKE_CODEX_SIGNED_OUT=1 \
+  DECKHAND_CODEX_CMD="exec '$PY' -I '$ROOT/tests/scripts/fake-codex.py' \"\$@\"" \
+  FAKE_CODEX_LOG="$W/codex.log" FAKE_CODEX_SESSION=01a1d0d6-5353-7ff3-9308-ff91070ad531 FAKE_CODEX_TURN_MS=200 \
+  DECKHAND_COPILOT_BIN="$W/npm/bin/copilot" DECKHAND_COPILOT_PLUGIN="$ROOT/integrations/copilot" \
+  DECKHAND_COPILOT_CMD="exec python3 -I '$ROOT/tests/scripts/fake-copilot.py' \"\$@\"" \
+  FAKE_COPILOT_LOG="$W/copilot.log" FAKE_COPILOT_DEFER_START=0 FAKE_COPILOT_SOURCE=startup FAKE_COPILOT_TURN_MS=200 \
   build/deckhand > "$W/run.log" 2>&1 || true
 rm -rf "$RUN"
 grep -E "ASSERT FAILED|done:|TIMEOUT|unknown command|no element" "$W/run.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|unknown command|no element" "$W/run.log" || ! grep -q 'ui_command {"type":"quit","confirm"' "$W/run.log"; then
   echo "prompt-rail scene failed (log: $W/run.log)"; exit 1
 fi
+# every tab's marks are its prompt.submitted titles, empty and slash commands left out
+python3 -I - "$W/data" "$W/run.log" <<'PY' || { echo "prompt-rail scene failed: marks and prompt.submitted disagree"; exit 1; }
+import glob, json, os, re, sys
+data, run = sys.argv[1], sys.argv[2]
+titles = {}
+for path in sorted(glob.glob(os.path.join(data, "commands.log*")), reverse=True):
+    for line in open(path, encoding="utf-8", errors="replace"):
+        if '"prompt.submitted"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("event") == "prompt.submitted":
+            titles.setdefault(e["tab_id"], []).append(e.get("title", ""))
+rails = {}
+for line in open(run, encoding="utf-8", errors="replace"):
+    m = re.search(r"assert ok: prompt rail marks = (\d+) tab (\d+) texts (\[.*\])\s*$", line)
+    if m:
+        rails[int(m.group(2))] = json.loads(m.group(3))
+bad = []
+if len(rails) != 4:
+    bad.append(f"rails seen in {len(rails)} tabs, want 4 (pi, Claude, Codex, Copilot)")
+for tab, got in rails.items():
+    want = [t for t in titles.get(tab, []) if t and not t.startswith("/")]
+    print(f"tab {tab}: {len(titles.get(tab, []))} prompt.submitted, {len(got)} marks: {got}")
+    if got != want:
+        bad.append(f"tab {tab}: marks {got}, prompt.submitted {want}")
+    if any("FAKEKEY" in t or "sk-ant" in t for t in got):
+        bad.append(f"tab {tab}: a mark holds the key")
+slashes = sum(1 for ts in titles.values() for t in ts if t.startswith("/"))
+if slashes < 2:
+    bad.append(f"slash commands reported: {slashes}, want 2 (the refusal ran)")
+for b in bad:
+    print("FAILED:", b)
+sys.exit(1 if bad else 0)
+PY
 echo "prompt-rail scene ok"

@@ -422,7 +422,6 @@ view_snapshot :: proc(v: ^Term_View, blob: []u8) {
 	view_replace_gt(v, gt)
 	v.dec, v.dec_blob = dec, kept
 	v.offset = meta.offset
-	prompt_view_snapshot(v) // its marks come again after it (term.prompts)
 	v.snapshots += 1
 	core.gt_setup(v.gt, core.term_colors()) // the one helper the core's terminals use too (term.odin)
 	gh.terminal_get(v.gt, .Cols, &v.cols)
@@ -445,6 +444,7 @@ view_history_step :: proc(v: ^Term_View) {
 		fmt.eprintln("Deckhand: a terminal snapshot's history did not decode:", r)
 	}
 	view_history_end(v)
+	prompt_view_decoded(v) // the prompt marks that waited for the history (prompt_rail.odin)
 }
 
 // All of a snapshot's history now (the per-step check, tests).
@@ -471,6 +471,7 @@ view_snap_failed :: proc(v: ^Term_View) {
 @(private = "file")
 view_replace_gt :: proc(v: ^Term_View, gt: gh.Terminal) {
 	term_cancel_drag(v) // its tracked ends belong to the old terminal
+	prompt_view_snapshot(v) // and its prompt marks' (the core sends them again: prompt_rail.odin)
 	term_link_clear(v)
 	term_search_invalidate(v)
 	view_history_end(v)

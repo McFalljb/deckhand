@@ -2526,13 +2526,15 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// prompt_title), never on bridge reconnect (.Unknown -> .Working) or error retry alone;
 		// turn.finished when a working turn ends or pauses for input.
 		if (was == .Idle && c.agent == .Working) || (c.agent == .Working && c.prompt_title != "") {
+			now := time.now()
 			emit_event(Prompt_Submitted_Event{
 				session_id = ps.id,
 				tab_id     = tab.id,
 				harness    = "pi",
 				title      = prompt_preview(c.prompt_title),
-				ts         = time.now(),
+				ts         = now,
 			})
+			prompt_marks_submitted(tab.id, c.prompt_title, now) // its prompt rail mark (prompt_marks.odin)
 		} else if was == .Working && c.agent == .Idle {
 			emit_event(Turn_Finished_Event{
 				session_id = ps.id,
@@ -2638,7 +2640,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if r, bad := bridge_target(tab, caller); bad do return r, false
 		if tab.waiting do return fail("pi is waiting for the user"), false
 		if err := prompt_images_check(c.images); err != "" do return fail(err), false
-		if t := term_of(c.tab_id); t != nil do prompt_submit(tab, t, c.text) // its prompt mark (prompt_marks.odin)
 		if !pi_prompt_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
 		if s != nil && memory_is_local_user(caller) {
 			peer_pi_on_ui_input(s, caller)
@@ -4010,7 +4011,7 @@ pump_all :: proc() {
 	for id, t in terms {
 		term_pump(t)
 		status_pump(id, t) // OSC 7501: the tab's new status, live records gone at exit (agent_status.odin)
-		prompt_pump(id, t) // prompt marks: confirmed, anchored, sent (prompt_marks.odin)
+		prompt_pump(id, t) // prompt marks: anchored, re-anchored after a clear, sent (prompt_marks.odin)
 		if !t.running {
 			if id == harness_run.term_id do harness_run_exited(t.exit) // the checklist's install (harness_install.odin)
 			else if _, tab, _ := find_tab(id); tab != nil && tab.status == .Running do run_command(Tab_Exited{tab_id = id, exit = t.exit})

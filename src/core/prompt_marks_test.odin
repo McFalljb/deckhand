@@ -1,9 +1,9 @@
 package core
 
 // Prompt marks (prompt_marks.odin), on a real libghostty terminal with no process: a fake TUI's
-// screen is written with term_vt_write, the user's keys go through prompt_input as the window's
-// DATA would, and time is the test's (prompt_marks_step's now). prompt_marks_check runs after
-// every step.
+// screen is written with term_vt_write, the harness's prompt-submitted reports go through the real
+// commands (claude.turn state=submitted, pi.status prompt_title), and time is the test's
+// (prompt_marks_step's now). prompt_marks_check runs after every step.
 
 import "base:runtime"
 import "core:fmt"
@@ -22,7 +22,7 @@ Pm :: struct {
 }
 
 @(private = "file")
-pm_begin :: proc(cols: u16 = 60, rows: u16 = 12, kind: Tab_Kind = nil) -> Pm {
+pm_begin :: proc(cols: u16 = 60, rows: u16 = 12, kind: Tab_Kind = nil, machine: u64 = 0) -> Pm {
 	app_context = context
 	tm := new(Term, runtime.heap_allocator())
 	term_init(tm, cols, rows)
@@ -31,7 +31,7 @@ pm_begin :: proc(cols: u16 = 60, rows: u16 = 12, kind: Tab_Kind = nil) -> Pm {
 	s := Open_Session{id = new_id()}
 	k := kind
 	if k == nil do k = Claude_Tab{harness = .Claude, turn = .Idle}
-	append(&s.tabs, Tab{id = PM_TAB, kind = k, status = .Running})
+	append(&s.tabs, Tab{id = PM_TAB, kind = k, status = .Running, machine = machine})
 	append(&state.open_sessions, s)
 	return {tm = tm, now = time.tick_now()}
 }
@@ -45,28 +45,34 @@ pm_end :: proc(p: ^Pm) {
 }
 
 @(private = "file")
-pm_tab :: proc() -> ^Tab {
-	_, tab, _ := find_tab(PM_TAB)
-	return tab
-}
-
-@(private = "file")
-pm_turn :: proc(turn: Claude_Turn) {
-	if ct, is := &pm_tab().kind.(Claude_Tab); is do ct.turn = turn
-}
-
-@(private = "file")
 pm_write :: proc(p: ^Pm, s: string) {term_vt_write(p.tm, transmute([]u8)s)}
 
+// The harness's report of a submitted prompt (its hook), through the real command.
 @(private = "file")
-pm_keys :: proc(p: ^Pm, s: string) {prompt_input(PM_TAB, p.tm, transmute([]u8)s)}
+pm_submit :: proc(p: ^Pm, title: string) {
+	_, tab, _ := find_tab(PM_TAB)
+	#partial switch _ in tab.kind {
+	case Pi_Tab:
+		run_command(Pi_Status_Update{tab_id = PM_TAB, agent = .Idle}, {kind = .Panel, tab_id = PM_TAB})
+		run_command(Pi_Status_Update{tab_id = PM_TAB, agent = .Working, prompt_title = title}, {kind = .Panel, tab_id = PM_TAB})
+	case:
+		run_command(Claude_Turn_Report{tab_id = PM_TAB, state = "submitted", title = title}, {kind = .Panel, tab_id = PM_TAB, claude = true})
+	}
+}
 
 // The pump's work at the test's clock, advanced by d first; then the invariants.
 @(private = "file")
 pm_step :: proc(t: ^testing.T, p: ^Pm, d: time.Duration = 0, loc := #caller_location) {
 	p.now = time.tick_add(p.now, d)
-	prompt_marks_step(&p.tm.prompts, p.tm.gt, pm_tab(), p.now)
+	prompt_marks_step(&p.tm.prompts, p.tm.gt, p.tm.offset, p.now)
 	if why := prompt_marks_check(&p.tm.prompts, p.tm.gt); why != "" do testing.expectf(t, false, "prompt_marks_check: %s", why, loc = loc)
+}
+
+// After a clear: past the quiet the re-anchor waits for.
+@(private = "file")
+pm_quiet :: proc(t: ^testing.T, p: ^Pm, loc := #caller_location) {
+	p.now = time.tick_now()
+	pm_step(t, p, PROMPT_STALE_MAX + time.Millisecond, loc)
 }
 
 @(private = "file")
@@ -88,219 +94,255 @@ pm_row_text :: proc(p: ^Pm, i: int) -> string {
 	return gt_row_text(p.tm.gt, y)
 }
 
-// A TUI's input area at the bottom: a rule, the prompt line with what is typed, a rule.
-@(private = "file")
-pm_box :: proc(p: ^Pm, typed: string) {
-	pm_write(p, fmt.tprintf("\x1b[2K──────────\r\n\x1b[2K> %s\r\n\x1b[2K──────────\x1b[1A\r\x1b[%dC", typed, 2 + len(typed)))
-}
-
-// The TUI after a submit: the box's three rows become the echo, output under it, a fresh box.
+// A TUI's echo of a prompt (its first line after "> ", the rest indented) and its answer.
 @(private = "file")
 pm_echo :: proc(p: ^Pm, text: string, out_lines := 2) {
-	pm_write(p, "\x1b[1A\r\x1b[J") // back to the rule above the prompt line, erase below
-	pm_write(p, fmt.tprintf("> %s\r\n", text))
+	for l, i in strings.split_lines(text, context.temp_allocator) do pm_write(p, fmt.tprintf("%s%s\r\n", i == 0 ? "> " : "  ", l))
 	for i in 0 ..< out_lines do pm_write(p, fmt.tprintf("  answer line %d\r\n", i))
-	pm_box(p, "")
 }
 
-// ---- what was typed ----
+// ---- the signal ----
 
-// Typing a line key by key and Return gives the line; k characters typed then k Backspaces
-// change nothing (DEL and ^H); Ctrl-U empties; a bracketed paste goes in whole.
+// Marks come from the harness's prompt-submitted report only: a dialog's Return, a menu pick or a
+// login's code (bytes, no report) make none; an empty title, a slash command, Antigravity,
+// another machine's tab and a full-screen program neither. Each report with a title makes one,
+// its text the redacted first line (a token never reaches the hover card), on its echo.
 @(test)
-prompt_typed_line_editing :: proc(t: ^testing.T) {
+prompt_marks_from_the_harness_signal :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	got: string
-	submit :: proc(p: ^Prompt_Marks, data: rawptr) {(^string)(data)^ = strings.clone(string(p.typed[:]), context.temp_allocator)}
-	words := []string{"", "a", "fix it", "héllo wörld", "日本語のテキスト", "x y  z"}
-	extras := []string{"", "q", "zz", "ü", "語"}
-	for w in words do for e in extras do for bs in ([]string{"\x7f", "\x08"}) {
-		p: Prompt_Marks
-		defer prompt_marks_free(&p)
-		got = "<none>"
-		keys := strings.builder_make(context.temp_allocator)
-		for r in w do strings.write_rune(&keys, r)
-		for r in e do strings.write_rune(&keys, r)
-		for _ in e do strings.write_string(&keys, bs)
-		strings.write_byte(&keys, '\r')
-		for b in transmute([]u8)strings.to_string(keys) do prompt_typed(&p, {b}, submit, &got) // one key per frame
-		testing.expectf(t, got == w, "typed %q + %q + backspaces: %q", w, e, got)
-		testing.expect(t, len(p.typed) == 0, "cleared at the submit")
+	TOKEN :: "sk-ant-api03-a1b2c3d4e5f6g7h8i9j0k1l2m3n4"
+	{
+		p := pm_begin()
+		defer pm_end(&p)
+		// a trust dialog's Return, a numbered menu's pick, a token at a login: bytes only
+		pm_write(&p, "Do you trust the files in this folder?\r\n❯ 1. Yes, proceed\r\n  2. No\r\n\r\n")
+		pm_write(&p, "Paste code here if prompted > " + TOKEN + "\r\n")
+		pm_step(t, &p, 10 * time.Millisecond)
+		testing.expectf(t, len(p.tm.prompts.list) == 0, "no report, no mark: %s", pm_texts(&p))
+		pm_submit(&p, "")
+		pm_submit(&p, "/model")
+		testing.expectf(t, len(p.tm.prompts.list) == 0 && p.tm.prompts.refused == 2, "an empty title, a slash command: none (%s)", pm_texts(&p))
+		titles := []string{"Fix the redirect bug when the cart is empty", "Fix:\nthe cart bug too", "use " + TOKEN + " for the deploy"}
+		for title in titles {
+			pm_submit(&p, title)
+			pm_echo(&p, title)
+			pm_step(t, &p, 10 * time.Millisecond)
+		}
+		testing.expectf(t, pm_texts(&p) == "Fix the redirect bug when the cart is empty|Fix:|use <redacted> for the deploy", "one per report, the first line, redacted: %s", pm_texts(&p))
+		testing.expect(t, !strings.contains(pm_texts(&p), "sk-ant"), "never the token")
+		for m, i in p.tm.prompts.list {
+			testing.expectf(t, !m.pending && strings.has_prefix(pm_row_text(&p, i), "> "), "mark %d on its echo: %q", i, pm_row_text(&p, i))
+		}
+		testing.expect(t, p.tm.prompts.anchored == 3, "all three found their echo")
 	}
-	p: Prompt_Marks
-	defer prompt_marks_free(&p)
-	got = ""
-	prompt_typed(&p, transmute([]u8)string("junk\x15\x1b[200~pasted\rtext\x1b[201~ ok\x1b[13u"), submit, &got)
-	testing.expectf(t, got == "pasted\ntext ok", "Ctrl-U, paste, kitty Enter: %q", got)
-	got = "<none>"
-	prompt_typed(&p, transmute([]u8)string("a\x1b\rb\x1b[13;2uc\x1b[A\x1bOB"), submit, &got) // Alt+Enter, Shift+Enter, arrows
-	testing.expectf(t, got == "<none>" && string(p.typed[:]) == "a\nb\nc", "newlines, no submit: %q", string(p.typed[:]))
-	prompt_typed(&p, transmute([]u8)string("\x1b[13;1:1u"), submit, &got) // kitty with an event type
-	testing.expectf(t, got == "a\nb\nc", "kitty Enter press: %q", got)
+	refuse :: proc(t: ^testing.T, what: string, p: ^Pm) {
+		pm_submit(p, "a real prompt")
+		testing.expectf(t, len(p.tm.prompts.list) == 0, "%s: no mark (%s)", what, pm_texts(p))
+	}
+	{
+		p := pm_begin(kind = Claude_Tab{harness = .Agy, turn = .Idle})
+		refuse(t, "Antigravity", &p)
+		pm_end(&p)
+	}
+	{
+		p := pm_begin(machine = 1)
+		refuse(t, "another machine's tab", &p)
+		pm_end(&p)
+	}
+	{
+		p := pm_begin()
+		pm_write(&p, "\x1b[?1049h")
+		refuse(t, "a full-screen program", &p)
+		pm_end(&p)
+	}
+	{
+		p := pm_begin(kind = Pi_Tab{})
+		pm_submit(&p, "hello from pi")
+		pm_echo(&p, "hello from pi")
+		pm_step(t, &p, 10 * time.Millisecond)
+		testing.expectf(t, pm_texts(&p) == "hello from pi", "pi's prompt_title: %s", pm_texts(&p))
+		pm_end(&p)
+	}
 }
 
-// ---- submits ----
-
-// A Return while the agent waits for input makes a pending mark; it counts when the turn
-// starts, on the row the TUI echoed the prompt to, with the typed words and its time.
+// The anchor is looked for once: the hook may come before the echo or after it; the topmost row
+// below the mark before wins, so an answer quoting the prompt does not take it, then or later; no
+// echo within PROMPT_SETTLE: the hook's row. With no output, no pump reads a row.
 @(test)
-prompt_mark_on_submit_while_waiting :: proc(t: ^testing.T) {
+prompt_marks_anchor_once :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	p := pm_begin()
 	defer pm_end(&p)
 	pm_write(&p, "welcome\r\n")
-	pm_box(&p, "")
-	pm_keys(&p, "Fix the redirect bug when the cart is empty")
-	pm_box(&p, "Fix the redirect bug when the cart is empty") // the TUI draws what was typed
-	pm_keys(&p, "\r")
-	testing.expect(t, p.tm.prompts.pending.text != "", "pending after Return")
-	pm_step(t, &p)
-	testing.expectf(t, len(p.tm.prompts.list) == 0, "not counted before the turn starts: %s", pm_texts(&p))
-	pm_turn(.Working)
-	pm_echo(&p, "Fix the redirect bug when the cart is empty")
+	// the hook first, the echo after
+	pm_submit(&p, "hook before the echo")
 	pm_step(t, &p, 10 * time.Millisecond)
-	testing.expectf(t, len(p.tm.prompts.list) == 1, "one mark: %s", pm_texts(&p))
-	if len(p.tm.prompts.list) == 1 {
-		m := p.tm.prompts.list[0]
-		testing.expectf(t, m.text == "Fix the redirect bug when the cart is empty", "its words: %q", m.text)
-		testing.expect(t, m.found, "found on its echo")
-		testing.expectf(t, strings.has_prefix(pm_row_text(&p, 0), "> Fix the redirect"), "on the echo row: %q", pm_row_text(&p, 0))
-		testing.expect(t, time.diff(m.at, time.now()) < time.Minute, "its time")
+	testing.expect(t, p.tm.prompts.list[0].pending, "pending until the echo")
+	pm_write(&p, "> hook before the echo\r\n  sure: > hook before the echo, as you said\r\n> hook before the echo (quoted)\r\n")
+	pm_step(t, &p, 10 * time.Millisecond)
+	testing.expectf(t, !p.tm.prompts.list[0].pending && pm_row_text(&p, 0) == "> hook before the echo", "the echo, not a quote: %q", pm_row_text(&p, 0))
+	// the echo first, the hook after
+	pm_write(&p, "> echo before the hook\r\n  answer\r\n")
+	pm_submit(&p, "echo before the hook")
+	pm_step(t, &p, 10 * time.Millisecond)
+	testing.expectf(t, pm_row_text(&p, 1) == "> echo before the hook", "found already on screen: %q", pm_row_text(&p, 1))
+	// frozen: a later quote at the top of a fresh screen never moves it
+	y0, _ := prompt_mark_row(&p.tm.prompts.list[1])
+	for i in 0 ..< 30 do pm_write(&p, fmt.tprintf("> echo before the hook, quoted %d\r\n", i))
+	pm_step(t, &p, 10 * time.Millisecond)
+	y1, _ := prompt_mark_row(&p.tm.prompts.list[1])
+	testing.expectf(t, y1 == y0, "never looked for again (%d -> %d)", y0, y1)
+	// no echo: on the hook's row after PROMPT_SETTLE; no output meanwhile, nothing read
+	pm_submit(&p, "never echoed")
+	pm_write(&p, "  some output\r\n")
+	pm_step(t, &p, 10 * time.Millisecond)
+	read0 := p.tm.prompts.formatted_rows
+	for _ in 0 ..< 10 do pm_step(t, &p, PROMPT_PUMP_EVERY)
+	testing.expectf(t, p.tm.prompts.list[2].pending && p.tm.prompts.formatted_rows == read0, "looked for until PROMPT_SETTLE, only when output came (%d rows read)", p.tm.prompts.formatted_rows - read0)
+	p.now = time.tick_now() // the settle counts from the hook (the clock's own now)
+	pm_step(t, &p, PROMPT_SETTLE)
+	testing.expectf(t, len(p.tm.prompts.list) == 3 && !p.tm.prompts.list[2].pending && pm_row_text(&p, 2) == "  some output", "the hook's row: %q", pm_row_text(&p, 2))
+	// the same prompt again, its echo after the hook: not on the first one's row (still on screen)
+	pm_write(&p, "> again and again\r\n")
+	pm_submit(&p, "again and again")
+	pm_step(t, &p, 10 * time.Millisecond)
+	pm_submit(&p, "again and again")
+	pm_write(&p, "> again and again\r\n")
+	pm_step(t, &p, 10 * time.Millisecond)
+	ya, _ := prompt_mark_row(&p.tm.prompts.list[3])
+	yb, _ := prompt_mark_row(&p.tm.prompts.list[4])
+	testing.expectf(t, yb == ya + 1, "each on its own echo (%d, %d)", ya, yb)
+	// idle: 100 pumps read nothing
+	before := p.tm.prompts.formatted_rows
+	for _ in 0 ..< 100 do pm_step(t, &p, PROMPT_PUMP_EVERY)
+	testing.expectf(t, p.tm.prompts.formatted_rows == before, "idle pumps read %d rows", p.tm.prompts.formatted_rows - before)
+}
+
+// Prompt i's text: from the fifth on, the first ones again (the same prompt sent twice).
+@(private = "file")
+pm_text :: proc(i: int) -> string {return fmt.tprintf("prompt %d of the conversation", i % 4)}
+
+// A transcript of n prompts with their answers, as a TUI prints it (and prints it again).
+@(private = "file")
+pm_transcript :: proc(n: int, answer: int, skip := -1) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< n {
+		if i == skip do continue
+		fmt.sbprintf(&b, "> %s\r\n", pm_text(i))
+		for j in 0 ..< answer do fmt.sbprintf(&b, "  a%d.%d\r\n", i, j)
 	}
-	testing.expect(t, p.tm.prompts.dirty, "the windows get it")
+	return strings.to_string(b)
 }
 
-// A Return while the agent works (steering, queueing) or asks (a dialog) is no new prompt; nor
-// is a slash command, an empty prompt, or a Return that starts no turn (a completion menu's).
+// Round trip: a clear and the same bytes printed again leave every mark on a row with the same
+// text (the windows see no live mark in between); a reprint missing one prompt drops that mark
+// only; a clear split across writes counts; a clear with nothing printed again takes them all.
 @(test)
-prompt_no_mark_while_busy :: proc(t: ^testing.T) {
+prompt_marks_clear_reanchor :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	p := pm_begin()
+	p := pm_begin(40, 10)
 	defer pm_end(&p)
-	pm_box(&p, "")
-	for turn in ([]Claude_Turn{.Working, .Waiting}) {
-		pm_turn(turn)
-		pm_keys(&p, "also do this\r")
-		testing.expectf(t, p.tm.prompts.pending.text == "", "%v: no pending", turn)
-	}
-	pm_turn(.Idle)
-	pm_keys(&p, "/model\r")
-	testing.expect(t, p.tm.prompts.pending.text == "", "a slash command")
-	pm_keys(&p, "\r")
-	testing.expect(t, p.tm.prompts.pending.text == "", "an empty prompt (the box is empty too)")
-	pm_keys(&p, "look at @src/ma\r") // a completion menu took the Return
-	testing.expect(t, p.tm.prompts.pending.text != "", "pending")
-	pm_step(t, &p, PROMPT_CONFIRM + 100 * time.Millisecond)
-	testing.expectf(t, p.tm.prompts.pending.text == "" && len(p.tm.prompts.list) == 0 && p.tm.prompts.dropped == 1, "never started: dropped (%s)", pm_texts(&p))
-	// two Returns before the turn starts: one mark, the second's
-	pm_keys(&p, "first try\r")
-	pm_keys(&p, "second try\r")
-	pm_turn(.Working)
-	pm_step(t, &p)
-	testing.expectf(t, pm_texts(&p) == "second try", "one per submit: %s", pm_texts(&p))
-	// a shell tab: never
-	pm_end(&p)
-	p = pm_begin(kind = Shell_Tab{})
-	pm_keys(&p, "ls\r")
-	testing.expect(t, p.tm.prompts.pending.text == "", "a shell tab")
-}
-
-// A tab that reports no status (no hooks, no OSC 7501, no bridge): its submit counts after
-// PROMPT_QUIET. A recalled prompt (nothing typed) takes the input line from the screen.
-@(test)
-prompt_mark_quiet_tab_and_recall :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	p := pm_begin(kind = Claude_Tab{harness = .Codex})
-	defer pm_end(&p)
-	pm_box(&p, "rerun the failing test")
-	pm_keys(&p, "\x1b[A\r") // ↑ recalls it, Return
-	pm_step(t, &p)
-	testing.expect(t, len(p.tm.prompts.list) == 0, "not yet")
-	pm_echo(&p, "rerun the failing test")
-	pm_step(t, &p, PROMPT_QUIET + 100 * time.Millisecond) // the test's clock began before the submit
-	testing.expectf(t, pm_texts(&p) == "rerun the failing test", "from the screen: %s", pm_texts(&p))
-}
-
-// Marks follow their rows through output, viewport scrolling and a reflowing resize; the order
-// and one-row-per-mark invariants hold throughout (pm_step runs prompt_marks_check).
-@(test)
-prompt_marks_survive_scroll_and_resize :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	p := pm_begin(60, 12)
-	defer pm_end(&p)
-	pm_box(&p, "")
-	texts := []string{"first prompt here", "second prompt there", "third prompt everywhere"}
-	for text in texts {
-		pm_turn(.Idle)
-		pm_keys(&p, text)
-		pm_keys(&p, "\r")
-		pm_turn(.Working)
-		pm_echo(&p, text, 15)
+	N :: 6
+	for i in 0 ..< N {
+		pm_submit(&p, pm_text(i))
+		pm_write(&p, fmt.tprintf("> %s\r\n", pm_text(i)))
+		for j in 0 ..< 5 do pm_write(&p, fmt.tprintf("  a%d.%d\r\n", i, j))
 		pm_step(t, &p, 10 * time.Millisecond)
 	}
-	testing.expectf(t, len(p.tm.prompts.list) == 3, "three: %s", pm_texts(&p))
-	for i in 0 ..< len(p.tm.prompts.list) do testing.expectf(t, strings.has_prefix(pm_row_text(&p, i), fmt.tprintf("> %s", texts[i])), "mark %d on %q", i, pm_row_text(&p, i))
-	before := prompt_rows(&p.tm.prompts, p.tm.gt)
-	keep := make([]i64, len(before))
-	defer delete(keep)
-	for r, i in before do keep[i] = r.from_bottom
-	total0 := gt_total_rows(p.tm.gt)
-	for i in 0 ..< 7 do pm_write(&p, fmt.tprintf("more %d\r\n", i))
-	added := i64(gt_total_rows(p.tm.gt) - total0)
-	sv := gh.Scroll_Viewport{tag = .Top}
-	gh.terminal_scroll_viewport(p.tm.gt, sv) // a viewport scroll moves no row
-	pm_step(t, &p, PROMPT_SETTLE)
-	after := prompt_rows(&p.tm.prompts, p.tm.gt)
-	testing.expect(t, added > 0, "the output added rows")
-	for r, i in after do testing.expectf(t, r.from_bottom == keep[i] + added, "mark %d: %d rows from the bottom, was %d (+%d rows)", i, r.from_bottom, keep[i], added)
-	term_resize(p.tm, 20, 12, 8, 16) // narrower: the long lines wrap
-	pm_step(t, &p)
-	for i in 0 ..< len(p.tm.prompts.list) do testing.expectf(t, strings.has_prefix(prompt_norm(pm_row_text(&p, i)), texts[i][:10]), "after the resize, mark %d on %q", i, pm_row_text(&p, i))
+	before := make([]string, N, context.temp_allocator)
+	for i in 0 ..< N do before[i] = strings.clone(pm_row_text(&p, i), context.temp_allocator)
+	// Claude's redraw: clear, the same conversation again
+	pm_write(&p, "\x1b[H\x1b[2J\x1b[3J")
+	testing.expect(t, p.tm.prompts.stale, "a clear: stale")
+	for r in prompt_rows(&p.tm.prompts, p.tm.gt) do testing.expect(t, r.from_bottom < 0, "stale: no live mark shown")
+	pm_write(&p, pm_transcript(N, 5))
+	pm_quiet(t, &p)
+	testing.expectf(t, !p.tm.prompts.stale && p.tm.prompts.reanchors == 1 && len(p.tm.prompts.list) == N, "re-anchored once: %s", pm_texts(&p))
+	for i in 0 ..< len(p.tm.prompts.list) do testing.expectf(t, pm_row_text(&p, i) == before[i], "mark %d: %q, was %q", i, pm_row_text(&p, i), before[i])
+	// a reprint without prompt 3: only its mark goes
+	pm_write(&p, "\x1b[H\x1b[2J")
+	pm_write(&p, "\x1b[3J")
+	pm_write(&p, pm_transcript(N, 5, skip = 3))
+	pm_quiet(t, &p)
+	testing.expectf(t, pm_texts(&p) == "prompt 0 of the conversation|prompt 1 of the conversation|prompt 2 of the conversation|prompt 0 of the conversation|prompt 1 of the conversation" && p.tm.prompts.dropped == 1, "only the one not printed again dropped: %s", pm_texts(&p))
+	// split across writes
+	pm_write(&p, "\x1b[")
+	pm_write(&p, "3J")
+	testing.expect(t, p.tm.prompts.stale, "a clear split across writes")
+	pm_write(&p, pm_transcript(N, 5, skip = 3))
+	pm_quiet(t, &p)
+	testing.expectf(t, len(p.tm.prompts.list) == N - 1, "found again: %s", pm_texts(&p))
+	// output that never stops: the re-anchor runs PROMPT_STALE_MAX after the clear all the same
+	pm_write(&p, "\x1b[2J")
+	pm_write(&p, pm_transcript(N, 5, skip = 3))
+	p.tm.prompts.stale_at = time.tick_add(time.tick_now(), -PROMPT_STALE_MAX) // (the clear, that long ago)
+	pm_write(&p, "  still printing\r\n")
+	p.now = time.tick_now()
+	pm_step(t, &p, time.Millisecond)
+	testing.expectf(t, !p.tm.prompts.stale && len(p.tm.prompts.list) == N - 1, "re-anchored at the cap: %s", pm_texts(&p))
+	// /clear: nothing comes back
+	pm_write(&p, "\x1b[H\x1b[2J\x1b[3J> \r\n")
+	pm_quiet(t, &p)
+	testing.expectf(t, len(p.tm.prompts.list) == 0, "a clear with no redraw: none left (%s)", pm_texts(&p))
 }
 
-// Scrollback trims take the oldest marks' rows: they stay, gone (hollow), before the live ones;
-// a clear (ED 2 + ED 3) loses every row: after PROMPT_SETTLE the marks not drawn again go, the
-// ones the TUI drew again (a full redraw) are found again by their words.
+// 50 clear-and-reprint cycles over 20k rows: one re-anchor per quiet period (none before it,
+// whatever the pumps), each reading the rows once and at most PROMPT_REANCHOR_ROWS; marks found
+// again every time, one dropped when its prompt was not printed again (sometimes).
 @(test)
-prompt_marks_trim_and_clear :: proc(t: ^testing.T) {
+prompt_marks_reanchor_bounded :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ROWS :: 10
+	p := pm_begin(40, ROWS)
+	defer pm_end(&p)
+	N :: 20
+	ANSWER :: 1000
+	for i in 0 ..< N { // as it happened: each prompt's hook, its echo, its answer
+		pm_submit(&p, pm_text(i))
+		pm_write(&p, fmt.tprintf("> %s\r\n", pm_text(i)))
+		pm_step(t, &p, 10 * time.Millisecond)
+		for j in 0 ..< ANSWER do pm_write(&p, fmt.tprintf("  a%d.%d\r\n", i, j))
+	}
+	total0 := gt_total_rows(p.tm.gt)
+	testing.expectf(t, total0 > 20000 && len(p.tm.prompts.list) == N, "%d rows, %d marks", total0, len(p.tm.prompts.list))
+	drops_seen := 0
+	for cycle in 0 ..< 50 {
+		skip := cycle == 25 ? N - 1 : -1 // once: the newest prompt is not printed again
+		pm_write(&p, "\x1b[H\x1b[2J\x1b[3J")
+		pm_write(&p, pm_transcript(N, ANSWER, skip = skip))
+		r0, f0 := p.tm.prompts.reanchors, p.tm.prompts.formatted_rows
+		p.now = time.tick_now()
+		pm_step(t, &p, PROMPT_PUMP_EVERY) // before the quiet: nothing
+		testing.expectf(t, p.tm.prompts.reanchors == r0 && p.tm.prompts.formatted_rows == f0, "cycle %d: nothing read before the quiet", cycle)
+		pm_quiet(t, &p)
+		pm_step(t, &p, PROMPT_PUMP_EVERY) // and nothing after
+		read := p.tm.prompts.formatted_rows - f0
+		testing.expectf(t, p.tm.prompts.reanchors == r0 + 1, "cycle %d: one re-anchor (%d)", cycle, p.tm.prompts.reanchors - r0)
+		testing.expectf(t, read <= PROMPT_REANCHOR_ROWS && read <= gt_total_rows(p.tm.gt), "cycle %d: %d rows read", cycle, read)
+		if skip >= 0 do drops_seen = p.tm.prompts.dropped
+	}
+	testing.expectf(t, drops_seen == 1 && len(p.tm.prompts.list) == N - 1, "the one not printed again dropped (%d), the rest found (%d)", drops_seen, len(p.tm.prompts.list))
+}
+
+// Scrollback trims take the oldest marks' rows: they stay, gone (hollow), before the live ones.
+@(test)
+prompt_marks_trim :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	p := pm_begin(40, 8)
 	defer pm_end(&p)
-	small := uint(64 * 1024) // a short scrollback
+	small := uint(64 * 1024)
 	gh.terminal_set(p.tm.gt, .Scrollback_Max_Bytes, &small)
-	pm_box(&p, "")
-	submit :: proc(t: ^testing.T, p: ^Pm, text: string, out: int) {
-		pm_turn(.Idle)
-		pm_keys(p, text)
-		pm_keys(p, "\r")
-		pm_turn(.Working)
-		pm_echo(p, text, out)
-		pm_step(t, p, PROMPT_SETTLE)
+	for text in ([]string{"the oldest prompt", "a middle prompt"}) {
+		pm_submit(&p, text)
+		pm_echo(&p, text)
+		pm_step(t, &p, 10 * time.Millisecond)
 	}
-	submit(t, &p, "the oldest prompt", 2)
-	submit(t, &p, "a middle prompt", 2)
 	for i in 0 ..< 4000 do pm_write(&p, fmt.tprintf("filler line %d\r\n", i))
-	submit(t, &p, "the newest prompt", 2)
-	pm_step(t, &p)
+	pm_submit(&p, "the newest prompt")
+	pm_echo(&p, "the newest prompt")
+	pm_step(t, &p, 10 * time.Millisecond)
 	testing.expectf(t, pm_texts(&p) == "the oldest prompt(gone)|a middle prompt(gone)|the newest prompt", "trimmed: %s", pm_texts(&p))
-	testing.expectf(t, strings.has_prefix(pm_row_text(&p, 2), "> the newest"), "the live one stays on its row: %q", pm_row_text(&p, 2))
-
-	// a redraw from the top: clear everything, then the TUI prints the conversation again
-	submit(t, &p, "one more prompt", 2)
-	pm_write(&p, "\x1b[H\x1b[2J\x1b[3J")
-	pm_step(t, &p)
-	pm_write(&p, "> the newest prompt\r\n  answer\r\n> one more prompt\r\n  answer\r\n")
-	pm_step(t, &p, PROMPT_SETTLE + time.Millisecond)
-	pm_step(t, &p)
-	testing.expectf(t, strings.contains(pm_texts(&p), "the newest prompt|one more prompt") && p.tm.prompts.refound == 2, "redrawn: found again (%s, %d)", pm_texts(&p), p.tm.prompts.refound)
-	for m, i in p.tm.prompts.list do if m.ref != nil do testing.expectf(t, strings.has_prefix(pm_row_text(&p, i), "> "), "mark %d on %q", i, pm_row_text(&p, i))
-
-	// Claude's /clear: everything goes and nothing comes back
-	pm_write(&p, "\x1b[H\x1b[2J\x1b[3J")
-	pm_box(&p, "")
-	pm_step(t, &p)
-	pm_step(t, &p, PROMPT_SETTLE + time.Millisecond)
-	testing.expectf(t, len(p.tm.prompts.list) == 0, "after a clear no mark is left, gone ones neither: %s", pm_texts(&p))
+	testing.expectf(t, pm_row_text(&p, 2) == "> the newest prompt", "the live one on its row: %q", pm_row_text(&p, 2))
 }
 
 // A new terminal (the process restarted, an adopted snapshot) has none of the old marks.
@@ -309,9 +351,7 @@ prompt_marks_new_grid :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	p := pm_begin()
 	defer pm_end(&p)
-	pm_box(&p, "")
-	pm_keys(&p, "hello there\r")
-	pm_turn(.Working)
+	pm_submit(&p, "hello there")
 	pm_echo(&p, "hello there")
 	pm_step(t, &p)
 	testing.expect(t, len(p.tm.prompts.list) == 1, "one")
@@ -320,79 +360,98 @@ prompt_marks_new_grid :: proc(t: ^testing.T) {
 	testing.expect(t, len(p.tm.prompts.list) == 0 && p.tm.prompts.dirty, "gone with its grid")
 }
 
-// Every sequence of up to four steps over {submit while idle, submit while busy, turn starts,
-// turn ends, output, clear, resize}: the marks equal a tiny reference twin's (the texts that
-// started a turn, minus those a clear took) and prompt_marks_check holds after each step. The
-// steps that should change something did (sometimes).
+// Every sequence of up to four steps over {hook, echo, noise, clear, reprint, trim} with up to
+// three prompts: the marks equal a reference twin's (text, gone) and prompt_marks_check holds
+// after each step. Twin: a hook adds a live mark; echo prints the oldest live un-echoed one's
+// echo; a clear drops the live ones (and the gone ones with them when none is left); a reprint
+// prints everything again after a clear, dropping the live ones never echoed; a trim makes every
+// mark so far gone. Each step ran, and marks were confirmed, dropped and made gone (sometimes).
 @(test)
 prompt_marks_exhaustive :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	Op :: enum {Submit, Submit_Busy, Start, End, Output, Clear, Resize}
+	Op :: enum {Hook, Echo, Noise, Clear, Reprint, Trim}
+	Twin :: struct {
+		text:   string,
+		echoed: bool,
+		gone:   bool,
+	}
 	DEPTH :: 4
+	texts := [3]string{"first prompt here", "second one there", "third and last"}
 	n_ops := len(Op)
 	total := 1
 	for _ in 0 ..< DEPTH do total *= n_ops
 	hits: [Op]int
-	confirmed := 0
+	anchored, dropped, gone := 0, 0, 0
 	for code in 0 ..< total {
-		p := pm_begin(50, 10)
-		pm_box(&p, "")
-		twin := make([dynamic]string, context.temp_allocator)
-		pending := ""
-		busy := false
+		p := pm_begin(40, 6)
+		twin := make([dynamic]Twin, context.temp_allocator)
+		transcript := strings.builder_make(context.temp_allocator)
+		hooks := 0
 		c := code
 		seq := make([dynamic]Op, context.temp_allocator)
-		serial := 0
 		for _ in 0 ..< DEPTH {
 			op := Op(c % n_ops)
 			c /= n_ops
 			append(&seq, op)
-			serial += 1
+			d := 10 * time.Millisecond
 			switch op {
-			case .Submit, .Submit_Busy:
-				text := fmt.tprintf("prompt number %d", serial)
-				if op == .Submit_Busy && !busy do continue // a busy submit needs a running turn
-				if op == .Submit && busy do continue
-				pm_keys(&p, text)
-				pm_keys(&p, "\r")
-				if !busy do pending = text
-			case .Start:
-				pm_turn(.Working)
-				if !busy && pending != "" {
-					pm_echo(&p, pending)
-					append(&twin, pending)
-					confirmed += 1
+			case .Hook:
+				if hooks == 3 do continue
+				text := texts[hooks]
+				hooks += 1
+				pm_submit(&p, text)
+				append(&twin, Twin{text = text})
+			case .Echo:
+				for &m in twin do if !m.gone && !m.echoed {
+					m.echoed = true
+					line := fmt.tprintf("> %s\r\n", m.text)
+					pm_write(&p, line)
+					strings.write_string(&transcript, line)
+					break
 				}
-				busy, pending = true, ""
-			case .End:
-				pm_turn(.Idle)
-				busy = false
-			case .Output:
-				for i in 0 ..< 6 do pm_write(&p, fmt.tprintf("output %d\r\n", i))
-			case .Clear:
+			case .Noise:
+				for i in 0 ..< 3 {
+					line := fmt.tprintf("noise %d\r\n", i)
+					pm_write(&p, line)
+					strings.write_string(&transcript, line)
+				}
+			case .Clear, .Reprint:
 				pm_write(&p, "\x1b[H\x1b[2J\x1b[3J")
-				pm_box(&p, "")
-				pm_step(t, &p)
-				pm_step(t, &p, PROMPT_SETTLE + time.Millisecond)
-				clear(&twin)
-			case .Resize:
-				term_resize(p.tm, p.tm.cols == 50 ? 30 : 50, 10, 8, 16)
+				if op == .Reprint do pm_write(&p, strings.to_string(transcript))
+				else do strings.builder_reset(&transcript)
+				live := false
+				#reverse for m, i in twin do if !m.gone {
+					if op == .Clear || !m.echoed do ordered_remove(&twin, i)
+					else do live = true
+				}
+				if !live do clear(&twin)
+				p.now = time.tick_now()
+				d = PROMPT_STALE_MAX + time.Millisecond
+			case .Trim:
+				for i in 0 ..< 8 do pm_write(&p, fmt.tprintf("push %d\r\n", i)) // every row so far into the history
+				zero, keep := uint(0), uint(TERM_SCROLLBACK_MAX)
+				gh.terminal_set(p.tm.gt, .Scrollback_Max_Bytes, &zero)
+				gh.terminal_set(p.tm.gt, .Scrollback_Max_Bytes, &keep)
+				for &m in twin do m.gone = true
+				strings.builder_reset(&transcript)
 			}
 			hits[op] += 1
-			pm_step(t, &p, 10 * time.Millisecond)
-			got := make([dynamic]string, context.temp_allocator)
-			for m in p.tm.prompts.list do append(&got, m.text)
-			want := strings.join(twin[:], "|", context.temp_allocator)
-			have := strings.join(got[:], "|", context.temp_allocator)
-			if want != have {
-				testing.expectf(t, false, "%v: marks %q, the twin %q", seq[:], have, want)
+			pm_step(t, &p, d)
+			want := make([dynamic]string, context.temp_allocator)
+			for m in twin do append(&want, m.gone ? fmt.tprintf("%s(gone)", m.text) : m.text)
+			w := strings.join(want[:], "|", context.temp_allocator)
+			if w != pm_texts(&p) {
+				testing.expectf(t, false, "%v: marks %q, the twin %q", seq[:], pm_texts(&p), w)
 				break
 			}
 		}
+		anchored += p.tm.prompts.anchored
+		dropped += p.tm.prompts.dropped
+		for m in p.tm.prompts.list do if m.ref == nil do gone += 1
 		pm_end(&p)
 	}
 	for op in Op do testing.expectf(t, hits[op] > 0, "%v never ran", op)
-	testing.expectf(t, confirmed > 0, "no sequence confirmed a mark")
+	testing.expectf(t, anchored > 0 && dropped > 0 && gone > 0, "anchored %d, dropped %d, gone %d", anchored, dropped, gone)
 }
 
 // ⇧⌘↑/↓'s choice against its definition, over every ascending list of up to four tops in 0..5

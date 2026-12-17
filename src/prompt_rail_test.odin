@@ -79,11 +79,6 @@ pr_end :: proc(p: ^Pr) {
 	core.term_scrollback_max = core.TERM_SCROLLBACK_MAX
 }
 
-@(private = "file")
-pr_turn :: proc(turn: core.Claude_Turn) {
-	_, tab, _ := core.find_tab(PR_TAB)
-	if ct, is := &tab.kind.(core.Claude_Tab); is do ct.turn = turn
-}
 
 @(private = "file")
 pr_write :: proc(p: ^Pr, s: string) {core.term_vt_write(p.tm, transmute([]u8)s)}
@@ -93,8 +88,7 @@ pr_write :: proc(p: ^Pr, s: string) {core.term_vt_write(p.tm, transmute([]u8)s)}
 @(private = "file")
 pr_pump :: proc(t: ^testing.T, p: ^Pr, d: time.Duration = 0, loc := #caller_location) {
 	p.now = time.tick_add(p.now, d)
-	_, tab, _ := core.find_tab(PR_TAB)
-	core.prompt_marks_step(&p.tm.prompts, p.tm.gt, tab, p.now)
+	core.prompt_marks_step(&p.tm.prompts, p.tm.gt, p.tm.offset, p.now)
 	if why := core.prompt_marks_check(&p.tm.prompts, p.tm.gt); why != "" do testing.expectf(t, false, "prompt_marks_check: %s", why, loc = loc)
 	if p.tm.prompts.dirty {
 		p.tm.prompts.dirty = false
@@ -102,18 +96,15 @@ pr_pump :: proc(t: ^testing.T, p: ^Pr, d: time.Duration = 0, loc := #caller_loca
 	}
 }
 
-// A prompt, as a TUI shows it: typed, Return, the turn starts, its echo and some output.
+// A prompt, as a TUI shows it: the harness's hook, its echo (a pump finds it), some output.
 @(private = "file")
-pr_prompt :: proc(t: ^testing.T, p: ^Pr, out := 3) -> string {
+pr_prompt :: proc(t: ^testing.T, p: ^Pr, out := 3, echo := true) -> string {
 	p.n += 1
 	text := fmt.tprintf("prompt number %d please", p.n)
-	pr_turn(.Idle)
-	core.prompt_input(PR_TAB, p.tm, transmute([]u8)text)
-	core.prompt_input(PR_TAB, p.tm, transmute([]u8)string("\r"))
-	pr_turn(.Working)
-	pr_write(p, fmt.tprintf("> %s\r\n", text))
+	core.run_command(core.Claude_Turn_Report{tab_id = PR_TAB, state = "submitted", title = text}, {kind = .Panel, tab_id = PR_TAB, claude = true}) // its hook
+	pr_write(p, echo ? fmt.tprintf("> %s\r\n", text) : "> (an echo that does not match)\r\n")
+	pr_pump(t, p, 10 * time.Millisecond) // its echo found
 	for i in 0 ..< out do pr_write(p, fmt.tprintf("  answer %d.%d\r\n", p.n, i))
-	pr_pump(t, p, 10 * time.Millisecond)
 	return text
 }
 
@@ -215,11 +206,11 @@ prompt_view_agrees_with_core :: proc(t: ^testing.T) {
 		testing.expect(t, term_view_of(PR_TAB) != nil, "attach")
 		for step in 0 ..< 120 {
 			switch rand.int_max(10, gen) {
-			case 0, 1:
-				pr_prompt(t, &p, rand.int_max(6, gen))
+			case 0, 1: // sometimes no echo found: placed on the hook's row after PROMPT_SETTLE
+				pr_prompt(t, &p, rand.int_max(6, gen), echo = rand.int_max(4, gen) != 0)
 			case 2, 3, 4:
 				b := strings.builder_make(context.temp_allocator)
-				for i in 0 ..< 1 + rand.int_max(trims ? 400 : 30, gen) do fmt.sbprintf(&b, "\x1b[3%dmout %d %d\x1b[0m %s\r\n", i % 8, step, i, strings.repeat("w", rand.int_max(70, gen), context.temp_allocator))
+				for i in 0 ..< 1 + rand.int_max(trims ? 2000 : 30, gen) do fmt.sbprintf(&b, "\x1b[3%dmout %d %d\x1b[0m %s\r\n", i % 8, step, i, strings.repeat("w", rand.int_max(70, gen), context.temp_allocator))
 				s := strings.to_string(b)
 				for i := 0; i < len(s); {
 					n := min(1 + rand.int_max(300, gen), len(s) - i)
@@ -239,7 +230,7 @@ prompt_view_agrees_with_core :: proc(t: ^testing.T) {
 				if term_view_peek(PR_TAB) != nil do compared += pr_agree(t, &p, fmt.tprintf("seed %d step %d", seed, step))
 				for m in p.tm.prompts.list do if m.ref == nil do gone += 1
 			}
-			pr_pump(t, &p, 50 * time.Millisecond)
+			pr_pump(t, &p, rand.int_max(8, gen) == 0 ? core.PROMPT_SETTLE : 50 * time.Millisecond)
 		}
 		pr_pump(t, &p, core.PROMPT_SETTLE)
 		if term_view_peek(PR_TAB) == nil do term_view_of(PR_TAB)
@@ -302,6 +293,34 @@ prompt_rail_jump_order :: proc(t: ^testing.T) {
 	testing.expect(t, !term_jump_prompt(v, -1) && at_bottom(v), "off: the OSC 133 jump (none here)")
 }
 
+// Three prompts with 20 lines of answer each, the view laid out at dpi 1: the rail's middle line
+// (in the pad right of the 60-column grid) and its first dot's y.
+@(private = "file")
+pr_rail :: proc(t: ^testing.T, p: ^Pr) -> (v: ^Term_View, texts: [3]string, cx, y0, gap: f32) {
+	v = term_view_of(PR_TAB)
+	for &x in texts do x = strings.clone(pr_prompt(t, p, 20), context.temp_allocator)
+	pr_pump(t, p, core.PROMPT_SETTLE)
+	core.term_streams_flush()
+	v.x, v.y, v.w, v.h = 0, 0, 60 * 8 + 2 * TERM_PAD, 10 * 16 + 2 * TERM_PAD
+	cx = v.x + v.w - f32(TERM_PAD) / 2
+	gap = RAIL_GAP
+	y0 = v.y + v.h / 2 - gap
+	return
+}
+
+@(private = "file")
+pr_ev :: proc(kind: sapp.Event_Type, x, y: f32, button: sapp.Mousebutton = .LEFT, mods: u32 = 0) -> sapp.Event {
+	return {type = kind, mouse_x = x, mouse_y = y, mouse_button = button, modifiers = mods}
+}
+
+@(private = "file")
+pr_press :: proc(v: ^Term_View, x, y: f32, mods: u32 = 0) -> bool {
+	d, u := pr_ev(.MOUSE_DOWN, x, y, mods = mods), pr_ev(.MOUSE_UP, x, y, mods = mods)
+	a := prompt_rail_event(v, &d)
+	b := prompt_rail_event(v, &u)
+	return a && b
+}
+
 // The rail's pointer strip: a click on a dot jumps there; a press beside it, or with the setting
 // off anywhere, is the terminal's (toggle-off identity: the rail takes no event at all).
 @(test)
@@ -312,32 +331,17 @@ prompt_rail_pointer :: proc(t: ^testing.T) {
 	dpi := app.dpi
 	defer app.dpi = dpi
 	app.dpi = 1
-	v := term_view_of(PR_TAB)
-	texts: [3]string
-	for &x in texts do x = strings.clone(pr_prompt(t, &p, 20), context.temp_allocator)
-	pr_pump(t, &p, core.PROMPT_SETTLE)
-	core.term_streams_flush()
-	v.x, v.y, v.w, v.h = 0, 0, 60 * 8 + 2 * TERM_PAD, 10 * 16 + 2 * TERM_PAD
+	v, texts, cx, y0, gap := pr_rail(t, &p)
 	testing.expect(t, prompt_rail_shown(v), "shown: an agent tab with three prompts")
-	cx := v.x + v.w - RAIL_INSET
-	gap := f32(RAIL_GAP)
-	y0 := v.y + v.h / 2 - gap
-	ev :: proc(kind: sapp.Event_Type, x, y: f32) -> sapp.Event {return {type = kind, mouse_x = x, mouse_y = y, mouse_button = .LEFT}}
-	press_at :: proc(v: ^Term_View, x, y: f32) -> bool {
-		d, u := ev(.MOUSE_DOWN, x, y), ev(.MOUSE_UP, x, y)
-		a := prompt_rail_event(v, &d)
-		b := prompt_rail_event(v, &u)
-		return a && b
-	}
-	testing.expect(t, press_at(v, cx, y0), "a press on the first dot is the rail's")
+	testing.expect(t, pr_press(v, cx, y0), "a press on the first dot is the rail's")
 	sb: gh.Scrollbar
 	gh.terminal_get(v.gt, .Scrollbar, &sb)
 	testing.expectf(t, sb.offset == 0 && strings.has_prefix(core.gt_row_text(v.gt, 0), fmt.tprintf("> %s", texts[0])), "the click jumped to prompt 0 (on row 0: the top)")
-	testing.expect(t, !press_at(v, cx - RAIL_HIT, y0), "beside the strip: the terminal's")
-	testing.expect(t, !press_at(v, cx, y0 - 3 * gap), "above the dots: the terminal's")
-	mv := ev(.MOUSE_MOVE, cx, y0 + gap)
+	testing.expect(t, !pr_press(v, cx - RAIL_HIT, y0), "beside the strip: the terminal's")
+	testing.expect(t, !pr_press(v, cx, y0 - 3 * gap), "above the dots: the terminal's")
+	mv := pr_ev(.MOUSE_MOVE, cx, y0 + gap)
 	testing.expect(t, prompt_rail_event(v, &mv) && v.rail.hover == 1, "hover on the second dot")
-	wheel := ev(.MOUSE_SCROLL, cx, y0 + gap)
+	wheel := pr_ev(.MOUSE_SCROLL, cx, y0 + gap)
 	wheel.scroll_y = -1
 	testing.expect(t, prompt_rail_event(v, &wheel), "the wheel over the rail")
 	gh.terminal_get(v.gt, .Scrollbar, &sb)
@@ -347,9 +351,191 @@ prompt_rail_pointer :: proc(t: ^testing.T) {
 	taken := 0
 	for x := v.x; x < v.x + v.w; x += 2 do for y := v.y; y < v.y + v.h; y += 4 {
 		for kind in ([]sapp.Event_Type{.MOUSE_DOWN, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL}) {
-			e := ev(kind, x, y)
+			e := pr_ev(kind, x, y)
 			if prompt_rail_event(v, &e) do taken += 1
 		}
 	}
 	testing.expect_value(t, taken, 0)
+}
+
+// The strip never covers a cell: a press anywhere on the grid (its last column too) is the
+// terminal's. On a dot it is the rail's, unless the program tracks the mouse or a modifier is
+// held (⇧-click extends a selection, ⌘-click opens a link, ⌥ and ⌃ are the program's).
+@(test)
+prompt_rail_yields_to_terminal :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	dpi := app.dpi
+	defer app.dpi = dpi
+	app.dpi = 1
+	v, _, cx, y0, _ := pr_rail(t, &p)
+	grid_right := v.x + term_pad() + 60 * font.cell_w
+	taken := 0
+	for x := v.x; x < grid_right; x += 1 do for y := v.y; y < v.y + v.h; y += 2 do if pr_press(v, x, y) do taken += 1
+	testing.expectf(t, taken == 0, "presses on the grid the rail took: %d", taken)
+	testing.expect(t, pr_press(v, cx, y0), "on a dot: the rail's")
+	for mod in ([]u32{sapp.MODIFIER_SHIFT, sapp.MODIFIER_SUPER, sapp.MODIFIER_ALT, sapp.MODIFIER_CTRL}) {
+		testing.expectf(t, !pr_press(v, cx, y0, mod), "modifier %x held: the terminal's", mod)
+		w := pr_ev(.MOUSE_SCROLL, cx, y0, mods = mod)
+		w.scroll_y = 1
+		testing.expectf(t, !prompt_rail_event(v, &w), "modifier %x: the wheel is the terminal's", mod)
+	}
+	pr_write(&p, "\x1b[?1000h") // the program tracks the mouse
+	core.term_streams_flush()
+	testing.expect(t, app_tracks_mouse(v), "tracking")
+	testing.expect(t, !pr_press(v, cx, y0), "tracking: the press is the program's")
+	w := pr_ev(.MOUSE_SCROLL, cx, y0)
+	w.scroll_y = 1
+	testing.expect(t, !prompt_rail_event(v, &w), "tracking: the wheel is the program's")
+	mv := pr_ev(.MOUSE_MOVE, cx, y0)
+	testing.expect(t, !prompt_rail_event(v, &mv) && v.rail.hover == -1, "tracking: motion is the program's")
+}
+
+// A press on a dot whose release never comes to the rail (the window lost focus, a menu or the
+// palette opened) leaves no press behind: the terminal's next release is its own. Only the left
+// button's release is the rail's.
+@(test)
+prompt_rail_press_released :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	dpi := app.dpi
+	defer app.dpi = dpi
+	app.dpi = 1
+	v, _, cx, y0, _ := pr_rail(t, &p)
+	cell_x, cell_y := v.x + term_pad() + 4, v.y + term_pad() + 4
+	d := pr_ev(.MOUSE_DOWN, cx, y0)
+	testing.expect(t, prompt_rail_event(v, &d) && v.rail.press == 0, "pressed on a dot")
+	prompt_rails_reset() // UNFOCUSED, MOUSE_LEAVE (main.odin)
+	u := pr_ev(.MOUSE_UP, cell_x, cell_y)
+	testing.expect(t, !prompt_rail_event(v, &u), "after losing focus the next release is the terminal's")
+	d = pr_ev(.MOUSE_DOWN, cx, y0)
+	prompt_rail_event(v, &d)
+	ed_outline.open = true // something covers the panes
+	mv := pr_ev(.MOUSE_MOVE, cell_x, cell_y)
+	testing.expect(t, !prompt_rail_event(v, &mv) && v.rail.press == -1, "an overlay: the press is let go")
+	ed_outline.open = false
+	u = pr_ev(.MOUSE_UP, cell_x, cell_y)
+	testing.expect(t, !prompt_rail_event(v, &u), "and the release is the terminal's")
+	d = pr_ev(.MOUSE_DOWN, cx, y0)
+	prompt_rail_event(v, &d)
+	r := pr_ev(.MOUSE_UP, cx, y0, button = .RIGHT)
+	testing.expect(t, !prompt_rail_event(v, &r) && v.rail.press == 0, "a right release is not the press's")
+	u = pr_ev(.MOUSE_UP, cx, y0)
+	testing.expect(t, prompt_rail_event(v, &u) && v.rail.press == -1, "the left one is")
+}
+
+// An idle window draws nothing for the rail. The pointer rests near the edge after one move: the
+// rail asks for exactly one frame (when its awake time ends, for the fade back) over 5 s of 60 Hz
+// frames, under Reduce motion too (no fade frames there). The resource counter: frames asked for.
+@(test)
+prompt_rail_idle_asks_no_frames :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	dpi, rm := app.dpi, state.settings.reduce_motion
+	defer {app.dpi = dpi; state.settings.reduce_motion = rm}
+	app.dpi = 1
+	state.settings.reduce_motion = true
+	v, _, _, _, _ := pr_rail(t, &p)
+	pointer := app.pointer
+	defer app.pointer = pointer
+	mv := pr_ev(.MOUSE_MOVE, v.x + v.w - 30, v.y + 10) // near the edge, on no dot
+	app.pointer = {mv.mouse_x, mv.mouse_y}
+	prompt_rail_event(v, &mv)
+	testing.expect(t, v.rail.sleep != {}, "the move woke it")
+	now := time.tick_now()
+	asked, awake_frames := 0, 0
+	for _ in 0 ..< 300 {
+		now = time.tick_add(now, 16 * time.Millisecond)
+		ui_frame_requests_reset()
+		due := prompt_rails_tick(now)
+		alpha := prompt_rail_update(v, now) // what a draw reads, the pointer still near the edge
+		if alpha > RAIL_REST_ALPHA do awake_frames += 1
+		if due || ui_wants_frame() do asked += 1
+	}
+	testing.expectf(t, asked == 1, "frames asked for over 5 s at rest: %d (one: the fade back)", asked)
+	testing.expectf(t, awake_frames > 0 && awake_frames < 300, "awake for a while (%d frames), then at rest", awake_frames)
+}
+
+// A reattach's list comes while the snapshot's history is still decoding: applying it decodes
+// nothing more (no freeze on a tab switch); the mark in what is decoded is placed at once, the one
+// above it waits and lands on its row when the decoder ends.
+@(test)
+prompt_view_waits_for_history :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	v := term_view_of(PR_TAB)
+	pr_prompt(t, &p, 2)
+	for i in 0 ..< 20000 do pr_write(&p, fmt.tprintf("filler line %d of the long answer\r\n", i))
+	pr_prompt(t, &p, 2)
+	pr_pump(t, &p, core.PROMPT_SETTLE)
+	testing.expect(t, pr_agree(t, &p, "attached") == 2, "both placed")
+	term_view_detach(v)
+	v = term_view_of(PR_TAB) // a snapshot, then the list
+	testing.expect(t, v.rail.applied == 1, "the list came with the snapshot")
+	testing.expect(t, v.dec != nil, "applying it did not decode the whole history")
+	waiting := 0
+	for m in v.prompts do if m.wait > 0 do waiting += 1
+	testing.expectf(t, len(v.prompts) == 2 && waiting == 1 && v.prompts[1].ref != nil, "the newer placed, the older waits (%d waiting)", waiting)
+	term_view_history_finish(v) // the decoder's steps (term_views_tick, a page a frame)
+	testing.expect(t, pr_agree(t, &p, "decoded") == 2, "both on their rows once decoded")
+}
+
+// The hover card does not show over what covers the panes (a menu, the palette, Settings, a
+// dialog), as the rail's events do not reach it then.
+@(test)
+prompt_rail_card_hidden_over_overlay :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	dpi := app.dpi
+	defer app.dpi = dpi
+	app.dpi = 1
+	v, _, cx, y0, gap := pr_rail(t, &p)
+	mv := pr_ev(.MOUSE_MOVE, cx, y0 + gap)
+	prompt_rail_event(v, &mv)
+	views := []^Term_View{v}
+	testing.expect(t, prompt_rail_card_view(views) == v, "hovered: its card")
+	ed_outline.open = true
+	testing.expect(t, prompt_rail_card_view(views) == nil, "covered: no card")
+	ed_outline.open = false
+}
+
+// The wheel over the rail: one prompt per wheel notch (however far each says it went), one per
+// trackpad gesture (its momentum coasts on nothing), and a sideways scroll is the terminal's.
+@(test)
+prompt_rail_wheel_steps :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p := pr_begin(60, 10)
+	defer pr_end(&p)
+	dpi := app.dpi
+	defer app.dpi = dpi
+	app.dpi = 1
+	v, _, cx, y0, _ := pr_rail(t, &p)
+	e := pr_ev(.MOUSE_SCROLL, cx, y0)
+	// a trackpad gesture up: began, 20 changes, ended, 30 momentum events
+	j0 := v.rail.jumps
+	g := Native_Scroll_Info{valid = true, precise = true, delta_y = 4, phase = NATIVE_SCROLL_PHASE_BEGAN}
+	testing.expect(t, prompt_rail_scroll(v, &e, g), "the gesture is the rail's")
+	g.phase = NATIVE_SCROLL_PHASE_CHANGED
+	for _ in 0 ..< 20 do prompt_rail_scroll(v, &e, g)
+	g.phase = NATIVE_SCROLL_PHASE_ENDED
+	prompt_rail_scroll(v, &e, g)
+	g.phase = NATIVE_SCROLL_PHASE_NONE
+	g.momentum_phase = NATIVE_SCROLL_PHASE_CHANGED
+	for _ in 0 ..< 30 do testing.expect(t, prompt_rail_scroll(v, &e, g), "momentum: taken, no step")
+	testing.expectf(t, v.rail.jumps - j0 == 1, "one gesture, one prompt: %d", v.rail.jumps - j0)
+	// a wheel: one prompt per notch, even a fast one
+	j0 = v.rail.jumps
+	e.scroll_y = 3
+	testing.expect(t, prompt_rail_scroll(v, &e, {}), "a notch up")
+	testing.expectf(t, v.rail.jumps - j0 == 1, "a fast notch is one prompt: %d", v.rail.jumps - j0)
+	// sideways: the terminal's
+	side := pr_ev(.MOUSE_SCROLL, cx, y0)
+	side.scroll_x = 3
+	testing.expect(t, !prompt_rail_scroll(v, &side, {}), "a sideways wheel")
+	testing.expect(t, !prompt_rail_scroll(v, &side, {valid = true, precise = true, delta_x = 6, phase = NATIVE_SCROLL_PHASE_CHANGED}), "a sideways swipe")
 }

@@ -250,10 +250,7 @@ term_stream_frame :: proc(f: cw.Frame) {
 				peer_pi_on_ui_input(os_, Caller{kind = .UI})
 			}
 		}
-		if t.running && pty_open(&t.pty) {
-			prompt_input(s.tab_id, t, f.payload) // a Return in an agent tab: a prompt mark (prompt_marks.odin)
-			pty_write(&t.pty, f.payload)
-		}
+		if t.running && pty_open(&t.pty) do pty_write(&t.pty, f.payload)
 	case .Credit:
 		if len(f.payload) >= 4 {
 			n, _ := endian.get_u32(f.payload[:4], .Little)

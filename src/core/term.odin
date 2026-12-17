@@ -228,6 +228,7 @@ term_feed_replayed :: proc(t: ^Term, bytes: []u8) {
 term_vt_write :: proc(t: ^Term, bytes: []u8) {
 	if len(bytes) == 0 do return
 	gh.terminal_vt_write(t.gt, raw_data(bytes), len(bytes))
+	prompt_bytes(&t.prompts, bytes) // a clear: the prompt marks wait for the redraw (prompt_marks.odin)
 	t.offset += u64(len(bytes))
 	t.cont_fed += len(bytes)
 	if t.cont_fed >= CONT_TRIM_EVERY && term_continuation_trim(t.gt) do t.cont_fed = 0
@@ -513,7 +514,6 @@ mode_on :: proc(t: ^Term, n: u16) -> bool {
 
 term_paste :: proc(t: ^Term, text: string, submit := false) {
 	if !t.running || len(text) == 0 do return
-	prompt_typed(&t.prompts, transmute([]u8)strings.concatenate({"\x1b[200~", text, "\x1b[201~"}, context.temp_allocator)) // a prompt's text, so far
 	if out := term_paste_bytes(t, text, submit); len(out) > 0 {
 		pty_write(&t.pty, out)
 		term_scroll_to_bottom(t)

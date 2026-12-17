@@ -409,10 +409,7 @@ claude_tick :: proc() {
 					if (v.source == .Osc7501 && (v.state == .Working || v.state == .Blocked)) || ct.turn == .Waiting do enter = false
 				case .Claude, .Pi, .Agy: // its Enter goes (an Antigravity tab never has one: agy.odin)
 				}
-				if t := term_of(tab.id); enter && t != nil && t.running {
-					prompt_submit(&tab, t, "", held = true) // the held text it pasted: a prompt mark (prompt_marks.odin)
-					pty_write(&t.pty, transmute([]u8)string("\r"))
-				}
+				if t := term_of(tab.id); enter && t != nil && t.running do pty_write(&t.pty, transmute([]u8)string("\r"))
 				window_state_changed()
 				continue
 			}
@@ -1283,13 +1280,15 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			rt.enter_due = {} // a submission since a paste: its Enter is not due any more
 			claude_rt[tab.id] = rt
 			claude_work_submitted(tab) // finished subagents leave its panel
+			now := time.now()
 			emit_event(Prompt_Submitted_Event{
 				session_id = ts.id,
 				tab_id     = tab.id,
 				harness    = harness_word(ct.harness),
 				title      = prompt_preview(c.title),
-				ts         = time.now(),
+				ts         = now,
 			})
+			prompt_marks_submitted(tab.id, c.title, now) // its prompt rail mark (prompt_marks.odin)
 			recall_data := agent_memory_enabled() && state.settings.prompt_recall_enabled ? `{"recall_available":true}` : ""
 			if r, _ := claude_record(ct.session_id); r != nil {
 				r.used = time.now()._nsec / 1e9 // its row's "last active"

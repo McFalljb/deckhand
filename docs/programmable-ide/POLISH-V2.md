@@ -225,4 +225,4 @@ Follow-ups:
 - Tooling: the hidden live preview may not redraw after a Lua save or resize (relaunch per shot);
   capture checks for the IDE outline (`details/symbol:1`) and the phone Tools screen are stale at v0.26.1.
 - A JSON Schema of the UI API generated from `ui/api.lua`'s sources (user question).
-- Replace `docs/DESIGN-STANDARD.md` with this standard once the user accepts the look.
+- Replace `docs/programmable-ide/DESIGN-STANDARD.md` with this standard once the user accepts the look.

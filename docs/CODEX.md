@@ -443,7 +443,7 @@ Claude's accounts code with harness `.Codex` (`src/core/claude_accounts.odin`; d
   name. Another machine's project or session: one row (its own accounts there).
 - **Found sessions** (§2b): each account's `sessions/` is scanned (the caps per home); a row
   resumes under the home it was found in.
-- **Settings** (Harnesses › Codex): open an account's menu for **Rename**, **Use for new tabs**
+- **Settings** (Harnesses › Codex): open an account's menu for **Rename**, **Set as default**
   or **Remove…** (when available).
   `rename_claude_account`, `remove_claude_account`, `set_claude_account_default` take
   `"harness":"codex"`; all `user` only, as Claude's. Saved as `codex_accounts`,

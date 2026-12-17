@@ -1721,8 +1721,8 @@ secret.
 - Each row shows the method, last model count when available, and sign-in evidence. **Rename**
   changes the display name, not the provider ID. **Set as default** also picks the account used
   by pi’s `/antigravity` commands when you name none. **Find accounts again** looks for profiles.
-- **Sign in…** (in the account's **…** menu) shows `/antigravity login <name>`. **Copy** (`agy_login_copy`) copies just that
-  command on the Mac. Run it in a pi tab. The account appears in `/model` after a restart or `/reload`.
+- **Sign in…** (in the account's **…** menu) shows `/antigravity login <name>`. **Copy**
+  (`agy_login_copy`) copies just that command on the Mac. Run it in a pi tab. The account appears in `/model` after a restart or `/reload`.
 - **The keychain.** agy signs a Google account in to one entry in the macOS keychain that every
   profile shares, unless it is told to keep the sign-in in the profile. One account uses the
   keychain: the default account (unless another one already does), as plain `agy` on this Mac
@@ -2724,9 +2724,10 @@ Finished, Errors, Jobs), **Badge the Dock icon** and **Atlas's notifications**
 ### Harnesses
 
 In **Settings → Harnesses**, compare pi, Claude Code, Codex, Antigravity and Copilot.
-The list on the left shows each harness's installation, update and sign-in status; choose one
-to see its details beside the list: accounts, defaults for new tabs, instructions, tools and
-install. Its projects' own choices follow under the list. The sidebar counts updates. **Listed
+The list on the left shows each harness's installation, update and sign-in status, and on the
+Harnesses page its accounts, model, instructions mode, tools and plan; choose one to see its
+details beside the list: accounts, defaults for new tabs, instructions, tools and install. Its
+projects' own choices follow under the card. The sidebar counts updates. **Listed
 first in New session** is the last harness you used, not a global setting. On a phone, the list
 and the details are separate pages; tap **‹ Harnesses** to go back.
 
@@ -2737,8 +2738,8 @@ and the details are separate pages; tap **‹ Harnesses** to go back.
   see the Antigravity steps.
   Starting a tab requires an installed harness and a local session (not Files only) or a
   selected local project when no session is open.
-  The **Default** badge marks the global choice for new tabs, even if another account is named
-  Default. Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**,
+  **Used for new tabs** marks the global choice, even if another account is named Default.
+  Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**,
   **Set as default**, **Start a tab with this account**, **Reveal in Finder** or **Remove…**. Save or
   press Enter to rename; leave the field blank to reset the name. A refusal keeps your edit.
   Cancel or Esc discards the edit. Removal asks first and leaves the folder in place. Projects

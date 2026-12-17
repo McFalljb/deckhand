@@ -23,7 +23,7 @@ return ui.component{
 			ui.focus_group{key = "body", nav = "vertical", gap = 8,
 				ui.field{key = "query", label = "Search file contents", icon = "search", value = st.query, min_h = 32, bg = "bg_field", border = "line_strong",
 					placeholder = "Search file contents · case sensitive", on_change = ui.intent("search"), on_submit = first},
-				#rows > 0 and ui.text{key = "count", count, role = "status", live = "polite", weight = "semibold"} or false,
+				#rows > 0 and ui.text{key = "count", count, role = "status", live = "polite", size = "caption", fg = "text_secondary", tabular = true} or false,
 				#rows > 0 and ui.scroll{key = "results", max_h = 340, role = "list", label = "Matches", table.unpack(rows)}
 					or st.query ~= "" and k.feedback{key = "empty", label = "No matching lines", detail = "Check spelling and capitalization.",
 						action = k.button{key = "clear", label = "Clear search", on_press = ui.intent("search", {value = ""})}} or false}}

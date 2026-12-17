@@ -1019,7 +1019,8 @@ launch_flows :: proc(t: ^testing.T) {
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_session","session_project":2}`)
 		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:agy") && !w15_has(&h, p, "deckhand.picker", "project:2"))
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "harness:codex")
-		w15_fire(t, &h, p, "press", "", "deckhand.picker", "account:2")
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "accounts", "trigger")
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "accounts", "option:2")
 		for pair in ([][2]string{{"project:1", "Studio"}, {"project:1", "/code/Harbor"}, {"project:3", "Builder"}, {"project:3", "/work/Harbor"}}) {
 			testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.picker", pair[0])), pair[1]), pair[1])
 		}
@@ -1028,22 +1029,23 @@ launch_flows :: proc(t: ^testing.T) {
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[start].sem.label), "Start Codex in Harbor · Studio")
 		// The launch decision follows its inputs, including the last account and flags.
 		prior: u32
-		for k in ([]string{"project:1", "harness:codex", "account:2", "flags", "cancel", "start"}) {
+		for k in ([]string{"project:1", "harness:codex", "accounts", "flags", "cancel", "start"}) {
 			i := w15_path(tr, "deckhand.picker", k)
 			testing.expectf(t, i > prior, "%s follows the prior launch choice", k)
 			prior = i
 		}
 		if platform == "macos" {
-			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "preset:review")
+			w15_fire(t, &h, p, "press", "", "deckhand.picker", "presets", "trigger")
+			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "presets", "option:1")
 			testing.expect_value(t, len(e), 0)
 			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "apply_setup")
 			testing.expect(t, len(e) == 1 && w15_effect(e, `"action":"setup_template_apply"`, `"template_id":"review"`, `"project_id":1`))
-		} else do testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "deckhand.picker", "preset:review")].flags)
+		} else do testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "deckhand.picker", "presets", "trigger")].flags)
 		w15_fire(t, &h, p, "change", `{"value":"timeout"}`, "deckhand.picker", "filter")
 		e = w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
 		testing.expect(t, w15_effect(e, `"action":"new_claude_session"`, `"project_id":1`, `"account":"work"`) && !w15_effect(e, `"action":"setup_template_apply"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
-		testing.expect(t, !w15_has(&h, p, "flags_toggle") && !w15_has(&h, p, "preset:review"))
+		testing.expect(t, !w15_has(&h, p, "flags_toggle") && !w15_has(&h, p, "presets"))
 		e = w15_fire(t, &h, p, "press", "", "chat_launch", "start")
 		testing.expect(t, w15_effect(e, `"project_id":2`) && !w15_effect(e, `"args":[`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)

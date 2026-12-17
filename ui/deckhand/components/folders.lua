@@ -39,8 +39,8 @@ return ui.component{
 		return ui.column{key = "folders", w = "100%", gap = 1,
 			k.button{key = "folders_fold", intent = "quiet", justify = "start", dense = true, pad = {0, 8}, w = "100%",
 				icon = st.folded and "chevron_right" or "chevron_down", label = "Folders", hide_label = true, tone = "muted", on_press = ui.intent("fold"),
-				ui.text{key = "label", "Folders", w = "grow", tone = "secondary"},
-				ui.text{key = "count", tostring(#p.recent), tone = "secondary"}},
+				ui.text{key = "label", "Folders", w = "grow", size = "caption", fg = "text_secondary"},
+				ui.text{key = "count", tostring(#p.recent), size = "caption", fg = "text_secondary", tabular = true}},
 			table.unpack(rows)}
 	end,
 	intents = {

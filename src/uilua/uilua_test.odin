@@ -1552,6 +1552,6 @@ inline_dismiss_trust :: proc(t: ^testing.T) {
 	waveb_fire(t, &h, p, "section:harnesses")
 	waveb_fire(t, &h, p, "sub:pi")
 	testing.expect(t, waveb_find(tr, "override") != 0 && .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags)
-	waveb_fire(t, &h, p, "deckhand.settings", "toggle")
-	testing.expect(t, len(h.effects) == 0 && waveb_find(tr, "overview") > 0)
+	// A harness is not a subpage of Harnesses: Esc closes Settings.
+	waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`)
 }

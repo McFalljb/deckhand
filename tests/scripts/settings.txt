@@ -48,16 +48,33 @@ shot settings/overview-dark
 clicknode head/library
 eventually
 assert_drawn Where it applies
-# ---- a section from the rail: Harnesses, its summary of the agents and pi's extension switches
+# ---- a section from the rail: Harnesses is one page. It opens on the harness New session lists
+# first (pi), beside the list; choosing another entry changes the details in place, with no
+# subpage to back out of, and the choice stays while Settings is open.
 clicknode rail/section:harnesses
 eventually
+assert_node header/breadcrumb Settings / Harnesses / pi
+assert_no_node header/back
 assert_node control:pi_status/name pi
+assert_node setting:pi_ext_notes/head/title/label Session-note reminder
+clicknode sub:claude
+eventually
+assert_node header/breadcrumb Settings / Harnesses / Claude Code
 assert_node control:claude_status/name Claude Code
 assert_no_node setting:pi_ext_notes
+assert_no_node header/back
+clicknode rail/section:atlas
+eventually
+clicknode rail/section:harnesses
+eventually
+assert_node header/breadcrumb Settings / Harnesses / Claude Code
+clicknode sub:overlays
+eventually
+assert_node header/breadcrumb Settings / Harnesses / Install rules
+assert_node sub:pi/copy/name pi
 clicknode sub:pi
 eventually
 assert_node header/breadcrumb Settings / Harnesses / pi
-assert_node header/back ‹ Harnesses
 assert_node setting:pi_ext_notes/head/title/label Session-note reminder
 assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json

@@ -385,7 +385,8 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		testing.expectf(t, uiir.uiir_check(tr) == "", "%s: %s", sid, uiir.uiir_check(tr))
 		tab := tr.nodes[find_in(tr, "rail", fmt.tprintf("section:%s", sid))]
 		testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
-		for id, n in placed(tr) do seen[id] += n
+		// Harnesses opens on one of its entries (pi) beside the list; the entries count below.
+		if sid != "harnesses" do for id, n in placed(tr) do seen[id] += n
 		switch sid {
 		case "instructions", "tools":
 			testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
@@ -406,7 +407,9 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 			switch id {
 			case "agent_access", "edit_ui", "templates", "policies", "overlays": testing.expectf(t, first_key(tr, id) != 0, "%s places its component", id)
 			}
-			press(t, &h, D, first_key(tr, "back"), "back to section")
+			// Harnesses entries change the details in place; there is no subpage to back out of.
+			if sid == "harnesses" do testing.expectf(t, first_key(tr, "back") == 0, "%s has no back button", id)
+			else do press(t, &h, D, first_key(tr, "back"), "back to section")
 		}
 	}
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])

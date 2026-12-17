@@ -2522,8 +2522,8 @@ does run the repository's configured clean filters (for example git-lfs) on chan
 
 **⌘,** opens Settings as a dialog over the window. So do Deckhand › Settings… in the menu bar,
 **Settings** on The Bridge and the palette's **Settings…**; **Keyboard shortcuts** (⌘/) opens it
-at its **Keyboard & Menus** section. Esc closes the innermost thing first: the search, then the
-section, then Settings itself, and the keyboard goes back to the pane it came from. Only you, at
+at its **Keyboard & Menus** section. Esc closes the innermost thing first: the search, then a
+subpage such as **Keyboard & Menus**, then Settings itself, and the keyboard goes back to the pane it came from. Only you, at
 this window, open it: not Atlas or another agent, not a script, not another machine. The header
 names the page (for example **Settings / Harnesses / Claude Code**) and says where its settings
 apply: on this Mac, or to all projects, with the current project's own choices shown where a page
@@ -2723,13 +2723,15 @@ Finished, Errors, Jobs), **Badge the Dock icon** and **Atlas's notifications**
 
 ### Harnesses
 
-In **Settings → Harnesses**, compare pi, Claude Code, Codex, Antigravity and Copilot.
-The list on the left shows each harness's installation, update and sign-in status, and on the
-Harnesses page its accounts, model, instructions mode, tools and plan; choose one to see its
-details beside the list: accounts, defaults for new tabs, instructions, tools and install. Its
-projects' own choices follow under the card. The sidebar counts updates. **Listed
-first in New session** is the last harness you used, not a global setting. On a phone, the list
-and the details are separate pages; tap **‹ Harnesses** to go back.
+**Settings → Harnesses** is one page: a list of pi, Claude Code, Codex, Antigravity and Copilot
+on the left, with each one's installation status and a mark when an update or a sign-in needs you,
+and the chosen harness's details beside it: accounts, defaults for new tabs, instructions, tools
+and install. Choosing another harness changes the details in place. Its projects' own choices
+follow under the card. Below the harnesses, **Setup templates** and **Install rules** open the same
+way. Harnesses opens on the harness **Listed first in New session** (the last harness you used, not
+a global setting; the line above the list names it), and keeps your choice while Settings is open.
+**Setup checklist…** sits beside that line. The sidebar counts updates. On a phone, the list and
+the details are separate pages; tap **‹ Harnesses** to go back.
 
 - **Accounts.** pi uses `/login` in a pi tab; Copilot signs in inside its own tab. For the
   other three, **Add account → Choose a folder…** opens the Mac picker. **Type a folder path…**
@@ -2766,7 +2768,7 @@ and the details are separate pages; tap **‹ Harnesses** to go back.
   **Use default for now**. On the Mac, the launch dialog retries the same start, including
   the checkout and launch options. The bell starts a fresh session in that project instead.
   Neither changes the saved settings. **Reset project harness settings** on the Mac clears
-  harness choices for **all projects**. Undo that reset on the Harnesses overview.
+  harness choices for **all projects**. Undo that reset above the Harnesses list.
 - **Instructions.** **Nothing extra**, **Add to shared** and **Replace shared** change the
   harness addition (`instructions_set`), not project files. Edit or create the file in place.
   Expand **What … receives** to see the order, or **Open Instructions** for the full stack.

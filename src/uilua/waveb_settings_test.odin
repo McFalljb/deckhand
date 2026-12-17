@@ -114,16 +114,16 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "item:pi-subagents/detail")].text), "Needs pi first")
 			waveb_fire(t, &h, p, "copy:pi", "press", "", `"action":"setup_copy"`, `"item":"pi"`)
 			waveb_fire(t, &h, p, "refresh", "press", "", `"action":"setup_refresh"`)
-			waveb_fire(t, &h, p, "header/back")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "header/back") // beside the rail, entries switch in place
 			waveb_fire(t, &h, p, "sub:agy")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "item:agy/detail")].text), "Failed: invalid signature")
 			waveb_fire(t, &h, p, "control:agy_status/install", "press", "", `"action":"install_agy"`)
-			waveb_fire(t, &h, p, "header/back")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "header/back")
 			waveb_fire(t, &h, p, "harness-summary/checklist", "press", "", `"action":"setup_sheet"`, `"open":true`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"setup":{"agents":[{"id":"agy","harness":"agy","kind":"harness","state":"missing","detail":"Installing agy: checking"}]}}`))
 			host_update(&h)
-			testing.expect(t, waveb_find(tr, "agy/install") == 0, "never infer an offer from missing alone")
+			testing.expect(t, waveb_find(tr, "agy/install") == 0 && waveb_find(tr, "control:agy_status/install") == 0, "never infer an offer from missing alone")
 		} else {
 			testing.expect_value(t, waveb_find(tr, "control:agy_status/install"), 0)
 			{
@@ -286,7 +286,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			section(t, &h, p, "harnesses")
 			page :: proc(t: ^testing.T, h: ^Host, p: u8, id: string) {
-				if waveb_find(&h.profiles[p].tree, "overview") == 0 do waveb_fire(t, h, p, "header/back")
+				// a phone backs out to the list; beside the rail the list is always there
+				if p == PROFILE_COMPACT && waveb_find(&h.profiles[p].tree, "overview") == 0 do waveb_fire(t, h, p, "header/back")
 				waveb_fire(t, h, p, fmt.tprintf("sub:%s", id))
 			}
 			page(t, &h, p, "agy")

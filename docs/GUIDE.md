@@ -3752,8 +3752,8 @@ same column into the job's form, the cursor in **Name**, with **Save** and **Can
 back. **New job** uses the same space. The form holds the window while it is open, as a sheet
 does: **⌘S** saves it and **Esc** cancels it, and a click anywhere outside it (another job, **Back**,
 the sidebar) closes a form you haven't changed, or asks before discarding your changes (**Keep
-editing** returns to the form; nothing else happens until you choose). Deckhand asks before
-quitting while it has unsaved changes. Editing loads
+editing** returns to the form; nothing else happens until you choose). While it has unsaved
+changes Deckhand refuses to quit and tells you to save or discard them first. Editing loads
 the complete saved definition, never the shortened list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its

@@ -3175,8 +3175,9 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 }
 
 // All jobs' editor is a modal drawn in place of the details pane, with no scrim: the jobs list and
-// the Bridge beside it look live. A press there must reach the form (a clean one closes, a dirty
-// one asks to discard), never vanish: a press that did nothing read as a frozen window.
+// the Bridge beside it look live. A press there, with any button, must reach the form (a clean one
+// closes, a dirty one asks to discard), never vanish: a press that did nothing read as a frozen
+// window.
 @(test)
 job_form_inline_outside_press :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
@@ -3200,30 +3201,38 @@ job_form_inline_outside_press :: proc(t: ^testing.T) {
 		return proof_find(ui_bridge_tree(b), "form") != 0 && b.tree_state.top_modal != 0
 	}
 	// the jobs list's centre: outside the form, inside the window
-	outside := proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) {
+	outside := proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State, button: int) {
 		list, shown := proof_box(b, proof_id(ui_bridge_tree(b), "jobs", proof_find(ui_bridge_tree(b), "all_jobs")))
 		testing.expect(t, shown, "the jobs list is laid out beside the form")
 		form, _ := proof_box(b, b.tree_state.top_modal)
 		x, y := list.x + list.z / 2, list.y + list.w / 2
 		testing.expectf(t, x < form.x, "the press %v,%v is outside the form %v", x, y, form)
-		ui_bridge_pointer(b, .Down, x, y)
-		ui_bridge_pointer(b, .Up, x, y)
+		ui_bridge_pointer(b, .Down, x, y, button)
+		ui_bridge_pointer(b, .Up, x, y, button)
 		ui_bridge_sync_views(b, s)
 		proof_frame(t, b, "outside")
 		proof_frame(t, b, "outside")
 	}
-	if !testing.expect(t, open(t, &b, &s), "New job opens the in-place form") do return
-	outside(t, &b, &s)
-	testing.expect(t, proof_find(ui_bridge_tree(&b), "form") == 0 && b.tree_state.top_modal == 0, "a press outside closes a clean form")
-	if !testing.expect(t, open(t, &b, &s), "New job opens again") do return
-	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
-	proof_click(&b, field)
-	for ch in "Check" do testing.expect(t, proof_ev(.CHAR, ch = ch))
-	proof_frame(t, &b, "edited")
-	outside(t, &b, &s)
-	tree := ui_bridge_tree(&b)
-	testing.expect(t, proof_find(tree, "form") != 0, "a dirty form stays open")
-	testing.expect(t, proof_find(tree, "discard", proof_find(tree, "confirm")) != 0, "and asks to discard the changes")
+	for button in 0 ..= 2 { // left, right, middle
+		if !testing.expectf(t, open(t, &b, &s), "button %d: New job opens the in-place form", button) do return
+		outside(t, &b, &s, button)
+		testing.expectf(t, proof_find(ui_bridge_tree(&b), "form") == 0 && b.tree_state.top_modal == 0, "button %d: a press outside closes a clean form", button)
+		if !testing.expectf(t, open(t, &b, &s), "button %d: New job opens again", button) do return
+		field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
+		proof_click(&b, field)
+		for ch in "Check" do testing.expect(t, proof_ev(.CHAR, ch = ch))
+		proof_frame(t, &b, "edited")
+		outside(t, &b, &s, button)
+		tree := ui_bridge_tree(&b)
+		discard := proof_id(tree, "discard", proof_find(tree, "confirm"))
+		testing.expectf(t, proof_find(tree, "form") != 0, "button %d: a dirty form stays open", button)
+		if !testing.expectf(t, discard != 0, "button %d: and asks to discard the changes", button) do return
+		proof_click(&b, discard)
+		ui_bridge_sync_views(&b, &s)
+		proof_frame(t, &b, "discarded")
+		proof_frame(t, &b, "discarded")
+		testing.expectf(t, proof_find(ui_bridge_tree(&b), "form") == 0, "button %d: Discard closes it", button)
+	}
 }
 
 // ---- All jobs' form in place: every short sequence of what the user can do around it ----
@@ -3266,8 +3275,9 @@ seq_ctx: struct {
 	fail:           bool, // the next Job_Save fails
 }
 
-// The bridge's runner: Job_Save writes the note text (job_sheet_result has already refused a stale
-// one), a failing one says why; set_left_tab moves the page and set_focus runs in the core; the rest
+// The bridge's runner: Job_Save writes the note text, a stand-in for core.job_note_save (which needs
+// the scheduler's jobs); job_sheet_result has already refused a stale note
+// (job_form_stale_note_refuses_save), and a failing save says why; set_left_tab moves the page and set_focus runs in the core; the rest
 // as proof_run.
 @(private = "file")
 seq_run :: proc(cmd: core.Command) -> core.Result {
@@ -3651,6 +3661,37 @@ seq_walk :: proc(t: ^testing.T, dirty: bool) {
 	testing.expect(t, ran + same_as_shorter == total, "every sequence ran, or one without a step that reached nothing")
 	testing.expect(t, prompts > 0 && refusals > 0 && reloads_kept > 0 && saves > 0 && fails_kept > 0 && outside_closed > 0 && discards > 0, "every kind of outcome happened")
 	for n, step in reached do testing.expectf(t, n > 0, "%v reached the window (%v)", step, reached)
+}
+
+// A note changed on disk while its form has unsaved changes (a run's Recent runs, another editor):
+// Save is refused with the stale message, the form keeps the edits, the note keeps the other change.
+@(test)
+job_form_stale_note_refuses_save :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !proof_setup(t) do return
+	dir := proof_data_dir("jobstale")
+	defer proof_rm(dir)
+	old := state^
+	defer state^ = old
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	prev := ui_bridge_live
+	defer ui_bridge_live = prev
+	defer toast_clear()
+	if !seq_open(t, &b, dir) do return
+	seen, opened := seq_reset(t, &b, dirty = true)
+	if !testing.expect(t, opened && seen.name == "Alphax", "Alpha's form, a character typed") do return
+	changed := strings.concatenate({seq_ctx.text, "- 2026-12-17 a run\n"}, context.temp_allocator)
+	_ = os.write_entire_file(seq_ctx.note, transmute([]u8)changed)
+	if !testing.expect(t, seq_click(&b, "create", in_form = seen.form), "Save") do return
+	seq_settle(t, &b)
+	after := seq_seen(&b)
+	tree := ui_bridge_tree(&b)
+	e := proof_find(tree, "error", uit_index(tree, after.form))
+	testing.expectf(t, after.form == seen.form && after.name == "Alphax" && job_sheet_modal(dirty_only = true), "the form and its edits stay: %v", after)
+	testing.expectf(t, e != 0 && uiir.str_get(tree, tree.nodes[e].text) == core.JOB_NOTE_STALE, "it says why: %q", e != 0 ? uiir.str_get(tree, tree.nodes[e].text) : "")
+	data, _ := os.read_entire_file(seq_ctx.note, context.temp_allocator)
+	testing.expect(t, string(data) == changed, "the note keeps the other change")
 }
 
 // While Alpha's form has unsaved changes, what would open another form or close it from outside

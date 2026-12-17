@@ -3526,8 +3526,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		}
 	}
 	// Claim both halves of an outside click. A drag that began inside has
-	// no claim, and a layer removed between Down and Up cannot dismiss its successor.
-	if kind == .Down || kind == .Up && button == 0 && s.outside != 0 {
+	// no claim, and a layer removed between Down and Up cannot dismiss its successor. An in-place
+	// modal's is any button's (below).
+	if kind == .Down || kind == .Up && s.outside != 0 && (button == 0 || s.outside == s.inline_modal) {
 		front := s.popup != 0 ? s.popup : s.top_modal
 		if kind == .Down do s.outside = 0
 		if kind == .Up && s.outside != 0 && s.outside != front {
@@ -3556,7 +3557,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				uit_dispatch(s, pop.index, .Toggle, "false")
 			}
 			protected := it != nil && (it.index == 0 || t.nodes[it.index].kind == .Native)
-			if button == 0 && !inside && !protected && (can || front == s.top_modal) {
+			// a right or middle press beside an in-place modal reads as a press on what it shows: the
+			// same answer as a left one
+			if (button == 0 || front == s.inline_modal) && !inside && !protected && (can || front == s.top_modal) {
 				s.active, s.outside = 0, front
 				if can do uit_set_focus(s, 0)
 				return true

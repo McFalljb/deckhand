@@ -63,37 +63,6 @@ assert_in_window form/source
 clicknode form/actions/cancel
 eventually
 assert_no_node form/actions/create
-# A press on another job's row (Job ok1's, at 427,882) while the form is open goes to the form: a
-# clean one closes and the details come back; one with changes asks first. Either way the
-# selection stays (blk1).
-clicknode find/search
-type k1
-eventually
-clicknode job:blk1/head/name
-eventually
-clicknode header/actions/edit_form
-eventually
-assert_node form/actions/create Save
-click 427 882
-eventually
-assert_no_node form/actions/create
-assert_in_window job_details:blk1
-clicknode header/actions/edit_form
-eventually
-clicknode field:name/name
-type changed
-click 427 882
-eventually
-assert_in_window confirm/discard
-clicknode confirm/keep
-eventually
-assert_node form/actions/create Save
-clicknode form/actions/cancel
-eventually
-clicknode confirm/discard
-eventually
-assert_no_node form/actions/create
-assert_in_window job_details:blk1
 clicknode detail/Overview
 eventually
 clicknode jobs/address/back

@@ -60,23 +60,48 @@ local function shown(p, query, collapsed)
 	return out
 end
 
-local function row(s, p)
+-- kit.list_row, except that the title is regular weight: medium only for the selected or an
+-- unread session, so the list reads as text and the one you are on stands out.
+local function session_button(p)
+	p.hide_label, p.w, p.min_h = true, "grow", p.secondary and 44 or 32
+	p.radius, p.pad, p.gap = "radius.md", {4, 8}, 8
+	local kids = {p.leading or false,
+		ui.column{key = "copy", w = "grow", gap = 2,
+			ui.text{key = "title", p.label, weight = p.strong and "medium" or nil, clip = true, elide = p.title_elide},
+			p.secondary and ui.text{key = "secondary", p.secondary, size = "caption", fg = "text_secondary", clip = true, elide = p.secondary_elide} or false},
+		p.status or false}
+	for i, c in ipairs(kids) do p[i] = c end
+	p.leading, p.status, p.secondary, p.strong, p.title_elide, p.secondary_elide = nil, nil, nil, nil, nil, nil
+	return ui.button(p)
+end
+
+-- under: the section's own label (a project group). The row repeats neither it nor the machine
+-- its section already names.
+local function row(s, p, under)
 	local desc, tone, icon = mark(s)
 	local g = p.group_of[s.project or 0]
 	local active = s.id == p.selected
 	if active then p.active_project = s.project end
 	local sid = s.pi_session_id or ""
 	local host = p.machine_name[s.machine or 0]
-	local place = p.page_activity[tostring(s.id)] or (g and g.label or "Chats")
+	local activity = p.page_activity[tostring(s.id)]
+	local place = activity or (g and g.label or "Chats")
 	if host then place = host .. " · " .. place end
+	local full = place
+	if under and not activity and under == (g and g.label or "Chats") then place = nil end
 	if p.offline[s.machine] then
-		place, desc, tone, icon = place .. (desc and " · " .. desc or ""), "Offline", "secondary", k.status_icon("offline")
+		full = full .. (desc and " · " .. desc or "")
+		place, desc, tone, icon = place and full or desc, "Offline", "secondary", k.status_icon("offline")
 	end
-	local meta = (desc and desc .. " · " or "") .. (s.hidden and "Hidden · " or "") .. place
-	if (s.comments or 0) > 0 then meta = meta .. " · " .. s.comments .. (s.comments == 1 and " comment" or " comments") end
+	local parts = {}
+	for _, x in ipairs({desc or false, s.hidden and "Hidden" or false, place or false,
+		(s.comments or 0) > 0 and s.comments .. (s.comments == 1 and " comment" or " comments") or false}) do
+		if x then parts[#parts + 1] = x end
+	end
+	local meta = #parts > 0 and table.concat(parts, " · ") or nil
 	local action = deck.act("focus_session", {session = s.id, reopen = true})
 	local menu = ui.intent("row_menu", {session = s.id})
-	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. meta)
+	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. (desc and desc .. " · " or "") .. (s.hidden and "Hidden · " or "") .. full)
 	local glyph = k.session_icon(s, g and g.key == "chats")
 	local alert = not p.offline[s.machine] and (waiting(s) or s.question)
 	-- A little amber ! above the agent, inside the usual icon slot. Keep the
@@ -85,17 +110,17 @@ local function row(s, p)
 		ui.spacer{key = "stroke", w = p.dense and 3 or 5, h = p.dense and 4 or 11, bg = "waiting", radius = "radius.sm"},
 		ui.spacer{key = "dot", w = p.dense and 2 or 4, h = p.dense and 2 or 4, bg = "waiting", radius = "radius.sm"},
 		ui.icon{key = "agent", name = glyph}} or nil
-	local button = k.list_row{key = "session:" .. s.id, label = title(s), secondary = not p.dense and meta or nil,
+	local button = session_button{key = "session:" .. s.id, label = title(s), secondary = not p.dense and meta or nil, strong = active or s.unseen,
 		title_elide = "end", secondary_elide = "end", icon = not alert and glyph or nil, leading = head, selected = active,
 		on_press = p.phone and ui.intent("action", {act = action}) or action,
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, tone = tone} or nil}
 	button[#button + 1] = ui.tooltip{key = "info", tip}
-	local result = ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center", button,
+	local result = ui.row{key = "row:" .. s.id, radius = "radius.md", align = "center", button,
 		p.phone and k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu} or false,
-		not p.phone and local_record(s, p) and k.icon_button{key = "info:" .. s.id, focus_order = -1, dense = true, icon = "info", label = "Session info: copy it, or send it to " .. p.agent,
+		not p.phone and local_record(s, p) and k.icon_button{key = "info:" .. s.id, focus_order = -1, dense = true, icon = "info", fg = "text_secondary", label = "Session info: copy it, or send it to " .. p.agent,
 			on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
-		not p.phone and s.pinned and sid ~= "" and k.button{key = "pin:" .. s.id, focus_order = -1, label = "★", intent = "quiet", pad = 4, fg = "accent",
+		not p.phone and s.pinned and sid ~= "" and k.button{key = "pin:" .. s.id, focus_order = -1, label = "★", intent = "quiet", pad = 4, fg = "text_secondary",
 			on_press = deck.act("set_pinned", {pi_session_id = sid, pinned = false}), ui.tooltip{key = "tip", "Unpin"}} or false}
 	p.session_rows[result] = true
 	if waiting(s) then p.waiting_rows[result] = true end
@@ -158,9 +183,9 @@ local function section(p, key, label, rows, group)
 	return ui.column{key = key, w = "100%", gap = 1,
 		ui.row{key = "heading", align = "center",
 			k.button{key = "fold", intent = "quiet", justify = "start", hide_label = true, focus_order = -1, icon = closed and "chevron_right" or "chevron_down", label = label,
-				dense = true, pad = {0, 8}, tone = "muted", w = "grow",
-				ui.text{key = "label", label, elide = "end", w = "grow", tone = "secondary"},
-				ui.text{key = "count", group and group.desc or tostring(#rows), tone = "secondary"},
+				dense = true, pad = {0, 8}, gap = 6, fg = "text_secondary", w = "grow",
+				ui.text{key = "label", label, elide = "end", w = "grow", size = "caption", weight = "medium", fg = "text_secondary"},
+				ui.text{key = "count", group and group.desc or tostring(#rows), size = "caption", fg = "text_secondary", tabular = true},
 				on_press = ui.intent("fold", {key = key}), on_context = menu},
 			menu and k.icon_button{key = "project_more", focus_order = -1, label = "Project actions", icon = "more", dense = true, on_press = menu} or false},
 		table.unpack(visible)}
@@ -180,7 +205,7 @@ local function groups(p, list, kids)
 			order[#order + 1] = g.key
 		end
 		local rows = by[g.key].rows
-		rows[#rows + 1] = row(s, p)
+		rows[#rows + 1] = row(s, p, p.grouped and g.label or nil)
 	end
 	for _, k in ipairs(order) do
 		local x = by[k]
@@ -265,21 +290,21 @@ local function machine_section(p, st, m, sessions)
 	local blocked = command and p.allowed[command] == false
 	local kids = {key = key, gap = 2, on_context = menu,
 		ui.row{key = "heading", gap = 3, align = "center",
-			ui.button{key = "machine_fold", focus_order = -1, w = "grow", h = 42, pad = {0, 5}, gap = 5,
+			-- One line: the machine's name, then its link's status in quiet text.
+			ui.button{key = "machine_fold", focus_order = -1, w = "grow", h = 32, pad = {0, 6}, gap = 6, radius = "radius.md",
 				on_press = ui.intent("fold", {key = key}), on_context = menu,
-				ui.icon{key = "fold", name = closed and "chevron_right" or "chevron_down", tone = "muted"},
+				ui.icon{key = "fold", name = closed and "chevron_right" or "chevron_down", fg = "text_secondary"},
 				ui.icon{key = "dot", name = "mark_idle", tone = tone},
-				ui.column{key = "copy", gap = 2, w = "grow",
-					ui.text{key = "name", m.name, weight = "semibold", clip = true},
-					ui.text{key = "status", status .. (closed and " · " .. count.open .. " open" or ""), tone = "muted", clip = true}},
+				ui.row{key = "copy", gap = 6, w = "grow", align = "center", clip = true,
+					ui.text{key = "name", m.name, weight = "medium", clip = true, elide = "end"},
+					ui.text{key = "status", status .. (closed and " · " .. count.open .. " open" or ""), size = "caption", fg = "text_secondary", w = "grow", clip = true, elide = "end"}},
 				ui.tooltip{key = "reason", tip}},
-			command and ui.button{key = "action", label = action, h = 26, pad = {0, 6}, bg = "pop", fg = "hi", radius = "radius.md",
+			command and k.button{key = "action", label = action, dense = true, pad = {0, 8},
 				disabled = blocked, on_press = not blocked and ui.intent("machine_do", {act = deck.act(command, {no = no, cancel = action == "Cancel" or nil})}) or nil,
 				blocked and ui.tooltip{key = "note", action .. p.note} or false} or false,
-			ui.button{key = "machine_more", label = "…", h = 26, pad = {0, 5}, tone = "muted", on_press = menu,
-				ui.tooltip{key = "tip", "Machine actions"}}},
+			k.icon_button{key = "machine_more", label = "Machine actions", icon = "more", dense = true, fg = "text_secondary", on_press = menu}},
 		blocked and ui.text{key = "local_only", "at your Mac · " .. p.host, tone = "muted", wrap = true} or false,
-		why ~= "" and (not online or facts.update == "command_only") and ui.text{key = "problem", why, wrap = true, max_h = 36, clip = true, tone = "muted"} or false,
+		why ~= "" and (not online or facts.update == "command_only") and ui.text{key = "problem", why, wrap = true, max_h = 36, clip = true, size = "caption", fg = "text_secondary", pad = {0, 8}} or false,
 		p.phone and online and count.open > 0 and ui.text{key = "counts", "Needs you " .. count.needs .. " · Working " .. count.working,
 			pad = {0, 8}, tone = "secondary", clip = true} or false}
 	if closed then
@@ -403,42 +428,46 @@ local ROW_OPS = {
 	close = function(a) return deck.act("close_session", {session = a.session}) end,
 }
 
-local function view_bar(p, st)
-	local filters = {key = "filters", gap = 4, pad = {0, 8, p.short and 2 or 4, 8}}
-	local menu = {key = "filter_menu", label = "Session filters", w = 180, on_toggle = ui.intent("filters")}
+-- The session filters, behind one control that names what is shown (All, Needs you, Working,
+-- Waiting, Pinned; "Working +1" for two). Beside the search field, so the list starts sooner.
+local function filter_control(p, st)
+	local menu = {key = "filter_menu", label = "Session filters", w = 200, on_toggle = ui.intent("filters")}
 	local active = {}
-	local function option(id, label, on, extra)
+	local function option(id, label, on)
 		if on and id ~= "all" then active[#active + 1] = label end
-		local press = ui.intent("view", {id = id, on = not on})
-		if p.wide and not extra then
-			filters[#filters + 1] = k.button{key = "view:" .. id, label = label, selected = on, intent = "quiet", dense = true,
-				pad = id == "all" and {4, 8} or 4, w = id == "all" and "fit" or "grow", focus_order = -1, on_press = press}
-		elseif st.filters then
-			menu[#menu + 1] = k.menu_item{key = "view:" .. id, label = label, selected = on, icon = on and "check" or nil, on_press = press}
+		if st.filters then
+			menu[#menu + 1] = k.menu_item{key = "view:" .. id, label = label, selected = on, icon = on and "check" or nil,
+				on_press = ui.intent("view", {id = id, on = not on})}
 		end
 	end
 	option("all", "All", not p.running and not p.waiting and not p.pinned and p.view ~= "attention")
 	option("attention", "Needs you", p.view == "attention")
 	option("working", "Working", p.running)
-	option("waiting", "Waiting", p.waiting, true)
-	option("pinned", "Pinned", p.pinned, true)
+	option("waiting", "Waiting", p.waiting)
+	option("pinned", "Pinned", p.pinned)
 	local label = active[1] or "All"
 	if #active > 1 then label = label .. " +" .. (#active - 1) end
-	filters[#filters + 1] = p.wide and k.icon_button{key = "filters_more", focus_order = -1, label = "Filters", icon = "sliders", dense = true,
-		selected = p.waiting or p.pinned, on_press = ui.intent("filters")} or
-		k.button{key = "filters_more", focus_order = -1, label = label, icon = "sliders", w = "grow", intent = "quiet", dense = true,
-			selected = #active > 0, on_press = ui.intent("filters"), ui.tooltip{key = "tip", "Filters"}}
-	if st.filters then filters[#filters + 1] = k.menu(menu) end
+	return ui.row{key = "filters", align = "center",
+		k.button{key = "filters_more", focus_order = -1, label = "Filter: " .. label, hide_label = true, intent = "quiet", dense = true,
+			pad = {4, 6}, gap = 4, selected = #active > 0 or st.filters, fg = #active > 0 and "text" or "text_secondary", on_press = ui.intent("filters"),
+			ui.icon{key = "glyph", name = "sliders"},
+			p.wide and ui.text{key = "filter_label", label} or false,
+			ui.tooltip{key = "tip", "Filter: " .. label}},
+		st.filters and k.menu(menu) or false}
+end
+
+local function view_bar(p, st)
+	local heading = "Sessions"
 	return ui.column{key = "view_bar",
-		not st.collapsed and ui.row(filters) or false,
-		ui.separator{key = "list_line"},
-		ui.row{key = "header", h = 28, pad = {0, 8},
-			k.button{key = "collapse", focus_order = -1, label = "Sessions", w = "grow", intent = "quiet", dense = true, pad = 4, justify = "start", weight = "semibold",
-				icon = st.collapsed and "chevron_right" or "chevron_down", on_press = ui.intent("toggle")},
-			k.icon_button{key = "sort", focus_order = -1, icon = "sort", dense = true, label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"), on_press = ui.intent("sort")},
-			k.icon_button{key = "show_hidden", focus_order = -1, icon = p.show_hidden and "eye" or "eye_off", dense = true, selected = p.show_hidden,
+		ui.row{key = "header", h = 28, pad = {0, 8}, gap = 2, align = "center",
+			k.button{key = "collapse", focus_order = -1, label = heading, hide_label = true, w = "grow", intent = "quiet", dense = true, pad = {0, 4}, gap = 6, justify = "start",
+				fg = "text_secondary", on_press = ui.intent("toggle"),
+				ui.icon{key = "fold", name = st.collapsed and "chevron_right" or "chevron_down"},
+				ui.text{key = "label", heading, size = "caption", weight = "medium", w = "grow"}},
+			k.icon_button{key = "sort", focus_order = -1, icon = "sort", dense = true, fg = "text_secondary", label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"), on_press = ui.intent("sort")},
+			k.icon_button{key = "show_hidden", focus_order = -1, icon = p.show_hidden and "eye" or "eye_off", dense = true, selected = p.show_hidden, fg = "text_secondary",
 				on_press = deck.act("set_filter", {show_hidden = not p.show_hidden}), label = p.show_hidden and "Hide hidden sessions" or "Show hidden"},
-			k.icon_button{key = "more", focus_order = -1, label = "More actions for current session", icon = "more", dense = true, disabled = p.current == 0, on_press = ui.intent("row_menu", {session = p.current})}},
+			k.icon_button{key = "more", focus_order = -1, label = "More actions for current session", icon = "more", dense = true, fg = "text_secondary", disabled = p.current == 0, on_press = ui.intent("row_menu", {session = p.current})}},
 	}
 end
 
@@ -696,9 +725,10 @@ local function navigator(v, st, phone, drawer)
 	local rows = (open or n > 0) and ui.column{key = "sessions", w = "100%", gap = 4, table.unpack(kids)} or false
 	return (drawer and ui.column or ui.focus_group){key = "sidebar", nav = "vertical", grow = not drawer and 1 or nil, w = "100%", role = "navigation",
 		st.collapsed and ui.use("deckhand.bridge", {key = "session_keys"}) or false,
-		not drawer and open and ui.row{key = "search", pad = {0, 8, 4, 8},
-			ui.field{key = "filter", icon = "search", w = "grow", h = p.short and 28 or 32, value = query, label = "Find projects and sessions", placeholder = p.wide and "Find projects and sessions" or "Find sessions",
-				bg = "bg_field", border = "line_strong", radius = "radius.md", on_change = ui.intent("query"), on_submit = p.first, on_toggle = ui.intent("clear_filter")}} or false,
+		not drawer and open and ui.row{key = "search", pad = {2, 8, 4, 8}, gap = 4, align = "center",
+			ui.field{key = "filter", icon = "search", w = "grow", min_w = 64, h = 28, value = query, label = "Find projects and sessions", placeholder = p.wide and "Find sessions and projects" or "Find",
+				bg = "bg_field", border = "line_strong", radius = "radius.md", on_change = ui.intent("query"), on_submit = p.first, on_toggle = ui.intent("clear_filter")},
+			filter_control(p, st)} or false,
 		not drawer and view_bar(p, st) or false,
 		sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),
 		row_menu(p, st.menu), session_dialog(p, st),

@@ -605,25 +605,22 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
 				testing.expect(t, w9_path(tr, "deckhand.navigation", "folder") == 0 && w9_path(tr, "navigator", "open:new_chat") == 0)
 				filters := w9_path(tr, "deckhand.sidebar", "filters")
-				testing.expect(t, w9_under(tr, filters, "filters_more") != 0)
+				testing.expect(t, w9_under(tr, filters, "filters_more") != 0, "one filter control")
 				for key in ([]string{"open:picker", "atlas"}) {
 					i := w9_path(tr, "deckhand.bridge", key)
 					testing.expect(t, tr.nodes[i].sem.label.len > 0 && (width == 1440 || w9_under(tr, i, "tip") != 0))
 				}
-				if width != 1440 {
-					testing.expect(t, w9_under(tr, filters, "view:working") == 0, "one menu in narrow rails")
-					w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "filters_more")
-					filters = w9_path(tr, "filter_menu")
-					for key in ([]string{"view:waiting", "view:pinned"}) do testing.expect(t, w9_under(tr, filters, key) != 0)
-				}
-				for key in ([]string{"view:all", "view:attention", "view:working"}) do testing.expect(t, w9_under(tr, filters, key) != 0, key)
-				if width != 1440 do w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "filter_menu")
-				reveal := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "tab_row", "context")
+				// Every filter is one press away at every width.
+				w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "filters_more")
+				filters = w9_path(tr, "filter_menu")
+				for key in ([]string{"view:all", "view:attention", "view:working", "view:waiting", "view:pinned"}) do testing.expect(t, w9_under(tr, filters, key) != 0, key)
+				w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "filter_menu")
 				if width == 1440 {
-					testing.expect(t, w9_effect(reveal, `"action":"set_layout"`, `"right_open":true`))
+					// Show Inspector only reveals: while the Inspector is shown there is none to press.
+					if open do testing.expect_value(t, w9_path(tr, "work", "show_inspector"), 0)
+					else do testing.expect(t, w9_effect(w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "work", "show_inspector"), `"action":"set_layout"`, `"right_open":true`))
 					continue
 				}
-				testing.expect(t, w9_effect(reveal, `"action":"set_focus"`, `"widget":"inspector"`))
 				e := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "work", "show_inspector")
 				testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"set_focus"`, `"widget":"inspector"`))
 				saved := strings.clone(h.views["status"].json, context.temp_allocator)
@@ -866,7 +863,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	}
 	attention := tree.nodes[w9_under(tree, ins, "attention")]
 	testing.expect(t, attention.kind == .Button && strings.contains(uiir.str_get(tree, attention.sem.label), "2"), "counted attention action")
-	// Context always reveals the active tab above the scroll, never toggles the pane.
+	// The header names the active tab; with the Inspector shown, the work bar has no control that hides it.
 	for id in ([]int{10, 12, 11}) {
 		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"right_open":true}}`, id))
 		host_update(&h)
@@ -874,10 +871,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 		if id == 10 do testing.expectf(t, strings.contains(head, "pi · opus") && strings.contains(head, "Working") && strings.contains(head, "Process: Running"), "%s", head)
 		if id == 12 do testing.expectf(t, strings.contains(head, "claude") && strings.contains(head, "Waiting for you") && !strings.contains(head, "Working"), "%s", head)
 		if id == 11 do testing.expectf(t, strings.contains(head, "zsh") && !strings.contains(head, "opus"), "%s", head)
-		for _ in 0 ..< 2 {
-			show := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "tab_row", "context")
-			testing.expectf(t, w9_effect(show, `"action":"set_layout"`, `"right_open":true`), "Context: %v", show)
-		}
+		testing.expect_value(t, w9_path(tree, "deckhand.work", "show_inspector"), 0)
 	}
 	host_set_view(&h, "status", W9_VIEWS[2][1])
 	host_update(&h)

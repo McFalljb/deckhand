@@ -197,8 +197,8 @@ local function file_ops(p, st)
 	local new_file = ui.intent("op", {op = "file", base = dest, root = p.root})
 	local new_folder = ui.intent("op", {op = "folder", base = dest, root = p.root})
 	local bar = k.toolbar{key = "file_ops", gap = 4, label = "Project files",
-		k.button{key = "new_file", dense = true, intent = "quiet", pad = 4, gap = 4, label = "File", icon = "new_file", fg = "accent", selected = st.op == "file", on_press = new_file},
-		k.button{key = "new_folder", dense = true, intent = "quiet", pad = 4, gap = 4, label = "Folder", icon = "new_folder", fg = "accent", selected = st.op == "folder", on_press = new_folder},
+		k.button{key = "new_file", dense = true, intent = "quiet", pad = 4, gap = 4, label = "File", icon = "new_file", fg = "text_secondary", selected = st.op == "file", on_press = new_file},
+		k.button{key = "new_folder", dense = true, intent = "quiet", pad = 4, gap = 4, label = "Folder", icon = "new_folder", fg = "text_secondary", selected = st.op == "folder", on_press = new_folder},
 		k.button{key = "refresh", dense = true, intent = "quiet", pad = 4, gap = 4, label = "Refresh", icon = "refresh", fg = "text_secondary", on_press = {kind = "native", action = "files_refresh", args = {}}},
 		ui.toggle{key = "show_ignored", min_h = 28, pad = 4, label = "Show ignored files", on = p.show_ignored,
 			on_toggle = deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
@@ -287,7 +287,7 @@ local function file_ops(p, st)
 		return ui.column{key = "file_ops_box", gap = 4, bar,
 			k.toolbar{key = "selected", label = "Selected item", gap = 4, pad = 4, bg = "sel", radius = "radius.md",
 				ui.text{key = "name", st.name, w = "100%", pad = {4, 4, 0, 4}, weight = "medium", elide = "middle"},
-				k.button{key = "file_actions", dense = true, intent = "quiet", label = "Actions…", shortcut = "f2", fg = "accent", on_press = ui.intent("op", {op = "rename"}),
+				k.button{key = "file_actions", dense = true, intent = "quiet", label = "Actions…", shortcut = "f2", fg = "text_secondary", on_press = ui.intent("op", {op = "rename"}),
 					ui.tooltip{key = "tip", "Rename and file actions · F2"}},
 				k.button{key = "trash", dense = true, intent = "danger", label = "Trash…", shortcut = "cmd+backspace", pad = 4, on_press = ui.intent("op", {op = "trash"}),
 					ui.tooltip{key = "tip", "Move to Trash… · ⌘⌫"}},

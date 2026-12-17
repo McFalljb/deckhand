@@ -65,7 +65,12 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			key, event, want := "", "press", ""
 			switch id {
 			case "welcome":
-				for k in ([]string{"folder", "open_folder", "new_chat", "docks"}) do testing.expect(t, lookup(tr, comp, k) == 0, k)
+				// With projects: New session, Open folder and New chat; Add project only on an empty desk.
+				for k in ([]string{"folder", "docks"}) do testing.expect(t, lookup(tr, comp, k) == 0, k)
+				for k in ([][2]string{{"open_folder", "picker:open_folder"}, {"new_chat", "picker:new_chat"}}) {
+					fire(t, &h, profile, comp, k[0], "press")
+					testing.expect(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, fmt.tprintf(`"widget":%q`, k[1])), k[0])
+				}
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "new")].sem.label), "New session")
 				key, want = "new", `"widget":"picker:new_session"`
 			case "palette":
@@ -119,7 +124,7 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			case "setup":
 				host_set_view(&h, "sessions", `{}`)
 				host_update(&h)
-				testing.expect(t, lookup(tr, "deckhand.welcome", "card") == 0, "Setup replaces Welcome")
+				testing.expect(t, lookup(tr, "deckhand.welcome", "actions") == 0, "Setup replaces Welcome")
 				testing.expect(t, lookup(tr, comp, "pick") == 0, "no safe alternative to the detected folder")
 				// After editing the field, Pick can restore the detected path but must not
 				// suggest the repo, home, or an unrequested ~/Documents.

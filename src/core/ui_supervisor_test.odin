@@ -523,10 +523,11 @@ ui_supervisor_browser_intent :: proc(t: ^testing.T) {
 	// A host which missed the last 256 tickets must not wedge every subsequent press.
 	for i in 1 ..= 256 do ui_sup.events[json.Integer(i)] = {window_link_serial(), strings.clone("deckhand"), .Bundled, "", 0}
 	ui_sup.ticket = 256
-	uist_press(t, end, "open:fleet")
+	// Quick switch: the Bridge's Fleet summary shows only while something needs you.
+	uist_press(t, end, "search")
 	uist_send(t, end, phone)
 	uist_press(t, end, "menu")
-	testing.expect_value(t, state.focus_widget, "fleet")
+	testing.expect_value(t, state.focus_widget, "palette")
 	uist_send(t, end, phone)
 	uist_press(t, end, "open:bell")
 	uist_send(t, end, phone)

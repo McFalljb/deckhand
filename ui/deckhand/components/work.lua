@@ -318,12 +318,10 @@ local function strip(p, st, compact)
 	local comments = focused and ((focused.comments or 0) > 0 or #(focused.comment_list or {}) > 0)
 	local tools = tab_tools(focused, p, st, compact)
 	return ui.column{key = "strip",
-		ui.row{key = "tab_row", min_h = 38, pad = {0, 8}, gap = 4, bg = "bg_app",
+		ui.row{key = "tab_row", min_h = 36, pad = {0, 8}, gap = 4, bg = "bg_app", align = "center",
 			ui.use("deckhand.tab_strip", {key = "session_strip", grow = 1}),
 			not comments and tools or false,
-			kit.icon_button{key = "new", label = "New tab", icon = "plus", dense = true, selected = st.new_open, on_press = ui.intent("new_menu", {count = not p.web and not p.chat})},
-			kit.button{key = "context", label = "Context", dense = true,
-				on_press = p.overlay_rails and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})},
+			kit.icon_button{key = "new", label = "New tab", icon = "plus", dense = true, fg = "text_secondary", selected = st.new_open, on_press = ui.intent("new_menu", {count = not p.web and not p.chat})},
 		},
 		st.new_open and kit.menu{key = "new_menu", label = "New tab", w = 192, on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
 		handoff_menu(focused, st),
@@ -341,33 +339,52 @@ local function mode(p, m)
 	return ui.intent("mode", {mode = m, left_tab = p.left_tab})
 end
 
+-- One calm header row: project / title and its machine or pane context, the project modes, then
+-- quiet icons (Inspect UI, pane actions, Back, Show Inspector).
 local function address(p, st, cur, modes)
 	local sessions = cur == "sessions"
-	local monogram = p.project_id ~= 0 and p.project:match("^%a%a?")
 	local name = p.dock or p.project
 	local title = ({ide = "Editor", jobs = "Jobs", tools = "Tools", settings = "Settings"})[cur] or p.title
-	return ui.row{key = "address", min_h = 46, pad = {0, 8, 0, 12}, gap = 8, bg = p.dock and "dock_bg" or "bg_sidebar", align = "center",
+	return ui.row{key = "address", min_h = 44, pad = {0, 8, 0, 12}, gap = 4, bg = p.dock and "dock_bg" or "bg_app", align = "center",
 		p.clearance and ui.spacer{key = "lights", w = 32} or false,
-		p.chat and ui.icon{key = "chat", name = "chat", fg = "hi"} or
-			p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or
-			monogram and ui.badge{key = "monogram", monogram:upper(), fg = "hi", bg = "sel"} or false,
-		kit.button{key = "project_name", label = name, dense = true, border = "line_strong", fg = p.dock and "dock_accent" or nil, pad = {4, 8}, weight = "medium", max_w = 144, clip = true,
+		p.chat and ui.icon{key = "chat", name = "chat", fg = "text_secondary"} or
+			p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or false,
+		kit.button{key = "project_name", label = name, intent = "quiet", dense = true, fg = p.dock and "dock_accent" or "text_secondary", pad = {4, 6}, max_w = 160, clip = true,
 			on_press = deck.act("set_focus", {widget = "picker"}), ui.tooltip{key = "tip", name}},
-		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
-		ui.column{key = "title_space", w = "grow", min_w = 64, clip = true,
-			ui.text{key = "session_title", title, weight = "semibold", w = "100%", elide = "end"},
-			ui.use("deckhand.location", {key = "context", w = "grow"})},
+		title ~= "" and ui.text{key = "slash", "/", fg = "text_secondary"} or false,
+		ui.row{key = "title_space", w = "grow", min_w = 64, gap = 8, align = "center", clip = true, pad = {0, 0, 0, 4},
+			ui.text{key = "session_title", title, weight = "medium", elide = "end", clip = true},
+			ui.use("deckhand.location", {key = "context"})},
 		modes or false,
-		kit.button{key = "inspect_ui", label = "Inspect", icon = "compose", dense = true, border = "line_strong",
-			on_press = ui.intent("inspect_ui", {web = p.web}), ui.tooltip{key = "tip", "Inspect UI · point at an element or region"}},
+		kit.icon_button{key = "inspect_ui", label = "Inspect UI · point at an element or region", icon = "compose", dense = true, fg = "text_secondary",
+			on_press = ui.intent("inspect_ui", {web = p.web})},
 		sessions and p.session ~= 0 and kit.icon_button{key = "pane_actions", icon = "more", dense = true, label = "Split or zoom pane",
-			intent = "secondary", border = "line_strong", fg = (st.panes or p.zoomed ~= 0) and "hi" or "text_secondary", on_press = ui.intent("panes")} or false,
-		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
-			h = 29, max_w = 175, clip = true, border = "line_strong", on_press = mode(p, "sessions")} or false,
+			selected = st.panes, fg = (st.panes or p.zoomed ~= 0) and "text" or "text_secondary", on_press = ui.intent("panes")} or false,
+		not sessions and kit.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
+			intent = "quiet", dense = true, max_w = 175, clip = true, fg = "text_secondary", on_press = mode(p, "sessions")} or false,
 		p.inspector_closed and (not sessions or p.session ~= 0 or p.has_sessions) and kit.icon_button{
-			key = "show_inspector", icon = "sidebar_right", label = "Show Inspector", dense = true,
+			key = "show_inspector", icon = "sidebar_right", label = "Show Inspector", dense = true, fg = "text_secondary",
 			on_press = p.overlay_rails and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false,
 	}
+end
+
+-- The project modes as one segmented control (kit.segmented's look). Every segment keeps its
+-- action, Session keeps its drop target in the IDE, and a count shows in quiet text.
+local function mode_buttons(p, cur, compact)
+	local modes = {}
+	for _, m in ipairs(MODES) do
+		local n = p.counts[m.id]
+		local on = cur == m.id
+		local count = not compact and n and n > 0 and n or nil
+		modes[#modes + 1] = ui.button{key = "mode:" .. m.id, label = m.label .. (count and ("  " .. count) or ""), hide_label = true, selected = on,
+			bg = on and "bg_overlay" or nil, border = on and "border" or nil, fg = on and "text" or "text_secondary",
+			radius = "radius.sm", min_h = compact and 40 or 24, pad = {2, 10}, gap = 6, justify = "center",
+			on_press = mode(p, m.id),
+			on_drop = m.id == "sessions" and cur == "ide" and p.insert and ui.intent("insert_paths", {accept_drag = true, tab_id = p.active}) or nil,
+			ui.text{key = "mode_label", m.label, weight = on and "medium" or nil},
+			count and ui.text{key = "count", tostring(count), size = "caption", fg = "text_secondary", tabular = true} or false}
+	end
+	return modes
 end
 
 local function tree_badge(w)
@@ -478,26 +495,18 @@ local function view(p, st, compact, placement)
 				ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
 				ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false}
 	end
-	local modes = {}
-	local cur = MODE_OF[p.left_tab] or "sessions"
+		local cur = MODE_OF[p.left_tab] or "sessions"
 	local holder = p.lost and not p.web and ui.row{key = "holder", role = "alert", pad = {5, 12}, bg = "pop", gap = 8, align = "center", wrap = true,
 		ui.text{key = "lost", "Session holder disconnected", tone = "waiting", grow = 1},
 		ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}} or false
 	if p.home and cur == "sessions" then return ui.column{key = "work", holder} end
 	local inline = not compact and not p.overlay_rails
-	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck", settings = "sliders"}
-	for _, m in ipairs(MODES) do
-		local n = p.counts[m.id]
-		modes[#modes + 1] = kit.button{intent = cur == m.id and "primary" or "secondary", dense = true, key = "mode:" .. m.id, label = m.label .. (not compact and n and n > 0 and ("  " .. n) or ""),
-			icon = not compact and not inline and icons[m.id] or nil, selected = cur == m.id, pad = {4, compact and 4 or 8},
-			border = cur == m.id and "accent" or "line_strong",
-			on_press = mode(p, m.id),
-			on_drop = m.id == "sessions" and cur == "ide" and p.insert and ui.intent("insert_paths", {accept_drag = true, tab_id = p.active}) or nil}
-	end
+	local modes = mode_buttons(p, cur, compact)
 	local navigation = compact and ui.tabs{key = "modes", role = "toolbar", label = "Project modes", min_h = 48, pad = {0, 8}, gap = 4, table.unpack(modes)}
-		or ui.scroll{key = "mode_scroll", axis = "x", h = inline and "fit" or 40, pad = inline and 0 or {4, 8},
-			ui.row{key = "modes", role = "toolbar", label = "Project modes", nav = "horizontal", gap = 4, table.unpack(modes)}}
-	return ui.column{key = "work", bg = "rail",
+		or ui.scroll{key = "mode_scroll", axis = "x", h = "fit", pad = inline and 0 or {4, 8},
+			ui.row{key = "modes", role = "toolbar", label = "Project modes", nav = "horizontal", w = "fit", gap = 2, pad = 2, align = "center",
+				bg = "bg_field", border = "border", radius = "radius.md", table.unpack(modes)}}
+	return ui.column{key = "work", bg = "bg_app",
 		not compact and address(p, st, cur, inline and navigation) or ui.row{key = "context", pad = {4, 9}, gap = 6,
 			ui.text{key = "project", p.project, w = "grow", weight = "medium", clip = true},
 			ui.text{key = "location", p.machine, tone = "muted", max_w = 144, clip = true}}, holder,

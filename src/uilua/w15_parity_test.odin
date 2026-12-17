@@ -313,7 +313,7 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
 		if p == PROFILE_COMPACT do w15_fire(t, &h, p, "press", "", bar, "filters")
 		for key in ([]string{"working", "waiting", "pinned"}) {
-			if key != "working" && p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more")
+			if p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more")
 			e := w15_fire(t, &h, p, "press", "", bar, fmt.tprintf("view:%s", key))
 			flag := key == "working" ? "running" : key
 			testing.expectf(t, w15_effect(e, `"action":"set_filter"`, fmt.tprintf(`"%s":true`, flag)), "%s: %v", key, e)
@@ -366,6 +366,7 @@ bridge_web_views :: proc(t: ^testing.T) {
 		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
 		for src, i in ([]string{`{"view":"projects","sort":"attention"}`, `{"view":"attention","sort":"name"}`}) {
 			w15_set(&h, "sessions", src)
+			if p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more") // the views are in the filter menu
 			tr := &h.profiles[p].tree
 			testing.expect_value(t, .Selected in tr.nodes[w15_path(tr, bar, "view:attention")].flags, i == 1)
 			e := w15_fire(t, &h, p, "press", "", bar, i == 0 ? "view:attention" : "view:all")
@@ -386,11 +387,15 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	// a hidden session is not listed unless Hidden is on, except while it needs the user (session 6 waits)
 	testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "session:6"), "waiting work always shows, hidden or not")
 	bars := [2][]string{{"deckhand.sidebar", "view_bar"}, {"deckhand.session_actions", "view_bar"}}
+	// desktop: the views are in the filter menu beside the search field
+	views := [2][]string{{"deckhand.sidebar", "filter_menu"}, {"deckhand.session_actions", "view_bar"}}
 	for p, i in ([]u8{D, C}) {
 		bar := bars[i]
-		eff := w15_fire(t, &h, p, "press", "", ..append_elems(bar, "view:attention"))
+		if p == D do w15_fire(t, &h, p, "press", "", "deckhand.sidebar", "filters_more")
+		eff := w15_fire(t, &h, p, "press", "", ..append_elems(views[i], "view:attention"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_sidebar_view","args":{"view":"attention"}`), "Needs you: %v", eff)
-		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "view:all"))
+		if p == D do w15_fire(t, &h, p, "press", "", "deckhand.sidebar", "filters_more")
+		eff = w15_fire(t, &h, p, "press", "", ..append_elems(views[i], "view:all"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_sidebar_view","args":{"view":"projects"}`), "All: %v", eff)
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "sort"))
 		testing.expect_value(t, len(eff), 0)

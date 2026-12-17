@@ -59,16 +59,18 @@ Drag a column divider to resize it; double-click to reset its width.
 
 - **Sessions** lists **open sessions**, not all your projects. Select a card to switch.
   Use **Find sessions** to narrow the list, then ↓ and Space to [peek](#peek) or Enter to open.
-  A disconnected link marks an offline session.
+  The filter control beside it names what is shown (**All**, **Needs you**, **Working**,
+  **Waiting**, **Pinned**); click it to choose. A disconnected link marks an offline session.
 - **Projects** opens a two-pane finder for folders and their session history. Check the path
   under the name if two folders look alike. **Chats** finds conversations outside projects.
   Opening either library leaves your current session running. **Folders** lists recent folders
   you opened without adding them as projects.
 - **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
   **Memory** and **Ship's Log**. Press ⌘J again to return.
-- **Fleet** summarizes activity across machines. Press **⌥⌘A** to visit the next session
-  needing you. The **bell** opens [Notifications](#notifications), a history of events.
-- Click the magnifying glass beside the Fleet summary for **Quick switch** (⌘K).
+- While sessions need you, a line under New… says how many (**2 need you**): click it for
+  **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
+  opens [Notifications](#notifications), a history of events.
+- Click the magnifying glass beside **Atlas** for **Quick switch** (⌘K).
   The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
@@ -78,9 +80,9 @@ for their names.
 
 ### Switch project modes
 
-The desktop header shows the machine and, for splits, the pane count or **Zoomed** under the title.
-Use the row in or below the project title bar. A solid accent marks the mode and an underline
-marks the active tab. The **View** menu calls these **Sessions**, **Files**, **Jobs**,
+After the title, the desktop header shows the machine when it is not this Mac and, for splits,
+the pane count or **Zoomed**. Use the modes in or below the project title bar: the current mode is
+raised, and an underline marks the active tab. The **View** menu calls these **Sessions**, **Files**, **Jobs**,
 **Project tools** and **Project settings**.
 
 | Mode | What to do here |
@@ -104,10 +106,10 @@ Where there isn't a project override, **Edit** opens the shared setting or confi
 
 ### Monitor Crew
 
-Open the **Inspector** on the right with **⌥⌘B**, **Show Inspector** or the **Context** button
-beside the session tabs. Close it with **Hide Inspector** or ⌥⌘B. In a narrow window it opens
+Open the **Inspector** on the right with **⌥⌘B** or **Show Inspector** at the right of the
+project title bar. Close it with **Hide Inspector** or ⌥⌘B. In a narrow window it opens
 as a sheet; press Esc to close it.
-**Inspect** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
+**Inspect UI** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
 
 The heading follows the selected tab. **Process: Running** means the process is alive, not
 necessarily busy. Even on a shell tab, **Action items**, **Todos**, **Crew**, **Background shells**
@@ -874,8 +876,8 @@ machines. The same numbers are on the Dock icon (the sessions that need you) and
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
-**With no session open**, the Welcome card offers **New session** or, if you have no projects,
-**Add project…**. Below the start button, **Recent work** lists saved sessions and the last
+**With no session open**, the Welcome screen offers **New session**, **Open folder** and
+**New chat** or, if you have no projects, only **Add project…**. Below the buttons, **Recent work** lists saved sessions and the last
 selected project when available. Opening a session restores your Inspector layout. Use **New…**
 for other ways to start.
 
@@ -956,7 +958,7 @@ WORKING  3 ───────────────────────
   Deckhand opens next time on the session you were in.
 - Every card is 288 px wide, as many columns as fit, never stretched (one column: up to 360 px);
   the grid scrolls when it is taller than the window. Use **New…** at the top to start work. With nothing open
-  at all, Deckhand shows the Welcome card.
+  at all, Deckhand shows the Welcome screen.
 
 ### Peek
 
@@ -2051,7 +2053,7 @@ Use this to point out something **in Deckhand itself**. To see session activity,
 [Inspector](#monitor-crew). For a web page, use the browser tab's **Inspect** (DevTools).
 For objects drawn by an app tab, use **Inspect app boxes** instead.
 
-Click **Inspect** in the project title bar, choose **Inspect UI** in Bridge actions or
+Click **Inspect UI** in the project title bar, choose **Inspect UI** in Bridge actions or
 **View → Inspect UI**, search the palette, or press **⌥⌘U** (Ctrl+Alt+U on a non-Mac
 browser). On a phone, tap the pencil in the session header. The floating toolbar follows
 you between sessions, menus and dialogs without resizing your terminal.

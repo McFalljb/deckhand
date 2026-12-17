@@ -16,16 +16,18 @@ local SECTIONS = {questions = "Action items", todos = "Todos", crew = "Crew", sh
 local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo = "todos", shells = "shells", background = "shells"}
 local TONE = {accent = "accent", muted = "muted", dim = "muted", warning = "waiting", success = "done", error = "error"}
 
+-- A section: a quiet label (it folds) and its rows. Space separates sections, not boxes or rules.
 local function fold(st, id, kids, extra, request)
 	local folded = st.folded[id] == true and not request
-	return ui.column{key = "section:" .. id, w = "100%", gap = 4, pad = {4, 0, 0, 0}, role = "region",
-		ui.row{key = "head", align = "center", gap = 4, min_h = 32,
-			k.button{key = "fold", intent = "quiet", justify = "start", icon = folded and "chevron_right" or "chevron_down", label = SECTIONS[id],
-				w = "grow", weight = "semibold", pad = 0, on_press = ui.intent("fold", {id = id, request = request})},
+	return ui.column{key = "section:" .. id, w = "100%", gap = 4, pad = {8, 0, folded and 0 or 8, 0}, role = "region",
+		ui.row{key = "head", align = "center", gap = 4, min_h = 28,
+			k.button{key = "fold", intent = "quiet", justify = "start", label = SECTIONS[id], hide_label = true, dense = true,
+				w = "grow", pad = {0, 4}, gap = 6, fg = "text_secondary", on_press = ui.intent("fold", {id = id, request = request}),
+				ui.icon{key = "glyph", name = folded and "chevron_right" or "chevron_down"},
+				ui.text{key = "label", SECTIONS[id], size = "caption", weight = "medium", w = "grow"}},
 			extra or false,
 		},
-		(not folded) and ui.column{key = "body", w = "grow", gap = 8, pad = {0, 0, 8, 0}, table.unpack(kids)} or false,
-		ui.separator{key = "line"},
+		(not folded) and ui.column{key = "body", w = "grow", gap = 8, table.unpack(kids)} or false,
 	}
 end
 
@@ -53,8 +55,6 @@ end
 -- Crew is for monitoring and stopping runs. The parent session directs the work.
 local CREW_ICON = {open = "eye", ["open-diff"] = "branch", ["toggle-group"] = "chevron_down",
 	stop = "close", ["stop-run"] = "close", interrupt = "pause", kill = "close"}
-local CREW_BG = {working = "selected", success = "dock_bg", waiting = "editor.find_match"}
-local CREW_EDGE = {working = "running", success = "done", waiting = "waiting", error = "error"}
 local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 	local acts, replies, seen = {}, {}, {}
 	local allowed = p.panel_actions
@@ -122,7 +122,7 @@ local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 	for i, chip in ipairs(r.chips or {}) do chips[i] = ui.badge{key = "chip:" .. i, chip, tone = "muted"} end
 	local body = ui.column{key = member and "card" or rkey, w = member and "grow" or nil, gap = brief and 2 or 4,
 		pad = member and {4, 8, 8, 8} or {4, 4 + 8 * indent},
-		bg = member and (CREW_BG[state] or "bg_elevated") or nil, radius = member and "radius.md" or nil,
+		radius = member and "radius.md" or nil,
 		ui.row{key = "line", w = member and "100%" or nil, gap = 6, align = "center",
 			not member and ui.icon{key = "icon", name = icon, tone = tone or "secondary"} or false,
 			inspect and k.button{key = "inspect", label = label, intent = "quiet", pad = 0, grow = 1, justify = "start", clip = true,
@@ -148,7 +148,7 @@ local function panel_row(a, panel, r, rkey, st, p, expanded, parent_stop)
 	}
 	if not member then return body end
 	return ui.row{key = rkey, w = "100%", pad = {0, 0, 0, 12 * indent},
-		ui.row{key = "edge", w = 3, h = "grow", bg = CREW_EDGE[state] or "border", radius = "radius.sm"}, body}
+		ui.row{key = "edge", w = 2, h = "grow", bg = indent > 0 and "border" or nil, radius = "radius.sm"}, body}
 end
 
 local function progress(key, done, total, color, width)
@@ -333,13 +333,13 @@ local function header(p, compact)
 	local process = PROCESS[status] or "Unknown"
 	local fill = p.mode == "atlas" and "atlas_bg" or (p.dock and "dock_bg" or nil)
 	local fg = p.mode == "atlas" and "atlas_accent" or (p.dock and "dock_accent" or nil)
-	return ui.column{key = "header", min_h = 48, pad = {8, 12}, gap = 4, bg = fill,
+	return ui.column{key = "header", min_h = 44, pad = {8, 8, 8, 12}, gap = 2, bg = fill,
 		ui.row{key = "address", w = "grow", gap = 4, align = "center",
-			ui.text{key = "title", title, fg = fg, weight = "semibold", grow = 1, elide = "end"},
-			not compact and not p.sheet and k.icon_button{key = "hide_inspector", label = "Hide Inspector", icon = "sidebar_right", on_press = deck.act("set_layout", {right_open = false})} or false},
+			ui.text{key = "title", title, fg = fg, weight = "medium", grow = 1, elide = "end"},
+			not compact and not p.sheet and k.icon_button{key = "hide_inspector", label = "Hide Inspector", icon = "sidebar_right", dense = true, fg = "text_secondary", on_press = deck.act("set_layout", {right_open = false})} or false},
 		p.offline and k.status{key = "offline", state = "offline", label = "Offline · " .. p.offline} or session and ui.row{key = "subtitle", gap = 8, align = "center", wrap = true,
-			a and k.status{key = "activity", state = activity(a)} or ui.text{key = "scope", "Session panels", tone = "secondary"},
-			(a or tab and tab.kind == "shell") and ui.text{key = "process", "Process: " .. process, tone = "secondary"} or false} or false,
+			a and k.status{key = "activity", state = activity(a)} or ui.text{key = "scope", "Session panels", size = "caption", fg = "text_secondary"},
+			(a or tab and tab.kind == "shell") and ui.text{key = "process", "Process: " .. process, size = "caption", fg = "text_secondary"} or false} or false,
 	}
 end
 
@@ -349,18 +349,18 @@ local function job_details(p, compact)
 	local args = {job = j.id}
 	local stopped = (j.last_status or ""):match("^stopped") or j.last_status == "failed" and j.last_headline == "stopped by the user"
 	local status = j.running and "Running" or (stopped and "Stopped") or ({needs_you = "Needs you", ok = "Passed"})[j.last_status]
-		or ((j.last_status or "") ~= "" and j.last_status) or (not j.paused and (j.enabled and "Ready" or "Disabled"))
-	return ui.column{key = "job_details", w = "100%", pad = {16, 0}, gap = 12,
-		ui.text{key = "host", p.host, tone = "secondary", wrap = true},
+		or ((j.last_status or "") ~= "" and (j.last_status:gsub("_", " "):gsub("^%l", string.upper))) or (not j.paused and (j.enabled and "Ready" or "Disabled"))
+	return ui.column{key = "job_details", w = "100%", pad = {12, 0}, gap = 12,
+		ui.text{key = "host", p.host, size = "caption", fg = "text_secondary", wrap = true},
 		ui.row{key = "head", gap = 8, align = "center", wrap = true,
 			k.title{key = "name", label = j.name},
-			status and k.status{key = "state", label = status, state = ({Running = "working", ["Needs you"] = "waiting", Passed = "success", Stopped = "stopped", Ready = "ready", Disabled = "idle", quiet = "idle", unchanged = "idle"})[status] or "error"} or false,
+			status and k.status{key = "state", label = status, state = ({Running = "working", ["Needs you"] = "waiting", Passed = "success", Stopped = "stopped", Ready = "ready", Disabled = "idle", Quiet = "idle", Unchanged = "idle"})[status] or "error"} or false,
 			j.paused and k.status{key = "paused", label = "Paused", state = "idle", icon = "pause"} or false},
 		k.toolbar{key = "actions", label = "Run actions",
 			j.running and k.button{key = "stop", label = "Stop run", icon = "stop", intent = "danger", on_press = deck.act("job_stop", args)}
 				or k.button{key = "run", label = "Run now", icon = "play", intent = "primary", disabled = p.paused, on_press = deck.act("job_run_now", args)},
 			p.paused and ui.text{key = "global", "All jobs are paused", tone = "secondary", wrap = true} or false},
-		k.card{key = "summary", w = "grow",
+		ui.column{key = "summary", w = "grow", gap = 12,
 			k.key_value{key = "schedule", label = "Schedule", value = j.schedule or "Manual", stacked = true},
 			j.paused and k.button{key = "resume", label = "Resume job", icon = "play", on_press = deck.act("jobs_resume", args)}
 				or k.button{key = "pause", label = "Pause job", icon = "pause", on_press = deck.act("jobs_pause", args)},
@@ -376,7 +376,7 @@ local function job_details(p, compact)
 		j.running and ui.text{key = "delete_help", "Stop the run before deleting this job.", tone = "secondary", wrap = true} or false,
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"} or false,
 		(j.last_headline or "") ~= "" and ui.text{key = "last", j.last_headline, wrap = true} or false,
-		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = "Last report →", intent = "quiet", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
+		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = "Open last report", intent = "quiet", justify = "start", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
 	}
 end
 
@@ -398,10 +398,10 @@ local function workspace_details(p)
 		local changes = d and d.kind == "changes"
 		local name = changes and (p.change and p.change.path or "Select a changed file") or
 			d and ((d.name or d.title) .. (d.dirty and " · Modified" or "")) or "No file selected"
-		rows[1] = ui.text{key = "project", p.project, tone = "secondary", elide = "middle"}
-		rows[2] = k.card{key = "document", w = "grow",
+		rows[1] = ui.text{key = "project", p.project, size = "caption", fg = "text_secondary", elide = "middle"}
+		rows[2] = ui.column{key = "document", w = "grow", gap = 2,
 			ui.text{key = "name", name, weight = "medium", elide = "middle"},
-			ui.text{key = "counts", #p.docs .. " open · " .. p.dirty .. " unsaved", tone = "secondary", wrap = true}}
+			ui.text{key = "counts", #p.docs .. " open · " .. p.dirty .. " unsaved", size = "caption", fg = "text_secondary", wrap = true}}
 		-- The editor's Outline owns code navigation. Markdown has no Outline toggle.
 		if not d or d.kind ~= "markdown" or #p.symbols == 0 then return ui.column{key = "details", pad = {12, 0}, gap = 8, table.unpack(rows)} end
 		rows[3] = k.section{key = "outline", label = "Outline"}
@@ -453,11 +453,10 @@ local function sections(p, st, s, counts, compact)
 	local crew = {}
 	if counts.running > 0 then crew[#crew + 1] = counts.running .. " working" end
 	if counts.waiting > 0 then crew[#crew + 1] = counts.waiting .. " waiting" end
-	add("questions", s.questions, ui.text{key = "questions", counts.questions .. " open", tone = "muted", fg = counts.questions > 0 and "question" or nil})
-	add("todos", s.todos, ui.text{key = "todo", counts.todo_done .. "/" .. counts.todo_all, tone = "muted"})
-	add("crew", s.crew, ui.text{key = "crew", #crew > 0 and table.concat(crew, " · ") or tostring(counts.crew), tone = "secondary",
-		fg = counts.waiting > 0 and counts.running == 0 and "waiting" or nil})
-	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), tone = "muted"})
+	add("questions", s.questions, ui.text{key = "questions", counts.questions .. " open", size = "caption", fg = "text_secondary"})
+	add("todos", s.todos, ui.text{key = "todo", counts.todo_done .. "/" .. counts.todo_all, size = "caption", fg = "text_secondary", tabular = true})
+	add("crew", s.crew, ui.text{key = "crew", #crew > 0 and table.concat(crew, " · ") or tostring(counts.crew), size = "caption", fg = "text_secondary"})
+	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), size = "caption", fg = "text_secondary", tabular = true})
 	add("panels", s.panels)
 	if p.dock then kids[#kids + 1] = workspace_details(p) end
 	if compact then

@@ -6,6 +6,8 @@
 -- (a terminal printing, a job finishing, a notification) re-renders it. Compact (a phone): the
 -- same rows and menus, with search and sort in session_actions.
 local k = ui.kit
+-- Harness brand colours (POLISH-V2.md Colour). pi's and Claude's logos keep their own colours.
+local BRAND = {pi = "running", claude = "warm", codex = "green", agy = "question", copilot = "purple"}
 local function matches(q, ...)
 	q = (q or ""):lower()
 	local hay = table.concat({...}, "\n"):lower()
@@ -28,11 +30,12 @@ local function working(s)
 	return not waiting(s) and (s.working or s.quick == "running")
 end
 
+-- The word, its colour (a theme token: POLISH-V2.md Colour) and its glyph.
 local function mark(s)
 	if waiting(s) then return "Waiting for you", "waiting", "mark_waiting" end
 	if s.error then return "Error", "error", "mark_error" end
-	if s.question then return working(s) and "Working · Question" or "Question", "secondary", "mark_question" end
-	if s.unseen then return working(s) and "Working · Unread" or s.done and "Finished · Unread" or "Unread", "secondary", "bell" end
+	if s.question then return working(s) and "Working · Question" or "Question", "question", "mark_question" end
+	if s.unseen then return working(s) and "Working · Unread" or s.done and "Finished · Unread" or "Unread", "accent", "bell" end
 	if working(s) then return "Working", "running", "mark_working" end
 	if s.done then return "Finished", "done", "check" end
 	return nil, nil
@@ -61,17 +64,23 @@ local function shown(p, query, collapsed)
 end
 
 -- kit.list_row, except that the title is regular weight: medium only for the selected or an
--- unread session, so the list reads as text and the one you are on stands out.
+-- unread session, so the list reads as text and the one you are on stands out. The button's fg
+-- inks only its harness glyph (the brand colour); the title keeps the text colour. The status
+-- word leads the second line in its status colour, the rest stays quiet.
 local function session_button(p)
-	p.hide_label, p.w, p.min_h = true, "grow", p.secondary and 44 or 32
+	p.hide_label, p.w, p.min_h = true, "grow", (p.secondary or p.state) and 44 or 32
 	p.radius, p.pad, p.gap = "radius.md", {4, 8}, 8
+	local line = p.state and ui.row{key = "meta", w = "100%",
+		ui.text{key = "state", p.state, size = "caption", fg = p.state_fg},
+		p.secondary and ui.text{key = "secondary", " · " .. p.secondary, size = "caption", fg = "text_secondary", clip = true, elide = p.secondary_elide} or false}
+		or p.secondary and ui.text{key = "secondary", p.secondary, size = "caption", fg = "text_secondary", clip = true, elide = p.secondary_elide}
 	local kids = {p.leading or false,
 		ui.column{key = "copy", w = "grow", gap = 2,
-			ui.text{key = "title", p.label, weight = p.strong and "medium" or nil, clip = true, elide = p.title_elide},
-			p.secondary and ui.text{key = "secondary", p.secondary, size = "caption", fg = "text_secondary", clip = true, elide = p.secondary_elide} or false},
+			ui.text{key = "title", p.label, weight = p.strong and "medium" or nil, fg = "text", clip = true, elide = p.title_elide},
+			line or false},
 		p.status or false}
 	for i, c in ipairs(kids) do p[i] = c end
-	p.leading, p.status, p.secondary, p.strong, p.title_elide, p.secondary_elide = nil, nil, nil, nil, nil, nil
+	p.leading, p.status, p.secondary, p.strong, p.title_elide, p.secondary_elide, p.state, p.state_fg = nil, nil, nil, nil, nil, nil, nil, nil
 	return ui.button(p)
 end
 
@@ -91,30 +100,32 @@ local function row(s, p, under)
 	if under and not activity and under == (g and g.label or "Chats") then place = nil end
 	if p.offline[s.machine] then
 		full = full .. (desc and " · " .. desc or "")
-		place, desc, tone, icon = place and full or desc, "Offline", "secondary", k.status_icon("offline")
+		place, desc, tone, icon = place and full or desc, "Offline", "offline", k.status_icon("offline")
 	end
 	local parts = {}
-	for _, x in ipairs({desc or false, s.hidden and "Hidden" or false, place or false,
+	for _, x in ipairs({s.hidden and "Hidden" or false, place or false,
 		(s.comments or 0) > 0 and s.comments .. (s.comments == 1 and " comment" or " comments") or false}) do
 		if x then parts[#parts + 1] = x end
 	end
-	local meta = #parts > 0 and table.concat(parts, " · ") or nil
+	local rest = #parts > 0 and table.concat(parts, " · ") or nil
 	local action = deck.act("focus_session", {session = s.id, reopen = true})
 	local menu = ui.intent("row_menu", {session = s.id})
 	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. (desc and desc .. " · " or "") .. (s.hidden and "Hidden · " or "") .. full)
 	local glyph = k.session_icon(s, g and g.key == "chats")
+	local ink = glyph == "chat" and "purple" or BRAND[s.harness] or BRAND[s.agent]
 	local alert = not p.offline[s.machine] and (waiting(s) or s.question)
 	-- A little amber ! above the agent, inside the usual icon slot. Keep the
 	-- separate status mark: it distinguishes a question from a blocking wait.
 	local head = alert and ui.column{key = "attention", w = 14, align = "center", gap = p.dense and 1 or 2,
 		ui.spacer{key = "stroke", w = p.dense and 3 or 5, h = p.dense and 4 or 11, bg = "waiting", radius = "radius.sm"},
 		ui.spacer{key = "dot", w = p.dense and 2 or 4, h = p.dense and 2 or 4, bg = "waiting", radius = "radius.sm"},
-		ui.icon{key = "agent", name = glyph}} or nil
-	local button = session_button{key = "session:" .. s.id, label = title(s), secondary = not p.dense and meta or nil, strong = active or s.unseen,
+		ui.icon{key = "agent", name = glyph, fg = ink}} or nil
+	local button = session_button{key = "session:" .. s.id, label = title(s), secondary = not p.dense and rest or nil, strong = active or s.unseen,
+		state = not p.dense and desc or nil, state_fg = tone, fg = ink,
 		title_elide = "end", secondary_elide = "end", icon = not alert and glyph or nil, leading = head, selected = active,
 		on_press = p.phone and ui.intent("action", {act = action}) or action,
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
-		on_context = menu, status = icon and ui.icon{key = "status", name = icon, tone = tone} or nil}
+		on_context = menu, status = icon and ui.icon{key = "status", name = icon, fg = tone} or nil}
 	button[#button + 1] = ui.tooltip{key = "info", tip}
 	local result = ui.row{key = "row:" .. s.id, radius = "radius.md", align = "center", button,
 		p.phone and k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu} or false,

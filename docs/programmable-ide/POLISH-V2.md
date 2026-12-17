@@ -108,6 +108,51 @@ Desktop, logical points. Touch keeps its 44 pt targets.
   Study 06, Graphite and Warm stay available (themes are a feature) and get the same role
   treatment. The default is chosen with the user once Standard and Deckhand exist.
 
+## Colour (user, 2026-12-17: "more colour everywhere")
+
+Existing theme tokens only, foreground only: glyphs, status words and small marks, never whole
+rows or blocks. Every token below passes 4.5:1 as text on every surface in all four themes, dark
+and light, also under the hover, pressed and selected fills (lowest: 5.4:1, Ghostty dark `error`
+on a selected row in a menu). `pop` is a surface (`bg_elevated`), not a hue; `hi` is `accent`.
+
+| Status | Token | Where |
+|---|---|---|
+| Working | `running` | glyph + word: session rows, Inspector, Crew, job and run status, Fleet |
+| Waiting for you / Needs you | `waiting` | the same, plus "N need you", the Inspector's Needs you button |
+| Question / approval | `question` | |
+| Error | `error` | |
+| Offline | `offline` | |
+| Done / Finished / Passed | `done` | |
+| Unread | `accent` | session rows' bell and word |
+| Idle, Ready, Stopped, Blocked | `text_secondary` | |
+
+| Harness | Token | Why |
+|---|---|---|
+| pi | `running` | the blue-cyan of pi's logo |
+| Claude Code | `warm` | Clawd's orange |
+| Codex | `green` | OpenAI's green |
+| Antigravity | `question` | Google blue, the same in every theme (`accent` is orange in Warm) |
+| Copilot | `purple` | Copilot's violet |
+
+pi's and Claude's logos draw in their own colours (the renderer ignores fg for a logo); Codex,
+Antigravity and Copilot glyphs take the token on session rows, New session's session rows, the
+Inspector header and Context, and Fleet. In the New session and New chat harness choice the
+chosen harness's segment (name and glyph) takes its token; the others stay quiet.
+
+| Area | Token | Glyph |
+|---|---|---|
+| Dry Docks | `dock_accent` | anchor (always, not only while open) |
+| Atlas | `atlas_accent` | unchanged |
+| Projects | `accent` | folder |
+| Chats | `purple` | chat (also open chats' rows; shares Atlas's violet hue) |
+| Open in IDE | `green` | folder_open |
+| Jobs | `warm` | clock (nav, All jobs and Jobs headings, job notifications) |
+| Usage | `running` | info (nav, the Usage header; its meters already use `running`) |
+| Settings | `offline` | sliders (a quiet slate: Settings is a tool, not a place) |
+
+The glyph takes the area colour; the label keeps the text colour. Tinted backgrounds per area
+(Dry Docks' `dock_bg`/`dock_sel` pattern for every area) wait for the tint syntax (`"token/NN"`).
+
 ## Kit v2 (`ui/deckhand/kit.lua`, public to users and mods)
 
 | Helper | Shape |

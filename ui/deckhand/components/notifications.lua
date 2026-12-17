@@ -2,6 +2,8 @@
 local k = ui.kit
 local KIND = {finished = "Finished", waiting = "Waiting for you", error = "Error", exited = "Exited", job = "Job", update = "Update"}
 local ICON = {finished = k.status_icon("success"), waiting = k.status_icon("waiting"), error = k.status_icon("error"), exited = k.status_icon("stopped"), job = "clock", update = "refresh"}
+-- Each kind's colour (POLISH-V2.md Colour): its glyph and its word. A job is the Jobs area's amber.
+local INK = {finished = "done", waiting = "waiting", error = "error", exited = "text_secondary", job = "warm", update = "accent"}
 
 local function view(p, st, compact)
 	local rows = {}
@@ -13,19 +15,27 @@ local function view(p, st, compact)
 		local place = (n.place or "") ~= "" and " · " .. n.place or ""
 		local action = destination and (tab and "Open tab" or "Open session") or not n.read and "Mark read" or nil
 		local detail = (n.read and "Read" or "Unread") .. (title ~= kind and " · " .. kind or "") .. place
+		local ink = INK[n.kind] or "text_secondary"
+		-- The kind leads the second line in its colour; read state and place stay quiet.
+		local named = title ~= kind
+		local line = ui.row{key = "meta", w = "100%",
+			named and ui.text{key = "state", kind, size = "caption", fg = ink} or false,
+			ui.text{key = "secondary", (named and " · " or "") .. (n.read and "Read" or "Unread") .. place, size = "caption", fg = "text_secondary", clip = true, elide = "end"}}
 		if n.code == "project_account_unavailable" or n.code == "project_harness_unreadable" then
 			rows[#rows + 1] = ui.use("deckhand.harness", {key = "notice:" .. n.id})
 		elseif action then
-			rows[#rows + 1] = k.list_row{key = "n:" .. n.id, label = title, icon = ICON[n.kind] or "bell", secondary = detail,
+			local item = k.list_row{key = "n:" .. n.id, label = title, icon = ICON[n.kind] or "bell", secondary = detail, fg = ink,
 				status = ui.text{key = "action", action, tone = "accent"},
 				[4] = ui.tooltip{key = "tip", action .. ": " .. title},
 				on_press = destination and ui.intent("visit", {id = not n.read and n.id or nil, destination = destination})
 					or deck.act("notifications_mark_read", {id = n.id})}
+			-- the button's fg inks the glyph; the title keeps the text colour
+			item[1][1].fg, item[1][2] = "text", line
+			rows[#rows + 1] = item
 		else
 			rows[#rows + 1] = ui.row{key = "n:" .. n.id, pad = {4, 8}, gap = 8, align = "center",
-				ui.icon{key = "icon", name = ICON[n.kind] or "bell"},
-				ui.column{key = "copy", gap = 4, w = "grow", ui.text{key = "title", title, wrap = true},
-					ui.text{key = "detail", detail, tone = "secondary", wrap = true}}}
+				ui.icon{key = "icon", name = ICON[n.kind] or "bell", fg = ink},
+				ui.column{key = "copy", gap = 4, w = "grow", ui.text{key = "title", title, wrap = true}, line}}
 		end
 	end
 	local web = p.web

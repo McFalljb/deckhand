@@ -142,13 +142,17 @@ local function view(p, st, compact)
 		end
 	end
 	if compact or not p.left then return ui.column{key = "overlay", dialog} end
+	-- The button's fg inks its glyph in the area's colour (POLISH-V2.md Colour); the label keeps the text colour.
+	local function link(key, icon, label, desc, ink, action)
+		return k.button{strip = p.strip, intent = "quiet", justify = "start", key = key, icon = icon, label = label, desc = p.strip and desc or nil, w = "grow",
+			fg = ink, hide_label = not p.strip or nil, on_press = action,
+			not p.strip and ui.text{key = "label", label, fg = "text", clip = true, elide = "end"} or false,
+			not p.strip and desc and ui.text{key = "count", desc, size = "caption", fg = "text_secondary", tabular = true} or false}
+	end
 	return (p.strip and ui.row or ui.column){key = "links", w = "100%",
-		k.button{strip = p.strip, intent = "quiet", justify = "start", key = "open:projects", icon = "folder", label = "Projects", desc = p.projects > 0 and tostring(p.projects) or nil, w = "grow",
-			on_press = ui.intent("open", {mode = "projects", serial = p.serial})},
-		k.button{strip = p.strip, intent = "quiet", justify = "start", key = "open:chats", icon = "chat", label = "Chats", desc = p.chats > 0 and tostring(p.chats) or nil, w = "grow",
-			on_press = ui.intent("open", {mode = "chats", serial = p.serial})},
-		k.button{strip = p.strip, intent = "quiet", justify = "start", key = "open:folder", icon = "folder_open", label = "Open in IDE", w = "grow",
-			on_press = deck.act("set_focus", {widget = "picker:open_folder"})}, dialog}
+		link("open:projects", "folder", "Projects", p.projects > 0 and tostring(p.projects) or nil, "accent", ui.intent("open", {mode = "projects", serial = p.serial})),
+		link("open:chats", "chat", "Chats", p.chats > 0 and tostring(p.chats) or nil, "purple", ui.intent("open", {mode = "chats", serial = p.serial})),
+		link("open:folder", "folder_open", "Open in IDE", nil, "green", deck.act("set_focus", {widget = "picker:open_folder"})), dialog}
 end
 
 return ui.component{

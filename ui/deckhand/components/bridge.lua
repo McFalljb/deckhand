@@ -34,7 +34,7 @@ local function counts(p)
 		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = {4, 6}, hide_label = true, w = "grow",
 			justify = "start", gap = 6, on_press = ui.intent("open", {id = "fleet"}),
 			ui.icon{key = "glyph", name = glyph, fg = ink},
-			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite"},
+			ui.text{key = "summary", summary, w = "grow", fg = ink ~= "text_secondary" and ink or nil, clip = true, live = "polite"},
 			ui.tooltip{key = "detail", "Fleet · " .. (#list > 0 and detail or "No alerts")}},
 		k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")}}
 end

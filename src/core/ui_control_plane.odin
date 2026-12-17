@@ -687,8 +687,9 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	a.ledger_error = ui_cp_decode(ledger_changes_list(UI_CP_LEDGER_LIMIT), &a.ledger)
 	r, _ = adoption_list_apply(Adoption_List{}, me)
 	a.adoptions_error = ui_cp_decode(r, &a.adoptions)
-	// the mods live in the core: a window with a core of its own asks it (client_call); the list
-	// it would read here is its own process's, which runs none
+	// the mods live in the core: a window with a core of its own reads the list it last had from
+	// it (client_core.odin's client_mods_read: never waited for); the list it would read here is
+	// its own process's, which runs none
 	if replica_process && replica_mod_list != nil do r = replica_mod_list()
 	else do r, _ = apply_mod_list(Mod_List{})
 	a.mods_error = ui_cp_decode(r, &a.mods)
@@ -696,7 +697,8 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	a.memory_error = ui_cp_decode(r, &a.memory)
 }
 
-// The core's mod_list, asked by a window replica (client_core.odin sets it): its strings temp.
+// The core's mod_list as a window replica last read it, without waiting (client_core.odin sets
+// it): its strings temp.
 replica_mod_list: proc() -> Result
 
 // Use the same read-only inventory sources as the local user's commands. Never

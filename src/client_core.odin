@@ -174,10 +174,66 @@ client_core_connect :: proc(data: string) -> string {
 	core.files_root_reset_send = proc(base: string) {client_send(core.Files_Set_Root{base = base})}
 	core.replica_ui_send = proc(cmd: core.Command, menu: string) {client_send(cmd, menu)}
 	core.replica_request = window_request_run // what this process's core package asks of the window (window_requests.odin)
-	core.replica_mod_list = proc() -> core.Result {return client_call(core.Mod_List{})} // Atlas's Mods and the Mods page (ui_control_plane.odin)
+	core.replica_mod_list = client_mods_read // Atlas's Mods and the Mods page (ui_control_plane.odin)
 	core.replica_facts_text = proc() -> string {return client.facts_sent} // its own snapshot's facts (window_link.odin)
 	core.replica_tab_facts_text = proc(tab_id: u64) -> string {return client.tab_facts_sent[tab_id] or_else ""}
 	return client_core_subscribe()
+}
+
+// The core's mod list as the window last read it: Atlas's Mods, the Mods page and the Bridge's
+// Mods row (core.replica_mod_list, read by ui_control_plane.odin's ui_cp_atlas while the frame
+// builds its view). Never waited for: a read answers the last good list and only marks it wanted;
+// client_mods_tick, after the core's tick and outside the view, asks the core then (a command of
+// the window's own bumps Atlas's lists, which reads it again), and every CLIENT_MODS_EVERY_SHOWN
+// while the Mods page or Settings → Mods is in front, every CLIENT_MODS_EVERY otherwise, for what
+// the core changes itself (a proposal, an action, a crash, an approval from a browser). A list
+// that differs makes Atlas's lists read again; a failed, lost or timed-out answer keeps the last
+// good one.
+CLIENT_MODS_EVERY_SHOWN :: 2 * time.Second
+CLIENT_MODS_EVERY :: 15 * time.Second
+CLIENT_MODS_TIMEOUT :: 10 * time.Second
+
+@(private)
+client_mods: struct {
+	async:    Client_Async,
+	data:     string, // the last good answer's data (heap); "" before the first
+	asked_at: time.Tick,
+	wanted:   bool, // a read since the last ask: ask again (client_mods_tick)
+	mine:     bool, // the next read is the one a new list caused: it wants nothing
+}
+
+// The last good list (strings temp); before the first answer, a failure that says so.
+client_mods_read :: proc() -> core.Result {
+	if client_mods.mine do client_mods.mine = false
+	else if !client_mods.wanted {
+		client_mods.wanted = true
+		app.redraw = true // the frame that asks
+	}
+	if client_mods.data == "" do return core.fail("the core has not sent its mods yet")
+	return {ok = true, data = strings.clone(client_mods.data, context.temp_allocator)}
+}
+
+// Each frame (client_after_tick): the answer, if it came, and the next ask when due.
+client_mods_tick :: proc() {
+	if client.sock == nil do return
+	switch status, r := client_async_poll(&client_mods.async, CLIENT_MODS_TIMEOUT); status {
+	case .Done:
+		if !r.ok || r.pending || r.data == client_mods.data do break
+		heap := runtime.heap_allocator()
+		delete(client_mods.data, heap)
+		client_mods.data = strings.clone(r.data, heap)
+		client_mods.mine = true
+		core.ui_control_plane_bump({.Atlas})
+		app.redraw = true
+	case .Idle:
+		shown := core.state.layout.left_tab == .Mods || core.state.focus_widget == "settings_mods"
+		due := time.tick_since(client_mods.asked_at) >= (shown ? CLIENT_MODS_EVERY_SHOWN : CLIENT_MODS_EVERY)
+		if (!client_mods.wanted && !due) || client.lost do break
+		client_mods.wanted = false
+		client_mods.asked_at = time.tick_now()
+		client_async_start(&client_mods.async, core.Mod_List{})
+	case .Pending, .Lost, .Timed_Out:
+	}
 }
 
 // No core came up and the window runs the core in its own process instead (main.odin's fallback):

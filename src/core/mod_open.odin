@@ -165,6 +165,27 @@ mod_open_take_origin :: proc(tab_id: u64) -> (mod_id, name: string, ok: bool) {
 	return "", "", false
 }
 
+// A card's page that will not open (the window refused, the session went): its label goes.
+mod_open_drop_origin :: proc(tab_id: u64) {
+	if id, name, ok := mod_open_take_origin(tab_id); ok {
+		delete(id)
+		delete(name)
+	}
+}
+
+// Drops the labels of tabs the window no longer owes (its answer timed out, its request was
+// cancelled, the window went): those tabs never come, so a click must not wait for them.
+@(private = "file")
+mod_open_pending_prune :: proc() {
+	for i := len(mod_open_pending) - 1; i >= 0; i -= 1 {
+		p := mod_open_pending[i]
+		if tab_host_waits_for_tab(p.tab_id) do continue
+		delete(p.mod_id)
+		delete(p.name)
+		ordered_remove(&mod_open_pending, i)
+	}
+}
+
 @(private = "file")
 mod_open_pending_add :: proc(tab_id: u64, mod_id, name: string) {
 	if len(mod_open_pending) >= MOD_OPEN_PENDING_MAX {
@@ -248,6 +269,7 @@ apply_mod_open :: proc(c: Mod_Open, caller: Caller, request_id: u64) -> (Result,
 				return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","opened":"url","tab_id":%d,"again":true}}`, c.mod_id, t.id)}, true
 			}
 		}
+		mod_open_pending_prune()
 		for p in mod_open_pending do if p.mod_id == c.mod_id do return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","opened":"url","tab_id":%d,"again":true}}`, c.mod_id, p.tab_id)}, false
 		s, opened := machine_host_session()
 		if s == nil do return fail(MACHINE_PAGE_NO_SESSION), opened
@@ -257,10 +279,7 @@ apply_mod_open :: proc(c: Mod_Open, caller: Caller, request_id: u64) -> (Result,
 		mod_open_pending_add(tab_id, c.mod_id, one_line(name, context.temp_allocator))
 		res, _, made := browser_open_tab(s, target, caller, request_id, tab_id)
 		if !res.ok {
-			if id, label, waiting := mod_open_take_origin(tab_id); waiting {
-				delete(id)
-				delete(label)
-			}
+			mod_open_drop_origin(tab_id)
 			return res, true
 		}
 		if !res.pending do res.data = fmt.tprintf(`{{"mod_id":"%s","opened":"url","tab_id":%d}}`, c.mod_id, made)

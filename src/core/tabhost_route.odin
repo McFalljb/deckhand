@@ -338,6 +338,12 @@ tab_host_forget :: proc(request_id: u64) {
 // Calls and requests in flight (tests).
 tab_host_waiting :: proc() -> int {return len(host.waits)}
 
+// Whether the window still owes the answer of the call that makes tab tab_id (mod_open.odin).
+tab_host_waits_for_tab :: proc(tab_id: u64) -> bool {
+	for w in host.waits do if w.tab_id == tab_id do return true
+	return false
+}
+
 // Every deadline passed (tests).
 @(private)
 tab_host_expire_for_test :: proc() {
@@ -794,9 +800,11 @@ routed :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64 = 0, q
 tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, window_changed: bool, quiet_home := false) -> bool {
 	#partial switch c in cmd {
 	case Browser_Open:
-		if !r.ok do return false
 		s, _ := browser_open_session(caller, c.session)
-		if s == nil do return false
+		if !r.ok || s == nil {
+			mod_open_drop_origin(tab_id) // a card's page that will not open (mod_open.odin)
+			return false
+		}
 		url := c.url != "" ? c.url : BROWSER_BLANK
 		if c.url != "" do url, _ = browser_url_normalize(c.url)
 		// an agent (a pi tab, a control caller) never changes what the user sees: its tab opens

@@ -1244,7 +1244,8 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 			}
 		}
 	}
-	if .Disabled in n.flags && n.kind in INTERACTIVE_KINDS {
+	// (a switch says it with its faded track, never a filled box around it)
+	if .Disabled in n.flags && n.kind in INTERACTIVE_KINDS && n.kind != .Toggle {
 		d.backgroundColor = cc(w.pal.rail)
 		d.border = {}
 	}

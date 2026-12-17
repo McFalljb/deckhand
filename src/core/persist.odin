@@ -65,7 +65,7 @@ persist_on_event :: proc(ev: Event) {
 		// the page's address and title are saved; loading and history are not
 		// (an empty `what`: a popup's new tab, saved)
 		if c := e.command.(Browser_Update); c.what != {} && c.what & {.Url, .Title} == {} do return
-	case Pi_Status_Update, Program_Status, Set_Unread, Mark_All_Read, Show_No_Session, Panel_Set, Panel_Remove, Action_Items_Set, Action_Item_Answer, Panel_Action, Set_Focus, Focus_Take, Focus_Release, Set_Files_Filter, Tab_Exited, Cancel_Confirmation, Bridge_Done, Agent_Model_Picker, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Update_Check, Update_Skip, Update_Later, Update_Download, Update_Install, Set_Update_Check, Update_Env, Update_Tick, Update_Checked, Update_Prepared, Install_Agy, Agy_Install_Step, Agy_Install_Done, Jobs_Sync, Jobs_Tick, Job_Run_Done, Job_Mark_Read, Job_Run_Now, Job_Stop, Job_Open, App_Update, App_Restart, App_Input, App_Call, App_Call_Done, App_Screenshot, App_Inspect, Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop, Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel, Claude_Comments, Claude_Prompt, Claude_Wait_Idle, Claude_Wait_Tick, Claude_Held_Op, Claude_Deliver, Claude_Todos, Claude_Task, Claude_Subagent, Claude_Background, Mod_Panel_Set, Mod_Panel_Remove, Mod_Panel_Action, Bar_Set, Bar_Remove, Mod_Style_Set, Mod_Style_Clear, Pi_Tab_Status, Pi_Tab_Send:
+	case Pi_Status_Update, Program_Status, Set_Page_Detail, Set_Unread, Mark_All_Read, Show_No_Session, Panel_Set, Panel_Remove, Action_Items_Set, Action_Item_Answer, Panel_Action, Set_Focus, Focus_Take, Focus_Release, Set_Files_Filter, Tab_Exited, Cancel_Confirmation, Bridge_Done, Agent_Model_Picker, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Update_Check, Update_Skip, Update_Later, Update_Download, Update_Install, Set_Update_Check, Update_Env, Update_Tick, Update_Checked, Update_Prepared, Install_Agy, Agy_Install_Step, Agy_Install_Done, Jobs_Sync, Jobs_Tick, Job_Run_Done, Job_Mark_Read, Job_Run_Now, Job_Stop, Job_Open, App_Update, App_Restart, App_Input, App_Call, App_Call_Done, App_Screenshot, App_Inspect, Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop, Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel, Claude_Comments, Claude_Prompt, Claude_Wait_Idle, Claude_Wait_Tick, Claude_Held_Op, Claude_Deliver, Claude_Todos, Claude_Task, Claude_Subagent, Claude_Background, Mod_Panel_Set, Mod_Panel_Remove, Mod_Panel_Action, Bar_Set, Bar_Remove, Mod_Style_Set, Mod_Style_Clear, Pi_Tab_Status, Pi_Tab_Send:
 		return
 	}
 	persist.gen += 1
@@ -363,6 +363,10 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 			// its address now and its title (browser_nav.odin); the back/forward list is not kept
 			ks(w, "url", bt.url)
 			ks(w, "title", tab.title)
+			if bt.opened_by_mod != "" { // a mod's card opened it: the label stays (mod_open.odin)
+				ks(w, "opened_by_mod", bt.opened_by_mod)
+				ks(w, "opened_by_name", bt.opened_by_name)
+			}
 		}
 		close_obj(w)
 	}
@@ -1116,7 +1120,9 @@ workspace_restore :: proc(text: string) -> string {
 				// a web page (browser_nav.odin): its URL (in cwd), loaded once its session is focused
 				url, _ := to["url"].(json.String)
 				title, _ := to["title"].(json.String)
-				if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+				om, _ := to["opened_by_mod"].(json.String)
+				on, _ := to["opened_by_name"].(json.String)
+				if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], origin_mod = string(om), origin_name = string(on)})
 				continue
 			}
 			if kind == "claude" || kind == "codex" || kind == "agy" || kind == "copilot" {
@@ -1197,7 +1203,9 @@ workspace_restore :: proc(text: string) -> string {
 				if kind == "browser" {
 					url, _ := to["url"].(json.String)
 					title, _ := to["title"].(json.String)
-					if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					om, _ := to["opened_by_mod"].(json.String)
+					on, _ := to["opened_by_name"].(json.String)
+					if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], origin_mod = string(om), origin_name = string(on)})
 					continue
 				}
 				if kind == "claude" || kind == "codex" || kind == "agy" || kind == "copilot" {

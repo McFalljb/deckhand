@@ -75,7 +75,7 @@ export function UiTreeHost(props: {
   // The bundled bar supplies counts even when the replica has no individual questions or tasks.
   const questions = Number(child(bar, "questions")?.text.match(/^\d+/)?.[0] || 0);
   const [done, total] = child(bar, "todo")?.text.match(/^\d+\s*\/\s*\d+$/)?.[0].split("/").map(Number) ?? [0, 0];
-  const globalPage = child(shell, "yard") || child(shell, "inventory") || child(shell, "all_jobs");
+  const globalPage = child(shell, "yard") || child(shell, "inventory") || child(shell, "all_jobs") || child(shell, "mods");
   const nav = session && !session.home && !globalPage && child(shell, "navigator");
   const work = child(child(shell, "work.bar"), "deckhand.work");
   const strip = child(work, "strip");

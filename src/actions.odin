@@ -437,11 +437,15 @@ ACTIONS := [?]Action {
 	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings_mods"})}},
+	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .Mods, keep_layout = true})}},
 	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
 	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .All_Jobs, keep_layout = true})}},
+	// the Mods page: every Lua mod as a card (mods.lua, mod_open.odin)
+	{id = "show_mods", label = "Show mods", make = proc() -> (core.Command, bool) {
+		return core.Set_Left_Tab{tab = .Mods, keep_layout = true}, true
+	}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true

@@ -203,3 +203,114 @@ chat_search_burst :: proc(t: ^testing.T) {
 	client_io(20)
 	testing.expect(t, b.chat_request == 0 && b.pair_until == 1234 && b.result_json == `{"command":"web_pair"}`, b.result_json)
 }
+
+// The core's mod list in a window with a core of its own (client_core.odin's client_mods_read,
+// which the view reads while the frame builds it): a read never writes to or waits on the link;
+// the ask goes after the tick, one at a time; a new list makes Atlas's lists read again, the same
+// one does not; a failure or a silence keeps the last good list; what the core changes itself
+// comes at the next due ask.
+@(test)
+client_mods_never_block_the_frame :: proc(t: ^testing.T) {
+	env, alloc := cc_setup(t)
+	context.allocator = alloc
+	reset :: proc() {
+		client_async_drop(&client_mods.async, abandon = false)
+		delete(client_mods.data, runtime.heap_allocator())
+		delete(client_mods.error, runtime.heap_allocator())
+		client_mods = {}
+	}
+	reset()
+	defer reset()
+	saved_tab := state.layout.left_tab
+	defer state.layout.left_tab = saved_tab
+	state.layout.left_tab = .Mods
+	LIST_A :: `{"enabled":true,"paused":false,"mods":[{"id":"a"}]}`
+	LIST_B :: `{"enabled":true,"paused":false,"mods":[{"id":"a"},{"id":"b"}]}`
+	asked :: proc(t: ^testing.T, env: ^CC_Env, loc := #caller_location) -> string {
+		id := cc_read_id(&env.fc.core, `"mod_list"`)
+		testing.expect(t, id != "", "the tick asked the core", loc = loc)
+		return id
+	}
+	answer :: proc(t: ^testing.T, env: ^CC_Env, id: string, ok: bool, data: string) {
+		cc_send(t, &env.fc.core, ok ? fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":%s}}}}`, id, data) : fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"broke"}}}}`, id))
+		client_io(20)
+	}
+	read :: proc(t: ^testing.T, env: ^CC_Env, loc := #caller_location) -> core.Result {
+		t0 := time.tick_now()
+		r := client_mods_read()
+		testing.expectf(t, time.tick_since(t0) < 20 * time.Millisecond, "a read waited %v", time.tick_since(t0), loc = loc)
+		testing.expect(t, !cw.sock_wait(&env.fc.core, 0), "a read wrote to the link", loc = loc)
+		return r
+	}
+
+	// before any answer: loading (pending), and the read only marks it wanted; the tick asks
+	r := read(t, env)
+	testing.expect(t, r.pending && r.error == "", "loading before the first answer")
+	client_mods_tick()
+	// a failed first answer: its own error, until a good one
+	answer(t, env, asked(t, env), false, "")
+	client_mods_tick()
+	r = read(t, env)
+	testing.expect(t, !r.ok && !r.pending && r.error == "broke", "the first answer's error")
+	read(t, env) // the next frame's read asks again
+	client_mods_tick()
+	id := asked(t, env)
+	// a read while the ask is out (a command of the window's since): one ask at a time, then again
+	read(t, env)
+	client_mods_tick()
+	testing.expect(t, !cw.sock_wait(&env.fc.core, 0), "one ask at a time")
+	rev := core.ui_control_plane_part_rev[.Atlas]
+	answer(t, env, id, true, LIST_A)
+	client_mods_tick()
+	testing.expect_value(t, core.ui_control_plane_part_rev[.Atlas], rev + 1)
+	r = read(t, env)
+	testing.expect(t, r.ok && r.data == LIST_A, "the new list")
+	client_mods_tick()
+	answer(t, env, asked(t, env), true, LIST_A)
+	client_mods_tick()
+	testing.expect_value(t, core.ui_control_plane_part_rev[.Atlas], rev + 1) // the same list: nothing to read again
+
+	// a failed answer, then a silence past the timeout: the last good list stays
+	endings := 0 // sometimes: each ending ran
+	read(t, env)
+	client_mods_tick()
+	answer(t, env, asked(t, env), false, "")
+	client_mods_tick()
+	endings += 1
+	read(t, env)
+	client_mods_tick()
+	asked(t, env)
+	client_mods.async.sent_at = time.tick_add(time.tick_now(), -CLIENT_MODS_TIMEOUT)
+	client_mods_tick()
+	testing.expect(t, client_mods.async.req_id == "", "the silent ask timed out")
+	endings += 1
+	r = read(t, env)
+	testing.expect(t, r.ok && r.data == LIST_A, "a failure keeps the last good list")
+	testing.expect_value(t, endings, 2)
+	testing.expect_value(t, core.ui_control_plane_part_rev[.Atlas], rev + 1)
+
+	// the core's own change: at the next due ask while the page is in front
+	client_mods.wanted = false
+	client_mods_tick()
+	testing.expect(t, client_mods.async.req_id == "", "asked before it was due")
+	client_mods.asked_at = time.tick_add(time.tick_now(), -CLIENT_MODS_EVERY_SHOWN)
+	client_mods_tick()
+	answer(t, env, asked(t, env), true, LIST_B)
+	client_mods_tick()
+	r = read(t, env)
+	testing.expect(t, r.ok && r.data == LIST_B, "the core's change came")
+	// the read the new list caused asks nothing
+	client_mods_tick()
+	testing.expect(t, client_mods.async.req_id == "", "the list's own read asked again")
+
+	// nobody sees the window: nothing timed; a read (a frame drawn) still asks
+	saved_hidden := client.hidden
+	defer client.hidden = saved_hidden
+	client.hidden = true
+	client_mods.asked_at = time.tick_add(time.tick_now(), -CLIENT_MODS_EVERY)
+	client_mods_tick()
+	testing.expect(t, client_mods.async.req_id == "", "asked while hidden")
+	read(t, env)
+	client_mods_tick()
+	asked(t, env)
+}

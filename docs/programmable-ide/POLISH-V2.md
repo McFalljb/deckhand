@@ -156,6 +156,7 @@ chosen harness's segment (name and glyph) takes its token; the others stay quiet
 | Chats | `purple` | chat (also open chats' rows; shares Atlas's violet hue) |
 | Open in IDE | `green` | folder_open |
 | Jobs | `warm` | clock (nav, All jobs and Jobs headings, job notifications) |
+| Mods | `question` | file_package (nav, the Mods page's heading and its cards' default glyph; the nav dot uses `waiting`) |
 | Usage | `running` | info (nav, the Usage header; its meters already use `running`) |
 | Settings | `offline` | sliders (a quiet slate: Settings is a tool, not a place) |
 

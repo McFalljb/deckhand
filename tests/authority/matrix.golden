@@ -409,6 +409,8 @@ mod_report_error                             own_session   Y  Y   Y   Y   Y     
 mod_ui_prompt                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
 mod_ui_prompt_reply                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 restart_without_mods                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_page_detail                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+mod_open                                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 harness_overlay_list                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 harness_overlay_set                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    harness_overlay
 harness_overlay_approve                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .

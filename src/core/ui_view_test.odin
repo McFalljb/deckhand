@@ -783,6 +783,10 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		ui_control_plane_note(c, {ok = true})
 		testing.expectf(t, ui_control_plane_rev == before + 1, "%v moves the revision", c)
 	}
+	// the master switch changes every mod's status: the Mods page reads the list again at once
+	atlas := ui_control_plane_part_rev[.Atlas]
+	ui_control_plane_note(Set_Mods_Enabled{on = true}, {ok = true})
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas], atlas + 1)
 	ui_control_plane_note(Proposal_Approve{id = "p"}, {ok = true, data = `{"approved":true,"id":"p","kind":"customization","detail":"{\"change_id\":77}"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 77 && ui_control_plane_undo.area == "atlas", "the approved change is the Inbox's undo")
 	// a fix brief approved after it changes nothing: no Undo (never 77's, which it did not do)
@@ -2175,4 +2179,41 @@ ui_view_agents_bytes_with_row_details :: proc(t: ^testing.T) {
 	rows[3].output = "new line"
 	_, moved := uvt_all(&s, {web = true})
 	for sel in UI_VIEW_SELECTORS do testing.expectf(t, (moved[sel] != base[sel]) == (sel == "agents"), "%s moved: %v", sel, moved[sel] != base[sel])
+}
+
+// A window with a core of its own reads the core's mod list without waiting (client_core.odin):
+// before the core's first answer Atlas's Mods says loading (no error, no items); a failed answer
+// says its own error; a list shows its mods.
+@(test)
+ui_view_atlas_mods_loading_until_the_core_answers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_replica, saved_hook := replica_process, replica_mod_list
+	defer replica_process, replica_mod_list = saved_replica, saved_hook
+	replica_process = true
+	view :: proc() -> json.Object {
+		cp: Ui_Control_Plane
+		cp.atlas = ui_control_plane_gather_atlas()
+		text, _ := ui_view_json(&state, "atlas", {}, &cp)
+		v, err := json.parse_string(text, allocator = context.temp_allocator)
+		assert(err == nil, text)
+		return v.(json.Object)["mods"].(json.Object)
+	}
+	replica_mod_list = proc() -> Result {return {pending = true}}
+	m := view()
+	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, true)
+	testing.expect_value(t, m["error"].(json.String) or_else "?", "")
+	testing.expect_value(t, len(m["items"].(json.Array) or_else nil), 0)
+	replica_mod_list = proc() -> Result {return fail("the core could not read mod-state.json")}
+	m = view()
+	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, false)
+	testing.expect_value(t, m["error"].(json.String) or_else "", "the core could not read mod-state.json")
+	replica_mod_list = proc() -> Result {return {ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"a","name":"A","status":"loaded","hold":"none","hash":"h1","approved_hash":"h1","has_previous":true}]}`}}
+	m = view()
+	items := m["items"].(json.Array) or_else nil
+	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, false)
+	if testing.expect_value(t, len(items), 1) {
+		it := items[0].(json.Object)
+		testing.expect_value(t, it["approved_hash"].(json.String) or_else "", "h1")
+		testing.expect_value(t, it["has_previous"].(json.Boolean) or_else false, true)
+	}
 }

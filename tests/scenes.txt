@@ -116,6 +116,7 @@ restore             | required | pr-smoke,smoke        |   20 | src/core/titles.
 run-home            | full     | test-data             |   15 | src/core/home.odin ui/deckhand/components/work.lua src/core/agent.odin tests/scripts/run.sh tests/scripts/home.txt | tests/scripts/run.sh tests/scripts/home.txt
 sign-dr             | full     |                       |    2 | src/trust/* scripts/sign.sh tests/sign-dr/* tests/scripts/sign-dr.sh
 settings            | required |                       |   21 | src/core/settings_files.odin src/core/settings_registry.odin src/core/files.odin ui/deckhand/components/settings.lua tests/scripts/settings.* src/core/ui_files_core.odin 
+mods-page           | full     |                       |   15 | src/core/mod_open.odin ui/deckhand/components/mods.lua ui/deckhand/components/mod_detail.lua ui/deckhand/components/navigation.lua src/core/mod_host.odin tests/scripts/mods-page.* 
 setup               | required |                       |   42 | src/core/folders.odin src/core/claude_accounts.odin src/jobs_form.odin tests/scripts/setup* tests/scripts/fake-pi-json.py src/core/ui_setup_core.odin 
 sidebar             | full     |                       |   35 | src/core/sidebar.odin ui/deckhand/components/sidebar.lua src/core/titles.odin src/icons.odin src/core/icons_core.odin tests/scripts/sidebar* src/core/ui_sidebar_core.odin 
 subagents-v2        | full     |                       |   20 | src/core/subagent_profiles.odin src/core/subagent_frontmatter.odin src/core/subagent_export.odin tests/scripts/subagents-v2.*

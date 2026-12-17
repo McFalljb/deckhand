@@ -285,7 +285,8 @@ local function mods(p, st)
 	local paused, total, need = safety.mods_paused, 0, 0
 	for _, m in ipairs(list.items or {}) do
 		total = total + 1
-		if NEEDS_YOU[m.status] then need = need + 1 end
+		-- a version waiting (mod_list's hash not the approved one's) needs you too (deckhand.mods)
+		if NEEDS_YOU[m.status] or (m.hash or "") ~= "" and m.hash ~= (m.approved_hash or "") then need = need + 1 end
 	end
 	return N(ui.column, {key = "mods", gap = 12, role = "group", label = "Mods"},
 		ui.row{key = "head", gap = 8, align = "center", wrap = true,
@@ -302,7 +303,7 @@ local function mods(p, st)
 			k.button{key = "confirm-restart", label = "Restart without mods", on_press = ui.intent("restart", {confirm = true})}},
 		check and ui.text{key = "check-result", check.ok and ((check.data.checked or 0) .. " checked · " .. #(check.data.out_of_band or {}) .. " changed outside Deckhand") or check.error, tone = "secondary", wrap = true},
 		(list.error or "") ~= "" and ui.text{key = "error", list.error, tone = "error", wrap = true},
-		k.group{key = "page", k.setting{key = "mods_page", label = total == 0 and "No mods installed" or total .. (total == 1 and " mod" or " mods") .. (need > 0 and " · " .. need .. (need == 1 and " needs you" or " need you") or ""),
+		k.group{key = "page", k.setting{key = "mods_page", label = list.loading and "Loading mods…" or total == 0 and "No mods installed" or total .. (total == 1 and " mod" or " mods") .. (need > 0 and " · " .. need .. (need == 1 and " needs you" or " need you") or ""),
 			desc = "Approve, turn on or off and review each mod on the Mods page.",
 			control = k.button{key = "open_mods_page", label = "Open Mods page →", on_press = ui.intent("mods_page")}}})
 end

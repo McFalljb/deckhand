@@ -2,7 +2,9 @@
 -- mod_open open it; the Mods page places it beside its cards, or in their place when narrow). What
 -- Settings › Safety › Mods once listed per mod, in one place: status, who made it, what it may do
 -- and what it asks for (exec in amber, with its warning), what a click on its card does, its
--- errors, uses and actions, and Approve or Enable (this Mac only), Disable, Revert and Reload.
+-- errors, uses and actions, and Enable (this Mac only: the approved version, never a waiting one),
+-- Disable, Revert and Reload. A waiting version is approved only under "Waiting for your approval",
+-- beside what it asks for (Approve sends its hash: the review).
 local k = ui.kit
 
 local STATUS = {
@@ -35,15 +37,17 @@ local function section(key, label, ...)
 	return ui.column(kids)
 end
 
--- Approve (a pending version, at this Mac) or Enable (held, at this Mac), Disable, Revert, Reload.
-local function toolbar(p, m, held, pending)
+-- Enable (held, at this Mac: the approved version's hash), Disable, Revert (an earlier version
+-- only), Reload.
+local function toolbar(p, m, held)
 	local kids = {key = "actions", label = "Actions for " .. ((m.name or "") ~= "" and m.name or m.id), gap = 6}
-	if pending or held then
-		kids[#kids + 1] = k.button{key = "approve", label = held and not pending and "Enable" or "Approve", intent = "primary", dense = true, disabled = not p.mac,
-			on_press = p.mac and deck.act("mod_approve", {id = m.id, hash = m.hash}) or nil}
+	if held and (m.approved_hash or "") ~= "" then
+		kids[#kids + 1] = k.button{key = "enable", label = "Enable", intent = "primary", dense = true, disabled = not p.mac,
+			on_press = p.mac and deck.act("mod_approve", {id = m.id, hash = m.approved_hash}) or nil}
 	end
-	if m.status ~= "disabled" then kids[#kids + 1] = k.button{key = "disable", label = "Disable", dense = true, on_press = deck.act("mod_disable", {id = m.id})} end
-	kids[#kids + 1] = k.button{key = "revert", label = "Revert", dense = true, on_press = deck.act("mod_revert", {id = m.id})}
+	if not held then kids[#kids + 1] = k.button{key = "disable", label = "Disable", dense = true, on_press = deck.act("mod_disable", {id = m.id})} end
+	kids[#kids + 1] = k.button{key = "revert", label = m.has_previous and "Revert" or "Revert · no earlier version", dense = true, disabled = not m.has_previous,
+		on_press = m.has_previous and deck.act("mod_revert", {id = m.id}) or nil}
 	kids[#kids + 1] = k.button{key = "reload", label = "Reload", dense = true, disabled = not p.mac, on_press = p.mac and deck.act("mod_reload", {id = m.id}) or nil}
 	return k.toolbar(kids)
 end
@@ -60,12 +64,11 @@ local function view(p, compact)
 	end
 	local name = (m.name or "") ~= "" and m.name or m.id
 	local word, tone = table.unpack(STATUS[m.status] or STATUS.error)
-	if p.paused and (m.status == "loaded" or m.status == "disabled" and m.hold == "none") then word, tone = "Paused", "waiting" end
+	if p.paused and p.enabled and (m.status == "loaded" or m.status == "disabled" and m.hold == "none") then word, tone = "Paused", "waiting" end
 	local held = m.hold == "disabled" or m.hold == "blamed"
-	local pending = m.status == "pending_approval"
-	local caps, asks = m.caps or {}, {}
-	for _, c in ipairs(m.pending_caps or {}) do if pending or not has(caps, c) then asks[#asks + 1] = c end end
-	local exec = has(caps, "exec") or has(asks, "exec")
+	-- a version waits: mod_list's hash is its, not the approved one's
+	local waiting = (m.hash or "") ~= "" and m.hash ~= (m.approved_hash or "")
+	local caps = m.caps or {}
 	local by = {}
 	if (m.version or "") ~= "" then by[#by + 1] = "v" .. m.version end
 	by[#by + 1] = m.created_by == "agent" and "Made by an agent" or "Made by you"
@@ -85,19 +88,25 @@ local function view(p, compact)
 		ui.scroll{key = "body", grow = 1, ui.column{key = "content", w = "grow", gap = 16, pad = compact and 12 or 16,
 			(m.description or "") ~= "" and ui.text{key = "description", m.description, wrap = true} or false,
 			(m.claim or "") ~= "" and ui.text{key = "claim", "Says it " .. m.claim, fg = "text_secondary", wrap = true} or false,
-			toolbar(p, m, held, pending),
+			toolbar(p, m, held),
 			not p.mac and ui.text{key = "here", "Approve, turn on and reload at your Mac · " .. p.host, size = "caption", fg = "text_secondary", wrap = true} or false,
 			section("click", "Its card", ui.row{key = "row", w = "grow", gap = 8, align = "center",
 				ui.text{key = "does", (m.open_label or "Opens its details") .. (remote and " · at your Mac" or ""), w = "grow", wrap = true},
 				not remote and (m.open or "details") ~= "details" and k.button{key = "open", label = "Open", dense = true, on_press = deck.act("mod_open", {mod_id = m.id})} or false}),
+			-- the approved version's
 			section("may", "What it may do", #caps > 0 and badges("caps", caps, "text_secondary") or ui.text{key = "none", "Nothing yet: not approved", fg = "text_secondary"},
-				exec and ui.text{key = "warning", "Can run any command on this Mac", fg = "waiting", wrap = true} or false),
-			#asks > 0 and section("asks", "Waiting for your approval", ui.text{key = "requests", "Requests: " .. table.concat(asks, ", "), fg = "waiting", wrap = true}) or false,
+				has(caps, "exec") and ui.text{key = "warning", "Can run any command on this Mac", fg = "waiting", wrap = true} or false),
+			-- the waiting version's: what it asks for, and approving it (the review)
+			waiting and section("asks", "Waiting for your approval",
+				ui.text{key = "requests", #(m.pending_caps or {}) > 0 and "Requests: " .. table.concat(m.pending_caps, ", ") or "Requests nothing", fg = "waiting", wrap = true},
+				has(m.pending_caps, "exec") and ui.text{key = "warning", "Can run any command on this Mac once approved", fg = "waiting", wrap = true} or false,
+				k.button{key = "approve", label = "Approve this version", intent = "primary", dense = true, disabled = not p.mac,
+					on_press = p.mac and deck.act("mod_approve", {id = m.id, hash = m.hash}) or nil}) or false,
 			((m.errors or 0) > 0 or (m.last_error or "") ~= "") and section("errors", "Errors",
 				m.status == "disabled_blame" and ui.text{key = "blamed", "3 errors in a row: quarantined", fg = "error", wrap = true} or false,
 				(m.errors or 0) > 0 and ui.text{key = "count", m.errors .. (m.errors == 1 and " error in a row" or " errors in a row"), fg = "text_secondary"} or false,
 				(m.last_error or "") ~= "" and ui.text{key = "last", m.last_error, fg = "error", wrap = true, code = true} or false) or false,
-			section("used", "Activity", ui.text{key = "uses", uses .. ((m.last_used or "") ~= "" and " · last used " .. m.last_used or " · not used yet"), fg = "text_secondary", tabular = true}),
+			section("used", "Activity", ui.text{key = "uses", uses .. ((m.last_used or "") ~= "" and " · last used " .. (m.last_used == "now" and "just now" or m.last_used) or " · not used yet"), fg = "text_secondary", tabular = true}),
 			#acts > 0 and section("actions", "Its palette actions", ui.column(acts)) or false}}}
 end
 
@@ -111,7 +120,7 @@ return ui.component{
 		local mod
 		for _, m in ipairs(mods.items or {}) do if m.id == id then mod = m end end
 		local client = v.client or {}
-		return {id = id, mod = mod, paused = mods.paused == true, mac = (client.caps or {}).local_window == true,
+		return {id = id, mod = mod, paused = mods.paused == true, enabled = mods.enabled ~= false, mac = (client.caps or {}).local_window == true,
 			host = (v.status or {}).host_name or "Deckhand host"}
 	end,
 	render = function(p) return view(p, false) end,

@@ -2219,7 +2219,9 @@ as it does anywhere else.
   from before (sent before Deckhand started, before a Reload, a Restart, a resume, or before
   Deckhand reopened the tab) come from the conversation's own history once the agent has drawn
   it again: pi's session file and Claude Code's transcript. Each gets a dot where the agent shows
-  it; one it no longer shows (scrolled out of the history, or before a compaction) gets none.
+  it as your message (pi's message block, Claude Code's `> ` line), never on an answer that
+  quotes it, and one dot only; one it no longer shows (scrolled out of the history, before a
+  compaction, or on a pi branch you left) gets none.
   Codex and Copilot keep no history Deckhand reads: their dots are the prompts sent since the
   tab started. pi and Claude
   Code do, and Codex does with **Inline mode** on (the default, [Codex tabs](#codex-tabs)). Copilot,

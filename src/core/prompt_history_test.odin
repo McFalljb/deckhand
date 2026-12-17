@@ -6,6 +6,7 @@ package core
 
 import "core:fmt"
 import "core:os"
+import "core:sys/posix"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -20,6 +21,8 @@ ph_texts :: proc(h: []Prompt_History) -> string {
 	return strings.to_string(b)
 }
 
+// The fixtures: pi's session and Claude Code's transcript give the same prompts, the one before
+// the compaction not counted (neither harness draws it again).
 @(test)
 prompt_history_fixtures :: proc(t: ^testing.T) {
 	WANT :: "Fix the redirect bug when the cart is empty|Rename `foo_bar` in the **cart** module|Then update its imports\nand the docs"
@@ -31,6 +34,7 @@ prompt_history_fixtures :: proc(t: ^testing.T) {
 		testing.expectf(t, ph_texts(h) == WANT, "%s: %q", c.path, ph_texts(h))
 		if len(h) == 3 {
 			testing.expectf(t, time.to_unix_seconds(h[0].at) == 1797501600 && time.to_unix_seconds(h[2].at) == 1797501900, "%s: the times", c.path)
+			testing.expectf(t, !h[0].counted && h[1].counted && h[2].counted, "%s: the one before the compaction is not drawn again", c.path)
 		}
 		testing.expectf(t, len(prompt_history_read(c.path, .None)) == 0, "%s: no format, nothing", c.path)
 	}
@@ -132,4 +136,30 @@ ph_json :: proc(s: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	json_quote(&b, s)
 	return strings.to_string(b)
+}
+
+// pi's session file is read only from pi's sessions folder (PI_CODING_AGENT_DIR's) or the
+// session's own folder: the bridge reports the path. Refused: a file elsewhere, one reached through
+// a symlinked folder or "..", not .jsonl, a relative path.
+@(test)
+prompt_history_pi_file_inside :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/dh-ph-pi-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	defer os.remove_all(root)
+	agent, outside, own := fmt.tprintf("%s/agent", root), fmt.tprintf("%s/outside", root), fmt.tprintf("%s/own", root)
+	store := fmt.tprintf("%s/sessions/--w-proj--", agent)
+	for d in ([]string{store, outside, own}) do _ = os.make_directory_all(d)
+	for f in ([]string{"s.jsonl", "s.txt"}) do _ = os.write_entire_file(fmt.tprintf("%s/%s", store, f), transmute([]u8)string("{}\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/o.jsonl", outside), transmute([]u8)string("{}\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/m.jsonl", own), transmute([]u8)string("{}\n"))
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/sessions/link", agent), context.temp_allocator)) == .OK, "the symlinked folder")
+	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
+	os.set_env("PI_CODING_AGENT_DIR", agent)
+	in_store := prompt_history_pi_file(fmt.tprintf("%s/s.jsonl", store), "")
+	testing.expectf(t, in_store != "" && strings.has_suffix(in_store, "/agent/sessions/--w-proj--/s.jsonl"), "in pi's sessions folder: %q", in_store)
+	testing.expect(t, prompt_history_pi_file(fmt.tprintf("%s/m.jsonl", own), own) != "", "in the session's own folder")
+	for bad in ([]string{fmt.tprintf("%s/o.jsonl", outside), fmt.tprintf("%s/sessions/link/o.jsonl", agent), fmt.tprintf("%s/../../../outside/o.jsonl", store), fmt.tprintf("%s/s.txt", store), "agent/sessions/--w-proj--/s.jsonl", ""}) {
+		testing.expectf(t, prompt_history_pi_file(bad, "") == "", "refused: %q", bad)
+	}
+	testing.expect(t, prompt_history_pi_file(fmt.tprintf("%s/m.jsonl", own), "") == "", "the session's folder only when it is the session's")
 }

@@ -4017,6 +4017,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 // Runtime upkeep, not state changes: read every terminal (background tabs
 // and sessions included), report exits as commands, shut down on exit.
 pump_all :: proc() {
+	prompt_history_tick() // at most one prompt history backfill a tick, over every terminal (prompt_marks.odin)
 	for id, t in terms {
 		term_pump(t)
 		status_pump(id, t) // OSC 7501: the tab's new status, live records gone at exit (agent_status.odin)

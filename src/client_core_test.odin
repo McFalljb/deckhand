@@ -216,6 +216,7 @@ client_mods_never_block_the_frame :: proc(t: ^testing.T) {
 	reset :: proc() {
 		client_async_drop(&client_mods.async, abandon = false)
 		delete(client_mods.data, runtime.heap_allocator())
+		delete(client_mods.error, runtime.heap_allocator())
 		client_mods = {}
 	}
 	reset()
@@ -242,9 +243,16 @@ client_mods_never_block_the_frame :: proc(t: ^testing.T) {
 		return r
 	}
 
-	// before any answer: no list, and the read only marks it wanted; the tick asks
+	// before any answer: loading (pending), and the read only marks it wanted; the tick asks
 	r := read(t, env)
-	testing.expect(t, !r.ok && r.error != "", "no list before the first answer")
+	testing.expect(t, r.pending && r.error == "", "loading before the first answer")
+	client_mods_tick()
+	// a failed first answer: its own error, until a good one
+	answer(t, env, asked(t, env), false, "")
+	client_mods_tick()
+	r = read(t, env)
+	testing.expect(t, !r.ok && !r.pending && r.error == "broke", "the first answer's error")
+	read(t, env) // the next frame's read asks again
 	client_mods_tick()
 	id := asked(t, env)
 	// a read while the ask is out (a command of the window's since): one ask at a time, then again
@@ -294,4 +302,15 @@ client_mods_never_block_the_frame :: proc(t: ^testing.T) {
 	// the read the new list caused asks nothing
 	client_mods_tick()
 	testing.expect(t, client_mods.async.req_id == "", "the list's own read asked again")
+
+	// nobody sees the window: nothing timed; a read (a frame drawn) still asks
+	saved_hidden := client.hidden
+	defer client.hidden = saved_hidden
+	client.hidden = true
+	client_mods.asked_at = time.tick_add(time.tick_now(), -CLIENT_MODS_EVERY)
+	client_mods_tick()
+	testing.expect(t, client_mods.async.req_id == "", "asked while hidden")
+	read(t, env)
+	client_mods_tick()
+	asked(t, env)
 }

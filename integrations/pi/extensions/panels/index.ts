@@ -79,7 +79,7 @@ const arr = (v: unknown) => (Array.isArray(v) ? v : []);
 export default function (pi: ExtensionAPI) {
 	adoptEnv(); // DECKHAND_* out of process.env: no child process inherits them (lib/protocol.ts)
 	const tasks = new Map<string, string[]>(); // run id -> task line per step (plain fallback)
-	const stepTasks = new Map<string, Map<string, string>>(); // run id -> stepKey -> 2-line task text (cards)
+	const stepTasks = new Map<string, Map<string, string>>(); // run id -> stepKey -> task text (cards)
 	const launchMeta = new Map<string, SubagentLaunchMeta>(); // run id -> original spawn args (Re-run)
 	const collapsedGroups = new Set<string>(); // group_ids currently collapsed in the right sidebar
 	const taskAt = new Map<string, number>();

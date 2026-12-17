@@ -1542,3 +1542,86 @@ bridge_optional_filter :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Requirements (docs/PROTOCOL.md §5, a row's details): a card's dialog shows its whole task,
+// wrapped and never cut, however long, in the dialog's scrolling body (its header and actions
+// stay put); its latest output, tokens, cost, skills and start; and Open output, its default
+// action, when it is clickable. A shell's dialog shows its whole command, folder, exit code and
+// output. A row without them shows none of them, and no Open output when it can't be opened.
+@(test)
+w09_inspector_row_details :: proc(t: ^testing.T) {
+	TASK :: "Review the sidebar layout.\n\nFirst paragraph: check every card at 280 points wide and keep the task readable on two lines.\n\nSecond paragraph: open each dialog and confirm long tasks are never cut, then report what you changed.\n\nThird paragraph: run the scenes."
+	OUTPUT :: "ok 1 cards\nok 2 dialogs\n# pass 2"
+	agents := fmt.tprintf(`{{"items":[{{"session":5,"tab":10,"kind":"pi","state":"working","harness":"pi","action_items":[],"panels":[` +
+		`{{"id":"subagents","title":"Subagents","rows":[` +
+		`{{"id":"w1","text":"● reviewer 2m14s","title":"reviewer","subtitle":"Review the sidebar layout.","badge":"Running","tone":"accent","chips":["claude-sonnet-4-5","high","84k/200k"],"clickable":true,"actions":[],` +
+		`"task":%q,"output":%q,"skills":["deckhand","tdd"],"tokens_in":120000,"tokens_out":9000,"tokens_cache":305000,"context_tokens":84000,"context_limit":200000,"cost":"$0.42","started_at":"14:05"}},` +
+		`{{"id":"w2","text":"● writer 5s","title":"writer","badge":"Running","tone":"accent","clickable":false,"actions":[]}}]}},` +
+		`{{"id":"shells","title":"Shells","rows":[` +
+		`{{"id":"sh1","text":"sh1 exited, processes left in its group","tone":"warning","clickable":true,"actions":[],"task":"npm run dev\n  --port 3000","cwd":"/repo/web","exit_code":1,"output":"ready on :3000","started_at":"14:01"}},` +
+		`{{"id":"sh1","text":"  npm run dev","tone":"muted","clickable":true,"actions":[]}},` +
+		`{{"id":"sh2","text":"sh2 5s","tone":"accent","actions":[]}},{{"id":"sh2","text":"  make","tone":"muted","actions":[]}}]}}]}}]}}`, TASK, OUTPUT)
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	views := w9_views_with("agents", agents)
+	if !w9_start(t, &h, &pkg, views[:]) do return
+	host_set_view(&h, "status", `{"current_session":5,"active_tab":10,"machine":0,"allowed":{"panel.action":true}}`)
+	host_update(&h)
+	tree := &h.profiles[PROFILE_DESKTOP].tree
+	text :: proc(tree: ^uiir.Tree, path: ..string) -> string {
+		n := w9_path(tree, ..path)
+		return n == 0 ? "" : uiir.str_get(tree, tree.nodes[n].text)
+	}
+	value :: proc(tree: ^uiir.Tree, path: ..string) -> string {
+		n := w9_path(tree, ..path)
+		v := n == 0 ? 0 : w9_under(tree, n, "value")
+		return v == 0 ? "" : uiir.str_get(tree, tree.nodes[v].text)
+	}
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "row:w1", "meta")), "$0.42"), "the cost on the card")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "row:w1", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	task := w9_path(tree, "crew_dialog", "task", "text")
+	testing.expect(t, task != 0, "the task")
+	if task != 0 {
+		testing.expect_value(t, uiir.str_get(tree, tree.nodes[task].text), TASK)
+		testing.expect(t, .Wrap in tree.nodes[task].flags && tree.nodes[task].flags & {.Elide_End, .Elide_Middle} == {}, "wrapped, never cut")
+		// in the scrolling body; the actions are not
+		body := u32(0)
+		for p := tree.nodes[task].parent; p != 0; p = tree.nodes[p].parent do if tree.nodes[p].kind == .Scroll do body = p
+		testing.expect(t, body != 0 && uiir.str_get(tree, tree.nodes[body].key) == "dialog_body", "the body scrolls")
+		testing.expect(t, w9_under(tree, body, "act:default") == 0 && w9_path(tree, "crew_dialog", "actions", "act:default") != 0, "the actions stay below it")
+	}
+	testing.expect_value(t, text(tree, "crew_dialog", "output", "text"), OUTPUT)
+	for f in ([][2]string{{"tokens", "120k in · 9k out · 305k cached"}, {"cost", "$0.42"}, {"skills", "deckhand, tdd"}, {"started", "14:05"}, {"context", "84k of 200k tokens · 42%"}}) {
+		got := value(tree, "crew_dialog", f[0])
+		testing.expectf(t, got == f[1], "%s: %q", f[0], got)
+	}
+	eff := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "crew_dialog", "act:default")
+	testing.expectf(t, w9_effect(eff, `"action":"panel.action"`, `"action":"default"`, `"row":"w1"`, `"tab_id":10`), "Open output: %v", eff)
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, w9_path(tree, "crew_dialog") == 0, "an action puts the details away")
+	// a card without details: none of them, and nothing to open
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "row:w2", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, w9_path(tree, "crew_dialog") != 0, "its details")
+	for k in ([]string{"task", "output", "tokens", "cost", "skills", "started", "act:default"}) do testing.expectf(t, w9_path(tree, "crew_dialog", k) == 0, "no %s", k)
+	w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.inspector", "crew_dialog")
+	// a shell: its whole command, folder, exit code, start and output; Open output
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "panel:10:shells", "row:sh1", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, text(tree, "shell_dialog", "command"), "npm run dev\n  --port 3000")
+	for f in ([][2]string{{"cwd", "/repo/web"}, {"exit", "1"}, {"started", "14:01"}}) {
+		got := value(tree, "shell_dialog", f[0])
+		testing.expectf(t, got == f[1], "%s: %q", f[0], got)
+	}
+	testing.expect_value(t, text(tree, "shell_dialog", "output", "text"), "ready on :3000")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "shell_dialog", "act:default")
+	testing.expectf(t, w9_effect(eff, `"action":"default"`, `"row":"sh1"`, `"panel":"shells"`), "Open output: %v", eff)
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "panel:10:shells", "row:sh2", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, text(tree, "shell_dialog", "command"), "make")
+	for k in ([]string{"cwd", "exit", "started", "output", "act:default"}) do testing.expectf(t, w9_path(tree, "shell_dialog", k) == 0, "no %s", k)
+	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+}

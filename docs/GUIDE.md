@@ -120,19 +120,24 @@ when there is information to show.
 
 - **Crew** shows subagents. Each card has the agent's name and time, its status (**Working**
   in blue, **Done** in green, a waiting status in amber), the model, thinking level and context
-  use the harness reports, and the task. A thin bar under the card shows how full the context
-  is: amber from 80%, red from 95%. Working and waiting counts are separate. Choose **View
+  use the harness reports, its cost when known, and the task. A thin bar under the card shows
+  how full the context is: amber from 80%, red from 95%. Working and waiting counts are separate. Choose **View
   all** if there are more than three cards.
-- Choose a card for its details: the full task, model, thinking, context, current tool,
-  a workflow's steps (choose one for its own details) and Claude Code's todo list for that
-  subagent. **…** on the card and the buttons in its details offer the same controls supported
-  by that run, such as **Open**, **Open Diff**, **Interrupt** or **Stop run**. For Claude Code
+- Choose a card for its details: the whole task, however long (the details scroll), model,
+  thinking, context, tokens in, out and cached, cost, skills, start time, current tool, a
+  workflow's steps (choose one for its own details), Claude Code's todo list for that subagent
+  and the agent's latest output. Each shows when the harness reports it; Claude Code's tokens,
+  context and thinking come from the subagent's transcript. **Open output** opens its output or
+  transcript in a tab. **…** on the card and the buttons in its details offer the same controls
+  supported by that run, such as **Open**, **Open Diff**, **Interrupt** or **Stop run**. For Claude Code
   and Antigravity, **Open transcript** opens an available transcript in a tab. An excerpt's
   **Transcript** line shows the filename; messages may still contain paths. Esc, × or **Close**
   puts the details away.
 - **Background shells** lists each shell's command and how long it has run (or that it ended
   with processes left in its group). Choose one for its details: the whole command, its status,
-  what it watches and its controls, if the agent offers any.
+  what it watches, its folder, exit code and start time, its latest output (the last 40 lines,
+  secrets hidden) and its controls, if the agent offers any. **Open output** opens its whole log
+  in a tab.
 - **Give instructions in the parent session.** Crew has no controls to steer, reply to or
   resume a worker. Check the target in the confirmation bar before stopping a run.
 

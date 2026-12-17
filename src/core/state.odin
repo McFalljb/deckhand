@@ -196,6 +196,19 @@ Panel_Row :: struct {
 	collapsed:     bool, // optional collapsed state for grouped workflow/multi-step headers
 	group_id:      string, // optional group id for collapsible tree grouping
 	worktree_cwd:  string, // optional worktree directory for one-click "Open Changes / Diff"
+	// Optional details for the row's dialog in the Inspector (docs/PROTOCOL.md §5); older
+	// windows and clients ignore them.
+	task:           string, // the whole task, several lines (subtitle is its one-line summary)
+	output:         string, // the latest output, several lines: a shell's log tail, a subagent's result
+	cwd:            string, // a shell's working directory (absolute)
+	exit_code:      Maybe(int), // its exit status, once it exited
+	skills:         []string,
+	tokens_in:      i64, // tokens read, written and taken from the cache so far (0: not reported)
+	tokens_out:     i64,
+	tokens_cache:   i64,
+	context_tokens: i64, // in the context window now (0: not reported)
+	context_limit:  i64,
+	thinking:       string, // its thinking level, or "on"
 }
 Panel :: struct {
 	id:    string, // "subagents", "shells", "todos", ...
@@ -227,6 +240,11 @@ PANEL_COST_MAX :: 24
 PANEL_GROUP_ID_MAX :: 64
 PANEL_WORKTREE_CWD_MAX :: 512
 PANEL_INDENT_MAX :: 2
+PANEL_TASK_MAX :: 4096 // bytes of a row's task
+PANEL_TASK_LINES :: 120
+PANEL_OUTPUT_MAX :: 4096 // bytes of a row's output (its last lines)
+PANEL_OUTPUT_LINES :: 40
+PANEL_SKILLS_MAX :: 8 // skills per row, each at most PANEL_CHIP_MAX bytes
 COLLAPSED_MAX :: 64
 
 // What runs in an open session's main tab (its first): pi, or Claude Code (a Claude-only session).
@@ -730,6 +748,12 @@ panel_row_free :: proc(r: ^Panel_Row) {
 	delete(r.cost_text)
 	delete(r.group_id)
 	delete(r.worktree_cwd)
+	delete(r.task)
+	delete(r.output)
+	delete(r.cwd)
+	delete(r.thinking)
+	for k in r.skills do delete(k)
+	delete(r.skills)
 	for c in r.chips do delete(c.label)
 	delete(r.chips)
 	for a in r.actions {

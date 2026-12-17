@@ -343,6 +343,23 @@ def base():
              ["claude-haiku-4-5", "12k tok"], []),
         ]
     ]
+    # the reviewer's details (docs/PROTOCOL.md §5): its whole task, latest output, tokens and cost
+    crew["rows"][2].update(
+        clickable=True, cost="$0.42", started_at="14:05", skills=["deckhand", "tdd"],
+        tokens_in=120_000, tokens_out=9_400, tokens_cache=305_000, context_tokens=84_000, context_limit=200_000, thinking="high",
+        task="Verify mobile coverage for the checkout flow.\n\n"
+        "Open the cart, shipping and payment steps at 375, 390 and 428 points wide in both themes. For each step, "
+        "check that the primary action stays above the keyboard, that error messages wrap instead of truncating, and "
+        "that the order summary collapses into its disclosure without losing the total.\n\n"
+        "Then run the mobile suite (npm test -- --project mobile) and compare its screenshots with the baseline in "
+        "tests/visual/checkout. Report each difference with the step, the width and a short reason; do not change "
+        "any code.\n\n"
+        "If a test is flaky, run it three times and say how often it failed.",
+        output="✓ cart: 375, 390, 428 (dark, light)\n✓ shipping: 375, 390, 428 (dark, light)\n"
+        "✗ payment at 375 dark: the Pay button sits under the keyboard\n"
+        "  tests/visual/checkout/payment-375-dark.png differs by 2.4%\n"
+        "• running npm test -- --project mobile (14/22)")
+    crew["rows"][1].update(clickable=True, cost="$0.18", started_at="14:01")
     shells = a["panels"][2]
     shells["rows"] = [dict(shells["rows"][0], id="", text="Shells", head=True, badge="", tone="normal")]
     for id, status, command, tone in [
@@ -350,8 +367,16 @@ def base():
         ("sh2", "38s · watching /error|fail/ · 2 matches", "npm test -- --watch src/checkout/cart.test.ts", "accent"),
         ("sh3", "exited, processes left in its group", "./scripts/seed-db.sh --fixtures cart --reset", "warning"),
     ]:
-        shells["rows"] += [dict(shells["rows"][0], id=id, text=f"{id} {status}", head=False, tone=tone),
-                           dict(shells["rows"][0], id=id, text=f"  {command}", head=False, tone="muted")]
+        shells["rows"] += [dict(shells["rows"][0], id=id, text=f"{id} {status}", head=False, tone=tone, clickable=True, task=command, cwd="/Users/sam/harbor/web"),
+                           dict(shells["rows"][0], id=id, text=f"  {command}", head=False, tone="muted", clickable=True)]
+    # its details (docs/PROTOCOL.md §5): start, exit code and the log's last lines
+    shells["rows"][3].update(started_at="14:09", output="\n".join([
+        " RUN  v3.2.4 /Users/sam/harbor/web", "", " ✓ src/checkout/cart.test.ts > restores the guest cart (12 ms)",
+        " ✓ src/checkout/cart.test.ts > keeps the coupon after sign-in (8 ms)",
+        " × src/checkout/cart.test.ts > merges a signed-in cart  (fail)", "   AssertionError: expected 3 items, got 2",
+        "    at src/checkout/cart.test.ts:88:23", "", " Test Files  1 failed (1)", "      Tests  1 failed | 2 passed (3)",
+        "", " Waiting for file changes..."]))
+    shells["rows"][5].update(exit_code=0, started_at="13:52", output="Seeding cart fixtures… done (42 rows)")
     v["jobs"]["items"][0].update(
         name="Nightly checkout verification", owner="Harbor", model="Sonnet", last_headline="All tests passed"
     )

@@ -1868,6 +1868,7 @@ uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
 				}
 				strings.write_byte(b, ']')
 			}
+			uv_row_details(b, &r, paths)
 			strings.write_string(b, `,"actions":[`)
 			for &a, k in r.actions {
 				if k > 0 do strings.write_byte(b, ',')
@@ -1882,6 +1883,39 @@ uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
 		strings.write_string(b, "]}")
 	}
 	strings.write_byte(b, ']')
+}
+
+// A row's details for its dialog (docs/PROTOCOL.md §5), each only when set: whether its
+// default action opens it (clickable), its cost, start and end, task, output, cwd, exit code,
+// skills, tokens, context and thinking. The task and output are the agent's text: secrets masked for every client,
+// paths cut to their last part for a browser or a hub, as the row's text is; never logged.
+@(private = "file")
+uv_row_details :: proc(b: ^strings.Builder, r: ^Panel_Row, paths: bool) {
+	uv_b(b, `,"clickable":`, r.clickable)
+	if r.cost_text != "" do uv_s(b, `,"cost":`, r.cost_text)
+	if r.started_ms > 0 {
+		uv_u(b, `,"started_ms":`, u64(r.started_ms))
+		uv_s(b, `,"started_at":`, iso_local(r.started_ms / 1000)[11:16]) // local "14:05"
+	}
+	if r.ended_ms > 0 do uv_u(b, `,"ended_ms":`, u64(r.ended_ms))
+	if r.task != "" do uv_s(b, `,"task":`, uv_red(r.task, paths))
+	if r.output != "" do uv_s(b, `,"output":`, uv_red(r.output, paths))
+	if r.cwd != "" do uv_s(b, `,"cwd":`, uv_text(r.cwd, paths))
+	if code, has := r.exit_code.?; has do fmt.sbprintf(b, `,"exit_code":%d`, code)
+	if len(r.skills) > 0 {
+		strings.write_string(b, `,"skills":[`)
+		for k, i in r.skills {
+			if i > 0 do strings.write_byte(b, ',')
+			json_quote(b, k)
+		}
+		strings.write_byte(b, ']')
+	}
+	if r.tokens_in > 0 do uv_u(b, `,"tokens_in":`, u64(r.tokens_in))
+	if r.tokens_out > 0 do uv_u(b, `,"tokens_out":`, u64(r.tokens_out))
+	if r.tokens_cache > 0 do uv_u(b, `,"tokens_cache":`, u64(r.tokens_cache))
+	if r.context_tokens > 0 do uv_u(b, `,"context_tokens":`, u64(r.context_tokens))
+	if r.context_limit > 0 do uv_u(b, `,"context_limit":`, u64(r.context_limit))
+	if r.thinking != "" do uv_s(b, `,"thinking":`, r.thinking)
 }
 
 // The kind of a session's tab ("" when it has none of that id).

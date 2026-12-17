@@ -50,7 +50,11 @@ uvt_state :: proc() -> State {
 	acts[0] = {id = "stop", label = "Stop", confirm = true}
 	// an extension's row: a path in its badge, an action's id, label and prompt, and the row's id
 	acts[1] = {id = "open /Users/someone/secret-path/repo/a.log", label = "Open /Users/someone/secret-path/repo/a.log", prompt = "Reply about /Users/someone/secret-path/repo"}
-	append(&rows, Panel_Row{id = "w1", text = "Reviewer in /Users/someone/secret-path/repo", badge = "running", tone = .Accent, actions = acts, worktree_cwd = "/Users/someone/secret-path/wt"})
+	skills := make([]string, 1, context.temp_allocator)
+	skills[0] = "tdd"
+	append(&rows, Panel_Row{id = "w1", text = "Reviewer in /Users/someone/secret-path/repo", badge = "running", tone = .Accent, actions = acts, worktree_cwd = "/Users/someone/secret-path/wt",
+		clickable = true, cost_text = "$0.42", task = "Fix /Users/someone/secret-path/repo/a.go\nthen test", output = "wrote /Users/someone/secret-path/repo/out.txt\ntoken sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		cwd = "/Users/someone/secret-path/repo", exit_code = 1, skills = skills, tokens_in = 120000, tokens_out = 9000, context_tokens = 84000, context_limit = 200000, thinking = "high"})
 	append(&rows, Panel_Row{id = "/Users/someone/secret-path/repo/b.log", text = "a log", badge = "in /Users/someone/secret-path/repo"})
 	append(&pi.panels, Panel{id = "subagents", title = "Crew", rows = rows})
 	append(&s.open_sessions, os_)
@@ -624,6 +628,17 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 			for leak in ([]string{"worktree_cwd", "/wt\""}) do testing.expectf(t, !strings.contains(text, leak), "%s (%v) leaks %q", sel, scope, leak)
 			if scope.web || scope.hub do for leak in ([]string{"someone@", `"target"`, ".codex\""}) do testing.expectf(t, !strings.contains(text, leak), "%s (%v) leaks %q", sel, scope, leak)
 			if sel != "settings" do testing.expectf(t, !strings.contains(text, "someone@"), "%s (%v): no machine's ssh target", sel, scope)
+		}
+		// a row's details (docs/PROTOCOL.md §5): every client; a secret masked for all of them
+		for w in ([]string{`"clickable":true`, `"cost":"$0.42"`, `"exit_code":1`, `"skills":["tdd"]`, `"tokens_in":120000`, `"tokens_out":9000`, `"context_tokens":84000`, `"context_limit":200000`, `"thinking":"high"`}) {
+			testing.expectf(t, strings.contains(texts["agents"], w), "agents (%v) has %s", scope, w)
+		}
+		testing.expectf(t, !strings.contains(texts["agents"], "sk-ant-api03"), "agents (%v): a secret in an output", scope)
+		testing.expectf(t, !strings.contains(texts["agents"], "tokens_cache"), "agents (%v): an unreported count left out", scope)
+		if scope.web || scope.hub {
+			for w in ([]string{`"task":"Fix a.go\nthen test"`, `"cwd":"repo"`, `"output":"wrote out.txt\n`}) do testing.expectf(t, strings.contains(texts["agents"], w), "agents (%v): details by their last part: %s", scope, w)
+		} else {
+			testing.expect(t, strings.contains(texts["agents"], `"cwd":"/Users/someone/secret-path/repo"`) && strings.contains(texts["agents"], `"task":"Fix /Users/someone/secret-path/repo/a.go\nthen test"`), "this Mac's window sees them as they are")
 		}
 		if scope.web || scope.hub {
 			testing.expect(t, strings.contains(texts["agents"], `"context":"read NOTES.md"`) && strings.contains(texts["agents"], `"text":"Reviewer in repo"`) && strings.contains(texts["agents"], `"description":"see PLAN.md"`), "texts by their last part")

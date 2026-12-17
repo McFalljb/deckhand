@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -1189,4 +1190,95 @@ panel_changes_open_worktree_containment :: proc(t: ^testing.T) {
 	testing.expect(t, !r_web.ok, "web UI caller refused sibling worktree exception")
 	r_ctrl := run_command(Changes_Open{session = s.id, path = wt}, ctrl_caller)
 	testing.expect(t, !r_ctrl.ok, "Control caller refused sibling worktree exception")
+}
+
+// Requirement (docs/PROTOCOL.md §5, a row's details): a row's task, output, cwd, exit code,
+// skills, tokens, context and thinking are kept as sent within their bounds (a task's first
+// PANEL_TASK_MAX bytes, an output's last PANEL_OUTPUT_LINES lines and PANEL_OUTPUT_MAX bytes,
+// line breaks kept, controls out); a row with one out of range degrades to plain text, as any
+// other bad field does; writing the rows and setting them again changes nothing.
+@(test)
+panel_row_details_bounds_and_round_trip :: proc(t: ^testing.T) {
+	pa_begin(t)
+	bridge := Caller{kind = .Panel, tab_id = 101}
+	_, tab := pa_make_pi_tab(10, 101)
+	b := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 60 do fmt.sbprintf(&b, "line %d\x1b[31m\n", i)
+	output := strings.to_string(b)
+	task := strings.concatenate({"First line\n\nSecond paragraph\t", strings.repeat("long words ", 500, context.temp_allocator)}, context.temp_allocator)
+	set :: proc(t: ^testing.T, rows: string, bridge: Caller) {
+		cmd, err := parse_command(strings.concatenate({`{"type":"panel.set","panel":"subagents","title":"Subagents","rows":`, rows, `}`}, context.temp_allocator), context.temp_allocator)
+		testing.expectf(t, err == "", "parse: %s", err)
+		ps := cmd.(Panel_Set)
+		ps.tab_id = 101
+		testing.expect(t, run_command(ps, bridge).ok)
+	}
+	q :: proc(s: string) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		json_quote(&b, s)
+		return strings.to_string(b)
+	}
+	set(t, fmt.tprintf(`[{{"text":"w","id":"w1","task":%s,"output":%s,"cwd":"/repo","exit_code":-2,"skills":["tdd","deckhand"],"tokens_in":120000,"tokens_out":9000,"tokens_cache":305000,"context_tokens":84000,"context_limit":200000,"thinking":"high"}},`+
+		`{{"text":"plain","id":"p1"}},{{"text":"rel","id":"bad1","cwd":"repo"}},{{"text":"neg","id":"bad2","tokens_in":-1}},{{"text":"many","id":"bad3","skills":["a","b","c","d","e","f","g","h","i"]}},{{"text":"code","id":"bad4","exit_code":4294967296}}]`, q(task), q(output)), bridge)
+	r := tab.panels[0].rows[0]
+	testing.expect(t, strings.has_prefix(r.task, "First line\n\nSecond paragraph\tlong words") && len(r.task) <= PANEL_TASK_MAX, "the task's first bytes, its line breaks and tabs kept")
+	lines := strings.split(r.output, "\n", context.temp_allocator)
+	testing.expectf(t, len(lines) == PANEL_OUTPUT_LINES && lines[0] == "line 21 [31m" && lines[len(lines) - 1] == "line 60 [31m", "the output's last lines, controls out: %q", lines[0])
+	testing.expect(t, r.cwd == "/repo" && r.exit_code == -2 && r.thinking == "high", "cwd, exit code, thinking")
+	testing.expect(t, len(r.skills) == 2 && r.skills[1] == "deckhand", "skills")
+	testing.expect(t, r.tokens_in == 120000 && r.tokens_out == 9000 && r.tokens_cache == 305000 && r.context_tokens == 84000 && r.context_limit == 200000, "tokens")
+	p1 := tab.panels[0].rows[1]
+	testing.expect(t, p1.id == "p1" && p1.exit_code == nil && p1.task == "" && p1.skills == nil, "a row without them has none")
+	for i in 2 ..< 6 do testing.expectf(t, tab.panels[0].rows[i].id == "", "%s degrades to plain text", tab.panels[0].rows[i].text)
+	// round trip: written and set again, the same rows
+	w := strings.builder_make(context.temp_allocator)
+	write_rows(&w, tab.panels[0].rows[:])
+	first := strings.clone(strings.to_string(w), context.temp_allocator)
+	set(t, first, bridge)
+	strings.builder_reset(&w)
+	write_rows(&w, tab.panels[0].rows[:])
+	testing.expect_value(t, strings.to_string(w), first)
+	testing.expect(t, strings.contains(first, `"exit_code":-2`) && strings.contains(first, `"skills":["tdd","deckhand"]`), first)
+}
+
+// Requirement (Claude Code subagents' details): a subagent's row carries its tokens, its context
+// (the last reply's input with its cache reads and writes) and whether it thinks, read from its
+// transcript; a reply written again as it streams counts once; the transcript is read on from where
+// it stopped, at a hook report, and not at all while unchanged; a transcript it may not open is not
+// read.
+@(test)
+panel_claude_subagent_usage_from_transcript :: proc(t: ^testing.T) {
+	pa_begin(t)
+	dir := tk_dir(t, "dh-claude-usage")
+	path := fmt.tprintf("%s/agent-u.jsonl", dir)
+	reply :: proc(id: string, input, cache_read, cache_new, output: int, thinking := false) -> string {
+		return fmt.tprintf(`{{"type":"assistant","message":{{"id":"%s","role":"assistant","content":[%s{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d,"output_tokens":%d}}}}}}`+"\n",
+			id, thinking ? `{"type":"thinking","thinking":"hmm"},` : "", input, cache_read, cache_new, output)
+	}
+	_ = os.write_entire_file(path, transmute([]u8)strings.concatenate({`{"type":"user","message":{"role":"user","content":"go"}}` + "\n", reply("m1", 10, 1000, 200, 5), reply("m2", 20, 1200, 0, 1)}, context.temp_allocator))
+	cs := Open_Session{id = 40, agent = .Claude, pi_session_id = strings.clone("usage-sess"), cwd = strings.clone(dir), active_tab = 401}
+	append(&cs.tabs, Tab{id = 401, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&state.open_sessions, cs)
+	_, tab, _ := claude_tab_of(401)
+	cc := Caller{kind = .Panel, tab_id = 401, claude = true}
+	row :: proc(tab: ^Tab) -> Panel_Row {
+		for p in tab.panels do if p.id == "subagents" do for r in p.rows do if r.id == "ag-u" do return r
+		return {}
+	}
+	testing.expect(t, run_command(Claude_Subagent{tab_id = 401, event = "start", agent_id = "ag-u", agent_type = "Explore", transcript_path = path}, cc).ok)
+	r := row(tab)
+	testing.expectf(t, r.tokens_in == 30 && r.tokens_cache == 2400 && r.tokens_out == 6 && r.context_tokens == 1220 && r.thinking == "", "two replies: %v", r)
+	// the second reply again as it streams (its last report counts), then a new one that thinks
+	old, _ := os.read_entire_file(path, context.temp_allocator)
+	_ = os.write_entire_file(path, transmute([]u8)strings.concatenate({string(old), reply("m2", 20, 1200, 0, 40), reply("m3", 5, 1300, 50, 7, true)}, context.temp_allocator))
+	testing.expect(t, run_command(Claude_Subagent{tab_id = 401, event = "tool", agent_id = "ag-u", tool_name = "Read"}, cc).ok)
+	r = row(tab)
+	testing.expectf(t, r.tokens_in == 35 && r.tokens_cache == 3750 && r.tokens_out == 52 && r.context_tokens == 1355 && r.thinking == "on", "a streamed reply counts once: %v", r)
+	// unchanged: not read again
+	before := sync.atomic_load(&claude_disk_bytes_read)
+	testing.expect(t, run_command(Claude_Subagent{tab_id = 401, event = "tool", agent_id = "ag-u", tool_name = "Grep"}, cc).ok)
+	testing.expect_value(t, sync.atomic_load(&claude_disk_bytes_read) - before, i64(0))
+	// a transcript it may not open: nothing read, nothing shown
+	testing.expect(t, run_command(Claude_Subagent{tab_id = 401, event = "start", agent_id = "ag-x", agent_type = "Evil", transcript_path = "/etc/passwd"}, cc).ok)
+	for p in tab.panels do if p.id == "subagents" do for x in p.rows do if x.id == "ag-x" do testing.expect(t, x.tokens_in == 0 && x.context_tokens == 0, "not read")
 }

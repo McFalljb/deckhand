@@ -320,6 +320,12 @@ atlas_unified_multitab_and_pinned_pane_invariants :: proc(t: ^testing.T) {
 	testing.expectf(t, r_sf.ok, "Show_File: %s", r_sf.error)
 	s_of, _, _ := find_tab(r_sf.created_id)
 	testing.expect(t, s_of != nil && s_of.id == hs.id, "Show_File opened inside Atlas")
+	// Atlas has no IDE view: both are in its own strip, the user's open on screen there
+	for id in ([]u64{r_of.created_id, r_sf.created_id}) {
+		_, tab, _ := find_tab(id)
+		testing.expect(t, tab != nil && tree_pane(&hs.session_tree, tab.pane) != nil && !ide_tab(hs, tab.kind), "an Atlas file tab in its own strip")
+	}
+	testing.expect(t, len(hs.ide.panes) == 0 && state.layout.left_tab == .Sessions, "no Atlas IDE")
 
 	// Pinned invariant on pane_add_tab even when `after` points to a pinned tab
 	dyn := pane_add_tab(hs, Tab{id = new_id(), kind = Shell_Tab{}, title = "dyn-after", status = .Exited}, after = hs.tabs[1].id)

@@ -31,8 +31,10 @@ assert_state open_sessions.0.tabs.# 2
 assert_md diagram (coming soon)
 assert_md graph TD
 shot markdown/preview
-# ---- Source lives in the IDE document bar, not the renderer toolbar; ⇧⌘V goes back
-clicknode doc_bar/source
+# ---- a preview is a Session tab: Source lives in the session strip's tab tools, not the
+# renderer toolbar or the IDE; ⇧⌘V goes back
+assert_state layout.left_tab sessions
+clicknode tab_tools/source
 eventually
 assert_state open_sessions.0.tabs.1.source true
 shot markdown/source

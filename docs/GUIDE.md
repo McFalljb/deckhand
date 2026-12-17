@@ -88,13 +88,15 @@ raised, and an underline marks the active tab. The **View** menu calls these **S
 | Mode | What to do here |
 |---|---|
 | **Session** | Talk to the agent. Use **+** to add a shell, browser or app tab. |
-| **IDE** (⇧⌘E) | Browse files, edit code, preview Markdown or review Changes. The branch beside **Changes** opens the [checkout picker](#worktrees). |
+| **IDE** (⇧⌘E) | Browse files, edit code, preview Markdown beside it or review Changes. The branch beside **Changes** opens the [checkout picker](#worktrees). |
 | **Jobs** | See [jobs for this project](#the-jobs-tab). Choose **All jobs** in the Bridge to see other projects and machines. |
 | **Tools** | [Assign tools](#assign-tools) and edit project instructions. Choose **Workspace** for this project or **Library** for shared defaults. |
 | **Settings** | See where the project's launch defaults, instructions, environment and tools come from. For app-wide preferences, use **⌘,** instead. |
 
 **Session and IDE have separate tabs and splits.** Opening a file from Explorer, ⌘P or a
-terminal link switches to IDE. **Open to the side** splits the IDE, not Session. Each mode
+terminal link switches to IDE. A [Markdown preview](#markdown-tabs) you open while in the IDE
+stays there, beside your code; one an agent shows you, or that you open from Session, opens in the
+session's own tab strip beside the agent. **Open to the side** splits the IDE, not Session. Each mode
 remembers its focused tab. Close one with **×**. Closing the last file leaves an empty editor;
 closing the session closes both sets of tabs. A phone and Mac can choose different modes.
 
@@ -1317,8 +1319,10 @@ only; agents cannot send them, and a browser or another machine can list docks b
 ## Tabs
 
 In **Session**, the main agent tab comes first. Use **+** for more terminals, browser pages
-and apps. Opening an editor, Markdown preview or Changes takes you to the separate **IDE**
-tab strip. [Switch modes](#switch-project-modes) to get back to your previous tab.
+and apps. A Markdown preview an agent shows you, or that you open from here, opens here too, next
+to the agent. Opening an editor or Changes
+takes you to the separate **IDE** tab strip. [Switch modes](#switch-project-modes) to get back to
+your previous tab.
 
 - **To open a shell tab**, click **+** in the tab strip or press ⌘T. It starts your login shell
   in the session's folder.
@@ -1446,8 +1450,9 @@ tab strip. [Switch modes](#switch-project-modes) to get back to your previous ta
     same tabs in each pane, the tab each pane showed, and the pane with the keyboard.
   - **Agents and panes.** A session's pi or Claude tab can't split panes or move tabs; it sees
     which tabs sit side by side. Pages and apps it opens go behind what you see in the pane
-    that holds its own tab. Files it shows open in the IDE without switching you away from
-    Session. Tabs you open go in the focused pane of their own set.
+    that holds its own tab. Files it shows open without switching you away from Session: a
+    Markdown file in Session, right after its own tab; any other file in the IDE. Tabs you open
+    go in the focused pane of their own set.
     Atlas can split, move and focus panes when you ask it to.
 - **If pi exits** (it crashed, failed to start, or you quit it), its tab keeps its last output
   under a bar that says how it ended ("pi exited (code 1)", or the signal that stopped it, such
@@ -2371,6 +2376,18 @@ guide).
 - **To open one**, open a `.md` file from the Files tab (it shows as its preview), click
   **Preview** in an editor tab of a `.md` file, or press ⇧⌘V there (View ▸ Markdown preview). An
   agent can also show you one ([Files an agent shows you](#files-an-agent-shows-you)).
+- **Where it opens**: one you open while working in the **IDE** (**Preview** or ⇧⌘V in an editor,
+  the Explorer's **Open Markdown preview**, ⌘P or the palette in IDE mode) stays in the IDE, where
+  you can split it beside the code. One an agent shows you, or that you open from **Session** or a
+  chat, opens in the session's own tab strip beside the agent, shell and browser tabs. Opening
+  from the IDE a file whose preview is in that strip brings that preview into the IDE, and you
+  stay in the IDE; an agent showing it again leaves it there. Each stays in its place after a
+  restart, and **Reopen closed tab** (⇧⌘T) brings a closed preview back in its place. Atlas has
+  no IDE: its previews are in its [tab bar](#atlas). A project opened in the IDE alone (no agent
+  session) keeps all its previews in the IDE. With a preview in front, the Inspector adds its
+  headings' outline to the session's sections (in the Mac's window; not yet in a browser). A
+  workspace saved by an older
+  Deckhand with previews in the IDE brings them back in Session.
 - **Toolbar**: In a Markdown tab, turn **Source** on for text or off for preview (⇧⌘V; it
   keeps your place). Below it are **Find** (⌘F; ⌘G next match), **Open in editor** (to edit the file) and **Reveal**.
   The source view is read-only and also has **Go to line** and **Wrap**.
@@ -2434,7 +2451,9 @@ project when no session is open. Use **Session** to go back.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
   visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
   The match count sits above the results. Each match shows the file and line; Enter opens the first.
-  Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
+  Your open files are in the IDE tab strip above the editor, not repeated in the sidebar. The IDE
+  lists only its own files: those open in Atlas, or in a session on another machine, stay in
+  that session's own tab strip.
   Use ⌘P or the palette to reach files in other sessions.
 - **Project files**: folders start collapsed. Click a folder to expand or collapse it, or use
   → to expand and ← to collapse. Deckhand remembers open folders per checkout. Click a file to preview it.
@@ -3554,6 +3573,14 @@ when the build session finishes").
   inside Atlas. On a phone the sections are a strip of short names over one section. Files you
   open from Atlas open as ordinary tabs of its Home session, which keeps its own tab strip and
   split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the active tab, never Atlas itself).
+- **Tabs opened in Atlas** follow the four sections in its tab bar: files and Markdown previews,
+  files Atlas shows you (`desk_show`), shells and browser pages. Click one to show it in place of
+  the section, its **×** to close it, or a section to go back. The tab in front keeps its own
+  tools above the page (**Source**, **Keep open**, **Send comments**, **Reload**), and closing a
+  page with unsent comments asks first. Clicking a tab or a section brings Atlas's session to the
+  front: if Atlas never started since Deckhand opened, that starts it (nothing is sent to it).
+  Atlas has no IDE, so nothing opened in it is kept there; a workspace saved by an older Deckhand
+  with Atlas files in its IDE brings them back in this strip.
 - **Files opened from Atlas**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or

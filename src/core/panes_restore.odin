@@ -12,7 +12,7 @@ import "core:fmt"
 //   - a pane shows the tab it showed; else (that tab did not come back, or the file does not
 //     say) the session's saved active tab (active_tab) if it is there; else its first tab;
 //   - a pane left without tabs goes, its sibling taking its parent's place; when it had the
-//     keyboard, the first pane left gets it;
+//     keyboard, the first pane left with tabs gets it (before any goes);
 //   - anything still wrong (session_check) gives the one pane restore_tabs made, as if the file
 //     had no layout.
 
@@ -87,7 +87,13 @@ restore_panes :: proc(os: ^Open_Session, s: ^Pane_Tree, layout: Restore_Layout, 
 		}
 	}
 
-	// panes whose tabs all failed to come back go; the tree closes over them
+	// panes whose tabs all failed to come back go; the tree closes over them. The keyboard first
+	// goes to a pane that keeps tabs: each removal syncs the mirror from the focused leaf, and an
+	// empty one would read as no active tab (the saved one lost)
+	if pane_tab_count(os, focus) == 0 do for id in pane_leaf_order(s) do if pane_tab_count(os, id) > 0 {
+		focus = id
+		break
+	}
 	s.focused_pane = focus
 	clear(&s.pane_mru)
 	append(&s.pane_mru, focus)

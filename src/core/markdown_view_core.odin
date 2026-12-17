@@ -6,6 +6,7 @@ package core
 Markdown_Tab :: struct {
 	path:   string, // absolute (owned)
 	source: bool, // the source (the editor) instead of the preview
+	ide:    bool, // the user opened it in the IDE (panes.odin opened_in_ide): it stays in the IDE set
 }
 
 // Commands (rows in command_table.odin).

@@ -18,12 +18,12 @@ local function file_row(tab, f, staged, confirming)
 	local delta = f.binary and "Binary" or ((f.additions or -1) >= 0 and (f.deletions or -1) >= 0 and ("+" .. f.additions .. " / −" .. f.deletions) or "")
 	return ui.column{key = key, gap = 4,
 		k.toolbar{key = "file", label = f.path,
-			ui.badge{key = "status", f.status == "untracked" and "?" or f.status, tone = f.status == "D" and "error" or "accent"},
+			ui.badge{key = "status", f.status == "untracked" and "?" or f.status, tone = f.status == "D" and "error" or "secondary"},
 			k.button{key = "path", label = f.path, intent = "quiet", justify = "start", dense = true, grow = 1, min_w = 96, hide_label = true,
 				selected = f.selected, on_press = select_file(tab, f, staged), ui.text{key = "filename", f.path, w = "grow", elide = "middle"}},
 			delta ~= "" and ui.text{key = "delta", delta, tone = "secondary"} or false,
 			not committed and (staged and k.button{key = "unstage", label = "Unstage", dense = true, intent = "quiet", on_press = deck.act("changes_unstage", args)}
-				or k.button{key = "stage", label = "Stage", dense = true, intent = "quiet", fg = "accent", on_press = deck.act("changes_stage", args),
+				or k.button{key = "stage", label = "Stage", dense = true, intent = "quiet", fg = "text_secondary", on_press = deck.act("changes_stage", args),
 					ui.tooltip{key = "tip", "Stage this file (git add)"}}) or false,
 			not committed and k.button{key = "discard", label = "Discard…", dense = true, intent = "danger", on_press = ui.intent("discard", {key = key})} or false,
 		},

@@ -2,7 +2,7 @@
 wait 800
 # ---- the empty desk's New session opens the project chooser, not a terminal
 shot buttons/empty
-clicknode deckhand.welcome/content/card/actions/new
+clicknode deckhand.welcome/content/actions/new
 eventually
 assert_state focus.id picker:new_session
 clicknode projects/filter
@@ -356,7 +356,7 @@ key escape
 eventually
 assert_state focus.kind terminal
 # ---- action tooltips: label and shortcut after a rest, hidden again on click
-hovernode counts/search
+hovernode deckhand.bridge/primary/tools/search
 wait 100
 assert_tip -
 eventually

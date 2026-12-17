@@ -40,7 +40,8 @@ local function tab(t, p, compact, shortcut, index)
 	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = (t.preview and "Preview · " or "") .. (t.title ~= "" and t.title or kind_label(t)) .. (t.dirty and " •" or ""),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
 		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 192, clip = true, min_h = compact and 44 or 38,
-		fg = t.id == p.active and "accent" or "text_secondary", weight = t.id == p.active and "medium" or nil,
+		-- the active tab: its text and a 2 px underline in the text colour (no accent)
+		fg = t.id == p.active and "text" or "text_secondary", weight = t.id == p.active and "medium" or nil,
 		mark and ui.icon{key = "state", name = mark, fg = ink} or false,
 		on_press = p.reveal and t.kind ~= "changes" and ui.intent("open", {tab = t.id}) or deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
@@ -152,7 +153,7 @@ local function strip(p, st, ctx)
 		if not compact and t.kind == "pi" then
 			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
 		elseif not compact and can_close_tab(t, p) then
-			tabs[#tabs + 1] = k.icon_button{key = "close:" .. t.id, icon = "close", dense = true, label = "Close tab: " .. ((t.title or "") ~= "" and t.title or kind_label(t)), on_press = deck.act("close_tab", {tab_id = t.id})}
+			tabs[#tabs + 1] = k.icon_button{key = "close:" .. t.id, icon = "close", dense = true, fg = "text_secondary", label = "Close tab: " .. ((t.title or "") ~= "" and t.title or kind_label(t)), on_press = deck.act("close_tab", {tab_id = t.id})}
 		end
 	end
 	local row = ui.tabs{key = "tabs", table.unpack(tabs)}

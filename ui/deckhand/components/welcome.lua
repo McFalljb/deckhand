@@ -1,32 +1,45 @@
 -- No session: start in a project, or add the first one.
 local k = ui.kit
 
+-- kit.list_row always sets its title in medium; a recent session is ordinary text.
+local function recent_row(p)
+	return ui.button{key = p.key, label = p.label, hide_label = true, w = "grow", min_h = 44, pad = {4, 8}, gap = 10,
+		radius = "radius.md", on_press = p.on_press,
+		ui.icon{key = "icon", name = p.icon, fg = "text_secondary"},
+		ui.column{key = "copy", w = "grow", gap = 2,
+			ui.text{key = "title", p.label, clip = true, elide = "end"},
+			ui.text{key = "secondary", p.secondary, size = "caption", fg = "text_secondary", clip = true, elide = "end"}}}
+end
+
 local function view(p, compact)
 	if p.setup then return ui.column{key = "welcome", grow = 1} end
 	local recent = {}
 	for _, x in ipairs(p.recent) do
-		recent[#recent + 1] = k.list_row{key = "recent:" .. x.id, label = (x.title or "") ~= "" and x.title or "Untitled session",
+		recent[#recent + 1] = recent_row{key = "recent:" .. x.id, label = (x.title or "") ~= "" and x.title or "Untitled session",
 			icon = "clock", secondary = p.projects[x.project_id],
 			on_press = deck.act("open_session", {project_id = x.project_id, pi_session_id = x.resume_id or x.id})}
 	end
 	if p.selected then
-		recent[#recent + 1] = k.list_row{key = "project", label = p.projects[p.selected], icon = "folder",
+		recent[#recent + 1] = recent_row{key = "project", label = p.projects[p.selected], icon = "folder",
 			secondary = "Last selected project · " .. p.host, on_press = deck.act("set_focus", {widget = "picker:projects"})}
 	end
-	return ui.column{key = "welcome", grow = 1, pad = compact and 8 or 16, align = "center", justify = "center", role = "region",
-		ui.scroll{key = "content", w = "grow", max_w = 520,
-		k.card{key = "card", w = "grow", pad = compact and 12 or 24, gap = 16,
-			ui.row{key = "brand", w = "grow", gap = 12, align = "center",
-				ui.icon{key = "icon", name = "deckhand", w = 64, h = 64},
-				ui.column{key = "intro", w = "grow", gap = 4,
-					k.title{key = "title", label = "Welcome to Deckhand", w = "grow"},
-					ui.text{key = "subtitle", p.available and "Choose a project and an agent to start." or "Add a project folder to start your first session.", tone = "secondary", wrap = true}}},
-			k.toolbar{key = "actions", label = "Start work",
-				k.button{key = p.available and "new" or "folder", label = p.available and "New session" or "Add project…", icon = "plus", intent = "primary", w = "grow",
-					on_press = deck.act("set_focus", {widget = p.available and "picker:new_session" or "picker:add_project"})}},
-			#recent > 0 and ui.separator{key = "recent_line"} or false,
-			#recent > 0 and ui.column{key = "recent", gap = 4, w = "grow",
-				k.section{key = "heading", label = "Recent work"}, table.unpack(recent)} or false}}}
+	-- No project yet: the one thing to do is add one. Otherwise start a session, open a folder or a chat.
+	local actions = k.toolbar{key = "actions", label = "Start work", justify = "center",
+		k.button{key = p.available and "new" or "folder", label = p.available and "New session" or "Add project…", icon = "plus", intent = "primary",
+			on_press = deck.act("set_focus", {widget = p.available and "picker:new_session" or "picker:add_project"})},
+		p.available and k.button{key = "open_folder", label = "Open folder", icon = "folder_open", on_press = deck.act("set_focus", {widget = "picker:open_folder"})} or false,
+		p.available and k.button{key = "new_chat", label = "New chat", icon = "chat", on_press = deck.act("set_focus", {widget = "picker:new_chat"})} or false}
+	return ui.column{key = "welcome", grow = 1, pad = compact and 8 or 24, align = "center", justify = "center", role = "region",
+		ui.scroll{key = "content", w = "grow", max_w = 480,
+			ui.column{key = "intro", w = "grow", gap = 8, align = "center", pad = {0, 0, 24, 0},
+				ui.icon{key = "icon", name = "deckhand", w = compact and 48 or 56, h = compact and 48 or 56},
+				ui.text{key = "title", "Welcome to Deckhand", size = compact and "heading" or "display", role = "heading", justify = "center", wrap = true},
+				ui.text{key = "subtitle", p.available and "Choose a project and an agent to start." or "Add a project folder to start your first session.",
+					fg = "text_secondary", justify = "center", wrap = true}},
+			actions,
+			#recent > 0 and ui.column{key = "recent", gap = 2, w = "grow", pad = {32, 0, 0, 0},
+				ui.text{key = "heading", "Recent work", size = "caption", weight = "medium", fg = "text_secondary", role = "heading", pad = {0, 8, 4, 8}},
+				table.unpack(recent)} or false}}
 end
 
 return ui.component{

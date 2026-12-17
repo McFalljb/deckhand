@@ -48,11 +48,17 @@ clicknode resume:c1
 waitfor ARGS: --session 15000
 assert_state open_sessions.0.cwd $homedir/workspace/projects/_scratch/batch-run-1/try-C
 assert_rows open C: fast vs steady
-# the Bridge: the resumed session's row under its project, and its view bar (All, Needs you,
-# Sort, Hidden, the current session's …)
+# the Bridge: the resumed session's row under its project, its view bar (Sort, Hidden, the
+# current session's …) and the filter menu beside the search field (All, Needs you, …)
 eventually
 assert_node group:*/row:$open0/session:$open0/copy/title C: fast vs steady
-assert_node deckhand.sidebar/view_bar All|Needs you|Working|Filters|Sessions|Sort: Recent|Show hidden|More actions for current session
+assert_node deckhand.sidebar/view_bar Sessions|Sessions|Sort: Recent|Show hidden|More actions for current session
+clicknode filters/filters_more
+eventually
+assert_node filter_menu All|Needs you|Working|Waiting|Pinned
+key escape
+eventually
+assert_no_node filter_menu
 clicknode view_bar/header/sort
 eventually
 assert_node sort_menu Recent|Name|Created|Needs you first|Group by project|Compact rows

@@ -5,11 +5,11 @@ local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "pi
 local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"folder", "Open in IDE", "folder_open"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Notifications"}}
 
 local function search()
-	return k.icon_button{key = "search", icon = "search", dense = true, label = "Quick switch · ⌘K", on_press = ui.intent("open", {id = "palette"})}
+	return k.icon_button{key = "search", icon = "search", dense = true, fg = "text_secondary", label = "Quick switch · ⌘K", on_press = ui.intent("open", {id = "palette"})}
 end
 
--- One line, including when an update changes the number of active categories.
--- The full breakdown is available without moving search or the session rows.
+-- What needs the user, on one line and only while something does: "2 need you" opens Fleet
+-- (its label and tooltip keep the full breakdown), Next goes to the next one.
 local function counts(p)
 	local list = {}
 	local function add(n, label)
@@ -21,15 +21,22 @@ local function counts(p)
 	add(p.questions, p.questions == 1 and "question" or "questions")
 	add(p.unread, "unread")
 	local detail = table.concat(list, " · ")
-	local summary = #list == 0 and "Fleet" or (#list > 1 or p.tight) and p.needing > 0 and (p.needing .. (p.needing == 1 and " needs attention" or " need attention")) or detail
-	return ui.row{key = "counts", h = not p.phone and (p.short and 28 or 32) or nil, min_h = p.phone and 32 or nil, pad = {0, 8}, align = "center",
-		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = 4, hide_label = true, icon = "deck", w = "grow", fg = "text_secondary",
-			on_press = ui.intent("open", {id = "fleet"}),
-			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite", tone = p.waiting > 0 and "waiting" or p.errors > 0 and "error" or "secondary"},
+	if p.needing == 0 then return false end
+	local summary = p.needing .. (p.needing == 1 and " needs you" or " need you")
+	-- The glyph of the most urgent kind present: a wait (or approval), an error, a question, unread.
+	local glyph, ink = k.status_icon("waiting"), "waiting"
+	if p.waiting + p.approvals == 0 then
+		if p.errors > 0 then glyph, ink = k.status_icon("error"), "error"
+		elseif p.questions > 0 then glyph, ink = k.status_icon("question"), "question"
+		else glyph, ink = "bell", "text_secondary" end
+	end
+	return ui.row{key = "counts", h = not p.phone and 28 or nil, min_h = p.phone and 32 or nil, pad = {0, 8}, gap = 4, align = "center",
+		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = {4, 6}, hide_label = true, w = "grow",
+			justify = "start", gap = 6, on_press = ui.intent("open", {id = "fleet"}),
+			ui.icon{key = "glyph", name = glyph, fg = ink},
+			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite"},
 			ui.tooltip{key = "detail", "Fleet · " .. (#list > 0 and detail or "No alerts")}},
-		p.needing > 0 and k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")} or false,
-		not p.phone and search() or false,
-		not p.phone and k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, on_press = ui.intent("more")} or false}
+		k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")}}
 end
 
 local function actions(p)
@@ -50,17 +57,20 @@ local function actions(p)
 end
 
 local function header(p)
-	return ui.row{key = "header", h = 40, pad = {0, 2, 0, p.mac and 0 or 10}, align = "center",
+	return ui.row{key = "header", h = 40, pad = {0, 4, 0, p.mac and 0 or 12}, gap = 2, align = "center",
 		p.mac and ui.spacer{key = "lights", w = 92} or false,
-		ui.icon{key = "skipper", name = "skipper", w = 22, h = 22},
-		ui.spacer{key = "mark_gap", w = 3},
+		ui.icon{key = "skipper", name = "skipper", w = 18, h = 18},
+		ui.spacer{key = "mark_gap", w = 6},
 		-- Let the split shrink the wordmark without the previous frame's text width pushing controls out.
 		p.mac and p.tight and ui.spacer{key = "gap", grow = 1} or
 			ui.column{key = "wordmark", w = "grow", clip = true,
-				ui.text{key = "title", "Deckhand", weight = "semibold", role = "heading", w = "grow", clip = true, elide = "end"}},
-		k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", dense = true,
-			fg = p.unread > 0 and "accent" or "text_secondary", on_press = ui.intent("open", {id = "bell"})},
-		k.icon_button{key = "hide_rail", icon = "sidebar_left", label = "Hide Bridge", dense = true, on_press = deck.act("set_layout", {left_open = false})},
+				ui.text{key = "title", "Deckhand", weight = "medium", role = "heading", w = "grow", clip = true, elide = "end"}},
+		-- kit.icon_button, plus the unread count beside the glyph
+		k.button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", hide_label = true, intent = "quiet", dense = true,
+			min_w = 28, pad = 4, gap = 2, fg = p.unread > 0 and "text" or "text_secondary", on_press = ui.intent("open", {id = "bell"}),
+			ui.tooltip{key = "tip", "Notifications · " .. p.unread .. " unread"},
+			p.unread > 0 and ui.text{key = "unread", p.unread > 99 and "99+" or tostring(p.unread), size = "caption", tabular = true} or false},
+		k.icon_button{key = "hide_rail", icon = "sidebar_left", label = "Hide Bridge", dense = true, fg = "text_secondary", on_press = deck.act("set_layout", {left_open = false})},
 	}
 end
 
@@ -102,15 +112,25 @@ return ui.component{
 				k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", fg = p.unread > 0 and "accent" or nil, on_press = ui.intent("open", {id = "bell"})},
 				k.icon_button{key = "settings", icon = "sliders", label = "Settings · ⌘,", on_press = deck.act("set_focus", {widget = "settings"})}}
 		end
+		-- New… and Atlas side by side, Quick switch, and ⋯ for the rest (Fleet, Usage, Inspect UI, Deck). Atlas's
+		-- violet stays on its own glyph and count.
+		local atlas = ui.tokens.atlas_accent and "atlas_accent" or "purple"
 		return ui.column{key = "bridge", role = "navigation", w = "100%",
-			header(p), ui.separator{key = "header_line"},
-			ui.row{key = "primary", pad = {p.short and 4 or 8, 8, 0, 8}, gap = 8,
-				k.button{key = "open:picker", label = "New…", icon = "plus", hide_label = p.tight, h = 28, dense = true, w = "grow", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more"),
+			header(p),
+			ui.row{key = "primary", pad = {p.short and 2 or 4, 8, 4, 8}, gap = 6, align = "center",
+				-- The labels sit in clipping columns, so a narrow split shrinks them, never pushes ⋯ out.
+				k.button{key = "open:picker", label = "New…", hide_label = true, dense = true, w = "grow", gap = 6, justify = "start", pad = {4, 10}, on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more"),
+					ui.icon{key = "glyph", name = "plus"},
+					not p.tight and ui.column{key = "copy", w = "grow", clip = true, ui.text{key = "new_label", "New…", clip = true}} or false,
 					p.tight and ui.tooltip{key = "tip", "New…"} or false},
-				k.button{key = "atlas", label = "Atlas", icon = "file_agent", hide_label = p.tight, h = 28, dense = true, w = "grow", fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_bg, border = ui.tokens.atlas_line, selected_bg = "atlas_sel", selected = p.home_open, on_press = p.atlas_action,
+				k.button{key = "atlas", label = "Atlas", hide_label = true, dense = true, w = "grow", gap = 6, justify = "start", pad = {4, 10}, selected = p.home_open, on_press = p.atlas_action,
+					ui.icon{key = "glyph", name = "file_agent", fg = atlas},
+					not p.tight and ui.column{key = "copy", w = "grow", clip = true, ui.text{key = "atlas_label", "Atlas", clip = true}} or false,
 					ui.tooltip{key = "tip", "Toggle Atlas ⌘J"},
-					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = ui.tokens.atlas_accent or "purple"} or false},
-			},
+					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = atlas} or false},
+				ui.row{key = "tools", gap = 2, align = "center",
+					search(),
+					k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, fg = "text_secondary", selected = st.more, on_press = ui.intent("more")}}},
 			counts(p),
 			st.more and k.menu{key = "bridge_menu", label = "Bridge actions", w = 224, on_toggle = ui.intent("more"),
 				k.menu_item{key = "open:palette", label = "Search", icon = "search", desc = "⌘K", on_press = ui.intent("open", {id = "palette"})},
@@ -127,7 +147,7 @@ return ui.component{
 				k.button{key = "menu", label = st.drawer and "Close" or "Bridge", intent = "quiet", on_press = ui.intent("drawer")},
 				k.button{key = "open:picker", label = "New…", icon = "plus", on_press = ui.intent("open", {id = "picker"})},
 				ui.spacer{key = "gap", grow = 1}, search()},
-			counts(p),
+			counts(p) or false,
 			st.drawer and actions(p) or false,
 		}
 	end,

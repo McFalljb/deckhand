@@ -1,13 +1,16 @@
--- Machine and split context for the active workspace, under its title.
+-- Machine and split context for the active workspace, after its title in the header: the
+-- machine only when it is not this one, and the pane count while split or zoomed.
 return ui.component{
 	id = "deckhand.location",
 	select = function(v)
-		local st, ws, machine = v.desk or v.status or {}, v.workspaces or {}, "This Mac"
-		local no = st.machine or 0
+		local st, ws = v.desk or v.status or {}, v.workspaces or {}
+		local no, machine = st.machine or 0, nil
 		for _, x in ipairs(ws.items or {}) do
 			if x.id == (st.session_project or ws.selected) then no = x.machine or no end
 		end
-		for _, x in ipairs(ws.machines or {}) do if x.no == no then machine = x.name end end
+		if no ~= 0 then
+			for _, x in ipairs(ws.machines or {}) do if x.no == no then machine = x.name end end
+		end
 		local split
 		local mode = st.left_tab or "sessions"
 		if mode == "sessions" or mode == "files" or mode == "changes" then
@@ -20,9 +23,14 @@ return ui.component{
 				end
 			end
 		end
-		return {address = split and (machine .. " · " .. split) or machine}
+		local parts = {}
+		if machine then parts[#parts + 1] = machine end
+		if split then parts[#parts + 1] = split end
+		return {address = #parts > 0 and table.concat(parts, " · ") or nil}
 	end,
 	render = function(p)
-		return ui.text{key = "location", p.address, tone = "muted", w = "grow", clip = true, elide = "end"}
+		-- A column of its own measures the elided text in one pass (a long machine name ends in …).
+		return ui.column{key = "location", w = "grow", min_w = 72, clip = true, hidden = p.address == nil,
+			ui.text{key = "address", p.address or "", size = "caption", fg = "text_secondary", w = "100%", elide = "end"}}
 	end,
 }

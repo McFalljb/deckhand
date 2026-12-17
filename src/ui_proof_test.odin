@@ -2569,9 +2569,9 @@ bundled_welcome_and_views_first_frame :: proc(t: ^testing.T) {
 			testing.expectf(t, proof_find(tr, v.key) != 0, "%s mounted", v.key)
 			first := uitt_wrap_layout(&b.tree_state, popup_only = false)
 			if v.key == "welcome" && width == PROOF_W {
-				card := proof_find(tr, "card", proof_find(tr, "welcome"))
+				card := proof_find(tr, "content", proof_find(tr, "welcome"))
 				sub, shown := proof_box(&b, proof_id(tr, "subtitle", card))
-				testing.expectf(t, card != 0 && shown && sub.w == text_line_height(.UI_Small), "Welcome subtitle: %v", sub)
+				testing.expectf(t, card != 0 && shown, "Welcome subtitle: %v", sub)
 				testing.expectf(t, strings.contains(first, "actions: new\n") && proof_find(tr, "other", card) == 0, "Welcome has one action row: %s", first)
 			}
 			testing.expectf(t, !b.tree_state.reflow, "%s %v settled before present", v.key, width)
@@ -4362,9 +4362,11 @@ bridge_short_rail :: proc(t: ^testing.T) {
 			button, shown := proof_box(&b, proof_id(tree, key, header))
 			testing.expectf(t, shown && button.x >= px(LIGHTS_X + LIGHTS_W) && button.x + button.z <= rail.x + rail.z, "%s clear of traffic lights: %v", key, button)
 		}
-		counts := proof_find(tree, "counts", proof_find(tree, "deckhand.bridge"))
-		for key in ([]string{"open:fleet", "search", "more"}) {
-			button, shown := proof_box(&b, proof_id(tree, key, counts))
+		// New…, Atlas, Quick switch and Bridge actions share one row (Fleet is in Bridge actions,
+		// and on the attention line while something needs you).
+		primary := proof_find(tree, "primary", proof_find(tree, "deckhand.bridge"))
+		for key in ([]string{"open:picker", "atlas", "search", "more"}) {
+			button, shown := proof_box(&b, proof_id(tree, key, primary))
 			testing.expectf(t, shown && button.z > 0 && button.x >= rail.x && button.x + button.z <= rail.x + rail.z, "%s stays in the Bridge: %v", key, button)
 		}
 		if size.y >= 850 {

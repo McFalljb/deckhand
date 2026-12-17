@@ -69,7 +69,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 			testing.expectf(t, card != 0 && node(tr, "open", card) != 0, "%s card", group)
 		}
 		if p == PROFILE_DESKTOP {
-			for k in ([]string{"rail:left", "rail:right", "open:fleet", "open:bell", "counts", "view:working"}) do testing.expect(t, node(tr, k) != 0, k)
+			for k in ([]string{"rail:left", "rail:right", "open:bell", "filters_more"}) do testing.expect(t, node(tr, k) != 0, k)
 			// The two sides of the outer split must keep the same share as the Inspector toggles.
 			weights :: proc(tr: ^uiir.Tree) -> [2]f32 {
 				left := tr.nodes[node(tr, "rail:left")].first_child

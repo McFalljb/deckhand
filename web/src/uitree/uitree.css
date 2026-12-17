@@ -85,8 +85,22 @@
 .uit-host { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--uit-c-bg); color: var(--uit-c-fg); font: var(--uit-font); }
 .uit-host-compact { height: var(--vvh, 100dvh); padding-bottom: env(safe-area-inset-bottom); }
 .uit-root { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--uit-c-bg); color: var(--uit-c-fg); font: var(--uit-font); overflow: hidden; }
-.uit-root, .uit-host { font-variant-numeric: tabular-nums; min-width: 0; scrollbar-color: #65769266 transparent; -webkit-font-smoothing: antialiased; }
+.uit-root, .uit-host { font-variant-numeric: tabular-nums; min-width: 0; scrollbar-color: color-mix(in srgb, var(--uit-c-muted) 40%, transparent) transparent; -webkit-font-smoothing: antialiased; }
 .uit-host * { scrollbar-width: thin; }
+/* Whatever can scroll shows its bar while it can, not only while it scrolls (macOS overlays hide it).
+   WebKit and Chromium draw ::-webkit-scrollbar bars persistently, and only where the computed
+   scrollbar-color and -width are auto; Firefox keeps the thin bar above. Touch keeps its overlays,
+   xterm its own bar. A tab strip that overflows shows one too. */
+@media (hover: hover) and (pointer: fine) {
+  .uit-host .uit-k-tabs { scrollbar-width: thin; }
+  @supports selector(::-webkit-scrollbar) {
+    .uit-root, .uit-host, .uit-host :not(.xterm, .xterm *) { scrollbar-color: auto; scrollbar-width: auto; }
+    .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+    .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--uit-c-muted) 40%, transparent) padding-box; border: 2px solid transparent; border-radius: 5px; }
+    .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-thumb:hover, .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--uit-c-muted) 65%, transparent); }
+    .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-track, .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-corner { background: transparent; }
+  }
+}
 /* The root has no parent direction on the wire. Give its grow-sized shell the viewport. */
 .uit-root > [data-uit-key="deckhand.root"], .uit-root > [data-uit-key="desk"] { flex: 1; min-height: 0; }
 .uit-p-compact { --uit-row: var(--uit-tap); font-size: .9375rem; }
@@ -379,7 +393,9 @@
 .uit-m-1 { transition: --uit-wash var(--uit-fast) ease-out, color var(--uit-fast) ease-out; }
 .uit-m-2 { transition: opacity var(--uit-base) ease-out, transform var(--uit-base) ease-out; }
 .uit-m-3 { transition: transform var(--uit-sheet) cubic-bezier(0.2, 0.7, 0.2, 1); }
-.uit-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* At its containing block's corner: placed where it is read, deep in a scroll, it would make the
+   scroll's positioned ancestor (a dialog) scroll too. */
+.uit-sr { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---- protected natives: the host's look only ---- */
 .uit-native { position: relative; z-index: 22; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; margin: 6px; border-radius: 10px; border: 1px solid var(--uit-line); background: var(--uit-pop); color: var(--uit-fg); font: var(--uit-font); text-align: left; }

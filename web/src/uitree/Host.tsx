@@ -130,11 +130,6 @@ export function UiTreeHost(props: {
             dispatch={(node, event, args) => current() && (event !== "drop" || client.tree === tree) && client.dispatch(node, event, args)}
             surface={props.surface ?? ((n) => <SurfaceView node={n} deps={deps} />)}
             natives={props.natives}
-            origin={(id) => {
-              const kind = app.store.tab(id)?.tab.kind;
-              const b = kind?.browser_tab as { opened_by_mod?: string; opened_by_name?: string } | undefined;
-              return b?.opened_by_mod ? `Opened by mod ${b.opened_by_name || b.opened_by_mod}` : "";
-            }}
             recover={() => client.start()}
           />
         </InspectorSlot.Provider>

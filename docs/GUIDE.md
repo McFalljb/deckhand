@@ -1937,6 +1937,13 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   you start Codex yourself (a new tab or session, your resume, a restored tab you show, your
   Restart), never to a tab Atlas, a script or an app starts, and not to a tab whose own flags pick
   a sandbox or approval mode.
+- **Inline mode (keeps scrollback)**, in Settings › Harnesses › Codex and the palette, on by
+  default: Codex tabs start with `--no-alt-screen`, so Codex draws in the terminal's own scrollback
+  instead of full screen. The [prompt rail](#prompt-rail), find and scrolling back then reach the
+  whole conversation. It is left out when you chose yourself: a tab's flags (or your default
+  flags) pass `--no-alt-screen` or a `-c tui.alternate_screen=…`, or the Codex home's
+  `config.toml` (or the `--profile`'s file) sets `alternate_screen`. Turn it off for Codex's own
+  full screen view; it applies from the next start.
 - **Extra flags** on a tab (yours only, as for Claude: **New Codex tab with flags…**, **Default
   Codex flags…**, see [Flags for a tab](#claude-code-tabs)) are checked against Codex's own: flags
   that would change Deckhand's hooks or tools, the tab's folder or Codex features (set those in your
@@ -2209,9 +2216,9 @@ as it does anywhere else.
   the program uses the mouse, the pointer and wheel go to the terminal as usual. A dot comes from
   the agent's own report that it took a prompt (pi's bridge; Claude Code's, Codex's and Copilot's
   hooks), and only while the agent draws inline, in the terminal's own scrollback. pi and Claude
-  Code do; Codex and Copilot run full screen by default (the alternate screen: they scroll their
-  own transcript, there is no scrollback to jump through), so their prompts get no dot. Codex
-  started with `--no-alt-screen` (Extra flags) runs inline and gets them. Antigravity reports no
+  Code do, and Codex does with **Inline mode** on (the default, [Codex tabs](#codex-tabs)). Copilot,
+  and Codex with Inline mode off, run full screen (the alternate screen: they scroll their own
+  transcript, there is no scrollback to jump through), so their prompts get no dot. Antigravity reports no
   prompts: no rail. Typing alone, a Return on one of its dialogs or menus, a code or key at a
   login, an empty prompt or a slash command (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,
   with secrets replaced by `<redacted>`. The dot sits on the line where the agent showed your
@@ -5261,6 +5268,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Default Claude Code flags…, Default Codex flags…, Default Antigravity flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Harnesses; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
+| Inline mode (keeps scrollback) |  | on or off: Codex tabs start with `--no-alt-screen`, in the terminal's scrollback (default on; Settings › Harnesses › Codex) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |
 | Add Codex account… |  | add a Codex home (`CODEX_HOME`) as an account (a folder picker) |
 | Claude: send the waiting message now |  | the Claude tab's held message goes into its prompt now |

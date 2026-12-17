@@ -402,6 +402,7 @@ Settings :: struct {
 	text_size:     Text_Size, // the chrome's text (theme.odin); terminals keep their size
 	claude_skip_permissions: bool, // the user's default flag for Claude tabs THEY start (claude_with_defaults); user-only, off by default
 	codex_full_access: bool, // the same for Codex tabs: --dangerously-bypass-approvals-and-sandbox (codex_with_defaults)
+	codex_inline_off: bool, // Codex tabs start full screen, Codex's own default (default: inline, --no-alt-screen; codex_inline_args; set_codex_inline)
 	claude_usage_statusline_off: bool, // Claude tabs start without Deckhand's status line wrapper (usage_claude.odin; default: on); user-only
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)

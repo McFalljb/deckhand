@@ -394,6 +394,10 @@ Set_Dim_Panes :: struct {
 Set_Prompt_Rail :: struct {
 	on: bool,
 }
+// Codex tabs run inline (--no-alt-screen: the terminal keeps their scrollback; default on).
+Set_Codex_Inline :: struct {
+	on: bool,
+}
 // The terminal and editor text size in points (0 = the look's own).
 Set_Terminal_Text_Size :: struct {
 	pt: int `cmd:"max=1000"`,
@@ -649,6 +653,7 @@ Command :: union {
 	Set_Reduce_Motion,
 	Set_Dim_Panes,
 	Set_Prompt_Rail,
+	Set_Codex_Inline,
 	Set_Terminal_Text_Size,
 	Set_Appearance,
 	Set_Text_Size,
@@ -2400,6 +2405,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Prompt_Rail:
 		if state.settings.prompt_rail_off == !c.on do return {ok = true}, false
 		state.settings.prompt_rail_off = !c.on
+		return {ok = true}, true
+	case Set_Codex_Inline:
+		if state.settings.codex_inline_off == !c.on do return {ok = true}, false
+		state.settings.codex_inline_off = !c.on
 		return {ok = true}, true
 	case Set_Text_Size:
 		// the frame applies it (main.odin: fonts_apply when it changed)

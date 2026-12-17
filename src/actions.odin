@@ -191,6 +191,9 @@ ACTIONS := [?]Action {
 	{id = "codex_full_access", make = proc() -> (core.Command, bool) {
 		return core.Set_Claude_Default_Flags{skip_permissions = !state.settings.codex_full_access, harness = .Codex}, true
 	}, detail = proc() -> string {return state.settings.codex_full_access ? "Codex · on: --dangerously-bypass-approvals-and-sandbox in the tabs you start" : "Codex · off"}, done = proc() -> string {return turns("Codex full access", state.settings.codex_full_access)}},
+	{id = "codex_inline", make = proc() -> (core.Command, bool) {
+		return core.Set_Codex_Inline{on = state.settings.codex_inline_off}, true
+	}, detail = proc() -> string {return state.settings.codex_inline_off ? "Codex · off: full screen" : "Codex · on: --no-alt-screen, the terminal keeps the scrollback"}, done = proc() -> string {return turns("Codex inline mode", !state.settings.codex_inline_off)}},
 	{id = "chats_dir", pick_folder = true, make = proc() -> (core.Command, bool) {
 		if action_folder == "" do return core.Set_Folder{kind = .Chats, path = state.settings.folders[.Chats]}, true // listing
 		return core.Set_Folder{kind = .Chats, path = action_folder}, true

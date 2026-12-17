@@ -138,7 +138,8 @@ case "$OUT" in *'"finished"'*'"ok":true'*) ;; *) fail "new_claude_session harnes
 grep -q "machine m2: forwarded new_claude_session" "$RUN/core.log" || fail "the start was not forwarded"
 # it ran there: that core's hooks and tools (its CLI), its socket and a token of its own
 until_file "$W/env.txt" 30
-head -3 "$W/argv.txt" | tr '\n' ' ' | grep -q "^--no-daemon -C $W/proj2 " || fail "codex's argv there: $(head -3 "$W/argv.txt")"
+# (--no-alt-screen first: that core's Inline mode, on by default)
+head -4 "$W/argv.txt" | tr '\n' ' ' | grep -q "^--no-alt-screen --no-daemon -C $W/proj2 " || fail "codex's argv there: $(head -4 "$W/argv.txt")"
 grep -q "hooks.state=" "$W/argv.txt" && grep -q "mcp_servers.deckhand=" "$W/argv.txt" || fail "no hooks or tools in codex's argv there"
 grep -q "^SOCKET=$RUN2/core.sock$" "$W/env.txt" || fail "codex there got another core's socket: $(cat "$W/env.txt")"
 grep -q "^TOKEN=set$" "$W/env.txt" || fail "codex there got no token"

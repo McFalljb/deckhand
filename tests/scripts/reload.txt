@@ -137,7 +137,7 @@ clicknode setting:reload_all_pi/control:reload_all_pi
 eventually
 assert_state open_sessions.0.tabs.0.reload.note reloaded
 assert_state open_sessions.1.tabs.0.reload.note reloaded
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 # pi writes keys of its own (the model it last used, the changelog): no bar

@@ -52,7 +52,7 @@ assert_node update-status/version/current Deckhand 0.1.0
 clicknode update_actions/check
 waitstate 10000 update.dismissed false
 shot update/settings-updates
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 wait 300

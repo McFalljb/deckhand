@@ -83,25 +83,40 @@ clicknode finished/bell:finished
 eventually
 assert_state settings.bell.finished true
 assert_state settings.bell.macos.waiting background
-clicknode waiting/os:waiting
+clicknode os:waiting/trigger
+eventually
+clicknode os:waiting:always
 eventually
 assert_state settings.bell.macos.waiting always
 eventually
-assert_node waiting/os:waiting Always
-clicknode waiting/os:waiting
+assert_node os:waiting/trigger/value Always
+clicknode os:waiting/trigger
+eventually
+clicknode os:waiting:never
 eventually
 assert_state settings.bell.macos.waiting never
 eventually
-assert_node waiting/os:waiting Never
-clicknode waiting/os:waiting
+assert_node os:waiting/trigger/value Never
+clicknode os:waiting/trigger
+eventually
+clicknode os:waiting:background
 eventually
 assert_state settings.bell.macos.waiting background
 assert_state settings.bell.sound.waiting tink
-clicknode waiting/sound:waiting
+clicknode sound:waiting/trigger
+eventually
+clicknode sound:waiting:glass
 eventually
 assert_state settings.bell.sound.waiting glass
+# A bundled dropdown gives the keyboard back to its trigger. Today the first Esc there only
+# clears that focus (a renderer issue, reported with the Polish v2 Settings lane); the next
+# closes Settings.
+assert_focused sound:waiting/trigger
 key escape
 wait 300
+key escape
+wait 300
+assert_state focus.kind terminal
 # another run ends in the background (aaaa-1, now behind bbbb-2): the badge. More than
 # NOTICE_COALESCE (10 s) after aaaa-1's first entry, or the new one replaces it (count 2, not 3)
 wait 10000

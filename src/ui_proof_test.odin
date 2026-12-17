@@ -2534,6 +2534,11 @@ w14_r2_window_follows_the_look :: proc(t: ^testing.T) {
 	if testing.expect(t, proof_activate(&b, proof_id(tree, "section:appearance")), "Appearance") {
 		proof_frame(t, &b, "appearance")
 		tree = ui_bridge_tree(&b)
+		// The looks are a dropdown's options: open it first.
+		if testing.expect(t, proof_activate(&b, proof_id(tree, "trigger", proof_find(tree, "control:look"))), "the Look menu") {
+			proof_frame(t, &b, "looks")
+			tree = ui_bridge_tree(&b)
+		}
 		st := proof_id(tree, "look:study06")
 		testing.expect(t, st != 0, "the Study 06 look button")
 		if i := proof_find(tree, "look:study06"); i != 0 do testing.expect(t, .Disabled not_in tree.nodes[i].flags, "Study 06: selectable")

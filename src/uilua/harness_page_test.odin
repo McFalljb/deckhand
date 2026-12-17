@@ -239,7 +239,7 @@ harness_account_targets :: proc(t: ^testing.T) {
 		waveb_fire(t, &h, p, "section:harnesses")
 		waveb_fire(t, &h, p, "sub:claude")
 		for key in ([]string{"signin:claude:work", "launch:claude:work"}) {
-			if strings.has_prefix(key, "launch") do waveb_fire(t, &h, p, "more:claude:work")
+			waveb_fire(t, &h, p, "more:claude:work") // Sign in… and Start a tab are in the account's ⋯ menu
 			i := waveb_find(tr, key)
 			if target == "session" || target == "project" {
 				waveb_fire(t, &h, p, key, "press", "", `"action":"new_claude_tab"`, `"account":"work"`, `"harness":"claude"`, session ? `"session":5` : `"project_id":7`)

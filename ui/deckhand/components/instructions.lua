@@ -171,19 +171,25 @@ local function body(p, st, ctx)
 			local filename = (f.name or "") ~= "" and f.name or (id == "claude" and "CLAUDE" or id) .. ".md"
 			local current, buttons = x.mode or "inherit", {}
 			for _, choice in ipairs({"inherit", "append", "replace"}) do
-				buttons[#buttons + 1] = k.button{key = choice, label = MODES[choice], intent = "quiet", dense = true, pad = compact and {4, 2} or nil,
-					selected = choice == current, disabled = not p.local_user, on_press = p.local_user and deck.act("instructions_set", {target = id, mode = choice}) or nil}
+				-- kit.segmented's look; every segment keeps its action (re-sending the current mode is harmless)
+				local on = choice == current
+				buttons[#buttons + 1] = ui.button{key = choice, label = MODES[choice], selected = on, bg = on and "bg_overlay" or nil, border = on and "border" or nil,
+					fg = on and "text" or "text_secondary", weight = on and "medium" or nil, radius = "radius.sm", min_h = 24, pad = compact and {2, 6} or {2, 10}, justify = "center",
+					disabled = not p.local_user, on_press = p.local_user and deck.act("instructions_set", {target = id, mode = choice}) or nil}
 			end
 			local path = p.local_user and f.path or ""
-			modes[#modes + 1] = N(ui.column, {key = key, gap = 4},
-				(compact and ui.column or ui.row){key = "row", gap = 6, align = compact and "start" or "center", wrap = true,
-					ui.text{key = "name", title, weight = "medium", w = compact and "grow" or 94},
-					ui.row{key = "mode:" .. id, gap = 2, wrap = not compact, pad = 2, bg = "bg_field", radius = "radius.md", table.unpack(buttons)},
-					ui.row{key = "file", gap = 4, align = "center", wrap = true,
-						ui.text{key = "filename", filename .. (current == "inherit" and " (not sent)" or ""), tone = "secondary", wrap = true},
-						k.button{key = "edit", label = f.present and "Edit" or "Create", intent = "quiet", dense = true, disabled = path == "",
-							on_press = path ~= "" and ui.intent("edit", {key = key, path = path, scope = title, doc = f.doc or 0, dirty = f.dirty, seq = p.seq}) or nil}}},
-				single and path ~= "" and ui.text{key = "path", path:gsub("^/Users/[^/]+/", "~/"), w = "grow", tone = "secondary", elide = "middle"},
+			-- a setting row: the harness and its file on the left, the delivery mode on the right
+			modes[#modes + 1] = N(ui.column, {key = key, gap = 4, w = "grow"},
+				-- stacked on a phone and in a harness's narrow details; one row in the full Instructions page
+				((compact or single) and ui.column or ui.row){key = "row", w = "grow", gap = (compact or single) and 6 or 12, align = (compact or single) and "start" or "center", wrap = true,
+					ui.column{key = "copy", w = "grow", min_w = 160, gap = 2,
+						ui.text{key = "name", title, weight = "medium"},
+						ui.row{key = "file", gap = 4, align = "center", wrap = true,
+							ui.text{key = "filename", filename .. (current == "inherit" and " (not sent)" or ""), size = "caption", fg = "text_secondary", wrap = true},
+							k.button{key = "edit", label = f.present and "Edit" or "Create", intent = "quiet", dense = true, disabled = path == "",
+								on_press = path ~= "" and ui.intent("edit", {key = key, path = path, scope = title, doc = f.doc or 0, dirty = f.dirty, seq = p.seq}) or nil}}},
+					ui.row{key = "mode:" .. id, gap = 2, pad = 2, bg = "bg_field", border = "border", radius = "radius.md", align = "center", role = "group", label = title .. " delivery", table.unpack(buttons)}},
+				single and path ~= "" and ui.text{key = "path", path:gsub("^/Users/[^/]+/", "~/"), w = "grow", size = "caption", fg = "text_secondary", elide = "middle"},
 				current == "replace" and (not f.present or f.bytes == 0) and ui.text{key = "warning", title .. " gets no shared rules while " .. filename .. " is empty.", tone = "waiting", wrap = true})
 		end
 	end

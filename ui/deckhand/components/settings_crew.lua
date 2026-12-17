@@ -49,7 +49,7 @@ local function native(p, st, x, i)
 		ui.row{key = "head", gap = 8, wrap = true, align = "center",
 			ui.text{key = "name", x.name, weight = "semibold"}, ui.badge{key = "harness", p.harness[x.harness] or "Harness", tone = "secondary"},
 			ui.badge{key = "scope", scope(x), tone = "secondary"}, shadow(x, true),
-			k.button{key = "adopt:" .. i, label = open and "Cancel" or "Copy into Deckhand…", fg = "accent", on_press = ui.intent("panel", {key = key, target = x.scope == "project" and x.project_cwd or "global"})}},
+			k.button{key = "adopt:" .. i, label = open and "Cancel" or "Copy into Deckhand…", on_press = ui.intent("panel", {key = key, target = x.scope == "project" and x.project_cwd or "global"})}},
 		ui.text{key = "file", x.path, tone = "secondary", wrap = true}, copy or false}
 end
 

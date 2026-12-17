@@ -133,6 +133,7 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
 - `ui.kit.icon_button`: same, quiet by default, requires `icon`; keeps the name as a tooltip and
   accessible label. `k.icon_button{key="more", label="More actions for Nightly", icon="more", on_press=ui.intent("menu")}`.
 - `ui.kit.list_row`: a selectable button with optional `icon`, `secondary`, trailing `meta` and a
+  title in regular weight (`strong = true` for medium: a selected or unread row), a
   `status` node. Use `leading` for a monogram and `trailing` for a badge or actions. For a row
   with its own controls, supply a growing `content` node instead of `label`; the result is a
   non-wrapping `ui.row`, not a button. Optional `title_elide` and `secondary_elide` take `"end"` or `"middle"` independently,
@@ -193,9 +194,11 @@ Page, form and data patterns (all stateless; the caller owns any open state):
   hairlines between them.
 - `ui.kit.setting`: `k.setting{key="setting:x", label="Reduce motion", desc="…", control=toggle}`.
   Label and one-line description left, control right; wraps under the text when narrow. Optional
-  `extra` (under the description), `leading`, `highlight`, `disabled`, `strong`.
+  `extra` (under the description), `leading`, `highlight`, `disabled`, `strong`, `min_h`,
+  `copy_min_w` (the text column's minimum, 200 by default).
 - `ui.kit.segmented`: `k.segmented{key="mode", label="Color mode", value=mode, options={{"system","System"},{"dark","Dark"}}, action=function(v) return deck.act("set_appearance", {mode=v}) end}`.
-  Two to five exclusive choices. An option's optional third entry is its button key.
+  Two to five exclusive choices. An option's optional third entry is its button key, `icon` its
+  glyph. The track fits its segments (`w` to override). The selected segment has no action.
 - `ui.kit.select`: `k.select{key="model", label="Model", value=v, options={{"a","A"},…}, open=st.open=="model", toggle=ui.intent("open",{id="model"}), action=function(v) return ui.intent("pick",{v=v}) end}`.
   A field-like trigger and, while `open`, the options as a menu (floating in bundled components;
   in place in user and mod components).

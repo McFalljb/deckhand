@@ -155,7 +155,7 @@ function kit.list_row(p)
 	p.hide_label, p.w, p.min_h = true, p.w or "grow", p.secondary and 48 or 32
 	p.radius, p.pad, p.gap = "radius.md", {4, 8}, 8
 	p[1] = ui.column{key = "copy", w = "grow", clip = p.copy_clip, gap = 4,
-		ui.text{key = "title", p.label, weight = "medium", code = p.code, clip = true, elide = p.title_elide},
+		ui.text{key = "title", p.label, weight = p.strong and "medium" or nil, code = p.code, clip = true, elide = p.title_elide},
 		p.secondary and ui.text{key = "secondary", p.secondary, w = p.copy_clip and "100%" or nil, tone = "secondary", clip = true, elide = p.secondary_elide} or false}
 	p[2] = p.meta and ui.text{key = "meta", p.meta, tone = "secondary"} or false
 	p[3] = p.status or false
@@ -258,29 +258,30 @@ end
 -- error); `leading` is an icon column.
 function kit.setting(p)
 	named(p)
-	local copy = ui.column{key = "copy", w = "grow", min_w = 200, gap = 3,
+	local copy = ui.column{key = "copy", w = "grow", min_w = p.copy_min_w or 200, gap = 3,
 		ui.text{key = "label", p.label, wrap = true, fg = p.disabled and "text_disabled" or nil, weight = p.strong and "medium" or nil},
 		p.desc and ui.text{key = "desc", p.desc, size = "caption", fg = "text_secondary", wrap = true} or false,
 		p.extra or false}
-	return ui.row{key = p.key, w = "grow", gap = 16, align = "center", wrap = true, pad = p.pad or {10, 16}, min_h = p.desc and 56 or 44,
+	return ui.row{key = p.key, w = "grow", gap = 16, align = "center", wrap = true, pad = p.pad or {10, 16}, min_h = p.min_h or (p.desc and 56 or 44),
 		role = "listitem", label = p.label, bg = p.highlight and "sel" or nil,
 		p.leading or false, copy, p.control or false}
 end
 
 -- A segmented control for two to five exclusive choices: a recessed track with a raised
--- selected segment. options: {{value, label[, key]}}; action(value) returns the action.
+-- selected segment. options: {{value, label[, key], icon = name}}; action(value) returns the action.
+-- The track fits its segments (w to override).
 function kit.segmented(p)
 	named(p)
 	local kids = {}
 	for i, o in ipairs(p.options) do
 		local value, label = o[1], o[2]
 		local on = value == p.value
-		kids[#kids + 1] = ui.button{key = o[3] or ("segment:" .. tostring(value)), label = label, selected = on,
+		kids[#kids + 1] = ui.button{key = o[3] or ("segment:" .. tostring(value)), label = label, icon = o.icon, selected = on,
 			bg = on and "bg_overlay" or nil, border = on and "border" or nil, fg = on and "text" or "text_secondary",
 			weight = on and "medium" or nil, radius = "radius.sm", min_h = p.dense and 22 or 24, pad = {2, 10}, justify = "center",
 			disabled = p.disabled or o.disabled, on_press = not on and p.action(value) or nil}
 	end
-	return ui.row{key = p.key, gap = 2, pad = 2, bg = "bg_field", border = "border", radius = "radius.md", align = "center",
+	return ui.row{key = p.key, w = p.w or "fit", gap = 2, pad = 2, bg = "bg_field", border = "border", radius = "radius.md", align = "center",
 		role = "group", label = p.label, wrap = p.wrap, table.unpack(kids)}
 end
 
@@ -294,7 +295,7 @@ function kit.select(p)
 	for _, o in ipairs(p.options) do if o[1] == p.value then current = o[2] end end
 	local trigger = ui.button{key = "trigger", label = p.label, hide_label = true, w = p.w, min_w = p.min_w or 160, max_w = p.max_w,
 		min_h = p.dense and 28 or 30, pad = {4, 8, 4, 10}, gap = 8, radius = "radius.md", bg = "bg_field", border = "line_strong",
-		justify = "start", disabled = p.disabled, on_press = p.toggle,
+		justify = "start", disabled = p.disabled, on_press = not p.disabled and p.toggle or nil,
 		ui.text{key = "value", current or p.placeholder or "Choose…", w = "grow", clip = true, elide = "end", fg = current and "text" or "text_secondary"},
 		ui.icon{key = "chevron", name = "chevron_down", fg = "text_secondary"},
 		ui.tooltip{key = "tip", p.label .. (current and ": " .. current or "")}}
@@ -348,7 +349,7 @@ function kit.empty(p)
 	named(p)
 	return ui.column{key = p.key or "empty", w = "grow", gap = 16, align = "center", pad = p.pad or {32, 24}, role = "status",
 		p.icon and ui.icon{key = "glyph", name = p.icon, fg = "text_secondary"} or false,
-		ui.column{key = "copy", gap = 6, align = "center", max_w = 480,
+		ui.column{key = "copy", w = "grow", gap = 6, align = "center", max_w = 480,
 			ui.text{key = "title", p.label, size = "title", weight = "medium", justify = "center", wrap = true},
 			p.desc and ui.text{key = "desc", p.desc, fg = "text_secondary", justify = "center", wrap = true} or false},
 		p.action or false, p.extra or false}

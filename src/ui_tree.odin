@@ -1752,15 +1752,12 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			if n.kind == .Tab {
 				// A vertical tab list (Settings) selects a row, not a horizontal tab.
 				parent_node := &t.nodes[n.parent]
-				if parent_node.kind == .Scroll && parent_node.layout.dir != .Row && parent_node.sem.role == 7 { // tablist
-					d.border = {color = cc(pal.accent), width = {left = pu(2)}}
-				} else {
+				// (Polish v2: selection is the neutral sel fill alone, no accent edge)
+				if !(parent_node.kind == .Scroll && parent_node.layout.dir != .Row && parent_node.sem.role == 7) { // not a tablist
 					d.backgroundColor = {}
 					d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
 					d.cornerRadius = {}
 				}
-			} else if n.kind == .Button && n.layout.w.kind == .Grow && n.first_child != 0 {
-				d.border = {color = cc(pal.accent), width = {left = pu(2)}}
 			}
 		}
 		ring(&d, focused, pal)
@@ -1833,7 +1830,6 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			}
 			if d.cornerRadius != {} do ld.cornerRadius = d.cornerRadius
-			if .Selected in n.flags && .Disabled not_in n.flags && n.style.border == 0 do ld.border = {color = cc(pal.accent), width = {left = pu(2)}}
 			ring(&ld, focused, pal)
 			if clay.UI(uit_elem(s, i, .Label))(ld) {
 				if uit_row_offscreen(w, ctx, elem, n) do return

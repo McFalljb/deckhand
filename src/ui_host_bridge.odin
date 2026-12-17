@@ -2589,8 +2589,8 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		if core.ui_focus_widget(ui_bridge_overlay_seen) == "settings" && (ui_bridge_requested.id == "claude_status_settings" || strings.has_prefix(ui_bridge_requested.id, "settings:")) do ui_bridge_request("")
 		if core.ui_focus_widget(ui_bridge_overlay_seen) == "palette" && ui_bridge_requested.id == "open_file" do ui_bridge_request("")
 		same := settings_pane(state.focus_widget) && settings_pane(ui_bridge_overlay_seen)
-		delete(ui_bridge_overlay_seen)
-		ui_bridge_overlay_seen = strings.clone(state.focus_widget)
+		delete(ui_bridge_overlay_seen, runtime.heap_allocator())
+		ui_bridge_overlay_seen = strings.clone(state.focus_widget, runtime.heap_allocator())
 		if !same do ui_bridge_field_want = lua_overlay_focused()
 	}
 	if ui_bridge_field_want && ui_bridge_field_focus_first(b) do ui_bridge_field_want = false
@@ -2682,7 +2682,7 @@ ui_bridge_focus_key :: proc(b: ^UI_Host_Bridge, under, key: string) -> bool {
 // takes the keyboard once it is laid out.
 ui_bridge_field_want: bool
 @(private = "file")
-ui_bridge_overlay_seen: string // the focus widget at the last layout (owned)
+ui_bridge_overlay_seen: string // the focus widget at the last layout (owned, the process's heap: it outlives any one caller's allocator)
 
 ui_bridge_focus_field_want :: proc() {ui_bridge_field_want = true}
 

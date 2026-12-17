@@ -226,7 +226,7 @@ client_mods_tick :: proc() {
 		core.ui_control_plane_bump({.Atlas})
 		app.redraw = true
 	case .Idle:
-		shown := core.state.layout.left_tab == .Mods || core.state.focus_widget == "settings_mods"
+		shown := state.layout.left_tab == .Mods || state.focus_widget == "settings_mods"
 		due := time.tick_since(client_mods.asked_at) >= (shown ? CLIENT_MODS_EVERY_SHOWN : CLIENT_MODS_EVERY)
 		if (!client_mods.wanted && !due) || client.lost do break
 		client_mods.wanted = false

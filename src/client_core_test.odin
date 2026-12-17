@@ -220,9 +220,9 @@ client_mods_never_block_the_frame :: proc(t: ^testing.T) {
 	}
 	reset()
 	defer reset()
-	saved_tab := core.state.layout.left_tab
-	defer core.state.layout.left_tab = saved_tab
-	core.state.layout.left_tab = .Mods
+	saved_tab := state.layout.left_tab
+	defer state.layout.left_tab = saved_tab
+	state.layout.left_tab = .Mods
 	LIST_A :: `{"enabled":true,"paused":false,"mods":[{"id":"a"}]}`
 	LIST_B :: `{"enabled":true,"paused":false,"mods":[{"id":"a"},{"id":"b"}]}`
 	asked :: proc(t: ^testing.T, env: ^CC_Env, loc := #caller_location) -> string {

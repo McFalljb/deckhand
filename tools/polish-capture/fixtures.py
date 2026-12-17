@@ -98,6 +98,7 @@ DESKTOP = [
 for parent, children in PAGES.items():
     DESKTOP += ["settings-" + page for page in [parent, *children.split()]]
 DESKTOP.append("settings-crew-detail")
+DESKTOP.append("settings-skill-more")  # a skill's More rows in the Tool library
 DESKTOP.append("kit-gallery")  # Edit UI › Kit gallery: every kit helper (POLISH-V2.md)
 PHONE = [
     "settings-crew-detail",
@@ -549,6 +550,8 @@ def scenario(name, theme, mode, platform):
     if name.startswith("settings-") or name == "tool-editor" or (name == "failed-edit" and platform == "native"):
         st["focus_widget"] = "settings"
         section = name.removeprefix("settings-") if name.startswith("settings-") else "skills"
+        if section == "skill-more":
+            section = "skills"
         if section == "crew-detail":
             section = "crew"
             s["subagent_profiles"][0].update(
@@ -565,6 +568,8 @@ def scenario(name, theme, mode, platform):
             events.append("section:" + parent)
         if name == "settings-crew-detail":
             events.append("tool:subagent:reviewer")
+        if name == "settings-skill-more":
+            events += ["tool:skill:review", "actions/more"]
         if section != parent and section not in ("skills", "crew"):
             events.append("sub:" + section)
         if name in ("tool-editor", "failed-edit"):

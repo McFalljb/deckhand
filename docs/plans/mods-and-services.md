@@ -500,6 +500,8 @@ if no enabled service has `start=login` and no job has a schedule.
 - **Installed with `SMAppService.agent`**, from a plist inside the bundle. It shows in System
   Settings › General › Login Items and goes away with the app. **Spike S1 runs before P3** (§6)
   to learn whether this works for "Deckhand Self-Signed" builds on macOS 14, 15 and 26.
+  **Result (§11):** it registers and runs, but every update breaks it (the launch constraint pins
+  the agent's cdhash), so S1 recommends C3 for self-signed builds.
 - **The fallback**, a plist written to `~/Library/LaunchAgents`, reverses a rule the code states
   today (`launchd_test.odin:6`: that folder is never written). It is therefore **its own approval
   item** (C3), decided only if S1 fails.
@@ -799,7 +801,8 @@ branch. No scene starts a real pi, Claude or Codex: services in scenes are a sta
 **S1. Spike: the login agent (1–2 days; before P3).** Register an `SMAppService.agent` from a
 self-signed build on macOS 14, 15 and 26. Record the prompts, Login Items, the status after a
 reboot, `launchctl print`, and moving the app. The result decides C2 versus C3 and is folded into
-§4.5 before P3 starts, so P3's process model does not have to change later.
+§4.5 before P3 starts, so P3's process model does not have to change later. Done: results and
+recommendation in §11.
 
 **P3. Services core, user services (M–L).** `services.odin` (parser, hash, state machine,
 `services_check()`), `services_run.odin` (spawn through `svc-run`, logs and rotation, the claim
@@ -873,7 +876,9 @@ dialog.
   - The first start waits for the login environment.
   - A **manual release checklist**: a real logout and login, and a real reboot, on macOS 14, 15
     and 26. Check the services back, the Login Items entry, and that turning it off in System
-    Settings is reflected.
+    Settings is reflected (stops the agent, shows in `settings.login_agent`, and is not undone by
+    the next update). S1 could not verify the switch-off (§11). The login-time check also covers
+    whether an update leaves the plist agent startable (§11).
 - Docs: GUIDE, ROADMAP (M5 row), PERSISTENCE.
 
 **P7. Later, each on its own.** Deferred spec keys (`nice`, `max_memory_mb`, `stop_signal`,
@@ -984,3 +989,65 @@ The user approved, after the Fable 5.2 review and the revision in §9:
 - **Q1 Stop All:** stops services too (core stop sequence first; the confirm dialog lists them).
 - **Q13 Allow prompt:** an Allow bar in the agent's session and an Inbox card.
 - The other open questions keep their recommendations unless the user overrules them.
+
+## 11. Spike S1 results (2026-12-17)
+
+**Setup.** A standalone test app (`dev.deckhand.spike.s1`, never Deckhand's bundle id or labels),
+signed like Deckhand: `codesign --force --sign "Deckhand Self-Signed"`, no hardened runtime, not
+notarized, `TeamIdentifier=not set`. Its agent plist in `Contents/Library/LaunchAgents` is shaped
+as in §4.5: `BundleProgram`, `RunAtLoad`, `LimitLoadToSessionType=Aqua`, no `KeepAlive`. The
+agent appends one line to a log and exits. Tested on **macOS 27.2.1 only**; 14, 15 and 26 were
+not available. There was no logout or reboot, so a real launch at login was not tested.
+
+**SMAppService works with a self-signed build, but every update breaks it.**
+
+| Step | Result |
+|---|---|
+| A1 `SMAppService.agent(…).register()` | Status `notFound(3)` → `enabled(1)`. launchd: `type = Submitted`, `managed_by = com.apple.xpc.ServiceManagement`, `properties = … has LWCR`. `RunAtLoad` ran it (ppid 1) |
+| A2 `launchctl kickstart` | Runs |
+| Switch-off in System Settings | **Not verified** (the user declined further admin prompts). One attempt never reached BTM: status stayed `enabled`, kickstart still ran, and no disable was logged |
+| A3 re-sign the same binary with the same identity | Same cdhash (the signing time is outside the code directory); runs |
+| A5 update in place (`install.sh`'s rename swap; agent binary changed) | **Fails**: `spawn failed`, `OS_REASON_CODESIGNING`, "Launch Constraint Violation (Constraint not matched)", `needs LWCR update`. Status still says `enabled(1)` |
+| A6 re-sign ad hoc | Fails the same way |
+| A7 move the app | Fails: `EX_CONFIG` and `penalty box`. A plain `launchctl kickstart` then blocked for more than 120 s |
+| Repair | `register()` while enabled is not enough: the submitted job keeps the old bundle version. `unregister()` + `register()` alone is not enough either: unregister keeps the BTM item and its stale pin. What worked, three times: a second spawn attempt after the failure (BTM logs "Requesting repair LWCR update" and rebuilds the item under a new UUID), **then** `unregister()` + `register()`. After a move, `unregister()` + `register()` from the new path is enough |
+| B `SMAppService.mainApp` | `notRegistered(0)` → `enabled(1)`: the app's BTM record (Open at Login) is enabled. `unregister()` → `notRegistered(0)` |
+| C1 a plist in `~/Library/LaunchAgents` + `launchctl bootstrap gui/$UID` | BTM records a "legacy agent" **as soon as the file is written** (before bootstrap), marked notified. The launchd job has **no LWCR** (`properties = runatload \| inferred program`). It survives a changed binary, an ad hoc re-sign, and bootout + bootstrap |
+
+**Why updates break it.** launchd attaches a launch constraint (LWCR) to the SMAppService job.
+amfid reports the self-signed binary as "adhoc signed or signed by an unknown certificate chain",
+so there is no Team ID to pin and the constraint pins the agent's **cdhash**. Every Deckhand update
+changes the cdhash of the binary the agent runs. The repair above relies on undocumented daemon
+behaviour (log lines from `backgroundtaskmanagementd`, `smd` and `launchd`), not on API. A
+penalty-boxed job makes `launchctl kickstart` block, so Deckhand must never call it synchronously.
+
+**What the user sees.** BTM names an SMAppService agent by its executable's file name
+(`spike-agent` here; `deckhand-core-serve` for Deckhand), under a parent app record named after
+the bundle ("Deckhand Spike S1"), with `Developer Name: (null)`. The legacy plist item is also
+named after its executable. Both paths create a Background Items record and a notification; the
+plist path does so as soon as the file is written. Each SMAppService repair creates a new BTM item,
+so it can show the notice again.
+
+**Lesson.** On this system, `sfltool dumpbtm` asks for an administrator's approval on every run.
+The spike ran it about 12 times before this was noticed, and each run interrupted the user. Never
+use `sfltool` in automation or tests. Use `SMAppService.status`, `launchctl print`/`list`, the
+plist file and the agent's own output.
+
+**Cleanup.** The agent and `mainApp` are unregistered (status `notRegistered(0)`).
+`dev.deckhand.spike.s1.fallback` is booted out and its plist deleted. `launchctl print` finds
+neither label (exit 113), no spike process runs, and the app bundles are deleted. BTM may keep
+showing the records until it prunes them. To confirm, look in System Settings › General ›
+Login Items & Extensions › Allow in the Background for **"Deckhand Spike S1"** and for
+**"spike-agent"** (there may be two: the SMAppService one and the `~/Library/LaunchAgents` one).
+Under Open at Login, look for **"Deckhand Spike S1"**. None of them should be there, or they should
+go once BTM prunes them.
+
+**Recommendation (Q3: C2 or C3).** For self-signed builds, use **C3**: the `~/Library/LaunchAgents`
+plist, loaded with `launchctl bootstrap`, and removed with `bootout` and a delete when turned off.
+It stays off by default and needs one approval. C2 would leave the login agent silently broken
+after every update, with `status` still `enabled`, until Deckhand next opened and ran an
+undocumented repair, and each repair is a new Background Items notice. Revisit C2 for a Developer
+ID build, where the constraint can pin the Team ID (expected, not tested). Still open, for P6's
+manual checklist: whether BTM's own record for the plist (`have LWCR=true` in `smd`'s log) is
+enforced when launchd loads it at a real login after an update, and a real switch-off in System
+Settings.

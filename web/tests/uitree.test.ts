@@ -16,7 +16,7 @@ import {
 import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
 import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
-import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
+import { FakeEvent, flush, loadBundle, makeApp, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = (name: string) => readFileSync(join(here, "..", "..", "tests", "ui-wire", "v1", name + ".json"), "utf8");
@@ -821,50 +821,120 @@ test("renderer: without canvas, both elision modes keep the full label and use C
   });
 });
 
-// The phone's Bridge drawer is display:none until opened, so an elided text first measures zero
-// width. Its own content sets an intrinsic text's width (the machine heading's name beside a
-// growing status), so an empty first cut stayed empty: the heading lost the machine's name.
-test("renderer: elided text measured while hidden keeps its full text once shown", async () => {
+// Elided text in a fake layout: a text sized by its content (fit) is as wide as what it shows, or
+// as its pinned width, at most the room its row gives it; a growing text takes the whole room;
+// nothing is laid out while hidden (display:none). The observer fires, like a ResizeObserver, only
+// for elements whose size changed since the last frame.
+async function elisionLayout(run: (x: {
+  b: Bundle; root: FakeElement; frame: () => number; set: (o: { hidden?: boolean; room?: number }) => void;
+  render: (texts: { key: string; text: string; grow?: boolean }[]) => Promise<void>;
+  shown: (key: string) => string;
+}) => Promise<void>) {
   // A bundle of its own: the measuring canvas is cached per module.
-  const b = await loadBundle(`export { UiTreeView } from "../uitree/Renderer.tsx";\nexport { decodeFull as decode } from "../uitree/store.ts";\n// hidden-elision`);
+  const b = await loadBundle(`export { UiTreeView } from "../uitree/Renderer.tsx";\nexport { decodeFull as decode } from "../uitree/store.ts";\n// elision layout`);
   await withDom(b, async ({ root }) => {
     const g = globalThis as any;
     const proto = Object.getPrototypeOf(root);
-    const saved = { rect: proto.getBoundingClientRect, has: proto.hasAttribute, style: g.getComputedStyle, create: g.document.createElement };
-    const observers: (() => void)[] = [];
-    let hidden = true;
-    // What a text shows (its own text, not the floating tooltip of a cut).
-    const shown = (e: any) => e.childNodes.filter((c: any) => c.nodeType === 3).map((c: any) => c.data).join("");
-    // 8 px a character; a text is as wide as what it shows (fit), at most 200 px.
+    const saved = { rect: proto.getBoundingClientRect, rects: proto.getClientRects, has: proto.hasAttribute, style: g.getComputedStyle, create: g.document.createElement };
+    let hidden = false, room = 200;
+    const own = (e: any) => e.childNodes.filter((c: any) => c.nodeType === 3).map((c: any) => c.data).join("");
+    const width = (e: any) => hidden ? 0 : e.getAttribute("data-uit-key")?.startsWith("grow") ? room
+      : Math.min(room, e.style.width ? parseFloat(e.style.width) : own(e).length * 8);
     proto.getBoundingClientRect = function () {
-      const width = hidden ? 0 : Math.min(200, shown(this).length * 8);
-      return { left: 0, top: 0, right: width, bottom: 20, width, height: 20 };
+      const w = width(this);
+      return { left: 0, top: 0, right: w, bottom: hidden ? 0 : 20, width: w, height: hidden ? 0 : 20 };
     };
-    g.getComputedStyle = () => ({ paddingLeft: "0", paddingRight: "0", fontWeight: "400", fontSize: "13px", fontFamily: "system-ui" });
+    proto.getClientRects = function () { return hidden ? [] : [this.getBoundingClientRect()]; };
+    proto.hasAttribute ??= function (this: any, name: string) { return this.getAttribute(name) != null; };
+    g.getComputedStyle = () => ({ paddingLeft: "0", paddingRight: "0", fontWeight: "400", fontSize: "13px", fontFamily: "system-ui", flexDirection: "row", alignItems: "center" });
     g.document.createElement = (tag: string) => tag === "canvas"
       ? { getContext: () => ({ font: "", measureText: (s: string) => ({ width: s.length * 8 }) }) }
       : saved.create.call(g.document, tag);
-    g.ResizeObserver = class { constructor(cb: () => void) { observers.push(cb); } observe() {} disconnect() {} };
-    proto.hasAttribute ??= function (this: any, name: string) { return this.getAttribute(name) != null; };
+    const observers: { cb: () => void; els: Set<any>; last: Map<any, string> }[] = [];
+    g.ResizeObserver = class {
+      o = { cb: () => {}, els: new Set<any>(), last: new Map<any, string>() };
+      constructor(cb: () => void) { this.o.cb = cb; observers.push(this.o); }
+      observe(el: any) { this.o.els.add(el); }
+      disconnect() { this.o.els.clear(); }
+    };
+    // One frame: each observer whose elements changed size is called once. Returns the calls.
+    const frame = () => {
+      let calls = 0;
+      for (const o of observers) {
+        let changed = false;
+        for (const el of o.els) {
+          const r = el.getBoundingClientRect(), size = `${r.width}x${r.height}`;
+          if (o.last.get(el) !== size) { o.last.set(el, size); changed = true; }
+        }
+        if (changed) { calls++; o.cb(); }
+      }
+      return calls;
+    };
     try {
-      const m = groupTree();
-      m.nodes = [{ id: "0x1", k: "column", key: "sessions", c: ["0x2", "0x3"] },
-        { id: "0x2", p: "0x1", k: "text", key: "name", t: "Studio", fl: ["elide_end"] },
-        { id: "0x3", p: "0x1", k: "text", key: "name", t: "Field laptop", fl: ["elide_end"] }];
-      const tree = ok(b.decode(m) as any) as UiTree;
-      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
-      await flush();
-      hidden = false; // the drawer opens
-      for (const cb of observers) cb();
-      await flush();
-      const names = root.findAll((e) => e.getAttribute("data-uit-key") === "name").map(shown);
-      assert.deepEqual(names, ["Studio", "Field laptop"], "this Mac's and a remote machine's names");
+      await run({
+        b, root, frame,
+        set: (o) => { hidden = o.hidden ?? hidden; room = o.room ?? room; },
+        render: async (texts) => {
+          const m = groupTree();
+          m.nodes = [{ id: "0x1", k: "row", key: "heading", c: texts.map((_, i) => "0x" + (i + 2).toString(16)) },
+            ...texts.map((t, i) => ({ id: "0x" + (i + 2).toString(16), p: "0x1", k: "text", key: t.key, t: t.text, fl: ["elide_end"], ...(t.grow ? { l: { w: { k: "grow", v: 1 } } } : {}) }))];
+          const tree = ok(b.decode(m) as any) as UiTree;
+          b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+          await flush();
+        },
+        shown: (key) => own(root.find((e) => e.getAttribute("data-uit-key") === key)),
+      });
     } finally {
-      proto.getBoundingClientRect = saved.rect;
-      proto.hasAttribute = saved.has;
+      Object.assign(proto, { getBoundingClientRect: saved.rect, getClientRects: saved.rects, hasAttribute: saved.has });
       g.getComputedStyle = saved.style;
       g.document.createElement = saved.create;
     }
+  });
+}
+
+// The phone's Bridge drawer is display:none until opened. A name cut to "" while hidden left its
+// machine heading without the machine's name (this Mac's and remote ones).
+test("renderer: elided text measured while hidden keeps its full text once shown", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ hidden: true });
+    await render([{ key: "name:0", text: "Studio" }, { key: "name:2", text: "Field laptop" }]);
+    frame(); await flush();
+    set({ hidden: false });
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.deepEqual([shown("name:0"), shown("name:2")], ["Studio", "Field laptop"]);
+  });
+});
+
+test("renderer: an elided text laid out at 0 px shows nothing, not its full text over its neighbours", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 0 });
+    await render([{ key: "grow", text: "Studio", grow: true }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.equal(shown("grow"), "");
+  });
+});
+
+test("renderer: an elided text with a few pixels of room settles instead of re-cutting every frame", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 5 });
+    await render([{ key: "name", text: "Studio" }]);
+    let calls = 0;
+    for (let i = 0; i < 20; i++) { calls += frame(); await flush(); }
+    assert.ok(calls <= 3, `observer called ${calls} times in 20 frames`);
+    assert.equal(shown("name"), "");
+  });
+});
+
+test("renderer: a text cut in a narrow room shows its full text again when the room widens", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 30 });
+    await render([{ key: "name", text: "Field laptop" }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    const cut = shown("name");
+    assert.ok(cut.endsWith("…") && cut.length * 8 <= 30, cut);
+    set({ room: 400 });
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.equal(shown("name"), "Field laptop");
   });
 });
 

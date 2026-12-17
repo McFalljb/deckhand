@@ -529,11 +529,14 @@ local function pick(v)
 			for _, d in ipairs(ws.docks or {}) do if d.project == cur_project then dock = d; break end end
 		end
 	elseif mode == "files" then
+		-- the IDE's own documents, as its strip lists them (ide.lua): not the session's previews
+		local sets = {}
+		for _, t in ipairs((v.tabs or {}).items or {}) do sets[t.id] = t.set end
 		for _, d in ipairs((v.docs or {}).items or {}) do
 			if d.session == cur and d.tab == st.active_tab and d.kind == "changes" then
 				doc = d
 				for _, f in ipairs((files.changes or {}).files or {}) do if f.selected then change = f; break end end
-			elseif d.session == cur and d.kind ~= "changes" then
+			elseif d.session == cur and d.kind ~= "changes" and sets[d.tab] ~= "session" then
 				docs[#docs + 1] = d
 				if d.dirty then dirty = dirty + 1 end
 				if d.tab == st.active_tab then doc = d end

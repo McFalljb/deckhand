@@ -1090,5 +1090,11 @@ inspector_preview_outline :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "symbol:2"), `"action":"goto","args":{"line":9,"tab_id":10}`)
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"sessions"}`))
 	host_update(&h)
-	testing.expect(t, work_node(tr, I, "section:outline") == 0, "no outline behind a shell")
+	testing.expect(t, work_node(tr, I, "section:outline") == 0, "no outline behind a shell")	// the IDE's Inspector counts the IDE's own documents, not the session's previews (as ide.lua)
+	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":10,"kind":"markdown","name":"notes.md","doc":5},{"session":5,"tab":11,"kind":"markdown","name":"spec.md","doc":6},{"session":5,"tab":12,"kind":"editor","name":"a.txt","doc":7}]}`))
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"zsh","set":"session"},{"session":5,"id":10,"kind":"markdown","title":"notes.md","set":"session"},{"session":5,"id":11,"kind":"markdown","title":"spec.md","set":"ide"},{"session":5,"id":12,"kind":"editor","title":"a.txt","set":"ide"}]}`))
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":12,"left_tab":"files"}`))
+	host_update(&h)
+	counts := work_node(tr, I, "counts")
+	testing.expect(t, counts != 0 && uiir.str_get(tr, tr.nodes[counts].text) == "2 open · 0 unsaved", "the IDE's two")
 }

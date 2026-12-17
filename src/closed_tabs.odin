@@ -16,7 +16,9 @@ package main
 // ⇧⌘T pops the newest reopenable one and sends what a click would: its session to the front, then the open
 // command as the user. An entry whose tab still exists (its close was cancelled) or whose session
 // has closed is dropped and the next one taken. What each kind keeps and reopens:
-//   editor, Markdown   its file (open_file, markdown_open: the file as it is on disk now)
+//   editor, Markdown   its file (open_file, markdown_open: the file as it is on disk now); a
+//                      Markdown preview in its set: the IDE's opens from the IDE, a Session one's
+//                      from Session (core/panes.odin opened_in_ide), the mode switched first
 //   browser            its address as State holds it, the same the workspace saves (browser_open);
 //                      not a page at 127.0.0.1: another machine's page ("Open a machine's web
 //                      page…") is there, through an ssh forward that ends with its tab
@@ -50,6 +52,7 @@ Closed_Tab :: struct {
 	cwd:     string, // owned: a Claude tab's folder ("" = the session's)
 	harness: core.Harness, // a Claude tab's: .Claude or .Codex (reopened in its own harness)
 	files:   bool, // a Files session's (core/files_session.odin): it closes with its last tab, and its file reopens by its project
+	ide:     bool, // a Markdown preview in the IDE set (core/panes.odin ide_tab): it reopens there
 	pending:   bool, // the close is not done yet (see above)
 	asked:     bool, // its close asked the user (a confirmation of the user's for this tab was seen)
 	confirmed: bool, // the user confirmed it
@@ -76,7 +79,7 @@ closed_tab_record :: proc(tab_id: u64) {
 	#partial switch k in tab.kind {
 	case core.Shell_Tab:    x.kind, x.what = .Shell, tab.cwd != "" ? tab.cwd : s.cwd
 	case core.Editor_Tab:   x.kind, x.what = .Editor, k.path
-	case core.Markdown_Tab: x.kind, x.what = .Markdown, k.path
+	case core.Markdown_Tab: x.kind, x.what, x.ide = .Markdown, k.path, core.ide_tab(s, tab.kind)
 	case core.Browser_Tab:
 		if k.url == "" || k.url == "about:blank" do return
 		for pre in ([]string{"http://127.0.0.1:", "http://127.0.0.1/", "https://127.0.0.1:", "https://127.0.0.1/"}) do if strings.has_prefix(k.url, pre) do return // maybe another machine's page
@@ -185,6 +188,8 @@ closed_tab_reopen :: proc() {
 		}
 		// as a click: the session to the front (the opens show the tab in the session on screen)
 		if state.current_session != s.id do ui_do(core.Focus_Session{session = s.id})
+		// a preview opens in the set the mode says (opened_in_ide): its own set's mode first
+		if x.kind == .Markdown && !x.files do ui_do(core.Set_Left_Tab{tab = x.ide ? .Files : .Sessions, keep_layout = true})
 		ui_do(core.command_clone(open, context.temp_allocator))
 		if x.kind == .Shell do toast_show(fmt.tprintf("Reopened a new terminal in %s", core.path_tilde(x.what)))
 		return

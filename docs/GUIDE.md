@@ -2302,10 +2302,14 @@ guide).
 - **Where it opens**: one you open while working in the **IDE** (**Preview** or ⇧⌘V in an editor,
   the Explorer's **Open Markdown preview**, ⌘P or the palette in IDE mode) stays in the IDE, where
   you can split it beside the code. One an agent shows you, or that you open from **Session** or a
-  chat, opens in the session's own tab strip beside the agent, shell and browser tabs. It stays in
-  that strip after a restart. Atlas has no IDE: its previews are in its [tab bar](#atlas). A
-  project opened in the IDE alone (no agent session) keeps all its previews in the IDE. With a preview in front, the
-  Inspector adds its headings' outline to the session's sections. A workspace saved by an older
+  chat, opens in the session's own tab strip beside the agent, shell and browser tabs. Opening
+  from the IDE a file whose preview is in that strip brings that preview into the IDE, and you
+  stay in the IDE; an agent showing it again leaves it there. Each stays in its place after a
+  restart, and **Reopen closed tab** (⇧⌘T) brings a closed preview back in its place. Atlas has
+  no IDE: its previews are in its [tab bar](#atlas). A project opened in the IDE alone (no agent
+  session) keeps all its previews in the IDE. With a preview in front, the Inspector adds its
+  headings' outline to the session's sections (in the Mac's window; not yet in a browser). A
+  workspace saved by an older
   Deckhand with previews in the IDE brings them back in Session.
 - **Toolbar**: In a Markdown tab, turn **Source** on for text or off for preview (⇧⌘V; it
   keeps your place). Below it are **Find** (⌘F; ⌘G next match), **Open in editor** (to edit the file) and **Reveal**.

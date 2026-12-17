@@ -65,18 +65,22 @@ local function made_by(m)
 end
 
 -- The switch (control): Disable when on; Enable when held off; Review… when a version waits.
-local function switch(p, m, name)
+-- act: the page's own wrapper (it keeps the order first: mods_page's "act" intent).
+local function switch(p, m, name, act)
 	local c, why = control(p, m)
 	if c == "review" then
 		return k.button{key = "review", label = "Review…", dense = true, fg = "waiting",
-			on_press = deck.act("set_page_detail", {page = "mods", id = m.id})}
+			on_press = act(deck.act("set_page_detail", {page = "mods", id = m.id}))}
 	end
 	local on = c == "on"
 	return ui.toggle{key = "toggle", label = (on and "Turn off " or "Turn on ") .. name .. (why and " (" .. why .. ")" or ""), clip = true, w = 44, on = on,
-		disabled = why ~= nil, on_toggle = on and deck.act("mod_disable", {id = m.id}) or not why and deck.act("mod_approve", {id = m.id, hash = m.approved_hash}) or nil}
+		disabled = why ~= nil, on_toggle = on and act(deck.act("mod_disable", {id = m.id})) or not why and act(deck.act("mod_approve", {id = m.id, hash = m.approved_hash})) or nil}
 end
 
-local function card(p, st, m)
+-- What a card's head keeps free on its right for the switch (or Review…) and ⋯ laid over it.
+local CONTROL_W, MORE_W, HEAD = 80, 28, 40
+
+local function card(p, st, m, act)
 	local name = name_of(m)
 	local word, tone = pill(p, m)
 	local c, why = control(p, m)
@@ -96,27 +100,28 @@ local function card(p, st, m)
 	local label = (m.open_label or "Opens its details") .. (remote and " · at your Mac" or "")
 	local open = p.detail == m.id
 	local more = st.more == m.id and k.menu{key = "mod_menu", label = "Actions for " .. name, w = 220, on_toggle = ui.intent("more", {id = m.id}),
-		k.menu_item{key = "details", label = "Details", on_press = ui.intent("pick", {action = deck.act("set_page_detail", {page = "mods", id = m.id})})},
-		k.menu_item{key = "reload", label = "Reload", disabled = not p.mac, on_press = p.mac and ui.intent("pick", {action = deck.act("mod_reload", {id = m.id})}) or nil},
+		k.menu_item{key = "details", label = "Details", on_press = act(deck.act("set_page_detail", {page = "mods", id = m.id}))},
+		k.menu_item{key = "reload", label = "Reload", disabled = not p.mac, on_press = p.mac and act(deck.act("mod_reload", {id = m.id})) or nil},
 		k.menu_item{key = "revert", label = m.has_previous and "Revert" or "Revert · no earlier version", disabled = not m.has_previous,
-			on_press = m.has_previous and ui.intent("pick", {action = deck.act("mod_revert", {id = m.id})}) or nil},
-		not held(m) and k.menu_item{key = "disable", label = "Disable", intent = "danger", on_press = ui.intent("pick", {action = deck.act("mod_disable", {id = m.id})})} or false} or false
+			on_press = m.has_previous and act(deck.act("mod_revert", {id = m.id})) or nil},
+		not held(m) and k.menu_item{key = "disable", label = "Disable", intent = "danger", on_press = act(deck.act("mod_disable", {id = m.id}))} or false} or false
 	local need = needs(m)
-	-- The whole card is its click (one button), but for the switch and ⋯ beside it: their own,
-	-- so a press on them never opens the mod. The switch sits level with the status, both in a
-	-- HEAD-tall band.
-	local HEAD = 40
+	-- The whole card is its click (one button under everything), and the switch and ⋯ lie over its
+	-- top right corner, their own: a press on them never opens the mod, and nothing else on the card
+	-- is a dead zone. The head keeps that corner free; the status sits under the name (on its own
+	-- line when the name and who made it leave no room).
 	return ui.column{key = "mod:" .. m.id, w = "grow", radius = "radius.lg", role = "listitem", label = name,
 		bg = open and "sel" or "bg_panel", border = m.status == "pending_approval" and "waiting/60" or need and "error/45" or "border",
-		ui.row{key = "card", w = "grow", align = "start",
-			k.button{key = "open", label = name .. ": " .. label, hide_label = true, intent = "quiet", w = "grow", justify = "start", pad = 12, on_press = click,
+		ui.stack{key = "card", w = "grow",
+			k.button{key = "open", label = name .. ": " .. label, hide_label = true, intent = "quiet", w = "grow", justify = "start", pad = 12, on_press = act(click),
 				ui.column{key = "copy", w = "grow", gap = 8,
-					ui.row{key = "head", w = "grow", h = HEAD, gap = 10, align = "center",
+					ui.row{key = "head", w = "grow", min_h = HEAD, gap = 10, align = "center", pad = {0, CONTROL_W + MORE_W + 8, 0, 0},
 						ui.icon{key = "glyph", name = (m.icon or "") ~= "" and m.icon or "file_package", fg = "question"},
 						ui.column{key = "title", w = "grow", gap = 2,
 							ui.text{key = "name", name, weight = "medium", clip = true, elide = "end"},
-							ui.text{key = "by", made_by(m), size = "caption", fg = "text_secondary", clip = true, elide = "end"}},
-						ui.badge{key = "status", word, tone = tone}},
+							ui.row{key = "meta", w = "grow", gap = 6, align = "center", wrap = true,
+								ui.text{key = "by", made_by(m), size = "caption", fg = "text_secondary", clip = true, elide = "end"},
+								ui.badge{key = "status", word, tone = tone}}}},
 					(m.description or "") ~= "" and ui.text{key = "description", m.description, fg = "text_secondary", wrap = true, max_h = 54, clip = true} or false,
 					#caps > 0 and ui.row{key = "caps", gap = 6, wrap = true, align = "center", table.unpack(caps)} or false,
 					warning and ui.text{key = "warning", warning, size = "caption", fg = "waiting", wrap = true} or false,
@@ -128,17 +133,21 @@ local function card(p, st, m)
 					-- what a click does, in Deckhand's words
 					ui.text{key = "click", label, size = "caption", fg = "text_secondary", wrap = true},
 					ui.text{key = "used", (m.last_used or "") ~= "" and "Used " .. (m.last_used == "now" and "just now" or m.last_used) or "Not used yet", size = "caption", fg = "text_secondary", tabular = true, clip = true, elide = "end"}}},
-			ui.column{key = "side", gap = 4, pad = {12, 12, 12, 0}, align = "center",
-				ui.row{key = "control", h = HEAD, align = "center", switch(p, m, name)},
-				k.icon_button{key = "more", label = "More actions for " .. name, icon = "more", dense = true, selected = st.more == m.id,
-					reveal = not p.compact and "hover" or nil, on_press = ui.intent("more", {id = m.id})},
+			-- over the corner: the control in a fixed slot, so ⋯ lines up across the cards
+			ui.column{key = "side", w = "grow", align = "end", pad = {12, 12, 0, 0},
+				ui.row{key = "control", h = HEAD, gap = 4, align = "center",
+					ui.row{key = "slot", w = CONTROL_W, justify = "end", align = "center", switch(p, m, name, act)},
+					k.icon_button{key = "more", label = "More actions for " .. name, icon = "more", dense = true, selected = st.more == m.id, on_press = ui.intent("more", {id = m.id})}},
 				more}}}
 end
 
--- Needs you first, then by name (stable: a card never moves under the pointer because another
--- changed, nor when its own switch flips: on and off share a place).
+-- Needs you first, then by name; once something was done on the page, the order it showed then
+-- (st.order) until the page is left: a card never moves under the pointer, whatever changed. A mod
+-- that came since goes after those, one that went drops out.
 local function ordered(p, st)
 	local rank = function(m) return needs(m) and 0 or 1 end
+	local pos, n = {}, 0
+	for id in (st.order or ""):gmatch("[^\n]+") do n = n + 1; pos[id] = n end
 	local q = (st.query or ""):lower()
 	local out = {}
 	for _, m in ipairs(p.items) do
@@ -149,6 +158,8 @@ local function ordered(p, st)
 		if keep then out[#out + 1] = m end
 	end
 	table.sort(out, function(a, b)
+		local pa, pb = pos[a.id] or n + 1, pos[b.id] or n + 1
+		if pa ~= pb then return pa < pb end
 		local ra, rb = rank(a), rank(b)
 		if ra ~= rb then return ra < rb end
 		local na, nb = name_of(a):lower(), name_of(b):lower()
@@ -169,6 +180,11 @@ local function body(p, st, compact)
 	local cards, on, total = {}, 0, #p.items
 	for _, m in ipairs(p.items) do if control(p, m) == "on" then on = on + 1 end end
 	local list = ordered(p, st)
+	-- every press on the page goes through "act": it keeps this order first (st.order)
+	local shown = {}
+	for _, m in ipairs(list) do shown[#shown + 1] = m.id end
+	local seen = table.concat(shown, "\n")
+	local function act(action) return ui.intent("act", {action = action, order = seen}) end
 	local drawer = p.detail ~= "" and not compact and not p.narrow
 	local full = p.detail ~= "" and (compact or p.narrow)
 	-- three across on a wide window, two beside the details there or on a medium one, else one
@@ -177,7 +193,7 @@ local function body(p, st, compact)
 	for i = 1, #list, cols do
 		local row = {key = "row:" .. ((i - 1) // cols + 1), w = "grow", gap = 12, align = "stretch"}
 		for j = i, i + cols - 1 do
-			row[#row + 1] = list[j] and card(p, st, list[j]) or ui.spacer{key = "pad:" .. j, w = "grow"}
+			row[#row + 1] = list[j] and card(p, st, list[j], act) or ui.spacer{key = "pad:" .. j, w = "grow"}
 		end
 		grid[#grid + 1] = ui.row(row)
 	end
@@ -246,7 +262,8 @@ end
 
 return ui.component{
 	id = "deckhand.mods",
-	state = {schema = 1, defaults = {query = "", filter = "all", more = ""}, retain = {"query", "filter"}},
+	-- order: the cards' order kept for this visit (ids, one per line; "" none yet): never saved
+	state = {schema = 1, defaults = {query = "", filter = "all", more = "", order = ""}, retain = {"query", "filter"}},
 	select = function(v)
 		local atlas = v.atlas
 		local mods = atlas and atlas.mods
@@ -266,8 +283,10 @@ return ui.component{
 	compact = function(p, st) return body(p, st, true) end,
 	intents = {
 		more = function(st, a) st.more = st.more ~= a.id and a.id or "" end,
-		-- a ⋯ menu item: close the menu, then send its command
-		pick = function(st, a)
+		-- a press on a card (its click, switch, Review…, a ⋯ item): the order it showed is kept for
+		-- the visit, then the command goes
+		act = function(st, a)
+			if st.order == "" and a.order then st.order = a.order end
 			st.more = ""
 			deck.actions.dispatch(a.action)
 		end,

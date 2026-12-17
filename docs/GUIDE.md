@@ -2637,7 +2637,10 @@ confirmation. **Reload to use**, **Restart to use**, **Not running here** and **
 explain the other states. **On for new pi tabs** sets a pi extension’s default.
 **MCP servers** and plugins belong to the account that lists them; **Open settings file**
 opens the source at the Mac. Listing a server doesn’t prove it’s connected. **Mods** affect
-Deckhand itself: use **Turn on**, **Turn off** or **Edit files**, not project switches.
+Deckhand itself: use **Turn on**, **Turn off** or **Edit files**, not project switches. **Turn
+on** runs the version you approved; a mod with a new version waiting (or none approved yet) shows
+**Review…** instead, which opens its details on [the Mods page](#the-mods-page), where that
+version is approved.
 
 **New** or **New in _project_** offers a skill, a Crew profile or a prompt (`prompt_create`,
 for pi or Claude Code). Choose **Save to**. A skill made for a project is saved in your
@@ -3359,7 +3362,8 @@ click on the card does. The header says how many are installed and on, with **Ch
 (`mod_check`), **Reload all** and **Settings…** (Settings › Safety › Mods). With nine mods or
 more, **Find a mod** and **Show** (**All**, **Needs you**, **On**, **Off**) narrow the cards;
 while a search or a filter is on they stay on screen, whatever the number. Cards that need you
-come first, then the others, each by name: a card stays where it is when you turn it on or off.
+come first, then the others, each by name. Once you use a card, the cards keep that order until
+you leave the page, so none moves under the pointer (a mod added meanwhile goes last).
 Until Deckhand's background core has sent the list, the page says **Loading mods…**.
 
 A card's status is Settings' words: **On**, **Off**, **Needs approval** (a new version or new
@@ -3378,7 +3382,7 @@ the mod off (`mod_disable`), or on again a mod you turned off or that was quaran
 Mac). It is off and cannot be turned on while Lua mods are off or paused, or when the mod's own
 `mod.toml` says `enabled = false` (the card says so). A mod with a version waiting for your
 approval, or none approved yet, shows **Review…** instead: it opens the details, where that
-version is approved. Clicking anywhere else on a card opens it. The **⋯** on a card has
+version is approved. Clicking anywhere else on a card, its status and lines included, opens it. The **⋯** on a card has
 **Details**, **Reload** (at this Mac), **Revert** (only when there is an earlier version to go back
 to) and **Disable**.
 

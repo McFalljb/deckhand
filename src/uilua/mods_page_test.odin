@@ -441,8 +441,97 @@ mods_page_controls_never_approve_a_waiting_version :: proc(t: ^testing.T) {
 				host_update(&h)
 			}
 		}
+		// the Tool library's entry for each mod (Settings › Tool library › Mods: agent_setup.lua)
+		mp_tool_library(t, &pkg, platform, mods_on, paused, recs[:], mods[:], &reached)
 	}
-	for want in ([]string{"review", "disable", "enable", "off at the Mac", "off: mods off or paused", "details enable", "details approve"}) do testing.expectf(t, reached[want] > 0, "the sweep reached %q (%v)", want, reached)
+	WANT :: [?]string{"review", "disable", "enable", "off at the Mac", "off: mods off or paused", "details enable", "details approve", "library review", "library turn on", "library turn off"}
+	for want in WANT do testing.expectf(t, reached[want] > 0, "the sweep reached %q (%v)", want, reached)
+	// every sender of mod_approve in the bundled UI is one this sweep covers: a new one fails here
+	// until it is swept too (mods.lua: the switch; mod_detail.lua: Enable and Approve this
+	// version; agent_setup.lua: the Tool library's Turn on)
+	SWEPT :: [?]struct {file: string, n: int}{{"deckhand/components/mods.lua", 1}, {"deckhand/components/mod_detail.lua", 2}, {"deckhand/components/agent_setup.lua", 1}}
+	for f in pkg.files {
+		n := strings.count(f.source, `"mod_approve"`)
+		if n == 0 do continue
+		want := -1
+		for sw in SWEPT do if strings.has_suffix(f.path, sw.file) do want = sw.n
+		testing.expectf(t, want == n, "%s sends mod_approve %d times; the sweep covers %d (sweep a new sender before adding it)", f.path, n, max(want, 0))
+	}
+}
+
+// The Tool library's Mods entry for each record: Turn on sends the approved version's hash; a
+// waiting or unapproved version shows Review…, which opens the Mods page's details and approves
+// nothing.
+@(private = "file")
+mp_tool_library :: proc(t: ^testing.T, pkg: ^Package, platform: string, mods_on, paused: bool, recs: []Mp_Rec, mods: []Mp_Mod, reached: ^map[string]int) {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"project":null,"catalog":{"items":[`)
+	for m, i in mods {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"id":"mod:%s","name":"%s","kind":"mods","global":{{"on":true,"source":"global"}},"here":{{"on":true,"source":"global"}}}}`, m.id, m.id)
+	}
+	strings.write_string(&b, `]}}`)
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	delete(h.platform)
+	h.platform = strings.clone(platform)
+	h.view_rev = 1
+	assert(host_set_view(&h, "tools", strings.to_string(b)))
+	assert(host_set_view(&h, "settings", `{"can_manage_tools":true}`))
+	assert(host_set_view(&h, "workspaces", `{"items":[]}`))
+	assert(host_set_view(&h, "status", `{"focus_widget":"settings_tools","host_name":"Studio"}`))
+	assert(host_set_view(&h, "atlas", mp_atlas(mods, mods_on, paused)))
+	if !testing.expectf(t, host_reload(&h, pkg), "%v", h.diags[:]) do return
+	host_activate(&h, PROFILE_DESKTOP)
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	for r, i in recs {
+		m := mods[i]
+		at := fmt.tprintf("library %v on=%v paused=%v %s", r, mods_on, paused, platform)
+		// select its row (a second press if it was selected already, which deselects it)
+		for _ in 0 ..< 2 {
+			row := waveb_find(tr, fmt.tprintf("tool:mod:%s", m.id))
+			if !testing.expectf(t, row != 0, "%s: its row", at) do return
+			press: uiir.Node_Id
+			if tr.nodes[row].events[.Press] != 0 do press = tr.nodes[row].id
+			for n, j in tr.nodes {
+				if press != 0 do break
+				if j == 0 || n.events[.Press] == 0 do continue
+				for q := n.parent; q != 0; q = tr.nodes[q].parent do if q == row {press = n.id; break}
+				if press != 0 do break
+			}
+			if !testing.expectf(t, press != 0, "%s: a press on its row", at) do return
+			host_event(&h, PROFILE_DESKTOP, press, "press", "", tr.generation)
+			host_update(&h)
+			if waveb_find(tr, "mod/mod-toggle") != 0 || waveb_find(tr, "mod/mod-review") != 0 do break
+		}
+		toggle, review := waveb_find(tr, "mod/mod-toggle"), waveb_find(tr, "mod/mod-review")
+		if !testing.expectf(t, (toggle != 0) != (review != 0), "%s: one control", at) do continue
+		if r.candidate || !r.approved {
+			if !testing.expectf(t, review != 0, "%s: a waiting or unapproved version is reviewed on the Mods page, never turned on here", at) do continue
+			host_effects_clear(&h)
+			host_event(&h, PROFILE_DESKTOP, tr.nodes[review].id, "press", "", tr.generation)
+			saw := false
+			for e in h.effects {
+				testing.expectf(t, !strings.contains(e.json, "mod_approve"), "%s: Review… approves: %s", at, e.json)
+				if strings.contains(e.json, `"set_page_detail"`) && strings.contains(e.json, fmt.tprintf(`"id":"%s"`, m.id)) do saw = true
+			}
+			testing.expectf(t, saw, "%s: Review… opens its details on the Mods page (%v)", at, h.effects[:])
+			host_update(&h)
+			reached["library review"] += 1
+			continue
+		}
+		if .Disabled in tr.nodes[toggle].flags do continue
+		host_effects_clear(&h)
+		host_event(&h, PROFILE_DESKTOP, tr.nodes[toggle].id, "press", "", tr.generation)
+		for e in h.effects {
+			if strings.contains(e.json, "mod_approve") {
+				testing.expectf(t, strings.contains(e.json, fmt.tprintf(`"hash":"appr-%s"`, m.id)), "%s: Turn on sends the approved hash: %s", at, e.json)
+				reached["library turn on"] += 1
+			} else if strings.contains(e.json, "mod_disable") do reached["library turn off"] += 1
+		}
+		host_update(&h)
+	}
 }
 
 // The whole card opens it (its words, badges, warning, error, what a click does and when it was
@@ -466,6 +555,21 @@ mods_page_card_target_filters_and_bridge_words :: proc(t: ^testing.T) {
 	open := mp_under(tr, card, "open")
 	for key in ([]string{"name", "status", "description", "cap:exec", "warning", "error", "click", "used"}) do testing.expectf(t, mp_under(tr, open, key) != 0, "%s is part of the card's click", key)
 	for key in ([]string{"toggle", "more"}) do testing.expectf(t, mp_under(tr, card, key) != 0 && mp_under(tr, open, key) == 0, "%s is its own", key)
+	// no dead zone: the button is the first of a stack (it fills the card); what lies over it takes
+	// no press but through its switch and ⋯ (the web passes the rest through: uitree.css)
+	stack := mp_under(tr, card, "card")
+	testing.expect(t, tr.nodes[stack].kind == .Stack && tr.nodes[stack].first_child == open, "the card's click is under everything")
+	side := mp_under(tr, card, "side")
+	for n, j in tr.nodes {
+		if j == 0 do continue
+		inside := u32(j) == side
+		for q := n.parent; q != 0 && !inside; q = tr.nodes[q].parent do if q == side do inside = true
+		if !inside do continue
+		has_event := false
+		for e in n.events do if e != 0 do has_event = true
+		key := uiir.str_get(tr, n.key)
+		testing.expectf(t, !has_event || key == "toggle" || key == "review" || key == "more", "%s over the card takes a press", key)
+	}
 	// the Bridge: the count and, in its words, how many need you
 	nav := waveb_find(tr, "mods")
 	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[nav].sem.label), "1 mod needs you"), uiir.str_get(tr, tr.nodes[nav].sem.label))
@@ -480,4 +584,44 @@ mods_page_card_target_filters_and_bridge_words :: proc(t: ^testing.T) {
 	waveb_fire(t, &h, PROFILE_DESKTOP, "show:all")
 	page = waveb_find(tr, "deckhand.mods")
 	testing.expect(t, mp_under(tr, page, "filter") == 0 && len(mp_cards(tr)) == 3, "no filter: no row below 9 mods")
+}
+
+// A card never moves under the pointer during a visit: the first thing done on the page (a switch,
+// a click, Review…, a ⋯ item) keeps the order it showed then; a mod that comes later goes last, one
+// that goes drops out; leaving the page and coming back orders the cards afresh.
+@(test)
+mods_page_order_frozen_for_the_visit :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	before := []Mp_Mod{{id = "qq", status = "disabled_blame", hold = "blamed"}, {id = "dd", status = "out_of_band"}, {id = "aa", status = "loaded"},
+		{id = "bb", status = "loaded"}, {id = "zz", status = "pending_approval", waiting = true}}
+	h: Host
+	ok := mp_host(&h, &pkg, "macos", mp_atlas(before))
+	defer host_destroy(&h)
+	if !testing.expectf(t, ok, "reload: %v", h.diags[:]) do return
+	host_activate(&h, PROFILE_DESKTOP)
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	order :: proc(tr: ^uiir.Tree) -> string {return strings.join(mp_cards(tr)[:], ",", context.temp_allocator)}
+	testing.expect_value(t, order(tr), "dd,qq,zz,aa,bb")
+	// the quarantined one turned on, the changed one turned off: neither needs you now
+	mp_fire(t, &h, PROFILE_DESKTOP, "mod:qq", "toggle", "toggle", `"action":"mod_approve"`, `"hash":"appr-qq"`)
+	after := []Mp_Mod{{id = "qq", status = "loaded"}, {id = "dd", status = "disabled", hold = "disabled"}, {id = "aa", status = "loaded"},
+		{id = "bb", status = "loaded"}, {id = "zz", status = "pending_approval", waiting = true}, {id = "cc", status = "error", unapproved = true}}
+	h.view_rev += 1
+	assert(host_set_view(&h, "atlas", mp_atlas(after)))
+	host_update(&h)
+	testing.expect_value(t, order(tr), "dd,qq,zz,aa,bb,cc") // cc came later: last, though it needs you
+	h.view_rev += 1
+	assert(host_set_view(&h, "atlas", mp_atlas(after[1:])))
+	host_update(&h)
+	testing.expect_value(t, order(tr), "dd,zz,aa,bb,cc") // qq went
+	// away and back: afresh
+	for tab in ([]string{"sessions", "mods"}) {
+		h.view_rev += 1
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"left_tab":"%s","allowed":{{"mod_check":true}},"host_name":"Studio"}}`, tab)))
+		assert(host_set_view(&h, "navigation", fmt.tprintf(`{{"left_tab":"%s"}}`, tab)))
+		host_update(&h)
+	}
+	testing.expect_value(t, order(tr), "cc,zz,aa,bb,dd")
 }

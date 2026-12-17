@@ -101,6 +101,7 @@ Host_Wait :: struct {
 	caller:     Caller,
 	tab_id:     u64,
 	quiet_home: bool, // opening a workspace document, not starting Atlas
+	in_ide:     bool, // the user's open from the IDE, as it was at the request (opened_in_ide)
 	ended:      bool, // the window ended the request already (its finished came before the call's answer)
 }
 
@@ -134,7 +135,7 @@ TAB_HOST_WAIT_MAX :: 15 * time.Minute
 // Sends cmd to the window that hosts its tab and takes the answer. answered false: none yet (M4);
 // the agent gets pending and tab_host_finished completes it.
 @(private = "file")
-tab_host_call :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64 = 0, quiet_home := false) -> (r: Result, changed: bool, answered: bool) {
+tab_host_call :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64 = 0, quiet_home := false, in_ide := false) -> (r: Result, changed: bool, answered: bool) {
 	heap := runtime.heap_allocator()
 	if host.answers == nil do host.answers = make(map[string]Host_Answer, heap)
 	if host.waits == nil do host.waits = make([dynamic]^Host_Wait, heap)
@@ -167,17 +168,17 @@ tab_host_call :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64
 		if r.pending && request_id != 0 && !me.ended do host_wait(cmd, caller, request_id, tab_id, "", tab_host_deadline(cmd, a.wait))
 		return r, changed, true
 	}
-	host_wait(cmd, caller, request_id, tab_id, id, TAB_HOST_CALL_WAIT, ended = me.ended, quiet_home = quiet_home)
+	host_wait(cmd, caller, request_id, tab_id, id, TAB_HOST_CALL_WAIT, ended = me.ended, quiet_home = quiet_home, in_ide = in_ide)
 	return {ok = true, pending = true}, false, false
 }
 
 @(private = "file")
-host_wait :: proc(cmd: Command, caller: Caller, request_id, tab_id: u64, id: string, wait: time.Duration, ended := false, quiet_home := false) {
+host_wait :: proc(cmd: Command, caller: Caller, request_id, tab_id: u64, id: string, wait: time.Duration, ended := false, quiet_home := false, in_ide := false) {
 	heap := runtime.heap_allocator()
 	cl := caller
 	if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, heap)
 	w := new(Host_Wait, heap)
-	w^ = {id = strings.clone(id, heap), request_id = request_id, deadline = time.tick_add(time.tick_now(), wait), cmd = command_clone(cmd, heap), caller = cl, tab_id = tab_id, ended = ended, quiet_home = quiet_home}
+	w^ = {id = strings.clone(id, heap), request_id = request_id, deadline = time.tick_add(time.tick_now(), wait), cmd = command_clone(cmd, heap), caller = cl, tab_id = tab_id, ended = ended, quiet_home = quiet_home, in_ide = in_ide}
 	append(&host.waits, w)
 }
 
@@ -238,7 +239,7 @@ tab_host_finished_msg :: proc(obj: json.Object, text: string) {
 			// a late answer (M4): it completes the agent's request now
 			ordered_remove(&host.waits, i)
 			defer host_wait_free(w)
-			ach := tab_host_after(w.cmd, w.caller, w.tab_id, &r, changed, w.quiet_home)
+			ach := tab_host_after(w.cmd, w.caller, w.tab_id, &r, changed, w.quiet_home, w.in_ide)
 			if changed || ach {
 				state.version += 1
 				window_state_changed()
@@ -704,14 +705,16 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64, quiet_home
 		}
 		if tab := session_file_tab(s, p, false); tab != nil {
 			if !tab_host_up() do return no_window(), false
-			session_show_tab(s, tab.id)
-			focus_file_session(s.id, caller, false, ide_tab(s, tab.kind))
 			id := tab.id // (by id across routed, as above)
+			if opened_in_ide(caller) do markdown_to_ide(s, id) // opened from the IDE: it stays there
+			session_show_tab(s, id)
+			_, shown, _ := find_tab(id)
+			focus_file_session(s.id, caller, false, ide_tab(s, shown.kind))
 			if c.anchor != "" do routed(Markdown_Scroll{tab_id = id, anchor = c.anchor}, caller, request_id)
 			return {ok = true, created_id = id}, true
 		}
 		files_open_begin(s)
-		return routed(Markdown_Open{path = p, session = s.id, anchor = c.anchor}, caller, request_id, new_id())
+		return routed(Markdown_Open{path = p, session = s.id, anchor = c.anchor}, caller, request_id, new_id(), in_ide = opened_in_ide(caller))
 	case Diff_File:
 		s, _, et := editor_tab_of(c.tab_id)
 		if et == nil || et.view != .File do return fail("no such file tab"), false
@@ -780,18 +783,19 @@ browser_open_tab :: proc(s: ^Open_Session, url: string, caller: Caller, request_
 
 // Step 2 and 3: the window's part, then the records its answer says.
 @(private = "file")
-routed :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64 = 0, quiet_home := false) -> (Result, bool) {
+routed :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64 = 0, quiet_home := false, in_ide := false) -> (Result, bool) {
 	if !tab_host_up() do return tab_host_absent(cmd), false
-	r, ch, answered := tab_host_call(cmd, caller, request_id, tab_id, quiet_home)
+	r, ch, answered := tab_host_call(cmd, caller, request_id, tab_id, quiet_home, in_ide)
 	if !answered do return r, false // pending: its finished completes it (tab_host_finished_msg)
-	ach := tab_host_after(cmd, caller, tab_id, &r, ch, quiet_home)
+	ach := tab_host_after(cmd, caller, tab_id, &r, ch, quiet_home, in_ide)
 	return r, ch || ach
 }
 
 // The records a command changes once the window did its part (r: the window's answer, which this
-// may adjust). tab_id: the tab the call made. True: State changed.
+// may adjust). tab_id: the tab the call made. in_ide: the user opened it from the IDE (read at the
+// request, not at the answer: the device may have changed mode meanwhile). True: State changed.
 @(private = "file")
-tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, window_changed: bool, quiet_home := false) -> bool {
+tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, window_changed: bool, quiet_home := false, in_ide := false) -> bool {
 	#partial switch c in cmd {
 	case Browser_Open:
 		if !r.ok do return false
@@ -890,7 +894,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 		if !r.ok do return last && files_session_close_if_empty(c.session, caller)
 		s := find_session(c.session)
 		if s == nil do return false
-		kind := Markdown_Tab{path = strings.clone(c.path), ide = opened_in_ide(caller) && session_has_ide(s)}
+		kind := Markdown_Tab{path = strings.clone(c.path), ide = in_ide && session_has_ide(s)}
 		pane_add_tab(s, Tab{id = tab_id, kind = kind, title = strings.clone(filepath.base(c.path)), status = .Running})
 		session_show_tab(s, tab_id)
 		focus_file_session(s.id, caller, false, ide_tab(s, kind))

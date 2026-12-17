@@ -287,7 +287,8 @@ workspace_home_without_start :: proc(t: ^testing.T) {
 
 // Where a file tab lands (panes.odin, ide_tab): an editor or Changes tab goes to the IDE of a
 // session that has one; a Markdown preview goes to its session's own strip unless the user opened
-// it while in the IDE (Markdown_Tab.ide; then it stays there); a Files session is all IDE; Atlas
+// it while in the IDE (Markdown_Tab.ide; then it stays there, and a Session preview of that file
+// comes into the IDE: markdown_to_ide; an agent never moves it back); a Files session is all IDE; Atlas
 // (Home) has no IDE view, so everything opened in it stays in its own strip. Every sequence of
 // three steps over Atlas, a project session and a Files session (an agent's show_file, the user's
 // markdown_open from either mode, open_file, either mode, a close): after each, the panes keep
@@ -305,13 +306,12 @@ file_tabs_stay_in_visible_strips :: proc(t: ^testing.T) {
 		if atlas && op >= .Files_Mode do continue // the device's mode, the Files session: no project/Atlas choice
 		append(&steps, Step{op, atlas})
 	}
-	Hits :: struct {atlas_file, session_md, ide_md, files_md, ide_editor, opened_atlas, refused_ide_atlas, closed: int}
+	Hits :: struct {atlas_file, session_md, ide_md, files_md, ide_editor, opened_atlas, refused_ide_atlas, closed, rehomed, kept_ide: int}
 	hits: Hits
 	run :: proc(t: ^testing.T, seq: []Step, h: ^Hits) -> bool {
 		a, b, _, _, _, _, _, pb, _ := fh_begin()
 		defer fh_done()
-		md, ide_md, txt := fmt.tprintf("%s/new.md", fh_dir), fmt.tprintf("%s/ide.md", fh_dir), fmt.tprintf("%s/new.txt", fh_dir)
-		_ = os.write_entire_file(ide_md, transmute([]u8)string("# ide\n"))
+		md, txt := fmt.tprintf("%s/new.md", fh_dir), fmt.tprintf("%s/new.txt", fh_dir)
 		fs := Open_Session{id = new_id(), agent = .Files, cwd = strings.clone(fh_dir)} // a project's files, no agent
 		append(&fs.tabs, Tab{id = new_id(), kind = Editor_Tab{path = strings.clone(txt)}, title = strings.clone("new.txt"), status = .Running})
 		fs.active_tab = fs.tabs[0].id
@@ -338,7 +338,7 @@ file_tabs_stay_in_visible_strips :: proc(t: ^testing.T) {
 				r = run_command(Set_Left_Tab{tab = .Files}, ui)
 				if !testing.expectf(t, r.ok, "%v step %d: %s", seq, i, r.error) do return false
 				from_ide = true
-				r, opened = run_command(Markdown_Open{path = ide_md, session = s.id}, ui), true
+				r, opened = run_command(Markdown_Open{path = md, session = s.id}, ui), true
 			case .Open_File:     r, opened = run_command(Open_File{path = txt, session = s.id}, ui), true
 			case .Files_Mode:    r = run_command(Set_Left_Tab{tab = .Files}, ui)
 			case .Sessions_Mode: r = run_command(Set_Left_Tab{tab = .Sessions}, ui)
@@ -349,14 +349,23 @@ file_tabs_stay_in_visible_strips :: proc(t: ^testing.T) {
 				if r.ok do h.closed += 1
 			}
 			if !testing.expectf(t, r.ok, "%v step %d: %s", seq, i, r.error) do return false
-			// the twin: a preview opened now is in the set it was opened from (an open of one already
-			// open brings that one forward and changes nothing)
-			if _, tab, _ := find_tab(r.created_id); tab != nil && r.created_id not_in twin {
+			// the twin: a preview opened now is in the set it was opened from; one already open that the
+			// user opens from the IDE comes into the IDE; any other open of it leaves it where it is
+			user := step.op != .Show_Md && step.op != .Close && step.op != .Open_File
+			if _, tab, _ := find_tab(r.created_id); tab != nil {
 				if _, is := tab.kind.(Markdown_Tab); is {
-					user := step.op != .Show_Md
-					twin[r.created_id] = target == files || (user && from_ide && target == a) ? "ide" : "session"
+					was, known := twin[r.created_id]
+					switch {
+					case target == files:                   twin[r.created_id] = "ide"
+					case user && from_ide && target == a:   twin[r.created_id] = "ide"
+					case !known:                            twin[r.created_id] = "session"
+					}
+					if known && was == "session" && twin[r.created_id] == "ide" do h.rehomed += 1
+					if known && was == "ide" && step.op == .Show_Md do h.kept_ide += 1
 					if user && from_ide && target == b do h.refused_ide_atlas += 1
 				}
+				// the user's preview from the IDE: the device stays in the IDE
+				if user && from_ide && target == a && !testing.expectf(t, state.layout.left_tab == .Files, "%v step %d: left the IDE", seq, i) do return false
 			}
 			if why := workspace_panes_check(); !testing.expectf(t, why == "", "%v step %d: %s", seq, i, why) do return false
 			view, _ := ui_view_json(&state, "tabs", {})
@@ -411,11 +420,13 @@ file_tabs_stay_in_visible_strips :: proc(t: ^testing.T) {
 		}
 	}
 	// the branches that matter ran
-	testing.expectf(t, hits.atlas_file > 0 && hits.session_md > 0 && hits.ide_md > 0 && hits.files_md > 0 && hits.ide_editor > 0 && hits.opened_atlas > 0 && hits.refused_ide_atlas > 0 && hits.closed > 0, "%v", hits)
+	testing.expectf(t, hits.atlas_file > 0 && hits.session_md > 0 && hits.ide_md > 0 && hits.files_md > 0 && hits.ide_editor > 0 && hits.opened_atlas > 0 && hits.refused_ide_atlas > 0 && hits.closed > 0 && hits.rehomed > 0 && hits.kept_ide > 0, "%v", hits)
 }
 
 // A preview takes the place of the session's clean preview tab, in the pane and set that showed
 // it: in Atlas that is its Session set (it has no IDE), and nothing is left pointing at the old tab.
+// A pin only: it passes with the old IDE-only loop too, since session_show_tab repairs the pane's
+// shown tab right after the replacement.
 @(test)
 atlas_preview_replaces_in_its_own_set :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -441,5 +452,62 @@ atlas_preview_replaces_in_its_own_set :: proc(t: ^testing.T) {
 	testing.expect(t, gone == nil, "the old preview is gone")
 	for p in hs.session_tree.panes do testing.expect(t, p.active != r1.created_id, "no pane shows the old preview")
 	testing.expect(t, len(hs.ide.panes) == 0 && session_focused_id(hs) == r2.created_id)
+	testing.expect_value(t, workspace_panes_check(), "")
+}
+
+// Where the user's Markdown open from the IDE lands is decided when they ask (opened_in_ide, read
+// in the apply phase and carried with the request), not when the window answers: a late answer
+// after the device went back to Session still puts the preview in the IDE.
+@(test)
+ide_open_is_decided_at_the_request :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tk_env(t, "SHELL", "/bin/sh")
+	a, _, _, _, _, _, _, _, _ := fh_begin()
+	defer fh_done()
+	s := find_session(a)
+	session_panes_init(s)
+	ui := Caller{kind = .UI}
+	md := fmt.tprintf("%s/late.md", fh_dir)
+	_ = os.write_entire_file(md, transmute([]u8)string("# late\n"))
+	testing.expect(t, run_command(Set_Left_Tab{tab = .Files}, ui).ok)
+	fh.silent = true
+	r := run_command(Markdown_Open{path = md, session = a}, ui, 42)
+	if !testing.expect(t, r.ok && r.pending, r.error) do return
+	testing.expect(t, run_command(Set_Left_Tab{tab = .Sessions}, ui).ok) // the device changes mode meanwhile
+	fh.silent = false
+	fh_send(tab_host_msg_finished(fh.last_id, {ok = true, created_id = fh.last_tab}, true))
+	window_link_pump()
+	_, tab, _ := find_tab(fh.last_tab)
+	if !testing.expect(t, tab != nil, "the preview opened") do return
+	testing.expect(t, ide_tab(s, tab.kind) && tree_pane(&s.ide, tab.pane) != nil, "in the IDE it was asked from")
+	testing.expect_value(t, workspace_panes_check(), "")
+}
+
+// The user's show_file from the IDE (a script) of a file an agent showed in the Session set: the
+// same tab comes into the IDE and the device stays there; the agent showing it again leaves it.
+@(test)
+ide_show_file_brings_the_preview_in :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tk_env(t, "SHELL", "/bin/sh")
+	a, _, pa, _, _, _, _, _, _ := fh_begin()
+	defer fh_done()
+	s := find_session(a)
+	session_panes_init(s)
+	md := fmt.tprintf("%s/shown.md", fh_dir)
+	_ = os.write_entire_file(md, transmute([]u8)string("# shown\n"))
+	agent := Caller{kind = .Control, tab_id = pa}
+	r := run_command(Show_File{path = md, session = a}, agent)
+	if !testing.expect(t, r.ok, r.error) do return
+	_, tab, _ := find_tab(r.created_id)
+	testing.expect(t, tab != nil && !ide_tab(s, tab.kind), "the agent's preview: in the Session set")
+	testing.expect(t, run_command(Set_Left_Tab{tab = .Files}, Caller{kind = .UI}).ok)
+	r2 := run_command(Show_File{path = md, session = a}, Caller{kind = .Script})
+	if !testing.expect(t, r2.ok, r2.error) do return
+	_, tab, _ = find_tab(r2.created_id)
+	testing.expect(t, r2.created_id == r.created_id && tab != nil && ide_tab(s, tab.kind) && tree_pane(&s.ide, tab.pane) != nil, "the same tab, now in the IDE")
+	testing.expect(t, state.layout.left_tab == .Files && session_focused_id(s) == r.created_id, "on screen in the IDE")
+	r3 := run_command(Show_File{path = md, session = a}, agent)
+	_, tab, _ = find_tab(r.created_id)
+	testing.expect(t, r3.ok && tab != nil && ide_tab(s, tab.kind), "an agent never moves it back")
 	testing.expect_value(t, workspace_panes_check(), "")
 }

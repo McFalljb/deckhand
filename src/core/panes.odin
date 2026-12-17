@@ -68,6 +68,23 @@ opened_in_ide :: proc(caller: Caller) -> bool {
 	return caller_is_user(caller) && state.layout.left_tab == .Files
 }
 
+// The user opens from the IDE a file whose preview is in the Session set (an agent showed it, or
+// the user opened it from Session): that preview comes into the IDE, the same tab (its id, its
+// scroll), into the IDE's focused pane. Never the other way: an agent does not move the user's IDE
+// tab. False: not a Session-set preview of a session with an IDE (nothing moved).
+markdown_to_ide :: proc(s: ^Open_Session, tab_id: u64) -> bool {
+	if !session_has_ide(s) do return false
+	for &t in s.tabs do if t.id == tab_id {
+		mt, is := &t.kind.(Markdown_Tab)
+		if !is || ide_tab(s, t.kind) do return false
+		session_panes_init(s)
+		mt.ide = true
+		tree_init(&s.ide)
+		return pane_move_tab(s, tab_id, s.ide.focused_pane)
+	}
+	return false
+}
+
 tree_for_set :: proc(s: ^Open_Session, ide: bool) -> ^Pane_Tree {
 	if s == nil do return nil
 	assert(!ide || session_has_ide(s), "the IDE tree of a session with no IDE view")

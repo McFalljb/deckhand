@@ -53,6 +53,7 @@ end
 
 -- A tab's menu's commands (tab_do: the menu closes, then this goes).
 local DIRECTIONS = {left = "left", right = "right", up = "above", down = "below"}
+local RESTARTABLE = {pi = true, claude = true, codex = true, agy = true} -- restart_session's agent kinds
 local TAB_OPS = {
 	restart = function(a) return deck.act("restart_session", {session = a.session, tab_id = a.tab}) end,
 	split_right = function(a) return deck.act("split_pane", {direction = "right", pane = a.pane, tab_id = a.move and a.tab or nil}) end,
@@ -97,7 +98,7 @@ local function tab_menu(p, st)
 			on_press = ui.intent("tab_do", {op = "move", tab = t.id, pane = pane[dir]})} end
 	end
 	if t.preview then items[#items + 1] = ui.kit.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} end
-	local restart = t.kind == "pi" or t.kind == "claude"
+	local restart = RESTARTABLE[t.kind]
 	if restart or can_close_tab(t, p) or t.id == p.main_tab and not t.pinned and not p.session_home then
 		items[#items + 1] = ui.separator{key = "before_close"}
 	end
@@ -150,6 +151,13 @@ local function strip(p, st, ctx)
 		local pane = t.pane or 0
 		tabs[#tabs + 1] = tab(t, p, compact, shortcut, counts[pane] or 0)
 		counts[pane] = (counts[pane] or 0) + 1
+		-- The circular arrow from before the Lua UI: restart this agent tab's process fresh on the
+		-- same conversation (restart_session asks first while the agent is busy).
+		if not p.web and RESTARTABLE[t.kind] then
+			tabs[#tabs + 1] = k.icon_button{key = "restart:" .. t.id, icon = "refresh", dense = true, fg = "text_secondary", focus_order = -1,
+				label = "Restart session: " .. ((t.title or "") ~= "" and t.title or kind_label(t)),
+				on_press = deck.act("restart_session", {session = p.session, tab_id = t.id})}
+		end
 		if not compact and t.kind == "pi" then
 			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
 		elseif not compact and can_close_tab(t, p) then

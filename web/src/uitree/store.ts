@@ -12,7 +12,7 @@
 import {
   API_REVISION, DIR_NAMES, EVENT_NAMES, FLAG, FLAG_NAMES, IR_WIRE, MAX_ACTIONS, MAX_DEPTH, MAX_NODES, MAX_NODES_PER_COMPONENT,
   MAX_SAFE_INT, MAX_STRINGS, MAX_TEXT, MAX_U16, MAX_U32, NATIVE_KIND_NAMES, NODE_KIND_NAMES, PROFILE_NAMES, SIZE_KIND_NAMES,
-  SURFACE_KIND_NAMES, TRUST_NAMES, ACTION_KIND, emptyFields, eventAction,
+  SURFACE_KIND_NAMES, TINT_MAX, TRUST_NAMES, ACTION_KIND, emptyFields, eventAction,
   type EventKind, type NodeFields, type PatchOp, type Profile, type Size, type UiAction, type UiDiag, type UiNode, type UiPatch,
   type UiProvider, type UiTheme, type UiTree, type UiViewport,
 } from "./types.ts";
@@ -319,6 +319,9 @@ function writeNodeBody(n: NodeFields, parent: string, kids: readonly string[] | 
   u(s0, "tone", st.tone);
   u(s0, "motion", st.motion);
   u(s0, "size", st.size);
+  u(s0, "bg_alpha", st.bg_alpha);
+  u(s0, "fg_alpha", st.fg_alpha);
+  u(s0, "border_alpha", st.border_alpha);
   if (s0.length) p.push(`"s":{${s0.join(",")}}`);
   if (n.sem.role || n.sem.live || n.sem.label || n.sem.desc) {
     const m: string[] = [];
@@ -496,6 +499,7 @@ function readNodeBody(o: { [k: string]: JVal }): { n: NodeFields; parent: string
     n.style = {
       bg: optUint(st, "bg", MAX_U16), fg: optUint(st, "fg", MAX_U16), border: optUint(st, "border", MAX_U16), radius: optUint(st, "radius", MAX_U16),
       weight: optUint(st, "weight", 255), tone: optUint(st, "tone", 255), motion: optUint(st, "motion", 255), size: optUint(st, "size", 255),
+      bg_alpha: optUint(st, "bg_alpha", 255), fg_alpha: optUint(st, "fg_alpha", 255), border_alpha: optUint(st, "border_alpha", 255),
     };
   }
   if (has(o, "sem")) {
@@ -610,6 +614,9 @@ function fieldsCheck(w: Work, n: NodeFields): string {
   if (n.provider >= w.providers.length) return "a node's provider is unknown";
   const ntok = w.theme.tokens.length;
   if (n.style.bg > ntok || n.style.fg > ntok || n.style.border > ntok || n.style.radius > ntok) return "a token not in the theme";
+  for (const [a, tok] of [[n.style.bg_alpha, n.style.bg], [n.style.fg_alpha, n.style.fg], [n.style.border_alpha, n.style.border]]) {
+    if (a !== 0 && (a > TINT_MAX || tok === 0)) return "a tint out of 1..99 or without its token";
+  }
   for (const r of n.events) if (r !== 0 && (r >= w.actions.length || !w.actions[r])) return "an event names no action";
   for (const f of [n.layout.w.v, n.layout.w.min, n.layout.w.max, n.layout.h.v, n.layout.h.min, n.layout.h.max]) if (!Number.isFinite(f)) return "a size is not finite";
   if ((n.kind === "surface") !== (n.surface.kind !== "none")) return "a surface kind on a node that is not a surface (or none on one)";
@@ -706,6 +713,7 @@ function sameStripped(a: NodeFields, b: NodeFields): boolean {
     sameSize(la.w, lb.w) && sameSize(la.h, lb.h) && la.pad.every((x, i) => x === lb.pad[i]) && la.gap === lb.gap && la.dir === lb.dir &&
     la.align === lb.align && la.justify === lb.justify && la.split === lb.split &&
     sa.bg === sb.bg && sa.fg === sb.fg && sa.border === sb.border && sa.radius === sb.radius && sa.weight === sb.weight && sa.size === sb.size && sa.tone === sb.tone && sa.motion === sb.motion &&
+    sa.bg_alpha === sb.bg_alpha && sa.fg_alpha === sb.fg_alpha && sa.border_alpha === sb.border_alpha &&
     a.sem.role === b.sem.role && a.sem.live === b.sem.live &&
     a.focus.on === b.focus.on && a.focus.order === b.focus.order && a.focus.nav === b.focus.nav && (a.focus.shortcut ?? 0) === (b.focus.shortcut ?? 0) &&
     EVENT_NAMES.every((_, i) => (a.events[i] ?? 0) === (b.events[i] ?? 0)) &&

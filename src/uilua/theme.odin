@@ -11,6 +11,7 @@ package uilua
 import "core:fmt"
 import "core:math"
 import "core:strconv"
+import "core:strings"
 
 Rgba :: [4]u8
 
@@ -69,6 +70,8 @@ token_value :: proc(tokens: [][2]string, name: string) -> string {
 // (temp-allocated).
 theme_check :: proc(tokens: [][2]string, light: bool) -> string {
 	for i in 1 ..< len(tokens) do if tokens[i - 1][0] >= tokens[i][0] do return "tokens are not sorted and unique"
+	// "<token>/<NN>" is a tint (UI-API.md), so a name may not hold a /
+	for x in tokens do if strings.contains_rune(x[0], '/') do return fmt.tprintf("token %s: a token name may not contain / (\"name/NN\" is a tint)", x[0])
 	for name in THEME_REQUIRED do if token_value(tokens, name) == "" do return fmt.tprintf("token %s is missing", name)
 	col :: proc(tokens: [][2]string, name: string, err: ^string) -> Rgba {
 		c, ok := parse_color(token_value(tokens, name))

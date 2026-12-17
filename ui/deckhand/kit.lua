@@ -21,7 +21,9 @@ function kit.button(p)
 	if intent == "primary" then
 		p.bg, p.fg, p.weight = "accent", "text_on_accent", "semibold"
 	elseif intent == "secondary" then
-		p.bg, p.border = p.bg or "bg_elevated", p.border or "border"
+		-- a tinted label gets a matching edge (its colour at 30%); an explicit border wins
+		local tinted = p.fg and not p.fg:find("/", 1, true) and p.fg .. "/30"
+		p.bg, p.border = p.bg or "bg_elevated", p.border or tinted or "border"
 	elseif intent == "danger" then
 		p.fg = "error"
 	else
@@ -277,7 +279,7 @@ function kit.segmented(p)
 		local value, label = o[1], o[2]
 		local on = value == p.value
 		kids[#kids + 1] = ui.button{key = o[3] or ("segment:" .. tostring(value)), label = label, icon = o.icon, selected = on,
-			bg = on and "bg_overlay" or nil, border = on and "border" or nil, fg = on and "text" or "text_secondary",
+			bg = on and "bg_overlay" or nil, border = on and "accent/45" or nil, fg = on and "text" or "text_secondary",
 			weight = on and "medium" or nil, radius = "radius.sm", min_h = p.dense and 22 or 24, pad = {2, 10}, justify = "center",
 			disabled = p.disabled or o.disabled, on_press = not on and p.action(value) or nil}
 	end

@@ -17,7 +17,7 @@ return {
 			text = "#e6ebf3",
 			text_secondary = "#b7c4d6",
 			text_disabled = "#788292",
-			text_muted = "#abb8cd",
+			text_muted = "#b4c0d2",
 			text_on_accent = "#0b1020",
 			border = "#2b303a",
 			line_strong = "#ffffff24",
@@ -53,7 +53,7 @@ return {
 			green = "#8be6c9",
 			warm = "#ffcf89",
 			purple = "#cdbbff",
-			sel = "#ffffff12",
+			sel = "#9dcaff1a",
 			radius = {sm = "4", md = "6", lg = "10", xl = "14"},
 			motion = {fast = "120", base = "160", sheet = "200"},
 			term = {
@@ -142,7 +142,7 @@ return {
 			green = "#09573f",
 			warm = "#704100",
 			purple = "#512f91",
-			sel = "#0a1a3a0f",
+			sel = "#1747ad20",
 			radius = {sm = "4", md = "6", lg = "10", xl = "14"},
 			motion = {fast = "120", base = "160", sheet = "200"},
 			term = {

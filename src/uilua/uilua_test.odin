@@ -686,6 +686,13 @@ themes_pass_contrast :: proc(t: ^testing.T) {
 			copy(bad, toks)
 			for &x in bad do if x[0] == "text_muted" do x[1] = token_value(toks, "bg_elevated")
 			testing.expect(t, theme_check(bad, light) != "", "a failing palette fails")
+			// a token name with "/" is refused: "name/NN" is a tint (UI-API.md)
+			slashed := make([][2]string, len(toks) + 1, context.temp_allocator)
+			copy(slashed, toks)
+			slashed[len(toks)] = {"brand/primary", "#123456"}
+			slice.sort_by(slashed, proc(a, b: [2]string) -> bool {return a[0] < b[0]})
+			msg := theme_check(slashed, light)
+			testing.expectf(t, strings.contains(msg, "brand/primary") && strings.contains(msg, "/"), "a / in a token name: %q", msg)
 			checked += 1
 		}
 	}

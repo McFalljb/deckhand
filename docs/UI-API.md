@@ -127,7 +127,9 @@ nonempty `label` and stable `key`. Supply real actions; there are no implicit co
 Examples below use `local k = ui.kit` and intents supplied by the calling component.
 
 - `ui.kit.button`: `intent` is `primary`, `secondary` (default), `quiet` or `danger`.
-  `selected_bg` overrides the selected fill for non-primary controls.
+  `selected_bg` overrides the selected fill for non-primary controls. A secondary button with a
+  plain `fg` token and no `border` gets that colour at 30% as its edge (`fg = "accent"` →
+  `border = "accent/30"`).
   `dense` selects a 28-point desktop minimum instead of 30. `loading` disables the action;
   supply the in-progress label. `k.button{key="save", label="Save", intent="primary", on_press=ui.intent("save")}`.
 - `ui.kit.icon_button`: same, quiet by default, requires `icon`; keeps the name as a tooltip and
@@ -273,6 +275,12 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   `elide` keeps normal clipping/wrapping. Wire flags: `elide_middle`, `elide_end` (exclusive).
 - Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
+- Tints: a colour prop (`bg`, `fg`, `border`, and kit props that pass one on, such as `selected_bg`)
+  also takes `"<token>/<NN>"`, that token at NN percent of its alpha (NN is 1 to 99, no leading
+  zero), drawn over whatever is beneath. `ui.row{key = "note", bg = "warm/12", border = "warm/40", ...}`
+  is a warm wash with a stronger warm edge in every look. An unknown token or another suffix
+  (`accent/0`, `accent/100`, `accent/x`, `accent/12/3`) is refused like an unknown token, naming
+  the value. `radius` takes a token name only. Wire: `s.bg_alpha`, `s.fg_alpha`, `s.border_alpha`.
 - `tone`: `default`, `muted`, `secondary`, `accent`, `running`, `waiting`, `done`, `error`, `on_accent`.
 - `code` on text selects the monospaced font; on a multiline field it adds a source gutter. `tabular` on text gives digits equal advances without changing the rest of the typeface.
 - `weight`: `regular`, `medium`, `semibold`, `bold` (medium is a true 500 weight where the face has one).
@@ -670,6 +678,12 @@ status colors, and 3:1 for `focus`. `line_strong` (a field's edge) has no contra
 identified by its fill, keyboard focus by the `focus` ring. Missing or invalid required tokens
 fall back to the default theme with a diagnostic.
 Radius values are now 4/6/10/14 for sm/md/lg/xl. `shadow` and `scrim` control floating elevation.
+`sel` is the selection fill (the bundled looks give the accent at 8–13% alpha; selected text keeps
+4.5:1 on it over every surface, hovered or pressed). Selection: a selected, enabled node without a
+`border` of its own draws a 2 px leading edge when it is a `ui.tab` in a vertical tab list, a
+`ui.tree_item`, or a `ui.button` with `w = "grow"`, child nodes and no `justify = "center"`. The edge
+is `<area>_accent` when the node's `bg` is `<area>_sel` (`dock_sel`, `atlas_sel`), else `accent`.
+Token names may not contain `/` (`"name/NN"` is a tint): a theme that has one is refused.
 `motion` selects the transition speed; pressed and focus feedback are immediate. Native UI
 text size and web base font size scale intrinsic control minimums and insets; use `min_h`
 instead of fixing text rows. Compact and coarse pointers have a minimum 44-point target.

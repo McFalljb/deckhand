@@ -37,6 +37,7 @@ package main
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
@@ -235,10 +236,14 @@ ui_tree_theme_resolve :: proc(t: ^uiir.Tree, light := false) -> UI_Tree_Theme {
 	return th
 }
 
-// A style token's colour (false: unset, out of range or not a colour: the default shows).
-ui_tree_token_color :: proc(t: ^uiir.Tree, tok: uiir.Token) -> (core.Rgba, bool) {
+// A style token's colour (false: unset, out of range or not a colour: the default shows); a
+// tint (pct 1..99, "accent/12") keeps that percent of the colour's alpha, composited over what is
+// beneath, as the browser's color-mix(in srgb, c pct%, transparent).
+ui_tree_token_color :: proc(t: ^uiir.Tree, tok: uiir.Token, pct: u8 = 0) -> (core.Rgba, bool) {
 	if tok == 0 || int(tok) > len(t.theme.tokens) do return {}, false
-	return ui_tree_parse_color(uiir.str_get(t, t.theme.tokens[tok - 1].value))
+	c, ok := ui_tree_parse_color(uiir.str_get(t, t.theme.tokens[tok - 1].value))
+	if ok && pct != 0 do c.a = u8((u32(c.a) * u32(min(pct, 100)) + 50) / 100)
+	return c, ok
 }
 
 // ---- text ----
@@ -1182,18 +1187,18 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 		if row do d.layout.childAlignment = {mx[m], ay[c]}
 		else do d.layout.childAlignment = {ax[c], my[m]}
 	}
-	if c, ok := ui_tree_token_color(w.t, n.style.bg); ok do d.backgroundColor = cc(c)
+	if c, ok := ui_tree_token_color(w.t, n.style.bg, n.style.bg_alpha); ok do d.backgroundColor = cc(c)
 	else if .Selected in n.flags && n.kind != .Toggle do d.backgroundColor = cc(w.pal.sel)
-	if c, ok := ui_tree_token_color(w.t, n.style.border); ok {
+	if c, ok := ui_tree_token_color(w.t, n.style.border, n.style.border_alpha); ok {
 		d.border = {color = cc(c), width = clay.BorderOutside(pu(1))}
 		if c == w.pal.warn {
 			if n.kind == .Column do d.border.width = {left = pu(2)}
 			else do d.border.color = cc(with_alpha(c, 0.45))
 		}
+		// A tinted button keeps its own border (kit.button derives a tinted one from fg).
 		if n.kind == .Button && n.style.fg != 0 {
-			if tint, ok := ui_tree_token_color(w.t, n.style.fg); ok && tint != w.pal.warn {
+			if tint, ok := ui_tree_token_color(w.t, n.style.fg, n.style.fg_alpha); ok && tint != w.pal.warn {
 				d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), with_alpha(tint, 0.06)))
-				d.border.color = cc(with_alpha(tint, 0.30))
 			}
 		}
 	}
@@ -1234,7 +1239,7 @@ uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 	case 8:    c = w.pal.danger
 	case 9:    c = w.pal.on_accent
 	}
-	if fc, ok := ui_tree_token_color(w.t, n.style.fg); ok do c = fc
+	if fc, ok := ui_tree_token_color(w.t, n.style.fg, n.style.fg_alpha); ok do c = fc
 	if .Disabled in n.flags do c = w.pal.disabled
 	return c
 }
@@ -1748,17 +1753,13 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if n.layout.justify == 2 do d.layout.childAlignment.x = .Center
 		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
 		fg := ctx.fg
-		if .Selected in n.flags && .Disabled not_in n.flags {
-			if n.kind == .Tab {
-				// A vertical tab list (Settings) selects a row, not a horizontal tab.
-				parent_node := &t.nodes[n.parent]
-				// (Polish v2: selection is the neutral sel fill alone, no accent edge)
-				if !(parent_node.kind == .Scroll && parent_node.layout.dir != .Row && parent_node.sem.role == 7) { // not a tablist
-					d.backgroundColor = {}
-					d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
-					d.cornerRadius = {}
-				}
-			}
+		if edge, ok := uit_sel_edge(t, n, pal.accent); ok {
+			d.border = {color = cc(edge), width = {left = pu(2)}}
+		} else if n.kind == .Tab && .Selected in n.flags && .Disabled not_in n.flags && !uit_vertical_tab(t, n) {
+			// a horizontal tab: an underline, not a row
+			d.backgroundColor = {}
+			d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
+			d.cornerRadius = {}
 		}
 		ring(&d, focused, pal)
 		d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), uit_wash(w, n)))
@@ -1830,6 +1831,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			}
 			if d.cornerRadius != {} do ld.cornerRadius = d.cornerRadius
+			if edge, ok := uit_sel_edge(t, n, pal.accent); ok do ld.border = {color = cc(edge), width = {left = pu(2)}}
 			ring(&ld, focused, pal)
 			if clay.UI(uit_elem(s, i, .Label))(ld) {
 				if uit_row_offscreen(w, ctx, elem, n) do return
@@ -1911,14 +1913,45 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 	}
 }
 
-// Draws over on base (both with alpha).
+// Draws over on base (source over, straight alpha): a wash keeps its own strength over a
+// translucent fill, as the browser layers it.
 @(private = "file")
 uit_over :: proc(base, over: core.Rgba) -> core.Rgba {
 	if over.a == 0 do return base
 	if base.a == 0 do return over
-	k := f32(over.a) / 255
-	c := mix(base, {over.r, over.g, over.b, base.a}, k)
+	oa, ba := f32(over.a) / 255, f32(base.a) / 255
+	a := oa + ba * (1 - oa)
+	c: core.Rgba
+	for i in 0 ..< 3 do c[i] = u8(math.round((f32(over[i]) * oa + f32(base[i]) * ba * (1 - oa)) / a))
+	c.a = u8(math.round(a * 255))
 	return c
+}
+
+// A tab in a vertical tab list (Settings' rail): it selects a row, not a horizontal tab.
+uit_vertical_tab :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
+	p := &t.nodes[n.parent]
+	return n.kind == .Tab && p.kind == .Scroll && p.layout.dir != .Row && p.sem.role == 7 // tablist
+}
+
+// The selection edge (UI-API.md, "Selection"; web/src/uitree/tokens.ts selEdge is the same rule):
+// a selected, enabled node without a border of its own draws a 2 px leading edge when it is a tab
+// in a vertical tab list, a tree item, or a button that grows across its row, holds child nodes
+// and is not centred. The edge is the area's <area>_accent when the fill is <area>_sel (Dry
+// Docks' dock_sel, Atlas's atlas_sel), else the accent.
+uit_sel_edge :: proc(t: ^uiir.Tree, n: ^uiir.Node, accent: core.Rgba) -> (core.Rgba, bool) {
+	if .Selected not_in n.flags || .Disabled in n.flags || n.style.border != 0 do return {}, false
+	edged := n.kind == .Tree_Item || uit_vertical_tab(t, n) || (n.kind == .Button && n.layout.w.kind == .Grow && n.first_child != 0 && n.layout.justify != 2)
+	if !edged do return {}, false
+	if n.style.bg != 0 && int(n.style.bg) <= len(t.theme.tokens) {
+		name := uiir.str_get(t, t.theme.tokens[n.style.bg - 1].name)
+		if strings.has_suffix(name, "_sel") && len(name) > 4 {
+			want := fmt.tprintf("%s_accent", name[:len(name) - 4])
+			for tok, i in t.theme.tokens do if uiir.str_get(t, tok.name) == want {
+				if c, ok := ui_tree_token_color(t, uiir.Token(i + 1)); ok do return c, true
+			}
+		}
+	}
+	return accent, true
 }
 
 @(private = "file")

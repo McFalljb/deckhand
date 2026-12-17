@@ -94,11 +94,20 @@ Desktop, logical points. Touch keeps its 44 pt targets.
 - **Controls:** height 28 dense / 32 default; radius 6 control, 10 group/card, 12 modal.
 - **Surfaces:** `bg_app` < `bg_sidebar` < `bg_panel` (group card) < `bg_overlay` (menu, modal).
   Edges are alpha over the surface: `border` 8%, `border_input` 11%, `hover` 4%, `pressed` 8%,
-  `sel` 6–8% neutral. Modal: scrim ~60% black + shadow. No 3:1 rule for outlines: a field is
+  `sel` the accent at 8–13%, capped by the contrast test (selected text, secondary and muted text
+  and the accent stay ≥4.5:1 on `sel` over every surface, hovered and pressed). Modal: scrim ~60% black + shadow. No 3:1 rule for outlines: a field is
   identified by fill + edge; the focus ring carries contrast (≥3:1). Text stays ≥4.5:1.
-- **Accent** only on: primary button, switch on, focus ring, link, progress. Status colors only on
-  a status glyph + word. Atlas violet / Dry Dock teal only on their own identity marks.
-- **Selection:** neutral `sel` fill. Nothing else. Active tab: 2 px underline. Focus: ring.
+- **Colour** (user, 2026-12-17: more colour everywhere, superseding "accent only on actions"):
+  accent selection; per-area identity tints (Atlas violet, Dry Dock teal and the like tint their
+  own area's header, banner and selection, not only a mark); harness brand colours on harness
+  icons and rows; stronger status colour (a status glyph + word, and a tinted wash where a row or
+  banner is about that status). Tints use the `"<token>/<NN>"` syntax (UI-API.md), so they follow
+  the look. Selected text keeps ≥4.5:1 (theme contrast tests); other tints are the author's call.
+- **Selection:** the `sel` fill (an accent tint). A 2 px leading edge on a selected vertical tab,
+  tree item or growing button with children and no border of its own (UI-API.md "Themes" has the
+  exact rule; plain `ui.row` selections get the fill only); in Dry Docks and Atlas the edge is
+  `dock_accent` / `atlas_accent` on their `dock_sel` / `atlas_sel` fill. A selected segment gets an
+  `accent/45` edge. Active tab: 2 px underline. Focus: ring.
 - **Copy:** a label plus at most one line of description. Anything longer goes in a tooltip
   (an `info` glyph) or the guide. Schedules, times and sizes in words ("Daily at 09:00",
   "2 min ago").
@@ -204,6 +213,9 @@ shots with `tests/scripts/polish-capture.sh after --preview --screen ...`.
 - `ui.text` `size` (caption, body, title, heading, display), independent of `tone`; `medium` renders 500.
 - Kit v2 helpers (page, scope, group, setting, segmented, select, table, empty, master_detail).
 - `theme_check` drops the 3:1 floor for `line_strong`; `focus` keeps 3:1, text 4.5:1.
+- Tints (2026-12-17): any colour prop (`bg`, `fg`, `border`, and kit props passing one on) takes
+  `"<token>/<NN>"`, the token at NN% (1–99) of its alpha. Wire: `s.bg_alpha`, `s.fg_alpha`,
+  `s.border_alpha` (old clients ignore them and draw the plain token).
 
 Pending the user: new bundled theme names (Standard, Deckhand) extend `set_theme`'s values in
 `schema/released-v1.json`. Until approved, Graphite carries the Standard look.
@@ -226,8 +238,8 @@ one that breaks a behaviour assertion updates the scene path and keeps the asser
 - Settings: × and Esc are the `back` intent (search, then subpage, then close); a dirty draft blocks
   dismissal. Keep a `done` path. `sub:<id>` links are found under `content`. Every setting belongs to
   exactly one section.
-- Renderer: a selected vertical tab and a selected wide button draw a 2 px accent edge (neutral
-  selection needs that changed in `src/ui_tree.odin`); Lua cannot see the window size.
+- Renderer: the selection edge is one rule, `uit_sel_edge` (`src/ui_tree.odin`) and `selEdge`
+  (`web/src/uitree/tokens.ts`), held together by `tests/ui-wire/sel-edge.txt`; Lua cannot see the window size.
 - Jobs: the sandbox has no clock; "Next run" needs a core-provided string. Plain-word schedules can
   be derived from `manual` / `every N[mhd]` / `at …` / 5-field cron; unknown stays raw.
 - `kit.segmented` gives the selected option no action; tests that press the current value must not.

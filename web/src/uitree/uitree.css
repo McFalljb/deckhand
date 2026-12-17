@@ -328,6 +328,9 @@
 }
 .uit-p-desktop [data-uit-key="navigator"] :is([data-uit-key="actions"], [data-uit-key="footer"]) .uit-icon:not(.uit-k-dialog *) { color: var(--uit-c-muted); }
 /* Rich rows supply their own title weight; metadata stays quiet when selected. */
+/* The selection edge: which nodes get it is selEdge (tokens.ts), the window's rule; --uit-edge
+   is the area's accent (Dry Docks, Atlas), else the accent. Inset, so it follows the corners. */
+.uit-edge:not(.uit-k-tree_item), [role="tablist"].uit-k-scroll > .uit-k-tab.uit-edge, .uit-k-tree_item.uit-edge > .uit-tree-label { box-shadow: inset 2px 0 var(--uit-edge, var(--uit-c-accent)); }
 .uit-p-desktop .uit-sel .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-weight: 400; }
 .uit-p-desktop .uit-k-button > [data-uit-key="copy"] + [data-uit-key="action"] { font-size: .71875rem; }
 .uit-p-desktop [data-uit-key="deckhand.work"] > [data-uit-key="address"] .uit-k-button { padding-inline: 6px; gap: 0; }

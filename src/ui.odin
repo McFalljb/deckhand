@@ -680,9 +680,11 @@ draw_border :: proc(x, y, w, h: f32, bd: clay.BorderRenderData, rect: Rect_Sink 
 	if col.a == 0 do return
 	t, b := f32(bd.width.top), f32(bd.width.bottom)
 	l, r := f32(bd.width.left), f32(bd.width.right)
+	// A corner follows the box's curve when a side meeting there is drawn and thinner than the
+	// radius; with one side alone (a 2 px selection edge) it tapers along the curve, as CSS does.
 	round :: proc(radius, w, h, side_a, side_b: f32) -> f32 {
 		k := corner_px(radius, w, h)
-		return side_a > 0 && side_b > 0 && side_a < k && side_b < k ? k : 0
+		return (side_a > 0 || side_b > 0) && side_a < k && side_b < k ? k : 0
 	}
 	tl, tr := round(bd.cornerRadius.topLeft, w, h, t, l), round(bd.cornerRadius.topRight, w, h, t, r)
 	bl, br := round(bd.cornerRadius.bottomLeft, w, h, b, l), round(bd.cornerRadius.bottomRight, w, h, b, r)

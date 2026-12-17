@@ -393,13 +393,16 @@ ui_text_input :: proc(cfg: UI_Text_Input_Cfg) {
 
 // ---- layout ----
 
+// A new frame: what asked for the next one (a fade, a shine, a spinner) asks again (ui_layout; tests).
+ui_frame_requests_reset :: proc() {animating, shine_drawn, spin_drawn = false, false, false}
+
 // Layout passes so far (ui_layout): what was laid out in the last one is on screen.
 ui_layout_pass: u64
 
 // The frame's layout: the Lua tree with the host's protected layers over it (ui_host_bridge.odin).
 ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_layout_pass += 1
-	animating, shine_drawn, spin_drawn = false, false, false
+	ui_frame_requests_reset()
 	ui_win_w = w
 	ui_win_h = h
 	confirm_bar_sync_focus()

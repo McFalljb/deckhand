@@ -791,6 +791,7 @@ Set_Confirm_Policy.caller
 Set_Confirm_Policy.class
 Set_Confirm_Policy.mode
 Set_Dim_Panes.on
+Set_Prompt_Rail.on
 Set_Files_Filter.text
 Set_Files_Hide_Ignored.hide
 Set_Filter.pinned

@@ -50,61 +50,62 @@ reply commands[*].type
 > {"type":"list_commands"}
   [mod:x:all] {"ok":true}
   = commands[0] = {type = "get_state"}
-  = commands[100] = {type = "comment_delete"}
-  = commands[101] = {type = "comment_resolve"}
-  = commands[102] = {type = "comments_clear"}
-  = commands[103] = {type = "comments_send_now"}
-  = commands[104] = {type = "browser_open"}
-  = commands[105] = {type = "browser_navigate"}
-  = commands[106] = {type = "browser_back"}
-  = commands[107] = {type = "browser_forward"}
-  = commands[108] = {type = "browser_reload"}
-  = commands[109] = {type = "browser_stop"}
+  = commands[100] = {type = "comment_edit"}
+  = commands[101] = {type = "comment_delete"}
+  = commands[102] = {type = "comment_resolve"}
+  = commands[103] = {type = "comments_clear"}
+  = commands[104] = {type = "comments_send_now"}
+  = commands[105] = {type = "browser_open"}
+  = commands[106] = {type = "browser_navigate"}
+  = commands[107] = {type = "browser_back"}
+  = commands[108] = {type = "browser_forward"}
+  = commands[109] = {type = "browser_reload"}
   = commands[10] = {type = "close_session"}
-  = commands[110] = {type = "browser_tabs"}
-  = commands[111] = {type = "browser_read"}
-  = commands[112] = {type = "browser_screenshot"}
-  = commands[113] = {type = "browser_wait"}
-  = commands[114] = {type = "browser_console"}
-  = commands[115] = {type = "browser_network"}
-  = commands[116] = {type = "browser_comments"}
-  = commands[117] = {type = "browser_click"}
-  = commands[118] = {type = "browser_type"}
-  = commands[119] = {type = "browser_press"}
+  = commands[110] = {type = "browser_stop"}
+  = commands[111] = {type = "browser_tabs"}
+  = commands[112] = {type = "browser_read"}
+  = commands[113] = {type = "browser_screenshot"}
+  = commands[114] = {type = "browser_wait"}
+  = commands[115] = {type = "browser_console"}
+  = commands[116] = {type = "browser_network"}
+  = commands[117] = {type = "browser_comments"}
+  = commands[118] = {type = "browser_click"}
+  = commands[119] = {type = "browser_type"}
   = commands[11] = {type = "new_shell_tab"}
-  = commands[120] = {type = "browser_scroll"}
-  = commands[121] = {type = "browser_select"}
-  = commands[122] = {type = "browser_hover"}
-  = commands[123] = {type = "browser_upload"}
-  = commands[124] = {type = "new_claude_tab"}
-  = commands[125] = {type = "new_claude_session"}
-  = commands[126] = {type = "claude_resume"}
-  = commands[127] = {type = "claude_rename"}
-  = commands[128] = {type = "claude_prompt"}
-  = commands[129] = {type = "claude_wait_idle"}
+  = commands[120] = {type = "browser_press"}
+  = commands[121] = {type = "browser_scroll"}
+  = commands[122] = {type = "browser_select"}
+  = commands[123] = {type = "browser_hover"}
+  = commands[124] = {type = "browser_upload"}
+  = commands[125] = {type = "new_claude_tab"}
+  = commands[126] = {type = "new_claude_session"}
+  = commands[127] = {type = "claude_resume"}
+  = commands[128] = {type = "claude_rename"}
+  = commands[129] = {type = "claude_prompt"}
   = commands[12] = {type = "close_tab"}
-  = commands[130] = {type = "claude_restart"}
-  = commands[131] = {type = "memory_search"}
-  = commands[132] = {type = "memory_open"}
-  = commands[133] = {type = "memory_rebuild"}
-  = commands[134] = {type = "mod.command"}
-  = commands[135] = {type = "mod_register_action"}
-  = commands[136] = {type = "mod_report_error"}
-  = commands[137] = {type = "mod_ui_prompt"}
-  = commands[138] = {type = "mod_exec"}
-  = commands[139] = {type = "mod_exec_status"}
+  = commands[130] = {type = "claude_wait_idle"}
+  = commands[131] = {type = "claude_restart"}
+  = commands[132] = {type = "memory_search"}
+  = commands[133] = {type = "memory_open"}
+  = commands[134] = {type = "memory_rebuild"}
+  = commands[135] = {type = "mod.command"}
+  = commands[136] = {type = "mod_register_action"}
+  = commands[137] = {type = "mod_report_error"}
+  = commands[138] = {type = "mod_ui_prompt"}
+  = commands[139] = {type = "mod_exec"}
   = commands[13] = {type = "focus_tab"}
-  = commands[140] = {type = "mod_exec_cancel"}
-  = commands[141] = {type = "harness_overlay_set"}
-  = commands[142] = {type = "harness_overlay_remove"}
-  = commands[143] = {type = "mod_panel_set"}
-  = commands[144] = {type = "mod_panel_remove"}
-  = commands[145] = {type = "bar.set"}
-  = commands[146] = {type = "bar.remove"}
-  = commands[147] = {type = "mod_style_set"}
-  = commands[148] = {type = "mod_style_clear"}
-  = commands[149] = {type = "harness_capabilities"}
+  = commands[140] = {type = "mod_exec_status"}
+  = commands[141] = {type = "mod_exec_cancel"}
+  = commands[142] = {type = "harness_overlay_set"}
+  = commands[143] = {type = "harness_overlay_remove"}
+  = commands[144] = {type = "mod_panel_set"}
+  = commands[145] = {type = "mod_panel_remove"}
+  = commands[146] = {type = "bar.set"}
+  = commands[147] = {type = "bar.remove"}
+  = commands[148] = {type = "mod_style_set"}
+  = commands[149] = {type = "mod_style_clear"}
   = commands[14] = {type = "split_pane"}
+  = commands[150] = {type = "harness_capabilities"}
   = commands[15] = {type = "close_pane"}
   = commands[16] = {type = "focus_pane"}
   = commands[17] = {type = "move_tab"}
@@ -140,64 +141,64 @@ reply commands[*].type
   = commands[44] = {type = "set_appearance"}
   = commands[45] = {type = "set_reduce_motion"}
   = commands[46] = {type = "set_dim_panes"}
-  = commands[47] = {type = "set_text_size"}
-  = commands[48] = {type = "open_file"}
-  = commands[49] = {type = "keep_tab"}
+  = commands[47] = {type = "set_prompt_rail"}
+  = commands[48] = {type = "set_text_size"}
+  = commands[49] = {type = "open_file"}
   = commands[4] = {type = "select_project"}
-  = commands[50] = {type = "editor_state"}
-  = commands[51] = {type = "save_file"}
-  = commands[52] = {type = "goto"}
-  = commands[53] = {type = "reload_file"}
-  = commands[54] = {type = "keep_buffer"}
-  = commands[55] = {type = "diff_file"}
-  = commands[56] = {type = "set_wrap"}
-  = commands[57] = {type = "list_dir"}
-  = commands[58] = {type = "create_file"}
-  = commands[59] = {type = "create_dir"}
+  = commands[50] = {type = "keep_tab"}
+  = commands[51] = {type = "editor_state"}
+  = commands[52] = {type = "save_file"}
+  = commands[53] = {type = "goto"}
+  = commands[54] = {type = "reload_file"}
+  = commands[55] = {type = "keep_buffer"}
+  = commands[56] = {type = "diff_file"}
+  = commands[57] = {type = "set_wrap"}
+  = commands[58] = {type = "list_dir"}
+  = commands[59] = {type = "create_file"}
   = commands[5] = {type = "rename_project"}
-  = commands[60] = {type = "rename_path"}
-  = commands[61] = {type = "delete_path"}
-  = commands[62] = {type = "fs_copy"}
-  = commands[63] = {type = "find_files"}
-  = commands[64] = {type = "set_left_tab"}
-  = commands[65] = {type = "files_expand"}
-  = commands[66] = {type = "files_collapse_all"}
-  = commands[67] = {type = "files_reveal"}
-  = commands[68] = {type = "list_worktrees"}
-  = commands[69] = {type = "files_set_root"}
+  = commands[60] = {type = "create_dir"}
+  = commands[61] = {type = "rename_path"}
+  = commands[62] = {type = "delete_path"}
+  = commands[63] = {type = "fs_copy"}
+  = commands[64] = {type = "find_files"}
+  = commands[65] = {type = "set_left_tab"}
+  = commands[66] = {type = "files_expand"}
+  = commands[67] = {type = "files_collapse_all"}
+  = commands[68] = {type = "files_reveal"}
+  = commands[69] = {type = "list_worktrees"}
   = commands[6] = {type = "open_session"}
-  = commands[70] = {type = "worktree_session"}
-  = commands[71] = {type = "set_files_filter"}
-  = commands[72] = {type = "job_list"}
-  = commands[73] = {type = "job_runs"}
-  = commands[74] = {type = "job_run_now"}
-  = commands[75] = {type = "job_stop"}
-  = commands[76] = {type = "jobs_pause"}
-  = commands[77] = {type = "job_create"}
-  = commands[78] = {type = "job_mark_read"}
-  = commands[79] = {type = "job_delete"}
+  = commands[70] = {type = "files_set_root"}
+  = commands[71] = {type = "worktree_session"}
+  = commands[72] = {type = "set_files_filter"}
+  = commands[73] = {type = "job_list"}
+  = commands[74] = {type = "job_runs"}
+  = commands[75] = {type = "job_run_now"}
+  = commands[76] = {type = "job_stop"}
+  = commands[77] = {type = "jobs_pause"}
+  = commands[78] = {type = "job_create"}
+  = commands[79] = {type = "job_mark_read"}
   = commands[7] = {type = "new_chat"}
-  = commands[80] = {type = "job_open"}
-  = commands[81] = {type = "notifications_list"}
-  = commands[82] = {type = "notify_post"}
-  = commands[83] = {type = "changes_open"}
-  = commands[84] = {type = "changes_list"}
-  = commands[85] = {type = "markdown_open"}
-  = commands[86] = {type = "show_file"}
-  = commands[87] = {type = "markdown_view"}
-  = commands[88] = {type = "markdown_scroll"}
-  = commands[89] = {type = "markdown_link"}
+  = commands[80] = {type = "job_delete"}
+  = commands[81] = {type = "job_open"}
+  = commands[82] = {type = "notifications_list"}
+  = commands[83] = {type = "notify_post"}
+  = commands[84] = {type = "changes_open"}
+  = commands[85] = {type = "changes_list"}
+  = commands[86] = {type = "markdown_open"}
+  = commands[87] = {type = "show_file"}
+  = commands[88] = {type = "markdown_view"}
+  = commands[89] = {type = "markdown_scroll"}
   = commands[8] = {type = "focus_session"}
-  = commands[90] = {type = "new_app_tab"}
-  = commands[91] = {type = "app_restart"}
-  = commands[92] = {type = "app_close"}
-  = commands[93] = {type = "app_declared"}
-  = commands[94] = {type = "app_input"}
-  = commands[95] = {type = "app_events"}
-  = commands[96] = {type = "app_call"}
-  = commands[97] = {type = "app_screenshot"}
-  = commands[98] = {type = "app_inspect"}
-  = commands[99] = {type = "comment_edit"}
+  = commands[90] = {type = "markdown_link"}
+  = commands[91] = {type = "new_app_tab"}
+  = commands[92] = {type = "app_restart"}
+  = commands[93] = {type = "app_close"}
+  = commands[94] = {type = "app_declared"}
+  = commands[95] = {type = "app_input"}
+  = commands[96] = {type = "app_events"}
+  = commands[97] = {type = "app_call"}
+  = commands[98] = {type = "app_screenshot"}
+  = commands[99] = {type = "app_inspect"}
   = commands[9] = {type = "next_needing_you"}
 reply
 > {"type":"describe","command":"set_web_access"}

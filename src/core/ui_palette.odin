@@ -175,6 +175,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "update_checks", "", Set_Update_Check{on = s.live.update.checks_off})
 	row(b, "reduce_motion", "", Set_Reduce_Motion{on = !st.reduce_motion})
 	row(b, "dim_panes", "", Set_Dim_Panes{on = st.dim_panes_off})
+	row(b, "prompt_rail", "", Set_Prompt_Rail{on = st.prompt_rail_off})
 	row(b, "chats_dir", "", Set_Focus{"settings:chats_dir"})
 	row(b, "home_dir", "", Set_Focus{"settings:main_folder"})
 	row(b, "claude_account_add", "", Set_Focus{"settings:claude_accounts"})

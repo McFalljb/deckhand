@@ -468,6 +468,7 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `set_appearance` | `mode` (`system`\|`light`\|`dark`) | light or dark variant of the look; `system` follows the OS. Terminals get the new default colours and, if they enabled mode 2031, the report `CSI ? 997 ; 1\|2 n` |
 | `set_reduce_motion` | `on` | no hover/selection fades, no status flashes, and the working mark does not turn |
 | `set_dim_panes` | `on` | split panes: the panes without the keyboard dim slightly (default on; settings' `dim_panes`) |
+| `set_prompt_rail` | `on` | agent tabs: the prompt rail, a dot per prompt at the terminal's right edge, and ⇧⌘↑/↓ stepping between those prompts (default on; settings' `prompt_rail`). Off, only the window's drawing and keys change: the core keeps marking prompts (a tab's `prompt_marks`) |
 | `set_text_size` | `size` (`small`\|`medium`\|`default`\|`large`) | the chrome's text, body/secondary pt: 12/11, 13/11, 14/12, 15/13; terminals and the editor keep theirs |
 
 Editor tabs and files (`src/editor_commands.odin`). Paths may be absolute, `~/…`, or relative:
@@ -1156,7 +1157,7 @@ is an ordinary shell.
  "settings": {"confirm": {"script": {"tab_close": "ask", "session_restart": "ask", "settings_write": "ask", "app_quit": "ask", "delete": "ask", "fs_write": "ask", "open_link": "ask", "panel_action": "ask"},
                           "control": {…}, "panel": {…}},
               "confirm_close": {"pi": "auto", "shell": "auto"},
-              "theme": "graphite", "reduce_motion": false, "dim_panes": true, "appearance": "system", "light": false, "text_size": "default",
+              "theme": "graphite", "reduce_motion": false, "dim_panes": true, "prompt_rail": true, "appearance": "system", "light": false, "text_size": "default",
               "agent_name": "", "agent_model": "", "notify": true, "tidy_projects": true, "keep_sessions": true, "separate_core": true, "remote_machines": true, "machines_reachable": false,
               "bell": {"finished": true, "waiting": true, "errors": true, "jobs": true, "os": true,
                        "macos": {"finished": "never", "waiting": "background", "errors": "background", "jobs": "background"},
@@ -1258,7 +1259,10 @@ the agent's own tab (where that tab is now): `show_file` right after it, `browse
 not in the session (Atlas naming another session, a control script) and the user's own opens
 get the focused pane. `app_restart` keeps an app tab where it is. A session with a zoomed pane
 (`zoom_pane`) carries `zoomed_pane` (its id; left out otherwise): its other panes are not
-`on_screen`. `settings.dim_panes` (`set_dim_panes`) only changes how the window draws them.
+`on_screen`. `settings.dim_panes` (`set_dim_panes`) only changes how the window draws them. An
+agent tab (pi or a Claude tab) has `prompt_marks`: the prompts the core marked in its terminal for
+the prompt rail (`term.prompts`, §5.5 terminal streams); `settings.prompt_rail` (`set_prompt_rail`)
+says whether the window shows them.
 
 `notifications` counts the bell's entries (`count`, `unread`) and the OS notifications they
 raised (`os_notified`); the entries are in `notifications_list`. A pi tab's snapshot has zeros.
@@ -2023,6 +2027,7 @@ the size. A tab hidden for 2 s detaches.
 | window | `term.detach` `channel` | the stream ends |
 | window | `term.resize` `tab_id`, `cols`, `rows`, `cell_w`, `cell_h` | what the tab's pane fits; the core resizes the terminal and the PTY (it alone decides) |
 | core | `term.scroll` `channel` | the core typed or pasted into it: the copy scrolls to the bottom |
+| core | `term.prompts` `channel`, `offset`, `marks` | an agent tab's prompt marks (`src/core/prompt_marks.odin`), sent when they change and after each `SNAPSHOT`: `[{"from_bottom","at","text"}]`, oldest first; `from_bottom` is the mark's row counted up from the last row of the screen (history and active area) once the copy has parsed exactly `offset` bytes, `-1` gone (trimmed out of the scrollback); `at` Unix ms; `text` the prompt's first line as `prompt.submitted`'s `title` gives it (redacted, at most 80 bytes). A mark not placed yet (its echo still looked for) is not listed; after a clear (`ESC[2J`, `ESC[3J`, `ESC c`) only the gone ones are, until the core places the others again on the redrawn rows. The core sends it in order with the stream's frames: after the `DATA` up to `offset` (a waiting `DATA` frame is cut there) and any `RESIZE` at `offset`; a newer list replaces one not sent yet. The window applies it only when its copy is at exactly `offset` (else drops it, as it treats a `RESIZE`) and tracks the rows itself from then on. Only to the window's own link (no hub, no browser); a window that does not know it logs it as unreadable and goes on |
 | core | `[ch] SNAPSHOT` | meta JSON + GHOSTSNP at the attach offset, screen first (the window draws at the codec's READY, history pages follow newest first); trimmed, oldest scrollback first, to fit one frame (then without Kitty images, then the screen alone); one that cannot be made yet is tried again after a back-off (50 ms, doubling to 2 s). Exempt from credit. A RESIZE the link refuses is replaced by a snapshot |
 | core | `[ch] DATA` | the bytes from the offset on, at most 64 KiB a frame, sent at the end of every core tick |
 | core | `[ch] RESIZE` | `{"offset","cols","rows","xpixel","ypixel"}`: applied after exactly the bytes before `offset` |
@@ -2034,7 +2039,12 @@ the size. A tab hidden for 2 s detaches.
 `copy_selection` copies the window's copy's selection (no window: `nothing selected`). A terminal
 tab's record carries `has_term` (the core has its terminal: the window may attach) and
 `output_recent` (it printed in the last 1.5 s: the tab strip's running placeholder), so the window
-never reads a core terminal.
+never reads a core terminal. An agent tab's record (pi or a Claude tab) also carries
+`prompt_marks`, how many prompts the core marked in it (the prompt rail's dots, gone ones
+included): one per `prompt.submitted` with a title that is not a slash command, from Claude Code,
+Codex and Copilot's hooks and pi's bridge, sent while the terminal is on its primary screen (Codex
+and Copilot run on the alternate screen by default: none then; Antigravity reports no prompt:
+none); `get_state` shows it on the tab too.
 
 **Limits.** The core decodes a window message within 8× its length (at least 64 KiB, at most
 16 MiB; state messages get 64×, up to 512 MiB), and runs at most 512 of the window's commands

@@ -104,7 +104,7 @@ assert_drawn Keyboard & Menus
 clicknode nav/header/search
 type reminder
 eventually
-assert_drawn 1 of 75 settings
+assert_drawn 1 of 76 settings
 assert_node setting:pi_ext_notes/head/title/label Session-note reminder
 assert_state settings.pi_extensions.notes false
 clicknode setting:pi_ext_notes/control:pi_ext_notes
@@ -123,7 +123,7 @@ assert_drawn Session-note reminder
 clicknode nav/header/search
 type reminder
 eventually
-assert_drawn 1 of 75 settings
+assert_drawn 1 of 76 settings
 # the Esc button: the search first (Settings stays, on its section)
 clicknode header/back
 eventually

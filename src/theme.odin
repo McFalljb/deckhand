@@ -92,6 +92,25 @@ SHEET_TOP :: 72
 SHEET_ROW_H :: 26
 KEYCAP_PAD :: 6 // shortcut keycaps
 DISABLED_ALPHA :: 0.45 // a button whose action does not apply now
+// The prompt rail (prompt_rail.odin): RAIL_DOT dots RAIL_GAP apart (closer when many), centred on
+// a line in the middle of the pad right of the terminal's cell grid, kept RAIL_MARGIN from its top
+// and bottom. The pointer takes RAIL_HIT across the line (inside the pad); a move within RAIL_NEAR
+// of the edge (or a scroll) wakes it
+// from RAIL_REST_ALPHA to full and goes back RAIL_AWAKE_FOR after. The current prompt's dot is
+// RAIL_DOT_CURRENT in the accent; a hovered one RAIL_DOT_HOVER, its card at most RAIL_CARD_W. A
+// jump washes its line in the accent at RAIL_FLASH_ALPHA, easing out over DUR_FLASH.
+RAIL_DOT :: 4
+RAIL_DOT_CURRENT :: 6
+RAIL_DOT_HOVER :: 8
+RAIL_GAP :: 10
+RAIL_MARGIN :: SP_6
+RAIL_HIT :: 12
+RAIL_NEAR :: 56
+RAIL_CARD_W :: 360
+RAIL_AWAKE_FOR :: 1500 * time.Millisecond
+RAIL_REST_ALPHA :: 0.3
+RAIL_CURRENT_ALPHA :: 0.75
+RAIL_FLASH_ALPHA :: 0.16
 // Tooltips: after the pointer rests on a control; label and shortcut.
 TIP_DELAY :: 500 * time.Millisecond
 TIP_H :: 24

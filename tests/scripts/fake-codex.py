@@ -26,6 +26,8 @@ Deckhand starts it in a Codex tab's PTY as
   an environment of PATH and HOME plus only the variables env_vars names), runs initialize,
   tools/list and tools/call `state`, then the same call from a server given a wrong token; prints
   `FAKE MCP OK …` or `FAKE MCP BAD: <why>`.
+- `!alt` / `!inline` (not prompts): the TUI goes full screen (the alternate screen, as Codex runs
+  by default) or back inline (as with --no-alt-screen); prints `FULL SCREEN ON` / `INLINE AGAIN`.
 - `!perm`: OSC blocked kind=permission, PermissionRequest hooks, then waits for a line (y) before
   the turn goes on. `!ask`: the Stop's last message ends with a question. `!exit N`: exits N.
   `!quit`: exits 0.
@@ -441,6 +443,10 @@ def main():
             continue
         if line == "!quit":
             break
+        if line in ("!alt", "!inline"):  # full screen as Codex runs by default (tui.alternate_screen auto), or inline
+            sys.stdout.write(ESC + ("[?1049h" if line == "!alt" else "[?1049l"))
+            out("FULL SCREEN ON" if line == "!alt" else "INLINE AGAIN")
+            continue
         fake.turn(line)
     osc("clear")
     sys.stdout.write(ESC + "[?2004l")

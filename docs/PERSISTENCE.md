@@ -186,7 +186,8 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   `settings.separate_core` (only when it differs from the default, on: read by the window at
   launch, to run the core in its own process or not), `settings.remote_machines` and
   `settings.machines_reachable` (Machines over SSH, Allow other machines to connect: only when
-  they differ from the defaults, on and off), `settings.dim_panes: false` (when off), and
+  they differ from the defaults, on and off), `settings.dim_panes: false` (when off),
+  `settings.prompt_rail: false` (when off), and
   `settings.bell` (the gear's *Notify me about* grid, `set_notifications`; only once something
   differs from the defaults): `finished`, `waiting`, `errors`, `jobs` (`false`: the bell does not
   collect it), `macos` and `sound` (`{"<group>": …}`, only groups not at their default), `dock:
@@ -340,7 +341,7 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
 
 When the core starts, after the store scan and before `deckhand DIR`, the file is replayed as
 ordinary commands with caller `internal` (so they appear in the command log): `set_theme`,
-`set_reduce_motion`, `set_dim_panes`, `set_appearance`, `set_text_size`, `set_terminal_text_size`,
+`set_reduce_motion`, `set_dim_panes`, `set_prompt_rail`, `set_appearance`, `set_text_size`, `set_terminal_text_size`,
 `set_notifications`, `set_confirm_policy`, `set_close_confirm`, `add_project` (projects the scan did not find),
 `rename_project`, `restore_session` (internal only: an open session with its tabs `not_started`;
 with `"home": true` the Home session), `set_panel`, `set_panel_collapsed`, `set_left_tab`,

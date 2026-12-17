@@ -1470,3 +1470,43 @@ mod_open_reads_the_approved_version :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.page_detail.page, "")
 	mh_check(t, "end")
 }
+
+// mod_list says which version is approved (approved_hash) beside the one it shows (hash: a waiting
+// version's while one waits) and whether Revert has an earlier version (has_previous): a held mod
+// with a version waiting re-enables its approved version from approved_hash, and the waiting one
+// still waits (the Mods page's Enable; mods_page_test sweeps what each control sends).
+@(test)
+mod_list_says_which_version_is_approved :: proc(t: ^testing.T) {
+	_, alloc := mh_fx_init(t, "mod-approved-hash")
+	context.allocator = alloc
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	lua := "deck.log('card')\n"
+	state.settings.dial_mods = .Balanced
+	testing.expect(t, run_command(Mod_Propose{id = "card", manifest_toml = mh_toml("card", created_by = "agent"), init_lua = lua}, ctl).ok)
+	r := mod_host.mods["card"]
+	field :: proc(list, key: string) -> string {
+		i := strings.index(list, fmt.tprintf(`"%s":`, key))
+		if i < 0 do return "<none>"
+		rest := list[i + len(key) + 3:]
+		if strings.has_prefix(rest, `"`) do return rest[1:1 + strings.index_byte(rest[1:], '"')]
+		end := strings.index_any(rest, ",}")
+		return rest[:end]
+	}
+	list := run_command(Mod_List{}, ui).data
+	testing.expect_value(t, field(list, "approved_hash"), r.approved.hash)
+	testing.expect_value(t, field(list, "hash"), r.approved.hash)
+	testing.expect_value(t, field(list, "has_previous"), r.has_prev_backup ? "true" : "false")
+	v2 := mh_toml("card", created_by = "agent", caps = `"display", "exec"`, ver = "2.0")
+	testing.expect(t, run_command(Mod_Propose{id = "card", manifest_toml = v2, init_lua = lua}, ctl).ok)
+	testing.expect(t, run_command(Mod_Disable{id = "card"}, ui).ok)
+	if !testing.expect(t, r.has_candidate && r.hold == .Disabled, "held, with a version waiting") do return
+	v1, waiting := strings.clone(r.approved.hash, context.temp_allocator), strings.clone(r.candidate.hash, context.temp_allocator)
+	list = run_command(Mod_List{}, ui).data
+	testing.expect_value(t, field(list, "status"), "disabled")
+	testing.expect_value(t, field(list, "hash"), waiting)
+	testing.expect_value(t, field(list, "approved_hash"), v1)
+	testing.expect(t, run_command(Mod_Approve{id = "card", hash = field(list, "approved_hash")}, ui).ok, "Enable")
+	testing.expect(t, r.hold == .None && r.approved.hash == v1 && r.has_candidate && r.candidate.hash == waiting, "Enable ran the approved version; the waiting one still waits")
+	mh_check(t, "after_enable")
+}

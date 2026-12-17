@@ -378,7 +378,9 @@ Atlas_Wire_Mod :: struct {
 	metric:            string                  `json:"metric"`,
 	status:            string                  `json:"status"`,
 	hold:              string                  `json:"hold"`,
-	hash:              string                  `json:"hash"`,
+	hash:              string                  `json:"hash"`,              // the shown version's: a waiting one's while one waits
+	approved_hash:     string                  `json:"approved_hash"`,     // the approved version's ("" none): what Enable sends
+	has_previous:      bool                    `json:"has_previous"`,      // mod_revert has an earlier version
 	caps:              []string                `json:"caps"`,              // approved capabilities
 	pending_caps:      []string                `json:"pending_caps"`,      // the candidate's capabilities
 	errors:            int                     `json:"errors"`,

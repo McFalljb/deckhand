@@ -2581,6 +2581,12 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		json_quote(&b, enum_wire_name(r.hold))
 		strings.write_string(&b, `,"hash":`)
 		json_quote(&b, cur_hash)
+		// the approved version's own (hash is a waiting version's while one waits): what Enable
+		// sends, so re-enabling a held mod never approves what waits (apply_mod_approve)
+		strings.write_string(&b, `,"approved_hash":`)
+		json_quote(&b, r.has_approved ? r.approved.hash : "")
+		// mod_revert has an earlier version to go back to (else it only turns the mod off)
+		fmt.sbprintf(&b, `,"has_previous":%v`, r.has_prev_backup)
 		strings.write_string(&b, `,"caps":`)
 		strings.write_string(&b, mod_caps_json(approved_caps, context.temp_allocator))
 		strings.write_string(&b, `,"pending_caps":`)

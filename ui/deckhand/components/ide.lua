@@ -576,7 +576,7 @@ return ui.component{
 			#rows > 0 and ui.scroll{key = "files", h = #rows > 1 and 92 or 44, pad = {0, 12}, gap = 4, table.unpack(rows)} or
 			ui.column{key = "empty", grow = 1, align = "center", justify = "center", gap = 12,
 				ui.icon{key = "file", name = "file_code", fg = "text_secondary"},
-				ui.text{key = "label", "No open files", tone = "secondary"}},
+				ui.text{key = "label", "No file open", tone = "secondary"}},
 			p.show_changes and ui.use("deckhand.changes", {key = "changes"}) or false,
 			cur and editor(cur, st, p) or false,
 		}

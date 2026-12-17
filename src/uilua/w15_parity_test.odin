@@ -1740,6 +1740,11 @@ review_settings_and_explorer :: proc(t: ^testing.T) {
 		w15_set(&h, "files", `{"left_tab":"files","root":"@abc","entries":[]}`)
 		w15_set(&h, "status", `{"current_session":5,"left_tab":"files"}`)
 		testing.expect(t, !strings.contains(w15_texts(tr, w15_path(tr, "editor_empty")), "Choose a file"), "empty project does not suggest an Explorer entry")
+		// The Mac, desktop web and the phone name an empty editor the same way.
+		for p in ([]u8{D, PROFILE_COMPACT}) {
+			tree := &h.profiles[p].tree
+			testing.expectf(t, strings.contains(w15_texts(tree, w15_path(tree, "deckhand.ide")), "No file open"), "%s %d: No file open", platform, p)
+		}
 		w15_fire(t, &h, D, "change", `{"value":"absent"}`, "explorer", "filter")
 		e := w15_fire(t, &h, D, "press", "", "project_scroll", "clear")
 		testing.expect(t, w15_effect(e, `"action":"set_files_filter","args":{"text":""}`) && !w15_has(&h, D, "project_scroll", "clear"), "clear the file-name filter")

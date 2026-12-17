@@ -590,6 +590,7 @@ local function body(p, st, compact)
 		local sidebar = ui.column{key = "jobs", w = p.narrow and 272 or 324, gap = 10, pad = {12, 10}, bg = "bg_sidebar", role = "region", label = "Jobs",
 			ui.row{key = "address", min_h = 40, gap = 6, align = "center", wrap = true, pad = p.clearance and {0, 0, 0, 32} or nil,
 				k.button{key = "back", label = "←", intent = "quiet", pad = 4, fg = "text_secondary", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
+				ui.icon{key = "glyph", name = "clock", fg = "warm"}, -- the Jobs area's colour (POLISH-V2.md Colour)
 				ui.text{key = "title", "All jobs", role = "heading", size = "title", weight = "medium"},
 				ui.text{key = "total", tostring(total), fg = "text_secondary", tabular = true},
 				ui.spacer{key = "space", grow = 1}, sheet, view},
@@ -610,6 +611,7 @@ local function body(p, st, compact)
 			k.button{key = "back", label = "← Back", intent = "quiet", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}}},
 		k.toolbar{key = "head", label = "Jobs", min_h = 40, gap = 4,
 			ui.row{key = "hero", w = "100%", gap = 8, align = "center",
+				ui.icon{key = "glyph", name = "clock", fg = "warm"},
 				ui.text{key = "title", scope == "all" and "All jobs" or title, role = "heading", size = "heading", weight = "semibold", w = "grow", wrap = true}, sheet, view}, metrics},
 		ui.scroll{key = "filters", axis = "x", min_h = 32, ui.tabs{key = "scope", label = "Scope", table.unpack(filters)}},
 		k.toolbar{key = "search_bar", label = "Filter and manage jobs", search, kill_switch(p)}, empty, items)

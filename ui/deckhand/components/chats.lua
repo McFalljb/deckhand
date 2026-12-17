@@ -11,6 +11,16 @@ local function priority(x)
 end
 local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 
+-- Harness brand colours (POLISH-V2.md Colour): the chosen harness's segment, name and glyph, in
+-- its colour (pi's and Claude's logos always keep their own).
+local BRAND = {pi = "running", claude = "warm", codex = "green", agy = "question", copilot = "purple"}
+local function branded(segments, value)
+	for _, b in ipairs(segments) do
+		if BRAND[value] and type(b) == "table" and b.key == "harness:" .. value then b.fg = BRAND[value] end
+	end
+	return segments
+end
+
 -- Only the local Chats folder supplies a launch target. No project selection,
 -- worktree, template or per-session flags carry over from Start work.
 local function launch(p, st, compact)
@@ -42,13 +52,14 @@ local function launch(p, st, compact)
 		ui.scroll{key = "choices", max_h = 380, gap = 16, pad = {4, 0, 16, 0},
 			p.available and ui.column{key = "folder", w = "grow", gap = 2,
 				ui.row{key = "copy", gap = 8, align = "center", wrap = true,
+					ui.icon{key = "glyph", name = "chat", fg = "purple"}, -- the Chats area's colour (POLISH-V2.md Colour)
 					ui.text{key = "label", "Chats", size = "title", weight = "medium", role = "heading"},
 					ui.text{key = "host", p.host, fg = "text_secondary", w = "grow", wrap = true}},
 				ui.text{key = "value", p.path, fg = "text_secondary", elide = "middle", clip = not compact, wrap = compact, w = "grow"}}
 				or k.feedback{key = "unavailable", kind = "unavailable", label = "Chats folder unavailable", detail = "Check the Chats folder in Settings on " .. p.host .. "."},
 			k.group{key = "form",
-				#choices > 0 and k.setting{key = "agent", label = "Harness", control = k.segmented{key = "harnesses", label = "Harness", value = id, wrap = true, options = choices,
-					action = function(v) return ui.intent("harness", {id = v}) end}} or false,
+				#choices > 0 and k.setting{key = "agent", label = "Harness", control = branded(k.segmented{key = "harnesses", label = "Harness", value = id, wrap = true, options = choices,
+					action = function(v) return ui.intent("harness", {id = v}) end}, id)} or false,
 				#accounts > 0 and k.setting{key = "account", label = "Account", control = k.select{key = "accounts", label = "Account", value = shown, options = accounts,
 					open = st.open == "account", toggle = ui.intent("open", {id = "account"}), menu_w = 260, min_w = compact and 140 or 220, max_w = 280,
 					action = function(i) return ui.intent("account", {name = h.accounts[i]}) end}} or false},
@@ -146,11 +157,13 @@ local function view(p, st, ctx)
 				sid and sid ~= "" and k.menu_item{key = "hide", label = x.hidden and "Show" or "Hide", on_press = ui.intent("menu", {act = deck.act("set_hidden", {pi_session_id = sid, hidden = not x.hidden})})} or false,
 				open and k.menu_item{key = "close", label = "Close chat", on_press = ui.intent("menu", {act = deck.act("close_session", {session = x.id})})} or false}
 		end
-		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", gap = 4, align = "center",
-			k.list_row{key = (open and "open:" or "resume:") .. x.id, label = title, icon = open and "chat" or "clock",
-				secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
-				status = open and status and k.status{key = "status", state = status} or nil,
-				on_context = more, disabled = x.gone, on_press = not x.gone and run(act) or nil},
+		local item = k.list_row{key = (open and "open:" or "resume:") .. x.id, label = title, icon = open and "chat" or "clock",
+			secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
+			status = open and status and k.status{key = "status", state = status} or nil,
+			on_context = more, disabled = x.gone, on_press = not x.gone and run(act) or nil}
+		-- an open chat's glyph in the Chats violet; the title keeps the text colour
+		if open then item.fg, item[1][1].fg = "purple", "text" end
+		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", gap = 4, align = "center", item,
 			k.icon_button{key = "more:" .. x.id, label = "More actions for " .. title, icon = "more", on_press = more}}
 	end
 	local filtered = query ~= "" or st.filter

@@ -1807,17 +1807,28 @@ ui_get_name :: proc(L: ^State, t: c.int, name: cstring, names: []string, w: ^UI_
 	return u8(i)
 }
 
+// A token prop: a theme token's name, or for a colour (tint) "<name>/<NN>", the token at NN
+// percent (1..99) of its alpha (uiir.token_tint_split).
 @(private = "file")
-ui_token :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32) -> uiir.Token {
+ui_token :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32, tint: ^u8 = nil) -> uiir.Token {
 	s, ok := ui_get_str(L, t, name)
 	if !ok do return 0
+	tok, pct, tok_ok := uiir.token_tint_split(s)
+	if !tok_ok || (pct != 0 && tint == nil) {
+		if tint == nil do ui_walk_fail(w, line, "%s = %q is not a theme token", name, s)
+		else do ui_walk_fail(w, line, "%s = %q is not a theme token or <token>/<1-99>", name, s)
+		return 0
+	}
 	lo, hi := 0, len(w.tokens)
 	for lo < hi {
 		mid := (lo + hi) / 2
-		if w.tokens[mid][0] < s do lo = mid + 1
+		if w.tokens[mid][0] < tok do lo = mid + 1
 		else do hi = mid
 	}
-	if lo < len(w.tokens) && w.tokens[lo][0] == s do return uiir.Token(lo + 1)
+	if lo < len(w.tokens) && w.tokens[lo][0] == tok {
+		if tint != nil do tint^ = pct
+		return uiir.Token(lo + 1)
+	}
 	ui_walk_fail(w, line, "%s = %q is not a theme token", name, s)
 	return 0
 }
@@ -2023,9 +2034,9 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	n.layout.justify = ui_get_name(L, idx, "justify", UI_ALIGN_NAMES[:], w, line)
 
 	// style
-	n.style.bg = ui_token(L, idx, "bg", w, line)
-	n.style.fg = ui_token(L, idx, "fg", w, line)
-	n.style.border = ui_token(L, idx, "border", w, line)
+	n.style.bg = ui_token(L, idx, "bg", w, line, &n.style.bg_alpha)
+	n.style.fg = ui_token(L, idx, "fg", w, line, &n.style.fg_alpha)
+	n.style.border = ui_token(L, idx, "border", w, line, &n.style.border_alpha)
 	n.style.radius = ui_token(L, idx, "radius", w, line)
 	n.style.weight = ui_get_name(L, idx, "weight", UI_WEIGHT_NAMES[:], w, line)
 	n.style.tone = ui_get_name(L, idx, "tone", UI_TONE_NAMES[:], w, line)

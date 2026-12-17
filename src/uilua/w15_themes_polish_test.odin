@@ -7,7 +7,8 @@ import "core:testing"
 import lua "../lua_sandbox"
 
 // In the alternate Looks the status colours and muted ink label small text, not just
-// glyphs. Require 4.5:1 even in dark mode and for the subtitle of the selected session.
+// glyphs. Require 4.5:1 even in dark mode and for the subtitle of the selected session, and for
+// selected text on the translucent sel over every surface a selection sits on.
 @(test)
 w15_alternate_look_small_text_contrast :: proc(t: ^testing.T) {
 	vm, err := lua.ui_vm_create({})
@@ -49,6 +50,19 @@ w15_alternate_look_small_text_contrast :: proc(t: ^testing.T) {
 						}
 						ratio := contrast_ratio(fg, bg)
 						testing.expectf(t, ratio >= (outline ? 3 : 4.5), "%s %s: %s on %s + %s %.2f:1", look, mode, ink, surface, wash, ratio)
+					}
+				}
+			}
+			// sel is translucent (an accent tint): a selected row sits on whichever surface holds it,
+			// a menu's (bg_overlay) included, under hover and press. Its text stays 4.5:1 there.
+			for surface in ([]string{"bg_app", "bg_sidebar", "bg_panel", "bg_elevated", "bg_overlay"}) {
+				for wash in ([]string{"", "hover", "pressed"}) {
+					layer: Rgba
+					if wash != "" do layer = get(tokens, wash)
+					base := over(over(get(tokens, surface), get(tokens, "sel")), layer)
+					for ink in ([]string{"text", "text_secondary", "text_muted", "accent"}) {
+						ratio := contrast_ratio(get(tokens, ink), base)
+						testing.expectf(t, ratio >= 4.5, "%s %s: %s on sel over %s + %s %.2f:1", look, mode, ink, surface, wash, ratio)
 					}
 				}
 			}

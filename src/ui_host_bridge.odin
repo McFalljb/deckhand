@@ -3274,11 +3274,11 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	if ed := ui_bridge_modal_editor(b, e); ed != nil && ui_bridge_editor_event(b, ed, e) do return true
 	#partial switch e.type {
 	case .MOUSE_MOVE:
-		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y)
+		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y, mods = e.modifiers)
 	case .MOUSE_DOWN:
 		return ui_bridge_pointer(b, .Down, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : e.mouse_button == .LEFT ? 0 : 2)
 	case .MOUSE_UP:
-		return ui_bridge_pointer(b, .Up, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : 0, mods = e.modifiers)
+		return ui_bridge_pointer(b, .Up, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : e.mouse_button == .LEFT ? 0 : 2, mods = e.modifiers)
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:

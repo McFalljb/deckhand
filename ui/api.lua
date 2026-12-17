@@ -23,6 +23,7 @@
 ---@alias UiActionKind "core"|"native"|"intent"|"mod"
 ---@alias UiProfile "desktop"|"compact"
 ---@alias UiToken string  -- a theme token name (api.tokens), e.g. "bg_panel", "radius.md"
+---@alias UiColor string  -- a colour token, or "<token>/<NN>": it at NN% (1-99) of its alpha, e.g. "accent/12"
 
 ---An event's action: deck.act(id, args) (a core command), ui.intent(name, args) (the component's
 ---own intent) or {action = id, args = {...}, kind = "native"|"mod"}.
@@ -52,9 +53,9 @@
 ---@field gap? number
 ---@field align? UiAlign
 ---@field justify? UiAlign
----@field bg? UiToken
----@field fg? UiToken
----@field border? UiToken
+---@field bg? UiColor
+---@field fg? UiColor
+---@field border? UiColor
 ---@field radius? UiToken
 ---@field weight? UiWeight
 ---@field size? UiTextSize      -- text size; unset: body, or caption for muted/secondary text

@@ -3743,15 +3743,23 @@ On desktop, **All jobs** keeps the Bridge on the left. The next column lists job
 and owner. Search by job, owner, host or folder, use **Running**, **Attention** or **Paused**,
 or choose **Filter by owner** beside the search box. **Attention** includes broken notes,
 failed runs and jobs waiting for you. Select a local job to see its name, status and schedule
-in plain words (*Daily at 09:00*), with **Run now** or **Stop run** and **Pause job** or **Resume
-job** beside it, then its **Overview**, **Runs** and **Note**. **Overview** shows the steps, then
-the schedule (with **Enabled**), the workspace and the run settings. **Runs** lists each run's
-time, result, duration, cost (when the run had one) and headline. A schedule the words
-can't describe exactly stays as written. The job's **⋯** menu has **Edit job…** (**View job…** on
-web), **Edit note** (**Open note** on web), **Reassign owner…** and **Delete job…**. On the Mac,
-**Edit job…** makes that same panel editable. **New job** uses the same space. **Save** and
-**Cancel** stay at the bottom. Editing loads the complete saved definition, never the shortened
-list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
+in plain words (*Daily at 09:00*), with **Run now** or **Stop run**, **Pause job** or **Resume
+job** and, on the Mac, **Edit** beside it, then its **Overview**, **Runs** and **Note**. **Overview**
+shows the steps, then the schedule (with **Enabled**), the workspace, the run settings and the
+latest run. **Runs** lists each run's time, result, duration, cost (when the run had one) and
+headline. A schedule the words can't describe exactly stays as written. The job's **⋯** menu has
+**Open in IDE** (the note in an editor tab; **Open note** on web, with **View job…**), **Reassign
+owner…** and **Delete job…**.
+
+On the Mac you edit a job right there: **Edit**, or **Edit note** on the **Note** tab, turns that
+same column into the job's form, the cursor in **Name**, with **Save** and **Cancel** at the top;
+**Edit as note** in it shows the whole note as text. After **Save** or **Cancel** the details come
+back. **New job** uses the same space. The form holds the window while it is open, as a sheet
+does: **⌘S** saves it and **Esc** cancels it, and a click anywhere outside it (another job, **Back**,
+the sidebar) closes a form you haven't changed, or asks before discarding your changes (**Keep
+editing** returns to the form; nothing else happens until you choose). While it has unsaved
+changes Deckhand refuses to quit and tells you to save or discard them first. Editing loads
+the complete saved definition, never the shortened list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
@@ -3776,14 +3784,14 @@ The group is only for showing: it never changes where or how a job runs (`folder
 
 **Running** describes the current run. **Paused** describes future starts; both can appear
 beside the name. In a project, click the name to reveal details, **Enabled**, **Edit job…**,
-**Edit note** (**Open note** on web), **Reassign owner…**, **Delete job…** and run history.
+**Open in IDE** (**Open note** on web), **Reassign owner…**, **Delete job…** and run history.
 **Delete job…** is disabled during a run (its tooltip says why). Stop the run before deleting this job.
 Use **Open last report** to read the report. **Clear filters** returns to all jobs.
 
 ### The job sheet
 
 On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
-choose **Edit job…** in its **⋯** menu in All jobs or in its project row. In a paired desktop browser, create a single-prompt
+choose **Edit** in its details in All jobs (the form opens in place) or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
 complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
@@ -3842,7 +3850,7 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
   were before steps, lists them in the order they run (script, prompt, handoff), may not be put
   in another order while no step is named (it would not run in it), and is saved as it is
   written until you add or name a step (then they are written in the list's order, the order
-  they then run in). Use **Edit note** for a note the form cannot represent: two `## Handoff` sections, or
+  they then run in). Use **Open in IDE** for a note the form cannot represent: two `## Handoff` sections, or
   both a `## Script` and a `## Check` (the form could not tell which one you mean), a
   `## Recent runs` between two steps, or more than 12 steps. A `summary:` of its own stays too;
   one that was the title follows the name. When a run or another editor changed the note while the sheet was open, Save is refused:

@@ -622,12 +622,14 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") != 0 && work_node(tr, "deckhand.work", "modes") == 0)
 	work_event(t, &h, "job:b", "name")
 	testing.expect(t, len(h.effects) == 0, "selecting a job stays on the page")
-	work_event(t, &h, "details", "more") // Edit job… is in the job's ⋯ menu
+	// Edit (the header) and the Note tab's Edit note edit in place; the ⋯ menu opens the note in the IDE.
 	work_expect(t, work_event(t, &h, "details", "edit_form"), `"action":"job_form_load","args":{"job":"b"}`)
+	work_event(t, &h, "details", "more")
+	work_expect(t, work_event(t, &h, "job_menu", "edit"), `"action":"job_open","args":{"job":"b","what":"note"}`)
 	work_event(t, &h, "detail", "Note")
-	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_open","args":{"job":"b","what":"note"}`)
+	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_form_load","args":{"job":"b"}`)
 	work_event(t, &h, J, "search", "change", `{"value":"harbor"}`)
-	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_open","args":{"job":"a","what":"note"}`)
+	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_form_load","args":{"job":"a"}`)
 	work_event(t, &h, J, "search", "change", `{"value":"no matching owner"}`)
 	testing.expect(t, work_node(tr, J, "edit_form") == 0 && work_node(tr, J, "run") == 0 && work_node(tr, J, "stop") == 0, "no actions for filtered-out jobs")
 	work_event(t, &h, J, "clear")

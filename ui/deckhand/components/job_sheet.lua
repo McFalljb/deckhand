@@ -181,7 +181,7 @@ local function steps(d, hints, inline)
 	return ui.column{key = "steps", gap = 8, w = "grow", table.unpack(rows)}
 end
 local function enabled(f)
-	return ui.toggle{key = "enabled", label = "Enabled", clip = true, w = 44, on = not f.disabled, on_toggle = ui.intent("enabled")}
+	return ui.toggle{key = "enabled", label = "Enabled", clip = true, w = 44, on = not f.disabled, on_toggle = ui.intent("enabled", {value = f.disabled == true})}
 end
 local function advanced(p, d)
 	local f, rows = d.form, {}
@@ -216,7 +216,7 @@ local function form_body(p, d, info, choices, inline)
 		if not owner and not d.changed_owner and (current.owner or "") ~= "" then owner = current.owner end
 	end
 	local advanced_open = inline and d.inline_advanced or not inline and d.advanced
-	return ui.column{key = "fields", w = "grow", max_w = 760, gap = 24,
+	return ui.column{key = "fields", w = "grow", max_w = not inline and 760 or nil, gap = 24,
 		k.field{key = "name", label = "Name", value = f.name, placeholder = "Give this job a name", on_change = ui.intent("field", {key = "name"})},
 		ui.column{key = "definition", w = "grow", gap = 8,
 			ui.text{key = "instructions", d.readonly and "Steps · prompt preview" or "Steps", size = "title", weight = "medium", pad = {0, 2}},
@@ -328,7 +328,7 @@ return ui.component{
 				elseif r.command == "job_form_validate" then validation = r end
 			end
 		end
-		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items,
+		return {workspaces = k.local_projects(v), owners = owners, web = web, items = items, narrow = (v.client.width_class or "wide") ~= "wide",
 			host = status.host_name or "Deckhand host", request = request, loaded = loaded, history = history, seq = last_seq,
 			models = ((v.settings or {}).choices or {}).models or {}, reply = reply, preview = preview, validation = validation}
 	end,
@@ -404,7 +404,7 @@ return ui.component{
 					k.button{key = "discard", label = "Discard", intent = "danger", on_press = ui.intent("leave", {action = d.confirm})}} or
 				k.toolbar{key = "actions", label = "Job form actions", w = "grow", pad = {10, 0}, gap = 6,
 					ui.text{key = "state", state, fg = "text_secondary"},
-					d.job and k.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", intent = "quiet", dense = true, on_press = ui.intent("leave", {action = "editor"})} or false,
+					d.job and not inline and k.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", intent = "quiet", dense = true, on_press = ui.intent("leave", {action = "editor"})} or false,
 					d.job and not p.web and k.button{key = "reload", label = "Reload", intent = "quiet", dense = true, on_press = ui.intent("leave", {action = "reload"})} or false,
 					ui.spacer{key = "space", grow = 1}, k.button{key = "cancel", label = "Cancel", on_press = close},
 					k.button{key = "create", label = d.job and "Save" or "Create", save_key = true, intent = "primary", disabled = not ready or d.saving ~= nil,
@@ -413,16 +413,21 @@ return ui.component{
 			current.running and k.status{key = "running", state = "working", label = "Running"} or false,
 			current.paused and k.status{key = "paused", state = "idle", icon = "pause", label = "Paused"} or false} or false
 		if inline then
-			footer.max_w, footer.w = 800, "grow"
-			return ui.column{key = "editor", ui.dialog{key = "form", label = title, replace_parent = true, modal = true, dismiss = false, bg = "bg_app",
-				desc = d.dirty and "Unsaved changes" or nil, on_toggle = close, w = "grow", h = "grow", align = "center", pad = {0, 16},
-				ui.column{key = "panel", max_w = 800, w = "grow", grow = 1, gap = 8, pad = {20, 0, 4, 0},
-					ui.row{key = "header", gap = 12, align = "center", min_h = 36, wrap = true, w = "grow",
+			-- In place of the job's details (jobs.lua; replace_parent): a modal drawn in the details
+			-- region's place, no scrim. A press outside it asks it to close (on_toggle: a clean form
+			-- closes, one with changes asks first), as Esc does; ⌘S saves it; quit waits for it. The
+			-- details page's centred column, at most 800 wide, Save and Cancel at the top.
+			footer.max_w, footer.w, footer.pad = 800, "grow", {0, 0}
+			body.max_w = 800
+			return ui.column{key = "editor", grow = 1,
+				ui.dialog{key = "form", label = title, desc = d.dirty and "Unsaved changes" or nil, replace_parent = true, modal = true, dismiss = false,
+					bg = "bg_app", on_toggle = close, w = "grow", h = "grow", align = "center", gap = 12, pad = p.narrow and {12, 16, 0, 16} or {20, 32, 0, 32},
+					ui.row{key = "header", gap = 12, align = "center", min_h = 36, wrap = true, w = "grow", max_w = 800,
 						ui.column{key = "title_box", gap = 2, grow = 1, min_w = 200,
 							ui.text{key = "title", current.name or title, role = "heading", size = "heading", weight = "semibold", wrap = true},
 							ui.text{key = "editing", d.job and "Editing the job note" or "A new job note", fg = "text_secondary"}},
 						status, tools},
-					ui.separator{key = "top"}, body, error_line, ui.separator{key = "bottom"}}, footer}}
+					footer, ui.separator{key = "top", max_w = 800}, error_line and ui.row{key = "error_row", w = "grow", max_w = 800, error_line} or false, body}}
 		end
 		return ui.column{key = "launcher", new,
 			k.dialog{key = "form", pad = {16, 20}, gap = 8, dismiss = false, label = title,

@@ -1261,6 +1261,63 @@ ui_tree_mod_dialog_never_blocks :: proc(t: ^testing.T) {
 	testing.expect(t, surface_counters.blocked_stops > 0, "sometimes: a point stopped at the blocking layer")
 }
 
+// A bundled modal page drawn in place of a region (no scrim) leaves the rest of the window looking
+// live; a press there once vanished and the window read as frozen (All jobs' editor). With an
+// enabled on_toggle the press reaches it; without one (or disabled) it is a sheet, its scrim showing
+// what blocks the press.
+@(test)
+ui_tree_inline_page_outside_press :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	mk :: proc(t: ^testing.T, flags: uiir.Node_Flags, toggle: bool) -> uiir.Tree {
+		b := uitt_builder()
+		press := uiir.builder_action(&b, "session.new")
+		close := uiir.builder_action(&b, "ui.intent", `{"name":"close"}`, 2)
+		page := uiir.Node{kind = .Dialog, flags = flags}
+		if toggle do page.events = uitt_ev(.Toggle, close)
+		uiir.builder_open(&b, {kind = .Row, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+		uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "beside", text = "Beside"})
+		uiir.builder_open(&b, {kind = .Column, sem = {role = 12}, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "region", label = "Details"})
+		uiir.builder_open(&b, {kind = .Slot}, {key = "slot"})
+		uiir.builder_open(&b, {kind = .Column}, {key = "page_root"})
+		uiir.builder_open(&b, page, {key = "page", label = "Page"})
+		uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "inside", text = "Inside"})
+		for _ in 0 ..< 5 do uiir.builder_close(&b)
+		return uitt_finish(t, &b)
+	}
+	for c in ([]struct {flags: uiir.Node_Flags, toggle: bool}{{{.Modal, .Replace_Parent, .No_Dismiss}, true}, {{.Modal, .Replace_Parent, .No_Dismiss}, false},
+		{{.Modal, .Replace_Parent, .No_Dismiss, .Disabled}, true}}) {
+		s: UI_Tree_State
+		ui_tree_state_init(&s)
+		defer ui_tree_state_destroy(&s)
+		evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+		s.on_event, s.user = uitt_on_event, &evs
+		tree := mk(t, c.flags, c.toggle)
+		defer uiir.tree_destroy(&tree)
+		uitt_frames(&s, &tree)
+		uitt_check(t, &s, "inline page")
+		page := uitt_id(&tree, "page")
+		scrims := 0
+		for e in surface_registry.layers do if e.scrim do scrims += 1
+		uitt_click(&s, uitt_id(&tree, "beside"))
+		toggled, pressed := 0, 0
+		for e in evs {
+			if e.node == page && e.event == .Toggle do toggled += 1
+			if e.node == uitt_id(&tree, "beside") && e.event == .Press do pressed += 1
+		}
+		switch {
+		case c.toggle && .Disabled not_in c.flags:
+			testing.expect(t, s.inline_modal == page && s.top_modal == page && scrims == 0, "drawn in place, no scrim")
+			testing.expect_value(t, toggled, 1)
+			testing.expect_value(t, pressed, 0)
+		case:
+			testing.expectf(t, s.inline_modal == 0 && s.top_modal == page && scrims == 1, "%v: no enabled on_toggle: a sheet with its scrim, never an in-place page", c.flags)
+			testing.expectf(t, toggled == 0 && pressed == 0, "%v: the press outside lands on the scrim: nothing behind it, no close", c.flags)
+		}
+	}
+}
+
 // A dialog of a provider that is not bundled inside a bundled modal one: not shown, nothing of it
 // hit or focusable (it would be under the modal's scrim).
 @(test)

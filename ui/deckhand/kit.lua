@@ -357,7 +357,9 @@ end
 
 -- A list beside the selected item's details, in one card (the harness and account pattern).
 function kit.master_detail(p)
-	return ui.row{key = p.key, w = "grow", gap = 0, align = "stretch", bg = "bg_panel", border = "border", radius = "radius.lg", clip = true,
+	-- No clip: the layout never narrows a clipping row's children, so details ran past the card on
+	-- narrow windows (Settings at 900x600).
+	return ui.row{key = p.key, w = "grow", gap = 0, align = "stretch", bg = "bg_panel", border = "border", radius = "radius.lg",
 		ui.column{key = "list", w = p.list_w or 264, gap = 0, role = "list", label = p.label, p.list},
 		ui.separator{key = "split"},
 		ui.column{key = "detail", w = "grow", gap = 0, p.detail}}

@@ -14,6 +14,8 @@ local k = ui.kit
 local SECTIONS = {questions = "Action items", todos = "Todos", crew = "Crew", shells = "Background shells",
 	panels = "Panels", usage = "Usage", context = "Context", notices = "Notifications"}
 local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo = "todos", shells = "shells", background = "shells"}
+-- Harness brand colours (POLISH-V2.md Colour). pi's and Claude's logos keep their own colours.
+local BRAND = {pi = "running", claude = "warm", codex = "green", agy = "question", copilot = "purple"}
 local TONE = {accent = "accent", muted = "muted", dim = "muted", warning = "waiting", success = "done", error = "error"}
 
 -- A section: a quiet label (it folds) and its rows. Space separates sections, not boxes or rules.
@@ -276,6 +278,7 @@ local function context_rows(p)
 	for _, a in ipairs(p.agents) do
 		local name = a.harness .. ((a.model or "") ~= "" and (" · " .. a.model) or "")
 		rows[#rows + 1] = k.toolbar{key = "agent:" .. a.tab, label = name,
+			BRAND[a.harness] and ui.icon{key = "harness", name = k.session_icon(a), fg = BRAND[a.harness]} or false,
 			ui.text{key = "name", name, wrap = true}, k.status{key = "state", state = activity(a)}}
 	end
 	if p.project ~= "" then
@@ -290,7 +293,7 @@ local function natives(p)
 		kids[#kids + 1] = ui.native{key = "confirm:" .. c.id, kind = "approval", ref = "confirmation:" .. c.id, label = c.summary}
 	end
 	if p.mode == "sessions" and p.session ~= 0 and p.waiting > 0 then
-		kids[#kids + 1] = k.button{key = "attention", label = "Needs you · " .. p.waiting, icon = k.status_icon("waiting"),
+		kids[#kids + 1] = k.button{key = "attention", label = "Needs you · " .. p.waiting, icon = k.status_icon("waiting"), fg = "waiting",
 			w = "grow", justify = "start", on_press = deck.act("next_needing_you"), ui.tooltip{key = "tip", "Next session that needs you"}}
 	end
 	return kids
@@ -334,7 +337,8 @@ local function header(p, compact)
 	local fill = p.mode == "atlas" and "atlas_bg" or (p.dock and "dock_bg" or nil)
 	local fg = p.mode == "atlas" and "atlas_accent" or (p.dock and "dock_accent" or nil)
 	return ui.column{key = "header", min_h = 44, pad = {8, 8, 8, 12}, gap = 2, bg = fill,
-		ui.row{key = "address", w = "grow", gap = 4, align = "center",
+		ui.row{key = "address", w = "grow", gap = 6, align = "center",
+			session and a and BRAND[a.harness] and ui.icon{key = "harness", name = k.session_icon(a), fg = BRAND[a.harness]} or false,
 			ui.text{key = "title", title, fg = fg, weight = "medium", grow = 1, elide = "end"},
 			not compact and not p.sheet and k.icon_button{key = "hide_inspector", label = "Hide Inspector", icon = "sidebar_right", dense = true, fg = "text_secondary", on_press = deck.act("set_layout", {right_open = false})} or false},
 		p.offline and k.status{key = "offline", state = "offline", label = "Offline · " .. p.offline} or session and ui.row{key = "subtitle", gap = 8, align = "center", wrap = true,

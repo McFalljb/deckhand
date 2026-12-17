@@ -22,6 +22,8 @@ local function leave(act)
 end
 
 local WHY = {"Waiting for you", "Error", "Question", "Unread"}
+-- Harness brand colours (POLISH-V2.md Colour). pi's and Claude's logos keep their own colours.
+local BRAND = {pi = "running", claude = "warm", codex = "green", agy = "question", copilot = "purple"}
 local STATES = {"waiting", "error", "question", "idle"}
 
 local function machine(p, m)
@@ -53,6 +55,7 @@ local function view(p, st, compact)
 	for _, a in ipairs(list) do
 		rows[#rows + 1] = ui.row{key = "agent:" .. a.tab, gap = 8, pad = 8, wrap = true, align = "center",
 			kit.status{key = "why", label = WHY[rank(a)], state = STATES[rank(a)]},
+			BRAND[a.harness] and ui.icon{key = "harness", name = kit.session_icon(a), fg = BRAND[a.harness]} or false,
 			ui.text{key = "who", a.harness .. " · session " .. a.session .. (p.hosts[a.session] or ""), w = "grow", wrap = true},
 			(not compact) and kit.button{key = "peek", intent = "quiet", label = peek == a.tab and "Hide" or "Peek", on_press = ui.intent("peek", {tab = a.tab, current = peek, serial = p.serial})} or false,
 			kit.button{key = "go", label = "Open", on_press = leave(deck.act("focus_tab", {tab_id = a.tab}))},

@@ -114,6 +114,7 @@ local function view(p, st, compact)
 	end
 	return ui.column{key = "usage", gap = 12, w = compact and "grow" or 530, role = "region",
 		ui.row{key = "header", align = "center", gap = 8,
+			ui.icon{key = "glyph", name = "info", fg = "running"}, -- the Usage area's colour (POLISH-V2.md Colour)
 			ui.text{key = "caption", "Compare token totals and cost in USD by period.", w = "grow", wrap = true, tone = "secondary"},
 			k.button{key = "refresh", label = reading and "Refreshing…" or "Refresh", icon = "refresh", loading = reading, on_press = deck.act("refresh_usage")},
 		},

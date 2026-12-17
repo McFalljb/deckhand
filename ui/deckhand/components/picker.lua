@@ -4,6 +4,16 @@ local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigr
 local ORDER = {"pi", "claude", "codex", "agy", "copilot"}
 local PAGE = 60
 local k = ui.kit
+
+-- Harness brand colours (POLISH-V2.md Colour): the chosen harness's segment, name and glyph, in
+-- its colour (pi's and Claude's logos always keep their own).
+local BRAND = {pi = "running", claude = "warm", codex = "green", agy = "question", copilot = "purple"}
+local function branded(segments, value)
+	for _, b in ipairs(segments) do
+		if BRAND[value] and type(b) == "table" and b.key == "harness:" .. value then b.fg = BRAND[value] end
+	end
+	return segments
+end
 -- The host copies the defaults when the dialog mounts. While it is closed,
 -- the last window request is the baseline for the next opening, even after reload.
 local defaults = {scope = "All", filter = "", flags = "", consumed = 0}
@@ -202,8 +212,8 @@ local function launch(p, st, pr, n, compact)
 		ui.scroll{key = "options", grow = 1, pad = compact and 4 or {16, 20}, gap = 16,
 			p.compact_list or false, destination(pr, compact),
 			k.group{key = "launch_form",
-				#tabs > 0 and k.setting{key = "agent", label = "Harness", control = k.segmented{key = "harnesses", label = "Harness", value = id, wrap = true, options = tabs,
-					action = function(v) return ui.intent("harness", {id = v}) end}} or false,
+				#tabs > 0 and k.setting{key = "agent", label = "Harness", control = branded(k.segmented{key = "harnesses", label = "Harness", value = id, wrap = true, options = tabs,
+					action = function(v) return ui.intent("harness", {id = v}) end}, id)} or false,
 				#accounts > 0 and k.setting{key = "account", label = "Account", control = select("accounts", "Account", "account", shown, accounts,
 					function(i) return ui.intent("account", {name = h.accounts[i]}) end)} or false,
 				defaults and fact("model", "Model", defaults.model, defaults.model_source) or false,
@@ -251,9 +261,12 @@ local function detail(p, st, pr, compact)
 		local key = (open and "open:" or "resume:") .. x.id
 		local agent = x.harness or x.agent or "pi"
 		local icon = x.project == p.chat_id and "chat" or NAMES[agent] and "harness_" .. agent or "file_shell"
-		rows[#rows + 1] = ui.row{key = "row:" .. key, w = "grow", gap = 4,
-			k.list_row{key = key, label = title, icon = open and icon or "clock", secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
-				status = open and status and k.status{key = "status", state = status} or nil, on_context = menu, disabled = x.gone, on_press = not x.gone and finish(act, opts) or nil},
+		local item = k.list_row{key = key, label = title, icon = open and icon or "clock", secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
+			status = open and status and k.status{key = "status", state = status} or nil, on_context = menu, disabled = x.gone, on_press = not x.gone and finish(act, opts) or nil}
+		-- An open session's glyph in its harness's colour (Chats: violet); the title keeps the text colour.
+		local ink = open and (icon == "chat" and "purple" or BRAND[agent])
+		if ink then item.fg, item[1][1].fg = ink, "text" end
+		rows[#rows + 1] = ui.row{key = "row:" .. key, w = "grow", gap = 4, item,
 			menu and k.icon_button{key = "more", icon = "more", label = "More actions for " .. title, on_press = menu} or false}
 	end
 	local items, query = {}, (st.session_filter or ""):lower()

@@ -78,7 +78,8 @@ local function view(p, compact)
 	local remote = not p.mac and ((m.open or ""):match("^url:") or (m.open or ""):match("^service:"))
 	local uses = (m.use_count or 0) == 1 and "1 use" or (m.use_count or 0) .. " uses"
 	return ui.column{key = "mod_detail", grow = 1, gap = 0, role = "region", label = name .. " details",
-		ui.row{key = "header", w = "grow", gap = 10, align = "center", pad = compact and {10, 12} or {14, 16},
+		-- a phone keeps the top right corner free for the browser's own button (web app.css .device-btn)
+		ui.row{key = "header", w = "grow", gap = 10, align = "center", pad = compact and {10, 56, 10, 12} or {14, 16},
 			ui.icon{key = "glyph", name = (m.icon or "") ~= "" and m.icon or "file_package", fg = "question"},
 			ui.column{key = "title", w = "grow", gap = 2,
 				ui.text{key = "name", name, size = "title", weight = "medium", role = "heading", wrap = true},

@@ -45,7 +45,7 @@ local function control(p, m)
 	if m.status == "loaded" or m.status == "out_of_band" then return "on" end
 	if not p.enabled then return "off", "Lua mods are off" end
 	if p.paused then return "off", "Mods are paused" end
-	if not held(m) then return "off", "Off in its mod.toml" end
+	if not held(m) and m.status == "disabled" then return "off", "Off in its mod.toml" end
 	if not p.mac then return "off", "Turn on at your Mac" end
 	return "off"
 end
@@ -189,7 +189,8 @@ local function body(p, st, compact)
 	-- medium window, the details open)
 	local below = compact or drawer or not p.wide
 	local header = ui.column{key = "page_header", w = "grow", gap = 6,
-		ui.row{key = "head", w = "grow", gap = 8, align = "center",
+		-- a phone keeps the top right corner free for the browser's own button (web app.css .device-btn)
+		ui.row{key = "head", w = "grow", gap = 8, align = "center", pad = compact and {0, 44, 0, 0} or nil,
 			ui.icon{key = "glyph", name = "file_package", fg = "question"}, -- the Mods area's colour (POLISH-V2.md Colour)
 			ui.text{key = "title", "Mods", size = "heading", weight = "semibold", role = "heading", w = "grow"},
 			not below and actions or false,

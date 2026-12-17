@@ -502,7 +502,7 @@ MODS = {"enabled": True, "paused": False, "dial": "balanced", "error": "", "load
         description="Fetches every project's remotes and lists what changed.", use_count=8, last_used="3d ago"),
     mod("theme", "Night shift", "disabled", ["display"], ["display", "network"], hold="disabled", icon="eye",
         description="Warmer colours after sunset: turned off, with a new version waiting."),
-    mod("bad", "Badge counter", "disabled_blame", ["display"], errors=3, last_error="init.lua:3: attempt to index a nil value",
+    mod("bad", "Badge counter", "disabled_blame", ["display"], hold="blamed", errors=3, last_error="init.lua:3: attempt to index a nil value",
         description="Counts open questions in the tab strip."),
     mod("drift", "Clipboard ring", "out_of_band", ["display", "read_state"], description="Keeps the last ten copied snippets."),
 ]}

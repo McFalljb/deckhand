@@ -15,6 +15,7 @@
 ---@alias UiTextSize "caption"|"body"|"title"|"heading"|"display"  -- text size, independent of tone
 ---@alias UiAlign "start"|"center"|"end"|"stretch"|"between"
 ---@alias UiMotion "hover"|"switch"|"slide"
+---@alias UiReveal "hover"  -- drawn only while its parent is hovered, focused within or selected (touch: always)
 ---@alias UiNav "vertical"|"horizontal"|"grid"
 ---@alias UiLive "polite"|"assertive"
 ---@alias UiRole "button"|"link"|"heading"|"list"|"listitem"|"tab"|"tablist"|"tree"|"treeitem"|"dialog"|"status"|"region"|"navigation"|"main"|"complementary"|"toolbar"|"menu"|"menuitem"|"textbox"|"checkbox"|"img"|"separator"|"alert"|"log"|"group"
@@ -61,6 +62,7 @@
 ---@field size? UiTextSize      -- text size; unset: body, or caption for muted/secondary text
 ---@field tone? UiTone
 ---@field motion? UiMotion
+---@field reveal? UiReveal|false  -- "hover": a row action shown on hover; its space stays reserved
 ---@field role? UiRole
 ---@field live? UiLive
 ---@field focusable? boolean
@@ -315,6 +317,9 @@ return {
 	motions = {
 		"hover", "switch", "slide",
 	},
+	reveals = {
+		"hover",
+	},
 	navs = {
 		"vertical", "horizontal", "grid",
 	},
@@ -346,7 +351,7 @@ return {
 		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "hide_label", "icon", "items", "justify",
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_double_click", "on_drag", "on_drop", "on_press", "on_select", "on_submit",
-		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "shortcut", "size", "src",
+		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "reveal", "role", "save_key", "selected", "shortcut", "size", "src",
 		"tabular", "text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
 	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections"},

@@ -94,6 +94,8 @@ UI_WEIGHT_NAMES := [?]string{"", "regular", "medium", "semibold", "bold"}
 UI_SIZE_NAMES := [?]string{"", "caption", "body", "title", "heading", "display"}
 UI_ALIGN_NAMES := [?]string{"", "start", "center", "end", "stretch", "between"}
 UI_MOTION_NAMES := [?]string{"", "hover", "switch", "slide"}
+// reveal (uiir.Style.reveal): "hover" draws a node only while its parent is hovered, focused within or selected.
+UI_REVEAL_NAMES := [?]string{"", "hover"}
 UI_NAV_NAMES := [?]string{"", "vertical", "horizontal", "grid"}
 UI_LIVE_NAMES := [?]string{"", "polite", "assertive"}
 UI_ROLE_NAMES := [?]string {
@@ -1635,6 +1637,7 @@ UI_Walk :: struct {
 	err:      string,
 	err_line: u32,
 	err_buf:  [320]u8,
+	in_reveal: int, // reveal = "hover" nodes around the node walked
 }
 
 @(private = "file")
@@ -2042,6 +2045,19 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	n.style.tone = ui_get_name(L, idx, "tone", UI_TONE_NAMES[:], w, line)
 	n.style.motion = ui_get_name(L, idx, "motion", UI_MOTION_NAMES[:], w, line)
 	n.style.size = ui_get_name(L, idx, "size", UI_SIZE_NAMES[:], w, line)
+	// reveal: "hover", or false/nil for always; any other value is refused (not ignored)
+	switch ui_field(L, idx, "reveal") {
+	case LUA_TNIL:
+	case LUA_TBOOLEAN:
+		if lua_toboolean(L, -1) != 0 do ui_walk_fail(w, line, "reveal = true is not one of %v", UI_REVEAL_NAMES[1:])
+	case LUA_TSTRING:
+		v, _ := lua_to_odin_string(L, -1)
+		if i, found := ui_name_index(UI_REVEAL_NAMES[:], v); found && i != 0 do n.style.reveal = u8(i)
+		else do ui_walk_fail(w, line, "reveal = %q is not one of %v", v, UI_REVEAL_NAMES[1:])
+	case:
+		ui_walk_fail(w, line, "reveal = %s is not one of %v", lua_typename(L, lua_type(L, -1)), UI_REVEAL_NAMES[1:])
+	}
+	lua_pop(L, 1)
 
 	// semantics and focus
 	n.sem.role = ui_get_name(L, idx, "role", UI_ROLE_NAMES[:], w, line)
@@ -2076,7 +2092,8 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	if b, _ := ui_get_bool(L, idx, "active"); b do n.flags += {.Selected}
 	if b, _ := ui_get_bool(L, idx, "disabled"); b do n.flags += {.Disabled}
 	if b, _ := ui_get_bool(L, idx, "wrap"); b do n.flags += {.Wrap}
-	if b, _ := ui_get_bool(L, idx, "clip"); b do n.flags += {.Clip}
+	clip, _ := ui_get_bool(L, idx, "clip")
+	if clip do n.flags += {.Clip}
 	if n.kind == .Text {
 		if elide := ui_get_name(L, idx, "elide", {"", "end", "middle"}, w, line); elide != 0 {
 			n.flags += {.Clip}
@@ -2168,7 +2185,16 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		}
 		lua_pop(L, 1)
 	}
+	// reveal = "hover" is for small row actions: not on, nor around, what floats, scrolls, clips
+	// or holds another component or a surface (a tooltip inside one is its host's)
+	if n.style.reveal != 0 && (n.kind in uiir.REVEAL_REFUSED || clip) {
+		ui_walk_fail(w, line, "reveal = \"hover\" is for small row actions: not on %s", clip ? "a node with clip = true" : fmt.tprintf("ui.%s", kname))
+	} else if w.in_reveal > 0 && (n.kind in uiir.REVEAL_REFUSED && n.kind != .Tooltip || clip) {
+		ui_walk_fail(w, line, "%s inside a reveal = \"hover\" node: it is for small row actions", clip ? "clip = true" : fmt.tprintf("ui.%s", kname))
+	}
 	if w.err != "" || w.b.err != "" do return
+	if n.style.reveal != 0 do w.in_reveal += 1
+	defer if n.style.reveal != 0 do w.in_reveal -= 1
 
 	uiir.builder_open(&w.b, n, s)
 	defer uiir.builder_close(&w.b)

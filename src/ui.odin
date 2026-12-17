@@ -734,20 +734,48 @@ ui_scissor_intersection :: proc(scissor_stack: [][4]f32, b: clay.BoundingBox) ->
 	return next, next.x < next.z && next.y < next.w
 }
 
+// What ui_draw runs of Clay's commands: none inside an empty scissor (Metal's Sokol backend clamps
+// an empty scissor to one pixel: the whole clipped subtree is skipped, nested scissors too; ui_draw
+// opens the skip at its ScissorStart), and no paint inside a reveal node at rest (ui_tree.odin
+// UIT_VEIL: from its OverlayColorStart to its End, matched by element id as Clay leaves out the
+// start of an offscreen element). The veils are kept inside a skip too: Clay puts an element's
+// OverlayColorStart before its own ScissorStart and its End before its ScissorEnd.
+UI_Draw_Pass :: struct {
+	skipping: int,
+	veils:    [dynamic]u32,
+}
+
+ui_draw_pass :: proc(p: ^UI_Draw_Pass, cmd: ^clay.RenderCommand) -> (run: bool) {
+	#partial switch cmd.commandType {
+	case .OverlayColorStart:
+		append(&p.veils, cmd.id)
+		return false
+	case .OverlayColorEnd:
+		if len(p.veils) > 0 && p.veils[len(p.veils) - 1] == cmd.id do pop(&p.veils)
+		return false
+	}
+	if p.skipping > 0 {
+		if cmd.commandType == .ScissorStart do p.skipping += 1
+		if cmd.commandType == .ScissorEnd do p.skipping -= 1
+		return false
+	}
+	#partial switch cmd.commandType {
+	case .Rectangle, .Text, .Border, .Custom, .Image:
+		return len(p.veils) == 0
+	}
+	return true
+}
+
 // Draws Clay's commands [from, to) (inside draw_begin/draw_end).
 ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 	scissor_stack: [dynamic][4]f32
 	scissor_stack.allocator = context.temp_allocator
-	skipping := 0
+	pass := UI_Draw_Pass{veils = make([dynamic]u32, context.temp_allocator)}
+	// a veil opens and closes inside one Clay root, so inside one layer's range
+	when ODIN_DEBUG || ODIN_TEST do defer assert(len(pass.veils) == 0, "ui_draw: a reveal veil left open")
 	for i in from ..< to {
 		cmd := &cmds.internalArray[i]
-		// Metal's Sokol backend clamps an empty scissor to one pixel. Skip
-		// the entire clipped subtree instead, including nested scissors.
-		if skipping > 0 {
-			if cmd.commandType == .ScissorStart do skipping += 1
-			if cmd.commandType == .ScissorEnd do skipping -= 1
-			continue
-		}
+		if !ui_draw_pass(&pass, cmd) do continue
 		b := cmd.boundingBox
 		switch cmd.commandType {
 		case .Rectangle:
@@ -764,7 +792,7 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 			draw_border(b.x, b.y, b.width, b.height, cmd.renderData.border)
 		case .ScissorStart:
 			next, visible := ui_scissor_intersection(scissor_stack[:], b)
-			if !visible {skipping = 1; continue}
+			if !visible {pass.skipping = 1; continue}
 			sgl.end()
 			append(&scissor_stack, next)
 			sgl.scissor_rect(i32(next[0]), i32(next[1]), i32(max(f32(0), next[2] - next[0])), i32(max(f32(0), next[3] - next[1])), true)

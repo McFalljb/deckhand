@@ -738,6 +738,7 @@ api_lua_agrees :: proc(t: ^testing.T) {
 	same(t, vm, "sizes", lua.UI_SIZE_NAMES[1:])
 	same(t, vm, "aligns", lua.UI_ALIGN_NAMES[1:])
 	same(t, vm, "motions", lua.UI_MOTION_NAMES[1:])
+	same(t, vm, "reveals", lua.UI_REVEAL_NAMES[1:])
 	same(t, vm, "navs", lua.UI_NAV_NAMES[1:])
 	same(t, vm, "lives", lua.UI_LIVE_NAMES[1:])
 	same(t, vm, "roles", lua.UI_ROLE_NAMES[1:])

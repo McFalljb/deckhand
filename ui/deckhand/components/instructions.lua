@@ -26,7 +26,7 @@ local function segmented(key, label, choices, value, action, compact)
 	for _, choice in ipairs(choices) do
 		local on = choice == value
 		kids[#kids + 1] = ui.button{key = choice, label = MODES[choice], selected = on, bg = on and "bg_overlay" or nil, border = on and "accent/45" or nil,
-			fg = on and "text" or "text_secondary", weight = on and "medium" or nil, radius = "radius.sm", min_h = 24, pad = compact and {2, 4} or {2, 10}, justify = "center",
+			fg = on and "text" or "text_secondary", weight = on and "medium" or nil, radius = "radius.sm", min_h = 24, pad = compact and {2, 4} or {2, 10}, justify = "center", size = compact and "caption" or nil,
 			disabled = action == nil, on_press = action and action(choice) or nil}
 	end
 	return ui.row{key = key, gap = 2, pad = 2, bg = "bg_field", border = "border", radius = "radius.md", align = "center", role = "group", label = label, table.unpack(kids)}

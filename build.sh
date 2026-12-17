@@ -500,6 +500,8 @@ test_guards() {
   # UI-only redesigns keep every action a screen had at 0.26.1 (docs/programmable-ide/POLISH-V2.md)
   python3 -I scripts/check-ui-parity.py
   sh tests/check-ui-parity-test.sh
+  # the Odin theme mirrors (src/theme.odin, src/core/term_palette.odin) match the Lua themes
+  python3 -I tools/theme-sync.py --check
   # every environment read names a known variable (test knobs go through hook_env)
   python3 -I scripts/check-env-reads.py
   sh tests/check-env-reads-test.sh

@@ -44,6 +44,8 @@ def main():
     parser.add_argument("--mode", default="dark", choices=["dark", "light"])
     parser.add_argument("--size", default="1440x900")
     parser.add_argument("--stop", action="store_true")
+    parser.add_argument("--show", action="store_true", help="show the window on screen (default: hidden behind the desktop)")
+    parser.add_argument("--step", action="append", default=[], help="an extra script line after the screen's events, e.g. \"scrollnode kit_gallery -20\"")
     args = parser.parse_args()
     if b"scene_views: invalid fixture" not in Path("build/deckhand").read_bytes():
         parser.error("build the test-enabled binary first: DECKHAND_NO_CEF=1 ./build.sh")
@@ -71,7 +73,8 @@ def main():
         "DECKHAND_DATA_DIR": str(data.resolve()),
         "DECKHAND_RUNTIME_DIR": str(runtime.resolve()),
         "DECKHAND_SEPARATE_CORE": "0",
-        "DECKHAND_QUIET": "0",
+        # quiet (default): behind the desktop picture, never focused; screencapture -l still reads it
+        **({"DECKHAND_QUIET": "0"} if args.show else {}),
         "DECKHAND_SCRIPT": str((ROOT / "scene.txt").resolve()),
         "DECKHAND_CMD": 'cat "$HOME/transcript"; exec cat',
     }
@@ -91,6 +94,7 @@ def main():
         "resize " + args.size.replace("x", " "),
         f"scene_views {(ROOT / 'view.json').resolve()}",
     ]
+    lines.append("wait 1500")  # let the fixture draw before scripted clicks
     for event in events:
         if name in IDE:
             continue
@@ -98,6 +102,7 @@ def main():
             lines += ["clicknode nav/header/search", "type " + event[4:], "clicknode goto:" + event[4:]]
         else:
             lines.append({"more": "rclicknode row:5/session:5", "tab:6": "rclicknode tabs/tab:6"}.get(event, "clicknode " + event))
+    lines += ["wait 400", *args.step]
     lines.append("waitfor __deckhand_live_preview_never__ 86400000")
     (ROOT / "scene.txt").write_text("\n".join(lines) + "\n")
     log = (ROOT / "deckhand.log").open("w")

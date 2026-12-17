@@ -59,6 +59,7 @@ def matrix(platform):
 
 def description(name):
     return {
+        "kit-gallery": "Edit UI › Kit gallery: every kit helper in its states",
         "desk-busy": "Pinned checkout work, 37 sessions, two remote machines and a Crew question",
         "desk-quiet": "Single session with no attention items",
         "welcome": "Returning user with projects, no sessions",

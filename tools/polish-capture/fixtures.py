@@ -98,6 +98,7 @@ DESKTOP = [
 for parent, children in PAGES.items():
     DESKTOP += ["settings-" + page for page in [parent, *children.split()]]
 DESKTOP.append("settings-crew-detail")
+DESKTOP.append("kit-gallery")  # Edit UI › Kit gallery: every kit helper (POLISH-V2.md)
 PHONE = [
     "settings-crew-detail",
     "welcome",
@@ -419,6 +420,9 @@ BASE = base()
 
 
 def scenario(name, theme, mode, platform):
+    if name == "kit-gallery":
+        v, events = scenario("settings-edit_ui", theme, mode, platform)
+        return v, events + ["kit_gallery"]
     v = json.loads(json.dumps(BASE))
     st, s, files = v["status"], v["settings"], v["files"]
     s["updates"]["offered"] = name == "update-bar"

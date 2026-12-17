@@ -121,13 +121,10 @@ eventually
 clicknode config-search
 eventually
 assert_drawn permissions, hooks, env, model (applied live)
-# Esc clears the search, backs out of the subpage, then returns to the tab.
+# Esc clears the search, then returns to the tab (a harness is not a subpage of Harnesses).
 key escape
 eventually
 assert_node header/breadcrumb Settings / Harnesses / Claude Code
-key escape
-eventually
-assert_node header/breadcrumb Settings / Harnesses
 key escape
 eventually
 assert_state focus.kind terminal

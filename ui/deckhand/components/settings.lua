@@ -48,6 +48,8 @@ local PURPOSE = {
 	web = "Pair browsers with this Mac and review their access.",
 	confirmations = "Choose when commands and closing tabs require confirmation.",
 	mods = "Review requested permissions and manage installed mods.",
+	templates = "Ready-made launch setups for each harness.",
+	overlays = "Version pins and install commands.",
 }
 local PAGE = {}
 for _, page in ipairs(PAGES) do PAGE[page.id] = page end
@@ -941,11 +943,16 @@ local function link(p, key, label, id, harness)
 			preview = id == "instructions" and p.preview or nil})}
 end
 
-local function rules_label(p, id)
+local function rules_waiting(p, id)
 	local count = 0
 	for _, x in ipairs(p.settings.harness_overlays or {}) do
 		if x.status == "pending" and (not id or id == x.harness) then count = count + 1 end
 	end
+	return count
+end
+
+local function rules_label(p, id)
+	local count = rules_waiting(p, id)
 	return "Install rules" .. (count > 0 and " (" .. count .. " waiting)" or "")
 end
 
@@ -990,44 +997,38 @@ local function summary(p, id)
 	return table.concat(out, " · ")
 end
 
--- The harness list (the master side): icon, name, state, and what needs attention. On the
--- Harnesses page each row's status carries the row's `control:<id>_status` key; on a harness's
--- own page that key belongs to its details.
-local function harness_row(p, id, sid)
-	local x, title = harness_state(p, id), PAGE[id].name
+-- One entry of the Harnesses list: icon, name, a one-line caption and a mark when it needs
+-- attention. Choosing it shows its details beside the list, in place.
+local function list_entry(p, id, sid, icon, title, caption, attention)
 	local selected = sid == id
-	local open = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory})
-	if sid ~= "harnesses" then
-		-- Beside a harness's details the list is names only (its state heads the details), so the
-		-- details keep their room on a narrow Mac.
-		local attention = x.available or x.auth
-		return ui.button{key = "sub:" .. id, label = title, hide_label = true, w = "grow", min_h = 34, pad = {6, 10}, gap = 8, justify = "start",
-			selected = selected, bg = selected and "sel" or nil, radius = "radius.md", on_press = open,
-			ui.icon{key = "icon", name = "harness_" .. id, fg = "text_secondary", w = 16, h = 16},
-			ui.text{key = "name", title, w = "grow", clip = true, elide = "end"},
-			attention and ui.icon{key = "attention", name = "mark_waiting", fg = "waiting", w = 14, h = 14} or false,
-			ui.tooltip{key = "tip", title .. " · " .. x.label .. (attention and " · " .. attention or "")}}
-	end
-	return ui.button{key = "sub:" .. id, label = title, hide_label = true, w = "grow", pad = {10, 10}, gap = 10, justify = "start", align = "start",
-		selected = selected, bg = selected and "sel" or nil, radius = "radius.md", on_press = open,
-		ui.icon{key = "icon", name = "harness_" .. id, fg = "text_secondary", w = 18, h = 18},
-		ui.column{key = sid == "harnesses" and "control:" .. id .. "_status" or "status:" .. id, w = "grow", gap = 2,
-			ui.text{key = "name", title, weight = "medium"},
-			ui.text{key = "state", x.label, size = "caption", fg = "text_secondary", wrap = true},
-			ui.text{key = "summary", summary(p, id), size = "caption", fg = "text_secondary", wrap = true},
-			x.available and k.status{key = "available", state = "waiting", label = x.available} or false,
-			x.auth and k.status{key = "auth", state = "waiting", label = x.auth} or false,
-			(x.h.plan or "") ~= "" and ui.badge{key = "plan", x.h.plan, tone = "secondary"} or false}}
+	return ui.button{key = "sub:" .. id, label = title, hide_label = true, w = "grow", min_h = 44, pad = {6, 10}, gap = 10, justify = "start",
+		selected = selected, bg = selected and "sel" or nil, radius = "radius.md",
+		on_press = ui.intent("section", {id = id, direct = p.start ~= nil, inventory = p.inventory}),
+		ui.icon{key = "icon", name = icon, fg = "text_secondary", w = 16, h = 16},
+		ui.column{key = "copy", w = "grow", gap = 1,
+			ui.text{key = "name", title, clip = true, elide = "end"},
+			ui.text{key = "state", caption, size = "caption", fg = "text_secondary", clip = true, elide = "end"}},
+		attention and ui.icon{key = "attention", name = "mark_waiting", fg = "waiting", w = 14, h = 14} or false,
+		type(attention) == "string" and ui.tooltip{key = "tip", title .. " · " .. attention} or false}
 end
 
--- The harness list beside the selected page's details, in one card.
+-- The Harnesses list (the master side): each harness with its install state, then Setup
+-- templates and Install rules. The selected entry's details fill the rest of the card.
 local function master(p, sid, detail)
 	local rows = {}
-	for _, id in ipairs(HARNESSES) do rows[#rows + 1] = harness_row(p, id, sid) end
-	local card = k.master_detail{key = sid == "harnesses" and "overview" or "harness-card", label = "Harnesses", list_w = sid == "harnesses" and 340 or 184,
-		list = ui.column{key = "harness-list", w = "grow", gap = 2, pad = 6, table.unpack(rows)},
+	for _, id in ipairs(HARNESSES) do
+		local x = harness_state(p, id)
+		rows[#rows + 1] = list_entry(p, id, sid, "harness_" .. id, PAGE[id].name, x.label, x.available or x.auth)
+	end
+	local waiting = rules_waiting(p)
+	return k.master_detail{key = "harness-card", label = "Harnesses", list_w = 212,
+		list = ui.column{key = "lists", w = "grow", gap = 0,
+			ui.column{key = "harness-list", w = "grow", gap = 2, pad = 6, table.unpack(rows)},
+			ui.separator{key = "line:more"},
+			ui.column{key = "more", w = "grow", gap = 2, pad = 6,
+				list_entry(p, "templates", sid, "file_doc", PAGE.templates.name, "Launch setups"),
+				list_entry(p, "overlays", sid, "file_package", PAGE.overlays.name, waiting > 0 and waiting .. " waiting" or "Version pins and installs", waiting > 0)}},
 		detail = ui.column{key = "harness-detail", w = "grow", gap = 0, table.unpack(detail)}}
-	return card
 end
 
 local function status(p, id, overview)
@@ -1064,40 +1065,39 @@ local function checklist(p)
 	return p.web and ui.intent("setup_preview") or deck.act("setup_sheet", {open = true})
 end
 
-local function overview(p)
-	local last = PAGE[p.settings.last_harness or "pi"]
+-- The harness New session lists first (the last one used): the one Harnesses opens to.
+local function first_harness(p)
+	local id = p.settings.last_harness
+	return PAGE[id] and PAGE[id].parent == "harnesses" and PAGE[id].icon and id or "pi"
+end
+
+-- Above the Harnesses card: which harness New session lists first, the Setup checklist, and
+-- the recovery for unreadable project choices or a reset that can be undone.
+local function harness_head(p)
 	local undo = p.settings.undo or {}
 	local reset = undo.area == "harnesses" and undo.project_id == 0 and (undo.change_id or 0) > 0
-	local head = {
+	local first = "Listed first in New session: " .. PAGE[first_harness(p)].name .. " (the last one you used)"
+	return {
 		(p.compact and ui.column or ui.row){key = "harness-summary", gap = 8, align = p.compact and "start" or "center",
-			ui.text{key = "title", "The coding agents Deckhand starts. Choose one to manage its accounts, defaults, instructions and tools.", fg = "text_secondary", wrap = true, w = "grow"},
+			ui.text{key = "title", p.compact and "The coding agents Deckhand starts. " .. first .. "." or first, fg = "text_secondary", wrap = true, w = "grow"},
 			k.button{key = "checklist", label = "Setup checklist…", on_press = checklist(p)}},
 		(p.settings.project_harnesses_invalid or reset) and ui.use("deckhand.harness", {key = "overview-recovery"}) or false}
-	local agy = p.checklist.agy
-	local inset = not p.compact and {8, 0} or nil
-	local more = {
-		agy and agy.offer and not harness_state(p, "agy").installed and k.setting{key = "agy", label = "Antigravity", desc = agy.detail or "Not installed", pad = {0, 0},
-			control = k.button{key = "install", label = agy.offer, disabled = p.allowed.install_agy == false, on_press = deck.act("install_agy", {})}} or false,
-		ui.text{key = "last", "Listed first in New session: " .. (last or PAGE.pi).name .. " (the last one you used)", wrap = true, fg = "text_secondary"},
-		ui.column{key = "related", w = "grow", gap = 0, role = "list", label = "Related settings",
-			nav_row(p, "sub:templates", "Setup templates", "Ready-made launch setups for each harness.", "templates", nil, inset),
-			ui.separator{key = "line:overlays"},
-			nav_row(p, "sub:overlays", rules_label(p), "Version pins and install commands.", "overlays", nil, inset),
-			ui.separator{key = "line:library"},
-			nav_row(p, "library", "Tool library", "Skills, crew, prompts, extensions and MCP servers.", "tools", nil, inset),
-			ui.separator{key = "line:instructions"},
-			nav_row(p, "instructions", "Instructions", "The shared AGENTS.md and each harness's additions.", "instructions", nil, inset)}}
-	if p.compact then
-		local rows = {}
-		for _, id in ipairs(HARNESSES) do
-			if #rows > 0 then rows[#rows + 1] = ui.separator{key = "line:" .. id} end
-			rows[#rows + 1] = status(p, id, true)
-		end
-		head[#head + 1] = k.card{key = "overview", gap = 2, pad = {4, 10}, table.unpack(rows)}
-		for _, x in ipairs(more) do head[#head + 1] = x end
-		return head
+end
+
+-- A phone's Harnesses page: the harnesses, then Setup templates and Install rules; each opens
+-- its own page. (Wider windows show the list beside the selected entry's details.)
+local function overview(p)
+	local head = harness_head(p)
+	local rows = {}
+	for _, id in ipairs(HARNESSES) do
+		if #rows > 0 then rows[#rows + 1] = ui.separator{key = "line:" .. id} end
+		rows[#rows + 1] = status(p, id, true)
 	end
-	head[#head + 1] = master(p, "harnesses", {ui.column{key = "overview-detail", w = "grow", gap = 16, pad = {16, 16}, table.unpack(more)}})
+	head[#head + 1] = k.card{key = "overview", gap = 2, pad = {4, 10}, table.unpack(rows)}
+	head[#head + 1] = k.card{key = "related", gap = 0, pad = 0, role = "list", label = "Related settings",
+		nav_row(p, "sub:templates", PAGE.templates.name, PURPOSE.templates, "templates"),
+		ui.separator{key = "line:overlays"},
+		nav_row(p, "sub:overlays", rules_label(p), PURPOSE.overlays, "overlays")}
 	return head
 end
 
@@ -1176,7 +1176,8 @@ local function harness_page(p, st, id)
 		panel("extensions", extensions)
 	end
 	-- The per-project list keeps its own wide rows: under the card on desktop, not in the details.
-	local projects = ui.use("deckhand.harness", {key = "projects:" .. id})
+	-- (While project choices can't be read the list is only their recovery, which heads the page.)
+	local projects = (p.compact or not p.settings.project_harnesses_invalid) and ui.use("deckhand.harness", {key = "projects:" .. id}) or false
 	if p.compact then out[#out + 1] = projects end
 	panel("rules", {k.section{key = "head", label = "Instructions", action = link(p, "open", "Open Instructions", "instructions", id)},
 		ui.use("deckhand.instructions", {key = "harness:" .. id})})
@@ -1204,6 +1205,17 @@ local COMPONENT = {overlays = "settings_overlays", tools = "agent_setup", instru
 local function section(p, sid, st)
 	local out = {}
 	if sid == "harnesses" then return overview(p) end
+	if PAGE[sid].parent == "harnesses" and not p.compact then
+		-- One Harnesses page: the list with the selected entry's details beside it.
+		out = harness_head(p)
+		local body = PAGE[sid].icon and harness_page(p, st, sid) or {master(p, sid, {ui.column{key = sid .. "-pane", w = "grow", gap = 12, pad = {16, 16},
+			ui.text{key = "title", PAGE[sid].name, size = "title", weight = "medium"},
+			-- (Install rules opens with its own one-line introduction.)
+			sid == "templates" and ui.text{key = "purpose", PURPOSE[sid], fg = "text_secondary", wrap = true} or false,
+			ui.use("deckhand." .. COMPONENT[sid], {key = sid, grow = 1})}})}
+		for _, c in ipairs(body) do out[#out + 1] = c end
+		return out
+	end
 	if PAGE[sid].parent == "harnesses" and PAGE[sid].icon then return harness_page(p, st, sid) end
 	if PURPOSE[sid] then out[1] = ui.text{key = "purpose", PURPOSE[sid], fg = "text_secondary", wrap = true} end
 	if COMPONENT[sid] then
@@ -1312,7 +1324,11 @@ local function dialog(p, st, ctx)
 	local legacy = ({skills = "skills", crew = "subagents"})[p.start or st.section]
 	if legacy then p.alias = "tools:" .. legacy end
 	local sec = legacy and "tools" or p.start or (PAGE[st.section] and st.section or "instructions")
+	-- Beside the rail, Harnesses is one page: it opens on the entry chosen since Settings opened,
+	-- else the harness New session lists first. Choosing another entry changes the details in place.
+	if sec == "harnesses" and not compact then sec = PAGE[st.harness] and st.harness or first_harness(p) end
 	local parent = PAGE[sec].parent
+	local inplace = not compact and parent == "harnesses"
 	local searching, rail = st.query:find("%S") ~= nil, {}
 	local list = compact and not st.picked and not p.start and not searching
 	if not compact or list then
@@ -1330,8 +1346,9 @@ local function dialog(p, st, ctx)
 	local body = list and rail or (searching and {results(p, st)} or section(p, sec, st))
 	local close = ui.intent("close", {inventory = p.inventory, compare = p.compare})
 	local editing = not searching and parent == "harnesses" and account_form(st, p.reply).id
-	local back = ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil, inventory = p.inventory, compare = p.compare})
-	local navigate = parent == "harnesses" and back
+	-- A Harnesses entry beside the rail is not a subpage: × and Esc close Settings.
+	local back = ui.intent("back", {compact = compact, parent = not inplace and parent or nil, direct = p.start ~= nil, inventory = p.inventory, compare = p.compare})
+	local navigate = parent == "harnesses" and not inplace and back
 	if st.files then back = ui.intent("files")
 	elseif st.more then back = ui.intent("more")
 	elseif editing then back = ui.intent("account")
@@ -1341,7 +1358,7 @@ local function dialog(p, st, ctx)
 	local content = library and ui.column or ui.scroll
 	-- One reading column: every page child is capped and centred (the harness list and its
 	-- details share a wider card; the Tool library keeps its own full-width layout).
-	local wide = not searching and (sec == "harnesses" or parent == "harnesses" and PAGE[sec].icon)
+	local wide = not searching and inplace
 	if not compact and not library then
 		local cap = wide and 960 or 760
 		for _, c in ipairs(body) do if type(c) == "table" then c.w, c.max_w = c.w or "grow", c.max_w or cap end end
@@ -1356,7 +1373,7 @@ local function dialog(p, st, ctx)
 		grow = 1, bg = "bg_overlay", radius = "radius.xl", role = "dialog", on_toggle = back,
 		dismiss = not p.dirty and not (p.adopting == sec and not list and not searching),
 		ui.row{key = "header", gap = 12, align = "center", pad = {8, 56, 8, 16}, min_h = 48,
-			(searching or (not list and (parent or compact))) and k.button{key = "back", label = searching and "‹ Back" or (parent and "‹ " .. PAGE[parent].name or "‹ Settings"), intent = "quiet", dense = true, on_press = navigate or back} or false,
+			(searching or (not list and (parent and not inplace or compact))) and k.button{key = "back", label = searching and "‹ Back" or (parent and "‹ " .. PAGE[parent].name or "‹ Settings"), intent = "quiet", dense = true, on_press = navigate or back} or false,
 			ui.text{key = "breadcrumb", crumb, role = "heading", weight = "medium", w = "grow", clip = true, elide = "end"},
 			not compact and not list and scope_sentence(p, sec, searching) or false,
 			compact and done or false},
@@ -1373,14 +1390,14 @@ local function dialog(p, st, ctx)
 end
 
 local function close_settings(st, a)
-	st.picked, st.query, st.draft, st.account, st.folders = false, "", {}, nil, false
+	st.picked, st.query, st.draft, st.account, st.folders, st.harness = false, "", {}, nil, false, nil
 	if a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true})) end
 	if not a.compare then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 end
 
 return ui.component{
 	id = "deckhand.settings",
-	state = {schema = 1, defaults = {section = "instructions", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}, retain = {"query", "picked", "highlight", "draft", "account", "edit", "adding", "limits", "filter", "all_accounts"}},
+	state = {schema = 1, defaults = {section = "instructions", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}, retain = {"query", "picked", "highlight", "draft", "account", "edit", "adding", "limits", "filter", "all_accounts", "harness"}},
 	select = function(v)
 		local s, t, status = v.settings or {}, v.tools or {}, v.status or {}
 		-- Only Mods and Updates need to subscribe to the Atlas view.
@@ -1520,6 +1537,7 @@ return ui.component{
 			st.account, st.restart, st.edit, st.limits, st.adding = nil, nil, nil, nil, nil
 			st.all_accounts, st.more, st.filter, st.files = nil, nil, a.filter, nil
 			st.section, st.query, st.picked, st.highlight, st.choose, st.folders = a.id, "", true, a.highlight, nil, false
+			if PAGE[a.id] and PAGE[a.id].parent == "harnesses" then st.harness = a.id end
 			-- A local link without an explicit direct flag also leaves a qualified focus.
 			if a.direct ~= false then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
 			if a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true})) end
@@ -1556,7 +1574,10 @@ return ui.component{
 				st.account, st.more, st.filter, st.all_accounts, st.files = nil, nil, nil, nil, nil
 				st.picked, st.section, st.highlight, st.choose = a.parent ~= nil, a.parent or st.section, nil, nil
 				if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
-			else deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
+			else
+				st.harness = nil
+				deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			end
 		end,
 	},
 }

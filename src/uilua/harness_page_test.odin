@@ -210,7 +210,7 @@ harness_global_model :: proc(t: ^testing.T) {
 					testing.expect(t, has(texts_in(tr, "default_model", "value"), "bad value"), "keep the rejected model")
 				}
 			}
-			waveb_fire(t, &h, p, "header/back")
+			testing.expect_value(t, waveb_find(tr, "header/back"), 0) // entries switch in place
 		}
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}
@@ -373,12 +373,10 @@ harness_inline_edits :: proc(t: ^testing.T) {
 	p :: PROFILE_DESKTOP
 	tr := &h.profiles[p].tree
 	waveb_fire(t, &h, p, "section:harnesses")
-	install := waveb_find(tr, "agy/install")
-	testing.expect(t, install != 0, "Install available")
 	for id in ([]string{"agy", "copilot", "codex"}) {
 		waveb_fire(t, &h, p, fmt.tprintf("sub:%s", id))
 		testing.expect(t, has(texts_in(tr, "thinking", "label"), id == "codex" ? "Reasoning effort" : "Effort"), id)
-		if id != "codex" do waveb_fire(t, &h, p, "header/back")
+		if id == "agy" do testing.expect(t, waveb_find(tr, "control:agy_status/install") != 0, "Install available")
 	}
 	for key in ([]string{"default_model/value", "project-input:flags"}) {
 		if key == "project-input:flags" do waveb_fire(t, &h, p, "change:7")
@@ -391,8 +389,8 @@ harness_inline_edits :: proc(t: ^testing.T) {
 		if !testing.expect(t, waveb_find(tr, key) != 0 && len(h.effects) == 0, "first Esc cancels without leaving the page") do return
 		testing.expect(t, .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags && waveb_find(tr, "save:flags") == 0 && waveb_find(tr, "save:model") == 0)
 		if key == "default_model/value" {
-			waveb_fire(t, &h, p, "deckhand.settings", "toggle")
-			testing.expect(t, waveb_find(tr, "overview") > 0, "second Esc backs out")
+			// The second Esc closes Settings: a harness is not a subpage of Harnesses.
+			waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`)
 			waveb_fire(t, &h, p, "sub:codex")
 			waveb_fire(t, &h, p, key, "change", `{"value":"draft"}`)
 			waveb_fire(t, &h, p, "cancel:model")
@@ -416,6 +414,5 @@ harness_inline_edits :: proc(t: ^testing.T) {
 	testing.expect(t, has(texts_in(tr, "error", "detail"), "Not saved"))
 	waveb_fire(t, &h, p, "change:7")
 	testing.expect(t, !has(texts_in(tr, "error", "detail"), "Not saved"), "Done clears the refusal")
-	waveb_fire(t, &h, p, "deckhand.settings", "toggle")
-	testing.expect(t, waveb_find(tr, "overview") > 0, "clean Esc returns to overview")
+	waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`) // a clean Esc closes Settings
 }

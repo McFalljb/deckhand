@@ -1210,7 +1210,9 @@ local function section(p, sid, st)
 			ui.text{key = "title", PAGE[sid].name, size = "title", weight = "medium"},
 			-- (Install rules opens with its own one-line introduction.)
 			sid == "templates" and ui.text{key = "purpose", "Ready-made launch setups for each harness.", fg = "text_secondary", wrap = true} or false,
-			ui.use("deckhand." .. COMPONENT[sid], {key = sid, grow = 1})}})}
+			-- not grow: a growing child of this column may shrink below its content (web flex basis 0)
+			-- and run past the card's edge
+			ui.use("deckhand." .. COMPONENT[sid], {key = sid})}})}
 		for _, c in ipairs(body) do out[#out + 1] = c end
 		return out
 	end

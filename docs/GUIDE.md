@@ -3740,13 +3740,12 @@ owner…** and **Delete job…**.
 
 On the Mac you edit a job right there: **Edit**, or **Edit note** on the **Note** tab, turns that
 same column into the job's form, the cursor in **Name**, with **Save** and **Cancel** at the top;
-**Edit as note** in it shows the whole note as text. While you type in it, **⌘S** saves and **Esc**
-cancels (asking first when there are changes). After **Save** or **Cancel** the details come back.
-**New job** uses the same space. The job list, **Back** and the rest of the window stay usable
-while you edit. Picking another job closes a form you haven't changed. Changes you haven't saved
-wait with their job, out of sight: pick it again (or come back to All jobs) to finish them. Until
-you save or discard them, Deckhand asks before quitting, and **New job** and another job's form
-wait. A save still in progress, or one that failed, keeps its form in sight. Editing loads
+**Edit as note** in it shows the whole note as text. After **Save** or **Cancel** the details come
+back. **New job** uses the same space. The form holds the window while it is open, as a sheet
+does: **⌘S** saves it and **Esc** cancels it, and a click anywhere outside it (another job, **Back**,
+the sidebar) closes a form you haven't changed, or asks before discarding your changes (**Keep
+editing** returns to the form; nothing else happens until you choose). Deckhand asks before
+quitting while it has unsaved changes. Editing loads
 the complete saved definition, never the shortened list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its

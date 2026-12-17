@@ -507,8 +507,6 @@ UI_Tree_State :: struct {
 	elisions:    map[uiir.Node_Id]UIT_Elision,
 	top_modal:   uiir.Node_Id,
 	inline_modal: uiir.Node_Id, // a modal drawn in place of a region (no scrim): an outside press asks it to close
-	page:        uiir.Node_Id, // a page drawn in place of a region's contents, not modal (All jobs' job form): Esc and ⌘S are its
-	page_focus:  uiir.Node_Id, // the page that last took the keyboard on opening
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
 	anchor_node, popup_trigger, menu_focus, menu_return: uiir.Node_Id,
@@ -930,7 +928,7 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	clear(&state.reveal_scopes)
 	state.animating = false
 	old_popup := state.popup
-	state.top_modal, state.popup, state.inline_modal, state.page = 0, 0, 0, 0
+	state.top_modal, state.popup, state.inline_modal = 0, 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
 	win := reg.win
 	if win.z <= 0 || win.w <= 0 do win = bounds
@@ -1396,9 +1394,8 @@ uit_label :: proc(w: ^Walker, n: ^uiir.Node) -> string {
 
 @(private = "file")
 uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
-	// A bundled page in the leading slot (a dialog with replace_parent) replaces a region's contents
-	// in flow. Not modal: just that, the window live around it (All jobs' editor). Modal: the same
-	// input isolation as a sheet, not its floating box.
+	// A bundled modal page in the leading slot (a dialog with replace_parent) replaces a region's
+	// contents in flow (All jobs' editor): the same input isolation as a sheet, not its floating box.
 	t := w.t
 	if n.kind == .Column && n.sem.role == 12 && ctx.modal == 0 && uit_trusted(t, n) { // region
 		slot := &t.nodes[n.first_child]
@@ -1406,23 +1403,9 @@ uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
 		page := &t.nodes[root.first_child]
 		if slot.kind == .Slot && root.kind == .Column && page.kind == .Dialog &&
 		   slot.provider == n.provider && root.provider == n.provider && page.provider == n.provider &&
-		   .Hidden not_in (slot.flags | root.flags | page.flags) && .Replace_Parent in page.flags {
+		   .Hidden not_in (slot.flags | root.flags | page.flags) && .Replace_Parent in page.flags && .Modal in page.flags {
 			i := root.first_child
 			elem := uit_elem(w.s, i)
-			if .Modal not_in page.flags {
-				d := uit_decl(w, page, .Column)
-				d.layout.sizing = {clay.SizingGrow(), clay.SizingGrow()}
-				// a column's cross axis, as the page asks (uit_decl aligns rows and columns only)
-				ax := [6]clay.LayoutAlignmentX{.Left, .Left, .Center, .Right, .Left, .Left}
-				d.layout.childAlignment.x = ax[min(int(page.layout.align), 5)]
-				w.reg.elements[page.id] = elem
-				// its items' dialog: Esc in it reaches its on_toggle, ⌘S its Save (ui_bridge_live_event)
-				in_page := ctx
-				in_page.dialog, w.s.page = page.id, page.id
-				uit_item(w, i, in_page, elem)
-				if clay.UI(elem)(d) do uit_kids(w, page, in_page)
-				return
-			}
 			// no scrim: an outside press asks it to close; with no enabled on_toggle to ask, a sheet,
 			// its scrim showing what is blocked
 			if page.events[.Toggle] != 0 && .Disabled not_in page.flags {
@@ -2524,6 +2507,9 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 		ctx.group, ctx.nav, ctx.dir = 0, 0, .Column
 		d := uit_decl(w, n, .Column)
 		d.layout.sizing = {clay.SizingGrow(), clay.SizingGrow()}
+		// a column's cross axis, as the page asks (uit_decl aligns rows and columns only)
+		ax := [6]clay.LayoutAlignmentX{.Left, .Left, .Center, .Right, .Left, .Left}
+		d.layout.childAlignment.x = ax[min(int(n.layout.align), 5)]
 		// The registry needs the owner's own paint command to attach hits.
 		if d.backgroundColor == {} do d.backgroundColor = cc(pal.bg)
 		d.floating = {attachTo = .Parent, zIndex = z, clipTo = .AttachedParent}
@@ -3148,19 +3134,6 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 			if .End_Sheet in n.flags || (state.focused == 0 && .No_Dismiss in n.flags && n.kind == .Dialog && uit_trusted(state.tree, n)) {
 				state.sheet_return = state.anchor_node
 				uit_set_focus(state, modal_target(state))
-			}
-		}
-	}
-	// A page drawn in place that guards a draft (no_dismiss: All jobs' job form) takes the keyboard
-	// once when it opens, as such a sheet does: its first field (once nothing modal is over it).
-	if state.page_focus != state.page && state.top_modal == 0 {
-		state.page_focus = state.page
-		if pg, ok := state.items[state.page]; ok && .No_Dismiss in state.tree.nodes[pg.index].flags {
-			for f in reg.focus_order {
-				if it := state.items[f]; it.dialog == state.page && state.tree.nodes[it.index].kind == .Field {
-					uit_set_focus(state, f)
-					break
-				}
 			}
 		}
 	}

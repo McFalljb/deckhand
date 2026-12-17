@@ -63,8 +63,9 @@ assert_in_window form/source
 clicknode form/actions/cancel
 eventually
 assert_no_node form/actions/create
-# Picking another job after a result that is not the form's (Run history): an untouched form
-# closes; one with changes waits on its own job, and the list and the details agree.
+# A press on another job's row (Job ok1's, at 427,882) while the form is open goes to the form: a
+# clean one closes and the details come back; one with changes asks first. Either way the
+# selection stays (blk1).
 clicknode find/search
 type k1
 eventually
@@ -73,21 +74,18 @@ eventually
 clicknode header/actions/edit_form
 eventually
 assert_node form/actions/create Save
-clicknode header/head/history
-eventually
-clicknode job:ok1/head/name
+click 427 882
 eventually
 assert_no_node form/actions/create
-assert_in_window job_details:ok1
+assert_in_window job_details:blk1
 clicknode header/actions/edit_form
 eventually
 clicknode field:name/name
 type changed
-clicknode job:blk1/head/name
+click 427 882
 eventually
-assert_no_node form/actions/create
-assert_in_window job_details:blk1
-clicknode job:ok1/head/name
+assert_in_window confirm/discard
+clicknode confirm/keep
 eventually
 assert_node form/actions/create Save
 clicknode form/actions/cancel
@@ -95,8 +93,7 @@ eventually
 clicknode confirm/discard
 eventually
 assert_no_node form/actions/create
-clicknode job:blk1/head/name
-eventually
+assert_in_window job_details:blk1
 clicknode detail/Overview
 eventually
 clicknode jobs/address/back
@@ -352,46 +349,37 @@ clicknode find/search
 type zz sheet job
 eventually
 assert_node step/prompt Check the build.
-# Edit opens the form in place of the details: same page, the list, Back and the Bridge live.
 clicknode header/actions/edit_form
 eventually
 assert_node form/actions/create Save
-assert_state layout.left_tab all_jobs
-assert_no_node job_details:*
-# Back while the form is open leaves the page (no click is swallowed); the form waits there.
-clicknode jobs/address/back
-eventually
-assert_state layout.left_tab sessions
-clicknode deckhand.navigation/jobs
-eventually
-assert_node form/actions/create Save
-# an untouched form closes when a job in the list is picked (the filter starts over on return)
-clicknode find/search
-type zz sheet job
-eventually
-clicknode job:$job14/head/name
+# The form takes the input but draws no scrim: a press outside it (the Bridge) closes a clean form,
+# never nothing (the window read as frozen); the next click works.
+click 130 560
 eventually
 assert_no_node form/actions/create
-assert_node step/prompt Check the build.
 clicknode header/actions/edit_form
 eventually
+assert_node form/actions/create Save
 clicknode step:1/prompt
 key a cmd
 type Check the release build.
-clicknode form/actions/create
+# an appearance change (a theme reload) keeps the edit; ⌘S then saves it to this job's note
+ui_command {"type":"set_appearance","mode":"light"}
+wait 500
+assert_node form/actions/create Save
+key s cmd
 eventually
 assert_file $notesdir/jobs/zz-sheet-job.md Check the release build.
+ui_command {"type":"set_appearance","mode":"dark"}
+wait 500
 assert_node step/prompt Check the release build.
 clicknode header/actions/edit_form
 eventually
 assert_node step:1/prompt Check the release build.
 clicknode field:name/name
 type changed
-# unsaved changes stay open when the list is clicked; Cancel asks first
-clicknode job:$job14/head/name
-eventually
-assert_node form/actions/create Save
-clicknode form/actions/cancel
+# a press outside a dirty form asks first
+click 130 560
 eventually
 clicknode confirm/discard
 eventually
@@ -410,6 +398,40 @@ clicknode job:$job14/manage/edit
 eventually
 # (tab 1: the last report Open last report opened above)
 assert_state open_sessions.0.tabs.2.title zz-sheet-job.md
+# The job deleted while its form is open (from elsewhere: here a ui_command and its confirmation):
+# Save says why and keeps the form, Cancel asks and Discard closes, and New job opens after.
+clicknode deckhand.navigation/jobs
+eventually
+clicknode find/search
+key a cmd
+type zz sheet job
+eventually
+assert_node step/prompt Check the release build.
+clicknode header/actions/edit_form
+eventually
+assert_node form/actions/create Save
+clicknode field:name/name
+type gone
+ui_command {"type":"job_delete","job":"$job14"}
+ui_command {"type":"job_delete","job":"$job14","confirm":"$token"}
+waitstate 6000 jobs.# 14
+assert_node form/actions/create Save
+clicknode form/actions/create
+eventually
+assert_in_window form/error_row/error
+clicknode form/actions/cancel
+eventually
+clicknode confirm/discard
+eventually
+assert_no_node form/actions/create
+clicknode deckhand.job_sheet/new
+eventually
+assert_node form/actions/create Create
+clicknode form/actions/cancel
+eventually
+assert_no_node form/actions/create
+clicknode jobs/address/back
+eventually
 # ---- pause all from the kill switch, resume from it; the limits
 clicknode modes/mode:jobs
 eventually

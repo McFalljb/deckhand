@@ -621,8 +621,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	host_update(&h)
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") != 0 && work_node(tr, "deckhand.work", "modes") == 0)
 	work_event(t, &h, "job:b", "name")
-	// Selecting a job stays on the page; it only closes an untouched form in the details pane.
-	for e in h.effects do testing.expectf(t, strings.contains(e.json, `"action":"job_form_close"`), "selecting a job stays on the page: %s", e.json)
+	testing.expect(t, len(h.effects) == 0, "selecting a job stays on the page")
 	// Edit (the header) and the Note tab's Edit note edit in place; the ⋯ menu opens the note in the IDE.
 	work_expect(t, work_event(t, &h, "details", "edit_form"), `"action":"job_form_load","args":{"job":"b"}`)
 	work_event(t, &h, "details", "more")
@@ -736,36 +735,6 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "answer_dialog", "response")].text), "Later")
 	work_event(t, &h, "answer_dialog", "choice:1")
 	work_expect(t, work_event(t, &h, "answer_dialog", "submit"), `"item_id":"q","rev":4,"selected":[0,1],"tab_id":7,"text":"Later"`)
-	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"all_jobs","right_open":false}`))
-	host_update(&h)
-	// A save in flight when another job is picked: the form stays until its result, and a refusal
-	// keeps the edits with the reason, never a silent drop.
-	assert(host_set_view(&h, "window", `{"job_detail":{"job":"b","steps":[]},"last_result":{"seq":40,"ok":true,"command":"job_form_load","data":{"job":"b","based_on":"h","form":{"name":"Docs","schedule":"manual","steps":[{"kind":1,"text":"Write"}]}}}}`))
-	host_update(&h)
-	testing.expect(t, work_node(tr, "form", "create") != 0, "Edit opens the form in place")
-	work_event(t, &h, "form", "name", "change", `{"value":"Docs 2"}`)
-	saving := work_event(t, &h, "form", "create")
-	serial := 0
-	if at := strings.index(saving, `"save_serial":`); at >= 0 {
-		for c in saving[at + len(`"save_serial":`):] {
-			if c < '0' || c > '9' do break
-			serial = serial * 10 + int(c - '0')
-		}
-	}
-	testing.expect(t, serial > 0, "Save sends the form")
-	work_event(t, &h, "job:a", "name")
-	assert(host_set_view(&h, "window", `{"job_detail":{"job":"a","steps":[]},"last_result":{"seq":41,"ok":true,"command":"job_form_close","data":{}}}`))
-	host_update(&h)
-	testing.expect(t, work_node(tr, "form", "create") != 0, "a save in flight keeps the form")
-	assert(host_set_view(&h, "window", fmt.tprintf(`{{"job_detail":{{"job":"a","steps":[]}},"last_result":{{"seq":42,"save_serial":%d,"ok":false,"command":"job_form_save","error":"The job note changed on disk"}}}}`, serial)))
-	host_update(&h)
-	testing.expect(t, work_node(tr, "form", "error") != 0, "the refusal shows, with the edits")
-	if i := work_node(tr, "form", "name"); i != 0 do testing.expect_value(t, uiir.str_get(tr, tr.nodes[i].text), "Docs 2")
-	if work_node(tr, "form", "cancel") != 0 {
-		work_event(t, &h, "form", "cancel")
-		work_event(t, &h, "form", "discard")
-	}
-	testing.expect(t, work_node(tr, J, "form") == 0, "discarded")
 	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 }
 

@@ -376,7 +376,7 @@ local function job_row(p, st, j, web, group, compact)
 end
 
 -- All jobs: the entire row selects; only the local selection gets actions.
-local function sidebar_row(j, selected, web)
+local function sidebar_row(j, selected)
 	local state = status(j) or paused(j)
 	local hint = state.label .. (j.paused and state.key ~= "paused" and " · Paused" or "")
 	return ui.column{key = "job:" .. j.id, role = "listitem", label = j.name, selected = selected,
@@ -384,7 +384,7 @@ local function sidebar_row(j, selected, web)
 			k.list_row{key = "name", label = j.name, secondary = schedule_words(j.schedule), copy_clip = true, min_h = 52,
 				-- The listitem carries the selection; a selected wide button would also draw an accent edge.
 				bg = selected and "sel" or nil,
-				on_press = ui.intent("open", {id = j.id, pick = true, close = not web or nil}),
+				on_press = ui.intent("open", {id = j.id, pick = true}),
 				leading = ui.column{key = "badges", pad = {2, 0, 18, 2},
 					ui.icon{key = state.key, name = state.icon, fg = state.fg, role = "status", label = hint}},
 				trailing = ui.tooltip{key = "tip", j.name .. " · " .. hint},
@@ -468,7 +468,7 @@ local function details(p, st, j, group, empty)
 					ui.text{key = "schedule", table.concat(meta, " · "), fg = "text_secondary", wrap = true}},
 				ui.row{key = "actions", gap = 4, align = "center",
 					execution(p, j), pause_job(j),
-					-- Edit opens the job's form here, in place of these details (job_sheet's inline page).
+					-- Edit opens the job's form here, in place of these details (job_sheet's inline modal).
 					not p.web and k.button{key = "edit_form", label = "Edit", icon = "compose", intent = "quiet", on_press = ui.intent("edit_job", {id = j.id})} or false,
 					k.icon_button{key = "more", label = "More actions for " .. j.name, icon = "more", selected = st.more == j.id, on_press = ui.intent("more", {id = j.id})},
 					more}},
@@ -556,7 +556,7 @@ local function body(p, st, compact)
 				if j.running then running = running + 1 end
 				if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then waiting = waiting + 1 end
 				if not closed then
-					rows[#rows + 1] = m.no ~= 0 and remote_row(j, not headers and m.name) or split and sidebar_row(j, j == selected, p.web) or job_row(p, st, j, p.web, group.label, compact)
+					rows[#rows + 1] = m.no ~= 0 and remote_row(j, not headers and m.name) or split and sidebar_row(j, j == selected) or job_row(p, st, j, p.web, group.label, compact)
 					if not split then rows[#rows + 1] = ui.separator{key = "line:" .. m.no .. ":" .. j.id} end
 				end
 			end
@@ -680,9 +680,6 @@ return ui.component{
 		filter = function(st, a) st.filter, st.open, st.reassign, st.detail = a.scope, "", "", "Overview" end,
 		detail = function(st, a) st.detail = a.tab end,
 		open = function(st, a)
-			-- Another job while the form is open in the details pane: an untouched form closes; one
-			-- with unsaved changes waits with its own job (job_sheet.lua).
-			if a.close then deck.actions.dispatch({kind = "native", action = "job_form_close", args = {}}) end
 			st.open = a.pick and a.id or (st.open == a.id and "" or a.id)
 			st.detail, st.reassign, st.more = "Overview", "", ""
 		end,

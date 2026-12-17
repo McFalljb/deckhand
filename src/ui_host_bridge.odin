@@ -1790,24 +1790,16 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		ui_bridge_window_gen += 1
 	case "job_form_new":
 		if b.cfg.platform != "macos" || state.layout.left_tab != .All_Jobs || job_sheet_modal() do return "not the local All jobs page"
-		if job_sheet_modal(dirty_only = true) do return "Save or discard your job changes first"
 		ui_bridge_result(b, id, {ok = true, data = `{"for_project":"none","folder":""}`})
 	case "job_form_close":
 		if b.cfg.platform != "macos" do return "not the local Jobs page"
 		b.job_validate = 0
-		// The Lua form already confirmed discard, or All jobs' list picked another job (a form with
-		// changes stays). Whatever the last result was, retire it: a different placement cannot
-		// replay a load after a reload, and the form always hears the close.
+		// The Lua form already confirmed discard. Whatever the last result was, retire it: a
+		// different placement cannot replay a load after a reload, and the form always hears the close.
 		ui_bridge_result(b, "job_form_close", {ok = true, data = `{}`})
 	case "job_form_load", "job_form_save", "job_form_preview", "job_form_parse", "job_form_validate", "job_schedule":
 		o, _ := args.(json.Object)
 		if b.cfg.platform != "macos" do return "not the local Jobs page"
-		// Another job's form never replaces unsaved changes; only that form's own Reload loads over them.
-		if id == "job_form_load" && job_sheet_modal(dirty_only = true) && !job_form_holds(b, node) {
-			why := "Save or discard your job changes first"
-			ui_bridge_result(b, id, core.fail(why))
-			return why
-		}
 		serial := u64(0)
 		if id == "job_form_save" {
 			b.job_validate = 0
@@ -2036,7 +2028,7 @@ job_sheet_request :: proc(c: core.Job_Sheet) -> (core.Result, bool) {
 		if job_sheet_modal(dirty_only = true) do return core.fail("Save or discard your job changes first"), false
 		ui_bridge_result(b, "job_form_close", {ok = true, data = `{}`})
 	} else {
-		if job_sheet_modal() || job_sheet_modal(dirty_only = true) do return core.fail("the job sheet is open (save or cancel it first)"), false
+		if job_sheet_modal() do return core.fail("the job sheet is open (save or cancel it first)"), false
 		if core.harness_run_holds_sheet() do return core.fail("an install is running"), false
 		if core.folder_of(.Jobs) == "" do return core.fail("Set up a main folder first"), false
 		if c.job != "" {
@@ -2571,7 +2563,7 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	if id := b.save_after_change; id != 0 {
 		b.save_after_change = 0
 		s := &b.tree_state
-		if it, ok := s.items[id]; ok && s.tree != nil && ui_bridge_save_scope(s, it) {
+		if it, ok := s.items[id]; ok && s.tree != nil && s.top_modal != 0 && it.modal == s.top_modal {
 			n := &s.tree.nodes[it.index]
 			if .Save_Key in n.flags && .Disabled not_in n.flags && uit_trusted(s.tree, n) {
 				uit_activate(s, id, &it)
@@ -3180,62 +3172,27 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	return reserved
 }
 
-// job_sheet.lua's job form: the sheet, All jobs' page in place, or the hidden mark of a draft
-// with unsaved changes that is on no screen ("unsaved": All jobs left, another job picked).
+// job_sheet.lua's job form (the sheet, or All jobs' form drawn in place: both modal).
 @(private = "file")
 job_form_node :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
-	if n.kind != .Dialog || !uit_trusted(t, n) do return false
-	if key := uiir.str_get(t, n.key); key != "form" && key != "unsaved" do return false
+	if n.kind != .Dialog || !uit_trusted(t, n) || uiir.str_get(t, n.key) != "form" do return false
 	label := uiir.str_get(t, n.sem.label)
 	return label == "New job" || label == "Edit job"
 }
 
 // A local job sheet is a Lua modal, not a focus_widget. Check the modal that
 // actually owns input, including an unsent field change before the next frame.
-// dirty_only: unsaved changes in a job form, wherever the draft is: the sheet, All jobs' in-place
-// form (a page, not modal: it holds no keys or menus) or none on screen. They hold quit, a new
-// form and another job's form off it.
 job_sheet_modal :: proc(dirty_only := false) -> bool {
 	b := ui_bridge_live
 	if b == nil do return false
 	s := &b.tree_state
 	t := s.tree
-	if t == nil do return false
-	if s.top_modal != 0 {
-		if i := uit_index(t, s.top_modal); i != 0 && job_form_node(t, &t.nodes[i]) {
-			n := &t.nodes[i]
-			if !dirty_only || uiir.str_get(t, n.sem.desc) != "" do return true
-			if f, ok := s.fields[s.focused]; ok && f.dirty do return true
-			return false
-		}
-	}
-	if !dirty_only do return false
-	for &n, i in t.nodes {
-		if i == 0 || .Modal in n.flags || !job_form_node(t, &n) do continue
-		if uiir.str_get(t, n.sem.desc) != "" do return true
-		it, laid := s.items[n.id]
-		if !laid do continue
-		if f, ok := s.fields[s.focused]; ok && f.dirty {
-			for p := s.items[s.focused].index; p != 0; p = t.nodes[p].parent do if p == it.index do return true
-		}
-	}
+	if t == nil || s.top_modal == 0 do return false
+	i := uit_index(t, s.top_modal)
+	if i == 0 || !job_form_node(t, &t.nodes[i]) do return false
+	if !dirty_only || uiir.str_get(t, t.nodes[i].sem.desc) != "" do return true
+	if f, ok := s.fields[s.focused]; ok && f.dirty do return true
 	return false
-}
-
-// node is in a job form (its own Reload, after the discard it asked for).
-@(private = "file")
-job_form_holds :: proc(b: ^UI_Host_Bridge, node: uiir.Node_Id) -> bool {
-	t := b.tree_state.tree
-	if t == nil || node == 0 do return false
-	for i := uit_index(t, node); i != 0; i = t.nodes[i].parent do if job_form_node(t, &t.nodes[i]) do return true
-	return false
-}
-
-// ⌘S's dialog for item it: the front modal; with none, the page drawn in place (All jobs' job form).
-@(private = "file")
-ui_bridge_save_scope :: proc(s: ^UI_Tree_State, it: UI_Tree_Item) -> bool {
-	if s.top_modal != 0 do return it.modal == s.top_modal
-	return s.page != 0 && it.dialog == s.page
 }
 
 job_sheet_holds_quit :: proc() -> bool {
@@ -3323,25 +3280,19 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 			case: return true
 			}
 		}
-		// Lua chooses the modal's Save action (or the in-place page's: All jobs' job form). Never
-		// save the workspace behind it.
+		// Lua chooses the modal's Save action. Never save the workspace behind it.
 		if e.modifiers == sapp.MODIFIER_SUPER && e.key_code == .S {
 			s := &b.tree_state
-			if t := s.tree; t != nil && s.top_modal == 0 && s.page != 0 {
-				// the page's only while the keyboard is in it; outside it, nothing (the file behind
-				// the page is not on screen)
-				if f, ok := s.items[s.focused]; !ok || !ui_bridge_save_scope(s, f) do return true
-			}
-			if t := s.tree; t != nil && (s.top_modal != 0 || s.page != 0) do for &n in t.nodes {
+			if t := s.tree; t != nil && s.top_modal != 0 do for &n in t.nodes {
 				if n.kind != .Button || .Save_Key not_in n.flags || !uit_trusted(t, &n) do continue
-				if it, ok := s.items[n.id]; ok && ui_bridge_save_scope(s, it) {
+				if it, ok := s.items[n.id]; ok && it.modal == s.top_modal {
 					// A keystroke and ⌘S can arrive before the next layout. Like
 					// Enter, flush Change first; never save the preceding snapshot.
 					if s.key_tree != nil && ui_bridge_modal_editor(b) != nil {
 						b.save_after_change = n.id
 					} else if f, has := &s.fields[s.focused]; has && f.dirty {
 						if len(s.marked) > 0 do return true
-						if field, found := s.items[s.focused]; found && ui_bridge_save_scope(s, field) {
+						if field, found := s.items[s.focused]; found && field.modal == s.top_modal {
 							if f.live {
 								f.live = false
 								f.sent = uit_dispatch(s, field.index, .Change, tf_text(&f.field))
@@ -3353,7 +3304,6 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 					return true
 				}
 			}
-			if s.top_modal == 0 && s.page != 0 do return true // the page has no Save now (its discard question)
 		}
 		// In Quick switch and New…, ⌘1…9 select a result, not a tab behind the dialog.
 		if (core.ui_focus_widget(state.focus_widget) == "palette" || state.focus_widget == "picker:new") && e.modifiers == sapp.MODIFIER_SUPER && e.key_code >= ._1 && e.key_code <= ._9 {

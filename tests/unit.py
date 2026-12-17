@@ -99,7 +99,7 @@ TIMING = [
 # Slow tests that get a process of their own (their file's other tests run in another): the slowest
 # chunk bounds the parallel phase
 ALONE = [
-    "markdown_preview_audit", "state_wire_decode_is_bounded",
+    "markdown_preview_audit", "state_wire_decode_is_bounded", "job_form_in_place_sequences",
 ]
 # Slow files whose tests run in N processes instead of one (chunks "<stem>.1" to "<stem>.N"), for the
 # same reason. Their tests must not depend on one another's order or leftovers: each passes run alone

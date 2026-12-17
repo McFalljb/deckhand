@@ -291,8 +291,6 @@ return ui.component{
 			p.sheet and ui.dialog{key = "inspector_sheet", label = "Inspector", placement = "end", modal = true, bg = "bg_overlay",
 				on_toggle = deck.act("set_focus", {widget = ""}), ui.slot("workspace.inspector", {key = "inspector", grow = 1})} or nil,
 			p.launch and ui.use("deckhand.harness", {key = "launch:" .. p.launch}) or nil,
-			-- a job draft's unsaved changes, wherever the draft is (job_sheet.lua): nothing shown
-			p.mac and ui.use("deckhand.job_sheet", {key = "guard"}) or nil,
 			approvals(p, true))
 	end,
 	compact = function(p, st, ctx)

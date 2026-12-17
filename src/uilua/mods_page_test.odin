@@ -144,7 +144,7 @@ mods_page_status_words_and_needs_you :: proc(t: ^testing.T) {
 		}
 		// the Bridge's Mods: a dot saying how many need you, and the cards "Needs you" shows
 		dot := mp_under(tr, waveb_find(tr, "mods"), "attention")
-		testing.expectf(t, dot != 0 && strings.contains(uiir.str_get(tr, tr.nodes[mp_under(tr, dot, "tip")].text), fmt.tprintf("%d mods need you", need)), "the dot counts %d", need)
+		testing.expectf(t, dot != 0 && uiir.str_get(tr, tr.nodes[dot].sem.label) == fmt.tprintf("%d mods need you", need), "the dot counts %d", need)
 		all := len(mp_cards(tr))
 		testing.expect_value(t, all, len(mods)) // All is the identity
 		counts: [3]int
@@ -230,6 +230,7 @@ mods_page_commands_and_web_authority :: proc(t: ^testing.T) {
 		mp_fire(t, &h, p, "page_header", "check", "press", `"action":"mod_check"`)
 		testing.expectf(t, mp_disabled(tr, "page_header", "reload_all") == !mac, "%s: Reload all at the Mac only", platform)
 		mp_fire(t, &h, p, "page_header", "settings", "press", `"action":"set_focus"`, `"widget":"settings_mods"`)
+		if p == PROFILE_COMPACT do mp_fire(t, &h, p, "page_header", "back", "press", `"action":"set_left_tab"`, `"tab":"sessions"`)
 	}
 	// the details of a pending mod, in a drawer (desktop) or in the cards' place (phone)
 	for platform in ([]string{"macos", "web"}) do for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {

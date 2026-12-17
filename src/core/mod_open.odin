@@ -176,6 +176,12 @@ mod_open_pending_add :: proc(tab_id: u64, mod_id, name: string) {
 	append(&mod_open_pending, Mod_Open_Pending{tab_id = tab_id, mod_id = strings.clone(mod_id), name = strings.clone(name)})
 }
 
+// The page a card opened is in a session: leave the Mods page (a global page over the desk) for it.
+@(private = "file")
+mod_open_show_session :: proc() {
+	if state.layout.left_tab == .Mods do files_apply(Set_Left_Tab{tab = .Sessions, keep_layout = true}, {kind = .UI})
+}
+
 @(private = "file")
 mod_open_details :: proc(id, opened, note: string) -> (Result, bool) {
 	ch := false
@@ -237,6 +243,7 @@ apply_mod_open :: proc(c: Mod_Open, caller: Caller, request_id: u64) -> (Result,
 			bt, is := t.kind.(Browser_Tab)
 			if is && bt.opened_by_mod == c.mod_id && bt.loading {
 				focus_session(s.id, caller)
+				mod_open_show_session()
 				session_show_tab(&s, t.id)
 				return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","opened":"url","tab_id":%d,"again":true}}`, c.mod_id, t.id)}, true
 			}
@@ -245,6 +252,7 @@ apply_mod_open :: proc(c: Mod_Open, caller: Caller, request_id: u64) -> (Result,
 		s, opened := machine_host_session()
 		if s == nil do return fail(MACHINE_PAGE_NO_SESSION), opened
 		focus_session(s.id, caller)
+		mod_open_show_session()
 		tab_id := new_id()
 		mod_open_pending_add(tab_id, c.mod_id, one_line(name, context.temp_allocator))
 		res, _, made := browser_open_tab(s, target, caller, request_id, tab_id)

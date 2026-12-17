@@ -55,7 +55,7 @@ local function switch(p, m, name)
 	end
 	local on = running(m, p.active)
 	local enable = not on and not p.mac
-	return ui.toggle{key = "toggle", label = (on and "Turn off " or "Turn on ") .. name, on = on, disabled = enable,
+	return ui.toggle{key = "toggle", label = (on and "Turn off " or "Turn on ") .. name, clip = true, w = 44, on = on, disabled = enable,
 		on_toggle = on and deck.act("mod_disable", {id = m.id}) or not enable and deck.act("mod_approve", {id = m.id, hash = m.hash}) or nil,
 		enable and ui.tooltip{key = "tip", "Turn on at your Mac · " .. p.host} or nil}
 end
@@ -99,9 +99,10 @@ local function card(p, st, m)
 		m.status == "pending_approval" and #(m.pending_caps or {}) > 0 and ui.text{key = "requests", "Requests: " .. table.concat(m.pending_caps, ", "), size = "caption", fg = "waiting", wrap = true} or false,
 		(m.last_error or "") ~= "" and ui.text{key = "error", (m.status == "disabled_blame" and "3 errors in a row: quarantined · " or "") .. m.last_error,
 			size = "caption", fg = "error", clip = true, elide = "end"} or false,
+		-- what a click does, in Deckhand's words (its own line: it never squeezes the switch)
+		ui.text{key = "click", label, size = "caption", fg = "text_secondary", wrap = true},
 		ui.row{key = "footer", w = "grow", gap = 8, align = "center",
-			ui.text{key = "click", label, size = "caption", fg = "text_secondary", w = "grow", clip = true, elide = "end"},
-			ui.text{key = "used", (m.last_used or "") ~= "" and "Used " .. m.last_used or "Not used yet", size = "caption", fg = "text_secondary", tabular = true},
+			ui.text{key = "used", (m.last_used or "") ~= "" and "Used " .. m.last_used or "Not used yet", size = "caption", fg = "text_secondary", tabular = true, w = "grow", clip = true, elide = "end"},
 			switch(p, m, name),
 			k.icon_button{key = "more", label = "More actions for " .. name, icon = "more", dense = true, selected = st.more == m.id,
 				reveal = not p.compact and "hover" or nil, on_press = ui.intent("more", {id = m.id})},
@@ -144,7 +145,8 @@ local function body(p, st, compact)
 	local list = ordered(p, st)
 	local drawer = p.detail ~= "" and not compact and not p.narrow
 	local full = p.detail ~= "" and (compact or p.narrow)
-	local cols = compact and 1 or (p.wide and not drawer) and 3 or (p.narrow and 1) or 2
+	-- three across on a wide window, two beside the details there or on a medium one, else one
+	local cols = (compact or p.narrow) and 1 or p.wide and (drawer and 2 or 3) or (drawer and 1 or 2)
 	local grid = {key = "cards", w = "grow", gap = 12, role = "list", label = "Mods"}
 	for i = 1, #list, cols do
 		local row = {key = "row:" .. ((i - 1) // cols + 1), w = "grow", gap = 12, align = "stretch"}
@@ -161,7 +163,9 @@ local function body(p, st, compact)
 		ui.row{key = "head", w = "grow", gap = 8, align = "center", wrap = true,
 			ui.icon{key = "glyph", name = "file_package", fg = "question"}, -- the Mods area's colour (POLISH-V2.md Colour)
 			ui.text{key = "title", "Mods", size = "heading", weight = "semibold", role = "heading", w = "grow"},
-			not compact and actions or false},
+			not compact and actions or false,
+			-- a phone: back to the sessions, as All jobs does
+			compact and k.button{key = "back", label = "← Back", intent = "quiet", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true})} or false},
 		ui.text{key = "summary", total == 0 and "No mods installed" or total .. " installed · " .. on .. " on", fg = "text_secondary", tabular = true},
 		compact and actions or false,
 		not p.mac and ui.text{key = "here", "Approve, turn on and reload at your Mac · " .. p.host, size = "caption", fg = "text_secondary", wrap = true} or false}

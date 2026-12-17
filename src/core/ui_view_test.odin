@@ -783,6 +783,10 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		ui_control_plane_note(c, {ok = true})
 		testing.expectf(t, ui_control_plane_rev == before + 1, "%v moves the revision", c)
 	}
+	// the master switch changes every mod's status: the Mods page reads the list again at once
+	atlas := ui_control_plane_part_rev[.Atlas]
+	ui_control_plane_note(Set_Mods_Enabled{on = true}, {ok = true})
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas], atlas + 1)
 	ui_control_plane_note(Proposal_Approve{id = "p"}, {ok = true, data = `{"approved":true,"id":"p","kind":"customization","detail":"{\"change_id\":77}"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 77 && ui_control_plane_undo.area == "atlas", "the approved change is the Inbox's undo")
 	// a fix brief approved after it changes nothing: no Undo (never 77's, which it did not do)

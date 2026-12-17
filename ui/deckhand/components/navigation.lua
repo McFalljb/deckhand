@@ -27,7 +27,7 @@ return ui.component{
 		-- colour in a short window).
 		local need = p.need > 0 and (p.need == 1 and "1 mod needs you" or p.need .. " mods need you")
 		local dot = need and ui.row{key = "attention", role = "status", label = need,
-			ui.icon{key = "glyph", name = k.status_icon("waiting"), fg = "waiting"}, ui.tooltip{key = "tip", need}} or nil
+			ui.icon{key = "glyph", name = k.status_icon("waiting"), fg = "waiting"}} or nil
 		return (p.strip and ui.row or ui.column){key = "actions", pad = p.strip and {0, 2, 2, 2} or {0, 8, 8, 8}, role = "navigation",
 			p.strip and ui.use("deckhand.dry_dock_reopen", {key = "pinned_docks", w = "14%"}) or false,
 			ui.slot("picker.library", {key = "library_links", w = p.strip and "43%" or nil}),

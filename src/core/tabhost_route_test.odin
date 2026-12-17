@@ -310,6 +310,7 @@ mod_open_url_tab_keeps_its_label :: proc(t: ^testing.T) {
 		return
 	}
 	before := browsers()
+	state.layout.left_tab = .Mods // the click comes from the Mods page
 	for c in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}}) {
 		v, calls := state.version, len(fh.calls)
 		r := run_command(Mod_Open{mod_id = "pr-dash"}, c, 5)
@@ -318,6 +319,7 @@ mod_open_url_tab_keeps_its_label :: proc(t: ^testing.T) {
 	}
 	r := run_command(Mod_Open{mod_id = "pr-dash"}, {kind = .UI}, 6)
 	if !testing.expectf(t, r.ok && r.created_id != 0, "the click opens the page: %v", r) do return
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions) // the page's session comes to the front
 	testing.expect_value(t, browsers(), before + 1)
 	testing.expect_value(t, len(mod_open_pending), 0)
 	label :: proc(id: u64) -> (string, string) {

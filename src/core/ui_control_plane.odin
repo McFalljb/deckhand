@@ -257,7 +257,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		else if ui_control_plane_undo.area == "atlas" do ui_control_plane_undo = {}
 	case Proposal_Dismiss, Rejection_Restore,
 	     Memory_Write, Remember, Memory_Curate, Memory_Rebuild, Adoption_Restore, Adoption_Purge, Set_Mods_Paused,
-	     Restart_Without_Mods:
+	     Restart_Without_Mods, Set_Mods_Enabled:
 		ui_control_plane_bump({.Atlas})
 	case Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Set_Enabled, Job_Delete,
 	     Job_Owner_Reassign, Job_Run_Done:
@@ -687,11 +687,17 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	a.ledger_error = ui_cp_decode(ledger_changes_list(UI_CP_LEDGER_LIMIT), &a.ledger)
 	r, _ = adoption_list_apply(Adoption_List{}, me)
 	a.adoptions_error = ui_cp_decode(r, &a.adoptions)
-	r, _ = apply_mod_list(Mod_List{})
+	// the mods live in the core: a window with a core of its own asks it (client_call); the list
+	// it would read here is its own process's, which runs none
+	if replica_process && replica_mod_list != nil do r = replica_mod_list()
+	else do r, _ = apply_mod_list(Mod_List{})
 	a.mods_error = ui_cp_decode(r, &a.mods)
 	r, _ = memory_list_apply(Memory_List{limit = UI_CP_MEMORY_LIMIT}, me)
 	a.memory_error = ui_cp_decode(r, &a.memory)
 }
+
+// The core's mod_list, asked by a window replica (client_core.odin sets it): its strings temp.
+replica_mod_list: proc() -> Result
 
 // Use the same read-only inventory sources as the local user's commands. Never
 // retain the account homes, MCP arguments, plugin configuration or profile bodies in a view.

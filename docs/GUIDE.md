@@ -3391,7 +3391,8 @@ The details show the mod's status and who made it, **Approve** (a waiting versio
 (both at this Mac), **Disable**, **Revert** and **Reload**, what a click on its card does with
 **Open**, what it may do, what waits for your approval, its errors, how many times it was used
 and when, and its palette actions. From a paired browser, the page shows the same cards; Approve,
-Enable and Reload say **at your Mac**.
+Enable and Reload say **at your Mac**. On a phone, **Mods** is under **Bridge**; the details take the
+cards' place, and **← Back** returns to your sessions.
 
 ### Harness overlays
 

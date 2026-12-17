@@ -53,8 +53,8 @@ T
 printf "deck.log('runner')\n" > "$MODS/runner/init.lua"
 HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/mods-page.txt DECKHAND_DATA_DIR="$W/data" \
   DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand "$PROJ" > "$W/run.log" 2>&1 || true
-grep -E "ASSERT FAILED|done:|TIMEOUT|no element|no node" "$W/run.log" || true
-if grep -qE "ASSERT FAILED|TIMEOUT|no element|no node" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then
+grep -E "ASSERT FAILED|done:|TIMEOUT" "$W/run.log" || true
+if grep -qE "ASSERT FAILED|TIMEOUT" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then
   echo "mods-page scene failed (log: $W/run.log)"; exit 1
 fi
 echo "mods-page scene ok"

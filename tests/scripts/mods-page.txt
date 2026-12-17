@@ -3,22 +3,21 @@
 wait 1200
 assert_state open_sessions.# 1
 ui_command {"type":"set_mods_enabled","on":true}
-eventually
-assert_node deckhand.navigation/mods 3
-# ---- the Bridge's Mods: the count, and a dot while one needs you (runner asks to run commands)
-hovernode deckhand.navigation/mods/attention
-eventually
-assert_tip 1 mod needs you
 clicknode deckhand.navigation/mods
 eventually
 assert_state layout.left_tab mods
-assert_node page_header/summary 3 installed · 2 on
+# Check mods (the page's header) reads the list again, as the user's own switch does
+clicknode actions/check
+eventually
+assert_drawn 3 installed · 2 on
+# ---- the Bridge's Mods: the count, and a dot while one needs you (runner asks to run commands)
+assert_node deckhand.navigation/mods Mods|3|1 mod needs you
 # needs you first, then on by name
 assert_node mod:runner/open/copy/head/status Needs approval
 assert_node mod:notes/open/copy/head/status On
 assert_node mod:pr-dash/open/copy/head/status On
-assert_node mod:pr-dash/footer/click Opens 127.0.0.1:8787 in a browser tab
-assert_node mod:notes/footer/click Opens its details
+assert_node mod:pr-dash/click Opens 127.0.0.1:8787 in a browser tab
+assert_node mod:notes/click Opens its details
 assert_node mod:runner/warning Can run any command on this Mac
 assert_in_window mod:runner
 shot mods-page/page-dark
@@ -35,7 +34,7 @@ assert_no_node deckhand.mod_detail/header
 clicknode mod:notes/footer/toggle
 eventually
 assert_node mod:notes/open/copy/head/status Off
-assert_node page_header/summary 3 installed · 1 on
+assert_drawn 3 installed · 1 on
 clicknode mod:notes/footer/toggle
 eventually
 assert_node mod:notes/open/copy/head/status On
@@ -50,7 +49,7 @@ eventually
 # ---- a card that opens a page: one browser tab, labelled with the mod's name
 clicknode mod:pr-dash/open
 eventually
-assert_state focus.kind browser
+assert_state layout.left_tab sessions
 assert_drawn Opened by mod PR Dashboard
 shot mods-page/opened-dark
 # ---- Settings › Safety › Mods: the switches and the link to the page, no per-mod buttons
@@ -61,9 +60,10 @@ eventually
 clicknode sub:mods
 eventually
 assert_no_node mods/approve
-assert_node mods_page/copy/label 3 mods · 1 needs you
+assert_drawn 3 mods · 1 needs you
 shot mods-page/settings-dark
 clicknode open_mods_page
 eventually
 assert_state layout.left_tab mods
 assert_no_node rail/section:safety
+quit

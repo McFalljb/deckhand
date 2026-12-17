@@ -167,7 +167,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		if n >= SHOW_FILE_MAX_TABS do return refuse("too_many_tabs", fmt.tprintf("%d tabs agents opened are open in this session", n), "ask the user to close some of the tabs you showed; a file already open answers without a new tab"), false
 	}
 	tab := Tab{id = new_id(), title = strings.clone(filepath.base(p)), status = .Running}
-	if md do tab.kind = Markdown_Tab{path = strings.clone(p)}
+	if md do tab.kind = Markdown_Tab{path = strings.clone(p), ide = !agent && opened_in_ide(caller) && session_has_ide(s)} // the user's, in the IDE: stays there
 	else do tab.kind = Editor_Tab{path = strings.clone(p)}
 	window_view_open(tab.id, tab.kind, c.line, anchor) // the editor's buffer reads the file now
 	// a pi or Claude tab's: right after its own tab, in its pane (open_pane; else at the end of the

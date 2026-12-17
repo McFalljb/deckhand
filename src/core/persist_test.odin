@@ -330,6 +330,37 @@ persist_legacy_active_tab_survives_empty_ide_leaf :: proc(t: ^testing.T) {
 	testing.expect(t, persist_disk_cycle(t, root, "legacy active"))
 }
 
+// A preview the user opened in the IDE says so ("ide") and keeps its place there, beside the code,
+// across a save and a restore; one opened from the session stays in the Session set. Atlas has no
+// IDE: a flag there (never written) changes nothing.
+@(test)
+persist_ide_preview_keeps_its_set :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "ide-preview")
+	tk_env(t, "HOME", root)
+	tk_home(t, fmt.tprintf("%s/data", root))
+	for f in ([]string{"p/a.txt", "p/R.md", "p/S.md", "h/N.md"}) do assert(tk_write(fmt.tprintf("%s/%s", root, f)))
+	saved :: `{"v":1,"projects":[{"cwd":"$ROOT/p"}],"open_sessions":[{"pi_session_id":"s1","cwd":"$ROOT/p","session_dir":"","project":"$ROOT/p",
+	"tabs":[{"kind":"pi"},{"kind":"editor","path":"$ROOT/p/a.txt"},{"kind":"markdown","path":"$ROOT/p/R.md","ide":true},{"kind":"markdown","path":"$ROOT/p/S.md"}],"active_tab":3,
+	"ide_panes":{"tree":{"split":"right","ratio":0.500,"a":{"pane":0},"b":{"pane":1}},"tab_pane":[0,0,1,0],"active":[1,2],"focused":1}}],
+	"home":{"pi_session_id":"h1","tabs":[{"kind":"pi"},{"kind":"markdown","path":"$ROOT/h/N.md","ide":true}],"active_tab":0}}`
+	text, _ := strings.replace_all(saved, "$ROOT", root, context.temp_allocator)
+	if !testing.expect_value(t, workspace_restore(text), "") do return
+	for round in 0 ..< 2 {
+		label := round == 0 ? "restored" : "saved and restored again"
+		if why := workspace_panes_check(); !testing.expectf(t, why == "", "%s: %s", label, why) do return
+		s, hs := &state.open_sessions[0], home_session()
+		if !testing.expect(t, hs != nil && len(s.tabs) == 4 && len(hs.tabs) > 1, label) do return
+		r, md := s.tabs[2], s.tabs[3]
+		testing.expectf(t, ide_tab(s, r.kind) && tree_pane(&s.ide, r.pane) != nil && r.pane != s.tabs[1].pane && tree_pane(&s.ide, r.pane).active == r.id, "%s: the IDE preview beside the code", label)
+		testing.expectf(t, !ide_tab(s, md.kind) && tree_pane(&s.session_tree, md.pane) != nil, "%s: the session's preview", label)
+		testing.expectf(t, len(hs.ide.panes) == 0 && tree_pane(&hs.session_tree, hs.tabs[len(hs.tabs) - 1].pane) != nil, "%s: Atlas's preview in its strip", label)
+		saved_now := workspace_json()
+		testing.expectf(t, strings.count(saved_now, `"ide":true`) == 1, "%s: only the IDE preview says so", label)
+		if round == 0 && !persist_disk_cycle(t, fmt.tprintf("%s/cycle", root), label) do return
+	}
+}
+
 // An older Deckhand kept every Markdown tab, and Atlas's file tabs, in the IDE tree
 // ("ide_panes"): Atlas has no IDE view and a preview reads beside the agent, so they come back in
 // the Session set, in their session's first pane, not shown over what it showed. Editors of a

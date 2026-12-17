@@ -8,9 +8,10 @@ import "core:fmt"
 // Tab.pane identifies its leaf and pane ids are unique across both trees. The
 // device's mode chooses which focused pane has the keyboard, never which tree
 // owns a tab. The session's flat tabs array still owns every tab exactly once.
-// Which tree is the tab's kind's and its session's (ide_tab), never where it was opened from:
-// editors and Changes in the IDE, a Markdown preview in the Session set, and nothing in the IDE
-// of a session that has no IDE view to show it (Atlas, another machine's: session_has_ide).
+// Which tree is the tab's kind's and its session's (ide_tab): editors and Changes in the IDE, a
+// Markdown preview in the Session set unless the user opened it in the IDE (Markdown_Tab.ide), and
+// nothing in the IDE of a session that has no IDE view to show it (Atlas, another machine's:
+// session_has_ide).
 //
 // Two words, two helpers, nothing implicit:
 //   - focused (tab_focused): the focused pane's active tab of the current session;
@@ -39,11 +40,12 @@ Pane_Tree :: struct {
 }
 
 // The IDE is for editing code: editors and Changes. A Markdown preview is read beside the agent,
-// in the session's own strip, except in a Files session, which is all IDE.
+// in the session's own strip, unless the user opened it while working in the IDE (it can sit in an
+// IDE split beside the code), and in a Files session, which is all IDE.
 ide_kind :: proc(s: ^Open_Session, kind: Tab_Kind) -> bool {
-	switch _ in kind {
+	switch k in kind {
 	case Editor_Tab, Changes_Tab: return true
-	case Markdown_Tab: return s.agent == .Files
+	case Markdown_Tab: return s.agent == .Files || k.ide
 	case Pi_Tab, Claude_Tab, Shell_Tab, Browser_Tab, App_Tab, Atlas_View_Tab: return false
 	}
 	return false
@@ -57,6 +59,13 @@ session_has_ide :: proc(s: ^Open_Session) -> bool {
 
 ide_tab :: proc(s: ^Open_Session, kind: Tab_Kind) -> bool {
 	return session_has_ide(s) && ide_kind(s, kind)
+}
+
+// Whether caller's open is the user's in the IDE: the user (or their script), never an agent,
+// with this device in IDE mode. A Markdown preview opened so stays in the IDE (Markdown_Tab.ide);
+// one an agent shows, or the user opens from a session or chat, goes to the Session set.
+opened_in_ide :: proc(caller: Caller) -> bool {
+	return caller_is_user(caller) && state.layout.left_tab == .Files
 }
 
 tree_for_set :: proc(s: ^Open_Session, ide: bool) -> ^Pane_Tree {
@@ -781,13 +790,14 @@ nodes_drop :: proc(s: ^Pane_Tree, drop: []int) {
 // ---- checks ----
 
 // What is wrong with s's panes ("" = nothing; a session with no panes yet is whole): every tab in
-// one of its panes, in the tree its kind belongs to (ide_tab); no IDE panes in a session with no
-// IDE view (a tab there is one the user cannot reach); every pane with a
+// one of its panes, in the tree its kind belongs to (ide_tab); no IDE panes, and no Markdown tab
+// opened in the IDE, in a session with no IDE view (a tab there is one the user cannot reach); every pane with a
 // tab, showing one of its own; s.active_tab the focused pane's; the tree's leaves exactly the
 // panes, parents and ratios right; at most PANES_MAX; Home one pane; the main tab first.
 session_check :: proc(s: ^Open_Session) -> string {
 	if s == nil || len(s.panes) + len(s.ide.panes) == 0 do return ""
 	for t in s.tabs {
+		if mt, is := t.kind.(Markdown_Tab); is && mt.ide && !session_has_ide(s) do return fmt.tprintf("Markdown tab %d opened in an IDE its session has not", t.id)
 		tree := tree_for_set(s, ide_tab(s, t.kind))
 		if tree_pane(tree, t.pane) == nil do return fmt.tprintf("tab %d in wrong tree (%d)", t.id, t.pane)
 	}

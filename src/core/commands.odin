@@ -495,6 +495,7 @@ Restore_Tab :: struct {
 	pane_active: bool, // with a layout: the tab its pane showed
 	held:       u32, // its process runs in the session holder's terminal `held` (adopted at launch)
 	atlas_view: Atlas_View, // Atlas_View tabs: which pinned Atlas view (persist.odin)
+	ide:        bool, // Markdown tabs: the user opened it in the IDE (Markdown_Tab.ide; persist.odin)
 }
 // A restored session's saved panes (persist.odin panes_parse; restored by restore_panes in
 // panes_restore.odin). nodes[0] is the tree's root; no nodes: one pane holding every tab.
@@ -2882,7 +2883,7 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 	}
 	if rt.kind == .Markdown {
 		if !regular_or_missing(rt.cwd) do return 0
-		return pane_add_tab(s, Tab{id = new_id(), kind = Markdown_Tab{path = strings.clone(rt.cwd)}, title = strings.clone(filepath.base(rt.cwd)), status = .Not_Started}).id
+		return pane_add_tab(s, Tab{id = new_id(), kind = Markdown_Tab{path = strings.clone(rt.cwd), ide = rt.ide && session_has_ide(s)}, title = strings.clone(filepath.base(rt.cwd)), status = .Not_Started}).id
 	}
 	if rt.kind == .Browser {
 		// rt.cwd is its URL; the page loads once the session is focused

@@ -890,9 +890,10 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 		if !r.ok do return last && files_session_close_if_empty(c.session, caller)
 		s := find_session(c.session)
 		if s == nil do return false
-		pane_add_tab(s, Tab{id = tab_id, kind = Markdown_Tab{path = strings.clone(c.path)}, title = strings.clone(filepath.base(c.path)), status = .Running})
+		kind := Markdown_Tab{path = strings.clone(c.path), ide = opened_in_ide(caller) && session_has_ide(s)}
+		pane_add_tab(s, Tab{id = tab_id, kind = kind, title = strings.clone(filepath.base(c.path)), status = .Running})
 		session_show_tab(s, tab_id)
-		focus_file_session(s.id, caller, false, ide_tab(s, Markdown_Tab{}))
+		focus_file_session(s.id, caller, false, ide_tab(s, kind))
 		r.created_id = tab_id
 		return true
 	case Diff_File:

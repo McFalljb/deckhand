@@ -968,8 +968,8 @@ project_tab_sets :: proc(t: ^testing.T) {
 	h.view_rev = 1
 	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
 	// a Markdown preview is a Session tab (the core's "set"): in the session strip, never the IDE's
-	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"shell"},{"session":5,"id":8,"kind":"editor","title":"code"},{"session":5,"id":9,"kind":"changes","title":"Changes"},{"session":5,"id":10,"kind":"markdown","title":"notes.md","set":"session"}]}`))
-	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":8,"kind":"editor","name":"code","doc":4},{"session":5,"tab":9,"kind":"changes","name":"","title":"Changes","doc":0},{"session":5,"tab":10,"kind":"markdown","name":"notes.md","doc":5}],"open":[{"id":14,"name":"elsewhere.txt"}]}`))
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"shell"},{"session":5,"id":8,"kind":"editor","title":"code"},{"session":5,"id":9,"kind":"changes","title":"Changes"},{"session":5,"id":10,"kind":"markdown","title":"notes.md","set":"session"},{"session":5,"id":11,"kind":"markdown","title":"spec.md","set":"ide"}]}`))
+	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":8,"kind":"editor","name":"code","doc":4},{"session":5,"tab":9,"kind":"changes","name":"","title":"Changes","doc":0},{"session":5,"tab":10,"kind":"markdown","name":"notes.md","doc":5},{"session":5,"tab":11,"kind":"markdown","name":"spec.md","doc":6}],"open":[{"id":14,"name":"elsewhere.txt"}]}`))
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	host_activate(&h, PROFILE_COMPACT)
 	for platform in ([]string{"macos", "web"}) {
@@ -981,7 +981,10 @@ project_tab_sets :: proc(t: ^testing.T) {
 				tr := &h.profiles[profile].tree
 				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:7") != 0, !ide)
 				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:10") != 0, !ide)
-				testing.expect(t, work_node(tr, "deckhand.ide", "tab:10") == 0 && work_node(tr, "deckhand.ide", "file:10") == 0, "no Markdown preview in the IDE")
+				testing.expect(t, work_node(tr, "deckhand.ide", "tab:10") == 0 && work_node(tr, "deckhand.ide", "file:10") == 0, "no Session preview in the IDE")
+				// one the user opened in the IDE stays there
+				testing.expect(t, work_node(tr, "deckhand.work", "tab:11") == 0, "no IDE preview in the session strip")
+				testing.expect_value(t, work_node(tr, "deckhand.ide", profile == PROFILE_DESKTOP ? "tab:11" : "file:11") != 0, ide)
 				for key in ([]string{"tab:8", "tab:9"}) {
 					testing.expect_value(t, work_node(tr, "deckhand.work", key), 0)
 					item := profile == PROFILE_DESKTOP ? key : fmt.tprintf("file:%s", key[4:])

@@ -3699,8 +3699,10 @@ On desktop, **All jobs** keeps the Bridge on the left. The next column lists job
 and owner. Search by job, owner, host or folder, use **Running**, **Attention** or **Paused**,
 or choose **Filter by owner** beside the search box. **Attention** includes broken notes,
 failed runs and jobs waiting for you. Select a local job to see its **Definition**, **Runs**
-and **Note** in the main area. No Inspector is needed. **Edit job…** opens the complete
-saved definition, not the shortened prompt preview. **Note** also has the enable, reassign
+and **Note** in the main area. On the Mac, **Edit** makes that same panel editable. **New job**
+uses the same space. The prompt and steps sit beside the schedule, workspace and run settings;
+on narrower windows the settings follow the steps. **Save** and **Cancel** stay at the bottom.
+Editing loads the complete saved definition, never the shortened list preview. **Note** has the enable, reassign
 and delete controls. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
@@ -3733,7 +3735,7 @@ Use **Open last report** to read the report. **Clear filters** returns to all jo
 ### The job sheet
 
 On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
-choose **Edit job…** in its row or details. In a paired desktop browser, create a single-prompt
+choose **Edit** in All jobs or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
 complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
@@ -3751,7 +3753,8 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
   and choose **Use custom**. Then choose **Thinking**.
   Leave it blank for pi's default.
 - **Access** (read or full) and **Notify** (always, attention or never).
-- **Advanced**: Enabled (when editing; a new job is always enabled), active hours, max cost,
+- **Enabled** is beside **Job definition** when editing in All jobs and under **Advanced** in the project form. New jobs start enabled.
+- **Advanced**: active hours, max cost,
   timeout, max turns, touches (comma-separated paths; quote a path that holds a comma,
   as in `"src/a,b", docs/`), worktree, and the scripts' and handoff's settings:
   - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**

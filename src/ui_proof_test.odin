@@ -3101,6 +3101,7 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	ui_bridge_live, state.layout.left_tab = &b, .All_Jobs
 	tree := ui_bridge_tree(&b)
 	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
+	ui_bridge_sync_views(&b, &s)
 	proof_popup(t, &b, "new job")
 	for key in ([]sapp.Keycode{.K, .J}) {
 		e := sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = sapp.MODIFIER_SUPER}
@@ -3111,7 +3112,13 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	box, _ := proof_box(&b, b.tree_state.top_modal)
 	r, visible := proof_box(&b, field)
 	testing.expectf(t, visible && r.x >= box.x && r.x + r.z <= box.x + box.z, "job name %v inside form %v", r, box)
-	ui_tree_focus(&b.tree_state, field)
+	list, shown := proof_box(&b, proof_id(ui_bridge_tree(&b), "jobs", proof_find(ui_bridge_tree(&b), "all_jobs")))
+	prompt, editable := proof_box(&b, proof_id(ui_bridge_tree(&b), "prompt", proof_find(ui_bridge_tree(&b), "form")))
+	testing.expectf(t, shown && box.x >= list.x + list.z - 1, "editor %v occupies the detail pane, not the jobs list %v", box, list)
+	testing.expectf(t, editable && prompt.w >= px(240), "multiline prompt has room for extended editing: %v", prompt)
+	ui_tree_focus(&b.tree_state, 0)
+	proof_click(&b, field) // field focus moves on pointer down, not button release
+	testing.expect(t, field != 0 && b.tree_state.focused == field, "the inline editor receives pointer events")
 	seq := b.result_seq
 	for ch in "Check" {
 		testing.expect(t, proof_ev(.CHAR, ch = ch))

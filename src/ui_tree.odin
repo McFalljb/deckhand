@@ -1337,6 +1337,20 @@ uit_label :: proc(w: ^Walker, n: ^uiir.Node) -> string {
 
 @(private = "file")
 uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
+	// A bundled editor in the leading slot may replace a region's contents
+	// in flow. Keep the same input isolation as a sheet, not its floating box.
+	t := w.t
+	if n.kind == .Column && n.sem.role == 12 && ctx.modal == 0 && uit_trusted(t, n) { // region
+		slot := &t.nodes[n.first_child]
+		root := &t.nodes[slot.first_child]
+		page := &t.nodes[root.first_child]
+		if slot.kind == .Slot && root.kind == .Column && page.kind == .Dialog &&
+		   slot.provider == n.provider && root.provider == n.provider && page.provider == n.provider &&
+		   .Hidden not_in (slot.flags | root.flags | page.flags) && .Replace_Parent in page.flags && .Modal in page.flags {
+			uit_dialog(w, root.first_child, ctx, uit_elem(w.s, root.first_child), true, inline_page = true)
+			return
+		}
+	}
 	for c := n.first_child; c != 0; c = w.t.nodes[c].next_sibling do uit_node(w, c, ctx)
 }
 
@@ -2284,7 +2298,7 @@ uit_dismissible :: proc(n: ^uiir.Node) -> bool {
 }
 
 @(private = "file")
-uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, trusted: bool) {
+uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, trusted: bool, inline_page := false) {
 	t, s := w.t, w.s
 	n := &t.nodes[i]
 	id := n.id
@@ -2314,9 +2328,26 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	scrim_node := uiir.node_id_make("deckhand.uit.scrim", id, "")
 	scrim_elem := uit_elem(s, i, .Scrim)
 	w.reg.elements[id] = elem
-	if modal do w.reg.elements[scrim_node] = scrim_elem
-	layer_open(layer, id, modal, modal, blocks_below = modal)
+	if modal && !inline_page do w.reg.elements[scrim_node] = scrim_elem
+	layer_open(layer, id, modal, modal && !inline_page, blocks_below = modal)
 	defer layer_close()
+	if inline_page {
+		s.top_modal, s.popup = id, 0
+		ctx.owner, ctx.layer, ctx.dialog, ctx.modal = id, layer, id, id
+		ctx.group, ctx.nav, ctx.dir = 0, 0, .Column
+		d := uit_decl(w, n, .Column)
+		d.layout.sizing = {clay.SizingGrow(), clay.SizingGrow()}
+		// The registry needs the owner's own paint command to attach hits.
+		if d.backgroundColor == {} do d.backgroundColor = cc(pal.bg)
+		d.floating = {attachTo = .Parent, zIndex = z, clipTo = .AttachedParent}
+		ctx.popup_w = uit_room(w, elem)
+		uit_item(w, i, ctx, elem, hit = true)
+		if clay.UI(elem)(d) {
+			ctx.clip = uit_clip_push(s, elem, ctx.clip)
+			uit_kids(w, n, ctx)
+		}
+		return
+	}
 	if modal {
 		layer_claim(scrim_node)
 		if clay.UI(scrim_elem)({

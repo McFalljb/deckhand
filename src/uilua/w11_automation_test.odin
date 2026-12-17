@@ -455,11 +455,15 @@ all_jobs_new_large_library :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "workspaces", strings.to_string(owners)))
 	host_update(&h)
 	w11_tap(t, &h, D, "deckhand.job_sheet", "new")
+	w11_sent(t, &h, "job_form_new")
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"job_form_new","ok":true,"data":{"for_project":"none","folder":""}}}`))
+	host_update(&h)
 	tr := &h.profiles[D].tree
 	if !testing.expectf(t, w11_in(tr, "form", "name") != 0, "New job opens an editable draft: %v", h.diags[:]) do return
 	w11_tap(t, &h, D, "form", "name", "change", `{"value":"Lint"}`)
 	w11_tap(t, &h, D, "form", "prompt", "change", `{"value":"Check the build"}`)
 	last := uiir.MAX_NODES_PER_COMPONENT
+	w11_tap(t, &h, D, "select:owner", "pick")
 	w11_tap(t, &h, D, "form", "filter", "change", fmt.tprintf(`{{"value":"Workspace %d"}}`, last))
 	w11_tap(t, &h, D, "form", fmt.tprintf("for:%d", last))
 	w11_tap(t, &h, D, "form", "create")

@@ -166,6 +166,8 @@ UI_Host_Bridge :: struct {
 	chat_async: Client_Async,
 	chat_request: u64,
 	chat_sock: rawptr,
+	job_detail: string, // selected note, redacted for display; never a source for Save
+	job_detail_stamp: u64,
 	job_validate: uiir.Node_Id, // last field edited; validation waits for a pause
 	job_validate_at: time.Tick,
 	job_validate_delay: time.Duration,
@@ -233,6 +235,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	core.files_filter_delay(&b.filter_timer)
 	client_async_drop(&b.chat_async)
 	core.ui_library_free(&b.library)
+	delete(b.job_detail, b.pending.allocator)
 	delete(b.quick_query, b.pending.allocator)
 	delete(b.pending)
 	for k in b.mod_caps do delete(k)
@@ -507,7 +510,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	}
 	quick_updated := false
 	if quick_changed && unchanged {
-		win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial)
+		win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial, b.job_detail)
 		push_view(b, "window", win, core.ui_view_hash(win))
 		quick_updated = uilua.host_update(&b.host)[b.cfg.profile]
 		if !ui_bridge_any_stale_used(b) do return quick_updated
@@ -630,7 +633,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		actions := ui_bridge_actions_json(s)
 		push_view(b, "actions", actions, core.ui_view_hash(actions))
 		if !scope.web {
-			win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial)
+			win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial, b.job_detail)
 			push_view(b, "window", win, core.ui_view_hash(win))
 		}
 	}
@@ -759,11 +762,15 @@ atlas_chat_open :: proc() {
 // deck.view.window: the window's own: navigation requests, and while Set up Deckhand is open
 // (focus "setup") what it shows: the agents found (looked for, never run), the main folder set and
 // the one found (core.setup_detect). Never a browser's (web and phone set up no Mac).
-ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_Open = nil, setup_serial: u64 = 0) -> string {
+ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_Open = nil, setup_serial: u64 = 0, job_detail := "") -> string {
 	b := strings.builder_make(context.temp_allocator)
 	if ui_bridge_boot == 0 do ui_bridge_boot = time.now()._nsec
 	fmt.sbprintf(&b, `{{"boot":"%d","atlas_section":`, ui_bridge_boot)
 	core.json_quote(&b, ui_bridge_atlas_want.section)
+	if job_detail != "" && s.layout.left_tab == .All_Jobs {
+		strings.write_string(&b, `,"job_detail":`)
+		strings.write_string(&b, job_detail)
+	}
 	fmt.sbprintf(&b, `,"atlas_serial":%d`, ui_bridge_atlas_want.serial)
 	if core.ui_focus_widget(s.focus_widget) == "picker" && (s.focus_widget == "picker:rename_project" || ui_bridge_requested.id == "rename_project") {
 		for &p in s.projects do if p.id == s.selected_project && p.group != .Chats {
@@ -1076,6 +1083,7 @@ ui_bridge_show :: proc(b: ^UI_Host_Bridge) -> ^uiir.Tree {
 		if b.has_shown do uiir.tree_destroy(&b.shown)
 		b.shown = uiir.tree_clone(&pr.tree)
 		b.has_shown, b.shown_gen, b.shown_rec = true, pr.gen, pr.recovery
+		if b == ui_bridge_live && b.cfg.platform == "macos" && (state.layout.left_tab == .All_Jobs || b.job_detail_stamp != 0) do job_panel_read(b)
 	}
 	return &b.shown
 }
@@ -1780,6 +1788,9 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		if !valid || page < 0 || page > core.FILES_ROWS_MAX do return "invalid page"
 		b.explorer_page = int(page)
 		ui_bridge_window_gen += 1
+	case "job_form_new":
+		if b.cfg.platform != "macos" || state.layout.left_tab != .All_Jobs || job_sheet_modal() do return "not the local All jobs page"
+		ui_bridge_result(b, id, {ok = true, data = `{"for_project":"none","folder":""}`})
 	case "job_form_close":
 		if b.cfg.platform != "macos" do return "not the local Jobs page"
 		b.job_validate = 0
@@ -2037,6 +2048,51 @@ job_sheet_request :: proc(c: core.Job_Sheet) -> (core.Result, bool) {
 		}
 	}
 	return {ok = true}, true
+}
+
+// Read just the selected local note when its identity or revision changes.
+// The window view is bundled-only. Keep this separate from last_result: a
+// passive selection must never open a draft or overwrite a pending save.
+@(private = "file")
+job_panel_read :: proc(b: ^UI_Host_Bridge) {
+	t := &b.shown
+	id, path := "", ""
+	if state.layout.left_tab == .All_Jobs {
+		for &n in t.nodes {
+			if n.kind != .Scroll || !uit_trusted(t, &n) do continue
+			key := uiir.str_get(t, n.key)
+			if !strings.has_prefix(key, "job_details:") do continue
+			id = key[len("job_details:"):]
+			for &row in state.jobs do if row.machine == 0 && row.id == id do path = row.path
+			break
+		}
+	}
+	stamp := u64(0)
+	if path != "" do if info, err := os.stat(path, context.temp_allocator); err == nil && info.size <= core.JOB_NOTE_MAX {
+		stamp = core.ui_view_hash(fmt.tprintf("%s\x00%s\x00%d:%d", id, path, time.time_to_unix_nano(info.modification_time), info.size))
+	}
+	if stamp == b.job_detail_stamp do return
+	b.job_detail_stamp = stamp
+	delete(b.job_detail, b.pending.allocator)
+	b.job_detail = ""
+	ui_bridge_window_gen += 1
+	app.redraw = true
+	if stamp == 0 do return
+	bytes, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil || len(bytes) > core.JOB_NOTE_MAX do return
+	form, why := job_form_from_note(string(bytes))
+	if why != "" do return
+	form = core.job_form_steps(form, string(bytes))
+	steps := form.steps[:form.n_steps]
+	for &step in steps {
+		if len(step.text) > uiir.MAX_TEXT do return
+		step.text, step.name = core.redact_secrets(step.text), core.redact_secrets(step.name)
+	}
+	data, merr := json.marshal(struct {
+		job, model, access, notify, timeout, max_turns: string,
+		steps: []core.Job_Form_Step,
+	}{id, core.redact_secrets(form.model), form.access, form.notify, form.timeout, form.max_turns, steps}, allocator = context.temp_allocator)
+	if merr == nil do b.job_detail = strings.clone(string(data), b.pending.allocator)
 }
 
 // Only the bundled local sheet gets a full form, on demand. The jobs selector

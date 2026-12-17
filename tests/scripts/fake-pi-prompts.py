@@ -8,6 +8,7 @@ working with its prompt_title, then FAKE_PI_ANSWER_LINES (default 12) lines `ans
 <first line>`, then pi.status idle. FAKE_PI_SESSION_FILE: pi's session file (JSON lines, as pi
 writes them): its user messages and answers are drawn at the start, as pi draws a resumed session,
 each message sent is appended to it (with its answer), and pi.session names it.
+FAKE_PI_START_DELAY: seconds before anything is drawn (a slow start; the bridge has reported).
 A bracketed paste is one message, whatever its lines. Three commands that are not prompts (no
 status): `!trust` (a folder-trust dialog, answered with Return), `!menu` (a numbered menu, answered
 with its number) and `!login` (an API key, read without echo); each prints what it read as
@@ -19,6 +20,7 @@ import re
 import socket
 import sys
 import termios
+import time
 
 ESC = "\x1b"
 PASTE_START, PASTE_END = ESC + "[200~", ESC + "[201~"
@@ -138,6 +140,7 @@ def main():
     send({"id": "h", "type": "hello", "token": os.environ["DECKHAND_TOKEN"]})
     send({"id": "s", "type": "pi.session", "pi_session_id": "cccc-1", "session_file": SESSION, "cwd": os.getcwd()})
     status("idle")
+    time.sleep(float(os.environ.get("FAKE_PI_START_DELAY", "0")))  # a slow start: nothing drawn yet
     history()
     sys.stdout.write(ESC + "[?2004h")  # bracketed paste, as pi's editor turns on
     out("FAKE PI PROMPTS READY")

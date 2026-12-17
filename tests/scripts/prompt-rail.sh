@@ -56,7 +56,7 @@ done
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/pdr.XXXXXX")
 HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/prompt-rail.txt \
   DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
-  DECKHAND_CMD="exec python3 -I '$ROOT/tests/scripts/fake-pi-prompts.py'" FAKE_PI_LOG="$W/pi.log" FAKE_PI_SESSION_FILE="$PI_SESSION" \
+  DECKHAND_CMD="exec python3 -I '$ROOT/tests/scripts/fake-pi-prompts.py'" FAKE_PI_LOG="$W/pi.log" FAKE_PI_SESSION_FILE="$PI_SESSION" FAKE_PI_START_DELAY=1.5 \
   DECKHAND_CLAUDE_CMD="exec python3 -I '$ROOT/tests/scripts/fake-claude.py' \"\$@\"" \
   FAKE_CLAUDE_LOG="$W/claude.log" FAKE_CLAUDE_SESSION=0c1a0de0-3333-4222-8333-444455556666 \
   FAKE_CLAUDE_TURN_MS=200 FAKE_CLAUDE_ANSWER_LINES=60 \
@@ -77,7 +77,7 @@ fi
 python3 -I - "$W/data" "$W/run.log" <<'PY' || { echo "prompt-rail scene failed: marks and prompt.submitted disagree"; exit 1; }
 import glob, json, os, re, sys
 data, run = sys.argv[1], sys.argv[2]
-titles = {}
+titles, harness = {}, {}
 for path in sorted(glob.glob(os.path.join(data, "commands.log*")), reverse=True):
     for line in open(path, encoding="utf-8", errors="replace"):
         if '"prompt.submitted"' not in line:
@@ -88,6 +88,7 @@ for path in sorted(glob.glob(os.path.join(data, "commands.log*")), reverse=True)
             continue
         if e.get("event") == "prompt.submitted":
             titles.setdefault(e["tab_id"], []).append(e.get("title", ""))
+            harness[e["tab_id"]] = e.get("harness", "")
 rails = {}
 for line in open(run, encoding="utf-8", errors="replace"):
     m = re.search(r"assert ok: prompt rail marks = (\d+) tab (\d+) texts (\[.*\])\s*$", line)
@@ -95,13 +96,15 @@ for line in open(run, encoding="utf-8", errors="replace"):
         rails[int(m.group(2))] = json.loads(m.group(3))
 bad = []
 EARLIER = ["Earlier: tidy the **cart** styles", "Earlier: bump the version"]
+if sorted(harness.values()).count("pi") != 1:
+    bad.append(f"prompt.submitted harnesses {harness}, want one pi tab")
 if len(rails) != 5:
     bad.append(f"rails seen in {len(rails)} tabs, want 5 (pi, Claude, Codex, Copilot, Codex full screen)")
 for tab, got in rails.items():
     # empty and slash-command titles make no mark, nor prompts sent on the alternate screen
     want = [t for t in titles.get(tab, []) if t and not t.startswith("/") and not t.startswith("Full screen:")]
     print(f"tab {tab}: {len(titles.get(tab, []))} prompt.submitted, {len(got)} marks: {got}")
-    if got == EARLIER + want:  # the pi session's prompts from before Deckhand started (its history)
+    if harness.get(tab) == "pi" and got == EARLIER + want:  # the pi session's prompts from before Deckhand started (its history)
         continue
     if got != want:
         bad.append(f"tab {tab}: marks {got}, prompt.submitted {want}")

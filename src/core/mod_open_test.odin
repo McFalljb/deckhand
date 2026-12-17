@@ -4,6 +4,7 @@ package core
 // accepted iff each value satisfies a small reference predicate written apart from the parser,
 // swept over generated values; and the approval hash of a mod that names neither is unchanged.
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
@@ -153,4 +154,25 @@ mod_open_label_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, mod_open_label("url:https://[::1]:9000"), "Opens [::1]:9000 in a browser tab")
 	testing.expect_value(t, mod_open_label("service:server"), "Opens its service's page (services are not available yet)")
 	testing.expect_value(t, mod_open_label("bogus"), "Opens its details")
+}
+
+// The palette's two ways to the Mods page agree: Atlas: Mods and Show mods run the same command.
+@(test)
+mod_open_palette_rows_open_the_page :: proc(t: ^testing.T) {
+	b := strings.builder_make(context.temp_allocator)
+	ui_palette_actions(&b, &state, 0, false)
+	v, err := json.parse_string(strings.to_string(b), allocator = context.temp_allocator)
+	if !testing.expect(t, err == nil, "the palette is JSON") do return
+	commands: map[string]string
+	commands.allocator = context.temp_allocator
+	for it in v.(json.Object)["items"].(json.Array) {
+		o := it.(json.Object)
+		id := string(o["id"].(json.String) or_else "")
+		if id != "atlas_tab_mods" && id != "show_mods" do continue
+		c, _ := json.marshal(o["command"], {sort_maps_by_key = true}, allocator = context.temp_allocator)
+		commands[id] = string(c)
+	}
+	testing.expect_value(t, len(commands), 2)
+	testing.expect_value(t, commands["atlas_tab_mods"], commands["show_mods"])
+	testing.expect(t, strings.contains(commands["show_mods"], `"mods"`), commands["show_mods"])
 }

@@ -430,7 +430,7 @@ ACTIONS := [?]Action {
 	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings_mods"})}},
+	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .Mods, keep_layout = true})}},
 	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true

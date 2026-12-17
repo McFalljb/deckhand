@@ -224,7 +224,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "atlas_tab_memory", "Atlas: Memory", Set_Focus{"atlas:memory"}, atlas)
 	row(b, "atlas_tab_history_safety", "Atlas: Activity & Audit", Set_Focus{"atlas:log"}, atlas)
 	row(b, "atlas_tab_skills_rules", "Atlas: Instructions & Skills", Set_Focus{"settings_crew"}, atlas)
-	row(b, "atlas_tab_mods", "Atlas: Mods", Set_Focus{"settings_mods"}, atlas)
+	row(b, "atlas_tab_mods", "Atlas: Mods", Set_Left_Tab{tab = .Mods, keep_layout = true}, atlas)
 	row(b, "show_mods", "Show mods", Set_Left_Tab{tab = .Mods, keep_layout = true})
 	row(b, "notifications", "Notifications", Set_Focus{"notifications"})
 	row(b, "settings", "Settings…", Set_Focus{"settings"}, keys = "⌘,")

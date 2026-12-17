@@ -126,11 +126,12 @@ local function row(s, p, under)
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, fg = tone} or nil}
 	local result = ui.row{key = "row:" .. s.id, radius = "radius.md", align = "center", button,
-		-- ⋯ on every row (right-click opens the same menu); quiet and out of the Tab order on desktop.
+		-- ⋯ on every row (right-click opens the same menu); on desktop quiet, out of the arrow order and
+		-- shown on hover, focus or selection (reveal), like the ⓘ; the ★ says a state, so it stays.
 		k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu,
-			dense = not p.phone or nil, focus_order = not p.phone and -1 or nil, fg = not p.phone and "text_secondary" or nil},
+			dense = not p.phone or nil, focus_order = not p.phone and -1 or nil, fg = not p.phone and "text_secondary" or nil, reveal = not p.phone and "hover" or nil},
 		not p.phone and local_record(s, p) and k.icon_button{key = "info:" .. s.id, focus_order = -1, dense = true, icon = "info", fg = "text_secondary", label = "Session info: copy it, or send it to " .. p.agent,
-			on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
+			reveal = "hover", on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
 		not p.phone and s.pinned and sid ~= "" and k.button{key = "pin:" .. s.id, focus_order = -1, label = "★", intent = "quiet", pad = 4, fg = "text_secondary",
 			on_press = deck.act("set_pinned", {pi_session_id = sid, pinned = false}), ui.tooltip{key = "tip", "Unpin"}} or false}
 	p.session_rows[result] = true
@@ -198,7 +199,8 @@ local function section(p, key, label, rows, group)
 				ui.text{key = "label", label, elide = "end", w = "grow", size = "caption", weight = "medium", fg = "text_secondary"},
 				ui.text{key = "count", group and group.desc or tostring(#rows), size = "caption", fg = "text_secondary", tabular = true},
 				on_press = ui.intent("fold", {key = key}), on_context = menu},
-			menu and k.icon_button{key = "project_more", focus_order = -1, label = "Project actions", icon = "more", dense = true, on_press = menu} or false},
+			menu and k.icon_button{key = "project_more", focus_order = -1, label = "Project actions", icon = "more", dense = true, on_press = menu,
+				reveal = not p.phone and "hover" or nil} or false},
 		table.unpack(visible)}
 end
 
@@ -313,7 +315,8 @@ local function machine_section(p, st, m, sessions)
 			command and k.button{key = "action", label = action, dense = true, pad = {0, 8},
 				disabled = blocked, on_press = not blocked and ui.intent("machine_do", {act = deck.act(command, {no = no, cancel = action == "Cancel" or nil})}) or nil,
 				blocked and ui.tooltip{key = "note", action .. p.note} or false} or false,
-			k.icon_button{key = "machine_more", label = "Machine actions", icon = "more", dense = true, fg = "text_secondary", on_press = menu}},
+			k.icon_button{key = "machine_more", label = "Machine actions", icon = "more", dense = true, fg = "text_secondary", on_press = menu,
+				reveal = not p.phone and "hover" or nil}},
 		blocked and ui.text{key = "local_only", "at your Mac · " .. p.host, tone = "muted", wrap = true} or false,
 		why ~= "" and (not online or facts.update == "command_only") and ui.text{key = "problem", why, wrap = true, max_h = 36, clip = true, size = "caption", fg = "text_secondary", pad = {0, 8}} or false,
 		p.phone and online and count.open > 0 and ui.text{key = "counts", "Needs you " .. count.needs .. " · Working " .. count.working,
@@ -684,7 +687,7 @@ local function props(v, card)
 	end
 	local p = {allowed = ws.allowed or {}, note = " · at your Mac · " .. (ws.host or "Deckhand host"),
 		reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
-		open = ss.open or {}, group_of = group_of}
+		open = ss.open or {}, group_of = group_of, tips = (v.window or {}).status_tips or {}}
 	if card then return p end
 	-- The core projects global-page selection here, so focus changes alone never invalidate this list.
 	p.host = ws.host and ws.host ~= "" and ws.host or "This Mac"
@@ -695,7 +698,7 @@ local function props(v, card)
 	for _, m in ipairs(machines) do p.offline[m.no] = m.status ~= "online" end
 	p.current, p.selected = ss.current or 0, not ss.global_view and ss.current
 	p.machines, p.machine_name = machines, machine_name
-	p.page_activity, p.tips = (v.window or {}).page_activity or {}, (v.window or {}).status_tips or {}
+	p.page_activity = (v.window or {}).page_activity or {}
 	p.query, p.running, p.waiting, p.pinned = ss.filter, ss.only_running, ss.only_waiting, ss.only_pinned
 	p.projects, p.history, p.chats = ws.items or {}, ss.history or {}, ss.chat_history or {}
 	p.view, p.sort, p.show_hidden = ss.view or "projects", ss.sort or "recent", ss.show_hidden == true

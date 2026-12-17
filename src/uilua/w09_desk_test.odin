@@ -663,7 +663,9 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	recent := w9_path(tree, "deckhand.sidebar", "recent")
 	testing.expect(t, w9_under(tree, recent, "session:6") != 0 && w9_under(tree, recent, "session:5") == 0, "Recent: not the current one")
 	testing.expect(t, w9_count(tree, sb, "session:9") == 0, "Atlas's home session is not listed")
-	for key in ([]string{"status", "info"}) do testing.expectf(t, w9_path(tree, "deckhand.sidebar", "recent", "session:6", key) != 0, "list row retains both status and tooltip: %s", key)
+	testing.expect(t, w9_path(tree, "deckhand.sidebar", "recent", "session:6", "status") != 0, "list row retains its status")
+	// The row's explanation lives in its ⋯ menu now, not a tooltip.
+	testing.expect(t, w9_path(tree, "deckhand.sidebar", "recent", "session:6", "info") == 0, "list row has no tooltip")
 	row8 := w9_texts(tree, w9_path(tree, "deckhand.sidebar", "machine:2", "session:8"))
 	testing.expect(t, strings.contains(row8, "Error"), "the error mark")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.sidebar", "recent", "session:6")), "Waiting"), "the waiting mark")

@@ -13,7 +13,7 @@ import {
   applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
-import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
 import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
 import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
@@ -42,7 +42,7 @@ test("golden full_minimal: decodes (text and object), passes uiir_check, re-enco
   assert.deepEqual(t.actions[2], { id: "ui.intent", args: '{"args":[1,2.5,"x"],"name":"pick"}', kind: 2 });
 });
 
-for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide", "patch_sheet", "patch_tint"]) {
+for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide", "patch_sheet", "patch_tint", "patch_reveal"]) {
   test(`golden ${name}: re-encodes to its bytes, applies, and tree_diff of the result gives the vector again`, () => {
     const bytes = golden(name);
     const p = ok(decodePatchText(bytes));
@@ -2246,4 +2246,104 @@ test("bundled renderer: toggles, tabs, folders and disabled controls carry their
     assert.equal(root.one("uit-k-button")!.textContent, "Edit");
     assert.match(root.textContent, /Edit at your Mac · Studio/);
   });
+});
+
+// UI-API.md reveal = "hover": s.reveal on the wire (golden patch_reveal above, from src/uiir). A
+// change of reveal alone is a change (the diff puts that node, and only it: the size-only patch
+// sameStripped once missed); 2 and up are refused like any unknown byte.
+test("reveal: a reveal-only change is a put of that node alone, and an unknown reveal is refused", () => {
+  const base = full();
+  let puts = 0;
+  for (const n of base.nodes.values()) {
+    if (n.id === base.root || REVEAL_REFUSED.has(n.kind)) continue; // a put names its parent: the root has none
+    const ops = applyOps(base, [{ op: "put", id: n.id, parent: n.parent, node: { ...n, style: { ...n.style, reveal: 1 } } }]);
+    assert.ok(ops.ok, ops.ok ? "" : ops.err);
+    const d = treeDiff(base, ops.tree)!;
+    assert.deepEqual(d.map((o) => [o.op, (o as any).id]), [["put", n.id]], n.key);
+    assert.equal(treeDiff(ops.tree, ops.tree)!.length, 0, "and none when nothing changed");
+    puts++;
+    const bad = applyOps(base, [{ op: "put", id: n.id, parent: n.parent, node: { ...n, style: { ...n.style, reveal: 2 } } }]);
+    assert.ok(!bad.ok && bad.err.includes("reveal"), n.key);
+  }
+  assert.equal(puts, [...base.nodes.values()].filter((n) => n.id !== base.root && !REVEAL_REFUSED.has(n.kind)).length); // every node that can take one
+});
+
+// The browser's half: the node keeps its place in the DOM, the focus order and the accessibility
+// tree (uit-reveal); its menu's trigger is marked while the menu is open (its row stays revealed);
+// a mod's node guarding the host's natives never takes it. The CSS hides it only where the pointer
+// can hover and reveals it for its parent's hover, focus within, selection or open menu.
+test("reveal: the node is marked, its open menu's trigger too; never a guard; hidden only with a hover pointer", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m: any = {
+      v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+      nodes: [
+        { id: "0x1", k: "column", key: "root", c: ["0x10", "0x20"] },
+        { id: "0x10", k: "menu", key: "menu", p: "0x1", c: ["0x11"] },
+        { id: "0x11", k: "menu_item", key: "rename", p: "0x10", t: "Rename" },
+        { id: "0x20", k: "row", key: "row", p: "0x1", c: ["0x21", "0x22"] },
+        { id: "0x21", k: "button", key: "pick", p: "0x20", t: "Session", e: { press: 1 } },
+        { id: "0x22", k: "button", key: "more", p: "0x20", t: "⋯", s: { reveal: 1 }, sem: { label: "Actions" }, e: { press: 1 } },
+      ],
+      actions: [{ id: "ui.intent", args: { name: "menu" }, kind: 2 }], providers: [{ id: "deckhand", trust: "bundled" }],
+    };
+    const draw = async (x: any) => {
+      const tree = ok(b.decode(x) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+      await flush();
+    };
+    const key = (k: string) => root.find((e) => e.getAttribute("data-uit-key") === k);
+    await draw(m);
+    const more = key("more")!;
+    assert.ok(more.hasClass("uit-reveal") && !key("pick")!.hasClass("uit-reveal"));
+    assert.equal(more.getAttribute("data-uit-item"), "", "in the focus order");
+    assert.equal(more.getAttribute("aria-label"), "Actions");
+    more.click();
+    m.gen++;
+    m.nodes[1].e = { toggle: 1 };
+    await draw(m);
+    assert.equal(key("more")!.getAttribute("data-uit-open"), "", "its menu open: marked");
+    m.gen++;
+    delete m.nodes[1].e;
+    await draw(m);
+    assert.equal(key("more")!.getAttribute("data-uit-open"), null, "closed: not");
+    // a mod's node: marked, unless it guards the host's natives
+    await draw(guardedTree({ s: { reveal: 1 } }, false));
+    assert.ok(key("mod")!.hasClass("uit-reveal"));
+    await draw(guardedTree({ s: { reveal: 1 } }));
+    assert.ok(key("mod")!.hasClass("uit-guard") && !key("mod")!.hasClass("uit-reveal"));
+  });
+  // the stylesheet: the hiding rule lives only in the hover-pointer block, beside the rule that
+  // undoes it for the parent's hover, focus within, selection and open menu
+  const css = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
+  const hide = css.indexOf(".uit-reveal.uit-reveal.uit-reveal { opacity: 0; pointer-events: none; }");
+  assert.ok(hide > 0 && css.split("{ opacity: 0; pointer-events: none; }").length === 2, "one hiding rule");
+  const block = css.lastIndexOf("@media", hide);
+  assert.ok(css.slice(block, hide).startsWith("@media (hover: hover) and (pointer: fine) {") && !css.slice(block, hide).includes("}"), "hidden only where the pointer can hover");
+  const show = css.slice(hide, css.indexOf("}", css.indexOf("opacity: 1", hide)));
+  for (const s of [":hover", ":focus-within", ".uit-sel", "[data-uit-open]", "> .uit-reveal", "pointer-events: auto"]) assert.ok(show.includes(s), s);
+});
+
+// UI-API.md: reveal is for small row actions. A reveal on what floats, scrolls, stacks, splits or
+// holds a component, a surface or a native is refused by the decoder (as by uiir_check and the
+// walker), so a hidden dialog can never be a click target: swept over every kind, real decodes.
+test("reveal: refused on every kind in REVEAL_REFUSED, accepted on the rest", () => {
+  let refused = 0, accepted = 0;
+  for (const kind of NODE_KIND_NAMES.slice(1)) {
+    const node: any = { id: "0x2", p: "0x1", k: kind, key: "x", s: { reveal: 1 } };
+    if (kind === "surface") node.sf = { k: "terminal", view: "0x9", vk: 1 };
+    if (kind === "native") node.n = "attention";
+    const r = decodeFull({ v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x1", tokens: {} }, root: "0x1",
+      nodes: [{ id: "0x1", k: "row", key: "row", c: ["0x2"] }, node], actions: [], providers: [{ id: "deckhand", trust: "bundled" }] });
+    const why = r.ok ? "" : r.err;
+    if (REVEAL_REFUSED.has(kind)) {
+      assert.match(why, /reveal/, kind);
+      refused++;
+    } else {
+      assert.doesNotMatch(why, /reveal/, kind);
+      accepted++;
+    }
+  }
+  assert.equal(refused, REVEAL_REFUSED.size); // sometimes: both sides ran
+  assert.ok(accepted > 10);
 });

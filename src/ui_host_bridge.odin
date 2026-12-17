@@ -3250,6 +3250,7 @@ job_sheet_holds_quit :: proc() -> bool {
 // keyboard (state.focus_widget: find, rename, a filter). True: taken.
 ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	b := ui_bridge_live
+	if b != nil && (e.type == .MOUSE_LEAVE || e.type == .UNFOCUSED) do ui_tree_pointer_leave(&b.tree_state) // no row stays hovered
 	if b == nil || ui_bridge_overlay_active() do return false
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .CLIPBOARD_PASTED:

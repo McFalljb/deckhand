@@ -188,9 +188,14 @@ function silenceTrigger(root: Element, trigger = menuTrigger.get(root)) {
   menuTrigger.delete(root);
   if (!trigger) return;
   openTriggers.add(trigger);
+  // its row keeps a reveal = "hover" node shown while the menu is open (uitree.css)
+  trigger.setAttribute("data-uit-open", "");
   const tip = activeTip.get(root);
   if (tip?.host === trigger) tip.hide();
-  return () => { openTriggers.delete(trigger); };
+  return () => {
+    openTriggers.delete(trigger);
+    trigger.removeAttribute("data-uit-open");
+  };
 }
 
 function rememberTrigger(e: Event) {
@@ -918,6 +923,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     trusted && !disabled && n.kind === "button" && n.focus.shortcut && n.events[0] ? `uit-shortcut-${n.focus.shortcut} uit-component-${n.component}` : "",
     trusted ? "" : "uit-from-mod",
     guard ? "uit-guard" : "",
+    // reveal = "hover": shown by its parent's hover, focus within or selection (uitree.css); never
+    // on a node guarding a protected native
+    n.style.reveal && !guard ? "uit-reveal" : "",
   ].filter(Boolean).join(" ");
   const style = nodeStyle(n, props.parentDir);
   if (edge > 0) style["--uit-edge"] = `var(--uin-${edge})`;
@@ -1071,6 +1079,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "button":
     case "menu_item": {
       const helper = disabled && n.kind === "button" && label && n.sem.desc.startsWith(`${label} `);
+      // with a helper line the wrapper is the parent's child: it carries the reveal (uitree.css)
+      const veil = helper && attrs.class.includes(" uit-reveal");
+      if (veil) attrs.class = attrs.class.replace(" uit-reveal", "");
       const button = (
         <button {...attrs} type="button" disabled={disabled} aria-pressed={selected && n.kind === "button" ? "true" : undefined} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
           {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
@@ -1079,7 +1090,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
           {kids()}
         </button>
       );
-      return helper ? <div class="uit-help-control">{button}{desc}</div> : button;
+      return helper ? <div class={veil ? "uit-help-control uit-reveal" : "uit-help-control"}>{button}{desc}</div> : button;
     }
     case "toggle":
       return (

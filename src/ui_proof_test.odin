@@ -1284,6 +1284,140 @@ w06_confirm_bar_room :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, fitted == 2, "both terminals fitted (%d)", fitted)
 	testing.expect_value(t, term_grid_resizes - before, 0)
+	// a long queue's count never cuts the summary: each of its lines fits the room the bar gives it
+	for n in ([]int{1, 9, 1000}) {
+		pend(s, n, summaries[2])
+		lay(f32(WINDOW_MIN_W))
+		cmds := ui_layout(f32(WINDOW_MIN_W), PROOF_H)
+		d := clay.GetElementData(clay.ID("confirm_text"))
+		if !testing.expectf(t, d.found, "%d queued: the summary laid out", n) do continue
+		room := d.boundingBox
+		lines := 0
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			bb := c.boundingBox
+			if c.commandType != .Text || bb.x < room.x - 0.5 || bb.x >= room.x + room.width || bb.y < room.y - 0.5 || bb.y >= room.y + room.height do continue
+			lines += 1
+			testing.expectf(t, bb.x + bb.width <= room.x + room.width + 0.5, "%d queued: a summary line %v past its room %v", n, bb, room)
+		}
+		testing.expectf(t, lines > 1, "%d queued: the summary wraps (%d lines)", n, lines)
+	}
+}
+
+// The menus and tips over the desk never cover the confirmation bar, in a short window under a
+// wrapped bar: a tree menu flipped up from near the bottom, at the right edge, beside its row when
+// neither end fits, near the top; a tree tooltip near the top; a surface's own menu (the window's,
+// pane_chrome.odin) flipped up from near the bottom and opened near the top, with nothing modal,
+// Settings or a mod's prompt open. None meets the bar's box, and nothing painted over the bar sits
+// on its Cancel or Confirm.
+@(test)
+w06_confirm_bar_popovers :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	context.allocator = runtime.heap_allocator() // the host menu's strings, the bar's focus: the process's
+	old, live, old_prompt := core.state, ui_bridge_live, state.mod_prompt
+	old_w, old_h := ui_win_w, ui_win_h
+	defer {
+		menu_close()
+		core.state, ui_bridge_live = old, live
+		state.mod_prompt = old_prompt
+		ui_win_w, ui_win_h = old_w, old_h
+		confirm_bar_reset()
+	}
+	core.state = proof_state()
+	s := &core.state
+	append(&s.open_sessions[1].tabs, core.Tab{id = 50, pane = 2, kind = core.Browser_Tab{url = "https://example.com/"}, title = "example", status = .Running})
+	summary := strings.repeat("Remove the worktree and every file in it, ", 6, context.temp_allocator)
+	s.pending_confirmations = make([dynamic]core.Pending_Confirmation, context.temp_allocator)
+	for k in 0 ..< 2 do append(&s.pending_confirmations, core.Pending_Confirmation{token = fmt.tprintf("T%d", k), summary = summary, command = core.Close_Tab{tab_id = 9}, class = .Tab_Close, id = u64(3 + k)})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, s, "") do return
+	ui_bridge_live = &b
+	W :: f32(900)
+	lay :: proc(h: f32) {for _ in 0 ..< 3 do ui_layout(W, h)}
+	box :: proc(id: clay.ElementId) -> (r: [4]f32, ok: bool) {
+		d := clay.GetElementData(id)
+		return {d.boundingBox.x, d.boundingBox.y, d.boundingBox.width, d.boundingBox.height}, d.found
+	}
+	meets :: proc(a, b: [4]f32) -> bool {return min(a.x + a.z, b.x + b.z) - max(a.x, b.x) > 0.5 && min(a.y + a.w, b.y + b.w) - max(a.y, b.y) > 0.5}
+	// the bar's Cancel and Confirm: nothing painted after the bar's layer at their points, and their
+	// points the bar's
+	on_top :: proc(t: ^testing.T, what: string, loc := #caller_location) {
+		owner := shadow_node(clay.ID("uit_confirm"))
+		bl := -1
+		for e, i in surface_registry.layers do if e.owner == owner do bl = i
+		if !testing.expectf(t, bl >= 0, "%s: the bar's layer", what, loc = loc) do return
+		for name in ([]string{"confirm_no", "confirm_yes"}) {
+			r, ok := box(clay.ID(name))
+			if !testing.expectf(t, ok, "%s: %s laid out", what, name, loc = loc) do continue
+			x, y := r.x + r.z / 2, r.y + r.w / 2
+			for e, i in surface_registry.layers[bl + 1:] do testing.expectf(t, !rect_has(e.rect, x, y), "%s: layer %d (%v, %v) over %s", what, bl + 1 + i, e.layer, e.rect, name, loc = loc)
+			h, _ := surface_hit_at(x, y, false)
+			testing.expectf(t, h != nil && h.owner == owner, "%s: %s's point is the bar's", what, name, loc = loc)
+		}
+	}
+	flipped, beside, right, tips, host_menus := 0, 0, 0, 0, 0
+	for H in ([]f32{f32(WINDOW_MIN_H), 600}) {
+		lay(H)
+		room := confirm_bar_h()
+		bar := [4]f32{0, 0, W, room}
+		testing.expectf(t, room > px(BAR_H), "the bar wraps (%v)", room)
+		// a tree menu: the session row's, re-anchored as bridge_menu_fit does
+		tree := ui_bridge_tree(&b)
+		row, rok := proof_box(&b, proof_id(tree, "session:4"))
+		if !testing.expect(t, rok, "the session row") do return
+		ui_bridge_pointer(&b, .Down, row.x + 6, row.y + 6, 1)
+		for a in ([][4]f32{{20, H - 60, 200, 48}, {20, H / 2 + 20, 200, 48}, {W - 40, H - 60, 30, 30}, {360, room + (H - room) / 2 - 24, 200, 48}, {20, room + 4, 200, 48}}) {
+			b.tree_state.anchor = a
+			lay(H)
+			tree = ui_bridge_tree(&b)
+			r, ok := proof_box(&b, proof_id(tree, "row_menu"))
+			what := fmt.tprintf("window %v: row menu at %v", H, a)
+			if !testing.expectf(t, ok, "%s: open", what) do continue
+			testing.expectf(t, !meets(r, bar) && r.y + r.w <= H + 0.5, "%s: %v meets the bar %v", what, r, bar)
+			if r.y + r.w <= a.y + 1 do flipped += 1
+			if r.x >= a.x + a.z || r.x + r.z <= a.x do beside += 1
+			if r.x + r.z > W / 2 do right += 1
+			on_top(t, what)
+		}
+		testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}), "Escape closes the menu")
+		lay(H)
+		// a tree tooltip near the top: the strip's +
+		tree = ui_bridge_tree(&b)
+		plus, pok := proof_box(&b, proof_id(tree, "new", proof_find(tree, "strip")))
+		if testing.expect(t, pok, "the strip's +") {
+			ui_bridge_pointer(&b, .Move, plus.x + plus.z / 2, plus.y + plus.w / 2)
+			ui_tree_tip_tick(&b.tree_state, time.tick_add(b.tree_state.tip_since, TIP_DELAY))
+			lay(H)
+			for e in surface_registry.layers do if e.layer == .Tooltip {
+				tips += 1
+				testing.expectf(t, !meets(e.rect, bar), "window %v: the + tooltip %v meets the bar %v", H, e.rect, bar)
+			}
+			ui_bridge_pointer(&b, .Move, W / 2, H - 4)
+		}
+		// a surface's own menu (the browser tab's ⋯), with nothing modal, Settings, a mod's prompt
+		for modal in 0 ..< 3 {
+			s.focus_widget = modal == 1 ? "settings" : ""
+			s.version += 1
+			state.mod_prompt.kind, state.mod_prompt.request_id = modal == 2 ? core.Mod_UI_Prompt_Kind.Input : .None, modal == 2 ? 1 : 0
+			for at in ([][2]f32{{20, H - 20}, {20, H / 2 + 40}, {W - 20, H - 20}, {W / 2, room + 2}}) {
+				menu_open(Menu_Browser{tab_id = 50, more = true}, at)
+				lay(H)
+				what := fmt.tprintf("window %v, modal %d: surface menu at %v", H, modal, at)
+				r, ok := box(clay.ID("menu"))
+				if !testing.expectf(t, ok, "%s: open", what) do continue
+				host_menus += 1
+				testing.expectf(t, !meets(r, bar) && r.y + r.w <= H + 0.5, "%s: %v meets the bar %v", what, r, bar)
+				if modal != 2 do on_top(t, what) // a mod's prompt is modal: above everything, the bar too
+				menu_close()
+			}
+		}
+		s.focus_widget = ""
+		s.version += 1
+		state.mod_prompt.kind, state.mod_prompt.request_id = .None, 0
+	}
+	testing.expectf(t, flipped > 0 && beside > 0 && right > 0 && tips > 0 && host_menus == 24,
+		"the sweep reached a flipped menu (%d), one beside its row (%d), one at the right (%d), a tooltip (%d), every surface menu (%d of 24)", flipped, beside, right, tips, host_menus)
 }
 
 // A Change queued during a frame (a dirty field that left the focus order: a modal opened over

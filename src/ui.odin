@@ -521,7 +521,7 @@ confirm_text :: proc(pc: core.Pending_Confirmation) -> (text: string, lines: int
 	used := px(host_bar_lead(true) + TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel")
 	used += px(SP_2) + text_w("Esc", FONT_UI_SMALL)
 	if pc.command != nil do used += text_w("Confirm", WEIGHT_BOLD) + px(SP_2) + text_w("Enter", FONT_UI_SMALL)
-	used += text_w("1 of 999", FONT_UI_SMALL) + px(2 * SP_1 + 2 * SP_2) // the queue count's badge
+	used += text_w("1 of 9999", FONT_UI_SMALL) + px(2 * SP_1 + 2 * SP_2) // the queue count's badge
 	return wrap_clip(pc.summary, max(bar_w - used, px(80)), CONFIRM_LINES)
 }
 

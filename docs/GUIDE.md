@@ -2428,7 +2428,8 @@ project when no session is open. Use **Session** to go back.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).
 - **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.
-  If **No file matches**, choose **Clear filters**. With no files yet, the editor prompts you to
+  If **No file matches**, choose **Clear filters**. With nothing open the editor says **No file open**
+  and offers **Open file…**; with no files yet it prompts you to
   **Create a file in Explorer to get started.** With no project, **Open a project to browse files.**
   When creating or renaming a file, check **File or folder name** for errors before submitting.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,

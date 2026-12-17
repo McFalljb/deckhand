@@ -284,7 +284,8 @@ Waiting on the user:
 
 Follow-ups:
 - Not yet polished: `settings_overlays.lua`, `templates.lua`, `agent_access.lua`, `settings_skills.lua`;
-  the IDE chrome; harness summaries on the Settings overview still break mid-phrase.
+  harness summaries on the Settings overview still break mid-phrase. IDE chrome: labels, selection
+  and empty state done; its checkout row (Changes, worktrees) is still a second header band.
 - Mode track under a narrow header stretches full width (Desk).
 - CoreText face table never shrinks; it now warns once when full (title/display sizes fill it faster).
 - Tooling: the hidden live preview may not redraw after a Lua save or resize (relaunch per shot);

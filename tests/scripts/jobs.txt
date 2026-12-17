@@ -312,6 +312,16 @@ eventually
 clicknode job_menu/edit_form
 eventually
 assert_node form/actions/create Save
+# The form takes the input but draws no scrim: a press outside it (the Bridge) closes a clean form,
+# never nothing (the window read as frozen); the next click works.
+click 130 560
+eventually
+assert_no_node form/actions/create
+clicknode header/actions/more
+eventually
+clicknode job_menu/edit_form
+eventually
+assert_node form/actions/create Save
 clicknode step:1/prompt
 key a cmd
 type Check the release build.
@@ -326,7 +336,8 @@ eventually
 assert_node step:1/prompt Check the release build.
 clicknode field:name/name
 type changed
-clicknode form/actions/cancel
+# a press outside a dirty form asks first
+click 130 560
 eventually
 clicknode confirm/discard
 eventually

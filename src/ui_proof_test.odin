@@ -3174,6 +3174,58 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	testing.expect(t, !app_closing())
 }
 
+// All jobs' editor is a modal drawn in place of the details pane, with no scrim: the jobs list and
+// the Bridge beside it look live. A press there must reach the form (a clean one closes, a dirty
+// one asks to discard), never vanish: a press that did nothing read as a frozen window.
+@(test)
+job_form_inline_outside_press :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("joboutside")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .All_Jobs
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	prev, tab := ui_bridge_live, state.layout.left_tab
+	defer ui_bridge_live, state.layout.left_tab = prev, tab
+	ui_bridge_live, state.layout.left_tab = &b, .All_Jobs
+	open := proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> bool {
+		tree := ui_bridge_tree(b)
+		testing.expect(t, proof_click(b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
+		ui_bridge_sync_views(b, s)
+		proof_frame(t, b, "open")
+		proof_frame(t, b, "open")
+		return proof_find(ui_bridge_tree(b), "form") != 0 && b.tree_state.top_modal != 0
+	}
+	// the jobs list's centre: outside the form, inside the window
+	outside := proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) {
+		list, shown := proof_box(b, proof_id(ui_bridge_tree(b), "jobs", proof_find(ui_bridge_tree(b), "all_jobs")))
+		testing.expect(t, shown, "the jobs list is laid out beside the form")
+		form, _ := proof_box(b, b.tree_state.top_modal)
+		x, y := list.x + list.z / 2, list.y + list.w / 2
+		testing.expectf(t, x < form.x, "the press %v,%v is outside the form %v", x, y, form)
+		ui_bridge_pointer(b, .Down, x, y)
+		ui_bridge_pointer(b, .Up, x, y)
+		ui_bridge_sync_views(b, s)
+		proof_frame(t, b, "outside")
+		proof_frame(t, b, "outside")
+	}
+	if !testing.expect(t, open(t, &b, &s), "New job opens the in-place form") do return
+	outside(t, &b, &s)
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "form") == 0 && b.tree_state.top_modal == 0, "a press outside closes a clean form")
+	if !testing.expect(t, open(t, &b, &s), "New job opens again") do return
+	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
+	proof_click(&b, field)
+	for ch in "Check" do testing.expect(t, proof_ev(.CHAR, ch = ch))
+	proof_frame(t, &b, "edited")
+	outside(t, &b, &s)
+	tree := ui_bridge_tree(&b)
+	testing.expect(t, proof_find(tree, "form") != 0, "a dirty form stays open")
+	testing.expect(t, proof_find(tree, "discard", proof_find(tree, "confirm")) != 0, "and asks to discard the changes")
+}
+
 @(test)
 job_form_sidebar_placement :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return

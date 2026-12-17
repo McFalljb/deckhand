@@ -492,6 +492,7 @@ UI_Tree_State :: struct {
 	wrap_widths: [dynamic]UIT_Wrap_Width,
 	elisions:    map[uiir.Node_Id]UIT_Elision,
 	top_modal:   uiir.Node_Id,
+	inline_modal: uiir.Node_Id, // a modal drawn in place of a region (no scrim): an outside press asks it to close
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
 	anchor_node, popup_trigger, menu_focus, menu_return: uiir.Node_Id,
@@ -597,6 +598,12 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	}
 	for _, r in s.splits do if r < 0.1 || r > 0.9 do return fmt.tprintf("split ratio %v out of [0.1, 0.9]", r)
 	if s.tree == nil do return ""
+	// An in-place modal blocks the whole window without a scrim: the rest looks live. An outside
+	// press must reach its on_toggle, or the window reads as frozen.
+	if s.inline_modal != 0 && s.inline_modal == s.top_modal {
+		it, ok := s.items[s.inline_modal]
+		if !ok || s.tree.nodes[it.index].events[.Toggle] == 0 do return "an in-place modal with no on_toggle: nothing outside it responds"
+	}
 	if s.row_drag && (s.row_args == "" || s.active == 0 || s.row_typed && s.row_gen != s.tree.generation) do return "drag without a current source"
 	if s.row_target != 0 && (!s.row_drag || int(s.row_target) >= len(s.tree.nodes)) do return "stale drag target"
 	live := make(map[uiir.Node_Id]bool, len(s.tree.nodes), context.temp_allocator)
@@ -889,7 +896,7 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	clear(&state.wrap_widths)
 	state.animating = false
 	old_popup := state.popup
-	state.top_modal, state.popup = 0, 0
+	state.top_modal, state.popup, state.inline_modal = 0, 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
 	win := reg.win
 	if win.z <= 0 || win.w <= 0 do win = bounds
@@ -1356,7 +1363,8 @@ uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
 		page := &t.nodes[root.first_child]
 		if slot.kind == .Slot && root.kind == .Column && page.kind == .Dialog &&
 		   slot.provider == n.provider && root.provider == n.provider && page.provider == n.provider &&
-		   .Hidden not_in (slot.flags | root.flags | page.flags) && .Replace_Parent in page.flags && .Modal in page.flags {
+		   .Hidden not_in (slot.flags | root.flags | page.flags) && .Replace_Parent in page.flags && .Modal in page.flags &&
+		   page.events[.Toggle] != 0 { // no scrim: an outside press asks it to close (else a sheet, scrim and all)
 			uit_dialog(w, root.first_child, ctx, uit_elem(w.s, root.first_child), true, inline_page = true)
 			return
 		}
@@ -2338,7 +2346,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	layer_open(layer, id, modal, modal && !inline_page, blocks_below = modal)
 	defer layer_close()
 	if inline_page {
-		s.top_modal, s.popup = id, 0
+		s.top_modal, s.popup, s.inline_modal = id, 0, id
 		ctx.owner, ctx.layer, ctx.dialog, ctx.modal = id, layer, id, id
 		ctx.group, ctx.nav, ctx.dir = 0, 0, .Column
 		d := uit_decl(w, n, .Column)
@@ -3153,7 +3161,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			if it != nil {
 				for i := it.index; i != 0; i = t.nodes[i].parent do if i == pop.index {inside = true; break}
 			}
-			can := uit_dismissible(n)
+			// An in-place modal has no scrim to say the rest is blocked. An outside press asks it to
+			// close (its on_toggle: a clean form closes, a dirty one asks first), never silently nothing.
+			can := uit_dismissible(n) || front == s.inline_modal && n.events[.Toggle] != 0 && .Disabled not_in n.flags
 			if kind == .Up && s.outside != 0 {
 				s.outside = 0
 				if !inside && can do uit_dispatch(s, pop.index, .Toggle, "false")

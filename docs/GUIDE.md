@@ -3725,8 +3725,9 @@ time, result, duration, cost (when the run had one) and headline. A schedule the
 can't describe exactly stays as written. The job's **⋯** menu has **Edit job…** (**View job…** on
 web), **Edit note** (**Open note** on web), **Reassign owner…** and **Delete job…**. On the Mac,
 **Edit job…** makes that same panel editable. **New job** uses the same space. **Save** and
-**Cancel** stay at the bottom. Editing loads the complete saved definition, never the shortened
-list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
+**Cancel** stay at the bottom. While you edit, the rest of the window waits: a click outside the
+form closes it, or asks first if you have unsaved changes. Editing loads the complete saved
+definition, never the shortened list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job

@@ -74,7 +74,11 @@ Style :: struct {
 	// A tint ("accent/12"): the token's colour at this percent of its own alpha, 0 = as the
 	// theme gives it, else TINT_MIN..TINT_MAX; set only beside its token.
 	bg_alpha, fg_alpha, border_alpha: u8,
+	// reveal = "hover": 0 always drawn, REVEAL_HOVER laid out but drawn and hit only while its
+	// scope (its parent) is hovered, has focus within, is selected or holds an open menu's trigger.
+	reveal: u8,
 }
+REVEAL_HOVER :: 1
 TINT_MIN :: 1
 TINT_MAX :: 99
 
@@ -586,6 +590,7 @@ node_fields_check :: proc(t: ^Tree, n: ^Node) -> string {
 	for a in ([3][2]u16{{u16(n.style.bg_alpha), u16(n.style.bg)}, {u16(n.style.fg_alpha), u16(n.style.fg)}, {u16(n.style.border_alpha), u16(n.style.border)}}) {
 		if a[0] != 0 && (a[0] > TINT_MAX || a[1] == 0) do return "a tint out of 1..99 or without its token"
 	}
+	if n.style.reveal > REVEAL_HOVER do return "an unknown reveal"
 	for r in n.events {
 		if r == 0 do continue
 		if int(r) >= len(t.actions) || t.actions[r].id.len == 0 do return "an event names no action"

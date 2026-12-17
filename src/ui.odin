@@ -739,6 +739,10 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 	scissor_stack: [dynamic][4]f32
 	scissor_stack.allocator = context.temp_allocator
 	skipping := 0
+	// A reveal node at rest (ui_tree.odin UIT_VEIL): laid out, nothing painted from its overlay's
+	// start to its end (matched by element id: Clay leaves out the start of an offscreen element).
+	veils: [dynamic]u32
+	veils.allocator = context.temp_allocator
 	for i in from ..< to {
 		cmd := &cmds.internalArray[i]
 		// Metal's Sokol backend clamps an empty scissor to one pixel. Skip
@@ -747,6 +751,14 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 			if cmd.commandType == .ScissorStart do skipping += 1
 			if cmd.commandType == .ScissorEnd do skipping -= 1
 			continue
+		}
+		#partial switch cmd.commandType {
+		case .OverlayColorStart:
+			append(&veils, cmd.id)
+		case .OverlayColorEnd:
+			if len(veils) > 0 && veils[len(veils) - 1] == cmd.id do pop(&veils)
+		case .Rectangle, .Text, .Border, .Custom, .Image:
+			if len(veils) > 0 do continue
 		}
 		b := cmd.boundingBox
 		switch cmd.commandType {

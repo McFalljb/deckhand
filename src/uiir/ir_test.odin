@@ -138,6 +138,7 @@ check_refuses_each_mutant :: proc(t: ^testing.T) {
 		{"a token not in the theme", "token", proc(t: ^Tree) {t.nodes[3].style.fg = 3}},
 		{"a tint without its token", "tint", proc(t: ^Tree) {t.nodes[3].style.fg_alpha = 12}},
 		{"a tint over 99", "tint", proc(t: ^Tree) {t.nodes[3].style.bg_alpha = 100}},
+		{"an unknown reveal", "reveal", proc(t: ^Tree) {t.nodes[3].style.reveal = REVEAL_HOVER + 1}},
 		{"an event to no action", "event", proc(t: ^Tree) {t.nodes[3].events[.Context] = 99}},
 		{"an event to a cleared action", "event", proc(t: ^Tree) {t.actions[1] = {}}},
 		{"a cleared action with args", "cleared", proc(t: ^Tree) {t.actions[2].id = {}}},
@@ -639,7 +640,7 @@ g_random_fields :: proc(g: ^G, n: ^Node, s: ^Node_Strs) {
 	}
 	n.layout = {size(), size(), {u16(rand.int_max(9)), 0, u16(rand.int_max(70000) % 65536), 2}, u16(rand.int_max(4)), Dir(rand.int_max(2)), u8(rand.int_max(4)), u8(rand.int_max(256)), u32(rand.int_max(3))}
 	tok :: proc(g: ^G) -> Token {return Token(rand.int_max(len(g.tokens) + 1))}
-	n.style = {tok(g), tok(g), tok(g), tok(g), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(6)), 0, 0, 0}
+	n.style = {tok(g), tok(g), tok(g), tok(g), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(6)), 0, 0, 0, u8(rand.int_max(REVEAL_HOVER + 1))}
 	tint :: proc(tok: Token) -> u8 {return tok == 0 || rand.int_max(2) == 0 ? 0 : u8(1 + rand.int_max(TINT_MAX))}
 	n.style.bg_alpha, n.style.fg_alpha, n.style.border_alpha = tint(n.style.bg), tint(n.style.fg), tint(n.style.border)
 	n.sem.role, n.sem.live = u8(rand.int_max(5)), u8(rand.int_max(2))
@@ -990,6 +991,11 @@ golden_vectors :: proc(t: ^testing.T) {
 	tinted.generation, tinted.base_generation, tinted.view_rev = 813, 812, 4472
 	tinted.nodes[3].style.bg_alpha = 12 // "accent/12"
 	tinted.nodes[4].style.fg, tinted.nodes[4].style.fg_alpha, tinted.nodes[4].style.border, tinted.nodes[4].style.border_alpha = 1, 40, 2, 99
+	// reveal = "hover" on a button, nothing else changed (a reveal-only put)
+	revealed := sample_tree()
+	defer tree_destroy(&revealed)
+	revealed.generation, revealed.base_generation, revealed.view_rev = 813, 812, 4472
+	revealed.nodes[3].style.reveal = REVEAL_HOVER
 	bad := cycle_tree()
 	defer tree_destroy(&bad)
 	patch :: proc(old, new: ^Tree) -> string {
@@ -1009,9 +1015,10 @@ golden_vectors :: proc(t: ^testing.T) {
 		{"patch_elide", patch(&base, &elided), &elided, ""},
 		{"patch_sheet", patch(&base, &sheet), &sheet, ""},
 		{"patch_tint", patch(&base, &tinted), &tinted, ""},
+		{"patch_reveal", patch(&base, &revealed), &revealed, ""},
 		{"invalid_cycle", encode_full(&bad, context.temp_allocator), nil, "cycle"},
 	}
-	files: [7]string
+	files: [8]string
 	for v, i in vectors {
 		path := fmt.tprintf("%s/%s.json", GOLDEN_DIR, v.name)
 		if regold {
@@ -1030,7 +1037,7 @@ golden_vectors :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, err, "") do return
 	defer tree_destroy(&full)
 	testing.expect_value(t, encode_full(&full, context.temp_allocator), files[0])
-	for v, i in vectors[1:6] {
+	for v, i in vectors[1:7] {
 		p, perr := decode_patch(files[i + 1], context.temp_allocator)
 		if !testing.expectf(t, perr == "", "%s: %s", v.name, perr) do continue
 		testing.expect_value(t, encode_patch(p.base, p.gen, p.view_rev, p.ops, context.temp_allocator), files[i + 1])
@@ -1041,7 +1048,7 @@ golden_vectors :: proc(t: ^testing.T) {
 		testing.expectf(t, eq, "%s: %s", v.name, why)
 		tree_destroy(&c)
 	}
-	_, cerr := decode_full(files[6])
+	_, cerr := decode_full(files[7])
 	testing.expectf(t, strings.contains(cerr, "cycle"), "invalid_cycle: %q", cerr)
 	free_all(context.temp_allocator)
 }

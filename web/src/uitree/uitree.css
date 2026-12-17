@@ -292,6 +292,15 @@
 .uit-guard { overflow: visible; min-width: auto; min-height: auto; }
 
 /* flags and style bytes */
+/* reveal = "hover" (UI-API.md): laid out, its space kept, but invisible and no pointer target until its
+   parent (its scope) is hovered, has focus within, is selected or has a selected child (a toggle's on
+   does not count), or holds the trigger of an open menu (data-uit-open). The keyboard and screen readers
+   reach it as ever; where the pointer cannot hover (touch) it is always shown. */
+@media (hover: hover) and (pointer: fine) {
+  .uit-reveal { opacity: 0; pointer-events: none; }
+  :is(:hover, :focus-within, .uit-sel:not(.uit-k-toggle), :has(> .uit-sel:not(.uit-k-toggle)), :has([data-uit-open])) > .uit-reveal,
+  .uit-k-tree_item:is(:hover, :focus-within, .uit-sel, :has([data-uit-open])) > .uit-tree-group > .uit-reveal { opacity: 1; pointer-events: auto; }
+}
 .uit-clip:not(.uit-k-scroll, .uit-k-virtual_list) { overflow: hidden; text-overflow: ellipsis; }
 .uit-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* The work strip, session rail and Inspector use the same tree on desktop and phone. */

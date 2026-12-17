@@ -864,6 +864,14 @@ autotest_step :: proc() {
 				script_fail(cmd, why)
 				continue
 			}
+			// a reveal = "hover" node at rest (a row's ⋯) takes no click: the pointer comes onto it
+			// first, as a hand's does, and the click follows once it is drawn
+			if cmd != "hovernode" && script_node_veiled(point[:n]) {
+				send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
+				if script_retry(idx) do return
+				script_fail(cmd, "still hidden with the pointer on it")
+				continue
+			}
 			switch cmd {
 			case "hovernode":
 				send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
@@ -2110,6 +2118,19 @@ script_node_find :: proc(pattern: string, nth: int) -> (t: ^uiir.Tree, s: ^UI_Tr
 @(private = "file")
 node_within :: proc(t: ^uiir.Tree, i, a: u32) -> bool {
 	for at, d := i, 0; at != 0 && d <= uiir.MAX_DEPTH; at, d = t.nodes[at].parent, d + 1 do if at == a do return true
+	return false
+}
+
+// KEYPATH [N] is in a reveal = "hover" node at rest: what is hit at its centre is around it.
+script_node_veiled :: proc(args: []string) -> bool {
+	t, s, i := script_node_find(args[0], len(args) > 1 ? int(num(args[1])) : 0)
+	if i == 0 do return false
+	b, _ := script_node_box(s, i)
+	h, _ := surface_hit_at(b.x + b.width / 2, b.y + b.height / 2, false)
+	if h == nil do return false
+	it, ok := s.items[h.node]
+	if !ok || it.index == i || !node_within(t, i, it.index) do return false
+	for k, d := i, 0; k != 0 && k != it.index && d <= uiir.MAX_DEPTH; k, d = t.nodes[k].parent, d + 1 do if t.nodes[k].style.reveal != 0 do return true
 	return false
 }
 

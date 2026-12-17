@@ -3465,3 +3465,141 @@ ui_tree_scrollbar_beside_content :: proc(t: ^testing.T) {
 	testing.expect(t, app.redraw, "leaving the bar redraws it")
 	uitt_check(t, &s, "inner")
 }
+
+// ---- reveal = "hover" ----
+
+// UI-API.md: a node with reveal = "hover" keeps its place but is neither drawn nor hit until its
+// scope, its parent, is hovered, holds the focus, is selected (or has a selected child) or holds
+// the open popup's trigger; entering and leaving the scope asks for a redraw. Through the pointer
+// path: a click where the node is lands on what is around it while it rests, on the node once shown.
+@(test)
+ui_tree_reveal_pointer :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	// with_menu: a bundled popup menu (the ⋯'s, once its press opened it); picked: the second row's
+	// leading button selected
+	mk :: proc(t: ^testing.T, with_menu, picked: bool) -> uiir.Tree {
+		b := uitt_builder()
+		row_press := uiir.builder_action(&b, "ui.intent", `{"name":"row"}`, 2)
+		more_press := uiir.builder_action(&b, "ui.intent", `{"name":"more"}`, 2)
+		close := uiir.builder_action(&b, "ui.intent", `{"name":"close"}`, 2)
+		fixed :: proc(w, h: f32) -> uiir.Layout {return {w = {kind = .Fixed, v = w}, h = {kind = .Fixed, v = h}}}
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}, gap = 40}}, {key = "root"})
+		for r in ([]string{"row", "srow"}) {
+			uiir.builder_open(&b, {kind = .Row, events = uitt_ev(.Press, row_press), layout = fixed(400, 32)}, {key = r})
+			uiir.builder_leaf(&b, {kind = .Text, flags = r == "srow" && picked ? {.Selected} : {}, layout = {w = {kind = .Grow}}}, {key = "pick", text = "Session"})
+			uiir.builder_leaf(&b, {kind = .Button, style = {reveal = uiir.REVEAL_HOVER}, events = uitt_ev(.Press, more_press), layout = fixed(28, 28)}, {key = "more", text = "⋯"})
+			uiir.builder_close(&b)
+		}
+		if with_menu {
+			uiir.builder_open(&b, {kind = .Menu, events = uitt_ev(.Toggle, close)}, {key = "menu"})
+			uiir.builder_leaf(&b, {kind = .Menu_Item, events = uitt_ev(.Press, close)}, {key = "rename", text = "Rename"})
+			uiir.builder_close(&b)
+		}
+		uiir.builder_close(&b)
+		return uitt_finish(t, &b)
+	}
+	tree := mk(t, false, false)
+	defer uiir.tree_destroy(&tree)
+	menu_tree := mk(t, true, false)
+	defer uiir.tree_destroy(&menu_tree)
+	picked := mk(t, false, true)
+	defer uiir.tree_destroy(&picked)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	row, srow := uitt_id(&tree, "row"), uitt_id(&tree, "srow")
+	more := tree.nodes[uiir_find(&tree, "more")].id // the first row's
+	smore := uiir.node_id_make("deckhand", srow, "more")
+	rr, _ := uitt_box(&s, row)
+	mr, mr_ok := uitt_box(&s, more)
+	testing.expectf(t, mr_ok && mr.z > 0 && mr.x >= rr.x + rr.z * 0.5, "the ⋯ keeps its place at rest: %v in %v", mr, rr)
+	outside :: proc(s: ^UI_Tree_State) {ui_tree_pointer(s, .Move, UW - 2, UH - 2)}
+	// what a click at the ⋯'s centre pressed (its node, 0 for nothing); then (leave) the pointer
+	// goes away again, as it came
+	click_more :: proc(s: ^UI_Tree_State, evs: ^[dynamic]Uitt_Ev, r: [4]f32, leave := true) -> uiir.Node_Id {
+		clear(evs)
+		x, y := r.x + r.z / 2, r.y + r.w / 2
+		ui_tree_pointer(s, .Down, x, y)
+		ui_tree_pointer(s, .Up, x, y)
+		if leave do outside(s)
+		return len(evs) == 1 ? evs[0].node : 0
+	}
+	hits :: proc(id: uiir.Node_Id) -> bool {
+		for h in surface_registry.hits do if h.node == id do return true
+		return false
+	}
+
+	// at rest: the press goes to the row around it, the ⋯ has no hit region
+	testing.expect(t, !hits(more) && !hits(smore), "at rest: no hit region")
+	testing.expect_value(t, click_more(&s, &evs, mr), row)
+	// the pointer onto the row (left of the ⋯): a redraw, then the ⋯ takes the click
+	app.redraw = false
+	ui_tree_pointer(&s, .Move, rr.x + 20, rr.y + rr.w / 2)
+	testing.expect(t, app.redraw, "entering the row redraws it")
+	app.redraw = false
+	ui_tree_pointer(&s, .Move, rr.x + 40, rr.y + rr.w / 2)
+	testing.expect(t, !app.redraw, "moving within the row asks for nothing")
+	uitt_frames(&s, &tree)
+	testing.expect(t, hits(more) && !hits(smore), "hovered: the ⋯ of that row only")
+	testing.expect_value(t, click_more(&s, &evs, mr), more)
+	uitt_check(t, &s, "hovered")
+	// onto the hidden ⋯'s own place from outside: the row is hovered there too
+	outside(&s)
+	uitt_frames(&s, &tree)
+	ui_tree_pointer(&s, .Move, mr.x + mr.z / 2, mr.y + mr.w / 2)
+	uitt_frames(&s, &tree)
+	testing.expectf(t, s.hover == more, "a still pointer on the ⋯ just shown hovers it (%x)", u64(s.hover))
+	testing.expect_value(t, click_more(&s, &evs, mr, leave = false), more)
+	// leaving: a redraw, and the row's again
+	app.redraw = false
+	outside(&s)
+	testing.expect(t, app.redraw, "leaving the row redraws it")
+	uitt_frames(&s, &tree)
+	testing.expect_value(t, click_more(&s, &evs, mr), row)
+	uitt_check(t, &s, "left")
+
+	// the keyboard: Tab reaches it (in the focus order as before), and focused it is shown
+	ui_tree_focus(&s, smore, keyboard = true)
+	uitt_frames(&s, &tree)
+	testing.expect(t, hits(smore) && !hits(more), "the second row's ⋯ focused: shown")
+	testing.expect(t, uitt_key(&s, .TAB, sapp.MODIFIER_SHIFT) && s.focused == more, "Shift+Tab focuses the first row's ⋯ at rest")
+	uitt_frames(&s, &tree)
+	testing.expect(t, hits(more) && !hits(smore), "focused: shown; the one left: at rest")
+	testing.expect_value(t, click_more(&s, &evs, mr), more)
+	uitt_frames(&s, &tree) // the press took the focus back (a button)
+	testing.expect(t, s.focused == 0 && !hits(more), "unfocused: at rest again")
+
+	// selected: a row whose child is selected shows its ⋯; the same row unselected does not
+	sr, _ := uitt_box(&s, smore)
+	testing.expect_value(t, click_more(&s, &evs, sr), srow)
+	uitt_frames(&s, &picked)
+	testing.expect(t, hits(smore) && !hits(more), "a selected row's ⋯ only")
+	testing.expect_value(t, click_more(&s, &evs, sr), smore)
+	uitt_frames(&s, &tree)
+	testing.expect(t, !hits(smore), "unselected: at rest")
+
+	// its menu open: shown while the pointer is away, at rest once the menu closes
+	ui_tree_pointer(&s, .Move, rr.x + 20, rr.y + rr.w / 2)
+	uitt_frames(&s, &tree)
+	testing.expect_value(t, click_more(&s, &evs, mr, leave = false), more)
+	uitt_frames(&s, &menu_tree)
+	testing.expect(t, s.popup == uitt_id(&menu_tree, "menu") && s.popup_trigger == more, "the ⋯ opened the menu")
+	outside(&s)
+	uitt_frames(&s, &menu_tree)
+	testing.expect(t, hits(more) && !hits(smore), "its menu open: shown")
+	app.redraw = false
+	uitt_frames(&s, &tree)
+	testing.expect(t, app.redraw, "the menu closing redraws")
+	uitt_frames(&s, &tree)
+	testing.expect(t, s.focused == more && hits(more), "the menu closed: the focus back on the ⋯, still shown")
+	ui_tree_pointer(&s, .Down, UW - 2, UH - 2)
+	ui_tree_pointer(&s, .Up, UW - 2, UH - 2)
+	uitt_frames(&s, &tree)
+	testing.expect(t, s.focused == 0 && !hits(more), "the focus elsewhere: at rest")
+	uitt_check(t, &s, "menu")
+}

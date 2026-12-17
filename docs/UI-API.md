@@ -267,7 +267,7 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `size`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `render`, `reveal`, `role`, `selected`, `shortcut`, `size`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - `ui.text{key="path", path, w="grow", elide="middle"}` shortens a single line to its measured
   width, retaining both ends. `elide="end"` retains the beginning. Either takes precedence over
@@ -291,6 +291,17 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   which stays `caption`. In the window `tabular` applies to `caption` and `body` only.
 - `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`. `justify="center"` centres `ui.text` lines horizontally.
 - `motion`: `hover`, `switch`, `slide`.
+- `reveal = "hover"`: a row action shown only when wanted. The node is laid out as always (its
+  space stays, so nothing shifts) but is not drawn and takes no pointer until its **scope**, its
+  parent node, is revealed: the pointer is over the parent (and nothing else is on top there), the
+  parent or a node in it has the focus, the parent or one of its children is selected (a toggle's
+  `on` does not count), or the parent holds the trigger of the open menu (its own ⋯ menu, a context
+  menu of a sibling). Keyboard users reach it by Tab as before, and focused it is shown; screen
+  readers always find it; on a touch screen (no hover) it is always shown. Put it on the action
+  itself, a direct child of the row: `ui.row{key = "row:" .. id, ui.button{...},
+  ui.kit.icon_button{key = "actions", icon = "more", label = "Actions", on_press = menu, reveal = "hover"}}`.
+  Use it for actions only, never for state (a status mark, a pin). `false` or nil is always shown;
+  another value is refused naming it. Wire: `s.reveal` (1); a client without it draws the node always.
 - `nav` (`ui.focus_group`): `vertical`, `horizontal`, `grid`.
 - `live`: `polite`, `assertive`.
 - `role`: `button`, `link`, `heading`, `list`, `listitem`, `tab`, `tablist`, `tree`, `treeitem`, `dialog`, `status`, `region`, `navigation`, `main`, `complementary`, `toolbar`, `menu`, `menuitem`, `textbox`, `checkbox`, `img`, `separator`, `alert`, `log`, `group`.

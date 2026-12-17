@@ -94,6 +94,8 @@ UI_WEIGHT_NAMES := [?]string{"", "regular", "medium", "semibold", "bold"}
 UI_SIZE_NAMES := [?]string{"", "caption", "body", "title", "heading", "display"}
 UI_ALIGN_NAMES := [?]string{"", "start", "center", "end", "stretch", "between"}
 UI_MOTION_NAMES := [?]string{"", "hover", "switch", "slide"}
+// reveal (uiir.Style.reveal): "hover" draws a node only while its parent is hovered, focused within or selected.
+UI_REVEAL_NAMES := [?]string{"", "hover"}
 UI_NAV_NAMES := [?]string{"", "vertical", "horizontal", "grid"}
 UI_LIVE_NAMES := [?]string{"", "polite", "assertive"}
 UI_ROLE_NAMES := [?]string {
@@ -2042,6 +2044,19 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	n.style.tone = ui_get_name(L, idx, "tone", UI_TONE_NAMES[:], w, line)
 	n.style.motion = ui_get_name(L, idx, "motion", UI_MOTION_NAMES[:], w, line)
 	n.style.size = ui_get_name(L, idx, "size", UI_SIZE_NAMES[:], w, line)
+	// reveal: "hover", or false/nil for always; any other value is refused (not ignored)
+	switch ui_field(L, idx, "reveal") {
+	case LUA_TNIL:
+	case LUA_TBOOLEAN:
+		if lua_toboolean(L, -1) != 0 do ui_walk_fail(w, line, "reveal = true is not one of %v", UI_REVEAL_NAMES[1:])
+	case LUA_TSTRING:
+		v, _ := lua_to_odin_string(L, -1)
+		if i, found := ui_name_index(UI_REVEAL_NAMES[:], v); found && i != 0 do n.style.reveal = u8(i)
+		else do ui_walk_fail(w, line, "reveal = %q is not one of %v", v, UI_REVEAL_NAMES[1:])
+	case:
+		ui_walk_fail(w, line, "reveal = %s is not one of %v", lua_typename(L, lua_type(L, -1)), UI_REVEAL_NAMES[1:])
+	}
+	lua_pop(L, 1)
 
 	// semantics and focus
 	n.sem.role = ui_get_name(L, idx, "role", UI_ROLE_NAMES[:], w, line)

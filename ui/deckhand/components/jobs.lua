@@ -139,11 +139,12 @@ end
 
 local function kill_switch(p, split)
 	return k.toolbar{key = "kill", label = "All jobs on " .. p.host,
+		split and ui.icon{key = "machine", name = "mark_idle", fg = p.paused and "text_secondary" or "done"} or false,
 		ui.text{key = "state", (p.paused and "All jobs are paused · " or "") .. p.host, tone = "secondary", w = split and "grow" or 210, min_w = split and 64 or nil, clip = not split, wrap = split,
 			ui.tooltip{key = "tip", p.host}},
 		p.limit_reached and k.status{key = "limit", label = "Spending limit reached", state = "error"} or false,
 		k.button{key = p.paused and "resume" or "pause", label = p.paused and "Resume all jobs" or "Pause all jobs",
-			icon = p.paused and "play" or "pause",
+			icon = p.paused and "play" or "pause", dense = split,
 			on_press = deck.act(p.paused and "jobs_resume" or "jobs_pause", {})}}
 end
 
@@ -232,12 +233,17 @@ end
 
 -- On All jobs the entire row selects; only the local selection gets actions.
 local function sidebar_row(j, selected)
+	local state = status(j) or paused(j)
+	local hint = state.label .. (j.paused and state.key ~= "paused" and " · Paused" or "")
 	return ui.column{key = "job:" .. j.id, role = "listitem", label = j.name, selected = selected,
 		ui.row{key = "head",
-			k.list_row{key = "name", label = j.name, secondary = j.schedule or "Manual", copy_clip = true,
-				bg = selected and "sel" or nil, selected = selected, on_press = ui.intent("open", {id = j.id, pick = true}),
-				status = ui.column{key = "badges", gap = 2, status(j), paused(j),
-					(j.unread or 0) > 0 and ui.badge{key = "unread", tostring(j.unread), tone = "accent"} or false}}}}
+			k.list_row{key = "name", label = j.name, secondary = schedule_label(j.schedule), copy_clip = true, h = 62,
+				bg = selected and "sel" or nil, border = selected and "line_strong" or nil, selected = selected,
+				on_press = ui.intent("open", {id = j.id, pick = true}),
+				leading = ui.column{key = "badges", pad = {0, 0, 20, 4},
+					ui.spacer{key = state.key, role = "status", label = hint, w = 8, h = 8, radius = "radius.md", bg = state.fg}},
+				trailing = ui.tooltip{key = "tip", j.name .. " · " .. hint},
+				status = (j.unread or 0) > 0 and ui.badge{key = "unread", tostring(j.unread), tone = "accent"} or false}}}
 end
 
 local function definition(j)
@@ -316,7 +322,7 @@ local function body(p, st, compact)
 		active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})} end
 	local total, running, waiting = 0, 0, 0
 	local visible, selected, owner = groups(p, st, split)
-	local headers = p.enabled and scope ~= "project"
+	local headers = p.enabled and scope ~= "project" and (not split or #visible > 1)
 	if split and not (headers and st.folded["machine:0"]) then
 		for _, group in ipairs(visible[1].owners) do
 			for _, j in ipairs(group.jobs) do
@@ -333,7 +339,14 @@ local function body(p, st, compact)
 				on_press = ui.intent("fold", {key = key})}
 		end
 		for _, group in ipairs(m.owners) do
-			if not closed and scope ~= "project" then rows[#rows + 1] = k.section{key = "group:" .. m.no .. ":" .. group.label, label = group.label, count = #group.jobs} end
+			if not closed and scope ~= "project" then
+				local key = "group:" .. m.no .. ":" .. group.label
+				rows[#rows + 1] = split and ui.row{key = key, gap = 7, align = "center", pad = {14, 11, 4, 11},
+					ui.icon{key = "folder", name = "folder", fg = "text_secondary"},
+					ui.text{key = "label", group.label, weight = "semibold", tone = "secondary", grow = 1, wrap = true},
+					ui.text{key = "count", tostring(#group.jobs), tone = "secondary"}}
+					or k.section{key = key, label = group.label, count = #group.jobs}
+			end
 			for _, j in ipairs(group.jobs) do
 				total = total + 1
 				if j.running then running = running + 1 end
@@ -347,7 +360,7 @@ local function body(p, st, compact)
 	end
 	local filtered = st.query ~= "" or scope ~= "project" and scope ~= "all" or split and (st.activity or "all") ~= "all"
 	local search = ui.field{key = "search", min_h = 32, min_w = 160, w = "grow", bg = "bg_field", border = "line_strong", value = st.query,
-		label = "Filter jobs", placeholder = "Job, owner, host or folder", on_change = ui.intent("search")}
+		label = "Filter jobs", icon = split and "search" or nil, placeholder = split and "Search jobs or owners" or "Job, owner, host or folder", on_change = ui.intent("search")}
 	local empty = total == 0 and k.feedback{key = "empty", kind = filtered and "no_matches" or "empty",
 		label = filtered and "No matching jobs" or (scope == "project" and "No jobs belong to this workspace" or "No jobs yet"),
 		detail = split and not filtered and "Choose New job… to create your first job." or nil,
@@ -363,18 +376,19 @@ local function body(p, st, compact)
 	if split then
 		local activity = {}
 		for _, f in ipairs({{"all", "All"}, {"running", "Running"}, {"attention", "Attention"}, {"paused", "Paused"}}) do
-			activity[#activity + 1] = k.button{key = f[1], label = f[2], dense = true, pad = {4, 6}, intent = "quiet",
-				selected = (st.activity or "all") == f[1], on_press = ui.intent("activity", {id = f[1]})}
+			activity[#activity + 1] = k.button{key = f[1], label = f[2], dense = true, pad = {4, p.narrow and 4 or 7}, intent = "quiet",
+				fg = (st.activity or "all") == f[1] and "accent" or "text_secondary", selected = (st.activity or "all") == f[1], on_press = ui.intent("activity", {id = f[1]})}
 		end
-		local sidebar = ui.column{key = "jobs", w = p.narrow and 272 or 324, gap = 10, pad = {12, 14}, bg = "bg_sidebar", role = "region", label = "Jobs",
+		local sidebar = ui.column{key = "jobs", w = p.narrow and 272 or 324, gap = 10, pad = {12, 10}, bg = "bg_sidebar", role = "region", label = "Jobs",
 			ui.row{key = "address", min_h = 40, gap = 6, align = "center", wrap = true, pad = p.clearance and {0, 0, 0, 32} or nil,
-				k.button{key = "back", label = "← Back", intent = "quiet", pad = {4, 0}, on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
-				k.title{key = "title", label = "All jobs", w = "grow"}, sheet, view},
+				k.button{key = "back", label = "← Back", icon = "chevron_left", hide_label = true, intent = "quiet", pad = 4, on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
+				k.title{key = "title", label = "All jobs"}, ui.badge{key = "total", tostring(total), tone = "secondary"},
+				ui.spacer{key = "space", grow = 1}, sheet, view},
 			ui.row{key = "find", gap = 6, align = "center", search,
 				k.icon_button{key = "owners", label = "Filter by owner", icon = "sliders", selected = st.owners or scope ~= "all", on_press = ui.intent("owners")}},
 			ui.row{key = "activity", gap = 2, wrap = true, role = "group", label = "Activity", table.unpack(activity)},
 			(st.owners or scope ~= "all") and ui.row{key = "scope", gap = 8, wrap = true, role = "group", label = "Scope", table.unpack(filters)} or false,
-			metrics, items, ui.separator{key = "line"},
+			items, ui.separator{key = "line"},
 			kill_switch(p, true)}
 		return ui.row{key = "all_jobs", grow = 1, align = "stretch", sidebar, details(p, st, selected, owner, empty)}
 	end

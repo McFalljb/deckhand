@@ -107,6 +107,9 @@ export class FakeNode {
       if (v) this.appendChild(new FakeNode(3, String(v)));
     }
   }
+  get parentElement(): FakeNode | null {
+    return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+  }
   get firstChild(): FakeNode | null {
     return this.childNodes[0] ?? null;
   }

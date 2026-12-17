@@ -106,7 +106,7 @@ local function project_files(p, st)
 		local press = ui.intent("select_file", args)
 		if not p.live and q ~= "" and not first then first = press end
 		return ui.tree_item{key = (e.dir and "dir:" or "path:") .. rel, label = e.name, icon = e.dir and "folder" or "file",
-			desc = q ~= "" and rel or nil, weight = e.dir and "medium" or nil, selected = selected,
+			desc = q ~= "" and rel or nil, selected = selected,
 			tone = (e.ignored or cut and cut.path == e.path or clip and clip.cut and clip.chosen[e.path]) and "muted" or (e.dir and "secondary" or nil),
 			on_drag = shown[e.path] and ui.intent("source", {kind = "file", handle = e.path, selection = multi and selected or nil}) or nil,
 			on_drop = shown[e.path] and not e.path:find("%c") and target(e.path, e.dir) or nil,
@@ -239,8 +239,8 @@ local function file_ops(p, st)
 		local count = #multi.paths
 		local trash = ui.intent("batch", {op = "trash", paths = multi.paths, web_result = p.web and "delete_path" or nil})
 		return ui.column{key = "file_ops_box", gap = 4, bar,
-			k.toolbar{key = "multi", label = "Selected files", gap = 4, bg = "sel", pad = 4, radius = "radius.md",
-				ui.text{key = "count", count .. " selected", w = "100%", pad = {4, 4, 0, 4}, weight = "medium"},
+			k.toolbar{key = "multi", label = "Selected files", gap = 4, pad = {4, 0},
+				ui.text{key = "count", count .. " selected", w = "100%", pad = {0, 4}, weight = "medium"},
 				k.button{key = "actions", dense = true, intent = "quiet", label = "Actions…", on_press = ui.intent("multi_menu")},
 				k.button{key = "trash", dense = true, intent = "danger", shortcut = "cmd+backspace", label = "Trash", on_press = trash}}, selection,
 			multi.menu and k.menu{key = "multi_menu", label = count .. " selected files", w = 320, on_toggle = ui.intent("dismiss_batch"),
@@ -285,8 +285,8 @@ local function file_ops(p, st)
 	end
 	if st.op == "selected" then
 		return ui.column{key = "file_ops_box", gap = 4, bar,
-			k.toolbar{key = "selected", label = "Selected item", gap = 4, pad = 4, bg = "sel", radius = "radius.md",
-				ui.text{key = "name", st.name, w = "100%", pad = {4, 4, 0, 4}, weight = "medium", elide = "middle"},
+			k.toolbar{key = "selected", label = "Selected item", gap = 4, pad = {4, 0},
+				ui.text{key = "name", st.name, w = "100%", pad = {0, 4}, weight = "medium", elide = "middle"},
 				k.button{key = "file_actions", dense = true, intent = "quiet", label = "Actions…", shortcut = "f2", fg = "text_secondary", on_press = ui.intent("op", {op = "rename"}),
 					ui.tooltip{key = "tip", "Rename and file actions · F2"}},
 				k.button{key = "trash", dense = true, intent = "danger", label = "Trash…", shortcut = "cmd+backspace", pad = 4, on_press = ui.intent("op", {op = "trash"}),
@@ -343,16 +343,19 @@ local function explorer(p, st)
 	-- Clay must size the tree before it scrolls, or it displaces the footer.
 	local rail = p.web and ui.scroll or ui.column
 	return rail{key = "explorer", gap = 4, w = p.small and 240 or 256, h = "grow", pad = 12, bg = "bg_sidebar",
-		ui.row{key = "title", min_h = 28, ui.text{key = "label", "Explorer", weight = "semibold"}},
+		ui.row{key = "title", min_h = 28, align = "center", pad = {0, 4},
+			ui.text{key = "label", "Explorer", size = "caption", weight = "medium", fg = "text_secondary"}},
 		ui.row{key = "search", align = "center",
 			ui.field{key = "filter", label = "Find a file", icon = "search", bg = "bg_field", border = "line_strong", radius = "radius.md", min_h = 32, w = "grow", value = st.filter or p.filter, placeholder = "Find a file",
 				on_change = ui.intent("filter"), on_toggle = ui.intent("filter"), on_submit = p.live and ui.intent("submit_filter") or first},
 		},
 		p.root ~= "" and k.button{key = "project_search", label = "Find in project", desc = "⇧⌘F", intent = "quiet", w = "grow", justify = "start", pad = 4, gap = 4,
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
-		ui.row{key = "project_header", min_h = 28, align = "center", gap = 4,
-			ui.text{key = "project_title", "Project files", w = "grow", weight = "medium", elide = "end"},
-			#visible > 0 and k.button{key = "select_all", label = "Select all", pad = 4, intent = "quiet", dense = true, shortcut = "cmd+a", on_press = ui.intent("select_all")} or false},
+		ui.row{key = "project_header", min_h = 28, align = "center", gap = 4, pad = {0, 0, 0, 4},
+			ui.text{key = "project_title", "Project files", w = "grow", size = "caption", weight = "medium", fg = "text_secondary", elide = "end"},
+			-- Not reveal = "hover": a hidden button's ⌘A would not fire.
+			#visible > 0 and k.button{key = "select_all", label = "Select all", pad = 4, intent = "quiet", dense = true, fg = "text_secondary", shortcut = "cmd+a",
+				on_press = ui.intent("select_all")} or false},
 		p.pages > 1 and k.toolbar{key = "pages", label = "Project pages", gap = 4,
 			ui.button{key = "prev_page", label = "Previous", disabled = p.page == 0,
 				on_press = {kind = "native", action = "explorer_page", args = {page = p.page - 1}}},
@@ -413,11 +416,11 @@ local function editor(d, st, p, strip)
 				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
 	end
 	if d == nil then
-		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open, gap = 12, pad = 12,
-			ui.icon{key = "file", name = "file_code", fg = "text_secondary"},
-			ui.text{key = "drop_open", #p.entries == 0 and p.filter == "" and (p.root == "" and "Open a project to browse files." or "Create a file in Explorer to get started.") or p.local_window and "Choose a file or drop one here to open it." or "Choose a file in Explorer to open it.", w = "grow", justify = "center", wrap = true, on_drop = open},
-			k.button{key = "open_file", label = "Open file…", intent = "primary", icon = "search",
-				on_press = deck.act("set_focus", {widget = "palette:open_file"})}}
+		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open, pad = 12,
+			ui.column{key = "drop_open", w = "grow", on_drop = open, k.empty{key = "empty", icon = "file_code", label = "No file open", pad = {0, 24},
+				desc = #p.entries == 0 and p.filter == "" and (p.root == "" and "Open a project to browse files." or "Create a file in Explorer to get started.") or p.local_window and "Choose a file or drop one here to open it." or "Choose a file in Explorer to open it.",
+				action = k.button{key = "open_file", label = "Open file…", intent = "primary", icon = "search",
+					on_press = deck.act("set_focus", {widget = "palette:open_file"})}}}}
 	end
 	local md = d.kind == "markdown"
 	-- The tab identifies the document. Find and Save belong to the live buffer
@@ -575,7 +578,7 @@ return ui.component{
 			#rows > 0 and ui.scroll{key = "files", h = #rows > 1 and 92 or 44, pad = {0, 12}, gap = 4, table.unpack(rows)} or
 			ui.column{key = "empty", grow = 1, align = "center", justify = "center", gap = 12,
 				ui.icon{key = "file", name = "file_code", fg = "text_secondary"},
-				ui.text{key = "label", "No open files", tone = "secondary"}},
+				ui.text{key = "label", "No file open", tone = "secondary"}},
 			p.show_changes and ui.use("deckhand.changes", {key = "changes"}) or false,
 			cur and editor(cur, st, p) or false,
 		}

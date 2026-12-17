@@ -284,8 +284,10 @@ Waiting on the user:
 - Desk: first session row at ~166 px (target 140 needs search + Sessions header in one row).
 
 Follow-ups:
-- Not yet polished: the IDE chrome (Install rules, Setup templates, Agent Access and a skill's
-  More rows now use kit groups and setting rows like Instructions); harness summaries on the Settings overview still break mid-phrase.
+- Settings pages: Install rules, Setup templates, Agent Access and a skill's More rows now use kit
+  groups and setting rows like Instructions. IDE chrome: labels, selection and empty state done; its
+  checkout row (Changes, worktrees) is still a second header band. Not yet polished: harness
+  summaries on the Settings overview still break mid-phrase.
 - Mode track under a narrow header stretches full width (Desk).
 - CoreText face table never shrinks; it now warns once when full (title/display sizes fill it faster).
 - Tooling: the hidden live preview may not redraw after a Lua save or resize (relaunch per shot);

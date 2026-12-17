@@ -16,7 +16,7 @@ import {
 import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
 import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
-import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
+import { FakeEvent, flush, loadBundle, makeApp, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = (name: string) => readFileSync(join(here, "..", "..", "tests", "ui-wire", "v1", name + ".json"), "utf8");
@@ -818,6 +818,143 @@ test("renderer: without canvas, both elision modes keep the full label and use C
       assert.equal(label.getAttribute("aria-label"), text);
       assert.ok(label.hasClass("uit-cut"));
     }
+  });
+});
+
+// Elided text in a fake flex row: a text's basis is its pinned width, else what it shows (fit), or
+// 0 when it grows; an overflow is taken from each child by basis × flex-shrink, extra room goes to
+// growing children; nothing is laid out while hidden (display:none). The observer fires, like a
+// ResizeObserver, only for elements whose size changed since the last frame.
+async function elisionLayout(run: (x: {
+  b: Bundle; root: FakeElement; frame: () => number; set: (o: { hidden?: boolean; room?: number }) => void;
+  render: (texts: { key: string; text: string; grow?: boolean; plain?: boolean }[]) => Promise<void>;
+  width: (key: string) => number;
+  shown: (key: string) => string;
+}) => Promise<void>) {
+  // A bundle of its own: the measuring canvas is cached per module.
+  const b = await loadBundle(`export { UiTreeView } from "../uitree/Renderer.tsx";\nexport { decodeFull as decode } from "../uitree/store.ts";\n// elision layout`);
+  await withDom(b, async ({ root }) => {
+    const g = globalThis as any;
+    const proto = Object.getPrototypeOf(root);
+    const saved = { rect: proto.getBoundingClientRect, rects: proto.getClientRects, has: proto.hasAttribute, style: g.getComputedStyle, create: g.document.createElement };
+    let hidden = false, room = 200;
+    const own = (e: any) => e.childNodes.filter((c: any) => c.nodeType === 3).map((c: any) => c.data).join("");
+    const grows = (e: any) => e.getAttribute("data-uit-key")?.startsWith("grow");
+    const basis = (e: any) => grows(e) ? 0 : Math.min(room, e.style.width ? parseFloat(e.style.width) : own(e).length * 8);
+    const width = (e: any) => {
+      if (hidden) return 0;
+      const row = e.parentNode.childNodes.filter((c: any) => c.nodeType === 1);
+      const total = row.reduce((n: number, c: any) => n + basis(c), 0);
+      if (total <= room) return grows(e) ? (room - total) / row.filter(grows).length : basis(e);
+      const weight = (c: any) => basis(c) * Number(c.style.flexShrink || 1);
+      return Math.max(0, basis(e) - (total - room) * weight(e) / row.reduce((n: number, c: any) => n + weight(c), 0));
+    };
+    proto.getBoundingClientRect = function () {
+      const w = width(this);
+      return { left: 0, top: 0, right: w, bottom: hidden ? 0 : 20, width: w, height: hidden ? 0 : 20 };
+    };
+    proto.getClientRects = function () { return hidden ? [] : [this.getBoundingClientRect()]; };
+    proto.hasAttribute ??= function (this: any, name: string) { return this.getAttribute(name) != null; };
+    g.getComputedStyle = () => ({ paddingLeft: "0", paddingRight: "0", fontWeight: "400", fontSize: "13px", fontFamily: "system-ui", flexDirection: "row", alignItems: "center" });
+    g.document.createElement = (tag: string) => tag === "canvas"
+      ? { getContext: () => ({ font: "", measureText: (s: string) => ({ width: s.length * 8 }) }) }
+      : saved.create.call(g.document, tag);
+    const observers: { cb: () => void; els: Set<any>; last: Map<any, string> }[] = [];
+    g.ResizeObserver = class {
+      o = { cb: () => {}, els: new Set<any>(), last: new Map<any, string>() };
+      constructor(cb: () => void) { this.o.cb = cb; observers.push(this.o); }
+      observe(el: any) { this.o.els.add(el); }
+      disconnect() { this.o.els.clear(); }
+    };
+    // One frame: each observer whose elements changed size is called once. Returns the calls.
+    const frame = () => {
+      let calls = 0;
+      for (const o of observers) {
+        let changed = false;
+        for (const el of o.els) {
+          const r = el.getBoundingClientRect(), size = `${r.width}x${r.height}`;
+          if (o.last.get(el) !== size) { o.last.set(el, size); changed = true; }
+        }
+        if (changed) { calls++; o.cb(); }
+      }
+      return calls;
+    };
+    try {
+      await run({
+        b, root, frame,
+        set: (o) => { hidden = o.hidden ?? hidden; room = o.room ?? room; },
+        render: async (texts) => {
+          const m = groupTree();
+          m.nodes = [{ id: "0x1", k: "row", key: "heading", c: texts.map((_, i) => "0x" + (i + 2).toString(16)) },
+            ...texts.map((t, i) => ({ id: "0x" + (i + 2).toString(16), p: "0x1", k: "text", key: t.key, t: t.text, fl: t.plain ? [] : ["elide_end"], ...(t.grow ? { l: { w: { k: "grow", v: 1 } } } : {}) }))];
+          const tree = ok(b.decode(m) as any) as UiTree;
+          b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+          await flush();
+        },
+        shown: (key) => own(root.find((e) => e.getAttribute("data-uit-key") === key)),
+        width: (key) => root.find((e) => e.getAttribute("data-uit-key") === key)!.getBoundingClientRect().width,
+      });
+    } finally {
+      Object.assign(proto, { getBoundingClientRect: saved.rect, getClientRects: saved.rects, hasAttribute: saved.has });
+      g.getComputedStyle = saved.style;
+      g.document.createElement = saved.create;
+    }
+  });
+}
+
+// The phone's Bridge drawer is display:none until opened. A name cut to "" while hidden left its
+// machine heading without the machine's name (this Mac's and remote ones).
+test("renderer: elided text measured while hidden keeps its full text once shown", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ hidden: true });
+    await render([{ key: "name:0", text: "Studio" }, { key: "name:2", text: "Field laptop" }]);
+    frame(); await flush();
+    set({ hidden: false });
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.deepEqual([shown("name:0"), shown("name:2")], ["Studio", "Field laptop"]);
+  });
+});
+
+test("renderer: an elided text laid out at 0 px shows nothing, not its full text over its neighbours", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 0 });
+    await render([{ key: "grow", text: "Studio", grow: true }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.equal(shown("grow"), "");
+  });
+});
+
+test("renderer: an elided text with a few pixels of room settles instead of re-cutting every frame", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 5 });
+    await render([{ key: "name", text: "Studio" }]);
+    let calls = 0;
+    for (let i = 0; i < 20; i++) { calls += frame(); await flush(); }
+    assert.ok(calls <= 3, `observer called ${calls} times in 20 frames`);
+    assert.equal(shown("name"), "");
+  });
+});
+
+test("renderer: a text cut in a narrow room shows its full text again when the room widens", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 30 });
+    await render([{ key: "name", text: "Field laptop" }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    const cut = shown("name");
+    assert.ok(cut.endsWith("…") && cut.length * 8 <= 30, cut);
+    set({ room: 400 });
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.equal(shown("name"), "Field laptop");
+  });
+});
+
+test("renderer: an elided text gives way before the status word beside it", async () => {
+  await elisionLayout(async ({ set, render, frame, shown, width }) => {
+    set({ room: 160 });
+    await render([{ key: "status", text: "Unread", plain: true }, { key: "place", text: " · this Mac · Coastal forecast" }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.ok(width("status") > 47.9, `Unread keeps its width: ${width("status")}`); // gives way by basis × 1000
+    assert.ok(shown("place").endsWith("…") && shown("place").length * 8 <= width("place"), shown("place"));
   });
 });
 

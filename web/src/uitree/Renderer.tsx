@@ -665,6 +665,7 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
   const ref = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState<string | null>(node.text);
   const middle = node.kind !== "text" || hasFlag(node, "elide_middle");
+  const fit = node.kind === "text" && node.layout.w.kind === "fit";
   useLayoutEffect(() => {
     const el = ref.current!;
     // Cache an unavailable canvas too: use CSS end ellipsis and keep the live text.
@@ -680,13 +681,33 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
     let previous = "";
     const measure = () => {
       const style = getComputedStyle(el);
-      const width = el.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const pad = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
       // Chrome returns an empty font shorthand with tabular numerals.
       const font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      ctx.font = font;
+      // A text sized by its content keeps its unabridged width as its preferred size (at most its
+      // container's), like a tab title below: its box follows its room, never its own cut, so it
+      // settles when squeezed and grows back (the observer fires) when the room widens. It still
+      // gives way first, as when its basis was its cut, so a status word beside it keeps its
+      // width. A stretched column item already follows its container.
+      if (fit) {
+        const parent = el.parentElement && getComputedStyle(el.parentElement);
+        if (!parent || parent.flexDirection.startsWith("row") || !/^(normal|stretch)$/.test(parent.alignItems)) {
+          el.style.width = `${Math.ceil(ctx.measureText(node.text).width + pad)}px`;
+          el.style.maxWidth = node.layout.w.max ? `min(100%, ${node.layout.w.max}px)` : "100%"; // keep max_w
+          el.style.flexShrink = "1000";
+        }
+      }
+      // Not laid out (a closed phone drawer is display:none): show the full text and measure again
+      // once shown. Laid out at 0 px is a real width and cuts to nothing.
+      if (el.getClientRects().length === 0) {
+        previous = "";
+        return setShown(node.text);
+      }
+      const width = el.getBoundingClientRect().width - pad;
       const key = `${font}:${width}`;
       if (previous === key) return;
       previous = key;
-      ctx.font = font;
       // Intrinsic tab titles must retain their unabridged preferred width. Otherwise
       // each ResizeObserver pass measures the previous, shorter abbreviation.
       if (node.kind === "tab") el.style.width = `${Math.ceil(ctx.measureText(node.text).width)}px`;
@@ -696,7 +717,7 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [node.text, middle, node.style.weight]);
+  }, [node.text, middle, fit, node.style.weight]);
   const cut = shown !== null && shown !== node.text;
   return <span {...attrs} class={shown === null ? `${attrs.class} uit-cut` : attrs.class} ref={ref} aria-label={node.sem.label || node.text}>
     {shown ?? node.text}{children}

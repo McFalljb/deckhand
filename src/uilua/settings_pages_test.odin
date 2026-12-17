@@ -79,6 +79,36 @@ pages_has :: proc(s: string, parts: ..string) -> bool {
 	return true
 }
 
+// The narrowest a node can be laid out: its fixed or minimum width, at least its padding plus its
+// children summed along a row that cannot wrap (the widest child otherwise). Floating layers
+// (dialogs, menus, tooltips) are their own width. A geometry bound, not a look.
+@(private = "file")
+pages_min_w :: proc(tr: ^uiir.Tree, i: u32) -> f32 {
+	n := &tr.nodes[i]
+	if .Hidden in n.flags || n.kind == .Dialog || n.kind == .Menu || n.kind == .Tooltip do return 0
+	w := n.layout.w
+	if w.kind == .Fixed do return w.v
+	row := n.layout.dir == .Row && .Wrap not_in n.flags
+	inner, count: f32 = 0, 0
+	for c := n.first_child; c != 0; c = tr.nodes[c].next_sibling {
+		m := pages_min_w(tr, c)
+		if m == 0 && tr.nodes[c].kind == .Text do continue
+		inner = row ? inner + m : max(inner, m)
+		count += 1
+	}
+	if row && count > 1 do inner += f32(n.layout.gap) * (count - 1)
+	return max(w.min, inner + f32(n.layout.pad[1]) + f32(n.layout.pad[3]))
+}
+
+// On a phone the page fits the narrowest phone (320 pt): nothing forces it wider.
+@(private = "file")
+pages_fits_phone :: proc(t: ^testing.T, h: ^Host, what: string) {
+	host_activate(h, PROFILE_COMPACT)
+	tr := &h.profiles[PROFILE_COMPACT].tree
+	if len(tr.nodes) > 1 do testing.expectf(t, pages_min_w(tr, 1) <= 320, "%s: the phone page is at least %v wide", what, pages_min_w(tr, 1))
+	host_activate(h, PROFILE_DESKTOP)
+}
+
 // Both profiles render a valid tree, with no diagnostics.
 @(private = "file")
 pages_valid :: proc(t: ^testing.T, h: ^Host, what: string) {
@@ -87,6 +117,7 @@ pages_valid :: proc(t: ^testing.T, h: ^Host, what: string) {
 		testing.expectf(t, uiir.uiir_check(&h.profiles[p].tree) == "" && len(h.diags) == 0, "%s, profile %d: %s %v", what, p, uiir.uiir_check(&h.profiles[p].tree), h.diags[:])
 	}
 	host_activate(h, PROFILE_DESKTOP)
+	pages_fits_phone(t, h, what)
 }
 
 @(test)
@@ -257,4 +288,30 @@ settings_pages_skill_rows :: proc(t: ^testing.T) {
 	adopt := pages_find(tr, "skill:1:review", "adopt")
 	testing.expect(t, adopt != 0 && .Disabled in tr.nodes[adopt].flags && pages_find(tr, "skill:1:review", "remove") == 0, "web: read-only")
 	pages_valid(t, &h, "web")
+}
+
+// The library's bulk skill actions and the removed-skill backups: the first press only asks, the
+// confirmation sends the command with what was previewed.
+@(test)
+settings_pages_skill_confirmations :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	views := [][2]string{{"settings", `{"can_manage_tools":true,"skills":[]}`},
+		{"atlas", `{"log":{"adoptions":[{"id":"gone","kind":"skill_removed","name":"review"}]}}`}}
+	if !pages_start(t, &h, &pkg, "deckhand.settings_skills", "skills", views) do return
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, pages_press(t, &h, "bulk", "sync-assets"), "")
+	testing.expect(t, pages_has(pages_press(t, &h, "trust", "confirm-sync"), `"action":"skills_trust_all"`), "trust after confirming")
+	testing.expect_value(t, pages_find(tr, "", "confirm-sync"), 0)
+	e := pages_press(t, &h, "bulk", "skills-adopt")
+	testing.expect(t, pages_has(e, `"action":"skills_adopt_all"`) && !strings.contains(e, "expected_digest"), "the first press only previews")
+	pages_view(&h, "window", `{"last_result":{"seq":4,"command":"skills_adopt_all","ok":true,"data":{"dry_run":true,"digest":"d1","items":[{"slug":"review"}],"skipped":[]}}}`)
+	testing.expect_value(t, pages_press(t, &h, "preview-all", "archive-originals", "toggle"), "")
+	testing.expect(t, pages_has(pages_press(t, &h, "preview-all", "confirm-adopt"), `"action":"skills_adopt_all"`, `"expected_digest":"d1"`, `"archive_source":true`), "copy what was previewed")
+	testing.expect_value(t, pages_press(t, &h, "removed:gone", "delete-backup"), "")
+	testing.expect(t, pages_has(pages_press(t, &h, "removed:gone", "confirm-delete"), `"action":"adoption_purge"`, `"id":"gone"`), "delete the backup after confirming")
+	testing.expect(t, pages_has(pages_press(t, &h, "removed:gone", "restore"), `"action":"adoption_restore"`, `"id":"gone"`), "restore")
+	pages_valid(t, &h, "bulk and backups")
 }

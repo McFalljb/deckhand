@@ -91,15 +91,19 @@ local function template_card(p, t)
 	local overrides = l and #(l.overrides or {}) or 0
 	local live = l and l.mode == "live"
 	local synced = live and l.applied_rev == t.rev
-	local state = ui.row{key = "connection", w = "grow", gap = 12, min_h = 52, pad = {10, 16}, align = "center",
+	local facts = {
+		live and ui.text{key = "sync_state", synced and "Synced" or "Sync pending", fg = synced and "done" or "waiting"} or false,
+		overrides > 0 and ui.text{key = "overrides", overrides .. " local override" .. (overrides == 1 and "" or "s"), fg = "text_secondary"} or false}
+	-- on a phone the sync state and overrides go under the explanation, not beside it
+	local state = ui.row{key = "connection", w = "grow", gap = 12, min_h = 52, pad = p.compact and {10, 12} or {10, 16}, align = "center",
 		ui.icon{key = "icon", name = l and (live and "refresh" or "pin") or "file_doc", fg = l and "accent" or "text_secondary"},
 		ui.column{key = "state", w = "grow", min_w = 160, gap = 3,
 			l and ui.text{key = "link", live and "Live" or "Pinned · revision " .. l.pinned_rev, weight = "medium"}
 				or ui.text{key = "unlinked", here and "Not used in " .. here or "No project selected", fg = "text_secondary"},
 			l and ui.text{key = "explain", live and "Follows this setup’s edits in " .. here or "Keeps revision " .. l.pinned_rev .. " in " .. here .. "; later edits don’t apply",
-				size = "caption", fg = "text_secondary", wrap = true} or false},
-		live and ui.text{key = "sync_state", synced and "Synced" or "Sync pending", fg = synced and "done" or "waiting"} or false,
-		overrides > 0 and ui.text{key = "overrides", overrides .. " local override" .. (overrides == 1 and "" or "s"), fg = "text_secondary"} or false}
+				size = "caption", fg = "text_secondary", wrap = true} or false,
+			p.compact and (facts[1] or facts[2]) and ui.row{key = "facts", gap = 8, wrap = true, facts[1], facts[2]} or false},
+		not p.compact and facts[1] or false, not p.compact and facts[2] or false}
 	local apply = pid ~= 0 and not l
 	local actions = (apply or linked > 0 or l) and k.toolbar{key = "actions", label = "Setup actions for " .. t.name, w = "grow", pad = {8, 16}, min_h = 48, gap = 8,
 		apply and k.button{key = "live", disabled = p.locked, label = "Apply · Live", dense = true,
@@ -162,7 +166,7 @@ local function body(p, st)
 	local cards = {}
 	for _, t in ipairs(p.templates) do cards[#cards + 1] = template_card(p, t) end
 	local undo = p.undo.area == "templates" and (p.undo.change_id or 0) > 0
-	return ui.column{key = "templates", w = "grow", gap = 16, grow = 1, role = "region", label = "Setup templates",
+	return ui.column{key = "templates", w = "grow", gap = 16, role = "region", label = "Setup templates",
 		k.toolbar{key = "head", label = "Manage setups", w = "grow",
 			ui.column{key = "facts", w = "grow", min_w = 200, gap = 2, context_line(p),
 				p.locked and ui.text{key = "here", "Edit at your Mac · " .. p.host, fg = "text_secondary", wrap = true} or false},
@@ -186,6 +190,7 @@ return ui.component{
 			locked = (v.settings or {}).can_manage_tools ~= true, host = (v.status or {}).host_name or "Deckhand host",
 			templates = tp.items or {}, links = tp.links or {}, error = tp.error, undo = t.undo or {},
 			items = (t.catalog or {}).items or {}, project = type(t.project) == "table" and t.project or nil,
+			compact = (v.client or {}).profile == "compact",
 		}
 	end,
 	render = body,

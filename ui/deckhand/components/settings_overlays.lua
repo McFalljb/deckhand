@@ -6,8 +6,14 @@ local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigr
 
 local function title(x) return (NAMES[x.harness] or x.harness) .. " · " .. x.row_id end
 
--- One labelled value per row: the label in a fixed column, the value (commands in code) beside it.
-local function value_row(key, label, value, code)
+-- One labelled value per row: the label in a fixed column, the value (commands in code) beside it;
+-- on a phone the label sits above its value.
+local function value_row(key, label, value, code, compact)
+	if compact then
+		return ui.column{key = key, w = "grow", gap = 2, pad = {8, 12},
+			ui.text{key = "label", label, size = "caption", fg = "text_secondary"},
+			ui.text{key = "value", value, code = code, w = "grow", wrap = true}}
+	end
 	return ui.row{key = key, w = "grow", gap = 12, min_h = 36, pad = {8, 16}, align = "start", wrap = true,
 		ui.text{key = "label", label, fg = "text_secondary", w = 150},
 		ui.text{key = "value", value, code = code, w = "grow", min_w = 160, wrap = true}}
@@ -19,9 +25,11 @@ local function form(p, st, x)
 	local function field(name, label, initial)
 		local value = st.values[name] or initial or ""
 		if value:find("%S") then args[name] = value end
-		rows[#rows + 1] = k.setting{key = "field:" .. name, label = label, pad = {8, 16}, min_h = 48, copy_min_w = 140,
-			control = ui.field{key = name, label = label, value = value, w = 300, min_h = 30, bg = "bg_field", border = "line_strong", radius = "radius.md",
-				code = name == "install_cmd" or name == "update_cmd", on_change = ui.intent("input", {key = name})}}
+		local input = ui.field{key = name, label = label, value = value, w = p.compact and "grow" or 300, min_h = 30, bg = "bg_field", border = "line_strong", radius = "radius.md",
+			code = name == "install_cmd" or name == "update_cmd", on_change = ui.intent("input", {key = name})}
+		-- on a phone the label stacks above a full-width field
+		rows[#rows + 1] = p.compact and ui.column{key = "field:" .. name, w = "grow", gap = 4, pad = {8, 12}, ui.text{key = "label", label}, input}
+			or k.setting{key = "field:" .. name, label = label, pad = {8, 16}, min_h = 48, copy_min_w = 140, control = input}
 	end
 	if not x.id then field("harness", "Harness", "pi"); field("row_id", "Row ID", "pi") end
 	for _, pair in ipairs(FIELDS) do field(pair[1], pair[2], content[pair[1]]) end
@@ -41,12 +49,12 @@ end
 -- is being edited the decision waits, so Approve never sits beside the copy's Save.
 local function overlay(p, st, x, copying)
 	local pending, rows = x.status == "pending", {}
-	if x.scope then rows[1] = value_row("scope", "Scope", x.scope) end
+	if x.scope then rows[1] = value_row("scope", "Scope", x.scope, false, p.compact) end
 	for _, pair in ipairs(FIELDS) do
 		local value = (p.local_user or pair[1] == "min_version") and (x.content or {})[pair[1]] or nil
-		if (value or "") ~= "" then rows[#rows + 1] = value_row(pair[1], pair[2], value, pair[1] ~= "min_version") end
+		if (value or "") ~= "" then rows[#rows + 1] = value_row(pair[1], pair[2], value, pair[1] ~= "min_version", p.compact) end
 	end
-	local decision = k.toolbar{key = "decision", label = "Review " .. x.row_id, w = "grow", pad = {8, 16}, min_h = 48, gap = 8,
+	local decision = k.toolbar{key = "decision", label = "Review " .. x.row_id, w = "grow", pad = p.compact and {8, 12} or {8, 16}, min_h = 48, gap = 8,
 		p.local_user and k.button{key = "copy:" .. x.id, label = "Use as template…", intent = "quiet", dense = true, disabled = copying,
 			on_press = ui.intent("edit", {id = x.id})} or false,
 		ui.spacer{key = "gap", grow = 1},

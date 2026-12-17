@@ -3179,7 +3179,7 @@ second line tells you where each one applies. Search by name, file or project, o
   **Archive original and clean up symlinks** is off by default. Read-only and symlinked
   sources stay in place. To copy several, use the library’s **… → Copy all found skills…**,
   review the list, then **Copy listed skills** (`skills_adopt_all`). **Trust changed files…**
-  on the next row of the same menu trusts changed sibling files for all non-archived skills after confirmation
+  in the same menu trusts changed sibling files for all non-archived skills after confirmation
   (`skills_trust_all`).
 - **Filter → Archived or removed** lists archived skills and backups made by **Remove…**
   (`skill_remove`). **Restore** brings back an archived skill (`skill_write`, `unarchive`)

@@ -73,7 +73,7 @@ assert_state layout.left_tab docks
 assert_node yard/header/title Dry Docks
 assert_no_node deckhand.work
 shot projects/yard
-clicknode banner/copy/actions/new
+clicknode banner/head/actions/new
 eventually
 # The shared dialog header renders its title directly, without a nested heading.
 assert_node dry_dock_wizard/head/title Create Dry Dock

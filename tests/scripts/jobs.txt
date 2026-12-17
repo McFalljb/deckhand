@@ -13,7 +13,7 @@ ui_command {"type":"set_job_limits","stall":3}
 clicknode modes/mode:jobs
 eventually
 assert_state layout.left_tab jobs
-assert_node deckhand.jobs/empty/message No jobs belong to this workspace
+assert_node deckhand.jobs/empty/copy/title No jobs belong to this workspace
 shot jobs/no-notes-dark
 command {"type":"set_notes_dir","path":"$homedir/notes"}
 assert_result ok false
@@ -47,7 +47,7 @@ eventually
 shot jobs/all-overview-dark
 clicknode detail/Runs
 eventually
-assert_node history/title Run history
+assert_node history/none No runs yet
 clicknode detail/Note
 eventually
 assert_node job_details:blk1/edit Edit note
@@ -274,14 +274,19 @@ clicknode field:name/name
 type zz sheet job
 clicknode step:1/prompt
 type Check the build.
-clicknode fields/custom
+clicknode custom_row/expression/control/custom
 eventually
-scrollnode form/body -120
+# the wheel over a group, not over the prompt's editor (it scrolls itself)
+scrollnode fields/when -240
 wait 200
 clicknode field:schedule/schedule
 key a cmd
 type 15 8 * * *
-clicknode fields/owners/choices/for:* 3
+scrollnode fields/when -600
+wait 200
+clicknode select:owner/owner_row/control/pick
+eventually
+clicknode select:owner/choices_box/owners/choices/for:* 3
 eventually
 assert_in_window form/actions/create
 assert_in_window form/actions/cancel
@@ -302,7 +307,9 @@ clicknode find/search
 type zz sheet job
 eventually
 assert_node step/prompt Check the build.
-clicknode header/edit_form
+clicknode header/actions/more
+eventually
+clicknode job_menu/edit_form
 eventually
 assert_node form/actions/create Save
 clicknode step:1/prompt
@@ -312,7 +319,9 @@ clicknode form/actions/create
 eventually
 assert_file $notesdir/jobs/zz-sheet-job.md Check the release build.
 assert_node step/prompt Check the release build.
-clicknode header/edit_form
+clicknode header/actions/more
+eventually
+clicknode job_menu/edit_form
 eventually
 assert_node step:1/prompt Check the release build.
 clicknode field:name/name

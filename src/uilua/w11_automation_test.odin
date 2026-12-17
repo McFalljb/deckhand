@@ -566,6 +566,7 @@ w11_jobs :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, "form", "custom")
 	w11_tap(t, &h, D, "form", "schedule", "change", `{"value":"daily 08:00"}`)
 	w11_tap(t, &h, D, "form", "prompt", "change", `{"value":"Run the linter"}`)
+	w11_tap(t, &h, D, "select:owner", "pick")
 	w11_tap(t, &h, D, "form", "for:1")
 	w11_tap(t, &h, D, "form", "create")
 	w11_sent(t, &h, "job_form_save", `"name":"Lint"`, `"schedule":"daily 08:00"`, `"text":"Run the linter"`, `"project_id":1`)

@@ -12,6 +12,7 @@
 
 local k = ui.kit
 local PAUSE_HELP = "Pausing prevents future starts, including later steps of this run; it does not interrupt a step in progress."
+local DELETE_HELP = "Stop the run before deleting this job."
 
 local function N(ctor, props, ...)
 	for i = 1, select("#", ...) do
@@ -22,12 +23,122 @@ local function N(ctor, props, ...)
 end
 
 local FILTERS = {{"all", "All"}, {"projects", "Projects"}, {"docks", "Dry Docks"}, {"other", "Standalone"}, {"atlas", "Atlas"}, {"chats", "Chats"}}
+local MONTHS = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+local WEEKDAYS = {[0] = "Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"}
 
 local function duration(s)
 	s = s or 0
 	if s < 60 then return s .. " s" end
 	if s < 3600 then return math.floor(s / 60) .. " min" end
 	return math.floor(s / 3600) .. " h " .. math.floor((s % 3600) / 60) .. " min"
+end
+
+-- A schedule in plain words, read only from what the note says (the sandbox has no clock, so
+-- never a next run here): manual, every N[mhd], at YYYY-MM-DD HH:MM and the cron forms whose
+-- fire times the words describe exactly (core jobs_cron.odin: a step starts at 0 and stops at
+-- the field's limit, so */N is only "every N" when N divides the hour or the day). Anything
+-- else stays as written: a wrong description is worse than the note's own text.
+local function cron_set(s, lo, hi) -- "a", "a-b" and lists of them; nil for anything else
+	local set = {}
+	for part in (s .. ","):gmatch("([^,]*),") do
+		local a, b = part:match("^(%d+)%-(%d+)$")
+		if not a then a = part:match("^(%d+)$"); b = a end
+		a, b = tonumber(a), tonumber(b)
+		if not a or a < lo or b > hi or a > b then return nil end
+		for v = a, b do set[v] = true end
+	end
+	return set
+end
+
+local function schedule_words(schedule)
+	local s = (schedule or ""):match("^%s*(.-)%s*$")
+	if s == "manual" then return "Manual" end
+	local n, unit = s:match("^every (%d+)([mhd])$")
+	if n and tonumber(n) > 0 then
+		local name = ({m = "minute", h = "hour", d = "day"})[unit]
+		return tonumber(n) == 1 and "Every " .. name or "Every " .. tonumber(n) .. " " .. name .. "s"
+	end
+	local y, mo, d, at = s:match("^at (%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d:%d%d)$")
+	if y then
+		local year, month, day, hh, mm = tonumber(y), tonumber(mo), tonumber(d), tonumber(at:sub(1, 2)), tonumber(at:sub(4, 5))
+		local leap = year % 4 == 0 and year % 100 ~= 0 or year % 400 == 0
+		local last = ({31, leap and 29 or 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31})[month]
+		if last and day >= 1 and day <= last and hh < 24 and mm < 60 then
+			return "Once, " .. MONTHS[month] .. " " .. day .. ", " .. year .. " at " .. at
+		end
+		return s
+	end
+	local f = {}
+	for x in s:gmatch("%S+") do f[#f + 1] = x end
+	if #f ~= 5 or f[4] ~= "*" then return s end
+	local m, h, dom, dow = f[1], f[2], f[3], f[5]
+	local minute = m:match("^%d%d?$") and tonumber(m) < 60 and tonumber(m)
+	local hour = h:match("^%d%d?$") and tonumber(h) < 24 and tonumber(h)
+	if dom == "*" and dow == "*" then
+		if m == "*" and h == "*" then return "Every minute" end
+		local every = tonumber(m:match("^%*/(%d+)$"))
+		if h == "*" and every then
+			if every < 1 then return s end -- */0: the core refuses it; never divide by it
+			if every == 1 then return "Every minute" end
+			return every < 60 and 60 % every == 0 and "Every " .. every .. " minutes" or s
+		end
+		if h == "*" and minute then return minute == 0 and "Every hour" or string.format("Every hour at :%02d", minute) end
+		every = tonumber(h:match("^%*/(%d+)$"))
+		if every and minute then
+			local at_minute = minute == 0 and "" or string.format(" at :%02d", minute)
+			if every < 1 then return s end
+			if every == 1 then return "Every hour" .. at_minute end
+			return every < 24 and 24 % every == 0 and "Every " .. every .. " hours" .. at_minute or s
+		end
+	end
+	if not (minute and hour) then return s end
+	local time = string.format("%02d:%02d", hour, minute)
+	if dom ~= "*" then
+		local day = dow == "*" and dom:match("^%d%d?$") and tonumber(dom)
+		return day and day >= 1 and day <= 31 and "Monthly on day " .. day .. " at " .. time or s
+	end
+	if dow == "*" then return "Daily at " .. time end
+	local set = cron_set(dow, 0, 7)
+	if not set then return s end
+	if set[7] then set[0], set[7] = true, nil end -- 7 is Sunday too
+	local names, count = {}, 0
+	for _, i in ipairs({1, 2, 3, 4, 5, 6, 0}) do if set[i] then names[#names + 1], count = WEEKDAYS[i], count + 1 end end
+	if count == 7 then return "Daily at " .. time end
+	if count == 5 and not set[0] and not set[6] then return "Weekdays at " .. time end
+	if count == 2 and set[0] and set[6] then return "Weekends at " .. time end
+	local list = #names == 1 and names[1] or table.concat(names, ", ", 1, #names - 1) .. " and " .. names[#names]
+	return list .. " at " .. time
+end
+
+-- A run line as the core writes it: "- YYYY-MM-DD HH:MM <glyph> <status> <duration>[ $cost]
+-- — <headline> · [run](…)", or a skip "… ⏭ skipped (reason)". nil for any other line.
+local RESULTS = {ok = {"success", "Passed"}, needs_you = {"waiting", "Needs you"}, failed = {"error", "Failed"},
+	check_failed = {"error", "Check failed"}, timeout = {"error", "Timed out"}, over_limit = {"error", "Over limit"},
+	looping = {"error", "Looping"}, stalled = {"error", "Stalled"}, folder_missing = {"error", "Folder missing"},
+	quiet = {"idle", "Quiet"}, unchanged = {"idle", "Unchanged"}, skipped = {"idle", "Skipped"}}
+local function run_line(line)
+	local mo, d, hm, rest = line:match("^%-?%s*%d%d%d%d%-(%d%d)%-(%d%d) (%d%d:%d%d)%s+(.*)$")
+	local status, tail = (rest or ""):match("^%S+%s+([%w_]+)%s*(.*)$")
+	if not status or not MONTHS[tonumber(mo)] then return nil end
+	local h, m, s = tail:match("^(%d+)h(%d+)m"), nil, nil
+	if not h then m, s = tail:match("^(%d+)m(%d+)s") end
+	if not h and not m then s = tail:match("^(%d+)s") end
+	local cost = tail:match("^%S*%s+%$(%d+%.%d+)")
+	local took = h and duration(tonumber(h) * 3600 + tonumber(tail:match("^%d+h(%d+)m")) * 60) or m and duration(tonumber(m) * 60 + tonumber(s)) or s and duration(tonumber(s)) or ""
+	local headline = status == "skipped" and (tail:gsub("^%((.-)%)", "%1")) or (tail:match("—%s*(.*)$") or "")
+	headline = headline:gsub("%s*·%s*%[run%]%b()%s*$", "")
+	local result = RESULTS[status] or {"idle", (status:gsub("_", " "):gsub("^%l", string.upper))}
+	if status == "failed" and headline == "stopped by the user" then result = {"stopped", "Stopped"} end
+	if cost then took = (took ~= "" and took .. " · " or "") .. "$" .. cost end
+	return {when = MONTHS[tonumber(mo)] .. " " .. tonumber(d) .. ", " .. hm, state = result[1], label = result[2], took = took, headline = headline}
+end
+
+-- kit.empty's copy column fits its text, which collapses to one character inside a plain column;
+-- let it take the width (kit proposal: copy w = "grow").
+local function empty_state(props)
+	local n = k.empty(props)
+	for _, c in ipairs(n) do if type(c) == "table" and c.key == "copy" then c.w = "grow" end end
+	return n
 end
 
 local function owner_label(j)
@@ -78,13 +189,27 @@ end
 local function execution(p, j)
 	if j.running then return k.button{key = "stop", label = "Stop run", icon = "stop", intent = "danger", on_press = deck.act("job_stop", {job = j.id})} end
 	return k.button{key = "run", label = "Run now", icon = "play", intent = "secondary",
-		disabled = p.paused, on_press = deck.act("job_run_now", {job = j.id})}
+		disabled = p.paused, on_press = deck.act("job_run_now", {job = j.id}),
+		p.paused and ui.tooltip{key = "tip", "All jobs are paused"} or false}
 end
 
+-- Pause semantics are a tooltip, not a paragraph under the buttons.
 local function pause_job(j)
 	return k.button{key = j.paused and "resume" or "pause_one", label = j.paused and "Resume job" or "Pause job",
 		icon = j.paused and "play" or "pause", intent = "quiet",
-		on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id})}
+		on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id}),
+		ui.tooltip{key = "tip", j.paused and "Resume future starts of this job" or PAUSE_HELP}}
+end
+
+local function delete_job(j, menu)
+	local props = {key = "delete", label = "Delete job…", intent = "danger", disabled = j.running == true, on_press = deck.act("job_delete", {job = j.id})}
+	if menu then
+		props.desc = j.running and "Stop the run first" or nil
+		props.on_press = ui.intent("pick", {action = props.on_press})
+		return k.menu_item(props)
+	end
+	props[1] = j.running and ui.tooltip{key = "tip", DELETE_HELP} or false
+	return k.button(props)
 end
 
 local function groups(p, st, split)
@@ -122,14 +247,17 @@ end
 
 -- A mirrored job ID can be identical to a local one. Never give this row
 -- local controls, a local note, or a selection in the local details pane.
-local function remote_row(j)
+local function remote_row(j, machine)
 	local why = table.concat(j.needs_you or {}, " · ")
+	local line = {machine or nil}
+	if schedule_words(j.schedule) ~= "" then line[#line + 1] = schedule_words(j.schedule) end
+	line[#line + 1] = "Read only"
 	return ui.column{key = "remote:" .. j.machine .. ":" .. j.id, pad = {8, 12}, gap = 4,
 		ui.row{key = "head", gap = 8, align = "center", wrap = true,
-			ui.text{key = "name", j.name, weight = "medium", wrap = true}, status(j), paused(j)},
-		ui.text{key = "schedule", (j.schedule or "") .. " · Read only", tone = "secondary", clip = true},
+			ui.text{key = "name", j.name, wrap = true}, status(j), paused(j)},
+		ui.text{key = "schedule", table.concat(line, " · "), fg = "text_secondary", size = "caption", clip = true},
 		why ~= "" and ui.text{key = "why", why, tone = "waiting", wrap = true} or
-			(j.last_headline or "") ~= "" and ui.text{key = "headline", j.last_headline, tone = "secondary", wrap = true} or false}
+			(j.last_headline or "") ~= "" and ui.text{key = "headline", j.last_headline, fg = "text_secondary", size = "caption", wrap = true} or false}
 end
 
 local function run_of(p, id)
@@ -139,24 +267,28 @@ end
 
 local function kill_switch(p, split)
 	return k.toolbar{key = "kill", label = "All jobs on " .. p.host,
-		split and ui.icon{key = "machine", name = "mark_idle", fg = p.paused and "text_secondary" or "done"} or false,
-		ui.text{key = "state", (p.paused and "All jobs are paused · " or "") .. p.host, tone = "secondary", w = split and "grow" or 210, min_w = split and 64 or nil, clip = not split, wrap = split,
+		split and ui.icon{key = "machine", name = p.paused and "pause" or "mark_idle", fg = p.paused and "text_secondary" or "done"} or false,
+		ui.text{key = "state", (p.paused and "All jobs are paused · " or "") .. p.host, fg = "text_secondary", w = split and "grow" or 210, min_w = split and 64 or nil, clip = not split, wrap = split,
 			ui.tooltip{key = "tip", p.host}},
 		p.limit_reached and k.status{key = "limit", label = "Spending limit reached", state = "error"} or false,
 		k.button{key = p.paused and "resume" or "pause", label = p.paused and "Resume all jobs" or "Pause all jobs",
-			icon = p.paused and "play" or "pause", dense = split,
+			icon = p.paused and "play" or "pause", dense = true, intent = split and "quiet" or "secondary",
 			on_press = deck.act(p.paused and "jobs_resume" or "jobs_pause", {})}}
 end
 
 -- Reassign owner: a workspace, Atlas, Chats or none (job_owner_reassign keeps folder and run_dir)
-local function reassign(p, st, j)
+local function reassign(p, st, j, close)
 	local kids = {}
 	for _, o in ipairs({{"atlas", "Atlas"}, {"chats", "Chats"}, {"none", "None"}}) do
-		kids[#kids + 1] = k.button{key = "to:" .. o[1], label = o[2], selected = j.owner_kind == o[1],
+		kids[#kids + 1] = k.button{key = "to:" .. o[1], label = o[2], selected = j.owner_kind == o[1], intent = "quiet", dense = true,
 			on_press = deck.act("job_owner_reassign", {job = j.id, owner = o[1]})}
 	end
-	return ui.column{key = "reassign", gap = 4, role = "group", label = "Reassign owner",
-		ui.text{key = "title", "Owner (where it runs and its run folders stay)", tone = "secondary", wrap = true},
+	return ui.column{key = "reassign", gap = 8, role = "group", label = "Reassign owner", w = "grow",
+		pad = close and 12 or nil, bg = close and "bg_panel" or nil, border = close and "border" or nil, radius = close and "radius.lg" or nil,
+		ui.row{key = "head", gap = 8, align = "center", w = "grow",
+			ui.text{key = "title", "Reassign owner", weight = "medium", w = "grow"},
+			close or false},
+		ui.text{key = "hint", "Its folder and run history stay where they are.", fg = "text_secondary", size = "caption", wrap = true},
 		k.project_choices{projects = p.workspaces, leading = kids, selected = j.owner_project, prefix = "to:",
 			query = st.owner_query, page = st.owner_page, search = ui.intent("owner_filter"),
 			move = function(page) return ui.intent("owner_page", {page = page}) end,
@@ -164,182 +296,215 @@ local function reassign(p, st, j)
 	}
 end
 
--- the run history (the note's run lines, newest first) and the running run's log
-local function history(p, j, compact)
+-- One run: when, the result (glyph and word), how long, its headline. A line the core wrote in
+-- an older shape stays as written.
+local function run_row(i, line)
+	local r = run_line(line)
+	if not r then return ui.text{key = "run:" .. i, line, pad = {8, 12}, wrap = true, fg = i > 1 and "text_secondary" or nil} end
+	return ui.row{key = "run:" .. i, w = "grow", gap = 12, pad = {8, 12}, min_h = 40, align = "center", wrap = true, role = "listitem", label = r.when .. " · " .. r.label,
+		ui.text{key = "when", r.when, w = 104, tabular = true, fg = "text_secondary"},
+		ui.row{key = "result", w = 116, k.status{key = "status", state = r.state, label = r.label}},
+		ui.text{key = "took", r.took, w = 112, tabular = true, fg = "text_secondary"},
+		ui.text{key = "headline", r.headline, w = "grow", min_w = 160, wrap = true}}
+end
+
+-- the run history (the note's run lines, newest first) and the running run's log. `titled`: a
+-- project row has no Runs tab to name it.
+local function history(p, j, compact, titled)
 	local lines = {}
-	for i, l in ipairs(j.history or {}) do
-		lines[#lines + 1] = ui.text{key = "run:" .. i, l, tone = i == 1 and "default" or "secondary", wrap = true}
-	end
+	for i, l in ipairs(j.history or {}) do lines[#lines + 1] = run_row(i, l) end
 	-- the run going now's log: only while the row says it runs (the runs may say an older moment)
 	local r = j.running == true and run_of(p, j.id) or nil
-	return N(ui.column, {key = "history", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "log", label = "Run history"},
-		ui.text{key = "title", "Run history", weight = "semibold"},
-		#lines == 0 and ui.text{key = "none", r and "No completed runs yet" or "No runs yet", tone = "secondary"},
-		#lines > 0 and ui.column{key = "runs", gap = 2, role = "list", table.unpack(lines)},
-		r and N(ui.column, {key = "log", gap = 2, role = "log", label = "Log"},
-			ui.text{key = "title", "Running " .. r.id .. " · " .. duration(r.duration) .. " · " .. (r.turns or 0) .. " turns", weight = "medium"},
-			ui.text{key = "tail", (r.log_tail or "") ~= "" and r.log_tail or "No output yet", tone = "secondary", wrap = true}),
-		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = "Open last report",
+	return N(ui.column, {key = "history", gap = 12, w = "grow", role = "log", label = "Run history"},
+		titled and ui.text{key = "title", "Run history", weight = "medium"},
+		r and N(ui.column, {key = "log", gap = 6, pad = 12, w = "grow", bg = "bg_panel", border = "border", radius = "radius.lg", role = "log", label = "Log"},
+			ui.row{key = "head", gap = 8, align = "center", wrap = true,
+				k.status{key = "now", state = "working", label = "Running now"},
+				ui.text{key = "title", r.id .. " · " .. duration(r.duration) .. " · " .. (r.turns or 0) .. " turns", fg = "text_secondary", tabular = true}},
+			ui.text{key = "tail", (r.log_tail or "") ~= "" and r.log_tail or "No output yet", code = true, fg = "text_secondary", wrap = true}),
+		#lines == 0 and ui.text{key = "none", r and "No completed runs yet" or "No runs yet", fg = "text_secondary"},
+		#lines > 0 and k.group{key = "runs", table.unpack(lines)},
+		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = "Open last report", icon = "file", dense = true,
 			on_press = deck.act("job_open", {job = j.id, what = "report"})})
 end
 
-local function edit_form(j, web, primary)
+local function edit_form(j, web)
 	if web then return k.button{key = "edit_form", label = "View job…", intent = "quiet",
 		on_press = ui.intent("view_job", {id = j.id})} end
-	return k.button{key = "edit_form", label = primary and "Edit" or "Edit job…", min_h = primary and 36 or nil, pad = primary and {6, 15} or nil, intent = primary and "primary" or "quiet", on_press = primary and ui.intent("edit_job", {id = j.id}) or {kind = "native", action = "job_form_load", args = {job = j.id}}}
+	return k.button{key = "edit_form", label = "Edit job…", intent = "quiet", on_press = {kind = "native", action = "job_form_load", args = {job = j.id}}}
 end
 
+-- A project's Jobs mode: rows that open in place, with the job's controls under its name.
 local function job_row(p, st, j, web, group, compact)
 	-- running: the row's own word (State), so Run now, Stop and Delete never disagree with its badge,
 	-- whatever moment the runs list is from
-	local running = j.running == true
 	local open = st.open == j.id
 	local facts = {}
 	if (j.model or "") ~= "" then facts[#facts + 1] = j.model end
 	if (j.timeout or 0) > 0 then facts[#facts + 1] = "timeout " .. duration(j.timeout) end
 	local select = ui.intent("open", {id = j.id})
-	local schedule = (j.schedule or "manual") .. (open and (j.folder or "") ~= "" and " · " .. j.folder or "")
+	local schedule = schedule_words(j.schedule) .. (open and (j.folder or "") ~= "" and " · " .. j.folder or "")
+	schedule = schedule:gsub("^ · ", "")
 	local detail = open or scope_of(p, st) == "project" or p.project == 0
 	-- Keep job:<id>/head, actions and manage addressable by the Jobs scene.
 	return k.list_row{key = "row:" .. j.id, gap = 4, align = "start", pad = {8, 12}, radius = "radius.md", bg = open and "sel" or nil,
-		leading = k.button{key = "chevron", intent = "quiet", label = j.name, hide_label = true, focusable = false, pad = {4, 0},
+		leading = k.button{key = "chevron", intent = "quiet", label = j.name, hide_label = true, focusable = false, pad = {4, 0}, fg = "text_secondary",
 			icon = open and "chevron_down" or "chevron_right", on_press = select},
-		content = N(ui.column, {key = "job:" .. j.id, w = "grow", gap = 4, role = "listitem", label = j.name, selected = open},
+		content = N(ui.column, {key = "job:" .. j.id, w = "grow", gap = 6, role = "listitem", label = j.name, selected = open},
 			N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
 				k.button{key = "name", label = j.name, intent = "quiet", weight = "medium", pad = {4, 0}, clip = true, w = "grow", min_w = 96,
 					justify = "start", on_press = select},
 				status(j), paused(j),
 				(j.unread or 0) > 0 and ui.badge{key = "unread", tostring(j.unread), tone = "accent"},
-				scope_of(p, st) ~= "project" and j.owner_kind ~= "other" and ui.badge{key = "owner", owner_label(j), tone = "secondary"}),
-			ui.text{key = "schedule", schedule, tone = "secondary", wrap = true},
+				scope_of(p, st) ~= "project" and j.owner_kind ~= "other" and ui.text{key = "owner", owner_label(j), fg = "text_secondary", clip = true, max_w = 200}),
+			ui.text{key = "schedule", schedule, fg = "text_secondary", wrap = true},
 			open and (j.progress or "") ~= "" and ui.text{key = "progress", j.progress, tone = "accent"},
-			open and (j.last_headline or "") ~= "" and ui.text{key = "headline", j.last_headline, tone = "secondary", wrap = true},
+			open and (j.last_headline or "") ~= "" and ui.text{key = "headline", j.last_headline, fg = "text_secondary", wrap = true},
 			(j.error or "") ~= "" and ui.text{key = "error", j.error, tone = "error", wrap = true},
 			(j.paused_why or "") ~= "" and ui.text{key = "why", j.paused_why, tone = "waiting", wrap = true},
-			open and (j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, tone = "secondary", wrap = true},
-			open and #facts > 0 and ui.text{key = "facts", table.concat(facts, " · "), tone = "secondary", wrap = true},
-			detail and k.toolbar{key = "actions", label = "Job actions for " .. j.name, execution(p, j), pause_job(j)},
-			detail and running and ui.text{key = "pause_help", PAUSE_HELP, tone = "secondary", wrap = true},
-			open and k.toolbar{key = "manage", label = "Manage " .. j.name,
+			open and (j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, fg = "text_secondary", wrap = true},
+			open and #facts > 0 and ui.text{key = "facts", table.concat(facts, " · "), fg = "text_secondary", wrap = true},
+			detail and k.toolbar{key = "actions", label = "Job actions for " .. j.name, gap = 4, execution(p, j), pause_job(j)},
+			open and k.toolbar{key = "manage", label = "Manage " .. j.name, gap = 4,
 				ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
 				not compact and edit_form(j, web) or false,
 				not compact and k.button{intent = "quiet", key = "edit", label = web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
 				k.button{key = "owner", label = "Reassign owner…", intent = "quiet", on_press = ui.intent("reassign", {id = j.id, group = group})},
-				k.button{key = "delete", label = "Delete job…", intent = "danger", disabled = running, on_press = deck.act("job_delete", {job = j.id})}},
-			open and running and ui.text{key = "delete_help", "Stop the run before deleting this job.", tone = "secondary", wrap = true},
+				delete_job(j)},
 			st.reassign == j.id and reassign(p, st, j),
-			open and history(p, j, compact))}
+			open and history(p, j, compact, true))}
 end
 
-local function schedule_label(schedule)
-	if not schedule or schedule == "" or schedule == "manual" then return "Manual" end
-	if schedule == "0 * * * *" then return "Hourly" end
-	local m, h, day = schedule:match("^(%d+) (%d+) %* %* (.+)$")
-	local repeat_on = ({["*"] = "Daily", ["1-5"] = "Weekdays", ["0"] = "Sundays", ["1"] = "Mondays", ["2"] = "Tuesdays", ["3"] = "Wednesdays", ["4"] = "Thursdays", ["5"] = "Fridays", ["6"] = "Saturdays"})[day]
-	if repeat_on and tonumber(h) < 24 and tonumber(m) < 60 then return string.format("%s · %02d:%02d", repeat_on, tonumber(h), tonumber(m)) end
-	return schedule
-end
-
--- On All jobs the entire row selects; only the local selection gets actions.
+-- All jobs: the entire row selects; only the local selection gets actions.
 local function sidebar_row(j, selected)
 	local state = status(j) or paused(j)
 	local hint = state.label .. (j.paused and state.key ~= "paused" and " · Paused" or "")
 	return ui.column{key = "job:" .. j.id, role = "listitem", label = j.name, selected = selected,
 		ui.row{key = "head",
-			k.list_row{key = "name", label = j.name, secondary = schedule_label(j.schedule), copy_clip = true, h = 62,
-				bg = selected and "sel" or nil, border = selected and "line_strong" or nil, selected = selected,
+			k.list_row{key = "name", label = j.name, secondary = schedule_words(j.schedule), copy_clip = true, min_h = 52,
+				-- The listitem carries the selection; a selected wide button would also draw an accent edge.
+				bg = selected and "sel" or nil,
 				on_press = ui.intent("open", {id = j.id, pick = true}),
-				leading = ui.column{key = "badges", pad = {0, 0, 20, 4},
-					ui.spacer{key = state.key, role = "status", label = hint, w = 8, h = 8, radius = "radius.md", bg = state.fg}},
+				leading = ui.column{key = "badges", pad = {2, 0, 18, 2},
+					ui.icon{key = state.key, name = state.icon, fg = state.fg, role = "status", label = hint}},
 				trailing = ui.tooltip{key = "tip", j.name .. " · " .. hint},
 				status = (j.unread or 0) > 0 and ui.badge{key = "unread", tostring(j.unread), tone = "accent"} or false}}}
 end
 
+-- A read-only value in a details group: the label left, the value right.
 local function fact(key, label, value)
-	return ui.column{key = key, gap = 6, w = "grow",
-		ui.text{key = "label", label, weight = "medium", fg = "text_secondary"},
-		ui.text{key = "value", value, w = "grow", min_h = 38, pad = {10, 12}, wrap = true, bg = "bg_field", border = "border", radius = "radius.md"}}
+	return ui.row{key = key, w = "grow", gap = 16, pad = {10, 16}, min_h = 40, align = "center", wrap = true, role = "listitem", label = label,
+		ui.text{key = "label", label, w = 120, fg = "text_secondary"},
+		ui.text{key = "value", value, w = "grow", min_w = 160, wrap = true}}
 end
 
-local function definition(j, data, stack)
+local function definition(j, data)
 	local f = data and data.job == j.id and data or j
 	local steps = f ~= j and f.steps or {{kind = 1, text = j.prompt}}
 	local cards = {}
 	for i, step in ipairs(steps) do
 		local kind = ({[0] = "Script", "Prompt", "Follow-up", "Handoff"})[step.kind] or "Step"
-		cards[i] = ui.column{key = i == 1 and "step" or "step:" .. i, w = "grow", bg = "bg_field", border = "line_strong", radius = "radius.md",
-			ui.row{key = "head", gap = 8, pad = {10, 14}, bg = "bg_panel", align = "center",
-				ui.badge{key = "number", tostring(i), bg = "sel", fg = "accent"},
-				ui.text{key = "label", kind .. (f == j and " preview" or ""), weight = "semibold"},
-				ui.text{key = "name", step.name or "", grow = 1, clip = true, tone = "secondary"},
-				ui.text{key = "agent", step.kind == 0 and "Shell" or "pi", tone = "secondary"}},
-			ui.separator{key = "line"},
-			ui.text{key = "prompt", (step.text or "") ~= "" and step.text or "Open the note to see this step.", w = "grow", min_h = i == 1 and 204 or 88, wrap = true, pad = 16}}
+		cards[i] = ui.column{key = i == 1 and "step" or "step:" .. i, w = "grow", gap = 8, pad = {12, 16}, bg = "bg_panel", border = "border", radius = "radius.lg",
+			ui.row{key = "head", gap = 8, align = "center", w = "grow",
+				ui.badge{key = "number", tostring(i), fg = "text_secondary", bg = "bg_field"},
+				ui.text{key = "label", kind, weight = "medium"},
+				ui.text{key = "name", step.name or "", grow = 1, clip = true, fg = "text_secondary"},
+				ui.text{key = "agent", step.kind == 0 and "Shell" or "pi", fg = "text_secondary", size = "caption"}},
+			ui.text{key = "prompt", (step.text or "") ~= "" and step.text or "Open the note to see this step.", w = "grow", wrap = true,
+				fg = (step.text or "") ~= "" and nil or "text_secondary"}}
 	end
 	local latest = j.last_headline or ""
 	if latest == "" then latest = (j.history or {})[1] or (j.running and "Running" or "No runs yet") end
 	local timeout = type(f.timeout) == "number" and f.timeout > 0 and duration(f.timeout) or type(f.timeout) == "string" and f.timeout or ""
-	return (stack and ui.column or ui.row){key = "definition", gap = stack and 24 or 32, wrap = not stack, align = "start", w = "grow",
-		ui.column{key = "job", w = "grow", min_w = not stack and 330 or nil, gap = 16,
-			k.section{key = "title", label = "Job definition", action = ui.badge{key = "enabled", j.enabled and "Enabled" or "Disabled", fg = j.enabled and "done" or "text_secondary"}},
-			fact("name", "Name", j.name), ui.column{key = "steps", gap = 14, w = "grow", table.unpack(cards)},
-			f.model ~= nil and fact("model", "Model", f.model ~= "" and f.model or "Use job default") or false,
-			ui.separator{key = "line"}, k.section{key = "latest", label = "Latest run"},
-			ui.text{key = "headline", latest, tone = "secondary", wrap = true},
-			k.button{key = "history", label = "View run history  →", intent = "quiet", fg = "accent", on_press = ui.intent("detail", {tab = "Runs"})}},
-		N(ui.column, {key = "settings", w = "grow", min_w = not stack and 240 or nil, max_w = not stack and 294 or nil, gap = 16},
-			k.section{key = "title", label = "Schedule"}, fact("schedule", "Repeat", schedule_label(j.schedule)),
-			ui.separator{key = "owner_line"}, k.section{key = "workspace", label = "Workspace"},
-			fact("owner", "Belongs to", owner_label(j)), fact("folder", "Runs in", (j.folder or "") ~= "" and j.folder or "Owner’s folder"),
-			ui.separator{key = "access_line"}, k.section{key = "settings", label = "Run settings"},
-			(f.access or "") ~= "" and fact("access", "Access", ({read = "Read only", full = "Full"})[f.access] or f.access),
-			(f.notify or "") ~= "" and fact("notify", "Notify", ({attention = "Needs attention", always = "Always", never = "Never"})[f.notify] or f.notify),
-			(tonumber(f.max_turns) or 0) > 0 and fact("turns", "Max turns", tostring(f.max_turns)),
-			timeout ~= "" and fact("timeout", "Timeout", timeout),
-			f.model == nil and ui.text{key = "unavailable", "Open the note for run settings.", tone = "secondary", wrap = true})}
+	return ui.column{key = "definition", gap = 24, w = "grow",
+		N(ui.column, {key = "job", w = "grow", gap = 8},
+			ui.row{key = "title", w = "grow", gap = 8, align = "center", pad = {0, 2},
+				ui.text{key = "label", "Steps", size = "title", weight = "medium", w = "grow"},
+				f == j and ui.text{key = "preview", "Prompt preview", fg = "text_secondary", size = "caption"} or false},
+			ui.column{key = "steps", gap = 8, w = "grow", table.unpack(cards)}),
+		k.group{key = "schedule", label = "Schedule",
+			schedule_words(j.schedule) ~= "" and fact("repeat", "Repeat", schedule_words(j.schedule)) or false,
+			k.setting{key = "enabled_row", label = "Enabled", desc = j.enabled and "Runs on its schedule" or "Runs only when you choose Run now",
+				control = ui.toggle{key = "enabled", label = "Enabled", clip = true, w = 44, on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})}}},
+		k.group{key = "workspace", label = "Workspace",
+			fact("owner", "Belongs to", owner_label(j)), fact("folder", "Runs in", (j.folder or "") ~= "" and j.folder or "Owner’s folder")},
+		k.group{key = "settings", label = "Run settings",
+			f.model ~= nil and fact("model", "Model", f.model ~= "" and f.model or "pi default") or false,
+			(f.access or "") ~= "" and fact("access", "Access", ({read = "Read only", full = "Full"})[f.access] or f.access) or false,
+			(f.notify or "") ~= "" and fact("notify", "Notify", ({attention = "Needs attention", always = "Always", never = "Never"})[f.notify] or f.notify) or false,
+			(tonumber(f.max_turns) or 0) > 0 and fact("turns", "Max turns", tostring(f.max_turns)) or false,
+			timeout ~= "" and fact("timeout", "Timeout", timeout) or false,
+			-- a job without steps: the core sends no model, access or notify
+			f.model == nil and ui.text{key = "unavailable", "Open the note for run settings.", fg = "text_secondary", pad = {10, 16}, wrap = true} or false},
+		k.group{key = "latest", label = "Latest run", action = k.button{key = "history", label = "Run history", intent = "quiet", dense = true, on_press = ui.intent("detail", {tab = "Runs"})},
+			ui.text{key = "headline", latest, pad = {10, 16}, w = "grow", wrap = true}}}
 end
 
 local function details(p, st, j, group, empty)
-	if not j then return ui.column{key = "details", grow = 1, justify = "center", pad = 24,
-		empty or k.feedback{key = "none", label = "No local job selected", detail = "Select a job on " .. p.host .. ". Jobs on other machines are read only."}} end
+	if not j then return ui.column{key = "details", grow = 1, justify = "center", align = "center", pad = 24,
+		empty or empty_state{key = "none", label = "No local job selected", icon = "clock", desc = "Select a job on " .. p.host .. ". Jobs on other machines are read only."}} end
 	local tabs = {}
 	for _, label in ipairs({"Overview", "Runs", "Note"}) do
-		tabs[#tabs + 1] = ui.tab{key = label, label = label == "Overview" and "Definition" or label, active = st.detail == label,
-			icon = ({Overview = "sliders", Runs = "clock", Note = "file"})[label], fg = st.detail == label and "accent" or "text_secondary",
-			min_h = 40, pad = {0, 12}, on_press = ui.intent("detail", {tab = label})}
+		tabs[#tabs + 1] = ui.tab{key = label, label = label, active = st.detail == label,
+			fg = st.detail == label and "text" or "text_secondary", min_h = 36, pad = {0, 12}, on_press = ui.intent("detail", {tab = label})}
 	end
 	local note = st.detail == "Note"
 	local year, month, day = (j.last_run or ""):match("^(%d%d%d%d)%-?(%d%d)%-?(%d%d)")
-	local last = year and ("   ·   Last run " .. year .. "-" .. month .. "-" .. day) or ""
+	local meta = {owner_label(j)}
+	if schedule_words(j.schedule) ~= "" then table.insert(meta, 1, schedule_words(j.schedule)) end
+	if year and MONTHS[tonumber(month)] then meta[#meta + 1] = "Last run " .. MONTHS[tonumber(month)] .. " " .. tonumber(day) .. ", " .. year end
 	local failed = st.loading_job == j.id and p.load_error
-	return ui.column{key = "details", grow = 1, align = "center", pad = p.narrow and {12, 14} or {24, 28},
-		N(ui.scroll, {key = "job_details:" .. j.id, w = "grow", max_w = 1040, grow = 1, gap = 16},
-			ui.row{key = "location", gap = 8, align = "center", ui.icon{key = "folder", name = "folder", fg = "text_secondary"},
-				ui.text{key = "owner", owner_label(j) .. "  /  Jobs", tone = "secondary", w = "grow", wrap = true}},
-			ui.row{key = "header", gap = 8, align = "center", wrap = true,
-				ui.row{key = "title", gap = 10, align = "center", wrap = true, grow = 1, min_w = 220,
-					ui.text{key = "name", j.name, role = "heading", weight = "bold", wrap = true}, status(j), paused(j)},
-				execution(p, j), pause_job(j), edit_form(j, p.web, true)},
-			ui.row{key = "meta", gap = 8, align = "center", ui.icon{key = "clock", name = "clock", fg = "text_secondary"},
-				ui.text{key = "schedule", schedule_label(j.schedule) .. last, fg = "text_secondary", wrap = true}},
-			j.running and ui.text{key = "pause_help", PAUSE_HELP, tone = "secondary", wrap = true},
+	local more = st.more == j.id and k.menu{key = "job_menu", label = "Actions for " .. j.name, w = 240, on_toggle = ui.intent("more", {id = j.id}),
+		k.menu_item{key = "edit_form", label = p.web and "View job…" or "Edit job…",
+			on_press = p.web and ui.intent("view_job", {id = j.id}) or ui.intent("edit_job", {id = j.id})},
+		k.menu_item{key = "edit", label = p.web and "Open note" or "Edit note", on_press = ui.intent("pick", {action = deck.act("job_open", {job = j.id, what = "note"})})},
+		k.menu_item{key = "reassign_owner", label = "Reassign owner…", on_press = ui.intent("reassign", {id = j.id, group = group})},
+		delete_job(j, true)} or false
+	return ui.column{key = "details", grow = 1, align = "center", pad = p.narrow and {12, 16} or {20, 32},
+		N(ui.scroll, {key = "job_details:" .. j.id, w = "grow", max_w = 800, grow = 1, gap = 16},
+			ui.row{key = "header", gap = 12, align = "center", wrap = true, w = "grow",
+				ui.column{key = "title", gap = 4, grow = 1, min_w = 220,
+					ui.row{key = "name_row", gap = 10, align = "center", wrap = true,
+						ui.text{key = "name", j.name, role = "heading", size = "heading", weight = "semibold", wrap = true}, status(j), paused(j)},
+					ui.text{key = "schedule", table.concat(meta, " · "), fg = "text_secondary", wrap = true}},
+				ui.row{key = "actions", gap = 4, align = "center",
+					execution(p, j), pause_job(j),
+					k.icon_button{key = "more", label = "More actions for " .. j.name, icon = "more", selected = st.more == j.id, on_press = ui.intent("more", {id = j.id})},
+					more}},
 			(j.progress or "") ~= "" and ui.text{key = "progress", j.progress, wrap = true, fg = "accent"},
 			(j.error or "") ~= "" and ui.text{key = "error", j.error, tone = "error", wrap = true},
 			(j.paused_why or "") ~= "" and ui.text{key = "why", j.paused_why, tone = "waiting", wrap = true},
-			ui.tabs{key = "detail", label = "Job details", min_h = 34, table.unpack(tabs)},
-			ui.separator{key = "line"},
 			failed and ui.text{key = "load_error", failed, tone = "error", wrap = true},
-			st.detail == "Overview" and definition(j, p.definition, p.narrow),
+			st.reassign == j.id and reassign(p, st, j, k.button{key = "done", label = "Done", dense = true, intent = "quiet", on_press = ui.intent("reassign", {id = j.id, group = group})}),
+			ui.column{key = "tabbar", gap = 0, w = "grow",
+				ui.tabs{key = "detail", label = "Job details", min_h = 36, table.unpack(tabs)},
+				ui.separator{key = "line"}},
+			st.detail == "Overview" and definition(j, p.definition),
 			st.detail == "Runs" and history(p, j, false),
-			note and (j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"},
-			note and (j.model or "") ~= "" and ui.text{key = "model", j.model, wrap = true},
-			note and (j.timeout or 0) > 0 and ui.text{key = "timeout", "Timeout: " .. duration(j.timeout)},
-			note and k.button{key = "edit", label = p.web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})},
-			note and ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
-			note and k.button{key = "reassign_owner", label = "Reassign owner…", on_press = ui.intent("reassign", {id = j.id, group = group})},
-			note and st.reassign == j.id and reassign(p, st, j),
-			note and k.button{key = "delete", label = "Delete job…", intent = "danger", disabled = j.running, on_press = deck.act("job_delete", {job = j.id})},
-			note and j.running and ui.text{key = "delete_help", "Stop the run before deleting this job.", tone = "secondary", wrap = true})}
+			note and (j.prompt or "") ~= "" and k.group{key = "note", label = "Prompt",
+				ui.text{key = "prompt", j.prompt, wrap = true, pad = {10, 16}, w = "grow"}},
+			note and ((j.model or "") ~= "" or (j.timeout or 0) > 0) and k.group{key = "limits", label = "Model and limits",
+				(j.model or "") ~= "" and fact("model", "Model", j.model) or false,
+				(j.timeout or 0) > 0 and fact("timeout", "Timeout", duration(j.timeout)) or false},
+			note and k.button{key = "edit", label = p.web and "Open note" or "Edit note", icon = "file", on_press = deck.act("job_open", {job = j.id, what = "note"})})}
+end
+
+-- The first-run state: what a job is, New job, and how a run works.
+local function first_run(new)
+	local function step(key, icon, title, desc)
+		return ui.column{key = key, gap = 4, pad = 12, w = "grow", min_w = 160, bg = "bg_panel", border = "border", radius = "radius.lg",
+			ui.row{key = "head", gap = 8, align = "center", ui.icon{key = "icon", name = icon, fg = "text_secondary"}, ui.text{key = "title", title, weight = "medium"}},
+			ui.text{key = "desc", desc, fg = "text_secondary", size = "caption", wrap = true}}
+	end
+	return empty_state{key = "empty", label = "No jobs yet", icon = "clock",
+		desc = "A job runs pi on a prompt, on a schedule or when you choose Run now, in its owner's folder on this Mac.",
+		action = new,
+		extra = ui.column{key = "how", gap = 8, w = "grow", max_w = 720,
+			ui.text{key = "title", "How a run works", fg = "text_secondary", weight = "medium"},
+			ui.row{key = "steps", gap = 8, w = "grow", wrap = true,
+				step("when", "clock", "On schedule", "It starts at its time while Deckhand runs, or now with Run now."),
+				step("where", "folder", "In its folder", "pi works in its owner's folder with the job's model and limits."),
+				step("report", "bell", "Reports back", "Each run leaves a report; Needs you marks the ones to read.")}}}
 end
 
 local function body(p, st, compact)
@@ -348,16 +513,19 @@ local function body(p, st, compact)
 	local title = p.project_label ~= "" and p.project_label or "This project"
 	for _, f in ipairs(FILTERS) do
 		if scope == f[1] then title = f[2] end
-		filters[#filters + 1] = split and k.button{key = f[1], label = f[2], selected = scope == f[1], intent = "quiet", dense = true,
-			fg = scope == f[1] and "accent" or "text_secondary", on_press = ui.intent("filter", {scope = f[1]})}
+		filters[#filters + 1] = split and k.button{key = f[1], label = f[2], selected = scope == f[1], intent = "quiet", dense = true, pad = {4, 7},
+			fg = scope == f[1] and "text" or "text_secondary", on_press = ui.intent("filter", {scope = f[1]})}
 			or ui.tab{key = f[1], label = f[2], active = scope == f[1], min_h = 32, pad = {0, 8},
-			fg = scope == f[1] and "accent" or "text_secondary", on_press = ui.intent(p.global and "filter" or "scope", {scope = f[1]})}
+			fg = scope == f[1] and "text" or "text_secondary", on_press = ui.intent(p.global and "filter" or "scope", {scope = f[1]})}
 	end
-	if not p.global then filters[#filters + 1] = ui.tab{key = "project", label = p.project_label ~= "" and p.project_label or "This project", min_h = 32,
-		active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})} end
+	if not p.global then filters[#filters + 1] = ui.tab{key = "project", label = p.project_label ~= "" and p.project_label or "This project", min_h = 32, pad = {0, 8},
+		fg = scope == "project" and "text" or "text_secondary", active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})} end
 	local total, running, waiting = 0, 0, 0
 	local visible, selected, owner = groups(p, st, split)
-	local headers = p.enabled and scope ~= "project" and (not split or #visible > 1)
+	-- All jobs names machines only when more than one has jobs listed
+	local listed = 0
+	for _, m in ipairs(visible) do if m.count > 0 then listed = listed + 1 end end
+	local headers = p.enabled and scope ~= "project" and (not split or listed > 1)
 	if split and not (headers and st.folded["machine:0"]) then
 		for _, group in ipairs(visible[1].owners) do
 			for _, j in ipairs(group.jobs) do
@@ -368,18 +536,17 @@ local function body(p, st, compact)
 	for _, m in ipairs(visible) do
 		local key = "machine:" .. m.no
 		local closed = headers and st.folded[key]
-		if headers and (m.count > 0 or scope == "all" and st.query == "") then
-			rows[#rows + 1] = ui.button{key = key, label = "On " .. m.name, desc = m.status .. " · " .. m.count,
-				icon = closed and "chevron_right" or "chevron_down", h = 32, w = "grow", weight = "semibold", bg = "bg_sidebar",
+		if headers and (m.count > 0 or not split and scope == "all" and st.query == "") then
+			rows[#rows + 1] = ui.button{key = key, label = "On " .. m.name, desc = m.status .. " · " .. m.count, fg = "text_secondary",
+				icon = closed and "chevron_right" or "chevron_down", h = 30, w = "grow", weight = "medium", radius = "radius.md", pad = {4, 8},
 				on_press = ui.intent("fold", {key = key})}
 		end
 		for _, group in ipairs(m.owners) do
 			if not closed and scope ~= "project" then
 				local key = "group:" .. m.no .. ":" .. group.label
-				rows[#rows + 1] = split and ui.row{key = key, gap = 7, align = "center", pad = {14, 11, 4, 11},
-					ui.icon{key = "folder", name = "folder", fg = "text_secondary"},
-					ui.text{key = "label", group.label, weight = "semibold", tone = "secondary", grow = 1, wrap = true},
-					ui.text{key = "count", tostring(#group.jobs), tone = "secondary"}}
+				rows[#rows + 1] = split and ui.row{key = key, gap = 8, align = "center", pad = {12, 8, 4, 8},
+					ui.text{key = "label", group.label, size = "caption", weight = "medium", fg = "text_secondary", grow = 1, wrap = true},
+					ui.text{key = "count", tostring(#group.jobs), size = "caption", fg = "text_secondary", tabular = true}}
 					or k.section{key = key, label = group.label, count = #group.jobs}
 			end
 			for _, j in ipairs(group.jobs) do
@@ -387,42 +554,47 @@ local function body(p, st, compact)
 				if j.running then running = running + 1 end
 				if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then waiting = waiting + 1 end
 				if not closed then
-					rows[#rows + 1] = m.no ~= 0 and remote_row(j) or split and sidebar_row(j, j == selected) or job_row(p, st, j, p.web, group.label, compact)
+					rows[#rows + 1] = m.no ~= 0 and remote_row(j, not headers and m.name) or split and sidebar_row(j, j == selected) or job_row(p, st, j, p.web, group.label, compact)
 					if not split then rows[#rows + 1] = ui.separator{key = "line:" .. m.no .. ":" .. j.id} end
 				end
 			end
 		end
 	end
 	local filtered = st.query ~= "" or scope ~= "project" and scope ~= "all" or split and (st.activity or "all") ~= "all"
-	local search = ui.field{key = "search", min_h = 32, min_w = 160, w = "grow", bg = "bg_field", border = "line_strong", value = st.query,
-		label = "Filter jobs", icon = split and "search" or nil, placeholder = split and "Search jobs or owners" or "Job, owner, host or folder", on_change = ui.intent("search")}
-	local empty = total == 0 and k.feedback{key = "empty", kind = filtered and "no_matches" or "empty",
-		label = filtered and "No matching jobs" or (scope == "project" and "No jobs belong to this workspace" or "No jobs yet"),
-		detail = split and not filtered and "Choose New job… to create your first job." or nil,
-		action = filtered and k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")} or nil}
+	local search = ui.field{key = "search", min_h = 32, min_w = 160, w = "grow", bg = "bg_field", border = "border", value = st.query,
+		label = "Filter jobs", icon = "search", placeholder = split and "Search jobs or owners" or "Job, owner, host or folder", on_change = ui.intent("search")}
+	local new = not p.web and not compact and k.button{key = "new_job", label = "New job", icon = "plus", intent = "primary",
+		on_press = {kind = "native", action = "job_form_new", args = {}}} or nil
+	local empty = total == 0 and (filtered and k.feedback{key = "empty", kind = "no_matches", label = "No matching jobs",
+			action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}}
+		or scope == "project" and empty_state{key = "empty", label = "No jobs belong to this workspace", icon = "clock", pad = {24, 16},
+			desc = "A job runs pi on a prompt in this workspace's folder, on a schedule or when you choose Run now.", action = split and new or nil}
+		or first_run(split and new or nil))
 	local sheet = ui.use("deckhand.job_sheet", {key = split and not p.web and "new_button" or "sheet"})
 	local view = st.view_job and ui.use("deckhand.job_sheet", {key = st.view_job}) or false
-	local metrics = ui.row{key = "metrics", gap = 8, wrap = true,
-		ui.text{key = "total", total .. " total", tone = "secondary"},
-		ui.text{key = "running", running .. " running", tone = running > 0 and "running" or "secondary"},
+	local metrics = ui.row{key = "metrics", gap = 12, wrap = true,
+		ui.text{key = "total", total .. " total", fg = "text_secondary", tabular = true},
+		ui.text{key = "running", running .. " running", fg = running > 0 and "running" or "text_secondary", tabular = true},
 		waiting > 0 and ui.text{key = "waiting", waiting .. " need you", tone = "waiting"} or false,
-		scope == "all" and st.query == "" and p.enabled and p.other_machines > 0 and ui.text{key = "remote", p.other_machines .. " on other machines", tone = "secondary"} or false}
-	local items = (compact and ui.column or ui.scroll){key = "list", grow = not compact and 1 or nil, gap = 4, pad = {0, 0, 24, 0}, role = "list", table.unpack(rows)}
+		scope == "all" and st.query == "" and p.enabled and p.other_machines > 0 and ui.text{key = "remote", p.other_machines .. " on other machines", fg = "text_secondary"} or false}
+	local items = (compact and ui.column or ui.scroll){key = "list", grow = not compact and 1 or nil, gap = 2, pad = {0, 0, 24, 0}, role = "list", table.unpack(rows)}
 	if split then
 		local activity = {}
 		for _, f in ipairs({{"all", "All"}, {"running", "Running"}, {"attention", "Attention"}, {"paused", "Paused"}}) do
-			activity[#activity + 1] = k.button{key = f[1], label = f[2], dense = true, pad = {4, p.narrow and 4 or 7}, intent = "quiet",
-				fg = (st.activity or "all") == f[1] and "accent" or "text_secondary", selected = (st.activity or "all") == f[1], on_press = ui.intent("activity", {id = f[1]})}
+			local on = (st.activity or "all") == f[1]
+			activity[#activity + 1] = k.button{key = f[1], label = f[2], dense = true, pad = {4, p.narrow and 5 or 8}, intent = "quiet",
+				fg = on and "text" or "text_secondary", weight = on and "medium" or nil, selected = on, on_press = ui.intent("activity", {id = f[1]})}
 		end
 		local sidebar = ui.column{key = "jobs", w = p.narrow and 272 or 324, gap = 10, pad = {12, 10}, bg = "bg_sidebar", role = "region", label = "Jobs",
 			ui.row{key = "address", min_h = 40, gap = 6, align = "center", wrap = true, pad = p.clearance and {0, 0, 0, 32} or nil,
-				k.button{key = "back", label = "←", intent = "quiet", pad = 4, on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
-				k.title{key = "title", label = "All jobs"}, ui.badge{key = "total", tostring(total), tone = "secondary"},
+				k.button{key = "back", label = "←", intent = "quiet", pad = 4, fg = "text_secondary", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
+				ui.text{key = "title", "All jobs", role = "heading", size = "title", weight = "medium"},
+				ui.text{key = "total", tostring(total), fg = "text_secondary", tabular = true},
 				ui.spacer{key = "space", grow = 1}, sheet, view},
 			ui.row{key = "find", gap = 6, align = "center", search,
 				k.icon_button{key = "owners", label = "Filter by owner", icon = "sliders", selected = st.owners or scope ~= "all", on_press = ui.intent("owners")}},
 			ui.row{key = "activity", gap = 2, wrap = true, role = "group", label = "Activity", table.unpack(activity)},
-			(st.owners or scope ~= "all") and ui.row{key = "scope", gap = 8, wrap = true, role = "group", label = "Scope", table.unpack(filters)} or false,
+			(st.owners or scope ~= "all") and ui.row{key = "scope", gap = 2, wrap = true, role = "group", label = "Owner", table.unpack(filters)} or false,
 			items, ui.separator{key = "line"},
 			kill_switch(p, true)}
 		return ui.row{key = "all_jobs", grow = 1, align = "stretch", sidebar, ui.separator{key = "divider"},
@@ -430,13 +602,13 @@ local function body(p, st, compact)
 				not p.web and ui.use("deckhand.job_sheet", {key = "inline"}) or false,
 				details(p, st, selected, owner, empty)}}
 	end
-	local list = N(compact and ui.scroll or ui.column, {key = "jobs", gap = 8, pad = compact and 8 or {8, 16}, grow = 1, role = "region", label = "Jobs"},
-		p.global and ui.row{key = "address", min_h = 46, gap = 8, align = "center", pad = p.clearance and {0, 0, 0, 32} or nil,
-			ui.icon{key = "clock", name = "clock", fg = "accent"}, ui.text{key = "title", "Jobs", weight = "medium", w = "grow"},
+	local list = N(compact and ui.scroll or ui.column, {key = "jobs", gap = 12, pad = compact and 8 or {12, 20}, grow = 1, role = "region", label = "Jobs"},
+		p.global and ui.row{key = "address", min_h = 40, gap = 8, align = "center", pad = p.clearance and {0, 0, 0, 32} or nil,
+			ui.text{key = "title", "Jobs", size = "title", weight = "medium", w = "grow"},
 			k.button{key = "back", label = "← Back", intent = "quiet", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}}},
-		k.toolbar{key = "head", label = "Jobs", min_h = 48, gap = 4,
+		k.toolbar{key = "head", label = "Jobs", min_h = 40, gap = 4,
 			ui.row{key = "hero", w = "100%", gap = 8, align = "center",
-				k.title{key = "title", label = scope == "all" and "All jobs" or title, w = "grow"}, sheet, view}, metrics},
+				ui.text{key = "title", scope == "all" and "All jobs" or title, role = "heading", size = "heading", weight = "semibold", w = "grow", wrap = true}, sheet, view}, metrics},
 		ui.scroll{key = "filters", axis = "x", min_h = 32, ui.tabs{key = "scope", label = "Scope", table.unpack(filters)}},
 		k.toolbar{key = "search_bar", label = "Filter and manage jobs", search, kill_switch(p)}, empty, items)
 	if compact then return ui.column{key = "page", grow = 1, list} end
@@ -446,7 +618,7 @@ end
 return ui.component{
 	id = "deckhand.jobs",
 	slot = "workspace.jobs", -- deckhand.work's Jobs mode (Atlas › Jobs places it too)
-	state = {schema = 1, defaults = {folded = {}, scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}, retain = {"query", "open", "detail", "filter", "folded"}},
+	state = {schema = 1, defaults = {folded = {}, scope = "project", open = "", reassign = "", query = "", detail = "Overview", more = ""}, persist = {"scope"}, retain = {"query", "open", "detail", "filter", "folded"}},
 	select = function(v)
 		local j = v.jobs or {}
 		local local_window = v.client.caps.local_window == true
@@ -482,13 +654,19 @@ return ui.component{
 	intents = {
 		fold = function(st, a) st.folded[a.key] = not st.folded[a.key] end,
 		edit_job = function(st, a)
-			st.loading_job = a.id
+			st.loading_job, st.more = a.id, ""
 			deck.actions.dispatch({kind = "native", action = "job_form_load", args = {job = a.id}})
 		end,
 		view_job = function(st, a)
-			st.view_seq = (st.view_seq or 0) + 1
+			st.view_seq, st.more = (st.view_seq or 0) + 1, ""
 			st.view_job = "view:" .. a.id .. ":" .. st.view_seq
 			deck.actions.dispatch(deck.act("job_runs", {job = a.id, limit = 30}))
+		end,
+		more = function(st, a) st.more = st.more ~= a.id and a.id or "" end,
+		-- a ⋯ menu item: close the menu, then send its action
+		pick = function(st, a)
+			st.more = ""
+			deck.actions.dispatch(a.action)
 		end,
 		scope = function(st, a) st.scope, st.open, st.reassign = a.scope, "", "" end,
 		clear = function(st) st.query, st.scope, st.filter, st.reassign, st.activity = "", "all", "all", "", "all" end,
@@ -499,12 +677,12 @@ return ui.component{
 		detail = function(st, a) st.detail = a.tab end,
 		open = function(st, a)
 			st.open = a.pick and a.id or (st.open == a.id and "" or a.id)
-			st.detail, st.reassign = "Overview", ""
+			st.detail, st.reassign, st.more = "Overview", "", ""
 		end,
 		owner_filter = function(st, a) st.owner_query, st.owner_page = a.value, 1 end,
 		owner_page = function(st, a) st.owner_page = a.page end,
 		reassign = function(st, a)
-			st.reassign, st.original_group = st.reassign == a.id and "" or a.id, a.group
+			st.reassign, st.original_group, st.more = st.reassign == a.id and "" or a.id, a.group, ""
 			st.owner_query, st.owner_page = "", 1
 		end,
 	},

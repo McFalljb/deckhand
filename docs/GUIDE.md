@@ -3697,17 +3697,22 @@ what each is up to and, when a run needs you, what for. They are read-only here:
 pause them from a session on that machine. A run there that needs you rings the bell here.
 While Machines over SSH is on, this Mac's own jobs sit under a header of the same kind: *On* this
 Mac's name, *this Mac*, and their count. Click a machine's header (this Mac's too) to fold its jobs, as a
-group folds.
+group folds. On the desktop All jobs page, machine headers appear only when jobs from more than one
+machine are listed.
 
 On desktop, **All jobs** keeps the Bridge on the left. The next column lists jobs by machine
 and owner. Search by job, owner, host or folder, use **Running**, **Attention** or **Paused**,
 or choose **Filter by owner** beside the search box. **Attention** includes broken notes,
-failed runs and jobs waiting for you. Select a local job to see its **Definition**, **Runs**
-and **Note** in the main area. On the Mac, **Edit** makes that same panel editable. **New job**
-uses the same space. The prompt and steps sit beside the schedule, workspace and run settings;
-on narrower windows the settings follow the steps. **Save** and **Cancel** stay at the bottom.
-Editing loads the complete saved definition, never the shortened list preview. **Note** has the enable, reassign
-and delete controls. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
+failed runs and jobs waiting for you. Select a local job to see its name, status and schedule
+in plain words (*Daily at 09:00*), with **Run now** or **Stop run** and **Pause job** or **Resume
+job** beside it, then its **Overview**, **Runs** and **Note**. **Overview** shows the steps, then
+the schedule (with **Enabled**), the workspace and the run settings. **Runs** lists each run's
+time, result, duration, cost (when the run had one) and headline. A schedule the words
+can't describe exactly stays as written. The job's **⋯** menu has **Edit job…** (**View job…** on
+web), **Edit note** (**Open note** on web), **Reassign owner…** and **Delete job…**. On the Mac,
+**Edit job…** makes that same panel editable. **New job** uses the same space. **Save** and
+**Cancel** stay at the bottom. Editing loads the complete saved definition, never the shortened
+list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
@@ -3733,13 +3738,13 @@ The group is only for showing: it never changes where or how a job runs (`folder
 **Running** describes the current run. **Paused** describes future starts; both can appear
 beside the name. In a project, click the name to reveal details, **Enabled**, **Edit job…**,
 **Edit note** (**Open note** on web), **Reassign owner…**, **Delete job…** and run history.
-**Delete job…** is disabled during a run. Stop the run before deleting this job.
+**Delete job…** is disabled during a run (its tooltip says why). Stop the run before deleting this job.
 Use **Open last report** to read the report. **Clear filters** returns to all jobs.
 
 ### The job sheet
 
 On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
-choose **Edit** in All jobs or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
+choose **Edit job…** in its **⋯** menu in All jobs or in its project row. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
 complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
@@ -3747,18 +3752,18 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
 - Enter a **Name** and describe the task under **Steps**. The default **Manual** schedule
   runs only when you choose **Run now**. Choose **Create**, or **Save** for an existing job.
   **Cancel** asks before discarding edits. If the note changed on disk, the form keeps your draft.
-- **Belongs to** (a project, Atlas, Chats or Standalone); **Runs in** (the run folder,
+- **Belongs to** (a project, Atlas, Chats or Standalone: click it to choose); **Runs in** (the run folder,
   which defaults to the owner's folder). Select an owner before overriding the folder for a new
   job. Changing an existing job's owner leaves its run folder alone.
-- **Schedule**: use a preset or expand **Custom schedule** to enter a cron line, `every 30m` or `at 2026-11-03 09:00`.
+- **Schedule**: choose a **Repeat** preset or choose **Edit** beside **Custom schedule** to enter a cron line, `every 30m` or `at 2026-11-03 09:00`.
   **Every N hours** takes a count. **Daily** and **Weekdays** take a time (`HH:MM`).
   Changing the field shows the next run or explains the error.
 - **Model**: type part of the name to filter configured models, or enter `provider/model`
-  and choose **Use custom**. Then choose **Thinking**.
+  and choose **Use custom** (**Pick…** opens the list). Then choose **Thinking**.
   Leave it blank for pi's default.
 - **Access** (read or full) and **Notify** (always, attention or never).
-- **Enabled** is beside **Job definition** when editing in All jobs and under **Advanced** in the project form. New jobs start enabled.
-- **Advanced**: active hours, max cost,
+- **Enabled** is under **Schedule** when editing an existing job. New jobs start enabled.
+- **Advanced** (**Show** beside it): active hours, max cost,
   timeout, max turns, touches (comma-separated paths; quote a path that holds a comma,
   as in `"src/a,b", docs/`), worktree, and the scripts' and handoff's settings:
   - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**
@@ -3774,11 +3779,11 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
   (the agent could not write its items), `max_sessions` past 20, a misspelled model.
 - **Steps** lists the job's [steps](#steps) in the order they run, one card each: its number and
   kind (*1. Script*), an optional **Name** (letters, digits, `_` and `-`, not only digits, once in
-  the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`), **Up**,
-  **Down** and **Remove**, and its text: a **Script**'s command (several lines are fine; no
+  the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`), a **⋯**
+  menu with **Move up**, **Move down** and **Remove step**, and its text: a **Script**'s command (several lines are fine; no
   ```` ``` ```` lines: the sheet writes the fence), a **Prompt**'s, a **Follow-up**'s or the
-  **Handoff**'s text. Use **+ Script**, **+ Prompt**, **+ Follow-up** and
-  **+ Handoff** to add steps. A new job starts with one Prompt. Keep a Handoff last.
+  **Handoff**'s text. Choose **Add step**, then **Script**, **Prompt**, **Follow-up** or
+  **Handoff**. A new job starts with one Prompt. Keep a Handoff last.
   A script and prompt without names run script first; name a step to run them in another order.
 - **Preview note** checks the fields and shows the Markdown that the form generates.
   **Edit as note** lets you edit that Markdown. **Back to form** keeps those changes.

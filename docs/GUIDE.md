@@ -149,6 +149,13 @@ browser or app tab. Confirmations raised by agents, scripts, mods or remote clie
 auto-focus the bar or intercept keys from your active tab: click **Confirm** / **Cancel**, click
 the bar to focus it, or run **Confirm pending prompt** / **Cancel pending prompt** from ⌘K.
 
+### Scroll lists and panels
+
+A list, panel, menu or dialog longer than its space shows a thin scrollbar at its right edge (a
+row of tabs or chips wider than its space: at its bottom), and none when everything fits. Scroll
+with the wheel or trackpad, drag the bar's thumb, or click the bar above or below the thumb to
+move a page. In a browser on a computer the bar stays visible; on a phone, swipe as usual.
+
 ### Installing
 
 **What you need:**

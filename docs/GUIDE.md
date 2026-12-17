@@ -2227,16 +2227,24 @@ as it does anywhere else.
   with prompt dots (see below) they step between the prompts you sent there
   instead, the ones the [prompt rail](#prompt-rail) shows: each lands near the top of the
   terminal, and **⇧⌘↓** past the last one goes back to the live end.
-- <a id="prompt-rail"></a>**Prompt rail**: in an agent tab with two or more prompts, a small
-  column of dots sits in the margin right of the terminal's text, one per prompt you sent in
-  that tab, oldest at the top. The dot of the prompt at the top of what you see is larger, in the accent
-  colour. The dots are faint until the pointer comes near the right edge or you scroll, then fade
-  back after a moment. **Hover** a dot to see when you sent it and its first words; **click** it
+- <a id="prompt-rail"></a>**Prompt rail**: in an agent tab with prompts, a small column of dots
+  sits in the margin right of the terminal's text, one per prompt in that tab's conversation,
+  oldest at the top. The dot of the prompt at the top of what you see is larger, in the accent
+  colour. At rest the dots are quieter than the text but plainly there; they brighten when the
+  pointer comes near the right edge or you scroll, then settle back after a moment. **Hover** a dot to see when you sent it and its first words; **click** it
   to scroll that prompt near the top (its line flashes faintly); the **wheel** over the rail
   steps one prompt per notch (a trackpad swipe: one prompt). With ⇧, ⌘, ⌥ or ⌃ held, or while
   the program uses the mouse, the pointer and wheel go to the terminal as usual. A dot comes from
   the agent's own report that it took a prompt (pi's bridge; Claude Code's, Codex's and Copilot's
-  hooks), and only while the agent draws inline, in the terminal's own scrollback. pi does, and
+  hooks), and only while the agent draws inline, in the terminal's own scrollback. The prompts
+  from before (sent before Deckhand started, before a Reload, a Restart, a resume, or before
+  Deckhand reopened the tab) come from the conversation's own history once the agent has drawn
+  it again: pi's session file and Claude Code's transcript. Each gets a dot where the agent shows
+  it as your message (pi's message block, Claude Code's `> ` line), never on an answer that
+  quotes it, and one dot only; one it no longer shows (scrolled out of the history, before a
+  compaction, or on a pi branch you left) gets none.
+  Codex and Copilot keep no history Deckhand reads: their dots are the prompts sent since the
+  tab started. pi draws inline, and
   Claude Code and Codex do with their **Inline mode** on (the default, [Claude Code
   tabs](#claude-code-tabs), [Codex tabs](#codex-tabs)). Copilot, Codex with Inline mode off (its
   own default), and Claude Code with Inline mode off when your own settings choose `"tui":
@@ -2248,7 +2256,8 @@ as it does anywhere else.
   prompt (else where the cursor was when it took it). A hollow dot is a prompt that scrolled out
   of the terminal's history; clicking it does nothing. When the agent clears the screen and
   prints the conversation again (after a resize, say) the dots find their prompts again; a
-  prompt not printed again, or a clear with nothing after it (`/clear`), loses its dot. Turn it
+  prompt not printed again, or a clear with nothing after it (`/clear`), loses its dot (pi's and
+  Claude Code's come back from their history if the agent draws them again). Turn it
   off in Settings › Appearance (**Prompt rail**) or the View menu; ⇧⌘↑/↓ then jump between OSC
   133 prompts only, as in a shell tab.
 - **To scroll**, use the wheel or trackpad (pi handles its own scrolling).

@@ -29,6 +29,8 @@ return ui.component{
 		return {address = #parts > 0 and table.concat(parts, " · ") or nil}
 	end,
 	render = function(p)
-		return ui.text{key = "location", p.address or "", hidden = p.address == nil, size = "caption", fg = "text_secondary"}
+		-- A column of its own measures the elided text in one pass (a long machine name ends in …).
+		return ui.column{key = "location", w = "grow", min_w = 72, clip = true, hidden = p.address == nil,
+			ui.text{key = "address", p.address or "", size = "caption", fg = "text_secondary", w = "100%", elide = "end"}}
 	end,
 }

@@ -638,10 +638,11 @@ templates and one-off flags don't affect new chats.
 - Press **⌥⇧⌘F** or use **Find sessions** in the Bridge. Text search can also bring up matching
   projects, saved sessions and saved chats. Use ↑/↓ to move, Enter to open or Space to peek
   at an open session. Esc clears the text. **Clear filters** resets the whole search.
-- **All** restores the open-session list and resets the filter buttons. **Needs you** groups
-  sessions by [attention](#what-needs-you-everywhere). **Working** and **Waiting** together
-  match either state. **Pinned** narrows those results. Find Waiting and Pinned under **Filters**;
-  a narrow Bridge puts all the choices under the current filter. On a phone, open **Sessions**.
+- The filter control beside the search field names what is shown (**Filter: All**). Click it for
+  the five views: **All** restores the open-session list and resets the filters. **Needs you**
+  groups sessions by [attention](#what-needs-you-everywhere). **Working** and **Waiting** together
+  match either state. **Pinned** narrows those results. With two filters on, the control says
+  so (**Working +1**). On a phone, open **Sessions**.
 - Beside **Sessions**, use **Sort** for **Recent**, **Name**, **Created** or **Needs you first**.
   Choose **Compact rows** to fit more sessions. **Group by project** is available when no
   other machines are listed. The eye toggles **Show hidden**; **…** acts on the current session.
@@ -867,10 +868,11 @@ Hidden rows and folded sections still show waiting work. Search and quick filter
 
 ### What needs you, everywhere
 
-**The Bridge**, at the top of the navigator, counts what needs you in your open sessions, on this
-Mac and on every machine that is online, each session once at its most urgent: **waiting** (a
-permission, a question, a login), **approvals**, **questions**, **errors** and **unread**. A count
-of nothing is left out. The summary opens **Fleet**; hover for the full breakdown. **Next** goes to the next session that needs you, as ⌥⌘A does ([To go to
+**The Bridge**, at the top of the navigator, shows a line only while something needs you in your
+open sessions, on this Mac and on every machine that is online: **2 need you**, each session
+counted once at its most urgent. Its glyph is the most urgent kind present. Hover for the
+breakdown: **waiting** (a permission, a question, a login), **approvals**, **questions**,
+**errors** and **unread** (a count of nothing is left out). Click the line to open **Fleet**. **Next** goes to the next session that needs you, as ⌥⌘A does ([To go to
 what needs you](#tabs)). **Fleet** opens every agent and subagent running, across sessions and
 machines. The same numbers are on the Dock icon (the sessions that need you) and next to each
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
@@ -1642,7 +1644,7 @@ starts), its time is when you last used it, and its mark shows Claude's status w
 when its turn ended on an error such as a rate limit). Its **ⓘ** and menu have **Copy session
 info**, **Send to Atlas**, **Reveal in Finder** and **Copy path** (Claude Code's transcript file
 for it), as a pi row's; the info also names its model. Hover a Claude tab to see its model. **Pin**,
-**Hide**, the filter, the **Working**, **Waiting** and **Pinned** chips and **Needs you first** treat these rows like pi's (sorting by **created** uses their last use: Deckhand does
+**Hide**, the search, the **Working**, **Waiting** and **Pinned** filters and **Needs you first** treat these rows like pi's (sorting by **created** uses their last use: Deckhand does
 not know when Claude Code made them). Click a closed one to resume it (`claude --resume`, with
 the extra flags it first ran with) in a Claude session; click an open one to go to it (also when
 it runs as a tab of a pi session). The list comes from Deckhand's own record of the last 100
@@ -4533,7 +4535,7 @@ What the browser draws itself:
 - **The view**: the browser shows **View here** / **Take Back** as in [One view at a
   time](#one-view-at-a-time); after a reset it shows a recovery view with what went wrong.
 
-The Sessions filter and its Running, Waiting and Pinned chips are each browser's own: they narrow
+The Sessions search and its Working, Waiting and Pinned filters are each browser's own: they narrow
 that browser's list and never the Mac's (until the core restarts). Opening or closing Atlas in a
 browser never switches to or leaves Atlas at the Mac.
 

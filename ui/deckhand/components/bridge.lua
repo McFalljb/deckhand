@@ -23,10 +23,17 @@ local function counts(p)
 	local detail = table.concat(list, " · ")
 	if p.needing == 0 then return false end
 	local summary = p.needing .. (p.needing == 1 and " needs you" or " need you")
+	-- The glyph of the most urgent kind present: a wait (or approval), an error, a question, unread.
+	local glyph, ink = k.status_icon("waiting"), "waiting"
+	if p.waiting + p.approvals == 0 then
+		if p.errors > 0 then glyph, ink = k.status_icon("error"), "error"
+		elseif p.questions > 0 then glyph, ink = k.status_icon("question"), "question"
+		else glyph, ink = "bell", "text_secondary" end
+	end
 	return ui.row{key = "counts", h = not p.phone and 28 or nil, min_h = p.phone and 32 or nil, pad = {0, 8}, gap = 4, align = "center",
 		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = {4, 6}, hide_label = true, w = "grow",
 			justify = "start", gap = 6, on_press = ui.intent("open", {id = "fleet"}),
-			ui.icon{key = "glyph", name = k.status_icon("waiting"), fg = "waiting"},
+			ui.icon{key = "glyph", name = glyph, fg = ink},
 			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite"},
 			ui.tooltip{key = "detail", "Fleet · " .. (#list > 0 and detail or "No alerts")}},
 		k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")}}

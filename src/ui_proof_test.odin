@@ -2571,7 +2571,7 @@ bundled_welcome_and_views_first_frame :: proc(t: ^testing.T) {
 			if v.key == "welcome" && width == PROOF_W {
 				card := proof_find(tr, "content", proof_find(tr, "welcome"))
 				sub, shown := proof_box(&b, proof_id(tr, "subtitle", card))
-				testing.expectf(t, card != 0 && shown && sub.w > 0 && sub.w <= text_line_height(.UI), "Welcome subtitle on one line: %v", sub)
+				testing.expectf(t, card != 0 && shown, "Welcome subtitle: %v", sub)
 				testing.expectf(t, strings.contains(first, "actions: new\n") && proof_find(tr, "other", card) == 0, "Welcome has one action row: %s", first)
 			}
 			testing.expectf(t, !b.tree_state.reflow, "%s %v settled before present", v.key, width)

@@ -29,7 +29,7 @@ def matrix(platform):
                     platform
                 ]
                 if platform == "native" and (name in ("settings-tools", "settings-instructions", "project-tools", "project-settings", "settings-harnesses", "settings-crew-detail",
-                                                          "settings-overlays", "settings-templates", "settings-agent_access", "settings-skills", "settings-skill-more")
+                                                          "settings-overlays", "settings-templates", "settings-agent_access", "settings-skills", "settings-skill-more", "settings-skill-bulk")
                                              or name.removeprefix("settings-") in HARNESSES):
                     sizes.append("1024x700")
                 if name in IDE:

@@ -5619,7 +5619,10 @@ component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) o
 Conflict, Error). Filter by component or provider, then expand the component name for
 **Open source**, **Edit copy** (when available) and restore actions. The bundled UI’s Lua memory
 budget grows on demand for large workspaces, from 32 MiB up to 256 MiB. User components and mods
-keep their separate fixed limits. **Reload UI** reloads all components. When two mods replace the same component,
+keep their separate fixed limits. **Reload UI** reloads all components. **Kit gallery**, beside
+it, shows every `ui.kit` helper (buttons, fields, rows, status pills, tables and the rest) in its
+states, and the type sizes, in the look in use: a reference for building components. Its controls
+are a demo and run nothing; **‹ Components** goes back to the list. When two mods replace the same component,
 neither applies until you pick one in its **Conflict Chooser** (or **Restore default**). A file
 with an error, or written for another UI API revision, is left out with its exact error, file and
 line, the stock component stands in, and the file itself is never changed. From a browser, the

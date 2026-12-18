@@ -689,7 +689,10 @@ registered component with its active provider, its slots and extensions and a st
 (**Bundled**, **Modified**, **Added**, **Conflict**, **Error**); a filter by component id or
 provider; the Conflict Chooser; Problems (failed files and warnings); **Open source** (the core's
 `open_file` in the editor), **Edit a copy**, **Restore default**, **Reload UI** and, in safe mode,
-**Leave safe mode**.
+**Leave safe mode**. **Kit gallery** swaps the list for `deckhand.kit_gallery` (place it yourself
+with `ui.use("deckhand.kit_gallery")`): every `ui.kit` helper in its states and the five `size`
+steps, drawn with the theme in use. Its controls keep demo state only and dispatch no command;
+**‹ Components** goes back.
 
 ## Themes
 

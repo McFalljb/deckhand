@@ -721,7 +721,8 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
     return () => ro.disconnect();
   }, [node.text, middle, fit, node.style.weight]);
   const cut = shown !== node.text;
-  return <span {...attrs} ref={ref} aria-label={node.sem.label || node.text}>
+  // A cut text is hit natively (for its tooltip) when no control around it is.
+  return <span {...attrs} data-uit-hit={cut && !hasFlag(node, "disabled") ? "" : attrs["data-uit-hit"]} ref={ref} aria-label={node.sem.label || node.text}>
     {shown}{children}
     {cut && <TooltipView node={node} attrs={{ class: "uit-k-tooltip", role: "tooltip" }} elided />}
   </span>;
@@ -979,6 +980,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   };
   if (trusted && !disabled && env.tree.profile === "desktop" && n.kind === "field" && n.focus.order === 1) attrs["data-uit-first"] = "1";
   if (!disabled && n.focus.order >= 0 && (n.focus.on || INTERACTIVE.has(n.kind))) attrs["data-uit-item"] = "";
+  // What the native window hit-tests (ui_tree.odin: an interactive kind, an event or focus; a
+  // scroll): it takes the pointer even in a stack's upper layer (uitree.css).
+  if (n.kind === "scroll" || (!disabled && (INTERACTIVE.has(n.kind) || n.events.some(Boolean) || n.focus.on))) attrs["data-uit-hit"] = "";
   if (n.focus.on && !disabled && !INTERACTIVE.has(n.kind)) attrs.tabIndex = 0;
   if (trusted && !disabled && n.kind === "button" && n.events[0] && n.events[3]) {
     attrs.onKeyDown = (e: KeyboardEvent) => {

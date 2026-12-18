@@ -13,10 +13,11 @@ import {
   applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
-import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, hasFlag, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
 import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
 import { FakeEvent, flush, loadBundle, makeApp, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
+import { cascade } from "./minicss.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = (name: string) => readFileSync(join(here, "..", "..", "tests", "ui-wire", "v1", name + ".json"), "utf8");
@@ -2483,6 +2484,60 @@ test("reveal: the node is marked, its open menu's trigger too; never a guard; hi
   assert.ok(css.slice(block, hide).startsWith("@media (hover: hover) and (pointer: fine) {") && !css.slice(block, hide).includes("}"), "hidden only where the pointer can hover");
   const show = css.slice(hide, css.indexOf("}", css.indexOf("opacity: 1", hide)));
   for (const s of [":hover", ":focus-within", ".uit-sel", "[data-uit-open]", "> .uit-reveal", "pointer-events: auto"]) assert.ok(show.includes(s), s);
+});
+
+// A stack's upper layer passes the pointer to what is under it, except where the native window
+// hit-tests (ui_tree.odin: an interactive kind, an event or focus, a scroll; a cut text with no
+// control around it, for its tooltip): there it takes the press, on web as on the Mac. Swept over
+// the layer's nodes against that rule, with the stylesheet's own cascade.
+test("stack: an upper layer takes the pointer exactly where the native window hit-tests", async () => {
+  const b = await R();
+  const pointer = cascade(uitCss, "pointer-events", { inherit: true, initial: "auto" });
+  await withDom(b, async ({ root }) => {
+    const m = {
+      v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+      nodes: [
+        { id: "0x1", k: "stack", key: "stack", c: ["0x2", "0x10", "0x20"] },
+        { id: "0x2", k: "column", key: "under", p: "0x1", c: ["0x3"] },
+        { id: "0x3", k: "button", key: "below", p: "0x2", t: "Below", e: { press: 1 } },
+        { id: "0x10", k: "column", key: "layer", p: "0x1", c: ["0x11", "0x13", "0x15", "0x16", "0x17", "0x18", "0x19", "0x1a", "0x1b", "0x1c"] },
+        { id: "0x11", k: "scroll", key: "list", p: "0x10", c: ["0x12"] },
+        { id: "0x12", k: "text", key: "list_line", p: "0x11", t: "Line" },
+        { id: "0x13", k: "row", key: "context_row", p: "0x10", c: ["0x14"], e: { context: 1 } },
+        { id: "0x14", k: "text", key: "context_text", p: "0x13", t: "Right-click me" },
+        { id: "0x15", k: "tree_item", key: "unordered", p: "0x10", t: "Item", f: { order: -1 } },
+        { id: "0x16", k: "row", key: "double_row", p: "0x10", e: { double_click: 1 } },
+        { id: "0x17", k: "column", key: "drop_column", p: "0x10", e: { drop: 1 } },
+        { id: "0x18", k: "row", key: "focus_row", p: "0x10", f: { on: true } },
+        { id: "0x19", k: "button", key: "go", p: "0x10", t: "Go", e: { press: 1 } },
+        { id: "0x1a", k: "text", key: "plain", p: "0x10", t: "Plain" },
+        { id: "0x1b", k: "row", key: "plain_row", p: "0x10" },
+        { id: "0x1c", k: "row", key: "disabled_row", p: "0x10", fl: ["disabled"], e: { context: 1 } },
+        { id: "0x20", k: "row", key: "context_layer", p: "0x1", c: ["0x21"], e: { context: 1 } },
+        { id: "0x21", k: "text", key: "context_layer_text", p: "0x20", t: "A layer with a menu" },
+      ],
+      actions: [{ id: "ui.intent", args: { name: "x" }, kind: 2 }], providers: [{ id: "deckhand", trust: "bundled" }],
+    };
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    // the native rule (ui_tree.odin uit_node: hit := !disabled && (kind in INTERACTIVE_KINDS ||
+    // uit_has_event(n) || n.focus.focusable); a scroll always), and inside a hit node its region
+    const interactive = new Set(["button", "toggle", "field", "menu_item", "tree_item", "tab"]);
+    const hit = (n: UiNode) => n.kind === "scroll" || (!hasFlag(n, "disabled") && (interactive.has(n.kind) || n.events.some(Boolean) || n.focus.on));
+    let taken = 0, passed = 0;
+    for (const [id, n] of tree.nodes) {
+      const el = root.find((e) => e.getAttribute("data-uit-id") === id);
+      if (!el || !el.closest('[data-uit-key="layer"], [data-uit-key="context_layer"]')) continue;
+      let want = false;
+      for (let x: UiNode | undefined = n; x && x.key !== "stack"; x = tree.nodes.get(x.parent)) want ||= hit(x);
+      assert.equal(pointer(el) !== "none", want, `${n.key}: ${want ? "takes" : "passes"} the press`);
+      want ? taken++ : passed++;
+    }
+    assert.deepEqual([taken, passed], [11, 4], "both sides of the rule ran");
+    const below = root.find((e) => e.getAttribute("data-uit-key") === "below")!;
+    assert.notEqual(pointer(below), "none", "the layer under it keeps its controls");
+  });
 });
 
 // UI-API.md: reveal is for small row actions. A reveal on what floats, scrolls, stacks, splits or

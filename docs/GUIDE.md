@@ -39,7 +39,7 @@ See [How Deckhand runs](#how-deckhand-runs) for what survives a restart.
 | Work beside an agent | [Tabs and splits](#tabs) · [Terminal](#the-terminal) · [Browser tabs](#browser-tabs) · [Comments](#comments-for-the-agent) |
 | Edit and review code | [Files](#the-files-tab) · [Editor](#editor-tabs) · [Markdown](#markdown-tabs) · [Worktrees](#worktrees) · [Changes](#the-changes-tab) |
 | Configure a project | [Settings](#the-settings-page) · [Instructions](#instructions) · [Assign tools](#assign-tools) · [Skills](#skills) · [Subagents](#subagents) |
-| Automate work | [Atlas](#atlas) · [Jobs](#jobs) · [Limits and safety stops](#limits-and-safety-stops) |
+| Automate work | [Atlas](#atlas) · [Jobs](#jobs) · [Services](#services) · [Limits and safety stops](#limits-and-safety-stops) |
 | Connect another device | [Machines](#machines) · [Pair a browser](#deckhand-in-a-browser) · [Phone controls](#on-a-phone) |
 | Customize Deckhand | [Appearance](#appearance) · [Quick settings](#quick-settings) · [Inspect UI](#inspect-ui) · [Mods and capabilities](#mods-and-capabilities) · [Hot reload](#hot-reload) |
 | Update or recover | [Updates](#updates) · [Your data](#your-data) · [Backups](#backups) · [Troubleshooting](#troubleshooting) · [Diagnostics](#diagnose-a-slow-window) |
@@ -75,8 +75,9 @@ Drag a column divider to resize it; double-click to reset its width.
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**, **Open in IDE**,
-**All jobs**, [Mods](#the-mods-page), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
+**All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
 for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
+**Services** shows how many services are running, and a red dot while any has failed.
 
 ### Switch project modes
 
@@ -539,7 +540,8 @@ closes. Open Deckhand again and everything is as you left it, a turn that went o
 included. Unsaved files keep the window open until you save or close them.
 
 **Quit Deckhand and Stop All Sessions…** (the Deckhand menu) stops everything: the window,
-Deckhand Core, the holder and every tab's program. It asks first while something runs. The next
+Deckhand Core, the holder, every tab's program and every [service](#services). It asks first while
+something runs, and names the services that will stop. The next
 start restores your sessions as after any quit: pi and Claude resume their conversations, shells
 start fresh.
 
@@ -558,17 +560,34 @@ start fresh.
 - **The Mac sleeps, or Deckhand Core stalls for a while**: sessions keep running. If the holder
   stopped hearing from Deckhand Core meanwhile, the core attaches to it again and its tabs carry
   on. Both logs (`holder.log`, `core.log` in the runtime folder) give each line's time in UTC.
-- **The session holder crashes, or stops answering** and attaching to it again fails: a bar over
-  the centre says so. The sessions it kept can't be reached from here (after a crash they have
-  ended; pi, Claude and Codex resume from their files when you restart them, shells start
-  fresh), and tabs you open meanwhile run in Deckhand Core itself, so they don't outlive it.
-  **Restart session holder** on the bar: if the old holder still runs, Deckhand attaches to it
-  again and its sessions come back to their tabs; if it is gone, a new holder starts and the
-  ended tabs restart as usual. If the old holder runs but still doesn't answer, Deckhand never
-  starts a second one beside it: the button then reads **Stop it (ends its N sessions) and start
-  a new one**. Either way, new tabs keep running again.
+- **The session holder crashes** (its process is gone, or its process id now belongs to another
+  program) while **Keep sessions running** is on:
+  Deckhand starts a new one by itself and a toast says "Session holder restarted". The sessions
+  the old one kept have ended: their tabs restart as usual (pi, Claude and Codex resume from
+  their files, shells start fresh), and services start again by their rules. If a new holder
+  doesn't start, Deckhand tries again after 5 seconds, 30 seconds, 2 minutes, then every 10
+  minutes, never in a loop; meanwhile the bar below offers **Restart session holder**.
+- **The session holder stops answering** (its process still runs) and attaching to it again
+  fails: a bar over the centre says so. Deckhand never replaces it by itself, since its sessions
+  may still run there. The sessions it kept can't be reached from here, and tabs you open
+  meanwhile run in Deckhand Core itself, so they don't outlive it. **Restart session holder** on
+  the bar: if the old holder still runs, Deckhand attaches to it again and its sessions come back
+  to their tabs; if it is gone, a new holder starts and the ended tabs restart as usual. If the
+  old holder runs but still doesn't answer, Deckhand never starts a second one beside it: the
+  button then reads **Stop it (ends its N sessions) and start a new one**. Either way, new tabs
+  keep running again.
 - **Stop All Sessions, a logout or a restart of the Mac**: everything stops. The next start
   restores your sessions. Scheduled jobs wait until Deckhand runs again.
+- **Services** ([Services](#services)) follow the same rules, with one difference: Deckhand stops
+  them itself. ⌘Q, an update, a crash of Deckhand Core and the Mac sleeping leave them running in
+  the holder, and the next core takes the same process back. **Quit Deckhand and Stop All
+  Sessions…**, and any quit while **Keep sessions running** is off, stop every service first
+  (SIGTERM, then SIGKILL after 10 seconds; at most 12 seconds in all). If the holder crashes, its
+  services end with it; what is left of a service's processes is cleaned up, and once the new
+  holder runs each starts again by its rule. If the holder stops answering, its services show
+  **Away** and are never started a second time beside it, however long it takes. After a restart
+  of the Mac, Deckhand never signals a process by what it recorded before it: those records are
+  forgotten, and the services start by their rules.
 - **A Deckhand Core or session holder left from an earlier login**: programs started there can't
   look up accounts, reach the system's DNS or use the GPU compiler, so Deckhand replaces them when
   you open it: a toast says "Replaced Deckhand's core from an earlier login", and another how many
@@ -615,6 +634,111 @@ to the same macOS user running code signed with that certificate. That stops oth
 sockets, stray copies and code signed by anyone else. It doesn't stop a program of yours that sets
 out to type into your terminals: such a program can already edit Deckhand's and Claude's
 settings. The Developer ID will close that gap.
+
+## Services
+
+A service is a program of yours that Deckhand keeps running on this Mac: a dev server, a
+documentation site, a local model's server. Deckhand starts it when its core starts (or when you
+say), restarts it when it crashes, keeps its output in a log, and stops it only when you ask or
+when you **Quit Deckhand and Stop All Sessions…**. Services run in the session holder, so they need
+**Keep sessions running** (Settings › Sessions & files): while it is off, Start says "Services need
+Keep sessions running (Settings › Sessions & files)". At most 32 services.
+
+**The Services page.** Click **Services** in the Bridge, under **Mods** (on a phone, under
+**Bridge**; palette: **Services**; `set_left_tab` `services`). Each service is a card: its name,
+its status in words and colour, its health, its ports, since when it runs, how many times it
+restarted, its last exit and, in a line of its own, why it is where it is ("keeps exiting: code
+1", "Port 8787 is in use by node, pid 4120"). Failed services come first, then away, unhealthy,
+waiting, running and stopped ones; a card doesn't move while you work on the page. A card offers
+**Start** (a stopped, failed or backing-off service), **Stop** (one that runs or is due to),
+**Restart** (one that runs), **Open ↗** (a running service with an `open` page: it opens in a
+browser tab of the session on screen, at your Mac), **Logs**, and **…** with **Edit…** and
+**Delete…**. A service whose program listens on every address, not only on this Mac, says
+**Reachable from your network (listens on all addresses)** in amber. While **Keep sessions
+running** is off, a bar says so with **Turn on…** (Settings › Sessions & files), and Start and
+Restart are off.
+
+**New service…** (on the page, or in its empty state) opens a `service.toml` like the one under
+**Making one**, with everything but `name` commented out; **Save** (`service_save`) approves exactly that text and, for
+`start = "deckhand"`, starts it. If the text is wrong (a key Deckhand doesn't know, a program it
+can't find, a port another service declares), the error shows under the text and nothing is saved.
+**Edit…** opens a service's approved text the same way. In a paired browser, **New service…**,
+**Edit…**, **Review…**, **Delete…** and **Logs** say **at your Mac**, and **Open ↗** opens there only.
+
+**Logs** opens the service's log beside the cards (in their place on a narrow window or a phone):
+the end of its log in a monospace face, the newest line at the bottom, read again every second
+while it is open (`service_logs`). **Copy** puts the last 256 KiB on the clipboard. **Logs** again,
+or ×, closes it. Logs are available on your Mac only: a paired browser or a phone shows a service's
+status and controls but no log text (its drawer, if open, says "Logs are available on your Mac.").
+
+**Making one.** A service is a `service.toml`, saved at your Mac (`service_save`; the save is your
+approval). Deckhand keeps it in `<data dir>/services/<name>/service.toml` with its logs beside it:
+
+```toml
+name = "Docs site"               # required: one line, at most 80 bytes
+description = "mkdocs on 8000"   # optional
+argv = ["mkdocs", "serve", "-a", "127.0.0.1:8000"]  # the program and its arguments, or:
+# cmd = "npm run dev"            # a command line, run by your login shell
+cwd = "~/src/docs"               # optional: absolute, ~/…, or under your home folder (default ~)
+ports = [8000]                   # the ports it listens on (1024-65535, at most 8)
+health = "tcp:8000"              # optional: it is healthy while something answers on that port
+open = "http://127.0.0.1:8000/"  # optional: what Open shows (a port in ports)
+restart = "on-failure"           # on-failure (the default), always or never
+start = "deckhand"               # deckhand (when Deckhand's core starts; the default) or manual
+pass_env = ["OPENAI_API_KEY"]    # optional: names passed from your login environment
+```
+
+Give `argv` or `cmd`, not both. A program name in `argv` is looked up on the `PATH` Deckhand gives
+jobs, and the path it found is part of what you approved: if `mkdocs` later resolves elsewhere,
+save the service again. Its environment is `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `SHELL`,
+that `PATH` and the `pass_env` names. Keys from later versions (`env`, `pin`, `start_timeout_s` and others) say they
+are not available in this version; `start = "login"` is not available yet. A second service may not
+declare a port another one declares.
+
+**If the file changes.** Deckhand runs the bytes you approved. If `service.toml` is edited outside
+Deckhand, the service says **changed: review**: the approved version keeps running, Start and
+Restart are refused, and **Review…** on its card opens the new text; saving it at your Mac approves
+it (a running service is then stopped and started on it).
+
+**Statuses.** **Stopped**; **Waiting** (a start is due but the session holder is not attached yet,
+or Deckhand is still reading your login environment); **Starting** (until its health check answers,
+or for 3 seconds without one; it gives up after 60 seconds); **Running**; **Unhealthy** (its health
+check failed 3 times in a row, 30 seconds apart: it is restarted unless `restart = "never"`);
+**Stopping**; **Backoff** (it exited and waits before the next start: 1 second, doubling up to 5
+minutes); **Away** (its session holder isn't answering: it may still run there, so it is not started
+again); **Failed** (5 failed starts within 10 minutes, a crash loop: a notification says so; or its
+program exited at once leaving its port to another process, as a program that puts itself in the
+background does: run it in the foreground instead). A declared port another program holds stops a
+start: the service says which program and pid, and nothing is signalled.
+
+**Start, Stop, Restart.** **Stop** (`service_stop`) sends SIGTERM to the service's whole process
+group and SIGKILL 10 seconds later, and keeps it stopped: no restart rule or core start brings it
+back until someone presses **Start** (`service_start`). A Stop wins over a restart under way.
+**Restart** (`service_restart`) stops it and starts it again at once (not counted as a failure).
+When a service's program exits, whatever it left in its process group is killed before the next
+start. Deckhand knows its processes by the program itself (its process id and start time: its whole
+process group with it) and by a lock file every process it started inherits (`run.lock` in its
+folder), so a copy that put itself in the background but kept that file is stopped too. It
+never signals anything else, and a service never starts while a process holding that lock runs.
+A process that closed every file it inherited and outlives the program is not found: if it keeps
+a declared port, the next start says so ("Port 8787 is in use by node, pid 4120"). **Delete…**
+(`service_delete`, at your Mac; the page asks first) stops it and removes its spec, its logs and
+its record. When something that holds the run lock can't be stopped by Deckhand (a `sudo` child,
+another user's process), the card says so ("its run lock can't be freed: held by sleep (pid
+4120)"), and Delete refuses and keeps everything until that process ends.
+
+**Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with
+Deckhand's own lines: "— started pid N, spec 3f2a…" and "— exited code 1 after 4 m". The log turns
+over at 10 MiB, keeping two older ones (`current.log.1`, `.2`). **Logs** shows the end of it and
+follows it (`service_logs`). Only you at the Mac read it there: a browser, a phone, a script,
+Atlas or another machine is told "Logs are available on your Mac" (a log can hold anything the
+program prints, secrets too). The program's output is not a terminal: as under launchd, it is a
+file.
+
+**Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`) and
+Start, Stop and Restart them. Reading a log (`service_logs`), saving and deleting a service are
+yours at the Mac. Another machine's Deckhand and job runs can do none of it; agents in tabs and mods can't
+yet.
 
 ## Projects, sessions and chats
 

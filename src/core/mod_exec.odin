@@ -51,7 +51,6 @@ MOD_EXEC_SHOWN_MAX :: 512 // the logged command line (redacted), bytes
 mod_exec_kill_grace := 2 * time.Second
 
 // What a mod's exec gets besides PATH and its own env (each from the children's base environment).
-@(private = "file")
 MOD_EXEC_BASE_ENV :: [?]string{"HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL"}
 
 Mod_Exec :: struct {
@@ -532,7 +531,6 @@ mod_exec_env_name_ok :: proc(k: string) -> bool {
 }
 
 // name in PATH's folders (the exec's own PATH, not ours): the first executable file, or "".
-@(private = "file")
 mod_exec_which :: proc(name, path: string) -> string {
 	for d in strings.split(path, ":", context.temp_allocator) {
 		if d == "" do continue
@@ -543,7 +541,6 @@ mod_exec_which :: proc(name, path: string) -> string {
 }
 
 // argv (or [cmd]) as the command log shows it: secret-redacted, one line, capped. Temp.
-@(private = "file")
 mod_exec_shown :: proc(parts: []string) -> string {
 	// joined first, so a flag and its value in two arguments (--password x) are redacted too
 	s := redact_secrets(mod_exec_one_line(strings.join(parts, " ", context.temp_allocator)))

@@ -109,6 +109,7 @@ STATE_SECTIONS := [?]State_Section {
 	{"mods", {"mod_actions", "mod_prompt", "mod_panels", "mod_bars", "mod_styles"}}, // registered mod actions, active UI prompt, and UI-only mod surfaces (mod_host.odin, mod_surfaces.odin)
 	{"docs", {"docs", "docs_recoverable"}}, // the core's documents and recovery copies, no content (doc_service.odin, doc_journal.odin)
 	{"dry_docks", {"dry_docks", "dock_recipes"}}, // Dry Docks and their recipes (dry_dock.odin)
+	{"services", {"services"}}, // this Mac's services, every field (services_run.odin); never to a hub (state_sections)
 }
 
 // Sections named in §5.8 that are not State (nothing sends them yet).
@@ -187,6 +188,13 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 			for &d in s.docs do if !workspace_local_path(s, roots, d.path) do append(&local.docs, d)
 			local.docs_recoverable = make([dynamic]Doc_Recoverable, context.temp_allocator)
 			for &d in s.docs_recoverable do if !workspace_local_path(s, roots, d.path) do append(&local.docs_recoverable, d)
+			s = &local
+		}
+		// another machine's core never sees this Mac's services (docs/plans/mods-and-services.md
+		// §4.11): its section goes empty; a paired browser gets it whole
+		if window_link_hub() && len(s.services) > 0 {
+			if s != &local do local = s^
+			local.services = {}
 			s = &local
 		}
 		// Only the native window needs the note preview in its replica. The

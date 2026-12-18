@@ -1259,6 +1259,12 @@ job_pi_path :: proc() -> string {
 	return pi_managed_path()
 }
 
+// The login shell's environment is known, or the wait for it is over (services' first start
+// waits for it as the jobs' due check does).
+jobs_login_env_ready :: proc() -> bool {
+	return sched.env_known || (sched.env_asked && jobs_now() >= sched.env_until)
+}
+
 @(private = "package")
 jobs_env_path :: proc() -> string {
 	if p := state.settings.jobs_path; p != "" do return p
@@ -2512,6 +2518,22 @@ jobs_run_pid :: proc(id: string) -> (pid: int, reaped: bool) {
 }
 
 jobs_last_check :: proc() -> i64 {return sched.last_check}
+
+// Tests (authority_matrix_test, which test-hook app builds compile too): a job whose run is live
+// as far as a caller's job_run goes (job_run_by_ref), and its removal.
+when TEST_HOOKS {
+	jobs_test_push_run :: proc(ref: u64) {
+		j := new(Job)
+		j.run = new(Job_Run)
+		j.run.ref = ref
+		append(&sched.jobs, j)
+	}
+	jobs_test_pop_run :: proc() {
+		j := pop(&sched.jobs)
+		free(j.run)
+		free(j)
+	}
+}
 
 when ODIN_TEST {
 	// Tests: a core that died mid-run, as far as the run lock goes: Deckhand's own lock fd closes.

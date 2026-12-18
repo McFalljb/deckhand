@@ -1349,8 +1349,8 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 		return
 	}
 	if r.error == "needs_confirmation" do return
-	ui_sup.web_result_seq += 1
 	b := strings.builder_make(context.temp_allocator)
+	ui_sup.web_result_seq += 1
 	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, ui_sup.web_result_seq, name, r.ok)
 	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
 	if name == "job_create" && save_serial != 0 do fmt.sbprintf(&b, `,"save_serial":%d`, save_serial)

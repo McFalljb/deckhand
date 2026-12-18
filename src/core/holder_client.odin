@@ -76,6 +76,7 @@ Held :: struct {
 	claimed:     bool, // a restored tab adopted it
 	kept:        bool, // listed, no tab took it, not safe to hang up: runs on unseen, its output dropped
 	degraded:    bool, // not the holder's child: a keeper serves it after a failed upgrade (§7.3 step 6)
+	service:     bool, // a service's (services_run.odin): it writes to its log file, so its output is dropped
 }
 
 // What holder_upgrade did. Neither ok nor adopted: the holder refused or could not start the
@@ -160,6 +161,13 @@ when TEST_HOOKS {
 	holder_peer_ids: []string = trust.CORE_IDS
 } else {
 	holder_peer_ids :: trust.CORE_IDS
+}
+// The session holder's executable name (holder_stop_ours). The unit tests' fake holder is the test
+// binary itself and sets its name; a constant in release builds.
+when TEST_HOOKS {
+	holder_bin_name: string = HOLDER_BIN
+} else {
+	holder_bin_name :: HOLDER_BIN
 }
 
 // "" if the code of the process a holder socket's token names (read at connect, before any byte)
@@ -717,7 +725,7 @@ holder_frame :: proc(f: hw.Frame) {
 	case .Output:
 		start, bytes, e := hw.decode_output(f)
 		if h == nil || e != .None || h.eof do return
-		if h.kept {
+		if h.kept || h.service {
 			h.next = max(h.next, start + u64(len(bytes))) // nobody shows it: the holder keeps its tail
 			return
 		}
@@ -866,11 +874,17 @@ holder_keeps_sessions :: proc() -> bool {
 	return hc.on && state.settings.keep_sessions
 }
 
-// The holder this run attached to still runs (it may be lost: not answering, not gone). Not after
-// a GOODBYE: a shutdown hangs everything up.
+// The holder this run attached to still runs (it may be lost: not answering, not gone): its pid
+// runs, and, when its start time was read at attach, that process (holder_stop_ours: a session
+// holder that started then). A pid reused since is not it. Not after a GOODBYE: a shutdown hangs
+// everything up. The one rule for Recover automatically (holder_proven_dead is its negation),
+// Restart session holder, the lost bar, services (services_facts) and the tabs.
 holder_alive :: proc() -> bool {
 	if hc.pid <= 0 || hc.handed do return false
-	return pid_running(hc.pid)
+	if !pid_running(hc.pid) do return false
+	if hc.pid_start == 0 do return true
+	now, ok := lock_proc_ident(hc.pid)
+	return holder_stop_ours(hc.pid_start, now, ok)
 }
 
 // pid runs: it exists (kill 0) and, on Linux, is not a zombie (a child of ours nobody reaped yet,
@@ -961,7 +975,7 @@ holder_pull :: proc(id: u32, r: ^Reader) {
 holder_output_waiting :: proc() -> bool {
 	sync.lock(&hc.mu)
 	defer sync.unlock(&hc.mu)
-	for _, h in hc.held do if len(h.buf) > 0 && !h.kept do return true
+	for _, h in hc.held do if len(h.buf) > 0 && !h.kept && !h.service do return true
 	return false
 }
 
@@ -1159,6 +1173,38 @@ holder_term_lost :: proc(id: u32) -> bool {
 	defer sync.unlock(&hc.mu)
 	h := hc.held[id]
 	return h == nil || h.lost
+}
+
+// ---- services (services_run.odin): a terminal per service, its program writing to a log file ----
+
+// A terminal the core just spawned for a service: its output is dropped from now on.
+holder_service_mark :: proc(id: u32) {
+	sync.lock(&hc.mu)
+	defer sync.unlock(&hc.mu)
+	if h := hc.held[id]; h != nil {
+		h.service, h.kept, h.tail_len = true, false, 0
+		clear(&h.buf)
+	}
+}
+
+// At a core start (holder_adopt_all, before the tab rules): the terminal a service recorded, when
+// this holder's WELCOME listed it running with that pid. Claimed then: no tab adopts it and
+// held_release_unclaimed never sees it. False: not listed, ended, or another pid.
+holder_service_claim :: proc(id: u32, pid: i32) -> bool {
+	sync.lock(&hc.mu)
+	defer sync.unlock(&hc.mu)
+	h := hc.held[id]
+	if h == nil || !h.welcomed || h.claimed || h.lost || h.eof || h.pid != pid do return false
+	h.claimed, h.service, h.kept, h.tail_len = true, true, false, 0
+	clear(&h.buf)
+	return true
+}
+
+// Drops what a service's terminal printed (a rejoin's TAIL lands in buf too).
+holder_service_drain :: proc(id: u32) {
+	sync.lock(&hc.mu)
+	defer sync.unlock(&hc.mu)
+	if h := hc.held[id]; h != nil && len(h.buf) > 0 do clear(&h.buf)
 }
 
 // A released terminal's process is still there (a restart of pi waits for it, as for

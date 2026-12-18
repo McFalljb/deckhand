@@ -422,6 +422,79 @@ page_listener_owned :: proc(pid: posix.pid_t, port: int) -> bool {
 	}
 }
 
+// Services (services_run.odin, §4.4 of docs/plans/mods-and-services.md), beside
+// page_listener_owned, which stays as it is for Open web page…: whether any process of group pgid
+// listens on TCP port, on 127.0.0.1, ::1, 0.0.0.0 or :: (or another local address), and whether
+// one of those listeners binds every address (wildcard: reachable from the network). Darwin: the
+// group's pids (proc_listpgrppids), each one's fds (PROC_PIDLISTFDS sized by a first call, no
+// cap) and their socket info, IPv4 and IPv6. Elsewhere: Unknown (Linux comes later).
+Listener_Owner :: enum u8 {Unknown, None, Ours}
+
+listener_owned_by_group :: proc(pgid: i32, port: int) -> (owner: Listener_Owner, wildcard: bool) {
+	when ODIN_OS == .Darwin {
+		owner = .None
+		for pid in svc_group_pids(pgid) {
+			if l, w := pid_listens(pid, port); l {
+				owner = .Ours
+				wildcard ||= w
+			}
+		}
+		return
+	} else {
+		return .Unknown, false
+	}
+}
+
+// A listening TCP socket's local address, from its socket info: loopback, wildcard or another.
+Listen_Addr :: enum u8 {Other, Loopback, Wildcard}
+
+listen_addr_class :: proc(v6: bool, addr4: u32be, addr6: [16]u8) -> Listen_Addr {
+	if !v6 {
+		if addr4 == 0 do return .Wildcard
+		if addr4 >> 24 == 127 do return .Loopback
+		return .Other
+	}
+	zero := addr6 == {}
+	if zero do return .Wildcard
+	lo: [16]u8
+	lo[15] = 1
+	if addr6 == lo do return .Loopback
+	// ::ffff:127.x.x.x and ::ffff:0.0.0.0 (an IPv4-mapped bind)
+	a := addr6
+	mapped := a[10] == 0xff && a[11] == 0xff
+	for b in a[:10] do if b != 0 do mapped = false
+	if mapped && addr6[12] == 127 do return .Loopback
+	if mapped && addr6[12] == 0 && addr6[13] == 0 && addr6[14] == 0 && addr6[15] == 0 do return .Wildcard
+	return .Other
+}
+
+// pid holds a TCP socket listening on port (IPv4 or IPv6, any local address); wildcard when one
+// binds every address. Darwin only.
+pid_listens :: proc(pid: i32, port: int) -> (listens, wildcard: bool) {
+	when ODIN_OS == .Darwin {
+		need := proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+		if need <= 0 do return
+		fds := make([]Proc_Fdinfo, int(need) / size_of(Proc_Fdinfo) + 16, context.temp_allocator)
+		n := proc_pidinfo(pid, PROC_PIDLISTFDS, 0, raw_data(fds), i32(len(fds) * size_of(Proc_Fdinfo)))
+		if n <= 0 do return
+		for fd in fds[:min(int(n) / size_of(Proc_Fdinfo), len(fds))] {
+			if fd.fdtype != PROX_FDTYPE_SOCKET do continue
+			info: [SOCKET_FDINFO_SIZE]u8
+			if proc_pidfdinfo(pid, fd.fd, PROC_PIDFDSOCKETINFO, &info[0], size_of(info)) != size_of(info) do continue
+			if (^i32)(&info[SOI_KIND])^ != SOCKINFO_TCP || (^i32)(&info[TCPSI_STATE])^ != TSI_S_LISTEN do continue
+			lport := (^i32)(&info[INSI_LPORT])^ // network order, in an int
+			if int(transmute(u16be)u16(lport)) != port do continue
+			vflag := info[INSI_VFLAG]
+			a6: [16]u8
+			copy(a6[:], info[INSI_LADDR6:INSI_LADDR6 + 16])
+			class := listen_addr_class(vflag & INI_IPV4 == 0, (^u32be)(&info[INSI_LADDR4])^, a6)
+			listens = true
+			wildcard ||= class == .Wildcard
+		}
+	}
+	return
+}
+
 when ODIN_OS == .Darwin {
 	// <sys/proc_info.h> (offsets in struct socket_fdinfo, macOS SDK; machine_page_owner tests them
 	// against the kernel)
@@ -436,6 +509,7 @@ when ODIN_OS == .Darwin {
 	INSI_LPORT :: 268
 	INSI_VFLAG :: 288
 	INSI_LADDR4 :: 324
+	INSI_LADDR6 :: 312 // insi_laddr: an in6_addr, or 12 bytes then the in_addr (INSI_LADDR4)
 	TCPSI_STATE :: 344
 	Proc_Fdinfo :: struct {
 		fd:     i32,

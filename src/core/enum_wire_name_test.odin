@@ -59,7 +59,7 @@ enum_wire_names_pinned :: proc(t: ^testing.T) {
 	enum_wire_pin(t, [Browser_Edit_Op]string, "undo redo cut copy paste select_all") // BROWSER_EDIT_OP_NAMES
 	enum_wire_pin(t, [Browser_Download_Op]string, "open reveal cancel dismiss allow block") // BROWSER_DOWNLOAD_OP_NAMES
 	enum_wire_pin(t, [Act_Button]string, "left right middle") // ACT_BUTTON_NAMES
-	enum_wire_pin(t, [Left_Tab]string, "sessions files settings jobs tools docks inventory all_jobs project_settings mods") // LEFT_TAB_NAMES
+	enum_wire_pin(t, [Left_Tab]string, "sessions files settings jobs tools docks inventory all_jobs project_settings mods services") // LEFT_TAB_NAMES
 	enum_wire_pin(t, [Prog_State]string, "none idle working done blocked error") // PROG_STATE_NAMES
 	enum_wire_pin(t, [Status_Source]string, "none bridge osc7501") // STATUS_SOURCE_NAMES
 	enum_wire_pin(t, [Status_Mark]string, "none idle exited working progress waiting permission question auth done error") // STATUS_MARK_NAMES

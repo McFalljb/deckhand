@@ -171,6 +171,7 @@ serve_main :: proc(args: []string) -> int {
 	}
 	core.machines_reachable_grant_take() // Linux: an install over ssh let other machines connect (machine_install.odin)
 	core.machines_load() // other machines over SSH (machines.odin): links start at the loop's first turn
+	if files do core.services_load() // services.json: the claim runs in holder_adopt_all, before the tabs' (services_run.odin)
 	core.holder_adopt_all()
 	core.core_collect_after_adopt(data) // the installed versions no tab uses any more (core_versions.odin)
 	if files {
@@ -364,6 +365,9 @@ serve_stop :: proc(run: string) {
 	core.log_fln("deckhand-core serve: stopping (%s)", why)
 	core.core_loop_stop()
 	if core.core_handover_due() do core.jobs_shutdown(.Update) // runs that did not end in time (core_handover.odin)
+	// services first, with the core's own stop path: the holder's pid-only SIGHUP and 1 s wait never
+	// decide a service's fate (Stop All; any quit while Keep sessions running is off)
+	core.services_at_quit()
 	if core.app_stop_sessions do core.holder_shutdown()
 	else do core.holder_handover()
 	core.persist_quit()

@@ -5738,3 +5738,215 @@ settings_editor_document :: proc(t: ^testing.T) {
 	proof_frame(t, &b, "library")
 	testing.expect(t, e.modal_node == 0 && len(b.tree_state.embedded) == 0)
 }
+
+// The Services page laid out in the window at four widths, with and without the log drawer and
+// with the Keep sessions running bar (docs/plans/mods-and-services.md §4.9): nothing on the page
+// runs past the window's right edge; each card's buttons sit inside the card, none over another;
+// the drawer and its log stay inside the window; a card's Logs takes the click.
+@(test)
+services_page_layout :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("services-page")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Services
+	s.settings.keep_sessions = false
+	s.services = make([dynamic]core.Service_Row, context.temp_allocator)
+	ports :: proc(p: ..int) -> [dynamic]int {
+		out := make([dynamic]int, context.temp_allocator)
+		append(&out, ..p)
+		return out
+	}
+	append(&s.services, core.Service_Row{id = "u/docs", name = "Documentation site with a rather long name that has to be cut", owner = "user", status = .Running, health = "ok",
+		ports = ports(8000, 8001, 8002), open = "http://127.0.0.1:8000/", pid = 4242, started_at = 1_797_000_000, restarts = 12, last_exit = {known = true, signal = 9}, wildcard = true})
+	append(&s.services, core.Service_Row{id = "u/api", name = "API", owner = "user", status = .Failed, health = "none", ports = ports(8787),
+		note = "keeps exiting: code 1 — Port 8787 is in use by node, pid 4120, and five starts in ten minutes failed", changed = true, description = "The team's API for the dashboard, served on this Mac only."})
+	append(&s.services, core.Service_Row{id = "u/old", name = "Old", owner = "user", status = .Stopped, health = "none", stopped_by_user = true, start = .Manual})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	drawn := 0 // sometimes: each width drew the page, and the drawer
+	for size in ([][2]f32{{1800, 1000}, {PROOF_W, PROOF_H}, {1024, 700}, {f32(WINDOW_MIN_W), 600}}) do for detail in ([]string{"", "u/api"}) {
+		s.page_detail = {page = detail != "" ? "services" : "", id = detail}
+		s.version += 1
+		if uilua.host_set_width(&b.host, int(size.x), int(size.y)) do uilua.host_update(&b.host)
+		ui_bridge_sync_views(&b, &s)
+		for _ in 0 ..< 2 do proof_frame(t, &b, "services page", width = size.x, height = size.y)
+		tree := ui_bridge_tree(&b)
+		what := fmt.tprintf("%v detail %q", size, detail)
+		page := proof_find(tree, "deckhand.services")
+		if !testing.expectf(t, page != 0, "%s: the page", what) do continue
+		box, _ := proof_box(&b, tree.nodes[page].id)
+		testing.expectf(t, box.x + box.z <= size.x + 0.5, "%s: the page %v inside the window", what, box)
+		for i in 1 ..< len(tree.nodes) {
+			inside := false
+			for p := tree.nodes[i].parent; p != 0 && !inside; p = tree.nodes[p].parent do if p == page do inside = true
+			if !inside do continue
+			r, shown := proof_box(&b, tree.nodes[i].id)
+			if !shown || r.z <= 0 || r.w <= 0 do continue
+			testing.expectf(t, r.x >= box.x - 0.5 && r.x + r.z <= box.x + box.z + 0.5, "%s: %q %v past the page %v", what, uiir.str_get(tree, tree.nodes[i].key), r, box)
+		}
+		for id in ([]string{"docs", "api", "old"}) {
+			card := proof_find(tree, fmt.tprintf("service:u:%s", id), page)
+			if card == 0 && detail != "" && size.x <= 1024 do continue // narrow: the log in the cards' place
+			if !testing.expectf(t, card != 0, "%s: card %s", what, id) do continue
+			c, _ := proof_box(&b, tree.nodes[card].id)
+			boxes := make([dynamic][4]f32, context.temp_allocator)
+			for key in ([]string{"open", "logs", "start", "restart", "stop", "review", "more"}) {
+				r, shown := proof_box(&b, proof_id(tree, key, card))
+				if !shown do continue
+				testing.expectf(t, r.x >= c.x - 0.5 && r.x + r.z <= c.x + c.z + 0.5 && r.y >= c.y - 0.5 && r.y + r.w <= c.y + c.w + 0.5, "%s: %s's %s %v outside its card %v", what, id, key, r, c)
+				for o in boxes do testing.expectf(t, r.x >= o.x + o.z - 0.5 || o.x >= r.x + r.z - 0.5 || r.y >= o.y + o.w - 0.5 || o.y >= r.y + r.w - 0.5, "%s: %s's %s %v over another button %v", what, id, key, r, o)
+				append(&boxes, r)
+			}
+		}
+		if detail != "" {
+			log, shown := proof_box(&b, proof_id(tree, "service_log", page))
+			testing.expectf(t, shown && log.x >= 0 && log.x + log.z <= size.x + 0.5 && log.y + log.w <= size.y + 0.5, "%s: the drawer %v inside the window", what, log)
+			if shown do drawn += 1
+		} else {
+			testing.expectf(t, proof_find(tree, "keep", page) != 0, "%s: the Keep sessions running bar", what)
+			before := proof_ran("set_page_detail")
+			testing.expectf(t, proof_click(&b, proof_id(tree, "logs", proof_find(tree, "service:u:api", page))) && proof_ran("set_page_detail") == before + 1, "%s: Logs takes the click", what)
+			drawn += 1
+		}
+	}
+	testing.expect_value(t, drawn, 8)
+}
+
+@(private = "file")
+proof_log_reads: int // services_log_poll_keeps_results: the drawer's service_logs reads answered
+
+// The log drawer's reads (once a second while it shows) never replace last_result, the answer a
+// component is waiting for: with the drawer open, a refused save's error stays in the editor (and
+// in window.last_result) however many reads land, before or after the next frame, while each read
+// still reaches the drawer.
+@(test)
+services_log_poll_keeps_results :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	old, live := core.state, ui_bridge_live
+	defer core.state, ui_bridge_live = old, live
+	core.state = proof_state()
+	s := &core.state
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Services
+	s.page_detail = {page = "services", id = "u/api"}
+	s.services = make([dynamic]core.Service_Row, context.temp_allocator)
+	append(&s.services, core.Service_Row{id = "u/api", name = "API", owner = "user", status = .Running, health = "none"})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, s, "") do return
+	ui_bridge_live = &b
+	proof_log_reads = 0
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {
+		#partial switch c in cmd {
+		case core.Service_Save: return core.fail("mkdocs was not found")
+		case core.Service_Logs:
+			proof_log_reads += 1 // the log grows by a line each read: each read is published
+			n := proof_log_reads * 7
+			return {ok = true, data = fmt.tprintf(`{{"id":"u/api","text":"read %d\n","from":%d,"next":%d,"size":%d,"reset":false,"log":"A"}}`, proof_log_reads, n - 7, n, n)}
+		}
+		return {ok = true}
+	}
+	frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> ^uiir.Tree {
+		s.version += 1
+		ui_bridge_sync_views(b, s)
+		proof_frame(t, b, "services log poll")
+		proof_frame(t, b, "services log poll")
+		return ui_bridge_tree(b)
+	}
+	poll :: proc(b: ^UI_Host_Bridge) -> bool {
+		b.tail.at = {} // the next second has come
+		return ui_bridge_tail_tick(b)
+	}
+	tree := frame(t, &b, s)
+	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "page_header"))), "New service…")
+	tree = frame(t, &b, s)
+	testing.expect(t, proof_click(&b, proof_id(tree, "save", proof_find(tree, "service_editor"))), "Save")
+	// reads land before the frame that would show the save's answer, and after it
+	for _ in 0 ..< 3 do testing.expect(t, poll(&b), "a read")
+	for round in 0 ..< 3 {
+		tree = frame(t, &b, s)
+		editor := proof_find(tree, "service_editor")
+		err := proof_find(tree, "error", editor)
+		testing.expectf(t, editor != 0 && err != 0 && uiir.str_get(tree, tree.nodes[err].text) == "mkdocs was not found", "round %d: the save's error stays in the editor", round)
+		win := b.host.views["window"].json
+		testing.expectf(t, strings.contains(win, `"command":"service_save"`) && strings.contains(win, "mkdocs was not found"), "round %d: last_result is still the save's: %s", round, win)
+		log := proof_find(tree, "text", proof_find(tree, "service_log"))
+		testing.expectf(t, log != 0 && strings.contains(uiir.str_get(tree, tree.nodes[log].text), fmt.tprintf("read %d\n", proof_log_reads)), "round %d: the newest read is in the drawer", round)
+		testing.expect(t, poll(&b), "a read")
+	}
+	testing.expect_value(t, proof_log_reads, 6) // sometimes: every read ran
+}
+
+// services_log_rotation_resets' log file, as service_logs reads it (docs/PROTOCOL.md): its text and
+// which log it is; each read's since and log ("since:log")
+@(private = "file")
+proof_svc_log: struct {text, turn: string, asks: [dynamic]string}
+
+// The drawer reads the log's end each second (service_logs{id}: no since, no log) and shows the
+// last read as it is: a log that turned over shows the new log, never one spliced onto the old; a
+// read with nothing new (the same next and log) is not published; and a UI reload (a theme change)
+// with the drawer open still shows the log (the view outlives the component's state).
+@(test)
+services_log_rotation_resets :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	old, live := core.state, ui_bridge_live
+	defer core.state, ui_bridge_live = old, live
+	core.state = proof_state()
+	s := &core.state
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Services
+	s.page_detail = {page = "services", id = "u/api"}
+	s.services = make([dynamic]core.Service_Row, context.temp_allocator)
+	append(&s.services, core.Service_Row{id = "u/api", name = "API", owner = "user", status = .Running, health = "none"})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, s, "") do return
+	ui_bridge_live = &b
+	proof_svc_log = {text = "one\n", turn = "A", asks = make([dynamic]string, context.temp_allocator)}
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {
+		c, is := cmd.(core.Service_Logs)
+		if !is do return {ok = true}
+		l := &proof_svc_log
+		append(&l.asks, fmt.tprintf("%d:%s", c.since, c.log))
+		out := strings.builder_make(context.temp_allocator)
+		strings.write_string(&out, `{"id":"u/api","text":`)
+		core.json_quote(&out, l.text)
+		fmt.sbprintf(&out, `,"from":0,"next":%d,"size":%d,"reset":false,"log":"%s"}}`, len(l.text), len(l.text), l.turn)
+		return {ok = true, data = strings.to_string(out)}
+	}
+	frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> string {
+		s.version += 1
+		ui_bridge_sync_views(b, s)
+		proof_frame(t, b, "services log rotation")
+		proof_frame(t, b, "services log rotation")
+		tree := ui_bridge_tree(b)
+		i := proof_find(tree, "text", proof_find(tree, "service_log"))
+		return i == 0 ? "" : uiir.str_get(tree, tree.nodes[i].text)
+	}
+	read :: proc(b: ^UI_Host_Bridge) -> bool {
+		b.tail.at = {} // the next second has come
+		return ui_bridge_tail_tick(b)
+	}
+	testing.expect(t, read(&b), "the first read is published")
+	testing.expect_value(t, frame(t, &b, s), "one\n")
+	testing.expect(t, !read(&b), "nothing new: not published")
+	proof_svc_log.text = "one\ntwo\n"
+	testing.expect(t, read(&b), "a newer end")
+	testing.expect_value(t, frame(t, &b, s), "one\ntwo\n")
+	// a theme change: the UI package reloads, the drawer still shows the log
+	reloads := b.counters.reloads
+	s.settings.appearance = s.settings.appearance == .Light ? .Dark : .Light
+	testing.expect(t, ui_bridge_reload(&b), "the UI reloads")
+	testing.expect(t, b.counters.reloads > reloads)
+	testing.expect_value(t, frame(t, &b, s), "one\ntwo\n")
+	testing.expect(t, !read(&b), "and is not read again into it")
+	testing.expect_value(t, frame(t, &b, s), "one\ntwo\n")
+	proof_svc_log.text, proof_svc_log.turn = "rotated\nZZZ\n", "B" // turned over: the same length, another log
+	testing.expect(t, read(&b), "the rotated log")
+	testing.expect_value(t, frame(t, &b, s), "rotated\nZZZ\n")
+	for a in proof_svc_log.asks do testing.expectf(t, a == "0:", "each read asks for the end, no position: %v", proof_svc_log.asks[:])
+	testing.expect_value(t, len(proof_svc_log.asks), 5)
+}

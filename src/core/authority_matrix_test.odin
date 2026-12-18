@@ -6,7 +6,7 @@ package core
 // ids the fixtures' (tab 101 in session 5 of project 1); a variant row sets the fields the gate
 // reads too (another mod's namespace, a memory query's scope). A cell:
 //   Y  the gate let it through (the probe's answer)
-//   .  the gate refused it: "not allowed for this caller"
+//   .  the gate refused it: "not allowed for this caller" (service_logs: SERVICE_LOGS_MAC_ONLY)
 // Anything else answered is the test's failure: the probe or the gate moved. The mod column is
 // the one Mod_Cap that lets a mod holding only it send the command (. none). A memory or atlas
 // query's row names its project (project 1 is tab 101's: `.` for panel2 is "another project's");
@@ -71,6 +71,11 @@ AM_SCOPE_COLS := [?]Am_Col {
 	{name = "mod101", caller = {kind = .Mod, mod_id = "sample", mod_caps = MOD_CAPS_ALL, tab_id = 101}}, // deckhand do in a tab
 	{name = "script", caller = {kind = .Script}},
 }
+
+// The services section's extra column: a job run's connection, a control caller whose job run
+// is live (docs/plans/mods-and-services.md §4.6).
+@(private = "file")
+AM_JOB_REF :: 7_301
 
 // The scope rows: each query by project (0: the default), every project and another account.
 @(private = "file")
@@ -139,7 +144,7 @@ am_cell :: proc(t: ^testing.T, row: string, cmd: Command, caller: Caller, link_h
 	window_link_swap_for_test(old)
 	testing.expectf(t, state.version == v, "%s as %v: State changed", row, caller.kind)
 	if r.ok && r.data == AUTHORITY_PROBED do return "Y"
-	if !r.ok && r.error == "not allowed for this caller" do return "."
+	if !r.ok && (r.error == "not allowed for this caller" || (r.error == SERVICE_LOGS_MAC_ONLY && command_type(cmd) == "service_logs")) do return "."
 	testing.expectf(t, false, "%s as %v: not the gate's answer: ok=%v error=%q", row, caller.kind, r.ok, r.error)
 	return "?"
 }
@@ -216,6 +221,24 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	// a mod, whatever its caps: nothing above its ceiling, nothing denied to mods (mod_caller.odin)
 	if who != .Query && who != .Anyone && who != .Own_Session do refused(t, row, cells, "above a mod's ceiling", "modall", "mod")
 	for d in MOD_DENIED_COMMANDS do if d == command_type(cmd) do refused(t, row, cells, "denied to mods", "modall", "mod")
+	// services (§4.6, P3): this Mac's, never another machine's; no tab agent, app or mod in P3;
+	// saving or deleting a spec, and reading a log (logs are Mac-only, the user's decision of
+	// 2026-12-18), are the user's at this Mac (the services section adds job runs)
+	if strings.has_prefix(row, "service_") {
+		refused(t, row, cells, "this Mac's services", "hub", "ctlhub", "lhub", "panel", "panel2", "claude", "claude2", "atlas", "app", "host", "modall", "mod", "none")
+		here := row == "service_save" || row == "service_delete" || row == "service_logs"
+		if here {
+			testing.expectf(t, who == .User_Here, "%s: the user's at this Mac (who %v)", row, who)
+			refused(t, row, cells, "the user's at this Mac", "web", "ctl", "script")
+			for col in ([]string{"ctllh", "scrlh"}) do if v, ok := cells[col]; ok do testing.expectf(t, v == ".", "%s: %s let through (the user's at this Mac)", row, col)
+			if v, ok := cells["ui"]; ok do testing.expectf(t, v == "Y", "%s: the user at this Mac refused", row)
+		} else do testing.expectf(t, who == .Anyone, "%s: .Anyone plus refusals (who %v)", row, who)
+		if job, ok := cells["job"]; ok do testing.expectf(t, job == ".", "%s: a job run let through", row)
+		// a local script or Atlas is this Mac's while a hub is attached (Script: all)
+		if !here do for col in ([]string{"ctllh", "scrlh"}) {
+			if v, ok := cells[col]; ok do testing.expectf(t, v == "Y", "%s: %s refused while a hub is attached", row, col)
+		}
+	}
 }
 
 // What bounds what other machines and agents may do here (the confirmation policy, the pi jobs
@@ -273,7 +296,7 @@ user_here_refused_changes_nothing :: proc(t: ^testing.T) {
 			old := window_link_swap_for_test(c.link_hub ? &hub_link : nil)
 			r := run_command(cmd, c.caller)
 			window_link_swap_for_test(old)
-			testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%s as %v (link a hub's %v): %v", command_type(cmd), c.caller, c.link_hub, r)
+			testing.expectf(t, !r.ok && (r.error == "not allowed for this caller" || (r.error == SERVICE_LOGS_MAC_ONLY && command_type(cmd) == "service_logs")), "%s as %v (link a hub's %v): %v", command_type(cmd), c.caller, c.link_hub, r)
 			testing.expectf(t, state.version == v, "%s: State changed", command_type(cmd))
 		}
 	}
@@ -383,6 +406,28 @@ authority_matrix :: proc(t: ^testing.T) {
 		}
 	}
 	state.settings.memory_cross_project = false
+	// the services section: each service_* command by the callers §4.6 names, a job run's too
+	{
+		jobs_test_push_run(AM_JOB_REF)
+		defer jobs_test_pop_run()
+		cols := make([dynamic]Am_Col, context.temp_allocator)
+		append(&cols, ..AM_COLS[:])
+		append(&cols, Am_Col{name = "job", caller = {kind = .Control, job_run = AM_JOB_REF}})
+		append(&cols, Am_Col{name = "ctllh", caller = {kind = .Control}, link_hub = true})
+		append(&cols, Am_Col{name = "scrlh", caller = {kind = .Script}, link_hub = true})
+		strings.write_string(&b, "\n# services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run; ctllh, scrlh: Control and Script on this Mac while its window shows a hub's\n")
+		fmt.sbprintf(&b, "%-44s %-13s", "# command", "who")
+		for c in cols do fmt.sbprintf(&b, " %s", c.name)
+		strings.write_string(&b, " mod\n")
+		n := 0
+		for _, i in u.variants {
+			cmd := cg_sample(i, 0)
+			if !strings.has_prefix(command_type(cmd), "service_") do continue
+			am_row(t, &b, command_type(cmd), cmd, cols[:])
+			n += 1
+		}
+		testing.expect_value(t, n, 7)
+	}
 	got := strings.to_string(b)
 	root := tr_root()
 	os.make_directory_all(fmt.tprintf("%s/build/authority", root))

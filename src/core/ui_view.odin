@@ -53,7 +53,7 @@ Ui_Search_Match :: struct {path, text: string, line: int}
 
 UI_VIEW_SELECTORS := [?]string {
 	"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas", "settings", "status", "desk",
-	"usage", "tools", "mods", "notifications", "attention", "client", "actions", "navigation", "library",
+	"usage", "tools", "mods", "notifications", "attention", "client", "actions", "navigation", "library", "services",
 }
 
 // One per host. Never retain State strings: a replica can replace them between frames.
@@ -1083,6 +1083,53 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"on":`, t.global.on)
 			uv_s(&b, `,"source":`, RESOLVE_SOURCE_NAMES[t.global.source])
 			uv_b(&b, `,"locked":`, t.locked)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_string(&b, "]}")
+	case "services":
+		// The Services page (ui/deckhand/components/services.lua; docs/plans/mods-and-services.md
+		// §4.9): this Mac's services as State.services holds them (services_run.odin), what the
+		// caller may do with them (the command table's who and caller_may: save and delete at this
+		// Mac only), and whether they can run (Keep sessions running). Never another machine's
+		// core's: a hub's scope lists none (§4.11). A browser's notes name no path.
+		caller := Caller{kind = .UI, web = scope.web, hub = scope.hub}
+		uv_b(&b, `{"keep_sessions":`, s.settings.keep_sessions)
+		uv_u(&b, `,"max":`, SERVICES_MAX)
+		uv_b(&b, `,"may_run":`, caller_may(caller, Service_Start_Cmd{}))
+		uv_b(&b, `,"may_save":`, caller_may(caller, Service_Save{}))
+		uv_b(&b, `,"may_delete":`, caller_may(caller, Service_Delete{}))
+		strings.write_string(&b, `,"items":[`)
+		if !scope.hub do for &r, i in s.services {
+			if i > 0 do strings.write_byte(&b, ',')
+			uv_s(&b, `{"id":`, r.id)
+			uv_s(&b, `,"name":`, r.name)
+			uv_s(&b, `,"description":`, uv_text(r.description, paths))
+			uv_s(&b, `,"owner":`, r.owner)
+			uv_s(&b, `,"status":`, enum_wire_name(r.status))
+			uv_s(&b, `,"health":`, r.health)
+			strings.write_string(&b, `,"ports":[`)
+			for p, j in r.ports {
+				if j > 0 do strings.write_byte(&b, ',')
+				strings.write_int(&b, p)
+			}
+			strings.write_byte(&b, ']')
+			uv_s(&b, `,"open":`, r.open)
+			uv_u(&b, `,"pid":`, u64(max(r.pid, 0)))
+			if r.started_at > 0 {
+				// a local clock time, not an age: a view never ticks with the clock
+				MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+				c, _ := unix_to_local(r.started_at)
+				uv_s(&b, `,"since":`, fmt.tprintf("%s %d, %02d:%02d", MONTHS[clamp(c.month, 1, 12) - 1], c.day, c.hour, c.minute))
+			}
+			uv_u(&b, `,"restarts":`, u64(r.restarts))
+			uv_b(&b, `,"last_exit":{"known":`, r.last_exit.known)
+			fmt.sbprintf(&b, `,"code":%d,"signal":%d}}`, r.last_exit.code, r.last_exit.signal)
+			uv_b(&b, `,"changed":`, r.changed)
+			uv_b(&b, `,"stopped_by_user":`, r.stopped_by_user)
+			uv_s(&b, `,"start":`, enum_wire_name(r.start))
+			uv_s(&b, `,"restart":`, enum_wire_name(r.restart))
+			uv_b(&b, `,"wildcard":`, r.wildcard)
+			uv_s(&b, `,"note":`, uv_text(r.note, paths))
 			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, "]}")

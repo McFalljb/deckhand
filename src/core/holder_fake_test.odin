@@ -23,6 +23,16 @@ import "../trust"
 @(private = "file")
 fake_holder_ids: [1]string
 
+// The test binary's executable name: the fake holder's (holder_stop_ours reads it). Read once.
+fake_holder_bin_name :: proc() -> string {
+	@(static) name: string
+	if name == "" {
+		exe := holder_pid_exe(i32(posix.getpid()))
+		name = strings.clone(exe[strings.last_index_byte(exe, '/') + 1:], runtime.heap_allocator())
+	}
+	return name
+}
+
 Fake_Mode :: enum {
 	Welcome,
 	Refuse,
@@ -105,6 +115,7 @@ fake_holder_start :: proc(t: ^testing.T, f: ^Fake_Holder, keep := true) {
 	holder_client_forget()
 	holder_test_allowed = true
 	when TEST_HOOKS do holder_peer_ids = fake_holder_ids[:] // the fake is this test binary: its own identifier (P9)
+	when TEST_HOOKS do holder_bin_name = fake_holder_bin_name() // and its own executable (holder_alive)
 	state.settings.keep_sessions = keep
 	if f.no_listen do return
 	ok: bool
@@ -121,6 +132,7 @@ fake_holder_stop :: proc(f: ^Fake_Holder) {
 	holder_client_forget()
 	holder_test_allowed = false
 	when TEST_HOOKS do holder_peer_ids = trust.CORE_IDS
+	when TEST_HOOKS do holder_bin_name = HOLDER_BIN
 	sync.atomic_store(&f.stop, true)
 	wake_pipe_signal(&f.wake)
 	if f.cfd >= 0 do sock_shutdown(f.cfd)

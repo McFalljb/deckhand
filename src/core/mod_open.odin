@@ -23,8 +23,8 @@ Page_Detail :: struct {
 }
 
 Set_Page_Detail :: struct {
-	page: string, // "mods"
-	id:   string `cmd:"omit"`, // a mod's id; "" closes the details
+	page: string, // "mods" or "services"
+	id:   string `cmd:"omit"`, // a mod's id (a service's); "" closes the details
 }
 
 Mod_Open :: struct {
@@ -127,8 +127,9 @@ mod_open_label :: proc(open: string, action_title := "") -> string {
 // ---- set_page_detail ----
 
 apply_set_page_detail :: proc(c: Set_Page_Detail) -> (Result, bool) {
-	if c.page != "mods" do return fail(`page must be "mods"`), false
-	if c.id != "" && !mod_id_ok(c.id) do return fail("invalid mod id"), false
+	if c.page != "mods" && c.page != "services" do return fail(`page must be "mods" or "services"`), false
+	if c.page == "mods" && c.id != "" && !mod_id_ok(c.id) do return fail("invalid mod id"), false
+	if c.page == "services" && c.id != "" && !service_id_ok(c.id) do return fail("invalid service id"), false
 	page := c.id == "" ? "" : c.page
 	if state.page_detail.page == page && state.page_detail.id == c.id do return {ok = true}, false
 	page_detail_set(page, c.id)

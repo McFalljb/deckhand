@@ -66,6 +66,7 @@ core_tick_body :: proc() {
 	holder_successor_retry_tick() // after REFUSED{secret}: attach again once the reservation lapsed (holder_client.odin)
 	core_handover_tick() // a handover waits for job runs, then quits (core_handover.odin)
 	holder_hung_tick() // a holder that never answered: its held_away tabs start fresh after PONG_TIMEOUT (holder_client.odin)
+	holder_auto_tick() // Recover automatically: a lost holder proven gone is replaced (holder_recover.odin)
 	holder_upgrade_tick() // an older holder than the bundled one: upgraded once, after the adopt (holder_restart.odin)
 	holder_restart_tick() // Restart session holder's outcome, as a toast (holder_restart.odin; the toast redraws)
 	output_activity_tick(time.tick_now())
@@ -76,6 +77,7 @@ core_tick_body :: proc() {
 	app_boxes_tick() // an inspected app tab's boxes (app_tab_core.odin)
 	tab_host_tick() // the window's calls and requests past their deadline (tabhost_route.odin)
 	mod_host_tick() // supervised Lua mod hosts: reap crashes, expire mod_ui_prompt timeouts (mod_host.odin)
+	services_tick() // services: exits, the holder's news, health, timers, logs (services_run.odin)
 	ui_supervisor_tick() // the headless UI host: deck.view deltas in, a browser's UI tree out; stopped when idle (ui_supervisor.odin)
 	if doc_service_tick() { 	// documents: disk checks, recovery journal flushes (doc_service.odin)
 		state.version += 1
@@ -214,6 +216,7 @@ Idle_Facts :: struct {
 	machine_live: bool, // a hub: an online linked machine runs a tab or a job (machines_keep_core)
 	web:         bool, // web access is on: a browser may come at any time (web.odin)
 	mod_exec:    bool, // a mod's command is queued or running (mod_exec.odin)
+	service:     bool, // a service runs, is due, waiting or away (services_run.odin)
 }
 
 // What keeps the core now.
@@ -226,6 +229,7 @@ core_idle_facts :: proc() -> (f: Idle_Facts) {
 	f.machine_live = machines_keep_core(state.machines, state.open_sessions[:], state.machine_jobs[:])
 	f.web = state.settings.web_access
 	f.mod_exec = mod_exec_any_live()
+	f.service = services_keep_core()
 	for _, t in terms do if t.running {
 		f.tab_process = true
 		break
@@ -251,7 +255,7 @@ machines_keep_core :: proc(machines: []Machine_View, sessions: []Open_Session, j
 // The idle rule on any clock: since is when the core last had nothing to do ({} = it has
 // something). True: exit now.
 core_idle_due :: proc(since: ^time.Tick, f: Idle_Facts, now: time.Tick) -> bool {
-	if f.window || f.tab_process || f.job_run || f.job_schedule || f.machine_live || f.web || f.mod_exec {
+	if f.window || f.tab_process || f.job_run || f.job_schedule || f.machine_live || f.web || f.mod_exec || f.service {
 		since^ = {}
 		return false
 	}

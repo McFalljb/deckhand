@@ -315,6 +315,38 @@ Other files of the core and the window:
   `use-previous` while the user chose **Use previous core**
   ([background-core.md](plans/background-core.md) §7.1).
 
+## Services
+
+Services (GUIDE.md "Services", `src/core/services_run.odin`) keep their own files, never
+`workspace.json` and never `tokens.json` (a released core refuses that whole file on a kind it does
+not know; `tests/persist/tokens-released.json` pins its format):
+
+- **`<data dir>/services.json`** (0600, written atomically, grow-only: what a core does not know
+  it writes back as it was: top-level keys, an entry's unknown keys, and whole entries it cannot
+  run, such as another kind's id or a spec with a later key): `{"v":1,"services":[…]}`, one entry
+  per service: `id` (`u/<slug>`), `owner` (`user`), `created_by`, `hash` (the approved SHA-256),
+  `argv0` (the program the save resolved), `approved_at`, `stopped_by_user`, `restarts`,
+  `last_exit` (`{code, signal}`), `toml` (the approved text: its name, ports, health and open hold
+  while a changed file waits for review), and while one runs `instance`: `{holder_instance,
+  terminal, pid, pgid, start_time, hash, started_at}`, written as soon as it is spawned; while
+  the last instance may still run, `previous` (the same). An older core's keys (`holder_pid`,
+  `holder_start`, `boot`, `seen_at`, `exit_mark`) are ignored. The next core claims `instance` only when the attached holder is that
+  `holder_instance` and lists `terminal` with that `pid`, whose start time is `start_time`;
+  otherwise it is away (its holder may still run) or its group is cleaned up. An entry whose
+  `toml` and `argv0` no longer hash to `hash` is dropped.
+- **`<data dir>/services/<slug>/run.lock`** (0600, empty): the run lock. `svc-run` takes it
+  (`flock`) before the program starts and keeps it at fd 100, and the program and its children
+  inherit it: besides the leader (the recorded pid and start time) and its group, any process that
+  holds the lock at fd 100 is the service's (in its group or out of it; one that only opened the
+  file, as `tail -f` would, is not), and the service may still run (no new start) while the
+  lock is held.
+  A reboot frees it.
+- **`<data dir>/services/<slug>/service.toml`** (0600 folder): the spec as saved. Edited outside
+  Deckhand, it no longer matches the approved hash: changed: review.
+- **`<data dir>/services/<slug>/logs/current.log`** (0600), with `current.log.1` and `.2`: the
+  program's output, appended (`O_APPEND`), turned over by copy and truncate at 10 MiB (`.1` gets
+  the last 10 MiB).
+
 ## Atlas and Lua mod files in the data directory
 
 Files used by memory and customizations ([ATLAS.md §6a](ATLAS.md#6a-memory-and-customizations))

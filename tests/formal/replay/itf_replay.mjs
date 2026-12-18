@@ -464,3 +464,94 @@ export function replayRecoverableUndoTraces(tracePaths) {
   }
   return { traces: tracePaths.length, steps: totalSteps, hits };
 }
+
+// tests/formal/quint/service_supervisor.qnt: one service across core restarts, holder hangs and
+// deaths, and orphans. Independent safety at every step, each transition's contract, and the
+// hard branches reached.
+export function replayServiceSupervisorTraces(tracePaths) {
+  const hits = {
+    claimed: 0,
+    awayAtBoot: 0,
+    bootDeadCleanup: 0,
+    orphanKilled: 0,
+    stopBeatsRestart: 0,
+    crashLoop: 0,
+    waitingThenStarted: 0,
+    stopAll: 0,
+  };
+  let totalSteps = 0;
+  const live = new Set(['Starting', 'Running']);
+  for (const tp of tracePaths) {
+    const raw = JSON.parse(fs.readFileSync(tp, 'utf8')).states.map((s) => decodeItfValue(s.w));
+    const s0 = raw[0];
+    assert(s0.lastEvent === 'init' && s0.m.status === 'Stopped' && s0.leader.length === 0, `${tp}: bad init`);
+    for (let i = 0; i < raw.length; i += 1) {
+      const cur = raw[i];
+      const m = cur.m;
+      assert(cur.leader.length <= 1, `${tp}[${i}]: two instances`);
+      assert(!cur.badSpawn, `${tp}[${i}]: a spawn beside the last group`);
+      if (cur.core === 'up') {
+        if (live.has(m.status)) {
+          assert(cur.holder === 'up' && m.live && m.recEpoch === cur.epoch && cur.leader.includes(cur.epoch),
+            `${tp}[${i}]: ${m.status} without its leader under an answering holder`);
+        }
+        if (m.stoppedByUser) assert(['Stopped', 'Stopping', 'Away', 'Failed'].includes(m.status), `${tp}[${i}]: Stop did not hold (${m.status})`);
+        if (m.status === 'Away') assert(cur.holder === 'hung', `${tp}[${i}]: away from an answering holder`);
+        if (m.prev) assert(m.status === 'Stopping', `${tp}[${i}]: a group to clean up outside stopping`);
+      }
+      if (i === 0) continue;
+      totalSteps += 1;
+      const prev = raw[i - 1];
+      const pm = prev.m;
+      switch (cur.lastEvent) {
+        case 'start':
+          assert(prev.core === 'up' && pm.status !== 'Away' && !m.stoppedByUser, `${tp}[${i}]: bad start`);
+          break;
+        case 'stop':
+          assert(m.stoppedByUser && ['Stopped', 'Stopping'].includes(m.status), `${tp}[${i}]: bad stop`);
+          if (pm.status === 'Stopping' && pm.intent === 'Restart') {
+            assert(m.intent === 'Stop', `${tp}[${i}]: a restart beat a stop`);
+            hits.stopBeatsRestart += 1;
+          }
+          break;
+        case 'crash':
+          assert(!m.live && m.fails === pm.fails + 1 && cur.member.length === 0, `${tp}[${i}]: bad crash`);
+          if (m.status === 'Failed') hits.crashLoop += 1;
+          break;
+        case 'tick':
+          if (pm.status === 'Waiting' && m.status === 'Starting') hits.waitingThenStarted += 1;
+          break;
+        case 'boot_claimed':
+          assert(m.live && m.recEpoch === cur.epoch && sameSet(cur.leader, prev.leader), `${tp}[${i}]: bad claim`);
+          hits.claimed += 1;
+          break;
+        case 'boot_away':
+          assert(m.status === 'Away' && cur.holder === 'hung' && sameSet(cur.leader, prev.leader), `${tp}[${i}]: bad away`);
+          hits.awayAtBoot += 1;
+          break;
+        case 'boot_dead':
+          assert(!cur.member.some((e) => e !== cur.epoch), `${tp}[${i}]: the dead instance's group survived the boot`);
+          if (prev.member.length > 0) hits.bootDeadCleanup += 1;
+          break;
+        case 'holder_die':
+        case 'holder_die_orphan':
+          assert(cur.holder === 'dead' && cur.leader.length === 0, `${tp}[${i}]: a leader outlived its holder`);
+          if (cur.lastEvent === 'holder_die_orphan' && prev.core === 'up' && pm.live && pm.status !== 'Stopping' && prev.member.length > 0) {
+            assert(cur.member.length === 0, `${tp}[${i}]: the orphan was not killed`);
+            hits.orphanKilled += 1;
+          }
+          break;
+        case 'stop_all':
+          assert(cur.leader.length === 0 && cur.member.length === 0 && m.status === 'Stopped', `${tp}[${i}]: bad stop_all`);
+          hits.stopAll += 1;
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  // a crash loop takes five crashes in a row: random simulation seldom gets there (counted, not
+  // required here; src/core/services_sweep_test.odin's exhaustive sweep requires it)
+  for (const [k, v] of Object.entries(hits)) if (k !== 'crashLoop') assert(v > 0, `service_supervisor: never reached ${k}`);
+  return { traces: tracePaths.length, steps: totalSteps, hits };
+}

@@ -759,6 +759,19 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	matches := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(matches, `"serial":17`) && strings.contains(matches, `"session_id":"sess_fedcba9876543210"`) && !strings.contains(matches, "private"), "only opaque transcript handles")
 	clear(&ui_sup.wbuf)
+	// Service logs are Mac-only (service_logs is User_Here, §4.6): no log text reaches a browser.
+	// A read's answer is never mirrored to it, and its Copy is refused (the window's alone). No
+	// ui_supervisor_tick here: with stdin_fd -1 nothing flushes, and a tick queues every view.
+	LOG_TEXT :: "svc-log-line-7f3a"
+	link_web_result("service_logs", {ok = true, data = `{"id":"u/api","text":"` + LOG_TEXT + `\n","from":0,"next":4,"size":4,"reset":false,"log":"7-42","path":"/private/log"}`}, 0)
+	{
+		v, _ := jg.parse_string(`{"kind":"deck.actions.dispatch","data":{"kind":"native","action":"service_logs_copy","args":{"id":"u/api"}}}`, .JSON, true, context.temp_allocator)
+		testing.expect(t, ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false) != "", "a browser's Copy is refused")
+	}
+	sent := string(ui_sup.wbuf[:])
+	testing.expectf(t, !strings.contains(sent, LOG_TEXT) && !strings.contains(sent, "service_log"), "no log text, no log view to a browser: %s", sent)
+	testing.expect(t, ui_supervisor_running(), "the host still runs")
+	clear(&ui_sup.wbuf)
 	// No project 999 exists. If any read crosses the command boundary it
 	// immediately answers with an error visible on this subscribed link.
 	term := "deployment"

@@ -1210,14 +1210,14 @@ holder_unclaimed_and_unattached_policy :: proc(t: ^testing.T) {
 	for hit in Hit do testing.expectf(t, hit in hits, "unclaimed/unattached witness %v never reached", hit)
 }
 
-// ---- 10. Holder loss, recovery (reattach / gone / alive-attach-only / hung stop), and stop identity ----
+// ---- 10. Holder loss, recovery (reattach / gone / alive-attach-only / hung stop / an unrelated pid), and stop identity ----
 
 @(test)
 holder_lost_and_recover_lifecycle :: proc(t: ^testing.T) {
 	context.allocator = hc_begin(t)
 	Hit :: enum {
 		Lost_No_Restart, Recover_Reattached, Recover_Old_Run_Gone, Recover_Alive_Attach_Only,
-		Recover_Hung_Stop_Refused, Stop_Identity_Rule, Stop_Non_Holder_Ignored,
+		Recover_Hung_Stop_Refused, Non_Holder_Not_Alive, Recover_Unrelated_Pid, Stop_Identity_Rule, Stop_Non_Holder_Ignored,
 	}
 	hits: bit_set[Hit]
 	proj := hc_temp_dir(t, "dh-rec-*")
@@ -1286,12 +1286,54 @@ holder_lost_and_recover_lifecycle :: proc(t: ^testing.T) {
 		sync.lock(&core.hc.mu); testing.expect(t, core.hc.released[9]); sync.unlock(&core.hc.mu)
 		hits += {.Recover_Alive_Attach_Only}
 
+		// no start time to prove it by (holder_alive: its pid runs): stop is refused, nothing changes
+		start := core.hc.pid_start
+		core.hc.pid_start = 0
 		rs := core.run_command(core.Holder_Recover{stop = true}, {kind = .UI})
+		core.hc.pid_start = start
 		testing.expect(t, !rs.ok && strings.contains(rs.error, "not a session holder") && sync.atomic_load(&core.hc.lost) && core.tab_held_away(tab) == 3)
 		testing.expect(t, strings.contains(core.workspace_json(), `"held":3`))
 		hits += {.Recover_Hung_Stop_Refused}
+
+		// the same pid, but not a session holder's executable (the fake is this test binary): not
+		// alive, so nothing offers to stop it, and holder_alive and holder_proven_dead agree
+		when core.TEST_HOOKS {
+			core.holder_bin_name = core.HOLDER_BIN
+			v = core.holder_lost_view()
+			testing.expect(t, v.lost && !v.alive && !v.stop && core.holder_proven_dead() && core.holder_alive() == !core.holder_proven_dead())
+		}
+		hits += {.Non_Holder_Not_Alive}
 	}
 	hc_fake_done(w3)
+
+	// 4. An unrelated live process at the lost holder's pid (a pid reused: another start time; or the
+	//    same start time but not a session holder): proven dead by the one rule, so Recover
+	//    automatically starts a new holder (here the fake, answering as another run) and never
+	//    signals that process. Before, holder_alive was the pid alone: recovery never came.
+	for reused in ([]bool{true, false}) {
+		w4 := hc_fake_new(t, {mode = .Welcome, no_read = true, terms = {hc_fake_term(3)}, rejoin_instance = "another-holder-run"})
+		if s, ok := hc_lost_alive_setup(t, &w4.f, proj); ok {
+			tab := &s.tabs[0]
+			other := posix.fork()
+			if other == 0 {posix.execv("/bin/sleep", raw_data([]cstring{"/bin/sleep", "30", nil})); posix._exit(1)}
+			testing.expect(t, other > 0, "fork")
+			defer if other > 0 {posix.kill(other, .SIGKILL); st: c.int; posix.waitpid(other, &st, {})}
+			for i := 0; i < 5000 && !strings.has_suffix(core.holder_pid_exe(i32(other)), "/sleep"); i += 1 do time.sleep(time.Millisecond)
+			core.hc.pid = i32(other)
+			core.hc.pid_start = core.holder_pid_start(i32(other)) + (reused ? 1 : 0)
+			testing.expectf(t, sync.atomic_load(&core.hc.lost) && !core.holder_alive() && core.holder_proven_dead(), "reused %v: an unrelated live pid is not the holder", reused)
+			testing.expect(t, core.holder_alive() == !core.holder_proven_dead() && !core.holder_lost_view().alive)
+			sync.atomic_store(&w4.f.no_read, false)
+			core.holder_auto = {}
+			core.holder_auto_tick()
+			testing.expectf(t, core.hc.on && !sync.atomic_load(&core.hc.lost) && core.hc.instance == "another-holder-run", "reused %v: Recover automatically attached a new holder (lost %v, instance %q)", reused, sync.atomic_load(&core.hc.lost), core.hc.instance)
+			testing.expect(t, tab.status == .Exited && core.tab_held_away(tab) == 0 && hc_term_shows(tab.id, "session holder stopped"))
+			st: c.int
+			testing.expect(t, posix.waitpid(other, &st, {.NOHANG}) == 0, "the unrelated process was signalled")
+			hits += {.Recover_Unrelated_Pid}
+		}
+		hc_fake_done(w4)
+	}
 
 	// 4. holder_stop_ours pure rule + live /bin/sleep child never signalled by holder_stop_pid.
 	ours := core.Lock_Holder{pid = 42, start = 1000, exe = "/x/deckhand-core"}

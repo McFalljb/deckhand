@@ -180,14 +180,14 @@ when ODIN_OS == .Darwin {
 		proc_listpids :: proc(type: u32, typeinfo: u32, buffer: rawptr, buffersize: c.int) -> c.int ---
 	}
 
-	@(private = "file")
+	// this user's processes (at most LOCK_HOLDERS_SCAN_MAX; services: run lock holders, svc_group_ours)
 	lock_pids :: proc() -> []i32 {
 		buf := make([]i32, LOCK_HOLDERS_SCAN_MAX, context.temp_allocator)
 		n := proc_listpids(PROC_UID_ONLY, u32(posix.getuid()), raw_data(buf), c.int(len(buf) * size_of(i32)))
 		return buf[:clamp(int(n) / size_of(i32), 0, len(buf))]
 	}
 
-	@(private = "file")
+	// pid has the file (dev, ino) open (services: a member holding its run lock, svc_group_ours)
 	lock_pid_has :: proc(pid: i32, dev, ino: u64) -> bool {
 		need := proc_pidinfo(c.int(pid), PROC_PIDLISTFDS, 0, nil, 0)
 		if need <= 0 do return false
@@ -201,6 +201,14 @@ when ODIN_OS == .Darwin {
 			if u64((^u32)(&info[24])^) == dev && (^u64)(&info[32])^ == ino do return true
 		}
 		return false
+	}
+
+	// pid has the file (dev, ino) open at fd exactly (services: svc-run keeps the run lock at
+	// SERVICE_RUN_LOCK_FD, svc_holds_lock; a reader such as tail -f has it elsewhere)
+	lock_pid_has_fd :: proc(pid, fd: i32, dev, ino: u64) -> bool {
+		info: [VNODE_FDINFO_SIZE]u8
+		if proc_pidfdinfo(pid, fd, PROC_PIDFDVNODEINFO, &info[0], size_of(info)) != size_of(info) do return false
+		return u64((^u32)(&info[24])^) == dev && (^u64)(&info[32])^ == ino
 	}
 
 	// pid's parent, start time (µs since the epoch), executable and threads; not ok for a zombie
@@ -219,7 +227,7 @@ when ODIN_OS == .Darwin {
 		return h, true
 	}
 } else {
-	@(private = "file")
+	// this user's processes (at most LOCK_HOLDERS_SCAN_MAX; services: run lock holders, svc_group_ours)
 	lock_pids :: proc() -> []i32 {
 		out := make([dynamic]i32, context.temp_allocator)
 		d := posix.opendir("/proc")
@@ -234,7 +242,7 @@ when ODIN_OS == .Darwin {
 		return out[:]
 	}
 
-	@(private = "file")
+	// pid has the file (dev, ino) open (services: a member holding its run lock, svc_group_ours)
 	lock_pid_has :: proc(pid: i32, dev, ino: u64) -> bool {
 		dir := fmt.tprintf("/proc/%d/fd", pid)
 		d := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))
@@ -250,6 +258,14 @@ when ODIN_OS == .Darwin {
 			if u64(st.st_dev) == dev && u64(st.st_ino) == ino do return true
 		}
 		return false
+	}
+
+	// pid has the file (dev, ino) open at fd exactly (services: svc-run keeps the run lock at
+	// SERVICE_RUN_LOCK_FD, svc_holds_lock; a reader such as tail -f has it elsewhere)
+	lock_pid_has_fd :: proc(pid, fd: i32, dev, ino: u64) -> bool {
+		st: posix.stat_t
+		if posix.stat(strings.clone_to_cstring(fmt.tprintf("/proc/%d/fd/%d", pid, fd), context.temp_allocator), &st) != .OK do return false
+		return u64(st.st_dev) == dev && u64(st.st_ino) == ino
 	}
 
 	// pid's parent, start time (clock ticks after boot: /proc/<pid>/stat's 22nd field),

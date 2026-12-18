@@ -48,6 +48,8 @@ TABS = {
     "loading": "files",
     "mods": "mods",
     "mods-detail": "mods",
+    "services": "services",
+    "services-log": "services",
 }
 FOCUS = {
     "new": "picker:new",
@@ -146,6 +148,8 @@ PHONE = [
     "settings-skill-bulk",
     "mods",
     "mods-detail",
+    "services",
+    "services-log",
 ]
 KEY = {"ide-folder", "ide-tabs", "desk-busy", "settings", "picker", "inspector-agent", "session", "welcome", "first-run", "pairing", "gate", "navigator"}
 TITLE = "Keep guest carts across checkout redirects"
@@ -514,6 +518,36 @@ MODS = {"enabled": True, "paused": False, "dial": "balanced", "error": "", "load
 ]}
 
 
+# The Services page's services (deckhand.services): one in every status, a wildcard listener in amber,
+# a changed file, a failed one with its note; the web's view cannot add, edit or delete (core's ui_view).
+def svc(id, name, status, health="none", **kw):
+    row = dict(id="u/" + id, name=name, description="", owner="user", status=status, health=health, ports=[], open="",
+               pid=0, restarts=0, last_exit=dict(known=False, code=0, signal=0), changed=False, stopped_by_user=False,
+               start="deckhand", restart="on_failure", wildcard=False, note="")
+    row.update(kw)
+    return row
+
+
+def services(platform):
+    mac = platform == "native"
+    return {"keep_sessions": True, "max": 32, "may_run": True, "may_save": mac, "may_delete": mac, "items": [
+        svc("docs", "Docs site", "running", "ok", ports=[8000], open="http://127.0.0.1:8000/", pid=4242, since="Dec 17, 09:12",
+            description="The handbook, rebuilt on save."),
+        svc("api", "Checkout API", "failed", ports=[8787], restarts=5, last_exit=dict(known=True, code=1, signal=0),
+            note="keeps exiting: code 1 (Port 8787 is in use)", description="The guest cart service."),
+        svc("preview", "Preview server", "unhealthy", "failing", ports=[5173], open="http://127.0.0.1:5173/", pid=4311,
+            since="Dec 17, 10:40", restarts=1, wildcard=True, changed=True),
+        svc("worker", "Queue worker", "backoff", restarts=2, last_exit=dict(known=True, code=0, signal=9), note="restarts in 8 s"),
+        svc("tunnel", "SSH tunnel", "away", pid=5120, since="Dec 16, 18:03", note="the session holder is away"),
+        svc("search", "Search index", "waiting", ports=[7700], restarts=1, note="its session holder stopped"),
+        svc("storybook", "Storybook", "stopped", ports=[6006], stopped_by_user=True, start="manual", restart="never"),
+    ]}
+
+
+LOG = "".join(f"{l}\n" for l in ["— started pid 4242, spec 8a928bca3653…", "docs: serving on http://127.0.0.1:8000/",
+                                  *(f"GET /guide/page-{i}.html 200 {3 + i % 7} ms" for i in range(40)), "rebuilt 214 pages in 1.8 s"])
+
+
 def scenario(name, theme, mode, platform):
     if name == "kit-gallery":
         v, events = scenario("settings-edit_ui", theme, mode, platform)
@@ -580,6 +614,14 @@ def scenario(name, theme, mode, platform):
     v["desk"] = v["navigation"] = st
     if name in ("mods", "mods-detail", "settings-mods"):
         v["atlas"]["mods"] = json.loads(json.dumps(MODS))
+    if name in ("services", "services-log"):
+        v["services"] = services(platform)
+    if name == "services-log":
+        st["page_detail"] = {"page": "services", "id": "u/docs"}
+        reply = {"seq": 30, "command": "service_logs", "ok": True, "error": "",
+                 "data": {"id": "u/docs", "text": LOG, "from": 0, "next": len(LOG.encode()), "size": len(LOG.encode()), "reset": False}}
+        if platform == "native":  # logs are Mac-only: a browser or a phone gets no service_log view
+            v["service_log"] = reply
     if name == "mods-detail":
         st["page_detail"] = {"page": "mods", "id": "runner"}
     focus, _, target = FOCUS.get(name, "").partition(":")

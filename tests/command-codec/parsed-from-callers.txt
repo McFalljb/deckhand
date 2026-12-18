@@ -329,6 +329,7 @@ Focus_Pane.direction
 Focus_Pane.pane
 Focus_Session.session
 Focus_Tab.tab_id
+Forget_Workspace.path
 Fs_Copy.confirm
 Fs_Copy.from
 Fs_Copy.to
@@ -393,8 +394,8 @@ Instructions_Set.text
 Job_Create.folder
 Job_Create.for_project
 Job_Create.name
-Job_Create.prompt
 Job_Create.project_id
+Job_Create.prompt
 Job_Create.schedule
 Job_Delete.confirm
 Job_Delete.job
@@ -649,7 +650,6 @@ Open_File.session
 Open_Session_Cmd.pi_session_id
 Open_Session_Cmd.project_id
 Open_Workspace.path
-Forget_Workspace.path
 Panel_Action.action
 Panel_Action.confirm
 Panel_Action.panel
@@ -763,6 +763,17 @@ Select_Project.project_id
 Send_Text.generated
 Send_Text.tab_id
 Send_Text.text
+Service_Delete.id
+Service_List.id
+Service_Logs.id
+Service_Logs.log
+Service_Logs.max_bytes
+Service_Logs.since
+Service_Restart_Cmd.id
+Service_Save.id
+Service_Save.toml
+Service_Start_Cmd.id
+Service_Stop.id
 Session_Info.pi_session_id
 Session_Info.project_id
 Session_Info.to

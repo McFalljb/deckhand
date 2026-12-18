@@ -164,6 +164,7 @@ UI_Host_Bridge :: struct {
 	chat_timer: core.Chat_Search_Timer,
 	filter_timer: core.Files_Filter_Timer,
 	chat_async: Client_Async,
+	tail: struct {async: Client_Async, id, log: string, next: i64, at: time.Tick, seq: u64}, // the Services log drawer (ui_bridge_tail_tick)
 	chat_request: u64,
 	chat_sock: rawptr,
 	job_detail: string, // selected note, redacted for display; never a source for Save
@@ -234,6 +235,9 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	core.chat_search_delay(&b.chat_timer)
 	core.files_filter_delay(&b.filter_timer)
 	client_async_drop(&b.chat_async)
+	client_async_drop(&b.tail.async)
+	delete(b.tail.id)
+	delete(b.tail.log)
 	core.ui_library_free(&b.library)
 	delete(b.job_detail, b.pending.allocator)
 	delete(b.quick_query, b.pending.allocator)
@@ -1363,6 +1367,69 @@ ui_bridge_chat_poll :: proc(b: ^UI_Host_Bridge) {
 	} else if state.focus_widget == "picker:chats" do ui_bridge_result(b, "search_chats", res)
 }
 
+// The Services page's log drawer (ui/deckhand/components/services.lua): while this window shows a
+// service's log (the Services page with view.page_detail {services, id}), that log's end once a
+// second (service_logs{id}: the last 64 KiB, whole lines), never blocking the frame. The reply is
+// the window's service_log view (bundled-only), which the drawer shows as it is; it is published
+// only when its (next, log) differ from the last one's, the tick's only state (a UI reload keeps
+// the view, so the drawer shows it again). Logs are Mac-only (service_logs is User_Here): a paired
+// browser's drawer reads none. true: a reply was published.
+ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
+	if b == nil || b.cfg.platform == "web" do return false
+	t := &b.tail
+	want := ""
+	if state.layout.left_tab == .Services && state.page_detail.page == "services" do want = state.page_detail.id
+	if want != t.id {
+		client_async_drop(&t.async)
+		delete(t.id)
+		delete(t.log)
+		t.id, t.log = strings.clone(want), ""
+		t.next, t.at = -1, {} // none published yet
+	}
+	if t.id == "" do return false
+	res: core.Result
+	ready := false
+	if t.async.active {
+		status, r := client_async_poll(&t.async)
+		switch status {
+		case .Idle, .Pending: return false
+		case .Lost, .Timed_Out: return false // asked again at the next second
+		case .Done: res, ready = r, true
+		}
+	} else {
+		if t.at != {} && time.tick_since(t.at) < core.SERVICE_TAIL_EVERY do return false
+		t.at = time.tick_now()
+		cmd := core.Service_Logs{id = t.id} // the end of the log
+		if b.cfg.run != nil {
+			res, ready = b.cfg.run(cmd), true
+		} else {
+			err: string
+			res, ready, err = client_async_start(&t.async, cmd)
+			if err != "" do return false
+		}
+	}
+	if !ready || res.pending || res.remote != 0 do return false
+	if res.ok {
+		cur: struct {id, log: string, next: i64}
+		if ok, _ := core.atlas_wire_decode(res.data, &cur); ok && cur.id == t.id {
+			if cur.next == t.next && cur.log == t.log do return false // nothing new
+			t.next = cur.next
+			delete(t.log)
+			t.log = strings.clone(cur.log)
+		}
+	}
+	// Its own selector, never last_result: a read once a second must not replace another
+	// command's answer that the UI has yet to see (a save's error, say).
+	t.seq += 1
+	out := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&out, `{{"seq":%d,"command":"service_logs","ok":%v,"error":`, t.seq, res.ok)
+	core.json_quote(&out, res.error)
+	data := "null"
+	if res.data != "" do if canon, valid := uiir.canonical_json(res.data, context.temp_allocator); valid do data = canon
+	fmt.sbprintf(&out, `,"data":%s}}`, data)
+	return uilua.host_set_view(&b.host, "service_log", strings.to_string(out), canonical = true)
+}
+
 ui_bridge_filter_tick :: proc(b: ^UI_Host_Bridge) {
 	if b == nil do return
 	if cmd, due := core.files_filter_take(&b.filter_timer); due do ui_bridge_bundled(b, cmd, delay = false)
@@ -1817,6 +1884,19 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 			}
 		}
 		ui_bridge_result(b, id, job_sheet_result(b, id, o), serial)
+	case "service_logs_copy":
+		// the Services log drawer's Copy (services.lua): the end of the log it shows, read again for
+		// this click (service_logs, at most 256 KiB), onto the clipboard
+		o, _ := args.(json.Object)
+		sid := string(o["id"].(json.String) or_else "")
+		if b.cfg.platform == "web" || state.page_detail.page != "services" || sid == "" || sid != state.page_detail.id do return "not the log on screen"
+		res := ui_bridge_run(b, core.Service_Logs{id = sid, max_bytes = core.SERVICE_LOGS_MAX})
+		if !res.ok do return res.error
+		tail: struct {text: string}
+		if ok, _ := core.atlas_wire_decode(res.data, &tail); !ok do return "no log"
+		if win_os.set_clipboard == nil do return "clipboard unavailable"
+		clipboard_set(tail.text)
+		toast_show("Log copied")
 	case "agy_login_copy":
 		if b != ui_bridge_live || b.cfg.platform != "macos" || core.ui_focus_widget(state.focus_widget) != "settings" do return "not the local Settings window"
 		o, _ := args.(json.Object)

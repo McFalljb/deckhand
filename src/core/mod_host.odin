@@ -768,7 +768,6 @@ mod_sanitize_label :: proc(s: string, max_bytes: int, allocator := context.temp_
 
 // ---- strict zero-dependency mod.toml parser ----
 
-@(private = "file")
 toml_strip_comment :: proc(line: string) -> string {
 	in_str := false
 	esc := false
@@ -792,7 +791,6 @@ toml_strip_comment :: proc(line: string) -> string {
 	return line
 }
 
-@(private = "file")
 toml_parse_string :: proc(raw: string, allocator := context.temp_allocator) -> (val: string, ok: bool) {
 	s := strings.trim_space(raw)
 	if len(s) < 2 || s[0] != '"' || s[len(s) - 1] != '"' do return "", false
@@ -822,7 +820,6 @@ toml_parse_string :: proc(raw: string, allocator := context.temp_allocator) -> (
 	return strings.to_string(b), true
 }
 
-@(private = "file")
 toml_parse_string_array :: proc(raw: string, allocator := context.temp_allocator) -> (items: []string, ok: bool) {
 	s := strings.trim_space(raw)
 	if len(s) < 2 || s[0] != '[' || s[len(s) - 1] != ']' do return nil, false

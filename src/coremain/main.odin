@@ -17,6 +17,10 @@
 //   deckhand-core-serve web on|off|pair|list|revoke ID|listen ADDRESS
 //                                                   web access, from a terminal on this machine
 //                                                   (web_cli.odin)
+//   deckhand-core-serve svc-run --log PATH --spec HASH -- PROGRAM ARGS...
+//                                                   a service's program, as the session holder runs
+//                                                   it: output to its log, one PTY slave fd kept
+//                                                   (svc_run.odin; core/services_run.odin)
 //   deckhand-core-serve linger [--enable]           Linux: this user's systemd linger, on|off|unknown;
 //                                                   --enable (the user said yes) asks logind for it,
 //                                                   no password prompt, no sudo (platform_linux.odin)
@@ -37,6 +41,7 @@ import "../core"
 
 main :: proc() {
 	if len(os.args) >= 2 && os.args[1] == "serve" do os.exit(serve_main(os.args[2:]))
+	if len(os.args) >= 2 && os.args[1] == "svc-run" do os.exit(svc_run_main(os.args[2:]))
 	if len(os.args) >= 3 && os.args[1] == "__detach" && os.args[2] == "serve" do os.exit(detach_serve(os.args[3:]))
 	if len(os.args) == 2 && os.args[1] == "check" {
 		fmt.println(core.core_check_json())

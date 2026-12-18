@@ -479,6 +479,7 @@ claude_resume_flags_user_only :: proc(t: ^testing.T) {
 	argf := fmt.tprintf("%s/claude-argv", dir)
 	plugin := core.claude_staged_plugin_dir(os.get_env("DECKHAND_CLAUDE_PLUGIN", context.temp_allocator))
 	bare := fmt.tprintf("--plugin-dir\n%s\n%s--resume\n%s\n", plugin, core.usage_claude_settings_argv_for_test(), sid) // Deckhand's status line (usage_claude.odin), then the resume
+	testing.expect(t, !strings.contains(bare, `"tui"`), bare) // Claude Code's own tui setting: Deckhand's --settings sets none
 	for caller in ([]core.Caller{{kind = .Control}, {kind = .Script}}) {
 		testing.expect_value(t, argv_of(t, sid, argf, caller), bare)
 	}

@@ -289,8 +289,6 @@ pane_chrome_overlays :: proc(w, h: f32) {
 	}
 	chrome_layer({clay.ID("linktip")}, .Tooltip)
 	term_link_tip_layout() // a terminal link's URL while ⌘ is held (term_links.odin)
-	chrome_layer({clay.ID("prompt_card")}, .Tooltip)
-	prompt_rail_card_layout() // a prompt rail dot's card (prompt_rail.odin)
 }
 
 // A soft shadow under a floating box: a darker copy of it, a little larger and lower, behind it.

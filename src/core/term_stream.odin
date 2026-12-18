@@ -60,8 +60,6 @@ Term_Stream :: struct {
 	head:      int,
 	from:      u64, // the stream offset pending[head] is at
 	resizes:   [dynamic]Stream_Resize, // not sent yet, in offset order
-	prompts:   string, // the term.prompts message not sent yet (heap; "": none), at prompts_at
-	prompts_at: u64,   // after the DATA and RESIZEs before it and the RESIZEs at it (term_stream_prompts)
 	sent:      u64, // DATA bytes sent
 	credited:  u64, // DATA bytes the window took (CREDIT)
 	need_snap: bool, // send a snapshot at the next flush (attach, a new terminal, too far behind)
@@ -105,11 +103,6 @@ term_stream_reset :: proc(t: ^Term) {
 term_stream_resized :: proc(t: ^Term) {
 	for s in streams do if s.t == t && !s.need_snap {
 		append(&s.resizes, Stream_Resize{offset = t.offset, cols = t.cols, rows = t.rows, xpixel = u32(f32(t.cols) * t.cell.x), ypixel = u32(f32(t.rows) * t.cell.y)})
-		// a list waiting at this offset was counted before the resize: one counted after replaces it
-		if s.prompts != "" && s.prompts_at == t.offset {
-			stream_prompts_drop(s)
-			t.prompts.dirty = true
-		}
 	}
 }
 
@@ -118,23 +111,6 @@ term_stream_scroll_bottom :: proc(t: ^Term) {
 	for s in streams do if s.t == t {
 		stream_flush(s) // after what came before
 		window_link_send_text(fmt.tprintf(`{{"v":%d,"type":"term.scroll","channel":%d}}`, PROTOCOL_VERSION, s.channel))
-	}
-}
-
-// t's prompt marks changed (prompt_pump): each window's copy gets them at this byte offset, as rows
-// from the bottom of the screen, `{"type":"term.prompts","channel","offset","marks":[{"from_bottom",
-// "at","text"}]}` (from_bottom -1: gone). Only the window's own link: no hub, no browser. Sent in
-// order with the stream's frames (stream_flush): after the DATA up to the offset and the RESIZEs
-// at it, which the rows were counted after; a newer list replaces one not sent yet.
-term_stream_prompts :: proc(t: ^Term) {
-	if !window_link_is_window() do return
-	rows: []Prompt_Row
-	for s in streams do if s.t == t && !s.need_snap && !s.vt {
-		if rows == nil do rows = prompt_rows(&t.prompts, t.gt)
-		delete(s.prompts, runtime.heap_allocator())
-		s.prompts = strings.clone(prompt_rows_json(s.channel, t.offset, rows), runtime.heap_allocator())
-		s.prompts_at = t.offset
-		stream_flush(s)
 	}
 }
 
@@ -351,7 +327,6 @@ stream_drop_pending :: proc(s: ^Term_Stream, snap: bool) {
 	clear(&s.pending)
 	s.head = 0
 	clear(&s.resizes)
-	stream_prompts_drop(s) // a snapshot sends its own
 	s.from = s.t.offset
 	if snap {
 		s.need_snap = true
@@ -372,14 +347,7 @@ stream_free :: proc(i: int) {
 	heap := runtime.heap_allocator()
 	delete(s.pending)
 	delete(s.resizes)
-	stream_prompts_drop(s)
 	free(s, heap)
-}
-
-@(private = "file")
-stream_prompts_drop :: proc(s: ^Term_Stream) {
-	delete(s.prompts, runtime.heap_allocator())
-	s.prompts = ""
 }
 
 // Sends what waits: a snapshot first if one is due, then DATA and RESIZEs in offset order while
@@ -411,14 +379,8 @@ stream_flush :: proc(s: ^Term_Stream) {
 			}
 			continue
 		}
-		if s.prompts != "" && s.prompts_at <= s.from {
-			window_link_send_text(s.prompts)
-			stream_prompts_drop(s)
-			continue
-		}
 		avail := u64(pending_len(s))
 		if next_resize != max(u64) do avail = min(avail, next_resize - s.from)
-		if s.prompts != "" do avail = min(avail, s.prompts_at - s.from)
 		if avail == 0 do break
 		in_flight := s.sent - s.credited
 		if in_flight >= STREAM_CREDIT do break // waits for CREDIT (or, past STREAM_BEHIND_MAX, a snapshot)
@@ -465,9 +427,6 @@ stream_snapshot :: proc(s: ^Term_Stream) -> bool {
 	s.head = 0
 	clear(&s.resizes) // the snapshot is at the current size
 	s.from = t.offset
-	// its prompt marks, at the snapshot's offset (term_stream_prompts)
-	stream_prompts_drop(s)
-	if window_link_is_window() && !s.vt && len(t.prompts.list) > 0 do window_link_send_text(prompt_rows_json(s.channel, t.offset, prompt_rows(&t.prompts, t.gt)))
 	return true
 }
 

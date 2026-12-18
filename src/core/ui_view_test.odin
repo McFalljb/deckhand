@@ -418,8 +418,8 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
 		items := so["items"].(json.Array)
 		testing.expect_value(t, len(items), len(SETTINGS))
-		testing.expect_value(t, len(SETTINGS), 79)
-		testing.expect_value(t, int(so["count"].(json.Float)), 79)
+		testing.expect_value(t, len(SETTINGS), 75)
+		testing.expect_value(t, int(so["count"].(json.Float)), 75)
 		for &r, i in SETTINGS {
 			it := items[i].(json.Object)
 			if r.id == "atlas_learns" {

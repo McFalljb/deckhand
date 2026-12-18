@@ -1,0 +1,7 @@
+{"v":1,
+"projects":[{"cwd":"$ROOT/p/rail"}],
+"open_sessions":[{"pi_session_id":"s-rail","cwd":"$ROOT/p/rail","session_dir":"","project":"$ROOT/p/rail","tabs":[{"kind":"pi"},{"kind":"claude","cwd":"$ROOT/p/rail"},{"kind":"codex","cwd":"$ROOT/p/rail"}],"active_tab":1}],
+"current_session":0,
+"layout":{"left_width":280,"right_width":300,"left_open":true,"right_open":true,"panels":[],"collapsed":[]},
+"sidebar":{},
+"settings":{"confirm":{},"confirm_close":{},"dim_panes":false,"prompt_rail":false,"claude_skip_permissions":true,"claude_inline":false,"codex_full_access":true,"codex_inline":false,"pi_inline":false,"bell":{"waiting":false,"errors":false,"os":false}}}

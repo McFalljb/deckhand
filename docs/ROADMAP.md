@@ -287,6 +287,7 @@ Decisions that still shape the code. Superseded ones are gone; their history is 
 | 2026-11-12 | **Start chats read-only** removed: chats start as full agents; what a chat's agent may do is the chats folder's `AGENTS.md` / `CLAUDE.md` | Its limits got in the way; the user's own instructions file is the simpler control. `set_chats_readonly` and `claude.readonly_ack` stay on the grow-only wire, always refused. |
 | 2026-11-16 | Web access: off by default, plain HTTP, a one-time code then a revocable token, one view per core; TLS, firewalls and proxies are the user's | Served like any backend service: nothing new to distribute, a small network-facing parser; encryption is the network's (Tailscale) or a proxy's ([#148](https://github.com/McFalljb/deckhand/issues/148)). |
 | 2026-11-15 | Moving a conversation: copy and fork with the other machine's own `pi --fork`; pi only, from this Mac outward only, started only by the user at this Mac's window | A transcript planted on another machine must never come into this one; Deckhand never writes into a harness's session store. |
+| 2026-12-18 | The **prompt rail** and **Inline mode** (0.27.0) removed in 0.27.1: pi, Claude Code and Codex start with their own default screen again; ⇧⌘↑/↓ jump between OSC 133 prompts only | The rail did not work as well as wanted, and Inline mode existed for it. Their commands are gone (`unknown command`); a 0.27.0 file's settings are ignored. |
 
 ## 7. Open questions
 

@@ -47,7 +47,6 @@ Term :: struct {
 	// the stream offset: every byte gt parsed (term_vt_write), the program's and Deckhand's own
 	// notes alike; never reset (a new gt is sent as a snapshot at the offset reached)
 	offset:       u64,
-	prompts:      Prompt_Marks, // the prompts submitted in an agent tab (prompt_marks.odin)
 }
 
 // The cell size (framebuffer px) the window measured last (fonts_apply, font.odin): a new
@@ -108,8 +107,6 @@ on_color_scheme :: proc "c" (gt: gh.Terminal, userdata: rawptr, out: ^gh.Color_S
 // (term_continuation_trim).
 TERM_CONTINUATION_MAX :: c.size_t(9 * 1024 * 1024)
 TERM_SCROLLBACK_MAX :: 20 * 1024 * 1024
-// What gt_setup sets (tests make it smaller, on both copies, to see trims).
-term_scrollback_max := uint(TERM_SCROLLBACK_MAX)
 // trim the continuation buffer at most once per this much output
 CONT_TRIM_EVERY :: 1024 * 1024
 
@@ -119,7 +116,6 @@ term_new_gt :: proc(t: ^Term) -> bool {
 	if gh.terminal_new(nil, &t.gt, t.cols, t.rows) != .Success do return false
 	grapheme_clusters(t)
 	term_attach_gt(t)
-	prompt_marks_reset(&t.prompts) // its rows went with the old grid
 	term_stream_reset(t) // term_stream.odin
 	return true
 }
@@ -131,7 +127,7 @@ term_new_gt :: proc(t: ^Term) -> bool {
 // The core's also gets its callbacks (term_attach_gt); a window's copy gets
 // none: it never answers queries (write_pty is dropped) or reads OSC 7501/133.
 gt_setup :: proc(gt: gh.Terminal, tc: ^Term_Colors) {
-	max_bytes := term_scrollback_max
+	max_bytes := uint(TERM_SCROLLBACK_MAX)
 	gh.terminal_set(gt, .Scrollback_Max_Bytes, &max_bytes)
 	// a decoded terminal that kept its continuation (DECODER_OPT_RETAIN_CONTINUATION) has the limit
 	// already: set again, the unfinished sequence it holds would be dropped
@@ -167,7 +163,6 @@ term_adopt_gt :: proc(t: ^Term, gt: gh.Terminal) {
 	gh.terminal_get(gt, .Rows, &t.rows)
 	gh.terminal_resize(t.gt, t.cols, t.rows, u32(t.cell.x), u32(t.cell.y))
 	term_attach_gt(t)
-	prompt_marks_reset(&t.prompts) // its references were the old grid's
 	term_stream_reset(t) // a window streaming t gets the new terminal as a snapshot (term_stream.odin)
 }
 
@@ -228,7 +223,6 @@ term_feed_replayed :: proc(t: ^Term, bytes: []u8) {
 term_vt_write :: proc(t: ^Term, bytes: []u8) {
 	if len(bytes) == 0 do return
 	gh.terminal_vt_write(t.gt, raw_data(bytes), len(bytes))
-	prompt_bytes(&t.prompts, bytes) // a clear: the prompt marks wait for the redraw (prompt_marks.odin)
 	t.offset += u64(len(bytes))
 	t.cont_fed += len(bytes)
 	if t.cont_fed >= CONT_TRIM_EVERY && term_continuation_trim(t.gt) do t.cont_fed = 0
@@ -239,7 +233,6 @@ term_free :: proc(t: ^Term) {
 	term_stream_term_gone(t) // its windows' channels close (term_stream.odin)
 	reader_stop_and_close(t)
 	delete(t.reader.inbox)
-	prompt_marks_free(&t.prompts)
 	gh.terminal_free(t.gt)
 	prog_free(&t.prog)
 }

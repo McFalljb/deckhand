@@ -115,8 +115,6 @@ Tab :: struct {
 	// core has one (the window streams a copy), and it printed in the last TAB_OUTPUT_RECENT
 	has_term:      bool,
 	output_recent: bool,
-	// an agent tab: the prompts marked in its terminal (prompt_marks.odin; the core's; not saved)
-	prompt_marks:  int,
 	// what only the core's runtime knows of it, for a window in another process (tab_live_tick;
 	// not saved; zero in process, where the window's core reads its runtime itself)
 	live:          Tab_Live,
@@ -399,13 +397,9 @@ Settings :: struct {
 	appearance:    Appearance, // light or dark: system (follows the OS), light, dark
 	reduce_motion: bool, // no fades, no pulse
 	dim_panes_off: bool, // split panes: the ones without the keyboard are not dimmed (default: dimmed; set_dim_panes)
-	prompt_rail_off: bool, // agent tabs draw no prompt rail, and ⇧⌘↑/↓ step OSC 133 prompts only (default: drawn; set_prompt_rail)
 	text_size:     Text_Size, // the chrome's text (theme.odin); terminals keep their size
 	claude_skip_permissions: bool, // the user's default flag for Claude tabs THEY start (claude_with_defaults); user-only, off by default
-	claude_inline_off: bool, // Claude tabs start with the user's own tui setting (default: inline, "tui":"default" in --settings; claude_inline_settings; set_claude_inline)
 	codex_full_access: bool, // the same for Codex tabs: --dangerously-bypass-approvals-and-sandbox (codex_with_defaults)
-	codex_inline_off: bool, // Codex tabs start full screen, Codex's own default (default: inline, --no-alt-screen; codex_inline_args; set_codex_inline)
-	pi_inline_off: bool, // pi tabs start with pi's own TUI mode, full screen by default (default: inline, --tui-mode regular; pi_inline; set_pi_inline)
 	claude_usage_statusline_off: bool, // Claude tabs start without Deckhand's status line wrapper (usage_claude.odin; default: on); user-only
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)

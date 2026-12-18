@@ -732,7 +732,7 @@ window_msg_parse :: proc(text: string) -> (m: Window_Msg, err: string) {
 	switch type {
 	case STATE_FULL, STATE_DELTA:
 		m.kind = .State
-	case "term.attached", "term.scroll", "term.prompts":
+	case "term.attached", "term.scroll":
 		m.kind = .Term
 	case "result", "finished":
 		m.kind = type == "result" ? .Result : .Finished

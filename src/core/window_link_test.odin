@@ -127,6 +127,32 @@ window_link_runs_as_ui :: proc(t: ^testing.T) {
 	command_free(m, context.allocator)
 }
 
+// 0.27.0's prompt rail and Inline mode are gone (0.27.1). A 0.27.0 window on this core (a window
+// the update has not replaced yet) may still send their commands: each is refused as unknown, with
+// nothing changed, and the link goes on. A 0.27.0 core may still send a window term.prompts:
+// a message of no kind, ignored.
+@(test)
+window_link_refuses_the_removed_0_27_commands :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	wl_begin()
+	defer wl_end_test()
+	version := state.version
+	for name in ([]string{"set_prompt_rail", "set_pi_inline", "set_codex_inline", "set_claude_inline"}) {
+		clear(&wl_frames)
+		wl_send(strings.concatenate({`{"v":1,"type":"command","id":"old","now":true,"command":{"type":"`, name, `","on":false}}`}, context.temp_allocator))
+		if !testing.expectf(t, len(wl_frames) == 1, "%s: one reply, got %v", name, wl_frames[:]) do continue
+		testing.expect_value(t, json_path(wl_frames[0], "result.ok"), "false")
+		testing.expect_value(t, json_path(wl_frames[0], "result.error"), fmt.tprintf("unknown command %s", name))
+	}
+	testing.expect_value(t, state.version, version) // nothing changed
+	wl_send(window_msg_command(Set_Dim_Panes{on = false}, "u", now = true))
+	testing.expect_value(t, json_path(wl_frames[len(wl_frames) - 1], "result.ok"), "true")
+	testing.expect(t, state.settings.dim_panes_off, "the link still runs the window's commands")
+	m, err := window_msg_parse(`{"type":"term.prompts","channel":3,"offset":120,"marks":[{"from_bottom":2,"at":0,"text":"hi"}]}`)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, m.kind, Window_Msg_Kind.Unknown)
+}
+
 // window.command: the closed list runs as internal; anything else is refused.
 @(test)
 window_link_window_commands :: proc(t: ^testing.T) {

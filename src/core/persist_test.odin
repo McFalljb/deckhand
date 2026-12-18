@@ -182,7 +182,7 @@ persist_seeded_disk_round_trip :: proc(t: ^testing.T) {
 			if testing.expect(t, p.cwd == fmt.tprintf("%s/p%d", dir, j) && p.name == name && p.by_hand, label) do projects += 1
 			s := state.open_sessions[j]
 			testing.expect(t, s.project_id == p.id && s.pi_session_id == fmt.tprintf("session-%d", j), label)
-			if !testing.expect(t, len(s.tabs) == 9 && tree_active(tree_for_set(&s, active == 2 || active == 3)) == s.tabs[active].id, label) do return
+			if !testing.expect(t, len(s.tabs) == 9 && tree_active(tree_for_set(&s, active == 2)) == s.tabs[active].id, label) do return
 			sessions += 1
 			web, ok := s.tabs[4].kind.(Browser_Tab)
 			testing.expect(t, ok && web.url == "https://example.invalid/a?q=1#f" && s.tabs[4].title == "文", label)
@@ -298,8 +298,110 @@ persist_legacy_mixed_panes :: proc(t: ^testing.T) {
 		if !testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 4) do return
 		s := &state.open_sessions[0]
 		testing.expect_value(t, session_check(s), "")
-		for tab in s.tabs do testing.expect_value(t, pane_tab_count(s, tab.pane), 1)
+		// the editor alone in the IDE; the Markdown tab back beside the shell it was saved with
+		for tab, j in s.tabs do testing.expect_value(t, pane_tab_count(s, tab.pane), j >= 2 ? 2 : 1)
+		testing.expect(t, tree_pane(&s.session_tree, s.tabs[3].pane) != nil && s.tabs[3].pane == s.tabs[2].pane)
 		testing.expect(t, strings.contains(workspace_json(), `"ide_panes"`))
 		if i == 0 && !persist_disk_cycle(t, root, "mixed panes") do return
+	}
+}
+
+// A one-tree layout from before the IDE split whose focused pane, and another, leave the IDE
+// nothing (shells and a Markdown preview there): the IDE's empty leaves go, and the saved active
+// tab (an editor) is still the session's active tab, shown in the IDE. Dropping an empty leaf
+// while the focused one is still empty must not read as "no active tab" (restore_panes). (What a
+// later save keeps is the Session set's shown tab, "active_tab": a restore after it is not asked.)
+@(test)
+persist_legacy_active_tab_survives_empty_ide_leaf :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "legacy-active")
+	tk_env(t, "HOME", root)
+	assert(tk_write(fmt.tprintf("%s/a.txt", root)) && tk_write(fmt.tprintf("%s/b.md", root)))
+	legacy :: `{"v":1,"projects":[{"cwd":"$ROOT"}],"open_sessions":[{"pi_session_id":"old","cwd":"$ROOT",
+	"tabs":[{"kind":"pi"},{"kind":"editor","path":"$ROOT/a.txt"},{"kind":"shell"},{"kind":"markdown","path":"$ROOT/b.md"},{"kind":"shell"}],
+	"panes":{"tree":{"split":"right","ratio":0.4,"a":{"pane":0},"b":{"split":"down","ratio":0.5,"a":{"pane":1},"b":{"pane":2}}},"tab_pane":[0,0,1,2,1],"active":[1,2,3],"focused":1},"active_tab":1}]}`
+	text, _ := strings.replace_all(legacy, "$ROOT", root, context.temp_allocator)
+	if !testing.expect_value(t, workspace_restore(text), "") do return
+	if !testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 5) do return
+	s := &state.open_sessions[0]
+	testing.expect_value(t, workspace_panes_check(), "")
+	testing.expectf(t, s.active_tab == s.tabs[1].id && tree_active(&s.ide) == s.tabs[1].id, "the saved editor is still the active tab: %d", s.active_tab)
+	testing.expect(t, len(s.ide.panes) == 1 && len(s.session_tree.panes) == 3)
+	testing.expect(t, persist_disk_cycle(t, root, "legacy active"))
+}
+
+// A preview the user opened in the IDE says so ("ide") and keeps its place there, beside the code,
+// across a save and a restore; one opened from the session stays in the Session set. Atlas has no
+// IDE: a flag there (never written) changes nothing.
+@(test)
+persist_ide_preview_keeps_its_set :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "ide-preview")
+	tk_env(t, "HOME", root)
+	tk_home(t, fmt.tprintf("%s/data", root))
+	for f in ([]string{"p/a.txt", "p/R.md", "p/S.md", "h/N.md"}) do assert(tk_write(fmt.tprintf("%s/%s", root, f)))
+	saved :: `{"v":1,"projects":[{"cwd":"$ROOT/p"}],"open_sessions":[{"pi_session_id":"s1","cwd":"$ROOT/p","session_dir":"","project":"$ROOT/p",
+	"tabs":[{"kind":"pi"},{"kind":"editor","path":"$ROOT/p/a.txt"},{"kind":"markdown","path":"$ROOT/p/R.md","ide":true},{"kind":"markdown","path":"$ROOT/p/S.md"}],"active_tab":3,
+	"ide_panes":{"tree":{"split":"right","ratio":0.500,"a":{"pane":0},"b":{"pane":1}},"tab_pane":[0,0,1,0],"active":[1,2],"focused":1}}],
+	"home":{"pi_session_id":"h1","tabs":[{"kind":"pi"},{"kind":"markdown","path":"$ROOT/h/N.md","ide":true}],"active_tab":0}}`
+	text, _ := strings.replace_all(saved, "$ROOT", root, context.temp_allocator)
+	if !testing.expect_value(t, workspace_restore(text), "") do return
+	for round in 0 ..< 2 {
+		label := round == 0 ? "restored" : "saved and restored again"
+		if why := workspace_panes_check(); !testing.expectf(t, why == "", "%s: %s", label, why) do return
+		s, hs := &state.open_sessions[0], home_session()
+		if !testing.expect(t, hs != nil && len(s.tabs) == 4 && len(hs.tabs) > 1, label) do return
+		r, md := s.tabs[2], s.tabs[3]
+		testing.expectf(t, ide_tab(s, r.kind) && tree_pane(&s.ide, r.pane) != nil && r.pane != s.tabs[1].pane && tree_pane(&s.ide, r.pane).active == r.id, "%s: the IDE preview beside the code", label)
+		testing.expectf(t, !ide_tab(s, md.kind) && tree_pane(&s.session_tree, md.pane) != nil, "%s: the session's preview", label)
+		testing.expectf(t, len(hs.ide.panes) == 0 && tree_pane(&hs.session_tree, hs.tabs[len(hs.tabs) - 1].pane) != nil, "%s: Atlas's preview in its strip", label)
+		saved_now := workspace_json()
+		testing.expectf(t, strings.count(saved_now, `"ide":true`) == 1, "%s: only the IDE preview says so", label)
+		if round == 0 && !persist_disk_cycle(t, fmt.tprintf("%s/cycle", root), label) do return
+	}
+}
+
+// An older Deckhand kept every Markdown tab, and Atlas's file tabs, in the IDE tree
+// ("ide_panes"): Atlas has no IDE view and a preview reads beside the agent, so they come back in
+// the Session set, in their session's first pane, not shown over what it showed. Editors of a
+// project session stay where they were in its IDE. Saving that and restoring it again changes
+// nothing (persist_disk_cycle), and the placement is the same after it.
+@(test)
+persist_ide_strays_come_back_in_session :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "ide-strays")
+	tk_env(t, "HOME", root)
+	tk_home(t, fmt.tprintf("%s/data", root)) // Atlas comes back only with a data dir
+	for f in ([]string{"p/a.txt", "p/c.txt", "p/R.md", "h/n.txt", "h/N.md"}) do assert(tk_write(fmt.tprintf("%s/%s", root, f)))
+	old :: `{"v":1,"projects":[{"cwd":"$ROOT/p"}],"open_sessions":[{"pi_session_id":"s1","no_file":true,"cwd":"$ROOT/p","session_dir":"","project":"$ROOT/p",
+	"tabs":[{"kind":"pi"},{"kind":"shell","title":"sh","cwd":"$ROOT/p"},{"kind":"editor","path":"$ROOT/p/a.txt"},{"kind":"markdown","path":"$ROOT/p/R.md"},{"kind":"editor","path":"$ROOT/p/c.txt"}],"active_tab":1,
+	"panes":{"tree":{"split":"right","ratio":0.420,"a":{"pane":0},"b":{"pane":1}},"tab_pane":[0,1,0,0,0],"active":[0,1],"focused":1},
+	"ide_panes":{"tree":{"split":"right","ratio":0.420,"a":{"pane":0},"b":{"pane":1}},"tab_pane":[0,0,0,1,1],"active":[2,3],"focused":1}}],
+	"home":{"pi_session_id":"h1","tabs":[{"kind":"pi"},{"kind":"editor","path":"$ROOT/h/n.txt"},{"kind":"markdown","path":"$ROOT/h/N.md"}],"active_tab":0,
+	"ide_panes":{"tree":{"split":"down","ratio":0.500,"a":{"pane":0},"b":{"pane":1}},"tab_pane":[0,0,1],"active":[1,2],"focused":1}}}`
+	text, _ := strings.replace_all(old, "$ROOT", root, context.temp_allocator)
+	if !testing.expect_value(t, workspace_restore(text), "") do return
+	for round in 0 ..< 2 {
+		label := round == 0 ? "the old file" : "saved and restored again"
+		if !testing.expectf(t, len(state.open_sessions) == 2, "%s: sessions", label) do return
+		if why := workspace_panes_check(); !testing.expectf(t, why == "", "%s: %s", label, why) do return
+		s, hs := &state.open_sessions[0], home_session()
+		if !testing.expect(t, hs != nil && !s.home && len(s.tabs) == 5, label) do return
+		in_tree :: proc(s: ^Open_Session, tree: ^Pane_Tree, kind: string) -> (n: int) {
+			for t in s.tabs do if tab_kind_name(t.kind) == kind && tree_pane(tree, t.pane) != nil do n += 1
+			return
+		}
+		// the project session: its editors in the IDE (c.txt still beside a.txt's pane), the preview
+		// in its Session set's first pane, behind the shell that pane showed
+		testing.expectf(t, in_tree(s, &s.ide, "editor") == 2 && in_tree(s, &s.session_tree, "markdown") == 1, "%s: project sets", label)
+		testing.expectf(t, len(s.ide.panes) == 2 && s.tabs[2].pane != s.tabs[4].pane, "%s: the IDE layout", label)
+		first := pane_leaf_order(&s.session_tree)[0]
+		testing.expectf(t, s.tabs[3].pane == first && tree_pane(&s.session_tree, first).active == s.tabs[0].id, "%s: the preview's place", label)
+		// Atlas: no IDE tree at all; both file tabs in its own strip
+		testing.expectf(t, len(hs.ide.panes) == 0 && in_tree(hs, &hs.session_tree, "editor") == 1 && in_tree(hs, &hs.session_tree, "markdown") == 1, "%s: Atlas's tabs", label)
+		saved := workspace_json()
+		home_at := strings.index(saved, `"home":`)
+		testing.expectf(t, home_at > 0 && !strings.contains(saved[home_at:], `"ide_panes"`), "%s: Atlas saves no IDE layout", label)
+		if round == 0 && !persist_disk_cycle(t, fmt.tprintf("%s/cycle", root), label) do return
 	}
 }

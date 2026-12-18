@@ -138,7 +138,8 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 	}
 	front :: proc(s: ^Open_Session, id: u64, caller: Caller) {
 		session_show_tab(s, id)
-		focus_file_session(s.id, caller, false)
+		_, tab, _ := find_tab(id)
+		focus_file_session(s.id, caller, false, ide_tab(s, tab.kind))
 	}
 	// already open (the same kind of tab): not opened twice; scrolled to what was asked
 	for &tab in s.tabs {
@@ -155,10 +156,12 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		if !moves {
 			return {ok = true, created_id = tab.id, data = data(kind, open_path, s.id, true)}, false
 		}
-		window_view_goto(tab.id, c.line, anchor) // the Markdown view scrolls, the editor goes to the line
-		if !agent do front(s, tab.id, caller)
+		id := tab.id // by id: coming into the IDE moves it in s.tabs
+		window_view_goto(id, c.line, anchor) // the Markdown view scrolls, the editor goes to the line
+		if !agent && opened_in_ide(caller) do markdown_to_ide(s, id) // the user's, from the IDE: it stays there
+		if !agent do front(s, id, caller)
 		window_state_changed()
-		return {ok = true, created_id = tab.id, data = data(kind, open_path, s.id, true)}, true
+		return {ok = true, created_id = id, data = data(kind, open_path, s.id, true)}, true
 	}
 	// at most SHOW_FILE_MAX_TABS tabs agents opened in a session
 	if agent {
@@ -167,7 +170,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		if n >= SHOW_FILE_MAX_TABS do return refuse("too_many_tabs", fmt.tprintf("%d tabs agents opened are open in this session", n), "ask the user to close some of the tabs you showed; a file already open answers without a new tab"), false
 	}
 	tab := Tab{id = new_id(), title = strings.clone(filepath.base(p)), status = .Running}
-	if md do tab.kind = Markdown_Tab{path = strings.clone(p)}
+	if md do tab.kind = Markdown_Tab{path = strings.clone(p), ide = !agent && opened_in_ide(caller) && session_has_ide(s)} // the user's, in the IDE: stays there
 	else do tab.kind = Editor_Tab{path = strings.clone(p)}
 	window_view_open(tab.id, tab.kind, c.line, anchor) // the editor's buffer reads the file now
 	// a pi or Claude tab's: right after its own tab, in its pane (open_pane; else at the end of the

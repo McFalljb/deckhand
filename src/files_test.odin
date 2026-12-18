@@ -972,7 +972,9 @@ files_workspace_owners :: proc(t: ^testing.T) {
 			testing.expect(t, !r.ok && core.state_full_json(state) == before, msg)
 			continue
 		}
-		if !testing.expect(t, r.ok && state.layout.left_tab == .Files, msg) do continue
+		// Atlas has no IDE: its document shows on its page (Sessions); a folder browses in Files
+		atlas_doc := file && (owner == .Home || (owner == .Current && screen == .Home))
+		if !testing.expect(t, r.ok && state.layout.left_tab == (atlas_doc ? .Sessions : .Files), msg) do continue
 		testing.expect(t, len(state.files.recent_folders) == recent + (owner == .Fallback ? 1 : 0), msg)
 		s := core.cur()
 		hits[file ? .Document : .Folder] += 1

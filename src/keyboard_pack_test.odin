@@ -292,6 +292,44 @@ closed_tabs_reopen_sends_the_opens :: proc(t: ^testing.T) {
 	testing.expect(t, action_ok("reopen_closed_tab"))
 }
 
+// ⇧⌘T reopens a Markdown preview in the set it was closed from: one in the IDE in the IDE (and the
+// device in IDE mode), one in Session in Session, whichever mode the device is in when asked.
+@(test)
+closed_tabs_reopen_keeps_the_preview_set :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	kp_reset()
+	defer kp_reset()
+	dir := kp_dir()
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/a.md", dir)
+	_ = os.write_entire_file(path, transmute([]u8)string("# a\n"))
+	kp_session(100, dir)
+	state.current_session = 100
+	s := core.find_session(100)
+	for ide in ([]bool{true, false}) {
+		testing.expect(t, core.run_command(core.Set_Left_Tab{tab = ide ? .Files : .Sessions}, KP_UI).ok)
+		r := core.run_command(core.Markdown_Open{path = path, session = 100}, KP_UI)
+		if !testing.expect(t, r.ok, r.error) do return
+		_, tab, _ := find_tab(r.created_id)
+		testing.expect_value(t, core.ide_tab(s, tab.kind), ide)
+		close_tab_click(r.created_id)
+		core.inbox_drain()
+		// asked from the other mode
+		testing.expect(t, core.run_command(core.Set_Left_Tab{tab = ide ? .Sessions : .Files}, KP_UI).ok)
+		action_run("reopen_closed_tab")
+		core.inbox_drain()
+		again := core.session_focused_tab(s)
+		if !testing.expect(t, again != nil && again.id != r.created_id, "reopened") do return
+		_, is_md := again.kind.(core.Markdown_Tab)
+		testing.expectf(t, is_md && core.ide_tab(s, again.kind) == ide, "ide %v: reopened in its own set", ide)
+		testing.expectf(t, (state.layout.left_tab == .Files) == ide, "ide %v: in the mode that shows it", ide)
+		testing.expect_value(t, core.workspace_panes_check(), "")
+		close_tab_click(again.id)
+		core.inbox_drain()
+		closed_tabs_clear()
+	}
+}
+
 // mark_all_read decides in the core as it applies: an error that arrives after the window last saw
 // the tab finished (unseen) and before the command applies keeps its unseen flag and its record.
 // The user's at this Mac only; its count.

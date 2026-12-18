@@ -344,7 +344,10 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 			ks(w, "cwd", shell_cwd(s^, tab))
 		}
 		if et, is_ed := tab.kind.(Editor_Tab); is_ed && et.view == .File do ks(w, "path", et.path) // diff views are not kept
-		if mt, is_md := tab.kind.(Markdown_Tab); is_md do ks(w, "path", mt.path)
+		if mt, is_md := tab.kind.(Markdown_Tab); is_md {
+			ks(w, "path", mt.path)
+			if ide_tab(s, tab.kind) && s.agent != .Files do kb(w, "ide", true) // opened in the IDE: its place is in "ide_panes"
+		}
 		if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
 			// Claude Code (claude.odin): its session (resumed on restore), folder and the user's flags
 			if ct.session_id != "" do ks(w, "claude_session_id", ct.session_id)
@@ -1099,7 +1102,8 @@ workspace_restore :: proc(text: string) -> string {
 				continue
 			}
 			if kind == "markdown" {
-				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
+				ide, _ := to["ide"].(json.Boolean) // opened in the IDE (saved_layouts)
+				if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || bool(ide) && ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j], ide = bool(ide)})
 				continue
 			}
 			if kind == "browser" {
@@ -1156,7 +1160,7 @@ workspace_restore :: proc(text: string) -> string {
 			tabs := make([dynamic]Restore_Tab, context.temp_allocator)
 			want_active, _ := h["active_tab"].(json.Integer)
 			saved_tabs, _ := h["tabs"].(json.Array)
-			layout, ide_layout, tab_pane, pane_active := saved_layouts(h, saved_tabs)
+			layout, ide_layout, tab_pane, pane_active := saved_layouts(h, saved_tabs, has_ide = false) // Atlas: no IDE view
 			pi_pane: Maybe(int)
 			pi_active := false
 			pi_held := held_of(h)
@@ -1180,7 +1184,8 @@ workspace_restore :: proc(text: string) -> string {
 					continue
 				}
 				if kind == "markdown" {
-					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					ide, _ := to["ide"].(json.Boolean) // opened in the IDE (saved_layouts)
+					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active) || bool(ide) && ide_layout.panes == 1 && pane_active[j], pane = known(tab_pane[j]), pane_active = pane_active[j], ide = bool(ide)})
 					continue
 				}
 				if kind == "browser" {
@@ -1371,15 +1376,21 @@ workspace_restore :: proc(text: string) -> string {
 
 // Old workspaces used one tree. Restore it independently for each kind,
 // dropping empty leaves on each side. New layouts index the same saved tabs.
+// has_ide: the session has an IDE view (not Atlas: session_has_ide). An editor's place comes from
+// "ide_panes", and a Markdown tab's when it says "ide" (the user opened it in the IDE: ide_kind).
+// A Markdown tab without it (an older Deckhand kept every preview in the IDE), and every tab of
+// Atlas, comes back in the Session set: its saved place there is its first pane, not shown.
 @(private = "file")
-saved_layouts :: proc(o: json.Object, tabs: json.Array) -> (layout, ide: Restore_Layout, pane: []int, active: []bool) {
+saved_layouts :: proc(o: json.Object, tabs: json.Array, has_ide := true) -> (layout, ide: Restore_Layout, pane: []int, active: []bool) {
 	layout, pane, active = panes_parse(o["panes"], len(tabs))
+	if !has_ide do return layout, {}, pane, active
 	if "ide_panes" not_in o do return layout, layout, pane, active
 	files, file_pane, file_active := panes_parse(o["ide_panes"], len(tabs))
 	for v, i in tabs {
 		tab, _ := v.(json.Object)
 		kind, _ := tab["kind"].(json.String)
-		if kind == "editor" || kind == "markdown" do pane[i], active[i] = file_pane[i], file_active[i]
+		ide, _ := tab["ide"].(json.Boolean)
+		if kind == "editor" || kind == "markdown" && ide do pane[i], active[i] = file_pane[i], file_active[i]
 	}
 	return layout, files, pane, active
 }

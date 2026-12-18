@@ -967,8 +967,9 @@ project_tab_sets :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	h.view_rev = 1
 	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
-	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"shell"},{"session":5,"id":8,"kind":"editor","title":"code"},{"session":5,"id":9,"kind":"changes","title":"Changes"}]}`))
-	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":8,"kind":"editor","name":"code","doc":4},{"session":5,"tab":9,"kind":"changes","name":"","title":"Changes","doc":0}],"open":[{"id":14,"name":"elsewhere.txt"}]}`))
+	// a Markdown preview is a Session tab (the core's "set"): in the session strip, never the IDE's
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"shell"},{"session":5,"id":8,"kind":"editor","title":"code"},{"session":5,"id":9,"kind":"changes","title":"Changes"},{"session":5,"id":10,"kind":"markdown","title":"notes.md","set":"session"},{"session":5,"id":11,"kind":"markdown","title":"spec.md","set":"ide"}]}`))
+	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":8,"kind":"editor","name":"code","doc":4},{"session":5,"tab":9,"kind":"changes","name":"","title":"Changes","doc":0},{"session":5,"tab":10,"kind":"markdown","name":"notes.md","doc":5},{"session":5,"tab":11,"kind":"markdown","name":"spec.md","doc":6}],"open":[{"id":14,"name":"elsewhere.txt"}]}`))
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	host_activate(&h, PROFILE_COMPACT)
 	for platform in ([]string{"macos", "web"}) {
@@ -979,6 +980,11 @@ project_tab_sets :: proc(t: ^testing.T) {
 			for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 				tr := &h.profiles[profile].tree
 				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:7") != 0, !ide)
+				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:10") != 0, !ide)
+				testing.expect(t, work_node(tr, "deckhand.ide", "tab:10") == 0 && work_node(tr, "deckhand.ide", "file:10") == 0, "no Session preview in the IDE")
+				// one the user opened in the IDE stays there
+				testing.expect(t, work_node(tr, "deckhand.work", "tab:11") == 0, "no IDE preview in the session strip")
+				testing.expect_value(t, work_node(tr, "deckhand.ide", profile == PROFILE_DESKTOP ? "tab:11" : "file:11") != 0, ide)
 				for key in ([]string{"tab:8", "tab:9"}) {
 					testing.expect_value(t, work_node(tr, "deckhand.work", key), 0)
 					item := profile == PROFILE_DESKTOP ? key : fmt.tprintf("file:%s", key[4:])
@@ -1003,4 +1009,92 @@ project_tab_sets :: proc(t: ^testing.T) {
 			if mode == "files" do testing.expect(t, work_node(tr, "deckhand.ide", "deckhand.changes") != 0)
 		}
 	}
+}
+
+// Atlas has no IDE: the tabs opened in its Home session follow its sections in the tab bar, the
+// one in front takes the page, and a section takes it back (Chat's tab in front again). Its
+// pinned tabs are the sections, not repeated.
+@(test)
+atlas_opened_tabs :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+	assert(host_set_view(&h, "sessions", `{"current":9,"home":9,"open":[{"id":5,"project":1,"title":"Ship it","home":false},{"id":9,"project":0,"title":"Atlas","home":true}]}`))
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"zsh"},{"session":9,"id":30,"kind":"pi","title":"Chat","pinned":true,"set":"session"},{"session":9,"id":31,"kind":"atlas_view","title":"Inbox","pinned":true,"set":"session"},{"session":9,"id":32,"kind":"shell","title":"zsh","set":"session"},{"session":9,"id":33,"kind":"markdown","title":"PLAN.md","set":"session","source":false}]}`))
+	assert(host_set_view(&h, "status", `{"current_session":9,"active_tab":33,"home_open":true}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	host_activate(&h, PROFILE_COMPACT)
+	A :: "deckhand.atlas"
+	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tr := &h.profiles[profile].tree
+		for key in ([]string{"tab:32", "tab:33", "close:32", "close:33", "markdown"}) do testing.expectf(t, work_node(tr, A, key) != 0, "%d: %s", profile, key)
+		// the tab in front keeps its own tools (work.lua's), above Atlas's page
+		testing.expectf(t, work_node(tr, "tab_tools", "source") != 0, "%d: Source in the tab's tools", profile)
+		for key in ([]string{"tab:7", "tab:30", "tab:31", "close:30", "terminal"}) do testing.expectf(t, work_node(tr, A, key) == 0, "%d: no %s", profile, key)
+		testing.expect(t, .Selected in tr.nodes[work_node(tr, A, "tab:33")].flags && .Selected not_in tr.nodes[work_node(tr, A, "section:chat")].flags, "the tab in front, not Chat")
+	}
+	work_expect(t, work_event(t, &h, A, "tab:32"), `"action":"focus_tab","args":{"tab_id":32}`)
+	work_expect(t, work_event(t, &h, A, "close:33"), `"action":"close_tab","args":{"tab_id":33}`)
+	work_expect(t, work_event(t, &h, "tab_tools", "source", "toggle"), `"action":"markdown_view","args":{"source":true,"tab_id":33}`)
+	work_expect(t, work_event(t, &h, A, "section:inbox"), `"action":"focus_tab","args":{"tab_id":30}`)
+	// Chat's tab in front: the section's page again, and the opened tabs stay listed
+	assert(host_set_view(&h, "status", `{"current_session":9,"active_tab":30,"home_open":true}`))
+	host_update(&h)
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, work_node(tr, A, "markdown") == 0 && work_node(tr, A, "tab:33") != 0 && .Selected not_in tr.nodes[work_node(tr, A, "tab:33")].flags)
+	testing.expect_value(t, work_event(t, &h, A, "section:memory"), "")
+	testing.expect(t, .Selected in tr.nodes[work_node(tr, A, "section:memory")].flags)
+	testing.expect(t, work_node(tr, "tab_tools", "source") == 0, "no tab tools for Chat")
+	// a page with unsent comments asks before it closes, as in a project session
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":9,"id":30,"kind":"pi","title":"Chat","pinned":true,"set":"session"},{"session":9,"id":34,"kind":"browser","title":"Docs","set":"session","comments":1,"comments_ask":true}]}`))
+	assert(host_set_view(&h, "status", `{"current_session":9,"active_tab":34,"home_open":true}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, "deckhand.work", "comments_ask:34") != 0 && work_node(tr, "tab_tools", "comments") != 0, "the close asks; Send comments stays")
+	work_expect(t, work_event(t, &h, "choices", "drop"), `"action":"close_tab","args":{"comments":"drop","tab_id":34}`)
+	// a Changes tab in a browser: the selected file's diff, never the native diff surface
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":9,"id":30,"kind":"pi","title":"Chat","pinned":true,"set":"session"},{"session":9,"id":35,"kind":"changes","title":"Changes","set":"session"}]}`))
+	assert(host_set_view(&h, "files", `{"changes":{"selected":35,"files":[{"path":"a.txt","selected":true,"diff":"@@ -1 +1 @@\n-a\n+b\n"}]}}`))
+	assert(host_set_view(&h, "status", `{"current_session":9,"active_tab":35,"home_open":true}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, A, "selected_diff") != 0 && work_node(tr, A, "diff_scroll") != 0, "the browser's diff")
+}
+
+// A Markdown preview in front of a session keeps the session's Inspector (its header, its
+// sections) and adds the preview's outline; another tab in front: no outline.
+@(test)
+inspector_preview_outline :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"zsh","set":"session"},{"session":5,"id":10,"kind":"markdown","title":"notes.md","set":"session"}]}`))
+	assert(host_set_view(&h, "files", `{"outline_symbols":[{"name":"Intro","line":1,"kind":"heading","depth":0},{"name":"Usage","line":9,"kind":"heading","depth":1}]}`))
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":10,"left_tab":"sessions"}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	host_activate(&h, PROFILE_COMPACT)
+	I :: "deckhand.inspector"
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, work_node(tr, I, "section:outline") != 0 && work_node(tr, I, "symbol:2") != 0, "the preview's outline")
+	testing.expect(t, work_node(tr, I, "subtitle") != 0, "still the session's Inspector")
+	work_expect(t, work_event(t, &h, I, "symbol:2"), `"action":"goto","args":{"line":9,"tab_id":10}`)
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"sessions"}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, I, "section:outline") == 0, "no outline behind a shell")	// the IDE's Inspector counts the IDE's own documents, not the session's previews (as ide.lua)
+	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":10,"kind":"markdown","name":"notes.md","doc":5},{"session":5,"tab":11,"kind":"markdown","name":"spec.md","doc":6},{"session":5,"tab":12,"kind":"editor","name":"a.txt","doc":7}]}`))
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"shell","title":"zsh","set":"session"},{"session":5,"id":10,"kind":"markdown","title":"notes.md","set":"session"},{"session":5,"id":11,"kind":"markdown","title":"spec.md","set":"ide"},{"session":5,"id":12,"kind":"editor","title":"a.txt","set":"ide"}]}`))
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":12,"left_tab":"files"}`))
+	host_update(&h)
+	counts := work_node(tr, I, "counts")
+	testing.expect(t, counts != 0 && uiir.str_get(tr, tr.nodes[counts].text) == "2 open · 0 unsaved", "the IDE's two")
 }

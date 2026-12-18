@@ -412,6 +412,13 @@ mod_ui_prompt_reply                          user_here     Y  .   .   .   .     
 restart_without_mods                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 set_page_detail                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 mod_open                                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+service_list                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
+service_logs                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
+service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
+service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
+service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
+service_save                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+service_delete                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 harness_overlay_list                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 harness_overlay_set                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    harness_overlay
 harness_overlay_approve                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -523,3 +530,13 @@ memory_describe{project_id=0}                query         Y     Y      .      .
 memory_describe{project_id=1}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
 memory_describe{project_id=2}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
 memory_describe{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+
+# services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run
+# command                                    who           ui hub web ctl ctlhub script int none panel panel2 claude claude2 atlas app host modall lhub job mod
+service_list                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
+service_logs                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
+service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
+service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
+service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
+service_save                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .
+service_delete                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .

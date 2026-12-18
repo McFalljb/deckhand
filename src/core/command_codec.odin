@@ -101,6 +101,8 @@ COMMAND_NAMES := [?]struct {
 	{Mod_Action, "mod.action"},
 	{Bar_Set, "bar.set"},
 	{Bar_Remove, "bar.remove"},
+	{Service_Start_Cmd, "service_start"},
+	{Service_Restart_Cmd, "service_restart"},
 }
 
 Cmd_Tx :: enum u8 {

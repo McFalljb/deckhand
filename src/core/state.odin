@@ -311,6 +311,7 @@ Left_Tab :: enum {
 	All_Jobs, // jobs across workspaces
 	Project_Settings, // project-specific settings, not the global Settings sheet
 	Mods, // the Mods page: every Lua mod as a card (ui/deckhand/components/mods.lua)
+	Services, // the Services page: this Mac's services (services_run.odin; the page: the UI's)
 }
 
 // The Files tab (files.odin): which folders are expanded, per tree root
@@ -589,6 +590,7 @@ State :: struct {
 	docs_recoverable:      [dynamic]Doc_Recoverable, // recovery copies found at start (doc_journal.odin; not saved)
 	dry_docks:             [dynamic]Dry_Dock, // Dry Docks (dry_dock.odin; <data_dir>/dry_docks.json, not workspace.json)
 	dock_recipes:          [dynamic]Dry_Dock_Recipe, // saved Dry Dock recipes (dry_dock.odin)
+	services:              [dynamic]Service_Row, // this Mac's services (services_run.odin; <data>/services.json, not workspace.json)
 }
 
 // A session holder whose code is not ours answered (holder_client.odin Refused_Code): the window

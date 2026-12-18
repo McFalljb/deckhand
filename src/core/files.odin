@@ -104,7 +104,7 @@ files_state_gen: u64
 // ---- commands ----
 
 left_tab_is_global :: proc(tab: Left_Tab) -> bool {
-	return tab == .Docks || tab == .Inventory || tab == .All_Jobs || tab == .Mods
+	return tab == .Docks || tab == .Inventory || tab == .All_Jobs || tab == .Mods || tab == .Services
 }
 
 files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {

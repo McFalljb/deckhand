@@ -178,6 +178,8 @@ init :: proc "c" () {
 		core.doc_journal_scan() // unsaved documents' recovery copies from a crash (doc_journal.odin)
 		core.dry_docks_load_state() // the Dry Docks the views list (dry_dock.odin)
 	}
+	// services.json first: their claim runs in holder_adopt_all, before the tabs' (services_run.odin)
+	if !core.autotest_active || core.hook_env(.Data_Dir) != "" do core.services_load()
 	// the session holder: tabs whose processes it kept since the last run get them back now
 	// (holder_adopt.odin); with keep_sessions on it is connected (or launched) here
 	core.holder_adopt_all()
@@ -1063,6 +1065,10 @@ event :: proc(e: ^sapp.Event) {
 		if core.autotest_active do fmt.println("[autotest] quit: windows hidden")
 		// keep_sessions: the holder keeps the held tabs (snapshots and handover.json first);
 		// otherwise they are released as direct ones are hung up
+		// services first, with the core's own stop path (Stop All; any quit while Keep sessions
+		// running is off): never the holder's pid-only SIGHUP (services_run.odin)
+		if core.app_stop_sessions || !core.state.settings.keep_sessions do core.services_stop_all()
+		core.services_shutdown()
 		if core.app_stop_sessions do core.holder_shutdown()
 		else do core.holder_handover()
 		core.relaunch_helper_send("") // an update's helper without a secret (none was handed over): it only relaunches

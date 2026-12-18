@@ -968,6 +968,14 @@ Command :: union {
 	// The Mods page: its details drawer and a card's click (mod_open.odin)
 	Set_Page_Detail,
 	Mod_Open,
+	// Services (services.odin, services_run.odin; docs/plans/mods-and-services.md §4, P3)
+	Service_List,
+	Service_Logs,
+	Service_Start_Cmd,
+	Service_Stop,
+	Service_Restart_Cmd,
+	Service_Save,
+	Service_Delete,
 	// Harness-rule overlays with 3 mandatory guards (harness_overlay.odin; #191 item 13)
 	Harness_Overlay_List,
 	Harness_Overlay_Set,
@@ -1211,6 +1219,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 		}
 	}
 	if changed do after_change(cmd)
+	when TEST_HOOKS do services_check_or_say(command_type(cmd)) // tests and scenes: after every command (services_run.odin)
 	when TEST_HOOKS && ODIN_TEST {
 		if after_command_check != nil do after_command_check(cmd) // check the derived state, also after refusals
 		#partial switch _ in cmd {
@@ -1262,6 +1271,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Harness_Capabilities, Catalog_List, Catalog_Set_Activation, Catalog_Set_Activations, Prompt_Create, Instruction_Plan, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink: q3 = true // the capability matrix, catalog resolutions, instruction plans (their text) and setup templates: caller's only, never broadcast in an event (harness_caps.odin, tool_catalog.odin, setup_templates.odin)
 	case Dry_Dock_Create, Dry_Dock_List, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource, Dry_Dock_Recipe_Save, Dry_Dock_Recipe_Delete: q3 = true // folders and their paths: the caller's only, never broadcast in an event; State.dry_docks says what changed (dry_dock.odin)
 	case Grant_List:           q3 = true // who may change what: the user's view only (delegation.odin)
+	case Service_List, Service_Logs, Service_Save: q3 = true // a service's spec and its log: the caller's only (services_run.odin); service.changed says what changed
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Mod_Exec, Mod_Exec_Status: q3 = true // a command line and its output: the mod's only; mod.exec.done is its one log line (mod_exec.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1336,6 +1346,10 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 		if pi_report_refused(caller) do return false
 	case Grant_Create, Grant_List, Grant_Pause, Grant_Resume, Grant_Revoke, Grant_Narrow, Grant_Undo_Group:
 		if caller_from_hub(caller) do return false // agent access is this machine's user's (delegation.odin)
+	case Service_List, Service_Logs, Service_Start_Cmd, Service_Stop, Service_Restart_Cmd, Service_Save, Service_Delete:
+		// this Mac's services: never another machine's core, never a job run (a control caller
+		// .Anyone would admit) (docs/plans/mods-and-services.md §4.6)
+		if caller_from_hub(caller) || caller.job_run != 0 do return false
 	}
 	// a Claude tab (panel + claude): its own claude.* reports, never a pi bridge's; and only
 	// a Claude tab sends those (scripts too, for tests)
@@ -2174,6 +2188,20 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_set_page_detail(c)
 	case Mod_Open:
 		return apply_mod_open(c, caller, request_id)
+	case Service_List:
+		return apply_service_list(c)
+	case Service_Logs:
+		return apply_service_logs(c, caller)
+	case Service_Start_Cmd:
+		return apply_service_run(c.id, .Start)
+	case Service_Stop:
+		return apply_service_run(c.id, .Stop)
+	case Service_Restart_Cmd:
+		return apply_service_run(c.id, .Restart)
+	case Service_Save:
+		return apply_service_save(c)
+	case Service_Delete:
+		return apply_service_delete(c)
 	case Mod_Exec:
 		return apply_mod_exec(c, caller)
 	case Mod_Exec_Status:

@@ -72,6 +72,11 @@ AM_SCOPE_COLS := [?]Am_Col {
 	{name = "script", caller = {kind = .Script}},
 }
 
+// The services section's extra column: a job run's connection, a control caller whose job run
+// is live (docs/plans/mods-and-services.md §4.6).
+@(private = "file")
+AM_JOB_REF :: 7_301
+
 // The scope rows: each query by project (0: the default), every project and another account.
 @(private = "file")
 AM_SCOPE := [?]Am_Variant {
@@ -216,6 +221,16 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	// a mod, whatever its caps: nothing above its ceiling, nothing denied to mods (mod_caller.odin)
 	if who != .Query && who != .Anyone && who != .Own_Session do refused(t, row, cells, "above a mod's ceiling", "modall", "mod")
 	for d in MOD_DENIED_COMMANDS do if d == command_type(cmd) do refused(t, row, cells, "denied to mods", "modall", "mod")
+	// services (§4.6, P3): this Mac's, never another machine's; no tab agent, app or mod in P3;
+	// saving or deleting a spec is the user's at this Mac (the services section adds job runs)
+	if strings.has_prefix(row, "service_") {
+		refused(t, row, cells, "this Mac's services", "hub", "ctlhub", "lhub", "panel", "panel2", "claude", "claude2", "atlas", "app", "host", "modall", "mod", "none")
+		if row == "service_save" || row == "service_delete" {
+			testing.expectf(t, who == .User_Here, "%s: the user's at this Mac (who %v)", row, who)
+			refused(t, row, cells, "the user's at this Mac", "web", "ctl", "script")
+		} else do testing.expectf(t, who == .Anyone, "%s: .Anyone plus refusals (who %v)", row, who)
+		if job, ok := cells["job"]; ok do testing.expectf(t, job == ".", "%s: a job run let through", row)
+	}
 }
 
 // What bounds what other machines and agents may do here (the confirmation policy, the pi jobs
@@ -383,6 +398,26 @@ authority_matrix :: proc(t: ^testing.T) {
 		}
 	}
 	state.settings.memory_cross_project = false
+	// the services section: each service_* command by the callers §4.6 names, a job run's too
+	{
+		jobs_test_push_run(AM_JOB_REF)
+		defer jobs_test_pop_run()
+		cols := make([dynamic]Am_Col, context.temp_allocator)
+		append(&cols, ..AM_COLS[:])
+		append(&cols, Am_Col{name = "job", caller = {kind = .Control, job_run = AM_JOB_REF}})
+		strings.write_string(&b, "\n# services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run\n")
+		fmt.sbprintf(&b, "%-44s %-13s", "# command", "who")
+		for c in cols do fmt.sbprintf(&b, " %s", c.name)
+		strings.write_string(&b, " mod\n")
+		n := 0
+		for _, i in u.variants {
+			cmd := cg_sample(i, 0)
+			if !strings.has_prefix(command_type(cmd), "service_") do continue
+			am_row(t, &b, command_type(cmd), cmd, cols[:])
+			n += 1
+		}
+		testing.expect_value(t, n, 7)
+	}
 	got := strings.to_string(b)
 	root := tr_root()
 	os.make_directory_all(fmt.tprintf("%s/build/authority", root))

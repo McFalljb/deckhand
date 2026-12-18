@@ -663,6 +663,17 @@ event_json :: proc(ev: Event, full := false) -> string {
 		strings.write_byte(&b, ',')
 		mod_exec_write_result(&b, e.code, {signal = e.signal, timed_out = e.timed_out, cancelled = e.cancelled, truncated = e.truncated, error = e.error, stdout = e.stdout, stderr = e.stderr}, e.duration_ms, full)
 		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Service_Changed_Event:
+		kv_str(&w, "event", "service.changed")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_str(&w, "id", e.id)
+		kv_str(&w, "status", enum_wire_name(e.status))
+		kv_str(&w, "health", e.health)
+		kv_u64(&w, "restarts", u64(e.restarts))
+		key(&w, "last_exit")
+		if e.last_exit.known do fmt.sbprintf(&b, `{{"code":%d,"signal":%d}}`, e.last_exit.code, e.last_exit.signal)
+		else do strings.write_string(&b, "null")
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
 	case Core_Tick_Event:
 		kv_str(&w, "event", "core.tick")
 		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
@@ -1440,6 +1451,36 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_u64(&st, "memory_fts_retention_days", u64(memory_fts_retention_days()))
 		kv_bool(&st, "mod_allow_hide_rows", s.settings.mod_allow_hide_rows)
 		obj_end(&st)
+	}
+	// this Mac's services (services_run.odin), at get_state's level of detail (§4.9): no
+	// description, no spec; the name one line, marked as data. Never to another machine's core.
+	if !hub {
+		key(&w, "services")
+		strings.write_byte(b, '[')
+		for r, i in s.services {
+			if i > 0 do strings.write_byte(b, ',')
+			o := obj_begin(b)
+			kv_str(&o, "id", r.id)
+			kv_str(&o, "owner", r.owner)
+			kv_str(&o, "name", one_line(r.name, context.temp_allocator))
+			kv_bool(&o, "name_is_data", true)
+			kv_str(&o, "status", enum_wire_name(r.status))
+			kv_str(&o, "health", r.health)
+			key(&o, "ports")
+			strings.write_byte(b, '[')
+			for p, j in r.ports {
+				if j > 0 do strings.write_byte(b, ',')
+				strings.write_int(b, p)
+			}
+			strings.write_byte(b, ']')
+			kv_str(&o, "open", r.open)
+			kv_u64(&o, "restarts", u64(r.restarts))
+			key(&o, "last_exit")
+			if r.last_exit.known do fmt.sbprintf(b, `{{"code":%d,"signal":%d}}`, r.last_exit.code, r.last_exit.signal)
+			else do strings.write_string(b, "null")
+			obj_end(&o)
+		}
+		strings.write_byte(b, ']')
 	}
 	obj_end(&w)
 }

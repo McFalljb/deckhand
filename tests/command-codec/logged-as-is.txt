@@ -260,6 +260,13 @@ Restore_Sidebar.pinned_projects
 Restore_Sidebar.pinned_sessions
 Reveal_In_Finder.path
 Reveal_Path.pi_session_id
+Service_Delete.id
+Service_List.id
+Service_Logs.id
+Service_Restart_Cmd.id
+Service_Save.id
+Service_Start_Cmd.id
+Service_Stop.id
 Session_Info.pi_session_id
 Session_Info.to
 Set_Agent_Model.model

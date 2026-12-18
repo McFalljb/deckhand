@@ -337,6 +337,9 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 	any_held := false
 	for s in state.open_sessions do for t in s.tabs do if t.held != 0 do any_held = true
 	started := holder_client_start()
+	// services first (services_run.odin): their recorded terminals are claimed before any tab
+	// rule runs, so no tab adopts one and none is hung up as unclaimed
+	services_claim(started)
 	if !started {
 		// a holder answered but did not attach: what it kept runs on there, so those tabs wait
 		// (not started, held ids saved again) rather than start a second copy beside it

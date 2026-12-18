@@ -5803,9 +5803,9 @@ services_log_poll_keeps_results :: proc(t: ^testing.T) {
 		#partial switch c in cmd {
 		case core.Service_Save: return core.fail("mkdocs was not found")
 		case core.Service_Logs:
-			proof_log_reads += 1
-			from := c.since
-			return {ok = true, data = fmt.tprintf(`{{"id":"u/api","text":"read %d\n","from":%d,"next":%d,"size":%d,"reset":false}}`, proof_log_reads, from, from + 7, from + 7)}
+			proof_log_reads += 1 // the log grows by a line each read: each read is published
+			n := proof_log_reads * 7
+			return {ok = true, data = fmt.tprintf(`{{"id":"u/api","text":"read %d\n","from":%d,"next":%d,"size":%d,"reset":false,"log":"A"}}`, proof_log_reads, n - 7, n, n)}
 		}
 		return {ok = true}
 	}
@@ -5845,12 +5845,10 @@ services_log_poll_keeps_results :: proc(t: ^testing.T) {
 @(private = "file")
 proof_svc_log: struct {text, turn: string, asks: [dynamic]string}
 
-// A log that turned over between two reads starts the drawer again from the new log's beginning,
-// never splices it onto the old one: each read passes the last answer's next and log back
-// (service_logs{since, log}), and the model of service_logs below answers as PROTOCOL.md says (a
-// log other than the one named, or a since past its end: reset, from its start; else whole lines
-// from the first at or after since). The rotated log's line boundary falls at the old next, so a
-// read without log would splice.
+// The drawer reads the log's end each second (service_logs{id}: no since, no log) and shows the
+// last read as it is: a log that turned over shows the new log, never one spliced onto the old; a
+// read with nothing new (the same next and log) is not published; and a UI reload (a theme change)
+// with the drawer open still shows the log (the view outlives the component's state).
 @(test)
 services_log_rotation_resets :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
@@ -5873,21 +5871,13 @@ services_log_rotation_resets :: proc(t: ^testing.T) {
 		if !is do return {ok = true}
 		l := &proof_svc_log
 		append(&l.asks, fmt.tprintf("%d:%s", c.since, c.log))
-		from, reset := int(c.since), false
-		if from > len(l.text) || (c.log != "" && c.log != l.turn) do from, reset = 0, true
-		if from > 0 && l.text[from - 1] != '\n' {
-			nl := strings.index_byte(l.text[from:], '\n')
-			from = nl < 0 ? len(l.text) : from + nl + 1
-		}
 		out := strings.builder_make(context.temp_allocator)
 		strings.write_string(&out, `{"id":"u/api","text":`)
-		core.json_quote(&out, l.text[from:])
-		fmt.sbprintf(&out, `,"from":%d,"next":%d,"size":%d,"reset":%v,"log":"%s"}}`, from, len(l.text), len(l.text), reset, l.turn)
+		core.json_quote(&out, l.text)
+		fmt.sbprintf(&out, `,"from":0,"next":%d,"size":%d,"reset":false,"log":"%s"}}`, len(l.text), len(l.text), l.turn)
 		return {ok = true, data = strings.to_string(out)}
 	}
-	shown :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> string {
-		b.tail.at = {} // the next second has come
-		testing.expect(t, ui_bridge_tail_tick(b), "a read")
+	frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> string {
 		s.version += 1
 		ui_bridge_sync_views(b, s)
 		proof_frame(t, b, "services log rotation")
@@ -5896,13 +5886,27 @@ services_log_rotation_resets :: proc(t: ^testing.T) {
 		i := proof_find(tree, "text", proof_find(tree, "service_log"))
 		return i == 0 ? "" : uiir.str_get(tree, tree.nodes[i].text)
 	}
-	testing.expect_value(t, shown(t, &b, s), "one\n")
+	read :: proc(b: ^UI_Host_Bridge) -> bool {
+		b.tail.at = {} // the next second has come
+		return ui_bridge_tail_tick(b)
+	}
+	testing.expect(t, read(&b), "the first read is published")
+	testing.expect_value(t, frame(t, &b, s), "one\n")
+	testing.expect(t, !read(&b), "nothing new: not published")
 	proof_svc_log.text = "one\ntwo\n"
-	testing.expect_value(t, shown(t, &b, s), "one\ntwo\n")
-	proof_svc_log.text, proof_svc_log.turn = "rotated\nZZZ\n", "B" // turned over; "ZZZ" starts at the old next (8)
-	testing.expect_value(t, shown(t, &b, s), "rotated\nZZZ\n")
-	proof_svc_log.text = "rotated\nZZZ\nmore\n"
-	testing.expect_value(t, shown(t, &b, s), "rotated\nZZZ\nmore\n")
-	want := []string{"0:", "4:A", "8:A", "12:B"}
-	testing.expectf(t, slice.equal(proof_svc_log.asks[:], want), "each read's since and log: %v", proof_svc_log.asks[:])
+	testing.expect(t, read(&b), "a newer end")
+	testing.expect_value(t, frame(t, &b, s), "one\ntwo\n")
+	// a theme change: the UI package reloads, the drawer still shows the log
+	reloads := b.counters.reloads
+	s.settings.appearance = s.settings.appearance == .Light ? .Dark : .Light
+	testing.expect(t, ui_bridge_reload(&b), "the UI reloads")
+	testing.expect(t, b.counters.reloads > reloads)
+	testing.expect_value(t, frame(t, &b, s), "one\ntwo\n")
+	testing.expect(t, !read(&b), "and is not read again into it")
+	testing.expect_value(t, frame(t, &b, s), "one\ntwo\n")
+	proof_svc_log.text, proof_svc_log.turn = "rotated\nZZZ\n", "B" // turned over: the same length, another log
+	testing.expect(t, read(&b), "the rotated log")
+	testing.expect_value(t, frame(t, &b, s), "rotated\nZZZ\n")
+	for a in proof_svc_log.asks do testing.expectf(t, a == "0:", "each read asks for the end, no position: %v", proof_svc_log.asks[:])
+	testing.expect_value(t, len(proof_svc_log.asks), 5)
 }

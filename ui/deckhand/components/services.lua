@@ -6,11 +6,11 @@
 -- (service_save and service_delete are User_Here: a browser shows "at your Mac"). A service's log
 -- opens beside the cards, or in their place on a narrow window or a phone; which one is the
 -- core's (set_page_detail{page = "services"}, view.page_detail), and while it shows, the window
--- (ui_bridge_tail_tick) or the core for a browser (ui_supervisor_tail_tick) reads the log's next
--- bytes once a second (service_logs{id, since}): the replies come in their own view,
--- deck.view.service_log (never window.last_result, so they cannot replace another command's
--- answer), and the drawer appends them here. Every button is a core command. Reads
--- deck.view.services.
+-- (ui_bridge_tail_tick) or the core for a browser (ui_supervisor_tail_tick) reads the log's end
+-- once a second (service_logs{id}: the last 64 KiB, whole lines): the replies come in their own
+-- view, deck.view.service_log (never window.last_result, so they cannot replace another command's
+-- answer), and the drawer shows the last one's text as it is (nothing kept here: a UI reload shows
+-- it again). Every button is a core command. Reads deck.view.services.
 local k = ui.kit
 
 -- Each status: its word, its tone (POLISH-V2.md Colour) and its glyph (kit.status_icon), in the
@@ -67,35 +67,19 @@ end
 
 -- ---- what the core answered this window (or browser): kept per service, read in select ----
 
--- the log drawer's text per service id: {text, next, log, seq}; the replies appended in order (a
--- reset, a reply from another log, or one that does not start where the last ended, starts it
--- again)
-local tails = {}
-local TAIL_MAX = 64 * 1024
 -- service_list{id}'s answer per id: {spec, changed, seq}: what Edit and Review… open
 local specs = {}
 -- the last service_save's answer: {seq, ok, error, id, note}
 local saved = {seq = 0}
--- the last reply read from each channel: window.last_result's and service_log's own sequences
-local seen = {result = 0, log = 0}
+-- the last window.last_result read (its sequence)
+local seen = 0
 
-local function note(reply, channel)
+local function note(reply)
 	local seq = reply.seq or 0
-	if seq <= seen[channel] then return end
-	seen[channel] = seq
+	if seq <= seen then return end
+	seen = seq
 	local d = type(reply.data) == "table" and reply.data or {}
-	if channel == "log" then
-		if reply.command ~= "service_logs" or not reply.ok or not d.id then return end
-		local t = tails[d.id]
-		local text = d.text or ""
-		-- appended only where the last ended, in the same log (another log: rotated since)
-		if t and not d.reset and d.from == t.next and (d.log or "") == t.log then text = t.text .. text end
-		if #text > TAIL_MAX then
-			text = text:sub(#text - TAIL_MAX + 1)
-			text = text:match("\n(.*)$") or text -- whole lines
-		end
-		tails[d.id] = {text = text, next = d.next or 0, log = d.log or "", seq = seq}
-	elseif reply.command == "service_list" and reply.ok and type(d.service) == "table" then
+	if reply.command == "service_list" and reply.ok and type(d.service) == "table" then
 		specs[d.service.id] = {spec = d.spec or "", changed = d.changed_spec, seq = seq}
 	elseif reply.command == "service_save" then
 		saved = {seq = seq, ok = reply.ok == true, error = reply.error or "", id = d.id, note = d.note}
@@ -234,7 +218,7 @@ local function drawer(p, compact)
 			k.button{key = "copy", label = "Copy", dense = true, disabled = not s,
 				on_press = s and {kind = "native", action = "service_logs_copy", args = {id = s.id}} or nil},
 			ui.spacer{key = "gap", grow = 1},
-			tail and ui.text{key = "size", (tail.text and #tail.text or 0) >= TAIL_MAX and "the last 64 KiB" or "", size = "caption", fg = "text_secondary"} or false},
+			tail and ui.text{key = "size", tail.part and "the last 64 KiB" or "", size = "caption", fg = "text_secondary"} or false},
 		ui.column{key = "body", w = "grow", grow = 1, pad = {0, 16, 16, 16}, body}}
 end
 
@@ -349,17 +333,19 @@ return ui.component{
 		local client = v.client or {}
 		local mac = (client.caps or {}).local_window == true
 		local reply = (v.window or {}).last_result or {}
-		note(reply, "result")
-		note(v.service_log or {}, "log")
+		note(reply)
 		local detail = (nav.page_detail or {}).page == "services" and (nav.page_detail.id or "") or ""
-		local t = tails[detail]
+		-- the drawer's log: the last read's text, when it is this service's
+		local log = v.service_log or {}
+		local d = type(log.data) == "table" and log.data or {}
+		local t = log.command == "service_logs" and log.ok and detail ~= "" and d.id == detail and {text = d.text or "", part = (d.from or 0) > 0} or nil
 		local copy = {}
 		for id, x in pairs(specs) do copy[id] = {spec = x.spec, changed = x.changed} end
 		return {
 			loading = sv == nil, items = (sv or {}).items or {}, max = (sv or {}).max or 32, keep = (sv or {}).keep_sessions ~= false,
 			may_run = (sv or {}).may_run ~= false, may_save = (sv or {}).may_save == true, may_delete = (sv or {}).may_delete == true,
 			mac = mac, host = (v.status or {}).host_name or "Deckhand host", detail = detail, seq = reply.seq or 0,
-			tail = t and {text = t.text} or nil, specs = copy, saved = {seq = saved.seq, ok = saved.ok, error = saved.error, note = saved.note},
+			tail = t, specs = copy, saved = {seq = saved.seq, ok = saved.ok, error = saved.error, note = saved.note},
 			wide = (client.width_class or "wide") == "wide", narrow = client.width_class == "narrow", compact = client.profile == "compact",
 		}
 	end,

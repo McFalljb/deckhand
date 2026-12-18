@@ -761,16 +761,24 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	clear(&ui_sup.wbuf)
 	// The Services log drawer's reads have their own selector: never web_result's last_result
 	// (another command's answer the browser has yet to see), and never the log's path.
-	// Its next and log are the drawer's next read's since and log (a rotation then reads afresh).
+	// Each read is the log's end; it is published only when its (next, log) changed since the
+	// last one (the pair is the only state): the same answer again sends nothing; a rotation (the
+	// same next, another log) does.
 	ui_sup.tail.id = strings.clone("u/api")
+	ui_sup.tail.next = -1
 	link_web_result("service_logs", {ok = true, data = `{"id":"u/api","text":"one\n","from":0,"next":4,"size":4,"reset":false,"log":"7-42","path":"/private/log"}`}, 0)
 	read := string(ui_sup.wbuf[:])
 	testing.expectf(t, strings.contains(read, `"views":{"service_log":{"seq":`) && strings.contains(read, `"text":"one\n"`) && strings.contains(read, `"log":"7-42"`) && !strings.contains(read, "web_result") && !strings.contains(read, "private"), "the log read's own view: %s", read)
-	testing.expect(t, ui_sup.tail.next == 4 && ui_sup.tail.log == "7-42", "the next read's since and log")
+	testing.expect(t, ui_sup.tail.next == 4 && ui_sup.tail.log == "7-42", "the pair published")
 	line, perr := json.parse_string(strings.trim_space(read), .JSON, true, context.temp_allocator)
 	views := (line.(json.Object) or_else nil)["views"].(json.Object) or_else nil
 	data := (views["service_log"].(json.Object) or_else nil)["data"].(json.Object) or_else nil
 	testing.expectf(t, perr == nil && (data["next"].(json.Integer) or_else 0) == 4, "one JSON line: %v %s", perr, read)
+	clear(&ui_sup.wbuf)
+	link_web_result("service_logs", {ok = true, data = `{"id":"u/api","text":"one\n","from":0,"next":4,"size":4,"reset":false,"log":"7-42"}`}, 0)
+	testing.expectf(t, len(ui_sup.wbuf) == 0, "nothing new: nothing sent: %s", string(ui_sup.wbuf[:]))
+	link_web_result("service_logs", {ok = true, data = `{"id":"u/api","text":"new\n","from":0,"next":4,"size":4,"reset":false,"log":"7-43"}`}, 0)
+	testing.expectf(t, strings.contains(string(ui_sup.wbuf[:]), `"text":"new\n"`) && ui_sup.tail.log == "7-43", "a rotation: the new log: %s", string(ui_sup.wbuf[:]))
 	clear(&ui_sup.wbuf)
 	// No project 999 exists. If any read crosses the command boundary it
 	// immediately answers with an error visible on this subscribed link.

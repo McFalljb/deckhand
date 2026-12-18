@@ -1368,11 +1368,12 @@ ui_bridge_chat_poll :: proc(b: ^UI_Host_Bridge) {
 }
 
 // The Services page's log drawer (ui/deckhand/components/services.lua): while this window shows a
-// service's log (the Services page with view.page_detail {services, id}), that log's next bytes
-// once a second (service_logs{id, since}), never blocking the frame. The reply is the window's
-// service_log view (bundled-only), where the drawer appends it; its next is the following read's
-// since. A paired browser's drawer reads its own (core ui_supervisor_tail_tick). true: a reply
-// came.
+// service's log (the Services page with view.page_detail {services, id}), that log's end once a
+// second (service_logs{id}: the last 64 KiB, whole lines), never blocking the frame. The reply is
+// the window's service_log view (bundled-only), which the drawer shows as it is; it is published
+// only when its (next, log) differ from the last one's, the tick's only state (a UI reload keeps
+// the view, so the drawer shows it again). A paired browser's drawer reads its own (core
+// ui_supervisor_tail_tick). true: a reply was published.
 ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 	if b == nil || b.cfg.platform == "web" do return false
 	t := &b.tail
@@ -1383,7 +1384,7 @@ ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 		delete(t.id)
 		delete(t.log)
 		t.id, t.log = strings.clone(want), ""
-		t.next, t.at = 0, {}
+		t.next, t.at = -1, {} // none published yet
 	}
 	if t.id == "" do return false
 	res: core.Result
@@ -1398,8 +1399,7 @@ ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 	} else {
 		if t.at != {} && time.tick_since(t.at) < core.SERVICE_TAIL_EVERY do return false
 		t.at = time.tick_now()
-		// since and log: the last answer's next and log (another log now: a rotation, read from its start)
-		cmd := core.Service_Logs{id = t.id, since = t.next, log = t.log}
+		cmd := core.Service_Logs{id = t.id} // the end of the log
 		if b.cfg.run != nil {
 			res, ready = b.cfg.run(cmd), true
 		} else {
@@ -1408,20 +1408,18 @@ ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 			if err != "" do return false
 		}
 	}
-	if !ready || res.pending do return false
+	if !ready || res.pending || res.remote != 0 do return false
 	if res.ok {
-		next: struct {id, log: string, next: i64}
-		if ok, _ := core.atlas_wire_decode(res.data, &next); ok && next.id == t.id {
-			t.next = next.next
-			if next.log != t.log {
-				delete(t.log)
-				t.log = strings.clone(next.log)
-			}
+		cur: struct {id, log: string, next: i64}
+		if ok, _ := core.atlas_wire_decode(res.data, &cur); ok && cur.id == t.id {
+			if cur.next == t.next && cur.log == t.log do return false // nothing new
+			t.next = cur.next
+			delete(t.log)
+			t.log = strings.clone(cur.log)
 		}
 	}
 	// Its own selector, never last_result: a read once a second must not replace another
 	// command's answer that the UI has yet to see (a save's error, say).
-	if res.remote != 0 do return false
 	t.seq += 1
 	out := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&out, `{{"seq":%d,"command":"service_logs","ok":%v,"error":`, t.seq, res.ok)

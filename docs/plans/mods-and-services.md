@@ -828,8 +828,11 @@ exists).
 └──────────────────────────────────────────────┘
 ```
 
-- **Logs** open a drawer that follows the file while it is open (`service_logs{since}` once a
-  second). It offers **Pause**, **Copy**, **Reveal log file** and search. Which service's drawer
+- **Logs** open a drawer that follows the file while it is open: the window (or the core, for a
+  browser) reads its end once a second (`service_logs{id}`: the last 64 KiB, whole lines) and
+  publishes the reply to the `service_log` view only when its `(next, log)` changed, the tick's
+  only state; the drawer shows the last reply's text as it is and keeps nothing, so a UI reload
+  (a theme change) or a rotation shows the log as it is. It offers **Pause**, **Copy**, **Reveal log file** and search. Which service's drawer
   is open is `view.page_detail{page:"services", id}`.
 - **Changed** cards (P3) say "changed: review" when the spec file no longer matches its approved
   hash. **Review…** opens the save form with the file's current text; **Save** approves it.

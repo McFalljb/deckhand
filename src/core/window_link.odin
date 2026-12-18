@@ -1315,10 +1315,10 @@ ui_supervisor_chat_tick :: proc() {
 
 // The Services page's log drawer in a paired browser (ui/deckhand/components/services.lua):
 // while it shows a service's log (the Services page with view.page_detail {services, id}), that
-// log's next bytes once a second (service_logs{id, since}: the browser's own read, so redacted),
-// as the window's ui_bridge_tail_tick asks for its own. The reply is the browser's service_log
-// view (never web_result's last_result), where the drawer appends it; its next is the following
-// read's since.
+// log's end once a second (service_logs{id}: the browser's own read, so redacted), as the window's
+// ui_bridge_tail_tick asks for its own. The reply is the browser's service_log view (never
+// web_result's last_result), which the drawer shows as it is; it is published only when its
+// (next, log) differ from the last one's (link_web_result), the only state kept.
 SERVICE_TAIL_EVERY :: time.Second
 
 @(private)
@@ -1330,13 +1330,12 @@ ui_supervisor_tail_tick :: proc() {
 		delete(t.id)
 		delete(t.log)
 		t.id, t.log = strings.clone(want), ""
-		t.next, t.at = 0, {}
+		t.next, t.at = -1, {} // none published yet
 	}
 	if t.id == "" || ui_sup.owner != viewport_live || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
 	if t.at != {} && time.tick_since(t.at) < SERVICE_TAIL_EVERY do return
 	t.at = time.tick_now()
-	// since and log: the last answer's next and log (another log now: a rotation, read from its start)
-	link_run(Service_Logs{id = t.id, since = t.next, log = t.log}, link_command_caller(nil), "", true, "", effect = true)
+	link_run(Service_Logs{id = t.id}, link_command_caller(nil), "", true, "", effect = true) // the end of the log
 }
 
 @(private)
@@ -1379,6 +1378,16 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	// The log drawer's reads have their own selector (service_log, bundled-only like web_result):
 	// a read once a second must never replace last_result, another command's pending answer.
 	log := name == "service_logs"
+	if log && r.ok {
+		// published only when (next, log) changed since the last one: nothing new, nothing sent
+		cur: struct {id, log: string, next: i64}
+		if decoded, _ := atlas_wire_decode(r.data, &cur); decoded && cur.id == ui_sup.tail.id {
+			if cur.next == ui_sup.tail.next && cur.log == ui_sup.tail.log do return
+			ui_sup.tail.next = cur.next
+			delete(ui_sup.tail.log)
+			ui_sup.tail.log = strings.clone(cur.log)
+		}
+	}
 	if log {
 		ui_sup.tail.seq += 1
 		fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"service_log":{{"seq":%d,"command":"%s","ok":%v,"error":`, ui_sup.tail.seq, name, r.ok)
@@ -1470,13 +1479,6 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 		// command for every caller but the user at the Mac (services_run.odin); never the path.
 		tail: struct {id, text, log: string, from, next, size: i64, reset: bool}
 		if decoded, _ := atlas_wire_decode(r.data, &tail); decoded {
-			if tail.id == ui_sup.tail.id {
-				ui_sup.tail.next = tail.next
-				if tail.log != ui_sup.tail.log {
-					delete(ui_sup.tail.log)
-					ui_sup.tail.log = strings.clone(tail.log)
-				}
-			}
 			uv_s(&b, `,"data":{"id":`, tail.id)
 			uv_s(&b, `,"text":`, tail.text)
 			fmt.sbprintf(&b, `,"from":%d,"next":%d,"size":%d,"reset":%v`, tail.from, tail.next, tail.size, tail.reset)

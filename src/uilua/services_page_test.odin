@@ -350,9 +350,11 @@ services_page_editor :: proc(t: ^testing.T) {
 	testing.expect(t, waveb_find(tr, "service_editor") == 0, "Cancel closes it")
 }
 
-// The log drawer: the replies appended in order; a reset, or a reply that does not start where
-// the last ended, starts the text again; Copy and × are its own; the text is the newest at the end.
-// The replies come in their own view (service_log, the same on the web), never last_result.
+// The log drawer shows the last read's text as it is (each read is the log's end; nothing is kept
+// in the component): a newer read replaces it, a rotated log shows the new one, another service's
+// read is not this drawer's, and a UI reload (a theme change) with the drawer open still shows
+// it. Copy and × are its own. The replies come in their own view (service_log, the same on the
+// web), never last_result.
 @(test)
 services_page_log_drawer :: proc(t: ^testing.T) {
 	pkg: Package
@@ -367,29 +369,31 @@ services_page_log_drawer :: proc(t: ^testing.T) {
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
 		seq := 100
-		reply :: proc(h: ^Host, platform: string, seq: ^int, from, next: int, text: string, reset := false, id := "u/api", log := "L1") {
+		reply :: proc(h: ^Host, seq: ^int, from, next: int, text: string, id := "u/api", log := "L1") {
 			seq^ += 1
 			h.view_rev += 1
 			assert(host_set_view(h, "service_log",
-				fmt.tprintf(`{{"seq":%d,"command":"service_logs","ok":true,"error":"","data":{{"id":"%s","text":"%s","from":%d,"next":%d,"size":%d,"reset":%v,"log":"%s"}}}}`, seq^, id, text, from, next, next, reset, log)))
+				fmt.tprintf(`{{"seq":%d,"command":"service_logs","ok":true,"error":"","data":{{"id":"%s","text":"%s","from":%d,"next":%d,"size":%d,"reset":false,"log":"%s"}}}}`, seq^, id, text, from, next, next, log)))
 			host_update(h)
 		}
 		shown :: proc(tr: ^uiir.Tree) -> string {return sp_text(tr, sp_under(tr, waveb_find(tr, "service_log"), "text"))}
 		at := fmt.tprintf("%s profile %d", platform, p)
 		testing.expectf(t, sp_under(tr, waveb_find(tr, "service_log"), "loading") != 0, "%s: reading until the first reply", at)
 		testing.expectf(t, (waveb_find(tr, "cards") == 0) == (p == PROFILE_COMPACT), "%s: a phone shows the log in the cards' place", at)
-		reply(&h, platform, &seq, 0, 6, `one\n`)
-		reply(&h, platform, &seq, 6, 12, `two\n`)
-		testing.expectf(t, shown(tr) == "one\ntwo\n", "%s: appended: %q", at, shown(tr))
-		reply(&h, platform, &seq, 12, 12, "")
-		reply(&h, platform, &seq, 0, 4, `xyz\n`, id = "u/other") // another service's: not this drawer's
-		testing.expectf(t, shown(tr) == "one\ntwo\n", "%s: nothing new, nothing else's: %q", at, shown(tr))
-		reply(&h, platform, &seq, 0, 6, `new\n`, reset = true)
-		testing.expectf(t, shown(tr) == "new\n", "%s: a reset starts again: %q", at, shown(tr))
-		reply(&h, platform, &seq, 40, 46, `far\n`)
-		testing.expectf(t, shown(tr) == "far\n", "%s: a gap starts again: %q", at, shown(tr))
-		reply(&h, platform, &seq, 46, 52, `rot\n`, log = "L2") // where the last ended, but in another log
-		testing.expectf(t, shown(tr) == "rot\n", "%s: another log starts again: %q", at, shown(tr))
+		reply(&h, &seq, 0, 4, `one\n`)
+		testing.expectf(t, shown(tr) == "one\n", "%s: the log: %q", at, shown(tr))
+		reply(&h, &seq, 0, 8, `one\ntwo\n`)
+		testing.expectf(t, shown(tr) == "one\ntwo\n", "%s: the newer end: %q", at, shown(tr))
+		// a theme change: the package loads again, the component's own state is gone; the view stays
+		testing.expectf(t, host_reload(&h, &pkg), "%s: reload: %v", at, h.diags[:])
+		host_update(&h)
+		tr = &h.profiles[p].tree
+		testing.expectf(t, shown(tr) == "one\ntwo\n", "%s: after a UI reload the drawer still shows the log: %q", at, shown(tr))
+		reply(&h, &seq, 0, 8, `rotated\n`, log = "L2") // the same next, another log
+		testing.expectf(t, shown(tr) == "rotated\n", "%s: a rotation shows the new log: %q", at, shown(tr))
+		reply(&h, &seq, 0, 4, `xyz\n`, id = "u/other") // another service's: not this drawer's
+		testing.expectf(t, shown(tr) == "" && sp_under(tr, waveb_find(tr, "service_log"), "loading") != 0, "%s: another service's read is not shown: %q", at, shown(tr))
+		reply(&h, &seq, 0, 9, `rotated\nx\n`, log = "L2")
 		sp_fire(t, &h, p, "service_log", "copy", want = {`"kind":"native"`, `"action":"service_logs_copy"`, `"id":"u/api"`})
 		sp_fire(t, &h, p, "service_log", "close", want = {`"action":"set_page_detail"`, `"id":""`})
 	}

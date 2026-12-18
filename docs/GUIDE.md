@@ -283,10 +283,12 @@ is installed into pi or written to `~/.pi`: pi outside Deckhand runs exactly as 
 pi tabs draw in the terminal's own scrollback, where the [prompt rail](#prompt-rail), find and
 ⇧⌘↑/↓ reach the whole conversation. Deckhand starts pi with `--tui-mode regular` (pi 1.0 and later
 run full screen by default), in Deckhand only: pi started outside Deckhand keeps its own mode. Your
-own choice still wins: a tab's flags (or your default pi flags) that pass `--tui-mode`, or pi's
-settings (`~/.pi/agent/settings.json`, the project's `.pi/settings.json`) that set `tuiMode`, are
-left as they are. Turn it off for pi's own full screen view in Deckhand too; it applies from the
-next start.
+own choice still wins: a tab's flags, your default pi flags or the project's pi flags that pass
+`--tui-mode` (also for a restore, a resume or Restart, which do not pass the default flags), or
+pi's settings (`~/.pi/agent/settings.json`, the project's `.pi/settings.json`) that set `tuiMode`,
+are left as they are. A project's `tuiMode` counts even in a folder pi does not trust, where pi
+ignores that file and runs its own default, full screen: set it in your own settings or flags
+there. Turn it off for pi's own full screen view in Deckhand too; it applies from the next start.
 
 It needs **pi 1.4.0 or newer**. When Deckhand sees (from pi's files on disk; it never runs pi to
 ask) that your pi is older, it starts pi without the integration and a bar over the tab says so,

@@ -242,6 +242,9 @@ pi_starts_with_the_integration :: proc(t: ^testing.T) {
 	defer core.pi_integration_forget()
 	context.allocator = tk_window_reset()
 	os.set_env("SHELL", "/bin/sh")
+	keep_v := state.reload.pi_version
+	defer state.reload.pi_version = keep_v
+	state.reload.pi_version = "" // unknown (DECKHAND_CMD replaces pi): the flag, on every machine
 	argfile := fmt.tprintf("%s/args", dir)
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s.tmp; mv %s.tmp %s; exec sleep 30`, argfile, argfile, argfile))
 	defer os.set_env("DECKHAND_CMD", "sleep 30")
@@ -287,6 +290,20 @@ pi_starts_with_the_integration :: proc(t: ^testing.T) {
 	testing.expect(t, core.start_pi_tab_again(s, tab))
 	off := read_args(t, argfile)
 	testing.expectf(t, off == strings.trim_suffix(args, "--tui-mode\nregular\n"), "off: %q, on: %q", off, args)
+	// on again, with default pi flags that choose a mode: a restart (which does not pass the
+	// defaults, as a restore, a resume or an agent's tab) still adds nothing against them
+	testing.expect(t, core.run_command(core.Set_Pi_Inline{on = true}, {kind = .UI}).ok)
+	keep_flags := state.settings.harness_flags[.Pi]
+	defer state.settings.harness_flags[.Pi] = keep_flags
+	state.settings.harness_flags[.Pi] = "--tui-mode fullscreen"
+	if x := core.term_of(tab.id); x != nil {
+		core.term_free(x)
+		free(x)
+		delete_key(&core.terms, tab.id)
+	}
+	testing.expect(t, core.start_pi_tab_again(s, tab))
+	chosen := read_args(t, argfile)
+	testing.expectf(t, chosen == off, "default flags chose a mode: %q, want %q", chosen, off)
 	for _, x in core.terms {
 		core.term_free(x)
 		free(x)

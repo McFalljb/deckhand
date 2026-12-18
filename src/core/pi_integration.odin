@@ -300,15 +300,20 @@ pi_version_below :: proc(v: string) -> bool {
 
 // Whether a pi tab's start ends with `--tui-mode regular` (start_pi): pi then draws in the
 // terminal's own scrollback, where the prompt rail, find and ⇧⌘↑/↓ reach it; pi 1.0 and later run
-// full screen by default (the alternate screen, no scrollback). Not when the user chose: args (the
-// tab's flags and the default pi flags) pass --tui-mode, or pi's settings (the agent dir's
-// settings.json, cwd's .pi/settings.json) set tuiMode; nor on a pi known to be older than 1.0
+// full screen by default (the alternate screen, no scrollback). Not when the user chose: args (this
+// start's flags), the default pi flags or project_flags (the project's pi flags) pass --tui-mode,
+// whether or not this start passes them (a restore, a resume or an agent's tab does not), or pi's
+// settings (the agent dir's settings.json, cwd's .pi/settings.json) set tuiMode; nor on a pi known
+// to be older than 1.0
 // (regular is its default; before 0.84 it has no such flag). Never with Settings › Harnesses › pi ›
 // Inline mode off (set_pi_inline): pi's own default.
 PI_FULL_SCREEN_SINCE :: "1.0.0"
-pi_inline :: proc(args: []string, cwd: string) -> bool {
+pi_inline :: proc(args: []string, cwd: string, project_flags := "") -> bool {
 	if state.settings.pi_inline_off do return false
-	for a in args do if a == "--tui-mode" || strings.has_prefix(a, "--tui-mode=") do return false
+	project, _ := flags_split(project_flags)
+	for list in ([][]string{args, harness_default_args(.Pi), project}) {
+		for a in list do if a == "--tui-mode" || strings.has_prefix(a, "--tui-mode=") do return false
+	}
 	if have, ok := semver_parse(pi_version_known()); ok {
 		since, _ := semver_parse(PI_FULL_SCREEN_SINCE)
 		if semver_less(have, since) do return false

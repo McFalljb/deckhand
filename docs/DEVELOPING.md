@@ -782,6 +782,7 @@ core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite
 core/skills.odin, core/pending_proposals.odin, core/rejections.odin  shared skills, Inbox customization approvals and remembered dismissals (ATLAS.md §6a)
 core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin, core/mod_exec.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles, mods' commands (exec)
 core/mod_open.odin  a mod's card: mod.toml's icon and open, the Mods page's details (set_page_detail) and a card's click (mod_open)
+core/services.odin, core/services_run.odin  services (P3, docs/plans/mods-and-services.md §4): service.toml's parser and approval hash, the state machine (svc_step, svc_check), and the runner: spawn through the session holder, the claim, the group stop and cleanup, health, logs, services.json, the service_* commands
 ui_mod_prompt.odin  interactive mod prompts (a protected host overlay over the Lua tree)
 lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)
 ../tools/deckhand-mod-host/  supervised Lua mod host child process
@@ -807,6 +808,7 @@ core/machine_install.odin, machine_page.odin  install and update a machine's cor
 core/window_sock.odin  the window's and the hub's door on core.sock (sshd check, Allow other machines)
 core/web*.odin      web access (PROTOCOL.md §5b): the HTTP listener and WebSocket, pairing, the embedded client, the browser's views (the sidebar, the Deck, its push notifications)
 coremain/web_cli.odin  `deckhand-core-serve web …`
+coremain/svc_run.odin  `deckhand-core-serve svc-run`: a service's program as the holder runs it (log on stdout/stderr, a kept PTY slave fd, then execv)
 ../web/             the browser client (TypeScript; The browser client, above; includes web/src/app/AtlasPage.tsx, Bars.tsx)
 core/handoff.odin, ../ui/deckhand/components/handoff.lua  new session on another machine
 core/pi_handoff.odin  Continue this conversation on <machine>: pi only, this Mac outward (#115)

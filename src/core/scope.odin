@@ -95,7 +95,7 @@ scope_normalize_harness :: proc(raw: string) -> string {
 @(private = "file")
 scope_read_small_file :: proc(path: string, allocator := context.temp_allocator) -> (text: string, ok: bool) {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	fd := posix.open(fio_c(cpath), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if fd < 0 do return "", false
 	defer posix.close(fd)
 
@@ -237,7 +237,7 @@ tool_edit_project_roots :: proc(b: ^strings.Builder) {
 scope_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) -> bool {
 	if dotgit_path == "" || gd_real == "" || cd_real == "" do return false
 	cd_st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(cd_real, context.temp_allocator), &cd_st) != .OK ||
+	if posix.lstat(fio_c(strings.clone_to_cstring(cd_real, context.temp_allocator)), &cd_st) != .OK ||
 	   !posix.S_ISDIR(cd_st.st_mode) {
 		return false
 	}
@@ -249,7 +249,7 @@ scope_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) ->
 	}
 	back_path := fmt.tprintf("%s/gitdir", gd_real)
 	back_st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(back_path, context.temp_allocator), &back_st) != .OK ||
+	if posix.lstat(fio_c(strings.clone_to_cstring(back_path, context.temp_allocator)), &back_st) != .OK ||
 	   !posix.S_ISREG(back_st.st_mode) {
 		return false
 	}
@@ -278,7 +278,7 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
 		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
 		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
+		if posix.lstat(fio_c(strings.clone_to_cstring(g, context.temp_allocator)), &st) == .OK {
 			if posix.S_ISDIR(st.st_mode) {
 				// Normal repo (.git directory): keep `base` unchanged so monorepo subprojects
 				// and folders under a `~/.git` dotfiles repo never collapse together.
@@ -355,12 +355,12 @@ scope_canonical_repo_root :: proc(path: string, allocator := context.temp_alloca
 	if canon == "" do return ""
 
 	// 1. Walk upward for `.git`.
-	canon_exists := os.exists(canon)
+	canon_exists := os.exists(fio(canon))
 	cur := canon
 	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
 		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
 		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
+		if posix.lstat(fio_c(strings.clone_to_cstring(g, context.temp_allocator)), &st) == .OK {
 			if posix.S_ISDIR(st.st_mode) {
 				// Real standalone git repo (.git directory) for an existing path: NEVER fall through
 				// to `-worktrees/` heuristic. If `canon` no longer exists on disk, an ancestor `.git/`
@@ -421,8 +421,8 @@ scope_canonical_repo_root :: proc(path: string, allocator := context.temp_alloca
 		if len(after) > 0 && after[0] != '/' {
 			cand := scope_trim_path(canon[:idx])
 			if cand != "" && cand != "/" {
-				cand_exists := os.is_dir(cand)
-				if cand_exists || !os.exists(canon) {
+				cand_exists := os.is_dir(fio(cand))
+				if cand_exists || !os.exists(fio(canon)) {
 					if real := fs_real(cand); real != "" {
 						cand = scope_trim_path(real)
 					}

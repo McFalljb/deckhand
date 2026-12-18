@@ -86,7 +86,7 @@ JSON_STORE_TEMP_STALE :: 60 * time.Second
 json_store_sweep :: proc(path: string) {
 	if path == "" do return
 	dir, base := filepath.split(path)
-	f, err := os.open(dir)
+	f, err := os.open(fio(dir))
 	if err != nil do return
 	defer os.close(f)
 	infos, _ := os.read_dir(f, -1, context.temp_allocator)
@@ -95,7 +95,7 @@ json_store_sweep :: proc(path: string) {
 		if !strings.has_prefix(fi.name, prefix) || len(fi.name) != len(prefix) + 16 do continue
 		for c in transmute([]u8)fi.name[len(prefix):] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do continue next
 		if time.since(fi.modification_time) <= JSON_STORE_TEMP_STALE do continue
-		posix.unlink(strings.clone_to_cstring(fi.fullpath, context.temp_allocator))
+		posix.unlink(fio_c(strings.clone_to_cstring(fi.fullpath, context.temp_allocator)))
 	}
 }
 
@@ -118,7 +118,7 @@ json_store_read :: proc(path: string, max_bytes: int, nofollow: bool) -> (string
 	if path == "" do return "", .Missing, false
 	flags := posix.O_Flags{.CLOEXEC, .NONBLOCK}
 	if nofollow do flags += {.NOFOLLOW}
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), flags)
+	fd := posix.open(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), flags)
 	if fd < 0 do return "", posix.errno() == .ENOENT ? .Missing : .Unreadable, false
 	defer posix.close(fd)
 	st: posix.stat_t
@@ -186,12 +186,12 @@ json_store_write :: proc(path, text: string) -> string {
 	if path == "" do return "no path"
 	if why := json_store_set_aside(path); why != "" do return why
 	dir := filepath.dir(path)
-	if !os.is_dir(dir) do if err := os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
+	if !os.is_dir(fio(dir)) do if err := os.make_directory_all(fio(dir), {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
 	rnd: [8]u8
 	crypto.rand_bytes(rnd[:])
 	tmp := fmt.tprintf("%s.tmp-%s", path, hex.encode(rnd[:], context.temp_allocator))
 	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+	fd := posix.open(fio_c(ctmp), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
 	if fd < 0 do return fmt.tprintf("cannot write %s", tmp)
 	ok := true
 	for rest := transmute([]u8)text; ok && len(rest) > 0; {
@@ -202,8 +202,8 @@ json_store_write :: proc(path, text: string) -> string {
 	}
 	ok = ok && posix.fsync(fd) == .OK
 	posix.close(fd)
-	if !ok || posix.rename(ctmp, strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
-		posix.unlink(ctmp)
+	if !ok || posix.rename(fio_c(ctmp), strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
+		posix.unlink(fio_c(ctmp))
 		return fmt.tprintf("cannot write %s", path)
 	}
 	return ""
@@ -217,19 +217,19 @@ json_store_set_aside :: proc(path: string) -> string {
 	if !marked do return ""
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	aside := fmt.tprintf("%s.unreadable-%d", path, time.to_unix_seconds(time.now()))
-	for n := 2; os.exists(aside); n += 1 do aside = fmt.tprintf("%s.unreadable-%d-%d", path, time.to_unix_seconds(time.now()), n) // never over an earlier one
+	for n := 2; os.exists(fio(aside)); n += 1 do aside = fmt.tprintf("%s.unreadable-%d-%d", path, time.to_unix_seconds(time.now()), n) // never over an earlier one
 	caside := strings.clone_to_cstring(aside, context.temp_allocator)
 	ok := true
 	switch kind {
 	case .Move:
-		ok = posix.rename(cpath, caside) == 0 || posix.errno() == .ENOENT
+		ok = posix.rename(fio_c(cpath), caside) == 0 || posix.errno() == .ENOENT
 	case .Copy:
-		data, err := os.read_entire_file(path, context.temp_allocator)
+		data, err := os.read_entire_file(fio(path), context.temp_allocator)
 		if err != nil {
-			ok = !os.exists(path)
+			ok = !os.exists(fio(path))
 			break
 		}
-		fd := posix.open(caside, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+		fd := posix.open(fio_c(caside), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
 		ok = fd >= 0
 		for rest := data; ok && len(rest) > 0; {
 			n := posix.write(fd, raw_data(rest), uint(len(rest)))
@@ -240,11 +240,11 @@ json_store_set_aside :: proc(path: string) -> string {
 		if fd >= 0 {
 			ok = ok && posix.fsync(fd) == .OK
 			posix.close(fd)
-			if !ok do posix.unlink(caside)
+			if !ok do posix.unlink(fio_c(caside))
 		}
 	}
 	if !ok do return fmt.tprintf("cannot keep a copy of %s before writing it", path)
-	if os.exists(aside) do log_ln("Deckhand: kept", path, "as it was in", aside)
+	if os.exists(fio(aside)) do log_ln("Deckhand: kept", path, "as it was in", aside)
 	key, _ := delete_key(&store.aside, path)
 	delete(key, runtime.heap_allocator())
 	return ""

@@ -89,7 +89,7 @@ run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64
 		for e, i in env_vars do cenv[i] = strings.clone_to_cstring(e, context.temp_allocator)
 		envp = raw_data(cenv)
 	}
-	null_fd := posix.open("/dev/null", {.RDWR, .CLOEXEC})
+	null_fd := posix.open(fio_c("/dev/null"), {.RDWR, .CLOEXEC})
 	if null_fd < 0 do return "", .Start_Failed
 	defer posix.close(null_fd)
 	// Open pipes + set FD_CLOEXEC under exclusive fork_lock so no concurrent spawn can inherit pipe ends.
@@ -129,7 +129,7 @@ run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64
 	posix_spawn_file_actions_adddup2(&fa, i32(merge_stderr ? pipe_out[1] : null_fd), 2)
 	pid: posix.pid_t
 	sync.rw_mutex_shared_lock(&fork_lock) // fork_lock, pty.odin
-	err := posix.posix_spawnp(&pid, cargv[0], &fa, &attr, raw_data(cargv), envp)
+	err := posix.posix_spawnp(&pid, fio_c(cargv[0]), &fa, &attr, raw_data(cargv), envp)
 	sync.rw_mutex_shared_unlock(&fork_lock)
 	posix.close(pipe_out[1])
 	if input != "" do posix.close(pipe_in[0])
@@ -267,25 +267,25 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 	if tmpdir == "" do tmpdir = "/tmp"
 	path := fmt.tprintf("%s/deckhand-run-%d-%d.out", strings.trim_right(tmpdir, "/"), os.get_pid(), sync.atomic_add(&run_seq, 1))
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	out_fd := posix.open(cpath, {.RDWR, .CREAT, .EXCL, .CLOEXEC}, {.IRUSR, .IWUSR})
+	out_fd := posix.open(fio_c(cpath), {.RDWR, .CREAT, .EXCL, .CLOEXEC}, {.IRUSR, .IWUSR})
 	if out_fd < 0 do return "", 0, false
 	defer {
 		posix.close(out_fd)
-		posix.unlink(cpath)
+		posix.unlink(fio_c(cpath))
 	}
 	// stdin: the input from a file (unlinked at once; the open fd keeps it), else /dev/null
 	in_fd: posix.FD
 	if input != "" {
 		ipath := strings.clone_to_cstring(fmt.tprintf("%s.in", path), context.temp_allocator)
-		in_fd = posix.open(ipath, {.RDWR, .CREAT, .EXCL, .CLOEXEC}, {.IRUSR, .IWUSR})
+		in_fd = posix.open(fio_c(ipath), {.RDWR, .CREAT, .EXCL, .CLOEXEC}, {.IRUSR, .IWUSR})
 		if in_fd < 0 do return "", 0, false
-		posix.unlink(ipath)
+		posix.unlink(fio_c(ipath))
 		if posix.write(in_fd, raw_data(input), uint(len(input))) != len(input) || posix.lseek(in_fd, 0, .SET) != 0 {
 			posix.close(in_fd)
 			return "", 0, false
 		}
 	} else {
-		in_fd = posix.open("/dev/null", {.RDWR, .CLOEXEC})
+		in_fd = posix.open(fio_c("/dev/null"), {.RDWR, .CLOEXEC})
 		if in_fd < 0 do return "", 0, false
 	}
 	defer posix.close(in_fd)
@@ -311,7 +311,7 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 	if dir != "" do posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(dir, context.temp_allocator))
 	pid: posix.pid_t
 	sync.rw_mutex_shared_lock(&fork_lock) // fork_lock, pty.odin
-	err := posix.posix_spawnp(&pid, cargv[0], &fa, &attr, raw_data(cargv), envp)
+	err := posix.posix_spawnp(&pid, fio_c(cargv[0]), &fa, &attr, raw_data(cargv), envp)
 	sync.rw_mutex_shared_unlock(&fork_lock)
 	if err != .NONE do return "", 0, false
 	deadline := time.tick_add(time.tick_now(), timeout)
@@ -340,7 +340,7 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 		}
 		time.sleep(5 * time.Millisecond)
 	}
-	data, rerr := os.read_entire_file(path, context.temp_allocator)
+	data, rerr := os.read_entire_file(fio(path), context.temp_allocator)
 	if rerr != nil do return "", 0, false
 	switch {
 	case posix.WIFEXITED(wstatus): code = int(posix.WEXITSTATUS(wstatus))

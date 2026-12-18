@@ -643,6 +643,22 @@ and `release.sh` run `--timing-only --perf-strict` as a report.
 
 Waits on fake processes are deadlines, not budgets: generous (20 s), and no slower when they pass.
 
+### The frame never waits on the disk
+
+The window's frame and the core's tick must not wait for a slow `open(2)` (#635). In test-hook
+builds `src/core/frame_io.odin` checks it: `frame_io_scope` marks the frame path
+(`ui_window_view`, `ui_supervisor_cp`), and every filesystem call the control plane's gathers
+can reach passes its path through `fio` (`fio_c` for a C string). Inside a scope the call is
+counted by its site and part (`frame_io_take`), and a dev build logs each new site once. For now
+it only reports: the gathers still read the disk, and they move to background indexes one source at a time.
+A filesystem call added on that path goes through `fio` too.
+
+`frame_io_stall_set(prefix, wait)` makes every `fio` on a folder wait, on any thread, until
+`frame_io_stall_release` (a test's stand-in for a scanner holding `open`).
+`frame_io_baseline_project_switch` uses it: today a switch to a stalled project holds the frame
+for every read. `FRAME_IO_REPORT=1` prints what the frame read for a switch, Atlas and the Tools
+page.
+
 ## Flakes
 
 The causes seen so far, and the rule each one taught:

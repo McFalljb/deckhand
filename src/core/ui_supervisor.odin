@@ -467,6 +467,7 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 // view.full (first) or view.delta: the selectors whose JSON changed since the host had them.
 @(private = "file")
 ui_supervisor_views :: proc() {
+	frame_io_scope("the core's tick") // never the disk (#635; frame_io.odin: report only for now)
 	if state.layout.left_tab == .Files && (state.files.filter != "" || viewer.files.filter.query != "") && files_filter_step(&viewer.files, ui_web_files_root(), state.files.filter) {
 		ui_sup.sent_version = ~state.version
 	}
@@ -474,6 +475,7 @@ ui_supervisor_views :: proc() {
 	if ui_sup.sent_version == state.version && ui_sup.sent_centre == pane_centre && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
 	scope := Ui_View_Scope{cache = &ui_sup.views, web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
 	view := ui_supervisor_cp()^
+	frame_io_part("library, worktrees, changes")
 	if t := active_tab(); t != nil && t.machine == 0 && tab_kind_name(t.kind) == "editor" && files_workspace(&state) == "" {
 		view.outline = doc_syntax_outline(t.id)
 	}
@@ -547,8 +549,10 @@ ui_views_due :: proc() -> bool {
 }
 
 ui_window_view :: proc() -> (view: Ui_Control_Plane) {
+	frame_io_scope("the window's frame") // never the disk (#635; frame_io.odin: report only for now)
 	view = ui_supervisor_cp()^
 	view.jobs = jobs_view()
+	frame_io_part("worktrees, changes")
 	root := uv_files_root(&state)
 	if root != "" do view.worktrees = wt_repo_for(root)
 	if t := active_tab(); t != nil do if changes, ok := t.kind.(Changes_Tab); ok {
@@ -571,6 +575,7 @@ ui_window_view_free :: proc() {
 // such signal (a Case or Finding the loop found), UI_CP_ATLAS_REFRESH.
 @(private = "file")
 ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
+	frame_io_scope("the core's tick") // the window's frame too (ui_window_view); never the disk (#635)
 	project, harness := ui_control_plane_focus(&state)
 	now := time.tick_now()
 	stores, atlas := ui_supervisor_cp_stale(now, project, harness)

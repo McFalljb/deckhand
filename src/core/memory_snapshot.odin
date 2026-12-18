@@ -179,7 +179,7 @@ memory_slot_index_for_rel :: proc(rel_in_mem: string) -> int {
 file_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mtime_nsec, size: i64) {
 	if path == "" do return false, false, 0, 0, 0
 	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
+	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &st) != .OK {
 		return false, false, 0, 0, 0
 	}
 	return true, posix.S_ISLNK(st.st_mode), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
@@ -189,7 +189,7 @@ file_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mti
 memory_file_stat_sig :: proc(path: string) -> Memory_File_Sig {
 	if path == "" do return {}
 	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
+	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &st) != .OK {
 		return {}
 	}
 	if !posix.S_ISREG(st.st_mode) {
@@ -222,7 +222,7 @@ memory_date_from_mtime :: proc(mtime_sec: i64, alloc: runtime.Allocator) -> stri
 memory_snapshot_resolve_dir :: proc() -> (dir: string, exists: bool) {
 	raw_dir := memory_store_dir(context.temp_allocator)
 	if raw_dir == "" || memory_is_symlink_path(raw_dir) do return "", false
-	if !os.is_dir(raw_dir) do return raw_dir, false
+	if !os.is_dir(fio(raw_dir)) do return raw_dir, false
 	real := fs_real(raw_dir)
 	if real == "" do return raw_dir, false
 	return strings.trim_right(real, "/"), true

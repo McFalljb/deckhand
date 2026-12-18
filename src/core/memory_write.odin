@@ -702,7 +702,7 @@ memory_store_dir :: proc(allocator := context.temp_allocator) -> string {
 memory_is_symlink_path :: proc(path: string) -> bool {
 	sb: posix.stat_t
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	return posix.lstat(cpath, &sb) == .OK && posix.S_ISLNK(sb.st_mode)
+	return posix.lstat(fio_c(cpath), &sb) == .OK && posix.S_ISLNK(sb.st_mode)
 }
 
 @(private = "package")
@@ -725,7 +725,7 @@ memory_read_text_nofollow :: proc(path: string, allocator := context.temp_alloca
 	if path == "" do return "", false, "invalid path"
 	if memory_is_symlink_path(path) do return "", false, "refused symlink in memory store"
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	fd := posix.open(fio_c(cpath), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if fd < 0 {
 		e := posix.errno()
 		if e == .ENOENT do return "", false, ""

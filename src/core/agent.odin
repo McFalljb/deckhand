@@ -637,7 +637,7 @@ agent_model :: proc() -> string {
 // (files over 16 MB: only the last 4 MB).
 @(private = "file")
 agent_model_read :: proc(path: string) {
-	info, err := os.stat(path, context.temp_allocator)
+	info, err := os.stat(fio(path), context.temp_allocator)
 	if err != nil do return
 	if path == agent_rt.model_file && info.size == agent_rt.model_size do return
 	if path != agent_rt.model_file {
@@ -647,7 +647,7 @@ agent_model_read :: proc(path: string) {
 		agent_rt.model = ""
 	}
 	agent_rt.model_size = info.size
-	f, ferr := os.open(path)
+	f, ferr := os.open(fio(path))
 	if ferr != nil do return
 	defer os.close(f)
 	from := info.size > 16 * 1024 * 1024 ? info.size - 4 * 1024 * 1024 : 0

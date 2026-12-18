@@ -779,7 +779,7 @@ codex_scratch_home :: proc() -> string {
 	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 	if !strings.has_prefix(tmp, "/") do tmp = "/tmp"
 	tmpl := strings.clone_to_cstring(fmt.tprintf("%s/deckhand-codex-XXXXXX", tmp), context.temp_allocator)
-	d := posix.mkdtemp(transmute([^]byte)tmpl)
+	d := posix.mkdtemp(transmute([^]byte)fio_c(tmpl))
 	if d == nil do return ""
 	return strings.clone(string(d), context.temp_allocator)
 }

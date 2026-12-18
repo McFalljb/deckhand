@@ -347,7 +347,7 @@ file_read :: proc(path: string) -> (o: json.Object, ok: bool) {
 	k, st := path_stat(path)
 	if k == .Missing do return make(json.Object, context.temp_allocator), true
 	if k != .File || st.size > AGY_FILE_MAX do return nil, false
-	data, err := os.read_entire_file(path, context.temp_allocator)
+	data, err := os.read_entire_file(fio(path), context.temp_allocator)
 	if err != nil do return nil, false
 	if len(strings.trim_space(string(data))) == 0 do return make(json.Object, context.temp_allocator), true
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
@@ -518,7 +518,7 @@ models_of :: proc(name: string) -> int {
 		if m.counts == nil do m.counts = make(map[string]int, heap)
 		m.stamp, m.ok = st, true
 		if k == .File && st.size < 64 * 1024 {
-			if data, err := os.read_entire_file(path, context.temp_allocator); err == nil {
+			if data, err := os.read_entire_file(fio(path), context.temp_allocator); err == nil {
 				if v, jerr := jg.parse(data, .JSON, true, context.temp_allocator); jerr == nil {
 					if o, oo := v.(json.Object); oo do for key, val in o {
 						e, eo := val.(json.Object)
@@ -617,7 +617,7 @@ accounts_make :: proc() -> []Agy_Account {
 		add(&out, e, src, profiles, &keyring_taken)
 	}
 	// profiles under <root>/profiles the file does not name (another pi's, a file that lost them)
-	entries, err := os.read_all_directory_by_path(profiles, context.temp_allocator)
+	entries, err := os.read_all_directory_by_path(fio(profiles), context.temp_allocator)
 	if err == nil {
 		slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
 		for d in entries {

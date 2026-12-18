@@ -97,7 +97,7 @@ token_like :: proc(s: string) -> bool {
 // path's stamp, by lstat (a symlink is not a folder).
 @(private = "file")
 stamp_of :: proc(path: string) -> (Disk_Stamp, Path_Kind) {
-	fi, err := os.lstat(path, context.temp_allocator)
+	fi, err := os.lstat(fio(path), context.temp_allocator)
 	if err != nil do return {}, .Missing
 	kind: Path_Kind = fi.type == .Directory ? .Dir : .Other // a symlink, a file: not a folder here
 	return {size = fi.size, mtime = time.to_unix_nanoseconds(fi.modification_time), inode = u64(fi.inode), dev = fi.device}, kind
@@ -111,7 +111,7 @@ sub_dirs :: proc(h: ^Home_Plugins, dir: string, n: int) -> []string {
 	st, kind := stamp_of(dir)
 	append(&h.walked, Walked{path = strings.clone(dir, runtime.heap_allocator()), stamp = st, kind = kind})
 	if kind != .Dir do return out[:]
-	entries, err := os.read_directory_by_path(dir, CODEX_PLUGINS_SCAN, context.temp_allocator)
+	entries, err := os.read_directory_by_path(fio(dir), CODEX_PLUGINS_SCAN, context.temp_allocator)
 	if err != nil do return out[:]
 	codex_plugins_entries_read += len(entries)
 	for e in entries {

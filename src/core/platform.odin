@@ -126,8 +126,8 @@ data_dir_note: string
 // once on stderr either way.
 data_dir_pick :: proc(new, old: string) -> string {
 	if data_dir_link_to(old, new) do return new
-	if !os.is_dir(old) do return new
-	if !os.is_dir(new) do return old
+	if !os.is_dir(fio(old)) do return new
+	if !os.is_dir(fio(new)) do return old
 	pick, note := new, fmt.tprintf("Deckhand: both %s and %s exist: using %s", new, old, new)
 	if data_dir_holder_alive(old) {
 		pick, note = old, fmt.tprintf("Deckhand: both %s and %s exist: using %s, where a session holder still runs", new, old, old)
@@ -144,14 +144,14 @@ data_dir_pick :: proc(new, old: string) -> string {
 @(private = "file")
 data_dir_link_to :: proc(link, dir: string) -> bool {
 	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(link, context.temp_allocator), &st) != .OK || !posix.S_ISLNK(st.st_mode) do return false
-	a := posix.realpath(strings.clone_to_cstring(link, context.temp_allocator), nil)
+	if posix.lstat(fio_c(strings.clone_to_cstring(link, context.temp_allocator)), &st) != .OK || !posix.S_ISLNK(st.st_mode) do return false
+	a := posix.realpath(fio_c(strings.clone_to_cstring(link, context.temp_allocator)), nil)
 	if a == nil do return false
 	defer posix.free(a)
-	b := posix.realpath(strings.clone_to_cstring(dir, context.temp_allocator), nil)
+	b := posix.realpath(fio_c(strings.clone_to_cstring(dir, context.temp_allocator)), nil)
 	if b == nil do return false
 	defer posix.free(b)
-	return string(a) == string(b) && os.is_dir(string(a))
+	return string(a) == string(b) && os.is_dir(fio(string(a)))
 }
 
 // The bundle id flip's data dir move (docs/DEVELOPING.md "The rename"), at the core's start, macOS
@@ -219,7 +219,7 @@ data_dir_old_link :: proc(data: string) -> string {
 // Whether a holder (or a running Deckhand's core) answers on a socket in <dir>/run.
 data_dir_holder_alive :: proc(dir: string) -> bool {
 	run := fmt.tprintf("%s/run", dir)
-	files, err := os.read_all_directory_by_path(run, context.temp_allocator)
+	files, err := os.read_all_directory_by_path(fio(run), context.temp_allocator)
 	if err != nil do return false
 	for f in files {
 		if !strings.has_suffix(f.name, ".sock") || !(strings.has_prefix(f.name, "holder-") || f.name == "core.sock") do continue

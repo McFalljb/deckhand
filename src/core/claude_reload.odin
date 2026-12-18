@@ -1005,7 +1005,7 @@ folder_digest :: proc(dir: string) -> u64 {
 	h: u64 = 0xcbf29ce484222325
 	n := 0
 	walk :: proc(d: string, depth: int, h: ^u64, n: ^int) {
-		entries, err := os.read_all_directory_by_path(d, context.temp_allocator)
+		entries, err := os.read_all_directory_by_path(fio(d), context.temp_allocator)
 		if err != nil do return
 		slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
 		for e in entries {
@@ -1036,7 +1036,7 @@ restart_keys_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 	obj: json.Object // a missing file: none of the keys, as a file without them
 	if k, st := path_stat(path); k == .File {
 		if st.size > SETTINGS_READ_MAX do return 0, false
-		data, err := os.read_entire_file(path, context.temp_allocator)
+		data, err := os.read_entire_file(fio(path), context.temp_allocator)
 		if err != nil do return 0, false
 		v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 		if jerr != nil do return 0, false
@@ -1363,7 +1363,7 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 		return hash.fnv64a(transmute([]u8)line, h)
 	}
 	if st.size > CODEX_CONFIG_READ_MAX do return big(h, st), true
-	data, err := os.read_entire_file(path, context.temp_allocator)
+	data, err := os.read_entire_file(fio(path), context.temp_allocator)
 	if err != nil do return 0, false
 	if len(data) > CODEX_CONFIG_READ_MAX do return big(h, st), true
 	text := string(data)

@@ -945,7 +945,7 @@ settings_digest :: proc(path: string) -> string {
 
 // "version" of a package.json ("" = unreadable).
 pkg_version :: proc(path: string) -> string {
-	data, err := os.read_entire_file(path, context.temp_allocator)
+	data, err := os.read_entire_file(fio(path), context.temp_allocator)
 	if err != nil do return ""
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 	if jerr != nil do return ""
@@ -1036,7 +1036,7 @@ pi_package_of :: proc(bin: string) -> string {
 
 // A package.json's "name" ("" = none or unreadable).
 pkg_name :: proc(path: string) -> string {
-	data, err := os.read_entire_file(path, context.temp_allocator)
+	data, err := os.read_entire_file(fio(path), context.temp_allocator)
 	if err != nil do return ""
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 	if jerr != nil do return ""
@@ -1057,7 +1057,7 @@ SCRIPT_TARGET_MAX :: 64 * 1024
 script_target :: proc(script, marker: string) -> string {
 	k, st := path_stat(script)
 	if k != .File || st.size > SCRIPT_TARGET_MAX do return ""
-	data, err := os.read_entire_file(script, context.temp_allocator)
+	data, err := os.read_entire_file(fio(script), context.temp_allocator)
 	if err != nil || len(data) < 2 || data[0] != '#' || data[1] != '!' do return ""
 	text := string(data)
 	from := 0

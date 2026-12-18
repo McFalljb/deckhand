@@ -1909,7 +1909,7 @@ mod_any_uses_command_metric :: proc() -> bool {
 @(private = "file")
 mod_read_tail_nofollow :: proc(abs_path: string, max_bytes: int, allocator := context.temp_allocator) -> (raw: string, ok: bool) {
 	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
-	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
+	fd := posix.open(fio_c(cpath), {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
 	if fd < 0 do return "", false
 	defer posix.close(fd)
 

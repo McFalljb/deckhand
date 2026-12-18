@@ -190,7 +190,7 @@ credential_ids :: proc() -> []Cred_Id {
 	for p in copilot_credential_files() do add(&out, p) // Copilot's config/providers/mcp-config (copilot.odin)
 	for p in web_push_credential_files() do add(&out, p) // Web Push VAPID private key and subscriptions (web_push.odin)
 	for dir in ([2]string{ad, fmt.tprintf("%s/intercom", ad)}) {
-		entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+		entries, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
 		if err != nil do continue
 		for e in entries {
 			if dir == ad && !(strings.has_prefix(e.name, "cursor-sdk") && strings.has_suffix(e.name, ".json")) do continue

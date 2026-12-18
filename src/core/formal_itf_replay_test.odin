@@ -11,6 +11,11 @@ package core
 //      `ledger_reset` + cache resets, stop-on-first-late-failure leaving later groups untouched,
 //      double-undo refusal, and one-shot `Proposal_Approve` refusal after restoring original
 //      `SKILL.md` bytes).
+//   3. `tests/formal/traces/service_supervisor.itf.json` -> REAL `src/core/services.odin` `svc_step`:
+//      each step's event (start, stop, a crash, the stop path's end, a tick, the holder away or
+//      gone, a core restart's claim, Stop All) through the machine with the trace's facts and its
+//      effects answered as the runner answers them; status, intent, live, prev and stopped_by_user
+//      must match the model at every step, and svc_check hold.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -744,4 +749,102 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	testing.expectf(t, hits_start > 0 && hits_begin > 0 && hits_restore_disk > 0 && hits_commit_held > 0 && hits_late_stop > 0 && hits_finalize > 0 && hits_crash > 0 && hits_resume > 0 && hits_refuse_consumed > 0 && crashed_after_disk_before_held > 0,
 		"missing coverage in recoverable_undo ITF replay: start=%d begin=%d disk=%d held=%d stop=%d fin=%d crash=%d resume=%d consumed=%d diskCrash=%d",
 		hits_start, hits_begin, hits_restore_disk, hits_commit_held, hits_late_stop, hits_finalize, hits_crash, hits_resume, hits_refuse_consumed, crashed_after_disk_before_held)
+}
+
+// The service supervisor model's world, per step (tests/formal/quint/service_supervisor.qnt).
+@(private = "file")
+Svc_Itf :: struct {
+	holder, core, ev:           string,
+	epoch:                      i64,
+	status, intent:             string,
+	live, prev, stopped_by_user: bool,
+}
+
+@(private = "file")
+svc_itf_state :: proc(state: json.Value) -> Svc_Itf {
+	so, _ := state.(json.Object)
+	w, _ := so["w"].(json.Object)
+	m, _ := w["m"].(json.Object)
+	return {
+		holder = core_itf_str(w, "holder"), core = core_itf_str(w, "core"), ev = core_itf_str(w, "lastEvent"),
+		epoch = core_itf_bigint(w, "epoch"),
+		status = core_itf_str(m, "status"), intent = core_itf_str(m, "intent"),
+		live = core_itf_bool(m, "live"), prev = core_itf_bool(m, "prev"), stopped_by_user = core_itf_bool(m, "stoppedByUser"),
+	}
+}
+
+@(test)
+formal_itf_replay_service_supervisor :: proc(t: ^testing.T) {
+	states, ok := core_itf_load_states(t, "tests/formal/traces/service_supervisor.itf.json")
+	if !ok do return
+	APPROVED :: u64(0xabcdef)
+	fresh :: proc() -> Svc {return {approved = APPROVED, restart = .On_Failure, start = .Deckhand, health = true}}
+	m := fresh()
+	now: i64 = 1
+	facts :: proc(x: Svc_Itf, now: i64) -> Svc_Facts {
+		h := Svc_Holder.None
+		switch x.holder {
+		case "up":   h = .Attached
+		case "hung": h = .Away
+		}
+		return {now = now, holder = h, keep_sessions = true, env_ready = true}
+	}
+	// one event and the runner's answers to its effects: the cleanup kills the last group (it is
+	// gone), a spawn is spawned (holder attached: the model spawns only then)
+	feed :: proc(m: ^Svc, ev: Svc_Ev, f: Svc_Facts, depth := 0) {
+		fx, _ := svc_step(m, ev, f)
+		if depth > 6 do return
+		if .Cleanup in fx do feed(m, {kind = .Group_Gone}, f, depth + 1)
+		if .Spawn in fx do feed(m, {kind = .Spawned, hash = APPROVED}, f, depth + 1)
+	}
+	names := [Service_Status]string{.Stopped = "Stopped", .Waiting = "Waiting", .Starting = "Starting", .Running = "Running", .Unhealthy = "Unhealthy", .Stopping = "Stopping", .Backoff = "Backoff", .Away = "Away", .Failed = "Failed"}
+	hits: map[string]int
+	defer delete(hits)
+	for i in 1 ..< len(states) {
+		prev, cur := svc_itf_state(states[i - 1]), svc_itf_state(states[i])
+		now += 1
+		f := facts(cur, now)
+		switch cur.ev {
+		case "start":        feed(&m, {kind = .Start}, f)
+		case "stop":         feed(&m, {kind = .Stop}, f)
+		case "health_ok":    feed(&m, {kind = .Health_Ok}, f)
+		case "crash":        feed(&m, {kind = .Exited, exit = {known = true, code = 1}}, f)
+		case "stop_done":
+			if m.live do feed(&m, {kind = .Exited, exit = {known = true, signal = 15}}, f)
+			if m.prev do feed(&m, {kind = .Group_Gone}, f)
+		case "tick":
+			if m.backoff_at > now do now = m.backoff_at
+			feed(&m, {kind = .Tick}, facts(cur, now))
+		case "holder_hang":  if cur.core == "up" do feed(&m, {kind = .Holder_Away}, f)
+		case "holder_die", "holder_die_orphan":
+			if prev.core == "up" do feed(&m, {kind = .Holder_Gone}, f)
+		case "holder_resume", "holder_launch", "core_down":
+		case "boot", "boot_claimed", "boot_away", "boot_dead":
+			// a new core: the machine from what services.json keeps (services_load), then Boot
+			kept := fresh()
+			kept.stopped_by_user, kept.restarts, kept.last_exit = m.stopped_by_user, m.restarts, m.last_exit
+			kept.live, kept.inst_hash, kept.prev = m.live, m.inst_hash, m.prev
+			m = kept
+			claim := cur.ev == "boot_claimed" ? Svc_Claim.Claimed : cur.ev == "boot_away" ? .Away : cur.ev == "boot_dead" ? .Dead : .None
+			feed(&m, {kind = .Boot, claim = claim}, f)
+		case "stop_all":
+			feed(&m, {kind = .Stop_All}, f)
+			if m.live do feed(&m, {kind = .Exited}, f)
+			if m.prev do feed(&m, {kind = .Group_Gone}, f)
+		case:
+			testing.expectf(t, false, "step %d: unknown event %q", i, cur.ev)
+			return
+		}
+		hits[cur.ev] += 1
+		if why := svc_check(m); !testing.expectf(t, why == "", "step %d (%s): svc_check: %s", i, cur.ev, why) do return
+		intent := m.status == .Stopping ? (m.intent == .Stop ? "Stop" : m.intent == .Restart ? "Restart" : fmt.tprint(m.intent)) : "None"
+		want_intent := cur.status == "Stopping" ? cur.intent : "None"
+		same := names[m.status] == cur.status && intent == want_intent && m.live == cur.live && m.prev == cur.prev && m.stopped_by_user == cur.stopped_by_user
+		if !same {
+			testing.expectf(t, false, "step %d (%s): the code has %s/%s live %v prev %v stopped %v; the model %s/%s live %v prev %v stopped %v",
+				i, cur.ev, names[m.status], intent, m.live, m.prev, m.stopped_by_user, cur.status, want_intent, cur.live, cur.prev, cur.stopped_by_user)
+			return
+		}
+	}
+	for ev in ([]string{"start", "stop", "crash", "stop_done", "tick", "boot_claimed", "stop_all"}) do testing.expectf(t, hits[ev] > 0, "the pinned trace never has %s", ev)
 }

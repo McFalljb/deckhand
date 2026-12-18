@@ -30,6 +30,7 @@ import {
   replayHolderHandoverTraces,
   replayWindowCoreReconnectTraces,
   replayRecoverableUndoTraces,
+  replayServiceSupervisorTraces,
 } from './itf_replay.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -75,6 +76,18 @@ const QUINT_SPECS = [
     maxSteps: 50,
     nTraces: 12,
     replay: replayRecoverableUndoTraces,
+  },
+  {
+    name: 'service_supervisor',
+    file: path.join(FORMAL_ROOT, 'quint', 'service_supervisor.qnt'),
+    traceFile: path.join(TRACES_DIR, 'service_supervisor.itf.json'),
+    traceSeed: '0x63', // its pinned trace has every event the Odin replay requires
+    traceSteps: 80,
+    seed: '0x5e',
+    maxSamples: 400,
+    maxSteps: 80,
+    nTraces: 40, // a start that waited for a holder takes a death, a backoff, a launch and a tick
+    replay: replayServiceSupervisorTraces,
   },
 ];
 
@@ -136,6 +149,27 @@ const QUINT_MUTANTS = [
     find: '    g == st.batchCursor, g.in(GROUPS),\n    st.groups.get(g).phase == "Available",',
     replace: '    g.in(GROUPS),\n    st.groups.get(g).phase == "Available",',
     seed: '0x33',
+  },
+  {
+    spec: 'service_supervisor',
+    name: 'service_claim_ignores_holder_instance',
+    find: '    val claimed = x.m.live and h == "up" and x.m.recEpoch == e and e.in(x.leader)',
+    replace: '    val claimed = x.m.live and h == "up"',
+    seed: '0x41',
+  },
+  {
+    spec: 'service_supervisor',
+    name: 'service_start_skips_group_cleanup',
+    find: '    else if (s.prev) { ...x, m: { ...s, status: "Backoff", intent: "None", prev: false }, member: Set(), lastEvent: ev }',
+    replace: '    else if (false) { ...x, lastEvent: ev }',
+    seed: '0x42',
+  },
+  {
+    spec: 'service_supervisor',
+    name: 'service_start_ignores_stopped_by_user',
+    find: '    if (s.stoppedByUser)\n      { ...x, m: { ...s, status: "Stopped", intent: "None", prev: false }',
+    replace: '    if (false)\n      { ...x, m: { ...s, status: "Stopped", intent: "None", prev: false }',
+    seed: '0x43',
   },
 ];
 

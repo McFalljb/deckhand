@@ -657,7 +657,8 @@ and [Codex](#codex-tabs) for how those conversations resume.
 ### Chat outside a project
 
 Choose **New… → New chat** or **New chat** at the bottom of **Chats**. The selected project,
-templates and one-off flags don't affect new chats.
+templates and one-off flags don't affect new chats. A long machine name in the heading of New chat
+or New session is shortened to fit the dialog.
 
 - **Find a chat.** Open **Chats** in the Bridge or from Projects. Filter by harness or search
   by title or message text. Titles match immediately. After a pause, `search_chats` checks

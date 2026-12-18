@@ -54,7 +54,8 @@ local function launch(p, st, compact)
 				ui.row{key = "copy", gap = 8, align = "center", wrap = true,
 					ui.icon{key = "glyph", name = "chat", fg = "purple"}, -- the Chats area's colour (POLISH-V2.md Colour)
 					ui.text{key = "label", "Chats", size = "title", weight = "medium", role = "heading"},
-					ui.text{key = "host", p.host, fg = "text_secondary", w = "grow", wrap = true}},
+					-- a clip: a long host name (no spaces to wrap at) shortens instead of widening the dialog
+					ui.column{key = "host_clip", clip = true, w = "grow", ui.text{key = "host", p.host, fg = "text_secondary", w = "100%", elide = "end"}}},
 				ui.text{key = "value", p.path, fg = "text_secondary", elide = "middle", clip = not compact, wrap = compact, w = "grow"}}
 				or k.feedback{key = "unavailable", kind = "unavailable", label = "Chats folder unavailable", detail = "Check the Chats folder in Settings on " .. p.host .. "."},
 			k.group{key = "form",

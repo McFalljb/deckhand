@@ -48,7 +48,8 @@ local function destination(pr, compact)
 	return ui.column{key = "project", w = "grow", gap = 2,
 		ui.row{key = "copy", gap = 8, align = "center", wrap = true,
 			ui.text{key = "name", pr.name, size = "title", weight = "medium", role = "heading"},
-			ui.text{key = "host", "on " .. pr.host:gsub("^on ", ""), fg = "text_secondary"}},
+			-- a clip: a long host name (no spaces to wrap at) shortens instead of widening the dialog
+			ui.column{key = "host_clip", clip = true, w = "grow", ui.text{key = "host", "on " .. pr.host:gsub("^on ", ""), fg = "text_secondary", w = "100%", elide = "end"}}},
 		pr.path ~= "" and ui.column{key = "path_clip", clip = not compact, w = "grow",
 			ui.text{key = "path", pr.path, w = "100%", fg = "text_secondary", elide = "middle", clip = not compact, wrap = compact}} or false}
 end

@@ -2993,6 +2993,46 @@ project_resume_hit :: proc(t: ^testing.T) {
 	testing.expect(t, proof_click(&b, id) && proof_ran("open_session") == 1, "resume the selected project session at its centre")
 }
 
+// A host name with no spaces (a CI runner's) must not widen New chat or New session past their
+// dialogs: it shortens, and everything in a dialog stays within its width (Start's centre too).
+@(test)
+launch_dialogs_long_host :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.live.machine = "sjc22-bm213-f9479c33-4540-4dd4-be03-b77366c869f8-4EC1A7DD554C"
+	append(&s.projects, core.Project{id = 2, group = .Chats, cwd = "/tmp", label = "Chats", name = "Chats"})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	elided := 0
+	for widget in ([][2]string{{"picker:new_chat", "chat_launch"}, {"picker:new_session", "launch"}}) {
+		s.focus_widget = widget[0]
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		proof_popup(t, &b, widget[0])
+		tr := ui_bridge_tree(&b)
+		body := proof_find(tr, widget[1])
+		start := proof_find(tr, "start", proof_find(tr, "actions", body))
+		dialog := body
+		for dialog != 0 && tr.nodes[dialog].kind != .Dialog do dialog = tr.nodes[dialog].parent
+		box, shown := proof_box(&b, tr.nodes[dialog].id)
+		if !testing.expectf(t, start != 0 && dialog != 0 && shown, "%s: Start in a dialog", widget[0]) do continue
+		host := proof_id(tr, "host", dialog)
+		testing.expectf(t, host != 0, "%s: the host is shown", widget[0])
+		for i in 1 ..< u32(len(tr.nodes)) {
+			at := i
+			for at != 0 && at != dialog do at = tr.nodes[at].parent
+			if at == 0 do continue
+			r, ok := proof_box(&b, tr.nodes[i].id)
+			if !ok || r.z <= 0 do continue
+			testing.expectf(t, r.x >= box.x - 0.5 && r.x + r.z <= box.x + box.z + 0.5, "%s: %s %v within the dialog %v", widget[0], script_node_path(tr, i), r, box)
+		}
+		if strings.contains(b.tree_state.elisions[host].shown, "…") do elided += 1
+	}
+	testing.expect_value(t, elided, 2) // both hosts shortened
+}
+
 // A long context menu can use the space beside its row when neither end fits.
 @(test)
 bridge_menu_fit :: proc(t: ^testing.T) {

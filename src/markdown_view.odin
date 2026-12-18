@@ -13,7 +13,8 @@ package main
 // Code blocks are coloured by the editor's tree-sitter highlighting; a
 // fenced block whose language has a renderer (MD_FENCE_RENDERERS) is drawn
 // by it, or labelled while it has none (mermaid: "diagram (coming soon)").
-// Relative local images can show inline; remote images show only alt text. Layout reads an image's
+// Local images (relative to the document, or absolute) can show inline; remote images show only
+// alt text. Layout reads an image's
 // size from its header; its pixels are decoded only while it is on or near the screen
 // (md_embeds_prepare), at exactly the size it is shown; those on the screen always (first), the
 // others while MD_EMBED_PIXELS_MAX allows. The decode and resize run on a worker thread (md_images):
@@ -296,20 +297,22 @@ md_sync :: proc(v: ^Md_View, e: ^Editor) {
 // ---- embedded images ----
 
 // No URL is passed to a reader. Strip URL adornments before decoding so %23 and %3f can
-// still name a local file. Reject a scheme or absolute path even when percent-encoded.
+// still name a local file. A path relative to the document or an absolute local one (as links:
+// read on the machine whose window shows the document, through disk_read's refusals); reject a
+// scheme or a protocol-relative //host even when percent-encoded.
 @(private = "file")
 md_embed_path :: proc(doc_path, src: string) -> string {
 	if doc_path == "" do return ""
 	p := strings.trim_space(src)
 	if i := strings.index_any(p, "?#"); i >= 0 do p = p[:i]
 	p = percent_decode(p)
-	if p == "" || filepath.is_abs(p) do return ""
+	if p == "" || strings.has_prefix(p, "//") do return ""
 	first := true
 	for c in transmute([]u8)p {
 		if c < 32 || c == 127 || c == '\\' || (first && c == ':') do return ""
 		if c == '/' do first = false
 	}
-	p, _ = filepath.join({filepath.dir(doc_path), p}, context.temp_allocator)
+	if !filepath.is_abs(p) do p, _ = filepath.join({filepath.dir(doc_path), p}, context.temp_allocator)
 	p, _ = filepath.clean(p, context.temp_allocator)
 	return p
 }

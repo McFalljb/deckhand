@@ -2422,12 +2422,14 @@ guide).
 - **Live reload**: when the file changes on disk (you save it in the editor, or pi edits it),
   the tab shows the new version. If the file is deleted, or becomes something Deckhand cannot
   show, the tab keeps the last version and says so at the bottom.
-- **Images** with paths relative to the Markdown file, such as `![Diagram](images/diagram.png)`,
-  show inline (PNG, JPEG, GIF and BMP). Remote images are never fetched; remote, missing or
-  unsupported images show as alt text. Images load as they come near the screen, so a long
-  document with many images shows them all; they are decoded in the background, so scrolling past
-  large ones does not stall the window. Images over 50 megapixels show as alt text in the
-  preview; they still open in an image tab.
+- **Images** show inline (PNG, JPEG, GIF and BMP) by a path relative to the Markdown file, such
+  as `![Diagram](images/diagram.png)`, or an absolute one on the same computer, such as
+  `![Shot](/tmp/shots/a.png)`. Remote images (`https:`, `file:` or other addresses, or
+  `//host/…`) are never fetched; remote, missing or unsupported images, and credential or secret
+  files, show as alt text. Images load as they come near the screen, so a long document with many
+  images shows them all; they are decoded in the background, so scrolling past large ones does
+  not stall the window. Images over 50 megapixels show as alt text in the preview; they still
+  open in an image tab. A preview in a browser or on a phone does not show images yet.
   **Diagrams** (```` ```mermaid ```` blocks) show as code, labelled "diagram (coming soon)".
 
 ## The Files tab

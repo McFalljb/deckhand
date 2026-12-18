@@ -7,7 +7,8 @@
 # Deckhand's own event log and the scene's `assert_rail` lines: in every tab the rail's texts are
 # the prompt.submitted titles that are not empty, a slash command or sent full screen (the
 # alternate screen: a Codex tab with Inline mode off), in order, and none holds the key; Codex's
-# command lines carry --no-alt-screen once with Inline mode on, none with it off. A fake HOME, a temp data dir. Needs build/deckhand, build/deckhand-cli and build/claude-code
+# command lines carry --no-alt-screen once with Inline mode on, none with it off; pi's carry
+# --tui-mode regular once (the fake pi, as pi 1.0 and later, runs full screen without it). A fake HOME, a temp data dir. Needs build/deckhand, build/deckhand-cli and build/claude-code
 # (./build.sh), and a python3 with tomllib (3.11+) for the fake codex. Writes build/prompt-rail/ and
 # build/shots/prompt-rail/ (the rail at rest, its hover card, after a jump, after a click).
 # Usage: tests/scripts/prompt-rail.sh
@@ -59,7 +60,8 @@ done
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/pdr.XXXXXX")
 HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/prompt-rail.txt \
   DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
-  DECKHAND_CMD="exec python3 -I '$ROOT/tests/scripts/fake-pi-prompts.py'" FAKE_PI_LOG="$W/pi.log" FAKE_PI_SESSION_FILE="$PI_SESSION" FAKE_PI_START_DELAY=1.5 \
+  DECKHAND_CMD="exec python3 -I '$ROOT/tests/scripts/fake-pi-prompts.py' \"\$@\"" FAKE_PI_LOG="$W/pi.log" FAKE_PI_ARGV="$W/pi-argv.log" \
+  FAKE_PI_SESSION_FILE="$PI_SESSION" FAKE_PI_START_DELAY=1.5 \
   DECKHAND_CLAUDE_CMD="exec python3 -I '$ROOT/tests/scripts/fake-claude.py' \"\$@\"" \
   FAKE_CLAUDE_LOG="$W/claude.log" FAKE_CLAUDE_SESSION=0c1a0de0-3333-4222-8333-444455556666 \
   FAKE_CLAUDE_TURN_MS=200 FAKE_CLAUDE_ANSWER_LINES=60 \
@@ -129,6 +131,12 @@ runs = [json.loads(l)["argv"] for l in open(os.path.join(os.path.dirname(data), 
 inline = [r.count("--no-alt-screen") for r in runs]
 if inline != [1, 0]:
     bad.append(f"--no-alt-screen in Codex's command lines: {inline}, want [1, 0]")
+# pi's command lines: --tui-mode regular once in each start (pi 1.0 and later run full screen by
+# default, where the fake pi then runs too: no scrollback, no dots)
+pis = [json.loads(l)["argv"] for l in open(os.path.join(os.path.dirname(data), "pi-argv.log"))]
+modes = [[r[i + 1] for i in range(len(r) - 1) if r[i] == "--tui-mode"] for r in pis]
+if not pis or any(m != ["regular"] for m in modes):
+    bad.append(f"--tui-mode in pi's command lines: {modes}, want regular once in each")
 for b in bad:
     print("FAILED:", b)
 sys.exit(1 if bad else 0)

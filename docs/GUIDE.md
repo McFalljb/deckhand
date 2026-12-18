@@ -279,6 +279,13 @@ and Crew panels, and the agents' browser and app-tab tools all come from it. It 
 `Deckhand.app` and Deckhand loads it into every pi it starts (`pi -e`, for that run only). Nothing
 is installed into pi or written to `~/.pi`: pi outside Deckhand runs exactly as before.
 
+pi tabs draw in the terminal's own scrollback, where the [prompt rail](#prompt-rail), find and
+⇧⌘↑/↓ reach the whole conversation: Deckhand starts pi with `--tui-mode regular` (pi 1.0 and later
+run full screen by default). It leaves that out when you chose yourself: a tab's flags (or your
+default pi flags) pass `--tui-mode`, or pi's settings (`~/.pi/agent/settings.json`, the project's
+`.pi/settings.json`) set `tuiMode`. Set `"tuiMode": "fullscreen"` there for pi's own full screen
+view in Deckhand too; it applies from the next start.
+
 It needs **pi 1.4.0 or newer**. When Deckhand sees (from pi's files on disk; it never runs pi to
 ask) that your pi is older, it starts pi without the integration and a bar over the tab says so,
 with **Copy update command** (`pi update --self`) and **Dismiss**; the setup sheet says so too, with
@@ -2244,11 +2251,11 @@ as it does anywhere else.
   quotes it, and one dot only; one it no longer shows (scrolled out of the history, before a
   compaction, or on a pi branch you left) gets none.
   Codex and Copilot keep no history Deckhand reads: their dots are the prompts sent since the
-  tab started. pi draws inline, and
-  Claude Code and Codex do with their **Inline mode** on (the default, [Claude Code
-  tabs](#claude-code-tabs), [Codex tabs](#codex-tabs)). Copilot, Codex with Inline mode off (its
-  own default), and Claude Code with Inline mode off when your own settings choose `"tui":
-  "fullscreen"` run full screen (the alternate screen: they scroll their own
+  tab started. pi draws inline unless you chose its full screen ([pi in Deckhand](#pi-in-deckhand)),
+  and Claude Code and Codex do with their **Inline mode** on (the default, [Claude Code
+  tabs](#claude-code-tabs), [Codex tabs](#codex-tabs)). Copilot, pi when you chose its full
+  screen, Codex with Inline mode off (its own default), and Claude Code with Inline mode
+  off when your own settings choose `"tui": "fullscreen"` run full screen (the alternate screen: they scroll their own
   transcript, there is no scrollback to jump through), so their prompts get no dot. Antigravity reports no
   prompts: no rail. Typing alone, a Return on one of its dialogs or menus, a code or key at a
   login, an empty prompt or a slash command (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,

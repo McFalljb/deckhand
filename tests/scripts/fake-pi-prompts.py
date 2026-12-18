@@ -2,8 +2,8 @@
 """A fake pi for tests/scripts/prompt-rail.sh (never the real one): a prompt `> ` in line mode (what
 is typed is not echoed: pi's editor is cleared when a message is sent), and each message drawn as
 pi draws a user message (UserMessageComponent: Markdown on its own background, one column and one
-line of padding, inside OSC 133 A/B/C, **bold**, _italic_ and `code` without their marks) and
-reported to Deckhand as pi's bridge reports a turn (integrations/pi/extensions/bridge): pi.status
+line of padding, **bold**, _italic_ and `code` without their marks; no OSC 133 zone: pi 1.5 and
+later write none in regular mode, tests/pi-tui/capture.mjs has pi's own bytes) and reported to Deckhand as pi's bridge reports a turn (integrations/pi/extensions/bridge): pi.status
 working with its prompt_title, then FAKE_PI_ANSWER_LINES (default 12) lines `answer line N to:
 <first line>`, then pi.status idle. FAKE_PI_SESSION_FILE: pi's session file (JSON lines, as pi
 writes them): its user messages and answers are drawn at the start, as pi draws a resumed session,
@@ -13,7 +13,9 @@ A bracketed paste is one message, whatever its lines. Three commands that are no
 status): `!trust` (a folder-trust dialog, answered with Return), `!menu` (a numbered menu, answered
 with its number) and `!login` (an API key, read without echo); each prints what it read as
 `<what> DONE`, never the key. Connects with DECKHAND_SOCKET and DECKHAND_TOKEN (the tab's): hello,
-pi.session, pi.status; Deckhand's replies go to FAKE_PI_LOG when it is set."""
+pi.session, pi.status; Deckhand's replies go to FAKE_PI_LOG when it is set. As pi 1.0 and later, it
+runs full screen (the alternate screen) unless its arguments say `--tui-mode regular`; each start's
+arguments go to FAKE_PI_ARGV (a JSON line) when it is set."""
 import json
 import os
 import re
@@ -94,11 +96,9 @@ def draw_user(text):
     """A user message as pi draws it (see the top)."""
     md = re.sub(r"\*\*(.+?)\*\*|`(.+?)`|(?<!\w)_(.+?)_(?!\w)", lambda m: next(g for g in m.groups() if g is not None), text)
     out(BG + ESC + "[K" + ESC + "[0m")
-    lines = md.split("\n")
-    for i, line in enumerate(lines):
-        zone = ESC + "]133;A\x07" if i == 0 else ""
-        out(zone + BG + " " + line + ESC + "[K" + ESC + "[0m")
-    out(ESC + "]133;B\x07" + ESC + "]133;C\x07" + BG + ESC + "[K" + ESC + "[0m")
+    for line in md.split("\n"):
+        out(BG + " " + line + ESC + "[K" + ESC + "[0m")
+    out(BG + ESC + "[K" + ESC + "[0m")
 
 
 def answer(first):
@@ -137,6 +137,13 @@ def remember(text):
 
 
 def main():
+    if os.environ.get("FAKE_PI_ARGV"):
+        with open(os.environ["FAKE_PI_ARGV"], "a", encoding="utf-8") as f:
+            f.write(json.dumps({"argv": sys.argv[1:]}) + "\n")
+    args = sys.argv[1:]
+    mode = next((args[i + 1] for i in range(len(args) - 1) if args[i] == "--tui-mode"), "fullscreen")
+    if mode != "regular":  # pi's default since 1.0: full screen, no scrollback
+        sys.stdout.write(ESC + "[?1049h")
     send({"id": "h", "type": "hello", "token": os.environ["DECKHAND_TOKEN"]})
     send({"id": "s", "type": "pi.session", "pi_session_id": "cccc-1", "session_file": SESSION, "cwd": os.getcwd()})
     status("idle")

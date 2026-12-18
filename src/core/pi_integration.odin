@@ -298,6 +298,32 @@ pi_version_below :: proc(v: string) -> bool {
 	return semver_less(have, min)
 }
 
+// Whether a pi tab's start ends with `--tui-mode regular` (start_pi): pi then draws in the
+// terminal's own scrollback, where the prompt rail, find and ⇧⌘↑/↓ reach it; pi 1.0 and later run
+// full screen by default (the alternate screen, no scrollback). Not when the user chose: args (the
+// tab's flags and the default pi flags) pass --tui-mode, or pi's settings (the agent dir's
+// settings.json, cwd's .pi/settings.json) set tuiMode; nor on a pi known to be older than 1.0
+// (regular is its default; before 0.84 it has no such flag).
+PI_FULL_SCREEN_SINCE :: "1.0.0"
+pi_inline :: proc(args: []string, cwd: string) -> bool {
+	for a in args do if a == "--tui-mode" || strings.has_prefix(a, "--tui-mode=") do return false
+	if have, ok := semver_parse(pi_version_known()); ok {
+		since, _ := semver_parse(PI_FULL_SCREEN_SINCE)
+		if semver_less(have, since) do return false
+	}
+	sets :: proc(path: string) -> bool {
+		if k, st := path_stat(path); k != .File || st.size > 4 << 20 do return false
+		data, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil do return false
+		v, jerr := jg.parse(data, .JSON5, true, context.temp_allocator)
+		if jerr != nil do return false
+		root, _ := v.(json.Object)
+		return "tuiMode" in root
+	}
+	if sets(fmt.tprintf("%s/settings.json", pi_agent_dir())) do return false
+	return cwd == "" || !sets(fmt.tprintf("%s/.pi/settings.json", strings.trim_right(cwd, "/")))
+}
+
 // The manifest of the integration in `dir` (read once per folder).
 @(private = "file")
 manifest_load :: proc(dir: string) {

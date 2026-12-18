@@ -309,7 +309,7 @@ on_semantic_prompt :: proc "c" (gt: gh.Terminal, userdata: rawptr, event: ^gh.Se
 	t := (^Term)(userdata)
 	if t == nil || event == nil do return
 	if event.kind == .Prompt_Start && event.prompt_kind == .Primary do prog_end_live(&t.prog)
-	if event.kind == .Prompt_Start do t.prompts.zoned = true // it zones its prompts: pi, each user message (prompt_backfill)
+	if event.kind == .Prompt_Start do t.prompts.zoned = true // it zones its prompts: pi before 1.5, each user message (prompt_backfill)
 }
 
 // The terminal's foreground process group (tests stub it).

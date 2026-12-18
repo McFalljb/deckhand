@@ -4021,6 +4021,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	if fork != "" do append(&argv, "--fork", fork) // Atlas (home_session_start) and a conversation from another machine (pi_handoff.odin): copied into session pi_session_id, here
 	if path != "" do append(&argv, "--session", path)
 	else do append(&argv, "--session-id", pi_session_id)
+	flags_from := len(argv)
 	if atlas {
 		append(&argv, ..extra) // agent_extra_args
 		append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill
@@ -4029,6 +4030,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 		if restarting do choice.model, choice.thinking = "", ""
 		append(&argv, ..harness_with_defaults(.Pi, extra, choice, defaults))
 	}
+	if pi_inline(argv[flags_from:], cwd) do append(&argv, "--tui-mode", "regular") // in the terminal's scrollback (pi_inline)
 	ok := term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}, no_fallback = no_fallback, expect_dev = expect_dev, expect_ino = expect_ino) // + PI_KIT_NOTES_DIR (folders.odin)
 	if ok && len(integration) != 0 do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab.id)
 	return ok

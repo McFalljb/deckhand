@@ -262,6 +262,7 @@ pi_starts_with_the_integration :: proc(t: ^testing.T) {
 	args := read_args(t, argfile)
 	testing.expect(t, strings.has_prefix(args, want), args)
 	testing.expect(t, !strings.contains(args, "--skill"), "the desk skill is Atlas's only")
+	testing.expect(t, strings.has_suffix(args, "\n--tui-mode\nregular\n"), args) // in the terminal's scrollback (pi_inline_args)
 	// its tab again (Restart, a restore, a dead tab's restart: start_restored_tabs)
 	s := core.find_session(sess)
 	tab := &s.tabs[0]
@@ -273,6 +274,7 @@ pi_starts_with_the_integration :: proc(t: ^testing.T) {
 	testing.expect(t, core.start_pi_tab_again(s, tab))
 	args = read_args(t, argfile)
 	testing.expect(t, strings.has_prefix(args, fmt.tprintf("-e\n%s/extensions/bridge\n-e\n%s/extensions/desk\n", dir, dir)), args)
+	testing.expect(t, strings.has_suffix(args, "\n--tui-mode\nregular\n"), args)
 	for _, x in core.terms {
 		core.term_free(x)
 		free(x)

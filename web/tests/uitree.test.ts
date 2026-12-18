@@ -2455,9 +2455,26 @@ test("reveal: the node is marked, its open menu's trigger too; never a guard; hi
       await flush();
     };
     const key = (k: string) => root.find((e) => e.getAttribute("data-uit-key") === k);
+    // what the stylesheet does with it: hidden and not clickable at rest where the pointer can
+    // hover; shown and clickable for its parent's hover, focus within, selection or open menu; always
+    // shown with a touch pointer
+    const hover = (q: string) => q === "(hover: hover) and (pointer: fine)" || q === "(hover: hover)";
+    const pointer = cascade(uitCss, "pointer-events", { inherit: true, initial: "auto", media: hover });
+    const opacity = cascade(uitCss, "opacity", { inherit: false, initial: "1", media: hover });
+    const touch = cascade(uitCss, "opacity", { inherit: false, initial: "1" });
+    const shown = (el: FakeElement, env = {}) => opacity(el, env) !== "0" && pointer(el, env) !== "none";
     await draw(m);
     const more = key("more")!;
     assert.ok(more.hasClass("uit-reveal") && !key("pick")!.hasClass("uit-reveal"));
+    assert.ok(!shown(more) && opacity(more) === "0" && pointer(more) === "none", "hidden and not clickable at rest");
+    assert.notEqual(touch(more), "0", "a touch pointer always sees it");
+    assert.ok(!shown(more, { hover: key("menu") }), "another node's hover does not reveal it");
+    assert.ok(shown(more, { hover: key("pick") }), "its row hovered");
+    assert.ok(shown(more, { hover: more }), "itself hovered");
+    assert.ok(shown(more, { focus: key("pick") }), "focus within its row");
+    key("row")!.className += " uit-sel";
+    assert.ok(shown(more), "its row selected");
+    key("row")!.className = key("row")!.className.replace(" uit-sel", "");
     assert.equal(more.getAttribute("data-uit-item"), "", "in the focus order");
     assert.equal(more.getAttribute("aria-label"), "Actions");
     more.click();
@@ -2465,25 +2482,18 @@ test("reveal: the node is marked, its open menu's trigger too; never a guard; hi
     m.nodes[1].e = { toggle: 1 };
     await draw(m);
     assert.equal(key("more")!.getAttribute("data-uit-open"), "", "its menu open: marked");
+    assert.ok(shown(key("more")!), "its menu open: shown");
     m.gen++;
     delete m.nodes[1].e;
     await draw(m);
     assert.equal(key("more")!.getAttribute("data-uit-open"), null, "closed: not");
+    assert.ok(!shown(key("more")!), "closed: hidden again");
     // a mod's node: marked, unless it guards the host's natives
     await draw(guardedTree({ s: { reveal: 1 } }, false));
     assert.ok(key("mod")!.hasClass("uit-reveal"));
     await draw(guardedTree({ s: { reveal: 1 } }));
     assert.ok(key("mod")!.hasClass("uit-guard") && !key("mod")!.hasClass("uit-reveal"));
   });
-  // the stylesheet: the hiding rule lives only in the hover-pointer block, beside the rule that
-  // undoes it for the parent's hover, focus within, selection and open menu
-  const css = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
-  const hide = css.indexOf(".uit-reveal.uit-reveal.uit-reveal { opacity: 0; pointer-events: none; }");
-  assert.ok(hide > 0 && css.split("{ opacity: 0; pointer-events: none; }").length === 2, "one hiding rule");
-  const block = css.lastIndexOf("@media", hide);
-  assert.ok(css.slice(block, hide).startsWith("@media (hover: hover) and (pointer: fine) {") && !css.slice(block, hide).includes("}"), "hidden only where the pointer can hover");
-  const show = css.slice(hide, css.indexOf("}", css.indexOf("opacity: 1", hide)));
-  for (const s of [":hover", ":focus-within", ".uit-sel", "[data-uit-open]", "> .uit-reveal", "pointer-events: auto"]) assert.ok(show.includes(s), s);
 });
 
 // A stack's upper layer passes the pointer to what is under it, except where the native window

@@ -250,9 +250,6 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `set_folder` | `kind` (`sessions`, `jobs`, `memory`, `atlas`, `chats`), `path` (absolute or `~/…`; `""` = the default `<home_dir>/<kind>`) | **this Mac's user only** (`User_Here`: never a hub nor a browser); a subfolder's override. It must exist (chats: not yet, made on the first chat). A sessions folder must be named `sessions` (session notes go to `<PI_KIT_NOTES_DIR>/sessions/`; Deckhand passes its parent). An override equal to the default is stored as the default. Chats: chats already in the old folder stay there, it becomes an ordinary project (rescan), the new folder leaves Projects and gets its `AGENTS.md` starter. Old name for chats: `set_chats_dir` `{path}` (still accepted) |
 | `setup_sheet` | `open` | **user only**; the first-run sheet: open (step 1), or close. Closing marks `settings.setup_seen`: it does not open by itself again. It opens by itself at start while `home_dir` is unset and `setup_seen` is false (test mode: only with `DECKHAND_FIRST_RUN=1`) |
 | `set_claude_default_flags` | `skip_permissions`, `harness`?, `confirm`? | **this Mac's user only** (`User_Here`: never an agent, a script, a pi tab or another machine's core); default Claude Code flags for each start of a Claude tab the user makes (off by default; Settings › Harnesses & Accounts › Claude Code, the palette). Turning it on is always confirmed by the user (`needs_confirmation` with the warning; resend with `confirm`). `skip_permissions`: `--dangerously-skip-permissions` is added after the tab's flags at the start of a `new_claude_tab`, `new_claude_session` or `claude_resume` whose caller is `ui`, a restored tab when shown, and the user's restart (not when the flags name it or set `--permission-mode`; not past 16 flags). It is never saved into a tab's flags or the history, so turning it off takes it from every later start. Never an agent's, a script's, a panel's or an app's start. Saved; `settings.claude_skip_permissions` in the snapshot. With `"harness": "codex"`: Codex tabs' **Full access in new Codex tabs**, `--dangerously-bypass-approvals-and-sandbox` at the same starts of a Codex tab, the same way (confirmed; not when the tab's flags set `-s`, `-a`, `--approve-for-me`, a `-c` of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, or name it); `settings.codex_full_access` |
-| `set_claude_inline` | `on` | **this Mac's user only** (`User_Here`); Settings › Harnesses › Claude Code's **Inline mode (keeps scrollback)** (default on; the palette). On, every Claude tab start from then on (any caller's: it is how Claude Code draws, not a permission) gets `"tui":"default"` in the `--settings` Deckhand passes (merged into Deckhand's status line settings, or into the tab's own inline `--settings`, or a `--settings` of its own), so Claude Code keeps its classic renderer in the terminal's scrollback (the prompt rail, find) even when the user's settings files choose `"fullscreen"` (`--settings` is above user, project and local settings, below managed ones). Left out when the tab's flags pass a `--settings` that sets `tui`, names a file or does not parse. Off: the user's own `tui`. Saved when off; `settings.claude_inline` in the snapshot |
-| `set_pi_inline` | `on` | **this Mac's user only** (`User_Here`); Settings › Harnesses › pi's **Inline mode (keeps scrollback)** (default on; the palette). On, every pi tab start from then on (any caller's: it is how pi draws, not a permission) ends with `--tui-mode regular`, so pi draws in the terminal's scrollback (the prompt rail, find). Left out when the tab's flags, the default pi flags or the project's pi flags pass `--tui-mode` (whether or not this start passes them: a restore or resume does not pass the defaults), when pi's settings (its agent dir's `settings.json`, the project's `.pi/settings.json`) set `tuiMode`, and on a pi known to be older than 1.0 (regular is its default). Off: pi's own default, full screen. Saved when off; `settings.pi_inline` in the snapshot |
-| `set_codex_inline` | `on` | **this Mac's user only** (`User_Here`); Settings › Harnesses › Codex's **Inline mode (keeps scrollback)** (default on; the palette). On, every Codex start from then on (any caller's: it is how Codex draws, not a permission) gets `--no-alt-screen` after the tab's flags, so Codex draws in the terminal's scrollback (the prompt rail, find). Left out when the flags pass `--no-alt-screen` or a `-c` of `tui.alternate_screen`, when the Codex home's `config.toml` (or the `--profile`'s `<name>.config.toml`) names `alternate_screen` outside a comment, and past 16 flags. Off: Codex's own default, full screen. Saved when off; `settings.codex_inline` in the snapshot |
 | `set_harness_model` | `harness`, `model`, `thinking` | **this Mac's user only** (`User_Here`). Replace both choices in the global launch line, retaining all other options. Send the current other value to change one; `""` clears. Uses the same five harness ids and validation as `set_harness_flags`. |
 | `set_project_harness` | `project_id`, `harness`, `field`, `value`?, `confirm`? | **this Mac's user only** (`User_Here`). Set `account` (a listed account id for Claude, Codex or agy), `model`, `thinking` or `flags` (one line without model or thinking options). Empty or omitted `value` inherits that field. `field:"all"` without a value resets the four. Saving permission-bypass flags requires confirmation: resend the same project, harness, field and value with `confirm`. Returns `data:{change_id}` for local `ledger_undo` (0 for no change). See [Harness choices at launch](#harness-choices-at-launch). |
 | `reset_project_harnesses` | — | **Mac UI only** (`User_Here`). Replace all project overrides, even an invalid settings file, with empty v1 settings. Returns `data:{change_id}` for local `ledger_undo` (0 for no change). |
@@ -473,7 +470,6 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `set_appearance` | `mode` (`system`\|`light`\|`dark`) | light or dark variant of the look; `system` follows the OS. Terminals get the new default colours and, if they enabled mode 2031, the report `CSI ? 997 ; 1\|2 n` |
 | `set_reduce_motion` | `on` | no hover/selection fades, no status flashes, and the working mark does not turn |
 | `set_dim_panes` | `on` | split panes: the panes without the keyboard dim slightly (default on; settings' `dim_panes`) |
-| `set_prompt_rail` | `on` | agent tabs: the prompt rail, a dot per prompt at the terminal's right edge, and ⇧⌘↑/↓ stepping between those prompts (default on; settings' `prompt_rail`). Off, only the window's drawing and keys change: the core keeps marking prompts (a tab's `prompt_marks`) |
 | `set_text_size` | `size` (`small`\|`medium`\|`default`\|`large`) | the chrome's text, body/secondary pt: 12/11, 13/11, 14/12, 15/13; terminals and the editor keep theirs |
 
 Editor tabs and files (`src/editor_commands.odin`). Paths may be absolute, `~/…`, or relative:
@@ -1163,7 +1159,7 @@ is an ordinary shell.
  "settings": {"confirm": {"script": {"tab_close": "ask", "session_restart": "ask", "settings_write": "ask", "app_quit": "ask", "delete": "ask", "fs_write": "ask", "open_link": "ask", "panel_action": "ask"},
                           "control": {…}, "panel": {…}},
               "confirm_close": {"pi": "auto", "shell": "auto"},
-              "theme": "graphite", "reduce_motion": false, "dim_panes": true, "prompt_rail": true, "appearance": "system", "light": false, "text_size": "default",
+              "theme": "graphite", "reduce_motion": false, "dim_panes": true, "appearance": "system", "light": false, "text_size": "default",
               "agent_name": "", "agent_model": "", "notify": true, "tidy_projects": true, "keep_sessions": true, "separate_core": true, "remote_machines": true, "machines_reachable": false,
               "bell": {"finished": true, "waiting": true, "errors": true, "jobs": true, "os": true,
                        "macos": {"finished": "never", "waiting": "background", "errors": "background", "jobs": "background"},
@@ -1265,10 +1261,7 @@ the agent's own tab (where that tab is now): `show_file` right after it, `browse
 not in the session (Atlas naming another session, a control script) and the user's own opens
 get the focused pane. `app_restart` keeps an app tab where it is. A session with a zoomed pane
 (`zoom_pane`) carries `zoomed_pane` (its id; left out otherwise): its other panes are not
-`on_screen`. `settings.dim_panes` (`set_dim_panes`) only changes how the window draws them. An
-agent tab (pi or a Claude tab) has `prompt_marks`: the prompts the core marked in its terminal for
-the prompt rail (`term.prompts`, §5.5 terminal streams); `settings.prompt_rail` (`set_prompt_rail`)
-says whether the window shows them.
+`on_screen`. `settings.dim_panes` (`set_dim_panes`) only changes how the window draws them.
 
 `notifications` counts the bell's entries (`count`, `unread`) and the OS notifications they
 raised (`os_notified`); the entries are in `notifications_list`. A pi tab's snapshot has zeros.
@@ -2033,7 +2026,6 @@ the size. A tab hidden for 2 s detaches.
 | window | `term.detach` `channel` | the stream ends |
 | window | `term.resize` `tab_id`, `cols`, `rows`, `cell_w`, `cell_h` | what the tab's pane fits; the core resizes the terminal and the PTY (it alone decides) |
 | core | `term.scroll` `channel` | the core typed or pasted into it: the copy scrolls to the bottom |
-| core | `term.prompts` `channel`, `offset`, `marks` | an agent tab's prompt marks (`src/core/prompt_marks.odin`), sent when they change and after each `SNAPSHOT`: `[{"from_bottom","at","text"}]`, oldest first; `from_bottom` is the mark's row counted up from the last row of the screen (history and active area) once the copy has parsed exactly `offset` bytes, `-1` gone (trimmed out of the scrollback); `at` Unix ms; `text` the prompt's first line as `prompt.submitted`'s `title` gives it (redacted, at most 80 bytes). A mark not placed yet (its echo still looked for) is not listed; after a clear (`ESC[2J`, `ESC[3J`, `ESC c`) only the gone ones are, until the core places the others again on the redrawn rows. The core sends it in order with the stream's frames: after the `DATA` up to `offset` (a waiting `DATA` frame is cut there) and any `RESIZE` at `offset`; a newer list replaces one not sent yet. The window applies it only when its copy is at exactly `offset` (else drops it, as it treats a `RESIZE`) and tracks the rows itself from then on. Only to the window's own link (no hub, no browser); a window that does not know it logs it as unreadable and goes on |
 | core | `[ch] SNAPSHOT` | meta JSON + GHOSTSNP at the attach offset, screen first (the window draws at the codec's READY, history pages follow newest first); trimmed, oldest scrollback first, to fit one frame (then without Kitty images, then the screen alone); one that cannot be made yet is tried again after a back-off (50 ms, doubling to 2 s). Exempt from credit. A RESIZE the link refuses is replaced by a snapshot |
 | core | `[ch] DATA` | the bytes from the offset on, at most 64 KiB a frame, sent at the end of every core tick |
 | core | `[ch] RESIZE` | `{"offset","cols","rows","xpixel","ypixel"}`: applied after exactly the bytes before `offset` |
@@ -2045,17 +2037,7 @@ the size. A tab hidden for 2 s detaches.
 `copy_selection` copies the window's copy's selection (no window: `nothing selected`). A terminal
 tab's record carries `has_term` (the core has its terminal: the window may attach) and
 `output_recent` (it printed in the last 1.5 s: the tab strip's running placeholder), so the window
-never reads a core terminal. An agent tab's record (pi or a Claude tab) also carries
-`prompt_marks`, how many prompts the core marked in it (the prompt rail's dots, gone ones
-included): one per `prompt.submitted` with a title that is not a slash command, from Claude Code,
-Codex and Copilot's hooks and pi's bridge, sent while the terminal is on its primary screen (pi
-runs inline unless `settings.pi_inline` is off or the user chose a TUI mode, Codex
-runs inline unless `settings.codex_inline` is off or the user chose the alternate screen, Claude
-Code unless `settings.claude_inline` is off and the user's `tui` is fullscreen; Copilot
-runs on the alternate screen by default: none then; Antigravity reports no prompt: none), and
-after a new terminal (a start, Reload, restart, resume, or a core adopting it) the prompts of
-the tab's own history that the program drew again (pi's session file, Claude Code's transcript:
-core/prompt_history.odin); `get_state` shows it on the tab too.
+never reads a core terminal.
 
 **Limits.** The core decodes a window message within 8× its length (at least 64 KiB, at most
 16 MiB; state messages get 64×, up to 512 MiB), and runs at most 512 of the window's commands

@@ -923,6 +923,7 @@ workspace_restore :: proc(text: string) -> string {
 		}
 		if ts, tok := enum_of(st, "text_size", enum_wire_name([Text_Size]string)^); tok do run(Set_Text_Size{size = ts})
 		// chats_readonly (the removed Start chats read-only) in an older file: ignored
+		// prompt_rail, pi_inline, codex_inline, claude_inline (0.27.0's prompt rail and Inline mode, removed) in an older file: ignored
 		if sp, sok := st["claude_skip_permissions"].(json.Boolean); sok do run(Set_Claude_Default_Flags{skip_permissions = bool(sp), harness = .Claude})
 		if fa, fok := st["codex_full_access"].(json.Boolean); fok do run(Set_Claude_Default_Flags{skip_permissions = bool(fa), harness = .Codex})
 		if us, uok := st["claude_usage_statusline"].(json.Boolean); uok do run(Set_Claude_Usage{statusline = bool(us)})

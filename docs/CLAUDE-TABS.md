@@ -26,17 +26,9 @@ running when the window closes (⌘Q), when the core restarts, and through an up
 
 - **The command.** A Claude tab is a terminal tab (`Tab_Kind` `Claude_Tab`) inside an open
   session, never in Home. It starts `$SHELL -l -c '<check>; exec claude "$@"' claude --plugin-dir
-  <staged-plugin> [--agents <global-agents-json>] [--settings <Deckhand's status line, Inline mode's tui>] [--resume <id>] [flags]` (the status line: §6c; Inline mode below) in the session's folder (or one inside it), so `claude` gets
+  <staged-plugin> [--agents <global-agents-json>] [--settings <Deckhand's status line>] [--resume <id>] [flags]` (the status line: §6c) in the session's folder (or one inside it), so `claude` gets
   the user's login PATH and environment. The staged plugin (`subagent_export.odin` / `claude_staged_plugin_dir`, `<data dir>/harness-skills/claude-deckhand/<sha16>/`) overlays Deckhand's bundled plugin with active built-in, custom global, and registered-project subagent `.md` files (unified YAML frontmatter, zero writer/read-only lockouts); `--agents` is emitted only for global user-owned agents setting `mcpServers` or `permissionMode` (128 KiB cap, never overriding Claude Code built-in names, and omitted if the user passed `--agents`). When `claude` is not on that PATH, the check tries
-  `~/.local/bin` and `~/.claude/local`, else prints why and how to fix it (exit 127). **Inline
-  mode** (`set_claude_inline`, on by default; `claude_inline_settings`, `core/usage_claude.odin`):
-  `"tui":"default"` goes into that `--settings` (Deckhand's status line object, the tab's own
-  inline `--settings`, or `--settings '{"tui":"default"}'` alone), so Claude Code keeps its classic
-  renderer, in the terminal's scrollback, over a user's `"tui":"fullscreen"` (`--settings` is above
-  user, project and local settings, below managed ones; the `tui` key exists since Claude Code
-  2.1.110, older than CLAUDE_MIN_VERSION). The tab's own `--settings` that sets `tui`, names a file
-  or does not parse is left as it is. `CLAUDE_CODE_NO_FLICKER` / `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`
-  in the environment still beat it, as Claude Code documents. Deckhand
+  `~/.local/bin` and `~/.claude/local`, else prints why and how to fix it (exit 127). Deckhand
   does not set `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`, respects an inherited `CLAUDE_CONFIG_DIR` and
   never switches accounts on its own (§1b). Claude Code's session markers (`CLAUDECODE`,
   `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`…) never reach a tab, or a

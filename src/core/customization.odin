@@ -763,8 +763,11 @@ customization_project_matches_target :: proc(project_cwd, target_clean, target_r
 	return false
 }
 
+// only_project_for_path: only the registered project holding that path ("" = every project).
+// include_projects false: the global files only, no registered project's `.github` read at all
+// (no focused project: Copilot without a project reads none of them).
 @(private = "package")
-customization_discover_native_instructions :: proc(allocator := context.temp_allocator, only_project_for_path := "") -> [dynamic]Native_Instruction_File {
+customization_discover_native_instructions :: proc(allocator := context.temp_allocator, only_project_for_path := "", include_projects := true) -> [dynamic]Native_Instruction_File {
 	raw := make([dynamic]Native_Instruction_File, 0, 8, context.temp_allocator)
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
@@ -823,7 +826,7 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		target_clean = strings.trim_right(tc, "/")
 		target_real = strings.trim_right(fs_real(target_clean), "/")
 	}
-	for p in state.projects {
+	if include_projects do for p in state.projects {
 		if p.machine != 0 || p.cwd == "" do continue
 		pr := strings.trim_right(p.cwd, "/")
 		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue

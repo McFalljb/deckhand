@@ -998,6 +998,43 @@ agent_setup_project_instructions :: proc(t: ^testing.T) {
 	}
 }
 
+// Contract (#635): with no focused project (Atlas/Home) the control plane reads only global
+// instruction files, never a registered project's; Copilot without a project reads none of
+// them, and the window gathers this on every refresh. A focused project gets exactly the global
+// files plus its own (as before the fix), and the window's gather and instruction_plan agree.
+@(test)
+agent_setup_instructions_no_project :: proc(t: ^testing.T) {
+	e := w8_begin(t, "instructions-no-project")
+	global := fmt.tprintf("%s/.copilot/copilot-instructions.md", e.home_dir)
+	testing.expect(t, tk_write(global, "# global\n"))
+	projects := [?]struct {id: u64, dir: string}{{42, e.proj_dir}, {43, e.proj_b}, {44, e.proj_c}}
+	own :: proc(dir: string) -> [2]string {
+		return {fmt.tprintf("%s/.github/copilot-instructions.md", dir), fmt.tprintf("%s/.github/instructions/style.instructions.md", dir)}
+	}
+	for p in projects do for f, i in own(p.dir) do testing.expect(t, tk_write(f, fmt.tprintf("# %d %d\n", p.id, i)))
+	for focus in ([]u64{0, 42, 43, 44}) {
+		state.selected_project = focus
+		cp := ui_control_plane_gather(atlas = false, settings = false)
+		testing.expect_value(t, cp.has_project, focus != 0)
+		gathered := make(map[string]bool)
+		for p in cp.plans do if p.plan.harness == "copilot" do for l in p.plan.layers {
+			if l.kind == .Native_Unmanaged do gathered[l.path] = true
+		}
+		commanded := make(map[string]bool)
+		r := w8_obj(t, run_command(Instruction_Plan{project_id = focus, harness = "copilot"}, {kind = .UI}))
+		for p in r["plans"].(json.Array) do for l in p.(json.Object)["layers"].(json.Array) {
+			if w8_str(l.(json.Object), "kind") == "native_unmanaged" do commanded[w8_str(l.(json.Object), "path")] = true
+		}
+		want := make(map[string]bool)
+		want[global] = true
+		for p in projects do if p.id == focus do for f in own(p.dir) do want[f] = true
+		for got in ([]map[string]bool{gathered, commanded}) {
+			testing.expectf(t, len(got) == len(want), "focus %d: %d native files, want %d: %v", focus, len(got), len(want), got)
+			for f in want do testing.expectf(t, got[f], "focus %d: %s missing", focus, f)
+		}
+	}
+}
+
 @(test)
 agent_setup_prompt_copy :: proc(t: ^testing.T) {
 	e := w8_begin(t, "promptcopy")

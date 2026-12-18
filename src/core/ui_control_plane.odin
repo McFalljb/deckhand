@@ -636,7 +636,8 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 	w08_lock()
 	ev := instruction_evidence_load()
 	w08_unlock()
-	natives := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = cp.workspace)
+	// no focused project (Atlas/Home): the global files only, never every project's (each refresh)
+	natives := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = cp.workspace, include_projects = cp.has_project)
 	for a in harness_adapters() {
 		input := instruction_plan_input_with_natives(a, cp.workspace, natives[:])
 		p, perr := instruction_plan_resolve(input)

@@ -262,7 +262,7 @@ pi_starts_with_the_integration :: proc(t: ^testing.T) {
 	args := read_args(t, argfile)
 	testing.expect(t, strings.has_prefix(args, want), args)
 	testing.expect(t, !strings.contains(args, "--skill"), "the desk skill is Atlas's only")
-	testing.expect(t, strings.has_suffix(args, "\n--tui-mode\nregular\n"), args) // in the terminal's scrollback (pi_inline_args)
+	testing.expect(t, strings.has_suffix(args, "\n--tui-mode\nregular\n") && strings.count(args, "--tui-mode") == 1, args) // in the terminal's scrollback (pi_inline), once
 	// its tab again (Restart, a restore, a dead tab's restart: start_restored_tabs)
 	s := core.find_session(sess)
 	tab := &s.tabs[0]
@@ -275,6 +275,18 @@ pi_starts_with_the_integration :: proc(t: ^testing.T) {
 	args = read_args(t, argfile)
 	testing.expect(t, strings.has_prefix(args, fmt.tprintf("-e\n%s/extensions/bridge\n-e\n%s/extensions/desk\n", dir, dir)), args)
 	testing.expect(t, strings.has_suffix(args, "\n--tui-mode\nregular\n"), args)
+	// Inline mode off (Settings › Harnesses › pi): the same command line without the flag
+	keep := state.settings.pi_inline_off
+	defer state.settings.pi_inline_off = keep
+	testing.expect(t, core.run_command(core.Set_Pi_Inline{on = false}, {kind = .UI}).ok)
+	if x := core.term_of(tab.id); x != nil {
+		core.term_free(x)
+		free(x)
+		delete_key(&core.terms, tab.id)
+	}
+	testing.expect(t, core.start_pi_tab_again(s, tab))
+	off := read_args(t, argfile)
+	testing.expectf(t, off == strings.trim_suffix(args, "--tui-mode\nregular\n"), "off: %q, on: %q", off, args)
 	for _, x in core.terms {
 		core.term_free(x)
 		free(x)

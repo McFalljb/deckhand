@@ -1370,6 +1370,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_bool(&st, "claude_inline", !s.settings.claude_inline_off)
 		kv_bool(&st, "codex_full_access", s.settings.codex_full_access)
 		kv_bool(&st, "codex_inline", !s.settings.codex_inline_off)
+		kv_bool(&st, "pi_inline", !s.settings.pi_inline_off)
 		kv_bool(&st, "claude_usage_statusline", !s.settings.claude_usage_statusline_off)
 		kv_bool(&st, "claude_usage_background", !s.settings.claude_usage_background_off)
 		// the pi integration's optional extensions, on or off for the pi tabs started from now on

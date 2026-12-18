@@ -279,12 +279,14 @@ and Crew panels, and the agents' browser and app-tab tools all come from it. It 
 `Deckhand.app` and Deckhand loads it into every pi it starts (`pi -e`, for that run only). Nothing
 is installed into pi or written to `~/.pi`: pi outside Deckhand runs exactly as before.
 
+**Inline mode (keeps scrollback).** In Settings › Harnesses › pi and the palette, on by default:
 pi tabs draw in the terminal's own scrollback, where the [prompt rail](#prompt-rail), find and
-⇧⌘↑/↓ reach the whole conversation: Deckhand starts pi with `--tui-mode regular` (pi 1.0 and later
-run full screen by default). It leaves that out when you chose yourself: a tab's flags (or your
-default pi flags) pass `--tui-mode`, or pi's settings (`~/.pi/agent/settings.json`, the project's
-`.pi/settings.json`) set `tuiMode`. Set `"tuiMode": "fullscreen"` there for pi's own full screen
-view in Deckhand too; it applies from the next start.
+⇧⌘↑/↓ reach the whole conversation. Deckhand starts pi with `--tui-mode regular` (pi 1.0 and later
+run full screen by default), in Deckhand only: pi started outside Deckhand keeps its own mode. Your
+own choice still wins: a tab's flags (or your default pi flags) that pass `--tui-mode`, or pi's
+settings (`~/.pi/agent/settings.json`, the project's `.pi/settings.json`) that set `tuiMode`, are
+left as they are. Turn it off for pi's own full screen view in Deckhand too; it applies from the
+next start.
 
 It needs **pi 1.4.0 or newer**. When Deckhand sees (from pi's files on disk; it never runs pi to
 ask) that your pi is older, it starts pi without the integration and a bar over the tab says so,
@@ -2251,10 +2253,10 @@ as it does anywhere else.
   quotes it, and one dot only; one it no longer shows (scrolled out of the history, before a
   compaction, or on a pi branch you left) gets none.
   Codex and Copilot keep no history Deckhand reads: their dots are the prompts sent since the
-  tab started. pi draws inline unless you chose its full screen ([pi in Deckhand](#pi-in-deckhand)),
-  and Claude Code and Codex do with their **Inline mode** on (the default, [Claude Code
-  tabs](#claude-code-tabs), [Codex tabs](#codex-tabs)). Copilot, pi when you chose its full
-  screen, Codex with Inline mode off (its own default), and Claude Code with Inline mode
+  tab started. pi, Claude Code and Codex draw inline with their **Inline mode** on (the default,
+  [pi in Deckhand](#pi-in-deckhand), [Claude Code tabs](#claude-code-tabs), [Codex
+  tabs](#codex-tabs)). Copilot, pi with Inline mode off or when you chose its full screen (its own
+  default), Codex with Inline mode off (its own default), and Claude Code with Inline mode
   off when your own settings choose `"tui": "fullscreen"` run full screen (the alternate screen: they scroll their own
   transcript, there is no scrollback to jump through), so their prompts get no dot. Antigravity reports no
   prompts: no rail. Typing alone, a Return on one of its dialogs or menus, a code or key at a
@@ -5397,6 +5399,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
 | Inline mode (keeps scrollback) |  | on or off: Codex tabs start with `--no-alt-screen`, in the terminal's scrollback (default on; Settings › Harnesses › Codex) |
 | Claude inline mode |  | on or off: Claude tabs keep Claude Code's classic renderer, in the terminal's scrollback, even when your settings choose fullscreen (default on; Settings › Harnesses › Claude Code) |
+| pi inline mode |  | on or off: pi tabs start with `--tui-mode regular`, in the terminal's scrollback, unless your pi flags or settings choose a TUI mode (default on; Settings › Harnesses › pi) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |
 | Add Codex account… |  | add a Codex home (`CODEX_HOME`) as an account (a folder picker) |
 | Claude: send the waiting message now |  | the Claude tab's held message goes into its prompt now |

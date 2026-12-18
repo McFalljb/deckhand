@@ -303,9 +303,11 @@ pi_version_below :: proc(v: string) -> bool {
 // full screen by default (the alternate screen, no scrollback). Not when the user chose: args (the
 // tab's flags and the default pi flags) pass --tui-mode, or pi's settings (the agent dir's
 // settings.json, cwd's .pi/settings.json) set tuiMode; nor on a pi known to be older than 1.0
-// (regular is its default; before 0.84 it has no such flag).
+// (regular is its default; before 0.84 it has no such flag). Never with Settings › Harnesses › pi ›
+// Inline mode off (set_pi_inline): pi's own default.
 PI_FULL_SCREEN_SINCE :: "1.0.0"
 pi_inline :: proc(args: []string, cwd: string) -> bool {
+	if state.settings.pi_inline_off do return false
 	for a in args do if a == "--tui-mode" || strings.has_prefix(a, "--tui-mode=") do return false
 	if have, ok := semver_parse(pi_version_known()); ok {
 		since, _ := semver_parse(PI_FULL_SCREEN_SINCE)

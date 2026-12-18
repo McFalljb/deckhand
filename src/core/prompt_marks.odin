@@ -9,10 +9,10 @@ package core
 //     Antigravity has no prompt hook: no marks. A dialog's Return, a menu pick, a login's code or
 //     a steering message the harness does not report as a prompt makes none; an empty title, a
 //     slash command ("/"), another machine's tab and the alternate screen neither (no scrollback to
-//     jump through). Deckhand starts Claude Code and Codex inline (their Inline mode settings,
-//     claude_inline_settings and codex_inline_args) and pi too (--tui-mode regular, pi_inline). Run
-//     there: Copilot; pi when the user chose its full screen (its default since 1.0); Codex with it
-//     off (its own default is full screen); Claude Code with it off only when the user's own
+//     jump through). Deckhand starts Claude Code, Codex and pi inline (their Inline mode settings,
+//     claude_inline_settings, codex_inline_args and pi_inline: --tui-mode regular). Run there:
+//     Copilot; pi with it off or when the user chose its full screen (its default since 1.0); Codex
+//     with it off (its own default is full screen); Claude Code with it off only when the user's own
 //     settings choose "tui": "fullscreen" (its default renderer is inline).
 //   - its text: prompt_preview(title) (redacted, one line, cut): the hover card's words. Its key
 //     (what its echo is looked for by) is the text's start before any redaction.

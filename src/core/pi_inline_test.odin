@@ -1,8 +1,9 @@
 package core
 
-// pi tabs in the terminal's scrollback (pi_inline): a start ends with `--tui-mode regular`, by
-// default; never when the user chose (their flags, pi's settings, global or the project's) or on a
-// pi known to be older than 1.0, whose default is regular. The flag passes pi's own rule.
+// Settings › Harnesses › pi › Inline mode (pi_inline, set_pi_inline): a pi start ends with
+// `--tui-mode regular`, by default; never when the user chose (their flags, pi's settings, global
+// or the project's), on a pi known to be older than 1.0 (whose default is regular), or with the
+// switch off. The flag passes pi's own rule.
 
 import "core:fmt"
 import "core:os"
@@ -11,6 +12,9 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
+// Every case (flags × pi's settings × pi's version), with the switch on and off: on, the flag
+// exactly where the user chose nothing and pi is 1.0 or newer (or unknown); off, never (toggle
+// identity: pi's own command line); turned on again (the command), each answer as before.
 @(test)
 pi_inline_flag :: proc(t: ^testing.T) {
 	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
@@ -26,35 +30,74 @@ pi_inline_flag :: proc(t: ^testing.T) {
 		if keep_dir == "" do os.unset_env("PI_CODING_AGENT_DIR")
 		else do os.set_env("PI_CODING_AGENT_DIR", keep_dir)
 	}
-	keep_v := state.reload.pi_version
-	defer state.reload.pi_version = keep_v
-	state.reload.pi_version = "1.10.0"
+	keep_v, keep_off := state.reload.pi_version, state.settings.pi_inline_off
+	defer state.reload.pi_version, state.settings.pi_inline_off = keep_v, keep_off
 	write :: proc(path, text: string) {_ = os.write_entire_file(path, transmute([]u8)text)}
 	testing.expect(t, pi_args_check({"--tui-mode", "regular"}) == "", "the flag passes pi's rule")
-	for args in ([][]string{{}, {"--model", "sonnet"}, {"--thinking", "high", "--offline"}}) {
-		testing.expectf(t, pi_inline(args, proj), "%v: added", args)
+	Flags :: struct {
+		args:   []string,
+		chosen: bool,
 	}
-	for args in ([][]string{{"--tui-mode", "fullscreen"}, {"--model", "x", "--tui-mode", "regular"}, {"--tui-mode=fullscreen"}}) {
-		testing.expectf(t, !pi_inline(args, proj), "%v: the user's choice", args)
+	flags := []Flags{{nil, false}, {{"--model", "sonnet"}, false}, {{"--thinking", "high", "--offline"}, false}, {{"--tui-mode", "fullscreen"}, true}, {{"--model", "x", "--tui-mode", "regular"}, true}, {{"--tui-mode=fullscreen"}, true}}
+	Settings :: struct {
+		global, project: string, // "": no file
+		chosen:          bool,
+		cwd:             bool, // the tab has a project folder
 	}
-	// pi's settings: a key elsewhere is no choice; tuiMode, global or the project's, is
-	write(fmt.tprintf("%s/settings.json", agent), `{"theme": "dark", "packages": []}`)
-	write(fmt.tprintf("%s/.pi/settings.json", proj), `{"theme": "light"}`)
-	testing.expect(t, pi_inline(nil, proj), "other keys: added")
-	write(fmt.tprintf("%s/settings.json", agent), `{"theme": "dark", "tuiMode": "fullscreen"}`)
-	testing.expect(t, !pi_inline(nil, proj), "global tuiMode: the user's choice")
-	write(fmt.tprintf("%s/settings.json", agent), `{"theme": "dark"}`)
-	write(fmt.tprintf("%s/.pi/settings.json", proj), `{"tuiMode": "fullscreen"}`)
-	testing.expect(t, !pi_inline(nil, proj), "the project's tuiMode: the user's choice")
-	testing.expect(t, pi_inline(nil, ""), "no project: the global settings only")
-	os.remove(fmt.tprintf("%s/.pi/settings.json", proj))
-	// pi's version: before 1.0 regular is its default; unknown counts as new
-	for v in ([]string{"0.99.2", "0.84.0"}) {
-		state.reload.pi_version = v
-		testing.expectf(t, !pi_inline(nil, proj), "pi %s: none", v)
+	settings := []Settings{
+		{"", "", false, true},
+		{`{"theme": "dark", "packages": []}`, `{"theme": "light"}`, false, true}, // other keys: no choice
+		{`{"theme": "dark", "tuiMode": "fullscreen"}`, "", true, true},
+		{`{"tuiMode": "regular"}`, "", true, true},
+		{"", `{"tuiMode": "fullscreen"}`, true, true},
+		{"", `{"tuiMode": "fullscreen"}`, false, false}, // no project: the global settings only
 	}
-	for v in ([]string{"1.0.0", "1.10.0", ""}) {
-		state.reload.pi_version = v
-		testing.expectf(t, pi_inline(nil, proj), "pi %q: added", v)
+	Version :: struct {
+		v:   string,
+		old: bool,
 	}
+	versions := []Version{{"0.84.0", true}, {"0.99.2", true}, {"1.0.0", false}, {"1.10.0", false}, {"", false}}
+	answers := make([dynamic]bool, context.temp_allocator)
+	added, refused_by := 0, [3]int{}
+	for round in 0 ..< 3 { // on, off, on again (the command both times)
+		r := run_command(Set_Pi_Inline{on = round != 1}, {kind = .UI})
+		testing.expect(t, r.ok && state.settings.pi_inline_off == (round == 1), "the switch")
+		n := 0
+		for s in settings {
+			gpath, ppath := fmt.tprintf("%s/settings.json", agent), fmt.tprintf("%s/.pi/settings.json", proj)
+			os.remove(gpath)
+			os.remove(ppath)
+			if s.global != "" do write(gpath, s.global)
+			if s.project != "" do write(ppath, s.project)
+			for f in flags do for v in versions {
+				state.reload.pi_version = v.v
+				got := pi_inline(f.args, s.cwd ? proj : "")
+				want := round != 1 && !f.chosen && !s.chosen && !v.old
+				testing.expectf(t, got == want, "round %d, flags %v, settings %v, pi %q: %v, want %v", round, f.args, s, v.v, got, want)
+				if round == 0 {
+					append(&answers, got)
+					if got do added += 1
+					if f.chosen do refused_by[0] += 1
+					else if s.chosen do refused_by[1] += 1
+					else if v.old do refused_by[2] += 1
+				} else if round == 2 do testing.expectf(t, got == answers[n], "on again: case %d as before", n)
+				n += 1
+			}
+		}
+	}
+	testing.expectf(t, added > 0 && refused_by[0] > 0 && refused_by[1] > 0 && refused_by[2] > 0, "sometimes each: added %d, refused by flags, settings, version %v", added, refused_by)
+}
+
+// set_pi_inline: the user's at this Mac (the UI's command), and an agent's is refused.
+@(test)
+pi_inline_setting :: proc(t: ^testing.T) {
+	keep := state.settings.pi_inline_off
+	defer state.settings.pi_inline_off = keep
+	state.settings.pi_inline_off = false
+	r := run_command(Set_Pi_Inline{on = false}, {kind = .UI})
+	testing.expect(t, r.ok && state.settings.pi_inline_off, "turned off")
+	r = run_command(Set_Pi_Inline{on = true}, {kind = .Control})
+	testing.expect(t, !r.ok && state.settings.pi_inline_off, "an agent's: refused, unchanged")
+	r = run_command(Set_Pi_Inline{on = true}, {kind = .UI})
+	testing.expect(t, r.ok && !state.settings.pi_inline_off, "back on")
 }

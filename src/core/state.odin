@@ -405,6 +405,7 @@ Settings :: struct {
 	claude_inline_off: bool, // Claude tabs start with the user's own tui setting (default: inline, "tui":"default" in --settings; claude_inline_settings; set_claude_inline)
 	codex_full_access: bool, // the same for Codex tabs: --dangerously-bypass-approvals-and-sandbox (codex_with_defaults)
 	codex_inline_off: bool, // Codex tabs start full screen, Codex's own default (default: inline, --no-alt-screen; codex_inline_args; set_codex_inline)
+	pi_inline_off: bool, // pi tabs start with pi's own TUI mode, full screen by default (default: inline, --tui-mode regular; pi_inline; set_pi_inline)
 	claude_usage_statusline_off: bool, // Claude tabs start without Deckhand's status line wrapper (usage_claude.odin; default: on); user-only
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)

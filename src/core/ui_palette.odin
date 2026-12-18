@@ -163,6 +163,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "claude_inline", "Claude inline mode", Set_Claude_Inline{on = st.claude_inline_off})
 	row(b, "codex_full_access", "", Set_Claude_Default_Flags{harness = .Codex, skip_permissions = !st.codex_full_access})
 	row(b, "codex_inline", "", Set_Codex_Inline{on = st.codex_inline_off})
+	row(b, "pi_inline", "pi inline mode", Set_Pi_Inline{on = st.pi_inline_off})
 	row(b, "claude_usage_statusline", "", Set_Claude_Usage{statusline = st.claude_usage_statusline_off})
 	row(b, "claude_usage_background", "", Set_Claude_Usage{background = st.claude_usage_background_off})
 	row(b, "chats_dir_default", "Chats folder: back to the default", Set_Folder{kind = .Chats, path = ""})

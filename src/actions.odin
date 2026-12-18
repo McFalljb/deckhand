@@ -197,6 +197,9 @@ ACTIONS := [?]Action {
 	{id = "codex_inline", make = proc() -> (core.Command, bool) {
 		return core.Set_Codex_Inline{on = state.settings.codex_inline_off}, true
 	}, detail = proc() -> string {return state.settings.codex_inline_off ? "Codex · off: full screen" : "Codex · on: --no-alt-screen, the terminal keeps the scrollback"}, done = proc() -> string {return turns("Codex inline mode", !state.settings.codex_inline_off)}},
+	{id = "pi_inline", title = proc() -> string {return "pi inline mode"}, make = proc() -> (core.Command, bool) {
+		return core.Set_Pi_Inline{on = state.settings.pi_inline_off}, true
+	}, detail = proc() -> string {return state.settings.pi_inline_off ? "pi · off: pi's own TUI mode, full screen" : "pi · on: --tui-mode regular, the terminal keeps the scrollback"}, done = proc() -> string {return turns("pi inline mode", !state.settings.pi_inline_off)}},
 	{id = "chats_dir", pick_folder = true, make = proc() -> (core.Command, bool) {
 		if action_folder == "" do return core.Set_Folder{kind = .Chats, path = state.settings.folders[.Chats]}, true // listing
 		return core.Set_Folder{kind = .Chats, path = action_folder}, true

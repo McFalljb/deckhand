@@ -46,6 +46,7 @@ SERVICE_LOG_MAX :: 10 * 1024 * 1024 // then rotated: current.log, .1 and .2 (10 
 SERVICE_LOG_KEEP :: 2 // rotated files
 SERVICE_LOGS_DEFAULT :: 64 * 1024
 SERVICE_LOGS_MAX :: 256 * 1024
+SERVICE_TAIL_EVERY :: time.Second // the window's log drawer reads the log's end this often (ui_bridge_tail_tick)
 SERVICES_STOP_ALL_WAIT :: 12 * time.Second // Stop All, every service in parallel
 SERVICE_ROTATE_EVERY :: time.Minute
 SERVICE_FILE_EVERY :: 2 * time.Second // the spec file is read again this often (changed: review)
@@ -699,10 +700,9 @@ svc_serve_bin :: proc() -> string {
 }
 
 // The service's environment: the basics, the job PATH, then pass_env's names from Deckhand's
-// login environment (§4.2). Its values (the secrets) too, for the logs' redaction. Temp.
-svc_env :: proc(s: ^Service) -> (env: []string, secrets: []string) {
+// login environment (§4.2). Temp.
+svc_env :: proc(s: ^Service) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
-	sec := make([dynamic]string, context.temp_allocator)
 	base := child_base_env()
 	for k in MOD_EXEC_BASE_ENV do if v, ok := env_lookup(base, k); ok do append(&out, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from MOD_EXEC_BASE_ENV, a literal list
 	append(&out, fmt.tprintf("PATH=%s", jobs_env_path()))
@@ -712,14 +712,8 @@ svc_env :: proc(s: ^Service) -> (env: []string, secrets: []string) {
 		v, has := env_lookup(base, name) // env-read-ok: the spec's pass_env names (DECKHAND_/PI_DESK_ refused by service_spec_parse), handed to that service only, as jobs' script_env
 		if taken || !has do continue
 		append(&out, fmt.tprintf("%s=%s", name, v))
-		if len(v) >= SCRIPT_SECRET_MIN do append(&sec, v)
-		// each line of a value of several lines, as the program may print one alone (script_env's rule)
-		if strings.contains_any(v, "\r\n") do for l in strings.split_lines(v, context.temp_allocator) {
-			line := strings.trim_right(l, "\r")
-			if len(line) >= SCRIPT_SECRET_MIN && line != v do append(&sec, line)
-		}
 	}
-	return out[:], sec[:]
+	return out[:]
 }
 
 // cwd as the spec says: absolute, ~/…, or relative to the home folder (a user service's owner
@@ -810,7 +804,7 @@ services_spawn :: proc(s: ^Service) -> Svc_Ev {
 		append(&argv, s.argv0)
 		append(&argv, ..spec.argv[1:])
 	}
-	env, _ := svc_env(s)
+	env := svc_env(s)
 	pty, ok := holder_spawn(argv[:], cwd, env, 80, 24, 0, 0)
 	if !ok do return fail(s, "the session holder did not start it")
 	holder_service_mark(pty.held)
@@ -1373,12 +1367,6 @@ apply_service_list :: proc(c: Service_List) -> (Result, bool) {
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-// The local user at this Mac (not a browser, not another machine's core): logs unredacted.
-@(private = "file")
-svc_local_ui :: proc(caller: Caller) -> bool {
-	return caller.kind == .UI && !caller_from_web(caller) && !caller_from_hub(caller)
-}
-
 // The log's turn: current.log.1's identity (each rotation makes a new one), "0" before the first.
 @(private = "file")
 svc_log_turn :: proc(path: string) -> string {
@@ -1387,15 +1375,13 @@ svc_log_turn :: proc(path: string) -> string {
 	return fmt.tprintf("%x-%x", u64(st.st_ino), i64(st.st_mtim.tv_sec) * 1_000_000_000 + i64(st.st_mtim.tv_nsec))
 }
 
-// A window of a log as a caller may see it (§4.6): whole lines, from the first that starts at or
-// after from (a caller never picks a line's middle), at most max_n bytes of the file; a last line
-// still being written is shown once it ends. buf holds the file from lo (from - 1, or 0: whether
-// from starts a line) to the window's end. The user at this Mac (redact false) gets the bytes as
-// they are, a line longer than the window cut at a whole character. Every other caller gets each
-// line through svc_redact_line alone (nothing depends on a line's neighbours, so no window can
-// show more than the whole log redacted), and a line longer than the window as "[a line of N
-// bytes, not shown]" (next past it once it has ended). (text, the raw offsets read: start, next.)
-svc_log_window :: proc(fd: posix.FD, buf: []u8, lo, from, size: i64, redact: bool, secrets: []string) -> (text: string, start, next: i64) {
+// A window of a log (§4.7: only the user at this Mac reads one, service_logs is User_Here): the
+// bytes as they are, whole lines from the first that starts at or after from (a caller never picks
+// a line's middle), at most max_n bytes; a line longer than the window is cut at a whole
+// character, and a last line still being written is shown once it ends (so reading on from next
+// never loses its start). buf holds the file from lo (from - 1, or 0: whether from starts a line)
+// to the window's end. (text, the raw offsets read: start, next.)
+svc_log_window :: proc(buf: []u8, lo, from, size: i64) -> (text: string, start, next: i64) {
 	w := string(buf)
 	hi := lo + i64(len(w))
 	s := int(from - lo)
@@ -1409,72 +1395,18 @@ svc_log_window :: proc(fd: posix.FD, buf: []u8, lo, from, size: i64, redact: boo
 		e = s + nl + 1
 	} else if hi == size {
 		return "", lo + i64(s), lo + i64(s) // a line still being written: shown once it ends
-	} else if !redact {
-		for e > s && e < len(w) && w[e] & 0xC0 == 0x80 do e -= 1 // a line longer than the window: whole characters
-		return w[s:e], lo + i64(s), lo + i64(e)
 	} else {
-		n, end, ended := svc_line_end(fd, lo + i64(s), size)
-		if !ended do return "", lo + i64(s), lo + i64(s)
-		return fmt.tprintf("[a line of %d bytes, not shown]\n", n), lo + i64(s), end
+		for e > s && e < len(w) && w[e] & 0xC0 == 0x80 do e -= 1 // a line longer than the window: whole characters
 	}
-	if !redact do return w[s:e], lo + i64(s), lo + i64(e)
-	b := strings.builder_make(context.temp_allocator)
-	rest := w[s:e]
-	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
-		strings.write_string(&b, svc_redact_line(rest[:nl], secrets))
-		strings.write_byte(&b, '\n')
-		rest = rest[nl + 1:]
-	}
-	return strings.to_string(b), lo + i64(s), lo + i64(e)
+	return w[s:e], lo + i64(s), lo + i64(e)
 }
 
-// The line that starts at at: its length and the offset past its line end; not ended while it is
-// still being written (no line end before size).
-@(private = "file")
-svc_line_end :: proc(fd: posix.FD, at, size: i64) -> (n, end: i64, ended: bool) {
-	buf := make([]u8, 64 * 1024, context.temp_allocator)
-	for off := at; off < size; {
-		got := posix.pread(fd, raw_data(buf), uint(min(i64(len(buf)), size - off)), posix.off_t(off))
-		if got < 0 && posix.errno() == .EINTR do continue
-		if got <= 0 do break
-		if nl := strings.index_byte(string(buf[:got]), '\n'); nl >= 0 do return off + i64(nl) - at, off + i64(nl) + 1, true
-		off += i64(got)
-	}
-	return
-}
+// What service_logs answers every caller but the user at this Mac (§4.6: logs are Mac-only in P3).
+SERVICE_LOGS_MAC_ONLY :: "Logs are available on your Mac: a service's log is shown only to the user at that Mac"
 
-SERVICE_LOG_LINE_HIDDEN :: "[REDACTED KEY LINE]"
-SERVICE_LOG_KEY_LINE_MIN :: 40 // a line of base64 alone this long is a key's (or a secret's)
-
-// One log line (no line end) as a caller who is not the user at this Mac sees it, from that line
-// alone: pass_env's values hidden first (each value, and each line of one of several, longest
-// first: a later pattern never splits one), then redact_secrets, then a line that is a private
-// key's start ("-----BEGIN … PRIVATE KEY-----") or only base64 characters and at least
-// SERVICE_LOG_KEY_LINE_MIN long is hidden whole. Temp.
-svc_redact_line :: proc(line: string, secrets: []string) -> string {
-	out := line
-	sorted := slice.clone(secrets, context.temp_allocator)
-	slice.sort_by(sorted, proc(a, b: string) -> bool {return len(a) > len(b)})
-	for sec in sorted do if sec != "" && strings.contains(out, sec) do out, _ = strings.replace_all(out, sec, SCRIPT_ENV_HIDDEN, context.temp_allocator)
-	out = redact_secrets(out)
-	t := strings.trim_space(out)
-	if strings.contains(t, "-----BEGIN ") && strings.contains(t, "PRIVATE KEY-----") do return SERVICE_LOG_LINE_HIDDEN
-	if len(t) >= SERVICE_LOG_KEY_LINE_MIN {
-		b64 := true
-		for ch in transmute([]u8)t {
-			switch ch {
-			case 'A' ..= 'Z', 'a' ..= 'z', '0' ..= '9', '+', '/', '=', '-', '_':
-			case: b64 = false
-			}
-			if !b64 do break
-		}
-		if b64 do return SERVICE_LOG_LINE_HIDDEN
-	}
-	return out
-}
-
-apply_service_logs :: proc(c: Service_Logs, caller: Caller) -> (Result, bool) {
+// service_logs: the user at this Mac's alone (User_Here: never a browser, a script, Atlas or a
+// hub, §4.6), so the text is the file's bytes and path is where it is.
+apply_service_logs :: proc(c: Service_Logs) -> (Result, bool) {
 	s := services_find(c.id)
 	if s == nil do return svc_not_found(c.id), false
 	path := service_log_path(s.slug)
@@ -1485,7 +1417,6 @@ apply_service_logs :: proc(c: Service_Logs, caller: Caller) -> (Result, bool) {
 	next := c.since
 	reset := false
 	turn := svc_log_turn(path)
-	local := svc_local_ui(caller)
 	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
 	if fd >= 0 {
 		defer posix.close(fd)
@@ -1505,8 +1436,7 @@ apply_service_logs :: proc(c: Service_Logs, caller: Caller) -> (Result, bool) {
 				if n <= 0 do break
 				got += int(n)
 			}
-			_, secrets := svc_env(s)
-			text, from, next = svc_log_window(fd, buf[:got], lo, from, size, !local, secrets)
+			text, from, next = svc_log_window(buf[:got], lo, from, size)
 		}
 	}
 	b := strings.builder_make(context.temp_allocator)
@@ -1514,11 +1444,8 @@ apply_service_logs :: proc(c: Service_Logs, caller: Caller) -> (Result, bool) {
 	json_quote(&b, s.id)
 	strings.write_string(&b, `,"text":`)
 	json_quote(&b, text)
-	fmt.sbprintf(&b, `,"from":%d,"next":%d,"size":%d,"reset":%v,"log":"%s"`, from, next, size, reset, turn)
-	if local {
-		strings.write_string(&b, `,"path":`)
-		json_quote(&b, path)
-	}
+	fmt.sbprintf(&b, `,"from":%d,"next":%d,"size":%d,"reset":%v,"log":"%s","path":`, from, next, size, reset, turn)
+	json_quote(&b, path)
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }

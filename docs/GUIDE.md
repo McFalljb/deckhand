@@ -663,12 +663,13 @@ Restart are off.
 `start = "deckhand"`, starts it. If the text is wrong (a key Deckhand doesn't know, a program it
 can't find, a port another service declares), the error shows under the text and nothing is saved.
 **Edit…** opens a service's approved text the same way. In a paired browser, **New service…**,
-**Edit…**, **Review…** and **Delete…** say **at your Mac**, and **Open ↗** opens there only.
+**Edit…**, **Review…**, **Delete…** and **Logs** say **at your Mac**, and **Open ↗** opens there only.
 
 **Logs** opens the service's log beside the cards (in their place on a narrow window or a phone):
 the end of its log in a monospace face, the newest line at the bottom, read again every second
-while it is open (`service_logs`; in a browser the same log with secrets hidden). **Copy** puts the
-last 256 KiB on the clipboard. **Logs** again, or ×, closes it.
+while it is open (`service_logs`). **Copy** puts the last 256 KiB on the clipboard. **Logs** again,
+or ×, closes it. Logs are available on your Mac only: a paired browser or a phone shows a service's
+status and controls but no log text (its drawer, if open, says "Logs are available on your Mac.").
 
 **Making one.** A service is a `service.toml`, saved at your Mac (`service_save`; the save is your
 approval). Deckhand keeps it in `<data dir>/services/<name>/service.toml` with its logs beside it:
@@ -690,8 +691,7 @@ pass_env = ["OPENAI_API_KEY"]    # optional: names passed from your login enviro
 Give `argv` or `cmd`, not both. A program name in `argv` is looked up on the `PATH` Deckhand gives
 jobs, and the path it found is part of what you approved: if `mkdocs` later resolves elsewhere,
 save the service again. Its environment is `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `SHELL`,
-that `PATH` and the `pass_env` names; the values of `pass_env` are hidden in the logs anyone but you
-at the Mac reads. Keys from later versions (`env`, `pin`, `start_timeout_s` and others) say they
+that `PATH` and the `pass_env` names. Keys from later versions (`env`, `pin`, `start_timeout_s` and others) say they
 are not available in this version; `start = "login"` is not available yet. A second service may not
 declare a port another one declares.
 
@@ -728,14 +728,14 @@ its record.
 **Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with
 Deckhand's own lines: "— started pid N, spec 3f2a…" and "— exited code 1 after 4 m". The log turns
 over at 10 MiB, keeping two older ones (`current.log.1`, `.2`). **Logs** shows the end of it and
-follows it (`service_logs`). Anyone but you at the Mac (a browser, a script, Atlas) reads it with
-secrets hidden line by line: the `pass_env` values, tokens and passwords, and each line of a private
-key; a line longer than what they asked for shows only its length, and a line still being written
-shows once it ends. The program's output is not a terminal: as under launchd, it is a file.
+follows it (`service_logs`). Only you at the Mac read it there: a browser, a phone, a script,
+Atlas or another machine is told "Logs are available on your Mac" (a log can hold anything the
+program prints, secrets too). The program's output is not a terminal: as under launchd, it is a
+file.
 
-**Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`,
-`service_logs`) and Start, Stop and Restart them. Saving and deleting a service is yours at the
-Mac. Another machine's Deckhand and job runs can do none of it; agents in tabs and mods can't
+**Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`) and
+Start, Stop and Restart them. Reading a log (`service_logs`), saving and deleting a service are
+yours at the Mac. Another machine's Deckhand and job runs can do none of it; agents in tabs and mods can't
 yet.
 
 ## Projects, sessions and chats

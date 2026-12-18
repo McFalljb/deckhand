@@ -220,7 +220,7 @@ services_commands_keep_off :: proc(t: ^testing.T) {
 	r = run_command(Service_List{id = id}, script)
 	o = svc_data_of(r)
 	testing.expect(t, r.ok && string(o["spec"].(json.String)) == spec && string(o["argv0"].(json.String)) == "/bin/cat", r.data)
-	// logs: none yet, then what the log holds; the path only for the local user
+	// logs: what the log holds, and its path, for the user at this Mac alone (Mac-only)
 	log_dir := fmt.tprintf("%s/services/web-server/logs", fx.dir)
 	os.make_directory_all(log_dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/current.log", log_dir), transmute([]u8)string("hello\nsk-ant-api03-SECRETSECRETSECRETSECRET\n"))
@@ -228,10 +228,10 @@ services_commands_keep_off :: proc(t: ^testing.T) {
 	o = svc_data_of(r)
 	testing.expect(t, r.ok && strings.has_prefix(string(o["text"].(json.String)), "hello\n") && "path" in o, r.data)
 	r = run_command(Service_Logs{id = id, since = 6}, script)
-	o = svc_data_of(r)
-	testing.expect(t, r.ok && !strings.contains(string(o["text"].(json.String)), "SECRETSECRET") && "path" not_in o, r.data)
-	testing.expect_value(t, o["from"].(json.Integer), 6)
-	r = run_command(Service_Logs{id = id, since = 1 << 40}, script)
+	testing.expect(t, !r.ok && r.error == SERVICE_LOGS_MAC_ONLY && r.data == "", r.error)
+	r = run_command(Service_Logs{id = id, since = 6}, ui)
+	testing.expect_value(t, svc_data_of(r)["from"].(json.Integer), 6)
+	r = run_command(Service_Logs{id = id, since = 1 << 40}, ui)
 	o = svc_data_of(r)
 	testing.expect(t, r.ok && o["reset"].(json.Boolean) == true && o["from"].(json.Integer) == 0, r.data)
 	// delete: the user's at this Mac; the folder and the record go
@@ -831,17 +831,12 @@ services_json_keeps_unknown :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(again), string(out))
 }
 
-// ---- service_logs: line-local redaction ----
+// ---- service_logs: Mac-only (§4.6, the user's decision of 2026-12-18) ----
 
-SVC_LOG_PASS_A :: "CorrectHorse!Battery9" // after a "password:" a pattern matches only its start
-SVC_LOG_PASS_B :: "line-one-secret-AAAA\nline-two-secret-BBBB\nline-three-secret-CCCC" // a value of several lines
-
-// A service "Web" whose pass_env holds both values; its log folder. The log's path.
+// A service "Web" and its log folder. The log's path.
 @(private = "file")
 svc_logs_fx :: proc(t: ^testing.T, fx: Svc_Fx) -> (path: string, ok: bool) {
-	os.set_env("DH_SVC_TEST_PASS_A", SVC_LOG_PASS_A)
-	os.set_env("DH_SVC_TEST_PASS_B", SVC_LOG_PASS_B)
-	r := run_command(Service_Save{toml = "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\npass_env = [\"DH_SVC_TEST_PASS_A\", \"DH_SVC_TEST_PASS_B\"]\n"}, Caller{kind = .UI})
+	r := run_command(Service_Save{toml = "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"}, Caller{kind = .UI})
 	if !testing.expect(t, r.ok, r.error) do return "", false
 	dir := fmt.tprintf("%s/services/web/logs", fx.dir)
 	os.make_directory_all(dir)
@@ -857,186 +852,45 @@ svc_logs_read :: proc(since, max_bytes: int, caller: Caller, log := "") -> (text
 	return string(tx), nx, o
 }
 
-// A private key of about 3 KiB: its BEGIN line, 48 lines of 64 base64 characters (pseudo-random
-// from seed), its END line. The lines.
-@(private = "file")
-svc_test_key :: proc(seed: u32) -> []string {
-	b64 := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	x := seed
-	lines := make([dynamic]string, context.temp_allocator)
-	append(&lines, "-----BEGIN RSA PRIVATE KEY-----")
-	for _ in 0 ..< 48 {
-		b := make([]u8, 64, context.temp_allocator)
-		for &c in b {
-			x = x * 1664525 + 1013904223
-			c = b64[(x >> 24) & 63]
-		}
-		append(&lines, string(b))
-	}
-	append(&lines, "-----END RSA PRIVATE KEY-----")
-	return lines[:]
-}
-
-// (a) Split invariance: for generated logs (lines of plain text, unicode, empty lines, secrets,
-// pass_env values and their lines, private key lines) and every set of cuts at line boundaries,
-// the windows a script reads between the cuts, concatenated, are the whole log as it reads it,
-// which is the log redacted line by line (svc_redact_line, each line alone).
-@(test)
-service_logs_split_invariance :: proc(t: ^testing.T) {
-	context.allocator = tk_detached(t)
-	fx := svc_fx(t)
-	defer svc_fx_end(fx)
-	defer {os.unset_env("DH_SVC_TEST_PASS_A"); os.unset_env("DH_SVC_TEST_PASS_B")}
-	path, ok := svc_logs_fx(t, fx)
-	if !ok do return
-	script := Caller{kind = .Script}
-	key := svc_test_key(7)
-	pool := []string{"héllo wörld ✓", "", "password: " + SVC_LOG_PASS_A, "line-two-secret-BBBB", "key sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef here", key[0], key[1], key[2], key[49], "GET / 200 in 3 ms", "token=abcdefghijklmnopqrstuvwxyz0123", "✓✓✓"}
-	s := services_find("u/web")
-	_, secrets := svc_env(s)
-	x := u32(1)
-	cuts_tried := 0
-	for g in 0 ..< 6 {
-		lines := make([dynamic]string, context.temp_allocator)
-		append(&lines, "— started pid 1, spec 000000000000…") // since 0 is the tail: the windows start after it
-		for _ in 0 ..< 8 {
-			x = x * 1664525 + 1013904223
-			append(&lines, pool[(x >> 16) % u32(len(pool))])
-		}
-		b := strings.builder_make(context.temp_allocator)
-		starts := make([dynamic]int, context.temp_allocator)
-		twin := strings.builder_make(context.temp_allocator)
-		for l, i in lines {
-			append(&starts, strings.builder_len(b))
-			strings.write_string(&b, l)
-			strings.write_byte(&b, '\n')
-			if i > 0 {
-				strings.write_string(&twin, svc_redact_line(l, secrets))
-				strings.write_byte(&twin, '\n')
-			}
-		}
-		log := strings.to_string(b)
-		_ = os.write_entire_file(path, transmute([]u8)log)
-		h := starts[1]
-		whole, _, _ := svc_logs_read(h, len(log), script)
-		if !testing.expectf(t, whole == strings.to_string(twin), "log %d: the whole read is the log redacted line by line\n%q\nwant\n%q", g, whole, strings.to_string(twin)) do return
-		inner := starts[2:] // the line boundaries a cut may fall on
-		for mask in 0 ..< 1 << uint(len(inner)) {
-			cuts := make([dynamic]int, context.temp_allocator)
-			append(&cuts, h)
-			for st, k in inner do if mask & (1 << uint(k)) != 0 do append(&cuts, st)
-			append(&cuts, len(log))
-			got := strings.builder_make(context.temp_allocator)
-			for k in 0 ..< len(cuts) - 1 {
-				text, next, _ := svc_logs_read(cuts[k], cuts[k + 1] - cuts[k], script)
-				if !testing.expectf(t, int(next) == cuts[k + 1], "log %d cuts %v: window %d ends at %d", g, cuts, k, next) do return
-				strings.write_string(&got, text)
-			}
-			cuts_tried += 1
-			if !testing.expectf(t, strings.to_string(got) == whole, "log %d cuts %v:\n%q\nwant\n%q", g, cuts, strings.to_string(got), whole) do return
-		}
-	}
-	testing.expect_value(t, cuts_tried, 6 * 128)
-}
-
-// (b) No piece of a secret in any reply a script gets, over a sweep of (since, max_bytes), on logs
-// of a few KiB holding a full private key (about 3 KiB), a key split by a rotation (the log starts
-// inside it), a key cut at the live end (its last line still being written), a pass_env value
-// after a "password:" (a pattern matches only its start) and a pass_env value of several lines.
-// Each reply is whole lines (or a long line's placeholder) and moves on.
-@(test)
-service_logs_never_leak :: proc(t: ^testing.T) {
-	context.allocator = tk_detached(t)
-	fx := svc_fx(t)
-	defer svc_fx_end(fx)
-	defer {os.unset_env("DH_SVC_TEST_PASS_A"); os.unset_env("DH_SVC_TEST_PASS_B")}
-	path, ok := svc_logs_fx(t, fx)
-	if !ok do return
-	script := Caller{kind = .Script}
-	key := svc_test_key(42)
-	token := "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"
-	// what must never show: every 8 bytes of each secret
-	secrets := make([dynamic]string, context.temp_allocator)
-	append(&secrets, token[3:], SVC_LOG_PASS_A)
-	for l in strings.split_lines(SVC_LOG_PASS_B, context.temp_allocator) do append(&secrets, l)
-	for l in key[1:len(key) - 1] do append(&secrets, l)
-	grams := make(map[string]bool, 4096, context.temp_allocator)
-	for sec in secrets do for i := 0; i + 8 <= len(sec); i += 1 do grams[sec[i:i + 8]] = true
-	leak :: proc(text: string, grams: map[string]bool) -> string {
-		for i := 0; i + 8 <= len(text); i += 1 do if text[i:i + 8] in grams do return text[i:i + 8]
-		return ""
-	}
-	head := fmt.tprintf("héllo wörld ✓\nkey %s here\npassword: %s\nvalue follows:\n%s\nlast of the head ✓\n", token, SVC_LOG_PASS_A, SVC_LOG_PASS_B)
-	tail := "GET / 200\nbye ✓✓\n"
-	keyed := strings.builder_make(context.temp_allocator)
-	for l in key do fmt.sbprintf(&keyed, "%s\n", l)
-	rotated := strings.builder_make(context.temp_allocator) // current.log starts inside the key
-	for l in key[20:] do fmt.sbprintf(&rotated, "%s\n", l)
-	live := strings.builder_make(context.temp_allocator) // the key's last line still being written
-	for l in key[:30] do fmt.sbprintf(&live, "%s\n", l)
-	strings.write_string(&live, key[30][:32])
-	logs := []string{
-		strings.concatenate({head, strings.to_string(keyed), tail}, context.temp_allocator),
-		strings.concatenate({strings.to_string(rotated), head, tail}, context.temp_allocator),
-		strings.concatenate({head, tail, strings.to_string(live)}, context.temp_allocator),
-	}
-	sizes := []int{1, 8, 40, 64, 65, 100, 333, 1500, 4096}
-	replies, placeholders := 0, 0
-	for log, v in logs {
-		_ = os.write_entire_file(path, transmute([]u8)log)
-		sinces := make([dynamic]int, context.temp_allocator)
-		for i in 0 ..= len(log) do if i % 13 == 0 || i == len(log) || (i > 0 && log[i - 1] == '\n') do append(&sinces, i)
-		for since in sinces do for mb in sizes {
-			text, next, _ := svc_logs_read(since, mb, script)
-			replies += 1
-			if l := leak(text, grams); l != "" {
-				testing.expectf(t, false, "log %d since %d max %d: %q shows %q", v, since, mb, text, l)
-				return
-			}
-			if !utf8.valid_string(text) || (text != "" && !strings.has_suffix(text, "\n")) {
-				testing.expectf(t, false, "log %d since %d max %d: not whole lines: %q", v, since, mb, text)
-				return
-			}
-			if strings.has_prefix(text, "[a line of ") do placeholders += 1
-			testing.expectf(t, since == 0 || int(next) >= since, "log %d since %d: next %d went back", v, since, next)
-		}
-	}
-	testing.expectf(t, placeholders > 0, "sometimes: a line longer than the window (%d replies)", replies)
-}
-
-// (c) The user at this Mac reads the bytes as they are (a private key's lines and pass_env values
-// too); a rotation since a read starts over (reset).
+// The user at this Mac reads the bytes as they are, and the path; every other caller (a browser,
+// a hub's view, another machine's core, a control caller such as Atlas, a script, a job run) is
+// refused with the Mac-only note and gets no byte of it. A rotation since a read starts over
+// (reset); a window ends at a line's end and reading on from next loses nothing.
 @(test)
 service_logs_local_raw :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)
 	fx := svc_fx(t)
 	defer svc_fx_end(fx)
-	defer {os.unset_env("DH_SVC_TEST_PASS_A"); os.unset_env("DH_SVC_TEST_PASS_B")}
 	path, ok := svc_logs_fx(t, fx)
 	if !ok do return
 	ui := Caller{kind = .UI}
-	script := Caller{kind = .Script}
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "password: %s\n%s\n", SVC_LOG_PASS_A, SVC_LOG_PASS_B)
-	for l in svc_test_key(3) do fmt.sbprintf(&b, "%s\n", l)
-	log := strings.to_string(b)
+	log := "password: CorrectHorse!Battery9\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n"
 	_ = os.write_entire_file(path, transmute([]u8)log)
 	local, _, o := svc_logs_read(0, 0, ui)
 	testing.expect_value(t, local, log)
 	testing.expect(t, string(o["path"].(json.String)) == path, "the local user gets the path")
-	redacted, _, so := svc_logs_read(0, 0, script)
-	testing.expect(t, redacted != log && "path" not_in so, "a script gets neither the raw text nor the path")
+	for c in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Control, hub = true}, {kind = .Control}, {kind = .Script}, {kind = .Control, job_run = 7}, {kind = .Panel}, {kind = .Mod}}) {
+		r := run_command(Service_Logs{id = "u/web"}, c)
+		testing.expectf(t, !r.ok && (r.error == SERVICE_LOGS_MAC_ONLY || c.job_run != 0) && !strings.contains(r.data, "Battery9") && !strings.contains(r.data, "PRIVATE"), "%v: refused, Mac-only: %v", c, r)
+	}
+	// whole lines from next on: a last line still being written waits for its end, then comes whole
+	_ = os.write_entire_file(path, transmute([]u8)string("ab\ncd"))
+	first, n1, _ := svc_logs_read(0, 0, ui)
+	held, n2, _ := svc_logs_read(int(n1), 0, ui)
+	_ = os.write_entire_file(path, transmute([]u8)string("ab\ncdef\n"))
+	rest, _, _ := svc_logs_read(int(n2), 0, ui)
+	testing.expectf(t, first == "ab\n" && held == "" && n2 == n1 && rest == "cdef\n", "read on from next: %q %q %q", first, held, rest)
 	// a rotation since: reset, though the log grew past since again
-	_, next0, o0 := svc_logs_read(0, 0, script)
+	_, next0, o0 := svc_logs_read(0, 0, ui)
 	turn := string(o0["log"].(json.String))
 	big := make([]u8, SERVICE_LOG_MAX + 1, context.temp_allocator)
 	for &x in big do x = '\n'
 	_ = os.write_entire_file(path, big)
 	service_log_rotate("web")
 	_ = os.write_entire_file(path, transmute([]u8)strings.repeat("after rotation\n", 400, context.temp_allocator))
-	_, _, o1 := svc_logs_read(int(next0), 0, script, turn)
+	_, _, o1 := svc_logs_read(int(next0), 0, ui, turn)
 	testing.expectf(t, o1["reset"].(json.Boolean) && o1["from"].(json.Integer) == 0 && string(o1["log"].(json.String)) != turn, "rotated: reset: %v", o1)
-	_, _, o2 := svc_logs_read(15, 0, script, string(o1["log"].(json.String)))
+	_, _, o2 := svc_logs_read(15, 0, ui, string(o1["log"].(json.String)))
 	testing.expect(t, !o2["reset"].(json.Boolean), "the same turn: no reset")
 }
 

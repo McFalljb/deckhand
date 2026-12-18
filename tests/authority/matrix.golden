@@ -409,7 +409,7 @@ restart_without_mods                         user          Y  Y   Y   .   .     
 set_page_detail                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 mod_open                                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 service_list                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
-service_logs                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
+service_logs                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
 service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
 service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -530,7 +530,7 @@ memory_describe{account=other}               query         .     .      .      .
 # services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run; ctllh, scrlh: Control and Script on this Mac while its window shows a hub's
 # command                                    who           ui hub web ctl ctlhub script int none panel panel2 claude claude2 atlas app host modall lhub job ctllh scrlh mod
 service_list                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
-service_logs                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
+service_logs                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .     .     .
 service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
 service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
 service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .

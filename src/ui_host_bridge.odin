@@ -1372,8 +1372,8 @@ ui_bridge_chat_poll :: proc(b: ^UI_Host_Bridge) {
 // second (service_logs{id}: the last 64 KiB, whole lines), never blocking the frame. The reply is
 // the window's service_log view (bundled-only), which the drawer shows as it is; it is published
 // only when its (next, log) differ from the last one's, the tick's only state (a UI reload keeps
-// the view, so the drawer shows it again). A paired browser's drawer reads its own (core
-// ui_supervisor_tail_tick). true: a reply was published.
+// the view, so the drawer shows it again). Logs are Mac-only (service_logs is User_Here): a paired
+// browser's drawer reads none. true: a reply was published.
 ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 	if b == nil || b.cfg.platform == "web" do return false
 	t := &b.tail

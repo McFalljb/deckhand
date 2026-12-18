@@ -6,11 +6,13 @@
 -- (service_save and service_delete are User_Here: a browser shows "at your Mac"). A service's log
 -- opens beside the cards, or in their place on a narrow window or a phone; which one is the
 -- core's (set_page_detail{page = "services"}, view.page_detail), and while it shows, the window
--- (ui_bridge_tail_tick) or the core for a browser (ui_supervisor_tail_tick) reads the log's end
--- once a second (service_logs{id}: the last 64 KiB, whole lines): the replies come in their own
--- view, deck.view.service_log (never window.last_result, so they cannot replace another command's
--- answer), and the drawer shows the last one's text as it is (nothing kept here: a UI reload shows
--- it again). Every button is a core command. Reads deck.view.services.
+-- (ui_bridge_tail_tick) reads the log's end once a second (service_logs{id}: the last 64 KiB,
+-- whole lines): the replies come in their own view, deck.view.service_log (never
+-- window.last_result, so they cannot replace another command's answer), and the drawer shows the
+-- last one's text as it is (nothing kept here: a UI reload shows it again). Logs are Mac-only
+-- (service_logs is User_Here, §4.6): a browser or a phone shows "Logs · at your Mac" and, should
+-- the drawer be open, "Logs are available on your Mac.". Every button is a core command. Reads
+-- deck.view.services.
 local k = ui.kit
 
 -- Each status: its word, its tone (POLISH-V2.md Colour) and its glyph (kit.status_icon), in the
@@ -121,8 +123,8 @@ local function card(p, st, s, act)
 		add(k.button{key = "open", label = p.mac and "Open ↗" or "Open · at your Mac", dense = true, disabled = not p.mac,
 			on_press = p.mac and act(deck.act("browser_open", {url = s.open}), true) or nil})
 	end
-	add(k.button{key = "logs", label = "Logs", dense = true, selected = open,
-		on_press = act(deck.act("set_page_detail", {page = "services", id = open and "" or s.id}))})
+	add(k.button{key = "logs", label = p.mac and "Logs" or "Logs · at your Mac", dense = true, selected = open, disabled = not p.mac,
+		on_press = p.mac and act(deck.act("set_page_detail", {page = "services", id = open and "" or s.id})) or nil})
 	if o.start then
 		add(k.button{key = "start", label = "Start", dense = true, intent = s.status == "failed" and "primary" or nil, disabled = o.why ~= nil,
 			on_press = not o.why and act(deck.act("service_start", {id = s.id})) or nil})
@@ -198,6 +200,8 @@ local function drawer(p, compact)
 	local body
 	if not s then
 		body = k.feedback{key = "gone", label = "This service is not there any more."}
+	elseif not p.mac then
+		body = k.feedback{key = "mac_only", label = "Logs are available on your Mac."}
 	elseif not tail then
 		body = k.feedback{key = "loading", kind = "loading", label = "Reading its log…"}
 	elseif tail.text == "" then
@@ -211,14 +215,14 @@ local function drawer(p, compact)
 		ui.row{key = "header", w = "grow", gap = 10, align = "center", pad = compact and {10, 56, 10, 12} or {14, 16},
 			ui.column{key = "title", w = "grow", gap = 2,
 				ui.text{key = "name", s and name_of(s) or p.detail, size = "title", weight = "medium", role = "heading", clip = true, elide = "end"},
-				ui.text{key = "what", "Log · follows while open", size = "caption", fg = "text_secondary"}},
+				ui.text{key = "what", p.mac and "Log · follows while open" or "Log", size = "caption", fg = "text_secondary"}},
 			s and ui.badge{key = "status", word, tone = tone} or false, close},
 		ui.separator{key = "line"},
-		ui.row{key = "tools", w = "grow", gap = 6, pad = {8, 16}, align = "center",
+		p.mac and ui.row{key = "tools", w = "grow", gap = 6, pad = {8, 16}, align = "center",
 			k.button{key = "copy", label = "Copy", dense = true, disabled = not s,
 				on_press = s and {kind = "native", action = "service_logs_copy", args = {id = s.id}} or nil},
 			ui.spacer{key = "gap", grow = 1},
-			tail and ui.text{key = "size", tail.part and "the last 64 KiB" or "", size = "caption", fg = "text_secondary"} or false},
+			tail and ui.text{key = "size", tail.part and "the last 64 KiB" or "", size = "caption", fg = "text_secondary"} or false} or false,
 		ui.column{key = "body", w = "grow", grow = 1, pad = {0, 16, 16, 16}, body}}
 end
 
@@ -335,8 +339,8 @@ return ui.component{
 		local reply = (v.window or {}).last_result or {}
 		note(reply)
 		local detail = (nav.page_detail or {}).page == "services" and (nav.page_detail.id or "") or ""
-		-- the drawer's log: the last read's text, when it is this service's
-		local log = v.service_log or {}
+		-- the drawer's log: the last read's text, when it is this service's (the window's alone)
+		local log = mac and v.service_log or {}
 		local d = type(log.data) == "table" and log.data or {}
 		local t = log.command == "service_logs" and log.ok and detail ~= "" and d.id == detail and {text = d.text or "", part = (d.from or 0) > 0} or nil
 		local copy = {}

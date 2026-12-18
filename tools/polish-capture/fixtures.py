@@ -620,7 +620,8 @@ def scenario(name, theme, mode, platform):
         st["page_detail"] = {"page": "services", "id": "u/docs"}
         reply = {"seq": 30, "command": "service_logs", "ok": True, "error": "",
                  "data": {"id": "u/docs", "text": LOG, "from": 0, "next": len(LOG.encode()), "size": len(LOG.encode()), "reset": False}}
-        v["service_log"] = reply
+        if platform == "native":  # logs are Mac-only: a browser or a phone gets no service_log view
+            v["service_log"] = reply
     if name == "mods-detail":
         st["page_detail"] = {"page": "mods", "id": "runner"}
     focus, _, target = FOCUS.get(name, "").partition(":")

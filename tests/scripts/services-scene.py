@@ -213,7 +213,10 @@ class Scene:
             return r.read().decode()
 
     def log(self, sid):
-        return self.answer({"type": "service_logs", "id": sid})["text"]
+        # service logs are Mac-only (service_logs is User_Here): a control caller reads the file
+        slug = sid.split("/", 1)[1]
+        with open(os.path.join(self.data, "services", slug, "logs", "current.log"), errors="replace") as f:
+            return f.read()
 
     def saved(self):
         with open(os.path.join(self.data, "services.json")) as f:
@@ -274,6 +277,12 @@ def basic(sc):
     soft, hard = (int(x) if x.isdigit() else -1 for x in re.search(r"svc-server leader nofile (\S+) (\S+)", text).groups())
     check(soft >= 10240 or soft == hard, "svc-run raised RLIMIT_NOFILE (%d of %d)" % (soft, hard))
     check(sc.saved()[sid]["instance"]["pid"] == pid, "services.json (the temp data dir) records the instance")
+    # logs are Mac-only: a control caller (Atlas, a script) is refused, and no log text is in the
+    # state, the services section or a row's note
+    r = sc.ask({"type": "service_logs", "id": sid}, ok=False)
+    check(not r["ok"] and "available on your Mac" in r.get("error", "") and not r.get("data"), "a control caller never reads a log: %s" % r)
+    for what, d in (("get_state", sc.send({"type": "get_state"})), ("service_list", sc.answer({"type": "service_list"}))):
+        check("svc-server leader" not in json.dumps(d), "%s carries no log text" % what)
     # Stop: kept stopped
     sc.ask({"type": "service_stop", "id": sid})
     r = sc.status(sid, "stopped")

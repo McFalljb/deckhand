@@ -184,6 +184,8 @@ services_page_status_and_actions_sweep :: proc(t: ^testing.T) {
 			}
 			if stop != 0 do testing.expectf(t, !sp_off(tr, stop), "%s: Stop is always offered", at)
 			if open != 0 do testing.expectf(t, sp_off(tr, open) == !mac, "%s: Open at the Mac only", at)
+			logs := sp_under(tr, card, "logs")
+			testing.expectf(t, logs != 0 && sp_off(tr, logs) == !mac, "%s: Logs at the Mac only (service_logs is User_Here)", at)
 			testing.expectf(t, (sp_under(tr, card, "wildcard") != 0) == s.wildcard, "%s: the network warning", at)
 			testing.expectf(t, (sp_under(tr, card, "changed") != 0) == s.changed, "%s: changed: review", at)
 			review := sp_under(tr, card, "review")
@@ -274,8 +276,8 @@ services_page_commands_and_bridge :: proc(t: ^testing.T) {
 		sp_fire(t, &h, p, sp_key("u/old"), "start", want = {`"action":"service_start"`, `"id":"u/old"`})
 		sp_fire(t, &h, p, sp_key("u/web"), "restart", want = {`"action":"service_restart"`, `"id":"u/web"`})
 		sp_fire(t, &h, p, sp_key("u/web"), "stop", want = {`"action":"service_stop"`, `"id":"u/web"`})
-		sp_fire(t, &h, p, sp_key("u/api"), "logs", want = {`"action":"set_page_detail"`, `"page":"services"`, `"id":"u/api"`})
 		if mac {
+			sp_fire(t, &h, p, sp_key("u/api"), "logs", want = {`"action":"set_page_detail"`, `"page":"services"`, `"id":"u/api"`})
 			sp_fire(t, &h, p, sp_key("u/web"), "open", want = {`"action":"browser_open"`, `"url":"http://127.0.0.1:8787/"`})
 			testing.expect(t, strings.contains(h.effects[len(h.effects) - 1].json, `"tab":"sessions"`), "Open gives way to the session it opens in")
 			// Delete asks first; Keep it sends nothing, Delete sends service_delete
@@ -353,8 +355,9 @@ services_page_editor :: proc(t: ^testing.T) {
 // The log drawer shows the last read's text as it is (each read is the log's end; nothing is kept
 // in the component): a newer read replaces it, a rotated log shows the new one, another service's
 // read is not this drawer's, and a UI reload (a theme change) with the drawer open still shows
-// it. Copy and × are its own. The replies come in their own view (service_log, the same on the
-// web), never last_result.
+// it. Copy and × are its own. The replies come in their own view (service_log), never
+// last_result. Logs are Mac-only (service_logs is User_Here): a browser's drawer says so, shows
+// no log text even were a service_log view to reach it, and has no Copy.
 @(test)
 services_page_log_drawer :: proc(t: ^testing.T) {
 	pkg: Package
@@ -378,8 +381,16 @@ services_page_log_drawer :: proc(t: ^testing.T) {
 		}
 		shown :: proc(tr: ^uiir.Tree) -> string {return sp_text(tr, sp_under(tr, waveb_find(tr, "service_log"), "text"))}
 		at := fmt.tprintf("%s profile %d", platform, p)
-		testing.expectf(t, sp_under(tr, waveb_find(tr, "service_log"), "loading") != 0, "%s: reading until the first reply", at)
 		testing.expectf(t, (waveb_find(tr, "cards") == 0) == (p == PROFILE_COMPACT), "%s: a phone shows the log in the cards' place", at)
+		testing.expectf(t, (sp_under(tr, waveb_find(tr, "service_log"), "loading") != 0) == (platform == "macos"), "%s: reading until the first reply (at the Mac)", at)
+		if platform == "web" {
+			drawer := waveb_find(tr, "service_log")
+			testing.expectf(t, drawer != 0 && sp_under(tr, drawer, "mac_only") != 0, "%s: the drawer says logs are on the Mac", at)
+			reply(&h, &seq, 0, 4, `one\n`)
+			testing.expectf(t, shown(tr) == "" && sp_under(tr, drawer, "copy") == 0, "%s: no log text and no Copy in a browser: %q", at, shown(tr))
+			sp_fire(t, &h, p, "service_log", "close", want = {`"action":"set_page_detail"`, `"id":""`})
+			continue
+		}
 		reply(&h, &seq, 0, 4, `one\n`)
 		testing.expectf(t, shown(tr) == "one\n", "%s: the log: %q", at, shown(tr))
 		reply(&h, &seq, 0, 8, `one\ntwo\n`)

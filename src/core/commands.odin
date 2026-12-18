@@ -1163,7 +1163,10 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	// the gate: a job run's connection, not for jobs nor after its run (jobs_control.odin); then who may
 	private_data: string
 	why := job_caller_refusal(caller, cmd)
-	if why == "" && !caller_may(caller, cmd) do why = "not allowed for this caller"
+	if why == "" && !caller_may(caller, cmd) {
+		_, logs := cmd.(Service_Logs)
+		why = logs ? SERVICE_LOGS_MAC_ONLY : "not allowed for this caller"
+	}
 	if why == "" && viewport_stale(cmd, caller) do why = "the view changed"
 	when TEST_HOOKS {
 		if authority_probing && why == "" do return {ok = true, data = AUTHORITY_PROBED}
@@ -2175,7 +2178,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Service_List:
 		return apply_service_list(c)
 	case Service_Logs:
-		return apply_service_logs(c, caller)
+		return apply_service_logs(c)
 	case Service_Start_Cmd:
 		return apply_service_run(c.id, .Start)
 	case Service_Stop:

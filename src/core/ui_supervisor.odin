@@ -128,7 +128,6 @@ Ui_Supervisor :: struct {
 	owner:        u64, // paired device; ticket authority is still the individual link
 	web_result_seq: u64,
 	find: struct {root, query: string, serial: u64, started: time.Tick, waiting: u64},
-	tail: struct {id, log: string, next: i64, at: time.Tick, seq: u64}, // the browser's Services log drawer (ui_supervisor_tail_tick)
 	web_cleanup: map[u64]bool, // Mac-owned cleanup confirmation IDs for this VM
 	web_results: map[u64]Web_Outcome, // followed request -> command and originating save serial
 	events:       map[json.Integer]Ui_Event_Origin,
@@ -284,7 +283,6 @@ ui_supervisor_tick :: proc() {
 	ui_supervisor_flush()
 	ui_supervisor_read()
 	ui_supervisor_chat_tick()
-	ui_supervisor_tail_tick()
 }
 
 UI_HOST_PACKAGE_CHECK :: 2 * time.Second
@@ -901,19 +899,6 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 			args, _ := d["args"].(json.Object)
 			return web_change_action(id, args)
 		}
-		if id == "service_logs_copy" {
-			// the Services log drawer's Copy (services.lua): the log on screen, read again as this
-			// browser reads it (redacted), onto its clipboard
-			args, _ := d["args"].(json.Object)
-			sid := string(args["id"].(json.String) or_else "")
-			if sid == "" || state.page_detail.page != "services" || sid != state.page_detail.id do return "Open the service's log again"
-			r := run_command(Service_Logs{id = sid, max_bytes = SERVICE_LOGS_MAX}, Caller{kind = .UI, web = true}) // a browser: redacted
-			if !r.ok do return r.error
-			tail: struct {text: string}
-			if ok, _ := atlas_wire_decode(r.data, &tail); !ok do return "No log to copy"
-			window_clipboard_set(tail.text)
-			return ""
-		}
 		root := ui_web_files_root()
 		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
 		switch id {
@@ -1516,9 +1501,6 @@ ui_supervisor_close :: proc() {
 	delete(ui_sup.web_results)
 	ui_sup.web_results = nil
 	ui_sup.owner, ui_sup.web_result_seq = 0, 0
-	delete(ui_sup.tail.id)
-	delete(ui_sup.tail.log)
-	ui_sup.tail = {}
 	ui_supervisor_clear_events()
 	for fd in ([]^posix.FD{&ui_sup.stdin_fd, &ui_sup.stdout_fd, &ui_sup.keepalive_fd}) {
 		if fd^ >= 0 do posix.close(fd^)

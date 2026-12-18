@@ -686,7 +686,7 @@ the caller decides authority.
 
 **P3 (approved, §12.2).** Two `who` values from the command table, plus two explicit refusals:
 
-- **`.Anyone`** for `service_list`, `service_logs`, `service_start`, `service_stop` and
+- **`.Anyone`** for `service_list`, `service_start`, `service_stop` and
   `service_restart`. `who_allows` (polish `command_table.odin:505-520`) then admits the local
   user, paired browsers, scripts, control callers (Atlas) and Deckhand itself. It refuses tab
   agents (`Panel`) and apps. Mods pass `who_allows` but are refused by the fail-closed command map
@@ -694,14 +694,17 @@ the caller decides authority.
 - **Refused from a hub and from job runs**, by a new case in `caller_may` beside the `Grant_*`
   one (polish `commands.odin:1337-1338`): `caller_from_hub(caller) || caller.job_run != 0`.
   `.Anyone` alone would admit both (a job run is a control caller).
-- **`.User_Here`** for `service_save` and `service_delete`. `who_allows` admits only `UI` and
-  `Internal`; `caller_may` then refuses a hub (polish `commands.odin:1328`) and a paired browser,
-  because neither is in `WEB_USER_HERE_OK` (`web_may_run`, polish `commands.odin:1120-1143`). So
-  only the local user at the Mac saves or deletes a spec, and saving is what approves it.
+- **`.User_Here`** for `service_save`, `service_delete` and `service_logs` (logs are Mac-only,
+  the user's decision of 2026-12-18, §12.2). `who_allows` admits only `UI` and `Internal`;
+  `caller_may` then refuses a hub (polish `commands.odin:1328`) and a paired browser, because
+  neither is in `WEB_USER_HERE_OK` (`web_may_run`, polish `commands.odin:1120-1143`). So only the
+  local user at the Mac saves or deletes a spec (saving is what approves it) or reads a log;
+  `service_logs` refuses every other caller with "Logs are available on your Mac".
 
 | Action | Phase | Local user (`ui`) | Paired browser | Hub | Script | Atlas (`control`) | Job run | Tab agent (`panel`) | Mod |
 |---|---|---|---|---|---|---|---|---|---|
-| `service_list`, `service_logs` | P3 | all | all | refused | all | all | refused | refused in P3; its project's in P4 | refused in P3; its own in P5 (`service` cap) |
+| `service_list` | P3 | all | all | refused | all | all | refused | refused in P3; its project's in P4 | refused in P3; its own in P5 (`service` cap) |
+| `service_logs` | P3 | yes (Mac-only) | refused ("at your Mac") | refused | refused | refused | refused | refused | refused |
 | `service_start`, `service_stop`, `service_restart` | P3 | all | all | refused | all | all | refused | refused in P3; its project's approved services, by name, in its own session, in P4 | refused in P3; its own in P5 |
 | `service_save` (create or edit a user spec) | P3 | approved at once | refused ("At your Mac") | refused | refused | refused in P3; pending in P4 | refused | refused (writes a project spec file instead, P4) | refused (declared in its files, P5) |
 | `service_delete` | P3 | yes; the page asks first | refused | refused | refused | refused | refused | refused | refused |
@@ -770,17 +773,16 @@ the same facts before **Save**.
   example `gh auth`'s Keychain entry). When `env` arrives, its values sit in `service.toml`
   (0600), are never logged, never put in events or `get_state`, and are shown to the local UI
   only on **Show**.
-- Logs: 0600 files, 10 MiB × 3 per service. They never leave the Mac, except to the user's paired
-  browser, which already sees terminal output.
-- When any caller but the local UI reads logs (`service_logs`: scripts and Atlas in P3, agents
-  from P4, mods from P5), the reply is whole lines, each redacted on its own (`svc_redact_line`):
-  `pass_env` values first (each value, and each line of one of several, as `script_env` does,
-  docs/ATLAS.md), then `redact_secrets`, then one stateless key rule: a `-----BEGIN … PRIVATE
-  KEY-----` line, or a line of only base64 characters at least 40 long, is hidden. A line longer
-  than the window shows as "[a line of N bytes, not shown]", and an unfinished last line waits
-  until it ends. No line's redaction depends on another, so any window is a piece of the whole
-  log redacted line by line. `since`/`next` stay raw byte offsets, and the reply is capped at
-  256 KiB. The local user sees the raw bytes.
+- Logs: 0600 files, 10 MiB × 3 per service. **Mac-only in P3** (the user's decision of
+  2026-12-18, §12.2): `service_logs` is `User_Here`, so only the local user at the Mac reads one,
+  as raw bytes (whole lines, `since`/`next` raw byte offsets, at most 256 KiB). A paired browser,
+  a phone, a hub, Atlas, scripts and job runs are refused ("Logs are available on your Mac"); the
+  web and phone Services page shows status and controls but no log text, and no log text is in
+  `get_state`, the `services` section or `service.changed` (a card's note holds only Deckhand's
+  own words: a state, an exit code, a path, a port's owner by name and pid). Line-by-line
+  redaction for other callers was tried and dropped: a torn or rotated line leaked fragments, and
+  a secret set rebuilt from today's environment and spec missed past values. Agents reading logs
+  (P4) and mods (P5) need their own decision.
 - The command log has one line per start and exit, with the command redacted
   (`mod_exec_one_line`), and never the output.
 
@@ -833,8 +835,9 @@ exists).
 └──────────────────────────────────────────────┘
 ```
 
-- **Logs** open a drawer that follows the file while it is open: the window (or the core, for a
-  browser) reads its end once a second (`service_logs{id}`: the last 64 KiB, whole lines) and
+- **Logs** open a drawer that follows the file while it is open, at the Mac only (on the web or
+  a phone **Logs** says "at your Mac", and an open drawer says "Logs are available on your Mac."):
+  the window reads its end once a second (`service_logs{id}`: the last 64 KiB, whole lines) and
   publishes the reply to the `service_log` view only when its `(next, log)` changed, the tick's
   only state; the drawer shows the last reply's text as it is and keeps nothing, so a UI reload
   (a theme change) or a rotation shows the log as it is. It offers **Pause**, **Copy**, **Reveal log file** and search. Which service's drawer
@@ -940,7 +943,7 @@ value; "+ refusals" means the explicit `caller_may` case of §4.6 (hub and job r
 | A5 | `Atlas_Wire_Mod` gains `icon`, `open` (P2) and `services` (P5) | window wire | | P2, P5 | approved (P2 part) |
 | A6 | A native origin label "Opened by mod <name>" on browser tabs a card opened | tab record, UI | | P2 | approved |
 | B1 | `service_list{id?}`: this Mac's services; with `id`, its spec | command (query) | `.Anyone` + refusals | P3 | approved |
-| B2 | `service_logs{id, since?, max_bytes?}`: redacted for every caller but the local UI, ≤ 256 KiB | command (query) | `.Anyone` + refusals | P3 | approved |
+| B2 | `service_logs{id, since?, max_bytes?}`: raw bytes for the local user at the Mac, ≤ 256 KiB; Mac-only (2026-12-18, §12.2) | command (query) | `.User_Here` | P3 | approved |
 | B3 | `service_start`, `service_stop`, `service_restart` `{id}` | commands | `.Anyone` + refusals | P3 | approved |
 | B3' | The same commands by `{project_id, name}`, for tab agents in their own session | commands | to be decided in P4 (not plain `Own_Session`, §4.6) | P4 | pending |
 | B4 | `service_save{id?, toml}`: creates or edits a user spec, approved by the save | command | `.User_Here` | P3 | approved |
@@ -1351,7 +1354,7 @@ start timeout.
 | Item | Decision | In this plan |
 |---|---|---|
 | A1 | The left nav gets a **Services** tab | A1 (`services`) |
-| Read-only commands | `service_list`, `service_logs`. Any caller except hub (other machines) and job runs | B1, B2: `.Anyone` + refusals (§4.6) |
+| Read-only commands | `service_list`, `service_logs`. Any caller except hub (other machines) and job runs | B1, B2: `.Anyone` + refusals (§4.6); B2 narrowed below |
 | Run commands | `service_start`, `service_stop`, `service_restart` `{id}`. The same callers | B3: `.Anyone` + refusals |
 | Local-user commands | `service_save {id?, toml}` and `service_delete {id}`. `User_Here` only | B4, B7 |
 | State and events | A `services` state section and a `service.changed` event | B8, B9 |
@@ -1361,6 +1364,12 @@ start timeout.
 | Stop All | Stops services first, in both stop paths | B14 |
 | Keep sessions running | Services need it on | §4.1, §4.4 |
 | Moved to P4 | B5 (approve or reject agent-proposed specs), B6 (enable switch), pending specs, Inbox cards, and agents starting services by name | B3', B4', B5, B6, B15 |
+
+**2026-12-18, later (the user's decision): service logs are Mac-only in P3.** `service_logs` (B2)
+is `User_Here`: the local user's window at the Mac reads raw bytes; a paired browser or phone,
+a hub, Atlas, scripts, job runs, tabs and mods are refused with "Logs are available on your
+Mac". The web and phone Services page shows status and controls, no log text. Line-local
+redaction for non-local callers is removed (§4.7 says why).
 
 "Any caller" is read as the command table's `.Anyone`, which already leaves out tab agents and
 apps. Tab agents get services in P4, with the by-name, own-project rules. Mods are refused by

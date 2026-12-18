@@ -540,3 +540,52 @@ confirm_bar_over_mod_prompt :: proc(t: ^testing.T) {
 	event(&ch)
 	testing.expect_value(t, tf_text(&mod_prompt_ui.field), "x")
 }
+
+// A mod's prompt opened while the bar has the keyboard takes it: the bar's focus goes, so the
+// prompt's Enter (a pick) or Esc never confirms or cancels the confirmation behind it.
+@(test)
+mod_prompt_takes_focused_bar_keys :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
+	kp_reset()
+	saved_prompt, live := state.mod_prompt, ui_bridge_live
+	defer {
+		if live == nil do ui_bridge_live_stop()
+		kp_reset()
+		state.mod_prompt = saved_prompt
+		confirm_bar_reset()
+	}
+	state.settings.confirm_close[.Shell] = .Always
+	running :: proc(id: u64) -> core.Tab {
+		x := kp_tab(id, core.Shell_Tab{}, cwd = "/tmp")
+		x.status = .Running
+		return x
+	}
+	kp_session(100, "/tmp", running(10), running(11))
+	state.current_session = 100
+	for key, i in ([]sapp.Keycode{.ENTER, .ESCAPE}) {
+		id := u64(10 + i)
+		close_tab_click(id)
+		core.inbox_drain()
+		_ = ui_layout(1280, 800)
+		confirm_bar_focus_head()
+		testing.expectf(t, confirm_bar_is_focused(), "%v: the bar has the keyboard", key)
+		items := make([dynamic]string)
+		append(&items, "first", "second")
+		state.mod_prompt = {request_id = 7, mod_id = "m", kind = .Pick, prompt = "Pick one", items = items}
+		app.key_taken = false
+		e := sapp.Event{type = .KEY_DOWN, key_code = key}
+		event(&e)
+		taken := app.key_taken
+		core.inbox_drain()
+		testing.expectf(t, len(state.pending_confirmations) == 1, "%v: the confirmation still waits (%d)", key, len(state.pending_confirmations))
+		_, kept, _ := core.find_tab(id)
+		testing.expectf(t, kept != nil, "%v: the tab stays", key)
+		testing.expectf(t, !confirm_bar_is_focused(), "%v: the prompt took the bar's keyboard", key)
+		testing.expectf(t, taken, "%v: the prompt took the key", key) // the bar did not: the confirmation waits
+		delete(items)
+		state.mod_prompt = {}
+		if len(state.pending_confirmations) == 1 do cancel_pending(strings.clone(state.pending_confirmations[0].token, context.temp_allocator))
+		core.inbox_drain()
+	}
+}

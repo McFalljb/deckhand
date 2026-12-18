@@ -1161,12 +1161,15 @@ confirm_bar_reset :: proc() {
 	confirm_bar_last_session = 0
 	confirm_bar_last_tab = 0
 	confirm_bar_local_dispatch_at = {}
+	confirm_bar_prompt_seen = 0
 }
 
 // What keeps the keyboard from the confirmation bar: a surface's menu, the editor's outline, a
 // focused widget or editor bar. Not a mod's prompt: the bar sits above it, and a click on the bar
 // focuses it there too (it never focuses by itself over one: confirm_bar_sync_focus).
 confirm_bar_blocked :: proc() -> bool {return menu.open || ed_outline.open || state.focus_widget != "" || editor_bar_focused()}
+
+confirm_bar_prompt_seen: u64 // the mod prompt open at the last confirm_bar_sync_focus (0: none)
 
 confirm_bar_focus_head :: proc() {
 	if len(state.pending_confirmations) == 0 do return
@@ -1216,6 +1219,13 @@ confirm_bar_sync_focus :: proc() {
 		confirm_bar_clear_focus()
 	}
 	if confirm_bar_blocked() do confirm_bar_clear_focus()
+	// a mod's prompt that opens while the bar has the keyboard takes it: its Enter or Esc must never
+	// answer the confirmation behind it (a click on the bar focuses it over the prompt again)
+	prompt := mod_prompt_open() ? state.mod_prompt.request_id : 0
+	if prompt != confirm_bar_prompt_seen {
+		confirm_bar_prompt_seen = prompt
+		if prompt != 0 do confirm_bar_clear_focus()
+	}
 }
 
 confirm_bar_is_focused :: proc() -> bool {

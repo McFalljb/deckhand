@@ -320,21 +320,29 @@ Services (GUIDE.md "Services", `src/core/services_run.odin`) keep their own file
 `workspace.json` and never `tokens.json` (a released core refuses that whole file on a kind it does
 not know; `tests/persist/tokens-released.json` pins its format):
 
-- **`<data dir>/services.json`** (0600, written atomically, grow-only: a reader skips keys it does
-  not know): `{"v":1,"services":[…]}`, one entry per service: `id` (`u/<slug>`), `owner` (`user`),
-  `created_by`, `hash` (the approved SHA-256), `argv0` (the program the save resolved),
-  `approved_at`, `stopped_by_user`, `restarts`, `last_exit` (`{code, signal}`), `toml` (the approved
-  text: its name, ports, health and open hold while a changed file waits for review), and while one
-  runs `instance`: `{holder_instance, holder_pid, holder_start, terminal, pid, pgid, start_time,
-  hash, started_at}`; while the last process group may still have members, `previous` (the same,
-  with `exit_mark`, the time its exit was seen). The next core claims `instance` only when the
-  attached holder is that `holder_instance` and lists `terminal` with that `pid`, whose start time
-  is `start_time`; otherwise it is away (its holder may still run) or its group is cleaned up. An
-  entry whose `toml` and `argv0` no longer hash to `hash` is left out.
+- **`<data dir>/services.json`** (0600, written atomically, grow-only: what a core does not know
+  it writes back as it was: top-level keys, an entry's unknown keys, and whole entries it cannot
+  run, such as another kind's id or a spec with a later key): `{"v":1,"services":[…]}`, one entry
+  per service: `id` (`u/<slug>`), `owner` (`user`), `created_by`, `hash` (the approved SHA-256),
+  `argv0` (the program the save resolved), `approved_at`, `stopped_by_user`, `restarts`,
+  `last_exit` (`{code, signal}`), `toml` (the approved text: its name, ports, health and open hold
+  while a changed file waits for review), and while one runs `instance`: `{holder_instance,
+  holder_pid, holder_start, terminal, pid, pgid, start_time, hash, started_at, boot, seen_at}`,
+  written as soon as it is spawned; while the last process group may still have members,
+  `previous` (the same, with `exit_mark`: the bound of its exit). `boot` is the boot it ran in
+  (Darwin `kern.bootsessionuuid`, Linux's `boot_id`): an instance of another boot is forgotten
+  at the load, never signalled. `seen_at` is when its leader was last seen alive (saved within a
+  second of the start, then at most each minute); an exit no core saw is bounded by it, never by
+  the time the next core looks, so a process that took the group's id later is never the
+  service's. The next core claims `instance` only when the attached holder is that
+  `holder_instance` and lists `terminal` with that `pid`, whose start time is `start_time`;
+  otherwise it is away (its holder may still run) or its group is cleaned up. An entry whose
+  `toml` and `argv0` no longer hash to `hash` is dropped.
 - **`<data dir>/services/<slug>/service.toml`** (0600 folder): the spec as saved. Edited outside
   Deckhand, it no longer matches the approved hash: changed: review.
 - **`<data dir>/services/<slug>/logs/current.log`** (0600), with `current.log.1` and `.2`: the
-  program's output, appended (`O_APPEND`), turned over by copy and truncate at 10 MiB.
+  program's output, appended (`O_APPEND`), turned over by copy and truncate at 10 MiB (`.1` gets
+  the last 10 MiB).
 
 ## Atlas and Lua mod files in the data directory
 

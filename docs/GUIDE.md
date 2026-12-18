@@ -569,15 +569,21 @@ start fresh.
 - **The Mac sleeps, or Deckhand Core stalls for a while**: sessions keep running. If the holder
   stopped hearing from Deckhand Core meanwhile, the core attaches to it again and its tabs carry
   on. Both logs (`holder.log`, `core.log` in the runtime folder) give each line's time in UTC.
-- **The session holder crashes, or stops answering** and attaching to it again fails: a bar over
-  the centre says so. The sessions it kept can't be reached from here (after a crash they have
-  ended; pi, Claude and Codex resume from their files when you restart them, shells start
-  fresh), and tabs you open meanwhile run in Deckhand Core itself, so they don't outlive it.
-  **Restart session holder** on the bar: if the old holder still runs, Deckhand attaches to it
-  again and its sessions come back to their tabs; if it is gone, a new holder starts and the
-  ended tabs restart as usual. If the old holder runs but still doesn't answer, Deckhand never
-  starts a second one beside it: the button then reads **Stop it (ends its N sessions) and start
-  a new one**. Either way, new tabs keep running again.
+- **The session holder crashes** (its process is gone) while **Keep sessions running** is on:
+  Deckhand starts a new one by itself and a toast says "Session holder restarted". The sessions
+  the old one kept have ended: their tabs restart as usual (pi, Claude and Codex resume from
+  their files, shells start fresh), and services start again by their rules. If a new holder
+  doesn't start, Deckhand tries again after 5 seconds, 30 seconds, 2 minutes, then every 10
+  minutes, never in a loop; meanwhile the bar below offers **Restart session holder**.
+- **The session holder stops answering** (its process still runs) and attaching to it again
+  fails: a bar over the centre says so. Deckhand never replaces it by itself, since its sessions
+  may still run there. The sessions it kept can't be reached from here, and tabs you open
+  meanwhile run in Deckhand Core itself, so they don't outlive it. **Restart session holder** on
+  the bar: if the old holder still runs, Deckhand attaches to it again and its sessions come back
+  to their tabs; if it is gone, a new holder starts and the ended tabs restart as usual. If the
+  old holder runs but still doesn't answer, Deckhand never starts a second one beside it: the
+  button then reads **Stop it (ends its N sessions) and start a new one**. Either way, new tabs
+  keep running again.
 - **Stop All Sessions, a logout or a restart of the Mac**: everything stops. The next start
   restores your sessions. Scheduled jobs wait until Deckhand runs again.
 - **Services** ([Services](#services)) follow the same rules, with one difference: Deckhand stops
@@ -585,9 +591,11 @@ start fresh.
   the holder, and the next core takes the same process back. **Quit Deckhand and Stop All
   Sessions…**, and any quit while **Keep sessions running** is off, stop every service first
   (SIGTERM, then SIGKILL after 10 seconds; at most 12 seconds in all). If the holder crashes, its
-  services end with it; what is left of a service's processes is cleaned up and its restart rule
-  applies. If the holder stops answering, its services show **Away** and are never started a
-  second time beside it, however long it takes.
+  services end with it; what is left of a service's processes is cleaned up, and once the new
+  holder runs each starts again by its rule. If the holder stops answering, its services show
+  **Away** and are never started a second time beside it, however long it takes. After a restart
+  of the Mac, Deckhand never signals a process by what it recorded before it: those records are
+  forgotten, and the services start by their rules.
 - **A Deckhand Core or session holder left from an earlier login**: programs started there can't
   look up accounts, reach the system's DNS or use the GPU compiler, so Deckhand replaces them when
   you open it: a toast says "Replaced Deckhand's core from an earlier login", and another how many

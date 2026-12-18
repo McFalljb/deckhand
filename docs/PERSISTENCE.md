@@ -379,9 +379,11 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
   (`src/core/delegation.odin`; [PROTOCOL.md](PROTOCOL.md) `grant_create`). The core is its only
   writer: as it loads the file (a background core as it starts) it migrates the legacy Safety
   Dial once, ends the `session` grants and open history groups of an earlier launch, and saves.
-  A window attached to a background core only reads it, again each time it refreshes what
-  Settings › Safety › Agent Access shows: it migrates, ends, saves and removes nothing (not even
-  a stale temp file), and shows each grant as the core saved it.
+  A window attached to a background core only reads it: it migrates, ends, saves and removes
+  nothing (not even a stale temp file), and shows each grant as the core saved it. Both read the
+  file again when its `lstat` signature (device, inode, size, modification time) is not the one
+  they last loaded or saved, and otherwise read nothing: so an edit outside Deckhand, or an
+  unreadable file fixed or removed, reaches the core and the window alike without a restart.
 
 ## Restore
 

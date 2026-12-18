@@ -6,6 +6,9 @@
 # attaches to the same core and shows the same terminal: the same shell (its pid printed), the
 # same screen hash, and it still takes input. An app tab stops with the first window; the second
 # offers Restart, which must produce new frames. Then the core is stopped (SIGTERM): nothing is left.
+# Agent access (delegation.odin): a Session grant of an earlier launch in grants.json has ended on
+# disk once the core is up, with no agent's check having run (the core loads the file as it
+# starts; the window only reads it, so it shows it ended).
 # A fake HOME, a fake pi, a temp data dir and a short runtime dir (never the user's).
 # Usage: tests/scripts/two-process.sh
 set -eu
@@ -29,6 +32,10 @@ trap cleanup EXIT
 FAKE_HOME="$W/home"
 PROJ="$W/proj"
 mkdir -p "$PROJ" "$W/data" "$FAKE_HOME"
+# grants.json as an earlier launch ("previous") of the core left it: its Session grant still active
+cat > "$W/data/grants.json" <<'JSON'
+{"v":1,"next_id":2,"next_group":1,"migrated":true,"propose_only":0,"grants":[{"id":1,"user":"uid:1","agent":{"harness":"claude","profile":"work-1"},"machine":"m","actions":8,"targets":[{"kind":0,"id":"m"}],"duration":1,"created_from":0,"created_ts":1,"last_used_ts":0,"state":0,"ended":"","boot":"previous","groups":0,"undone_groups":0}],"groups":[]}
+JSON
 start() { # n [DIR]: a window in the background (APP: its pid); DIR: a new chat there (run 1)
   env HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SEPARATE_CORE=1 DECKHAND_SCRIPT="tests/scripts/two-process-$1.txt" \
     DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
@@ -44,6 +51,13 @@ finish() { # n: the window ended without a failed check
 }
 start 1 "$PROJ"; finish 1
 grep -q "core: attached to pid" "$W/run1.log" || { echo "run 1: the window did not attach to a separate core"; exit 1; }
+python3 - "$W/data/grants.json" <<'PY' || exit 1
+import json, sys
+g = json.load(open(sys.argv[1]))["grants"][0]
+if g["state"] != 2 or g["ended"] != "session ended":  # Grant_State.Revoked
+    sys.exit(f"the core did not end an earlier launch's Session grant at its start: {g}")
+PY
+grep -q "BUG: the window process" "$W/run1.log" && { echo "run 1: the window ran or wrote the core's"; grep "BUG:" "$W/run1.log"; exit 1; }
 [ -n "$(cores)" ] || { echo "no core running after the window closed"; cat "$RUN/core.log" 2>/dev/null; exit 1; }
 CORE=$(cores)
 # no window: the core still answers (a control token from its log: test mode prints one)

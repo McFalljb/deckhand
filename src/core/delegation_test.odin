@@ -920,12 +920,12 @@ delegation_store_bases_undo_save_and_strict :: proc(t: ^testing.T) {
 	testing.expect(t, posix.lstat(strings.clone_to_cstring(bf, context.temp_allocator), &st) == .OK && posix.S_ISREG(st.st_mode) && st.st_mode & (posix.S_IRWXU | posix.S_IRWXG | posix.S_IRWXO) == {.IRUSR, .IWUSR}, "base file 0600")
 
 	// the undo's bookkeeping cannot be saved: nothing is restored, the group stays undoable
-	path := delegation_path(s)
-	aside := fmt.tprintf("%s.aside", path)
-	testing.expect(t, os.rename(path, aside) == nil && os.make_directory(path) == nil) // a save cannot rename over a directory
+	// (grants.json itself unchanged, so the store is not read again: its save fails)
+	data := strings.clone_to_cstring(fx.data, context.temp_allocator)
+	testing.expect(t, posix.chmod(data, {.IRUSR, .IXUSR}) == .OK) // no temp file, no rename in the data dir
 	r = run_command(Grant_Undo_Group{group = gid}, DG_UI)
-	testing.expect(t, os.remove(path) == nil && os.rename(aside, path) == nil)
-	testing.expectf(t, !r.ok, "undo reported done though its record was not saved: %s", r.data)
+	testing.expect(t, posix.chmod(data, {.IRUSR, .IWUSR, .IXUSR}) == .OK)
+	testing.expectf(t, !r.ok && !strings.contains(r.error, "unreadable"), "undo reported done though its record was not saved: %s %s", r.error, r.data)
 	testing.expect_value(t, dg_lua(fx, "m"), "return 1\n")
 	grp, _ := dg_group(gid)
 	testing.expect(t, grp.state != .Undone)
@@ -945,6 +945,50 @@ delegation_store_bases_undo_save_and_strict :: proc(t: ^testing.T) {
 
 // ---- one writer: the core ----
 
+// What a window attached to a background core shows (its control-plane gather's read).
+@(private = "file")
+dg_window_view :: proc() -> (grants: []Ui_Cp_Grant, groups: []Grant_Group, err: string) {
+	replica_process = true
+	defer replica_process = false
+	grants, groups, _, err = delegation_view_snapshot()
+	return
+}
+
+@(private = "file")
+dg_disk :: proc(path: string) -> string {
+	b, err := os.read_entire_file(path, context.temp_allocator)
+	return err == nil ? string(b) : "<missing>"
+}
+
+// The state the window shows for grant id ("" = not listed).
+@(private = "file")
+dg_shown :: proc(grants: []Ui_Cp_Grant, id: u64) -> string {
+	for x in grants do if x.grant.id == id do return x.state
+	return ""
+}
+
+@(private = "file")
+dg_io_core: struct {
+	core:  ^Delegation_Store,
+	agent: Grant_Caller,
+}
+
+// The filesystem calls run (TEST_HOOKS builds: frame_io.odin) and the first one's procedure.
+@(private = "file")
+dg_io :: proc(f: proc()) -> (calls: int, first: string) {
+	when TEST_HOOKS {
+		frame_io_take()
+		{
+			frame_io_scope("test")
+			f()
+		}
+		io := frame_io_take()
+		if io.n > 0 do first = io.sites[0].loc.procedure
+		return io.calls, first
+	}
+	return -1, ""
+}
+
 // Contract: only the core (the process that owns the data dir's core state) loads grants.json
 // with effects, migrates, revokes, closes or writes it. A window attached to a background core
 // (replica_process) never writes it and never changes any grant's state, on load or otherwise:
@@ -958,16 +1002,8 @@ delegation_window_never_writes_grants :: proc(t: ^testing.T) {
 	path := fmt.tprintf("%s/%s", fx.data, GRANTS_FILE)
 	saved_replica, saved_runs := replica_process, replica_core_runs
 	defer replica_process, replica_core_runs = saved_replica, saved_runs
-	window_view :: proc() -> (grants: []Ui_Cp_Grant, groups: []Grant_Group, err: string) {
-		replica_process = true
-		defer replica_process = false
-		grants, groups, _, err = delegation_view_snapshot()
-		return
-	}
-	disk :: proc(path: string) -> string {
-		b, err := os.read_entire_file(path, context.temp_allocator)
-		return err == nil ? string(b) : "<missing>"
-	}
+	window_view :: dg_window_view
+	disk :: dg_disk
 
 	// no grants.json yet: the window's first read migrates nothing and writes nothing
 	_, _, verr := window_view()
@@ -1003,6 +1039,11 @@ delegation_window_never_writes_grants :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "")
 	testing.expect(t, disk(path) == before, "the window's read rewrote grants.json")
 	testing.expect(t, os.exists(litter), "the window's read removed a temp file of the core's")
+	// the file unchanged, the window reads nothing again: one lstat, never an open
+	when TEST_HOOKS {
+		calls, first := dg_io(proc() {_, _, _ = dg_window_view()})
+		testing.expectf(t, calls == 1 && first == "delegation_sig", "the window's steady state: %d calls, the first at %s", calls, first)
+	}
 	shown := ""
 	for x in grants do if x.grant.id == id do shown = x.state
 	testing.expectf(t, shown == "active", "the window shows the core's Session grant as %q", shown)
@@ -1039,4 +1080,78 @@ delegation_window_never_writes_grants :: proc(t: ^testing.T) {
 	delegation_reset(fx.data, &core)
 	_ = delegation_check(&core, agent, .Mod_Source, {.Mod, "m"}, h1)
 	testing.expect(t, !os.exists(litter), "the core's load left its stale temp file")
+}
+
+// The core and a window agree after an edit outside Deckhand, by one rule: grants.json is read
+// again when its signature (lstat) is not the one last loaded or saved. Broken by hand while the
+// core runs: both report it unreadable (and the core allows nothing); fixed: both show the grant
+// and the core allows again. A core that starts with it unreadable gets access back once it is
+// fixed or removed, without a restart. The core's own save is not read again.
+@(test)
+delegation_core_and_window_agree_after_outside_edits :: proc(t: ^testing.T) {
+	fx, alloc := dg_fx(t, "outside-edits")
+	context.allocator = alloc
+	path := fmt.tprintf("%s/%s", fx.data, GRANTS_FILE)
+	saved_replica, saved_runs := replica_process, replica_core_runs
+	defer replica_process, replica_core_runs = saved_replica, saved_runs
+	core: Delegation_Store
+	delegation_reset(fx.data, &core)
+	defer {
+		delegation_reset("", &core)
+		delete(core.boot, runtime.heap_allocator())
+	}
+	agent := delegation_caller_of(dg_agent(501, 42))
+	Core_Says :: enum {Allows, Unreadable, Other}
+	core_says :: proc(core: ^Delegation_Store, agent: Grant_Caller) -> Core_Says {
+		switch x in delegation_check(core, agent, .Mod_Source, {.Mod, "m"}, "") {
+		case Grant_Allow: return .Allows
+		case Grant_Propose: if strings.contains(x.why, "unreadable") do return .Unreadable
+		case Grant_Ask_Material, Grant_Deny:
+		}
+		return .Other
+	}
+	id, cerr := delegation_grant_create(&core, DG_UI, Grant_Create{harness = "claude", profile = dg_work(), actions = {"mod_source"}, targets = {"mod:m"}, duration = .Until_Revoked, created_from = .Ui_Action})
+	if !testing.expectf(t, cerr == "" && id != 0, "grant_create: %s", cerr) do return
+	good := strings.clone(dg_disk(path))
+	// its own save is the file it loaded: the core's next check reads nothing again
+	when TEST_HOOKS {
+		dg_io_core = {&core, agent}
+		calls, first := dg_io(proc() {_ = delegation_check(dg_io_core.core, dg_io_core.agent, .Mod_Source, {.Mod, "m"}, "")})
+		testing.expectf(t, calls == 1 && first == "delegation_sig", "the core's check after its own save: %d calls, the first at %s", calls, first)
+	}
+	testing.expect_value(t, core_says(&core, agent), Core_Says.Allows)
+	delegation_reset(fx.data) // the window
+	grants, _, verr := dg_window_view()
+	testing.expect(t, verr == "" && dg_shown(grants, id) == "active", "the window before the edit")
+
+	// broken by hand while the core runs: both say unreadable
+	testing.expect(t, tk_write(path, "{"))
+	testing.expect_value(t, core_says(&core, agent), Core_Says.Unreadable)
+	grants, _, verr = dg_window_view()
+	testing.expectf(t, strings.contains(verr, "unreadable") && len(grants) == 0, "the window after the edit: %q, %d grants", verr, len(grants))
+	testing.expect_value(t, dg_disk(path), "{") // neither wrote over the user's file
+
+	// fixed: both show the grant again, and the core allows
+	testing.expect(t, tk_write(path, good))
+	testing.expect_value(t, core_says(&core, agent), Core_Says.Allows)
+	grants, _, verr = dg_window_view()
+	testing.expect(t, verr == "" && dg_shown(grants, id) == "active", "the window after the fix")
+
+	// a core that starts with it unreadable (a new launch): fixed, it allows without a restart
+	testing.expect(t, tk_write(path, "not json"))
+	delegation_reset(fx.data, &core)
+	testing.expect_value(t, core_says(&core, agent), Core_Says.Unreadable)
+	testing.expect(t, tk_write(path, good))
+	testing.expect_value(t, core_says(&core, agent), Core_Says.Allows)
+	grants, _, verr = dg_window_view()
+	testing.expect(t, verr == "" && dg_shown(grants, id) == "active", "the window after the core's start-time fix")
+	// or removed, as the message says: access is back on (with no grants)
+	testing.expect(t, tk_write(path, "not json"))
+	testing.expect_value(t, core_says(&core, agent), Core_Says.Unreadable)
+	testing.expect(t, os.remove(path) == nil)
+	testing.expect_value(t, core_says(&core, agent), Core_Says.Other)
+	_, _, verr = dg_window_view()
+	testing.expect_value(t, verr, "")
+	testing.expect_value(t, delegation_data_check(&core.data), "")
+	testing.expect_value(t, replica_core_runs, saved_runs)
 }

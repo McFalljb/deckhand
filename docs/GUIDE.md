@@ -3503,8 +3503,11 @@ first, and if you saved the mod since the agent read it, its edit is a conflict 
 written. Undo never approves more permissions than the mod has now: such a version waits for your
 approval. An agent is one Claude or Codex account; tabs on the default account get access only in
 the projects you name. A Strict Safety Dial makes agents only propose there, whatever access they
-have. Access for this session ends when Deckhand's core stops, not when you close or reopen the
-window, and the window's list shows each grant as the core keeps it.
+have. **This session** access ends when Deckhand's core stops: with sessions in a background
+core (the default), closing or reopening the window does not end it, and an update restarts the
+core, so it ends then; with **Run sessions in a background core** off, quitting Deckhand ends it.
+The window's list shows each grant as the core keeps it, and if you fix or remove an unreadable
+`grants.json` (or edit it), Deckhand reads it again without a restart.
 **Last use: Not reported** means no reliable date was supplied for a grant.
 Choose **Pause access**, **Resume access**, **Narrow…** or **Revoke access** under a grant (`grant_pause`, `grant_narrow`, `grant_revoke`);
 revoking stops further edits at once, survives a restart and undoes nothing by itself. If you undo

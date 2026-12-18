@@ -374,6 +374,16 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
   `<data dir>/mods/<mod_id>/` (`mod.toml` and `init.lua`; `src/core/mod_host.odin`).
 - `<data dir>/harness-overlays.json` (`0600` atomic JSON store of user and mod harness-rule
   overlays; `src/core/harness_overlay.odin`).
+- `<data dir>/grants.json` (`0600` atomic JSON, never through a symlink, at most 16 MiB) and
+  `<data dir>/grant-bases/<group>/` (`0700`, files `0600`): agent access and its history groups
+  (`src/core/delegation.odin`; [PROTOCOL.md](PROTOCOL.md) `grant_create`). The core is its only
+  writer: as it loads the file (a background core as it starts) it migrates the legacy Safety
+  Dial once, ends the `session` grants and open history groups of an earlier launch, and saves.
+  A window attached to a background core only reads it: it migrates, ends, saves and removes
+  nothing (not even a stale temp file), and shows each grant as the core saved it. Both read the
+  file again when its `lstat` signature (device, inode, size, modification time) is not the one
+  they last loaded or saved, and otherwise read nothing: so an edit outside Deckhand, or an
+  unreadable file fixed or removed, reaches the core and the window alike without a restart.
 
 ## Restore
 

@@ -249,6 +249,7 @@ Delegation_Store :: struct {
 	dir:        string, // heap: tests' data dir ("" = the core's)
 	boot:       string, // heap: this launch's id
 	loaded:     bool,
+	sig:        Grants_Sig, // grants.json as last loaded or saved here: another one is read again
 	unreadable: string, // heap: grants.json is there but unusable: nothing allowed, nothing written
 	arena:      virtual.Arena,
 	arena_init: bool,
@@ -257,6 +258,15 @@ Delegation_Store :: struct {
 
 // The core's store.
 delegation: Delegation_Store
+
+// grants.json's identity by lstat ({} when absent): a change made outside this process (the core's
+// save seen by a window, the user's fix or edit seen by both) moves it.
+Grants_Sig :: struct {
+	dev, ino:          u64,
+	size:              i64,
+	mtime_s, mtime_ns: i64,
+	exists:            bool,
+}
 
 Grant_Allow :: struct {
 	grant_id: u64,
@@ -361,6 +371,7 @@ delegation_reset :: proc(dir := "", s: ^Delegation_Store = nil) {
 	s.arena_init = false
 	s.data = {}
 	s.loaded = false
+	s.sig = {}
 	delete(s.unreadable, heap)
 	s.unreadable = ""
 	delete(s.dir, heap)
@@ -442,24 +453,40 @@ delegation_bases_remove :: proc(s: ^Delegation_Store, group: u64) {
 	if err == "" do _ = adoption_remove_recursive_nofollow(fmt.tprintf("%s/%d", root, group))
 }
 
-// Loads grants.json once: missing = migrate the Safety Dial; Session grants of another launch end;
-// open groups of another launch close.
+@(private = "file")
+delegation_sig :: proc(path: string) -> Grants_Sig {
+	if path == "" do return {}
+	st: posix.stat_t
+	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &st) != .OK do return {}
+	return {u64(st.st_dev), u64(st.st_ino), i64(st.st_size), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), true}
+}
+
+// Loads grants.json, and again whenever it is not the file last loaded or saved here (one lstat
+// while it is): missing = migrate the Safety Dial; Session grants of another launch end; open
+// groups of another launch close. So the core and a window agree after an edit outside Deckhand,
+// and an unreadable file fixed or removed gives access back without a restart. The core is its
+// only writer: a window attached to a background core (replica_process) only reads it, as the
+// core last saved it (no migration, no launch ending, no save; its own launch id is not the core's).
 @(private = "file")
 delegation_load_locked :: proc(s: ^Delegation_Store) {
-	if s.loaded do return
+	path := delegation_path(s)
+	sig := delegation_sig(path)
+	if s.loaded && sig == s.sig do return
 	if s.boot == "" do s.boot = delegation_new_boot()
 	s.loaded = true
+	s.sig = sig // before the read: a change during it is read again next time
 	if s.arena_init do virtual.arena_destroy(&s.arena)
 	s.arena_init = false
+	delete(s.unreadable, runtime.heap_allocator())
+	s.unreadable = ""
 	a := delegation_alloc(s)
 	s.data = {v = GRANTS_VERSION, next_id = 1, next_group = 1}
-	path := delegation_path(s)
 	if path == "" {
 		s.unreadable = strings.clone("no data directory", runtime.heap_allocator())
 		return
 	}
 	rerr: Json_Read_Error
-	got := json_store_load(path, &s.data, GRANTS_FILE_MAX, nofollow = true, allocator = a, read_error = &rerr)
+	got := json_store_load(path, &s.data, GRANTS_FILE_MAX, nofollow = true, allocator = a, read_error = &rerr, sweep = !replica_process)
 	switch got {
 	case .Missing:
 		s.data = {v = GRANTS_VERSION, next_id = 1, next_group = 1}
@@ -474,6 +501,7 @@ delegation_load_locked :: proc(s: ^Delegation_Store) {
 			return
 		}
 	}
+	if replica_process do return
 	changed := false
 	if !s.data.migrated {
 		delegation_migrate(&s.data)
@@ -514,12 +542,36 @@ delegation_save_locked :: proc(s: ^Delegation_Store) -> string {
 	if text == "" do return "grants: could not encode them"
 	// never a file the next launch refuses to load (and so loses every grant and history group)
 	if len(text) > GRANTS_FILE_MAX do return "grants: too large to save: revoke some access first"
-	return json_store_write(delegation_path(s), text)
+	return delegation_write_locked(s, text)
+}
+
+// Every write of grants.json: the core's only. Its own save is the file it loaded (its signature
+// moves with the rename), so it is not read again.
+@(private = "file")
+delegation_write_locked :: proc(s: ^Delegation_Store, text: string) -> string {
+	if replica_process {
+		when TEST_HOOKS do replica_core_runs += 1 // autotest fails the scene (commands.odin)
+		log_ln("Deckhand: BUG: the window process tried to write grants.json (it is the core's to write)")
+		return "grants: only Deckhand's core saves them"
+	}
+	path := delegation_path(s)
+	if err := json_store_write(path, text); err != "" do return err
+	s.sig = delegation_sig(path)
+	return ""
 }
 
 // The core's store, loaded.
 delegation_store :: proc() -> ^Delegation_Store {
 	return &delegation
+}
+
+// The core loads its store at its start (coremain/serve.odin): Session grants and open groups of
+// an earlier launch end on disk before a window reads it (delegation_view_snapshot).
+delegation_load :: proc() {
+	s := delegation_store()
+	sync.lock(&s.mu)
+	defer sync.unlock(&s.mu)
+	delegation_load_locked(s)
 }
 
 // Pure structural invariant over the grants and groups (no disk): "" when sound.
@@ -876,7 +928,7 @@ delegation_rollback :: proc(s: ^Delegation_Store, undo_text: string, group: u64)
 	sync.lock(&s.mu)
 	defer sync.unlock(&s.mu)
 	if undo_text == "" do return
-	_ = json_store_write(delegation_path(s), undo_text)
+	_ = delegation_write_locked(s, undo_text)
 	delegation_restore_locked(s, undo_text)
 	kept := false
 	for grp in s.data.groups do if grp.id == group do kept = true
@@ -1296,6 +1348,8 @@ delegation_undo_conflict :: proc(grp: Grant_Group, current: string) -> Result {
 
 // The grants that are not revoked and the open or closed history groups, for deck.view
 // (ui_control_plane.odin): temp copies, without a launch id, base copies or revision hashes.
+// A window attached to a background core reads the core's file again when it changed, changing
+// nothing: the states are the core's (its launch id is not this process's).
 delegation_view_snapshot :: proc() -> (grants: []Ui_Cp_Grant, groups: []Grant_Group, propose_only: []string, err: string) {
 	s := delegation_store()
 	sync.lock(&s.mu)
@@ -1312,7 +1366,7 @@ delegation_view_snapshot :: proc() -> (grants: []Ui_Cp_Grant, groups: []Grant_Gr
 		x.targets = make([dynamic]Grant_Target, 0, len(g.targets), a)
 		for tg in g.targets do append(&x.targets, Grant_Target{tg.kind, strings.clone(tg.id, a)})
 		st := GRANT_STATE_NAMES[g.state]
-		if g.state == .Active && !grant_live(s, g) do st = "expired"
+		if g.state == .Active && !replica_process && !grant_live(s, g) do st = "expired"
 		append(&gs, Ui_Cp_Grant{x, st})
 	}
 	grs := make([dynamic]Grant_Group, 0, len(s.data.groups), a)

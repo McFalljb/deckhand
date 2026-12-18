@@ -800,9 +800,8 @@ event :: proc(e: ^sapp.Event) {
 	cmd_shift := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT
 	// a toast's action button is above everything (Z_TOAST)
 	if toast_event(e) do return
-	// a mod's prompt is modal: it takes every input until answered; ⌘Q still quits
-	if mod_prompt_open() && mod_prompt_event(e) do return
-	// the protected host overlays' buttons (the confirmation bar, the quit notice), before the tree
+	// the protected host overlays' buttons (the confirmation bar, the quit notice), before a mod's
+	// prompt and the tree: nothing traps the core's confirmation
 	if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT {
 		app.pointer = {e.mouse_x, e.mouse_y}
 		if host_overlay_press(e.mouse_x, e.mouse_y) {
@@ -812,6 +811,8 @@ event :: proc(e: ^sapp.Event) {
 	}
 	confirm_bar_mouse_down(e)
 	if confirm_bar_key(e) do return // Enter confirms, Esc cancels ONLY while the confirm bar itself has focus
+	// a mod's prompt is modal: it takes every other input until answered; ⌘Q still quits
+	if mod_prompt_open() && mod_prompt_event(e) do return
 	// a surface's right-click menu or the editor's outline takes all input until it closes (pane_chrome.odin)
 	if menu.open && menu_event(e) {
 		if e.type == .KEY_DOWN do app.key_taken = true
@@ -991,8 +992,10 @@ event :: proc(e: ^sapp.Event) {
 			return
 		}
 		// the top bar is the title bar: a press the tree left there moves the window, and a
-		// double-click zooms (or what the user set in System Settings)
-		if e.mouse_button == .LEFT && e.mouse_y < px(TAB_STRIP_H) {
+		// double-click zooms (or what the user set in System Settings); the tree starts below the
+		// confirmation bar (its presses, and the quit notice's, are host_overlay_press's), so the
+		// top bar moves down with it
+		if e.mouse_button == .LEFT && e.mouse_y < host_bars_h() + px(TAB_STRIP_H) {
 			if app.clicks == 2 do window_titlebar_double_click()
 			else if app.clicks == 1 do window_drag()
 			return
@@ -1153,11 +1156,19 @@ confirm_bar_reset :: proc() {
 	confirm_bar_last_session = 0
 	confirm_bar_last_tab = 0
 	confirm_bar_local_dispatch_at = {}
+	confirm_bar_prompt_seen = 0
 }
+
+// What keeps the keyboard from the confirmation bar: a surface's menu, the editor's outline, a
+// focused widget or editor bar. Not a mod's prompt: the bar sits above it, and a click on the bar
+// focuses it there too (it never focuses by itself over one: confirm_bar_sync_focus).
+confirm_bar_blocked :: proc() -> bool {return menu.open || ed_outline.open || state.focus_widget != "" || editor_bar_focused()}
+
+confirm_bar_prompt_seen: u64 // the mod prompt open at the last confirm_bar_sync_focus (0: none)
 
 confirm_bar_focus_head :: proc() {
 	if len(state.pending_confirmations) == 0 do return
-	if overlay_active() || state.focus_widget != "" || editor_bar_focused() do return
+	if confirm_bar_blocked() do return
 	tok := state.pending_confirmations[0].token
 	if confirm_bar_focus_token == tok do return
 	heap := runtime.heap_allocator()
@@ -1202,8 +1213,13 @@ confirm_bar_sync_focus :: proc() {
 	} else if confirm_bar_focus_token != "" && confirm_bar_focus_token != head.token {
 		confirm_bar_clear_focus()
 	}
-	if overlay_active() || state.focus_widget != "" || editor_bar_focused() {
-		confirm_bar_clear_focus()
+	if confirm_bar_blocked() do confirm_bar_clear_focus()
+	// a mod's prompt that opens while the bar has the keyboard takes it: its Enter or Esc must never
+	// answer the confirmation behind it (a click on the bar focuses it over the prompt again)
+	prompt := mod_prompt_open() ? state.mod_prompt.request_id : 0
+	if prompt != confirm_bar_prompt_seen {
+		confirm_bar_prompt_seen = prompt
+		if prompt != 0 do confirm_bar_clear_focus()
 	}
 }
 
@@ -1211,9 +1227,7 @@ confirm_bar_is_focused :: proc() -> bool {
 	return len(state.pending_confirmations) > 0 &&
 		confirm_bar_focus_token != "" &&
 		confirm_bar_focus_token == state.pending_confirmations[0].token &&
-		!overlay_active() &&
-		state.focus_widget == "" &&
-		!editor_bar_focused()
+		!confirm_bar_blocked()
 }
 
 confirm_bar_mouse_down :: proc(e: ^sapp.Event) {

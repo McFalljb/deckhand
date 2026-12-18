@@ -1699,8 +1699,9 @@ breadcrumbs_click :: proc(e: ^Editor) -> bool {
 	return clay.PointerOver(ed_cid(e, "ed_crumbs"))
 }
 
-// Floating interactive Document Outline dropdown/popover (drawn in ui.odin above editors).
-ed_outline_layout :: proc(w, h: f32) {
+// Floating interactive Document Outline dropdown/popover (drawn in ui.odin above editors), in the
+// window below top (the confirmation bar's: pane_chrome_overlays).
+ed_outline_layout :: proc(w, h, top: f32) {
 	if !ed_outline.open do return
 	e := ed_outline.editor
 	if e == nil || (e != active_editor() && !editor_modal_active(e)) || e.view != .File || e.image_tab || e.refused != "" {
@@ -1716,7 +1717,7 @@ ed_outline_layout :: proc(w, h: f32) {
 	box_w := clamp(px(ED_OUTLINE_W), min(px(260), max_w), max_w)
 	x := ed_outline.align_r ? ed_outline.at.x - box_w : ed_outline.at.x
 	x = clamp(x, px(SP_2), max(w - box_w - px(SP_2), px(SP_2)))
-	y := clamp(ed_outline.at.y, px(SP_2), max(h - px(120), px(SP_2)))
+	y := clamp(ed_outline.at.y, top + px(SP_2), max(h - px(120), top + px(SP_2)))
 
 	avail_h := max(h - y - px(SP_3 + 2 * PAD_OVERLAY + ED_OUTLINE_HEAD_H + SP_1), px(ED_OUTLINE_ROW_H))
 	max_rows := min(ED_OUTLINE_MAX_ROWS, max(int(avail_h / px(ED_OUTLINE_ROW_H)), 1))

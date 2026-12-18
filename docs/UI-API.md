@@ -288,7 +288,8 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   `display` (24, an empty-state hero). The points are Study 06's at the Default text size; every look
   keeps the steps from its body size (title +2, heading +5, display +11) and scales with the text
   size setting. Size is independent of `tone`: unset, text is `body`, except muted and secondary text,
-  which stays `caption`. In the window `tabular` applies to `caption` and `body` only.
+  which stays `caption`; `code` text keeps its size too. In the window `tabular` applies to `caption` and `body`
+  only, and `code` text other than `caption` is drawn at the terminals' text size.
 - `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`. `justify="center"` centres `ui.text` lines horizontally.
 - `motion`: `hover`, `switch`, `slide`.
 - `reveal = "hover"`: a row action shown only when wanted. The node is laid out as always (its
@@ -688,7 +689,10 @@ registered component with its active provider, its slots and extensions and a st
 (**Bundled**, **Modified**, **Added**, **Conflict**, **Error**); a filter by component id or
 provider; the Conflict Chooser; Problems (failed files and warnings); **Open source** (the core's
 `open_file` in the editor), **Edit a copy**, **Restore default**, **Reload UI** and, in safe mode,
-**Leave safe mode**.
+**Leave safe mode**. **Kit gallery** swaps the list for `deckhand.kit_gallery` (place it yourself
+with `ui.use("deckhand.kit_gallery")`): every `ui.kit` helper in its states and the five `size`
+steps, drawn with the theme in use. Its controls keep demo state only and dispatch no command;
+**‹ Components** goes back.
 
 ## Themes
 

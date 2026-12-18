@@ -156,8 +156,9 @@ local function strip(p, st, ctx)
 		tabs[#tabs + 1] = tab(t, p, compact, shortcut, counts[pane] or 0)
 		counts[pane] = (counts[pane] or 0) + 1
 		-- The circular arrow from before the Lua UI: restart this agent tab's process fresh on the
-		-- same conversation (restart_session asks first while the agent is busy).
-		if not p.web and RESTARTABLE[t.kind] then
+		-- same conversation (restart_session asks first while the agent is busy). The user's in a
+		-- browser too; the phone's strip has no room for it, like Close (its tab menu restarts).
+		if not compact and RESTARTABLE[t.kind] then
 			tabs[#tabs + 1] = k.icon_button{key = "restart:" .. t.id, icon = "refresh", dense = true, fg = "text_secondary", focus_order = -1,
 				label = "Restart session: " .. ((t.title or "") ~= "" and t.title or kind_label(t)),
 				on_press = deck.act("restart_session", {session = p.session, tab_id = t.id})}

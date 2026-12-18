@@ -61,6 +61,7 @@ Font_Kind :: enum u8 {
 	Tabular_Small,
 	UI_Title, // a section title (ui_pt + 2)
 	UI_Display, // an empty-state hero (ui_pt + 11)
+	Mono_Small, // code text at caption size (the mono family at ui_small_pt)
 }
 // Clay fontId = kind | FONT_BOLD (theme.odin's WEIGHT_* are these). The kind is the low two bits
 // plus bits 6–7 (FONT_KIND_HIGH) for kinds past UI_Heading: font_id_split puts them back together.
@@ -75,6 +76,7 @@ FONT_TABULAR :: u16(32) // preserve the size and weight bits of UI text
 FONT_KIND_HIGH :: u16(64) // kind bit 2 (bits 6–7 hold kind bits 2–3)
 FONT_UI_TITLE :: u16(Font_Kind.UI_Title) & 3 | FONT_KIND_HIGH
 FONT_UI_DISPLAY :: u16(Font_Kind.UI_Display) & 3 | FONT_KIND_HIGH
+FONT_MONO_SMALL :: u16(Font_Kind.Mono_Small) & 3 | (u16(Font_Kind.Mono_Small) >> 2) << 6
 FONT_MEDIUM :: u16(256) // a true medium (500) face; semibold where the family has none
 
 font_id_split :: proc(id: u16) -> (kind: Font_Kind, bold: bool) {
@@ -248,7 +250,9 @@ fonts_apply :: proc(cfg: Font_Config, dpi: f32) -> bool {
 	if !tok do title = ui
 	display, dok := open_set(ui_fams, cfg.ui_pt + 11, dpi)
 	if !dok do display = heading
-	font.sets = {.UI = ui, .UI_Small = small, .Mono = mono, .UI_Heading = heading, .Tabular = ui, .Tabular_Small = small, .UI_Title = title, .UI_Display = display}
+	mono_small, mok := open_set({mono.family}, cfg.ui_small_pt, dpi)
+	if !mok do mono_small = mono
+	font.sets = {.UI = ui, .UI_Small = small, .Mono = mono, .UI_Heading = heading, .Tabular = ui, .Tabular_Small = small, .UI_Title = title, .UI_Display = display, .Mono_Small = mono_small}
 
 	m := mono.metrics
 	font.cell_w = max(1, math.round(m.advance))

@@ -13,10 +13,11 @@ import {
   applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
-import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, hasFlag, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
 import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
 import { FakeEvent, flush, loadBundle, makeApp, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
+import { cascade } from "./minicss.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = (name: string) => readFileSync(join(here, "..", "..", "tests", "ui-wire", "v1", name + ".json"), "utf8");
@@ -805,7 +806,7 @@ test("elided text fits and keeps complete graphemes at both cuts", async () => {
   }
 });
 
-test("renderer: without canvas, both elision modes keep the full label and use CSS ellipsis", async () => {
+test("renderer: with room, both elision modes show the full label without a tooltip", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
     const r = applyPatch(full(), ok(decodePatchText(golden("patch_elide"))));
@@ -816,7 +817,7 @@ test("renderer: without canvas, both elision modes keep the full label and use C
       const label = root.find((e) => e.getAttribute("data-uit-key") === key)!;
       assert.equal(label.textContent, text);
       assert.equal(label.getAttribute("aria-label"), text);
-      assert.ok(label.hasClass("uit-cut"));
+      assert.equal(label.find((e) => e.getAttribute("role") === "tooltip"), null);
     }
   });
 });
@@ -824,12 +825,16 @@ test("renderer: without canvas, both elision modes keep the full label and use C
 // Elided text in a fake flex row: a text's basis is its pinned width, else what it shows (fit), or
 // 0 when it grows; an overflow is taken from each child by basis × flex-shrink, extra room goes to
 // growing children; nothing is laid out while hidden (display:none). The observer fires, like a
-// ResizeObserver, only for elements whose size changed since the last frame.
+// ResizeObserver, only for elements whose size changed since the last frame. The page draws a
+// digit 10 px wide (tabular numerals) where the canvas says 8, as a real canvas ignores
+// font-variant-numeric; an absolutely positioned element is as wide as the text it draws.
 async function elisionLayout(run: (x: {
   b: Bundle; root: FakeElement; frame: () => number; set: (o: { hidden?: boolean; room?: number }) => void;
   render: (texts: { key: string; text: string; grow?: boolean; plain?: boolean }[]) => Promise<void>;
   width: (key: string) => number;
   shown: (key: string) => string;
+  drawn: (s: string) => number;
+  tip: (key: string) => boolean;
 }) => Promise<void>) {
   // A bundle of its own: the measuring canvas is cached per module.
   const b = await loadBundle(`export { UiTreeView } from "../uitree/Renderer.tsx";\nexport { decodeFull as decode } from "../uitree/store.ts";\n// elision layout`);
@@ -839,10 +844,12 @@ async function elisionLayout(run: (x: {
     const saved = { rect: proto.getBoundingClientRect, rects: proto.getClientRects, has: proto.hasAttribute, style: g.getComputedStyle, create: g.document.createElement };
     let hidden = false, room = 200;
     const own = (e: any) => e.childNodes.filter((c: any) => c.nodeType === 3).map((c: any) => c.data).join("");
+    const drawn = (s: string) => [...s].reduce((n, c) => n + (/[0-9]/.test(c) ? 10 : 8), 0);
     const grows = (e: any) => e.getAttribute("data-uit-key")?.startsWith("grow");
-    const basis = (e: any) => grows(e) ? 0 : Math.min(room, e.style.width ? parseFloat(e.style.width) : own(e).length * 8);
+    const basis = (e: any) => grows(e) ? 0 : Math.min(room, e.style.width ? parseFloat(e.style.width) : drawn(own(e)));
     const width = (e: any) => {
       if (hidden) return 0;
+      if (e.style.position === "absolute") return drawn(e.textContent);
       const row = e.parentNode.childNodes.filter((c: any) => c.nodeType === 1);
       const total = row.reduce((n: number, c: any) => n + basis(c), 0);
       if (total <= room) return grows(e) ? (room - total) / row.filter(grows).length : basis(e);
@@ -892,6 +899,8 @@ async function elisionLayout(run: (x: {
           await flush();
         },
         shown: (key) => own(root.find((e) => e.getAttribute("data-uit-key") === key)),
+        drawn,
+        tip: (key) => !!root.find((e) => e.getAttribute("data-uit-key") === key)!.find((e) => e.getAttribute("role") === "tooltip"),
         width: (key) => root.find((e) => e.getAttribute("data-uit-key") === key)!.getBoundingClientRect().width,
       });
     } finally {
@@ -955,6 +964,22 @@ test("renderer: an elided text gives way before the status word beside it", asyn
     for (let i = 0; i < 4; i++) { frame(); await flush(); }
     assert.ok(width("status") > 47.9, `Unread keeps its width: ${width("status")}`); // gives way by basis × 1000
     assert.ok(shown("place").endsWith("…") && shown("place").length * 8 <= width("place"), shown("place"));
+  });
+});
+
+// "Used 11m ago" in a sidebar row: the canvas measured it 4 px narrower than the page draws it
+// (tabular numerals), so its box was pinned too narrow and .uit-clip cut it with no tooltip.
+test("renderer: an elided text with digits fits its box as drawn, or is cut with a tooltip", async () => {
+  await elisionLayout(async ({ set, render, frame, shown, width, drawn, tip }) => {
+    for (const room of [400, 90, 50]) {
+      set({ room });
+      await render([{ key: "meta", text: "Used 11m ago" }]);
+      for (let i = 0; i < 4; i++) { frame(); await flush(); }
+      const s = shown("meta");
+      assert.ok(drawn(s) <= width("meta"), `room ${room}: "${s}" draws ${drawn(s)} px in ${width("meta")}`);
+      assert.equal(tip("meta"), s !== "Used 11m ago", `room ${room}: "${s}" has a tooltip only when cut`);
+      if (room === 400) assert.equal(s, "Used 11m ago");
+    }
   });
 });
 
@@ -2430,9 +2455,26 @@ test("reveal: the node is marked, its open menu's trigger too; never a guard; hi
       await flush();
     };
     const key = (k: string) => root.find((e) => e.getAttribute("data-uit-key") === k);
+    // what the stylesheet does with it: hidden and not clickable at rest where the pointer can
+    // hover; shown and clickable for its parent's hover, focus within, selection or open menu; always
+    // shown with a touch pointer
+    const hover = (q: string) => q === "(hover: hover) and (pointer: fine)" || q === "(hover: hover)";
+    const pointer = cascade(uitCss, "pointer-events", { inherit: true, initial: "auto", media: hover });
+    const opacity = cascade(uitCss, "opacity", { inherit: false, initial: "1", media: hover });
+    const touch = cascade(uitCss, "opacity", { inherit: false, initial: "1" });
+    const shown = (el: FakeElement, env = {}) => opacity(el, env) !== "0" && pointer(el, env) !== "none";
     await draw(m);
     const more = key("more")!;
     assert.ok(more.hasClass("uit-reveal") && !key("pick")!.hasClass("uit-reveal"));
+    assert.ok(!shown(more) && opacity(more) === "0" && pointer(more) === "none", "hidden and not clickable at rest");
+    assert.notEqual(touch(more), "0", "a touch pointer always sees it");
+    assert.ok(!shown(more, { hover: key("menu") }), "another node's hover does not reveal it");
+    assert.ok(shown(more, { hover: key("pick") }), "its row hovered");
+    assert.ok(shown(more, { hover: more }), "itself hovered");
+    assert.ok(shown(more, { focus: key("pick") }), "focus within its row");
+    key("row")!.className += " uit-sel";
+    assert.ok(shown(more), "its row selected");
+    key("row")!.className = key("row")!.className.replace(" uit-sel", "");
     assert.equal(more.getAttribute("data-uit-item"), "", "in the focus order");
     assert.equal(more.getAttribute("aria-label"), "Actions");
     more.click();
@@ -2440,25 +2482,72 @@ test("reveal: the node is marked, its open menu's trigger too; never a guard; hi
     m.nodes[1].e = { toggle: 1 };
     await draw(m);
     assert.equal(key("more")!.getAttribute("data-uit-open"), "", "its menu open: marked");
+    assert.ok(shown(key("more")!), "its menu open: shown");
     m.gen++;
     delete m.nodes[1].e;
     await draw(m);
     assert.equal(key("more")!.getAttribute("data-uit-open"), null, "closed: not");
+    assert.ok(!shown(key("more")!), "closed: hidden again");
     // a mod's node: marked, unless it guards the host's natives
     await draw(guardedTree({ s: { reveal: 1 } }, false));
     assert.ok(key("mod")!.hasClass("uit-reveal"));
     await draw(guardedTree({ s: { reveal: 1 } }));
     assert.ok(key("mod")!.hasClass("uit-guard") && !key("mod")!.hasClass("uit-reveal"));
   });
-  // the stylesheet: the hiding rule lives only in the hover-pointer block, beside the rule that
-  // undoes it for the parent's hover, focus within, selection and open menu
-  const css = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
-  const hide = css.indexOf(".uit-reveal.uit-reveal.uit-reveal { opacity: 0; pointer-events: none; }");
-  assert.ok(hide > 0 && css.split("{ opacity: 0; pointer-events: none; }").length === 2, "one hiding rule");
-  const block = css.lastIndexOf("@media", hide);
-  assert.ok(css.slice(block, hide).startsWith("@media (hover: hover) and (pointer: fine) {") && !css.slice(block, hide).includes("}"), "hidden only where the pointer can hover");
-  const show = css.slice(hide, css.indexOf("}", css.indexOf("opacity: 1", hide)));
-  for (const s of [":hover", ":focus-within", ".uit-sel", "[data-uit-open]", "> .uit-reveal", "pointer-events: auto"]) assert.ok(show.includes(s), s);
+});
+
+// A stack's upper layer passes the pointer to what is under it, except where the native window
+// hit-tests (ui_tree.odin: an interactive kind, an event or focus, a scroll; a cut text with no
+// control around it, for its tooltip): there it takes the press, on web as on the Mac. Swept over
+// the layer's nodes against that rule, with the stylesheet's own cascade.
+test("stack: an upper layer takes the pointer exactly where the native window hit-tests", async () => {
+  const b = await R();
+  const pointer = cascade(uitCss, "pointer-events", { inherit: true, initial: "auto" });
+  await withDom(b, async ({ root }) => {
+    const m = {
+      v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+      nodes: [
+        { id: "0x1", k: "stack", key: "stack", c: ["0x2", "0x10", "0x20"] },
+        { id: "0x2", k: "column", key: "under", p: "0x1", c: ["0x3"] },
+        { id: "0x3", k: "button", key: "below", p: "0x2", t: "Below", e: { press: 1 } },
+        { id: "0x10", k: "column", key: "layer", p: "0x1", c: ["0x11", "0x13", "0x15", "0x16", "0x17", "0x18", "0x19", "0x1a", "0x1b", "0x1c"] },
+        { id: "0x11", k: "scroll", key: "list", p: "0x10", c: ["0x12"] },
+        { id: "0x12", k: "text", key: "list_line", p: "0x11", t: "Line" },
+        { id: "0x13", k: "row", key: "context_row", p: "0x10", c: ["0x14"], e: { context: 1 } },
+        { id: "0x14", k: "text", key: "context_text", p: "0x13", t: "Right-click me" },
+        { id: "0x15", k: "tree_item", key: "unordered", p: "0x10", t: "Item", f: { order: -1 } },
+        { id: "0x16", k: "row", key: "double_row", p: "0x10", e: { double_click: 1 } },
+        { id: "0x17", k: "column", key: "drop_column", p: "0x10", e: { drop: 1 } },
+        { id: "0x18", k: "row", key: "focus_row", p: "0x10", f: { on: true } },
+        { id: "0x19", k: "button", key: "go", p: "0x10", t: "Go", e: { press: 1 } },
+        { id: "0x1a", k: "text", key: "plain", p: "0x10", t: "Plain" },
+        { id: "0x1b", k: "row", key: "plain_row", p: "0x10" },
+        { id: "0x1c", k: "row", key: "disabled_row", p: "0x10", fl: ["disabled"], e: { context: 1 } },
+        { id: "0x20", k: "row", key: "context_layer", p: "0x1", c: ["0x21"], e: { context: 1 } },
+        { id: "0x21", k: "text", key: "context_layer_text", p: "0x20", t: "A layer with a menu" },
+      ],
+      actions: [{ id: "ui.intent", args: { name: "x" }, kind: 2 }], providers: [{ id: "deckhand", trust: "bundled" }],
+    };
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    // the native rule (ui_tree.odin uit_node: hit := !disabled && (kind in INTERACTIVE_KINDS ||
+    // uit_has_event(n) || n.focus.focusable); a scroll always), and inside a hit node its region
+    const interactive = new Set(["button", "toggle", "field", "menu_item", "tree_item", "tab"]);
+    const hit = (n: UiNode) => n.kind === "scroll" || (!hasFlag(n, "disabled") && (interactive.has(n.kind) || n.events.some(Boolean) || n.focus.on));
+    let taken = 0, passed = 0;
+    for (const [id, n] of tree.nodes) {
+      const el = root.find((e) => e.getAttribute("data-uit-id") === id);
+      if (!el || !el.closest('[data-uit-key="layer"], [data-uit-key="context_layer"]')) continue;
+      let want = false;
+      for (let x: UiNode | undefined = n; x && x.key !== "stack"; x = tree.nodes.get(x.parent)) want ||= hit(x);
+      assert.equal(pointer(el) !== "none", want, `${n.key}: ${want ? "takes" : "passes"} the press`);
+      want ? taken++ : passed++;
+    }
+    assert.deepEqual([taken, passed], [11, 4], "both sides of the rule ran");
+    const below = root.find((e) => e.getAttribute("data-uit-key") === "below")!;
+    assert.notEqual(pointer(below), "none", "the layer under it keeps its controls");
+  });
 });
 
 // UI-API.md: reveal is for small row actions. A reveal on what floats, scrolls, stacks, splits or

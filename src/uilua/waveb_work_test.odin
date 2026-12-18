@@ -1121,3 +1121,42 @@ inspector_preview_outline :: proc(t: ^testing.T) {
 	counts := work_node(tr, I, "counts")
 	testing.expect(t, counts != 0 && uiir.str_get(tr, tr.nodes[counts].text) == "2 open · 0 unsaved", "the IDE's two")
 }
+
+// GUIDE.md "To restart a session's agent process fresh": the circular arrow (Restart session) in
+// the tab strip, beside each agent tab (pi, Claude Code, Codex, Antigravity), runs restart_session
+// for that tab; a shell tab has none. restart_session is the user's (.User) in a browser too, so the
+// desktop browser shows it as the Mac does; the phone's strip has no room (its tab menu restarts).
+@(test)
+tab_strip_restart_button :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	AGENTS :: [?]string{"pi", "claude", "codex", "agy"}
+	for platform in ([]string{"macos", "web"}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone(platform)
+		h.view_rev = 1
+		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+		assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"pi","title":"Plan"},{"session":5,"id":8,"kind":"claude","title":"Review"},{"session":5,"id":9,"kind":"codex","title":"Fix"},{"session":5,"id":10,"kind":"agy","title":"Try"},{"session":5,"id":11,"kind":"shell","title":"zsh"}]}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		host_activate(&h, PROFILE_COMPACT)
+		tr := &h.profiles[PROFILE_DESKTOP].tree
+		restarts := 0
+		for n in tr.nodes do if strings.has_prefix(uiir.str_get(tr, n.key), "restart:") do restarts += 1
+		testing.expectf(t, restarts == len(AGENTS), "%s: one Restart session per agent tab, got %d", platform, restarts)
+		for kind, i in AGENTS {
+			id := 7 + i
+			key := fmt.tprintf("restart:%d", id)
+			n := work_node(tr, "tabs", key)
+			if !testing.expectf(t, n != 0, "%s %s: a Restart session control", platform, kind) do continue
+			testing.expectf(t, strings.has_prefix(uiir.str_get(tr, tr.nodes[n].sem.label), "Restart session"), "%s %s: labelled Restart session", platform, kind)
+			work_expect(t, work_event(t, &h, "tabs", key), fmt.tprintf(`"action":"restart_session","args":{{"session":5,"tab_id":%d}}`, id))
+		}
+		testing.expectf(t, work_node(tr, "tabs", "restart:11") == 0, "%s: no Restart session on a shell tab", platform)
+		compact := &h.profiles[PROFILE_COMPACT].tree
+		for n in compact.nodes do testing.expectf(t, !strings.has_prefix(uiir.str_get(compact, n.key), "restart:"), "%s phone: no %s", platform, uiir.str_get(compact, n.key))
+	}
+}

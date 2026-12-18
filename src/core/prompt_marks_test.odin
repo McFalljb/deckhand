@@ -709,9 +709,8 @@ slice_clone :: proc(s: []u64) -> []u64 {
 
 // A user message as pi draws it (UserMessageComponent: Markdown with one column and one line of
 // padding, on its own background; inline marks drawn without their * _ ` ~), then its answer.
-// Zoned as pi before 1.5 did: OSC 133 A on its first line, B and C after its last (zone = false:
-// pi 1.5 and later, whose regular mode writes no zones, prompt_marks_real_pi; a snapshot that lost
-// them).
+// Zoned as pi 1.10 does: OSC 133 A on its first line, B and C after its last (zone = false: an
+// older pi, or a snapshot that lost the zones).
 @(private = "file")
 pm_pi_block :: proc(p: ^Pm, drawn: string, answer := 2, zone := true) {
 	BG :: "\x1b[48;5;236m"
@@ -726,57 +725,6 @@ pm_hist :: proc(texts: ..string) -> []Prompt_History {
 	out := make([]Prompt_History, len(texts), context.temp_allocator)
 	for s, i in texts do out[i] = {text = s, at = time.from_nanoseconds(i64(i + 1) * 1_000_000_000), counted = true}
 	return out
-}
-
-// pi's own bytes (pi 1.10's TUI with no agent: tests/pi-tui/capture.mjs). In its regular mode
-// (`--tui-mode regular`, pi_inline) a user message is drawn with no OSC 133 zone (pi 1.5 and
-// later): a resumed session's two prompts from its history land on their message rows, not on the
-// answer that quotes the first; a prompt sent from the editor lands on its message, whether the
-// report comes before pi draws it or after (then the cursor is in the editor, below it), and stays
-// there through the answer. Full screen, pi's default since 1.0 (the alternate screen, no
-// scrollback): its prompt makes no mark, and the window shows no rail there.
-@(test)
-prompt_marks_real_pi :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	HIST :: [2]string{"explain the quick sort pivot choice", "now compare **merge sort** with it"}
-	for hook_first in ([]bool{true, false}) {
-		p := pm_begin(cols = 80, rows = 24, kind = Pi_Tab{})
-		defer pm_end(&p)
-		pm := &p.tm.prompts
-		pm_write(&p, #load("../../tests/pi-tui/regular-resume.bin", string))
-		hist := HIST
-		got, needed := prompt_backfill(pm, p.tm.gt, pm_hist(..hist[:]))
-		pm_step(t, &p)
-		testing.expectf(t, got == 2 && needed == 2 && !pm.zoned, "both found, no zones: %d of %d (%s)", got, needed, pm_texts(&p))
-		testing.expectf(t, len(pm.list) == 2 && strings.trim_space(pm_row_text(&p, 0)) == hist[0] && strings.trim_space(pm_row_text(&p, 1)) == "now compare merge sort with it", "on their messages: %q %q", pm_row_text(&p, 0), pm_row_text(&p, 1))
-		if hook_first do pm_submit(&p, "write a haiku about rails")
-		pm_write(&p, #load("../../tests/pi-tui/regular-submitted.bin", string))
-		cy, rows: u16
-		gh.terminal_get(p.tm.gt, .Cursor_Y, &cy)
-		gh.terminal_get(p.tm.gt, .Rows, &rows)
-		cursor := gt_total_rows(p.tm.gt) - int(rows) + int(cy)
-		if !hook_first do pm_submit(&p, "write a haiku about rails")
-		pm_step(t, &p, 10 * time.Millisecond) // the pump, as the output came
-		pm_write(&p, #load("../../tests/pi-tui/regular-answered.bin", string))
-		pm_step(t, &p, 10 * time.Millisecond)
-		testing.expectf(t, len(pm.list) == 3 && pm.anchored == 1 && strings.trim_space(pm_row_text(&p, 2)) == "write a haiku about rails", "hook first %v: the live one on its message: %s, %q", hook_first, pm_texts(&p), pm_row_text(&p, 2))
-		if !hook_first {
-			y, _ := prompt_mark_row(&pm.list[2])
-			testing.expectf(t, y < cursor, "drawn above the editor's row (%d, cursor %d)", y, cursor)
-		}
-	}
-	{
-		p := pm_begin(cols = 80, rows = 24, kind = Pi_Tab{})
-		defer pm_end(&p)
-		pm_write(&p, #load("../../tests/pi-tui/fullscreen-resume.bin", string))
-		pm_write(&p, #load("../../tests/pi-tui/fullscreen-submitted.bin", string))
-		pm_submit(&p, "write a haiku about rails")
-		pm_write(&p, #load("../../tests/pi-tui/fullscreen-answered.bin", string))
-		pm_step(t, &p, 10 * time.Millisecond)
-		screen: gh.Terminal_Screen
-		gh.terminal_get(p.tm.gt, .Active_Screen, &screen)
-		testing.expectf(t, screen == .Alternate && len(p.tm.prompts.list) == 0 && p.tm.prompts.refused == 1, "full screen: no mark (%s, %v)", pm_texts(&p), screen)
-	}
 }
 
 // The history's prompts go on the rows the program drew them on, newest first, each above the
@@ -874,7 +822,7 @@ prompt_marks_backfill_matches_reference :: proc(t: ^testing.T) {
 		switch style { // a message from before the history: the program marks its user messages
 		case .Pi: pm_pi_block(&p, "Something from before the history", 1)
 		case .Claude: pm_write(&p, "> Something from before the history\r\n")
-		case .Plain: // pi with no zones (1.5 and later): a "> " line in a tool's output is no echo
+		case .Plain: // pi with no zones (before 1.10): a "> " line in a tool's output is no echo
 			if c % 2 == 0 {
 				pm_write(&p, "> diff --git a/cart.ts b/cart.ts\r\n")
 				seen.tool += 1

@@ -394,18 +394,6 @@ Set_Dim_Panes :: struct {
 Set_Prompt_Rail :: struct {
 	on: bool,
 }
-// Codex tabs run inline (--no-alt-screen: the terminal keeps their scrollback; default on).
-Set_Codex_Inline :: struct {
-	on: bool,
-}
-// Claude tabs run inline (--settings {"tui":"default"}: the terminal keeps their scrollback; default on).
-Set_Claude_Inline :: struct {
-	on: bool,
-}
-// pi tabs run inline (--tui-mode regular: the terminal keeps their scrollback; default on).
-Set_Pi_Inline :: struct {
-	on: bool,
-}
 // The terminal and editor text size in points (0 = the look's own).
 Set_Terminal_Text_Size :: struct {
 	pt: int `cmd:"max=1000"`,
@@ -663,9 +651,6 @@ Command :: union {
 	Set_Reduce_Motion,
 	Set_Dim_Panes,
 	Set_Prompt_Rail,
-	Set_Codex_Inline,
-	Set_Claude_Inline,
-	Set_Pi_Inline,
 	Set_Terminal_Text_Size,
 	Set_Appearance,
 	Set_Text_Size,
@@ -2425,18 +2410,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if state.settings.prompt_rail_off == !c.on do return {ok = true}, false
 		state.settings.prompt_rail_off = !c.on
 		return {ok = true}, true
-	case Set_Codex_Inline:
-		if state.settings.codex_inline_off == !c.on do return {ok = true}, false
-		state.settings.codex_inline_off = !c.on
-		return {ok = true}, true
-	case Set_Claude_Inline:
-		if state.settings.claude_inline_off == !c.on do return {ok = true}, false
-		state.settings.claude_inline_off = !c.on
-		return {ok = true}, true
-	case Set_Pi_Inline:
-		if state.settings.pi_inline_off == !c.on do return {ok = true}, false
-		state.settings.pi_inline_off = !c.on
-		return {ok = true}, true
 	case Set_Text_Size:
 		// the frame applies it (main.odin: fonts_apply when it changed)
 		if state.settings.text_size == c.size do return {ok = true}, false
@@ -4030,16 +4003,14 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	if fork != "" do append(&argv, "--fork", fork) // Atlas (home_session_start) and a conversation from another machine (pi_handoff.odin): copied into session pi_session_id, here
 	if path != "" do append(&argv, "--session", path)
 	else do append(&argv, "--session-id", pi_session_id)
-	flags_from := len(argv)
-	choice := project_harness_for(tools.workspace, .Pi, atlas ? nil : t) // Atlas's start passes none of it: only pi_inline reads its flags
 	if atlas {
 		append(&argv, ..extra) // agent_extra_args
 		append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill
 	} else {
+		choice := project_harness_for(tools.workspace, .Pi, t)
 		if restarting do choice.model, choice.thinking = "", ""
 		append(&argv, ..harness_with_defaults(.Pi, extra, choice, defaults))
 	}
-	if pi_inline(argv[flags_from:], cwd, choice.flags) do append(&argv, "--tui-mode", "regular") // in the terminal's scrollback (pi_inline)
 	ok := term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}, no_fallback = no_fallback, expect_dev = expect_dev, expect_ino = expect_ino) // + PI_KIT_NOTES_DIR (folders.odin)
 	if ok && len(integration) != 0 do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab.id)
 	return ok

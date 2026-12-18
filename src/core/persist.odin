@@ -714,10 +714,7 @@ workspace_json :: proc() -> string {
 	if st.text_size != .Default do ks(&w, "text_size", enum_wire_name(st.text_size))
 
 	if st.claude_skip_permissions do kb(&w, "claude_skip_permissions", true)
-	if st.claude_inline_off do kb(&w, "claude_inline", false)
 	if st.codex_full_access do kb(&w, "codex_full_access", true)
-	if st.codex_inline_off do kb(&w, "codex_inline", false)
-	if st.pi_inline_off do kb(&w, "pi_inline", false)
 	if st.claude_usage_statusline_off do kb(&w, "claude_usage_statusline", false) // usage_claude.odin: on by default
 	if st.claude_usage_background_off do kb(&w, "claude_usage_background", false)
 	for h in Harness do if st.harness_flags[h] != "" do ks(&w, strings.concatenate({enum_wire_name(h), "_flags"}, context.temp_allocator), st.harness_flags[h]) // harness_flags.odin
@@ -929,10 +926,7 @@ workspace_restore :: proc(text: string) -> string {
 		if ts, tok := enum_of(st, "text_size", enum_wire_name([Text_Size]string)^); tok do run(Set_Text_Size{size = ts})
 		// chats_readonly (the removed Start chats read-only) in an older file: ignored
 		if sp, sok := st["claude_skip_permissions"].(json.Boolean); sok do run(Set_Claude_Default_Flags{skip_permissions = bool(sp), harness = .Claude})
-		if cl, clok := st["claude_inline"].(json.Boolean); clok do run(Set_Claude_Inline{on = bool(cl)})
 		if fa, fok := st["codex_full_access"].(json.Boolean); fok do run(Set_Claude_Default_Flags{skip_permissions = bool(fa), harness = .Codex})
-		if ci, cok := st["codex_inline"].(json.Boolean); cok do run(Set_Codex_Inline{on = bool(ci)})
-		if pin, pok := st["pi_inline"].(json.Boolean); pok do run(Set_Pi_Inline{on = bool(pin)})
 		if us, uok := st["claude_usage_statusline"].(json.Boolean); uok do run(Set_Claude_Usage{statusline = bool(us)})
 		if ub, uok := st["claude_usage_background"].(json.Boolean); uok do run(Set_Claude_Usage{background = bool(ub)})
 		for h in Harness do if hf, hok := st[strings.concatenate({enum_wire_name(h), "_flags"}, context.temp_allocator)].(json.String); hok do run(Set_Harness_Flags{harness = h, flags = hf}) // checked as the user's would be

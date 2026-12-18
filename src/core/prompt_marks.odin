@@ -8,12 +8,8 @@ package core
 //     prompt_title (commands.odin). Both emit prompt.submitted and call prompt_marks_submitted.
 //     Antigravity has no prompt hook: no marks. A dialog's Return, a menu pick, a login's code or
 //     a steering message the harness does not report as a prompt makes none; an empty title, a
-//     slash command ("/"), another machine's tab and the alternate screen neither (no scrollback to
-//     jump through). Deckhand starts Claude Code, Codex and pi inline (their Inline mode settings,
-//     claude_inline_settings, codex_inline_args and pi_inline: --tui-mode regular). Run there:
-//     Copilot; pi with it off or when the user chose its full screen (its default since 1.0); Codex
-//     with it off (its own default is full screen); Claude Code with it off only when the user's own
-//     settings choose "tui": "fullscreen" (its default renderer is inline).
+//     slash command ("/"), another machine's tab and the alternate screen neither (Codex and
+//     Copilot run there by default: no scrollback to jump through; Codex --no-alt-screen is inline).
 //   - its text: prompt_preview(title) (redacted, one line, cut): the hover card's words. Its key
 //     (what its echo is looked for by) is the text's start before any redaction.
 //   - its anchor, once: a new mark is pending, on the cursor's row at the hook (a tracked
@@ -258,7 +254,7 @@ prompt_user_mark :: proc(raw: string) -> bool {
 }
 
 // Whether row y of gt's screen (raw: its text) is a user message as the program drew it: in
-// OSC 133's prompt zone (pi before 1.5 zoned each one) or, when the harness is Claude Code (echo), after "> ".
+// OSC 133's prompt zone (pi zones each one) or, when the harness is Claude Code (echo), after "> ".
 @(private = "file")
 prompt_user_row :: proc(gt: gh.Terminal, y: int, raw: string, echo: bool) -> bool {
 	if echo && prompt_user_mark(raw) do return true
@@ -713,9 +709,9 @@ prompt_history_tick :: proc() {
 // most prompts in order (each on a row below the one before); when two choices place as many, the
 // one with the newer prompts (an answer quoting an older prompt that is not on the screen any
 // more does not take the place of a newer one), each on its earliest row that keeps that (an
-// answer quoting its prompt does not move it). Where the program marks its user messages (OSC 133's
-// prompt zone: pi before 1.5; Claude Code, echo: "> "; for another harness, such as pi 1.5 and
-// later, which zone none in regular mode, a "> " line is tool output), only such rows are candidates: an answer that quotes
+// answer quoting its prompt does not move it). Where the program marks its user messages (pi:
+// OSC 133's prompt zone; Claude Code, echo: "> "; for another harness, such as an older pi with no
+// zones, a "> " line is tool output), only such rows are candidates: an answer that quotes
 // a prompt, above its echo or below, a bullet, never is. A prompt a live mark is (each live mark,
 // newest first, is the newest prompt before the last one's with its key) is not placed again: its
 // mark's row is its only candidate and the order keeps it (a pending mark's has none, it is the

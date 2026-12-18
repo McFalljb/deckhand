@@ -527,7 +527,8 @@ codex_session_hub_and_full_access :: proc(t: ^testing.T) {
 	snap := core.state_json()
 	testing.expect(t, core.json_path(snap, "open_sessions.0.tabs.0.harness") == "codex" && core.json_path(snap, "codex_installed") == "true" && core.open_session_title(s) == "Untitled Codex session")
 	got := cx_wait_file(env.argf)
-	testing.expect(t, strings.has_prefix(got, fmt.tprintf("--no-alt-screen\n--no-daemon\n-C\n%s\n", dir)) && strings.contains(got, "hooks.state={") && (strings.contains(got, "DECKHAND_CLAUDE_TAB") || !core.socket_running()), got)
+	testing.expect(t, strings.has_prefix(got, fmt.tprintf("--no-daemon\n-C\n%s\n", dir)) && strings.contains(got, "hooks.state={") && (strings.contains(got, "DECKHAND_CLAUDE_TAB") || !core.socket_running()), got)
+	testing.expect(t, !strings.contains(got, "--no-alt-screen"), got) // Codex's own default screen: Deckhand passes no --no-alt-screen
 	testing.expect_value(t, len(state.claude_history), 0)
 	r := core.run_command(core.Claude_Prompt{tab_id = tab, text = "hello"}, CX_CONTROL)
 	testing.expect(t, r.ok && core.json_path(r.data, "waits") == "Codex is starting (or a dialog of its own is open)")
@@ -557,7 +558,7 @@ codex_session_hub_and_full_access :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CODEX_CMD", cx_capture_cmd(env.argf))
 	r = core.run_command(core.Claude_Resume{claude_session_id = sid}, CX_UI)
 	testing.expect(t, r.ok, r.error)
-	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n--no-alt-screen\n--no-daemon\n-C\n", sid)))
+	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n--no-daemon\n-C\n", sid)))
 	testing.expect_value(t, state.settings.codex_account_last, core.codex_home())
 	testing.expect_value(t, core.run_command(core.Claude_Resume{claude_session_id = sid}, CX_UI).created_id, r.created_id)
 	rs, _, _ := core.find_tab(r.created_id)
@@ -583,12 +584,12 @@ codex_session_hub_and_full_access :: proc(t: ^testing.T) {
 	hs := core.find_session(hr.created_id)
 	testing.expect(t, hr.ok && hs != nil && core.tab_harness(hs.tabs[0]) == .Codex)
 	got = cx_wait_file(env.argf)
-	testing.expect(t, strings.has_prefix(got, fmt.tprintf("--no-alt-screen\n--no-daemon\n-C\n%s\n", hdir)) && strings.contains(got, core.codex_hook_hash("stop", core.codex_hook_command(CX_CLI, "codex-stop"), core.CODEX_HOOK_TIMEOUT)))
+	testing.expect(t, strings.has_prefix(got, fmt.tprintf("--no-daemon\n-C\n%s\n", hdir)) && strings.contains(got, core.codex_hook_hash("stop", core.codex_hook_command(CX_CLI, "codex-stop"), core.CODEX_HOOK_TIMEOUT)))
 	state.settings.codex_full_access = true
 	os.remove(env.argf)
 	testing.expect(t, core.run_command(core.New_Claude_Tab{session = hs.id, harness = .Codex}, CX_HUB).ok)
 	state.settings.codex_full_access = false
-	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), "--dangerously-bypass-approvals-and-sandbox\n--no-alt-screen\n--no-daemon\n"))
+	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), "--dangerously-bypass-approvals-and-sandbox\n--no-daemon\n"))
 	testing.expect(t, !core.run_command(core.New_Claude_Tab{session = hs.id, harness = .Codex, args = {"--no-daemon"}}, CX_HUB).ok)
 	testing.expect(t, !core.run_command(core.New_Claude_Tab{session = hs.id, harness = .Codex, account = "/x"}, CX_HUB).ok)
 	hsid := "01a1d0d6-5353-7ff3-9308-ff91070ad5aa"
@@ -596,7 +597,7 @@ codex_session_hub_and_full_access :: proc(t: ^testing.T) {
 	core.run_command(core.Close_Session{session = hs.id}, CX_INTERNAL)
 	os.remove(env.argf)
 	testing.expect(t, core.run_command(core.Open_Session_Cmd{project_id = hpid, pi_session_id = hsid}, CX_HUB).ok)
-	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n--no-alt-screen\n--no-daemon\n", hsid)))
+	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n--no-daemon\n", hsid)))
 	cx_check(t)
 	hits += {.Hub_Flow}
 
@@ -624,11 +625,11 @@ codex_session_hub_and_full_access :: proc(t: ^testing.T) {
 	}
 	os.remove(env.argf)
 	testing.expect(t, core.run_command(core.New_Claude_Session{project_id = hpid, harness = .Codex, args = {"-m", "o3"}}, CX_UI).ok)
-	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), "-m\no3\n--dangerously-bypass-approvals-and-sandbox\n--no-alt-screen\n--no-daemon\n"))
+	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), "-m\no3\n--dangerously-bypass-approvals-and-sandbox\n--no-daemon\n"))
 	os.remove(env.argf)
 	testing.expect(t, core.run_command(core.New_Claude_Session{project_id = hpid, harness = .Codex}, CX_SCRIPT).ok)
 	s_got := cx_wait_file(env.argf)
-	testing.expect(t, strings.has_prefix(s_got, "--no-alt-screen\n--no-daemon\n") && !strings.contains(s_got, "bypass"))
+	testing.expect(t, strings.has_prefix(s_got, "--no-daemon\n") && !strings.contains(s_got, "bypass"))
 	cx_check(t)
 	testing.expect_value(t, hits, bit_set[Hit]{.Start, .Report, .Resume_UAF_Safe, .Hub_Flow, .Full_Access_Gate, .Defaults_Matrix})
 }
@@ -892,7 +893,7 @@ codex_plain_status_bars_and_recheck :: proc(t: ^testing.T) {
 	if !testing.expect(t, pr.ok && ps != nil && len(ps.tabs) > 0) do return
 	ptab := ps.tabs[0].id
 	core.run_command(core.Focus_Session{session = ps.id}, CX_UI)
-	testing.expect_value(t, cx_wait_file(fmt.tprintf("%s/args", pdir)), fmt.tprintf("--no-alt-screen\n--no-daemon\n-C\n%s\n", pdir))
+	testing.expect_value(t, cx_wait_file(fmt.tprintf("%s/args", pdir)), fmt.tprintf("--no-daemon\n-C\n%s\n", pdir))
 	envs := cx_wait_file(fmt.tprintf("%s/env", pdir))
 	for no in ([]string{"DECKHAND_CLAUDE_TOKEN", "DECKHAND_SOCKET", "PI_DESK_", "DECKHAND_CLAUDE_TAB"}) do testing.expectf(t, !strings.contains(envs, no), "%s", no)
 	_, ptb, _ := core.claude_tab_of(ptab)
@@ -1305,7 +1306,7 @@ codex_disk_discovery_projects_and_chats :: proc(t: ^testing.T) {
 	testing.expect(t, f[cx_id(24)] == "Four" && cx_id(25) in f && string(got_idx) == t2_text)
 	os.set_env("DECKHAND_CODEX_CMD", cx_capture_cmd(env.argf))
 	testing.expect(t, core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = cx_id(10)}, CX_UI).ok)
-	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n--no-alt-screen\n--no-daemon\n-C\n", cx_id(10))))
+	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n--no-daemon\n-C\n", cx_id(10))))
 	rec10, _ := core.claude_record(cx_id(10))
 	testing.expect(t, rec10 != nil && rec10.harness == .Codex && rec10.title == "Renamed")
 	cx_check(t)
@@ -1400,7 +1401,7 @@ codex_disk_discovery_projects_and_chats :: proc(t: ^testing.T) {
 	if !testing.expect(t, chats != nil) do return
 	os.remove(env.argf)
 	rc := core.run_command(core.Open_Session_Cmd{project_id = chats.id, pi_session_id = cx_id(41)}, CX_UI)
-	want := fmt.tprintf("resume\n%s\n--no-alt-screen\n--no-daemon\n-C\n%s\n", cx_id(41), chat)
+	want := fmt.tprintf("resume\n%s\n--no-daemon\n-C\n%s\n", cx_id(41), chat)
 	testing.expect(t, rc.ok && strings.has_prefix(cx_wait_file(env.argf), want))
 	core.run_command(core.Close_Session{session = rc.created_id}, CX_INTERNAL)
 	os.remove(env.argf)

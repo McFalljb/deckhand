@@ -641,7 +641,6 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/machine_route.odin", "machine_term_json", "jg.parse_string", "", ""}, // term.attached, term.scroll from another machine
 		{"src/core/machine_route.odin", "route_result", "jg.parse_string", "", ""}, // a forwarded claude_prompt result's data (inside a message already parsed whole), for its held id
 		{"src/core/harness_manifest.odin", "pi_settings_sources", "jg.parse", "", "JSON5"}, // pi's settings.json: a person edits it
-		{"src/core/pi_integration.odin", "pi_inline", "jg.parse", "", "JSON5"}, // pi's settings.json and a project's .pi/settings.json: tuiMode
 		{"src/core/jobs.odin", "job_load", "jg.parse", "", ""},
 		{"src/core/jobs.odin", "job_load", "jg.parse", "", ""},
 		{"src/core/jobs.odin", "ledger_ready", "jg.parse", "", ""},

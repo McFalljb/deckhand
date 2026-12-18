@@ -26,9 +26,8 @@ Deckhand starts it in a Codex tab's PTY as
   an environment of PATH and HOME plus only the variables env_vars names), runs initialize,
   tools/list and tools/call `state`, then the same call from a server given a wrong token; prints
   `FAKE MCP OK …` or `FAKE MCP BAD: <why>`.
-- The composer runs full screen (the alternate screen, as Codex does by default: tui.alternate_screen
-  auto) and prints `FAKE CODEX FULL SCREEN`, or inline with --no-alt-screen (at most once) or a -c
-  tui.alternate_screen=never, printing `FAKE CODEX INLINE`.
+- `!alt` / `!inline` (not prompts): the TUI goes full screen (the alternate screen, as Codex runs
+  by default) or back inline (as with --no-alt-screen); prints `FULL SCREEN ON` / `INLINE AGAIN`.
 - `!perm`: OSC blocked kind=permission, PermissionRequest hooks, then waits for a line (y) before
   the turn goes on. `!ask`: the Stop's last message ends with a question. `!exit N`: exits N.
   `!quit`: exits 0.
@@ -68,7 +67,6 @@ PASTE_END = ESC + "[201~"
 HOOK_KEYS = {"SessionStart": "session_start", "UserPromptSubmit": "user_prompt_submit", "PermissionRequest": "permission_request", "Stop": "stop", "SessionEnd": "session_end"}
 LOG = os.environ.get("FAKE_CODEX_LOG", "")
 MCP = None
-ALT_SCREEN = "auto"  # tui.alternate_screen as the -c overrides set it (check_args)
 
 
 def log(obj):
@@ -108,15 +106,13 @@ def check_args(argv):
         a = a[2:]
     if "--no-daemon" not in a:
         return None, "", {}, "no --no-daemon"
-    if a.count("--no-alt-screen") > 1:
-        return None, "", {}, "--no-alt-screen twice"
     cwd, overrides = "", []
     i = 0
     while i < len(a):
         x = a[i]
         if x in ("-s", "-a", "-m", "-p", "--sandbox", "--ask-for-approval", "--model", "--profile", "--dangerously-bypass-hook-trust", "--dangerously-bypass-approvals-and-sandbox", "--full-auto"):
             return None, "", {}, "a flag that overrides the user's settings: " + x
-        if x in ("--no-daemon", "--no-alt-screen"):
+        if x == "--no-daemon":
             i += 1
             continue
         if x == "-C" and i + 1 < len(a):
@@ -154,8 +150,6 @@ def check_args(argv):
         for p in parts[:-1]:
             node = node.setdefault(p, {})
         node[parts[-1]] = doc["v"]
-    global ALT_SCREEN
-    ALT_SCREEN = cfg.get("tui", {}).get("alternate_screen", "auto")
     hooks = cfg.get("hooks", {})
     state = hooks.get("state", {})
     trusted, bad = {}, []
@@ -437,10 +431,6 @@ def main():
             if line.strip() == "login":
                 break
     fake = Fake(cwd, hooks, resume)
-    full = "--no-alt-screen" not in argv and ALT_SCREEN != "never"
-    if full:
-        sys.stdout.write(ESC + "[?1049h")
-    out("FAKE CODEX FULL SCREEN" if full else "FAKE CODEX INLINE")
     sys.stdout.write(ESC + "[?2004h")  # bracketed paste, as Codex's composer turns on
     osc("idle:app=codex")
     while True:
@@ -453,11 +443,13 @@ def main():
             continue
         if line == "!quit":
             break
+        if line in ("!alt", "!inline"):  # full screen as Codex runs by default (tui.alternate_screen auto), or inline
+            sys.stdout.write(ESC + ("[?1049h" if line == "!alt" else "[?1049l"))
+            out("FULL SCREEN ON" if line == "!alt" else "INLINE AGAIN")
+            continue
         fake.turn(line)
     osc("clear")
     sys.stdout.write(ESC + "[?2004l")
-    if full:
-        sys.stdout.write(ESC + "[?1049l")
     out("bye")
 
 

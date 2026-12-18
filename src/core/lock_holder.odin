@@ -187,7 +187,7 @@ when ODIN_OS == .Darwin {
 		return buf[:clamp(int(n) / size_of(i32), 0, len(buf))]
 	}
 
-	@(private = "file")
+	// pid has the file (dev, ino) open (services: a member holding its run lock, svc_group_ours)
 	lock_pid_has :: proc(pid: i32, dev, ino: u64) -> bool {
 		need := proc_pidinfo(c.int(pid), PROC_PIDLISTFDS, 0, nil, 0)
 		if need <= 0 do return false
@@ -234,7 +234,7 @@ when ODIN_OS == .Darwin {
 		return out[:]
 	}
 
-	@(private = "file")
+	// pid has the file (dev, ino) open (services: a member holding its run lock, svc_group_ours)
 	lock_pid_has :: proc(pid: i32, dev, ino: u64) -> bool {
 		dir := fmt.tprintf("/proc/%d/fd", pid)
 		d := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))

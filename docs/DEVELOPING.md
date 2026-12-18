@@ -808,7 +808,7 @@ core/machine_install.odin, machine_page.odin  install and update a machine's cor
 core/window_sock.odin  the window's and the hub's door on core.sock (sshd check, Allow other machines)
 core/web*.odin      web access (PROTOCOL.md §5b): the HTTP listener and WebSocket, pairing, the embedded client, the browser's views (the sidebar, the Deck, its push notifications)
 coremain/web_cli.odin  `deckhand-core-serve web …`
-coremain/svc_run.odin  `deckhand-core-serve svc-run`: a service's program as the holder runs it (log on stdout/stderr, a kept PTY slave fd, then execv)
+coremain/svc_run.odin  `deckhand-core-serve svc-run`: a service's program as the holder runs it (log on stdout/stderr, the run lock and a kept PTY slave fd inherited, then execv)
 ../web/             the browser client (TypeScript; The browser client, above; includes web/src/app/AtlasPage.tsx, Bars.tsx)
 core/handoff.odin, ../ui/deckhand/components/handoff.lua  new session on another machine
 core/pi_handoff.odin  Continue this conversation on <machine>: pi only, this Mac outward (#115)

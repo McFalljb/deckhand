@@ -727,7 +727,11 @@ group and SIGKILL 10 seconds later, and keeps it stopped: no restart rule or cor
 back until someone presses **Start** (`service_start`). A Stop wins over a restart under way.
 **Restart** (`service_restart`) stops it and starts it again at once (not counted as a failure).
 When a service's program exits, whatever it left in its process group is killed before the next
-start. **Delete…** (`service_delete`, at your Mac; the page asks first) stops it and removes its
+start. Deckhand knows its processes by the program itself (its process id and start time) and,
+once that has exited, by a lock file the service's processes inherit (`run.lock` in its folder):
+it never signals anything else, and a service never starts while a process holding that lock
+runs. A process that closed every file it inherited and outlives the program is not found: if
+it keeps a declared port, the next start says "Port 8787 is in use by <name>, pid N". **Delete…** (`service_delete`, at your Mac; the page asks first) stops it and removes its
 spec, its logs and its record.
 
 **Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with

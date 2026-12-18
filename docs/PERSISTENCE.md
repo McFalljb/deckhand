@@ -327,17 +327,17 @@ not know; `tests/persist/tokens-released.json` pins its format):
   `argv0` (the program the save resolved), `approved_at`, `stopped_by_user`, `restarts`,
   `last_exit` (`{code, signal}`), `toml` (the approved text: its name, ports, health and open hold
   while a changed file waits for review), and while one runs `instance`: `{holder_instance,
-  holder_pid, holder_start, terminal, pid, pgid, start_time, hash, started_at, boot, seen_at}`,
-  written as soon as it is spawned; while the last process group may still have members,
-  `previous` (the same, with `exit_mark`: the bound of its exit). `boot` is the boot it ran in
-  (Darwin `kern.bootsessionuuid`, Linux's `boot_id`): an instance of another boot is forgotten
-  at the load, never signalled. `seen_at` is when its leader was last seen alive (saved within a
-  second of the start, then at most each minute); an exit no core saw is bounded by it, never by
-  the time the next core looks, so a process that took the group's id later is never the
-  service's. The next core claims `instance` only when the attached holder is that
+  terminal, pid, pgid, start_time, hash, started_at}`, written as soon as it is spawned; while
+  the last instance may still run, `previous` (the same). An older core's keys (`holder_pid`,
+  `holder_start`, `boot`, `seen_at`, `exit_mark`) are ignored. The next core claims `instance` only when the attached holder is that
   `holder_instance` and lists `terminal` with that `pid`, whose start time is `start_time`;
   otherwise it is away (its holder may still run) or its group is cleaned up. An entry whose
   `toml` and `argv0` no longer hash to `hash` is dropped.
+- **`<data dir>/services/<slug>/run.lock`** (0600, empty): the run lock. `svc-run` takes it
+  (`flock`) before the program starts, and the program and its children inherit it: while the
+  leader (the recorded pid and start time) is gone, a member of its group is the service's only
+  if it has this file open, and the service may still run (no new start) while the lock is held.
+  A reboot frees it.
 - **`<data dir>/services/<slug>/service.toml`** (0600 folder): the spec as saved. Edited outside
   Deckhand, it no longer matches the approved hash: changed: review.
 - **`<data dir>/services/<slug>/logs/current.log`** (0600), with `current.log.1` and `.2`: the

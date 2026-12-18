@@ -7,6 +7,7 @@ package core
 // released format and the launch's rule for terminals no tab claims. A running service needs a
 // session holder: the scenes (tests/scripts/services-*.sh) run those.
 
+import "core:c"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -414,7 +415,7 @@ service_log_rotation :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s.3", cur)), "three files at most")
 }
 
-// ---- round 1: identity across reboots and reused groups, the claim, records, logs, callers ----
+// ---- round 1: identity (the run lock) and reused groups, the claim, records, logs, callers ----
 
 // A process of another session (setsid: its own group, its pid the group's id), as a reused group
 // id holds after its holder and every member of the old group are gone: our child, its pid and
@@ -454,29 +455,30 @@ svc_foreign_end :: proc(pid: i32) {
 	posix.waitpid(posix.pid_t(pid), &st, {})
 }
 
-// services.json with one service whose recorded instance's group id is pgid: started at start,
-// its leader last seen alive at seen, in boot; its holder long gone (no pid).
+// services.json with one service whose recorded instance is pid in group pgid, started at start;
+// its holder long gone. The keys an older core wrote (boot, seen_at, exit_mark, holder_pid) are
+// there too: such a file still loads.
 @(private = "file")
-svc_seed_instance :: proc(dir: string, pgid: i32, start, seen: i64, boot: string) {
+svc_seed_instance :: proc(dir: string, pid, pgid: i32, start: i64) {
 	toml := "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":1,"services":[{{"id":"u/web","owner":"user","created_by":"user","hash":"%s","argv0":"/bin/cat","approved_at":1,"stopped_by_user":false,"restarts":0,`, service_spec_hash(toml, "/bin/cat"))
-	fmt.sbprintf(&b, `"instance":{{"holder_instance":"gone","holder_pid":0,"holder_start":0,"terminal":3,"pid":%d,"pgid":%d,"start_time":%d,"hash":"%s","started_at":1,"boot":"%s","seen_at":%d,"exit_mark":0}},"toml":`, pgid, pgid, start, service_spec_hash(toml, "/bin/cat"), boot, seen)
+	fmt.sbprintf(&b, `"instance":{{"holder_instance":"gone","holder_pid":0,"holder_start":0,"terminal":3,"pid":%d,"pgid":%d,"start_time":%d,"hash":"%s","started_at":1,"boot":"an-older-core","seen_at":%d,"exit_mark":0}},"toml":`, pid, pgid, start, service_spec_hash(toml, "/bin/cat"), start)
 	json_quote(&b, toml)
 	strings.write_string(&b, "}]}\n")
+	os.make_directory_all(fmt.tprintf("%s/services/web", dir))
 	_ = os.write_entire_file(fmt.tprintf("%s/services.json", dir), transmute([]u8)strings.to_string(b))
 }
 
-// §4.4 "Identity", across a reboot and a reused group: a recorded instance whose group id another
-// session now holds (its process started after the leader was last seen alive) is never
-// signalled: not by the cleanup a dead holder's claim asks for (the exit no one saw is bounded by
-// that sighting, never "now"), not when the record is of another boot (forgotten, whatever its
-// times say), not by the stop path's signal or Stop All while the record is still live.
+// §4.4 "Identity": a process in the recorded group id that does not hold the service's run lock
+// (another session's, as a reused id holds once every member of the old group is gone, also
+// after a reboot: a free lock, a leader that is gone) is never signalled: not by the cleanup a
+// dead holder's claim asks for, not by the stop path's signal or Stop All while the record is
+// still live. With the lock free the record is forgotten at once.
 @(test)
 service_reused_group_never_signalled :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)
-	if !testing.expect(t, svc_boot_id() != "", "this boot's identity is readable") do return
-	Case :: enum {Same_Boot_Dead_Holder, Other_Boot, Live_Sites}
+	Case :: enum {Dead_Holder, Live_Sites}
 	for c in Case {
 		fx := svc_fx(t)
 		fpid, fstart := svc_foreign_start()
@@ -485,30 +487,23 @@ service_reused_group_never_signalled :: proc(t: ^testing.T) {
 			svc_fx_end(fx)
 			return
 		}
+		// the old leader: that pid, another start time (gone); the foreign process leads the id now
+		svc_seed_instance(fx.dir, fpid, fpid, fstart - 1000)
+		services_reset()
+		services_load()
+		s := services_find("u/web")
+		if !testing.expectf(t, s != nil && s.m.live, "%v: an older core's record loads", c) {
+			svc_foreign_end(fpid)
+			svc_fx_end(fx)
+			return
+		}
 		switch c {
-		case .Same_Boot_Dead_Holder:
-			// started before it, last seen alive before it started: the old group, long gone
-			svc_seed_instance(fx.dir, fpid, fstart - 1000, fstart - 500, svc_boot_id())
-			services_reset()
-			services_load()
+		case .Dead_Holder:
 			services_claim(false) // Boot: its holder is gone: dead, its group cleaned up
-			s := services_find("u/web")
-			testing.expect(t, s != nil && !s.m.live && !s.m.prev, "the record is gone (its group proven empty)")
-		case .Other_Boot:
-			// its times would even cover it (seen after it started): the boot alone decides
-			svc_seed_instance(fx.dir, fpid, fstart - 1000, fstart + 1_000_000_000, "another-boot")
-			services_reset()
-			services_load()
-			s := services_find("u/web")
-			testing.expect(t, s != nil && !s.m.live && s.inst.pid == 0, "another boot's instance is forgotten at the load")
-			services_claim(false)
+			testing.expect(t, !s.m.live && !s.m.prev, "the record is gone (its lock is free)")
 		case .Live_Sites:
-			svc_seed_instance(fx.dir, fpid, fstart - 1000, fstart - 500, svc_boot_id())
-			services_reset()
-			services_load()
-			s := services_find("u/web")
-			if !testing.expect(t, s != nil && s.m.live, "this boot's instance is kept") do break
-			testing.expect_value(t, len(svc_group_ours(s.inst)), 0)
+			ours, leader := svc_group_ours(s, s.inst)
+			testing.expect(t, len(ours) == 0 && !leader, "nothing of the group is ours")
 			services_signal(s, .SIGTERM)
 			services_signal(s, .SIGKILL)
 			// Stop All with the record live (its machine away, as a claim would leave it)
@@ -524,6 +519,132 @@ service_reused_group_never_signalled :: proc(t: ^testing.T) {
 	}
 }
 
+// Ownership by the run lock (§4.4 "Identity"), with real processes, swept over {leader alive,
+// gone} × {member has the lock open or not} × {member in the recorded group or in a session of its
+// own} × {lock held (flock) or free}: the group cleanup signals a process only when it is the
+// recorded leader (pid and start time equal: the whole group with it) or a member of the group
+// that holds the lock; never an outsider, also one that holds the lock. It ends (Group_Gone) only
+// once the lock is free. "" or the first violation; the refusals and kills counted.
+@(private = "file")
+svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) -> string {
+	s := services_find(fmt.tprintf("u/%s", slug))
+	if s == nil do return "no service"
+	path := strings.clone_to_cstring(service_lock_path(slug), context.temp_allocator)
+	sleep_argv := []cstring{"/bin/sleep", "30", nil}
+	execs :: proc(pid: i32) -> bool {
+		for _ in 0 ..< 400 {
+			if id, ok := lock_proc_ident(pid); ok && strings.has_suffix(id.exe, "/sleep") do return true
+			time.sleep(5 * time.Millisecond)
+		}
+		return false
+	}
+	alive :: proc(pid: i32) -> bool {
+		for _ in 0 ..< 20 { 	// a signal lands a moment later
+			if _, ok := lock_proc_ident(pid); !ok do return false
+			time.sleep(5 * time.Millisecond)
+		}
+		return true
+	}
+	for k in 0 ..< 16 {
+		leader_alive, member_lock, in_group, held := k & 1 != 0, k & 2 != 0, k & 4 != 0, k & 8 != 0
+		what := fmt.tprintf("leader alive %v, member holds the lock %v, in the group %v, lock held %v", leader_alive, member_lock, in_group, held)
+		lk := posix.open(path, {.RDWR, .CREAT}, {.IRUSR, .IWUSR}) // inherited (not close-on-exec)
+		if lk < 0 do return "the lock file"
+		if held && flock(c.int(lk), LOCK_EX | LOCK_NB) != 0 do return "flock"
+		pfd: [2]posix.FD
+		posix.pipe(&pfd)
+		outsider: posix.pid_t = -1
+		if held { 	// a process of another session keeps the lock: never signalled, the lock held
+			outsider = posix.fork()
+			if outsider == 0 {
+				posix.setsid()
+				posix.execv("/bin/sleep", raw_data(sleep_argv))
+				posix._exit(127)
+			}
+		}
+		leader := posix.fork()
+		if leader == 0 {
+			posix.setsid()
+			if in_group {
+				m := posix.fork()
+				if m == 0 {
+					if !member_lock do posix.close(lk)
+					me := i32(posix.getpid())
+					posix.write(pfd[1], ([^]u8)(&me), size_of(me))
+					posix.execv("/bin/sleep", raw_data(sleep_argv))
+					posix._exit(127)
+				}
+			}
+			if leader_alive do posix.execv("/bin/sleep", raw_data(sleep_argv))
+			posix._exit(0)
+		}
+		member: posix.pid_t = -1
+		if !in_group {
+			member = posix.fork()
+			if member == 0 {
+				posix.setsid()
+				if !member_lock do posix.close(lk)
+				posix.execv("/bin/sleep", raw_data(sleep_argv))
+				posix._exit(127)
+			}
+		} else {
+			got: i32
+			posix.read(pfd[0], ([^]u8)(&got), size_of(got))
+			member = posix.pid_t(got)
+		}
+		posix.close(pfd[0])
+		posix.close(pfd[1])
+		posix.close(lk)
+		start: i64 = 12345 // a leader that is gone: any start time (its pid runs nothing)
+		if leader_alive {
+			execs(i32(leader))
+			id, _ := lock_proc_ident(i32(leader))
+			start = id.start
+		} else {
+			st: i32
+			posix.waitpid(leader, &st, {})
+		}
+		execs(i32(member))
+		if outsider > 0 do execs(i32(outsider))
+		s.prev = {pid = i32(leader), pgid = i32(leader), start_time = start}
+		s.m.prev = true
+		done := services_cleanup(s)
+		want_member := in_group && (leader_alive || member_lock)
+		why := ""
+		if leader_alive && alive(i32(leader)) do why = "the recorded leader was not signalled"
+		if alive(i32(member)) == want_member do why = fmt.tprintf("the member: signalled %v, want %v", !want_member, want_member)
+		if outsider > 0 && !alive(i32(outsider)) do why = "an outsider holding the lock was signalled"
+		if done == held do why = fmt.tprintf("cleanup finished %v with the lock held %v", done, held)
+		if want_member do killed^ += 1
+		else do refused^ += 1
+		if outsider > 0 do refused^ += 1
+		for p in ([]posix.pid_t{leader, member, outsider}) do if p > 0 do posix.kill(p, .SIGKILL)
+		for p in ([]posix.pid_t{leader, member, outsider}) do if p > 0 {st: i32; posix.waitpid(p, &st, {})}
+		if why != "" do return fmt.tprintf("%s: %s", what, why)
+	}
+	s.m.prev, s.prev = false, {}
+	return ""
+}
+
+@(test)
+service_ownership_by_run_lock :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	if r := run_command(Service_Save{toml = "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"}, Caller{kind = .UI}); !testing.expect(t, r.ok, r.error) do return
+	refused, killed := 0, 0
+	why := svc_ownership_sweep(t, "web", &refused, &killed)
+	testing.expectf(t, why == "", "%s", why)
+	testing.expectf(t, refused > 0 && killed > 0, "sometimes: %d refused, %d killed", refused, killed)
+	// a deliberate fault: a rule that skips the lock check (every member of the group is ours)
+	when ODIN_TEST {
+		svc_test_member_rule = proc(leader_alive, holds_lock: bool) -> bool {return true}
+		defer svc_test_member_rule = nil
+		r2, k2 := 0, 0
+		testing.expect(t, svc_ownership_sweep(t, "web", &r2, &k2) != "", "a rule without the lock check must fail the sweep")
+	}
+}
+
 // After a holder recovery the claim takes back only what the new holder lists: an instance it
 // cannot claim, also one that is stopping, no longer watches its old terminal id (the new holder's
 // terminal with that id is a tab's), and its holder being gone ends it.
@@ -534,7 +655,7 @@ services_claim_unclaimed_forgets_terminal :: proc(t: ^testing.T) {
 	defer svc_fx_end(fx)
 	fpid, fstart := svc_foreign_start() // a process of ours to stand for its leader (never signalled here: the stop path's grace)
 	defer svc_foreign_end(fpid)
-	svc_seed_instance(fx.dir, fpid, fstart, fstart, svc_boot_id())
+	svc_seed_instance(fx.dir, fpid, fpid, fstart)
 	services_reset()
 	services_load()
 	services.booted = true // the launch's claim ran; this is a later one (holder_recover)
@@ -549,7 +670,7 @@ services_claim_unclaimed_forgets_terminal :: proc(t: ^testing.T) {
 }
 
 // A spawned instance is in services.json at once (a core that dies before its tick ends finds and
-// claims it rather than starting a second one), with this boot and its start as its last sighting.
+// claims it rather than starting a second one).
 @(test)
 service_spawn_recorded_at_once :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)
@@ -564,7 +685,7 @@ service_spawn_recorded_at_once :: proc(t: ^testing.T) {
 	list, _ := o["services"].(json.Array)
 	inst: json.Object
 	if len(list) == 1 do inst, _ = list[0].(json.Object)["instance"].(json.Object)
-	testing.expectf(t, inst != nil && inst["pid"].(json.Integer) == 4242 && inst["terminal"].(json.Integer) == 7 && inst["seen_at"].(json.Integer) == 123456 && string(inst["boot"].(json.String)) == svc_boot_id(), "the instance in services.json: %s", string(text))
+	testing.expectf(t, inst != nil && inst["pid"].(json.Integer) == 4242 && inst["terminal"].(json.Integer) == 7 && inst["start_time"].(json.Integer) == 123456, "the instance in services.json: %s", string(text))
 }
 
 // The spec file edited twice: Review… shows (and Save approves) the newest text, read again at each

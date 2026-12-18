@@ -477,8 +477,8 @@ until someone sends Start. `stopped_by_user` survives core restarts.
   elsewhere. Services do **not** follow `holder_hung_tick`: tabs start fresh after
   `PONG_TIMEOUT`, services stay `away` (§2.3). They leave `away` only when the holder is
   **proven gone**: `holder_alive` says no (its recorded pid runs nothing, or a process that is
-  not the session holder that started then), or the user stopped it (`holder_replace`), or every
-  member of each recorded group is dead. Then the group cleanup runs, and they go to `backoff` (uncounted). If the same holder attaches
+  not the session holder that started then), or the user stopped it (`holder_replace`), or no
+  recorded instance can still run (its leader gone, its run lock free). Then the group cleanup runs, and they go to `backoff` (uncounted). If the same holder attaches
   again, the claim (§4.4) takes them back.
 - **A program that daemonizes itself.** If the main process exits 0 within 3 s while its
   declared port is still held by a process of its group, the service is `failed` with "It
@@ -506,6 +506,9 @@ until someone sends Start. `stopped_by_user` survives core restarts.
   a small subcommand of `deckhand-core-serve`. It:
   1. opens `<data dir>/services/<id>/logs/current.log` with `O_WRONLY|O_APPEND|O_CREAT` and
      mode 0600;
+  1a. **takes the run lock**: `flock(LOCK_EX|LOCK_NB)` on `<data dir>/services/<id>/run.lock`,
+     moved to fd 100 or above without close-on-exec, so the program and its children inherit it
+     (as jobs' pi inherits theirs). Held already: "already running" in the log, exit 1;
   2. **keeps one PTY slave fd open**: `fcntl(0, F_DUPFD, 100)` puts a copy of the slave at fd
      100 or above, without close-on-exec;
   3. `dup2`s the log onto stdout and stderr;
@@ -553,15 +556,22 @@ until someone sends Start. `stopped_by_user` survives core restarts.
 - **One stop path, the core's, never the holder's `SIGNAL`.** The holder refuses `SIGNAL` once it
   has reaped the leader, while the group's other members may still run (§2.3). So the core
   signals the group itself, with `kill(-pgid, sig)`, after an identity check:
-  1. **Identity.** The group is ours if the leader's `{pid, start_time}` matches the record, or,
-     with the leader gone, if a member listed in the group started at or after the instance's
-     `start_time` and at or before the exit's bound: the exit as the holder reported it while
-     the core watched, else the leader's last sighting (`seen_at`, refreshed each second and
-     saved), never "now". A pgid is not reused while any member of its group lives, and whoever
-     takes it later started after that bound. A record of another boot (`boot`) is forgotten
-     unsignalled: start times may restart with the boot. If neither holds, nothing is
-     signalled. One rule (`svc_member_ours`) serves the stop path, the cleanup, Stop All and the
-     away check.
+  1. **Identity, by the inherited run lock.** While the leader is the recorded process (its pid
+     and start time **equal** to the record), the whole group is ours and is signalled with
+     `kill(-pgid)`: no other session's process joins the group, and its id is not reused while
+     the leader lives. Once the leader is gone, a member listed in the group is ours only if it
+     has the run lock open (`lock_pid_has` on the lock file's device and inode), checked again
+     just before each signal. No time is compared anywhere. **The instance may still run** (no
+     new start, no `Group_Gone`) while its leader is alive or its run lock is held, tested with a
+     non-blocking `flock` on a close-on-exec fd of the core's, released at once; `Group_Gone`
+     means the lock is free. A reboot frees every lock, so a record from before one is cleaned
+     up at once and nothing of it is signalled. One rule (`svc_member_ours`, `svc_group_ours`,
+     `svc_may_run`) serves the stop path, the cleanup, Stop All, the away and gone checks and the
+     spawn's precondition (a held lock: the start fails, "an earlier instance still runs").
+     **Accepted cost:** a process that closed the inherited fd and outlived its leader is never
+     signalled. If it holds a declared port, the next start says "Port N is in use by X, pid M".
+     A process that left the group (`setsid`) but kept the fd holds the lock: the service then
+     waits (no new start) until it ends, and is never signalled.
   2. `SIGTERM` to the group; wait up to 10 s for the group to empty (the leader's `EXITED`, then
      the group listing);
   3. `SIGKILL` to the group, after the identity check again.
@@ -569,10 +579,11 @@ until someone sends Start. `stopped_by_user` survives core restarts.
   `mod_exec` already kills a group this way after checking the leader's start time (polish
   `mod_exec.odin:279`).
 - **Group cleanup on every exit and before every start.** When the leader exits (an `EXITED`, or
-  found dead), the core records the observed exit time, lists the group (Darwin:
+  found dead), the core lists the group (Darwin:
   `proc_listpgrppids`; Linux: the `/proc/<pid>/stat` of each process), and kills each member
-  whose start time is at or before that exit. The same runs before each start, for the previous
-  instance's group. So `cmd = "cd x && npm start"` can always be stopped and restarted, and never
+  that is ours (the identity rule above: once the leader is gone, those with the run lock open).
+  The same runs before each start, for the previous instance's group, and the start waits until
+  the lock is free. So `cmd = "cd x && npm start"` can always be stopped and restarted, and never
   meets "port in use" from its own last run.
 - **Stop All, everywhere a holder shuts down.** One function, `services_stop_all()`, runs the
   stop path for every service, in parallel and bounded to 12 s in all. It is called **before**
@@ -584,8 +595,8 @@ until someone sends Start. `stopped_by_user` survives core restarts.
   and its `SIGHUP`) still holds its port. At the next core start, a recorded instance whose
   holder is gone, and whose group still has a member that passes the identity check, is
   **ours**. The core runs the group cleanup, then starts the service again by policy. "Never
-  signal what Deckhand did not start" holds because ownership is proven by pid and start time,
-  not by port.
+  signal what Deckhand did not start" holds because ownership is proven by the leader's pid and
+  start time, or by the run lock the service inherited, not by port.
 - **Port and owner check** (P3: macOS only), beside `page_listener_owned`, which stays as it is
   for **Open web page…**: `listener_owned_by_group(pgid, port)` asks whether any process in the
   group listens on `port`, on `127.0.0.1`, `::1`, `0.0.0.0` or `::`. On Darwin it uses
@@ -653,7 +664,7 @@ All of this assumes **Keep sessions running** is on; with it off, services do no
 | **Run sessions in a background core** off | The only supervisor is the window's process. ⌘Q (which then asks while sessions or services run) ends supervision; services keep running in the holder, unsupervised, until Deckhand opens again. **Quit and Stop All** stops them from that process (`services_stop_all()` before `holder_shutdown()`, polish `src/main.odin:1066`) |
 | Holder crash or replacement | The masters close; each leader gets `SIGHUP` through its kept slave fd and usually ends. Members that outlive it, and servers that ignore `SIGHUP`, are orphans. Once the holder is proven gone (lost, and `holder_alive` says no: its pid runs nothing, or a process that is not the session holder that started then, by start time and executable; the one rule for automatic and manual recovery, the services' facts and the tabs), the core starts a new holder itself (**Recover automatically**: `holder_auto_tick` runs `holder_recover`, as the bar's Restart session holder does, toast "Session holder restarted"; a failed start is retried after 5 s, 30 s, 2 min, then every 10 min, never a loop), runs the group cleanup and restarts each service by policy. Tabs get what Restart session holder gives them |
 | Holder not answering | `away`, also after `PONG_TIMEOUT`: nothing is started twice (§4.3), and the holder is never replaced automatically (its process still runs: only the user's Restart session holder on the bar stops it) |
-| A record from before a restart of the Mac | Forgotten at the load, never signalled: each instance records its boot (Darwin `kern.bootsessionuuid`, Linux `boot_id`). In the same boot an exit no core saw is bounded by the leader's last sighting (`seen_at`, saved), never by "now", so a process that took a group's id later is never the service's (§4.4 "Identity") |
+| A record from before a restart of the Mac | Never signalled: its leader is gone (no process has its pid and start time) and its run lock is free (a reboot releases every lock), so no member is ours and its group cleanup ends at once; then its start policy applies. A process that took the group's id since does not hold the lock (§4.4 "Identity") |
 | **Quit Deckhand and Stop All Sessions…** | **Stop**, with the core's stop path (Q1), in both stop sites. The dialog says "Stops 4 sessions and 2 services". They start again at the next core start per their start policy |
 | Keep sessions running turned off | Nothing stops at once; no new start; the next quit stops them all |
 | Logout, restart of the Mac | Stop: the holder ends with the login session, and each leader gets `SIGHUP` through its kept slave fd. A server that ignores it is ended by the reboot, or, after a logout alone, reclaimed as an orphan at the next core start. At login (P6): `start=login` services start through the login agent if it is on; `start=deckhand` ones when a core next starts |

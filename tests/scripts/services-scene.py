@@ -247,7 +247,8 @@ def check(cond, what):
 
 def basic(sc):
     """A seeded service starts with the core; its program runs under the holder after svc-run's
-    execv, answers, logs; Stop keeps it stopped (stopped_by_user), Start and Restart start it, a
+    execv, holding the run lock it inherited (a second svc-run for it says "already running" and
+    exits), answers, logs; Stop keeps it stopped (stopped_by_user), Start and Restart start it, a
     crash (SIGKILL) restarts it after a backoff; services.json records it in the temp data dir."""
     sid, port = sc.service("web")
     sc.start()
@@ -259,6 +260,14 @@ def basic(sc):
     check(int(ps(pid, "pgid")) == pid, "a session leader: its own group")
     lsof = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "100-199"], capture_output=True, text=True).stdout
     check("/dev/ttys" in lsof, "svc-run kept a PTY slave fd at 100 or above: %s" % lsof)
+    lock = os.path.join(sc.data, "services", "web", "run.lock")
+    check(lock in lsof, "the program inherited the run lock at 100 or above: %s" % lsof)
+    # a second svc-run for the same service (the same log, so the same run lock): refused
+    logp = os.path.join(sc.data, "services", "web", "logs", "current.log")
+    second = subprocess.run([os.path.join(ROOT, "build", "deckhand-core-serve"), "svc-run", "--log", logp, "--spec", "000000000000", "--", "/bin/sleep", "30"],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    check(second.returncode != 0, "a second svc-run for the service exits non-zero (%d)" % second.returncode)
+    check("— already running" in sc.log(sid) and alive(pid) and sc.servers() == [pid], "it says so in the log, and the first runs on alone")
     text = sc.log(sid)
     check(re.search(r"— started pid %d, spec [0-9a-f]{12}…" % pid, text), "the start line: %s" % text)
     check("svc-server leader pid %d" % pid in text, "the program's output in its log")

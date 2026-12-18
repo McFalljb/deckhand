@@ -737,7 +737,10 @@ spec, its logs and its record.
 **Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with
 Deckhand's own lines: "— started pid N, spec 3f2a…" and "— exited code 1 after 4 m". The log turns
 over at 10 MiB, keeping two older ones (`current.log.1`, `.2`). **Logs** shows the end of it and
-follows it (`service_logs`). The program's output is not a terminal: as under launchd, it is a file.
+follows it (`service_logs`). Anyone but you at the Mac (a browser, a script, Atlas) reads it with
+secrets hidden line by line: the `pass_env` values, tokens and passwords, and each line of a private
+key; a line longer than what they asked for shows only its length, and a line still being written
+shows once it ends. The program's output is not a terminal: as under launchd, it is a file.
 
 **Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`,
 `service_logs`) and Start, Stop and Restart them. Saving and deleting a service is yours at the

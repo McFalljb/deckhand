@@ -768,8 +768,14 @@ the same facts before **Save**.
 - Logs: 0600 files, 10 MiB × 3 per service. They never leave the Mac, except to the user's paired
   browser, which already sees terminal output.
 - When any caller but the local UI reads logs (`service_logs`: scripts and Atlas in P3, agents
-  from P4, mods from P5), Deckhand applies `redact_secrets`, cuts out `pass_env` values (as
-  `script_env` does, docs/ATLAS.md), and caps the reply at 256 KiB.
+  from P4, mods from P5), the reply is whole lines, each redacted on its own (`svc_redact_line`):
+  `pass_env` values first (each value, and each line of one of several, as `script_env` does,
+  docs/ATLAS.md), then `redact_secrets`, then one stateless key rule: a `-----BEGIN … PRIVATE
+  KEY-----` line, or a line of only base64 characters at least 40 long, is hidden. A line longer
+  than the window shows as "[a line of N bytes, not shown]", and an unfinished last line waits
+  until it ends. No line's redaction depends on another, so any window is a piece of the whole
+  log redacted line by line. `since`/`next` stay raw byte offsets, and the reply is capped at
+  256 KiB. The local user sees the raw bytes.
 - The command log has one line per start and exit, with the command redacted
   (`mod_exec_one_line`), and never the output.
 

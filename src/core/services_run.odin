@@ -563,9 +563,10 @@ when ODIN_OS == .Darwin {
 }
 
 SERVICE_RUN_LOCK :: "run.lock"
+SERVICE_RUN_LOCK_FD :: 100 // where svc-run keeps it: a process holds the lock as ours only at this fd
 
 // <data>/services/<slug>/run.lock: svc-run takes it (flock) before its start line; the program and
-// its children inherit it (an fd at 100 or above, not close-on-exec).
+// its children inherit it (at fd SERVICE_RUN_LOCK_FD, not close-on-exec).
 service_lock_path :: proc(slug: string) -> string {return fmt.tprintf("%s/%s", service_dir(slug), SERVICE_RUN_LOCK)}
 
 // Whether some process holds the service's run lock: a non-blocking flock on a close-on-exec fd of
@@ -616,12 +617,13 @@ svc_lock_id :: proc(slug: string) -> (dev, ino: u64, held: bool) {
 	return u64(st.st_dev), u64(st.st_ino), true
 }
 
-// pid holds the run lock (dev, ino), checked now.
+// pid holds the run lock (dev, ino) at SERVICE_RUN_LOCK_FD, checked now: what svc-run handed down.
+// A process with the file open anywhere else (tail -f run.lock) is never ours.
 @(private = "file")
 svc_holds_lock :: proc(pid: i32, dev, ino: u64, held: bool) -> bool {
 	if !held || pid <= 1 || pid == i32(posix.getpid()) do return false
 	if _, alive := lock_proc_ident(pid); !alive do return false // a zombie or gone
-	return lock_pid_has(pid, dev, ino)
+	return lock_pid_has_fd(pid, SERVICE_RUN_LOCK_FD, dev, ino)
 }
 
 // What is the instance's own (svc_member_ours), and whether its leader is alive: the members of

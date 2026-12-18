@@ -264,7 +264,7 @@ def basic(sc):
     lsof = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "100-199"], capture_output=True, text=True).stdout
     check("/dev/ttys" in lsof, "svc-run kept a PTY slave fd at 100 or above: %s" % lsof)
     lock = os.path.join(sc.data, "services", "web", "run.lock")
-    check(lock in lsof, "the program inherited the run lock at 100 or above: %s" % lsof)
+    check(any(l.split()[3].startswith("100") and l.endswith(lock) for l in lsof.splitlines() if len(l.split()) > 3), "the program inherited the run lock at fd 100: %s" % lsof)
     # a second svc-run for the same service (the same log, so the same run lock): refused
     logp = os.path.join(sc.data, "services", "web", "logs", "current.log")
     second = subprocess.run([os.path.join(ROOT, "build", "deckhand-core-serve"), "svc-run", "--log", logp, "--spec", "000000000000", "--", "/bin/sleep", "30"],

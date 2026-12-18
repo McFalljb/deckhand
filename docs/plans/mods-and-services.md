@@ -507,10 +507,11 @@ until someone sends Start. `stopped_by_user` survives core restarts.
   1. opens `<data dir>/services/<id>/logs/current.log` with `O_WRONLY|O_APPEND|O_CREAT` and
      mode 0600;
   1a. **takes the run lock**: `flock(LOCK_EX|LOCK_NB)` on `<data dir>/services/<id>/run.lock`,
-     moved to fd 100 or above without close-on-exec, so the program and its children inherit it
-     (as jobs' pi inherits theirs). Held already: "already running" in the log, exit 1;
-  2. **keeps one PTY slave fd open**: `fcntl(0, F_DUPFD, 100)` puts a copy of the slave at fd
-     100 or above, without close-on-exec;
+     moved to fd 100 exactly (`dup2`, `SERVICE_RUN_LOCK_FD`) without close-on-exec, so the
+     program and its children inherit it (as jobs' pi inherits theirs). Held already: "already
+     running" in the log, exit 1;
+  2. **keeps one PTY slave fd open**: `fcntl(0, F_DUPFD, 101)` puts a copy of the slave at fd
+     101 or above, without close-on-exec;
   3. `dup2`s the log onto stdout and stderr;
   4. opens `/dev/null` as stdin;
   5. raises `RLIMIT_NOFILE`;
@@ -562,7 +563,9 @@ until someone sends Start. `stopped_by_user` survives core restarts.
      the leader lives. Any process that holds the run lock is ours too, in the group or out of
      it: only `svc-run`'s descendants can hold it, so a child that left the group (`setsid`,
      `daemon(3)`) but kept the fd is provably the service's. The holders are found by
-     `lock_pid_has` on the lock file's device and inode, over the group's members and, while the
+     `lock_pid_has_fd`: the lock file's device and inode **at fd 100** (`PROC_PIDFDVNODEINFO` on
+     macOS, `/proc/<pid>/fd/100` on Linux; a process that merely opened the file, as `tail -f
+     run.lock` would, has it at another fd and is never one), over the group's members and, while the
      lock is held, over this user's processes (`lock_pids`, the scan `lock_holder_find` uses), and
      signalled by pid, checked again just before each signal. A process that is neither the
      recorded leader nor a lock holder is never signalled. No time is compared anywhere. **The instance may still run** (no

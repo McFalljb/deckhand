@@ -7,11 +7,13 @@ package main
 //   1. opens the log with O_WRONLY|O_APPEND|O_CREAT, mode 0600 (never through a link);
 //   2. takes the service's run lock: flock(LOCK_EX|LOCK_NB) on <service dir>/run.lock (the log's
 //      folder's parent: <data>/services/<slug>/logs/current.log gives <data>/services/<slug>/run.lock),
-//      kept at fd 100 or above, not close-on-exec, so the program and its children inherit it.
+//      kept at fd 100 exactly (core.SERVICE_RUN_LOCK_FD), not close-on-exec, so the program and
+//      its children inherit it; the core counts a process as the service's only when it holds the
+//      lock at that fd (a reader such as tail -f run.lock has it elsewhere).
 //      The core tells its processes by it once the leader is gone (core.svc_group_ours), and a
 //      held lock means the instance may still run. Held already: "already running" in the log,
 //      exit 1;
-//   3. keeps one PTY slave fd open at fd 100 or above (F_DUPFD, not close-on-exec): on macOS a
+//   3. keeps one PTY slave fd open at fd 101 or above (F_DUPFD, not close-on-exec): on macOS a
 //      session leader with no slave fd open gets no SIGHUP when the master closes, so with it the
 //      service ends with its holder, as a shell tab does;
 //   4. puts the log on stdout and stderr;
@@ -67,12 +69,17 @@ svc_run_main :: proc(args: []string) -> int {
 		posix.write(log, raw_data(why), len(why))
 		return 1
 	}
-	// inherited by the program and its children (F_DUPFD leaves FD_CLOEXEC clear); the lock is the
-	// open file's, so it lives while any of them keeps a copy
-	if posix.fcntl(lk, .DUPFD, c_int(100)) >= 0 do posix.close(lk)
-	// the kept slave: fd 0 is the PTY's slave (the holder's spawn); a copy at 100 or above stays
+	// at SERVICE_RUN_LOCK_FD, inherited by the program and its children (FD_CLOEXEC cleared); the
+	// lock is the open file's, so it lives while any of them keeps a copy
+	if posix.dup2(lk, core.SERVICE_RUN_LOCK_FD) != core.SERVICE_RUN_LOCK_FD || posix.fcntl(core.SERVICE_RUN_LOCK_FD, .SETFD, c_int(0)) != 0 {
+		why := fmt.tprintf("— could not keep its run lock at fd %d: %v\n", core.SERVICE_RUN_LOCK_FD, posix.errno())
+		posix.write(log, raw_data(why), len(why))
+		return 127
+	}
+	if lk != core.SERVICE_RUN_LOCK_FD do posix.close(lk)
+	// the kept slave: fd 0 is the PTY's slave (the holder's spawn); a copy above the lock's fd stays
 	// open across the execv (F_DUPFD leaves FD_CLOEXEC clear)
-	posix.fcntl(posix.FD(0), .DUPFD, c_int(100))
+	posix.fcntl(posix.FD(0), .DUPFD, c_int(core.SERVICE_RUN_LOCK_FD + 1))
 	posix.dup2(log, 1)
 	posix.dup2(log, 2)
 	if log > 2 do posix.close(log)

@@ -521,14 +521,16 @@ service_reused_group_never_signalled :: proc(t: ^testing.T) {
 }
 
 // Ownership by the run lock (§4.4 "Identity"), with real processes, swept over {leader alive,
-// gone} × {member has the lock's fd or not} × {member in the recorded group, or out of it (setsid,
-// as daemon(3) leaves it)} × {lock held (flock) or free}, beside a process of another session
-// that never has the lock: the group cleanup signals a process only when it is the recorded
-// leader (pid and start time equal: the whole group with it) or holds the run lock (in the group
-// or out of it); never the other session's process. It ends (Group_Gone) once the lock is free.
-// "" or the first violation; the refusals and kills counted.
+// gone} × {member has no copy of the lock, has it at SERVICE_RUN_LOCK_FD as svc-run hands it down,
+// or has the file open at another fd as tail -f would} × {member in the recorded group, or out of
+// it (setsid, as daemon(3) leaves it)} × {lock held (flock) or free}, beside a process of another
+// session that never has the lock: the group cleanup signals a process only when it is the
+// recorded leader (pid and start time equal: the whole group with it) or holds the run lock at
+// SERVICE_RUN_LOCK_FD (in the group or out of it); never the other session's process, never a
+// reader of the file. It ends (Group_Gone) once the lock is free. "" or the first violation; the
+// refusals and kills counted.
 @(private = "file")
-svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) -> string {
+svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed, readers: ^int) -> string {
 	s := services_find(fmt.tprintf("u/%s", slug))
 	if s == nil do return "no service"
 	path := strings.clone_to_cstring(service_lock_path(slug), context.temp_allocator)
@@ -547,10 +549,19 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) 
 		}
 		return true
 	}
-	for k in 0 ..< 16 {
-		leader_alive, member_lock, in_group, held := k & 1 != 0, k & 2 != 0, k & 4 != 0, k & 8 != 0
-		what := fmt.tprintf("leader alive %v, member has the lock's fd %v, in the group %v, lock held %v", leader_alive, member_lock, in_group, held)
-		lk := posix.open(path, {.RDWR, .CREAT}, {.IRUSR, .IWUSR}) // inherited (not close-on-exec), as svc-run's
+	// the member's copy of the lock: none, svc-run's (at SERVICE_RUN_LOCK_FD) or a reader's (the
+	// file opened again by its path, at a low fd: tail -f run.lock); in a child, before its exec
+	Copy :: enum {None, Lock_Fd, Reader}
+	keep :: proc(lk: posix.FD, copy: Copy, path: cstring) {
+		if copy == .Lock_Fd do posix.dup2(lk, SERVICE_RUN_LOCK_FD) // dup2 leaves it inherited, as svc-run's
+		posix.close(lk)
+		if copy == .Reader do posix.open(path, {.NOFOLLOW})
+	}
+	for k in 0 ..< 24 {
+		leader_alive, in_group, held, copy := k & 1 != 0, k & 2 != 0, k & 4 != 0, Copy(k >> 3)
+		member_lock := copy == .Lock_Fd
+		what := fmt.tprintf("leader alive %v, member's copy %v, in the group %v, lock held %v", leader_alive, copy, in_group, held)
+		lk := posix.open(path, {.RDWR, .CREAT}, {.IRUSR, .IWUSR}) // inherited (not close-on-exec)
 		if lk < 0 do return "the lock file"
 		if held && flock(c.int(lk), LOCK_EX | LOCK_NB) != 0 do return "flock"
 		pfd: [2]posix.FD
@@ -568,13 +579,14 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) 
 			if in_group {
 				m := posix.fork()
 				if m == 0 {
-					if !member_lock do posix.close(lk)
+					keep(lk, copy, path)
 					me := i32(posix.getpid())
 					posix.write(pfd[1], ([^]u8)(&me), size_of(me))
 					posix.execv("/bin/sleep", raw_data(sleep_argv))
 					posix._exit(127)
 				}
 			}
+			keep(lk, .Lock_Fd, path)
 			if leader_alive do posix.execv("/bin/sleep", raw_data(sleep_argv)) // keeps the lock's fd, as svc-run's program
 			posix._exit(0)
 		}
@@ -583,7 +595,7 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) 
 			member = posix.fork()
 			if member == 0 {
 				posix.setsid()
-				if !member_lock do posix.close(lk)
+				keep(lk, copy, path)
 				posix.execv("/bin/sleep", raw_data(sleep_argv))
 				posix._exit(127)
 			}
@@ -618,6 +630,7 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) 
 		if !done do why = "the cleanup did not finish: the lock is still held"
 		if want_member do killed^ += 1
 		else do refused^ += 1
+		if copy == .Reader && lock_kept && !in_group do readers^ += 1 // sometimes: a reader beside a held lock, out of the group
 		refused^ += 1 // the other session's process
 		for p in ([]posix.pid_t{leader, member, other}) do if p > 0 do posix.kill(p, .SIGKILL)
 		for p in ([]posix.pid_t{leader, member, other}) do if p > 0 {st: i32; posix.waitpid(p, &st, {})}
@@ -633,16 +646,16 @@ service_ownership_by_run_lock :: proc(t: ^testing.T) {
 	fx := svc_fx(t)
 	defer svc_fx_end(fx)
 	if r := run_command(Service_Save{toml = "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"}, Caller{kind = .UI}); !testing.expect(t, r.ok, r.error) do return
-	refused, killed := 0, 0
-	why := svc_ownership_sweep(t, "web", &refused, &killed)
+	refused, killed, readers := 0, 0, 0
+	why := svc_ownership_sweep(t, "web", &refused, &killed, &readers)
 	testing.expectf(t, why == "", "%s", why)
-	testing.expectf(t, refused > 0 && killed > 0, "sometimes: %d refused, %d killed", refused, killed)
+	testing.expectf(t, refused > 0 && killed > 0 && readers > 0, "sometimes: %d refused, %d killed, %d readers of a held lock", refused, killed, readers)
 	// a deliberate fault: a rule that skips the lock check (every member of the group is ours)
 	when ODIN_TEST {
 		svc_test_member_rule = proc(leader_alive, holds_lock: bool) -> bool {return true}
 		defer svc_test_member_rule = nil
-		r2, k2 := 0, 0
-		testing.expect(t, svc_ownership_sweep(t, "web", &r2, &k2) != "", "a rule without the lock check must fail the sweep")
+		r2, k2, d2 := 0, 0, 0
+		testing.expect(t, svc_ownership_sweep(t, "web", &r2, &k2, &d2) != "", "a rule without the lock check must fail the sweep")
 	}
 }
 
@@ -661,7 +674,8 @@ service_stop_reaches_lock_holders :: proc(t: ^testing.T) {
 		c := posix.fork()
 		if c == 0 {
 			posix.setsid()
-			if !keep do posix.close(lk)
+			if keep do posix.dup2(lk, SERVICE_RUN_LOCK_FD) // as svc-run hands it down
+			posix.close(lk)
 			argv := []cstring{"/bin/sleep", "30", nil}
 			posix.execv("/bin/sleep", raw_data(argv))
 			posix._exit(127)

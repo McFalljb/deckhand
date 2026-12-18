@@ -203,6 +203,14 @@ when ODIN_OS == .Darwin {
 		return false
 	}
 
+	// pid has the file (dev, ino) open at fd exactly (services: svc-run keeps the run lock at
+	// SERVICE_RUN_LOCK_FD, svc_holds_lock; a reader such as tail -f has it elsewhere)
+	lock_pid_has_fd :: proc(pid, fd: i32, dev, ino: u64) -> bool {
+		info: [VNODE_FDINFO_SIZE]u8
+		if proc_pidfdinfo(pid, fd, PROC_PIDFDVNODEINFO, &info[0], size_of(info)) != size_of(info) do return false
+		return u64((^u32)(&info[24])^) == dev && (^u64)(&info[32])^ == ino
+	}
+
 	// pid's parent, start time (µs since the epoch), executable and threads; not ok for a zombie
 	lock_proc_ident :: proc(pid: i32) -> (h: Lock_Holder, ok: bool) {
 		if pid <= 0 do return
@@ -250,6 +258,14 @@ when ODIN_OS == .Darwin {
 			if u64(st.st_dev) == dev && u64(st.st_ino) == ino do return true
 		}
 		return false
+	}
+
+	// pid has the file (dev, ino) open at fd exactly (services: svc-run keeps the run lock at
+	// SERVICE_RUN_LOCK_FD, svc_holds_lock; a reader such as tail -f has it elsewhere)
+	lock_pid_has_fd :: proc(pid, fd: i32, dev, ino: u64) -> bool {
+		st: posix.stat_t
+		if posix.stat(strings.clone_to_cstring(fmt.tprintf("/proc/%d/fd/%d", pid, fd), context.temp_allocator), &st) != .OK do return false
+		return u64(st.st_dev) == dev && u64(st.st_ino) == ino
 	}
 
 	// pid's parent, start time (clock ticks after boot: /proc/<pid>/stat's 22nd field),

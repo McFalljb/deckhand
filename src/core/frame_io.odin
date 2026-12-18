@@ -130,6 +130,12 @@ frame_io_stall_set :: proc(prefix: string, wait: time.Duration) {
 	}
 }
 
+// How many calls have waited (or are waiting) since the last frame_io_stall_set.
+frame_io_stall_hits :: proc() -> (hits: int) {
+	when TEST_HOOKS do hits = sync.atomic_load(&frame_io_stall.hits)
+	return
+}
+
 // The waits end now and no prefix is slow. Returns how many calls waited since the set.
 frame_io_stall_release :: proc() -> (hits: int) {
 	when TEST_HOOKS {

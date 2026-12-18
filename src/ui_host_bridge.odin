@@ -524,6 +524,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	local: core.Ui_Control_Plane
 	files_only := false
 	if b == ui_bridge_live && cp == nil && client.attached && s == state {
+		core.frame_io_scope("the window's frame") // never the disk (#635; frame_io.odin: report only for now)
 		filter_changed := false
 		if s.layout.left_tab == .Files && (s.files.filter != "" || core.files_ui.filter.query != "") {
 			root := core.uv_files_root(s)
@@ -541,6 +542,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		b.synced_cp, b.synced_ledger = core.ui_control_plane_rev, core.ledger_generation()
 		b.synced_editor, b.synced_syntax, b.synced_files_gen, b.files_at = ed, sx, core.files_cache_gen, time.tick_now()
 		if files_only {
+			core.frame_io_part("worktrees, changes")
 			root := core.uv_files_root(s)
 			if root != "" do local.worktrees = core.wt_repo_for(root)
 			if t := core.active_tab(); t != nil do if changes, ok := t.kind.(core.Changes_Tab); ok {

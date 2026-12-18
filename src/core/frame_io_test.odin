@@ -50,13 +50,13 @@ when TEST_HOOKS {
 		at(fmt.tprintf("%sx", dir)) // a sibling with the same leading bytes
 		at("/elsewhere")
 		testing.expect_value(t, frame_io_stall_release(), 2)
-		start = time.tick_now()
 		at(dir)
-		testing.expect(t, time.tick_since(start) < wait, "released: no wait")
+		testing.expect_value(t, frame_io_stall_hits(), 2) // released: no wait
 
 		frame_io_stall_set(dir, time.Minute)
 		releaser := thread.create_and_start(proc() {
-			time.sleep(50 * time.Millisecond)
+			// only once the call waits: a release before it would end nothing
+			for start := time.tick_now(); frame_io_stall_hits() == 0 && time.tick_since(start) < 30 * time.Second; do time.sleep(time.Millisecond)
 			frame_io_stall_release()
 		})
 		defer thread.destroy(releaser)
@@ -98,6 +98,10 @@ when TEST_HOOKS {
 		ui_window_view()
 		f := frame_io_take()
 		testing.expect(t, f.calls > 0, "today the frame reads the stores")
+		// counted on the window's own path too, not only in the gather's scope (ui_supervisor_cp)
+		window_side := 0
+		for x in f.sites[:f.n] do if x.part == "worktrees, changes" do window_side += x.calls
+		testing.expect(t, window_side > 0, "the window's frame has a scope of its own")
 		if report do show("first view (project a)", f)
 
 		wait :: 10 * time.Millisecond

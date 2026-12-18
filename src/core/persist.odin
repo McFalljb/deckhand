@@ -708,7 +708,6 @@ workspace_json :: proc() -> string {
 	if st.theme != .Graphite do ks(&w, "theme", enum_wire_name(st.theme))
 	if st.reduce_motion do kb(&w, "reduce_motion", true)
 	if st.dim_panes_off do kb(&w, "dim_panes", false)
-	if st.prompt_rail_off do kb(&w, "prompt_rail", false)
 	if st.term_text_pt != 0 do ki(&w, "terminal_text_size", st.term_text_pt)
 	if st.appearance != .System do ks(&w, "appearance", enum_wire_name(st.appearance))
 	if st.text_size != .Default do ks(&w, "text_size", enum_wire_name(st.text_size))
@@ -915,7 +914,6 @@ workspace_restore :: proc(text: string) -> string {
 		if th, tok := enum_of(st, "theme", enum_wire_name([Theme_Id]string)^); tok do run(Set_Theme{name = th})
 		if rm, rok := st["reduce_motion"].(json.Boolean); rok do run(Set_Reduce_Motion{on = bool(rm)})
 		if dp, dok := st["dim_panes"].(json.Boolean); dok do run(Set_Dim_Panes{on = bool(dp)})
-		if pr, prok := st["prompt_rail"].(json.Boolean); prok do run(Set_Prompt_Rail{on = bool(pr)})
 		if pt, pok := num_of(st, "terminal_text_size"); pok do run(Set_Terminal_Text_Size{pt = int(pt)})
 		if ap, aok := enum_of(st, "appearance", enum_wire_name([Appearance]string)^); aok {
 			run(Set_Appearance{mode = ap})

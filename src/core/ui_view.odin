@@ -2114,7 +2114,6 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 	case "term_text":               uv_u(b, `,"value":`, u64(max(st.term_text_pt, 0)))
 	case "reduce_motion":           B(b, st.reduce_motion)
 	case "dim_panes":               B(b, !st.dim_panes_off)
-	case "prompt_rail":             B(b, !st.prompt_rail_off)
 	case "update_checks":           B(b, !s.live.update.checks_off)
 	case "keep_sessions":           B(b, st.keep_sessions)
 	case "separate_core":           B(b, st.separate_core)

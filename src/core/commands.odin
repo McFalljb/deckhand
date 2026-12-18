@@ -390,10 +390,6 @@ Set_Reduce_Motion :: struct {
 Set_Dim_Panes :: struct {
 	on: bool,
 }
-// Agent tabs: a column of dots at the terminal's right edge, one per prompt (default on).
-Set_Prompt_Rail :: struct {
-	on: bool,
-}
 // The terminal and editor text size in points (0 = the look's own).
 Set_Terminal_Text_Size :: struct {
 	pt: int `cmd:"max=1000"`,
@@ -650,7 +646,6 @@ Command :: union {
 	Set_Theme,
 	Set_Reduce_Motion,
 	Set_Dim_Panes,
-	Set_Prompt_Rail,
 	Set_Terminal_Text_Size,
 	Set_Appearance,
 	Set_Text_Size,
@@ -2406,10 +2401,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if state.settings.dim_panes_off == !c.on do return {ok = true}, false
 		state.settings.dim_panes_off = !c.on
 		return {ok = true}, true
-	case Set_Prompt_Rail:
-		if state.settings.prompt_rail_off == !c.on do return {ok = true}, false
-		state.settings.prompt_rail_off = !c.on
-		return {ok = true}, true
 	case Set_Text_Size:
 		// the frame applies it (main.odin: fonts_apply when it changed)
 		if state.settings.text_size == c.size do return {ok = true}, false
@@ -2535,15 +2526,13 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// prompt_title), never on bridge reconnect (.Unknown -> .Working) or error retry alone;
 		// turn.finished when a working turn ends or pauses for input.
 		if (was == .Idle && c.agent == .Working) || (c.agent == .Working && c.prompt_title != "") {
-			now := time.now()
 			emit_event(Prompt_Submitted_Event{
 				session_id = ps.id,
 				tab_id     = tab.id,
 				harness    = "pi",
 				title      = prompt_preview(c.prompt_title),
-				ts         = now,
+				ts         = time.now(),
 			})
-			prompt_marks_submitted(tab.id, c.prompt_title, now) // its prompt rail mark (prompt_marks.odin)
 		} else if was == .Working && c.agent == .Idle {
 			emit_event(Turn_Finished_Event{
 				session_id = ps.id,
@@ -4019,11 +4008,9 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 // Runtime upkeep, not state changes: read every terminal (background tabs
 // and sessions included), report exits as commands, shut down on exit.
 pump_all :: proc() {
-	prompt_history_tick() // at most one prompt history backfill a tick, over every terminal (prompt_marks.odin)
 	for id, t in terms {
 		term_pump(t)
 		status_pump(id, t) // OSC 7501: the tab's new status, live records gone at exit (agent_status.odin)
-		prompt_pump(id, t) // prompt marks: anchored, re-anchored after a clear, sent (prompt_marks.odin)
 		if !t.running {
 			if id == harness_run.term_id do harness_run_exited(t.exit) // the checklist's install (harness_install.odin)
 			else if _, tab, _ := find_tab(id); tab != nil && tab.status == .Running do run_command(Tab_Exited{tab_id = id, exit = t.exit})

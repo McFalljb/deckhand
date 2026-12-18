@@ -42,7 +42,6 @@ turns :: proc(what: string, on_now: bool) -> string {return fmt.tprintf("%s %s",
 // Their typed commands set the opposite of what the controls show.
 reduce_motion_on         :: proc() -> bool {return state.settings.reduce_motion}
 dim_panes_on             :: proc() -> bool {return !state.settings.dim_panes_off}
-prompt_rail_on           :: proc() -> bool {return !state.settings.prompt_rail_off}
 separate_core_on         :: proc() -> bool {return state.settings.separate_core}
 keep_sessions_on         :: proc() -> bool {return state.settings.keep_sessions}
 remote_machines_on       :: proc() -> bool {return state.settings.remote_machines}
@@ -571,9 +570,6 @@ ACTIONS := [?]Action {
 	}},
 	{id = "dim_panes", checked = dim_panes_on, toggle_name = "Dim inactive panes", make = proc() -> (core.Command, bool) {
 		return core.Set_Dim_Panes{on = !dim_panes_on()}, true
-	}},
-	{id = "prompt_rail", checked = prompt_rail_on, toggle_name = "Prompt rail", make = proc() -> (core.Command, bool) {
-		return core.Set_Prompt_Rail{on = !prompt_rail_on()}, true
 	}},
 	{id = "rescan", make = proc() -> (core.Command, bool) {return core.Rescan{}, true}, done = proc() -> string {return "Rescanning sessions…"}},
 	// the USAGE section's accounts read now (core usage.odin): only while it has accounts (Codex installed)

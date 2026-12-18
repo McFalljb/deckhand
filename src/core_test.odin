@@ -139,7 +139,7 @@ state_json_public_snapshot :: proc(t: ^testing.T) {
 		{"open_sessions", `[{"id":5,"agent":"pi","pi_session_id":"u1","session_dir":"","session_file":"",` +
 			`"project_id":2,"cwd":"/a","active_tab":7,"focused_pane":0,"panes":[{"id":0,"slot":0,"active_tab":7,"tabs":[6,7]}],` +
 			`"comments":[],"agent_status":"working","tabs":[` +
-			`{"id":6,"kind":"pi","title":"pi","status":"running","pane":0,"on_screen":false,"prompt_marks":0,` +
+			`{"id":6,"kind":"pi","title":"pi","status":"running","pane":0,"on_screen":false,` +
 			`"agent_status":{"dot":"working","source":"bridge","unseen":false},` +
 			`"agent":"working","waiting":false,"question":false,"blockers":[],` +
 			`"reload":{"stale":false,"queued":"","step":"","version":"","note":""},` +

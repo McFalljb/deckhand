@@ -1280,15 +1280,13 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			rt.enter_due = {} // a submission since a paste: its Enter is not due any more
 			claude_rt[tab.id] = rt
 			claude_work_submitted(tab) // finished subagents leave its panel
-			now := time.now()
 			emit_event(Prompt_Submitted_Event{
 				session_id = ts.id,
 				tab_id     = tab.id,
 				harness    = harness_word(ct.harness),
 				title      = prompt_preview(c.title),
-				ts         = now,
+				ts         = time.now(),
 			})
-			prompt_marks_submitted(tab.id, c.title, now) // its prompt rail mark (prompt_marks.odin)
 			recall_data := agent_memory_enabled() && state.settings.prompt_recall_enabled ? `{"recall_available":true}` : ""
 			if r, _ := claude_record(ct.session_id); r != nil {
 				r.used = time.now()._nsec / 1e9 // its row's "last active"

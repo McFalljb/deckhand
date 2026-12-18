@@ -685,7 +685,6 @@ term_search_step :: proc(t: ^Term_View, dir: int) {
 // Ghostty's native OSC 133 prompt markers (GHOSTTY_SCROLL_VIEWPORT_DELTA_PROMPT).
 term_jump_prompt :: proc(t: ^Term_View, delta: int) -> bool {
 	if t == nil || t.gt == nil || delta == 0 do return false
-	if prompt_rail_jump(t, delta) do return true // an agent tab: its prompt marks (prompt_rail.odin)
 	before_sb, after_sb: gh.Scrollbar
 	gh.terminal_get(t.gt, .Scrollbar, &before_sb)
 	sv := gh.Scroll_Viewport{tag = .Delta_Prompt}

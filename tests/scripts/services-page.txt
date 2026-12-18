@@ -15,7 +15,7 @@ assert_node service_editor/dialog_body/help Saving at your Mac approves exactly 
 # ---- its text: the stand-in server in the temp HOME (the default folder), started when you say
 clicknode dialog_body/toml
 key a cmd
-paste name = "Stand-in"\ndescription = "The scene's stand-in server"\nargv = ["/usr/bin/python3", "services-page-server.py", "--port", "0", "--tag", "services-page"]\nstart = "manual"\n
+paste name = "Stand-in"\ndescription = "The scene's stand-in server"\nargv = ["/usr/bin/python3", "services-page-server.py", "--port", "0", "--tag", "@W@"]\nstart = "manual"\n
 shot services-page/editor-dark
 clicknode footer/save
 eventually

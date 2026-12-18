@@ -10,9 +10,9 @@ package core
 //     is taken back only when its {holder instance, terminal, pid, start time} all match.
 //   - Ownership by the run lock: svc-run takes <data>/services/<slug>/run.lock (flock) and the
 //     program and its children inherit it. A process is the instance's own while its leader is
-//     the recorded one (pid and start time equal), or, the leader gone, while it is in the group
-//     and has the lock open (svc_group_ours). The instance may still run while its leader does or
-//     the lock is held (svc_may_run). No time comparisons.
+//     the recorded one (pid and start time equal: the whole group), or while it holds the lock,
+//     in the group or out of it (svc_group_ours). The instance may still run while its leader
+//     does or the lock is held (svc_may_run). No time comparisons.
 //   - One stop path, the core's own: SIGTERM to the group, SIGKILL after 10 s, each after the
 //     identity check (svc_group_ours), never the holder's SIGNAL.
 //   - The group cleanup on every exit and before every start: the last group's own members are
@@ -591,10 +591,11 @@ svc_leader_alive :: proc(i: Service_Instance) -> bool {
 	return ok && id.start == i.start_time
 }
 
-// Whether a member of the recorded group is the instance's own (§4.4 "Identity"): every member
+// Whether a process is the instance's own (§4.4 "Identity"): every member of the recorded group
 // while the leader is the recorded process (no other session's process joins its group, and its
-// id is not reused while it lives); once not, only a member that has the run lock open (inherited
-// from svc-run). A member that closed it and outlived the leader is never ours (never signalled).
+// id is not reused while it lives); and any process that holds the run lock (only svc-run's
+// descendants can: they inherit it), in the group or out of it (setsid, daemon(3)). A process
+// that closed the lock's fd and outlived the leader is never ours (never signalled).
 svc_member_ours :: proc(leader_alive, holds_lock: bool) -> bool {
 	when ODIN_TEST do if svc_test_member_rule != nil do return svc_test_member_rule(leader_alive, holds_lock)
 	return leader_alive || holds_lock
@@ -604,43 +605,62 @@ when ODIN_TEST {
 	svc_test_member_rule: proc(leader_alive, holds_lock: bool) -> bool // a deliberate fault (services tests)
 }
 
-// The members of i's group that are its own (svc_member_ours), and whether its leader is alive.
-// Temp. lock_pid_has is read only once the leader is gone.
+// The run lock's file (device, inode) while some process holds the lock; held false when it is
+// free (then nobody holds it, whoever has the file open).
+@(private = "file")
+svc_lock_id :: proc(slug: string) -> (dev, ino: u64, held: bool) {
+	if !svc_lock_held(slug) do return
+	st: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(service_lock_path(slug), context.temp_allocator), &st) != .OK do return
+	return u64(st.st_dev), u64(st.st_ino), true
+}
+
+// pid holds the run lock (dev, ino), checked now.
+@(private = "file")
+svc_holds_lock :: proc(pid: i32, dev, ino: u64, held: bool) -> bool {
+	if !held || pid <= 1 || pid == i32(posix.getpid()) do return false
+	if _, alive := lock_proc_ident(pid); !alive do return false // a zombie or gone
+	return lock_pid_has(pid, dev, ino)
+}
+
+// What is the instance's own (svc_member_ours), and whether its leader is alive: the members of
+// i's group by the rule, then (while the lock is held) every other process of this user that holds
+// the run lock (lock_pids, as lock_holder_find scans). Temp.
 svc_group_ours :: proc(s: ^Service, i: Service_Instance) -> (ours: []i32, leader_alive: bool) {
 	if i.pgid <= 1 || i.start_time == 0 do return nil, false
-	pids := svc_group_pids(i.pgid)
 	leader_alive = svc_leader_alive(i)
-	dev, ino: u64
-	has_lock := false
-	if !leader_alive {
-		st: posix.stat_t
-		if posix.stat(strings.clone_to_cstring(service_lock_path(s.slug), context.temp_allocator), &st) == .OK {
-			dev, ino, has_lock = u64(st.st_dev), u64(st.st_ino), true
-		}
-	}
+	dev, ino, held := svc_lock_id(s.slug)
 	out := make([dynamic]i32, context.temp_allocator)
-	for pid in pids {
+	for pid in svc_group_pids(i.pgid) {
 		if _, alive := lock_proc_ident(pid); !alive do continue // a zombie or gone
-		holds := !leader_alive && has_lock && lock_pid_has(pid, dev, ino)
+		holds := !leader_alive && svc_holds_lock(pid, dev, ino, held)
 		if svc_member_ours(leader_alive, holds) do append(&out, pid)
+	}
+	if held do for pid in lock_pids() {
+		if slice.contains(out[:], pid) || posix.getpgid(posix.pid_t(pid)) == posix.pid_t(i.pgid) do continue
+		if svc_holds_lock(pid, dev, ino, held) do append(&out, pid) // out of the group, and ours
 	}
 	return out[:], leader_alive
 }
 
-// Signals what of i's group is its own: the whole group (kill(-pgid)) while its leader is the
-// recorded process; else each member that holds the run lock, checked again just before its
-// signal. How many were signalled.
+// Signals what is the instance's own: the whole group (kill(-pgid)) while its leader is the
+// recorded process, and each other process of ours by its pid, checked again just before its
+// signal (a member of the group by the rule, one out of it only while it holds the run lock).
+// How many were signalled.
 svc_signal_ours :: proc(s: ^Service, i: Service_Instance, sig: posix.Signal) -> int {
 	ours, leader := svc_group_ours(s, i)
 	if len(ours) == 0 do return 0 // nothing of ours left: never a reused group
+	n := 0
 	if leader {
 		posix.kill(-posix.pid_t(i.pgid), sig)
-		return len(ours)
+		n += 1
 	}
-	n := 0
+	dev, ino, held := svc_lock_id(s.slug)
 	for pid in ours {
-		again, _ := svc_group_ours(s, i)
-		if !slice.contains(again, pid) do continue
+		in_group := posix.getpgid(posix.pid_t(pid)) == posix.pid_t(i.pgid)
+		if leader && in_group do continue // signalled with its group
+		holds := svc_holds_lock(pid, dev, ino, held)
+		if in_group ? !svc_member_ours(false, holds) : !holds do continue
 		posix.kill(posix.pid_t(pid), sig)
 		n += 1
 	}
@@ -1092,7 +1112,7 @@ services_stop_all :: proc() {
 		killed := false
 		for {
 			left := 0
-			for s in services.list do if len(group(s)) > 0 do left += 1
+			for s in services.list do if (s.m.live || s.m.prev) && svc_may_run(s, s.m.live ? s.inst : s.prev) do left += 1
 			if left == 0 do break
 			if !killed && time.tick_since(start) >= time.Duration(SVC_STOP_GRACE_MS) * time.Millisecond {
 				killed = true

@@ -727,12 +727,14 @@ group and SIGKILL 10 seconds later, and keeps it stopped: no restart rule or cor
 back until someone presses **Start** (`service_start`). A Stop wins over a restart under way.
 **Restart** (`service_restart`) stops it and starts it again at once (not counted as a failure).
 When a service's program exits, whatever it left in its process group is killed before the next
-start. Deckhand knows its processes by the program itself (its process id and start time) and,
-once that has exited, by a lock file the service's processes inherit (`run.lock` in its folder):
-it never signals anything else, and a service never starts while a process holding that lock
-runs. A process that closed every file it inherited and outlives the program is not found: if
-it keeps a declared port, the next start says "Port 8787 is in use by <name>, pid N". **Delete…** (`service_delete`, at your Mac; the page asks first) stops it and removes its
-spec, its logs and its record.
+start. Deckhand knows its processes by the program itself (its process id and start time: its whole
+process group with it) and by a lock file every process it started inherits (`run.lock` in its
+folder), so a copy that put itself in the background but kept that file is stopped too. It
+never signals anything else, and a service never starts while a process holding that lock runs.
+A process that closed every file it inherited and outlives the program is not found: if it keeps
+a declared port, the next start says so ("Port 8787 is in use by node, pid 4120"). **Delete…**
+(`service_delete`, at your Mac; the page asks first) stops it and removes its spec, its logs and
+its record.
 
 **Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with
 Deckhand's own lines: "— started pid N, spec 3f2a…" and "— exited code 1 after 4 m". The log turns

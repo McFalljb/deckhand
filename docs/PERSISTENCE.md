@@ -334,9 +334,10 @@ not know; `tests/persist/tokens-released.json` pins its format):
   otherwise it is away (its holder may still run) or its group is cleaned up. An entry whose
   `toml` and `argv0` no longer hash to `hash` is dropped.
 - **`<data dir>/services/<slug>/run.lock`** (0600, empty): the run lock. `svc-run` takes it
-  (`flock`) before the program starts, and the program and its children inherit it: while the
-  leader (the recorded pid and start time) is gone, a member of its group is the service's only
-  if it has this file open, and the service may still run (no new start) while the lock is held.
+  (`flock`) before the program starts, and the program and its children inherit it: besides the
+  leader (the recorded pid and start time) and its group, any process that holds the lock is the
+  service's (in its group or out of it), and the service may still run (no new start) while the
+  lock is held.
   A reboot frees it.
 - **`<data dir>/services/<slug>/service.toml`** (0600 folder): the spec as saved. Edited outside
   Deckhand, it no longer matches the approved hash: changed: review.

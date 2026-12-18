@@ -559,19 +559,23 @@ until someone sends Start. `stopped_by_user` survives core restarts.
   1. **Identity, by the inherited run lock.** While the leader is the recorded process (its pid
      and start time **equal** to the record), the whole group is ours and is signalled with
      `kill(-pgid)`: no other session's process joins the group, and its id is not reused while
-     the leader lives. Once the leader is gone, a member listed in the group is ours only if it
-     has the run lock open (`lock_pid_has` on the lock file's device and inode), checked again
-     just before each signal. No time is compared anywhere. **The instance may still run** (no
+     the leader lives. Any process that holds the run lock is ours too, in the group or out of
+     it: only `svc-run`'s descendants can hold it, so a child that left the group (`setsid`,
+     `daemon(3)`) but kept the fd is provably the service's. The holders are found by
+     `lock_pid_has` on the lock file's device and inode, over the group's members and, while the
+     lock is held, over this user's processes (`lock_pids`, the scan `lock_holder_find` uses), and
+     signalled by pid, checked again just before each signal. A process that is neither the
+     recorded leader nor a lock holder is never signalled. No time is compared anywhere. **The instance may still run** (no
      new start, no `Group_Gone`) while its leader is alive or its run lock is held, tested with a
      non-blocking `flock` on a close-on-exec fd of the core's, released at once; `Group_Gone`
      means the lock is free. A reboot frees every lock, so a record from before one is cleaned
      up at once and nothing of it is signalled. One rule (`svc_member_ours`, `svc_group_ours`,
      `svc_may_run`) serves the stop path, the cleanup, Stop All, the away and gone checks and the
      spawn's precondition (a held lock: the start fails, "an earlier instance still runs").
-     **Accepted cost:** a process that closed the inherited fd and outlived its leader is never
-     signalled. If it holds a declared port, the next start says "Port N is in use by X, pid M".
-     A process that left the group (`setsid`) but kept the fd holds the lock: the service then
-     waits (no new start) until it ends, and is never signalled.
+     So a Stop or Delete never stays in `stopping` because of a daemonized child that kept the
+     fd: it is stopped too, and `Group_Gone` comes once the lock is free. **Accepted cost:** a
+     process that closed the inherited fd and outlived its leader is never signalled. If it
+     holds a declared port, the next start says "Port N is in use by X, pid M".
   2. `SIGTERM` to the group; wait up to 10 s for the group to empty (the leader's `EXITED`, then
      the group listing);
   3. `SIGKILL` to the group, after the identity check again.
@@ -581,7 +585,8 @@ until someone sends Start. `stopped_by_user` survives core restarts.
 - **Group cleanup on every exit and before every start.** When the leader exits (an `EXITED`, or
   found dead), the core lists the group (Darwin:
   `proc_listpgrppids`; Linux: the `/proc/<pid>/stat` of each process), and kills each member
-  that is ours (the identity rule above: once the leader is gone, those with the run lock open).
+  that is ours (the identity rule above: once the leader is gone, those that hold the run lock,
+  in the group or out of it).
   The same runs before each start, for the previous instance's group, and the start waits until
   the lock is free. So `cmd = "cd x && npm start"` can always be stopped and restarted, and never
   meets "port in use" from its own last run.

@@ -180,7 +180,7 @@ when ODIN_OS == .Darwin {
 		proc_listpids :: proc(type: u32, typeinfo: u32, buffer: rawptr, buffersize: c.int) -> c.int ---
 	}
 
-	@(private = "file")
+	// this user's processes (at most LOCK_HOLDERS_SCAN_MAX; services: run lock holders, svc_group_ours)
 	lock_pids :: proc() -> []i32 {
 		buf := make([]i32, LOCK_HOLDERS_SCAN_MAX, context.temp_allocator)
 		n := proc_listpids(PROC_UID_ONLY, u32(posix.getuid()), raw_data(buf), c.int(len(buf) * size_of(i32)))
@@ -219,7 +219,7 @@ when ODIN_OS == .Darwin {
 		return h, true
 	}
 } else {
-	@(private = "file")
+	// this user's processes (at most LOCK_HOLDERS_SCAN_MAX; services: run lock holders, svc_group_ours)
 	lock_pids :: proc() -> []i32 {
 		out := make([dynamic]i32, context.temp_allocator)
 		d := posix.opendir("/proc")

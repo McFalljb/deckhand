@@ -11,6 +11,7 @@ import "core:c"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -520,11 +521,12 @@ service_reused_group_never_signalled :: proc(t: ^testing.T) {
 }
 
 // Ownership by the run lock (§4.4 "Identity"), with real processes, swept over {leader alive,
-// gone} × {member has the lock open or not} × {member in the recorded group or in a session of its
-// own} × {lock held (flock) or free}: the group cleanup signals a process only when it is the
-// recorded leader (pid and start time equal: the whole group with it) or a member of the group
-// that holds the lock; never an outsider, also one that holds the lock. It ends (Group_Gone) only
-// once the lock is free. "" or the first violation; the refusals and kills counted.
+// gone} × {member has the lock's fd or not} × {member in the recorded group, or out of it (setsid,
+// as daemon(3) leaves it)} × {lock held (flock) or free}, beside a process of another session
+// that never has the lock: the group cleanup signals a process only when it is the recorded
+// leader (pid and start time equal: the whole group with it) or holds the run lock (in the group
+// or out of it); never the other session's process. It ends (Group_Gone) once the lock is free.
+// "" or the first violation; the refusals and kills counted.
 @(private = "file")
 svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) -> string {
 	s := services_find(fmt.tprintf("u/%s", slug))
@@ -547,20 +549,18 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) 
 	}
 	for k in 0 ..< 16 {
 		leader_alive, member_lock, in_group, held := k & 1 != 0, k & 2 != 0, k & 4 != 0, k & 8 != 0
-		what := fmt.tprintf("leader alive %v, member holds the lock %v, in the group %v, lock held %v", leader_alive, member_lock, in_group, held)
-		lk := posix.open(path, {.RDWR, .CREAT}, {.IRUSR, .IWUSR}) // inherited (not close-on-exec)
+		what := fmt.tprintf("leader alive %v, member has the lock's fd %v, in the group %v, lock held %v", leader_alive, member_lock, in_group, held)
+		lk := posix.open(path, {.RDWR, .CREAT}, {.IRUSR, .IWUSR}) // inherited (not close-on-exec), as svc-run's
 		if lk < 0 do return "the lock file"
 		if held && flock(c.int(lk), LOCK_EX | LOCK_NB) != 0 do return "flock"
 		pfd: [2]posix.FD
 		posix.pipe(&pfd)
-		outsider: posix.pid_t = -1
-		if held { 	// a process of another session keeps the lock: never signalled, the lock held
-			outsider = posix.fork()
-			if outsider == 0 {
-				posix.setsid()
-				posix.execv("/bin/sleep", raw_data(sleep_argv))
-				posix._exit(127)
-			}
+		other := posix.fork() // another session's process, without the lock: never ours
+		if other == 0 {
+			posix.setsid()
+			posix.close(lk)
+			posix.execv("/bin/sleep", raw_data(sleep_argv))
+			posix._exit(127)
 		}
 		leader := posix.fork()
 		if leader == 0 {
@@ -575,7 +575,7 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) 
 					posix._exit(127)
 				}
 			}
-			if leader_alive do posix.execv("/bin/sleep", raw_data(sleep_argv))
+			if leader_alive do posix.execv("/bin/sleep", raw_data(sleep_argv)) // keeps the lock's fd, as svc-run's program
 			posix._exit(0)
 		}
 		member: posix.pid_t = -1
@@ -605,21 +605,22 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed: ^int) 
 			posix.waitpid(leader, &st, {})
 		}
 		execs(i32(member))
-		if outsider > 0 do execs(i32(outsider))
+		execs(i32(other))
 		s.prev = {pid = i32(leader), pgid = i32(leader), start_time = start}
 		s.m.prev = true
 		done := services_cleanup(s)
-		want_member := in_group && (leader_alive || member_lock)
+		lock_kept := held && (leader_alive || member_lock) // someone keeps the locked fd
+		want_member := (in_group && leader_alive) || (member_lock && lock_kept)
 		why := ""
 		if leader_alive && alive(i32(leader)) do why = "the recorded leader was not signalled"
 		if alive(i32(member)) == want_member do why = fmt.tprintf("the member: signalled %v, want %v", !want_member, want_member)
-		if outsider > 0 && !alive(i32(outsider)) do why = "an outsider holding the lock was signalled"
-		if done == held do why = fmt.tprintf("cleanup finished %v with the lock held %v", done, held)
+		if !alive(i32(other)) do why = "another session's process without the lock was signalled"
+		if !done do why = "the cleanup did not finish: the lock is still held"
 		if want_member do killed^ += 1
 		else do refused^ += 1
-		if outsider > 0 do refused^ += 1
-		for p in ([]posix.pid_t{leader, member, outsider}) do if p > 0 do posix.kill(p, .SIGKILL)
-		for p in ([]posix.pid_t{leader, member, outsider}) do if p > 0 {st: i32; posix.waitpid(p, &st, {})}
+		refused^ += 1 // the other session's process
+		for p in ([]posix.pid_t{leader, member, other}) do if p > 0 do posix.kill(p, .SIGKILL)
+		for p in ([]posix.pid_t{leader, member, other}) do if p > 0 {st: i32; posix.waitpid(p, &st, {})}
 		if why != "" do return fmt.tprintf("%s: %s", what, why)
 	}
 	s.m.prev, s.prev = false, {}
@@ -643,6 +644,64 @@ service_ownership_by_run_lock :: proc(t: ^testing.T) {
 		r2, k2 := 0, 0
 		testing.expect(t, svc_ownership_sweep(t, "web", &r2, &k2) != "", "a rule without the lock check must fail the sweep")
 	}
+}
+
+// Stop with a daemonized child (setsid, out of the group): one that kept the run lock's fd is ours
+// and is stopped with the leader, and the stop ends (Group_Gone, stopped) once the lock is free;
+// one that closed the fd is never signalled.
+@(test)
+service_stop_reaches_lock_holders :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	os.make_directory_all(fmt.tprintf("%s/services/web", fx.dir))
+	lk := posix.open(strings.clone_to_cstring(service_lock_path("web")), {.RDWR, .CREAT}, {.IRUSR, .IWUSR})
+	if !testing.expect(t, lk >= 0 && flock(c.int(lk), LOCK_EX | LOCK_NB) == 0, "the run lock") do return
+	spawn :: proc(lk: posix.FD, keep: bool) -> (pid: i32, start: i64) {
+		c := posix.fork()
+		if c == 0 {
+			posix.setsid()
+			if !keep do posix.close(lk)
+			argv := []cstring{"/bin/sleep", "30", nil}
+			posix.execv("/bin/sleep", raw_data(argv))
+			posix._exit(127)
+		}
+		for _ in 0 ..< 400 {
+			if id, ok := lock_proc_ident(i32(c)); ok && strings.has_suffix(id.exe, "/sleep") do return i32(c), id.start
+			time.sleep(5 * time.Millisecond)
+		}
+		return i32(c), 0
+	}
+	leader, lstart := spawn(lk, true)
+	daemon, _ := spawn(lk, true) // kept the fd
+	closer, _ := spawn(lk, false) // closed it
+	posix.close(lk)
+	defer for p in ([]i32{leader, daemon, closer}) {posix.kill(posix.pid_t(p), .SIGKILL); st: i32; posix.waitpid(posix.pid_t(p), &st, {})}
+	svc_seed_instance(fx.dir, leader, leader, lstart)
+	services_reset()
+	services_load()
+	services.booted = true
+	s := services_find("u/web")
+	if !testing.expect(t, s != nil && s.m.live, "its record") do return
+	s.m.status = .Away // live, its holder not answering: no terminal watches it
+	ours, _ := svc_group_ours(s, s.inst)
+	testing.expect(t, slice.contains(ours, daemon) && slice.contains(ours, leader) && !slice.contains(ours, closer), "the daemon with the lock is ours, the one without is not")
+	r := run_command(Service_Stop{id = "u/web"}, Caller{kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	stopped := false
+	for _ in 0 ..< 200 {
+		s.away_at = {}
+		services_tick()
+		if s.m.status == .Stopped && !s.m.live && !s.m.prev {
+			stopped = true
+			break
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expectf(t, stopped, "the stop ended: %v", s.m.status)
+	gone :: proc(pid: i32) -> bool {st: i32; return posix.waitpid(posix.pid_t(pid), &st, {.NOHANG}) == posix.pid_t(pid)}
+	testing.expect(t, gone(leader) && gone(daemon), "the leader and the daemon that kept the lock were stopped")
+	testing.expect(t, svc_foreign_alive(closer), "the daemon that closed the fd was never signalled")
 }
 
 // After a holder recovery the claim takes back only what the new holder lists: an instance it

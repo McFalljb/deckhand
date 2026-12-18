@@ -1084,7 +1084,7 @@ instruction_read_source :: proc(path: string) -> Instruction_Source {
 instruction_plan_input :: proc(a: Harness_Adapter, workspace: string) -> Instruction_Plan_Input {
 	natives: []Native_Instruction_File
 	if a.builtin {
-		found := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = workspace)
+		found := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = workspace, include_projects = workspace != "")
 		natives = found[:]
 	}
 	return instruction_plan_input_with_natives(a, workspace, natives)

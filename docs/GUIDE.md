@@ -2753,6 +2753,10 @@ an import (`instructions_adopt`). Check the destination and choose **Confirm cop
 Turn it off to keep the original. Read-only or symlinked sources are copy-only. **Cancel**
 leaves the files alone. If a source changes, preview it again.
 
+With no project open (in **Atlas**, say), **What … will receive** and **Found in harness files**
+list only your global harness files. A project’s own, such as its
+`.github/copilot-instructions.md`, appear when that project is open.
+
 #### Assign tools
 
 - **From Settings:** open **Tool library** (also **View › Tool library** or the command

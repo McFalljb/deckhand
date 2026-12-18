@@ -65,7 +65,7 @@ def description(name):
         "kit-gallery": "Edit UI › Kit gallery: every kit helper in its states",
         "mods": "The Mods page: seven mods, one in every status, a page on this Mac and exec in amber",
         "mods-detail": "The Mods page with a pending exec mod's details beside the cards",
-        "services": "The Services page: six services, one in each status, a wildcard listener in amber and a changed file",
+        "services": "The Services page: seven services, one waiting for a new session holder, a wildcard listener in amber and a changed file",
         "services-log": "The Services page with the docs site's log following beside the cards",
         "desk-busy": "Pinned checkout work, 37 sessions, two remote machines and a Crew question",
         "desk-quiet": "Single session with no attention items",

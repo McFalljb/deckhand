@@ -761,9 +761,12 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	clear(&ui_sup.wbuf)
 	// The Services log drawer's reads have their own selector: never web_result's last_result
 	// (another command's answer the browser has yet to see), and never the log's path.
-	link_web_result("service_logs", {ok = true, data = `{"id":"u/api","text":"one\n","from":0,"next":4,"size":4,"reset":false,"path":"/private/log"}`}, 0)
+	// Its next and log are the drawer's next read's since and log (a rotation then reads afresh).
+	ui_sup.tail.id = strings.clone("u/api")
+	link_web_result("service_logs", {ok = true, data = `{"id":"u/api","text":"one\n","from":0,"next":4,"size":4,"reset":false,"log":"7-42","path":"/private/log"}`}, 0)
 	read := string(ui_sup.wbuf[:])
-	testing.expectf(t, strings.contains(read, `"views":{"service_log":{"seq":`) && strings.contains(read, `"text":"one\n"`) && !strings.contains(read, "web_result") && !strings.contains(read, "private"), "the log read's own view: %s", read)
+	testing.expectf(t, strings.contains(read, `"views":{"service_log":{"seq":`) && strings.contains(read, `"text":"one\n"`) && strings.contains(read, `"log":"7-42"`) && !strings.contains(read, "web_result") && !strings.contains(read, "private"), "the log read's own view: %s", read)
+	testing.expect(t, ui_sup.tail.next == 4 && ui_sup.tail.log == "7-42", "the next read's since and log")
 	line, perr := json.parse_string(strings.trim_space(read), .JSON, true, context.temp_allocator)
 	views := (line.(json.Object) or_else nil)["views"].(json.Object) or_else nil
 	data := (views["service_log"].(json.Object) or_else nil)["data"].(json.Object) or_else nil

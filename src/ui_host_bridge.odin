@@ -164,7 +164,7 @@ UI_Host_Bridge :: struct {
 	chat_timer: core.Chat_Search_Timer,
 	filter_timer: core.Files_Filter_Timer,
 	chat_async: Client_Async,
-	tail: struct {async: Client_Async, id: string, next: i64, at: time.Tick, seq: u64}, // the Services log drawer (ui_bridge_tail_tick)
+	tail: struct {async: Client_Async, id, log: string, next: i64, at: time.Tick, seq: u64}, // the Services log drawer (ui_bridge_tail_tick)
 	chat_request: u64,
 	chat_sock: rawptr,
 	job_detail: string, // selected note, redacted for display; never a source for Save
@@ -237,6 +237,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	client_async_drop(&b.chat_async)
 	client_async_drop(&b.tail.async)
 	delete(b.tail.id)
+	delete(b.tail.log)
 	core.ui_library_free(&b.library)
 	delete(b.job_detail, b.pending.allocator)
 	delete(b.quick_query, b.pending.allocator)
@@ -1380,7 +1381,8 @@ ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 	if want != t.id {
 		client_async_drop(&t.async)
 		delete(t.id)
-		t.id = strings.clone(want)
+		delete(t.log)
+		t.id, t.log = strings.clone(want), ""
 		t.next, t.at = 0, {}
 	}
 	if t.id == "" do return false
@@ -1396,7 +1398,8 @@ ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 	} else {
 		if t.at != {} && time.tick_since(t.at) < core.SERVICE_TAIL_EVERY do return false
 		t.at = time.tick_now()
-		cmd := core.Service_Logs{id = t.id, since = t.next}
+		// since and log: the last answer's next and log (another log now: a rotation, read from its start)
+		cmd := core.Service_Logs{id = t.id, since = t.next, log = t.log}
 		if b.cfg.run != nil {
 			res, ready = b.cfg.run(cmd), true
 		} else {
@@ -1407,8 +1410,14 @@ ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 	}
 	if !ready || res.pending do return false
 	if res.ok {
-		next: struct {id: string, next: i64}
-		if ok, _ := core.atlas_wire_decode(res.data, &next); ok && next.id == t.id do t.next = next.next
+		next: struct {id, log: string, next: i64}
+		if ok, _ := core.atlas_wire_decode(res.data, &next); ok && next.id == t.id {
+			t.next = next.next
+			if next.log != t.log {
+				delete(t.log)
+				t.log = strings.clone(next.log)
+			}
+		}
 	}
 	// Its own selector, never last_result: a read once a second must not replace another
 	// command's answer that the UI has yet to see (a save's error, say).

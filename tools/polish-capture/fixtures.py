@@ -539,6 +539,7 @@ def services(platform):
             since="Dec 17, 10:40", restarts=1, wildcard=True, changed=True),
         svc("worker", "Queue worker", "backoff", restarts=2, last_exit=dict(known=True, code=0, signal=9), note="restarts in 8 s"),
         svc("tunnel", "SSH tunnel", "away", pid=5120, since="Dec 16, 18:03", note="the session holder is away"),
+        svc("search", "Search index", "waiting", ports=[7700], restarts=1, note="its session holder stopped"),
         svc("storybook", "Storybook", "stopped", ports=[6006], stopped_by_user=True, start="manual", restart="never"),
     ]}
 

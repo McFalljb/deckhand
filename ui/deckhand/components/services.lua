@@ -67,8 +67,9 @@ end
 
 -- ---- what the core answered this window (or browser): kept per service, read in select ----
 
--- the log drawer's text per service id: {text, next, seq}; the replies appended in order (a
--- reset, or a reply that does not start where the last ended, starts it again)
+-- the log drawer's text per service id: {text, next, log, seq}; the replies appended in order (a
+-- reset, a reply from another log, or one that does not start where the last ended, starts it
+-- again)
 local tails = {}
 local TAIL_MAX = 64 * 1024
 -- service_list{id}'s answer per id: {spec, changed, seq}: what Edit and Review… open
@@ -87,12 +88,13 @@ local function note(reply, channel)
 		if reply.command ~= "service_logs" or not reply.ok or not d.id then return end
 		local t = tails[d.id]
 		local text = d.text or ""
-		if t and not d.reset and d.from == t.next then text = t.text .. text end
+		-- appended only where the last ended, in the same log (another log: rotated since)
+		if t and not d.reset and d.from == t.next and (d.log or "") == t.log then text = t.text .. text end
 		if #text > TAIL_MAX then
 			text = text:sub(#text - TAIL_MAX + 1)
 			text = text:match("\n(.*)$") or text -- whole lines
 		end
-		tails[d.id] = {text = text, next = d.next or 0, seq = seq}
+		tails[d.id] = {text = text, next = d.next or 0, log = d.log or "", seq = seq}
 	elseif reply.command == "service_list" and reply.ok and type(d.service) == "table" then
 		specs[d.service.id] = {spec = d.spec or "", changed = d.changed_spec, seq = seq}
 	elseif reply.command == "service_save" then

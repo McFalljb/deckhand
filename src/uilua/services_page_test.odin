@@ -367,11 +367,11 @@ services_page_log_drawer :: proc(t: ^testing.T) {
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
 		seq := 100
-		reply :: proc(h: ^Host, platform: string, seq: ^int, from, next: int, text: string, reset := false, id := "u/api") {
+		reply :: proc(h: ^Host, platform: string, seq: ^int, from, next: int, text: string, reset := false, id := "u/api", log := "L1") {
 			seq^ += 1
 			h.view_rev += 1
 			assert(host_set_view(h, "service_log",
-				fmt.tprintf(`{{"seq":%d,"command":"service_logs","ok":true,"error":"","data":{{"id":"%s","text":"%s","from":%d,"next":%d,"size":%d,"reset":%v}}}}`, seq^, id, text, from, next, next, reset)))
+				fmt.tprintf(`{{"seq":%d,"command":"service_logs","ok":true,"error":"","data":{{"id":"%s","text":"%s","from":%d,"next":%d,"size":%d,"reset":%v,"log":"%s"}}}}`, seq^, id, text, from, next, next, reset, log)))
 			host_update(h)
 		}
 		shown :: proc(tr: ^uiir.Tree) -> string {return sp_text(tr, sp_under(tr, waveb_find(tr, "service_log"), "text"))}
@@ -388,6 +388,8 @@ services_page_log_drawer :: proc(t: ^testing.T) {
 		testing.expectf(t, shown(tr) == "new\n", "%s: a reset starts again: %q", at, shown(tr))
 		reply(&h, platform, &seq, 40, 46, `far\n`)
 		testing.expectf(t, shown(tr) == "far\n", "%s: a gap starts again: %q", at, shown(tr))
+		reply(&h, platform, &seq, 46, 52, `rot\n`, log = "L2") // where the last ended, but in another log
+		testing.expectf(t, shown(tr) == "rot\n", "%s: another log starts again: %q", at, shown(tr))
 		sp_fire(t, &h, p, "service_log", "copy", want = {`"kind":"native"`, `"action":"service_logs_copy"`, `"id":"u/api"`})
 		sp_fire(t, &h, p, "service_log", "close", want = {`"action":"set_page_detail"`, `"id":""`})
 	}

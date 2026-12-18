@@ -1328,13 +1328,15 @@ ui_supervisor_tail_tick :: proc() {
 	if state.layout.left_tab == .Services && state.page_detail.page == "services" do want = state.page_detail.id
 	if want != t.id {
 		delete(t.id)
-		t.id = strings.clone(want)
+		delete(t.log)
+		t.id, t.log = strings.clone(want), ""
 		t.next, t.at = 0, {}
 	}
 	if t.id == "" || ui_sup.owner != viewport_live || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
 	if t.at != {} && time.tick_since(t.at) < SERVICE_TAIL_EVERY do return
 	t.at = time.tick_now()
-	link_run(Service_Logs{id = t.id, since = t.next}, link_command_caller(nil), "", true, "", effect = true)
+	// since and log: the last answer's next and log (another log now: a rotation, read from its start)
+	link_run(Service_Logs{id = t.id, since = t.next, log = t.log}, link_command_caller(nil), "", true, "", effect = true)
 }
 
 @(private)
@@ -1466,12 +1468,20 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	if name == "service_logs" && r.ok {
 		// The Services page's log drawer (services.lua): the browser's own read, redacted by the
 		// command for every caller but the user at the Mac (services_run.odin); never the path.
-		tail: struct {id, text: string, from, next, size: i64, reset: bool}
+		tail: struct {id, text, log: string, from, next, size: i64, reset: bool}
 		if decoded, _ := atlas_wire_decode(r.data, &tail); decoded {
-			if tail.id == ui_sup.tail.id do ui_sup.tail.next = tail.next
+			if tail.id == ui_sup.tail.id {
+				ui_sup.tail.next = tail.next
+				if tail.log != ui_sup.tail.log {
+					delete(ui_sup.tail.log)
+					ui_sup.tail.log = strings.clone(tail.log)
+				}
+			}
 			uv_s(&b, `,"data":{"id":`, tail.id)
 			uv_s(&b, `,"text":`, tail.text)
-			fmt.sbprintf(&b, `,"from":%d,"next":%d,"size":%d,"reset":%v}}`, tail.from, tail.next, tail.size, tail.reset)
+			fmt.sbprintf(&b, `,"from":%d,"next":%d,"size":%d,"reset":%v`, tail.from, tail.next, tail.size, tail.reset)
+			uv_s(&b, `,"log":`, tail.log)
+			strings.write_byte(&b, '}')
 		}
 	}
 	if name == "search_chats" && r.ok {

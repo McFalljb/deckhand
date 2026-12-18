@@ -5839,3 +5839,70 @@ services_log_poll_keeps_results :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, proof_log_reads, 6) // sometimes: every read ran
 }
+
+// services_log_rotation_resets' log file, as service_logs reads it (docs/PROTOCOL.md): its text and
+// which log it is; each read's since and log ("since:log")
+@(private = "file")
+proof_svc_log: struct {text, turn: string, asks: [dynamic]string}
+
+// A log that turned over between two reads starts the drawer again from the new log's beginning,
+// never splices it onto the old one: each read passes the last answer's next and log back
+// (service_logs{since, log}), and the model of service_logs below answers as PROTOCOL.md says (a
+// log other than the one named, or a since past its end: reset, from its start; else whole lines
+// from the first at or after since). The rotated log's line boundary falls at the old next, so a
+// read without log would splice.
+@(test)
+services_log_rotation_resets :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	old, live := core.state, ui_bridge_live
+	defer core.state, ui_bridge_live = old, live
+	core.state = proof_state()
+	s := &core.state
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Services
+	s.page_detail = {page = "services", id = "u/api"}
+	s.services = make([dynamic]core.Service_Row, context.temp_allocator)
+	append(&s.services, core.Service_Row{id = "u/api", name = "API", owner = "user", status = .Running, health = "none"})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, s, "") do return
+	ui_bridge_live = &b
+	proof_svc_log = {text = "one\n", turn = "A", asks = make([dynamic]string, context.temp_allocator)}
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {
+		c, is := cmd.(core.Service_Logs)
+		if !is do return {ok = true}
+		l := &proof_svc_log
+		append(&l.asks, fmt.tprintf("%d:%s", c.since, c.log))
+		from, reset := int(c.since), false
+		if from > len(l.text) || (c.log != "" && c.log != l.turn) do from, reset = 0, true
+		if from > 0 && l.text[from - 1] != '\n' {
+			nl := strings.index_byte(l.text[from:], '\n')
+			from = nl < 0 ? len(l.text) : from + nl + 1
+		}
+		out := strings.builder_make(context.temp_allocator)
+		strings.write_string(&out, `{"id":"u/api","text":`)
+		core.json_quote(&out, l.text[from:])
+		fmt.sbprintf(&out, `,"from":%d,"next":%d,"size":%d,"reset":%v,"log":"%s"}}`, from, len(l.text), len(l.text), reset, l.turn)
+		return {ok = true, data = strings.to_string(out)}
+	}
+	shown :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> string {
+		b.tail.at = {} // the next second has come
+		testing.expect(t, ui_bridge_tail_tick(b), "a read")
+		s.version += 1
+		ui_bridge_sync_views(b, s)
+		proof_frame(t, b, "services log rotation")
+		proof_frame(t, b, "services log rotation")
+		tree := ui_bridge_tree(b)
+		i := proof_find(tree, "text", proof_find(tree, "service_log"))
+		return i == 0 ? "" : uiir.str_get(tree, tree.nodes[i].text)
+	}
+	testing.expect_value(t, shown(t, &b, s), "one\n")
+	proof_svc_log.text = "one\ntwo\n"
+	testing.expect_value(t, shown(t, &b, s), "one\ntwo\n")
+	proof_svc_log.text, proof_svc_log.turn = "rotated\nZZZ\n", "B" // turned over; "ZZZ" starts at the old next (8)
+	testing.expect_value(t, shown(t, &b, s), "rotated\nZZZ\n")
+	proof_svc_log.text = "rotated\nZZZ\nmore\n"
+	testing.expect_value(t, shown(t, &b, s), "rotated\nZZZ\nmore\n")
+	want := []string{"0:", "4:A", "8:A", "12:B"}
+	testing.expectf(t, slice.equal(proof_svc_log.asks[:], want), "each read's since and log: %v", proof_svc_log.asks[:])
+}

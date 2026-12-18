@@ -1,0 +1,86 @@
+package main
+
+// `deckhand-core-serve svc-run --log PATH --spec HASH -- PROGRAM ARGS...`: what the session holder
+// runs for a service (core/services_run.odin; docs/plans/mods-and-services.md §4.4). The holder
+// gives it the PTY's slave as fds 0, 1 and 2 and as its controlling terminal; it
+//
+//   1. opens the log with O_WRONLY|O_APPEND|O_CREAT, mode 0600 (never through a link);
+//   2. keeps one PTY slave fd open at fd 100 or above (F_DUPFD, not close-on-exec): on macOS a
+//      session leader with no slave fd open gets no SIGHUP when the master closes, so with it the
+//      service ends with its holder, as a shell tab does;
+//   3. puts the log on stdout and stderr;
+//   4. reads stdin from /dev/null;
+//   5. raises RLIMIT_NOFILE to its hard limit (OPEN_MAX at most, on macOS);
+//   6. writes the start line ("— started pid N, spec 3f2a…");
+//   7. execv's the program, which keeps this pid, group and session.
+//
+// The program has no terminal on its stdio, as under launchd or systemd. After execv nothing of the
+// core's versioned folder is in its command line. A failure before execv says why in the log and
+// exits 127.
+
+import "core:fmt"
+import "core:strings"
+import "core:sys/posix"
+
+SVC_RUN_USAGE :: "usage: deckhand-core-serve svc-run --log PATH --spec HASH -- PROGRAM ARGS..."
+
+svc_run_main :: proc(args: []string) -> int {
+	log_path, spec := "", ""
+	rest := args
+	for len(rest) > 0 && rest[0] != "--" {
+		if len(rest) < 2 {
+			fmt.eprintln(SVC_RUN_USAGE)
+			return 2
+		}
+		switch rest[0] {
+		case "--log":  log_path = rest[1]
+		case "--spec": spec = rest[1]
+		case:
+			fmt.eprintln(SVC_RUN_USAGE)
+			return 2
+		}
+		rest = rest[2:]
+	}
+	if len(rest) < 2 || rest[0] != "--" || !strings.has_prefix(log_path, "/") || !strings.has_prefix(rest[1], "/") {
+		fmt.eprintln(SVC_RUN_USAGE)
+		return 2
+	}
+	prog := rest[1:]
+	log := posix.open(strings.clone_to_cstring(log_path), {.WRONLY, .APPEND, .CREAT, .NOFOLLOW}, {.IRUSR, .IWUSR})
+	if log < 0 {
+		fmt.eprintln("deckhand svc-run: cannot open the log:", log_path, posix.errno())
+		return 127
+	}
+	// the kept slave: fd 0 is the PTY's slave (the holder's spawn); a copy at 100 or above stays
+	// open across the execv (F_DUPFD leaves FD_CLOEXEC clear)
+	posix.fcntl(posix.FD(0), .DUPFD, c_int(100))
+	posix.dup2(log, 1)
+	posix.dup2(log, 2)
+	if log > 2 do posix.close(log)
+	null := posix.open("/dev/null", {})
+	if null >= 0 {
+		posix.dup2(null, 0)
+		if null > 0 do posix.close(null)
+	}
+	lim: posix.rlimit
+	if posix.getrlimit(.NOFILE, &lim) == .OK {
+		want := lim.rlim_max
+		when ODIN_OS == .Darwin do want = min(want, 10240) // OPEN_MAX: setrlimit refuses more
+		if want > lim.rlim_cur {
+			lim.rlim_cur = want
+			posix.setrlimit(.NOFILE, &lim)
+		}
+	}
+	line := fmt.tprintf("— started pid %d, spec %s…\n", posix.getpid(), spec)
+	posix.write(1, raw_data(line), len(line))
+	argv := make([dynamic]cstring, 0, len(prog) + 1)
+	for a in prog do append(&argv, strings.clone_to_cstring(a))
+	append(&argv, nil)
+	posix.execv(argv[0], raw_data(argv[:]))
+	why := fmt.tprintf("— could not start %s: %v\n", prog[0], posix.errno())
+	posix.write(1, raw_data(why), len(why))
+	return 127
+}
+
+@(private = "file")
+c_int :: proc(n: int) -> i32 {return i32(n)}

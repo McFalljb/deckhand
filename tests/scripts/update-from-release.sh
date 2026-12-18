@@ -126,7 +126,8 @@ cat > "$W/script.txt" <<SCRIPT
 wait 1500
 waitstate 10000 update.available true
 assert_state update.latest $VERSION
-clickid update_go
+# what the update bar's Download button sends (0.26.1 and later draw it in Lua: no update_go id)
+ui_command {"type":"update_download"}
 waitstate 240000 update.phase ready
 ui_command {"type":"update_install"}
 waitstate 10000 update.phase installed

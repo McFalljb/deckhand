@@ -6,13 +6,19 @@ package core
 // exit 0, exit 1, a leader that exits while a member keeps the port, failed health checks, the
 // start timeout, the timers, a core restart (and one whose holder was replaced meanwhile), a holder
 // that stops answering (and still does not after PONG_TIMEOUT), a holder that is gone, a holder that
-// attaches, a saved spec, a spec file edited on disk, delete and Stop All.
+// attaches, a saved spec, a spec file edited on disk, delete and Stop All; and, while the core is
+// down, a holder whose groups all died and whose group ids another session reused, in this boot
+// or after a reboot (Linux's start times count from the boot, so a reused id's may fall in the
+// old instance's window).
 //
 // A small world stands in for the runner (services_run.odin): processes (each service's leader and
 // one member of its group), the holder (attached, not answering, gone; its instance), the spec file
-// on disk, a clock. It does what each effect says and reports back as the runner does. After every
-// step: svc_check on each machine, the world's own safety (one live group per service; no spawn
-// without a holder, from an unapproved hash, or while the last group lives), and a reference twin,
+// on disk, a clock; each group's id, which a process of another session may hold once the group is
+// gone, and the start times the runner's identity rule reads (svc_member_ours, svc_exit_bound,
+// svc_boot_same: the runner's own). It does what each effect says and reports back as the runner
+// does. After every step: svc_check on each machine, the world's own safety (one live group per
+// service; no spawn without a holder, from an unapproved hash, or while the last group lives; no
+// signal to another session's process), and a reference twin,
 // written apart from the machine, that says what must hold from the world alone (who stopped it,
 // which statuses need a live leader, no process for a machine that records none). Each hard
 // branch is counted ("sometimes") and must have run.
@@ -32,6 +38,13 @@ Sw_Svc :: struct {
 	member:     bool, // a member of its group runs (it holds the port once the leader is gone)
 	inst_epoch: int, // the holder instance it was spawned in
 	twin_off:   bool, // the twin: a caller stopped it, and no Start since
+	// its group as the record has it (the runner's Service_Instance) and the processes in its id
+	g_start:    i64, // the leader's (and the member's) start time
+	g_seen:     i64, // the leader last seen alive
+	g_mark:     i64, // the exit's bound, once not live
+	g_boot:     int,
+	alien:      bool, // a process of another session holds the group's id (pid = pgid): never ours
+	alien_at:   i64, // its start time
 }
 
 @(private = "file")
@@ -46,6 +59,8 @@ Sw_World :: struct {
 	s:         [2]Sw_Svc,
 	bad:       string, // the first safety violation the world saw
 	starting:  int, // a caller's Start or Restart of this service runs now (+1; 0: none)
+	clock:     i64, // start times' clock (one step per action)
+	boot:      int,
 }
 
 @(private = "file")
@@ -61,6 +76,8 @@ Sw_Hit :: enum {
 	Away_Past_Pong,
 	Waiting_Then_Started,
 	Changed_Review,
+	Foreign_Spared, // a cleanup, kill or Stop All looked at a group whose id another session holds
+	Other_Boot_Forgotten, // a record of another boot, a process in its group's id: forgotten
 }
 
 @(private = "file")
@@ -82,6 +99,27 @@ sw_fail :: proc(w: ^Sw_World, why: string) {
 	if w.bad == "" do w.bad = why
 }
 
+// Its record as the runner keeps it (one group id per service: 100 + i).
+@(private = "file")
+sw_inst :: proc(sv: ^Sw_Svc, i: int) -> Service_Instance {
+	return {pid = i32(100 + i), pgid = i32(100 + i), start_time = sv.g_start, seen_at = sv.g_seen, exit_mark = sv.m.live ? 0 : sv.g_mark}
+}
+
+// The runner's kill of what in the group is its own (svc_group_ours: services_cleanup, the stop
+// path's group signal, Stop All): the leader, the member, never another session's process.
+@(private = "file")
+sw_kill_ours :: proc(w: ^Sw_World, i: int) {
+	sv := &w.s[i]
+	inst := sw_inst(sv, i)
+	l := sv.leader && svc_member_ours(inst, sv.leader, inst.pid, sv.g_start)
+	m := sv.member && svc_member_ours(inst, sv.leader, inst.pid + 100, sv.g_start)
+	f := sv.alien && svc_member_ours(inst, sv.leader, inst.pid, sv.alien_at)
+	if f || (sv.alien && (l || m)) do sw_fail(w, "a process of another session signalled (its group id reused)")
+	if sv.alien do sw_hits[.Foreign_Spared] += 1
+	if l do sv.leader = false
+	if m do sv.member = false
+}
+
 // One event into service i's machine, then what its effects do in the world (as services_event).
 @(private = "file")
 sw_event :: proc(w: ^Sw_World, i: int, ev: Svc_Ev, depth := 0) -> Svc_Refusal {
@@ -91,6 +129,7 @@ sw_event :: proc(w: ^Sw_World, i: int, ev: Svc_Ev, depth := 0) -> Svc_Refusal {
 	if ev.kind == .Stop && before.status == .Stopping && (before.intent == .Restart || before.intent == .Replace || before.intent == .Recover) do sw_hits[.Stop_Beats_Restart] += 1
 	fx, no := svc_step(&sv.m, ev, sw_facts(w))
 	if no != .None do return no
+	if before.live && !sv.m.live do sv.g_mark = svc_exit_bound(sw_inst(sv, i)) // svc_retire
 	if depth > 8 {
 		sw_fail(w, "effects nested too deep")
 		return .None
@@ -99,17 +138,19 @@ sw_event :: proc(w: ^Sw_World, i: int, ev: Svc_Ev, depth := 0) -> Svc_Refusal {
 	if sv.m.why == .Changed && sv.m.status == .Stopped do sw_hits[.Changed_Review] += 1
 	if .Term in fx {} // the world's programs exit on their own actions (exit 0, exit 1) or SIGKILL
 	if .Kill in fx {
-		if sv.leader || sv.member {
+		if sv.leader || sv.member || sv.alien {
 			was := sv.leader
-			sv.leader, sv.member = false, false
-			if was && sv.m.live do sw_event(w, i, {kind = .Exited, exit = {known = true, signal = 9}}, depth + 1)
-			if sv.m.prev do sw_event(w, i, {kind = .Group_Gone}, depth + 1)
+			sw_kill_ours(w, i)
+			if was && !sv.leader && sv.m.live {
+				sv.g_seen = w.clock // the holder reports it as it happens
+				sw_event(w, i, {kind = .Exited, exit = {known = true, signal = 9}}, depth + 1)
+			}
+			if sv.m.prev && !sv.leader && !sv.member do sw_event(w, i, {kind = .Group_Gone}, depth + 1)
 		}
 	}
-	if .Cleanup in fx {
+	if .Cleanup in fx && !sv.m.live { 	// never the live instance's group (the machine asks for the last one's)
 		if sv.member do sw_hits[.Cleanup_Kills_Member] += 1
-		if !sv.m.live do sv.leader = false // never the live instance's leader (the identity check)
-		if !sv.m.live do sv.member = false
+		sw_kill_ours(w, i)
 		if sv.m.prev && !sv.leader && !sv.member do sw_event(w, i, {kind = .Group_Gone}, depth + 1)
 	}
 	if .Spawn in fx {
@@ -125,6 +166,8 @@ sw_event :: proc(w: ^Sw_World, i: int, ev: Svc_Ev, depth := 0) -> Svc_Refusal {
 		} else {
 			sv.leader, sv.member = true, true
 			sv.inst_epoch = w.epoch
+			sv.alien = false // a new group: a new id
+			sv.g_start, sv.g_seen, sv.g_mark, sv.g_boot = w.clock, w.clock, 0, w.boot
 			sw_event(w, i, {kind = .Spawned, hash = sv.file}, depth + 1)
 			if sv.m.inst_hash != sv.m.approved do sw_fail(w, "an instance started from a hash that is not approved")
 		}
@@ -140,6 +183,7 @@ sw_tick_all :: proc(w: ^Sw_World) {
 	for i in 0 ..< 2 {
 		sv := &w.s[i]
 		if !sv.exists do continue
+		if sv.m.live && sv.leader do sv.g_seen = w.clock // the runner's look each second
 		// the runner's watch: the last group gone
 		if sv.m.prev && !sv.leader && !sv.member do sw_event(w, i, {kind = .Group_Gone})
 		was_waiting := sv.m.status == .Waiting
@@ -156,6 +200,7 @@ sw_exit :: proc(w: ^Sw_World, i: int, code: i32, member_stays: bool) {
 	sv.leader = false
 	if !member_stays do sv.member = false
 	if w.holder == .Attached && sv.m.live {
+		sv.g_seen = w.clock // the holder reports it as it happens (services_watch)
 		held := member_stays && i == SW_PORT_OWNER
 		sw_event(w, i, {kind = .Exited, exit = {known = true, code = code}, port_held = held})
 	} else if sv.m.status == .Away && !sv.member {
@@ -174,11 +219,17 @@ sw_core_restart :: proc(w: ^Sw_World) {
 		if !sv.exists do continue
 		old := sv.m
 		sv.m = Svc{approved = old.approved, stopped_by_user = old.stopped_by_user, restarts = old.restarts, last_exit = old.last_exit, live = old.live, inst_hash = old.inst_hash, prev = old.prev, restart = old.restart, start = old.start, health = old.health, changed = sv.file != old.approved}
+		// services_load: a record of another boot is forgotten, never signalled
+		if (sv.m.live || sv.m.prev) && !svc_boot_same(fmt.tprint(sv.g_boot), fmt.tprint(w.boot)) {
+			if sv.alien do sw_hits[.Other_Boot_Forgotten] += 1
+			sv.m.live, sv.m.prev, sv.m.inst_hash = false, false, 0
+		}
 		claim := Svc_Claim.None
 		if sv.m.live {
 			switch {
 			case w.holder == .Attached && sv.inst_epoch == w.epoch && sv.leader:
 				claim = .Claimed
+				sv.g_seen = w.clock
 				sw_hits[.Claim] += 1
 			case w.holder == .Away && sv.inst_epoch == w.epoch:
 				claim = .Away
@@ -192,10 +243,11 @@ sw_core_restart :: proc(w: ^Sw_World) {
 	}
 }
 
-SW_ACTIONS :: 30
+SW_ACTIONS :: 32
 
 @(private = "file")
 sw_act :: proc(w: ^Sw_World, a: int) {
+	w.clock += 1
 	if a < 22 {
 		i := a % 2
 		sv := &w.s[i]
@@ -274,7 +326,7 @@ sw_act :: proc(w: ^Sw_World, a: int) {
 				if sv.exists && sv.m.status == .Away && sv.inst_epoch == w.epoch && sv.leader do sw_event(w, i, {kind = .Holder_Back})
 				else if sv.exists && sv.m.status == .Away do sw_event(w, i, {kind = .Holder_Gone})
 			}
-		case .Gone:
+		case .Gone: // Restart session holder, or Recover automatically (proven gone)
 			w.epoch += 1
 			w.holder = .Attached
 		}
@@ -285,10 +337,30 @@ sw_act :: proc(w: ^Sw_World, a: int) {
 			sv := &w.s[i]
 			if !sv.exists do continue
 			was := sv.leader
-			sv.leader, sv.member = false, false
-			if was && sv.m.live do sw_event(w, i, {kind = .Exited})
-			if sv.m.prev do sw_event(w, i, {kind = .Group_Gone})
+			if sv.m.live || sv.m.prev do sw_kill_ours(w, i)
+			if was && !sv.leader && sv.m.live do sw_event(w, i, {kind = .Exited})
+			if sv.m.prev && !sv.leader && !sv.member do sw_event(w, i, {kind = .Group_Gone})
 		}
+	case 30, 31:
+		// while the core is down every process of each group dies (its holder too, unless it hangs)
+		// and another session takes each group's id; then the core starts. 31: across a reboot,
+		// whose start times begin again (Linux): the reused id's start falls in the old window
+		reboot := a == 31
+		if reboot {
+			w.boot += 1
+			w.clock = 1
+		}
+		if reboot || w.holder != .Away {
+			w.epoch += 1
+			w.holder = .Attached
+		}
+		w.clock += 1
+		for &sv in w.s {
+			if !sv.exists || !(sv.m.live || sv.m.prev) do continue
+			sv.leader, sv.member = false, false
+			sv.alien, sv.alien_at = true, reboot ? sv.g_start : w.clock
+		}
+		sw_core_restart(w)
 	}
 }
 
@@ -311,6 +383,7 @@ sw_check :: proc(w: ^Sw_World) -> string {
 			if sv.leader do return fmt.tprintf("service %d: %v while its program runs", i, m.status)
 		}
 		if !m.live && !m.prev && (sv.leader || sv.member) do return fmt.tprintf("service %d: a process the machine does not record (leader %v, member %v)", i, sv.leader, sv.member)
+		if sv.alien && (sv.leader || sv.member) do return fmt.tprintf("service %d: a group id another session holds while the group lives", i)
 		if m.live && sv.file == m.approved && m.inst_hash != m.approved && m.status != .Stopping && m.status != .Away do return fmt.tprintf("service %d: runs an old hash outside stopping", i)
 	}
 	return ""
@@ -318,7 +391,7 @@ sw_check :: proc(w: ^Sw_World) -> string {
 
 @(private = "file")
 sw_seed :: proc(kind: int) -> Sw_World {
-	w := Sw_World{now = 1, holder = .Attached, epoch = 1, next_hash = 10}
+	w := Sw_World{now = 1, holder = .Attached, epoch = 1, next_hash = 10, clock = 1}
 	for &sv, i in w.s {
 		sv.exists = true
 		sv.file = u64(i + 1)
@@ -374,8 +447,8 @@ services_sweep_depth4 :: proc(t: ^testing.T) {
 		sw_dfs(w, 0, &run)
 		if !testing.expectf(t, run.bad == "", "seed %d: %s", seed, run.bad) do return
 	}
-	// 30 actions to depth 4 from each seed: 2 × (30 + 30² + 30³ + 30⁴) steps
-	testing.expect_value(t, run.steps, 2 * (30 + 900 + 27_000 + 810_000))
+	// 32 actions to depth 4 from each seed: 2 × (32 + 32² + 32³ + 32⁴) steps
+	testing.expect_value(t, run.steps, 2 * (32 + 1024 + 32_768 + 1_048_576))
 	for n, hit in sw_hits do testing.expectf(t, n > 0, "never reached: %v", hit)
 	fmt.printfln("services sweep: %d steps; sometimes: %v", run.steps, sw_hits)
 }

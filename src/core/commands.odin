@@ -1347,9 +1347,10 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	case Grant_Create, Grant_List, Grant_Pause, Grant_Resume, Grant_Revoke, Grant_Narrow, Grant_Undo_Group:
 		if caller_from_hub(caller) do return false // agent access is this machine's user's (delegation.odin)
 	case Service_List, Service_Logs, Service_Start_Cmd, Service_Stop, Service_Restart_Cmd, Service_Save, Service_Delete:
-		// this Mac's services: never another machine's core, never a job run (a control caller
-		// .Anyone would admit) (docs/plans/mods-and-services.md §4.6)
-		if caller_from_hub(caller) || caller.job_run != 0 do return false
+		// this Mac's services: never another machine's core (a command over a hub link, or the
+		// window when it is a hub's view), never a job run (a control caller .Anyone would admit).
+		// A local script or Atlas while a hub is attached is this Mac's (§4.6: Script: all)
+		if caller.hub || (caller.kind == .UI && window_link_hub()) || caller.job_run != 0 do return false
 	}
 	// a Claude tab (panel + claude): its own claude.* reports, never a pi bridge's; and only
 	// a Claude tab sends those (scripts too, for tests)

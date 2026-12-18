@@ -766,6 +766,7 @@ Send_Text.text
 Service_Delete.id
 Service_List.id
 Service_Logs.id
+Service_Logs.log
 Service_Logs.max_bytes
 Service_Logs.since
 Service_Restart_Cmd.id

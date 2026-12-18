@@ -230,6 +230,10 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 			refused(t, row, cells, "the user's at this Mac", "web", "ctl", "script")
 		} else do testing.expectf(t, who == .Anyone, "%s: .Anyone plus refusals (who %v)", row, who)
 		if job, ok := cells["job"]; ok do testing.expectf(t, job == ".", "%s: a job run let through", row)
+		// a local script or Atlas is this Mac's while a hub is attached (Script: all)
+		if row != "service_save" && row != "service_delete" do for col in ([]string{"ctllh", "scrlh"}) {
+			if v, ok := cells[col]; ok do testing.expectf(t, v == "Y", "%s: %s refused while a hub is attached", row, col)
+		}
 	}
 }
 
@@ -405,7 +409,9 @@ authority_matrix :: proc(t: ^testing.T) {
 		cols := make([dynamic]Am_Col, context.temp_allocator)
 		append(&cols, ..AM_COLS[:])
 		append(&cols, Am_Col{name = "job", caller = {kind = .Control, job_run = AM_JOB_REF}})
-		strings.write_string(&b, "\n# services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run\n")
+		append(&cols, Am_Col{name = "ctllh", caller = {kind = .Control}, link_hub = true})
+		append(&cols, Am_Col{name = "scrlh", caller = {kind = .Script}, link_hub = true})
+		strings.write_string(&b, "\n# services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run; ctllh, scrlh: Control and Script on this Mac while its window shows a hub's\n")
 		fmt.sbprintf(&b, "%-44s %-13s", "# command", "who")
 		for c in cols do fmt.sbprintf(&b, " %s", c.name)
 		strings.write_string(&b, " mod\n")

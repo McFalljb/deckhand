@@ -531,12 +531,12 @@ memory_describe{project_id=1}                query         Y     Y      .      .
 memory_describe{project_id=2}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
 memory_describe{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
 
-# services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run
-# command                                    who           ui hub web ctl ctlhub script int none panel panel2 claude claude2 atlas app host modall lhub job mod
-service_list                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
-service_logs                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
-service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
-service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
-service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   .
-service_save                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .
-service_delete                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .
+# services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run; ctllh, scrlh: Control and Script on this Mac while its window shows a hub's
+# command                                    who           ui hub web ctl ctlhub script int none panel panel2 claude claude2 atlas app host modall lhub job ctllh scrlh mod
+service_list                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
+service_logs                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
+service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
+service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
+service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
+service_save                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .     .     .
+service_delete                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .     .     .

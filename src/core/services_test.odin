@@ -13,6 +13,8 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
+import "core:unicode/utf8"
 import jg "../jsonguard"
 
 // The spec: what §4.2 accepts in P3, and each refusal's reason (one row per rule).
@@ -49,16 +51,13 @@ service_spec_rules :: proc(t: ^testing.T) {
 		{ok_base + "ports = [8787]\nopen = \"http://example.com:8787/\"\n", "open must be"},
 		{ok_base + "cwd = \"../up\"\n", "must not name .."},
 		{ok_base + "pass_env = [\"DECKHAND_TOKEN\"]\n", "Deckhand's own"},
+		{ok_base + "pass_env = [\"PI_DESK_TOKEN\"]\n", "Deckhand's own"},
 		{ok_base + "pass_env = [\"1BAD\"]\n", "not an environment variable name"},
-		{"name = \"a\nb\"\nargv = [\"/bin/cat\"]\n", ""}, // the parser's \n escape: refused below as two lines
+		{"name = \"a\\nb\"\nargv = [\"/bin/cat\"]\n", "one line"}, // TOML's \n escape: a name of two lines
 		{"", "empty or too large"},
 	}
 	for r, i in rows {
 		_, ok, why := service_spec_parse(r.toml)
-		if i == len(rows) - 2 {
-			testing.expectf(t, !ok, "row %d: a two-line name must be refused", i)
-			continue
-		}
 		if r.why == "" do testing.expectf(t, ok, "row %d refused: %s\n%s", i, why, r.toml)
 		else do testing.expectf(t, !ok && strings.contains(why, r.why), "row %d: want %q, got ok=%v %q", i, r.why, ok, why)
 	}
@@ -398,14 +397,383 @@ service_log_rotation :: proc(t: ^testing.T) {
 	write(cur, SERVICE_LOG_MAX + 1, 'b')
 	service_log_rotate("web")
 	testing.expect_value(t, size(cur), 0)
-	testing.expect_value(t, size(fmt.tprintf("%s.1", cur)), SERVICE_LOG_MAX + 1)
+	testing.expect_value(t, size(fmt.tprintf("%s.1", cur)), SERVICE_LOG_MAX) // its last SERVICE_LOG_MAX bytes
 	testing.expect_value(t, ino(cur), before) // the same file: truncated, never replaced
-	write(cur, SERVICE_LOG_MAX + 2, 'c')
+	// far past the cap (a burst between two checks): .1 holds the newest SERVICE_LOG_MAX bytes only
+	big := make([]u8, 2 * SERVICE_LOG_MAX + 5, context.temp_allocator)
+	for &x, i in big do x = i < len(big) - SERVICE_LOG_MAX ? 'c' : 'C'
+	_ = os.write_entire_file(cur, big)
 	service_log_rotate("web")
-	testing.expect_value(t, size(fmt.tprintf("%s.2", cur)), SERVICE_LOG_MAX + 1)
-	testing.expect_value(t, size(fmt.tprintf("%s.1", cur)), SERVICE_LOG_MAX + 2)
+	testing.expect_value(t, size(fmt.tprintf("%s.2", cur)), SERVICE_LOG_MAX)
+	testing.expect_value(t, size(fmt.tprintf("%s.1", cur)), SERVICE_LOG_MAX)
+	one, _ := os.read_entire_file(fmt.tprintf("%s.1", cur), context.temp_allocator)
+	testing.expect(t, len(one) == SERVICE_LOG_MAX && one[0] == 'C' && one[len(one) - 1] == 'C', "the newest bytes kept")
 	write(cur, SERVICE_LOG_MAX + 3, 'd')
 	service_log_rotate("web")
-	testing.expect_value(t, size(fmt.tprintf("%s.2", cur)), SERVICE_LOG_MAX + 2) // the oldest went
+	testing.expect_value(t, size(fmt.tprintf("%s.2", cur)), SERVICE_LOG_MAX) // the oldest went
 	testing.expect(t, !os.exists(fmt.tprintf("%s.3", cur)), "three files at most")
+}
+
+// ---- round 1: identity across reboots and reused groups, the claim, records, logs, callers ----
+
+// A process of another session (setsid: its own group, its pid the group's id), as a reused group
+// id holds after its holder and every member of the old group are gone: our child, its pid and
+// start time.
+@(private = "file")
+svc_foreign_start :: proc() -> (pid: i32, start: i64) {
+	c := posix.fork()
+	if c == 0 {
+		posix.setsid()
+		argv := []cstring{"/bin/sleep", "30", nil}
+		posix.execv("/bin/sleep", raw_data(argv))
+		posix._exit(127)
+	}
+	for _ in 0 ..< 400 { 	// until it runs sleep: setsid is done
+		if id, ok := lock_proc_ident(i32(c)); ok && strings.has_suffix(id.exe, "/sleep") do return i32(c), id.start
+		time.sleep(5 * time.Millisecond)
+	}
+	return i32(c), 0
+}
+
+// It was never signalled: still running 100 ms on (a kill, which lands a moment later, leaves our
+// child a zombie, which waitpid reaps).
+@(private = "file")
+svc_foreign_alive :: proc(pid: i32) -> bool {
+	for _ in 0 ..< 20 {
+		st: i32
+		if posix.waitpid(posix.pid_t(pid), &st, {.NOHANG}) != 0 do return false
+		time.sleep(5 * time.Millisecond)
+	}
+	return true
+}
+
+@(private = "file")
+svc_foreign_end :: proc(pid: i32) {
+	posix.kill(posix.pid_t(pid), .SIGKILL)
+	st: i32
+	posix.waitpid(posix.pid_t(pid), &st, {})
+}
+
+// services.json with one service whose recorded instance's group id is pgid: started at start,
+// its leader last seen alive at seen, in boot; its holder long gone (no pid).
+@(private = "file")
+svc_seed_instance :: proc(dir: string, pgid: i32, start, seen: i64, boot: string) {
+	toml := "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"v":1,"services":[{{"id":"u/web","owner":"user","created_by":"user","hash":"%s","argv0":"/bin/cat","approved_at":1,"stopped_by_user":false,"restarts":0,`, service_spec_hash(toml, "/bin/cat"))
+	fmt.sbprintf(&b, `"instance":{{"holder_instance":"gone","holder_pid":0,"holder_start":0,"terminal":3,"pid":%d,"pgid":%d,"start_time":%d,"hash":"%s","started_at":1,"boot":"%s","seen_at":%d,"exit_mark":0}},"toml":`, pgid, pgid, start, service_spec_hash(toml, "/bin/cat"), boot, seen)
+	json_quote(&b, toml)
+	strings.write_string(&b, "}]}\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/services.json", dir), transmute([]u8)strings.to_string(b))
+}
+
+// §4.4 "Identity", across a reboot and a reused group: a recorded instance whose group id another
+// session now holds (its process started after the leader was last seen alive) is never
+// signalled: not by the cleanup a dead holder's claim asks for (the exit no one saw is bounded by
+// that sighting, never "now"), not when the record is of another boot (forgotten, whatever its
+// times say), not by the stop path's signal or Stop All while the record is still live.
+@(test)
+service_reused_group_never_signalled :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	if !testing.expect(t, svc_boot_id() != "", "this boot's identity is readable") do return
+	Case :: enum {Same_Boot_Dead_Holder, Other_Boot, Live_Sites}
+	for c in Case {
+		fx := svc_fx(t)
+		fpid, fstart := svc_foreign_start()
+		if !testing.expectf(t, fstart > 1000, "%v: the foreign process started", c) {
+			svc_foreign_end(fpid)
+			svc_fx_end(fx)
+			return
+		}
+		switch c {
+		case .Same_Boot_Dead_Holder:
+			// started before it, last seen alive before it started: the old group, long gone
+			svc_seed_instance(fx.dir, fpid, fstart - 1000, fstart - 500, svc_boot_id())
+			services_reset()
+			services_load()
+			services_claim(false) // Boot: its holder is gone: dead, its group cleaned up
+			s := services_find("u/web")
+			testing.expect(t, s != nil && !s.m.live && !s.m.prev, "the record is gone (its group proven empty)")
+		case .Other_Boot:
+			// its times would even cover it (seen after it started): the boot alone decides
+			svc_seed_instance(fx.dir, fpid, fstart - 1000, fstart + 1_000_000_000, "another-boot")
+			services_reset()
+			services_load()
+			s := services_find("u/web")
+			testing.expect(t, s != nil && !s.m.live && s.inst.pid == 0, "another boot's instance is forgotten at the load")
+			services_claim(false)
+		case .Live_Sites:
+			svc_seed_instance(fx.dir, fpid, fstart - 1000, fstart - 500, svc_boot_id())
+			services_reset()
+			services_load()
+			s := services_find("u/web")
+			if !testing.expect(t, s != nil && s.m.live, "this boot's instance is kept") do break
+			testing.expect_value(t, len(svc_group_ours(s.inst)), 0)
+			services_signal(s, .SIGTERM)
+			services_signal(s, .SIGKILL)
+			// Stop All with the record live (its machine away, as a claim would leave it)
+			s.m.status = .Away
+			t0 := time.tick_now()
+			services_stop_all()
+			testing.expectf(t, time.tick_since(t0) < 3 * time.Second, "Stop All waited %v for a group that is not ours", time.tick_since(t0))
+			testing.expect(t, !s.m.live && !s.m.prev, "Stop All: nothing of ours was left")
+		}
+		testing.expectf(t, svc_foreign_alive(fpid), "%v: another session's process in the recorded group id was signalled", c)
+		svc_foreign_end(fpid)
+		svc_fx_end(fx)
+	}
+}
+
+// After a holder recovery the claim takes back only what the new holder lists: an instance it
+// cannot claim, also one that is stopping, no longer watches its old terminal id (the new holder's
+// terminal with that id is a tab's), and its holder being gone ends it.
+@(test)
+services_claim_unclaimed_forgets_terminal :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	fpid, fstart := svc_foreign_start() // a process of ours to stand for its leader (never signalled here: the stop path's grace)
+	defer svc_foreign_end(fpid)
+	svc_seed_instance(fx.dir, fpid, fstart, fstart, svc_boot_id())
+	services_reset()
+	services_load()
+	services.booted = true // the launch's claim ran; this is a later one (holder_recover)
+	s := services_find("u/web")
+	if !testing.expect(t, s != nil && s.m.live) do return
+	s.m.status, s.m.intent, s.m.kill_at = .Stopping, .Stop, svc_now() + 10_000
+	s.term = 3
+	services_claim(true) // a new holder: another instance, the record not claimed
+	testing.expect_value(t, s.term, 0)
+	testing.expect(t, !s.m.live && s.m.prev, "its holder gone: the leader is not watched as live any more, its group is cleaned up by the stop path")
+	testing.expect_value(t, services_check(), "")
+}
+
+// A spawned instance is in services.json at once (a core that dies before its tick ends finds and
+// claims it rather than starting a second one), with this boot and its start as its last sighting.
+@(test)
+service_spawn_recorded_at_once :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	if r := run_command(Service_Save{toml = "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"}, Caller{kind = .UI}); !testing.expect(t, r.ok, r.error) do return
+	s := services_find("u/web")
+	svc_record_spawn(s, 7, 4242, 123456)
+	text, _ := os.read_entire_file(fmt.tprintf("%s/services.json", fx.dir), context.temp_allocator)
+	v, _ := jg.parse_string(string(text), .JSON, true, context.temp_allocator)
+	o, _ := v.(json.Object)
+	list, _ := o["services"].(json.Array)
+	inst: json.Object
+	if len(list) == 1 do inst, _ = list[0].(json.Object)["instance"].(json.Object)
+	testing.expectf(t, inst != nil && inst["pid"].(json.Integer) == 4242 && inst["terminal"].(json.Integer) == 7 && inst["seen_at"].(json.Integer) == 123456 && string(inst["boot"].(json.String)) == svc_boot_id(), "the instance in services.json: %s", string(text))
+}
+
+// The spec file edited twice: Review… shows (and Save approves) the newest text, read again at each
+// look while it differs, and at a list by id.
+@(test)
+services_changed_review_newest_edit :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	ui := Caller{kind = .UI}
+	if r := run_command(Service_Save{toml = "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"}, ui); !testing.expect(t, r.ok, r.error) do return
+	path := fmt.tprintf("%s/services/web/service.toml", fx.dir)
+	s := services_find("u/web")
+	changed_spec :: proc() -> string {
+		r := run_command(Service_List{id = "u/web"}, Caller{kind = .UI})
+		o := svc_data_of(r)
+		c, _ := o["changed_spec"].(json.String)
+		return string(c)
+	}
+	for edit in ([]string{"name = \"Web\"\nargv = [\"/bin/cat\", \"-u\"]\n", "name = \"Web\"\nargv = [\"/bin/cat\", \"-n\"]\n"}) {
+		_ = os.write_entire_file(path, transmute([]u8)edit)
+		s.file_at = {}
+		services_tick()
+		testing.expect(t, state.services[0].changed, "changed: review")
+		testing.expect_value(t, s.file_text, edit)
+		testing.expect_value(t, changed_spec(), edit)
+	}
+	third := "name = \"Web\"\nargv = [\"/bin/cat\", \"-b\"]\n"
+	_ = os.write_entire_file(path, transmute([]u8)third)
+	testing.expect_value(t, changed_spec(), third) // a list by id reads it again (no look since)
+	r := run_command(Service_Save{id = "u/web", toml = changed_spec()}, ui)
+	text, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, r.ok && string(text) == third && !state.services[0].changed, "Save approved the newest edit and kept it on disk")
+}
+
+// services.json is grow-only for what this core cannot use: entries of another kind or a later
+// version (an id it does not know, a key it refuses) and unknown keys, at the top and in an entry,
+// are written back as they were at the next save; only an entry whose spec does not match its
+// hash is dropped.
+@(test)
+services_json_keeps_unknown :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	entry :: proc(id, toml: string, hash := "") -> string {
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, `{{"id":"%s","owner":"user","hash":"%s","argv0":"/bin/cat","toml":`, id, hash != "" ? hash : service_spec_hash(toml, "/bin/cat"))
+		json_quote(&b, toml)
+		strings.write_string(&b, `,"future":{"x":[1,2]}}`)
+		return strings.to_string(b)
+	}
+	ok_toml := "name = \"Used\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"
+	mod := entry("m/sample/web", "name = \"Mod\"\nargv = [\"/bin/cat\"]\n")
+	login := entry("u/later", "name = \"Later\"\nargv = [\"/bin/cat\"]\nstart = \"login\"\nenv = \"A=1\"\n")
+	bad := entry("u/bad", "name = \"Bad\"\nargv = [\"/bin/cat\"]\n", strings.repeat("0", 64, context.temp_allocator))
+	text := fmt.tprintf(`{{"v":2,"later_top":"keep me","services":[%s,%s,%s,%s]}}`, entry("u/used", ok_toml), mod, login, bad)
+	path := fmt.tprintf("%s/services.json", fx.dir)
+	_ = os.write_entire_file(path, transmute([]u8)text)
+	services_reset()
+	services_load()
+	testing.expect(t, len(services.list) == 1 && services.list[0].id == "u/used", "one entry this core runs")
+	run_command(Service_Stop{id = "u/used"}, Caller{kind = .UI}) // a change: services.json written again
+	out, _ := os.read_entire_file(path, context.temp_allocator)
+	v, _ := jg.parse_string(string(out), .JSON, true, context.temp_allocator)
+	o, _ := v.(json.Object)
+	testing.expect(t, o["v"].(json.Integer) == 2 && string(o["later_top"].(json.String)) == "keep me", "the top-level keys as they were")
+	list, _ := o["services"].(json.Array)
+	ids := make(map[string]json.Object, 8, context.temp_allocator)
+	for e in list do if eo, is := e.(json.Object); is do ids[string(eo["id"].(json.String))] = eo
+	testing.expect(t, len(list) == 3 && "u/bad" not_in ids, "the hash mismatch alone is dropped")
+	for id in ([]string{"u/used", "m/sample/web", "u/later"}) {
+		e, has := ids[id]
+		fut, _ := e["future"].(json.Object)
+		arr, _ := fut["x"].(json.Array)
+		testing.expectf(t, has && len(arr) == 2, "%s and its unknown key written back", id)
+	}
+	testing.expect(t, ids["u/used"]["stopped_by_user"].(json.Boolean), "the used entry's own state saved")
+	// and again: a second load and save keeps them (idempotent)
+	services_reset()
+	services_load()
+	services.dirty = true
+	services_save()
+	again, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(again), string(out))
+}
+
+// Log reads as any caller but the user at this Mac sees them: over every window a caller can ask
+// for (since, max_bytes), no piece of a secret shows (an API key, a private key's lines, a
+// pass_env value), each text is whole UTF-8 and whole lines; reading on from each next gives every
+// line once, in order, and the same text a whole read gives. A rotation since the last read starts
+// over (reset), even when the log has grown past since again.
+@(test)
+service_logs_windows_never_leak :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	os.set_env("DH_SVC_TEST_PASS", "pass-env-value-7319")
+	defer os.unset_env("DH_SVC_TEST_PASS")
+	ui := Caller{kind = .UI}
+	script := Caller{kind = .Script}
+	if r := run_command(Service_Save{toml = "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\npass_env = [\"DH_SVC_TEST_PASS\"]\n"}, ui); !testing.expect(t, r.ok, r.error) do return
+	s := services_find("u/web")
+	env, secrets := svc_env(s)
+	found := false
+	for e in env do found ||= e == "DH_SVC_TEST_PASS=pass-env-value-7319"
+	testing.expect(t, found && len(secrets) == 1, "pass_env's value reaches the program, and is a secret of its logs")
+	key := "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"
+	pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAzzzzSECRETLINEONE\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldY\n-----END RSA PRIVATE KEY-----\n"
+	log := fmt.tprintf("héllo wörld ✓\nkey %s here\n%sthe value pass-env-value-7319 there\nlast line ✓✓\n", key, pem)
+	dir := fmt.tprintf("%s/services/web/logs", fx.dir)
+	os.make_directory_all(dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/current.log", dir), transmute([]u8)log)
+	frags := []string{key[3:], "SECRETLINEONE", "QUJDREVGR0hJSktMTU5PUFFSU1RVVldY", "pass-env-value-7319"}
+	leaks :: proc(text: string, frags: []string) -> string {
+		for f in frags do for n := 8; n <= len(f); n += 1 do for i := 0; i + n <= len(f); i += 1 do if strings.contains(text, f[i:i + n]) do return f[i:i + n]
+		return ""
+	}
+	read :: proc(since, max_bytes: int, caller: Caller) -> (text: string, next: i64, o: json.Object) {
+		r := run_command(Service_Logs{id = "u/web", since = i64(since), max_bytes = max_bytes}, caller)
+		o = svc_data_of(r)
+		tx, _ := o["text"].(json.String)
+		nx, _ := o["next"].(json.Integer)
+		return string(tx), nx, o
+	}
+	whole, _, _ := read(0, 0, script)
+	testing.expect(t, leaks(whole, frags) == "" && strings.contains(whole, "[REDACTED PRIVATE KEY]") && strings.has_prefix(whole, "héllo") && strings.has_suffix(whole, "last line ✓✓\n"), whole)
+	sizes := []int{1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233}
+	windows := 0
+	for since in 0 ..= len(log) {
+		for mb in sizes {
+			text, next, _ := read(since, mb, script)
+			windows += 1
+			if l := leaks(text, frags); l != "" {
+				testing.expectf(t, false, "since %d max %d: %q shows %q", since, mb, text, l)
+				return
+			}
+			// whole lines, or the cut of one longer than the window (no line end in it)
+			if !utf8.valid_string(text) || (text != "" && !strings.has_suffix(text, "\n") && strings.contains(text, "\n")) {
+				testing.expectf(t, false, "since %d max %d: not whole lines of whole characters: %q", since, mb, text)
+				return
+			}
+			testing.expectf(t, next >= i64(since) || since == 0, "since %d: next %d went back", since, next)
+		}
+	}
+	// reading on from each next (from the second line: since 0 is the tail): every line once, in
+	// order, as the whole read shows them, when the window holds the key's lines; no piece of a
+	// secret and always onward when it does not
+	rest := whole[strings.index_byte(whole, '\n') + 1:]
+	for mb in ([]int{40, 64, 100, 200, 1000}) {
+		b := strings.builder_make(context.temp_allocator)
+		since := 1
+		for n := 0; since < len(log); n += 1 {
+			text, next, _ := read(since, mb, script)
+			strings.write_string(&b, text)
+			if !testing.expectf(t, int(next) > since && n < 100, "max %d: since %d, next %d: no progress", mb, since, next) do return
+			since = int(next)
+		}
+		got := strings.to_string(b)
+		testing.expectf(t, leaks(got, frags) == "", "max %d: read on: %q", mb, got)
+		if mb >= 200 do testing.expectf(t, got == rest, "max %d: read on\n%q\nwant\n%q", mb, got, rest)
+	}
+	testing.expectf(t, windows == (len(log) + 1) * len(sizes), "%d windows", windows)
+	// the user at this Mac: the text as it is, whole lines
+	local, _, _ := read(0, 0, ui)
+	testing.expect_value(t, local, log)
+	// a rotation since: reset, though the log grew past since again
+	_, next0, o0 := read(0, 0, script)
+	turn := string(o0["log"].(json.String))
+	cur := fmt.tprintf("%s/current.log", dir)
+	big := make([]u8, SERVICE_LOG_MAX + 1, context.temp_allocator)
+	for &x in big do x = '\n'
+	_ = os.write_entire_file(cur, big)
+	service_log_rotate("web")
+	_ = os.write_entire_file(cur, transmute([]u8)strings.repeat("after rotation\n", 40, context.temp_allocator))
+	r := run_command(Service_Logs{id = "u/web", since = next0, log = turn}, script)
+	o := svc_data_of(r)
+	testing.expectf(t, o["reset"].(json.Boolean) && o["from"].(json.Integer) == 0 && string(o["log"].(json.String)) != turn, "rotated: reset: %s", r.data)
+	r = run_command(Service_Logs{id = "u/web", since = 15, log = string(o["log"].(json.String))}, script)
+	testing.expect(t, !svc_data_of(r)["reset"].(json.Boolean), "the same turn: no reset")
+}
+
+// argv[0] by name: found only in the job PATH's absolute folders, never by a relative one (that
+// would name a program by the core's working folder).
+@(test)
+service_argv0_skips_relative_path :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	dir := tk_dir(t, "dh-svc-rel")
+	prog := fmt.tprintf("%s/svcprog", dir)
+	_ = os.write_entire_file(prog, transmute([]u8)string("#!/bin/sh\n"))
+	posix.chmod(strings.clone_to_cstring(prog, context.temp_allocator), posix.S_IRWXU)
+	cwd, _ := os.get_working_directory(context.temp_allocator)
+	rel := fmt.tprintf("%s%s", strings.repeat("../", strings.count(strings.trim_right(cwd, "/"), "/"), context.temp_allocator), strings.trim_left(dir, "/"))
+	old := state.settings.jobs_path
+	defer state.settings.jobs_path = old
+	spec := Service_Spec{argv = {"svcprog"}}
+	state.settings.jobs_path = rel
+	testing.expect(t, os.exists(fmt.tprintf("%s/svcprog", rel)), "the relative folder names it from here")
+	testing.expect_value(t, service_resolve_argv0(spec), "")
+	state.settings.jobs_path = fmt.tprintf("%s::%s", rel, dir)
+	testing.expect_value(t, service_resolve_argv0(spec), prog)
+}
+
+// service.changed goes to this Mac's subscribers, never to another machine's core (a hub's
+// subscription), whatever tab the subscriber is bound to.
+@(test)
+service_changed_never_to_a_hub :: proc(t: ^testing.T) {
+	ev := Service_Changed_Event{id = "u/web"}
+	testing.expect(t, !event_visible_to(ev, Caller{kind = .Control, hub = true}), "a hub's subscription")
+	testing.expect(t, !event_visible_to(ev, Caller{kind = .Control, hub = true, tab_id = 5}), "a hub's, bound to a tab")
+	testing.expect(t, event_visible_to(ev, Caller{kind = .Control}), "this Mac's")
+	testing.expect(t, event_visible_to(ev, Caller{kind = .Script, tab_id = 5}), "this Mac's, bound to a tab")
 }

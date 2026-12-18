@@ -578,6 +578,7 @@ emit_event :: proc(ev: Event) {
 event_visible_to :: proc(ev: Event, subscriber: Caller) -> bool {
 	// a command's output: the mod whose token ran it, never other mods, controls or the window
 	if e, ok := ev.(Mod_Exec_Done_Event); ok do return subscriber.kind == .Mod && e.mod_token_id != 0 && subscriber.mod_token_id == e.mod_token_id
+	if _, ok := ev.(Service_Changed_Event); ok do return !subscriber.hub // this Mac's services: never another machine's core (§4.11)
 	if subscriber.tab_id == 0 do return true
 	switch e in ev {
 	case Command_Event:
@@ -613,7 +614,7 @@ event_visible_to :: proc(ev: Event, subscriber: Caller) -> bool {
 	case Finished_Event, Job_Event, Mod_Action_Event, Core_Tick_Event:
 		return true
 	case Service_Changed_Event:
-		return !subscriber.hub // this Mac's services: never another machine's core (§4.11)
+		return false // above
 	case Mod_Exec_Done_Event:
 		return false // above
 	}

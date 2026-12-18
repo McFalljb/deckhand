@@ -18,10 +18,18 @@ package core
 //     saying "the session holder stopped", and restart as usual.
 //
 // Either way new tabs are held again once a holder is attached.
+//
+// Recover automatically (holder_auto_tick): a lost holder proven dead (its pid gone, or another
+// process's by its start time) is replaced as the bar's action does, without the user: a new holder
+// starts, tabs get what Restart session holder gives them, and services start again by their
+// policy. A holder that is away or hung (its process still the one this core started) never is:
+// what runs in it may still run. A failed start is tried again after 5 s, 30 s, 2 min, then every
+// 10 min (a holder that dies at once never makes a loop); one that stayed up 10 min starts that over.
 
 import "core:fmt"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 // What the window shows (Core_Live.holder_lost, or in process holder_lost_now).
 Holder_Lost_Live :: struct {
@@ -47,11 +55,19 @@ Holder_Recover :: struct {
 	stop: bool `cmd:"omit"`, // the old holder still runs but did not answer: stop it first (its sessions end)
 }
 
-// Holder_Recover (main thread). See the top.
-holder_recover :: proc(stop: bool) -> Result {
-	log_fln("Deckhand: session holder: Restart session holder (stop %v), as the user asked", stop)
+// The tabs of the lost holder still ending (their terminals not torn down yet).
+@(private = "file")
+holder_tabs_ending :: proc() -> bool {
+	for _, t in terms do if t.running && t.pty.held != 0 do return true
+	return false
+}
+
+// Holder_Recover (main thread), or Recover automatically (auto). See the top.
+holder_recover :: proc(stop: bool, auto := false) -> Result {
+	if auto do log_ln("Deckhand: session holder: proven gone (pid", hc.pid, "): starting a new one (Recover automatically)")
+	else do log_fln("Deckhand: session holder: Restart session holder (stop %v), as the user asked", stop)
 	if !sync.atomic_load(&hc.lost) || hc.handed do return fail("the session holder is not lost")
-	for _, t in terms do if t.running && t.pty.held != 0 do return fail("the tabs of the lost session holder are still ending: try again in a moment")
+	if holder_tabs_ending() do return fail("the tabs of the lost session holder are still ending: try again in a moment")
 	old_pid := hc.pid
 	old_instance := strings.clone(hc.instance, context.temp_allocator)
 	old_path := strings.clone(hc.path, context.temp_allocator)
@@ -123,10 +139,54 @@ holder_recover :: proc(stop: bool) -> Result {
 		socket_forget_tab(tab.id)
 	}
 	log_fln("Deckhand: session holder: attached again (%s), %d session(s) back", same ? "the same run" : "a new one", n)
-	if n > 0 do window_toast(fmt.tprintf("The session holder is back: %d session%s reconnected, and new tabs keep running again.", n, n == 1 ? "" : "s"))
+	if auto do window_toast("Session holder restarted: the last one stopped. Tabs that ran in it ended; services start again.")
+	else if n > 0 do window_toast(fmt.tprintf("The session holder is back: %d session%s reconnected, and new tabs keep running again.", n, n == 1 ? "" : "s"))
 	else do window_toast("A session holder runs again: tabs opened from now on keep running when Deckhand's core restarts.")
 	window_state_changed()
 	return {ok = true}
+}
+
+// Recover automatically's schedule: tries so far (since the last steady holder), the next one's
+// time and the last success's (ms on a monotonic clock).
+Holder_Auto :: struct {
+	n:     int,
+	next:  i64,
+	ok_at: i64,
+}
+holder_auto: Holder_Auto
+
+HOLDER_AUTO_DELAYS := [?]i64{5_000, 30_000, 120_000, 600_000} // after the 1st, 2nd, 3rd, later tries
+HOLDER_AUTO_STEADY :: 600_000 // a holder up this long: its loss starts the schedule over
+
+// Whether to try now (and the try counted) for a holder that is dead (proven) or not. Pure.
+holder_auto_due :: proc(a: ^Holder_Auto, now: i64, dead: bool) -> bool {
+	if !dead do return false
+	if a.ok_at != 0 && now - a.ok_at >= HOLDER_AUTO_STEADY do a^ = {}
+	if a.n > 0 && now < a.next do return false
+	a.next = now + HOLDER_AUTO_DELAYS[min(a.n, len(HOLDER_AUTO_DELAYS) - 1)]
+	a.n += 1
+	return true
+}
+
+// The holder this run used is lost and proven gone: its pid runs nothing, or another process (its
+// start time is not the one recorded). Not answering alone (away, hung, stopped) is not enough.
+holder_proven_dead :: proc() -> bool {
+	if !state.settings.keep_sessions || !sync.atomic_load(&hc.lost) || hc.handed || hc.pid <= 0 do return false
+	now, ok := lock_proc_ident(hc.pid)
+	if !ok || !pid_running(hc.pid) do return true
+	return hc.pid_start != 0 && now.start != hc.pid_start
+}
+
+// Main thread, every tick: Recover automatically (see the top).
+holder_auto_tick :: proc() {
+	@(static) t0: time.Tick
+	if replica_process || !holder_proven_dead() || holder_tabs_ending() do return
+	if t0 == {} do t0 = time.tick_now()
+	now := i64(time.duration_milliseconds(time.tick_since(t0))) + 1
+	if !holder_auto_due(&holder_auto, now, true) do return
+	r := holder_recover(false, auto = true)
+	if r.ok do holder_auto.ok_at = now
+	else do log_ln("Deckhand: session holder: Recover automatically failed:", r.error, "- tried again in", HOLDER_AUTO_DELAYS[min(holder_auto.n - 1, len(HOLDER_AUTO_DELAYS) - 1)] / 1000, "s")
 }
 
 // The tabs that waited for a holder that is gone now: they end here, saying why, and restart as

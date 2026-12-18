@@ -5774,3 +5774,68 @@ services_page_layout :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, drawn, 8)
 }
+
+@(private = "file")
+proof_log_reads: int // services_log_poll_keeps_results: the drawer's service_logs reads answered
+
+// The log drawer's reads (once a second while it shows) never replace last_result, the answer a
+// component is waiting for: with the drawer open, a refused save's error stays in the editor (and
+// in window.last_result) however many reads land, before or after the next frame, while each read
+// still reaches the drawer.
+@(test)
+services_log_poll_keeps_results :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	old, live := core.state, ui_bridge_live
+	defer core.state, ui_bridge_live = old, live
+	core.state = proof_state()
+	s := &core.state
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Services
+	s.page_detail = {page = "services", id = "u/api"}
+	s.services = make([dynamic]core.Service_Row, context.temp_allocator)
+	append(&s.services, core.Service_Row{id = "u/api", name = "API", owner = "user", status = .Running, health = "none"})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, s, "") do return
+	ui_bridge_live = &b
+	proof_log_reads = 0
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {
+		#partial switch c in cmd {
+		case core.Service_Save: return core.fail("mkdocs was not found")
+		case core.Service_Logs:
+			proof_log_reads += 1
+			from := c.since
+			return {ok = true, data = fmt.tprintf(`{{"id":"u/api","text":"read %d\n","from":%d,"next":%d,"size":%d,"reset":false}}`, proof_log_reads, from, from + 7, from + 7)}
+		}
+		return {ok = true}
+	}
+	frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State) -> ^uiir.Tree {
+		s.version += 1
+		ui_bridge_sync_views(b, s)
+		proof_frame(t, b, "services log poll")
+		proof_frame(t, b, "services log poll")
+		return ui_bridge_tree(b)
+	}
+	poll :: proc(b: ^UI_Host_Bridge) -> bool {
+		b.tail.at = {} // the next second has come
+		return ui_bridge_tail_tick(b)
+	}
+	tree := frame(t, &b, s)
+	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "page_header"))), "New service…")
+	tree = frame(t, &b, s)
+	testing.expect(t, proof_click(&b, proof_id(tree, "save", proof_find(tree, "service_editor"))), "Save")
+	// reads land before the frame that would show the save's answer, and after it
+	for _ in 0 ..< 3 do testing.expect(t, poll(&b), "a read")
+	for round in 0 ..< 3 {
+		tree = frame(t, &b, s)
+		editor := proof_find(tree, "service_editor")
+		err := proof_find(tree, "error", editor)
+		testing.expectf(t, editor != 0 && err != 0 && uiir.str_get(tree, tree.nodes[err].text) == "mkdocs was not found", "round %d: the save's error stays in the editor", round)
+		win := b.host.views["window"].json
+		testing.expectf(t, strings.contains(win, `"command":"service_save"`) && strings.contains(win, "mkdocs was not found"), "round %d: last_result is still the save's: %s", round, win)
+		log := proof_find(tree, "text", proof_find(tree, "service_log"))
+		testing.expectf(t, log != 0 && strings.contains(uiir.str_get(tree, tree.nodes[log].text), fmt.tprintf("read %d\n", proof_log_reads)), "round %d: the newest read is in the drawer", round)
+		testing.expect(t, poll(&b), "a read")
+	}
+	testing.expect_value(t, proof_log_reads, 6) // sometimes: every read ran
+}

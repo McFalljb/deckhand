@@ -164,7 +164,7 @@ UI_Host_Bridge :: struct {
 	chat_timer: core.Chat_Search_Timer,
 	filter_timer: core.Files_Filter_Timer,
 	chat_async: Client_Async,
-	tail: struct {async: Client_Async, id: string, next: i64, at: time.Tick}, // the Services log drawer (ui_bridge_tail_tick)
+	tail: struct {async: Client_Async, id: string, next: i64, at: time.Tick, seq: u64}, // the Services log drawer (ui_bridge_tail_tick)
 	chat_request: u64,
 	chat_sock: rawptr,
 	job_detail: string, // selected note, redacted for display; never a source for Save
@@ -1369,8 +1369,9 @@ ui_bridge_chat_poll :: proc(b: ^UI_Host_Bridge) {
 // The Services page's log drawer (ui/deckhand/components/services.lua): while this window shows a
 // service's log (the Services page with view.page_detail {services, id}), that log's next bytes
 // once a second (service_logs{id, since}), never blocking the frame. The reply is the window's
-// last_result, where the drawer appends it; its next is the following read's since. A paired
-// browser's drawer reads its own (core ui_supervisor_tail_tick). true: a reply came.
+// service_log view (bundled-only), where the drawer appends it; its next is the following read's
+// since. A paired browser's drawer reads its own (core ui_supervisor_tail_tick). true: a reply
+// came.
 ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 	if b == nil || b.cfg.platform == "web" do return false
 	t := &b.tail
@@ -1409,8 +1410,17 @@ ui_bridge_tail_tick :: proc(b: ^UI_Host_Bridge) -> bool {
 		next: struct {id: string, next: i64}
 		if ok, _ := core.atlas_wire_decode(res.data, &next); ok && next.id == t.id do t.next = next.next
 	}
-	ui_bridge_result(b, "service_logs", res)
-	return true
+	// Its own selector, never last_result: a read once a second must not replace another
+	// command's answer that the UI has yet to see (a save's error, say).
+	if res.remote != 0 do return false
+	t.seq += 1
+	out := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&out, `{{"seq":%d,"command":"service_logs","ok":%v,"error":`, t.seq, res.ok)
+	core.json_quote(&out, res.error)
+	data := "null"
+	if res.data != "" do if canon, valid := uiir.canonical_json(res.data, context.temp_allocator); valid do data = canon
+	fmt.sbprintf(&out, `,"data":%s}}`, data)
+	return uilua.host_set_view(&b.host, "service_log", strings.to_string(out), canonical = true)
 }
 
 ui_bridge_filter_tick :: proc(b: ^UI_Host_Bridge) {
@@ -1498,7 +1508,7 @@ ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result, save_
 		case: return
 		}
 	}
-	if id != "search_chats" && id != "service_logs" do b.query_request = 0 // the log drawer's reads never drop a query in flight
+	if id != "search_chats" do b.query_request = 0
 	out := strings.builder_make(context.temp_allocator)
 	b.result_seq += 1
 	b.pair_until, b.pair_seen = 0, false

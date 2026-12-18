@@ -7,8 +7,10 @@
 -- opens beside the cards, or in their place on a narrow window or a phone; which one is the
 -- core's (set_page_detail{page = "services"}, view.page_detail), and while it shows, the window
 -- (ui_bridge_tail_tick) or the core for a browser (ui_supervisor_tail_tick) reads the log's next
--- bytes once a second (service_logs{id, since}): the replies come as window.last_result, and the
--- drawer appends them here. Every button is a core command. Reads deck.view.services.
+-- bytes once a second (service_logs{id, since}): the replies come in their own view,
+-- deck.view.service_log (never window.last_result, so they cannot replace another command's
+-- answer), and the drawer appends them here. Every button is a core command. Reads
+-- deck.view.services.
 local k = ui.kit
 
 -- Each status: its word, its tone (POLISH-V2.md Colour) and its glyph (kit.status_icon), in the
@@ -73,14 +75,16 @@ local TAIL_MAX = 64 * 1024
 local specs = {}
 -- the last service_save's answer: {seq, ok, error, id, note}
 local saved = {seq = 0}
-local seen = 0
+-- the last reply read from each channel: window.last_result's and service_log's own sequences
+local seen = {result = 0, log = 0}
 
-local function note(reply)
+local function note(reply, channel)
 	local seq = reply.seq or 0
-	if seq <= seen then return end
-	seen = seq
+	if seq <= seen[channel] then return end
+	seen[channel] = seq
 	local d = type(reply.data) == "table" and reply.data or {}
-	if reply.command == "service_logs" and reply.ok and d.id then
+	if channel == "log" then
+		if reply.command ~= "service_logs" or not reply.ok or not d.id then return end
 		local t = tails[d.id]
 		local text = d.text or ""
 		if t and not d.reset and d.from == t.next then text = t.text .. text end
@@ -343,7 +347,8 @@ return ui.component{
 		local client = v.client or {}
 		local mac = (client.caps or {}).local_window == true
 		local reply = (v.window or {}).last_result or {}
-		note(reply)
+		note(reply, "result")
+		note(v.service_log or {}, "log")
 		local detail = (nav.page_detail or {}).page == "services" and (nav.page_detail.id or "") or ""
 		local t = tails[detail]
 		local copy = {}

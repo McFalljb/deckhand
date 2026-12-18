@@ -619,7 +619,7 @@ def scenario(name, theme, mode, platform):
         st["page_detail"] = {"page": "services", "id": "u/docs"}
         reply = {"seq": 30, "command": "service_logs", "ok": True, "error": "",
                  "data": {"id": "u/docs", "text": LOG, "from": 0, "next": len(LOG.encode()), "size": len(LOG.encode()), "reset": False}}
-        v["web_result" if platform != "native" else "window"] = dict(v.get("window", {}) if platform == "native" else {}, last_result=reply)
+        v["service_log"] = reply
     if name == "mods-detail":
         st["page_detail"] = {"page": "mods", "id": "runner"}
     focus, _, target = FOCUS.get(name, "").partition(":")

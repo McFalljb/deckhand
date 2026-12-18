@@ -759,6 +759,16 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	matches := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(matches, `"serial":17`) && strings.contains(matches, `"session_id":"sess_fedcba9876543210"`) && !strings.contains(matches, "private"), "only opaque transcript handles")
 	clear(&ui_sup.wbuf)
+	// The Services log drawer's reads have their own selector: never web_result's last_result
+	// (another command's answer the browser has yet to see), and never the log's path.
+	link_web_result("service_logs", {ok = true, data = `{"id":"u/api","text":"one\n","from":0,"next":4,"size":4,"reset":false,"path":"/private/log"}`}, 0)
+	read := string(ui_sup.wbuf[:])
+	testing.expectf(t, strings.contains(read, `"views":{"service_log":{"seq":`) && strings.contains(read, `"text":"one\n"`) && !strings.contains(read, "web_result") && !strings.contains(read, "private"), "the log read's own view: %s", read)
+	line, perr := json.parse_string(strings.trim_space(read), .JSON, true, context.temp_allocator)
+	views := (line.(json.Object) or_else nil)["views"].(json.Object) or_else nil
+	data := (views["service_log"].(json.Object) or_else nil)["data"].(json.Object) or_else nil
+	testing.expectf(t, perr == nil && (data["next"].(json.Integer) or_else 0) == 4, "one JSON line: %v %s", perr, read)
+	clear(&ui_sup.wbuf)
 	// No project 999 exists. If any read crosses the command boundary it
 	// immediately answers with an error visible on this subscribed link.
 	term := "deployment"

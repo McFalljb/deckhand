@@ -128,7 +128,7 @@ Ui_Supervisor :: struct {
 	owner:        u64, // paired device; ticket authority is still the individual link
 	web_result_seq: u64,
 	find: struct {root, query: string, serial: u64, started: time.Tick, waiting: u64},
-	tail: struct {id: string, next: i64, at: time.Tick}, // the browser's Services log drawer (ui_supervisor_tail_tick)
+	tail: struct {id: string, next: i64, at: time.Tick, seq: u64}, // the browser's Services log drawer (ui_supervisor_tail_tick)
 	web_cleanup: map[u64]bool, // Mac-owned cleanup confirmation IDs for this VM
 	web_results: map[u64]Web_Outcome, // followed request -> command and originating save serial
 	events:       map[json.Integer]Ui_Event_Origin,

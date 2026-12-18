@@ -329,9 +329,11 @@ services_page_editor :: proc(t: ^testing.T) {
 	for e in h.effects do testing.expectf(t, !strings.contains(e.json, `"id"`), "a new service's save names no id: %s", e.json)
 	window(&h, `{"last_result":{"seq":5,"command":"service_save","ok":false,"error":"mkdocs was not found","data":null}}`)
 	testing.expect(t, sp_text(tr, sp_under(tr, waveb_find(tr, "service_editor"), "error")) == "mkdocs was not found", "a refused save says why and stays open")
-	// a log reply between the save and its answer changes nothing
-	window(&h, `{"last_result":{"seq":6,"command":"service_logs","ok":true,"error":"","data":{"id":"u/x","text":"","from":0,"next":0,"size":0,"reset":false}}}`)
-	testing.expect(t, waveb_find(tr, "service_editor") != 0, "still open")
+	// a log read (its own view) changes nothing
+	h.view_rev += 1
+	assert(host_set_view(&h, "service_log", `{"seq":1,"command":"service_logs","ok":true,"error":"","data":{"id":"u/x","text":"","from":0,"next":0,"size":0,"reset":false}}`))
+	host_update(&h)
+	testing.expect(t, sp_text(tr, sp_under(tr, waveb_find(tr, "service_editor"), "error")) == "mkdocs was not found", "still open, with its error")
 	sp_fire(t, &h, PROFILE_DESKTOP, "service_editor", "save", want = {`"action":"service_save"`})
 	window(&h, `{"last_result":{"seq":7,"command":"service_save","ok":true,"error":"","data":{"id":"u/docs","hash":"ab","argv0":"/x/mkdocs","note":"Services need Keep sessions running (Settings › Sessions & files)"}}}`)
 	testing.expect(t, waveb_find(tr, "service_editor") == 0, "an accepted save closes it")
@@ -350,6 +352,7 @@ services_page_editor :: proc(t: ^testing.T) {
 
 // The log drawer: the replies appended in order; a reset, or a reply that does not start where
 // the last ended, starts the text again; Copy and × are its own; the text is the newest at the end.
+// The replies come in their own view (service_log, the same on the web), never last_result.
 @(test)
 services_page_log_drawer :: proc(t: ^testing.T) {
 	pkg: Package
@@ -367,8 +370,8 @@ services_page_log_drawer :: proc(t: ^testing.T) {
 		reply :: proc(h: ^Host, platform: string, seq: ^int, from, next: int, text: string, reset := false, id := "u/api") {
 			seq^ += 1
 			h.view_rev += 1
-			assert(host_set_view(h, platform == "web" ? "web_result" : "window",
-				fmt.tprintf(`{{"last_result":{{"seq":%d,"command":"service_logs","ok":true,"error":"","data":{{"id":"%s","text":"%s","from":%d,"next":%d,"size":%d,"reset":%v}}}}}}`, seq^, id, text, from, next, next, reset)))
+			assert(host_set_view(h, "service_log",
+				fmt.tprintf(`{{"seq":%d,"command":"service_logs","ok":true,"error":"","data":{{"id":"%s","text":"%s","from":%d,"next":%d,"size":%d,"reset":%v}}}}`, seq^, id, text, from, next, next, reset)))
 			host_update(h)
 		}
 		shown :: proc(tr: ^uiir.Tree) -> string {return sp_text(tr, sp_under(tr, waveb_find(tr, "service_log"), "text"))}

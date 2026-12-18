@@ -1316,8 +1316,9 @@ ui_supervisor_chat_tick :: proc() {
 // The Services page's log drawer in a paired browser (ui/deckhand/components/services.lua):
 // while it shows a service's log (the Services page with view.page_detail {services, id}), that
 // log's next bytes once a second (service_logs{id, since}: the browser's own read, so redacted),
-// as the window's ui_bridge_tail_tick asks for its own. The reply is the browser's web_result,
-// where the drawer appends it; its next is the following read's since.
+// as the window's ui_bridge_tail_tick asks for its own. The reply is the browser's service_log
+// view (never web_result's last_result), where the drawer appends it; its next is the following
+// read's since.
 SERVICE_TAIL_EVERY :: time.Second
 
 @(private)
@@ -1372,9 +1373,17 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 		return
 	}
 	if r.error == "needs_confirmation" do return
-	ui_sup.web_result_seq += 1
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, ui_sup.web_result_seq, name, r.ok)
+	// The log drawer's reads have their own selector (service_log, bundled-only like web_result):
+	// a read once a second must never replace last_result, another command's pending answer.
+	log := name == "service_logs"
+	if log {
+		ui_sup.tail.seq += 1
+		fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"service_log":{{"seq":%d,"command":"%s","ok":%v,"error":`, ui_sup.tail.seq, name, r.ok)
+	} else {
+		ui_sup.web_result_seq += 1
+		fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, ui_sup.web_result_seq, name, r.ok)
+	}
 	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
 	if name == "job_create" && save_serial != 0 do fmt.sbprintf(&b, `,"save_serial":%d`, save_serial)
 	if name == "memory_list" && r.ok {
@@ -1504,7 +1513,7 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 			}
 		}
 	}
-	strings.write_string(&b, `}}}}`)
+	strings.write_string(&b, log ? `}}}` : `}}}}`)
 	ui_supervisor_write(strings.to_string(b))
 }
 

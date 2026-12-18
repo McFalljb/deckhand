@@ -805,7 +805,7 @@ test("elided text fits and keeps complete graphemes at both cuts", async () => {
   }
 });
 
-test("renderer: without canvas, both elision modes keep the full label and use CSS ellipsis", async () => {
+test("renderer: with room, both elision modes show the full label without a tooltip", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
     const r = applyPatch(full(), ok(decodePatchText(golden("patch_elide"))));
@@ -816,7 +816,7 @@ test("renderer: without canvas, both elision modes keep the full label and use C
       const label = root.find((e) => e.getAttribute("data-uit-key") === key)!;
       assert.equal(label.textContent, text);
       assert.equal(label.getAttribute("aria-label"), text);
-      assert.ok(label.hasClass("uit-cut"));
+      assert.equal(label.find((e) => e.getAttribute("role") === "tooltip"), null);
     }
   });
 });
@@ -824,12 +824,16 @@ test("renderer: without canvas, both elision modes keep the full label and use C
 // Elided text in a fake flex row: a text's basis is its pinned width, else what it shows (fit), or
 // 0 when it grows; an overflow is taken from each child by basis × flex-shrink, extra room goes to
 // growing children; nothing is laid out while hidden (display:none). The observer fires, like a
-// ResizeObserver, only for elements whose size changed since the last frame.
+// ResizeObserver, only for elements whose size changed since the last frame. The page draws a
+// digit 10 px wide (tabular numerals) where the canvas says 8, as a real canvas ignores
+// font-variant-numeric; an absolutely positioned element is as wide as the text it draws.
 async function elisionLayout(run: (x: {
   b: Bundle; root: FakeElement; frame: () => number; set: (o: { hidden?: boolean; room?: number }) => void;
   render: (texts: { key: string; text: string; grow?: boolean; plain?: boolean }[]) => Promise<void>;
   width: (key: string) => number;
   shown: (key: string) => string;
+  drawn: (s: string) => number;
+  tip: (key: string) => boolean;
 }) => Promise<void>) {
   // A bundle of its own: the measuring canvas is cached per module.
   const b = await loadBundle(`export { UiTreeView } from "../uitree/Renderer.tsx";\nexport { decodeFull as decode } from "../uitree/store.ts";\n// elision layout`);
@@ -839,10 +843,12 @@ async function elisionLayout(run: (x: {
     const saved = { rect: proto.getBoundingClientRect, rects: proto.getClientRects, has: proto.hasAttribute, style: g.getComputedStyle, create: g.document.createElement };
     let hidden = false, room = 200;
     const own = (e: any) => e.childNodes.filter((c: any) => c.nodeType === 3).map((c: any) => c.data).join("");
+    const drawn = (s: string) => [...s].reduce((n, c) => n + (/[0-9]/.test(c) ? 10 : 8), 0);
     const grows = (e: any) => e.getAttribute("data-uit-key")?.startsWith("grow");
-    const basis = (e: any) => grows(e) ? 0 : Math.min(room, e.style.width ? parseFloat(e.style.width) : own(e).length * 8);
+    const basis = (e: any) => grows(e) ? 0 : Math.min(room, e.style.width ? parseFloat(e.style.width) : drawn(own(e)));
     const width = (e: any) => {
       if (hidden) return 0;
+      if (e.style.position === "absolute") return drawn(e.textContent);
       const row = e.parentNode.childNodes.filter((c: any) => c.nodeType === 1);
       const total = row.reduce((n: number, c: any) => n + basis(c), 0);
       if (total <= room) return grows(e) ? (room - total) / row.filter(grows).length : basis(e);
@@ -892,6 +898,8 @@ async function elisionLayout(run: (x: {
           await flush();
         },
         shown: (key) => own(root.find((e) => e.getAttribute("data-uit-key") === key)),
+        drawn,
+        tip: (key) => !!root.find((e) => e.getAttribute("data-uit-key") === key)!.find((e) => e.getAttribute("role") === "tooltip"),
         width: (key) => root.find((e) => e.getAttribute("data-uit-key") === key)!.getBoundingClientRect().width,
       });
     } finally {
@@ -955,6 +963,22 @@ test("renderer: an elided text gives way before the status word beside it", asyn
     for (let i = 0; i < 4; i++) { frame(); await flush(); }
     assert.ok(width("status") > 47.9, `Unread keeps its width: ${width("status")}`); // gives way by basis × 1000
     assert.ok(shown("place").endsWith("…") && shown("place").length * 8 <= width("place"), shown("place"));
+  });
+});
+
+// "Used 11m ago" in a sidebar row: the canvas measured it 4 px narrower than the page draws it
+// (tabular numerals), so its box was pinned too narrow and .uit-clip cut it with no tooltip.
+test("renderer: an elided text with digits fits its box as drawn, or is cut with a tooltip", async () => {
+  await elisionLayout(async ({ set, render, frame, shown, width, drawn, tip }) => {
+    for (const room of [400, 90, 50]) {
+      set({ room });
+      await render([{ key: "meta", text: "Used 11m ago" }]);
+      for (let i = 0; i < 4; i++) { frame(); await flush(); }
+      const s = shown("meta");
+      assert.ok(drawn(s) <= width("meta"), `room ${room}: "${s}" draws ${drawn(s)} px in ${width("meta")}`);
+      assert.equal(tip("meta"), s !== "Used 11m ago", `room ${room}: "${s}" has a tooltip only when cut`);
+      if (room === 400) assert.equal(s, "Used 11m ago");
+    }
   });
 });
 

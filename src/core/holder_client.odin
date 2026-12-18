@@ -162,6 +162,13 @@ when TEST_HOOKS {
 } else {
 	holder_peer_ids :: trust.CORE_IDS
 }
+// The session holder's executable name (holder_stop_ours). The unit tests' fake holder is the test
+// binary itself and sets its name; a constant in release builds.
+when TEST_HOOKS {
+	holder_bin_name: string = HOLDER_BIN
+} else {
+	holder_bin_name :: HOLDER_BIN
+}
 
 // "" if the code of the process a holder socket's token names (read at connect, before any byte)
 // has the holder's designated requirement as our own signature gives it (trust.peer_dr_check:
@@ -867,11 +874,17 @@ holder_keeps_sessions :: proc() -> bool {
 	return hc.on && state.settings.keep_sessions
 }
 
-// The holder this run attached to still runs (it may be lost: not answering, not gone). Not after
-// a GOODBYE: a shutdown hangs everything up.
+// The holder this run attached to still runs (it may be lost: not answering, not gone): its pid
+// runs, and, when its start time was read at attach, that process (holder_stop_ours: a session
+// holder that started then). A pid reused since is not it. Not after a GOODBYE: a shutdown hangs
+// everything up. The one rule for Recover automatically (holder_proven_dead is its negation),
+// Restart session holder, the lost bar, services (services_facts) and the tabs.
 holder_alive :: proc() -> bool {
 	if hc.pid <= 0 || hc.handed do return false
-	return pid_running(hc.pid)
+	if !pid_running(hc.pid) do return false
+	if hc.pid_start == 0 do return true
+	now, ok := lock_proc_ident(hc.pid)
+	return holder_stop_ours(hc.pid_start, now, ok)
 }
 
 // pid runs: it exists (kill 0) and, on Linux, is not a zombie (a child of ours nobody reaped yet,

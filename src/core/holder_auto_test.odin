@@ -3,6 +3,7 @@ package core
 // Recover automatically (holder_recover.odin): only a lost holder proven gone is replaced, and a
 // replacement that keeps failing (or keeps dying) backs off instead of looping.
 
+import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
@@ -48,44 +49,61 @@ holder_auto_schedule :: proc(t: ^testing.T) {
 	}
 }
 
-// Proven dead: lost, not handed over, Keep sessions running on, and its pid runs nothing or
-// another process (start time). Its own process still there (away, hung, stopped) is not.
+// Proven dead: lost, not handed over, Keep sessions running on, and holder_alive says no: its pid
+// runs nothing, or a process that is not the holder this core attached to (its start time, or its
+// executable: not a session holder). Its own process still there (away, hung, stopped) is not.
+// While lost, holder_alive and holder_proven_dead always disagree: one rule (finding e).
 @(test)
 holder_proven_dead_rules :: proc(t: ^testing.T) {
-	saved_pid, saved_start, saved_lost, saved_handed, saved_keep := hc.pid, hc.pid_start, sync.atomic_load(&hc.lost), hc.handed, state.settings.keep_sessions
-	defer {
-		hc.pid, hc.pid_start, hc.handed = saved_pid, saved_start, saved_handed
-		sync.atomic_store(&hc.lost, saved_lost)
-		state.settings.keep_sessions = saved_keep
-	}
-	me := i32(posix.getpid())
-	id, ok := lock_proc_ident(me)
-	if !testing.expect(t, ok && id.start != 0) do return
-	gone := posix.fork() // a child that exited and was reaped: its pid runs nothing
-	if gone == 0 do posix._exit(0)
-	st: i32
-	posix.waitpid(gone, &st, {})
-	Row :: struct {
-		pid:            i32,
-		start:          i64,
-		lost, handed:   bool,
-		keep:           bool,
-		dead:           bool,
-	}
-	rows := []Row {
-		{i32(gone), id.start, true, false, true, true}, // gone
-		{me, id.start + 1, true, false, true, true}, // its pid is another process's
-		{me, id.start, true, false, true, false}, // its own process: away or hung
-		{me, 0, true, false, true, false}, // no start time to compare: not proven
-		{i32(gone), id.start, false, false, true, false}, // not lost
-		{i32(gone), id.start, true, true, true, false}, // handed to another core
-		{i32(gone), id.start, true, false, false, false}, // Keep sessions running off: no holder wanted
-		{0, 0, true, false, true, false}, // never had one
-	}
-	for r, i in rows {
-		hc.pid, hc.pid_start, hc.handed = r.pid, r.start, r.handed
-		sync.atomic_store(&hc.lost, r.lost)
-		state.settings.keep_sessions = r.keep
-		testing.expectf(t, holder_proven_dead() == r.dead, "row %d: %v", i, r)
+	when TEST_HOOKS { // holder_bin_name is a constant without the test hooks
+		saved_pid, saved_start, saved_lost, saved_handed, saved_keep := hc.pid, hc.pid_start, sync.atomic_load(&hc.lost), hc.handed, state.settings.keep_sessions
+		saved_bin := holder_bin_name
+		defer {
+			hc.pid, hc.pid_start, hc.handed = saved_pid, saved_start, saved_handed
+			sync.atomic_store(&hc.lost, saved_lost)
+			state.settings.keep_sessions = saved_keep
+			holder_bin_name = saved_bin
+		}
+		me := i32(posix.getpid())
+		id, ok := lock_proc_ident(me)
+		if !testing.expect(t, ok && id.start != 0) do return
+		gone := posix.fork() // a child that exited and was reaped: its pid runs nothing
+		if gone == 0 do posix._exit(0)
+		st: i32
+		posix.waitpid(gone, &st, {})
+		exe := holder_pid_exe(me)
+		mine := exe[strings.last_index_byte(exe, '/') + 1:] // this test binary stands for the holder
+		Row :: struct {
+			pid:            i32,
+			start:          i64,
+			lost, handed:   bool,
+			keep:           bool,
+			bin:            string, // the holder's executable name
+			dead:           bool,
+		}
+		rows := []Row {
+			{i32(gone), id.start, true, false, true, mine, true}, // gone
+			{me, id.start + 1, true, false, true, mine, true}, // its pid is another process's (start time)
+			{me, id.start, true, false, true, HOLDER_BIN, true}, // an unrelated live process: not a session holder
+			{me, id.start, true, false, true, mine, false}, // its own process: away or hung
+			{me, 0, true, false, true, mine, false}, // no start time to compare: not proven
+			{i32(gone), id.start, false, false, true, mine, false}, // not lost
+			{i32(gone), id.start, true, true, true, mine, false}, // handed to another core
+			{i32(gone), id.start, true, false, false, mine, false}, // Keep sessions running off: no holder wanted
+			{0, 0, true, false, true, mine, false}, // never had one
+		}
+		agree := 0
+		for r, i in rows {
+			hc.pid, hc.pid_start, hc.handed = r.pid, r.start, r.handed
+			sync.atomic_store(&hc.lost, r.lost)
+			state.settings.keep_sessions = r.keep
+			holder_bin_name = r.bin
+			testing.expectf(t, holder_proven_dead() == r.dead, "row %d: %v", i, r)
+			if r.lost && !r.handed && r.keep && r.pid > 0 {
+				testing.expectf(t, holder_alive() == !holder_proven_dead(), "row %d: holder_alive and holder_proven_dead agree: %v", i, r)
+				agree += 1
+			}
+		}
+		testing.expect_value(t, agree, 5)
 	}
 }

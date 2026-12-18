@@ -571,7 +571,8 @@ start fresh.
 - **The Mac sleeps, or Deckhand Core stalls for a while**: sessions keep running. If the holder
   stopped hearing from Deckhand Core meanwhile, the core attaches to it again and its tabs carry
   on. Both logs (`holder.log`, `core.log` in the runtime folder) give each line's time in UTC.
-- **The session holder crashes** (its process is gone) while **Keep sessions running** is on:
+- **The session holder crashes** (its process is gone, or its process id now belongs to another
+  program) while **Keep sessions running** is on:
   Deckhand starts a new one by itself and a toast says "Session holder restarted". The sessions
   the old one kept have ended: their tabs restart as usual (pi, Claude and Codex resume from
   their files, shells start fresh), and services start again by their rules. If a new holder

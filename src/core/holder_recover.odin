@@ -20,7 +20,7 @@ package core
 // Either way new tabs are held again once a holder is attached.
 //
 // Recover automatically (holder_auto_tick): a lost holder proven dead (its pid gone, or another
-// process's by its start time) is replaced as the bar's action does, without the user: a new holder
+// process's: holder_alive's one rule) is replaced as the bar's action does, without the user: a new holder
 // starts, tabs get what Restart session holder gives them, and services start again by their
 // policy. A holder that is away or hung (its process still the one this core started) never is:
 // what runs in it may still run. A failed start is tried again after 5 s, 30 s, 2 min, then every
@@ -168,13 +168,12 @@ holder_auto_due :: proc(a: ^Holder_Auto, now: i64, dead: bool) -> bool {
 	return true
 }
 
-// The holder this run used is lost and proven gone: its pid runs nothing, or another process (its
-// start time is not the one recorded). Not answering alone (away, hung, stopped) is not enough.
+// The holder this run used is lost and proven gone: holder_alive's negation (its pid runs nothing,
+// or another process: not a session holder that started when it did). Not answering alone (away,
+// hung, stopped) is not enough.
 holder_proven_dead :: proc() -> bool {
 	if !state.settings.keep_sessions || !sync.atomic_load(&hc.lost) || hc.handed || hc.pid <= 0 do return false
-	now, ok := lock_proc_ident(hc.pid)
-	if !ok || !pid_running(hc.pid) do return true
-	return hc.pid_start != 0 && now.start != hc.pid_start
+	return !holder_alive()
 }
 
 // Main thread, every tick: Recover automatically (see the top).
@@ -212,5 +211,6 @@ holder_term_ended :: proc(t: ^Term, what: string) {
 // session holder binary and started when the one this core attached to did (recorded_start, at
 // attach). A pid reused since (another Deckhand's holder, say) never matches.
 holder_stop_ours :: proc(recorded_start: i64, now: Lock_Holder, ok: bool) -> bool {
-	return ok && recorded_start != 0 && now.start == recorded_start && strings.has_suffix(now.exe, "/" + HOLDER_BIN)
+	name := now.exe[strings.last_index_byte(now.exe, '/') + 1:]
+	return ok && recorded_start != 0 && now.start == recorded_start && name == holder_bin_name && len(name) < len(now.exe)
 }

@@ -1483,7 +1483,7 @@ your previous tab.
   and a message says so. An exited Claude Code, Codex, Antigravity or Copilot tab shows
   **Restart** too, which resumes its conversation.
 - **To restart a session's agent process fresh**, click the circular arrow (**Restart session**) in
-  the tab strip, choose **Restart session** from the session's row menu or **File › Restart
+  the tab strip (in a browser too; on a phone, choose **Restart session** from the tab's menu), choose **Restart session** from the session's row menu or **File › Restart
   session**, or run "Restart session" in the palette. Unlike `/reload`, this stops the old agent
   process (pi, Claude Code, Codex, or Antigravity), waits for it to exit so two processes never
   write the same session file, and starts a brand-new process on the same conversation so binary
@@ -2238,7 +2238,8 @@ as it does anywhere else.
   with prompt dots (see below) they step between the prompts you sent there
   instead, the ones the [prompt rail](#prompt-rail) shows: each lands near the top of the
   terminal, and **⇧⌘↓** past the last one goes back to the live end.
-- <a id="prompt-rail"></a>**Prompt rail**: in an agent tab with prompts, a small column of dots
+- <a id="prompt-rail"></a>**Prompt rail** (Mac only: a browser's terminals have none): in an agent
+  tab with prompts, a small column of dots
   sits in the margin right of the terminal's text, one per prompt in that tab's conversation,
   oldest at the top. The dot of the prompt at the top of what you see is larger, in the accent
   colour. At rest the dots are quieter than the text but plainly there; they brighten when the
@@ -2829,8 +2830,9 @@ New installations start with the **Study 06** look and **Dark** appearance.
   A fill marks the selected mode, an underline marks the active tab, and a ring shows keyboard focus.
 - **Dim inactive panes** (on by default): with split panes, the panes without the keyboard are
   dimmed slightly. Reduce motion keeps the dim and drops its fade.
-- **Prompt rail** (on by default): agent tabs show a dot per prompt you sent at the terminal's
-  right edge ([Prompt rail](#prompt-rail)). Reduce motion keeps the dots and drops their fades
+- **Prompt rail** (on by default; Mac only, so switching it in a browser changes the Mac's
+  window): agent tabs show a dot per prompt you sent at the terminal's right edge
+  ([Prompt rail](#prompt-rail)). Reduce motion keeps the dots and drops their fades
   and the jump's flash.
 
 Appearance, Look and Text size are also in the View menu and the palette ([Quick settings](#quick-settings)).

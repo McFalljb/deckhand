@@ -867,6 +867,7 @@ services_watch :: proc(s: ^Service, now: time.Tick) {
 		free(p)
 		s.probe = nil
 		s.healthy = ok ? .Ok : .Failing
+		services.rows = true // health and wildcard are the row's, not the machine's: a claimed one's first answer changes no state
 		if ok && s.m.live && s.health_port != 0 {
 			when ODIN_OS == .Darwin {
 				_, s.wildcard = listener_owned_by_group(s.inst.pgid, s.health_port)

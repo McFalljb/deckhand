@@ -2519,9 +2519,9 @@ jobs_run_pid :: proc(id: string) -> (pid: int, reaped: bool) {
 
 jobs_last_check :: proc() -> i64 {return sched.last_check}
 
-when ODIN_TEST {
-	// Tests: a job whose run is live as far as a caller's job_run goes (job_run_by_ref), and its
-	// removal (authority_matrix_test).
+// Tests (authority_matrix_test, which test-hook app builds compile too): a job whose run is live
+// as far as a caller's job_run goes (job_run_by_ref), and its removal.
+when TEST_HOOKS {
 	jobs_test_push_run :: proc(ref: u64) {
 		j := new(Job)
 		j.run = new(Job_Run)
@@ -2533,7 +2533,9 @@ when ODIN_TEST {
 		free(j.run)
 		free(j)
 	}
+}
 
+when ODIN_TEST {
 	// Tests: a core that died mid-run, as far as the run lock goes: Deckhand's own lock fd closes.
 	jobs_run_drop_lock :: proc(id: string) -> bool {
 		j := job_by_id(id)

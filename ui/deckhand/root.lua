@@ -90,6 +90,7 @@ local function canvas(p, compact)
 	if p.left_tab == "inventory" then return panes(p, compact) end
 	if p.left_tab == "all_jobs" then return ui.use("deckhand.jobs", {key = "all_jobs", grow = 1}) end
 	if p.left_tab == "mods" then return ui.use("deckhand.mods", {key = "mods", grow = 1}) end
+	if p.left_tab == "services" then return ui.use("deckhand.services", {key = "services", grow = 1}) end
 	if p.left_tab == "files" or p.left_tab == "changes" then return ui.use("deckhand.ide", {key = "ide", grow = 1}) end
 	if p.left_tab == "project_settings" or (p.workspace and (p.left_tab == "jobs" or p.left_tab == "tools")) then
 		return ui.use("deckhand.project_settings", {key = "project_settings", grow = 1})
@@ -228,7 +229,7 @@ return ui.component{
 		if cur == 0 and not st.session_count then
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
 		end
-		local global = tab == "docks" or tab == "inventory" or tab == "all_jobs" or tab == "mods"
+		local global = tab == "docks" or tab == "inventory" or tab == "all_jobs" or tab == "mods" or tab == "services"
 		local welcome = tab == "sessions" and cur == 0 and active == 0 and not open and fw ~= "atlas" and not st.home_open
 		return {
 			setup = not web or window.setup ~= nil,
@@ -301,8 +302,8 @@ return ui.component{
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
 			approvals(p, false),
 			ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
-				-- the Mods page fills a phone (its ← Back returns to the Bridge)
-				p.left_tab ~= "mods" and ui.slot("workspace.navigator", {key = "navigator"}) or false,
+				-- the Mods and Services pages fill a phone (their ← Back returns to the Bridge)
+				p.left_tab ~= "mods" and p.left_tab ~= "services" and ui.slot("workspace.navigator", {key = "navigator"}) or false,
 				ui.use("deckhand.update_bar", {key = "update_bar"}),
 				ui.use("deckhand.handoff", {key = "handoff"}),
 				not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,

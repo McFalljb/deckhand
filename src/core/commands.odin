@@ -1879,7 +1879,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// keep_sessions: what the session holder keeps running is not stopped, so not asked about
 		keeps := !c.stop_sessions && holder_keeps_sessions()
 		unsaved, known := window_unsaved_files() // not known (no window to ask): asked, never taken as none
-		if quit_would_stop(keeps) || !known || (keeps && unsaved > 0) {
+		// the services this quit stops (services_at_quit): named, and asked about even with no session running
+		services := c.stop_sessions || !state.settings.keep_sessions ? quit_services_note() : ""
+		if quit_would_stop(keeps) || !known || (keeps && unsaved > 0) || services != "" {
 			what := "quit Deckhand? Running sessions will be stopped."
 			if unsaved > 0 do what = fmt.tprintf("quit Deckhand? Running sessions will be stopped, and %d file%s with unsaved changes will be lost.", unsaved, unsaved == 1 ? "" : "s")
 			else if !known do what = fmt.tprintf("%s %s", what, unsaved_files_note(unsaved, known))
@@ -1887,6 +1889,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 				what = keeps ? "quit Deckhand? Sessions the session holder keeps run on; others will be stopped." : "quit Deckhand and stop all sessions? Every session, including those kept running, will be stopped."
 				if note := unsaved_files_note(unsaved, known); note != "" do what = fmt.tprintf("%s %s", what, note)
 			}
+			if services != "" do what = fmt.tprintf("%s %s", what, services)
 			gr, go_on, ch := confirm_gate(cmd, .App_Quit, caller, c.confirm, what)
 			if !go_on do return gr, ch
 		}
@@ -3132,6 +3135,26 @@ rune_hidden :: proc(r: rune) -> bool {
 		return true
 	}
 	return false
+}
+
+// The services a quit that stops them would end (Stop All, or any quit while Keep sessions running
+// is off: services_at_quit), in words for its confirmation (docs/plans/mods-and-services.md Q1):
+// "2 services will stop: Docs site and API." ("" none). Those with a process: starting, running,
+// unhealthy, stopping or away; at most five by name.
+quit_services_note :: proc() -> string {
+	names := make([dynamic]string, context.temp_allocator)
+	for &r in state.services {
+		#partial switch r.status {
+		case .Starting, .Running, .Unhealthy, .Stopping, .Away: append(&names, one_line(r.name, context.temp_allocator))
+		}
+	}
+	n := len(names)
+	if n == 0 do return ""
+	shown := names[:min(n, 5)]
+	list := shown[0]
+	if n > 5 do list = fmt.tprintf("%s and %d more", strings.join(shown, ", ", context.temp_allocator), n - 5)
+	else if n > 1 do list = fmt.tprintf("%s and %s", strings.join(shown[:n - 1], ", ", context.temp_allocator), shown[n - 1])
+	return fmt.tprintf("%d service%s will stop: %s.", n, n == 1 ? "" : "s", list)
 }
 
 // s as one line for the chrome: control characters (C0, DEL, C1) become

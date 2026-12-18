@@ -49,6 +49,7 @@ local function actions(p)
 	row2[#row2 + 1] = k.button{key = "inspect_ui", label = "Inspect UI", icon = "compose", on_press = ui.intent("inspect_ui", {web = not p.mac})}
 	row2[#row2 + 1] = k.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
 	row2[#row2 + 1] = k.button{key = "mods", label = "Mods", on_press = ui.intent("mods")}
+	row2[#row2 + 1] = k.button{key = "services", label = "Services", on_press = ui.intent("services")}
 	row2[#row2 + 1] = k.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
 	row2[#row2 + 1] = k.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
 	return ui.column{key = "actions", gap = 4, role = "toolbar",
@@ -169,6 +170,10 @@ return ui.component{
 		mods = function(st)
 			st.drawer = false
 			deck.actions.dispatch(deck.act("set_left_tab", {tab = "mods", keep_layout = true}))
+		end,
+		services = function(st)
+			st.drawer = false
+			deck.actions.dispatch(deck.act("set_left_tab", {tab = "services", keep_layout = true}))
 		end,
 	},
 }

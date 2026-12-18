@@ -44,7 +44,7 @@ def matrix(platform):
                             sizes = ["900x600"]
                         if name in ("ide-folder", "ide-editor", "ide-changes") and theme == "study06":
                             sizes += ["1024x700", "900x600"]
-                if name in ("mods", "mods-detail") and platform == "native":
+                if name in ("mods", "mods-detail", "services", "services-log") and platform == "native":
                     sizes.append("1024x700")
                 if name == "desk-busy" and theme == "study06":
                     sizes.append("900x600")
@@ -65,6 +65,8 @@ def description(name):
         "kit-gallery": "Edit UI › Kit gallery: every kit helper in its states",
         "mods": "The Mods page: seven mods, one in every status, a page on this Mac and exec in amber",
         "mods-detail": "The Mods page with a pending exec mod's details beside the cards",
+        "services": "The Services page: six services, one in each status, a wildcard listener in amber and a changed file",
+        "services-log": "The Services page with the docs site's log following beside the cards",
         "desk-busy": "Pinned checkout work, 37 sessions, two remote machines and a Crew question",
         "desk-quiet": "Single session with no attention items",
         "welcome": "Returning user with projects, no sessions",

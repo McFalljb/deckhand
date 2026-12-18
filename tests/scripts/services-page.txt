@@ -1,0 +1,71 @@
+# The Services page (tests/scripts/services-page.sh): add a service at the Mac, start it, see it
+# running, follow its log, the Stop All confirmation naming it, stop it, delete it.
+wait 300
+ui_command {"type":"set_keep_sessions","on":true}
+assert_result ok true
+# ---- the Bridge's Services: the empty page, with what services are and New service…
+clicknode deckhand.navigation/services
+eventually
+assert_state layout.left_tab services
+assert_drawn A service keeps a program like a local web server running
+shot services-page/empty-dark
+clicknode empty/new
+eventually
+assert_node service_editor/dialog_body/help Saving at your Mac approves exactly this text: Deckhand runs it as written, and asks again after any change.
+# ---- its text: the stand-in server in the temp HOME (the default folder), started when you say
+clicknode dialog_body/toml
+key a cmd
+paste name = "Stand-in"\ndescription = "The scene's stand-in server"\nargv = ["/usr/bin/python3", "services-page-server.py", "--port", "0", "--tag", "services-page"]\nstart = "manual"\n
+shot services-page/editor-dark
+clicknode footer/save
+eventually
+assert_no_node service_editor
+assert_state services.0.id u/stand-in
+assert_node service:u:stand-in/head/title/meta/status Stopped
+# ---- Start: running, and the Bridge counts it
+clicknode service:u:stand-in/actions/start
+waitstate 20000 services.0.status running
+eventually
+assert_node service:u:stand-in/head/title/meta/status Running
+assert_node deckhand.navigation/services Services|1
+shot services-page/running-dark
+# ---- Logs: its log beside the cards, following it; Copy
+clicknode service:u:stand-in/actions/logs
+eventually
+assert_state page_detail.id u/stand-in
+assert_node service_log/header/title/name Stand-in
+eventually 15000
+assert_drawn — started pid
+assert_drawn svc-server leader pid
+clipboard_clear
+clicknode service_log/tools/copy
+eventually
+assert_clipboard svc-server leader pid
+shot services-page/log-dark
+# ---- Quit Deckhand and Stop All Sessions…: its confirmation names the service; cancelled
+menu quit_stop_sessions
+eventually
+assert_state pending_confirmations.# 1
+assert_drawn 1 service will stop: Stand-in.
+clickid confirm_no
+eventually
+assert_state pending_confirmations.# 0
+# ---- Stop: stopped, and the log says it exited
+clicknode service:u:stand-in/actions/stop
+waitstate 20000 services.0.status stopped
+eventually
+assert_node service:u:stand-in/head/title/meta/status Stopped
+eventually 15000
+assert_drawn — exited
+# ---- Delete: asked first, then gone with its log drawer
+clicknode service:u:stand-in/head/more
+eventually
+clicknode service_menu/delete
+eventually
+assert_node delete_confirm/dialog_body/what It stops, and its service.toml, its logs and its record are removed.
+clicknode footer/delete
+waitstate 20000 services.# 0
+eventually
+assert_no_node service_log
+assert_drawn A service keeps a program like a local web server running
+quit

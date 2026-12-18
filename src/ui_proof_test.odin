@@ -5698,3 +5698,79 @@ settings_editor_document :: proc(t: ^testing.T) {
 	proof_frame(t, &b, "library")
 	testing.expect(t, e.modal_node == 0 && len(b.tree_state.embedded) == 0)
 }
+
+// The Services page laid out in the window at four widths, with and without the log drawer and
+// with the Keep sessions running bar (docs/plans/mods-and-services.md §4.9): nothing on the page
+// runs past the window's right edge; each card's buttons sit inside the card, none over another;
+// the drawer and its log stay inside the window; a card's Logs takes the click.
+@(test)
+services_page_layout :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("services-page")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Services
+	s.settings.keep_sessions = false
+	s.services = make([dynamic]core.Service_Row, context.temp_allocator)
+	ports :: proc(p: ..int) -> [dynamic]int {
+		out := make([dynamic]int, context.temp_allocator)
+		append(&out, ..p)
+		return out
+	}
+	append(&s.services, core.Service_Row{id = "u/docs", name = "Documentation site with a rather long name that has to be cut", owner = "user", status = .Running, health = "ok",
+		ports = ports(8000, 8001, 8002), open = "http://127.0.0.1:8000/", pid = 4242, started_at = 1_797_000_000, restarts = 12, last_exit = {known = true, signal = 9}, wildcard = true})
+	append(&s.services, core.Service_Row{id = "u/api", name = "API", owner = "user", status = .Failed, health = "none", ports = ports(8787),
+		note = "keeps exiting: code 1 — Port 8787 is in use by node, pid 4120, and five starts in ten minutes failed", changed = true, description = "The team's API for the dashboard, served on this Mac only."})
+	append(&s.services, core.Service_Row{id = "u/old", name = "Old", owner = "user", status = .Stopped, health = "none", stopped_by_user = true, start = .Manual})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	drawn := 0 // sometimes: each width drew the page, and the drawer
+	for size in ([][2]f32{{1800, 1000}, {PROOF_W, PROOF_H}, {1024, 700}, {f32(WINDOW_MIN_W), 600}}) do for detail in ([]string{"", "u/api"}) {
+		s.page_detail = {page = detail != "" ? "services" : "", id = detail}
+		s.version += 1
+		if uilua.host_set_width(&b.host, int(size.x), int(size.y)) do uilua.host_update(&b.host)
+		ui_bridge_sync_views(&b, &s)
+		for _ in 0 ..< 2 do proof_frame(t, &b, "services page", width = size.x, height = size.y)
+		tree := ui_bridge_tree(&b)
+		what := fmt.tprintf("%v detail %q", size, detail)
+		page := proof_find(tree, "deckhand.services")
+		if !testing.expectf(t, page != 0, "%s: the page", what) do continue
+		box, _ := proof_box(&b, tree.nodes[page].id)
+		testing.expectf(t, box.x + box.z <= size.x + 0.5, "%s: the page %v inside the window", what, box)
+		for i in 1 ..< len(tree.nodes) {
+			inside := false
+			for p := tree.nodes[i].parent; p != 0 && !inside; p = tree.nodes[p].parent do if p == page do inside = true
+			if !inside do continue
+			r, shown := proof_box(&b, tree.nodes[i].id)
+			if !shown || r.z <= 0 || r.w <= 0 do continue
+			testing.expectf(t, r.x >= box.x - 0.5 && r.x + r.z <= box.x + box.z + 0.5, "%s: %q %v past the page %v", what, uiir.str_get(tree, tree.nodes[i].key), r, box)
+		}
+		for id in ([]string{"docs", "api", "old"}) {
+			card := proof_find(tree, fmt.tprintf("service:u:%s", id), page)
+			if card == 0 && detail != "" && size.x <= 1024 do continue // narrow: the log in the cards' place
+			if !testing.expectf(t, card != 0, "%s: card %s", what, id) do continue
+			c, _ := proof_box(&b, tree.nodes[card].id)
+			boxes := make([dynamic][4]f32, context.temp_allocator)
+			for key in ([]string{"open", "logs", "start", "restart", "stop", "review", "more"}) {
+				r, shown := proof_box(&b, proof_id(tree, key, card))
+				if !shown do continue
+				testing.expectf(t, r.x >= c.x - 0.5 && r.x + r.z <= c.x + c.z + 0.5 && r.y >= c.y - 0.5 && r.y + r.w <= c.y + c.w + 0.5, "%s: %s's %s %v outside its card %v", what, id, key, r, c)
+				for o in boxes do testing.expectf(t, r.x >= o.x + o.z - 0.5 || o.x >= r.x + r.z - 0.5 || r.y >= o.y + o.w - 0.5 || o.y >= r.y + r.w - 0.5, "%s: %s's %s %v over another button %v", what, id, key, r, o)
+				append(&boxes, r)
+			}
+		}
+		if detail != "" {
+			log, shown := proof_box(&b, proof_id(tree, "service_log", page))
+			testing.expectf(t, shown && log.x >= 0 && log.x + log.z <= size.x + 0.5 && log.y + log.w <= size.y + 0.5, "%s: the drawer %v inside the window", what, log)
+			if shown do drawn += 1
+		} else {
+			testing.expectf(t, proof_find(tree, "keep", page) != 0, "%s: the Keep sessions running bar", what)
+			before := proof_ran("set_page_detail")
+			testing.expectf(t, proof_click(&b, proof_id(tree, "logs", proof_find(tree, "service:u:api", page))) && proof_ran("set_page_detail") == before + 1, "%s: Logs takes the click", what)
+			drawn += 1
+		}
+	}
+	testing.expect_value(t, drawn, 8)
+}

@@ -75,8 +75,9 @@ Drag a column divider to resize it; double-click to reset its width.
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**, **Open in IDE**,
-**All jobs**, [Mods](#the-mods-page), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
+**All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
 for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
+**Services** shows how many services are running, and a red dot while any has failed.
 
 ### Switch project modes
 
@@ -550,7 +551,8 @@ closes. Open Deckhand again and everything is as you left it, a turn that went o
 included. Unsaved files keep the window open until you save or close them.
 
 **Quit Deckhand and Stop All Sessions…** (the Deckhand menu) stops everything: the window,
-Deckhand Core, the holder and every tab's program. It asks first while something runs. The next
+Deckhand Core, the holder, every tab's program and every [service](#services). It asks first while
+something runs, and names the services that will stop. The next
 start restores your sessions as after any quit: pi and Claude resume their conversations, shells
 start fresh.
 
@@ -644,10 +646,31 @@ when you **Quit Deckhand and Stop All Sessions…**. Services run in the session
 **Keep sessions running** (Settings › Sessions & files): while it is off, Start says "Services need
 Keep sessions running (Settings › Sessions & files)". At most 32 services.
 
-**The Services page** (`set_left_tab` `services`) lists each service with its name, its status,
-its health, its ports, its process and how many times it restarted, with Start, Stop, Restart and
-its log. A service whose program listens on every address, not only on this Mac, says it is
-reachable from your network.
+**The Services page.** Click **Services** in the Bridge, under **Mods** (on a phone, under
+**Bridge**; palette: **Services**; `set_left_tab` `services`). Each service is a card: its name,
+its status in words and colour, its health, its ports, since when it runs, how many times it
+restarted, its last exit and, in a line of its own, why it is where it is ("keeps exiting: code
+1", "Port 8787 is in use by node, pid 4120"). Failed services come first, then away, unhealthy,
+waiting, running and stopped ones; a card doesn't move while you work on the page. A card offers
+**Start** (a stopped, failed or backing-off service), **Stop** (one that runs or is due to),
+**Restart** (one that runs), **Open ↗** (a running service with an `open` page: it opens in a
+browser tab of the session on screen, at your Mac), **Logs**, and **…** with **Edit…** and
+**Delete…**. A service whose program listens on every address, not only on this Mac, says
+**Reachable from your network (listens on all addresses)** in amber. While **Keep sessions
+running** is off, a bar says so with **Turn on…** (Settings › Sessions & files), and Start and
+Restart are off.
+
+**New service…** (on the page, or in its empty state) opens a `service.toml` like the one under
+**Making one**, with everything but `name` commented out; **Save** (`service_save`) approves exactly that text and, for
+`start = "deckhand"`, starts it. If the text is wrong (a key Deckhand doesn't know, a program it
+can't find, a port another service declares), the error shows under the text and nothing is saved.
+**Edit…** opens a service's approved text the same way. In a paired browser, **New service…**,
+**Edit…**, **Review…** and **Delete…** say **at your Mac**, and **Open ↗** opens there only.
+
+**Logs** opens the service's log beside the cards (in their place on a narrow window or a phone):
+the end of its log in a monospace face, the newest line at the bottom, read again every second
+while it is open (`service_logs`; in a browser the same log with secrets hidden). **Copy** puts the
+last 256 KiB on the clipboard. **Logs** again, or ×, closes it.
 
 **Making one.** A service is a `service.toml`, saved at your Mac (`service_save`; the save is your
 approval). Deckhand keeps it in `<data dir>/services/<name>/service.toml` with its logs beside it:
@@ -676,8 +699,8 @@ declare a port another one declares.
 
 **If the file changes.** Deckhand runs the bytes you approved. If `service.toml` is edited outside
 Deckhand, the service says **changed: review**: the approved version keeps running, Start and
-Restart are refused, and saving the new text at your Mac approves it (a running service is then
-stopped and started on it).
+Restart are refused, and **Review…** on its card opens the new text; saving it at your Mac approves
+it (a running service is then stopped and started on it).
 
 **Statuses.** **Stopped**; **Waiting** (a start is due but the session holder is not attached yet,
 or Deckhand is still reading your login environment); **Starting** (until its health check answers,
@@ -695,7 +718,7 @@ group and SIGKILL 10 seconds later, and keeps it stopped: no restart rule or cor
 back until someone presses **Start** (`service_start`). A Stop wins over a restart under way.
 **Restart** (`service_restart`) stops it and starts it again at once (not counted as a failure).
 When a service's program exits, whatever it left in its process group is killed before the next
-start. **Delete** (`service_delete`, at your Mac; the page asks first) stops it and removes its
+start. **Delete…** (`service_delete`, at your Mac; the page asks first) stops it and removes its
 spec, its logs and its record.
 
 **Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with

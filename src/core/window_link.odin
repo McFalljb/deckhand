@@ -1313,6 +1313,29 @@ ui_supervisor_chat_tick :: proc() {
 	link_run(cmd, link_command_caller(nil), "", true, "", effect = true)
 }
 
+// The Services page's log drawer in a paired browser (ui/deckhand/components/services.lua):
+// while it shows a service's log (the Services page with view.page_detail {services, id}), that
+// log's next bytes once a second (service_logs{id, since}: the browser's own read, so redacted),
+// as the window's ui_bridge_tail_tick asks for its own. The reply is the browser's web_result,
+// where the drawer appends it; its next is the following read's since.
+SERVICE_TAIL_EVERY :: time.Second
+
+@(private)
+ui_supervisor_tail_tick :: proc() {
+	t := &ui_sup.tail
+	want := ""
+	if state.layout.left_tab == .Services && state.page_detail.page == "services" do want = state.page_detail.id
+	if want != t.id {
+		delete(t.id)
+		t.id = strings.clone(want)
+		t.next, t.at = 0, {}
+	}
+	if t.id == "" || ui_sup.owner != viewport_live || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
+	if t.at != {} && time.tick_since(t.at) < SERVICE_TAIL_EVERY do return
+	t.at = time.tick_now()
+	link_run(Service_Logs{id = t.id, since = t.next}, link_command_caller(nil), "", true, "", effect = true)
+}
+
 @(private)
 Web_Outcome :: struct {name: string, save_serial: u64}
 
@@ -1327,7 +1350,7 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	if name == "search_chats" && (!attached || state.focus_widget != "picker:chats") do return
 	switch name {
 	case "rename_claude_account", "rename_antigravity_account",
-	     "memory_list", "session_info", "instruction_plan", "worktree_cleanup", "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
+	     "memory_list", "session_info", "instruction_plan", "worktree_cleanup", "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files", "service_logs":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
 		if r.ok {
 			switch name {
@@ -1429,6 +1452,17 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 				first = false
 			}
 			strings.write_string(&b, `]}`)
+		}
+	}
+	if name == "service_logs" && r.ok {
+		// The Services page's log drawer (services.lua): the browser's own read, redacted by the
+		// command for every caller but the user at the Mac (services_run.odin); never the path.
+		tail: struct {id, text: string, from, next, size: i64, reset: bool}
+		if decoded, _ := atlas_wire_decode(r.data, &tail); decoded {
+			if tail.id == ui_sup.tail.id do ui_sup.tail.next = tail.next
+			uv_s(&b, `,"data":{"id":`, tail.id)
+			uv_s(&b, `,"text":`, tail.text)
+			fmt.sbprintf(&b, `,"from":%d,"next":%d,"size":%d,"reset":%v}}`, tail.from, tail.next, tail.size, tail.reset)
 		}
 	}
 	if name == "search_chats" && r.ok {

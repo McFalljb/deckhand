@@ -1,0 +1,12 @@
+# tests/scripts/services-stopall.sh, the in-process run: the window's own core saves a service (a
+# stand-in server, svc-server.py), sees it running, turns Keep sessions running off and quits: the
+# quit's Stop All (src/main.odin) ends the service with the core's stop path.
+wait 300
+ui_command {"type":"set_keep_sessions","on":true}
+assert_result ok true
+ui_command {"type":"service_save","toml":"name = \"Inproc\"\nargv = [\"/usr/bin/python3\", \"$cwd/tests/scripts/svc-server.py\", \"--port\", \"0\", \"--tag\", \"$datadir\"]\n"}
+assert_result ok true
+waitstate 20000 services.0.status running
+ui_command {"type":"set_keep_sessions","on":false}
+assert_result ok true
+quit

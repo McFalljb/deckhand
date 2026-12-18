@@ -644,6 +644,40 @@ ui_tree_text_roles :: proc(t: ^testing.T) {
 	testing.expect_value(t, seen, len(want))
 }
 
+// UI-API.md: `code` selects the monospaced font and `size` the size, for code text as for any
+// text (the web applies both). The Inspector's "Latest output" is code at caption size. Drawn
+// widths of one string: caption code (explicit, or quiet text's default) narrower than body code.
+@(test)
+ui_tree_code_text_size :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Code}}, {key = "code", text = "exit 0 after 12s"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Code}, style = {size = 2}}, {key = "body", text = "exit 0 after 12s"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Code}, style = {size = 1}}, {key = "caption", text = "exit 0 after 12s"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Code}, style = {tone = 2}}, {key = "quiet", text = "exit 0 after 12s"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	cmds, _, _ := uitt_frames(&s, &tree)
+	w: [dynamic]f32
+	defer delete(w)
+	for i in 0 ..< cmds.length {
+		cmd := clay.RenderCommandArray_Get(&cmds, i)
+		if cmd.commandType == .Text do append(&w, cmd.boundingBox.width)
+	}
+	if !testing.expect_value(t, len(w), 4) do return
+	code, body, caption, quiet := w[0], w[1], w[2], w[3]
+	testing.expectf(t, body == code, "body-size code %.1f as unsized code %.1f", body, code)
+	testing.expectf(t, caption < code, "caption code %.1f narrower than code %.1f", caption, code)
+	testing.expectf(t, quiet == caption, "quiet code %.1f at caption size %.1f", quiet, caption)
+}
+
 @(test)
 ui_tree_text_elision :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

@@ -288,7 +288,8 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   `display` (24, an empty-state hero). The points are Study 06's at the Default text size; every look
   keeps the steps from its body size (title +2, heading +5, display +11) and scales with the text
   size setting. Size is independent of `tone`: unset, text is `body`, except muted and secondary text,
-  which stays `caption`. In the window `tabular` applies to `caption` and `body` only.
+  which stays `caption`; `code` text keeps its size too. In the window `tabular` applies to `caption` and `body`
+  only, and `code` text other than `caption` is drawn at the terminals' text size.
 - `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`. `justify="center"` centres `ui.text` lines horizontally.
 - `motion`: `hover`, `switch`, `slide`.
 - `reveal = "hover"`: a row action shown only when wanted. The node is laid out as always (its

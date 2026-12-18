@@ -221,10 +221,10 @@ type_scale :: proc(t: ^testing.T) {
 		state.settings.text_size = .Default
 		fonts_apply(theme_font_config(theme()), 1)
 	}
-	// the fontId sweep: 6 kinds x 32 flag sets
+	// the fontId sweep: 7 kinds x 32 flag sets
 	KINDS :: [?]struct {id: u16, kind: Font_Kind} {
 		{FONT_UI, .UI}, {FONT_UI_SMALL, .UI_Small}, {FONT_MONO, .Mono}, {FONT_UI_HEADING, .UI_Heading},
-		{FONT_UI_TITLE, .UI_Title}, {FONT_UI_DISPLAY, .UI_Display},
+		{FONT_UI_TITLE, .UI_Title}, {FONT_UI_DISPLAY, .UI_Display}, {FONT_MONO_SMALL, .Mono_Small},
 	}
 	FLAGS :: [5]u16{FONT_BOLD, FONT_ITALIC, FONT_SEMIBOLD, FONT_TABULAR, FONT_MEDIUM}
 	for k in KINDS do for bits in 0 ..< 32 {

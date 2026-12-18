@@ -1307,7 +1307,8 @@ uit_weight :: proc(n: ^uiir.Node) -> u16 {
 		}
 	}
 	if n.kind == .Text {
-		if .Code in n.flags do font = FONT_MONO
+		// code keeps a caption size (UI-API.md `size`, as the web): the mono family at it
+		if .Code in n.flags do font = font == FONT_UI_SMALL ? FONT_MONO_SMALL : FONT_MONO
 		else if .Tabular in n.flags do font |= FONT_TABULAR
 	}
 	switch n.style.weight {

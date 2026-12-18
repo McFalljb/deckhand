@@ -109,6 +109,9 @@ mod_command_parse_type :: proc(t: string) -> (mod_id, action: string, ok: bool) 
 // even when all Mod_Caps are set.
 MOD_DENIED_COMMANDS := [?]string {
 	"quit",
+	// services (services_run.odin): a mod's own come with the service cap in P5
+	// (docs/plans/mods-and-services.md §4.6); service_save and service_delete are User_Here
+	"service_list", "service_logs", "service_start", "service_stop", "service_restart",
 	// the core's documents (doc_service.odin): a file's text and its edits, not a mod's (W07)
 	"doc_open", "doc_edit", "doc_save", "doc_reload", "doc_keep", "doc_compare", "doc_undo", "doc_redo", "doc_close",
 	"set_home",

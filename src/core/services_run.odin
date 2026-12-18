@@ -1001,6 +1001,14 @@ services_stop_all :: proc() {
 	services_after()
 }
 
+// Both stop sites (serve_stop, the in-process quit), before the holder's shutdown or handover:
+// Stop All for Quit Deckhand and Stop All Sessions and for any quit while Keep sessions running is
+// off (the holder's pid-only SIGHUP never decides a service's fate); then the core's end.
+services_at_quit :: proc() {
+	if app_stop_sessions || !state.settings.keep_sessions do services_stop_all()
+	services_shutdown()
+}
+
 // What keeps the core up (Idle_Facts.service): a service running, due, waiting or away.
 services_keep_core :: proc() -> bool {
 	for s in services.list {

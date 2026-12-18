@@ -1067,8 +1067,7 @@ event :: proc(e: ^sapp.Event) {
 		// otherwise they are released as direct ones are hung up
 		// services first, with the core's own stop path (Stop All; any quit while Keep sessions
 		// running is off): never the holder's pid-only SIGHUP (services_run.odin)
-		if core.app_stop_sessions || !core.state.settings.keep_sessions do core.services_stop_all()
-		core.services_shutdown()
+		core.services_at_quit()
 		if core.app_stop_sessions do core.holder_shutdown()
 		else do core.holder_handover()
 		core.relaunch_helper_send("") // an update's helper without a secret (none was handed over): it only relaunches

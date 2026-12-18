@@ -367,8 +367,7 @@ serve_stop :: proc(run: string) {
 	if core.core_handover_due() do core.jobs_shutdown(.Update) // runs that did not end in time (core_handover.odin)
 	// services first, with the core's own stop path: the holder's pid-only SIGHUP and 1 s wait never
 	// decide a service's fate (Stop All; any quit while Keep sessions running is off)
-	if core.app_stop_sessions || !core.state.settings.keep_sessions do core.services_stop_all()
-	core.services_shutdown()
+	core.services_at_quit()
 	if core.app_stop_sessions do core.holder_shutdown()
 	else do core.holder_handover()
 	core.persist_quit()

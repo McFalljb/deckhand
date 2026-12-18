@@ -16,6 +16,7 @@ Usage: svc-server.py --port P [--tag T] [options]
 """
 import http.server
 import os
+import resource
 import signal
 import socketserver
 import sys
@@ -46,6 +47,8 @@ class S(socketserver.TCPServer):
 
 
 def serve(who):
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    print(f"svc-server {who} nofile {soft} {hard}", flush=True)
     srv = S(("127.0.0.1", port), H)
     print(f"svc-server {who} pid {os.getpid()} pgid {os.getpgrp()} listening on {srv.server_address[1]}", flush=True)
     if "--crash-after" in args:

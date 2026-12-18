@@ -708,6 +708,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/doc_journal.odin", "doc_journal_read", "jg.unmarshal_string", "", ""}, // a recovery journal's header line (<data_dir>/recovery, 0600, size checked first)
 		{"src/core/doc_journal.odin", "doc_journal_read", "jg.parse_string", "", ""}, // a recovery journal's records (CRC-checked first)
 		{"src/core/workspace_id.odin", "ws_reg_load", "jg.unmarshal", "", ""}, // <data_dir>/workspace-ids.json, the core's own
+		{"src/core/services_run.odin", "services_load", "jg.parse_string", "custom", ""}, // <data dir>/services.json (0600, a regular file of ours, SERVICES_FILE_MAX checked first), depth 8
 		{"src/core/dry_dock.odin", "dry_docks_load", "jg.unmarshal_string", "", ""}, // <data_dir>/dry_docks.json (0600, regular file, DRY_DOCKS_MAX_BYTES checked first)
 		{"src/core/dry_dock.odin", "dry_dock_resources_parse", "jg.unmarshal_string", "", ""}, // a command's resources: objects the command parser already read (a socket line, socket_line_max)
 		{"src/core/tool_catalog.odin", "catalog_load", "jg.unmarshal_string", "", ""}, // <data_dir>/tool-catalog.json (json_store_load size-capped)

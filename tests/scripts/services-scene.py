@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import socket
@@ -107,7 +108,9 @@ class Scene:
     def start(self):
         env = dict(os.environ, HOME=self.home, SHELL="/bin/sh", DECKHAND_SCRIPT="services-" + self.name,
                    DECKHAND_DATA_DIR=self.data, DECKHAND_RUNTIME_DIR=self.run)
-        self.core = subprocess.Popen([os.path.join(ROOT, "build", "deckhand-core-serve"), "serve", "--run", self.run, "--data", self.data],
+        def low_nofile():  # as under launchd: svc-run must raise it for the service
+            resource.setrlimit(resource.RLIMIT_NOFILE, (256, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+        self.core = subprocess.Popen([os.path.join(ROOT, "build", "deckhand-core-serve"), "serve", "--run", self.run, "--data", self.data], preexec_fn=low_nofile,
                                      env=env, stdout=subprocess.PIPE, stderr=open(os.path.join(self.run, "core.log"), "a"), text=True)
         sock = token = None
         deadline = time.time() + 20
@@ -259,6 +262,8 @@ def basic(sc):
     text = sc.log(sid)
     check(re.search(r"— started pid %d, spec [0-9a-f]{12}…" % pid, text), "the start line: %s" % text)
     check("svc-server leader pid %d" % pid in text, "the program's output in its log")
+    soft, hard = (int(x) if x.isdigit() else -1 for x in re.search(r"svc-server leader nofile (\S+) (\S+)", text).groups())
+    check(soft >= 10240 or soft == hard, "svc-run raised RLIMIT_NOFILE (%d of %d)" % (soft, hard))
     check(sc.saved()[sid]["instance"]["pid"] == pid, "services.json (the temp data dir) records the instance")
     # Stop: kept stopped
     sc.ask({"type": "service_stop", "id": sid})

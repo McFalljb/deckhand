@@ -364,3 +364,48 @@ held_release_unclaimed_keeps_unlisted :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, !held_release_unclaimed(false, true, true, false), "a running unlisted terminal is kept")
 }
+
+// Copy-truncate rotation (§4.4): past 10 MiB, current.log's bytes move to .1 (.1's to .2) and
+// current.log starts again empty, the same file (a program's O_APPEND writes go on at its new
+// end); at or under the limit nothing moves. Three files at most.
+@(test)
+service_log_rotation :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	dir := fmt.tprintf("%s/services/web/logs", fx.dir)
+	os.make_directory_all(dir)
+	cur := fmt.tprintf("%s/current.log", dir)
+	write :: proc(path: string, n: int, b: u8) {
+		buf := make([]u8, n, context.temp_allocator)
+		for &x in buf do x = b
+		_ = os.write_entire_file(path, buf)
+	}
+	size :: proc(path: string) -> i64 {
+		st: posix.stat_t
+		if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK do return -1
+		return i64(st.st_size)
+	}
+	ino :: proc(path: string) -> u64 {
+		st: posix.stat_t
+		posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st)
+		return u64(st.st_ino)
+	}
+	write(cur, SERVICE_LOG_MAX, 'a')
+	service_log_rotate("web")
+	testing.expect(t, size(cur) == SERVICE_LOG_MAX && !os.exists(fmt.tprintf("%s.1", cur)), "at the limit nothing moves")
+	before := ino(cur)
+	write(cur, SERVICE_LOG_MAX + 1, 'b')
+	service_log_rotate("web")
+	testing.expect_value(t, size(cur), 0)
+	testing.expect_value(t, size(fmt.tprintf("%s.1", cur)), SERVICE_LOG_MAX + 1)
+	testing.expect_value(t, ino(cur), before) // the same file: truncated, never replaced
+	write(cur, SERVICE_LOG_MAX + 2, 'c')
+	service_log_rotate("web")
+	testing.expect_value(t, size(fmt.tprintf("%s.2", cur)), SERVICE_LOG_MAX + 1)
+	testing.expect_value(t, size(fmt.tprintf("%s.1", cur)), SERVICE_LOG_MAX + 2)
+	write(cur, SERVICE_LOG_MAX + 3, 'd')
+	service_log_rotate("web")
+	testing.expect_value(t, size(fmt.tprintf("%s.2", cur)), SERVICE_LOG_MAX + 2) // the oldest went
+	testing.expect(t, !os.exists(fmt.tprintf("%s.3", cur)), "three files at most")
+}

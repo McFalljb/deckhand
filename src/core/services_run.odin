@@ -79,6 +79,7 @@ Service :: struct {
 	prev:        Service_Instance, // while m.prev: the last group, not proven empty yet
 	term:        u32, // the holder terminal this run watches for its exit (0: none)
 	note:        string, // the card's extra words (a port's owner, a start error)
+	lock_note:   string, // what keeps its run lock beyond our signals, until the group is gone (svc_killed_gone)
 	wildcard:    bool, // its group listens on every address (reachable from the network)
 	healthy:     enum u8 {Unknown, Ok, Failing},
 	probe:       ^Service_Probe,
@@ -205,7 +206,7 @@ svc_inst_free :: proc(i: ^Service_Instance) {
 
 @(private = "file")
 svc_free :: proc(s: ^Service) {
-	for x in ([]string{s.id, s.slug, s.hash, s.argv0, s.toml, s.created_by, s.name, s.description, s.open, s.note, s.file_text, s.extra}) do delete(x)
+	for x in ([]string{s.id, s.slug, s.hash, s.argv0, s.toml, s.created_by, s.name, s.description, s.open, s.note, s.lock_note, s.file_text, s.extra}) do delete(x)
 	delete(s.ports)
 	for e in s.pass_env do delete(e)
 	delete(s.pass_env)
@@ -409,6 +410,10 @@ services_event :: proc(s: ^Service, ev: Svc_Ev, depth := 0) -> Svc_Refusal {
 		svc_inst_free(&s.prev)
 		services.dirty = true
 	}
+	if !s.m.prev && !s.m.live && s.lock_note != "" {
+		svc_set(&s.lock_note, "")
+		services.rows = true
+	}
 	if fx != {} || s.m != before {
 		services.rows = true
 		if s.m.stopped_by_user != before.stopped_by_user || s.m.live != before.live || s.m.prev != before.prev || s.m.restarts != before.restarts || s.m.last_exit != before.last_exit || s.m.inst_hash != before.inst_hash do services.dirty = true
@@ -418,7 +423,10 @@ services_event :: proc(s: ^Service, ev: Svc_Ev, depth := 0) -> Svc_Refusal {
 		return .None
 	}
 	if .Term in fx do services_signal(s, .SIGTERM)
-	if .Kill in fx do services_signal(s, .SIGKILL)
+	if .Kill in fx {
+		services_signal(s, .SIGKILL)
+		svc_killed_gone(s, s.m.live ? s.inst : s.prev)
+	}
 	if .Cleanup in fx && services_cleanup(s) do services_event(s, {kind = .Group_Gone}, depth + 1)
 	if .Spawn in fx do services_event(s, services_spawn(s), depth + 1)
 	if .Probe in fx do services_probe_start(s)
@@ -442,7 +450,9 @@ services_remove :: proc(s: ^Service) {
 		ordered_remove(&services.list, i)
 		break
 	}
-	if s.slug != "" && service_slug_ok(s.slug) do svc_remove_tree(service_dir(s.slug))
+	// never a held run lock unlinked (apply_service_delete refuses that; the stop path waits)
+	if svc_lock_held(s.slug) do log_ln("Deckhand: BUG: services_check: removed while its run lock is held:", s.id)
+	else if s.slug != "" && service_slug_ok(s.slug) do svc_remove_tree(service_dir(s.slug))
 	if s.probe != nil do sync.atomic_store(&s.probe.done, true)
 	svc_free(s)
 	services.dirty, services.rows = true, true
@@ -680,14 +690,41 @@ services_signal :: proc(s: ^Service, sig: posix.Signal) {
 // killed. True once the instance can no longer run (svc_may_run: its leader gone, its lock free).
 services_cleanup :: proc(s: ^Service) -> bool {
 	if !s.m.prev do return true
-	i := s.prev
-	if svc_signal_ours(s, i, .SIGKILL) == 0 do return !svc_may_run(s, i)
-	// SIGKILL is quick; what is still there is looked at again next tick
+	svc_signal_ours(s, s.prev, .SIGKILL)
+	return svc_killed_gone(s, s.prev)
+}
+
+// After a SIGKILL to what is ours: true once i can no longer run (SIGKILL is quick; what is still
+// there is looked at again next tick). Else whatever keeps its run lock is beyond our signals (a
+// sudo or setuid child, another user's process, one past the scan): the card names it
+// (lock_note) until the group is gone.
+svc_killed_gone :: proc(s: ^Service, i: Service_Instance) -> bool {
 	for _ in 0 ..< 20 {
 		if !svc_may_run(s, i) do return true
 		time.sleep(5 * time.Millisecond)
 	}
+	svc_set(&s.lock_note, svc_lock_holder_note(s, i))
+	services.rows = true
 	return false
+}
+
+// What keeps the instance running, in words: its leader, else the first process that holds its
+// run lock at SERVICE_RUN_LOCK_FD, else the first of this user's with the lock file open
+// (lock_holder_find), else one Deckhand can't see. Temp.
+svc_lock_holder_note :: proc(s: ^Service, i: Service_Instance) -> string {
+	name :: proc(h: Lock_Holder) -> string {
+		return fmt.tprintf("held by %s (pid %d)", h.exe == "" ? "an unknown program" : text_clean(h.exe[strings.last_index_byte(h.exe, '/') + 1:], 80), h.pid)
+	}
+	if svc_leader_alive(i) {
+		h, _ := lock_proc_ident(i.pid)
+		return fmt.tprintf("it can't be stopped: %s", name(h))
+	}
+	dev, ino, held := svc_lock_id(s.slug)
+	if held do for pid in lock_pids() do if svc_holds_lock(pid, dev, ino, held) {
+		if h, ok := lock_proc_ident(pid); ok do return fmt.tprintf("its run lock can't be freed: %s", name(h))
+	}
+	if h := lock_holder_find(service_lock_path(s.slug)); h.pid != 0 do return fmt.tprintf("its run lock can't be freed: %s", name(h))
+	return "its run lock can't be freed: held by a process Deckhand can't see (another user's)"
 }
 
 // ---- the spawn ----
@@ -833,6 +870,7 @@ svc_record_spawn :: proc(s: ^Service, terminal: u32, pid: i32, start: i64) {
 	s.exit_logged = false
 	s.healthy, s.wildcard = .Unknown, false
 	svc_set(&s.note, "")
+	svc_set(&s.lock_note, "")
 	services.dirty = true
 	services_save()
 }
@@ -1255,6 +1293,7 @@ services_rows_build :: proc() -> bool {
 		if why := service_why_text(s.m.why); why != "" && s.m.why != .Port_Busy && s.m.why != .Start_Error do note = why
 		if s.m.why == .Crash_Loop do note = fmt.tprintf("keeps exiting: %s", svc_exit_text(s.m.last_exit))
 		if s.m.status == .Away do note = "its session holder isn't answering: it may still run there"
+		if s.lock_note != "" && (s.m.prev || s.m.live) do note = s.lock_note
 		if s.m.changed && s.m.status != .Stopped do note = "changed: review (the approved version keeps running)"
 		r := Service_Row{
 			id = strings.clone(s.id),
@@ -1539,6 +1578,12 @@ apply_service_save :: proc(c: Service_Save) -> (Result, bool) {
 apply_service_delete :: proc(c: Service_Delete) -> (Result, bool) {
 	s := services_find(c.id)
 	if s == nil do return svc_not_found(c.id), false
+	// its last group not proven gone, and no stop to wait on: cleaned up first, else refused (its
+	// record, folder and run lock kept: a held lock is never unlinked, the record never dropped)
+	if s.m.prev && !s.m.live && s.m.status != .Stopping && !services_cleanup(s) {
+		services_after()
+		return fail(fmt.tprintf("Not deleted: %s. Delete it again once that process ends.", s.lock_note)), false
+	}
 	services_event(s, {kind = .Delete})
 	services_after()
 	return {ok = true, data = fmt.tprintf(`{{"id":"%s","deleted":%v}}`, c.id, services_find(c.id) == nil)}, true

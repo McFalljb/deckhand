@@ -591,7 +591,12 @@ until someone sends Start. `stopped_by_user` survives core restarts.
   that is ours (the identity rule above: once the leader is gone, those that hold the run lock,
   in the group or out of it).
   The same runs before each start, for the previous instance's group, and the start waits until
-  the lock is free. So `cmd = "cd x && npm start"` can always be stopped and restarted, and never
+  the lock is free. When it can't finish because what keeps the lock is beyond the core's
+  signals (a `sudo` or setuid child, another user's process, one past the scan), the card's note
+  names it ("its run lock can't be freed: held by NAME (pid N)", `svc_lock_holder_note`) until
+  the group is gone. **Delete** then refuses with that note and keeps the record, the folder and
+  `run.lock` (a held lock is never unlinked, a record never dropped before its group is gone);
+  a Delete while the service stops waits the same way (`deleted` false until the group is gone). So `cmd = "cd x && npm start"` can always be stopped and restarted, and never
   meets "port in use" from its own last run.
 - **Stop All, everywhere a holder shuts down.** One function, `services_stop_all()`, runs the
   stop path for every service, in parallel and bounded to 12 s in all. It is called **before**

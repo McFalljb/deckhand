@@ -718,6 +718,51 @@ service_stop_reaches_lock_holders :: proc(t: ^testing.T) {
 	testing.expect(t, svc_foreign_alive(closer), "the daemon that closed the fd was never signalled")
 }
 
+// Delete while the last group's run lock is held by a process beyond our signals (a stand-in: it
+// holds the flock at a low fd, not svc-run's SERVICE_RUN_LOCK_FD, so it is never ours) is refused
+// with the holder named: the record, the folder and run.lock stay, the stand-in is never
+// signalled, and the card's note names it. Once it ends, Delete goes through.
+@(test)
+service_delete_waits_for_lock_holder :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	ui := Caller{kind = .UI}
+	if r := run_command(Service_Save{toml = "name = \"Web\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"}, ui); !testing.expect(t, r.ok, r.error) do return
+	lock := service_lock_path("web")
+	lk := posix.open(strings.clone_to_cstring(lock), {.RDWR, .CREAT}, {.IRUSR, .IWUSR})
+	if !testing.expect(t, lk >= 0 && flock(c.int(lk), LOCK_EX | LOCK_NB) == 0, "the run lock") do return
+	holder := posix.fork()
+	if holder == 0 {
+		posix.setsid()
+		argv := []cstring{"/bin/sleep", "30", nil}
+		posix.execv("/bin/sleep", raw_data(argv))
+		posix._exit(127)
+	}
+	posix.close(lk)
+	defer {posix.kill(holder, .SIGKILL); st: i32; posix.waitpid(holder, &st, {})}
+	for _ in 0 ..< 400 {
+		if id, ok := lock_proc_ident(i32(holder)); ok && strings.has_suffix(id.exe, "/sleep") do break
+		time.sleep(5 * time.Millisecond)
+	}
+	gone := posix.fork() // the last group's leader: gone
+	if gone == 0 do posix._exit(0)
+	{st: i32; posix.waitpid(gone, &st, {})}
+	s := services_find("u/web")
+	s.prev = {pid = i32(gone), pgid = i32(gone), start_time = 12345}
+	s.m.prev = true
+	want := fmt.tprintf("held by sleep (pid %d)", holder)
+	r := run_command(Service_Delete{id = "u/web"}, ui)
+	testing.expectf(t, !r.ok && strings.contains(r.error, want), "refused, the holder named: %v", r)
+	testing.expect(t, services_find("u/web") != nil && os.exists(lock), "the record and run.lock kept")
+	testing.expectf(t, len(state.services) == 1 && strings.contains(state.services[0].note, want), "the card names the holder: %q", len(state.services) == 1 ? state.services[0].note : "")
+	testing.expect(t, svc_foreign_alive(i32(holder)), "the stand-in was never signalled")
+	posix.kill(holder, .SIGKILL)
+	{st: i32; posix.waitpid(holder, &st, {})}
+	r = run_command(Service_Delete{id = "u/web"}, ui)
+	testing.expect(t, r.ok && services_find("u/web") == nil && !os.exists(lock), r.error)
+}
+
 // After a holder recovery the claim takes back only what the new holder lists: an instance it
 // cannot claim, also one that is stopping, no longer watches its old terminal id (the new holder's
 // terminal with that id is a tab's), and its holder being gone ends it.

@@ -723,7 +723,9 @@ never signals anything else, and a service never starts while a process holding 
 A process that closed every file it inherited and outlives the program is not found: if it keeps
 a declared port, the next start says so ("Port 8787 is in use by node, pid 4120"). **Delete…**
 (`service_delete`, at your Mac; the page asks first) stops it and removes its spec, its logs and
-its record.
+its record. When something that holds the run lock can't be stopped by Deckhand (a `sudo` child,
+another user's process), the card says so ("its run lock can't be freed: held by sleep (pid
+4120)"), and Delete refuses and keeps everything until that process ends.
 
 **Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with
 Deckhand's own lines: "— started pid N, spec 3f2a…" and "— exited code 1 after 4 m". The log turns

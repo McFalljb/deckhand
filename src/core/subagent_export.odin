@@ -334,7 +334,7 @@ subagent_read_small_gitfile :: proc(path: string, allocator := context.temp_allo
 subagent_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) -> bool {
 	if dotgit_path == "" || gd_real == "" || cd_real == "" do return false
 	cd_st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(cd_real, context.temp_allocator), &cd_st) != .OK ||
+	if posix.lstat(fio_c(strings.clone_to_cstring(cd_real, context.temp_allocator)), &cd_st) != .OK ||
 	   !posix.S_ISDIR(cd_st.st_mode) {
 		return false
 	}
@@ -346,7 +346,7 @@ subagent_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string)
 	}
 	back_path := fmt.tprintf("%s/gitdir", gd_real)
 	back_st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(back_path, context.temp_allocator), &back_st) != .OK ||
+	if posix.lstat(fio_c(strings.clone_to_cstring(back_path, context.temp_allocator)), &back_st) != .OK ||
 	   !posix.S_ISREG(back_st.st_mode) {
 		return false
 	}
@@ -372,7 +372,7 @@ subagent_git_repo_info :: proc(
 	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
 		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
 		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
+		if posix.lstat(fio_c(strings.clone_to_cstring(g, context.temp_allocator)), &st) == .OK {
 			if posix.S_ISDIR(st.st_mode) {
 				cd := subagent_trim_path(fs_real(g))
 				if cd == "" do cd = g
@@ -452,7 +452,7 @@ subagent_export_trusted_project_root :: proc(
 
 		// 2. Verified linked git worktree sharing this registered project's verified common git dir.
 		if cwd_has_git && p_has_git && cwd_common != "" && cwd_common == p_common && (cwd_is_wt || p_is_wt) {
-			if cwd_git_root != "" && os.is_dir(fmt.tprintf("%s/.deckhand/agents", cwd_git_root)) {
+			if cwd_git_root != "" && os.is_dir(fio(fmt.tprintf("%s/.deckhand/agents", cwd_git_root))) {
 				return true, strings.clone(cwd_git_root, allocator)
 			}
 			return true, strings.clone(p_real, allocator)
@@ -576,7 +576,7 @@ subagent_export_load_custom_dir :: proc(
 	a_ok, a_dev, a_ino := subagent_verify_dir_nofollow(agents_dir)
 	if !a_ok do return
 
-	entries, derr := os.read_all_directory_by_path(agents_dir, context.temp_allocator)
+	entries, derr := os.read_all_directory_by_path(fio(agents_dir), context.temp_allocator)
 	if derr != nil do return
 
 	names := make([dynamic]string, 0, len(entries), context.temp_allocator)
@@ -676,7 +676,7 @@ subagent_collect_for_harness :: proc(
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	if notes_root != "" {
 		real_notes := strings.trim_right(fs_real(notes_root), "/")
-		if real_notes != "" && os.is_dir(real_notes) {
+		if real_notes != "" && os.is_dir(fio(real_notes)) {
 			idir := fmt.tprintf("%s/instructions", real_notes)
 			adir := fmt.tprintf("%s/agents", idir)
 			if !path_has_symlink_ancestor(adir, stop_at_home = false) {

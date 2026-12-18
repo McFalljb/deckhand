@@ -156,7 +156,7 @@ path_has_symlink_ancestor :: proc(path: string, stop_at_home := true) -> bool {
 	check_lstat :: proc(p: string) -> bool {
 		sb: posix.stat_t
 		cp := strings.clone_to_cstring(p, context.temp_allocator)
-		return posix.lstat(cp, &sb) == .OK && posix.S_ISLNK(sb.st_mode)
+		return posix.lstat(fio_c(cp), &sb) == .OK && posix.S_ISLNK(sb.st_mode)
 	}
 
 	if start_prefix != "" {
@@ -472,7 +472,7 @@ customization_read_native_bounded :: proc(
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
 	if nofollow do flags += {.NOFOLLOW}
-	fd := posix.open(cpath, flags)
+	fd := posix.open(fio_c(cpath), flags)
 	if fd < 0 {
 		e := posix.errno()
 		if e == .ENOENT do return "", false, false, ""
@@ -714,8 +714,8 @@ customization_scan_copilot_instructions_dir :: proc(
 	remaining: ^int,
 	allocator := context.temp_allocator,
 ) {
-	if dir == "" || depth > 4 || remaining^ <= 0 || !os.is_dir(dir) do return
-	ents, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if dir == "" || depth > 4 || remaining^ <= 0 || !os.is_dir(fio(dir)) do return
+	ents, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
 	if err != nil do return
 	slice.sort_by(ents, proc(a, b: os.File_Info) -> bool {
 		return a.name < b.name
@@ -832,7 +832,7 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue
 		if show_slow_path(p.cwd) do continue
 		gh_dir := fmt.tprintf("%s/.github", pr)
-		if !os.is_dir(gh_dir) do continue
+		if !os.is_dir(fio(gh_dir)) do continue
 		plabel := p.name != "" ? p.name : filepath.base(pr)
 		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/copilot-instructions.md", gh_dir), true, allocator)
 		rem := 64
@@ -1634,13 +1634,13 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) {
 	broot := adoption_backups_root(context.temp_allocator)
 	manifests := make([dynamic]Adoption_Manifest, 0, 8, context.temp_allocator)
-	if broot != "" && os.is_dir(broot) && !memory_is_symlink_path(broot) {
-		if entries, derr := os.read_all_directory_by_path(broot, context.temp_allocator); derr == nil {
+	if broot != "" && os.is_dir(fio(broot)) && !memory_is_symlink_path(broot) {
+		if entries, derr := os.read_all_directory_by_path(fio(broot), context.temp_allocator); derr == nil {
 			for e in entries {
 				if len(manifests) >= ADOPTION_MAX_LIST do break
 				if !adoption_id_ok(e.name) do continue
 				edir := fmt.tprintf("%s/%s", broot, e.name)
-				if memory_is_symlink_path(edir) || !os.is_dir(edir) do continue
+				if memory_is_symlink_path(edir) || !os.is_dir(fio(edir)) do continue
 				mpath := fmt.tprintf("%s/manifest.json", edir)
 				raw, exists, rerr := memory_read_text_nofollow(mpath, context.temp_allocator)
 				if rerr != "" || !exists do continue
@@ -2059,7 +2059,7 @@ instruction_read_overrides_map :: proc(allocator := context.temp_allocator, inpu
 		raw = input^
 	} else {
 		idir := rule_instructions_dir(context.temp_allocator)
-		if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return out
+		if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(fio(idir)) do return out
 		opath := fmt.tprintf("%s/overrides.json", idir)
 		exists: bool
 		err: string
@@ -2098,7 +2098,7 @@ instruction_override_mode :: proc(harness: string) -> Instruction_Override_Mode 
 	}
 
 	idir := rule_instructions_dir(context.temp_allocator)
-	if idir != "" && !memory_is_symlink_path(idir) && os.is_dir(idir) {
+	if idir != "" && !memory_is_symlink_path(idir) && os.is_dir(fio(idir)) {
 		fpath := fmt.tprintf("%s/%s", idir, fname)
 		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
 		if err == "" && exists && strings.trim_space(text) != "" {

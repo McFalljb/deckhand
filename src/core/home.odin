@@ -302,7 +302,7 @@ home_fork_exited :: proc(s: ^Open_Session, tab: ^Tab) {
 // The session file for pi session id `id` in `dir` (temp), or "".
 session_file_in :: proc(dir, id: string) -> string {
 	if dir == "" || id == "" do return ""
-	files, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	files, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
 	if err != nil do return ""
 	return session_file_among(files, id)
 }

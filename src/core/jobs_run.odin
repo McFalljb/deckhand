@@ -244,7 +244,7 @@ proc_tree :: proc(pid: posix.pid_t, out: ^[dynamic]posix.pid_t) {
 			if len(out^) < 4096 do proc_tree(k, out)
 		}
 	} else {
-		data, err := os.read_entire_file(fmt.tprintf("/proc/%d/task/%d/children", pid, pid), context.temp_allocator)
+		data, err := os.read_entire_file(fio(fmt.tprintf("/proc/%d/task/%d/children", pid, pid)), context.temp_allocator)
 		if err != nil do return
 		for f in strings.fields(string(data), context.temp_allocator) {
 			n, _ := strconv.parse_int(f, 10)

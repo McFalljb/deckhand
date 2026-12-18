@@ -30,7 +30,7 @@ agy_root :: proc() -> string {
 agy_json :: proc(path: string) -> json.Object {
 	k, st := path_stat(path)
 	if k != .File || st.size > AGY_JSON_MAX do return nil
-	data, err := os.read_entire_file(path, context.temp_allocator)
+	data, err := os.read_entire_file(fio(path), context.temp_allocator)
 	if err != nil do return nil
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 	if jerr != nil do return nil

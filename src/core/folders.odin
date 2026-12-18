@@ -77,8 +77,8 @@ folder_custom :: proc(k: Folder_Kind) -> bool {return state.settings.folders[k] 
 
 // The folder is set and can be reached (its override, or the main folder).
 folder_reachable :: proc(k: Folder_Kind) -> bool {
-	if o := state.settings.folders[k]; o != "" do return os.is_dir(o)
-	return state.settings.home_dir != "" && os.is_dir(state.settings.home_dir)
+	if o := state.settings.folders[k]; o != "" do return os.is_dir(fio(o))
+	return state.settings.home_dir != "" && os.is_dir(fio(state.settings.home_dir))
 }
 
 // The notes root (PI_KIT_NOTES_DIR as Deckhand passes it): the sessions

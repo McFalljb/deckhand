@@ -135,8 +135,8 @@ wt_where_cache: map[string]Wt_Where // folder (owned key) -> where
 @(private = "file")
 wt_git_entry :: proc(top: string) -> (common: string, linked: bool) {
 	g := strings.concatenate({top, "/.git"}, context.temp_allocator)
-	if os.is_dir(g) do return fs_real(g), false
-	data, err := os.read_entire_file(g, context.temp_allocator)
+	if os.is_dir(fio(g)) do return fs_real(g), false
+	data, err := os.read_entire_file(fio(g), context.temp_allocator)
 	if err != nil do return "", false
 	s := strings.trim_space(string(data))
 	if !strings.has_prefix(s, "gitdir:") do return "", false
@@ -144,7 +144,7 @@ wt_git_entry :: proc(top: string) -> (common: string, linked: bool) {
 	if gd == "" do return "", false
 	if !filepath.is_abs(gd) do gd, _ = filepath.join({top, gd}, context.temp_allocator)
 	cd := gd
-	if cdata, cerr := os.read_entire_file(strings.concatenate({gd, "/commondir"}, context.temp_allocator), context.temp_allocator); cerr == nil {
+	if cdata, cerr := os.read_entire_file(fio(strings.concatenate({gd, "/commondir"}, context.temp_allocator)), context.temp_allocator); cerr == nil {
 		c := strings.trim_space(string(cdata))
 		if c != "" {
 			cd = c
@@ -170,7 +170,7 @@ wt_where_cached :: proc(dir: string) -> Wt_Where {
 	if len(wt_where_cache) >= WT_WHERE_MAX do wt_where_forget() // paths from commands: bounded
 	w: Wt_Where
 	for p := fs_real(dir); p != "" ; p = filepath.dir(p) {
-		if os.exists(strings.concatenate({p, "/.git"}, context.temp_allocator)) {
+		if os.exists(fio(strings.concatenate({p, "/.git"}, context.temp_allocator))) {
 			if c, linked := wt_git_entry(p); c != "" do w = {top = strings.clone(p), common = strings.clone(c), linked = linked}
 			break
 		}
@@ -374,7 +374,7 @@ wt_scan :: proc(common, dir: string) -> string {
 		strings.write_byte(b, '\n')
 	}
 	main := filepath.base(common) == ".git" ? filepath.dir(common) : ""
-	at := main != "" && os.is_dir(main) ? main : dir
+	at := main != "" && os.is_dir(fio(main)) ? main : dir
 	out, ok := git_run(at, "worktree", "list", "--porcelain", "-z")
 	if !ok {
 		line(&b, "E", "git worktree list failed")
@@ -465,7 +465,7 @@ wt_scan :: proc(common, dir: string) -> string {
 		if w.prunable do strings.write_byte(&flags, 'p')
 		dirty := "-1"
 		ahead, behind := "-1", "-1"
-		if !w.bare && os.is_dir(w.path) {
+		if !w.bare && os.is_dir(fio(w.path)) {
 			if st, stok := git_run(w.path, "status", "--porcelain=v1", "-z", "--untracked-files=normal"); stok do dirty = fmt.tprint(wt_count_status(st))
 		} else if !w.bare {
 			strings.write_byte(&flags, 'x') // its folder is gone

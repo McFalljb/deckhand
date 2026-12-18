@@ -203,7 +203,7 @@ pi_settings_models :: proc() {
 	}
 
 	if k != .File || st.size > 4 << 20 do return
-	data, err := os.read_entire_file(path, context.temp_allocator)
+	data, err := os.read_entire_file(fio(path), context.temp_allocator)
 	if err != nil do return
 	v, jerr := jg.parse(data, .JSON5, true, context.temp_allocator)
 	if jerr != nil do return

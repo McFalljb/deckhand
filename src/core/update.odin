@@ -206,11 +206,11 @@ executable_path :: proc() -> string {
 		n := u32(len(buf))
 		if _NSGetExecutablePath(&buf[0], &n) != 0 do return ""
 		real: [4096]u8
-		r := posix.realpath(cstring(&buf[0]), &real[0])
+		r := posix.realpath(fio_c(cstring(&buf[0])), &real[0])
 		if r == nil do return ""
 		return strings.clone(string(r), context.temp_allocator)
 	} else {
-		p, err := os.read_link("/proc/self/exe", context.temp_allocator) // Linux
+		p, err := os.read_link(fio("/proc/self/exe"), context.temp_allocator) // Linux
 		return err == nil ? p : ""
 	}
 }
@@ -527,15 +527,15 @@ remove_tree :: proc(path: string) {
 	if path == "" do return
 	cp := strings.clone_to_cstring(path, context.temp_allocator)
 	st: posix.stat_t
-	if posix.lstat(cp, &st) != .OK do return
+	if posix.lstat(fio_c(cp), &st) != .OK do return
 	if !posix.S_ISDIR(st.st_mode) {
-		posix.unlink(cp)
+		posix.unlink(fio_c(cp))
 		return
 	}
-	fd := posix.open(cp, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	fd := posix.open(fio_c(cp), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 	if fd < 0 do return
 	remove_below(fd, 0)
-	posix.rmdir(cp)
+	posix.rmdir(fio_c(cp))
 
 	// empties the folder open at fd (and closes fd)
 	remove_below :: proc(fd: posix.FD, depth: int) {
@@ -555,13 +555,13 @@ remove_tree :: proc(path: string) {
 		}
 		for n in names {
 			st: posix.stat_t
-			if posix.fstatat(fd, n, &st, {.SYMLINK_NOFOLLOW}) != .OK do continue
+			if posix.fstatat(fd, fio_c(n), &st, {.SYMLINK_NOFOLLOW}) != .OK do continue
 			if posix.S_ISDIR(st.st_mode) && depth < 256 {
-				sub := posix.openat(fd, n, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+				sub := posix.openat(fd, fio_c(n), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 				if sub >= 0 do remove_below(sub, depth + 1)
-				posix.unlinkat(fd, n, {.REMOVEDIR})
+				posix.unlinkat(fd, fio_c(n), {.REMOVEDIR})
 			} else {
-				posix.unlinkat(fd, n, {})
+				posix.unlinkat(fd, fio_c(n), {})
 			}
 		}
 	}

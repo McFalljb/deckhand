@@ -358,7 +358,7 @@ pi_managed_path :: proc() -> string {
 		append(&cands, fmt.tprintf("%s/.pi/agent/bin/pi", strings.trim_right(h, "/")))
 	}
 	for p in cands {
-		if path_kind(p) == .File && posix.access(strings.clone_to_cstring(p, context.temp_allocator), {.X_OK}) == .OK do return p
+		if path_kind(p) == .File && posix.access(fio_c(strings.clone_to_cstring(p, context.temp_allocator)), {.X_OK}) == .OK do return p
 	}
 	return ""
 }

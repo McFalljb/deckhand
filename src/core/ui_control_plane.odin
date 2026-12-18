@@ -309,7 +309,10 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	cp.gathered = true
 	project, harness := ui_control_plane_focus(&state)
 	cp.harnesses, cp.project_harnesses_invalid = ui_cp_harnesses(find_project(project))
-	cp.pi_extensions = pi_integration_optional(cp.harnesses[int(Harness.Pi)].version)
+	{
+		frame_io_part("pi extensions")
+		cp.pi_extensions = pi_integration_optional(cp.harnesses[int(Harness.Pi)].version)
+	}
 	cp.undo_change, cp.undo_area, cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
 	// the focused project and harness
 	if project != 0 {
@@ -320,7 +323,10 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	cp.harness = harness
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
-	cp.applied = uv_applied_evidence(&cp)
+	{
+		frame_io_part("applied")
+		cp.applied = uv_applied_evidence(&cp)
+	}
 	ui_cp_grants(&cp)
 	if settings do ui_cp_settings(&cp)
 	if atlas do ui_cp_atlas(&cp.atlas)
@@ -386,6 +392,7 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 
 @(private = "file")
 ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
+	frame_io_part("harnesses") // frame_io.odin
 	out := make([]Ui_Cp_Harness, len(Harness), context.temp_allocator)
 	file, _, err := project_harness_load()
 	for h in Harness {
@@ -470,6 +477,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 
 @(private = "package")
 ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
+	frame_io_part("catalog") // frame_io.odin
 	cp.assignments = ui_supervisor_wants_assignments()
 	// catalog_observed copies the digest under its own guard on the same mutex.
 	obs, has_tab := catalog_observed(cp.workspace, cp.harness)
@@ -617,6 +625,7 @@ PROJECT_INSTRUCTION_FILES := [2]string{"AGENTS.md", "CLAUDE.md"}
 
 @(private = "file")
 ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
+	frame_io_part("instructions") // frame_io.odin
 	if cp.has_project do for name, i in PROJECT_INSTRUCTION_FILES {
 		cp.project_files_present[i] = path_kind(fmt.tprintf("%s/%s", strings.trim_right(cp.workspace, "/"), name)) == .File
 	}
@@ -663,6 +672,7 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 
 @(private = "file")
 ui_cp_grants :: proc(cp: ^Ui_Control_Plane) {
+	frame_io_part("grants") // frame_io.odin
 	cp.grants, cp.groups, cp.propose_only, cp.grants_error = delegation_view_snapshot()
 }
 
@@ -678,6 +688,7 @@ ui_cp_decode :: proc(r: Result, out: ^$T) -> string {
 // they redact). Reads only.
 @(private = "file")
 ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
+	frame_io_part("atlas") // frame_io.odin
 	me := Caller{kind = .UI}
 	r: Result
 	a.notes_warning = agent_prompt_warning()
@@ -708,6 +719,7 @@ replica_mod_list: proc() -> Result
 // retain the account homes, MCP arguments, plugin configuration or profile bodies in a view.
 @(private = "file")
 ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
+	frame_io_part("settings") // frame_io.odin
 	me := Caller{kind = .UI}
 	if settings_focus(state.focus_widget) || state.focus_widget == "setup" {
 		claude_lists_want()

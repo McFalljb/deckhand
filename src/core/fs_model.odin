@@ -149,7 +149,7 @@ fs_real_resolve :: proc(path: string, allocator := context.temp_allocator, incom
 	p, _ = filepath.clean(p, context.temp_allocator)
 	rest := ""
 	for {
-		if r := posix.realpath(strings.clone_to_cstring(p, context.temp_allocator), nil); r != nil {
+		if r := posix.realpath(fio_c(strings.clone_to_cstring(p, context.temp_allocator)), nil); r != nil {
 			s := rest == "" ? strings.clone(string(r), allocator) : strings.concatenate({string(r) == "/" ? "" : string(r), "/", rest}, allocator)
 			posix.free(r)
 			return s
@@ -902,7 +902,7 @@ project_list :: proc(root: string) -> []string {
 @(private = "file")
 walk :: proc(root, rel: string, out: ^[dynamic]string) {
 	dir, _ := filepath.join({root, rel}, context.temp_allocator)
-	infos, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	infos, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
 	if err != nil do return
 	for fi in infos {
 		if len(out) >= FILE_LIST_MAX do return
@@ -1424,7 +1424,7 @@ path_stat_calls: int // unit tests: filesystem probes on this thread
 path_stat :: proc(path: string) -> (kind: Path_Kind, st: Disk_Stamp) {
 	when ODIN_TEST do path_stat_calls += 1
 	sb: posix.stat_t
-	if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &sb) != .OK do return .Missing, {}
+	if posix.stat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return .Missing, {}
 	switch {
 	case posix.S_ISREG(sb.st_mode): kind = .File
 	case posix.S_ISDIR(sb.st_mode): kind = .Dir
@@ -1638,7 +1638,7 @@ review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, a
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
 	if nofollow do flags += {.NOFOLLOW}
-	fd := posix.open(cpath, flags)
+	fd := posix.open(fio_c(cpath), flags)
 	if fd < 0 do return "", false
 	defer posix.close(fd)
 

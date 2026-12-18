@@ -55,7 +55,7 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 	if pi := pi_integration_dir(); pi != "" do append(&roots, Prompt_Root{"pi", "", fmt.tprintf("%s/prompts", pi), "deckhand"})
 	for root in roots {
 		if root.dir == "" do continue
-		entries, _ := os.read_all_directory_by_path(root.dir, a)
+		entries, _ := os.read_all_directory_by_path(fio(root.dir), a)
 		for entry in entries {
 			if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
 			name := strings.trim_suffix(entry.name, ".md")

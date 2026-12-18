@@ -741,7 +741,7 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 
 @(private = "file")
 ledger_read_file :: proc(path: string, allocator := context.temp_allocator) -> (body: string, ok: bool, why: string) {
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	fd := posix.open(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if fd < 0 {
 		e := posix.errno()
 		if e == .ENOENT do return "", false, "missing"

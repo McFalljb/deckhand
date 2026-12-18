@@ -304,7 +304,7 @@ manifest_load :: proc(dir: string) {
 	if dir != manifest_dir {
 		pi_integration_forget()
 		manifest_dir = strings.clone(dir)
-		data, err := os.read_entire_file(fmt.tprintf("%s/extensions.json", dir), context.temp_allocator)
+		data, err := os.read_entire_file(fio(fmt.tprintf("%s/extensions.json", dir)), context.temp_allocator)
 		if err == nil {
 			Raw :: struct {
 				extensions: []struct {
@@ -419,7 +419,7 @@ fnv1a_bytes :: proc(h: ^u64, data: []u8) {
 
 @(private = "file")
 fnv1a_file :: proc(h: ^u64, rel, full: string) {
-	data, err := os.read_entire_file(full, context.allocator)
+	data, err := os.read_entire_file(fio(full), context.allocator)
 	if err != nil do return
 	defer delete(data)
 	fnv1a_bytes(h, transmute([]u8)rel)
@@ -433,7 +433,7 @@ fnv1a_file :: proc(h: ^u64, rel, full: string) {
 fnv1a_tree :: proc(h: ^u64, root, rel_dir: string, depth: int) {
 	if depth > 8 do return
 	full_dir := fmt.tprintf("%s/%s", root, rel_dir)
-	entries, err := os.read_all_directory_by_path(full_dir, context.allocator)
+	entries, err := os.read_all_directory_by_path(fio(full_dir), context.allocator)
 	if err != nil do return
 	defer os.file_info_slice_delete(entries, context.allocator)
 	names := make([dynamic]string, 0, len(entries), context.allocator)

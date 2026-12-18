@@ -795,12 +795,10 @@ Set_Claude_Account_Default.harness
 Set_Claude_Default_Flags.confirm
 Set_Claude_Default_Flags.harness
 Set_Claude_Default_Flags.skip_permissions
-Set_Claude_Inline.on
 Set_Claude_Usage.background
 Set_Claude_Usage.statusline
 Set_Close_Confirm.rule
 Set_Close_Confirm.tab_kind
-Set_Codex_Inline.on
 Set_Confirm_Policy.caller
 Set_Confirm_Policy.class
 Set_Confirm_Policy.mode
@@ -862,7 +860,6 @@ Set_Panel_Collapsed.collapsed
 Set_Panel_Collapsed.panel
 Set_Pi_Extension.name
 Set_Pi_Extension.on
-Set_Pi_Inline.on
 Set_Pi_Path.path
 Set_Pinned.cwd
 Set_Pinned.index
@@ -874,7 +871,6 @@ Set_Project_Harness.field
 Set_Project_Harness.harness
 Set_Project_Harness.project_id
 Set_Project_Harness.value
-Set_Prompt_Rail.on
 Set_Prompt_Recall.on
 Set_Reduce_Motion.on
 Set_Remote_Machines.on

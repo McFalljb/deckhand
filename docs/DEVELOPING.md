@@ -795,7 +795,6 @@ ui_host_bridge.odin  the window's UI: its own uilua.Host over the window's deck.
 core/jobs*.odin, ../ui/deckhand/components/jobs.lua  jobs
 core/update*.odin  Deckhand's own updates
 core/agent_status.odin  each terminal tab's status (OSC 7501, the bridge), unread, roll-ups
-core/prompt_marks.odin, prompt_rail.odin  an agent tab's prompt marks (placed by the core at the harness's prompt-submitted report, sent as term.prompts) and the rail of dots over its terminal
 core/notify.odin, ../ui/deckhand/components/notifications.lua  the bell
 core/sidebar.odin, ../ui/deckhand/components/sidebar.lua  the left column (the Projects tree and the Attention view)
 core/needing_you.odin  what needs you, in order, on every machine: next needing you, the Attention view, the fleet pill, the Dock badge

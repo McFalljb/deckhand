@@ -49,29 +49,3 @@ theme_contrast :: proc(t: ^testing.T) {
 		testing.expectf(t, (core.contrast_ratio(tc.fg, tc.bg) > 1) && (light == (core.lab_of(tc.fg).l < core.lab_of(tc.bg).l)), "%s: variant is the wrong way round", name)
 	}
 }
-
-// The prompt rail's dots at rest (prompt_rail.odin): text_muted at RAIL_REST_ALPHA over the
-// terminal's background stands out from it, 2:1 at least in every look (the old 0.3 gave about
-// 1.4:1 on the dark looks, which read as nothing); the current one, the accent at
-// RAIL_CURRENT_ALPHA, 3:1 as a graphic (WCAG 1.4.11). The resting dot stays quieter than the
-// terminal's text.
-@(test)
-prompt_rail_rest_contrast :: proc(t: ^testing.T) {
-	over :: proc(c: core.Rgba, k: f32, bg: core.Rgba) -> core.Rgba {
-		m :: proc(a, b: u8, k: f32) -> u8 {return u8(f32(a) * k + f32(b) * (1 - k) + 0.5)}
-		return {m(c.r, bg.r, k), m(c.g, bg.g, k), m(c.b, bg.b, k), 255}
-	}
-	worst := f32(100)
-	for look in core.Theme_Id do for light in ([]bool{false, true}) {
-		th := light ? &THEMES_LIGHT[look] : &THEMES[look]
-		tc := core.term_colors_of(look, light)
-		name := fmt.tprintf("%s %s", core.enum_wire_name(look), light ? "light" : "dark")
-		rest := core.contrast_ratio(over(th.text_muted, RAIL_REST_ALPHA, tc.bg), tc.bg)
-		cur := core.contrast_ratio(over(th.accent, RAIL_CURRENT_ALPHA, tc.bg), tc.bg)
-		worst = min(worst, rest)
-		testing.expectf(t, rest >= 2, "%s: a resting dot %.2f:1 on the terminal, want >= 2", name, rest)
-		testing.expectf(t, cur >= 3, "%s: the current dot %.2f:1, want >= 3", name, cur)
-		testing.expectf(t, rest < core.contrast_ratio(tc.fg, tc.bg), "%s: a resting dot quieter than the text", name)
-	}
-	testing.expectf(t, worst > 0, "worst %.2f", worst)
-}

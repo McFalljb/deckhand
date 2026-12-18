@@ -100,7 +100,7 @@ add_project_without_sessions :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok, r.error)
 	s := core.find_session(r.created_id)
 	got := read_args(args)
-	testing.expectf(t, strings.has_prefix(got, fmt.tprintf("--session-id %s --tui-mode regular RO= CWD=%s", s.pi_session_id, proj)), "pi args: %q", got)
+	testing.expectf(t, strings.has_prefix(got, fmt.tprintf("--session-id %s RO= CWD=%s", s.pi_session_id, proj)), "pi args: %q", got)
 	// pi writes its file and reports it: the project learns its store folder and lists it
 	dir := store_dir(home, proj)
 	sb_session(dir, proj, s.pi_session_id, "first words", 1, 0)
@@ -141,7 +141,7 @@ chats_section :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok, r.error)
 	s := core.find_session(r.created_id)
 	got := read_args(args)
-	testing.expectf(t, got == fmt.tprintf("--session-id %s --tui-mode regular RO= CWD=%s", s.pi_session_id, chats), "pi args: %q", got)
+	testing.expectf(t, got == fmt.tprintf("--session-id %s RO= CWD=%s", s.pi_session_id, chats), "pi args: %q", got)
 	testing.expect(t, os.is_dir(chats), "~/Chats made")
 	testing.expect_value(t, core.session_project_name(s), "Chats")
 	// resume the listed one

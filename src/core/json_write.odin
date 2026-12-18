@@ -1109,9 +1109,6 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 				if l.holder_degraded do kv_bool(&to, "holder_degraded", true)
 			}
 			if t.cwd != "" do kv_str(&to, "cwd", t.cwd)
-			if t.machine == 0 do #partial switch _ in t.kind {
-			case Pi_Tab, Claude_Tab: kv_u64(&to, "prompt_marks", u64(max(t.prompt_marks, 0))) // the prompt rail's marks (prompt_marks.odin)
-			}
 			if et, is_ed := t.kind.(Editor_Tab); is_ed {
 				kv_str(&to, "path", et.path)
 				if et.view != .File do kv_str(&to, "view", EDITOR_VIEW_NAMES[et.view])
@@ -1372,16 +1369,12 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_str(&st, "theme", enum_wire_name(s.settings.theme))
 		kv_bool(&st, "reduce_motion", s.settings.reduce_motion)
 		kv_bool(&st, "dim_panes", !s.settings.dim_panes_off)
-		kv_bool(&st, "prompt_rail", !s.settings.prompt_rail_off)
 		kv_u64(&st, "terminal_text_size", u64(s.settings.term_text_pt))
 		kv_str(&st, "appearance", enum_wire_name(s.settings.appearance))
 		kv_bool(&st, "light", s.settings.appearance == .System ? s.system_light : s.settings.appearance == .Light) // what shows now
 		kv_str(&st, "text_size", enum_wire_name(s.settings.text_size))
 		kv_bool(&st, "claude_skip_permissions", s.settings.claude_skip_permissions)
-		kv_bool(&st, "claude_inline", !s.settings.claude_inline_off)
 		kv_bool(&st, "codex_full_access", s.settings.codex_full_access)
-		kv_bool(&st, "codex_inline", !s.settings.codex_inline_off)
-		kv_bool(&st, "pi_inline", !s.settings.pi_inline_off)
 		kv_bool(&st, "claude_usage_statusline", !s.settings.claude_usage_statusline_off)
 		kv_bool(&st, "claude_usage_background", !s.settings.claude_usage_background_off)
 		// the pi integration's optional extensions, on or off for the pi tabs started from now on

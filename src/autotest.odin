@@ -30,10 +30,6 @@ package main
 //                              (a drag the frame loop draws in between); COL/ROW may be off the grid;
 //                              hover (a move, no button), click, rclick (right button) too;
 //                              pane=SLOT: in that pane's terminal (else the focused tab's)
-//   rail hover|click|scroll I [DY]   the pointer on the active terminal's prompt rail dot I
-//                              (prompt_rail.odin): a move, a click, or the wheel by DY there
-//   assert_rail N              the active terminal's copy holds N prompt marks (prompt_rail.odin); the
-//                              log line has its tab and their texts
 //   assert_link URL|-          the terminal link underlined under the pointer (⌘ held), or none
 //   assert_drawn_selection N   the last drawn frame showed selected terminal cells (N > 0) or none (0)
 //   clicktext N NAME OFFSET    N quick clicks in a text element at byte OFFSET of its text
@@ -959,20 +955,6 @@ autotest_step :: proc() {
 			screen: gh.Terminal_Screen
 			gh.terminal_get(t.gt, .Active_Screen, &screen)
 			log(fmt.tprintf("mouse_tracking=%v sgr_1006=%v bracketed_paste_2004=%v focus_1004=%v sync_2026=%v color_scheme_2031=%v screen=%v cols=%d rows=%d", mt, core.mode_on(t, 1006), core.mode_on(t, 2004), core.mode_on(t, 1004), core.mode_on(t, 2026), core.mode_on(t, 2031), screen, t.cols, t.rows))
-		case "rail":
-			t := active_view()
-			if t == nil || len(args) < 2 || int(num(args[1])) >= len(t.prompts) {
-				script_fail("rail: no terminal or no such dot")
-				continue
-			}
-			p := prompt_rail_dot(t, int(num(args[1])))
-			switch args[0] {
-			case "hover": send({type = .MOUSE_MOVE, mouse_x = p.x, mouse_y = p.y})
-			case "click":
-				send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = p.x, mouse_y = p.y})
-				send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = p.x, mouse_y = p.y})
-			case "scroll": send({type = .MOUSE_SCROLL, mouse_x = p.x, mouse_y = p.y, scroll_y = len(args) > 2 ? f32(num(args[2])) : -1})
-			}
 		case "type":
 			type_text(rest)
 		case "key":
@@ -1691,7 +1673,7 @@ script_is_check :: proc(cmd: string) -> bool {
 	switch cmd {
 	case "assert_file", "assert_not_file", "assert_drawn", "assert_not_drawn", "assert_md", "assert_not_md",
 	     "assert_image_textures", "assert_opened", "assert_menurows", "assert_revealed", "assert_toast", "assert_clipboard", "assert_notice",
-	     "assert_files", "assert_not_files", "assert_rows", "assert_link", "assert_rail", "assert_drawn_selection", "assert_screen",
+	     "assert_files", "assert_not_files", "assert_rows", "assert_link", "assert_drawn_selection", "assert_screen",
 	     "assert_not_screen", "assert_selection", "assert_pane_selection", "assert_pane_cols", "hittest", "assert_in_window", "assert_under", "assert_window",
 	     "assert_menu", "assert_state", "assert_result", "assert_finished", "assert_ui_diag", "assert_tip", "assert_node", "assert_no_node", "assert_palette", "assert_focused":
 		return true
@@ -1837,13 +1819,6 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		got := t != nil && t.link_on ? t.link.url : "-"
 		ok = got == rest
 		msg = ok ? fmt.tprint("assert ok: link", got) : fmt.tprintf("ASSERT FAILED link %q, want %q", got, rest)
-	case "assert_rail":
-		t := active_view()
-		got := t != nil ? len(t.prompts) : -1
-		ok = got == int(num(rest))
-		texts := make([dynamic]string, context.temp_allocator) // the scene compares them with prompt.submitted's titles
-		if t != nil do for m in t.prompts do append(&texts, m.text)
-		msg = ok ? fmt.tprintf("assert ok: prompt rail marks = %d tab %d texts %q", got, t.tab_id, texts[:]) : fmt.tprintf("ASSERT FAILED prompt rail: %d marks, want %s: %q", got, rest, texts[:])
 	case "assert_drawn_selection":
 		// assert_drawn_selection N: selected cells in the last frame drawn (N > 0: "some"; 0: none)
 		t := active_view()
@@ -2011,7 +1986,7 @@ script_reads_layout :: proc(cmd: string) -> bool {
 @(private = "file")
 script_is_input :: proc(cmd: string) -> bool {
 	switch cmd {
-	case "type", "key", "paste", "scroll", "scrollnode", "click", "drag", "clicks", "clickcell", "mousecell", "rail", "clicktext", "clickid",
+	case "type", "key", "paste", "scroll", "scrollnode", "click", "drag", "clicks", "clickcell", "mousecell", "clicktext", "clickid",
 	     "rclickid", "dragid", "dragnode", "dropnode", "dragtab", "hover", "sweep", "clicknode", "rclicknode", "hovernode", "dblclicknode", "clickmenu", "clickmd", "divider", "drop", "menu", "menu_key", "ime_press",
 	     "ime_mark", "ime_commit", "ime_key", "command", "ui_command", "control_command", "pi_command", "pi_command_bg",
 	     "resize", "window", "system_appearance", "toast_clear", "jobs_ui", "jobs_clock", "window_active", "copy":

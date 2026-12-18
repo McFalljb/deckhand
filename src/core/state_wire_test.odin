@@ -568,6 +568,26 @@ state_wire_refusals :: proc(t: ^testing.T) {
 	testing.expect(t, is_quit)
 }
 
+// A 0.27.0 core (a background core the update left running, another machine's) still sends the
+// removed prompt rail's and Inline mode's fields: a tab's prompt_marks, the settings'
+// prompt_rail_off and *_inline_off. The replica reads the state as if they were not there.
+@(test)
+state_wire_reads_a_0_27_core :: proc(t: ^testing.T) {
+	s := sample_state()
+	text := state_full_json(&s)
+	old := text
+	for x in ([][2]string{
+		{`"dim_panes_off":`, `"prompt_rail_off":true,"dim_panes_off":`},
+		{`"codex_full_access":`, `"claude_inline_off":true,"codex_inline_off":true,"pi_inline_off":true,"codex_full_access":`},
+		{`"output_recent":`, `"prompt_marks":3,"output_recent":`},
+	}) {
+		testing.expectf(t, strings.contains(old, x[0]), "the state has %s", x[0])
+		old, _ = strings.replace_all(old, x[0], x[1], context.temp_allocator)
+	}
+	r := replica_of(t, old)
+	testing.expect(t, state_full_json(&r) == text, "the replica is the one without them")
+}
+
 // A replica frees what it replaces and what it held: a full, deltas of every kind, refused
 // messages (half-decoded sections), then replica_free leave nothing allocated.
 @(test)

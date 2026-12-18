@@ -445,54 +445,6 @@ usage_claude_inject :: proc(args: []string, cli, dir, cwd: string) -> (insert: [
 	return nil, list, .Wrapped
 }
 
-// Settings › Claude Code › Inline mode (on by default): `"tui":"default"` in the --settings a Claude
-// tab starts with, so Claude Code keeps its classic renderer in the terminal's scrollback (the
-// prompt rail, find, ⇧⌘↑/↓) even where the user's settings say "fullscreen" (--settings is above
-// user, project and local settings, below managed ones; tui since Claude Code 2.1.110). Merged
-// into ours (insert, from usage_claude_inject) or into the user's own inline --settings; with
-// neither, its own `--settings {"tui":"default"}`. The tab's own choice wins: a --settings of the
-// user's that sets tui, names a file or does not parse is left as it is. Temp.
-claude_inline_settings :: proc(insert, args: []string) -> (out_insert: []string, out_args: []string) {
-	out_insert, out_args = insert, args
-	if state.settings.claude_inline_off do return
-	TUI :: `"tui":"default"`
-	merge :: proc(v: string) -> string {
-		v := strings.trim_space(v)
-		body := strings.trim_space(v[1:len(v) - 1])
-		return body == "" ? "{" + TUI + "}" : strings.concatenate({"{", body, ",", TUI, "}"}, context.temp_allocator)
-	}
-	if len(insert) == 2 && insert[0] == "--settings" {
-		if o, ok := usage_settings_parse(insert[1]); !ok || "tui" in o do return
-		out_insert = make([]string, 2, context.temp_allocator)
-		out_insert[0], out_insert[1] = "--settings", merge(insert[1])
-		return
-	}
-	at, inline := -1, false
-	value := ""
-	for a, i in args {
-		if a == "--settings" && i + 1 < len(args) {
-			at, value, inline = i + 1, args[i + 1], false
-		} else if strings.has_prefix(a, "--settings=") {
-			at, value, inline = i, a[len("--settings="):], true
-		}
-	}
-	if at < 0 {
-		out_insert = make([]string, len(insert) + 2, context.temp_allocator)
-		copy(out_insert, insert)
-		out_insert[len(insert)], out_insert[len(insert) + 1] = "--settings", "{" + TUI + "}"
-		return
-	}
-	v := strings.trim_space(value)
-	flag, is_obj := usage_settings_parse(v)
-	if !is_obj do return // a file (Claude Code's to read, the user's to choose), or not an object
-	if _, has := flag["tui"]; has do return // the tab chose
-	list := make([]string, len(args), context.temp_allocator)
-	copy(list, args)
-	list[at] = inline ? strings.concatenate({"--settings=", merge(v)}, context.temp_allocator) : merge(v)
-	out_args = list
-	return
-}
-
 // The settings a wrapped tab gets: {"statusLine":{"type":"command","command":"'<cli>' statusline",
 // …the user's padding, refreshInterval, hideVimModeIndicator}}. Temp.
 usage_claude_settings_json :: proc(cli, dir, cwd: string, sources := USAGE_SOURCES_ALL) -> string {
@@ -825,7 +777,6 @@ usage_iso_time :: proc(s: string) -> i64 {
 // For tests: the --settings a Claude tab of the default account gets now, as argv lines ("" = none).
 usage_claude_settings_argv_for_test :: proc() -> string {
 	insert, _, _ := usage_claude_inject(nil, claude_cli_path(), claude_account_dir("", .Claude), "")
-	insert, _ = claude_inline_settings(insert, nil) // and Inline mode's tui, as claude_start
 	if len(insert) == 0 do return ""
 	return fmt.tprintf("%s\n%s\n", insert[0], insert[1])
 }

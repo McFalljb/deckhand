@@ -280,17 +280,6 @@ and Crew panels, and the agents' browser and app-tab tools all come from it. It 
 `Deckhand.app` and Deckhand loads it into every pi it starts (`pi -e`, for that run only). Nothing
 is installed into pi or written to `~/.pi`: pi outside Deckhand runs exactly as before.
 
-**Inline mode (keeps scrollback).** In Settings › Harnesses › pi and the palette, on by default:
-pi tabs draw in the terminal's own scrollback, where the [prompt rail](#prompt-rail), find and
-⇧⌘↑/↓ reach the whole conversation. Deckhand starts pi with `--tui-mode regular` (pi 1.0 and later
-run full screen by default), in Deckhand only: pi started outside Deckhand keeps its own mode. Your
-own choice still wins: a tab's flags, your default pi flags or the project's pi flags that pass
-`--tui-mode` (also for a restore, a resume or Restart, which do not pass the default flags), or
-pi's settings (`~/.pi/agent/settings.json`, the project's `.pi/settings.json`) that set `tuiMode`,
-are left as they are. A project's `tuiMode` counts even in a folder pi does not trust, where pi
-ignores that file and runs its own default, full screen: set it in your own settings or flags
-there. Turn it off for pi's own full screen view in Deckhand too; it applies from the next start.
-
 It needs **pi 1.4.0 or newer**. When Deckhand sees (from pi's files on disk; it never runs pi to
 ask) that your pi is older, it starts pi without the integration and a bar over the tab says so,
 with **Copy update command** (`pi update --self`) and **Dismiss**; the setup sheet says so too, with
@@ -779,7 +768,8 @@ and [Codex](#codex-tabs) for how those conversations resume.
 ### Chat outside a project
 
 Choose **New… → New chat** or **New chat** at the bottom of **Chats**. The selected project,
-templates and one-off flags don't affect new chats.
+templates and one-off flags don't affect new chats. A long machine name in the heading of New chat
+or New session is shortened to fit the dialog.
 
 - **Find a chat.** Open **Chats** in the Bridge or from Projects. Filter by harness or search
   by title or message text. Titles match immediately. After a pause, `search_chats` checks
@@ -1925,17 +1915,6 @@ you show it, and your Restart. It is never stored with a tab, so once you turn i
 those get it any more. Tabs and sessions that Atlas, a pi tab, a Claude tab or an app opens or
 restarts never get it.
 
-**Inline mode (keeps scrollback).** In Settings › Harnesses › Claude Code and the palette, on by
-default: Claude tabs keep Claude Code's classic renderer, in the terminal's own scrollback, so the
-[prompt rail](#prompt-rail), find and scrolling back reach the whole conversation. It applies even
-when your Claude Code settings choose fullscreen (`"tui": "fullscreen"`, or `/tui fullscreen`),
-in Deckhand only: Deckhand passes `"tui": "default"` in the `--settings` it starts Claude Code
-with, which comes before your own settings files; claude started outside Deckhand keeps your
-choice. A tab's own flags still win: a `--settings` of yours that sets `tui` or names a file is
-left as it is. Your organisation's managed settings, and `CLAUDE_CODE_NO_FLICKER=1` in the
-environment, still come first. Turn it off to use your own `tui` setting in Deckhand too; it
-applies from the next start.
-
 **Flags for a tab.** To start Claude Code, Codex or pi with command-line flags of your own (a
 model, a permission mode, `--mcp-config`, Codex's `-m`, `-s`, `-a`, `-p`, `--search`, pi's
 `--model` or `--thinking`), use **New Claude tab with flags…**, **New Codex tab with flags…** or **New Antigravity tab with flags…**
@@ -2091,13 +2070,6 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   you start Codex yourself (a new tab or session, your resume, a restored tab you show, your
   Restart), never to a tab Atlas, a script or an app starts, and not to a tab whose own flags pick
   a sandbox or approval mode.
-- **Inline mode (keeps scrollback)**, in Settings › Harnesses › Codex and the palette, on by
-  default: Codex tabs start with `--no-alt-screen`, so Codex draws in the terminal's own scrollback
-  instead of full screen. The [prompt rail](#prompt-rail), find and scrolling back then reach the
-  whole conversation. It is left out when you chose yourself: a tab's flags (or your default
-  flags) pass `--no-alt-screen` or a `-c tui.alternate_screen=…`, or the Codex home's
-  `config.toml` (or the `--profile`'s file) sets `alternate_screen`. Turn it off for Codex's own
-  full screen view; it applies from the next start.
 - **Extra flags** on a tab (yours only, as for Claude: **New Codex tab with flags…**, **Default
   Codex flags…**, see [Flags for a tab](#claude-code-tabs)) are checked against Codex's own: flags
   that would change Deckhand's hooks or tools, the tab's folder or Codex features (set those in your
@@ -2356,44 +2328,7 @@ as it does anywhere else.
   **⇧⌘G** (or **↑**) to the previous match, scrolling scrollback into view and highlighting matches
   on the grid. **Esc** or **×** closes the bar and returns focus to the terminal.
 - **Jump between prompts**: press **⇧⌘↑** (**Previous prompt**) or **⇧⌘↓** (**Next prompt**) to
-  jump between shell prompts marked with OSC 133 semantic prompt integration. In an agent tab
-  with prompt dots (see below) they step between the prompts you sent there
-  instead, the ones the [prompt rail](#prompt-rail) shows: each lands near the top of the
-  terminal, and **⇧⌘↓** past the last one goes back to the live end.
-- <a id="prompt-rail"></a>**Prompt rail** (Mac only: a browser's terminals have none): in an agent
-  tab with prompts, a small column of dots
-  sits in the margin right of the terminal's text, one per prompt in that tab's conversation,
-  oldest at the top. The dot of the prompt at the top of what you see is larger, in the accent
-  colour. At rest the dots are quieter than the text but plainly there; they brighten when the
-  pointer comes near the right edge or you scroll, then settle back after a moment. **Hover** a dot to see when you sent it and its first words; **click** it
-  to scroll that prompt near the top (its line flashes faintly); the **wheel** over the rail
-  steps one prompt per notch (a trackpad swipe: one prompt). With ⇧, ⌘, ⌥ or ⌃ held, or while
-  the program uses the mouse, the pointer and wheel go to the terminal as usual. A dot comes from
-  the agent's own report that it took a prompt (pi's bridge; Claude Code's, Codex's and Copilot's
-  hooks), and only while the agent draws inline, in the terminal's own scrollback. The prompts
-  from before (sent before Deckhand started, before a Reload, a Restart, a resume, or before
-  Deckhand reopened the tab) come from the conversation's own history once the agent has drawn
-  it again: pi's session file and Claude Code's transcript. Each gets a dot where the agent shows
-  it as your message (pi's message block, Claude Code's `> ` line), never on an answer that
-  quotes it, and one dot only; one it no longer shows (scrolled out of the history, before a
-  compaction, or on a pi branch you left) gets none.
-  Codex and Copilot keep no history Deckhand reads: their dots are the prompts sent since the
-  tab started. pi, Claude Code and Codex draw inline with their **Inline mode** on (the default,
-  [pi in Deckhand](#pi-in-deckhand), [Claude Code tabs](#claude-code-tabs), [Codex
-  tabs](#codex-tabs)). Copilot, pi with Inline mode off or when you chose its full screen (its own
-  default), Codex with Inline mode off (its own default), and Claude Code with Inline mode
-  off when your own settings choose `"tui": "fullscreen"` run full screen (the alternate screen: they scroll their own
-  transcript, there is no scrollback to jump through), so their prompts get no dot. Antigravity reports no
-  prompts: no rail. Typing alone, a Return on one of its dialogs or menus, a code or key at a
-  login, an empty prompt or a slash command (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,
-  with secrets replaced by `<redacted>`. The dot sits on the line where the agent showed your
-  prompt (else where the cursor was when it took it). A hollow dot is a prompt that scrolled out
-  of the terminal's history; clicking it does nothing. When the agent clears the screen and
-  prints the conversation again (after a resize, say) the dots find their prompts again; a
-  prompt not printed again, or a clear with nothing after it (`/clear`), loses its dot (pi's and
-  Claude Code's come back from their history if the agent draws them again). Turn it
-  off in Settings › Appearance (**Prompt rail**) or the View menu; ⇧⌘↑/↓ then jump between OSC
-  133 prompts only, as in a shell tab.
+  jump between shell prompts marked with OSC 133 semantic prompt integration.
 - **To scroll**, use the wheel or trackpad (pi handles its own scrolling).
 - **To make the text bigger or smaller**, press ⌘+ or ⌘− (⌘0: back to the look's size), or use
   the View menu. It sets the terminals' and the editor's text size and is remembered.
@@ -2954,10 +2889,6 @@ New installations start with the **Study 06** look and **Dark** appearance.
   A fill marks the selected mode, an underline marks the active tab, and a ring shows keyboard focus.
 - **Dim inactive panes** (on by default): with split panes, the panes without the keyboard are
   dimmed slightly. Reduce motion keeps the dim and drops its fade.
-- **Prompt rail** (on by default; Mac only, so switching it in a browser changes the Mac's
-  window): agent tabs show a dot per prompt you sent at the terminal's right edge
-  ([Prompt rail](#prompt-rail)). Reduce motion keeps the dots and drops their fades
-  and the jump's flash.
 
 Appearance, Look and Text size are also in the View menu and the palette ([Quick settings](#quick-settings)).
 
@@ -5381,8 +5312,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Find next, Find previous | ⌘G, ⇧⌘G | in the editor or terminal find bar |
 | Find in page | ⌘F | the browser tab on screen: the find bar |
 | Find in terminal | ⌘F | the terminal or agent tab on screen: the scrollback find bar |
-| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt (an agent tab: the previous prompt you sent) |
-| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt (an agent tab: the next prompt you sent) |
+| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
+| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Search in project… | ⇧⌘F | find text in project files |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | in a browser tab: its address field |
@@ -5413,7 +5344,6 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Look ▸ Study 06, Graphite, Warm, Ghostty |  | |
 | Reduce motion |  | |
 | Dim inactive panes |  | split panes: the ones without the keyboard dim slightly (on by default) |
-| Prompt rail |  | agent tabs: a dot per prompt at the terminal's right edge; ⇧⌘↑/↓ step between them (on by default) |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text (9–28 pt; remembered) |
 | Zoom page in, Zoom page out, Page actual size | ⌘+, ⌘−, ⌘0 with a browser tab on screen | the page's zoom |
 | Developer tools |  | DevTools for the browser tab on screen |
@@ -5456,7 +5386,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌘V | Paste |
 | ⌘F | Find in terminal (screen and scrollback; single-line selection pre-fills) |
 | ⌘G, ⇧⌘G | Next match, previous match (while terminal find is open) |
-| ⇧⌘↑, ⇧⌘↓ | Previous prompt, Next prompt (OSC 133 shell prompt markers; in agent tabs, the prompts you sent) |
+| ⇧⌘↑, ⇧⌘↓ | Previous prompt, Next prompt (OSC 133 shell prompt markers) |
 | Shift+drag | Select while the program uses the mouse |
 | Shift+click | Extend the selection |
 | ⌘⌫, ⌥⌫ | Terminal: delete to line start, word back |
@@ -5525,9 +5455,6 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Default Claude Code flags…, Default Codex flags…, Default Antigravity flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Harnesses; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
-| Inline mode (keeps scrollback) |  | on or off: Codex tabs start with `--no-alt-screen`, in the terminal's scrollback (default on; Settings › Harnesses › Codex) |
-| Claude inline mode |  | on or off: Claude tabs keep Claude Code's classic renderer, in the terminal's scrollback, even when your settings choose fullscreen (default on; Settings › Harnesses › Claude Code) |
-| pi inline mode |  | on or off: pi tabs start with `--tui-mode regular`, in the terminal's scrollback, unless your pi flags or settings choose a TUI mode (default on; Settings › Harnesses › pi) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |
 | Add Codex account… |  | add a Codex home (`CODEX_HOME`) as an account (a folder picker) |
 | Claude: send the waiting message now |  | the Claude tab's held message goes into its prompt now |
@@ -5645,8 +5572,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Save | ⌘S | |
 | Find in file | ⌘F | |
 | Find in terminal | ⌘F in a terminal tab | search the terminal screen and scrollback |
-| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt (an agent tab: the previous prompt you sent) |
-| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt (an agent tab: the next prompt you sent) |
+| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
+| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Search in project… | ⇧⌘F | find text in project files |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | |

@@ -191,13 +191,14 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   `settings.separate_core` (only when it differs from the default, on: read by the window at
   launch, to run the core in its own process or not), `settings.remote_machines` and
   `settings.machines_reachable` (Machines over SSH, Allow other machines to connect: only when
-  they differ from the defaults, on and off), `settings.dim_panes: false` (when off),
-  `settings.prompt_rail: false` (when off), and
+  they differ from the defaults, on and off), `settings.dim_panes: false` (when off), and
   `settings.bell` (the gear's *Notify me about* grid, `set_notifications`; only once something
   differs from the defaults): `finished`, `waiting`, `errors`, `jobs` (`false`: the bell does not
   collect it), `macos` and `sound` (`{"<group>": …}`, only groups not at their default), `dock:
   false`, and `os: false` while every group's macOS notification is never (what an older build
-  reads). A file from before per-group settings (`os` and the four groups, no `macos`) gives a
+  reads). A 0.27.0 file's `settings.prompt_rail`, `settings.pi_inline`,
+  `settings.codex_inline` and `settings.claude_inline` (the prompt rail and Inline mode, removed
+  in 0.27.1) are ignored and left out of the next save. A file from before per-group settings (`os` and the four groups, no `macos`) gives a
   group the bell did not collect `never` and no sound. The tidy list's state (temp, missing, nesting) is
   derived at each scan and not saved. A project added by hand is saved in `projects` with
   `"added": true`, so a subfolder you added stays a top-level row across restarts (as pinned
@@ -377,7 +378,7 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
 
 When the core starts, after the store scan and before `deckhand DIR`, the file is replayed as
 ordinary commands with caller `internal` (so they appear in the command log): `set_theme`,
-`set_reduce_motion`, `set_dim_panes`, `set_prompt_rail`, `set_appearance`, `set_text_size`, `set_terminal_text_size`,
+`set_reduce_motion`, `set_dim_panes`, `set_appearance`, `set_text_size`, `set_terminal_text_size`,
 `set_notifications`, `set_confirm_policy`, `set_close_confirm`, `add_project` (projects the scan did not find),
 `rename_project`, `restore_session` (internal only: an open session with its tabs `not_started`;
 with `"home": true` the Home session), `set_panel`, `set_panel_collapsed`, `set_left_tab`,

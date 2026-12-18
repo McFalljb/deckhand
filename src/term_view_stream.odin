@@ -85,9 +85,6 @@ Term_View :: struct {
 	// scrollback search (term_search.odin)
 	search:       Term_Search,
 	search_gen:   u64, // bumped on VT data, resize, snapshot, history decode
-	// the prompt rail (prompt_rail.odin): the core's marks placed in this copy
-	prompts:      [dynamic]View_Prompt,
-	rail:         View_Rail,
 }
 
 // What the window asked the core to size a tab's terminal to (term_fit_rect), by tab: asked
@@ -317,7 +314,7 @@ view_of_channel :: proc(channel: u32) -> ^Term_View {
 
 // ---- from the core (client.odin's client_on_frames) ----
 
-// term.attached, term.scroll, term.prompts.
+// term.attached, term.scroll.
 term_view_json :: proc(text: string) {
 	v, err := jg.parse_string(text, .JSON, true, context.temp_allocator)
 	if err != nil do return
@@ -337,10 +334,6 @@ term_view_json :: proc(text: string) {
 	case "term.scroll":
 		if tv := view_of_channel(u32(obj["channel"].(json.Integer) or_else 0)); tv != nil && tv.gt != nil {
 			view_scroll_bottom(tv)
-		}
-	case "term.prompts": // the prompt rail's marks at a byte offset (core/term_stream.odin)
-		if tv := view_of_channel(u32(obj["channel"].(json.Integer) or_else 0)); tv != nil && tv.gt != nil && !tv.stale {
-			prompt_view_message(tv, obj)
 		}
 	}
 }
@@ -448,7 +441,6 @@ view_history_step :: proc(v: ^Term_View) {
 		fmt.eprintln("Deckhand: a terminal snapshot's history did not decode:", r)
 	}
 	view_history_end(v)
-	prompt_view_decoded(v) // the prompt marks that waited for the history (prompt_rail.odin)
 }
 
 // All of a snapshot's history now (the per-step check, tests).
@@ -475,7 +467,6 @@ view_snap_failed :: proc(v: ^Term_View) {
 @(private = "file")
 view_replace_gt :: proc(v: ^Term_View, gt: gh.Terminal) {
 	term_cancel_drag(v) // its tracked ends belong to the old terminal
-	prompt_view_snapshot(v) // and its prompt marks' (the core sends them again: prompt_rail.odin)
 	term_link_clear(v)
 	term_search_invalidate(v)
 	view_history_end(v)

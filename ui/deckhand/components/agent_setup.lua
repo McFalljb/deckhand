@@ -280,7 +280,10 @@ local function detail(p, st, t)
 	local more = st.more == t.id and edit
 	local key = p.slot[t.id]
 	local mod = p.mods[t.id]
-	local held = mod and (mod.status == "disabled" or mod.status == "disabled_blame" or mod.status == "pending_approval")
+	-- a version waits (mod_list's hash is not the approved one's) or none was approved: reviewed in
+	-- the Mods page's details, never turned on here; Turn on runs the approved version
+	local review = mod and ((mod.approved_hash or "") == "" or (mod.hash or "") ~= mod.approved_hash)
+	local held = mod and not review and (mod.status == "disabled" or mod.status == "disabled_blame")
 	local scope = t["local"] and (p.owner[t.id] or "This project") or "Library"
 	local function assignment_panel()
 		local projects = table.concat(x.projects or {}, ", ")
@@ -314,8 +317,9 @@ local function detail(p, st, t)
 		is_mod and text("external", "Applies to Deckhand itself"),
 		is_mod and mod and #(mod.pending_caps or {}) > 0 and text("permissions", "Requests: " .. table.concat(mod.pending_caps, ", ")),
 		is_mod and k.toolbar{key = "mod", label = "Manage mod",
+			review and k.button{key = "mod-review", label = "Review…", on_press = ui.intent("mod_review", {id = mod.id})} or
 			k.button{key = "mod-toggle", label = held and "Turn on" or "Turn off", disabled = not edit or not mod,
-				on_press = edit and mod and (held and deck.act("mod_approve", {id = mod.id, hash = mod.hash}) or deck.act("mod_disable", {id = mod.id})) or nil},
+				on_press = edit and mod and (held and deck.act("mod_approve", {id = mod.id, hash = mod.approved_hash}) or deck.act("mod_disable", {id = mod.id})) or nil},
 			k.button{key = "edit-files", label = "Edit files", disabled = not edit, on_press = edit and deck.act("set_focus", {widget = "edit_ui"}) or nil}},
 		N(k.toolbar, {key = "actions", label = "Tool actions"},
 			(editable or external) and k.button{key = readonly and "view" or "edit", label = readonly and "View" or external and "Open settings file" or "Edit", disabled = not file, on_press = action()},
@@ -832,6 +836,12 @@ return ui.component{
 		show = function(st, a) st.show, st.menu, st.selected = a.name, nil, nil end,
 		harness = function(st, a) st.harness, st.menu, st.chosen_harness = a.id, nil, true end,
 		row = function(st, a) st.selected, st.trace = st.selected ~= a.id and a.id or nil, nil end,
+		-- a mod's waiting version: its details on the Mods page (Settings closes), where it is approved
+		mod_review = function(st, a)
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(deck.act("set_left_tab", {tab = "mods", keep_layout = true}))
+			deck.actions.dispatch(deck.act("set_page_detail", {page = "mods", id = a.id}))
+		end,
 		back = function(st) st.detail, st.where, st.trace, st.more = false, nil, nil, nil end,
 		where = function(st) st.where = not st.where end,
 		trace = function(st, a) st.trace = st.trace ~= a.id and a.id or nil end,

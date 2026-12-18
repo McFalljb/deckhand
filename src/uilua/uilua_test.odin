@@ -686,6 +686,13 @@ themes_pass_contrast :: proc(t: ^testing.T) {
 			copy(bad, toks)
 			for &x in bad do if x[0] == "text_muted" do x[1] = token_value(toks, "bg_elevated")
 			testing.expect(t, theme_check(bad, light) != "", "a failing palette fails")
+			// a token name with "/" is refused: "name/NN" is a tint (UI-API.md)
+			slashed := make([][2]string, len(toks) + 1, context.temp_allocator)
+			copy(slashed, toks)
+			slashed[len(toks)] = {"brand/primary", "#123456"}
+			slice.sort_by(slashed, proc(a, b: [2]string) -> bool {return a[0] < b[0]})
+			msg := theme_check(slashed, light)
+			testing.expectf(t, strings.contains(msg, "brand/primary") && strings.contains(msg, "/"), "a / in a token name: %q", msg)
 			checked += 1
 		}
 	}
@@ -728,8 +735,10 @@ api_lua_agrees :: proc(t: ^testing.T) {
 	same(t, vm, "profiles", uiir.PROFILE_NAMES[:])
 	same(t, vm, "tones", lua.UI_TONE_NAMES[1:])
 	same(t, vm, "weights", lua.UI_WEIGHT_NAMES[1:])
+	same(t, vm, "sizes", lua.UI_SIZE_NAMES[1:])
 	same(t, vm, "aligns", lua.UI_ALIGN_NAMES[1:])
 	same(t, vm, "motions", lua.UI_MOTION_NAMES[1:])
+	same(t, vm, "reveals", lua.UI_REVEAL_NAMES[1:])
 	same(t, vm, "navs", lua.UI_NAV_NAMES[1:])
 	same(t, vm, "lives", lua.UI_LIVE_NAMES[1:])
 	same(t, vm, "roles", lua.UI_ROLE_NAMES[1:])
@@ -1551,6 +1560,9 @@ inline_dismiss_trust :: proc(t: ^testing.T) {
 	waveb_fire(t, &h, p, "section:harnesses")
 	waveb_fire(t, &h, p, "sub:pi")
 	testing.expect(t, waveb_find(tr, "override") != 0 && .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags)
+	// A harness is not a subpage of Harnesses: Esc closes Settings, and that is all it does (the
+	// override's own on_toggle, a rescan, never fires).
 	waveb_fire(t, &h, p, "deckhand.settings", "toggle")
-	testing.expect(t, len(h.effects) == 0 && waveb_find(tr, "overview") > 0)
+	testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_focus"`) && strings.contains(h.effects[0].json, `"widget":""`), "only the close: %v", h.effects[:])
+	for e in h.effects do testing.expect(t, !strings.contains(e.json, "rescan"))
 }

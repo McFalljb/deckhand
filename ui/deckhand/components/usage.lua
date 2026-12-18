@@ -87,7 +87,7 @@ local function view(p, st, compact)
 		local key, active = range[1], st.period == range[1]
 		cards[i] = k.button{key = "period:" .. key, label = range[2], hide_label = true, w = "grow", pad = 8, selected = active,
 			on_press = ui.intent("period", {id = key}), ui.column{key = "card", gap = 4,
-				ui.text{key = "label", range[2], fg = active and "accent" or "text_secondary", weight = "semibold"},
+				ui.text{key = "label", range[2], fg = active and "text" or "text_secondary", weight = "medium"},
 				next(p.totals) and ui.text{key = "total", amount(p.totals[key]), wrap = true} or false}}
 	end
 	local split, period = p.breakdown, st.period
@@ -114,6 +114,7 @@ local function view(p, st, compact)
 	end
 	return ui.column{key = "usage", gap = 12, w = compact and "grow" or 530, role = "region",
 		ui.row{key = "header", align = "center", gap = 8,
+			ui.icon{key = "glyph", name = "info", fg = "running"}, -- the Usage area's colour (POLISH-V2.md Colour)
 			ui.text{key = "caption", "Compare token totals and cost in USD by period.", w = "grow", wrap = true, tone = "secondary"},
 			k.button{key = "refresh", label = reading and "Refreshing…" or "Refresh", icon = "refresh", loading = reading, on_press = deck.act("refresh_usage")},
 		},

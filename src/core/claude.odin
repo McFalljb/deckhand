@@ -531,10 +531,11 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	{
 		dir := claude_account_dir(ct.account, .Claude)
 		insert, wrapped, wrap := usage_claude_inject(args, cli, dir, cwd)
-		append(&argv, ..insert)
 		sources, _ := usage_claude_sources(args)
 		usage_claude_tab_started(tab_id, dir, cwd, wrap, sources)
 		fallback = usage_claude_fallback_env(dir, cwd, sources, wrap) // its own status line when Deckhand does not answer
+		insert, wrapped = claude_inline_settings(insert, wrapped) // Inline mode: "tui":"default" (Settings › Claude Code)
+		append(&argv, ..insert)
 		args = wrapped
 	}
 	if ct.session_id != "" {
@@ -1280,13 +1281,15 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			rt.enter_due = {} // a submission since a paste: its Enter is not due any more
 			claude_rt[tab.id] = rt
 			claude_work_submitted(tab) // finished subagents leave its panel
+			now := time.now()
 			emit_event(Prompt_Submitted_Event{
 				session_id = ts.id,
 				tab_id     = tab.id,
 				harness    = harness_word(ct.harness),
 				title      = prompt_preview(c.title),
-				ts         = time.now(),
+				ts         = now,
 			})
+			prompt_marks_submitted(tab.id, c.title, now) // its prompt rail mark (prompt_marks.odin)
 			recall_data := agent_memory_enabled() && state.settings.prompt_recall_enabled ? `{"recall_available":true}` : ""
 			if r, _ := claude_record(ct.session_id); r != nil {
 				r.used = time.now()._nsec / 1e9 // its row's "last active"

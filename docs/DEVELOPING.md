@@ -781,6 +781,7 @@ core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dia
 core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 (schema v12) memory/transcript index with per-role subagent telemetry and typed Loaded/Recall memory store
 core/skills.odin, core/pending_proposals.odin, core/rejections.odin  shared skills, Inbox customization approvals and remembered dismissals (ATLAS.md §6a)
 core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin, core/mod_exec.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles, mods' commands (exec)
+core/mod_open.odin  a mod's card: mod.toml's icon and open, the Mods page's details (set_page_detail) and a card's click (mod_open)
 ui_mod_prompt.odin  interactive mod prompts (a protected host overlay over the Lua tree)
 lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)
 ../tools/deckhand-mod-host/  supervised Lua mod host child process
@@ -793,6 +794,7 @@ ui_host_bridge.odin  the window's UI: its own uilua.Host over the window's deck.
 core/jobs*.odin, ../ui/deckhand/components/jobs.lua  jobs
 core/update*.odin  Deckhand's own updates
 core/agent_status.odin  each terminal tab's status (OSC 7501, the bridge), unread, roll-ups
+core/prompt_marks.odin, prompt_rail.odin  an agent tab's prompt marks (placed by the core at the harness's prompt-submitted report, sent as term.prompts) and the rail of dots over its terminal
 core/notify.odin, ../ui/deckhand/components/notifications.lua  the bell
 core/sidebar.odin, ../ui/deckhand/components/sidebar.lua  the left column (the Projects tree and the Attention view)
 core/needing_you.odin  what needs you, in order, on every machine: next needing you, the Attention view, the fleet pill, the Dock badge
@@ -816,6 +818,7 @@ core/changes.odin, diff_view.odin  changes and their diff tabs
 core/settings_files.odin  Settings' files and rows: agents' settings files by an allowlist
 core/settings_registry.odin  every setting: its section, card, label, action and command
 ../ui/deckhand/components/settings.lua  Settings (⌘,): sections, search, cards
+../ui/deckhand/components/mods.lua, mod_detail.lua  the Mods page: every mod as a card, and one mod's details
 syntax/             shared Tree-sitter queries, tokens and document symbols (build/ts.a).
                     Borrowed UTF-8 snapshots or piece-table reads + incremental edits: native
                     keeps zero-copy parsing, and a headless core needs no attached window.

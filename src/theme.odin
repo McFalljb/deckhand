@@ -92,6 +92,25 @@ SHEET_TOP :: 72
 SHEET_ROW_H :: 26
 KEYCAP_PAD :: 6 // shortcut keycaps
 DISABLED_ALPHA :: 0.45 // a button whose action does not apply now
+// The prompt rail (prompt_rail.odin): RAIL_DOT dots RAIL_GAP apart (closer when many), centred on
+// a line in the middle of the pad right of the terminal's cell grid, kept RAIL_MARGIN from its top
+// and bottom. The pointer takes RAIL_HIT across the line (inside the pad); a move within RAIL_NEAR
+// of the edge (or a scroll) wakes it
+// from RAIL_REST_ALPHA to full and goes back RAIL_AWAKE_FOR after. The current prompt's dot is
+// RAIL_DOT_CURRENT in the accent; a hovered one RAIL_DOT_HOVER, its card at most RAIL_CARD_W. A
+// jump washes its line in the accent at RAIL_FLASH_ALPHA, easing out over DUR_FLASH.
+RAIL_DOT :: 5
+RAIL_DOT_CURRENT :: 6
+RAIL_DOT_HOVER :: 8
+RAIL_GAP :: 10
+RAIL_MARGIN :: SP_6
+RAIL_HIT :: 12
+RAIL_NEAR :: 56
+RAIL_CARD_W :: 360
+RAIL_AWAKE_FOR :: 1500 * time.Millisecond
+RAIL_REST_ALPHA :: 0.6 // plainly there at rest, on dark looks too; still quieter than the text
+RAIL_CURRENT_ALPHA :: 0.9
+RAIL_FLASH_ALPHA :: 0.16
 // Tooltips: after the pointer rests on a control; label and shortcut.
 TIP_DELAY :: 500 * time.Millisecond
 TIP_H :: 24
@@ -276,18 +295,18 @@ THEMES := [core.Theme_Id]Theme {
 	// Neutral dark: zinc greys, a calm blue accent.
 	.Graphite = {
 		font_family    = "Menlo",
-		bg_app         = {0x17, 0x17, 0x1a, 255},
-		bg_sidebar     = {0x1e, 0x20, 0x25, 255},
-		bg_panel       = {0x22, 0x23, 0x29, 255},
-		bg_elevated    = {0x26, 0x29, 0x30, 255},
-		bg_field       = {0x10, 0x11, 0x15, 255},
-		hover          = {0xe8, 0xee, 0xff, 11},
-		selected       = {0x25, 0x2f, 0x46, 255},
-		text           = {0xe4, 0xe4, 0xe7, 255},
-		text_secondary = {0xbd, 0xc7, 0xd5, 255},
-		text_muted     = {0xaf, 0xbb, 0xcf, 255},
+		bg_app         = {0x14, 0x14, 0x15, 255},
+		bg_sidebar     = {0x18, 0x18, 0x1a, 255},
+		bg_panel       = {0x1c, 0x1c, 0x1f, 255},
+		bg_elevated    = {0x21, 0x21, 0x24, 255},
+		bg_field       = {0x0f, 0x0f, 0x11, 255},
+		hover          = {0xff, 0xff, 0xff, 10},
+		selected       = {0xff, 0xff, 0xff, 18},
+		text           = {0xec, 0xec, 0xee, 255},
+		text_secondary = {0xb4, 0xb4, 0xbc, 255},
+		text_muted     = {0xb4, 0xb4, 0xbc, 255},
 		text_on_accent = {0x0b, 0x10, 0x20, 255},
-		border         = {0x31, 0x35, 0x3d, 255},
+		border         = {0xff, 0xff, 0xff, 20},
 		accent         = {0xa5, 0xc3, 0xff, 255},
 		dock_accent    = {0x9e, 0xe5, 0xdb, 255},
 		dock_bg        = {0x15, 0x26, 0x27, 255},
@@ -298,8 +317,8 @@ THEMES := [core.Theme_Id]Theme {
 		atlas_sel      = {0x34, 0x30, 0x4a, 255},
 		atlas_line     = {0x51, 0x47, 0x6d, 255},
 		selection      = {0x7a, 0xa2, 0xf7, 35},
-		scrim          = {0x06, 0x06, 0x09, 140},
-		shadow         = {0x07, 0x07, 0x0a, 102},
+		scrim          = {0x00, 0x00, 0x00, 179},
+		shadow         = {0x00, 0x00, 0x00, 128},
 		running        = {0x81, 0xd8, 0xe3, 255},
 		waiting        = {0xff, 0xd3, 0x7d, 255},
 		done           = {0x9b, 0xd9, 0xa6, 255},
@@ -318,7 +337,7 @@ THEMES := [core.Theme_Id]Theme {
 		selected       = {0x40, 0x2e, 0x25, 255},
 		text           = {0xed, 0xe4, 0xd8, 255},
 		text_secondary = {0xd5, 0xc6, 0xb5, 255},
-		text_muted     = {0xcc, 0xbe, 0xac, 255},
+		text_muted     = {0xd0, 0xc3, 0xb2, 255},
 		text_on_accent = {0x1b, 0x12, 0x06, 255},
 		border         = {0x3a, 0x32, 0x2b, 255},
 		accent         = {0xff, 0xb8, 0x8b, 255},
@@ -331,7 +350,7 @@ THEMES := [core.Theme_Id]Theme {
 		atlas_sel      = {0x3d, 0x30, 0x47, 255},
 		atlas_line     = {0x5c, 0x48, 0x6a, 255},
 		selection      = {0xe0, 0x89, 0x5f, 37},
-		scrim          = {0x10, 0x09, 0x06, 133},
+		scrim          = {0x0c, 0x08, 0x05, 179},
 		shadow         = {0x0f, 0x08, 0x04, 79},
 		running        = {0x9e, 0xd8, 0xef, 255},
 		waiting        = {0xff, 0xd1, 0x7e, 255},
@@ -356,7 +375,7 @@ THEMES := [core.Theme_Id]Theme {
 		selected       = {0x2c, 0x38, 0x4a, 255},
 		text           = {0xe6, 0xe6, 0xe6, 255},
 		text_secondary = {0xc7, 0xce, 0xda, 255},
-		text_muted     = {0xb6, 0xc3, 0xd4, 255},
+		text_muted     = {0xc0, 0xcb, 0xda, 255},
 		text_on_accent = {0x1d, 0x1f, 0x21, 255},
 		border         = {0x37, 0x3e, 0x49, 255},
 		accent         = {0xa9, 0xd2, 0xff, 255}, // bright blue
@@ -369,7 +388,7 @@ THEMES := [core.Theme_Id]Theme {
 		atlas_sel      = {0x37, 0x2f, 0x49, 255},
 		atlas_line     = {0x52, 0x46, 0x6e, 255},
 		selection      = {0x7a, 0xa6, 0xda, 31},
-		scrim          = {0x07, 0x0a, 0x11, 127},
+		scrim          = {0x07, 0x0a, 0x11, 179},
 		shadow         = {0x09, 0x0b, 0x11, 89},
 		running        = {0xa1, 0xdf, 0xdb, 255}, // cyan
 		waiting        = {0xfb, 0xd4, 0x8a, 255}, // yellow
@@ -389,7 +408,7 @@ THEMES := [core.Theme_Id]Theme {
 		selected       = {0x20, 0x2f, 0x46, 255},
 		text           = {0xe6, 0xeb, 0xf3, 255},
 		text_secondary = {0xb7, 0xc4, 0xd6, 255},
-		text_muted     = {0xab, 0xb8, 0xcd, 255},
+		text_muted     = {0xb4, 0xc0, 0xd2, 255},
 		text_on_accent = {0x0b, 0x10, 0x20, 255},
 		border         = {0x2b, 0x30, 0x3a, 255},
 		accent         = {0x9d, 0xca, 0xff, 255},
@@ -402,7 +421,7 @@ THEMES := [core.Theme_Id]Theme {
 		atlas_sel      = {0x31, 0x2b, 0x49, 255},
 		atlas_line     = {0x49, 0x3e, 0x70, 255},
 		selection      = {0x98, 0xc3, 0xff, 39},
-		scrim          = {2, 4, 10, 156},
+		scrim          = {0x02, 0x04, 0x0a, 184},
 		shadow         = {0x03, 0x06, 0x0c, 89},
 		running        = {0x87, 0xd8, 0xea, 255},
 		waiting        = {0xff, 0xcf, 0x89, 255},
@@ -422,18 +441,18 @@ THEMES_LIGHT := [core.Theme_Id]Theme {
 	// so the focus ring and "+" read on light surfaces.
 	.Graphite = {
 		font_family    = "Menlo",
-		bg_app         = {0xfa, 0xfa, 0xfa, 255},
-		bg_sidebar     = {0xf1, 0xf3, 0xf6, 255},
-		bg_panel       = {0xec, 0xef, 0xf3, 255},
-		bg_elevated    = {0xf7, 0xf8, 0xfa, 255},
-		bg_field       = {0xe6, 0xe9, 0xee, 255},
-		hover          = {0x0b, 0x13, 0x27, 10},
-		selected       = {0xe1, 0xe8, 0xf8, 255},
+		bg_app         = {0xff, 0xff, 0xff, 255},
+		bg_sidebar     = {0xf7, 0xf7, 0xf8, 255},
+		bg_panel       = {0xfa, 0xfa, 0xfa, 255},
+		bg_elevated    = {0xff, 0xff, 0xff, 255},
+		bg_field       = {0xf4, 0xf4, 0xf5, 255},
+		hover          = {0x00, 0x00, 0x00, 10},
+		selected       = {0x00, 0x00, 0x00, 13},
 		text           = {0x18, 0x18, 0x1b, 255},
-		text_secondary = {0x33, 0x3d, 0x50, 255},
-		text_muted     = {0x49, 0x52, 0x68, 255},
+		text_secondary = {0x52, 0x52, 0x5b, 255},
+		text_muted     = {0x52, 0x52, 0x5b, 255},
 		text_on_accent = {0xff, 0xff, 0xff, 255},
-		border         = {0xda, 0xde, 0xe6, 255},
+		border         = {0x00, 0x00, 0x00, 26},
 		accent         = {0x20, 0x48, 0x9f, 255},
 		dock_accent    = {0x04, 0x50, 0x49, 255},
 		dock_bg        = {0xef, 0xfa, 0xf8, 255},
@@ -444,8 +463,8 @@ THEMES_LIGHT := [core.Theme_Id]Theme {
 		atlas_sel      = {0xea, 0xe3, 0xfc, 255},
 		atlas_line     = {0xc5, 0xb7, 0xe6, 255},
 		selection      = {0x25, 0x5e, 0xc6, 29},
-		scrim          = {0x14, 0x18, 0x27, 74},
-		shadow         = {0x1a, 0x21, 0x33, 38},
+		scrim          = {0x00, 0x00, 0x00, 77},
+		shadow         = {0x00, 0x00, 0x00, 38},
 		running        = {0x02, 0x4e, 0x68, 255},
 		waiting        = {0x71, 0x3d, 0x00, 255},
 		done           = {0x09, 0x53, 0x2f, 255},
@@ -477,7 +496,7 @@ THEMES_LIGHT := [core.Theme_Id]Theme {
 		atlas_sel      = {0xf1, 0xe3, 0xf4, 255},
 		atlas_line     = {0xd3, 0xbb, 0xde, 255},
 		selection      = {0x9d, 0x45, 0x24, 27},
-		scrim          = {0x39, 0x21, 0x0e, 76},
+		scrim          = {0x2a, 0x17, 0x08, 77},
 		shadow         = {0x49, 0x21, 0x07, 38},
 		running        = {0x1c, 0x4c, 0x65, 255},
 		waiting        = {0x70, 0x3e, 0x00, 255},
@@ -518,7 +537,7 @@ THEMES_LIGHT := [core.Theme_Id]Theme {
 		atlas_sel      = {0xec, 0xe4, 0xf7, 255},
 		atlas_line     = {0xcb, 0xbb, 0xe0, 255},
 		selection      = {0x35, 0x5f, 0x9c, 31},
-		scrim          = {0x15, 0x28, 0x40, 77},
+		scrim          = {0x0a, 0x1a, 0x3a, 77},
 		shadow         = {0x10, 0x26, 0x42, 38},
 		running        = {0x18, 0x56, 0x61, 255},
 		waiting        = {0x70, 0x49, 0x00, 255},
@@ -551,7 +570,7 @@ THEMES_LIGHT := [core.Theme_Id]Theme {
 		atlas_sel      = {0xea, 0xe3, 0xff, 255},
 		atlas_line     = {0xc8, 0xb9, 0xed, 255},
 		selection      = {0x25, 0x63, 0xeb, 32},
-		scrim          = {0x07, 0x15, 0x2d, 80},
+		scrim          = {0x07, 0x15, 0x2d, 107},
 		shadow         = {0x10, 0x2c, 0x51, 38},
 		running        = {0x08, 0x52, 0x65, 255},
 		waiting        = {0x70, 0x41, 0x00, 255},
@@ -582,7 +601,7 @@ theme_font_config :: proc(th: ^Theme) -> Font_Config {
 	cfg.ui_family = DEFAULT_UI_FAMILY
 	size := state.settings.text_size
 	if state.settings.theme == .Study06 && size == .Default {
-		cfg.ui_pt, cfg.ui_small_pt = 13, 11
+		cfg.ui_pt, cfg.ui_small_pt = 13, 12
 	} else {
 		cfg.ui_pt, cfg.ui_small_pt = TYPE_UI_PX[size][0], TYPE_UI_PX[size][1]
 	}

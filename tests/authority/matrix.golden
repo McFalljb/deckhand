@@ -120,6 +120,10 @@ set_close_confirm                            user          Y  Y   Y   .   .     
 set_theme                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 set_reduce_motion                            anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 set_dim_panes                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_prompt_rail                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_codex_inline                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_claude_inline                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_pi_inline                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_terminal_text_size                       anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 set_appearance                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 set_text_size                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
@@ -406,6 +410,8 @@ mod_report_error                             own_session   Y  Y   Y   Y   Y     
 mod_ui_prompt                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
 mod_ui_prompt_reply                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 restart_without_mods                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_page_detail                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+mod_open                                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 harness_overlay_list                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 harness_overlay_set                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    harness_overlay
 harness_overlay_approve                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .

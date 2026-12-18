@@ -115,6 +115,8 @@ Tab :: struct {
 	// core has one (the window streams a copy), and it printed in the last TAB_OUTPUT_RECENT
 	has_term:      bool,
 	output_recent: bool,
+	// an agent tab: the prompts marked in its terminal (prompt_marks.odin; the core's; not saved)
+	prompt_marks:  int,
 	// what only the core's runtime knows of it, for a window in another process (tab_live_tick;
 	// not saved; zero in process, where the window's core reads its runtime itself)
 	live:          Tab_Live,
@@ -196,6 +198,19 @@ Panel_Row :: struct {
 	collapsed:     bool, // optional collapsed state for grouped workflow/multi-step headers
 	group_id:      string, // optional group id for collapsible tree grouping
 	worktree_cwd:  string, // optional worktree directory for one-click "Open Changes / Diff"
+	// Optional details for the row's dialog in the Inspector (docs/PROTOCOL.md §5); older
+	// windows and clients ignore them.
+	task:           string, // the whole task, several lines (subtitle is its one-line summary)
+	output:         string, // the latest output, several lines: a shell's log tail, a subagent's result
+	cwd:            string, // a shell's working directory (absolute)
+	exit_code:      Maybe(int), // its exit status, once it exited
+	skills:         []string,
+	tokens_in:      i64, // tokens read, written and taken from the cache so far (0: not reported)
+	tokens_out:     i64,
+	tokens_cache:   i64,
+	context_tokens: i64, // in the context window now (0: not reported)
+	context_limit:  i64,
+	thinking:       string, // its thinking level, or "on"
 }
 Panel :: struct {
 	id:    string, // "subagents", "shells", "todos", ...
@@ -227,6 +242,11 @@ PANEL_COST_MAX :: 24
 PANEL_GROUP_ID_MAX :: 64
 PANEL_WORKTREE_CWD_MAX :: 512
 PANEL_INDENT_MAX :: 2
+PANEL_TASK_MAX :: 4096 // bytes of a row's task
+PANEL_TASK_LINES :: 120
+PANEL_OUTPUT_MAX :: 2048 // bytes of a row's output (its last lines; Open output has the rest)
+PANEL_OUTPUT_LINES :: 15
+PANEL_SKILLS_MAX :: 8 // skills per row, each at most PANEL_CHIP_MAX bytes
 COLLAPSED_MAX :: 64
 
 // What runs in an open session's main tab (its first): pi, or Claude Code (a Claude-only session).
@@ -290,6 +310,7 @@ Left_Tab :: enum {
 	Inventory, // tools across workspaces
 	All_Jobs, // jobs across workspaces
 	Project_Settings, // project-specific settings, not the global Settings sheet
+	Mods, // the Mods page: every Lua mod as a card (ui/deckhand/components/mods.lua)
 }
 
 // The Files tab (files.odin): which folders are expanded, per tree root
@@ -378,9 +399,13 @@ Settings :: struct {
 	appearance:    Appearance, // light or dark: system (follows the OS), light, dark
 	reduce_motion: bool, // no fades, no pulse
 	dim_panes_off: bool, // split panes: the ones without the keyboard are not dimmed (default: dimmed; set_dim_panes)
+	prompt_rail_off: bool, // agent tabs draw no prompt rail, and ⇧⌘↑/↓ step OSC 133 prompts only (default: drawn; set_prompt_rail)
 	text_size:     Text_Size, // the chrome's text (theme.odin); terminals keep their size
 	claude_skip_permissions: bool, // the user's default flag for Claude tabs THEY start (claude_with_defaults); user-only, off by default
+	claude_inline_off: bool, // Claude tabs start with the user's own tui setting (default: inline, "tui":"default" in --settings; claude_inline_settings; set_claude_inline)
 	codex_full_access: bool, // the same for Codex tabs: --dangerously-bypass-approvals-and-sandbox (codex_with_defaults)
+	codex_inline_off: bool, // Codex tabs start full screen, Codex's own default (default: inline, --no-alt-screen; codex_inline_args; set_codex_inline)
+	pi_inline_off: bool, // pi tabs start with pi's own TUI mode, full screen by default (default: inline, --tui-mode regular; pi_inline; set_pi_inline)
 	claude_usage_statusline_off: bool, // Claude tabs start without Deckhand's status line wrapper (usage_claude.odin; default: on); user-only
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)
@@ -523,6 +548,7 @@ State :: struct {
 	shown_before:          u64, // the session show_no_session took off screen (the window's Deck view; 0: none): saved as current_session, cleared once any session shows or it closes
 	focus_widget:          string, // "" = the current tab's terminal has the keyboard
 	layout:                Layout,
+	page_detail:           Page_Detail, // the Mods page's details drawer (mod_open.odin; not saved)
 	pending_confirmations: [dynamic]Pending_Confirmation,
 	settings:              Settings,
 	home:                  u64, // the Home session (open session id; 0 = not made yet): Deckhand's own agent
@@ -730,6 +756,12 @@ panel_row_free :: proc(r: ^Panel_Row) {
 	delete(r.cost_text)
 	delete(r.group_id)
 	delete(r.worktree_cwd)
+	delete(r.task)
+	delete(r.output)
+	delete(r.cwd)
+	delete(r.thinking)
+	for k in r.skills do delete(k)
+	delete(r.skills)
 	for c in r.chips do delete(c.label)
 	delete(r.chips)
 	for a in r.actions {

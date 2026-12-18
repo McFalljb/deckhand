@@ -5,7 +5,7 @@ package uilua
 // (core/ui_view.odin) shape them. Requirements (Release-Plan D06-D09, D16; W00 §3.5):
 // - each renders a tree uiir_check accepts, in the desktop and the compact profile, with no
 //   diagnostic, and the compact one is never wider than a phone;
-// - Settings places every one of the registry's 75 rows (read from the registry's own source) in
+// - Settings places every one of the registry's 79 rows (read from the registry's own source) in
 //   exactly one of its grouped sections, its search finds each row by its label and each section by its
 //   name, a narrower query never finds more (monotone, a subset), and Esc unwinds one layer at a time;
 // - Settings › Instructions edits the shared AGENTS.md in the real editor: an interactive
@@ -335,7 +335,7 @@ w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
 @(test)
 w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	rows := w10_registry(t)
-	testing.expect_value(t, len(rows), 75)
+	testing.expect_value(t, len(rows), 79)
 	pkg: Package
 	h: Host
 	defer package_destroy(&pkg)
@@ -385,7 +385,8 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		testing.expectf(t, uiir.uiir_check(tr) == "", "%s: %s", sid, uiir.uiir_check(tr))
 		tab := tr.nodes[find_in(tr, "rail", fmt.tprintf("section:%s", sid))]
 		testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
-		for id, n in placed(tr) do seen[id] += n
+		// Harnesses opens on one of its entries (pi) beside the list; the entries count below.
+		if sid != "harnesses" do for id, n in placed(tr) do seen[id] += n
 		switch sid {
 		case "instructions", "tools":
 			testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
@@ -406,7 +407,9 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 			switch id {
 			case "agent_access", "edit_ui", "templates", "policies", "overlays": testing.expectf(t, first_key(tr, id) != 0, "%s places its component", id)
 			}
-			press(t, &h, D, first_key(tr, "back"), "back to section")
+			// Harnesses entries change the details in place; there is no subpage to back out of.
+			if sid == "harnesses" do testing.expectf(t, first_key(tr, "back") == 0, "%s has no back button", id)
+			else do press(t, &h, D, first_key(tr, "back"), "back to section")
 		}
 	}
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
@@ -1033,12 +1036,12 @@ agent_setup_navigation :: proc(t: ^testing.T) {
 	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`))
 	w10_view(&h, "status", `{"left_tab":"sessions","focus_widget":"settings"}`)
 	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Appearance"))
-	waveb_fire(t, &h, p, "footer/done", "press", "", `"action":"set_focus"`, `"widget":""`)
+	waveb_fire(t, &h, p, "done", "press", "", `"action":"set_focus"`, `"widget":""`)
 	w10_view(&h, "status", `{"left_tab":"sessions"}`)
 	testing.expect(t, waveb_find(tr, "deckhand.settings") == 0 && len(h.diags) == 0)
 	// Even if a direct section request takes priority, Done must leave inventory.
 	w10_view(&h, "status", `{"left_tab":"inventory","focus_widget":"settings_tools"}`)
-	waveb_fire(t, &h, p, "footer/done", "press", "", `"action":"set_focus"`, `"widget":""`)
+	waveb_fire(t, &h, p, "done", "press", "", `"action":"set_focus"`, `"widget":""`)
 	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`))
 }
 

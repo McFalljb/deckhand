@@ -319,6 +319,7 @@ client_after_tick :: proc() {
 	if sweep do client.swept = now
 	if client.sock != nil do client_io(0)
 	else do core.window_link_flush(sweep)
+	client_mods_tick() // the core's mod list, asked without waiting (client_core.odin)
 	client_facts()
 }
 
@@ -595,7 +596,7 @@ client_on_frames :: proc() {
 			client.busy -= 1
 			client.receiving = true
 		case .Term:
-			term_view_json(text) // term.attached, term.scroll (term_view_stream.odin)
+			term_view_json(text) // term.attached, term.scroll, term.prompts (term_view_stream.odin)
 		case .Window_Request:
 			// what the core asks (window_requests.odin); its answer is read by the core's pump, and the
 			// window's part may send the core commands of its own: read by the inner loop

@@ -14,14 +14,14 @@ wait 100
 # must round-trip through the effective launch view before the picker opens.
 ui_command {"type":"set_focus","widget":"settings:claude_accounts"}
 eventually
-assert_node header/breadcrumb Settings / Claude Code
+assert_node header/breadcrumb Settings / Harnesses / Claude Code
 assert_node account:claude:Work/head/title/name Work
 ui_command {"type":"set_project_harness","project_id":$project,"harness":"claude","field":"account","value":"Work"}
 assert_result ok true
 eventually
 assert_node project:$project/values/account/value Work
 assert_node project:$project/values/account/source This project
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 # Projects → New session: Claude Code offers both accounts, independent of the history rows.
@@ -39,8 +39,10 @@ assert_node options/flags_toggle Extra flags
 clicknode harnesses/harness:claude
 eventually
 assert_no_node options/missing
-assert_node account/accounts Claude|Work
-clicknode accounts/account:2
+clicknode accounts/trigger
+eventually
+assert_node accounts/options Claude|Work
+clicknode accounts/options/option:2
 wait 100
 shot claude-accounts/picker-dark
 ui_command {"type":"set_appearance","mode":"light"}

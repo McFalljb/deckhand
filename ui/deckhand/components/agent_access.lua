@@ -24,7 +24,6 @@ local ACTION_NAMES = {
 	skill = "Skills", subagent = "Subagents", prompt = "Prompts", instruction = "Instructions", tool_setting = "Tool settings",
 }
 local STATE_NAMES = {active = "Active", paused = "Paused", suspended_breaker = "Suspended", expired = "Expired", revoked = "Revoked"}
-local STATE_TONES = {active = "done", paused = "waiting", suspended_breaker = "error", expired = "muted", revoked = "muted"}
 local DURATION_NAMES = {once = "Once", session = "This session", until_revoked = "Until revoked"}
 local HARNESS_NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 
@@ -49,72 +48,87 @@ local function targets(g)
 end
 
 local ELEVATED = {mod_source = true, mod_reload = true, instruction = true, tool_setting = true}
+local STATE_ICONS = {active = "mark_done", paused = "mark_waiting", suspended_breaker = "mark_error", expired = "mark_exited", revoked = "mark_exited"}
+local STATE_FG = {active = "done", paused = "waiting", suspended_breaker = "error"}
+-- each harness's brand colour (POLISH-V2.md "Colour"); pi's and Claude's logos draw their own
+local BRAND = {pi = "running", claude = "warm", codex = "green", agy = "question", copilot = "purple"}
+
 local function capabilities(g)
 	local chips = {}
 	for _, a in ipairs(g.actions or {}) do
 		chips[#chips + 1] = ui.badge{key = "cap:" .. a, ACTION_NAMES[a] or a, tone = ELEVATED[a] and "waiting" or "secondary"}
 	end
 	return ui.row{key = "what", gap = 4, align = "center", wrap = true,
-		ui.text{key = "label", "May change", tone = "secondary"}, table.unpack(chips)}
+		ui.text{key = "label", "May change", fg = "text_secondary", size = "caption"}, table.unpack(chips)}
 end
 
+-- An agent's saves under this grant, one undoable group per row, in a recessed box under the grant.
 local function history(p, g)
 	local kids = {}
 	for _, grp in ipairs(p.groups) do
 		if grp.grant == g.id then
 			local tg = grp.target or {}
-			kids[#kids + 1] = ui.row{key = "group:" .. grp.id, gap = 8, align = "center", wrap = true,
-				ui.text{key = "what", grp.commits .. " save" .. (grp.commits == 1 and "" or "s") .. " to " .. tg.kind .. " " .. (tg.label or ""), wrap = true},
+			if #kids > 0 then kids[#kids + 1] = ui.separator{key = "line:" .. grp.id} end
+			kids[#kids + 1] = ui.row{key = "group:" .. grp.id, w = "grow", gap = 8, align = "center", wrap = true, min_h = 36, pad = {4, 0},
+				ui.text{key = "what", grp.commits .. " save" .. (grp.commits == 1 and "" or "s") .. " to " .. tg.kind .. " " .. (tg.label or ""), w = "grow", wrap = true},
 				ui.badge{key = "state", grp.state, tone = grp.state == "open" and "running" or "muted"},
-				ui.spacer{key = "gap", grow = 1},
-				kit.button{key = "undo", label = "Undo group", on_press = deck.act("grant_undo_group", {group = grp.id})},
+				kit.button{key = "undo", label = "Undo group", dense = true, on_press = deck.act("grant_undo_group", {group = grp.id})},
 			}
 		end
 	end
 	if #kids == 0 then return nil end
-	return ui.column{key = "history", gap = 4, pad = {8, 10}, bg = "bg_sidebar", radius = "radius.md", role = "list", label = "History",
-		ui.text{key = "title", "Grant history", weight = "semibold", tone = "secondary"}, table.unpack(kids)}
+	return ui.column{key = "history", w = "grow", gap = 0, pad = {6, 12}, bg = "bg_field", border = "border", radius = "radius.md", role = "list", label = "History",
+		ui.text{key = "title", "Grant history", size = "caption", fg = "text_secondary"}, table.unpack(kids)}
 end
 
-local function grant_card(p, st, g)
+-- One grant: who and its state on the first line, what it may change and where under it, then its
+-- actions, left-aligned under the grant they act on.
+local function grant_row(p, st, g, compact)
 	local narrowing = st.narrow == g.id
 	local live = g.state ~= "expired"
+	local who = (HARNESS_NAMES[g.harness] or g.harness) .. " · " .. g.profile
 	local narrow
 	if narrowing then
 		local kids = {}
 		for _, a in ipairs(g.actions or {}) do
 			local keep = {}
 			for _, b in ipairs(g.actions) do if b ~= a then keep[#keep + 1] = b end end
-			kids[#kids + 1] = kit.button{key = "drop:" .. a, label = "Drop " .. (ACTION_NAMES[a] or a), disabled = #keep == 0,
+			kids[#kids + 1] = kit.button{key = "drop:" .. a, label = "Drop " .. (ACTION_NAMES[a] or a), dense = true, disabled = #keep == 0,
 				on_press = deck.act("grant_narrow", {id = g.id, actions = keep})}
 		end
-		narrow = ui.row{key = "narrow", gap = 4, wrap = true, table.unpack(kids)}
+		narrow = ui.row{key = "narrow", gap = 6, wrap = true, align = "center",
+			ui.text{key = "hint", "Take away:", fg = "text_secondary"}, table.unpack(kids)}
 	end
-	return N(kit.card, {key = "grant:" .. g.id, w = "grow", role = "group",
-		label = (HARNESS_NAMES[g.harness] or g.harness) .. " · " .. g.profile},
-		N(ui.row, {key = "who", gap = 8, align = "center", wrap = true},
-			ui.text{key = "agent", (HARNESS_NAMES[g.harness] or g.harness) .. " · " .. g.profile, weight = "semibold"},
-			ui.badge{key = "state", STATE_NAMES[g.state] or g.state, tone = STATE_TONES[g.state] or "muted", live = "polite"},
-			ui.badge{key = "duration", DURATION_NAMES[g.duration] or g.duration, tone = "secondary"}),
-		g.state == "suspended_breaker" and kit.feedback{key = "breaker", kind = "error", label = "Only this grant is suspended",
-			detail = "Too many changes by this agent were undone. Other grants are unaffected."},
-		capabilities(g),
-		ui.row{key = "scope", wrap = true, gap = 8,
-			ui.badge{key = "target", #(g.targets or {}) == 1 and g.targets[1].kind or "Multiple targets", tone = "accent"},
-			ui.text{key = "where", "Where: " .. targets(g), tone = "secondary", wrap = true}},
-		ui.text{key = "used", "Last use: " .. when(g.last_used_ts), tone = "secondary"},
-		(g.ended or "") ~= "" and ui.text{key = "ended", g.ended, tone = "secondary", wrap = true},
-		N(kit.toolbar, {key = "actions", label = "Manage access for " .. g.profile},
-			live and g.state == "active" and kit.button{key = "pause", label = "Pause access", on_press = deck.act("grant_pause", {id = g.id})},
-			live and (g.state == "paused" or g.state == "suspended_breaker") and kit.button{key = "resume", label = "Resume access", on_press = deck.act("grant_resume", {id = g.id})},
-			live and #(g.actions or {}) > 1 and kit.button{key = "narrow", label = narrowing and "Done" or "Narrow…", on_press = ui.intent("narrow", {id = g.id})},
-			kit.button{key = "revoke", label = "Revoke access", intent = "danger", on_press = deck.act("grant_revoke", {id = g.id})}),
-		narrow,
-		history(p, g))
+	local fg = STATE_FG[g.state] or "text_secondary"
+	-- the details sit under the name, indented past the icon
+	return ui.column{key = "grant:" .. g.id, w = "grow", gap = 8, pad = compact and {10, 8} or {12, 16}, role = "group", label = who,
+		N(ui.row, {key = "who", w = "grow", gap = 8, align = "center", wrap = true},
+			ui.icon{key = "icon", name = "harness_" .. g.harness, fg = BRAND[g.harness] or "text_secondary", w = 20, h = 20},
+			ui.text{key = "agent", who, weight = "medium", w = "grow", min_w = 120, wrap = true},
+			ui.row{key = "status", gap = 4, align = "center",
+				ui.icon{key = "glyph", name = STATE_ICONS[g.state] or "info", fg = fg},
+				ui.text{key = "state", STATE_NAMES[g.state] or g.state, fg = fg, live = "polite"}},
+			ui.text{key = "duration", "· " .. (DURATION_NAMES[g.duration] or g.duration), fg = "text_secondary"}),
+		N(ui.column, {key = "body", w = "grow", gap = 8, pad = {0, 0, 0, compact and 0 or 28}},
+			-- what a suspension stops, and what it leaves working
+			g.state == "suspended_breaker" and ui.column{key = "breaker", w = "grow", gap = 2, pad = {8, 10}, bg = "error/10", radius = "radius.md", role = "alert", live = "polite",
+				ui.text{key = "message", "Only this grant is suspended", fg = "error", weight = "medium", w = "grow", wrap = true},
+				ui.text{key = "detail", "Too many of this agent’s changes were undone. Its other grants and your own edits still work; Resume access to let it change these again.", fg = "text_secondary", size = "caption", w = "grow", wrap = true}},
+			capabilities(g),
+			ui.text{key = "where", "Where: " .. targets(g), fg = "text_secondary", size = "caption", w = "grow", wrap = true},
+			ui.text{key = "used", "Last use: " .. when(g.last_used_ts), fg = "text_secondary", size = "caption"},
+			(g.ended or "") ~= "" and ui.text{key = "ended", g.ended, fg = "text_secondary", size = "caption", w = "grow", wrap = true},
+			N(kit.toolbar, {key = "actions", label = "Manage access for " .. g.profile, gap = 6},
+				live and g.state == "active" and kit.button{key = "pause", label = "Pause access", dense = true, on_press = deck.act("grant_pause", {id = g.id})},
+				live and (g.state == "paused" or g.state == "suspended_breaker") and kit.button{key = "resume", label = "Resume access", dense = true, on_press = deck.act("grant_resume", {id = g.id})},
+				live and #(g.actions or {}) > 1 and kit.button{key = "narrow", label = narrowing and "Done" or "Narrow…", dense = true, selected = narrowing, on_press = ui.intent("narrow", {id = g.id})},
+				kit.button{key = "revoke", label = "Revoke access", intent = "danger", dense = true, on_press = deck.act("grant_revoke", {id = g.id})}),
+			narrow,
+			history(p, g))}
 end
 
 -- a new grant: one agent profile, the chosen actions, one project, until revoked
-local function create(p, st)
+local function create(p, st, compact)
 	local chosen = {}
 	local kids = {}
 	for _, a in ipairs(ACTIONS) do
@@ -123,37 +137,42 @@ local function create(p, st)
 		kids[#kids + 1] = ui.toggle{key = "action:" .. a, label = ACTION_NAMES[a], on = on, on_toggle = ui.intent("pick", {action = a})}
 	end
 	local hs = {}
-	for _, h in ipairs({"pi", "claude", "codex", "agy", "copilot"}) do
-		hs[#hs + 1] = ui.tab{key = "h:" .. h, label = HARNESS_NAMES[h], active = st.harness == h, bg = st.harness == h and "sel" or nil, on_press = ui.intent("harness", {id = h})}
-	end
+	for _, h in ipairs({"pi", "claude", "codex", "agy", "copilot"}) do hs[#hs + 1] = {h, HARNESS_NAMES[h], "h:" .. h} end
 	local target = p.project and ("project:" .. p.project.id) or nil
-	return N(kit.card, {key = "create", w = "grow", role = "group", label = "New grant"},
-		ui.text{key = "title", "Let an agent change things here without asking", weight = "semibold", wrap = true},
-		ui.row{key = "harness", label = "Harness", role = "tablist", nav = "horizontal", gap = 4, wrap = true, table.unpack(hs)},
-		ui.row{key = "actions", gap = 8, wrap = true, table.unpack(kids)},
-		ui.text{key = "where", target and ("Where: " .. (p.project.label ~= "" and p.project.label or "this project")) or "Open a project first: a grant names its targets", tone = "secondary", wrap = true},
-		kit.toolbar{key = "buttons", label = "New grant actions", justify = "end",
+	local pad = compact and {10, 8} or nil
+	return kit.group{key = "create", label = "New grant", desc = "Let an agent change things here without asking.",
+		kit.setting{key = "harness", label = "Agent", pad = pad,
+			control = kit.segmented{key = "harnesses", label = "Harness", value = st.harness, options = hs, wrap = true, action = function(h) return ui.intent("harness", {id = h}) end}},
+		ui.column{key = "may", w = "grow", gap = 8, pad = pad or {10, 16},
+			ui.text{key = "label", "May change"},
+			ui.row{key = "actions", gap = 12, wrap = true, table.unpack(kids)}},
+		kit.setting{key = "where", label = "Where", pad = pad,
+			desc = target and (p.project.label ~= "" and p.project.label or "This project") or "Open a project first: a grant names its targets",
+			control = ui.text{key = "until", "Until revoked", fg = "text_secondary"}},
+		footer = kit.toolbar{key = "buttons", label = "New grant actions", justify = "end", w = "grow",
 			kit.button{key = "cancel", label = "Cancel", on_press = ui.intent("create")},
 			kit.button{key = "grant", label = "Grant until revoked", intent = "primary", disabled = #chosen == 0 or not target,
 				on_press = deck.act("grant_create", {harness = st.harness, profile = "default", actions = chosen,
-					targets = {target}, duration = "until_revoked", created_from = "ui_action"})},
-		})
+					targets = {target}, duration = "until_revoked", created_from = "ui_action"})}}}
 end
 
 local function body(p, st, compact)
-	local cards = {}
-	for _, g in ipairs(p.grants) do cards[#cards + 1] = grant_card(p, st, g) end
-	return N(ui.column, {key = "agent_access", gap = 8, grow = 1, role = "region", label = "Agent access"},
-		N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
-			ui.badge{key = "count", #p.grants .. " grant" .. (#p.grants == 1 and "" or "s"), tone = "secondary"},
-			ui.spacer{key = "gap", grow = 1},
-			not st.creating and kit.button{key = "new", label = "New grant…", icon = "plus", intent = "primary", on_press = ui.intent("create")}),
-		(p.error or "") ~= "" and ui.text{key = "error", p.error, tone = "error", wrap = true, role = "alert"},
-		#p.propose_only > 0 and ui.text{key = "propose", "Agents only propose in: " .. table.concat(p.propose_only, ", "), tone = "secondary", wrap = true},
-		p.web and ui.text{key = "web", "Only a recently paired browser can create or widen a grant.", tone = "secondary", wrap = true},
-		st.creating and create(p, st),
-		#cards == 0 and (p.error or "") == "" and kit.feedback{key = "empty", kind = "empty", label = "No agent has standing access", detail = "Agents must ask before making changes."},
-		table.unpack(cards))
+	local rows = {}
+	for _, g in ipairs(p.grants) do rows[#rows + 1] = grant_row(p, st, g, compact) end
+	local notes = (#p.propose_only > 0 or p.web) and N(ui.column, {key = "notes", w = "grow", gap = 2},
+		#p.propose_only > 0 and ui.text{key = "propose", "Agents only propose in: " .. table.concat(p.propose_only, ", "), fg = "text_secondary", size = "caption", wrap = true},
+		p.web and ui.text{key = "web", "Only a recently paired browser can create or widen a grant.", fg = "text_secondary", size = "caption", wrap = true})
+	return N(ui.column, {key = "agent_access", w = "grow", gap = 24, grow = 1, role = "region", label = "Agent access"},
+		N(ui.column, {key = "intro", w = "grow", gap = 6},
+			N(ui.row, {key = "head", w = "grow", gap = 12, align = "center", wrap = true},
+				ui.text{key = "purpose", "Agents with a grant change these things here without asking you first.", fg = "text_secondary", w = "grow", min_w = 200, wrap = true},
+				not st.creating and kit.button{key = "new", label = "New grant…", icon = "plus", on_press = ui.intent("create")}),
+			notes),
+		(p.error or "") ~= "" and kit.feedback{key = "error", kind = "error", label = "Couldn’t load agent access", detail = p.error},
+		st.creating and create(p, st, compact),
+		#rows > 0 and kit.group{key = "grants", label = "Grants", count = #rows, table.unpack(rows)},
+		#rows == 0 and (p.error or "") == "" and kit.empty{key = "empty", label = "No agent has standing access", icon = "mark_permission",
+			desc = "Agents must ask before making changes."})
 end
 
 return ui.component{

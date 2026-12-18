@@ -250,6 +250,9 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `set_folder` | `kind` (`sessions`, `jobs`, `memory`, `atlas`, `chats`), `path` (absolute or `~/…`; `""` = the default `<home_dir>/<kind>`) | **this Mac's user only** (`User_Here`: never a hub nor a browser); a subfolder's override. It must exist (chats: not yet, made on the first chat). A sessions folder must be named `sessions` (session notes go to `<PI_KIT_NOTES_DIR>/sessions/`; Deckhand passes its parent). An override equal to the default is stored as the default. Chats: chats already in the old folder stay there, it becomes an ordinary project (rescan), the new folder leaves Projects and gets its `AGENTS.md` starter. Old name for chats: `set_chats_dir` `{path}` (still accepted) |
 | `setup_sheet` | `open` | **user only**; the first-run sheet: open (step 1), or close. Closing marks `settings.setup_seen`: it does not open by itself again. It opens by itself at start while `home_dir` is unset and `setup_seen` is false (test mode: only with `DECKHAND_FIRST_RUN=1`) |
 | `set_claude_default_flags` | `skip_permissions`, `harness`?, `confirm`? | **this Mac's user only** (`User_Here`: never an agent, a script, a pi tab or another machine's core); default Claude Code flags for each start of a Claude tab the user makes (off by default; Settings › Harnesses & Accounts › Claude Code, the palette). Turning it on is always confirmed by the user (`needs_confirmation` with the warning; resend with `confirm`). `skip_permissions`: `--dangerously-skip-permissions` is added after the tab's flags at the start of a `new_claude_tab`, `new_claude_session` or `claude_resume` whose caller is `ui`, a restored tab when shown, and the user's restart (not when the flags name it or set `--permission-mode`; not past 16 flags). It is never saved into a tab's flags or the history, so turning it off takes it from every later start. Never an agent's, a script's, a panel's or an app's start. Saved; `settings.claude_skip_permissions` in the snapshot. With `"harness": "codex"`: Codex tabs' **Full access in new Codex tabs**, `--dangerously-bypass-approvals-and-sandbox` at the same starts of a Codex tab, the same way (confirmed; not when the tab's flags set `-s`, `-a`, `--approve-for-me`, a `-c` of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, or name it); `settings.codex_full_access` |
+| `set_claude_inline` | `on` | **this Mac's user only** (`User_Here`); Settings › Harnesses › Claude Code's **Inline mode (keeps scrollback)** (default on; the palette). On, every Claude tab start from then on (any caller's: it is how Claude Code draws, not a permission) gets `"tui":"default"` in the `--settings` Deckhand passes (merged into Deckhand's status line settings, or into the tab's own inline `--settings`, or a `--settings` of its own), so Claude Code keeps its classic renderer in the terminal's scrollback (the prompt rail, find) even when the user's settings files choose `"fullscreen"` (`--settings` is above user, project and local settings, below managed ones). Left out when the tab's flags pass a `--settings` that sets `tui`, names a file or does not parse. Off: the user's own `tui`. Saved when off; `settings.claude_inline` in the snapshot |
+| `set_pi_inline` | `on` | **this Mac's user only** (`User_Here`); Settings › Harnesses › pi's **Inline mode (keeps scrollback)** (default on; the palette). On, every pi tab start from then on (any caller's: it is how pi draws, not a permission) ends with `--tui-mode regular`, so pi draws in the terminal's scrollback (the prompt rail, find). Left out when the tab's flags, the default pi flags or the project's pi flags pass `--tui-mode` (whether or not this start passes them: a restore or resume does not pass the defaults), when pi's settings (its agent dir's `settings.json`, the project's `.pi/settings.json`) set `tuiMode`, and on a pi known to be older than 1.0 (regular is its default). Off: pi's own default, full screen. Saved when off; `settings.pi_inline` in the snapshot |
+| `set_codex_inline` | `on` | **this Mac's user only** (`User_Here`); Settings › Harnesses › Codex's **Inline mode (keeps scrollback)** (default on; the palette). On, every Codex start from then on (any caller's: it is how Codex draws, not a permission) gets `--no-alt-screen` after the tab's flags, so Codex draws in the terminal's scrollback (the prompt rail, find). Left out when the flags pass `--no-alt-screen` or a `-c` of `tui.alternate_screen`, when the Codex home's `config.toml` (or the `--profile`'s `<name>.config.toml`) names `alternate_screen` outside a comment, and past 16 flags. Off: Codex's own default, full screen. Saved when off; `settings.codex_inline` in the snapshot |
 | `set_harness_model` | `harness`, `model`, `thinking` | **this Mac's user only** (`User_Here`). Replace both choices in the global launch line, retaining all other options. Send the current other value to change one; `""` clears. Uses the same five harness ids and validation as `set_harness_flags`. |
 | `set_project_harness` | `project_id`, `harness`, `field`, `value`?, `confirm`? | **this Mac's user only** (`User_Here`). Set `account` (a listed account id for Claude, Codex or agy), `model`, `thinking` or `flags` (one line without model or thinking options). Empty or omitted `value` inherits that field. `field:"all"` without a value resets the four. Saving permission-bypass flags requires confirmation: resend the same project, harness, field and value with `confirm`. Returns `data:{change_id}` for local `ledger_undo` (0 for no change). See [Harness choices at launch](#harness-choices-at-launch). |
 | `reset_project_harnesses` | — | **Mac UI only** (`User_Here`). Replace all project overrides, even an invalid settings file, with empty v1 settings. Returns `data:{change_id}` for local `ledger_undo` (0 for no change). |
@@ -359,6 +362,8 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `mod_ui_prompt` | `kind` (`input`\|`pick`), `prompt`, `placeholder`?, `items`?, `timeout_ms`? | **mod only** (`Own_Session`, requires `.Display`): open a bounded input/pick prompt in the active UI window, returning `{ok: true, value}` or `{ok: false, reason: "cancelled"\|"timeout"\|"no_window"}` |
 | `mod_ui_prompt_reply` | `request_id`, `accepted`, `value`? | **this Mac's user only** (`User_Here`: never a hub nor a browser): submit the user's answer or cancellation for an active `mod_ui_prompt` |
 | `restart_without_mods` | | **user only** (`User`): immediately pause all Lua mods, stop all mod host processes, revoke all mod tokens, deactivate mod-owned harness overlays, and emit a bell notice |
+| `set_page_detail` | `page` (`mods`), `id`? | opens a page's details: the Mods page's drawer for the mod `id`, or closes it (`id` empty or left out). The window's choice, shared by every viewer and not saved (`view.page_detail`); refused for mods |
+| `mod_open` | `mod_id` | **user only** (`User`): a click on a mod's card on the Mods page. Does what the approved version's `mod.toml` `open` says, never a pending version's: its details (`set_page_detail`), `action:<id>` (runs it as the mod: `mod.action`), or `url:` (a browser tab on this Mac labelled with the mod's name, `opened_by_mod`; refused from a paired browser or a hub: it opens at the Mac; while that tab still loads, a click shows it again: `again`). A mod that is not running, an action it has not registered and `service:` open its details with a `note` saying why. Data: `mod_id`, `opened` (`details`\|`action`\|`url`), `asked`, `note`? |
 | `mod_exec` | `argv`? \| `cmd`?, `cwd`?, `stdin`?, `env`?, `timeout_s`? | **mod only** (`Own_Session`, requires `.Exec`, and the mod's approved version must hold `exec`): run a command for the calling mod. A mod whose manifest holds `exec` loads only as the user approved it: an exec mod's every new version (new code or manifest, `exec` new or kept) waits for approval on every Safety Dial setting, Free included. The approved version keeps running until the core restarts (the pending version's files replace it on disk); after a restart the mod waits until the user approves or rejects the pending version, and never loads it unapproved; the user's own local mods (`created_by = "user"`, from the user) load as today. `argv` (an array) runs directly (`argv[0]` without a `/` is looked up on the job PATH), `cmd` (a string) through the user's login shell (`$SHELL -l -c`); exactly one of them. `cwd` (absolute) defaults to the home folder (a `cwd` that is not a folder, found when the exec starts, ends it with `code: -1` and `error`); the environment is `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `SHELL`, Deckhand's job `PATH`, then `env` (an object of strings; at most 64 names). Answers `{exec_id, state}` at once (`state`: `running`, or `queued` past 4 running execs per mod; at most 64 wait). The command runs in its own process group: past `timeout_s` (default 600, at most 86400) or on `mod_exec_cancel`, the group gets SIGTERM, then SIGKILL 2 s later; when the command exits, what it left in its group is killed. stdout and stderr are kept up to 1 MiB each (`truncated`), the rest read and dropped. An exec is killed when its mod is disabled, blamed, unloaded or paused, its token is revoked (any mod host restart, such as approving a mod) or Deckhand quits. If the core crashes instead, `<data dir>/mod-execs` still names each running exec's group (its leader's pid and start time), and the next core start kills each group whose leader is still that very process (only while the leader lives: what it left behind after the leader exited, or what left its group, is not reached). The result is the `mod.exec.done` event. A timeout is not a mod error (it never counts toward the 3-error auto-disable). Never broadcast in an event |
 | `mod_exec_status` | `exec_id` | **mod only** (`Own_Session`, requires `.Exec`): one of the calling mod's execs: `{exec_id, state}` (`queued`, `running`, `done`), and once done the fields of `mod.exec.done` (with `stdout`, `stderr`). The last 8 finished execs per mod are kept for 10 minutes. Never broadcast in an event |
 | `mod_exec_cancel` | `exec_id` | **mod only** (`Own_Session`, requires `.Exec`): cancel one of the calling mod's execs; a queued one never starts, a running one's group is stopped as at a timeout; `mod.exec.done` follows with `cancelled: true` |
@@ -468,6 +473,7 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `set_appearance` | `mode` (`system`\|`light`\|`dark`) | light or dark variant of the look; `system` follows the OS. Terminals get the new default colours and, if they enabled mode 2031, the report `CSI ? 997 ; 1\|2 n` |
 | `set_reduce_motion` | `on` | no hover/selection fades, no status flashes, and the working mark does not turn |
 | `set_dim_panes` | `on` | split panes: the panes without the keyboard dim slightly (default on; settings' `dim_panes`) |
+| `set_prompt_rail` | `on` | agent tabs: the prompt rail, a dot per prompt at the terminal's right edge, and ⇧⌘↑/↓ stepping between those prompts (default on; settings' `prompt_rail`). Off, only the window's drawing and keys change: the core keeps marking prompts (a tab's `prompt_marks`) |
 | `set_text_size` | `size` (`small`\|`medium`\|`default`\|`large`) | the chrome's text, body/secondary pt: 12/11, 13/11, 14/12, 15/13; terminals and the editor keep theirs |
 
 Editor tabs and files (`src/editor_commands.odin`). Paths may be absolute, `~/…`, or relative:
@@ -525,7 +531,7 @@ never inside `.git`; a pi tab's bridge cannot send these).
 
 | type | fields | effect |
 |---|---|---|
-| `set_left_tab` | `tab` (`sessions`\|`files`\|`jobs`\|`tools`\|`project_settings`\|`docks`\|`all_jobs`\|`inventory`\|`settings`), `keep_layout`? | selects a project tab (Session, IDE, Jobs, Tools or Settings) or a global page (Dry Docks, All jobs or Compare projects’ tools). Switching tabs keeps the filter in Files (⇧⌘E). Unless `keep_layout` is true a hidden left column is shown. Legacy `settings` selects Sessions; global Settings (⌘,) is a separate user-only page. |
+| `set_left_tab` | `tab` (`sessions`\|`files`\|`jobs`\|`tools`\|`project_settings`\|`docks`\|`all_jobs`\|`inventory`\|`settings`\|`mods`), `keep_layout`? | selects a project tab (Session, IDE, Jobs, Tools or Settings) or a global page (Dry Docks, All jobs, Compare projects’ tools or the Mods page). Switching tabs keeps the filter in Files (⇧⌘E). Unless `keep_layout` is true a hidden left column is shown. Legacy `settings` selects Sessions; global Settings (⌘,) is a separate user-only page. |
 | `files_expand` | `path`, `expanded` | opens or closes a folder in its tree (closing keeps the folders below open for next time); a tree's root is always open |
 | `files_collapse_all` | `root` | closes every folder of the tree at that folder |
 | `files_reveal` | `path` or `tab` | the user can name the editor tab instead of its path. Opens the folders above `path` and selects its row (the tab does this for the editor file on screen) |
@@ -1151,12 +1157,13 @@ is an ordinary shell.
             "codex": {"gen": 0, "changed": [], "changed_more": 0, "from_save": false, "dismissed": false, "version": "", "update_dismissed": false}},
  "focus": {"kind": "terminal", "tab_id": 2},
  "layout": {"left_width": 300, "right_width": 320, "left_open": true, "right_open": true, "drawer_width": 420, "drawer_pinned": false, "panels": [], "collapsed": ["shells"], "left_tab": "sessions"},
+ "page_detail": {"page": "mods", "id": "pr-dash"},
  "files": {"filter": "", "expanded": [{"root": "/w/app", "dirs": ["src", "src/ui"]}]},
  "pending_confirmations": [{"summary": "…", "caller": "script", "class": "app_quit", "id": 31, "command": {"type": "quit"}}],
  "settings": {"confirm": {"script": {"tab_close": "ask", "session_restart": "ask", "settings_write": "ask", "app_quit": "ask", "delete": "ask", "fs_write": "ask", "open_link": "ask", "panel_action": "ask"},
                           "control": {…}, "panel": {…}},
               "confirm_close": {"pi": "auto", "shell": "auto"},
-              "theme": "graphite", "reduce_motion": false, "dim_panes": true, "appearance": "system", "light": false, "text_size": "default",
+              "theme": "graphite", "reduce_motion": false, "dim_panes": true, "prompt_rail": true, "appearance": "system", "light": false, "text_size": "default",
               "agent_name": "", "agent_model": "", "notify": true, "tidy_projects": true, "keep_sessions": true, "separate_core": true, "remote_machines": true, "machines_reachable": false,
               "bell": {"finished": true, "waiting": true, "errors": true, "jobs": true, "os": true,
                        "macos": {"finished": "never", "waiting": "background", "errors": "background", "jobs": "background"},
@@ -1258,7 +1265,10 @@ the agent's own tab (where that tab is now): `show_file` right after it, `browse
 not in the session (Atlas naming another session, a control script) and the user's own opens
 get the focused pane. `app_restart` keeps an app tab where it is. A session with a zoomed pane
 (`zoom_pane`) carries `zoomed_pane` (its id; left out otherwise): its other panes are not
-`on_screen`. `settings.dim_panes` (`set_dim_panes`) only changes how the window draws them.
+`on_screen`. `settings.dim_panes` (`set_dim_panes`) only changes how the window draws them. An
+agent tab (pi or a Claude tab) has `prompt_marks`: the prompts the core marked in its terminal for
+the prompt rail (`term.prompts`, §5.5 terminal streams); `settings.prompt_rail` (`set_prompt_rail`)
+says whether the window shows them.
 
 `notifications` counts the bell's entries (`count`, `unread`) and the OS notifications they
 raised (`os_notified`); the entries are in `notifications_list`. A pi tab's snapshot has zeros.
@@ -1627,13 +1637,27 @@ widths, fonts, colours from tones).
   - `indent`: optional nesting level (`0..2`) for indented child cards/rows with a left visual rail.
   - `collapsed`, `group_id`: optional collapsible group marker (`group_id` 1–64 ASCII `[A-Za-z0-9_.:-]`) rendering a chevron (`▸`/`▾`) on grouped workflow header cards.
   - `worktree_cwd`: optional git worktree path (max 512 bytes, one line) associated with a writer card.
+  - Details for the row's dialog in the Inspector (each optional; older windows and clients ignore them; on an entry, set on its first row):
+    - `task`: the whole task (a subagent's) or command (a shell's), several lines (line breaks and tabs kept, other controls become spaces), its first 4096 bytes and 120 lines. `subtitle` stays its one-line summary.
+    - `output`: the latest output, several lines: a shell's log tail, a subagent's latest output or result; its last 15 lines and 2048 bytes (the row's default action, **Open output**, opens the whole log). Producers send it redacted and bounded (the pi integration redacts secrets and private key blocks first, and reads at most 4 KiB from a log's end, again only when the log changed).
+    - `cwd`: the working directory, an absolute path (max 512 bytes, one line).
+    - `exit_code`: its exit status, an integer (present only once it exited).
+    - `skills`: up to 8 strings (each max 48 bytes, one line).
+    - `tokens_in`, `tokens_out`, `tokens_cache`: non-negative integer token counts so far (`tokens_cache`: cache reads plus writes); `context_tokens`, `context_limit`: the context window in use now and its size. `0` or absent: not reported.
+    - `thinking`: its thinking level (`"high"`), or `"on"` when only known to think (max 48 bytes).
+    The `task` and `output` are agent and user content: Deckhand masks secrets in them as they arrive (core's redaction rules: tokens, keys, `Authorization` headers, `--password`/`--token` arguments, `PGPASSWORD=` and the like), so the stored row, `get_state` and every view hold them masked; it never logs them (the bridge's `panel.set` log line counts rows); a browser's or hub's view shortens their paths to the last part, as for a row's `text`. A panel over its wire budget loses its rows' `output`, then their `task` (the last rows' first), before it loses any row.
   Every structured field is validated and sanitized in core (control, bidi, invisible characters stripped; invalid UTF-8 rejected). A row whose structured fields fail validation degrades to its plain `text` rather than refusing the panel. `rows: []` is a valid, empty panel; the bridge sends `panel.remove` instead.
 - **Ownership.** Panels belong to the pi tab whose bridge sent them; only that tab's own
   connections may set or remove them. They are cleared when the tab exits or closes and when its
   last bridge connection drops. A **Claude tab's** panels (`subagents`, `todos`) are built by
   Deckhand from its plugin's `claude.todos`, `claude.task` and `claude.subagent` reports (§3): its
   token never sends rows, and `panel.set` cannot reach a Claude tab (nor a Claude tab's token a pi
-  tab's panels).
+  tab's panels). A subagent's row carries its tokens, context (its last reply's input with cache
+  reads and writes; Claude Code reports no window size) and `thinking: "on"` once a reply thinks,
+  read from its transcript when one of its reports arrives: from where the last read stopped, at
+  most 1 MiB a time (at its stop, on to the end, at most 8 MiB), not at all while the file is
+  unchanged, from its start again when the file is shorter or another one, and only a regular file
+  its **Open transcript** may open.
 - **Bounds** (per tab): at most 16 panels (`"too many panels (max 16)"`; replacing one is always
   fine); 200 rows across all of the tab's panels (a panel's rows past what its siblings leave
   become one `+N more` row); row text cut to 160 bytes, title to 128 (at a character boundary);
@@ -2009,6 +2033,7 @@ the size. A tab hidden for 2 s detaches.
 | window | `term.detach` `channel` | the stream ends |
 | window | `term.resize` `tab_id`, `cols`, `rows`, `cell_w`, `cell_h` | what the tab's pane fits; the core resizes the terminal and the PTY (it alone decides) |
 | core | `term.scroll` `channel` | the core typed or pasted into it: the copy scrolls to the bottom |
+| core | `term.prompts` `channel`, `offset`, `marks` | an agent tab's prompt marks (`src/core/prompt_marks.odin`), sent when they change and after each `SNAPSHOT`: `[{"from_bottom","at","text"}]`, oldest first; `from_bottom` is the mark's row counted up from the last row of the screen (history and active area) once the copy has parsed exactly `offset` bytes, `-1` gone (trimmed out of the scrollback); `at` Unix ms; `text` the prompt's first line as `prompt.submitted`'s `title` gives it (redacted, at most 80 bytes). A mark not placed yet (its echo still looked for) is not listed; after a clear (`ESC[2J`, `ESC[3J`, `ESC c`) only the gone ones are, until the core places the others again on the redrawn rows. The core sends it in order with the stream's frames: after the `DATA` up to `offset` (a waiting `DATA` frame is cut there) and any `RESIZE` at `offset`; a newer list replaces one not sent yet. The window applies it only when its copy is at exactly `offset` (else drops it, as it treats a `RESIZE`) and tracks the rows itself from then on. Only to the window's own link (no hub, no browser); a window that does not know it logs it as unreadable and goes on |
 | core | `[ch] SNAPSHOT` | meta JSON + GHOSTSNP at the attach offset, screen first (the window draws at the codec's READY, history pages follow newest first); trimmed, oldest scrollback first, to fit one frame (then without Kitty images, then the screen alone); one that cannot be made yet is tried again after a back-off (50 ms, doubling to 2 s). Exempt from credit. A RESIZE the link refuses is replaced by a snapshot |
 | core | `[ch] DATA` | the bytes from the offset on, at most 64 KiB a frame, sent at the end of every core tick |
 | core | `[ch] RESIZE` | `{"offset","cols","rows","xpixel","ypixel"}`: applied after exactly the bytes before `offset` |
@@ -2020,7 +2045,17 @@ the size. A tab hidden for 2 s detaches.
 `copy_selection` copies the window's copy's selection (no window: `nothing selected`). A terminal
 tab's record carries `has_term` (the core has its terminal: the window may attach) and
 `output_recent` (it printed in the last 1.5 s: the tab strip's running placeholder), so the window
-never reads a core terminal.
+never reads a core terminal. An agent tab's record (pi or a Claude tab) also carries
+`prompt_marks`, how many prompts the core marked in it (the prompt rail's dots, gone ones
+included): one per `prompt.submitted` with a title that is not a slash command, from Claude Code,
+Codex and Copilot's hooks and pi's bridge, sent while the terminal is on its primary screen (pi
+runs inline unless `settings.pi_inline` is off or the user chose a TUI mode, Codex
+runs inline unless `settings.codex_inline` is off or the user chose the alternate screen, Claude
+Code unless `settings.claude_inline` is off and the user's `tui` is fullscreen; Copilot
+runs on the alternate screen by default: none then; Antigravity reports no prompt: none), and
+after a new terminal (a start, Reload, restart, resume, or a core adopting it) the prompts of
+the tab's own history that the program drew again (pi's session file, Claude Code's transcript:
+core/prompt_history.odin); `get_state` shows it on the tab too.
 
 **Limits.** The core decodes a window message within 8× its length (at least 64 KiB, at most
 16 MiB; state messages get 64×, up to 512 MiB), and runs at most 512 of the window's commands

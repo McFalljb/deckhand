@@ -1,47 +1,20 @@
 // Helpers for the optional shell extension (unit-tested in test/kit.test.ts); clip, duration,
-// MAX_LINE and MATCH_CAP are lib/text.ts's.
+// MAX_LINE, MATCH_CAP and the private key filter are lib/text.ts's.
 
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
-import { clip, duration, MATCH_CAP, MAX_LINE } from "./text.ts";
+import { afterOpenKey, clip, duration, KEY_REDACTED, keyFilter, MATCH_CAP, MAX_LINE } from "./text.ts";
 
-export { clip, duration, MATCH_CAP, MAX_LINE };
+export { afterOpenKey, clip, duration, KEY_REDACTED, keyFilter, MATCH_CAP, MAX_LINE };
 export const MAX_BATCH = 20; // lines kept per monitor notice; the rest are counted
 export const MATCH_BUDGET_MS = 1000; // a pattern gets this long per batch of lines, then the watch ends
-export const KEY_REDACTED = "[private key block redacted]";
-
-const KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
-const KEY_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 
 /** Split a new chunk of output into complete lines; `rest` is the unterminated tail to carry over. */
 export function splitLines(carry: string, chunk: string): { lines: string[]; rest: string } {
 	const parts = (carry + chunk).split(/\r?\n/);
 	const rest = parts.pop() ?? "";
 	return { lines: parts, rest };
-}
-
-/**
- * Drop the lines of a private key block that spans several lines: the BEGIN line becomes
- * KEY_REDACTED, the lines up to and including END are dropped (undefined).
- */
-export function keyFilter(state: { inKey: boolean }, line: string): string | undefined {
-	if (state.inKey) {
-		if (KEY_END.test(line)) state.inKey = false;
-		return undefined;
-	}
-	const at = line.search(KEY_BEGIN);
-	if (at < 0 || KEY_END.test(line.slice(at))) return line;
-	state.inKey = true;
-	return line.slice(0, at) + KEY_REDACTED;
-}
-
-/**
- * Where to start reading lines that may begin inside a key block (a window into the output, or the
- * output after a skip): just past an END marker that has no BEGIN before it, else 0.
- */
-export function afterOpenKey(lines: string[]): number {
-	const end = lines.findIndex((l) => KEY_END.test(l));
-	return end >= 0 && !lines.slice(0, end + 1).some((l) => KEY_BEGIN.test(l)) ? end + 1 : 0;
 }
 
 /**
@@ -310,9 +283,61 @@ export interface PanelRow {
 	status: string;
 	label: string;
 	warn?: boolean;
+	// a shell's details for Deckhand's dialog (lib/rows.ts shellLines)
+	command?: string;
+	cwd?: string;
+	started?: number;
+	code?: number;
+	output?: string; // its log's last lines (logTail)
 }
 
-type PanelTask = { id: string; command: string; started: number; ended?: number; leftover?: boolean; watch?: { re?: RegExp; matches: number } };
+type PanelTask = { id: string; command: string; cwd?: string; started: number; ended?: number; code?: number | null; leftover?: boolean; output?: string; watch?: { re?: RegExp; matches: number } };
+const shellDetails = (t: PanelTask) => ({
+	command: t.command,
+	...(t.cwd ? { cwd: t.cwd } : {}),
+	started: t.started,
+	...(typeof t.code === "number" ? { code: t.code } : {}),
+	...(t.output ? { output: t.output } : {}),
+});
+
+export const LOG_TAIL_LINES = 15; // a shell's output lines in Deckhand's dialog (lib/rows.ts PANEL_OUTPUT_LINES)
+export const LOG_TAIL_BYTES = 2048; // (PANEL_OUTPUT_MAX)
+export type LogTailCache = Map<string, { size: number; mtimeMs: number; text?: string }>;
+
+/**
+ * A task log's last lines for its row's dialog, redacted and key-filtered like a notice's
+ * (lastLines), at most LOG_TAIL_LINES lines and LOG_TAIL_BYTES bytes. Reads at most twice that from
+ * the end of the log, and only when its size or date changed since the last call (cache).
+ */
+export function logTail(cache: LogTailCache, file: string): string | undefined {
+	let st: fs.Stats;
+	try {
+		st = fs.statSync(file);
+	} catch {
+		cache.delete(file);
+		return undefined;
+	}
+	const prev = cache.get(file);
+	if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) return prev.text;
+	let text: string | undefined;
+	if (st.isFile() && st.size > 0) {
+		let fd: number | undefined;
+		try {
+			fd = fs.openSync(file, "r");
+			const buf = Buffer.alloc(Math.min(st.size, LOG_TAIL_BYTES * 2));
+			const n = fs.readSync(fd, buf, 0, buf.length, st.size - buf.length);
+			const lines = lastLines(buf.subarray(0, n).toString("utf8"), LOG_TAIL_LINES, buf.length === st.size);
+			while (lines.length > 1 && Buffer.byteLength(lines.join("\n"), "utf8") > LOG_TAIL_BYTES) lines.shift(); // clip keeps each line short
+			text = lines.join("\n") || undefined;
+		} catch {
+			text = undefined;
+		} finally {
+			if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+		}
+	}
+	cache.set(file, { size: st.size, mtimeMs: st.mtimeMs, text });
+	return text;
+}
 const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
 /** Widget rows: running shells, finished shells with processes left in their group, pending timers. */
@@ -321,9 +346,9 @@ export function panelRows(tasks: PanelTask[], wakes: { id: string; prompt: strin
 	for (const t of tasks) {
 		if (t.ended !== undefined) continue;
 		const w = t.watch && (t.watch.re ? ` · watching /${short(t.watch.re.source, 24)}/ · ${plural(t.watch.matches, "match", "matches")}` : ` · watching all lines · ${plural(t.watch.matches, "line")}`);
-		rows.push({ id: t.id, status: duration(now - t.started) + (w || ""), label: short(t.command) });
+		rows.push({ id: t.id, status: duration(now - t.started) + (w || ""), label: short(t.command), ...shellDetails(t) });
 	}
-	for (const t of tasks) if (t.ended !== undefined && t.leftover) rows.push({ id: t.id, status: "exited, processes left in its group", label: short(t.command), warn: true });
+	for (const t of tasks) if (t.ended !== undefined && t.leftover) rows.push({ id: t.id, status: "exited, processes left in its group", label: short(t.command), warn: true, ...shellDetails(t) });
 	for (const w of wakes) rows.push({ id: w.id, status: `wakes in ${duration(Math.max(0, w.due - now))}`, label: short(w.prompt) });
 	return rows.length > cap ? [...rows.slice(0, cap), { id: "", status: `+${rows.length - cap} more · /shells`, label: "" }] : rows;
 }

@@ -50,9 +50,12 @@ command {"type":"send_text","tab_id":$last,"text":"block\n"}
 waitstate 5000 open_sessions.0.tabs.1.agent_status.dot waiting
 assert_state open_sessions.0.tabs.1.agent_status.osc7501.kind permission
 assert_state open_sessions.0.agent_status waiting
-hovernode group:*/row:*/session:$open0
+# The row's ⋯ menu heads with why the session waits (it was the row's tooltip).
+rclicknode group:*/row:*/session:$open0
 eventually
-assert_tip shell 1: fake-agent: waiting for permission · OSC 7501, now — Edit main.odin?
+assert_node row_menu/why shell 1: fake-agent: waiting for permission · OSC 7501, now — Edit main.odin?
+key escape
+eventually
 shot agent-status/blocked
 # ---- done while the user looks at another tab: unseen, a bell entry
 command {"type":"focus_tab","tab_id":$pitab}

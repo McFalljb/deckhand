@@ -511,3 +511,121 @@ ide_show_file_brings_the_preview_in :: proc(t: ^testing.T) {
 	testing.expect(t, r3.ok && tab != nil && ide_tab(s, tab.kind), "an agent never moves it back")
 	testing.expect_value(t, workspace_panes_check(), "")
 }
+
+// A mod's card that opens a page (mod_open.odin; docs/plans/mods-and-services.md §3.4–3.5): the
+// user's click at this Mac opens one browser tab labelled with the mod's name, a label no redirect
+// to another host and no navigation removes, that the saved workspace keeps and a restored tab
+// carries; a second click while it loads shows that tab; from a browser or a hub nothing opens and
+// nothing changes.
+@(test)
+mod_open_url_tab_keeps_its_label :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	a, _, _, _, _, _, _, _, _ := fh_begin()
+	defer fh_done()
+	fh_dash_mod()
+	defer mod_host_reset()
+	browsers :: proc() -> (n: int) {
+		for &s in state.open_sessions do for &x in s.tabs do if _, is := x.kind.(Browser_Tab); is do n += 1
+		return
+	}
+	before := browsers()
+	state.layout.left_tab = .Mods // the click comes from the Mods page
+	for c in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}}) {
+		v, calls := state.version, len(fh.calls)
+		r := run_command(Mod_Open{mod_id = "pr-dash"}, c, 5)
+		testing.expectf(t, !r.ok && strings.contains(r.error, "at your Mac"), "web %v hub %v: refused (%v)", c.web, c.hub, r)
+		testing.expectf(t, browsers() == before && len(fh.calls) == calls && state.version == v, "web %v hub %v: nothing changed", c.web, c.hub)
+	}
+	r := run_command(Mod_Open{mod_id = "pr-dash"}, {kind = .UI}, 6)
+	if !testing.expectf(t, r.ok && r.created_id != 0, "the click opens the page: %v", r) do return
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions) // the page's session comes to the front
+	testing.expect_value(t, browsers(), before + 1)
+	testing.expect_value(t, len(mod_open_pending), 0)
+	label :: proc(id: u64) -> (string, string) {
+		_, tab, _ := find_tab(id)
+		if tab == nil do return "", ""
+		bt, _ := tab.kind.(Browser_Tab)
+		return bt.opened_by_mod, bt.opened_by_name
+	}
+	id := r.created_id
+	m, n := label(id)
+	testing.expect(t, m == "pr-dash" && n == "PR Dashboard", "the tab says which mod opened it")
+	// the page redirects to another host, then the user goes elsewhere: the label stays
+	testing.expect(t, run_command(Browser_Update{tab_id = id, what = {.Url, .Title}, url = "https://login.example/next", title = "Sign in"}, {kind = .Tab_Host}).ok)
+	testing.expect(t, run_command(Browser_Navigate{tab_id = id, url = "https://example.org/"}, {kind = .UI}, 7).ok)
+	_, tab, _ := find_tab(id)
+	testing.expect_value(t, tab.kind.(Browser_Tab).url, "https://example.org/")
+	m, n = label(id)
+	testing.expect(t, m == "pr-dash" && n == "PR Dashboard", "a redirect and a navigation keep the label")
+	find_session(a).restored = true // saved: a restored session (no pi session file here)
+	testing.expect(t, strings.contains(workspace_json(), `"opened_by_mod":"pr-dash"`), "the saved workspace keeps the label")
+	// one tab per click: while it loads, a click shows it again
+	testing.expect(t, run_command(Browser_Update{tab_id = id, what = {.Nav}, loading = true}, {kind = .Tab_Host}).ok)
+	calls := len(fh.calls)
+	again := run_command(Mod_Open{mod_id = "pr-dash"}, {kind = .UI}, 8)
+	testing.expectf(t, again.ok && strings.contains(again.data, `"again":true`) && browsers() == before + 1 && len(fh.calls) == calls, "a second click while it loads: %v", again)
+	// restored from the saved workspace: the label is still there (one that is not a mod's id is not)
+	append(&state.open_sessions, Open_Session{id = new_id(), pi_session_id = strings.clone("gamma"), cwd = strings.clone("/tmp")})
+	g := &state.open_sessions[len(state.open_sessions) - 1]
+	restore_tabs(g, []Restore_Tab{{kind = .Browser, cwd = "http://127.0.0.1:8787/prs", origin_mod = "pr-dash", origin_name = "PR Dashboard"},
+		{kind = .Browser, cwd = "http://127.0.0.1:8787/", origin_mod = "../x", origin_name = "x"}})
+	got := make([dynamic]string, context.temp_allocator)
+	for &x in g.tabs do if bt, is := x.kind.(Browser_Tab); is do append(&got, bt.opened_by_name)
+	testing.expectf(t, len(got) == 2 && got[0] == "PR Dashboard" && got[1] == "", "restored labels: %v", got)
+}
+
+// pr-dash, approved, running, whose card opens a page on this Mac (mod_open.odin).
+@(private = "file")
+fh_dash_mod :: proc() {
+	mod_host_reset(fh_dir, no_spawn = true)
+	mod_host_ensure_init()
+	state.settings.mods_enabled = true
+	rec := new(Mod_Record)
+	rec.id, rec.has_approved = strings.clone("pr-dash"), true
+	rec.approved.hash = strings.repeat("a", 64)
+	rec.approved.manifest = {id = strings.clone("pr-dash"), version = strings.clone("1"), api = 1, name = strings.clone("PR Dashboard"),
+		created_by = strings.clone("user"), enabled = true, baseline_metric = -1, open = strings.clone("url:http://127.0.0.1:8787/prs")}
+	rec.baseline_metric, rec.current_metric = -1, -1
+	mod_host.mods[strings.clone("pr-dash")] = rec
+}
+
+// A card's page the window never opens: it answers later that it failed, its answer never comes
+// (the deadline passes), or it goes away. The next click asks the window again, never "again" for
+// a tab that will not come; while the window still owes an answer, a click is "again".
+@(test)
+mod_open_url_never_opened_clicks_again :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fh_begin()
+	defer fh_done()
+	fh_dash_mod()
+	defer mod_host_reset()
+	click :: proc() -> Result {return run_command(Mod_Open{mod_id = "pr-dash"}, {kind = .UI}, 9)}
+	Ending :: enum {Late_Failure, Deadline, Window_Gone}
+	reached: bit_set[Ending] // sometimes: every ending ran
+	for ending in Ending {
+		fh.silent = true
+		calls := len(fh.calls)
+		r := click()
+		if !testing.expectf(t, r.ok && r.pending && len(fh.calls) == calls + 1, "%v: the window owes the answer: %v", ending, r) do return
+		again := click()
+		testing.expectf(t, again.ok && strings.contains(again.data, `"again":true`) && len(fh.calls) == calls + 1, "%v: while it is owed, a click is again: %v", ending, again)
+		switch ending {
+		case .Late_Failure:
+			fh_send(tab_host_msg_finished(fh.last_id, Result{error = "no browser here"}, false))
+			window_link_pump()
+		case .Deadline:
+			tab_host_expire_for_test()
+			tab_host_tick()
+		case .Window_Gone:
+			core_detach_window()
+			fh.end, _ = core_attach_window(fh_on_frames)
+		}
+		testing.expectf(t, tab_host_waiting() == 0, "%v: nothing owed now", ending)
+		fh.silent = false
+		next := click()
+		testing.expectf(t, next.ok && !strings.contains(next.data, `"again"`) && next.created_id != 0 && len(fh.calls) == calls + 2, "%v: the next click opens the page: %v", ending, next)
+		reached += {ending}
+	}
+	testing.expect_value(t, reached, bit_set[Ending]{.Late_Failure, .Deadline, .Window_Gone})
+	testing.expect_value(t, len(mod_open_pending), 0)
+}

@@ -466,7 +466,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, "deckhand.inspector", "delete_help") != 0, "running job explains disabled deletion")
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)
 	work_event(t, &h, "scope", "all")
-	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "job:c", "schedule")].text), "manual")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "job:c", "schedule")].text), "Manual")
 	testing.expect(t, work_node(tr, J, "metrics") != 0 && work_node(tr, J, "job:b") != 0)
 	work_event(t, &h, J, "search", "change", `{"value":"harbor"}`)
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") == 0)
@@ -492,6 +492,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "schedule")].text), "35 8 * * 1-5")
 	work_event(t, &h, "form", "schedule", "change", `{"value":"every 30m"}`)
 	work_event(t, &h, "form", "prompt", "change", `{"value":"Review changes"}`)
+	work_event(t, &h, "form", "add_step") // one Add step menu holds the step kinds
 	for k in ([]string{"model", "add:script", "add:follow-up", "add:handoff", "access", "notify", "advanced", "preview_note"}) {
 		testing.expectf(t, work_node(tr, "form", k) != 0, "Job form: %s", k)
 	}
@@ -506,6 +507,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_event(t, &h, "form", "folder", "change", `{"value":"/src"}`)
 	assert(host_set_view(&h, "workspaces", `{"selected":1,"items":[{"id":1,"label":"~/work/Harbor"},{"id":2,"label":"~/other/Harbor"}]}`))
 	host_update(&h)
+	work_event(t, &h, "select:owner", "pick")
 	one, two := work_node(tr, "form", "for:1"), work_node(tr, "form", "for:2")
 	testing.expect(t, one != 0 && two != 0 && uiir.str_get(tr, tr.nodes[one].sem.label) != uiir.str_get(tr, tr.nodes[two].sem.label), "owner choices distinguish same-named folders")
 	work_event(t, &h, "form", "for:1")
@@ -537,8 +539,10 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	host_update(&h)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "max_turns")].text), "10")
 	for k in ([]string{"open_editor", "history", "edit_note", "hint"}) do testing.expectf(t, work_node(tr, "form", k) != 0, "restored job feature: %s", k)
+	work_event(t, &h, "select:owner", "pick")
 	work_event(t, &h, "form", "for:atlas")
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "folder")].text), "~/src/repo")
+	work_event(t, &h, "form", "add_step")
 	work_event(t, &h, "form", "add:follow-up")
 	work_event(t, &h, "step:2", "text", "change", `{"value":"Summarize"}`)
 	work_event(t, &h, "form", "notify:Never")
@@ -618,11 +622,14 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") != 0 && work_node(tr, "deckhand.work", "modes") == 0)
 	work_event(t, &h, "job:b", "name")
 	testing.expect(t, len(h.effects) == 0, "selecting a job stays on the page")
+	// Edit (the header) and the Note tab's Edit note edit in place; the ⋯ menu opens the note in the IDE.
 	work_expect(t, work_event(t, &h, "details", "edit_form"), `"action":"job_form_load","args":{"job":"b"}`)
+	work_event(t, &h, "details", "more")
+	work_expect(t, work_event(t, &h, "job_menu", "edit"), `"action":"job_open","args":{"job":"b","what":"note"}`)
 	work_event(t, &h, "detail", "Note")
-	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_open","args":{"job":"b","what":"note"}`)
+	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_form_load","args":{"job":"b"}`)
 	work_event(t, &h, J, "search", "change", `{"value":"harbor"}`)
-	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_open","args":{"job":"a","what":"note"}`)
+	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_form_load","args":{"job":"a"}`)
 	work_event(t, &h, J, "search", "change", `{"value":"no matching owner"}`)
 	testing.expect(t, work_node(tr, J, "edit_form") == 0 && work_node(tr, J, "run") == 0 && work_node(tr, J, "stop") == 0, "no actions for filtered-out jobs")
 	work_event(t, &h, J, "clear")
@@ -639,7 +646,9 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"session_project":1}`))
 	assert(host_set_view(&h, "workspaces", `{"selected":2,"docks":[{"project":1,"id":"d","name":"Port","resources":[{"alias":"api","method":"clone"}]}]}`))
-	assert(host_set_view(&h, "agents", `{"items":[{"session":5,"tab":7,"harness":"pi","state":"working","action_items":[{"id":"q","rev":3,"status":"open","title":"Ship?","context":"Review","mode":"single","free_text":true,"options":[{"label":"Yes"},{"label":"No"}]}],"panels":[{"id":"todos","rows":[{"id":"todo","text":"Test"}]},{"id":"extra","title":"Extra","rows":[{"id":"info","text":"Info"}]},{"id":"crew","rows":[{"id":"a","text":"Alpha"},{"id":"b","text":"Beta"},{"id":"c","text":"Gamma"},{"id":"d","text":"Delta"}]},{"id":"shells","rows":[{"id":"shell","text":"Build"}]}]},{"session":5,"tab":8,"harness":"claude","state":"idle","panels":[{"id":"subagents","rows":[{"id":"task","title":"Plan","chips":["Read","Todos 1/3"]}]}]}]}`))
+	assert(host_set_view(&h, "agents", `{"items":[{"session":5,"tab":7,"harness":"pi","state":"working","action_items":[{"id":"q","rev":3,"status":"open","title":"Ship?","context":"Review","mode":"single","free_text":true,"options":[{"label":"Yes"},{"label":"No"}]}],"panels":[{"id":"todos","rows":[{"id":"todo","text":"Test"}]},{"id":"extra","title":"Extra","rows":[{"id":"info","text":"Info"}]},{"id":"crew","rows":[{"id":"a","text":"Alpha"},{"id":"b","text":"Beta"},{"id":"c","text":"Gamma"},{"id":"d","text":"Delta"}]},{"id":"shells","rows":[{"id":"shell","text":"Build"}]}]},{"session":5,"tab":8,"harness":"claude","state":"idle","panels":[{"id":"subagents","rows":[` +
+		`{"id":"task","title":"Plan","text":"● Plan · 42s · Read","subtitle":"Find the bug","badge":"Running","chips":["sonnet","Read","Todos 1/3"],"actions":[{"id":"open","label":"Open transcript"}]},` +
+		`{"id":"","text":"▸ Read files","indent":1}]}]}]}`))
 	host_update(&h)
 	I :: "deckhand.inspector"
 	for k in ([]string{"folder:api", "section:questions", "q:7:q", "answer", "section:todos", "section:crew", "section:shells", "section:panels"}) do testing.expectf(t, work_node(tr, I, k) != 0, "Dry Dock: %s", k)
@@ -688,18 +697,32 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_event(t, &h, "section:crew", "view_all")
 	testing.expect(t, work_node(tr, "drill", "row:d") != 0)
 	work_event(t, &h, "drill", "back")
+	// A background shell opens its details; Esc (the dialog's toggle) puts them away.
 	work_event(t, &h, "row:shell", "inspect")
-	testing.expect(t, work_node(tr, "drill", "row:shell") != 0)
-	work_event(t, &h, "drill", "back")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "shell_dialog", "command")].text), "Build")
+	work_event(t, &h, I, "shell_dialog", "toggle")
+	testing.expect(t, work_node(tr, I, "shell_dialog") == 0, "Esc closes the shell's details")
 	for id in ([]int{7, 8, 9, 7}) {
-		assert(host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"session_project":1}}`, id)))
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"session_project":1,"allowed":{{"panel.action":true}}}}`, id)))
 		host_update(&h)
 		testing.expect(t, (work_node(tr, I, "panel:8:subagents") != 0) == (id != 7), "agent panels follow focus, other tabs aggregate")
 		testing.expect(t, work_node(tr, I, "q:7:q") != 0, "questions stay visible across tabs")
 		if id == 8 {
+			// Claude Code's card: model and todos at a glance; its details read every chip and
+			// its own todo lines, and offer the menu's Open transcript as the same panel.action.
+			testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[work_node(tr, "row:task", "meta")].text), "sonnet"), "the model on the card")
+			work_event(t, &h, "row:task", "more")
+			OPEN :: `"action":"panel.action","args":{"action":"open","panel":"subagents","row":"task","tab_id":8}`
+			work_expect(t, work_event(t, &h, "row:task", "act:open"), OPEN)
 			work_event(t, &h, "row:task", "inspect")
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "chips", "chip:2")].text), "Todos 1/3")
-			work_event(t, &h, "drill", "back")
+			for f in ([][2]string{{"model", "sonnet"}, {"tool", "Read"}, {"todo:1", "▸ Read files"}}) {
+				n := work_node(tr, "crew_dialog", f[0])
+				text := n == 0 ? "" : uiir.str_get(tr, tr.nodes[n].text)
+				for m in tr.nodes do if n != 0 && m.parent == n && uiir.str_get(tr, m.key) == "value" do text = uiir.str_get(tr, m.text)
+				testing.expectf(t, text == f[1], "details %s: %q", f[0], text)
+			}
+			work_expect(t, work_event(t, &h, "crew_dialog", "act:open"), OPEN)
+			testing.expect(t, work_node(tr, I, "crew_dialog") == 0, "an action puts the details away")
 		}
 	}
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"home_open":true,"holder_lost":true}`))
@@ -1097,4 +1120,43 @@ inspector_preview_outline :: proc(t: ^testing.T) {
 	host_update(&h)
 	counts := work_node(tr, I, "counts")
 	testing.expect(t, counts != 0 && uiir.str_get(tr, tr.nodes[counts].text) == "2 open · 0 unsaved", "the IDE's two")
+}
+
+// GUIDE.md "To restart a session's agent process fresh": the circular arrow (Restart session) in
+// the tab strip, beside each agent tab (pi, Claude Code, Codex, Antigravity), runs restart_session
+// for that tab; a shell tab has none. restart_session is the user's (.User) in a browser too, so the
+// desktop browser shows it as the Mac does; the phone's strip has no room (its tab menu restarts).
+@(test)
+tab_strip_restart_button :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	AGENTS :: [?]string{"pi", "claude", "codex", "agy"}
+	for platform in ([]string{"macos", "web"}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone(platform)
+		h.view_rev = 1
+		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+		assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"pi","title":"Plan"},{"session":5,"id":8,"kind":"claude","title":"Review"},{"session":5,"id":9,"kind":"codex","title":"Fix"},{"session":5,"id":10,"kind":"agy","title":"Try"},{"session":5,"id":11,"kind":"shell","title":"zsh"}]}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		host_activate(&h, PROFILE_COMPACT)
+		tr := &h.profiles[PROFILE_DESKTOP].tree
+		restarts := 0
+		for n in tr.nodes do if strings.has_prefix(uiir.str_get(tr, n.key), "restart:") do restarts += 1
+		testing.expectf(t, restarts == len(AGENTS), "%s: one Restart session per agent tab, got %d", platform, restarts)
+		for kind, i in AGENTS {
+			id := 7 + i
+			key := fmt.tprintf("restart:%d", id)
+			n := work_node(tr, "tabs", key)
+			if !testing.expectf(t, n != 0, "%s %s: a Restart session control", platform, kind) do continue
+			testing.expectf(t, strings.has_prefix(uiir.str_get(tr, tr.nodes[n].sem.label), "Restart session"), "%s %s: labelled Restart session", platform, kind)
+			work_expect(t, work_event(t, &h, "tabs", key), fmt.tprintf(`"action":"restart_session","args":{{"session":5,"tab_id":%d}}`, id))
+		}
+		testing.expectf(t, work_node(tr, "tabs", "restart:11") == 0, "%s: no Restart session on a shell tab", platform)
+		compact := &h.profiles[PROFILE_COMPACT].tree
+		for n in compact.nodes do testing.expectf(t, !strings.has_prefix(uiir.str_get(compact, n.key), "restart:"), "%s phone: no %s", platform, uiir.str_get(compact, n.key))
+	}
 }

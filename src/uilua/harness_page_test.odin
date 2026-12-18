@@ -210,7 +210,7 @@ harness_global_model :: proc(t: ^testing.T) {
 					testing.expect(t, has(texts_in(tr, "default_model", "value"), "bad value"), "keep the rejected model")
 				}
 			}
-			waveb_fire(t, &h, p, "header/back")
+			testing.expect_value(t, waveb_find(tr, "header/back"), 0) // entries switch in place
 		}
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}
@@ -239,7 +239,7 @@ harness_account_targets :: proc(t: ^testing.T) {
 		waveb_fire(t, &h, p, "section:harnesses")
 		waveb_fire(t, &h, p, "sub:claude")
 		for key in ([]string{"signin:claude:work", "launch:claude:work"}) {
-			if strings.has_prefix(key, "launch") do waveb_fire(t, &h, p, "more:claude:work")
+			waveb_fire(t, &h, p, "more:claude:work") // Sign in… and Start a tab are in the account's ⋯ menu
 			i := waveb_find(tr, key)
 			if target == "session" || target == "project" {
 				waveb_fire(t, &h, p, key, "press", "", `"action":"new_claude_tab"`, `"account":"work"`, `"harness":"claude"`, session ? `"session":5` : `"project_id":7`)
@@ -373,12 +373,10 @@ harness_inline_edits :: proc(t: ^testing.T) {
 	p :: PROFILE_DESKTOP
 	tr := &h.profiles[p].tree
 	waveb_fire(t, &h, p, "section:harnesses")
-	install := waveb_find(tr, "agy/install")
-	testing.expect(t, install != 0, "Install available")
 	for id in ([]string{"agy", "copilot", "codex"}) {
 		waveb_fire(t, &h, p, fmt.tprintf("sub:%s", id))
 		testing.expect(t, has(texts_in(tr, "thinking", "label"), id == "codex" ? "Reasoning effort" : "Effort"), id)
-		if id != "codex" do waveb_fire(t, &h, p, "header/back")
+		if id == "agy" do testing.expect(t, waveb_find(tr, "control:agy_status/install") != 0, "Install available")
 	}
 	for key in ([]string{"default_model/value", "project-input:flags"}) {
 		if key == "project-input:flags" do waveb_fire(t, &h, p, "change:7")
@@ -391,8 +389,8 @@ harness_inline_edits :: proc(t: ^testing.T) {
 		if !testing.expect(t, waveb_find(tr, key) != 0 && len(h.effects) == 0, "first Esc cancels without leaving the page") do return
 		testing.expect(t, .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags && waveb_find(tr, "save:flags") == 0 && waveb_find(tr, "save:model") == 0)
 		if key == "default_model/value" {
-			waveb_fire(t, &h, p, "deckhand.settings", "toggle")
-			testing.expect(t, waveb_find(tr, "overview") > 0, "second Esc backs out")
+			// The second Esc closes Settings: a harness is not a subpage of Harnesses.
+			waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`)
 			waveb_fire(t, &h, p, "sub:codex")
 			waveb_fire(t, &h, p, key, "change", `{"value":"draft"}`)
 			waveb_fire(t, &h, p, "cancel:model")
@@ -416,6 +414,51 @@ harness_inline_edits :: proc(t: ^testing.T) {
 	testing.expect(t, has(texts_in(tr, "error", "detail"), "Not saved"))
 	waveb_fire(t, &h, p, "change:7")
 	testing.expect(t, !has(texts_in(tr, "error", "detail"), "Not saved"), "Done clears the refusal")
-	waveb_fire(t, &h, p, "deckhand.settings", "toggle")
-	testing.expect(t, waveb_find(tr, "overview") > 0, "clean Esc returns to overview")
+	waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`) // a clean Esc closes Settings
+}
+
+// Harnesses keeps showing the entry on screen: a harness opened by a deep link (a palette
+// request or the Claude hooks warning) stays selected after another section and the rail's
+// Harnesses tab, instead of jumping to the harness New session lists first.
+@(test)
+harness_deep_link_stays_selected :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	for c in ([][3]string{{"settings:codex_accounts", "Codex", "codex_accounts"}, {"claude_status_settings", "Claude Code", "claude_status"}}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		h.view_rev = 1
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+		assert(host_set_view(&h, "settings", fmt.tprintf(`{{"last_harness":"pi","items":[{{"id":%q,"section":"agents","label":"Accounts"}}],"harnesses":[{{"id":"pi"}},{{"id":"claude"}},{{"id":"codex"}}]}}`, c[2])))
+		assert(host_set_view(&h, "window", fmt.tprintf(`{{"request":{{"id":%q}}}}`, c[0])))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		p :: PROFILE_DESKTOP
+		tr := &h.profiles[p].tree
+		crumb := fmt.tprintf("Settings / Harnesses / %s", c[1])
+		testing.expectf(t, has(texts_in(tr, "header", "breadcrumb"), crumb), "%s opens %s", c[0], c[1])
+		waveb_fire(t, &h, p, "section:harnesses")
+		testing.expectf(t, has(texts_in(tr, "header", "breadcrumb"), crumb), "%s: Harnesses keeps %s", c[0], c[1])
+		waveb_fire(t, &h, p, "section:atlas")
+		waveb_fire(t, &h, p, "section:harnesses")
+		testing.expectf(t, has(texts_in(tr, "header", "breadcrumb"), crumb), "%s: back on Harnesses, still %s", c[0], c[1])
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+	// Settings reopening on a saved harness: Esc forgets the choice but the page stays on it.
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+	assert(host_set_view(&h, "settings", `{"last_harness":"pi","harnesses":[{"id":"pi"},{"id":"claude"},{"id":"codex"}]}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	p :: PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	waveb_fire(t, &h, p, "section:harnesses")
+	waveb_fire(t, &h, p, "sub:codex")
+	waveb_fire(t, &h, p, "deckhand.settings", "toggle", "", `"action":"set_focus"`, `"widget":""`)
+	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Harnesses / Codex"), "reopens on the saved harness")
+	waveb_fire(t, &h, p, "section:harnesses")
+	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Harnesses / Codex"), "the saved harness stays selected")
 }

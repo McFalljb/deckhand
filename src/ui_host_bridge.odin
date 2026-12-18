@@ -1796,12 +1796,9 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 	case "job_form_close":
 		if b.cfg.platform != "macos" do return "not the local Jobs page"
 		b.job_validate = 0
-		// The Lua form already confirmed discard. Retire the window's last
-		// load so a different placement cannot replay it after a reload.
-		switch core.json_path(b.result_json, "command") {
-		case "job_form_load", "job_form_parse", "job_form_new":
-			ui_bridge_result(b, "job_form_close", {ok = true, data = `{}`})
-		}
+		// The Lua form already confirmed discard. Whatever the last result was, retire it: a
+		// different placement cannot replay a load after a reload, and the form always hears the close.
+		ui_bridge_result(b, "job_form_close", {ok = true, data = `{}`})
 	case "job_form_load", "job_form_save", "job_form_preview", "job_form_parse", "job_form_validate", "job_schedule":
 		o, _ := args.(json.Object)
 		if b.cfg.platform != "macos" do return "not the local Jobs page"
@@ -2126,9 +2123,9 @@ job_sheet_result :: proc(b: ^UI_Host_Bridge, action: string, args: json.Object) 
 	if action == "job_form_load" || action == "job_form_parse" {
 		if action == "job_form_parse" do base = string(note)
 		form, why := job_form_from_note(base)
-		if why != "" do return core.fail(fmt.tprintf("%s: use Edit note", why))
+		if why != "" do return core.fail(fmt.tprintf("%s: use Open in IDE", why))
 		form = core.job_form_steps(form, base)
-		for step in form.steps[:form.n_steps] do if len(step.text) > uiir.MAX_TEXT do return core.fail("This step is too long for the form. Use Edit note.")
+		for step in form.steps[:form.n_steps] do if len(step.text) > uiir.MAX_TEXT do return core.fail("This step is too long for the form. Use Open in IDE.")
 		form.prompt, form.check, form.handoff = "", "", ""
 		data, merr := json.marshal(struct {job, based_on: string, form: Job_Form}{job, hash, form}, allocator = context.temp_allocator)
 		if merr != nil do return core.fail("Cannot open this job as a form")
@@ -3181,6 +3178,14 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	return reserved
 }
 
+// job_sheet.lua's job form (the sheet, or All jobs' form drawn in place: both modal).
+@(private = "file")
+job_form_node :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
+	if n.kind != .Dialog || !uit_trusted(t, n) || uiir.str_get(t, n.key) != "form" do return false
+	label := uiir.str_get(t, n.sem.label)
+	return label == "New job" || label == "Edit job"
+}
+
 // A local job sheet is a Lua modal, not a focus_widget. Check the modal that
 // actually owns input, including an unsent field change before the next frame.
 job_sheet_modal :: proc(dirty_only := false) -> bool {
@@ -3190,12 +3195,8 @@ job_sheet_modal :: proc(dirty_only := false) -> bool {
 	t := s.tree
 	if t == nil || s.top_modal == 0 do return false
 	i := uit_index(t, s.top_modal)
-	if i == 0 do return false
-	n := &t.nodes[i]
-	if n.kind != .Dialog || !uit_trusted(t, n) || uiir.str_get(t, n.key) != "form" do return false
-	label := uiir.str_get(t, n.sem.label)
-	if label != "New job" && label != "Edit job" do return false
-	if !dirty_only || uiir.str_get(t, n.sem.desc) != "" do return true
+	if i == 0 || !job_form_node(t, &t.nodes[i]) do return false
+	if !dirty_only || uiir.str_get(t, t.nodes[i].sem.desc) != "" do return true
 	if f, ok := s.fields[s.focused]; ok && f.dirty do return true
 	return false
 }
@@ -3212,6 +3213,7 @@ job_sheet_holds_quit :: proc() -> bool {
 // keyboard (state.focus_widget: find, rename, a filter). True: taken.
 ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	b := ui_bridge_live
+	if b != nil && (e.type == .MOUSE_LEAVE || e.type == .UNFOCUSED) do ui_tree_pointer_leave(&b.tree_state) // no row stays hovered
 	if b == nil || ui_bridge_overlay_active() do return false
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .CLIPBOARD_PASTED:
@@ -3236,11 +3238,11 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	if ed := ui_bridge_modal_editor(b, e); ed != nil && ui_bridge_editor_event(b, ed, e) do return true
 	#partial switch e.type {
 	case .MOUSE_MOVE:
-		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y)
+		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y, mods = e.modifiers)
 	case .MOUSE_DOWN:
 		return ui_bridge_pointer(b, .Down, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : e.mouse_button == .LEFT ? 0 : 2)
 	case .MOUSE_UP:
-		return ui_bridge_pointer(b, .Up, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : 0, mods = e.modifiers)
+		return ui_bridge_pointer(b, .Up, e.mouse_x, e.mouse_y, e.mouse_button == .RIGHT ? 1 : e.mouse_button == .LEFT ? 0 : 2, mods = e.modifiers)
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:

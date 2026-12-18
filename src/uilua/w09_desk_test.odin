@@ -605,25 +605,22 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
 				testing.expect(t, w9_path(tr, "deckhand.navigation", "folder") == 0 && w9_path(tr, "navigator", "open:new_chat") == 0)
 				filters := w9_path(tr, "deckhand.sidebar", "filters")
-				testing.expect(t, w9_under(tr, filters, "filters_more") != 0)
+				testing.expect(t, w9_under(tr, filters, "filters_more") != 0, "one filter control")
 				for key in ([]string{"open:picker", "atlas"}) {
 					i := w9_path(tr, "deckhand.bridge", key)
 					testing.expect(t, tr.nodes[i].sem.label.len > 0 && (width == 1440 || w9_under(tr, i, "tip") != 0))
 				}
-				if width != 1440 {
-					testing.expect(t, w9_under(tr, filters, "view:working") == 0, "one menu in narrow rails")
-					w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "filters_more")
-					filters = w9_path(tr, "filter_menu")
-					for key in ([]string{"view:waiting", "view:pinned"}) do testing.expect(t, w9_under(tr, filters, key) != 0)
-				}
-				for key in ([]string{"view:all", "view:attention", "view:working"}) do testing.expect(t, w9_under(tr, filters, key) != 0, key)
-				if width != 1440 do w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "filter_menu")
-				reveal := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "tab_row", "context")
+				// Every filter is one press away at every width.
+				w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "filters_more")
+				filters = w9_path(tr, "filter_menu")
+				for key in ([]string{"view:all", "view:attention", "view:working", "view:waiting", "view:pinned"}) do testing.expect(t, w9_under(tr, filters, key) != 0, key)
+				w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "filter_menu")
 				if width == 1440 {
-					testing.expect(t, w9_effect(reveal, `"action":"set_layout"`, `"right_open":true`))
+					// Show Inspector only reveals: while the Inspector is shown there is none to press.
+					if open do testing.expect_value(t, w9_path(tr, "work", "show_inspector"), 0)
+					else do testing.expect(t, w9_effect(w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "work", "show_inspector"), `"action":"set_layout"`, `"right_open":true`))
 					continue
 				}
-				testing.expect(t, w9_effect(reveal, `"action":"set_focus"`, `"widget":"inspector"`))
 				e := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "work", "show_inspector")
 				testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"set_focus"`, `"widget":"inspector"`))
 				saved := strings.clone(h.views["status"].json, context.temp_allocator)
@@ -666,7 +663,9 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	recent := w9_path(tree, "deckhand.sidebar", "recent")
 	testing.expect(t, w9_under(tree, recent, "session:6") != 0 && w9_under(tree, recent, "session:5") == 0, "Recent: not the current one")
 	testing.expect(t, w9_count(tree, sb, "session:9") == 0, "Atlas's home session is not listed")
-	for key in ([]string{"status", "info"}) do testing.expectf(t, w9_path(tree, "deckhand.sidebar", "recent", "session:6", key) != 0, "list row retains both status and tooltip: %s", key)
+	testing.expect(t, w9_path(tree, "deckhand.sidebar", "recent", "session:6", "status") != 0, "list row retains its status")
+	// The row's explanation lives in its ⋯ menu now, not a tooltip.
+	testing.expect(t, w9_path(tree, "deckhand.sidebar", "recent", "session:6", "info") == 0, "list row has no tooltip")
 	row8 := w9_texts(tree, w9_path(tree, "deckhand.sidebar", "machine:2", "session:8"))
 	testing.expect(t, strings.contains(row8, "Error"), "the error mark")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.sidebar", "recent", "session:6")), "Waiting"), "the waiting mark")
@@ -781,7 +780,8 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	testing.expect(t, .Disabled not_in tree.nodes[w9_path(tree, "deckhand.picker", "start")].flags, "the selected project: Start is on")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "harness:claude")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "project:2")
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "account:1")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "accounts", "trigger")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "accounts", "option:1")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "start")
 	testing.expectf(t, w9_effect(eff, `"action":"new_claude_session"`, `"harness":"claude"`, `"project_id":2`, `"account":"default"`), "Claude Code session: %v", eff)
 	testing.expect(t, w9_path(tree, "deckhand.picker", "harness:codex") == 0, "uninstalled Codex is not offered")
@@ -866,7 +866,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	}
 	attention := tree.nodes[w9_under(tree, ins, "attention")]
 	testing.expect(t, attention.kind == .Button && strings.contains(uiir.str_get(tree, attention.sem.label), "2"), "counted attention action")
-	// Context always reveals the active tab above the scroll, never toggles the pane.
+	// The header names the active tab; with the Inspector shown, the work bar has no control that hides it.
 	for id in ([]int{10, 12, 11}) {
 		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"right_open":true}}`, id))
 		host_update(&h)
@@ -874,10 +874,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 		if id == 10 do testing.expectf(t, strings.contains(head, "pi · opus") && strings.contains(head, "Working") && strings.contains(head, "Process: Running"), "%s", head)
 		if id == 12 do testing.expectf(t, strings.contains(head, "claude") && strings.contains(head, "Waiting for you") && !strings.contains(head, "Working"), "%s", head)
 		if id == 11 do testing.expectf(t, strings.contains(head, "zsh") && !strings.contains(head, "opus"), "%s", head)
-		for _ in 0 ..< 2 {
-			show := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "tab_row", "context")
-			testing.expectf(t, w9_effect(show, `"action":"set_layout"`, `"right_open":true`), "Context: %v", show)
-		}
+		testing.expect_value(t, w9_path(tree, "deckhand.work", "show_inspector"), 0)
 	}
 	host_set_view(&h, "status", W9_VIEWS[2][1])
 	host_update(&h)
@@ -901,8 +898,22 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:crew", "row:w1", "more")
 	testing.expect(t, !w9_effect(eff, `"action":"panel.action"`), "opening the menu never operates on the worker")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:crew", "row:w1", "act:stop")
-	testing.expectf(t, w9_effect(eff, `"action":"panel.action","args":{"action":"stop","panel":"subagents","row":"w1","tab_id":10}`), "stop: %v", eff)
-	tree = &h.profiles[PROFILE_DESKTOP].tree
+	STOP :: `"action":"panel.action","args":{"action":"stop","panel":"subagents","row":"w1","tab_id":10}`
+	testing.expectf(t, w9_effect(eff, STOP), "stop: %v", eff)
+	// Choosing the card opens its details: the same Stop, no prompt of its own; Esc and an action
+	// put them away.
+	for close in ([]string{"toggle", "act:stop"}) {
+		w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:crew", "row:w1", "inspect")
+		tree = &h.profiles[PROFILE_DESKTOP].tree
+		dlg := w9_path(tree, "deckhand.inspector", "crew_dialog")
+		if !testing.expect(t, dlg != 0, "the card's details") do break
+		testing.expectf(t, strings.contains(w9_texts(tree, dlg), "Working") && w9_under(tree, dlg, "draft") == 0, "%s", w9_texts(tree, dlg))
+		if close == "toggle" do eff = w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.inspector", "crew_dialog")
+		else do eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "crew_dialog", close)
+		testing.expectf(t, (close == "toggle") != w9_effect(eff, STOP), "%s: %v", close, eff)
+		tree = &h.profiles[PROFILE_DESKTOP].tree
+		testing.expect(t, w9_path(tree, "deckhand.inspector", "crew_dialog") == 0, close)
+	}
 	testing.expect(t, uiir.str_get(tree, tree.nodes[w9_path(tree, "deckhand.inspector", "section:questions", "draft")].text) == "after lunch", "the question's draft stays its own")
 	crew := w9_texts(tree, w9_path(tree, "section:crew"))
 	testing.expectf(t, strings.contains(crew, "Working"), "%s", crew)
@@ -1037,14 +1048,28 @@ w09_inspector_rows_and_answers :: proc(t: ^testing.T) {
 	sub := w9_path(tree, "deckhand.inspector", "panel:12:subagents")
 	bg := w9_path(tree, "deckhand.inspector", "panel:12:background")
 	testing.expect(t, sub != 0 && bg != 0, "Claude's panels are shown")
-	for k in ([]string{"row:#1", "row:a1", "row:#3", "row:#4", "row:#5"}) do testing.expectf(t, w9_under(tree, sub, k) != 0, "subagents %s", k)
+	// Crew leaves the panel's own heading to the section's; a card's todo lines are its details.
+	testing.expect(t, w9_under(tree, sub, "row:a1") != 0 && w9_under(tree, sub, "row:#1") == 0, "Claude's subagent card")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "row:a1", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	todos := w9_texts(tree, w9_path(tree, "crew_dialog", "todos"))
+	for want in ([]string{"▸ Read files", "○ Report", "+2 more"}) do testing.expectf(t, strings.contains(todos, want), "todos %s: %s", want, todos)
+	w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.inspector", "crew_dialog")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
 	for k in ([]string{"row:#1", "row:#2", "row:#3", "row:#4"}) do testing.expectf(t, w9_under(tree, bg, k) != 0, "background %s", k)
 	testing.expect(t, strings.contains(w9_texts(tree, bg), "npm run dev"), "every shell row")
 	// pi's continuation rows share their head's id (docs/PROTOCOL.md): each its own key
 	sh := w9_path(tree, "deckhand.inspector", "panel:13:shells")
 	testing.expect(t, sh != 0, "pi's shells panel is shown")
-	for k in ([]string{"row:sh1", "row:sh1#2", "row:sh1#3"}) do testing.expectf(t, w9_under(tree, sh, k) != 0, "shells %s", k)
-	testing.expect(t, w9_path(tree, "deckhand.inspector", "panel:13:shells", "row:sh1", "acts", "act:kill#2") != 0, "a repeated action id its own key")
+	// ... one entry: the command on the head's row; its actions in its details
+	testing.expect(t, w9_under(tree, sh, "row:sh1") != 0 && w9_under(tree, sh, "row:sh1#2") == 0, "one shell entry")
+	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, sh, "row:sh1")), "npm test"), "the shell's command")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "panel:13:shells", "row:sh1", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, w9_path(tree, "shell_dialog", "act:kill") != 0 && w9_path(tree, "shell_dialog", "act:kill#2") != 0, "a repeated action id its own key")
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "shell_dialog")), "watching"), "the shell's other lines")
+	w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.inspector", "shell_dialog")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
 	for q in ([]string{"q:10:q1", "q:10:q2", "q:12:q1"}) do w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", q, "quick")
 	// A non-Crew panel can accept two different prompt commands. Editing one
 	// doesn't change the text (or action) posted by the other.
@@ -1193,7 +1218,8 @@ w09_library_web :: proc(t: ^testing.T) {
 		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
 		host_update(&h)
 		testing.expect(t, w9_path(tr, "deckhand.picker") == 0)
-		w9_fire(t, &h, p, "press", "", "chat_launch", "account:2")
+		w9_fire(t, &h, p, "press", "", "chat_launch", "accounts", "trigger")
+		w9_fire(t, &h, p, "press", "", "chat_launch", "accounts", "option:2")
 		e = w9_fire(t, &h, p, "press", "", "chat_launch", "start")
 		testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"account":"personal"`) && !w9_effect(e, `"action":"select_project"`), "%v", e)
 		host_set_view(&h, "status", `{"focus_widget":"picker"}`)
@@ -1211,8 +1237,9 @@ w09_library_web :: proc(t: ^testing.T) {
 		w9_focus(&h, "picker")
 		testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.picker", "project:2")].flags && w9_path(tr, "deckhand.picker", "project:8") == 0)
 		w9_fire(t, &h, p, "press", "", "deckhand.picker", "create")
-		for key in ([]string{"preset:coding", "apply_setup"}) {
+		for key in ([]string{"presets", "apply_setup"}) {
 			i := w9_path(tr, "deckhand.picker", key)
+			if key == "presets" do i = w9_under(tr, i, "trigger")
 			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && tr.nodes[i].events[.Press] == 0, "project setup requires the host")
 		}
 		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
@@ -1244,7 +1271,12 @@ w09_library_web :: proc(t: ^testing.T) {
 			for key in ([]string{"branch", "presets", "flags_toggle", "projects"}) do testing.expect(t, w9_under(tr, launch, key) == 0, key)
 			text := w9_texts(tr, launch)
 			testing.expect(t, strings.contains(text, "AGENTS.md") && strings.contains(text, "read-only by default"), text)
-			w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "harness:codex")
+			// The selected segment has no action: choose Codex only when another harness is selected.
+			codex := w9_path(tr, owner, "deckhand.chats", "harness:codex")
+			testing.expect(t, codex != 0, "Codex is offered")
+			if codex != 0 && tr.nodes[codex].events[.Press] != 0 {
+				w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "harness:codex")
+			}
 			e = w9_fire(t, &h, p, "press", "", owner, "deckhand.chats", "start")
 			testing.expectf(t, len(e) == 2 && w9_effect(e, `"widget":""`) && w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"harness":"codex"`), "%s: %v", source, e)
 			testing.expect_value(t, uiir.uiir_check(tr), "")
@@ -1509,4 +1541,87 @@ bridge_optional_filter :: proc(t: ^testing.T) {
 			testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:5") != 0, filter == "" || filter == `"only_running":true,`)
 		}
 	}
+}
+
+// Requirements (docs/PROTOCOL.md §5, a row's details): a card's dialog shows its whole task,
+// wrapped and never cut, however long, in the dialog's scrolling body (its header and actions
+// stay put); its latest output, tokens, cost, skills and start; and Open output, its default
+// action, when it is clickable. A shell's dialog shows its whole command, folder, exit code and
+// output. A row without them shows none of them, and no Open output when it can't be opened.
+@(test)
+w09_inspector_row_details :: proc(t: ^testing.T) {
+	TASK :: "Review the sidebar layout.\n\nFirst paragraph: check every card at 280 points wide and keep the task readable on two lines.\n\nSecond paragraph: open each dialog and confirm long tasks are never cut, then report what you changed.\n\nThird paragraph: run the scenes."
+	OUTPUT :: "ok 1 cards\nok 2 dialogs\n# pass 2"
+	agents := fmt.tprintf(`{{"items":[{{"session":5,"tab":10,"kind":"pi","state":"working","harness":"pi","action_items":[],"panels":[` +
+		`{{"id":"subagents","title":"Subagents","rows":[` +
+		`{{"id":"w1","text":"● reviewer 2m14s","title":"reviewer","subtitle":"Review the sidebar layout.","badge":"Running","tone":"accent","chips":["claude-sonnet-4-5","high","84k/200k"],"clickable":true,"actions":[],` +
+		`"task":%q,"output":%q,"skills":["deckhand","tdd"],"tokens_in":120000,"tokens_out":9000,"tokens_cache":305000,"context_tokens":84000,"context_limit":200000,"cost":"$0.42","started_at":"14:05"}},` +
+		`{{"id":"w2","text":"● writer 5s","title":"writer","badge":"Running","tone":"accent","clickable":false,"actions":[]}}]}},` +
+		`{{"id":"shells","title":"Shells","rows":[` +
+		`{{"id":"sh1","text":"sh1 exited, processes left in its group","tone":"warning","clickable":true,"actions":[],"task":"npm run dev\n  --port 3000","cwd":"/repo/web","exit_code":1,"output":"ready on :3000","started_at":"14:01"}},` +
+		`{{"id":"sh1","text":"  npm run dev","tone":"muted","clickable":true,"actions":[]}},` +
+		`{{"id":"sh2","text":"sh2 5s","tone":"accent","actions":[]}},{{"id":"sh2","text":"  make","tone":"muted","actions":[]}}]}}]}}]}}`, TASK, OUTPUT)
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	views := w9_views_with("agents", agents)
+	if !w9_start(t, &h, &pkg, views[:]) do return
+	host_set_view(&h, "status", `{"current_session":5,"active_tab":10,"machine":0,"allowed":{"panel.action":true}}`)
+	host_update(&h)
+	tree := &h.profiles[PROFILE_DESKTOP].tree
+	text :: proc(tree: ^uiir.Tree, path: ..string) -> string {
+		n := w9_path(tree, ..path)
+		return n == 0 ? "" : uiir.str_get(tree, tree.nodes[n].text)
+	}
+	value :: proc(tree: ^uiir.Tree, path: ..string) -> string {
+		n := w9_path(tree, ..path)
+		v := n == 0 ? 0 : w9_under(tree, n, "value")
+		return v == 0 ? "" : uiir.str_get(tree, tree.nodes[v].text)
+	}
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "row:w1", "meta")), "$0.42"), "the cost on the card")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "row:w1", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	task := w9_path(tree, "crew_dialog", "task", "text")
+	testing.expect(t, task != 0, "the task")
+	if task != 0 {
+		testing.expect_value(t, uiir.str_get(tree, tree.nodes[task].text), TASK)
+		testing.expect(t, .Wrap in tree.nodes[task].flags && tree.nodes[task].flags & {.Elide_End, .Elide_Middle} == {}, "wrapped, never cut")
+		// in the scrolling body; the actions are not
+		body := u32(0)
+		for p := tree.nodes[task].parent; p != 0; p = tree.nodes[p].parent do if tree.nodes[p].kind == .Scroll do body = p
+		testing.expect(t, body != 0 && uiir.str_get(tree, tree.nodes[body].key) == "dialog_body", "the body scrolls")
+		testing.expect(t, w9_under(tree, body, "act:default") == 0 && w9_path(tree, "crew_dialog", "actions", "act:default") != 0, "the actions stay below it")
+	}
+	testing.expect_value(t, text(tree, "crew_dialog", "output", "text"), OUTPUT)
+	for f in ([][2]string{{"tokens", "120k in · 9k out · 305k cached"}, {"cost", "$0.42"}, {"skills", "deckhand, tdd"}, {"started", "14:05"}, {"context", "84k of 200k tokens · 42%"}}) {
+		got := value(tree, "crew_dialog", f[0])
+		testing.expectf(t, got == f[1], "%s: %q", f[0], got)
+	}
+	eff := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "crew_dialog", "act:default")
+	testing.expectf(t, w9_effect(eff, `"action":"panel.action"`, `"action":"default"`, `"row":"w1"`, `"tab_id":10`), "Open output: %v", eff)
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, w9_path(tree, "crew_dialog") == 0, "an action puts the details away")
+	// a card without details: none of them, and nothing to open
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "row:w2", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, w9_path(tree, "crew_dialog") != 0, "its details")
+	for k in ([]string{"task", "output", "tokens", "cost", "skills", "started", "act:default"}) do testing.expectf(t, w9_path(tree, "crew_dialog", k) == 0, "no %s", k)
+	w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.inspector", "crew_dialog")
+	// a shell: its whole command, folder, exit code, start and output; Open output
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "panel:10:shells", "row:sh1", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, text(tree, "shell_dialog", "command"), "npm run dev\n  --port 3000")
+	for f in ([][2]string{{"cwd", "/repo/web"}, {"exit", "1"}, {"started", "14:01"}}) {
+		got := value(tree, "shell_dialog", f[0])
+		testing.expectf(t, got == f[1], "%s: %q", f[0], got)
+	}
+	testing.expect_value(t, text(tree, "shell_dialog", "output", "text"), "ready on :3000")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "shell_dialog", "act:default")
+	testing.expectf(t, w9_effect(eff, `"action":"default"`, `"row":"sh1"`, `"panel":"shells"`), "Open output: %v", eff)
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "panel:10:shells", "row:sh2", "inspect")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, text(tree, "shell_dialog", "command"), "make")
+	for k in ([]string{"cwd", "exit", "started", "output", "act:default"}) do testing.expectf(t, w9_path(tree, "shell_dialog", k) == 0, "no %s", k)
+	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 }

@@ -17,6 +17,10 @@ export const MAX_ACTIONS = 8_192;
 export const MAX_SAFE_INT = Number.MAX_SAFE_INTEGER; // 2^53 - 1: what a JS client reads exactly
 export const MAX_U16 = 0xffff;
 export const MAX_U32 = 0xffffffff;
+export const TINT_MAX = 99; // a tint's percent: 1..99 (uiir.TINT_MAX)
+export const REVEAL_HOVER = 1; // style.reveal: "hover" (uiir.REVEAL_HOVER)
+// the kinds a reveal is refused on (uiir.REVEAL_REFUSED): small row actions only
+export const REVEAL_REFUSED: ReadonlySet<string> = new Set(["stack", "split", "scroll", "virtual_list", "menu", "dialog", "tooltip", "slot", "surface", "native"]);
 
 export const PROFILE_NAMES = ["desktop", "compact"] as const;
 export type Profile = (typeof PROFILE_NAMES)[number];
@@ -84,6 +88,13 @@ export interface Style {
   weight: number; // u8
   tone: number; // u8
   motion: number; // u8
+  size: number; // u8: 0 unset, else caption, body, title, heading, display
+  // A tint ("accent/12"): the token at this percent of its alpha; 0 as the theme gives it, else 1..99.
+  bg_alpha: number; // u8
+  fg_alpha: number; // u8
+  border_alpha: number; // u8
+  // reveal = "hover": 0 always drawn, 1 drawn while its parent is hovered, focused within or selected
+  reveal: number; // u8
 }
 export interface Semantics {
   role: number; // u8
@@ -269,7 +280,7 @@ export function emptyFields(kind: NodeKind = "none"): NodeFields {
     provider: 0,
     component: 0,
     layout: { w: ZERO_SIZE, h: ZERO_SIZE, pad: [0, 0, 0, 0], gap: 0, dir: "row", align: 0, justify: 0, split: 0 },
-    style: { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0 },
+    style: { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0, size: 0, bg_alpha: 0, fg_alpha: 0, border_alpha: 0, reveal: 0 },
     sem: { role: 0, label: "", desc: "", live: 0 },
     focus: { on: false, order: 0, nav: 0 },
     text: "",

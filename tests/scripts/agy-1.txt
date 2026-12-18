@@ -165,7 +165,7 @@ clicknode new:agy/create
 eventually
 assert_state antigravity_accounts.1.label Work
 assert_state antigravity_accounts.1.source profile
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 key k cmd
@@ -176,9 +176,11 @@ eventually
 assert_palette 0 action:new_agy_tab_flags
 key enter
 eventually
-assert_node account/accounts Default|Work
 assert_node launch/actions/start New Antigravity tab
-clicknode accounts/account:2
+clicknode accounts/trigger
+eventually
+assert_node accounts/options Default|Work
+clicknode accounts/options/option:2
 clicknode launch/actions/start
 eventually
 assert_state open_sessions.2.tabs.# 2

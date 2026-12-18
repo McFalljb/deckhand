@@ -36,12 +36,17 @@ end
 local function tab(t, p, compact, shortcut, index)
 	local mark, ink = state_mark(t)
 	local d = marks(t)
+	local origin = (t.opened_by_mod or "") ~= "" and t.opened_by_mod or nil -- the mod's name (ui_view.odin)
 	local tip = t.exit_message or p.tips["tab:" .. t.id] or (p.ide and t.title ~= "" and t.title) or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
 	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = (t.preview and "Preview · " or "") .. (t.title ~= "" and t.title or kind_label(t)) .. (t.dirty and " •" or ""),
-		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
+		desc = (d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t)) .. (origin and " · Opened by mod " .. origin or ""),
 		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 192, clip = true, min_h = compact and 44 or 38,
-		fg = t.id == p.active and "accent" or "text_secondary", weight = t.id == p.active and "medium" or nil,
+		-- the active tab: its text and a 2 px underline in the text colour (no accent)
+		fg = t.id == p.active and "text" or "text_secondary", weight = t.id == p.active and "medium" or nil,
 		mark and ui.icon{key = "state", name = mark, fg = ink} or false,
+		-- a mod's card opened it (mod_open.odin): a small mark here, and in its description; the
+		-- browser's toolbar says "Opened by mod <name>" itself (browser_nav.odin, host-drawn)
+		origin and ui.icon{key = "origin", name = "file_package", fg = "question"} or false,
 		on_press = p.reveal and t.kind ~= "changes" and ui.intent("open", {tab = t.id}) or deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
 		on_drag = ui.intent("source", {kind = "tab", id = t.id, pane = t.pane, index = index, pinned = t.pinned or t.id == p.main_tab}),
@@ -52,6 +57,7 @@ end
 
 -- A tab's menu's commands (tab_do: the menu closes, then this goes).
 local DIRECTIONS = {left = "left", right = "right", up = "above", down = "below"}
+local RESTARTABLE = {pi = true, claude = true, codex = true, agy = true} -- restart_session's agent kinds
 local TAB_OPS = {
 	restart = function(a) return deck.act("restart_session", {session = a.session, tab_id = a.tab}) end,
 	split_right = function(a) return deck.act("split_pane", {direction = "right", pane = a.pane, tab_id = a.move and a.tab or nil}) end,
@@ -96,7 +102,7 @@ local function tab_menu(p, st)
 			on_press = ui.intent("tab_do", {op = "move", tab = t.id, pane = pane[dir]})} end
 	end
 	if t.preview then items[#items + 1] = ui.kit.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} end
-	local restart = t.kind == "pi" or t.kind == "claude"
+	local restart = RESTARTABLE[t.kind]
 	if restart or can_close_tab(t, p) or t.id == p.main_tab and not t.pinned and not p.session_home then
 		items[#items + 1] = ui.separator{key = "before_close"}
 	end
@@ -149,10 +155,18 @@ local function strip(p, st, ctx)
 		local pane = t.pane or 0
 		tabs[#tabs + 1] = tab(t, p, compact, shortcut, counts[pane] or 0)
 		counts[pane] = (counts[pane] or 0) + 1
+		-- The circular arrow from before the Lua UI: restart this agent tab's process fresh on the
+		-- same conversation (restart_session asks first while the agent is busy). The user's in a
+		-- browser too; the phone's strip has no room for it, like Close (its tab menu restarts).
+		if not compact and RESTARTABLE[t.kind] then
+			tabs[#tabs + 1] = k.icon_button{key = "restart:" .. t.id, icon = "refresh", dense = true, fg = "text_secondary", focus_order = -1,
+				label = "Restart session: " .. ((t.title or "") ~= "" and t.title or kind_label(t)),
+				on_press = deck.act("restart_session", {session = p.session, tab_id = t.id})}
+		end
 		if not compact and t.kind == "pi" then
 			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
 		elseif not compact and can_close_tab(t, p) then
-			tabs[#tabs + 1] = k.icon_button{key = "close:" .. t.id, icon = "close", dense = true, label = "Close tab: " .. ((t.title or "") ~= "" and t.title or kind_label(t)), on_press = deck.act("close_tab", {tab_id = t.id})}
+			tabs[#tabs + 1] = k.icon_button{key = "close:" .. t.id, icon = "close", dense = true, fg = "text_secondary", label = "Close tab: " .. ((t.title or "") ~= "" and t.title or kind_label(t)), on_press = deck.act("close_tab", {tab_id = t.id})}
 		end
 	end
 	local row = ui.tabs{key = "tabs", table.unpack(tabs)}

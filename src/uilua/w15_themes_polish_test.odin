@@ -7,7 +7,8 @@ import "core:testing"
 import lua "../lua_sandbox"
 
 // In the alternate Looks the status colours and muted ink label small text, not just
-// glyphs. Require 4.5:1 even in dark mode and for the subtitle of the selected session.
+// glyphs. Require 4.5:1 even in dark mode and for the subtitle of the selected session, and for
+// selected text on the translucent sel over every surface a selection sits on.
 @(test)
 w15_alternate_look_small_text_contrast :: proc(t: ^testing.T) {
 	vm, err := lua.ui_vm_create({})
@@ -39,9 +40,9 @@ w15_alternate_look_small_text_contrast :: proc(t: ^testing.T) {
 				testing.expect(t, contrast_ratio(get(tokens, "text_on_accent"), primary) >= 4.5)
 				for surface in ([]string{"bg", "rail", "pop", "bg_panel", "bg_field", "bg_overlay", "sel", "selected", "atlas_bg", "atlas_sel", "dock_bg", "dock_sel"}) {
 					base := over(over(get(tokens, "bg_app"), get(tokens, surface)), layer)
-					for ink in ([]string{"fg", "muted", "text_muted", "hi", "green", "warm", "purple", "running", "error", "question", "offline", "atlas_accent", "dock_accent", "focus", "line_strong"}) {
+					for ink in ([]string{"fg", "muted", "text_muted", "hi", "green", "warm", "purple", "running", "error", "question", "offline", "atlas_accent", "dock_accent", "focus"}) {
 						fg, bg := get(tokens, ink), base
-						outline := ink == "focus" || ink == "line_strong"
+						outline := ink == "focus" // line_strong is a quiet field edge (POLISH-V2.md): no 3:1 rule
 						if !outline && ink != "fg" && ink != "muted" && ink != "text_muted" {
 							tint := fg
 							tint[3] = 15 // status badge, six percent over the row's interaction state
@@ -49,6 +50,19 @@ w15_alternate_look_small_text_contrast :: proc(t: ^testing.T) {
 						}
 						ratio := contrast_ratio(fg, bg)
 						testing.expectf(t, ratio >= (outline ? 3 : 4.5), "%s %s: %s on %s + %s %.2f:1", look, mode, ink, surface, wash, ratio)
+					}
+				}
+			}
+			// sel is translucent (an accent tint): a selected row sits on whichever surface holds it,
+			// a menu's (bg_overlay) included, under hover and press. Its text stays 4.5:1 there.
+			for surface in ([]string{"bg_app", "bg_sidebar", "bg_panel", "bg_elevated", "bg_overlay"}) {
+				for wash in ([]string{"", "hover", "pressed"}) {
+					layer: Rgba
+					if wash != "" do layer = get(tokens, wash)
+					base := over(over(get(tokens, surface), get(tokens, "sel")), layer)
+					for ink in ([]string{"text", "text_secondary", "text_muted", "accent"}) {
+						ratio := contrast_ratio(get(tokens, ink), base)
+						testing.expectf(t, ratio >= 4.5, "%s %s: %s on sel over %s + %s %.2f:1", look, mode, ink, surface, wash, ratio)
 					}
 				}
 			}

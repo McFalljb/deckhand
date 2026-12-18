@@ -33,6 +33,8 @@ fixture session id=10 title=two tabs=101:pi.idle,102,103,104:browser,105:app pan
   ~ tabs:10[2].kind.browser_tab.can_back = false
   ~ tabs:10[2].kind.browser_tab.can_forward = false
   ~ tabs:10[2].kind.browser_tab.loading = false
+  ~ tabs:10[2].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:10[2].kind.browser_tab.opened_by_name = ""
   ~ tabs:10[2].kind.browser_tab.url = "file:///x.html"
   ~ tabs:10[2].title = "tab 104"
   ~ tabs:10[3].id = 105
@@ -44,6 +46,8 @@ fixture session id=10 title=two tabs=101:pi.idle,102,103,104:browser,105:app pan
   ~ tabs:10[3].kind.browser_tab.can_back gone
   ~ tabs:10[3].kind.browser_tab.can_forward gone
   ~ tabs:10[3].kind.browser_tab.loading gone
+  ~ tabs:10[3].kind.browser_tab.opened_by_mod gone
+  ~ tabs:10[3].kind.browser_tab.opened_by_name gone
   ~ tabs:10[3].kind.browser_tab.url gone
   ~ tabs:10[3].title = "tab 105"
   ~ tabs:10[4].id = 103
@@ -76,6 +80,8 @@ fixture session id=10 title=two tabs=101:pi.idle,102,103,104:browser,105:app pan
   ~ tabs:10[1].kind.browser_tab.can_back = false
   ~ tabs:10[1].kind.browser_tab.can_forward = false
   ~ tabs:10[1].kind.browser_tab.loading = false
+  ~ tabs:10[1].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:10[1].kind.browser_tab.opened_by_name = ""
   ~ tabs:10[1].kind.browser_tab.url = "file:///x.html"
   ~ tabs:10[1].pane = 2
   ~ tabs:10[1].title = "tab 104"
@@ -88,6 +94,8 @@ fixture session id=10 title=two tabs=101:pi.idle,102,103,104:browser,105:app pan
   ~ tabs:10[2].kind.browser_tab.can_back gone
   ~ tabs:10[2].kind.browser_tab.can_forward gone
   ~ tabs:10[2].kind.browser_tab.loading gone
+  ~ tabs:10[2].kind.browser_tab.opened_by_mod gone
+  ~ tabs:10[2].kind.browser_tab.opened_by_name gone
   ~ tabs:10[2].kind.browser_tab.url gone
   ~ tabs:10[2].title = "tab 105"
   ~ tabs:10[3].id = 103
@@ -677,6 +685,8 @@ fixture session id=50 title=two tabs=501:pi.idle,502,503,504:browser,505:app pan
   ~ tabs:50[2].kind.browser_tab.can_back = false
   ~ tabs:50[2].kind.browser_tab.can_forward = false
   ~ tabs:50[2].kind.browser_tab.loading = false
+  ~ tabs:50[2].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:50[2].kind.browser_tab.opened_by_name = ""
   ~ tabs:50[2].kind.browser_tab.url = "file:///x.html"
   ~ tabs:50[2].title = "tab 504"
   ~ tabs:50[3].id = 505
@@ -688,6 +698,8 @@ fixture session id=50 title=two tabs=501:pi.idle,502,503,504:browser,505:app pan
   ~ tabs:50[3].kind.browser_tab.can_back gone
   ~ tabs:50[3].kind.browser_tab.can_forward gone
   ~ tabs:50[3].kind.browser_tab.loading gone
+  ~ tabs:50[3].kind.browser_tab.opened_by_mod gone
+  ~ tabs:50[3].kind.browser_tab.opened_by_name gone
   ~ tabs:50[3].kind.browser_tab.url gone
   ~ tabs:50[3].title = "tab 505"
   ~ tabs:50[4].id = 502
@@ -763,6 +775,8 @@ fixture session id=60 title=two tabs=601:pi.idle,602,603:browser,604:browser,605
   ~ tabs:60[3].kind.browser_tab.can_back gone
   ~ tabs:60[3].kind.browser_tab.can_forward gone
   ~ tabs:60[3].kind.browser_tab.loading gone
+  ~ tabs:60[3].kind.browser_tab.opened_by_mod gone
+  ~ tabs:60[3].kind.browser_tab.opened_by_name gone
   ~ tabs:60[3].kind.browser_tab.url gone
   ~ tabs:60[3].title = "tab 605"
   ~ tabs:60[4] gone
@@ -791,6 +805,8 @@ fixture session id=60 title=two tabs=601:pi.idle,602,603:browser,604:browser,605
   ~ tabs:60[1].kind.browser_tab.can_back = false
   ~ tabs:60[1].kind.browser_tab.can_forward = false
   ~ tabs:60[1].kind.browser_tab.loading = false
+  ~ tabs:60[1].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:60[1].kind.browser_tab.opened_by_name = ""
   ~ tabs:60[1].kind.browser_tab.url = "file:///x.html"
   ~ tabs:60[1].pane = 334
   ~ tabs:60[1].title = "tab 603"
@@ -929,6 +945,8 @@ fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app pan
   ~ tabs:80[1].kind.browser_tab.can_back = false
   ~ tabs:80[1].kind.browser_tab.can_forward = false
   ~ tabs:80[1].kind.browser_tab.loading = false
+  ~ tabs:80[1].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:80[1].kind.browser_tab.opened_by_name = ""
   ~ tabs:80[1].kind.browser_tab.url = "file:///x.html"
   ~ tabs:80[1].title = "tab 804"
   ~ tabs:80[2].id = 802
@@ -939,6 +957,8 @@ fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app pan
   ~ tabs:80[3].kind.browser_tab.can_back gone
   ~ tabs:80[3].kind.browser_tab.can_forward gone
   ~ tabs:80[3].kind.browser_tab.loading gone
+  ~ tabs:80[3].kind.browser_tab.opened_by_mod gone
+  ~ tabs:80[3].kind.browser_tab.opened_by_name gone
   ~ tabs:80[3].kind.browser_tab.url gone
   ~ tabs:80[3].title = "tab 803"
 > {"type":"move_tab","tab_id":801,"pane":$pane(803)}
@@ -952,6 +972,8 @@ fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app pan
   ~ tabs:80[1].kind.browser_tab.can_back gone
   ~ tabs:80[1].kind.browser_tab.can_forward gone
   ~ tabs:80[1].kind.browser_tab.loading gone
+  ~ tabs:80[1].kind.browser_tab.opened_by_mod gone
+  ~ tabs:80[1].kind.browser_tab.opened_by_name gone
   ~ tabs:80[1].kind.browser_tab.url gone
   ~ tabs:80[1].title = "tab 802"
   ~ tabs:80[2].id = 804
@@ -959,6 +981,8 @@ fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app pan
   ~ tabs:80[2].kind.browser_tab.can_back = false
   ~ tabs:80[2].kind.browser_tab.can_forward = false
   ~ tabs:80[2].kind.browser_tab.loading = false
+  ~ tabs:80[2].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:80[2].kind.browser_tab.opened_by_name = ""
   ~ tabs:80[2].kind.browser_tab.url = "file:///x.html"
   ~ tabs:80[2].title = "tab 804"
 > {"type":"move_tab","tab_id":804,"pane":$pane(803)}
@@ -973,6 +997,8 @@ fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app pan
   ~ tabs:80[2].kind.browser_tab.can_back gone
   ~ tabs:80[2].kind.browser_tab.can_forward gone
   ~ tabs:80[2].kind.browser_tab.loading gone
+  ~ tabs:80[2].kind.browser_tab.opened_by_mod gone
+  ~ tabs:80[2].kind.browser_tab.opened_by_name gone
   ~ tabs:80[2].kind.browser_tab.url gone
   ~ tabs:80[2].pane = 342
   ~ tabs:80[2].title = "tab 803"
@@ -991,6 +1017,8 @@ fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app pan
   ~ tabs:80[4].kind.browser_tab.can_back = false
   ~ tabs:80[4].kind.browser_tab.can_forward = false
   ~ tabs:80[4].kind.browser_tab.loading = false
+  ~ tabs:80[4].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:80[4].kind.browser_tab.opened_by_name = ""
   ~ tabs:80[4].kind.browser_tab.url = "file:///x.html"
   ~ tabs:80[4].title = "tab 804"
 > {"type":"move_tab","tab_id":802,"pane":$pane(803)}
@@ -1029,6 +1057,8 @@ fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app pan
   ~ tabs:80[3].kind.browser_tab.can_back = false
   ~ tabs:80[3].kind.browser_tab.can_forward = false
   ~ tabs:80[3].kind.browser_tab.loading = false
+  ~ tabs:80[3].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:80[3].kind.browser_tab.opened_by_name = ""
   ~ tabs:80[3].kind.browser_tab.url = "file:///x.html"
   ~ tabs:80[3].title = "tab 804"
   ~ tabs:80[4].id = 802
@@ -1036,6 +1066,8 @@ fixture session id=80 title=two tabs=801:pi.idle,802,803,804:browser,805:app pan
   ~ tabs:80[4].kind.browser_tab.can_back gone
   ~ tabs:80[4].kind.browser_tab.can_forward gone
   ~ tabs:80[4].kind.browser_tab.loading gone
+  ~ tabs:80[4].kind.browser_tab.opened_by_mod gone
+  ~ tabs:80[4].kind.browser_tab.opened_by_name gone
   ~ tabs:80[4].kind.browser_tab.url gone
   ~ tabs:80[4].title = "tab 802"
 check panes
@@ -1109,6 +1141,8 @@ set current_session 90
   ~ tabs:90[2].kind.browser_tab.can_back = false
   ~ tabs:90[2].kind.browser_tab.can_forward = false
   ~ tabs:90[2].kind.browser_tab.loading = false
+  ~ tabs:90[2].kind.browser_tab.opened_by_mod = ""
+  ~ tabs:90[2].kind.browser_tab.opened_by_name = ""
   ~ tabs:90[2].kind.browser_tab.url = "file:///x.html"
   ~ tabs:90[2].title = "tab 904"
   ~ tabs:90[3].id = 905
@@ -1120,6 +1154,8 @@ set current_session 90
   ~ tabs:90[3].kind.browser_tab.can_back gone
   ~ tabs:90[3].kind.browser_tab.can_forward gone
   ~ tabs:90[3].kind.browser_tab.loading gone
+  ~ tabs:90[3].kind.browser_tab.opened_by_mod gone
+  ~ tabs:90[3].kind.browser_tab.opened_by_name gone
   ~ tabs:90[3].kind.browser_tab.url gone
   ~ tabs:90[3].pane = 347
   ~ tabs:90[3].title = "tab 905"

@@ -10,7 +10,7 @@ package uiir
 // A node: {"id" (ui.full only), "k" kind, "key", "p" parent id, "c" child ids (ui.full only),
 // "pv" provider index, "cp" component, "l" layout {"w","h": {"k","v","min","max"}, "pad",
 // "gap", "dir", "align", "justify", "split"}, "s" style {"bg","fg","border","radius" (token
-// numbers), "weight","tone","motion"}, "sem" {"role","label","desc","live"}, "f" focus {"on",
+// numbers), "weight","tone","motion","size","bg_alpha","fg_alpha","border_alpha" (tint percents),"reveal"}, "sem" {"role","label","desc","live"}, "f" focus {"on",
 // "order","nav"}, "t" text, "i" icon, "e" {event: action}, "sf" surface {"k","view","vk"},
 // "n" native, "fl" [flags], "src" {"file","line","component"}}.
 
@@ -372,6 +372,11 @@ write_node_body :: proc(w: ^strings.Builder, t: ^Tree, n: ^Node, s: Node_Strs, p
 		field_u(w, &f, "weight", u64(st.weight))
 		field_u(w, &f, "tone", u64(st.tone))
 		field_u(w, &f, "motion", u64(st.motion))
+		field_u(w, &f, "size", u64(st.size))
+		field_u(w, &f, "bg_alpha", u64(st.bg_alpha))
+		field_u(w, &f, "fg_alpha", u64(st.fg_alpha))
+		field_u(w, &f, "border_alpha", u64(st.border_alpha))
+		field_u(w, &f, "reveal", u64(st.reveal))
 		strings.write_byte(w, '}')
 	}
 	if n.sem.role != 0 || n.sem.live != 0 || s.label != "" || s.desc != "" {
@@ -726,6 +731,11 @@ read_node_body :: proc(d: ^Dec, o: json.Object) -> (n: Node, s: Node_Strs, paren
 		n.style.weight = u8(opt_uint(d, st, "weight", 255))
 		n.style.tone = u8(opt_uint(d, st, "tone", 255))
 		n.style.motion = u8(opt_uint(d, st, "motion", 255))
+		n.style.size = u8(opt_uint(d, st, "size", 255))
+		n.style.bg_alpha = u8(opt_uint(d, st, "bg_alpha", 255))
+		n.style.fg_alpha = u8(opt_uint(d, st, "fg_alpha", 255))
+		n.style.border_alpha = u8(opt_uint(d, st, "border_alpha", 255))
+		n.style.reveal = u8(opt_uint(d, st, "reveal", 255))
 	}
 	if v, ok := o["sem"]; ok {
 		sem := as_obj(d, v, "sem")

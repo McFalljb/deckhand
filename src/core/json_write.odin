@@ -680,7 +680,7 @@ missed_event_json :: proc(from, to: u64) -> string {
 	return fmt.tprintf(`{{"v":%d,"type":"event","event":"missed","from":%d,"to":%d}}`, PROTOCOL_VERSION, from, to)
 }
 
-// Panel rows: {text, tone?, head?, id?, copy_id?, title?, subtitle?, badge?, chips?, started_ms?, ended_ms?, clickable?, actions?, progress?, progress_tone?, cost_text?, indent?, collapsed?, group_id?, worktree_cwd?}.
+// Panel rows: {text, tone?, head?, id?, copy_id?, title?, subtitle?, badge?, chips?, started_ms?, ended_ms?, clickable?, actions?, progress?, progress_tone?, cost_text?, indent?, collapsed?, group_id?, worktree_cwd?, task?, output?, cwd?, exit_code?, skills?, tokens_in?, tokens_out?, tokens_cache?, context_tokens?, context_limit?, thinking?}.
 write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 	strings.write_byte(b, '[')
 	for r, i in rows {
@@ -731,6 +731,25 @@ write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 		if r.collapsed do kv_bool(&o, "collapsed", true)
 		if r.group_id != "" do kv_str(&o, "group_id", r.group_id)
 		if r.worktree_cwd != "" do kv_str(&o, "worktree_cwd", r.worktree_cwd)
+		if r.task != "" do kv_str(&o, "task", r.task)
+		if r.output != "" do kv_str(&o, "output", r.output)
+		if r.cwd != "" do kv_str(&o, "cwd", r.cwd)
+		if code, has := r.exit_code.?; has do kv_i64(&o, "exit_code", i64(code))
+		if len(r.skills) > 0 {
+			key(&o, "skills")
+			strings.write_byte(b, '[')
+			for k, ki in r.skills {
+				if ki > 0 do strings.write_byte(b, ',')
+				json_quote(b, k)
+			}
+			strings.write_byte(b, ']')
+		}
+		if r.tokens_in != 0 do kv_i64(&o, "tokens_in", r.tokens_in)
+		if r.tokens_out != 0 do kv_i64(&o, "tokens_out", r.tokens_out)
+		if r.tokens_cache != 0 do kv_i64(&o, "tokens_cache", r.tokens_cache)
+		if r.context_tokens != 0 do kv_i64(&o, "context_tokens", r.context_tokens)
+		if r.context_limit != 0 do kv_i64(&o, "context_limit", r.context_limit)
+		if r.thinking != "" do kv_str(&o, "thinking", r.thinking)
 		obj_end(&o)
 	}
 	strings.write_byte(b, ']')
@@ -1079,6 +1098,9 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 				if l.holder_degraded do kv_bool(&to, "holder_degraded", true)
 			}
 			if t.cwd != "" do kv_str(&to, "cwd", t.cwd)
+			if t.machine == 0 do #partial switch _ in t.kind {
+			case Pi_Tab, Claude_Tab: kv_u64(&to, "prompt_marks", u64(max(t.prompt_marks, 0))) // the prompt rail's marks (prompt_marks.odin)
+			}
 			if et, is_ed := t.kind.(Editor_Tab); is_ed {
 				kv_str(&to, "path", et.path)
 				if et.view != .File do kv_str(&to, "view", EDITOR_VIEW_NAMES[et.view])
@@ -1095,6 +1117,10 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 				kv_bool(&to, "can_back", bt.can_back)
 				kv_bool(&to, "can_forward", bt.can_forward)
 				if bt.blocked_popup != "" do kv_str(&to, "blocked_popup", browser_url_public(bt.blocked_popup)) // State keeps it as asked (Browser_Popup opens it)
+				if bt.opened_by_mod != "" { // a mod's card opened it (mod_open.odin)
+					kv_str(&to, "opened_by_mod", bt.opened_by_mod)
+					kv_str(&to, "opened_by_name", bt.opened_by_name)
+				}
 				// its page: open | waiting (no slot free) | unloaded (opens when shown) | closed (see the tab)
 				if page := window_browser_page(t.id); page != "" do kv_str(&to, "page", page)
 			}
@@ -1269,6 +1295,14 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_str(&l, "left_tab", enum_wire_name(s.layout.left_tab))
 		obj_end(&l)
 	}
+	// which global page's details are open (mod_open.odin): {page: "mods", id} or {page: ""}
+	key(&w, "page_detail")
+	{
+		pd := obj_begin(b)
+		kv_str(&pd, "page", s.page_detail.page)
+		kv_str(&pd, "id", s.page_detail.id)
+		obj_end(&pd)
+	}
 	key(&w, "files")
 	{
 		f := obj_begin(b)
@@ -1327,12 +1361,16 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_str(&st, "theme", enum_wire_name(s.settings.theme))
 		kv_bool(&st, "reduce_motion", s.settings.reduce_motion)
 		kv_bool(&st, "dim_panes", !s.settings.dim_panes_off)
+		kv_bool(&st, "prompt_rail", !s.settings.prompt_rail_off)
 		kv_u64(&st, "terminal_text_size", u64(s.settings.term_text_pt))
 		kv_str(&st, "appearance", enum_wire_name(s.settings.appearance))
 		kv_bool(&st, "light", s.settings.appearance == .System ? s.system_light : s.settings.appearance == .Light) // what shows now
 		kv_str(&st, "text_size", enum_wire_name(s.settings.text_size))
 		kv_bool(&st, "claude_skip_permissions", s.settings.claude_skip_permissions)
+		kv_bool(&st, "claude_inline", !s.settings.claude_inline_off)
 		kv_bool(&st, "codex_full_access", s.settings.codex_full_access)
+		kv_bool(&st, "codex_inline", !s.settings.codex_inline_off)
+		kv_bool(&st, "pi_inline", !s.settings.pi_inline_off)
 		kv_bool(&st, "claude_usage_statusline", !s.settings.claude_usage_statusline_off)
 		kv_bool(&st, "claude_usage_background", !s.settings.claude_usage_background_off)
 		// the pi integration's optional extensions, on or off for the pi tabs started from now on

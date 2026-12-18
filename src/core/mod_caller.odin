@@ -151,6 +151,10 @@ MOD_DENIED_COMMANDS := [?]string {
 	"skills_adopt_all",
 	"skills_trust_all",
 	"catalog_list",
+	// the Mods page (mod_open.odin): a mod neither opens a card's details nor clicks one (mod_open
+	// is the user's, above a mod's ceiling already)
+	"set_page_detail",
+	"mod_open",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.
@@ -188,7 +192,7 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	case "mod.command", "mod_register_action", "mod_report_error", "mod_ui_prompt",
 	     "mod_panel_set", "mod_panel_remove", "bar.set", "bar.remove",
 	     "mod_style_set", "mod_style_clear", "notify_post",
-	     "set_layout", "set_theme", "set_appearance", "set_reduce_motion", "set_dim_panes",
+	     "set_layout", "set_theme", "set_appearance", "set_reduce_motion", "set_dim_panes", "set_prompt_rail",
 	     "set_text_size", "set_terminal_text_size", "set_pinned", "set_hidden", "set_sort",
 	     "set_unread", "set_sidebar_folded", "set_row_expanded", "set_filter", "set_left_tab",
 	     "set_wrap", "files_expand", "files_collapse_all", "files_reveal", "files_set_root",

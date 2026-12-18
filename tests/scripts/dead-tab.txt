@@ -25,9 +25,12 @@ assert_tip Start pi again on the same session, then pick another model in pi's s
 hovernode tabs/tab:$pitab
 eventually
 assert_tip pi exited (code 1)
-hovernode group:*/row:*/session:$session
+# The row's ⋯ menu heads with why (it was the row's tooltip).
+rclicknode group:*/row:*/session:$session
 eventually
-assert_tip pi exited (code 1) — open it again to restart
+assert_node row_menu/why pi exited (code 1) — open it again to restart
+key escape
+eventually
 # Changing mode only navigates; the error and its terminal must survive.
 ui_command {"type":"open_workspace","path":"$homedir/code"}
 eventually

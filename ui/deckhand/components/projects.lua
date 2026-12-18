@@ -25,9 +25,9 @@ local function new_menu(p, compact, close)
 	row("current", "New session…", "plus", deck.act("set_focus", {widget = "picker:new_session"}))
 	row("chat", "New chat", "chat", chat)
 	row("dock", "New Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
-	row("add", "Add project…", "plus", deck.act("set_focus", {widget = "picker:add_project"}))
+	row("add", "Add project…", "folder", deck.act("set_focus", {widget = "picker:add_project"}))
 	row("folder", "Open in IDE…", "folder_open", deck.act("set_focus", {widget = "picker:open_folder"}))
-	return k.dialog{key = "new", label = "New", w = compact and "grow" or 530, on_toggle = close,
+	return k.dialog{key = "new", label = "New", w = compact and "grow" or 420, on_toggle = close,
 		ui.focus_group{key = "new_menu", nav = "vertical", ui.scroll{key = "results", gap = 4, max_h = 360, table.unpack(rows)}}}
 end
 
@@ -101,7 +101,7 @@ local function folders(p, st, compact, close, add)
 		#rows > 0 and ui.column{key = "folders", gap = 4, table.unpack(rows)} or false,
 		pages > 1 and k.toolbar{key = "pages", label = "Folder pages",
 			k.button{key = "prev", label = "Previous", disabled = page == 1, on_press = ui.intent("page", {index = page - 1})},
-			ui.text{key = "page", page .. " / " .. pages, tone = "secondary"},
+			ui.text{key = "page", page .. " / " .. pages, fg = "text_secondary"},
 			k.button{key = "next", label = "Next", disabled = page == pages, on_press = ui.intent("page", {index = page + 1})}} or false,
 		not add and p.web and k.feedback{key = "here", kind = "mac", label = "Browse folders", host = p.host, action = choose} or false}
 	return k.dialog{key = add and "add_project" or "open_folder", label = add and "Add project" or "Open in IDE",
@@ -142,13 +142,17 @@ local function view(p, st, compact)
 		end
 	end
 	if compact or not p.left then return ui.column{key = "overlay", dialog} end
+	-- The button's fg inks its glyph in the area's colour (POLISH-V2.md Colour); the label keeps the text colour.
+	local function link(key, icon, label, desc, ink, action)
+		return k.button{strip = p.strip, intent = "quiet", justify = "start", key = key, icon = icon, label = label, desc = p.strip and desc or nil, w = "grow",
+			fg = ink, hide_label = not p.strip or nil, on_press = action,
+			not p.strip and ui.text{key = "label", label, fg = "text", clip = true, elide = "end"} or false,
+			not p.strip and desc and ui.text{key = "count", desc, size = "caption", fg = "text_secondary", tabular = true} or false}
+	end
 	return (p.strip and ui.row or ui.column){key = "links", w = "100%",
-		k.button{strip = p.strip, intent = "quiet", justify = "start", key = "open:projects", icon = "folder", label = "Projects", desc = p.projects > 0 and tostring(p.projects) or nil, w = "grow",
-			on_press = ui.intent("open", {mode = "projects", serial = p.serial})},
-		k.button{strip = p.strip, intent = "quiet", justify = "start", key = "open:chats", icon = "chat", label = "Chats", desc = p.chats > 0 and tostring(p.chats) or nil, w = "grow",
-			on_press = ui.intent("open", {mode = "chats", serial = p.serial})},
-		k.button{strip = p.strip, intent = "quiet", justify = "start", key = "open:folder", icon = "folder_open", label = "Open in IDE", w = "grow",
-			on_press = deck.act("set_focus", {widget = "picker:open_folder"})}, dialog}
+		link("open:projects", "folder", "Projects", p.projects > 0 and tostring(p.projects) or nil, "accent", ui.intent("open", {mode = "projects", serial = p.serial})),
+		link("open:chats", "chat", "Chats", p.chats > 0 and tostring(p.chats) or nil, "purple", ui.intent("open", {mode = "chats", serial = p.serial})),
+		link("open:folder", "folder_open", "Open in IDE", nil, "green", deck.act("set_focus", {widget = "picker:open_folder"})), dialog}
 end
 
 return ui.component{

@@ -59,8 +59,12 @@ Font_Kind :: enum u8 {
 	UI_Heading,
 	Tabular,
 	Tabular_Small,
+	UI_Title, // a section title (ui_pt + 2)
+	UI_Display, // an empty-state hero (ui_pt + 11)
+	Mono_Small, // code text at caption size (the mono family at ui_small_pt)
 }
-// Clay fontId = kind | FONT_BOLD (theme.odin's WEIGHT_* are these).
+// Clay fontId = kind | FONT_BOLD (theme.odin's WEIGHT_* are these). The kind is the low two bits
+// plus bits 6–7 (FONT_KIND_HIGH) for kinds past UI_Heading: font_id_split puts them back together.
 FONT_UI :: u16(Font_Kind.UI)
 FONT_UI_SMALL :: u16(Font_Kind.UI_Small)
 FONT_UI_HEADING :: u16(Font_Kind.UI_Heading)
@@ -69,15 +73,21 @@ FONT_BOLD :: u16(4)
 FONT_ITALIC :: u16(8) // UI text in the set's italic face (preview tabs)
 FONT_SEMIBOLD :: u16(16) // section headers; bold where the family has no semibold
 FONT_TABULAR :: u16(32) // preserve the size and weight bits of UI text
+FONT_KIND_HIGH :: u16(64) // kind bit 2 (bits 6–7 hold kind bits 2–3)
+FONT_UI_TITLE :: u16(Font_Kind.UI_Title) & 3 | FONT_KIND_HIGH
+FONT_UI_DISPLAY :: u16(Font_Kind.UI_Display) & 3 | FONT_KIND_HIGH
+FONT_MONO_SMALL :: u16(Font_Kind.Mono_Small) & 3 | (u16(Font_Kind.Mono_Small) >> 2) << 6
+FONT_MEDIUM :: u16(256) // a true medium (500) face; semibold where the family has none
 
 font_id_split :: proc(id: u16) -> (kind: Font_Kind, bold: bool) {
-	kind = Font_Kind(id & 3)
-	if id & FONT_TABULAR != 0 do kind = kind == .UI_Small ? .Tabular_Small : .Tabular
+	kind = Font_Kind(id & 3 | (id >> 4) & 0xc)
+	if id & FONT_TABULAR != 0 && (kind == .UI || kind == .UI_Small) do kind = kind == .UI_Small ? .Tabular_Small : .Tabular
 	return kind, id & FONT_BOLD != 0
 }
 
 font_id_italic :: proc(id: u16) -> bool {return id & FONT_ITALIC != 0}
 font_id_semibold :: proc(id: u16) -> bool {return id & FONT_SEMIBOLD != 0}
+font_id_medium :: proc(id: u16) -> bool {return id & FONT_MEDIUM != 0}
 
 // What the theme sets. Sizes in points (scaled by the display's DPI).
 Font_Config :: struct {
@@ -99,7 +109,7 @@ font_config := Font_Config {
 }
 
 Font_Set :: struct {
-	faces:    [5]Face_Id, // regular, bold, italic, bold italic, semibold
+	faces:    [6]Face_Id, // regular, bold, italic, bold italic, semibold, medium
 	family:   string,
 	px:       f32,
 	metrics:  Face_Metrics,
@@ -211,6 +221,8 @@ open_set :: proc(families: []string, pt, dpi: f32) -> (s: Font_Set, ok: bool) {
 	}
 	semi, sok := tb_face_open(s.family, px, false, false, semibold = true)
 	s.faces[4] = sok ? semi : s.faces[1]
+	med, mok := tb_face_open(s.family, px, false, false, medium = true)
+	s.faces[5] = mok ? med : s.faces[4]
 	m := tb_face_metrics(s.faces[0])
 	s.metrics = m
 	s.line_h = math.ceil(m.ascent + m.descent + m.leading)
@@ -234,7 +246,13 @@ fonts_apply :: proc(cfg: Font_Config, dpi: f32) -> bool {
 	if !sok do small = ui
 	heading, hok := open_set(ui_fams, cfg.ui_pt + 5, dpi)
 	if !hok do heading = ui
-	font.sets = {.UI = ui, .UI_Small = small, .Mono = mono, .UI_Heading = heading, .Tabular = ui, .Tabular_Small = small}
+	title, tok := open_set(ui_fams, cfg.ui_pt + 2, dpi)
+	if !tok do title = ui
+	display, dok := open_set(ui_fams, cfg.ui_pt + 11, dpi)
+	if !dok do display = heading
+	mono_small, mok := open_set({mono.family}, cfg.ui_small_pt, dpi)
+	if !mok do mono_small = mono
+	font.sets = {.UI = ui, .UI_Small = small, .Mono = mono, .UI_Heading = heading, .Tabular = ui, .Tabular_Small = small, .UI_Title = title, .UI_Display = display, .Mono_Small = mono_small}
 
 	m := mono.metrics
 	font.cell_w = max(1, math.round(m.advance))
@@ -458,15 +476,15 @@ add_run :: proc(key: u64, face: Face_Id, text: string, ligatures: bool, max_glyp
 }
 
 // The shaped run for a UI string.
-text_run :: proc(s: string, kind: Font_Kind, bold := false, italic := false, semibold := false) -> u32 {
-	style := semibold ? 4 : (bold ? 1 : 0) | (italic ? 2 : 0)
+text_run :: proc(s: string, kind: Font_Kind, bold := false, italic := false, semibold := false, medium := false) -> u32 {
+	style := medium ? 5 : semibold ? 4 : (bold ? 1 : 0) | (italic ? 2 : 0)
 	key := hash.fnv64a(transmute([]u8)s, 0xcbf29ce484222325 ~ u64(int(kind) | 8 | style << 4) * 0x100000001b3)
 	if i, ok := font.runs_by_key[key]; ok do return i
 	if kind != .Tabular && kind != .Tabular_Small do return add_run(key, font.sets[kind].faces[style], s, true, 1 << 30)
 
 	// Keep the UI face and advances of non-digits. Centre each digit in
 	// a cell as wide as “0” in the cached run so measuring and painting agree.
-	cell := text_width("0", kind == .Tabular ? .UI : .UI_Small, bold, italic, semibold)
+	cell := text_width("0", kind == .Tabular ? .UI : .UI_Small, bold, italic, semibold, medium)
 	idx := add_run(key, font.sets[kind].faces[style], s, true, 1 << 30)
 	r := &font.runs[idx]
 	shift: f32
@@ -572,9 +590,9 @@ text_cell_run :: proc(cps: []rune, bold, italic: bool, span: int) -> u32 {
 
 text_line_height :: proc(kind: Font_Kind) -> f32 {return font.sets[kind].line_h}
 
-text_width :: proc(s: string, kind: Font_Kind, bold := false, italic := false, semibold := false) -> f32 {
+text_width :: proc(s: string, kind: Font_Kind, bold := false, italic := false, semibold := false, medium := false) -> f32 {
 	if s == "" do return 0
-	ri := text_run(s, kind, bold, italic, semibold) // before indexing: it may append to font.runs
+	ri := text_run(s, kind, bold, italic, semibold, medium) // before indexing: it may append to font.runs
 	return font.runs[ri].width
 }
 
@@ -589,12 +607,12 @@ text_prefix_width :: proc(s: string, runes: int, kind: Font_Kind) -> f32 {
 }
 
 // s cut to fit max_w with an ellipsis (temp allocator when cut).
-text_clip :: proc(s: string, max_w: f32, kind: Font_Kind, bold := false, italic := false, semibold := false) -> string {
+text_clip :: proc(s: string, max_w: f32, kind: Font_Kind, bold := false, italic := false, semibold := false, medium := false) -> string {
 	if max_w <= 0 do return ""
-	ri := text_run(s, kind, bold, italic, semibold)
+	ri := text_run(s, kind, bold, italic, semibold, medium)
 	r := font.runs[ri]
 	if r.width <= max_w do return s
-	limit := max_w - text_width("…", kind, bold, italic, semibold)
+	limit := max_w - text_width("…", kind, bold, italic, semibold, medium)
 	cut := len(s)
 	for g in font.run_glyphs[r.first:][:r.count] {
 		if g.x + g.advance > limit {
@@ -607,9 +625,9 @@ text_clip :: proc(s: string, max_w: f32, kind: Font_Kind, bold := false, italic 
 
 // How many bytes of s fit in max_w (len(s) when all of it does), at a
 // character boundary, from s's shaped run.
-text_fit :: proc(s: string, max_w: f32, kind: Font_Kind, bold := false, italic := false, semibold := false) -> int {
+text_fit :: proc(s: string, max_w: f32, kind: Font_Kind, bold := false, italic := false, semibold := false, medium := false) -> int {
 	if s == "" do return 0
-	ri := text_run(s, kind, bold, italic, semibold)
+	ri := text_run(s, kind, bold, italic, semibold, medium)
 	r := font.runs[ri]
 	if r.width <= max_w do return len(s)
 	for g in font.run_glyphs[r.first:][:r.count] {
@@ -719,9 +737,9 @@ draw_logo :: proc(logo: Logo, x, y: f32, n: int, a: u8) {
 
 // Draws a single-line string whose line box's top-left is (x, y). Returns
 // the x after it.
-draw_text :: proc(x, y: f32, s: string, col: core.Rgba, kind := Font_Kind.UI, bold := false, italic := false, semibold := false) -> f32 {
+draw_text :: proc(x, y: f32, s: string, col: core.Rgba, kind := Font_Kind.UI, bold := false, italic := false, semibold := false, medium := false) -> f32 {
 	if s == "" do return x
-	ri := text_run(s, kind, bold, italic, semibold)
+	ri := text_run(s, kind, bold, italic, semibold, medium)
 	draw_run(ri, x, y + font.sets[kind].baseline, col)
 	return x + font.runs[ri].width
 }

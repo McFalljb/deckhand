@@ -72,7 +72,7 @@ local function page(n, index, key, size, dock)
 	local controls = pages > 1 and ui.row{key = key .. "_pages", gap = 8,
 		k.button{key = key .. "_prev", label = "Previous", disabled = at == 1,
 			on_press = at > 1 and ui.intent("page", {key = key, dock = dock, index = at - 1}) or nil},
-		ui.text{key = "page", at .. " / " .. pages, tone = "secondary", w = "grow"},
+		ui.text{key = "page", at .. " / " .. pages, fg = "text_secondary", w = "grow"},
 		k.button{key = key .. "_next", label = "Next", disabled = at == pages,
 			on_press = at < pages and ui.intent("page", {key = key, dock = dock, index = at + 1}) or nil}} or false
 	return (at - 1) * size + 1, math.min(n, at * size), controls
@@ -123,7 +123,7 @@ local function inspector(p, st, d, compact)
 	if d then
 		local note = description(p, d)
 		items[#items + 1] = ui.text{key = "dock_title", d.name, role = "heading", weight = "semibold", wrap = true}
-		if note ~= "" then items[#items + 1] = ui.text{key = "note", note, tone = "secondary", wrap = true} end
+		if note ~= "" then items[#items + 1] = ui.text{key = "note", note, fg = "text_secondary", wrap = true} end
 		items[#items + 1] = k.button{key = "resume", label = template and "Use template" or "Open session",
 			icon = not template and "chat" or nil,
 			w = "grow", disabled = not action, on_press = action}
@@ -133,8 +133,8 @@ local function inspector(p, st, d, compact)
 			items[#items + 1] = k.card{key = "folder:" .. r.alias,
 				ui.row{key = "summary", gap = 8,
 					ui.text{key = "alias", r.alias .. "/", weight = "semibold", w = "grow", clip = true}, method_tag(r)},
-				(r.source or "") ~= "" and ui.text{key = "path", r.source, tone = "secondary", wrap = true} or false,
-				(r.branch or "") ~= "" and ui.text{key = "branch", r.branch, tone = "secondary", wrap = true} or false,
+				(r.source or "") ~= "" and ui.text{key = "path", r.source, fg = "text_secondary", wrap = true} or false,
+				(r.branch or "") ~= "" and ui.text{key = "branch", r.branch, fg = "text_secondary", wrap = true} or false,
 				r.live_write and ui.text{key = "warning", r.live_write_warning or (r.method == "worktree" and "Commits, branches and stashes made here are in the source repository." or "Edits affect the original."), fg = "text", wrap = true} or false,
 				expanded and r.mount and ui.text{key = "mount", r.mount, wrap = true} or false,
 				expanded and k.button{key = "remove", label = r.method == "symlink" and "Unlink" or "Remove", intent = "danger",
@@ -148,7 +148,7 @@ local function inspector(p, st, d, compact)
 				k.button{key = "resources", icon = "folder", label = "Resources", desc = tostring(#d.resources), w = "grow", selected = expanded, on_press = ui.intent("resources", {id = d.id})},
 				k.button{key = "tools", icon = "file_package", label = "Tools", w = "grow", desc = tools .. " enabled",
 					disabled = not open_tools, on_press = open_tools},
-				p.web and ui.text{key = "local_only", p.local_note, tone = "secondary", wrap = true} or false,
+				p.web and ui.text{key = "local_only", p.local_note, fg = "text_secondary", wrap = true} or false,
 				k.button{key = "more", label = "More options", icon = more and "chevron_down" or "chevron_right", tone = "secondary", on_press = ui.intent("more", {id = d.id})},
 				more and ui.column{key = "extras", gap = 4,
 					k.button{key = "duplicate", label = "Duplicate setup…", disabled = p.web,
@@ -169,7 +169,7 @@ local function inspector(p, st, d, compact)
 					ui.scroll{key = "details", max_h = 400, table.unpack(details)}}
 			end
 		end
-	else items[1] = ui.text{key = "empty", template and "Select a template." or "Select a dock.", tone = "secondary"} end
+	else items[1] = ui.text{key = "empty", template and "Select a template." or "Select a dock.", fg = "text_secondary"} end
 	return ui.column{key = "dock_inspector", bg = "bg_sidebar", role = "complementary", w = compact and "grow" or 318, h = compact and "fit" or "grow",
 		ui.row{key = "header", min_h = 48, pad = {0, 12},
 			ui.text{key = "title", template and "Template" or "Dry Dock", weight = "semibold", w = "grow"},
@@ -206,7 +206,6 @@ local function yard(p, st, compact)
 		local entry, d = list[i], list[i].dock
 		local active, action = d == picked, open_action(p, d)
 		local key = (template and "recipe:" or "dock:") .. d.id
-		local bg = active and "dock_sel" or "bg_panel"
 		local rows = {}
 		local first, last, nav = page(#entry.sessions, st.session_dock == d.id and st.session_page or 1, "session", 3, d.id)
 		for j = first, last do
@@ -215,57 +214,68 @@ local function yard(p, st, compact)
 			rows[#rows + 1] = k.button{key = (x.project_id and "recent:" or "open:") .. x.id, label = "Resume " .. title, intent = "quiet", hide_label = true, w = "grow",
 				on_press = open_action(p, d, nil, x),
 				ui.text{key = "title", title, w = "grow", clip = true},
-				ui.text{key = "status", agent(x) .. (x.project_id and " · Recent" or " · Open"), tone = "secondary"},
+				ui.text{key = "status", agent(x) .. (x.project_id and " · Recent" or " · Open"), fg = "text_secondary"},
 				ui.text{key = "resume", "Resume", fg = "dock_accent"}}
 		end
 		if not template and (d.project or 0) > 0 and d.project ~= p.selected then
 			rows[#rows + 1] = k.button{key = "load_recent", label = "Load recent sessions", tone = "secondary",
 				on_press = deck.act("select_project", {project_id = d.project})}
 		end
-		cards[#cards + 1] = ui.column{key = "card:" .. key, pad = {4, 8}, radius = "radius.md", bg = bg,
-			border = active and "dock_line" or "border",
-			ui.row{key = "head", gap = 8, min_h = 48,
+		-- One row of the list card: the selected dock is tinted in the Dry Docks teal; its
+		-- sessions sit under its name.
+		cards[#cards + 1] = ui.column{key = "card:" .. key, pad = {4, 8}, gap = 2, radius = "radius.md",
+			bg = active and "dock_sel" or nil, border = active and "dock_line" or nil,
+			ui.row{key = "head", gap = 8, min_h = 48, align = "center",
 				k.button{key = "pick:" .. d.id, label = d.name, hide_label = true, intent = "quiet", w = "grow", selected = active, selected_bg = "dock_sel",
 					on_press = ui.intent("pick", {id = d.id, show = not p.right}),
 					ui.icon{key = "icon", name = template and "deck" or "anchor", fg = template and "text" or "dock_accent"},
-					ui.column{key = "summary", w = "grow", gap = 4,
-						ui.text{key = "dock_title", d.name, weight = "semibold", clip = true},
-						ui.text{key = "folders_summary", entry.subtitle, tone = "secondary", clip = true}}},
+					ui.column{key = "summary", w = "grow", gap = 2,
+						ui.text{key = "dock_title", d.name, weight = "medium", clip = true},
+						ui.text{key = "folders_summary", entry.subtitle, fg = "text_secondary", clip = true}}},
 				k.button{key = key, label = template and "Use →" or "Open →", disabled = not action, on_press = action}},
-			#rows > 0 and ui.column{key = "sessions", ui.separator{key = "line"}, nav, table.unpack(rows)} or false}
+			#rows > 0 and ui.column{key = "sessions", gap = 0, pad = {0, 0, 4, 24}, nav, table.unpack(rows)} or false}
 		if compact and active and details then cards[#cards + 1] = details end
 	end
 	local function tab(key, text, count, on)
 		return ui.tab{key = key, label = text, min_h = 32, pad = {0, 8}, active = on, fg = on and "text" or "text_secondary",
 			on_press = ui.intent("recipes", {templates = key == "recipes"}), ui.badge{key = "count", tostring(count), fg = "text_secondary"}}
 	end
+	local intro = "One session, multiple folders. Choose folders from different places and decide how each connects."
 	return ui.row{key = "dry_docks", grow = 1, bg = "bg_app", align = "start",
 		ui.column{key = "yard", w = "grow", h = "grow",
-			ui.row{key = "stripe", h = 2, bg = "dock_accent"},
-			ui.row{key = "header", min_h = 48, gap = 8, pad = {0, 12, 0, p.clearance and 48 or 12}, bg = "dock_bg",
-				ui.icon{key = "anchor", name = "anchor", fg = "dock_accent"}, ui.text{key = "title", "Dry Docks", weight = "semibold"},
+			ui.row{key = "stripe", w = "grow", h = 2, bg = "dock_accent"},
+			ui.row{key = "header", min_h = 48, gap = 8, align = "center", pad = {0, 12, 0, p.clearance and 48 or 16}, bg = "dock_bg",
+				ui.icon{key = "anchor", name = "anchor", fg = "dock_accent"}, ui.text{key = "title", "Dry Docks", weight = "medium"},
 				ui.spacer{key = "space", w = "grow"},
-				k.button{key = "back_session", label = "←  " .. p.back, clip = true, max_w = compact and 144 or 320, border = "border", on_press = mode("sessions")},
+				k.button{key = "back_session", label = "←  " .. p.back, intent = "quiet", clip = true, max_w = compact and 144 or 320, on_press = mode("sessions")},
 				not details and k.icon_button{key = "sidebar", icon = "sidebar_right", label = "Toggle Dry Dock Inspector",
 					on_press = deck.act("set_layout", {right_open = true})} or false},
-			ui.row{key = "tabs", pad = {0, 12}, bg = "bg_panel", wrap = compact,
-				ui.tabs{key = "sections", tab("docks", "Docks", #p.docks, not template), tab("recipes", "Templates", #p.recipes, template)}},
 			ui.separator{key = "line"},
-			ui.scroll{key = "items", grow = 1, ui.column{key = "body", gap = 12, pad = compact and 12 or 16,
-				ui.row{key = "banner", gap = 8, pad = compact and 12 or 16, bg = "dock_bg", border = "dock_line", radius = "radius.lg",
-					ui.column{key = "copy", gap = 8, w = "grow",
-						k.section{key = "headline", label = "One session, multiple folders."},
-						ui.text{key = "summary", "Choose folders from different places and decide how each connects.", tone = "secondary", wrap = true},
+			-- A contained page: one centred column, as in Jobs and Settings, however wide the window.
+			ui.scroll{key = "items", grow = 1, ui.column{key = "frame", w = "grow", align = "center", pad = compact and 12 or {28, 32, 32, 32},
+				ui.column{key = "body", w = "grow", max_w = 760, gap = compact and 12 or 16,
+					ui.row{key = "banner", w = "grow", gap = 16, align = "center", pad = compact and 12 or {16, 20},
+						bg = "dock_bg", border = "dock_line", radius = "radius.lg",
+						ui.column{key = "copy", w = "grow", gap = 8,
+						ui.row{key = "head", w = "grow", gap = 8, align = "center", min_h = 32,
+							ui.text{key = "title", "Dry Docks", size = "heading", weight = "semibold", role = "heading", w = "grow", wrap = true},
 						ui.row{key = "actions", gap = 8, wrap = true,
-							k.button{key = "new", label = "Create Dry Dock", icon = "plus", intent = "primary", on_press = ui.intent("new")},
 							not (compact and p.web) and k.button{key = "example", label = "Try an example",
-								on_press = ui.intent("new", {name = "Storefront refresh", resources = p.example, example = true})} or false},
-						p.web and ui.text{key = "host", compact and p.local_note or "Opens a preview here · create and edit at your Mac · " .. p.host, tone = "secondary", wrap = true} or false},
-					not compact and ui.icon{key = "art", name = "anchor", fg = "dock_accent"} or false},
-				ui.field{key = "query", label = "Search Dry Docks", icon = "search", value = st.query, min_h = 32, bg = "bg_field", placeholder = "Find a dock, folder or agent", on_change = ui.intent("query")},
-				p.loading and k.feedback{key = "loading", label = "Loading recent sessions…", kind = "loading"} or false,
-				controls, #cards > 0 and ui.column{key = "cards", gap = 8, table.unpack(cards)} or k.feedback{key = "empty", label = st.query ~= "" and "No matching docks or templates" or (template and "No templates yet" or "No Dry Docks yet"), action = st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = ""})} or nil},
-				compact and not picked and details or false}}},
+								on_press = ui.intent("new", {name = "Storefront refresh", resources = p.example, example = true})} or false,
+							k.button{key = "new", label = "Create Dry Dock", icon = "plus", intent = "primary", on_press = ui.intent("new")}}},
+						ui.text{key = "desc", intro, fg = "text_secondary", wrap = true},
+						p.web and ui.text{key = "host", compact and p.local_note or "Opens a preview here · create and edit at your Mac · " .. p.host, fg = "text_secondary", wrap = true} or false},
+						not compact and ui.icon{key = "art", name = "anchor", w = 40, h = 40, fg = "dock_accent"} or false},
+					ui.column{key = "tabs", w = "grow", gap = 0,
+						ui.tabs{key = "sections", tab("docks", "Docks", #p.docks, not template), tab("recipes", "Templates", #p.recipes, template)},
+						ui.separator{key = "line"}},
+					ui.field{key = "query", label = "Search Dry Docks", icon = "search", value = st.query, min_h = 32, bg = "bg_field", placeholder = "Find a dock, folder or agent", on_change = ui.intent("query")},
+					p.loading and k.feedback{key = "loading", label = "Loading recent sessions…", kind = "loading"} or false,
+					#cards > 0 and k.group{key = "cards", table.unpack(cards)} or k.empty{key = "empty", icon = "anchor", pad = {24, 16},
+						label = st.query ~= "" and "No matching docks or templates" or (template and "No templates yet" or "No Dry Docks yet"),
+						action = st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = ""})} or nil},
+					controls,
+					compact and not picked and details or false}}}},
 		not compact and details or false}
 end
 
@@ -295,12 +305,10 @@ local function sources(p, st, compact)
 				selected = index ~= nil, disabled = disabled, on_press = not disabled and action or nil}}
 	end
 	local add = not p.web and not full and trim(st.source):sub(1, 1) == "/" and trim(st.alias) ~= "" and ui.intent("add_row") or nil
-	local function segment(key, title, on)
-		return k.button{key = key, label = title, intent = "quiet", w = "grow", selected = on,
-			on_press = ui.intent("folders", {on = key == "folders"})}
-	end
-	return ui.column{key = "sources", gap = 8, w = compact and "grow" or "40%", pad = 12, bg = "bg_sidebar",
-		k.toolbar{key = "modes", label = "Folder sources", segment("projects", "Projects", not folders), segment("folders", "Folders", folders)},
+	return ui.column{key = "sources", gap = 12, w = compact and "grow" or "40%", pad = 16,
+		k.segmented{key = "modes", label = "Folder sources", value = folders and "folders" or "projects",
+			options = {{"projects", "Projects", "projects"}, {"folders", "Folders", "folders"}},
+			action = function(v) return ui.intent("folders", {on = v == "folders"}) end},
 		folders and p.web and k.feedback{key = "host_path", kind = "mac", label = "Choose folder paths", host = p.host, detail = "Dry Docks use folders on the host."}
 		or folders and ui.column{key = "custom", gap = 8,
 			k.field{key = "folder_source", label = "Folder path", value = st.source, placeholder = "/path/to/folder", on_change = ui.intent("source"), on_submit = add},
@@ -309,7 +317,7 @@ local function sources(p, st, compact)
 			k.button{key = "add_row", label = "Add folder", icon = "plus", disabled = not add, on_press = add}}
 		or ui.column{key = "pick", gap = 8,
 			ui.field{key = "search", label = "Find a folder", icon = "search", value = st.search, min_h = 32, bg = "bg_field", border = "line_strong", placeholder = "Find a folder…", on_change = ui.intent("search")},
-			ui.text{key = "host", p.web and "Preview · " .. p.local_note or p.host .. " · Open projects first", tone = "secondary", wrap = true}, controls,
+			ui.text{key = "host", p.web and "Preview · " .. p.local_note or p.host .. " · Open projects first", size = "caption", fg = "text_secondary", wrap = true}, controls,
 			#projects > 0 and ui.column{key = "list", gap = 4, table.unpack(projects)} or k.feedback{key = "empty", label = st.search ~= "" and "No matching projects" or "No available projects",
 				action = st.search ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("search", {value = ""})} or nil}}}
 
@@ -324,20 +332,20 @@ local EXPLAIN = {
 
 local function mount(i, r, err, advance)
 	local picks = {}
-	for _, m in ipairs({"clone", "worktree", "copy", "symlink"}) do
-		picks[#picks + 1] = k.button{key = "method:" .. m, label = METHODS[m], selected = r.method == m, intent = "quiet",
-			on_press = ui.intent("method", {row = i, method = m})}
-	end
-	return k.card{key = "row:" .. i, role = "group",
+	for _, m in ipairs({"clone", "worktree", "copy", "symlink"}) do picks[#picks + 1] = {m, METHODS[m], "method:" .. m} end
+	local live = (r.method == "worktree" or r.method == "symlink") and (r.method == "symlink" and "Edits affect the original." or "Shares Git data.")
+	return ui.column{key = "row:" .. i, role = "group", label = "Folder " .. i, w = "grow", gap = 10, pad = {12, 16},
 		ui.row{key = "fields", gap = 8, align = "end",
 			k.field{key = "alias", label = "Folder alias", value = r.alias, on_change = ui.intent("alias", {row = i}), on_submit = advance},
-			k.button{key = "remove", label = "Remove folder", intent = "quiet", on_press = ui.intent("remove_row", {row = i})}},
+			k.icon_button{key = "remove", label = "Remove folder", icon = "close", on_press = ui.intent("remove_row", {row = i})}},
 		r.edit_source and k.field{key = "source", label = "Folder path", value = r.source, placeholder = "/path/to/" .. r.alias,
-			on_change = ui.intent("source", {row = i}), on_submit = advance} or ui.text{key = "source", r.source, tone = "secondary", wrap = true},
-		k.toolbar{key = "methods", label = "Folder connection", table.unpack(picks)},
-		ui.text{key = "explain", EXPLAIN[r.method], tone = "secondary", wrap = true},
+			on_change = ui.intent("source", {row = i}), on_submit = advance} or ui.text{key = "source", r.source, fg = "text_secondary", elide = "middle", clip = true, w = "grow"},
+		k.segmented{key = "methods", label = "Folder connection", value = r.method, wrap = true, options = picks,
+			action = function(m) return ui.intent("method", {row = i, method = m}) end},
+		ui.text{key = "explain", EXPLAIN[r.method], size = "caption", fg = "text_secondary", wrap = true},
 		git(r.method) and k.field{key = "branch", label = "Branch (optional)", value = r.branch, on_change = ui.intent("branch", {row = i}), on_submit = advance} or false,
-		(r.method == "worktree" or r.method == "symlink") and ui.text{key = "live", r.method == "symlink" and "Edits affect the original." or "Shares Git data.", weight = "medium", wrap = true} or false,
+		live and ui.row{key = "live", gap = 6, align = "center", role = "status",
+			ui.icon{key = "glyph", name = "alert", fg = "text_secondary"}, ui.text{key = "text", live, wrap = true, w = "grow"}} or false,
 		err and ui.text{key = "error", err, tone = "error", role = "alert", wrap = true} or false}
 end
 
@@ -347,24 +355,33 @@ local function setup(p, st, compact)
 	local rows = {}
 	for i, r in ipairs(st.rows) do rows[i] = mount(i, r, errors[i], advance) end
 	local split = compact and ui.column or ui.row
-	return ui.column{key = "setup", w = "grow",
-		ui.scroll{key = "body", max_h = 400, gap = 8,
-			split{key = "form", pad = {8, 16}, gap = 16,
-				k.field{key = "name", label = "Dock name", value = st.name, focus_order = 1, placeholder = "e.g. Checkout redesign", on_change = ui.intent("name"), on_submit = advance},
-				k.field{key = "note", label = "Template note (optional)", value = st.note, placeholder = "Saved only with a template", on_change = ui.intent("note"), on_submit = advance}},
+	local function input(key, label, value, placeholder, change, order)
+		return ui.field{key = key, label = label, w = compact and "grow" or 320, min_h = 32, bg = "bg_field", border = "line_strong", radius = "radius.md",
+			value = value, placeholder = placeholder, focus_order = order, on_change = change, on_submit = advance}
+	end
+	return ui.column{key = "setup", w = "grow", h = "grow",
+		ui.scroll{key = "body", grow = 1, max_h = 440, gap = 0,
+			ui.column{key = "form", w = "grow", pad = {12, 24, 16, 24},
+				k.group{key = "details",
+					k.setting{key = "dock_name", label = "Dock name", pad = {6, 16}, min_h = 48, control = input("name", "Dock name", st.name, "e.g. Checkout redesign", ui.intent("name"), 1)},
+					k.setting{key = "dock_note", label = "Template note", desc = "Optional. Saved only with a template.", pad = {6, 16},
+						control = input("note", "Template note", st.note, "Describe this setup", ui.intent("note"))}}},
 			ui.separator{key = "form_line"},
-			split{key = "split", align = "start", gap = 4,
+			split{key = "split", align = "start", gap = 0,
 				sources(p, st, compact),
-				ui.column{key = "inside", pad = 12, gap = 12, w = "grow",
-					k.section{key = "header", label = "Selected folders", count = #rows},
-					#rows > 0 and ui.column{key = "mounts", gap = 8, table.unpack(rows)} or
-						k.feedback{key = "empty", label = "Choose projects or folders", detail = "Give each folder a name and choose how it connects. Pick an agent in New session after opening the project."},
-					ui.separator{key = "line"},
-					links + worktrees > 0 and ui.text{key = "live_warning", links > 0 and (links .. " live link" .. (links == 1 and "" or "s") .. " · Changes reach the original.") or "Worktrees share live Git data.", wrap = true}
-						or ui.text{key = "isolated", "Not a sandbox. Folder selection does not restrict agent access.", tone = "secondary", wrap = true}}}},
+				not compact and ui.separator{key = "split_line"} or false,
+				ui.column{key = "inside", pad = 16, gap = 12, w = "grow",
+					k.group{key = "header", label = "Selected folders", count = #rows, table.unpack(rows)},
+					#rows == 0 and k.feedback{key = "empty", label = "Choose projects or folders", detail = "Give each folder a name and choose how it connects. Pick an agent in New session after opening the project."} or false,
+					links + worktrees > 0 and ui.row{key = "live_warning", gap = 6, align = "center", role = "status",
+						ui.icon{key = "glyph", name = "alert", fg = "text_secondary"},
+						ui.text{key = "text", links > 0 and (links .. " live link" .. (links == 1 and "" or "s") .. " · Changes reach the original.") or "Worktrees share live Git data.", wrap = true, w = "grow"}}
+						or ui.row{key = "isolated", gap = 6, align = "center",
+							ui.icon{key = "glyph", name = "info", fg = "text_secondary"},
+							ui.text{key = "text", "Not a sandbox. Folder selection does not restrict agent access.", size = "caption", fg = "text_secondary", wrap = true, w = "grow"}}}}},
 		ui.separator{key = "footer_line"},
-		k.toolbar{key = "actions", label = "Folder setup", pad = {12, 16}, justify = "end",
-			ui.text{key = "hint", hint, w = "grow", tone = "secondary", wrap = true, live = "polite"},
+		k.toolbar{key = "actions", label = "Folder setup", pad = {12, 24}, justify = "end", wrap = false,
+			ui.text{key = "hint", hint, w = "grow", fg = "text_secondary", wrap = true, live = "polite"},
 			k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = ui.intent("cancel", {direct = p.direct})},
 			k.button{key = "review", label = "Review setup", intent = "primary", disabled = hint ~= "", on_press = advance}}}
 end
@@ -373,25 +390,25 @@ local function review(p, st)
 	local hint, _, links, worktrees = check(st, p.web)
 	local rows = {}
 	for i, r in ipairs(st.rows) do
-		rows[i] = ui.row{key = "mount:" .. i, gap = 8, align = "center", pad = 8, wrap = true,
-			ui.text{key = "alias", (i == #st.rows and "└ " or "├ ") .. trim(r.alias) .. "/", weight = "semibold"},
-			ui.text{key = "source", trim(r.source) .. (trim(r.branch) ~= "" and " · " .. trim(r.branch) or ""), grow = 1, fg = "text_secondary", wrap = true},
+		rows[i] = ui.row{key = "mount:" .. i, w = "grow", gap = 12, align = "center", pad = {10, 16}, wrap = true,
+			ui.text{key = "alias", trim(r.alias) .. "/", weight = "medium"},
+			ui.text{key = "source", trim(r.source) .. (trim(r.branch) ~= "" and " · " .. trim(r.branch) or ""), grow = 1, fg = "text_secondary", elide = "middle", clip = true},
 			method_tag(r)}
 	end
 	local ok = hint == "" and not p.web and (links + worktrees == 0 or st.ack)
 	local warning = links == 0 and "I understand that worktrees share the original repository’s Git data."
 		or worktrees == 0 and "I understand that linked folders edit the original files."
 		or "I understand that links edit original files and worktrees share Git data."
-	return ui.column{key = "summary", gap = 12, pad = 16,
-		ui.scroll{key = "tree", max_h = 340, gap = 12,
-			ui.text{key = "agent", p.web and "Preview only · " .. p.local_note or p.host .. " · Choose your agent in New session after opening the project.", tone = "secondary", wrap = true},
-			k.section{key = "root", label = trim(st.name) .. "/", count = #rows},
-			ui.column{key = "paths", gap = 8, table.unpack(rows)},
-			links + worktrees > 0 and ui.toggle{key = "ack", label = warning, on = st.ack, on_toggle = ui.intent("ack")} or false,
-			k.button{key = "save_recipe", label = "Save as template", disabled = p.web, on_press = not p.web and ui.intent("save") or nil}},
+	return ui.column{key = "summary", w = "grow", h = "grow",
+		ui.scroll{key = "tree", grow = 1, max_h = 440, gap = 16, pad = {16, 24},
+			ui.text{key = "agent", p.web and "Preview only · " .. p.local_note or p.host .. " · Choose your agent in New session after opening the project.", fg = "text_secondary", wrap = true},
+			k.group{key = "root", label = trim(st.name) .. "/", count = #rows,
+				action = k.button{key = "save_recipe", label = "Save as template", intent = "quiet", dense = true, disabled = p.web, on_press = not p.web and ui.intent("save") or nil},
+				table.unpack(rows)},
+			links + worktrees > 0 and ui.toggle{key = "ack", label = warning, on = st.ack, on_toggle = ui.intent("ack")} or false},
 		ui.separator{key = "line"},
-		k.toolbar{key = "actions", label = "Review setup", justify = "end",
-			k.button{key = "back", label = "Back", on_press = ui.intent("back")},
+		k.toolbar{key = "actions", label = "Review setup", justify = "end", wrap = false, pad = {12, 24},
+			k.button{key = "back", label = "Back", intent = "quiet", icon = "chevron_left", on_press = ui.intent("back")},
 			ui.spacer{key = "space", grow = 1},
 			k.button{key = "close", label = "Cancel", intent = "quiet", on_press = ui.intent("cancel", {direct = p.direct})},
 			k.button{key = "create", label = "Create & open project", intent = "primary", disabled = not ok,
@@ -406,10 +423,10 @@ local function wizard(p, st, compact)
 			k.button{key = "close", label = "Done", on_press = ui.intent("cancel", {direct = p.direct})}}
 	end
 	return ui.column{key = "dry_dock_wizard", role = "group", label = "Create Dry Dock", w = "grow", bg = "bg_overlay",
-		k.dialog_header{key = "head", pad = {4, 16}, label = st.review and "Review Dry Dock" or "Create Dry Dock",
+		k.dialog_header{key = "head", pad = {8, 16, 0, 24}, label = st.review and "Review Dry Dock" or "Create Dry Dock",
 			close = ui.intent("cancel", {direct = p.direct}),
-			trailing = ui.text{key = "step", st.review and "2 of 2" or "1 of 2", tone = "secondary"}},
-		ui.text{key = "purpose", "Start one session with folders from several places.", pad = {0, 16, 12, 16}, tone = "secondary", wrap = true},
+			trailing = ui.text{key = "step", st.review and "Step 2 of 2" or "Step 1 of 2", fg = "text_secondary"}},
+		ui.text{key = "purpose", "Start one session with folders from several places.", pad = {0, 24, 12, 24}, fg = "text_secondary", wrap = true},
 		ui.separator{key = "head_line"}, st.review and review(p, st) or setup(p, st, compact)}
 end
 

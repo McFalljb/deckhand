@@ -193,6 +193,15 @@ $SHELL -l -c '<CODEX_ACCOUNT_SH><CODEX_TAB_CMD>' codex resume <id> <user flags> 
   starts never get it. A restart or resume of a Codex tab forwarded by a machine allowed to connect
   counts as the user's (its saved flags and this default apply), as for Claude tabs: such a machine
   acts as the user here.
+- **Inline mode (keeps scrollback)** (`set_codex_inline`, on by default; Settings › Harnesses ›
+  Codex and the palette; `User_Here`): every Codex start gets `--no-alt-screen` after the tab's
+  flags (`codex_inline_args`, `core/codex.odin`), whoever starts it, so Codex draws in the
+  terminal's scrollback and the prompt rail, find and scrollback reach it (Codex's own default,
+  `tui.alternate_screen = "auto"`, is full screen). Left out when the user chose: the flags pass
+  `--no-alt-screen` or a `-c tui.alternate_screen=…`, or the account's `config.toml` (or the
+  `--profile`'s `<name>.config.toml`) names `alternate_screen` outside a comment (a line check, not
+  a TOML parse: it errs toward the user's file); and past 16 flags. On another machine, that
+  core's setting applies.
 
 ## 2. The hooks and their trust
 
@@ -443,7 +452,7 @@ Claude's accounts code with harness `.Codex` (`src/core/claude_accounts.odin`; d
   name. Another machine's project or session: one row (its own accounts there).
 - **Found sessions** (§2b): each account's `sessions/` is scanned (the caps per home); a row
   resumes under the home it was found in.
-- **Settings** (Harnesses › Codex): open an account's menu for **Rename**, **Use for new tabs**
+- **Settings** (Harnesses › Codex): open an account's menu for **Rename**, **Set as default**
   or **Remove…** (when available).
   `rename_claude_account`, `remove_claude_account`, `set_claude_account_default` take
   `"harness":"codex"`; all `user` only, as Claude's. Saved as `codex_accounts`,

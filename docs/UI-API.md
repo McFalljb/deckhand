@@ -127,12 +127,15 @@ nonempty `label` and stable `key`. Supply real actions; there are no implicit co
 Examples below use `local k = ui.kit` and intents supplied by the calling component.
 
 - `ui.kit.button`: `intent` is `primary`, `secondary` (default), `quiet` or `danger`.
-  `selected_bg` overrides the selected fill for non-primary controls.
+  `selected_bg` overrides the selected fill for non-primary controls. A secondary button with a
+  plain `fg` token and no `border` gets that colour at 30% as its edge (`fg = "accent"` →
+  `border = "accent/30"`).
   `dense` selects a 28-point desktop minimum instead of 30. `loading` disables the action;
   supply the in-progress label. `k.button{key="save", label="Save", intent="primary", on_press=ui.intent("save")}`.
 - `ui.kit.icon_button`: same, quiet by default, requires `icon`; keeps the name as a tooltip and
   accessible label. `k.icon_button{key="more", label="More actions for Nightly", icon="more", on_press=ui.intent("menu")}`.
 - `ui.kit.list_row`: a selectable button with optional `icon`, `secondary`, trailing `meta` and a
+  title in regular weight (`strong = true` for medium: a selected or unread row), a
   `status` node. Use `leading` for a monogram and `trailing` for a badge or actions. For a row
   with its own controls, supply a growing `content` node instead of `label`; the result is a
   non-wrapping `ui.row`, not a button. Optional `title_elide` and `secondary_elide` take `"end"` or `"middle"` independently,
@@ -181,6 +184,33 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   keeps the title and footer visible, including on compact sheets. A sole `ui.scroll` child is
   reused; use a fit or grow height so it can shrink. A raw `ui.dialog` can likewise put a
   direct `ui.scroll` body before its action row. Dismissal is the normal `ui.dialog` contract.
+
+Page, form and data patterns (all stateless; the caller owns any open state):
+
+- `ui.kit.page`: `k.page{label="Jobs", desc="…", scope=k.scope{…}, actions=new_job}`. One heading
+  per surface, an optional one-line description and scope sentence, trailing actions.
+- `ui.kit.scope`: `k.scope{label="Scope", parts={"Applying settings for", project_select, "on", machine_select}}`. One line;
+  `wrap = true` lets the parts wrap.
+  Strings are quiet words; nodes sit inline.
+- `ui.kit.group`: `k.group{key="defaults", label="Defaults for new tabs", action=reset, row1, row2}`.
+  The title (and optional `count`, `desc`, `action`, `footer`) outside; the rows in one card with
+  hairlines between them.
+- `ui.kit.setting`: `k.setting{key="setting:x", label="Reduce motion", desc="…", control=toggle}`.
+  Label and one-line description left, control right; wraps under the text when narrow. Optional
+  `extra` (under the description), `leading`, `highlight`, `disabled`, `strong`, `min_h`,
+  `copy_min_w` (the text column's minimum, 200 by default).
+- `ui.kit.segmented`: `k.segmented{key="mode", label="Color mode", value=mode, options={{"system","System"},{"dark","Dark"}}, action=function(v) return deck.act("set_appearance", {mode=v}) end}`.
+  Two to five exclusive choices. An option's optional third entry is its button key, `icon` its
+  glyph. The track fits its segments (`w` to override). The selected segment has no action.
+- `ui.kit.select`: `k.select{key="model", label="Model", value=v, options={{"a","A"},…}, open=st.open=="model", toggle=ui.intent("open",{id="model"}), action=function(v) return ui.intent("pick",{v=v}) end}`.
+  A field-like trigger and, while `open`, the options as a menu (floating in bundled components;
+  in place in user and mod components).
+- `ui.kit.table`: `k.table{key="jobs", label="Jobs", columns={{key="name",label="Name"},{key="next",label="Next run",w=120,align="end",tabular=true}}, rows={{key="job:1", cells={name=…, next="09:00"}}}}`.
+  A quiet header and aligned rows with hairlines; a cell is a string or a node. `header=false`
+  hides the header; `dense` shortens rows.
+- `ui.kit.empty`: `k.empty{label="No scheduled jobs yet", desc="…", icon="clock", action=new_job, extra=examples}`.
+- `ui.kit.master_detail`: `k.master_detail{key="harnesses", label="Harnesses", list=rows, detail=details}`.
+  A list beside the selected item's details, in one card.
 
 ### Props
 
@@ -237,7 +267,7 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `render`, `reveal`, `role`, `selected`, `shortcut`, `size`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - `ui.text{key="path", path, w="grow", elide="middle"}` shortens a single line to its measured
   width, retaining both ends. `elide="end"` retains the beginning. Either takes precedence over
@@ -245,11 +275,40 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   `elide` keeps normal clipping/wrapping. Wire flags: `elide_middle`, `elide_end` (exclusive).
 - Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
+- Tints: a colour prop (`bg`, `fg`, `border`, and kit props that pass one on, such as `selected_bg`)
+  also takes `"<token>/<NN>"`, that token at NN percent of its alpha (NN is 1 to 99, no leading
+  zero), drawn over whatever is beneath. `ui.row{key = "note", bg = "warm/12", border = "warm/40", ...}`
+  is a warm wash with a stronger warm edge in every look. An unknown token or another suffix
+  (`accent/0`, `accent/100`, `accent/x`, `accent/12/3`) is refused like an unknown token, naming
+  the value. `radius` takes a token name only. Wire: `s.bg_alpha`, `s.fg_alpha`, `s.border_alpha`.
 - `tone`: `default`, `muted`, `secondary`, `accent`, `running`, `waiting`, `done`, `error`, `on_accent`.
 - `code` on text selects the monospaced font; on a multiline field it adds a source gutter. `tabular` on text gives digits equal advances without changing the rest of the typeface.
-- `weight`: `regular`, `medium`, `semibold`, `bold`.
+- `weight`: `regular`, `medium`, `semibold`, `bold` (medium is a true 500 weight where the face has one).
+- `size` (text): `caption` (12), `body` (13), `title` (15, a section title), `heading` (18, once per surface),
+  `display` (24, an empty-state hero). The points are Study 06's at the Default text size; every look
+  keeps the steps from its body size (title +2, heading +5, display +11) and scales with the text
+  size setting. Size is independent of `tone`: unset, text is `body`, except muted and secondary text,
+  which stays `caption`; `code` text keeps its size too. In the window `tabular` applies to `caption` and `body`
+  only, and `code` text other than `caption` is drawn at the terminals' text size.
 - `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`. `justify="center"` centres `ui.text` lines horizontally.
 - `motion`: `hover`, `switch`, `slide`.
+- `reveal = "hover"`: a row action shown only when wanted. The node is laid out as always (its
+  space stays, so nothing shifts) but is not drawn and takes no pointer until its **scope**, its
+  parent node, is revealed: the pointer is over the parent (and nothing else is on top there), the
+  parent or a node in it has the focus, the parent or one of its children is selected (a toggle's
+  `on` does not count), or the parent holds the trigger of the open menu (its own ⋯ menu, a context
+  menu of a sibling). Keyboard users reach it by Tab as before, and focused it is shown; screen
+  readers always find it; on a touch screen (no hover) it is always shown. Put it on the action
+  itself, a direct child of the row: `ui.row{key = "row:" .. id, ui.button{...},
+  ui.kit.icon_button{key = "actions", icon = "more", label = "Actions", on_press = menu, reveal = "hover"}}`.
+  Use it for actions only, never for state (a status mark, a pin). `false` or nil is always shown;
+  another value is refused naming it. It is for small row actions: it is refused on `ui.dialog`,
+  `ui.menu`, `ui.tooltip`, `ui.scroll`, `ui.virtual_list`, `ui.stack`, `ui.split`, `ui.surface`,
+  `ui.native`, `ui.slot` and a node with `clip = true`, and any of those inside a reveal node is
+  refused too, except a tooltip (the action's own, as `ui.kit.icon_button` adds). Open its menu as a
+  separate node (a `ui.kit.menu` elsewhere in the component), never inside it. Wire: `s.reveal`
+  (1; `uiir_check` and the browser refuse it on those kinds); a client without it draws the node
+  always.
 - `nav` (`ui.focus_group`): `vertical`, `horizontal`, `grid`.
 - `live`: `polite`, `assertive`.
 - `role`: `button`, `link`, `heading`, `list`, `listitem`, `tab`, `tablist`, `tree`, `treeitem`, `dialog`, `status`, `region`, `navigation`, `main`, `complementary`, `toolbar`, `menu`, `menuitem`, `textbox`, `checkbox`, `img`, `separator`, `alert`, `log`, `group`.
@@ -269,6 +328,13 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   (`ui.dialog`), `src` (`ui.markdown`), `view` and `mirror` (`ui.surface`), `kind` and `ref`
   (`ui.surface`, `ui.native`), `items`, `render` and `key` (`ui.virtual_list`), `fallback`
   (`ui.slot`).
+
+A `ui.scroll` or `ui.virtual_list` (and a menu or dialog that scrolls) shows a thin scrollbar on
+each axis its content overflows, and none while the content fits: on the right for vertical
+scrolling, at the bottom for an `axis = "x"` scroll. On the Mac it overlays the content's edge and
+works with the pointer (drag the thumb; click the track to page where no control of the area is
+under it, else the control takes the click); in a desktop browser it stays
+visible, and on a phone the platform's own scroll indicator shows while scrolling.
 
 ### Events and actions
 
@@ -623,7 +689,10 @@ registered component with its active provider, its slots and extensions and a st
 (**Bundled**, **Modified**, **Added**, **Conflict**, **Error**); a filter by component id or
 provider; the Conflict Chooser; Problems (failed files and warnings); **Open source** (the core's
 `open_file` in the editor), **Edit a copy**, **Restore default**, **Reload UI** and, in safe mode,
-**Leave safe mode**.
+**Leave safe mode**. **Kit gallery** swaps the list for `deckhand.kit_gallery` (place it yourself
+with `ui.use("deckhand.kit_gallery")`): every `ui.kit` helper in its states and the five `size`
+steps, drawn with the theme in use. Its controls keep demo state only and dispatch no command;
+**‹ Components** goes back.
 
 ## Themes
 
@@ -633,9 +702,16 @@ appearance in use, else the default look is used with a diagnostic. Wave 4 adds 
 `text_disabled`, `line_strong`, `focus`, `pressed`, `question`, `offline`, `radius.xl` and
 `motion.fast`, `motion.base`, `motion.sheet` (decimal milliseconds, 0–1000; defaults 120/160/200).
 The six surfaces require a contrast of at least 4.5:1 for readable text, accents and
-status colors, and 3:1 for `focus` and `line_strong`. Missing or invalid required tokens
+status colors, and 3:1 for `focus`. `line_strong` (a field's edge) has no contrast floor: a field is
+identified by its fill, keyboard focus by the `focus` ring. Missing or invalid required tokens
 fall back to the default theme with a diagnostic.
 Radius values are now 4/6/10/14 for sm/md/lg/xl. `shadow` and `scrim` control floating elevation.
+`sel` is the selection fill (the bundled looks give the accent at 8–13% alpha; selected text keeps
+4.5:1 on it over every surface, hovered or pressed). Selection: a selected, enabled node without a
+`border` of its own draws a 2 px leading edge when it is a `ui.tab` in a vertical tab list, a
+`ui.tree_item`, or a `ui.button` with `w = "grow"`, child nodes and no `justify = "center"`. The edge
+is `<area>_accent` when the node's `bg` is `<area>_sel` (`dock_sel`, `atlas_sel`), else `accent`.
+Token names may not contain `/` (`"name/NN"` is a tint): a theme that has one is refused.
 `motion` selects the transition speed; pressed and focus feedback are immediate. Native UI
 text size and web base font size scale intrinsic control minimums and insets; use `min_h`
 instead of fixing text rows. Compact and coarse pointers have a minimum 44-point target.

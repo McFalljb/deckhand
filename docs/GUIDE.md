@@ -59,28 +59,30 @@ Drag a column divider to resize it; double-click to reset its width.
 
 - **Sessions** lists **open sessions**, not all your projects. Select a card to switch.
   Use **Find sessions** to narrow the list, then ↓ and Space to [peek](#peek) or Enter to open.
-  A disconnected link marks an offline session.
+  The filter control beside it names what is shown (**All**, **Needs you**, **Working**,
+  **Waiting**, **Pinned**); click it to choose. A disconnected link marks an offline session.
 - **Projects** opens a two-pane finder for folders and their session history. Check the path
   under the name if two folders look alike. **Chats** finds conversations outside projects.
   Opening either library leaves your current session running. **Folders** lists recent folders
   you opened without adding them as projects.
 - **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
   **Memory** and **Ship's Log**. Press ⌘J again to return.
-- **Fleet** summarizes activity across machines. Press **⌥⌘A** to visit the next session
-  needing you. The **bell** opens [Notifications](#notifications), a history of events.
-- Click the magnifying glass beside the Fleet summary for **Quick switch** (⌘K).
+- While sessions need you, a line under New… says how many (**2 need you**): click it for
+  **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
+  opens [Notifications](#notifications), a history of events.
+- Click the magnifying glass beside **Atlas** for **Quick switch** (⌘K).
   The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**, **Open in IDE**,
-**All jobs**, [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
-for their names.
+**All jobs**, [Mods](#the-mods-page), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
+for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
 
 ### Switch project modes
 
-The desktop header shows the machine and, for splits, the pane count or **Zoomed** under the title.
-Use the row in or below the project title bar. A solid accent marks the mode and an underline
-marks the active tab. The **View** menu calls these **Sessions**, **Files**, **Jobs**,
+After the title, the desktop header shows the machine when it is not this Mac and, for splits,
+the pane count or **Zoomed**. Use the modes in or below the project title bar: the current mode is
+raised, and an underline marks the active tab. The **View** menu calls these **Sessions**, **Files**, **Jobs**,
 **Project tools** and **Project settings**.
 
 | Mode | What to do here |
@@ -106,10 +108,10 @@ Where there isn't a project override, **Edit** opens the shared setting or confi
 
 ### Monitor Crew
 
-Open the **Inspector** on the right with **⌥⌘B**, **Show Inspector** or the **Context** button
-beside the session tabs. Close it with **Hide Inspector** or ⌥⌘B. In a narrow window it opens
+Open the **Inspector** on the right with **⌥⌘B** or **Show Inspector** at the right of the
+project title bar. Close it with **Hide Inspector** or ⌥⌘B. In a narrow window it opens
 as a sheet; press Esc to close it.
-**Inspect** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
+**Inspect UI** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
 
 The heading follows the selected tab. **Process: Running** means the process is alive, not
 necessarily busy. Even on a shell tab, **Action items**, **Todos**, **Crew**, **Background shells**
@@ -118,13 +120,26 @@ to the next session that needs you. Only the phone has a **Context** section for
 model and project tools. On a phone, **Usage** and **Notifications** also appear in the Inspector
 when there is information to show.
 
-- **Crew** shows subagents. Look for **Working** (blue), **Done** (green) or a waiting status
-  (amber). Working and waiting counts are separate. Choose **View all** if there are more
-  than three cards.
-- Choose **… → View details** for the full task. The same menu offers controls supported by
-  that run, such as **Open**, **Open Diff**, **Interrupt** or **Stop run**. For Claude Code and
-  Antigravity, **Open transcript** opens an available transcript in a tab. An excerpt's
-  **Transcript** line shows the filename; messages may still contain paths.
+- **Crew** shows subagents. Each card has the agent's name and time, its status (**Working**
+  in blue, **Done** in green, a waiting status in amber), the model, thinking level and context
+  use the harness reports, its cost when known, and the task. A thin bar under the card shows
+  how full the context is: amber from 80%, red from 95%. Working and waiting counts are separate. Choose **View
+  all** if there are more than three cards.
+- Choose a card for its details: the whole task, however long (the details scroll), model,
+  thinking, context, tokens in, out and cached, cost, skills, start time, current tool, a
+  workflow's steps (choose one for its own details), Claude Code's todo list for that subagent
+  and the agent's latest output. Each shows when the harness reports it; Claude Code's tokens,
+  context and thinking come from the subagent's transcript. **Open output** opens its output or
+  transcript in a tab. **…** on the card and the buttons in its details offer the same controls
+  supported by that run, such as **Open**, **Open Diff**, **Interrupt** or **Stop run**. For Claude Code
+  and Antigravity, **Open transcript** opens an available transcript in a tab. An excerpt's
+  **Transcript** line shows the filename; messages may still contain paths. Esc, × or **Close**
+  puts the details away.
+- **Background shells** lists each shell's command and how long it has run (or that it ended
+  with processes left in its group). Choose one for its details: the whole command, its status,
+  what it watches, its folder, exit code and start time, its latest output (the last 15 lines,
+  secrets hidden) and its controls, if the agent offers any. **Open output** opens its whole log
+  in a tab.
 - **Give instructions in the parent session.** Crew has no controls to steer, reply to or
   resume a worker. Check the target in the confirmation bar before stopping a run.
 
@@ -152,6 +167,14 @@ anything / click away / switch tabs to yield focus straight back to your active 
 browser or app tab. Confirmations raised by agents, scripts, mods or remote clients never
 auto-focus the bar or intercept keys from your active tab: click **Confirm** / **Cancel**, click
 the bar to focus it, or run **Confirm pending prompt** / **Cancel pending prompt** from ⌘K.
+
+### Scroll lists and panels
+
+A list, panel, menu or dialog longer than its space shows a thin scrollbar at its right edge (a
+row of tabs or chips wider than its space: at its bottom), and none when everything fits. Scroll
+with the wheel or trackpad, drag the bar's thumb, or click the bar above or below the thumb to
+move a page (where a row or tab lies under the bar, the click is the row's or tab's). In a
+browser on a computer the bar stays visible; on a phone, swipe as usual.
 
 ### Installing
 
@@ -256,6 +279,17 @@ and Crew panels, and the agents' browser and app-tab tools all come from it. It 
 `Deckhand.app` and Deckhand loads it into every pi it starts (`pi -e`, for that run only). Nothing
 is installed into pi or written to `~/.pi`: pi outside Deckhand runs exactly as before.
 
+**Inline mode (keeps scrollback).** In Settings › Harnesses › pi and the palette, on by default:
+pi tabs draw in the terminal's own scrollback, where the [prompt rail](#prompt-rail), find and
+⇧⌘↑/↓ reach the whole conversation. Deckhand starts pi with `--tui-mode regular` (pi 1.0 and later
+run full screen by default), in Deckhand only: pi started outside Deckhand keeps its own mode. Your
+own choice still wins: a tab's flags, your default pi flags or the project's pi flags that pass
+`--tui-mode` (also for a restore, a resume or Restart, which do not pass the default flags), or
+pi's settings (`~/.pi/agent/settings.json`, the project's `.pi/settings.json`) that set `tuiMode`,
+are left as they are. A project's `tuiMode` counts even in a folder pi does not trust, where pi
+ignores that file and runs its own default, full screen: set it in your own settings or flags
+there. Turn it off for pi's own full screen view in Deckhand too; it applies from the next start.
+
 It needs **pi 1.4.0 or newer**. When Deckhand sees (from pi's files on disk; it never runs pi to
 ask) that your pi is older, it starts pi without the integration and a bar over the tab says so,
 with **Copy update command** (`pi update --self`) and **Dismiss**; the setup sheet says so too, with
@@ -277,8 +311,8 @@ dispatcher when an explicit `mcpServers` allowlist is set), and passing detached
 briefs via a `0600` temp file (`DECKHAND_WORKER_BRIEF_FILE`).
 
 **Follow a pi workflow in [Crew](#monitor-crew).** Expand a workflow to see its steps. Each
-card summarizes a task in one line. Use **… → View details** for more, including model,
-current tool, context usage and cost when reported. Waiting and attention cards come first.
+card shows its model, thinking level and context use. Choose a card for more, including its
+task and current tool. Waiting and attention cards come first.
 Completed runs stay for five minutes, other ended runs for ten.
 
 - **… → Open** is local to this Mac, not available in read-only or child sessions. It opens
@@ -623,7 +657,8 @@ and [Codex](#codex-tabs) for how those conversations resume.
 ### Chat outside a project
 
 Choose **New… → New chat** or **New chat** at the bottom of **Chats**. The selected project,
-templates and one-off flags don't affect new chats.
+templates and one-off flags don't affect new chats. A long machine name in the heading of New chat
+or New session is shortened to fit the dialog.
 
 - **Find a chat.** Open **Chats** in the Bridge or from Projects. Filter by harness or search
   by title or message text. Titles match immediately. After a pause, `search_chats` checks
@@ -643,10 +678,11 @@ templates and one-off flags don't affect new chats.
 - Press **⌥⇧⌘F** or use **Find sessions** in the Bridge. Text search can also bring up matching
   projects, saved sessions and saved chats. Use ↑/↓ to move, Enter to open or Space to peek
   at an open session. Esc clears the text. **Clear filters** resets the whole search.
-- **All** restores the open-session list and resets the filter buttons. **Needs you** groups
-  sessions by [attention](#what-needs-you-everywhere). **Working** and **Waiting** together
-  match either state. **Pinned** narrows those results. Find Waiting and Pinned under **Filters**;
-  a narrow Bridge puts all the choices under the current filter. On a phone, open **Sessions**.
+- The filter control beside the search field names what is shown (**Filter: All**). Click it for
+  the five views: **All** restores the open-session list and resets the filters. **Needs you**
+  groups sessions by [attention](#what-needs-you-everywhere). **Working** and **Waiting** together
+  match either state. **Pinned** narrows those results. With two filters on, the control says
+  so (**Working +1**). On a phone, open **Sessions**.
 - Beside **Sessions**, use **Sort** for **Recent**, **Name**, **Created** or **Needs you first**.
   Choose **Compact rows** to fit more sessions. **Group by project** is available when no
   other machines are listed. The eye toggles **Show hidden**; **…** acts on the current session.
@@ -684,7 +720,7 @@ wants a password, a host key or a code: a shell tab here runs `ssh` to it so you
 new chat if no session is open, and the link connects once you are in), **Connect**, **Take
 back**, **Try again**, **Install…**, **Retry** (a failed install), **Update** or **Keep
 running…** (see [Installing and updating other machines](#installing-and-updating-other-machines)),
-and **Cancel** while an install runs. Its **…** (or a right click) has **Connect**, **Log in…** or
+and **Cancel** while an install runs. Its **…** (shown while you point at the heading) or a right click has **Connect**, **Log in…** or
 **Take back**, **Add folder on nuc…**, **Open web page…**, **Rename…**, **Remove…** and
 **Machines settings…**; this Mac's **…** has **Add a machine…** and **Machines settings…**. Click
 a header (this Mac's too) to fold it: a folded machine shows only its sessions that wait for you,
@@ -872,17 +908,18 @@ Hidden rows and folded sections still show waiting work. Search and quick filter
 
 ### What needs you, everywhere
 
-**The Bridge**, at the top of the navigator, counts what needs you in your open sessions, on this
-Mac and on every machine that is online, each session once at its most urgent: **waiting** (a
-permission, a question, a login), **approvals**, **questions**, **errors** and **unread**. A count
-of nothing is left out. The summary opens **Fleet**; hover for the full breakdown. **Next** goes to the next session that needs you, as ⌥⌘A does ([To go to
+**The Bridge**, at the top of the navigator, shows a line only while something needs you in your
+open sessions, on this Mac and on every machine that is online: **2 need you**, each session
+counted once at its most urgent. Its glyph is the most urgent kind present. Hover for the
+breakdown: **waiting** (a permission, a question, a login), **approvals**, **questions**,
+**errors** and **unread** (a count of nothing is left out). Click the line to open **Fleet**. **Next** goes to the next session that needs you, as ⌥⌘A does ([To go to
 what needs you](#tabs)). **Fleet** opens every agent and subagent running, across sessions and
 machines. The same numbers are on the Dock icon (the sessions that need you) and next to each
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
-**With no session open**, the Welcome card offers **New session** or, if you have no projects,
-**Add project…**. Below the start button, **Recent work** lists saved sessions and the last
+**With no session open**, the Welcome screen offers **New session**, **Open folder** and
+**New chat** or, if you have no projects, only **Add project…**. Below the buttons, **Recent work** lists saved sessions and the last
 selected project when available. Opening a session restores your Inspector layout. Use **New…**
 for other ways to start.
 
@@ -963,7 +1000,7 @@ WORKING  3 ───────────────────────
   Deckhand opens next time on the session you were in.
 - Every card is 288 px wide, as many columns as fit, never stretched (one column: up to 360 px);
   the grid scrolls when it is taller than the window. Use **New…** at the top to start work. With nothing open
-  at all, Deckhand shows the Welcome card.
+  at all, Deckhand shows the Welcome screen.
 
 ### Peek
 
@@ -1027,12 +1064,19 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   (nvm loaded lazily too), then by asking your login shell (so one that another setup in
   `~/.zprofile` puts on PATH is found too); a tab starts the copy Deckhand found. It never runs
   them to find out. The launcher offers installed harnesses only: **pi**, **Claude Code**,
-  **Codex**, **Antigravity** and **Copilot**. Choose an account when several are available.
+  **Codex**, **Antigravity** and **Copilot**. Choose an account from the **Account** menu (it
+  shows whenever the harness has an account). For a project on this Mac, the model and thinking
+  level that will apply show beneath it, with where they come from: the project's own setting or
+  the global default ("From global settings"). Remote projects don't show them.
   The dialog remembers the last choice. Flags typed for one session are not saved as defaults.
-  To change the project on your Mac, choose a template and click **Apply setup to project**.
+  To change the project on your Mac, use the separate **Project setup** card: choose a template
+  and click **Apply setup to project**.
   This pins the setup for future sessions even if you cancel the launch. Start never applies a
   template on its own. Escape closes the dialog.
-- **To act on a row**, right-click it (or ⌃-click). For the current session, use **…** in
+- **To act on a row**, right-click it (or ⌃-click), or click the **⋯** at its right end. On the
+  Mac and in a desktop browser the **⋯** (and a session's **ⓘ**) appear while you point at the row,
+  while it is selected or has the keyboard focus (Tab reaches them), and while their menu is open;
+  on a phone they are always shown. For the current session, use **…** in
   **Sessions**. In **Group by project**, the **…** on a project heading opens the same menu as
   its row in Projects or Start work. Choose New session, a new tab with a specific account,
   **with flags…** to enter extra arguments, or **New job for this project…**. Projects also offer
@@ -1440,7 +1484,7 @@ your previous tab.
   and a message says so. An exited Claude Code, Codex, Antigravity or Copilot tab shows
   **Restart** too, which resumes its conversation.
 - **To restart a session's agent process fresh**, click the circular arrow (**Restart session**) in
-  the tab strip, choose **Restart session** from the session's row menu or **File › Restart
+  the tab strip (in a browser too; on a phone, choose **Restart session** from the tab's menu), choose **Restart session** from the session's row menu or **File › Restart
   session**, or run "Restart session" in the palette. Unlike `/reload`, this stops the old agent
   process (pi, Claude Code, Codex, or Antigravity), waits for it to exit so two processes never
   write the same session file, and starts a brand-new process on the same conversation so binary
@@ -1650,7 +1694,7 @@ starts), its time is when you last used it, and its mark shows Claude's status w
 when its turn ended on an error such as a rate limit). Its **ⓘ** and menu have **Copy session
 info**, **Send to Atlas**, **Reveal in Finder** and **Copy path** (Claude Code's transcript file
 for it), as a pi row's; the info also names its model. Hover a Claude tab to see its model. **Pin**,
-**Hide**, the filter, the **Working**, **Waiting** and **Pinned** chips and **Needs you first** treat these rows like pi's (sorting by **created** uses their last use: Deckhand does
+**Hide**, the search, the **Working**, **Waiting** and **Pinned** filters and **Needs you first** treat these rows like pi's (sorting by **created** uses their last use: Deckhand does
 not know when Claude Code made them). Click a closed one to resume it (`claude --resume`, with
 the extra flags it first ran with) in a Claude session; click an open one to go to it (also when
 it runs as a tab of a pi session). The list comes from Deckhand's own record of the last 100
@@ -1691,7 +1735,7 @@ With several accounts, **New session** offers a choice. The project’s choice w
 global default, then the last account used. The menus list **New Claude tab · Name** for
 each account. Deckhand sets `CLAUDE_CONFIG_DIR` after your login profile runs (no extra
 variable for your shell’s account). In Settings › Harnesses › Claude Code, use **…** to
-**Rename**, **Use for new tabs**, **Open its settings files** or **Remove…**. **Find accounts
+**Rename**, **Set as default**, **Open its settings files** or **Remove…**. **Find accounts
 again** looks for folders. Agents may use a configured account, never a folder of their own.
 
 #### Antigravity accounts
@@ -1721,10 +1765,10 @@ secret.
   Don’t use your home folder or a folder holding a project, main, chats or data folder, a
   Claude Code config folder or a Codex home.
 - Each row shows the method, last model count when available, and sign-in evidence. **Rename**
-  changes the display name, not the provider ID. **Use for new tabs** also picks the account used
+  changes the display name, not the provider ID. **Set as default** also picks the account used
   by pi’s `/antigravity` commands when you name none. **Find accounts again** looks for profiles.
-- **Sign in…** shows `/antigravity login <name>`. **Copy** (`agy_login_copy`) copies just that
-  command on the Mac. Run it in a pi tab. The account appears in `/model` after a restart or `/reload`.
+- **Sign in…** (in the account's **…** menu) shows `/antigravity login <name>`. **Copy**
+  (`agy_login_copy`) copies just that command on the Mac. Run it in a pi tab. The account appears in `/model` after a restart or `/reload`.
 - **The keychain.** agy signs a Google account in to one entry in the macOS keychain that every
   profile shares, unless it is told to keep the sign-in in the profile. One account uses the
   keychain: the default account (unless another one already does), as plain `agy` on this Mac
@@ -1759,6 +1803,17 @@ you start Claude yourself: a new Claude tab, session or chat, your own resume, a
 you show it, and your Restart. It is never stored with a tab, so once you turn it off, none of
 those get it any more. Tabs and sessions that Atlas, a pi tab, a Claude tab or an app opens or
 restarts never get it.
+
+**Inline mode (keeps scrollback).** In Settings › Harnesses › Claude Code and the palette, on by
+default: Claude tabs keep Claude Code's classic renderer, in the terminal's own scrollback, so the
+[prompt rail](#prompt-rail), find and scrolling back reach the whole conversation. It applies even
+when your Claude Code settings choose fullscreen (`"tui": "fullscreen"`, or `/tui fullscreen`),
+in Deckhand only: Deckhand passes `"tui": "default"` in the `--settings` it starts Claude Code
+with, which comes before your own settings files; claude started outside Deckhand keeps your
+choice. A tab's own flags still win: a `--settings` of yours that sets `tui` or names a file is
+left as it is. Your organisation's managed settings, and `CLAUDE_CODE_NO_FLICKER=1` in the
+environment, still come first. Turn it off to use your own `tui` setting in Deckhand too; it
+applies from the next start.
 
 **Flags for a tab.** To start Claude Code, Codex or pi with command-line flags of your own (a
 model, a permission mode, `--mcp-config`, Codex's `-m`, `-s`, `-a`, `-p`, `--search`, pi's
@@ -1915,6 +1970,13 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   you start Codex yourself (a new tab or session, your resume, a restored tab you show, your
   Restart), never to a tab Atlas, a script or an app starts, and not to a tab whose own flags pick
   a sandbox or approval mode.
+- **Inline mode (keeps scrollback)**, in Settings › Harnesses › Codex and the palette, on by
+  default: Codex tabs start with `--no-alt-screen`, so Codex draws in the terminal's own scrollback
+  instead of full screen. The [prompt rail](#prompt-rail), find and scrolling back then reach the
+  whole conversation. It is left out when you chose yourself: a tab's flags (or your default
+  flags) pass `--no-alt-screen` or a `-c tui.alternate_screen=…`, or the Codex home's
+  `config.toml` (or the `--profile`'s file) sets `alternate_screen`. Turn it off for Codex's own
+  full screen view; it applies from the next start.
 - **Extra flags** on a tab (yours only, as for Claude: **New Codex tab with flags…**, **Default
   Codex flags…**, see [Flags for a tab](#claude-code-tabs)) are checked against Codex's own: flags
   that would change Deckhand's hooks or tools, the tab's folder or Codex features (set those in your
@@ -1944,7 +2006,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   New session's picker lists **Codex · Name** once per account, the menus **New Codex tab · Name**,
   and tabs and rows show the account's name; each tab runs with its account's `CODEX_HOME` (set
   again after your login profile), its conversations found on disk resume there, and Settings
-  lists each with **Rename**, **Use for new tabs** and **Remove…**. Your default account (your shell's
+  lists each with **Rename**, **Set as default** and **Remove…**. Your default account (your shell's
   `CODEX_HOME`, else `~/.codex`) sets nothing. Like `~/.codex`, every account's sign-in, sessions
   and state stay out of the editor and Files (its `config.toml`, `AGENTS.md`, `prompts/`,
   `skills/`, `rules/` are yours). [CODEX.md](CODEX.md) has the details.
@@ -2061,7 +2123,7 @@ Use this to point out something **in Deckhand itself**. To see session activity,
 [Inspector](#monitor-crew). For a web page, use the browser tab's **Inspect** (DevTools).
 For objects drawn by an app tab, use **Inspect app boxes** instead.
 
-Click **Inspect** in the project title bar, choose **Inspect UI** in Bridge actions or
+Click **Inspect UI** in the project title bar, choose **Inspect UI** in Bridge actions or
 **View → Inspect UI**, search the palette, or press **⌥⌘U** (Ctrl+Alt+U on a non-Mac
 browser). On a phone, tap the pencil in the session header. The floating toolbar follows
 you between sessions, menus and dialogs without resizing your terminal.
@@ -2173,7 +2235,44 @@ as it does anywhere else.
   **⇧⌘G** (or **↑**) to the previous match, scrolling scrollback into view and highlighting matches
   on the grid. **Esc** or **×** closes the bar and returns focus to the terminal.
 - **Jump between prompts**: press **⇧⌘↑** (**Previous prompt**) or **⇧⌘↓** (**Next prompt**) to
-  jump between shell prompts marked with OSC 133 semantic prompt integration.
+  jump between shell prompts marked with OSC 133 semantic prompt integration. In an agent tab
+  with prompt dots (see below) they step between the prompts you sent there
+  instead, the ones the [prompt rail](#prompt-rail) shows: each lands near the top of the
+  terminal, and **⇧⌘↓** past the last one goes back to the live end.
+- <a id="prompt-rail"></a>**Prompt rail** (Mac only: a browser's terminals have none): in an agent
+  tab with prompts, a small column of dots
+  sits in the margin right of the terminal's text, one per prompt in that tab's conversation,
+  oldest at the top. The dot of the prompt at the top of what you see is larger, in the accent
+  colour. At rest the dots are quieter than the text but plainly there; they brighten when the
+  pointer comes near the right edge or you scroll, then settle back after a moment. **Hover** a dot to see when you sent it and its first words; **click** it
+  to scroll that prompt near the top (its line flashes faintly); the **wheel** over the rail
+  steps one prompt per notch (a trackpad swipe: one prompt). With ⇧, ⌘, ⌥ or ⌃ held, or while
+  the program uses the mouse, the pointer and wheel go to the terminal as usual. A dot comes from
+  the agent's own report that it took a prompt (pi's bridge; Claude Code's, Codex's and Copilot's
+  hooks), and only while the agent draws inline, in the terminal's own scrollback. The prompts
+  from before (sent before Deckhand started, before a Reload, a Restart, a resume, or before
+  Deckhand reopened the tab) come from the conversation's own history once the agent has drawn
+  it again: pi's session file and Claude Code's transcript. Each gets a dot where the agent shows
+  it as your message (pi's message block, Claude Code's `> ` line), never on an answer that
+  quotes it, and one dot only; one it no longer shows (scrolled out of the history, before a
+  compaction, or on a pi branch you left) gets none.
+  Codex and Copilot keep no history Deckhand reads: their dots are the prompts sent since the
+  tab started. pi, Claude Code and Codex draw inline with their **Inline mode** on (the default,
+  [pi in Deckhand](#pi-in-deckhand), [Claude Code tabs](#claude-code-tabs), [Codex
+  tabs](#codex-tabs)). Copilot, pi with Inline mode off or when you chose its full screen (its own
+  default), Codex with Inline mode off (its own default), and Claude Code with Inline mode
+  off when your own settings choose `"tui": "fullscreen"` run full screen (the alternate screen: they scroll their own
+  transcript, there is no scrollback to jump through), so their prompts get no dot. Antigravity reports no
+  prompts: no rail. Typing alone, a Return on one of its dialogs or menus, a code or key at a
+  login, an empty prompt or a slash command (`/model`) adds no dot. The hover card shows the prompt's first line as the agent reported it,
+  with secrets replaced by `<redacted>`. The dot sits on the line where the agent showed your
+  prompt (else where the cursor was when it took it). A hollow dot is a prompt that scrolled out
+  of the terminal's history; clicking it does nothing. When the agent clears the screen and
+  prints the conversation again (after a resize, say) the dots find their prompts again; a
+  prompt not printed again, or a clear with nothing after it (`/clear`), loses its dot (pi's and
+  Claude Code's come back from their history if the agent draws them again). Turn it
+  off in Settings › Appearance (**Prompt rail**) or the View menu; ⇧⌘↑/↓ then jump between OSC
+  133 prompts only, as in a shell tab.
 - **To scroll**, use the wheel or trackpad (pi handles its own scrolling).
 - **To make the text bigger or smaller**, press ⌘+ or ⌘− (⌘0: back to the look's size), or use
   the View menu. It sets the terminals' and the editor's text size and is remembered.
@@ -2325,12 +2424,14 @@ guide).
 - **Live reload**: when the file changes on disk (you save it in the editor, or pi edits it),
   the tab shows the new version. If the file is deleted, or becomes something Deckhand cannot
   show, the tab keeps the last version and says so at the bottom.
-- **Images** with paths relative to the Markdown file, such as `![Diagram](images/diagram.png)`,
-  show inline (PNG, JPEG, GIF and BMP). Remote images are never fetched; remote, missing or
-  unsupported images show as alt text. Images load as they come near the screen, so a long
-  document with many images shows them all; they are decoded in the background, so scrolling past
-  large ones does not stall the window. Images over 50 megapixels show as alt text in the
-  preview; they still open in an image tab.
+- **Images** show inline (PNG, JPEG, GIF and BMP) by a path relative to the Markdown file, such
+  as `![Diagram](images/diagram.png)`, or an absolute one on the same computer, such as
+  `![Shot](/tmp/shots/a.png)`. Remote images (`https:`, `file:` or other addresses, or
+  `//host/…`) are never fetched; remote, missing or unsupported images, and credential or secret
+  files, show as alt text. Images load as they come near the screen, so a long document with many
+  images shows them all; they are decoded in the background, so scrolling past large ones does
+  not stall the window. Images over 50 megapixels show as alt text in the preview; they still
+  open in an image tab. A preview in a browser or on a phone does not show images yet.
   **Diagrams** (```` ```mermaid ```` blocks) show as code, labelled "diagram (coming soon)".
 
 ## The Files tab
@@ -2373,7 +2474,8 @@ project when no session is open. Use **Session** to go back.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).
 - **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.
-  If **No file matches**, choose **Clear filters**. With no files yet, the editor prompts you to
+  If **No file matches**, choose **Clear filters**. With nothing open the editor says **No file open**
+  and offers **Open file…**; with no files yet it prompts you to
   **Create a file in Explorer to get started.** With no project, **Open a project to browse files.**
   When creating or renaming a file, check **File or folder name** for errors before submitting.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
@@ -2538,18 +2640,23 @@ does run the repository's configured clean filters (for example git-lfs) on chan
 
 **⌘,** opens Settings as a dialog over the window. So do Deckhand › Settings… in the menu bar,
 **Settings** on The Bridge and the palette's **Settings…**; **Keyboard shortcuts** (⌘/) opens it
-at its **Keyboard & Menus** section. Esc closes the innermost thing first: the search, then the
-section, then Settings itself, and the keyboard goes back to the pane it came from. Only you, at
-this window, open it: not Atlas or another agent, not a script, not another machine.
+at its **Keyboard & Menus** section. Esc closes the innermost thing first: the search, then a
+subpage such as **Keyboard & Menus**, then Settings itself, and the keyboard goes back to the pane it came from. Only you, at
+this window, open it: not Atlas or another agent, not a script, not another machine. The header
+names the page (for example **Settings / Harnesses / Claude Code**) and says where its settings
+apply: on this Mac, or to all projects, with the current project's own choices shown where a page
+has them. **Return to _where you were_** at the foot of the rail (**Done** on a phone) closes
+Settings.
 
 The rail has eleven sections: **Workspace** (**Appearance**, **Inspector**, **Notifications**,
 **Sessions & files**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
-**Atlas & Automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
+**Atlas & automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
 Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
 templates and defaults; **Tool library** for skills and Crew; **Machines** for Web & Phone; or **Safety** for agent
 access and mods. The search box on top searches every setting by its label and section
 names and jumps straight to matching sections. **Instructions** edits the file in the same editor
-as an editor tab (one document, never a second copy); **Edit UI** is the [component
+as an editor tab (one document, never a second copy), in Settings’ place: **‹ Instructions**
+goes back and **Return to _where you were_** (**Done** on a phone) closes Settings; **Edit UI** is the [component
 explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
 section's controls. The sections below describe each setting where it lives.
 
@@ -2577,11 +2684,11 @@ Open **Settings → Instructions** to see three layers:
 In **What pi will receive**, choose another harness to see its reading order. **Sent by
 Deckhand** means Deckhand supplies the text. **Read by Claude Code itself**, for example,
 means that Claude Code reads the file directly. **Not sent** explains what was skipped,
-including duplicate text. **Show full text** previews Deckhand’s part. **More → Write plan
+including duplicate text. **Show full text** previews Deckhand’s part. **⋯ → Write plan
 files** (`instruction_plan`) writes a copy of each plan, not a new set of rules. **Undo last
 write** reverses that write. The date status refers to those files, not to a running agent.
 
-**Found in harness files → Copy into shared AGENTS.md…** or **Copy into pi.md…** previews
+**Found in harness files → Show → Copy into shared AGENTS.md…** or **Copy into pi.md…** previews
 an import (`instructions_adopt`). Check the destination and choose **Confirm copy** or
 **Confirm overwrite**. This replaces the destination’s contents; it doesn’t merge them.
 **Archive original (recommended)** backs up the source and removes verified symlinks.
@@ -2624,7 +2731,10 @@ confirmation. **Reload to use**, **Restart to use**, **Not running here** and **
 explain the other states. **On for new pi tabs** sets a pi extension’s default.
 **MCP servers** and plugins belong to the account that lists them; **Open settings file**
 opens the source at the Mac. Listing a server doesn’t prove it’s connected. **Mods** affect
-Deckhand itself: use **Turn on**, **Turn off** or **Edit files**, not project switches.
+Deckhand itself: use **Turn on**, **Turn off** or **Edit files**, not project switches. **Turn
+on** runs the version you approved; a mod with a new version waiting (or none approved yet) shows
+**Review…** instead, which opens its details on [the Mods page](#the-mods-page), where that
+version is approved.
 
 **New** or **New in _project_** offers a skill, a Crew profile or a prompt (`prompt_create`,
 for pi or Claude Code). Choose **Save to**. A skill made for a project is saved in your
@@ -2723,33 +2833,43 @@ New installations start with the **Study 06** look and **Dark** appearance.
   A fill marks the selected mode, an underline marks the active tab, and a ring shows keyboard focus.
 - **Dim inactive panes** (on by default): with split panes, the panes without the keyboard are
   dimmed slightly. Reduce motion keeps the dim and drops its fade.
+- **Prompt rail** (on by default; Mac only, so switching it in a browser changes the Mac's
+  window): agent tabs show a dot per prompt you sent at the terminal's right edge
+  ([Prompt rail](#prompt-rail)). Reduce motion keeps the dots and drops their fades
+  and the jump's flash.
 
 Appearance, Look and Text size are also in the View menu and the palette ([Quick settings](#quick-settings)).
 
 ### Notifications settings
 
-The **Notify me about** grid (Bell, macOS and Sound for each kind: Needs you, Finished, Errors,
-Jobs; point at a cell for its rule), **Badge the Dock icon** and **Atlas's notifications**
+The **Notify me about** grid (a Bell switch and macOS and Sound menus for each kind: Needs you,
+Finished, Errors, Jobs), **Badge the Dock icon** and **Atlas's notifications**
 (Atlas's macOS notifications while Deckhand is in the background). See
 [Notifications](#notifications).
 
 ### Harnesses
 
-In **Settings → Harnesses**, compare pi, Claude Code, Codex, Antigravity and Copilot.
-Each row shows installation and update status, accounts, instructions and tools where
-available. The sidebar counts updates. **Listed first in New session** is the last harness
-you used, not a global setting. Choose a row to manage that harness. On a phone, tap
-**‹ Harnesses** to go back.
+**Settings → Harnesses** is one page: a list of pi, Claude Code, Codex, Antigravity and Copilot
+on the left, with each one's installation status and a mark when an update or a sign-in needs you,
+and the chosen harness's details beside it: accounts, defaults for new tabs, instructions, tools
+and install. Choosing another harness changes the details in place. Its projects' own choices
+follow under the card. Below the harnesses, **Setup templates** and **Install rules** open the same
+way. Whatever is selected, by you or by a link that opened Settings at a harness, stays selected
+while Settings is open; Settings closed on a harness reopens there. Otherwise Harnesses opens on
+the harness **Listed first in New session** (the last harness you used, not a global setting; the
+line above the list names it). **Setup checklist…** sits beside that line. The sidebar counts
+updates. On a phone, the list and the details are separate pages; tap **‹ Harnesses** to go back.
 
 - **Accounts.** pi uses `/login` in a pi tab; Copilot signs in inside its own tab. For the
   other three, **Add account → Choose a folder…** opens the Mac picker. **Type a folder path…**
   accepts an **Account folder** and **Optional name**. Adding a folder doesn’t sign you in.
-  Use **Sign in…** to start the chosen Claude Code or Codex tab or see the Antigravity steps.
+  Use **Sign in…** in an account's **…** menu to start the chosen Claude Code or Codex tab or
+  see the Antigravity steps.
   Starting a tab requires an installed harness and a local session (not Files only) or a
   selected local project when no session is open.
   **Used for new tabs** marks the global choice, even if another account is named Default.
-  Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**, **Use for
-  new tabs**, **Start a tab with this account**, **Reveal in Finder** or **Remove…**. Save or
+  Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**,
+  **Set as default**, **Start a tab with this account**, **Reveal in Finder** or **Remove…**. Save or
   press Enter to rename; leave the field blank to reset the name. A refusal keeps your edit.
   Cancel or Esc discards the edit. Removal asks first and leaves the folder in place. Projects
   using that account must switch first. For Claude Code and Codex, **Open its settings files**
@@ -2775,22 +2895,26 @@ you used, not a global setting. Choose a row to manage that harness. On a phone,
   **Use default for now**. On the Mac, the launch dialog retries the same start, including
   the checkout and launch options. The bell starts a fresh session in that project instead.
   Neither changes the saved settings. **Reset project harness settings** on the Mac clears
-  harness choices for **all projects**. Undo that reset on the Harnesses overview.
+  harness choices for **all projects**. Undo that reset above the Harnesses list.
 - **Instructions.** **Nothing extra**, **Add to shared** and **Replace shared** change the
   harness addition (`instructions_set`), not project files. Edit or create the file in place.
   Expand **What … receives** to see the order, or **Open Instructions** for the full stack.
 - **Tools.** Compare counts globally and in the current project. **Open in Tool library**
   filters by harness. **Clear filters** also clears that selection. Plugins and MCP servers
   listed by a harness aren’t connection tests.
-  **Setup templates** manage tool choices. **Project settings → Instructions & tools** has
+  **Setup templates** manage tool choices. Each setup first says how this project follows
+  it: **Live** (its later edits apply; **Synced** or **Sync pending**) or **Pinned** (one
+  revision), then what each choice would do here. **Apply · Live**, **Apply · Pinned**,
+  **Sync … Live projects** and **Unlink project** sit together below that. **Project settings → Instructions & tools** has
   the same files and switches as Project tools.
 - **Install & updates.** Review the command before **Copy command**, **Install** or **Update**.
   Setup opens to show a running install. **Check again** refreshes the checklist. **More** also
   opens the **Setup checklist…**, **Reload all pi tabs**, **Restart all Claude Code tabs…** or
   **Restart all Codex tabs…**, depending on the harness. **Install rules** lists minimum versions
-  and commands proposed by you or a mod. Review them before **Approve** or **Reject**.
-  **Use as template…** makes a separate proposal, like **New overlay…**. **Save as new overlay**
-  does not approve the original.
+  and commands proposed by you or a mod, waiting ones first. Review the submitted values
+  before **Approve** or **Reject**. **Use as template…** makes a separate proposal, like **New
+  overlay…**: the original stays above the copy, and **Approve** and **Reject** return when you
+  save or cancel it. **Save as new overlay** does not approve the original.
 
 A paired browser shows sources and option counts, not private values or paths. Mac-only
 controls name the host. **Rename**, **Remove…**, reload and restart remain available.
@@ -3096,8 +3220,10 @@ second line tells you where each one applies. Search by name, file or project, o
   **Edit** changes `SKILL.md`. Its front matter holds the description, `scope_harnesses`,
   `scope_projects`, `scope_models` and protection settings. **Protect from agent edits**
   locks it. If a limit can’t be read, choose both axes again before saving.
-- **More** includes **Activate** for a draft, **Archive…**, **Remove…**, **Verify** and
-  **Trust changed files…**. **Verify** (`skill_verify`) previews checks. Review the commands
+- **More** shows each concern on its own row: whether harnesses use the skill (**Activate**
+  for a draft, **Archive…**), **Checks** (**Verify**, **Trust changed files…**) and **Remove…**.
+  A skill found in harness files has **Copy into Deckhand…** and **Remove…** rows instead.
+  **Verify** (`skill_verify`) previews checks. Review the commands
   before **Run checks**: the temporary checkout is **not a sandbox**. Checks run as you and
   can access your home folder and network.
 - **Filter → Found in harness files → Copy into Deckhand…** previews a copy (`skill_adopt`).
@@ -3289,23 +3415,21 @@ project’s `AGENTS.md` or `CLAUDE.md`. Use **Activity & Audit** to restore an a
 
 ### Extensions & mods
 
-Open **Settings › Safety › Mods** to manage Lua mods.
+Click **Mods** in the Bridge (palette: **Show mods**) to see and manage your Lua mods on
+[the Mods page](#the-mods-page). **Settings › Safety › Mods** keeps the switches for all of them.
 
-The **Lua mods enabled** and **Mods may hide rows** switches, then **Run check** (each mod's files
+The **Lua mods enabled** and **Mods may hide rows** switches, then **Check mods** (each mod's files
 against what you approved), **Reload all** and **Restart without mods**. **Restart without
 mods** asks first, right under the button: it pauses every mod and stops its host; **Resume
-mods** takes its place until you run them again. The installed mods are a list and a detail: a
-row shows the mod's name, status, version and errors; the detail's header holds **Approve** (a
-new version or new permissions) or **Enable**, **Disable**, **Revert** (back to the version you
-approved), **Reload** and **View init.lua**, and the detail lists what the mod may do, what
-waits for approval, its errors, uses and when it was last used. A mod that may run commands
-(`exec`) says **Can run any command on this Mac** in its detail and on its card in Atlas's
+mods** takes its place until you run them again. Below them, the number of mods and how many need
+you, and **Open Mods page →**. A mod that may run commands
+(`exec`) says **Can run any command on this Mac** on its card, in its details and on its card in Atlas's
 **Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
 setting (Free too). The version you approved keeps running until Deckhand restarts; after a
 restart the mod waits until you approve (or reject) the pending version, and never runs it
 unapproved. Your own local mods load as today. A mod's `ui/` files (`ui/**.lua`, the panels it
 adds to the window's Lua UI) are part of the version you approve: adding or editing one after the
-approval is drift (**Run check** shows it), and the window shows none of that mod's UI until you
+approval is drift (**Check mods** shows it), and the window shows none of that mod's UI until you
 approve the new version. A button in a mod's UI never acts as you: it asks the mod to act under
 the permissions you approved for it, and anything those do not cover is refused.
 
@@ -3325,12 +3449,69 @@ have.
 **Last use: Not reported** means no reliable date was supplied for a grant.
 Choose **Pause access**, **Resume access**, **Narrow…** or **Revoke access** under a grant (`grant_pause`, `grant_narrow`, `grant_revoke`);
 revoking stops further edits at once, survives a restart and undoes nothing by itself. If you undo
-too many of one agent's changes, only that access is suspended, never your other mods.
+too many of one agent's changes, only that access is suspended, never your other mods: the
+grant says so, and its **Resume access** sits with its other actions under it.
 
 **Disable** stops the mod even if Undo history is full. When disabling one or all mods,
 Deckhand warns if it couldn't record every stop, save overlay removals, or keep the mods
 disabled across restarts. If an overlay removal couldn't be saved, **Disable** and **Enable**
 retry it. Restore write access and retry **Enable** to run that mod again.
+
+### The Mods page
+
+Click **Mods** in the Bridge, or choose **Show mods** in the palette (`set_left_tab` `mods`). Every
+installed mod is a card: its icon, name, version and who made it (**Made by you** or **Made by an
+agent**), its status, its description, what it may do (`exec` in amber, with **Can run any command
+on this Mac**), what a new version asks for, its last error, when it was last used and what a
+click on the card does. The header says how many are installed and on, with **Check mods**
+(`mod_check`), **Reload all** and **Settings…** (Settings › Safety › Mods). With nine mods or
+more, **Find a mod** and **Show** (**All**, **Needs you**, **On**, **Off**) narrow the cards;
+while a search or a filter is on they stay on screen, whatever the number. Cards that need you
+come first, then the others, each by name. Once you use a card, the cards keep that order until
+you leave the page, so none moves under the pointer (a mod added meanwhile goes last).
+Until Deckhand's background core has sent the list, the page says **Loading mods…**.
+
+A card's status is Settings' words: **On**, **Off**, **Needs approval** (a new version or new
+permissions waits for you), **Quarantined** (three errors in a row stopped it), **Changed outside
+Deckhand** (its files are not the ones you approved: **Check mods**), **Error**, or **Paused**
+while [Restart without mods](#extensions--mods) holds every mod (**Resume** in the bar at the
+top). A mod needs you when it needs approval, has a new version waiting (even one you turned off),
+changed outside Deckhand, was quarantined or has an error; the dot beside **Mods** in the Bridge
+counts those, the same cards **Needs you** shows, and says how many in words (**1 mod needs
+you**). When Lua mods are off, the page says so with **Turn on…** (Settings › Safety › Mods). With
+no mods, **Ask Atlas to make one** opens Atlas's chat.
+
+The switch on a card is on while the mod runs (**On**, **Changed outside Deckhand**). It turns
+the mod off (`mod_disable`), or on again a mod you turned off or that was quarantined
+(`mod_approve` with the hash of the version you approved, never a waiting one's: only at this
+Mac). It is off and cannot be turned on while Lua mods are off or paused, or when the mod's own
+`mod.toml` says `enabled = false` (the card says so). A mod with a version waiting for your
+approval, or none approved yet, shows **Review…** instead: it opens the details, where that
+version is approved. Clicking anywhere else on a card, its status and lines included, opens it. The **⋯** on a card has
+**Details**, **Reload** (at this Mac), **Revert** (only when there is an earlier version to go back
+to) and **Disable**.
+
+Clicking a card does what the mod's `mod.toml` says (`open`, see [Mods and
+capabilities](#mods-and-capabilities)), from the version you approved, never one that waits; the
+card's footer says what in Deckhand's words (`mod_open`). **Opens its details** opens the mod's
+details beside the cards (in their place on a narrow window or a phone; `set_page_detail`, **×**
+closes them). **Runs its action: _title_** runs one of the mod's palette actions, as the mod.
+**Opens _127.0.0.1:8787_ in a browser tab** opens that page on this Mac in a browser tab of the
+Deckhand session; the tab says **Opened by mod _name_** beside its address for as long as it is
+open, wherever the page goes, and after a restart, and the tab itself has the mods glyph (its
+description says the same). A second click while the page is still loading shows
+that tab instead of another. A mod that is off, a page or service from a paired browser (it opens
+at your Mac), and an action the mod has not registered open the details instead, saying why. A
+mod's service page is not available in this version of Deckhand: such a card opens the details.
+
+The details show the mod's status and who made it, **Enable** (a mod you turned off or that was
+quarantined: the version you approved, at this Mac), **Disable**, **Revert** and **Reload**, what a
+click on its card does with **Open**, what the approved version may do, then under **Waiting for
+your approval** what a new version asks for (an `exec` one says it could run any command once
+approved) with **Approve this version** (at this Mac), its errors, how many times it was used and
+when, and its palette actions. From a paired browser, the page shows the same cards; Approve,
+Enable and Reload say **at your Mac**. On a phone, **Mods** is under **Bridge**; the details take the
+cards' place, and **← Back** returns to your sessions.
 
 ### Harness overlays
 
@@ -3595,7 +3776,8 @@ For the profile commands, see [PROTOCOL.md](PROTOCOL.md) (`subagent_profiles_get
 
 #### Mods (in Settings)
 
-Open **Settings → Safety → Mods** to [review, reload or pause Lua mods](#extensions--mods).
+Open **Settings → Safety → Mods** to [pause or reload all Lua mods](#extensions--mods); review,
+turn on or off and approve each one on [the Mods page](#the-mods-page) (**Open Mods page →**).
 Only the local Mac can **Approve** or **Enable** a mod, and approval applies to the reviewed
 hash. **Mods may hide rows** is off by default. For harness changes, use
 [Settings → Harnesses → Install rules](#harness-overlays) instead. **Reject…** and **Remove…**
@@ -3725,17 +3907,30 @@ what each is up to and, when a run needs you, what for. They are read-only here:
 pause them from a session on that machine. A run there that needs you rings the bell here.
 While Machines over SSH is on, this Mac's own jobs sit under a header of the same kind: *On* this
 Mac's name, *this Mac*, and their count. Click a machine's header (this Mac's too) to fold its jobs, as a
-group folds.
+group folds. On the desktop All jobs page, machine headers appear only when jobs from more than one
+machine are listed.
 
 On desktop, **All jobs** keeps the Bridge on the left. The next column lists jobs by machine
 and owner. Search by job, owner, host or folder, use **Running**, **Attention** or **Paused**,
 or choose **Filter by owner** beside the search box. **Attention** includes broken notes,
-failed runs and jobs waiting for you. Select a local job to see its **Definition**, **Runs**
-and **Note** in the main area. On the Mac, **Edit** makes that same panel editable. **New job**
-uses the same space. The prompt and steps sit beside the schedule, workspace and run settings;
-on narrower windows the settings follow the steps. **Save** and **Cancel** stay at the bottom.
-Editing loads the complete saved definition, never the shortened list preview. **Note** has the enable, reassign
-and delete controls. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
+failed runs and jobs waiting for you. Select a local job to see its name, status and schedule
+in plain words (*Daily at 09:00*), with **Run now** or **Stop run**, **Pause job** or **Resume
+job** and, on the Mac, **Edit** beside it, then its **Overview**, **Runs** and **Note**. **Overview**
+shows the steps, then the schedule (with **Enabled**), the workspace, the run settings and the
+latest run. **Runs** lists each run's time, result, duration, cost (when the run had one) and
+headline. A schedule the words can't describe exactly stays as written. The job's **⋯** menu has
+**Open in IDE** (the note in an editor tab; **Open note** on web, with **View job…**), **Reassign
+owner…** and **Delete job…**.
+
+On the Mac you edit a job right there: **Edit**, or **Edit note** on the **Note** tab, turns that
+same column into the job's form, the cursor in **Name**, with **Save** and **Cancel** at the top;
+**Edit as note** in it shows the whole note as text. After **Save** or **Cancel** the details come
+back. **New job** uses the same space. The form holds the window while it is open, as a sheet
+does: **⌘S** saves it and **Esc** cancels it, and a click anywhere outside it (another job, **Back**,
+the sidebar) closes a form you haven't changed, or asks before discarding your changes (**Keep
+editing** returns to the form; nothing else happens until you choose). While it has unsaved
+changes Deckhand refuses to quit and tells you to save or discard them first. Editing loads
+the complete saved definition, never the shortened list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
@@ -3760,14 +3955,14 @@ The group is only for showing: it never changes where or how a job runs (`folder
 
 **Running** describes the current run. **Paused** describes future starts; both can appear
 beside the name. In a project, click the name to reveal details, **Enabled**, **Edit job…**,
-**Edit note** (**Open note** on web), **Reassign owner…**, **Delete job…** and run history.
-**Delete job…** is disabled during a run. Stop the run before deleting this job.
+**Open in IDE** (**Open note** on web), **Reassign owner…**, **Delete job…** and run history.
+**Delete job…** is disabled during a run (its tooltip says why). Stop the run before deleting this job.
 Use **Open last report** to read the report. **Clear filters** returns to all jobs.
 
 ### The job sheet
 
 On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
-choose **Edit** in All jobs or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
+choose **Edit** in its details in All jobs (the form opens in place) or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
 complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
@@ -3775,18 +3970,18 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
 - Enter a **Name** and describe the task under **Steps**. The default **Manual** schedule
   runs only when you choose **Run now**. Choose **Create**, or **Save** for an existing job.
   **Cancel** asks before discarding edits. If the note changed on disk, the form keeps your draft.
-- **Belongs to** (a project, Atlas, Chats or Standalone); **Runs in** (the run folder,
+- **Belongs to** (a project, Atlas, Chats or Standalone: click it to choose); **Runs in** (the run folder,
   which defaults to the owner's folder). Select an owner before overriding the folder for a new
   job. Changing an existing job's owner leaves its run folder alone.
-- **Schedule**: use a preset or expand **Custom schedule** to enter a cron line, `every 30m` or `at 2026-11-03 09:00`.
+- **Schedule**: choose a **Repeat** preset or choose **Edit** beside **Custom schedule** to enter a cron line, `every 30m` or `at 2026-11-03 09:00`.
   **Every N hours** takes a count. **Daily** and **Weekdays** take a time (`HH:MM`).
   Changing the field shows the next run or explains the error.
 - **Model**: type part of the name to filter configured models, or enter `provider/model`
-  and choose **Use custom**. Then choose **Thinking**.
+  and choose **Use custom** (**Pick…** opens the list). Then choose **Thinking**.
   Leave it blank for pi's default.
 - **Access** (read or full) and **Notify** (always, attention or never).
-- **Enabled** is beside **Job definition** when editing in All jobs and under **Advanced** in the project form. New jobs start enabled.
-- **Advanced**: active hours, max cost,
+- **Enabled** is under **Schedule** when editing an existing job. New jobs start enabled.
+- **Advanced** (**Show** beside it): active hours, max cost,
   timeout, max turns, touches (comma-separated paths; quote a path that holds a comma,
   as in `"src/a,b", docs/`), worktree, and the scripts' and handoff's settings:
   - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**
@@ -3802,11 +3997,11 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
   (the agent could not write its items), `max_sessions` past 20, a misspelled model.
 - **Steps** lists the job's [steps](#steps) in the order they run, one card each: its number and
   kind (*1. Script*), an optional **Name** (letters, digits, `_` and `-`, not only digits, once in
-  the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`), **Up**,
-  **Down** and **Remove**, and its text: a **Script**'s command (several lines are fine; no
+  the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`), a **⋯**
+  menu with **Move up**, **Move down** and **Remove step**, and its text: a **Script**'s command (several lines are fine; no
   ```` ``` ```` lines: the sheet writes the fence), a **Prompt**'s, a **Follow-up**'s or the
-  **Handoff**'s text. Use **+ Script**, **+ Prompt**, **+ Follow-up** and
-  **+ Handoff** to add steps. A new job starts with one Prompt. Keep a Handoff last.
+  **Handoff**'s text. Choose **Add step**, then **Script**, **Prompt**, **Follow-up** or
+  **Handoff**. A new job starts with one Prompt. Keep a Handoff last.
   A script and prompt without names run script first; name a step to run them in another order.
 - **Preview note** checks the fields and shows the Markdown that the form generates.
   **Edit as note** lets you edit that Markdown. **Back to form** keeps those changes.
@@ -3826,7 +4021,7 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
   were before steps, lists them in the order they run (script, prompt, handoff), may not be put
   in another order while no step is named (it would not run in it), and is saved as it is
   written until you add or name a step (then they are written in the list's order, the order
-  they then run in). Use **Edit note** for a note the form cannot represent: two `## Handoff` sections, or
+  they then run in). Use **Open in IDE** for a note the form cannot represent: two `## Handoff` sections, or
   both a `## Script` and a `## Check` (the form could not tell which one you mean), a
   `## Recent runs` between two steps, or more than 12 steps. A `summary:` of its own stays too;
   one that was the title follows the name. When a run or another editor changed the note while the sheet was open, Save is refused:
@@ -4536,7 +4731,7 @@ What the browser draws itself:
 - In the sidebar, **Connect** an offline machine or **Take back** one in use elsewhere.
   **Fleet** shows machine status with the session count. **Reconnect** restores a disconnected link; **Open** selects the first session on a connected machine.
   Under **Harnesses**, **Rename**, **Remove…** and **Find accounts again** work here; **Add account**,
-  Antigravity’s **New profile…** and **Use for new tabs** require the Mac.
+  Antigravity’s **New profile…** and **Set as default** require the Mac.
 - **Instructions** lets you **Preview** the plan and **Edit here →** opens project
   `AGENTS.md` and `CLAUDE.md`. Choose **Create & edit →** for a missing file. If Files
   shows another worktree, switch it to the project checkout first. The shared file and
@@ -4563,7 +4758,7 @@ What the browser draws itself:
 - **The view**: the browser shows **View here** / **Take Back** as in [One view at a
   time](#one-view-at-a-time); after a reset it shows a recovery view with what went wrong.
 
-The Sessions filter and its Running, Waiting and Pinned chips are each browser's own: they narrow
+The Sessions search and its Working, Waiting and Pinned filters are each browser's own: they narrow
 that browser's list and never the Mac's (until the core restarts). Opening or closing Atlas in a
 browser never switches to or leaves Atlas at the Mac.
 
@@ -5065,8 +5260,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Find next, Find previous | ⌘G, ⇧⌘G | in the editor or terminal find bar |
 | Find in page | ⌘F | the browser tab on screen: the find bar |
 | Find in terminal | ⌘F | the terminal or agent tab on screen: the scrollback find bar |
-| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
-| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
+| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt (an agent tab: the previous prompt you sent) |
+| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt (an agent tab: the next prompt you sent) |
 | Search in project… | ⇧⌘F | find text in project files |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | in a browser tab: its address field |
@@ -5097,6 +5292,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Look ▸ Study 06, Graphite, Warm, Ghostty |  | |
 | Reduce motion |  | |
 | Dim inactive panes |  | split panes: the ones without the keyboard dim slightly (on by default) |
+| Prompt rail |  | agent tabs: a dot per prompt at the terminal's right edge; ⇧⌘↑/↓ step between them (on by default) |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text (9–28 pt; remembered) |
 | Zoom page in, Zoom page out, Page actual size | ⌘+, ⌘−, ⌘0 with a browser tab on screen | the page's zoom |
 | Developer tools |  | DevTools for the browser tab on screen |
@@ -5139,7 +5335,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌘V | Paste |
 | ⌘F | Find in terminal (screen and scrollback; single-line selection pre-fills) |
 | ⌘G, ⇧⌘G | Next match, previous match (while terminal find is open) |
-| ⇧⌘↑, ⇧⌘↓ | Previous prompt, Next prompt (OSC 133 shell prompt markers) |
+| ⇧⌘↑, ⇧⌘↓ | Previous prompt, Next prompt (OSC 133 shell prompt markers; in agent tabs, the prompts you sent) |
 | Shift+drag | Select while the program uses the mouse |
 | Shift+click | Extend the selection |
 | ⌘⌫, ⌥⌫ | Terminal: delete to line start, word back |
@@ -5208,6 +5404,9 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Default Claude Code flags…, Default Codex flags…, Default Antigravity flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Harnesses; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
+| Inline mode (keeps scrollback) |  | on or off: Codex tabs start with `--no-alt-screen`, in the terminal's scrollback (default on; Settings › Harnesses › Codex) |
+| Claude inline mode |  | on or off: Claude tabs keep Claude Code's classic renderer, in the terminal's scrollback, even when your settings choose fullscreen (default on; Settings › Harnesses › Claude Code) |
+| pi inline mode |  | on or off: pi tabs start with `--tui-mode regular`, in the terminal's scrollback, unless your pi flags or settings choose a TUI mode (default on; Settings › Harnesses › pi) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |
 | Add Codex account… |  | add a Codex home (`CODEX_HOME`) as an account (a folder picker) |
 | Claude: send the waiting message now |  | the Claude tab's held message goes into its prompt now |
@@ -5234,7 +5433,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Atlas's model… |  | pi's model selector in Atlas |
 | Atlas: edit prompt |  | open ATLAS.md |
 | Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Activity & Audit |  | switch to Atlas and open that pinned tab |
-| Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs |  | open Settings → Tool library → Crew, Settings → Safety → Mods, or All jobs |
+| Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs |  | open Settings → Tool library → Crew, the Mods page, or All jobs |
 | Toggle Atlas | ⌘J | switch to Atlas or back to your previous session |
 | Atlas's notifications |  | Atlas's macOS notifications on/off |
 | Notifications |  | open the bell |
@@ -5325,8 +5524,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Save | ⌘S | |
 | Find in file | ⌘F | |
 | Find in terminal | ⌘F in a terminal tab | search the terminal screen and scrollback |
-| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
-| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
+| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt (an agent tab: the previous prompt you sent) |
+| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt (an agent tab: the next prompt you sent) |
 | Search in project… | ⇧⌘F | find text in project files |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | |
@@ -5348,6 +5547,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Reveal in Finder |  | the Files tab's project folder, or the editor's file |
 | Refresh settings files |  | read the settings files again and open the Settings page |
 | Show jobs |  | jobs for this project; use All jobs in the Bridge for other projects |
+| Show mods |  | [the Mods page](#the-mods-page): every mod as a card |
 | New job |  | the job sheet: a form that writes a job note |
 | Answer open action item | | open the current agent’s first open question |
 | Atlas Inbox: turn on selected | A | approve the card opened with **Review change** |
@@ -5402,6 +5602,16 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   output. A command that times out does not count as one of the mod's errors. Example:
   [`examples/mods/git-fetch-all`](../examples/mods/git-fetch-all/) (palette: **Git fetch all
   projects**, results in a panel).
+- **A mod's card (`icon`, `open`):** `mod.toml` may name the card's `icon` (one of Deckhand's
+  icon names, such as `clock`, `bell`, `file_shell`, `anchor` or `file_package`, the default; not a status
+  mark, a coding agent's logo or Deckhand's own) and what a click on the card does, `open`:
+  `details` (the default), `action:<id>` (runs that palette action of the mod, as the mod),
+  `service:<name>` (not available yet: opens the details) or `url:<address>`, a page on this Mac
+  only: `http` or `https`, the host `localhost`, `127.0.0.1` or `[::1]`, and a port from 1024 to
+  65535 (`url:http://127.0.0.1:8787/prs`). Any other value is an error in `mod.toml`. Both are
+  part of the version you approve. The click is yours (`mod_open`, user only): a mod never clicks
+  a card or opens details (`set_page_detail`), Deckhand writes what the card says a click does,
+  and the browser tab it opens says which mod opened it.
 
 ### Lua UI components and Edit UI
 
@@ -5412,7 +5622,10 @@ component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) o
 Conflict, Error). Filter by component or provider, then expand the component name for
 **Open source**, **Edit copy** (when available) and restore actions. The bundled UI’s Lua memory
 budget grows on demand for large workspaces, from 32 MiB up to 256 MiB. User components and mods
-keep their separate fixed limits. **Reload UI** reloads all components. When two mods replace the same component,
+keep their separate fixed limits. **Reload UI** reloads all components. **Kit gallery**, beside
+it, shows every `ui.kit` helper (buttons, fields, rows, status pills, tables and the rest) in its
+states, and the type sizes, in the look in use: a reference for building components. Its controls
+are a demo and run nothing; **‹ Components** goes back to the list. When two mods replace the same component,
 neither applies until you pick one in its **Conflict Chooser** (or **Restore default**). A file
 with an error, or written for another UI API revision, is left out with its exact error, file and
 line, the stock component stands in, and the file itself is never changed. From a browser, the

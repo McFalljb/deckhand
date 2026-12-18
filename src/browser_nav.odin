@@ -151,6 +151,22 @@ nav_button :: proc(id: clay.ElementId, label: string, enabled: bool) {
 	}
 }
 
+// A tab a mod's card opened (mod_open.odin): Deckhand's own label beside its address, for the
+// tab's whole life (a redirect or a navigation keeps it). No Lua file draws or hides it.
+@(private = "file")
+origin_chip :: proc(bt: core.Browser_Tab) {
+	th := theme()
+	if clay.UI(cid("br_origin"))({
+		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+		backgroundColor = cc(th.bg_field),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+		border = {color = cc(th.border), width = clay.BorderOutside(pu(1))},
+	}) {
+		name := bt.opened_by_name != "" ? bt.opened_by_name : bt.opened_by_mod
+		clay.TextDynamic(strings.concatenate({"Opened by mod ", name}, context.temp_allocator), txt_single(th.text_secondary))
+	}
+}
+
 browser_bar_layout :: proc(p: ^core.Pane) {
 	b := pane_browser(p)
 	if b == nil do return
@@ -172,6 +188,7 @@ browser_bar_layout :: proc(p: ^core.Pane) {
 		nav_button(cid("br_forward"), "›", bt.can_forward)
 		if bt.loading do nav_button(cid("br_stop"), "✕", true)
 		else do nav_button(cid("br_reload"), "↻", true)
+		if bt.opened_by_mod != "" do origin_chip(bt) // a mod's card opened it (mod_open.odin)
 		// comment mode: its hint takes the address field's place (browser_annotate.odin)
 		if annot_hint_layout(b) {} else if clay.UI(cid("br_url_box"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
@@ -222,7 +239,7 @@ STRIP_TEXT_LEAST :: 60
 @(private = "file")
 toolbar_parts_w :: proc(b: ^Browser, bt: core.Browser_Tab) -> f32 {
 	w := px(2 * TERM_PAD)
-	for part in ([]string{"br_back", "br_forward", bt.loading ? "br_stop" : "br_reload", "annot_toggle", "pg_more", browser_zoomed(b) ? "pg_zoom" : ""}) {
+	for part in ([]string{"br_back", "br_forward", bt.loading ? "br_stop" : "br_reload", bt.opened_by_mod != "" ? "br_origin" : "", "annot_toggle", "pg_more", browser_zoomed(b) ? "pg_zoom" : ""}) {
 		if part == "" do continue
 		if d := clay.GetElementData(cid(part)); d.found do w += d.boundingBox.width + px(SP_1)
 	}

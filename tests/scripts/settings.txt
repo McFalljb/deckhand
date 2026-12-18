@@ -11,10 +11,10 @@ assert_state focus.id settings
 assert_menu settings_tab checked
 assert_focused nav/header/search
 assert_node header/breadcrumb Settings / Instructions
-assert_node header/scope-tag Global + proj
+assert_node header/scope Applies to|all projects|· showing|proj
 assert_no_node header/esc
 # A single close control belongs to the renderer; Esc exercises that same toggle.
-assert_node footer/done Done
+assert_in_window nav/done
 assert_drawn Shared AGENTS.md
 shot settings/page-dark
 assert_drawn Return to proj
@@ -28,7 +28,7 @@ shot settings/instructions-dark
 clicknode rail/section:atlas
 eventually
 assert_node header/breadcrumb Settings / Atlas
-assert_node header/scope-tag Global
+assert_node header/scope Applies to|all projects
 assert_drawn Agent memory
 shot settings/atlas-dark
 clicknode rail/section:tools
@@ -48,16 +48,33 @@ shot settings/overview-dark
 clicknode head/library
 eventually
 assert_drawn Where it applies
-# ---- a section from the rail: Harnesses, its summary of the agents and pi's extension switches
+# ---- a section from the rail: Harnesses is one page. It opens on the harness New session lists
+# first (pi), beside the list; choosing another entry changes the details in place, with no
+# subpage to back out of, and the choice stays while Settings is open.
 clicknode rail/section:harnesses
 eventually
+assert_node header/breadcrumb Settings / Harnesses / pi
+assert_no_node header/back
 assert_node control:pi_status/name pi
+assert_node setting:pi_ext_notes/head/title/label Session-note reminder
+clicknode sub:claude
+eventually
+assert_node header/breadcrumb Settings / Harnesses / Claude Code
 assert_node control:claude_status/name Claude Code
 assert_no_node setting:pi_ext_notes
+assert_no_node header/back
+clicknode rail/section:atlas
+eventually
+clicknode rail/section:harnesses
+eventually
+assert_node header/breadcrumb Settings / Harnesses / Claude Code
+clicknode sub:overlays
+eventually
+assert_node header/breadcrumb Settings / Harnesses / Install rules
+assert_node sub:pi/copy/name pi
 clicknode sub:pi
 eventually
-assert_node header/breadcrumb Settings / pi
-assert_node header/back ‹ Harnesses
+assert_node header/breadcrumb Settings / Harnesses / pi
 assert_node setting:pi_ext_notes/head/title/label Session-note reminder
 assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
@@ -87,7 +104,7 @@ assert_drawn Keyboard & Menus
 clicknode nav/header/search
 type reminder
 eventually
-assert_drawn 1 of 75 settings
+assert_drawn 1 of 79 settings
 assert_node setting:pi_ext_notes/head/title/label Session-note reminder
 assert_state settings.pi_extensions.notes false
 clicknode setting:pi_ext_notes/control:pi_ext_notes
@@ -101,12 +118,12 @@ assert_state settings.pi_extensions.notes false
 shot settings/search-dark
 clicknode jump:pi_ext_notes
 eventually
-assert_node header/breadcrumb Settings / pi
+assert_node header/breadcrumb Settings / Harnesses / pi
 assert_drawn Session-note reminder
 clicknode nav/header/search
 type reminder
 eventually
-assert_drawn 1 of 75 settings
+assert_drawn 1 of 79 settings
 # the Esc button: the search first (Settings stays, on its section)
 clicknode header/back
 eventually

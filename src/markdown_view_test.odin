@@ -463,7 +463,7 @@ markdown_image_security_and_caps :: proc(t: ^testing.T) {
 	md_layout_now(t, tab)
 	testing.expect_value(t, md_image_piece_count(v), 0)
 	for m in v.embeds do if filepath.base(m.path) != "bad.png" do testing.expectf(t, m.bytes == 0 && m.pic.pixels == nil, "unexpected read: %s", m.path)
-	testing.expect_value(t, len(v.embeds), 7)
+	testing.expect_value(t, len(v.embeds), 8) // /a.png is a local path now: read, missing
 	testing.expect_value(t, len(v.lay.links), 0)
 	for alt in ([]string{"missing", "unsupported", "credential", "remote", "data", "file", "absolute", "not a link"}) {
 		found := false
@@ -544,6 +544,57 @@ markdown_image_security_and_caps :: proc(t: ^testing.T) {
 	md_layout_now(t, tab5)
 	testing.expect(t, v5.embeds[0].w == 2 && !strings.contains(md_shown_text(), "🖼"), "over-budget recovers")
 	md_view_check(t, v5)
+}
+
+// 3b. Absolute local paths (metamorphic): one image named by a relative path, its absolute path,
+//     an absolute path through a symlinked folder and (macOS) the /private-less path is one file
+//     and draws the same; schemes, protocol-relative, control characters, backslashes, credentials
+//     and secrets named by absolute paths stay refused, unread.
+@(test)
+markdown_image_absolute_paths :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir, tab := md_setup(t, "a.md", "")
+	img := md_image_fixture(t, dir, "img/a.png", TINY_PNG)
+	testing.expect_value(t, os.symlink(fmt.tprintf("%s/img", dir), fmt.tprintf("%s/alias", dir)), nil)
+	config := fmt.tprintf("%s/pi", dir)
+	core.tk_env(t, "PI_CODING_AGENT_DIR", config)
+	auth := md_image_fixture(t, config, "auth.json", TINY_PNG)
+	key := md_image_fixture(t, dir, "synthetic/id_ed25519", TINY_PNG)
+	testing.expect_value(t, os.symlink(auth, fmt.tprintf("%s/cred.png", dir)), nil)
+	testing.expect_value(t, os.symlink(key, fmt.tprintf("%s/key.png", dir)), nil)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "![rel](img/a.png) ![abs](%s) ![sym](%s/alias/a.png?v=1#x)", img, dir)
+	shown := 3
+	// tk_dir is resolved: /private/tmp/... or /private/var/...; /tmp and /var are symlinks to them
+	if strings.has_prefix(dir, "/private/") {
+		fmt.sbprintf(&b, " ![tmp](%s)", img[len("/private"):])
+		shown += 1
+	}
+	fmt.sbprintf(&b, "\n\n![scheme](file://%s) ![proto](/%s) ![nul](%s/img/a%%00.png) ![bs](%s/img%%5Ca.png) ![cred](%s/cred.png) ![secret](%s/key.png)\n", img, img, dir, dir, dir, dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/a.md", dir), b.buf[:])
+	v, e := md_view_of(tab), editor_of(tab)
+	editor_reopen(e)
+	md_layout_now(t, tab)
+
+	pics: [dynamic]Md_Piece
+	pics.allocator = context.temp_allocator
+	for p in v.lay.pieces do if p.kind == .Image do append(&pics, p)
+	if !testing.expectf(t, len(pics) == shown, "images shown %d, want %d", len(pics), shown) do return
+	for p in pics do testing.expect(t, p.w == pics[0].w && p.h == pics[0].h && p.w > 0, "every path draws the same")
+	same := 0
+	for m in v.embeds do if m.path == img do same += 1
+	testing.expect_value(t, same, 1) // the relative and the absolute path are one embed
+	for m in v.embeds do if filepath.base(m.path) == "cred.png" || filepath.base(m.path) == "key.png" {
+		testing.expectf(t, m.bytes == 0 && m.pic.pixels == nil, "unexpected read: %s", m.path)
+	}
+	for alt in ([]string{"scheme", "proto", "nul", "bs", "cred", "secret"}) {
+		found := false
+		for p in v.lay.pieces do if p.kind == .Text && p.ink == .Muted && p.text == alt do found = true
+		testing.expect(t, found, alt)
+	}
+	md_settle(v, 0, v.lay.height + 1)
+	for m in v.embeds do if m.w > 0 do testing.expectf(t, m.pic.pixels != nil, "decoded: %s", m.path)
+	md_view_check(t, v)
 }
 
 // 4. Resize & scale contracts: linear-light/alpha exact fit, shown-size downscale, Retina 2x

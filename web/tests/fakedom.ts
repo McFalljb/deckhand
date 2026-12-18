@@ -107,6 +107,9 @@ export class FakeNode {
       if (v) this.appendChild(new FakeNode(3, String(v)));
     }
   }
+  get parentElement(): FakeNode | null {
+    return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+  }
   get firstChild(): FakeNode | null {
     return this.childNodes[0] ?? null;
   }
@@ -263,6 +266,9 @@ export class FakeElement extends FakeNode {
   scrollTo() {}
   getBoundingClientRect() {
     return { left: 0, top: 0, right: 320, bottom: 200, width: 320, height: 200 };
+  }
+  getClientRects() {
+    return [this.getBoundingClientRect()];
   }
   hasClass(cls: string): boolean {
     return this.className.split(/\s+/).includes(cls);
@@ -424,7 +430,7 @@ export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
 // local storage in place, and puts the real ones back after.
 export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; storage: Map<string, string>; press: (key: string, target?: FakeElement) => FakeEvent; click: (target: FakeElement) => FakeEvent }) => Promise<void>) {
   const g = globalThis as any;
-  const saved = { document: g.document, window: g.window, localStorage: g.localStorage, Event: g.Event, ResizeObserver: g.ResizeObserver };
+  const saved = { document: g.document, window: g.window, localStorage: g.localStorage, Event: g.Event, ResizeObserver: g.ResizeObserver, getComputedStyle: g.getComputedStyle };
   const doc = new FakeDocument();
   const root = doc.createElement("div");
   doc.body.appendChild(root);
@@ -443,6 +449,8 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
     observe() {}
     disconnect() {}
   };
+  // every element unpadded, in a row (elided text reads these)
+  g.getComputedStyle = () => ({ paddingLeft: "0", paddingRight: "0", fontWeight: "400", fontSize: "13px", fontFamily: "system-ui", flexDirection: "row", alignItems: "normal" });
   g.window = {
     setTimeout,
     clearTimeout,
@@ -484,6 +492,7 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
     g.localStorage = saved.localStorage;
     g.Event = saved.Event;
     g.ResizeObserver = saved.ResizeObserver;
+    g.getComputedStyle = saved.getComputedStyle;
   }
 }
 

@@ -65,7 +65,7 @@ persist_on_event :: proc(ev: Event) {
 		// the page's address and title are saved; loading and history are not
 		// (an empty `what`: a popup's new tab, saved)
 		if c := e.command.(Browser_Update); c.what != {} && c.what & {.Url, .Title} == {} do return
-	case Pi_Status_Update, Program_Status, Set_Unread, Mark_All_Read, Show_No_Session, Panel_Set, Panel_Remove, Action_Items_Set, Action_Item_Answer, Panel_Action, Set_Focus, Focus_Take, Focus_Release, Set_Files_Filter, Tab_Exited, Cancel_Confirmation, Bridge_Done, Agent_Model_Picker, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Update_Check, Update_Skip, Update_Later, Update_Download, Update_Install, Set_Update_Check, Update_Env, Update_Tick, Update_Checked, Update_Prepared, Install_Agy, Agy_Install_Step, Agy_Install_Done, Jobs_Sync, Jobs_Tick, Job_Run_Done, Job_Mark_Read, Job_Run_Now, Job_Stop, Job_Open, App_Update, App_Restart, App_Input, App_Call, App_Call_Done, App_Screenshot, App_Inspect, Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop, Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel, Claude_Comments, Claude_Prompt, Claude_Wait_Idle, Claude_Wait_Tick, Claude_Held_Op, Claude_Deliver, Claude_Todos, Claude_Task, Claude_Subagent, Claude_Background, Mod_Panel_Set, Mod_Panel_Remove, Mod_Panel_Action, Bar_Set, Bar_Remove, Mod_Style_Set, Mod_Style_Clear, Pi_Tab_Status, Pi_Tab_Send:
+	case Pi_Status_Update, Program_Status, Set_Page_Detail, Set_Unread, Mark_All_Read, Show_No_Session, Panel_Set, Panel_Remove, Action_Items_Set, Action_Item_Answer, Panel_Action, Set_Focus, Focus_Take, Focus_Release, Set_Files_Filter, Tab_Exited, Cancel_Confirmation, Bridge_Done, Agent_Model_Picker, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Update_Check, Update_Skip, Update_Later, Update_Download, Update_Install, Set_Update_Check, Update_Env, Update_Tick, Update_Checked, Update_Prepared, Install_Agy, Agy_Install_Step, Agy_Install_Done, Jobs_Sync, Jobs_Tick, Job_Run_Done, Job_Mark_Read, Job_Run_Now, Job_Stop, Job_Open, App_Update, App_Restart, App_Input, App_Call, App_Call_Done, App_Screenshot, App_Inspect, Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop, Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel, Claude_Comments, Claude_Prompt, Claude_Wait_Idle, Claude_Wait_Tick, Claude_Held_Op, Claude_Deliver, Claude_Todos, Claude_Task, Claude_Subagent, Claude_Background, Mod_Panel_Set, Mod_Panel_Remove, Mod_Panel_Action, Bar_Set, Bar_Remove, Mod_Style_Set, Mod_Style_Clear, Pi_Tab_Status, Pi_Tab_Send:
 		return
 	}
 	persist.gen += 1
@@ -363,6 +363,10 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 			// its address now and its title (browser_nav.odin); the back/forward list is not kept
 			ks(w, "url", bt.url)
 			ks(w, "title", tab.title)
+			if bt.opened_by_mod != "" { // a mod's card opened it: the label stays (mod_open.odin)
+				ks(w, "opened_by_mod", bt.opened_by_mod)
+				ks(w, "opened_by_name", bt.opened_by_name)
+			}
 		}
 		close_obj(w)
 	}
@@ -704,12 +708,16 @@ workspace_json :: proc() -> string {
 	if st.theme != .Graphite do ks(&w, "theme", enum_wire_name(st.theme))
 	if st.reduce_motion do kb(&w, "reduce_motion", true)
 	if st.dim_panes_off do kb(&w, "dim_panes", false)
+	if st.prompt_rail_off do kb(&w, "prompt_rail", false)
 	if st.term_text_pt != 0 do ki(&w, "terminal_text_size", st.term_text_pt)
 	if st.appearance != .System do ks(&w, "appearance", enum_wire_name(st.appearance))
 	if st.text_size != .Default do ks(&w, "text_size", enum_wire_name(st.text_size))
 
 	if st.claude_skip_permissions do kb(&w, "claude_skip_permissions", true)
+	if st.claude_inline_off do kb(&w, "claude_inline", false)
 	if st.codex_full_access do kb(&w, "codex_full_access", true)
+	if st.codex_inline_off do kb(&w, "codex_inline", false)
+	if st.pi_inline_off do kb(&w, "pi_inline", false)
 	if st.claude_usage_statusline_off do kb(&w, "claude_usage_statusline", false) // usage_claude.odin: on by default
 	if st.claude_usage_background_off do kb(&w, "claude_usage_background", false)
 	for h in Harness do if st.harness_flags[h] != "" do ks(&w, strings.concatenate({enum_wire_name(h), "_flags"}, context.temp_allocator), st.harness_flags[h]) // harness_flags.odin
@@ -910,6 +918,7 @@ workspace_restore :: proc(text: string) -> string {
 		if th, tok := enum_of(st, "theme", enum_wire_name([Theme_Id]string)^); tok do run(Set_Theme{name = th})
 		if rm, rok := st["reduce_motion"].(json.Boolean); rok do run(Set_Reduce_Motion{on = bool(rm)})
 		if dp, dok := st["dim_panes"].(json.Boolean); dok do run(Set_Dim_Panes{on = bool(dp)})
+		if pr, prok := st["prompt_rail"].(json.Boolean); prok do run(Set_Prompt_Rail{on = bool(pr)})
 		if pt, pok := num_of(st, "terminal_text_size"); pok do run(Set_Terminal_Text_Size{pt = int(pt)})
 		if ap, aok := enum_of(st, "appearance", enum_wire_name([Appearance]string)^); aok {
 			run(Set_Appearance{mode = ap})
@@ -920,7 +929,10 @@ workspace_restore :: proc(text: string) -> string {
 		if ts, tok := enum_of(st, "text_size", enum_wire_name([Text_Size]string)^); tok do run(Set_Text_Size{size = ts})
 		// chats_readonly (the removed Start chats read-only) in an older file: ignored
 		if sp, sok := st["claude_skip_permissions"].(json.Boolean); sok do run(Set_Claude_Default_Flags{skip_permissions = bool(sp), harness = .Claude})
+		if cl, clok := st["claude_inline"].(json.Boolean); clok do run(Set_Claude_Inline{on = bool(cl)})
 		if fa, fok := st["codex_full_access"].(json.Boolean); fok do run(Set_Claude_Default_Flags{skip_permissions = bool(fa), harness = .Codex})
+		if ci, cok := st["codex_inline"].(json.Boolean); cok do run(Set_Codex_Inline{on = bool(ci)})
+		if pin, pok := st["pi_inline"].(json.Boolean); pok do run(Set_Pi_Inline{on = bool(pin)})
 		if us, uok := st["claude_usage_statusline"].(json.Boolean); uok do run(Set_Claude_Usage{statusline = bool(us)})
 		if ub, uok := st["claude_usage_background"].(json.Boolean); uok do run(Set_Claude_Usage{background = bool(ub)})
 		for h in Harness do if hf, hok := st[strings.concatenate({enum_wire_name(h), "_flags"}, context.temp_allocator)].(json.String); hok do run(Set_Harness_Flags{harness = h, flags = hf}) // checked as the user's would be
@@ -1110,7 +1122,9 @@ workspace_restore :: proc(text: string) -> string {
 				// a web page (browser_nav.odin): its URL (in cwd), loaded once its session is focused
 				url, _ := to["url"].(json.String)
 				title, _ := to["title"].(json.String)
-				if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+				om, _ := to["opened_by_mod"].(json.String)
+				on, _ := to["opened_by_name"].(json.String)
+				if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], origin_mod = string(om), origin_name = string(on)})
 				continue
 			}
 			if kind == "claude" || kind == "codex" || kind == "agy" || kind == "copilot" {
@@ -1191,7 +1205,9 @@ workspace_restore :: proc(text: string) -> string {
 				if kind == "browser" {
 					url, _ := to["url"].(json.String)
 					title, _ := to["title"].(json.String)
-					if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					om, _ := to["opened_by_mod"].(json.String)
+					on, _ := to["opened_by_name"].(json.String)
+					if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], origin_mod = string(om), origin_name = string(on)})
 					continue
 				}
 				if kind == "claude" || kind == "codex" || kind == "agy" || kind == "copilot" {

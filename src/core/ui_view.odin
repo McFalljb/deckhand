@@ -135,7 +135,7 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 		for &p in s.projects do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name), u64(p.missing))
 		return &c.tools, h, 0
 	case "navigation":
-		uv_mix(&h, ui_view_hash(s.focus_widget), u64(s.layout.left_tab), u64(s.layout.left_open), u64(s.home_open))
+		uv_mix(&h, ui_view_hash(s.focus_widget), u64(s.layout.left_tab), u64(s.layout.left_open), u64(s.home_open), ui_view_hash(s.page_detail.page), ui_view_hash(s.page_detail.id))
 		return &c.navigation, h, 0
 	case "notifications":
 		for &n in s.notices.items {
@@ -267,6 +267,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
 		uv_b(&b, `,"left_open":`, s.layout.left_open)
 		uv_b(&b, `,"home_open":`, s.home_open)
+		// the Mods page's details drawer (mod_open.odin)
+		if s.page_detail.page != "" {
+			uv_s(&b, `,"page_detail":{"page":`, s.page_detail.page)
+			uv_s(&b, `,"id":`, s.page_detail.id)
+			strings.write_byte(&b, '}')
+		}
 		strings.write_byte(&b, '}')
 	case "workspaces":
 		uv_u(&b, `{"selected":`, s.selected_project)
@@ -412,7 +418,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `{"current":`, current)
 		uv_u(&b, `,"home":`, s.home)
 		tab := s.layout.left_tab
-		if tab == .Docks || tab == .All_Jobs || tab == .Inventory || (tab == .Sessions && (ui_focus_widget(s.focus_widget) == "atlas" || s.home_open)) {
+		if left_tab_is_global(tab) || (tab == .Sessions && (ui_focus_widget(s.focus_widget) == "atlas" || s.home_open)) {
 			uv_b(&b, `,"global_view":`, true)
 		}
 		count: u64
@@ -607,7 +613,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			case Claude_Tab:   mode = k.permission_mode
 			case Editor_Tab:   preview, doc_path = k.preview, k.path
 			case Markdown_Tab: source, doc_path = k.source, k.path
-			case Browser_Tab:  loading = k.loading
+			case Browser_Tab:
+				loading = k.loading
+				// a mod's card opened it: the tab strip places Deckhand's own label (origin_label)
+				if k.opened_by_mod != "" do uv_s(&b, `,"opened_by_mod":`, k.opened_by_name != "" ? k.opened_by_name : k.opened_by_mod)
 			}
 			doc, dirty := uv_doc(s, doc_path)
 			uv_s(&b, `,"permission_mode":`, mode)
@@ -1868,6 +1877,7 @@ uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
 				}
 				strings.write_byte(b, ']')
 			}
+			uv_row_details(b, &r, paths)
 			strings.write_string(b, `,"actions":[`)
 			for &a, k in r.actions {
 				if k > 0 do strings.write_byte(b, ',')
@@ -1882,6 +1892,41 @@ uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
 		strings.write_string(b, "]}")
 	}
 	strings.write_byte(b, ']')
+}
+
+// A row's details for its dialog (docs/PROTOCOL.md §5), each only when set: whether its
+// default action opens it (clickable), its cost, start and end, task, output, cwd, exit code,
+// skills, tokens, context and thinking. The task and output are the agent's text: their secrets
+// were masked as they arrived (panel_row_sanitize); paths are cut to their last part for a browser
+// or a hub, as the row's text is; never logged.
+@(private = "file")
+uv_row_details :: proc(b: ^strings.Builder, r: ^Panel_Row, paths: bool) {
+	uv_b(b, `,"clickable":`, r.clickable)
+	if r.cost_text != "" do uv_s(b, `,"cost":`, r.cost_text)
+	if r.started_ms > 0 {
+		uv_u(b, `,"started_ms":`, u64(r.started_ms))
+		// "14:05" in this Mac's time zone: for its own window only (a browser or hub may be elsewhere)
+		if paths do uv_s(b, `,"started_at":`, iso_local(r.started_ms / 1000)[11:16])
+	}
+	if r.ended_ms > 0 do uv_u(b, `,"ended_ms":`, u64(r.ended_ms))
+	if r.task != "" do uv_s(b, `,"task":`, uv_text(r.task, paths)) // its secrets masked as it arrived
+	if r.output != "" do uv_s(b, `,"output":`, uv_text(r.output, paths))
+	if r.cwd != "" do uv_s(b, `,"cwd":`, uv_text(r.cwd, paths))
+	if code, has := r.exit_code.?; has do fmt.sbprintf(b, `,"exit_code":%d`, code)
+	if len(r.skills) > 0 {
+		strings.write_string(b, `,"skills":[`)
+		for k, i in r.skills {
+			if i > 0 do strings.write_byte(b, ',')
+			json_quote(b, k)
+		}
+		strings.write_byte(b, ']')
+	}
+	if r.tokens_in > 0 do uv_u(b, `,"tokens_in":`, u64(r.tokens_in))
+	if r.tokens_out > 0 do uv_u(b, `,"tokens_out":`, u64(r.tokens_out))
+	if r.tokens_cache > 0 do uv_u(b, `,"tokens_cache":`, u64(r.tokens_cache))
+	if r.context_tokens > 0 do uv_u(b, `,"context_tokens":`, u64(r.context_tokens))
+	if r.context_limit > 0 do uv_u(b, `,"context_limit":`, u64(r.context_limit))
+	if r.thinking != "" do uv_s(b, `,"thinking":`, r.thinking)
 }
 
 // The kind of a session's tab ("" when it has none of that id).
@@ -2069,6 +2114,7 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 	case "term_text":               uv_u(b, `,"value":`, u64(max(st.term_text_pt, 0)))
 	case "reduce_motion":           B(b, st.reduce_motion)
 	case "dim_panes":               B(b, !st.dim_panes_off)
+	case "prompt_rail":             B(b, !st.prompt_rail_off)
 	case "update_checks":           B(b, !s.live.update.checks_off)
 	case "keep_sessions":           B(b, st.keep_sessions)
 	case "separate_core":           B(b, st.separate_core)
@@ -2077,9 +2123,12 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 	case "bell_dock":               B(b, !st.bell_dock_off)
 	case "agent_notify":            B(b, !st.notify_off)
 	case "claude_skip_permissions": B(b, st.claude_skip_permissions)
+	case "claude_inline":           B(b, !st.claude_inline_off)
 	case "claude_usage_statusline": B(b, !st.claude_usage_statusline_off)
 	case "claude_usage_background": B(b, !st.claude_usage_background_off)
 	case "codex_full_access":       B(b, st.codex_full_access)
+	case "codex_inline":            B(b, !st.codex_inline_off)
+	case "pi_inline":               B(b, !st.pi_inline_off)
 	case "agent_name":              S(b, st.agent_name != "" ? st.agent_name : AGENT_NAME_DEFAULT)
 	case "atlas_model":             S(b, st.agent_model)
 	case "atlas_learns":            B(b, st.atlas_learns)
@@ -2795,6 +2844,7 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	uv_b(b, `,"paused":`, st.mods_paused)
 	uv_s(b, `,"dial":`, enum_wire_name(st.dial_mods))
 	uv_s(b, `,"error":`, uv_red(a.mods_error, paths))
+	uv_b(b, `,"loading":`, a.mods_loading) // a window's core has not sent its list yet
 	strings.write_string(b, `,"items":[`)
 	for &x, i in a.mods.mods {
 		if i > 0 do strings.write_byte(b, ',')
@@ -2806,12 +2856,31 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 		uv_s(b, `,"status":`, x.status)
 		uv_s(b, `,"hold":`, x.hold)
 		uv_s(b, `,"hash":`, x.hash)
+		uv_s(b, `,"approved_hash":`, x.approved_hash)
+		uv_b(b, `,"has_previous":`, x.has_previous)
 		uv_arr(b, `,"caps":`, x.caps)
 		uv_arr(b, `,"pending_caps":`, x.pending_caps)
 		uv_u(b, `,"errors":`, u64(max(x.errors, 0)))
 		uv_s(b, `,"last_error":`, uv_red(x.last_error, paths))
 		uv_b(b, `,"archived":`, x.archived)
-		strings.write_byte(b, '}')
+		// its card on the Mods page (mod_open.odin): glyph, what a click does (from the approved
+		// version) and that in Deckhand's words, its uses and when it was last used ("" never)
+		uv_s(b, `,"icon":`, x.icon)
+		uv_s(b, `,"open":`, x.open)
+		title := ""
+		if kind, target, ok := mod_open_parse(x.open); ok && kind == .Action do for a in x.actions do if a.action_id == target do title = a.title
+		uv_s(b, `,"open_label":`, mod_open_label(x.open, title))
+		uv_s(b, `,"claim":`, uv_red(x.claim, paths))
+		uv_u(b, `,"use_count":`, u64(max(x.use_count, 0)))
+		uv_s(b, `,"last_used":`, usage_age_text(x.last_used_ts, time.now()._nsec / 1_000_000_000))
+		strings.write_string(b, `,"actions":[`)
+		for a, j in x.actions {
+			if j > 0 do strings.write_byte(b, ',')
+			uv_s(b, `{"id":`, a.action_id)
+			uv_s(b, `,"title":`, a.title)
+			strings.write_byte(b, '}')
+		}
+		strings.write_string(b, "]}")
 	}
 	strings.write_string(b, "]}")
 }

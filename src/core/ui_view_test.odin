@@ -10,6 +10,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:log"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -50,7 +51,11 @@ uvt_state :: proc() -> State {
 	acts[0] = {id = "stop", label = "Stop", confirm = true}
 	// an extension's row: a path in its badge, an action's id, label and prompt, and the row's id
 	acts[1] = {id = "open /Users/someone/secret-path/repo/a.log", label = "Open /Users/someone/secret-path/repo/a.log", prompt = "Reply about /Users/someone/secret-path/repo"}
-	append(&rows, Panel_Row{id = "w1", text = "Reviewer in /Users/someone/secret-path/repo", badge = "running", tone = .Accent, actions = acts, worktree_cwd = "/Users/someone/secret-path/wt"})
+	skills := make([]string, 1, context.temp_allocator)
+	skills[0] = "tdd"
+	append(&rows, Panel_Row{id = "w1", text = "Reviewer in /Users/someone/secret-path/repo", badge = "running", tone = .Accent, actions = acts, worktree_cwd = "/Users/someone/secret-path/wt",
+		clickable = true, cost_text = "$0.42", task = "Fix /Users/someone/secret-path/repo/a.go\nthen test", output = "wrote /Users/someone/secret-path/repo/out.txt\ndone",
+		cwd = "/Users/someone/secret-path/repo", exit_code = 1, started_ms = 1_800_000_000_000, skills = skills, tokens_in = 120000, tokens_out = 9000, context_tokens = 84000, context_limit = 200000, thinking = "high"})
 	append(&rows, Panel_Row{id = "/Users/someone/secret-path/repo/b.log", text = "a log", badge = "in /Users/someone/secret-path/repo"})
 	append(&pi.panels, Panel{id = "subagents", title = "Crew", rows = rows})
 	append(&s.open_sessions, os_)
@@ -413,8 +418,8 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
 		items := so["items"].(json.Array)
 		testing.expect_value(t, len(items), len(SETTINGS))
-		testing.expect_value(t, len(SETTINGS), 75)
-		testing.expect_value(t, int(so["count"].(json.Float)), 75)
+		testing.expect_value(t, len(SETTINGS), 79)
+		testing.expect_value(t, int(so["count"].(json.Float)), 79)
 		for &r, i in SETTINGS {
 			it := items[i].(json.Object)
 			if r.id == "atlas_learns" {
@@ -625,6 +630,20 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 			if scope.web || scope.hub do for leak in ([]string{"someone@", `"target"`, ".codex\""}) do testing.expectf(t, !strings.contains(text, leak), "%s (%v) leaks %q", sel, scope, leak)
 			if sel != "settings" do testing.expectf(t, !strings.contains(text, "someone@"), "%s (%v): no machine's ssh target", sel, scope)
 		}
+		// a row's details (docs/PROTOCOL.md §5): every client (their secrets were masked as they
+		// arrived: panel_row_details_secrets_masked_at_ingest)
+		for w in ([]string{`"clickable":true`, `"cost":"$0.42"`, `"exit_code":1`, `"skills":["tdd"]`, `"tokens_in":120000`, `"tokens_out":9000`, `"context_tokens":84000`, `"context_limit":200000`, `"thinking":"high"`}) {
+			testing.expectf(t, strings.contains(texts["agents"], w), "agents (%v) has %s", scope, w)
+		}
+		testing.expectf(t, !strings.contains(texts["agents"], "tokens_cache"), "agents (%v): an unreported count left out", scope)
+		// a start time in this Mac's zone is for this Mac's window; another device has the raw time
+		testing.expectf(t, strings.contains(texts["agents"], `"started_ms":1800000000000`), "agents (%v): its start", scope)
+		testing.expectf(t, strings.contains(texts["agents"], `"started_at":`) == !(scope.web || scope.hub), "agents (%v): this Mac's clock time only in its window", scope)
+		if scope.web || scope.hub {
+			for w in ([]string{`"task":"Fix a.go\nthen test"`, `"cwd":"repo"`, `"output":"wrote out.txt\n`}) do testing.expectf(t, strings.contains(texts["agents"], w), "agents (%v): details by their last part: %s", scope, w)
+		} else {
+			testing.expect(t, strings.contains(texts["agents"], `"cwd":"/Users/someone/secret-path/repo"`) && strings.contains(texts["agents"], `"task":"Fix /Users/someone/secret-path/repo/a.go\nthen test"`), "this Mac's window sees them as they are")
+		}
 		if scope.web || scope.hub {
 			testing.expect(t, strings.contains(texts["agents"], `"context":"read NOTES.md"`) && strings.contains(texts["agents"], `"text":"Reviewer in repo"`) && strings.contains(texts["agents"], `"description":"see PLAN.md"`), "texts by their last part")
 			for w in ([]string{`"badge":"in repo"`, `"id":"b.log"`, `{"id":"open a.log","label":"Open a.log","asks":false,"prompt":"Reply about repo"}`}) {
@@ -764,6 +783,10 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		ui_control_plane_note(c, {ok = true})
 		testing.expectf(t, ui_control_plane_rev == before + 1, "%v moves the revision", c)
 	}
+	// the master switch changes every mod's status: the Mods page reads the list again at once
+	atlas := ui_control_plane_part_rev[.Atlas]
+	ui_control_plane_note(Set_Mods_Enabled{on = true}, {ok = true})
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas], atlas + 1)
 	ui_control_plane_note(Proposal_Approve{id = "p"}, {ok = true, data = `{"approved":true,"id":"p","kind":"customization","detail":"{\"change_id\":77}"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 77 && ui_control_plane_undo.area == "atlas", "the approved change is the Inbox's undo")
 	// a fix brief approved after it changes nothing: no Undo (never 77's, which it did not do)
@@ -2128,5 +2151,69 @@ harness_account_sign_in_projection :: proc(t: ^testing.T) {
 		text, _ := ui_view_json(&s, "settings", {web = web}, &cp)
 		for field in ([]string{`"sign_in":"signed_out"`, `"sign_in":"keychain"`}) do testing.expect_value(t, strings.contains(text, field), !web)
 		for count in ([]string{`"prompts":3`, `"prompts":2`}) do testing.expect(t, strings.contains(text, count))
+	}
+}
+
+// Resource counter (review P2): the agents selector's bytes with N rows carrying a whole task and
+// output, reported as a trend; it stays within what its rows may carry (PANEL_TASK_MAX and
+// PANEL_OUTPUT_MAX each, plus the row's own fields), and a row's new output moves only it.
+// Recorded: 155307 bytes with 24 rows, 6471 a row (output 15 lines / 2 KiB; it was 8663 at 4 KiB).
+@(test)
+ui_view_agents_bytes_with_row_details :: proc(t: ^testing.T) {
+	s := uvt_state()
+	pi := &s.open_sessions[0].tabs[0]
+	pi.kind = Pi_Tab{}
+	N :: 24
+	rows := make([dynamic]Panel_Row, context.temp_allocator)
+	task := strings.repeat("word ", PANEL_TASK_MAX / 5, context.temp_allocator)
+	output := strings.repeat("line of output\n", PANEL_OUTPUT_MAX / 15, context.temp_allocator)
+	for i in 0 ..< N do append(&rows, Panel_Row{id = fmt.tprintf("w%d", i), text = "● worker 12s", badge = "Running", clickable = true, task = task, output = output})
+	pi.panels = make([dynamic]Panel, context.temp_allocator)
+	append(&pi.panels, Panel{id = "subagents", title = "Subagents", rows = rows})
+	_, base := uvt_all(&s, {web = true})
+	text, _ := ui_view_json(&s, "agents", {web = true})
+	per_row := len(text) / N
+	log.infof("agents selector: %d bytes with %d rows (%d a row)", len(text), N, per_row)
+	testing.expectf(t, len(text) <= N * (PANEL_TASK_MAX + PANEL_OUTPUT_MAX + 1024) + 64 * 1024, "agents %d bytes with %d rows", len(text), N)
+	// one row's output changes: agents moves, nothing else does
+	rows[3].output = "new line"
+	_, moved := uvt_all(&s, {web = true})
+	for sel in UI_VIEW_SELECTORS do testing.expectf(t, (moved[sel] != base[sel]) == (sel == "agents"), "%s moved: %v", sel, moved[sel] != base[sel])
+}
+
+// A window with a core of its own reads the core's mod list without waiting (client_core.odin):
+// before the core's first answer Atlas's Mods says loading (no error, no items); a failed answer
+// says its own error; a list shows its mods.
+@(test)
+ui_view_atlas_mods_loading_until_the_core_answers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_replica, saved_hook := replica_process, replica_mod_list
+	defer replica_process, replica_mod_list = saved_replica, saved_hook
+	replica_process = true
+	view :: proc() -> json.Object {
+		cp: Ui_Control_Plane
+		cp.atlas = ui_control_plane_gather_atlas()
+		text, _ := ui_view_json(&state, "atlas", {}, &cp)
+		v, err := json.parse_string(text, allocator = context.temp_allocator)
+		assert(err == nil, text)
+		return v.(json.Object)["mods"].(json.Object)
+	}
+	replica_mod_list = proc() -> Result {return {pending = true}}
+	m := view()
+	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, true)
+	testing.expect_value(t, m["error"].(json.String) or_else "?", "")
+	testing.expect_value(t, len(m["items"].(json.Array) or_else nil), 0)
+	replica_mod_list = proc() -> Result {return fail("the core could not read mod-state.json")}
+	m = view()
+	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, false)
+	testing.expect_value(t, m["error"].(json.String) or_else "", "the core could not read mod-state.json")
+	replica_mod_list = proc() -> Result {return {ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"a","name":"A","status":"loaded","hold":"none","hash":"h1","approved_hash":"h1","has_previous":true}]}`}}
+	m = view()
+	items := m["items"].(json.Array) or_else nil
+	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, false)
+	if testing.expect_value(t, len(items), 1) {
+		it := items[0].(json.Object)
+		testing.expect_value(t, it["approved_hash"].(json.String) or_else "", "h1")
+		testing.expect_value(t, it["has_previous"].(json.Boolean) or_else false, true)
 	}
 }

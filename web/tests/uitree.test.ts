@@ -13,10 +13,11 @@ import {
   applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
-import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, emptyFields, type UiTree, type PatchOp } from "../src/uitree/types.ts";
-import { childDir, nodeStyle, placePopover, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
+import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, hasFlag, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
-import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
+import { FakeEvent, flush, loadBundle, makeApp, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
+import { cascade } from "./minicss.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = (name: string) => readFileSync(join(here, "..", "..", "tests", "ui-wire", "v1", name + ".json"), "utf8");
@@ -42,7 +43,7 @@ test("golden full_minimal: decodes (text and object), passes uiir_check, re-enco
   assert.deepEqual(t.actions[2], { id: "ui.intent", args: '{"args":[1,2.5,"x"],"name":"pick"}', kind: 2 });
 });
 
-for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide", "patch_sheet"]) {
+for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide", "patch_sheet", "patch_tint", "patch_reveal"]) {
   test(`golden ${name}: re-encodes to its bytes, applies, and tree_diff of the result gives the vector again`, () => {
     const bytes = golden(name);
     const p = ok(decodePatchText(bytes));
@@ -805,7 +806,7 @@ test("elided text fits and keeps complete graphemes at both cuts", async () => {
   }
 });
 
-test("renderer: without canvas, both elision modes keep the full label and use CSS ellipsis", async () => {
+test("renderer: with room, both elision modes show the full label without a tooltip", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
     const r = applyPatch(full(), ok(decodePatchText(golden("patch_elide"))));
@@ -816,7 +817,168 @@ test("renderer: without canvas, both elision modes keep the full label and use C
       const label = root.find((e) => e.getAttribute("data-uit-key") === key)!;
       assert.equal(label.textContent, text);
       assert.equal(label.getAttribute("aria-label"), text);
-      assert.ok(label.hasClass("uit-cut"));
+      assert.equal(label.find((e) => e.getAttribute("role") === "tooltip"), null);
+    }
+  });
+});
+
+// Elided text in a fake flex row: a text's basis is its pinned width, else what it shows (fit), or
+// 0 when it grows; an overflow is taken from each child by basis × flex-shrink, extra room goes to
+// growing children; nothing is laid out while hidden (display:none). The observer fires, like a
+// ResizeObserver, only for elements whose size changed since the last frame. The page draws a
+// digit 10 px wide (tabular numerals) where the canvas says 8, as a real canvas ignores
+// font-variant-numeric; an absolutely positioned element is as wide as the text it draws.
+async function elisionLayout(run: (x: {
+  b: Bundle; root: FakeElement; frame: () => number; set: (o: { hidden?: boolean; room?: number }) => void;
+  render: (texts: { key: string; text: string; grow?: boolean; plain?: boolean }[]) => Promise<void>;
+  width: (key: string) => number;
+  shown: (key: string) => string;
+  drawn: (s: string) => number;
+  tip: (key: string) => boolean;
+}) => Promise<void>) {
+  // A bundle of its own: the measuring canvas is cached per module.
+  const b = await loadBundle(`export { UiTreeView } from "../uitree/Renderer.tsx";\nexport { decodeFull as decode } from "../uitree/store.ts";\n// elision layout`);
+  await withDom(b, async ({ root }) => {
+    const g = globalThis as any;
+    const proto = Object.getPrototypeOf(root);
+    const saved = { rect: proto.getBoundingClientRect, rects: proto.getClientRects, has: proto.hasAttribute, style: g.getComputedStyle, create: g.document.createElement };
+    let hidden = false, room = 200;
+    const own = (e: any) => e.childNodes.filter((c: any) => c.nodeType === 3).map((c: any) => c.data).join("");
+    const drawn = (s: string) => [...s].reduce((n, c) => n + (/[0-9]/.test(c) ? 10 : 8), 0);
+    const grows = (e: any) => e.getAttribute("data-uit-key")?.startsWith("grow");
+    const basis = (e: any) => grows(e) ? 0 : Math.min(room, e.style.width ? parseFloat(e.style.width) : drawn(own(e)));
+    const width = (e: any) => {
+      if (hidden) return 0;
+      if (e.style.position === "absolute") return drawn(e.textContent);
+      const row = e.parentNode.childNodes.filter((c: any) => c.nodeType === 1);
+      const total = row.reduce((n: number, c: any) => n + basis(c), 0);
+      if (total <= room) return grows(e) ? (room - total) / row.filter(grows).length : basis(e);
+      const weight = (c: any) => basis(c) * Number(c.style.flexShrink || 1);
+      return Math.max(0, basis(e) - (total - room) * weight(e) / row.reduce((n: number, c: any) => n + weight(c), 0));
+    };
+    proto.getBoundingClientRect = function () {
+      const w = width(this);
+      return { left: 0, top: 0, right: w, bottom: hidden ? 0 : 20, width: w, height: hidden ? 0 : 20 };
+    };
+    proto.getClientRects = function () { return hidden ? [] : [this.getBoundingClientRect()]; };
+    proto.hasAttribute ??= function (this: any, name: string) { return this.getAttribute(name) != null; };
+    g.getComputedStyle = () => ({ paddingLeft: "0", paddingRight: "0", fontWeight: "400", fontSize: "13px", fontFamily: "system-ui", flexDirection: "row", alignItems: "center" });
+    g.document.createElement = (tag: string) => tag === "canvas"
+      ? { getContext: () => ({ font: "", measureText: (s: string) => ({ width: s.length * 8 }) }) }
+      : saved.create.call(g.document, tag);
+    const observers: { cb: () => void; els: Set<any>; last: Map<any, string> }[] = [];
+    g.ResizeObserver = class {
+      o = { cb: () => {}, els: new Set<any>(), last: new Map<any, string>() };
+      constructor(cb: () => void) { this.o.cb = cb; observers.push(this.o); }
+      observe(el: any) { this.o.els.add(el); }
+      disconnect() { this.o.els.clear(); }
+    };
+    // One frame: each observer whose elements changed size is called once. Returns the calls.
+    const frame = () => {
+      let calls = 0;
+      for (const o of observers) {
+        let changed = false;
+        for (const el of o.els) {
+          const r = el.getBoundingClientRect(), size = `${r.width}x${r.height}`;
+          if (o.last.get(el) !== size) { o.last.set(el, size); changed = true; }
+        }
+        if (changed) { calls++; o.cb(); }
+      }
+      return calls;
+    };
+    try {
+      await run({
+        b, root, frame,
+        set: (o) => { hidden = o.hidden ?? hidden; room = o.room ?? room; },
+        render: async (texts) => {
+          const m = groupTree();
+          m.nodes = [{ id: "0x1", k: "row", key: "heading", c: texts.map((_, i) => "0x" + (i + 2).toString(16)) },
+            ...texts.map((t, i) => ({ id: "0x" + (i + 2).toString(16), p: "0x1", k: "text", key: t.key, t: t.text, fl: t.plain ? [] : ["elide_end"], ...(t.grow ? { l: { w: { k: "grow", v: 1 } } } : {}) }))];
+          const tree = ok(b.decode(m) as any) as UiTree;
+          b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+          await flush();
+        },
+        shown: (key) => own(root.find((e) => e.getAttribute("data-uit-key") === key)),
+        drawn,
+        tip: (key) => !!root.find((e) => e.getAttribute("data-uit-key") === key)!.find((e) => e.getAttribute("role") === "tooltip"),
+        width: (key) => root.find((e) => e.getAttribute("data-uit-key") === key)!.getBoundingClientRect().width,
+      });
+    } finally {
+      Object.assign(proto, { getBoundingClientRect: saved.rect, getClientRects: saved.rects, hasAttribute: saved.has });
+      g.getComputedStyle = saved.style;
+      g.document.createElement = saved.create;
+    }
+  });
+}
+
+// The phone's Bridge drawer is display:none until opened. A name cut to "" while hidden left its
+// machine heading without the machine's name (this Mac's and remote ones).
+test("renderer: elided text measured while hidden keeps its full text once shown", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ hidden: true });
+    await render([{ key: "name:0", text: "Studio" }, { key: "name:2", text: "Field laptop" }]);
+    frame(); await flush();
+    set({ hidden: false });
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.deepEqual([shown("name:0"), shown("name:2")], ["Studio", "Field laptop"]);
+  });
+});
+
+test("renderer: an elided text laid out at 0 px shows nothing, not its full text over its neighbours", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 0 });
+    await render([{ key: "grow", text: "Studio", grow: true }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.equal(shown("grow"), "");
+  });
+});
+
+test("renderer: an elided text with a few pixels of room settles instead of re-cutting every frame", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 5 });
+    await render([{ key: "name", text: "Studio" }]);
+    let calls = 0;
+    for (let i = 0; i < 20; i++) { calls += frame(); await flush(); }
+    assert.ok(calls <= 3, `observer called ${calls} times in 20 frames`);
+    assert.equal(shown("name"), "");
+  });
+});
+
+test("renderer: a text cut in a narrow room shows its full text again when the room widens", async () => {
+  await elisionLayout(async ({ set, render, frame, shown }) => {
+    set({ room: 30 });
+    await render([{ key: "name", text: "Field laptop" }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    const cut = shown("name");
+    assert.ok(cut.endsWith("…") && cut.length * 8 <= 30, cut);
+    set({ room: 400 });
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.equal(shown("name"), "Field laptop");
+  });
+});
+
+test("renderer: an elided text gives way before the status word beside it", async () => {
+  await elisionLayout(async ({ set, render, frame, shown, width }) => {
+    set({ room: 160 });
+    await render([{ key: "status", text: "Unread", plain: true }, { key: "place", text: " · this Mac · Coastal forecast" }]);
+    for (let i = 0; i < 4; i++) { frame(); await flush(); }
+    assert.ok(width("status") > 47.9, `Unread keeps its width: ${width("status")}`); // gives way by basis × 1000
+    assert.ok(shown("place").endsWith("…") && shown("place").length * 8 <= width("place"), shown("place"));
+  });
+});
+
+// "Used 11m ago" in a sidebar row: the canvas measured it 4 px narrower than the page draws it
+// (tabular numerals), so its box was pinned too narrow and .uit-clip cut it with no tooltip.
+test("renderer: an elided text with digits fits its box as drawn, or is cut with a tooltip", async () => {
+  await elisionLayout(async ({ set, render, frame, shown, width, drawn, tip }) => {
+    for (const room of [400, 90, 50]) {
+      set({ room });
+      await render([{ key: "meta", text: "Used 11m ago" }]);
+      for (let i = 0; i < 4; i++) { frame(); await flush(); }
+      const s = shown("meta");
+      assert.ok(drawn(s) <= width("meta"), `room ${room}: "${s}" draws ${drawn(s)} px in ${width("meta")}`);
+      assert.equal(tip("meta"), s !== "Used 11m ago", `room ${room}: "${s}" has a tooltip only when cut`);
+      if (room === 400) assert.equal(s, "Used 11m ago");
     }
   });
 });
@@ -1078,6 +1240,35 @@ test("native recovery, confirmation and browser controls have a token-independen
   for (const name of [".recovery", ".uit-confirm", ".confirm-bar", ".device-btn", ".device-sheet"]) assert.ok(focus[1].includes(name), name);
   assert.match(focus[2], /outline:\s*2px solid #[\da-f]{6};/i);
   assert.doesNotMatch(focus[2], /var\(/);
+});
+
+test("renderer: text size survives the wire and wins over a quiet tone", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const texts = [1, 2, 3, 4, 5].map((size, i) => ({ id: `0x${(i + 2).toString(16)}`, p: "0x1", k: "text", key: `t${size}`, t: "Aa", s: { size, tone: 3 } }));
+    const quiet = { id: "0x9", p: "0x1", k: "text", key: "quiet", t: "Aa", s: { tone: 3 } };
+    const m = groupTree();
+    m.nodes = [{ id: "0x1", k: "column", key: "root", c: [...texts.map((n) => n.id), quiet.id] }, ...texts, quiet];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    assert.equal(encodeFull(ok(decodeFull(JSON.parse(encodeFull(tree))))), encodeFull(tree), "size round-trips");
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    for (const size of [1, 2, 3, 4, 5]) assert.ok(root.one(`uit-sz-${size}`), `size ${size} has its class`);
+    assert.equal(root.all("uit-sz").length, 5, "unset size adds no class");
+    // a patch that changes only size reaches the tree, and the diff sees it (store.ts sameStripped)
+    const applied = (ops: readonly PatchOp[] | null) => { const a = applyOps(tree, ops ?? []); assert.ok(a.ok, a.ok ? "" : a.err); return a.tree; };
+    const was = tree.nodes.get("0x9")!;
+    const grown = applied([{ op: "put", id: "0x9", parent: "0x1", node: { ...was, style: { ...was.style, size: 3 } } }]);
+    assert.equal(grown.nodes.get("0x9")!.style.size, 3, "a size-only put applies");
+    assert.equal(treeEqual(tree, grown)[0], false, "trees that differ only in size are not equal");
+    assert.equal(encodeFull(applied(treeDiff(tree, grown))), encodeFull(grown), "the diff carries the size");
+  });
+  // the caption-for-quiet-text rule must not reach text with an explicit size
+  const quietRule = [...uitCss.matchAll(/([^{}]*\.uit-tone-2, \.uit-tone-3\)[^{}]*)\{[^{}]*font-size/g)].map(([, s]) => s);
+  assert.ok(quietRule.length >= 2 && quietRule.every((s) => s.includes(":not(.uit-sz)")), quietRule.join(" | "));
+  // nor the heading rules: an explicit size wins on a heading too (as on native)
+  const headingRule = [...uitCss.matchAll(/([^{}]*\[role="heading"\][^{}]*)\{[^{}]*font-size/g)].map(([, s]) => s);
+  assert.ok(headingRule.length >= 2 && headingRule.every((s) => s.includes(":not(.uit-sz)")), headingRule.join(" | "));
 });
 
 test("renderer: bundled icons have vectors and status tones keep their wire identity", async () => {
@@ -1713,13 +1904,87 @@ test("tree item: a disabled one ignores Enter and Space as it ignores a click; a
 
 test("tokens: align and justify read as the Lua VM writes them (0 unset, start, center, end, stretch, between)", () => {
   const size = { kind: "fit" as const, v: 0, min: 0, max: 0 };
-  const style = { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0 };
+  const style = emptyFields().style;
   const at = (align: number, justify: number) =>
     nodeStyle({ kind: "row", style, layout: { w: size, h: size, pad: [0, 0, 0, 0], gap: 0, dir: "row", align, justify, split: 0 } }, null);
   assert.equal(at(0, 0).alignItems, undefined);
   assert.equal(at(0, 0).justifyContent, undefined);
   assert.deepEqual([1, 2, 3, 4, 5].map((a) => at(a, 0).alignItems), ["flex-start", "center", "flex-end", "stretch", "stretch"]);
   assert.deepEqual([1, 2, 3, 4, 5].map((j) => at(0, j).justifyContent), ["flex-start", "center", "flex-end", "flex-start", "space-between"]);
+});
+
+// UI-API.md: bg = "accent/12" is the accent at 12% of its alpha over what is beneath. The golden
+// patch_tint (src/uiir golden_vectors) carries bg 12, fg 40 and border 99 percent; this pins that
+// the browser passes the wire's percent through unchanged into color-mix(in srgb, c p%,
+// transparent), which CSS Color 5 defines as c with its alpha times p. The window's own alphas for
+// the same vector are checked in src/ui_tree_test.odin (ui_tree_tint_alpha).
+test("tokens: a tint passes the wire's percent into color-mix over transparent, for every percent and colour prop", () => {
+  const a = applyPatch(full(), ok(decodePatchText(golden("patch_tint"))));
+  assert.ok(a.ok, a.ok ? "" : a.err);
+  const go = a.tree.nodes.get("0x5d7681a40affd61f")!, count = a.tree.nodes.get("0x5569a6aea7a661f0")!;
+  const mix = /^color-mix\(in srgb, var\(--uin-(\d+)\) (\d+)%, transparent\)$/;
+  const pct = (css: string) => {
+    const m = mix.exec(css);
+    assert.ok(m, css);
+    return [Number(m[1]), Number(m[2])];
+  };
+  assert.deepEqual(pct(nodeStyle(go, "row").backgroundColor), [1, 12]);
+  assert.deepEqual(pct(nodeStyle(count, "row").color), [1, 40]);
+  assert.deepEqual(pct(nodeStyle(count, "row").border.replace("1px solid ", "")), [2, 99]);
+  // every percent, every colour prop; none is the plain token
+  const n = emptyFields("row");
+  n.style.bg = n.style.fg = n.style.border = 3;
+  for (let p = 1; p <= 99; p++) {
+    n.style.bg_alpha = n.style.fg_alpha = n.style.border_alpha = p;
+    const css = nodeStyle(n, null);
+    for (const v of [css.background, css.color, css.border.replace("1px solid ", "")]) assert.equal(v, `color-mix(in srgb, var(--uin-3) ${p}%, transparent)`);
+  }
+  n.style.bg_alpha = n.style.fg_alpha = n.style.border_alpha = 0;
+  assert.deepEqual([nodeStyle(n, null).background, nodeStyle(n, null).color], ["var(--uin-3)", "var(--uin-3)"]);
+  // uiir_check: a tint needs its token and stays in 1..99
+  const t = a.tree;
+  for (const [field, tok, v] of [["bg_alpha", "bg", 100], ["fg_alpha", "fg", 12]] as const) {
+    const bad = { ...go, style: { ...go.style, [field]: v, ...(field === "fg_alpha" ? { [tok]: 0 } : {}) } };
+    const r = applyOps(t, [{ op: "put", id: go.id, parent: go.parent, node: bad }]);
+    assert.ok(!r.ok && r.err.includes("tint"), field);
+  }
+});
+
+// UI-API.md "Selection": which selected nodes draw the 2 px edge, and in which colour, is one
+// rule in both renderers. Swept over the whole small domain (kind, parent, fill, and the six
+// flags and props it reads) in a fixed order; the outcome string is the one the window's
+// uit_sel_edge gives (src/ui_tree_test.odin ui_tree_sel_edge_matches_the_browser), so the two
+// renderers agree case by case.
+function selEdgeSweep(edgeOf: (c: { kind: string; parent: string; bg: string; sel: boolean; dis: boolean; border: boolean; grow: boolean; kids: boolean; centred: boolean }) => string): string {
+  let out = "";
+  for (const kind of ["button", "tab", "tree_item", "row"])
+    for (const parent of ["vtablist", "row"])
+      for (const bg of ["", "sel", "dock_sel", "atlas_sel"])
+        for (const sel of [false, true]) for (const dis of [false, true]) for (const border of [false, true])
+          for (const grow of [false, true]) for (const kids of [false, true]) for (const centred of [false, true])
+            out += edgeOf({ kind, parent, bg, sel, dis, border, grow, kids, centred });
+  return out;
+}
+
+test("selection edge: one rule with the window, the area's accent for its own fill", () => {
+  const theme = { hash: "0x1", tokens: [["accent", "#111111"], ["atlas_accent", "#222222"], ["atlas_sel", "#333333"], ["border", "#444444"], ["dock_accent", "#555555"], ["dock_sel", "#666666"], ["sel", "#777777"]] as const };
+  const tok = (name: string) => theme.tokens.findIndex(([k]) => k === name) + 1;
+  const got = selEdgeSweep((c) => {
+    const n = { ...emptyFields(c.kind as UiNode["kind"]), children: c.kids ? ["0x9"] : [] };
+    n.flags = (c.sel ? 1 << 4 : 0) | (c.dis ? 1 << 5 : 0);
+    n.style.border = c.border ? tok("border") : 0;
+    n.style.bg = c.bg ? tok(c.bg) : 0;
+    n.layout = { ...n.layout, w: { ...n.layout.w, kind: c.grow ? "grow" : "fit" } };
+    n.layout.justify = c.centred ? 2 : 0;
+    const parent = emptyFields(c.parent === "vtablist" ? "scroll" : "row");
+    if (c.parent === "vtablist") parent.layout.dir = "column", parent.sem.role = 7;
+    const e = selEdge(n, parent, theme);
+    return e < 0 ? "-" : e === 0 ? "a" : e === tok("dock_accent") ? "d" : e === tok("atlas_accent") ? "t" : "?";
+  });
+  const want = readFileSync(join(here, "..", "..", "tests", "ui-wire", "sel-edge.txt"), "utf8").trim();
+  assert.equal(got, want);
+  // sometimes: each outcome occurs
+  for (const ch of "-adt") assert.ok(got.includes(ch), ch);
 });
 
 test("reviewed Inbox shortcuts respect text input, IME, repeat and disabled actions", async () => {
@@ -2143,4 +2408,168 @@ test("bundled renderer: toggles, tabs, folders and disabled controls carry their
     assert.equal(root.one("uit-k-button")!.textContent, "Edit");
     assert.match(root.textContent, /Edit at your Mac · Studio/);
   });
+});
+
+// UI-API.md reveal = "hover": s.reveal on the wire (golden patch_reveal above, from src/uiir). A
+// change of reveal alone is a change (the diff puts that node, and only it: the size-only patch
+// sameStripped once missed); 2 and up are refused like any unknown byte.
+test("reveal: a reveal-only change is a put of that node alone, and an unknown reveal is refused", () => {
+  const base = full();
+  let puts = 0;
+  for (const n of base.nodes.values()) {
+    if (n.id === base.root || REVEAL_REFUSED.has(n.kind)) continue; // a put names its parent: the root has none
+    const ops = applyOps(base, [{ op: "put", id: n.id, parent: n.parent, node: { ...n, style: { ...n.style, reveal: 1 } } }]);
+    assert.ok(ops.ok, ops.ok ? "" : ops.err);
+    const d = treeDiff(base, ops.tree)!;
+    assert.deepEqual(d.map((o) => [o.op, (o as any).id]), [["put", n.id]], n.key);
+    assert.equal(treeDiff(ops.tree, ops.tree)!.length, 0, "and none when nothing changed");
+    puts++;
+    const bad = applyOps(base, [{ op: "put", id: n.id, parent: n.parent, node: { ...n, style: { ...n.style, reveal: 2 } } }]);
+    assert.ok(!bad.ok && bad.err.includes("reveal"), n.key);
+  }
+  assert.equal(puts, [...base.nodes.values()].filter((n) => n.id !== base.root && !REVEAL_REFUSED.has(n.kind)).length); // every node that can take one
+});
+
+// The browser's half: the node keeps its place in the DOM, the focus order and the accessibility
+// tree (uit-reveal); its menu's trigger is marked while the menu is open (its row stays revealed);
+// a mod's node guarding the host's natives never takes it. The CSS hides it only where the pointer
+// can hover and reveals it for its parent's hover, focus within, selection or open menu.
+test("reveal: the node is marked, its open menu's trigger too; never a guard; hidden only with a hover pointer", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m: any = {
+      v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+      nodes: [
+        { id: "0x1", k: "column", key: "root", c: ["0x10", "0x20"] },
+        { id: "0x10", k: "menu", key: "menu", p: "0x1", c: ["0x11"] },
+        { id: "0x11", k: "menu_item", key: "rename", p: "0x10", t: "Rename" },
+        { id: "0x20", k: "row", key: "row", p: "0x1", c: ["0x21", "0x22"] },
+        { id: "0x21", k: "button", key: "pick", p: "0x20", t: "Session", e: { press: 1 } },
+        { id: "0x22", k: "button", key: "more", p: "0x20", t: "⋯", s: { reveal: 1 }, sem: { label: "Actions" }, e: { press: 1 } },
+      ],
+      actions: [{ id: "ui.intent", args: { name: "menu" }, kind: 2 }], providers: [{ id: "deckhand", trust: "bundled" }],
+    };
+    const draw = async (x: any) => {
+      const tree = ok(b.decode(x) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+      await flush();
+    };
+    const key = (k: string) => root.find((e) => e.getAttribute("data-uit-key") === k);
+    // what the stylesheet does with it: hidden and not clickable at rest where the pointer can
+    // hover; shown and clickable for its parent's hover, focus within, selection or open menu; always
+    // shown with a touch pointer
+    const hover = (q: string) => q === "(hover: hover) and (pointer: fine)" || q === "(hover: hover)";
+    const pointer = cascade(uitCss, "pointer-events", { inherit: true, initial: "auto", media: hover });
+    const opacity = cascade(uitCss, "opacity", { inherit: false, initial: "1", media: hover });
+    const touch = cascade(uitCss, "opacity", { inherit: false, initial: "1" });
+    const shown = (el: FakeElement, env = {}) => opacity(el, env) !== "0" && pointer(el, env) !== "none";
+    await draw(m);
+    const more = key("more")!;
+    assert.ok(more.hasClass("uit-reveal") && !key("pick")!.hasClass("uit-reveal"));
+    assert.ok(!shown(more) && opacity(more) === "0" && pointer(more) === "none", "hidden and not clickable at rest");
+    assert.notEqual(touch(more), "0", "a touch pointer always sees it");
+    assert.ok(!shown(more, { hover: key("menu") }), "another node's hover does not reveal it");
+    assert.ok(shown(more, { hover: key("pick") }), "its row hovered");
+    assert.ok(shown(more, { hover: more }), "itself hovered");
+    assert.ok(shown(more, { focus: key("pick") }), "focus within its row");
+    key("row")!.className += " uit-sel";
+    assert.ok(shown(more), "its row selected");
+    key("row")!.className = key("row")!.className.replace(" uit-sel", "");
+    assert.equal(more.getAttribute("data-uit-item"), "", "in the focus order");
+    assert.equal(more.getAttribute("aria-label"), "Actions");
+    more.click();
+    m.gen++;
+    m.nodes[1].e = { toggle: 1 };
+    await draw(m);
+    assert.equal(key("more")!.getAttribute("data-uit-open"), "", "its menu open: marked");
+    assert.ok(shown(key("more")!), "its menu open: shown");
+    m.gen++;
+    delete m.nodes[1].e;
+    await draw(m);
+    assert.equal(key("more")!.getAttribute("data-uit-open"), null, "closed: not");
+    assert.ok(!shown(key("more")!), "closed: hidden again");
+    // a mod's node: marked, unless it guards the host's natives
+    await draw(guardedTree({ s: { reveal: 1 } }, false));
+    assert.ok(key("mod")!.hasClass("uit-reveal"));
+    await draw(guardedTree({ s: { reveal: 1 } }));
+    assert.ok(key("mod")!.hasClass("uit-guard") && !key("mod")!.hasClass("uit-reveal"));
+  });
+});
+
+// A stack's upper layer passes the pointer to what is under it, except where the native window
+// hit-tests (ui_tree.odin: an interactive kind, an event or focus, a scroll; a cut text with no
+// control around it, for its tooltip): there it takes the press, on web as on the Mac. Swept over
+// the layer's nodes against that rule, with the stylesheet's own cascade.
+test("stack: an upper layer takes the pointer exactly where the native window hit-tests", async () => {
+  const b = await R();
+  const pointer = cascade(uitCss, "pointer-events", { inherit: true, initial: "auto" });
+  await withDom(b, async ({ root }) => {
+    const m = {
+      v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+      nodes: [
+        { id: "0x1", k: "stack", key: "stack", c: ["0x2", "0x10", "0x20"] },
+        { id: "0x2", k: "column", key: "under", p: "0x1", c: ["0x3"] },
+        { id: "0x3", k: "button", key: "below", p: "0x2", t: "Below", e: { press: 1 } },
+        { id: "0x10", k: "column", key: "layer", p: "0x1", c: ["0x11", "0x13", "0x15", "0x16", "0x17", "0x18", "0x19", "0x1a", "0x1b", "0x1c"] },
+        { id: "0x11", k: "scroll", key: "list", p: "0x10", c: ["0x12"] },
+        { id: "0x12", k: "text", key: "list_line", p: "0x11", t: "Line" },
+        { id: "0x13", k: "row", key: "context_row", p: "0x10", c: ["0x14"], e: { context: 1 } },
+        { id: "0x14", k: "text", key: "context_text", p: "0x13", t: "Right-click me" },
+        { id: "0x15", k: "tree_item", key: "unordered", p: "0x10", t: "Item", f: { order: -1 } },
+        { id: "0x16", k: "row", key: "double_row", p: "0x10", e: { double_click: 1 } },
+        { id: "0x17", k: "column", key: "drop_column", p: "0x10", e: { drop: 1 } },
+        { id: "0x18", k: "row", key: "focus_row", p: "0x10", f: { on: true } },
+        { id: "0x19", k: "button", key: "go", p: "0x10", t: "Go", e: { press: 1 } },
+        { id: "0x1a", k: "text", key: "plain", p: "0x10", t: "Plain" },
+        { id: "0x1b", k: "row", key: "plain_row", p: "0x10" },
+        { id: "0x1c", k: "row", key: "disabled_row", p: "0x10", fl: ["disabled"], e: { context: 1 } },
+        { id: "0x20", k: "row", key: "context_layer", p: "0x1", c: ["0x21"], e: { context: 1 } },
+        { id: "0x21", k: "text", key: "context_layer_text", p: "0x20", t: "A layer with a menu" },
+      ],
+      actions: [{ id: "ui.intent", args: { name: "x" }, kind: 2 }], providers: [{ id: "deckhand", trust: "bundled" }],
+    };
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    // the native rule (ui_tree.odin uit_node: hit := !disabled && (kind in INTERACTIVE_KINDS ||
+    // uit_has_event(n) || n.focus.focusable); a scroll always), and inside a hit node its region
+    const interactive = new Set(["button", "toggle", "field", "menu_item", "tree_item", "tab"]);
+    const hit = (n: UiNode) => n.kind === "scroll" || (!hasFlag(n, "disabled") && (interactive.has(n.kind) || n.events.some(Boolean) || n.focus.on));
+    let taken = 0, passed = 0;
+    for (const [id, n] of tree.nodes) {
+      const el = root.find((e) => e.getAttribute("data-uit-id") === id);
+      if (!el || !el.closest('[data-uit-key="layer"], [data-uit-key="context_layer"]')) continue;
+      let want = false;
+      for (let x: UiNode | undefined = n; x && x.key !== "stack"; x = tree.nodes.get(x.parent)) want ||= hit(x);
+      assert.equal(pointer(el) !== "none", want, `${n.key}: ${want ? "takes" : "passes"} the press`);
+      want ? taken++ : passed++;
+    }
+    assert.deepEqual([taken, passed], [11, 4], "both sides of the rule ran");
+    const below = root.find((e) => e.getAttribute("data-uit-key") === "below")!;
+    assert.notEqual(pointer(below), "none", "the layer under it keeps its controls");
+  });
+});
+
+// UI-API.md: reveal is for small row actions. A reveal on what floats, scrolls, stacks, splits or
+// holds a component, a surface or a native is refused by the decoder (as by uiir_check and the
+// walker), so a hidden dialog can never be a click target: swept over every kind, real decodes.
+test("reveal: refused on every kind in REVEAL_REFUSED, accepted on the rest", () => {
+  let refused = 0, accepted = 0;
+  for (const kind of NODE_KIND_NAMES.slice(1)) {
+    const node: any = { id: "0x2", p: "0x1", k: kind, key: "x", s: { reveal: 1 } };
+    if (kind === "surface") node.sf = { k: "terminal", view: "0x9", vk: 1 };
+    if (kind === "native") node.n = "attention";
+    const r = decodeFull({ v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x1", tokens: {} }, root: "0x1",
+      nodes: [{ id: "0x1", k: "row", key: "row", c: ["0x2"] }, node], actions: [], providers: [{ id: "deckhand", trust: "bundled" }] });
+    const why = r.ok ? "" : r.err;
+    if (REVEAL_REFUSED.has(kind)) {
+      assert.match(why, /reveal/, kind);
+      refused++;
+    } else {
+      assert.doesNotMatch(why, /reveal/, kind);
+      accepted++;
+    }
+  }
+  assert.equal(refused, REVEAL_REFUSED.size); // sometimes: both sides ran
+  assert.ok(accepted > 10);
 });

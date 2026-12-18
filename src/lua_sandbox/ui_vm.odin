@@ -90,8 +90,12 @@ UI_PHASE_NAMES := [UI_Phase]string {
 // The prop names the walker reads (ui/api.lua lists the same: uilua_test checks it).
 UI_TONE_NAMES := [?]string{"", "default", "muted", "secondary", "accent", "running", "waiting", "done", "error", "on_accent"}
 UI_WEIGHT_NAMES := [?]string{"", "regular", "medium", "semibold", "bold"}
+// Text sizes (uiir.Style.size): caption, body, title (section), heading (surface), display (hero).
+UI_SIZE_NAMES := [?]string{"", "caption", "body", "title", "heading", "display"}
 UI_ALIGN_NAMES := [?]string{"", "start", "center", "end", "stretch", "between"}
 UI_MOTION_NAMES := [?]string{"", "hover", "switch", "slide"}
+// reveal (uiir.Style.reveal): "hover" draws a node only while its parent is hovered, focused within or selected.
+UI_REVEAL_NAMES := [?]string{"", "hover"}
 UI_NAV_NAMES := [?]string{"", "vertical", "horizontal", "grid"}
 UI_LIVE_NAMES := [?]string{"", "polite", "assertive"}
 UI_ROLE_NAMES := [?]string {
@@ -1633,6 +1637,7 @@ UI_Walk :: struct {
 	err:      string,
 	err_line: u32,
 	err_buf:  [320]u8,
+	in_reveal: int, // reveal = "hover" nodes around the node walked
 }
 
 @(private = "file")
@@ -1805,17 +1810,28 @@ ui_get_name :: proc(L: ^State, t: c.int, name: cstring, names: []string, w: ^UI_
 	return u8(i)
 }
 
+// A token prop: a theme token's name, or for a colour (tint) "<name>/<NN>", the token at NN
+// percent (1..99) of its alpha (uiir.token_tint_split).
 @(private = "file")
-ui_token :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32) -> uiir.Token {
+ui_token :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32, tint: ^u8 = nil) -> uiir.Token {
 	s, ok := ui_get_str(L, t, name)
 	if !ok do return 0
+	tok, pct, tok_ok := uiir.token_tint_split(s)
+	if !tok_ok || (pct != 0 && tint == nil) {
+		if tint == nil do ui_walk_fail(w, line, "%s = %q is not a theme token", name, s)
+		else do ui_walk_fail(w, line, "%s = %q is not a theme token or <token>/<1-99>", name, s)
+		return 0
+	}
 	lo, hi := 0, len(w.tokens)
 	for lo < hi {
 		mid := (lo + hi) / 2
-		if w.tokens[mid][0] < s do lo = mid + 1
+		if w.tokens[mid][0] < tok do lo = mid + 1
 		else do hi = mid
 	}
-	if lo < len(w.tokens) && w.tokens[lo][0] == s do return uiir.Token(lo + 1)
+	if lo < len(w.tokens) && w.tokens[lo][0] == tok {
+		if tint != nil do tint^ = pct
+		return uiir.Token(lo + 1)
+	}
 	ui_walk_fail(w, line, "%s = %q is not a theme token", name, s)
 	return 0
 }
@@ -2021,13 +2037,27 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	n.layout.justify = ui_get_name(L, idx, "justify", UI_ALIGN_NAMES[:], w, line)
 
 	// style
-	n.style.bg = ui_token(L, idx, "bg", w, line)
-	n.style.fg = ui_token(L, idx, "fg", w, line)
-	n.style.border = ui_token(L, idx, "border", w, line)
+	n.style.bg = ui_token(L, idx, "bg", w, line, &n.style.bg_alpha)
+	n.style.fg = ui_token(L, idx, "fg", w, line, &n.style.fg_alpha)
+	n.style.border = ui_token(L, idx, "border", w, line, &n.style.border_alpha)
 	n.style.radius = ui_token(L, idx, "radius", w, line)
 	n.style.weight = ui_get_name(L, idx, "weight", UI_WEIGHT_NAMES[:], w, line)
 	n.style.tone = ui_get_name(L, idx, "tone", UI_TONE_NAMES[:], w, line)
 	n.style.motion = ui_get_name(L, idx, "motion", UI_MOTION_NAMES[:], w, line)
+	n.style.size = ui_get_name(L, idx, "size", UI_SIZE_NAMES[:], w, line)
+	// reveal: "hover", or false/nil for always; any other value is refused (not ignored)
+	switch ui_field(L, idx, "reveal") {
+	case LUA_TNIL:
+	case LUA_TBOOLEAN:
+		if lua_toboolean(L, -1) != 0 do ui_walk_fail(w, line, "reveal = true is not one of %v", UI_REVEAL_NAMES[1:])
+	case LUA_TSTRING:
+		v, _ := lua_to_odin_string(L, -1)
+		if i, found := ui_name_index(UI_REVEAL_NAMES[:], v); found && i != 0 do n.style.reveal = u8(i)
+		else do ui_walk_fail(w, line, "reveal = %q is not one of %v", v, UI_REVEAL_NAMES[1:])
+	case:
+		ui_walk_fail(w, line, "reveal = %s is not one of %v", lua_typename(L, lua_type(L, -1)), UI_REVEAL_NAMES[1:])
+	}
+	lua_pop(L, 1)
 
 	// semantics and focus
 	n.sem.role = ui_get_name(L, idx, "role", UI_ROLE_NAMES[:], w, line)
@@ -2062,7 +2092,8 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	if b, _ := ui_get_bool(L, idx, "active"); b do n.flags += {.Selected}
 	if b, _ := ui_get_bool(L, idx, "disabled"); b do n.flags += {.Disabled}
 	if b, _ := ui_get_bool(L, idx, "wrap"); b do n.flags += {.Wrap}
-	if b, _ := ui_get_bool(L, idx, "clip"); b do n.flags += {.Clip}
+	clip, _ := ui_get_bool(L, idx, "clip")
+	if clip do n.flags += {.Clip}
 	if n.kind == .Text {
 		if elide := ui_get_name(L, idx, "elide", {"", "end", "middle"}, w, line); elide != 0 {
 			n.flags += {.Clip}
@@ -2154,7 +2185,16 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		}
 		lua_pop(L, 1)
 	}
+	// reveal = "hover" is for small row actions: not on, nor around, what floats, scrolls, clips
+	// or holds another component or a surface (a tooltip inside one is its host's)
+	if n.style.reveal != 0 && (n.kind in uiir.REVEAL_REFUSED || clip) {
+		ui_walk_fail(w, line, "reveal = \"hover\" is for small row actions: not on %s", clip ? "a node with clip = true" : fmt.tprintf("ui.%s", kname))
+	} else if w.in_reveal > 0 && (n.kind in uiir.REVEAL_REFUSED && n.kind != .Tooltip || clip) {
+		ui_walk_fail(w, line, "%s inside a reveal = \"hover\" node: it is for small row actions", clip ? "clip = true" : fmt.tprintf("ui.%s", kname))
+	}
 	if w.err != "" || w.b.err != "" do return
+	if n.style.reveal != 0 do w.in_reveal += 1
+	defer if n.style.reveal != 0 do w.in_reveal -= 1
 
 	uiir.builder_open(&w.b, n, s)
 	defer uiir.builder_close(&w.b)

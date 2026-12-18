@@ -46,7 +46,7 @@ ui_error :: proc "c" (e: clay.ErrorData) {
 ui_measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfig, user: rawptr) -> clay.Dimensions {
 	context = core.app_context
 	kind, bold := font_id_split(config.fontId)
-	return {text_width(string(text.chars[:text.length]), kind, bold, font_id_italic(config.fontId), font_id_semibold(config.fontId)), text_line_height(kind)}
+	return {text_width(string(text.chars[:text.length]), kind, bold, font_id_italic(config.fontId), font_id_semibold(config.fontId), font_id_medium(config.fontId)), text_line_height(kind)}
 }
 
 // ---- token helpers ----
@@ -75,13 +75,13 @@ txt :: proc(col: core.Rgba, weight: u16 = WEIGHT_REGULAR) -> clay.TextElementCon
 
 text_w :: proc(s: string, weight: u16 = WEIGHT_REGULAR) -> f32 {
 	kind, bold := font_id_split(weight)
-	return text_width(s, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+	return text_width(s, kind, bold, font_id_italic(weight), font_id_semibold(weight), font_id_medium(weight))
 }
 
 // Clips s to max_w pixels (temp allocator when cut), with an ellipsis.
 clip :: proc(s: string, max_w: f32, weight: u16 = WEIGHT_REGULAR) -> string {
 	kind, bold := font_id_split(weight)
-	return text_clip(s, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+	return text_clip(s, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight), font_id_medium(weight))
 }
 
 // s as at most max_lines lines no wider than max_w, joined with "\n" (temp
@@ -97,7 +97,7 @@ wrap_clip :: proc(s: string, max_w: f32, max_lines: int, weight: u16 = WEIGHT_RE
 	for rest != "" {
 		if n > 0 do strings.write_byte(&b, '\n')
 		n += 1
-		fit := text_fit(rest, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+		fit := text_fit(rest, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight), font_id_medium(weight))
 		if n == max_lines || fit == len(rest) {
 			strings.write_string(&b, clip(rest, max_w, weight))
 			break
@@ -393,13 +393,16 @@ ui_text_input :: proc(cfg: UI_Text_Input_Cfg) {
 
 // ---- layout ----
 
+// A new frame: what asked for the next one (a fade, a shine, a spinner) asks again (ui_layout; tests).
+ui_frame_requests_reset :: proc() {animating, shine_drawn, spin_drawn = false, false, false}
+
 // Layout passes so far (ui_layout): what was laid out in the last one is on screen.
 ui_layout_pass: u64
 
 // The frame's layout: the Lua tree with the host's protected layers over it (ui_host_bridge.odin).
 ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_layout_pass += 1
-	animating, shine_drawn, spin_drawn = false, false, false
+	ui_frame_requests_reset()
 	ui_win_w = w
 	ui_win_h = h
 	confirm_bar_sync_focus()
@@ -716,9 +719,11 @@ draw_border :: proc(x, y, w, h: f32, bd: clay.BorderRenderData, rect: Rect_Sink 
 	if col.a == 0 do return
 	t, b := f32(bd.width.top), f32(bd.width.bottom)
 	l, r := f32(bd.width.left), f32(bd.width.right)
+	// A corner follows the box's curve when a side meeting there is drawn and thinner than the
+	// radius; with one side alone (a 2 px selection edge) it tapers along the curve, as CSS does.
 	round :: proc(radius, w, h, side_a, side_b: f32) -> f32 {
 		k := corner_px(radius, w, h)
-		return side_a > 0 && side_b > 0 && side_a < k && side_b < k ? k : 0
+		return (side_a > 0 || side_b > 0) && side_a < k && side_b < k ? k : 0
 	}
 	tl, tr := round(bd.cornerRadius.topLeft, w, h, t, l), round(bd.cornerRadius.topRight, w, h, t, r)
 	bl, br := round(bd.cornerRadius.bottomLeft, w, h, b, l), round(bd.cornerRadius.bottomRight, w, h, b, r)
@@ -768,20 +773,48 @@ ui_scissor_intersection :: proc(scissor_stack: [][4]f32, b: clay.BoundingBox) ->
 	return next, next.x < next.z && next.y < next.w
 }
 
+// What ui_draw runs of Clay's commands: none inside an empty scissor (Metal's Sokol backend clamps
+// an empty scissor to one pixel: the whole clipped subtree is skipped, nested scissors too; ui_draw
+// opens the skip at its ScissorStart), and no paint inside a reveal node at rest (ui_tree.odin
+// UIT_VEIL: from its OverlayColorStart to its End, matched by element id as Clay leaves out the
+// start of an offscreen element). The veils are kept inside a skip too: Clay puts an element's
+// OverlayColorStart before its own ScissorStart and its End before its ScissorEnd.
+UI_Draw_Pass :: struct {
+	skipping: int,
+	veils:    [dynamic]u32,
+}
+
+ui_draw_pass :: proc(p: ^UI_Draw_Pass, cmd: ^clay.RenderCommand) -> (run: bool) {
+	#partial switch cmd.commandType {
+	case .OverlayColorStart:
+		append(&p.veils, cmd.id)
+		return false
+	case .OverlayColorEnd:
+		if len(p.veils) > 0 && p.veils[len(p.veils) - 1] == cmd.id do pop(&p.veils)
+		return false
+	}
+	if p.skipping > 0 {
+		if cmd.commandType == .ScissorStart do p.skipping += 1
+		if cmd.commandType == .ScissorEnd do p.skipping -= 1
+		return false
+	}
+	#partial switch cmd.commandType {
+	case .Rectangle, .Text, .Border, .Custom, .Image:
+		return len(p.veils) == 0
+	}
+	return true
+}
+
 // Draws Clay's commands [from, to) (inside draw_begin/draw_end).
 ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 	scissor_stack: [dynamic][4]f32
 	scissor_stack.allocator = context.temp_allocator
-	skipping := 0
+	pass := UI_Draw_Pass{veils = make([dynamic]u32, context.temp_allocator)}
+	// a veil opens and closes inside one Clay root, so inside one layer's range
+	when ODIN_DEBUG || ODIN_TEST do defer assert(len(pass.veils) == 0, "ui_draw: a reveal veil left open")
 	for i in from ..< to {
 		cmd := &cmds.internalArray[i]
-		// Metal's Sokol backend clamps an empty scissor to one pixel. Skip
-		// the entire clipped subtree instead, including nested scissors.
-		if skipping > 0 {
-			if cmd.commandType == .ScissorStart do skipping += 1
-			if cmd.commandType == .ScissorEnd do skipping -= 1
-			continue
-		}
+		if !ui_draw_pass(&pass, cmd) do continue
 		b := cmd.boundingBox
 		switch cmd.commandType {
 		case .Rectangle:
@@ -793,12 +826,12 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 			col := to_rgba(t.textColor)
 			if col.a == 0 do continue
 			kind, bold := font_id_split(t.fontId)
-			draw_text(b.x, b.y, string(t.stringContents.chars[:t.stringContents.length]), col, kind, bold, font_id_italic(t.fontId), font_id_semibold(t.fontId))
+			draw_text(b.x, b.y, string(t.stringContents.chars[:t.stringContents.length]), col, kind, bold, font_id_italic(t.fontId), font_id_semibold(t.fontId), font_id_medium(t.fontId))
 		case .Border:
 			draw_border(b.x, b.y, b.width, b.height, cmd.renderData.border)
 		case .ScissorStart:
 			next, visible := ui_scissor_intersection(scissor_stack[:], b)
-			if !visible {skipping = 1; continue}
+			if !visible {pass.skipping = 1; continue}
 			sgl.end()
 			append(&scissor_stack, next)
 			sgl.scissor_rect(i32(next[0]), i32(next[1]), i32(max(f32(0), next[2] - next[0])), i32(max(f32(0), next[3] - next[1])), true)

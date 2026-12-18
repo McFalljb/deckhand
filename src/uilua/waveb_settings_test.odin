@@ -114,16 +114,16 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "item:pi-subagents/detail")].text), "Needs pi first")
 			waveb_fire(t, &h, p, "copy:pi", "press", "", `"action":"setup_copy"`, `"item":"pi"`)
 			waveb_fire(t, &h, p, "refresh", "press", "", `"action":"setup_refresh"`)
-			waveb_fire(t, &h, p, "header/back")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "header/back") // beside the rail, entries switch in place
 			waveb_fire(t, &h, p, "sub:agy")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "item:agy/detail")].text), "Failed: invalid signature")
 			waveb_fire(t, &h, p, "control:agy_status/install", "press", "", `"action":"install_agy"`)
-			waveb_fire(t, &h, p, "header/back")
+			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "header/back")
 			waveb_fire(t, &h, p, "harness-summary/checklist", "press", "", `"action":"setup_sheet"`, `"open":true`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"setup":{"agents":[{"id":"agy","harness":"agy","kind":"harness","state":"missing","detail":"Installing agy: checking"}]}}`))
 			host_update(&h)
-			testing.expect(t, waveb_find(tr, "agy/install") == 0, "never infer an offer from missing alone")
+			testing.expect(t, waveb_find(tr, "agy/install") == 0 && waveb_find(tr, "control:agy_status/install") == 0, "never infer an offer from missing alone")
 		} else {
 			testing.expect_value(t, waveb_find(tr, "control:agy_status/install"), 0)
 			{
@@ -242,18 +242,17 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				host_update(&h)
 				section(t, &h, p, "safety")
 				waveb_fire(t, &h, p, "sub:mods")
-				for key in ([]string{"approve", "reload", "reload_all", "disable", "revert", "pause_mods"}) {
+				// Settings keeps the switches; each mod's buttons are on the Mods page (mods_page_test.odin)
+				for key in ([]string{"approve", "reload", "disable", "revert"}) do testing.expectf(t, waveb_find(tr, key) == 0, "%s: no per-mod %s in Settings", platform, key)
+				for key in ([]string{"reload_all", "pause_mods"}) {
 					i := waveb_find(tr, key)
-					local_only := key == "approve" || key == "reload" || key == "reload_all"
-					testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (platform == "web" && local_only), "%s: %s permission", platform, key)
+					testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (platform == "web" && key == "reload_all"), "%s: %s permission", platform, key)
 				}
-				if platform == "macos" {
-					waveb_fire(t, &h, p, "approve", "press", "", `"action":"mod_approve"`, `"id":"demo"`, `"hash":"abc"`)
-					waveb_fire(t, &h, p, "reload", "press", "", `"action":"mod_reload"`, `"id":"demo"`)
-					waveb_fire(t, &h, p, "reload_all", "press", "", `"action":"mod_reload"`)
-				}
-				waveb_fire(t, &h, p, "disable", "press", "", `"action":"mod_disable"`, `"id":"demo"`)
-				waveb_fire(t, &h, p, "revert", "press", "", `"action":"mod_revert"`, `"id":"demo"`)
+				row, words := waveb_find(tr, "mods_page"), ""
+				for n in tr.nodes do if row != 0 && uiir.str_get(tr, n.key) == "label" && tr.nodes[n.parent].parent == row do words = uiir.str_get(tr, n.text)
+				testing.expectf(t, words == "1 mod · 1 needs you", "Settings counts the mods that need you: %q", words)
+				if platform == "macos" do waveb_fire(t, &h, p, "reload_all", "press", "", `"action":"mod_reload"`)
+				waveb_fire(t, &h, p, "open_mods_page", "press", "", `"action":"set_left_tab"`, `"tab":"mods"`)
 				waveb_fire(t, &h, p, "pause_mods", "press", "", `"action":"set_mods_paused"`, `"paused":true`)
 				h.view_rev += 1
 				assert(host_set_view(&h, "atlas", `{"safety":{"mods_paused":true},"mods":{"items":[]}}`))
@@ -286,7 +285,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			section(t, &h, p, "harnesses")
 			page :: proc(t: ^testing.T, h: ^Host, p: u8, id: string) {
-				if waveb_find(&h.profiles[p].tree, "overview") == 0 do waveb_fire(t, h, p, "header/back")
+				// a phone backs out to the list; beside the rail the list is always there
+				if p == PROFILE_COMPACT && waveb_find(&h.profiles[p].tree, "overview") == 0 do waveb_fire(t, h, p, "header/back")
 				waveb_fire(t, h, p, fmt.tprintf("sub:%s", id))
 			}
 			page(t, &h, p, "agy")
@@ -404,6 +404,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			testing.expect_value(t, waveb_find(tr, "save:pin"), 0)
 			testing.expect(t, waveb_find(tr, "approve") != 0, "saving the copy returns to the original review")
 			section(t, &h, p, "appearance")
+			waveb_fire(t, &h, p, "control:look/trigger")
 			waveb_fire(t, &h, p, "look:study06", "press", "", `"action":"set_theme"`, `"name":"study06"`)
 			section(t, &h, p, "safety")
 			waveb_fire(t, &h, p, "dial_mods:strict", "press", "", `"action":"set_safety_dial"`, `"area":"mods"`, `"level":"strict"`)
@@ -415,6 +416,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "sub:learning")
 			waveb_fire(t, &h, p, "input:agent_name", "change", `{"value":"Pilot"}`)
 			waveb_fire(t, &h, p, "save:agent_name", "press", "", `"action":"set_agent_name"`, `"name":"Pilot"`)
+			waveb_fire(t, &h, p, "choices:memory_fts_retention_days/trigger")
 			waveb_fire(t, &h, p, "memory_fts_retention_days:90", "press", "", `"action":"set_memory_fts_retention"`, `"days":90`)
 			section(t, &h, p, "jobs")
 			waveb_fire(t, &h, p, "control:job_limits")
@@ -425,8 +427,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "save-limits", "press", "", `"action":"set_job_limits"`, `"timeout":45`, `"day":1.25`)
 			section(t, &h, p, "notifications")
 			waveb_fire(t, &h, p, "bell:jobs", "toggle", "", `"action":"set_notifications"`, `"jobs":false`)
-			waveb_fire(t, &h, p, "os:jobs", "press", "", `"macos":{"jobs":"never"}`)
-			waveb_fire(t, &h, p, "sound:jobs", "press", "", `"sound":{"jobs":"pop"}`)
+			waveb_fire(t, &h, p, "os:jobs/trigger")
+			waveb_fire(t, &h, p, "os:jobs:never", "press", "", `"macos":{"jobs":"never"}`)
+			waveb_fire(t, &h, p, "sound:jobs/trigger")
+			waveb_fire(t, &h, p, "sound:jobs:pop", "press", "", `"sound":{"jobs":"pop"}`)
 			section(t, &h, p, "machines")
 			waveb_fire(t, &h, p, "add-machine")
 			waveb_fire(t, &h, p, "input:target", "change", `{"value":"dev@build"}`)
@@ -465,6 +469,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "actions/remove")
 			waveb_fire(t, &h, p, "confirm_remove", "press", "", `"action":"skill_remove"`, `"name":"check"`, `"expected_version":2`)
 			section(t, &h, p, "inspector")
+			// A width dragged with the splitter is no preset: the menu still shows it as it is.
+			h.view_rev += 1
+			assert(host_set_view(&h, "status", `{"focus_widget":"settings","active_tab":7,"host_name":"Studio","right_open":true,"right_width":333}`))
+			host_update(&h)
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "trigger/value")].text), "333 pt")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "layout/reset")].sem.label), "Reset Inspector layout")
 			waveb_fire(t, &h, p, "layout/reset", "press", "", `"action":"set_layout"`, `"right_open":true`, `"right_width":284`)
 			testing.expect_value(t, len(h.effects), 1)

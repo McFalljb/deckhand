@@ -149,7 +149,10 @@ expect_ring :: proc(t: ^testing.T, label: string, x, y, w, h: f32, radius: f32, 
 		fc := f.cover[py * GRID + px]
 		area += c
 		if c > 1.001 do twice += 1
-		if fc < 0.999 && abs(c - fc) > 1.5 / 255 do outside += 1
+		// on the rim: a full ring covers it as the fill does; where a side is missing the edge
+		// tapers along the curve, never past the fill
+		full := l > 0 && r > 0 && tp > 0 && b > 0
+		if fc < 0.999 && (full ? abs(c - fc) : c - fc) > 1.5 / 255 do outside += 1
 		// the hole: more than a pixel inside the inner rounded rect (radii k - side)
 		cx, cy := f32(px) + 0.5 - x, f32(py) + 0.5 - y
 		if cx > L + 1 && cx < w - R - 1 && cy > T + 1 && cy < h - B - 1 {
@@ -220,43 +223,34 @@ border_square_corners_drawn_once :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "the frame of the old four rectangles, each corner pixel drawn once")
 }
 
+// One side or a few (a 2 px selection edge, a tab underline, a warning bar) on a rounded box
+// follow its corners the way CSS draws them: nothing outside the fill, nothing twice, the
+// straight runs solid, tapering along the curve to nothing where no side meets.
 @(test)
-border_one_side_stays_straight :: proc(t: ^testing.T) {
+border_some_sides_follow_the_corners :: proc(t: ^testing.T) {
 	x, y, w, h := f32(3), f32(4), f32(50), f32(20)
-	{
-		bd := border_of(x, y, w, h, all4(6), {top = 1})
-		defer rec_free(bd)
-		testing.expectf(t, len(bd.quads) == 1 && bd.quads[0] == {x, y, w, 1, 1}, "top alone: one full-width line, %v", bd.quads[:])
-	}
+	expect_ring(t, "left 2 alone", x, y, w, h, 6, 2, 0, 0, 0)
+	expect_ring(t, "top 1 alone", x, y, w, h, 6, 0, 0, 1, 0)
+	expect_ring(t, "top and bottom", x, y, w, h, 6, 0, 0, 1, 1)
+	expect_ring(t, "three sides", x, y, w, h, 6, 1, 1, 1, 0)
 	{
 		bd := border_of(x, y, w, h, all4(6), {left = 2})
 		defer rec_free(bd)
-		testing.expectf(t, len(bd.quads) == 1 && bd.quads[0] == {x, y, 2, h, 1}, "left alone: one full-height line, %v", bd.quads[:])
-	}
-	{
-		bd := border_of(x, y, w, h, all4(6), {bottom = 1, top = 1})
-		defer rec_free(bd)
-		testing.expectf(t, len(bd.quads) == 2 && bd.quads[0] == {x, y, w, 1, 1} && bd.quads[1] == {x, y + h - 1, w, 1, 1}, "top and bottom: two lines, %v", bd.quads[:])
-	}
-	{
-		// three sides: the top corners round, the bottom ones square (no bottom border)
-		f := fill_of(x, y, w, h, all4(6))
-		defer rec_free(f)
-		bd := border_of(x, y, w, h, all4(6), {left = 1, right = 1, top = 1})
-		defer rec_free(bd)
 		at :: proc(r: ^Rec, px, py: f32) -> f32 {return r.cover[int(py) * GRID + int(px)]}
-		testing.expect(t, at(bd, x, y) == at(f, x, y) && at(bd, x, y) < 1, "top left follows the fill")
-		testing.expect(t, at(bd, x + w - 1, y) == at(f, x + w - 1, y), "top right follows the fill")
-		testing.expect(t, at(bd, x, y + h - 1) == 1 && at(bd, x + w - 1, y + h - 1) == 1, "the sides run straight to the bottom")
-		twice := 0
-		for i in 0 ..< GRID * GRID do if bd.cover[i] > 1.001 do twice += 1
-		testing.expectf(t, twice == 0, "%d pixels drawn twice", twice)
+		testing.expect(t, at(bd, x, y) < 1 && at(bd, x, y + h - 1) < 1, "the edge's ends taper into the corners")
+		testing.expect(t, at(bd, x + w - 1, y + h / 2) == 0, "nothing on the right")
 	}
 	{
 		// a border as wide as the radius: square corners
 		bd := border_of(x, y, w, h, all4(2), sides(2))
 		defer rec_free(bd)
 		testing.expectf(t, len(bd.quads) == 4, "width 2 on radius 2: four rectangles, %v", bd.quads[:])
+	}
+	{
+		// no radius: one side is one straight line
+		bd := border_of(x, y, w, h, all4(0), {left = 2})
+		defer rec_free(bd)
+		testing.expectf(t, len(bd.quads) == 1 && bd.quads[0] == {x, y, 2, h, 1}, "left alone, square: one line, %v", bd.quads[:])
 	}
 }
 

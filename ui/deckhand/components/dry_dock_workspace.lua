@@ -55,7 +55,8 @@ local function add_form(d, st)
 end
 
 local function resources(d, st, compact, host)
-	local kids = {key = "resources", gap = 8, role = "list"}
+	-- Contained like the yard: folder cards stop at a readable width on a wide window.
+	local kids = {key = "resources", w = "grow", max_w = 760, gap = 8, role = "list"}
 	for _, r in ipairs(d.resources or {}) do kids[#kids + 1] = resource_row(d, r, compact, host ~= nil) end
 	if host then
 		kids[#kids + 1] = ui.text{key = "host", "Add or remove folders at your Mac · " .. host, tone = "secondary", wrap = true}

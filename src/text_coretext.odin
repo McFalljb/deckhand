@@ -31,8 +31,8 @@ TEXT_BACKEND :: "coretext"
 DEFAULT_MONO_FAMILIES :: []string{"JetBrains Mono", "ui-monospace", "Menlo"}
 DEFAULT_UI_FAMILY :: ""
 
-tb_face_open :: proc(family: string, px: f32, bold, italic: bool, semibold := false) -> (Face_Id, bool) {
-	traits: c.int = semibold ? 4 : (bold ? 1 : 0) | (italic ? 2 : 0)
+tb_face_open :: proc(family: string, px: f32, bold, italic: bool, semibold := false, medium := false) -> (Face_Id, bool) {
+	traits: c.int = medium ? 8 : semibold ? 4 : (bold ? 1 : 0) | (italic ? 2 : 0)
 	id := dh_face_open(raw_data(family), c.int(len(family)), f64(px), traits)
 	return Face_Id(id), id >= 0
 }

@@ -21,7 +21,7 @@ need **pi** for [Atlas and agent jobs](ATLAS.md), even if you usually work in an
    **Add account → Choose a folder…** or **Type a folder path…**. For Antigravity you
    can also choose **New profile…**. Adding a folder does **not** sign you in. To launch a
    sign-in tab, use a local session (not Files only) or select a local project.
-3. **Pick a default.** In the account’s **…** menu choose **Use for new tabs**. Look for
+3. **Pick a default.** In the account’s **…** menu choose **Set as default**. Look for
    **Used for new tabs**, not an account named “Default”. **Remove…** leaves a folder you
    added in place; switch any projects using it first. Removing a managed Antigravity
    profile via `/antigravity remove` is different: it can delete its history (§3a).

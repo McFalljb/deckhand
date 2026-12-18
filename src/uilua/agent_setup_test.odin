@@ -118,7 +118,7 @@ agent_setup_files :: proc(t: ^testing.T) {
 		{"id":"skill:lint","kind":"skills","name":"lint","global":{"on":true}},
 		{"id":"mcp:claude:git","kind":"mcp","name":"git","origin":"/claude/settings.json","global":{"on":true}},
 		{"id":"mod:layout","kind":"mods","name":"Layout","global":{"on":true}}]}}`))
-	assert(host_set_view(&h, "atlas", `{"mods":{"items":[{"id":"layout","status":"disabled","hash":"verified"}]}}`))
+	assert(host_set_view(&h, "atlas", `{"mods":{"items":[{"id":"layout","status":"disabled","hash":"verified","approved_hash":"verified"}]}}`))
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	p :: PROFILE_DESKTOP
 	tr := &h.profiles[p].tree

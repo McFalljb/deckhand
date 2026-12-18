@@ -8,6 +8,7 @@
 //
 // Everything here runs on the main thread, and only on glyph-cache misses.
 
+#include <stdio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
@@ -65,7 +66,11 @@ static int add_face(CTFontRef f, int synth_bold) {
 	for (int i = 0; i < nfaces; i++) {
 		if (faces[i].synth_bold == synth_bold && CFEqual(faces[i].font, f)) return i;
 	}
-	if (nfaces == MAX_FACES) return 0; // table full: draw with the first face
+	if (nfaces == MAX_FACES) { // table full: draw with the first face, and say so once
+		static int warned;
+		if (!warned++) fprintf(stderr, "Deckhand: the font face table is full (%d faces); new faces draw with the first\n", MAX_FACES);
+		return 0;
+	}
 	CFRetain(f);
 	faces[nfaces].font = f;
 	faces[nfaces].color = (CTFontGetSymbolicTraits(f) & kCTFontTraitColorGlyphs) != 0;
@@ -74,6 +79,7 @@ static int add_face(CTFontRef f, int synth_bold) {
 }
 
 #define SEMIBOLD 0.3 // kCTFontWeightTrait of a semibold face (AppKit's NSFontWeightSemibold)
+#define MEDIUM 0.23 // and of a medium (500) face (NSFontWeightMedium)
 
 static int family_is(CTFontRef f, CFStringRef want) {
 	CFStringRef fam = CTFontCopyFamilyName(f);
@@ -120,10 +126,10 @@ int dh_face_open(const char *family, int len, double px, int traits) {
 
 	CTFontRef f = base;
 	int synth_bold = 0;
-	if (traits == 4) {
-		// the same family at semibold weight (SF Pro has it; families without
-		// one come back lighter: the caller uses bold instead)
-		CGFloat weight = SEMIBOLD;
+	if (traits == 4 || traits == 8) {
+		// the same family at semibold (4) or medium (8) weight (SF Pro has both;
+		// families without one come back otherwise: the caller falls back)
+		CGFloat weight = traits == 8 ? MEDIUM : SEMIBOLD;
 		CFNumberRef w = CFNumberCreate(NULL, kCFNumberCGFloatType, &weight);
 		const void *tk[] = {kCTFontWeightTrait};
 		const void *tv[] = {w};
@@ -146,7 +152,7 @@ int dh_face_open(const char *family, int len, double px, int traits) {
 			if (n) CFNumberGetValue(n, kCFNumberCGFloatType, &got);
 			CFRelease(tr);
 		}
-		if (got < SEMIBOLD - 0.05 || got > SEMIBOLD + 0.05) {
+		if (got < weight - 0.04 || got > weight + 0.04) {
 			CFRelease(v);
 			return -1;
 		}

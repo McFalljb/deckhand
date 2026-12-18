@@ -46,6 +46,8 @@ TABS = {
     "ide": "files",
     "changes": "files",
     "loading": "files",
+    "mods": "mods",
+    "mods-detail": "mods",
 }
 FOCUS = {
     "new": "picker:new",
@@ -98,6 +100,9 @@ DESKTOP = [
 for parent, children in PAGES.items():
     DESKTOP += ["settings-" + page for page in [parent, *children.split()]]
 DESKTOP.append("settings-crew-detail")
+DESKTOP.append("settings-skill-more")  # a skill's More rows in the Tool library
+DESKTOP.append("settings-skill-bulk")  # the library's ⋯ box: bulk skill and Crew actions
+DESKTOP.append("kit-gallery")  # Edit UI › Kit gallery: every kit helper (POLISH-V2.md)
 PHONE = [
     "settings-crew-detail",
     "welcome",
@@ -135,6 +140,12 @@ PHONE = [
     "settings-overlays",
     "settings-skills",
     "settings-crew",
+    "settings-templates",
+    "settings-agent_access",
+    "settings-skill-more",
+    "settings-skill-bulk",
+    "mods",
+    "mods-detail",
 ]
 KEY = {"ide-folder", "ide-tabs", "desk-busy", "settings", "picker", "inspector-agent", "session", "welcome", "first-run", "pairing", "gate", "navigator"}
 TITLE = "Keep guest carts across checkout redirects"
@@ -210,7 +221,7 @@ def base():
     v["atlas"]["tab"] = 3  # reuse the live fixture terminal
     v["agents"]["access"] = constant("W10_AGENTS")["access"]
     v["tools"]["project"]["label"] = "Harbor"
-    v["jobs"]["workspaces"][0]["label"] = "Harbor"
+    # job owners come from the shared "workspaces" view since v0.26.1 (ca6a0c1e)
     v["jobs"]["items"][0]["folder"] = "/Workspace/Harbor"
     for card, title in zip(
         v["atlas"]["inbox"]["items"],
@@ -310,19 +321,72 @@ def base():
         fallback="Keep both paths available.",
         options=[{"label": name} for name in ["Guest checkout", "Sign in first"]],
     )
+    # Crew and shells as pi's panels extension sends them (rows.ts, subagent-cards.ts) after the
+    # core's view projection: chips are labels in pi's order (model, thinking, context, tool, nested).
+    def act(id, label, asks=False, prompt=""):
+        return {"id": id, "label": label, "asks": asks, "prompt": prompt}
+
+    stop = act("stop", "Stop", True)
     crew = a["panels"][0]
     crew["rows"] = [
-        dict(crew["rows"][0], id=f"w{i}", text=name, subtitle=task, badge=state, tone=tone)
-        for i, (name, task, state, tone) in enumerate(
-            [
-                ("Reviewer", "Verify mobile coverage", "waiting", "waiting"),
-                ("Researcher", "Trace the redirect", "running", "accent"),
-                ("Designer", "Compare cart layouts", "question", "waiting"),
-                ("Builder", "Missing checkout fixture", "error", "error"),
-                ("Writer", "Waiting on screenshots", "blocked", "waiting"),
-            ]
-        )
+        dict(crew["rows"][0], id=id, text=text, title=title, subtitle=task, badge=badge, tone=tone, indent=indent, chips=chips, actions=actions,
+             head=not id)
+        for id, text, title, task, badge, tone, indent, chips, actions in [
+            ("", "Subagents · 3 running", "", "", "", "normal", 0, [], []),
+            ("w0", "! researcher 6m12s · contact_supervisor — Trace the redirect", "researcher",
+             "Trace where the guest cart is lost during the sign-in redirect and report the exact call site",
+             "Waiting on supervisor", "warning", 0, ["gpt-5", "medium", "164k/200k"],
+             [act("reply", "Reply to supervisor…", prompt="Reply to supervisor…"), stop]),
+            ("w1", "● reviewer 2m14s · read — Verify mobile coverage", "reviewer", "Verify mobile coverage for the checkout flow",
+             "Running", "accent", 0, ["claude-sonnet-4-5", "high", "84k/200k", "read"],
+             [act("steer", "Steer…", prompt="Steer subagent…"), act("open-diff", "Open Diff"), stop]),
+            ("g2", "● chain · 3 agents 4m40s", "chain · 3 agents", "", "Running", "accent", 0, ["1 active"],
+             [act("toggle-group", "Collapse"), act("stop-run", "Stop run", True)]),
+            ("g2:0", "  ✓ scout 1m02s — Map the checkout modules", "scout", "Map the checkout modules", "Done", "success", 1,
+             ["claude-haiku-4-5", "low", "22k/200k"], [act("stop-run", "Stop run", True)]),
+            ("g2:1", "  ● planner 3m38s · edit — Plan the cart restore", "planner", "Plan the cart restore", "Running", "accent", 1,
+             ["claude-opus-4-1", "xhigh", "191k/200k", "edit"], [act("stop-run", "Stop run", True)]),
+            ("g2:2", "  … worker — Apply the plan", "worker", "Apply the plan", "Queued", "muted", 1, [], [act("stop-run", "Stop run", True)]),
+            ("w3", "✗ builder 48s failed — Missing checkout fixture", "builder", "Build the checkout fixture", "Failed", "error", 0,
+             ["claude-sonnet-4-5", "48k/200k"], [act("rerun", "Re-run", True)]),
+            ("w4", "✓ writer 1m30s — Draft the release note", "writer", "Draft the release note", "Done", "success", 0,
+             ["claude-haiku-4-5", "12k tok"], []),
+        ]
     ]
+    # the reviewer's details (docs/PROTOCOL.md §5): its whole task, latest output, tokens and cost
+    crew["rows"][2].update(
+        clickable=True, cost="$0.42", started_at="14:05", skills=["deckhand", "tdd"],
+        tokens_in=120_000, tokens_out=9_400, tokens_cache=305_000, context_tokens=84_000, context_limit=200_000, thinking="high",
+        task="Verify mobile coverage for the checkout flow.\n\n"
+        "Open the cart, shipping and payment steps at 375, 390 and 428 points wide in both themes. For each step, "
+        "check that the primary action stays above the keyboard, that error messages wrap instead of truncating, and "
+        "that the order summary collapses into its disclosure without losing the total.\n\n"
+        "Then run the mobile suite (npm test -- --project mobile) and compare its screenshots with the baseline in "
+        "tests/visual/checkout. Report each difference with the step, the width and a short reason; do not change "
+        "any code.\n\n"
+        "If a test is flaky, run it three times and say how often it failed.",
+        output="✓ cart: 375, 390, 428 (dark, light)\n✓ shipping: 375, 390, 428 (dark, light)\n"
+        "✗ payment at 375 dark: the Pay button sits under the keyboard\n"
+        "  tests/visual/checkout/payment-375-dark.png differs by 2.4%\n"
+        "• running npm test -- --project mobile (14/22)")
+    crew["rows"][1].update(clickable=True, cost="$0.18", started_at="14:01")
+    shells = a["panels"][2]
+    shells["rows"] = [dict(shells["rows"][0], id="", text="Shells", head=True, badge="", tone="normal")]
+    for id, status, command, tone in [
+        ("sh1", "4m12s", "npm run dev -- --port 5173 --host 127.0.0.1", "accent"),
+        ("sh2", "38s · watching /error|fail/ · 2 matches", "npm test -- --watch src/checkout/cart.test.ts", "accent"),
+        ("sh3", "exited, processes left in its group", "./scripts/seed-db.sh --fixtures cart --reset", "warning"),
+    ]:
+        shells["rows"] += [dict(shells["rows"][0], id=id, text=f"{id} {status}", head=False, tone=tone, clickable=True, task=command, cwd="/Users/sam/harbor/web"),
+                           dict(shells["rows"][0], id=id, text=f"  {command}", head=False, tone="muted", clickable=True)]
+    # its details (docs/PROTOCOL.md §5): start, exit code and the log's last lines
+    shells["rows"][3].update(started_at="14:09", output="\n".join([
+        " RUN  v3.2.4 /Users/sam/harbor/web", "", " ✓ src/checkout/cart.test.ts > restores the guest cart (12 ms)",
+        " ✓ src/checkout/cart.test.ts > keeps the coupon after sign-in (8 ms)",
+        " × src/checkout/cart.test.ts > merges a signed-in cart  (fail)", "   AssertionError: expected 3 items, got 2",
+        "    at src/checkout/cart.test.ts:88:23", "", " Test Files  1 failed (1)", "      Tests  1 failed | 2 passed (3)",
+        "", " Waiting for file changes..."]))
+    shells["rows"][5].update(exit_code=0, started_at="13:52", output="Seeding cart fixtures… done (42 rows)")
     v["jobs"]["items"][0].update(
         name="Nightly checkout verification", owner="Harbor", model="Sonnet", last_headline="All tests passed"
     )
@@ -418,7 +482,42 @@ def base():
 BASE = base()
 
 
+def mod(id, name, status, caps=(), pending=(), **kw):
+    # hash: the shown version's (a waiting one's while one waits); approved_hash: the approved one's
+    m = dict(id=id, name=name, version="1.0", description="", created_by="user", status=status, hold="none",
+             hash=("c-" if pending else "h-") + id, approved_hash="h-" + id, has_previous=False,
+             caps=list(caps), pending_caps=list(pending), errors=0, last_error="", archived=False,
+             icon="file_package", open="details", open_label="Opens its details", claim="", use_count=0,
+             last_used="", actions=[])
+    m.update(kw)
+    return m
+
+
+# The Mods page's mods (deckhand.mods): one in every status, a page on this Mac, exec in amber.
+MODS = {"enabled": True, "paused": False, "dial": "balanced", "error": "", "loading": False, "items": [
+    mod("pr-dash", "PR Dashboard", "loaded", ["display", "network"], version="1.4", icon="clock",
+        description="Open pull requests across your projects, on a page served on this Mac.",
+        open="url:http://127.0.0.1:8787/prs", open_label="Opens 127.0.0.1:8787 in a browser tab", use_count=14, last_used="2h ago",
+        actions=[{"id": "refresh", "title": "Refresh PRs"}]),
+    mod("notes", "Sticky notes", "loaded", ["display"], version="0.3", icon="file_doc", use_count=3, last_used="1d ago",
+        description="A panel of notes beside your sessions."),
+    mod("runner", "Test runner", "pending_approval", ["display"], ["display", "exec"], version="2.0", created_by="agent",
+        icon="file_shell", description="Runs the project's tests when you save a file.", open="action:run",
+        open_label="Runs its action: Run tests", use_count=41, last_used="5m ago", has_previous=True),
+    mod("fetch", "Git fetch all", "loaded", ["display", "exec"], icon="branch", open="action:fetch", open_label="Runs its action: Git fetch all projects",
+        description="Fetches every project's remotes and lists what changed.", use_count=8, last_used="3d ago"),
+    mod("theme", "Night shift", "disabled", ["display"], ["display", "network"], hold="disabled", icon="eye",
+        description="Warmer colours after sunset: turned off, with a new version waiting."),
+    mod("bad", "Badge counter", "disabled_blame", ["display"], hold="blamed", errors=3, last_error="init.lua:3: attempt to index a nil value",
+        description="Counts open questions in the tab strip."),
+    mod("drift", "Clipboard ring", "out_of_band", ["display", "read_state"], description="Keeps the last ten copied snippets."),
+]}
+
+
 def scenario(name, theme, mode, platform):
+    if name == "kit-gallery":
+        v, events = scenario("settings-edit_ui", theme, mode, platform)
+        return v, events + ["kit_gallery"]
     v = json.loads(json.dumps(BASE))
     st, s, files = v["status"], v["settings"], v["files"]
     s["updates"]["offered"] = name == "update-bar"
@@ -479,6 +578,10 @@ def scenario(name, theme, mode, platform):
         tool["assign"] = dict(all=default, on=sum(r["on"] for r in projects), of=len(projects), projects=projects)
     # Keep the work strip and Inspector on the fixture's session, not the live scene's.
     v["desk"] = v["navigation"] = st
+    if name in ("mods", "mods-detail", "settings-mods"):
+        v["atlas"]["mods"] = json.loads(json.dumps(MODS))
+    if name == "mods-detail":
+        st["page_detail"] = {"page": "mods", "id": "runner"}
     focus, _, target = FOCUS.get(name, "").partition(":")
     st["focus_widget"] = focus
     if target:
@@ -492,6 +595,8 @@ def scenario(name, theme, mode, platform):
     if name.startswith("settings-") or name == "tool-editor" or (name == "failed-edit" and platform == "native"):
         st["focus_widget"] = "settings"
         section = name.removeprefix("settings-") if name.startswith("settings-") else "skills"
+        if section in ("skill-more", "skill-bulk"):
+            section = "skills"
         if section == "crew-detail":
             section = "crew"
             s["subagent_profiles"][0].update(
@@ -508,6 +613,10 @@ def scenario(name, theme, mode, platform):
             events.append("section:" + parent)
         if name == "settings-crew-detail":
             events.append("tool:subagent:reviewer")
+        if name == "settings-skill-more":
+            events += ["tool:skill:review", "actions/more"]
+        if name == "settings-skill-bulk":
+            events.append("head/bulk")
         if section != parent and section not in ("skills", "crew"):
             events.append("sub:" + section)
         if name in ("tool-editor", "failed-edit"):

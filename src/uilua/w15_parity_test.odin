@@ -313,7 +313,7 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
 		if p == PROFILE_COMPACT do w15_fire(t, &h, p, "press", "", bar, "filters")
 		for key in ([]string{"working", "waiting", "pinned"}) {
-			if key != "working" && p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more")
+			if p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more")
 			e := w15_fire(t, &h, p, "press", "", bar, fmt.tprintf("view:%s", key))
 			flag := key == "working" ? "running" : key
 			testing.expectf(t, w15_effect(e, `"action":"set_filter"`, fmt.tprintf(`"%s":true`, flag)), "%s: %v", key, e)
@@ -366,6 +366,7 @@ bridge_web_views :: proc(t: ^testing.T) {
 		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
 		for src, i in ([]string{`{"view":"projects","sort":"attention"}`, `{"view":"attention","sort":"name"}`}) {
 			w15_set(&h, "sessions", src)
+			if p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more") // the views are in the filter menu
 			tr := &h.profiles[p].tree
 			testing.expect_value(t, .Selected in tr.nodes[w15_path(tr, bar, "view:attention")].flags, i == 1)
 			e := w15_fire(t, &h, p, "press", "", bar, i == 0 ? "view:attention" : "view:all")
@@ -386,11 +387,15 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	// a hidden session is not listed unless Hidden is on, except while it needs the user (session 6 waits)
 	testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "session:6"), "waiting work always shows, hidden or not")
 	bars := [2][]string{{"deckhand.sidebar", "view_bar"}, {"deckhand.session_actions", "view_bar"}}
+	// desktop: the views are in the filter menu beside the search field
+	views := [2][]string{{"deckhand.sidebar", "filter_menu"}, {"deckhand.session_actions", "view_bar"}}
 	for p, i in ([]u8{D, C}) {
 		bar := bars[i]
-		eff := w15_fire(t, &h, p, "press", "", ..append_elems(bar, "view:attention"))
+		if p == D do w15_fire(t, &h, p, "press", "", "deckhand.sidebar", "filters_more")
+		eff := w15_fire(t, &h, p, "press", "", ..append_elems(views[i], "view:attention"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_sidebar_view","args":{"view":"attention"}`), "Needs you: %v", eff)
-		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "view:all"))
+		if p == D do w15_fire(t, &h, p, "press", "", "deckhand.sidebar", "filters_more")
+		eff = w15_fire(t, &h, p, "press", "", ..append_elems(views[i], "view:all"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_sidebar_view","args":{"view":"projects"}`), "All: %v", eff)
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "sort"))
 		testing.expect_value(t, len(eff), 0)
@@ -1019,7 +1024,8 @@ launch_flows :: proc(t: ^testing.T) {
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_session","session_project":2}`)
 		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:agy") && !w15_has(&h, p, "deckhand.picker", "project:2"))
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "harness:codex")
-		w15_fire(t, &h, p, "press", "", "deckhand.picker", "account:2")
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "accounts", "trigger")
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "accounts", "option:2")
 		for pair in ([][2]string{{"project:1", "Studio"}, {"project:1", "/code/Harbor"}, {"project:3", "Builder"}, {"project:3", "/work/Harbor"}}) {
 			testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.picker", pair[0])), pair[1]), pair[1])
 		}
@@ -1028,22 +1034,27 @@ launch_flows :: proc(t: ^testing.T) {
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[start].sem.label), "Start Codex in Harbor · Studio")
 		// The launch decision follows its inputs, including the last account and flags.
 		prior: u32
-		for k in ([]string{"project:1", "harness:codex", "account:2", "flags", "cancel", "start"}) {
+		for k in ([]string{"project:1", "harness:codex", "accounts", "flags", "cancel", "start"}) {
 			i := w15_path(tr, "deckhand.picker", k)
 			testing.expectf(t, i > prior, "%s follows the prior launch choice", k)
 			prior = i
 		}
 		if platform == "macos" {
-			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "preset:review")
+			w15_fire(t, &h, p, "press", "", "deckhand.picker", "presets", "trigger")
+			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "presets", "option:1")
 			testing.expect_value(t, len(e), 0)
 			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "apply_setup")
 			testing.expect(t, len(e) == 1 && w15_effect(e, `"action":"setup_template_apply"`, `"template_id":"review"`, `"project_id":1`))
-		} else do testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "deckhand.picker", "preset:review")].flags)
+			// No template clears the choice: Apply is off again.
+			w15_fire(t, &h, p, "press", "", "deckhand.picker", "presets", "trigger")
+			w15_fire(t, &h, p, "press", "", "deckhand.picker", "presets", "option:0")
+			testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "deckhand.picker", "apply_setup")].flags, "No template turns Apply off")
+		} else do testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "deckhand.picker", "presets", "trigger")].flags)
 		w15_fire(t, &h, p, "change", `{"value":"timeout"}`, "deckhand.picker", "filter")
 		e = w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
 		testing.expect(t, w15_effect(e, `"action":"new_claude_session"`, `"project_id":1`, `"account":"work"`) && !w15_effect(e, `"action":"setup_template_apply"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
-		testing.expect(t, !w15_has(&h, p, "flags_toggle") && !w15_has(&h, p, "preset:review"))
+		testing.expect(t, !w15_has(&h, p, "flags_toggle") && !w15_has(&h, p, "presets"))
 		e = w15_fire(t, &h, p, "press", "", "chat_launch", "start")
 		testing.expect(t, w15_effect(e, `"project_id":2`) && !w15_effect(e, `"args":[`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)
@@ -1447,11 +1458,22 @@ bridge_machines :: proc(t: ^testing.T) {
 		}
 	}
 	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":8,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online","hub_add_project":true},{"no":3,"name":"box","status":"online","hub_add_project":true},{"no":4,"name":"lab","status":"not_installed","label":"Install failed","action":"Retry"}]}`)
-	w15_set(&h, "sessions", `{"current":5,"open":[{"id":4,"title":"Bug","machine":2,"project":8,"pinned":true,"waiting":true},{"id":5,"title":"Desk","project":1},{"id":6,"title":"Fix","machine":2,"project":8,"shown_at":42,"working":true}],"history":[{"id":"old","title":"Prior work","project_id":8}]}`)
+	sessions := `{"current":5,"open":[{"id":4,"title":"Bug","machine":2,"project":8,"pinned":true,"waiting":true},{"id":5,"title":"Desk","project":1},{"id":6,"title":"Fix","machine":2,"project":8,"shown_at":42,"working":true}],"history":[{"id":"old","title":"Prior work","project_id":8}]}`
+	w15_set(&h, "sessions", sessions)
 	for path in ([][2]string{{"machine:0", "Studio"}, {"machine:0", "this Mac"}, {"machine:2", "Online"}, {"machine:4", "Install failed"}, {"pinned", "nuc"}, {"recent", "nuc"}}) {
 		testing.expectf(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.sidebar", path[0])), path[1]), "%v", path)
 	}
 	testing.expect(t, w15_has(&h, D, "machine:2", "dot"))
+	// Each heading names its machine on the Mac and in the phone's Bridge drawer (which lists a
+	// machine only with an open session outside Pinned and Recent).
+	w15_set(&h, "sessions", `{"current":5,"open":[{"id":5,"title":"Desk","project":1},{"id":7,"title":"Lab","machine":2,"project":8}]}`)
+	for p in ([]u8{D, C}) {
+		tree := &h.profiles[p].tree
+		for m in ([][2]string{{"machine:0", "Studio"}, {"machine:2", "nuc"}}) {
+			testing.expectf(t, strings.contains(w15_texts(tree, w15_path(tree, "deckhand.sidebar", m[0], "heading")), m[1]), "%d %v", p, m)
+		}
+	}
+	w15_set(&h, "sessions", sessions)
 	for m in ([]string{"machine:0", "machine:2"}) do testing.expect(t, !w15_has(&h, D, m, "counts"), m)
 	for key in ([]string{"group:projects:2", "project_row:8", "machine_session:old"}) do testing.expect(t, !w15_has(&h, D, "machine:2", key), key)
 	w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"projects"}`)
@@ -1718,6 +1740,11 @@ review_settings_and_explorer :: proc(t: ^testing.T) {
 		w15_set(&h, "files", `{"left_tab":"files","root":"@abc","entries":[]}`)
 		w15_set(&h, "status", `{"current_session":5,"left_tab":"files"}`)
 		testing.expect(t, !strings.contains(w15_texts(tr, w15_path(tr, "editor_empty")), "Choose a file"), "empty project does not suggest an Explorer entry")
+		// The Mac, desktop web and the phone name an empty editor the same way.
+		for p in ([]u8{D, PROFILE_COMPACT}) {
+			tree := &h.profiles[p].tree
+			testing.expectf(t, strings.contains(w15_texts(tree, w15_path(tree, "deckhand.ide")), "No file open"), "%s %d: No file open", platform, p)
+		}
 		w15_fire(t, &h, D, "change", `{"value":"absent"}`, "explorer", "filter")
 		e := w15_fire(t, &h, D, "press", "", "project_scroll", "clear")
 		testing.expect(t, w15_effect(e, `"action":"set_files_filter","args":{"text":""}`) && !w15_has(&h, D, "project_scroll", "clear"), "clear the file-name filter")

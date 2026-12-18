@@ -85,8 +85,22 @@
 .uit-host { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--uit-c-bg); color: var(--uit-c-fg); font: var(--uit-font); }
 .uit-host-compact { height: var(--vvh, 100dvh); padding-bottom: env(safe-area-inset-bottom); }
 .uit-root { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--uit-c-bg); color: var(--uit-c-fg); font: var(--uit-font); overflow: hidden; }
-.uit-root, .uit-host { font-variant-numeric: tabular-nums; min-width: 0; scrollbar-color: #65769266 transparent; -webkit-font-smoothing: antialiased; }
+.uit-root, .uit-host { font-variant-numeric: tabular-nums; min-width: 0; scrollbar-color: color-mix(in srgb, var(--uit-c-muted) 40%, transparent) transparent; -webkit-font-smoothing: antialiased; }
 .uit-host * { scrollbar-width: thin; }
+/* Whatever can scroll shows its bar while it can, not only while it scrolls (macOS overlays hide it).
+   WebKit and Chromium draw ::-webkit-scrollbar bars persistently, and only where the computed
+   scrollbar-color and -width are auto; Firefox keeps the thin bar above. Touch keeps its overlays,
+   xterm its own bar. A tab strip that overflows shows one too. */
+@media (hover: hover) and (pointer: fine) {
+  .uit-host .uit-k-tabs { scrollbar-width: thin; }
+  @supports selector(::-webkit-scrollbar) {
+    .uit-root, .uit-host, .uit-host :not(.xterm, .xterm *) { scrollbar-color: auto; scrollbar-width: auto; }
+    .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+    .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--uit-c-muted) 40%, transparent) padding-box; border: 2px solid transparent; border-radius: 5px; }
+    .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-thumb:hover, .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--uit-c-muted) 65%, transparent); }
+    .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-track, .uit-host :not(.xterm, .xterm *)::-webkit-scrollbar-corner { background: transparent; }
+  }
+}
 /* The root has no parent direction on the wire. Give its grow-sized shell the viewport. */
 .uit-root > [data-uit-key="deckhand.root"], .uit-root > [data-uit-key="desk"] { flex: 1; min-height: 0; }
 .uit-p-compact { --uit-row: var(--uit-tap); font-size: .9375rem; }
@@ -99,6 +113,11 @@
 [data-uit-key="popover"] { position: relative; }
 .uit-k-row.uit-wrap { flex-wrap: wrap; white-space: normal; }
 .uit-k-stack > * { grid-area: 1 / 1; }
+/* A layout box laid over a stack's first child takes no press itself, as natively (ui_tree.odin:
+   only what is hit-tested, data-uit-hit, takes one): its controls, scrolls and handlers do, and the
+   rest passes to what is under it. */
+.uit-k-stack > :is(.uit-k-row, .uit-k-column):not(:first-child, [data-uit-hit]) { pointer-events: none; }
+.uit-k-stack > :is(.uit-k-row, .uit-k-column):not(:first-child) :is(button, input, textarea, select, a, [data-uit-hit], .uit-k-menu) { pointer-events: auto; }
 .uit-k-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
 .uit-k-split { display: flex; min-height: 0; min-width: 0; flex: 1; }
 .uit-split-row { flex-direction: row; }
@@ -117,8 +136,19 @@
 .uit-k-text { white-space: pre; }
 .uit-mono { font-family: var(--uit-mono); }
 .uit-tabular { font-variant-numeric: tabular-nums; }
-.uit-p-desktop .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-size: .71875rem; }
-.uit-p-compact .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-size: .8125rem; }
+.uit-p-desktop .uit-k-text:is(.uit-tone-2, .uit-tone-3):not(.uit-sz) { font-size: .75rem; }
+.uit-p-compact .uit-k-text:is(.uit-tone-2, .uit-tone-3):not(.uit-sz) { font-size: .8125rem; }
+/* size (UI_SIZE_NAMES): caption, body, title, heading, display; independent of tone. */
+.uit-p-desktop .uit-sz-1 { font-size: .75rem; line-height: 1rem; }
+.uit-p-desktop .uit-sz-2 { font-size: .8125rem; line-height: 1.125rem; }
+.uit-p-desktop .uit-sz-3 { font-size: .9375rem; line-height: 1.25rem; }
+.uit-p-desktop .uit-sz-4 { font-size: 1.125rem; line-height: 1.5rem; letter-spacing: -.01em; }
+.uit-p-desktop .uit-sz-5 { font-size: 1.5rem; line-height: 1.875rem; letter-spacing: -.015em; }
+.uit-p-compact .uit-sz-1 { font-size: .8125rem; line-height: 1.125rem; }
+.uit-p-compact .uit-sz-2 { font-size: .9375rem; line-height: 1.375rem; }
+.uit-p-compact .uit-sz-3 { font-size: 1.0625rem; line-height: 1.5rem; }
+.uit-p-compact .uit-sz-4 { font-size: 1.25rem; line-height: 1.75rem; letter-spacing: -.01em; }
+.uit-p-compact .uit-sz-5 { font-size: 1.75rem; line-height: 2.25rem; letter-spacing: -.015em; }
 :where(.uit-p-desktop) .uit-n.uit-fixed-h { min-height: 0; }
 .uit-k-icon { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; }
 .uit-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
@@ -180,7 +210,7 @@
 .uit-k-tab { flex: none; padding-inline: 10px; max-width: 220px; font-size: .78125rem; color: var(--uit-c-muted); border-radius: 0; }
 .uit-k-tab[aria-selected="true"] { color: var(--uit-c-accent); box-shadow: inset 0 -2px currentColor; }
 [role="tablist"].uit-k-scroll > .uit-k-tab { max-width: none; font-size: .8125rem; }
-[role="tablist"].uit-k-scroll > .uit-k-tab[aria-selected="true"] { box-shadow: inset 2px 0 var(--uit-c-accent); }
+[role="tablist"].uit-k-scroll > .uit-k-tab[aria-selected="true"] { box-shadow: none; color: var(--uit-c-fg); background-color: var(--uit-c-sel); }
 .uit-k-tree_item { display: flex; flex-direction: column; }
 .uit-tree-label { transition: --uit-wash var(--uit-fast) ease-out; display: flex; align-items: center; gap: 8px; min-height: var(--uit-row); padding: 4px 8px; border-radius: 6px; cursor: pointer; }
 .uit-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -267,6 +297,17 @@
 .uit-guard { overflow: visible; min-width: auto; min-height: auto; }
 
 /* flags and style bytes */
+/* reveal = "hover" (UI-API.md): laid out, its space kept, but invisible and no pointer target until its
+   parent (its scope) is hovered, has focus within, is selected or has a selected child (a toggle's on
+   does not count), or holds the trigger of an open menu (data-uit-open). The keyboard and screen readers
+   reach it as ever; where the pointer cannot hover (touch) it is always shown. The class is repeated
+   so no kind's own pointer-events rule (a dialog layer's: 0,2,0) can make a hidden node clickable;
+   the walker and uiir_check refuse a reveal on such kinds anyway (REVEAL_REFUSED). */
+@media (hover: hover) and (pointer: fine) {
+  .uit-reveal.uit-reveal.uit-reveal { opacity: 0; pointer-events: none; }
+  :is(:hover, :focus-within, .uit-sel:not(.uit-k-toggle), :has(> .uit-sel:not(.uit-k-toggle)), :has([data-uit-open])) > .uit-reveal.uit-reveal.uit-reveal,
+  .uit-k-tree_item:is(:hover, :focus-within, .uit-sel, :has([data-uit-open])) > .uit-tree-group > .uit-reveal.uit-reveal.uit-reveal { opacity: 1; pointer-events: auto; }
+}
 .uit-clip:not(.uit-k-scroll, .uit-k-virtual_list) { overflow: hidden; text-overflow: ellipsis; }
 .uit-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* The work strip, session rail and Inspector use the same tree on desktop and phone. */
@@ -288,11 +329,10 @@
 [data-uit-key="modes"] > button { flex: none !important; }
 .uit-p-desktop [data-uit-key="navigator"] [data-uit-key="primary"] > .uit-k-button { flex: 1 0 44%; justify-content: center; }
 .uit-p-desktop [data-uit-key="open:picker"] { background: var(--uit-c-pop); border: 1px solid var(--uit-c-line); font-weight: 600; }
-.uit-p-desktop .uit-k-button[data-uit-key="atlas"] { color: var(--ui-atlas_accent); background-color: var(--ui-atlas_bg); border: 1px solid var(--ui-atlas_line); }
+.uit-p-desktop .uit-k-button[data-uit-key="atlas"] .uit-icon { color: var(--ui-atlas_accent); }
 .uit-p-desktop :is([data-uit-key="view_bar"], [data-uit-key="counts"]) { color: var(--uit-c-muted); font-size: .71875rem; }
 .uit-p-desktop [data-uit-key="view_bar"] > button { padding: 3px 5px; min-height: 24px; }
 .uit-p-desktop [data-uit-key="view_bar"] .uit-desc { display: none; }
-.uit-p-desktop [data-uit-key="deckhand.sidebar"] > [data-uit-key="header"] > [data-uit-key="title"] { letter-spacing: 1.1px; font-size: 10.5px; text-transform: uppercase; font-weight: 600; }
 /* The Lua row already carries its insets. Put them on the clickable label only. */
 .uit-p-desktop [data-uit-key="sessions"] .uit-k-tree_item[data-ui-trusted="1"][data-uit-key^="session:"] { padding: 0 !important; }
 .uit-p-desktop [data-uit-key="sessions"] .uit-tree-group { padding-left: 0; }
@@ -302,7 +342,6 @@
 .uit-p-desktop [data-uit-key="sessions"] [aria-expanded] > .uit-tree-label > .uit-desc { margin-left: auto; }
 .uit-p-desktop [data-uit-key="sessions"] [aria-selected="true"] > .uit-tree-label {
   background-color: var(--uit-c-sel);
-  box-shadow: inset 2px 0 var(--uit-c-accent), inset 0 0 0 1px color-mix(in srgb, var(--uit-c-accent) 8%, transparent);
 }
 .uit-p-desktop .uit-tree-label .uit-icon { color: var(--uit-c-accent); }
 .uit-p-desktop .uit-tree-label [data-icon$="claude"] { color: var(--uit-c-warm); }
@@ -319,17 +358,16 @@
 }
 .uit-p-desktop [data-uit-key="navigator"] :is([data-uit-key="actions"], [data-uit-key="footer"]) .uit-icon:not(.uit-k-dialog *) { color: var(--uit-c-muted); }
 /* Rich rows supply their own title weight; metadata stays quiet when selected. */
-.uit-k-button.uit-sel:has(> .uit-k-column):not(.uit-center), .uit-k-tree_item.uit-sel > .uit-tree-label { box-shadow: inset 2px 0 var(--uit-c-accent); }
+/* The selection edge: which nodes get it is selEdge (tokens.ts), the window's rule; --uit-edge
+   is the area's accent (Dry Docks, Atlas), else the accent. Inset, so it follows the corners. */
+.uit-edge:not(.uit-k-tree_item), [role="tablist"].uit-k-scroll > .uit-k-tab.uit-edge, .uit-k-tree_item.uit-edge > .uit-tree-label { box-shadow: inset 2px 0 var(--uit-edge, var(--uit-c-accent)); }
 .uit-p-desktop .uit-sel .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-weight: 400; }
 .uit-p-desktop .uit-k-button > [data-uit-key="copy"] + [data-uit-key="action"] { font-size: .71875rem; }
 .uit-p-desktop [data-uit-key="deckhand.work"] > [data-uit-key="address"] .uit-k-button { padding-inline: 6px; gap: 0; }
 .uit-p-desktop [data-uit-key="status"] { font-size: .71875rem; justify-content: space-between; }
 .uit-p-desktop [data-uit-key="deckhand.work"] :is([data-uit-key="tabs"], [data-uit-key="modes"]) { border-bottom: none; }
 .uit-p-desktop [data-uit-key="tab_row"] { background: color-mix(in srgb, var(--uit-c-bg) 72%, var(--uit-c-rail)); }
-.uit-p-desktop [data-uit-key="tab_row"] .uit-k-tab[aria-selected="true"] { background: color-mix(in srgb, var(--uit-c-accent) 7%, transparent); }
-.uit-p-desktop [data-uit-key="tab_row"] [data-uit-key="context"] { min-height: 26px; font-size: .71875rem; gap: 6px; }
 .uit-p-desktop [data-uit-key="modes"] .uit-k-tab { font-size: 12px; }
-[data-slot="inspector"] [data-uit-key^="section:"]:not(:has(> .uit-k-separator), [data-uit-key="section:usage"]) { padding-bottom: 9px; border-bottom: 1px solid var(--uit-c-line); }
 [data-slot="inspector"] [data-uit-key="fold"] { font-weight: 580; padding-inline: 2px; }
 [data-slot="inspector"] [data-uit-key^="q:"] { position: relative; border-radius: 8px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-question) 16%, transparent); }
 [data-slot="inspector"] [data-uit-key^="q:"]::before { content: ""; position: absolute; inset: 8px auto 8px 0; width: 2px; background: var(--ui-question, var(--uit-c-accent)); }
@@ -348,6 +386,8 @@
   color: var(--ui-text_disabled, var(--uit-c-muted)) !important;
   background: var(--uit-c-rail) !important; box-shadow: none;
 }
+/* A switch says it is off-limits with its own faded track, never a filled box around it. */
+.uit-root .uit-dis.uit-k-toggle { background: transparent !important; }
 /* Isolate contributions without layout or paint containment: fixed tooltips use viewport coordinates. */
 .uit-from-mod { isolation: isolate; }
 .uit-k-slot.uit-from-mod, .uit-k-slot > .uit-from-mod { position: relative; z-index: 0; max-width: 100%; }
@@ -366,12 +406,14 @@
 .uit-w-2 { font-weight: 500; }
 .uit-w-3 { font-weight: 600; }
 .uit-w-4 { font-weight: 700; }
-.uit-k-text:is(.uit-w-3, .uit-w-4)[role="heading"] { font-size: 1.125rem; line-height: 1.33; font-weight: 600; letter-spacing: -.4px; }
-.uit-p-compact .uit-k-text[role="heading"] { font-size: 1.25rem; }
+.uit-k-text:is(.uit-w-3, .uit-w-4)[role="heading"]:not(.uit-sz) { font-size: 1.125rem; line-height: 1.33; font-weight: 600; letter-spacing: -.4px; }
+.uit-p-compact .uit-k-text[role="heading"]:not(.uit-sz) { font-size: 1.25rem; }
 .uit-m-1 { transition: --uit-wash var(--uit-fast) ease-out, color var(--uit-fast) ease-out; }
 .uit-m-2 { transition: opacity var(--uit-base) ease-out, transform var(--uit-base) ease-out; }
 .uit-m-3 { transition: transform var(--uit-sheet) cubic-bezier(0.2, 0.7, 0.2, 1); }
-.uit-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* At its containing block's corner: placed where it is read, deep in a scroll, it would make the
+   scroll's positioned ancestor (a dialog) scroll too. */
+.uit-sr { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---- protected natives: the host's look only ---- */
 .uit-native { position: relative; z-index: 22; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; margin: 6px; border-radius: 10px; border: 1px solid var(--uit-line); background: var(--uit-pop); color: var(--uit-fg); font: var(--uit-font); text-align: left; }
@@ -523,7 +565,6 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 /* No active session: lead with Bridge. An empty list leaves the rest to Welcome. */
 .uit-p-compact:not(.uit-session) [data-slot="navigator"] { flex: none; padding-inline: 16px; }
 .uit-p-compact [data-uit-key="no_session"] [data-uit-key="brand"] .uit-k-icon { width: 40px !important; height: 40px !important; }
-.uit-p-compact [data-uit-key="no_session"] [data-uit-key="card"] { gap: 8px !important; }
 .uit-p-compact [data-uit-key="no_session"] .uit-k-scroll { flex-shrink: 1; }
 @media (orientation: landscape) {
   /* Keep the file list/controls scrollable alongside the change, not on top of it. */

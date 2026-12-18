@@ -13,7 +13,7 @@ ui_command {"type":"set_job_limits","stall":3}
 clicknode modes/mode:jobs
 eventually
 assert_state layout.left_tab jobs
-assert_node deckhand.jobs/empty/message No jobs belong to this workspace
+assert_node deckhand.jobs/empty/copy/title No jobs belong to this workspace
 shot jobs/no-notes-dark
 command {"type":"set_notes_dir","path":"$homedir/notes"}
 assert_result ok false
@@ -47,11 +47,22 @@ eventually
 shot jobs/all-overview-dark
 clicknode detail/Runs
 eventually
-assert_node history/title Run history
+assert_node history/none No runs yet
 clicknode detail/Note
 eventually
 assert_node job_details:blk1/edit Edit note
 shot jobs/all-note-dark
+# Edit note edits in place: the form replaces the details, the note as text one click away.
+clicknode job_details:blk1/edit
+eventually
+assert_node form/actions/create Save
+assert_state layout.left_tab all_jobs
+clicknode header/head/edit_note
+eventually
+assert_in_window form/source
+clicknode form/actions/cancel
+eventually
+assert_no_node form/actions/create
 clicknode detail/Overview
 eventually
 clicknode jobs/address/back
@@ -274,14 +285,19 @@ clicknode field:name/name
 type zz sheet job
 clicknode step:1/prompt
 type Check the build.
-clicknode fields/custom
+clicknode custom_row/expression/control/custom
 eventually
-scrollnode form/body -120
+# the wheel over a group, not over the prompt's editor (it scrolls itself)
+scrollnode fields/when -240
 wait 200
 clicknode field:schedule/schedule
 key a cmd
 type 15 8 * * *
-clicknode fields/owners/choices/for:* 3
+scrollnode fields/when -600
+wait 200
+clicknode select:owner/owner_row/control/pick
+eventually
+clicknode select:owner/choices_box/owners/choices/for:* 3
 eventually
 assert_in_window form/actions/create
 assert_in_window form/actions/cancel
@@ -302,22 +318,37 @@ clicknode find/search
 type zz sheet job
 eventually
 assert_node step/prompt Check the build.
-clicknode header/edit_form
+clicknode header/actions/edit_form
+eventually
+assert_node form/actions/create Save
+# The form takes the input but draws no scrim: a press outside it (the Bridge) closes a clean form,
+# never nothing (the window read as frozen); the next click works.
+click 130 560
+eventually
+assert_no_node form/actions/create
+clicknode header/actions/edit_form
 eventually
 assert_node form/actions/create Save
 clicknode step:1/prompt
 key a cmd
 type Check the release build.
-clicknode form/actions/create
+# an appearance change (a theme reload) keeps the edit; ⌘S then saves it to this job's note
+ui_command {"type":"set_appearance","mode":"light"}
+wait 500
+assert_node form/actions/create Save
+key s cmd
 eventually
 assert_file $notesdir/jobs/zz-sheet-job.md Check the release build.
+ui_command {"type":"set_appearance","mode":"dark"}
+wait 500
 assert_node step/prompt Check the release build.
-clicknode header/edit_form
+clicknode header/actions/edit_form
 eventually
 assert_node step:1/prompt Check the release build.
 clicknode field:name/name
 type changed
-clicknode form/actions/cancel
+# a press outside a dirty form asks first
+click 130 560
 eventually
 clicknode confirm/discard
 eventually
@@ -336,6 +367,40 @@ clicknode job:$job14/manage/edit
 eventually
 # (tab 1: the last report Open last report opened above)
 assert_state open_sessions.0.tabs.2.title zz-sheet-job.md
+# The job deleted while its form is open (from elsewhere: here a ui_command and its confirmation):
+# Save says why and keeps the form, Cancel asks and Discard closes, and New job opens after.
+clicknode deckhand.navigation/jobs
+eventually
+clicknode find/search
+key a cmd
+type zz sheet job
+eventually
+assert_node step/prompt Check the release build.
+clicknode header/actions/edit_form
+eventually
+assert_node form/actions/create Save
+clicknode field:name/name
+type gone
+ui_command {"type":"job_delete","job":"$job14"}
+ui_command {"type":"job_delete","job":"$job14","confirm":"$token"}
+waitstate 6000 jobs.# 14
+assert_node form/actions/create Save
+clicknode form/actions/create
+eventually
+assert_in_window form/error_row/error
+clicknode form/actions/cancel
+eventually
+clicknode confirm/discard
+eventually
+assert_no_node form/actions/create
+clicknode deckhand.job_sheet/new
+eventually
+assert_node form/actions/create Create
+clicknode form/actions/cancel
+eventually
+assert_no_node form/actions/create
+clicknode jobs/address/back
+eventually
 # ---- pause all from the kill switch, resume from it; the limits
 clicknode modes/mode:jobs
 eventually
@@ -376,7 +441,7 @@ clicknode rail/section:jobs
 eventually
 assert_node header/breadcrumb Settings / Job defaults
 assert_not_drawn sk-ant-api03
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 ui_command {"type":"set_appearance","mode":"dark"}

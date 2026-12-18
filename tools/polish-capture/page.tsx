@@ -98,7 +98,7 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     }
     if (screen === 'welcome') {
       // In landscape the navigator can fill the viewport. The page below must still be reachable.
-      const brand = document.querySelector('[data-uit-key="brand"] img');
+      const brand = document.querySelector('[data-uit-key="intro"] img'); // the Deckhand mark atop Welcome
       if (brand.getBoundingClientRect().bottom > innerHeight) brand.scrollIntoView({block: 'center'});
       await frame();
       const box = brand.getBoundingClientRect();
@@ -249,7 +249,8 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     check(node('section:questions').clientHeight && !node('section:todos')?.clientHeight && !node('section:crew')?.clientHeight, 'unrelated Inspector sections');
   }
   if (phone && screen === 'settings-instructions') {
-    const title = node('breadcrumb'), scope = node('scope-tag');
+    // the scope: a badge at v0.26.1, the scope sentence's row since Polish v2
+    const title = node('breadcrumb'), scope = node('scope-tag') ?? node('scope-line');
     check(title.offsetHeight < 40 && scope.scrollWidth <= scope.clientWidth, 'broken title or scope');
   }
   if (screen === 'settings' || screen === 'settings-agent_access') {

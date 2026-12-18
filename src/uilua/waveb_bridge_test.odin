@@ -69,7 +69,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 			testing.expectf(t, card != 0 && node(tr, "open", card) != 0, "%s card", group)
 		}
 		if p == PROFILE_DESKTOP {
-			for k in ([]string{"rail:left", "rail:right", "open:fleet", "open:bell", "counts", "view:working"}) do testing.expect(t, node(tr, k) != 0, k)
+			for k in ([]string{"rail:left", "rail:right", "open:bell", "filters_more"}) do testing.expect(t, node(tr, k) != 0, k)
 			// The two sides of the outer split must keep the same share as the Inspector toggles.
 			weights :: proc(tr: ^uiir.Tree) -> [2]f32 {
 				left := tr.nodes[node(tr, "rail:left")].first_child
@@ -320,7 +320,8 @@ waveb_bridge :: proc(t: ^testing.T) {
 			e = fire(t, &h, p, node(tr, "copy_info", node(tr, "session_menu")))
 			testing.expect(t, strings.contains(e, `"action":"session_info","args":{"pi_session_id":"old","project_id":1,"to":"clipboard"}`), e)
 			fire(t, &h, p, node(tr, "create", node(tr, "deckhand.picker")))
-			testing.expect(t, .Selected in tr.nodes[node(tr, "account:2", node(tr, "deckhand.picker"))].flags, "New session shows the effective project account")
+			account := node(tr, "value", node(tr, "accounts", node(tr, "deckhand.picker")))
+			testing.expect(t, account != 0 && uiir.str_get(tr, tr.nodes[account].text) == "Work", "New session shows the effective project account")
 			e = fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
 			testing.expect(t, strings.contains(e, `"action":"new_claude_session"`) && strings.contains(e, `"harness":"claude"`), e)
 			status(&h, `{}`)
@@ -334,7 +335,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 			host_set_view(&h, "window", `{"request":{"id":"claude_status_settings","serial":11}}`)
 			host_set_view(&h, "settings", `{"items":[{"id":"pi_status","section":"agents","label":"pi","card":"pi","kind":"status"},{"id":"claude_status","section":"agents","label":"Claude Code","card":"Claude Code","kind":"status"}]}`)
 			status(&h, `{"focus_widget":"settings"}`)
-			testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "breadcrumb")].text), "Settings / Claude Code")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "breadcrumb")].text), "Settings / Harnesses / Claude Code")
 			claude, pi := node(tr, "setting:claude_status"), node(tr, "setting:pi_status")
 			testing.expect(t, claude > 0 && pi == 0, "the silent hook opens its own harness")
 		}

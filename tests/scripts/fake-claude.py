@@ -36,6 +36,13 @@ hooks.json) with realistic JSON on stdin, and the plugin's `deckhand` command, a
   stdout is logged as {"session_start_out": …} (Deckhand's sessionTitle).
 - FAKE_CLAUDE_PROJECTS: a FAKE Claude config dir's projects/ folder (never the real one): the
   transcript path is <it>/-fake/<session>.jsonl and the file is created there (empty).
+  FAKE_CLAUDE_KEEP_TRANSCRIPT=1: each prompt goes into it as Claude Code writes one (a `user`
+  line, then the answer's `assistant` line), and a resumed session (--resume) draws its prompts
+  (`> text`) and answers first, as the classic renderer does.
+- The renderer, as Claude Code picks it: the `tui` of the config dir's settings.json, under a
+  `--settings` JSON's, under CLAUDE_CODE_NO_FLICKER=1 (fullscreen) and
+  CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 (classic); unset: classic. "fullscreen": the prompt runs on
+  the alternate screen and prints `FAKE CLAUDE FULL SCREEN`. Logged as {"tui": value}.
 - `--settings JSON`: its hooks run too, after the plugin's (matcher "*" = every tool).
   FAKE_CLAUDE_IGNORE_SETTINGS=1: they do not (an older Claude Code that ignores them). `!bash CMD`: PreToolUse for the Bash tool with that command; `!tool NAME`:
   PreToolUse for that tool; each hook's exit and stdout are logged with the tool's input
@@ -44,11 +51,15 @@ hooks.json) with realistic JSON on stdin, and the plugin's `deckhand` command, a
   Stop carries `background_tasks` (that shell and a monitor) and `session_crons` (a recurring
   check), as Claude Code's Stop does. `!bg-done`: nothing runs any more (the next Stops carry
   empty arrays). `!sub-work`: a subagent (Plan, agent-2) starts, calls tools (PreToolUse with its
-  agent_id) and writes its own todos (TodoWrite with its agent_id); it stays running.
+  agent_id) and writes its own todos (TodoWrite with its agent_id); it stays running. `!sub-done`:
+  it writes its transcript (`<transcript dir>/<session>/subagents/agent-agent-2.jsonl`: two
+  replies with their usage, the second one thinking) and stops (SubagentStop with
+  agent_transcript_path, as Claude Code names a subagent's transcript only then).
 - FAKE_CLAUDE_NO_HOOKS=1, or the argument `--fake-no-hooks`: no hook ever runs (`disableAllHooks`,
   a managed hooks policy).
 - `!orphan ARGS`: the CLI from a process that is NOT below the tab's (double fork: re-parented to
   launchd) with the same environment and token; logged as {"orphan": args, "exit", "out"}.
+- FAKE_CLAUDE_ANSWER_LINES: this many lines of answer after "working…" (scrollback for a scene).
 - FAKE_CLAUDE_OSC_LAG_MS: also report OSC 7501 working at a turn's start, and idle this long
   after its Stop hook (then print `OSC IDLE`): the two signals disagree for a while.
 - FAKE_CLAUDE_SESSION: the session id of a new conversation (else a new uuid4).
@@ -279,7 +290,34 @@ class Fake:
         self.run_hooks("PreToolUse", base, tool=name)
         self.run_hooks("PostToolUse", dict(base, tool_response=response, duration_ms=3), tool=name)
 
+    def keep(self, line):
+        """The prompt and its answer in the transcript, as Claude Code writes them."""
+        if os.environ.get("FAKE_CLAUDE_KEEP_TRANSCRIPT") != "1" or not os.environ.get("FAKE_CLAUDE_PROJECTS"):
+            return
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        with open(self.transcript, "a") as f:
+            f.write(json.dumps({"type": "user", "isSidechain": False, "sessionId": self.session_id, "message": {"role": "user", "content": line}, "timestamp": now}) + "\n")
+            f.write(json.dumps({"type": "assistant", "isSidechain": False, "sessionId": self.session_id, "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}, "timestamp": now}) + "\n")
+
+    def replay(self):
+        """A resumed session's conversation, drawn first (the classic renderer: `> ` and the prompt)."""
+        if os.environ.get("FAKE_CLAUDE_KEEP_TRANSCRIPT") != "1" or not os.path.exists(self.transcript):
+            return
+        for raw in open(self.transcript):
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            m = e.get("message") or {}
+            if e.get("type") == "user" and isinstance(m.get("content"), str):
+                lines = m["content"].split("\n")
+                out("> " + lines[0], *["  " + x for x in lines[1:]])
+            elif e.get("type") == "assistant":
+                out("  Done.")
+
     def turn(self, line):
+        self.keep(line)
         ctx = ""
         raw = self.run_hooks("UserPromptSubmit", {"prompt": line}).strip()
         if raw:
@@ -333,6 +371,18 @@ class Fake:
             ]
             self.tool("TodoWrite", {"todos": todos}, {"oldTodos": [], "newTodos": todos}, agent=agent)
             self.tool("Read", {"file_path": "/x/schema.sql"}, {"type": "text"}, agent=agent)
+        if line == "!sub-done":
+            sub = os.path.join(os.path.dirname(self.transcript), os.path.splitext(os.path.basename(self.transcript))[0], "subagents")
+            os.makedirs(sub, exist_ok=True)
+            path = os.path.join(sub, "agent-agent-2.jsonl")
+            def reply(mid, usage, thinking=False):
+                content = ([{"type": "thinking", "thinking": "FAKE SECRET THOUGHT"}] if thinking else []) + [{"type": "text", "text": "FAKE SECRET RESULT"}]
+                return json.dumps({"type": "assistant", "isSidechain": True, "agentId": "agent-2", "message": {"id": mid, "role": "assistant", "model": "claude-sonnet-4-5", "content": content, "usage": usage}})
+            with open(path, "w") as f:
+                f.write(json.dumps({"type": "user", "isSidechain": True, "agentId": "agent-2", "message": {"role": "user", "content": "FAKE SECRET PROMPT"}}) + "\n")
+                f.write(reply("msg_1", {"input_tokens": 900, "cache_creation_input_tokens": 12000, "cache_read_input_tokens": 0, "output_tokens": 400}) + "\n")
+                f.write(reply("msg_2", {"input_tokens": 300, "cache_creation_input_tokens": 1500, "cache_read_input_tokens": 12000, "output_tokens": 800}, thinking=True) + "\n")
+            self.run_hooks("SubagentStop", dict({"agent_id": "agent-2", "agent_type": "Plan", "agent_transcript_path": path, "last_assistant_message": "FAKE SECRET RESULT", "stop_hook_active": False}, **self.stop_extra()))
         if line == "!agent-done":
             self.run_hooks("SubagentStop", dict({"agent_id": "agent-1", "agent_type": "Explore", "agent_transcript_path": self.transcript, "last_assistant_message": "FAKE SECRET RESULT", "stop_hook_active": False}, **self.stop_extra()))
         if line.startswith("!model "):
@@ -356,6 +406,8 @@ class Fake:
         if lag:
             osc7501("working")
         out("working…")
+        for i in range(int(os.environ.get("FAKE_CLAUDE_ANSWER_LINES", "0"))):
+            out(f"  answer line {i + 1} to: {line[:40]}")
         time.sleep(int(os.environ.get("FAKE_CLAUDE_TURN_MS", "300")) / 1000)
         if line in ("!fail", "!fail-wake"):
             self.run_hooks("StopFailure", {"error": "rate_limit", "error_details": "429 Too Many Requests", "last_assistant_message": "API Error: Rate limit reached"})
@@ -528,6 +580,8 @@ def main():
     model = os.environ.get("FAKE_CLAUDE_MODEL", "claude-opus-5")
     if model != "-":
         start["model"] = model
+    if resume:
+        fake.replay()
     fake.log({"session_start_out": fake.run_hooks("SessionStart", start)})
     if os.environ.get("FAKE_CLAUDE_STATUS_START") == "1":
         status_line(fake)
@@ -538,6 +592,17 @@ def main():
                 line = line.strip()
                 if line and not line.startswith("#"):
                     fake.run_cli(shlex.split(line))
+    tui = (read_json(os.path.join(config_dir(), "settings.json"), {}) or {}).get("tui")
+    tui = (SETTINGS or {}).get("tui", tui)
+    if os.environ.get("CLAUDE_CODE_NO_FLICKER") == "1":
+        tui = "fullscreen"
+    if os.environ.get("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN") == "1":
+        tui = "default"
+    fake.log({"tui": tui})
+    full = tui == "fullscreen"
+    if full:
+        sys.stdout.write(ESC + "[?1049h")
+        out("FAKE CLAUDE FULL SCREEN")
     sys.stdout.write(ESC + "[?2004h")  # bracketed paste, as Claude Code turns on
     while True:
         sys.stdout.write("> ")
@@ -554,6 +619,8 @@ def main():
             continue
         fake.turn(line)
     sys.stdout.write(ESC + "[?2004l")
+    if full:
+        sys.stdout.write(ESC + "[?1049l")
     out("bye")
 
 

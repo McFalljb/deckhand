@@ -26,6 +26,7 @@ term_view_init :: proc(t: ^Term_View) {
 	gh.mouse_encoder_new(nil, &t.menc)
 	gh.mouse_event_new(nil, &t.mev)
 	t.focused = true
+	t.rail.hover, t.rail.press = -1, -1
 }
 
 // Frees what term_view_init made, a drag's tracked ends and the link, then the view's copy of the
@@ -35,6 +36,7 @@ term_view_free :: proc(t: ^Term_View) {
 	drag_end(t)
 	term_link_clear(t)
 	term_search_free(&t.search)
+	prompt_view_free(t) // and its prompt marks (prompt_rail.odin)
 	if t.dec != nil do gh.snapshot_decoder_free(t.dec)
 	t.dec = nil
 	if t.dec_blob != nil do delete(t.dec_blob, runtime.heap_allocator())

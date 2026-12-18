@@ -423,6 +423,70 @@ codex_with_defaults :: proc(args_in: []string, choice := Project_Harness{}) -> [
 	return list[:]
 }
 
+// The user's flags for a Codex start with Deckhand's --no-alt-screen (Settings › Codex › Inline
+// mode, on by default): Codex's TUI then stays in the terminal's own scrollback, where the prompt
+// rail, find and ⇧⌘↑/↓ reach it (by default Codex runs full screen, tui.alternate_screen auto).
+// Left out when the setting is off, or the user chose already: the flags pass --no-alt-screen or a
+// -c of tui.alternate_screen, or home's config.toml (or the --profile's <name>.config.toml) sets
+// alternate_screen (codex_config_sets_alt_screen). Temp.
+codex_inline_args :: proc(user: []string, home: string) -> []string {
+	if state.settings.codex_inline_off || len(user) + 1 > CLAUDE_ARGS_MAX do return user
+	profile := ""
+	for i := 0; i < len(user); i += 1 {
+		a := user[i]
+		if a == "--no-alt-screen" do return user
+		val := ""
+		is_config, is_profile := false, false
+		switch {
+		case a == "-c" || a == "--config", a == "-p" || a == "--profile":
+			if i + 1 < len(user) do val = user[i + 1]
+			is_config = a == "-c" || a == "--config"
+			is_profile = !is_config
+			i += 1
+		case strings.has_prefix(a, "--config="):
+			val, is_config = a[len("--config="):], true
+		case strings.has_prefix(a, "--profile="):
+			val, is_profile = a[len("--profile="):], true
+		case strings.has_prefix(a, "-c"):
+			val, is_config = strings.trim_prefix(a[2:], "="), true
+		case strings.has_prefix(a, "-p"):
+			val, is_profile = strings.trim_prefix(a[2:], "="), true
+		}
+		if is_profile do profile = val
+		if is_config {
+			key, _, _ := strings.partition(val, "=")
+			parts := strings.split(strings.trim_space(key), ".", context.temp_allocator)
+			for &part in parts do part = strings.trim(strings.trim_space(part), `"'`)
+			if len(parts) >= 1 && parts[0] == "tui" && (len(parts) == 1 || parts[1] == "alternate_screen") do return user
+		}
+	}
+	if home != "" {
+		if codex_config_sets_alt_screen(strings.concatenate({home, "/config.toml"}, context.temp_allocator)) do return user
+		if profile != "" && codex_profile_ok(profile) && codex_config_sets_alt_screen(fmt.tprintf("%s/%s.config.toml", home, profile)) do return user
+	}
+	out := make([dynamic]string, 0, len(user) + 1, context.temp_allocator)
+	append(&out, ..user)
+	append(&out, "--no-alt-screen")
+	return out[:]
+}
+
+// Whether a Codex config file names alternate_screen outside a comment (the [tui] key, a dotted
+// tui.alternate_screen, a profile's): the user chose. A line filter that errs toward their choice;
+// a missing, unreadable or too large file chooses nothing.
+codex_config_sets_alt_screen :: proc(path: string) -> bool {
+	k, st := path_stat(path)
+	if k != .File || st.size > CODEX_CONFIG_READ_MAX do return false
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return false
+	text := string(data)
+	for raw in strings.split_lines_iterator(&text) {
+		line := strings.trim_space(raw)
+		if line == "" || line[0] == '#' do continue
+		if strings.contains(line, "alternate_screen") do return true
+	}
+	return false
+}
+
 // Starts codex in the tab's terminal (claude_start for a Codex tab): the login shell, CODEX_TAB_CMD
 // and codex_args; the environment of a Claude tab (the socket, the tab's token, the CLI's path).
 // user: the allowed flags for this start (claude_start). Its account: CODEX_HOME for a
@@ -470,6 +534,7 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 		return false, why
 	}
 	tools := catalog_launch("codex", cwd, s)
+	user := codex_inline_args(user, claude_account_dir(ct.account, .Codex)) // inline unless the user chose (Settings › Codex)
 	args: []string
 	awhy: string
 	if plain != "" {

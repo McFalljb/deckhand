@@ -74,8 +74,8 @@ load :: proc(path: string, px: f32) -> (Face_Id, bool) {
 }
 
 // No semibold files: the caller uses bold.
-tb_face_open :: proc(family: string, px: f32, bold, italic: bool, semibold := false) -> (Face_Id, bool) {
-	if semibold do return -1, false
+tb_face_open :: proc(family: string, px: f32, bold, italic: bool, semibold := false, medium := false) -> (Face_Id, bool) {
+	if semibold || medium do return -1, false
 	fam := family == "" ? DEFAULT_UI_FAMILY : family
 	path := ""
 	for e in FAMILY_PATHS do if e.family == fam && e.bold == bold do path = e.path

@@ -576,6 +576,7 @@ frame :: proc "c" () {
 	for x in views_on_screen() do if x != t && x.changed do shown_changed = true
 	if ((t != nil && t.changed) || shown_changed) && time.tick_since(app.last_draw) > OUTPUT_FRAME do app.redraw = true
 	if ui_wants_frame() do app.redraw = true // a fade or a shine is moving
+	if prompt_rails_tick(time.tick_now()) do app.redraw = true // a prompt rail's fade back (prompt_rail.odin)
 	if toast_tick() do app.redraw = true // a menu choice's outcome went away (toast.odin)
 	if md_images_tick() do app.redraw = true // Markdown images decoded off the main thread (markdown_view.odin)
 	if inspect.on do inspect_poll()
@@ -762,6 +763,8 @@ event :: proc(e: ^sapp.Event) {
 	defer client_drain()
 	// the press's pane lets go (pane_geometry.odin); leaving the window keeps it (the release may come back)
 	defer if e.type == .MOUSE_UP || e.type == .UNFOCUSED do pane_release()
+	if e.type == .UNFOCUSED || e.type == .MOUSE_LEAVE do prompt_rails_reset() // no hover or press left on a prompt rail
+	if e.type == .MOUSE_MOVE do prompt_rails_pointer(e.mouse_x, e.mouse_y) // a prompt rail's hover lets go where the pointer left it
 	if e.type == .KEY_DOWN && e.key_code == .U && e.modifiers == sapp.MODIFIER_SUPER | sapp.MODIFIER_ALT {
 		if !e.key_repeat do inspect_toggle()
 		return
@@ -933,6 +936,7 @@ event :: proc(e: ^sapp.Event) {
 	cs := core.cur_view()
 	kt := key_view()
 	ktab := ui_bridge_key_tab() // key_view's tab: the focused pane's, or Atlas's Chat on screen
+	if prompt_rail_event(mt, e) do return // the prompt rail's strip (prompt_rail.odin)
 	#partial switch e.type {
 	case .KEY_DOWN:
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 {
@@ -1108,6 +1112,7 @@ pane_draw :: proc(p: ^core.Pane, t: ^Term_View, typing: bool) {
 	if tab.has_term do sgl_scissor(r.x, r.y, r.z, r.w)
 	defer if tab.has_term do sgl_scissor(0, 0, 1 << 15, 1 << 15)
 	v.draw(tab.id, r.x, r.y, r.z, r.w)
+	if pt := term_view_peek(tab.id); pt != nil do prompt_rail_draw(pt) // an agent tab's prompt rail (prompt_rail.odin)
 	if pt := term_view_peek(tab.id); pt != nil && pt == t && typing do term_draw_marked(pt, ime.marked, ime.caret)
 }
 

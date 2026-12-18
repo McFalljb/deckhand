@@ -35,6 +35,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
@@ -115,6 +116,8 @@ CLAUDE_BG_IN_MAX :: 64 // a snapshot with more tasks is refused
 CLAUDE_CRONS_MAX :: 8 // session crons kept
 CLAUDE_CRONS_IN_MAX :: 32 // a snapshot with more crons is refused
 CLAUDE_PANELS_EVERY :: time.Second // running subagents' times redrawn
+CLAUDE_USAGE_CHUNK :: 1 << 20 // a subagent transcript's bytes read per hook report (agent_usage_read)
+CLAUDE_USAGE_STOP_MAX :: 8 << 20 // and at its stop, to its end, at most
 CLAUDE_AGENT_STALE :: 2 * time.Hour // a running subagent silent this long (its SubagentStop lost?): its time no longer redrawn
 
 // ---- runtime (not State, not saved) ----
@@ -155,6 +158,22 @@ Agent :: struct {
 	todos:           [dynamic]Todo, // its own TodoWrite list
 	todo_more:       int,
 	todo_seq:        u64,
+	usage:           Claude_Usage, // from its transcript (agent_usage_read)
+}
+
+// A subagent's tokens and context from its transcript: read on from where the last read stopped
+// (complete lines only, at most CLAUDE_USAGE_CHUNK a time), skipped while its size and date are
+// unchanged. Its assistant messages' usage: the sum (a message repeated while it streams counts
+// once, at its last report) and the last one's context (input + cache reads + cache writes).
+Claude_Usage :: struct {
+	off, size, mtime:    i64, // bytes read; the file's size and date at the last read
+	file:                [2]u64, // its device and inode then
+	tok_in, tok_out:     i64,
+	tok_cache:           i64,
+	ctx:                 i64,
+	thinking:            bool, // a thinking block seen
+	msg_id:              string, // the message counted last, and what it added
+	msg_in, msg_out, msg_cache: i64,
 }
 
 // A background task: from its launch (PostToolUse on Bash) or a Stop's snapshot.
@@ -218,8 +237,115 @@ agent_free :: proc(a: Agent) {
 	delete(a.model)
 	delete(a.transcript_path)
 	delete(a.tool)
+	delete(a.usage.msg_id)
 	for t in a.todos do todo_free(t)
 	delete(a.todos)
+}
+
+// Adds a transcript's complete lines to u (Claude_Usage). Only assistant messages with a usage
+// count; a line that is not one is skipped unparsed when it names neither "usage" nor "thinking".
+claude_usage_lines :: proc(u: ^Claude_Usage, text: string) {
+	rest := text
+	for len(rest) > 0 {
+		nl := strings.index_byte(rest, '\n')
+		line := nl < 0 ? rest : rest[:nl]
+		rest = nl < 0 ? "" : rest[nl + 1:]
+		if len(line) < 2 || line[0] != '{' do continue
+		if !strings.contains(line, `"usage"`) && !strings.contains(line, `"thinking"`) do continue
+		if !json_depth_ok(line) do continue // the parser recurses (claude_disk.odin line_parsable)
+		v, err := jg.parse(transmute([]u8)line, .JSON, false, context.temp_allocator)
+		if err != nil do continue
+		o, ok := v.(json.Object)
+		if !ok do continue
+		msg, mok := o["message"].(json.Object)
+		if !mok do continue
+		if role, _ := msg["role"].(json.String); role != "assistant" do continue
+		if content, cok := msg["content"].(json.Array); cok {
+			for c in content do if co, is := c.(json.Object); is {
+				if t, _ := co["type"].(json.String); t == "thinking" || t == "redacted_thinking" do u.thinking = true
+			}
+		}
+		usage, uok := msg["usage"].(json.Object)
+		if !uok do continue
+		num :: proc(o: json.Object, k: string) -> i64 {
+			#partial switch n in o[k] {
+			case json.Integer: return max(i64(n), 0)
+			case json.Float:   return n >= 0 && n < 1e15 ? i64(n) : 0
+			}
+			return 0
+		}
+		input, output := num(usage, "input_tokens"), num(usage, "output_tokens")
+		cache := num(usage, "cache_read_input_tokens") + num(usage, "cache_creation_input_tokens")
+		id, _ := msg["id"].(json.String)
+		if id != "" && id == u.msg_id {
+			// the same message again (it streams): its last report replaces its first
+			u.tok_in -= u.msg_in
+			u.tok_out -= u.msg_out
+			u.tok_cache -= u.msg_cache
+		} else {
+			delete(u.msg_id)
+			u.msg_id = strings.clone(string(id))
+		}
+		u.msg_in, u.msg_out, u.msg_cache = input, output, cache
+		u.tok_in += input
+		u.tok_out += output
+		u.tok_cache += cache
+		u.ctx = input + cache
+	}
+}
+
+// Reads on in a subagent's transcript (Claude_Usage): only an allowed one (the same check as
+// Open transcript), only when its size or date changed, from the hook reports (never a frame):
+// CLAUDE_USAGE_CHUNK a report, and at its stop on to its end (at most CLAUDE_USAGE_STOP_MAX), so its
+// totals are whole once it is done. Another file at its path, or a shorter one, is read from its
+// start. Never anything but a regular file: opening a FIFO would block (O_NONBLOCK).
+@(private = "file")
+agent_usage_read :: proc(a: ^Agent, sess_cwd: string, to_end := false) {
+	if a.transcript_path == "" || !strings.has_suffix(a.transcript_path, ".jsonl") do return
+	real, _, ok := subagent_transcript_allowed(a.transcript_path, sess_cwd)
+	if !ok do return
+	cpath := strings.clone_to_cstring(real, context.temp_allocator)
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return
+	defer posix.close(fd)
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return
+	u := &a.usage
+	size := i64(sb.st_size)
+	mtime := i64(sb.st_mtim.tv_sec) * 1e9 + i64(sb.st_mtim.tv_nsec)
+	file := [2]u64{u64(sb.st_dev), u64(sb.st_ino)}
+	if size == u.size && mtime == u.mtime && file == u.file do return
+	if size < u.off || (u.file != {} && file != u.file) {
+		// rewritten, or another file: start again
+		delete(u.msg_id)
+		u^ = {}
+	}
+	u.size, u.mtime, u.file = size, mtime, file
+	budget := to_end ? i64(CLAUDE_USAGE_STOP_MAX) : i64(CLAUDE_USAGE_CHUNK)
+	for budget > 0 && u.off < size {
+		want := int(min(size - u.off, CLAUDE_USAGE_CHUNK, budget))
+		buf := make([]u8, want, context.temp_allocator)
+		got := 0
+		for got < want {
+			n := posix.pread(fd, raw_data(buf[got:]), uint(want - got), posix.off_t(u.off + i64(got)))
+			if n < 0 && posix.errno() == .EINTR do continue
+			if n <= 0 do break
+			got += int(n)
+		}
+		sync.atomic_add(&claude_disk_bytes_read, i64(got))
+		budget -= i64(max(got, 1))
+		text := string(buf[:got])
+		last := strings.last_index_byte(text, '\n')
+		if last < 0 {
+			// one line longer than a chunk: skip it; a line not yet complete: wait for it
+			if got == CLAUDE_USAGE_CHUNK do u.off += i64(got)
+			else do break
+			continue
+		}
+		claude_usage_lines(u, text[:last + 1])
+		u.off += i64(last + 1)
+	}
+	if u.off < size do u.size = -1 // more to read at the next report
 }
 
 @(private = "file")
@@ -600,6 +726,12 @@ render :: proc(tab: ^Tab, now := time.Tick{}) {
 				ended_ms   = a.done ? a.ended_ms : 0,
 				clickable  = can_open,
 				actions    = actions,
+				// its transcript's (agent_usage_read); Claude Code reports no window size
+				tokens_in      = a.usage.tok_in,
+				tokens_out     = a.usage.tok_out,
+				tokens_cache   = a.usage.tok_cache,
+				context_tokens = a.usage.ctx,
+				thinking       = strings.clone(a.usage.thinking ? "on" : ""),
 			}
 			append(&p.rows, card)
 			if live == 0 || a.done do continue
@@ -937,6 +1069,7 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 			if a == nil || a.done do return {ok = true}, false
 			a.tools += 1
 			a.last = time.tick_now()
+			if sess, _, _ := claude_tab_of(tab.id); sess != nil do agent_usage_read(a, sess.cwd)
 			if c.seq == 0 || c.seq >= a.tool_seq {
 				a.tool_seq = c.seq
 				set_text(&a.tool, c.tool_name, CLAUDE_KIND_MAX)
@@ -1009,6 +1142,7 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 				}
 				append(&w.agents, a)
 			}
+			if sess, _, _ := claude_tab_of(tab.id); sess != nil do if a := find_agent(w, c.agent_id); a != nil do agent_usage_read(a, sess.cwd, c.event == "stop")
 			render(tab, now)
 			return {ok = true}, true
 		}
@@ -1223,7 +1357,7 @@ subagent_transcript_may_open :: proc(path, sess_cwd: string) -> bool {
 @(private = "file")
 read_regular_tail :: proc(real_path: string, max_bytes: int) -> ([]u8, bool) {
 	cpath := strings.clone_to_cstring(real_path, context.temp_allocator)
-	fd := posix.open(cpath, {.NOFOLLOW})
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC}) // a FIFO would block; S_ISREG below refuses it
 	if fd < 0 do return nil, false
 	defer posix.close(fd)
 	sb: posix.stat_t

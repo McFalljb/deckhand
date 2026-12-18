@@ -130,6 +130,12 @@ local function failures(p)
 end
 
 local function body(p, st, compact)
+	if st.gallery then
+		return ui.column{key = "edit_ui", gap = 8, grow = 1, pad = 8, role = "region", label = "Kit gallery",
+			ui.row{key = "head", gap = 8, align = "center",
+				kit.button{key = "back", label = "‹ Components", intent = "quiet", on_press = ui.intent("gallery")}},
+			ui.use("deckhand.kit_gallery", {key = "gallery"})}
+	end
 	local filters = {}
 	for _, f in ipairs(FILTERS) do
 		filters[#filters + 1] = ui.tab{key = "filter:" .. f, label = FILTER_NAMES[f], active = st.filter == f, min_h = 32, pad = {0, 8}, on_press = ui.intent("filter", {filter = f})}
@@ -143,6 +149,7 @@ local function body(p, st, compact)
 			ui.text{key = "title", #rows .. " components", weight = "medium"},
 			ui.badge{key = "theme", p.active_theme, tone = "secondary"},
 			ui.spacer{key = "gap", grow = 1},
+			kit.button{key = "kit_gallery", label = "Kit gallery", intent = "quiet", on_press = ui.intent("gallery")},
 			disk_button(p, "reload", "Reload UI", p.web and "" or "here", native("ui_reload", {}))),
 		p.web and ui.row{key = "host", gap = 8, wrap = true,
 			ui.text{key = "hint", "At your Mac", tone = "secondary"},
@@ -164,7 +171,7 @@ end
 return ui.component{
 	id = "deckhand.edit_ui",
 	api = 1,
-	state = {schema = 1, defaults = {query = "", filter = "all"}, persist = {"filter"}, retain = {"open", "query"}},
+	state = {schema = 1, defaults = {query = "", filter = "all"}, persist = {"filter"}, retain = {"open", "query", "gallery"}},
 	select = function(v)
 		local s = deck.ui.inspect() or {}
 		local local_window = v.client.caps.local_window == true
@@ -178,6 +185,7 @@ return ui.component{
 	compact = function(p, st, ctx) return body(p, st, true) end,
 	intents = {
 		expand = function(st, a) st.open = st.open ~= a.id and a.id or nil end,
+		gallery = function(st) st.gallery = not st.gallery end,
 		clear = function(st) st.filter, st.query = "all", "" end,
 		search = function(st, a) st.query = a.value or "" end,
 		filter = function(st, a) st.filter = a.filter or "all" end,

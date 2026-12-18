@@ -143,7 +143,7 @@ wait 500
 assert_state antigravity_accounts.# 4
 assert_state antigravity_accounts.2.label Research
 assert_no_node account:agy:lab
-clicknode footer/done
+clicknode nav/done
 eventually
 assert_state focus.kind terminal
 # Unlike folder choices, account changes are immediate. An unsaved rename

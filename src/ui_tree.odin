@@ -37,6 +37,7 @@ package main
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
@@ -235,10 +236,14 @@ ui_tree_theme_resolve :: proc(t: ^uiir.Tree, light := false) -> UI_Tree_Theme {
 	return th
 }
 
-// A style token's colour (false: unset, out of range or not a colour: the default shows).
-ui_tree_token_color :: proc(t: ^uiir.Tree, tok: uiir.Token) -> (core.Rgba, bool) {
+// A style token's colour (false: unset, out of range or not a colour: the default shows); a
+// tint (pct 1..99, "accent/12") keeps that percent of the colour's alpha, composited over what is
+// beneath, as the browser's color-mix(in srgb, c pct%, transparent).
+ui_tree_token_color :: proc(t: ^uiir.Tree, tok: uiir.Token, pct: u8 = 0) -> (core.Rgba, bool) {
 	if tok == 0 || int(tok) > len(t.theme.tokens) do return {}, false
-	return ui_tree_parse_color(uiir.str_get(t, t.theme.tokens[tok - 1].value))
+	c, ok := ui_tree_parse_color(uiir.str_get(t, t.theme.tokens[tok - 1].value))
+	if ok && pct != 0 do c.a = u8((u32(c.a) * u32(min(pct, 100)) + 50) / 100)
+	return c, ok
 }
 
 // ---- text ----
@@ -337,7 +342,7 @@ uit_wrap :: proc(s: string, max_w: f32, max_lines: int, weight: u16) -> (text: s
 		n += 1
 		win := uit_fit_window(rest, max_w)
 		uit_fit_bytes += len(win)
-		fit := text_fit(win, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+		fit := text_fit(win, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight), font_id_medium(weight))
 		if n == max_lines || fit == len(rest) {
 			strings.write_string(&b, uit_clip(rest, max_w, weight))
 			break
@@ -476,6 +481,14 @@ UI_Tree_State :: struct {
 	drag:        uiir.Node_Id, // the split whose handle is dragged
 	drag_grab:   f32, // where on its handle the press was (from the handle's leading edge, framebuffer px)
 	drag_moved:  bool, // the drag moved its handle (a release then commits the ratio; a click alone does not)
+	bar_hover:   uiir.Node_Id, // the scroll area whose bar the pointer is over
+	bar_drag:    uiir.Node_Id, // the scroll area whose thumb is dragged
+	bar_axis:    int, // the dragged bar's axis (0: vertical, 1: horizontal)
+	bar_grab:    f32, // where on the thumb the press was (from its start, framebuffer px)
+	pointer:     [2]f32, // where the pointer last was (framebuffer px), once pointer_in
+	pointer_in:  bool,
+	reveal_new:  bool, // reveal_hot changed since the last commit: what the pointer is over may be a node just shown
+	reveal_hot:  [dynamic]uiir.Node_Id, // reveal scopes the pointer is over (uit_reveal_hover)
 	marked:      [dynamic]u8, // IME composition in the focused field
 	ime_caret:   int,
 	theme:       UI_Tree_Theme,
@@ -488,10 +501,12 @@ UI_Tree_State :: struct {
 	key_tree:    ^uiir.Tree, // newer local intent bindings, only during keyboard input
 	items:       map[uiir.Node_Id]UI_Tree_Item,
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
+	reveal_scopes: [dynamic]uiir.Node_Id, // the parents of nodes with reveal = "hover" (uit_revealed)
 	clips:       [dynamic]UI_Tree_Clip,
 	wrap_widths: [dynamic]UIT_Wrap_Width,
 	elisions:    map[uiir.Node_Id]UIT_Elision,
 	top_modal:   uiir.Node_Id,
+	inline_modal: uiir.Node_Id, // a modal drawn in place of a region (no scrim): an outside press asks it to close
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
 	anchor_node, popup_trigger, menu_focus, menu_return: uiir.Node_Id,
@@ -549,6 +564,8 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s.marked = make([dynamic]u8, allocator)
 	s.items = make(map[uiir.Node_Id]UI_Tree_Item, allocator)
 	s.order = make([dynamic]uiir.Node_Id, allocator)
+	s.reveal_scopes = make([dynamic]uiir.Node_Id, allocator)
+	s.reveal_hot = make([dynamic]uiir.Node_Id, allocator)
 	s.clips = make([dynamic]UI_Tree_Clip, allocator)
 	s.sheet_started = make(map[uiir.Node_Id]time.Tick, allocator)
 	s.elisions = make(map[uiir.Node_Id]UIT_Elision, allocator)
@@ -572,6 +589,8 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.marked)
 	delete(s.items)
 	delete(s.order)
+	delete(s.reveal_scopes)
+	delete(s.reveal_hot)
 	delete(s.clips)
 	delete(s.wrap_widths)
 	for _, e in s.elisions {delete(e.text, s.allocator); delete(e.shown, s.allocator)}
@@ -597,6 +616,16 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	}
 	for _, r in s.splits do if r < 0.1 || r > 0.9 do return fmt.tprintf("split ratio %v out of [0.1, 0.9]", r)
 	if s.tree == nil do return ""
+	// A modal layer with no scrim (a page drawn in place of a region) looks like the live window
+	// around it, yet blocks it: an outside press must reach an enabled on_toggle (ui_tree_pointer),
+	// or the window reads as frozen.
+	for e in surface_registry.layers do if e.modal && e.blocks_below && !e.scrim {
+		it, ok := s.items[e.owner]
+		if !ok do continue // the host's (a sheet of its own)
+		n := &s.tree.nodes[it.index]
+		if e.owner != s.inline_modal || n.events[.Toggle] == 0 || .Disabled in n.flags do return "a modal with no scrim that an outside press cannot close"
+	}
+	if s.inline_modal != 0 && s.inline_modal != s.top_modal do return "an in-place modal that is not the front one"
 	if s.row_drag && (s.row_args == "" || s.active == 0 || s.row_typed && s.row_gen != s.tree.generation) do return "drag without a current source"
 	if s.row_target != 0 && (!s.row_drag || int(s.row_target) >= len(s.tree.nodes)) do return "stale drag target"
 	live := make(map[uiir.Node_Id]bool, len(s.tree.nodes), context.temp_allocator)
@@ -610,6 +639,9 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	for id in s.laid_out_y do if id not_in live do return fmt.tprintf("layout kept for a node not in the tree: %x", u64(id))
 	for id in s.collapsed do if id not_in live do return fmt.tprintf("fold %x kept for a node not in the tree", u64(id))
 	for id in s.fades do if id not_in live do return fmt.tprintf("fade %x kept for a node not in the tree", u64(id))
+	if s.bar_drag != 0 && s.bar_drag not_in live do return "a scroll bar dragged for a node not in the tree"
+	for id in s.reveal_hot do if id not_in live do return "a reveal scope hovered for a node not in the tree"
+	if s.bar_axis < 0 || s.bar_axis > 1 do return "a scroll bar axis that is neither 0 nor 1"
 	return ""
 }
 
@@ -651,6 +683,9 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	for k in s.split_sent do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.split_sent, k)
 	if s.hover not_in live do s.hover = 0
+	if s.bar_hover not_in live do s.bar_hover = 0
+	if s.bar_drag not_in live do s.bar_drag = 0
+	for k := len(s.reveal_hot) - 1; k >= 0; k -= 1 do if s.reveal_hot[k] not_in live do ordered_remove(&s.reveal_hot, k)
 	if s.row_args != "" && s.row_typed && s.row_gen != t.generation {
 		// Never carry a target index into a different tree. A tab drag is
 		// generation-bound; only the identical bundled row can be rebound.
@@ -702,6 +737,8 @@ Walker :: struct {
 	budget:  int,
 	stable:  bool, // prior boxes belong to this tree at this scale and size
 	bounds:  [4]f32,
+	veil:    ^uiir.Node, // the node uit_decl gives UIT_VEIL (a reveal node at rest), while its kind lays it out
+	focus_at, trigger_at: u32, // the focused node's and the open popup's trigger's index (0: none)
 	win:     [4]f32,
 }
 
@@ -722,6 +759,7 @@ Ctx :: struct {
 	fg:     core.Rgba,
 	cell:   bool, // a table row's children are cells
 	row:    bool, // a table's children are rows
+	veiled: bool, // in a reveal node at rest: laid out, not drawn, no hit regions (uit_revealed)
 }
 
 // An element a node lays out (Node: its own; the rest: around or in it).
@@ -887,9 +925,10 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	clear(&state.order)
 	clear(&state.clips)
 	clear(&state.wrap_widths)
+	clear(&state.reveal_scopes)
 	state.animating = false
 	old_popup := state.popup
-	state.top_modal, state.popup = 0, 0
+	state.top_modal, state.popup, state.inline_modal = 0, 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
 	// the tree's room, its dialogs, sheets, menus and tips too: the live window's starts below its
 	// confirmation bar (ui_bridge_live_layout), which no node of the tree may cover
@@ -902,6 +941,8 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	w := Walker{s = state, t = t, reg = reg, stable = stable, pal = &state.theme.ui, host = &state.theme.host, hoisted = hoisted, bounds = bounds, win = win}
 	defer uit_frame_budget = max(0, budget - w.elems)
 	w.popups = !state.host_modal && !mod_prompt_open() && !uit_bundled_modal(t)
+	if state.focused != 0 do w.focus_at = uit_index(t, state.focused)
+	if old_popup != 0 && state.popup_trigger != 0 do w.trigger_at = uit_index(t, state.popup_trigger)
 	// the host's strip is laid out last: its natives' room is kept from the start
 	w.budget = max(0, budget - (len(hoist) + 1) * UIT_NODE_ELEMS)
 	if t.root == 0 do return
@@ -917,7 +958,11 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 		uit_node(&w, t.root, root)
 	}
 	// The trigger can precede its popup. Pick one tip only after both have been walked.
-	if state.popup != old_popup do state.popup_trigger = state.popup != 0 ? state.anchor_node : 0
+	if state.popup != old_popup {
+		state.popup_trigger = state.popup != 0 ? state.anchor_node : 0
+		// a reveal node shown for the old popup's trigger (or now for the new one's): once more
+		if len(state.reveal_scopes) > 0 do app.redraw = true
+	}
 	if w.hover_tip.id != 0 && state.hover != state.popup_trigger do uit_show_tip(&w, w.hover_tip)
 	else if w.focus_tip.id != 0 && state.focused != state.popup_trigger do uit_show_tip(&w, w.focus_tip)
 	w.budget = budget
@@ -996,6 +1041,7 @@ uit_clip_push :: proc(s: ^UI_Tree_State, elem: clay.ElementId, parent: i32) -> i
 @(private = "file")
 uit_item :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, role := UI_Tree_Role.Node, event: uiir.Action_Ref = 0, hit := false, focus := false, id: uiir.Node_Id = 0) -> ^UI_Tree_Item {
 	nid := id != 0 ? id : w.t.nodes[i].id
+	hit := hit && !ctx.veiled // nothing in a reveal node at rest takes the pointer: it passes to what is around
 	w.s.items[nid] = UI_Tree_Item{index = i, elem = elem, clip = ctx.clip, owner = ctx.owner, group = ctx.igroup, nav = ctx.inav, dialog = ctx.dialog, modal = ctx.modal, role = role, event = event, hit = hit, focus = focus}
 	if hit || focus do append(&w.s.order, nid)
 	return &w.s.items[nid]
@@ -1183,22 +1229,23 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 		if row do d.layout.childAlignment = {mx[m], ay[c]}
 		else do d.layout.childAlignment = {ax[c], my[m]}
 	}
-	if c, ok := ui_tree_token_color(w.t, n.style.bg); ok do d.backgroundColor = cc(c)
+	if c, ok := ui_tree_token_color(w.t, n.style.bg, n.style.bg_alpha); ok do d.backgroundColor = cc(c)
 	else if .Selected in n.flags && n.kind != .Toggle do d.backgroundColor = cc(w.pal.sel)
-	if c, ok := ui_tree_token_color(w.t, n.style.border); ok {
+	if c, ok := ui_tree_token_color(w.t, n.style.border, n.style.border_alpha); ok {
 		d.border = {color = cc(c), width = clay.BorderOutside(pu(1))}
 		if c == w.pal.warn {
 			if n.kind == .Column do d.border.width = {left = pu(2)}
 			else do d.border.color = cc(with_alpha(c, 0.45))
 		}
+		// A tinted button keeps its own border (kit.button derives a tinted one from fg).
 		if n.kind == .Button && n.style.fg != 0 {
-			if tint, ok := ui_tree_token_color(w.t, n.style.fg); ok && tint != w.pal.warn {
+			if tint, ok := ui_tree_token_color(w.t, n.style.fg, n.style.fg_alpha); ok && tint != w.pal.warn {
 				d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), with_alpha(tint, 0.06)))
-				d.border.color = cc(with_alpha(tint, 0.30))
 			}
 		}
 	}
-	if .Disabled in n.flags && n.kind in INTERACTIVE_KINDS {
+	// (a switch says it with its faded track, never a filled box around it)
+	if .Disabled in n.flags && n.kind in INTERACTIVE_KINDS && n.kind != .Toggle {
 		d.backgroundColor = cc(w.pal.rail)
 		d.border = {}
 	}
@@ -1211,6 +1258,7 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 	if .Clip in n.flags && (n.first_child != 0 || (n.kind != .Toggle && n.kind != .Text && n.kind != .Button && n.kind != .Menu_Item && n.kind != .Tab && n.kind != .Badge)) {
 		d.clip = {horizontal = true, vertical = true}
 	}
+	if n == w.veil do d.overlayColor = UIT_VEIL
 	return d
 }
 
@@ -1235,27 +1283,38 @@ uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 	case 8:    c = w.pal.danger
 	case 9:    c = w.pal.on_accent
 	}
-	if fc, ok := ui_tree_token_color(w.t, n.style.fg); ok do c = fc
+	if fc, ok := ui_tree_token_color(w.t, n.style.fg, n.style.fg_alpha); ok do c = fc
 	if .Disabled in n.flags do c = w.pal.disabled
 	return c
 }
 
-@(private = "file")
+@(private) // package: text_size_test checks the size and weight mapping
 uit_weight :: proc(n: ^uiir.Node) -> u16 {
-	// Heading semantics, not weight alone, distinguish a surface title.
-	if n.kind == .Text && n.sem.role == 3 && n.style.weight >= 3 do return FONT_UI_HEADING | WEIGHT_HEADER
 	font := u16(WEIGHT_REGULAR)
-	if (n.kind == .Text || n.kind == .Tree_Item && n.first_child != 0) && (n.style.tone == 2 || n.style.tone == 3) ||
-	   n.layout.h.kind == .Fixed && n.layout.h.v <= 25 {
-		font = FONT_UI_SMALL
+	// An explicit size (UI_SIZE_NAMES) wins. Unset: heading semantics (not weight alone) make a
+	// surface title, and quiet text and short fixed rows keep the caption size.
+	switch n.style.size {
+	case 1: font = FONT_UI_SMALL
+	case 2: font = FONT_UI
+	case 3: font = FONT_UI_TITLE
+	case 4: font = FONT_UI_HEADING
+	case 5: font = FONT_UI_DISPLAY
+	case:
+		if n.kind == .Text && n.sem.role == 3 && n.style.weight >= 3 do return FONT_UI_HEADING | WEIGHT_HEADER
+		if (n.kind == .Text || n.kind == .Tree_Item && n.first_child != 0) && (n.style.tone == 2 || n.style.tone == 3) ||
+		   n.layout.h.kind == .Fixed && n.layout.h.v <= 25 {
+			font = FONT_UI_SMALL
+		}
 	}
 	if n.kind == .Text {
-		if .Code in n.flags do font = FONT_MONO
+		// code keeps a caption size (UI-API.md `size`, as the web): the mono family at it
+		if .Code in n.flags do font = font == FONT_UI_SMALL ? FONT_MONO_SMALL : FONT_MONO
 		else if .Tabular in n.flags do font |= FONT_TABULAR
 	}
 	switch n.style.weight {
-	case 2, 3: return font | WEIGHT_HEADER
-	case 4:    return font | WEIGHT_BOLD
+	case 2: return font | FONT_MEDIUM
+	case 3: return font | WEIGHT_HEADER
+	case 4: return font | WEIGHT_BOLD
 	}
 	return font
 }
@@ -1338,8 +1397,8 @@ uit_label :: proc(w: ^Walker, n: ^uiir.Node) -> string {
 
 @(private = "file")
 uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
-	// A bundled editor in the leading slot may replace a region's contents
-	// in flow. Keep the same input isolation as a sheet, not its floating box.
+	// A bundled modal page in the leading slot (a dialog with replace_parent) replaces a region's
+	// contents in flow (All jobs' editor): the same input isolation as a sheet, not its floating box.
 	t := w.t
 	if n.kind == .Column && n.sem.role == 12 && ctx.modal == 0 && uit_trusted(t, n) { // region
 		slot := &t.nodes[n.first_child]
@@ -1348,8 +1407,14 @@ uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
 		if slot.kind == .Slot && root.kind == .Column && page.kind == .Dialog &&
 		   slot.provider == n.provider && root.provider == n.provider && page.provider == n.provider &&
 		   .Hidden not_in (slot.flags | root.flags | page.flags) && .Replace_Parent in page.flags && .Modal in page.flags {
-			uit_dialog(w, root.first_child, ctx, uit_elem(w.s, root.first_child), true, inline_page = true)
-			return
+			i := root.first_child
+			elem := uit_elem(w.s, i)
+			// no scrim: an outside press asks it to close; with no enabled on_toggle to ask, a sheet,
+			// its scrim showing what is blocked
+			if page.events[.Toggle] != 0 && .Disabled not_in page.flags {
+				uit_dialog(w, i, ctx, elem, true, inline_page = true)
+				return
+			}
 		}
 	}
 	for c := n.first_child; c != 0; c = w.t.nodes[c].next_sibling do uit_node(w, c, ctx)
@@ -1392,6 +1457,13 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 	ctx.dir = uit_child_dir(n)
 	ctx.fg = uit_fg(w, n, parent.fg)
 	ctx.row, ctx.cell = false, false
+	w.veil = nil
+	// (uiir.REVEAL_REFUSED: nothing that floats, scrolls or holds a surface is in a reveal node)
+	if n.style.reveal != 0 && !ctx.veiled && n.parent != 0 {
+		scope := t.nodes[n.parent].id
+		if k := len(w.s.reveal_scopes); k == 0 || w.s.reveal_scopes[k - 1] != scope do append(&w.s.reveal_scopes, scope)
+		if !uit_revealed(w, i) do ctx.veiled, w.veil = true, n
+	}
 	disabled := .Disabled in n.flags
 	focusable := !disabled && (n.focus.focusable || n.kind in INTERACTIVE_KINDS)
 	hit := !disabled && (n.kind in INTERACTIVE_KINDS || uit_has_event(n) || n.focus.focusable)
@@ -1422,6 +1494,78 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 uit_has_event :: proc(n: ^uiir.Node) -> bool {
 	for r in n.events do if r != 0 do return true
 	return false
+}
+
+// A reveal node at rest: Clay brackets its subtree with OverlayColorStart/End, which ui_draw
+// paints nothing between (the layout and focus order stay; uit_item gives it no hit regions).
+UIT_VEIL :: clay.Color{0, 0, 0, 1}
+
+// reveal = "hover" (UI-API.md): node i is drawn when its scope, its parent, is hovered (the
+// pointer over the parent's box with nothing else on top: uit_reveal_hover), holds the focus
+// (the parent or a node under it is focused), is selected or has a selected child (a toggle's
+// on does not count), or holds the trigger of the open popup (its ⋯ menu, a row's context menu).
+@(private = "file")
+uit_revealed :: proc(w: ^Walker, i: u32) -> bool {
+	t, s := w.t, w.s
+	scope := t.nodes[i].parent
+	if scope == 0 do return true
+	for id in s.reveal_hot do if id == t.nodes[scope].id do return true
+	under :: proc(t: ^uiir.Tree, at, scope: u32) -> bool {
+		for k, d := at, 0; k != 0 && d <= uiir.MAX_DEPTH; k, d = t.nodes[k].parent, d + 1 do if k == scope do return true
+		return false
+	}
+	if under(t, w.focus_at, scope) || under(t, w.trigger_at, scope) do return true
+	sel :: proc(n: ^uiir.Node) -> bool {return .Selected in n.flags && n.kind != .Toggle}
+	if sel(&t.nodes[scope]) do return true
+	for c := t.nodes[scope].first_child; c != 0; c = t.nodes[c].next_sibling do if sel(&t.nodes[c]) do return true
+	return false
+}
+
+// a is b, or one is under the other.
+@(private = "file")
+uit_related :: proc(t: ^uiir.Tree, a, b: u32) -> bool {
+	for k, d := a, 0; k != 0 && d <= uiir.MAX_DEPTH; k, d = t.nodes[k].parent, d + 1 do if k == b do return true
+	for k, d := b, 0; k != 0 && d <= uiir.MAX_DEPTH; k, d = t.nodes[k].parent, d + 1 do if k == a do return true
+	return false
+}
+
+// The reveal scopes (this frame's, uit_node's) the pointer is over: inside the scope's visible
+// box, and what takes the pointer there (if anything) is the scope, in it or around it, not a
+// popup, another tree or a blocking layer above it. true when that set changed (redraw).
+@(private = "file")
+uit_reveal_hover :: proc(s: ^UI_Tree_State) -> bool {
+	if len(s.reveal_scopes) == 0 && len(s.reveal_hot) == 0 do return false
+	hot := make([dynamic]uiir.Node_Id, context.temp_allocator)
+	if s.pointer_in && s.tree != nil {
+		x, y := s.pointer.x, s.pointer.y
+		h, layer := surface_hit_at(x, y, false)
+		top, mine := s.items[h != nil ? h.node : 0]
+		for id in s.reveal_scopes {
+			it, ok := s.items[id]
+			if !ok do continue
+			r, laid_out := uit_box(it.elem)
+			if !laid_out || !uit_contains(uit_meet(r, uit_clip_rect(s, it.clip, surface_registry.win)), x, y) do continue
+			if h == nil && layer >= 0 do continue // a blocking layer above
+			if h != nil && (!mine || !uit_related(s.tree, top.index, it.index)) do continue
+			append(&hot, id)
+		}
+	}
+	same := len(hot) == len(s.reveal_hot)
+	if same do for id, k in hot do if s.reveal_hot[k] != id {same = false; break}
+	if same do return false
+	clear(&s.reveal_hot)
+	append(&s.reveal_hot, ..hot[:])
+	s.reveal_new = true
+	return true
+}
+
+// The pointer left the window (or the app stopped being active): nothing of the tree is under it,
+// no row is hovered, no tip starts. A later relayout under its last place reveals nothing.
+ui_tree_pointer_leave :: proc(s: ^UI_Tree_State) {
+	if !s.pointer_in && s.hover == 0 do return
+	s.pointer_in, s.hover, s.tip_since = false, 0, {}
+	if uit_reveal_hover(s) do app.redraw = true
+	app.redraw = true // its wash and tip go
 }
 
 // Keep every focus/hit target and its size, even when End, a range selection or
@@ -1536,7 +1680,10 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		uit_clip_kids(w, &d, elem, &ctx)
 		if n.kind == .Row && .Wrap in n.flags {
 			uit_wrap_row(w, i, ctx, elem, d)
-		} else if clay.UI(elem)(d) do uit_kids_table(w, n, ctx)
+		} else if clay.UI(elem)(d) {
+			uit_kids_table(w, n, ctx)
+			if role == .Scroll do uit_bars(w, id, elem, ctx.clip, i16(ctx.layer))
+		}
 		if popup do layer_close()
 	case .Stack:
 		// children over each other (grid-area 1/1): the first in the flow, the rest floating on it
@@ -1611,6 +1758,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if clay.UI(elem)(d) {
 			ctx.clip = uit_clip_push(s, elem, ctx.clip)
 			s.clips[ctx.clip].window_size = window_size
+			defer uit_bars(w, id, elem, ctx.clip, i16(ctx.layer))
 			if n.kind == .Scroll {
 				uit_kids(w, n, ctx)
 			} else {
@@ -1740,20 +1888,13 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if n.layout.justify == 2 do d.layout.childAlignment.x = .Center
 		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
 		fg := ctx.fg
-		if .Selected in n.flags && .Disabled not_in n.flags {
-			if n.kind == .Tab {
-				// A vertical tab list (Settings) selects a row, not a horizontal tab.
-				parent_node := &t.nodes[n.parent]
-				if parent_node.kind == .Scroll && parent_node.layout.dir != .Row && parent_node.sem.role == 7 { // tablist
-					d.border = {color = cc(pal.accent), width = {left = pu(2)}}
-				} else {
-					d.backgroundColor = {}
-					d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
-					d.cornerRadius = {}
-				}
-			} else if n.kind == .Button && n.layout.w.kind == .Grow && n.first_child != 0 {
-				d.border = {color = cc(pal.accent), width = {left = pu(2)}}
-			}
+		if edge, ok := uit_sel_edge(t, n, pal.accent); ok {
+			d.border = {color = cc(edge), width = {left = pu(2)}}
+		} else if n.kind == .Tab && .Selected in n.flags && .Disabled not_in n.flags && !uit_vertical_tab(t, n) {
+			// a horizontal tab: an underline, not a row
+			d.backgroundColor = {}
+			d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
+			d.cornerRadius = {}
 		}
 		ring(&d, focused, pal)
 		d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), uit_wash(w, n)))
@@ -1825,7 +1966,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			}
 			if d.cornerRadius != {} do ld.cornerRadius = d.cornerRadius
-			if .Selected in n.flags && .Disabled not_in n.flags && n.style.border == 0 do ld.border = {color = cc(pal.accent), width = {left = pu(2)}}
+			if edge, ok := uit_sel_edge(t, n, pal.accent); ok do ld.border = {color = cc(edge), width = {left = pu(2)}}
 			ring(&ld, focused, pal)
 			if clay.UI(uit_elem(s, i, .Label))(ld) {
 				if uit_row_offscreen(w, ctx, elem, n) do return
@@ -1907,14 +2048,45 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 	}
 }
 
-// Draws over on base (both with alpha).
+// Draws over on base (source over, straight alpha): a wash keeps its own strength over a
+// translucent fill, as the browser layers it.
 @(private = "file")
 uit_over :: proc(base, over: core.Rgba) -> core.Rgba {
 	if over.a == 0 do return base
 	if base.a == 0 do return over
-	k := f32(over.a) / 255
-	c := mix(base, {over.r, over.g, over.b, base.a}, k)
+	oa, ba := f32(over.a) / 255, f32(base.a) / 255
+	a := oa + ba * (1 - oa)
+	c: core.Rgba
+	for i in 0 ..< 3 do c[i] = u8(math.round((f32(over[i]) * oa + f32(base[i]) * ba * (1 - oa)) / a))
+	c.a = u8(math.round(a * 255))
 	return c
+}
+
+// A tab in a vertical tab list (Settings' rail): it selects a row, not a horizontal tab.
+uit_vertical_tab :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
+	p := &t.nodes[n.parent]
+	return n.kind == .Tab && p.kind == .Scroll && p.layout.dir != .Row && p.sem.role == 7 // tablist
+}
+
+// The selection edge (UI-API.md, "Selection"; web/src/uitree/tokens.ts selEdge is the same rule):
+// a selected, enabled node without a border of its own draws a 2 px leading edge when it is a tab
+// in a vertical tab list, a tree item, or a button that grows across its row, holds child nodes
+// and is not centred. The edge is the area's <area>_accent when the fill is <area>_sel (Dry
+// Docks' dock_sel, Atlas's atlas_sel), else the accent.
+uit_sel_edge :: proc(t: ^uiir.Tree, n: ^uiir.Node, accent: core.Rgba) -> (core.Rgba, bool) {
+	if .Selected not_in n.flags || .Disabled in n.flags || n.style.border != 0 do return {}, false
+	edged := n.kind == .Tree_Item || uit_vertical_tab(t, n) || (n.kind == .Button && n.layout.w.kind == .Grow && n.first_child != 0 && n.layout.justify != 2)
+	if !edged do return {}, false
+	if n.style.bg != 0 && int(n.style.bg) <= len(t.theme.tokens) {
+		name := uiir.str_get(t, t.theme.tokens[n.style.bg - 1].name)
+		if strings.has_suffix(name, "_sel") && len(name) > 4 {
+			want := fmt.tprintf("%s_accent", name[:len(name) - 4])
+			for tok, i in t.theme.tokens do if uiir.str_get(t, tok.name) == want {
+				if c, ok := ui_tree_token_color(t, uiir.Token(i + 1)); ok do return c, true
+			}
+		}
+	}
+	return accent, true
 }
 
 @(private = "file")
@@ -2334,11 +2506,14 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	layer_open(layer, id, modal, modal && !inline_page, blocks_below = modal)
 	defer layer_close()
 	if inline_page {
-		s.top_modal, s.popup = id, 0
+		s.top_modal, s.popup, s.inline_modal = id, 0, id
 		ctx.owner, ctx.layer, ctx.dialog, ctx.modal = id, layer, id, id
 		ctx.group, ctx.nav, ctx.dir = 0, 0, .Column
 		d := uit_decl(w, n, .Column)
 		d.layout.sizing = {clay.SizingGrow(), clay.SizingGrow()}
+		// a column's cross axis, as the page asks (uit_decl aligns rows and columns only)
+		ax := [6]clay.LayoutAlignmentX{.Left, .Left, .Center, .Right, .Left, .Left}
+		d.layout.childAlignment.x = ax[min(int(n.layout.align), 5)]
 		// The registry needs the owner's own paint command to attach hits.
 		if d.backgroundColor == {} do d.backgroundColor = cc(pal.bg)
 		d.floating = {attachTo = .Parent, zIndex = z, clipTo = .AttachedParent}
@@ -2440,13 +2615,21 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 		}) {}
 	} else if modal {
 		// A floating decoration, never part of the hit tree or the dialog's sizing.
+		// Clay has no blur: stacked, widening, fading layers read as a soft shadow.
 		if prev := clay.GetElementData(elem); prev.found {
 			box := prev.boundingBox
-			if clay.UI()({
-				layout = {sizing = {clay.SizingFixed(box.width + px(8)), clay.SizingFixed(box.height + px(8))}},
-				backgroundColor = cc(pal.shadow), cornerRadius = clay.CornerRadiusAll(px(16)),
-				floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, offset = centre + {0, px(6)}, zIndex = z},
-			}) {}
+			spread := [4]f32{2, 8, 18, 32}
+			fade := [4]f32{0.55, 0.3, 0.16, 0.08}
+			for k in 0 ..< 4 {
+				c := pal.shadow
+				c.a = u8(f32(c.a) * fade[k] * 1.6)
+				if clay.UI()({
+					layout = {sizing = {clay.SizingFixed(box.width + px(spread[k])), clay.SizingFixed(box.height + px(spread[k]))}},
+					backgroundColor = cc(c), cornerRadius = clay.CornerRadiusAll(px(14 + spread[k] / 2)),
+					// from the dialog's own box: a user or mod dialog is placed top-centre, not centred
+					floating = {attachTo = .Root, offset = {box.x - px(spread[k]) / 2, box.y - px(spread[k]) / 2 + px(4 + spread[k] / 3)}, zIndex = z},
+				}) {}
+			}
 		}
 	}
 	uit_item(w, i, ctx, elem, role = .Scroll, hit = true)
@@ -2483,6 +2666,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 			}
 		} else do uit_text(title, txt_single(ctx.fg, WEIGHT_HEADER))
 		for c := first; c != 0; c = t.nodes[c].next_sibling do uit_node(w, c, ctx)
+		uit_bars(w, id, elem, ctx.clip, z)
 	}
 }
 
@@ -2663,6 +2847,190 @@ uit_reveal :: proc(s: ^UI_Tree_State, index: u32, box: [4]f32) {
 	}
 }
 
+// ---- scroll bars ----
+// A scroll area (a ui.scroll or virtual list, a menu or dialog that scrolls) shows a thin bar at
+// its trailing edge for each axis its content is longer than it on (right: vertical; bottom:
+// horizontal, a row scroll's only), and none on an axis it cannot scroll. The bar is drawn over the
+// content (the layout does not change). It adds no hit region: a press goes to what is under the
+// point, then to the bar of the innermost scroll area around that (uit_bar_at) when it lands on the
+// thumb (a drag, while the left button is held), or on the track where nothing of the area's own
+// takes a press (a page). A control, a drop or a row drag under the track stays the control's.
+
+UIT_BAR_LANE :: 10 // the lane along the edge (logical px): the track the pointer finds the bar on
+UIT_BAR_THICK :: 5 // the thumb drawn at rest
+UIT_BAR_THICK_HOT :: 7 // the thumb (and a faint track) hovered or dragged
+UIT_BAR_INSET :: 2 // the thumb from the edge
+UIT_BAR_END :: 4 // the track from the area's corners
+UIT_BAR_MIN :: 24 // the shortest thumb
+
+UIT_Bar :: struct {
+	track, thumb:       [4]f32, // the lane and the thumb's part of it (framebuffer px, lane-thick)
+	view, content, off: f32, // along the axis
+}
+
+// The thumb for a view of length view over content of length content scrolled by off, on a track of
+// length track: its start along the track and its length. ok false (no bar) when the content fits.
+uit_bar_thumb :: proc(view, content, off, track: f32) -> (pos, length: f32, ok: bool) {
+	room := content - view
+	if view <= 0 || track <= 0 || room <= 0.5 do return 0, 0, false
+	length = clamp(track * view / content, min(px(UIT_BAR_MIN), track), track)
+	return (track - length) * clamp(off, 0, room) / room, length, true
+}
+
+// The offset that puts the thumb's start at pos on its track (uit_bar_thumb's inverse), in [0, content - view].
+uit_bar_offset :: proc(view, content, track, pos: f32) -> f32 {
+	_, length, ok := uit_bar_thumb(view, content, 0, track)
+	if !ok || track - length < 0.5 do return 0
+	return clamp(pos / (track - length), 0, 1) * (content - view)
+}
+
+// A click on the track before (forward: after) the thumb: back (on) by most of a view, in [0, content - view].
+uit_bar_page :: proc(view, content, off: f32, forward: bool) -> f32 {
+	step := max(view * 0.9, 1)
+	return clamp(off + (forward ? step : -step), 0, max(content - view, 0))
+}
+
+// What scroll item sc shows and holds: its viewport (its last laid-out box), its content's size (the
+// viewport's when unknown: it cannot scroll) and the axes it clips (a bar only on those). The wheel's
+// and the bars' one source.
+@(private = "file")
+uit_scroll_extent :: proc(s: ^UI_Tree_State, sc: UI_Tree_Item) -> (view: [4]f32, content: [2]f32, axes: [2]bool) {
+	view, _ = uit_box(sc.elem)
+	content = {view.z, view.w}
+	n := &s.tree.nodes[sc.index]
+	data := clay.GetScrollContainerData(sc.elem)
+	if data.found {
+		content = {data.contentDimensions.width, data.contentDimensions.height}
+		axes = {data.config.vertical, data.config.horizontal && (n.kind == .Scroll || n.kind == .Virtual_List)}
+	}
+	if n.kind == .Virtual_List {
+		count := 0
+		for c := n.first_child; c != 0; c = s.tree.nodes[c].next_sibling do count += 1
+		row_h := f32(UIT_VLIST_ROW_H)
+		if f := n.first_child; f != 0 && s.tree.nodes[f].layout.h.kind == .Fixed && s.tree.nodes[f].layout.h.v > 0 do row_h = s.tree.nodes[f].layout.h.v
+		content.y = f32(count) * px(row_h)
+		axes[0] = true
+	}
+	return
+}
+
+// Scroll area id's bars (0: vertical, 1: horizontal) where it was last laid out.
+@(private = "file")
+uit_bars_of :: proc(s: ^UI_Tree_State, id: uiir.Node_Id) -> (bars: [2]UIT_Bar, has: [2]bool) {
+	sc, ok := s.items[id]
+	if !ok || sc.role != .Scroll || s.tree == nil do return
+	box, content, axes := uit_scroll_extent(s, sc)
+	off := s.scroll[id]
+	has = {axes[0] && content.y - box.w > 0.5, axes[1] && content.x - box.z > 0.5}
+	lane, end := px(UIT_BAR_LANE), px(UIT_BAR_END)
+	if has[0] {
+		tr := [4]f32{box.x + box.z - lane, box.y + end, lane, box.w - 2 * end - (has[1] ? lane : 0)}
+		pos, length, shown := uit_bar_thumb(box.w, content.y, off.y, tr.w)
+		bars[0] = {tr, {tr.x, tr.y + pos, lane, length}, box.w, content.y, off.y}
+		has[0] = shown
+	}
+	if has[1] {
+		tr := [4]f32{box.x + end, box.y + box.w - lane, box.z - 2 * end - (has[0] ? lane : 0), lane}
+		pos, length, shown := uit_bar_thumb(box.z, content.x, off.x, tr.z)
+		bars[1] = {tr, {tr.x + pos, tr.y, length, lane}, box.z, content.x, off.x}
+		has[1] = shown
+	}
+	return
+}
+
+// Clip c's box within its clipping ancestors and the window (the boxes last laid out).
+@(private = "file")
+uit_clip_rect :: proc(s: ^UI_Tree_State, c: i32, win: [4]f32) -> [4]f32 {
+	r := win
+	for k := c; k >= 0 && int(k) < len(s.clips); k = s.clips[k].parent {
+		b, ok := uit_box(s.clips[k].elem)
+		if !ok do return {}
+		r = uit_meet(r, b)
+	}
+	return r
+}
+
+// Scroll area id's bars, over its content: call inside its element, after its children. z: its layer's.
+@(private = "file")
+uit_bars :: proc(w: ^Walker, id: uiir.Node_Id, elem: clay.ElementId, clip: i32, z: i16) {
+	s := w.s
+	bars, has := uit_bars_of(s, id)
+	if !has[0] && !has[1] do return
+	box, _ := uit_box(elem)
+	vis := uit_clip_rect(s, clip, w.win)
+	hot := s.bar_hover == id || s.bar_drag == id
+	thick, ins := px(hot ? UIT_BAR_THICK_HOT : UIT_BAR_THICK), px(UIT_BAR_INSET)
+	rect :: proc(r, vis, box: [4]f32, c: core.Rgba, round: f32, z: i16) {
+		m := uit_meet(r, vis)
+		if m.z < 0.5 || m.w < 0.5 do return
+		if clay.UI()({
+			layout = {sizing = {clay.SizingFixed(m.z), clay.SizingFixed(m.w)}},
+			backgroundColor = cc(c), cornerRadius = clay.CornerRadiusAll(round),
+			floating = {attachTo = .Parent, offset = {m.x - box.x, m.y - box.y}, zIndex = z, clipTo = .AttachedParent},
+		}) {}
+	}
+	for b, k in bars do if has[k] {
+		track, thumb := b.track, b.thumb
+		if k == 0 {
+			track.x, track.z = track.x + track.z - ins - thick, thick
+			thumb.x, thumb.z = track.x, thick
+		} else {
+			track.y, track.w = track.y + track.w - ins - thick, thick
+			thumb.y, thumb.w = track.y, thick
+		}
+		// the secondary text colour, faded: solid in every theme (line_strong is an alpha edge)
+		if hot do rect(track, vis, box, with_alpha(w.pal.muted, 0.1), thick / 2, z)
+		rect(thumb, vis, box, with_alpha(w.pal.muted, hot ? 0.65 : 0.4), thick / 2, z)
+	}
+}
+
+// The bar at (x, y) of the innermost scroll area around item it (what the point hits; it or an
+// ancestor), its axis, and whether the point is on its thumb (0: no bar there).
+@(private = "file")
+uit_bar_at :: proc(s: ^UI_Tree_State, it: ^UI_Tree_Item, x, y: f32) -> (id: uiir.Node_Id, axis: int, thumb: bool) {
+	if it == nil || s.tree == nil do return
+	for at, d := it.index, 0; at != 0 && d <= uiir.MAX_DEPTH; at, d = s.tree.nodes[at].parent, d + 1 {
+		nid := s.tree.nodes[at].id
+		if sc, ok := s.items[nid]; !ok || sc.role != .Scroll do continue
+		bars, has := uit_bars_of(s, nid)
+		for b, k in bars do if has[k] && uit_contains(b.track, x, y) do return nid, k, uit_contains(b.thumb, x, y)
+	}
+	return
+}
+
+// Scroll area id's offset on axis set to v (an area at its origin keeps none).
+@(private = "file")
+uit_scroll_to :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, axis: int, v: f32) {
+	off := s.scroll[id]
+	off[axis == 0 ? 1 : 0] = v
+	if off == {} do delete_key(&s.scroll, id)
+	else do s.scroll[id] = off
+}
+
+// A press at p (along the axis) on scroll area id's bar: on the thumb, a drag starts; on the track, a page.
+@(private = "file")
+uit_bar_press :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, axis: int, p: f32) {
+	bars, has := uit_bars_of(s, id)
+	if !has[axis] do return
+	b := bars[axis]
+	start, length := axis == 0 ? b.thumb.y : b.thumb.x, axis == 0 ? b.thumb.w : b.thumb.z
+	if p >= start && p < start + length {
+		s.bar_drag, s.bar_axis, s.bar_grab = id, axis, p - start
+		return
+	}
+	uit_scroll_to(s, id, axis, uit_bar_page(b.view, b.content, b.off, p >= start + length))
+}
+
+// The dragged thumb follows the pointer at p (along the axis), from where it was grabbed.
+@(private = "file")
+uit_bar_drag :: proc(s: ^UI_Tree_State, p: f32) {
+	bars, has := uit_bars_of(s, s.bar_drag)
+	if !has[s.bar_axis] do return
+	b := bars[s.bar_axis]
+	start, track := s.bar_axis == 0 ? b.track.y : b.track.x, s.bar_axis == 0 ? b.track.w : b.track.z
+	uit_scroll_to(s, s.bar_drag, s.bar_axis, uit_bar_offset(b.view, b.content, track, p - s.bar_grab - start))
+}
+
 // The frame's hit regions (each clipped by its clipping ancestors, explicitly) and focus order
 // (within the topmost blocking dialog when there is one) from the laid-out boxes, then the
 // registry's commit, then focus restored if the focused node is gone (§5.5: the same node, its
@@ -2705,6 +3073,23 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}
 	surface_registry_commit(cmds)
+	// the layout moved under a still pointer (a scroll, a new tree): which rows it is over now
+	if uit_reveal_hover(state) do app.redraw = true
+	else if state.reveal_new {
+		// a reveal node now drawn under a still pointer is what it is over (its wash, its tip)
+		state.reveal_new = false
+		x, y := state.pointer.x, state.pointer.y
+		if h, _ := surface_hit_at(x, y, false); h != nil && h.node != state.hover && state.active == 0 && state.drag == 0 && state.row_args == "" && state.bar_drag == 0 {
+			if it, ok := state.items[h.node]; ok {
+				for k, d := it.index, 0; k != 0 && d <= uiir.MAX_DEPTH; k, d = state.tree.nodes[k].parent, d + 1 {
+					if state.tree.nodes[k].style.reveal == 0 do continue
+					state.hover, state.tip_since = h.node, time.tick_now()
+					app.redraw = true
+					break
+				}
+			}
+		}
+	}
 	for id, &m in state.embedded {
 		it, ok := state.items[id]
 		if !ok || !m.seen {
@@ -3083,7 +3468,26 @@ uit_file_keys :: proc(t: ^uiir.Tree, row: ^uiir.Node) -> bool {
 ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, button := 0, dx: f32 = 0, dy: f32 = 0, mods: u32 = 0) -> bool {
 	t := s.tree
 	if t == nil do return false
+	// a dragged thumb follows the pointer wherever it goes while the left button is held: a move
+	// without it (its release went elsewhere: a prompt, a menu, a surface) or a press ends the drag
+	if s.bar_drag != 0 {
+		if kind == .Move && mods & sapp.MODIFIER_LMB != 0 || kind == .Up && button == 0 {
+			uit_bar_drag(s, s.bar_axis == 0 ? y : x)
+			if kind == .Up do s.bar_drag = 0
+			return true
+		}
+		if kind == .Move || kind == .Down do s.bar_drag = 0
+	}
 	id, it := uit_hit_node(s, x, y)
+	s.pointer, s.pointer_in = {x, y}, true
+	if kind == .Move && uit_reveal_hover(s) do app.redraw = true // a row's reveal nodes show or go
+	// the bar of the innermost scroll area around what is hit (none during a split or row drag)
+	bar, axis, thumb := uiir.Node_Id(0), 0, false
+	if s.drag == 0 && s.row_args == "" do bar, axis, thumb = uit_bar_at(s, it, x, y)
+	if kind == .Move && bar != s.bar_hover {
+		s.bar_hover = bar
+		app.redraw = true // thin again (or thick) without another event
+	}
 	if s.row_args != "" {
 		if kind == .Down do ui_tree_cancel_row(s)
 		if kind == .Move || kind == .Up {
@@ -3137,8 +3541,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		}
 	}
 	// Claim both halves of an outside click. A drag that began inside has
-	// no claim, and a layer removed between Down and Up cannot dismiss its successor.
-	if kind == .Down || kind == .Up && button == 0 && s.outside != 0 {
+	// no claim, and a layer removed between Down and Up cannot dismiss its successor. An in-place
+	// modal's is any button's (below).
+	if kind == .Down || kind == .Up && s.outside != 0 && (button == 0 || s.outside == s.inline_modal) {
 		front := s.popup != 0 ? s.popup : s.top_modal
 		if kind == .Down do s.outside = 0
 		if kind == .Up && s.outside != 0 && s.outside != front {
@@ -3152,7 +3557,10 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			if it != nil {
 				for i := it.index; i != 0; i = t.nodes[i].parent do if i == pop.index {inside = true; break}
 			}
-			can := uit_dismissible(n)
+			// An in-place modal has no scrim to say the rest is blocked. An outside press asks it to
+			// close (its on_toggle, enabled: uit_kids; a clean form closes, a dirty one asks first),
+			// never silently nothing.
+			can := uit_dismissible(n) || front == s.inline_modal
 			if kind == .Up && s.outside != 0 {
 				s.outside = 0
 				if !inside && can do uit_dispatch(s, pop.index, .Toggle, "false")
@@ -3164,7 +3572,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				uit_dispatch(s, pop.index, .Toggle, "false")
 			}
 			protected := it != nil && (it.index == 0 || t.nodes[it.index].kind == .Native)
-			if button == 0 && !inside && !protected && (can || front == s.top_modal) {
+			// a right or middle press beside an in-place modal reads as a press on what it shows: the
+			// same answer as a left one
+			if (button == 0 || front == s.inline_modal) && !inside && !protected && (can || front == s.top_modal) {
 				s.active, s.outside = 0, front
 				if can do uit_set_focus(s, 0)
 				return true
@@ -3191,6 +3601,19 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				s.hover = 0
 			}
 			return false
+		}
+	}
+	// the bar's own: its thumb, or its track where the area itself is hit (no control of its own
+	// there). A press drags the thumb or pages, never activating or focusing what is under it.
+	if bar != 0 && (thumb || id == bar) {
+		#partial switch kind {
+		case .Move:
+			s.hover, s.tip_since = 0, {}
+			return true
+		case .Down:
+			s.active, s.hover, s.tip_since = 0, 0, {}
+			if button == 0 do uit_bar_press(s, bar, axis, axis == 0 ? y : x)
+			return true
 		}
 	}
 	switch kind {
@@ -3314,20 +3737,8 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			nid := t.nodes[at].id
 			if sc, ok := s.items[nid]; ok && sc.role == .Scroll && sc.hit {
 				off := s.scroll[nid]
-				view, _ := uit_box(sc.elem)
-				content := clay.GetScrollContainerData(sc.elem)
-				max_x, max_y := f32(0), f32(0)
-				if content.found {
-					max_x = max(0, content.contentDimensions.width - view.z)
-					max_y = max(0, content.contentDimensions.height - view.w)
-				}
-				if t.nodes[at].kind == .Virtual_List {
-					count := 0
-					for c := t.nodes[at].first_child; c != 0; c = t.nodes[c].next_sibling do count += 1
-					row_h := f32(UIT_VLIST_ROW_H)
-					if f := t.nodes[at].first_child; f != 0 && t.nodes[f].layout.h.kind == .Fixed && t.nodes[f].layout.h.v > 0 do row_h = t.nodes[f].layout.h.v
-					max_y = max(0, f32(count) * px(row_h) - view.w)
-				}
+				view, content, _ := uit_scroll_extent(s, sc)
+				max_x, max_y := max(0, content.x - view.z), max(0, content.y - view.w)
 				nx := clamp(off.x - dx * px(UIT_SCROLL_STEP), 0, max_x)
 				ny := clamp(off.y - dy * px(UIT_SCROLL_STEP), 0, max_y)
 				if nx == 0 && ny == 0 do delete_key(&s.scroll, nid)

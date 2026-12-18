@@ -62,17 +62,15 @@ shot panels/panels-folded
 clicknode section:shells/head/fold
 eventually
 assert_node section:shells/body/panel:*/row:#1 Shells
-# The shortcut toggles. Context reveals, including a second press.
+# The shortcut toggles. Show Inspector in the header only reveals: once shown, it is gone.
 key b cmd alt
 eventually
 assert_state layout.right_open false
 shot panels/panels-hidden
-clicknode tab_row/context
+clicknode address/show_inspector
 eventually
 assert_state layout.right_open true
-clicknode tab_row/context
-eventually
-assert_state layout.right_open true
+assert_no_node address/show_inspector
 ui_command {"type":"set_theme","name":"warm"}
 wait 500
 shot panels/panels-warm

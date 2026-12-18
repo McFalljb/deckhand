@@ -9,6 +9,7 @@ import "base:runtime"
 import "core:strings"
 import "core:testing"
 import "core"
+import "uiir"
 
 @(private = "file")
 ts_fonts :: proc(size: core.Text_Size) -> bool {
@@ -204,5 +205,73 @@ semibold_headers :: proc(t: ^testing.T) {
 		}
 		// the fontId bit reaches measuring
 		testing.expect_value(t, text_w(s, u16(kind) | WEIGHT_HEADER), semi)
+	}
+}
+
+// The type scale (POLISH-V2.md, UI-API.md `size`): every encodable font kind and weight survives
+// the Clay fontId; medium is a face of its own between regular and semibold; caption < body <
+// title < heading < display at every text size; an explicit size wins over tone, unset quiet
+// text stays caption, and weight medium is the medium face.
+@(test)
+type_scale :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	state^ = core.State{}
+	core.app_context = context
+	defer {
+		state.settings.text_size = .Default
+		fonts_apply(theme_font_config(theme()), 1)
+	}
+	// the fontId sweep: 7 kinds x 32 flag sets
+	KINDS :: [?]struct {id: u16, kind: Font_Kind} {
+		{FONT_UI, .UI}, {FONT_UI_SMALL, .UI_Small}, {FONT_MONO, .Mono}, {FONT_UI_HEADING, .UI_Heading},
+		{FONT_UI_TITLE, .UI_Title}, {FONT_UI_DISPLAY, .UI_Display}, {FONT_MONO_SMALL, .Mono_Small},
+	}
+	FLAGS :: [5]u16{FONT_BOLD, FONT_ITALIC, FONT_SEMIBOLD, FONT_TABULAR, FONT_MEDIUM}
+	for k in KINDS do for bits in 0 ..< 32 {
+		id := k.id
+		for f, i in FLAGS do if bits & (1 << uint(i)) != 0 do id |= f
+		kind, bold := font_id_split(id)
+		want := k.kind
+		if id & FONT_TABULAR != 0 && (want == .UI || want == .UI_Small) do want = want == .UI_Small ? .Tabular_Small : .Tabular
+		testing.expectf(t, kind == want && bold == (id & FONT_BOLD != 0), "fontId %d: %v bold %v, want %v", id, kind, bold, want)
+		testing.expect_value(t, font_id_italic(id), id & FONT_ITALIC != 0)
+		testing.expect_value(t, font_id_semibold(id), id & FONT_SEMIBOLD != 0)
+		testing.expect_value(t, font_id_medium(id), id & FONT_MEDIUM != 0)
+	}
+	for size in core.Text_Size {
+		if !testing.expect(t, ts_fonts(size), "fonts") do return
+		order := [?]Font_Kind{.UI_Small, .UI, .UI_Title, .UI_Heading, .UI_Display}
+		for i in 1 ..< len(order) {
+			testing.expectf(t, font.sets[order[i - 1]].px < font.sets[order[i]].px, "%v: %v < %v", size, order[i - 1], order[i])
+		}
+		testing.expect_value(t, font.sets[.UI_Title].px, font.sets[.UI].px + 2)
+		testing.expect_value(t, font.sets[.UI_Display].px, font.sets[.UI].px + 11)
+	}
+	if !testing.expect(t, ts_fonts(.Default), "fonts") do return
+	s := "Defaults for new tabs"
+	reg, med, semi := text_width(s, .UI), text_width(s, .UI, medium = true), text_width(s, .UI, semibold = true)
+	when TEXT_BACKEND == "coretext" {
+		set := &font.sets[.UI]
+		testing.expect(t, set.faces[5] != set.faces[0] && set.faces[5] != set.faces[4], "a medium face of its own")
+		testing.expectf(t, reg < med && med < semi, "widths regular %.1f < medium %.1f < semibold %.1f", reg, med, semi)
+	}
+	testing.expect_value(t, text_w(s, FONT_UI | FONT_MEDIUM), med)
+	// uit_weight: size over tone; unset quiet text is caption; medium weight is the medium face
+	node :: proc(size, tone, weight: u8) -> uiir.Node {
+		n: uiir.Node
+		n.kind, n.style.size, n.style.tone, n.style.weight = .Text, size, tone, weight
+		return n
+	}
+	CASES :: [?]struct {size, tone, weight: u8, kind: Font_Kind} {
+		{0, 0, 0, .UI}, {0, 3, 0, .UI_Small}, {0, 2, 0, .UI_Small}, {2, 3, 0, .UI}, {1, 0, 0, .UI_Small},
+		{3, 0, 2, .UI_Title}, {4, 3, 3, .UI_Heading}, {5, 0, 0, .UI_Display},
+	}
+	for c in CASES {
+		n := node(c.size, c.tone, c.weight)
+		id := uit_weight(&n)
+		kind, _ := font_id_split(id)
+		testing.expectf(t, kind == c.kind, "size %d tone %d: %v, want %v", c.size, c.tone, kind, c.kind)
+		testing.expect_value(t, font_id_medium(id), c.weight == 2)
+		testing.expect_value(t, font_id_semibold(id), c.weight == 3)
 	}
 }

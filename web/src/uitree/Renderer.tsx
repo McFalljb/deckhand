@@ -16,7 +16,7 @@ import clawd from "../../../assets/harness/clawd.svg";
 import { Component, createContext, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ACTION_KIND, FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
-import { childDir, nodeStyle, placePopover, themeVars } from "./tokens.ts";
+import { childDir, nodeStyle, placePopover, selEdge, themeVars } from "./tokens.ts";
 import { DiffView, MarkdownView } from "./Surfaces.tsx";
 
 export interface RenderEnv {
@@ -188,9 +188,14 @@ function silenceTrigger(root: Element, trigger = menuTrigger.get(root)) {
   menuTrigger.delete(root);
   if (!trigger) return;
   openTriggers.add(trigger);
+  // its row keeps a reveal = "hover" node shown while the menu is open (uitree.css)
+  trigger.setAttribute("data-uit-open", "");
   const tip = activeTip.get(root);
   if (tip?.host === trigger) tip.hide();
-  return () => { openTriggers.delete(trigger); };
+  return () => {
+    openTriggers.delete(trigger);
+    trigger.removeAttribute("data-uit-open");
+  };
 }
 
 function rememberTrigger(e: Event) {
@@ -655,46 +660,70 @@ export function elideText(text: string, width: number, middle: boolean, measure:
   return shown;
 }
 
-let measureContext: CanvasRenderingContext2D | null | undefined;
 function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<string, any>; children: ComponentChildren }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const [shown, setShown] = useState<string | null>(node.text);
+  const [shown, setShown] = useState(node.text);
   const middle = node.kind !== "text" || hasFlag(node, "elide_middle");
+  const fit = node.kind === "text" && node.layout.w.kind === "fit";
   useLayoutEffect(() => {
     const el = ref.current!;
-    // Cache an unavailable canvas too: use CSS end ellipsis and keep the live text.
-    if (measureContext === undefined) {
-      try {
-        measureContext = document.createElement("canvas").getContext?.("2d") ?? null;
-      } catch {
-        measureContext = null;
-      }
-    }
-    const ctx = measureContext;
-    if (!ctx) return setShown(null);
     let previous = "";
     const measure = () => {
       const style = getComputedStyle(el);
-      const width = el.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      // Chrome returns an empty font shorthand with tabular numerals.
-      const font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const key = `${font}:${width}`;
-      if (previous === key) return;
-      previous = key;
-      ctx.font = font;
-      // Intrinsic tab titles must retain their unabridged preferred width. Otherwise
-      // each ResizeObserver pass measures the previous, shorter abbreviation.
-      if (node.kind === "tab") el.style.width = `${Math.ceil(ctx.measureText(node.text).width)}px`;
-      setShown(elideText(node.text, width, middle, (s) => ctx.measureText(s).width));
+      const pad = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      // Measure as the page draws, in a probe inside the text that inherits its font: a canvas
+      // ignores tabular numerals (the root's), so "Used 11m ago" measured 4 px narrower than drawn
+      // and was clipped with no tooltip. Absolutely placed, it never resizes the text, and it is
+      // gone before the next frame.
+      const probe = document.createElement("span");
+      Object.assign(probe.style, { position: "absolute", visibility: "hidden", whiteSpace: "pre", width: "max-content", padding: "0", border: "0", margin: "0" });
+      el.appendChild(probe);
+      const textWidth = (s: string) => {
+        probe.textContent = s;
+        return probe.getBoundingClientRect().width;
+      };
+      try {
+        // A text sized by its content keeps its unabridged width as its preferred size (at most its
+        // container's), like a tab title below: its box follows its room, never its own cut, so it
+        // settles when squeezed and grows back (the observer fires) when the room widens. It still
+        // gives way first, as when its basis was its cut, so a status word beside it keeps its
+        // width. A stretched column item already follows its container.
+        if (fit) {
+          const parent = el.parentElement && getComputedStyle(el.parentElement);
+          if (!parent || parent.flexDirection.startsWith("row") || !/^(normal|stretch)$/.test(parent.alignItems)) {
+            el.style.width = `${Math.ceil(textWidth(node.text) + pad)}px`;
+            el.style.maxWidth = node.layout.w.max ? `min(100%, ${node.layout.w.max}px)` : "100%"; // keep max_w
+            el.style.flexShrink = "1000";
+          }
+        }
+        // Not laid out (a closed phone drawer is display:none): show the full text and measure again
+        // once shown. Laid out at 0 px is a real width and cuts to nothing.
+        if (el.getClientRects().length === 0) {
+          previous = "";
+          return setShown(node.text);
+        }
+        const width = el.getBoundingClientRect().width - pad;
+        // Chrome returns an empty font shorthand with tabular numerals.
+        const key = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}:${width}`;
+        if (previous === key) return;
+        previous = key;
+        // Intrinsic tab titles must retain their unabridged preferred width. Otherwise
+        // each ResizeObserver pass measures the previous, shorter abbreviation.
+        if (node.kind === "tab") el.style.width = `${Math.ceil(textWidth(node.text))}px`;
+        setShown(elideText(node.text, width, middle, textWidth));
+      } finally {
+        probe.remove();
+      }
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [node.text, middle, node.style.weight]);
-  const cut = shown !== null && shown !== node.text;
-  return <span {...attrs} class={shown === null ? `${attrs.class} uit-cut` : attrs.class} ref={ref} aria-label={node.sem.label || node.text}>
-    {shown ?? node.text}{children}
+  }, [node.text, middle, fit, node.style.weight]);
+  const cut = shown !== node.text;
+  // A cut text is hit natively (for its tooltip) when no control around it is.
+  return <span {...attrs} data-uit-hit={cut && !hasFlag(node, "disabled") ? "" : attrs["data-uit-hit"]} ref={ref} aria-label={node.sem.label || node.text}>
+    {shown}{children}
     {cut && <TooltipView node={node} attrs={{ class: "uit-k-tooltip", role: "tooltip" }} elided />}
   </span>;
 }
@@ -897,26 +926,33 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   const described = [n.sem.desc && n.kind !== "field" ? descId(n.id) : "", ...tips].filter(Boolean).join(" ");
   const selected = hasFlag(n, "selected");
   const disabled = hasFlag(n, "disabled");
+  const edge = selEdge(n, env.tree.nodes.get(n.parent), env.tree.theme);
   const cls = [
     "uit-n",
     `uit-k-${n.kind}`,
     n.style.tone ? `uit-tone-${n.style.tone}` : "",
     n.style.weight ? `uit-w-${n.style.weight}` : "",
     n.style.motion ? `uit-m-${Math.min(n.style.motion, 3)}` : "",
+    n.style.size ? `uit-sz uit-sz-${n.style.size}` : "",
     hasFlag(n, "clip") && !guard ? "uit-clip" : "",
     hasFlag(n, "wrap") ? "uit-wrap" : "",
     n.kind === "text" && hasFlag(n, "code") ? "uit-mono" : "",
     n.kind === "text" && hasFlag(n, "tabular") ? "uit-tabular" : "",
     n.layout.justify === 2 ? "uit-center" : "",
     selected ? "uit-sel" : "",
+    edge >= 0 ? "uit-edge" : "",
     disabled ? "uit-dis" : "",
     n.layout.h.kind === "fixed" ? "uit-fixed-h" : "",
     n.kind === "slot" && n.layout.h.kind === "grow" ? "uit-grow-h" : "",
     trusted && !disabled && n.kind === "button" && n.focus.shortcut && n.events[0] ? `uit-shortcut-${n.focus.shortcut} uit-component-${n.component}` : "",
     trusted ? "" : "uit-from-mod",
     guard ? "uit-guard" : "",
+    // reveal = "hover": shown by its parent's hover, focus within or selection (uitree.css); never
+    // on a node guarding a protected native
+    n.style.reveal && !guard ? "uit-reveal" : "",
   ].filter(Boolean).join(" ");
   const style = nodeStyle(n, props.parentDir);
+  if (edge > 0) style["--uit-edge"] = `var(--uin-${edge})`;
   // Keep every row in the DOM and keyboard order. Fixed-height stock rows can
   // skip offscreen layout and paint without changing scroll geometry. Never
   // contain a floating tooltip: it must be able to leave the button's bounds.
@@ -944,6 +980,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   };
   if (trusted && !disabled && env.tree.profile === "desktop" && n.kind === "field" && n.focus.order === 1) attrs["data-uit-first"] = "1";
   if (!disabled && n.focus.order >= 0 && (n.focus.on || INTERACTIVE.has(n.kind))) attrs["data-uit-item"] = "";
+  // What the native window hit-tests (ui_tree.odin: an interactive kind, an event or focus; a
+  // scroll): it takes the pointer even in a stack's upper layer (uitree.css).
+  if (n.kind === "scroll" || (!disabled && (INTERACTIVE.has(n.kind) || n.events.some(Boolean) || n.focus.on))) attrs["data-uit-hit"] = "";
   if (n.focus.on && !disabled && !INTERACTIVE.has(n.kind)) attrs.tabIndex = 0;
   if (trusted && !disabled && n.kind === "button" && n.events[0] && n.events[3]) {
     attrs.onKeyDown = (e: KeyboardEvent) => {
@@ -1067,6 +1106,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "button":
     case "menu_item": {
       const helper = disabled && n.kind === "button" && label && n.sem.desc.startsWith(`${label} `);
+      // with a helper line the wrapper is the parent's child: it carries the reveal (uitree.css)
+      const veil = helper && attrs.class.includes(" uit-reveal");
+      if (veil) attrs.class = attrs.class.replace(" uit-reveal", "");
       const button = (
         <button {...attrs} type="button" disabled={disabled} aria-pressed={selected && n.kind === "button" ? "true" : undefined} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
           {icon ? <UiIcon name={icon} dimmed={disabled} /> : null}
@@ -1075,7 +1117,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
           {kids()}
         </button>
       );
-      return helper ? <div class="uit-help-control">{button}{desc}</div> : button;
+      return helper ? <div class={veil ? "uit-help-control uit-reveal" : "uit-help-control"}>{button}{desc}</div> : button;
     }
     case "toggle":
       return (

@@ -22,6 +22,8 @@ local function leave(act)
 end
 
 local WHY = {"Waiting for you", "Error", "Question", "Unread"}
+-- Harness brand colours (POLISH-V2.md Colour). pi's and Claude's logos keep their own colours.
+local BRAND = {pi = "running", claude = "warm", codex = "green", agy = "question", copilot = "purple"}
 local STATES = {"waiting", "error", "question", "idle"}
 
 local function machine(p, m)
@@ -29,12 +31,12 @@ local function machine(p, m)
 	local count = p.count[m.no] or 0
 	local status = m.label or (m.status or "Unknown"):gsub("_", " ")
 	local can_open = online and count > 0
-	return kit.list_row{key = "machine:" .. m.no, pad = 12, bg = "bg_sidebar", radius = "radius.md",
+	return kit.list_row{key = "machine:" .. m.no, pad = {10, 12},
 		content = ui.column{key = "info", gap = 4, w = "grow",
-			ui.text{key = "name", m.name, weight = "medium", wrap = true},
+			ui.text{key = "name", m.name, wrap = true},
 			ui.row{key = "meta", gap = 8, wrap = true, align = "center",
 				kit.status{key = "status", label = status, state = online and "success" or m.status == "offline" and "offline" or "unknown"},
-				ui.text{key = "sessions", count .. (count == 1 and " session" or " sessions"), tone = "secondary"}}},
+				ui.text{key = "sessions", count .. (count == 1 and " session" or " sessions"), size = "caption", fg = "text_secondary"}}},
 		trailing = ui.row{key = "controls", gap = 4,
 			m.no ~= 0 and kit.button{key = "connect", label = "Reconnect", intent = "quiet", disabled = not p.connect or m.status == "connecting",
 				on_press = deck.act("machine_connect", {no = m.no})} or false,
@@ -53,13 +55,17 @@ local function view(p, st, compact)
 	for _, a in ipairs(list) do
 		rows[#rows + 1] = ui.row{key = "agent:" .. a.tab, gap = 8, pad = 8, wrap = true, align = "center",
 			kit.status{key = "why", label = WHY[rank(a)], state = STATES[rank(a)]},
+			BRAND[a.harness] and ui.icon{key = "harness", name = kit.session_icon(a), fg = BRAND[a.harness]} or false,
 			ui.text{key = "who", a.harness .. " · session " .. a.session .. (p.hosts[a.session] or ""), w = "grow", wrap = true},
 			(not compact) and kit.button{key = "peek", intent = "quiet", label = peek == a.tab and "Hide" or "Peek", on_press = ui.intent("peek", {tab = a.tab, current = peek, serial = p.serial})} or false,
 			kit.button{key = "go", label = "Open", on_press = leave(deck.act("focus_tab", {tab_id = a.tab}))},
 		}
 	end
 	local machines = {machine(p, {no = 0, name = p.host, status = "online", label = "This Mac"})}
-	for _, m in ipairs(p.machines) do machines[#machines + 1] = machine(p, m) end
+	for _, m in ipairs(p.machines) do
+		machines[#machines + 1] = ui.separator{key = "line:" .. m.no}
+		machines[#machines + 1] = machine(p, m)
+	end
 	local peeking = false
 	for _, a in ipairs(list) do if a.tab == peek then peeking = true end end
 	return kit.dialog{key = "fleet", label = "Fleet", w = compact and "grow" or 530, modal = true, on_toggle = leave(),
@@ -70,10 +76,11 @@ local function view(p, st, compact)
 			kit.button{key = "deck", tone = "secondary", label = "Deck", on_press = leave(deck.act("show_no_session"))},
 		},
 		ui.scroll{key = "body", w = "grow", max_h = 600, gap = 12,
-			ui.column{key = "machines", gap = 8, table.unpack(machines)},
+			-- the machines as rows of one quiet group, hairlines between them
+			ui.column{key = "machines", gap = 0, bg = "bg_panel", border = "border", radius = "radius.lg", clip = true, table.unpack(machines)},
 			ui.row{key = "manage", gap = 8,
-				ui.text{key = "hint", #machines == 1 and "No remote machines added" or "Machines & SSH", w = "grow", tone = "secondary", clip = true},
-				kit.button{key = "settings", label = "Settings…", icon = "sliders", tone = "secondary", on_press = leave(deck.act("set_focus", {widget = "settings:machines"}))},
+				ui.text{key = "hint", #p.machines == 0 and "No remote machines added" or "Machines & SSH", w = "grow", fg = "text_secondary", clip = true},
+				kit.button{key = "settings", label = "Settings…", intent = "quiet", dense = true, on_press = leave(deck.act("set_focus", {widget = "settings:machines"}))},
 			},
 			ui.separator{key = "line"},
 			#rows > 0 and ui.column{key = "agents", gap = 4, table.unpack(rows)} or kit.feedback{key = "calm", kind = "empty", label = "Nothing needs you"},

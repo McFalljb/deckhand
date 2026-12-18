@@ -378,7 +378,9 @@ Atlas_Wire_Mod :: struct {
 	metric:            string                  `json:"metric"`,
 	status:            string                  `json:"status"`,
 	hold:              string                  `json:"hold"`,
-	hash:              string                  `json:"hash"`,
+	hash:              string                  `json:"hash"`,              // the shown version's: a waiting one's while one waits
+	approved_hash:     string                  `json:"approved_hash"`,     // the approved version's ("" none): what Enable sends
+	has_previous:      bool                    `json:"has_previous"`,      // mod_revert has an earlier version
 	caps:              []string                `json:"caps"`,              // approved capabilities
 	pending_caps:      []string                `json:"pending_caps"`,      // the candidate's capabilities
 	errors:            int                     `json:"errors"`,
@@ -392,6 +394,8 @@ Atlas_Wire_Mod :: struct {
 	archived:          bool                    `json:"archived"`,
 	last_error:        string                  `json:"last_error"`,
 	host_mode:         string                  `json:"host_mode"`,
+	icon:              string                  `json:"icon"`, // its card's glyph (mod_open.odin)
+	open:              string                  `json:"open"`, // what a click on its card does, from the approved version
 	actions:           []Atlas_Wire_Mod_Action `json:"actions"`,
 }
 

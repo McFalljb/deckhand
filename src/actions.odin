@@ -42,6 +42,7 @@ turns :: proc(what: string, on_now: bool) -> string {return fmt.tprintf("%s %s",
 // Their typed commands set the opposite of what the controls show.
 reduce_motion_on         :: proc() -> bool {return state.settings.reduce_motion}
 dim_panes_on             :: proc() -> bool {return !state.settings.dim_panes_off}
+prompt_rail_on           :: proc() -> bool {return !state.settings.prompt_rail_off}
 separate_core_on         :: proc() -> bool {return state.settings.separate_core}
 keep_sessions_on         :: proc() -> bool {return state.settings.keep_sessions}
 remote_machines_on       :: proc() -> bool {return state.settings.remote_machines}
@@ -190,6 +191,15 @@ ACTIONS := [?]Action {
 	{id = "codex_full_access", make = proc() -> (core.Command, bool) {
 		return core.Set_Claude_Default_Flags{skip_permissions = !state.settings.codex_full_access, harness = .Codex}, true
 	}, detail = proc() -> string {return state.settings.codex_full_access ? "Codex · on: --dangerously-bypass-approvals-and-sandbox in the tabs you start" : "Codex · off"}, done = proc() -> string {return turns("Codex full access", state.settings.codex_full_access)}},
+	{id = "claude_inline", title = proc() -> string {return "Claude inline mode"}, make = proc() -> (core.Command, bool) {
+		return core.Set_Claude_Inline{on = state.settings.claude_inline_off}, true
+	}, detail = proc() -> string {return state.settings.claude_inline_off ? "Claude Code · off: your tui setting" : "Claude Code · on: the classic renderer, the terminal keeps the scrollback"}, done = proc() -> string {return turns("Claude inline mode", !state.settings.claude_inline_off)}},
+	{id = "codex_inline", make = proc() -> (core.Command, bool) {
+		return core.Set_Codex_Inline{on = state.settings.codex_inline_off}, true
+	}, detail = proc() -> string {return state.settings.codex_inline_off ? "Codex · off: full screen" : "Codex · on: --no-alt-screen, the terminal keeps the scrollback"}, done = proc() -> string {return turns("Codex inline mode", !state.settings.codex_inline_off)}},
+	{id = "pi_inline", title = proc() -> string {return "pi inline mode"}, make = proc() -> (core.Command, bool) {
+		return core.Set_Pi_Inline{on = state.settings.pi_inline_off}, true
+	}, detail = proc() -> string {return state.settings.pi_inline_off ? "pi · off: pi's own TUI mode, full screen" : "pi · on: --tui-mode regular, the terminal keeps the scrollback"}, done = proc() -> string {return turns("pi inline mode", !state.settings.pi_inline_off)}},
 	{id = "chats_dir", pick_folder = true, make = proc() -> (core.Command, bool) {
 		if action_folder == "" do return core.Set_Folder{kind = .Chats, path = state.settings.folders[.Chats]}, true // listing
 		return core.Set_Folder{kind = .Chats, path = action_folder}, true
@@ -430,11 +440,15 @@ ACTIONS := [?]Action {
 	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings_mods"})}},
+	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .Mods, keep_layout = true})}},
 	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
 	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .All_Jobs, keep_layout = true})}},
+	// the Mods page: every Lua mod as a card (mods.lua, mod_open.odin)
+	{id = "show_mods", label = "Show mods", make = proc() -> (core.Command, bool) {
+		return core.Set_Left_Tab{tab = .Mods, keep_layout = true}, true
+	}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true
@@ -566,6 +580,9 @@ ACTIONS := [?]Action {
 	}},
 	{id = "dim_panes", checked = dim_panes_on, toggle_name = "Dim inactive panes", make = proc() -> (core.Command, bool) {
 		return core.Set_Dim_Panes{on = !dim_panes_on()}, true
+	}},
+	{id = "prompt_rail", checked = prompt_rail_on, toggle_name = "Prompt rail", make = proc() -> (core.Command, bool) {
+		return core.Set_Prompt_Rail{on = !prompt_rail_on()}, true
 	}},
 	{id = "rescan", make = proc() -> (core.Command, bool) {return core.Rescan{}, true}, done = proc() -> string {return "Rescanning sessions…"}},
 	// the USAGE section's accounts read now (core usage.odin): only while it has accounts (Codex installed)

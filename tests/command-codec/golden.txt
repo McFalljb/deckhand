@@ -3701,17 +3701,17 @@ Service_List.b	var	{"service_list":{"id":"user:pw@bare1134.example/x"}}
 Service_List.c	log	{"type":"service_list","id":"https://user:pass@host1134.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1134#frag"}
 Service_List.c	var	{"service_list":{"id":"https://user:pass@host1134.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1134#frag"}}
 Service_Logs.zero	log	{"type":"service_logs","id":""}
-Service_Logs.zero	var	{"service_logs":{"id":"","since":0,"max_bytes":0}}
-Service_Logs.a	log	{"type":"service_logs","id":"s1137 \"q\\\" \n\t ✓","since":39,"max_bytes":40}
-Service_Logs.a	var	{"service_logs":{"id":"s1137 \"q\\\" \n\t ✓","since":39,"max_bytes":40}}
-Service_Logs.b	log	{"type":"service_logs","id":"subagent"}
-Service_Logs.b	var	{"service_logs":{"id":"subagent","since":-3,"max_bytes":-3}}
-Service_Logs.b	dump	Service_Logs{id="subagent", since=-3, max_bytes=-3}
-Service_Logs.b	p.wire	ok Service_Logs{id="subagent", since=0, max_bytes=0}
-Service_Logs.c	log	{"type":"service_logs","id":"https://user:pass@host1137.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1137#frag"}
-Service_Logs.c	var	{"service_logs":{"id":"https://user:pass@host1137.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1137#frag","since":-3,"max_bytes":-3}}
-Service_Logs.c	dump	Service_Logs{id="https://user:pass@host1137.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1137#frag", since=-3, max_bytes=-3}
-Service_Logs.c	p.wire	ok Service_Logs{id="https://user:pass@host1137.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1137#frag", since=0, max_bytes=0}
+Service_Logs.zero	var	{"service_logs":{"id":"","since":0,"max_bytes":0,"log":""}}
+Service_Logs.a	log	{"type":"service_logs","id":"s1137 \"q\\\" \n\t ✓","since":39,"max_bytes":40,"log":"s1140 \"q\\\" \n\t ✓"}
+Service_Logs.a	var	{"service_logs":{"id":"s1137 \"q\\\" \n\t ✓","since":39,"max_bytes":40,"log":"s1140 \"q\\\" \n\t ✓"}}
+Service_Logs.b	log	{"type":"service_logs","id":"subagent","log":"shell sh1140: run it"}
+Service_Logs.b	var	{"service_logs":{"id":"subagent","since":-3,"max_bytes":-3,"log":"shell sh1140: run it"}}
+Service_Logs.b	dump	Service_Logs{id="subagent", since=-3, max_bytes=-3, log="shell sh1140: run it"}
+Service_Logs.b	p.wire	ok Service_Logs{id="subagent", since=0, max_bytes=0, log="shell sh1140: run it"}
+Service_Logs.c	log	{"type":"service_logs","id":"https://user:pass@host1137.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1137#frag","log":"https://user:pass@host1140.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1140#frag"}
+Service_Logs.c	var	{"service_logs":{"id":"https://user:pass@host1137.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1137#frag","since":-3,"max_bytes":-3,"log":"https://user:pass@host1140.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1140#frag"}}
+Service_Logs.c	dump	Service_Logs{id="https://user:pass@host1137.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1137#frag", since=-3, max_bytes=-3, log="https://user:pass@host1140.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1140#frag"}
+Service_Logs.c	p.wire	ok Service_Logs{id="https://user:pass@host1137.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1137#frag", since=0, max_bytes=0, log="https://user:pass@host1140.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1140#frag"}
 Service_Start_Cmd.zero	log	{"type":"service_start","id":""}
 Service_Start_Cmd.zero	var	{"service_start_cmd":{"id":""}}
 Service_Start_Cmd.a	log	{"type":"service_start","id":"s1140 \"q\\\" \n\t ✓"}
@@ -4875,7 +4875,7 @@ restart_without_mods	parse.digest	7d725701602cea37 11
 set_page_detail	parse.digest	143c66e2a24d4de8 31
 mod_open	parse.digest	da8c900c5363c58f 21
 service_list	parse.digest	c7279aa7c3741302 21
-service_logs	parse.digest	54dee28d05e7f72a 41
+service_logs	parse.digest	0aa4ee7c666996c9 51
 service_start	parse.digest	4aad2793d866cab1 21
 service_stop	parse.digest	e9b2dc5e8341c600 21
 service_restart	parse.digest	7cd464e6b5653e2a 21

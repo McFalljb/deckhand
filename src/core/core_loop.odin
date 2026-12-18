@@ -66,6 +66,7 @@ core_tick_body :: proc() {
 	holder_successor_retry_tick() // after REFUSED{secret}: attach again once the reservation lapsed (holder_client.odin)
 	core_handover_tick() // a handover waits for job runs, then quits (core_handover.odin)
 	holder_hung_tick() // a holder that never answered: its held_away tabs start fresh after PONG_TIMEOUT (holder_client.odin)
+	holder_auto_tick() // Recover automatically: a lost holder proven gone is replaced (holder_recover.odin)
 	holder_upgrade_tick() // an older holder than the bundled one: upgraded once, after the adopt (holder_restart.odin)
 	holder_restart_tick() // Restart session holder's outcome, as a toast (holder_restart.odin; the toast redraws)
 	output_activity_tick(time.tick_now())

@@ -555,8 +555,13 @@ until someone sends Start. `stopped_by_user` survives core restarts.
   signals the group itself, with `kill(-pgid, sig)`, after an identity check:
   1. **Identity.** The group is ours if the leader's `{pid, start_time}` matches the record, or,
      with the leader gone, if a member listed in the group started at or after the instance's
-     `start_time` and at or before the observed exit. A pgid is not reused while any member of
-     its group lives. If neither holds, nothing is signalled.
+     `start_time` and at or before the exit's bound: the exit as the holder reported it while
+     the core watched, else the leader's last sighting (`seen_at`, refreshed each second and
+     saved), never "now". A pgid is not reused while any member of its group lives, and whoever
+     takes it later started after that bound. A record of another boot (`boot`) is forgotten
+     unsignalled: start times may restart with the boot. If neither holds, nothing is
+     signalled. One rule (`svc_member_ours`) serves the stop path, the cleanup, Stop All and the
+     away check.
   2. `SIGTERM` to the group; wait up to 10 s for the group to empty (the leader's `EXITED`, then
      the group listing);
   3. `SIGKILL` to the group, after the identity check again.
@@ -646,8 +651,9 @@ All of this assumes **Keep sessions running** is on; with it off, services do no
 | Core crash-looping (the holder's supervisor gave up) | Keep running, **unsupervised** (no restarts, no rotation) until a core is back. The page says so when it reconnects |
 | **Use previous core** (a core from before services existed) | Keep running, **unsupervised**. `tokens.json` holds no service entry, so that core loads it and adopts its tabs as usual. It does not know the service terminals: no tab lists them, so `held_release_unclaimed` keeps them unseen and it reports them as "kept sessions [that] weren't restored" (`holder_kept_text`). Its Stop All sends `GOODBYE{shutdown}`: the holder closes the masters and `SIGHUP`s each leader, and the kept slave fd makes the kernel hang it up too. A server that ignores `SIGHUP` becomes an orphan, which the next services-aware core reclaims (§4.4) |
 | **Run sessions in a background core** off | The only supervisor is the window's process. ⌘Q (which then asks while sessions or services run) ends supervision; services keep running in the holder, unsupervised, until Deckhand opens again. **Quit and Stop All** stops them from that process (`services_stop_all()` before `holder_shutdown()`, polish `src/main.odin:1066`) |
-| Holder crash or replacement | The masters close; each leader gets `SIGHUP` through its kept slave fd and usually ends. Members that outlive it, and servers that ignore `SIGHUP`, are orphans. Once the holder is proven gone, the core runs the group cleanup and restarts each service by policy |
-| Holder not answering | `away`, also after `PONG_TIMEOUT`: nothing is started twice (§4.3) |
+| Holder crash or replacement | The masters close; each leader gets `SIGHUP` through its kept slave fd and usually ends. Members that outlive it, and servers that ignore `SIGHUP`, are orphans. Once the holder is proven gone (lost, and its pid runs nothing or another process by start time), the core starts a new holder itself (**Recover automatically**: `holder_auto_tick` runs `holder_recover`, as the bar's Restart session holder does, toast "Session holder restarted"; a failed start is retried after 5 s, 30 s, 2 min, then every 10 min, never a loop), runs the group cleanup and restarts each service by policy. Tabs get what Restart session holder gives them |
+| Holder not answering | `away`, also after `PONG_TIMEOUT`: nothing is started twice (§4.3), and the holder is never replaced automatically (its process still runs: only the user's Restart session holder on the bar stops it) |
+| A record from before a restart of the Mac | Forgotten at the load, never signalled: each instance records its boot (Darwin `kern.bootsessionuuid`, Linux `boot_id`). In the same boot an exit no core saw is bounded by the leader's last sighting (`seen_at`, saved), never by "now", so a process that took a group's id later is never the service's (§4.4 "Identity") |
 | **Quit Deckhand and Stop All Sessions…** | **Stop**, with the core's stop path (Q1), in both stop sites. The dialog says "Stops 4 sessions and 2 services". They start again at the next core start per their start policy |
 | Keep sessions running turned off | Nothing stops at once; no new start; the next quit stops them all |
 | Logout, restart of the Mac | Stop: the holder ends with the login session, and each leader gets `SIGHUP` through its kept slave fd. A server that ignores it is ended by the reboot, or, after a logout alone, reclaimed as an orphan at the next core start. At login (P6): `start=login` services start through the login agent if it is on; `start=deckhand` ones when a core next starts |

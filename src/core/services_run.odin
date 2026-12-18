@@ -56,7 +56,9 @@ Service_Instance :: struct {
 	start_time:      i64, // the leader's start time (lock_proc_ident's unit): a reused pid is never it
 	hash:            string, // the spec hash it runs
 	started_at:      i64, // unix seconds
-	exit_mark:       i64, // previous only: its observed exit (lock_proc_ident's unit); the cleanup's bound
+	boot:            string, // the boot it ran in (svc_boot_id): a record from another boot is forgotten unsignalled
+	seen_at:         i64, // its leader last seen alive (lock_proc_ident's unit): the bound of an exit no one saw
+	exit_mark:       i64, // previous only: the bound of its exit (svc_member_ours)
 }
 
 Service :: struct {
@@ -82,6 +84,7 @@ Service :: struct {
 	file_at:     time.Tick, // the spec file last read
 	away_at:     time.Tick,
 	file_text:   string, // the file's text when it no longer matches (Review… shows it)
+	extra:       string, // its entry's keys this core does not know (`,"k":v…`), written back as they were
 	emitted:     Service_Emitted,
 	exit_logged: bool,
 }
@@ -111,6 +114,10 @@ Services :: struct {
 	rows:    bool, // State.services to rebuild
 	rotate_at: time.Tick,
 	lost_seen: bool, // the holder loss was handled
+	seen_save_at: time.Tick, // a leader's seen_at last written (services.json), doubling to a minute
+	seen_every:   time.Duration,
+	kept:         [dynamic]string, // services.json entries this core cannot use (another kind, a later key): written back as they were
+	top_extra:    string, // services.json's other top-level keys (`,"k":v…`), likewise
 }
 services: Services
 
@@ -187,6 +194,7 @@ svc_inst_clone :: proc(i: Service_Instance) -> Service_Instance {
 	o := i
 	o.holder_instance = strings.clone(i.holder_instance)
 	o.hash = strings.clone(i.hash)
+	o.boot = strings.clone(i.boot)
 	return o
 }
 
@@ -194,12 +202,13 @@ svc_inst_clone :: proc(i: Service_Instance) -> Service_Instance {
 svc_inst_free :: proc(i: ^Service_Instance) {
 	delete(i.holder_instance)
 	delete(i.hash)
+	delete(i.boot)
 	i^ = {}
 }
 
 @(private = "file")
 svc_free :: proc(s: ^Service) {
-	for x in ([]string{s.id, s.slug, s.hash, s.argv0, s.toml, s.created_by, s.name, s.description, s.open, s.note, s.file_text}) do delete(x)
+	for x in ([]string{s.id, s.slug, s.hash, s.argv0, s.toml, s.created_by, s.name, s.description, s.open, s.note, s.file_text, s.extra}) do delete(x)
 	delete(s.ports)
 	for e in s.pass_env do delete(e)
 	delete(s.pass_env)
@@ -250,6 +259,28 @@ services_load :: proc() {
 	}
 	list, lok := root["services"].(json.Array)
 	if !lok do return
+	// what a later core wrote and this one does not know stays in the file (grow-only)
+	raw :: proc(v: json.Value) -> string {
+		b, err := json.marshal(v, {sort_maps_by_key = true}, context.temp_allocator)
+		return err == nil ? string(b) : "null"
+	}
+	others :: proc(o: json.Object, known: []string) -> string {
+		keys := make([dynamic]string, context.temp_allocator)
+		outer: for k in o {
+			for kk in known do if k == kk do continue outer
+			append(&keys, k)
+		}
+		slice.sort(keys[:])
+		b := strings.builder_make(context.temp_allocator)
+		for k in keys {
+			strings.write_byte(&b, ',')
+			json_quote(&b, k)
+			strings.write_byte(&b, ':')
+			strings.write_string(&b, raw(o[k]))
+		}
+		return strings.clone(strings.to_string(b))
+	}
+	services.top_extra = others(root, {"services"}) // "v" too: a later core's version stays its own
 	str :: proc(o: json.Object, k: string) -> string {s, _ := o[k].(json.String); return string(s)}
 	int_of :: proc(o: json.Object, k: string) -> i64 {n, _ := o[k].(json.Integer); return n}
 	inst_of :: proc(o: json.Object, k: string) -> Service_Instance {
@@ -265,9 +296,17 @@ services_load :: proc() {
 			start_time = int_of(io, "start_time"),
 			hash = strings.clone(str(io, "hash")),
 			started_at = int_of(io, "started_at"),
+			boot = strings.clone(str(io, "boot")),
+			seen_at = int_of(io, "seen_at"),
 			exit_mark = int_of(io, "exit_mark"),
 		}
 		if i.pid <= 1 || i.pgid <= 1 || i.start_time == 0 do svc_inst_free(&i) // never a group we cannot prove is ours
+		// another boot's (or an unknown one's): its processes are gone and its pids and start times
+		// may be anyone's now (Linux counts start times from the boot). Forgotten, never signalled
+		if i.pid != 0 && !svc_boot_same(i.boot, svc_boot_id()) {
+			log_ln("Deckhand: services.json: an instance of another boot forgotten (pid", i.pid, ")")
+			svc_inst_free(&i)
+		}
 		return i
 	}
 	for item in list {
@@ -277,13 +316,14 @@ services_load :: proc() {
 		toml := str(o, "toml")
 		hash := str(o, "hash")
 		argv0 := str(o, "argv0")
-		if !service_id_ok(id) || services_find(id) != nil || len(hash) != 64 || !strings.has_prefix(argv0, "/") || len(services.list) >= SERVICES_MAX {
-			log_ln("Deckhand: services.json: an entry left out:", cut_utf8(id, 60))
+		if service_spec_hash(toml, argv0) != hash {
+			log_ln("Deckhand: services.json: entry", cut_utf8(id, 60), "dropped: its spec does not match its hash")
 			continue
 		}
 		spec, sok, why := service_spec_parse(toml)
-		if !sok || service_spec_hash(toml, argv0) != hash {
-			log_ln("Deckhand: services.json: entry", id, "left out:", sok ? "its spec does not match its hash" : why)
+		if !service_id_ok(id) || services_find(id) != nil || len(hash) != 64 || !strings.has_prefix(argv0, "/") || len(services.list) >= SERVICES_MAX || !sok {
+			log_ln("Deckhand: services.json: entry", cut_utf8(id, 60), "not used here (kept as it is):", sok ? "not a service this version runs" : why)
+			append(&services.kept, strings.clone(raw(item)))
 			continue
 		}
 		s := new(Service)
@@ -303,6 +343,7 @@ services_load :: proc() {
 		s.m.live = s.inst.pid != 0
 		s.m.inst_hash = svc_hash_id(s.inst.hash)
 		s.m.prev = s.prev.pid != 0
+		s.extra = others(o, {"id", "owner", "created_by", "hash", "argv0", "approved_at", "stopped_by_user", "restarts", "last_exit", "instance", "previous", "toml"})
 		append(&services.list, s)
 	}
 }
@@ -312,14 +353,16 @@ services_save :: proc() {
 	if !services.dirty || !services.loaded || home_root == "" do return
 	services.dirty = false
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"v":1,"services":[`)
+	fmt.sbprintf(&b, `{{%s,"services":[`, services.top_extra != "" ? services.top_extra[1:] : `"v":1`)
 	inst :: proc(b: ^strings.Builder, k: string, i: Service_Instance) {
 		if i.pid == 0 do return
 		fmt.sbprintf(b, `,"%s":{{"holder_instance":`, k)
 		json_quote(b, i.holder_instance)
 		fmt.sbprintf(b, `,"holder_pid":%d,"holder_start":%d,"terminal":%d,"pid":%d,"pgid":%d,"start_time":%d,"hash":`, i.holder_pid, i.holder_start, i.terminal, i.pid, i.pgid, i.start_time)
 		json_quote(b, i.hash)
-		fmt.sbprintf(b, `,"started_at":%d,"exit_mark":%d}}`, i.started_at, i.exit_mark)
+		fmt.sbprintf(b, `,"started_at":%d,"boot":`, i.started_at)
+		json_quote(b, i.boot)
+		fmt.sbprintf(b, `,"seen_at":%d,"exit_mark":%d}}`, i.seen_at, i.exit_mark)
 	}
 	for s, n in services.list {
 		if n > 0 do strings.write_byte(&b, ',')
@@ -333,11 +376,16 @@ services_save :: proc() {
 		json_quote(&b, s.argv0)
 		fmt.sbprintf(&b, `,"approved_at":%d,"stopped_by_user":%v,"restarts":%d`, s.approved_at, s.m.stopped_by_user, s.m.restarts)
 		if s.m.last_exit.known do fmt.sbprintf(&b, `,"last_exit":{{"code":%d,"signal":%d}}`, s.m.last_exit.code, s.m.last_exit.signal)
-		inst(&b, "instance", s.m.live ? s.inst : {})
+		inst(&b, "instance", s.inst) // from its spawn on (svc_record_spawn), before the machine has it
 		inst(&b, "previous", s.m.prev ? s.prev : {})
 		strings.write_string(&b, `,"toml":`)
 		json_quote(&b, s.toml)
+		strings.write_string(&b, s.extra)
 		strings.write_byte(&b, '}')
+	}
+	for k, n in services.kept {
+		if n > 0 || len(services.list) > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, k)
 	}
 	strings.write_string(&b, "]}\n")
 	if why := write_atomic(fmt.tprintf("%s/%s", svc_data(), SERVICES_FILE), strings.to_string(b)); why != "" {
@@ -350,6 +398,9 @@ services_save :: proc() {
 services_reset :: proc() {
 	for s in services.list do svc_free(s)
 	delete(services.list)
+	for k in services.kept do delete(k)
+	delete(services.kept)
+	delete(services.top_extra)
 	for &r in state.services do service_row_free(&r)
 	delete(state.services)
 	state.services = {}
@@ -365,8 +416,8 @@ services_event :: proc(s: ^Service, ev: Svc_Ev, depth := 0) -> Svc_Refusal {
 	fx, no := svc_step(&s.m, ev, f)
 	if no != .None do return no
 	// the records follow the machine: an instance that ended (or whose holder went) is the previous
-	// one now, its exit observed now; a previous group proven gone is forgotten
-	if before.live && !s.m.live && s.inst.pid != 0 do svc_retire(s, svc_proc_now())
+	// one now, its exit bounded by its leader's last sighting; a previous group proven gone is forgotten
+	if before.live && !s.m.live && s.inst.pid != 0 do svc_retire(s)
 	if !s.m.prev && s.prev.pid != 0 {
 		svc_inst_free(&s.prev)
 		services.dirty = true
@@ -446,18 +497,23 @@ services_claim :: proc(started: bool) {
 			case started && i.holder_instance == hc.instance && holder_pid_start(i.pid) == i.start_time && holder_service_claim(i.terminal, i.pid):
 				claim = .Claimed
 				s.term = i.terminal
+				s.inst.seen_at = svc_proc_now() // its leader, alive (holder_pid_start)
 			case svc_holder_may_run(i) && !(started && i.holder_instance == hc.instance):
 				claim = .Away
 			case:
 				claim = .Dead // its group is cleaned up (svc_retire follows the machine)
 			}
 		} else if !boot do continue
+		// not claimed: the terminal id it watched is the old holder's (a new holder's terminal may
+		// have the same id: never read as its exit)
+		if s.m.live && claim != .Claimed do s.term = 0
 		if boot {
 			services_event(s, {kind = .Boot, claim = claim})
 		} else {
 			#partial switch claim {
 			case .Claimed: services_event(s, {kind = .Holder_Back})
-			case .Dead:    if s.m.status == .Away do services_event(s, {kind = .Holder_Gone})
+			case .Away:    services_event(s, {kind = .Holder_Away})
+			case .Dead:    services_event(s, {kind = .Holder_Gone}) // also a stopping one: its stop path ends the group
 			}
 		}
 	}
@@ -472,12 +528,14 @@ svc_holder_may_run :: proc(i: Service_Instance) -> bool {
 	return ok && now.start == i.holder_start && strings.has_suffix(now.exe, "/" + HOLDER_BIN)
 }
 
-// The live instance becomes the previous one (its group to clean up), its exit observed at mark.
+// The live instance becomes the previous one (its group to clean up). Its exit's bound is the last
+// time its leader was seen alive (a watched exit: when the holder said so), never "now": a group
+// reused since (a pid recycled after its holder went, the core down) holds newer processes only.
 @(private = "file")
-svc_retire :: proc(s: ^Service, mark: i64) {
+svc_retire :: proc(s: ^Service) {
 	svc_inst_free(&s.prev)
 	s.prev = s.inst
-	s.prev.exit_mark = mark
+	s.prev.exit_mark = svc_exit_bound(s.inst)
 	s.inst = {}
 	if s.term != 0 {
 		holder_release(s.term) // ended (or not ours any more): the holder forgets it
@@ -502,6 +560,23 @@ svc_proc_now :: proc() -> i64 {
 		if !ok do return max(i64)
 		return i64(up * f64(posix.sysconf(._CLK_TCK))) + 1
 	}
+}
+
+// This boot's identity (Darwin kern.bootsessionuuid, Linux's boot_id): "" when unknown. Read once.
+svc_boot_id :: proc() -> string {
+	@(static) id: string
+	@(static) read: bool
+	if read do return id
+	read = true
+	when ODIN_OS == .Darwin {
+		buf: [64]u8
+		n := uint(len(buf))
+		if svc_sysctlbyname("kern.bootsessionuuid", &buf[0], &n, nil, 0) == 0 && n > 1 do id = strings.clone(strings.trim_right_null(string(buf[:n])))
+	} else {
+		b, err := os.read_entire_file("/proc/sys/kernel/random/boot_id", context.temp_allocator)
+		if err == nil do id = strings.clone(strings.trim_space(string(b)))
+	}
+	return id
 }
 
 // The pids in process group pgid (temp).
@@ -541,21 +616,47 @@ when ODIN_OS == .Darwin {
 	foreign svcproc {
 		proc_listpgrppids :: proc(pgrpid: posix.pid_t, buffer: rawptr, buffersize: c.int) -> c.int ---
 	}
+	foreign import svclibc "system:System"
+	@(default_calling_convention = "c")
+	foreign svclibc {
+		@(link_name = "sysctlbyname")
+		svc_sysctlbyname :: proc(name: cstring, oldp: rawptr, oldlenp: ^uint, newp: rawptr, newlen: uint) -> c.int ---
+	}
 }
 
-// The members of i's group that are provably its own (§4.4 "Identity"): the leader while it is
-// the recorded process (pid and start time), and any member that started at or after the
-// instance and at or before its observed exit (until: max for a live one). A pgid is not reused
-// while any member of its group lives. Temp.
-svc_group_ours :: proc(i: Service_Instance, until: i64) -> []i32 {
-	out := make([dynamic]i32, context.temp_allocator)
+// A recorded instance is of this boot: a known boot, the same one. Else its pids and start times
+// may be anyone's now.
+svc_boot_same :: proc(recorded, now: string) -> bool {return recorded != "" && recorded == now}
+
+// An ended instance's exit bound: its leader's last sighting (never before its start).
+svc_exit_bound :: proc(i: Service_Instance) -> i64 {return max(i.seen_at, i.start_time)}
+
+// Whether a process of i's group (pid, its start time) is the instance's own (§4.4 "Identity"):
+// its leader while the leader is the recorded process (pid and start time); while the leader so
+// lives, any member that started at or after it (no other session's process joins its group); once
+// not, a member that started from the instance's start to its bound: the exit's (exit_mark), else
+// its leader's last sighting (seen_at). Never "now": a group id is reused only once every member
+// is gone, and the reuser started after the last sighting. One rule for every signal and check.
+svc_member_ours :: proc(i: Service_Instance, leader_alive: bool, pid: i32, start: i64) -> bool {
+	if pid == i.pid && start == i.start_time do return true
+	if start < i.start_time do return false
+	if leader_alive do return true
+	return start <= (i.exit_mark != 0 ? i.exit_mark : svc_exit_bound(i))
+}
+
+// The members of i's group that are its own (svc_member_ours). Temp.
+svc_group_ours :: proc(i: Service_Instance) -> []i32 {
 	if i.pgid <= 1 || i.start_time == 0 do return nil
-	for pid in svc_group_pids(i.pgid) {
+	pids := svc_group_pids(i.pgid)
+	starts := make([]i64, len(pids), context.temp_allocator)
+	leader_alive := false
+	for pid, k in pids {
 		id, ok := lock_proc_ident(pid)
-		if !ok do continue // a zombie or gone
-		if pid == i.pid && id.start == i.start_time do append(&out, pid)
-		else if id.start >= i.start_time && id.start <= until do append(&out, pid)
+		starts[k] = ok ? id.start : -1 // a zombie or gone
+		if ok && pid == i.pid && id.start == i.start_time do leader_alive = true
 	}
+	out := make([dynamic]i32, context.temp_allocator)
+	for pid, k in pids do if starts[k] >= 0 && svc_member_ours(i, leader_alive, pid, starts[k]) do append(&out, pid)
 	return out[:]
 }
 
@@ -563,23 +664,21 @@ svc_group_ours :: proc(i: Service_Instance, until: i64) -> []i32 {
 // (the live instance's group, or the last one's while it goes). Never the holder's SIGNAL.
 services_signal :: proc(s: ^Service, sig: posix.Signal) {
 	i := s.m.live ? s.inst : s.prev
-	until := s.m.live ? max(i64) : (i.exit_mark != 0 ? i.exit_mark : svc_proc_now())
-	if len(svc_group_ours(i, until)) == 0 do return // nothing of ours left: never a reused group
+	if len(svc_group_ours(i)) == 0 do return // nothing of ours left: never a reused group
 	posix.kill(-posix.pid_t(i.pgid), sig)
 }
 
-// The group cleanup (after an exit, and before a start): each member of the last group that
-// started by its exit is killed. True once none is left.
+// The group cleanup (after an exit, and before a start): each member of the last group that is
+// its own (by its exit's bound) is killed. True once none is left.
 services_cleanup :: proc(s: ^Service) -> bool {
 	if !s.m.prev do return true
 	i := s.prev
-	until := i.exit_mark != 0 ? i.exit_mark : svc_proc_now()
-	ours := svc_group_ours(i, until)
+	ours := svc_group_ours(i)
 	for pid in ours do posix.kill(posix.pid_t(pid), .SIGKILL)
 	if len(ours) == 0 do return true
 	// SIGKILL is quick; a member still there is looked at again next tick
 	for _ in 0 ..< 20 {
-		if len(svc_group_ours(i, until)) == 0 do return true
+		if len(svc_group_ours(i)) == 0 do return true
 		time.sleep(5 * time.Millisecond)
 	}
 	return false
@@ -598,7 +697,6 @@ svc_serve_bin :: proc() -> string {
 
 // The service's environment: the basics, the job PATH, then pass_env's names from Deckhand's
 // login environment (§4.2). Its values (the secrets) too, for the logs' redaction. Temp.
-@(private = "file")
 svc_env :: proc(s: ^Service) -> (env: []string, secrets: []string) {
 	out := make([dynamic]string, context.temp_allocator)
 	sec := make([dynamic]string, context.temp_allocator)
@@ -629,7 +727,8 @@ service_cwd :: proc(cwd: string) -> string {
 }
 
 // argv[0] resolved when the spec is saved: an absolute path, or the first executable of that name
-// on the job PATH; for cmd, the login shell. "" = not found.
+// in the job PATH's absolute folders (a relative one, or an empty one meaning ".", would name a
+// program by the core's working folder: never approved); for cmd, the login shell. "" = not found.
 service_resolve_argv0 :: proc(spec: Service_Spec) -> string {
 	if spec.cmd != "" do return login_shell()
 	a := spec.argv[0]
@@ -637,7 +736,9 @@ service_resolve_argv0 :: proc(spec: Service_Spec) -> string {
 		if path_kind(a) == .File && posix.access(strings.clone_to_cstring(a, context.temp_allocator), {.X_OK}) == .OK do return a
 		return ""
 	}
-	return mod_exec_which(a, jobs_env_path())
+	dirs := make([dynamic]string, context.temp_allocator)
+	for d in strings.split(jobs_env_path(), ":", context.temp_allocator) do if strings.has_prefix(d, "/") do append(&dirs, d)
+	return mod_exec_which(a, strings.join(dirs[:], ":", context.temp_allocator))
 }
 
 // The process listening on TCP port on this Mac (any address), if one of this user's does. Darwin.
@@ -703,27 +804,36 @@ services_spawn :: proc(s: ^Service) -> Svc_Ev {
 	pty, ok := holder_spawn(argv[:], cwd, env, 80, 24, 0, 0)
 	if !ok do return fail(s, "the session holder did not start it")
 	holder_service_mark(pty.held)
-	start := holder_pid_start(pty.pid)
+	svc_record_spawn(s, pty.held, pty.pid, holder_pid_start(pty.pid))
+	shown := spec.cmd != "" ? mod_exec_shown({spec.cmd}) : mod_exec_shown(spec.argv)
+	log_fln("Deckhand: service %s started: pid %d, spec %s (%s)", s.id, pty.pid, s.hash[:12], shown)
+	return {kind = .Spawned, hash = svc_hash_id(s.hash)}
+}
+
+// A spawned instance's record, written to services.json at once: a core that dies before its tick
+// ends must still find it (and claim it) rather than start a second one.
+svc_record_spawn :: proc(s: ^Service, terminal: u32, pid: i32, start: i64) {
 	svc_inst_free(&s.inst)
+	services.seen_every = 0 // its seen_at saved within a second, then less often
 	s.inst = {
 		holder_instance = strings.clone(hc.instance),
 		holder_pid = hc.pid,
 		holder_start = hc.pid_start,
-		terminal = pty.held,
-		pid = pty.pid,
-		pgid = pty.pid, // a session leader (src/holder spawn)
+		terminal = terminal,
+		pid = pid,
+		pgid = pid, // a session leader (src/holder spawn)
 		start_time = start,
 		hash = strings.clone(s.hash),
 		started_at = time.to_unix_seconds(time.now()),
+		boot = strings.clone(svc_boot_id()),
+		seen_at = start,
 	}
-	s.term = pty.held
+	s.term = terminal
 	s.exit_logged = false
 	s.healthy, s.wildcard = .Unknown, false
 	svc_set(&s.note, "")
 	services.dirty = true
-	shown := spec.cmd != "" ? mod_exec_shown({spec.cmd}) : mod_exec_shown(spec.argv)
-	log_fln("Deckhand: service %s started: pid %d, spec %s (%s)", s.id, pty.pid, s.hash[:12], shown)
-	return {kind = .Spawned, hash = svc_hash_id(s.hash)}
+	services_save()
 }
 
 // ---- the health check ----
@@ -822,42 +932,51 @@ services_watch :: proc(s: ^Service, now: time.Tick) {
 	if s.m.live && s.term != 0 && !sync.atomic_load(&hc.lost) {
 		holder_service_drain(s.term)
 		if e, ended := holder_exit(s.term); ended {
+			// the holder says so as it happens, and this run watched it since its spawn or claim
+			// (each found its leader alive): now bounds the exit
+			s.inst.seen_at = svc_proc_now()
 			services_exited(s, {known = e.known, code = i32(e.code), signal = i32(e.signal)})
 			return
 		}
 	}
-	// a live leader no terminal watches (away, or its holder lost): found dead
-	if s.m.live && (s.term == 0 || sync.atomic_load(&hc.lost)) && (s.away_at == {} || time.tick_since(s.away_at) >= SERVICE_AWAY_EVERY) {
+	// the live leader, each second: seen alive (the bound of an exit no one sees, saved now and
+	// then), or, when no terminal watches it (away, or its holder lost), found dead
+	if s.m.live && (s.away_at == {} || time.tick_since(s.away_at) >= SERVICE_AWAY_EVERY) {
 		s.away_at = now
-		if id, ok := lock_proc_ident(s.inst.pid); !ok || id.start != s.inst.start_time {
-			if s.m.status == .Away && len(svc_group_ours(s.inst, max(i64))) == 0 {
+		id, ok := lock_proc_ident(s.inst.pid)
+		alive := ok && id.start == s.inst.start_time
+		if alive {
+			s.inst.seen_at = svc_proc_now()
+			if time.tick_since(services.seen_save_at) >= services.seen_every {
+				services.seen_save_at = now
+				services.seen_every = clamp(services.seen_every * 2, time.Second, time.Minute)
+				services.dirty = true
+			}
+		}
+		if s.term == 0 || sync.atomic_load(&hc.lost) {
+			if !alive && s.m.status == .Away && len(svc_group_ours(s.inst)) == 0 {
 				services_event(s, {kind = .Holder_Gone}) // every member is dead: nothing can run twice
 				return
 			}
-			if s.m.status != .Away {
+			if !alive && s.m.status != .Away {
 				services_exited(s, {})
 				return
 			}
-		}
-		if s.m.status == .Away && !svc_holder_may_run(s.inst) {
-			services_event(s, {kind = .Holder_Gone})
-			return
+			if s.m.status == .Away && !svc_holder_may_run(s.inst) {
+				services_event(s, {kind = .Holder_Gone})
+				return
+			}
 		}
 	}
 	// the last group gone (a stop, or a cleanup that waited)
-	if s.m.prev && len(svc_group_ours(s.prev, s.prev.exit_mark != 0 ? s.prev.exit_mark : svc_proc_now())) == 0 {
+	if s.m.prev && len(svc_group_ours(s.prev)) == 0 {
 		services_event(s, {kind = .Group_Gone})
 		if services_find(s.id) == nil do return
 	}
 	// the spec file: changed: review (and back when it matches again)
 	if s.file_at == {} || time.tick_since(s.file_at) >= SERVICE_FILE_EVERY {
 		s.file_at = now
-		text, ok := svc_read_file(service_spec_path(s.slug), SERVICE_SPEC_MAX)
-		matches := ok && service_spec_hash(text, s.argv0) == s.hash
-		if matches != !s.m.changed {
-			services_event(s, {kind = .File_Changed, matches = matches})
-			svc_set(&s.file_text, matches ? "" : text)
-		}
+		svc_spec_look(s)
 	}
 	// a health answer
 	if p := s.probe; p != nil && sync.atomic_load(&p.done) {
@@ -874,6 +993,21 @@ services_watch :: proc(s: ^Service, now: time.Tick) {
 			}
 		}
 		services_event(s, {kind = ok ? .Health_Ok : .Health_Fail})
+	}
+}
+
+// The spec file read again: changed: review when it no longer matches (and back when it does),
+// its newest text kept while it does not (each edit, not the first: Review… shows and Save
+// approves what the file says now).
+@(private = "file")
+svc_spec_look :: proc(s: ^Service) {
+	text, ok := svc_read_file(service_spec_path(s.slug), SERVICE_SPEC_MAX)
+	matches := ok && service_spec_hash(text, s.argv0) == s.hash
+	if matches != !s.m.changed do services_event(s, {kind = .File_Changed, matches = matches})
+	want := matches ? "" : text
+	if s.file_text != want {
+		svc_set(&s.file_text, want)
+		services.rows = true
 	}
 }
 
@@ -910,8 +1044,9 @@ svc_log_line :: proc(slug, line: string) {
 	posix.write(fd, raw_data(l), len(l))
 }
 
-// copy-truncate at SERVICE_LOG_MAX: .1 → .2, current.log copied to .1, then truncated (the
-// program's O_APPEND writes go on at the new end).
+// copy-truncate at SERVICE_LOG_MAX: .1 → .2, current.log's last SERVICE_LOG_MAX bytes copied to
+// .1 (a file grown far past the cap costs no more to rotate, and .1 stays within it), then
+// truncated (the program's O_APPEND writes go on at the new end).
 service_log_rotate :: proc(slug: string) {
 	path := service_log_path(slug)
 	st: posix.stat_t
@@ -926,11 +1061,13 @@ service_log_rotate :: proc(slug: string) {
 	dst := posix.open(strings.clone_to_cstring(fmt.tprintf("%s.1", path), context.temp_allocator), {.WRONLY, .CREAT, .TRUNC, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
 	if dst < 0 do return
 	buf := make([]u8, 256 * 1024, context.temp_allocator)
-	for {
-		n := posix.read(src, raw_data(buf), len(buf))
+	off := i64(st.st_size) - SERVICE_LOG_MAX
+	for end := i64(st.st_size); off < end; {
+		n := posix.pread(src, raw_data(buf), uint(min(i64(len(buf)), end - off)), posix.off_t(off))
 		if n < 0 && posix.errno() == .EINTR do continue
 		if n <= 0 do break
 		posix.write(dst, raw_data(buf), uint(n))
+		off += i64(n)
 	}
 	posix.close(dst)
 	posix.truncate(cpath, 0)
@@ -964,8 +1101,8 @@ services_after :: proc() {
 services_stop_all :: proc() {
 	if !services.loaded || replica_process do return
 	group :: proc(s: ^Service) -> []i32 {
-		if s.m.live do return svc_group_ours(s.inst, max(i64))
-		if s.m.prev do return svc_group_ours(s.prev, s.prev.exit_mark != 0 ? s.prev.exit_mark : max(i64))
+		if s.m.live do return svc_group_ours(s.inst)
+		if s.m.prev do return svc_group_ours(s.prev)
 		return nil
 	}
 	any := false
@@ -1055,6 +1192,7 @@ services_check :: proc() -> string {
 			if svc_hash_id(s.inst.hash) != s.m.inst_hash do return fmt.tprintf("%s: the instance's hash is not the one it ran", s.id)
 		}
 		if s.m.prev && s.prev.pid == 0 do return fmt.tprintf("%s: a group to clean up without its record", s.id)
+		if !s.m.live && (s.inst.pid != 0 || s.term != 0) do return fmt.tprintf("%s: an instance or terminal recorded while none runs", s.id)
 	}
 	return ""
 }
@@ -1179,6 +1317,7 @@ Service_Logs :: struct {
 	id:        string,
 	since:     i64 `cmd:"omit,nonneg"`, // a byte offset in current.log (its last answer's next)
 	max_bytes: int `cmd:"omit,nonneg"`, // default 64 KiB, at most 256 KiB
+	log:       string `cmd:"omit"`, // its last answer's log: another one now (rotated since) and since starts over
 }
 Service_Start_Cmd :: struct {
 	id: string,
@@ -1215,6 +1354,8 @@ apply_service_list :: proc(c: Service_List) -> (Result, bool) {
 	if c.id != "" {
 		s := services_find(c.id)
 		if s == nil do return svc_not_found(c.id), false
+		svc_spec_look(s) // the file as it is now: never an older edit's text
+		services_after()
 		strings.write_string(&b, `{"service":`)
 		svc_row_json(&b, s)
 		strings.write_string(&b, `,"spec":`)
@@ -1243,6 +1384,78 @@ svc_local_ui :: proc(caller: Caller) -> bool {
 	return caller.kind == .UI && !caller_from_web(caller) && !caller_from_hub(caller)
 }
 
+SERVICE_LOGS_MARGIN :: 16 * 1024 // read on both sides of a window and redacted with it: a secret across its edge is whole there
+
+// The log's turn: current.log.1's identity (each rotation makes a new one), "0" before the first.
+@(private = "file")
+svc_log_turn :: proc(path: string) -> string {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(fmt.tprintf("%s.1", path), context.temp_allocator), &st) != .OK do return "0"
+	return fmt.tprintf("%x-%x", u64(st.st_ino), i64(st.st_mtim.tv_sec) * 1_000_000_000 + i64(st.st_mtim.tv_nsec))
+}
+
+// A window of a log as a caller may see it (§4.6): whole lines (one longer than the window is cut
+// at a whole character), from the first line that starts at or after from (a caller never picks a
+// line's middle), and, for a caller who is not the user at this Mac, redacted as part of its
+// surroundings: buf holds the file from lo with SERVICE_LOGS_MARGIN past the window on each side,
+// and the text is a piece of that whole buffer redacted, cut only where cutting splits no secret
+// (else at a key's first line, else nothing: next still moves on). (text, the raw offsets read.)
+svc_log_window :: proc(buf: []u8, lo, from, size: i64, max_n: int, red: proc(text: string, secrets: []string) -> string, secrets: []string) -> (text: string, start, next: i64) {
+	w := string(buf)
+	hi := lo + i64(len(w))
+	at :: proc(w: string, lo, off: i64) -> int {return int(off - lo)}
+	s := at(w, lo, from)
+	if from > 0 && s > 0 && w[s - 1] != '\n' {
+		nl := strings.index_byte(w[s:], '\n')
+		lim := at(w, lo, min(from + i64(max_n), hi))
+		if nl < 0 || s + nl + 1 > lim do return "", min(from + i64(max_n), hi), min(from + i64(max_n), hi) // inside a line longer than the window: past it
+		s += nl + 1
+	}
+	e := at(w, lo, min(i64(s) + lo + i64(max_n), hi))
+	if nl := strings.last_index_byte(w[s:e], '\n'); nl >= 0 {
+		e = s + nl + 1
+	} else if lo + i64(e) == size {
+		return "", lo + i64(s), lo + i64(s) // a line still being written: shown once it ends
+	} else {
+		for e > s && e < len(w) && w[e] & 0xC0 == 0x80 do e -= 1 // a line longer than the window: whole characters
+	}
+	if red == nil do return w[s:e], lo + i64(s), lo + i64(e)
+	r := red(w, secrets)
+	clean :: proc(w, r: string, b: int, red: proc(text: string, secrets: []string) -> string, secrets: []string) -> (string, bool) {
+		p := red(w[:b], secrets)
+		return p, strings.has_prefix(r, p)
+	}
+	// a cut inside a key (several lines) moves to its first line, never into the buffer's first
+	// line (cut by lo: unredacted there)
+	floor := 0
+	if lo > 0 {
+		nl := strings.index_byte(w, '\n')
+		floor = nl < 0 ? len(w) + 1 : nl + 1
+	}
+	key_start :: proc(w: string, b, floor: int) -> int {
+		k := strings.last_index(w[:b], "-----BEGIN ")
+		if k < 0 do return -1
+		k = strings.last_index_byte(w[:k], '\n') + 1
+		return k >= floor ? k : -1
+	}
+	rs, sok := clean(w, r, s, red, secrets)
+	if !sok {
+		if k := key_start(w, s, floor); k >= 0 {
+			s = k
+			rs, sok = clean(w, r, s, red, secrets)
+		}
+	}
+	re, eok := clean(w, r, e, red, secrets)
+	if !eok {
+		if k := key_start(w, e, floor); k > s {
+			e = k
+			re, eok = clean(w, r, e, red, secrets)
+		}
+	}
+	if !sok || !eok || !strings.has_prefix(re, rs) do return "", lo + i64(e), lo + i64(e)
+	return re[len(rs):], lo + i64(s), lo + i64(e)
+}
+
 apply_service_logs :: proc(c: Service_Logs, caller: Caller) -> (Result, bool) {
 	s := services_find(c.id)
 	if s == nil do return svc_not_found(c.id), false
@@ -1251,43 +1464,42 @@ apply_service_logs :: proc(c: Service_Logs, caller: Caller) -> (Result, bool) {
 	text := ""
 	size: i64 = 0
 	from := c.since
+	next := c.since
 	reset := false
+	turn := svc_log_turn(path)
+	local := svc_local_ui(caller)
 	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
 	if fd >= 0 {
 		defer posix.close(fd)
 		st: posix.stat_t
 		if posix.fstat(fd, &st) == .OK && posix.S_ISREG(st.st_mode) {
 			size = i64(st.st_size)
-			if from > size {
-				from, reset = 0, true // rotated or truncated since
+			if from > size || (c.log != "" && c.log != turn) {
+				from, reset = 0, true // rotated (or cut) since
 			}
 			if c.since == 0 && size > i64(max_n) do from = size - i64(max_n) // the tail
-			want := int(min(size - from, i64(max_n)))
-			buf := make([]u8, want, context.temp_allocator)
+			lo := max(from - SERVICE_LOGS_MARGIN, 0)
+			hi := min(from + i64(max_n) + SERVICE_LOGS_MARGIN, size)
+			buf := make([]u8, int(hi - lo), context.temp_allocator)
 			got := 0
-			for got < want {
-				n := posix.pread(fd, &buf[got], uint(want - got), posix.off_t(from + i64(got)))
+			for got < len(buf) {
+				n := posix.pread(fd, &buf[got], uint(len(buf)) - uint(got), posix.off_t(lo + i64(got)))
 				if n < 0 && posix.errno() == .EINTR do continue
 				if n <= 0 do break
 				got += int(n)
 			}
-			text = string(buf[:got])
-			// whole lines only past the start, whole UTF-8 at the end
-			text = cut_utf8(text, len(text))
+			_, secrets := svc_env(s)
+			red :: proc(text: string, secrets: []string) -> string {return svc_hide(redact_secrets(text), secrets)}
+			text, from, next = svc_log_window(buf[:got], lo, from, lo + i64(got) < size ? lo + i64(got) : size, max_n, local ? nil : red, secrets)
 		}
-	}
-	next := from + i64(len(text))
-	if !svc_local_ui(caller) {
-		_, secrets := svc_env(s)
-		text = svc_hide(redact_secrets(text), secrets)
 	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"id":`)
 	json_quote(&b, s.id)
 	strings.write_string(&b, `,"text":`)
 	json_quote(&b, text)
-	fmt.sbprintf(&b, `,"from":%d,"next":%d,"size":%d,"reset":%v`, from, next, size, reset)
-	if svc_local_ui(caller) {
+	fmt.sbprintf(&b, `,"from":%d,"next":%d,"size":%d,"reset":%v,"log":"%s"`, from, next, size, reset, turn)
+	if local {
 		strings.write_string(&b, `,"path":`)
 		json_quote(&b, path)
 	}
@@ -1296,7 +1508,6 @@ apply_service_logs :: proc(c: Service_Logs, caller: Caller) -> (Result, bool) {
 }
 
 // text with each secret's bytes hidden (pass_env's values: as script_env's are). Temp.
-@(private = "file")
 svc_hide :: proc(text: string, secrets: []string) -> string {
 	out := text
 	for sec in secrets do if sec != "" do out, _ = strings.replace_all(out, sec, SCRIPT_ENV_HIDDEN, context.temp_allocator)

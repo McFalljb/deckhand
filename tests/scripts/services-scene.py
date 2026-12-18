@@ -331,10 +331,10 @@ def stopall(sc):
 def orphan(sc):
     """The holder dies (SIGKILL). A plain server goes with it (SIGHUP through the kept slave fd);
     one that ignores SIGHUP lives on as an orphan. With the core running: it proves the holder
-    gone, kills the orphan (the identity check), and the services wait for a holder (a lost one is
-    replaced by Restart session holder or the next core start: that start runs them again). With
-    the core down too: the next core finds the orphan in the recorded group, kills it and starts
-    both again under a new holder."""
+    gone, starts a new one by itself (Recover automatically: once, no core restart), kills the
+    orphan (the identity check) and starts both services again by their policy under the new
+    holder. With the core down too: the next core finds the orphan in the recorded group, kills
+    it and starts both again under a new holder."""
     a, pa_port = sc.service("plain")
     b, pb_port = sc.service("deaf", "--ignore-hup")
 
@@ -345,13 +345,18 @@ def orphan(sc):
             sc.stop_core(signal.SIGKILL)
         os.kill(holder, signal.SIGKILL)
         sc.wait("the plain server ended with its holder", lambda: not alive(pa), 10)
-        check(alive(pb), "the SIGHUP-ignoring server outlived its holder (an orphan)")
         if core_running:
-            sc.wait("the orphan killed by the running core", lambda: not alive(pb), 10)
-            for sid in (a, b):
-                r = sc.status(sid, "waiting", 10)
-                check(r["pid"] == 0, "no instance while it waits: %s" % r)
-            sc.stop_core()
+            sc.wait("the orphan killed by the running core", lambda: not alive(pb), 15)
+            ra = sc.wait("plain started again", lambda: (lambda r: r if r["status"] == "running" and r["pid"] not in (0, pa) else None)(sc.row(a)), 30)
+            rb = sc.wait("deaf started again", lambda: (lambda r: r if r["status"] == "running" and r["pid"] not in (0, pb) else None)(sc.row(b)), 30)
+            holders = sc.holders()
+            check(len(holders) == 1 and holders != [holder], "one new holder, started by the core itself: %s" % holders)
+            text = open(os.path.join(sc.run, "core.log")).read()
+            check(text.count("Recover automatically)") == 1, "Recover automatically ran once (core.log)")
+            check(int(ps(ra["pid"], "ppid")) in holders and int(ps(rb["pid"], "ppid")) in holders, "both run under the new holder")
+            check(sc.servers(pa_port) == [ra["pid"]] and sc.servers(pb_port) == [rb["pid"]], "one server each")
+            return
+        check(alive(pb), "the SIGHUP-ignoring server outlived its holder (an orphan)")
         sc.start()
         ra, rb = sc.running(a), sc.running(b)
         check(not alive(pb), "the orphan was killed before the start")
@@ -367,8 +372,9 @@ def orphan(sc):
 
 def away(sc):
     """The holder stops answering (SIGSTOP) across a core restart: the service is away, never
-    started again, also past the holder's pong timeout (30 s) when tabs start fresh; Start is
-    refused. Once the holder answers (SIGCONT) the next core claims the same process."""
+    started again, also past the holder's pong timeout (30 s) when tabs start fresh, and the
+    holder is never replaced (Recover automatically needs it gone); Start is refused. Once the
+    holder answers (SIGCONT) the next core claims the same process."""
     sid, port = sc.service("web")
     sc.start()
     pid = sc.running(sid)["pid"]
@@ -383,6 +389,7 @@ def away(sc):
         time.sleep(33)  # past PONG_TIMEOUT
         check(sc.row(sid)["status"] == "away", "still away past the pong timeout")
         check(sc.servers() == [pid], "nothing started twice: %s" % sc.servers())
+        check(sc.holders() == [holder], "a holder that does not answer is never replaced: %s" % sc.holders())
     finally:
         os.kill(holder, signal.SIGCONT)
     sc.stop_core(signal.SIGKILL)

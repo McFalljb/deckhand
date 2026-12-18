@@ -443,7 +443,9 @@ delegation_bases_remove :: proc(s: ^Delegation_Store, group: u64) {
 }
 
 // Loads grants.json once: missing = migrate the Safety Dial; Session grants of another launch end;
-// open groups of another launch close.
+// open groups of another launch close. The core is its only writer: a window attached to a
+// background core (replica_process) only reads it, as the core last saved it (no migration, no
+// launch ending, no save; its own launch id is not the core's).
 @(private = "file")
 delegation_load_locked :: proc(s: ^Delegation_Store) {
 	if s.loaded do return
@@ -451,6 +453,8 @@ delegation_load_locked :: proc(s: ^Delegation_Store) {
 	s.loaded = true
 	if s.arena_init do virtual.arena_destroy(&s.arena)
 	s.arena_init = false
+	delete(s.unreadable, runtime.heap_allocator()) // a window's read again (delegation_view_snapshot)
+	s.unreadable = ""
 	a := delegation_alloc(s)
 	s.data = {v = GRANTS_VERSION, next_id = 1, next_group = 1}
 	path := delegation_path(s)
@@ -459,7 +463,7 @@ delegation_load_locked :: proc(s: ^Delegation_Store) {
 		return
 	}
 	rerr: Json_Read_Error
-	got := json_store_load(path, &s.data, GRANTS_FILE_MAX, nofollow = true, allocator = a, read_error = &rerr)
+	got := json_store_load(path, &s.data, GRANTS_FILE_MAX, nofollow = true, allocator = a, read_error = &rerr, sweep = !replica_process)
 	switch got {
 	case .Missing:
 		s.data = {v = GRANTS_VERSION, next_id = 1, next_group = 1}
@@ -474,6 +478,7 @@ delegation_load_locked :: proc(s: ^Delegation_Store) {
 			return
 		}
 	}
+	if replica_process do return
 	changed := false
 	if !s.data.migrated {
 		delegation_migrate(&s.data)
@@ -508,6 +513,10 @@ delegation_migrate :: proc(d: ^Delegation_File) {
 
 @(private = "file")
 delegation_save_locked :: proc(s: ^Delegation_Store) -> string {
+	if replica_process {
+		when TEST_HOOKS do replica_core_runs += 1 // a window's write: autotest fails the scene (commands.odin)
+		return "grants: only Deckhand's core saves them"
+	}
 	if s.unreadable != "" do return s.unreadable
 	if err := delegation_data_check(&s.data); err != "" do return fmt.tprintf("grants: %s", err)
 	text := json_store_encode(s.data)
@@ -520,6 +529,15 @@ delegation_save_locked :: proc(s: ^Delegation_Store) -> string {
 // The core's store, loaded.
 delegation_store :: proc() -> ^Delegation_Store {
 	return &delegation
+}
+
+// The core loads its store at its start (coremain/serve.odin): Session grants and open groups of
+// an earlier launch end on disk before a window reads it (delegation_view_snapshot).
+delegation_load :: proc() {
+	s := delegation_store()
+	sync.lock(&s.mu)
+	defer sync.unlock(&s.mu)
+	delegation_load_locked(s)
 }
 
 // Pure structural invariant over the grants and groups (no disk): "" when sound.
@@ -1296,10 +1314,13 @@ delegation_undo_conflict :: proc(grp: Grant_Group, current: string) -> Result {
 
 // The grants that are not revoked and the open or closed history groups, for deck.view
 // (ui_control_plane.odin): temp copies, without a launch id, base copies or revision hashes.
+// A window attached to a background core reads the core's file again each time, changing
+// nothing: the states are the core's (its launch id is not this process's).
 delegation_view_snapshot :: proc() -> (grants: []Ui_Cp_Grant, groups: []Grant_Group, propose_only: []string, err: string) {
 	s := delegation_store()
 	sync.lock(&s.mu)
 	defer sync.unlock(&s.mu)
+	if replica_process do s.loaded = false
 	delegation_load_locked(s)
 	a := context.temp_allocator
 	if s.unreadable != "" do err = strings.clone(s.unreadable, a)
@@ -1312,7 +1333,7 @@ delegation_view_snapshot :: proc() -> (grants: []Ui_Cp_Grant, groups: []Grant_Gr
 		x.targets = make([dynamic]Grant_Target, 0, len(g.targets), a)
 		for tg in g.targets do append(&x.targets, Grant_Target{tg.kind, strings.clone(tg.id, a)})
 		st := GRANT_STATE_NAMES[g.state]
-		if g.state == .Active && !grant_live(s, g) do st = "expired"
+		if g.state == .Active && !replica_process && !grant_live(s, g) do st = "expired"
 		append(&gs, Ui_Cp_Grant{x, st})
 	}
 	grs := make([dynamic]Grant_Group, 0, len(s.data.groups), a)

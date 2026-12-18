@@ -176,6 +176,7 @@ serve_main :: proc(args: []string) -> int {
 	core.core_collect_after_adopt(data) // the installed versions no tab uses any more (core_versions.odin)
 	if files {
 		core.mod_host_on_startup(core.hc.previous == "crash")
+		core.delegation_load() // grants.json: its only writer ends an earlier launch's Session grants before a window reads it
 		_ = core.pending_proposals_refresh()
 		core.atlas_live_state_sync()
 	}

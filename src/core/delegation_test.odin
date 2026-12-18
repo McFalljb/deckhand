@@ -11,6 +11,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 
 @(private = "file")
 Dg_Fx :: struct {
@@ -940,4 +941,102 @@ delegation_store_bases_undo_save_and_strict :: proc(t: ^testing.T) {
 	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":false`) && strings.contains(r.data, `"decision":"propose"`), "Strict set later: %s %s", r.error, r.data)
 	testing.expect_value(t, dg_lua(fx, "m"), "return 'the-base-text'\n")
 	dg_check(t)
+}
+
+// ---- one writer: the core ----
+
+// Contract: only the core (the process that owns the data dir's core state) loads grants.json
+// with effects, migrates, revokes, closes or writes it. A window attached to a background core
+// (replica_process) never writes it and never changes any grant's state, on load or otherwise:
+// what it shows comes from a strictly read-only load that applies no revocation.
+// Here the core is a store of its own (its own launch id); the window is the process's store
+// (delegation), read the way its control-plane gather reads it (delegation_view_snapshot).
+@(test)
+delegation_window_never_writes_grants :: proc(t: ^testing.T) {
+	fx, alloc := dg_fx(t, "one-writer")
+	context.allocator = alloc
+	path := fmt.tprintf("%s/%s", fx.data, GRANTS_FILE)
+	saved_replica, saved_runs := replica_process, replica_core_runs
+	defer replica_process, replica_core_runs = saved_replica, saved_runs
+	window_view :: proc() -> (grants: []Ui_Cp_Grant, groups: []Grant_Group, err: string) {
+		replica_process = true
+		defer replica_process = false
+		grants, groups, _, err = delegation_view_snapshot()
+		return
+	}
+	disk :: proc(path: string) -> string {
+		b, err := os.read_entire_file(path, context.temp_allocator)
+		return err == nil ? string(b) : "<missing>"
+	}
+
+	// no grants.json yet: the window's first read migrates nothing and writes nothing
+	_, _, verr := window_view()
+	testing.expect_value(t, verr, "")
+	testing.expect(t, !os.exists(path), "the window's read wrote grants.json (the first-load migration)")
+
+	// launch A's core: a Session grant and its open history group
+	core: Delegation_Store
+	delegation_reset(fx.data, &core)
+	defer {
+		delegation_reset("", &core)
+		delete(core.boot, runtime.heap_allocator())
+	}
+	id, cerr := delegation_grant_create(&core, DG_UI, Grant_Create{harness = "claude", profile = dg_work(), actions = {"mod_source"}, targets = {"mod:m"}, duration = .Session, created_from = .Ui_Action})
+	if !testing.expectf(t, cerr == "" && id != 0, "grant_create: %s", cerr) do return
+	agent := delegation_caller_of(dg_agent(501, 42))
+	h0, h1 := strings.repeat("a", 64, context.temp_allocator), strings.repeat("b", 64, context.temp_allocator)
+	ticket, d := delegation_begin(&core, agent, .Mod_Source, {.Mod, "m"}, h0)
+	_, allowed := d.(Grant_Allow)
+	gid, _, rerr := delegation_record(&core, ticket, h0, h1, nil, delegation_now())
+	if !testing.expectf(t, allowed && rerr == "" && gid != 0, "the core's granted write: %v %s", d, rerr) do return
+	before := disk(path)
+	// a save of the core's that never finished: its temp file is the core's to sweep
+	litter := fmt.tprintf("%s.tmp-0123456789abcdef", path)
+	testing.expect(t, tk_write(litter, "partial"))
+	old := time.time_add(time.now(), -61 * time.Second)
+	os.change_times(litter, old, old)
+
+	// the window (another launch id) gathers its view: the file stays as the core wrote it, and
+	// the window shows the core's grant active and its group open
+	delegation_reset(fx.data)
+	grants, groups, err := window_view()
+	testing.expect_value(t, err, "")
+	testing.expect(t, disk(path) == before, "the window's read rewrote grants.json")
+	testing.expect(t, os.exists(litter), "the window's read removed a temp file of the core's")
+	shown := ""
+	for x in grants do if x.grant.id == id do shown = x.state
+	testing.expectf(t, shown == "active", "the window shows the core's Session grant as %q", shown)
+	open := false
+	for g in groups do if g.id == gid do open = g.state == .Open
+	testing.expect(t, open, "the window shows the core's history group closed")
+
+	// a save reached in the window is refused: the file, and the window's view, stay as they were
+	replica_process = true
+	_, serr := delegation_grant_set(delegation_store(), DG_UI, id, .Revoke)
+	replica_process = false
+	testing.expect(t, serr != "", "the window saved grants.json")
+	when TEST_HOOKS do testing.expect_value(t, replica_core_runs, saved_runs + 1) // autotest fails a scene on it
+	replica_core_runs = saved_runs
+	testing.expect(t, disk(path) == before, "the window's refused save changed grants.json")
+	grants, _, _ = window_view()
+	shown = ""
+	for x in grants do if x.grant.id == id do shown = x.state
+	testing.expect_value(t, shown, "active")
+
+	// the core still allows its grant; what it changes later the window reads again
+	_, allowed = delegation_check(&core, agent, .Mod_Source, {.Mod, "m"}, h1).(Grant_Allow)
+	testing.expect(t, allowed, "the core's Session grant no longer allows after the window's read")
+	_, serr = delegation_grant_set(&core, DG_UI, id, .Revoke)
+	testing.expect_value(t, serr, "")
+	after := disk(path)
+	grants, groups, _ = window_view()
+	for x in grants do testing.expectf(t, x.grant.id != id, "the window still shows a grant the core revoked (%s)", x.state)
+	for g in groups do if g.id == gid do testing.expect(t, g.state == .Closed, "the window still shows the revoked grant's group open")
+	testing.expect(t, disk(path) == after, "the window's read rewrote grants.json")
+	testing.expect(t, os.exists(litter), "the window's read removed a temp file of the core's")
+	testing.expect_value(t, delegation_data_check(&core.data), "")
+	// the core's own load (its next launch) sweeps it
+	delegation_reset(fx.data, &core)
+	_ = delegation_check(&core, agent, .Mod_Source, {.Mod, "m"}, h1)
+	testing.expect(t, !os.exists(litter), "the core's load left its stale temp file")
 }

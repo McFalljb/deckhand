@@ -51,8 +51,9 @@ store: struct {
 // holding a JSON object. Fields absent from the file keep the values v had; on .Unreadable v is
 // back to those. Strings in allocator. A caller supplying read_error refuses writes itself
 // on I/O or size errors. Only a file read in full but not decoded is then marked for moving.
-json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator, read_error: ^Json_Read_Error = nil) -> Json_Load {
-	json_store_sweep(path)
+// sweep = false: a reader that is not the file's writer leaves its stale temp files alone.
+json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator, read_error: ^Json_Read_Error = nil, sweep := true) -> Json_Load {
+	if sweep do json_store_sweep(path)
 	text, got, too_large := json_store_read(path, max_bytes, nofollow)
 	if read_error != nil {
 		read_error^ = .None

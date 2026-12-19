@@ -1052,14 +1052,13 @@ jobs_retire_legacy_curator_job :: proc() -> (changed: bool, err: string) {
 	abs := fmt.tprintf("%s/%s", jobs_dir, LEGACY_CURATOR_JOB_FILENAME)
 	raw, exists, nerr := memory_read_text_nofollow(abs)
 	if nerr != "" do return false, nerr
-	if exists && strings.has_prefix(raw, "---\n") {
-		fm_end := strings.index(raw[4:], "\n---")
-		if fm_end >= 0 {
-			fm := raw[:4 + fm_end + 1]
-			deckhand_seeded := strings.contains(fm, "\nupdated_by: deckhand\n") && strings.contains(fm, "\nid: atlas-weekly-curator\n")
-			if deckhand_seeded && strings.contains(fm, "\nenabled: true\n") {
-				new_fm, _ := strings.replace(fm, "\nenabled: true\n", "\nenabled: false\n", 1, context.temp_allocator)
-				if wok, werr := memory_write_atomic(jobs_dir, abs, strings.concatenate({new_fm, raw[len(fm):]}, context.temp_allocator)); !wok {
+	if exists {
+		if _, _, front_end, ok := note_split(raw); ok {
+			head := raw[:front_end]
+			deckhand_seeded := strings.contains(head, "\nupdated_by: deckhand\n") && strings.contains(head, "\nid: atlas-weekly-curator\n")
+			if deckhand_seeded && strings.contains(head, "\nenabled: true\n") {
+				new_head, _ := strings.replace(head, "\nenabled: true\n", "\nenabled: false\n", 1, context.temp_allocator)
+				if wok, werr := memory_write_atomic(jobs_dir, abs, strings.concatenate({new_head, raw[front_end:]}, context.temp_allocator)); !wok {
 					return false, werr
 				}
 				changed = true

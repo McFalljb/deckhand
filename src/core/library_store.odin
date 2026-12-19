@@ -80,44 +80,14 @@ Library_Text_File :: struct {
 }
 
 @(private = "file")
-Library_Catalog_Slot :: struct {
+Lib_Json_Slot :: struct($T: typeid) {
 	valid:  bool,
 	arena:  ^virtual.Arena,
 	path:   string,
-	file:   Catalog_File,
+	file:   T,
 	text:   string,
 	exists: bool,
 	err:    string,
-}
-
-@(private = "file")
-Library_Templates_Slot :: struct {
-	valid:  bool,
-	arena:  ^virtual.Arena,
-	path:   string,
-	file:   Templates_File,
-	text:   string,
-	exists: bool,
-	err:    string,
-}
-
-@(private = "file")
-Library_Project_Harnesses_Slot :: struct {
-	valid:  bool,
-	arena:  ^virtual.Arena,
-	path:   string,
-	file:   Project_Harness_File,
-	text:   string,
-	exists: bool,
-	err:    string,
-}
-
-@(private = "file")
-Library_Evidence_Slot :: struct {
-	valid: bool,
-	arena: ^virtual.Arena,
-	path:  string,
-	file:  Instruction_Evidence_File,
 }
 
 @(private = "file")
@@ -191,10 +161,10 @@ lib_store: struct {
 	inv_gen:                   [Library_Slot]u64, // atomic
 	live_arenas:               int, // atomic count of currently live ^virtual.Arena instances
 	stats:                     Library_Store_Stats,
-	catalog:                   Library_Catalog_Slot,
-	templates:                 Library_Templates_Slot,
-	project_harnesses:         Library_Project_Harnesses_Slot,
-	evidence:                  Library_Evidence_Slot,
+	catalog:                   Lib_Json_Slot(Catalog_File),
+	templates:                 Lib_Json_Slot(Templates_File),
+	project_harnesses:         Lib_Json_Slot(Project_Harness_File),
+	evidence:                  Lib_Json_Slot(Instruction_Evidence_File),
 	instructions:              Library_Instructions_Slot,
 	profiles_global:           Library_Profiles_Global_Slot,
 	profiles_global_archived:  Library_Profiles_Global_Archived_Slot,
@@ -506,23 +476,17 @@ lib_clear_project_map_locked :: proc(m: ^map[string]Library_Project_Profile_Entr
 }
 
 @(private = "file")
+lib_json_slot_clear_locked :: proc(slot: ^Lib_Json_Slot($T)) {
+	lib_arena_free(&slot.arena)
+	slot^ = {}
+}
+
+@(private = "file")
 lib_clear_slots_locked :: proc(slots: Library_Slots, free_maps := false) {
-	if .Catalog in slots {
-		lib_arena_free(&lib_store.catalog.arena)
-		lib_store.catalog = {}
-	}
-	if .Templates in slots {
-		lib_arena_free(&lib_store.templates.arena)
-		lib_store.templates = {}
-	}
-	if .Project_Harnesses in slots {
-		lib_arena_free(&lib_store.project_harnesses.arena)
-		lib_store.project_harnesses = {}
-	}
-	if .Evidence in slots {
-		lib_arena_free(&lib_store.evidence.arena)
-		lib_store.evidence = {}
-	}
+	if .Catalog in slots do lib_json_slot_clear_locked(&lib_store.catalog)
+	if .Templates in slots do lib_json_slot_clear_locked(&lib_store.templates)
+	if .Project_Harnesses in slots do lib_json_slot_clear_locked(&lib_store.project_harnesses)
+	if .Evidence in slots do lib_json_slot_clear_locked(&lib_store.evidence)
 	if .Instructions in slots {
 		lib_arena_free(&lib_store.instructions.arena)
 		lib_store.instructions = {}
@@ -702,33 +666,39 @@ library_store_check :: proc() -> string {
 
 // ---- cached JSON stores: catalog, templates, project-harnesses, evidence ----
 
-library_catalog_load :: proc(fresh := false, allocator := context.temp_allocator) -> (f: Catalog_File, text: string, exists: bool, err: string) {
-	path := catalog_file_path()
-	if path == "" do return {}, "", false, "no data directory"
-
+@(private = "file")
+lib_json_slot_load :: proc(
+	slot: ^Lib_Json_Slot($T),
+	kind: Library_Slot,
+	path: string,
+	fresh: bool,
+	allocator: runtime.Allocator,
+	disk_load: proc(path: string, a: runtime.Allocator) -> (T, string, bool, string),
+	clone_fn: proc(src: T, a: runtime.Allocator) -> T,
+) -> (f: T, text: string, exists: bool, err: string) {
 	if !fresh {
 		sync.lock(&lib_store.mu)
-		if lib_store.catalog.valid && lib_store.catalog.path == path {
-			lib_store.stats.hits[.Catalog] += 1
-			f = lib_clone_catalog_file(lib_store.catalog.file, allocator)
-			text = strings.clone(lib_store.catalog.text, allocator)
-			exists = lib_store.catalog.exists
-			err = strings.clone(lib_store.catalog.err, allocator)
+		if slot.valid && slot.path == path {
+			lib_store.stats.hits[kind] += 1
+			f = clone_fn(slot.file, allocator)
+			text = strings.clone(slot.text, allocator)
+			exists = slot.exists
+			err = strings.clone(slot.err, allocator)
 			sync.unlock(&lib_store.mu)
 			return
 		}
 		sync.unlock(&lib_store.mu)
 	}
 
-	gen_before := sync.atomic_load(&lib_store.inv_gen[.Catalog])
+	gen_before := sync.atomic_load(&lib_store.inv_gen[kind])
 	misses_before := fsnap_misses()
 	arena := lib_arena_new()
-	if arena == nil do return catalog_load_disk(path, allocator)
+	if arena == nil do return disk_load(path, allocator)
 	ca := virtual.arena_allocator(arena)
-	df, dtext, dexists, derr := catalog_load_disk(path, ca)
+	df, dtext, dexists, derr := disk_load(path, ca)
 	missed := fsnap_reading && fsnap_misses() != misses_before
 
-	f = lib_clone_catalog_file(df, allocator)
+	f = clone_fn(df, allocator)
 	text = strings.clone(dtext, allocator)
 	exists = dexists
 	err = strings.clone(derr, allocator)
@@ -739,10 +709,10 @@ library_catalog_load :: proc(fresh := false, allocator := context.temp_allocator
 	}
 
 	sync.lock(&lib_store.mu)
-	lib_store.stats.loads[.Catalog] += 1
-	if sync.atomic_load(&lib_store.inv_gen[.Catalog]) == gen_before {
-		lib_arena_free(&lib_store.catalog.arena)
-		lib_store.catalog = {
+	lib_store.stats.loads[kind] += 1
+	if sync.atomic_load(&lib_store.inv_gen[kind]) == gen_before {
+		lib_arena_free(&slot.arena)
+		slot^ = {
 			valid  = true,
 			arena  = arena,
 			path   = strings.clone(path, ca),
@@ -759,61 +729,16 @@ library_catalog_load :: proc(fresh := false, allocator := context.temp_allocator
 	return
 }
 
+library_catalog_load :: proc(fresh := false, allocator := context.temp_allocator) -> (f: Catalog_File, text: string, exists: bool, err: string) {
+	path := catalog_file_path()
+	if path == "" do return {}, "", false, "no data directory"
+	return lib_json_slot_load(&lib_store.catalog, .Catalog, path, fresh, allocator, catalog_load_disk, lib_clone_catalog_file)
+}
+
 library_templates_load :: proc(fresh := false, allocator := context.temp_allocator) -> (f: Templates_File, text: string, exists: bool, err: string) {
 	path := templates_file_path()
 	if path == "" do return {}, "", false, "no data directory"
-
-	if !fresh {
-		sync.lock(&lib_store.mu)
-		if lib_store.templates.valid && lib_store.templates.path == path {
-			lib_store.stats.hits[.Templates] += 1
-			f = lib_clone_templates_file(lib_store.templates.file, allocator)
-			text = strings.clone(lib_store.templates.text, allocator)
-			exists = lib_store.templates.exists
-			err = strings.clone(lib_store.templates.err, allocator)
-			sync.unlock(&lib_store.mu)
-			return
-		}
-		sync.unlock(&lib_store.mu)
-	}
-
-	gen_before := sync.atomic_load(&lib_store.inv_gen[.Templates])
-	misses_before := fsnap_misses()
-	arena := lib_arena_new()
-	if arena == nil do return templates_load_disk(path, allocator)
-	ca := virtual.arena_allocator(arena)
-	df, dtext, dexists, derr := templates_load_disk(path, ca)
-	missed := fsnap_reading && fsnap_misses() != misses_before
-
-	f = lib_clone_templates_file(df, allocator)
-	text = strings.clone(dtext, allocator)
-	exists = dexists
-	err = strings.clone(derr, allocator)
-
-	if missed {
-		lib_arena_free(&arena)
-		return
-	}
-
-	sync.lock(&lib_store.mu)
-	lib_store.stats.loads[.Templates] += 1
-	if sync.atomic_load(&lib_store.inv_gen[.Templates]) == gen_before {
-		lib_arena_free(&lib_store.templates.arena)
-		lib_store.templates = {
-			valid  = true,
-			arena  = arena,
-			path   = strings.clone(path, ca),
-			file   = df,
-			text   = dtext,
-			exists = dexists,
-			err    = derr,
-		}
-		sync.unlock(&lib_store.mu)
-		return
-	}
-	sync.unlock(&lib_store.mu)
-	lib_arena_free(&arena)
-	return
+	return lib_json_slot_load(&lib_store.templates, .Templates, path, fresh, allocator, templates_load_disk, lib_clone_templates_file)
 }
 
 library_project_harness_load :: proc(fresh := false, allocator := context.temp_allocator) -> (f: Project_Harness_File, write: W08_Write, err: string) {
@@ -821,110 +746,20 @@ library_project_harness_load :: proc(fresh := false, allocator := context.temp_a
 	if dir == "" do return {}, {}, "no data directory"
 	path := fmt.tprintf("%s/project-harnesses.json", dir)
 	write.id, write.path = PROJECT_HARNESS_LEDGER, strings.clone(path, allocator)
-
-	if !fresh {
-		sync.lock(&lib_store.mu)
-		if lib_store.project_harnesses.valid && lib_store.project_harnesses.path == path {
-			lib_store.stats.hits[.Project_Harnesses] += 1
-			f = lib_clone_project_harness_file(lib_store.project_harnesses.file, allocator)
-			write.before = strings.clone(lib_store.project_harnesses.text, allocator)
-			write.exists = lib_store.project_harnesses.exists
-			err = strings.clone(lib_store.project_harnesses.err, allocator)
-			sync.unlock(&lib_store.mu)
-			return
-		}
-		sync.unlock(&lib_store.mu)
-	}
-
-	gen_before := sync.atomic_load(&lib_store.inv_gen[.Project_Harnesses])
-	misses_before := fsnap_misses()
-	arena := lib_arena_new()
-	if arena == nil {
-		df, dtext, dexists, derr := project_harness_load_disk(path, allocator)
-		write.before, write.exists = dtext, dexists
-		return df, write, derr
-	}
-	ca := virtual.arena_allocator(arena)
-	df, dtext, dexists, derr := project_harness_load_disk(path, ca)
-	missed := fsnap_reading && fsnap_misses() != misses_before
-
-	f = lib_clone_project_harness_file(df, allocator)
-	write.before = strings.clone(dtext, allocator)
-	write.exists = dexists
-	err = strings.clone(derr, allocator)
-
-	if missed {
-		lib_arena_free(&arena)
-		return
-	}
-
-	sync.lock(&lib_store.mu)
-	lib_store.stats.loads[.Project_Harnesses] += 1
-	if sync.atomic_load(&lib_store.inv_gen[.Project_Harnesses]) == gen_before {
-		lib_arena_free(&lib_store.project_harnesses.arena)
-		lib_store.project_harnesses = {
-			valid  = true,
-			arena  = arena,
-			path   = strings.clone(path, ca),
-			file   = df,
-			text   = dtext,
-			exists = dexists,
-			err    = derr,
-		}
-		sync.unlock(&lib_store.mu)
-		return
-	}
-	sync.unlock(&lib_store.mu)
-	lib_arena_free(&arena)
+	f, write.before, write.exists, err = lib_json_slot_load(&lib_store.project_harnesses, .Project_Harnesses, path, fresh, allocator, project_harness_load_disk, lib_clone_project_harness_file)
 	return
+}
+
+@(private = "file")
+lib_evidence_load_disk_adapter :: proc(path: string, allocator: runtime.Allocator) -> (Instruction_Evidence_File, string, bool, string) {
+	return instruction_evidence_load_disk(path, allocator), "", true, ""
 }
 
 library_evidence_load :: proc(fresh := false, allocator := context.temp_allocator) -> (f: Instruction_Evidence_File) {
 	pdir := instruction_plans_dir()
 	if pdir == "" do return Instruction_Evidence_File{v = 1}
 	path := fmt.tprintf("%s/%s", pdir, INSTRUCTION_EVIDENCE_FILE)
-
-	if !fresh {
-		sync.lock(&lib_store.mu)
-		if lib_store.evidence.valid && lib_store.evidence.path == path {
-			lib_store.stats.hits[.Evidence] += 1
-			f = lib_clone_evidence_file(lib_store.evidence.file, allocator)
-			sync.unlock(&lib_store.mu)
-			return
-		}
-		sync.unlock(&lib_store.mu)
-	}
-
-	gen_before := sync.atomic_load(&lib_store.inv_gen[.Evidence])
-	misses_before := fsnap_misses()
-	arena := lib_arena_new()
-	if arena == nil do return instruction_evidence_load_disk(path, allocator)
-	ca := virtual.arena_allocator(arena)
-	df := instruction_evidence_load_disk(path, ca)
-	missed := fsnap_reading && fsnap_misses() != misses_before
-
-	f = lib_clone_evidence_file(df, allocator)
-
-	if missed {
-		lib_arena_free(&arena)
-		return
-	}
-
-	sync.lock(&lib_store.mu)
-	lib_store.stats.loads[.Evidence] += 1
-	if sync.atomic_load(&lib_store.inv_gen[.Evidence]) == gen_before {
-		lib_arena_free(&lib_store.evidence.arena)
-		lib_store.evidence = {
-			valid = true,
-			arena = arena,
-			path  = strings.clone(path, ca),
-			file  = df,
-		}
-		sync.unlock(&lib_store.mu)
-		return
-	}
-	sync.unlock(&lib_store.mu)
-	lib_arena_free(&arena)
+	f, _, _, _ = lib_json_slot_load(&lib_store.evidence, .Evidence, path, fresh, allocator, lib_evidence_load_disk_adapter, lib_clone_evidence_file)
 	return
 }
 
@@ -1508,39 +1343,12 @@ library_store_note_w08_writes :: proc(writes: []W08_Write) {
 	library_store_invalidate(slots)
 }
 
+// Non-write lifecycle invalidations only (folder/root switches, project-list changes, rescans,
+// and raw file restores). All typed managed-store writes invalidate at their own save/commit procs
+// (w08_commit, instruction_plan_apply, instruction_execute, subagent profile commit/archive/delete,
+// and skill commit/adopt/remove/purge).
 library_store_note_command :: proc(cmd: Command) {
-	#partial switch c in cmd {
-	case Catalog_Set_Activation, Catalog_Set_Activations,
-	     Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
-		library_store_invalidate({.Catalog, .Templates})
-	case Dry_Dock_Create:
-		library_store_invalidate({.Catalog, .Profiles_Project, .Profiles_Project_Archived})
-	case Set_Project_Harness, Reset_Project_Harnesses:
-		library_store_invalidate({.Project_Harnesses})
-	case Skill_Write, Skill_Graduate, Skill_Record_Use, Skill_Set_Scope, Skill_Trust_Assets,
-	     Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge:
-		library_store_invalidate({.Catalog, .Watch_Dirs})
-	case Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone,
-	     Subagent_Profile_Delete, Subagent_Profile_Archive, Subagent_Profile_Purge,
-	     Subagent_Adopt, Subagents_Adopt_All:
-		library_store_invalidate(LIBRARY_PROFILE_SLOTS + {.Watch_Dirs})
-	case Instructions_Set, Instructions_Adopt:
-		library_store_invalidate({.Instructions, .Evidence, .Watch_Dirs})
-	case Instruction_Plan:
-		if c.apply do library_store_invalidate({.Evidence, .Instructions})
-	case Prompt_Create, Set_Pi_Extension,
-	     Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose:
-		library_store_invalidate({.Catalog})
-	case Ledger_Undo, Proposal_Approve:
-		library_store_invalidate_all()
-	case Adoption_Restore, Adoption_Purge:
-		library_store_invalidate({.Instructions, .Evidence, .Watch_Dirs} + LIBRARY_PROFILE_SLOTS)
-	case Add_Project:
-		library_store_invalidate({.Profiles_Project, .Profiles_Project_Archived})
-	case Forget_Workspace:
-		library_store_invalidate({.Project_Harnesses, .Profiles_Project, .Profiles_Project_Archived})
-	case Projects_Forget_Missing:
-		library_store_invalidate({.Profiles_Project, .Profiles_Project_Archived})
+	#partial switch _ in cmd {
 	case Set_Home_Dir, Set_Folder:
 		library_store_invalidate_all()
 		skills_snapshot_invalidate()
@@ -1552,6 +1360,14 @@ library_store_note_command :: proc(cmd: Command) {
 	case Rescan_Done:
 		library_store_invalidate_all()
 		ui_control_plane_bump({.Stores})
+	case Add_Project, Projects_Forget_Missing:
+		library_store_invalidate({.Profiles_Project, .Profiles_Project_Archived})
+	case Forget_Workspace:
+		library_store_invalidate({.Project_Harnesses, .Profiles_Project, .Profiles_Project_Archived})
+	case Ledger_Undo, Proposal_Approve:
+		library_store_invalidate_all()
+	case Adoption_Restore, Adoption_Purge:
+		library_store_invalidate({.Instructions, .Evidence, .Watch_Dirs} + LIBRARY_PROFILE_SLOTS)
 	}
 }
 

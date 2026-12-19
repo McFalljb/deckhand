@@ -1846,6 +1846,7 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 	defer if payload.path != payload.origin || copy.path != copy.origin || archive.payload.path != archive.payload.origin {
 		if is_deckhand_skill_restore || copy_target.kind == .Skill {
 			skills_snapshot_invalidate_locked()
+			library_store_invalidate({.Watch_Dirs})
 			memory_sync_trigger()
 			_, _ = skills_sync_harnesses_locked()
 		} else if copy_target.id != "" {

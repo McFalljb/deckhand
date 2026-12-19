@@ -899,4 +899,52 @@ when ODIN_TEST {
 		testing.expect_value(t, terr, "")
 		testing.expect_value(t, library_store_check(), "")
 	}
+
+	// Proves write-site invalidation: direct store saves (w08_commit for catalog & templates,
+	// project_harness_save for project-harnesses, and instruction_plan_apply for evidence)
+	// invalidate their corresponding library_store slots automatically WITHOUT run_command.
+	@(test)
+	library_store_direct_store_writes_invalidate_without_run_command :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		e := lib_test_begin(t, "lib-direct-save")
+		library_store_reset()
+
+		// 1. Direct catalog save via w08_commit (no run_command / no library_store_note_command).
+		cf0, cb0, ce0, cerr0 := catalog_load()
+		testing.expect(t, cerr0 == "" && !ce0 && len(cf0.defs) == 0)
+		append(&cf0.defs, Tool_Def{id = "sk:direct", name = "direct", kind = "skills", owner = "user", origin = "test", review = "approved", default_on = true})
+		cid_c, err_c := w08_commit([]W08_Write{{id = "setup:catalog", path = catalog_file_path(), before = cb0, exists = ce0, after = w08_encode(cf0)}}, "user", "direct catalog save", "direct test")
+		testing.expect(t, err_c == "" && cid_c != 0, err_c)
+		cf1, _, ce1, cerr1 := catalog_load()
+		testing.expect(t, cerr1 == "" && ce1 && len(cf1.defs) == 1 && cf1.defs[0].id == "sk:direct", "direct w08_commit invalidated .Catalog")
+
+		// 2. Direct templates save via w08_commit (no run_command).
+		tf0, tb0, te0, terr0 := templates_load()
+		testing.expect(t, terr0 == "" && !te0 && len(tf0.templates) == 0)
+		append(&tf0.templates, Setup_Template{id = "direct-tpl", rev = 1, name = "Direct", harness = "pi"})
+		cid_t, err_t := w08_commit([]W08_Write{{id = "setup:templates", path = templates_file_path(), before = tb0, exists = te0, after = w08_encode(tf0)}}, "user", "direct templates save", "direct test")
+		testing.expect(t, err_t == "" && cid_t != 0, err_t)
+		tf1, _, te1, terr1 := templates_load()
+		testing.expect(t, terr1 == "" && te1 && len(tf1.templates) == 1 && tf1.templates[0].id == "direct-tpl", "direct w08_commit invalidated .Templates")
+
+		// 3. Direct project_harness_save (no run_command).
+		pf0, pw0, perr0 := project_harness_load()
+		testing.expect(t, perr0 == "" && len(pf0.choices) == 0)
+		append(&pf0.choices, Project_Harness{workspace = e.proj_dir, harness = "claude", model = "claude-sonnet-4-6"})
+		rp, changed_p := project_harness_save(pw0, pf0, "direct project harness save")
+		testing.expect(t, rp.ok && changed_p, rp.error)
+		testing.expect_value(t, project_harness_for(e.proj_dir, .Claude).model, "claude-sonnet-4-6")
+
+		// 4. Direct instruction_plan_apply (no run_command) invalidates .Evidence.
+		ev0 := instruction_evidence_load()
+		testing.expect_value(t, len(ev0.targets), 0)
+		inp := instruction_plan_input_with_natives(HARNESS_ADAPTERS_BUILTIN[0], "", nil)
+		plan, perr := instruction_plan_resolve(inp)
+		testing.expect_value(t, perr, "")
+		_, save_err := instruction_plan_apply([]Effective_Instructions{plan}, []Instruction_Plan_Input{inp}, "user")
+		testing.expect_value(t, save_err, "")
+		ev1 := instruction_evidence_load()
+		testing.expect_value(t, len(ev1.targets), 1)
+		testing.expect_value(t, library_store_check(), "")
+	}
 }

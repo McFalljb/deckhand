@@ -168,8 +168,14 @@ secret_looking_name :: proc(name: string) -> bool {
 // path's check and its open leads to. dev, inode: the open file's (fstat).
 credential_fd :: proc(fd: posix.FD, dev, inode: u64) -> bool {
 	if credential_inode(dev, inode) do return true
-	rp := fd_real_path(fd)
-	return rp != "" && (credential_path(rp) || credential_path(fs_real(rp)))
+	return credential_open(fd_real_path(fd), 0, 0)
+}
+
+// credential_fd for a file whose real path, device and inode were seen when it was open (the
+// control plane's snapshot, fsnap.odin). real "" = unknown; dev and inode 0 = not checked again.
+credential_open :: proc(real: string, dev, inode: u64) -> bool {
+	if (dev != 0 || inode != 0) && credential_inode(dev, inode) do return true
+	return real != "" && (credential_path(real) || credential_path(fs_real(real)))
 }
 
 Cred_Id :: struct {
@@ -190,8 +196,8 @@ credential_ids :: proc() -> []Cred_Id {
 	for p in copilot_credential_files() do add(&out, p) // Copilot's config/providers/mcp-config (copilot.odin)
 	for p in web_push_credential_files() do add(&out, p) // Web Push VAPID private key and subscriptions (web_push.odin)
 	for dir in ([2]string{ad, fmt.tprintf("%s/intercom", ad)}) {
-		entries, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
-		if err != nil do continue
+		entries, ok := fsnap_list(dir)
+		if !ok do continue
 		for e in entries {
 			if dir == ad && !(strings.has_prefix(e.name, "cursor-sdk") && strings.has_suffix(e.name, ".json")) do continue
 			add(&out, fmt.tprintf("%s/%s", dir, e.name))

@@ -700,6 +700,7 @@ memory_store_dir :: proc(allocator := context.temp_allocator) -> string {
 
 @(private = "package")
 memory_is_symlink_path :: proc(path: string) -> bool {
+	if fsnap_reading do return fsnap_is_link(path) // the control plane's gather (fsnap.odin)
 	sb: posix.stat_t
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	return posix.lstat(fio_c(cpath), &sb) == .OK && posix.S_ISLNK(sb.st_mode)
@@ -724,35 +725,18 @@ memory_ensure_dir_nofollow :: proc(dir: string) -> (real_dir: string, err: strin
 memory_read_text_nofollow :: proc(path: string, allocator := context.temp_allocator) -> (text: string, exists: bool, err: string) {
 	if path == "" do return "", false, "invalid path"
 	if memory_is_symlink_path(path) do return "", false, "refused symlink in memory store"
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(fio_c(cpath), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 {
-		e := posix.errno()
-		if e == .ENOENT do return "", false, ""
-		if e == .ELOOP do return "", false, "refused symlink in memory store"
-		return "", false, fmt.tprintf("cannot open memory file: %s", posix.strerror(e))
+	r := fsnap_reading ? fsnap_read(path, nofollow = true, allocator = allocator) : fsnap_read_disk(path, nofollow = true, max = MEMORY_WRITE_FILE_MAX, allocator = allocator)
+	if r.errno != .NONE {
+		if r.errno == .ENOENT do return "", false, ""
+		if r.errno == .ELOOP do return "", false, "refused symlink in memory store"
+		return "", false, fmt.tprintf("cannot open memory file: %s", posix.strerror(r.errno))
 	}
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
-		return "", false, "memory path is not a regular file"
-	}
-	if st.st_size < 0 || i64(st.st_size) > MEMORY_WRITE_FILE_MAX {
-		return "", false, "memory file exceeds size cap"
-	}
-	if st.st_size == 0 do return "", true, ""
-	buf := make([]u8, int(st.st_size), allocator)
-	got := 0
-	for got < len(buf) {
-		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", false, "cannot read memory file"
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	return string(buf[:got]), true, ""
+	if !r.stat_ok || !r.regular do return "", false, "memory path is not a regular file"
+	if r.refused != "" do return "", false, r.refused // the snapshot holds no credential's bytes
+	if r.stamp.size < 0 || r.stamp.size > MEMORY_WRITE_FILE_MAX do return "", false, "memory file exceeds size cap"
+	if r.stamp.size == 0 do return "", true, ""
+	if !r.read_ok do return "", false, "cannot read memory file"
+	return r.text, true, ""
 }
 
 @(private = "file")

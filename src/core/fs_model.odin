@@ -141,6 +141,7 @@ fs_real_memo: ^map[string]string
 @(private = "package")
 fs_real_resolve :: proc(path: string, allocator := context.temp_allocator, incomplete: ^bool = nil) -> string {
 	if path == "" do return ""
+	if fsnap_reading do return fsnap_real(path, allocator, incomplete) // the control plane's gather (fsnap.odin)
 	p := path
 	if !filepath.is_abs(p) {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
@@ -1422,6 +1423,7 @@ path_stat_calls: int // unit tests: filesystem probes on this thread
 // stat(2) (symlinks followed) without opening anything: core:os's stat
 // opens the path, which blocks on a FIFO.
 path_stat :: proc(path: string) -> (kind: Path_Kind, st: Disk_Stamp) {
+	if fsnap_reading do return fsnap_stat(path) // the control plane's gather (fsnap.odin)
 	when ODIN_TEST do path_stat_calls += 1
 	sb: posix.stat_t
 	if posix.stat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return .Missing, {}

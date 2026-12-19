@@ -1112,29 +1112,37 @@ instruction_plan_input_with_natives :: proc(a: Harness_Adapter, workspace: strin
 	input := Instruction_Plan_Input{harness = a.id, workspace = workspace}
 	idir := rule_instructions_dir()
 	if idir != "" {
-		shared_tf, idir_ok := library_instructions_file("AGENTS.md")
-		if idir_ok {
-			if shared_tf.err == "" {
-				input.shared = {path = shared_tf.path, text = shared_tf.text, exists = shared_tf.exists}
+		shared_tf, idir_ok, idir_symlink := library_instructions_file("AGENTS.md")
+		if !idir_symlink {
+			if idir_ok {
+				if shared_tf.err == "" {
+					input.shared = {path = shared_tf.path, text = shared_tf.text, exists = shared_tf.exists}
+				} else {
+					input.shared = {path = shared_tf.path}
+				}
+				file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
+				add_tf, add_ok, add_sym := library_instructions_file(file)
+				if !add_sym {
+					if add_ok {
+						if add_tf.err == "" {
+							input.addition = {path = add_tf.path, text = add_tf.text, exists = add_tf.exists}
+						} else {
+							input.addition = {path = add_tf.path}
+						}
+					} else {
+						input.addition = {path = fmt.tprintf("%s/%s", idir, file)}
+					}
+				}
+				if a.builtin {
+					input.addition_mode = instruction_override_mode(a.id)
+				} else if input.addition.exists && strings.trim_space(input.addition.text) != "" {
+					input.addition_mode = .Append
+				}
 			} else {
-				input.shared = {path = shared_tf.path}
+				input.shared = {path = fmt.tprintf("%s/AGENTS.md", idir)}
+				file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
+				input.addition = {path = fmt.tprintf("%s/%s", idir, file)}
 			}
-			file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
-			add_tf, _ := library_instructions_file(file)
-			if add_tf.err == "" {
-				input.addition = {path = add_tf.path, text = add_tf.text, exists = add_tf.exists}
-			} else {
-				input.addition = {path = add_tf.path}
-			}
-			if a.builtin {
-				input.addition_mode = instruction_override_mode(a.id)
-			} else if input.addition.exists && strings.trim_space(input.addition.text) != "" {
-				input.addition_mode = .Append
-			}
-		} else {
-			input.shared = {path = fmt.tprintf("%s/AGENTS.md", idir)}
-			file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
-			input.addition = {path = fmt.tprintf("%s/%s", idir, file)}
 		}
 	}
 	natives := make([dynamic]Instruction_Source, context.temp_allocator)

@@ -301,8 +301,8 @@ when ODIN_TEST {
 		doc_service_reset()
 		agents_md := fmt.tprintf("%s/instructions/AGENTS.md", e.notes)
 		testing.expect(t, run_command(Instructions_Set{target = "global", text = "- v1 rule\n"}, ui).ok)
-		tf_before, ok_before := library_instructions_file("AGENTS.md")
-		testing.expect(t, ok_before && strings.contains(tf_before.text, "v1 rule"))
+		tf_before, ok_before, sym_before := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok_before && !sym_before && strings.contains(tf_before.text, "v1 rule"))
 
 		ro := run_command(Doc_Open{path = agents_md}, ui)
 		testing.expect(t, ro.ok, ro.error)
@@ -313,8 +313,8 @@ when ODIN_TEST {
 		rs := run_command(Doc_Save{doc_id = doc_id}, ui)
 		testing.expect(t, rs.ok, rs.error)
 		testing.expect(t, ui_control_plane_rev > rev_before, "Doc_Save bumped control plane")
-		tf_after, ok_after := library_instructions_file("AGENTS.md")
-		testing.expect(t, ok_after && strings.contains(tf_after.text, "v2 saved"), tf_after.text)
+		tf_after, ok_after, sym_after := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok_after && !sym_after && strings.contains(tf_after.text, "v2 saved"), tf_after.text)
 
 		// 7. Create_File / Rename_Path / Delete_Path invalidation on <proj>/.deckhand/agents/
 		testing.expect_value(t, len(subagent_load_project_managed_profiles(only_workspace = e.proj_dir)), 0)
@@ -337,28 +337,60 @@ when ODIN_TEST {
 		testing.expect(t, r_del.ok, r_del.error)
 		testing.expect_value(t, len(subagent_load_project_managed_profiles(only_workspace = e.proj_dir)), 0)
 
-		// 8. Fs_Changed invalidation for external edits (write with raw os.write_entire_file, not tk_write!)
+		// 8. Fs_Changed (separate-core) and direct library_store_note_fs_changed (in-process) invalidation
 		pi_md := fmt.tprintf("%s/instructions/pi.md", e.notes)
 		ext_prof := fmt.tprintf("%s/instructions/agents/ext-bot.md", e.notes)
+		inst_dir := fmt.tprintf("%s/instructions", e.notes)
+		sk_dir := fmt.tprintf("%s/skills/ext-skill", e.notes)
+		sk_md := fmt.tprintf("%s/SKILL.md", sk_dir)
 		os.make_directory_all(fmt.tprintf("%s/instructions/agents", e.notes))
-		// Warm both slots first.
-		_, _ = library_instructions_file("pi.md")
+		os.make_directory_all(sk_dir)
+		testing.expect_value(t, os.write_entire_file(sk_md, transmute([]u8)string("---\nname: ext-skill\ndescription: v1\n---\nBody.\n")), nil)
+		skills_snapshot_reset_for_test()
+		// Warm .Instructions, .Profiles_Global, .Watch_Dirs, and skills_snapshot.
+		_, _, _ = library_instructions_file("pi.md")
 		_ = subagent_load_custom_managed_profiles()
+		_ = library_store_watch_dirs()
+		_, _ = skills_scan_all()
+		scans_before_fs := skills_snapshot_disk_scans_for_test()
+		wd_loads_before := library_store_stats().loads[.Watch_Dirs]
 		// Mutate on disk directly without Deckhand command.
 		testing.expect_value(t, os.write_entire_file(pi_md, transmute([]u8)string("- external edit\n")), nil)
 		testing.expect_value(t, os.write_entire_file(ext_prof, transmute([]u8)string("---\ndescription: External\n---\nBody.\n")), nil)
 		// Before Fs_Changed: warm cache serves previous data (0 disk I/O).
-		tf_stale, _ := library_instructions_file("pi.md")
+		tf_stale, _, _ := library_instructions_file("pi.md")
 		testing.expect(t, strings.contains(tf_stale.text, "fresh pi rule"), "warm cache held prior bytes before Fs_Changed")
 		testing.expect_value(t, len(subagent_load_custom_managed_profiles()), 0)
-		// Dispatch Fs_Changed -> fresh data immediately!
+		// Separate-core Fs_Changed -> invalidates .Instructions, .Profiles_Global, .Watch_Dirs, skills_snapshot.
 		rev_fs := ui_control_plane_rev
-		testing.expect(t, run_command(Fs_Changed{paths = []string{pi_md, ext_prof}}, Caller{kind = .Internal}).ok)
+		testing.expect(t, run_command(Fs_Changed{paths = []string{pi_md, ext_prof, inst_dir, sk_md}}, Caller{kind = .Internal}).ok)
 		testing.expect(t, ui_control_plane_rev > rev_fs, "Fs_Changed bumped control plane")
-		tf_fresh, _ := library_instructions_file("pi.md")
+		tf_fresh, _, _ := library_instructions_file("pi.md")
 		testing.expect(t, strings.contains(tf_fresh.text, "external edit"), tf_fresh.text)
 		ext_loaded := subagent_load_custom_managed_profiles()
 		testing.expect(t, len(ext_loaded) == 1 && ext_loaded[0].slug == "ext-bot", "Fs_Changed invalidated global profiles")
+		_ = library_store_watch_dirs()
+		testing.expect(t, library_store_stats().loads[.Watch_Dirs] > wd_loads_before, "Fs_Changed invalidated watch dirs")
+		_, _ = skills_scan_all()
+		testing.expect(t, skills_snapshot_disk_scans_for_test() > scans_before_fs, "Fs_Changed invalidated skills_snapshot")
+
+		// Direct library_store_note_fs_changed (in-process editor_tick path) invalidates the same slots + skills_snapshot.
+		scans_before_direct := skills_snapshot_disk_scans_for_test()
+		wd_loads_direct := library_store_stats().loads[.Watch_Dirs]
+		testing.expect_value(t, os.write_entire_file(pi_md, transmute([]u8)string("- in-process edit\n")), nil)
+		ext_prof2 := fmt.tprintf("%s/instructions/agents/inproc-bot.md", e.notes)
+		testing.expect_value(t, os.write_entire_file(ext_prof2, transmute([]u8)string("---\ndescription: Inproc\n---\nBody.\n")), nil)
+		rev_direct := ui_control_plane_rev
+		library_store_note_fs_changed([]string{pi_md, ext_prof2, inst_dir, sk_md})
+		testing.expect(t, ui_control_plane_rev > rev_direct, "in-process note_fs_changed bumped control plane")
+		tf_direct, _, _ := library_instructions_file("pi.md")
+		testing.expect(t, strings.contains(tf_direct.text, "in-process edit"), tf_direct.text)
+		ext_loaded2 := subagent_load_custom_managed_profiles()
+		testing.expect_value(t, len(ext_loaded2), 2)
+		_ = library_store_watch_dirs()
+		testing.expect(t, library_store_stats().loads[.Watch_Dirs] > wd_loads_direct, "in-process note_fs_changed invalidated watch dirs")
+		_, _ = skills_scan_all()
+		testing.expect(t, skills_snapshot_disk_scans_for_test() > scans_before_direct, "in-process note_fs_changed invalidated skills_snapshot")
 
 		// 9. Rescan invalidates out-of-band JSON store edits too.
 		cat_path := catalog_file_path()
@@ -446,7 +478,7 @@ when ODIN_TEST {
 			ph, _, perr := project_harness_load()
 			ev := instruction_evidence_load()
 			mode := instruction_override_mode("pi")
-			ag, ag_ok := library_instructions_file("AGENTS.md")
+			ag, ag_ok, ag_sym := library_instructions_file("AGENTS.md")
 			gc := subagent_load_custom_managed_profiles()
 			pc := subagent_load_project_managed_profiles(only_workspace = e.proj_dir)
 			real := library_notes_real_root(e.notes)
@@ -457,32 +489,63 @@ when ODIN_TEST {
 			testing.expect(t, cerr == "" && len(cf.defs) == 1 && cf.defs[0].id == "sk:persist")
 			testing.expect(t, terr == "" && len(tf.templates) == 1 && tf.templates[0].name == "Persist")
 			testing.expect(t, perr == "" && len(ph.choices) == 1 && ph.choices[0].model == "claude-sonnet-4-6")
-			testing.expect(t, len(ev.targets) == 1 && mode == .Append && ag_ok && strings.contains(ag.text, "durable rule"))
+			testing.expect(t, len(ev.targets) == 1 && mode == .Append && ag_ok && !ag_sym && strings.contains(ag.text, "durable rule"))
 			testing.expect(t, len(gc) == 1 && gc[0].slug == "durable-bot")
 			testing.expect(t, len(pc) == 1 && pc[0].slug == "proj-durable")
 			testing.expect(t, real != "" && len(watch) == 2)
 		}
 
-		// 2. Repeated populate -> invalidate -> reset cycles leave 0 tracked leaks and pass invariants.
+		// 2. Repeated populate -> invalidate -> reset cycles track lib_store's own heap allocations
+		// (arenas, project profile maps & keys) and leave 0 tracked leaks, 0 bad frees, 0 live arenas.
+		library_store_reset()
+		testing.expect_value(t, library_store_live_arenas(), 0)
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track, runtime.heap_allocator())
 		defer mem.tracking_allocator_destroy(&track)
 		tracked := mem.tracking_allocator(&track)
+		lib_store_test_allocator = tracked
+		defer {
+			library_store_reset()
+			lib_store_test_allocator = {}
+		}
 		for _ in 0 ..< 4 {
 			_, _, _, _ = library_catalog_load(allocator = context.temp_allocator)
 			_, _, _, _ = library_templates_load(allocator = context.temp_allocator)
 			_, _, _ = library_project_harness_load(allocator = context.temp_allocator)
 			_ = library_evidence_load(allocator = context.temp_allocator)
 			_ = library_instruction_override_mode("pi")
-			_ = library_subagent_custom_profiles(allocator = context.temp_allocator)
-			_ = library_subagent_project_profiles(allocator = context.temp_allocator, only_workspace = e.proj_dir)
+			_ = library_subagent_role_profile(SUBAGENT_ROLES[0], allocator = context.temp_allocator)
+			_ = library_subagent_custom_profiles(allocator = context.temp_allocator, archived = false)
+			_ = library_subagent_custom_profiles(allocator = context.temp_allocator, archived = true)
+			_ = library_subagent_project_profiles(allocator = context.temp_allocator, archived = false, only_workspace = e.proj_dir)
+			_ = library_subagent_project_profiles(allocator = context.temp_allocator, archived = true, only_workspace = e.proj_dir)
+			_ = library_notes_real_root(e.notes, allocator = context.temp_allocator)
+			_ = library_store_watch_dirs(allocator = context.temp_allocator)
+			testing.expect(t, library_store_live_arenas() > 0, "sometimes: populated store holds live arenas")
 			testing.expect_value(t, library_store_check(), "")
 			library_store_invalidate_all()
+			testing.expect_value(t, library_store_live_arenas(), 0)
 			testing.expect_value(t, library_store_check(), "")
 		}
-		// Verify explicit non-temp allocator return cleans up cleanly.
+		library_store_reset()
+		testing.expect_value(t, library_store_live_arenas(), 0)
+		testing.expect_value(t, library_store_check(), "")
+		testing.expect(t, track.total_allocation_count > 0, "sometimes: tracked allocator recorded lib_store heap allocations")
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+
+		// Also verify explicit non-temp allocator return (including project_harness write.path) survives temp arena wipe & frees cleanly.
+		lib_store_test_allocator = {}
 		cf_t, txt_t, _, _ := library_catalog_load(allocator = tracked)
-		testing.expect(t, len(track.allocation_map) > 0, "tracked allocator used")
+		ph_t, pw_t, _ := library_project_harness_load(allocator = tracked)
+		testing.expect(t, len(track.allocation_map) > 0, "tracked allocator used for returned values")
+		delete(pw_t.path, tracked)
+		delete(pw_t.before, tracked)
+		for x in ph_t.choices {
+			delete(x.workspace, tracked); delete(x.harness, tracked); delete(x.account, tracked)
+			delete(x.model, tracked); delete(x.thinking, tracked); delete(x.flags, tracked)
+		}
+		delete(ph_t.choices)
 		delete(txt_t, tracked)
 		for d in cf_t.defs {
 			delete(d.id, tracked); delete(d.name, tracked); delete(d.kind, tracked)
@@ -504,6 +567,7 @@ when ODIN_TEST {
 		testing.expect_value(t, len(track.allocation_map), 0)
 		testing.expect_value(t, len(track.bad_free_array), 0)
 		library_store_reset()
+		testing.expect_value(t, library_store_live_arenas(), 0)
 		testing.expect_value(t, library_store_check(), "")
 
 		// 3. fsnap_reading non-latching: a miss inside fsnap_scope never latches empty/stale state.
@@ -530,6 +594,309 @@ when ODIN_TEST {
 		testing.expect(t, len(cf_ok.defs) == 1 && cf_ok.defs[0].id == "sk:persist", "miss was not latched")
 		testing.expect_value(t, instruction_override_mode("pi"), Instruction_Override_Mode.Append)
 		testing.expect_value(t, len(subagent_load_custom_managed_profiles()), 1)
+		testing.expect_value(t, library_store_check(), "")
+	}
+
+	// P1 #2: Set_Home (drawer toggle) does NOT evict warm library slots or skills_snapshot;
+	// Set_Home_Dir and Set_Folder DO invalidate library_store, skills_snapshot, fsnap, and
+	// control plane, and lib_cached_notes_real_in_memory never cross-contaminates /real/A vs /real/B.
+	@(test)
+	library_store_set_home_vs_folder_and_root_guard :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		e := lib_test_begin(t, "lib-home-guard")
+		ui := Caller{kind = .UI}
+
+		// Create two distinct real vaults and two symlinks pointing at them.
+		real_a := fmt.tprintf("%s/real-a", e.root)
+		real_b := fmt.tprintf("%s/real-b", e.root)
+		link_a := fmt.tprintf("%s/link-a", e.root)
+		link_b := fmt.tprintf("%s/link-b", e.root)
+		chats_dir := fmt.tprintf("%s/chats-custom", e.root)
+		for d in ([]string{
+			fmt.tprintf("%s/instructions", real_a), fmt.tprintf("%s/skills/sk-a", real_a),
+			fmt.tprintf("%s/instructions", real_b), fmt.tprintf("%s/skills/sk-b", real_b),
+			chats_dir,
+		}) {
+			os.make_directory_all(d)
+		}
+		testing.expect_value(t, posix.symlink(strings.clone_to_cstring(real_a, context.temp_allocator), strings.clone_to_cstring(link_a, context.temp_allocator)), posix.result.OK)
+		testing.expect_value(t, posix.symlink(strings.clone_to_cstring(real_b, context.temp_allocator), strings.clone_to_cstring(link_b, context.temp_allocator)), posix.result.OK)
+		testing.expect(t, tk_write(fmt.tprintf("%s/instructions/AGENTS.md", real_a), "- rules from vault A\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/instructions/AGENTS.md", real_b), "- rules from vault B\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/skills/sk-a/SKILL.md", real_a), "---\nname: sk-a\ndescription: A\n---\nA\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/skills/sk-b/SKILL.md", real_b), "---\nname: sk-b\ndescription: B\n---\nB\n"))
+
+		// Use heap-owned strings for state.settings.home_dir so Set_Home_Dir can delete cleanly.
+		state.settings.home_dir = strings.clone(link_a)
+		defer {
+			delete(state.settings.home_dir); state.settings.home_dir = ""
+			delete(state.home_dir_prev); state.home_dir_prev = ""
+			for k in Folder_Kind {
+				delete(state.settings.folders[k])
+				state.settings.folders[k] = ""
+			}
+		}
+
+		// Warm library_store + skills_snapshot on vault A.
+		library_store_reset()
+		skills_snapshot_reset_for_test()
+		real_a_phys := library_notes_real_root(link_a)
+		testing.expect(t, real_a_phys != "")
+		_ = library_store_watch_dirs()
+		tf_a, ok_a, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok_a && strings.contains(tf_a.text, "vault A"))
+		_, _ = skills_scan_all()
+		scans_a := skills_snapshot_disk_scans_for_test()
+		stats_before_home := library_store_stats()
+
+		// (a) Set_Home (drawer toggle) must NOT evict warm library slots or skills_snapshot.
+		testing.expect(t, run_command(Set_Home{open = false}, ui).ok)
+		ui_control_plane_note(Set_Home{open = true}, {ok = true})
+		tf_a2, ok_a2, _ := library_instructions_file("AGENTS.md")
+		_ = library_notes_real_root(link_a)
+		_ = library_store_watch_dirs()
+		_, _ = skills_scan_all()
+		stats_after_home := library_store_stats()
+		testing.expect(t, ok_a2 && strings.contains(tf_a2.text, "vault A"))
+		testing.expect_value(t, stats_after_home.invalidations, stats_before_home.invalidations)
+		testing.expect_value(t, stats_after_home.loads[.Instructions], stats_before_home.loads[.Instructions])
+		testing.expect_value(t, stats_after_home.loads[.Notes_Real], stats_before_home.loads[.Notes_Real])
+		testing.expect_value(t, stats_after_home.loads[.Watch_Dirs], stats_before_home.loads[.Watch_Dirs])
+		testing.expect_value(t, skills_snapshot_disk_scans_for_test(), scans_a)
+
+		// Root-mismatch guard: even if home_dir changes without invalidation, cached real_a must
+		// NOT be returned for link_b and must never cross-contaminate library_instructions_read_if_managed.
+		saved_hd := state.settings.home_dir
+		state.settings.home_dir = link_b
+		src_cross, managed_cross := library_instructions_read_if_managed(fmt.tprintf("%s/instructions/AGENTS.md", real_a_phys))
+		testing.expect(t, !managed_cross && src_cross.text == "", "stale /real/A never matched while notes_root is B")
+		state.settings.home_dir = saved_hd
+
+		// (b) Set_Home_Dir invalidates library_store + skills_snapshot and bumps control plane.
+		rev_before_hd := ui_control_plane_rev
+		inv_before_hd := library_store_stats().invalidations
+		testing.expect(t, run_command(Set_Home_Dir{path = link_b}, ui).ok)
+		testing.expect(t, ui_control_plane_rev > rev_before_hd, "Set_Home_Dir bumped control plane")
+		testing.expect(t, library_store_stats().invalidations > inv_before_hd, "Set_Home_Dir invalidated library_store")
+
+		tf_b, ok_b, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok_b && strings.contains(tf_b.text, "vault B"), tf_b.text)
+		real_b_phys := library_notes_real_root(link_b)
+		testing.expect(t, real_b_phys != "" && real_b_phys != real_a_phys)
+		_, _ = skills_scan_all()
+		testing.expect(t, skills_snapshot_disk_scans_for_test() > scans_a, "Set_Home_Dir invalidated skills_snapshot")
+
+		// Verify /real/A is NOT managed while /real/B IS managed with vault B bytes.
+		_, managed_a := library_instructions_read_if_managed(fmt.tprintf("%s/instructions/AGENTS.md", real_a_phys))
+		testing.expect(t, !managed_a, "/real/A not cross-contaminated after Set_Home_Dir to B")
+		src_b, managed_b := library_instructions_read_if_managed(fmt.tprintf("%s/instructions/AGENTS.md", real_b_phys))
+		testing.expect(t, managed_b && src_b.exists && strings.contains(src_b.text, "vault B"), "vault B physical path served cleanly")
+
+		// (c) Set_Folder also invalidates library_store + skills_snapshot and bumps control plane.
+		scans_before_sf := skills_snapshot_disk_scans_for_test()
+		inv_before_sf := library_store_stats().invalidations
+		rev_before_sf := ui_control_plane_rev
+		testing.expect(t, run_command(Set_Folder{kind = .Chats, path = chats_dir}, ui).ok)
+		testing.expect(t, ui_control_plane_rev > rev_before_sf, "Set_Folder bumped control plane")
+		testing.expect(t, library_store_stats().invalidations > inv_before_sf, "Set_Folder invalidated library_store")
+		_, _ = skills_scan_all()
+		testing.expect(t, skills_snapshot_disk_scans_for_test() > scans_before_sf, "Set_Folder invalidated skills_snapshot")
+		testing.expect_value(t, library_store_check(), "")
+	}
+
+	// P1 #3: When notes_root traverses a symlink and .Notes_Real + .Watch_Dirs are cold,
+	// Doc_Save, library_store_note_path_changed, and library_store_note_fs_changed receiving
+	// canonical physical (fs_real) paths still invalidate .Instructions and .Profiles_Global.
+	@(test)
+	library_store_symlink_notes_root_cold_invalidation :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		e := lib_test_begin(t, "lib-sym-cold")
+		ui := Caller{kind = .UI}
+
+		real_notes := fmt.tprintf("%s/real-vault", e.root)
+		link_notes := fmt.tprintf("%s/link-vault", e.root)
+		os.make_directory_all(fmt.tprintf("%s/instructions/agents", real_notes))
+		testing.expect_value(t, posix.symlink(strings.clone_to_cstring(real_notes, context.temp_allocator), strings.clone_to_cstring(link_notes, context.temp_allocator)), posix.result.OK)
+
+		state.settings.home_dir = link_notes
+		phys_notes := strings.trim_right(fs_real(link_notes), "/")
+		phys_agents_md := fmt.tprintf("%s/instructions/AGENTS.md", phys_notes)
+		phys_custom_md := fmt.tprintf("%s/instructions/agents/sym-bot.md", phys_notes)
+		phys_fs_bot_md := fmt.tprintf("%s/instructions/agents/sym-fs-bot.md", phys_notes)
+		testing.expect(t, phys_notes != "" && phys_notes != link_notes)
+
+		testing.expect_value(t, os.write_entire_file(phys_agents_md, transmute([]u8)string("- v1 sym\n")), nil)
+
+		// 1. Doc_Save with .Notes_Real and .Watch_Dirs COLD.
+		library_store_reset()
+		doc_service_reset()
+		tf1, ok1, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok1 && strings.contains(tf1.text, "v1 sym"))
+		library_store_invalidate({.Notes_Real, .Watch_Dirs})
+
+		ro := run_command(Doc_Open{path = fmt.tprintf("%s/instructions/AGENTS.md", link_notes)}, ui)
+		testing.expect(t, ro.ok, ro.error)
+		doc_id := lib_json_u64(t, ro.data, "doc_id")
+		re := run_command(Doc_Edit{doc_id = doc_id, base_rev = 0, ops = []string{`{"at":0,"del":9,"ins":"- v2 doc\n"}`}}, ui)
+		testing.expect(t, re.ok, re.error)
+		rs := run_command(Doc_Save{doc_id = doc_id}, ui)
+		testing.expect(t, rs.ok, rs.error)
+		tf2, ok2, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok2 && strings.contains(tf2.text, "v2 doc"), tf2.text)
+
+		// 2. library_store_note_path_changed on physical AGENTS.md and agents/*.md with .Notes_Real + .Watch_Dirs COLD.
+		_ = subagent_load_custom_managed_profiles()
+		testing.expect_value(t, len(subagent_load_custom_managed_profiles()), 0)
+		testing.expect_value(t, os.write_entire_file(phys_agents_md, transmute([]u8)string("- v3 path\n")), nil)
+		testing.expect_value(t, os.write_entire_file(phys_custom_md, transmute([]u8)string("---\ndescription: Sym Bot\n---\nBody.\n")), nil)
+		library_store_invalidate({.Notes_Real, .Watch_Dirs})
+		testing.expect(t, library_store_note_path_changed(phys_agents_md, bump_cp = true))
+		library_store_invalidate({.Notes_Real, .Watch_Dirs})
+		testing.expect(t, library_store_note_path_changed(phys_custom_md, bump_cp = true))
+
+		tf3, ok3, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok3 && strings.contains(tf3.text, "v3 path"), tf3.text)
+		profs1 := subagent_load_custom_managed_profiles()
+		testing.expect(t, len(profs1) == 1 && profs1[0].slug == "sym-bot", "path_changed invalidated global profiles via physical path")
+
+		// 3. library_store_note_fs_changed on physical AGENTS.md and agents/*.md with .Notes_Real + .Watch_Dirs COLD.
+		testing.expect_value(t, os.write_entire_file(phys_agents_md, transmute([]u8)string("- v4 fsev\n")), nil)
+		testing.expect_value(t, os.write_entire_file(phys_fs_bot_md, transmute([]u8)string("---\ndescription: Sym FS Bot\n---\nBody.\n")), nil)
+		library_store_invalidate({.Notes_Real, .Watch_Dirs})
+		library_store_note_fs_changed([]string{phys_agents_md, phys_fs_bot_md})
+
+		tf4, ok4, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok4 && strings.contains(tf4.text, "v4 fsev"), tf4.text)
+		profs2 := subagent_load_custom_managed_profiles()
+		testing.expect_value(t, len(profs2), 2)
+		testing.expect_value(t, library_store_check(), "")
+	}
+
+	// P1 #4: Fs_Copy_Done (full and partial copies), Rescan_Done, and Projects_Forget_Missing
+	// invalidate cached project profiles / stores properly.
+	@(test)
+	library_store_copy_rescan_and_forget_missing_invalidation :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		e := lib_test_begin(t, "lib-p1-4")
+		ui := Caller{kind = .UI}
+
+		// Negative-cache project profiles for e.proj_dir (0 profiles).
+		library_store_reset()
+		testing.expect_value(t, len(subagent_load_project_managed_profiles(only_workspace = e.proj_dir)), 0)
+
+		// 1a. Fs_Copy_Done (full copy, copied > 0, err == "") invalidates negative-cached project profiles.
+		proj_agents := fmt.tprintf("%s/.deckhand/agents", e.proj_dir)
+		os.make_directory_all(proj_agents)
+		copied_path := fmt.tprintf("%s/copied-bot.md", proj_agents)
+		testing.expect_value(t, os.write_entire_file(copied_path, transmute([]u8)string("---\ndescription: Copied\n---\nBody.\n")), nil)
+		// Still negative-cached before Fs_Copy_Done.
+		testing.expect_value(t, len(subagent_load_project_managed_profiles(only_workspace = e.proj_dir)), 0)
+		rev_copy := ui_control_plane_rev
+		r_copy := run_command(Fs_Copy_Done{path = copied_path, copied = 1, total = 1}, Caller{kind = .Internal})
+		testing.expect(t, r_copy.ok, r_copy.error)
+		testing.expect(t, ui_control_plane_rev > rev_copy, "Fs_Copy_Done bumped control plane")
+		pp1 := subagent_load_project_managed_profiles(only_workspace = e.proj_dir)
+		testing.expect(t, len(pp1) == 1 && pp1[0].slug == "copied-bot", "Fs_Copy_Done invalidated project profiles")
+
+		// 1b. Fs_Copy_Done (partial copy, copied > 0, err != "" -> fs_copy_done returns !ok) STILL invalidates!
+		partial_path := fmt.tprintf("%s/partial-bot.md", proj_agents)
+		testing.expect_value(t, os.write_entire_file(partial_path, transmute([]u8)string("---\ndescription: Partial\n---\nBody.\n")), nil)
+		testing.expect_value(t, len(subagent_load_project_managed_profiles(only_workspace = e.proj_dir)), 1)
+		rev_part := ui_control_plane_rev
+		r_part := fs_copy_done(Fs_Copy_Done{path = partial_path, copied = 1, total = 2, failed = "second.md", err = "disk full"})
+		defer {delete(r_part.error); delete(r_part.data)}
+		testing.expect(t, !r_part.ok, "partial copy returns error result")
+		testing.expect(t, ui_control_plane_rev > rev_part, "partial Fs_Copy_Done still bumped control plane")
+		pp2 := subagent_load_project_managed_profiles(only_workspace = e.proj_dir)
+		testing.expect_value(t, len(pp2), 2)
+
+		// 2. Rescan_Done invalidates project profiles & bumps control plane.
+		rescan_bot := fmt.tprintf("%s/rescan-bot.md", proj_agents)
+		testing.expect_value(t, os.write_entire_file(rescan_bot, transmute([]u8)string("---\ndescription: Rescanned\n---\nBody.\n")), nil)
+		testing.expect_value(t, len(subagent_load_project_managed_profiles(only_workspace = e.proj_dir)), 2)
+		rev_rescan := ui_control_plane_rev
+		ui_control_plane_note(Rescan_Done{}, {ok = true})
+		testing.expect(t, ui_control_plane_rev > rev_rescan, "Rescan_Done bumped control plane")
+		pp3 := subagent_load_project_managed_profiles(only_workspace = e.proj_dir)
+		testing.expect_value(t, len(pp3), 3)
+
+		// 3. Projects_Forget_Missing invalidates .Profiles_Project and .Profiles_Project_Archived.
+		miss_dir := fmt.tprintf("%s/missing-proj", e.root)
+		os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", miss_dir))
+		testing.expect_value(t, os.write_entire_file(fmt.tprintf("%s/.deckhand/agents/miss-bot.md", miss_dir), transmute([]u8)string("---\ndescription: Missing\n---\nBody.\n")), nil)
+		append(&state.projects, Project{id = 44, name = "miss", cwd = miss_dir})
+		testing.expect_value(t, len(subagent_load_project_managed_profiles(only_workspace = miss_dir)), 1)
+		// Mark missing and forget via Projects_Forget_Missing.
+		for &p in state.projects do if p.id == 44 do p.missing = true
+		inv_before_forget := library_store_stats().invalidations
+		testing.expect(t, run_command(Projects_Forget_Missing{cwds = []string{miss_dir}}, ui).ok)
+		testing.expect(t, library_store_stats().invalidations > inv_before_forget, "Projects_Forget_Missing invalidated project profile slots")
+		testing.expect_value(t, len(subagent_load_project_managed_profiles(only_workspace = miss_dir)), 0)
+		testing.expect_value(t, library_store_check(), "")
+	}
+
+	// P1 #5 & P2 #3: Symlinked <notes_root>/instructions never leaks paths into input.shared/addition,
+	// plan.layers, or evidence.json (matching origin/main); missing non-symlink dir still records paths;
+	// and {"v":0} catalog/templates/evidence pass library_store_check().
+	@(test)
+	library_store_symlink_instructions_and_v0_contract :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		e := lib_test_begin(t, "lib-sym-ins")
+		ui := Caller{kind = .UI}
+
+		// Replace <notes>/instructions with a symlink pointing outside.
+		sym_target := fmt.tprintf("%s/outside-instructions", e.root)
+		os.make_directory_all(sym_target)
+		testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", sym_target), "- leaked secret rule\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/pi.md", sym_target), "- leaked pi addition\n"))
+		idir := fmt.tprintf("%s/instructions", e.notes)
+		os.remove_all(idir)
+		testing.expect_value(t, posix.symlink(strings.clone_to_cstring(sym_target, context.temp_allocator), strings.clone_to_cstring(idir, context.temp_allocator)), posix.result.OK)
+		library_store_reset()
+
+		tf, idir_ok, idir_sym := library_instructions_file("AGENTS.md")
+		testing.expect(t, !idir_ok && idir_sym && tf.path == "" && !tf.exists, "symlinked instructions dir flagged cleanly")
+
+		pi_adapter := HARNESS_ADAPTERS_BUILTIN[0]
+		inp := instruction_plan_input_with_natives(pi_adapter, "", nil)
+		testing.expect_value(t, inp.shared.path, "")
+		testing.expect_value(t, inp.addition.path, "")
+		testing.expect(t, !inp.shared.exists && !inp.addition.exists)
+		plan, plan_err := instruction_plan_resolve(inp)
+		testing.expect_value(t, plan_err, "")
+		for layer in plan.layers {
+			testing.expect(t, !strings.contains(layer.path, "/instructions/"), layer.path)
+		}
+		testing.expect(t, run_command(Instruction_Plan{harness = "pi", apply = true}, ui).ok)
+		ev := instruction_evidence_load(fresh = true)
+		for target in ev.targets {
+			for src in target.sources {
+				testing.expect(t, !strings.contains(src.path, "/instructions/"), src.path)
+			}
+		}
+		testing.expect_value(t, library_store_check(), "")
+
+		// Contrast: non-symlink missing <notes>/instructions still populates missing paths (matching origin/main).
+		os.remove(idir)
+		library_store_invalidate({.Instructions})
+		_, miss_ok, miss_sym := library_instructions_file("AGENTS.md")
+		testing.expect(t, !miss_ok && !miss_sym, "missing non-symlink dir is not flagged as symlink")
+		inp_miss := instruction_plan_input_with_natives(pi_adapter, "", nil)
+		testing.expect_value(t, inp_miss.shared.path, fmt.tprintf("%s/AGENTS.md", idir))
+		testing.expect_value(t, inp_miss.addition.path, fmt.tprintf("%s/pi.md", idir))
+		testing.expect(t, !inp_miss.shared.exists && !inp_miss.addition.exists)
+
+		// P2 #3: {"v":0} catalog, templates, and evidence files load cleanly and satisfy library_store_check().
+		testing.expect(t, tk_write(catalog_file_path(), `{"v":0}`))
+		testing.expect(t, tk_write(templates_file_path(), `{"v":0}`))
+		os.make_directory_all(instruction_plans_dir())
+		testing.expect(t, tk_write(fmt.tprintf("%s/%s", instruction_plans_dir(), INSTRUCTION_EVIDENCE_FILE), `{"v":0}`))
+		library_store_reset()
+		_, _, _, cerr := catalog_load()
+		_, _, _, terr := templates_load()
+		_ = instruction_evidence_load()
+		testing.expect_value(t, cerr, "")
+		testing.expect_value(t, terr, "")
 		testing.expect_value(t, library_store_check(), "")
 	}
 }

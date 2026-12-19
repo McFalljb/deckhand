@@ -76,7 +76,6 @@ Library_Text_File :: struct {
 	path:   string,
 	text:   string,
 	err:    string,
-	digest: string,
 	exists: bool,
 }
 
@@ -123,17 +122,13 @@ Library_Evidence_Slot :: struct {
 
 @(private = "file")
 Library_Instructions_Slot :: struct {
-	valid:            bool,
-	arena:            ^virtual.Arena,
-	idir:             string,
-	idir_symlink:     bool,
-	idir_is_dir:      bool,
-	files:            map[string]Library_Text_File,
-	overrides_raw:    string,
-	overrides_exists: bool,
-	overrides_valid:  bool,
-	overrides:        map[string]Instruction_Override_Mode,
-	effective_modes:  map[string]Instruction_Override_Mode,
+	valid:           bool,
+	arena:           ^virtual.Arena,
+	idir:            string,
+	idir_symlink:    bool,
+	idir_is_dir:     bool,
+	files:           map[string]Library_Text_File,
+	effective_modes: map[string]Instruction_Override_Mode,
 }
 
 @(private = "file")
@@ -194,6 +189,7 @@ LIBRARY_BUILTIN_HARNESSES := [5]string{"pi", "claude", "codex", "agy", "copilot"
 lib_store: struct {
 	mu:                        sync.Mutex, // LEAF lock only — never hold across I/O or other locks
 	inv_gen:                   [Library_Slot]u64, // atomic
+	live_arenas:               int, // atomic count of currently live ^virtual.Arena instances
 	stats:                     Library_Store_Stats,
 	catalog:                   Library_Catalog_Slot,
 	templates:                 Library_Templates_Slot,
@@ -208,16 +204,30 @@ lib_store: struct {
 	watch_dirs:                Library_Watch_Dirs_Slot,
 }
 
+when ODIN_TEST {
+	@(private = "package")
+	lib_store_test_allocator: runtime.Allocator
+}
+
+@(private = "file")
+lib_store_heap_alloc :: proc() -> runtime.Allocator {
+	when ODIN_TEST {
+		if lib_store_test_allocator.procedure != nil do return lib_store_test_allocator
+	}
+	return runtime.heap_allocator()
+}
+
 // ---- heap-allocated arena helpers (stable address for arena_allocator) ----
 
 @(private = "file")
 lib_arena_new :: proc() -> ^virtual.Arena {
-	h := runtime.heap_allocator()
+	h := lib_store_heap_alloc()
 	a := new(virtual.Arena, h)
 	if virtual.arena_init_growing(a) != nil {
 		free(a, h)
 		return nil
 	}
+	sync.atomic_add(&lib_store.live_arenas, 1)
 	return a
 }
 
@@ -225,8 +235,9 @@ lib_arena_new :: proc() -> ^virtual.Arena {
 lib_arena_free :: proc(a: ^^virtual.Arena) {
 	if a^ == nil do return
 	virtual.arena_destroy(a^)
-	free(a^, runtime.heap_allocator())
+	free(a^, lib_store_heap_alloc())
 	a^ = nil
+	sync.atomic_sub(&lib_store.live_arenas, 1)
 }
 
 // ---- deep-clone helpers (arena <-> temp/caller allocator) ----
@@ -421,7 +432,6 @@ lib_clone_text_file :: proc(src: Library_Text_File, a: runtime.Allocator) -> Lib
 		path   = strings.clone(src.path, a),
 		text   = strings.clone(src.text, a),
 		err    = strings.clone(src.err, a),
-		digest = strings.clone(src.digest, a),
 		exists = src.exists,
 	}
 }
@@ -482,7 +492,7 @@ lib_clone_profile_view :: proc(src: Subagent_Profile_View, a: runtime.Allocator)
 
 @(private = "file")
 lib_clear_project_map_locked :: proc(m: ^map[string]Library_Project_Profile_Entry, free_map := false) {
-	h := runtime.heap_allocator()
+	h := lib_store_heap_alloc()
 	for k, &e in m {
 		lib_arena_free(&e.arena)
 		delete(k, h)
@@ -568,28 +578,36 @@ library_store_stats :: proc() -> Library_Store_Stats {
 	return lib_store.stats
 }
 
+library_store_live_arenas :: proc() -> int {
+	return sync.atomic_load(&lib_store.live_arenas)
+}
+
 // Structural invariant verifier for tests and assertions. Returns "" when all invariants hold.
 library_store_check :: proc() -> string {
 	sync.guard(&lib_store.mu)
+	expected_arenas := 0
 	if lib_store.catalog.valid != (lib_store.catalog.arena != nil) do return "catalog valid/arena mismatch"
 	if lib_store.catalog.valid {
+		expected_arenas += 1
 		if lib_store.catalog.path == "" do return "catalog valid with empty path"
 		if lib_store.catalog.err == "" {
-			if lib_store.catalog.file.v != CATALOG_VERSION do return "catalog bad version"
+			if lib_store.catalog.file.v != 0 && lib_store.catalog.file.v != CATALOG_VERSION do return "catalog bad version"
 			if len(lib_store.catalog.file.defs) > CATALOG_MAX_DEFS do return "catalog defs over max"
 			if len(lib_store.catalog.file.workspaces) > CATALOG_MAX_WORKSPACES do return "catalog workspaces over max"
 		}
 	}
 	if lib_store.templates.valid != (lib_store.templates.arena != nil) do return "templates valid/arena mismatch"
 	if lib_store.templates.valid {
+		expected_arenas += 1
 		if lib_store.templates.path == "" do return "templates valid with empty path"
 		if lib_store.templates.err == "" {
-			if lib_store.templates.file.v != TEMPLATES_VERSION do return "templates bad version"
+			if lib_store.templates.file.v != 0 && lib_store.templates.file.v != TEMPLATES_VERSION do return "templates bad version"
 			if len(lib_store.templates.file.templates) > TEMPLATE_MAX do return "templates count over max"
 		}
 	}
 	if lib_store.project_harnesses.valid != (lib_store.project_harnesses.arena != nil) do return "project_harnesses valid/arena mismatch"
 	if lib_store.project_harnesses.valid {
+		expected_arenas += 1
 		if lib_store.project_harnesses.path == "" do return "project_harnesses valid with empty path"
 		if lib_store.project_harnesses.err == "" {
 			if lib_store.project_harnesses.file.v != 1 do return "project_harnesses bad version"
@@ -598,24 +616,25 @@ library_store_check :: proc() -> string {
 	}
 	if lib_store.evidence.valid != (lib_store.evidence.arena != nil) do return "evidence valid/arena mismatch"
 	if lib_store.evidence.valid {
+		expected_arenas += 1
 		if lib_store.evidence.path == "" do return "evidence valid with empty path"
-		if lib_store.evidence.file.v != 1 do return "evidence bad version"
+		if lib_store.evidence.file.v != 0 && lib_store.evidence.file.v != 1 do return "evidence bad version"
 	}
 	if lib_store.instructions.valid != (lib_store.instructions.arena != nil) do return "instructions valid/arena mismatch"
 	if lib_store.instructions.valid {
+		expected_arenas += 1
 		if lib_store.instructions.idir == "" do return "instructions valid with empty idir"
 		if lib_store.instructions.idir_symlink && lib_store.instructions.idir_is_dir do return "instructions symlink cannot be is_dir"
-		if lib_store.instructions.idir_symlink && (len(lib_store.instructions.files) > 0 || len(lib_store.instructions.overrides) > 0) {
-			return "instructions symlink cached files or overrides"
+		if lib_store.instructions.idir_symlink && (len(lib_store.instructions.files) > 0 || len(lib_store.instructions.effective_modes) > 0) {
+			return "instructions symlink cached files or modes"
 		}
 		for _, tf in lib_store.instructions.files {
 			if tf.path == "" do return "instructions cached file has empty path"
-			if !tf.exists && tf.digest != "" do return "missing instruction file has non-empty digest"
-			if tf.exists && tf.err == "" && len(tf.digest) != 64 do return "existing instruction file has invalid digest length"
 		}
 	}
 	if lib_store.profiles_global.valid != (lib_store.profiles_global.arena != nil) do return "profiles_global valid/arena mismatch"
 	if lib_store.profiles_global.valid {
+		expected_arenas += 1
 		if lib_store.profiles_global.notes_root == "" do return "profiles_global valid with empty notes_root"
 		for m, i in SUBAGENT_ROLES {
 			b := lib_store.profiles_global.builtins[i]
@@ -631,6 +650,7 @@ library_store_check :: proc() -> string {
 	}
 	if lib_store.profiles_global_archived.valid != (lib_store.profiles_global_archived.arena != nil) do return "profiles_global_archived valid/arena mismatch"
 	if lib_store.profiles_global_archived.valid {
+		expected_arenas += 1
 		if lib_store.profiles_global_archived.notes_root == "" do return "profiles_global_archived valid with empty notes_root"
 		if len(lib_store.profiles_global_archived.archived) > SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT do return "profiles_global_archived over limit"
 		prev := ""
@@ -642,6 +662,7 @@ library_store_check :: proc() -> string {
 	}
 	for k, e in lib_store.profiles_project {
 		if k == "" || e.arena == nil || e.ws_key != k do return "profiles_project invalid entry"
+		expected_arenas += 1
 		if len(e.profiles) > SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT do return "profiles_project entry over limit"
 		prev := ""
 		for p in e.profiles {
@@ -652,6 +673,7 @@ library_store_check :: proc() -> string {
 	}
 	for k, e in lib_store.profiles_project_archived {
 		if k == "" || e.arena == nil || e.ws_key != k do return "profiles_project_archived invalid entry"
+		expected_arenas += 1
 		if len(e.profiles) > SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT do return "profiles_project_archived entry over limit"
 		prev := ""
 		for p in e.profiles {
@@ -661,9 +683,16 @@ library_store_check :: proc() -> string {
 		}
 	}
 	if lib_store.notes_real.valid != (lib_store.notes_real.arena != nil) do return "notes_real valid/arena mismatch"
-	if lib_store.notes_real.valid && (lib_store.notes_real.root == "" || lib_store.notes_real.real == "") do return "notes_real empty root/real"
+	if lib_store.notes_real.valid {
+		expected_arenas += 1
+		if lib_store.notes_real.root == "" || lib_store.notes_real.real == "" do return "notes_real empty root/real"
+	}
 	if lib_store.watch_dirs.valid != (lib_store.watch_dirs.arena != nil) do return "watch_dirs valid/arena mismatch"
-	if lib_store.watch_dirs.valid && lib_store.watch_dirs.notes_root == "" do return "watch_dirs empty notes_root"
+	if lib_store.watch_dirs.valid {
+		expected_arenas += 1
+		if lib_store.watch_dirs.notes_root == "" do return "watch_dirs empty notes_root"
+	}
+	if sync.atomic_load(&lib_store.live_arenas) != expected_arenas do return "live_arenas count mismatch"
 	if lib_store.stats.invalidations < 0 do return "negative invalidations"
 	for s in Library_Slot {
 		if lib_store.stats.hits[s] < 0 || lib_store.stats.loads[s] < 0 do return "negative slot stats"
@@ -791,7 +820,7 @@ library_project_harness_load :: proc(fresh := false, allocator := context.temp_a
 	dir := catalog_dir()
 	if dir == "" do return {}, {}, "no data directory"
 	path := fmt.tprintf("%s/project-harnesses.json", dir)
-	write.id, write.path = PROJECT_HARNESS_LEDGER, path
+	write.id, write.path = PROJECT_HARNESS_LEDGER, strings.clone(path, allocator)
 
 	if !fresh {
 		sync.lock(&lib_store.mu)
@@ -905,7 +934,6 @@ library_evidence_load :: proc(fresh := false, allocator := context.temp_allocato
 lib_load_instructions_slot_disk :: proc(idir: string, ca: runtime.Allocator) -> (slot: Library_Instructions_Slot) {
 	slot.idir = strings.clone(idir, ca)
 	slot.files = make(map[string]Library_Text_File, 8, ca)
-	slot.overrides = make(map[string]Instruction_Override_Mode, 8, ca)
 	slot.effective_modes = make(map[string]Instruction_Override_Mode, 8, ca)
 
 	if memory_is_symlink_path(idir) {
@@ -923,7 +951,6 @@ lib_load_instructions_slot_disk :: proc(idir: string, ca: runtime.Allocator) -> 
 			path   = strings.clone(fpath, ca),
 			text   = err == "" && exists ? strings.clone(text, ca) : "",
 			err    = strings.clone(err, ca),
-			digest = err == "" && exists ? customization_sha256_hex(text, ca) : "",
 			exists = err == "" && exists,
 		}
 		slot.files[strings.clone(name, ca)] = tf
@@ -931,17 +958,13 @@ lib_load_instructions_slot_disk :: proc(idir: string, ca: runtime.Allocator) -> 
 
 	opath := fmt.tprintf("%s/overrides.json", idir)
 	oraw, oexists, oerr := memory_read_text_nofollow(opath, context.temp_allocator)
+	parsed: map[string]Instruction_Override_Mode
 	if oerr == "" && oexists {
-		slot.overrides_exists = true
-		slot.overrides_raw = strings.clone(oraw, ca)
-		ov_valid := false
-		parsed := instruction_read_overrides_map(ca, input = &oraw, valid = &ov_valid)
-		slot.overrides_valid = ov_valid
-		slot.overrides = parsed
+		parsed = instruction_read_overrides_map(oraw, context.temp_allocator)
 	}
 
 	for h in LIBRARY_BUILTIN_HARNESSES {
-		if m, found := slot.overrides[h]; found {
+		if m, found := parsed[h]; found {
 			slot.effective_modes[h] = m
 			continue
 		}
@@ -955,17 +978,18 @@ lib_load_instructions_slot_disk :: proc(idir: string, ca: runtime.Allocator) -> 
 	return
 }
 
-// Ensures the .Instructions slot is warm for `idir`. Returns true if cached in lib_store,
-// or false if a cold load could not be cached (e.g. fsnap miss) — in which case `fallback`
-// holds the uncached load (caller must call lib_arena_free(&fallback.arena)).
+// Ensures the .Instructions slot is warm for `idir`.
+// When locked == true, returns WITH lib_store.mu HELD and lib_store.instructions valid for `idir`;
+// the caller MUST call sync.unlock(&lib_store.mu).
+// When locked == false, lib_store.mu is NOT held and `fallback` holds the uncached load (caller
+// must call lib_arena_free(&fallback.arena)).
 @(private = "file")
-lib_instructions_ensure :: proc(idir: string) -> (cached: bool, fallback: Library_Instructions_Slot) {
+lib_instructions_ensure_locked :: proc(idir: string) -> (locked: bool, fallback: Library_Instructions_Slot) {
 	if idir == "" do return false, {}
 
 	sync.lock(&lib_store.mu)
 	if lib_store.instructions.valid && lib_store.instructions.idir == idir {
 		lib_store.stats.hits[.Instructions] += 1
-		sync.unlock(&lib_store.mu)
 		return true, {}
 	}
 	sync.unlock(&lib_store.mu)
@@ -986,7 +1010,6 @@ lib_instructions_ensure :: proc(idir: string) -> (cached: bool, fallback: Librar
 	if sync.atomic_load(&lib_store.inv_gen[.Instructions]) == gen_before {
 		lib_arena_free(&lib_store.instructions.arena)
 		lib_store.instructions = next
-		sync.unlock(&lib_store.mu)
 		return true, {}
 	}
 	sync.unlock(&lib_store.mu)
@@ -995,16 +1018,19 @@ lib_instructions_ensure :: proc(idir: string) -> (cached: bool, fallback: Librar
 
 // Reads one managed file `<notes_root>/instructions/<filename>` from the in-memory store.
 // Supports the 6 standard files eagerly and any custom/fixture adapter addition_file lazily.
-library_instructions_file :: proc(filename: string, allocator := context.temp_allocator) -> (tf: Library_Text_File, idir_ok: bool) {
+// Reports `idir_symlink` distinctly from `!idir_ok` so callers never leak symlinked paths.
+library_instructions_file :: proc(filename: string, allocator := context.temp_allocator) -> (tf: Library_Text_File, idir_ok: bool, idir_symlink: bool) {
 	idir := strings.trim_right(rule_instructions_dir(context.temp_allocator), "/")
-	if idir == "" || filename == "" do return {}, false
+	if idir == "" || filename == "" do return {}, false, false
 
-	cached, fb := lib_instructions_ensure(idir)
-	if !cached {
+	locked, fb := lib_instructions_ensure_locked(idir)
+	if !locked {
 		defer lib_arena_free(&fb.arena)
-		if !fb.valid || fb.idir_symlink || !fb.idir_is_dir do return {}, false
+		if !fb.valid do return {}, false, false
+		if fb.idir_symlink do return {}, false, true
+		if !fb.idir_is_dir do return {}, false, false
 		if found, ok := fb.files[filename]; ok {
-			return lib_clone_text_file(found, allocator), true
+			return lib_clone_text_file(found, allocator), true, false
 		}
 		fpath := fmt.tprintf("%s/%s", idir, filename)
 		text, exists, err := w08_read(fpath)
@@ -1012,27 +1038,29 @@ library_instructions_file :: proc(filename: string, allocator := context.temp_al
 			path   = strings.clone(fpath, allocator),
 			text   = err == "" && exists ? strings.clone(text, allocator) : "",
 			err    = strings.clone(err, allocator),
-			digest = err == "" && exists ? customization_sha256_hex(text, allocator) : "",
 			exists = err == "" && exists,
-		}, true
+		}, true, false
 	}
 
-	sync.lock(&lib_store.mu)
-	if lib_store.instructions.valid && lib_store.instructions.idir == idir {
-		if lib_store.instructions.idir_symlink || !lib_store.instructions.idir_is_dir {
-			sync.unlock(&lib_store.mu)
-			return {}, false
-		}
-		if found, ok := lib_store.instructions.files[filename]; ok {
-			tf = lib_clone_text_file(found, allocator)
-			sync.unlock(&lib_store.mu)
-			return tf, true
-		}
+	// lib_store.mu is held and lib_store.instructions.valid && lib_store.instructions.idir == idir.
+	if lib_store.instructions.idir_symlink {
+		sync.unlock(&lib_store.mu)
+		return {}, false, true
 	}
+	if !lib_store.instructions.idir_is_dir {
+		sync.unlock(&lib_store.mu)
+		return {}, false, false
+	}
+	if found, ok := lib_store.instructions.files[filename]; ok {
+		tf = lib_clone_text_file(found, allocator)
+		sync.unlock(&lib_store.mu)
+		return tf, true, false
+	}
+	gen_before := sync.atomic_load(&lib_store.inv_gen[.Instructions])
 	sync.unlock(&lib_store.mu)
 
 	// Extra custom/fixture adapter file (e.g. fixturebox.md): load lazily once and cache in slot.
-	gen_before := sync.atomic_load(&lib_store.inv_gen[.Instructions])
+	if memory_is_symlink_path(idir) do return {}, false, true
 	misses_before := fsnap_misses()
 	fpath := fmt.tprintf("%s/%s", idir, filename)
 	text, exists, err := w08_read(fpath)
@@ -1041,33 +1069,33 @@ library_instructions_file :: proc(filename: string, allocator := context.temp_al
 		path   = strings.clone(fpath, allocator),
 		text   = err == "" && exists ? strings.clone(text, allocator) : "",
 		err    = strings.clone(err, allocator),
-		digest = err == "" && exists ? customization_sha256_hex(text, allocator) : "",
 		exists = err == "" && exists,
 	}
 	if !missed {
 		sync.lock(&lib_store.mu)
-		if lib_store.instructions.valid && lib_store.instructions.idir == idir && lib_store.instructions.idir_is_dir && sync.atomic_load(&lib_store.inv_gen[.Instructions]) == gen_before {
+		if lib_store.instructions.valid && lib_store.instructions.idir == idir && !lib_store.instructions.idir_symlink && lib_store.instructions.idir_is_dir && sync.atomic_load(&lib_store.inv_gen[.Instructions]) == gen_before {
 			ca := virtual.arena_allocator(lib_store.instructions.arena)
 			lib_store.instructions.files[strings.clone(filename, ca)] = lib_clone_text_file(res, ca)
 		}
 		sync.unlock(&lib_store.mu)
 	}
-	return res, true
+	return res, true, false
 }
 
 // If `path` is directly under `<notes_root>/instructions/` (or its physical realpath),
 // answers from the in-memory instructions slot with zero disk I/O once warm.
 library_instructions_read_if_managed :: proc(path: string, allocator := context.temp_allocator) -> (src: Instruction_Source, managed: bool) {
 	if path == "" do return {}, false
-	idir := strings.trim_right(rule_instructions_dir(context.temp_allocator), "/")
-	if idir == "" do return {}, false
+	notes_root := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/")
+	if notes_root == "" do return {}, false
+	idir := fmt.tprintf("%s/instructions", notes_root)
 
 	fname := ""
 	prefix := fmt.tprintf("%s/", idir)
 	if strings.has_prefix(path, prefix) {
 		rest := path[len(prefix):]
 		if rest != "" && !strings.contains(rest, "/") do fname = rest
-	} else if real_root := lib_cached_notes_real_in_memory(context.temp_allocator); real_root != "" {
+	} else if real_root := lib_cached_notes_real_in_memory(notes_root, context.temp_allocator); real_root != "" {
 		rprefix := fmt.tprintf("%s/instructions/", real_root)
 		if strings.has_prefix(path, rprefix) {
 			rest := path[len(rprefix):]
@@ -1076,33 +1104,10 @@ library_instructions_read_if_managed :: proc(path: string, allocator := context.
 	}
 	if fname == "" do return {}, false
 
-	tf, ok := library_instructions_file(fname, allocator)
+	tf, ok, _ := library_instructions_file(fname, allocator)
 	if !ok do return Instruction_Source{path = strings.clone(path, allocator)}, true
 	if tf.err != "" do return Instruction_Source{path = strings.clone(path, allocator)}, true
 	return Instruction_Source{path = strings.clone(path, allocator), text = tf.text, exists = tf.exists}, true
-}
-
-library_instructions_overrides :: proc(allocator := context.temp_allocator, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
-	out := make(map[string]Instruction_Override_Mode, 4, allocator)
-	idir := strings.trim_right(rule_instructions_dir(context.temp_allocator), "/")
-	if idir == "" do return out
-
-	cached, fb := lib_instructions_ensure(idir)
-	if !cached {
-		defer lib_arena_free(&fb.arena)
-		if !fb.valid || fb.idir_symlink || !fb.idir_is_dir do return out
-		if valid != nil && fb.overrides_valid do valid^ = true
-		for k, v in fb.overrides do out[k] = v
-		return out
-	}
-
-	sync.lock(&lib_store.mu)
-	if lib_store.instructions.valid && lib_store.instructions.idir == idir && !lib_store.instructions.idir_symlink && lib_store.instructions.idir_is_dir {
-		if valid != nil && lib_store.instructions.overrides_valid do valid^ = true
-		for k, v in lib_store.instructions.overrides do out[k] = v
-	}
-	sync.unlock(&lib_store.mu)
-	return out
 }
 
 library_instruction_override_mode :: proc(harness: string) -> Instruction_Override_Mode {
@@ -1111,21 +1116,18 @@ library_instruction_override_mode :: proc(harness: string) -> Instruction_Overri
 	idir := strings.trim_right(rule_instructions_dir(context.temp_allocator), "/")
 	if idir == "" do return .Inherit
 
-	cached, fb := lib_instructions_ensure(idir)
-	if !cached {
+	locked, fb := lib_instructions_ensure_locked(idir)
+	if !locked {
 		defer lib_arena_free(&fb.arena)
 		if !fb.valid || fb.idir_symlink || !fb.idir_is_dir do return .Inherit
 		if m, found := fb.effective_modes[h]; found do return m
 		return .Inherit
 	}
+	defer sync.unlock(&lib_store.mu)
 
-	sync.lock(&lib_store.mu)
-	mode := Instruction_Override_Mode.Inherit
-	if lib_store.instructions.valid && lib_store.instructions.idir == idir && !lib_store.instructions.idir_symlink && lib_store.instructions.idir_is_dir {
-		if m, found := lib_store.instructions.effective_modes[h]; found do mode = m
-	}
-	sync.unlock(&lib_store.mu)
-	return mode
+	if lib_store.instructions.idir_symlink || !lib_store.instructions.idir_is_dir do return .Inherit
+	if m, found := lib_store.instructions.effective_modes[h]; found do return m
+	return .Inherit
 }
 
 // ---- cached managed Crew profiles (4 built-ins + global custom + per-project + archived) ----
@@ -1338,7 +1340,7 @@ library_subagent_project_profiles :: proc(allocator := context.temp_allocator, a
 		lib_store.stats.loads[slot_id] += 1
 		if sync.atomic_load(&lib_store.inv_gen[slot_id]) == gen_before {
 			m2 := archived ? &lib_store.profiles_project_archived : &lib_store.profiles_project
-			h := runtime.heap_allocator()
+			h := lib_store_heap_alloc()
 			if m2^ == nil do m2^ = make(map[string]Library_Project_Profile_Entry, 8, h)
 			if old, exists := &m2^[ws_key]; exists {
 				lib_arena_free(&old.arena)
@@ -1373,12 +1375,14 @@ library_subagent_project_profiles :: proc(allocator := context.temp_allocator, a
 // ---- cached notes_root realpath & watched library dirs ----
 
 @(private = "file")
-lib_cached_notes_real_in_memory :: proc(allocator := context.temp_allocator) -> string {
+lib_cached_notes_real_in_memory :: proc(notes_root: string, allocator := context.temp_allocator) -> string {
+	clean := strings.trim_right(notes_root, "/")
+	if clean == "" do return ""
 	sync.guard(&lib_store.mu)
-	if lib_store.notes_real.valid && lib_store.notes_real.real != "" {
+	if lib_store.notes_real.valid && lib_store.notes_real.root == clean && lib_store.notes_real.real != "" {
 		return strings.clone(lib_store.notes_real.real, allocator)
 	}
-	if lib_store.watch_dirs.valid && len(lib_store.watch_dirs.dirs) > 0 {
+	if lib_store.watch_dirs.valid && lib_store.watch_dirs.notes_root == clean && len(lib_store.watch_dirs.dirs) > 0 {
 		return strings.clone(filepath.dir(lib_store.watch_dirs.dirs[0]), allocator)
 	}
 	return ""
@@ -1535,9 +1539,19 @@ library_store_note_command :: proc(cmd: Command) {
 		library_store_invalidate({.Profiles_Project, .Profiles_Project_Archived})
 	case Forget_Workspace:
 		library_store_invalidate({.Project_Harnesses, .Profiles_Project, .Profiles_Project_Archived})
-	case Set_Home, Rescan:
+	case Projects_Forget_Missing:
+		library_store_invalidate({.Profiles_Project, .Profiles_Project_Archived})
+	case Set_Home_Dir, Set_Folder:
 		library_store_invalidate_all()
 		skills_snapshot_invalidate()
+		fsnap_poke()
+		ui_control_plane_bump({.Stores, .Atlas})
+	case Rescan:
+		library_store_invalidate_all()
+		skills_snapshot_invalidate()
+	case Rescan_Done:
+		library_store_invalidate_all()
+		ui_control_plane_bump({.Stores})
 	}
 }
 
@@ -1564,7 +1578,7 @@ lib_classify_path :: proc(path, notes_root, real_notes, cat_dir: string) -> (slo
 	if strings.has_suffix(clean, "/project-harnesses.json") || (cat_dir != "" && clean == cat_dir) {
 		slots += {.Project_Harnesses}
 	}
-	if strings.has_suffix(clean, "/" + INSTRUCTION_PLANS_DIR + "/" + INSTRUCTION_EVIDENCE_FILE) || strings.contains(clean, "/" + INSTRUCTION_PLANS_DIR + "/") {
+	if strings.contains(clean, "/" + INSTRUCTION_PLANS_DIR + "/") || strings.has_suffix(clean, "/" + INSTRUCTION_PLANS_DIR) {
 		slots += {.Evidence}
 	}
 
@@ -1613,11 +1627,12 @@ lib_classify_path :: proc(path, notes_root, real_notes, cat_dir: string) -> (slo
 	return
 }
 
-// Notifies the store that a single path changed (Doc_Save, Create_File, Rename_Path, Delete_Path,
-// Restore_Path, or tests). Zero disk I/O. Returns true if any library or control-plane file matched.
+// Notifies the store that a single path changed (Doc_Save, Save_File, Create_File, Rename_Path,
+// Delete_Path, Restore_Path, Fs_Copy_Done, or tests). Resolves notes_root realpath on cold miss
+// so canonical physical paths under symlinked roots always invalidate.
 library_store_note_path_changed :: proc(path: string, bump_cp := false, touch_skills := true) -> bool {
 	notes_root := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/")
-	real_notes := lib_cached_notes_real_in_memory(context.temp_allocator)
+	real_notes := notes_root != "" ? library_notes_real_root(notes_root, context.temp_allocator) : ""
 	cat_dir := catalog_dir(context.temp_allocator)
 	slots, hit_skills, cp_rel := lib_classify_path(path, notes_root, real_notes, cat_dir)
 	if slots != {} do library_store_invalidate(slots)
@@ -1627,12 +1642,12 @@ library_store_note_path_changed :: proc(path: string, bump_cp := false, touch_sk
 	return matched
 }
 
-// Batch notification for Fs_Changed (FSEvents): O(N) pure string classification, zero disk I/O,
-// at most one invalidation + one control-plane bump per batch even during large filesystem bursts.
+// Batch notification for Fs_Changed / in-process FSEvents: O(N) string classification with at most
+// one invalidation + one control-plane bump per batch even during large filesystem bursts.
 library_store_note_fs_changed :: proc(paths: []string) {
 	if len(paths) == 0 do return
 	notes_root := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/")
-	real_notes := lib_cached_notes_real_in_memory(context.temp_allocator)
+	real_notes := notes_root != "" ? library_notes_real_root(notes_root, context.temp_allocator) : ""
 	cat_dir := catalog_dir(context.temp_allocator)
 
 	all_slots: Library_Slots

@@ -545,7 +545,7 @@ instruction_prepare_override :: proc(d: ^Ledger_Data, target: string, mode: Inst
 	u, err := adoption_prepare_update(d, path)
 	if err != "" do return {}, err
 	valid := false
-	merged := instruction_read_overrides_map(input = &u.before, valid = &valid)
+	merged := instruction_read_overrides_map(u.before, valid = &valid)
 	if u.original.digest != "missing" && !valid do return {}, "invalid instruction overrides"
 	merged[target] = mode
 	b := strings.builder_make(context.temp_allocator)
@@ -1196,7 +1196,7 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 	global_raw := ""
 	global_exists := false
 	if global_path != "" {
-		if tf, ok := library_instructions_file("AGENTS.md", context.temp_allocator); ok && tf.err == "" && tf.exists {
+		if tf, ok, _ := library_instructions_file("AGENTS.md", context.temp_allocator); ok && tf.err == "" && tf.exists {
 			global_raw = tf.text
 			global_exists = true
 		}
@@ -1225,7 +1225,7 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 		oraw := ""
 		oexists := false
 		if opath != "" {
-			if tf, ok := library_instructions_file(fname, context.temp_allocator); ok && tf.err == "" && tf.exists {
+			if tf, ok, _ := library_instructions_file(fname, context.temp_allocator); ok && tf.err == "" && tf.exists {
 				oraw = tf.text
 				oexists = true
 			}
@@ -2031,14 +2031,10 @@ instruction_parse_mode :: proc(s: string) -> (Instruction_Override_Mode, bool) {
 	return .Inherit, false
 }
 
-// Reads explicit override modes from <notes_root>/instructions/overrides.json (if present and valid).
+// Parses explicit override modes from <notes_root>/instructions/overrides.json raw text (if present and valid).
 @(private = "package")
-instruction_read_overrides_map :: proc(allocator := context.temp_allocator, input: ^string = nil, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
-	if input == nil {
-		return library_instructions_overrides(allocator, valid)
-	}
+instruction_read_overrides_map :: proc(raw: string, allocator := context.temp_allocator, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
 	out := make(map[string]Instruction_Override_Mode, 4, allocator)
-	raw := input^
 	if len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return out
@@ -2100,7 +2096,7 @@ rule_truncate_utf8_line :: proc(s: string, max_bytes: int) -> string {
 @(private = "package")
 rule_has_managed_instructions :: proc(harness: string) -> bool {
 	for fname in rule_managed_files_for_harness(harness) {
-		tf, ok := library_instructions_file(fname, context.temp_allocator)
+		tf, ok, _ := library_instructions_file(fname, context.temp_allocator)
 		if ok && tf.err == "" && tf.exists && strings.trim_space(tf.text) != "" {
 			return true
 		}
@@ -2121,7 +2117,7 @@ rule_load_managed_instructions :: proc(harness: string, allocator := context.tem
 	entries := make([dynamic]Entry, 0, 2, context.temp_allocator)
 	files := rule_managed_files_for_harness(harness, context.temp_allocator)
 	for fname in files {
-		tf, ok := library_instructions_file(fname, context.temp_allocator)
+		tf, ok, _ := library_instructions_file(fname, context.temp_allocator)
 		if !ok || tf.err != "" || !tf.exists do continue
 		if strings.trim_space(tf.text) == "" do continue
 		redacted := memory_redact(tf.text, context.temp_allocator)

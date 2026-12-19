@@ -672,7 +672,7 @@ subagent_load_role_profile_disk :: proc(m: Subagent_Role_Meta, allocator := cont
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	if notes_root == "" do return view
-	real_notes := strings.trim_right(fs_real(notes_root), "/")
+	real_notes := library_notes_real_root(notes_root, context.temp_allocator)
 	if real_notes == "" || path_kind(real_notes) != .Dir do return view
 
 	idir := fmt.tprintf("%s/instructions", real_notes)
@@ -750,7 +750,7 @@ subagent_load_custom_managed_profiles_disk :: proc(allocator := context.temp_all
 	adir_disp := subagent_profiles_dir(context.temp_allocator)
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	if notes_root == "" do return out
-	real_notes := strings.trim_right(fs_real(notes_root), "/")
+	real_notes := library_notes_real_root(notes_root, context.temp_allocator)
 	if real_notes == "" || path_kind(real_notes) != .Dir do return out
 
 	idir := fmt.tprintf("%s/instructions", real_notes)

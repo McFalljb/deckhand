@@ -228,6 +228,10 @@ editor_tick :: proc() {
 			fc := core.Fs_Changed{paths = make([]string, len(paths), context.temp_allocator), flags = make([]u32, len(paths), context.temp_allocator)}
 			for p, i in paths do fc.paths[i], fc.flags[i] = p.path, p.flags
 			client_internal(fc)
+		} else {
+			ev_paths := make([]string, len(paths), context.temp_allocator)
+			for p, i in paths do ev_paths[i] = p.path
+			core.library_store_note_fs_changed(ev_paths)
 		}
 		for p in paths {
 			if !client_separate() do core.reload_fs_event(p.path) // one of pi's config folders? (reload.odin; a separate core polls)

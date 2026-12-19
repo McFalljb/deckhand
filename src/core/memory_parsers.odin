@@ -3823,7 +3823,7 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 		if ch == '>' do return false
 	}
 
-	toks := memory_shell_tokenize(s)
+	toks, _ := shell_tokenize_texts(s, SHELL_TOK_CODEX_VIEWER)
 	if len(toks) < 2 do return false
 
 	fi := 0

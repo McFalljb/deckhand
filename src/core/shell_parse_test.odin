@@ -1,5 +1,6 @@
 package core
 
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -216,9 +217,12 @@ shell_parse_segments_redirects_heredocs_and_subshells :: proc(t: ^testing.T) {
 
 @(test)
 shell_parse_no_memory_leaks :: proc(t: ^testing.T) {
-	// Exercise every allocating path with the tracked heap allocator (`context.allocator`)
-	// on happy paths, empty inputs, and mid-stream strict errors to prove zero leaks.
-	alloc := context.allocator
+	// Exercise every allocating path under an explicit Tracking_Allocator on happy paths,
+	// empty inputs, and mid-stream strict errors, asserting 0 leaks and 0 bad frees.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	alloc := mem.tracking_allocator(&track)
 
 	// 1. shell_split_segments on heap allocator.
 	segs := shell_split_segments("echo $(cat .env) && ls | wc -l", SHELL_SPLIT_SECRET, alloc)
@@ -259,4 +263,14 @@ shell_parse_no_memory_leaks :: proc(t: ^testing.T) {
 	testing.expect(t, sv_ok && sv_err == "" && len(sv_ok_args) == 4)
 	for s in sv_ok_args do delete(s, alloc)
 	delete(sv_ok_args, alloc)
+
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+
+	// Codex readonly viewer parity: empty quoted tokens dropped, unquoted backslash literal,
+	// and subst delimiters not skipped over `;`.
+	testing.expect(t, codex_shell_seg_is_readonly_viewer(`sed -n '1p' "" /root/skills/slug/SKILL.md`))
+	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`\"=/R/other/SKILL.md)tail1p more `))
+	viewer_segs := shell_split_segments("cat `echo a; echo b` /R/slug/SKILL.md", SHELL_SPLIT_CODEX_VIEWER)
+	testing.expect_value(t, len(viewer_segs), 2)
 }

@@ -166,6 +166,8 @@ package main
 //   assert_result PATH VALUE   same, on the last command's result JSON
 //   assert_finished PATH VALUE same, on the last long-running command's finished result
 //   state_json NAME            app state as JSON to build/NAME.json
+//   view_file SELECTOR NAME    the window's deck.view SELECTOR (tools, atlas, settings...) as it
+//                              renders it now, over its control plane, to build/NAME.json
 //   screen_hashes              log every terminal's screen_hash (tab id, holder terminal, hash)
 //   quit                       quit without confirmation; exit status 1 if an assert failed. A
 //                              separate core quits too (Quit, as in process: keep_sessions holds),
@@ -1320,6 +1322,10 @@ autotest_step :: proc() {
 			_ = os.write_entire_file(fmt.tprintf("build/%s.json", args[0]), transmute([]u8)at.last_result)
 		case "state_json":
 			_ = os.write_entire_file(fmt.tprintf("build/%s.json", args[0]), transmute([]u8)script_state_json())
+		case "view_file":
+			cp := core.ui_window_view()
+			text, _ := core.ui_view_json(state, args[0], {}, &cp)
+			_ = os.write_entire_file(fmt.tprintf("build/%s.json", args[1]), transmute([]u8)text)
 		case "screen_hashes": // screen_hashes: per terminal tab "[autotest] screen_hash <tab id> <held> <hash>" (snapshot.odin)
 			if client_separate() { // the window's copies (the core's terminals are in its process)
 				for id, v in term_views do if v.gt != nil {

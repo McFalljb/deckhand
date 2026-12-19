@@ -1,0 +1,11 @@
+# tests/scripts/cp-window.sh: the window's control plane is the core's (#635). A pi tab runs in the
+# project; a change the core makes outside the window's own UI tree (a script command) shows.
+waitfor ARGS: 15000
+wait 3000
+view_file tools cp-window-tools
+ui_command {"type":"set_project_harness","project_id":$project,"harness":"pi","field":"model","value":"cpw-model"}
+assert_result ok true
+wait 2500
+view_file atlas cp-window-atlas
+view_file settings cp-window-settings
+quit

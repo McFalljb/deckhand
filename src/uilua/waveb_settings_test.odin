@@ -203,7 +203,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check%2F/SKILL.md","enabled":true,"version":2}],
 			"can_manage_tools":true,"subagent_project":"/repo/harbor",
 			"subagent_templates":[{"id":"blank","title":"Blank"},{"id":"worker","title":"Worker"},{"id":"security-auditor","title":"Security Auditor"},{"id":"test-writer","title":"Test Writer"},{"id":"blender-artist","title":"Blender Artist"},{"id":"docs-writer","title":"Docs Writer"},{"id":"migration-worker","title":"Migration Worker"}],
-			"subagent_native":[{"name":"native-writer","path":"/repo/harbor/.codex/agents/writer.toml","harness":"codex","scope":"project","project_cwd":"/repo/harbor","pi_native_wins":false},{"name":"native-writer","path":"/native/writer.md","harness":"copilot","scope":"global"}],
+			"subagent_native":[{"name":"native-writer","path":"/repo/harbor/.codex/agents/writer.toml","harness":"codex","scope":"project","project_cwd":"/repo/harbor","pi_native_wins":false,"can_archive":true},{"name":"native-writer","path":"/native/writer.md","harness":"copilot","scope":"global","can_archive":false}],
 			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md","description":"Reviews changes","harnesses":["pi","codex"],"projects":["/repo/harbor"]},
 				{"role":"custom","id":"custom","scope":"project","name":"Project copy","project_cwd":"/repo/harbor","path":"/repo/harbor/.deckhand/agents/custom.md","pi_native_wins":true}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
 			"harness_overlays":[{"id":"pin","harness":"pi","row_id":"pi","status":"pending","content":{"min_version":"1.0.0"}}]}`))
@@ -530,11 +530,15 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "adopt:1")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "adopt-slug", "change", `{"value":"writer-copy"}`)
-			waveb_fire(t, &h, p, "adopt", "press", "", `"action":"subagent_adopt"`, `"source_path":"/repo/harbor/.codex/agents/writer.toml"`, `"archive_native":false`, `"scope":"project"`, `"project_cwd":"/repo/harbor"`, `"slug":"writer-copy"`)
+			for archive in ([]bool{true, false}) {
+				if !archive do waveb_fire(t, &h, p, "copy/archive", "toggle")
+				waveb_fire(t, &h, p, "adopt", "press", "", `"action":"subagent_adopt"`, `"source_path":"/repo/harbor/.codex/agents/writer.toml"`, fmt.tprintf(`"archive_native":%v`, archive), `"scope":"project"`, `"project_cwd":"/repo/harbor"`, `"slug":"writer-copy"`)
+			}
 			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
 			waveb_fire(t, &h, p, "tool:native:crew:2")
 			waveb_fire(t, &h, p, "adopt:2")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "adopt-slug")].text), "")
+			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "copy/archive")].flags)
 			waveb_fire(t, &h, p, "adopt", "press", "", `"action":"subagent_adopt"`, `"source_path":"/native/writer.md"`, `"archive_native":false`, `"scope":"global"`)
 			if p == PROFILE_COMPACT do waveb_fire(t, &h, p, "back-list")
 			waveb_fire(t, &h, p, "show")

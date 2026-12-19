@@ -2749,9 +2749,10 @@ write** reverses that write. The date status refers to those files, not to a run
 **Found in harness files → Show → Copy into shared AGENTS.md…** or **Copy into pi.md…** previews
 an import (`instructions_adopt`). Check the destination and choose **Confirm copy** or
 **Confirm overwrite**. This replaces the destination’s contents; it doesn’t merge them.
-**Archive original (recommended)** backs up the source and removes verified symlinks.
-Turn it off to keep the original. Read-only or symlinked sources are copy-only. **Cancel**
-leaves the files alone. If a source changes, preview it again.
+**Archive original (recommended)** is on by default. It moves the source to
+`<data>/adoption-backups/` and removes verified symlinks. Turn it off to keep the original,
+or restore it later from **Activity & Audit**. Read-only or symlinked sources are copy-only.
+**Cancel** leaves the files alone. If a source changes, preview it again.
 
 With no project open (in **Atlas**, say), **What … will receive** and **Found in harness files**
 list only your global harness files. A project’s own, such as its
@@ -3287,9 +3288,12 @@ second line tells you where each one applies. Search by name, file or project, o
 - **Filter → Found in harness files → Copy into Deckhand…** previews a copy (`skill_adopt`).
   If the name is taken, edit **New skill name** and choose **Preview new name**. Choose
   **All projects**, **Only current project** or several projects, then **Confirm copy**.
-  **Archive original and clean up symlinks** is off by default. Read-only and symlinked
-  sources stay in place. To copy several, use the library’s **… → Copy all found skills…**,
-  review the list, then **Copy listed skills** (`skills_adopt_all`). **Trust changed files…**
+  **Archive original (recommended)** is on by default. It moves the source to
+  `<data>/adoption-backups/` and removes verified symlinks. To copy several, use the library’s
+  **… → Copy all found skills…**, review the list, then **Copy listed skills** (`skills_adopt_all`).
+  **Archive originals where possible** is also on by default. Turn off archiving to keep the
+  originals, or restore them later from **Activity & Audit**. Read-only and symlinked sources
+  stay in place. **Trust changed files…**
   in the same menu trusts changed sibling files for all non-archived skills after confirmation
   (`skills_trust_all`).
 - **Filter → Archived or removed** lists archived skills and backups made by **Remove…**
@@ -3311,12 +3315,14 @@ default…** for a customized built-in. **Archive…** removes a custom profile 
 If the file changed since it was opened, reopen it rather than overwriting the change.
 
 **Filter → Found in harness files** shows profiles discovered in pi, Claude Code, Codex,
-Antigravity and Copilot. **Copy into Deckhand…** keeps the original; use a new slug if
-the name is taken. Check for conflicts: a native profile may take precedence over Deckhand’s
-copy (`shadows_deckhand`) or share a name with a different harness’s profile (`cross_harness_collision`).
-The library’s **… → Copy all found profiles… → Copy profiles** copies the selected scope
-(`subagents_adopt_all`). Both bulk copy flows leave originals in place unless you choose
-**Archive originals where possible**. Backups are in **Activity & Audit**.
+Antigravity and Copilot. Choose **Copy into Deckhand…** and enter a new slug if the name
+is taken. The library’s **… → Copy all found profiles… → Copy profiles** copies the selected
+scope (`subagents_adopt_all`). **Archive original (recommended)** for one profile and
+**Archive originals where possible** for several are on by default. They move eligible
+originals to `<data>/adoption-backups/`. Restore them from **Activity & Audit** or turn off
+archiving before copying to keep them in place. A native profile left in place may take
+precedence over Deckhand’s copy (`shadows_deckhand`) or share a name with a different
+harness’s profile (`cross_harness_collision`).
 
 ### Machines
 
@@ -3825,8 +3831,9 @@ export to the harness folder. Recall excludes stale skills and active exports al
 in `<available_skills>`. A pi tab using `antigravity/*` or `antigravity-<name>/*` also sees
 `agy` skills and native Antigravity skills (`via: "agy"`); that doesn't apply to Claude Bridge.
 
-**What happens to originals?** Use **Found in harness files → Copy into Deckhand…** to keep
-native files in place. For bulk copies with archiving, check `<data dir>/adoption-backups/<id>/`.
+**What happens to originals?** When you copy instructions, skills or Crew profiles in
+Settings, Deckhand archives eligible originals by default. Turn off archiving to leave them
+in place. Restore a backup from **Activity & Audit** (`<data>/adoption-backups/<id>/`).
 Discovery groups links to the same file (`linked_paths`). Archiving with `cleanup_symlinks`
 records verified aliases in `manifest.json` so `adoption_restore` can recreate them. **Remove…**
 on a direct skill symlink removes only the link. Read-only Copilot sources, managed Antigravity

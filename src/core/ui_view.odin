@@ -3171,6 +3171,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 			uv_s(b, `,"project_cwd":`, x.project_path)
 			uv_s(b, `,"path":`, x.path)
 			uv_b(b, `,"already_in_deckhand":`, x.already_in_deckhand)
+			uv_b(b, `,"can_archive":`, x.can_archive)
 			uv_subagent_collision(b, x.shadows)
 			strings.write_byte(b, '}')
 		}

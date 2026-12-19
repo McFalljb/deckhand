@@ -4072,7 +4072,7 @@ memory_tab_account_dir :: proc(tab_id: u64, h: Harness) -> string {
 	if h == .Copilot do return memory_default_account_dir(.Copilot)
 	if tab_id != 0 {
 		if _, tab, _ := find_tab(tab_id); tab != nil {
-			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h {
+			if ct, is_cl := tab.kind.(Agent_Tab); is_cl && agent_tab_harness(ct.harness) == h {
 				d := claude_account_dir(ct.account, h)
 				if d != "" {
 					cleaned, _ := filepath.clean(d, context.temp_allocator)

@@ -716,8 +716,8 @@ codex_cache_read :: proc(file: string) -> map[string]Codex_Meta {
 	out := make(map[string]Codex_Meta, context.temp_allocator)
 	fi, err := os.stat(file, context.temp_allocator)
 	if err != nil || fi.type != .Regular || fi.size > CODEX_CACHE_BYTES_MAX do return out
-	data, rerr := os.read_entire_file(file, context.temp_allocator)
-	if rerr != nil do return out
+	data, rerr := fsio_read_bytes(file, {max_bytes = CODEX_CACHE_BYTES_MAX, use_fsnap = false})
+	if rerr != .None do return out
 	text := string(data)
 	first := true
 	for line in strings.split_lines_iterator(&text) {
@@ -788,10 +788,8 @@ codex_index_refresh :: proc(homes: []Disk_Home) -> (changed: bool) {
 	for h in homes {
 		path := strings.concatenate({h.account, "/", CODEX_INDEX_FILE}, context.temp_allocator)
 		// never a FIFO or a link (open would block, or go elsewhere)
-		fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
-		st: posix.stat_t
-		if fd < 0 || posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
-			if fd >= 0 do posix.close(fd)
+		kind, is_link, lst := fsio_lstat(path)
+		if is_link || kind != .File {
 			sync.lock(&codex_cache.mu)
 			if h.account in codex_cache.index {
 				for k in codex_cache.index do if k == h.account {
@@ -803,27 +801,29 @@ codex_index_refresh :: proc(homes: []Disk_Home) -> (changed: bool) {
 			sync.unlock(&codex_cache.mu)
 			continue
 		}
-		size := i64(st.st_size)
-		mtime := i64(st.st_mtim.tv_sec) * 1e9 + i64(st.st_mtim.tv_nsec)
 		sync.lock(&codex_cache.mu)
 		old, had := codex_cache.index[h.account]
 		sync.unlock(&codex_cache.mu)
-		if had && old.size == size && old.mtime == mtime {
-			posix.close(fd)
+		if had && old.size == lst.size && old.mtime == lst.mtime {
 			continue
 		}
-		start := max(0, size - CODEX_INDEX_BYTES_MAX)
-		buf := make([]u8, size - start, context.temp_allocator)
-		got := 0
-		for got < len(buf) {
-			want := len(buf) - got
-			n := int(posix.pread(fd, raw_data(buf[got:]), uint(want), posix.off_t(start + i64(got))))
-			if n <= 0 do break
-			got += n
+		r := fsio_read(path, {max_bytes = CODEX_INDEX_BYTES_MAX, nofollow = true, tail = true, use_fsnap = false})
+		if r.err != .None {
+			sync.lock(&codex_cache.mu)
+			if h.account in codex_cache.index {
+				for k in codex_cache.index do if k == h.account {
+					forget(k)
+					break
+				}
+				changed = true
+			}
+			sync.unlock(&codex_cache.mu)
+			continue
 		}
-		posix.close(fd)
-		text := string(buf[:got])
-		if start > 0 { // it starts inside a line
+		size := r.stamp.size
+		mtime := r.stamp.mtime
+		text := r.text
+		if r.cut { // it starts inside a line
 			nl := strings.index_byte(text, '\n')
 			text = nl >= 0 ? text[nl + 1:] : ""
 		}

@@ -92,11 +92,11 @@ claude_rows_transcript_and_model :: proc(t: ^testing.T) {
 	_, tab := r_claude_session(t, pid)
 	r := core.run_command(core.Claude_Session_Report{tab_id = tab, session_id = sid, source = "startup", transcript_path = transcript, model = "claude-opus-5[1m]"}, R_SCRIPT)
 	testing.expect(t, r.ok, r.error)
-	rec, _ := core.claude_record(sid)
+	rec, _ := core.agent_record(sid)
 	if !testing.expect(t, rec != nil) do return
 	testing.expect_value(t, rec.transcript, transcript)
 	testing.expect_value(t, rec.model, "claude-opus-5[1m]")
-	_, _, ct := core.claude_tab_of(tab)
+	_, _, ct := core.agent_tab_of(tab)
 	testing.expect_value(t, ct.model, "claude-opus-5[1m]")
 	// a new conversation's file may not exist yet: its folder is checked
 	later := fmt.tprintf("%s/projects/-y/%s.jsonl", cfg, sid)
@@ -121,7 +121,7 @@ claude_rows_transcript_and_model :: proc(t: ^testing.T) {
 	// a report with one: kept as before, the bad path not
 	r = core.run_command(core.Claude_Session_Report{tab_id = tab, session_id = sid, source = "resume", transcript_path = fmt.tprintf("%s/projects/link/o.jsonl", cfg)}, R_SCRIPT)
 	testing.expect(t, r.ok, r.error)
-	rec, _ = core.claude_record(sid)
+	rec, _ = core.agent_record(sid)
 	testing.expect_value(t, rec.transcript, transcript)
 	testing.expect_value(t, rec.model, "claude-opus-5[1m]") // no model in this report: kept
 	// models: one bounded token
@@ -136,7 +136,7 @@ claude_rows_transcript_and_model :: proc(t: ^testing.T) {
 	os.set_env("CLAUDE_CONFIG_DIR", cfg)
 	core.rescan_now()
 	testing.expect_value(t, core.workspace_restore(text), "")
-	rec, _ = core.claude_record(sid)
+	rec, _ = core.agent_record(sid)
 	if testing.expect(t, rec != nil) {
 		testing.expect_value(t, rec.transcript, transcript)
 		testing.expect_value(t, rec.model, "claude-opus-5[1m]")
@@ -148,7 +148,7 @@ claude_rows_transcript_and_model :: proc(t: ^testing.T) {
 	os.set_env("CLAUDE_CONFIG_DIR", cfg)
 	core.rescan_now()
 	testing.expect_value(t, core.workspace_restore(bad), "")
-	rec, _ = core.claude_record(sid)
+	rec, _ = core.agent_record(sid)
 	if testing.expect(t, rec != nil) do testing.expect_value(t, rec.transcript, "")
 }
 
@@ -224,9 +224,9 @@ claude_rows_model_switch :: proc(t: ^testing.T) {
 	core.run_command(core.Claude_Session_Report{tab_id = tab, session_id = sid, source = "startup"}, R_SCRIPT)
 	r := core.run_command(core.Claude_Model_Report{tab_id = tab, model = "claude-sonnet-5"}, R_SCRIPT)
 	testing.expect(t, r.ok, r.error)
-	_, ttab, ct := core.claude_tab_of(tab)
+	_, ttab, ct := core.agent_tab_of(tab)
 	testing.expect_value(t, ct.model, "claude-sonnet-5")
-	rec, _ := core.claude_record(sid)
+	rec, _ := core.agent_record(sid)
 	testing.expect_value(t, rec.model, "claude-sonnet-5")
 	testing.expect(t, strings.contains(core.claude_tab_tip(ttab^), "claude-sonnet-5"), core.claude_tab_tip(ttab^))
 	testing.expect(t, strings.contains(core.json_path(core.run_command(core.Session_Info{project_id = pid, pi_session_id = sid}, R_UI).data, "model"), "claude-sonnet-5"))
@@ -264,7 +264,7 @@ claude_rows_question_error_dots :: proc(t: ^testing.T) {
 	// StopFailure: error, and the turn is over (held text may go)
 	testing.expect(t, core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "error"}, R_SCRIPT).ok)
 	testing.expect_value(t, view(tab), core.Row_Status.Error)
-	_, _, ct := core.claude_tab_of(tab)
+	_, _, ct := core.agent_tab_of(tab)
 	testing.expect_value(t, ct.turn, core.Claude_Turn.Idle)
 	// OSC 7501 working wins
 	_, ttab, _ := core.find_tab(tab)
@@ -321,11 +321,11 @@ claude_rows_title_push :: proc(t: ^testing.T) {
 	context.allocator = r_reset()
 	core.rescan_now()
 	testing.expect_value(t, core.workspace_restore(text), "")
-	rec, _ := core.claude_record(sid)
+	rec, _ := core.agent_record(sid)
 	if testing.expect(t, rec != nil) do testing.expect(t, rec.named, "named")
 	// renamed to nothing: not pushed
 	core.run_command(core.Claude_Rename{claude_session_id = sid, title = ""}, R_UI)
-	rec, _ = core.claude_record(sid)
+	rec, _ = core.agent_record(sid)
 	testing.expect(t, !rec.named)
 }
 
@@ -483,7 +483,7 @@ claude_rows_transcript_kept :: proc(t: ^testing.T) {
 		os.make_directory_all(fmt.tprintf("%s/projects/-y", cfg))
 		_ = os.write_entire_file(other, transmute([]u8)string("{}"))
 		core.run_command(core.Claude_Session_Report{tab_id = tab, session_id = sid, source = "resume", transcript_path = other}, R_SCRIPT)
-		rec, _ := core.claude_record(sid)
+		rec, _ := core.agent_record(sid)
 		testing.expectf(t, rec.transcript == transcript, "kept %q, not %q", rec.transcript, other)
 	}
 }
@@ -567,7 +567,7 @@ claude_rows_permission_mode :: proc(t: ^testing.T) {
 	r := core.run_command(core.New_Claude_Session{project_id = pid, args = {"--permission-mode", "plan"}, harness = .Claude}, R_UI)
 	testing.expect(t, r.ok, r.error)
 	tab := core.find_session(r.created_id).tabs[0].id
-	_, ttab, ct := core.claude_tab_of(tab)
+	_, ttab, ct := core.agent_tab_of(tab)
 	testing.expect_value(t, ct.permission_mode, "plan")
 	tip := core.claude_tab_tip(ttab^)
 	testing.expectf(t, strings.contains(tip, "plan mode"), "%s", tip)
@@ -589,14 +589,14 @@ claude_rows_permission_mode :: proc(t: ^testing.T) {
 	defer state.settings.claude_skip_permissions = false
 	r = core.run_command(core.New_Claude_Session{project_id = pid, harness = .Claude}, R_UI)
 	testing.expect(t, r.ok, r.error)
-	_, _, ct2 := core.claude_tab_of(core.find_session(r.created_id).tabs[0].id)
+	_, _, ct2 := core.agent_tab_of(core.find_session(r.created_id).tabs[0].id)
 	testing.expect_value(t, ct2.permission_mode, "bypassPermissions")
 	r = core.run_command(core.New_Claude_Tab{session = r.created_id, harness = .Claude}, R_CONTROL)
 	testing.expect(t, r.ok, r.error)
-	_, _, ct3 := core.claude_tab_of(r.created_id)
+	_, _, ct3 := core.agent_tab_of(r.created_id)
 	if testing.expect(t, ct3 != nil) do testing.expect_value(t, ct3.permission_mode, "")
 	// a Codex tab's hook report is not looked at (Codex reports none)
-	codex := core.Claude_Tab{harness = .Codex}
+	codex := core.Agent_Tab{harness = .Codex}
 	testing.expect(t, !core.claude_mode_report(0, &codex, "bypassPermissions"))
 	testing.expect_value(t, codex.permission_mode, "")
 }
@@ -652,7 +652,7 @@ claude_rows_permission_mode_floor :: proc(t: ^testing.T) {
 	r := core.run_command(core.New_Claude_Session{project_id = pid, args = {"--dangerously-skip-permissions"}, harness = .Claude}, R_UI)
 	testing.expect(t, r.ok, r.error)
 	tab := core.find_session(r.created_id).tabs[0].id
-	_, _, ct := core.claude_tab_of(tab)
+	_, _, ct := core.agent_tab_of(tab)
 	testing.expect_value(t, ct.permission_mode, "bypassPermissions")
 	for m in ([]string{"default", "plan", "acceptEdits"}) {
 		core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "idle", permission_mode = m}, R_SCRIPT)
@@ -663,7 +663,7 @@ claude_rows_permission_mode_floor :: proc(t: ^testing.T) {
 	// a tab started without it follows its hooks, up and down
 	r = core.run_command(core.New_Claude_Session{project_id = pid, harness = .Claude}, R_UI)
 	tab2 := core.find_session(r.created_id).tabs[0].id
-	_, _, ct2 := core.claude_tab_of(tab2)
+	_, _, ct2 := core.agent_tab_of(tab2)
 	core.run_command(core.Claude_Turn_Report{tab_id = tab2, state = "idle", permission_mode = "bypassPermissions"}, R_SCRIPT)
 	testing.expect_value(t, ct2.permission_mode, "bypassPermissions")
 	core.run_command(core.Claude_Turn_Report{tab_id = tab2, state = "idle", permission_mode = "default"}, R_SCRIPT)

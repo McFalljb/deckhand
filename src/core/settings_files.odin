@@ -779,8 +779,8 @@ settings_packages :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	path := fmt.tprintf("%s/settings.json", pi_agent_dir())
 	if k, st := path_stat(path); k != .File || st.size > 4 << 20 do return out[:]
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return out[:]
+	data, err := fsio_read_bytes(path, {max_bytes = 4 << 20})
+	if err != .None do return out[:]
 	v, jerr := jg.parse(data, .JSON5, true, context.temp_allocator)
 	if jerr != nil do return out[:]
 	root, _ := v.(json.Object)

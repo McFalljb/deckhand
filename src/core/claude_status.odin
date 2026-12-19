@@ -129,7 +129,7 @@ rt_of :: proc(tab_id: u64) -> ^Status_Rt {
 claude_status_tick :: proc(now := time.Tick{}) {
 	now := now == {} ? time.tick_now() : now
 	for &s in state.open_sessions do for &tab in s.tabs {
-		ct, is := &tab.kind.(Claude_Tab)
+		ct, is := &tab.kind.(Agent_Tab)
 		if !is || tab.status != .Running do continue
 		r := rt_of(tab.id)
 		if r.up == {} {
@@ -174,7 +174,7 @@ claude_status_tick :: proc(now := time.Tick{}) {
 // hook always reports one), CLAUDE_HOOKS_GRACE after its prompt came up.
 claude_hooks_silent :: proc(tab: ^Tab, now := time.Tick{}) -> bool {
 	if replica_process do return tab.live.claude_quiet // the core's (Tab_Live)
-	ct, is := &tab.kind.(Claude_Tab)
+	ct, is := &tab.kind.(Agent_Tab)
 	if !is do return false
 	switch ct.harness {
 	case .Agy: return false // no hooks (agy.odin)
@@ -224,7 +224,7 @@ version_triple :: proc(s: string) -> (n: [3]u32, ok: bool) {
 
 // Whether version v is a known version below min (dotted numbers; a suffix such as -beta.1 is
 // ignored). Anything else ("", "build:…", another scheme): false, no hint.
-claude_version_below :: proc(v, min: string) -> bool {
+harness_version_below :: proc(v, min: string) -> bool {
 	a, ok_a := version_triple(v)
 	b, ok_b := version_triple(min)
 	if !ok_a || !ok_b do return false
@@ -257,7 +257,7 @@ claude_update_command_now :: proc() -> string {
 // Whether a running Codex tab's bar says it is signed out: `codex login status` said so (codex.odin)
 // and its OSC 7501 has not reported in this run (Codex reports none behind its login screen).
 codex_signed_out_due :: proc(tab: ^Tab) -> bool {
-	ct, is := tab.kind.(Claude_Tab)
+	ct, is := tab.kind.(Agent_Tab)
 	// another machine's tab: this Mac's sign-in says nothing of it (its own screen is in its terminal)
 	if !is || !harness_is_codex(ct.harness) || tab.machine != 0 || tab.status != .Running || codex_login_state(ct.account) != .Signed_Out do return false
 	r, has := status_rt[tab.id]
@@ -267,9 +267,9 @@ codex_signed_out_due :: proc(tab: ^Tab) -> bool {
 // The version a tab's Claude Code started with, when it is old ("" = new enough or unknown).
 @(private = "file")
 old_version :: proc(tab: ^Tab) -> string {
-	if ct, is := tab.kind.(Claude_Tab); is && !harness_is_claude(ct.harness) do return "" // Claude Code's minimum only (Codex's rule is codex_start's)
+	if ct, is := tab.kind.(Agent_Tab); is && !harness_is_claude(ct.harness) do return "" // Claude Code's minimum only (Codex's rule is codex_start's)
 	v := tab.reload.version
-	if !claude_version_below(v, CLAUDE_MIN_VERSION) do return ""
+	if !harness_version_below(v, CLAUDE_MIN_VERSION) do return ""
 	return v
 }
 
@@ -277,9 +277,9 @@ old_version :: proc(tab: ^Tab) -> string {
 // than Deckhand's minimum.
 claude_status_message :: proc(tab: ^Tab, now := time.Tick{}) -> string {
 	if tab == nil do return ""
-	if _, is := tab.kind.(Claude_Tab); !is || tab.status != .Running do return ""
+	if _, is := tab.kind.(Agent_Tab); !is || tab.status != .Running do return ""
 	if replica_process do return tab.live.claude_status // the core's (Tab_Live): its dismissals, its harness
-	switch tab.kind.(Claude_Tab).harness {
+	switch tab.kind.(Agent_Tab).harness {
 	case .Codex:
 		if rt_of(tab.id).dismissed do return ""
 		if codex_signed_out_due(tab) do return CODEX_SIGNED_OUT
@@ -317,7 +317,7 @@ claude_status_dismiss :: proc(tab: ^Tab, now := time.Tick{}) {
 		if claude_status_dismiss_send != nil do claude_status_dismiss_send(tab.id)
 		return
 	}
-	if ct, is := tab.kind.(Claude_Tab); is {
+	if ct, is := tab.kind.(Agent_Tab); is {
 		switch ct.harness {
 		case .Codex, .Agy, .Copilot:
 			rt_of(tab.id).dismissed = true // its bars, for this run
@@ -367,7 +367,7 @@ claude_status_turn :: proc(s: ^Open_Session, tab: ^Tab, was: Claude_Turn, st: st
 // The dot's fallback (tab_status_view): a running Claude tab whose process never reported OSC
 // 7501 gets its dot from the hooks' turn.
 claude_status_dot :: proc(tab: Tab, dot: Row_Status) -> Row_Status {
-	ct, is := tab.kind.(Claude_Tab)
+	ct, is := tab.kind.(Agent_Tab)
 	if !is || tab.status != .Running || tab.prog.state != .None || dot != .None do return dot
 	#partial switch ct.turn {
 	case .Working: return .Running

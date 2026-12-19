@@ -209,11 +209,11 @@ tab_kind_bare :: proc(k: Tab_Kind) -> Tab_Kind {
 	case Browser_Tab:  return Browser_Tab{}
 	case App_Tab:        return App_Tab{}
 	case Atlas_View_Tab: return k.(Atlas_View_Tab)
-	case Claude_Tab:
+	case Agent_Tab:
 		// its hooks' turn and how its last turn ended: what its dot is made of (claude_status_dot,
 		// tab_status_view), so its row and next_needing_you see a permission or an error
-		ct := k.(Claude_Tab)
-		return Claude_Tab{turn = ct.turn <= max(Claude_Turn) ? ct.turn : .Unknown, ended = ct.ended <= max(Claude_Ended) ? ct.ended : .None, harness = ct.harness}
+		ct := k.(Agent_Tab)
+		return Agent_Tab{turn = ct.turn <= max(Claude_Turn) ? ct.turn : .Unknown, ended = ct.ended <= max(Claude_Ended) ? ct.ended : .None, harness = ct.harness}
 	}
 	return Shell_Tab{}
 }

@@ -386,7 +386,7 @@ tr_tab :: proc(spec: string) -> Tab {
 	case "question": t.kind, t.agent, t.question = Pi_Tab{}, .Idle, true
 	case "browser":  t.kind = Browser_Tab{url = strings.clone("file:///x.html")}
 	case "app":      t.kind = App_Tab{exit_code = -1}
-	case "claude":   t.kind = Claude_Tab{harness = .Claude}
+	case "claude":   t.kind = Agent_Tab{harness = .Claude}
 	case "editor":   t.kind = Editor_Tab{path = fmt.aprintf("/tmp/proj/%s.txt", f[0])}
 	case:
 		t.kind = Pi_Tab{}

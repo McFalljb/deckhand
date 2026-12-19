@@ -312,7 +312,7 @@ harness_overlay_guard2_semver_matches_version_triple :: proc(t: ^testing.T) {
 	}, {kind = .UI})
 	testing.expect(t, !r_big.ok, "overlay set with 1000000.0.0 must be rejected")
 
-	// Valid tighter pin "2.0.0" must work seamlessly with claude_version_below.
+	// Valid tighter pin "2.0.0" must work seamlessly with harness_version_below.
 	r_ok := run_command(Harness_Overlay_Set{
 		harness     = .Pi,
 		row_id      = "pi-subagents",
@@ -322,7 +322,7 @@ harness_overlay_guard2_semver_matches_version_triple :: proc(t: ^testing.T) {
 	base_row, _ := harness_row("pi-subagents")
 	eff := harness_effective_row(base_row)
 	testing.expect_value(t, eff.min_version, "2.0.0")
-	testing.expect(t, claude_version_below("1.9.0", eff.min_version), "1.9.0 must be below effective pin 2.0.0")
+	testing.expect(t, harness_version_below("1.9.0", eff.min_version), "1.9.0 must be below effective pin 2.0.0")
 }
 
 @(test)
@@ -471,7 +471,7 @@ harness_overlay_guard3_broadened_and_real_status_path :: proc(t: ^testing.T) {
 	tab := Tab{
 		id     = tab_id,
 		status = .Running,
-		kind   = Claude_Tab{harness = .Claude},
+		kind   = Agent_Tab{harness = .Claude},
 		prog   = {progress = -1},
 	}
 	sess := Open_Session{id = 9900, tabs = make([dynamic]Tab, runtime.heap_allocator())}

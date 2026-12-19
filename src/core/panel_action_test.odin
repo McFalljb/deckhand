@@ -222,7 +222,7 @@ panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
 	// any harness tab but pi is refused
 	for harness, hi in ([]Harness{.Claude, .Codex, .Copilot, .Agy}) {
 		s := Open_Session{id = u64(20 + hi), agent = .Claude, pi_session_id = strings.clone(fmt.tprintf("cl-%d", hi)), cwd = strings.clone("/tmp")}
-		append(&s.tabs, Tab{id = u64(200 + hi), kind = Claude_Tab{harness = harness}, title = strings.clone("agent"), status = .Running})
+		append(&s.tabs, Tab{id = u64(200 + hi), kind = Agent_Tab{harness = harness}, title = strings.clone("agent"), status = .Running})
 		append(&state.open_sessions, s)
 		testing.expectf(t, !run_command(Panel_Action{tab_id = u64(200 + hi), panel = "subagents", row = "run-1", action = "open"}, ui, request_id = 20).ok, "%v tab refused", harness)
 	}
@@ -906,7 +906,7 @@ panel_v2_fields_prompt_text_and_claude_transcript :: proc(t: ^testing.T) {
 	}
 	append(&cs.tabs, Tab{
 		id     = 201,
-		kind   = Claude_Tab{harness = .Agy},
+		kind   = Agent_Tab{harness = .Agy},
 		title  = strings.clone("agy"),
 		status = .Running,
 	})
@@ -972,7 +972,7 @@ panel_subagent_transcript_refuses_agy_and_redacts_secrets :: proc(t: ^testing.T)
 		cwd           = strings.clone(fake_cwd),
 		active_tab    = 301,
 	}
-	append(&cs.tabs, Tab{id = 301, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&cs.tabs, Tab{id = 301, kind = Agent_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
 	append(&state.open_sessions, cs)
 	state.current_session = 30
 
@@ -1101,7 +1101,7 @@ panel_subagent_bare_stop_no_ghost_or_eviction :: proc(t: ^testing.T) {
 		cwd           = strings.clone("/tmp"),
 		active_tab    = 311,
 	}
-	append(&cs.tabs, Tab{id = 311, kind = Claude_Tab{harness = .Agy}, title = strings.clone("agy"), status = .Running})
+	append(&cs.tabs, Tab{id = 311, kind = Agent_Tab{harness = .Agy}, title = strings.clone("agy"), status = .Running})
 	append(&state.open_sessions, cs)
 	state.current_session = 31
 
@@ -1257,9 +1257,9 @@ panel_claude_subagent_usage_from_transcript :: proc(t: ^testing.T) {
 	}
 	_ = os.write_entire_file(path, transmute([]u8)strings.concatenate({`{"type":"user","message":{"role":"user","content":"go"}}` + "\n", reply("m1", 10, 1000, 200, 5), reply("m2", 20, 1200, 0, 1)}, context.temp_allocator))
 	cs := Open_Session{id = 40, agent = .Claude, pi_session_id = strings.clone("usage-sess"), cwd = strings.clone(dir), active_tab = 401}
-	append(&cs.tabs, Tab{id = 401, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&cs.tabs, Tab{id = 401, kind = Agent_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
 	append(&state.open_sessions, cs)
-	_, tab, _ := claude_tab_of(401)
+	_, tab, _ := agent_tab_of(401)
 	cc := Caller{kind = .Panel, tab_id = 401, claude = true}
 	row :: proc(tab: ^Tab) -> Panel_Row {
 		for p in tab.panels do if p.id == "subagents" do for r in p.rows do if r.id == "ag-u" do return r
@@ -1293,7 +1293,7 @@ panel_claude_subagent_fifo_transcript_never_blocks :: proc(t: ^testing.T) {
 	fifo := fmt.tprintf("%s/agent-f.jsonl", dir)
 	if !testing.expect(t, posix.mkfifo(strings.clone_to_cstring(fifo, context.temp_allocator), {.IRUSR, .IWUSR}) == .OK, "mkfifo") do return
 	cs := Open_Session{id = 41, agent = .Claude, pi_session_id = strings.clone("fifo-sess"), cwd = strings.clone(dir), active_tab = 411}
-	append(&cs.tabs, Tab{id = 411, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&cs.tabs, Tab{id = 411, kind = Agent_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
 	append(&state.open_sessions, cs)
 	cc := Caller{kind = .Panel, tab_id = 411, claude = true}
 	before := sync.atomic_load(&claude_disk_bytes_read)
@@ -1354,9 +1354,9 @@ panel_claude_subagent_usage_reads_to_end_at_stop :: proc(t: ^testing.T) {
 	body := strings.concatenate({reply("m1", 10, 1), strings.repeat(filler, 330, context.temp_allocator), reply("m2", 20, 2)}, context.temp_allocator) // about 2.6 MiB
 	_ = os.write_entire_file(path, transmute([]u8)body)
 	cs := Open_Session{id = 42, agent = .Claude, pi_session_id = strings.clone("usage2-sess"), cwd = strings.clone(dir), active_tab = 421}
-	append(&cs.tabs, Tab{id = 421, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&cs.tabs, Tab{id = 421, kind = Agent_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
 	append(&state.open_sessions, cs)
-	_, tab, _ := claude_tab_of(421)
+	_, tab, _ := agent_tab_of(421)
 	cc := Caller{kind = .Panel, tab_id = 421, claude = true}
 	row :: proc(tab: ^Tab) -> Panel_Row {
 		for p in tab.panels do if p.id == "subagents" do for r in p.rows do if r.id == "ag-v" do return r

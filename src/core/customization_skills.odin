@@ -556,7 +556,7 @@ customization_discover_native_skills_for_session :: proc(
 			tab_acct := ""
 			if tab_id != 0 {
 				if _, tab, _ := find_tab(tab_id); tab != nil {
-					if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h && ct.account != "" {
+					if ct, is_cl := tab.kind.(Agent_Tab); is_cl && agent_tab_harness(ct.harness) == h && ct.account != "" {
 						tab_acct = strings.trim_right(ct.account, "/")
 					}
 				}

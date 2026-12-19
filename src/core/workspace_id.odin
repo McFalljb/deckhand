@@ -18,7 +18,6 @@ package core
 // takes the checkout's ids and keeps its documents (the same Doc_Ids, re-keyed).
 
 import "core:encoding/json"
-import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import jg "../jsonguard"
@@ -58,8 +57,8 @@ ws_reg_load :: proc() {
 	ws_reg.loaded = true
 	p := workspace_ids_path()
 	if p == "" do return
-	data, err := os.read_entire_file_from_path(p, context.temp_allocator)
-	if err != nil do return
+	data, err := fsio_read_bytes(p, {max_bytes = 4 << 20, use_fsnap = false})
+	if err != .None do return
 	f: Workspace_Ids_File
 	if jg.unmarshal(data, &f, .JSON) != nil do return
 	ws_reg.file = f
@@ -122,8 +121,8 @@ checkout_locate :: proc(path: string) -> (top, common: string, git: bool) {
 		case .Dir:
 			return dir, fs_real(dot), true
 		case .File:
-			data, err := os.read_entire_file_from_path(dot, context.temp_allocator)
-			if err != nil do break
+			data, err := fsio_read_bytes(dot, {max_bytes = 64 * 1024})
+			if err != .None do break
 			line := strings.trim_space(string(data))
 			if !strings.has_prefix(line, "gitdir:") do break
 			gd := strings.trim_space(line[len("gitdir:"):])
@@ -131,7 +130,7 @@ checkout_locate :: proc(path: string) -> (top, common: string, git: bool) {
 			gd = fs_real(gd)
 			if gd == "" do break
 			common = gd
-			if cd, cerr := os.read_entire_file_from_path(strings.concatenate({gd, "/commondir"}, context.temp_allocator), context.temp_allocator); cerr == nil {
+			if cd, cerr := fsio_read_bytes(strings.concatenate({gd, "/commondir"}, context.temp_allocator), {max_bytes = 64 * 1024}); cerr == .None {
 				c := strings.trim_space(string(cd))
 				if !filepath.is_abs(c) do c = strings.concatenate({gd, "/", c}, context.temp_allocator)
 				if r := fs_real(c); r != "" do common = r

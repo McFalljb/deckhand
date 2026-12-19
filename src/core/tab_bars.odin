@@ -10,11 +10,11 @@ import "core:strings"
 
 // A Claude or Codex tab's held texts, in one line: "1 message from Atlas waits: you are typing a
 // message · “…”".
-claude_held_message :: proc(tab: ^Tab, ct: ^Claude_Tab) -> string {
+claude_held_message :: proc(tab: ^Tab, ct: ^Agent_Tab) -> string {
 	n := len(ct.held)
 	if n == 0 do return ""
 	who := ct.held[0].who
-	_, why := claude_ready(tab, ct)
+	_, why := agent_tab_ready(tab, ct)
 	if why == "" do why = "sending"
 	return fmt.tprintf("%d %s from %s %s: %s · “%s”", n, n == 1 ? "message" : "messages", who, n == 1 ? "waits" : "wait", why, held_preview(ct.held[0].text))
 }
@@ -81,7 +81,7 @@ web_bars_json :: proc() -> string {
 		for &t in s.tabs {
 			if t.machine != 0 do continue
 			#partial switch &k in t.kind {
-			case Claude_Tab:
+			case Agent_Tab:
 				h := harness_word(k.harness)
 				if msg := claude_status_message(&t); msg != "" {
 					hooks := claude_hooks_silent(&t)

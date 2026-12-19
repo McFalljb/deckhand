@@ -256,8 +256,8 @@ lock_read :: proc(p: string) -> Lock_Seen {
 	if k != .File do return {}
 	s := Lock_Seen{ino = st.inode, mtime = st.mtime, ok = true}
 	if st.size > 4096 do return s
-	data, err := os.read_entire_file(p, context.temp_allocator)
-	if err != nil do return s
+	data, err := fsio_read_bytes(p, {max_bytes = 4096, use_fsnap = false})
+	if err != .None do return s
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 	if jerr != nil do return s
 	if o, oo := v.(json.Object); oo {

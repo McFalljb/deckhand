@@ -179,9 +179,9 @@ events_status_dedup_turn_finished_and_prompt_submitted :: proc(t: ^testing.T) {
 	s := Open_Session{id = 100, project_id = 1, cwd = "/tmp"}
 	append(&s.tabs,
 		Tab{id = 101, kind = Pi_Tab{}, status = .Running},
-		Tab{id = 102, kind = Claude_Tab{harness = .Claude}, status = .Running},
-		Tab{id = 103, kind = Claude_Tab{harness = .Codex}, status = .Running},
-		Tab{id = 104, kind = Claude_Tab{harness = .Agy}, status = .Running},
+		Tab{id = 102, kind = Agent_Tab{harness = .Claude}, status = .Running},
+		Tab{id = 103, kind = Agent_Tab{harness = .Codex}, status = .Running},
+		Tab{id = 104, kind = Agent_Tab{harness = .Agy}, status = .Running},
 	)
 	s.active_tab = 101
 	session_panes_init(&s)

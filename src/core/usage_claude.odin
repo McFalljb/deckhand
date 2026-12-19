@@ -34,7 +34,6 @@ import "core:math"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
 
@@ -177,7 +176,7 @@ usage_claude_tabs_tidy :: proc() {
 	heap := runtime.heap_allocator()
 	gone := make([dynamic]u64, context.temp_allocator)
 	for id in usage_tabs {
-		_, _, ct := claude_tab_of(id)
+		_, _, ct := agent_tab_of(id)
 		if ct == nil || harness_is_codex(ct.harness) do append(&gone, id)
 	}
 	for id in gone {
@@ -240,22 +239,14 @@ SETTINGS_FILE_MAX :: 1 << 20 // a settings file larger than this is not looked i
 // a link is followed (a dotfiles manager's settings.json is one).
 usage_settings_object :: proc(path: string) -> json.Object {
 	if path == "" do return nil
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NONBLOCK, .CLOEXEC})
-	if fd < 0 do return nil
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || i64(st.st_size) > SETTINGS_FILE_MAX do return nil
-	buf := make([]u8, int(st.st_size) + 1, context.temp_allocator) // one more: a file grown since is too big
-	n := 0
-	for n < len(buf) {
-		room := len(buf) - n
-		got := posix.read(fd, raw_data(buf[n:]), uint(room))
-		if got < 0 && posix.errno() == .EINTR do continue
-		if got <= 0 do break
-		n += int(got)
-	}
-	if n > SETTINGS_FILE_MAX || n == len(buf) do return nil
-	o, _ := usage_settings_parse(string(buf[:n]))
+	r := fsio_read(path, {
+		max_bytes    = SETTINGS_FILE_MAX,
+		nofollow     = false,
+		check_growth = true,
+		use_fsnap    = false,
+	})
+	if r.err != .None do return nil
+	o, _ := usage_settings_parse(r.text)
 	return o
 }
 
@@ -332,7 +323,7 @@ usage_status_line_of :: proc(x: json.Object) -> (sl: Usage_Status_Line, ok: bool
 // is the user's (DECKHAND_STATUSLINE_DEPTH stops one that runs this again).
 @(private = "file")
 usage_status_line_ours :: proc(cmd: string) -> bool {
-	cli := claude_cli_path()
+	cli := harness_cli_path()
 	return cli != "" && strings.trim_space(cmd) == strings.concatenate({sh_quote(cli), " statusline"}, context.temp_allocator)
 }
 
@@ -513,7 +504,7 @@ usage_claude_live_of :: proc(c: Claude_Usage_Report) -> Usage_Live {
 // claude.usage (run_command): the tab's own report (caller_may), of a Claude Code tab whose
 // account is configured.
 usage_claude_report_apply :: proc(c: Claude_Usage_Report) -> (Result, bool) {
-	s, tab, ct := claude_tab_of(c.tab_id)
+	s, tab, ct := agent_tab_of(c.tab_id)
 	if ct == nil || harness_is_codex(ct.harness) do return fail("no such Claude tab"), false
 	if !claude_account_known(ct.account, .Claude) do return fail("this tab's account is no longer configured"), false
 	dir := claude_account_dir(ct.account, .Claude)
@@ -776,7 +767,7 @@ usage_iso_time :: proc(s: string) -> i64 {
 
 // For tests: the --settings a Claude tab of the default account gets now, as argv lines ("" = none).
 usage_claude_settings_argv_for_test :: proc() -> string {
-	insert, _, _ := usage_claude_inject(nil, claude_cli_path(), claude_account_dir("", .Claude), "")
+	insert, _, _ := usage_claude_inject(nil, harness_cli_path(), claude_account_dir("", .Claude), "")
 	if len(insert) == 0 do return ""
 	return fmt.tprintf("%s\n%s\n", insert[0], insert[1])
 }

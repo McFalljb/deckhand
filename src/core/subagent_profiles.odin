@@ -389,8 +389,8 @@ subagents_after_editor_save :: proc(path: string) -> bool {
 		if ra := fs_real(adir); ra != "" && filepath.dir(rp) == ra do in_global = true
 	}
 	if !in_global && !strings.has_suffix(filepath.dir(rp), "/.deckhand/agents") do return false
-	raw, rerr := os.read_entire_file(rp, context.temp_allocator)
-	if rerr != nil do return true
+	raw, rerr := fsio_read_bytes(rp, {max_bytes = 4 << 20, use_fsnap = false})
+	if rerr != .None do return true
 	for iss in subagent_lint_raw_frontmatter(string(raw), context.temp_allocator) do if iss.severity == "error" {
 		window_toast(fmt.tprintf("%s: %s. %s", filepath.base(rp), iss.message, SUBAGENT_LINT_GATE_TEXT), err = true)
 		break
@@ -412,49 +412,9 @@ subagent_role_meta :: proc(role: string) -> (meta: Subagent_Role_Meta, ok: bool)
 // either an empty frontmatter block (`---\n---`) or a non-blank first line with at least one `key:` line.
 @(private = "package")
 subagent_strip_yaml_frontmatter :: proc(text: string) -> string {
-	s := text
-	if strings.has_prefix(s, "\xef\xbb\xbf") {
-		s = s[3:]
-	}
-	// First line must be `---[ \t]*\r?\n`
-	nl0 := strings.index_byte(s, '\n')
-	if nl0 < 0 do return text
-	first := s[:nl0]
-	if len(first) > 0 && first[len(first) - 1] == '\r' do first = first[:len(first) - 1]
-	if !subagent_fm_is_fence(first) do return text
-
-	rest := s[nl0 + 1:]
-	// Inspect the second line
-	nl1 := strings.index_byte(rest, '\n')
-	line1 := nl1 >= 0 ? rest[:nl1] : rest
-	line1_clean := len(line1) > 0 && line1[len(line1) - 1] == '\r' ? line1[:len(line1) - 1] : line1
-
-	// Empty frontmatter: `---\n---`
-	if subagent_fm_is_fence(line1_clean) {
-		return nl1 >= 0 ? rest[nl1 + 1:] : ""
-	}
-	// Blank second line: horizontal rule `---\n\n...`, NOT frontmatter.
-	if subagent_fm_is_horiz_ws(line1_clean) {
-		return text
-	}
-
-	// Scan for closing `---` line while checking for at least one `key:` line.
-	has_key := false
-	pos := 0
-	for pos <= len(rest) {
-		rem := rest[pos:]
-		nl := strings.index_byte(rem, '\n')
-		raw_line := nl >= 0 ? rem[:nl] : rem
-		line := len(raw_line) > 0 && raw_line[len(raw_line) - 1] == '\r' ? raw_line[:len(raw_line) - 1] : raw_line
-		if subagent_fm_is_fence(line) {
-			if !has_key do return text
-			return nl >= 0 ? rest[pos + nl + 1:] : ""
-		}
-		if subagent_fm_is_key_line(line) {
-			has_key = true
-		}
-		if nl < 0 do break
-		pos += nl + 1
+	sp := frontmatter_split(text, SUBAGENT_FM_SPLIT_OPTS)
+	if sp.closed && (sp.is_empty_block || sp.has_key) {
+		return sp.body
 	}
 	return text
 }
@@ -583,21 +543,28 @@ subagent_read_file_bounded_nofollow :: proc(
 	if memory_is_symlink_path(path) {
 		return "", 0, false, "refused symlink"
 	}
-	r := path_read(path, true, max_bytes) // its first max_bytes when bigger (cut)
-	switch {
-	case r.errno == .ENOENT: return "", 0, false, ""
-	case r.errno == .ELOOP: return "", 0, false, "refused symlink"
-	case r.errno != .NONE: return "", 0, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
-	case !r.stat_ok || !r.regular: return "", 0, false, "path is not a regular file"
+	r := fsio_read(path, {max_bytes = max_bytes, nofollow = true, allow_cut = true})
+	switch r.err {
+	case .None:
+		if r.size <= 0 do return "", 0, true, ""
+		slice_bytes := r.bytes
+		if r.cut {
+			slice_bytes = subagent_trim_incomplete_utf8(slice_bytes)
+		}
+		return strings.clone(string(slice_bytes), allocator), r.size, true, ""
+	case .Missing:
+		if r.errno == .ENOENT do return "", 0, false, ""
+		return "", 0, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
+	case .Symlink:
+		return "", 0, false, "refused symlink"
+	case .Not_Regular:
+		return "", 0, false, "path is not a regular file"
+	case .Refused, .Uid_Mismatch, .Hard_Linked, .Too_Large, .Changed, .Io_Error:
+		if !r.stat_ok && r.errno != .NONE do return "", 0, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
+		if !r.stat_ok do return "", 0, false, "path is not a regular file"
+		return "", r.size, false, "cannot read file"
 	}
-	file_size = r.stamp.size
-	if file_size <= 0 do return "", 0, true, ""
-	if !r.read_ok && !r.cut do return "", file_size, false, "cannot read file"
-	slice_bytes := transmute([]u8)r.text
-	if file_size > i64(max_bytes) {
-		slice_bytes = subagent_trim_incomplete_utf8(slice_bytes)
-	}
-	return strings.clone(string(slice_bytes), allocator), file_size, true, ""
+	return "", r.size, false, "cannot read file"
 }
 
 // Verifies that `dir` is a non-symlink directory (returning its dev/ino) via lstat + O_NOFOLLOW open.
@@ -1721,12 +1688,7 @@ SUBAGENT_PROFILE_HASH_ABSENT :: "absent"
 @(private = "package")
 subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
 	if text == "" do return false
-	s, _ := strings.remove_all(text, "\x00", context.temp_allocator)
-	for strings.has_prefix(s, "\xef\xbb\xbf") {
-		s = s[3:]
-	}
-	s, _ = strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
-	s, _ = strings.replace_all(s, "\r", "\n", context.temp_allocator)
+	s := fm_normalize_text(text, strip_nul = true, strip_all_boms = true, normalize_cr = true, allocator = context.temp_allocator)
 	trimmed := strings.trim_left_space(s)
 	if strings.has_prefix(trimmed, "---") {
 		return true
@@ -1741,9 +1703,9 @@ subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
 // (if present) and remaining body text without re-serializing or dropping unknown keys/comments.
 @(private = "package")
 subagent_split_raw_frontmatter :: proc(raw: string) -> (fm_prefix, body: string, has_fm: bool) {
-	stripped := subagent_strip_yaml_frontmatter(raw)
-	if len(stripped) < len(raw) {
-		return raw[:len(raw) - len(stripped)], stripped, true
+	sp := frontmatter_split(raw, SUBAGENT_FM_SPLIT_OPTS)
+	if sp.closed && (sp.is_empty_block || sp.has_key) {
+		return sp.header, sp.body, true
 	}
 	return "", raw, false
 }
@@ -2541,7 +2503,7 @@ subagent_slug_from_name :: proc(name: string, allocator := context.temp_allocato
 	return strings.clone(res, allocator)
 }
 
-@(private = "file")
+@(private = "package")
 subagent_convert_native_to_canonical :: proc(cf: Subagent_Custom_File, raw, target_slug: string, allocator := context.temp_allocator) -> (out: string, err: string) {
 	fm: Subagent_Frontmatter
 	body := ""
@@ -2566,17 +2528,13 @@ subagent_convert_native_to_canonical :: proc(cf: Subagent_Custom_File, raw, targ
 					k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
 					v := strings.trim_space(lt[colon + 1:])
 					if k == "disallowedtools" && len(fm.exclude_tools) == 0 {
-						dis := make([dynamic]string, 0, 4, context.temp_allocator)
-						for part in strings.split(v, ",", context.temp_allocator) {
-							pt := strings.trim_space(strings.trim(part, `"'[]`))
-							if pt != "" do append(&dis, pt)
-						}
+						dis := fm_parse_inline_list(fm_unquote(v, strip_comments = false, allocator = context.temp_allocator), context.temp_allocator)
 						if len(dis) > 0 {
-							fm.exclude_tools = dis[:]
+							fm.exclude_tools = dis
 							continue
 						}
 					} else if k == "effort" && fm.thinking == "" {
-						ev := strings.to_lower(strings.trim_space(strings.trim(v, `"'`)), context.temp_allocator)
+						ev := strings.to_lower(fm_strip_outer_quotes(v), context.temp_allocator)
 						if norm, ok := subagent_thinking_valid(ev); ok && norm != "" {
 							fm.thinking = norm
 							continue
@@ -3145,7 +3103,7 @@ claude_staged_track_and_gc :: proc(tab_id: u64, cur_hash, real_stage_root: strin
 		_, tab, _ := find_tab(tid)
 		alive := false
 		if tab != nil && tab.status == .Running {
-			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == .Claude {
+			if ct, is_cl := tab.kind.(Agent_Tab); is_cl && agent_tab_harness(ct.harness) == .Claude {
 				alive = true
 			}
 		}
@@ -3193,8 +3151,8 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 	bclean := strings.trim_right(bundled_plugin, "/")
 	for spec in bundled_specs {
 		src := fmt.tprintf("%s/%s", bclean, spec.rel)
-		raw, rerr := os.read_entire_file(src, context.temp_allocator)
-		if rerr != nil {
+		raw, rerr := fsio_read_bytes(src, {max_bytes = 4 << 20, use_fsnap = false})
+		if rerr != .None {
 			if spec.required {
 				return strings.clone(bundled_plugin, allocator)
 			}

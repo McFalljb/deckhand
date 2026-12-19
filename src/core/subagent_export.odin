@@ -795,7 +795,7 @@ subagent_staged_track_and_gc_harness :: proc(
 		_, tab, _ := find_tab(tid)
 		alive := false
 		if tab != nil && tab.status == .Running {
-			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == expected_harness {
+			if ct, is_cl := tab.kind.(Agent_Tab); is_cl && agent_tab_harness(ct.harness) == expected_harness {
 				alive = true
 			}
 		}
@@ -1595,7 +1595,7 @@ codex_user_disabled_agents :: proc(user_args: []string) -> bool {
 
 // Whether Codex agent `-c` overrides may be passed for this Codex version and user flags.
 codex_agents_allowed :: proc(version: string, user_args: []string) -> bool {
-	if version != "" && claude_version_below(version, CODEX_MIN_VERSION) do return false
+	if version != "" && harness_version_below(version, CODEX_MIN_VERSION) do return false
 	if codex_user_disabled_agents(user_args) do return false
 	return true
 }

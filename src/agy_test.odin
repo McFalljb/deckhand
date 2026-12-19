@@ -247,7 +247,7 @@ agy_new_tab :: proc(t: ^testing.T) {
 		testing.fail_now(t, "no session")
 	}
 	tab := &s.tabs[0]
-	ct, is := tab.kind.(core.Claude_Tab)
+	ct, is := tab.kind.(core.Agent_Tab)
 	testing.expect(t, is && ct.harness == .Agy && tab.title == "Antigravity", tab.title)
 	testing.expect_value(t, core.open_session_harness(s), core.Harness.Agy)
 	def_dir := fmt.tprintf("%s/antigravity/profiles/default", ag_data_tmp)
@@ -303,7 +303,7 @@ agy_new_tab :: proc(t: ^testing.T) {
 // agy says something else in that run, so a start never rings the bell or marks the tab unread.
 @(test)
 agy_start_auth_block_held :: proc(t: ^testing.T) {
-	tab := core.Tab{id = 77, kind = core.Claude_Tab{harness = .Agy}}
+	tab := core.Tab{id = 77, kind = core.Agent_Tab{harness = .Agy}}
 	auth := core.Prog_Summary{state = .Blocked, kind = .Auth, app = "antigravity", progress = -1}
 	idle := core.Prog_Summary{state = .Idle, app = "antigravity", progress = -1}
 	defer core.agy_started_forget(77)
@@ -320,9 +320,9 @@ agy_start_auth_block_held :: proc(t: ^testing.T) {
 	perm := core.Prog_Summary{state = .Blocked, kind = .Permission, app = "antigravity", progress = -1}
 	testing.expect(t, !core.agy_status_hold(&tab, perm, at(start, time.Millisecond)), "a permission block is never held")
 	// never another harness's tab
-	cl := core.Tab{id = 78, kind = core.Claude_Tab{harness = .Claude}}
+	cl := core.Tab{id = 78, kind = core.Agent_Tab{harness = .Claude}}
 	testing.expect(t, !core.agy_status_hold(&cl, auth))
-	cx := core.Tab{id = 79, kind = core.Claude_Tab{harness = .Codex}}
+	cx := core.Tab{id = 79, kind = core.Agent_Tab{harness = .Codex}}
 	testing.expect(t, !core.agy_status_hold(&cx, auth))
 }
 
@@ -347,14 +347,14 @@ agy_persist :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.workspace_restore(saved), "")
 	found := false
 	for &o in state.open_sessions do if o.pi_session_id == pi_id {
-		for tb in o.tabs do if ct, is := tb.kind.(core.Claude_Tab); is {
+		for tb in o.tabs do if ct, is := tb.kind.(core.Agent_Tab); is {
 			testing.expect(t, ct.harness == .Agy && tb.title == "Antigravity" && strings.join(ct.args, " ", context.temp_allocator) == "--mode plan", tb.title)
 			found = true
 		}
 	}
 	testing.expect(t, found, "restored as an Antigravity tab")
 	// an Antigravity entry in the history (none is made yet) is never written
-	append(&state.claude_history, core.Claude_Record{id = strings.clone("1d912ae1-12cd-4c23-bb7c-626eef3fcddc"), project = strings.clone(dir), cwd = strings.clone(dir), harness = .Agy})
+	append(&state.claude_history, core.Agent_Record{id = strings.clone("1d912ae1-12cd-4c23-bb7c-626eef3fcddc"), project = strings.clone(dir), cwd = strings.clone(dir), harness = .Agy})
 	saved = core.workspace_json()
 	testing.expect(t, !strings.contains(saved, "1d912ae1-12cd-4c23-bb7c-626eef3fcddc"), saved)
 }
@@ -375,7 +375,7 @@ agy_wires :: proc(t: ^testing.T) {
 		}
 	}
 	b := strings.builder_make(context.temp_allocator)
-	tab := core.Tab{id = 7, kind = core.Claude_Tab{harness = .Agy, args = {"--sandbox"}}, title = "Antigravity"}
+	tab := core.Tab{id = 7, kind = core.Agent_Tab{harness = .Agy, args = {"--sandbox"}}, title = "Antigravity"}
 	core.wire_write(&b, &tab, type_info_of(core.Tab))
 	js := strings.clone(strings.to_string(b), context.temp_allocator) // b is written again below
 	testing.expect(t, strings.contains(js, `"kind":{"agy_tab":{`) && !strings.contains(js, "claude_tab"), js)
@@ -384,11 +384,11 @@ agy_wires :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, json.Error.None)
 	back: core.Tab
 	testing.expect_value(t, core.wire_read(v, &back, type_info_of(core.Tab), context.temp_allocator), "")
-	bct, is := back.kind.(core.Claude_Tab)
+	bct, is := back.kind.(core.Agent_Tab)
 	testing.expect(t, is && bct.harness == .Agy && len(bct.args) == 1, "read back as an Antigravity tab")
 	// a Claude and a Codex tab are as before
 	strings.builder_reset(&b)
-	ctab := core.Tab{id = 8, kind = core.Claude_Tab{harness = .Codex}}
+	ctab := core.Tab{id = 8, kind = core.Agent_Tab{harness = .Codex}}
 	core.wire_write(&b, &ctab, type_info_of(core.Tab))
 	testing.expect(t, strings.contains(strings.to_string(b), `"kind":{"claude_tab":{`) && strings.contains(strings.to_string(b), `"codex":true`), strings.to_string(b))
 	// an older reader matches a variant by its type's name: no Tab_Kind type is named Agy_Tab, and a
@@ -413,7 +413,7 @@ agy_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.harness_short(.Agy), "Antigravity")
 	testing.expect_value(t, core.harness_title(.Agy), "Antigravity")
 	testing.expect_value(t, core.harness_word(.Agy), "agy")
-	testing.expect_value(t, core.claude_kind_harness(.Agy), core.Harness.Agy)
+	testing.expect_value(t, core.agent_tab_harness(.Agy), core.Harness.Agy)
 	testing.expect(t, !core.harness_is_claude(.Agy) && !core.harness_is_codex(.Agy))
 	testing.expect_value(t, core.HARNESSES[.Agy].glyph, core.Icon.Harness_Agy)
 	testing.expect_value(t, core.HELD_KIND_NAMES[.Agy], "agy")
@@ -482,7 +482,7 @@ agy_accounts_in_tabs :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.settings.agy_account_last, "")
 	s := core.find_session(chat.created_id)
 	tab := &s.tabs[len(s.tabs) - 1]
-	ct := &tab.kind.(core.Claude_Tab)
+	ct := &tab.kind.(core.Agent_Tab)
 	term := core.new_term(99999)
 	defer core.drop_term(99999)
 	ok, why := core.agy_start(s, term, 99999, ct, dir)

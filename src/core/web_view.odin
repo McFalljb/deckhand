@@ -581,7 +581,7 @@ web_view_session_rows :: proc(out: ^[dynamic][2]string, section: Sort_Section, l
 web_view_stamp :: proc(s: ^Open_Session) -> i64 {
 	if s.machine != 0 do return 0
 	if s.agent == .Claude {
-		if r, _ := claude_record(s.pi_session_id); r != nil do return time.to_unix_nanoseconds(time.unix(r.used, 0))
+		if r, _ := agent_record(s.pi_session_id); r != nil do return time.to_unix_nanoseconds(time.unix(r.used, 0))
 		return 0
 	}
 	if s.session_file == "" do return 0

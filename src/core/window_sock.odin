@@ -121,8 +121,8 @@ window_token_read :: proc(run_dir: string, allocator := context.temp_allocator) 
 	cp := strings.clone_to_cstring(path, context.temp_allocator)
 	if posix.lstat(cp, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_uid != posix.getuid() do return ""
 	if st.st_mode & {.IRGRP, .IWGRP, .IROTH, .IWOTH} != {} do return "" // not 0600: not one a core wrote
-	b, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil || !hex64_ok(string(b)) do return ""
+	b, err := fsio_read_bytes(path, {max_bytes = 4096, nofollow = true, check_uid = true, use_fsnap = false})
+	if err != .None || !hex64_ok(string(b)) do return ""
 	return strings.clone(string(b), allocator)
 }
 
@@ -427,8 +427,8 @@ WINDOW_FLOOR_FILE :: "window-floor"
 // Main thread, at serve's start (home_root set).
 window_floor_load :: proc() {
 	if home_root == "" do return
-	b, err := os.read_entire_file(fmt.tprintf("%s/%s", home_root, WINDOW_FLOOR_FILE), context.temp_allocator)
-	if err != nil do return
+	b, err := fsio_read_bytes(fmt.tprintf("%s/%s", home_root, WINDOW_FLOOR_FILE), {max_bytes = 4096, use_fsnap = false})
+	if err != .None do return
 	v, ok := cw.version_parse(strings.trim_space(string(b)))
 	if !ok do return
 	sync.guard(&door.mu)

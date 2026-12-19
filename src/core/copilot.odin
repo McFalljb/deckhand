@@ -1,7 +1,7 @@
 package core
 
 // GitHub Copilot CLI tabs (`copilot`, github/copilot-cli; docs/GUIDE.md "Copilot tabs").
-// A Copilot tab is a Claude tab record (Claude_Tab) with harness `.Copilot`, as Codex and
+// A Copilot tab is a Claude tab record (Agent_Tab) with harness `.Copilot`, as Codex and
 // Antigravity tabs are (codex.odin, agy.odin): it shares the tab, its OSC 7501 status, the
 // session holder's adoption, the dead-tab bar and Restart, and the session's place in the left
 // column.
@@ -13,7 +13,7 @@ package core
 //     `--additional-mcp-config` for `deckhand-cli mcp` (using `${VAR}` env expansion so zero
 //     secret values ever appear in argv), and `--session-id <uuid>` (minted by Deckhand if
 //     empty, validated by `copilot_id_ok`). Zero writes to `~/.copilot/`.
-//   - Safe readiness gate: `claude_wait_of` returns `.Starting` until hooks report
+//   - Safe readiness gate: `agent_tab_wait_of` returns `.Starting` until hooks report
 //     `claude.session` (never auto-sending Enter into trust/login dialogs).
 //   - Fail-closed credential allowlist (`copilot_credential` + `copilot_credential_files`):
 //     only `COPILOT_CONFIG_FILES` and `COPILOT_CONFIG_FOLDERS` inside `$COPILOT_HOME` /
@@ -244,7 +244,7 @@ copilot_start_path_why :: proc(bin: string) -> string {
 
 // ---- the start ----
 
-copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, user: []string) -> (ok: bool, why: string) {
+copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Agent_Tab, cwd: string, user: []string) -> (ok: bool, why: string) {
 	bin := harness_path(.Copilot)
 	if hook_env(.Copilot_Cmd) == "" {
 		if why = copilot_start_path_why(bin); why != "" {
@@ -252,13 +252,13 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 			return false, why
 		}
 	}
-	if v := copilot_version_of(bin); claude_version_below(v, COPILOT_MIN_VERSION) {
+	if v := copilot_version_of(bin); harness_version_below(v, COPILOT_MIN_VERSION) {
 		hint := copilot_update_hint(bin)
 		why = fmt.tprintf("Copilot CLI %s is older than %s: update it %s, then Restart the tab.", v, COPILOT_MIN_VERSION, hint)
 		term_note(t, why)
 		return false, why
 	}
-	cli := claude_cli_path()
+	cli := harness_cli_path()
 	plugin := copilot_plugin_dir()
 	if e := copilot_args_check(user); e != "" {
 		why = fmt.tprintf("Copilot can't start with this tab's flags: %s.", e)
@@ -308,7 +308,7 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 	if s != nil && s.agent == .Claude && s.pi_session_id == "" && (len(s.tabs) == 0 || s.tabs[0].id == tab_id) {
 		s.pi_session_id = strings.clone(sid)
 	}
-	claude_run_started(tab_id, t, ct)
+	agent_tab_run_started(tab_id, t, ct)
 	catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
 	return true, ""
 }

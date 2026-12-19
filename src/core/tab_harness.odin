@@ -2,11 +2,11 @@ package core
 
 import "core:strings"
 
-// A Claude tab record's harness (Claude_Tab, Claude_Record, the commands that start one): which
+// An agent tab record's harness (Agent_Tab, Agent_Record, the commands that start one): which
 // agent CLI the tab runs, and the rules and words that differ between them. Every lookup reads
-// HARNESS_SPECS (harness_adapters.odin) through claude_kind_harness: a new Harness value must
-// be placed in HARNESS_SPECS before it builds (#160). .Pi is never a Claude tab's
-// (claude_harness_check) and is read as Claude Code, as claude_kind_harness reads it.
+// HARNESS_SPECS (harness_adapters.odin) through agent_tab_harness: a new Harness value must
+// be placed in HARNESS_SPECS before it builds (#160). .Pi is never an agent tab's
+// (agent_tab_harness_check) and is read as Claude Code, as agent_tab_harness reads it.
 
 // Claude Code's: the places only Claude Code has (its transcripts, plugin, update bar, /model).
 harness_is_claude :: proc(h: Harness) -> bool {return claude_kind_harness(h) == .Claude}

@@ -1171,7 +1171,7 @@ explorer_row_actions :: proc(t: ^testing.T) {
 		tab.status, tab.has_term = .Running, true
 		testing.expect_value(t, ui_bridge_native(&b, "explorer_insert", args), fmt.tprintf("'%s' '%s/folder' ", file, dir))
 		args["relative"] = json.Boolean(true)
-		for kind in ([]core.Tab_Kind{core.Pi_Tab{}, core.Claude_Tab{}, core.Claude_Tab{harness = .Codex}, core.Shell_Tab{}}) {
+		for kind in ([]core.Tab_Kind{core.Pi_Tab{}, core.Agent_Tab{}, core.Agent_Tab{harness = .Codex}, core.Shell_Tab{}}) {
 			tab.kind = kind
 			_, shell := kind.(core.Shell_Tab)
 			testing.expect_value(t, ui_bridge_native(&b, "explorer_insert", args), shell ? "'folder/a.txt' 'folder' " : "folder/a.txt folder ")

@@ -170,8 +170,8 @@ job_script_thread :: proc(r: ^Job_Run) {
 		s.fail = strings.clone(fail, h) // its stderr line is hidden already (script_last_line); the rest holds no value
 		return
 	}
-	data, rerr := os.read_entire_file(out_path, context.temp_allocator)
-	if rerr != nil {
+	data, rerr := fsio_read_bytes(out_path, {max_bytes = max(SCRIPT_OUT_CAP, 8 * 1024 * 1024), use_fsnap = false})
+	if rerr != .None {
 		s.fail = strings.clone("could not read the script's output", h)
 		return
 	}
@@ -186,7 +186,7 @@ job_script_thread :: proc(r: ^Job_Run) {
 	s.quiet = t == "" || t == "[]"
 	if s.want_diff && !s.quiet {
 		old := ""
-		if od, oerr := os.read_entire_file(s.last_path, context.temp_allocator); oerr == nil do old = string(od)
+		if od, oerr := fsio_read_bytes(s.last_path, {max_bytes = max(SCRIPT_OUT_CAP, 8 * 1024 * 1024), use_fsnap = false}); oerr == .None do old = string(od)
 		// hidden before the diff cuts anything
 		diff, added, removed := script_diff(script_hide(old, s.secrets), script_hide(out, s.secrets))
 		s.diff = strings.clone(diff, h)
@@ -481,8 +481,8 @@ job_script_prompt :: proc(prompt: string, r: ^Job_Run, i := -1) -> string {
 
 // The run delivered the output in from: the next run compares with it, in to (job_finish).
 job_script_keep :: proc(from, to: string) {
-	data, err := os.read_entire_file(from, context.temp_allocator)
-	if err != nil do return
+	data, err := fsio_read_bytes(from, {max_bytes = max(SCRIPT_OUT_CAP, 8 * 1024 * 1024), use_fsnap = false})
+	if err != .None do return
 	os.make_directory_all(to[:strings.last_index_byte(to, '/')], {.Read_User, .Write_User, .Execute_User})
 	_ = write_atomic(to, string(data))
 }

@@ -104,170 +104,12 @@ JOB_ID_MAX :: 64
 // the job's (docs/ATLAS.md §3.1).
 JOB_KEYS := [?]string{"type", "project", "date", "status", "summary", "tags", "aliases", "updated_by", "id", "enabled", "schedule", "hours", "model", "folder", "for_project", "access", "worktree", "notify", "touches", "max_cost", "timeout", "max_turns", "script_timeout", "script_env", "run_agent", "max_sessions", "handoff_model"}
 
-// A frontmatter value: a scalar or a list.
-@(private = "file")
-Fm_Value :: struct {
-	s:       string,
-	list:    []string,
-	is_list: bool,
-}
-
 // Splits a note into its frontmatter lines and its body (after the closing
 // ---). ok = false when there is no frontmatter.
 note_split :: proc(text: string) -> (front: string, body: string, front_end: int, ok: bool) {
-	t := strings.trim_prefix(text, "\xef\xbb\xbf")
-	skip := len(text) - len(t)
-	first, _, rest_ := strings.partition(t, "\n")
-	if strings.trim_right(first, "\r") != "---" do return "", text, 0, false
-	start := len(first) + 1
-	at := start
-	rest := rest_
-	for len(rest) > 0 || at <= len(t) {
-		nl := strings.index_byte(rest, '\n')
-		line := nl < 0 ? rest : rest[:nl]
-		if strings.trim_right(line, "\r") == "---" {
-			end := at + len(line) + (nl < 0 ? 0 : 1)
-			return t[start:at], t[end:], skip + end, true
-		}
-		if nl < 0 do break
-		at += nl + 1
-		rest = rest[nl + 1:]
-	}
-	return "", text, 0, false
-}
-
-// Parses the flat YAML subset (temp allocator for the values).
-@(private = "file")
-fm_parse :: proc(front: string) -> (vals: map[string]Fm_Value, keys: [dynamic]string, err: string) {
-	vals = make(map[string]Fm_Value, context.temp_allocator)
-	keys = make([dynamic]string, context.temp_allocator)
-	n := 0
-	it := front
-	for raw in strings.split_lines_iterator(&it) {
-		n += 1
-		line := strings.trim_right(raw, "\r")
-		if strings.trim_space(line) == "" || strings.has_prefix(line, "#") do continue
-		if line[0] == ' ' || line[0] == '\t' do return vals, keys, fmt.tprintf("frontmatter line %d: indented lines are not supported (flat key: value only)", n)
-		colon := strings.index_byte(line, ':')
-		if colon <= 0 do return vals, keys, fmt.tprintf("frontmatter line %d: expected key: value", n)
-		key := line[:colon]
-		for c in key do if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') do return vals, keys, fmt.tprintf("frontmatter line %d: bad key %q", n, key)
-		rest := line[colon + 1:]
-		if len(rest) > 0 && rest[0] != ' ' && rest[0] != '\t' do return vals, keys, fmt.tprintf("frontmatter line %d: expected a space after %s:", n, key)
-		if key in vals do return vals, keys, fmt.tprintf("frontmatter line %d: %s is set twice", n, key)
-		v, verr := fm_value(strings.trim_space(rest))
-		if verr != "" do return vals, keys, fmt.tprintf("frontmatter line %d (%s): %s", n, key, verr)
-		vals[key] = v
-		append(&keys, key)
-	}
-	return vals, keys, ""
-}
-
-// After a value: nothing, or a ` # comment`.
-@(private = "file")
-fm_tail_ok :: proc(s: string) -> bool {
-	t := strings.trim_left(s, " \t")
-	return t == "" || (strings.has_prefix(t, "#") && len(t) < len(s))
-}
-
-@(private = "file")
-fm_quoted :: proc(s: string) -> (val: string, rest: string, err: string) {
-	q := s[0]
-	b := strings.builder_make(context.temp_allocator)
-	i := 1
-	for i < len(s) {
-		c := s[i]
-		if q == '\'' {
-			if c == '\'' {
-				if i + 1 < len(s) && s[i + 1] == '\'' {
-					strings.write_byte(&b, '\'')
-					i += 2
-					continue
-				}
-				return strings.to_string(b), s[i + 1:], ""
-			}
-		} else {
-			if c == '"' do return strings.to_string(b), s[i + 1:], ""
-			if c == '\\' && i + 1 < len(s) {
-				switch s[i + 1] {
-				case 'n':  strings.write_byte(&b, '\n')
-				case 't':  strings.write_byte(&b, '\t')
-				case '"':  strings.write_byte(&b, '"')
-				case '\\': strings.write_byte(&b, '\\')
-				case:      return "", "", "unsupported escape in a quoted string"
-				}
-				i += 2
-				continue
-			}
-		}
-		strings.write_byte(&b, c)
-		i += 1
-	}
-	return "", "", "a quoted string that never ends"
-}
-
-@(private = "file")
-fm_value :: proc(s: string) -> (v: Fm_Value, err: string) {
-	if s == "" do return {}, ""
-	switch s[0] {
-	case '"', '\'':
-		val, rest, e := fm_quoted(s)
-		if e != "" do return {}, e
-		if !fm_tail_ok(rest) do return {}, "text after a quoted string"
-		return {s = val}, ""
-	case '[':
-		// the items: split at commas outside quotes ("src/foo,bar" is one item); the list ends
-		// at the first ] outside quotes
-		parts := make([dynamic]string, context.temp_allocator)
-		end, start := -1, 1
-		q: u8 = 0
-		scan: for i := 1; i < len(s); i += 1 {
-			c := s[i]
-			switch {
-			case q == '"' && c == '\\':
-				i += 1
-			case q != 0 && c == q:
-				if q == '\'' && i + 1 < len(s) && s[i + 1] == '\'' do i += 1
-				else do q = 0
-			case q != 0:
-			case (c == '"' || c == '\'') && strings.trim_space(s[start:i]) == "":
-				q = c
-			case c == ',':
-				append(&parts, s[start:i])
-				start = i + 1
-			case c == ']':
-				end = i
-				break scan
-			}
-		}
-		if end < 0 do return {}, "a list that never ends (lists stay on one line)"
-		if !fm_tail_ok(s[end + 1:]) do return {}, "text after a list"
-		append(&parts, s[start:end])
-		inner := strings.trim_space(s[1:end])
-		items := make([dynamic]string, context.temp_allocator)
-		if inner != "" {
-			for part in parts {
-				p := strings.trim_space(part)
-				if p == "" do return {}, "an empty list item"
-				if p[0] == '"' || p[0] == '\'' {
-					val, rest, e := fm_quoted(p)
-					if e != "" do return {}, e
-					if strings.trim_space(rest) != "" do return {}, "text after a quoted list item"
-					p = val
-				} else if strings.index_any(p, "[]{}:#") >= 0 do return {}, "nested values are not supported"
-				append(&items, p)
-			}
-		}
-		return {list = items[:], is_list = true}, ""
-	case '{', '|', '>', '&', '*', '!', '%', '@', '`':
-		return {}, "only plain values, quoted strings and [a, b] lists are supported"
-	}
-	val := s
-	if i := strings.index(s, " #"); i >= 0 do val = s[:i]
-	if i := strings.index(val, "\t#"); i >= 0 do val = val[:i]
-	val = strings.trim_space(val)
-	if strings.has_prefix(val, "- ") do return {}, "block lists are not supported (use [a, b])"
-	return {s = val}, ""
+	sp := frontmatter_split(text)
+	if !sp.closed do return "", text, 0, false
+	return sp.front, sp.body, sp.header_end, true
 }
 
 // A level-2 heading's name, or "".
@@ -534,7 +376,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		bad(&d, "no frontmatter (the note must start with ---)")
 		return
 	}
-	vals, keys, ferr := fm_parse(front)
+	vals, keys, ferr := fm_parse_flat(front, .Strict)
 	if ferr != "" {
 		bad(&d, ferr)
 		return
@@ -899,19 +741,7 @@ yaml_quote :: proc(s: string) -> string {
 	// "- x", "? x": a list item or a key to YAML; quoted
 	plain := s != "" && strings.index_any(s, "#:\"'[]{}|>&*!%@`,\\") < 0 && s == strings.trim_space(s) && s[0] != '-' && s[0] != '?'
 	if plain do return s
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_byte(&b, '"')
-	for r in s {
-		switch r {
-		case '"':  strings.write_string(&b, `\"`)
-		case '\\': strings.write_string(&b, `\\`)
-		case '\n': strings.write_string(&b, `\n`)
-		case '\t': strings.write_string(&b, `\t`)
-		case:      strings.write_rune(&b, r)
-		}
-	}
-	strings.write_byte(&b, '"')
-	return strings.to_string(b)
+	return fm_quote_double(s, escape_cr = false, escape_tab = true, allocator = context.temp_allocator)
 }
 
 // ---- the report (§7) ----
@@ -1131,7 +961,7 @@ note_front_values :: proc(text: string) -> (vals: map[string]string, err: string
 	front, _, _, has := note_split(text)
 	vals = make(map[string]string, context.temp_allocator)
 	if !has do return vals, "no frontmatter (the note must start with ---)", false
-	fm, _, ferr := fm_parse(front)
+	fm, _, ferr := fm_parse_flat(front, .Strict)
 	if ferr != "" do return vals, ferr, false
 	for k, v in fm do if !v.is_list do vals[k] = v.s
 	return vals, "", true
@@ -1141,7 +971,7 @@ note_front_values :: proc(text: string) -> (vals: map[string]string, err: string
 note_front_list_values :: proc(text, key: string) -> (items: []string, ok: bool) {
 	front, _, _, has := note_split(text)
 	if !has do return nil, false
-	fm, _, ferr := fm_parse(front)
+	fm, _, ferr := fm_parse_flat(front, .Strict)
 	if ferr != "" do return nil, false
 	v, found := fm[key]
 	if !found do return nil, false

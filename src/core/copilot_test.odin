@@ -206,7 +206,7 @@ copilot_tokens_load_round_trip :: proc(t: ^testing.T) {
 @(test)
 copilot_wire_tab_and_history_isolation :: proc(t: ^testing.T) {
 	// 1. Copilot tab serializes as copilot_tab (never claude_tab) and reads back as .Copilot
-	tab := Tab{id = 42, kind = Claude_Tab{harness = .Copilot, args = {"--allow-all"}}, title = "Copilot"}
+	tab := Tab{id = 42, kind = Agent_Tab{harness = .Copilot, args = {"--allow-all"}}, title = "Copilot"}
 	b := strings.builder_make(context.temp_allocator)
 	wire_write(&b, &tab, type_info_of(Tab))
 	js := strings.to_string(b)
@@ -217,14 +217,14 @@ copilot_wire_tab_and_history_isolation :: proc(t: ^testing.T) {
 	decoded: Tab
 	wire_read_budget(js)
 	testing.expect_value(t, wire_read(v, &decoded, type_info_of(Tab), context.temp_allocator), "")
-	ct, is := decoded.kind.(Claude_Tab)
+	ct, is := decoded.kind.(Agent_Tab)
 	testing.expect(t, is && ct.harness == .Copilot && len(ct.args) == 1, "decoded as .Copilot")
 
 	// 2. Copilot history is sent in "copilot_history" (never inside "claude_history") and merges back on read
 	src: State
-	src.claude_history = make([dynamic]Claude_Record, context.temp_allocator)
-	append(&src.claude_history, Claude_Record{id = "cl-1", project = "/p", cwd = "/p", title = "Claude one", used = 100, harness = .Claude})
-	append(&src.claude_history, Claude_Record{id = "01a1d0d6-5353-7ff3-9308-ff91070ad530", project = "/p", cwd = "/p", title = "Copilot one", used = 200, harness = .Copilot})
+	src.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
+	append(&src.claude_history, Agent_Record{id = "cl-1", project = "/p", cwd = "/p", title = "Claude one", used = 100, harness = .Claude})
+	append(&src.claude_history, Agent_Record{id = "01a1d0d6-5353-7ff3-9308-ff91070ad530", project = "/p", cwd = "/p", title = "Copilot one", used = 200, harness = .Copilot})
 
 	full := state_full_json(&src)
 	// Parse full JSON and inspect the "claude" section directly
@@ -266,25 +266,25 @@ copilot_wait_starts_until_hook_heard :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	claude_status_reset()
 	defer claude_status_reset()
-	tab := Tab{id = 9001, status = .Running, kind = Claude_Tab{harness = .Copilot}}
-	ct := &tab.kind.(Claude_Tab)
-	// Before hooks report claude.session, claude_wait_of MUST return .Starting (never ready!)
-	testing.expect_value(t, claude_wait_of(&tab, ct), Claude_Wait.Starting)
+	tab := Tab{id = 9001, status = .Running, kind = Agent_Tab{harness = .Copilot}}
+	ct := &tab.kind.(Agent_Tab)
+	// Before hooks report claude.session, agent_tab_wait_of MUST return .Starting (never ready!)
+	testing.expect_value(t, agent_tab_wait_of(&tab, ct), Claude_Wait.Starting)
 	// After hooks report, it moves past .Starting (no live terminal here -> .Not_Running)
 	claude_status_heard(tab.id)
-	testing.expect(t, claude_wait_of(&tab, ct) != .Starting, "moved past .Starting after hook heard")
+	testing.expect(t, agent_tab_wait_of(&tab, ct) != .Starting, "moved past .Starting after hook heard")
 }
 
 @(test)
 copilot_persist_sessions_isolated :: proc(t: ^testing.T) {
 	// Verify workspace_json writes Copilot records under copilot_sessions, never claude_sessions
 	prev_hist := state.claude_history
-	state.claude_history = make([dynamic]Claude_Record, context.temp_allocator)
+	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
 	defer state.claude_history = prev_hist
 
 	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad530"
-	append(&state.claude_history, Claude_Record{id = "cl-only", project = "/tmp/p", cwd = "/tmp/p", title = "Claude", used = 10, harness = .Claude})
-	append(&state.claude_history, Claude_Record{id = sid, project = "/tmp/p", cwd = "/tmp/p", title = "Copilot", used = 20, args = {"--model", "gpt-5"}, harness = .Copilot})
+	append(&state.claude_history, Agent_Record{id = "cl-only", project = "/tmp/p", cwd = "/tmp/p", title = "Claude", used = 10, harness = .Claude})
+	append(&state.claude_history, Agent_Record{id = sid, project = "/tmp/p", cwd = "/tmp/p", title = "Copilot", used = 20, args = {"--model", "gpt-5"}, harness = .Copilot})
 
 	raw := workspace_json()
 	v, perr := jg.parse_string(raw, .JSON, true, context.temp_allocator)
@@ -336,18 +336,18 @@ copilot_turn_report_marks_heard :: proc(t: ^testing.T) {
 		cwd = "/tmp/p",
 		tabs = make([dynamic]Tab, context.temp_allocator),
 	}
-	append(&sess.tabs, Tab{id = 5001, status = .Running, kind = Claude_Tab{harness = .Copilot, turn = .Idle}})
+	append(&sess.tabs, Tab{id = 5001, status = .Running, kind = Agent_Tab{harness = .Copilot, turn = .Idle}})
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	append(&state.open_sessions, sess)
 
-	_, tab, ct := claude_tab_of(5001)
+	_, tab, ct := agent_tab_of(5001)
 	testing.expect(t, ct != nil, "copilot tab found")
 	// Simulating holder adoption: heard == false -> .Starting
-	testing.expect_value(t, claude_wait_of(tab, ct), Claude_Wait.Starting)
+	testing.expect_value(t, agent_tab_wait_of(tab, ct), Claude_Wait.Starting)
 
 	r := run_command(Claude_Turn_Report{tab_id = 5001, state = "idle"}, {kind = .Panel, tab_id = 5001, claude = true})
 	testing.expectf(t, r.ok, "Claude_Turn_Report failed: %s", r.error)
-	testing.expect(t, claude_wait_of(tab, ct) != .Starting, "Copilot tab must be marked heard on Claude_Turn_Report")
+	testing.expect(t, agent_tab_wait_of(tab, ct) != .Starting, "Copilot tab must be marked heard on Claude_Turn_Report")
 }
 
 @(test)
@@ -366,7 +366,7 @@ copilot_send_now_refused_and_sending_label :: proc(t: ^testing.T) {
 		tabs = make([dynamic]Tab, context.temp_allocator),
 		comments = make([dynamic]Pending_Comment, context.temp_allocator),
 	}
-	append(&sess.tabs, Tab{id = 6001, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&sess.tabs, Tab{id = 6001, status = .Running, kind = Agent_Tab{harness = .Copilot}})
 	append(&sess.comments, Pending_Comment{id = 1, text = "check this"})
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	append(&state.open_sessions, sess)
@@ -386,7 +386,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 	prev_persist := persist
 	prev_platform := platform
 	prev_found := harness_found[.Copilot]
-	prev_cli_override := claude_cli_override
+	prev_cli_override := harness_cli_override
 	old_cmd, had_cmd := os.lookup_env("DECKHAND_COPILOT_CMD", runtime.heap_allocator())
 	old_plg, had_plg := os.lookup_env("DECKHAND_COPILOT_PLUGIN", runtime.heap_allocator())
 	old_shell, had_shell := os.lookup_env("SHELL", runtime.heap_allocator())
@@ -402,7 +402,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 		persist = prev_persist
 		platform = prev_platform
 		harness_found[.Copilot] = prev_found
-		claude_cli_override = prev_cli_override
+		harness_cli_override = prev_cli_override
 		if had_cmd do os.set_env("DECKHAND_COPILOT_CMD", old_cmd)
 		else do os.unset_env("DECKHAND_COPILOT_CMD")
 		if had_plg do os.set_env("DECKHAND_COPILOT_PLUGIN", old_plg)
@@ -420,7 +420,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 	wd, _ := os.get_working_directory(context.temp_allocator)
 	os.set_env("DECKHAND_COPILOT_PLUGIN", fmt.tprintf("%s/integrations/copilot", wd))
 	harness_found[.Copilot] = .Yes
-	claude_cli_override = "/usr/bin/true"
+	harness_cli_override = "/usr/bin/true"
 
 	dir, derr := os.make_directory_temp("", "dh-cop-start-", context.temp_allocator)
 	testing.expect(t, derr == nil, "temp dir")
@@ -432,13 +432,13 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 	testing.expectf(t, r.ok, "New_Claude_Session(.Copilot) failed: %s", r.error)
 	s := find_session(r.created_id)
 	testing.expect(t, s != nil && len(s.tabs) > 0, "session and tab created")
-	ct, is_ct := s.tabs[0].kind.(Claude_Tab)
+	ct, is_ct := s.tabs[0].kind.(Agent_Tab)
 	testing.expect(t, is_ct && ct.harness == .Copilot, "tab is .Copilot")
 	testing.expect(t, copilot_id_ok(ct.session_id), "ct.session_id minted")
 	testing.expect_value(t, s.pi_session_id, ct.session_id)
 
 	// (b) Failed copilot_args (bad flag via copilot_start) leaves ct.session_id == ""
-	ct_fail := Claude_Tab{harness = .Copilot, args = {"--unknown-flag"}}
+	ct_fail := Agent_Tab{harness = .Copilot, args = {"--unknown-flag"}}
 	tm_fail: Term
 	defer term_free(&tm_fail)
 	ok_fail, why_fail := copilot_start(s, &tm_fail, 99999, &ct_fail, dir, ct_fail.args)
@@ -446,8 +446,8 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, ct_fail.session_id, "")
 
 	// (c) Failed copilot_args (missing deckhand-cli) after minting sid leaves ct.session_id == ""
-	claude_cli_override = "-"
-	ct_fail2 := Claude_Tab{harness = .Copilot}
+	harness_cli_override = "-"
+	ct_fail2 := Agent_Tab{harness = .Copilot}
 	tm_fail2: Term
 	defer term_free(&tm_fail2)
 	ok_fail2, why_fail2 := copilot_start(s, &tm_fail2, 99998, &ct_fail2, dir, ct_fail2.args)
@@ -491,7 +491,7 @@ copilot_reload_commands_isolated :: proc(t: ^testing.T) {
 	state = {}
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	sess := Open_Session{id = 700, agent = .Claude, tabs = make([dynamic]Tab, context.temp_allocator)}
-	append(&sess.tabs, Tab{id = 7001, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&sess.tabs, Tab{id = 7001, status = .Running, kind = Agent_Tab{harness = .Copilot}})
 	append(&state.open_sessions, sess)
 
 	// 1. Watch marks Copilot reload state & tab stale, never touching state.reload.claude.
@@ -551,7 +551,7 @@ reload_bar_codex_copilot_messages :: proc(t: ^testing.T) {
 			state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 			s := Open_Session{id = 800, agent = .Claude, tabs = make([dynamic]Tab, context.temp_allocator)}
 			add := proc(s: ^Open_Session, h: Harness, k: int, turn := Claude_Turn.Idle, sid := "sid", queued := Reload_Op.None) {
-				for _ in 0 ..< k do append(&s.tabs, Tab{id = u64(8001 + len(s.tabs)), status = .Running, reload = {stale = true, queued = queued}, kind = Claude_Tab{harness = h, session_id = sid, turn = turn}})
+				for _ in 0 ..< k do append(&s.tabs, Tab{id = u64(8001 + len(s.tabs)), status = .Running, reload = {stale = true, queued = queued}, kind = Agent_Tab{harness = h, session_id = sid, turn = turn}})
 			}
 			add(&s, h, c.mix.idle)
 			add(&s, h, c.mix.busy, turn = .Working)
@@ -559,7 +559,7 @@ reload_bar_codex_copilot_messages :: proc(t: ^testing.T) {
 			add(&s, h, c.mix.queued, queued = .Restart)
 			for _ in 0 ..< c.mix.reloading {
 				id := u64(8001 + len(s.tabs))
-				append(&s.tabs, Tab{id = id, status = .Exited, reload = {note = "restarting"}, kind = Claude_Tab{harness = h}})
+				append(&s.tabs, Tab{id = id, status = .Exited, reload = {note = "restarting"}, kind = Agent_Tab{harness = h}})
 				append(&restart_waits, Restart_Wait{tab = id})
 			}
 			append(&state.open_sessions, s)
@@ -600,7 +600,7 @@ copilot_comments_mixed_pi_vs_copilot_only :: proc(t: ^testing.T) {
 		comments   = make([dynamic]Pending_Comment, context.temp_allocator),
 	}
 	append(&mixed.tabs, Tab{id = 8001, status = .Running, agent = .Idle, kind = Pi_Tab{}})
-	append(&mixed.tabs, Tab{id = 8002, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&mixed.tabs, Tab{id = 8002, status = .Running, kind = Agent_Tab{harness = .Copilot}})
 	append(&mixed.comments, Pending_Comment{id = 1, text = "send to pi"})
 	append(&state.open_sessions, mixed)
 
@@ -613,7 +613,7 @@ copilot_comments_mixed_pi_vs_copilot_only :: proc(t: ^testing.T) {
 		tabs       = make([dynamic]Tab, context.temp_allocator),
 		comments   = make([dynamic]Pending_Comment, context.temp_allocator),
 	}
-	append(&cop_only.tabs, Tab{id = 8011, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&cop_only.tabs, Tab{id = 8011, status = .Running, kind = Agent_Tab{harness = .Copilot}})
 	append(&cop_only.comments, Pending_Comment{id = 2, text = "check copilot"})
 	append(&state.open_sessions, cop_only)
 
@@ -656,11 +656,11 @@ copilot_hooks_silent_requires_worked_turn :: proc(t: ^testing.T) {
 	append(&sess.tabs, Tab{
 		id     = 8101,
 		status = .Running,
-		kind   = Claude_Tab{harness = .Copilot, session_id = "01a1d0d6-5353-7ff3-9308-ff91070ad530"},
+		kind   = Agent_Tab{harness = .Copilot, session_id = "01a1d0d6-5353-7ff3-9308-ff91070ad530"},
 	})
 	append(&state.open_sessions, sess)
 
-	_, tab, _ := claude_tab_of(8101)
+	_, tab, _ := agent_tab_of(8101)
 	testing.expect(t, tab != nil, "copilot tab found")
 
 	// Idle at its prompt for longer than CLAUDE_HOOKS_GRACE: must NOT trigger a false silent-hooks banner.

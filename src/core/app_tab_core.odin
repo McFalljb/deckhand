@@ -6,7 +6,6 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
 import jg "../jsonguard"
 
 // From src/app_tab.odin: the core uses these, the window keeps
@@ -150,9 +149,9 @@ app_json_path :: proc(cwd: string) -> string {
 }
 
 app_entries :: proc(cwd: string) -> []App_Entry {
-	data, ok := app_json_read(app_json_path(cwd))
-	if !ok do return nil
-	v, perr := jg.parse(data, .JSON, true, context.temp_allocator)
+	r := fsio_read(app_json_path(cwd), {max_bytes = APP_JSON_MAX, nofollow = true, check_growth = true, use_fsnap = false})
+	if r.err != .None do return nil
+	v, perr := jg.parse(r.bytes, .JSON, true, context.temp_allocator)
 	if perr != nil do return nil
 	root, _ := v.(json.Object) // another shape lists nothing (an agent may have written the file)
 	list, _ := root["apps"].(json.Array)
@@ -168,29 +167,6 @@ app_entries :: proc(cwd: string) -> []App_Entry {
 		append(&out, App_Entry{name = name, argv = argv, cwd = cw})
 	}
 	return out[:]
-}
-
-// apps.json's bytes (temp): a regular file, not a symbolic link, at most APP_JSON_MAX bytes.
-// Opened without following a link and without blocking (a FIFO), then checked on the open file
-// (an agent may have written it); never more than APP_JSON_MAX+1 bytes read.
-@(private = "file")
-app_json_read :: proc(path: string) -> ([]u8, bool) {
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.CLOEXEC, .NOFOLLOW, .NONBLOCK})
-	if fd < 0 do return nil, false
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size > APP_JSON_MAX do return nil, false
-	buf := make([]u8, APP_JSON_MAX + 1, context.temp_allocator)
-	n := 0
-	for n < len(buf) {
-		want: int = len(buf) - n
-		got := posix.read(fd, raw_data(buf[n:]), uint(want))
-		if got < 0 && posix.errno() == .EINTR do continue
-		if got <= 0 do break
-		n += int(got)
-	}
-	if n > APP_JSON_MAX do return nil, false // grew since fstat
-	return buf[:n], true
 }
 
 // The entry of the session's apps.json named `name`.

@@ -347,24 +347,9 @@ Journal_Header :: struct {
 
 // A journal's header and the text it recovers (temp). ok false: not a journal (no header).
 doc_journal_read :: proc(file: string) -> (hdr: Journal_Header, text: string, rev: u64, ok: bool) {
-	fd := posix.open(strings.clone_to_cstring(file, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
-	if fd < 0 do return
-	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || i64(sb.st_size) > 4 * JOURNAL_TOTAL_MAX {
-		posix.close(fd)
-		return
-	}
-	data := make([]u8, int(sb.st_size), context.temp_allocator)
-	got := 0
-	for got < len(data) {
-		rem := len(data) - got
-		n := posix.read(fd, &data[got], uint(rem))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do break
-		got += n
-	}
-	posix.close(fd)
-	lines := strings.split_lines(string(data[:got]), context.temp_allocator)
+	r := fsio_read(file, {max_bytes = 4 * JOURNAL_TOTAL_MAX, nofollow = true, use_fsnap = false})
+	if r.err != .None do return
+	lines := strings.split_lines(r.text, context.temp_allocator)
 	if len(lines) == 0 || jg.unmarshal_string(lines[0], &hdr, .JSON, context.temp_allocator) != nil || hdr.v != 1 || hdr.path == "" do return
 	buf: Text_Buffer
 	tb_init(&buf, nil)

@@ -129,7 +129,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 			}
 		}
 		if bt, ok := tab.kind.(Browser_Tab); ok do back, forward = bt.can_back, bt.can_forward
-		if ct, ok := tab.kind.(Claude_Tab); ok do held = len(ct.held) != 0
+		if ct, ok := tab.kind.(Agent_Tab); ok do held = len(ct.held) != 0
 		if mt, ok := tab.kind.(Markdown_Tab); ok do markdown, source = true, mt.source
 	}
 	cancel: u64

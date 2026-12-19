@@ -298,8 +298,8 @@ tab_live_tick :: proc() {
 			l.held, l.held_term, l.inexact, l.holder_lost = t.pty.held != 0, t.pty.held, t.inexact, t.holder_lost
 			if t.pty.held != 0 do l.pid, l.holder_degraded = t.pty.pid, holder_term_degraded(t.pty.held)
 		}
-		if ct, is := &tab.kind.(Claude_Tab); is {
-			l.claude_wait = claude_wait_of(&tab, ct)
+		if ct, is := &tab.kind.(Agent_Tab); is {
+			l.claude_wait = agent_tab_wait_of(&tab, ct)
 			l.claude_typed = claude_typed(tab.id)
 			l.claude_quiet = claude_hooks_silent(&tab) && !claude_status_dismissed(tab.id)
 			l.codex_signed_out = codex_signed_out_due(&tab)

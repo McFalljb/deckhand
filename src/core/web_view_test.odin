@@ -163,7 +163,7 @@ web_view_bars_section :: proc(t: ^testing.T) {
 	p := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-bars"}
 	append(&state.projects, p)
 	s := Open_Session{id = new_id(), project_id = p.id, pi_session_id = "pi-bars", cwd = p.cwd}
-	ct := Claude_Tab{harness = .Claude}
+	ct := Agent_Tab{harness = .Claude}
 	append(&ct.held, Claude_Held{id = 1, text = "deploy\tit\nnow ‮" + "please", who = "Atlas"})
 	claude := Tab{id = new_id(), kind = ct, title = "Claude", status = .Running}
 	pi := Tab{id = new_id(), kind = Pi_Tab{}, title = "pi", status = .Running}
@@ -329,7 +329,7 @@ Web_Status_Case :: struct {
 web_status_cases :: proc() -> []Web_Status_Case {
 	pi :: proc(t: Tab) -> Tab {t := t; t.kind = Pi_Tab{}; return t}
 	sh :: proc(t: Tab) -> Tab {t := t; t.kind = Shell_Tab{}; return t}
-	cl :: proc(ct: Claude_Tab, t: Tab = {}) -> Tab {t := t; t.kind = ct; return t}
+	cl :: proc(ct: Agent_Tab, t: Tab = {}) -> Tab {t := t; t.kind = ct; return t}
 	blocked :: proc(k: Prog_Kind) -> Prog_Summary {return {state = .Blocked, kind = k, progress = -1}}
 	working :: proc(p: i8) -> Prog_Summary {return {state = .Working, progress = p}}
 	cases := [?]Web_Status_Case {

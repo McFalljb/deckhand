@@ -84,461 +84,79 @@ subagent_harness_valid :: proc(raw: string) -> (norm: string, ok: bool) {
 	return "", false
 }
 
-@(private = "package")
-subagent_fm_is_horiz_ws :: proc(s: string) -> bool {
-	for i in 0 ..< len(s) {
-		if s[i] != ' ' && s[i] != '\t' do return false
-	}
-	return true
-}
-
-@(private = "package")
-subagent_fm_is_fence :: proc(line: string) -> bool {
-	if len(line) < 3 || line[:3] != "---" do return false
-	return subagent_fm_is_horiz_ws(line[3:])
-}
-
-@(private = "package")
-subagent_fm_is_key_line :: proc(line: string) -> bool {
-	if len(line) == 0 do return false
-	c0 := line[0]
-	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') do return false
-	i := 1
-	for i < len(line) {
-		c := line[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-			i += 1
-		} else {
-			break
-		}
-	}
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
-		i += 1
-	}
-	return i < len(line) && line[i] == ':'
-}
-
-@(private = "file")
-subagent_fm_strip_inline_comment :: proc(raw: string) -> string {
-	s := strings.trim_space(raw)
-	if len(s) == 0 do return ""
-	if s[0] == '"' || s[0] == '\'' do return s
-	// Strip `# ...` only when at start or preceded by whitespace.
-	for i in 0 ..< len(s) {
-		if s[i] == '#' && (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t') {
-			return strings.trim_space(s[:i])
-		}
-	}
-	return s
-}
-
-@(private = "file")
-subagent_fm_unquote :: proc(raw: string, allocator := context.temp_allocator) -> string {
-	s := strings.trim_space(raw)
-	if len(s) >= 2 && s[0] == '"' {
-		b := strings.builder_make(allocator)
-		i := 1
-		closed := false
-		for i < len(s) {
-			if s[i] == '\\' && i + 1 < len(s) {
-				nx := s[i + 1]
-				switch nx {
-				case '"':  strings.write_byte(&b, '"')
-				case '\\': strings.write_byte(&b, '\\')
-				case 'n':  strings.write_byte(&b, '\n')
-				case 'r':  strings.write_byte(&b, '\r')
-				case 't':  strings.write_byte(&b, '\t')
-				case:      strings.write_byte(&b, nx)
-				}
-				i += 2
-			} else if s[i] == '"' {
-				closed = true
-				i += 1
-				break
-			} else {
-				strings.write_byte(&b, s[i])
-				i += 1
-			}
-		}
-		if closed {
-			rest := strings.trim_left(s[i:], " \t")
-			if rest == "" || rest[0] == '#' {
-				return strings.to_string(b)
-			}
-		}
-		strings.builder_destroy(&b)
-	}
-	if len(s) >= 2 && s[0] == '\'' {
-		b := strings.builder_make(allocator)
-		i := 1
-		closed := false
-		for i < len(s) {
-			if s[i] == '\'' {
-				if i + 1 < len(s) && s[i + 1] == '\'' {
-					strings.write_byte(&b, '\'')
-					i += 2
-				} else {
-					closed = true
-					i += 1
-					break
-				}
-			} else {
-				strings.write_byte(&b, s[i])
-				i += 1
-			}
-		}
-		if closed {
-			rest := strings.trim_left(s[i:], " \t")
-			if rest == "" || rest[0] == '#' {
-				return strings.to_string(b)
-			}
-		}
-		strings.builder_destroy(&b)
-	}
-	clean := subagent_fm_strip_inline_comment(s)
-	return strings.clone(clean, allocator)
-}
-
-@(private = "file")
-subagent_fm_needs_quote :: proc(s: string) -> bool {
-	if len(s) == 0 do return true
-	if s[0] == ' ' || s[0] == '\t' || s[len(s) - 1] == ' ' || s[len(s) - 1] == '\t' do return true
-	switch s[0] {
-	case '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '~':
-		return true
-	}
-	low := strings.to_lower(s, context.temp_allocator)
-	switch low {
-	case "true", "false", "yes", "no", "on", "off", "null", "~":
-		return true
-	}
-	for i in 0 ..< len(s) {
-		c := s[i]
-		if c == '\n' || c == '\r' || c == '\t' || c == '"' || c == '\\' || c == '[' || c == ']' || c == '{' || c == '}' || c == ',' {
-			return true
-		}
-		if c == ':' && (i + 1 == len(s) || s[i + 1] == ' ' || s[i + 1] == '\t') {
-			return true
-		}
-		if c == '#' && i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t') {
-			return true
-		}
-	}
-	return false
-}
-
-@(private = "file")
-subagent_fm_quote :: proc(s: string, allocator := context.temp_allocator) -> string {
-	b := strings.builder_make(allocator)
-	strings.write_byte(&b, '"')
-	for i in 0 ..< len(s) {
-		c := s[i]
-		switch c {
-		case '"':  strings.write_string(&b, `\"`)
-		case '\\': strings.write_string(&b, `\\`)
-		case '\n': strings.write_string(&b, `\n`)
-		case '\r': strings.write_string(&b, `\r`)
-		case '\t': strings.write_string(&b, `\t`)
-		case:      strings.write_byte(&b, c)
-		}
-	}
-	strings.write_byte(&b, '"')
-	return strings.to_string(b)
+SUBAGENT_FM_SPLIT_OPTS :: Fm_Split_Opts {
+	allow_trailing_ws_open  = true,
+	allow_trailing_ws_close = true,
+	reject_horizontal_rule  = true,
 }
 
 @(private = "package")
 subagent_fm_write_scalar :: proc(b: ^strings.Builder, s: string) {
-	if subagent_fm_needs_quote(s) {
-		strings.write_string(b, subagent_fm_quote(s, context.temp_allocator))
-	} else {
-		strings.write_string(b, s)
-	}
+	fm_write_scalar(b, s)
 }
 
 @(private = "file")
-subagent_fm_parse_bool :: proc(raw: string) -> (val: bool, ok: bool) {
-	s := strings.to_lower(subagent_fm_unquote(raw, context.temp_allocator), context.temp_allocator)
-	switch s {
-	case "true", "yes":
-		return true, true
-	case "false", "no":
-		return false, true
+subagent_fm_parse_list_field :: proc(v: string, fm_lines: []string, idx: int, allocator: runtime.Allocator) -> (items: []string, next_idx: int) {
+	vc := fm_strip_inline_comment(v)
+	if vc == "" {
+		return fm_parse_block_list(fm_lines, idx + 1, allocator)
 	}
-	return false, false
+	return fm_parse_inline_list(vc, allocator), idx + 1
 }
 
 @(private = "file")
-subagent_fm_parse_inline_list :: proc(raw: string, allocator := context.temp_allocator) -> []string {
-	s := subagent_fm_strip_inline_comment(raw)
-	if s == "" do return nil
-	if len(s) >= 2 && s[0] == '[' && s[len(s) - 1] == ']' {
-		inner := strings.trim_space(s[1:len(s) - 1])
-		if inner == "" do return nil
-		out := make([dynamic]string, 0, 4, allocator)
-		i := 0
-		for i < len(inner) {
-			for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == ',') {
-				i += 1
-			}
-			if i >= len(inner) do break
-			if inner[i] == '"' || inner[i] == '\'' {
-				q := inner[i]
-				start := i
-				i += 1
-				for i < len(inner) {
-					if q == '"' && inner[i] == '\\' && i + 1 < len(inner) {
-						i += 2
-						continue
-					}
-					if q == '\'' && inner[i] == '\'' && i + 1 < len(inner) && inner[i + 1] == '\'' {
-						i += 2
-						continue
-					}
-					if inner[i] == q {
-						i += 1
-						break
-					}
-					i += 1
-				}
-				item := subagent_fm_unquote(inner[start:i], allocator)
-				if item != "" do append(&out, item)
-			} else {
-				start := i
-				for i < len(inner) && inner[i] != ',' {
-					i += 1
-				}
-				item := strings.trim_space(inner[start:i])
-				if item != "" do append(&out, strings.clone(item, allocator))
-			}
-		}
-		return out[:]
-	}
-	// Comma-separated list (e.g. `tools: Read, Grep, Glob, Bash`) or single scalar item
-	out := make([dynamic]string, 0, 4, allocator)
-	for part in strings.split(s, ",", context.temp_allocator) {
-		item := subagent_fm_unquote(part, allocator)
-		if item != "" do append(&out, item)
-	}
-	return out[:]
-}
-
-@(private = "file")
-subagent_fm_parse_block_list :: proc(lines: []string, start_idx: int, allocator := context.temp_allocator) -> (items: []string, next_idx: int) {
-	out := make([dynamic]string, 0, 4, allocator)
-	j := start_idx
-	for j < len(lines) {
-		l := lines[j]
-		lt := strings.trim_space(l)
-		if lt == "" || strings.has_prefix(lt, "#") {
-			j += 1
-			continue
-		}
-		if strings.has_prefix(lt, "- ") {
-			item := subagent_fm_unquote(lt[2:], allocator)
-			if item != "" do append(&out, item)
-			j += 1
-			continue
-		}
-		if lt == "-" {
-			j += 1
-			continue
-		}
-		break
-	}
-	return out[:], j
-}
-
-// Shared by skill and subagent descriptions. Accept chomp indicators but
-// always discard trailing blank lines, regardless of the indicator.
-@(private = "package")
-frontmatter_block_scalar_header :: proc(v: string) -> (folded: bool, explicit_indent: int, ok: bool) {
-	if len(v) == 0 do return false, 0, false
-	if v[0] != '>' && v[0] != '|' do return false, 0, false
-	folded = v[0] == '>'
-	rest := v[1:]
-	seen_chomp := false
-	seen_indent := false
-	i := 0
-	for i < len(rest) {
-		c := rest[i]
-		if (c == '-' || c == '+') && !seen_chomp {
-			seen_chomp = true
-			i += 1
-		} else if c >= '1' && c <= '9' && !seen_indent {
-			seen_indent = true
-			explicit_indent = int(c - '0')
-			i += 1
-		} else {
-			break
-		}
-	}
-	tail := strings.trim_space(rest[i:])
-	if tail != "" && !strings.has_prefix(tail, "#") do return false, 0, false
-	return folded, explicit_indent, true
-}
-
-@(private = "package")
-frontmatter_parse_block_scalar :: proc(lines: []string, start_idx: int, folded: bool, explicit_indent: int, allocator: runtime.Allocator) -> (val: string, next_idx: int) {
-	j := start_idx
-	for j < len(lines) {
-		l := lines[j]
-		if strings.trim_space(l) == "" {
-			j += 1
-			continue
-		}
-		if l[0] == ' ' || l[0] == '\t' {
-			j += 1
-			continue
-		}
-		break
-	}
-	next_idx = j
-	last := j
-	for last > start_idx && strings.trim_space(lines[last - 1]) == "" {
-		last -= 1
-	}
-	if last <= start_idx do return "", next_idx
-
-	base_indent := explicit_indent
-	if base_indent <= 0 {
-		min_ind := -1
-		for k in start_idx ..< last {
-			l := lines[k]
-			if strings.trim_space(l) == "" do continue
-			ind := 0
-			for ind < len(l) && (l[ind] == ' ' || l[ind] == '\t') do ind += 1
-			if min_ind < 0 || ind < min_ind do min_ind = ind
-		}
-		base_indent = max(0, min_ind)
-	}
-
-	b := strings.builder_make(allocator)
-	if folded {
-		prev_was_text := false
-		blank_count := 0
-		for k in start_idx ..< last {
-			l := lines[k]
-			if strings.trim_space(l) == "" {
-				if prev_was_text do blank_count += 1
-				continue
-			}
-			strip := min(base_indent, len(l))
-			s_idx := 0
-			for s_idx < strip && (l[s_idx] == ' ' || l[s_idx] == '\t') do s_idx += 1
-			content := l[s_idx:]
-			if prev_was_text {
-				if blank_count == 0 {
-					strings.write_byte(&b, ' ')
-				} else {
-					for _ in 0 ..< blank_count do strings.write_byte(&b, '\n')
-				}
-			}
-			strings.write_string(&b, content)
-			prev_was_text = true
-			blank_count = 0
-		}
-	} else {
-		for k in start_idx ..< last {
-			if k > start_idx do strings.write_byte(&b, '\n')
-			l := lines[k]
-			if strings.trim_space(l) == "" do continue
-			strip := min(base_indent, len(l))
-			s_idx := 0
-			for s_idx < strip && (l[s_idx] == ' ' || l[s_idx] == '\t') do s_idx += 1
-			strings.write_string(&b, l[s_idx:])
-		}
-	}
-	return strings.to_string(b), next_idx
-}
-
-// Preserve an unknown key and its continuation lines verbatim, including
-// unindented list items only when the key has no inline value.
-@(private = "package")
-frontmatter_extra_entry :: proc(fm_lines: []string, i: int, v: string, allocator: runtime.Allocator) -> (entry: string, next_idx: int) {
-	j := i + 1
-	allow_zero_list := v == ""
-	for j < len(fm_lines) {
-		nl := fm_lines[j]
-		nlt := strings.trim_space(nl)
-		if nlt == "" {
-			j += 1
-			continue
-		}
-		if nl[0] == ' ' || nl[0] == '\t' {
-			j += 1
-			continue
-		}
-		if allow_zero_list && (strings.has_prefix(nlt, "- ") || nlt == "-") {
-			j += 1
-			continue
-		}
-		break
-	}
-	last := j
-	for last > i + 1 && strings.trim_space(fm_lines[last - 1]) == "" {
-		last -= 1
-	}
-	if last == i + 1 do return strings.clone(fm_lines[i], allocator), j
-	return strings.join(fm_lines[i:last], "\n", allocator), j
-}
-
-// Parses a canonical Deckhand subagent markdown file into structured YAML frontmatter + body.
-// Leaves plain markdown and markdown starting with a horizontal rule (`---\n\n...`) untouched
-// (`has_fm = false`). Preserves unknown frontmatter keys and user comments in `fm.extra_lines`.
-subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator, header: ^string = nil) -> (fm: Subagent_Frontmatter, body: string, has_fm: bool) {
+subagent_scan_md :: proc(
+	raw: string,
+	allocator: runtime.Allocator,
+	header: ^string,
+	issues: ^[dynamic]Subagent_Fm_Lint_Issue,
+	want_fm: bool,
+) -> (fm: Subagent_Frontmatter, body: string, has_fm: bool) {
 	if header != nil do header^ = ""
-	s, _ := strings.remove_all(raw, "\x00", context.temp_allocator)
-	if strings.has_prefix(s, "\xef\xbb\xbf") {
-		s = s[3:]
-	}
-	s, _ = strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
-	s, _ = strings.replace_all(s, "\r", "\n", context.temp_allocator)
+	s := fm_normalize_text(raw, strip_nul = true, strip_bom = true, normalize_cr = true, allocator = context.temp_allocator)
 
-	nl0 := strings.index_byte(s, '\n')
-	if nl0 < 0 {
-		return {}, strings.clone(strings.trim_space(s), allocator), false
+	opts := SUBAGENT_FM_SPLIT_OPTS
+	opts.no_strip_bom = true
+	sp := frontmatter_split(s, opts)
+	if !sp.found {
+		if want_fm do return {}, strings.clone(strings.trim_space(s), allocator), false
+		return {}, "", false
 	}
-	first := s[:nl0]
-	if !subagent_fm_is_fence(first) {
-		return {}, strings.clone(strings.trim_space(s), allocator), false
-	}
-
-	rest := s[nl0 + 1:]
-	nl1 := strings.index_byte(rest, '\n')
-	line1 := nl1 >= 0 ? rest[:nl1] : rest
-
-	// Empty frontmatter: `---\n---`
-	if subagent_fm_is_fence(line1) {
-		after := nl1 >= 0 ? rest[nl1 + 1:] : ""
-		if header != nil do header^ = strings.clone(s[:len(s) - len(after)], allocator)
-		return {}, strings.clone(strings.trim_space(after), allocator), true
-	}
-	// Blank second line: horizontal rule `---\n\n...`, NOT frontmatter.
-	if subagent_fm_is_horiz_ws(line1) {
-		return {}, strings.clone(strings.trim_space(s), allocator), false
-	}
-
-	// Find closing `---` line at column 0 and require at least one YAML `key:` line.
-	lines := strings.split(rest, "\n", context.temp_allocator)
-	end_idx := -1
-	has_key := false
-	pos := 0
-	for l, idx in lines {
-		if subagent_fm_is_fence(l) {
-			end_idx = idx
-			break
+	if sp.is_empty_block {
+		if want_fm {
+			if header != nil do header^ = strings.clone(sp.header, allocator)
+			return {}, strings.clone(strings.trim_space(sp.body), allocator), true
 		}
-		if subagent_fm_is_key_line(l) {
-			has_key = true
-		}
-		pos += len(l) + 1
+		return {}, "", true
 	}
-	if end_idx < 0 || !has_key {
-		return {}, strings.clone(strings.trim_space(s), allocator), false
+	if !sp.closed {
+		if issues != nil {
+			append(issues, Subagent_Fm_Lint_Issue{
+				code     = "malformed_frontmatter",
+				severity = "error",
+				message  = "YAML frontmatter starts with '---' but has no closing '---' fence",
+			})
+		}
+		if want_fm do return {}, strings.clone(strings.trim_space(s), allocator), false
+		return {}, "", false
+	}
+	if !sp.has_key {
+		if issues != nil {
+			append(issues, Subagent_Fm_Lint_Issue{
+				code     = "malformed_frontmatter",
+				severity = "error",
+				message  = "YAML frontmatter block contains no valid 'key: value' entries",
+			})
+		}
+		if want_fm do return {}, strings.clone(strings.trim_space(s), allocator), false
+		return {}, "", false
 	}
 
-	fm_lines := lines[:end_idx]
-	extra := make([dynamic]string, 0, 4, allocator)
+	fm_lines := fm_split_lines(sp.front, context.temp_allocator)
+	extra: [dynamic]string
+	if want_fm {
+		extra = make([dynamic]string, 0, 0, allocator)
+	}
 	i := 0
 	for i < len(fm_lines) {
 		l := fm_lines[i]
@@ -548,7 +166,7 @@ subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator, head
 			continue
 		}
 		if strings.has_prefix(lt, "#") {
-			append(&extra, strings.clone(l, allocator))
+			if want_fm do append(&extra, strings.clone(l, allocator))
 			i += 1
 			continue
 		}
@@ -559,104 +177,151 @@ subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator, head
 		}
 		colon := strings.index_byte(lt, ':')
 		if colon <= 0 {
+			if issues != nil {
+				append(issues, Subagent_Fm_Lint_Issue{
+					code     = "malformed_frontmatter",
+					severity = "error",
+					message  = fmt.aprintf("malformed YAML frontmatter line: %q", lt, allocator = allocator),
+				})
+			}
 			i += 1
 			continue
 		}
 		k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
 		v := strings.trim_space(lt[colon + 1:])
+		val_alloc := want_fm ? allocator : context.temp_allocator
 
-		parse_list_field :: proc(v: string, fm_lines: []string, idx: int, alloc: runtime.Allocator) -> (items: []string, next_idx: int) {
-			vc := subagent_fm_strip_inline_comment(v)
-			if vc == "" {
-				return subagent_fm_parse_block_list(fm_lines, idx + 1, alloc)
+		advance_scalar :: proc(lines: []string, next_i: int, val: string, lint_only: bool) -> int {
+			if lint_only && fm_strip_inline_comment(val) == "" {
+				_, j := fm_parse_block_list(lines, next_i, context.temp_allocator)
+				return j
 			}
-			return subagent_fm_parse_inline_list(vc, alloc), idx + 1
+			return next_i
 		}
+		lint_only := issues != nil && !want_fm
 
 		switch k {
 		case "name":
-			fm.name = subagent_fm_unquote(v, allocator)
-			i += 1
+			fm.name = fm_unquote(v, allocator = val_alloc)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "description":
 			if folded, exp_ind, is_blk := frontmatter_block_scalar_header(v); is_blk {
-				fm.description, i = frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, allocator)
+				fm.description, i = frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, val_alloc)
 			} else {
-				fm.description = subagent_fm_unquote(v, allocator)
-				i += 1
+				fm.description = fm_unquote(v, allocator = val_alloc)
+				i = advance_scalar(fm_lines, i + 1, v, lint_only)
 			}
 		case "mode":
-			if norm, ok := subagent_mode_normalize(subagent_fm_unquote(v, context.temp_allocator)); ok {
-				fm.mode = strings.clone(norm, allocator)
+			val := fm_unquote(v, allocator = context.temp_allocator)
+			if norm, ok := subagent_mode_normalize(val); ok {
+				fm.mode = strings.clone(norm, val_alloc)
+			} else if issues != nil {
+				append(issues, Subagent_Fm_Lint_Issue{
+					code     = "invalid_mode",
+					severity = "error",
+					message  = fmt.aprintf("invalid mode %q (expected writer or read-only)", val, allocator = allocator),
+				})
 			}
-			i += 1
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "model":
-			fm.model = subagent_fm_unquote(v, allocator)
-			i += 1
+			fm.model = fm_unquote(v, allocator = val_alloc)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "thinking":
-			if norm, ok := subagent_thinking_valid(subagent_fm_unquote(v, context.temp_allocator)); ok {
-				fm.thinking = strings.clone(norm, allocator)
+			val := fm_unquote(v, allocator = context.temp_allocator)
+			if norm, ok := subagent_thinking_valid(val); ok {
+				fm.thinking = strings.clone(norm, val_alloc)
+			} else if issues != nil {
+				append(issues, Subagent_Fm_Lint_Issue{
+					code     = "invalid_thinking",
+					severity = "error",
+					message  = fmt.aprintf("invalid thinking %q (expected off, minimal, low, medium, high, xhigh, or max)", val, allocator = allocator),
+				})
 			}
-			i += 1
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "fallbackmodels", "fallback_models":
-			fm.fallback_models, i = parse_list_field(v, fm_lines, i, allocator)
+			fm.fallback_models, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 		case "crossprovider", "cross_provider":
-			if bv, ok := subagent_fm_parse_bool(v); ok {
+			if bv, ok := fm_parse_bool(v); ok {
 				fm.cross_provider = bv
 				fm.has_cross_provider = true
 			}
-			i += 1
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "tools":
-			fm.tools, i = parse_list_field(v, fm_lines, i, allocator)
+			fm.tools, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 		case "excludetools", "exclude_tools":
-			fm.exclude_tools, i = parse_list_field(v, fm_lines, i, allocator)
+			fm.exclude_tools, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 		case "skills":
-			fm.skills, i = parse_list_field(v, fm_lines, i, allocator)
+			fm.skills, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 			fm.has_skills = true
 		case "mcpservers", "mcp_servers":
-			fm.mcp_servers, i = parse_list_field(v, fm_lines, i, allocator)
+			fm.mcp_servers, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 			fm.has_mcp_servers = true
 		case "harnesses":
 			raw_h: []string
-			raw_h, i = parse_list_field(v, fm_lines, i, context.temp_allocator)
-			valid_h := make([dynamic]string, 0, len(raw_h), allocator)
-			for h in raw_h {
-				if nh, ok := subagent_harness_valid(h); ok {
-					if !slice.contains(valid_h[:], nh) {
+			raw_h, i = subagent_fm_parse_list_field(v, fm_lines, i, context.temp_allocator)
+			if want_fm {
+				valid_h := make([dynamic]string, 0, len(raw_h), allocator)
+				for h in raw_h {
+					if nh, ok := subagent_harness_valid(h); ok && !slice.contains(valid_h[:], nh) {
 						append(&valid_h, strings.clone(nh, allocator))
 					}
 				}
+				fm.harnesses = valid_h[:]
 			}
-			fm.harnesses = valid_h[:]
+			if issues != nil {
+				for h in raw_h {
+					if _, ok := subagent_harness_valid(h); !ok {
+						append(issues, Subagent_Fm_Lint_Issue{
+							code     = "invalid_harness",
+							severity = "error",
+							message  = fmt.aprintf("invalid harness %q (expected pi, claude, agy, copilot, or codex)", h, allocator = allocator),
+						})
+					}
+				}
+			}
 		case "projects":
-			fm.projects, i = parse_list_field(v, fm_lines, i, allocator)
+			fm.projects, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 		case "async":
-			if bv, ok := subagent_fm_parse_bool(v); ok {
+			if bv, ok := fm_parse_bool(v); ok {
 				fm.async = bv
 				fm.has_async = true
 			}
-			i += 1
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "timeoutms", "timeout_ms":
-			sv := subagent_fm_unquote(v, context.temp_allocator)
-			if n, ok := strconv.parse_int(sv); ok && n >= 0 {
+			if n, ok := strconv.parse_int(fm_unquote(v, allocator = context.temp_allocator)); ok && n >= 0 {
 				fm.timeout_ms = n
 			}
-			i += 1
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case:
-			entry, next := frontmatter_extra_entry(fm_lines, i, v, allocator)
-			append(&extra, entry)
-			i = next
+			if lint_only {
+				if _, _, is_blk := frontmatter_block_scalar_header(v); is_blk {
+					_, i = frontmatter_parse_block_scalar(fm_lines, i + 1, false, 0, context.temp_allocator)
+				} else if fm_strip_inline_comment(v) == "" {
+					_, i = fm_parse_block_list(fm_lines, i + 1, context.temp_allocator)
+				} else {
+					i += 1
+				}
+			} else {
+				entry, next := frontmatter_extra_entry(fm_lines, i, v, val_alloc)
+				if want_fm do append(&extra, entry)
+				i = next
+			}
 		}
 	}
+	if !want_fm do return {}, "", true
 	if len(extra) > 0 {
 		fm.extra_lines = extra[:]
 	}
-
-	body_start := pos + len(lines[end_idx])
-	if body_start < len(rest) && rest[body_start] == '\n' do body_start += 1
 	// The prompt editor keeps the original YAML, including comments and unknown keys.
-	if header != nil do header^ = strings.clone(s[:nl0 + 1 + body_start], allocator)
-	b_raw := body_start <= len(rest) ? strings.trim_space(rest[body_start:]) : ""
-	return fm, strings.clone(b_raw, allocator), true
+	if header != nil do header^ = strings.clone(sp.header, allocator)
+	return fm, strings.clone(strings.trim_space(sp.body), allocator), true
+}
+
+// Parses a canonical Deckhand subagent markdown file into structured YAML frontmatter + body.
+// Leaves plain markdown and markdown starting with a horizontal rule (`---\n\n...`) untouched
+// (`has_fm = false`). Preserves unknown frontmatter keys and user comments in `fm.extra_lines`.
+subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator, header: ^string = nil) -> (fm: Subagent_Frontmatter, body: string, has_fm: bool) {
+	return subagent_scan_md(raw, allocator, header, nil, true)
 }
 
 @(private = "file")
@@ -715,14 +380,7 @@ subagent_serialize_md :: proc(fm: Subagent_Frontmatter, body: string, allocator 
 	}
 	if fm.description != "" {
 		if strings.index_byte(fm.description, '\n') >= 0 {
-			strings.write_string(&b, "description: |-2\n")
-			for p in strings.split(fm.description, "\n", context.temp_allocator) {
-				if p == "" {
-					strings.write_byte(&b, '\n')
-				} else {
-					fmt.sbprintf(&b, "  %s\n", p)
-				}
-			}
+			fm_write_block_scalar(&b, "description", fm.description)
 		} else {
 			strings.write_string(&b, "description: ")
 			subagent_fm_write_scalar(&b, fm.description)
@@ -1040,122 +698,8 @@ SUBAGENT_LINT_GATE_TEXT :: "Not exported to Claude, Codex, Copilot or agy until 
 // (mode, thinking, harnesses) that subagent_parse_md tolerantly ignores. Everything the parser
 // reads as front matter (lists inline or in blocks, indented or not; block scalars) lints clean.
 subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> []Subagent_Fm_Lint_Issue {
-	out := make([dynamic]Subagent_Fm_Lint_Issue, 0, 4, allocator)
-	s, _ := strings.remove_all(raw, "\x00", context.temp_allocator)
-	if strings.has_prefix(s, "\xef\xbb\xbf") do s = s[3:]
-	s, _ = strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
-	s, _ = strings.replace_all(s, "\r", "\n", context.temp_allocator)
-
-	nl0 := strings.index_byte(s, '\n')
-	if nl0 < 0 do return nil
-	first := s[:nl0]
-	if !subagent_fm_is_fence(first) do return nil
-
-	rest := s[nl0 + 1:]
-	nl1 := strings.index_byte(rest, '\n')
-	line1 := nl1 >= 0 ? rest[:nl1] : rest
-	if subagent_fm_is_fence(line1) do return nil
-	if subagent_fm_is_horiz_ws(line1) do return nil // horizontal rule
-
-	lines := strings.split(rest, "\n", context.temp_allocator)
-	end_idx := -1
-	has_key := false
-	for l, idx in lines {
-		if subagent_fm_is_fence(l) {
-			end_idx = idx
-			break
-		}
-		if subagent_fm_is_key_line(l) {
-			has_key = true
-		}
-	}
-	if end_idx < 0 {
-		append(&out, Subagent_Fm_Lint_Issue{
-			code     = "malformed_frontmatter",
-			severity = "error",
-			message  = "YAML frontmatter starts with '---' but has no closing '---' fence",
-		})
-		return out[:]
-	}
-	if !has_key {
-		append(&out, Subagent_Fm_Lint_Issue{
-			code     = "malformed_frontmatter",
-			severity = "error",
-			message  = "YAML frontmatter block contains no valid 'key: value' entries",
-		})
-		return out[:]
-	}
-
-	fm_lines := lines[:end_idx]
-	i := 0
-	for i < len(fm_lines) {
-		l := fm_lines[i]
-		lt := strings.trim_space(l)
-		if lt == "" || strings.has_prefix(lt, "#") || l[0] == ' ' || l[0] == '\t' {
-			i += 1
-			continue
-		}
-		colon := strings.index_byte(lt, ':')
-		if colon <= 0 {
-			append(&out, Subagent_Fm_Lint_Issue{
-				code     = "malformed_frontmatter",
-				severity = "error",
-				message  = fmt.aprintf("malformed YAML frontmatter line: %q", lt, allocator = allocator),
-			})
-			i += 1
-			continue
-		}
-		k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
-		v := strings.trim_space(lt[colon + 1:])
-		switch k {
-		case "mode":
-			val := subagent_fm_unquote(v, context.temp_allocator)
-			if _, ok := subagent_mode_normalize(val); !ok {
-				append(&out, Subagent_Fm_Lint_Issue{
-					code     = "invalid_mode",
-					severity = "error",
-					message  = fmt.aprintf("invalid mode %q (expected writer or read-only)", val, allocator = allocator),
-				})
-			}
-			i += 1
-		case "thinking":
-			val := subagent_fm_unquote(v, context.temp_allocator)
-			if _, ok := subagent_thinking_valid(val); !ok {
-				append(&out, Subagent_Fm_Lint_Issue{
-					code     = "invalid_thinking",
-					severity = "error",
-					message  = fmt.aprintf("invalid thinking %q (expected off, minimal, low, medium, high, xhigh, or max)", val, allocator = allocator),
-				})
-			}
-			i += 1
-		case "harnesses":
-			vc := subagent_fm_strip_inline_comment(v)
-			raw_h: []string
-			if vc == "" {
-				raw_h, i = subagent_fm_parse_block_list(fm_lines, i + 1, context.temp_allocator)
-			} else {
-				raw_h = subagent_fm_parse_inline_list(vc, context.temp_allocator)
-				i += 1
-			}
-			for h in raw_h {
-				if _, ok := subagent_harness_valid(h); !ok {
-					append(&out, Subagent_Fm_Lint_Issue{
-						code     = "invalid_harness",
-						severity = "error",
-						message  = fmt.aprintf("invalid harness %q (expected pi, claude, agy, copilot, or codex)", h, allocator = allocator),
-					})
-				}
-			}
-			continue
-		case:
-			i += 1
-		}
-		// a key with no value: a block list may follow, its items at column 0 as well (`tools:` then
-		// `- read`), as subagent_parse_md reads them
-		if subagent_fm_strip_inline_comment(v) == "" {
-			_, i = subagent_fm_parse_block_list(fm_lines, i, context.temp_allocator)
-		}
-	}
+	out := make([dynamic]Subagent_Fm_Lint_Issue, 0, 0, allocator)
+	subagent_scan_md(raw, allocator, nil, &out, false)
 	return out[:]
 }
 

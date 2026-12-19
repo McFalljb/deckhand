@@ -358,7 +358,7 @@ atlas_unified_multitab_and_pinned_pane_invariants :: proc(t: ^testing.T) {
 	testing.expect_value(t, session_check(hs), "")
 }
 
-// 4. Security regression: dynamic Claude_Tab inside Atlas cannot bypass project memory scoping
+// 4. Security regression: dynamic Agent_Tab inside Atlas cannot bypass project memory scoping
 // or read resolved problems, and exiting a dynamic tab in Atlas never triggers home_fork_exited.
 @(test)
 atlas_unified_security_and_dynamic_exit_isolation :: proc(t: ^testing.T) {
@@ -388,7 +388,7 @@ atlas_unified_security_and_dynamic_exit_isolation :: proc(t: ^testing.T) {
 	testing.expect(t, !main_ctl_proj, "Atlas main .Control is not restricted to project tab")
 	testing.expect(t, !main_panel_proj, "Atlas main .Panel is not restricted to project tab")
 
-	// Dynamic Claude_Tab (and secondary Pi_Tab) inside Atlas have full Atlas memory/problems scope
+	// Dynamic Agent_Tab (and secondary Pi_Tab) inside Atlas have full Atlas memory/problems scope
 	// while caller_is_home_main remains false so Home lifecycle ownership stays on tabs[0].
 	for dyn_caller in ([]Caller{{kind = .Panel, tab_id = claude_tab_id, claude = true}, {kind = .Control, tab_id = claude_tab_id}}) {
 		testing.expect(t, memory_caller_is_atlas(dyn_caller), "dynamic tab inside Home is an Atlas caller")
@@ -715,7 +715,7 @@ atlas_unified_needing_you_and_no_dual_unread :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(needing_you()), 0)
 	testing.expect_value(t, fleet_tally().unseen, 0)
 
-	// Dynamic Claude_Tab inside Atlas waiting -> appears in needing_you, fleet_tally, and Next_Needing_You focuses it!
+	// Dynamic Agent_Tab inside Atlas waiting -> appears in needing_you, fleet_tally, and Next_Needing_You focuses it!
 	_, cl_tab, _ := find_tab(cl_tab_id)
 	if !testing.expect(t, cl_tab != nil) do return
 	cl_tab.waiting = true

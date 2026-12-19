@@ -255,9 +255,12 @@ claude_marked :: proc(d: string) -> bool {
 	return v
 }
 
-// Tests: the next claude_marked looks again, as it does once its second is up.
+// Tests: the next claude_marked (and live_cred_marks) looks again, as it does once its second is up.
 when ODIN_TEST {
-	claude_marks_forget :: proc() {marks_at = {}}
+	claude_marks_forget :: proc() {
+		marks_at = {}
+		live_cred_marks_forget()
+	}
 }
 
 // The files of Claude Code's whose other names (hard links) are refused too (credential_ids).
@@ -418,7 +421,7 @@ claude_reload_outdated :: proc(t: ^Tab) -> bool {
 // reported its session id: --resume is not possible).
 claude_restart_class :: proc(t: ^Tab) -> Reload_Class {
 	if replica_process do return t.live.claude_restart // the core's (Tab_Live)
-	ct, is := &t.kind.(Claude_Tab)
+	ct, is := &t.kind.(Agent_Tab)
 	if !is do return .No_Bridge
 	if ct.session_id == "" do return .No_Bridge
 	if ct.turn != .Idle do return .Busy // starting, working, or a dialog
@@ -436,7 +439,7 @@ claude_busy_why :: proc(t: ^Tab) -> string {
 // Why a busy Claude tab waits, for Details and notes.
 @(private = "file")
 busy_why :: proc(t: ^Tab) -> string {
-	ct, _ := t.kind.(Claude_Tab)
+	ct, _ := t.kind.(Agent_Tab)
 	switch {
 	case ct.turn == .Waiting:                      return "waiting for you"
 	case ct.turn == .Unknown:                      return "starting"
@@ -475,8 +478,8 @@ account_scope :: proc(cfg: string, h: Harness) -> string {
 accounts_now :: proc(h: Harness) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	for x in running_harness(h) {
-		ct := x.t.kind.(Claude_Tab)
-		d := claude_account_dir(ct.account, claude_kind_harness(h))
+		ct := x.t.kind.(Agent_Tab)
+		d := claude_account_dir(ct.account, agent_tab_harness(h))
 		if d != "" && !slice.contains(out[:], d) do append(&out, d)
 	}
 	slice.sort(out[:])
@@ -488,8 +491,8 @@ accounts_now :: proc(h: Harness) -> []string {
 @(private = "file")
 in_scope_tab :: proc(t: ^Tab, cwd, scope: string) -> bool {
 	if strings.has_prefix(scope, ACCOUNT_SCOPE) {
-		ct, _ := t.kind.(Claude_Tab)
-		return claude_account_dir(ct.account, claude_kind_harness(ct.harness)) == scope[len(ACCOUNT_SCOPE):]
+		ct, _ := t.kind.(Agent_Tab)
+		return claude_account_dir(ct.account, agent_tab_harness(ct.harness)) == scope[len(ACCOUNT_SCOPE):]
 	}
 	return in_scope(cwd, scope)
 }
@@ -530,12 +533,12 @@ running_claude :: proc() -> []Claude_Running {return running_harness(.Claude)}
 
 // The running Claude tabs of a harness: Claude Code's (.Claude, or the zero .Pi) or Codex's.
 running_harness :: proc(harness: Harness) -> []Claude_Running {
-	h := claude_kind_harness(harness)
+	h := agent_tab_harness(harness)
 	out := make([dynamic]Claude_Running, context.temp_allocator)
 	for &s in state.open_sessions {
 		if s.machine != 0 do continue // another machine's tabs are its core's (machine_mirror.odin)
 		for &t in s.tabs {
-			if ct, is := t.kind.(Claude_Tab); is && t.machine == 0 && claude_kind_harness(ct.harness) == h && t.status == .Running do append(&out, Claude_Running{&s, &t})
+			if ct, is := t.kind.(Agent_Tab); is && t.machine == 0 && agent_tab_harness(ct.harness) == h && t.status == .Running do append(&out, Claude_Running{&s, &t})
 		}
 	}
 	return out[:]
@@ -567,7 +570,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 	info := &state.reload.claude
 	#partial switch c in cmd {
 	case Claude_Restart_Changed:
-		kh := claude_kind_harness(c.harness)
+		kh := agent_tab_harness(c.harness)
 		if kh == .Agy do return fail("Antigravity tabs have no reload bar yet"), false
 		codex := kh == .Codex
 		copilot := kh == .Copilot
@@ -634,7 +637,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 		return {ok = true, data = strings.to_string(b)}, true
 	case Claude_Reload_Later:
 		info = claude_reload_info(c.harness)
-		if c.update && claude_kind_harness(c.harness) == .Claude do info.update_dismissed = true
+		if c.update && agent_tab_harness(c.harness) == .Claude do info.update_dismissed = true
 		else {
 			info.dismissed = true
 			info.from_save = false
@@ -673,7 +676,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 			info.dismissed = false
 			if c.from_save do info.from_save = true
 		}
-		if claude_kind_harness(c.harness) == .Claude && c.ident != "" && c.ident != info.ident {
+		if agent_tab_harness(c.harness) == .Claude && c.ident != "" && c.ident != info.ident {
 			first := info.ident == ""
 			delete(info.ident)
 			delete(info.version)
@@ -685,7 +688,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 		}
 		return {ok = true}, true
 	case Claude_Reload_Kick:
-		_, t, ct := claude_tab_of(c.tab_id)
+		_, t, ct := agent_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		if t.reload.queued != .Restart do return {ok = true}, false // dropped meanwhile (Later)
 		if t.status != .Running {
@@ -701,7 +704,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 		restart_now(t, t.reload.flags)
 		return {ok = true}, true
 	case Claude_Restart_Anyway:
-		_, t, ct := claude_tab_of(c.tab_id)
+		_, t, ct := agent_tab_of(c.tab_id)
 		if ct == nil || !harness_is_claude(ct.harness) do return fail("no such Claude tab"), false
 		if t.status != .Running do return fail("Claude is not running in this tab"), false
 		if t.reload.queued != .Restart do return fail("no restart waits in this tab"), false
@@ -774,7 +777,7 @@ cws: [Harness]Watcher
 
 // The bars' model of a harness (State.reload.claude, State.reload.codex, State.reload.agy, State.reload.copilot).
 claude_reload_info :: proc(h: Harness) -> ^Claude_Reload_Info {
-	switch claude_kind_harness(h) {
+	switch agent_tab_harness(h) {
 	case .Codex:   return &state.reload.codex
 	case .Agy:     return &state.reload.agy
 	case .Copilot: return &state.reload.copilot
@@ -816,7 +819,7 @@ pending_add :: proc(w: ^Watcher, path, scope: string, at := time.Tick{}) {
 
 // Reports what changed if the debounce passed (true when it did).
 claude_reload_flush :: proc(at := time.Tick{}, harness := Harness.Claude) -> bool {
-	h := claude_kind_harness(harness)
+	h := agent_tab_harness(harness)
 	w := &cws[h]
 	now := at == {} ? time.tick_now() : at
 	if !w.has_due || time.tick_diff(w.due, now) < 0 do return false
@@ -835,7 +838,7 @@ claude_reload_flush :: proc(at := time.Tick{}, harness := Harness.Claude) -> boo
 }
 
 // Paths waiting for the debounce (tests).
-claude_reload_pending_count :: proc(harness := Harness.Claude) -> int {return len(cws[claude_kind_harness(harness)].pending)}
+claude_reload_pending_count :: proc(harness := Harness.Claude) -> int {return len(cws[agent_tab_harness(harness)].pending)}
 
 // The editor saved a file (settings_after_save): one a running Claude session reads only at
 // start shows the bar at once; one it applies live, nothing. Codex's: codex_reload_note_save.
@@ -940,7 +943,7 @@ reload_tick_of :: proc(h: Harness) {
 	tabs := running_harness(h)
 	kicks := make([dynamic]u64, context.temp_allocator)
 	for &s in state.open_sessions do for &t in s.tabs {
-		if ct, is := t.kind.(Claude_Tab); is && claude_kind_harness(ct.harness) == h && t.status != .Running && t.reload.started {
+		if ct, is := t.kind.(Agent_Tab); is && agent_tab_harness(ct.harness) == h && t.status != .Running && t.reload.started {
 			t.reload.started = false
 			window_state_changed() // a tick, not a command: the window's replica follows
 		}
@@ -982,7 +985,7 @@ reload_tick_of :: proc(h: Harness) {
 
 // Tests: a poll now, and its report as if the debounce passed.
 claude_reload_poll_now :: proc(harness := Harness.Claude) {
-	claude_reload_poll(claude_kind_harness(harness))
+	claude_reload_poll(agent_tab_harness(harness))
 	claude_reload_flush(time.tick_add(time.tick_now(), 2 * RELOAD_DEBOUNCE), harness)
 }
 
@@ -1037,8 +1040,8 @@ restart_keys_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 	obj: json.Object // a missing file: none of the keys, as a file without them
 	if k, st := path_stat(path); k == .File {
 		if st.size > SETTINGS_READ_MAX do return 0, false
-		data, err := os.read_entire_file(fio(path), context.temp_allocator)
-		if err != nil do return 0, false
+		data, err := fsio_read_bytes(path, {max_bytes = SETTINGS_READ_MAX})
+		if err != .None do return 0, false
 		v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 		if jerr != nil do return 0, false
 		is: bool
@@ -1152,7 +1155,7 @@ NEW_FOLDERS :: [?]string{"agents", "skills"} // watched only for appearing (Clau
 // The sources for these folders (cwds_now; none = stop). What was known of sources still
 // watched is kept, so a change between polls still shows.
 claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
-	h := claude_kind_harness(harness)
+	h := agent_tab_harness(harness)
 	w := &cws[h]
 	old := w.srcs
 	w.srcs = {}
@@ -1364,9 +1367,9 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 		return hash.fnv64a(transmute([]u8)line, h)
 	}
 	if st.size > CODEX_CONFIG_READ_MAX do return big(h, st), true
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return 0, false
-	if len(data) > CODEX_CONFIG_READ_MAX do return big(h, st), true
+	data, err := fsio_read_bytes(path, {max_bytes = CODEX_CONFIG_READ_MAX})
+	if err == .Too_Large do return big(h, st), true
+	if err != .None do return 0, false
 	text := string(data)
 	table := ""
 	self_table := false
@@ -1442,7 +1445,7 @@ add :: proc(w: ^Watcher, path, scope: string, kind: Src_Kind, ids: []Cred_Id) {
 // For tests: the sources now (path → scope; folders end in "/").
 claude_reload_sources_for_test :: proc(harness := Harness.Claude) -> map[string]string {
 	m := make(map[string]string, context.temp_allocator)
-	for s in cws[claude_kind_harness(harness)].srcs {
+	for s in cws[agent_tab_harness(harness)].srcs {
 		k := s.kind == .File || s.kind == .Toml ? s.path : s.kind == .Keys ? strings.concatenate({s.path, "#keys"}, context.temp_allocator) : strings.concatenate({s.path, "/"}, context.temp_allocator)
 		m[k] = s.scope
 	}

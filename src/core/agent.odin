@@ -476,7 +476,7 @@ agent_prompt_ensure :: proc() -> string {
 		if path_kind(np) == .File do return np
 		text := strings.concatenate({atlas_frontmatter(), ATLAS_PROMPT_STARTER}, context.temp_allocator)
 		if dp := agent_prompt_data_path(); dp != "" && path_kind(dp) == .File {
-			if data, err := os.read_entire_file(dp, context.temp_allocator); err == nil {
+			if data, err := fsio_read_bytes(dp, {max_bytes = 1 << 20, use_fsnap = false}); err == .None {
 				body := string(data)
 				for x in ATLAS_PROMPT_OLD_STARTERS do if body == x do body = ATLAS_PROMPT_STARTER // never copy an old starter
 				text = strings.has_prefix(body, "---\n") ? body : strings.concatenate({atlas_frontmatter(), body}, context.temp_allocator)
@@ -497,8 +497,8 @@ agent_prompt_ensure :: proc() -> string {
 agent_prompt_migrate :: proc(today: string) -> bool {
 	path := agent_prompt_path()
 	if path == "" do return false
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return false
+	data, err := fsio_read_bytes(path, {max_bytes = 1 << 20, use_fsnap = false})
+	if err != .None do return false
 	// the notes folder's copy has frontmatter (§8): it stays, the body is compared
 	front := ""
 	if fm, _, end, ok := note_split(string(data)); ok && fm != "" do front = string(data)[:end]
@@ -532,7 +532,7 @@ agent_guide_path :: proc() -> string {
 agent_guide_install :: proc() {
 	path := agent_guide_path()
 	if path == "" do return
-	if data, err := os.read_entire_file(path, context.temp_allocator); err == nil && string(data) == ATLAS_GUIDE do return
+	if data, err := fsio_read_bytes(path, {max_bytes = 4 << 20, use_fsnap = false}); err == .None && string(data) == ATLAS_GUIDE do return
 	if e := write_atomic(path, ATLAS_GUIDE); e != "" do log_ln("Deckhand: could not write Atlas's copy of the guide:", e)
 }
 

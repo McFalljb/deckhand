@@ -273,7 +273,7 @@ json_store_claude_hints :: proc(t: ^testing.T) {
 	tk_home(t, tk_dir(t, "jsh"))
 	defer claude_status_reset()
 	path := fmt.tprintf("%s/%s", update_data_dir(), CLAUDE_HINTS_FILE)
-	tab := Tab{id = 1 << 41, kind = Claude_Tab{harness = .Claude}, status = .Running}
+	tab := Tab{id = 1 << 41, kind = Agent_Tab{harness = .Claude}, status = .Running}
 	tab.reload.version = "2.1.250" // older than CLAUDE_MIN_VERSION
 	FIXTURE :: `{"version_dismissed":"2.1.250"}` + "\n"
 	js_put(path, FIXTURE)

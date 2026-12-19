@@ -93,12 +93,6 @@ scope_normalize_harness :: proc(raw: string) -> string {
 // ---- pure-Odin git common-dir / repo-root canonicalization ----
 
 @(private = "file")
-scope_read_small_file :: proc(path: string, allocator := context.temp_allocator) -> (text: string, ok: bool) {
-	r := path_read(path, true, SCOPE_GIT_FILE_MAX, allocator)
-	return r.text, r.read_ok && r.text != ""
-}
-
-@(private = "file")
 scope_first_line :: proc(s: string) -> string {
 	t := s
 	if nl := strings.index_any(t, "\r\n"); nl >= 0 {
@@ -230,9 +224,9 @@ scope_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) ->
 	}
 	back_path := fmt.tprintf("%s/gitdir", gd_real)
 	if k, _, _ := path_lstat(back_path); k != .File do return false
-	bdata, bok := scope_read_small_file(back_path, context.temp_allocator)
-	if !bok do return false
-	back := scope_first_line(bdata)
+	br := fsio_read(back_path, {max_bytes = SCOPE_GIT_FILE_MAX, nofollow = true})
+	if br.err != .None || br.text == "" do return false
+	back := scope_first_line(br.text)
 	if back == "" do return false
 	if !filepath.is_abs(back) {
 		back, _ = filepath.join({gd_real, back}, context.temp_allocator)
@@ -261,8 +255,8 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 				return strings.clone(base, allocator)
 			}
 			if gk == .File {
-				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {
-					line := scope_first_line(data)
+				if gr := fsio_read(g, {max_bytes = SCOPE_GIT_FILE_MAX, nofollow = true}); gr.err == .None && gr.text != "" {
+					line := scope_first_line(gr.text)
 					if strings.has_prefix(line, "gitdir:") {
 						gd := strings.trim_space(line[len("gitdir:"):])
 						if gd != "" {
@@ -273,8 +267,8 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 							if gd_real != "" {
 								gd_real = scope_trim_path(gd_real)
 								cpath := fmt.tprintf("%s/commondir", gd_real)
-								if cdata, cok := scope_read_small_file(cpath, context.temp_allocator); cok {
-									cd := scope_first_line(cdata)
+								if cr := fsio_read(cpath, {max_bytes = SCOPE_GIT_FILE_MAX, nofollow = true}); cr.err == .None && cr.text != "" {
+									cd := scope_first_line(cr.text)
 									if cd != "" {
 										if !filepath.is_abs(cd) {
 											cd, _ = filepath.join({gd_real, cd}, context.temp_allocator)
@@ -346,8 +340,8 @@ scope_canonical_repo_root :: proc(path: string, allocator := context.temp_alloca
 				break
 			}
 			if gk == .File {
-				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {
-					line := scope_first_line(data)
+				if gr := fsio_read(g, {max_bytes = SCOPE_GIT_FILE_MAX, nofollow = true}); gr.err == .None && gr.text != "" {
+					line := scope_first_line(gr.text)
 					if strings.has_prefix(line, "gitdir:") {
 						gd := strings.trim_space(line[len("gitdir:"):])
 						if gd != "" {
@@ -620,15 +614,6 @@ scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: strin
 // ---- single-line frontmatter & CSV parsing / formatting ----
 
 @(private = "file")
-scope_unquote :: proc(raw: string) -> string {
-	s := strings.trim_space(raw)
-	if len(s) >= 2 && ((s[0] == '"' && s[len(s) - 1] == '"') || (s[0] == '\'' && s[len(s) - 1] == '\'')) {
-		return strings.trim_space(s[1:len(s) - 1])
-	}
-	return s
-}
-
-@(private = "file")
 scope_token_has_bad_chars :: proc(tok: string) -> bool {
 	if tok == "" do return true
 	for i in 0 ..< len(tok) {
@@ -654,13 +639,13 @@ scope_append_invalid_line :: proc(scope: ^Artifact_Scope, raw_line: string, allo
 }
 
 scope_is_clear_token :: proc(raw: string) -> bool {
-	s := strings.to_lower(scope_unquote(raw), context.temp_allocator)
+	s := strings.to_lower(strings.trim_space(fm_strip_outer_quotes(raw)), context.temp_allocator)
 	return s == "*" || s == "all"
 }
 
 @(private = "package")
 scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, ok: bool, err: string) {
-	val := scope_unquote(raw_val)
+	val := strings.trim_space(fm_strip_outer_quotes(raw_val))
 	if val == "" {
 		return nil, false, fmt.tprintf("%s must not be empty", axis)
 	}
@@ -933,8 +918,8 @@ scope_resolve_caller :: proc(caller: Caller, project_id: u64, req_harness, req_m
 			case Pi_Tab:
 				out.harness = "pi"
 				if tk.model != "" do out.model = tk.model
-			case Claude_Tab:
-				out.harness = harness_word(claude_kind_harness(tk.harness))
+			case Agent_Tab:
+				out.harness = harness_word(agent_tab_harness(tk.harness))
 				if tk.model != "" do out.model = tk.model
 			case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab:
 			}
@@ -949,8 +934,8 @@ scope_resolve_caller :: proc(caller: Caller, project_id: u64, req_harness, req_m
 						out.harness = "pi"
 					case .Claude:
 						if len(s.tabs) > 0 {
-							if ct, is_cl := s.tabs[0].kind.(Claude_Tab); is_cl {
-								out.harness = harness_word(claude_kind_harness(ct.harness))
+							if ct, is_cl := s.tabs[0].kind.(Agent_Tab); is_cl {
+								out.harness = harness_word(agent_tab_harness(ct.harness))
 							}
 						}
 					case .Files:

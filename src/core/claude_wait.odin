@@ -72,7 +72,7 @@ claude_wait_test_finished: ^map[u64]string // tests: every finished result by re
 
 // Why a Claude tab is not idle for claude_wait_idle ("" = it is).
 claude_wait_why :: proc(tab: ^Tab) -> string {
-	ct, is := &tab.kind.(Claude_Tab)
+	ct, is := &tab.kind.(Agent_Tab)
 	if !is do return "not a Claude tab"
 	if tab.status != .Running do return "Claude is not running in this tab"
 	switch ct.turn {
@@ -93,7 +93,7 @@ claude_wait_why :: proc(tab: ^Tab) -> string {
 }
 
 claude_wait_apply :: proc(c: Claude_Wait_Idle, caller: Caller, request_id: u64) -> (Result, bool) {
-	_, tab, ct := claude_tab_of(c.tab_id)
+	_, tab, ct := agent_tab_of(c.tab_id)
 	if ct == nil do return fail("no such Claude tab"), false
 	if owns_tab(caller, c.tab_id) do return fail("a caller cannot act on its own tab"), false
 	if tab.status != .Running do return fail("Claude is not running in this tab"), false
@@ -137,7 +137,7 @@ claude_wait_tick :: proc(at: time.Tick = {}) {
 	claude_panels_tick(now) // running subagents' times (claude_panels.odin)
 	for i := 0; i < len(claude_waits); {
 		w := &claude_waits[i]
-		_, tab, ct := claude_tab_of(w.tab_id)
+		_, tab, ct := agent_tab_of(w.tab_id)
 		r: Result
 		done := false
 		dropped := false
@@ -187,7 +187,7 @@ claude_wait_reset :: proc() {clear(&claude_waits)}
 // Whether the timer should run: a wait, or a held text in some Claude tab.
 claude_wait_timer_wanted :: proc() -> bool {
 	if len(claude_waits) > 0 do return true
-	for s in state.open_sessions do for tab in s.tabs do if ct, is := tab.kind.(Claude_Tab); is && len(ct.held) > 0 do return true
+	for s in state.open_sessions do for tab in s.tabs do if ct, is := tab.kind.(Agent_Tab); is && len(ct.held) > 0 do return true
 	return false
 }
 

@@ -66,7 +66,7 @@ claude_wait_idle_conditions :: proc(t: ^testing.T) {
 	core.claude_wait_test_finished = &ends
 	defer core.claude_wait_test_finished = nil
 	_, id := w_claude(t, "cond")
-	_, tab, _ := core.claude_tab_of(id)
+	_, tab, _ := core.agent_tab_of(id)
 	t0 := time.tick_now()
 	r := core.run_command(core.Claude_Wait_Idle{tab_id = id, timeout_ms = 60_000}, W_CONTROL, 101)
 	testing.expect(t, r.ok, r.error)
@@ -128,7 +128,7 @@ claude_wait_idle_ends_and_refusals :: proc(t: ^testing.T) {
 	core.claude_wait_test_finished = &ends
 	defer core.claude_wait_test_finished = nil
 	sess, id := w_claude(t, "ends")
-	_, tab, _ := core.claude_tab_of(id)
+	_, tab, _ := core.agent_tab_of(id)
 	// a timeout says why it is still not idle
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "submitted"}, W_SCRIPT)
 	r := core.run_command(core.Claude_Wait_Idle{tab_id = id, timeout_ms = 500}, W_CONTROL, 201)
@@ -177,7 +177,7 @@ claude_wait_review_1 :: proc(t: ^testing.T) {
 	core.claude_wait_test_finished = &ends
 	defer core.claude_wait_test_finished = nil
 	sess, id := w_claude(t, "rev1")
-	_, tab, ct := core.claude_tab_of(id)
+	_, tab, ct := core.agent_tab_of(id)
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "submitted"}, W_SCRIPT)
 	// per connection: request ids 1000.. from connection 1, 2000.. from connection 2
 	core.claude_wait_conn_of = proc(request_id: u64) -> u64 {return request_id / 1000}

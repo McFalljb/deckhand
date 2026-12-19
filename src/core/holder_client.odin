@@ -1333,8 +1333,8 @@ holder_rev_bundled :: proc() -> i64 {
 		// The supervisor inherits the original core's environment. A simulated install
 		// must also reach a core it relaunches before the next window starts.
 		if autotest_active && v == "installed" {
-			data, err := os.read_entire_file(fmt.tprintf("%s/test-holder-rev", home_root), context.temp_allocator)
-			if err != nil do return HOLDER_REV
+			data, err := fsio_read_bytes(fmt.tprintf("%s/test-holder-rev", home_root), {max_bytes = 64 * 1024, use_fsnap = false})
+			if err != .None do return HOLDER_REV
 			v = strings.trim_space(string(data))
 		}
 		if n, ok := strconv.parse_i64(v); ok do return n
@@ -1794,8 +1794,8 @@ holder_children :: proc(pid: i32) -> int {
 		return max(0, int(n))
 	} else {
 		// its main thread's children (the holder forks from its one thread)
-		data, err := os.read_entire_file(fmt.tprintf("/proc/%d/task/%d/children", pid, pid), context.temp_allocator)
-		if err != nil do return 0
+		data, err := fsio_read_bytes(fmt.tprintf("/proc/%d/task/%d/children", pid, pid), {max_bytes = 64 * 1024, procfs = true})
+		if err != .None do return 0
 		return len(strings.fields(string(data), context.temp_allocator))
 	}
 }

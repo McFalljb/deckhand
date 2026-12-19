@@ -340,7 +340,7 @@ authority_matrix :: proc(t: ^testing.T) {
 	tr_session(6, "six", "201:pi.idle", project = 2)
 	home := tr_session(9, "home", "901:pi.idle", project = 1)
 	home.home = true
-	append(&home.tabs, Tab{id = 902, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&home.tabs, Tab{id = 902, kind = Agent_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
 	authority_probing = true
 	defer authority_probing = false
 

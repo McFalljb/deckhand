@@ -267,8 +267,8 @@ mod_exec_record_path :: proc() -> string {
 mod_exec_reap_orphans :: proc() {
 	path := mod_exec_record_path()
 	if path == "" do return
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return
+	data, err := fsio_read_bytes(path, {max_bytes = 256 * 1024, use_fsnap = false})
+	if err != .None do return
 	for line in strings.split_lines(string(data), context.temp_allocator) {
 		f := strings.fields(line, context.temp_allocator)
 		if len(f) != 2 do continue

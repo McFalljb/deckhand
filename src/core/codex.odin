@@ -1,7 +1,7 @@
 package core
 
 // Codex CLI tabs (docs/CODEX.md; phase 1 of issue #112). A Codex tab is a Claude tab record
-// (Claude_Tab, Claude_Record) with harness `.Codex`: it shares the Claude tab's machinery as it is (the
+// (Agent_Tab, Agent_Record) with harness `.Codex`: it shares the Claude tab's machinery as it is (the
 // token and its process check, OSC 7501 status, the hooks' claude.session / claude.turn reports,
 // held prompts, the dead-tab bar, history rows, the bell and the attention counts). What differs
 // is here: the command line, the hooks Deckhand passes per run (and trusts for that run only),
@@ -105,7 +105,7 @@ codex_id_ok :: proc(id: string) -> bool {
 }
 
 // The tab's kind of id: a Codex tab's must be a UUID, a Claude tab's claude_id_ok.
-claude_tab_id_ok :: proc(ct: ^Claude_Tab, id: string) -> bool {
+agent_tab_id_ok :: proc(ct: ^Agent_Tab, id: string) -> bool {
 	return harness_tab_id_ok(ct.harness, id)
 }
 
@@ -416,7 +416,7 @@ codex_start_path_why :: proc(bin: string) -> string {
 	return "Deckhand can't find the Codex your login shell starts, so it can't check its version: install it, or add its folder to PATH in your shell's login profile, then Restart."
 }
 
-codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, user: []string) -> (ok: bool, why: string) {
+codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Agent_Tab, cwd: string, user: []string) -> (ok: bool, why: string) {
 	// the codex this start runs, decided once: its version is checked and the tab is told its
 	// folder (codex_tab_cmd), so the tab never starts another copy than the one checked
 	bin := harness_path(.Codex) // by stat, else what the login shell named
@@ -429,9 +429,9 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 	codex_plain_forget(tab_id)
 	plain := ""
 	codex_ver := codex_version_of(bin)
-	if claude_version_below(codex_ver, CODEX_MIN_VERSION) {
+	if harness_version_below(codex_ver, CODEX_MIN_VERSION) {
 		hint := codex_update_hint(bin)
-		if claude_version_below(codex_ver, CODEX_PLAIN_MIN_VERSION) { 	// no --no-daemon: not at all
+		if harness_version_below(codex_ver, CODEX_PLAIN_MIN_VERSION) { 	// no --no-daemon: not at all
 			term_note(t, codex_old_text(codex_ver, hint))
 			return false, fmt.tprintf("Codex %s is older than %s: update it %s", codex_ver, CODEX_PLAIN_MIN_VERSION, hint) // the refusal: short (a hub cuts it)
 		}
@@ -443,7 +443,7 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 		term_note(t, why)
 		return false, why
 	}
-	cli := claude_cli_path()
+	cli := harness_cli_path()
 	if e := codex_args_check(user); e != "" { // a saved tab or entry: checked again at every start
 		why = fmt.tprintf("Codex can't start with this tab's flags: %s.", e)
 		term_note(t, why)
@@ -485,7 +485,7 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 		socket_forget_tab(tab_id)
 		return false, ""
 	}
-	claude_run_started(tab_id, t, ct)
+	agent_tab_run_started(tab_id, t, ct)
 	if plain == "" do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
 	codex_login_check(ct.account)
 	if plain != "" do codex_plain_set(tab_id, plain)
@@ -517,7 +517,7 @@ codex_plain_set :: proc(tab_id: u64, v: string) {
 	window_state_changed()
 }
 
-// Forgets a tab's plain mark (a new start, its tab gone: claude_tab_gone).
+// Forgets a tab's plain mark (a new start, its tab gone: agent_tab_gone).
 codex_plain_forget :: proc(tab_id: u64) {
 	if v, ok := codex_plain[tab_id]; ok {
 		delete(v, runtime.heap_allocator())
@@ -571,7 +571,7 @@ codex_command_text :: proc(text: string) -> string {
 }
 
 // The rule for this tab's harness (claude_prompt, claude_paste_message).
-claude_tab_command_text :: proc(ct: ^Claude_Tab, text: string) -> string {
+agent_tab_command_text :: proc(ct: ^Agent_Tab, text: string) -> string {
 	return harness_tab_command_text(ct.harness, text)
 }
 
@@ -796,15 +796,15 @@ codex_update_hint :: proc(bin: string) -> string {
 CODEX_MISSING_HINT :: "Codex is still not installed (or not on your login PATH): install it (`" + CODEX_INSTALL_COMMAND + "`), or add its folder to PATH in your shell's login profile, then press Restart"
 
 // claude_installed_now or codex_installed_now, for the tab's harness.
-claude_tab_installed_now :: proc(tab: ^Tab) -> bool {
-	if ct, is := tab.kind.(Claude_Tab); is do return harness_tab_installed_now(ct.harness)
+agent_tab_installed_now :: proc(tab: ^Tab) -> bool {
+	if ct, is := tab.kind.(Agent_Tab); is do return harness_tab_installed_now(ct.harness)
 	return claude_installed_now()
 }
 
 // Whether a tab is a Codex tab.
 tab_harness :: proc(tab: Tab) -> Harness {
-	ct, is := tab.kind.(Claude_Tab)
-	return is ? claude_kind_harness(ct.harness) : .Pi
+	ct, is := tab.kind.(Agent_Tab)
+	return is ? agent_tab_harness(ct.harness) : .Pi
 }
 
 // A command that would start codex when it is not installed (as claude_missing).
@@ -986,12 +986,12 @@ slice_has :: proc(list: []string, x: string) -> bool {
 path_under :: proc(p, dir: string) -> bool {return dir != "" && len(p) > len(dir) && strings.has_prefix(p, dir) && p[len(dir)] == '/'}
 
 // codex_missing for a Codex start, else claude_missing.
-claude_harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, missing: bool) {
+harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, missing: bool) {
 	switch harness {
 	case .Codex:       return codex_missing(caller)
 	case .Agy:         return agy_missing(caller)
 	case .Copilot:     return copilot_missing(caller)
-	case .Claude, .Pi: return claude_missing(caller) // .Pi: never a Claude tab's (claude_harness_check)
+	case .Claude, .Pi: return claude_missing(caller) // .Pi: never a Claude tab's (agent_tab_harness_check)
 	}
 	return claude_missing(caller)
 }
@@ -1006,14 +1006,14 @@ claude_harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, 
 // drop: the user's own drop of files (a generated paste from this Mac's window): an Antigravity tab
 // takes that one, under its own rule (agy_drop_refusal), and nothing else Deckhand would type.
 codex_paste_refusal :: proc(tab: ^Tab, text: string, drop := false) -> string {
-	ct, is := &tab.kind.(Claude_Tab)
+	ct, is := &tab.kind.(Agent_Tab)
 	if !is do return ""
 	switch ct.harness {
 	case .Agy:         return drop ? agy_drop_refusal(tab, text) : AGY_NO_TYPING // agy.odin
 	case .Claude, .Pi: return ""
 	case .Copilot:
 		if why := copilot_command_text(text); why != "" do return why
-		w := replica_process ? tab.live.claude_wait : claude_wait_of(tab, ct)
+		w := replica_process ? tab.live.claude_wait : agent_tab_wait_of(tab, ct)
 		if tab.status != .Running do w = .Not_Running
 		if w == .Typing do w = .None
 		return COPILOT_WAIT_WHY[w]
@@ -1021,7 +1021,7 @@ codex_paste_refusal :: proc(tab: ^Tab, text: string, drop := false) -> string {
 	}
 	if !replica_process && codex_plain_version(tab.id) != "" do return CODEX_PLAIN_REFUSAL // nothing typed into a plain tab
 	if why := codex_command_text(text); why != "" do return why
-	w := replica_process ? tab.live.claude_wait : claude_wait_of(tab, ct) // a window's replica: the core's (Tab_Live)
+	w := replica_process ? tab.live.claude_wait : agent_tab_wait_of(tab, ct) // a window's replica: the core's (Tab_Live)
 	if tab.status != .Running do w = .Not_Running
 	if w == .Typing do w = .None
 	return CODEX_WAIT_WHY[w]
@@ -1032,7 +1032,7 @@ codex_paste_refusal :: proc(tab: ^Tab, text: string, drop := false) -> string {
 // Whether id is a Claude Code conversation Deckhand can see: its history's, the disk index's, or a
 // transcript of p's (by stat, claude_disk_find; no scan). A Codex tab never claims one.
 claude_conversation_seen :: proc(p: ^Project, id: string) -> bool {
-	if r, _ := claude_record(id); r != nil && harness_is_claude(r.harness) do return true
+	if r, _ := agent_record(id); r != nil && harness_is_claude(r.harness) do return true
 	if f := claude_disk_of(id); f != nil && harness_is_claude(f.harness) do return true
 	_, ok := claude_disk_find(p, id)
 	return ok
@@ -1044,8 +1044,8 @@ when ODIN_TEST {
 	codex_runtime_check :: proc() -> string {
 		for _, ver in codex_plain {
 			if ver == "" do return "codex_plain entry has empty version"
-			if !claude_version_below(ver, CODEX_MIN_VERSION) do return "codex_plain entry not below CODEX_MIN_VERSION"
-			if claude_version_below(ver, CODEX_PLAIN_MIN_VERSION) do return "codex_plain entry below CODEX_PLAIN_MIN_VERSION"
+			if !harness_version_below(ver, CODEX_MIN_VERSION) do return "codex_plain entry not below CODEX_MIN_VERSION"
+			if harness_version_below(ver, CODEX_PLAIN_MIN_VERSION) do return "codex_plain entry below CODEX_PLAIN_MIN_VERSION"
 		}
 		if codex_login[0].home != "" do return "codex_login slot 0 must be default home"
 		seen_login := make(map[string]bool, CODEX_LOGIN_SLOTS, context.temp_allocator)
@@ -1078,7 +1078,7 @@ when ODIN_TEST {
 			if s.machine != 0 do continue
 			for tb in s.tabs {
 				if tb.machine != 0 do continue
-				ct, is := tb.kind.(Claude_Tab)
+				ct, is := tb.kind.(Agent_Tab)
 				if !is do continue
 				if ct.harness == .Codex && ct.session_id != "" {
 					if !codex_id_ok(ct.session_id) do return "codex tab has non-UUID session_id"

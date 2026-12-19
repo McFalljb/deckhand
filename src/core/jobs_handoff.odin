@@ -294,13 +294,14 @@ handoff_fail :: proc(it: ^Handoff_Item, reason: string, detail := "") {
 // The items' file (temp): "missing" when it is not there, else why it cannot be read.
 @(private = "file")
 handoff_read :: proc(path: string) -> (data: []u8, why: string) {
-	st, serr := os.stat(path, context.temp_allocator)
-	if serr != nil do return nil, os.exists(path) ? "the items' file cannot be read" : "missing"
-	if st.type != .Regular do return nil, "the items' file is not a regular file"
-	if st.size > HANDOFF_JSON_MAX do return nil, fmt.tprintf("the items' file is over %d MiB", HANDOFF_JSON_MAX / (1024 * 1024))
-	d, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return nil, "the items' file cannot be read"
-	return d, ""
+	r := fsio_read(path, {max_bytes = HANDOFF_JSON_MAX, use_fsnap = false})
+	#partial switch r.err {
+	case .None:        return r.bytes, ""
+	case .Missing:     return nil, "missing"
+	case .Not_Regular: return nil, "the items' file is not a regular file"
+	case .Too_Large:   return nil, fmt.tprintf("the items' file is over %d MiB", HANDOFF_JSON_MAX / (1024 * 1024))
+	case:              return nil, "the items' file cannot be read"
+	}
 }
 
 // Checks item n (0-based) and fills `it` (heap strings) and `body` (its text: data or its
@@ -357,13 +358,10 @@ handoff_item_check :: proc(x: json.Value, n: int, secrets: []string, home: strin
 		if !file_str do return "file: not text"
 		p := handoff_folder(file, home)
 		if p == "" do return "file: an absolute path or ~/…"
-		st, serr := os.stat(p, context.temp_allocator)
-		if serr != nil || st.type != .Regular do return "file: not a readable regular file"
-		if st.size > i64(HANDOFF_ITEM_MAX) do return fmt.tprintf("file: over %s", handoff_size(HANDOFF_ITEM_MAX))
-		d, rerr := os.read_entire_file(p, context.temp_allocator)
-		if rerr != nil do return "file: not a readable regular file"
-		if len(d) > HANDOFF_ITEM_MAX do return fmt.tprintf("file: over %s", handoff_size(HANDOFF_ITEM_MAX))
-		body^ = string(d)
+		r := fsio_read(p, {max_bytes = HANDOFF_ITEM_MAX, use_fsnap = false})
+		if r.err == .Too_Large do return fmt.tprintf("file: over %s", handoff_size(HANDOFF_ITEM_MAX))
+		if r.err != .None do return "file: not a readable regular file"
+		body^ = r.text
 	}
 	return ""
 }

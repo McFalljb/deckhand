@@ -194,8 +194,9 @@ dry_docks_load :: proc() -> (f: Dry_Docks_File, err: string) {
 	}
 	if !posix.S_ISREG(st.st_mode) do return {}, "dry_docks.json is not a file (left as it is)"
 	if i64(st.st_size) > DRY_DOCKS_MAX_BYTES do return {}, "dry_docks.json is over its size limit (left as it is)"
-	data, rerr := os.read_entire_file_from_path(p, context.temp_allocator)
-	if rerr != nil do return {}, "dry_docks.json cannot be read (left as it is)"
+	data, rerr := fsio_read_bytes(p, {max_bytes = DRY_DOCKS_MAX_BYTES, nofollow = true, use_fsnap = false})
+	if rerr == .Too_Large do return {}, "dry_docks.json is over its size limit (left as it is)"
+	if rerr != .None do return {}, "dry_docks.json cannot be read (left as it is)"
 	if jg.unmarshal_string(string(data), &f, allocator = context.temp_allocator) != nil do return {}, "dry_docks.json is unreadable (left as it is)"
 	if f.v > DRY_DOCKS_VERSION do return {}, "dry_docks.json is from a newer Deckhand"
 	if len(f.docks) > DRY_DOCK_MAX || len(f.recipes) > DRY_DOCK_RECIPE_MAX do return {}, "dry_docks.json is over its limits"

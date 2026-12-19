@@ -106,7 +106,7 @@ reload_message :: proc(restart: bool) -> (msg: string, can: bool) {
 // The running Claude tabs a bar is about (update: the update bar; harness .Codex: the Codex bar,
 // which has no update bar).
 claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Reload_Counts) {
-	want := claude_kind_harness(harness)
+	want := agent_tab_harness(harness)
 	switch want {
 	case .Codex, .Copilot: if update do return // no update bar
 	case .Agy:             return // no settings bar yet
@@ -115,7 +115,7 @@ claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Rel
 	for &s in state.open_sessions {
 		if s.machine != 0 do continue // another machine's tabs are its core's
 		for &t in s.tabs {
-			if ct, is := t.kind.(Claude_Tab); !is || t.machine != 0 || claude_kind_harness(ct.harness) != want do continue
+			if ct, is := t.kind.(Agent_Tab); !is || t.machine != 0 || agent_tab_harness(ct.harness) != want do continue
 			if t.status == .Exited && restart_waiting(t.id) && strings.has_prefix(t.reload.note, "restarting") {
 				n.reloading += 1
 				continue
@@ -160,7 +160,7 @@ claude_bar_shows :: proc(update: bool, harness := Harness.Claude) -> bool {
 claude_reload_silent_tab :: proc(update: bool) -> (tab: ^Tab, why: string) {
 	for &s in state.open_sessions {
 		for &t in s.tabs {
-			if ct, is := t.kind.(Claude_Tab); !is || !harness_is_claude(ct.harness) || t.status != .Running || t.reload.queued != .Restart do continue
+			if ct, is := t.kind.(Agent_Tab); !is || !harness_is_claude(ct.harness) || t.status != .Running || t.reload.queued != .Restart do continue
 			if update ? !claude_reload_outdated(&t) : !t.reload.stale do continue
 			i := strings.index(t.reload.note, CLAUDE_SILENT_NOTE)
 			if i < 0 do continue

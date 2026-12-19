@@ -90,27 +90,33 @@ macfile_write_all :: proc(fd: posix.FD, s: string) -> bool {
 macfile_read :: proc(path, kind: string, key: []u8, allocator := context.allocator) -> (body: string, ok: bool, why: string) {
 	if len(key) != MACFILE_KEY_LEN do return "", false, "no key"
 	if !macfile_kind_ok(kind) do return "", false, "bad kind"
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
-	if fd < 0 do return "", false, posix.errno() == .ENOENT ? "missing" : fmt.tprintf("cannot open: %s", posix.strerror(posix.errno()))
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", false, "not a regular file"
 	header_max := len(MACFILE_MAGIC) + 2 + 4 + len(kind) + 1 + 64 + 1 + 8
-	if int(st.st_size) > macfile_max + header_max do return "", false, "too large"
-	data := make([]u8, int(st.st_size) + 1, context.temp_allocator) // +1: notices a file that grew
-	got := 0
-	for got < len(data) {
-		room := len(data) - got
-		n := posix.read(fd, &data[got], uint(room))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", false, "cannot read"
+	r := fsio_read(path, {
+		max_bytes    = macfile_max + header_max,
+		nofollow     = true,
+		check_growth = true,
+		use_fsnap    = false,
+	}, context.temp_allocator)
+	switch r.err {
+	case .None:
+	case .Missing:
+		if r.errno == .ENOENT do return "", false, "missing"
+		return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
+	case .Symlink:
+		return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
+	case .Not_Regular:
+		return "", false, "not a regular file"
+	case .Too_Large:
+		return "", false, "too large"
+	case .Changed:
+		return "", false, "changed while read"
+	case .Uid_Mismatch, .Hard_Linked, .Refused, .Io_Error:
+		if !r.stat_ok && r.errno != .NONE {
+			return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
 		}
-		if n == 0 do break
-		got += n
+		return "", false, "cannot read"
 	}
-	if got > int(st.st_size) do return "", false, "changed while read"
-	text := string(data[:got])
+	text := r.text
 	nl := strings.index_byte(text, '\n')
 	if nl < 0 do return "", false, "no header"
 	fields := strings.fields(text[:nl], context.temp_allocator)

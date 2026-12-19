@@ -37,7 +37,7 @@ uvt_state :: proc() -> State {
 	append(&os_.tabs, Tab{id = 100, kind = Pi_Tab{}, title = "pi", status = .Running, agent = .Working})
 	append(&os_.tabs, Tab{id = 101, kind = Shell_Tab{}, title = "zsh", status = .Running})
 	append(&os_.tabs, Tab{id = 102, kind = Editor_Tab{path = "/Users/someone/secret-path/repo/main.odin", preview = true}, title = "main.odin", status = .Running})
-	append(&os_.tabs, Tab{id = 104, kind = Claude_Tab{harness = .Codex, model = "gpt-5", permission_mode = "plan", account = "/Users/someone/secret-path/.codex"}, title = "codex", status = .Running, waiting = true})
+	append(&os_.tabs, Tab{id = 104, kind = Agent_Tab{harness = .Codex, model = "gpt-5", permission_mode = "plan", account = "/Users/someone/secret-path/.codex"}, title = "codex", status = .Running, waiting = true})
 	// the Inspector's side channel (W09 D04): a question and a Crew panel, paths in their texts
 	pi := &os_.tabs[0]
 	pi.kind = Pi_Tab{model = "anthropic/opus"}
@@ -1181,7 +1181,7 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 		h:    Harness,
 		want: string,
 	}{{.Codex, `"reload":"changed"`}, {.Copilot, `"reload":"changed"`}, {.Agy, ""}}) {
-		k := ct.kind.(Claude_Tab)
+		k := ct.kind.(Agent_Tab)
 		k.harness = c.h
 		ct.kind = k
 		got, _ := uvt_all(&s, {}, nil)
@@ -1278,7 +1278,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	o := &s.open_sessions[0]
 	o.active_tab = 105
 	append(&o.tabs, Tab{id = 105, kind = Changes_Tab{root = secret}})
-	ct := &o.tabs[3].kind.(Claude_Tab)
+	ct := &o.tabs[3].kind.(Agent_Tab)
 	ct.held = make([dynamic]Claude_Held, context.temp_allocator)
 	append(&ct.held, Claude_Held{1, secret, "Atlas"})
 	o.tabs[3].live = {holder_lost = true, claude_status = "Hooks missing"}
@@ -1362,7 +1362,7 @@ ui_view_main_tab :: proc(t: ^testing.T) {
 			o.home = kind == "home"
 			switch kind {
 			case "pi", "home": o.agent, o.tabs[0].kind = .Pi, Pi_Tab{}
-			case "claude", "codex": o.agent, o.tabs[0].kind = .Claude, Claude_Tab{harness = kind == "codex" ? .Codex : .Claude}
+			case "claude", "codex": o.agent, o.tabs[0].kind = .Claude, Agent_Tab{harness = kind == "codex" ? .Codex : .Claude}
 			case "files": o.agent, o.tabs[0].kind = .Files, Editor_Tab{}
 			}
 			tabs, _ := ui_view_json(&s, "tabs", scope)
@@ -1657,7 +1657,7 @@ project_launch_account :: proc(t: ^testing.T) {
 	for label, step in ([]string{"Work", "Other", "Other", "Work"}) {
 		if step == 1 do state.settings.claude_account_default = state.settings.claude_accounts[1].dir
 		if step == 3 do state.settings.claude_account_default, state.settings.claude_account_last = "", state.settings.claude_accounts[1].dir
-		if step == 2 do append(&state.claude_history, Claude_Record{harness = .Claude, project = "/project", account = state.settings.claude_accounts[0].dir})
+		if step == 2 do append(&state.claude_history, Agent_Record{harness = .Claude, project = "/project", account = state.settings.claude_accounts[0].dir})
 		testing.expect_value(t, claude_account_pick(&state.projects[0], .Claude), fmt.tprintf("%s/private-%s", home, label))
 		cp := ui_control_plane_gather(atlas = false, settings = false)
 		for web in ([]bool{false, true}) {
@@ -1796,7 +1796,7 @@ ui_settings_harness_matrix :: proc(t: ^testing.T) {
 		c.harnesses[1].account_dirs = uvt_slice([]string{"", "/Users/someone/secret-path/.codex"})
 		c.applied = uv_applied_evidence(&c)
 		s.open_sessions[0].active_tab = 104
-		k := &s.open_sessions[0].tabs[3].kind.(Claude_Tab)
+		k := &s.open_sessions[0].tabs[3].kind.(Agent_Tab)
 		k.args = uvt_slice([]string{"--model", "private-override"})
 		codex, _ := ui_view_json(&s, "tabs", {web = web}, &c)
 		testing.expect(t, strings.contains(codex, `"overrides":1,"account":"work"`) && !strings.contains(codex, "private-override"))
@@ -1910,8 +1910,8 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 	append(&s.sessions, Session{id = "one", title = "left"})
 	s.claude_disk = make([dynamic]Claude_Disk, a)
 	append(&s.claude_disk, Claude_Disk{listed = true, id = "two"})
-	s.claude_history = make([dynamic]Claude_Record, a)
-	append(&s.claude_history, Claude_Record{id = "three", project = s.projects[0].cwd})
+	s.claude_history = make([dynamic]Agent_Record, a)
+	append(&s.claude_history, Agent_Record{id = "three", project = s.projects[0].cwd})
 	s.sidebar.pinned_sessions, s.sidebar.hidden_sessions = make([dynamic]string, a), make([dynamic]string, a)
 	c: Ui_View_Cache
 	defer ui_view_cache_free(&c)
@@ -1949,7 +1949,7 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 		case 6: append(&s.sidebar.pinned_sessions, "chat-0")
 		case 7: append(&s.sidebar.hidden_sessions, "chat-0")
 		case 8: o.pi_session_id = "chat-0"
-		case 9: o.tabs[3].kind = Claude_Tab{session_id = "chat-1"}
+		case 9: o.tabs[3].kind = Agent_Tab{session_id = "chat-1"}
 		case 10: s.sidebar.filter = "term"
 		case 11: s.sidebar.only_running = true
 		case 12: s.settings.agent_name = "Guide"
@@ -1982,7 +1982,7 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 		case 39: s.claude_history[0].title = "Live Claude title"
 		case 40: s.claude_history[0].transcript = "/history/open.jsonl"
 		case 41: s.sessions[0].harness = .Claude
-		case 42: append(&s.claude_history, Claude_Record{id = "one", project = s.projects[1].cwd, harness = .Claude})
+		case 42: append(&s.claude_history, Agent_Record{id = "one", project = s.projects[1].cwd, harness = .Claude})
 		case 43: s.claude_history[1].transcript = "/history/closed.jsonl"
 		case 44: target = "workspaces"; s.live.machine = ""
 		case 45: target = "navigation"; s.focus_widget = ""

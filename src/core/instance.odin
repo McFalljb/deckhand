@@ -160,15 +160,12 @@ core_refused_write :: proc(run, why: string) {
 
 // What a refused core wrote, cleaned and bounded, and the file gone; "" = none.
 core_refused_take :: proc(run: string) -> string {
-	path := strings.clone_to_cstring(fmt.tprintf("%s/%s", run, CORE_REFUSED_FILE), context.temp_allocator)
-	fd := posix.open(path, {.CLOEXEC, .NOFOLLOW, .NONBLOCK})
-	if fd < 0 do return ""
-	buf: [CORE_REFUSED_MAX]u8
-	n := posix.read(fd, &buf[0], len(buf))
-	posix.close(fd)
-	posix.unlink(path)
-	if n <= 0 do return ""
-	return text_clean(strings.trim_space(string(buf[:n])), CORE_REFUSED_MAX)
+	path := fmt.tprintf("%s/%s", run, CORE_REFUSED_FILE)
+	r := fsio_read(path, {max_bytes = CORE_REFUSED_MAX, nofollow = true, allow_cut = true, use_fsnap = false})
+	if r.err == .Missing do return ""
+	if r.stat_ok || r.err == .None do posix.unlink(strings.clone_to_cstring(path, context.temp_allocator))
+	if r.err != .None || len(r.bytes) == 0 do return ""
+	return text_clean(strings.trim_space(r.text), CORE_REFUSED_MAX)
 }
 
 // At start (main.odin init), before anything is written to dir: "" = go on (the lock is held

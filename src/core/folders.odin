@@ -322,8 +322,8 @@ folders_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool
 detect_notes_folder :: proc(agents_md: string) -> (path: string, why: string) {
 	if settings_credential(agents_md) do return "", "" // never a sign-in or Claude's state, by any name
 	if k, st := path_stat(agents_md); k != .File || st.size > 1 << 20 do return "", ""
-	data, err := os.read_entire_file(agents_md, context.temp_allocator)
-	if err != nil do return "", ""
+	data, err := fsio_read_bytes(agents_md, {max_bytes = 1 << 20})
+	if err != .None do return "", ""
 	home := os.get_env("HOME", context.temp_allocator)
 	// pi's agent folder (it has sessions/ too) and every folder above it
 	agent_dirs := [2]string{agents_md[:max(strings.last_index_byte(agents_md, '/'), 0)], pi_agent_dir()}
@@ -540,8 +540,8 @@ chats_instructions_ensure :: proc(today: string) {
 // An AGENTS.md that is byte for byte an older starter becomes the current
 // one; the old text stays as <path>.bak-<today>. True when it replaced it.
 chats_instructions_upgrade :: proc(path, today: string, olds: []string) -> bool {
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return false
+	data, err := fsio_read_bytes(path, {max_bytes = 1 << 20, use_fsnap = false})
+	if err != .None do return false
 	old := false
 	for x in olds do if string(data) == x do old = true
 	if !old do return false

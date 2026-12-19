@@ -393,7 +393,7 @@ mod_session_protected_from_hiding :: proc(s: ^Open_Session) -> bool {
 	for t in s.tabs {
 		if t.waiting || t.question || t.agent == .Error do return true
 		if t.prog.state == .Blocked || t.prog.state == .Error do return true
-		if ct, is_c := t.kind.(Claude_Tab); is_c {
+		if ct, is_c := t.kind.(Agent_Tab); is_c {
 			if ct.turn == .Waiting || ct.ended == .Error do return true
 		}
 	}

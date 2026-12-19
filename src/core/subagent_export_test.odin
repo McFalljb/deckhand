@@ -351,7 +351,7 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 
 	tab_a: u64 = 776655
 	tabs := make([dynamic]Tab)
-	append(&tabs, Tab{id = tab_a, kind = Claude_Tab{harness = .Agy}, status = .Running, cwd = proj_a})
+	append(&tabs, Tab{id = tab_a, kind = Agent_Tab{harness = .Agy}, status = .Running, cwd = proj_a})
 	prev_len := len(state.open_sessions)
 	append(&state.open_sessions, Open_Session{id = tab_a, tabs = tabs})
 	defer {
@@ -486,7 +486,7 @@ subagent_export_copilot_plugin_frontmatter_30k_cap_and_gc :: proc(t: ^testing.T)
 
 	tab_id: u64 = 887766
 	tabs := make([dynamic]Tab)
-	append(&tabs, Tab{id = tab_id, kind = Claude_Tab{harness = .Copilot}, status = .Running, cwd = env.proj_dir})
+	append(&tabs, Tab{id = tab_id, kind = Agent_Tab{harness = .Copilot}, status = .Running, cwd = env.proj_dir})
 	prev_len := len(state.open_sessions)
 	append(&state.open_sessions, Open_Session{id = tab_id, tabs = tabs})
 	defer {

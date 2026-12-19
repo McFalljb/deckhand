@@ -97,11 +97,13 @@ CAP_APPLY_NAMES := [Cap_Apply]string {
 }
 
 Harness_Capability_Row :: struct {
-	harness: string, // adapter id
-	kind:    Cap_Kind,
-	ops:     Cap_Ops,
-	apply:   Cap_Apply,
-	note:    string,
+	harness:                  string, // adapter id
+	kind:                     Cap_Kind,
+	ops:                      Cap_Ops,
+	apply:                    Cap_Apply,
+	note:                     string,
+	required_extension:       string, // tool id (e.g. "extension:agents") needed to register this kind
+	required_extension_owner: string, // "" = all owners; else only definitions with matching owner
 }
 
 // The instruction sources an adapter combines, in the adapter's own order (Release-Plan §07:
@@ -124,26 +126,17 @@ HARNESS_ADAPTER_ID_MAX :: 32
 HARNESS_ADAPTER_MAX :: 16 // registered (non-built-in) adapters
 
 // One harness adapter's description: everything screens and resolvers need to know about it.
+// Built-in entries live in HARNESS_SPECS (harness_adapters.odin) and populate HARNESS_ADAPTERS_BUILTIN.
 Harness_Adapter :: struct {
 	id:                string,
 	name:              string,
 	builtin:           bool,
 	terminals:         bool, // runs in a terminal tab
+	global_only:       bool, // uses one shared profile across projects (e.g. agy): only library defaults apply
 	instruction_order: []Instruction_Layer_Kind,
 	project_native:    string, // the project instruction file the harness reads itself ("" = none known)
 	native_files:      []string, // other workspace-relative instruction files it reads itself (unmanaged)
 	addition_file:     string, // its harness addition under <notes_root>/instructions/ ("" = <id>.md)
-}
-
-HARNESS_ADAPTERS_BUILTIN := [?]Harness_Adapter {
-	// pi reads AGENTS.md in the cwd and its ancestors itself; Deckhand's part arrives through the
-	// extension's prompt context after them.
-	{id = "pi", name = "pi", builtin = true, terminals = true, instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Project, .Shared, .Harness_Addition}, project_native = "AGENTS.md", addition_file = "pi.md"},
-	// Claude Code reads CLAUDE.md files itself, not AGENTS.md: the project's AGENTS.md is Deckhand's to deliver.
-	{id = "claude", name = "Claude Code", builtin = true, terminals = true, instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Shared, .Project, .Harness_Addition}, project_native = "", native_files = []string{"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"}, addition_file = "CLAUDE.md"},
-	{id = "codex", name = "Codex", builtin = true, terminals = true, instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Project, .Shared, .Harness_Addition}, project_native = "AGENTS.md", native_files = []string{"AGENTS.override.md"}, addition_file = "codex.md"},
-	{id = "agy", name = "Antigravity", builtin = true, terminals = true, instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Shared, .Project, .Harness_Addition}, project_native = "", native_files = []string{"GEMINI.md"}, addition_file = "agy.md"},
-	{id = "copilot", name = "GitHub Copilot", builtin = true, terminals = true, instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Shared, .Project, .Harness_Addition}, project_native = "", native_files = []string{".github/copilot-instructions.md"}, addition_file = "copilot.md"},
 }
 
 @(private = "file")
@@ -155,8 +148,8 @@ HARNESS_CAPS_BUILTIN := [?]Harness_Capability_Row {
 	// pi: everything is loaded per run (-e, settings) and picked up by /reload (reload.odin);
 	// Deckhand knows each tab's reload generation.
 	{harness = "pi", kind = .Skills, ops = CAPS_PI_TOOL, apply = .Reload},
-	{harness = "pi", kind = .Subagents, ops = CAPS_PI_TOOL, apply = .Reload},
-	{harness = "pi", kind = .Prompts, ops = CAPS_PI_TOOL, apply = .Reload},
+	{harness = "pi", kind = .Subagents, ops = CAPS_PI_TOOL, apply = .Reload, required_extension = "extension:agents"},
+	{harness = "pi", kind = .Prompts, ops = CAPS_PI_TOOL, apply = .Reload, required_extension = "extension:agents", required_extension_owner = "deckhand"},
 	{harness = "pi", kind = .Extensions, ops = CAPS_PI_TOOL - {.Create}, apply = .Reload, note = "Deckhand's optional pi extensions (-e per run)"},
 	{harness = "pi", kind = .Mods, note = "Deckhand mods are not agent tools"},
 	{harness = "pi", kind = .MCP, note = "pi has no MCP client"},
@@ -242,6 +235,8 @@ harness_adapter_register :: proc(a: Harness_Adapter, rows: []Harness_Capability_
 		rc := r
 		rc.harness = c.id
 		rc.note = strings.clone(r.note, h)
+		rc.required_extension = strings.clone(r.required_extension, h)
+		rc.required_extension_owner = strings.clone(r.required_extension_owner, h)
 		append(&caps_registry.rows, rc)
 	}
 	return ""
@@ -254,6 +249,8 @@ harness_adapter_unregister :: proc(id: string) -> bool {
 	for i := len(caps_registry.rows) - 1; i >= 0; i -= 1 {
 		if caps_registry.rows[i].harness != id do continue
 		delete(caps_registry.rows[i].note, h)
+		delete(caps_registry.rows[i].required_extension, h)
+		delete(caps_registry.rows[i].required_extension_owner, h)
 		ordered_remove(&caps_registry.rows, i)
 	}
 	for a, i in caps_registry.adapters {
@@ -276,14 +273,16 @@ harness_adapter_unregister :: proc(id: string) -> bool {
 // it is unregistered).
 harness_adapters :: proc(allocator := context.temp_allocator) -> []Harness_Adapter {
 	out := make([dynamic]Harness_Adapter, 0, len(HARNESS_ADAPTERS_BUILTIN) + 4, allocator)
-	append(&out, ..HARNESS_ADAPTERS_BUILTIN[:])
+	for a in HARNESS_ADAPTERS_BUILTIN do append(&out, a)
 	sync.guard(&caps_registry.mu)
 	append(&out, ..caps_registry.adapters[:])
 	return out[:]
 }
 
 harness_adapter_find :: proc(id: string) -> (Harness_Adapter, bool) {
-	for a in harness_adapters() do if a.id == id do return a, true
+	if h, ok := harness_from_id(id); ok do return HARNESS_SPECS[h].adapter, true
+	sync.guard(&caps_registry.mu)
+	for a in caps_registry.adapters do if a.id == id do return a, true
 	return {}, false
 }
 
@@ -298,7 +297,9 @@ harness_caps_rows :: proc(harness := "", allocator := context.temp_allocator) ->
 
 // A harness's row for a kind; a missing row is a row with no operation (unsupported).
 harness_caps_row :: proc(harness: string, kind: Cap_Kind) -> (Harness_Capability_Row, bool) {
-	for r in harness_caps_rows(harness) do if r.kind == kind do return r, true
+	for r in HARNESS_CAPS_BUILTIN do if r.harness == harness && r.kind == kind do return r, true
+	sync.guard(&caps_registry.mu)
+	for r in caps_registry.rows do if r.harness == harness && r.kind == kind do return r, true
 	return {harness = harness, kind = kind}, false
 }
 
@@ -316,12 +317,14 @@ harness_caps_row_problem :: proc(r: Harness_Capability_Row) -> string {
 	if r.ops & {.Local_Activate, .Session_Select} != {} && r.apply == .None do return "an activation without an apply timing"
 	if r.apply == .Reload && .Reload not_in r.ops do return "reload timing without the reload operation"
 	if r.apply == .Restart && .Restart not_in r.ops do return "restart timing without the restart operation"
+	if r.required_extension_owner != "" && r.required_extension == "" do return "required_extension_owner without required_extension"
 	return ""
 }
 
 // The matrix invariant (tests run it after every registration): each adapter has a valid,
 // unique row per kind it lists and a known instruction order without repeats.
 harness_caps_check :: proc() -> string {
+	if p := harness_specs_check(); p != "" do return p
 	for a in harness_adapters() {
 		if !harness_adapter_id_ok(a.id) do return fmt.tprintf("adapter %q: invalid id", a.id)
 		seen: bit_set[Instruction_Layer_Kind]

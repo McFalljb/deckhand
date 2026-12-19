@@ -385,6 +385,25 @@ when ODIN_TEST {
 				testing.expect_value(t, r_ok.err, Fsio_Read_Error.None)
 				testing.expect_value(t, r_ok.text, "abcdefghij")
 				testing.expect_value(t, r_ok.cut, false)
+				testing.expect_value(t, r_ok.real, "")
+
+				// Heap-allocated reads inside fsnap_scope must not leak r.real when !resolve_real
+				// (or via fsio_read_bytes, or on Too_Large error paths).
+				r_heap := fsio_read(file, {max_bytes = 64, nofollow = true}, context.allocator)
+				defer delete(r_heap.bytes)
+				testing.expect_value(t, r_heap.err, Fsio_Read_Error.None)
+				testing.expect_value(t, r_heap.text, "abcdefghij")
+				testing.expect_value(t, r_heap.real, "")
+
+				b_heap, b_err := fsio_read_bytes(file, {max_bytes = 64, nofollow = true, resolve_real = true}, context.allocator)
+				defer delete(b_heap)
+				testing.expect_value(t, b_err, Fsio_Read_Error.None)
+				testing.expect_value(t, string(b_heap), "abcdefghij")
+
+				r_big_heap := fsio_read(file, {max_bytes = 4, nofollow = true}, context.allocator)
+				testing.expect_value(t, r_big_heap.err, Fsio_Read_Error.Too_Large)
+				testing.expect_value(t, r_big_heap.text, "")
+				testing.expect_value(t, r_big_heap.real, "")
 
 				// Smaller cap on a larger cached read: Too_Large when !allow_cut, cut when allow_cut.
 				r_big := fsio_read(file, {max_bytes = 4, nofollow = true})

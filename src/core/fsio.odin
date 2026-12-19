@@ -72,6 +72,9 @@ fsio_read_result_check :: proc(r: Fsio_Read_Result, opts: Fsio_Read_Opts) -> str
 			return "fsio: refused result must carry .Refused and no bytes"
 		}
 	}
+	if !opts.resolve_real && r.real != "" {
+		return "fsio: real set without resolve_real"
+	}
 	if r.err != .None {
 		if len(r.bytes) != 0 || r.text != "" || r.cut {
 			return "fsio: failed read must not return bytes or cut"
@@ -143,7 +146,9 @@ fsio_read :: proc(path: string, opts: Fsio_Read_Opts, allocator := context.temp_
 
 // Ergonomic bytes-only helper over fsio_read.
 fsio_read_bytes :: proc(path: string, opts: Fsio_Read_Opts, allocator := context.temp_allocator) -> (bytes: []u8, err: Fsio_Read_Error) {
-	r := fsio_read(path, opts, allocator)
+	o := opts
+	o.resolve_real = false
+	r := fsio_read(path, o, allocator)
 	return r.bytes, r.err
 }
 
@@ -253,9 +258,10 @@ fsio_read_fd :: proc(fd: posix.FD, path: string, opts: Fsio_Read_Opts, allocator
 		for {
 			n := posix.read(fd, &chunk[0], len(chunk))
 			if n < 0 {
-				if posix.errno() == .EINTR do continue
+				e := posix.errno()
+				if e == .EINTR do continue
 				delete(buf)
-				r.errno = posix.errno()
+				r.errno = e
 				r.err = .Io_Error
 				return
 			}
@@ -308,9 +314,10 @@ fsio_read_fd :: proc(fd: posix.FD, path: string, opts: Fsio_Read_Opts, allocator
 		for got < want {
 			n := posix.read(fd, raw_data(buf[got:]), uint(want - got))
 			if n < 0 {
-				if posix.errno() == .EINTR do continue
+				e := posix.errno()
+				if e == .EINTR do continue
 				delete(buf, allocator)
-				r.errno = posix.errno()
+				r.errno = e
 				r.err = .Io_Error
 				return
 			}
@@ -348,9 +355,10 @@ fsio_read_fd :: proc(fd: posix.FD, path: string, opts: Fsio_Read_Opts, allocator
 		for got < want {
 			n := posix.read(fd, &buf[got], uint(want - got))
 			if n < 0 {
-				if posix.errno() == .EINTR do continue
+				e := posix.errno()
+				if e == .EINTR do continue
 				delete(buf, allocator)
-				r.errno = posix.errno()
+				r.errno = e
 				r.err = .Io_Error
 				return
 			}
@@ -364,9 +372,10 @@ fsio_read_fd :: proc(fd: posix.FD, path: string, opts: Fsio_Read_Opts, allocator
 		for {
 			n := posix.read(fd, &extra[0], 1)
 			if n < 0 {
-				if posix.errno() == .EINTR do continue
+				e := posix.errno()
+				if e == .EINTR do continue
 				if buf != nil do delete(buf, allocator)
-				r.errno = posix.errno()
+				r.errno = e
 				r.err = .Io_Error
 				return
 			}
@@ -394,76 +403,69 @@ fsio_read_fd :: proc(fd: posix.FD, path: string, opts: Fsio_Read_Opts, allocator
 
 @(private = "file")
 fsio_read_from_fsnap :: proc(path: string, opts: Fsio_Read_Opts, allocator: runtime.Allocator) -> (r: Fsio_Read_Result) {
-	sr := fsnap_read(path, opts.nofollow, opts.max_bytes, allocator)
+	sr := fsnap_read(path, opts.nofollow, opts.max_bytes, context.temp_allocator)
 	r.errno = sr.errno
 	r.stat_ok = sr.stat_ok
 	r.regular = sr.regular
 	r.links = sr.links
 	r.stamp = sr.stamp
 	r.size = sr.stamp.size
-	r.real = sr.real
 	r.refused = sr.refused
-
-	discard_text :: proc(s: string, a: runtime.Allocator) {
-		if len(s) > 0 do delete(s, a)
+	if opts.resolve_real && sr.real != "" {
+		r.real = strings.clone(sr.real, allocator)
 	}
 
 	if sr.errno != .NONE {
-		discard_text(sr.text, allocator)
 		r.err = fsio_open_error(sr.errno)
 		return
 	}
 	if !sr.stat_ok {
-		discard_text(sr.text, allocator)
 		r.err = .Io_Error
 		return
 	}
 	if !sr.regular {
-		discard_text(sr.text, allocator)
 		r.err = .Not_Regular
 		return
 	}
 	if sr.refused != "" {
-		discard_text(sr.text, allocator)
 		r.err = .Refused
 		return
 	}
-	if opts.live_cred && credential_open(r.real, r.stamp.dev, r.stamp.inode) {
-		discard_text(sr.text, allocator)
+	if opts.live_cred && credential_open(sr.real, r.stamp.dev, r.stamp.inode) {
 		r.refused = "credential path refused"
 		r.err = .Refused
 		return
 	}
-	if opts.refuse_agy && r.real != "" && customization_is_agy_profile_path(r.real) {
-		discard_text(sr.text, allocator)
+	if opts.refuse_agy && sr.real != "" && customization_is_agy_profile_path(sr.real) {
 		r.refused = "antigravity profile paths are refused"
 		r.err = .Refused
 		return
 	}
 	if sr.stamp.size < 0 {
-		discard_text(sr.text, allocator)
 		r.err = .Io_Error
 		return
 	}
 	if sr.stamp.size > i64(opts.max_bytes) {
 		if opts.allow_cut && sr.cut {
-			r.text = sr.text
-			r.bytes = transmute([]u8)sr.text
+			if len(sr.text) > 0 {
+				r.text = strings.clone(sr.text, allocator)
+				r.bytes = transmute([]u8)r.text
+			}
 			r.cut = true
 			r.err = .None
 			return
 		}
-		discard_text(sr.text, allocator)
 		r.err = .Too_Large
 		return
 	}
 	if !sr.read_ok {
-		discard_text(sr.text, allocator)
 		r.err = .Io_Error
 		return
 	}
-	r.text = sr.text
-	r.bytes = transmute([]u8)sr.text
+	if len(sr.text) > 0 {
+		r.text = strings.clone(sr.text, allocator)
+		r.bytes = transmute([]u8)r.text
+	}
 	r.err = .None
 	return
 }

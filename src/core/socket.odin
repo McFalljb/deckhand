@@ -1858,7 +1858,7 @@ core_installed :: proc() -> bool {
 // core's state stream carries them as agy_tab (state_wire.odin: an older reader never takes one
 // for a Claude tab). ui_tree_v1: a browser may subscribe to the Lua UI tree (ui.subscribe; the
 // headless UI host composes it: ui_supervisor.odin).
-CORE_FEATURES := [?]string{"challenge_hello", FEATURE_CODEX_TABS, FEATURE_HUB_ADD_PROJECT, FEATURE_PI_HANDOFF, FEATURE_AGY_TABS, FEATURE_UI_TREE, FEATURE_INSPECT_COMMENT}
+CORE_FEATURES := [?]string{"challenge_hello", FEATURE_CODEX_TABS, FEATURE_HUB_ADD_PROJECT, FEATURE_PI_HANDOFF, FEATURE_AGY_TABS, FEATURE_UI_TREE, FEATURE_INSPECT_COMMENT, FEATURE_CONTROL_PLANE}
 FEATURE_INSPECT_COMMENT :: "inspect_comment" // a hub may queue UI picks here
 FEATURE_AGY_TABS :: "agy_tabs"
 FEATURE_CODEX_TABS :: "codex_tabs"

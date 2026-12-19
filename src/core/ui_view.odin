@@ -2524,8 +2524,9 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 			strings.write_string(b, `,"projects":[`)
 			for p, j in t.projects {
 				if j > 0 do strings.write_byte(b, ',')
-				uv_u(b, `{"ws":`, p.ws.project)
-				uv_s(b, `,"label":`, uv_workspace_label(p.ws, paths))
+				ws := &cp.workspaces[p.ws]
+				uv_u(b, `{"ws":`, ws.project)
+				uv_s(b, `,"label":`, uv_workspace_label(ws, paths))
 				uv_s(b, `,"set":`, ACTIVATION_MODE_NAMES[p.set])
 				uv_b(b, `,"on":`, p.on)
 				uv_s(b, `,"why":`, uv_text(p.why, paths))
@@ -2887,7 +2888,6 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	uv_b(b, `,"paused":`, st.mods_paused)
 	uv_s(b, `,"dial":`, enum_wire_name(st.dial_mods))
 	uv_s(b, `,"error":`, uv_red(a.mods_error, paths))
-	uv_b(b, `,"loading":`, a.mods_loading) // a window's core has not sent its list yet
 	strings.write_string(b, `,"items":[`)
 	for &x, i in a.mods.mods {
 		if i > 0 do strings.write_byte(b, ',')

@@ -302,8 +302,7 @@ mods_page_states :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "atlas", `{"mods":{"enabled":true,"paused":false,"items":[],"error":"mod-state.json is unreadable"}}`))
 		host_update(&h)
 		mp_fire(t, &h, PROFILE_DESKTOP, "failed", "retry", "press", `"action":"mod_check"`)
-		// a window whose core has not answered yet: the atlas view as ui_view.odin writes it then
-		// (ui_view_atlas_mods_loading_until_the_core_answers): loading, no alert, no count
+		// a list not there yet (an atlas view that says loading): loading, no alert, no count
 		h.view_rev += 1
 		assert(host_set_view(&h, "atlas", `{"pending":0,"mods":{"enabled":true,"paused":false,"dial":"balanced","error":"","loading":true,"items":[]}}`))
 		host_update(&h)

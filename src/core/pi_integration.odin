@@ -502,6 +502,7 @@ integration_load_list :: proc(dir, given: string, tools: ^Catalog_Launch = nil) 
 // snapshot moves) already check the folders. Combine those bits with live
 // choices and the version probe; even a cold restart bar never touches disk.
 pi_reload_extras :: proc() -> (extras: u64) {
+	if replica_cp_fed do return replica_cp.pi_extras // a window's: the core's (it reads no manifest itself)
 	v := state.reload.pi_version
 	if v == "" ? pi_inventory_too_old : pi_version_below(v) do return 0
 	for e, i in manifest {

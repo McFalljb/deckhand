@@ -180,9 +180,12 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 	panes := make([dynamic]Pending_Panes, context.temp_allocator)
 	panels := make([dynamic]Pending_Panels, context.temp_allocator)
 	action_items := make([dynamic]Pending_Action_Items, context.temp_allocator)
+	cp: Ui_Control_Plane // the control_plane section (a window's link only: ui_supervisor.odin)
+	has_cp := false
 	err := ""
 	defer if err != "" {
 		wire_free(&fixed, ti, a)
+		wire_free(&cp, type_info_of(Ui_Control_Plane), a)
 		for &p in tabs do wire_free(&p.tabs, type_info_of(type_of(p.tabs)), a)
 		for &p in panes do wire_free(&p.os, type_info_of(Open_Session), a)
 		for &p in panels do wire_free(&p.panels, type_info_of(type_of(p.panels)), a)
@@ -231,6 +234,16 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 				}
 			}
 			has_fixed[fixed_i] = true
+			continue
+		}
+		if name == SECTION_CONTROL_PLANE {
+			has_cp = true
+			e := wire_read(value, &cp, type_info_of(Ui_Control_Plane), a)
+			if e == "" do if p := ui_cp_problem(&cp); p != "" do e = strings.concatenate({": ", p}, context.temp_allocator)
+			if e != "" {
+				err = fmt.tprintf("%s%s", name, e)
+				return err
+			}
 			continue
 		}
 		prefix, id, per := section_id(name)
@@ -404,6 +417,7 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 			t.action_items, p.items = p.items, {}
 		}
 	}
+	if has_cp do replica_cp_set(cp, a)
 	r.version = version
 	return ""
 }

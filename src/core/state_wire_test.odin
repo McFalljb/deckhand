@@ -15,6 +15,7 @@ import "core:reflect"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import cw "../corewire"
 import jg "../jsonguard"
 
 // ---- helpers: fill any value, compare two ----
@@ -309,6 +310,7 @@ state_wire_completeness :: proc(t: ^testing.T) {
 	problems := make([dynamic]string, context.temp_allocator)
 	seen := make(map[typeid]bool, context.temp_allocator)
 	wire_type_problems(type_info_of(State), "State", &problems, &seen)
+	wire_type_problems(type_info_of(Ui_Control_Plane), "Ui_Control_Plane", &problems, &seen) // the control_plane section
 	for p in problems do testing.expectf(t, false, "no wire form: %s", p)
 
 	// every top-level field: in exactly one section, or skipped
@@ -348,6 +350,7 @@ state_wire_completeness :: proc(t: ^testing.T) {
 		}
 		seen2 := make(map[typeid]bool, context.temp_allocator)
 		walk(type_info_of(State), sk, &found, &seen2)
+		walk(type_info_of(Ui_Control_Plane), sk, &found, &seen2)
 		testing.expectf(t, found, "skip entry %s.%s: no such field under State", sk.type, sk.field)
 	}
 
@@ -790,6 +793,29 @@ state_wire_dry_docks_paths_window_only :: proc(t: ^testing.T) {
 	// State itself is as it was
 	testing.expect_value(t, section(), window)
 	testing.expect_value(t, state.dry_docks[0].resources[0].source_path, SECRET + "/api")
+}
+
+// The control_plane section (the core's control plane, ui_supervisor.odin) goes to a window in
+// another process only: never on a hub's stream or a browser's, which get no path or account folder
+// of it (theirs are the supervisor's views), and not to a window in process (it reads the core's own).
+@(test)
+state_wire_control_plane_window_only :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	sent :: proc() -> bool {
+		for x in state_sections(&state) do if x[0] == SECTION_CONTROL_PLANE do return true
+		return false
+	}
+	testing.expect(t, !sent(), "no link")
+	when TEST_HOOKS {
+		sock: cw.Sock_Transport
+		window, in_process, web, hub := Window_Link{sock = &sock}, Window_Link{}, Window_Link{web = true, sock = &sock}, Window_Link{hub = true, sock = &sock}
+		for x in ([]struct {l: ^Window_Link, want: bool, who: string}{{&window, true, "a window over core.sock"}, {&in_process, false, "a window in process"}, {&web, false, "a browser"}, {&hub, false, "a hub"}}) {
+			prev := window_link_swap_for_test(x.l)
+			got := sent()
+			window_link_swap_for_test(prev)
+			testing.expectf(t, got == x.want, "%s: sent %v", x.who, got)
+		}
+	}
 }
 
 // Local workspace choices and their Files tabs are never a hub/browser's

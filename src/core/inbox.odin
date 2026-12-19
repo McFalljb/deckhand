@@ -71,6 +71,7 @@ inbox_drain :: proc() {
 		sync.unlock(&inbox_mu)
 		if len(batch) == 0 {
 			delete(batch)
+			if inbox_depth == 1 do ui_cp_window_tick() // the window's control plane goes with this delta (no command runs now)
 			window_link_flush(sweep = ui_ran)
 			return
 		}

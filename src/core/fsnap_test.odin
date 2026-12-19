@@ -216,6 +216,8 @@ when ODIN_TEST {
 	// The frame reads no file for a switch, Atlas or the Tools page, with every path of the fixture
 	// slow: the snapshot answers all of it (a file call there fails the test: frame_io.odin). The
 	// baseline (no snapshot) is frame_io_baseline_project_switch's; FRAME_IO_REPORT=1 prints both.
+	// This is also the fallback: a window whose core does not send its control plane (an older core,
+	// no FEATURE_CONTROL_PLANE) gathers its own in its frame, still from its snapshot.
 	@(test)
 	fsnap_frame_reads_no_disk :: proc(t: ^testing.T) {
 		context.allocator = tk_atlas_lock(t)
@@ -239,14 +241,61 @@ when ODIN_TEST {
 		views := FSNAP_VIEWS
 		for v, i in views[1:] {
 			fsnap_view(v.focus, v.tab)
+			gathers := ui_sup.gathers
 			ui_window_view()
 			a := frame_io_take()
+			testing.expectf(t, !replica_cp_fed && ui_sup.gathers > gathers, "%s: the frame gathered (no core's control plane)", v.name)
 			testing.expectf(t, a.calls == 0, "%s: %d file calls", v.name, a.calls)
 			testing.expectf(t, !ui_sup.cp_waiting, "%s: whole from the snapshot", v.name)
 			testing.expectf(t, fsnap_cp_json(ui_sup.cp) == want[i + 1], "%s: what the disk holds", v.name)
 			if report do show(fmt.tprintf("%s, with the snapshot", v.name), a)
 		}
 		frame_io_stall_release()
+	}
+
+	// A window fed by its core (FEATURE_CONTROL_PLANE): the control_plane section the core encodes,
+	// decoded on the replica's own path, projects every view as the core's own gather does (a
+	// reference twin: each focus, and the Tools page's assignments), and the window's frame then
+	// gathers nothing and reads no file, with every path slow.
+	@(test)
+	fsnap_window_view_is_the_cores :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-section")
+		catalog_native_sources = true // tools with assignments: the Tools page's workspace indices
+		heap := runtime.heap_allocator()
+		testing.cleanup(t, proc(_: rawptr) {
+			replica_cp_fed = false
+			wire_free(&replica_cp, type_info_of(Ui_Control_Plane), runtime.heap_allocator())
+		}, nil)
+		r: State // the window's replica (the section alone: state stays the views' State)
+		defer replica_free(&r, heap)
+		assigned := 0
+		for v in FSNAP_VIEWS {
+			fsnap_view(v.focus, v.tab)
+			replica_cp_fed = false // the core's own gather, as a browser's views have it
+			testing.expectf(t, fsnap_settle(), "%s: the core's gather completes", v.name)
+			core_view := ui_window_view()
+			want: [len(UI_VIEW_SELECTORS)]string
+			for sel, i in UI_VIEW_SELECTORS do want[i], _ = ui_view_json(&state, sel, {}, &core_view)
+			msg := strings.concatenate({`{"v":1,"type":"state.delta","version":1,"sections":{"` + SECTION_CONTROL_PLANE + `":`, ui_cp_section(), "}}"}, context.temp_allocator)
+			testing.expect_value(t, replica_apply(&r, msg, heap), "")
+			ui_window_view_free() // the core's own gone (one process here): the window must show the section's
+			replica_cp_fed = true
+			frame_io_take()
+			frame_io_stall_set(f.root, 10 * time.Millisecond)
+			ui_control_plane_input_moved() // what a gathering frame would read again
+			gathers := ui_sup.gathers
+			got := ui_window_view()
+			testing.expectf(t, ui_sup.gathers == gathers, "%s: the window's frame gathers nothing", v.name)
+			testing.expectf(t, frame_io_take().calls == 0, "%s: the window's frame reads no file", v.name)
+			frame_io_stall_release()
+			for &x in got.tools do assigned += len(x.projects)
+			for sel, i in UI_VIEW_SELECTORS {
+				text, _ := ui_view_json(&state, sel, {}, &got)
+				testing.expectf(t, text == want[i], "%s, %s: the core's\n%s\nthe window's\n%s", v.name, sel, want[i], text)
+			}
+		}
+		testing.expect(t, assigned > 0, "sometimes: a tool's workspace assignments went over the wire")
 	}
 
 	// A miss is never "absent": a gather that asks for a file the snapshot does not hold yet is

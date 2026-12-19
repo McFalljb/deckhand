@@ -173,6 +173,10 @@ window_attached :: proc() -> bool {return link != nil && !link.held_off}
 // A window is attached, not a hub (another machine's core) nor a paired browser.
 window_link_is_window :: proc() -> bool {return window_attached() && !link.hub && !link.web}
 
+// The attached window is another process's (over core.sock): it shows the core's control plane
+// (the control_plane section, ui_supervisor.odin). In process the window reads the core's own.
+window_link_window_apart :: proc() -> bool {return window_link_is_window() && link.sock != nil}
+
 // Attaches the window: the only way to get the ui caller (main.odin's client, at init). Returns
 // the window's end of the transport. on_frames is called after the core sends it anything.
 // Main thread.

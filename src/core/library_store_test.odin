@@ -945,6 +945,48 @@ when ODIN_TEST {
 		testing.expect_value(t, save_err, "")
 		ev1 := instruction_evidence_load()
 		testing.expect_value(t, len(ev1.targets), 1)
+
+		// 5. Clearing a customized subagent profile with whitespace-only text invalidates LIBRARY_PROFILE_SLOTS.
+		ui := Caller{kind = .UI}
+		worker_meta, w_ok := subagent_role_meta("worker")
+		testing.expect(t, w_ok)
+		r_set := run_command(Subagent_Profile_Set{role = "worker", text = "Custom worker override.\n"}, ui)
+		testing.expect(t, r_set.ok, r_set.error)
+		testing.expect(t, subagent_load_role_profile(worker_meta).customized, "worker profile should be customized")
+		r_clr := run_command(Subagent_Profile_Set{role = "worker", text = "   \n"}, ui)
+		testing.expect(t, r_clr.ok, r_clr.error)
+		testing.expect(t, !subagent_load_role_profile(worker_meta).customized, "whitespace-only Subagent_Profile_Set must invalidate cached profile")
+
+		// 6. Non-document Save_File (tab_host_after) invalidates managed instructions.
+		agents_path := fmt.tprintf("%s/instructions/AGENTS.md", e.notes)
+		os.make_directory_all(fmt.tprintf("%s/instructions", e.notes))
+		testing.expect_value(t, os.write_entire_file(agents_path, transmute([]u8)string("- before Save_File\n")), nil)
+		library_store_invalidate({.Instructions})
+		tf_pre, ok_pre, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok_pre && strings.contains(tf_pre.text, "before Save_File"), tf_pre.text)
+		testing.expect_value(t, os.write_entire_file(agents_path, transmute([]u8)string("- saved via Save_File\n")), nil)
+		// Still warm before Save_File route hook runs.
+		tf_warm, _, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, strings.contains(tf_warm.text, "before Save_File"))
+		tab_id: u64 = 7701
+		cloned_path := strings.clone(agents_path)
+		tabs := make([dynamic]Tab, context.allocator)
+		append(&tabs, Tab{id = tab_id, kind = Editor_Tab{path = cloned_path}})
+		prev_open := len(state.open_sessions)
+		append(&state.open_sessions, Open_Session{id = 7700, tabs = tabs})
+		defer {
+			for len(state.open_sessions) > prev_open {
+				popped := pop(&state.open_sessions)
+				delete(popped.tabs)
+			}
+			delete(cloned_path)
+		}
+		rev_save := ui_control_plane_rev
+		r_save := Result{ok = true}
+		_ = tab_host_after(Save_File{tab_id = tab_id}, ui, tab_id, &r_save, true)
+		testing.expect(t, ui_control_plane_rev > rev_save, "Save_File bumped control plane")
+		tf_post, ok_post, _ := library_instructions_file("AGENTS.md")
+		testing.expect(t, ok_post && strings.contains(tf_post.text, "saved via Save_File"), tf_post.text)
 		testing.expect_value(t, library_store_check(), "")
 	}
 }

@@ -1998,11 +1998,11 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 		if prev_exists {
 			diff_s := fmt.tprintf("reset %s to built-in default", tp.rel_key)
 			cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user reset subagent profile to built-in default", diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
+			if cid != 0 do library_store_invalidate(LIBRARY_PROFILE_SLOTS)
 			if !uok {
 				return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before reset"), false
 			}
 			change_id = cid
-			library_store_invalidate(LIBRARY_PROFILE_SLOTS)
 			memory_sync_trigger()
 		}
 	} else {
@@ -2043,6 +2043,7 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 			if prev_exists {
 				diff_s := fmt.tprintf("cleared %s to built-in default", tp.rel_key)
 				cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user cleared subagent profile", diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
+				if cid != 0 do library_store_invalidate(LIBRARY_PROFILE_SLOTS)
 				if !uok {
 					return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before removal"), false
 				}
@@ -2348,10 +2349,10 @@ subagent_profile_delete_apply :: proc(c: Subagent_Profile_Delete, caller: Caller
 	why := is_builtin ? "user reset subagent profile to built-in default" : "user deleted custom subagent profile"
 	diff_s := is_builtin ? fmt.tprintf("reset %s to built-in default", tp.rel_key) : fmt.tprintf("deleted %s", tp.rel_key)
 	cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", why, diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
+	if cid != 0 do library_store_invalidate(LIBRARY_PROFILE_SLOTS)
 	if !uok {
 		return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before removal"), false
 	}
-	library_store_invalidate(LIBRARY_PROFILE_SLOTS)
 	memory_sync_trigger()
 	if tp.scope_kind == "global" {
 		claude_reload_note_save(tp.abs_path)
@@ -2438,7 +2439,8 @@ subagent_profile_archive_apply :: proc(c: Subagent_Profile_Archive, caller: Call
 		if arch_exists {
 			return fail(fmt.tprintf("an archived profile named %q already exists: restore it or delete it permanently first", slug)), false
 		}
-		_, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", SUBAGENT_ARCHIVE_WHY, fmt.tprintf("archived %s", tp.rel_key), arch_path, raw)
+		cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", SUBAGENT_ARCHIVE_WHY, fmt.tprintf("archived %s", tp.rel_key), arch_path, raw)
+		if cid != 0 do library_store_invalidate(LIBRARY_PROFILE_SLOTS)
 		if !uok do return fail(uerr), false
 		changed = true
 	} else {

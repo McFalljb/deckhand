@@ -800,7 +800,7 @@ routed :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64 = 0, q
 // The records a command changes once the window did its part (r: the window's answer, which this
 // may adjust). tab_id: the tab the call made. in_ide: the user opened it from the IDE (read at the
 // request, not at the answer: the device may have changed mode meanwhile). True: State changed.
-@(private = "file")
+@(private = "package")
 tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, window_changed: bool, quiet_home := false, in_ide := false) -> bool {
 	#partial switch c in cmd {
 	case Browser_Open:

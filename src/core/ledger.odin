@@ -2373,8 +2373,14 @@ ledger_record_undoable_removal_internal :: proc(
 		err = "file changed during reset"
 	} else if posix.unlinkat(pfd, strings.clone_to_cstring(filepath.base(canon), context.temp_allocator), {}) != .OK {
 		err = "cannot remove file"
-	} else if !ledger_sync_directory_fd(pfd) {
-		return e.change_id, false, "file removed; directory durability uncertain, backup retained"
+	} else {
+		// The file is unlinked on disk; invalidate the in-memory library cache immediately
+		// even if the follow-up directory fsync returns an error.
+		library_store_note_path_changed(canon, bump_cp = true)
+		if archive_path != "" do library_store_note_path_changed(archive_path, bump_cp = true)
+		if !ledger_sync_directory_fd(pfd) {
+			return e.change_id, false, "file removed; directory durability uncertain, backup retained"
+		}
 	}
 	if err != "" {
 		sync.lock(&ledger_store.mu)

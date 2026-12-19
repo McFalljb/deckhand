@@ -188,7 +188,7 @@ cg_dump :: proc(b: ^strings.Builder, data: rawptr, ti: ^runtime.Type_Info) {
 	#partial switch t in ti.variant {
 	case runtime.Type_Info_Named:
 		if st, is := t.base.variant.(runtime.Type_Info_Struct); is {
-			strings.write_string(b, t.name)
+			strings.write_string(b, wire_type_name(ti))
 			cg_dump_struct(b, data, st)
 			return
 		}

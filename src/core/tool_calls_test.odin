@@ -1603,7 +1603,7 @@ tool_calls_retry_after_claude_account_read_failure :: proc(t: ^testing.T) {
 			// Discovered alias is no longer the default; the retained source still is.
 			job.chosen_claude = acct
 			// Refuse this synthetic inode at open, independently of chmod or process privileges.
-			append(&job.cred_ids, Cred_Id{dev = u64(sb.st_dev), inode = u64(sb.st_ino)})
+			append(&job.creds.ids, Cred_Id{dev = u64(sb.st_dev), inode = u64(sb.st_ino)})
 		}
 		stats, err := memory_sync_run_job(job)
 		testing.expectf(t, err == "", "incremental sync: %s", err)

@@ -200,7 +200,7 @@ type_ref :: proc(ti: ^runtime.Type_Info) -> string {
 	#partial switch v in ti.variant {
 	case runtime.Type_Info_Named:
 		#partial switch _ in v.base.variant {
-		case runtime.Type_Info_Struct, runtime.Type_Info_Enum, runtime.Type_Info_Union: return v.name
+		case runtime.Type_Info_Struct, runtime.Type_Info_Enum, runtime.Type_Info_Union: return wire_type_name(ti)
 		}
 		return type_ref(v.base)
 	case runtime.Type_Info_Boolean: return "bool"
@@ -224,17 +224,18 @@ collect_types :: proc(ti: ^runtime.Type_Info, out: ^map[string]string) {
 	if wire_is_time(ti) || ti.id == typeid_of(Command) do return
 	#partial switch v in ti.variant {
 	case runtime.Type_Info_Named:
-		if v.name in out do return
+		wname := wire_type_name(ti)
+		if wname in out do return
 		b := strings.builder_make(context.temp_allocator)
 		#partial switch x in v.base.variant {
 		case runtime.Type_Info_Struct:
-			out[v.name] = "" // seen (recursive types)
+			out[wname] = "" // seen (recursive types)
 			strings.write_string(&b, `{"kind": "struct", "fields": [`)
 			n := 0
 			for k in 0 ..< int(x.field_count) {
 				// a harness on the stream as the codex bool it replaced (state_wire.odin)
-				codex_bool := wire_codex_bool(v.name, x.names[k])
-				sk := wire_skip(v.name, x.names[k])
+				codex_bool := wire_codex_bool(wname, x.names[k])
+				sk := wire_skip(wname, x.names[k])
 				if !codex_bool && (sk == nil || sk.why == .Section) do collect_types(x.types[k], out)
 				if sk != nil do continue
 				if n > 0 do strings.write_string(&b, ", ")
@@ -251,7 +252,7 @@ collect_types :: proc(ti: ^runtime.Type_Info, out: ^map[string]string) {
 			}
 			strings.write_string(&b, "]}")
 		case runtime.Type_Info_Union:
-			out[v.name] = ""
+			out[wname] = ""
 			strings.write_string(&b, `{"kind": "union", "variants": [`)
 			for vt, i in x.variants {
 				if i > 0 do strings.write_string(&b, ", ")
@@ -263,7 +264,7 @@ collect_types :: proc(ti: ^runtime.Type_Info, out: ^map[string]string) {
 			collect_types(v.base, out)
 			return
 		}
-		out[v.name] = strings.to_string(b)
+		out[wname] = strings.to_string(b)
 	case runtime.Type_Info_Array: collect_types(v.elem, out)
 	case runtime.Type_Info_Slice: collect_types(v.elem, out)
 	case runtime.Type_Info_Dynamic_Array: collect_types(v.elem, out)
@@ -415,6 +416,17 @@ api_schema_baseline :: proc(t: ^testing.T) {
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", root, CURRENT_V1), transmute([]u8)current) == nil, CURRENT_V1)
 	for p in api_schema_problems(string(released), current) do testing.expectf(t, false, "API baseline mismatch: %s (%s; see docs/DEVELOPING.md)", p, RELEASED_V1)
 	testing.expect(t, jg.shape_ok(current), "the schema is strict JSON")
+}
+
+@(test)
+api_schema_agent_tab_wire_names :: proc(t: ^testing.T) {
+	current := api_schema_json(`{"header": "x"}`)
+	testing.expect(t, strings.contains(current, `"Claude_Tab": {"kind": "struct",`), "Agent_Tab keeps wire schema name Claude_Tab")
+	testing.expect(t, strings.contains(current, `"Claude_Record": {"kind": "struct",`), "Agent_Record keeps wire schema name Claude_Record")
+	testing.expect(t, strings.contains(current, `"claude_history", "type": "[]Claude_Record"`), "claude_history keeps []Claude_Record")
+	testing.expect(t, !strings.contains(current, `"Agent_Tab"`), "internal Agent_Tab never leaks into schema")
+	testing.expect(t, !strings.contains(current, `"Agent_Record"`), "internal Agent_Record never leaks into schema")
+	testing.expect(t, !strings.contains(current, `"agent_tab"`), "internal agent_tab never leaks into schema")
 }
 
 // The rules themselves, on edited copies of the code's schema.

@@ -620,7 +620,7 @@ claude_disk_apply_cands :: proc(p: ^Project, chats: bool, cands: []Claude_Disk_C
 	budget := budget_in
 	n := 0
 	for c in cands {
-		rec, _ := claude_record(c.id)
+		rec, _ := agent_record(c.id)
 		if rec != nil && harness_is_claude(rec.harness) { // a Codex claim on Claude Code's own transcript never hides it (codex_claim_drop)
 			// Deckhand's own: its row is the history's; only what the file tells
 			append(out, Claude_Disk{id = strings.clone(c.id), account = strings.clone(c.account), modified = c.modified, created = c.created, harness = .Claude})
@@ -651,7 +651,7 @@ claude_disk_apply_cands :: proc(p: ^Project, chats: bool, cands: []Claude_Disk_C
 	// unless the folder is a listed project (the user's: its rows are there)
 	for c in codex_disk_found(p.cwd, fs_real(p.cwd), chats ? codex_chat_roots_here() : {}) {
 		if m >= MAX_SESSIONS do break
-		if rec, _ := claude_record(c.id); rec != nil do continue
+		if rec, _ := agent_record(c.id); rec != nil do continue
 		if session_listed(state.sessions[:], c.id) || session_listed(state.chats[:], c.id) do continue
 		if c.cwd != "" && project_by_cwd(c.cwd) != nil do continue // by text, as the project's own scan matches
 		dup := false
@@ -713,7 +713,7 @@ claude_disk_of :: proc(id: string) -> ^Claude_Disk {
 // A found transcript of project p's with this id: the listed rows first, else by stat in each
 // account's folders for p (an agent's open_session of a project not selected). Temp.
 claude_disk_lookup :: proc(p: ^Project, id: string) -> (f: Claude_Disk, ok: bool) {
-	if r, _ := claude_record(id); r != nil && harness_is_claude(r.harness) do return {}, false
+	if r, _ := agent_record(id); r != nil && harness_is_claude(r.harness) do return {}, false
 	if f, ok = claude_disk_find(p, id); ok do return
 	// a Codex conversation listed for p (its scan's rows only: the selected project and Chats)
 	if p == nil do return {}, false
@@ -785,7 +785,7 @@ claude_disk_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Resu
 	case .Codex:
 		r, ch := codex_disk_resume(p, f, caller)
 		// its title (session_index.jsonl) goes with it, as a Claude row's
-		if r.ok && f.title != "" do if rec, _ := claude_record(f.id); rec != nil && rec.title == "" do rec.title = strings.clone(f.title)
+		if r.ok && f.title != "" do if rec, _ := agent_record(f.id); rec != nil && rec.title == "" do rec.title = strings.clone(f.title)
 		return r, ch
 	case .Agy:     return fail("an Antigravity conversation is not resumed from its row yet"), false // none listed yet (agy.odin)
 	case .Copilot: return fail("a Copilot conversation is resumed from Deckhand's history, not disk scan"), false
@@ -797,7 +797,7 @@ claude_disk_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Resu
 	codex_claim_drop(p, f.id) // Claude Code's transcript: a Codex claim on its id goes (claude.odin)
 	r, ch := claude_open_disk(p, f, caller)
 	if !r.ok do return r, ch
-	if rec, _ := claude_record(f.id); rec != nil && rec.title == "" && f.title != "" do rec.title = strings.clone(f.title)
+	if rec, _ := agent_record(f.id); rec != nil && rec.title == "" && f.title != "" do rec.title = strings.clone(f.title)
 	return r, true
 }
 

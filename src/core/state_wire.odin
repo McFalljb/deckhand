@@ -262,8 +262,8 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 		if sec.name == "claude" {
 			// Copilot history goes in a separate grow-only field so older builds never read
 			// unknown harnesses inside claude_history as Claude Code records.
-			other := make([dynamic]Claude_Record, context.temp_allocator)
-			copilot := make([dynamic]Claude_Record, context.temp_allocator)
+			other := make([dynamic]Agent_Record, context.temp_allocator)
+			copilot := make([dynamic]Agent_Record, context.temp_allocator)
 			for r in s.claude_history {
 				if r.harness == .Copilot do append(&copilot, r)
 				else do append(&other, r)
@@ -495,7 +495,7 @@ wire_write :: proc(b: ^strings.Builder, data: rawptr, ti: ^runtime.Type_Info) {
 	#partial switch v in ti.variant {
 	case runtime.Type_Info_Named:
 		if st, is := v.base.variant.(runtime.Type_Info_Struct); is {
-			wire_write_struct(b, data, v.name, st)
+			wire_write_struct(b, data, wire_type_name(ti), st)
 			return
 		}
 		wire_write(b, data, v.base)
@@ -595,17 +595,28 @@ wire_write :: proc(b: ^strings.Builder, data: rawptr, ti: ^runtime.Type_Info) {
 	}
 }
 
-// An Antigravity tab (a Claude_Tab with harness .Agy, agy.odin) goes as the variant `agy_tab`, its
+// An Antigravity tab (an Agent_Tab with harness .Agy, agy.odin) goes as the variant `agy_tab`, its
 // fields Claude_Tab's: a reader that knows only claude_tab (an older window, hub or browser) reads a
 // kind it does not know (nil: never a Claude Code tab it could resume or restart as one); this
-// version reads it back as a Claude_Tab with harness .Agy (state_read.odin).
+// version reads it back as an Agent_Tab with harness .Agy (state_read.odin).
 STATE_WIRE_AGY_TAB :: "Agy_Tab"
 STATE_WIRE_COPILOT_TAB :: "Copilot_Tab"
 
+// The wire name for a named type: Agent_Tab and Agent_Record keep their released v1 wire names
+// ("Claude_Tab", "Claude_Record") so state.full/state.delta and schema/released-v1.json stay identical.
+wire_type_name :: proc(ti: ^runtime.Type_Info) -> string {
+	switch ti.id {
+	case typeid_of(Agent_Tab):    return "Claude_Tab"
+	case typeid_of(Agent_Record): return "Claude_Record"
+	}
+	if n, is := ti.variant.(runtime.Type_Info_Named); is do return n.name
+	return ""
+}
+
 // The name a union value goes by: its variant's (wire_variant_name), except Antigravity and Copilot tabs.
 wire_union_name :: proc(data: rawptr, vt: ^runtime.Type_Info) -> string {
-	if vt.id == typeid_of(Claude_Tab) {
-		switch (^Claude_Tab)(data).harness {
+	if vt.id == typeid_of(Agent_Tab) {
+		switch (^Agent_Tab)(data).harness {
 		case .Agy:     return STATE_WIRE_AGY_TAB
 		case .Copilot: return STATE_WIRE_COPILOT_TAB
 		case .Pi, .Claude, .Codex:
@@ -614,10 +625,9 @@ wire_union_name :: proc(data: rawptr, vt: ^runtime.Type_Info) -> string {
 	return wire_variant_name(vt)
 }
 
-// A union variant's name on the wire (before lowercasing): its type's name.
+// A union variant's name on the wire (before lowercasing): its type's wire name.
 wire_variant_name :: proc(ti: ^runtime.Type_Info) -> string {
-	if n, is := ti.variant.(runtime.Type_Info_Named); is do return n.name
-	return ""
+	return wire_type_name(ti)
 }
 
 @(private = "file")
@@ -683,9 +693,10 @@ wire_type_problems :: proc(ti: ^runtime.Type_Info, path: string, out: ^[dynamic]
 		if seen[ti.id] do return
 		seen[ti.id] = true
 		if st, is := v.base.variant.(runtime.Type_Info_Struct); is {
+			wname := wire_type_name(ti)
 			for k in 0 ..< int(st.field_count) {
-				if s := wire_skip(v.name, st.names[k]); s != nil && s.why != .Section do continue
-				wire_type_problems(st.types[k], strings.concatenate({v.name, ".", st.names[k]}, context.temp_allocator), out, seen)
+				if s := wire_skip(wname, st.names[k]); s != nil && s.why != .Section do continue
+				wire_type_problems(st.types[k], strings.concatenate({wname, ".", st.names[k]}, context.temp_allocator), out, seen)
 			}
 			return
 		}

@@ -9,7 +9,6 @@ package core
 
 import "core:c"
 import "core:fmt"
-import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
@@ -272,8 +271,8 @@ when ODIN_OS == .Darwin {
 	// executable and threads (the 20th); not ok for a zombie
 	lock_proc_ident :: proc(pid: i32) -> (h: Lock_Holder, ok: bool) {
 		if pid <= 0 do return
-		b, err := os.read_entire_file(fmt.tprintf("/proc/%d/stat", pid), context.temp_allocator)
-		if err != nil do return
+		b, err := fsio_read_bytes(fmt.tprintf("/proc/%d/stat", pid), {max_bytes = 64 * 1024, procfs = true})
+		if err != .None do return
 		s := string(b)
 		close := strings.last_index_byte(s, ')')
 		if close < 0 do return

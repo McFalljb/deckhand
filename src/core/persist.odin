@@ -199,7 +199,7 @@ session_has_live_tab :: proc(s: Open_Session) -> bool {
 	for tab in s.tabs {
 		if tab.status == .Exited do continue
 		#partial switch _ in tab.kind {
-		case Shell_Tab, Claude_Tab: return true
+		case Shell_Tab, Agent_Tab: return true
 		}
 	}
 	return false
@@ -323,7 +323,7 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 		}
 		// a Codex tab (codex.odin) is "codex": an older Deckhand drops it rather than start claude on its id
 		kind := enum_wire_name(tab_kind_id(tab.kind))
-		if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
+		if ct, is_cl := tab.kind.(Agent_Tab); is_cl {
 			switch ct.harness {
 			case .Codex:       kind = "codex"
 			case .Agy:         kind = "agy" // an older Deckhand drops it too (never claude on its id)
@@ -348,7 +348,7 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 			ks(w, "path", mt.path)
 			if ide_tab(s, tab.kind) && s.agent != .Files do kb(w, "ide", true) // opened in the IDE: its place is in "ide_panes"
 		}
-		if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
+		if ct, is_cl := tab.kind.(Agent_Tab); is_cl {
 			// Claude Code (claude.odin): its session (resumed on restore), folder and the user's flags
 			if ct.session_id != "" do ks(w, "claude_session_id", ct.session_id)
 			ks(w, "cwd", tab.cwd != "" ? tab.cwd : s.cwd)
@@ -847,8 +847,8 @@ persist_load :: proc(fresh := false) {
 		move_aside("bad")
 		return
 	}
-	data, err := os.read_entire_file(persist.path, context.temp_allocator)
-	if err != nil {
+	data, err := fsio_read_bytes(persist.path, {max_bytes = WORKSPACE_MAX, use_fsnap = false})
+	if err != .None {
 		log_ln("Deckhand: could not read the saved workspace:", err)
 		return
 	}
@@ -1299,7 +1299,7 @@ workspace_restore :: proc(text: string) -> string {
 
 	// Claude Code sessions Deckhand ran (an older file's "readonly" marks and claude_readonly_ids
 	// are ignored)
-	recs := make([dynamic]Claude_Record, context.temp_allocator)
+	recs := make([dynamic]Agent_Record, context.temp_allocator)
 	usage_restore(root["usage"]) // usage.odin: the last reads, shown with their age
 	if list, is := root["claude_sessions"].(json.Array); is {
 		for v in list {
@@ -1318,7 +1318,7 @@ workspace_restore :: proc(text: string) -> string {
 			args := make([dynamic]string, context.temp_allocator)
 			if a, aok := o["args"].(json.Array); aok do for x in a do if xs, xok := x.(json.String); xok do append(&args, string(xs))
 			if id == "" || !strings.has_prefix(project, "/") || (codex ? codex_args_check(args[:]) : claude_args_check(args[:])) != "" do continue // its harness's rule
-			append(&recs, Claude_Record{id = id, cwd = cwd, project = project, title = one_line(title, context.temp_allocator), used = i64(used), args = args[:], named = bool(named), transcript = string(transcript), model = string(model), account = string(acct), harness = codex ? .Codex : .Claude})
+			append(&recs, Agent_Record{id = id, cwd = cwd, project = project, title = one_line(title, context.temp_allocator), used = i64(used), args = args[:], named = bool(named), transcript = string(transcript), model = string(model), account = string(acct), harness = codex ? .Codex : .Claude})
 		}
 	}
 	if list, is := root["copilot_sessions"].(json.Array); is {
@@ -1337,7 +1337,7 @@ workspace_restore :: proc(text: string) -> string {
 			args := make([dynamic]string, context.temp_allocator)
 			if a, aok := o["args"].(json.Array); aok do for x in a do if xs, xok := x.(json.String); xok do append(&args, string(xs))
 			if id == "" || !strings.has_prefix(project, "/") || copilot_args_check(args[:]) != "" do continue
-			append(&recs, Claude_Record{id = id, cwd = cwd, project = project, title = one_line(title, context.temp_allocator), used = i64(used), args = args[:], named = bool(named), transcript = string(transcript), model = string(model), account = string(acct), harness = .Copilot})
+			append(&recs, Agent_Record{id = id, cwd = cwd, project = project, title = one_line(title, context.temp_allocator), used = i64(used), args = args[:], named = bool(named), transcript = string(transcript), model = string(model), account = string(acct), harness = .Copilot})
 		}
 	}
 	if len(recs) > 0 {

@@ -238,72 +238,14 @@ skills_resolve_file_path :: proc(skills_dir, name: string) -> (abs_path, rel_pat
 // ---- YAML frontmatter parsing & formatting ----
 
 @(private = "file")
-skill_unquote_yaml :: proc(raw: string, allocator := context.temp_allocator) -> string {
-	s := strings.trim_space(raw)
-	if len(s) >= 2 && s[0] == '"' && s[len(s) - 1] == '"' {
-		inner := s[1:len(s) - 1]
-		b := strings.builder_make(allocator)
-		i := 0
-		for i < len(inner) {
-			if inner[i] == '\\' && i + 1 < len(inner) {
-				nx := inner[i + 1]
-				switch nx {
-				case '"':  strings.write_byte(&b, '"')
-				case '\\': strings.write_byte(&b, '\\')
-				case 'n':  strings.write_byte(&b, '\n')
-				case 't':  strings.write_byte(&b, '\t')
-				case:      strings.write_byte(&b, nx)
-				}
-				i += 2
-			} else {
-				strings.write_byte(&b, inner[i])
-				i += 1
-			}
-		}
-		return strings.to_string(b)
-	}
-	if len(s) >= 2 && s[0] == '\'' && s[len(s) - 1] == '\'' {
-		inner := s[1:len(s) - 1]
-		out, was_alloc := strings.replace_all(inner, "''", "'", allocator)
-		if !was_alloc && allocator != context.temp_allocator {
-			return strings.clone(out, allocator)
-		}
-		return out
-	}
-	return allocator == context.temp_allocator ? s : strings.clone(s, allocator)
-}
-
-@(private = "file")
 skill_quote_yaml :: proc(s: string, allocator := context.temp_allocator) -> string {
-	clean := one_line(s, context.temp_allocator)
-	b := strings.builder_make(allocator)
-	strings.write_byte(&b, '"')
-	for i in 0 ..< len(clean) {
-		c := clean[i]
-		switch c {
-		case '"':  strings.write_string(&b, `\"`)
-		case '\\': strings.write_string(&b, `\\`)
-		case:      strings.write_byte(&b, c)
-		}
-	}
-	strings.write_byte(&b, '"')
-	return strings.to_string(b)
+	return fm_quote_double(one_line(s, context.temp_allocator), escape_cr = false, escape_tab = false, allocator = allocator)
 }
 
 @(private = "file")
 skill_write_description_yaml :: proc(b: ^strings.Builder, desc: string) {
 	if strings.index_byte(desc, '\n') >= 0 {
-		// Always emit explicit indentation indicator (|-2) so leading spaces on line 1
-		// round-trip losslessly and indented `---` lines cannot be misparsed.
-		strings.write_string(b, "description: |-2\n")
-		parts := strings.split(desc, "\n", context.temp_allocator)
-		for p in parts {
-			if p == "" {
-				strings.write_byte(b, '\n')
-			} else {
-				fmt.sbprintf(b, "  %s\n", p)
-			}
-		}
+		fm_write_block_scalar(b, "description", desc)
 		return
 	}
 	fmt.sbprintf(b, "description: %s\n", skill_quote_yaml(desc))
@@ -313,24 +255,10 @@ skill_write_description_yaml :: proc(b: ^strings.Builder, desc: string) {
 // (e.g., missing closing `---`, leading UTF-8 BOM, or corrupt YAML elsewhere in the block).
 @(private = "package")
 skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
-	s := raw
-	if strings.has_prefix(s, "\xef\xbb\xbf") {
-		s = s[3:]
-	}
-	norm, _ := strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
-	nl := strings.index_byte(norm, '\n')
-	if nl < 0 || strings.trim_right(norm[:nl], " \t\r") != "---" do return false
-	rest := norm[nl + 1:]
-	lines := strings.split(rest, "\n", context.temp_allocator)
-	end_idx := -1
-	for l, idx in lines {
-		if strings.trim_right(l, " \t\r") == "---" {
-			end_idx = idx
-			break
-		}
-	}
-	scan_lines := end_idx >= 0 ? lines[:end_idx] : lines[:]
-	for l in scan_lines {
+	norm := fm_normalize_text(raw, strip_bom = false, allocator = context.temp_allocator)
+	sp := frontmatter_split(norm, Fm_Split_Opts{allow_trailing_ws_open = true, allow_trailing_ws_close = true})
+	if !sp.found do return false
+	for l in fm_split_lines(sp.front, context.temp_allocator) {
 		t := strings.trim_space(l)
 		if t == "" || strings.has_prefix(t, "#") do continue
 		colon := strings.index_byte(t, ':')
@@ -338,39 +266,27 @@ skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
 		k := strings.to_lower(strings.trim_space(t[:colon]), context.temp_allocator)
 		if k != "locked" do continue
 		v := strings.trim_space(t[colon + 1:])
+		if strings.to_lower(strings.trim_space(fm_unquote(v, strip_comments = true)), context.temp_allocator) == "true" do return true
 		if len(v) > 0 && v[0] != '"' && v[0] != '\'' {
 			if hash := strings.index_byte(v, '#'); hash >= 0 {
 				v = strings.trim_space(v[:hash])
 			}
 		}
-		v = strings.trim(v, "\"'")
-		v = strings.to_lower(strings.trim_space(v), context.temp_allocator)
+		v = strings.to_lower(strings.trim_space(strings.trim(v, "\"'")), context.temp_allocator)
 		if v == "true" do return true
 	}
 	return false
 }
 
 skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> (meta: Skill_Meta, body: string, ok: bool, err: string) {
-	norm, _ := strings.replace_all(raw, "\r\n", "\n", context.temp_allocator)
-	// One leading UTF-8 BOM (common from Windows editors) must not hide a skill from the inventory.
-	norm = strings.trim_prefix(norm, "\xef\xbb\xbf")
-	if !strings.has_prefix(norm, "---\n") {
+	// Normalize CRLF -> LF; frontmatter_split ignores one leading UTF-8 BOM and enforces
+	// column-0 closing `---` so indented `  ---` in multiline block scalars cannot close early.
+	norm := fm_normalize_text(raw, strip_bom = false, allocator = context.temp_allocator)
+	sp := frontmatter_split(norm, Fm_Split_Opts{allow_trailing_ws_close = true})
+	if !sp.found {
 		return {}, "", false, "missing YAML frontmatter opening delimiter (---)"
 	}
-	rest := norm[4:]
-	end_idx := -1
-	lines := strings.split(rest, "\n", context.temp_allocator)
-	pos := 0
-	for l, idx in lines {
-		// Closing delimiter MUST start at column 0 (never trim leading spaces!)
-		// so indented `  ---` inside multiline YAML block scalars cannot close frontmatter early.
-		if strings.trim_right(l, " \t\r") == "---" {
-			end_idx = idx
-			break
-		}
-		pos += len(l) + 1
-	}
-	if end_idx < 0 {
+	if !sp.closed {
 		return {}, "", false, "missing YAML frontmatter closing delimiter (---)"
 	}
 
@@ -380,7 +296,7 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 		status     = "active",
 	}
 
-	fm_lines := lines[:end_idx]
+	fm_lines := fm_split_lines(sp.front, context.temp_allocator)
 	last_key := ""
 	has_allow_atlas_patches := false
 	i := 0
@@ -424,50 +340,50 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 		}
 		switch k {
 		case "name":
-			meta.name = skill_unquote_yaml(v, allocator)
+			meta.name = fm_unquote(v, strip_comments = false, allow_cr_escape = false, allocator = allocator)
 			i += 1
 		case "description":
 			if folded, exp_ind, is_blk := frontmatter_block_scalar_header(v); is_blk {
 				meta.description, i = frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, allocator)
 			} else {
-				meta.description = skill_unquote_yaml(v, allocator)
+				meta.description = fm_unquote(v, strip_comments = false, allow_cr_escape = false, allocator = allocator)
 				i += 1
 			}
 		case "version":
-			sv := strings.trim_prefix(skill_unquote_yaml(v, context.temp_allocator), "v:")
+			sv := strings.trim_prefix(fm_unquote(v, strip_comments = false, allow_cr_escape = false), "v:")
 			if n, pok := strconv.parse_int(sv); pok && n > 0 {
 				meta.version = n
 			}
 			i += 1
 		case "created_by":
-			cb := strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator)
+			cb := strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator)
 			if cb == "user" || cb == "agent" do meta.created_by = strings.clone(cb, allocator)
 			i += 1
 		case "status":
-			st := strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator)
+			st := strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator)
 			if skill_status_ok(st) do meta.status = strings.clone(st, allocator)
 			i += 1
 		case "locked":
-			meta.locked = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"
+			meta.locked = strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator) == "true"
 			i += 1
 		case "pinned":
-			meta.pinned = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"
+			meta.pinned = strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator) == "true"
 			i += 1
 		case "usage_count":
-			if n, pok := strconv.parse_int(skill_unquote_yaml(v, context.temp_allocator)); pok && n >= 0 {
+			if n, pok := strconv.parse_int(fm_unquote(v, strip_comments = false, allow_cr_escape = false)); pok && n >= 0 {
 				meta.usage_count = n
 			}
 			i += 1
 		case "last_used_ts":
-			if n, pok := strconv.parse_i64(skill_unquote_yaml(v, context.temp_allocator)); pok && n >= 0 {
+			if n, pok := strconv.parse_i64(fm_unquote(v, strip_comments = false, allow_cr_escape = false)); pok && n >= 0 {
 				meta.last_used_ts = n
 			}
 			i += 1
 		case "evidence":
-			meta.evidence = skill_unquote_yaml(v, allocator)
+			meta.evidence = fm_unquote(v, strip_comments = false, allow_cr_escape = false, allocator = allocator)
 			i += 1
 		case "allow_atlas_patches":
-			meta.allow_atlas_patches = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"
+			meta.allow_atlas_patches = strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator) == "true"
 			has_allow_atlas_patches = true
 			i += 1
 		case:
@@ -485,9 +401,7 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 	}
 	meta.allow_atlas_patches_set = true
 
-	body_start := pos + len(lines[end_idx])
-	if body_start < len(rest) && rest[body_start] == '\n' do body_start += 1
-	b_raw := body_start <= len(rest) ? strings.trim_space(rest[body_start:]) : ""
+	b_raw := strings.trim_space(sp.body)
 	body = allocator == context.temp_allocator ? b_raw : strings.clone(b_raw, allocator)
 	return meta, body, true, ""
 }
@@ -1370,8 +1284,8 @@ skills_after_editor_save :: proc(path: string) -> bool {
 	memory_sync_trigger()
 	_, _ = skills_sync_harnesses()
 	if filepath.base(rp) != "SKILL.md" do return true
-	raw, rerr := os.read_entire_file(rp, context.temp_allocator)
-	if rerr != nil do return true
+	raw, rerr := fsio_read_bytes(rp, {max_bytes = 4 << 20, use_fsnap = false})
+	if rerr != .None do return true
 	if msg := skill_file_problem(string(raw)); msg != "" {
 		window_toast(fmt.tprintf("%s/SKILL.md: %s (not exported until it's fixed)", filepath.base(filepath.dir(rp)), msg), err = true)
 	}

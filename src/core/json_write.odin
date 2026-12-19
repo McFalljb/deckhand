@@ -880,7 +880,7 @@ tab_kind_name :: proc(k: Tab_Kind) -> string {
 	case Markdown_Tab:   return "markdown"
 	case Browser_Tab:    return "browser"
 	case App_Tab:        return "app"
-	case Claude_Tab:     return "claude"
+	case Agent_Tab:     return "claude"
 	case Atlas_View_Tab: return "atlas_view"
 	}
 	return ""
@@ -1146,7 +1146,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 					}
 				}
 			}
-			if _, is_cl := t.kind.(Claude_Tab); is_cl do claude_tab_json(b, t) // claude.odin
+			if _, is_cl := t.kind.(Agent_Tab); is_cl do claude_tab_json(b, t) // claude.odin
 			if mt, is_md := t.kind.(Markdown_Tab); is_md {
 				kv_str(&to, "path", mt.path)
 				kv_bool(&to, "source", mt.source)
@@ -1174,7 +1174,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 				key(&to, "panels")
 				write_panels(b, t.panels[:])
 			}
-			if _, is_cl := t.kind.(Claude_Tab); is_cl {
+			if _, is_cl := t.kind.(Agent_Tab); is_cl {
 				key(&to, "reload") // hot reload and version (claude_reload.odin)
 				write_tab_reload(b, t.reload)
 				key(&to, "panels") // Claude's todos and subagents (claude_panels.odin)

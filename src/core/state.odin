@@ -52,7 +52,7 @@ Tab_Kind :: union {
 	Markdown_Tab, // a .md file drawn as a document (markdown_view.odin); its source is a read-only editor in `editors`
 	Browser_Tab, // a web page (browser.odin; CEF, docs/BROWSER.md)
 	App_Tab, // a program rendering into the tab (app_tab.odin; docs/ENGINE-BRIDGE.md)
-	Claude_Tab, // Claude Code in a terminal, with Deckhand's plugin (claude.odin; docs/CLAUDE-TABS.md)
+	Agent_Tab, // Claude Code in a terminal, with Deckhand's plugin (claude.odin; docs/CLAUDE-TABS.md)
 	Atlas_View_Tab, // a pinned Atlas management view (home.odin)
 }
 
@@ -135,7 +135,7 @@ Tab_Live :: struct {
 	inexact:      bool,
 	holder_lost:  bool,
 	holder_degraded: bool,
-	claude_wait:  Claude_Wait, // a Claude tab: why a message can't go in now (claude_ready)
+	claude_wait:  Claude_Wait, // a Claude tab: why a message can't go in now (agent_tab_ready)
 	claude_typed: bool, // claude_typed: the user typed in its prompt since the last message
 	claude_quiet: bool, // claude_hooks_silent, and its banner not dismissed (claude_status_message)
 	codex_signed_out: bool, // codex_signed_out_due: a Codex tab behind its login screen
@@ -568,7 +568,7 @@ State :: struct {
 	home_dir_prev:         string, // the main folder before the user changed it (offered in Finder; not saved)
 	comments_ask:          Comments_Ask, // the close prompt: a tab or session closed with comments not sent (comments.odin)
 	holder_ask:            Holder_Ask, // a session holder from another build runs: the window asks once whether to replace it (holder_client.odin)
-	claude_history:        [dynamic]Claude_Record, // Claude Code sessions Deckhand ran, most recent first (claude.odin; saved)
+	claude_history:        [dynamic]Agent_Record, // Claude Code sessions Deckhand ran, most recent first (claude.odin; saved)
 	claude_disk:          [dynamic]Claude_Disk, // the selected project's Claude transcripts found on disk (claude_disk.odin; not saved)
 	claude_disk_chats:    [dynamic]Claude_Disk, // the chats folder's
 	live:                  Core_Live, // the core's runtime a window in another process shows (core_live.odin; not saved)
@@ -696,7 +696,7 @@ tab_kind_id :: proc(k: Tab_Kind) -> Tab_Kind_Id {
 	case Markdown_Tab:   return .Markdown
 	case Browser_Tab:    return .Browser
 	case App_Tab:        return .App
-	case Claude_Tab:     return .Claude
+	case Agent_Tab:     return .Claude
 	case Atlas_View_Tab: return .Atlas_View
 	}
 	return .Shell
@@ -721,7 +721,7 @@ quit_would_stop :: proc(keeps: bool) -> bool {
 		switch _ in t.kind {
 		case Editor_Tab, Markdown_Tab, Browser_Tab, Changes_Tab, Atlas_View_Tab:
 			continue
-		case Shell_Tab, Pi_Tab, Claude_Tab, App_Tab:
+		case Shell_Tab, Pi_Tab, Agent_Tab, App_Tab:
 		}
 		if replica_process && t.live.held do continue // the core's (Tab_Live)
 		if x := term_of(t.id); x != nil && x.pty.held != 0 do continue

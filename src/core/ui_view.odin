@@ -103,7 +103,7 @@ uv_history_stamp :: proc(s: ^State, seed: u64) -> u64 {
 	uv_mix_list(&h, s.sidebar.hidden_sessions[:])
 	for &o in s.open_sessions {
 		if o.pi_session_id != "" do uv_mix(&h, ui_view_hash(o.pi_session_id))
-		for &t in o.tabs do if ct, ok := t.kind.(Claude_Tab); ok && ct.session_id != "" do uv_mix(&h, ui_view_hash(ct.session_id))
+		for &t in o.tabs do if ct, ok := t.kind.(Agent_Tab); ok && ct.session_id != "" do uv_mix(&h, ui_view_hash(ct.session_id))
 	}
 	for list in ([][]Session{s.sessions[:], s.chats[:]}) {
 		uv_mix(&h, u64(len(list)))
@@ -445,7 +445,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			title := os.title
 			if os.agent == .Claude && os.machine == 0 && s == &state {
 				title = uv_red(open_session_title(&os, false), paths)
-				if rec, _ := claude_record(os.pi_session_id); rec != nil && !scope.hub do uv_b(&b, `,"transcript":`, rec.transcript != "")
+				if rec, _ := agent_record(os.pi_session_id); rec != nil && !scope.hub do uv_b(&b, `,"transcript":`, rec.transcript != "")
 			}
 			uv_s(&b, `,"title":`, title)
 			uv_b(&b, `,"home":`, os.home)
@@ -610,7 +610,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			mode, preview, source, loading := "", false, false, false
 			doc_path := ""
 			#partial switch k in t.kind {
-			case Claude_Tab:   mode = k.permission_mode
+			case Agent_Tab:   mode = k.permission_mode
 			case Editor_Tab:   preview, doc_path = k.preview, k.path
 			case Markdown_Tab: source, doc_path = k.source, k.path
 			case Browser_Tab:
@@ -665,7 +665,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			strings.write_string(&b, `,"harness_warnings":[`)
 			if warning != "" do json_quote(&b, uv_red(warning, paths))
 			strings.write_string(&b, `],"held_texts":{"count":`)
-			ct, _ := t.kind.(Claude_Tab)
+			ct, _ := t.kind.(Agent_Tab)
 			fmt.sbprintf(&b, "%d", len(ct.held))
 			if paths && len(ct.held) > 0 {
 				held := ct.held[0]
@@ -1240,7 +1240,7 @@ uv_history :: proc(b: ^strings.Builder, s: ^State, paths, browser: bool) {
 	seen := make(map[string]bool, context.temp_allocator)
 	for &o in s.open_sessions {
 		seen[o.pi_session_id] = true
-		for &t in o.tabs do if ct, ok := t.kind.(Claude_Tab); ok do seen[ct.session_id] = true
+		for &t in o.tabs do if ct, ok := t.kind.(Agent_Tab); ok do seen[ct.session_id] = true
 	}
 	for chat in ([]bool{false, true}) {
 		strings.write_string(b, chat ? `,"chat_history":[` : `,"history":[`)
@@ -1284,7 +1284,7 @@ uv_history :: proc(b: ^strings.Builder, s: ^State, paths, browser: bool) {
 					if source == 0 && x.path != "" do uv_s(b, `,"session_path":`, x.path)
 				}
 				if (paths || browser) && session_harness(x) != .Pi && s == &state {
-					if rec, _ := claude_record(x.id); rec != nil {
+					if rec, _ := agent_record(x.id); rec != nil {
 						if source != 2 do uv_b(b, `,"record":`, true)
 						uv_b(b, `,"transcript":`, rec.transcript != "")
 					}
@@ -1459,7 +1459,7 @@ uv_tab_reload :: proc(s: ^State, t: ^Tab) -> string {
 	case Pi_Tab:
 		v := s.reload.pi_version
 		if (v != "" && t.reload.version != "" && t.reload.version != v) || t.reload.integration_stale || t.reload.tools_stale do return "update"
-	case Claude_Tab:
+	case Agent_Tab:
 		h := tab_harness(t^)
 		if h == .Agy do return "" // Antigravity tabs have no reload bar yet (claude_reload.odin refuses it)
 		if !harness_is_claude(h) do return t.reload.stale ? "changed" : ""
@@ -1852,7 +1852,7 @@ uv_applied_tab :: proc(b: ^strings.Builder, t: ^Tab, cp: ^Ui_Control_Plane, path
 		uv_u(b, `,"flag_count":`, u64(h.flag_count))
 		#partial switch k in t.kind {
 		case Pi_Tab: uv_s(b, `,"thinking":`, uv_label(k.thinking, false))
-		case Claude_Tab:
+		case Agent_Tab:
 			n := 0
 			for a in k.args do if strings.has_prefix(a, "-") do n += 1
 			uv_u(b, `,"overrides":`, u64(n))
@@ -1871,7 +1871,7 @@ uv_applied_tab :: proc(b: ^strings.Builder, t: ^Tab, cp: ^Ui_Control_Plane, path
 uv_tab_model :: proc(t: Tab) -> string {
 	#partial switch k in t.kind {
 	case Pi_Tab:     return k.model
-	case Claude_Tab: return k.model
+	case Agent_Tab: return k.model
 	}
 	return ""
 }

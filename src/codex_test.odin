@@ -131,7 +131,7 @@ cx_begin :: proc(t: ^testing.T, version := "0.167.2") -> (env: Cx_Env, alloc: ru
 		closed_tabs_clear()
 		core.harness_installed_probe[.Claude] = nil
 		core.harness_installed_probe[.Codex] = nil
-		core.claude_cli_override = ""
+		core.harness_cli_override = ""
 		core.codex_login_set(.Unknown)
 		core.codex_disk_gap = s.disk_gap
 		core.codex_disk_dir_entries_max = s.entries_max
@@ -154,7 +154,7 @@ cx_begin :: proc(t: ^testing.T, version := "0.167.2") -> (env: Cx_Env, alloc: ru
 	core.harness_found[.Claude] = .Yes
 	core.harness_found[.Codex] = .Yes
 	core.codex_login_set(.Signed_In)
-	core.claude_cli_override = CX_CLI
+	core.harness_cli_override = CX_CLI
 	core.claude_status_reset()
 	core.claude_reload_watch_reset()
 	core.dead_tab_reset()
@@ -452,7 +452,7 @@ codex_version_and_standalone_matrix :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.codex_version_of(link), "0.167.2")
 	testing.expect_value(t, core.codex_version_of("/opt/homebrew/Caskroom/codex/0.170.1/codex-aarch64-apple-darwin"), "0.170.1")
 	testing.expect_value(t, core.codex_version_of("/usr/local/bin/some-other"), "")
-	testing.expect(t, core.claude_version_below("0.141.0", core.CODEX_MIN_VERSION) && core.claude_version_below("0.156.0", core.CODEX_PLAIN_MIN_VERSION) && !core.claude_version_below("0.157.0", core.CODEX_PLAIN_MIN_VERSION) && !core.claude_version_below("0.163.0", core.CODEX_MIN_VERSION))
+	testing.expect(t, core.harness_version_below("0.141.0", core.CODEX_MIN_VERSION) && core.harness_version_below("0.156.0", core.CODEX_PLAIN_MIN_VERSION) && !core.harness_version_below("0.157.0", core.CODEX_PLAIN_MIN_VERSION) && !core.harness_version_below("0.163.0", core.CODEX_MIN_VERSION))
 	hits += {.Install_Ver}
 
 	R :: "/home/u/.codex/packages/standalone/releases/"
@@ -522,7 +522,7 @@ codex_session_hub_and_full_access :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; env | grep -E '^DECKHAND_(CLAUDE_TAB|SOCKET|CLI)=' | sed 's/=.*//' >> '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, env.argf, env.argf, env.argf, env.argf))
 	dir, sess, tab := cx_codex_session(t, env.root, "start")
 	s := core.find_session(sess)
-	_, tb, ct := core.claude_tab_of(tab)
+	_, tb, ct := core.agent_tab_of(tab)
 	testing.expect(t, s.agent == .Claude && ct != nil && ct.harness == .Codex && tb.title == "Codex" && ct.account == core.codex_home() && len(ct.args) == 0)
 	snap := core.state_json()
 	testing.expect(t, core.json_path(snap, "open_sessions.0.tabs.0.harness") == "codex" && core.json_path(snap, "codex_installed") == "true" && core.open_session_title(s) == "Untitled Codex session")
@@ -666,9 +666,9 @@ codex_harness_id_isolation :: proc(t: ^testing.T) {
 	cl := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, CX_UI)
 	tr(d, p.cwd, id_b)
 	testing.expect(t, core.run_command(core.Claude_Session_Report{tab_id = cl.created_id, session_id = id_b}, CX_SCRIPT).ok)
-	rec, _ := core.claude_record(id_b)
-	_, _, ct := core.claude_tab_of(tab)
-	testing.expect(t, rec != nil && rec.harness != .Codex && ct != nil && ct.session_id == "" && core.claude_tab_of_session(id_b) == cl.created_id)
+	rec, _ := core.agent_record(id_b)
+	_, _, ct := core.agent_tab_of(tab)
+	testing.expect(t, rec != nil && rec.harness != .Codex && ct != nil && ct.session_id == "" && core.agent_tab_of_session(id_b) == cl.created_id)
 	hits += {.Live_Wins}
 
 	// 3. Another project's Claude transcript wins on Open_Session_Cmd & clears Codex claim
@@ -680,8 +680,8 @@ codex_harness_id_isolation :: proc(t: ^testing.T) {
 	_, _, tab2 := cx_codex_session(t, env.root, "ids-2")
 	testing.expect(t, core.run_command(core.Claude_Session_Report{tab_id = tab2, session_id = id_c}, CX_SCRIPT).ok)
 	testing.expect(t, core.run_command(core.Open_Session_Cmd{project_id = opid, pi_session_id = id_c}, CX_UI).ok)
-	rc, _ := core.claude_record(id_c)
-	_, _, ct2 := core.claude_tab_of(tab2)
+	rc, _ := core.agent_record(id_c)
+	_, _, ct2 := core.agent_tab_of(tab2)
 	testing.expect(t, rc != nil && rc.harness != .Codex && ct2 != nil && ct2.session_id == "")
 	hits += {.Other_Proj_Wins}
 
@@ -694,8 +694,8 @@ codex_harness_id_isolation :: proc(t: ^testing.T) {
 	core.run_command(core.Close_Session{session = sess4}, CX_INTERNAL)
 	tr(fmt.tprintf("%s/projects/%s", cfg, core.claude_project_slug(cwd4)), cwd4, id_e)
 	testing.expect(t, core.run_command(core.Open_Session_Cmd{project_id = pid4, pi_session_id = id_e}, CX_UI).ok)
-	re, _ := core.claude_record(id_e)
-	_, tb4, _ := core.find_tab(core.claude_tab_of_session(id_e))
+	re, _ := core.agent_record(id_e)
+	_, tb4, _ := core.find_tab(core.agent_tab_of_session(id_e))
 	testing.expect(t, re != nil && re.harness != .Codex && tb4 != nil && core.tab_harness(tb4^) != .Codex)
 	hits += {.Closed_Wins}
 
@@ -725,7 +725,7 @@ codex_composer_held_paste_and_comments :: proc(t: ^testing.T) {
 
 	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf("exec cat > '%s'", env.stdinf))
 	_, sess, tab := cx_codex_session(t, env.root, "composer")
-	_, tb, ct := core.claude_tab_of(tab)
+	_, tb, ct := core.agent_tab_of(tab)
 	cx_paste_mode(tab)
 
 	// 1. Held prompts: refusals, waits (starting/working/blocked), idle bracketed paste, hooks & Send now
@@ -738,7 +738,7 @@ codex_composer_held_paste_and_comments :: proc(t: ^testing.T) {
 	cx_osc(tab, .Working)
 	testing.expect_value(t, core.run_command(core.Claude_Held_Op{tab_id = tab, op = "send"}, CX_UI).error, "Codex is working")
 	cx_osc(tab, .Blocked, .Permission)
-	_, why := core.claude_ready(tb, ct)
+	_, why := core.agent_tab_ready(tb, ct)
 	testing.expect(t, why == "Codex is waiting for you" && core.json_path(core.state_json(), "open_sessions.0.tabs.0.held_wait") == why)
 	cx_osc(tab, .Idle)
 	testing.expect(t, strings.contains(cx_wait_contains(env.stdinf, "hello codex"), "\x1b[200~hello codex\x1b[201~"))
@@ -747,14 +747,14 @@ codex_composer_held_paste_and_comments :: proc(t: ^testing.T) {
 	core.claude_tick()
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "submitted"}, CX_SCRIPT)
 	core.run_command(core.Claude_Prompt{tab_id = tab, text = "second"}, CX_CONTROL)
-	_, why = core.claude_ready(tb, ct)
+	_, why = core.agent_tab_ready(tb, ct)
 	testing.expect_value(t, why, "Codex is working")
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "waiting"}, CX_SCRIPT)
-	_, why = core.claude_ready(tb, ct)
+	_, why = core.agent_tab_ready(tb, ct)
 	testing.expect_value(t, why, "Codex is waiting for you")
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "idle"}, CX_SCRIPT)
 	core.claude_note_typed(tb)
-	_, why = core.claude_ready(tb, ct)
+	_, why = core.agent_tab_ready(tb, ct)
 	testing.expect_value(t, why, "you are typing a message")
 	testing.expect(t, core.run_command(core.Claude_Held_Op{tab_id = tab, op = "send"}, CX_UI).ok && len(ct.held) == 0)
 	testing.expect_value(t, core.claude_paste_message(tb, core.CLAUDE_MODEL_COMMAND, slash = true), "not Deckhand's own command")
@@ -783,7 +783,7 @@ codex_composer_held_paste_and_comments :: proc(t: ^testing.T) {
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "idle"}, CX_SCRIPT)
 	time.sleep(core.CLAUDE_ENTER_DELAY + 20 * time.Millisecond)
 	core.claude_tick()
-	_, tb, _ = core.claude_tab_of(tab)
+	_, tb, _ = core.agent_tab_of(tab)
 	testing.expect(t, strings.contains(core.claude_paste_message(tb, "see @x"), "@mention"))
 	hits += {.Comments_Flow}
 
@@ -896,7 +896,7 @@ codex_plain_status_bars_and_recheck :: proc(t: ^testing.T) {
 	testing.expect_value(t, cx_wait_file(fmt.tprintf("%s/args", pdir)), fmt.tprintf("--no-daemon\n-C\n%s\n", pdir))
 	envs := cx_wait_file(fmt.tprintf("%s/env", pdir))
 	for no in ([]string{"DECKHAND_CLAUDE_TOKEN", "DECKHAND_SOCKET", "PI_DESK_", "DECKHAND_CLAUDE_TAB"}) do testing.expectf(t, !strings.contains(envs, no), "%s", no)
-	_, ptb, _ := core.claude_tab_of(ptab)
+	_, ptb, _ := core.agent_tab_of(ptab)
 	testing.expect_value(t, core.codex_plain_version(ptab), "0.160.0")
 	cx_check(t)
 	msg := core.claude_status_message(ptb)
@@ -913,7 +913,7 @@ codex_plain_status_bars_and_recheck :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CODEX_CMD", "sleep 30")
 	core.codex_login_set(.Signed_Out)
 	_, _, btab := cx_codex_session(t, env.root, "bars")
-	_, btb, _ := core.claude_tab_of(btab)
+	_, btb, _ := core.agent_tab_of(btab)
 	core.claude_status_tick()
 	testing.expect(t, core.claude_status_message(btb) == core.CODEX_SIGNED_OUT && !core.claude_hooks_silent(btb))
 	cx_osc(btab, .Idle)
@@ -1000,14 +1000,14 @@ codex_wire_persist_and_reopen :: proc(t: ^testing.T) {
 	fid := "01a1d0d6-5353-7ff3-9308-ff91070ad5fe"
 	r := core.run_command(core.Restore_Session{project_id = pid, pi_session_id = fid, agent = .Claude, tabs = {{kind = .Claude, claude_id = fid, harness = .Codex, args = {"-m", "o3"}}, {kind = .Claude, harness = .Codex, args = {"--search"}}}}, CX_INTERNAL)
 	if s := core.find_session(r.created_id); testing.expect(t, r.ok && s != nil && len(s.tabs) == 2) {
-		testing.expect(t, strings.join(s.tabs[0].kind.(core.Claude_Tab).args, " ", context.temp_allocator) == "-m o3" && strings.join(s.tabs[1].kind.(core.Claude_Tab).args, " ", context.temp_allocator) == "--search")
+		testing.expect(t, strings.join(s.tabs[0].kind.(core.Agent_Tab).args, " ", context.temp_allocator) == "-m o3" && strings.join(s.tabs[1].kind.(core.Agent_Tab).args, " ", context.temp_allocator) == "--search")
 	}
 	core.run_command(core.Claude_Restore_History{records = {
 		{id = "01a1d0d6-5353-7ff3-9308-ff91070ad5fd", project = "/w/p", cwd = "/w/p", harness = .Codex, args = {"-m", "o3"}},
 		{id = "01a1d0d6-5353-7ff3-9308-ff91070ad5fc", project = "/w/p", cwd = "/w/p", harness = .Codex, args = {"--no-daemon"}},
 	}}, CX_INTERNAL)
-	rec_ok, _ := core.claude_record("01a1d0d6-5353-7ff3-9308-ff91070ad5fd")
-	rec_bad, _ := core.claude_record("01a1d0d6-5353-7ff3-9308-ff91070ad5fc")
+	rec_ok, _ := core.agent_record("01a1d0d6-5353-7ff3-9308-ff91070ad5fd")
+	rec_bad, _ := core.agent_record("01a1d0d6-5353-7ff3-9308-ff91070ad5fc")
 	testing.expect(t, rec_ok != nil && len(rec_ok.args) == 2 && rec_bad == nil)
 	hits += {.Restore_Matrix}
 
@@ -1023,7 +1023,7 @@ codex_wire_persist_and_reopen :: proc(t: ^testing.T) {
 	state.current_session = r2.created_id
 	action_run("reopen_closed_tab")
 	core.inbox_drain()
-	_, rtb, _ := core.find_tab(core.claude_tab_of_session(rsid))
+	_, rtb, _ := core.find_tab(core.agent_tab_of_session(rsid))
 	testing.expect(t, rtb != nil && core.tab_harness(rtb^) == .Codex)
 	cx_check(t)
 	hits += {.Reopen}
@@ -1307,7 +1307,7 @@ codex_disk_discovery_projects_and_chats :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CODEX_CMD", cx_capture_cmd(env.argf))
 	testing.expect(t, core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = cx_id(10)}, CX_UI).ok)
 	testing.expect(t, strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n--no-daemon\n-C\n", cx_id(10))))
-	rec10, _ := core.claude_record(cx_id(10))
+	rec10, _ := core.agent_record(cx_id(10))
 	testing.expect(t, rec10 != nil && rec10.harness == .Codex && rec10.title == "Renamed")
 	cx_check(t)
 	hits += {.Source_Titles_Retry}
@@ -1500,10 +1500,10 @@ codex_reload_matrix_and_restart :: proc(t: ^testing.T) {
 	for h in ([2]core.Harness{.Claude, .Codex}) {
 		clear(&state.open_sessions)
 		rem := core.Open_Session{id = core.new_id(), machine = 3, cwd = strings.clone("/remote/p")}
-		append(&rem.tabs, core.Tab{id = core.new_id(), kind = core.Claude_Tab{harness = h}, status = .Running, title = "r"})
+		append(&rem.tabs, core.Tab{id = core.new_id(), kind = core.Agent_Tab{harness = h}, status = .Running, title = "r"})
 		rem.tabs[0].reload.stale = true
 		loc := core.Open_Session{id = core.new_id(), cwd = strings.clone("/local/p")}
-		append(&loc.tabs, core.Tab{id = core.new_id(), kind = core.Claude_Tab{harness = h}, status = .Running, title = "m", machine = 4})
+		append(&loc.tabs, core.Tab{id = core.new_id(), kind = core.Agent_Tab{harness = h}, status = .Running, title = "m", machine = 4})
 		loc.tabs[0].reload.stale = true
 		append(&state.open_sessions, rem, loc)
 		n := core.claude_reload_counts(false, h)
@@ -1530,7 +1530,7 @@ codex_reload_matrix_and_restart :: proc(t: ^testing.T) {
 	// Reset reload state cleanly before live polling assertions
 	clear(&state.reload.codex.changed)
 	state.reload.codex.dismissed = false
-	_, tb, _ := core.claude_tab_of(tab)
+	_, tb, _ := core.agent_tab_of(tab)
 	tb.reload.stale = false
 	core.claude_reload_watch_reset()
 
@@ -1564,7 +1564,7 @@ codex_reload_matrix_and_restart :: proc(t: ^testing.T) {
 	cx_write(cfg, other[0])
 	core.claude_reload_poll_now(.Codex)
 	testing.expect_value(t, len(state.reload.codex.changed), 1)
-	_, tb, _ = core.claude_tab_of(tab)
+	_, tb, _ = core.agent_tab_of(tab)
 	msg, can := core.claude_reload_message(false, .Codex)
 	bars := core.web_bars_json()
 	testing.expect(t, tb.reload.stale && core.claude_bar_shows(false, .Codex) && !core.claude_bar_shows(false) && can && msg == "Codex settings changed — Restart 1 idle Codex tab")
@@ -1592,7 +1592,7 @@ codex_reload_matrix_and_restart :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, again && strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n", sid)))
 	core.claude_reload_tick()
-	_, tb, _ = core.claude_tab_of(tab)
+	_, tb, _ = core.agent_tab_of(tab)
 	testing.expect(t, !tb.reload.stale)
 	// Later + in-scope project AGENTS.md save flushes bar
 	core.run_command(core.Claude_Reload_Later{harness = .Codex}, CX_UI)

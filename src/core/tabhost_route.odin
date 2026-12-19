@@ -652,7 +652,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64, quiet_home
 		_, tab, _, terr := caller_target_tab(caller, c.tab_id, allow_own_home = true)
 		if tab == nil do return fail(terr), false
 		#partial switch _ in tab.kind {
-		case Pi_Tab, Shell_Tab, Claude_Tab:
+		case Pi_Tab, Shell_Tab, Agent_Tab:
 		case:
 			return fail("not a terminal tab"), false
 		}

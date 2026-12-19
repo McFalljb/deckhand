@@ -54,7 +54,20 @@ store: struct {
 // sweep = false: a reader that is not the file's writer leaves its stale temp files alone.
 json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator, read_error: ^Json_Read_Error = nil, sweep := true) -> Json_Load {
 	if sweep do json_store_sweep(path)
-	text, got, too_large := json_store_read(path, max_bytes, nofollow)
+	r := fsio_read(path, {max_bytes = max_bytes, nofollow = nofollow})
+	got: Json_Load
+	too_large := false
+	switch r.err {
+	case .None:
+		got = .Ok
+	case .Missing:
+		got = r.errno == .ENOENT ? .Missing : .Unreadable
+	case .Too_Large:
+		got, too_large = .Unreadable, true
+	case .Symlink, .Not_Regular, .Uid_Mismatch, .Hard_Linked, .Changed, .Refused, .Io_Error:
+		got = .Unreadable
+	}
+	text := r.text
 	if read_error != nil {
 		read_error^ = .None
 		if got == .Unreadable {
@@ -111,20 +124,6 @@ json_store_mark :: proc(path: string, kind: Json_Aside) {
 	else do log_ln("Deckhand: skipped entries of", path, "that could not be read (kept: copied aside at the next save)")
 	if !had do store.aside[strings.clone(path, runtime.heap_allocator())] = kind
 	else do store.aside[path] = kind
-}
-
-// The file's text (temp allocator), load status and whether it exceeded max_bytes.
-@(private = "file")
-json_store_read :: proc(path: string, max_bytes: int, nofollow: bool) -> (string, Json_Load, bool) {
-	if path == "" do return "", .Missing, false
-	r := path_read(path, nofollow, max_bytes)
-	switch {
-	case r.errno == .ENOENT: return "", .Missing, false
-	case r.errno != .NONE || !r.stat_ok || !r.regular: return "", .Unreadable, false
-	case r.stamp.size > i64(max_bytes): return "", .Unreadable, true
-	case !r.read_ok: return "", .Unreadable, false
-	}
-	return r.text, .Ok, false
 }
 
 // text as a T (strings in allocator); false: not one (v partly written).
@@ -215,8 +214,8 @@ json_store_set_aside :: proc(path: string) -> string {
 	case .Move:
 		ok = posix.rename(fio_c(cpath), caside) == 0 || posix.errno() == .ENOENT
 	case .Copy:
-		data, err := os.read_entire_file(fio(path), context.temp_allocator)
-		if err != nil {
+		data, err := fsio_read_bytes(path, {max_bytes = 4 << 20, use_fsnap = false})
+		if err != .None {
 			ok = path_kind(path) == .Missing
 			break
 		}

@@ -51,8 +51,8 @@ cl_session :: proc(t: ^testing.T, tag: string) -> (dir: string, sess: u64) {
 }
 
 @(private = "file")
-cl_tab :: proc(id: u64) -> ^core.Claude_Tab {
-	_, _, ct := core.claude_tab_of(id)
+cl_tab :: proc(id: u64) -> ^core.Agent_Tab {
+	_, _, ct := core.agent_tab_of(id)
 	return ct
 }
 
@@ -93,7 +93,7 @@ claude_new_tab :: proc(t: ^testing.T) {
 	s := core.find_session(sess)
 	testing.expect_value(t, len(s.tabs), 2)
 	testing.expect_value(t, s.active_tab, r.created_id)
-	_, tab, ct := core.claude_tab_of(r.created_id)
+	_, tab, ct := core.agent_tab_of(r.created_id)
 	testing.expect(t, tab != nil && tab.status == .Running && tab.title == "Claude")
 	testing.expect_value(t, len(ct.args), 2)
 	testing.expect_value(t, ct.turn, core.Claude_Turn.Unknown)
@@ -148,12 +148,12 @@ claude_session_history_and_resume :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(core.command_json(core.Claude_Turn_Report{tab_id = id, state = "submitted", title = "secret plan"}, redact = true), "secret plan"))
 	testing.expect(t, !strings.contains(core.command_json(core.Claude_Prompt{tab_id = id, text = "secret plan"}, redact = true), "secret plan"))
 	// open: Resume focuses it
-	testing.expect_value(t, core.claude_open_tab(sid), id)
+	testing.expect_value(t, core.agent_open_tab(sid), id)
 	testing.expect_value(t, core.run_command(core.Claude_Resume{claude_session_id = sid}, CL_UI).created_id, id)
 	// closed: offered, and resumed in a new tab with --resume and its flags
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "idle"}, CL_SCRIPT)
 	testing.expect(t, core.run_command(core.Close_Tab{tab_id = id}, CL_UI).ok)
-	testing.expect_value(t, core.claude_open_tab(sid), 0)
+	testing.expect_value(t, core.agent_open_tab(sid), 0)
 	listed := false // its row in the project's list (claude_sessions_test.odin has the rest)
 	for row in core.sidebar_sessions(.Sessions) do if row.session.claude && row.session.id == sid && core.session_label(row.session^) == "fix the login bug and more" do listed = true
 	testing.expect(t, listed, "a row of its project")
@@ -175,7 +175,7 @@ claude_held_prompts :: proc(t: ^testing.T) {
 	context.allocator = cl_reset()
 	_, sess := cl_session(t, "held")
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
-	_, tab, ct := core.claude_tab_of(id)
+	_, tab, ct := core.agent_tab_of(id)
 	cl_paste_mode(id)
 	control := core.Caller{kind = .Control}
 	r := core.run_command(core.Claude_Prompt{tab_id = id, text = "from Atlas"}, control)
@@ -185,25 +185,25 @@ claude_held_prompts :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.1.held_wait"), "Claude is starting")
 	testing.expect(t, !strings.contains(core.state_json(), "from Atlas"), "the text is never in the snapshot")
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "waiting"}, CL_SCRIPT)
-	_, why := core.claude_ready(tab, ct)
+	_, why := core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "Claude is waiting for you")
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "idle"}, CL_SCRIPT)
 	core.claude_note_typed(tab) // the user types into its prompt
-	_, why = core.claude_ready(tab, ct)
+	_, why = core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "you are typing a message")
 	core.claude_tick()
 	testing.expect_value(t, len(ct.held), 1)
 	// the user's message goes (UserPromptSubmit): nothing typed, but Claude works
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "submitted"}, CL_SCRIPT)
 	testing.expect(t, !core.claude_typed(id))
-	_, why = core.claude_ready(tab, ct)
+	_, why = core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "Claude is working")
 	// Stop: it goes, and Claude works on it
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "idle"}, CL_SCRIPT)
 	core.claude_tick()
 	testing.expect_value(t, len(ct.held), 0)
 	testing.expect_value(t, ct.turn, core.Claude_Turn.Working)
-	_, why = core.claude_ready(tab, ct)
+	_, why = core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "sending") // its Enter is still due
 	// the user's bar: Drop, and Send now into whatever is typed
 	core.run_command(core.Claude_Prompt{tab_id = id, text = "one"}, control)
@@ -329,7 +329,7 @@ claude_restore :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.claude_history[0].title, "restore me")
 	s := &state.open_sessions[0]
 	testing.expect_value(t, len(s.tabs), 2)
-	ct, is := s.tabs[1].kind.(core.Claude_Tab)
+	ct, is := s.tabs[1].kind.(core.Agent_Tab)
 	testing.expect(t, is && ct.session_id == sid && len(ct.args) == 1)
 	testing.expect_value(t, s.tabs[1].status, core.Tab_Status.Not_Started)
 	testing.expect_value(t, s.active_tab, s.tabs[1].id)
@@ -384,11 +384,11 @@ claude_deliver_needs_bracketed_paste :: proc(t: ^testing.T) {
 	got := fmt.tprintf("%s/claude-stdin", dir)
 	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf("exec cat > %s", got))
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
-	_, tab, ct := core.claude_tab_of(id)
+	_, tab, ct := core.agent_tab_of(id)
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "idle"}, CL_SCRIPT)
 	r := core.run_command(core.Claude_Prompt{tab_id = id, text = "line one\nline two"}, core.Caller{kind = .Control})
 	testing.expect(t, r.ok, r.error)
-	_, why := core.claude_ready(tab, ct)
+	_, why := core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "Claude's input does not take pasted text now")
 	testing.expect_value(t, cl_read_after(got, 100), "")
 	testing.expect_value(t, len(ct.held), 1)
@@ -429,9 +429,9 @@ claude_session_report_own_project :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Claude_Session_Report{tab_id = a, session_id = sid}, CL_SCRIPT).ok)
 	r := core.run_command(core.Claude_Session_Report{tab_id = b, session_id = sid}, CL_SCRIPT)
 	testing.expect_value(t, r.error, "that Claude session belongs to another project")
-	rec, _ := core.claude_record(sid)
+	rec, _ := core.agent_record(sid)
 	testing.expect_value(t, rec.project, dir_a)
-	_, _, cb := core.claude_tab_of(b)
+	_, _, cb := core.agent_tab_of(b)
 	testing.expect_value(t, cb.session_id, "")
 }
 
@@ -460,7 +460,7 @@ claude_resume_flags_user_only :: proc(t: ^testing.T) {
 	core.run_command(core.Claude_Session_Report{tab_id = id, session_id = sid}, CL_SCRIPT)
 	argv_of :: proc(t: ^testing.T, sid, path: string, caller: core.Caller) -> string {
 		// the open one closes first (a tab of the pi session, or a Claude-only session: its resume)
-		if id := core.claude_open_tab(sid); id != 0 {
+		if id := core.agent_open_tab(sid); id != 0 {
 			core.run_command(core.Claude_Turn_Report{tab_id = id, state = "idle"}, CL_SCRIPT)
 			s, _, i := core.find_tab(id)
 			if i == 0 do core.run_command(core.Close_Session{session = s.id}, CL_UI)
@@ -484,7 +484,7 @@ claude_resume_flags_user_only :: proc(t: ^testing.T) {
 		testing.expect_value(t, argv_of(t, sid, argf, caller), bare)
 	}
 	// the history keeps them for the user's own resume
-	rec, _ := core.claude_record(sid)
+	rec, _ := core.agent_record(sid)
 	testing.expect_value(t, len(rec.args), len(saved))
 	// their own --settings (a file): Deckhand's status line is not added (usage_claude_inject)
 	theirs := fmt.tprintf("--plugin-dir\n%s\n--resume\n%s\n", plugin, sid)
@@ -540,7 +540,7 @@ claude_send_now_only_idle :: proc(t: ^testing.T) {
 	got := fmt.tprintf("%s/claude-stdin", dir)
 	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf("exec cat > %s", got))
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
-	_, tab, ct := core.claude_tab_of(id)
+	_, tab, ct := core.agent_tab_of(id)
 	cl_paste_mode(id)
 	core.run_command(core.Claude_Prompt{tab_id = id, text = "later"}, core.Caller{kind = .Control})
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "submitted"}, CL_SCRIPT)
@@ -569,14 +569,14 @@ claude_ready_needs_both_signals :: proc(t: ^testing.T) {
 	context.allocator = cl_reset()
 	_, sess := cl_session(t, "both")
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
-	s, tab, ct := core.claude_tab_of(id)
+	s, tab, ct := core.agent_tab_of(id)
 	cl_paste_mode(id)
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "idle"}, CL_SCRIPT)
-	ok, why := core.claude_ready(tab, ct)
+	ok, why := core.agent_tab_ready(tab, ct)
 	testing.expectf(t, ok, "hooks idle, no OSC 7501: ready (%s)", why)
 	// OSC 7501 blocked (a permission dialog) while the hooks still say idle
 	core.run_command(core.Program_Status{tab_id = id, summary = {state = .Blocked, kind = .Permission, app = "claude-code", records = 1, progress = -1}})
-	ok, why = core.claude_ready(tab, ct)
+	ok, why = core.agent_tab_ready(tab, ct)
 	testing.expect(t, !ok)
 	testing.expect_value(t, why, "Claude is waiting for you")
 	testing.expect_value(t, core.tab_status_view(tab^).dot, core.Row_Status.Waiting)
@@ -584,15 +584,15 @@ claude_ready_needs_both_signals :: proc(t: ^testing.T) {
 	testing.expect_value(t, st, core.Row_Status.Waiting)
 	// working
 	core.run_command(core.Program_Status{tab_id = id, summary = {state = .Working, app = "claude-code", records = 1, progress = -1}})
-	_, why = core.claude_ready(tab, ct)
+	_, why = core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "Claude is working")
 	// idle per both: ready
 	core.run_command(core.Program_Status{tab_id = id, summary = {state = .Idle, app = "claude-code", records = 1, progress = -1}})
-	ok, _ = core.claude_ready(tab, ct)
+	ok, _ = core.agent_tab_ready(tab, ct)
 	testing.expect(t, ok)
 	// OSC 7501 idle does not stand in for hooks that say working
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "submitted"}, CL_SCRIPT)
-	_, why = core.claude_ready(tab, ct)
+	_, why = core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "Claude is working")
 	testing.expect(t, core.tab_is_terminal(tab^), "a Claude tab is a terminal tab")
 }
@@ -604,21 +604,21 @@ claude_ready_after_dialog_says_working :: proc(t: ^testing.T) {
 	context.allocator = cl_reset()
 	_, sess := cl_session(t, "dialogwork")
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
-	_, tab, ct := core.claude_tab_of(id)
+	_, tab, ct := core.agent_tab_of(id)
 	cl_paste_mode(id)
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "submitted"}, CL_SCRIPT)
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "waiting"}, CL_SCRIPT)
 	core.run_command(core.Program_Status{tab_id = id, summary = {state = .Blocked, kind = .Permission, app = "claude-code", records = 1, progress = -1}})
-	_, why := core.claude_ready(tab, ct)
+	_, why := core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "Claude is waiting for you")
 	// answered: OSC 7501 working, the hooks still waiting
 	core.run_command(core.Program_Status{tab_id = id, summary = {state = .Working, app = "claude-code", records = 1, progress = -1}})
 	ok: bool
-	ok, why = core.claude_ready(tab, ct)
+	ok, why = core.agent_tab_ready(tab, ct)
 	testing.expect(t, !ok)
 	testing.expect_value(t, why, "Claude is working")
 	// no OSC 7501 working: the hooks' waiting stands
 	core.run_command(core.Program_Status{tab_id = id, summary = {state = .Idle, app = "claude-code", records = 1, progress = -1}})
-	_, why = core.claude_ready(tab, ct)
+	_, why = core.agent_tab_ready(tab, ct)
 	testing.expect_value(t, why, "Claude is waiting for you")
 }

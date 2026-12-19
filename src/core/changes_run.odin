@@ -340,8 +340,8 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 		}
 		time.sleep(5 * time.Millisecond)
 	}
-	data, rerr := os.read_entire_file(fio(path), context.temp_allocator)
-	if rerr != nil do return "", 0, false
+	data, rerr := fsio_read_bytes(path, {max_bytes = 32 << 20, use_fsnap = false})
+	if rerr != .None do return "", 0, false
 	switch {
 	case posix.WIFEXITED(wstatus): code = int(posix.WEXITSTATUS(wstatus))
 	case posix.WIFSIGNALED(wstatus): code = 128 + int(posix.WTERMSIG(wstatus)) // as a shell says it: never mistaken for an exit code (SIGHUP is 1)

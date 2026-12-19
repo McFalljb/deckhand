@@ -400,13 +400,14 @@ ledger_write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 	return true
 }
 
-// Snapshot of credential file (dev, ino) pairs and real $HOME, taken once per hash/record target
-// inside a dedicated virtual.Arena so directory traversal does zero per-file credential scans.
+// Snapshot of credential directories, sign-in (dev, ino) pairs, and mark cache taken once
+// per hash/record target inside a dedicated virtual.Arena so directory traversal does zero
+// per-file credential scans.
 @(private = "file")
 Ledger_Cred_Snap :: struct {
-	arena:     virtual.Arena,
-	ids:       []Cred_Id,
-	real_home: string,
+	arena: virtual.Arena,
+	snap:  Credential_Snapshot,
+	marks: Credential_Mark_Cache,
 }
 
 @(private = "file")
@@ -416,8 +417,8 @@ ledger_cred_snap_init :: proc(s: ^Ledger_Cred_Snap) {
 	saved := context.temp_allocator
 	context.temp_allocator = sa
 	defer context.temp_allocator = saved
-	s.ids = credential_ids()
-	s.real_home = fs_real(os.get_env("HOME", sa))
+	s.snap = credential_snapshot(sa)
+	s.marks = credential_mark_cache_init(sa)
 }
 
 @(private = "file")
@@ -427,8 +428,7 @@ ledger_cred_snap_destroy :: proc(s: ^Ledger_Cred_Snap) {
 
 @(private = "file")
 ledger_is_cred_inode :: proc(dev, ino: u64, ids: []Cred_Id) -> bool {
-	for c in ids do if c.dev == dev && c.inode == ino do return true
-	return false
+	return fsio_cred_inode_match(dev, ino, ids)
 }
 
 @(private = "file")
@@ -436,7 +436,7 @@ ledger_path_is_secret :: proc(p: string, cred: ^Ledger_Cred_Snap, scratch: runti
 	saved := context.temp_allocator
 	context.temp_allocator = scratch
 	defer context.temp_allocator = saved
-	return settings_credential_name(p) || show_secret(p, cred.real_home)
+	return fsio_cred_match_path(p, &cred.snap, &cred.marks) || fsio_secret_path(p, cred.snap.home, cred.snap.real_home)
 }
 
 // Opens path with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, fstat (reg or dir), verifies
@@ -480,7 +480,7 @@ ledger_open_checked :: proc(path: string, cred: ^Ledger_Cred_Snap, expect_canon 
 		posix.close(fd)
 		return -1, {}, "", false, "credential or secret path refused"
 	}
-	if posix.S_ISREG(st.st_mode) && ledger_is_cred_inode(u64(st.st_dev), u64(st.st_ino), cred.ids) {
+	if posix.S_ISREG(st.st_mode) && ledger_is_cred_inode(u64(st.st_dev), u64(st.st_ino), cred.snap.ids[:]) {
 		posix.close(fd)
 		return -1, {}, "", false, "credential file refused"
 	}
@@ -605,7 +605,7 @@ ledger_hash_dir :: proc(
 				return false, wwhy
 			}
 		} else if posix.S_ISREG(cst.st_mode) {
-			if ledger_is_cred_inode(u64(cst.st_dev), u64(cst.st_ino), cred.ids) {
+			if ledger_is_cred_inode(u64(cst.st_dev), u64(cst.st_ino), cred.snap.ids[:]) {
 				posix.close(cfd)
 				return false, "credential file refused"
 			}
@@ -738,21 +738,6 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 	sync.atomic_add(&ledger_writes, 1)
 	fsnap_poke() // the gather that sees the generation reads the file from a pass after it
 	return true, ""
-}
-
-@(private = "file")
-ledger_read_file :: proc(path: string, allocator := context.temp_allocator) -> (body: string, ok: bool, why: string) {
-	r := path_read(path, true, LEDGER_FILE_CAP, allocator)
-	switch {
-	case r.errno == .ENOENT: return "", false, "missing"
-	case r.errno == .ELOOP: return "", false, "symlink refused"
-	case r.errno != .NONE: return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
-	case !r.stat_ok || !r.regular: return "", false, "not a regular file"
-	case r.stamp.size > LEDGER_FILE_CAP: return "", false, "too large"
-	case !r.read_ok: return "", false, "cannot read"
-	case i64(len(r.text)) != r.stamp.size: return "", false, "changed while read"
-	}
-	return r.text, true, ""
 }
 
 // Identity covers the complete original entries (including the randomly generated
@@ -1371,9 +1356,9 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 // per Inbox list, and again under admission when the user confirms a receipt.
 @(private = "package")
 ledger_patch_disk :: proc() -> Ledger_Data {
-	body, ok, _ := ledger_read_file(ledger_file_path())
-	if !ok do return {}
-	d, valid, _ := ledger_parse(body, context.temp_allocator)
+	r := fsio_read(ledger_file_path(), {max_bytes = LEDGER_FILE_CAP, nofollow = true})
+	if r.err != .None || i64(len(r.text)) != r.stamp.size do return {}
+	d, valid, _ := ledger_parse(r.text, context.temp_allocator)
 	if !valid || d.groups_invalid do return {}
 	return d
 }
@@ -1406,11 +1391,30 @@ ledger_load_locked :: proc() {
 	ledger_store.load_epoch += 1
 	delete(ledger_store.reject_reason, runtime.heap_allocator())
 	ledger_store.reject_reason = ""
-	body, ok, why := ledger_read_file(path)
-	if path == "" do why = "data directory unavailable"
-	if !ok && why == "missing" do return
-	if ok {
-		parsed, valid, reason := ledger_parse(body, a)
+	if path == "" {
+		ledger_store.data.groups_invalid = true
+		ledger_store.reject_reason = strings.clone("data directory unavailable", runtime.heap_allocator())
+		return
+	}
+	r := fsio_read(path, {max_bytes = LEDGER_FILE_CAP, nofollow = true})
+	why := ""
+	switch r.err {
+	case .None:
+		if i64(len(r.text)) != r.stamp.size do why = "changed while read"
+	case .Missing:
+		if r.errno == .ENOENT do return
+		why = fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
+	case .Symlink:
+		why = "symlink refused"
+	case .Not_Regular:
+		why = "not a regular file"
+	case .Too_Large:
+		why = "too large"
+	case .Uid_Mismatch, .Hard_Linked, .Changed, .Refused, .Io_Error:
+		why = !r.stat_ok && r.errno != .NONE ? fmt.tprintf("cannot open: %s", posix.strerror(r.errno)) : "cannot read"
+	}
+	if why == "" {
+		parsed, valid, reason := ledger_parse(r.text, a)
 		if valid {
 			ledger_store.data = parsed
 			if !parsed.groups_invalid do return

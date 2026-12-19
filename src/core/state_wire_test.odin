@@ -122,8 +122,9 @@ sw_diff :: proc(x, y: rawptr, ti: ^runtime.Type_Info, owner, path: string, out: 
 	#partial switch t in ti.variant {
 	case runtime.Type_Info_Named:
 		if st, is := t.base.variant.(runtime.Type_Info_Struct); is {
+			wname := wire_type_name(ti)
 			for k in 0 ..< int(st.field_count) {
-				sw_diff(rawptr(uintptr(x) + st.offsets[k]), rawptr(uintptr(y) + st.offsets[k]), st.types[k], fmt.tprintf("%s.%s", t.name, st.names[k]), fmt.tprintf("%s.%s", path, st.names[k]), out)
+				sw_diff(rawptr(uintptr(x) + st.offsets[k]), rawptr(uintptr(y) + st.offsets[k]), st.types[k], fmt.tprintf("%s.%s", wname, st.names[k]), fmt.tprintf("%s.%s", path, st.names[k]), out)
 			}
 			return
 		}
@@ -213,7 +214,7 @@ sample_state :: proc() -> State {
 	argv := make([]string, 2)
 	argv[0], argv[1] = "/usr/bin/engine", "--tab"
 	app := Tab{id = 15, kind = App_Tab{argv = argv, cwd = "/Users/x/proj", app_status = .Stalled, exit_code = -1}, title = "engine", pane = 20}
-	cl := Claude_Tab{session_id = "cl-1", turn = .Waiting, model = "opus", ended = .Question, account = "/a", harness = .Claude}
+	cl := Agent_Tab{session_id = "cl-1", turn = .Waiting, model = "opus", ended = .Question, account = "/a", harness = .Claude}
 	append(&cl.held, Claude_Held{id = 3, text = "later", who = "Atlas"})
 	claude := Tab{id = 16, kind = cl, title = "Claude", pane = 20}
 	append(&os.tabs, pi, sh, ed, br, app, claude)
@@ -256,7 +257,7 @@ sample_state :: proc() -> State {
 	append(&s.notices.os_recent, Os_Recent{session = 10})
 	s.reload.gen = 3
 	append(&s.reload.changed, "~/.pi/agent/settings.json")
-	append(&s.claude_history, Claude_Record{id = "cl-1", cwd = "/Users/x/proj", title = "hello", used = 12, harness = .Claude})
+	append(&s.claude_history, Agent_Record{id = "cl-1", cwd = "/Users/x/proj", title = "hello", used = 12, harness = .Claude})
 	s.home_model = "provider/model"
 	return s
 }
@@ -336,8 +337,9 @@ state_wire_completeness :: proc(t: ^testing.T) {
 			#partial switch v in ti.variant {
 			case runtime.Type_Info_Named:
 				if s, is := v.base.variant.(runtime.Type_Info_Struct); is {
+					wname := wire_type_name(ti)
 					for k in 0 ..< int(s.field_count) {
-						if v.name == sk.type && s.names[k] == sk.field do found^ = true
+						if wname == sk.type && s.names[k] == sk.field do found^ = true
 						walk(s.types[k], sk, found, seen)
 					}
 				} else do walk(v.base, sk, found, seen)
@@ -404,9 +406,10 @@ state_wire_completeness :: proc(t: ^testing.T) {
 		#partial switch v in ti.variant {
 		case runtime.Type_Info_Named:
 			if s, is := v.base.variant.(runtime.Type_Info_Struct); is {
+				wname := wire_type_name(ti)
 				for k in 0 ..< int(s.field_count) {
 					p := rawptr(uintptr(data) + s.offsets[k])
-					if sk := wire_skip(v.name, s.names[k]); sk != nil && sk.why != .Section && sk.why != .Envelope {
+					if sk := wire_skip(wname, s.names[k]); sk != nil && sk.why != .Section && sk.why != .Envelope {
 						testing.expectf(t, mem.check_zero_ptr(p, s.types[k].size), "%s.%s (%v) reached the replica", path, s.names[k], sk.why)
 						continue
 					}
@@ -560,8 +563,8 @@ state_wire_refusals :: proc(t: ^testing.T) {
 	testing.expect_value(t, replica_apply(&r, odd, context.temp_allocator), "")
 	testing.expect_value(t, r.open_sessions[0].tabs[0].status, Tab_Status(0))
 	testing.expect_value(t, r.open_sessions[0].tabs[0].agent, Agent_State(0))
-	testing.expect_value(t, r.open_sessions[0].tabs[0].kind.(Claude_Tab).turn, Claude_Turn(0))
-	testing.expect_value(t, r.open_sessions[0].tabs[0].kind.(Claude_Tab).ended, Claude_Ended.Error) // in range: kept
+	testing.expect_value(t, r.open_sessions[0].tabs[0].kind.(Agent_Tab).turn, Claude_Turn(0))
+	testing.expect_value(t, r.open_sessions[0].tabs[0].kind.(Agent_Tab).ended, Claude_Ended.Error) // in range: kept
 	// a command this window does not know (a newer core's): a nil command, one it cannot confirm
 	fut := `{"type":"state.full","version":44,"state":{"sessions":{"open_sessions":[]},"confirmations":{"pending_confirmations":[{"token":"t","summary":"new","command":{"type":"future_command","x":1}},{"token":"u","command":{"type":"quit"}}]}}}`
 	testing.expect_value(t, replica_apply(&r, fut, context.temp_allocator), "")
@@ -933,4 +936,62 @@ state_wire_workspace_is_local :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, state_full_json(&state), local)
+}
+
+// Agent_Tab and Agent_Record keep their released v1 wire names ("claude_tab", "agy_tab",
+// "copilot_tab", "Claude_Record") across encode/decode without leaking internal names.
+@(test)
+agent_tab_and_record_wire_identity :: proc(t: ^testing.T) {
+	testing.expect_value(t, wire_type_name(type_info_of(Agent_Tab)), "Claude_Tab")
+	testing.expect_value(t, wire_type_name(type_info_of(Agent_Record)), "Claude_Record")
+	testing.expect_value(t, wire_type_name(type_info_of(Pi_Tab)), "Pi_Tab")
+
+	context.allocator = context.temp_allocator
+	s: State
+	s.version = 1
+	os := Open_Session{id = 10, project_id = 1, cwd = "/tmp/p"}
+	harnesses := [?]Harness{.Claude, .Codex, .Agy, .Copilot}
+	for h, i in harnesses {
+		append(&os.tabs, Tab{
+			id    = u64(100 + i),
+			kind  = Agent_Tab{session_id = fmt.tprintf("sid-%d", i), harness = h, account = "/acct"},
+			title = harness_short(h),
+		})
+		append(&s.claude_history, Agent_Record{
+			id      = fmt.tprintf("rec-%d", i),
+			cwd     = "/tmp/p",
+			project = "/tmp/p",
+			title   = harness_short(h),
+			used    = i64(400 - i * 10),
+			harness = h,
+		})
+	}
+	append(&s.open_sessions, os)
+
+	text := state_full_json(&s)
+	testing.expect(t, !strings.contains(text, "agent_tab"), "internal Agent_Tab name must not appear on the wire")
+	testing.expect(t, !strings.contains(text, "Agent_Tab"), "internal Agent_Tab name must not appear on the wire")
+	testing.expect(t, !strings.contains(text, "Agent_Record"), "internal Agent_Record name must not appear on the wire")
+	testing.expect(t, strings.contains(text, `{"claude_tab":{"session_id":"sid-0",`), "Claude tab uses claude_tab variant")
+	testing.expect(t, strings.contains(text, `{"claude_tab":{"session_id":"sid-1",`) && strings.contains(text, `"codex":true`), "Codex tab uses claude_tab + codex:true")
+	testing.expect(t, strings.contains(text, `{"agy_tab":{"session_id":"sid-2",`), "Antigravity tab uses agy_tab variant")
+	testing.expect(t, strings.contains(text, `{"copilot_tab":{"session_id":"sid-3",`), "Copilot tab uses copilot_tab variant")
+	testing.expect(t, strings.contains(text, `"claude_history":[`) && strings.contains(text, `"copilot_history":[`), "history keeps claude_history + copilot_history keys")
+	testing.expect(t, strings.contains(text, `"id":"rec-2"`) && strings.contains(text, `"harness":"agy"`), "Agy record keeps harness:agy")
+
+	r := replica_of(t, text)
+	testing.expect_value(t, state_full_json(&r), text)
+	testing.expect_value(t, len(r.open_sessions), 1)
+	testing.expect_value(t, len(r.open_sessions[0].tabs), len(harnesses))
+	for h, i in harnesses {
+		at, is := r.open_sessions[0].tabs[i].kind.(Agent_Tab)
+		testing.expectf(t, is, "tab %d decoded as Agent_Tab", i)
+		testing.expect_value(t, at.harness, h)
+		testing.expect_value(t, at.session_id, fmt.tprintf("sid-%d", i))
+	}
+	testing.expect_value(t, len(r.claude_history), len(harnesses))
+	for h, i in harnesses {
+		testing.expect_value(t, r.claude_history[i].id, fmt.tprintf("rec-%d", i))
+		testing.expect_value(t, r.claude_history[i].harness, h)
+	}
 }

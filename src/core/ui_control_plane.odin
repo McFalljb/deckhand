@@ -389,7 +389,7 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 		project = os_.project_id
 		if t := session_work_tab(&os_); t != nil {
 			#partial switch _ in t.kind {
-			case Pi_Tab, Claude_Tab:
+			case Pi_Tab, Agent_Tab:
 				harness = enum_wire_name(tab_harness(t^))
 			}
 		}
@@ -439,7 +439,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 				if h == .Pi && x.version == "" do x.version = strings.clone(state.reload.pi_version, context.temp_allocator)
 				for row in HARNESS_MANIFEST do if row.harness == h && row.kind == .Harness {
 					min_version := harness_effective_row(row).min_version
-					if x.version != "" && min_version != "" && claude_version_below(x.version, min_version) do x.state = "too_old"
+					if x.version != "" && min_version != "" && harness_version_below(x.version, min_version) do x.state = "too_old"
 					break
 				}
 			}

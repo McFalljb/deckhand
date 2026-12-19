@@ -31,9 +31,9 @@ pane_drop_by_tab_kind :: proc(t: ^testing.T) {
 	testing.expect_value(t, pane_drop_tab_of(&x), Pane_Drop_Tab.Agent)
 	x = tab(Pi_Tab{}, .Not_Started)
 	testing.expect_value(t, pane_drop_tab_of(&x), Pane_Drop_Tab.Exited)
-	x = tab(Claude_Tab{harness = .Claude})
+	x = tab(Agent_Tab{harness = .Claude})
 	testing.expect_value(t, pane_drop_tab_of(&x), Pane_Drop_Tab.Agent)
-	x = tab(Claude_Tab{harness = .Codex})
+	x = tab(Agent_Tab{harness = .Codex})
 	testing.expect_value(t, pane_drop_tab_of(&x), Pane_Drop_Tab.Codex)
 	for k in ([]Tab_Kind{Editor_Tab{}, Markdown_Tab{}, Browser_Tab{}, Changes_Tab{}, App_Tab{}}) {
 		x = tab(k, .Running, false)

@@ -282,7 +282,7 @@ harness_flags_history_load :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	hf_reset()
 	defer hf_reset()
-	recs := []Claude_Record {
+	recs := []Agent_Record {
 		{id = "01a1d0d6-5353-7ff3-9308-ff91070ad501", project = "/w/p", cwd = "/w/p", harness = .Codex, args = {"-p", "work"}},
 		{id = "01a1d0d6-5353-7ff3-9308-ff91070ad502", project = "/w/p", cwd = "/w/p", harness = .Codex, args = {"-c", "model=o3"}},
 		{id = "01a1d0d6-5353-7ff3-9308-ff91070ad503", project = "/w/p", cwd = "/w/p", harness = .Claude, args = {"--model", "opus"}},
@@ -293,7 +293,7 @@ harness_flags_history_load :: proc(t: ^testing.T) {
 	clear(&state.claude_history)
 	testing.expect_value(t, workspace_restore(saved), "")
 	for r in recs {
-		got, _ := claude_record(r.id)
+		got, _ := agent_record(r.id)
 		testing.expectf(t, got != nil && slice.equal(got.args, r.args), "%s kept with its flags", r.id)
 	}
 }

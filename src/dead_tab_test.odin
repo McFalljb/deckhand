@@ -402,7 +402,7 @@ claude_restart_with_model :: proc(t: ^testing.T) {
 		time.sleep(10 * time.Millisecond)
 	}
 	testing.expect(t, exited, "the fake exited")
-	_, tab, ct := core.claude_tab_of(id)
+	_, tab, ct := core.agent_tab_of(id)
 	testing.expect(t, core.dead_tab_offers_model(tab), "a failed Claude tab offers Restart with model…")
 	nf := tab.exit
 	tab.exit = {known = true, code = 127}

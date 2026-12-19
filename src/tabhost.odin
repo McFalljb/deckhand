@@ -37,7 +37,7 @@ terminal_host := Tab_View {
 
 tab_view :: proc(kind: core.Tab_Kind) -> ^Tab_View {
 	switch _ in kind {
-	case core.Pi_Tab, core.Shell_Tab, core.Claude_Tab:
+	case core.Pi_Tab, core.Shell_Tab, core.Agent_Tab:
 		return &terminal_host
 	case core.Editor_Tab:
 		return &editor_host // editor_view.odin

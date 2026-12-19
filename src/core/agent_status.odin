@@ -400,7 +400,7 @@ tab_overlay_harness :: proc(tab: Tab) -> (Harness, bool) {
 	#partial switch k in tab.kind {
 	case Pi_Tab:
 		return .Pi, true
-	case Claude_Tab:
+	case Agent_Tab:
 		return k.harness, true
 	}
 	return .Pi, false
@@ -489,7 +489,7 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		}
 		prog_summary_set(&tab.prog, sum)
 		// OSC 7501 turn.finished fallback for agent tabs without active hooks (e.g. Agy, plain Codex).
-		if ct, is_claude := tab.kind.(Claude_Tab); is_claude && ct.turn == .Unknown && was == .Working && now != .Working {
+		if ct, is_claude := tab.kind.(Agent_Tab); is_claude && ct.turn == .Unknown && was == .Working && now != .Working {
 			switch now {
 			case .Idle, .Done:
 				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "idle", question = sum.kind == .Question, ts = time.now()})
@@ -654,7 +654,7 @@ tab_status_view :: proc(tab: Tab) -> Tab_Status_View {
 	v.dot = claude_status_dot(tab, v.dot)
 	// a Claude tab's hooks: its last turn ended on a question (Stop) or an error (StopFailure),
 	// shown when OSC 7501 says nothing stronger (claude_rows.odin)
-	if ct, is_claude := tab.kind.(Claude_Tab); is_claude && tab.status == .Running && v.dot == .None {
+	if ct, is_claude := tab.kind.(Agent_Tab); is_claude && tab.status == .Running && v.dot == .None {
 		#partial switch ct.ended {
 		case .Question: v.dot = .Question
 		case .Error:    v.dot = .Error
@@ -737,14 +737,14 @@ session_status_view :: proc(pi_session_id: string) -> Tab_Status_View {
 	if pi_session_id == "" do return {progress = -1}
 	for &s in state.open_sessions do if s.pi_session_id == pi_session_id do return session_row_view(&s)
 	// a Claude session open as a tab of a pi session (its row in the left column): that tab's
-	if id := claude_open_tab(pi_session_id); id != 0 do if _, tab, _ := find_tab(id); tab != nil do return tab_status_view(tab^)
+	if id := agent_open_tab(pi_session_id); id != 0 do if _, tab, _ := find_tab(id); tab != nil do return tab_status_view(tab^)
 	return {progress = -1}
 }
 
 // A tab with a terminal: pi and shell tabs, and any other kind that runs one.
 tab_is_terminal :: proc(t: Tab) -> bool {
 	#partial switch _ in t.kind {
-	case Pi_Tab, Shell_Tab, Claude_Tab: return true
+	case Pi_Tab, Shell_Tab, Agent_Tab: return true
 	}
 	return term_of(t.id) != nil
 }
@@ -838,7 +838,7 @@ status_explain :: proc(tab: Tab) -> string {
 	case .Exited:   what = "exited"
 	case .None:
 	}
-	_, is_claude := tab.kind.(Claude_Tab)
+	_, is_claude := tab.kind.(Agent_Tab)
 	who := v.app
 	if who == "" do who = v.source == .Osc7501 ? "program" : (is_claude ? "claude" : "pi")
 	from: string

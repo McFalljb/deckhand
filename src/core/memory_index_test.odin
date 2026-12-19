@@ -219,10 +219,10 @@ memory_index_scoping_redaction_and_security :: proc(t: ^testing.T) {
 	append(&home_sess.tabs, Tab{id = 51, title = "Atlas"})
 	sess1 := Open_Session{id = 100, project_id = 10, cwd = proj1}
 	append(&sess1.tabs,
-		Tab{id = 101, title = "Claude", kind = Claude_Tab{account = acct_a}},
+		Tab{id = 101, title = "Claude", kind = Agent_Tab{account = acct_a}},
 		Tab{id = 102, title = "Pi", kind = Pi_Tab{}},
-		Tab{id = 103, title = "Codex Default", kind = Claude_Tab{harness = .Codex, account = codex_def}},
-		Tab{id = 104, title = "Codex Work", kind = Claude_Tab{harness = .Codex, account = codex_work}},
+		Tab{id = 103, title = "Codex Default", kind = Agent_Tab{harness = .Codex, account = codex_def}},
+		Tab{id = 104, title = "Codex Work", kind = Agent_Tab{harness = .Codex, account = codex_work}},
 	)
 	append(&state.open_sessions, home_sess, sess1)
 	claude_accounts_gen += 1
@@ -770,11 +770,11 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	home_s := Open_Session{id = 50, home = true, cwd = notes}
 	append(&home_s.tabs,
 		Tab{id = 501, title = "Chat", kind = Pi_Tab{}}, Tab{id = 502, title = "Chat 2", kind = Pi_Tab{}},
-		Tab{id = 503, title = "Claude", kind = Claude_Tab{harness = .Claude}}, Tab{id = 504, title = "Codex", kind = Claude_Tab{harness = .Codex}},
-		Tab{id = 505, title = "Copilot", kind = Claude_Tab{harness = .Copilot}}, Tab{id = 506, title = "Agy", kind = Claude_Tab{harness = .Agy}},
+		Tab{id = 503, title = "Claude", kind = Agent_Tab{harness = .Claude}}, Tab{id = 504, title = "Codex", kind = Agent_Tab{harness = .Codex}},
+		Tab{id = 505, title = "Copilot", kind = Agent_Tab{harness = .Copilot}}, Tab{id = 506, title = "Agy", kind = Agent_Tab{harness = .Agy}},
 	)
 	proj_s := Open_Session{id = 100, project_id = 10, cwd = proj_a}
-	append(&proj_s.tabs, Tab{id = 101, title = "Claude", kind = Claude_Tab{account = acct_a}})
+	append(&proj_s.tabs, Tab{id = 101, title = "Claude", kind = Agent_Tab{account = acct_a}})
 	append(&state.open_sessions, home_s, proj_s)
 	state.home = 50
 

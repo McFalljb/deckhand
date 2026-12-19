@@ -182,7 +182,7 @@ subagent_claude_staged_gc_grace_and_live_tabs :: proc(t: ^testing.T) {
 	// (d) a running Claude tab's folder is never collected, however old
 	tab_id: u64 = 998877
 	tabs := make([dynamic]Tab)
-	append(&tabs, Tab{id = tab_id, kind = Claude_Tab{harness = .Claude}, status = .Running, cwd = env.proj_dir})
+	append(&tabs, Tab{id = tab_id, kind = Agent_Tab{harness = .Claude}, status = .Running, cwd = env.proj_dir})
 	append(&state.open_sessions, Open_Session{id = tab_id, tabs = tabs})
 	defer {
 		claude_staged_forget(tab_id)
@@ -211,7 +211,7 @@ subagent_claude_reload_effective_digest_no_false_restart :: proc(t: ^testing.T) 
 	state.reload.claude = {}
 	claude_reload_watch_reset()
 	tabs := make([dynamic]Tab)
-	append(&tabs, Tab{id = 998801, kind = Claude_Tab{harness = .Claude}, status = .Running, cwd = env.proj_dir})
+	append(&tabs, Tab{id = 998801, kind = Agent_Tab{harness = .Claude}, status = .Running, cwd = env.proj_dir})
 	append(&state.open_sessions, Open_Session{id = 998801, tabs = tabs})
 	defer {
 		s := pop(&state.open_sessions)

@@ -619,8 +619,8 @@ skills_inventory_and_list_session_scope_matrix :: proc(t: ^testing.T) {
 		})},
 		{id = 202, project_id = 103, cwd = wt_a, agent = .Pi, tabs = make_test_tabs({{id = 704, kind = Pi_Tab{model = "anthropic/claude-sonnet-4-5"}}})},
 		{id = 203, project_id = 101, cwd = repo_a, agent = .Claude, tabs = make_test_tabs({
-			{id = 705, kind = Claude_Tab{harness = .Claude}},
-			{id = 706, kind = Claude_Tab{harness = .Copilot}},
+			{id = 705, kind = Agent_Tab{harness = .Claude}},
+			{id = 706, kind = Agent_Tab{harness = .Copilot}},
 		})},
 	})
 	skills_snapshot_reset_for_test()
@@ -875,10 +875,10 @@ skills_inventory_session_scope_production_roots :: proc(t: ^testing.T) {
 		Project{id = 303, name = "proj-a-remote", cwd = repo_a, machine = 7},
 	)
 	cs_with_sessions(t, 0, []Open_Session{
-		{id = 401, project_id = 301, cwd = repo_a, agent = .Claude, tabs = make_test_tabs({{id = 801, kind = Claude_Tab{harness = .Claude, account = acct2_dir}}})},
+		{id = 401, project_id = 301, cwd = repo_a, agent = .Claude, tabs = make_test_tabs({{id = 801, kind = Agent_Tab{harness = .Claude, account = acct2_dir}}})},
 		{id = 402, project_id = 301, cwd = repo_a, agent = .Pi, tabs = make_test_tabs({{id = 802, kind = Pi_Tab{}}})},
-		{id = 403, project_id = 301, cwd = repo_a, agent = .Claude, tabs = make_test_tabs({{id = 803, kind = Claude_Tab{harness = .Copilot}}})},
-		{id = 404, project_id = 303, cwd = repo_a, machine = 7, agent = .Claude, tabs = make_test_tabs({{id = 804, kind = Claude_Tab{harness = .Copilot}}})},
+		{id = 403, project_id = 301, cwd = repo_a, agent = .Claude, tabs = make_test_tabs({{id = 803, kind = Agent_Tab{harness = .Copilot}}})},
+		{id = 404, project_id = 303, cwd = repo_a, machine = 7, agent = .Claude, tabs = make_test_tabs({{id = 804, kind = Agent_Tab{harness = .Copilot}}})},
 	})
 	skills_snapshot_reset_for_test()
 

@@ -212,7 +212,7 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 			}
 			if name == "claude" {
 				if ch, has := obj["copilot_history"]; has {
-					cops: [dynamic]Claude_Record
+					cops: [dynamic]Agent_Record
 					if e := wire_read(ch, &cops, type_info_of(type_of(cops)), a); e != "" {
 						wire_free(&cops, type_info_of(type_of(cops)), a)
 						err = fmt.tprintf("%s.copilot_history%s", name, e)
@@ -506,7 +506,7 @@ wire_read :: proc(v: json.Value, data: rawptr, ti: ^runtime.Type_Info, a: runtim
 	}
 	#partial switch t in ti.variant {
 	case runtime.Type_Info_Named:
-		if st, is := t.base.variant.(runtime.Type_Info_Struct); is do return wire_read_struct(v, data, t.name, st, a)
+		if st, is := t.base.variant.(runtime.Type_Info_Struct); is do return wire_read_struct(v, data, wire_type_name(ti), st, a)
 		return wire_read(v, data, t.base, a)
 	case runtime.Type_Info_Struct:
 		return wire_read_struct(v, data, "", t, a)
@@ -613,12 +613,12 @@ wire_read :: proc(v: json.Value, data: rawptr, ti: ^runtime.Type_Info, a: runtim
 		obj, ok := v.(json.Object)
 		if !ok || len(obj) != 1 do return ": wants {\"variant\": value}"
 		for key, x in obj {
-			// an Antigravity or Copilot tab (state_wire.odin): a Claude_Tab with its harness
+			// an Antigravity or Copilot tab (state_wire.odin): an Agent_Tab with its harness
 			if strings.equal_fold(key, STATE_WIRE_AGY_TAB) || strings.equal_fold(key, STATE_WIRE_COPILOT_TAB) {
-				for vt in t.variants do if vt.id == typeid_of(Claude_Tab) {
+				for vt in t.variants do if vt.id == typeid_of(Agent_Tab) {
 					reflect.set_union_variant_typeid(any{data, ti.id}, vt.id)
 					if e := wire_read(x, data, vt, a); e != "" do return strings.concatenate({".", key, e}, context.temp_allocator)
-					(^Claude_Tab)(data).harness = strings.equal_fold(key, STATE_WIRE_COPILOT_TAB) ? .Copilot : .Agy
+					(^Agent_Tab)(data).harness = strings.equal_fold(key, STATE_WIRE_COPILOT_TAB) ? .Copilot : .Agy
 					return ""
 				}
 			}

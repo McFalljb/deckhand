@@ -350,8 +350,8 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 		switch _ in tab.kind {
 		case Shell_Tab:  kind = .Shell
 		case Pi_Tab:     kind = .Pi
-		case Claude_Tab:
-			switch tab.kind.(Claude_Tab).harness { // a Codex tab's codex is its own kind
+		case Agent_Tab:
+			switch tab.kind.(Agent_Tab).harness { // a Codex tab's codex is its own kind
 			case .Codex:       kind = .Codex
 			case .Agy:         kind = .Agy
 			case .Copilot:     kind = .Copilot
@@ -389,7 +389,7 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 			codex_plain_adopted(tab.id, saved.plain)
 		}
 		if !socket_tokens_adopt(id, tab.id, start) && kind != .Shell && start.plain == {} do untrusted += 1
-		if _, is_cl := tab.kind.(Claude_Tab); is_cl {
+		if _, is_cl := tab.kind.(Agent_Tab); is_cl {
 			skills_assignment_adopt(tab.id, tab_harness(tab))
 			if t := term_of(tab.id); t != nil do socket_claude_pid(tab.id, t.pty.pid) // its hellos come from below it
 		}

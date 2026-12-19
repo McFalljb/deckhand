@@ -45,7 +45,7 @@ pane_drop_tab_of :: proc(tab: ^Tab) -> Pane_Drop_Tab {
 	switch k in tab.kind {
 	case Shell_Tab:  return live ? .Terminal : .Exited
 	case Pi_Tab:     return live ? .Agent : .Exited
-	case Claude_Tab:
+	case Agent_Tab:
 		if !live do return .Exited
 		switch k.harness {
 		case .Codex:       return .Codex

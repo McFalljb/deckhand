@@ -96,7 +96,7 @@ Claude_Background :: struct {
 	crons:       []Claude_Cron_In `cmd:"log=len,codec=bg_crons"`, // snapshot: at most CLAUDE_CRONS_IN_MAX
 	seq:         u64 `cmd:"opt"`,
 }
-// A dead Claude tab's Restart (dead_tab.odin, claude_tab_restart).
+// A dead Claude tab's Restart (dead_tab.odin, agent_tab_restart).
 Claude_Restart :: struct {
 	tab_id:     u64,
 	pick_model: bool `cmd:"omit"`, // Restart with model…: /model once the new Claude is ready (dead_tab.odin)
@@ -633,7 +633,7 @@ right_panels_tab :: proc(s: ^Open_Session) -> ^Tab {
 	if s == nil do return nil
 	_, tab, _ := find_tab(s.active_tab)
 	if tab != nil {
-		if _, is := tab.kind.(Claude_Tab); is do return tab
+		if _, is := tab.kind.(Agent_Tab); is do return tab
 	}
 	return session_pi_tab(s)
 }
@@ -667,7 +667,7 @@ render :: proc(tab: ^Tab, now := time.Tick{}) {
 	w.drawn = now
 	if len(w.agents) > 0 {
 		sess_cwd := ""
-		if sess, _, _ := claude_tab_of(tab.id); sess != nil do sess_cwd = sess.cwd
+		if sess, _, _ := agent_tab_of(tab.id); sess != nil do sess_cwd = sess.cwd
 		p := Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
 		running := 0
 		for a in w.agents do if !a.done do running += 1
@@ -963,7 +963,7 @@ todos_fill :: proc(list: ^[dynamic]Todo, more: ^int, todos: []Claude_Todo_In, ma
 claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result, bool) {
 	#partial switch c in cmd {
 	case Claude_Restart:
-		s, tab, ct := claude_tab_of(c.tab_id)
+		s, tab, ct := agent_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		if tab_held_away(tab) != 0 do return fail("this Claude still runs in the session holder, which isn't answering: quit and reopen Deckhand to get it back"), false
 		switch tab.status {
@@ -974,10 +974,10 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 		if restart_waiting(tab.id) do return fail("this tab is restarting"), false
 		if s.missing do return fail("this session is gone"), false
 		// the saved flags are the user's to replay (CLAUDE-TABS.md §3)
-		r := claude_tab_restart(s, tab, caller.kind == .UI, c.pick_model && caller.kind == .UI) // Restart with model… is the user's
+		r := agent_tab_restart(s, tab, caller.kind == .UI, c.pick_model && caller.kind == .UI) // Restart with model… is the user's
 		return r, r.ok // a refusal (still not installed, could not start) changes nothing
 	case Claude_Todos:
-		_, tab, ct := claude_tab_of(c.tab_id)
+		_, tab, ct := agent_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		if tab.status != .Running do return fail("Claude is not running in this tab"), false
 		if len(c.todos) > CLAUDE_TODOS_IN_MAX do return fail(fmt.tprintf("at most %d todos", CLAUDE_TODOS_IN_MAX)), false
@@ -1004,7 +1004,7 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 		render(tab)
 		return {ok = true}, true
 	case Claude_Task:
-		_, tab, ct := claude_tab_of(c.tab_id)
+		_, tab, ct := agent_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		if tab.status != .Running do return fail("Claude is not running in this tab"), false
 		if !key_ok(c.task_id) do return fail("task_id must be a task id"), false
@@ -1037,7 +1037,7 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 		render(tab)
 		return {ok = true}, true
 	case Claude_Subagent:
-		_, tab, ct := claude_tab_of(c.tab_id)
+		_, tab, ct := agent_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		if tab.status != .Running do return fail("Claude is not running in this tab"), false
 		kind := clean(c.agent_type, CLAUDE_KIND_MAX)
@@ -1069,7 +1069,7 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 			if a == nil || a.done do return {ok = true}, false
 			a.tools += 1
 			a.last = time.tick_now()
-			if sess, _, _ := claude_tab_of(tab.id); sess != nil do agent_usage_read(a, sess.cwd)
+			if sess, _, _ := agent_tab_of(tab.id); sess != nil do agent_usage_read(a, sess.cwd)
 			if c.seq == 0 || c.seq >= a.tool_seq {
 				a.tool_seq = c.seq
 				set_text(&a.tool, c.tool_name, CLAUDE_KIND_MAX)
@@ -1142,13 +1142,13 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 				}
 				append(&w.agents, a)
 			}
-			if sess, _, _ := claude_tab_of(tab.id); sess != nil do if a := find_agent(w, c.agent_id); a != nil do agent_usage_read(a, sess.cwd, c.event == "stop")
+			if sess, _, _ := agent_tab_of(tab.id); sess != nil do if a := find_agent(w, c.agent_id); a != nil do agent_usage_read(a, sess.cwd, c.event == "stop")
 			render(tab, now)
 			return {ok = true}, true
 		}
 		return fail("event must be launch, start, stop, stop_all or tool"), false
 	case Claude_Background:
-		_, tab, ct := claude_tab_of(c.tab_id)
+		_, tab, ct := agent_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		if tab.status != .Running do return fail("Claude is not running in this tab"), false
 		w := work_of(tab.id)

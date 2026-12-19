@@ -112,7 +112,7 @@ claude_restart_resumes :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CLAUDE_CMD", x_args_cmd(args))
 	r := core.run_command(core.Claude_Restart{tab_id = id}, X_UI)
 	testing.expect(t, r.ok, r.error)
-	_, tab, ct := core.claude_tab_of(id)
+	_, tab, ct := core.agent_tab_of(id)
 	testing.expect_value(t, tab.status, core.Tab_Status.Running)
 	testing.expect_value(t, tab.exit, core.Exit_Info{})
 	testing.expect(t, x_file_has(args, "--resume\n0c1a0de0-aaaa-4222-8333-444455556666\n--model\nopus"), x_read(args))
@@ -143,7 +143,7 @@ claude_restart_resumes :: proc(t: ^testing.T) {
 
 @(private = "file")
 cl_args :: proc(id: u64) -> []string {
-	_, _, ct := core.claude_tab_of(id)
+	_, _, ct := core.agent_tab_of(id)
 	return ct != nil ? ct.args : nil
 }
 
@@ -506,7 +506,7 @@ claude_comments_send_now :: proc(t: ^testing.T) {
 	defer x_done()
 	sess, _, id, got := x_comment_setup(t, "cmsend")
 	s := core.find_session(sess)
-	_, tab, ct := core.claude_tab_of(id)
+	_, tab, ct := core.agent_tab_of(id)
 	testing.expect_value(t, s.active_tab, id)
 	testing.expect(t, core.comments_claude_target(s) == tab, "the active Claude tab takes Send now")
 	// refused, with why, until Claude is idle with an empty prompt that takes a paste

@@ -564,14 +564,14 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	// 1. Project scoping + disabled state + .Mod refusal with MOD_CAPS_ALL.
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
-	state.claude_history = make([dynamic]Claude_Record, context.temp_allocator)
+	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
 	append(&state.projects, Project{id = 1, name = "proj-a", cwd = fx.proj_a}, Project{id = 2, name = "proj-b", cwd = fx.proj_b})
 	tabs_a := make([dynamic]Tab, context.temp_allocator)
-	append(&tabs_a, Tab{id = 101, kind = Claude_Tab{harness = .Claude}})
+	append(&tabs_a, Tab{id = 101, kind = Agent_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 10, project_id = 1, cwd = fx.proj_a, agent = .Claude, tabs = tabs_a})
 	append(&state.claude_history,
-		Claude_Record{id = "sess-a1", cwd = fx.proj_a, project = fx.proj_a, title = "Alpha work", used = 1700000200, harness = .Claude},
-		Claude_Record{id = "sess-b1", cwd = fx.proj_b, project = fx.proj_b, title = "Beta secret work", used = 1700000100, harness = .Codex},
+		Agent_Record{id = "sess-a1", cwd = fx.proj_a, project = fx.proj_a, title = "Alpha work", used = 1700000200, harness = .Claude},
+		Agent_Record{id = "sess-b1", cwd = fx.proj_b, project = fx.proj_b, title = "Beta secret work", used = 1700000100, harness = .Codex},
 	)
 	testing.expect(t, run_command(Remember{text = "Prefers Odin", target = "user"}, ui).ok)
 	testing.expect(t, run_command(Remember{text = "Deckhand uses SQLite FTS5", target = "memory"}, ui).ok)
@@ -598,7 +598,7 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Memory_Write{op = "add", text = "nope"}, mod_all).ok && !run_command(Remember{text = "nope"}, mod_all).ok && !run_command(Memory_Loaded{}, mod_all).ok)
 	hit += {.Mod_Denied_All}
 
-	// 2. Cross-account isolation & legacy Claude_Record (account="", harness=.Pi) with claude_account_default.
+	// 2. Cross-account isolation & legacy Agent_Record (account="", harness=.Pi) with claude_account_default.
 	acct_a := fmt.tprintf("%s/acct-a", fx.root)
 	acct_b := fmt.tprintf("%s/acct-b", fx.root)
 	os.make_directory_all(acct_a)
@@ -610,12 +610,12 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	clear(&state.open_sessions)
 	clear(&state.claude_history)
 	tabs_acct := make([dynamic]Tab, context.temp_allocator)
-	append(&tabs_acct, Tab{id = 202, kind = Claude_Tab{harness = .Claude, account = acct_b}}, Tab{id = 302, kind = Claude_Tab{harness = .Claude, account = ""}})
+	append(&tabs_acct, Tab{id = 202, kind = Agent_Tab{harness = .Claude, account = acct_b}}, Tab{id = 302, kind = Agent_Tab{harness = .Claude, account = ""}})
 	append(&state.open_sessions, Open_Session{id = 20, project_id = 1, cwd = fx.proj_a, agent = .Claude, tabs = tabs_acct})
 	append(&state.claude_history,
-		Claude_Record{id = "sess-legacy", cwd = fx.proj_a, project = fx.proj_a, account = "", title = "Legacy Env Default Secret", used = 1700000400, harness = .Pi},
-		Claude_Record{id = "sess-acct-a", cwd = fx.proj_a, project = fx.proj_a, account = acct_a, title = "Secret Account A Title", used = 1700000300, harness = .Claude},
-		Claude_Record{id = "sess-acct-b", cwd = fx.proj_a, project = fx.proj_a, account = acct_b, title = "Account B Own Title", used = 1700000200, harness = .Claude},
+		Agent_Record{id = "sess-legacy", cwd = fx.proj_a, project = fx.proj_a, account = "", title = "Legacy Env Default Secret", used = 1700000400, harness = .Pi},
+		Agent_Record{id = "sess-acct-a", cwd = fx.proj_a, project = fx.proj_a, account = acct_a, title = "Secret Account A Title", used = 1700000300, harness = .Claude},
+		Agent_Record{id = "sess-acct-b", cwd = fx.proj_a, project = fx.proj_a, account = acct_b, title = "Account B Own Title", used = 1700000200, harness = .Claude},
 	)
 
 	r_wb := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 202})
@@ -657,8 +657,8 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	tabs_wt := make([dynamic]Tab, context.temp_allocator); append(&tabs_wt, Tab{id = 401, kind = Pi_Tab{}})
 	append(&state.open_sessions, Open_Session{id = 40, project_id = 1, cwd = wt_a, agent = .Pi, tabs = tabs_wt})
 	append(&state.claude_history,
-		Claude_Record{id = "sess-a", cwd = repo_a, project = repo_a, title = "Parent Repo A Session", used = 1700000500, harness = .Claude},
-		Claude_Record{id = "sess-b", cwd = repo_b, project = repo_b, title = "Other Repo B Session", used = 1700000400, harness = .Claude},
+		Agent_Record{id = "sess-a", cwd = repo_a, project = repo_a, title = "Parent Repo A Session", used = 1700000500, harness = .Claude},
+		Agent_Record{id = "sess-b", cwd = repo_b, project = repo_b, title = "Other Repo B Session", used = 1700000400, harness = .Claude},
 	)
 	r_haiku := run_command(Memory_Loaded{model = "anthropic/claude-haiku-4-5:medium"}, Caller{kind = .Panel, tab_id = 401})
 	_, _ = mw_check_loaded(t, r_haiku)
@@ -687,8 +687,8 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	t_sb := make([dynamic]Tab, context.temp_allocator); append(&t_sb, Tab{id = 403, kind = Pi_Tab{}})
 	append(&state.open_sessions, Open_Session{id = 41, project_id = 2, cwd = mono_wt_svc_a, agent = .Pi, tabs = t_sa}, Open_Session{id = 42, project_id = 3, cwd = mono_svc_b, agent = .Pi, tabs = t_sb})
 	append(&state.claude_history,
-		Claude_Record{id = "sess-svca", cwd = mono_svc_a, project = mono_svc_a, title = "Mono Svc A Session", used = 1700000600, harness = .Claude},
-		Claude_Record{id = "sess-svcb", cwd = mono_svc_b, project = mono_svc_b, title = "Mono Svc B Session", used = 1700000550, harness = .Claude},
+		Agent_Record{id = "sess-svca", cwd = mono_svc_a, project = mono_svc_a, title = "Mono Svc A Session", used = 1700000600, harness = .Claude},
+		Agent_Record{id = "sess-svcb", cwd = mono_svc_b, project = mono_svc_b, title = "Mono Svc B Session", used = 1700000550, harness = .Claude},
 	)
 	r_sa := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 402})
 	r_sb := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 403})
@@ -873,11 +873,11 @@ memory_loaded_context_caps_and_ref_overhead :: proc(t: ^testing.T) {
 
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
-	state.claude_history = make([dynamic]Claude_Record, context.temp_allocator)
+	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
 	append(&state.projects, Project{id = 1, name = "proj", cwd = fx.proj_a})
 	tabs := make([dynamic]Tab, context.temp_allocator); append(&tabs, Tab{id = 501, kind = Pi_Tab{}})
 	append(&state.open_sessions, Open_Session{id = 50, project_id = 1, cwd = fx.proj_a, agent = .Pi, tabs = tabs})
-	append(&state.claude_history, Claude_Record{id = "rec-sess-1", cwd = fx.proj_a, project = fx.proj_a, title = "Recent Session Canary Must Survive Loaded Context", used = 1796000000, harness = .Claude})
+	append(&state.claude_history, Agent_Record{id = "rec-sess-1", cwd = fx.proj_a, project = fx.proj_a, title = "Recent Session Canary Must Survive Loaded Context", used = 1796000000, harness = .Claude})
 
 	two_refs := "sess_a1b2c3d4e5f60708#42@9f3a1c,sess_0123456789abcdef#10@00ffaa"
 

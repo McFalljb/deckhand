@@ -848,8 +848,8 @@ memory_pr1_loaded_recent_sessions_and_no_migration :: proc(t: ^testing.T) {
 	s1.tabs = make([dynamic]Tab, context.temp_allocator)
 	append(&s1.tabs, Tab{id = 11})
 	append(&state.open_sessions, s1)
-	state.claude_history = make([dynamic]Claude_Record, context.temp_allocator)
-	append(&state.claude_history, Claude_Record{
+	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
+	append(&state.claude_history, Agent_Record{
 		id      = "cl-hist-uuid-1",
 		harness = .Claude,
 		project = proj,

@@ -268,13 +268,13 @@ ACTIONS := [?]Action {
 	{id = "claude_held_send", label = "Claude: send the waiting message now", make = proc() -> (core.Command, bool) {
 		t := core.active_tab()
 		if t == nil do return nil, false
-		if ct, is := t.kind.(core.Claude_Tab); !is || len(ct.held) == 0 do return nil, false
+		if ct, is := t.kind.(core.Agent_Tab); !is || len(ct.held) == 0 do return nil, false
 		return core.Claude_Held_Op{tab_id = t.id, op = "send"}, true
 	}},
 	{id = "claude_held_drop", label = "Claude: drop the waiting messages", make = proc() -> (core.Command, bool) {
 		t := core.active_tab()
 		if t == nil do return nil, false
-		if ct, is := t.kind.(core.Claude_Tab); !is || len(ct.held) == 0 do return nil, false
+		if ct, is := t.kind.(core.Agent_Tab); !is || len(ct.held) == 0 do return nil, false
 		return core.Claude_Held_Op{tab_id = t.id, op = "drop"}, true
 	}},
 	// browser tabs (browser_nav.odin): a blank page in the session on screen, its URL field focused

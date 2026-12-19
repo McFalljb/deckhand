@@ -314,32 +314,20 @@ tree_install :: proc(from, dir, name: string) -> string {
 // "" = done, else why not.
 @(private = "file")
 file_install :: proc(path: string, data: []u8, mode: posix.mode_t) -> string {
-	dir := filepath.dir(path)
-	if err := os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}); err != nil && !os.is_dir(dir) {
-		return fmt.tprintf("cannot make %s: %v", dir, err)
-	}
-	tmp := fmt.tprintf("%s/.%s.%d.tmp", dir, filepath.base(path), posix.getpid())
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	posix.unlink(ctmp) // ours from an earlier try (the pid in the name)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return fmt.tprintf("cannot write %s: %s", tmp, posix.strerror(posix.errno()))
-	rest := data
-	for len(rest) > 0 {
-		n := posix.write(fd, raw_data(rest), len(rest))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 {
-			posix.close(fd)
-			posix.unlink(ctmp)
-			return fmt.tprintf("cannot write %s: %s", tmp, posix.strerror(posix.errno()))
+	err, errno := fsio_write_atomic(path, data, {
+		mode        = mode - {.IWGRP, .IWOTH},
+		force_chmod = true,
+		mkdir       = true,
+		dot_prefix  = true,
+	})
+	if err != .None {
+		detail := errno != .NONE ? string(posix.strerror(errno)) : fsio_write_error_string(err, errno)
+		switch err {
+		case .Mkdir_Failed:               return fmt.tprintf("cannot make %s: %s", filepath.dir(path), detail)
+		case .Open_Failed, .Write_Failed: return fmt.tprintf("cannot write %s: %s", path, detail)
+		case .None, .In_Snapshot, .Target_Not_Regular, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return fmt.tprintf("cannot install %s: %s", path, detail)
 		}
-		rest = rest[n:]
-	}
-	ok := posix.fchmod(fd, mode - {.IWGRP, .IWOTH}) == .OK && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if !ok || posix.rename(ctmp, strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
-		e := posix.errno()
-		posix.unlink(ctmp)
-		return fmt.tprintf("cannot install %s: %s", path, posix.strerror(e))
 	}
 	return ""
 }

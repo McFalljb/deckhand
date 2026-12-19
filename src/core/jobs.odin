@@ -899,11 +899,18 @@ job_note_write_recent :: proc(j: ^Job) {
 		// change since it was read (else read it again: never lose a save)
 		slash := strings.last_index_byte(j.path, '/')
 		tmp := fmt.tprintf("%s/.%s.deckhand-%d", j.path[:max(slash, 0)], j.path[slash + 1:], posix.getpid())
-		if werr := write_atomic(tmp, out); werr != "" {
-			sched_log("%s: could not write Recent runs: %s", j.def.id, werr)
+		wopts := Fsio_Write_Opts{mkdir = true, dot_prefix = true}
+		st: posix.stat_t
+		if posix.stat(strings.clone_to_cstring(j.path, context.temp_allocator), &st) == .OK {
+			if m := st.st_mode & (posix.S_IRWXU | posix.S_IRWXG | posix.S_IRWXO); m != {} {
+				wopts.mode = m
+				wopts.force_chmod = true
+			}
+		}
+		if werr, errno := fsio_write_atomic_string(tmp, out, wopts); werr != .None {
+			sched_log("%s: could not write Recent runs: %s", j.def.id, fsio_write_error_string(werr, errno))
 			return
 		}
-		if mode, merr := os.stat(j.path, context.temp_allocator); merr == nil do os.chmod(tmp, mode.mode)
 		info2, e2 := os.stat(j.path, context.temp_allocator)
 		if e2 != nil || info2.modification_time != info.modification_time || info2.size != info.size {
 			os.remove(tmp)
@@ -2203,14 +2210,17 @@ job_note_save :: proc(path, text_: string, based_on := "") -> (string, string) {
 	now, rerr := fsio_read_bytes(path, {max_bytes = 1 << 20, use_fsnap = false})
 	if rerr != .None do return "", fmt.tprintf("could not read %s", fs_display(path))
 	if job_note_hash(string(now)) != based_on do return "", JOB_NOTE_STALE
-	// temp file + rename, with the note's own mode (write_atomic makes 0600)
-	slash := strings.last_index_byte(path, '/')
-	tmp := fmt.tprintf("%s/.%s.deckhand-%d", path[:max(slash, 0)], path[slash + 1:], posix.getpid())
-	if err := write_atomic(tmp, text); err != "" do return "", fmt.tprintf("could not write %s: %s", fs_display(path), err)
-	if fi, serr := os.stat(path, context.temp_allocator); serr == nil do os.chmod(tmp, fi.mode & os.Permissions_All)
-	if os.rename(tmp, path) != nil {
-		os.remove(tmp)
-		return "", fmt.tprintf("could not write %s", fs_display(path))
+	// temp file + rename, keeping the note's own mode
+	wopts := Fsio_Write_Opts{mkdir = true, dot_prefix = true}
+	st: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st) == .OK {
+		if m := st.st_mode & (posix.S_IRWXU | posix.S_IRWXG | posix.S_IRWXO); m != {} {
+			wopts.mode = m
+			wopts.force_chmod = true
+		}
+	}
+	if werr, errno := fsio_write_atomic_string(path, text, wopts); werr != .None {
+		return "", fmt.tprintf("could not write %s: %s", fs_display(path), fsio_write_error_string(werr, errno))
 	}
 	sched_log("%s: note saved in the job sheet", d.id)
 	return strings.clone(path, context.temp_allocator), ""

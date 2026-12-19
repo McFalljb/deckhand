@@ -243,6 +243,7 @@ lists_refresh :: proc(jobs: []Lists_Job) {
 		}
 		cl.changed = true
 		sync.unlock(&cl.mu)
+		ui_control_plane_input_moved() // the Settings page's Claude Code rows (any thread)
 		virtual.arena_free_all(&arena)
 	}
 }
@@ -265,7 +266,7 @@ shown_name :: proc(s: string) -> string {
 // whose value is not true or false is left out (Claude Code reads only those).
 @(private = "file")
 read_plugins :: proc(path: string) -> []Claude_Plugin_Entry {
-	r := path_read(path, false, FSNAP_READ_MAX)
+	r := path_read(path, false, ACCOUNT_FILE_MAX)
 	if !r.read_ok do return nil
 	v, jerr := jg.parse(transmute([]u8)r.text, .JSON, true, context.temp_allocator)
 	if jerr != nil do return nil
@@ -290,7 +291,7 @@ read_plugins :: proc(path: string) -> []Claude_Plugin_Entry {
 // that is a short word are kept.
 @(private = "file")
 read_mcp :: proc(path: string) -> []Claude_Mcp_Entry {
-	r := path_read(path, false, FSNAP_READ_MAX)
+	r := path_read(path, false, ACCOUNT_FILE_MAX)
 	if !r.read_ok do return nil
 	top, ok := json_members_raw(strings.trim_space(r.text))
 	if !ok do return nil

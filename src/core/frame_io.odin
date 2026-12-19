@@ -10,10 +10,10 @@ package core
 // path through fio (fio_c for a C string), which returns it unchanged. In a scope it counts the
 // call by its site (#caller_location) and logs a new site once per thread.
 //
-// With the file snapshot on (fsnap.odin: the app, the scenes, its tests) the frame reads from it,
-// so a counted call is a failure: a unit test fails (an error logged), a scene fails (autotest:
-// frame_io_failures). Nothing is allowed. Without the snapshot (other unit tests) the gather reads
-// the disk and the count only reports.
+// Inside a gather's fsnap_scope (fsnap.odin: the app, the scenes, its tests) the file helpers read
+// the snapshot, so a counted call there is a failure: a unit test fails (an error logged), a scene
+// fails (autotest: frame_io_failures). Nothing is allowed. The rest of the frame (the projection,
+// permission checks) runs live and is only reported, as is a gather without the snapshot.
 //
 // A test can make a path prefix slow (frame_io_stall_set): an fio on it, on any thread, waits
 // until frame_io_stall_release or the wait has passed, as a scanner holds an open(2).
@@ -181,9 +181,9 @@ when TEST_HOOKS {
 		}
 		f := &frame_io
 		f.calls += 1
-		if fsnap_on {
+		if fsnap_reading { // a gather's call the snapshot should answer (fsnap_scope)
 			frame_io_failures += 1
-			when ODIN_TEST do log.errorf("file I/O on %s (%s) at %s (%s:%d) with the file snapshot on", f.scope, f.part, loc.procedure, loc.file_path, loc.line)
+			when ODIN_TEST do log.errorf("file I/O on %s (%s) at %s (%s:%d) inside the gather's snapshot scope", f.scope, f.part, loc.procedure, loc.file_path, loc.line)
 		}
 		for &x in f.sites[:f.n] do if x.part == f.part && same(x.loc, loc) {
 			x.calls += 1

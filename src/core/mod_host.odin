@@ -2079,6 +2079,7 @@ mod_check_circuit_breaker :: proc(apply_pause := true, now_ts: i64 = 0) -> (st: 
 		if apply_pause {
 			was_paused := state.settings.mods_paused
 			state.settings.mods_paused = true
+			ui_control_plane_input_moved() // Atlas's mod list
 			mod_host_pause_all()
 			if !was_paused {
 				persist.gen += 1
@@ -2256,6 +2257,7 @@ mod_refresh :: proc(id: string, persisted_approved_hash := "", record_ledger := 
 mod_host_apply_crash_pause :: proc() {
 	mod_host_ensure_init()
 	state.settings.mods_paused = true
+	ui_control_plane_input_moved() // Atlas's mod list
 	mod_host_pause_all()
 	notify_failed("Mods", "Deckhand recovered from a crash — mods are paused. Re-enable in Atlas → Safety when ready.")
 }
@@ -3345,6 +3347,7 @@ apply_mod_ui_prompt_reply :: proc(c: Mod_UI_Prompt_Reply) -> (Result, bool) {
 apply_restart_without_mods :: proc() -> (Result, bool) {
 	mod_host_ensure_init()
 	state.settings.mods_paused = true
+	ui_control_plane_input_moved() // Atlas's mod list
 	mod_host_pause_all()
 	harness_overlays_deactivate_all_mod_owned()
 	notify_failed("Mods paused", "Restarted without mods — all Lua mods are paused. Re-enable in Atlas → Safety when ready.")

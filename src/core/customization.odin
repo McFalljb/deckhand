@@ -469,8 +469,7 @@ customization_read_native_bounded :: proc(
 	// thread there (and again below on what it saw)
 	r: Fsnap_Read
 	if fsnap_reading {
-		assert(max_bytes <= FSNAP_READ_MAX)
-		r = fsnap_read(path, nofollow, allocator)
+		r = fsnap_read(path, nofollow, max_bytes, allocator)
 	} else {
 		r = fsnap_read_disk(path, nofollow, max_bytes, live = true, allocator = allocator)
 	}

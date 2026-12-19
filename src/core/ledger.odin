@@ -736,6 +736,7 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 		return false, err_s
 	}
 	sync.atomic_add(&ledger_writes, 1)
+	fsnap_poke() // the gather that sees the generation reads the file from a pass after it
 	return true, ""
 }
 

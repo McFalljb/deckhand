@@ -41,7 +41,7 @@ import "core:time"
 
 FSNAP_EVERY :: 2 * time.Second
 FSNAP_KEEP :: 10 * time.Minute // a pair no gather asked for this long is dropped
-FSNAP_READ_MAX :: LEDGER_FILE_CAP // the largest a converted reader accepts (the ledger's)
+FSNAP_READ_MAX :: LEDGER_FILE_CAP // the cap of a converted reader that had none (the ledger's)
 
 Fsnap_Op :: enum u8 {
 	Stat, // stat(2): path_stat
@@ -57,10 +57,12 @@ Fsnap_Read :: struct {
 	errno:   posix.Errno, // open's (.NONE: it opened)
 	stat_ok: bool, // fstat answered
 	regular: bool,
+	links:   int, // fstat's link count
 	stamp:   Disk_Stamp, // fstat's
 	real:    string, // the open file's real path (F_GETPATH; "" = unknown)
 	refused: string, // why its bytes were not read ("" = not refused)
 	read_ok: bool, // text is the whole file: regular, size <= max, read without an error
+	cut:     bool, // text is the file's first max bytes: it is bigger (read_ok false)
 	text:    string,
 }
 
@@ -90,6 +92,7 @@ Fsnap_Entry :: struct {
 	read:    Fsnap_Read, // Read, Read_Nofollow
 	list:    []Fsnap_Dirent, // List
 	list_ok: bool,
+	cap:     int, // Read, Read_Nofollow: the largest cap a gather asked for (bytes held: at most this)
 }
 
 Fsnap_Snap :: struct {
@@ -114,7 +117,7 @@ fsnap: struct {
 	snap:   ^Fsnap_Snap, // the published one (nil: none yet)
 	pokes:  u64,
 	woken:  bool, // a poke, new pairs or credentials: a pass now
-	asked:  map[string]struct{}, // heap: the pairs gathers asked for since the last pass
+	asked:  map[string]int, // heap: the pairs gathers asked for since the last pass, and a read's cap
 	creds:  ^Credential_Snapshot, // heap: the latest whole one a gather made, for the next pass
 	thread: ^thread.Thread,
 	stop:   bool,
@@ -129,7 +132,7 @@ fsnap_cur: ^Fsnap_Snap // the snapshot this thread's gather holds (fsnap_begin)
 @(thread_local)
 fsnap_reading: bool // this thread's file helpers answer from fsnap_cur (fsnap_scope)
 @(thread_local, private = "file")
-fsnap_asked: map[string]struct{} // heap: what this gather asked for
+fsnap_asked: map[string]int // heap: what this gather asked for (a read: its largest cap)
 @(thread_local, private = "file")
 fsnap_missed: int // misses in this gather
 
@@ -169,7 +172,7 @@ fsnap_scope :: proc() {
 	}
 	sync.unlock(&fsnap.mu)
 	fsnap_reading, fsnap_missed = true, 0
-	if fsnap_asked == nil do fsnap_asked = make(map[string]struct{}, 256, runtime.heap_allocator())
+	if fsnap_asked == nil do fsnap_asked = make(map[string]int, 256, runtime.heap_allocator())
 }
 
 @(thread_local, private = "file")
@@ -210,9 +213,11 @@ fsnap_scope_end :: proc() {
 	if fsnap.asked == nil {
 		fsnap.asked, fsnap_asked = fsnap_asked, nil
 	} else {
-		for k in fsnap_asked {
-			if k in fsnap.asked do delete(k, heap)
-			else do fsnap.asked[k] = {}
+		for k, m in fsnap_asked {
+			if k in fsnap.asked {
+				fsnap.asked[k] = max(fsnap.asked[k], m)
+				delete(k, heap)
+			} else do fsnap.asked[k] = m
 		}
 		clear(&fsnap_asked)
 	}
@@ -249,12 +254,13 @@ fsnap_poke :: proc() {
 
 // The pair's answer (nil: a miss, recorded; the gather is incomplete).
 @(private = "file")
-fsnap_find :: proc(op: Fsnap_Op, path: string) -> ^Fsnap_Entry {
+fsnap_find :: proc(op: Fsnap_Op, path: string, cap := 0) -> ^Fsnap_Entry {
 	assert(fsnap_reading && fsnap_cur != nil)
 	key := fsnap_key(op, path, context.temp_allocator)
-	if key not_in fsnap_asked do fsnap_asked[strings.clone(key, runtime.heap_allocator())] = {}
+	if m, has := &fsnap_asked[key]; has do m^ = max(m^, cap)
+	else do fsnap_asked[strings.clone(key, runtime.heap_allocator())] = cap
 	e, ok := &fsnap_cur.entries[key]
-	if !ok || !e.filled {
+	if !ok || !e.filled || e.cap < cap { // (a read under a smaller cap: read again under this one)
 		fsnap_missed += 1
 		return nil
 	}
@@ -280,12 +286,14 @@ fsnap_real :: proc(path: string, allocator: runtime.Allocator, incomplete: ^bool
 	return strings.clone(e.real, allocator)
 }
 
-// A read's answer, its strings in allocator (a miss: an open that failed, never a missing file).
-fsnap_read :: proc(path: string, nofollow: bool, allocator := context.temp_allocator) -> Fsnap_Read {
-	e := fsnap_find(nofollow ? .Read_Nofollow : .Read, path)
+// A read's answer under the caller's cap, its strings in allocator (a miss: an open that failed,
+// never a missing file).
+fsnap_read :: proc(path: string, nofollow: bool, cap: int, allocator := context.temp_allocator) -> Fsnap_Read {
+	e := fsnap_find(nofollow ? .Read_Nofollow : .Read, path, cap)
 	if e == nil do return {errno = .EAGAIN}
 	r := e.read
-	r.real, r.text = strings.clone(r.real, allocator), strings.clone(r.text, allocator)
+	r.real, r.text = strings.clone(r.real, allocator), strings.clone(r.text[:min(len(r.text), cap)], allocator)
+	if r.stamp.size > i64(cap) do r.read_ok, r.cut = false, r.regular && r.refused == "" // held under a larger cap: as the disk's under this one
 	return r
 }
 
@@ -309,15 +317,14 @@ fsnap_list :: proc(path: string, allocator := context.temp_allocator) -> (ents: 
 
 // ---- reads, for both sides ----
 
-// The whole file at path when it is regular and at most max bytes (nofollow: O_NOFOLLOW): the
-// snapshot's in a gather (at most FSNAP_READ_MAX bytes; a credential refused), the disk's anywhere
-// else. read_ok false and errno .NONE: it opened but was not read (not regular, too big, refused).
+// The whole file at path when it is regular and at most max bytes (nofollow: O_NOFOLLOW), else its
+// first max bytes (cut): the snapshot's in a gather (it holds up to the largest max asked; a
+// credential refused), the disk's anywhere else. read_ok false and errno .NONE: it opened but was
+// not read whole (not regular, bigger: cut, refused).
 // live: on the disk, a credential is refused too (fsnap_read_disk).
 path_read :: proc(path: string, nofollow: bool, max: int, allocator := context.temp_allocator, live := false) -> Fsnap_Read {
 	if !fsnap_reading do return fsnap_read_disk(path, nofollow, max, live = live, allocator = allocator)
-	r := fsnap_read(path, nofollow, allocator) // (a file over FSNAP_READ_MAX is not read)
-	if r.read_ok && len(r.text) > max do r.text, r.read_ok = "", false
-	return r
+	return fsnap_read(path, nofollow, max, allocator)
 }
 
 // open(2) (O_NOFOLLOW when nofollow; never blocking), fstat, the real path, and the whole file
@@ -335,7 +342,7 @@ fsnap_read_disk :: proc(path: string, nofollow: bool, max: int, live := false, c
 	defer posix.close(fd)
 	st: posix.stat_t
 	if posix.fstat(fd, &st) != .OK do return
-	r.stat_ok, r.regular, r.stamp = true, posix.S_ISREG(st.st_mode), stamp_of_stat(&st)
+	r.stat_ok, r.regular, r.links, r.stamp = true, posix.S_ISREG(st.st_mode), int(st.st_nlink), stamp_of_stat(&st)
 	r.real = strings.clone(fd_real_path(fd), allocator)
 	if !r.regular do return
 	if creds != nil {
@@ -344,8 +351,8 @@ fsnap_read_disk :: proc(path: string, nofollow: bool, max: int, live := false, c
 		if credential_fd(fd, r.stamp.dev, r.stamp.inode) do r.refused = "credential path refused"
 		else if r.real != "" && customization_is_agy_profile_path(r.real) do r.refused = "antigravity profile paths are refused"
 	}
-	if r.refused != "" || r.stamp.size < 0 || r.stamp.size > i64(max) do return
-	buf := make([]u8, int(r.stamp.size), allocator)
+	if r.refused != "" || r.stamp.size < 0 do return
+	buf := make([]u8, int(min(r.stamp.size, i64(max))), allocator)
 	got := 0
 	for got < len(buf) {
 		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
@@ -356,7 +363,9 @@ fsnap_read_disk :: proc(path: string, nofollow: bool, max: int, live := false, c
 		if n == 0 do break
 		got += int(n)
 	}
-	r.text, r.read_ok = string(buf[:got]), true
+	r.text = string(buf[:got])
+	if r.stamp.size > i64(max) do r.cut = true
+	else do r.read_ok = true
 	return
 }
 
@@ -434,13 +443,13 @@ fsnap_pass :: proc() {
 			changed = true
 			continue
 		}
-		e, moved := fsnap_answer(key, &prev, &marks, &counts, a)
+		e, moved := fsnap_answer(key, &prev, max(prev.cap, asked[key] or_else 0), &marks, &counts, a)
 		e.asked = asked_at
 		next.entries[strings.clone(key, a)] = e
 		if moved do changed = true
 	}
-	for key in asked do if old == nil || key not_in old.entries {
-		e, _ := fsnap_answer(key, nil, &marks, &counts, a)
+	for key, cap in asked do if old == nil || key not_in old.entries {
+		e, _ := fsnap_answer(key, nil, cap, &marks, &counts, a)
 		e.asked = now
 		next.entries[strings.clone(key, a)] = e
 		changed = true
@@ -468,7 +477,7 @@ fsnap_pass :: proc() {
 // One pair's answer now (prev: the last one, kept when its signature did not move). moved: it
 // differs from prev.
 @(private = "file")
-fsnap_answer :: proc(key: string, prev: ^Fsnap_Entry, marks: ^Credential_Mark_Cache, counts: ^Fsnap_Counts, a: runtime.Allocator) -> (e: Fsnap_Entry, moved: bool) {
+fsnap_answer :: proc(key: string, prev: ^Fsnap_Entry, cap: int, marks: ^Credential_Mark_Cache, counts: ^Fsnap_Counts, a: runtime.Allocator) -> (e: Fsnap_Entry, moved: bool) {
 	op, path := Fsnap_Op(key[0]), key[1:]
 	creds := fsnap_thread_creds
 	switch op {
@@ -486,8 +495,8 @@ fsnap_answer :: proc(key: string, prev: ^Fsnap_Entry, marks: ^Credential_Mark_Ca
 		moved = prev == nil || !prev.filled || prev.real != e.real || prev.partial != e.partial
 	case .Read, .Read_Nofollow:
 		if creds == nil do return // no file is read before the thread can refuse credentials
-		e.sig = fsnap_sig(path, follow = op == .Read)
-		if prev != nil && prev.filled && prev.sig == e.sig {
+		e.sig, e.cap = fsnap_sig(path, follow = op == .Read), cap
+		if prev != nil && prev.filled && prev.sig == e.sig && prev.cap >= cap {
 			e.read = prev.read
 			e.read.real = strings.clone(prev.read.real, a)
 			// the credentials may have moved since it was read: refused now, its bytes go
@@ -498,7 +507,7 @@ fsnap_answer :: proc(key: string, prev: ^Fsnap_Entry, marks: ^Credential_Mark_Ca
 				e.read.text = strings.clone(prev.read.text, a)
 			}
 		} else {
-			e.read = fsnap_read_disk(path, op == .Read_Nofollow, FSNAP_READ_MAX, creds = creds, marks = marks, allocator = a)
+			e.read = fsnap_read_disk(path, op == .Read_Nofollow, cap, creds = creds, marks = marks, allocator = a)
 			counts.reads += 1
 			if e.read.refused != "" do counts.refused += 1
 			moved = true
@@ -564,8 +573,9 @@ fsnap_snap_check :: proc(s: ^Fsnap_Snap) -> string {
 		}
 		r := e.read
 		if r.refused != "" && (r.text != "" || r.read_ok) do return "fsnap: a credential's bytes in the snapshot"
-		if r.text != "" && (!r.read_ok || i64(len(r.text)) > r.stamp.size) do return "fsnap: a read's bytes past its size"
-		if len(r.text) > FSNAP_READ_MAX do return "fsnap: a read past FSNAP_READ_MAX"
+		if r.text != "" && (!r.read_ok && !r.cut || i64(len(r.text)) > r.stamp.size) do return "fsnap: a read's bytes past its size"
+		if r.read_ok && r.cut do return "fsnap: a read both whole and cut"
+		if len(r.text) > e.cap do return "fsnap: a read past its cap"
 	}
 	return ""
 }

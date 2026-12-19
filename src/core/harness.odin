@@ -270,7 +270,11 @@ harness_installed :: proc(h: Harness) -> (path: string, found: bool) {
 	}
 	if h == .Pi && hook_env(.Cmd) != "" do return "", true
 	if harness_found[h] == .Unknown {
-		if b := harness_binary(h); b != "" do harness_cache_set(h, .Yes, b)
+		misses := fsnap_misses()
+		b := harness_binary(h)
+		// a gather's snapshot miss is neither yes nor no (fsnap.odin): there, and looked at again
+		if fsnap_misses() != misses do return "", true
+		if b != "" do harness_cache_set(h, .Yes, b)
 	}
 	if harness_found[h] == .Unknown {
 		switch harness_lookup_state(h) {

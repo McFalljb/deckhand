@@ -34,6 +34,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
@@ -89,18 +90,19 @@ Ui_Supervisor :: struct {
 	sent_ledger:  u64, // ledger_generation() of the Ship's Log the host last got
 	cp:           Ui_Control_Plane, // the control plane's stores as last read (in cp_arenas; its atlas: atlas's)
 	cp_arenas:    Ui_Cp_Arenas,
-	cp_moved:     u64, // fsnap_moved() when the parts were last gathered (whole or not)
+	cp_key:       Ui_Cp_Key, // the inputs when the stores were last read whole
 	cp_waiting:   bool, // a part is due but not gathered whole yet: the last result stays
-	cp_missed:    bool, // the last gather missed a file: again once the snapshot moves
+	cp_missed:    bool, // the last gather missed a file: again once an input moves (miss_key)
+	miss_key:     Ui_Cp_Key,
 	atlas:        Ui_Cp_Atlas, // Atlas's lists as last read (in atlas_arenas)
 	atlas_arenas: Ui_Cp_Arenas,
 	atlas_read:   bool,
-	atlas_rev:    u64, // ui_control_plane_atlas_rev when atlas was read
-	atlas_ledger: u64, // ledger_generation() when atlas was read (the Ship's Log)
+	atlas_key:    Ui_Cp_Key,
 	settings:         Ui_Cp_Settings, // Settings & Tool Library disk inventory (in settings_arenas)
 	settings_arenas:  Ui_Cp_Arenas,
 	settings_read:    bool,
 	settings_project: u64,
+	settings_key:     Ui_Cp_Key, // its own: Settings closed while an input moved reads again
 	cp_project:   u64, // ui_control_plane_focus when cp was read (or shown empty: cp_loading)
 	cp_loading:   bool, // cp is empty: its project or harness not read whole yet
 	cp_harness:   string, // (a literal: enum_wire_name)
@@ -467,7 +469,6 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 @(private = "file")
 ui_supervisor_views :: proc() {
 	frame_io_scope("the core's tick") // never the disk (#635; frame_io.odin)
-	fsnap_scope() // every file read here answers from the snapshot (fsnap.odin)
 	if state.layout.left_tab == .Files && (state.files.filter != "" || viewer.files.filter.query != "") && files_filter_step(&viewer.files, ui_web_files_root(), state.files.filter) {
 		ui_sup.sent_version = ~state.version
 	}
@@ -520,7 +521,7 @@ ui_supervisor_views :: proc() {
 	ui_sup.sent_version = state.version
 	ui_sup.sent_centre = pane_centre
 	ui_sup.sent_cp_rev = ui_control_plane_rev
-	ui_sup.sent_ledger = ui_sup.atlas_ledger
+	ui_sup.sent_ledger = ui_sup.atlas_key.ledger
 	if n > 0 || full do ui_supervisor_write(strings.to_string(b))
 }
 
@@ -548,11 +549,31 @@ ui_supervisor_wants_settings :: proc() -> bool {
 // A gather that missed waits for the next snapshot (its misses woke the thread): never due on
 // every frame or tick meanwhile.
 ui_cp_snapshot_due :: proc() -> bool {
-	moved := fsnap_moved()
-	if ui_sup.cp_missed && moved == ui_sup.cp_moved do return false
+	key := ui_cp_key()
+	if ui_sup.cp_missed && key == ui_sup.miss_key do return false
 	// (never before this process's first gather: one that does not gather, a window fed by the
 	// core, would draw every frame)
-	return (ui_sup.cp_waiting || ui_sup.cp.gathered && moved != ui_sup.cp_moved) && fsnap_ready()
+	return (ui_sup.cp_waiting || ui_sup.cp.gathered && key != ui_sup.cp_key) && fsnap_ready()
+}
+
+// What the parts read, besides the focus: the file snapshot (fsnap_moved), the parts' revisions
+// (a command, a proposal, a memory sync), in-memory inputs (ui_control_plane_inputs; settings_gen:
+// the checklist, Claude Code's lists), the ledger and the project rows (whoever added, renamed or
+// dropped one: a hash of what the gather reads of them). A gather is CPU against the snapshot, but
+// a whole one costs tens of ms (the Settings inventory most), so only these move it.
+Ui_Cp_Key :: struct {
+	moved, stores, atlas, inputs, settings, ledger, projects: u64,
+}
+
+ui_cp_key :: proc() -> Ui_Cp_Key {
+	h := hash.fnv64a(nil)
+	for &p in state.projects {
+		row := [3]u64{p.id, p.machine, u64(p.group) | (p.missing ? 1 << 32 : 0) | (p.temp ? 1 << 33 : 0)}
+		h = hash.fnv64a(mem.slice_to_bytes(row[:]), h)
+		h = hash.fnv64a(transmute([]u8)p.cwd, h)
+		h = hash.fnv64a(transmute([]u8)p.name, h)
+	}
+	return {fsnap_moved(), ui_control_plane_part_rev[.Stores], ui_control_plane_part_rev[.Atlas], sync.atomic_load(&ui_control_plane_inputs), settings_gen, ledger_generation(), h}
 }
 
 ui_window_view :: proc() -> (view: Ui_Control_Plane) {
@@ -601,24 +622,22 @@ ui_cp_done :: proc(x: ^Ui_Cp_Arenas, keep: bool) {
 @(private = "file")
 ui_cp_arenas_free :: proc(x: ^Ui_Cp_Arenas) {for &a in x.a do virtual.arena_destroy(&a)}
 
-// The control plane's parts, read again from the file snapshot (fsnap.odin) when it moved (a file
-// changed, or a command's poke was answered), the focus moved to another project or agent harness
-// (what the gather reads: not every tab switch), or, for Atlas's lists, an in-memory signal (a new
-// proposal or memory sync: ui_control_plane_atlas_rev; a ledger write: ledger_generation). The
-// heavy Settings inventory only while a view shows it. Never on a timer, never on every State
-// change. All due parts are gathered at once: whole (no miss), or dropped and the last whole ones
-// stay until the snapshot moves again.
+// The control plane's parts, read again when an input they read moved (Ui_Cp_Key: the file
+// snapshot, a part's revision, an in-memory input, the ledger) or the focus moved to another
+// project or agent harness (what the gather reads: not every tab switch). The heavy Settings
+// inventory only while a view shows it. Never on a timer, never on every State change. All due
+// parts are gathered at once: whole (no miss), or dropped and the last whole ones stay until an
+// input moves again.
 @(private = "file")
 ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	frame_io_scope("the core's tick") // the window's frame too (ui_window_view); never the disk (#635)
 	fsnap_scope()
 	project, harness := ui_control_plane_focus(&state)
-	moved := fsnap_moved()
-	stores, atlas := ui_supervisor_cp_stale(moved, project, harness)
-	settings := ui_supervisor_settings_stale(moved, project)
+	key := ui_cp_key()
+	stores, atlas := ui_supervisor_cp_stale(key, project, harness)
+	settings := ui_supervisor_settings_stale(key, project)
 	ui_sup.cp_waiting = stores || atlas || settings
 	if ui_sup.cp_waiting && ui_cp_snapshot_due() {
-		ledger := ledger_generation() // before the read: a write during it reads again next time
 		misses := fsnap_misses()
 		cp: Ui_Control_Plane
 		s: Ui_Cp_Settings
@@ -645,20 +664,19 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 		}
 		whole := ok && fsnap_misses() == misses
 		if !whole do fsnap_note_incomplete()
-		ui_sup.cp_moved, ui_sup.cp_missed = moved, !whole
+		ui_sup.cp_missed, ui_sup.miss_key = !whole, key
 		if stores do ui_cp_done(&ui_sup.cp_arenas, whole)
 		if settings do ui_cp_done(&ui_sup.settings_arenas, whole)
 		if atlas do ui_cp_done(&ui_sup.atlas_arenas, whole)
-
 		if whole {
 			if stores {
 				ui_sup.cp = cp
 				ui_tools_generation += 1
 				ui_sup.cp.tools_generation = ui_tools_generation
-				ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_loading = project, harness, false
+				ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_loading, ui_sup.cp_key = project, harness, false, key
 			}
-			if settings do ui_sup.settings, ui_sup.settings_read, ui_sup.settings_project = s, true, project
-			if atlas do ui_sup.atlas, ui_sup.atlas_read, ui_sup.atlas_rev, ui_sup.atlas_ledger = a, true, ui_control_plane_atlas_rev, ledger
+			if settings do ui_sup.settings, ui_sup.settings_read, ui_sup.settings_project, ui_sup.settings_key = s, true, project, key
+			if atlas do ui_sup.atlas, ui_sup.atlas_read, ui_sup.atlas_key = a, true, key
 			ui_sup.cp_waiting = false
 		}
 	}
@@ -679,18 +697,18 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 }
 
 // Whether the heavy Settings / Tool Library inventory should be gathered now: only while a view
-// shows it, and then again when the focused project or the file snapshot (moved) moved.
-ui_supervisor_settings_stale :: proc(moved: u64, project: u64) -> bool {
+// shows it, and then again when the focused project or any input (key) moved since its own last
+// read, also while it was closed.
+ui_supervisor_settings_stale :: proc(key: Ui_Cp_Key, project: u64) -> bool {
 	if !ui_supervisor_wants_settings() do return false
-	return !ui_sup.settings_read || ui_sup.settings_project != project || ui_sup.cp_moved != moved || ui_sup.cp_missed
+	return !ui_sup.settings_read || ui_sup.settings_project != project || ui_sup.settings_key != key || ui_sup.cp_missed
 }
 
-// Which part must be read again (moved: fsnap_moved() now; project, harness: the focus now).
-// Atlas's lists have no focus: never because the focus moved.
-ui_supervisor_cp_stale :: proc(moved: u64, project: u64, harness: string) -> (stores, atlas: bool) {
-	files := ui_sup.cp_moved != moved || ui_sup.cp_missed // (a miss: what was dropped)
-	stores = !ui_sup.cp.gathered || ui_sup.cp_loading || ui_sup.cp.assignments != ui_supervisor_wants_assignments() || ui_sup.cp_project != project || ui_sup.cp_harness != harness || files
-	atlas = !ui_sup.atlas_read || ui_sup.atlas_rev != ui_control_plane_atlas_rev || ui_sup.atlas_ledger != ledger_generation() || files
+// Which part must be read again (key: the inputs now; project, harness: the focus now). Atlas's
+// lists have no focus: never because the focus moved.
+ui_supervisor_cp_stale :: proc(key: Ui_Cp_Key, project: u64, harness: string) -> (stores, atlas: bool) {
+	stores = !ui_sup.cp.gathered || ui_sup.cp_loading || ui_sup.cp.assignments != ui_supervisor_wants_assignments() || ui_sup.cp_project != project || ui_sup.cp_harness != harness || ui_sup.cp_key != key || ui_sup.cp_missed
+	atlas = !ui_sup.atlas_read || ui_sup.atlas_key != key || ui_sup.cp_missed
 	return
 }
 
@@ -704,7 +722,8 @@ ui_supervisor_cp_free :: proc() {
 	ui_sup.cp, ui_sup.atlas, ui_sup.atlas_read = {}, {}, false
 	ui_sup.settings, ui_sup.settings_read, ui_sup.settings_project = {}, false, 0
 	ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_loading = 0, "", false
-	ui_sup.cp_moved, ui_sup.cp_waiting, ui_sup.cp_missed = 0, false, false
+	ui_sup.cp_key, ui_sup.atlas_key, ui_sup.settings_key, ui_sup.miss_key = {}, {}, {}, {}
+	ui_sup.cp_waiting, ui_sup.cp_missed = false, false
 }
 
 // Never reuse a generation, even after the store arenas have been freed.

@@ -465,6 +465,7 @@ reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			first := info.pi_version == ""
 			delete(info.pi_version)
 			info.pi_version = strings.clone(c.version)
+			ui_control_plane_input_moved() // the harnesses' versions, pi's extensions
 			info.restart_dismissed = false
 			// tabs seen before the version was known started with this one
 			if first do for &s in state.open_sessions do if t := running_pi(&s); t != nil && t.reload.version == "" do set_version(t, c.version)

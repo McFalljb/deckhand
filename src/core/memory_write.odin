@@ -723,7 +723,7 @@ memory_ensure_dir_nofollow :: proc(dir: string) -> (real_dir: string, err: strin
 memory_read_text_nofollow :: proc(path: string, allocator := context.temp_allocator) -> (text: string, exists: bool, err: string) {
 	if path == "" do return "", false, "invalid path"
 	if memory_is_symlink_path(path) do return "", false, "refused symlink in memory store"
-	r := fsnap_reading ? fsnap_read(path, nofollow = true, allocator = allocator) : fsnap_read_disk(path, nofollow = true, max = MEMORY_WRITE_FILE_MAX, allocator = allocator)
+	r := fsnap_reading ? fsnap_read(path, nofollow = true, cap = MEMORY_WRITE_FILE_MAX, allocator = allocator) : fsnap_read_disk(path, nofollow = true, max = MEMORY_WRITE_FILE_MAX, allocator = allocator)
 	if r.errno != .NONE {
 		if r.errno == .ENOENT do return "", false, ""
 		if r.errno == .ELOOP do return "", false, "refused symlink in memory store"

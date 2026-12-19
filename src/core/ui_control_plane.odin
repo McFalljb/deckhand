@@ -12,10 +12,11 @@ package core
 // (ui_control_plane_note, from run_command), and when what Atlas's lists and the jobs show moves
 // on its own (a new proposal or memory sync: atlas_live_state_sync; a job's rows or its run going
 // now: Jobs_Sync, Jobs_Tick), so the UI host supervisor sends the views again even though
-// state.version did not move. The supervisor reads the parts again from the file snapshot
-// (fsnap.odin) when it moved: a command's .Stores bump pokes it; Atlas's in-memory signals move
-// ui_control_plane_atlas_rev and any ledger write ledger_generation; the jobs are in memory
-// (jobs_view), read at every send.
+// state.version did not move. The supervisor reads the parts again (Ui_Cp_Key) when the file
+// snapshot (fsnap.odin) moved, a part's revision moved (ui_control_plane_part_rev: a command, a
+// new proposal or memory sync; each pokes the snapshot), an in-memory input moved
+// (ui_control_plane_inputs, settings_gen) or any ledger write (ledger_generation); the jobs are in
+// memory (jobs_view), read at every send.
 //
 // The snapshot holds what the stores hold, paths included: ui_view.odin's whitelist decides what
 // a scope sees (never a path for a browser or a hub, never an account hash, never a flag).
@@ -23,6 +24,7 @@ package core
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 
 
 // Bumped after a command that changed the catalog, templates, instruction plans, grants, pi
@@ -33,16 +35,23 @@ Ui_Cp_Part :: enum {
 	Stores, // the W10 stores: catalog, templates, instruction plans, grants, pi extensions, accounts
 	Atlas, // Atlas's lists: the Inbox, the ledger, adoptions, mods, memory
 }
-// Atlas's in-memory signals (a new proposal, a memory sync, a mod list): its lists are read again.
-ui_control_plane_atlas_rev: u64
+ui_control_plane_part_rev: [Ui_Cp_Part]u64
 
 // The views must be sent again; parts: what the gather must read again ({}: only the jobs, which
-// every send reads). .Stores: a command changed files: the next gather reads a snapshot pass begun
-// after now (fsnap_poke, fsnap.odin).
+// every send reads). Each part bump pokes the file snapshot: the next gather reads a pass begun
+// after now (fsnap_poke, fsnap.odin), so a command's write shows, never the bytes before it.
 ui_control_plane_bump :: proc(parts: bit_set[Ui_Cp_Part]) {
 	ui_control_plane_rev += 1
-	if .Stores in parts do fsnap_poke()
-	if .Atlas in parts do ui_control_plane_atlas_rev += 1
+	for p in parts do ui_control_plane_part_rev[p] += 1
+	if parts != {} do fsnap_poke()
+}
+
+// What the gather reads in memory moved with no command (a worker's result: pi's models; pi's
+// version; the project list; the mods breaker): every part is read again. Any thread.
+ui_control_plane_inputs: u64
+ui_control_plane_input_moved :: proc() {
+	sync.atomic_add(&ui_control_plane_inputs, 1)
+	if platform.wake != nil do platform.wake()
 }
 // The last undoable change shared by the control-plane views. ledger_undo takes the whole group back.
 ui_control_plane_undo: struct {

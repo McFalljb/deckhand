@@ -442,4 +442,196 @@ when ODIN_TEST {
 		testing.expect_value(t, err, "") // the miss was not kept as "unreadable"
 		testing.expect(t, os.exists(grants), "the next load migrates and saves")
 	}
+
+	// A pass (begun after now) has been published: what a gather missed is in the snapshot.
+	@(private = "file")
+	fsnap_next_pass :: proc() -> bool {
+		_ = fsnap_ready() // (starts the thread)
+		g := fsnap_gen()
+		return fsnap_wait(g) && fsnap_wait(g + 1)
+	}
+
+	// Each reader's own cap, whatever the others ask (a reference twin: the disk's read under the
+	// same cap): a file over FSNAP_READ_MAX reads whole under a larger cap, its head under a
+	// smaller one. Asked first under a small cap, a larger one is a miss until a pass reads more.
+	@(test)
+	fsnap_read_caps :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-caps")
+		big := fmt.tprintf("%s/big.json", f.proj_b)
+		data := make([]u8, FSNAP_READ_MAX + 4096, context.temp_allocator)
+		for &b, i in data do b = u8('a' + i % 26)
+		testing.expect(t, tk_write(big, string(data)))
+		CAPS :: [?]int{10, FSNAP_READ_MAX, 64 << 20} // (64 MiB: claude_lists' ACCOUNT_FILE_MAX)
+		caps := CAPS
+		// in a gather until whole (n: the gathers that missed)
+		reads :: proc(path: string, caps: []int) -> (rs: [len(CAPS)]Fsnap_Read, n: int) {
+			for _ in 0 ..< 50 {
+				missed := 0
+				{
+					fsnap_scope()
+					m := fsnap_misses()
+					for c, i in caps do rs[i] = path_read(path, false, c)
+					missed = fsnap_misses() - m
+				}
+				if missed == 0 do return
+				n += 1
+				if !fsnap_next_pass() do return
+			}
+			return
+		}
+		_, n := reads(big, caps[:1])
+		testing.expect(t, n > 0, "the first ask: a miss")
+		rs: [len(CAPS)]Fsnap_Read
+		rs, n = reads(big, caps[:])
+		testing.expect(t, n > 0, "held under 10 bytes: a larger cap is a miss, never the head as the whole")
+		for c, i in caps {
+			disk := path_read(big, false, c) // (no snapshot outside a gather)
+			r := rs[i]
+			testing.expectf(t, r.read_ok == disk.read_ok && r.cut == disk.cut && r.text == disk.text && r.stamp == disk.stamp, "cap %d: from the snapshot %v %v %d, from the disk %v %v %d", c, r.read_ok, r.cut, len(r.text), disk.read_ok, disk.cut, len(disk.text))
+		}
+		testing.expect(t, rs[2].read_ok && len(rs[2].text) == len(data), "over 8 MiB under a 64 MiB cap: whole")
+		testing.expect(t, rs[0].cut && len(rs[0].text) == 10, "under 10 bytes: its head, cut")
+		testing.expect_value(t, fsnap_check(), "")
+	}
+
+	// Settings reopened shows what changed while it was closed (an agent's Skill_Write): its own
+	// inputs, never the stores' read meanwhile.
+	@(test)
+	fsnap_settings_reopened_shows_a_write :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		_ = fsnap_fix(t, "fsnap-reopen")
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle(), "Tools open")
+		fsnap_view(42, .Sessions)
+		testing.expect(t, fsnap_settle(), "closed")
+		r := run_command(Skill_Write{op = "add", name = "fsnap-new-skill", description = "Written while closed", body = "1. Run `git status` in the project.\n2. Verify that it lists no changes.\n\n## Error Recovery\n\n- If `git status` fails, run `git init` first.\n"}, Caller{kind = .Script})
+		testing.expect(t, r.ok, r.error)
+		testing.expect(t, fsnap_settle(), "the stores read it, Settings closed")
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle(), "reopened")
+		testing.expect(t, strings.contains(fmt.tprintf("%v", ui_sup.cp.skills), "fsnap-new-skill"), "reopened: the new skill shows")
+	}
+
+	// A dismissed proposal never comes back: every Atlas gather after Proposal_Dismiss (its .Atlas
+	// bump pokes the snapshot) reads the file as written, so the list and its count (the badge)
+	// never show it again.
+	@(test)
+	fsnap_dismissed_proposal_stays_gone :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		_ = fsnap_fix(t, "fsnap-dismiss")
+		pending_proposals_reset_cache_for_test()
+		defer pending_proposals_reset_cache_for_test()
+		ids: [2]string
+		for &id, i in ids {
+			err: string
+			id, _, err = pending_proposals_stage({kind = "customization", signature = fmt.tprintf("fsnap_%d", i), summary = "a card"})
+			testing.expect(t, err == "", err)
+		}
+		ui_control_plane_bump({.Atlas}) // a new proposal (atlas_live_state_sync)
+		fsnap_view(0, .Sessions)
+		testing.expect(t, fsnap_settle())
+		listed :: proc(id: string) -> bool {
+			for p in ui_sup.cp.atlas.proposals.proposals do if p.id == id do return true
+			return false
+		}
+		testing.expect(t, ui_sup.cp.atlas.proposals.count == 2 && listed(ids[0]), "both listed")
+		before := ui_sup.atlas_key
+		testing.expect(t, run_command(Proposal_Dismiss{id = ids[0]}, Caller{kind = .UI}).ok)
+		gathers := 0
+		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
+			ui_window_view()
+			if ui_sup.atlas_key != before {
+				before = ui_sup.atlas_key
+				gathers += 1
+				testing.expectf(t, !listed(ids[0]) && ui_sup.cp.atlas.proposals.count == 1, "always: Atlas gather %d after the dismiss shows it gone (count %d)", gathers, ui_sup.cp.atlas.proposals.count)
+				if gathers == 1 do testing.expect(t, fsnap_after_now(), "and another pass after it") // bytes from before never come back
+				else if gathers >= 2 do break
+				ui_control_plane_bump({.Atlas})
+			}
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, gathers >= 2, "sometimes: Atlas was gathered again after the dismiss")
+	}
+
+	// What the gather reads in memory moves the view with no timer: a project added (by anyone), the
+	// coding agents checklist refreshed, Claude Code's lists read by their worker.
+	@(test)
+	fsnap_inputs_move_the_view :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-inputs")
+		shows :: proc(what: string) -> bool {return strings.contains(fmt.tprintf("%v", ui_sup.cp), what)}
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle())
+
+		added := fmt.tprintf("%s/proj-added", f.root)
+		testing.expect(t, os.make_directory_all(added) == nil)
+		testing.expect(t, !shows("proj-added"))
+		r := run_command(Add_Project{cwd = added}, Caller{kind = .UI})
+		testing.expect(t, r.ok, r.error)
+		fsnap_view(42, .Tools) // the same focus: the list alone moved
+		testing.expect(t, fsnap_settle())
+		testing.expect(t, shows("proj-added"), "a project added shows")
+
+		harness_facts_probe = proc() -> Harness_Facts {
+			f: Harness_Facts
+			f.installed[.Codex], f.bin[.Codex], f.version[.Codex] = true, "/fake/codex", "9.8.7"
+			return f
+		}
+		defer {
+			harness_facts_probe = nil
+			clear(&harness_items)
+		}
+		testing.expect(t, !shows("9.8.7"))
+		harness_checklist_refresh(bump = false)
+		testing.expect(t, fsnap_settle())
+		testing.expect(t, shows("9.8.7"), "the checklist's refresh shows")
+
+		claude_lists_reset()
+		defer claude_lists_reset()
+		testing.expect(t, tk_write(fmt.tprintf("%s/.claude/settings.json", f.home_dir), `{"enabledPlugins":{"fsnap-plugin@market":true}}`))
+		testing.expect(t, !shows("fsnap-plugin"))
+		claude_lists_refresh_now() // the worker's work, here
+		testing.expect(t, fsnap_settle())
+		testing.expect(t, shows("fsnap-plugin"), "Claude Code's lists show")
+	}
+
+	// A gather's miss never caches a harness as missing: with nvm's default alias layered
+	// (default -> lts/* -> lts/iron -> a version), each layer is a miss first, and the harness is
+	// found once the snapshot holds them all.
+	@(test)
+	fsnap_harness_miss_never_latches :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-harness")
+		tk_env(t, "DECKHAND_CLAUDE_BIN", "")
+		tk_env(t, "PATH", "/usr/bin:/bin") // never the developer's own claude
+		nvm := fmt.tprintf("%s/.nvm", f.home_dir)
+		for v in ([]string{"v20.1.0", "v22.3.0"}) do testing.expect(t, tk_write(fmt.tprintf("%s/versions/node/%s/bin/claude", nvm, v), "#!/bin/sh\n"))
+		for v in ([]string{"v20.1.0", "v22.3.0"}) do testing.expect(t, os.chmod(fmt.tprintf("%s/versions/node/%s/bin/claude", nvm, v), {.Read_User, .Write_User, .Execute_User}) == nil)
+		testing.expect(t, tk_write(fmt.tprintf("%s/alias/default", nvm), "lts/*\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/alias/lts/*", nvm), "lts/iron\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/alias/lts/iron", nvm), "v20.1.0\n"))
+		want := fmt.tprintf("%s/versions/node/v20.1.0/bin", nvm)
+		harness_recheck(.Claude)
+		defer harness_recheck(.Claude)
+		missed := 0
+		path: string
+		found: bool
+		for _ in 0 ..< 50 {
+			m := 0
+			{
+				fsnap_scope()
+				before := fsnap_misses()
+				path, found = harness_installed(.Claude)
+				m = fsnap_misses() - before
+			}
+			testing.expect(t, harness_found[.Claude] != .No, "always: a miss never caches 'not installed'")
+			if m == 0 do break
+			missed += 1
+			testing.expect(t, found, "a miss: there, asked again")
+			testing.expect(t, fsnap_next_pass())
+		}
+		testing.expect(t, missed >= 2, "sometimes: the layers missed one after another")
+		testing.expect(t, found && harness_found[.Claude] == .Yes && strings.has_prefix(path, want), path)
+	}
 }

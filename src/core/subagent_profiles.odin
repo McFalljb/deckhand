@@ -583,7 +583,7 @@ subagent_read_file_bounded_nofollow :: proc(
 	if memory_is_symlink_path(path) {
 		return "", 0, false, "refused symlink"
 	}
-	r := path_read(path, true, FSNAP_READ_MAX)
+	r := path_read(path, true, max_bytes) // its first max_bytes when bigger (cut)
 	switch {
 	case r.errno == .ENOENT: return "", 0, false, ""
 	case r.errno == .ELOOP: return "", 0, false, "refused symlink"
@@ -592,8 +592,8 @@ subagent_read_file_bounded_nofollow :: proc(
 	}
 	file_size = r.stamp.size
 	if file_size <= 0 do return "", 0, true, ""
-	if !r.read_ok do return "", file_size, false, "cannot read file: too large or refused"
-	slice_bytes := transmute([]u8)r.text[:min(len(r.text), max_bytes)]
+	if !r.read_ok && !r.cut do return "", file_size, false, "cannot read file"
+	slice_bytes := transmute([]u8)r.text
 	if file_size > i64(max_bytes) {
 		slice_bytes = subagent_trim_incomplete_utf8(slice_bytes)
 	}

@@ -259,16 +259,16 @@ client_mods_never_block_the_frame :: proc(t: ^testing.T) {
 	read(t, env)
 	client_mods_tick()
 	testing.expect(t, !cw.sock_wait(&env.fc.core, 0), "one ask at a time")
-	rev := core.ui_control_plane_atlas_rev
+	rev := core.ui_control_plane_part_rev[.Atlas]
 	answer(t, env, id, true, LIST_A)
 	client_mods_tick()
-	testing.expect_value(t, core.ui_control_plane_atlas_rev, rev + 1)
+	testing.expect_value(t, core.ui_control_plane_part_rev[.Atlas], rev + 1)
 	r = read(t, env)
 	testing.expect(t, r.ok && r.data == LIST_A, "the new list")
 	client_mods_tick()
 	answer(t, env, asked(t, env), true, LIST_A)
 	client_mods_tick()
-	testing.expect_value(t, core.ui_control_plane_atlas_rev, rev + 1) // the same list: nothing to read again
+	testing.expect_value(t, core.ui_control_plane_part_rev[.Atlas], rev + 1) // the same list: nothing to read again
 
 	// a failed answer, then a silence past the timeout: the last good list stays
 	endings := 0 // sometimes: each ending ran
@@ -287,7 +287,7 @@ client_mods_never_block_the_frame :: proc(t: ^testing.T) {
 	r = read(t, env)
 	testing.expect(t, r.ok && r.data == LIST_A, "a failure keeps the last good list")
 	testing.expect_value(t, endings, 2)
-	testing.expect_value(t, core.ui_control_plane_atlas_rev, rev + 1)
+	testing.expect_value(t, core.ui_control_plane_part_rev[.Atlas], rev + 1)
 
 	// the core's own change: at the next due ask while the page is in front
 	client_mods.wanted = false

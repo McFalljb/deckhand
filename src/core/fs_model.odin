@@ -1648,6 +1648,6 @@ review_prompt_write_allowed :: proc(caller: Caller, path: string) -> bool {
 @(private = "package")
 review_read_text_bounded :: proc(path: string, max_bytes: int, nofollow: bool, allocator := context.temp_allocator) -> (text: string, ok: bool) {
 	if path == "" do return "", false
-	r := path_read(path, nofollow, max_bytes, allocator, live = true) // never a credential's bytes
-	return r.text, r.read_ok && r.text != ""
+	r := path_read(path, nofollow, max_bytes, allocator, live = true) // never a credential's bytes; its head when bigger
+	return r.text, (r.read_ok || r.cut) && r.text != ""
 }

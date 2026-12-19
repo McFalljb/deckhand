@@ -649,9 +649,10 @@ The window's frame and the core's tick must not wait for a slow `open(2)` (#635)
 builds `src/core/frame_io.odin` checks it: `frame_io_scope` marks the frame path
 (`ui_window_view`, `ui_supervisor_cp`), and every filesystem call the control plane's gathers
 can reach passes its path through `fio` (`fio_c` for a C string). Inside a scope the call is
-counted by its site and part (`frame_io_take`), and a dev build logs each new site once. With the
-file snapshot on (below) such a call is a failure: a unit test logs an error, a scene fails at its
-end (`frame_io_failures`). Nothing is allowed.
+counted by its site and part (`frame_io_take`), and a dev build logs each new site once. Inside a
+gather's `fsnap_scope` (below) such a call is a failure: a unit test logs an error, a scene fails at
+its end (`frame_io_failures`). Nothing is allowed. The projection and permission checks around the
+gather run live and are only reported.
 A filesystem call added on that path goes through `fio` too, and through a helper that answers
 from the snapshot (`path_stat`, `path_lstat`, `fs_real`, `path_read`, `fsnap_list`).
 

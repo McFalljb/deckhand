@@ -909,7 +909,7 @@ agent_setup_scoped_projection :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(cp.tools), len(defs))
 	for x in cp.tools {
 		testing.expect(t, x.on == 2 && x.of == 50 && x.project.on && !x.global.on)
-		for p in x.projects do testing.expect_value(t, p.on, p.ws.key == e.proj_dir || p.ws.key == e.proj_b)
+		for p in x.projects do testing.expect_value(t, p.on, cp.workspaces[p.ws].key == e.proj_dir || cp.workspaces[p.ws].key == e.proj_b)
 	}
 	testing.expectf(t, scratch.total_used < 3 * 1024 * 1024, "scoped tools retained %d bytes", scratch.total_used)
 }

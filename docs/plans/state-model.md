@@ -133,6 +133,40 @@ snapshot thread and gather are deleted. Test: a scene switches projects with the
 held and the window keeps drawing; a twin test compares the window's view from the section with
 the core's own.
 
+As built: the core gathers at the end of each inbox drain while a window over `core.sock` is
+attached (`ui_cp_window_tick`) and sends the `control_plane` section, cached on a generation that
+moves only when a part was gathered again (`ui_cp_section`). Its hello lists `control_plane_v1`.
+Kept, for now:
+
+- **The fallback.** A window whose core lacks the feature (Use previous core, a handover's
+  predecessor) gathers its own, as before; its Atlas Mods says to update the core (the mod-list
+  poll is gone). To delete with the next cut of the oldest supported core.
+- **The window's snapshot thread.** Its worktrees and Changes part (`wt_where`) still reads through
+  the window's own snapshot; only that part does.
+- **In process** the window reads the core's own gather (one process, one copy): no section.
+- `claude_accounts_refresh` in a replica stays: the window's Settings rows read the accounts too.
+
+The gather also left process globals the window's views read: pi's restart bar compared the tab's
+extensions with `pi_optional_present`, which only the window's own gather filled. The section carries
+the core's mask (`pi_extras`), and `pi_reload_extras` reads it in a fed window.
+
+The window takes a section only on its own replica (`replica_cp_take`, never a machine's mirror),
+decoded apart from the rest: one it can't read or show, `null`, or a `state.full` without one leaves
+it gathering its own; abandoning the core for the in-process fallback drops it. A delta can carry a
+new focus before the core's section for it: the window shows that focus loading until the section's
+`focus_project` and `harness` are its own. What the core's gather reads and no command moved moves
+the key too: a mod's use or drift (coalesced, once a second: `mod_host_tick`), and the harness rows,
+which the core now looks at for a window over `core.sock` on Settings and the setup sheet
+(`core_live_tick`, again at its Refresh). The section's shape is pinned to the feature name
+(`control_plane_shape_is_its_feature`).
+
+Tests: `cp-window` (two processes; one check per bug: the Ship's Log, the runtime column, the mods'
+catalog tools, a change made outside the window's UI tree with its undo, a mod's use count), the
+twin and the frame check (`fsnap_window_view_is_the_cores`), the audience
+(`state_wire_control_plane_window_only`), the section's decoding (`state_read_control_plane_on_its_own`,
+`state_read_control_plane_of_another_focus`, `client_core_control_plane_needs_the_subscribe`), the
+harness rows (`harness_rows_for_a_window_apart`).
+
 ## Removed
 
 The snapshot replaces the caches, timers and duplicates that exist to make the gather's disk reads

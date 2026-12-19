@@ -106,6 +106,11 @@ replica_apply :: proc(r: ^State, text: string, allocator := context.allocator, b
 	before := track && !changed ? replica_mirror_rows(r, sections) : ""
 	context.allocator = allocator
 	if err := replica_commit(r, sections, full, u64(version), allocator); err != "" do return err
+	// the core's control plane, on its own (replica_commit passes it by): one the window can't read
+	// drops only that section. The window's own replica only, never a machine's mirror
+	if r == &state && replica_process && replica_cp_offered {
+		if v, has := sections[SECTION_CONTROL_PLANE]; has || full do replica_cp_take(v, allocator) // a full without it: none
+	}
 	// what the control plane's gather reads in memory here: the core's checklist (live), its
 	// settings (mods paused), pi's version (reload); the projects are in its key (ui_cp_key)
 	for name in ([]string{"live", "settings", "reload"}) do if name in sections {
@@ -279,7 +284,10 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 		err = "state.full: no sessions section"
 		return err
 	}
-	for &os in fixed.open_sessions do if e := layout_problem(&os.ide); e != "" do return fmt.tprintf("ide:%d: %s", os.id, e)
+	for &os in fixed.open_sessions do if e := layout_problem(&os.ide); e != "" {
+		err = fmt.tprintf("ide:%d: %s", os.id, e) // the defer frees what was decoded
+		return err
+	}
 	for &p in panes do if !p.gone {
 		if e := layout_problem(&p.os.session_tree); e != "" {
 			err = fmt.tprintf("panes:%d: %s", p.session, e)

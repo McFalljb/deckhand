@@ -101,13 +101,16 @@ core_live_tick :: proc() {
 	// any window's link: in process too, the window's replica is what its Lua UI reads
 	if !window_attached() do return
 	// a hub (another machine's core) shows this machine's checklist on its row: looked at once per
-	// hub link, and again when the login shell's answer about pi comes
-	if window_link_hub() || window_link_web() { // a browser shows it too: which coding agents are installed here
+	// hub link, and again when the login shell's answer about pi comes. A window over core.sock
+	// shows the core's rows (its control plane) on Settings and the setup sheet: looked at each time
+	// it opens one or asks again (ui_control_plane_note), as its own bridge did in process
+	rows := window_link_window_apart() && (state.focus_widget == "setup" || ui_focus_widget(state.focus_widget) == "settings")
+	if window_link_hub() || window_link_web() || rows { // a browser shows it too: which coding agents are installed here
 		if !live_hub_checked {
 			live_hub_checked = true
-			harness_checklist_refresh(bump = false)
+			harness_checklist_refresh(bump = false, passive = rows)
 		}
-		harness_checklist_tick()
+		harness_checklist_tick(passive = rows)
 	} else do live_hub_checked = false
 	l := live_make(context.temp_allocator)
 	if live_same(&l, &state.live) do return
@@ -120,8 +123,7 @@ core_live_tick :: proc() {
 	window_state_changed()
 }
 
-@(private = "file")
-live_hub_checked: bool
+live_hub_checked: bool // the harness rows were looked at for this link, or for this Settings or setup sheet
 
 @(private = "file")
 live_make :: proc(a: runtime.Allocator) -> Core_Live {

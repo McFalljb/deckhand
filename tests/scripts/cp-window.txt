@@ -1,0 +1,21 @@
+# tests/scripts/cp-window.sh: the window's control plane is the core's (#635). A pi tab runs in the
+# project; a change the core makes outside the window's own UI tree (a script command) shows, and so
+# does a mod's use the core counts (alone: nothing else moves Atlas's part then).
+waitfor ARGS: 15000
+eventually 15000
+assert_view tools "runtime":"confirmed_loaded"
+assert_view tools "id":"mod:notes"
+view_file tools cp-window-tools
+ui_command {"type":"set_project_harness","project_id":$project,"harness":"pi","field":"model","value":"cpw-model"}
+assert_result ok true
+eventually 15000
+assert_view atlas "entry":"setup:project-harnesses"
+assert_view settings "area":"harnesses"
+assert_view atlas "use_count":0
+ui_command {"type":"mod.action","mod_id":"notes","action_id":"open"}
+assert_result ok true
+eventually 15000
+assert_view atlas "use_count":1
+view_file atlas cp-window-atlas
+view_file settings cp-window-settings
+quit

@@ -2188,39 +2188,15 @@ ui_view_agents_bytes_with_row_details :: proc(t: ^testing.T) {
 	for sel in UI_VIEW_SELECTORS do testing.expectf(t, (moved[sel] != base[sel]) == (sel == "agents"), "%s moved: %v", sel, moved[sel] != base[sel])
 }
 
-// A window with a core of its own reads the core's mod list without waiting (client_core.odin):
-// before the core's first answer Atlas's Mods says loading (no error, no items); a failed answer
-// says its own error; a list shows its mods.
+// A window that gathers its own control plane (its core is older: no FEATURE_CONTROL_PLANE) runs no
+// mods in its process: Atlas's Mods says so, never an empty list as if none were installed.
 @(test)
-ui_view_atlas_mods_loading_until_the_core_answers :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	saved_replica, saved_hook := replica_process, replica_mod_list
-	defer replica_process, replica_mod_list = saved_replica, saved_hook
+ui_view_atlas_mods_in_an_older_cores_window :: proc(t: ^testing.T) {
+	saved := replica_process
+	defer replica_process = saved
 	replica_process = true
-	view :: proc() -> json.Object {
-		cp: Ui_Control_Plane
-		cp.atlas = ui_control_plane_gather_atlas()
-		text, _ := ui_view_json(&state, "atlas", {}, &cp)
-		v, err := json.parse_string(text, allocator = context.temp_allocator)
-		assert(err == nil, text)
-		return v.(json.Object)["mods"].(json.Object)
-	}
-	replica_mod_list = proc() -> Result {return {pending = true}}
-	m := view()
-	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, true)
-	testing.expect_value(t, m["error"].(json.String) or_else "?", "")
-	testing.expect_value(t, len(m["items"].(json.Array) or_else nil), 0)
-	replica_mod_list = proc() -> Result {return fail("the core could not read mod-state.json")}
-	m = view()
-	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, false)
-	testing.expect_value(t, m["error"].(json.String) or_else "", "the core could not read mod-state.json")
-	replica_mod_list = proc() -> Result {return {ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"a","name":"A","status":"loaded","hold":"none","hash":"h1","approved_hash":"h1","has_previous":true}]}`}}
-	m = view()
-	items := m["items"].(json.Array) or_else nil
-	testing.expect_value(t, m["loading"].(json.Boolean) or_else false, false)
-	if testing.expect_value(t, len(items), 1) {
-		it := items[0].(json.Object)
-		testing.expect_value(t, it["approved_hash"].(json.String) or_else "", "h1")
-		testing.expect_value(t, it["has_previous"].(json.Boolean) or_else false, true)
-	}
+	cp: Ui_Control_Plane
+	cp.atlas = ui_control_plane_gather_atlas()
+	text, _ := ui_view_json(&state, "atlas", {}, &cp)
+	testing.expectf(t, json_path(text, "mods.error") != "" && json_path(text, "mods.items.#") == "0", "%s", text)
 }

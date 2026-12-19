@@ -106,7 +106,7 @@ Ui_Cp_Workspace :: struct {
 }
 
 Ui_Cp_Assignment :: struct {
-	ws:  ^Ui_Cp_Workspace,
+	ws:  int, // its Ui_Control_Plane.workspaces index (an index: the window gets it over the wire)
 	set: Activation_Mode,
 	on:  bool,
 	why: string,
@@ -184,7 +184,9 @@ Ui_Control_Plane :: struct {
 	harnesses:       []Ui_Cp_Harness,
 	project_harnesses_invalid: bool,
 	applied:         string, // path-free instruction and skill evidence for the focused project/harness
-	// the focused project (the current session's) and its tab's harness
+	// the focused project (the current session's) and its tab's harness; focus_project also
+	// without a workspace (a window compares its own focus: ui_window_view)
+	focus_project:   u64,
 	project:         u64,
 	workspace:       string,
 	harness:         string,
@@ -207,6 +209,7 @@ Ui_Control_Plane :: struct {
 	propose_only:    []string,
 	grants_error:    string,
 	pi_extensions:   []Pi_Optional_Extension, // the integration's optional extensions, each on or off now
+	pi_extras:       u64, // pi_reload_extras() as the gather left it: a window fed by its core reads it (reload.odin's restart bar)
 	undo_change:     u64, // ui_control_plane_undo's
 	undo_area:       string,
 	undo_project:    u64,
@@ -229,7 +232,6 @@ Ui_Cp_Atlas :: struct {
 	adoptions_error: string,
 	mods:            Atlas_Wire_Mod_List,
 	mods_error:      string,
-	mods_loading:    bool, // a window replica: the core has not answered its first mod_list yet
 	memory:          Atlas_Wire_Memory_List,
 	memory_error:    string,
 }
@@ -240,6 +242,9 @@ UI_CP_MEMORY_LIMIT :: 50
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
 	#partial switch c in cmd {
+	case Set_Focus:
+		// a window's Settings or setup sheet, or its Refresh settings files: the harness rows look again (core_live.odin)
+		if caller_kind == .UI && (c.widget == "setup" || ui_focus_widget(c.widget) == "settings") do live_hub_checked = false
 	case Set_Project_Harness, Reset_Project_Harnesses:
 		edit, _ := cmd.(Set_Project_Harness)
 		if id := ui_cp_data_u64(r.data, `"change_id":`); id != 0 do ui_control_plane_undo = {id, edit.project_id, "harnesses"}
@@ -321,6 +326,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	{
 		frame_io_part("pi extensions")
 		cp.pi_extensions = pi_integration_optional(cp.harnesses[int(Harness.Pi)].version)
+		cp.pi_extras = pi_reload_extras()
 	}
 	cp.undo_change, cp.undo_area, cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
 	// the focused project and harness
@@ -329,7 +335,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 			cp.project, cp.workspace, cp.has_project = project, ws, true
 		}
 	}
-	cp.harness = harness
+	cp.focus_project, cp.harness = project, harness
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
 	// a miss drops this gather (fsnap.odin): the parts after it would only read the disk again
@@ -605,7 +611,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 			if !cp.assignments do continue
 			p := &t.projects[n]
 			n += 1
-			p.ws, p.set, p.on = &cp.workspaces[j], r.activation.workspace, r.on
+			p.ws, p.set, p.on = j, r.activation.workspace, r.on
 			if r.source == .Restricted || r.source == .Missing {
 				p.set, _ = catalog_workspace_choice(&f, k, d.id)
 				p.why = r.reason
@@ -703,20 +709,16 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	a.ledger_error = ui_cp_decode(ledger_changes_list(UI_CP_LEDGER_LIMIT), &a.ledger)
 	r, _ = adoption_list_apply(Adoption_List{}, me)
 	a.adoptions_error = ui_cp_decode(r, &a.adoptions)
-	// the mods live in the core: a window with a core of its own reads the list it last had from
-	// it (client_core.odin's client_mods_read: never waited for); the list it would read here is
-	// its own process's, which runs none
-	if replica_process && replica_mod_list != nil do r = replica_mod_list()
-	else do r, _ = apply_mod_list(Mod_List{})
-	if r.pending do a.mods_loading = true
-	else do a.mods_error = ui_cp_decode(r, &a.mods)
+	// the mods live in the core, which sends its list (ui_supervisor.odin); a window gathering its own
+	// (an older core) has none in its process
+	if replica_process do a.mods_error = "Update Deckhand's core to list its mods here"
+	else {
+		r, _ = apply_mod_list(Mod_List{})
+		a.mods_error = ui_cp_decode(r, &a.mods)
+	}
 	r, _ = memory_list_apply(Memory_List{limit = UI_CP_MEMORY_LIMIT}, me)
 	a.memory_error = ui_cp_decode(r, &a.memory)
 }
-
-// The core's mod_list as a window replica last read it, without waiting (client_core.odin sets
-// it): its strings temp; pending before the core's first answer.
-replica_mod_list: proc() -> Result
 
 // Use the same read-only inventory sources as the local user's commands. Never
 // retain the account homes, MCP arguments, plugin configuration or profile bodies in a view.

@@ -93,6 +93,8 @@ Ui_Supervisor :: struct {
 	cp_key:       Ui_Cp_Key, // the inputs when the stores were last read whole
 	cp_waiting:   bool, // a part is due but not gathered whole yet: the last result stays
 	cp_missed:    bool, // the last gather missed a file: again once an input moves (miss_key)
+	cp_gen:       u64, // moves when cp, atlas or settings change (the control_plane section's key)
+	gathers:      int, // gathers run (tests: a window's frame runs none)
 	miss_key:     Ui_Cp_Key,
 	atlas:        Ui_Cp_Atlas, // Atlas's lists as last read (in atlas_arenas)
 	atlas_arenas: Ui_Cp_Arenas,
@@ -549,6 +551,8 @@ ui_supervisor_wants_settings :: proc() -> bool {
 // A gather that missed waits for the next snapshot (its misses woke the thread): never due on
 // every frame or tick meanwhile.
 ui_cp_snapshot_due :: proc() -> bool {
+	// a window fed by its core: its own snapshot answers only its worktrees and Changes (ui_window_view)
+	if replica_cp_fed do return fsnap_ready() && fsnap_moved() != ui_sup.cp_key.moved
 	key := ui_cp_key()
 	if ui_sup.cp_missed && key == ui_sup.miss_key do return false
 	// (never before this process's first gather: one that does not gather, a window fed by the
@@ -576,10 +580,24 @@ ui_cp_key :: proc() -> Ui_Cp_Key {
 	return {fsnap_moved(), ui_control_plane_part_rev[.Stores], ui_control_plane_part_rev[.Atlas], sync.atomic_load(&ui_control_plane_inputs), settings_gen, ledger_generation(), h}
 }
 
+// The window's control plane for a frame, with what the window adds itself (its jobs, worktrees,
+// Changes): a separate core's as the state stream carried it (replica_cp), in process the core's
+// own gather. A separate core without FEATURE_CONTROL_PLANE (an older one: Use previous core, a
+// handover's predecessor) sends none: the window then gathers its own from its own snapshot, as
+// before (a fallback kept until a later clean-up; docs/plans/state-model.md).
 ui_window_view :: proc() -> (view: Ui_Control_Plane) {
 	frame_io_scope("the window's frame") // never the disk (#635; frame_io.odin)
 	fsnap_scope() // every file read here answers from the snapshot (fsnap.odin)
-	view = ui_supervisor_cp()^
+	if replica_cp_fed {
+		view = replica_cp
+		ui_sup.cp_key.moved = fsnap_moved() // the snapshot its worktrees and Changes read (ui_cp_snapshot_due)
+		// a delta can bring another focus before the core's section for it (a reply flushed mid-drain):
+		// its parts show empty until the section is the focus's, never the last one's under its name
+		if p, h := ui_control_plane_focus(&state); p != replica_cp.focus_project || h != replica_cp.harness {
+			c := &replica_cp
+			view = {gathered = true, focus_project = p, harness = h, assignments = c.assignments, pi_extras = c.pi_extras, atlas = c.atlas, undo_change = c.undo_change, undo_area = c.undo_area, undo_project = c.undo_project}
+		}
+	} else do view = ui_supervisor_cp()^
 	view.jobs = jobs_view()
 	frame_io_part("worktrees, changes")
 	root := uv_files_root(&state)
@@ -593,6 +611,86 @@ ui_window_view :: proc() -> (view: Ui_Control_Plane) {
 
 ui_window_view_free :: proc() {
 	if !ui_supervisor_running() do ui_supervisor_cp_free()
+}
+
+// ---- the control_plane section: the core's control plane, to its window ----
+
+FEATURE_CONTROL_PLANE :: "control_plane_v1" // the core sends a window link the control_plane section
+SECTION_CONTROL_PLANE :: "control_plane"
+
+// The window's (with a separate core): the core's control plane as the state stream last carried it
+// (state_read.odin: the replica's allocator, so freed as the replica's sections are), whether its
+// core sends one (its hello listed FEATURE_CONTROL_PLANE: client_core.odin), and whether the last
+// section was read (else the window gathers its own). In process the window reads the core's own
+// (ui_supervisor_cp).
+replica_cp: Ui_Control_Plane
+replica_cp_offered: bool
+replica_cp_fed: bool
+
+// A window in another process is attached (never a hub's or a browser's link): what it shows is
+// gathered here, from the snapshot as the browser's is, and the link goes dirty when it moved, so
+// the section goes with this drain's delta. Between commands (inbox_drain), main thread.
+ui_cp_window_tick :: proc() {
+	if !window_link_window_apart() do return
+	gen := ui_sup.cp_gen
+	_ = ui_supervisor_cp()
+	if ui_sup.cp_gen != gen do window_link_dirty()
+}
+
+@(private = "file")
+ui_cp_wire: struct {
+	gen:  u64, // ui_sup.cp_gen when encoded (a host's stop frees cp, not gen: the last text stays until the next gather)
+	text: string, // heap
+}
+
+// The control_plane section (state_wire.odin): the control plane as last gathered, in the stream's
+// encoding of its type (STATE_WIRE_SKIPS leaves out what the window adds itself). Encoded again only
+// when it moved.
+ui_cp_section :: proc() -> string {
+	if ui_cp_wire.text != "" && ui_cp_wire.gen == ui_sup.cp_gen do return ui_cp_wire.text
+	b := strings.builder_make(context.temp_allocator)
+	wire_write(&b, &ui_sup.cp, type_info_of(Ui_Control_Plane))
+	delete(ui_cp_wire.text, runtime.heap_allocator())
+	ui_cp_wire = {ui_sup.cp_gen, strings.clone(strings.to_string(b), runtime.heap_allocator())}
+	return ui_cp_wire.text
+}
+
+// Why a decoded control plane can't be shown ("" = it can): what a view indexes is in range.
+ui_cp_problem :: proc(cp: ^Ui_Control_Plane) -> string {
+	for &t in cp.tools do for p in t.projects do if p.ws < 0 || p.ws >= len(cp.workspaces) do return "a tool's workspace is out of range"
+	for &h in cp.harnesses do if len(h.account_dirs) > len(h.accounts) do return "an account folder has no label"
+	return ""
+}
+
+// The window reads the control_plane section v (state_read.odin; a: the replica's allocator):
+// null (or a state.full without it) is none; one it can't read is dropped, the rest of the message
+// still applies. Either way the window gathers its own until a section reads again.
+replica_cp_take :: proc(v: json.Value, a: runtime.Allocator) {
+	@(static) logged: bool
+	cp: Ui_Control_Plane
+	_, null := v.(json.Null)
+	ok := v != nil && !null
+	if ok {
+		why := wire_read(v, &cp, type_info_of(Ui_Control_Plane), a)
+		if why == "" do why = ui_cp_problem(&cp)
+		if why != "" {
+			if !logged do fmt.eprintln("Deckhand: the core's control plane did not read, the window gathers its own:", why)
+			logged = true
+			wire_free(&cp, type_info_of(Ui_Control_Plane), a)
+			ok = false
+		}
+	}
+	replica_cp_set(cp, a)
+	replica_cp_fed = ok
+}
+
+// The window takes the section's control plane (a: the replica's allocator).
+replica_cp_set :: proc(cp: Ui_Control_Plane, a: runtime.Allocator) {
+	wire_free(&replica_cp, type_info_of(Ui_Control_Plane), a)
+	replica_cp = cp
+	ui_tools_generation += 1 // the window's own numbering: another core's could repeat one
+	replica_cp.tools_generation = ui_tools_generation
+	ui_control_plane_rev += 1 // its views are projected again (ui_host_bridge.odin)
 }
 
 // Two arenas: the last whole gather's, and the next one's until it is whole (fsnap.odin: a gather
@@ -638,6 +736,7 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	settings := ui_supervisor_settings_stale(key, project)
 	ui_sup.cp_waiting = stores || atlas || settings
 	if ui_sup.cp_waiting && ui_cp_snapshot_due() {
+		ui_sup.gathers += 1
 		misses := fsnap_misses()
 		cp: Ui_Control_Plane
 		s: Ui_Cp_Settings
@@ -678,21 +777,25 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 			if settings do ui_sup.settings, ui_sup.settings_read, ui_sup.settings_project, ui_sup.settings_key = s, true, project, key
 			if atlas do ui_sup.atlas, ui_sup.atlas_read, ui_sup.atlas_key = a, true, key
 			ui_sup.cp_waiting = false
+			ui_sup.cp_gen += 1
 		}
 	}
 	// another project or harness, not read whole yet (the snapshot not ready, or a miss): its
 	// parts show empty until they are, never the last one's under its name
 	if ui_sup.cp_project != project || ui_sup.cp_harness != harness {
-		ui_sup.cp = {gathered = true, harness = harness, assignments = ui_supervisor_wants_assignments()}
+		ui_sup.cp = {gathered = true, focus_project = project, harness = harness, assignments = ui_supervisor_wants_assignments(), pi_extras = ui_sup.cp.pi_extras} // (pi's restart mask is no project's)
 		ui_tools_generation += 1
 		ui_sup.cp.tools_generation = ui_tools_generation
 		ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_loading = project, harness, true
 		if ui_sup.settings_project != project do ui_sup.settings, ui_sup.settings_read = {}, false
+		ui_sup.cp_gen += 1
 	}
 	ui_sup.cp.atlas = ui_sup.atlas
 	ui_cp_apply_settings(&ui_sup.cp, ui_sup.settings)
 	// in memory: as they are now
-	ui_sup.cp.undo_change, ui_sup.cp.undo_area, ui_sup.cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
+	u := &ui_control_plane_undo
+	if ui_sup.cp.undo_change != u.change_id || ui_sup.cp.undo_area != u.area || ui_sup.cp.undo_project != u.project_id do ui_sup.cp_gen += 1
+	ui_sup.cp.undo_change, ui_sup.cp.undo_area, ui_sup.cp.undo_project = u.change_id, u.area, u.project_id
 	return &ui_sup.cp
 }
 

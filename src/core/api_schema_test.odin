@@ -8,6 +8,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -466,4 +467,22 @@ agent_memory_requires_local_opt_in :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Set_Atlas_Learns{on = true}, ui).ok && state.settings.atlas_learns)
 	testing.expect(t, json_path(run_command(Memory_Loaded{}, ui).data, "enabled") == "true")
 	testing.expect(t, run_command(Set_Atlas_Learns{on = false}, ui).ok && !state.settings.atlas_learns)
+}
+
+// The control_plane section's shape is FEATURE_CONTROL_PLANE's: a field, a type or an enum value
+// changed in what it carries is another feature (control_plane_v2), so a window that knows only
+// the old shape gathers its own instead of misreading the core's. The hash is of the shape as the
+// schema writes it (collect_types); on a change, bump the feature and set the hash it prints.
+@(test)
+control_plane_shape_is_its_feature :: proc(t: ^testing.T) {
+	SHAPE :: [2]string{"control_plane_v1", "e6f7dc32109a3ef6"}
+	types := make(map[string]string, context.temp_allocator)
+	collect_types(type_info_of(Ui_Control_Plane), &types)
+	collect_types(type_info_of(Ui_Cp_Overlay), &types) // inside an unnamed struct (overlays)
+	names, _ := slice.map_keys(types, context.temp_allocator)
+	slice.sort(names)
+	b := strings.builder_make(context.temp_allocator)
+	for n in names do fmt.sbprintf(&b, "%s %s\n", n, types[n])
+	got := fmt.tprintf("%x", hash.fnv64a(transmute([]u8)strings.to_string(b)))
+	testing.expectf(t, FEATURE_CONTROL_PLANE == SHAPE[0] && got == SHAPE[1], "the control_plane section's shape is %s, not %s's: bump FEATURE_CONTROL_PLANE and set its hash", got, FEATURE_CONTROL_PLANE)
 }

@@ -620,15 +620,6 @@ scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: strin
 // ---- single-line frontmatter & CSV parsing / formatting ----
 
 @(private = "file")
-scope_unquote :: proc(raw: string) -> string {
-	s := strings.trim_space(raw)
-	if len(s) >= 2 && ((s[0] == '"' && s[len(s) - 1] == '"') || (s[0] == '\'' && s[len(s) - 1] == '\'')) {
-		return strings.trim_space(s[1:len(s) - 1])
-	}
-	return s
-}
-
-@(private = "file")
 scope_token_has_bad_chars :: proc(tok: string) -> bool {
 	if tok == "" do return true
 	for i in 0 ..< len(tok) {
@@ -654,13 +645,13 @@ scope_append_invalid_line :: proc(scope: ^Artifact_Scope, raw_line: string, allo
 }
 
 scope_is_clear_token :: proc(raw: string) -> bool {
-	s := strings.to_lower(scope_unquote(raw), context.temp_allocator)
+	s := strings.to_lower(strings.trim_space(fm_unquote(raw, strip_comments = false, allow_cr_escape = false)), context.temp_allocator)
 	return s == "*" || s == "all"
 }
 
 @(private = "package")
 scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, ok: bool, err: string) {
-	val := scope_unquote(raw_val)
+	val := strings.trim_space(fm_unquote(raw_val, strip_comments = false, allow_cr_escape = false))
 	if val == "" {
 		return nil, false, fmt.tprintf("%s must not be empty", axis)
 	}

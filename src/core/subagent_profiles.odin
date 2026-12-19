@@ -412,49 +412,9 @@ subagent_role_meta :: proc(role: string) -> (meta: Subagent_Role_Meta, ok: bool)
 // either an empty frontmatter block (`---\n---`) or a non-blank first line with at least one `key:` line.
 @(private = "package")
 subagent_strip_yaml_frontmatter :: proc(text: string) -> string {
-	s := text
-	if strings.has_prefix(s, "\xef\xbb\xbf") {
-		s = s[3:]
-	}
-	// First line must be `---[ \t]*\r?\n`
-	nl0 := strings.index_byte(s, '\n')
-	if nl0 < 0 do return text
-	first := s[:nl0]
-	if len(first) > 0 && first[len(first) - 1] == '\r' do first = first[:len(first) - 1]
-	if !subagent_fm_is_fence(first) do return text
-
-	rest := s[nl0 + 1:]
-	// Inspect the second line
-	nl1 := strings.index_byte(rest, '\n')
-	line1 := nl1 >= 0 ? rest[:nl1] : rest
-	line1_clean := len(line1) > 0 && line1[len(line1) - 1] == '\r' ? line1[:len(line1) - 1] : line1
-
-	// Empty frontmatter: `---\n---`
-	if subagent_fm_is_fence(line1_clean) {
-		return nl1 >= 0 ? rest[nl1 + 1:] : ""
-	}
-	// Blank second line: horizontal rule `---\n\n...`, NOT frontmatter.
-	if subagent_fm_is_horiz_ws(line1_clean) {
-		return text
-	}
-
-	// Scan for closing `---` line while checking for at least one `key:` line.
-	has_key := false
-	pos := 0
-	for pos <= len(rest) {
-		rem := rest[pos:]
-		nl := strings.index_byte(rem, '\n')
-		raw_line := nl >= 0 ? rem[:nl] : rem
-		line := len(raw_line) > 0 && raw_line[len(raw_line) - 1] == '\r' ? raw_line[:len(raw_line) - 1] : raw_line
-		if subagent_fm_is_fence(line) {
-			if !has_key do return text
-			return nl >= 0 ? rest[pos + nl + 1:] : ""
-		}
-		if subagent_fm_is_key_line(line) {
-			has_key = true
-		}
-		if nl < 0 do break
-		pos += nl + 1
+	sp := frontmatter_split(text, SUBAGENT_FM_SPLIT_OPTS)
+	if sp.closed && (sp.is_empty_block || sp.has_key) {
+		return sp.body
 	}
 	return text
 }
@@ -1721,12 +1681,7 @@ SUBAGENT_PROFILE_HASH_ABSENT :: "absent"
 @(private = "package")
 subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
 	if text == "" do return false
-	s, _ := strings.remove_all(text, "\x00", context.temp_allocator)
-	for strings.has_prefix(s, "\xef\xbb\xbf") {
-		s = s[3:]
-	}
-	s, _ = strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
-	s, _ = strings.replace_all(s, "\r", "\n", context.temp_allocator)
+	s := fm_normalize_text(text, strip_nul = true, strip_all_boms = true, normalize_cr = true, allocator = context.temp_allocator)
 	trimmed := strings.trim_left_space(s)
 	if strings.has_prefix(trimmed, "---") {
 		return true
@@ -1741,9 +1696,9 @@ subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
 // (if present) and remaining body text without re-serializing or dropping unknown keys/comments.
 @(private = "package")
 subagent_split_raw_frontmatter :: proc(raw: string) -> (fm_prefix, body: string, has_fm: bool) {
-	stripped := subagent_strip_yaml_frontmatter(raw)
-	if len(stripped) < len(raw) {
-		return raw[:len(raw) - len(stripped)], stripped, true
+	sp := frontmatter_split(raw, SUBAGENT_FM_SPLIT_OPTS)
+	if sp.closed && (sp.is_empty_block || sp.has_key) {
+		return sp.header, sp.body, true
 	}
 	return "", raw, false
 }
@@ -2566,17 +2521,13 @@ subagent_convert_native_to_canonical :: proc(cf: Subagent_Custom_File, raw, targ
 					k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
 					v := strings.trim_space(lt[colon + 1:])
 					if k == "disallowedtools" && len(fm.exclude_tools) == 0 {
-						dis := make([dynamic]string, 0, 4, context.temp_allocator)
-						for part in strings.split(v, ",", context.temp_allocator) {
-							pt := strings.trim_space(strings.trim(part, `"'[]`))
-							if pt != "" do append(&dis, pt)
-						}
+						dis := fm_parse_inline_list(v, context.temp_allocator)
 						if len(dis) > 0 {
-							fm.exclude_tools = dis[:]
+							fm.exclude_tools = dis
 							continue
 						}
 					} else if k == "effort" && fm.thinking == "" {
-						ev := strings.to_lower(strings.trim_space(strings.trim(v, `"'`)), context.temp_allocator)
+						ev := strings.to_lower(fm_unquote(v, allocator = context.temp_allocator), context.temp_allocator)
 						if norm, ok := subagent_thinking_valid(ev); ok && norm != "" {
 							fm.thinking = norm
 							continue

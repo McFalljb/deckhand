@@ -1258,9 +1258,9 @@ files_retry :: proc(dir: string) {
 // per rebuild rather than rediscovering every identity on every frame.
 files_web_safe :: proc(root, path: string, creds: ^Credential_Snapshot, marks: ^Credential_Mark_Cache, places: ^map[string]bool) -> bool {
 	if !within(path, root) || fs_in_git(path) || fs_real(path) != path || wt_secret_name(filepath.base(path)) ||
-	   show_secret(path, creds.real_home) || credential_path_snap(path, creds, marks) {return false}
+	   fsio_secret_path(path, creds.home, creds.real_home) || fsio_cred_match_path(path, creds, marks) {return false}
 	k, st := path_stat(path)
-	if k == .File && len(creds.ids) > 0 && credential_inode(st.dev, st.inode, creds.ids) do return false
+	if k == .File && len(creds.ids) > 0 && fsio_cred_inode_match(st.dev, st.inode, creds.ids[:]) do return false
 	// Flat index hits do not pass through files_walk's directory checks. As in
 	// find_files, even ordinary names inside a credential place are private.
 	dir := k == .Dir ? path : tdir(path)

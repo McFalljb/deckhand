@@ -114,38 +114,8 @@ sidebar_make_room :: proc(list: ^[dynamic]string, is_project: bool) -> bool {
 	return len(list) < SIDEBAR_LIST_MAX
 }
 
-// Which agent a session row runs: an icon on every row (ui_sidebar.odin), the New session
-// picker (harness.odin) and agent tabs. A new harness adds one entry to HARNESSES.
-Harness :: enum u8 {
-	Pi,
-	Claude,
-	Codex, // a Codex CLI tab is a Claude tab record with harness .Codex (codex.odin)
-	Agy, // Google's Antigravity CLI (agy) tab: a Claude tab record with harness .Agy (agy.odin)
-	Copilot, // GitHub Copilot CLI (copilot) tab: a Claude tab record with harness .Copilot (copilot.odin)
-}
-
-// A harness's name, its logo (an Icon that draws a logos.odin mark; .None while it has none)
-// and the plain glyph drawn without a logo.
-Harness_Mark :: struct {
-	name:  string,
-	logo:  Icon,
-	glyph: Icon,
-}
-HARNESSES := [Harness]Harness_Mark {
-	.Pi      = {name = "pi", logo = .Logo_Pi, glyph = .Harness_Pi},
-	.Claude  = {name = "Claude Code", logo = .Logo_Claude if LOGO_CLAUDE_ON else .None, glyph = .Harness_Claude}, // logos.odin: LOGO_CLAUDE_ON
-	.Codex   = {name = "Codex", logo = .None, glyph = .Harness_Codex}, // no logo of its own: a plain prompt glyph
-	.Agy     = {name = "Antigravity", logo = .None, glyph = .Harness_Agy}, // no logo of its own: a plain arch glyph
-	.Copilot = {name = "Copilot", logo = .None, glyph = .Harness_Copilot}, // no logo of its own: a plain glyph
-}
-
-// The icon a harness shows: its logo, else its glyph.
-harness_mark_icon :: proc(m: Harness_Mark) -> Icon {return m.logo != .None ? m.logo : m.glyph}
-harness_icon :: proc(h: Harness) -> Icon {return harness_mark_icon(HARNESSES[h])}
-
-// A session row's harness icon. A dimmed row (hidden, its folder gone) gets the plain glyph,
-// drawn in the muted colour: a logo keeps its own colours and is never faded.
-harness_row_icon :: proc(h: Harness, dimmed: bool) -> Icon {return dimmed ? HARNESSES[h].glyph : harness_icon(h)}
+// Harness, Harness_Mark, HARNESSES, harness_mark_icon, harness_icon and harness_row_icon
+// live in harness_adapters.odin (backed by HARNESS_SPECS).
 
 // An open session's row icon after its place: its harness's, none for a Files session (no agent).
 open_session_row_icon :: proc(s: ^Open_Session, dimmed: bool) -> Icon {

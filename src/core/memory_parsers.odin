@@ -120,7 +120,7 @@ memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
 			ht := strings.trim_right(home, "/")
 			expanded = len(t) == 1 ? ht : strings.concatenate({ht, t[1:]}, context.temp_allocator)
 		}
-		if memory_is_secret_path_pure(expanded, home, real_home) do return true
+		if fsio_secret_path(expanded, home, real_home) do return true
 
 		norm, _ := strings.replace_all(expanded, "\\", "/", context.temp_allocator)
 		low := strings.to_lower(norm, context.temp_allocator)

@@ -99,8 +99,8 @@ fsio_read_result_check :: proc(r: Fsio_Read_Result, opts: Fsio_Read_Opts) -> str
 // Pure snapshot credential check shared by fsio_read_fd and fsnap_refuse.
 fsio_cred_refuse_snap :: proc(creds: ^Credential_Snapshot, marks: ^Credential_Mark_Cache, path, real: string, regular: bool, stamp: Disk_Stamp) -> string {
 	if !regular || creds == nil do return ""
-	for c in creds.ids do if c.dev == stamp.dev && c.inode == stamp.inode do return "credential path refused"
-	if credential_path_snap(real != "" ? real : path, creds, marks) do return "credential path refused"
+	if fsio_cred_inode_match(stamp.dev, stamp.inode, creds.ids[:]) do return "credential path refused"
+	if fsio_cred_match_path(real != "" ? real : path, creds, marks) do return "credential path refused"
 	return ""
 }
 

@@ -105,7 +105,7 @@ skill_is_ignored_metadata_name :: proc(name: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 skill_asset_is_credential_name :: proc(name: string, is_dir: bool) -> bool {
 	low := strings.to_lower(name, context.temp_allocator)
 	if is_dir {
@@ -113,9 +113,9 @@ skill_asset_is_credential_name :: proc(name: string, is_dir: bool) -> bool {
 	}
 	if secret_looking_name(low) do return true
 	if strings.has_suffix(low, ".kdbx") do return true
+	for f in PI_SIGN_IN_FILES do if low == f do return true
 	switch low {
-	case "auth.json", "oauth.json", "mcp-auth.json", "models-store.json",
-	     "credentials.json", ".credentials.json", ".claude.json", "acp_token.json":
+	case "credentials.json", ".credentials.json", ".claude.json", "acp_token.json":
 		return true
 	}
 	return false

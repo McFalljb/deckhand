@@ -400,13 +400,14 @@ ledger_write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 	return true
 }
 
-// Snapshot of credential file (dev, ino) pairs and real $HOME, taken once per hash/record target
-// inside a dedicated virtual.Arena so directory traversal does zero per-file credential scans.
+// Snapshot of credential directories, sign-in (dev, ino) pairs, and mark cache taken once
+// per hash/record target inside a dedicated virtual.Arena so directory traversal does zero
+// per-file credential scans.
 @(private = "file")
 Ledger_Cred_Snap :: struct {
-	arena:     virtual.Arena,
-	ids:       []Cred_Id,
-	real_home: string,
+	arena: virtual.Arena,
+	snap:  Credential_Snapshot,
+	marks: Credential_Mark_Cache,
 }
 
 @(private = "file")
@@ -416,8 +417,8 @@ ledger_cred_snap_init :: proc(s: ^Ledger_Cred_Snap) {
 	saved := context.temp_allocator
 	context.temp_allocator = sa
 	defer context.temp_allocator = saved
-	s.ids = credential_ids()
-	s.real_home = fs_real(os.get_env("HOME", sa))
+	s.snap = credential_snapshot(sa)
+	s.marks = credential_mark_cache_init(sa)
 }
 
 @(private = "file")
@@ -427,8 +428,7 @@ ledger_cred_snap_destroy :: proc(s: ^Ledger_Cred_Snap) {
 
 @(private = "file")
 ledger_is_cred_inode :: proc(dev, ino: u64, ids: []Cred_Id) -> bool {
-	for c in ids do if c.dev == dev && c.inode == ino do return true
-	return false
+	return fsio_cred_inode_match(dev, ino, ids)
 }
 
 @(private = "file")
@@ -436,7 +436,7 @@ ledger_path_is_secret :: proc(p: string, cred: ^Ledger_Cred_Snap, scratch: runti
 	saved := context.temp_allocator
 	context.temp_allocator = scratch
 	defer context.temp_allocator = saved
-	return settings_credential_name(p) || show_secret(p, cred.real_home)
+	return fsio_cred_match_path(p, &cred.snap, &cred.marks) || fsio_secret_path(p, cred.snap.home, cred.snap.real_home)
 }
 
 // Opens path with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, fstat (reg or dir), verifies
@@ -480,7 +480,7 @@ ledger_open_checked :: proc(path: string, cred: ^Ledger_Cred_Snap, expect_canon 
 		posix.close(fd)
 		return -1, {}, "", false, "credential or secret path refused"
 	}
-	if posix.S_ISREG(st.st_mode) && ledger_is_cred_inode(u64(st.st_dev), u64(st.st_ino), cred.ids) {
+	if posix.S_ISREG(st.st_mode) && ledger_is_cred_inode(u64(st.st_dev), u64(st.st_ino), cred.snap.ids[:]) {
 		posix.close(fd)
 		return -1, {}, "", false, "credential file refused"
 	}
@@ -605,7 +605,7 @@ ledger_hash_dir :: proc(
 				return false, wwhy
 			}
 		} else if posix.S_ISREG(cst.st_mode) {
-			if ledger_is_cred_inode(u64(cst.st_dev), u64(cst.st_ino), cred.ids) {
+			if ledger_is_cred_inode(u64(cst.st_dev), u64(cst.st_ino), cred.snap.ids[:]) {
 				posix.close(cfd)
 				return false, "credential file refused"
 			}

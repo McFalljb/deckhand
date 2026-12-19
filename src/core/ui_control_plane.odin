@@ -515,7 +515,9 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		t.name, t.owner, t.origin, t.version = d.name, d.owner, d.origin, d.version
 		t.local, t.locked = d.project != "", d.locked
 		t.global = catalog_resolve(&f, defs, gctx, d.id)
-		t.found_by_harness = d.kind == "prompts" && (d.owner == "pi" || d.owner == "claude")
+		if d.kind == "prompts" {
+			_, t.found_by_harness = harness_adapter_find(d.owner)
+		}
 		t.all, _ = catalog_global_on(&f, &d)
 		if t.local do t.all = false
 		here := false

@@ -103,6 +103,7 @@ Tool_Def :: struct {
 	locked:          bool,
 	default_on:      bool,
 	invalid:         bool, // restriction data that could not be read: blocked everywhere
+	shadows_bundled: bool `json:"-"`, // runtime-only: native prompt shadows a same-id bundled ("deckhand") prompt
 }
 
 // One stored workspace choice. origin: "user" or "template:<template id>".

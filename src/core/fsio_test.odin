@@ -310,8 +310,9 @@ when ODIN_TEST {
 		testing.expect_value(t, kind, Path_Kind.File)
 
 		// Pure snapshot credential refusal by inode (dev, ino).
-		ids := [1]Cred_Id{{dev = st.dev, inode = st.inode}}
-		snap := Credential_Snapshot{ids = ids[:]}
+		ids := make([dynamic]Cred_Id, context.temp_allocator)
+		append(&ids, Cred_Id{dev = st.dev, inode = st.inode})
+		snap := Credential_Snapshot{ids = ids}
 		r := fsio_read(secret, {max_bytes = 1024, nofollow = true, creds = &snap, use_fsnap = false})
 		testing.expect_value(t, r.err, Fsio_Read_Error.Refused)
 		testing.expect(t, r.refused != "")

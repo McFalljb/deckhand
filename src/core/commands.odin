@@ -1838,6 +1838,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		claude_accounts_refresh() // and CLAUDE_CONFIG_DIR may name another default (claude_accounts.odin)
 		agy_accounts_refresh() // and ~/.gemini, agy's default profile (agy_accounts.odin)
 		harness_checklist_forget() // the coding agents checklist looks again when it next shows (harness_manifest.odin)
+		ui_control_plane_input_moved() // the control plane's harness rows, now (even with no checklist yet)
 		err := ""
 		if c.ok {
 			window_toast("Shell environment refreshed: new tabs use it; open tabs keep theirs")

@@ -2384,6 +2384,7 @@ mod_record_error :: proc(mod_id, err_msg: string) -> (disabled: bool) {
 	now := time.now()._nsec / 1_000_000_000
 	r.error_count += 1
 	r.error_count_total += 1
+	ui_control_plane_input_moved() // Atlas's mod list: its errors, a blamed hold
 	if now > r.last_used_ts do r.last_used_ts = now
 	if r.first_seen_ts == 0 && now > 0 do r.first_seen_ts = now
 	delete(r.last_error, a)

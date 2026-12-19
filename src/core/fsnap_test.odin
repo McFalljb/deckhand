@@ -605,13 +605,18 @@ when ODIN_TEST {
 		f := fsnap_fix(t, "fsnap-harness")
 		tk_env(t, "DECKHAND_CLAUDE_BIN", "")
 		tk_env(t, "PATH", "/usr/bin:/bin") // never the developer's own claude
+		// ~/.nvm a link (as fnm's per-shell folder): the cached folder is the one it points to, which
+		// harness_real_dir resolves (a Real pair: a miss of its own)
+		nvm_real := fmt.tprintf("%s/nvm-real", f.root)
+		testing.expect(t, os.make_directory_all(nvm_real) == nil)
 		nvm := fmt.tprintf("%s/.nvm", f.home_dir)
+		testing.expect(t, posix.symlink(strings.clone_to_cstring(nvm_real, context.temp_allocator), strings.clone_to_cstring(nvm, context.temp_allocator)) == .OK)
 		for v in ([]string{"v20.1.0", "v22.3.0"}) do testing.expect(t, tk_write(fmt.tprintf("%s/versions/node/%s/bin/claude", nvm, v), "#!/bin/sh\n"))
 		for v in ([]string{"v20.1.0", "v22.3.0"}) do testing.expect(t, os.chmod(fmt.tprintf("%s/versions/node/%s/bin/claude", nvm, v), {.Read_User, .Write_User, .Execute_User}) == nil)
 		testing.expect(t, tk_write(fmt.tprintf("%s/alias/default", nvm), "lts/*\n"))
 		testing.expect(t, tk_write(fmt.tprintf("%s/alias/lts/*", nvm), "lts/iron\n"))
 		testing.expect(t, tk_write(fmt.tprintf("%s/alias/lts/iron", nvm), "v20.1.0\n"))
-		want := fmt.tprintf("%s/versions/node/v20.1.0/bin", nvm)
+		want := fmt.tprintf("%s/versions/node/v20.1.0/bin", fs_real(nvm_real))
 		harness_recheck(.Claude)
 		defer harness_recheck(.Claude)
 		missed := 0
@@ -633,5 +638,120 @@ when ODIN_TEST {
 		}
 		testing.expect(t, missed >= 2, "sometimes: the layers missed one after another")
 		testing.expect(t, found && harness_found[.Claude] == .Yes && strings.has_prefix(path, want), path)
+	}
+
+	// The login shell's answer moves the view with no timer: Codex, not found by stat, shows
+	// installed while the shell is asked ("asking: there"), then missing once it answers.
+	@(test)
+	fsnap_lookup_answer_moves_the_view :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-lookup")
+		go := fmt.tprintf("%s/answer-now", f.root)
+		shell := fmt.tprintf("%s/fake-shell", f.root)
+		testing.expect(t, tk_write(shell, fmt.tprintf("#!/bin/sh\nwhile [ ! -f '%s' ]; do sleep 0.01; done\nexit 1\n", go))) // command -v: not found
+		testing.expect(t, os.chmod(shell, {.Read_User, .Write_User, .Execute_User}) == nil)
+		tk_env(t, "SHELL", shell)
+		harness_lookup_in_unit_tests = true
+		clear(&harness_items)
+		harness_recheck(.Codex)
+		defer {
+			harness_lookup_in_unit_tests = false
+			harness_recheck(.Codex)
+		}
+		installed :: proc() -> (bool, bool) {
+			for h in ui_sup.cp.harnesses do if h.id == "codex" do return h.installed, true
+			return false, false
+		}
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle())
+		on, listed := installed()
+		testing.expect(t, listed && on && harness_lookup_state(.Codex) == .Asking, "asking: there")
+		testing.expect(t, tk_write(go, "")) // the shell answers
+		for start := time.tick_now(); harness_lookup_state(.Codex) == .Asking && time.tick_since(start) < 10 * time.Second; do time.sleep(time.Millisecond)
+		testing.expect_value(t, harness_lookup_state(.Codex), Harness_Lookup.Missing)
+		testing.expect(t, fsnap_settle())
+		on, listed = installed()
+		testing.expect(t, listed && !on, "the answer shows: missing")
+		// Refresh shell environment: every harness is looked up again, the view at once (no checklist)
+		testing.expect(t, len(harness_items) == 0, "no checklist to forget")
+		run_command(Refresh_Shell_Env_Done{ok = false}, Caller{kind = .Internal}) // (no new environment)
+		testing.expect(t, ui_cp_snapshot_due(), "refreshed: the harness rows are read again now")
+	}
+
+	// A mod blamed after its errors shows so in Atlas with no timer (its errors are in memory).
+	@(test)
+	fsnap_blamed_mod_moves_the_view :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-mod")
+		mod_host_reset(fmt.tprintf("%s/mods-dir", f.root), no_spawn = true)
+		defer mod_host_reset(no_spawn = true)
+		toml := "id = \"fsnap_mod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
+		r := run_command(Mod_Propose{id = "fsnap_mod", manifest_toml = toml, init_lua = "return 1\n"}, Caller{kind = .UI})
+		testing.expect(t, r.ok, r.error)
+		fsnap_view(0, .Sessions)
+		testing.expect(t, fsnap_settle())
+		row :: proc() -> (m: Atlas_Wire_Mod, ok: bool) {
+			for x in ui_sup.cp.atlas.mods.mods do if x.id == "fsnap_mod" do return x, true
+			return
+		}
+		m, ok := row()
+		testing.expect(t, ok && m.hold != "blamed", "listed, not blamed")
+		for _ in 0 ..< MOD_BLAME_LIMIT do _ = mod_record_error("fsnap_mod", "crash")
+		testing.expect(t, fsnap_settle())
+		m, ok = row()
+		testing.expectf(t, ok && m.hold == "blamed" && m.errors > 0, "blamed shows: %v %d", m.hold, m.errors)
+	}
+
+	// A gather made for a change shows it however soon after the last: the memory and skills
+	// snapshots' 2 s fast paths are a live command's, never a gather's (its stats are the file
+	// snapshot's), and a gather never stamps them.
+	@(test)
+	fsnap_edit_shows_in_the_next_gather :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		_ = fsnap_fix(t, "fsnap-edit")
+		r := run_command(Skill_Write{op = "add", name = "fsnap-edit-skill", description = "first words", body = "1. Run `git status` in the project.\n2. Verify that it lists no changes.\n\n## Error Recovery\n\n- If `git status` fails, run `git init` first.\n"}, Caller{kind = .Script})
+		testing.expect(t, r.ok, r.error)
+		mem := fmt.tprintf("%s/MEMORY.md", memory_store_dir())
+		FIRST :: "- fsnap first fact\n"
+		EDITED :: "- fsnap first fact\n- fsnap edited fact\n"
+		testing.expect(t, tk_write(mem, FIRST))
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle())
+		shows :: proc(what: string) -> bool {return strings.contains(fmt.tprintf("%v", ui_sup.cp), what)}
+		used :: proc() -> int {return ui_sup.cp.atlas.memory.capacities.memory_used} // MEMORY.md's size, as Atlas shows it
+		testing.expect(t, used() == len(FIRST) && shows("first words"), "both read")
+		// a live command's read stamps the 2 s throttles just before the edits
+		lr, _ := memory_list_apply(Memory_List{limit = 10}, Caller{kind = .UI}) // (as the gather's call, live)
+		testing.expect(t, lr.ok, lr.error)
+		_, serr := skills_scan_all()
+		testing.expect(t, serr == "", serr)
+		skill := fmt.tprintf("%s/fsnap-edit-skill/SKILL.md", skills_store_dir())
+		text, _ := os.read_entire_file(skill, context.temp_allocator)
+		edited, _ := strings.replace_all(string(text), "first words", "second words", context.temp_allocator)
+		testing.expect(t, tk_write(skill, edited))
+		testing.expect(t, tk_write(mem, EDITED))
+		testing.expect(t, fsnap_after_now(), "a poked pass sees the edits") // (a command's bump: within 2 s of the live read)
+		testing.expect(t, fsnap_settle())
+		testing.expect_value(t, used(), len(EDITED)) // MEMORY.md's edit shows
+		testing.expect(t, shows("second words"), "SKILL.md's edit shows")
+	}
+
+	// A gather's key names the snapshot it read: a pass published during the gather moves the key
+	// only after it, so its change is gathered next.
+	@(test)
+	fsnap_key_names_the_snapshot_read :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-key")
+		state.selected_project = 42
+		testing.expect(t, fsnap_settle())
+		{
+			fsnap_scope()
+			read := fsnap_moved()
+			testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", f.proj_dir), "# project a, rewritten\n"))
+			testing.expect(t, fsnap_next_pass())
+			testing.expect_value(t, fsnap_moved(), read) // in the scope: the snapshot it holds
+			testing.expect_value(t, ui_cp_key().moved, read)
+		}
+		testing.expect(t, ui_cp_snapshot_due(), "after it: the newer snapshot is due")
 	}
 }

@@ -149,8 +149,10 @@ fsnap_ready :: proc() -> bool {
 }
 
 // The generation of the last snapshot that changed an answer or answered a poke: the gather's
-// parts are read again when it moves (no timer). Without the snapshot (unit tests): the pokes.
+// parts are read again when it moves (no timer). In a scope: the snapshot the scope reads (what
+// the gather's answers came from, never a later one). Without the snapshot (unit tests): the pokes.
 fsnap_moved :: proc() -> u64 {
+	if fsnap_reading do return fsnap_cur.moved
 	sync.guard(&fsnap.mu)
 	if !fsnap_on do return fsnap.pokes
 	return fsnap.snap == nil ? 0 : fsnap.snap.moved

@@ -246,14 +246,16 @@ harness_lookup_start :: proc(h: Harness) {
 			sync.atomic_compare_exchange_strong(&l.state, .Asking, answer)
 		}
 		sync.unlock(&l.lock)
-		if platform.wake != nil do platform.wake()
+		ui_control_plane_input_moved() // the harness rows (wakes the main thread)
 	}, self_cleanup = true)
 }
 
 @(private = "file")
 harness_cache_set :: proc(h: Harness, found: Claude_Found, path: string) {
-	harness_found[h] = found
+	misses := fsnap_misses()
 	path := harness_real_dir(path) // a per-shell folder (fnm's) resolved to the install, which stays
+	if fsnap_misses() != misses do return // a gather's snapshot miss: not cached (asked again)
+	harness_found[h] = found
 	if harness_where[h] == path do return
 	delete(harness_where[h], runtime.heap_allocator())
 	harness_where[h] = strings.clone(path, runtime.heap_allocator())
@@ -272,9 +274,10 @@ harness_installed :: proc(h: Harness) -> (path: string, found: bool) {
 	if harness_found[h] == .Unknown {
 		misses := fsnap_misses()
 		b := harness_binary(h)
-		// a gather's snapshot miss is neither yes nor no (fsnap.odin): there, and looked at again
+		if b != "" && fsnap_misses() == misses do harness_cache_set(h, .Yes, b)
+		// a gather's snapshot miss (the binary, its real folder) is neither yes nor no (fsnap.odin):
+		// there, and looked at again
 		if fsnap_misses() != misses do return "", true
-		if b != "" do harness_cache_set(h, .Yes, b)
 	}
 	if harness_found[h] == .Unknown {
 		switch harness_lookup_state(h) {

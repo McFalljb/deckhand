@@ -320,11 +320,13 @@ memory_snapshot_load_slot_disk :: proc(mem_dir: string, slot_idx: int) {
 @(private = "file")
 memory_snapshot_ensure_fresh_locked :: proc() {
 	defer if fsnap_misses() > 0 do memory_snapshot.valid, memory_snapshot.last_check = false, {} // a gather's miss is never kept (fsnap.odin)
+	defer if fsnap_reading do memory_snapshot.last_check = {} // the file snapshot's stats: never a live command's throttle
 	mem_dir, dir_exists := memory_snapshot_resolve_dir()
 
 	if memory_snapshot.valid && memory_snapshot.mem_dir == mem_dir {
-		// Warm fast path within recheck throttle window: 0 syscalls, 0 disk reads.
-		if memory_snapshot.last_check != {} && time.tick_since(memory_snapshot.last_check) < MEMORY_SNAPSHOT_RECHECK_INTERVAL {
+		// Warm fast path within recheck throttle window: 0 syscalls, 0 disk reads. A gather never:
+		// its stats are the file snapshot's (free), and a change it is gathered for must show.
+		if !fsnap_reading && memory_snapshot.last_check != {} && time.tick_since(memory_snapshot.last_check) < MEMORY_SNAPSHOT_RECHECK_INTERVAL {
 			return
 		}
 		if !dir_exists {

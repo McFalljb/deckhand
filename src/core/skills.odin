@@ -1162,6 +1162,7 @@ skills_clone_records :: proc(src: []Skill_Record, allocator: runtime.Allocator) 
 
 @(private = "file")
 skills_snapshot_is_fresh_locked :: proc(cur_dir, cur_stats: string) -> bool {
+	defer if fsnap_reading do skills_snapshot.last_check = {} // the file snapshot's stats: never a live command's throttle
 	if !skills_snapshot.valid do return false
 	if cur_dir != skills_snapshot.skills_dir || cur_stats != skills_snapshot.stats_path {
 		return false
@@ -1172,8 +1173,9 @@ skills_snapshot_is_fresh_locked :: proc(cur_dir, cur_stats: string) -> bool {
 		return false
 	}
 	// Throttle checks of existing files. A launch scan can see a slug
-	// before its SKILL.md arrives; creating it won't touch the root mtime.
-	if skills_snapshot.last_check != {} && time.tick_since(skills_snapshot.last_check) < SKILLS_SNAPSHOT_RECHECK_INTERVAL {
+	// before its SKILL.md arrives; creating it won't touch the root mtime. A gather never: its
+	// stats are the file snapshot's (free), and a change it is gathered for must show.
+	if !fsnap_reading && skills_snapshot.last_check != {} && time.tick_since(skills_snapshot.last_check) < SKILLS_SNAPSHOT_RECHECK_INTERVAL {
 		for sig in skills_snapshot.file_sigs {
 			if sig.exists do continue
 			if exists, _, _, _ := skills_stat_sig(sig.abs_path); exists do return false
@@ -1208,6 +1210,7 @@ skill_effective_status :: proc(meta: Skill_Meta, st: Skill_Stat) -> string {
 @(private = "file")
 skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
 	defer if fsnap_misses() > 0 do skills_snapshot_invalidate_locked() // a gather's miss is never kept (fsnap.odin)
+	defer if fsnap_reading do skills_snapshot.last_check = {} // the file snapshot's stats: never a live command's throttle
 	sdir := skills_store_dir(context.temp_allocator)
 	spath := skills_stats_path(context.temp_allocator)
 	generation, ready := ledger_authority()
@@ -1262,22 +1265,14 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 	stats := skills_stats_load_locked(ca)
 	skills_snapshot.stats = stats
 
-	d := posix.opendir(fio_c(strings.clone_to_cstring(real_root, context.temp_allocator)))
-	if d == nil {
+	ents, listed := fsnap_list(real_root) // a gather: the file snapshot's (fsnap.odin)
+	if !listed {
 		skills_snapshot.valid = true
 		skills_snapshot.last_check = time.tick_now()
 		return records, ""
 	}
-	defer posix.closedir(d)
-
 	names := make([dynamic]string, context.temp_allocator)
-	for {
-		ent := posix.readdir(d)
-		if ent == nil do break
-		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
-		if nm == "." || nm == ".." || !skill_name_ok(nm) do continue
-		append(&names, nm)
-	}
+	for e in ents do if skill_name_ok(e.name) do append(&names, e.name)
 	slice.sort(names[:])
 
 	for nm in names {

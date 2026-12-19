@@ -13,9 +13,12 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:mem"
+import "core:mem/virtual"
 import "core:os"
 import "core:reflect"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -1016,12 +1019,70 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 		Ledger_Populated,
 		Adoptions_Populated,
 		Mods_Float_Rounding,
+		Memory_Item_Len_Exact,
 		Memory_64KB_Cap,
 		Skills_Populated,
 		Subagents_Populated,
 		Overlays_Populated,
+		Allocator_Isolation_All_9,
 	}
 	hit: bit_set[Witness]
+
+	// Direct pinning: mod_round_metric matches fmt("%.4f") + strconv.parse_f64 bit-for-bit
+	// (round-half-to-even, -0.0 sign bit, and values >= 1e11).
+	for raw in ([]f64{0.03125, 0.00035, 0.00445, -0.00001, -0.0, 0.0, 0.1234567, 1.99996, -3.14159, 1e11 + 0.123456, -1e11 - 0.123456, 1e16}) {
+		raw_s := fmt.tprintf("%.4f", raw)
+		want_f, wok := strconv.parse_f64(raw_s)
+		testing.expectf(t, wok, "parse %.4f (%q)", raw, raw_s)
+		if want_f == 0 && strings.has_prefix(raw_s, "-") && !math.sign_bit(want_f) {
+			want_f = math.copy_sign(f64(0), f64(-1))
+		}
+		got_f := mod_round_metric(raw)
+		got_s := fmt.tprintf("%.4f", got_f)
+		testing.expectf(t, got_s == raw_s && got_f == want_f && math.sign_bit(got_f) == math.sign_bit(want_f),
+			"mod_round_metric(%g): raw_s=%q got_s=%q got_f=%g(neg=%v) want_f=%g(neg=%v)",
+			raw, raw_s, got_s, got_f, math.sign_bit(got_f), want_f, math.sign_bit(want_f))
+	}
+
+	// Direct pinning: memory_list_item_json_len matches memory_list_format_item byte-for-byte
+	// across ASCII, control chars, quotes/backslashes, multi-byte UTF-8, and multiple refs.
+	{
+		refs_multi := [3]string{"sess_0123456789abcdef", `sess_"quoted"\path`, "sess_✓\t1"}
+		item_cases := []Memory_Snapshot_Entry{
+			{
+				id = "mem_00000001", version = 1, tier = "loaded", kind = "preference", source = "user",
+				project = "", locked = false, archived = false, date = "2026-12-19",
+				file = "memory/USER.md", line = 2, line_chars = 42, preview = "Plain ASCII", text = "Plain ASCII",
+			},
+			{
+				id = "mem_00000002", version = 123, tier = "recall", kind = "fact", source = "agent",
+				project = `proj_"a"\b`, refs = refs_multi[:1], locked = true, archived = true, date = "2026-12-19",
+				file = "memory/recall/fact.md", line = 9999, line_chars = 512,
+				preview = "Ctrl \n\r\t\x01\x1f\x7f\u2028\u2029",
+				text = "Quote \"here\" \\ slash \n\r\t\x01\x1f\x7f\u2028\u2029 UTF-8 é ✓ 😀 漢字",
+			},
+			{
+				id = "mem_00000003", version = 0, tier = "recall", kind = "lesson", source = "agent",
+				project = "deckhand", refs = refs_multi[:], locked = true, archived = false, date = "",
+				file = "memory/recall/lesson.md", line = 0, line_chars = 0, preview = "", text = "Multi-ref ✓",
+			},
+		}
+		len_ok := true
+		for e, idx in item_cases {
+			wire_item := Atlas_Wire_Memory_Item{
+				id = e.id, version = e.version, tier = e.tier, kind = e.kind, source = e.source,
+				project = e.project, refs = e.refs, locked = e.locked, archived = e.archived,
+				date = e.date, file = e.file, line = e.line, line_chars = e.line_chars,
+				preview = e.preview, text = e.text,
+			}
+			fb := strings.builder_make(context.temp_allocator)
+			memory_list_format_item(&fb, wire_item)
+			formatted := strings.to_string(fb)
+			got_len := memory_list_item_json_len(e)
+			len_ok &&= testing.expectf(t, got_len == len(formatted), "memory_list_item_json_len[%d]: got %d, want %d (%s)", idx, got_len, len(formatted), formatted)
+		}
+		if len_ok do hit += {.Memory_Item_Len_Exact}
+	}
 
 	// ---- 1. Empty fixtures: all 9 producers ----
 	{
@@ -1082,7 +1143,10 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 	{
 		r, _ := rejection_list_apply(Rejection_List{}, ui)
 		g, err := rejection_list_collect()
-		testing.expect(t, err == "" && g.count == 2 && len(g.entries) == 2, "populated rejections")
+		testing.expect(t, err == "" && g.count == 2 && len(g.entries) == 2 &&
+			g.entries[0].id != "" && g.entries[0].signature == "sig_p2" && g.entries[0].target_surface == "customization" &&
+			g.entries[0].scope_key == scope && g.entries[0].summary != "" && g.entries[0].reason == "duplicate" && g.entries[0].created_ts > 0,
+			"populated rejections fields pinned")
 		if wire_assert_producer_parity(t, "populated rejection_list", g, r) do hit += {.Rejections_Populated}
 	}
 
@@ -1097,7 +1161,12 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 	{
 		r, _ := proposal_list_apply(Proposal_List{brief = true}, ui)
 		g, err := proposal_list_collect()
-		testing.expect(t, err == "" && g.count == 2 && len(g.proposals) == 2, "populated proposals")
+		testing.expect(t, err == "" && g.count == 2 && len(g.proposals) == 2 &&
+			g.proposals[0].id != "" && g.proposals[0].kind == "customization" && g.proposals[0].signature == "prop_s2" &&
+			g.proposals[0].scope_key == scope && g.proposals[0].summary == "Adopt all skills" && g.proposals[0].why == "tidy" &&
+			g.proposals[0].seen_sessions >= 1 && g.proposals[0].custom_cmd_type == "skills_adopt_all" &&
+			g.proposals[0].target_file != "" && g.proposals[0].preview != "" && g.proposals[0].created_ts == 1700000020,
+			"populated proposals fields pinned")
 		ok_all := wire_assert_producer_parity(t, "populated proposal_list", g, r)
 		rl, _ := proposal_list_apply(Proposal_List{limit = 1}, ui)
 		gl, errl := proposal_list_collect(limit = 1)
@@ -1136,7 +1205,12 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 
 		r_full, _ := apply_ledger_list(Ledger_List{limit = 50}, ui)
 		g_full := ledger_list_collect(nil, 50, include_entries = true, prev_snapshot = true)
-		testing.expect(t, len(g_full.entries) >= 5 && len(g_full.changes) >= 6, "full ledger")
+		has_linked := false
+		for ch in g_full.changes do if ch.linked_change_id > 0 do has_linked = true
+		testing.expect(t, len(g_full.entries) >= 5 && len(g_full.changes) >= 6 && has_linked &&
+			g_full.entries[0].id != "" && g_full.entries[0].hash != "" && g_full.entries[0].path != "" &&
+			g_full.changes[0].entry_id == "memory:led1.md" && g_full.changes[0].diff_summary == "edited 1" && g_full.changes[0].who == "user",
+			"full ledger fields pinned")
 		ok_full := wire_assert_producer_parity(t, "populated ledger_list", g_full, r_full)
 
 		if ok_ch && ok_full do hit += {.Ledger_Populated}
@@ -1151,7 +1225,12 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 			`{"id":"adopt_test_0002","kind":"instruction","harness":"claude","account":"Work","source_path":"/h/.claude/CLAUDE.md","dest_path":"/n/instructions/CLAUDE.md","archived":false,"backup_rel":"adopt_test_0002/source","ts":1700000200,"restored":true,"restored_ts":1700000300}`)
 		r, _ := adoption_list_apply(Adoption_List{}, ui)
 		g := adoption_list_collect()
-		testing.expect(t, len(g.adoptions) == 2 && g.adoptions[0].id == "adopt_test_0002" && len(g.adoptions[1].removed_symlinks) == 1, "populated adoptions")
+		testing.expect(t, len(g.adoptions) == 2 &&
+			g.adoptions[0].id == "adopt_test_0002" && g.adoptions[0].kind == "instruction" && g.adoptions[0].harness == "claude" &&
+			g.adoptions[0].account == "Work" && g.adoptions[0].restored && g.adoptions[0].restored_ts == 1700000300 &&
+			g.adoptions[1].archived && len(g.adoptions[1].removed_symlinks) == 1 &&
+			g.adoptions[1].removed_symlinks[0].link_path == "/h/.claude/skills/s1" && g.adoptions[1].removed_symlinks[0].target == "/h/.agents/skills/s1",
+			"populated adoptions fields pinned")
 		if wire_assert_producer_parity(t, "populated adoption_list", g, r) do hit += {.Adoptions_Populated}
 	}
 
@@ -1171,10 +1250,11 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 		rec := mod_host.mods["float_mod"]
 		testing.expect(t, rec != nil, "float_mod exists")
 		if rec != nil {
-			float_cases := [][4]f64{
-				{0.1234567, -0.00001, 0.1235, 0.0},
-				{1.99996, -3.14159, 2.0, -3.1416},
-				{-0.0, 0.3333333, 0.0, 0.3333},
+			float_cases := [][2]f64{
+				{0.03125, 0.00035},
+				{0.00445, -0.00001},
+				{-0.0, 1e11 + 0.123456},
+				{0.1234567, -3.14159},
 			}
 			all_ok := true
 			for fc, fi in float_cases {
@@ -1182,10 +1262,18 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 				rec.current_metric = fc[1]
 				r, _ := apply_mod_list(Mod_List{})
 				g := mod_list_collect()
-				testing.expectf(t, len(g.mods) == 1 && len(g.mods[0].actions) == 1, "mod case %d", fi)
+				want_base_s := fmt.tprintf("%.4f", fc[0])
+				want_cur_s := fmt.tprintf("%.4f", fc[1])
+				testing.expectf(t, len(g.mods) == 1 && len(g.mods[0].actions) == 1 &&
+					g.mods[0].id == "float_mod" && g.mods[0].name == `Float "Mod"` && len(g.mods[0].caps) == 2 &&
+					g.mods[0].actions[0].action_id == "run_it" && g.mods[0].actions[0].title == "Run It" && g.mods[0].actions[0].subtitle == "Does a thing",
+					"mod case %d fields pinned", fi)
 				if len(g.mods) == 1 {
-					testing.expectf(t, g.mods[0].baseline_metric == fc[2] && g.mods[0].current_metric == fc[3],
-						"case %d rounding: got (%v, %v), want (%v, %v)", fi, g.mods[0].baseline_metric, g.mods[0].current_metric, fc[2], fc[3])
+					testing.expectf(t, fmt.tprintf("%.4f", g.mods[0].baseline_metric) == want_base_s &&
+						fmt.tprintf("%.4f", g.mods[0].current_metric) == want_cur_s,
+						"case %d %.4f mismatch: got (%q, %q), want (%q, %q)", fi,
+						fmt.tprintf("%.4f", g.mods[0].baseline_metric), fmt.tprintf("%.4f", g.mods[0].current_metric),
+						want_base_s, want_cur_s)
 				}
 				all_ok &&= wire_assert_producer_parity(t, fmt.tprintf("populated mod_list case %d", fi), g, r)
 			}
@@ -1282,8 +1370,110 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 		testing.expectf(t, rs.ok, "harness_overlay_set: %s", rs.error)
 		r, _ := apply_harness_overlay_list(Harness_Overlay_List{})
 		g := Overlay_Box{overlays = harness_overlay_list_collect()}
-		testing.expect(t, len(g.overlays) == 1 && g.overlays[0].owner_kind == "user" && g.overlays[0].harness == "pi" && g.overlays[0].row_id == "pi-subagents", "populated overlay")
+		testing.expect(t, len(g.overlays) == 1 && g.overlays[0].overlay_id != "" && g.overlays[0].owner_kind == "user" &&
+			g.overlays[0].harness == "pi" && g.overlays[0].row_id == "pi-subagents" && g.overlays[0].status == "active" &&
+			g.overlays[0].install_cmd == "pi install npm:pi-subagents@0.90.0" && g.overlays[0].update_cmd == "pi install npm:pi-subagents@0.90.0 --force",
+			"populated overlay fields pinned")
 		if wire_assert_producer_parity(t, "populated harness_overlay_list", g, r) do hit += {.Overlays_Populated}
+	}
+
+	// ---- 3. Allocator isolation across all 9 producers + scoped skills_inventory ----
+	// Collect every producer into a dedicated arena, then wipe and overwrite context.temp_allocator
+	// to prove no returned string or slice dangles into temp memory.
+	{
+		iso_arena: virtual.Arena
+		aerr := virtual.arena_init_growing(&iso_arena)
+		testing.expectf(t, aerr == nil, "iso_arena init: %v", aerr)
+		defer virtual.arena_destroy(&iso_arena)
+		iso := virtual.arena_allocator(&iso_arena)
+
+		// Add a second Deckhand skill matching the scoped Pi/antigravity tab + another project
+		// (exercising scope_projects_other > 0, via=="agy", and scoped shadowed_by with harness=="pi").
+		wire_write_file(t, fmt.tprintf("%s/skills/parity-scoped/SKILL.md", env.notes),
+			fmt.tprintf("---\nname: parity-scoped\ndescription: Scoped skill\nversion: 1\ncreated_by: user\nstatus: active\nscope_harnesses: pi, agy\nscope_projects: %s, /proj/other\n---\nBody\n", env.proj_dir))
+		wire_write_file(t, fmt.tprintf("%s/.agents/skills/parity-scoped/SKILL.md", env.home),
+			"---\nname: parity-scoped\ndescription: Pi/Agy native shadow\n---\nBody\n")
+		skills_snapshot_invalidate()
+
+		// Attach a scoped Pi session tab (with antigravity model so via=="agy" and harness=="pi")
+		// allocated on `alloc` so free_all(context.temp_allocator) does not touch state.open_sessions.
+		tabs := make([dynamic]Tab, 0, 1, alloc)
+		append(&tabs, Tab{id = 901, kind = Pi_Tab{model = "antigravity/gemini-pro"}})
+		append(&state.open_sessions, Open_Session{id = 501, project_id = 42, cwd = env.proj_dir, agent = .Pi, tabs = tabs})
+		defer {
+			for &s in state.open_sessions do delete(s.tabs)
+			delete(state.open_sessions)
+			state.open_sessions = nil
+		}
+		scoped_caller := Caller{kind = .Panel, tab_id = 901}
+
+		p1, e1 := rejection_list_collect(iso)
+		p2, e2 := proposal_list_collect(0, iso)
+		p3 := ledger_list_collect(nil, 50, include_entries = true, prev_snapshot = true, allocator = iso)
+		p4 := adoption_list_collect(iso)
+		p5 := mod_list_collect(iso)
+		p6, e6 := memory_list_collect(limit = UI_CP_MEMORY_LIMIT, allocator = iso)
+		p7, e7 := skills_inventory_collect(Skills_Inventory{project_id = 42}, ui, iso)
+		p7s, e7s := skills_inventory_collect(Skills_Inventory{}, scoped_caller, iso)
+		p8, e8 := subagent_profiles_collect(ui, iso)
+		p9 := Overlay_Box{overlays = harness_overlay_list_collect(iso)}
+		testing.expectf(t, e1 == "" && e2 == "" && e6 == "" && e7 == "" && e7s == "" && e8 == "",
+			"iso collect errors: %q %q %q %q %q %q", e1, e2, e6, e7, e7s, e8)
+		testing.expectf(t, p7s.scope == "session" && p7s.harness == "pi" && p7s.via == "agy" && p7s.project != "" && len(p7s.deckhand_skills) >= 1 && p7s.deckhand_skills[0].scope_projects_other == 1 && len(p7s.deckhand_skills[0].shadowed_by) >= 1 && p7s.deckhand_skills[0].shadowed_by[0].harness == "pi",
+			"scoped skills fields populated (scope=%q harness=%q via=%q proj=%q dh=%d)", p7s.scope, p7s.harness, p7s.via, p7s.project, len(p7s.deckhand_skills))
+
+		// Verify scoped skills_inventory parity against handler BEFORE wiping temp (env.proj_dir lives in temp).
+		r7s, _ := skills_inventory_apply(Skills_Inventory{}, scoped_caller)
+		scoped_parity_ok := wire_assert_producer_parity(t, "scoped skills_inventory", p7s, r7s)
+
+		// Capture expected wire encodings into `iso` BEFORE wiping temp.
+		encode_iso :: proc(v: ^$T, a: runtime.Allocator) -> string {
+			b := strings.builder_make(a)
+			wire_write(&b, v, type_info_of(T))
+			return strings.to_string(b)
+		}
+		want := [10]string{
+			encode_iso(&p1, iso),
+			encode_iso(&p2, iso),
+			encode_iso(&p3, iso),
+			encode_iso(&p4, iso),
+			encode_iso(&p5, iso),
+			encode_iso(&p6, iso),
+			encode_iso(&p7, iso),
+			encode_iso(&p7s, iso),
+			encode_iso(&p8, iso),
+			encode_iso(&p9, iso),
+		}
+
+		// Wipe and poison context.temp_allocator.
+		free_all(context.temp_allocator)
+		for _ in 0 ..< 16 {
+			junk := make([]u8, 4096, context.temp_allocator)
+			mem.set(raw_data(junk), 0xAA, len(junk))
+		}
+
+		// Verify all 10 collected values are completely intact after temp wipe + poison.
+		got := [10]string{
+			wire_encode_struct(&p1),
+			wire_encode_struct(&p2),
+			wire_encode_struct(&p3),
+			wire_encode_struct(&p4),
+			wire_encode_struct(&p5),
+			wire_encode_struct(&p6),
+			wire_encode_struct(&p7),
+			wire_encode_struct(&p7s),
+			wire_encode_struct(&p8),
+			wire_encode_struct(&p9),
+		}
+		iso_names := [10]string{
+			"rejection_list", "proposal_list", "ledger_list", "adoption_list", "mod_list",
+			"memory_list", "skills_inventory_ui", "skills_inventory_scoped", "subagent_profiles", "harness_overlay_list",
+		}
+		iso_ok := scoped_parity_ok
+		for i in 0 ..< 10 {
+			iso_ok &&= testing.expectf(t, got[i] == want[i], "allocator isolation %s corrupted after temp wipe", iso_names[i])
+		}
+		if iso_ok do hit += {.Allocator_Isolation_All_9}
 	}
 
 	for w in Witness do testing.expectf(t, w in hit, "witness %v did not execute", w)

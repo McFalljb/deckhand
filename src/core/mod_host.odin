@@ -2532,12 +2532,19 @@ mod_prompt_cancel_for_mod :: proc(mod_id: string) {
 
 // ---- command handlers ----
 
-@(private = "file")
+// Rounds v to match `fmt.sbprintf("%.4f", v)` + `strconv.parse_f64` bit-for-bit
+// (round-half-to-even, preserving -0.0 sign bit, zero heap allocations).
+@(private = "package")
 mod_round_metric :: proc(v: f64) -> f64 {
-	if math.is_nan(v) || math.is_inf(v, 0) || math.abs(v) >= 1e11 do return v
-	r := math.round(v * 1e4) / 1e4
-	if r == 0 do return 0 // normalize -0.0 -> 0.0
-	return r
+	if math.is_nan(v) || math.is_inf(v, 0) || math.abs(v) >= 4.503599627370496e15 do return v
+	buf: [64]u8
+	s := fmt.bprintf(buf[:], "%.4f", v)
+	parsed, ok := strconv.parse_f64(s)
+	if !ok do return v
+	if parsed == 0 && strings.has_prefix(s, "-") && !math.sign_bit(parsed) {
+		return math.copy_sign(f64(0), f64(-1))
+	}
+	return parsed
 }
 
 @(private = "file")

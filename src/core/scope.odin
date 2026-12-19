@@ -82,10 +82,13 @@ Caller_Runtime_Scope :: struct {
 // ---- harness normalization ----
 
 scope_normalize_harness :: proc(raw: string) -> string {
-	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
-	switch s {
-	case "pi", "claude", "codex", "agy", "copilot":
-		return s
+	s := strings.trim_space(raw)
+	switch {
+	case strings.equal_fold(s, "pi"):      return "pi"
+	case strings.equal_fold(s, "claude"):  return "claude"
+	case strings.equal_fold(s, "codex"):   return "codex"
+	case strings.equal_fold(s, "agy"):     return "agy"
+	case strings.equal_fold(s, "copilot"): return "copilot"
 	}
 	return ""
 }

@@ -451,7 +451,7 @@ memory_int_digits :: proc(v: int) -> int {
 }
 
 // Exact byte length of memory_list_format_item(e) without allocating JSON.
-@(private = "file")
+@(private = "package")
 memory_list_item_json_len :: proc(e: Memory_Snapshot_Entry) -> int {
 	n := len(`{"id":`) + memory_json_quoted_len(e.id)
 	n += len(`,"version":`) + memory_int_digits(e.version)
@@ -479,7 +479,7 @@ memory_list_item_json_len :: proc(e: Memory_Snapshot_Entry) -> int {
 	return n
 }
 
-@(private = "file")
+@(private = "package")
 memory_list_format_item :: proc(b: ^strings.Builder, e: Atlas_Wire_Memory_Item) {
 	strings.write_byte(b, '{')
 	strings.write_string(b, `"id":`); json_quote(b, e.id)

@@ -997,9 +997,10 @@ WT_SECRET_WALK_MAX :: 100_000 // entries looked at in ignored folders (node_modu
 wt_secret_name :: proc(name: string) -> bool {
 	n := strings.to_lower(name, context.temp_allocator)
 	if strings.has_prefix(n, ".env") || strings.contains(n, "secret") || strings.contains(n, "credential") do return true
-	if strings.has_prefix(n, "id_rsa") || strings.has_prefix(n, "id_ed25519") || strings.has_prefix(n, "id_ecdsa") do return true
-	for ext in ([]string{".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"}) do if strings.has_suffix(n, ext) do return true
-	for f in ([]string{".npmrc", ".netrc", ".pypirc", "auth.json", ".htpasswd"}) do if n == f do return true
+	for pre in SECRET_SSH_KEY_PREFIXES do if strings.has_prefix(n, pre) do return true
+	for ext in SECRET_KEY_EXTENSIONS do if strings.has_suffix(n, ext) do return true
+	if n == "auth.json" do return true
+	for f in SECRET_DOTFILES do if n == f do return true
 	return false
 }
 

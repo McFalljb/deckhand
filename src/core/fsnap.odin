@@ -376,8 +376,8 @@ fsnap_read_disk :: proc(path: string, nofollow: bool, max: int, live := false, c
 @(private = "file")
 fsnap_refuse :: proc(creds: ^Credential_Snapshot, marks: ^Credential_Mark_Cache, path: string, r: Fsnap_Read) -> string {
 	if !r.regular do return ""
-	for c in creds.ids do if c.dev == r.stamp.dev && c.inode == r.stamp.inode do return "credential path refused"
-	if credential_path_snap(r.real != "" ? r.real : path, creds, marks) do return "credential path refused"
+	if fsio_cred_inode_match(r.stamp.dev, r.stamp.inode, creds.ids[:]) do return "credential path refused"
+	if fsio_cred_match_path(r.real != "" ? r.real : path, creds, marks) do return "credential path refused"
 	return ""
 }
 

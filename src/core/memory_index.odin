@@ -386,10 +386,7 @@ memory_is_symlink :: proc(path: string) -> bool {
 
 @(private = "file")
 memory_cred_inode_in :: proc(dev, inode: u64, cred_ids: []Cred_Id) -> bool {
-	for id in cred_ids {
-		if id.dev == dev && id.inode == inode do return true
-	}
-	return false
+	return fsio_cred_inode_match(dev, inode, cred_ids)
 }
 
 // Opens a regular non-symlink file safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, fstat S_ISREG,
@@ -1391,131 +1388,6 @@ memory_transcript_root_real :: proc(harness, account_id: string) -> string {
 	return ""
 }
 
-// Pure path-based secret check for the background worker (reads NO core globals or env vars).
-@(private = "package")
-memory_is_secret_path_pure :: proc(p, home, real_home: string) -> bool {
-	base := strings.to_lower(filepath.base(p), context.temp_allocator)
-	switch base {
-	case ".envrc", ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials", ".pgpass":
-		return true
-	}
-	for pre in ([]string{"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}) do if strings.has_prefix(base, pre) do return true
-	for ext in ([]string{".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".keychain", ".keychain-db"}) do if strings.has_suffix(base, ext) do return true
-	if strings.contains(p, "/Library/Keychains/") do return true
-	for h0 in ([2]string{home, real_home}) {
-		h := strings.trim_right(h0, "/")
-		if h == "" do continue
-		for d in ([]string{".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".config/gh/hosts.yml"}) {
-			x := strings.concatenate({h, "/", d}, context.temp_allocator)
-			if p == x || strings.has_prefix(p, strings.concatenate({x, "/"}, context.temp_allocator)) do return true
-		}
-	}
-	return false
-}
-
-// Pure credential-path check for the background worker (mirrors settings_credential + show_secret
-// using only snapshotted dirs in job, never reading core globals or env vars).
-@(private = "package")
-memory_is_credential_path_pure :: proc(p: string, job: ^Memory_Sync_Job) -> bool {
-	if memory_is_secret_path_pure(p, job.home, job.real_home) do return true
-
-	base := filepath.base(p)
-	lbase := strings.to_lower(base, context.temp_allocator)
-
-	// Claude / Agy / Codex sign-in files by name anywhere
-	if lbase == ".credentials.json" || lbase == ".claude.json" || strings.has_prefix(lbase, ".claude.json.") do return true
-	for f in ([3]string{"acp_token.json", "oauth_creds.json", "google_accounts.json"}) {
-		if strings.equal_fold(base, f) do return true
-	}
-	if strings.equal_fold(base, "auth.json") && strings.equal_fold(filepath.base(filepath.dir(p)), ".codex") do return true
-	for af in job.codex_auth_files {
-		if af != "" && p == af do return true
-	}
-
-	// Pi agent dir rules (mirrors credential_path in settings_files.odin)
-	lp := strings.to_lower(p, context.temp_allocator)
-	for ad in job.pi_agent_dirs {
-		if ad == "" || !strings.has_prefix(lp, strings.concatenate({ad, "/"}, context.temp_allocator)) do continue
-		rel := lp[len(ad) + 1:]
-		if rel == "intercom" || strings.has_prefix(rel, "intercom/") do return true
-		if !strings.contains(rel, "/") {
-			for f in ([4]string{"auth.json", "oauth.json", "mcp-auth.json", "models-store.json"}) {
-				if rel == f do return true
-			}
-			if strings.has_prefix(rel, "cursor-sdk") && strings.has_suffix(rel, ".json") do return true
-		}
-		parts := strings.split(rel, "/", context.temp_allocator)
-		for part, i in parts {
-			if i == len(parts) - 1 ? secret_looking_name(part) : secret_folder(part) do return true
-		}
-	}
-
-	home_or_above :: proc(d, home, real_home: string) -> bool {
-		if d == "" || d == "/" || d == "." do return true
-		for h in ([2]string{home, real_home}) {
-			ht := strings.trim_right(h, "/")
-			if ht != "" && (d == ht || path_under(ht, d)) do return true
-		}
-		return false
-	}
-
-	// Claude config dirs (only user config files/folders allowed, never state/credentials)
-	for c in job.claude_dirs {
-		if home_or_above(c, job.home, job.real_home) || !path_under(p, c) do continue
-		first, _, rest := strings.partition(p[len(c) + 1:], "/")
-		allowed := false
-		for f in CLAUDE_CONFIG_FOLDERS do if first == f do allowed = true
-		if !allowed && rest == "" {
-			for f in ([3]string{"settings.json", "CLAUDE.md", "keybindings.json"}) do if first == f do allowed = true
-		}
-		if !allowed do return true
-	}
-
-	// Codex dirs (only config/view files/folders allowed)
-	for c in job.codex_dirs {
-		if c == "" || !path_under(p, c) do continue
-		first, _, rest := strings.partition(p[len(c) + 1:], "/")
-		allowed := false
-		for f in CODEX_CONFIG_FOLDERS do if first == f do allowed = true
-		if !allowed && rest == "" {
-			for f in CODEX_CONFIG_FILES do if first == f do allowed = true
-		}
-		for f in CODEX_VIEW_FOLDERS do if first == f do allowed = true
-		if !allowed && rest == "" {
-			for f in CODEX_VIEW_FILES do if first == f do allowed = true
-		}
-		if !allowed do return true
-	}
-
-	// Agy profile dirs (refuse profile state/sign-ins)
-	for c in job.agy_dirs {
-		if home_or_above(c, job.home, job.real_home) || !path_under(p, c) do continue
-		if c == job.agy_profiles_root || c == job.agy_profiles_root_real do return true
-		first, _, _ := strings.partition(p[len(c) + 1:], "/")
-		if first != "skills" && first != "rules" && first != "workflows" do return true
-	}
-
-	// Copilot homes (mirrors copilot_credential, case-insensitive for APFS): COPILOT_HOME's
-	// sensitive files and folders even when it is HOME or above, then a fail-closed allowlist
-	// inside each Copilot home (session-state/, logs/, secrets and the rest are never notes).
-	for f in job.copilot_sensitive_files {
-		if f != "" && lp == f do return true
-	}
-	for d in job.copilot_sensitive_folders {
-		if d != "" && (lp == d || strings.has_prefix(lp, strings.concatenate({d, "/"}, context.temp_allocator))) do return true
-	}
-	for c in job.copilot_dirs {
-		if c == "" || len(lp) <= len(c) || !strings.has_prefix(lp, c) || lp[len(c)] != '/' do continue
-		first, _, rest := strings.partition(lp[len(c) + 1:], "/")
-		allowed := false
-		for f in COPILOT_CONFIG_FOLDERS do if first == f do allowed = true
-		if rest == "" do for f in COPILOT_CONFIG_FILES do if first == f do allowed = true
-		if !allowed do return true
-	}
-
-	return false
-}
-
 // Reads up to max_entries directory entry names (skipping "." and "..") while enforcing a
 // global total_visited ceiling and checking memory_sync_stopping() inside the readdir loop.
 // Sets truncated^ = true on any cap hit, shutdown, or readdir/opendir error (excluding ENOENT/ENOTDIR).
@@ -1588,8 +1460,8 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_
 		if memory_skip_file_name(name) || !memory_is_doc_ext(name) do continue
 		real := fs_real(full)
 		if real != root_real && !within(real, root_real) do continue
-		if memory_is_credential_path_pure(real, job) do continue
-		if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.cred_ids[:]) do continue
+		if fsio_cred_match_path(real, &job.creds, &job.cred_marks) || fsio_secret_path(real, job.creds.home, job.creds.real_home) do continue
+		if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.creds.ids[:]) do continue
 		st := stamp_of_stat(&sb)
 		if st.size <= 0 || st.size > MEMORY_MAX_NOTE_BYTES do continue
 		rel := memory_rel_title(real, base_real)
@@ -1684,7 +1556,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 					if !posix.S_ISREG(fsb.st_mode) do continue
 					if !strings.has_suffix(e_name, ".jsonl") do continue
 					if memory_skip_file_name(e_name) do continue
-					if memory_cred_inode_in(u64(fsb.st_dev), u64(fsb.st_ino), job.cred_ids[:]) do continue
+					if memory_cred_inode_in(u64(fsb.st_dev), u64(fsb.st_ino), job.creds.ids[:]) do continue
 					st := stamp_of_stat(&fsb)
 					if st.size <= 0 do continue
 					real := fs_real_resolve(full, incomplete = &metadata_failed)
@@ -1788,7 +1660,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 			stem, is_zst := codex_rollout_stem(name)
 			if stem == "" do continue
 			if is_zst && stem in seen_stems do continue // prefer plain .jsonl when both exist
-			if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.cred_ids[:]) do continue
+			if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.creds.ids[:]) do continue
 			st := stamp_of_stat(&sb)
 			if st.size <= 0 do continue
 			real := fs_real(full)
@@ -1871,7 +1743,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 					continue
 				}
 				if !in_run_dir || name != "session.jsonl" || !posix.S_ISREG(sb.st_mode) do continue
-				if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.cred_ids[:]) do continue
+				if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.creds.ids[:]) do continue
 				st := stamp_of_stat(&sb)
 				if st.size <= 0 do continue
 				if sub_cutoff_ns > 0 && st.mtime > 0 && st.mtime < sub_cutoff_ns do continue
@@ -1925,7 +1797,7 @@ memory_walk_copilot :: proc(acct: Memory_Copilot_Account_Snap, job: ^Memory_Sync
 		full := fmt.tprintf("%s/events.jsonl", sdir_real)
 		fsb, fok := memory_lstat(full)
 		if !fok || !posix.S_ISREG(fsb.st_mode) do continue
-		if memory_cred_inode_in(u64(fsb.st_dev), u64(fsb.st_ino), job.cred_ids[:]) do continue
+		if memory_cred_inode_in(u64(fsb.st_dev), u64(fsb.st_ino), job.creds.ids[:]) do continue
 		st := stamp_of_stat(&fsb)
 		if st.size <= 0 do continue
 		real := fs_real(full)
@@ -2433,30 +2305,19 @@ memory_pi_sessions_dir :: proc() -> string {
 // by the background sync worker (which never reads any core globals).
 @(private = "package")
 Memory_Sync_Job :: struct {
-	db_path:                string,
-	metrics_path:           string,
-	home:                   string,
-	real_home:              string,
-	notes_roots:            [dynamic]Memory_Notes_Root,
-	accounts:               [dynamic]Memory_Account_Snap,
-	chosen_claude:          string, // borrows the chosen entry in accounts
-	pi_sessions_dir:        string,
-	codex_accounts:         [dynamic]Memory_Codex_Account_Snap,
-	copilot_accounts:       [dynamic]Memory_Copilot_Account_Snap,
-	cred_ids:               [dynamic]Cred_Id,
-	pi_agent_dirs:          [dynamic]string,
-	claude_dirs:            [dynamic]string,
-	codex_dirs:             [dynamic]string,
-	codex_auth_files:       [dynamic]string,
-	agy_dirs:               [dynamic]string,
-	agy_profiles_root:      string,
-	agy_profiles_root_real: string,
-	copilot_dirs:           [dynamic]string, // lowercased Copilot homes (and their real paths)
-	copilot_sensitive_files:   [dynamic]string, // lowercased raw COPILOT_HOME sensitive files (and real paths)
-	copilot_sensitive_folders: [dynamic]string, // lowercased raw COPILOT_HOME sensitive folders (and real paths)
-	retention_days:         int,
-	full:                   bool,
-	budgeted:               bool,
+	db_path:          string,
+	metrics_path:     string,
+	creds:            Credential_Snapshot,
+	cred_marks:       Credential_Mark_Cache,
+	notes_roots:      [dynamic]Memory_Notes_Root,
+	accounts:         [dynamic]Memory_Account_Snap,
+	chosen_claude:    string, // borrows the chosen entry in accounts
+	pi_sessions_dir:  string,
+	codex_accounts:   [dynamic]Memory_Codex_Account_Snap,
+	copilot_accounts: [dynamic]Memory_Copilot_Account_Snap,
+	retention_days:   int,
+	full:             bool,
+	budgeted:         bool,
 }
 
 @(private = "package")
@@ -2465,9 +2326,8 @@ memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job 
 	job := new(Memory_Sync_Job, heap)
 	job.db_path = memory_db_path(heap)
 	job.metrics_path = memory_metrics_path(heap)
-	home := os.get_env("HOME", context.temp_allocator)
-	job.home = strings.clone(home, heap)
-	job.real_home = strings.clone(fs_real(home), heap)
+	job.creds = credential_snapshot(heap)
+	job.cred_marks = credential_mark_cache_init(heap)
 	job.notes_roots = make([dynamic]Memory_Notes_Root, heap)
 	for r in memory_notes_dirs() {
 		append(&job.notes_roots, Memory_Notes_Root{
@@ -2505,76 +2365,6 @@ memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job 
 			state_dir = strings.clone(fmt.tprintf("%s/session-state", strings.trim_right(ch, "/")), heap),
 		})
 	}
-	job.cred_ids = make([dynamic]Cred_Id, heap)
-	for cid in credential_ids() {
-		append(&job.cred_ids, cid)
-	}
-
-	add_unique_str :: proc(dst: ^[dynamic]string, s: string, heap: runtime.Allocator) {
-		if s == "" do return
-		for existing in dst^ do if existing == s do return
-		append(dst, strings.clone(s, heap))
-	}
-
-	job.pi_agent_dirs = make([dynamic]string, heap)
-	pad := pi_agent_dir()
-	for ad in ([2]string{pad, fs_real(pad)}) {
-		trimmed := strings.to_lower(strings.trim_right(ad, "/"), context.temp_allocator)
-		add_unique_str(&job.pi_agent_dirs, trimmed, heap)
-	}
-
-	job.claude_dirs = make([dynamic]string, heap)
-	for cfg in claude_config_dirs() {
-		add_unique_str(&job.claude_dirs, cfg, heap)
-		add_unique_str(&job.claude_dirs, fs_real(cfg), heap)
-	}
-
-	job.codex_dirs = make([dynamic]string, heap)
-	for ch in claude_account_dirs(harness = .Codex) {
-		add_unique_str(&job.codex_dirs, ch, heap)
-		add_unique_str(&job.codex_dirs, fs_real(ch), heap)
-	}
-	job.codex_auth_files = make([dynamic]string, heap)
-	if af := codex_auth_file(); af != "" {
-		add_unique_str(&job.codex_auth_files, af, heap)
-		add_unique_str(&job.codex_auth_files, fs_real(af), heap)
-	}
-
-	job.agy_dirs = make([dynamic]string, heap)
-	for ap in agy_profile_dirs() {
-		add_unique_str(&job.agy_dirs, ap, heap)
-		add_unique_str(&job.agy_dirs, fs_real(ap), heap)
-	}
-	apr := agy_profiles_root()
-	job.agy_profiles_root = strings.clone(apr, heap)
-	job.agy_profiles_root_real = strings.clone(fs_real(apr), heap)
-
-	add_lower :: proc(dst: ^[dynamic]string, s: string, heap: runtime.Allocator) {
-		t := strings.trim_right(s, "/")
-		if t == "" do return
-		add_unique_str(dst, strings.to_lower(t, context.temp_allocator), heap)
-	}
-	job.copilot_dirs = make([dynamic]string, heap)
-	for cd in copilot_dirs() {
-		add_lower(&job.copilot_dirs, cd, heap)
-		add_lower(&job.copilot_dirs, fs_real(cd), heap)
-	}
-	job.copilot_sensitive_files = make([dynamic]string, heap)
-	job.copilot_sensitive_folders = make([dynamic]string, heap)
-	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
-		ch, _ := filepath.clean(h, context.temp_allocator)
-		base := strings.trim_right(ch, "/")
-		for f in COPILOT_SENSITIVE_FILES {
-			a := strings.concatenate({base, "/", f}, context.temp_allocator)
-			add_lower(&job.copilot_sensitive_files, a, heap)
-			add_lower(&job.copilot_sensitive_files, fs_real(a), heap)
-		}
-		for d in COPILOT_SENSITIVE_FOLDERS {
-			a := strings.concatenate({base, "/", d}, context.temp_allocator)
-			add_lower(&job.copilot_sensitive_folders, a, heap)
-			add_lower(&job.copilot_sensitive_folders, fs_real(a), heap)
-		}
-	}
 	job.retention_days = memory_fts_retention_days()
 
 	job.full = full
@@ -2588,8 +2378,8 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 	heap := runtime.heap_allocator()
 	delete(job.db_path, heap)
 	delete(job.metrics_path, heap)
-	delete(job.home, heap)
-	delete(job.real_home, heap)
+	credential_snapshot_free(&job.creds, heap)
+	credential_mark_cache_free(&job.cred_marks)
 	for r in job.notes_roots {
 		delete(r.dir, heap)
 		delete(r.kind, heap)
@@ -2614,25 +2404,6 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 		delete(a.state_dir, heap)
 	}
 	delete(job.copilot_accounts)
-	delete(job.cred_ids)
-	for s in job.pi_agent_dirs do delete(s, heap)
-	delete(job.pi_agent_dirs)
-	for s in job.claude_dirs do delete(s, heap)
-	delete(job.claude_dirs)
-	for s in job.codex_dirs do delete(s, heap)
-	delete(job.codex_dirs)
-	for s in job.codex_auth_files do delete(s, heap)
-	delete(job.codex_auth_files)
-	for s in job.agy_dirs do delete(s, heap)
-	delete(job.agy_dirs)
-	delete(job.agy_profiles_root, heap)
-	delete(job.agy_profiles_root_real, heap)
-	for s in job.copilot_dirs do delete(s, heap)
-	delete(job.copilot_dirs)
-	for s in job.copilot_sensitive_files do delete(s, heap)
-	delete(job.copilot_sensitive_files)
-	for s in job.copilot_sensitive_folders do delete(s, heap)
-	delete(job.copilot_sensitive_folders)
 	free(job, heap)
 }
 
@@ -3295,10 +3066,10 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 				if memory_index_one(
 					db, &stmts, s, now_s, &scratch,
 					has_cred_snapshot = true,
-					cred_ids = job.cred_ids[:],
+					cred_ids = job.creds.ids[:],
 					retention_days = job.retention_days,
-					home = job.home,
-					real_home = job.real_home,
+					home = job.creds.home,
+					real_home = job.creds.real_home,
 				) {
 					stats.indexed += 1
 					if s.kind == "transcript" && !s.stats_only_backfill do transcript_indexed_in_window = true

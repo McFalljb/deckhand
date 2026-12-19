@@ -255,9 +255,12 @@ claude_marked :: proc(d: string) -> bool {
 	return v
 }
 
-// Tests: the next claude_marked looks again, as it does once its second is up.
+// Tests: the next claude_marked (and live_cred_marks) looks again, as it does once its second is up.
 when ODIN_TEST {
-	claude_marks_forget :: proc() {marks_at = {}}
+	claude_marks_forget :: proc() {
+		marks_at = {}
+		live_cred_marks_forget()
+	}
 }
 
 // The files of Claude Code's whose other names (hard links) are refused too (credential_ids).

@@ -293,9 +293,10 @@ copilot_memory_notes_walk_credential_guard :: proc(t: ^testing.T) {
 	}
 	for rel in blocked {
 		p := fmt.tprintf("%s/%s", cp_home, rel)
-		testing.expectf(t, memory_is_credential_path_pure(p, job), "%s must be refused to the notes walk", rel)
+		testing.expectf(t, fsio_cred_match_path(p, &job.creds, &job.cred_marks) || fsio_secret_path(p, job.creds.home, job.creds.real_home), "%s must be refused to the notes walk", rel)
 		// Lowercased too (job dirs are lowercased for APFS parity).
-		testing.expectf(t, memory_is_credential_path_pure(strings.to_lower(p, context.temp_allocator), job), "%s (lowercase) must be refused", rel)
+		low_p := strings.to_lower(p, context.temp_allocator)
+		testing.expectf(t, fsio_cred_match_path(low_p, &job.creds, &job.cred_marks) || fsio_secret_path(low_p, job.creds.home, job.creds.real_home), "%s (lowercase) must be refused", rel)
 	}
 	allowed := []string{
 		"copilot-instructions.md",
@@ -304,7 +305,7 @@ copilot_memory_notes_walk_credential_guard :: proc(t: ^testing.T) {
 	}
 	for rel in allowed {
 		p := fmt.tprintf("%s/%s", cp_home, rel)
-		testing.expectf(t, !memory_is_credential_path_pure(p, job), "%s is Copilot user config, allowed", rel)
+		testing.expectf(t, !(fsio_cred_match_path(p, &job.creds, &job.cred_marks) || fsio_secret_path(p, job.creds.home, job.creds.real_home)), "%s is Copilot user config, allowed", rel)
 	}
 }
 

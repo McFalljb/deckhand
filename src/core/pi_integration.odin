@@ -422,8 +422,8 @@ fnv1a_bytes :: proc(h: ^u64, data: []u8) {
 
 @(private = "file")
 fnv1a_file :: proc(h: ^u64, rel, full: string) {
-	data, err := os.read_entire_file(fio(full), context.allocator)
-	if err != nil do return
+	data, err := fsio_read_bytes(full, {max_bytes = 4 << 20}, context.allocator)
+	if err != .None do return
 	defer delete(data)
 	fnv1a_bytes(h, transmute([]u8)rel)
 	sep := [1]u8{0}

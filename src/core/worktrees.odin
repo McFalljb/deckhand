@@ -216,13 +216,16 @@ wt_verified :: proc(path: string) -> string {
 	if fi.type != .Regular do return ""
 	common, linked := wt_git_entry(p)
 	if common == "" || !linked do return ""
-	data, _ := os.read_entire_file(g, context.temp_allocator)
-	gd := strings.trim_space(strings.trim_space(string(data))[len("gitdir:"):])
+	data, derr := fsio_read_bytes(g, {max_bytes = 64 * 1024, nofollow = true})
+	if derr != .None do return ""
+	line := strings.trim_space(string(data))
+	if !strings.has_prefix(line, "gitdir:") do return ""
+	gd := strings.trim_space(line[len("gitdir:"):])
 	if !filepath.is_abs(gd) do gd, _ = filepath.join({p, gd}, context.temp_allocator)
 	gd = fs_real(gd)
 	if !wt_within(gd, strings.concatenate({common, "/worktrees"}, context.temp_allocator)) || gd == strings.concatenate({common, "/worktrees"}, context.temp_allocator) do return ""
-	back, berr := os.read_entire_file(strings.concatenate({gd, "/gitdir"}, context.temp_allocator), context.temp_allocator)
-	if berr != nil do return ""
+	back, berr := fsio_read_bytes(strings.concatenate({gd, "/gitdir"}, context.temp_allocator), {max_bytes = 64 * 1024})
+	if berr != .None do return ""
 	b := strings.trim_space(string(back))
 	if !filepath.is_abs(b) do b, _ = filepath.join({gd, b}, context.temp_allocator)
 	if fs_real(b) != g do return ""

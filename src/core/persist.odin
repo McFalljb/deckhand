@@ -847,8 +847,8 @@ persist_load :: proc(fresh := false) {
 		move_aside("bad")
 		return
 	}
-	data, err := os.read_entire_file(persist.path, context.temp_allocator)
-	if err != nil {
+	data, err := fsio_read_bytes(persist.path, {max_bytes = WORKSPACE_MAX, use_fsnap = false})
+	if err != .None {
 		log_ln("Deckhand: could not read the saved workspace:", err)
 		return
 	}

@@ -1040,8 +1040,8 @@ restart_keys_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 	obj: json.Object // a missing file: none of the keys, as a file without them
 	if k, st := path_stat(path); k == .File {
 		if st.size > SETTINGS_READ_MAX do return 0, false
-		data, err := os.read_entire_file(fio(path), context.temp_allocator)
-		if err != nil do return 0, false
+		data, err := fsio_read_bytes(path, {max_bytes = SETTINGS_READ_MAX})
+		if err != .None do return 0, false
 		v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 		if jerr != nil do return 0, false
 		is: bool
@@ -1367,9 +1367,9 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 		return hash.fnv64a(transmute([]u8)line, h)
 	}
 	if st.size > CODEX_CONFIG_READ_MAX do return big(h, st), true
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return 0, false
-	if len(data) > CODEX_CONFIG_READ_MAX do return big(h, st), true
+	data, err := fsio_read_bytes(path, {max_bytes = CODEX_CONFIG_READ_MAX})
+	if err == .Too_Large do return big(h, st), true
+	if err != .None do return 0, false
 	text := string(data)
 	table := ""
 	self_table := false

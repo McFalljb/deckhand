@@ -1370,8 +1370,8 @@ skills_after_editor_save :: proc(path: string) -> bool {
 	memory_sync_trigger()
 	_, _ = skills_sync_harnesses()
 	if filepath.base(rp) != "SKILL.md" do return true
-	raw, rerr := os.read_entire_file(rp, context.temp_allocator)
-	if rerr != nil do return true
+	raw, rerr := fsio_read_bytes(rp, {max_bytes = 4 << 20, use_fsnap = false})
+	if rerr != .None do return true
 	if msg := skill_file_problem(string(raw)); msg != "" {
 		window_toast(fmt.tprintf("%s/SKILL.md: %s (not exported until it's fixed)", filepath.base(filepath.dir(rp)), msg), err = true)
 	}

@@ -720,8 +720,8 @@ fetch_done :: proc(j: ^Inst_Job) {
 	}
 	switch j.step {
 	case 0:
-		b, err := os.read_entire_file(upath(j.work, "release.json"), context.temp_allocator)
-		if err != nil {
+		b, err := fsio_read_bytes(upath(j.work, "release.json"), {max_bytes = UPDATE_JSON_MAX, use_fsnap = false})
+		if err != .None {
 			job_fail(j, "cannot read the release")
 			return
 		}
@@ -779,8 +779,8 @@ verify_run :: proc(v: ^Inst_Verify) -> string {
 		when TEST_HOOKS do if install_skip_dr_for_test do return ""
 		return holder_verify(v.path) // its designated requirement, as our own signature gives it
 	case .Tarball:
-		sig, err := os.read_entire_file(v.sig, context.temp_allocator)
-		if err != nil do return "cannot read the signature"
+		sig, err := fsio_read_bytes(v.sig, {max_bytes = UPDATE_SMALL_MAX, use_fsnap = false})
+		if err != .None do return "cannot read the signature"
 		if why := tarball_verify(v.path, string(sig), v.version, v.size, v.key); why != "" do return why
 		top := core_tarball_top(v.version)
 		listing, lst := run_group({"/usr/bin/tar", "-tzf", v.path}, 60 * time.Second, cap = 16 << 20)

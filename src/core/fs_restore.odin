@@ -10,7 +10,6 @@ package core
 
 import "base:runtime"
 import "core:fmt"
-import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
@@ -49,8 +48,8 @@ fs_trashed_add :: proc(path, where_: string, dev, ino: u64) -> (id: string) {
 	info, info_text := "", ""
 	if xdg := trash_xdg_dir(); xdg != "" && tdir(where_) == strings.concatenate({xdg, "/files"}, context.temp_allocator) {
 		info = fmt.tprintf("%s/info/%s.trashinfo", xdg, filepath.base(where_))
-		data, rerr := os.read_entire_file(info, context.temp_allocator)
-		if rerr != nil do return "" // no info file as the core wrote it: nothing to check against
+		data, rerr := fsio_read_bytes(info, {max_bytes = 64 * 1024, use_fsnap = false})
+		if rerr != .None do return "" // no info file as the core wrote it: nothing to check against
 		info_text = string(data)
 	}
 	stamp := stamp_of_stat(&st)
@@ -97,8 +96,8 @@ trashed_same :: proc(t: Fs_Trashed) -> bool {
 	// a folder's size and time change when Finder opens it in the Trash (.DS_Store): a file's only
 	if !posix.S_ISDIR(st.st_mode) && (s.size != t.size || s.mtime != t.mtime) do return false
 	if t.info != "" {
-		data, err := os.read_entire_file(t.info, context.temp_allocator)
-		if err != nil || string(data) != t.info_text do return false
+		data, err := fsio_read_bytes(t.info, {max_bytes = 64 * 1024, use_fsnap = false})
+		if err != .None || string(data) != t.info_text do return false
 	}
 	return true
 }

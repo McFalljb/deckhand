@@ -512,8 +512,8 @@ changes_count_file :: proc(path: string) -> (lines: int, binary: bool) {
 	fi, err := os.lstat(path, context.temp_allocator)
 	if err != nil || fi.type != .Regular do return 0, false
 	if fi.size > CHANGES_UNTRACKED_COUNT_MAX do return -1, false
-	data, rerr := os.read_entire_file(path, context.temp_allocator)
-	if rerr != nil do return -1, false
+	data, rerr := fsio_read_bytes(path, {max_bytes = CHANGES_UNTRACKED_COUNT_MAX, nofollow = true, use_fsnap = false})
+	if rerr != .None do return -1, false
 	if strings.index_byte(string(data[:min(len(data), 8000)]), 0) >= 0 do return 0, true
 	n := strings.count(string(data), "\n")
 	if len(data) > 0 && data[len(data) - 1] != '\n' do n += 1
@@ -914,8 +914,9 @@ changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, st
 		if ferr != nil do return "", "the file is gone"
 		if fi.type != .Regular do return "", "not a regular file"
 		if fi.size > CHANGES_DIFF_BYTES_MAX do return "", "too large to show"
-		data, rerr := os.read_entire_file(full, context.temp_allocator)
-		if rerr != nil do return "", "cannot read it"
+		data, rerr := fsio_read_bytes(full, {max_bytes = CHANGES_DIFF_BYTES_MAX, nofollow = true, use_fsnap = false})
+		if rerr == .Too_Large do return "", "too large to show"
+		if rerr != .None do return "", "cannot read it"
 		if len(data) == 0 do return "", "Empty new file"
 		lines := strings.split_lines(strings.trim_suffix(string(data), "\n"), context.temp_allocator)
 		b := strings.builder_make(context.temp_allocator)

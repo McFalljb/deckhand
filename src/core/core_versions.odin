@@ -64,9 +64,9 @@ core_versions_dir :: proc(data: string) -> string {
 // The sha256 (hex) of a Core.app's two binaries (the holder's and serve's, beside each other in
 // dir), the install's key; "" if either is unreadable.
 core_pair_sum :: proc(dir: string) -> string {
-	hs, herr := os.read_entire_file(fmt.tprintf("%s/%s", dir, HOLDER_BIN), context.temp_allocator)
-	ss, serr := os.read_entire_file(fmt.tprintf("%s/%s", dir, CORE_SERVE_BIN), context.temp_allocator)
-	if herr != nil || serr != nil do return ""
+	hs, herr := fsio_read_bytes(fmt.tprintf("%s/%s", dir, HOLDER_BIN), {max_bytes = 128 << 20, use_fsnap = false})
+	ss, serr := fsio_read_bytes(fmt.tprintf("%s/%s", dir, CORE_SERVE_BIN), {max_bytes = 128 << 20, use_fsnap = false})
+	if herr != .None || serr != .None do return ""
 	both := strings.concatenate({holder_sha256(hs), holder_sha256(ss)}, context.temp_allocator)
 	return holder_sha256(transmute([]u8)both)
 }
@@ -143,8 +143,8 @@ core_use_previous_set :: proc(data: string) -> string {
 core_use_previous_serve :: proc(data: string) -> string {
 	vdir := core_versions_dir(data)
 	cur := core_link_read(vdir, CORE_CURRENT)
-	b, err := os.read_entire_file(fmt.tprintf("%s/%s", vdir, CORE_USE_PREVIOUS), context.temp_allocator)
-	if err != nil || cur == "" || strings.trim_space(string(b)) != cur do return ""
+	b, err := fsio_read_bytes(fmt.tprintf("%s/%s", vdir, CORE_USE_PREVIOUS), {max_bytes = 64 * 1024, use_fsnap = false})
+	if err != .None || cur == "" || strings.trim_space(string(b)) != cur do return ""
 	return core_serve_of(data, CORE_PREVIOUS)
 }
 

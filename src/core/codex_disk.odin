@@ -716,8 +716,8 @@ codex_cache_read :: proc(file: string) -> map[string]Codex_Meta {
 	out := make(map[string]Codex_Meta, context.temp_allocator)
 	fi, err := os.stat(file, context.temp_allocator)
 	if err != nil || fi.type != .Regular || fi.size > CODEX_CACHE_BYTES_MAX do return out
-	data, rerr := os.read_entire_file(file, context.temp_allocator)
-	if rerr != nil do return out
+	data, rerr := fsio_read_bytes(file, {max_bytes = CODEX_CACHE_BYTES_MAX, use_fsnap = false})
+	if rerr != .None do return out
 	text := string(data)
 	first := true
 	for line in strings.split_lines_iterator(&text) {

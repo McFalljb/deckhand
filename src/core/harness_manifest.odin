@@ -21,7 +21,6 @@ import "base:runtime"
 import "core:encoding/json"
 import jg "../jsonguard"
 import "core:fmt"
-import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
@@ -484,8 +483,8 @@ pi_source_is :: proc(src_name: string, npm: bool, name: string) -> bool {
 pi_settings_sources :: proc(path: string) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	if k, st := path_stat(path); k != .File || st.size > 4 << 20 do return out[:]
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return out[:]
+	data, err := fsio_read_bytes(path, {max_bytes = 4 << 20})
+	if err != .None do return out[:]
 	v, jerr := jg.parse(data, .JSON5, true, context.temp_allocator)
 	if jerr != nil do return out[:]
 	root, _ := v.(json.Object)

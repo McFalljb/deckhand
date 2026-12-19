@@ -244,6 +244,12 @@ when ODIN_TEST {
 		testing.expect_value(t, p_cut.err, Fsio_Read_Error.None)
 		testing.expect_value(t, p_cut.cut, true)
 		testing.expect_value(t, p_cut.text, big_str[:5000])
+
+		// Regression: doc_disk_read must read zero-st_size files (Linux /proc/*, FUSE) via procfs chunking.
+		ddata, dbase, drefused := doc_disk_read(big, context.temp_allocator)
+		testing.expect_value(t, drefused, "")
+		testing.expect_value(t, string(ddata), big_str)
+		testing.expect_value(t, dbase.size, i64(6000))
 	}
 
 	@(private = "file")

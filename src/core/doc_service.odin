@@ -572,6 +572,7 @@ doc_disk_read :: proc(path: string, allocator := context.allocator) -> (data: []
 		max_bytes    = EDITOR_MAX_BYTES,
 		nofollow     = false,
 		check_growth = true,
+		procfs       = true,
 		live_cred    = true,
 		use_fsnap    = false,
 	}, allocator)

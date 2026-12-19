@@ -125,7 +125,7 @@ fsio_read :: proc(path: string, opts: Fsio_Read_Opts, allocator := context.temp_
 		return
 	}
 
-	if fsnap_reading && (opts.use_fsnap.? or_else true) && !opts.tail && !opts.procfs && !opts.check_uid && !opts.check_hardlinks {
+	if fsnap_reading && (opts.use_fsnap.? or_else true) && !opts.tail && !opts.procfs && !opts.check_uid && !opts.check_hardlinks && !opts.check_growth && opts.creds == nil {
 		return fsio_read_from_fsnap(path, opts, allocator)
 	}
 
@@ -243,7 +243,7 @@ fsio_read_fd :: proc(fd: posix.FD, path: string, opts: Fsio_Read_Opts, allocator
 
 	when ODIN_TEST {
 		if fsio_test_after_fstat != nil do fsio_test_after_fstat(path)
-		if fsio_test_force_zero_size && opts.procfs do r.size = 0
+		if fsio_test_force_zero_size do r.size = 0
 	}
 
 	// Linux /proc/* (and /sys/*) regular files report st_size == 0 in fstat while read() returns bytes.
@@ -294,13 +294,13 @@ fsio_read_fd :: proc(fd: posix.FD, path: string, opts: Fsio_Read_Opts, allocator
 			return
 		}
 		offset := r.size > i64(opts.max_bytes) ? r.size - i64(opts.max_bytes) : 0
+		is_cut := offset > 0
 		if offset > 0 {
 			if posix.lseek(fd, posix.off_t(offset), .SET) < 0 {
 				r.errno = posix.errno()
 				r.err = .Io_Error
 				return
 			}
-			r.cut = true
 		}
 		want := int(min(r.size - offset, i64(opts.max_bytes)))
 		buf := make([]u8, want, allocator)
@@ -325,6 +325,7 @@ fsio_read_fd :: proc(fd: posix.FD, path: string, opts: Fsio_Read_Opts, allocator
 			r.bytes = buf[:got]
 			r.text = string(r.bytes)
 		}
+		r.cut = is_cut
 		r.err = .None
 		return
 	}

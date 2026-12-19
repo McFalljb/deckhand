@@ -53,6 +53,7 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 		}
 	}
 	if pi := pi_integration_dir(); pi != "" do append(&roots, Prompt_Root{"pi", "", fmt.tprintf("%s/prompts", pi), "deckhand"})
+	bundled_prompts := make(map[string]bool, a)
 	for root in roots {
 		if root.dir == "" do continue
 		entries, _ := fsnap_list(root.dir, a)
@@ -63,8 +64,12 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 			if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
 			d := def(id, name, "prompts", root.owner, entry.fullpath, true, root.harness)
 			d.project = root.ws
+			if root.owner == "deckhand" do bundled_prompts[id] = true
 			append(&out, d)
 		}
+	}
+	if len(bundled_prompts) > 0 {
+		for &d in out do if d.kind == "prompts" && d.owner != "deckhand" && bundled_prompts[d.id] do d.shadows_bundled = true
 	}
 	for e in pi_integration_optional() {
 		append(&out, def(fmt.tprintf("extension:%s", e.name), e.name, "extensions", "deckhand", "pi integration", e.on, "pi"))
@@ -95,12 +100,14 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 	return out[:]
 }
 
-// The pi extension, not pi itself, registers Crew and bundled workflows.
+// Whether a definition requires an optional extension to register it (from the capability matrix).
 catalog_required_extension :: proc(d: ^Tool_Def, harness: string) -> string {
-	if harness == "pi" && (d.kind == "subagents" || (d.kind == "prompts" && d.owner == "deckhand")) {
-		return "extension:agents"
-	}
-	return ""
+	kind, ok := cap_kind_parse(d.kind)
+	if !ok do return ""
+	row, found := harness_caps_row(harness, kind)
+	if !found || row.required_extension == "" do return ""
+	if row.required_extension_owner != "" && d.owner != row.required_extension_owner do return ""
+	return row.required_extension
 }
 
 // A single read for the whole start: staging, argv, pi resources and the
@@ -123,17 +130,17 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 		return
 	}
 	defs := catalog_defs(&f, l.workspace)
+	adapter, _ := harness_adapter_find(harness)
 	active := make([dynamic]string, context.temp_allocator)
 	for d in catalog_rows(defs, l.workspace) {
 		r := catalog_resolve(&f, defs, {l.workspace, harness, ""}, d.id)
 		if r.on do append(&active, d.id)
 		// Only the library default reaches a shared profile. Native files
 		// are never moved or masked to implement a Deckhand preference.
-		if harness == "agy" {
+		if adapter.global_only {
 			if global := catalog_resolve(&f, defs, {}, d.id); !global.on do l.off[d.id] = true
-		} else if harness == "pi" && r.native && catalog_id_ok(d.name) && !strings.contains(d.name, "/") && pi_integration_dir() != "" &&
-		          os.is_file(fmt.tprintf("%s/prompts/%s.md", pi_integration_dir(), d.name)) {
-			// Skip the bundled copy only; the local file belongs to pi.
+		} else if r.native && d.shadows_bundled {
+			// Skip the bundled copy only; the local file belongs to the harness.
 			l.off[d.id] = true
 		} else if !r.on && r.source >= .Lock {
 			l.off[d.id] = true
@@ -147,7 +154,7 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 // and trust. Assignment may take a skill away, never add one back.
 catalog_skill_on :: proc(f: ^Catalog_File, meta: Skill_Meta, workspace, harness: string) -> bool {
 	d := Tool_Def{id = fmt.tprintf("skill:%s", meta.name), kind = "skills", default_on = true, locked = meta.locked}
-	if harness == "agy" {
+	if a, ok := harness_adapter_find(harness); ok && a.global_only {
 		on, _ := catalog_global_on(f, &d)
 		return on
 	}

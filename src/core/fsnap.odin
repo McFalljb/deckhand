@@ -74,6 +74,7 @@ Fsnap_Sig :: struct {
 	ok:    bool,
 	link:  bool,
 	stamp: Disk_Stamp,
+	ctime: i64, // ns: a rewrite in place that kept the size and mtime (cp -p, touch -r) moves it
 }
 
 Fsnap_Entry :: struct {
@@ -164,6 +165,9 @@ fsnap_begin :: proc() -> (gen: u64) {
 @(private = "file")
 fsnap_empty: Fsnap_Snap // before the first pass: every pair is a miss
 
+// Misses in this thread's gather so far (0 outside one).
+fsnap_misses :: proc() -> int {return fsnap_missed}
+
 // The gather ends: complete (no miss), or its result must be dropped. Hands the pairs it asked
 // for to the thread, and the credentials as this snapshot has them when it has them all.
 fsnap_end :: proc() -> (complete: bool) {
@@ -203,6 +207,7 @@ fsnap_end :: proc() -> (complete: bool) {
 		free(creds, runtime.heap_allocator())
 	}
 	if cur != &fsnap_empty do fsnap_release(cur)
+	fsnap_missed = 0
 	return
 }
 
@@ -492,7 +497,7 @@ fsnap_sig :: proc(path: string, follow: bool) -> (sig: Fsnap_Sig) {
 	sb: posix.stat_t
 	cpath := fio_c(strings.clone_to_cstring(path, context.temp_allocator))
 	if (follow ? posix.stat(cpath, &sb) : posix.lstat(cpath, &sb)) != .OK do return
-	return {true, posix.S_ISLNK(sb.st_mode), stamp_of_stat(&sb)}
+	return {true, posix.S_ISLNK(sb.st_mode), stamp_of_stat(&sb), i64(sb.st_ctim.tv_sec) * 1e9 + i64(sb.st_ctim.tv_nsec)}
 }
 
 @(private = "file")

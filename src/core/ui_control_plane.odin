@@ -324,6 +324,8 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	cp.harness = harness
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
+	// a miss drops this gather (fsnap.odin): the parts after it would only read the disk again
+	if fsnap_misses() > 0 do return cp
 	{
 		frame_io_part("applied")
 		cp.applied = uv_applied_evidence(&cp)

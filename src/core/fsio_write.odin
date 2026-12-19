@@ -115,7 +115,13 @@ fsio_write_atomic :: proc(path: string, data: []u8, opts := Fsio_Write_Opts{}) -
 	tmp: string
 	if opts.dot_prefix {
 		dir, base := filepath.split(path)
-		tmp = fmt.tprintf("%s.%s.tmp-%s", dir, base, suffix)
+		if dir == "" {
+			tmp = fmt.tprintf(".%s.tmp-%s", base, suffix)
+		} else if strings.has_suffix(dir, "/") {
+			tmp = fmt.tprintf("%s.%s.tmp-%s", dir, base, suffix)
+		} else {
+			tmp = fmt.tprintf("%s/.%s.tmp-%s", dir, base, suffix)
+		}
 	} else {
 		tmp = fmt.tprintf("%s.tmp-%s", path, suffix)
 	}

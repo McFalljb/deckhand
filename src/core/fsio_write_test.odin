@@ -52,6 +52,22 @@ fsio_write_basic_and_overwrite :: proc(t: ^testing.T) {
 	testing.expect(t, posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st2) == .OK)
 	testing.expect(t, st2.st_ino != st1.st_ino, "atomic rename replaces with a new inode")
 	testing.expect_value(t, fw_count_tmp(dir), 0)
+	testing.expect_value(t, fw_count_tmp(filepath.dir(dir)), 0)
+
+	// dot_prefix must place the temp file inside the target directory, never its parent:
+	// writing into a writable child under a read-only (0500) parent must succeed.
+	ro_parent := fmt.tprintf("%s/ro-parent", dir)
+	child_dir := fmt.tprintf("%s/child", ro_parent)
+	testing.expect(t, os.make_directory_all(child_dir) == nil)
+	cro := strings.clone_to_cstring(ro_parent, context.temp_allocator)
+	testing.expect(t, posix.chmod(cro, {.IRUSR, .IXUSR}) == .OK)
+	defer posix.chmod(cro, posix.S_IRWXU)
+	child_file := fmt.tprintf("%s/mod-state.json", child_dir)
+	err, errno = fsio_write_atomic_string(child_file, `{"ok":true}`, {dot_prefix = true})
+	testing.expect_value(t, err, Fsio_Write_Error.None)
+	testing.expect_value(t, errno, posix.Errno.NONE)
+	testing.expect_value(t, fw_count_tmp(child_dir), 0)
+	testing.expect_value(t, fw_count_tmp(ro_parent), 0)
 
 	// Empty payload works too
 	err, errno = fsio_write_atomic(path, nil)

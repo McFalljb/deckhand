@@ -43,49 +43,16 @@ FLAGS_TEXT_MAX :: 4096
 // escapes the next character. $, `, globs, ~ and ; are plain characters. err: an open quote or a
 // trailing backslash. ''/"" make an empty word (the harness's rule refuses it).
 flags_split :: proc(line: string, allocator := context.temp_allocator) -> (args: []string, err: string) {
-	out := make([dynamic]string, allocator)
-	word := strings.builder_make(context.temp_allocator)
-	in_word := false
-	quote: u8 = 0
-	for i := 0; i < len(line); i += 1 {
-		ch := line[i]
-		switch quote {
-		case '\'':
-			if ch == '\'' do quote = 0
-			else do strings.write_byte(&word, ch)
-			continue
-		case '"':
-			if ch == '"' {
-				quote = 0
-			} else if ch == '\\' && i + 1 < len(line) && strings.index_byte("$`\"\\", line[i + 1]) >= 0 {
-				i += 1
-				strings.write_byte(&word, line[i])
-			} else do strings.write_byte(&word, ch)
-			continue
-		}
-		switch ch {
-		case ' ', '\t':
-			if in_word {
-				append(&out, strings.clone(strings.to_string(word), allocator))
-				strings.builder_reset(&word)
-				in_word = false
-			}
-		case '\'', '"':
-			quote = ch
-			in_word = true
-		case '\\':
-			if i + 1 >= len(line) do return nil, "a backslash at the end of the flags"
-			i += 1
-			strings.write_byte(&word, line[i])
-			in_word = true
-		case:
-			strings.write_byte(&word, ch)
-			in_word = true
-		}
+	toks, terr := shell_tokenize_texts(line, SHELL_TOK_FLAGS, allocator)
+	#partial switch terr {
+	case .Trailing_Backslash:
+		return nil, "a backslash at the end of the flags"
+	case .Unclosed_Single_Quote:
+		return nil, "a ' quote is not closed"
+	case .Unclosed_Double_Quote:
+		return nil, "a \" quote is not closed"
 	}
-	if quote != 0 do return nil, fmt.tprintf("a %c quote is not closed", quote)
-	if in_word do append(&out, strings.clone(strings.to_string(word), allocator))
-	return out[:], ""
+	return toks[:], ""
 }
 
 // args as one line flags_split reads back the same: a word with anything but letters, digits and
@@ -94,21 +61,7 @@ flags_join :: proc(args: []string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for a, i in args {
 		if i > 0 do strings.write_byte(&b, ' ')
-		plain := a != ""
-		for ch in transmute([]u8)a do if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.index_byte("-_=.,:/+@%", ch) >= 0) {
-			plain = false
-			break
-		}
-		if plain {
-			strings.write_string(&b, a)
-			continue
-		}
-		strings.write_byte(&b, '\'')
-		for ch in transmute([]u8)a {
-			if ch == '\'' do strings.write_string(&b, `'\''`)
-			else do strings.write_byte(&b, ch)
-		}
-		strings.write_byte(&b, '\'')
+		shell_quote_arg(&b, a, quote_tilde = true)
 	}
 	return strings.to_string(b)
 }

@@ -163,151 +163,13 @@ memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
 // and also extracts inner `$(...)` and backtick subshell commands (even inside double quotes).
 @(private = "package")
 memory_shell_extract_segments :: proc(cmd: string, out: ^[dynamic]string, depth := 0) {
-	if cmd == "" || depth > 4 do return
-	quote: u8 = 0
-	start := 0
-	i := 0
-	push_seg :: proc(out: ^[dynamic]string, s: string) {
-		t := strings.trim_space(s)
-		if t != "" do append(out, t)
-	}
-	for i < len(cmd) {
-		ch := cmd[i]
-		if quote == '\'' {
-			if ch == '\'' do quote = 0
-			i += 1
-			continue
-		}
-		if ch == '\\' && i + 1 < len(cmd) {
-			i += 2
-			continue
-		}
-		// Extract $(...) subshells both unquoted and inside double quotes.
-		if ch == '$' && i + 1 < len(cmd) && cmd[i + 1] == '(' {
-			j := i + 2
-			nest := 1
-			sq_in: u8 = 0
-			for j < len(cmd) && nest > 0 {
-				c2 := cmd[j]
-				if sq_in == '\'' {
-					if c2 == '\'' do sq_in = 0
-					j += 1
-					continue
-				}
-				if c2 == '\\' && j + 1 < len(cmd) { j += 2; continue }
-				if sq_in == '"' {
-					if c2 == '"' do sq_in = 0
-					j += 1
-					continue
-				}
-				if c2 == '\'' || c2 == '"' { sq_in = c2; j += 1; continue }
-				if c2 == '(' do nest += 1
-				else if c2 == ')' do nest -= 1
-				j += 1
-			}
-			end_inner := nest == 0 ? j - 1 : j
-			if end_inner > i + 2 {
-				memory_shell_extract_segments(cmd[i + 2:end_inner], out, depth + 1)
-			}
-			i = j
-			continue
-		}
-		// Extract `...` backtick subshells both unquoted and inside double quotes.
-		if ch == '`' {
-			j := i + 1
-			for j < len(cmd) {
-				if cmd[j] == '\\' && j + 1 < len(cmd) { j += 2; continue }
-				if cmd[j] == '`' do break
-				j += 1
-			}
-			if j > i + 1 {
-				memory_shell_extract_segments(cmd[i + 1:j], out, depth + 1)
-			}
-			i = j < len(cmd) ? j + 1 : j
-			continue
-		}
-		if quote == '"' {
-			if ch == '"' do quote = 0
-			i += 1
-			continue
-		}
-		if ch == '\'' || ch == '"' {
-			quote = ch
-			i += 1
-			continue
-		}
-		if ch == ';' || ch == '\n' {
-			push_seg(out, cmd[start:i])
-			i += 1
-			start = i
-			continue
-		}
-		if ch == '|' {
-			step := (i + 1 < len(cmd) && cmd[i + 1] == '|') ? 2 : 1
-			push_seg(out, cmd[start:i])
-			i += step
-			start = i
-			continue
-		}
-		if ch == '&' {
-			// Skip fd redirections like 2>&1 or >&2
-			if i > 0 && (cmd[i - 1] == '>' || cmd[i - 1] == '<') {
-				i += 1
-				continue
-			}
-			step := (i + 1 < len(cmd) && cmd[i + 1] == '&') ? 2 : 1
-			push_seg(out, cmd[start:i])
-			i += step
-			start = i
-			continue
-		}
-		i += 1
-	}
-	push_seg(out, cmd[start:])
+	shell_split_segments_into(cmd, out, SHELL_SPLIT_SECRET, depth)
 }
 
-// Quote-aware tokenizer for a single shell segment.
+// Quote-aware tokenizer for a single shell segment (secret-detection mode).
 @(private = "package")
 memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
-	toks := make([dynamic]string, 0, 8, context.temp_allocator)
-	cur := strings.builder_make(context.temp_allocator)
-	quote: u8 = 0
-	has_tok := false
-	for i := 0; i < len(seg); i += 1 {
-		ch := seg[i]
-		if quote != 0 {
-			if ch == '\\' && quote == '"' && i + 1 < len(seg) {
-				strings.write_byte(&cur, seg[i + 1])
-				has_tok = true
-				i += 1
-				continue
-			}
-			if ch == quote { quote = 0; continue }
-			strings.write_byte(&cur, ch)
-			has_tok = true
-			continue
-		}
-		if ch == '\\' && i + 1 < len(seg) {
-			strings.write_byte(&cur, seg[i + 1])
-			has_tok = true
-			i += 1
-			continue
-		}
-		if ch == '\'' || ch == '"' { quote = ch; has_tok = true; continue }
-		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
-			if has_tok {
-				append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
-				strings.builder_reset(&cur)
-				has_tok = false
-			}
-			continue
-		}
-		strings.write_byte(&cur, ch)
-		has_tok = true
-	}
-	if has_tok {
-		append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
-	}
+	toks, _ := shell_tokenize_texts(seg, SHELL_TOK_SECRET)
 	return toks
 }
 
@@ -378,40 +240,6 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 		break
 	}
 	return i
-}
-
-// Losslessly serializes one POSIX argv element so `memory_shell_tokenize` (and `tc_tokenize_shell`)
-// round-trips every argv verbatim regardless of spaces, quotes, empty strings, or metacharacters.
-@(private = "package")
-memory_shell_quote_arg :: proc(b: ^strings.Builder, s: string) {
-	if s == "" {
-		strings.write_string(b, "''")
-		return
-	}
-	safe := true
-	for i in 0 ..< len(s) {
-		c := s[i]
-		is_safe := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '_' || c == '.' || c == '/' || c == ':' || c == '-' || c == '+' ||
-			c == '@' || c == ',' || c == '=' || c == '%' || c == '~'
-		if !is_safe {
-			safe = false
-			break
-		}
-	}
-	if safe {
-		strings.write_string(b, s)
-		return
-	}
-	strings.write_byte(b, '\'')
-	for i in 0 ..< len(s) {
-		if s[i] == '\'' {
-			strings.write_string(b, "'\\''")
-		} else {
-			strings.write_byte(b, s[i])
-		}
-	}
-	strings.write_byte(b, '\'')
 }
 
 // Extracts the inner command from POSIX shell `-c` / `--command[=...]` (and fish `-C` / `--init-command[=...]`).
@@ -672,7 +500,7 @@ memory_shell_walk_commands :: proc(
 						strings.write_string(&sb, split_str)
 						for rem in toks[fi:] {
 							strings.write_byte(&sb, ' ')
-							memory_shell_quote_arg(&sb, rem)
+							shell_quote_arg(&sb, rem)
 						}
 						if memory_shell_walk_commands(strings.to_string(sb), visit, ud, on_max_depth, depth + 1) do return true
 						fi = len(toks)
@@ -1177,7 +1005,7 @@ memory_tool_extract_shell_cmd_with_key :: proc(v: json.Value) -> (cmd: string, k
 			for el in x {
 				if sv, sok := el.(json.String); sok {
 					if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ' ')
-					memory_shell_quote_arg(&sb, string(sv))
+					shell_quote_arg(&sb, string(sv))
 				}
 			}
 			return strings.to_string(sb)
@@ -3995,35 +3823,7 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 		if ch == '>' do return false
 	}
 
-	// Tokenize quote-aware to find executable and flags.
-	toks := make([dynamic]string, 0, 8, context.temp_allocator)
-	cur := strings.builder_make(context.temp_allocator)
-	quote = 0
-	for i := 0; i < len(s); i += 1 {
-		ch := s[i]
-		if quote != 0 {
-			if ch == '\\' && quote == '"' && i + 1 < len(s) {
-				strings.write_byte(&cur, s[i + 1])
-				i += 1
-				continue
-			}
-			if ch == quote { quote = 0; continue }
-			strings.write_byte(&cur, ch)
-			continue
-		}
-		if ch == '\'' || ch == '"' { quote = ch; continue }
-		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
-			if strings.builder_len(cur) > 0 {
-				append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
-				strings.builder_reset(&cur)
-			}
-			continue
-		}
-		strings.write_byte(&cur, ch)
-	}
-	if strings.builder_len(cur) > 0 {
-		append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
-	}
+	toks := memory_shell_tokenize(s)
 	if len(toks) < 2 do return false
 
 	fi := 0
@@ -4069,46 +3869,12 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 @(private = "file")
 codex_extract_shell_readonly_skill_reads :: proc(cmd: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if cmd == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
-	quote: u8 = 0
-	start := 0
-	i := 0
-	flush := proc(seg: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
+	segs := shell_split_segments(cmd, SHELL_SPLIT_CODEX_VIEWER)
+	for seg in segs {
 		if codex_shell_seg_is_readonly_viewer(seg) {
 			codex_extract_managed_skill_reads(seg, roots, dst, alloc)
 		}
 	}
-	for i < len(cmd) {
-		ch := cmd[i]
-		if quote != 0 {
-			if ch == '\\' && quote == '"' && i + 1 < len(cmd) { i += 2; continue }
-			if ch == quote do quote = 0
-			i += 1
-			continue
-		}
-		if ch == '\\' && i + 1 < len(cmd) { i += 2; continue }
-		if ch == '\'' || ch == '"' { quote = ch; i += 1; continue }
-		if ch == ';' || ch == '\n' {
-			flush(cmd[start:i], roots, dst, alloc)
-			i += 1
-			start = i
-			continue
-		}
-		if ch == '|' {
-			step := (i + 1 < len(cmd) && cmd[i + 1] == '|') ? 2 : 1
-			flush(cmd[start:i], roots, dst, alloc)
-			i += step
-			start = i
-			continue
-		}
-		if ch == '&' && i + 1 < len(cmd) && cmd[i + 1] == '&' {
-			flush(cmd[start:i], roots, dst, alloc)
-			i += 2
-			start = i
-			continue
-		}
-		i += 1
-	}
-	flush(cmd[start:], roots, dst, alloc)
 }
 
 @(private = "file")

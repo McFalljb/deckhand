@@ -21,8 +21,9 @@ package core
 //     and falls back to token-stripping (`<uuid>`, `<path>`, `<host>`, `<task>`, `<hex>`, `<n>`).
 //   - Note on `retry_pos`: resets on any non-failing call in between (including a read/inspect step).
 //
-// The shell tokenizer below stays separate from memory_shell_tokenize/memory_shell_extract_segments
-// so normaliser changes can never perturb secret-detection parsing.
+// Tool-call shell splitting and tokenization uses the explicit SHELL_SPLIT_TOOL_CALL /
+// SHELL_TOK_TOOL_CALL presets (kept separate from secret-detection SHELL_SPLIT_SECRET /
+// SHELL_TOK_SECRET) so normaliser changes can never perturb secret-detection parsing.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -557,332 +558,6 @@ tc_body_is_prep :: proc(body, base: string, args: []string) -> bool {
 	return false
 }
 
-// Strips heredoc bodies (`<<DELIM`, `<<'DELIM'`, `<<"DELIM"`, `<<-DELIM`, NOT `<<<` here-strings)
-// before segment splitting so embedded scripts/code inside heredocs are never parsed as shell commands.
-@(private = "file")
-tc_strip_heredocs :: proc(cmd: string) -> string {
-	if !strings.contains(cmd, "<<") do return cmd
-	b := strings.builder_make(context.temp_allocator)
-	delims := make([dynamic]string, 0, 2, context.temp_allocator)
-	strip_tabs := make([dynamic]bool, 0, 2, context.temp_allocator)
-	cur_idx := 0
-
-	it := cmd
-	first_out := true
-	for line in strings.split_lines_iterator(&it) {
-		if cur_idx < len(delims) {
-			chk := strip_tabs[cur_idx] ? strings.trim_left(line, "\t") : line
-			chk = strings.trim_right(chk, "\r")
-			if chk == delims[cur_idx] {
-				cur_idx += 1
-				if cur_idx == len(delims) {
-					clear(&delims)
-					clear(&strip_tabs)
-					cur_idx = 0
-				}
-			}
-			continue
-		}
-		if !first_out do strings.write_byte(&b, '\n')
-		strings.write_string(&b, line)
-		first_out = false
-
-		// Scan this command line (quote-aware) for `<<` / `<<-` heredoc openers.
-		q: u8 = 0
-		for i := 0; i < len(line); i += 1 {
-			c := line[i]
-			if q == '\'' {
-				if c == '\'' do q = 0
-				continue
-			}
-			if c == '\\' && i + 1 < len(line) { i += 1; continue }
-			if q == '"' {
-				if c == '"' do q = 0
-				continue
-			}
-			if c == '\'' || c == '"' { q = c; continue }
-			if c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') do break
-			if c == '<' && i + 1 < len(line) && line[i + 1] == '<' {
-				if i + 2 < len(line) && line[i + 2] == '<' {
-					i += 2 // here-string `<<<`, not a heredoc
-					continue
-				}
-				j := i + 2
-				st := false
-				if j < len(line) && line[j] == '-' {
-					st = true
-					j += 1
-				}
-				for j < len(line) && (line[j] == ' ' || line[j] == '\t') do j += 1
-				if j < len(line) {
-					db := strings.builder_make(context.temp_allocator)
-					dq: u8 = 0
-					for j < len(line) {
-						ch := line[j]
-						if dq != 0 {
-							if ch == dq { dq = 0; j += 1; continue }
-							strings.write_byte(&db, ch)
-							j += 1
-							continue
-						}
-						if ch == '\'' || ch == '"' { dq = ch; j += 1; continue }
-						if ch == '\\' && j + 1 < len(line) { strings.write_byte(&db, line[j + 1]); j += 2; continue }
-						if ch == ' ' || ch == '\t' || ch == '\r' || ch == ';' || ch == '&' || ch == '|' || ch == '>' || ch == '<' || ch == ')' {
-							break
-						}
-						strings.write_byte(&db, ch)
-						j += 1
-					}
-					d := strings.to_string(db)
-					if d != "" {
-						append(&delims, strings.clone(d, context.temp_allocator))
-						append(&strip_tabs, st)
-					}
-				}
-				i = j - 1
-			}
-		}
-	}
-	return strings.to_string(b)
-}
-
-// Splits a heredoc-stripped shell command into TOP-LEVEL segments only (`;`, `\n`, `|`, `||`, `&`, `&&`).
-// Skips over `$(...)` and backtick substitutions intact so inner commands never win `op_class`.
-@(private = "file")
-tc_split_top_segments :: proc(cmd: string) -> [dynamic]string {
-	out := make([dynamic]string, 0, 8, context.temp_allocator)
-	push := proc(out: ^[dynamic]string, s: string) {
-		t := strings.trim_space(s)
-		if t != "" && t[0] != '#' do append(out, t)
-	}
-	start := 0
-	quote: u8 = 0
-	i := 0
-	for i < len(cmd) {
-		ch := cmd[i]
-		if quote == '\'' {
-			if ch == '\'' do quote = 0
-			i += 1
-			continue
-		}
-		if ch == '\\' && i + 1 < len(cmd) { i += 2; continue }
-		// Skip $(...) intact (both unquoted and inside double quotes).
-		if ch == '$' && i + 1 < len(cmd) && cmd[i + 1] == '(' {
-			j := i + 2
-			nest := 1
-			sq_in: u8 = 0
-			for j < len(cmd) && nest > 0 {
-				c2 := cmd[j]
-				if sq_in == '\'' {
-					if c2 == '\'' do sq_in = 0
-					j += 1
-					continue
-				}
-				if c2 == '\\' && j + 1 < len(cmd) { j += 2; continue }
-				if sq_in == '"' {
-					if c2 == '"' do sq_in = 0
-					j += 1
-					continue
-				}
-				if c2 == '\'' || c2 == '"' { sq_in = c2; j += 1; continue }
-				if c2 == '(' do nest += 1
-				else if c2 == ')' do nest -= 1
-				j += 1
-			}
-			i = j
-			continue
-		}
-		// Skip `...` backtick substitution intact.
-		if ch == '`' {
-			j := i + 1
-			for j < len(cmd) {
-				if cmd[j] == '\\' && j + 1 < len(cmd) { j += 2; continue }
-				if cmd[j] == '`' { j += 1; break }
-				j += 1
-			}
-			i = j
-			continue
-		}
-		if quote == '"' {
-			if ch == '"' do quote = 0
-			i += 1
-			continue
-		}
-		if ch == '\'' || ch == '"' { quote = ch; i += 1; continue }
-		if ch == ';' || ch == '\n' {
-			push(&out, cmd[start:i])
-			i += 1
-			start = i
-			continue
-		}
-		if ch == '|' {
-			step := (i + 1 < len(cmd) && cmd[i + 1] == '|') ? 2 : 1
-			push(&out, cmd[start:i])
-			i += step
-			start = i
-			continue
-		}
-		if ch == '&' {
-			if i > 0 && (cmd[i - 1] == '>' || cmd[i - 1] == '<') { i += 1; continue }
-			step := (i + 1 < len(cmd) && cmd[i + 1] == '&') ? 2 : 1
-			push(&out, cmd[start:i])
-			i += step
-			start = i
-			continue
-		}
-		i += 1
-	}
-	push(&out, cmd[start:])
-	return out
-}
-
-@(private = "file")
-Tc_Tok :: struct {
-	text:   string,
-	quoted: bool,
-}
-
-// Quote- and substitution-aware tokenizer for a single top-level segment: keeps `$(...)` and
-// `` `...` `` intact inside tokens (so `FOO=$(git rev-parse HEAD)` stays ONE VAR=VAL assignment)
-// and records whether each token was quoted (so `"while"` never triggers loop detection).
-@(private = "file")
-tc_tokenize_shell :: proc(seg: string) -> [dynamic]Tc_Tok {
-	toks := make([dynamic]Tc_Tok, 0, 8, context.temp_allocator)
-	cur := strings.builder_make(context.temp_allocator)
-	quote: u8 = 0
-	was_quoted := false
-	has_tok := false
-
-	flush := proc(toks: ^[dynamic]Tc_Tok, cur: ^strings.Builder, was_quoted, has_tok: ^bool) {
-		if has_tok^ {
-			append(toks, Tc_Tok{
-				text   = strings.clone(strings.to_string(cur^), context.temp_allocator),
-				quoted = was_quoted^,
-			})
-			strings.builder_reset(cur)
-			was_quoted^ = false
-			has_tok^ = false
-		}
-	}
-
-	i := 0
-	for i < len(seg) {
-		ch := seg[i]
-		if quote == '\'' {
-			if ch == '\'' { quote = 0; i += 1; continue }
-			strings.write_byte(&cur, ch)
-			has_tok = true
-			i += 1
-			continue
-		}
-		if ch == '$' && i + 1 < len(seg) && seg[i + 1] == '(' {
-			j := i + 2
-			nest := 1
-			sq_in: u8 = 0
-			for j < len(seg) && nest > 0 {
-				c2 := seg[j]
-				if sq_in == '\'' {
-					if c2 == '\'' do sq_in = 0
-					j += 1; continue
-				}
-				if c2 == '\\' && j + 1 < len(seg) { j += 2; continue }
-				if sq_in == '"' {
-					if c2 == '"' do sq_in = 0
-					j += 1; continue
-				}
-				if c2 == '\'' || c2 == '"' { sq_in = c2; j += 1; continue }
-				if c2 == '(' do nest += 1
-				else if c2 == ')' do nest -= 1
-				j += 1
-			}
-			strings.write_string(&cur, seg[i:j])
-			has_tok = true
-			i = j
-			continue
-		}
-		if ch == '`' {
-			j := i + 1
-			for j < len(seg) {
-				if seg[j] == '\\' && j + 1 < len(seg) { j += 2; continue }
-				if seg[j] == '`' { j += 1; break }
-				j += 1
-			}
-			strings.write_string(&cur, seg[i:j])
-			has_tok = true
-			i = j
-			continue
-		}
-		if quote == '"' {
-			if ch == '\\' && i + 1 < len(seg) {
-				strings.write_byte(&cur, seg[i + 1])
-				has_tok = true
-				i += 2
-				continue
-			}
-			if ch == '"' { quote = 0; i += 1; continue }
-			strings.write_byte(&cur, ch)
-			has_tok = true
-			i += 1
-			continue
-		}
-		if ch == '\\' && i + 1 < len(seg) {
-			strings.write_byte(&cur, seg[i + 1])
-			has_tok = true
-			i += 2
-			continue
-		}
-		if ch == '\'' || ch == '"' {
-			quote = ch
-			was_quoted = true
-			has_tok = true
-			i += 1
-			continue
-		}
-		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
-			flush(&toks, &cur, &was_quoted, &has_tok)
-			i += 1
-			continue
-		}
-		// Stop at comment start when unquoted at token start
-		if ch == '#' && !has_tok do break
-		strings.write_byte(&cur, ch)
-		has_tok = true
-		i += 1
-	}
-	flush(&toks, &cur, &was_quoted, &has_tok)
-	return toks
-}
-
-// Extracts token texts, stripping unquoted subshell grouping parens (leading bare `(` or attached
-// `(cmd`, and trailing bare `)` or unbalanced trailing `)` on the final token).
-@(private = "file")
-tc_tok_texts :: proc(toks: []Tc_Tok) -> []string {
-	start := 0
-	for start < len(toks) && !toks[start].quoted && toks[start].text == "(" {
-		start += 1
-	}
-	end := len(toks)
-	for end > start && !toks[end - 1].quoted && toks[end - 1].text == ")" {
-		end -= 1
-	}
-	out := make([]string, end - start, context.temp_allocator)
-	for i in start ..< end do out[i - start] = toks[i].text
-	if len(out) > 0 && !toks[start].quoted {
-		first := strings.trim_left(out[0], "(")
-		if first == "" do out = out[1:]
-		else do out[0] = first
-	}
-	if len(out) > 0 && !toks[end - 1].quoted {
-		last := out[len(out) - 1]
-		for len(last) > 0 && last[len(last) - 1] == ')' && strings.count(last, ")") > strings.count(last, "(") {
-			last = last[:len(last) - 1]
-		}
-		if last == "" do out = out[:len(out) - 1]
-		else do out[len(out) - 1] = last
-	}
-	return out
-}
-
 // Single helper for git global-flag skipping (`-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`,
 // plus boolean global flags like `--no-pager`). Used for both search detection and subcommand extraction.
 @(private = "file")
@@ -1264,7 +939,7 @@ tc_seg_is_search_check :: proc(toks: []string) -> bool {
 
 // Detects polling across already-tokenized top-level segments.
 @(private = "file")
-tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Tc_Tok) -> bool {
+tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Shell_Tok) -> bool {
 	has_loop := false
 	has_sleep := false
 	sleep_ge_2 := false
@@ -1276,7 +951,7 @@ tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Tc_Tok) -> bool {
 				if lt == "while" || lt == "until" do has_loop = true
 			}
 		}
-		texts := tc_tok_texts(toks[:])
+		texts := shell_tok_strip_subshell_parens(toks[:])
 		fi := tc_shell_effective_idx(texts)
 		if fi >= len(texts) do continue
 		raw_exe := texts[fi]
@@ -1315,13 +990,13 @@ tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Tc_Tok) -> bool {
 tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, is_polling: bool, is_search_cmd: bool) {
 	if depth > 4 || strings.trim_space(cmd) == "" do return "bash", false, false
 
-	stripped := tc_strip_heredocs(cmd)
-	segs := tc_split_top_segments(stripped)
+	segs := shell_split_segments(cmd, SHELL_SPLIT_TOOL_CALL)
 	if len(segs) == 0 do return "bash", false, false
 
-	seg_toks := make([dynamic][dynamic]Tc_Tok, 0, len(segs), context.temp_allocator)
+	seg_toks := make([dynamic][dynamic]Shell_Tok, 0, len(segs), context.temp_allocator)
 	for seg in segs {
-		append(&seg_toks, tc_tokenize_shell(seg))
+		toks, _ := shell_tokenize(seg, SHELL_TOK_TOOL_CALL)
+		append(&seg_toks, toks)
 	}
 
 	is_polling = tc_detect_polling_toks(seg_toks[:])
@@ -1335,7 +1010,7 @@ tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, i
 
 	for toks in seg_toks {
 		if len(toks) == 0 do continue
-		texts := tc_tok_texts(toks[:])
+		texts := shell_tok_strip_subshell_parens(toks[:])
 
 		// Skip `for <var> in ...` header segments and closing `done`/`fi`/`esac` keywords.
 		if len(texts) > 0 {

@@ -451,8 +451,8 @@ titles_load :: proc(dir: string) {
 	titles.path = path
 	sync.unlock(&titles.mu)
 	codex_disk_cache_at(dir) // the Codex rollouts' meta cache beside it (codex_disk.odin)
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return
+	data, err := fsio_read_bytes(path, {max_bytes = 64 << 20, use_fsnap = false})
+	if err != .None do return
 	text := string(data)
 	first := true
 	for line in strings.split_lines_iterator(&text) {

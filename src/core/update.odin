@@ -598,14 +598,14 @@ update_prepare :: proc(p: Prep) -> (staged, cdhash: string, err: string) {
 	if !ok do return "", "", "cannot read the download"
 	if size != p.size do return "", "", fmt.tprintf("the download is %d bytes, the release says %d", size, p.size)
 	if p.has_sha {
-		text, rerr := os.read_entire_file(sha_path, context.temp_allocator)
-		if rerr != nil do return "", "", "cannot read the checksum"
+		text, rerr := fsio_read_bytes(sha_path, {max_bytes = UPDATE_SMALL_MAX, use_fsnap = false})
+		if rerr != .None do return "", "", "cannot read the checksum"
 		want, sok := sha256_file_parse(string(text), name)
 		if !sok do return "", "", "the checksum file is not for this zip"
 		if want != sum do return "", "", "the download does not match its checksum"
 	}
-	sig_text, serr := os.read_entire_file(sig_path, context.temp_allocator)
-	if serr != nil do return "", "", "cannot read the signature"
+	sig_text, serr := fsio_read_bytes(sig_path, {max_bytes = UPDATE_SMALL_MAX, use_fsnap = false})
+	if serr != .None do return "", "", "cannot read the signature"
 	signed_cd, sig_b64, format, sok := sig.sig_file_parse(string(sig_text))
 	if !sok do return "", "", "its signature file is not one Deckhand reads"
 	manifest := sig.manifest(p.version, name, size, sum, signed_cd, context.temp_allocator, format) // v2 or v3: the .sig's

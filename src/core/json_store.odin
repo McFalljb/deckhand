@@ -214,8 +214,8 @@ json_store_set_aside :: proc(path: string) -> string {
 	case .Move:
 		ok = posix.rename(fio_c(cpath), caside) == 0 || posix.errno() == .ENOENT
 	case .Copy:
-		data, err := os.read_entire_file(fio(path), context.temp_allocator)
-		if err != nil {
+		data, err := fsio_read_bytes(path, {max_bytes = 4 << 20, use_fsnap = false})
+		if err != .None {
 			ok = path_kind(path) == .Missing
 			break
 		}

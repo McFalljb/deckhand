@@ -38,8 +38,8 @@ sock_peer_pid :: proc(fd: Sock_Fd) -> i32 {
 // pid's parent (the ppid in /proc/<pid>/stat), 0 when unknown.
 pid_parent :: proc(pid: i32) -> i32 {
 	if pid <= 0 do return 0
-	b, err := os.read_entire_file(fmt.tprintf("/proc/%d/stat", pid), context.temp_allocator)
-	if err != nil do return 0
+	b, err := fsio_read_bytes(fmt.tprintf("/proc/%d/stat", pid), {max_bytes = 64 * 1024, procfs = true})
+	if err != .None do return 0
 	return proc_stat_ppid(string(b))
 }
 
@@ -64,10 +64,10 @@ proc_stat_ppid :: proc(stat: string) -> i32 {
 // code; the same user is Linux's trust boundary anyway (background-core.md §8.3).
 proc_look :: proc(pid: i32) -> (parent: i32, uid: u32, name: string) {
 	if pid <= 0 do return 0, 0, ""
-	stat, e1 := os.read_entire_file(fmt.tprintf("/proc/%d/stat", pid), context.temp_allocator)
-	status, e2 := os.read_entire_file(fmt.tprintf("/proc/%d/status", pid), context.temp_allocator)
-	comm, e3 := os.read_entire_file(fmt.tprintf("/proc/%d/comm", pid), context.temp_allocator)
-	if e1 != nil || e2 != nil || e3 != nil do return 0, 0, ""
+	stat, e1 := fsio_read_bytes(fmt.tprintf("/proc/%d/stat", pid), {max_bytes = 64 * 1024, procfs = true})
+	status, e2 := fsio_read_bytes(fmt.tprintf("/proc/%d/status", pid), {max_bytes = 64 * 1024, procfs = true})
+	comm, e3 := fsio_read_bytes(fmt.tprintf("/proc/%d/comm", pid), {max_bytes = 64 * 1024, procfs = true})
+	if e1 != .None || e2 != .None || e3 != .None do return 0, 0, ""
 	euid, ok := proc_status_euid(string(status))
 	if !ok do return 0, 0, ""
 	name = strings.trim_right(string(comm), "\n")
@@ -103,8 +103,8 @@ runtime_dir_linux :: proc(data: string) -> string {
 // /proc/<pid>/stat's text ("" = no such process, or not readable). Temp.
 proc_stat_of :: proc(pid: i32) -> string {
 	if pid <= 0 do return ""
-	b, err := os.read_entire_file(fmt.tprintf("/proc/%d/stat", pid), context.temp_allocator)
-	return err == nil ? string(b) : ""
+	b, err := fsio_read_bytes(fmt.tprintf("/proc/%d/stat", pid), {max_bytes = 64 * 1024, procfs = true})
+	return err == .None ? string(b) : ""
 }
 
 // The state letter of a /proc/<pid>/stat line (R, S, D, Z, T…; 0 when malformed).

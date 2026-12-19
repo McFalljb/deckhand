@@ -534,8 +534,8 @@ svc_group_pids :: proc(pgid: i32) -> []i32 {
 			if e == nil do break
 			pid, ok := strconv.parse_int(string(cstring(&e.d_name[0])), 10)
 			if !ok || pid <= 1 do continue
-			b, err := os.read_entire_file(fmt.tprintf("/proc/%d/stat", pid), context.temp_allocator)
-			if err != nil do continue
+			b, err := fsio_read_bytes(fmt.tprintf("/proc/%d/stat", pid), {max_bytes = 64 * 1024, procfs = true})
+			if err != .None do continue
 			st := string(b)
 			close := strings.last_index_byte(st, ')')
 			if close < 0 do continue

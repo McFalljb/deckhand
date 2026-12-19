@@ -269,8 +269,8 @@ comments_images :: proc(list: []Pending_Comment) -> (imgs: [dynamic]Prompt_Image
 	bytes := 0
 	for c, i in list {
 		if c.crop == "" do continue
-		data, err := os.read_entire_file(c.crop, context.temp_allocator)
-		if err != nil || len(data) == 0 {
+		data, err := fsio_read_bytes(c.crop, {max_bytes = IMAGE_FILE_MAX, use_fsnap = false})
+		if err != .None || len(data) == 0 {
 			nos[i] = -2
 			continue
 		}
@@ -886,8 +886,8 @@ CLAUDE_IMAGES_HEAD :: 120
 // A crop copied for Claude to read: created 0600 (never readable by others, not even briefly).
 @(private = "file")
 copy_private :: proc(from, to: string) -> bool {
-	data, err := os.read_entire_file(from, context.temp_allocator)
-	if err != nil do return false
+	data, err := fsio_read_bytes(from, {max_bytes = IMAGE_FILE_MAX, use_fsnap = false})
+	if err != .None do return false
 	f, ferr := os.open(to, {.Write, .Create, .Trunc}, os.perm_number(0o600))
 	if ferr != nil do return false
 	defer os.close(f)

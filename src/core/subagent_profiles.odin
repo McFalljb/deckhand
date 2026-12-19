@@ -389,8 +389,8 @@ subagents_after_editor_save :: proc(path: string) -> bool {
 		if ra := fs_real(adir); ra != "" && filepath.dir(rp) == ra do in_global = true
 	}
 	if !in_global && !strings.has_suffix(filepath.dir(rp), "/.deckhand/agents") do return false
-	raw, rerr := os.read_entire_file(rp, context.temp_allocator)
-	if rerr != nil do return true
+	raw, rerr := fsio_read_bytes(rp, {max_bytes = 4 << 20, use_fsnap = false})
+	if rerr != .None do return true
 	for iss in subagent_lint_raw_frontmatter(string(raw), context.temp_allocator) do if iss.severity == "error" {
 		window_toast(fmt.tprintf("%s: %s. %s", filepath.base(rp), iss.message, SUBAGENT_LINT_GATE_TEXT), err = true)
 		break
@@ -3200,8 +3200,8 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 	bclean := strings.trim_right(bundled_plugin, "/")
 	for spec in bundled_specs {
 		src := fmt.tprintf("%s/%s", bclean, spec.rel)
-		raw, rerr := os.read_entire_file(src, context.temp_allocator)
-		if rerr != nil {
+		raw, rerr := fsio_read_bytes(src, {max_bytes = 4 << 20, use_fsnap = false})
+		if rerr != .None {
 			if spec.required {
 				return strings.clone(bundled_plugin, allocator)
 			}

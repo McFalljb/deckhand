@@ -434,4 +434,66 @@ when ODIN_TEST {
 			testing.expect_value(t, snap_io.calls, 0)
 		}
 	}
+
+	@(private = "file")
+	fsio_line_has_unbounded_read :: proc(line: string) -> bool {
+		trimmed := strings.trim_space(line)
+		if trimmed == "" || strings.has_prefix(trimmed, "//") do return false
+		// Strip trailing // comments outside double-quoted string literals.
+		code := trimmed
+		in_str := false
+		escaped := false
+		for i := 0; i < len(trimmed); i += 1 {
+			c := trimmed[i]
+			if in_str {
+				if escaped {
+					escaped = false
+				} else if c == '\\' {
+					escaped = true
+				} else if c == '"' {
+					in_str = false
+				}
+				continue
+			}
+			if c == '"' {
+				in_str = true
+			} else if c == '/' && i + 1 < len(trimmed) && trimmed[i + 1] == '/' {
+				code = trimmed[:i]
+				break
+			}
+		}
+		return strings.contains(code, "os.read_entire_file")
+	}
+
+	@(test)
+	fsio_no_unbounded_reads_in_core :: proc(t: ^testing.T) {
+		// Self-check that the scanner catches real calls and ignores comment lines.
+		testing.expect(t, fsio_line_has_unbounded_read(`data, err := os.read_entire_file(p, context.temp_allocator)`))
+		testing.expect(t, fsio_line_has_unbounded_read(`data, err := os.read_entire_file_from_path(p, context.temp_allocator)`))
+		testing.expect(t, !fsio_line_has_unbounded_read(`// os.read_entire_file(p, context.temp_allocator)`))
+		testing.expect(t, !fsio_line_has_unbounded_read(`data, err := fsio_read_bytes(p, {max_bytes = 64}) // replaces os.read_entire_file`))
+
+		core_dir := strings.trim_right(#directory, "/")
+		entries, derr := os.read_all_directory_by_path(core_dir, context.temp_allocator)
+		testing.expectf(t, derr == nil, "could not list %s: %v", core_dir, derr)
+
+		scanned := 0
+		for e in entries {
+			if e.type != .Regular do continue
+			if !strings.has_suffix(e.name, ".odin") || strings.has_suffix(e.name, "_test.odin") do continue
+			scanned += 1
+			data, rerr := fsio_read_bytes(e.fullpath, {max_bytes = 4 << 20, use_fsnap = false})
+			testing.expectf(t, rerr == .None, "could not read %s: %v", e.name, rerr)
+			if rerr != .None do continue
+			rest := string(data)
+			line_no := 0
+			for line in strings.split_lines_iterator(&rest) {
+				line_no += 1
+				if fsio_line_has_unbounded_read(line) {
+					testing.expectf(t, false, "src/core/%s:%d uses os.read_entire_file; use fsio_read / fsio_read_bytes instead", e.name, line_no)
+				}
+			}
+		}
+		testing.expectf(t, scanned > 100, "expected to scan >100 non-test core files, got %d", scanned)
+	}
 }

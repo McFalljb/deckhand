@@ -274,7 +274,7 @@ when ODIN_TEST {
 
 	// A switch to a project never seen: each gather reveals the next layer of its files
 	// (.github, instructions, their folders, the files), each miss wakes the thread at once, so it
-	// completes in a few back-to-back passes, never FSNAP_EVERY apart. Meanwhile it shows nothing of
+	// completes in a few passes the misses woke, not FSNAP_EVERY's timer. Meanwhile it shows nothing of
 	// the last project, and the frame reads no file with every path slow.
 	@(test)
 	fsnap_switch_to_unseen_project :: proc(t: ^testing.T) {
@@ -289,7 +289,7 @@ when ODIN_TEST {
 		testing.expect(t, fsnap_settle())
 		a := fmt.tprintf("%s/", f.proj_dir)
 		testing.expect(t, strings.contains(fsnap_instructions(&ui_sup.cp), a), "project a's files show")
-		passes := fsnap_counts().passes
+		before := fsnap_counts()
 		frame_io_take()
 		frame_io_stall_set(c, time.Millisecond) // every path of c (the thread's passes too)
 		state.selected_project = 44
@@ -302,14 +302,15 @@ when ODIN_TEST {
 			if !ui_sup.cp_waiting do break
 			for !ui_cp_snapshot_due() && time.tick_since(start) < 10 * time.Second do time.sleep(time.Millisecond)
 		}
-		took := time.tick_since(start)
 		frame_io_stall_release()
 		testing.expect_value(t, frame_io_take().calls, 0)
 		testing.expect(t, !ui_sup.cp_waiting, "the switch completes")
 		testing.expect(t, fsnap_instructions(&ui_sup.cp) == fsnap_disk_twin(44), "with what the disk holds")
-		n := fsnap_counts().passes - passes
+		after := fsnap_counts()
+		n := after.passes - before.passes
 		testing.expectf(t, gathers > 1 && n <= 12, "a few passes: %d (%d gathers)", n, gathers)
-		testing.expectf(t, took < 2 * FSNAP_EVERY, "back to back: %v", took)
+		// back to back: each miss woke the thread; at most one pass was FSNAP_EVERY's (no clock bound)
+		testing.expectf(t, after.timed - before.timed <= 1, "woken, not timed: %d of %d passes timed", after.timed - before.timed, n)
 	}
 
 	// While the gather waits for the snapshot (the thread held), the views are not due on every

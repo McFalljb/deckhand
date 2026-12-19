@@ -103,6 +103,7 @@ Fsnap_Snap :: struct {
 
 Fsnap_Counts :: struct {
 	passes, reads, lists, refused: int, // the thread's
+	timed:                         int, // passes begun because FSNAP_EVERY passed, not woken
 	misses, incomplete:            int, // the gathers'
 }
 
@@ -378,6 +379,7 @@ fsnap_thread :: proc() {
 		for !fsnap.stop && !fsnap.woken {
 			if !sync.cond_wait_with_timeout(&fsnap.cond, &fsnap.mu, FSNAP_EVERY) do break
 		}
+		if !fsnap.stop && !fsnap.woken do fsnap.counts.timed += 1
 		stop := fsnap.stop
 		sync.unlock(&fsnap.mu)
 		if stop do return

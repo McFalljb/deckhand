@@ -645,13 +645,13 @@ scope_append_invalid_line :: proc(scope: ^Artifact_Scope, raw_line: string, allo
 }
 
 scope_is_clear_token :: proc(raw: string) -> bool {
-	s := strings.to_lower(strings.trim_space(fm_unquote(raw, strip_comments = false, allow_cr_escape = false)), context.temp_allocator)
+	s := strings.to_lower(strings.trim_space(fm_strip_outer_quotes(raw)), context.temp_allocator)
 	return s == "*" || s == "all"
 }
 
 @(private = "package")
 scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, ok: bool, err: string) {
-	val := strings.trim_space(fm_unquote(raw_val, strip_comments = false, allow_cr_escape = false))
+	val := strings.trim_space(fm_strip_outer_quotes(raw_val))
 	if val == "" {
 		return nil, false, fmt.tprintf("%s must not be empty", axis)
 	}

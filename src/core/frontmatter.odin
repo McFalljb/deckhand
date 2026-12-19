@@ -294,6 +294,16 @@ fm_parse_quoted :: proc(
 	return "", s, false, ""
 }
 
+// Strips matching outer single or double quotes from a trimmed scalar without decoding YAML escapes
+// or stripping `#` comments (preserves literal path/CSV tokens such as scope globs and CSV lists).
+fm_strip_outer_quotes :: proc(raw: string) -> string {
+	s := strings.trim_space(raw)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s) - 1] == '"') || (s[0] == '\'' && s[len(s) - 1] == '\'')) {
+		return s[1:len(s) - 1]
+	}
+	return s
+}
+
 // Permissively unquotes a YAML scalar value.
 // When `strip_comments` is true (subagents), trailing `# ...` comments are allowed after quotes
 // and stripped after whitespace on unquoted scalars; when false (skills/scope), `#` is kept

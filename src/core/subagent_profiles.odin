@@ -2496,7 +2496,7 @@ subagent_slug_from_name :: proc(name: string, allocator := context.temp_allocato
 	return strings.clone(res, allocator)
 }
 
-@(private = "file")
+@(private = "package")
 subagent_convert_native_to_canonical :: proc(cf: Subagent_Custom_File, raw, target_slug: string, allocator := context.temp_allocator) -> (out: string, err: string) {
 	fm: Subagent_Frontmatter
 	body := ""
@@ -2521,13 +2521,13 @@ subagent_convert_native_to_canonical :: proc(cf: Subagent_Custom_File, raw, targ
 					k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
 					v := strings.trim_space(lt[colon + 1:])
 					if k == "disallowedtools" && len(fm.exclude_tools) == 0 {
-						dis := fm_parse_inline_list(v, context.temp_allocator)
+						dis := fm_parse_inline_list(fm_strip_outer_quotes(v), context.temp_allocator)
 						if len(dis) > 0 {
 							fm.exclude_tools = dis
 							continue
 						}
 					} else if k == "effort" && fm.thinking == "" {
-						ev := strings.to_lower(fm_unquote(v, allocator = context.temp_allocator), context.temp_allocator)
+						ev := strings.to_lower(fm_strip_outer_quotes(v), context.temp_allocator)
 						if norm, ok := subagent_thinking_valid(ev); ok && norm != "" {
 							fm.thinking = norm
 							continue

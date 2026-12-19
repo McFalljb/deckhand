@@ -353,9 +353,33 @@ frontmatter_roundtrip_and_zero_memory_leaks :: proc(t: ^testing.T) {
 	// Clean lint returns empty slice without heap allocation.
 	clean_issues := subagent_lint_raw_frontmatter("---\nname: a\nmode: writer\n---\nBody\n", alloc)
 	testing.expect_value(t, len(clean_issues), 0)
+	// Scalar key with empty value followed by column-0 block list must lint clean.
+	scalar_blk_issues := subagent_lint_raw_frontmatter("---\nmode:\n- writer\n---\nBody.\n", alloc)
+	testing.expect_value(t, len(scalar_blk_issues), 0)
 	// Dirty lint allocates only issues + messages; freeing leaves zero leaks.
 	dirty_issues := subagent_lint_raw_frontmatter("---\nmode: bogus\nnot yaml\n---\nBody\n", alloc)
 	testing.expect_value(t, len(dirty_issues), 2)
 	for iss in dirty_issues do delete(iss.message, alloc)
 	delete(dirty_issues, alloc)
+
+	// Claude-native adopt: quoted CSV disallowedTools must unquote before splitting; effort with
+	// trailing comment stays untouched in extra_lines.
+	adopt_in := "---\nname: guard\ndisallowedTools: \"Bash, Edit\"\neffort: high # keep note\n---\nBody.\n"
+	adopt_out, adopt_err := subagent_convert_native_to_canonical(Subagent_Custom_File{format = "md"}, adopt_in, "guard", context.temp_allocator)
+	testing.expect_value(t, adopt_err, "")
+	adopt_fm, _, adopt_ok := subagent_parse_md(adopt_out, context.temp_allocator)
+	testing.expect(t, adopt_ok)
+	testing.expect_value(t, len(adopt_fm.exclude_tools), 2)
+	if len(adopt_fm.exclude_tools) == 2 {
+		testing.expect_value(t, adopt_fm.exclude_tools[0], "Bash")
+		testing.expect_value(t, adopt_fm.exclude_tools[1], "Edit")
+	}
+	testing.expect_value(t, adopt_fm.thinking, "")
+	testing.expect(t, strings.contains(adopt_out, "effort: high # keep note"), "effort comment preserved")
+
+	// Scope CSV preserves literal backslashes and doubled single quotes (no YAML escape decoding).
+	sc_bs, sc_bs_ok, sc_bs_err := scope_parse_axis_csv("scope_projects", `"/tmp/a\b"`, context.temp_allocator)
+	testing.expect(t, sc_bs_ok && sc_bs_err == "" && len(sc_bs) == 1 && sc_bs[0] == `/tmp/a\b`)
+	sc_sq, sc_sq_ok, sc_sq_err := scope_parse_axis_csv("scope_projects", `'/tmp/it''s'`, context.temp_allocator)
+	testing.expect(t, sc_sq_ok && sc_sq_err == "" && len(sc_sq) == 1 && sc_sq[0] == `/tmp/it''s`)
 }

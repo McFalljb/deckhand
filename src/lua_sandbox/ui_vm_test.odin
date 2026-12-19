@@ -106,3 +106,103 @@ ui_vm_untrusted_patterns_refuse_backtracking :: proc(t: ^testing.T) {
 	err, _ = uvt_load(true, `assert((("a"):rep(17 * 1024)):match("^a+$")) assert(("x"):match(("x?"):rep(9))) return 1`)
 	testing.expectf(t, err == "", "bundled: %s", err)
 }
+
+@(test)
+ui_hash_lua_value_canonical_and_unhashable :: proc(t: ^testing.T) {
+	vm, cerr := ui_vm_create(UI_Config{trusted = true}, context.temp_allocator)
+	if !testing.expect(t, vm != nil, cerr) do return
+	defer ui_vm_destroy(vm)
+
+	eval_hash :: proc(t: ^testing.T, vm: ^UI_VM, expr: string) -> (h: u64, ok: bool) {
+		L := vm.L
+		top := lua_gettop(L)
+		defer testing.expect_value(t, lua_gettop(L), top)
+		src := strings.concatenate({"return ", expr}, context.temp_allocator)
+		st := luaL_loadbufferx(L, raw_data(src), len(src), "=hash_test", "t")
+		if !testing.expect_value(t, st, LUA_OK) {
+			lua_settop(L, top)
+			return 0, false
+		}
+		// Give the chunk the module base env so `ui`, `math`, `coroutine`, `setmetatable` are visible.
+		lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_BASE)
+		lua_setupvalue(L, -2, 1)
+		if !testing.expect_value(t, lua_pcall(L, 0, 1, 0), LUA_OK) {
+			lua_settop(L, top)
+			return 0, false
+		}
+		ancestors: [UI_HASH_MAX_DEPTH + 1]rawptr
+		visits := 0
+		h, ok = ui_hash_lua_value(L, -1, 0, &ancestors, &visits)
+		lua_pop(L, 1)
+		return h, ok
+	}
+
+	// Type distinction: nil, bool, int, float, string, empty table all produce distinct hashes.
+	distinct_exprs := []string{
+		`nil`, `false`, `true`, `0`, `0.0`, `1`, `1.0`, `""`, `"0"`, `"1"`, `{}`,
+		`"a\0b"`, `"a\0c"`, `"a"`,
+		`math.huge`, `-math.huge`,
+		`{a = "b"}`, `{b = "a"}`, `{"a", "b"}`, `{"b", "a"}`,
+		`{a = {b = 1}}`, `{a = 1, b = 1}`,
+	}
+	seen := make(map[u64]string, len(distinct_exprs), context.temp_allocator)
+	for expr in distinct_exprs {
+		h, ok := eval_hash(t, vm, expr)
+		testing.expectf(t, ok, "%s must be hashable", expr)
+		if prev, dup := seen[h]; dup {
+			testing.expectf(t, false, "hash collision between %q and %q (0x%x)", prev, expr, h)
+		}
+		seen[h] = expr
+	}
+
+	// Float normalization: -0.0 == 0.0 and NaN bit patterns normalize identically.
+	h_pos0, ok_pos0 := eval_hash(t, vm, `0.0`)
+	h_neg0, ok_neg0 := eval_hash(t, vm, `-0.0`)
+	testing.expect(t, ok_pos0 && ok_neg0 && h_pos0 == h_neg0, "-0.0 must hash equal to 0.0")
+
+	h_nan1, ok_nan1 := eval_hash(t, vm, `0.0 / 0.0`)
+	h_nan2, ok_nan2 := eval_hash(t, vm, `-(0.0 / 0.0)`)
+	testing.expect(t, ok_nan1 && ok_nan2 && h_nan1 == h_nan2, "NaN values must hash identically")
+
+	// Hash-part order independence: force different Lua hash layouts and rehash histories.
+	h_ord1, ok_ord1 := eval_hash(t, vm, `(function()
+		local t = {alpha = 1, beta = "two", gamma = {x = true, y = 3.5}, delta = {10, 20, 30}}
+		return t
+	end)()`)
+	h_ord2, ok_ord2 := eval_hash(t, vm, `(function()
+		local t = {}
+		for i = 1, 40 do t["junk_" .. i] = i end
+		t.delta = {10, 20, 30}
+		t.gamma = {}
+		t.gamma.y = 3.5
+		t.gamma.x = true
+		t.beta = "two"
+		t.alpha = 1
+		for i = 1, 40 do t["junk_" .. i] = nil end
+		return t
+	end)()`)
+	testing.expect(t, ok_ord1 && ok_ord2 && h_ord1 == h_ord2, "table hash must be independent of key insertion/rehash order")
+
+	// Shared non-cyclic DAG is hashable and matches an unshared structurally equal tree.
+	h_dag, ok_dag := eval_hash(t, vm, `(function() local s = {k = "v", n = 7}; return {a = s, b = s} end)()`)
+	h_copy, ok_copy := eval_hash(t, vm, `{a = {k = "v", n = 7}, b = {k = "v", n = 7}}`)
+	testing.expect(t, ok_dag && ok_copy && h_dag == h_copy, "shared DAG must hash equal to structurally identical tree")
+
+	// Unhashable values must safely return ok = false without leaking Lua stack slots.
+	unhashable_exprs := []string{
+		`function() return 1 end`,
+		`{fn = function() end}`,
+		`ui`,
+		`{u = ui}`,
+		`coroutine.create(function() end)`,
+		`setmetatable({a = 1}, {__index = {b = 2}})`,
+		`(function() local x = {}; x.self = x; return x end)()`,
+		`(function() local a, b = {}, {}; a.b = b; b.a = a; return a end)()`,
+		`(function() local x = 1; for i = 1, 35 do x = {x} end; return x end)()`,
+		`(function() local x = {1}; for i = 1, 22 do x = {x, x} end; return x end)()`,
+	}
+	for expr in unhashable_exprs {
+		_, ok := eval_hash(t, vm, expr)
+		testing.expectf(t, !ok, "%s must be unhashable", expr)
+	}
+}

@@ -1566,3 +1566,357 @@ inline_dismiss_trust :: proc(t: ^testing.T) {
 	testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_focus"`) && strings.contains(h.effects[0].json, `"widget":""`), "only the close: %v", h.effects[:])
 	for e in h.effects do testing.expect(t, !strings.contains(e.json, "rescan"))
 }
+
+// Props-hash memoization oracle property (always + sometimes):
+// - always: the composed uiir.Tree with memoization enabled is 100% identical to an unmemoized
+//   oracle host across multi-unit selector updates, intents, module-local state, and both profiles.
+// - sometimes: unchanged units hit the props-hash memo cache (h.memo_hits > 0) and skip render().
+@(test)
+props_memo_oracle_and_hits :: proc(t: ^testing.T) {
+	check_equal :: proc(t: ^testing.T, a, b: ^Host, label: string) {
+		host_units_check(a)
+		host_units_check(b)
+		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+			if !a.profiles[p].active do continue
+			testing.expect_value(t, a.profiles[p].has, b.profiles[p].has)
+			if a.profiles[p].has && b.profiles[p].has {
+				ta, tb := a.profiles[p].tree, b.profiles[p].tree
+				ta.generation, tb.generation = 0, 0
+				ta.view_rev, tb.view_rev = 0, 0
+				same, why := uiir.tree_equal(&ta, &tb)
+				testing.expectf(t, same, "%s (profile %d): memoized tree diverged from unmemoized oracle: %s", label, p, why)
+			}
+		}
+	}
+
+	// (1) Real bundled multi-unit desk across realistic state updates on both desktop and compact profiles.
+	{
+		pkg := bundled(t)
+		defer package_destroy(&pkg)
+		hm, ho: Host
+		host_init(&hm)
+		host_init(&ho)
+		ho.no_memo = true
+		defer host_destroy(&hm)
+		defer host_destroy(&ho)
+		set_views(&hm, FIXTURE_SMALL[:])
+		set_views(&ho, FIXTURE_SMALL[:])
+		if !testing.expectf(t, host_reload(&hm, &pkg) && host_reload(&ho, &pkg), "reload: %v / %v", hm.diags[:], ho.diags[:]) do return
+		host_activate(&hm, PROFILE_COMPACT)
+		host_activate(&ho, PROFILE_COMPACT)
+		check_equal(t, &hm, &ho, "bundled initial")
+
+		steps := [][2]string{
+			{"status", `{"current_session":5,"active_tab":7,"focus_widget":"palette"}`},
+			{"status", `{"current_session":5,"active_tab":7,"focus_widget":""}`},
+			{"sessions", `{"current":5,"open":[{"id":4,"project":1,"title":"Fix the build","home":false,"agent":"working"},{"id":5,"project":1,"title":"Ship it","home":false,"agent":"idle"}]}`},
+			{"tabs", `{"items":[{"session":5,"id":7,"kind":"pi","title":"pi","agent":"working"},{"session":5,"id":8,"kind":"shell","title":"zsh"}]}`},
+			{"notifications", `{"unread":1,"items":[{"id":9,"kind":"finished","title":"Done","read":false}]}`},
+			{"status", `{"current_session":4,"active_tab":7,"focus_widget":"picker","focus_target":"new_session"}`},
+			{"status", `{"current_session":5,"active_tab":7,"focus_widget":""}`},
+		}
+		for step, i in steps {
+			hm.view_rev += 1
+			ho.view_rev += 1
+			testing.expect(t, host_set_view(&hm, step[0], step[1]))
+			testing.expect(t, host_set_view(&ho, step[0], step[1]))
+			host_update(&hm)
+			host_update(&ho)
+			check_equal(t, &hm, &ho, fmt.tprintf("bundled step %d (%s)", i, step[0]))
+		}
+		testing.expectf(t, hm.memo_hits > 0, "sometimes: bundled desk must record memo hits (got %d)", hm.memo_hits)
+		testing.expect_value(t, ho.memo_hits, 0)
+		testing.expectf(t, hm.renders < ho.renders, "sometimes: memoization must reduce real renders (memo=%d oracle=%d)", hm.renders, ho.renders)
+	}
+
+	// (2) Custom multi-unit desk: shared selector split, ui.state change vs no-op intent, and module-local upvalue mutation.
+	{
+		pkg := with_files(t,
+			{"deckhand/root.lua", `return ui.component{
+				id = "deckhand.root", api = 1,
+				render = function()
+					return ui.column{key = "root",
+						ui.use("deckhand.a", {key = "a"}),
+						ui.use("deckhand.b", {key = "b"}),
+						ui.use("deckhand.c", {key = "c"}),
+						ui.use("deckhand.d", {key = "d"}),
+					}
+				end,
+			}`},
+			{"deckhand/components/a.lua", `return ui.component{
+				id = "deckhand.a", api = 1,
+				select = function(v) return {a = (v.status or {}).a or 0} end,
+				render = function(p) return ui.text{key = "ta", "a=" .. tostring(p.a)} end,
+			}`},
+			{"deckhand/components/b.lua", `return ui.component{
+				id = "deckhand.b", api = 1,
+				select = function(v)
+					local s = v.status or {}
+					-- Build hash table in alternating key orders to verify order-independence.
+					if (s.a or 0) % 2 == 0 then
+						return {b = s.b or 0, k1 = "one", k2 = "two", nested = {x = 1, y = 2}}
+					end
+					return {nested = {y = 2, x = 1}, k2 = "two", k1 = "one", b = s.b or 0}
+				end,
+				render = function(p) return ui.text{key = "tb", "b=" .. tostring(p.b)} end,
+			}`},
+			{"deckhand/components/c.lua", `return ui.component{
+				id = "deckhand.c", api = 1,
+				state = {schema = 1, defaults = {n = 0}},
+				select = function(v) return {tag = (v.status or {}).tag or "t"} end,
+				render = function(p, st)
+					return ui.row{key = "rc",
+						ui.text{key = "tc", p.tag .. ":" .. tostring(st.n)},
+						ui.button{key = "inc", label = "+", on_press = ui.intent("inc")},
+						ui.button{key = "noop", label = "=", on_press = ui.intent("noop")},
+					}
+				end,
+				intents = {
+					inc = function(st) st.n = st.n + 1 end,
+					noop = function(st) end,
+				},
+			}`},
+			{"deckhand/components/d.lua", `local hidden = 0
+			return ui.component{
+				id = "deckhand.d", api = 1,
+				select = function(v)
+					hidden = (v.status or {}).hidden or 0
+					return {fixed = true}
+				end,
+				render = function(p) return ui.text{key = "td", "h=" .. tostring(hidden)} end,
+			}`},
+		)
+		defer package_destroy(&pkg)
+		hm, ho: Host
+		host_init(&hm)
+		host_init(&ho)
+		ho.no_memo = true
+		defer host_destroy(&hm)
+		defer host_destroy(&ho)
+		for h in ([]^Host{&hm, &ho}) {
+			testing.expect(t, host_set_view(h, "status", `{"a":1,"b":10,"tag":"v","hidden":0}`))
+			if !testing.expectf(t, host_reload(h, &pkg), "%v", h.diags[:]) do return
+		}
+		check_equal(t, &hm, &ho, "custom initial")
+
+		b_key := "deckhand.b@deckhand.root/b"
+		a_key := "deckhand.a@deckhand.root/a"
+		c_key := "deckhand.c@deckhand.root/c"
+		d_key := "deckhand.d@deckhand.root/d"
+		b_r0 := host_renders(&hm, PROFILE_DESKTOP, b_key)
+		a_r0 := host_renders(&hm, PROFILE_DESKTOP, a_key)
+
+		// Bump status.a only: A must re-render, B must memo-hit (even with reversed table key order!).
+		for step in 2 ..= 4 {
+			js := fmt.tprintf(`{{"a":%d,"b":10,"tag":"v","hidden":0}}`, step)
+			testing.expect(t, host_set_view(&hm, "status", js))
+			testing.expect(t, host_set_view(&ho, "status", js))
+			host_update(&hm)
+			host_update(&ho)
+			check_equal(t, &hm, &ho, fmt.tprintf("custom a=%d", step))
+		}
+		testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, a_key), a_r0 + 3)
+		testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, b_key), b_r0)
+		testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, b_key), 3)
+
+		// Mutate ui.state via intent: C must miss memo and re-render; no-op intent must hit memo.
+		c_r0 := host_renders(&hm, PROFILE_DESKTOP, c_key)
+		c_h0 := host_memo_hits(&hm, PROFILE_DESKTOP, c_key)
+		for h in ([]^Host{&hm, &ho}) {
+			tr := &h.profiles[PROFILE_DESKTOP].tree
+			ok, err := host_event(h, PROFILE_DESKTOP, tr.nodes[find_key(tr, "inc")].id, "press")
+			testing.expectf(t, ok, "inc: %s", err)
+			host_update(h)
+		}
+		check_equal(t, &hm, &ho, "after inc intent")
+		testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, c_key), c_r0 + 1)
+
+		for h in ([]^Host{&hm, &ho}) {
+			tr := &h.profiles[PROFILE_DESKTOP].tree
+			ok, err := host_event(h, PROFILE_DESKTOP, tr.nodes[find_key(tr, "noop")].id, "press")
+			testing.expectf(t, ok, "noop: %s", err)
+			host_update(h)
+		}
+		check_equal(t, &hm, &ho, "after noop intent")
+		testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, c_key), c_r0 + 1)
+		testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, c_key), c_h0 + 1)
+
+		// Mutate module-level local `hidden` inside D's select while returning identical props:
+		// closure upvalue hashing must detect the change and re-render D to match the oracle!
+		d_r0 := host_renders(&hm, PROFILE_DESKTOP, d_key)
+		testing.expect(t, host_set_view(&hm, "status", `{"a":4,"b":10,"tag":"v","hidden":42}`))
+		testing.expect(t, host_set_view(&ho, "status", `{"a":4,"b":10,"tag":"v","hidden":42}`))
+		host_update(&hm)
+		host_update(&ho)
+		check_equal(t, &hm, &ho, "after hidden upvalue change")
+		testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, d_key), d_r0 + 1)
+		tr := &hm.profiles[PROFILE_DESKTOP].tree
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.d")].text), "h=42")
+	}
+}
+
+// Unhashable props (closures, cycles, metatables, userdata) must safely miss memoization and
+// re-render every time without panicking or serving stale output.
+@(test)
+props_memo_unhashable_props_always_render :: proc(t: ^testing.T) {
+	pkg := with_files(t,
+		{"deckhand/root.lua", `return ui.component{
+			id = "deckhand.root", api = 1,
+			render = function()
+				return ui.column{key = "root",
+					ui.use("deckhand.fn_prop", {key = "fn"}),
+					ui.use("deckhand.cycle_prop", {key = "cy"}),
+					ui.use("deckhand.mt_prop", {key = "mt"}),
+					ui.use("deckhand.ud_prop", {key = "ud"}),
+				}
+			end,
+		}`},
+		{"deckhand/components/fn_prop.lua", `return ui.component{
+			id = "deckhand.fn_prop", api = 1,
+			select = function(v)
+				local n = (v.status or {}).n or 0
+				return {get = function() return "fn:" .. tostring(n) end}
+			end,
+			render = function(p) return ui.text{key = "t", p.get()} end,
+		}`},
+		{"deckhand/components/cycle_prop.lua", `return ui.component{
+			id = "deckhand.cycle_prop", api = 1,
+			select = function(v)
+				local t = {n = (v.status or {}).n or 0}
+				t.self = t
+				return t
+			end,
+			render = function(p) return ui.text{key = "t", "cy:" .. tostring(p.self.n)} end,
+		}`},
+		{"deckhand/components/mt_prop.lua", `return ui.component{
+			id = "deckhand.mt_prop", api = 1,
+			select = function(v)
+				local n = (v.status or {}).n or 0
+				return setmetatable({}, {__index = {n = n}})
+			end,
+			render = function(p) return ui.text{key = "t", "mt:" .. tostring(p.n)} end,
+		}`},
+		{"deckhand/components/ud_prop.lua", `return ui.component{
+			id = "deckhand.ud_prop", api = 1,
+			select = function(v)
+				return {n = (v.status or {}).n or 0, tok = ui.tokens}
+			end,
+			render = function(p) return ui.text{key = "t", "ud:" .. tostring(p.n)} end,
+		}`},
+	)
+	defer package_destroy(&pkg)
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	testing.expect(t, host_set_view(&h, "status", `{"n":1,"other":1}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	host_units_check(&h)
+
+	keys := []string{
+		"deckhand.fn_prop@deckhand.root/fn",
+		"deckhand.cycle_prop@deckhand.root/cy",
+		"deckhand.mt_prop@deckhand.root/mt",
+		"deckhand.ud_prop@deckhand.root/ud",
+	}
+	for k in keys {
+		u := h.cur.units[PROFILE_DESKTOP][k]
+		testing.expectf(t, u != nil && !u.has_props_hash, "%s must not cache a hash for unhashable props", k)
+		testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, k), 1)
+		testing.expect_value(t, host_memo_hits(&h, PROFILE_DESKTOP, k), 0)
+	}
+
+	// Even when status.n stays 1 (only status.other bumps), unhashable units must miss and render.
+	testing.expect(t, host_set_view(&h, "status", `{"n":1,"other":2}`))
+	host_update(&h)
+	host_units_check(&h)
+	for k in keys {
+		testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, k), 2)
+		testing.expect_value(t, host_memo_hits(&h, PROFILE_DESKTOP, k), 0)
+	}
+
+	// When status.n changes to 2, all 4 units render the new value cleanly.
+	testing.expect(t, host_set_view(&h, "status", `{"n":2,"other":3}`))
+	host_update(&h)
+	host_units_check(&h)
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.fn_prop")].text), "fn:2")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.cycle_prop")].text), "cy:2")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.mt_prop")].text), "mt:2")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.ud_prop")].text), "ud:2")
+	testing.expect_value(t, h.memo_hits, 0)
+}
+
+// Reload, mark_all_dirty (restore/override), host_state_reset, and render failure must all
+// clear cached props hashes so stale fragments are never reused.
+@(test)
+props_memo_reload_and_invalidation_clear_cache :: proc(t: ^testing.T) {
+	make_pkg :: proc(t: ^testing.T, prefix: string) -> Package {
+		return with_files(t, {"deckhand/root.lua", fmt.tprintf(`return ui.component{{
+			id = "deckhand.root", api = 1,
+			state = {{schema = 1, defaults = {{x = 1}}}},
+			select = function(v)
+				local s = v.status or {{}}
+				return {{n = s.n or 0, fail = s.fail == true}}
+			end,
+			render = function(p, st)
+				if p.fail then error("forced render failure") end
+				return ui.text{{key = "r", "%s:" .. tostring(p.n) .. ":" .. tostring(st.x)}}
+			end,
+		}}`, prefix)})
+	}
+
+	pkg1 := make_pkg(t, "v1")
+	defer package_destroy(&pkg1)
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	testing.expect(t, host_set_view(&h, "status", `{"n":1,"other":1}`))
+	if !testing.expectf(t, host_reload(&h, &pkg1), "%v", h.diags[:]) do return
+	testing.expect_value(t, uiir.str_get(&h.profiles[0].tree, h.profiles[0].tree.nodes[find_key(&h.profiles[0].tree, "deckhand.root")].text), "v1:1:1")
+
+	// Confirm memo hits on unchanged props first.
+	testing.expect(t, host_set_view(&h, "status", `{"n":1,"other":2}`))
+	host_update(&h)
+	testing.expect_value(t, host_memo_hits(&h, PROFILE_DESKTOP, "deckhand.root"), 1)
+	testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.root"), 1)
+
+	// (1) Reload with new render() code and identical select() props: must render v2 (never reuse v1).
+	pkg2 := make_pkg(t, "v2")
+	defer package_destroy(&pkg2)
+	if !testing.expectf(t, host_reload(&h, &pkg2), "%v", h.diags[:]) do return
+	host_units_check(&h)
+	testing.expect_value(t, uiir.str_get(&h.profiles[0].tree, h.profiles[0].tree.nodes[find_key(&h.profiles[0].tree, "deckhand.root")].text), "v2:1:1")
+	testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.root"), 1)
+	testing.expect_value(t, host_memo_hits(&h, PROFILE_DESKTOP, "deckhand.root"), 0)
+
+	// (2) mark_all_dirty (via host_restore) clears has_props_hash and forces re-render even with unchanged props.
+	u := h.cur.units[PROFILE_DESKTOP]["deckhand.root"]
+	testing.expect(t, u.has_props_hash, "props hash populated after clean render")
+	host_restore(&h, "deckhand.root")
+	testing.expect(t, !u.has_props_hash, "mark_all_dirty must clear has_props_hash")
+	host_update(&h)
+	host_units_check(&h)
+	testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.root"), 2)
+	testing.expect_value(t, host_memo_hits(&h, PROFILE_DESKTOP, "deckhand.root"), 0)
+
+	// (3) host_state_reset clears has_props_hash and forces re-render even when state is already at defaults.
+	testing.expect(t, u.has_props_hash, "props hash repopulated")
+	host_state_reset(&h, "deckhand.root")
+	testing.expect(t, !u.has_props_hash, "host_state_reset must clear has_props_hash")
+	host_update(&h)
+	host_units_check(&h)
+	testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.root"), 3)
+	testing.expect_value(t, host_memo_hits(&h, PROFILE_DESKTOP, "deckhand.root"), 0)
+
+	// (4) Render failure clears has_props_hash; returning to previous props must re-render and clear u.failed.
+	testing.expect(t, host_set_view(&h, "status", `{"n":1,"fail":true}`))
+	host_update(&h)
+	host_units_check(&h)
+	testing.expect(t, u.failed && !u.has_props_hash, "failed render must clear has_props_hash")
+	testing.expect(t, host_set_view(&h, "status", `{"n":1,"fail":false}`))
+	host_update(&h)
+	host_units_check(&h)
+	testing.expect(t, !u.failed && u.ok && u.has_props_hash, "recovery render must run and clear u.failed")
+	testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.root"), 5)
+	testing.expect_value(t, host_memo_hits(&h, PROFILE_DESKTOP, "deckhand.root"), 0)
+}

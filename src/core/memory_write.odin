@@ -723,18 +723,22 @@ memory_ensure_dir_nofollow :: proc(dir: string) -> (real_dir: string, err: strin
 memory_read_text_nofollow :: proc(path: string, allocator := context.temp_allocator) -> (text: string, exists: bool, err: string) {
 	if path == "" do return "", false, "invalid path"
 	if memory_is_symlink_path(path) do return "", false, "refused symlink in memory store"
-	r := fsnap_reading ? fsnap_read(path, nofollow = true, cap = MEMORY_WRITE_FILE_MAX, allocator = allocator) : fsnap_read_disk(path, nofollow = true, max = MEMORY_WRITE_FILE_MAX, allocator = allocator)
-	if r.errno != .NONE {
+	r := fsio_read(path, {max_bytes = MEMORY_WRITE_FILE_MAX, nofollow = true}, allocator)
+	switch r.err {
+	case .None:        return r.text, true, ""
+	case .Missing:
 		if r.errno == .ENOENT do return "", false, ""
-		if r.errno == .ELOOP do return "", false, "refused symlink in memory store"
 		return "", false, fmt.tprintf("cannot open memory file: %s", posix.strerror(r.errno))
+	case .Symlink:     return "", false, "refused symlink in memory store"
+	case .Not_Regular: return "", false, "memory path is not a regular file"
+	case .Refused:     return "", false, r.refused // the snapshot holds no credential's bytes
+	case .Too_Large:   return "", false, "memory file exceeds size cap"
+	case .Uid_Mismatch, .Hard_Linked, .Changed, .Io_Error:
+		if !r.stat_ok && r.errno != .NONE do return "", false, fmt.tprintf("cannot open memory file: %s", posix.strerror(r.errno))
+		if !r.stat_ok do return "", false, "memory path is not a regular file"
+		return "", false, "cannot read memory file"
 	}
-	if !r.stat_ok || !r.regular do return "", false, "memory path is not a regular file"
-	if r.refused != "" do return "", false, r.refused // the snapshot holds no credential's bytes
-	if r.stamp.size < 0 || r.stamp.size > MEMORY_WRITE_FILE_MAX do return "", false, "memory file exceeds size cap"
-	if r.stamp.size == 0 do return "", true, ""
-	if !r.read_ok do return "", false, "cannot read memory file"
-	return r.text, true, ""
+	return "", false, "cannot read memory file"
 }
 
 @(private = "file")

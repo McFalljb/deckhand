@@ -70,13 +70,6 @@ node_version_matches :: proc(v, want: string) -> bool {
 	return t == w || strings.has_prefix(t, strings.concatenate({w, "."}, context.temp_allocator))
 }
 
-@(private = "file")
-read_small :: proc(path: string) -> string {
-	if k, st := path_stat(path); k != .File || st.size > 256 do return ""
-	r := path_read(path, false, 256)
-	return strings.trim_space(r.text)
-}
-
 // nvm's bin folders under nvm_dir: the default alias's version first, then every version, newest
 // first (absolute nvm_dir only; temp). Aliases are followed a few hops (lts/* -> lts/iron ->
 // v20.18.0); "system" means nvm is not in use.
@@ -87,11 +80,11 @@ nvm_bin_dirs :: proc(nvm_dir: string) -> []string {
 	vroot := strings.concatenate({root, "/versions/node"}, context.temp_allocator)
 	versions := node_versions_in(vroot)
 	if len(versions) == 0 do return out[:]
-	want := read_small(strings.concatenate({root, "/alias/default"}, context.temp_allocator))
+	want := strings.trim_space(fsio_read(strings.concatenate({root, "/alias/default"}, context.temp_allocator), {max_bytes = 256, nofollow = false}).text)
 	for _ in 0 ..< 4 {
 		if want == "" || want == "node" || want == "stable" || want == "system" do break
 		if _, ok := node_version_parse(want); ok do break
-		next := read_small(strings.concatenate({root, "/alias/", want}, context.temp_allocator)) // lts/iron, lts/*, a user alias
+		next := strings.trim_space(fsio_read(strings.concatenate({root, "/alias/", want}, context.temp_allocator), {max_bytes = 256, nofollow = false}).text) // lts/iron, lts/*, a user alias
 		if next == "" do break
 		want = next
 	}

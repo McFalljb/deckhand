@@ -143,25 +143,6 @@ file_write_private :: proc(path: string, bytes: []u8) -> bool {
 	return ok
 }
 
-// A regular file (not a link) of at most max bytes, or ok = false. Temp allocator.
-@(private = "file")
-file_read_capped :: proc(path: string, max_n: int) -> (b: []u8, ok: bool) {
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
-	if fd < 0 do return nil, false
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_uid != posix.getuid() || st.st_size < 0 || i64(st.st_size) > i64(max_n) do return nil, false
-	b = make([]u8, int(st.st_size), context.temp_allocator)
-	got := 0
-	for got < len(b) {
-		n := posix.read(fd, &b[got], uint(len(b)) - uint(got))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do return nil, false
-		got += int(n)
-	}
-	return b, true
-}
-
 // Removes handover.json and every <n>.snap in <data>/handover (read once, then gone).
 @(private = "file")
 handover_clear :: proc() {
@@ -317,8 +298,9 @@ handover_take :: proc() -> map[u32]Handover_Snap {
 		return out
 	}
 	for t in f.terminals {
-		blob, rok := file_read_capped(snap_path(u32(t.term)), HANDOVER_SNAP_MAX)
-		if !rok do continue
+		r := fsio_read(snap_path(u32(t.term)), {max_bytes = HANDOVER_SNAP_MAX, nofollow = true, check_uid = true, use_fsnap = false})
+		if r.err != .None || i64(len(r.bytes)) != r.size do continue
+		blob := r.bytes
 		sum := token_hash(string(blob))
 		if string(hex.encode(sum[:], context.temp_allocator)) != t.sha256 {
 			log_ln("Deckhand: handover: the snapshot of terminal", t.term, "does not match handover.json: not used")

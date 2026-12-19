@@ -334,40 +334,29 @@ path_read :: proc(path: string, nofollow: bool, max: int, allocator := context.t
 // creds (the thread), or when live by credential_fd and the antigravity profile guard (the bounded
 // native reader). Strings in allocator.
 fsnap_read_disk :: proc(path: string, nofollow: bool, max: int, live := false, creds: ^Credential_Snapshot = nil, marks: ^Credential_Mark_Cache = nil, allocator := context.temp_allocator) -> (r: Fsnap_Read) {
-	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
-	if nofollow do flags += {.NOFOLLOW}
-	fd := posix.open(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), flags)
-	if fd < 0 {
-		r.errno = posix.errno()
-		return
+	res := fsio_read(path, {
+		max_bytes    = max,
+		nofollow     = nofollow,
+		allow_cut    = true,
+		live_cred    = live,
+		refuse_agy   = live,
+		resolve_real = true,
+		creds        = creds,
+		marks        = marks,
+		use_fsnap    = false,
+	}, allocator)
+	r.errno = res.stat_ok ? .NONE : res.errno
+	r.stat_ok = res.stat_ok
+	r.regular = res.regular
+	r.links = res.links
+	r.stamp = res.stamp
+	r.real = res.real
+	r.refused = res.refused
+	if res.err == .None {
+		r.text = res.text
+		if res.cut do r.cut = true
+		else do r.read_ok = true
 	}
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK do return
-	r.stat_ok, r.regular, r.links, r.stamp = true, posix.S_ISREG(st.st_mode), int(st.st_nlink), stamp_of_stat(&st)
-	r.real = strings.clone(fd_real_path(fd), allocator)
-	if !r.regular do return
-	if creds != nil {
-		r.refused = fsnap_refuse(creds, marks, path, r)
-	} else if live {
-		if credential_fd(fd, r.stamp.dev, r.stamp.inode) do r.refused = "credential path refused"
-		else if r.real != "" && customization_is_agy_profile_path(r.real) do r.refused = "antigravity profile paths are refused"
-	}
-	if r.refused != "" || r.stamp.size < 0 do return
-	buf := make([]u8, int(min(r.stamp.size, i64(max))), allocator)
-	got := 0
-	for got < len(buf) {
-		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	r.text = string(buf[:got])
-	if r.stamp.size > i64(max) do r.cut = true
-	else do r.read_ok = true
 	return
 }
 
@@ -375,10 +364,7 @@ fsnap_read_disk :: proc(path: string, nofollow: bool, max: int, live := false, c
 // its real path (the path asked for when the kernel gave none).
 @(private = "file")
 fsnap_refuse :: proc(creds: ^Credential_Snapshot, marks: ^Credential_Mark_Cache, path: string, r: Fsnap_Read) -> string {
-	if !r.regular do return ""
-	for c in creds.ids do if c.dev == r.stamp.dev && c.inode == r.stamp.inode do return "credential path refused"
-	if credential_path_snap(r.real != "" ? r.real : path, creds, marks) do return "credential path refused"
-	return ""
+	return fsio_cred_refuse_snap(creds, marks, path, r.real, r.regular, r.stamp)
 }
 
 // ---- the thread ----

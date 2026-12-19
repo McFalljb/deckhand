@@ -34,7 +34,6 @@ import "core:math"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
 
@@ -240,22 +239,14 @@ SETTINGS_FILE_MAX :: 1 << 20 // a settings file larger than this is not looked i
 // a link is followed (a dotfiles manager's settings.json is one).
 usage_settings_object :: proc(path: string) -> json.Object {
 	if path == "" do return nil
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NONBLOCK, .CLOEXEC})
-	if fd < 0 do return nil
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || i64(st.st_size) > SETTINGS_FILE_MAX do return nil
-	buf := make([]u8, int(st.st_size) + 1, context.temp_allocator) // one more: a file grown since is too big
-	n := 0
-	for n < len(buf) {
-		room := len(buf) - n
-		got := posix.read(fd, raw_data(buf[n:]), uint(room))
-		if got < 0 && posix.errno() == .EINTR do continue
-		if got <= 0 do break
-		n += int(got)
-	}
-	if n > SETTINGS_FILE_MAX || n == len(buf) do return nil
-	o, _ := usage_settings_parse(string(buf[:n]))
+	r := fsio_read(path, {
+		max_bytes    = SETTINGS_FILE_MAX,
+		nofollow     = false,
+		check_growth = true,
+		use_fsnap    = false,
+	})
+	if r.err != .None do return nil
+	o, _ := usage_settings_parse(r.text)
 	return o
 }
 

@@ -2781,14 +2781,6 @@ memory_parse_jsonl_object :: proc(line: string, alloc: runtime.Allocator) -> (o:
 	return o, ok
 }
 
-// Canonicalizes a transcript's cwd into a project_path (falling back to raw cwd if missing on disk).
-@(private = "file")
-memory_canonical_cwd :: proc(cwd: string, alloc: runtime.Allocator) -> string {
-	if cwd == "" do return ""
-	real := fs_real(cwd, alloc)
-	return real != "" ? real : cwd
-}
-
 // Extracts the first line of a user message for fallback session titles.
 @(private = "file")
 memory_first_line :: proc(s: string) -> string {
@@ -3020,7 +3012,10 @@ transcript_finish :: proc(
 	alloc := out.alloc
 	title = cut_utf8(memory_sanitize_title(raw_title, alloc), CLAUDE_TITLE_MAX)
 	if title == "" do title = fallback_title
-	project_path = memory_canonical_cwd(out.cwd, alloc)
+	if out.cwd != "" {
+		project_path = fs_real(out.cwd, alloc)
+		if project_path == "" do project_path = out.cwd
+	}
 	chunks_truncated := false
 	if collect_turns {
 		actual_file_date := strings.clone(date_from_ns(stamp.mtime), alloc)

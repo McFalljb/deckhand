@@ -604,9 +604,9 @@ harness_facts_now :: proc(passive := false) -> Harness_Facts {
 	if f.installed[.Pi] && f.version[.Pi] == "" do f.version[.Pi] = state.reload.pi_version // pi's own version probe (reload.odin)
 	f.integration[.Pi] = pi_integration_dir() != ""
 	f.integration[.Claude] = claude_plugin_dir() != ""
-	f.integration[.Codex] = claude_cli_path() != "" // its hooks are the bundled CLI (codex.odin)
-	f.integration[.Copilot] = copilot_plugin_dir() != "" && claude_cli_path() != ""
-	if f.installed[.Codex] && f.version[.Codex] != "" && !claude_version_below(f.version[.Codex], CODEX_MIN_VERSION) {
+	f.integration[.Codex] = harness_cli_path() != "" // its hooks are the bundled CLI (codex.odin)
+	f.integration[.Copilot] = copilot_plugin_dir() != "" && harness_cli_path() != ""
+	if f.installed[.Codex] && f.version[.Codex] != "" && !harness_version_below(f.version[.Codex], CODEX_MIN_VERSION) {
 		// The window's passive checklist may read a cached answer, never launch Codex.
 		if !passive do codex_login_check()
 		f.codex_signed_out = codex_login_state() == .Signed_Out
@@ -647,7 +647,7 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 					break
 				}
 				it.state, it.version, it.where_ = .Ok, f.version[h], f.bin[h]
-				if it.version != "" && r.min_version != "" && claude_version_below(it.version, r.min_version) {
+				if it.version != "" && r.min_version != "" && harness_version_below(it.version, r.min_version) {
 					it.state, it.note = .Too_Old, fmt.tprintf("Update agy to %s or newer with Google's installer: %s", AGY_RECOMMENDED_VERSION, AGY_INSTALL_URL)
 				}
 				break
@@ -668,7 +668,7 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 			it.layout = f.bin[h] != "" ? install_layout(h, f.real[h], f.agent_dir) : .Unknown
 			it.state = .Ok
 			if h == .Codex && f.codex_signed_out do it.note = "Signed out: sign in on Codex's own screen in a Codex tab, or run `codex login` in a terminal"
-			if r.min_version != "" && claude_version_below(it.version, r.min_version) {
+			if r.min_version != "" && harness_version_below(it.version, r.min_version) {
 				it.state, it.action = .Too_Old, .Update
 				p := harness_plan(r, .Update, it.layout, f.bin[h], f.real[h])
 				it.command, it.runnable, it.note, it.path_dir = p.command, p.runnable, p.note, p.path_dir
@@ -703,7 +703,7 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 					it.state = .Missing
 				case:
 					it.state, it.version, it.where_ = .Ok, f.agy_version, f.agy_bin
-					if it.version != "" && claude_version_below(it.version, r.min_version) do it.state, it.note = .Too_Old, fmt.tprintf("Update agy to %s or newer with Google's installer: %s", AGY_RECOMMENDED_VERSION, AGY_INSTALL_URL)
+					if it.version != "" && harness_version_below(it.version, r.min_version) do it.state, it.note = .Too_Old, fmt.tprintf("Update agy to %s or newer with Google's installer: %s", AGY_RECOMMENDED_VERSION, AGY_INSTALL_URL)
 				}
 				break
 			}
@@ -718,7 +718,7 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 			}
 			// a project's listing: a note, and its pin checked too (it never makes the package found)
 			project_note := ""
-			project_old := pk.project_spec != "" && r.min_version != "" && claude_version_below(pk.project_spec, r.min_version)
+			project_old := pk.project_spec != "" && r.min_version != "" && harness_version_below(pk.project_spec, r.min_version)
 			if project_old do project_note = fmt.tprintf("Also listed in this project's settings at %s, older than %s: change it in its .pi/settings.json", pk.project_spec, r.min_version)
 			else if pk.project do project_note = "Also listed in this project's settings"
 			switch {
@@ -730,7 +730,7 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 			case:
 				it.state = .Ok
 				it.version = pk.installed != "" ? pk.installed : pk.spec
-				if r.min_version != "" && claude_version_below(it.version, r.min_version) {
+				if r.min_version != "" && harness_version_below(it.version, r.min_version) {
 					it.state, it.action = .Too_Old, .Update
 					plan(&it, r, .Update, f, pi_layout)
 				}
@@ -746,7 +746,7 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 @(private = "file")
 harness_old :: proc(f: Harness_Facts, h: Harness) -> bool {
 	r := harness_effective_row(HARNESS_MANIFEST[harness_first_row(h)])
-	return r.min_version != "" && claude_version_below(f.version[h], r.min_version)
+	return r.min_version != "" && harness_version_below(f.version[h], r.min_version)
 }
 
 // The harness's own row.

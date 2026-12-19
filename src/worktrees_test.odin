@@ -639,7 +639,7 @@ wt_claude_session_in_a_worktree :: proc(t: ^testing.T) {
 	// its history entry resumes there
 	sid := "b1b1b1b1-0000-4000-8000-000000000001"
 	testing.expect(t, core.run_command(core.Claude_Session_Report{tab_id = s.tabs[0].id, session_id = sid, source = "startup"}, {kind = .Script}).ok)
-	rec, _ := core.claude_record(sid)
+	rec, _ := core.agent_record(sid)
 	if testing.expect(t, rec != nil) do testing.expect_value(t, rec.cwd, f.dirty)
 	for _, tm in core.terms do core.reader_stop_and_close(tm)
 }

@@ -726,7 +726,7 @@ delegation_caller_of :: proc(caller: Caller) -> (gc: Grant_Caller) {
 			return
 		}
 		account := ""
-		if ct, is := tab.kind.(Claude_Tab); is do account = ct.account
+		if ct, is := tab.kind.(Agent_Tab); is do account = ct.account
 		gc.agent = {harness = enum_wire_name(tab_harness(tab^)), profile = account != "" ? delegation_account_profile(account) : AGENT_PROFILE_SHARED}
 	case .None, .Internal, .UI, .App, .Tab_Host:
 	}

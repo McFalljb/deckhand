@@ -2,11 +2,11 @@ package core
 
 import "core:strings"
 
-// A Claude tab record's harness (Claude_Tab, Claude_Record, the commands that start one): which
+// A Claude tab record's harness (Agent_Tab, Agent_Record, the commands that start one): which
 // agent CLI the tab runs, and the rules and words that differ between them. Every choice between
 // harnesses is a switch over Harness here or at its call site, never a two-way `harness_is_codex ?
 // codex : claude`: a new Harness value does not build until each switch places it (#160). .Pi is
-// never a Claude tab's (claude_harness_check) and is read as Claude Code, as claude_kind_harness
+// never a Claude tab's (agent_tab_harness_check) and is read as Claude Code, as agent_tab_harness
 // reads it.
 
 // Claude Code's: the places only Claude Code has (its transcripts, plugin, update bar, /model).

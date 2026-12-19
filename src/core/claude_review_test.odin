@@ -128,8 +128,8 @@ rv_collision :: proc(t: ^testing.T) {
 	ct := run_command(New_Claude_Tab{session = sid, harness = .Claude}, RV_UI).created_id
 	rep := run_command(Claude_Session_Report{tab_id = ct, session_id = P}, RV_SCRIPT)
 	testing.expect(t, !rep.ok, "a pi session's id is not a Claude session's")
-	testing.expect(t, claude_open_tab(P) == 0)
-	rec, _ := claude_record(P)
+	testing.expect(t, agent_open_tab(P) == 0)
+	rec, _ := agent_record(P)
 	testing.expect(t, rec == nil, "not in the history")
 	// older data: a history entry holding the pi id; the pi row still opens pi, listed once
 	run_command(Claude_Turn_Report{tab_id = ct, state = "idle"}, RV_SCRIPT)
@@ -270,9 +270,9 @@ rv_history_checked_on_load :: proc(t: ^testing.T) {
 		{id = "aaaa1111-0000-4000-8000-000000000004", project = "relative", title = "r", used = 1, harness = .Claude},
 	}}, {kind = .Internal})
 	testing.expect_value(t, len(state.claude_history), 2)
-	r1, _ := claude_record("aaaa1111-0000-4000-8000-000000000001")
+	r1, _ := agent_record("aaaa1111-0000-4000-8000-000000000001")
 	testing.expect(t, r1 != nil && r1.title == "line one line two")
-	r3, _ := claude_record("aaaa1111-0000-4000-8000-000000000003")
+	r3, _ := agent_record("aaaa1111-0000-4000-8000-000000000003")
 	testing.expect(t, r3 != nil && len(r3.title) <= CLAUDE_TITLE_MAX)
 }
 

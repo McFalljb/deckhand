@@ -992,7 +992,7 @@ comments_claude_main :: proc(s: ^Open_Session) -> ^Tab {
 	if s == nil || s.agent != .Claude || len(s.tabs) == 0 do return nil
 	tab := &s.tabs[0]
 	if tab.status != .Running do return nil
-	if _, is := tab.kind.(Claude_Tab); !is do return nil
+	if _, is := tab.kind.(Agent_Tab); !is do return nil
 	return tab
 }
 
@@ -1003,7 +1003,7 @@ comments_claude_target :: proc(s: ^Open_Session) -> ^Tab {
 	if s == nil do return nil
 	_, tab, _ := find_tab(s.active_tab)
 	if tab == nil || tab.status != .Running do return nil
-	ct, is := tab.kind.(Claude_Tab)
+	ct, is := tab.kind.(Agent_Tab)
 	if !is do return nil
 	if s.agent == .Pi && ct.harness == .Copilot do return nil
 	return tab
@@ -1014,9 +1014,9 @@ comments_claude_target :: proc(s: ^Open_Session) -> ^Tab {
 // Never into a dialog or a half-typed prompt.
 @(private = "file")
 claude_send_refusal :: proc(tab: ^Tab) -> string {
-	ct := &tab.kind.(Claude_Tab)
+	ct := &tab.kind.(Agent_Tab)
 	if ct.harness == .Copilot do return "Copilot tabs don't attach comments yet"
-	ok, why := claude_ready(tab, ct)
+	ok, why := agent_tab_ready(tab, ct)
 	if ok do return ""
 	if why == "sending" do return fmt.tprintf("%s is working: wait for its turn to end", harness_short(ct.harness))
 	switch why {

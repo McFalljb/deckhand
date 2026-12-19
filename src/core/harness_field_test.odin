@@ -15,7 +15,7 @@ import "core:testing"
 OLD_CLAUDE_TAB :: `{"session_id":"s1","args":[],"turn":"unknown","held":[],"model":"","ended":"none","account":"/a","resume_path":"","codex":false}`
 @(private = "file")
 OLD_CODEX_TAB :: `{"session_id":"s1","args":[],"turn":"unknown","held":[],"model":"","ended":"none","account":"/a","resume_path":"","codex":true}`
-// Claude_Tab's fields added after the bool, as the stream writes their zero values.
+// Agent_Tab's fields added after the bool, as the stream writes their zero values.
 @(private = "file")
 CLAUDE_TAB_GROWN :: `,"permission_mode":""` // claude_mode.odin
 @(private = "file")
@@ -31,9 +31,9 @@ harness_state_wire_codex_bool :: proc(t: ^testing.T) {
 		want_tab := h == .Codex ? OLD_CODEX_TAB : OLD_CLAUDE_TAB
 		want_rec := h == .Codex ? OLD_CODEX_RECORD : OLD_CLAUDE_RECORD
 
-		ct := Claude_Tab{session_id = "s1", account = "/a", harness = h}
+		ct := Agent_Tab{session_id = "s1", account = "/a", harness = h}
 		strings.builder_reset(&b)
-		wire_write(&b, &ct, type_info_of(Claude_Tab))
+		wire_write(&b, &ct, type_info_of(Agent_Tab))
 		// the bool's bytes, then the fields added since
 		grown := strings.concatenate({want_tab[:len(want_tab) - 1], CLAUDE_TAB_GROWN, "}"}, context.temp_allocator)
 		testing.expect_value(t, strings.to_string(b), grown)
@@ -43,41 +43,41 @@ harness_state_wire_codex_bool :: proc(t: ^testing.T) {
 		wire_write(&b, &tab, type_info_of(Tab))
 		testing.expectf(t, strings.contains(strings.to_string(b), strings.concatenate({`"kind":{"claude_tab":`, grown, "}"}, context.temp_allocator)), "the tab's kind: %s", strings.to_string(b))
 
-		rec := Claude_Record{id = "r1", project = "/p", used = 3, harness = h}
+		rec := Agent_Record{id = "r1", project = "/p", used = 3, harness = h}
 		strings.builder_reset(&b)
-		wire_write(&b, &rec, type_info_of(Claude_Record))
+		wire_write(&b, &rec, type_info_of(Agent_Record))
 		testing.expect_value(t, strings.to_string(b), want_rec)
 
 		// read back: the harness it was
 		wire_read_budget(want_tab)
 		v, err := json.parse_string(want_tab, parse_integers = true, allocator = context.temp_allocator)
 		testing.expect_value(t, err, json.Error.None)
-		back: Claude_Tab
-		testing.expect_value(t, wire_read(v, &back, type_info_of(Claude_Tab), context.temp_allocator), "")
+		back: Agent_Tab
+		testing.expect_value(t, wire_read(v, &back, type_info_of(Agent_Tab), context.temp_allocator), "")
 		testing.expect_value(t, back.harness, h)
 		testing.expect_value(t, back.account, "/a")
 		wire_read_budget(want_rec)
 		v, err = json.parse_string(want_rec, parse_integers = true, allocator = context.temp_allocator)
 		testing.expect_value(t, err, json.Error.None)
-		rback: Claude_Record
-		testing.expect_value(t, wire_read(v, &rback, type_info_of(Claude_Record), context.temp_allocator), "")
+		rback: Agent_Record
+		testing.expect_value(t, wire_read(v, &rback, type_info_of(Agent_Record), context.temp_allocator), "")
 		testing.expect_value(t, rback.harness, h)
 	}
 	// an older peer's tab without the field: Claude Code's, as the bool's false was
 	wire_read_budget(`{"session_id":"s2"}`)
 	v, _ := json.parse_string(`{"session_id":"s2"}`, parse_integers = true, allocator = context.temp_allocator)
-	old: Claude_Tab
-	testing.expect_value(t, wire_read(v, &old, type_info_of(Claude_Tab), context.temp_allocator), "")
+	old: Agent_Tab
+	testing.expect_value(t, wire_read(v, &old, type_info_of(Agent_Tab), context.temp_allocator), "")
 	testing.expect_value(t, old.harness, Harness.Claude)
 	// not a bool: refused, as the bool's reader refused it
 	wire_read_budget(`{"session_id":"s2","codex":"codex"}`)
 	v, _ = json.parse_string(`{"session_id":"s2","codex":"codex"}`, parse_integers = true, allocator = context.temp_allocator)
-	bad: Claude_Tab
-	testing.expect(t, wire_read(v, &bad, type_info_of(Claude_Tab), context.temp_allocator) != "")
+	bad: Agent_Tab
+	testing.expect(t, wire_read(v, &bad, type_info_of(Agent_Tab), context.temp_allocator) != "")
 	// never a "harness" key on the stream
-	ct := Claude_Tab{harness = .Codex}
+	ct := Agent_Tab{harness = .Codex}
 	strings.builder_reset(&b)
-	wire_write(&b, &ct, type_info_of(Claude_Tab))
+	wire_write(&b, &ct, type_info_of(Agent_Tab))
 	testing.expect(t, !strings.contains(strings.to_string(b), `"harness"`))
 }
 
@@ -138,7 +138,7 @@ harness_restore_session_clone :: proc(t: ^testing.T) {
 	}
 }
 
-// One rule for what a Claude tab's harness field runs (claude_kind_harness, harness_is_codex): every
+// One rule for what a Claude tab's harness field runs (agent_tab_harness, harness_is_codex): every
 // Harness value is placed (this table must list each), .Pi (never a Claude tab's) runs as Claude
 // Code, and the places that hand the field on as a Harness (tab_harness, open_session_harness)
 // follow it rather than passing .Pi through as pi (#160).
@@ -152,9 +152,9 @@ harness_claude_kind_one_rule :: proc(t: ^testing.T) {
 		.Copilot = .Copilot,
 	}
 	for h in Harness {
-		testing.expect_value(t, claude_kind_harness(h), want[h])
+		testing.expect_value(t, agent_tab_harness(h), want[h])
 		testing.expect_value(t, harness_is_codex(h), want[h] == .Codex)
-		tab := Tab{kind = Claude_Tab{harness = h}}
+		tab := Tab{kind = Agent_Tab{harness = h}}
 		testing.expect_value(t, tab_harness(tab), want[h])
 		s := Open_Session{agent = .Claude}
 		s.tabs = make([dynamic]Tab, context.temp_allocator)

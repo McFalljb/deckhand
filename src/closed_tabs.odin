@@ -84,7 +84,7 @@ closed_tab_record :: proc(tab_id: u64) {
 		if k.url == "" || k.url == "about:blank" do return
 		for pre in ([]string{"http://127.0.0.1:", "http://127.0.0.1/", "https://127.0.0.1:", "https://127.0.0.1/"}) do if strings.has_prefix(k.url, pre) do return // maybe another machine's page
 		x.kind, x.what = .Browser, core.browser_url_public(k.url)
-	case core.Claude_Tab:
+	case core.Agent_Tab:
 		if k.session_id == "" do return
 		x.kind, x.what, x.cwd, x.harness = .Claude, k.session_id, tab.cwd, k.harness
 	case core.Changes_Tab:  x.kind, x.what = .Changes, k.root
@@ -183,7 +183,7 @@ closed_tab_reopen :: proc() {
 		case .Changes:  open = core.Changes_Open{session = s.id, path = x.what}
 		case .Claude:
 			args: []string
-			if rec, _ := core.claude_record(x.what); rec != nil do args = rec.args // the user's own resume: its flags
+			if rec, _ := core.agent_record(x.what); rec != nil do args = rec.args // the user's own resume: its flags
 			open = core.New_Claude_Tab{session = s.id, cwd = x.cwd, resume = x.what, args = args, harness = x.harness}
 		}
 		// as a click: the session to the front (the opens show the tab in the session on screen)

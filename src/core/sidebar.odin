@@ -162,7 +162,7 @@ session_harness :: proc(s: Session) -> Harness {
 // Codex (a Codex session is a Claude session whose main tab's harness is .Codex: codex.odin), else pi.
 open_session_harness :: proc(s: ^Open_Session) -> Harness {
 	if s.agent != .Claude do return .Pi
-	if len(s.tabs) > 0 do if ct, is := s.tabs[0].kind.(Claude_Tab); is do return claude_kind_harness(ct.harness)
+	if len(s.tabs) > 0 do if ct, is := s.tabs[0].kind.(Agent_Tab); is do return agent_tab_harness(ct.harness)
 	return .Claude
 }
 
@@ -181,7 +181,7 @@ session_waiting :: proc(id: string) -> bool {
 	if id == "" do return false
 	for &s in state.open_sessions do if s.pi_session_id == id do return session_quick_status(&s) == .Waiting
 	// a Claude session open as a tab of a pi session (its row in the left column): that tab's
-	if tab_id := claude_open_tab(id); tab_id != 0 do if _, tab, _ := find_tab(tab_id); tab != nil do return tab_need(tab^) == NEED_WAITING
+	if tab_id := agent_open_tab(id); tab_id != 0 do if _, tab, _ := find_tab(tab_id); tab != nil do return tab_need(tab^) == NEED_WAITING
 	return false
 }
 
@@ -189,7 +189,7 @@ session_waiting :: proc(id: string) -> bool {
 session_known :: proc(id: string) -> bool {
 	if session_listed(state.sessions[:], id) || session_listed(state.chats[:], id) do return true
 	for s in state.open_sessions do if !s.home && s.pi_session_id == id do return true
-	if r, _ := claude_record(id); r != nil do return true // a Claude session's row (claude.odin)
+	if r, _ := agent_record(id); r != nil do return true // a Claude session's row (claude.odin)
 	return false
 }
 
@@ -485,7 +485,7 @@ sidebar_sessions_of :: proc(section: Sort_Section, list: []Session, pid: u64) ->
 		st := session_status(s.id)
 		r.attn = attention_tier(st)
 		for &o in state.open_sessions do if !o.home && o.pi_session_id == s.id do st = session_quick_status(&o) // the quick filters' view
-		if s.claude && open_session_any(s.id) == 0 do if id := claude_open_tab(s.id); id != 0 do if _, tab, _ := find_tab(id); tab != nil do st = tab_status_view(tab^).dot // a Claude tab in a pi session
+		if s.claude && open_session_any(s.id) == 0 do if id := agent_open_tab(s.id); id != 0 do if _, tab, _ := find_tab(id); tab != nil do st = tab_status_view(tab^).dot // a Claude tab in a pi session
 		if r.hidden && !state.sidebar.show_hidden && st != .Waiting do continue // hiding never conceals waiting work
 		score, ok := filter_score(words, session_label(s, section == .Chats))
 		if !ok || !quick_ok(st, r.pin >= 0) do continue
@@ -527,9 +527,9 @@ sessions_with_new :: proc(section: Sort_Section, list: []Session, project: u64 =
 // birth time when the scan saw it. A history entry whose transcript is gone is greyed.
 @(private = "file")
 claude_rows :: proc(p: Project, out: ^[dynamic]Session) {
-	row :: proc(r: Claude_Record) -> Session {
+	row :: proc(r: Agent_Record) -> Session {
 		t := time.unix(r.used, 0)
-		h := claude_kind_harness(r.harness)
+		h := agent_tab_harness(r.harness)
 		s := Session{id = r.id, title = r.title, untitled = harness_untitled(h), when_ = utc_minute(t), modified = t, claude = true, account = r.account, codex = harness_is_codex(h), harness = h}
 		if f := claude_disk_of(r.id); f != nil {
 			if f.created != {} do s.when_ = utc_minute(f.created)
@@ -541,7 +541,7 @@ claude_rows :: proc(p: Project, out: ^[dynamic]Session) {
 	for r in state.claude_history do if r.project == p.cwd && !session_listed(out[:], r.id) do append(out, row(r)) // a pi session's id is its row (older data)
 	for &o in state.open_sessions {
 		if o.home || o.agent != .Claude || o.project_id != p.id || o.pi_session_id == "" || session_listed(out[:], o.pi_session_id) do continue
-		if r, _ := claude_record(o.pi_session_id); r == nil {
+		if r, _ := agent_record(o.pi_session_id); r == nil {
 			t := time.unix(o.shown_at / 1e9, 0)
 			h := len(o.tabs) > 0 ? tab_harness(o.tabs[0]) : Harness.Claude
 			append(out, Session{id = o.pi_session_id, untitled = harness_untitled(h), when_ = utc_minute(t), modified = t, claude = true, codex = h == .Codex, harness = h})
@@ -800,7 +800,7 @@ open_session_refresh :: proc(s: ^Open_Session) {
 open_session_age :: proc(s: ^Open_Session) -> string {
 	if s.agent == .Files do return ""
 	if s.agent == .Claude { 	// its history entry's last use (claude.odin)
-		if r, _ := claude_record(s.pi_session_id); r != nil do return ago(time.unix(r.used, 0))
+		if r, _ := agent_record(s.pi_session_id); r != nil do return ago(time.unix(r.used, 0))
 		return "new"
 	}
 	if s.session_file == "" do return "new"
@@ -932,7 +932,7 @@ open_session_title :: proc(s: ^Open_Session, refresh := true) -> string {
 	if s.agent == .Files do return "Files" // a project's open files, no agent (files_session.odin)
 	// a Claude-only session: its history entry's title (claude.odin; the first prompt, or the user's)
 	if s.agent == .Claude {
-		if r, _ := claude_record(s.pi_session_id); r != nil && r.title != "" do return strings.clone(r.title, context.temp_allocator)
+		if r, _ := agent_record(s.pi_session_id); r != nil && r.title != "" do return strings.clone(r.title, context.temp_allocator)
 		return harness_untitled(len(s.tabs) > 0 ? tab_harness(s.tabs[0]) : .Claude)
 	}
 	untitled := open_session_is_chat(s) ? "Untitled chat" : "Untitled session"

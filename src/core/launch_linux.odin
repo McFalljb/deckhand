@@ -283,7 +283,7 @@ core_install_linux :: proc(exe, data: string) -> (serve: string, note: string, o
 	return serve, strings.join(notes[:], "; ", context.temp_allocator), true
 }
 
-// The CLI beside a Linux core (claude_cli_path), and the integrations' folders (pi_integration_dir,
+// The CLI beside a Linux core (harness_cli_path), and the integrations' folders (pi_integration_dir,
 // claude_plugin_dir), which install copies with it.
 LINUX_CLI_BIN :: "deckhand"
 LINUX_INTEGRATIONS := [?]string{"pi", "claude-code"}

@@ -933,8 +933,8 @@ scope_resolve_caller :: proc(caller: Caller, project_id: u64, req_harness, req_m
 			case Pi_Tab:
 				out.harness = "pi"
 				if tk.model != "" do out.model = tk.model
-			case Claude_Tab:
-				out.harness = harness_word(claude_kind_harness(tk.harness))
+			case Agent_Tab:
+				out.harness = harness_word(agent_tab_harness(tk.harness))
 				if tk.model != "" do out.model = tk.model
 			case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab:
 			}
@@ -949,8 +949,8 @@ scope_resolve_caller :: proc(caller: Caller, project_id: u64, req_harness, req_m
 						out.harness = "pi"
 					case .Claude:
 						if len(s.tabs) > 0 {
-							if ct, is_cl := s.tabs[0].kind.(Claude_Tab); is_cl {
-								out.harness = harness_word(claude_kind_harness(ct.harness))
+							if ct, is_cl := s.tabs[0].kind.(Agent_Tab); is_cl {
+								out.harness = harness_word(agent_tab_harness(ct.harness))
 							}
 						}
 					case .Files:

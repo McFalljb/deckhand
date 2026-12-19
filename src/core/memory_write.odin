@@ -1784,7 +1784,7 @@ memory_norm_account_dir :: proc(d: string) -> string {
 memory_recent_account_allowed :: proc(caller: Caller, is_proj: bool, rec_harness: Harness, rec_account: string) -> bool {
 	if memory_is_local_user(caller) do return true
 
-	h := claude_kind_harness(rec_harness)
+	h := agent_tab_harness(rec_harness)
 	rec_dir := memory_norm_account_dir(claude_account_dir(rec_account, h))
 	allowed_raw := is_proj ? memory_tab_account_dir(caller.tab_id, h) : memory_default_account_dir(h)
 	allowed_dir := memory_norm_account_dir(allowed_raw)
@@ -1817,7 +1817,7 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filt
 	for rec in state.claude_history {
 		if len(out) >= MEMORY_RECENT_SESSIONS_MAX do break
 		if rec.id == "" || seen[rec.id] do continue
-		h := claude_kind_harness(rec.harness)
+		h := agent_tab_harness(rec.harness)
 		if !memory_recent_account_allowed(caller, is_proj, h, rec.account) do continue
 		proj_path := rec.project != "" ? rec.project : rec.cwd
 		proj_canon := scope_canonical_project(proj_path)

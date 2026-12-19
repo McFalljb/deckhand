@@ -39,7 +39,7 @@ r2_dir :: proc(tag: string) -> string {return core.tk_temp("deckhand-r2", tag)}
 @(private = "file")
 r2_claude_tabs :: proc(id: string) -> int {
 	n := 0
-	for s in state.open_sessions do for tab in s.tabs do if ct, is := tab.kind.(core.Claude_Tab); is && ct.session_id == id do n += 1
+	for s in state.open_sessions do for tab in s.tabs do if ct, is := tab.kind.(core.Agent_Tab); is && ct.session_id == id do n += 1
 	return n
 }
 
@@ -80,7 +80,7 @@ r2_a_ran :: proc(log: string) -> bool {
 
 @(private = "file")
 r2_claude_status :: proc(s: ^core.Open_Session) -> core.Tab_Status {
-	for tab in s.tabs do if _, is := tab.kind.(core.Claude_Tab); is do return tab.status
+	for tab in s.tabs do if _, is := tab.kind.(core.Agent_Tab); is do return tab.status
 	return .Exited
 }
 
@@ -144,13 +144,13 @@ r2_chat_claude_restored :: proc(t: ^testing.T) {
 	defer {
 		os.set_env("HOME", old_home)
 		core.home_root = old_root
-		core.claude_cli_override = ""
+		core.harness_cli_override = ""
 	}
 	core.home_root = r2_dir("chat-data")
 	os.set_env("HOME", r2_dir("chat-home"))
 	dir := r2_dir("chat-mark")
 	log := fmt.tprintf("%s/argv", dir)
-	core.claude_cli_override = fmt.tprintf("%s/deckhand-cli", dir)
+	core.harness_cli_override = fmt.tprintf("%s/deckhand-cli", dir)
 	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf '%%s\n' "$*" >> %s; exec sleep 30`, log))
 	core.rescan_now()
 	c := core.chats_project()

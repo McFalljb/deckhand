@@ -70,7 +70,7 @@ uc_tab :: proc(session_cwd, tab_cwd: string, args: []string = nil) -> u64 {
 	heap := runtime.heap_allocator()
 	context.allocator = heap
 	s := Open_Session{id = new_id(), pi_session_id = strings.clone("s-usage", heap), cwd = strings.clone(session_cwd, heap)}
-	tab := Tab{id = new_id(), title = strings.clone("Claude", heap), status = .Running, kind = Claude_Tab{harness = .Claude, args = slice.clone(args)}}
+	tab := Tab{id = new_id(), title = strings.clone("Claude", heap), status = .Running, kind = Agent_Tab{harness = .Claude, args = slice.clone(args)}}
 	if tab_cwd != "" do tab.cwd = strings.clone(tab_cwd, heap)
 	append(&s.tabs, tab)
 	s.active_tab = tab.id
@@ -357,10 +357,10 @@ usage_claude_user_statusline_order :: proc(t: ^testing.T) {
 	uc_write(fmt.tprintf("%s/.claude/settings.local.json", proj), `{"statusLine":{"type":"static","command":"x"}}`)
 	_, ok = usage_claude_user_statusline(def, proj)
 	testing.expect(t, !ok)
-	claude_cli_override = "/Applications/Deckhand.app/Contents/MacOS/deckhand-cli"
+	harness_cli_override = "/Applications/Deckhand.app/Contents/MacOS/deckhand-cli"
 	uc_write(fmt.tprintf("%s/.claude/settings.local.json", proj), `{"statusLine":{"type":"command","command":"'/Applications/Deckhand.app/Contents/MacOS/deckhand-cli' statusline"}}`)
 	_, ok = usage_claude_user_statusline(def, proj)
-	claude_cli_override = ""
+	harness_cli_override = ""
 	testing.expect(t, !ok)
 	// a file that is not JSON is skipped
 	uc_write(fmt.tprintf("%s/.claude/settings.local.json", proj), `{not json`)
@@ -634,8 +634,8 @@ usage_claude_statusline_merged :: proc(t: ^testing.T) {
 usage_claude_ours_exactly :: proc(t: ^testing.T) {
 	def := uc_reset()
 	defer uc_done()
-	claude_cli_override = "/Apps/Deckhand.app/Contents/MacOS/deckhand-cli"
-	defer claude_cli_override = ""
+	harness_cli_override = "/Apps/Deckhand.app/Contents/MacOS/deckhand-cli"
+	defer harness_cli_override = ""
 	uc_write(fmt.tprintf("%s/settings.json", def), `{"statusLine":{"type":"command","command":"  '/Apps/Deckhand.app/Contents/MacOS/deckhand-cli' statusline "}}`)
 	_, ok := usage_claude_user_statusline(def, "")
 	testing.expect(t, !ok, "ours")

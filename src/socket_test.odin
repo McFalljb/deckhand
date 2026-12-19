@@ -456,7 +456,7 @@ socket_event_visibility_privacy_and_ring_properties :: proc(t: ^testing.T) {
 	core.events_reset()
 	os1, os2 := core.Open_Session{id = 100}, core.Open_Session{id = 200}
 	append(&os1.tabs, core.Tab{id = 101, kind = core.Pi_Tab{}}, core.Tab{id = 102, kind = core.Shell_Tab{}})
-	append(&os2.tabs, core.Tab{id = 201, kind = core.Claude_Tab{harness = .Claude}})
+	append(&os2.tabs, core.Tab{id = 201, kind = core.Agent_Tab{harness = .Claude}})
 	append(&state.open_sessions, os1, os2)
 	core.emit_event(core.Tab_Status_Event{session_id = 100, tab_id = 101, harness = "pi", from = "idle", to = "working"})
 	core.emit_event(core.Tab_Exited_Event{session_id = 100, tab_id = 102, kind = "shell", has_exit_code = true})
@@ -783,7 +783,7 @@ socket_claude_token_scope :: proc(t: ^testing.T) {
 
 	sid := "11111111-2222-3333-4444-555555555555"
 	testing.expect_value(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"claude.session","session_id":"%s","source":"startup"}}`, sid)), "result.ok"), "true")
-	_, _, ct := core.claude_tab_of(ctab); testing.expect_value(t, ct.session_id, sid)
+	_, _, ct := core.agent_tab_of(ctab); testing.expect_value(t, ct.session_id, sid)
 	testing.expect(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"claude.session","tab_id":%d,"session_id":"%s"}}`, pitab, sid)), "result.ok") == "false" && core.json_path(skt_cmd(c, `{"type":"claude.turn","state":"idle"}`), "result.ok") == "true")
 
 	for cmd in ([]string{

@@ -46,7 +46,7 @@ ide_kind :: proc(s: ^Open_Session, kind: Tab_Kind) -> bool {
 	switch k in kind {
 	case Editor_Tab, Changes_Tab: return true
 	case Markdown_Tab: return s.agent == .Files || k.ide
-	case Pi_Tab, Claude_Tab, Shell_Tab, Browser_Tab, App_Tab, Atlas_View_Tab: return false
+	case Pi_Tab, Agent_Tab, Shell_Tab, Browser_Tab, App_Tab, Atlas_View_Tab: return false
 	}
 	return false
 }

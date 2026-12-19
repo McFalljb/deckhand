@@ -1,7 +1,7 @@
 package core
 
 // A pi or Claude tab whose process exited (a "dead tab"). A Claude tab's bar has Restart:
-// claude again in the same tab with --resume <its Claude session id> (claude_tab_restart), plus
+// claude again in the same tab with --resume <its Claude session id> (agent_tab_restart), plus
 // "Restart with model…" when it failed: then Deckhand pastes its own /model (Claude Code's model
 // picker) once the new Claude is idle with bracketed paste on and nothing typed (as Send now
 // pastes), so the user picks from the models Claude Code offers them.
@@ -45,7 +45,7 @@ exit_not_found :: proc(e: Exit_Info) -> bool {
 
 // "pi exited (code 1)": the bar's text and the tab's and row's tooltip.
 dead_tab_tip :: proc(tab: ^Tab) -> string {
-	if ct, is_claude := tab.kind.(Claude_Tab); is_claude {
+	if ct, is_claude := tab.kind.(Agent_Tab); is_claude {
 		if exit_not_found(tab.exit) do return fmt.tprintf("%s isn't installed (or not on your login PATH)", harness_title(ct.harness))
 		if how := exit_text(tab.exit); how != "" do return fmt.tprintf("%s exited (%s)", harness_short(ct.harness), how)
 		return fmt.tprintf("%s exited", harness_short(ct.harness))
@@ -60,7 +60,7 @@ dead_tab_tip :: proc(tab: ^Tab) -> string {
 dead_tab_offers_model :: proc(tab: ^Tab) -> bool {
 	#partial switch k in tab.kind {
 	case Pi_Tab:
-	case Claude_Tab: if !harness_is_claude(k.harness) do return false // Claude Code's /model only: Codex has no model step yet (codex.odin)
+	case Agent_Tab: if !harness_is_claude(k.harness) do return false // Claude Code's /model only: Codex has no model step yet (codex.odin)
 	case: return false
 	}
 	return exit_failed(tab.exit) && !exit_not_found(tab.exit)
@@ -78,7 +78,7 @@ tab_is_dead :: proc(tab: ^Tab) -> bool {
 	if tab == nil || tab.status != .Exited || tab_held_away(tab) != 0 do return false // still runs in the holder: no Restart
 	if tab.machine != 0 do return false // another machine's (machine_mirror.odin): never restarted here
 	switch _ in tab.kind {
-	case Pi_Tab, Claude_Tab:
+	case Pi_Tab, Agent_Tab:
 	case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab:
 		return false
 	}
@@ -94,9 +94,9 @@ restart_if_dead :: proc(s: ^Open_Session, user := false) {
 	if tab := session_pi_tab(s); tab_is_dead(tab) do pi_tab_restart(s, tab, false)
 	again :: proc(s: ^Open_Session, tab: ^Tab, user: bool) {
 		if tab == nil do return
-		if _, is := tab.kind.(Claude_Tab); !is || !tab_is_dead(tab) do return
-		if exit_not_found(tab.exit) && !claude_tab_installed_now(tab) do return
-		claude_tab_restart(s, tab, user)
+		if _, is := tab.kind.(Agent_Tab); !is || !tab_is_dead(tab) do return
+		if exit_not_found(tab.exit) && !agent_tab_installed_now(tab) do return
+		agent_tab_restart(s, tab, user)
 	}
 	// a Claude-only session's main tab, as a pi session's pi tab (claude.odin)
 	if s.agent == .Claude && len(s.tabs) > 0 do again(s, &s.tabs[0], user)
@@ -173,7 +173,7 @@ Restart_Wait :: struct {
 	pid:        i32,
 	since:      time.Tick,
 	pick_model: bool,
-	claude:     bool, // a Claude tab (claude_tab_restart)
+	claude:     bool, // a Claude tab (agent_tab_restart)
 	flags:      bool, // its saved flags (the user's restart)
 }
 restart_waits: [dynamic]Restart_Wait
@@ -223,7 +223,7 @@ dead_tab_tick :: proc(now := time.Tick{}) {
 		}
 		ordered_remove(&restart_waits, i)
 		if t := term_of(tab.id); t != nil do t.hung_pid = 0
-		if w.claude do claude_tab_restart(s, tab, w.flags, w.pick_model)
+		if w.claude do agent_tab_restart(s, tab, w.flags, w.pick_model)
 		else do pi_tab_restart(s, tab, w.pick_model)
 	}
 	for i := len(restart_pickers) - 1; i >= 0; i -= 1 {
@@ -235,7 +235,7 @@ dead_tab_tick :: proc(now := time.Tick{}) {
 			continue
 		}
 		if p.claude {
-			// held-prompt rules (claude_ready): idle per hooks and OSC 7501, bracketed paste, nothing typed
+			// held-prompt rules (agent_tab_ready): idle per hooks and OSC 7501, bracketed paste, nothing typed
 			if claude_paste_message(tab, CLAUDE_MODEL_COMMAND, slash = true) == "" {
 				ordered_remove(&restart_pickers, i)
 				term_scroll_to_bottom(t)
@@ -265,15 +265,15 @@ CLAUDE_MISSING_HINT :: "Claude Code is still not installed (or not on your login
 // An old process that closed its terminal without exiting is waited for first (two claude never
 // share a conversation). Exit 127 and claude still not found: nothing starts, the hint says why
 // (never a restart loop). If claude cannot start, the tab stays as it was and a toast says so.
-claude_tab_restart :: proc(s: ^Open_Session, tab: ^Tab, flags: bool, pick_model := false) -> Result {
-	ct, is := &tab.kind.(Claude_Tab)
+agent_tab_restart :: proc(s: ^Open_Session, tab: ^Tab, flags: bool, pick_model := false) -> Result {
+	ct, is := &tab.kind.(Agent_Tab)
 	if !is do return fail("no such Claude tab")
 	if s.missing do return fail("this session is gone")
 	if t := term_of(tab.id); t != nil && t.hung_pid > 0 && pty_dying(t.hung_pid) {
 		append(&restart_waits, Restart_Wait{tab = tab.id, pid = t.hung_pid, since = time.tick_now(), claude = true, flags = flags, pick_model = pick_model})
 		return {ok = true, created_id = tab.id}
 	}
-	if exit_not_found(tab.exit) && !claude_tab_installed_now(tab) {
+	if exit_not_found(tab.exit) && !agent_tab_installed_now(tab) {
 		hint := harness_tab_missing_hint(ct.harness)
 		window_toast(hint, err = true)
 		return fail(hint)
@@ -324,7 +324,7 @@ stop_claude_tab :: proc(t: ^Tab) -> (pid: i32) {
 	socket_forget_tab(t.id)
 	tab_clear_panels(t)
 	tab_clear_action_items(t)
-	claude_tab_gone(t)
+	agent_tab_gone(t)
 	prog_summary_free(&t.prog)
 	t.status, t.exit = .Exited, {}
 	t.reload.queued, t.reload.flags, t.reload.stale, t.reload.all = .None, false, false, false
@@ -342,12 +342,12 @@ restart_session_tab :: proc(s: ^Open_Session) -> ^Tab {
 	if s == nil || s.missing do return nil
 	for &t in s.tabs do if t.id == s.active_tab {
 		#partial switch _ in t.kind {
-		case Pi_Tab, Claude_Tab: return &t
+		case Pi_Tab, Agent_Tab: return &t
 		}
 		break
 	}
 	if t := session_pi_tab(s); t != nil do return t
-	for &t in s.tabs do if _, is := t.kind.(Claude_Tab); is do return &t
+	for &t in s.tabs do if _, is := t.kind.(Agent_Tab); is do return &t
 	return nil
 }
 
@@ -372,7 +372,7 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 	if c.tab_id != 0 {
 		for &t in s.tabs do if t.id == c.tab_id {
 			#partial switch _ in t.kind {
-			case Pi_Tab, Claude_Tab: tab = &t
+			case Pi_Tab, Agent_Tab: tab = &t
 			}
 			break
 		}
@@ -427,7 +427,7 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 			}
 		}
 		return pi_tab_restart(s, tab, false), true
-	case Claude_Tab:
+	case Agent_Tab:
 		no_id := k.session_id == ""
 		bg := claude_background_names(tab.id)
 		class := claude_restart_class(tab)
@@ -453,7 +453,7 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 				return {ok = true, created_id = tab.id}, true
 			}
 		}
-		return claude_tab_restart(s, tab, flags, false), true
+		return agent_tab_restart(s, tab, flags, false), true
 	}
 	return fail("this session has no agent tab to restart"), false
 }

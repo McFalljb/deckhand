@@ -3145,7 +3145,7 @@ claude_staged_track_and_gc :: proc(tab_id: u64, cur_hash, real_stage_root: strin
 		_, tab, _ := find_tab(tid)
 		alive := false
 		if tab != nil && tab.status == .Running {
-			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == .Claude {
+			if ct, is_cl := tab.kind.(Agent_Tab); is_cl && agent_tab_harness(ct.harness) == .Claude {
 				alive = true
 			}
 		}

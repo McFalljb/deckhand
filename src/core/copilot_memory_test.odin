@@ -79,7 +79,7 @@ copilot_memory_index_search_open_and_scoping :: proc(t: ^testing.T) {
 	append(&state.projects, Project{id = 10, cwd = proj1, name = "Alpha", label = "Alpha"})
 	append(&state.projects, Project{id = 20, cwd = proj2, name = "Beta", label = "Beta"})
 	sess1 := Open_Session{id = 100, project_id = 10, cwd = proj1}
-	append(&sess1.tabs, Tab{id = 301, title = "Copilot", kind = Claude_Tab{harness = .Copilot}})
+	append(&sess1.tabs, Tab{id = 301, title = "Copilot", kind = Agent_Tab{harness = .Copilot}})
 	append(&state.open_sessions, sess1)
 	claude_accounts_gen += 1
 	defer {
@@ -610,9 +610,9 @@ copilot_memory_loaded_recent_session_handle :: proc(t: ^testing.T) {
 	state.settings.atlas_learns = true
 	append(&state.projects, Project{id = 10, cwd = proj, name = "Proj", label = "Proj"})
 	sess := Open_Session{id = 100, project_id = 10, cwd = proj}
-	append(&sess.tabs, Tab{id = 401, title = "Copilot", kind = Claude_Tab{harness = .Copilot}})
+	append(&sess.tabs, Tab{id = 401, title = "Copilot", kind = Agent_Tab{harness = .Copilot}})
 	append(&state.open_sessions, sess)
-	append(&state.claude_history, Claude_Record{id = sid, harness = .Copilot, project = proj, cwd = proj, title = "Copilot recent work", used = 1796000000})
+	append(&state.claude_history, Agent_Record{id = sid, harness = .Copilot, project = proj, cwd = proj, title = "Copilot recent work", used = 1796000000})
 	claude_accounts_gen += 1
 	defer {
 		for &osess in state.open_sessions do delete(osess.tabs)

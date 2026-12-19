@@ -199,7 +199,7 @@ persist_seeded_disk_round_trip :: proc(t: ^testing.T) {
 			}
 			for tab in s.tabs {
 				kinds[tab_kind_id(tab.kind)] += 1
-				if c, ok := tab.kind.(Claude_Tab); ok do harnesses[c.harness] += 1
+				if c, ok := tab.kind.(Agent_Tab); ok do harnesses[c.harness] += 1
 			}
 		}
 	}

@@ -185,6 +185,8 @@ json_store_save :: proc(path: string, v: $T) -> string {
 // Writes text (json_store_encode's) to path (above). "" = written, else why not.
 json_store_write :: proc(path, text: string) -> string {
 	if path == "" do return "no path"
+	when TEST_HOOKS do assert(!fsnap_reading, "the control plane's gather never writes (fsnap.odin)")
+	if fsnap_reading do return "the control plane's gather never writes"
 	if why := json_store_set_aside(path); why != "" do return why
 	dir := filepath.dir(path)
 	if !os.is_dir(fio(dir)) do if err := os.make_directory_all(fio(dir), {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)

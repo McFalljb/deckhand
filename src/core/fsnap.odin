@@ -1,0 +1,605 @@
+package core
+
+// The control plane's file snapshot (#635; docs/plans/state-model.md): its gather never waits on
+// the disk. A slow open(2) (an antivirus scanner holding it) froze the window for seconds while the
+// gather read its few known files on the UI thread.
+//
+// One thread per process keeps a snapshot of exactly the (operation, path) pairs a gather asked
+// for. Every FSNAP_EVERY, or at once when woken, it makes a pass: stat, lstat and realpath again;
+// a read or a list again only when its signature (stat, or lstat for an O_NOFOLLOW read) moved. It
+// publishes each pass as an immutable snapshot through one locked slot (counted references: a
+// gather holds the one it began with until it ends).
+//
+// The gather's code is unchanged. In a converted part of a supervisor gather (fsnap_part) the
+// helpers it calls (path_stat, fs_real_resolve, memory_is_symlink_path, the bounded reads,
+// fsnap_list) answer from the snapshot and record what they were asked; anywhere else (commands,
+// writes, launches) they call the OS. The operation is in the key: each safety check sees what its
+// own system call would return.
+//
+// Rules:
+// - A miss (a pair the snapshot does not hold yet) is never "absent": the gather is incomplete,
+//   the supervisor keeps its last result, and the pair is queued for the next pass.
+// - No cache is written while the snapshot is read (claude_marked, agy_marked_cached), so a miss
+//   never latches; the gather never writes (delegation_load_locked, json_store_write).
+// - Credentials: the gather builds a Credential_Snapshot from the snapshot at its end and hands it
+//   over when it had no miss. Until it has one the thread reads no file; with it, it refuses a
+//   credential by inode and real path before reading a byte, and again on every pass.
+// - A command that changed a store pokes the thread (ui_control_plane_bump): the next gather waits
+//   for a pass that began after the poke (fsnap_ready); nothing blocks meanwhile.
+//
+// Tests: fsnap_on is false in unit tests (the gather reads the disk, as before) but for the tests
+// that turn it on (fsnap_test.odin).
+
+import "base:runtime"
+import "core:mem/virtual"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:thread"
+import "core:time"
+
+FSNAP_EVERY :: 2 * time.Second
+FSNAP_KEEP :: 10 * time.Minute // a pair no gather asked for this long is dropped
+FSNAP_READ_MAX :: MEMORY_WRITE_FILE_MAX // the largest a converted reader accepts
+
+Fsnap_Op :: enum u8 {
+	Stat, // stat(2): path_stat
+	Lstat, // lstat(2): memory_is_symlink_path
+	Real, // fs_real_resolve (realpath of the path or its nearest parent)
+	Read, // open(2), fstat, F_GETPATH, read: fsnap_read_disk
+	Read_Nofollow, // the same with O_NOFOLLOW
+	List, // a folder's entries: fsnap_list
+}
+
+// What one open of a path showed (fsnap_read_disk).
+Fsnap_Read :: struct {
+	errno:   posix.Errno, // open's (.NONE: it opened)
+	stat_ok: bool, // fstat answered
+	regular: bool,
+	stamp:   Disk_Stamp, // fstat's
+	real:    string, // the open file's real path (F_GETPATH; "" = unknown)
+	refused: string, // why its bytes were not read ("" = not refused)
+	read_ok: bool, // text is the whole file: regular, size <= max, read without an error
+	text:    string,
+}
+
+Fsnap_Dirent :: struct {
+	name: string,
+	type: os.File_Type,
+}
+
+// A stat or lstat, as a read's or a list's signature.
+Fsnap_Sig :: struct {
+	ok:    bool,
+	link:  bool,
+	stamp: Disk_Stamp,
+}
+
+Fsnap_Entry :: struct {
+	asked:   time.Tick, // when a gather last asked for it
+	filled:  bool, // a pass answered it (false: a miss)
+	sig:     Fsnap_Sig, // Read, Read_Nofollow, List: what the answer was made at
+	kind:    Path_Kind, // Stat
+	link:    bool, // Lstat: a symlink
+	stamp:   Disk_Stamp, // Stat, Lstat
+	real:    string, // Real
+	partial: bool, // Real: fs_real_resolve's incomplete
+	read:    Fsnap_Read, // Read, Read_Nofollow
+	list:    []Fsnap_Dirent, // List
+	list_ok: bool,
+}
+
+Fsnap_Snap :: struct {
+	arena:   virtual.Arena, // every key and answer
+	entries: map[string]Fsnap_Entry, // fsnap_key -> answer
+	gen:     u64, // one more than the snapshot before it
+	poke:    u64, // fsnap.pokes when its pass began: it answers every poke up to this one
+	refs:    int, // the slot's, and each gather's that holds it (fsnap.mu)
+}
+
+Fsnap_Counts :: struct {
+	passes, reads, lists, refused: int, // the thread's
+	misses, incomplete:            int, // the gathers'
+}
+
+@(private = "file")
+fsnap: struct {
+	mu:     sync.Mutex,
+	cond:   sync.Cond,
+	snap:   ^Fsnap_Snap, // the published one (nil: none yet)
+	pokes:  u64,
+	woken:  bool, // a poke, new pairs or credentials: a pass now
+	asked:  map[string]struct{}, // heap: the pairs gathers asked for since the last pass
+	creds:  ^Credential_Snapshot, // heap: the latest whole one a gather made, for the next pass
+	thread: ^thread.Thread,
+	stop:   bool,
+	counts: Fsnap_Counts,
+}
+
+// Gathers read the snapshot (false: the disk, as before). Unit tests turn it on themselves.
+fsnap_on := !ODIN_TEST
+
+@(thread_local)
+fsnap_cur: ^Fsnap_Snap // the snapshot this thread's gather holds (fsnap_begin)
+@(thread_local)
+fsnap_reading: bool // this thread's file helpers answer from fsnap_cur (fsnap_part)
+@(thread_local, private = "file")
+fsnap_asked: map[string]struct{} // heap: what this gather asked for
+@(thread_local, private = "file")
+fsnap_missed: int // misses in this gather
+
+// ---- the gather's side ----
+
+// Whether a gather may run now: the snapshot answers every poke so far, and is generation `after`
+// or newer (0: any; the generation after the one an incomplete gather read). Starts the thread.
+fsnap_ready :: proc(after: u64) -> bool {
+	if !fsnap_on do return true
+	sync.guard(&fsnap.mu)
+	if fsnap.thread == nil && !fsnap.stop {
+		fsnap.thread = thread.create_and_start(fsnap_thread)
+	}
+	s := fsnap.snap
+	gen, poke := s == nil ? 0 : s.gen, s == nil ? 0 : s.poke
+	return gen >= after && poke >= fsnap.pokes
+}
+
+// A gather on this thread reads the published snapshot until fsnap_end. Returns its generation.
+fsnap_begin :: proc() -> (gen: u64) {
+	assert(fsnap_cur == nil, "fsnap_begin inside a gather")
+	if !fsnap_on do return
+	sync.guard(&fsnap.mu)
+	if fsnap.snap != nil {
+		fsnap.snap.refs += 1
+		fsnap_cur = fsnap.snap
+		gen = fsnap_cur.gen
+	} else {
+		fsnap_cur = &fsnap_empty
+	}
+	fsnap_missed = 0
+	if fsnap_asked == nil do fsnap_asked = make(map[string]struct{}, 256, runtime.heap_allocator())
+	return
+}
+
+@(private = "file")
+fsnap_empty: Fsnap_Snap // before the first pass: every pair is a miss
+
+// The gather ends: complete (no miss), or its result must be dropped. Hands the pairs it asked
+// for to the thread, and the credentials as this snapshot has them when it has them all.
+fsnap_end :: proc() -> (complete: bool) {
+	if !fsnap_on do return true
+	assert(fsnap_cur != nil, "fsnap_end without fsnap_begin")
+	complete = fsnap_missed == 0
+	before := fsnap_missed
+	fsnap_reading = true
+	creds := new(Credential_Snapshot, runtime.heap_allocator())
+	creds^ = credential_snapshot(runtime.heap_allocator())
+	fsnap_reading = false
+	whole := fsnap_missed == before
+	cur := fsnap_cur
+	fsnap_cur = nil
+	sync.lock(&fsnap.mu)
+	if !complete do fsnap.counts.incomplete += 1
+	fsnap.counts.misses += fsnap_missed
+	if fsnap.asked == nil {
+		fsnap.asked, fsnap_asked = fsnap_asked, nil
+	} else {
+		for k in fsnap_asked {
+			if k in fsnap.asked do delete(k, runtime.heap_allocator())
+			else do fsnap.asked[k] = {}
+		}
+		clear(&fsnap_asked)
+	}
+	if whole {
+		fsnap.creds, creds = creds, fsnap.creds
+	}
+	if fsnap_missed > 0 {
+		fsnap.woken = true // pairs to answer (a read waits for whole credentials too)
+		sync.cond_signal(&fsnap.cond)
+	}
+	sync.unlock(&fsnap.mu)
+	if creds != nil {
+		credential_snapshot_free(creds, runtime.heap_allocator())
+		free(creds, runtime.heap_allocator())
+	}
+	if cur != &fsnap_empty do fsnap_release(cur)
+	return
+}
+
+// A converted part of a gather: its file calls answer from the snapshot the gather holds (none:
+// the disk) until the caller's scope ends.
+@(deferred_out = fsnap_part_end)
+fsnap_part :: proc() -> (prev: bool) {
+	prev = fsnap_reading
+	fsnap_reading = fsnap_cur != nil
+	return
+}
+
+fsnap_part_end :: proc(prev: bool) {fsnap_reading = prev}
+
+// A command changed a store: the next gather waits for a pass that begins after now.
+fsnap_poke :: proc() {
+	sync.guard(&fsnap.mu)
+	fsnap.pokes += 1
+	fsnap.woken = true
+	sync.cond_signal(&fsnap.cond)
+}
+
+// The pair's answer (nil: a miss, recorded; the gather is incomplete).
+@(private = "file")
+fsnap_find :: proc(op: Fsnap_Op, path: string) -> ^Fsnap_Entry {
+	assert(fsnap_reading && fsnap_cur != nil)
+	key := fsnap_key(op, path, context.temp_allocator)
+	if key not_in fsnap_asked do fsnap_asked[strings.clone(key, runtime.heap_allocator())] = {}
+	e, ok := &fsnap_cur.entries[key]
+	if !ok || !e.filled {
+		fsnap_missed += 1
+		return nil
+	}
+	return e
+}
+
+fsnap_stat :: proc(path: string) -> (Path_Kind, Disk_Stamp) {
+	e := fsnap_find(.Stat, path)
+	if e == nil do return .Missing, {}
+	return e.kind, e.stamp
+}
+
+fsnap_is_link :: proc(path: string) -> bool {
+	e := fsnap_find(.Lstat, path)
+	return e != nil && e.link
+}
+
+fsnap_real :: proc(path: string, allocator: runtime.Allocator, incomplete: ^bool) -> string {
+	e := fsnap_find(.Real, path)
+	if e == nil do return strings.clone(path, allocator)
+	if incomplete != nil && e.partial do incomplete^ = true
+	return strings.clone(e.real, allocator)
+}
+
+// A read's answer, its strings in allocator (a miss: an open that failed, never a missing file).
+fsnap_read :: proc(path: string, nofollow: bool, allocator := context.temp_allocator) -> Fsnap_Read {
+	e := fsnap_find(nofollow ? .Read_Nofollow : .Read, path)
+	if e == nil do return {errno = .EAGAIN}
+	r := e.read
+	r.real, r.text = strings.clone(r.real, allocator), strings.clone(r.text, allocator)
+	return r
+}
+
+// A folder's entries (name and type only in a gather): the snapshot's in a converted part, the
+// disk's anywhere else.
+fsnap_list :: proc(path: string, allocator := context.temp_allocator) -> (ents: []os.File_Info, ok: bool) {
+	if !fsnap_reading {
+		infos, err := os.read_all_directory_by_path(fio(path), allocator)
+		return infos, err == nil
+	}
+	e := fsnap_find(.List, path)
+	if e == nil || !e.list_ok do return nil, false
+	ents = make([]os.File_Info, len(e.list), allocator)
+	base := strings.trim_right(path, "/")
+	for d, i in e.list {
+		name := strings.clone(d.name, allocator)
+		ents[i] = {fullpath = strings.concatenate({base, "/", name}, allocator), name = name, type = d.type}
+	}
+	return ents, true
+}
+
+// ---- reads, for both sides ----
+
+// open(2) (O_NOFOLLOW when nofollow; never blocking), fstat, the real path, and the whole file
+// when it is regular and at most max bytes. A credential is refused before a byte is read: by
+// creds (the thread), or when live by credential_fd and the antigravity profile guard (the bounded
+// native reader). Strings in allocator.
+fsnap_read_disk :: proc(path: string, nofollow: bool, max: int, live := false, creds: ^Credential_Snapshot = nil, marks: ^Credential_Mark_Cache = nil, allocator := context.temp_allocator) -> (r: Fsnap_Read) {
+	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
+	if nofollow do flags += {.NOFOLLOW}
+	fd := posix.open(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), flags)
+	if fd < 0 {
+		r.errno = posix.errno()
+		return
+	}
+	defer posix.close(fd)
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK do return
+	r.stat_ok, r.regular, r.stamp = true, posix.S_ISREG(st.st_mode), stamp_of_stat(&st)
+	r.real = strings.clone(fd_real_path(fd), allocator)
+	if !r.regular do return
+	if creds != nil {
+		r.refused = fsnap_refuse(creds, marks, path, r)
+	} else if live {
+		if credential_fd(fd, r.stamp.dev, r.stamp.inode) do r.refused = "credential path refused"
+		else if r.real != "" && customization_is_agy_profile_path(r.real) do r.refused = "antigravity profile paths are refused"
+	}
+	if r.refused != "" || r.stamp.size < 0 || r.stamp.size > i64(max) do return
+	buf := make([]u8, int(r.stamp.size), allocator)
+	got := 0
+	for got < len(buf) {
+		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return
+		}
+		if n == 0 do break
+		got += int(n)
+	}
+	r.text, r.read_ok = string(buf[:got]), true
+	return
+}
+
+// Why the thread will not hold this file's bytes ("" = it may): a credential by its inode, or by
+// its real path (the path asked for when the kernel gave none).
+@(private = "file")
+fsnap_refuse :: proc(creds: ^Credential_Snapshot, marks: ^Credential_Mark_Cache, path: string, r: Fsnap_Read) -> string {
+	if !r.regular do return ""
+	for c in creds.ids do if c.dev == r.stamp.dev && c.inode == r.stamp.inode do return "credential path refused"
+	if credential_path_snap(r.real != "" ? r.real : path, creds, marks) do return "credential path refused"
+	return ""
+}
+
+// ---- the thread ----
+
+@(private = "file")
+fsnap_thread :: proc() {
+	for {
+		sync.lock(&fsnap.mu)
+		for !fsnap.stop && !fsnap.woken {
+			if !sync.cond_wait_with_timeout(&fsnap.cond, &fsnap.mu, FSNAP_EVERY) do break
+		}
+		stop := fsnap.stop
+		sync.unlock(&fsnap.mu)
+		if stop do return
+		fsnap_pass()
+		free_all(context.temp_allocator)
+	}
+}
+
+// The thread's credentials: the latest whole set a gather handed over (fsnap_end).
+@(private = "file")
+fsnap_thread_creds: ^Credential_Snapshot
+
+// One pass: every pair kept or asked for, answered again (or kept, when its signature did not
+// move), published as the next snapshot.
+fsnap_pass :: proc() {
+	heap := runtime.heap_allocator()
+	sync.lock(&fsnap.mu)
+	asked := fsnap.asked
+	fsnap.asked = nil
+	if fsnap.creds != nil {
+		if fsnap_thread_creds != nil {
+			credential_snapshot_free(fsnap_thread_creds, heap)
+			free(fsnap_thread_creds, heap)
+		}
+		fsnap_thread_creds, fsnap.creds = fsnap.creds, nil
+	}
+	poke := fsnap.pokes
+	fsnap.woken = false
+	old := fsnap.snap
+	if old != nil do old.refs += 1
+	sync.unlock(&fsnap.mu)
+	defer {
+		for k in asked do delete(k, heap)
+		delete(asked)
+	}
+
+	next := new(Fsnap_Snap, heap)
+	if virtual.arena_init_growing(&next.arena) != nil {
+		free(next, heap)
+		fsnap_release(old)
+		return
+	}
+	a := virtual.arena_allocator(&next.arena)
+	next.entries = make(map[string]Fsnap_Entry, 64, a)
+	marks := credential_mark_cache_init(context.temp_allocator)
+	now := time.tick_now()
+	changed := false
+	counts: Fsnap_Counts
+	if old != nil do for key, &prev in old.entries {
+		asked_at := key in asked ? now : prev.asked
+		if time.tick_diff(asked_at, now) > FSNAP_KEEP {
+			changed = true
+			continue
+		}
+		e, moved := fsnap_answer(key, &prev, &marks, &counts, a)
+		e.asked = asked_at
+		next.entries[strings.clone(key, a)] = e
+		if moved do changed = true
+	}
+	for key in asked do if old == nil || key not_in old.entries {
+		e, _ := fsnap_answer(key, nil, &marks, &counts, a)
+		e.asked = now
+		next.entries[strings.clone(key, a)] = e
+		changed = true
+	}
+	when TEST_HOOKS do if why := fsnap_snap_check(next); why != "" do panic(why)
+
+	sync.lock(&fsnap.mu)
+	prev := fsnap.snap
+	next.gen, next.poke, next.refs = (prev == nil ? 0 : prev.gen) + 1, poke, 1
+	assert(prev == nil || next.poke >= prev.poke, "a snapshot answers no fewer pokes than the one before")
+	fsnap.snap = next
+	fsnap.counts.passes += 1
+	fsnap.counts.reads += counts.reads
+	fsnap.counts.lists += counts.lists
+	fsnap.counts.refused += counts.refused
+	answered := prev == nil || poke > prev.poke
+	sync.unlock(&fsnap.mu)
+	fsnap_release(prev)
+	fsnap_release(old)
+	// the main thread checks again (ui_cp_snapshot_due) only when there is something new
+	if (changed || answered) && platform.wake != nil do platform.wake()
+}
+
+// One pair's answer now (prev: the last one, kept when its signature did not move). moved: it
+// differs from prev.
+@(private = "file")
+fsnap_answer :: proc(key: string, prev: ^Fsnap_Entry, marks: ^Credential_Mark_Cache, counts: ^Fsnap_Counts, a: runtime.Allocator) -> (e: Fsnap_Entry, moved: bool) {
+	op, path := Fsnap_Op(key[0]), key[1:]
+	creds := fsnap_thread_creds
+	switch op {
+	case .Stat:
+		e.kind, e.stamp = path_stat(path)
+		e.filled = true
+		moved = prev == nil || !prev.filled || prev.kind != e.kind || prev.stamp != e.stamp
+	case .Lstat:
+		sig := fsnap_sig(path, follow = false)
+		e.link, e.stamp, e.filled = sig.link, sig.stamp, true
+		moved = prev == nil || !prev.filled || prev.link != e.link || prev.stamp != e.stamp
+	case .Real:
+		e.real = fs_real_resolve(path, a, &e.partial)
+		e.filled = true
+		moved = prev == nil || !prev.filled || prev.real != e.real || prev.partial != e.partial
+	case .Read, .Read_Nofollow:
+		if creds == nil do return // no file is read before the thread can refuse credentials
+		e.sig = fsnap_sig(path, follow = op == .Read)
+		if prev != nil && prev.filled && prev.sig == e.sig {
+			e.read = prev.read
+			e.read.real = strings.clone(prev.read.real, a)
+			// the credentials may have moved since it was read: refused now, its bytes go
+			if why := fsnap_refuse(creds, marks, path, e.read); why != "" && e.read.refused == "" {
+				e.read.refused, e.read.text, e.read.read_ok = why, "", false
+				moved = true
+			} else {
+				e.read.text = strings.clone(prev.read.text, a)
+			}
+		} else {
+			e.read = fsnap_read_disk(path, op == .Read_Nofollow, FSNAP_READ_MAX, creds = creds, marks = marks, allocator = a)
+			counts.reads += 1
+			if e.read.refused != "" do counts.refused += 1
+			moved = true
+		}
+		e.filled = true
+	case .List:
+		e.sig = fsnap_sig(path, follow = true)
+		if prev != nil && prev.filled && prev.sig == e.sig {
+			e.list_ok = prev.list_ok
+			e.list = make([]Fsnap_Dirent, len(prev.list), a)
+			for d, i in prev.list do e.list[i] = {strings.clone(d.name, a), d.type}
+		} else {
+			infos, err := os.read_all_directory_by_path(fio(path), context.temp_allocator)
+			e.list_ok = err == nil
+			e.list = make([]Fsnap_Dirent, len(infos), a)
+			for x, i in infos do e.list[i] = {strings.clone(x.name, a), x.type}
+			counts.lists += 1
+			moved = true
+		}
+		e.filled = true
+	}
+	return
+}
+
+@(private = "file")
+fsnap_sig :: proc(path: string, follow: bool) -> (sig: Fsnap_Sig) {
+	sb: posix.stat_t
+	cpath := fio_c(strings.clone_to_cstring(path, context.temp_allocator))
+	if (follow ? posix.stat(cpath, &sb) : posix.lstat(cpath, &sb)) != .OK do return
+	return {true, posix.S_ISLNK(sb.st_mode), stamp_of_stat(&sb)}
+}
+
+@(private = "file")
+fsnap_key :: proc(op: Fsnap_Op, path: string, allocator: runtime.Allocator) -> string {
+	b := [1]u8{u8(op)}
+	return strings.concatenate({string(b[:]), path}, allocator)
+}
+
+@(private = "file")
+fsnap_release :: proc(s: ^Fsnap_Snap) {
+	if s == nil do return
+	sync.lock(&fsnap.mu)
+	s.refs -= 1
+	last := s.refs == 0
+	sync.unlock(&fsnap.mu)
+	if last {
+		virtual.arena_destroy(&s.arena)
+		free(s, runtime.heap_allocator())
+	}
+}
+
+// ---- checks ----
+
+// What is wrong with a snapshot ("" = sound): every key an operation and a path; no answer of a
+// credential holds bytes; a read's bytes are no more than its fstat's size and only when read
+// whole; a miss holds no answer.
+fsnap_snap_check :: proc(s: ^Fsnap_Snap) -> string {
+	for key, e in s.entries {
+		if len(key) < 2 || key[0] > u8(max(Fsnap_Op)) do return "fsnap: a key without an operation and a path"
+		if !e.filled {
+			if e.read.text != "" || len(e.list) > 0 || e.real != "" do return "fsnap: a miss holds an answer"
+			continue
+		}
+		r := e.read
+		if r.refused != "" && (r.text != "" || r.read_ok) do return "fsnap: a credential's bytes in the snapshot"
+		if r.text != "" && (!r.read_ok || i64(len(r.text)) > r.stamp.size) do return "fsnap: a read's bytes past its size"
+		if len(r.text) > FSNAP_READ_MAX do return "fsnap: a read past FSNAP_READ_MAX"
+	}
+	return ""
+}
+
+// The published snapshot's soundness, its generation and the pokes it answers against the slot's.
+fsnap_check :: proc() -> string {
+	sync.guard(&fsnap.mu)
+	s := fsnap.snap
+	if s == nil do return ""
+	if s.refs < 1 do return "fsnap: the published snapshot has no reference"
+	if s.poke > fsnap.pokes do return "fsnap: a snapshot answers a poke not made"
+	return fsnap_snap_check(s)
+}
+
+fsnap_counts :: proc() -> Fsnap_Counts {
+	sync.guard(&fsnap.mu)
+	return fsnap.counts
+}
+
+when ODIN_TEST {
+	// The thread stopped, the snapshot and every count gone; fsnap_on as before the test.
+	fsnap_reset :: proc() {
+		sync.lock(&fsnap.mu)
+		fsnap.stop = true
+		sync.cond_signal(&fsnap.cond)
+		th := fsnap.thread
+		sync.unlock(&fsnap.mu)
+		if th != nil {
+			thread.join(th)
+			thread.destroy(th)
+		}
+		heap := runtime.heap_allocator()
+		for k in fsnap.asked do delete(k, heap)
+		delete(fsnap.asked)
+		for c in ([2]^Credential_Snapshot{fsnap.creds, fsnap_thread_creds}) do if c != nil {
+			credential_snapshot_free(c, heap)
+			free(c, heap)
+		}
+		fsnap_thread_creds = nil
+		fsnap_release(fsnap.snap)
+		fsnap = {}
+	}
+
+	// Waits until a snapshot newer than gen is out (false after ~10 s).
+	fsnap_wait :: proc(gen: u64) -> bool {
+		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
+			if fsnap_gen() > gen do return true
+			time.sleep(time.Millisecond)
+		}
+		return false
+	}
+
+	fsnap_gen :: proc() -> u64 {
+		sync.guard(&fsnap.mu)
+		return fsnap.snap == nil ? 0 : fsnap.snap.gen
+	}
+
+	// Each entry of the published snapshot (key without its operation, entry), for a test's look.
+	fsnap_entries :: proc() -> []Fsnap_Entry_View {
+		out := make([dynamic]Fsnap_Entry_View, context.temp_allocator)
+		sync.guard(&fsnap.mu)
+		if fsnap.snap != nil do for k, e in fsnap.snap.entries do append(&out, Fsnap_Entry_View{Fsnap_Op(k[0]), strings.clone(k[1:], context.temp_allocator), e.filled, e.read.refused, strings.clone(e.read.text, context.temp_allocator)})
+		return out[:]
+	}
+
+	Fsnap_Entry_View :: struct {
+		op:      Fsnap_Op,
+		path:    string,
+		filled:  bool,
+		refused: string,
+		text:    string,
+	}
+}

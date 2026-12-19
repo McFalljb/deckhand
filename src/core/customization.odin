@@ -153,11 +153,7 @@ path_has_symlink_ancestor :: proc(path: string, stop_at_home := true) -> bool {
 		}
 	}
 
-	check_lstat :: proc(p: string) -> bool {
-		sb: posix.stat_t
-		cp := strings.clone_to_cstring(p, context.temp_allocator)
-		return posix.lstat(fio_c(cp), &sb) == .OK && posix.S_ISLNK(sb.st_mode)
-	}
+	check_lstat :: memory_is_symlink_path
 
 	if start_prefix != "" {
 		if check_lstat(start_prefix) do return true
@@ -469,47 +465,33 @@ customization_read_native_bounded :: proc(
 		return "", false, false, "credential path refused"
 	}
 
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
-	if nofollow do flags += {.NOFOLLOW}
-	fd := posix.open(fio_c(cpath), flags)
-	if fd < 0 {
-		e := posix.errno()
-		if e == .ENOENT do return "", false, false, ""
-		if e == .ELOOP do return "", true, false, "refused symlink"
-		return "", false, false, fmt.tprintf("cannot open file: %s", posix.strerror(e))
+	// the credential checks run before a byte is read: on the open file here, on the snapshot's
+	// thread there (and again below on what it saw)
+	r: Fsnap_Read
+	if fsnap_reading {
+		assert(max_bytes <= FSNAP_READ_MAX)
+		r = fsnap_read(path, nofollow, allocator)
+	} else {
+		r = fsnap_read_disk(path, nofollow, max_bytes, live = true, allocator = allocator)
 	}
-	defer posix.close(fd)
-
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK {
-		return "", true, false, "cannot stat file"
+	if r.errno != .NONE {
+		if r.errno == .ENOENT do return "", false, false, ""
+		if r.errno == .ELOOP do return "", true, false, "refused symlink"
+		return "", false, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
 	}
-	if !posix.S_ISREG(st.st_mode) {
-		return "", true, false, "path is not a regular file"
+	if !r.stat_ok do return "", true, false, "cannot stat file"
+	if !r.regular do return "", true, false, "path is not a regular file"
+	if r.refused != "" do return "", true, true, r.refused
+	if fsnap_reading {
+		if credential_open(r.real, r.stamp.dev, r.stamp.inode) do return "", true, true, "credential path refused"
+		if r.real != "" && customization_is_agy_profile_path(r.real) do return "", true, true, "antigravity profile paths are refused"
 	}
-	if credential_fd(fd, u64(st.st_dev), u64(st.st_ino)) {
-		return "", true, true, "credential path refused"
-	}
-	if rp := fd_real_path(fd); rp != "" && customization_is_agy_profile_path(rp) {
-		return "", true, true, "antigravity profile paths are refused"
-	}
-	if st.st_size < 0 || i64(st.st_size) > i64(max_bytes) {
+	if r.stamp.size < 0 || r.stamp.size > i64(max_bytes) {
 		return "", true, true, fmt.tprintf("file exceeds %d-byte limit", max_bytes)
 	}
-	if st.st_size == 0 do return "", true, true, ""
-	buf := make([]u8, int(st.st_size), allocator)
-	got := 0
-	for got < len(buf) {
-		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", true, true, "cannot read file"
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	return string(buf[:got]), true, true, ""
+	if r.stamp.size == 0 do return "", true, true, ""
+	if !r.read_ok do return "", true, true, "cannot read file"
+	return r.text, true, true, ""
 }
 
 // ---- checked secondary writes ----
@@ -714,9 +696,9 @@ customization_scan_copilot_instructions_dir :: proc(
 	remaining: ^int,
 	allocator := context.temp_allocator,
 ) {
-	if dir == "" || depth > 4 || remaining^ <= 0 || !os.is_dir(fio(dir)) do return
-	ents, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
-	if err != nil do return
+	if dir == "" || depth > 4 || remaining^ <= 0 || path_kind(dir) != .Dir do return
+	ents, ok := fsnap_list(dir)
+	if !ok do return
 	slice.sort_by(ents, proc(a, b: os.File_Info) -> bool {
 		return a.name < b.name
 	})
@@ -832,7 +814,7 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue
 		if show_slow_path(p.cwd) do continue
 		gh_dir := fmt.tprintf("%s/.github", pr)
-		if !os.is_dir(fio(gh_dir)) do continue
+		if path_kind(gh_dir) != .Dir do continue
 		plabel := p.name != "" ? p.name : filepath.base(pr)
 		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/copilot-instructions.md", gh_dir), true, allocator)
 		rem := 64
@@ -2059,7 +2041,7 @@ instruction_read_overrides_map :: proc(allocator := context.temp_allocator, inpu
 		raw = input^
 	} else {
 		idir := rule_instructions_dir(context.temp_allocator)
-		if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(fio(idir)) do return out
+		if idir == "" || memory_is_symlink_path(idir) || path_kind(idir) != .Dir do return out
 		opath := fmt.tprintf("%s/overrides.json", idir)
 		exists: bool
 		err: string
@@ -2098,7 +2080,7 @@ instruction_override_mode :: proc(harness: string) -> Instruction_Override_Mode 
 	}
 
 	idir := rule_instructions_dir(context.temp_allocator)
-	if idir != "" && !memory_is_symlink_path(idir) && os.is_dir(fio(idir)) {
+	if idir != "" && !memory_is_symlink_path(idir) && path_kind(idir) == .Dir {
 		fpath := fmt.tprintf("%s/%s", idir, fname)
 		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
 		if err == "" && exists && strings.trim_space(text) != "" {

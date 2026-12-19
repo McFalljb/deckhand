@@ -242,6 +242,7 @@ marks: map[string]bool
 marks_at: time.Tick
 @(private = "file")
 claude_marked :: proc(d: string) -> bool {
+	if fsnap_reading do return claude_dir_marked(d) // a snapshot's miss is no answer to keep (fsnap.odin)
 	if marks_at == {} || time.tick_since(marks_at) > time.Second {
 		for k in marks do delete(k, runtime.heap_allocator())
 		clear(&marks)

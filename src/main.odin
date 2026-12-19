@@ -578,6 +578,7 @@ frame :: proc "c" () {
 	for x in views_on_screen() do if x != t && x.changed do shown_changed = true
 	if ((t != nil && t.changed) || shown_changed) && time.tick_since(app.last_draw) > OUTPUT_FRAME do app.redraw = true
 	if ui_wants_frame() do app.redraw = true // a fade or a shine is moving
+	if core.ui_cp_snapshot_due() do app.redraw = true // the control plane's file snapshot caught up (core/fsnap.odin)
 	if toast_tick() do app.redraw = true // a menu choice's outcome went away (toast.odin)
 	if md_images_tick() do app.redraw = true // Markdown images decoded off the main thread (markdown_view.odin)
 	if inspect.on do inspect_poll()

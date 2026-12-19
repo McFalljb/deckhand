@@ -40,6 +40,7 @@ ui_control_plane_part_rev: [Ui_Cp_Part]u64
 ui_control_plane_bump :: proc(parts: bit_set[Ui_Cp_Part]) {
 	ui_control_plane_rev += 1
 	for p in parts do ui_control_plane_part_rev[p] += 1
+	if .Stores in parts do fsnap_poke() // the next gather reads a pass begun after the change (fsnap.odin)
 }
 // The last undoable change shared by the control-plane views. ledger_undo takes the whole group back.
 ui_control_plane_undo: struct {
@@ -626,6 +627,7 @@ PROJECT_INSTRUCTION_FILES := [2]string{"AGENTS.md", "CLAUDE.md"}
 @(private = "file")
 ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 	frame_io_part("instructions") // frame_io.odin
+	fsnap_part() // a supervisor gather's: from the snapshot (fsnap.odin)
 	if cp.has_project do for name, i in PROJECT_INSTRUCTION_FILES {
 		cp.project_files_present[i] = path_kind(fmt.tprintf("%s/%s", strings.trim_right(cp.workspace, "/"), name)) == .File
 	}

@@ -372,8 +372,8 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	defer ui_supervisor_stop()
 	pid := ui_sup.pid
 	// a control plane snapshot as a view send leaves it (its arena holds the gather's copies)
-	testing.expect(t, virtual.arena_init_growing(&ui_sup.cp_arena) == nil, "an arena")
-	_ = strings.clone("scratch", virtual.arena_allocator(&ui_sup.cp_arena))
+	testing.expect(t, virtual.arena_init_growing(&ui_sup.cp_arenas[ui_sup.cp_cur]) == nil, "an arena")
+	_ = strings.clone("scratch", virtual.arena_allocator(&ui_sup.cp_arenas[ui_sup.cp_cur]))
 	ui_sup.cp.gathered = true
 	in_ := "{\"type\":\"view.full\",\"rev\":1,\"views\":{}}\n{\"type\":\"ui.subscribe\",\"client\":\"w9\",\"profile\":\"desktop\",\"have\":0,\"api\":1}\n"
 	testing.expect(t, posix.write(ui_sup.stdin_fd, raw_data(in_), uint(len(in_))) == len(in_), "written")
@@ -392,7 +392,7 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && client == "w9" && strings.has_prefix(msg, `{"v":1,"type":"ui.full"`), "a ui.full for w9: %.200s", line)
 	ui_supervisor_stop()
 	testing.expect(t, ui_sup.pid == 0 && ui_sup.stdin_fd < 0 && ui_sup.stops == 1, "stopped")
-	testing.expect(t, !ui_sup.cp.gathered && ui_sup.cp_arena.curr_block == nil && ui_sup.cp_arena.total_reserved == 0, "the snapshot and its arena are freed")
+	for a in ui_sup.cp_arenas do testing.expect(t, !ui_sup.cp.gathered && a.curr_block == nil && a.total_reserved == 0, "the snapshot and its arenas are freed")
 	for i := 0; i < 300 && len(ui_sup.stopping) > 0; i += 1 {
 		ui_supervisor_reap() // never a wait in stop: the tick reaps it
 		time.sleep(10 * time.Millisecond)

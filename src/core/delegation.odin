@@ -502,6 +502,12 @@ delegation_load_locked :: proc(s: ^Delegation_Store) {
 		}
 	}
 	if replica_process do return
+	// the control plane's gather reads and never writes (fsnap.odin): the next command's load
+	// migrates, ends the other launch's grants and saves
+	if fsnap_reading {
+		s.loaded = false
+		return
+	}
 	changed := false
 	if !s.data.migrated {
 		delegation_migrate(&s.data)

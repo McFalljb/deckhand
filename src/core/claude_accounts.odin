@@ -330,7 +330,7 @@ claude_accounts :: proc(harness: Harness) -> []Claude_Account {
 		c.key.home = strings.clone(key.home, heap)
 		c.key.def = strings.clone(key.def, heap)
 		c.key.chosen = strings.clone(key.chosen, heap)
-		c.ok = true
+		c.ok = !fsnap_reading // a list made from the file snapshot's misses is not kept (fsnap.odin)
 	}
 	out := make([]Claude_Account, len(c.list), context.temp_allocator)
 	for a, i in c.list do out[i] = Claude_Account{label = strings.clone(a.label, context.temp_allocator), dir = strings.clone(a.dir, context.temp_allocator), source = a.source, default = a.default, chosen = a.chosen}

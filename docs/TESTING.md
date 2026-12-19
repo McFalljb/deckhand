@@ -659,6 +659,14 @@ A filesystem call added on that path goes through `fio` too.
 for every read. `FRAME_IO_REPORT=1` prints what the frame read for a switch, Atlas and the Tools
 page.
 
+The gather's parts move to the control plane's file snapshot (`src/core/fsnap.odin`) one at a
+time; the instructions part has. A thread keeps the files the gather asked for fresh, and in a
+converted part the file helpers answer from the snapshot. It is off in unit tests (the gather
+reads the disk) but in `src/core/fsnap_test.odin`, which turns it on: the twin (the snapshot's
+answer equals the disk's), a stalled switch that reads nothing in the part, a miss that keeps the
+last result until the next pass, a command's poke, no credential bytes and no latching cache.
+`FRAME_IO_REPORT=1` prints the instructions part's calls on a switch with and without it.
+
 ## Flakes
 
 The causes seen so far, and the rule each one taught:

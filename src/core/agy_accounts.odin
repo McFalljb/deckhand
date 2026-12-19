@@ -564,7 +564,7 @@ agy_accounts :: proc() -> []Agy_Account {
 		clear(&c.list)
 		if c.list.allocator.procedure == nil do c.list = make([dynamic]Agy_Account, heap)
 		for a in accounts_make() do append(&c.list, Agy_Account{name = strings.clone(a.name, heap), label = strings.clone(a.label, heap), dir = strings.clone(a.dir, heap), method = strings.clone(a.method, heap), source = a.source, keyring = a.keyring, sign_in = a.sign_in, chosen = a.chosen, models = a.models, missing = a.missing})
-		c.frame, c.gen, c.ok = frame, agy_accounts_gen, true
+		c.frame, c.gen, c.ok = frame, agy_accounts_gen, !fsnap_reading // not kept from the file snapshot's misses (fsnap.odin)
 	}
 	out := make([]Agy_Account, len(c.list), context.temp_allocator)
 	for a, i in c.list do out[i] = Agy_Account{name = strings.clone(a.name, context.temp_allocator), label = strings.clone(a.label, context.temp_allocator), dir = strings.clone(a.dir, context.temp_allocator), method = strings.clone(a.method, context.temp_allocator), source = a.source, keyring = a.keyring, sign_in = a.sign_in, chosen = a.chosen, models = a.models, missing = a.missing}
@@ -822,7 +822,7 @@ agy_profile_dirs :: proc() -> []string {
 		for d in found_dirs do add(&c.list, d, h)
 		for d in file_load().removed do if agy_profile_guarded(d) do add(&c.list, d, h)
 		if d := agy_default_home(); agy_profile_guarded(d) do add(&c.list, d, h)
-		c.frame, c.gen, c.ok = frame, agy_accounts_gen, true
+		c.frame, c.gen, c.ok = frame, agy_accounts_gen, !fsnap_reading // not kept from the file snapshot's misses (fsnap.odin)
 	}
 	out := make([]string, len(c.list), context.temp_allocator)
 	for d, i in c.list do out[i] = strings.clone(d, context.temp_allocator)
@@ -848,6 +848,7 @@ marks: map[string]bool
 @(private = "file")
 marks_at: time.Tick
 agy_marked_cached :: proc(d: string) -> bool {
+	if fsnap_reading do return agy_profile_guarded(d) // a snapshot's miss is no answer to keep (fsnap.odin)
 	if marks_at == {} || time.tick_since(marks_at) > time.Second {
 		for k in marks do delete(k, runtime.heap_allocator())
 		clear(&marks)

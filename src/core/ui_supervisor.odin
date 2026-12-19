@@ -87,8 +87,11 @@ Ui_Supervisor :: struct {
 	sent_centre: Pane_Centre,
 	sent_cp_rev:  u64, // ui_control_plane_rev when the host last got the views
 	sent_ledger:  u64, // ledger_generation() of the Ship's Log the host last got
-	cp:           Ui_Control_Plane, // the control plane's stores as last read (in cp_arena; its atlas: atlas's)
-	cp_arena:     virtual.Arena,
+	cp:           Ui_Control_Plane, // the control plane's stores as last read (in cp_arenas[cp_cur]; its atlas: atlas's)
+	cp_arenas:    [2]virtual.Arena, // the last complete gather's, and the next one's until it completes
+	cp_cur:       int,
+	cp_after:     u64, // an incomplete gather waits for this snapshot generation (fsnap.odin; 0: none)
+	cp_waiting:   bool, // the stores are due but the snapshot is not ready: the last result stays
 	cp_rev:       u64, // ui_control_plane_part_rev[.Stores] when cp was read
 	atlas:        Ui_Cp_Atlas, // Atlas's lists as last read (in atlas_arena)
 	atlas_arena:  virtual.Arena,
@@ -543,9 +546,16 @@ ui_supervisor_wants_settings :: proc() -> bool {
 // The local bridge shares the supervisor's read-only store arenas in this process.
 // A copied snapshot may borrow window-only data for the duration of one projection.
 ui_views_due :: proc() -> bool {
+	if ui_cp_snapshot_due() do return true
 	if !ui_sup.cp.gathered || time.tick_since(ui_sup.cp_at) >= UI_CP_REFRESH || time.tick_since(ui_sup.atlas_at) >= UI_CP_ATLAS_REFRESH do return true
 	if ui_supervisor_wants_settings() && (!ui_sup.settings_read || time.tick_since(ui_sup.settings_at) >= UI_CP_ATLAS_REFRESH) do return true
 	return false
+}
+
+// The stores' gather waited for the file snapshot (fsnap.odin), and it is ready now: the window draws
+// a frame for it (main.odin), the core's tick sends the views again.
+ui_cp_snapshot_due :: proc() -> bool {
+	return ui_sup.cp_waiting && fsnap_ready(ui_sup.cp_after)
 }
 
 ui_window_view :: proc() -> (view: Ui_Control_Plane) {
@@ -580,15 +590,28 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	now := time.tick_now()
 	stores, atlas := ui_supervisor_cp_stale(now, project, harness)
 	settings := ui_supervisor_settings_stale(now, project)
-	if stores {
-		virtual.arena_destroy(&ui_sup.cp_arena)
-		ui_sup.cp = {}
-		if virtual.arena_init_growing(&ui_sup.cp_arena) == nil {
-			context.temp_allocator = virtual.arena_allocator(&ui_sup.cp_arena) // the gather's temp copies live in the arena
-			ui_sup.cp = ui_control_plane_gather(atlas = false, settings = false)
-			ui_tools_generation += 1
-			ui_sup.cp.tools_generation = ui_tools_generation
-			ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = ui_control_plane_part_rev[.Stores], project, harness, time.tick_now()
+	// From the file snapshot (fsnap.odin), once it answers the last command's poke: a gather that
+	// missed a file is dropped and the last complete one stays until a newer snapshot is out.
+	ui_sup.cp_waiting = stores
+	if stores && fsnap_ready(ui_sup.cp_after) {
+		next := &ui_sup.cp_arenas[1 - ui_sup.cp_cur]
+		virtual.arena_destroy(next)
+		if virtual.arena_init_growing(next) == nil {
+			context.temp_allocator = virtual.arena_allocator(next) // the gather's temp copies live in the arena
+			gen := fsnap_begin()
+			cp := ui_control_plane_gather(atlas = false, settings = false)
+			if fsnap_end() {
+				virtual.arena_destroy(&ui_sup.cp_arenas[ui_sup.cp_cur])
+				ui_sup.cp_cur = 1 - ui_sup.cp_cur
+				ui_sup.cp = cp
+				ui_tools_generation += 1
+				ui_sup.cp.tools_generation = ui_tools_generation
+				ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = ui_control_plane_part_rev[.Stores], project, harness, time.tick_now()
+				ui_sup.cp_after, ui_sup.cp_waiting = 0, false
+			} else {
+				virtual.arena_destroy(next)
+				ui_sup.cp_after = gen + 1
+			}
 		}
 	}
 	if settings {
@@ -638,7 +661,8 @@ ui_supervisor_cp_stale :: proc(now: time.Tick, project: u64, harness: string) ->
 // next one reads the stores again).
 @(private = "file")
 ui_supervisor_cp_free :: proc() {
-	virtual.arena_destroy(&ui_sup.cp_arena)
+	for &a in ui_sup.cp_arenas do virtual.arena_destroy(&a)
+	ui_sup.cp_after, ui_sup.cp_waiting = 0, false
 	virtual.arena_destroy(&ui_sup.atlas_arena)
 	virtual.arena_destroy(&ui_sup.settings_arena)
 	ui_sup.cp, ui_sup.atlas, ui_sup.atlas_read = {}, {}, false

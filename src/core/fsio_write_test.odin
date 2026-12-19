@@ -106,6 +106,15 @@ fsio_write_permissions_and_force_chmod :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, got, want755)
 
+	// Mask .IWUSR (0277) so open(..., 0600) creates 0400 and only force_chmod restores 0600.
+	posix.umask(posix.mode_t{.IWUSR} | posix.S_IRWXG | posix.S_IRWXO)
+	p400 := fmt.tprintf("%s/no-force.txt", dir)
+	err, errno = fsio_write_atomic_string(p400, "masked")
+	testing.expect_value(t, err, Fsio_Write_Error.None)
+	got, ok = fw_perm_bits(p400)
+	testing.expect(t, ok)
+	testing.expect_value(t, got, posix.mode_t{.IRUSR})
+
 	p600 := fmt.tprintf("%s/secret.txt", dir)
 	want600 :: posix.mode_t{.IRUSR, .IWUSR}
 	err, errno = fsio_write_atomic_string(p600, "secret", {mode = want600, force_chmod = true})
@@ -171,6 +180,16 @@ fsio_write_mkdir_and_cleanup_on_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Fsio_Write_Error.Mkdir_Failed)
 	raw_after, _ := os.read_entire_file(nested, context.temp_allocator)
 	testing.expect_value(t, string(raw_after), "v2")
+
+	// Missing subdir under a read-only ancestor (0500) must report EACCES, not ENOENT.
+	ro_parent := fmt.tprintf("%s/ro-ancestor", dir)
+	testing.expect(t, os.make_directory(ro_parent) == nil)
+	ro_c := strings.clone_to_cstring(ro_parent, context.temp_allocator)
+	testing.expect(t, posix.chmod(ro_c, posix.mode_t{.IRUSR, .IXUSR}) == .OK)
+	defer posix.chmod(ro_c, posix.S_IRWXU)
+	err, errno = fsio_write_atomic_string(fmt.tprintf("%s/sub/file.json", ro_parent), "nope", {mkdir = true})
+	testing.expect_value(t, err, Fsio_Write_Error.Mkdir_Failed)
+	testing.expect_value(t, errno, posix.Errno.EACCES)
 
 	// Rename over an existing directory fails after creating/syncing temp file and unlinks temp file.
 	target_dir := fmt.tprintf("%s/as-dir", dir)

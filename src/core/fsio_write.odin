@@ -7,9 +7,11 @@ package core
 // writes share one audited path for O_EXCL | O_NOFOLLOW | O_CLOEXEC, random 16-hex
 // temp names, EINTR-safe writes, cleanup on error, and frame-I/O accounting.
 
+import "base:runtime"
 import "core:crypto"
 import "core:encoding/hex"
 import "core:fmt"
+import "core:io"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -91,7 +93,7 @@ fsio_write_atomic :: proc(path: string, data: []u8, opts := Fsio_Write_Opts{}) -
 				dmode := opts.dir_mode != {} ? opts.dir_mode : posix.S_IRWXU
 				if merr := os.make_directory_all(fio(dir), fsio_posix_to_os_perms(dmode)); merr != nil {
 					if posix.stat(fio_c(cdir), &dst) != .OK {
-						return .Mkdir_Failed, posix.errno()
+						return .Mkdir_Failed, fsio_os_err_to_errno(merr)
 					}
 					if !posix.S_ISDIR(dst.st_mode) {
 						return .Mkdir_Failed, .ENOTDIR
@@ -208,4 +210,43 @@ fsio_write_error_string :: proc(err: Fsio_Write_Error, errno: posix.Errno) -> st
 		return errno != .NONE ? fmt.tprintf("cannot rename temp file: %s", posix.strerror(errno)) : "cannot rename temp file"
 	}
 	return "write failed"
+}
+
+@(private = "file")
+fsio_os_err_to_errno :: proc(err: os.Error) -> posix.Errno {
+	if code, ok := os.is_platform_error(err); ok {
+		return posix.Errno(code)
+	}
+	switch e in err {
+	case os.General_Error:
+		#partial switch e {
+		case .Exist:
+			return .EEXIST
+		case .Not_Exist:
+			return .ENOENT
+		case .Timeout:
+			return .ETIMEDOUT
+		case .Broken_Pipe:
+			return .EPIPE
+		case .Invalid_File:
+			return .EBADF
+		case .Invalid_Dir, .Invalid_Path:
+			return .EINVAL
+		}
+	case io.Error:
+		#partial switch e {
+		case .Permission_Denied:
+			return .EACCES
+		case .Unsupported:
+			return .ENOSYS
+		}
+	case runtime.Allocator_Error:
+		#partial switch e {
+		case .Out_Of_Memory:
+			return .ENOMEM
+		}
+	case os.Platform_Error:
+		return posix.Errno(i32(e))
+	}
+	return .EIO
 }

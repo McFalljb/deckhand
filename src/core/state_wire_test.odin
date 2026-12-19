@@ -818,6 +818,72 @@ state_wire_control_plane_window_only :: proc(t: ^testing.T) {
 	}
 }
 
+// The window reads the control_plane section on its own (replica_cp_take): a section it can't read
+// or show, null, or a state.full without one leaves it gathering its own while the rest of the
+// message applies (never a refusal, whose state.full would only bring the same section again); a
+// machine's mirror or an in-process window never takes one.
+@(test)
+state_read_control_plane_on_its_own :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	replica_process, replica_cp_offered = true, true
+	defer {
+		replica_process, replica_cp_offered, replica_cp_fed = false, false, false
+		replica_cp_set({}, context.allocator)
+	}
+	GOOD :: `{"tools":[{"name":"a"}]}`
+	mirror: State
+	defer replica_free(&mirror)
+	for c, i in ([]struct {section: string, full, mirror, in_process, fed: bool}{
+		{section = GOOD, fed = true},
+		{section = `{"tools":5}`},
+		{section = GOOD, fed = true},
+		{section = `{"tools":[{"name":"a","projects":[{"ws":3}]}]}`},
+		{section = GOOD, fed = true},
+		{section = `{"harnesses":[{"account_dirs":["/x"]}]}`},
+		{section = GOOD, fed = true},
+		{section = "null"},
+		{section = GOOD, fed = true},
+		{full = true},
+		{section = GOOD, mirror = true}, // stays as the full left it
+		{section = GOOD, in_process = true},
+		{section = GOOD, fed = true},
+	}) {
+		replica_process = !c.in_process
+		version := state.version + 1
+		msg := c.full ? state_full_json(&state) : strings.concatenate({`{"v":1,"type":"state.delta","version":`, fmt.tprint(version), `,"sections":{"` + SECTION_CONTROL_PLANE + `":`, c.section, "}}"}, context.temp_allocator)
+		testing.expectf(t, replica_apply(c.mirror ? &mirror : &state, msg) == "", "%d: the message applies", i)
+		testing.expectf(t, c.full || c.mirror || state.version == version, "%d: the rest of it applied", i)
+		testing.expectf(t, replica_cp_fed == c.fed && len(replica_cp.tools) == (c.fed ? 1 : 0), "%d: fed %v, %d tools", i, replica_cp_fed, len(replica_cp.tools))
+	}
+}
+
+// A delta can bring the window another focus before the core's section for it (a reply flushed
+// mid-drain): the window shows the new focus loading, never the last project's parts under its
+// name, then the section gathered for it.
+@(test)
+state_read_control_plane_of_another_focus :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	replica_process, replica_cp_offered = true, true
+	defer {
+		replica_process, replica_cp_offered, replica_cp_fed = false, false, false
+		replica_cp_set({}, context.allocator)
+	}
+	take :: proc(t: ^testing.T, focus: u64) {
+		msg := strings.concatenate({`{"v":1,"type":"state.delta","version":`, fmt.tprint(state.version + 1), `,"sections":{"` + SECTION_CONTROL_PLANE + `":{"focus_project":`, fmt.tprint(focus), `,"tools":[{"name":"a"}]}}}`}, context.temp_allocator)
+		testing.expect_value(t, replica_apply(&state, msg), "")
+	}
+	state.selected_project = 1
+	take(t, 1)
+	view := ui_window_view()
+	testing.expect(t, view.focus_project == 1 && len(view.tools) == 1, "the focus's section shows")
+	state.selected_project = 2 // the switch, before the core's section for it
+	view = ui_window_view()
+	testing.expect(t, view.focus_project == 2 && view.gathered && len(view.tools) == 0, "the new focus shows loading, not the last one's tools")
+	take(t, 2)
+	view = ui_window_view()
+	testing.expect(t, view.focus_project == 2 && len(view.tools) == 1, "then the section gathered for it")
+}
+
 // Local workspace choices and their Files tabs are never a hub/browser's
 // project paths. A handoff must leave the native buffers untouched.
 @(test)

@@ -189,6 +189,8 @@ client_core_abandon :: proc() {
 	}
 	client.attached, client.lost = false, false
 	core.replica_process = false
+	core.replica_cp_offered, core.replica_cp_fed = false, false // the in-process window gathers its own control plane
+	core.replica_cp_set({}, deferred_allocator(&client.deferred)) // the replica's allocator
 	core.claude_typed_send, core.claude_status_dismiss_send, core.files_root_reset_send = nil, nil, nil
 	core.replica_ui_send, core.replica_request, core.replica_facts_text, core.replica_tab_facts_text = nil, nil, nil, nil
 }
@@ -239,7 +241,6 @@ client_core_reconnect :: proc() -> (why: string, final: bool) {
 }
 
 // The link is up: subscribe, wait for state.full (≤ 15 s), send the window's facts.
-@(private = "file")
 client_core_subscribe :: proc() -> string {
 	client_send_raw(core.window_msg_subscribe())
 	deadline := time.tick_add(time.tick_now(), CORE_START_WAIT)
@@ -411,8 +412,9 @@ client_core_hello :: proc(fd: core.Sock_Fd, run: string) -> (hello: Core_Hello, 
 	gen, _ := strconv.parse_i64(core.json_path(reply, "result.data.generation"))
 	hello.skew = cw.skew_check(cw.GENERATION, gen, core.core_version(), core.json_path(reply, "result.data.version"))
 	hello.build = strings.clone(core.json_path(reply, "result.data.build"), context.temp_allocator)
-	// the core sends its control plane (an older one does not: the window gathers its own; core/ui_supervisor.odin)
-	core.replica_cp_fed = core.hello_feature(reply, core.FEATURE_CONTROL_PLANE)
+	// the core sends its control plane (an older one does not: the window gathers its own;
+	// core/ui_supervisor.odin), from the state.full the subscribe brings on
+	core.replica_cp_offered = core.hello_feature(reply, core.FEATURE_CONTROL_PLANE)
 	client_peer = peer
 	start := core.holder_pid_start(peer.pid) // while the socket ties the pid to it
 	if peer.pid != client.core_pid || start != client.core_start do client.core_epoch += 1 // another core: its document ids are its own (doc_client.odin)

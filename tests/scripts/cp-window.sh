@@ -8,7 +8,8 @@
 # - the Tools page's runtime column knows the running pi tab (B3: what a tab loaded is the core's);
 # - the catalog lists the mod's tool (B4: the mods run in the core);
 # - a change the core made for a command that did not come from the window's UI tree shows, with its
-#   undo (B5: the window mirrored only its own clicks).
+#   undo (B5: the window mirrored only its own clicks);
+# - the Mods page counts a mod's use (a use the core counts moves what the window shows).
 # Usage: tests/scripts/cp-window.sh
 set -eu
 unset CLAUDE_CONFIG_DIR
@@ -60,6 +61,9 @@ if not any(t.get("id") == "mod:notes" for t in rows):
 # B1: the Ship's Log has the change the core recorded after the window started
 if not any(c.get("entry") == "setup:project-harnesses" for c in atlas.get("log", {}).get("items", [])):
     fail.append(f"B1: the Ship's Log shows no change ({atlas.get('log')})")
+# a mod's use the core counts shows (its use count moves the Atlas part: mod_host.odin)
+if [m.get("use_count") for m in atlas.get("mods", {}).get("items", []) if m.get("id") == "notes"] != [1]:
+    fail.append(f"the Mods page does not show the mod's use ({atlas.get('mods')})")
 # B5: the change the core made outside the window's UI tree shows, with its undo
 undo = settings.get("undo", {})
 if undo.get("area") != "harnesses" or not undo.get("change_id"):

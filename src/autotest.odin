@@ -168,6 +168,7 @@ package main
 //   state_json NAME            app state as JSON to build/NAME.json
 //   view_file SELECTOR NAME    the window's deck.view SELECTOR (tools, atlas, settings...) as it
 //                              renders it now, over its control plane, to build/NAME.json
+//   assert_view SELECTOR TEXT  the same view's JSON contains TEXT (with `eventually`: until it does)
 //   screen_hashes              log every terminal's screen_hash (tab id, holder terminal, hash)
 //   quit                       quit without confirmation; exit status 1 if an assert failed. A
 //                              separate core quits too (Quit, as in process: keep_sessions holds),
@@ -1683,7 +1684,7 @@ script_is_check :: proc(cmd: string) -> bool {
 	     "assert_image_textures", "assert_opened", "assert_menurows", "assert_revealed", "assert_toast", "assert_clipboard", "assert_notice",
 	     "assert_files", "assert_not_files", "assert_rows", "assert_link", "assert_drawn_selection", "assert_screen",
 	     "assert_not_screen", "assert_selection", "assert_pane_selection", "assert_pane_cols", "hittest", "assert_in_window", "assert_under", "assert_window",
-	     "assert_menu", "assert_state", "assert_result", "assert_finished", "assert_ui_diag", "assert_tip", "assert_node", "assert_no_node", "assert_palette", "assert_focused":
+	     "assert_menu", "assert_state", "assert_view", "assert_result", "assert_finished", "assert_ui_diag", "assert_tip", "assert_node", "assert_no_node", "assert_palette", "assert_focused":
 		return true
 	}
 	return false
@@ -1910,6 +1911,12 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		got := args[1] == "enabled" || args[1] == "disabled" ? (on ? "enabled" : "disabled") : (checked ? "checked" : "unchecked")
 		ok = it != nil && got == args[1]
 		msg = ok ? fmt.tprint("assert ok: menu", args[0], got) : fmt.tprintf("ASSERT FAILED menu %s: got %s, want %s", args[0], it != nil ? got : "no such item", args[1])
+	case "assert_view": // assert_view SELECTOR TEXT
+		sel, _, want := strings.partition(strings.trim_space(rest), " ")
+		cp := core.ui_window_view()
+		text, _ := core.ui_view_json(state, sel, {}, &cp)
+		ok = strings.contains(text, want)
+		msg = ok ? fmt.tprint("assert ok: view", sel, "has", want) : fmt.tprintf("ASSERT FAILED view %s has no %s", sel, want)
 	case "assert_state", "assert_result", "assert_finished":
 		path, _, want := strings.partition(strings.trim_space(rest), " ")
 		src := cmd == "assert_state" ? script_state_json() : cmd == "assert_finished" ? at.last_finished : at.last_result

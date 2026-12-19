@@ -272,6 +272,8 @@ Mod_Host_State :: struct {
 	prompt_wait:         Mod_Prompt_Wait,
 	metrics_dirty:       bool,
 	last_metrics_save:   time.Time,
+	uses_moved:          bool,      // a use or a drift the Mods page shows, not shown yet (mod_host_tick)
+	uses_shown:          time.Tick, // when the last was
 }
 
 @(private)
@@ -1894,6 +1896,7 @@ mod_host_record_use :: proc(mod_id: string, duration_ms: i64 = 0, is_error := fa
 	if now > r.last_used_ts do r.last_used_ts = now
 	if r.first_seen_ts == 0 && now > 0 do r.first_seen_ts = now
 	mod_host.metrics_dirty = true
+	mod_host.uses_moved = true
 }
 
 // Returns true if any registered mod declares a "commands.*" metric.
@@ -2357,7 +2360,13 @@ mod_host_tick :: proc() {
 	if mod_host.prompt_wait.active && time.tick_diff(time.tick_now(), mod_host.prompt_wait.deadline) <= 0 {
 		mod_prompt_finish(false, "", "timeout")
 	}
-	// 3. Flush debounced mod metrics writes every 5 seconds.
+	// 3. The Mods page's uses and drift: Atlas's part is read again, at most once a second (a busy
+	//    mod's every call would gather it again)
+	if mod_host.uses_moved && time.tick_since(mod_host.uses_shown) >= time.Second {
+		mod_host.uses_moved, mod_host.uses_shown = false, time.tick_now()
+		ui_control_plane_bump({.Atlas})
+	}
+	// 4. Flush debounced mod metrics writes every 5 seconds.
 	if mod_host.metrics_dirty && (mod_host.last_metrics_save == {} || time.diff(mod_host.last_metrics_save, time.now()) >= MOD_METRICS_SAVE_INTERVAL) {
 		mod_state_save()
 	}
@@ -2633,6 +2642,8 @@ apply_mod_check :: proc(c: Mod_Check) -> (Result, bool) {
 	res, ch := apply_ledger_check(Ledger_Check{kind = "mod"})
 	root := mod_mods_dir(context.temp_allocator)
 	for id, r in mod_host.mods {
+		was := r.drift
+		defer if r.drift != was do mod_host.uses_moved = true // a check's drift shows (mod_host_tick), whoever asked
 		if !r.has_approved {
 			r.drift = false
 			continue

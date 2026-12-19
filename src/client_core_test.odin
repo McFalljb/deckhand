@@ -204,3 +204,25 @@ chat_search_burst :: proc(t: ^testing.T) {
 	testing.expect(t, b.chat_request == 0 && b.pair_until == 1234 && b.result_json == `{"command":"web_pair"}`, b.result_json)
 }
 
+
+// A core whose hello offers its control plane feeds the window's only from the state the subscribe
+// brings: a subscribe that fails, then main.odin's in-process fallback (client_core_abandon),
+// leave the window gathering its own, with nothing of the core's kept.
+@(test)
+client_core_control_plane_needs_the_subscribe :: proc(t: ^testing.T) {
+	env, alloc := cc_setup(t)
+	context.allocator = alloc
+	defer core.replica_cp_offered, core.replica_cp_fed = false, false
+	core.replica_cp_offered = true // the hello's (client_core_hello)
+	client.lost = true // the link ended before any state came
+	testing.expect(t, client_core_subscribe() != "", "the subscribe fails")
+	testing.expect(t, !core.replica_cp_fed, "no state: the window still gathers its own control plane")
+	// a link that was fed, then abandoned
+	core.replica_cp_fed = true
+	core.replica_cp.focus_project, core.replica_cp.gathered = 7, true
+	client.sock = nil // the fake's (tk_fake_client_done closes it)
+	client_core_abandon()
+	testing.expect(t, !core.replica_cp_offered && !core.replica_cp_fed, "abandoned: the in-process window gathers its own control plane")
+	testing.expect(t, core.replica_cp.focus_project == 0 && !core.replica_cp.gathered, "the core's control plane is dropped")
+	client.sock = &env.fc.win
+}

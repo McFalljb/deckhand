@@ -17,6 +17,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import jg "../jsonguard"
 
 // odin check compiles this file too (build.sh's targets): its helpers are ODIN_TEST only
 when ODIN_TEST {
@@ -267,8 +268,6 @@ when ODIN_TEST {
 			replica_cp_fed = false
 			wire_free(&replica_cp, type_info_of(Ui_Control_Plane), runtime.heap_allocator())
 		}, nil)
-		r: State // the window's replica (the section alone: state stays the views' State)
-		defer replica_free(&r, heap)
 		assigned := 0
 		for v in FSNAP_VIEWS {
 			fsnap_view(v.focus, v.tab)
@@ -277,10 +276,11 @@ when ODIN_TEST {
 			core_view := ui_window_view()
 			want: [len(UI_VIEW_SELECTORS)]string
 			for sel, i in UI_VIEW_SELECTORS do want[i], _ = ui_view_json(&state, sel, {}, &core_view)
-			msg := strings.concatenate({`{"v":1,"type":"state.delta","version":1,"sections":{"` + SECTION_CONTROL_PLANE + `":`, ui_cp_section(), "}}"}, context.temp_allocator)
-			testing.expect_value(t, replica_apply(&r, msg, heap), "")
+			section, _ := jg.parse_string(ui_cp_section(), .JSON, true, context.temp_allocator)
+			wire_read_budget(ui_cp_section(), READ_BUDGET_MAX) // replica_apply's, for its message
+			replica_cp_take(section, heap) // the window reads it (state_read.odin)
+			testing.expectf(t, replica_cp_fed, "%s: the window takes the core's section", v.name)
 			ui_window_view_free() // the core's own gone (one process here): the window must show the section's
-			replica_cp_fed = true
 			frame_io_take()
 			frame_io_stall_set(f.root, 10 * time.Millisecond)
 			ui_control_plane_input_moved() // what a gathering frame would read again

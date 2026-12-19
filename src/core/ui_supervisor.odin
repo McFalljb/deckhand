@@ -591,6 +591,12 @@ ui_window_view :: proc() -> (view: Ui_Control_Plane) {
 	if replica_cp_fed {
 		view = replica_cp
 		ui_sup.cp_key.moved = fsnap_moved() // the snapshot its worktrees and Changes read (ui_cp_snapshot_due)
+		// a delta can bring another focus before the core's section for it (a reply flushed mid-drain):
+		// its parts show empty until the section is the focus's, never the last one's under its name
+		if p, h := ui_control_plane_focus(&state); p != replica_cp.focus_project || h != replica_cp.harness {
+			c := &replica_cp
+			view = {gathered = true, focus_project = p, harness = h, assignments = c.assignments, pi_extras = c.pi_extras, atlas = c.atlas, undo_change = c.undo_change, undo_area = c.undo_area, undo_project = c.undo_project}
+		}
 	} else do view = ui_supervisor_cp()^
 	view.jobs = jobs_view()
 	frame_io_part("worktrees, changes")
@@ -613,10 +619,12 @@ FEATURE_CONTROL_PLANE :: "control_plane_v1" // the core sends a window link the 
 SECTION_CONTROL_PLANE :: "control_plane"
 
 // The window's (with a separate core): the core's control plane as the state stream last carried it
-// (state_read.odin: the replica's allocator, so freed as the replica's sections are), and whether
-// its core sends one (its hello listed FEATURE_CONTROL_PLANE). In process the window reads the
-// core's own (ui_supervisor_cp).
+// (state_read.odin: the replica's allocator, so freed as the replica's sections are), whether its
+// core sends one (its hello listed FEATURE_CONTROL_PLANE: client_core.odin), and whether the last
+// section was read (else the window gathers its own). In process the window reads the core's own
+// (ui_supervisor_cp).
 replica_cp: Ui_Control_Plane
+replica_cp_offered: bool
 replica_cp_fed: bool
 
 // A window in another process is attached (never a hub's or a browser's link): what it shows is
@@ -650,10 +658,33 @@ ui_cp_section :: proc() -> string {
 // Why a decoded control plane can't be shown ("" = it can): what a view indexes is in range.
 ui_cp_problem :: proc(cp: ^Ui_Control_Plane) -> string {
 	for &t in cp.tools do for p in t.projects do if p.ws < 0 || p.ws >= len(cp.workspaces) do return "a tool's workspace is out of range"
+	for &h in cp.harnesses do if len(h.account_dirs) > len(h.accounts) do return "an account folder has no label"
 	return ""
 }
 
-// The window takes the section's control plane (state_read.odin; a: the replica's allocator).
+// The window reads the control_plane section v (state_read.odin; a: the replica's allocator):
+// null (or a state.full without it) is none; one it can't read is dropped, the rest of the message
+// still applies. Either way the window gathers its own until a section reads again.
+replica_cp_take :: proc(v: json.Value, a: runtime.Allocator) {
+	@(static) logged: bool
+	cp: Ui_Control_Plane
+	_, null := v.(json.Null)
+	ok := v != nil && !null
+	if ok {
+		why := wire_read(v, &cp, type_info_of(Ui_Control_Plane), a)
+		if why == "" do why = ui_cp_problem(&cp)
+		if why != "" {
+			if !logged do fmt.eprintln("Deckhand: the core's control plane did not read, the window gathers its own:", why)
+			logged = true
+			wire_free(&cp, type_info_of(Ui_Control_Plane), a)
+			ok = false
+		}
+	}
+	replica_cp_set(cp, a)
+	replica_cp_fed = ok
+}
+
+// The window takes the section's control plane (a: the replica's allocator).
 replica_cp_set :: proc(cp: Ui_Control_Plane, a: runtime.Allocator) {
 	wire_free(&replica_cp, type_info_of(Ui_Control_Plane), a)
 	replica_cp = cp
@@ -752,7 +783,7 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	// another project or harness, not read whole yet (the snapshot not ready, or a miss): its
 	// parts show empty until they are, never the last one's under its name
 	if ui_sup.cp_project != project || ui_sup.cp_harness != harness {
-		ui_sup.cp = {gathered = true, harness = harness, assignments = ui_supervisor_wants_assignments(), pi_extras = ui_sup.cp.pi_extras} // (pi's restart mask is no project's)
+		ui_sup.cp = {gathered = true, focus_project = project, harness = harness, assignments = ui_supervisor_wants_assignments(), pi_extras = ui_sup.cp.pi_extras} // (pi's restart mask is no project's)
 		ui_tools_generation += 1
 		ui_sup.cp.tools_generation = ui_tools_generation
 		ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_loading = project, harness, true

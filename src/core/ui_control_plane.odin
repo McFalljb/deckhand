@@ -184,7 +184,9 @@ Ui_Control_Plane :: struct {
 	harnesses:       []Ui_Cp_Harness,
 	project_harnesses_invalid: bool,
 	applied:         string, // path-free instruction and skill evidence for the focused project/harness
-	// the focused project (the current session's) and its tab's harness
+	// the focused project (the current session's) and its tab's harness; focus_project also
+	// without a workspace (a window compares its own focus: ui_window_view)
+	focus_project:   u64,
 	project:         u64,
 	workspace:       string,
 	harness:         string,
@@ -240,6 +242,9 @@ UI_CP_MEMORY_LIMIT :: 50
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
 	#partial switch c in cmd {
+	case Set_Focus:
+		// a window's Settings or setup sheet, or its Refresh settings files: the harness rows look again (core_live.odin)
+		if caller_kind == .UI && (c.widget == "setup" || ui_focus_widget(c.widget) == "settings") do live_hub_checked = false
 	case Set_Project_Harness, Reset_Project_Harnesses:
 		edit, _ := cmd.(Set_Project_Harness)
 		if id := ui_cp_data_u64(r.data, `"change_id":`); id != 0 do ui_control_plane_undo = {id, edit.project_id, "harnesses"}
@@ -330,7 +335,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 			cp.project, cp.workspace, cp.has_project = project, ws, true
 		}
 	}
-	cp.harness = harness
+	cp.focus_project, cp.harness = project, harness
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
 	// a miss drops this gather (fsnap.odin): the parts after it would only read the disk again

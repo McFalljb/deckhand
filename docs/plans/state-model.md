@@ -150,9 +150,22 @@ The gather also left process globals the window's views read: pi's restart bar c
 extensions with `pi_optional_present`, which only the window's own gather filled. The section carries
 the core's mask (`pi_extras`), and `pi_reload_extras` reads it in a fed window.
 
+The window takes a section only on its own replica (`replica_cp_take`, never a machine's mirror),
+decoded apart from the rest: one it can't read or show, `null`, or a `state.full` without one leaves
+it gathering its own; abandoning the core for the in-process fallback drops it. A delta can carry a
+new focus before the core's section for it: the window shows that focus loading until the section's
+`focus_project` and `harness` are its own. What the core's gather reads and no command moved moves
+the key too: a mod's use or drift (coalesced, once a second: `mod_host_tick`), and the harness rows,
+which the core now looks at for a window over `core.sock` on Settings and the setup sheet
+(`core_live_tick`, again at its Refresh). The section's shape is pinned to the feature name
+(`control_plane_shape_is_its_feature`).
+
 Tests: `cp-window` (two processes; one check per bug: the Ship's Log, the runtime column, the mods'
-catalog tools, a change made outside the window's UI tree with its undo), the twin and the frame
-check (`fsnap_window_view_is_the_cores`), the audience (`state_wire_control_plane_window_only`).
+catalog tools, a change made outside the window's UI tree with its undo, a mod's use count), the
+twin and the frame check (`fsnap_window_view_is_the_cores`), the audience
+(`state_wire_control_plane_window_only`), the section's decoding (`state_read_control_plane_on_its_own`,
+`state_read_control_plane_of_another_focus`, `client_core_control_plane_needs_the_subscribe`), the
+harness rows (`harness_rows_for_a_window_apart`).
 
 ## Removed
 

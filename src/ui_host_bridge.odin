@@ -2031,6 +2031,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		if b.cfg.platform != "macos" || (state.focus_widget != "setup" && core.ui_focus_widget(state.focus_widget) != "settings") do return "not the local setup sheet"
 		if core.harness_run_holds_sheet() do return "an install is running"
 		core.harness_checklist_refresh(passive = true)
+		if core.replica_cp_fed do client_send(core.Set_Focus{state.focus_widget}) // the rows shown are the core's: it looks again (core_live.odin)
 		ui_bridge_window_gen += 1
 		if id == "setup_refresh" do return ""
 		o, _ := args.(json.Object)

@@ -57,7 +57,7 @@ toml_strings_strict_permissive_and_roundtrip :: proc(t: ^testing.T) {
 		"id = 'hello'\nversion = \"1\"\napi = 1\n",
 		"id = \"\"\"hello\"\"\"\nversion = \"1\"\napi = 1\n",
 		"id = \"hello\\u0031\"\nversion = \"1\"\napi = 1\n",
-		"id = \"hello\\b\"\nversion = \"1\"\napi = 1\n",
+		"id = \"hello\"\nname = \"hello\\b\"\nversion = \"1\"\napi = 1\n",
 	}
 	for src in mod_bad {
 		_, ok, _ := mod_manifest_parse(src, allocator = context.temp_allocator)
@@ -379,11 +379,14 @@ toml_codex_digest_and_secret_safe_mcp :: proc(t: ^testing.T) {
 	d_ml2, ok_ml2 := codex_config_digest(cfg)
 	testing.expect(t, ok_ml1 && ok_ml2 && d_ml1 != d_ml2, "edit after \\\"\"\" inside multiline string must change digest")
 
-	// service_spec_parse public boundary: reject trailing comma and explicit '+' sign in ports.
-	_, svc_ok_comma, svc_err_comma := service_spec_parse("command = \"echo hi\"\nports = [8787,]\n")
-	testing.expect(t, !svc_ok_comma && svc_err_comma != "", "service_spec_parse must reject trailing comma in ports")
-	_, svc_ok_plus, svc_err_plus := service_spec_parse("command = \"echo hi\"\nports = [+8787]\n")
-	testing.expect(t, !svc_ok_plus && svc_err_plus != "", "service_spec_parse must reject signed +port")
+	// service_spec_parse public boundary: baseline with valid ports succeeds, while trailing comma
+	// and explicit '+' sign fail specifically on ports validation.
+	_, svc_ok_base, svc_err_base := service_spec_parse("name = \"demo\"\ncmd = \"echo hi\"\nports = [8787]\n")
+	testing.expectf(t, svc_ok_base && svc_err_base == "", "baseline service_spec_parse failed: %s", svc_err_base)
+	_, svc_ok_comma, svc_err_comma := service_spec_parse("name = \"demo\"\ncmd = \"echo hi\"\nports = [8787,]\n")
+	testing.expectf(t, !svc_ok_comma && strings.contains(svc_err_comma, "ports"), "service_spec_parse must reject trailing comma in ports, got: %q", svc_err_comma)
+	_, svc_ok_plus, svc_err_plus := service_spec_parse("name = \"demo\"\ncmd = \"echo hi\"\nports = [+8787]\n")
+	testing.expectf(t, !svc_ok_plus && strings.contains(svc_err_plus, "ports"), "service_spec_parse must reject signed +port, got: %q", svc_err_plus)
 
 	// Secret-safe MCP header-only scanning (ui_cp_codex_mcp).
 	secret := "sk-live-secret-token-9999"

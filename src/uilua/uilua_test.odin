@@ -1920,3 +1920,203 @@ props_memo_reload_and_invalidation_clear_cache :: proc(t: ^testing.T) {
 	testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.root"), 5)
 	testing.expect_value(t, host_memo_hits(&h, PROFILE_DESKTOP, "deckhand.root"), 0)
 }
+
+// Covers module-scope upvalue/closure memoization contracts against an unmemoized oracle:
+// (a) mutating a module _ENV global invalidates memo and re-renders fresh text;
+// (b) mutating a local read through a nested helper closure invalidates memo;
+// (c) reassigning a closure in a module local / _ENV (with GC churn) gets a new UI_REG_FN_ID and invalidates memo;
+// (d) idiomatic module global helper `function helper() ... end` and self-referential
+//     `local M = {}; function M.label() return M.name end` memoize cleanly (memo_hits > 0)
+//     AND still re-render when their underlying state changes.
+@(test)
+props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
+	pkg := with_files(t,
+		{"deckhand/root.lua", `return ui.component{
+			id = "deckhand.root", api = 1,
+			render = function()
+				return ui.column{key = "root",
+					ui.use("deckhand.env_global", {key = "eg"}),
+					ui.use("deckhand.nested_upval", {key = "nu"}),
+					ui.use("deckhand.reassign_fn", {key = "rf"}),
+					ui.use("deckhand.global_helper", {key = "gh"}),
+					ui.use("deckhand.method_tbl", {key = "mt"}),
+				}
+			end,
+		}`},
+		// (a) Module _ENV global mutated inside select() while returning identical props.
+		{"deckhand/components/env_global.lua", `banner = "init"
+		return ui.component{
+			id = "deckhand.env_global", api = 1,
+			select = function(v)
+				banner = (v.status or {}).banner or "init"
+				return {fixed = true}
+			end,
+			render = function() return ui.text{key = "t", "env:" .. tostring(banner)} end,
+		}`},
+		// (b) Local read through a nested helper closure mutated inside select().
+		{"deckhand/components/nested_upval.lua", `local hidden = 0
+		local function read() return hidden end
+		return ui.component{
+			id = "deckhand.nested_upval", api = 1,
+			select = function(v)
+				hidden = (v.status or {}).hidden or 0
+				return {fixed = true}
+			end,
+			render = function() return ui.text{key = "t", "nested:" .. tostring(read())} end,
+		}`},
+		// (c) Reassigning closures in both a module local and _ENV with allocation churn to drive GC.
+		{"deckhand/components/reassign_fn.lua", `local cur_fn = function() return "fn:0" end
+		env_fn = function() return "efn:0" end
+		local last_gen = 0
+		return ui.component{
+			id = "deckhand.reassign_fn", api = 1,
+			select = function(v)
+				local g = (v.status or {}).fn_gen or 0
+				if g ~= last_gen then
+					last_gen = g
+					-- Drop old closures and churn allocations so Lua GC collects and reuses slots.
+					cur_fn = nil
+					env_fn = nil
+					local junk = {}
+					for i = 1, 512 do junk[i] = {i, "gc_" .. tostring(g) .. "_" .. tostring(i)} end
+					junk = nil
+					if g % 2 == 1 then
+						cur_fn = function() return "fn:odd:" .. tostring(g) end
+						env_fn = function() return "efn:odd:" .. tostring(g) end
+					else
+						cur_fn = function() return "fn:even:" .. tostring(g) end
+						env_fn = function() return "efn:even:" .. tostring(g) end
+					end
+				end
+				return {fixed = true}
+			end,
+			render = function() return ui.text{key = "t", cur_fn() .. "|" .. env_fn()} end,
+		}`},
+		// (d1) Idiomatic module global helper `function helper() ... end` referencing _ENV.
+		{"deckhand/components/global_helper.lua", `gh_label = "g0"
+		function helper()
+			return "gh:" .. tostring(gh_label)
+		end
+		return ui.component{
+			id = "deckhand.global_helper", api = 1,
+			select = function(v)
+				gh_label = (v.status or {}).gh or "g0"
+				return {fixed = true}
+			end,
+			render = function() return ui.text{key = "t", helper()} end,
+		}`},
+		// (d2) Idiomatic `local M = {}; function M.label() return M.name end` self-referential table.
+		{"deckhand/components/method_tbl.lua", `local M = {name = "m0"}
+		function M.label()
+			return "mt:" .. tostring(M.name)
+		end
+		return ui.component{
+			id = "deckhand.method_tbl", api = 1,
+			select = function(v)
+				M.name = (v.status or {}).mt or "m0"
+				return {fixed = true}
+			end,
+			render = function() return ui.text{key = "t", M.label()} end,
+		}`},
+	)
+	defer package_destroy(&pkg)
+
+	hm, ho: Host
+	host_init(&hm)
+	host_init(&ho)
+	ho.no_memo = true
+	defer host_destroy(&hm)
+	defer host_destroy(&ho)
+
+	check_oracle :: proc(t: ^testing.T, hm, ho: ^Host, label: string) {
+		host_units_check(hm)
+		host_units_check(ho)
+		ta, tb := hm.profiles[PROFILE_DESKTOP].tree, ho.profiles[PROFILE_DESKTOP].tree
+		ta.generation, tb.generation = 0, 0
+		ta.view_rev, tb.view_rev = 0, 0
+		same, why := uiir.tree_equal(&ta, &tb)
+		testing.expectf(t, same, "%s: memoized tree diverged from oracle: %s", label, why)
+	}
+
+	step :: proc(t: ^testing.T, hm, ho: ^Host, js, label: string) {
+		hm.view_rev += 1
+		ho.view_rev += 1
+		testing.expect(t, host_set_view(hm, "status", js))
+		testing.expect(t, host_set_view(ho, "status", js))
+		host_update(hm)
+		host_update(ho)
+		check_oracle(t, hm, ho, label)
+	}
+
+	init_js := `{"tick":0,"banner":"init","hidden":0,"fn_gen":0,"gh":"g0","mt":"m0"}`
+	for h in ([]^Host{&hm, &ho}) {
+		testing.expect(t, host_set_view(h, "status", init_js))
+		if !testing.expectf(t, host_reload(h, &pkg), "%v", h.diags[:]) do return
+	}
+	check_oracle(t, &hm, &ho, "initial")
+
+	eg_key := "deckhand.env_global@deckhand.root/eg"
+	nu_key := "deckhand.nested_upval@deckhand.root/nu"
+	rf_key := "deckhand.reassign_fn@deckhand.root/rf"
+	gh_key := "deckhand.global_helper@deckhand.root/gh"
+	mt_key := "deckhand.method_tbl@deckhand.root/mt"
+
+	// All 5 units (including global_helper and method_tbl with _ENV/M back-edges) must be hashable.
+	for k in ([]string{eg_key, nu_key, rf_key, gh_key, mt_key}) {
+		u := hm.cur.units[PROFILE_DESKTOP][k]
+		testing.expectf(t, u != nil && u.has_props_hash, "%s must produce a cached props hash", k)
+	}
+
+	// Unchanged bump (only `tick` changes): ALL 5 units must memo-hit!
+	step(t, &hm, &ho, `{"tick":1,"banner":"init","hidden":0,"fn_gen":0,"gh":"g0","mt":"m0"}`, "noop tick 1")
+	for k in ([]string{eg_key, nu_key, rf_key, gh_key, mt_key}) {
+		testing.expectf(t, host_renders(&hm, PROFILE_DESKTOP, k) == 1, "%s must not re-render on noop tick (got %d)", k, host_renders(&hm, PROFILE_DESKTOP, k))
+		testing.expectf(t, host_memo_hits(&hm, PROFILE_DESKTOP, k) == 1, "%s must memo-hit on noop tick (got %d)", k, host_memo_hits(&hm, PROFILE_DESKTOP, k))
+	}
+
+	// (a) Mutate module _ENV global `banner`: only env_global misses and updates text.
+	step(t, &hm, &ho, `{"tick":2,"banner":"fresh","hidden":0,"fn_gen":0,"gh":"g0","mt":"m0"}`, "env_global mutate")
+	tr := &hm.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.env_global")].text), "env:fresh")
+	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, eg_key), 2)
+	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, gh_key), 2)
+	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, mt_key), 2)
+
+	// (b) Mutate local `hidden` read only through nested helper `read()`: nested_upval misses and updates.
+	step(t, &hm, &ho, `{"tick":3,"banner":"fresh","hidden":77,"fn_gen":0,"gh":"g0","mt":"m0"}`, "nested_upval mutate")
+	tr = &hm.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.nested_upval")].text), "nested:77")
+	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, nu_key), 2)
+
+	// (c) Reassign closures in module local + _ENV across several generations with GC churn.
+	// Added test components run in VM_UNTRUSTED (trust = .User).
+	for g in 1 ..= 4 {
+		prev_id := hm.cur.vms[VM_UNTRUSTED].next_fn_id
+		js := fmt.tprintf(`{{"tick":%d,"banner":"fresh","hidden":77,"fn_gen":%d,"gh":"g0","mt":"m0"}}`, 3+g, g)
+		step(t, &hm, &ho, js, fmt.tprintf("reassign_fn gen %d", g))
+		tr = &hm.profiles[PROFILE_DESKTOP].tree
+		parity := g % 2 == 1 ? "odd" : "even"
+		want := fmt.tprintf("fn:%s:%d|efn:%s:%d", parity, g, parity, g)
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.reassign_fn")].text), want)
+		testing.expectf(t, hm.cur.vms[VM_UNTRUSTED].next_fn_id >= prev_id + 2, "gen %d: reassigned local + _ENV closures must receive new UI_REG_FN_IDs (prev=%d cur=%d)", g, prev_id, hm.cur.vms[VM_UNTRUSTED].next_fn_id)
+		testing.expect(t, hm.cur.units[PROFILE_DESKTOP][rf_key].has_props_hash, "reassign_fn must stay hashable")
+		testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, rf_key), 1+g)
+	}
+
+	// (d) Mutate global_helper's _ENV value and method_tbl's M.name: both must invalidate and re-render,
+	// then memo-hit again on the next unchanged tick.
+	step(t, &hm, &ho, `{"tick":10,"banner":"fresh","hidden":77,"fn_gen":4,"gh":"g1","mt":"m1"}`, "helpers mutate")
+	tr = &hm.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.global_helper")].text), "gh:g1")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.method_tbl")].text), "mt:m1")
+	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, gh_key), 2)
+	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, mt_key), 2)
+
+	gh_h := host_memo_hits(&hm, PROFILE_DESKTOP, gh_key)
+	mt_h := host_memo_hits(&hm, PROFILE_DESKTOP, mt_key)
+	step(t, &hm, &ho, `{"tick":11,"banner":"fresh","hidden":77,"fn_gen":4,"gh":"g1","mt":"m1"}`, "helpers hit again")
+	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, gh_key), 2)
+	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, mt_key), 2)
+	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, gh_key), gh_h + 1)
+	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, mt_key), mt_h + 1)
+}

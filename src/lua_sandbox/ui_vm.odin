@@ -70,6 +70,7 @@ UI_REG_VIEW_CACHE :: "__dh_ui_view_cache" // selector -> decoded Lua table (trus
 UI_REG_BACKING :: "__dh_ui_backing" // the table behind the read-only `ui` (ui.tokens)
 UI_REG_BASE :: "__dh_ui_base" // what a module's _ENV reads through: frozen stdlib, ui, deck
 UI_REG_ENV_MT :: "__dh_ui_env_mt" // every module _ENV's (protected) metatable
+UI_REG_FN_ID :: "__dh_ui_fn_id" // weak-keyed table (__mode="k"): closure -> monotonic u64 id (no ABA)
 
 // Registrations per VM: far below a u16 index (the host's component index), and each one a
 // bounded amount of host memory outside the Lua cap.
@@ -180,6 +181,7 @@ UI_VM :: struct {
 	keybindings: [dynamic]UI_Keybinding,
 	layouts:     [dynamic]UI_Named, // deck.ui.layout: modules "layout:<name>"
 	themes:      [dynamic]UI_Named, // deck.ui.theme: modules "theme:<id>"
+	next_fn_id:  u64, // monotonic closure id counter for UI_REG_FN_ID (prevents LClosure* ABA)
 	oom:         bool, // a call hit the memory cap: the VM is not used again (host calls refuse)
 }
 
@@ -1075,6 +1077,13 @@ ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
 	lua_createtable(L, 0, 16)
 	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_VIEW_CACHE)
+	// Weak-keyed closure -> monotonic u64 id table for ABA-free props/upvalue hashing.
+	lua_createtable(L, 0, 16)
+	lua_createtable(L, 0, 1)
+	lua_pushstring(L, "k")
+	lua_setfield(L, -2, "__mode")
+	lua_setmetatable(L, -2)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_FN_ID)
 	pre := UI_PRELUDE
 	if luaL_loadbufferx(L, raw_data(pre), c.size_t(len(pre)), "@ui_prelude", "t") != LUA_OK do return lua_error(L)
 	lua_pcall(L, 0, 1, 0)
@@ -1690,19 +1699,60 @@ UI_HASH_TAG_TABLE    :: u64(0x6666_6666_6666_6666)
 UI_HASH_TAG_FN       :: u64(0x7777_7777_7777_7777)
 @(private = "file")
 UI_HASH_TAG_USERDATA :: u64(0x8888_8888_8888_8888)
+@(private = "file")
+UI_HASH_TAG_BACKREF  :: u64(0x9999_9999_9999_9999)
 
 @(private = "file")
 UI_Hash_Env_State :: struct {
-	env_mt:     rawptr, // LUA_REGISTRYINDEX[UI_REG_ENV_MT]: module _ENV's protected metatable
-	seen_fns:   [UI_HASH_MAX_FNS]rawptr,
-	fn_count:   int,
-	fn_acc1:    u64,
-	fn_acc2:    u64,
-	seen_tbls:  [128]struct {
+	vm:            ^UI_VM,
+	env_mt:        rawptr, // LUA_REGISTRYINDEX[UI_REG_ENV_MT]: module _ENV's protected metatable
+	fn_id_tbl:     c.int,  // positive stack index of LUA_REGISTRYINDEX[UI_REG_FN_ID]
+	backref_depth: int,    // min ancestor index hit by a back-edge inside the current subtree
+	seen_fns:      [UI_HASH_MAX_FNS]u64,
+	fn_count:      int,
+	fn_acc1:       u64,
+	fn_acc2:       u64,
+	seen_tbls:     [128]struct {
 		ptr:  rawptr,
 		hash: u64,
 	},
-	tbl_count:  int,
+	tbl_count:     int,
+}
+
+@(private = "file")
+ui_fn_id_set_cb :: proc "c" (L: ^State) -> c.int {
+	// stack: 1 = UI_REG_FN_ID table, 2 = closure, 3 = integer id
+	lua_pushvalue(L, 2)
+	lua_pushvalue(L, 3)
+	lua_rawset(L, 1)
+	return 0
+}
+
+// Returns a monotonic, never-reused u64 ID for the Lua function at fn_abs using the weak-keyed
+// registry table UI_REG_FN_ID so GC + allocator pointer reuse cannot cause ABA collisions.
+@(private = "file")
+ui_fn_id_get :: proc(L: ^State, fn_abs: c.int, env: ^UI_Hash_Env_State) -> (u64, bool) {
+	if env.vm == nil || env.fn_id_tbl == 0 do return 0, false
+	if lua_checkstack(L, 5) == 0 do return 0, false
+	lua_pushvalue(L, fn_abs)
+	if lua_rawget(L, env.fn_id_tbl) == LUA_TNUMBER && lua_isinteger(L, -1) != 0 {
+		id := transmute(u64)lua_tointegerx(L, -1, nil)
+		lua_pop(L, 1)
+		return id, true
+	}
+	lua_pop(L, 1)
+	env.vm.next_fn_id += 1
+	id := env.vm.next_fn_id
+	lua_pushcfunction(L, ui_fn_id_set_cb)
+	lua_pushvalue(L, env.fn_id_tbl)
+	lua_pushvalue(L, fn_abs)
+	lua_pushinteger(L, transmute(i64)id)
+	if st := lua_pcall(L, 3, 0, 0); st != LUA_OK {
+		lua_pop(L, 1)
+		if st == LUA_ERRMEM || env.vm.sb.mem_exceeded do env.vm.oom = true
+		return 0, false
+	}
+	return id, true
 }
 
 @(private = "file")
@@ -1783,11 +1833,12 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 		return ui_hash_mix(UI_HASH_TAG_USERDATA, u64(uintptr(lua_topointer(L, abs)))), true
 	case LUA_TFUNCTION:
 		if env == nil do return 0, false
-		ptr := lua_topointer(L, abs)
-		id := ui_hash_mix(UI_HASH_TAG_FN, u64(uintptr(ptr)))
-		for i in 0 ..< env.fn_count do if env.seen_fns[i] == ptr do return id, true
+		fn_id, id_ok := ui_fn_id_get(L, abs, env)
+		if !id_ok do return 0, false
+		id := ui_hash_mix(UI_HASH_TAG_FN, fn_id)
+		for i in 0 ..< env.fn_count do if env.seen_fns[i] == fn_id do return id, true
 		if env.fn_count >= UI_HASH_MAX_FNS do return 0, false
-		env.seen_fns[env.fn_count] = ptr
+		env.seen_fns[env.fn_count] = fn_id
 		env.fn_count += 1
 		if lua_checkstack(L, 4) == 0 do return 0, false
 		up_h := id
@@ -1814,12 +1865,24 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 			}
 		}
 		ptr := lua_topointer(L, abs)
-		for i in 0 ..< depth do if ancestors[i] == ptr do return 0, false
+		for i in 0 ..< depth do if ancestors[i] == ptr {
+			if env == nil do return 0, false
+			if i < env.backref_depth do env.backref_depth = i
+			return ui_hash_mix(UI_HASH_TAG_BACKREF, u64(i)), true
+		}
 		if env != nil {
 			for i in 0 ..< env.tbl_count do if env.seen_tbls[i].ptr == ptr do return env.seen_tbls[i].hash, true
 		}
 		ancestors[depth] = ptr
-		if lua_checkstack(L, 4) == 0 do return 0, false
+		saved_br := UI_HASH_MAX_DEPTH + 1
+		if env != nil {
+			saved_br = env.backref_depth
+			env.backref_depth = UI_HASH_MAX_DEPTH + 1
+		}
+		if lua_checkstack(L, 4) == 0 {
+			if env != nil do env.backref_depth = saved_br
+			return 0, false
+		}
 		acc1, acc2, count: u64
 		lua_pushnil(L)
 		for lua_next(L, abs) != 0 {
@@ -1835,6 +1898,7 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 				visits^ += 1
 				if visits^ > UI_HASH_MAX_VALUES {
 					lua_pop(L, 2)
+					if env != nil do env.backref_depth = saved_br
 					return 0, false
 				}
 				kh = ui_hash_mix(UI_HASH_TAG_STRING, ui_hash_str(ks))
@@ -1842,6 +1906,7 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 				visits^ += 1
 				if visits^ > UI_HASH_MAX_VALUES {
 					lua_pop(L, 2)
+					if env != nil do env.backref_depth = saved_br
 					return 0, false
 				}
 				kh = ui_hash_mix(UI_HASH_TAG_INT, transmute(u64)lua_tointegerx(L, -2, nil))
@@ -1849,6 +1914,7 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 				kh, kok = ui_hash_lua_value(L, -2, depth + 1, ancestors, visits, env)
 				if !kok {
 					lua_pop(L, 2)
+					if env != nil do env.backref_depth = saved_br
 					return 0, false
 				}
 			}
@@ -1856,6 +1922,7 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 			lua_pop(L, 1) // pop value, keep key for next lua_next
 			if !vok {
 				lua_pop(L, 1) // pop key
+				if env != nil do env.backref_depth = saved_br
 				return 0, false
 			}
 			eh := ui_hash_mix(kh ~ 0x9e3779b97f4a7c15, vh)
@@ -1864,9 +1931,14 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 			count += 1
 		}
 		th := ui_hash_mix(UI_HASH_TAG_TABLE, ui_hash_mix(count, ui_hash_mix(acc1, acc2)))
-		if env != nil && env.tbl_count < len(env.seen_tbls) {
-			env.seen_tbls[env.tbl_count] = {ptr, th}
-			env.tbl_count += 1
+		if env != nil {
+			sub_br := env.backref_depth
+			env.backref_depth = min(saved_br, sub_br)
+			// Only cache tables whose subtree had no back-edge escaping above this depth.
+			if sub_br >= depth && env.tbl_count < len(env.seen_tbls) {
+				env.seen_tbls[env.tbl_count] = {ptr, th}
+				env.tbl_count += 1
+			}
 		}
 		return th, true
 	case:
@@ -1874,14 +1946,17 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 	}
 }
 
-@(private = "file")
-ui_hash_render_inputs :: proc(L: ^State, props_idx, fn_idx: c.int, in_: UI_Render_In) -> (h: u64, hashable: bool) {
+@(private)
+ui_hash_render_inputs :: proc(vm: ^UI_VM, props_idx, fn_idx: c.int, in_: UI_Render_In) -> (h: u64, hashable: bool) {
+	L := vm.L
+	props_abs := lua_absindex(L, props_idx)
+	fn_abs := lua_absindex(L, fn_idx)
 	ancestors: [UI_HASH_MAX_DEPTH + 1]rawptr
 	visits := 0
-	props_h, pok := ui_hash_lua_value(L, props_idx, 0, &ancestors, &visits)
+	props_h, pok := ui_hash_lua_value(L, props_abs, 0, &ancestors, &visits)
 	if !pok do return 0, false
 
-	if lua_checkstack(L, 4) == 0 do return 0, false
+	if lua_checkstack(L, 6) == 0 do return 0, false
 	st_h: u64
 	st_ok: bool
 	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
@@ -1897,12 +1972,22 @@ ui_hash_render_inputs :: proc(L: ^State, props_idx, fn_idx: c.int, in_: UI_Rende
 	// Hash the render closure's reachable upvalues (module-level locals and module _ENV globals)
 	// so any component keeping module-scoped state (e.g. job_sheet's incoming/placed) misses
 	// whenever that state changes.
-	env_state: UI_Hash_Env_State
+	env_state := UI_Hash_Env_State{
+		vm            = vm,
+		backref_depth = UI_HASH_MAX_DEPTH + 1,
+	}
 	if lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_ENV_MT) == LUA_TTABLE {
 		env_state.env_mt = lua_topointer(L, -1)
 	}
 	lua_pop(L, 1)
-	fn_id, fok := ui_hash_lua_value(L, fn_idx, 0, &ancestors, &visits, &env_state)
+	if lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_FN_ID) != LUA_TTABLE {
+		lua_pop(L, 1)
+		return 0, false
+	}
+	env_state.fn_id_tbl = lua_gettop(L)
+	defer lua_pop(L, 1)
+
+	fn_id, fok := ui_hash_lua_value(L, fn_abs, 0, &ancestors, &visits, &env_state)
 	if !fok do return 0, false
 	env_h := ui_hash_mix(fn_id, ui_hash_mix(u64(env_state.fn_count), ui_hash_mix(env_state.fn_acc1, env_state.fn_acc2)))
 
@@ -1987,7 +2072,7 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 	}
 	fn_idx := lua_gettop(L)
 	if memo != nil {
-		memo.hash, memo.hashable = ui_hash_render_inputs(L, props, fn_idx, in_)
+		memo.hash, memo.hashable = ui_hash_render_inputs(vm, props, fn_idx, in_)
 		memo.hit = memo.has_prev && memo.hashable && memo.hash == memo.prev_hash
 		if memo.hit {
 			when ODIN_TEST do if ui_render_samples.allocator.procedure != nil {

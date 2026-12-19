@@ -262,7 +262,7 @@ skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator
 	scan.files = make([dynamic]Skill_Asset_Entry, 0, 8, allocator)
 	if skill_dir == "" do return scan, "skill directory is empty"
 	if memory_is_symlink_path(skill_dir) do return scan, "refused symlink skill directory"
-	if !os.is_dir(fio(skill_dir)) do return scan, "skill directory does not exist"
+	if path_kind(skill_dir) != .Dir do return scan, "skill directory does not exist"
 	real_root := strings.trim_right(fs_real(skill_dir), "/")
 	if real_root == "" do return scan, "cannot resolve skill directory"
 
@@ -418,7 +418,7 @@ skill_assets_status_locked :: proc(
 	allocator := context.temp_allocator,
 ) -> Skill_Asset_Status {
 	st: Skill_Asset_Status
-	if skill_dir == "" || !os.is_dir(fio(skill_dir)) do return st
+	if skill_dir == "" || path_kind(skill_dir) != .Dir do return st
 
 	scan, serr := skill_scan_assets(skill_dir, context.temp_allocator)
 	if serr != "" {

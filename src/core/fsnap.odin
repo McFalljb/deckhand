@@ -41,11 +41,11 @@ import "core:time"
 
 FSNAP_EVERY :: 2 * time.Second
 FSNAP_KEEP :: 10 * time.Minute // a pair no gather asked for this long is dropped
-FSNAP_READ_MAX :: MEMORY_WRITE_FILE_MAX // the largest a converted reader accepts
+FSNAP_READ_MAX :: LEDGER_FILE_CAP // the largest a converted reader accepts (the ledger's)
 
 Fsnap_Op :: enum u8 {
 	Stat, // stat(2): path_stat
-	Lstat, // lstat(2): memory_is_symlink_path
+	Lstat, // lstat(2): path_lstat
 	Real, // fs_real_resolve (realpath of the path or its nearest parent)
 	Read, // open(2), fstat, F_GETPATH, read: fsnap_read_disk
 	Read_Nofollow, // the same with O_NOFOLLOW
@@ -69,10 +69,11 @@ Fsnap_Dirent :: struct {
 	type: os.File_Type,
 }
 
-// A stat or lstat, as a read's or a list's signature.
+// A stat or lstat, as a read's or a list's signature (and path_lstat's answer).
 Fsnap_Sig :: struct {
 	ok:    bool,
 	link:  bool,
+	kind:  Path_Kind, // .Other for a link
 	stamp: Disk_Stamp,
 	ctime: i64, // ns: a rewrite in place that kept the size and mtime (cp -p, touch -r) moves it
 }
@@ -81,7 +82,7 @@ Fsnap_Entry :: struct {
 	asked:   time.Tick, // when a gather last asked for it
 	filled:  bool, // a pass answered it (false: a miss)
 	sig:     Fsnap_Sig, // Read, Read_Nofollow, List: what the answer was made at
-	kind:    Path_Kind, // Stat
+	kind:    Path_Kind, // Stat, Lstat
 	link:    bool, // Lstat: a symlink
 	stamp:   Disk_Stamp, // Stat, Lstat
 	real:    string, // Real
@@ -95,6 +96,7 @@ Fsnap_Snap :: struct {
 	arena:   virtual.Arena, // every key and answer
 	entries: map[string]Fsnap_Entry, // fsnap_key -> answer
 	gen:     u64, // one more than the snapshot before it
+	moved:   u64, // the gen of the last snapshot that changed an answer or answered a poke
 	poke:    u64, // fsnap.pokes when its pass began: it answers every poke up to this one
 	refs:    int, // the slot's, and each gather's that holds it (fsnap.mu)
 }
@@ -124,7 +126,7 @@ fsnap_on := !ODIN_TEST
 @(thread_local)
 fsnap_cur: ^Fsnap_Snap // the snapshot this thread's gather holds (fsnap_begin)
 @(thread_local)
-fsnap_reading: bool // this thread's file helpers answer from fsnap_cur (fsnap_part)
+fsnap_reading: bool // this thread's file helpers answer from fsnap_cur (fsnap_scope)
 @(thread_local, private = "file")
 fsnap_asked: map[string]struct{} // heap: what this gather asked for
 @(thread_local, private = "file")
@@ -132,95 +134,109 @@ fsnap_missed: int // misses in this gather
 
 // ---- the gather's side ----
 
-// Whether a gather may run now: the snapshot answers every poke so far, and is generation `after`
-// or newer (0: any; the generation after the one an incomplete gather read). Starts the thread.
-fsnap_ready :: proc(after: u64) -> bool {
+// Whether a gather may run now: the snapshot answers every poke so far. Starts the thread.
+fsnap_ready :: proc() -> bool {
 	if !fsnap_on do return true
 	sync.guard(&fsnap.mu)
 	if fsnap.thread == nil && !fsnap.stop {
 		fsnap.thread = thread.create_and_start(fsnap_thread)
 	}
-	s := fsnap.snap
-	gen, poke := s == nil ? 0 : s.gen, s == nil ? 0 : s.poke
-	return gen >= after && poke >= fsnap.pokes
+	return fsnap.snap != nil && fsnap.snap.poke >= fsnap.pokes
 }
 
-// A gather on this thread reads the published snapshot until fsnap_end. Returns its generation.
-fsnap_begin :: proc() -> (gen: u64) {
-	assert(fsnap_cur == nil, "fsnap_begin inside a gather")
-	if !fsnap_on do return
+// The generation of the last snapshot that changed an answer or answered a poke: the gather's
+// parts are read again when it moves (no timer). Without the snapshot (unit tests): the pokes.
+fsnap_moved :: proc() -> u64 {
 	sync.guard(&fsnap.mu)
+	if !fsnap_on do return fsnap.pokes
+	return fsnap.snap == nil ? 0 : fsnap.snap.moved
+}
+
+// The frame's scope (ui_window_view, ui_supervisor_views): every file helper on this thread
+// answers from the published snapshot until the caller's scope ends. Scopes nest.
+@(deferred_none = fsnap_scope_end)
+fsnap_scope :: proc() {
+	if !fsnap_on do return
+	fsnap_depth += 1
+	if fsnap_depth > 1 do return
+	sync.lock(&fsnap.mu)
 	if fsnap.snap != nil {
 		fsnap.snap.refs += 1
 		fsnap_cur = fsnap.snap
-		gen = fsnap_cur.gen
 	} else {
 		fsnap_cur = &fsnap_empty
 	}
-	fsnap_missed = 0
+	sync.unlock(&fsnap.mu)
+	fsnap_reading, fsnap_missed = true, 0
 	if fsnap_asked == nil do fsnap_asked = make(map[string]struct{}, 256, runtime.heap_allocator())
-	return
 }
+
+@(thread_local, private = "file")
+fsnap_depth: int
 
 @(private = "file")
 fsnap_empty: Fsnap_Snap // before the first pass: every pair is a miss
 
-// Misses in this thread's gather so far (0 outside one).
+// Misses on this thread in the scope so far: a part read whole when it did not move them.
 fsnap_misses :: proc() -> int {return fsnap_missed}
 
-// The gather ends: complete (no miss), or its result must be dropped. Hands the pairs it asked
-// for to the thread, and the credentials as this snapshot has them when it has them all.
-fsnap_end :: proc() -> (complete: bool) {
-	if !fsnap_on do return true
-	assert(fsnap_cur != nil, "fsnap_end without fsnap_begin")
-	complete = fsnap_missed == 0
-	before := fsnap_missed
-	fsnap_reading = true
-	creds := new(Credential_Snapshot, runtime.heap_allocator())
-	creds^ = credential_snapshot(runtime.heap_allocator())
+// The scope ends: hands the pairs it asked for to the thread, and the credentials as this snapshot
+// has them, when they were read whole and something moved since the last ones.
+fsnap_scope_end :: proc() {
+	if !fsnap_on do return
+	fsnap_depth -= 1
+	if fsnap_depth > 0 do return
+	assert(fsnap_cur != nil)
+	heap := runtime.heap_allocator()
+	creds: ^Credential_Snapshot
+	moved := fsnap_cur.moved
+	if last, ok := fsnap_creds_moved.?; fsnap_missed > 0 || !ok || moved != last {
+		before := fsnap_missed
+		creds = new(Credential_Snapshot, heap)
+		creds^ = credential_snapshot(heap)
+		if fsnap_missed == before do fsnap_creds_moved = moved
+		else {
+			credential_snapshot_free(creds, heap)
+			free(creds, heap)
+			creds = nil
+		}
+	}
 	fsnap_reading = false
-	whole := fsnap_missed == before
 	cur := fsnap_cur
 	fsnap_cur = nil
 	sync.lock(&fsnap.mu)
-	if !complete do fsnap.counts.incomplete += 1
 	fsnap.counts.misses += fsnap_missed
 	if fsnap.asked == nil {
 		fsnap.asked, fsnap_asked = fsnap_asked, nil
 	} else {
 		for k in fsnap_asked {
-			if k in fsnap.asked do delete(k, runtime.heap_allocator())
+			if k in fsnap.asked do delete(k, heap)
 			else do fsnap.asked[k] = {}
 		}
 		clear(&fsnap_asked)
 	}
-	if whole {
-		fsnap.creds, creds = creds, fsnap.creds
-	}
+	if creds != nil do fsnap.creds, creds = creds, fsnap.creds
 	if fsnap_missed > 0 {
 		fsnap.woken = true // pairs to answer (a read waits for whole credentials too)
 		sync.cond_signal(&fsnap.cond)
 	}
 	sync.unlock(&fsnap.mu)
 	if creds != nil {
-		credential_snapshot_free(creds, runtime.heap_allocator())
-		free(creds, runtime.heap_allocator())
+		credential_snapshot_free(creds, heap)
+		free(creds, heap)
 	}
 	if cur != &fsnap_empty do fsnap_release(cur)
 	fsnap_missed = 0
-	return
 }
 
-// A converted part of a gather: its file calls answer from the snapshot the gather holds (none:
-// the disk) until the caller's scope ends.
-@(deferred_out = fsnap_part_end)
-fsnap_part :: proc() -> (prev: bool) {
-	prev = fsnap_reading
-	fsnap_reading = fsnap_cur != nil
-	return
-}
+@(thread_local, private = "file")
+fsnap_creds_moved: Maybe(u64) // the snapshot's moved when this thread last handed credentials
 
-fsnap_part_end :: proc(prev: bool) {fsnap_reading = prev}
+// A gather that missed (fsnap_misses moved): counted, for the tests' "sometimes".
+fsnap_note_incomplete :: proc() {
+	sync.guard(&fsnap.mu)
+	fsnap.counts.incomplete += 1
+}
 
 // A command changed a store: the next gather waits for a pass that begins after now.
 fsnap_poke :: proc() {
@@ -250,9 +266,10 @@ fsnap_stat :: proc(path: string) -> (Path_Kind, Disk_Stamp) {
 	return e.kind, e.stamp
 }
 
-fsnap_is_link :: proc(path: string) -> bool {
+fsnap_lstat :: proc(path: string) -> (Path_Kind, bool, Disk_Stamp) {
 	e := fsnap_find(.Lstat, path)
-	return e != nil && e.link
+	if e == nil do return .Missing, false, {}
+	return e.kind, e.link, e.stamp
 }
 
 fsnap_real :: proc(path: string, allocator: runtime.Allocator, incomplete: ^bool) -> string {
@@ -290,6 +307,17 @@ fsnap_list :: proc(path: string, allocator := context.temp_allocator) -> (ents: 
 }
 
 // ---- reads, for both sides ----
+
+// The whole file at path when it is regular and at most max bytes (nofollow: O_NOFOLLOW): the
+// snapshot's in a gather (at most FSNAP_READ_MAX bytes; a credential refused), the disk's anywhere
+// else. read_ok false and errno .NONE: it opened but was not read (not regular, too big, refused).
+// live: on the disk, a credential is refused too (fsnap_read_disk).
+path_read :: proc(path: string, nofollow: bool, max: int, allocator := context.temp_allocator, live := false) -> Fsnap_Read {
+	if !fsnap_reading do return fsnap_read_disk(path, nofollow, max, live = live, allocator = allocator)
+	r := fsnap_read(path, nofollow, allocator) // (a file over FSNAP_READ_MAX is not read)
+	if r.read_ok && len(r.text) > max do r.text, r.read_ok = "", false
+	return r
+}
 
 // open(2) (O_NOFOLLOW when nofollow; never blocking), fstat, the real path, and the whole file
 // when it is regular and at most max bytes. A credential is refused before a byte is read: by
@@ -420,13 +448,14 @@ fsnap_pass :: proc() {
 	sync.lock(&fsnap.mu)
 	prev := fsnap.snap
 	next.gen, next.poke, next.refs = (prev == nil ? 0 : prev.gen) + 1, poke, 1
+	answered := prev == nil || poke > prev.poke
+	next.moved = changed || answered ? next.gen : prev.moved
 	assert(prev == nil || next.poke >= prev.poke, "a snapshot answers no fewer pokes than the one before")
 	fsnap.snap = next
 	fsnap.counts.passes += 1
 	fsnap.counts.reads += counts.reads
 	fsnap.counts.lists += counts.lists
 	fsnap.counts.refused += counts.refused
-	answered := prev == nil || poke > prev.poke
 	sync.unlock(&fsnap.mu)
 	fsnap_release(prev)
 	fsnap_release(old)
@@ -447,8 +476,8 @@ fsnap_answer :: proc(key: string, prev: ^Fsnap_Entry, marks: ^Credential_Mark_Ca
 		moved = prev == nil || !prev.filled || prev.kind != e.kind || prev.stamp != e.stamp
 	case .Lstat:
 		sig := fsnap_sig(path, follow = false)
-		e.link, e.stamp, e.filled = sig.link, sig.stamp, true
-		moved = prev == nil || !prev.filled || prev.link != e.link || prev.stamp != e.stamp
+		e.kind, e.link, e.stamp, e.filled = sig.kind, sig.link, sig.stamp, true
+		moved = prev == nil || !prev.filled || prev.kind != e.kind || prev.link != e.link || prev.stamp != e.stamp
 	case .Real:
 		e.real = fs_real_resolve(path, a, &e.partial)
 		e.filled = true
@@ -497,7 +526,7 @@ fsnap_sig :: proc(path: string, follow: bool) -> (sig: Fsnap_Sig) {
 	sb: posix.stat_t
 	cpath := fio_c(strings.clone_to_cstring(path, context.temp_allocator))
 	if (follow ? posix.stat(cpath, &sb) : posix.lstat(cpath, &sb)) != .OK do return
-	return {true, posix.S_ISLNK(sb.st_mode), stamp_of_stat(&sb), i64(sb.st_ctim.tv_sec) * 1e9 + i64(sb.st_ctim.tv_nsec)}
+	return {true, posix.S_ISLNK(sb.st_mode), kind_of_stat(&sb), stamp_of_stat(&sb), i64(sb.st_ctim.tv_sec) * 1e9 + i64(sb.st_ctim.tv_nsec)}
 }
 
 @(private = "file")

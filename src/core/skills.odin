@@ -1089,11 +1089,9 @@ skill_body_sha256 :: proc(body: string, allocator := context.temp_allocator) -> 
 @(private = "file")
 skills_stat_sig :: proc(path: string) -> (exists: bool, mtime_sec, mtime_nsec, size: i64) {
 	if path == "" do return false, 0, 0, 0
-	st: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &st) != .OK {
-		return false, 0, 0, 0
-	}
-	return true, i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
+	kind, _, st := path_lstat(path)
+	if kind == .Missing do return false, 0, 0, 0
+	return true, st.mtime / 1e9, st.mtime % 1e9, st.size
 }
 
 @(private = "file")
@@ -1209,6 +1207,7 @@ skill_effective_status :: proc(meta: Skill_Meta, st: Skill_Stat) -> string {
 
 @(private = "file")
 skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
+	defer if fsnap_misses() > 0 do skills_snapshot_invalidate_locked() // a gather's miss is never kept (fsnap.odin)
 	sdir := skills_store_dir(context.temp_allocator)
 	spath := skills_stats_path(context.temp_allocator)
 	generation, ready := ledger_authority()
@@ -1247,7 +1246,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 	skills_snapshot.dir_exists, skills_snapshot.dir_mtime_sec, skills_snapshot.dir_mtime_nsec, _ = skills_stat_sig(sdir)
 	skills_snapshot.stats_exists, skills_snapshot.stats_mtime_sec, skills_snapshot.stats_mtime_nsec, skills_snapshot.stats_size = skills_stat_sig(spath)
 
-	if !os.is_dir(fio(sdir)) {
+	if path_kind(sdir) != .Dir {
 		skills_snapshot.valid = true
 		skills_snapshot.last_check = time.tick_now()
 		return records, ""
@@ -1283,7 +1282,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 
 	for nm in names {
 		sub := fmt.tprintf("%s/%s", real_root, nm)
-		if memory_is_symlink_path(sub) || !os.is_dir(fio(sub)) do continue
+		if memory_is_symlink_path(sub) || path_kind(sub) != .Dir do continue
 		real_sub := fs_real(sub)
 		if real_sub == "" || !strings.has_prefix(real_sub, fmt.tprintf("%s/", real_root)) do continue
 		f := fmt.tprintf("%s/SKILL.md", real_sub)

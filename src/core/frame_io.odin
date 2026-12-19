@@ -8,8 +8,12 @@ package core
 // frame_io_scope marks this thread while the frame path runs (ui_window_view, the window's call;
 // ui_supervisor_cp, the core tick's). Every filesystem call those gathers can reach passes its
 // path through fio (fio_c for a C string), which returns it unchanged. In a scope it counts the
-// call by its site (#caller_location) and logs a new site once per thread. Report only: nothing
-// is refused yet.
+// call by its site (#caller_location) and logs a new site once per thread.
+//
+// With the file snapshot on (fsnap.odin: the app, the scenes, its tests) the frame reads from it,
+// so a counted call is a failure: a unit test fails (an error logged), a scene fails (autotest:
+// frame_io_failures). Nothing is allowed. Without the snapshot (other unit tests) the gather reads
+// the disk and the count only reports.
 //
 // A test can make a path prefix slow (frame_io_stall_set): an fio on it, on any thread, waits
 // until frame_io_stall_release or the wait has passed, as a scanner holds an open(2).
@@ -21,6 +25,7 @@ package core
 // getpwuid_r, getcwd and a unix socket's connect; a lock held by another thread while it reads.
 
 import "base:runtime"
+import "core:log"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -32,6 +37,9 @@ Frame_Io_Site :: struct {
 	part:  string, // the innermost frame_io_part then ("" = none; a literal)
 	calls: int,
 }
+
+// Failures since the process started (scenes: autotest fails on any).
+frame_io_failures: int
 
 // What one thread's scopes did since the last frame_io_take.
 Frame_Io :: struct {
@@ -173,6 +181,10 @@ when TEST_HOOKS {
 		}
 		f := &frame_io
 		f.calls += 1
+		if fsnap_on {
+			frame_io_failures += 1
+			when ODIN_TEST do log.errorf("file I/O on %s (%s) at %s (%s:%d) with the file snapshot on", f.scope, f.part, loc.procedure, loc.file_path, loc.line)
+		}
 		for &x in f.sites[:f.n] do if x.part == f.part && same(x.loc, loc) {
 			x.calls += 1
 			return

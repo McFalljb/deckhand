@@ -189,6 +189,7 @@ pi_settings_models :: proc() {
 	path := fmt.tprintf("%s/settings.json", pi_agent_dir())
 	k, st := path_stat(path)
 	if c.valid && c.path == path && c.stamp == st do return
+	defer if fsnap_misses() > 0 do c.valid = false // a gather's miss is never kept (fsnap.odin)
 
 	delete(c.path, heap)
 	c.path = strings.clone(path, heap)
@@ -203,9 +204,9 @@ pi_settings_models :: proc() {
 	}
 
 	if k != .File || st.size > 4 << 20 do return
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return
-	v, jerr := jg.parse(data, .JSON5, true, context.temp_allocator)
+	r := path_read(path, false, 4 << 20)
+	if !r.read_ok do return
+	v, jerr := jg.parse(transmute([]u8)r.text, .JSON5, true, context.temp_allocator)
 	if jerr != nil do return
 	root, ok := v.(json.Object)
 	if !ok do return

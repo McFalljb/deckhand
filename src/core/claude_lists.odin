@@ -156,7 +156,7 @@ claude_lists_reset :: proc() {
 @(private = "file")
 claude_lists_dirs :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
-	for a in claude_accounts(.Claude) do if os.is_dir(fio(a.dir)) do append(&out, a.dir)
+	for a in claude_accounts(.Claude) do if path_kind(a.dir) == .Dir do append(&out, a.dir)
 	return out[:]
 }
 
@@ -265,9 +265,9 @@ shown_name :: proc(s: string) -> string {
 // whose value is not true or false is left out (Claude Code reads only those).
 @(private = "file")
 read_plugins :: proc(path: string) -> []Claude_Plugin_Entry {
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return nil
-	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
+	r := path_read(path, false, FSNAP_READ_MAX)
+	if !r.read_ok do return nil
+	v, jerr := jg.parse(transmute([]u8)r.text, .JSON, true, context.temp_allocator)
 	if jerr != nil do return nil
 	root, is := v.(json.Object)
 	if !is do return nil
@@ -290,9 +290,9 @@ read_plugins :: proc(path: string) -> []Claude_Plugin_Entry {
 // that is a short word are kept.
 @(private = "file")
 read_mcp :: proc(path: string) -> []Claude_Mcp_Entry {
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return nil
-	top, ok := json_members_raw(strings.trim_space(string(data)))
+	r := path_read(path, false, FSNAP_READ_MAX)
+	if !r.read_ok do return nil
+	top, ok := json_members_raw(strings.trim_space(r.text))
 	if !ok do return nil
 	servers := ""
 	for m in top do if m.key == "mcpServers" do servers = m.raw

@@ -1427,15 +1427,26 @@ path_stat :: proc(path: string) -> (kind: Path_Kind, st: Disk_Stamp) {
 	when ODIN_TEST do path_stat_calls += 1
 	sb: posix.stat_t
 	if posix.stat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return .Missing, {}
-	switch {
-	case posix.S_ISREG(sb.st_mode): kind = .File
-	case posix.S_ISDIR(sb.st_mode): kind = .Dir
-	case: kind = .Other
-	}
-	return kind, stamp_of_stat(&sb)
+	return kind_of_stat(&sb), stamp_of_stat(&sb)
 }
 
 path_kind :: proc(path: string) -> Path_Kind {k, _ := path_stat(path); return k}
+
+// lstat(2): a symlink is link (kind .Other), never followed.
+path_lstat :: proc(path: string) -> (kind: Path_Kind, link: bool, st: Disk_Stamp) {
+	if fsnap_reading do return fsnap_lstat(path) // the control plane's gather (fsnap.odin)
+	sb: posix.stat_t
+	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return .Missing, false, {}
+	return kind_of_stat(&sb), posix.S_ISLNK(sb.st_mode), stamp_of_stat(&sb)
+}
+
+kind_of_stat :: proc(sb: ^posix.stat_t) -> Path_Kind {
+	switch {
+	case posix.S_ISREG(sb.st_mode): return .File
+	case posix.S_ISDIR(sb.st_mode): return .Dir
+	}
+	return .Other
+}
 
 // A stat result as a Disk_Stamp (editor_file.odin too).
 stamp_of_stat :: proc(sb: ^posix.stat_t) -> Disk_Stamp {
@@ -1635,51 +1646,8 @@ review_prompt_write_allowed :: proc(caller: Caller, path: string) -> bool {
 
 
 @(private = "package")
-review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, allocator := context.temp_allocator, tail := false) -> (text: string, ok: bool) {
+review_read_text_bounded :: proc(path: string, max_bytes: int, nofollow: bool, allocator := context.temp_allocator) -> (text: string, ok: bool) {
 	if path == "" do return "", false
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
-	if nofollow do flags += {.NOFOLLOW}
-	fd := posix.open(fio_c(cpath), flags)
-	if fd < 0 do return "", false
-	defer posix.close(fd)
-
-	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_size <= 0 {
-		return "", false
-	}
-	for cid in credential_ids() {
-		if cid.dev == u64(sb.st_dev) && cid.inode == u64(sb.st_ino) {
-			return "", false
-		}
-	}
-
-	sliced_tail := false
-	if tail && i64(sb.st_size) > max_bytes {
-		if posix.lseek(fd, posix.off_t(i64(sb.st_size) - max_bytes), .SET) >= 0 {
-			sliced_tail = true
-		}
-	}
-
-	want_cap := min(i64(sb.st_size), max_bytes)
-	if want_cap <= 0 do return "", false
-	buf := make([dynamic]u8, 0, int(want_cap), allocator)
-	chunk: [8192]u8
-	for i64(len(buf)) < want_cap {
-		want := int(min(i64(len(chunk)), want_cap - i64(len(buf))))
-		n := posix.read(fd, raw_data(chunk[:]), uint(want))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", false
-		}
-		if n == 0 do break
-		append(&buf, ..chunk[:n])
-	}
-	res := string(buf[:])
-	if sliced_tail {
-		if nl := strings.index_byte(res, '\n'); nl >= 0 && nl + 1 < len(res) {
-			res = res[nl + 1:]
-		}
-	}
-	return res, true
+	r := path_read(path, nofollow, max_bytes, allocator, live = true) // never a credential's bytes
+	return r.text, r.read_ok && r.text != ""
 }

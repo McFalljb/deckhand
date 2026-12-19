@@ -1791,6 +1791,35 @@ palette_delayed_rename :: proc(t: ^testing.T) {
 	testing.expect_value(t, tf_selected_text(&f.field), "deckhand")
 }
 
+// A separate core's focus reaches the window without a State.version of its own: the palette it
+// closed is gone at the next sync, with no timer to redraw it. So is any state the core signals
+// (window_state_changed) without a version.
+@(test)
+palette_closes_without_a_version :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	old, live := core.state, ui_bridge_live
+	defer core.state, ui_bridge_live = old, live
+	core.state = proof_state()
+	s := &core.state
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, s, "") do return
+	ui_bridge_live = &b
+	tree := proof_focus(t, &b, s, "palette")
+	testing.expect(t, proof_find(tree, "query") != 0, "the palette is open")
+	s.focus_widget = "" // the core's echo: focus only
+	testing.expect(t, ui_bridge_sync_views(&b, s), "a new tree")
+	proof_frame(t, &b, "closed")
+	testing.expect_value(t, proof_find(ui_bridge_tree(&b), "query"), 0)
+	// state the views read changed with no version (harness_run_dismiss): the core's signal
+	n := b.counters.views_projected
+	ui_bridge_sync_views(&b, s)
+	testing.expect_value(t, b.counters.views_projected, n) // nothing moved: nothing projected
+	core.window_state_changed()
+	ui_bridge_sync_views(&b, s)
+	testing.expect(t, b.counters.views_projected > n, "the core's signal: the views are projected again")
+}
+
 // A new native palette entry must either have a web command or an explicit
 // platform reason. Never trust a per-row permission written independently.
 @(test)

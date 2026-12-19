@@ -347,10 +347,10 @@ file_read :: proc(path: string) -> (o: json.Object, ok: bool) {
 	k, st := path_stat(path)
 	if k == .Missing do return make(json.Object, context.temp_allocator), true
 	if k != .File || st.size > AGY_FILE_MAX do return nil, false
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return nil, false
-	if len(strings.trim_space(string(data))) == 0 do return make(json.Object, context.temp_allocator), true
-	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
+	r := path_read(path, false, AGY_FILE_MAX)
+	if !r.read_ok do return nil, false
+	if len(strings.trim_space(r.text)) == 0 do return make(json.Object, context.temp_allocator), true
+	v, jerr := jg.parse(transmute([]u8)r.text, .JSON, true, context.temp_allocator)
 	if jerr != nil do return nil, false
 	o, ok = v.(json.Object)
 	return
@@ -458,6 +458,7 @@ file_load :: proc() -> ^File_Cache {
 	path := agy_accounts_file()
 	k, st := path_stat(path)
 	if c.ok && c.path == path && c.present == (k == .File) && c.stamp == st do return c
+	defer if fsnap_misses() > 0 do c.ok = false // a gather's miss is never kept (fsnap.odin)
 	for e in c.entries do entry_free(e)
 	clear(&c.entries)
 	for d in c.removed do delete(d, heap)
@@ -513,13 +514,14 @@ models_of :: proc(name: string) -> int {
 	path := r != "" ? strings.concatenate({r, "/agy-models.json"}, context.temp_allocator) : ""
 	k, st := path_stat(path)
 	if !m.ok || m.stamp != st {
+		defer if fsnap_misses() > 0 do m.ok = false // a gather's miss is never kept (fsnap.odin)
 		for key in m.counts do delete(key, heap)
 		clear(&m.counts)
 		if m.counts == nil do m.counts = make(map[string]int, heap)
 		m.stamp, m.ok = st, true
 		if k == .File && st.size < 64 * 1024 {
-			if data, err := os.read_entire_file(fio(path), context.temp_allocator); err == nil {
-				if v, jerr := jg.parse(data, .JSON, true, context.temp_allocator); jerr == nil {
+			if r := path_read(path, false, 64 * 1024); r.read_ok {
+				if v, jerr := jg.parse(transmute([]u8)r.text, .JSON, true, context.temp_allocator); jerr == nil {
 					if o, oo := v.(json.Object); oo do for key, val in o {
 						e, eo := val.(json.Object)
 						if !eo || !agy_valid_name(key) || len(m.counts) >= AGY_ACCOUNTS_MAX do continue
@@ -617,8 +619,7 @@ accounts_make :: proc() -> []Agy_Account {
 		add(&out, e, src, profiles, &keyring_taken)
 	}
 	// profiles under <root>/profiles the file does not name (another pi's, a file that lost them)
-	entries, err := os.read_all_directory_by_path(fio(profiles), context.temp_allocator)
-	if err == nil {
+	if entries, ok := fsnap_list(profiles); ok {
 		slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
 		for d in entries {
 			if !agy_valid_name(d.name) || len(out) >= AGY_ACCOUNTS_MAX do continue

@@ -700,10 +700,8 @@ memory_store_dir :: proc(allocator := context.temp_allocator) -> string {
 
 @(private = "package")
 memory_is_symlink_path :: proc(path: string) -> bool {
-	if fsnap_reading do return fsnap_is_link(path) // the control plane's gather (fsnap.odin)
-	sb: posix.stat_t
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	return posix.lstat(fio_c(cpath), &sb) == .OK && posix.S_ISLNK(sb.st_mode)
+	_, link, _ := path_lstat(path)
+	return link
 }
 
 @(private = "package")

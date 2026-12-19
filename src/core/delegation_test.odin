@@ -1042,7 +1042,7 @@ delegation_window_never_writes_grants :: proc(t: ^testing.T) {
 	// the file unchanged, the window reads nothing again: one lstat, never an open
 	when TEST_HOOKS {
 		calls, first := dg_io(proc() {_, _, _ = dg_window_view()})
-		testing.expectf(t, calls == 1 && first == "delegation_sig", "the window's steady state: %d calls, the first at %s", calls, first)
+		testing.expectf(t, calls == 1 && first == "path_lstat", "the window's steady state: %d calls, the first at %s", calls, first)
 	}
 	shown := ""
 	for x in grants do if x.grant.id == id do shown = x.state
@@ -1117,7 +1117,7 @@ delegation_core_and_window_agree_after_outside_edits :: proc(t: ^testing.T) {
 	when TEST_HOOKS {
 		dg_io_core = {&core, agent}
 		calls, first := dg_io(proc() {_ = delegation_check(dg_io_core.core, dg_io_core.agent, .Mod_Source, {.Mod, "m"}, "")})
-		testing.expectf(t, calls == 1 && first == "delegation_sig", "the core's check after its own save: %d calls, the first at %s", calls, first)
+		testing.expectf(t, calls == 1 && first == "path_lstat", "the core's check after its own save: %d calls, the first at %s", calls, first)
 	}
 	testing.expect_value(t, core_says(&core, agent), Core_Says.Allows)
 	delegation_reset(fx.data) // the window

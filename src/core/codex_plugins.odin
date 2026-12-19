@@ -97,10 +97,10 @@ token_like :: proc(s: string) -> bool {
 // path's stamp, by lstat (a symlink is not a folder).
 @(private = "file")
 stamp_of :: proc(path: string) -> (Disk_Stamp, Path_Kind) {
-	fi, err := os.lstat(fio(path), context.temp_allocator)
-	if err != nil do return {}, .Missing
-	kind: Path_Kind = fi.type == .Directory ? .Dir : .Other // a symlink, a file: not a folder here
-	return {size = fi.size, mtime = time.to_unix_nanoseconds(fi.modification_time), inode = u64(fi.inode), dev = fi.device}, kind
+	k, _, st := path_lstat(path)
+	if k == .Missing do return {}, .Missing
+	st.mode = 0 // as it was: the walk's stamp is size, time and identity
+	return st, k == .Dir ? .Dir : .Other // a symlink, a file: not a folder here
 }
 
 // The plain-named real folders in dir, sorted, at most n, from at most CODEX_PLUGINS_SCAN of its
@@ -111,8 +111,9 @@ sub_dirs :: proc(h: ^Home_Plugins, dir: string, n: int) -> []string {
 	st, kind := stamp_of(dir)
 	append(&h.walked, Walked{path = strings.clone(dir, runtime.heap_allocator()), stamp = st, kind = kind})
 	if kind != .Dir do return out[:]
-	entries, err := os.read_directory_by_path(fio(dir), CODEX_PLUGINS_SCAN, context.temp_allocator)
-	if err != nil do return out[:]
+	entries, ok := fsnap_list(dir)
+	if !ok do return out[:]
+	entries = entries[:min(len(entries), CODEX_PLUGINS_SCAN)]
 	codex_plugins_entries_read += len(entries)
 	for e in entries {
 		name := plain_name(e.name)

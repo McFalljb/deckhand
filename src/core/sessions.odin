@@ -293,7 +293,7 @@ pi_store_dir :: proc(cwd: string) -> string {
 // each session that ran subagents: never a session.
 is_session_file :: proc(f: os.File_Info) -> bool {
 	if !strings.has_suffix(f.name, ".jsonl") do return false
-	return f.type == .Regular || (f.type == .Symlink && os.is_file(fio(f.fullpath)))
+	return f.type == .Regular || (f.type == .Symlink && path_kind(f.fullpath) == .File)
 }
 
 // The session file for pi session id `id` among `files` ("" = none).

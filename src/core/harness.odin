@@ -40,10 +40,10 @@ JOBS_NEED_PI :: "Jobs run pi, which was not found on the jobs' PATH or in pi's m
 exe_in :: proc(dir, name: string) -> bool {
 	if !filepath.is_abs(dir) do return false
 	p := strings.concatenate({strings.trim_right(dir, "/"), "/", name}, context.temp_allocator)
-	cp := strings.clone_to_cstring(p, context.temp_allocator)
-	st: posix.stat_t
-	if posix.stat(fio_c(cp), &st) != .OK || !posix.S_ISREG(st.st_mode) do return false
-	return posix.access(fio_c(cp), {.X_OK}) == .OK
+	kind, st := path_stat(p)
+	if kind != .File do return false
+	if fsnap_reading do return st.mode & 0o111 != 0 // the gather's: the snapshot's mode, not access(2)
+	return posix.access(fio_c(strings.clone_to_cstring(p, context.temp_allocator)), {.X_OK}) == .OK
 }
 // ---- is a harness installed? (looked for, never run) ----
 //

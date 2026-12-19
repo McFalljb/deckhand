@@ -649,23 +649,26 @@ The window's frame and the core's tick must not wait for a slow `open(2)` (#635)
 builds `src/core/frame_io.odin` checks it: `frame_io_scope` marks the frame path
 (`ui_window_view`, `ui_supervisor_cp`), and every filesystem call the control plane's gathers
 can reach passes its path through `fio` (`fio_c` for a C string). Inside a scope the call is
-counted by its site and part (`frame_io_take`), and a dev build logs each new site once. For now
-it only reports: the gathers still read the disk, and they move to background indexes one source at a time.
-A filesystem call added on that path goes through `fio` too.
+counted by its site and part (`frame_io_take`), and a dev build logs each new site once. With the
+file snapshot on (below) such a call is a failure: a unit test logs an error, a scene fails at its
+end (`frame_io_failures`). Nothing is allowed.
+A filesystem call added on that path goes through `fio` too, and through a helper that answers
+from the snapshot (`path_stat`, `path_lstat`, `fs_real`, `path_read`, `fsnap_list`).
 
 `frame_io_stall_set(prefix, wait)` makes every `fio` on a folder wait, on any thread, until
 `frame_io_stall_release` (a test's stand-in for a scanner holding `open`).
-`frame_io_baseline_project_switch` uses it: today a switch to a stalled project holds the frame
-for every read. `FRAME_IO_REPORT=1` prints what the frame read for a switch, Atlas and the Tools
-page.
+`frame_io_baseline_project_switch` uses it without the snapshot: a switch to a stalled project
+holds the frame for every read. `FRAME_IO_REPORT=1` prints what the frame read for a switch, Atlas
+and the Tools page.
 
-The gather's parts move to the control plane's file snapshot (`src/core/fsnap.odin`) one at a
-time; the instructions part has. A thread keeps the files the gather asked for fresh, and in a
-converted part the file helpers answer from the snapshot. It is off in unit tests (the gather
-reads the disk) but in `src/core/fsnap_test.odin`, which turns it on: the twin (the snapshot's
-answer equals the disk's), a stalled switch that reads nothing in the part, a miss that keeps the
-last result until the next pass, a command's poke, no credential bytes and no latching cache.
-`FRAME_IO_REPORT=1` prints the instructions part's calls on a switch with and without it.
+The gathers read the control plane's file snapshot (`src/core/fsnap.odin`): a thread keeps the
+files they asked for fresh, and inside `fsnap_scope` (the window's frame, the core's views) the
+file helpers answer from it. A gather is read again when the snapshot moves (a file changed, or
+a command's poke was answered), never on a timer. It is off in unit tests (the gather reads the
+disk) but in `src/core/fsnap_test.odin`, which turns it on: the twin for every part (the
+snapshot's answer equals the disk's), a frame that reads nothing for a switch, Atlas and the Tools
+page with every path slow, a miss that keeps the last result until the next pass, a command's
+poke, no credential bytes and no latching cache. `FRAME_IO_REPORT=1` prints the frame's calls.
 
 ## Flakes
 

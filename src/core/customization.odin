@@ -1616,13 +1616,13 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) {
 	broot := adoption_backups_root(context.temp_allocator)
 	manifests := make([dynamic]Adoption_Manifest, 0, 8, context.temp_allocator)
-	if broot != "" && os.is_dir(fio(broot)) && !memory_is_symlink_path(broot) {
-		if entries, derr := os.read_all_directory_by_path(fio(broot), context.temp_allocator); derr == nil {
+	if broot != "" && path_kind(broot) == .Dir && !memory_is_symlink_path(broot) {
+		if entries, ok := fsnap_list(broot); ok {
 			for e in entries {
 				if len(manifests) >= ADOPTION_MAX_LIST do break
 				if !adoption_id_ok(e.name) do continue
 				edir := fmt.tprintf("%s/%s", broot, e.name)
-				if memory_is_symlink_path(edir) || !os.is_dir(fio(edir)) do continue
+				if memory_is_symlink_path(edir) || path_kind(edir) != .Dir do continue
 				mpath := fmt.tprintf("%s/manifest.json", edir)
 				raw, exists, rerr := memory_read_text_nofollow(mpath, context.temp_allocator)
 				if rerr != "" || !exists do continue

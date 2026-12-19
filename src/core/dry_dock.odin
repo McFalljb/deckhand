@@ -680,7 +680,7 @@ dry_dock_tools :: proc(root, dock_id: string, overrides: []string, who: string) 
 	if len(overrides) == 0 do return
 	w08_lock()
 	defer w08_unlock()
-	f, before, exists, lerr := catalog_load()
+	f, before, exists, lerr := catalog_load(fresh = true)
 	if lerr != "" do return applied, missing, lerr
 	defs := catalog_defs(&f)
 	key, _ := filepath.clean(root, context.temp_allocator)

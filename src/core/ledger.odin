@@ -283,6 +283,7 @@ ledger_reset :: proc(dir_override := "") {
 	ledger_store.dir_override = dir_override != "" ? strings.clone(dir_override, runtime.heap_allocator()) : ""
 	ledger_write_fail_hook = nil
 	ledger_sync_fail_hook = nil
+	library_store_invalidate_all()
 }
 
 // Returns whether `id` is tracked in the ledger, whether its on-disk hash matches the
@@ -3233,6 +3234,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	done := make([dynamic]Ledger_Member, context.temp_allocator)
 	skipped := make([dynamic]string, context.temp_allocator)
 	defer {
+		if len(done) > 0 do library_store_invalidate_all()
 		for m in done {
 			if m.entry.kind == .Memory {
 				memory_snapshot_invalidate()

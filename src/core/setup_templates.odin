@@ -116,16 +116,27 @@ templates_file_path :: proc() -> string {
 	return d == "" ? "" : fmt.tprintf("%s/%s", d, TEMPLATES_FILE)
 }
 
-templates_load :: proc() -> (f: Templates_File, text: string, exists: bool, err: string) {
-	path := templates_file_path()
+@(private = "package")
+templates_load_disk :: proc(path: string, allocator := context.temp_allocator) -> (f: Templates_File, text: string, exists: bool, err: string) {
 	if path == "" do return {}, "", false, "no data directory"
-	text, exists, err = w08_read(path)
+	raw: string
+	raw, exists, err = w08_read(path)
+	if allocator != context.temp_allocator {
+		text = strings.clone(raw, allocator)
+		err = strings.clone(err, allocator)
+	} else {
+		text = raw
+	}
 	f.v = TEMPLATES_VERSION
 	if err != "" || !exists do return
-	if jg.unmarshal_string(text, &f, allocator = context.temp_allocator) != nil do return {}, text, true, "setup-templates.json is unreadable (left as it is)"
+	if jg.unmarshal_string(raw, &f, allocator = allocator) != nil do return {}, text, true, "setup-templates.json is unreadable (left as it is)"
 	if f.v > TEMPLATES_VERSION do return {}, text, true, "setup-templates.json is from a newer Deckhand"
 	if len(f.templates) > TEMPLATE_MAX do return {}, text, true, "setup-templates.json is over its limits"
 	return
+}
+
+templates_load :: proc(fresh := false) -> (f: Templates_File, text: string, exists: bool, err: string) {
+	return library_templates_load(fresh = fresh, allocator = context.temp_allocator)
 }
 
 template_find :: proc(f: ^Templates_File, id: string) -> ^Setup_Template {
@@ -256,9 +267,9 @@ template_write_preview :: proc(b: ^strings.Builder, p: Template_Preview) {
 // Propagates template id to every Live link (Pinned links keep their revision) as one ledger
 // group; preview: report only. Caller holds w08_lock.
 template_sync_linked :: proc(id, who: string, preview: bool, b: ^strings.Builder) -> (cid: u64, err: string) {
-	cf, cbefore, cexists, cerr := catalog_load()
+	cf, cbefore, cexists, cerr := catalog_load(fresh = !preview)
 	if cerr != "" do return 0, cerr
-	tf, tbefore, texists, terr := templates_load()
+	tf, tbefore, texists, terr := templates_load(fresh = !preview)
 	if terr != "" do return 0, terr
 	t := template_find(&tf, id)
 	if t == nil do return 0, "unknown template"
@@ -355,7 +366,7 @@ setup_template_save_apply :: proc(c: Setup_Template_Save, caller: Caller) -> (Re
 	who := customization_ledger_who(caller)
 	w08_lock()
 	defer w08_unlock()
-	tf, before, exists, terr := templates_load()
+	tf, before, exists, terr := templates_load(fresh = true)
 	if terr != "" do return fail(terr), false
 	t: ^Setup_Template
 	if c.id != "" {
@@ -396,9 +407,9 @@ setup_template_apply_apply :: proc(c: Setup_Template_Apply, caller: Caller) -> (
 	if mode != "live" && mode != "pinned" do return fail("mode must be live or pinned"), false
 	w08_lock()
 	defer w08_unlock()
-	cf, cbefore, cexists, cerr := catalog_load()
+	cf, cbefore, cexists, cerr := catalog_load(fresh = !c.preview)
 	if cerr != "" do return fail(cerr), false
-	tf, tbefore, texists, terr := templates_load()
+	tf, tbefore, texists, terr := templates_load(fresh = !c.preview)
 	if terr != "" do return fail(terr), false
 	t := template_find(&tf, c.template_id)
 	if t == nil do return fail("unknown template"), false
@@ -451,9 +462,9 @@ setup_template_unlink_apply :: proc(c: Setup_Template_Unlink, caller: Caller) ->
 	if ws == "" do return fail("project_id is required"), false
 	w08_lock()
 	defer w08_unlock()
-	cf, cbefore, cexists, cerr := catalog_load()
+	cf, cbefore, cexists, cerr := catalog_load(fresh = true)
 	if cerr != "" do return fail(cerr), false
-	tf, tbefore, texists, terr := templates_load()
+	tf, tbefore, texists, terr := templates_load(fresh = true)
 	if terr != "" do return fail(terr), false
 	idx := -1
 	for l, i in tf.links do if l.project_id == ws do idx = i

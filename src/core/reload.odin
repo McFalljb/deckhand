@@ -702,6 +702,9 @@ reload_watch_dirs :: proc() -> []string {
 	if replica_process do return state.live.watch // a separate core's (its Fs_Changed hears them)
 	out := make([dynamic]string, context.temp_allocator)
 	for i in rw.dirs do if rw.srcs[i].kind == .Dir do append(&out, rw.srcs[i].path)
+	for d in library_store_watch_dirs(context.temp_allocator) {
+		if !slice.contains(out[:], d) do append(&out, d)
+	}
 	return out[:]
 }
 

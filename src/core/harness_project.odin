@@ -41,20 +41,29 @@ project_harness_check :: proc(h: Harness, x: Project_Harness) -> string {
 	return harness_args_check(h, harness_model_args(h, x.model, x.thinking, options))
 }
 
-project_harness_load :: proc() -> (f: Project_Harness_File, write: W08_Write, err: string) {
-	when ODIN_TEST {project_harness_loads += 1}
-	dir := catalog_dir()
-	if dir == "" do return {}, {}, "no data directory"
-	write.id, write.path = PROJECT_HARNESS_LEDGER, fmt.tprintf("%s/project-harnesses.json", dir)
-	write.before, write.exists, err = w08_read(write.path)
+@(private = "package")
+project_harness_load_disk :: proc(path: string, allocator := context.temp_allocator) -> (f: Project_Harness_File, text: string, exists: bool, err: string) {
+	raw: string
+	raw, exists, err = w08_read(path)
+	if allocator != context.temp_allocator {
+		text = strings.clone(raw, allocator)
+		err = strings.clone(err, allocator)
+	} else {
+		text = raw
+	}
 	f.v = 1
-	if err != "" || !write.exists do return
-	f, err = project_harness_decode(write.before)
+	if err != "" || !exists do return
+	f, err = project_harness_decode(raw, allocator)
 	return
 }
 
-project_harness_decode :: proc(text: string) -> (f: Project_Harness_File, err: string) {
-	if jg.unmarshal_string(text, &f, allocator = context.temp_allocator) != nil || f.v != 1 || len(f.choices) > CATALOG_MAX_WORKSPACES * len(Harness) {
+project_harness_load :: proc(fresh := false) -> (f: Project_Harness_File, write: W08_Write, err: string) {
+	when ODIN_TEST {project_harness_loads += 1}
+	return library_project_harness_load(fresh = fresh, allocator = context.temp_allocator)
+}
+
+project_harness_decode :: proc(text: string, allocator := context.temp_allocator) -> (f: Project_Harness_File, err: string) {
+	if jg.unmarshal_string(text, &f, allocator = allocator) != nil || f.v != 1 || len(f.choices) > CATALOG_MAX_WORKSPACES * len(Harness) {
 		return {}, "cannot read project harness settings; file left unchanged"
 	}
 	for x in f.choices {
@@ -84,7 +93,7 @@ project_harness_reset :: proc() -> (Result, bool) {
 	w08_lock()
 	defer w08_unlock()
 	// Preserve the exact old bytes for Undo, even when they cannot be decoded.
-	_, write, err := project_harness_load()
+	_, write, err := project_harness_load(fresh = true)
 	if err != "" && !write.exists do return fail(err), false
 	if !write.exists do return {ok = true, data = `{"change_id":0}`}, false
 	return project_harness_save(write, {v = 1}, "reset project harness settings")
@@ -119,7 +128,7 @@ project_harness_apply :: proc(c: Set_Project_Harness, caller: Caller) -> (Result
 	if ws == "" || find_project(c.project_id).group != .Projects do return fail("choose a project on this Mac"), false
 	w08_lock()
 	defer w08_unlock()
-	f, write, err := project_harness_load()
+	f, write, err := project_harness_load(fresh = true)
 	if err != "" do return fail(err), false
 	// Seed a real, empty v1 baseline so even the first choice is undoable.
 	if !write.exists do write.before, write.seed_empty = w08_encode(f), true
@@ -192,7 +201,7 @@ project_harness_removal_refusal :: proc(h: Harness, dir: string) -> string {
 project_harness_forget :: proc(removed: map[string]bool) {
 	w08_lock()
 	defer w08_unlock()
-	f, write, err := project_harness_load()
+	f, write, err := project_harness_load(fresh = true)
 	if err != "" do return
 	n := len(f.choices)
 	#reverse for x, i in f.choices do if removed[x.workspace] do ordered_remove(&f.choices, i)

@@ -619,6 +619,7 @@ when ODIN_TEST {
 		fsnap_thread_creds = nil
 		fsnap_release(fsnap.snap)
 		fsnap = {}
+		library_store_reset()
 	}
 
 	// Waits until a snapshot newer than gen is out (false after ~10 s).

@@ -1159,226 +1159,16 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 	return out[:]
 }
 
-@(private = "file")
-subagent_toml_parse_hex_rune :: proc(hex_s: string) -> (r: rune, ok: bool) {
-	if len(hex_s) != 4 && len(hex_s) != 8 do return 0, false
-	cp: u32 = 0
-	for i in 0 ..< len(hex_s) {
-		c := hex_s[i]
-		d: u32
-		if c >= '0' && c <= '9' {
-			d = u32(c - '0')
-		} else if c >= 'a' && c <= 'f' {
-			d = u32(c - 'a' + 10)
-		} else if c >= 'A' && c <= 'F' {
-			d = u32(c - 'A' + 10)
-		} else {
-			return 0, false
-		}
-		cp = (cp << 4) | d
-	}
-	if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
-		return 0, false
-	}
-	return rune(cp), true
-}
-
-@(private = "file")
-subagent_toml_unescape_basic :: proc(s: string, allocator := context.temp_allocator) -> (out: string, ok: bool) {
-	b := strings.builder_make(allocator)
-	i := 0
-	for i < len(s) {
-		if s[i] == '\\' {
-			if i + 1 >= len(s) do return "", false
-			nx := s[i + 1]
-			switch nx {
-			case '"':  strings.write_byte(&b, '"'); i += 2
-			case '\\': strings.write_byte(&b, '\\'); i += 2
-			case 'b':  strings.write_byte(&b, 0x08); i += 2
-			case 'f':  strings.write_byte(&b, 0x0c); i += 2
-			case 'n':  strings.write_byte(&b, '\n'); i += 2
-			case 'r':  strings.write_byte(&b, '\r'); i += 2
-			case 't':  strings.write_byte(&b, '\t'); i += 2
-			case 'u':
-				if i + 6 > len(s) do return "", false
-				r, rok := subagent_toml_parse_hex_rune(s[i + 2:i + 6])
-				if !rok do return "", false
-				strings.write_rune(&b, r)
-				i += 6
-			case 'U':
-				if i + 10 > len(s) do return "", false
-				r, rok := subagent_toml_parse_hex_rune(s[i + 2:i + 10])
-				if !rok do return "", false
-				strings.write_rune(&b, r)
-				i += 10
-			case ' ', '\t', '\n':
-				// TOML line-ending backslash (optional horizontal whitespace before newline)
-				// trims the newline and all subsequent whitespace/newlines.
-				j := i + 1
-				for j < len(s) && (s[j] == ' ' || s[j] == '\t') do j += 1
-				if j >= len(s) || s[j] != '\n' do return "", false
-				j += 1
-				for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r') {
-					j += 1
-				}
-				i = j
-			case:
-				return "", false
-			}
-		} else {
-			strings.write_byte(&b, s[i])
-			i += 1
-		}
-	}
-	return strings.to_string(b), true
-}
-
 // Parses a Codex `.toml` subagent file (`name`, `description`, `developer_instructions`,
 // `model`, `model_reasoning_effort`, `sandbox_mode`) into canonical Subagent_Frontmatter + body.
 @(private = "package")
 subagent_parse_codex_toml :: proc(raw: string, allocator := context.temp_allocator) -> (fm: Subagent_Frontmatter, body: string, ok: bool) {
-	s, _ := strings.remove_all(raw, "\x00", context.temp_allocator)
-	if strings.has_prefix(s, "\xef\xbb\xbf") do s = s[3:]
-	s, _ = strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
-	s, _ = strings.replace_all(s, "\r", "\n", context.temp_allocator)
-
-	in_root := true
+	it := toml_scan_iter_init(raw, root_only = true, allocator = context.temp_allocator)
 	parsed_any := false
-	i := 0
-	n := len(s)
-	for i < n {
-		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n') {
-			i += 1
-		}
-		if i >= n do break
-		if s[i] == '#' {
-			for i < n && s[i] != '\n' do i += 1
-			continue
-		}
-		if s[i] == '[' {
-			in_root = false
-			for i < n && s[i] != '\n' do i += 1
-			continue
-		}
-		if !in_root {
-			for i < n && s[i] != '\n' do i += 1
-			continue
-		}
-		k_start := i
-		for i < n && s[i] != '=' && s[i] != '\n' {
-			i += 1
-		}
-		if i >= n || s[i] != '=' {
-			for i < n && s[i] != '\n' do i += 1
-			continue
-		}
-		key := strings.to_lower(strings.trim_space(s[k_start:i]), context.temp_allocator)
-		i += 1
-		for i < n && (s[i] == ' ' || s[i] == '\t') do i += 1
-		if i >= n do break
-
-		val := ""
-		if i + 3 <= n && s[i:i + 3] == `"""` {
-			i += 3
-			if i < n && s[i] == '\n' do i += 1
-			v_start := i
-			closed := false
-			for i < n {
-				if s[i] == '\\' && i + 1 < n {
-					i += 2
-					continue
-				}
-				if s[i] == '"' {
-					q := 0
-					for i + q < n && s[i + q] == '"' do q += 1
-					if q < 3 {
-						i += q
-						continue
-					}
-					if q > 5 {
-						return {}, "", false
-					}
-					// TOML allows 0-2 trailing quotes immediately before the closing `"""`.
-					content_end := i + (q - 3)
-					uval, uok := subagent_toml_unescape_basic(s[v_start:content_end], allocator)
-					if !uok do return {}, "", false
-					val = uval
-					i += q
-					closed = true
-					break
-				}
-				i += 1
-			}
-			if !closed do return {}, "", false
-			for i < n && s[i] != '\n' do i += 1
-		} else if i + 3 <= n && s[i:i + 3] == `'''` {
-			i += 3
-			if i < n && s[i] == '\n' do i += 1
-			v_start := i
-			closed := false
-			for i < n {
-				if s[i] == '\'' {
-					q := 0
-					for i + q < n && s[i + q] == '\'' do q += 1
-					if q < 3 {
-						i += q
-						continue
-					}
-					if q > 5 {
-						return {}, "", false
-					}
-					content_end := i + (q - 3)
-					val = strings.clone(s[v_start:content_end], allocator)
-					i += q
-					closed = true
-					break
-				}
-				i += 1
-			}
-			if !closed do return {}, "", false
-			for i < n && s[i] != '\n' do i += 1
-		} else if s[i] == '"' {
-			i += 1
-			v_start := i
-			closed := false
-			for i < n && s[i] != '\n' {
-				if s[i] == '\\' && i + 1 < n {
-					i += 2
-					continue
-				}
-				if s[i] == '"' {
-					uval, uok := subagent_toml_unescape_basic(s[v_start:i], allocator)
-					if !uok do return {}, "", false
-					val = uval
-					i += 1
-					closed = true
-					break
-				}
-				i += 1
-			}
-			if !closed do return {}, "", false
-			for i < n && s[i] != '\n' do i += 1
-		} else if s[i] == '\'' {
-			i += 1
-			v_start := i
-			closed := false
-			for i < n && s[i] != '\n' {
-				if s[i] == '\'' {
-					val = strings.clone(s[v_start:i], allocator)
-					i += 1
-					closed = true
-					break
-				}
-				i += 1
-			}
-			if !closed do return {}, "", false
-			for i < n && s[i] != '\n' do i += 1
-		} else {
-			v_start := i
-			for i < n && s[i] != '\n' do i += 1
-			val = strings.clone(subagent_fm_strip_inline_comment(s[v_start:i]), allocator)
-		}
-
+	for ev in toml_scan_next(&it, context.temp_allocator) {
+		if ev.kind != .Key_Value do continue
+		key := strings.to_lower(ev.key, context.temp_allocator)
+		val := ev.value
 		switch key {
 		case "name":
 			fm.name = val
@@ -1387,25 +1177,34 @@ subagent_parse_codex_toml :: proc(raw: string, allocator := context.temp_allocat
 			fm.description = val
 			parsed_any = true
 		case "developer_instructions":
-			body = strings.clone(strings.trim_space(val), allocator)
+			body = strings.trim_space(val)
 			parsed_any = true
 		case "model":
 			fm.model = val
 			parsed_any = true
 		case "model_reasoning_effort":
 			if norm, tok := subagent_thinking_valid(val); tok && norm != "" {
-				fm.thinking = strings.clone(norm, allocator)
+				fm.thinking = norm
 			}
 			parsed_any = true
 		case "sandbox_mode":
 			low := strings.to_lower(strings.trim_space(val), context.temp_allocator)
 			if low == "read-only" {
-				fm.mode = strings.clone("read-only", allocator)
+				fm.mode = "read-only"
 			} else if low == "workspace-write" || low == "danger-full-access" {
-				fm.mode = strings.clone("writer", allocator)
+				fm.mode = "writer"
 			}
 			parsed_any = true
 		}
 	}
-	return fm, body, parsed_any
+	if it.failed || !parsed_any do return {}, "", false
+	if allocator != context.temp_allocator {
+		if fm.name != ""        do fm.name = strings.clone(fm.name, allocator)
+		if fm.description != "" do fm.description = strings.clone(fm.description, allocator)
+		if fm.model != ""       do fm.model = strings.clone(fm.model, allocator)
+		if fm.thinking != ""    do fm.thinking = strings.clone(fm.thinking, allocator)
+		if fm.mode != ""        do fm.mode = strings.clone(fm.mode, allocator)
+		if body != ""           do body = strings.clone(body, allocator)
+	}
+	return fm, body, true
 }

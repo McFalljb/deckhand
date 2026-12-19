@@ -1371,21 +1371,18 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 	table := ""
 	self_table := false
 	dropping := false // the statement these continuation lines belong to is Codex's own
-	depth := 0 // [ and { open across lines
-	ml := "" // the multi-line string open across lines (`"""` or `'''`)
+	scan: Toml_Line_State // open [ and { across lines, and open multi-line string (`"""` or `'''`)
 	header := "" // the last header, counted with the first kept line under it (a table of Codex's keys only: none)
 	for raw in strings.split_lines_iterator(&text) {
 		line := strings.trim_space(raw)
-		if ml == "" && depth == 0 {
+		if scan.ml == "" && scan.depth == 0 {
 			if line == "" || line[0] == '#' do continue
 			if line[0] == '[' {
 				// a header: [a.b] or [[a.b]], a comment after it
-				name := line
-				if i := strings.index_byte(name, '#'); i > 0 do name = strings.trim_space(name[:i])
-				name = strings.trim(name, "[]")
-				parts := strings.split(name, ".", context.temp_allocator)
-				for &p in parts do p = strings.trim_space(p)
-				table = strings.join(parts, ".", context.temp_allocator)
+				table = ""
+				if hdr, hok := toml_parse_table_header(line, context.temp_allocator); hok {
+					table = toml_table_raw_name(hdr, context.temp_allocator)
+				}
 				self_table = false
 				for t in CODEX_SELF_TABLES do if table == t || strings.has_prefix(table, strings.concatenate({t, "."}, context.temp_allocator)) do self_table = true
 				header = self_table ? "" : line
@@ -1397,7 +1394,7 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 			if table == "" || strings.has_prefix(table, "profiles.") do for x in CODEX_SELF_KEYS do if key == x do dropping = true
 			if table == "tui" do for x in CODEX_SELF_TUI_KEYS do if key == x do dropping = true
 		}
-		depth, ml = toml_scan(line, depth, ml)
+		scan = toml_scan_line_state(line, scan)
 		if dropping do continue
 		if header != "" {
 			h = hash.fnv64a(transmute([]u8)strings.concatenate({header, "\n"}, context.temp_allocator), h)
@@ -1406,46 +1403,6 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 		h = hash.fnv64a(transmute([]u8)strings.concatenate({line, "\n"}, context.temp_allocator), h)
 	}
 	return h, true
-}
-
-// One line's effect on what is open: brackets and braces outside strings, a multi-line string.
-@(private = "file")
-toml_scan :: proc(line: string, depth_in: int, ml_in: string) -> (depth: int, ml: string) {
-	depth, ml = depth_in, ml_in
-	i := 0
-	for i < len(line) {
-		if ml != "" {
-			j := strings.index(line[i:], ml)
-			if j < 0 do return
-			i += j + 3
-			ml = ""
-			continue
-		}
-		c := line[i]
-		switch {
-		case strings.has_prefix(line[i:], `"""`), strings.has_prefix(line[i:], "'''"):
-			ml = line[i:i + 3]
-			i += 3
-			continue
-		case c == '"' || c == '\'':
-			// a one-line string: to its closing quote (a basic string's \" escaped)
-			j := i + 1
-			for j < len(line) && line[j] != c {
-				if c == '"' && line[j] == '\\' do j += 1
-				j += 1
-			}
-			i = j + 1
-			continue
-		case c == '#':
-			return
-		case c == '[' || c == '{':
-			depth += 1
-		case c == ']' || c == '}':
-			depth = max(depth - 1, 0)
-		}
-		i += 1
-	}
-	return
 }
 
 // A source; one per path (a scope of every tab wins); never a credential or state file.

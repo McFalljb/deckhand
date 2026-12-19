@@ -39,7 +39,6 @@ import "core:sync"
 import "core:sys/posix"
 import "core:thread"
 import "core:time"
-import "core:unicode/utf8"
 
 CODEX_MIN_VERSION :: "0.163.0" // OSC 7501 program status (and --no-daemon, 0.157)
 // The oldest Codex a tab starts at all (--no-daemon): from it up to CODEX_MIN_VERSION, as a plain tab
@@ -115,26 +114,7 @@ claude_tab_id_ok :: proc(ct: ^Claude_Tab, id: string) -> bool {
 // s as a TOML basic string, quotes included (temp): `"` and `\` escaped, control characters as
 // \b \t \n \f \r or \uXXXX. ok false: s is not valid UTF-8 (TOML needs it; nothing goes then).
 codex_toml_string :: proc(s: string) -> (out: string, ok: bool) {
-	if !utf8.valid_string(s) do return "", false
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_byte(&b, '"')
-	for i in 0 ..< len(s) {
-		c := s[i]
-		switch c {
-		case '"':  strings.write_string(&b, `\"`)
-		case '\\': strings.write_string(&b, `\\`)
-		case '\b': strings.write_string(&b, `\b`)
-		case '\t': strings.write_string(&b, `\t`)
-		case '\n': strings.write_string(&b, `\n`)
-		case '\f': strings.write_string(&b, `\f`)
-		case '\r': strings.write_string(&b, `\r`)
-		case:
-			if c < 0x20 || c == 0x7f do fmt.sbprintf(&b, `\u%04X`, c)
-			else do strings.write_byte(&b, c)
-		}
-	}
-	strings.write_byte(&b, '"')
-	return strings.to_string(b), true
+	return toml_quote_string(s, context.temp_allocator)
 }
 
 // s as JSON, the way Codex's hash input writes it (serde_json, compact): `"` and `\` escaped,

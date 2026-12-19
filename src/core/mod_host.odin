@@ -768,107 +768,7 @@ mod_sanitize_label :: proc(s: string, max_bytes: int, allocator := context.temp_
 	return allocator == context.temp_allocator ? cut : strings.clone(cut, allocator)
 }
 
-// ---- strict zero-dependency mod.toml parser ----
-
-toml_strip_comment :: proc(line: string) -> string {
-	in_str := false
-	esc := false
-	for i in 0 ..< len(line) {
-		ch := line[i]
-		if esc {
-			esc = false
-			continue
-		}
-		if in_str {
-			if ch == '\\' do esc = true
-			else if ch == '"' do in_str = false
-			continue
-		}
-		if ch == '"' {
-			in_str = true
-		} else if ch == '#' {
-			return line[:i]
-		}
-	}
-	return line
-}
-
-toml_parse_string :: proc(raw: string, allocator := context.temp_allocator) -> (val: string, ok: bool) {
-	s := strings.trim_space(raw)
-	if len(s) < 2 || s[0] != '"' || s[len(s) - 1] != '"' do return "", false
-	b := strings.builder_make(allocator)
-	i := 1
-	end := len(s) - 1
-	for i < end {
-		ch := s[i]
-		if ch == '\\' {
-			if i + 1 >= end do return "", false
-			nxt := s[i + 1]
-			switch nxt {
-			case '"':  strings.write_byte(&b, '"')
-			case '\\': strings.write_byte(&b, '\\')
-			case 'n':  strings.write_byte(&b, '\n')
-			case 'r':  strings.write_byte(&b, '\r')
-			case 't':  strings.write_byte(&b, '\t')
-			case:      return "", false
-			}
-			i += 2
-			continue
-		}
-		if ch == '"' || ch < 0x20 do return "", false
-		strings.write_byte(&b, ch)
-		i += 1
-	}
-	return strings.to_string(b), true
-}
-
-toml_parse_string_array :: proc(raw: string, allocator := context.temp_allocator) -> (items: []string, ok: bool) {
-	s := strings.trim_space(raw)
-	if len(s) < 2 || s[0] != '[' || s[len(s) - 1] != ']' do return nil, false
-	inner := strings.trim_space(s[1:len(s) - 1])
-	out := make([dynamic]string, 0, 4, allocator)
-	if inner == "" do return out[:], true
-
-	i := 0
-	for i < len(inner) {
-		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r') do i += 1
-		if i >= len(inner) do break
-		if inner[i] != '"' do return nil, false
-		start := i
-		i += 1
-		esc := false
-		closed := false
-		for i < len(inner) {
-			ch := inner[i]
-			if esc {
-				esc = false
-				i += 1
-				continue
-			}
-			if ch == '\\' {
-				esc = true
-				i += 1
-				continue
-			}
-			if ch == '"' {
-				i += 1
-				closed = true
-				break
-			}
-			i += 1
-		}
-		if !closed do return nil, false
-		str_val, sok := toml_parse_string(inner[start:i], allocator)
-		if !sok do return nil, false
-		append(&out, str_val)
-		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r') do i += 1
-		if i < len(inner) {
-			if inner[i] != ',' do return nil, false
-			i += 1
-		}
-	}
-	return out[:], true
-}
+// ---- strict zero-dependency mod.toml parser (shared scanner in toml.odin) ----
 
 // Parses and strictly validates a mod.toml manifest.
 // Rejects unknown keys, unknown capabilities, invalid mod_id, bad api version,
@@ -887,38 +787,18 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_id, has_ver, has_api := false, false, false
 
-	lines := strings.split_lines(toml_src, context.temp_allocator)
-	i := 0
-	for i < len(lines) {
-		line := strings.trim_space(toml_strip_comment(lines[i]))
-		i += 1
-		if line == "" do continue
-
-		if strings.has_prefix(line, "[") {
-			if line == "[mod]" do continue
-			return {}, false, fmt.tprintf("unsupported TOML section %q", line)
+	it := toml_flat_iter_init(toml_src, strict_basic_strings = true, allocator = context.temp_allocator)
+	for entry in toml_flat_next(&it, context.temp_allocator) {
+		switch entry.kind {
+		case .Table:
+			if entry.line == "[mod]" do continue
+			return {}, false, fmt.tprintf("unsupported TOML section %q", entry.line)
+		case .Malformed:
+			return {}, false, fmt.tprintf("malformed line in mod.toml: %q", cut_utf8(entry.line, 40))
+		case .Key_Value:
 		}
 
-		eq := strings.index_byte(line, '=')
-		if eq <= 0 do return {}, false, fmt.tprintf("malformed line in mod.toml: %q", cut_utf8(line, 40))
-		key := strings.trim_space(line[:eq])
-		val_raw := strings.trim_space(line[eq + 1:])
-
-		// Allow multi-line array values `[ ... ]`
-		if strings.has_prefix(val_raw, "[") && !strings.has_suffix(val_raw, "]") {
-			ab := strings.builder_make(context.temp_allocator)
-			strings.write_string(&ab, val_raw)
-			for i < len(lines) {
-				nxt := strings.trim_space(toml_strip_comment(lines[i]))
-				i += 1
-				if nxt == "" do continue
-				strings.write_byte(&ab, ' ')
-				strings.write_string(&ab, nxt)
-				if strings.has_suffix(nxt, "]") do break
-			}
-			val_raw = strings.to_string(ab)
-		}
-
+		key, val_raw := entry.key, entry.raw
 		if key in seen do return {}, false, fmt.tprintf("duplicate key %q in mod.toml", key)
 		seen[key] = true
 

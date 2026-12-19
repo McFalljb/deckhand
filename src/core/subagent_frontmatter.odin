@@ -191,36 +191,25 @@ subagent_scan_md :: proc(
 		v := strings.trim_space(lt[colon + 1:])
 		val_alloc := want_fm ? allocator : context.temp_allocator
 
-		// A key with no inline value may be followed by a column-0 YAML block list; advance past its items.
-		skip_empty_scalar_block :: proc(lines: []string, next_i: int, val: string) -> int {
-			if val != "" do return next_i
-			j := next_i
-			for j < len(lines) {
-				nl := lines[j]
-				nt := strings.trim_space(nl)
-				if nt == "" {
-					j += 1
-					continue
-				}
-				if nl[0] == ' ' || nl[0] == '\t' || strings.has_prefix(nl, "- ") || nl == "-" {
-					j += 1
-					continue
-				}
-				break
+		advance_scalar :: proc(lines: []string, next_i: int, val: string, lint_only: bool) -> int {
+			if lint_only && fm_strip_inline_comment(val) == "" {
+				_, j := fm_parse_block_list(lines, next_i, context.temp_allocator)
+				return j
 			}
-			return j
+			return next_i
 		}
+		lint_only := issues != nil && !want_fm
 
 		switch k {
 		case "name":
 			fm.name = fm_unquote(v, allocator = val_alloc)
-			i = skip_empty_scalar_block(fm_lines, i + 1, v)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "description":
 			if folded, exp_ind, is_blk := frontmatter_block_scalar_header(v); is_blk {
 				fm.description, i = frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, val_alloc)
 			} else {
 				fm.description = fm_unquote(v, allocator = val_alloc)
-				i = skip_empty_scalar_block(fm_lines, i + 1, v)
+				i = advance_scalar(fm_lines, i + 1, v, lint_only)
 			}
 		case "mode":
 			val := fm_unquote(v, allocator = context.temp_allocator)
@@ -233,10 +222,10 @@ subagent_scan_md :: proc(
 					message  = fmt.aprintf("invalid mode %q (expected writer or read-only)", val, allocator = allocator),
 				})
 			}
-			i = skip_empty_scalar_block(fm_lines, i + 1, v)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "model":
 			fm.model = fm_unquote(v, allocator = val_alloc)
-			i = skip_empty_scalar_block(fm_lines, i + 1, v)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "thinking":
 			val := fm_unquote(v, allocator = context.temp_allocator)
 			if norm, ok := subagent_thinking_valid(val); ok {
@@ -248,7 +237,7 @@ subagent_scan_md :: proc(
 					message  = fmt.aprintf("invalid thinking %q (expected off, minimal, low, medium, high, xhigh, or max)", val, allocator = allocator),
 				})
 			}
-			i = skip_empty_scalar_block(fm_lines, i + 1, v)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "fallbackmodels", "fallback_models":
 			fm.fallback_models, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 		case "crossprovider", "cross_provider":
@@ -256,7 +245,7 @@ subagent_scan_md :: proc(
 				fm.cross_provider = bv
 				fm.has_cross_provider = true
 			}
-			i = skip_empty_scalar_block(fm_lines, i + 1, v)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "tools":
 			fm.tools, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 		case "excludetools", "exclude_tools":
@@ -297,16 +286,26 @@ subagent_scan_md :: proc(
 				fm.async = bv
 				fm.has_async = true
 			}
-			i = skip_empty_scalar_block(fm_lines, i + 1, v)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "timeoutms", "timeout_ms":
 			if n, ok := strconv.parse_int(fm_unquote(v, allocator = context.temp_allocator)); ok && n >= 0 {
 				fm.timeout_ms = n
 			}
-			i = skip_empty_scalar_block(fm_lines, i + 1, v)
+			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case:
-			entry, next := frontmatter_extra_entry(fm_lines, i, v, val_alloc)
-			if want_fm do append(&extra, entry)
-			i = next
+			if lint_only {
+				if _, _, is_blk := frontmatter_block_scalar_header(v); is_blk {
+					_, i = frontmatter_parse_block_scalar(fm_lines, i + 1, false, 0, context.temp_allocator)
+				} else if fm_strip_inline_comment(v) == "" {
+					_, i = fm_parse_block_list(fm_lines, i + 1, context.temp_allocator)
+				} else {
+					i += 1
+				}
+			} else {
+				entry, next := frontmatter_extra_entry(fm_lines, i, v, val_alloc)
+				if want_fm do append(&extra, entry)
+				i = next
+			}
 		}
 	}
 	if !want_fm do return {}, "", true

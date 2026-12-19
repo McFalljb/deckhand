@@ -353,29 +353,47 @@ frontmatter_roundtrip_and_zero_memory_leaks :: proc(t: ^testing.T) {
 	// Clean lint returns empty slice without heap allocation.
 	clean_issues := subagent_lint_raw_frontmatter("---\nname: a\nmode: writer\n---\nBody\n", alloc)
 	testing.expect_value(t, len(clean_issues), 0)
-	// Scalar key with empty value followed by column-0 block list must lint clean.
-	scalar_blk_issues := subagent_lint_raw_frontmatter("---\nmode:\n- writer\n---\nBody.\n", alloc)
-	testing.expect_value(t, len(scalar_blk_issues), 0)
+	// Scalar & unknown keys with empty value / inline comment / comment before column-0 block list must lint clean.
+	for lint_ok_src in ([]string{
+		"---\nmode:\n- writer\n---\nBody.\n",
+		"---\ncustom_list: # allowed\n- one\n---\nBody.\n",
+		"---\nmode: # default\n- writer\n---\nBody.\n",
+		"---\ncustom_list:\n# note\n- one\n---\nBody.\n",
+		"---\nmode:\n# note\n- writer\n---\nBody.\n",
+	}) {
+		iss := subagent_lint_raw_frontmatter(lint_ok_src, alloc)
+		testing.expect_value(t, len(iss), 0)
+	}
+	// Indented user comment after an empty scalar key must be preserved in fm.extra_lines on parse.
+	cmt_fm, _, cmt_ok := subagent_parse_md("---\nname:\n  # user comment\nmode: writer\n---\nBody.\n", context.temp_allocator)
+	testing.expect(t, cmt_ok && len(cmt_fm.extra_lines) == 1 && cmt_fm.extra_lines[0] == "  # user comment")
 	// Dirty lint allocates only issues + messages; freeing leaves zero leaks.
 	dirty_issues := subagent_lint_raw_frontmatter("---\nmode: bogus\nnot yaml\n---\nBody\n", alloc)
 	testing.expect_value(t, len(dirty_issues), 2)
 	for iss in dirty_issues do delete(iss.message, alloc)
 	delete(dirty_issues, alloc)
 
-	// Claude-native adopt: quoted CSV disallowedTools must unquote before splitting; effort with
-	// trailing comment stays untouched in extra_lines.
-	adopt_in := "---\nname: guard\ndisallowedTools: \"Bash, Edit\"\neffort: high # keep note\n---\nBody.\n"
-	adopt_out, adopt_err := subagent_convert_native_to_canonical(Subagent_Custom_File{format = "md"}, adopt_in, "guard", context.temp_allocator)
-	testing.expect_value(t, adopt_err, "")
-	adopt_fm, _, adopt_ok := subagent_parse_md(adopt_out, context.temp_allocator)
-	testing.expect(t, adopt_ok)
-	testing.expect_value(t, len(adopt_fm.exclude_tools), 2)
-	if len(adopt_fm.exclude_tools) == 2 {
-		testing.expect_value(t, adopt_fm.exclude_tools[0], "Bash")
-		testing.expect_value(t, adopt_fm.exclude_tools[1], "Edit")
+	// Claude-native adopt: both quoted CSV `"Bash, Edit"` and multi-quoted `"Bash","Edit"` / `"Bash", "Edit"`
+	// must yield ["Bash", "Edit"]; effort with trailing comment stays untouched in extra_lines.
+	for dis_line in ([]string{
+		`disallowedTools: "Bash, Edit"`,
+		`disallowedTools: "Bash","Edit"`,
+		`disallowedTools: "Bash", "Edit"`,
+		`disallowedTools: ["Bash", "Edit"]`,
+	}) {
+		adopt_in := strings.concatenate({"---\nname: guard\n", dis_line, "\neffort: high # keep note\n---\nBody.\n"}, context.temp_allocator)
+		adopt_out, adopt_err := subagent_convert_native_to_canonical(Subagent_Custom_File{format = "md"}, adopt_in, "guard", context.temp_allocator)
+		testing.expect_value(t, adopt_err, "")
+		adopt_fm, _, adopt_ok := subagent_parse_md(adopt_out, context.temp_allocator)
+		testing.expect(t, adopt_ok)
+		testing.expect_value(t, len(adopt_fm.exclude_tools), 2)
+		if len(adopt_fm.exclude_tools) == 2 {
+			testing.expect_value(t, adopt_fm.exclude_tools[0], "Bash")
+			testing.expect_value(t, adopt_fm.exclude_tools[1], "Edit")
+		}
+		testing.expect_value(t, adopt_fm.thinking, "")
+		testing.expect(t, strings.contains(adopt_out, "effort: high # keep note"), "effort comment preserved")
 	}
-	testing.expect_value(t, adopt_fm.thinking, "")
-	testing.expect(t, strings.contains(adopt_out, "effort: high # keep note"), "effort comment preserved")
 
 	// Scope CSV preserves literal backslashes and doubled single quotes (no YAML escape decoding).
 	sc_bs, sc_bs_ok, sc_bs_err := scope_parse_axis_csv("scope_projects", `"/tmp/a\b"`, context.temp_allocator)

@@ -399,16 +399,35 @@ overlay_store_load_locked :: proc() {
 }
 
 @(private = "file")
+overlay_to_cp :: proc(e: Harness_Overlay_Entry, clone := true, allocator := context.temp_allocator) -> Ui_Cp_Overlay {
+	dup :: proc(s: string, clone: bool, allocator: runtime.Allocator) -> string {
+		return clone ? strings.clone(s, allocator) : s
+	}
+	return {
+		overlay_id  = dup(e.overlay_id, clone, allocator),
+		owner_kind  = e.owner_kind != "" ? dup(e.owner_kind, clone, allocator) : "user",
+		mod_id      = dup(e.mod_id, clone, allocator),
+		harness     = enum_wire_name(e.harness),
+		row_id      = dup(e.row_id, clone, allocator),
+		status      = HARNESS_OVERLAY_STATUS_NAMES[e.status],
+		min_version = dup(e.min_version, clone, allocator),
+		install_cmd = dup(e.install_cmd, clone, allocator),
+		update_cmd  = dup(e.update_cmd, clone, allocator),
+	}
+}
+
+@(private = "file")
 overlay_write_entry_json :: proc(b: ^strings.Builder, e: Harness_Overlay_Entry) {
-	strings.write_string(b, `{"overlay_id":`); json_quote(b, e.overlay_id)
-	strings.write_string(b, `,"owner_kind":`); json_quote(b, e.owner_kind != "" ? e.owner_kind : "user")
-	strings.write_string(b, `,"mod_id":`); json_quote(b, e.mod_id)
-	strings.write_string(b, `,"harness":`); json_quote(b, enum_wire_name(e.harness))
-	strings.write_string(b, `,"row_id":`); json_quote(b, e.row_id)
-	strings.write_string(b, `,"status":`); json_quote(b, HARNESS_OVERLAY_STATUS_NAMES[e.status])
-	strings.write_string(b, `,"min_version":`); json_quote(b, e.min_version)
-	strings.write_string(b, `,"install_cmd":`); json_quote(b, e.install_cmd)
-	strings.write_string(b, `,"update_cmd":`); json_quote(b, e.update_cmd)
+	cp := overlay_to_cp(e, clone = false)
+	strings.write_string(b, `{"overlay_id":`); json_quote(b, cp.overlay_id)
+	strings.write_string(b, `,"owner_kind":`); json_quote(b, cp.owner_kind)
+	strings.write_string(b, `,"mod_id":`); json_quote(b, cp.mod_id)
+	strings.write_string(b, `,"harness":`); json_quote(b, cp.harness)
+	strings.write_string(b, `,"row_id":`); json_quote(b, cp.row_id)
+	strings.write_string(b, `,"status":`); json_quote(b, cp.status)
+	strings.write_string(b, `,"min_version":`); json_quote(b, cp.min_version)
+	strings.write_string(b, `,"install_cmd":`); json_quote(b, cp.install_cmd)
+	strings.write_string(b, `,"update_cmd":`); json_quote(b, cp.update_cmd)
 	strings.write_string(b, `,"expanded_install_cmd":`); json_quote(b, e.expanded_install_cmd)
 	strings.write_string(b, `,"expanded_update_cmd":`); json_quote(b, e.expanded_update_cmd)
 	strings.write_string(b, `,"why":`); json_quote(b, e.why)
@@ -721,6 +740,20 @@ overlay_deactivate_mod_owned :: proc(only_id: string) -> bool {
 }
 
 // ---- command handlers ----
+
+@(private = "package")
+harness_overlay_list_collect :: proc(allocator := context.temp_allocator) -> []Ui_Cp_Overlay {
+	sync.lock(&overlay_store.mu)
+	defer sync.unlock(&overlay_store.mu)
+	overlay_store_load_locked()
+
+	if len(overlay_store.entries) == 0 do return nil
+	out := make([]Ui_Cp_Overlay, len(overlay_store.entries), allocator)
+	for e, i in overlay_store.entries {
+		out[i] = overlay_to_cp(e, clone = true, allocator = allocator)
+	}
+	return out
+}
 
 apply_harness_overlay_list :: proc(c: Harness_Overlay_List) -> (Result, bool) {
 	sync.lock(&overlay_store.mu)

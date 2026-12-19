@@ -1285,7 +1285,7 @@ subagent_write_json_str_array :: proc(b: ^strings.Builder, items: []string) {
 }
 
 @(private = "file")
-subagent_write_shadow_array_json :: proc(b: ^strings.Builder, items: []Subagent_Shadow_Info) {
+subagent_write_shadow_array_json :: proc(b: ^strings.Builder, items: []Atlas_Wire_Subagent_Shadow) {
 	strings.write_byte(b, '[')
 	for sh, idx in items {
 		if idx > 0 do strings.write_byte(b, ',')
@@ -1301,7 +1301,7 @@ subagent_write_shadow_array_json :: proc(b: ^strings.Builder, items: []Subagent_
 }
 
 @(private = "file")
-subagent_write_profile_view_json :: proc(b: ^strings.Builder, v: Subagent_Profile_View) {
+subagent_write_profile_view_json :: proc(b: ^strings.Builder, v: Atlas_Wire_Subagent_Profile) {
 	strings.write_string(b, `{"role":`); json_quote(b, v.role)
 	strings.write_string(b, `,"slug":`); json_quote(b, v.slug)
 	fmt.sbprintf(b, `,"is_builtin":%s,"scope_kind":`, v.is_builtin ? "true" : "false")
@@ -1331,6 +1331,207 @@ subagent_write_profile_view_json :: proc(b: ^strings.Builder, v: Subagent_Profil
 	subagent_write_shadow_array_json(b, v.shadowed_by)
 	if v.archived_ts > 0 do fmt.sbprintf(b, `,"archived_ts":%d`, v.archived_ts)
 	strings.write_byte(b, '}')
+}
+
+@(private = "file")
+subagent_shadows_to_wire :: proc(items: []Subagent_Shadow_Info, allocator := context.temp_allocator) -> []Atlas_Wire_Subagent_Shadow {
+	if len(items) == 0 do return nil
+	out := make([]Atlas_Wire_Subagent_Shadow, len(items), allocator)
+	for sh, i in items {
+		out[i] = {
+			harness        = sh.harness,
+			account        = sh.account,
+			source_path    = sh.source_path,
+			scope_kind     = sh.scope_kind,
+			pi_native_wins = sh.pi_native_wins,
+			reason         = sh.reason,
+		}
+	}
+	return out
+}
+
+@(private = "file")
+subagent_profiles_to_wire :: proc(items: []Subagent_Profile_View, allocator := context.temp_allocator) -> []Atlas_Wire_Subagent_Profile {
+	if len(items) == 0 do return nil
+	out := make([]Atlas_Wire_Subagent_Profile, len(items), allocator)
+	for v, i in items {
+		out[i] = {
+			role             = v.role,
+			slug             = v.slug,
+			is_builtin       = v.is_builtin,
+			scope_kind       = v.scope_kind,
+			project_path     = v.project_path,
+			title            = v.title,
+			description      = v.description,
+			read_only        = v.read_only,
+			mode             = v.mode,
+			model            = v.model,
+			thinking         = v.thinking,
+			fallback_models  = v.fallback_models,
+			cross_provider   = v.cross_provider,
+			tools            = v.tools,
+			exclude_tools    = v.exclude_tools,
+			skills           = v.skills,
+			mcp_servers      = v.mcp_servers,
+			harnesses        = v.harnesses,
+			projects         = v.projects,
+			async            = v.async,
+			timeout_ms       = v.timeout_ms,
+			path             = v.path,
+			exists           = v.exists,
+			customized       = v.customized,
+			text             = v.text,
+			default_text     = v.default_text,
+			hash             = v.hash,
+			bytes            = v.bytes,
+			lines            = v.lines,
+			estimated_tokens = v.estimated_tokens,
+			shadowed_by      = subagent_shadows_to_wire(v.shadowed_by, allocator),
+			archived_ts      = v.archived_ts,
+		}
+	}
+	return out
+}
+
+@(private = "package")
+subagent_profiles_collect :: proc(caller: Caller, allocator := context.temp_allocator) -> (out: Atlas_Wire_Subagent_Profiles, err: string) {
+	proj_sess, is_proj := memory_caller_project_session(caller)
+	scoped := is_proj && proj_sess != nil
+	// Unbound .Panel callers (no session) and unbound remote hub control callers
+	// receive global-only profiles — never local project prompts or filesystem paths.
+	global_only := (is_proj && proj_sess == nil) || (!is_proj && caller_from_hub(caller) && caller.kind != .UI)
+	caller_canon := ""
+	if scoped {
+		sess_scope, sc_err := skills_resolve_caller_scope(
+			caller,
+			0,
+			"project tabs can only inspect subagent profiles for their own project",
+			context.temp_allocator,
+		)
+		if sc_err != "" do return {}, sc_err
+		caller_canon = scope_canonical_repo_root(sess_scope.project_root, context.temp_allocator)
+	}
+
+	adir := subagent_profiles_dir(allocator)
+	custom_managed := subagent_load_custom_managed_profiles(allocator)
+	project_managed: [dynamic]Subagent_Profile_View
+	if !global_only {
+		project_managed = subagent_load_project_managed_profiles(allocator)
+	}
+	raw_customs := subagent_discover_custom_files(allocator)
+
+	all_profiles := make([dynamic]Subagent_Profile_View, 0, len(SUBAGENT_ROLES) + len(custom_managed) + len(project_managed), context.temp_allocator)
+	for m in SUBAGENT_ROLES {
+		v := subagent_load_role_profile(m, allocator)
+		if scoped || global_only {
+			if len(v.projects) > 0 {
+				kept_p := make([dynamic]string, 0, len(v.projects), allocator)
+				if scoped && caller_canon != "" {
+					for sp in v.projects {
+						if scope_project_entry_matches(sp, caller_canon) do append(&kept_p, sp)
+					}
+				}
+				v.projects = kept_p[:]
+			}
+		}
+		append(&all_profiles, v)
+	}
+	// The archived custom profiles (agents/.archived/) go to `archived`, filtered for the caller as
+	// the active ones are.
+	archived := make([dynamic]Subagent_Profile_View, 0, 4, context.temp_allocator)
+	archived_custom := subagent_load_custom_managed_profiles(allocator, archived = true)
+	for list, li in ([2][]Subagent_Profile_View{custom_managed[:], archived_custom[:]}) {
+		dest := li == 0 ? &all_profiles : &archived
+		for cv_in in list {
+			cv := cv_in
+			if scoped {
+				if len(cv.projects) > 0 {
+					kept_p := make([dynamic]string, 0, len(cv.projects), allocator)
+					if caller_canon != "" {
+						for sp in cv.projects {
+							if scope_project_entry_matches(sp, caller_canon) do append(&kept_p, sp)
+						}
+					}
+					if len(kept_p) == 0 do continue
+					cv.projects = kept_p[:]
+				}
+			} else if global_only {
+				if len(cv.projects) > 0 do continue
+			}
+			append(dest, cv)
+		}
+	}
+	if !global_only {
+		archived_project := subagent_load_project_managed_profiles(allocator, archived = true)
+		for list, li in ([2][]Subagent_Profile_View{project_managed[:], archived_project[:]}) {
+			dest := li == 0 ? &all_profiles : &archived
+			for pv in list {
+				if scoped {
+					if caller_canon == "" || !scope_project_entry_matches(pv.project_path, caller_canon) do continue
+				}
+				append(dest, pv)
+			}
+		}
+	}
+
+	customs := make([dynamic]Subagent_Custom_File, 0, len(raw_customs), context.temp_allocator)
+	for cf in raw_customs {
+		if cf.scope_kind == "project" {
+			if global_only do continue
+			if scoped {
+				if caller_canon == "" || !scope_project_entry_matches(cf.project_path, caller_canon) do continue
+			}
+		}
+		append(&customs, cf)
+	}
+
+	// Attach shadowing AFTER caller filtering so shadowed_by never leaks foreign project paths.
+	subagent_attach_shadowing(all_profiles[:], customs[:], allocator)
+
+	out.agents_dir = adir
+	out.profiles = subagent_profiles_to_wire(all_profiles[:], allocator)
+	out.archived = subagent_profiles_to_wire(archived[:], allocator)
+
+	if len(customs) > 0 {
+		cf_out := make([]Atlas_Wire_Subagent_Custom_File, len(customs), allocator)
+		for cf, i in customs {
+			cf_out[i] = {
+				harness             = cf.harness,
+				name                = cf.name,
+				path                = cf.path,
+				scope_kind          = cf.scope_kind,
+				project_path        = cf.project_path,
+				account             = cf.account,
+				format              = cf.format,
+				can_archive         = cf.can_archive,
+				already_in_deckhand = cf.already_in_deckhand,
+				shadows             = subagent_shadows_to_wire(cf.shadows, allocator),
+				bytes               = cf.bytes,
+				lines               = cf.lines,
+				estimated_tokens    = cf.estimated_tokens,
+			}
+		}
+		out.custom_files = cf_out
+	}
+
+	if len(SUBAGENT_TEMPLATES) > 0 {
+		tpls := make([]Atlas_Wire_Subagent_Template, len(SUBAGENT_TEMPLATES), allocator)
+		for tpl, i in SUBAGENT_TEMPLATES {
+			tpls[i] = {
+				id             = tpl.id,
+				title          = tpl.title,
+				description    = tpl.description,
+				mode           = tpl.mode,
+				thinking       = tpl.thinking,
+				cross_provider = tpl.cross_provider,
+				tools          = tpl.tools,
+				skills         = tpl.skills,
+				mcp_servers    = tpl.mcp_servers,
+			}
+		}
+		out.templates = tpls
+	}
+	return out, ""
 }
 
 // A file's modification time, unix seconds (0: cannot stat it).
@@ -1403,113 +1604,23 @@ subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) ->
 		strings.write_string(&b, "}}")
 		return {ok = true, data = strings.to_string(b)}, false
 	}
-	proj_sess, is_proj := memory_caller_project_session(caller)
-	scoped := is_proj && proj_sess != nil
-	// Unbound .Panel callers (no session) and unbound remote hub control callers
-	// receive global-only profiles — never local project prompts or filesystem paths.
-	global_only := (is_proj && proj_sess == nil) || (!is_proj && caller_from_hub(caller) && caller.kind != .UI)
-	caller_canon := ""
-	if scoped {
-		sess_scope, sc_err := skills_resolve_caller_scope(
-			caller,
-			0,
-			"project tabs can only inspect subagent profiles for their own project",
-			context.temp_allocator,
-		)
-		if sc_err != "" do return fail(sc_err), false
-		caller_canon = scope_canonical_repo_root(sess_scope.project_root, context.temp_allocator)
-	}
-
-	adir := subagent_profiles_dir(context.temp_allocator)
-	custom_managed := subagent_load_custom_managed_profiles(context.temp_allocator)
-	project_managed: [dynamic]Subagent_Profile_View
-	if !global_only {
-		project_managed = subagent_load_project_managed_profiles(context.temp_allocator)
-	}
-	raw_customs := subagent_discover_custom_files(context.temp_allocator)
-
-	all_profiles := make([dynamic]Subagent_Profile_View, 0, len(SUBAGENT_ROLES) + len(custom_managed) + len(project_managed), context.temp_allocator)
-	for m in SUBAGENT_ROLES {
-		v := subagent_load_role_profile(m, context.temp_allocator)
-		if scoped || global_only {
-			if len(v.projects) > 0 {
-				kept_p := make([dynamic]string, 0, len(v.projects), context.temp_allocator)
-				if scoped && caller_canon != "" {
-					for sp in v.projects {
-						if scope_project_entry_matches(sp, caller_canon) do append(&kept_p, sp)
-					}
-				}
-				v.projects = kept_p[:]
-			}
-		}
-		append(&all_profiles, v)
-	}
-	// The archived custom profiles (agents/.archived/) go to `archived`, filtered for the caller as
-	// the active ones are.
-	archived := make([dynamic]Subagent_Profile_View, 0, 4, context.temp_allocator)
-	archived_custom := subagent_load_custom_managed_profiles(context.temp_allocator, archived = true)
-	for list, li in ([2][]Subagent_Profile_View{custom_managed[:], archived_custom[:]}) {
-		dest := li == 0 ? &all_profiles : &archived
-		for cv_in in list {
-			cv := cv_in
-			if scoped {
-				if len(cv.projects) > 0 {
-					kept_p := make([dynamic]string, 0, len(cv.projects), context.temp_allocator)
-					if caller_canon != "" {
-						for sp in cv.projects {
-							if scope_project_entry_matches(sp, caller_canon) do append(&kept_p, sp)
-						}
-					}
-					if len(kept_p) == 0 do continue
-					cv.projects = kept_p[:]
-				}
-			} else if global_only {
-				if len(cv.projects) > 0 do continue
-			}
-			append(dest, cv)
-		}
-	}
-	if !global_only {
-		archived_project := subagent_load_project_managed_profiles(context.temp_allocator, archived = true)
-		for list, li in ([2][]Subagent_Profile_View{project_managed[:], archived_project[:]}) {
-			dest := li == 0 ? &all_profiles : &archived
-			for pv in list {
-				if scoped {
-					if caller_canon == "" || !scope_project_entry_matches(pv.project_path, caller_canon) do continue
-				}
-				append(dest, pv)
-			}
-		}
-	}
-
-	customs := make([dynamic]Subagent_Custom_File, 0, len(raw_customs), context.temp_allocator)
-	for cf in raw_customs {
-		if cf.scope_kind == "project" {
-			if global_only do continue
-			if scoped {
-				if caller_canon == "" || !scope_project_entry_matches(cf.project_path, caller_canon) do continue
-			}
-		}
-		append(&customs, cf)
-	}
-
-	// Attach shadowing AFTER caller filtering so shadowed_by never leaks foreign project paths.
-	subagent_attach_shadowing(all_profiles[:], customs[:], context.temp_allocator)
+	out, err := subagent_profiles_collect(caller, context.temp_allocator)
+	if err != "" do return fail(err), false
 
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"agents_dir":`); json_quote(&b, adir)
+	strings.write_string(&b, `{"agents_dir":`); json_quote(&b, out.agents_dir)
 	strings.write_string(&b, `,"profiles":[`)
-	for v, i in all_profiles {
+	for v, i in out.profiles {
 		if i > 0 do strings.write_byte(&b, ',')
 		subagent_write_profile_view_json(&b, v)
 	}
 	strings.write_string(&b, `],"archived":[`)
-	for v, i in archived {
+	for v, i in out.archived {
 		if i > 0 do strings.write_byte(&b, ',')
 		subagent_write_profile_view_json(&b, v)
 	}
 	strings.write_string(&b, `],"custom_files":[`)
-	for cf, i in customs {
+	for cf, i in out.custom_files {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"harness":`); json_quote(&b, cf.harness)
 		strings.write_string(&b, `,"name":`); json_quote(&b, cf.name)
@@ -1525,7 +1636,7 @@ subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) ->
 		fmt.sbprintf(&b, `,"bytes":%d,"lines":%d,"estimated_tokens":%d}`, cf.bytes, cf.lines, cf.estimated_tokens)
 	}
 	strings.write_string(&b, `],"templates":[`)
-	for tpl, i in SUBAGENT_TEMPLATES {
+	for tpl, i in out.templates {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`); json_quote(&b, tpl.id)
 		strings.write_string(&b, `,"title":`); json_quote(&b, tpl.title)

@@ -287,22 +287,46 @@ rejection_record :: proc(signature, target_surface, scope_key, summary, reason: 
 
 // ---- command handlers ----
 
-rejection_list_apply :: proc(c: Rejection_List, caller: Caller) -> (Result, bool) {
+@(private = "package")
+rejection_list_collect :: proc(allocator := context.temp_allocator) -> (out: Atlas_Wire_Rejection_List, err: string) {
 	sync.lock(&rejection_mu)
-	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	entries, lerr := rejection_store_load_locked(allocator)
 	sync.unlock(&rejection_mu)
+	if lerr != "" do return {}, lerr
+
+	count := 0
+	for e in entries do if e.target_surface == "customization" do count += 1
+	out.count = count
+	if count > 0 {
+		list := make([]Atlas_Wire_Rejection, count, allocator)
+		written := 0
+		// Newest first.
+		#reverse for e in entries {
+			if e.target_surface != "customization" do continue
+			list[written] = {
+				id             = e.id,
+				signature      = e.signature,
+				target_surface = e.target_surface,
+				scope_key      = e.scope_key,
+				summary        = e.summary,
+				reason         = e.reason,
+				created_ts     = e.created_ts,
+			}
+			written += 1
+		}
+		out.entries = list
+	}
+	return out, ""
+}
+
+rejection_list_apply :: proc(c: Rejection_List, caller: Caller) -> (Result, bool) {
+	out, lerr := rejection_list_collect(context.temp_allocator)
 	if lerr != "" do return fail(lerr), false
 
 	b := strings.builder_make(context.temp_allocator)
-	count := 0
-	for e in entries do if e.target_surface == "customization" do count += 1
-	fmt.sbprintf(&b, `{{"count":%d,"entries":[`, count)
-	// Newest first.
-	written := 0
-	#reverse for e in entries {
-		if e.target_surface != "customization" do continue
-		if written > 0 do strings.write_byte(&b, ',')
-		written += 1
+	fmt.sbprintf(&b, `{{"count":%d,"entries":[`, out.count)
+	for e, i in out.entries {
+		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`); json_quote(&b, e.id)
 		strings.write_string(&b, `,"signature":`); json_quote(&b, e.signature)
 		strings.write_string(&b, `,"target_surface":`); json_quote(&b, e.target_surface)

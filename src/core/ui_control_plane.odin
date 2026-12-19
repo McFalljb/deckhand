@@ -685,39 +685,27 @@ ui_cp_grants :: proc(cp: ^Ui_Control_Plane) {
 	cp.grants, cp.groups, cp.propose_only, cp.grants_error = delegation_view_snapshot()
 }
 
-// One list command's answer, decoded (its error, or the decode's).
-@(private = "file")
-ui_cp_decode :: proc(r: Result, out: ^$T) -> string {
-	if !r.ok do return r.error != "" ? r.error : "unavailable"
-	if ok, err := atlas_wire_decode(r.data, out); !ok do return err
-	return ""
-}
-
 // Atlas's lists as this Mac's user reads them (the commands' own projections: redacted where
 // they redact). Reads only.
 @(private = "file")
 ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	frame_io_part("atlas") // frame_io.odin
-	me := Caller{kind = .UI}
-	r: Result
 	a.notes_warning = agent_prompt_warning()
-	r, _ = rejection_list_apply(Rejection_List{}, me)
-	ui_cp_decode(r, &a.dismissed)
-	r, _ = proposal_list_apply(Proposal_List{brief = true}, me)
-	a.proposals_error = ui_cp_decode(r, &a.proposals)
+	a.dismissed, _ = rejection_list_collect()
+	a.proposals, a.proposals_error = proposal_list_collect()
 	// the changes only: never every entry's prev_snapshot, which the Ship's Log does not show
-	a.ledger_error = ui_cp_decode(ledger_changes_list(UI_CP_LEDGER_LIMIT), &a.ledger)
-	r, _ = adoption_list_apply(Adoption_List{}, me)
-	a.adoptions_error = ui_cp_decode(r, &a.adoptions)
+	a.ledger = ledger_list_collect(nil, UI_CP_LEDGER_LIMIT, include_entries = false, prev_snapshot = false)
+	a.ledger_error = ""
+	a.adoptions = adoption_list_collect()
+	a.adoptions_error = ""
 	// the mods live in the core, which sends its list (ui_supervisor.odin); a window gathering its own
 	// (an older core) has none in its process
 	if replica_process do a.mods_error = "Update Deckhand's core to list its mods here"
 	else {
-		r, _ = apply_mod_list(Mod_List{})
-		a.mods_error = ui_cp_decode(r, &a.mods)
+		a.mods = mod_list_collect()
+		a.mods_error = ""
 	}
-	r, _ = memory_list_apply(Memory_List{limit = UI_CP_MEMORY_LIMIT}, me)
-	a.memory_error = ui_cp_decode(r, &a.memory)
+	a.memory, a.memory_error = memory_list_collect(limit = UI_CP_MEMORY_LIMIT)
 }
 
 // Use the same read-only inventory sources as the local user's commands. Never
@@ -731,10 +719,8 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 		pi_models_refresh()
 	}
 	cp.models = pi_models_snapshot()
-	r, _ := skills_inventory_apply(Skills_Inventory{project_id = cp.project}, me)
-	ui_cp_decode(r, &cp.skills)
-	r, _ = subagent_profiles_get_apply(Subagent_Profiles_Get{}, me)
-	ui_cp_decode(r, &cp.profiles)
+	cp.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = cp.project}, me)
+	cp.profiles, _ = subagent_profiles_collect(me)
 	// Skills and project profiles already have physical paths. Pin the global
 	// profiles to the same root as the writer, even before a built-in exists.
 	// Resolve only the root: links below it must still fail the no-follow checks.
@@ -744,8 +730,7 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 			x.path = strings.concatenate({real, strings.trim_prefix(x.path, root)}, context.temp_allocator)
 		}
 	}
-	r, _ = apply_harness_overlay_list({})
-	ui_cp_decode(r, &cp.overlays)
+	cp.overlays.overlays = harness_overlay_list_collect()
 	cp.plugins.allocator, cp.mcp.allocator = context.temp_allocator, context.temp_allocator
 	for a in claude_accounts(.Claude) {
 		name := strings.clone(a.label, context.temp_allocator)

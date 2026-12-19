@@ -304,11 +304,11 @@ toml_codex_agent_and_scan_iter :: proc(t: ^testing.T) {
 
 @(test)
 toml_codex_digest_and_secret_safe_mcp :: proc(t: ^testing.T) {
-	// Line-state invariant sweep: depth >= 0, valid ml, handles escaped \" inside """.
+	// Line-state invariant sweep: depth >= 0, valid ml, handles escaped \""" inside """.
 	st: Toml_Line_State
 	lines := []string{
 		`note = """`,
-		`escaped \" inside multiline`,
+		`escaped \""" inside multiline`,
 		`[projects]`,
 		`still inside """`,
 		`args = [`,
@@ -370,14 +370,20 @@ toml_codex_digest_and_secret_safe_mcp :: proc(t: ^testing.T) {
 	d_qp, ok_qp := codex_config_digest(cfg)
 	testing.expect(t, ok_qp && d_qp != d0, "quoted [\"projects\"] must stay in digest")
 
-	// Escaped \" inside multiline string does not prematurely close """ and hide a following line.
-	ml_base := "note = \"\"\"\nline \\\"\n[projects]\nkeep = 1\n\"\"\"\n"
-	ml_edit := "note = \"\"\"\nline \\\"\n[projects]\nkeep = 2\n\"\"\"\n"
+	// Escaped \""" inside multiline string must not prematurely close """ and drop following [projects] lines.
+	ml_base := "note = \"\"\"\nline \\\"\"\"\n[projects]\nkeep = 1\n\"\"\"\n"
+	ml_edit := "note = \"\"\"\nline \\\"\"\"\n[projects]\nkeep = 2\n\"\"\"\n"
 	testing.expect(t, os.write_entire_file(cfg, transmute([]u8)ml_base) == nil)
 	d_ml1, ok_ml1 := codex_config_digest(cfg)
 	testing.expect(t, os.write_entire_file(cfg, transmute([]u8)ml_edit) == nil)
 	d_ml2, ok_ml2 := codex_config_digest(cfg)
-	testing.expect(t, ok_ml1 && ok_ml2 && d_ml1 != d_ml2, "edit after \\\" inside multiline string must change digest")
+	testing.expect(t, ok_ml1 && ok_ml2 && d_ml1 != d_ml2, "edit after \\\"\"\" inside multiline string must change digest")
+
+	// service_spec_parse public boundary: reject trailing comma and explicit '+' sign in ports.
+	_, svc_ok_comma, svc_err_comma := service_spec_parse("command = \"echo hi\"\nports = [8787,]\n")
+	testing.expect(t, !svc_ok_comma && svc_err_comma != "", "service_spec_parse must reject trailing comma in ports")
+	_, svc_ok_plus, svc_err_plus := service_spec_parse("command = \"echo hi\"\nports = [+8787]\n")
+	testing.expect(t, !svc_ok_plus && svc_err_plus != "", "service_spec_parse must reject signed +port")
 
 	// Secret-safe MCP header-only scanning (ui_cp_codex_mcp).
 	secret := "sk-live-secret-token-9999"

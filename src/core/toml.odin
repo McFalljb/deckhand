@@ -425,6 +425,7 @@ toml_line_state_check :: proc(st: Toml_Line_State) -> bool {
 // multi-line strings (`"""` with backslash escape awareness, or `'''`).
 toml_scan_line_state :: proc(line: string, st_in: Toml_Line_State) -> (st: Toml_Line_State) {
 	st = st_in
+	when TEST_HOOKS do defer if !toml_line_state_check(st) do panic("toml: invalid line state")
 	i, n := 0, len(line)
 	for i < n {
 		if st.ml != "" {
@@ -475,11 +476,6 @@ toml_flat_iter_init :: proc(src: string, strict_basic_strings := true, allocator
 	return {lines = strings.split_lines(src, allocator), strict_basic_strings = strict_basic_strings}
 }
 
-toml_flat_iter_destroy :: proc(it: ^Toml_Flat_Iter, allocator := context.temp_allocator) {
-	delete(it.lines, allocator)
-	it^ = {}
-}
-
 toml_flat_next :: proc(it: ^Toml_Flat_Iter, allocator := context.temp_allocator) -> (entry: Toml_Flat_Entry, ok: bool) {
 	for it.index < len(it.lines) {
 		line := strings.trim_space(toml_strip_comment(it.lines[it.index], it.strict_basic_strings))
@@ -512,11 +508,10 @@ toml_flat_next :: proc(it: ^Toml_Flat_Iter, allocator := context.temp_allocator)
 Toml_Event_Kind :: enum { Table, Key_Value }
 
 Toml_Event :: struct {
-	kind:     Toml_Event_Kind,
-	header:   Toml_Table_Header, // populated when kind == .Table
-	raw_line: string,            // raw header line when kind == .Table
-	key:      string,            // trimmed key when kind == .Key_Value
-	value:    string,            // decoded string or trimmed bare value when kind == .Key_Value
+	kind:   Toml_Event_Kind,
+	header: Toml_Table_Header, // populated when kind == .Table
+	key:    string,            // trimmed key when kind == .Key_Value
+	value:  string,            // decoded string or trimmed bare value when kind == .Key_Value
 }
 
 Toml_Scan_Iter :: struct {
@@ -585,7 +580,7 @@ toml_scan_next :: proc(it: ^Toml_Scan_Iter, allocator := context.temp_allocator)
 			it.pos = i
 			hdr, hok := toml_parse_table_header(raw_line, allocator)
 			if !hok do continue
-			return {kind = .Table, header = hdr, raw_line = raw_line}, true
+			return {kind = .Table, header = hdr}, true
 		}
 
 		k_start := i

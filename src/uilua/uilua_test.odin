@@ -1924,10 +1924,10 @@ props_memo_reload_and_invalidation_clear_cache :: proc(t: ^testing.T) {
 // Covers module-scope upvalue/closure memoization contracts against an unmemoized oracle:
 // (a) mutating a module _ENV global invalidates memo and re-renders fresh text;
 // (b) mutating a local read through a nested helper closure invalidates memo;
-// (c) reassigning a closure in a module local / _ENV (with GC churn) gets a new UI_REG_FN_ID and invalidates memo;
-// (d) idiomatic module global helper `function helper() ... end` and self-referential
-//     `local M = {}; function M.label() return M.name end` memoize cleanly (memo_hits > 0)
-//     AND still re-render when their underlying state changes.
+// (c) reassigning zero-upvalue closures in a module local / _ENV (with GC churn) invalidates memo via UI_REG_FN_ID;
+// (d) idiomatic module global helper `function helper() ... end` memoizes cleanly via factored module_env
+//     and re-renders when its _ENV state changes; self-referential non-_ENV `local M = {}; function M.label() ... end`
+//     soundly refuses memoization (has_props_hash == false, memo_hits == 0) while matching the oracle.
 @(test)
 props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
 	pkg := with_files(t,
@@ -1964,9 +1964,9 @@ props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
 			end,
 			render = function() return ui.text{key = "t", "nested:" .. tostring(read())} end,
 		}`},
-		// (c) Reassigning closures in both a module local and _ENV with allocation churn to drive GC.
-		{"deckhand/components/reassign_fn.lua", `local cur_fn = function() return "fn:0" end
-		env_fn = function() return "efn:0" end
+		// (c) Reassigning zero-upvalue closures in both a module local and _ENV with allocation churn.
+		{"deckhand/components/reassign_fn.lua", `local cur_fn = function() return "init" end
+		env_fn = function() return "einit" end
 		local last_gen = 0
 		return ui.component{
 			id = "deckhand.reassign_fn", api = 1,
@@ -1981,11 +1981,11 @@ props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
 					for i = 1, 512 do junk[i] = {i, "gc_" .. tostring(g) .. "_" .. tostring(i)} end
 					junk = nil
 					if g % 2 == 1 then
-						cur_fn = function() return "fn:odd:" .. tostring(g) end
-						env_fn = function() return "efn:odd:" .. tostring(g) end
+						cur_fn = function() return "odd" end
+						env_fn = function() return "eodd" end
 					else
-						cur_fn = function() return "fn:even:" .. tostring(g) end
-						env_fn = function() return "efn:even:" .. tostring(g) end
+						cur_fn = function() return "even" end
+						env_fn = function() return "eeven" end
 					end
 				end
 				return {fixed = true}
@@ -2005,7 +2005,7 @@ props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
 			end,
 			render = function() return ui.text{key = "t", helper()} end,
 		}`},
-		// (d2) Idiomatic `local M = {}; function M.label() return M.name end` self-referential table.
+		// (d2) Self-referential non-_ENV `local M = {}; function M.label() return M.name end` table.
 		{"deckhand/components/method_tbl.lua", `local M = {name = "m0"}
 		function M.label()
 			return "mt:" .. tostring(M.name)
@@ -2061,18 +2061,22 @@ props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
 	gh_key := "deckhand.global_helper@deckhand.root/gh"
 	mt_key := "deckhand.method_tbl@deckhand.root/mt"
 
-	// All 5 units (including global_helper and method_tbl with _ENV/M back-edges) must be hashable.
-	for k in ([]string{eg_key, nu_key, rf_key, gh_key, mt_key}) {
+	// Hashable units (including global_helper via factored module_env) cache props hashes;
+	// self-referential non-_ENV method_tbl soundly refuses hashing.
+	for k in ([]string{eg_key, nu_key, rf_key, gh_key}) {
 		u := hm.cur.units[PROFILE_DESKTOP][k]
 		testing.expectf(t, u != nil && u.has_props_hash, "%s must produce a cached props hash", k)
 	}
+	testing.expect(t, !hm.cur.units[PROFILE_DESKTOP][mt_key].has_props_hash, "non-_ENV cyclic method_tbl must not cache props hash")
 
-	// Unchanged bump (only `tick` changes): ALL 5 units must memo-hit!
+	// Unchanged bump (only `tick` changes): all 4 hashable units memo-hit; method_tbl always renders.
 	step(t, &hm, &ho, `{"tick":1,"banner":"init","hidden":0,"fn_gen":0,"gh":"g0","mt":"m0"}`, "noop tick 1")
-	for k in ([]string{eg_key, nu_key, rf_key, gh_key, mt_key}) {
+	for k in ([]string{eg_key, nu_key, rf_key, gh_key}) {
 		testing.expectf(t, host_renders(&hm, PROFILE_DESKTOP, k) == 1, "%s must not re-render on noop tick (got %d)", k, host_renders(&hm, PROFILE_DESKTOP, k))
 		testing.expectf(t, host_memo_hits(&hm, PROFILE_DESKTOP, k) == 1, "%s must memo-hit on noop tick (got %d)", k, host_memo_hits(&hm, PROFILE_DESKTOP, k))
 	}
+	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, mt_key), 0)
+	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, mt_key), 2)
 
 	// (a) Mutate module _ENV global `banner`: only env_global misses and updates text.
 	step(t, &hm, &ho, `{"tick":2,"banner":"fresh","hidden":0,"fn_gen":0,"gh":"g0","mt":"m0"}`, "env_global mutate")
@@ -2080,7 +2084,7 @@ props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.env_global")].text), "env:fresh")
 	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, eg_key), 2)
 	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, gh_key), 2)
-	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, mt_key), 2)
+	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, mt_key), 0)
 
 	// (b) Mutate local `hidden` read only through nested helper `read()`: nested_upval misses and updates.
 	step(t, &hm, &ho, `{"tick":3,"banner":"fresh","hidden":77,"fn_gen":0,"gh":"g0","mt":"m0"}`, "nested_upval mutate")
@@ -2088,35 +2092,37 @@ props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.nested_upval")].text), "nested:77")
 	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, nu_key), 2)
 
-	// (c) Reassign closures in module local + _ENV across several generations with GC churn.
+	// (c) Reassign zero-upvalue closures in module local + _ENV across generations with GC churn.
 	// Added test components run in VM_UNTRUSTED (trust = .User).
 	for g in 1 ..= 4 {
 		prev_id := hm.cur.vms[VM_UNTRUSTED].next_fn_id
 		js := fmt.tprintf(`{{"tick":%d,"banner":"fresh","hidden":77,"fn_gen":%d,"gh":"g0","mt":"m0"}}`, 3+g, g)
 		step(t, &hm, &ho, js, fmt.tprintf("reassign_fn gen %d", g))
 		tr = &hm.profiles[PROFILE_DESKTOP].tree
-		parity := g % 2 == 1 ? "odd" : "even"
-		want := fmt.tprintf("fn:%s:%d|efn:%s:%d", parity, g, parity, g)
+		want := g % 2 == 1 ? "odd|eodd" : "even|eeven"
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.reassign_fn")].text), want)
-		testing.expectf(t, hm.cur.vms[VM_UNTRUSTED].next_fn_id >= prev_id + 2, "gen %d: reassigned local + _ENV closures must receive new UI_REG_FN_IDs (prev=%d cur=%d)", g, prev_id, hm.cur.vms[VM_UNTRUSTED].next_fn_id)
+		if g <= 2 {
+			testing.expectf(t, hm.cur.vms[VM_UNTRUSTED].next_fn_id >= prev_id + 2, "gen %d: first odd/even zero-upvalue closures must mint new UI_REG_FN_IDs (prev=%d cur=%d)", g, prev_id, hm.cur.vms[VM_UNTRUSTED].next_fn_id)
+		}
 		testing.expect(t, hm.cur.units[PROFILE_DESKTOP][rf_key].has_props_hash, "reassign_fn must stay hashable")
 		testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, rf_key), 1+g)
 	}
 
-	// (d) Mutate global_helper's _ENV value and method_tbl's M.name: both must invalidate and re-render,
-	// then memo-hit again on the next unchanged tick.
+	// (d) Mutate global_helper's _ENV value and method_tbl's M.name: both update to match oracle;
+	// global_helper memo-hits again on the next unchanged tick while method_tbl keeps memo_hits == 0.
 	step(t, &hm, &ho, `{"tick":10,"banner":"fresh","hidden":77,"fn_gen":4,"gh":"g1","mt":"m1"}`, "helpers mutate")
 	tr = &hm.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.global_helper")].text), "gh:g1")
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.method_tbl")].text), "mt:m1")
 	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, gh_key), 2)
-	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, mt_key), 2)
+	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, mt_key), 0)
 
 	gh_h := host_memo_hits(&hm, PROFILE_DESKTOP, gh_key)
-	mt_h := host_memo_hits(&hm, PROFILE_DESKTOP, mt_key)
+	mt_r := host_renders(&hm, PROFILE_DESKTOP, mt_key)
 	step(t, &hm, &ho, `{"tick":11,"banner":"fresh","hidden":77,"fn_gen":4,"gh":"g1","mt":"m1"}`, "helpers hit again")
 	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, gh_key), 2)
-	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, mt_key), 2)
 	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, gh_key), gh_h + 1)
-	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, mt_key), mt_h + 1)
+	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, mt_key), mt_r + 1)
+	testing.expect_value(t, host_memo_hits(&hm, PROFILE_DESKTOP, mt_key), 0)
+	testing.expect(t, !hm.cur.units[PROFILE_DESKTOP][mt_key].has_props_hash, "method_tbl remains unhashable")
 }

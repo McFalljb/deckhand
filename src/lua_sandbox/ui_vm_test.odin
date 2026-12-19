@@ -236,7 +236,19 @@ ui_vm_render_memo_pins_every_input_field :: proc(t: ^testing.T) {
 		end,
 	}`
 	if !testing.expect_value(t, ui_vm_load(vm, "mod_a", src, "deckhand", "a.lua", context.temp_allocator), "") do return
-	if !testing.expect_value(t, ui_vm_load(vm, "mod_b", src, "deckhand", "b.lua", context.temp_allocator), "") do return
+	// Alias UI_REG_MODS["mod_b"] = UI_REG_MODS["mod_a"] so mod_b shares the exact same closure
+	// and _ENV as mod_a — isolating in_.module in ui_hash_render_inputs.
+	{
+		L := vm.L
+		top := lua_gettop(L)
+		lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+		lua_push_odin_string(L, "mod_b")
+		lua_push_odin_string(L, "mod_a")
+		lua_rawget(L, -3)
+		lua_rawset(L, -3)
+		lua_pop(L, 1)
+		testing.expect_value(t, lua_gettop(L), top)
+	}
 
 	base_toks := [][2]string{{"accent", "#112233"}}
 	alt_toks := [][2]string{{"accent", "#445566"}}
@@ -293,16 +305,18 @@ ui_vm_render_memo_pins_every_input_field :: proc(t: ^testing.T) {
 	// tokens_hash == 0 fallback hashes tokens slice directly.
 	{m := base; m.tokens = alt_toks; expect_miss(t, vm, "tokens fallback (changed)", m, base_hash)}
 	{m := base; m.tokens = nil; expect_miss(t, vm, "tokens fallback (empty)", m, base_hash)}
-	// tokens_hash != 0 takes precedence and differentiates distinct token hashes.
+	// tokens_hash != 0 takes precedence over tokens slice and differentiates distinct token hashes.
 	th1_in := base
 	th1_in.tokens_hash = 0x1111_2222_3333_4444
 	h_th1 := expect_miss(t, vm, "tokens_hash != 0 (first)", th1_in, base_hash)
 	{
-		// Repeating the same tokens_hash hits.
+		// Changing tokens slice while keeping the same non-zero tokens_hash must still hit.
+		th1_alt := th1_in
+		th1_alt.tokens = alt_toks
 		m := UI_Render_Memo{has_prev = true, prev_hash = h_th1}
-		f, e, _ := ui_vm_render(vm, th1_in, context.temp_allocator, &m)
+		f, e, _ := ui_vm_render(vm, th1_alt, context.temp_allocator, &m)
 		defer uiir.tree_destroy(&f)
-		testing.expectf(t, e == "" && m.hashable && m.hit && m.hash == h_th1, "tokens_hash repeat must hit")
+		testing.expectf(t, e == "" && m.hashable && m.hit && m.hash == h_th1, "non-zero tokens_hash must take precedence over tokens slice")
 	}
 	{
 		th2_in := th1_in
@@ -407,21 +421,40 @@ ui_hash_render_inputs_stack_balance_and_fn_id_gc :: proc(t: ^testing.T) {
 	end)()`, base_in)
 	testing.expect(t, !ok, "exceeding UI_HASH_MAX_FNS closures in upvalues must return hashable=false")
 
-	// (5) Self-referential _ENV helper and M.method back-edges in env != nil are hashable.
+	// (5) Global helper referencing _ENV is hashable via factored module_env; non-_ENV cycles
+	// (self-referential M.method and cyclic table aliasing) are soundly refused (ok == false).
 	_, ok = hash_exprs(t, vm, `{a = 1}`, `(function()
 		function helper() return "hi" end
 		return function() return helper() end
 	end)()`, base_in)
-	testing.expect(t, ok, "global helper referencing _ENV must be hashable via backref")
+	testing.expect(t, ok, "global helper referencing _ENV must be hashable via factored module_env")
 
 	_, ok = hash_exprs(t, vm, `{a = 1}`, `(function()
 		local M = {name = "alpha"}
 		function M.label() return M.name end
 		return function() return M.label() end
 	end)()`, base_in)
-	testing.expect(t, ok, "self-referential M.method upvalue must be hashable via backref")
+	testing.expect(t, !ok, "self-referential non-_ENV M.method cycle must return hashable=false")
+
+	// Cyclic table aliasing regression: distinct cycles (a.self=a, b.self=b) vs aliased (b=a)
+	// must both refuse hashing rather than risk colliding under depth-only backrefs.
+	_, ok = hash_exprs(t, vm, `{a = 1}`, `(function()
+		local a, b = {}, {}
+		a.self = a; b.self = b
+		return function() return a, b end
+	end)()`, base_in)
+	testing.expect(t, !ok, "distinct cyclic upvalue tables must return hashable=false")
+
+	_, ok = hash_exprs(t, vm, `{a = 1}`, `(function()
+		local a = {}
+		a.self = a
+		local b = a
+		return function() return a, b end
+	end)()`, base_in)
+	testing.expect(t, !ok, "aliased cyclic upvalue tables must return hashable=false")
 
 	// (6) UI_REG_FN_ID monotonic IDs + weak-key eviction across Lua GC cycles (eliminates LClosure* ABA).
+	// Toggle between zero-upvalue closures so no captured upvalue masks UI_REG_FN_ID detection.
 	count_fn_id_entries :: proc(L: ^State) -> int {
 		top := lua_gettop(L)
 		defer lua_settop(L, top)
@@ -435,16 +468,18 @@ ui_hash_render_inputs_stack_balance_and_fn_id_gc :: proc(t: ^testing.T) {
 		return n
 	}
 
-	mod_src :: `local cb = function() return "v0" end
-	local seq = 0
+	mod_src :: `local cb = function() return "init" end
+	local toggle = false
 	return ui.component{
 		id = "fn_id_gc",
 		select = function()
-			seq = seq + 1
-			if seq > 1 then
-				local cur = seq
-				-- Allocate a fresh closure each time (same proto, different LClosure*).
-				cb = function() return "v" .. tostring(cur) end
+			toggle = not toggle
+			-- Clear prior closure first so GC can collect it and reuse its LClosure* address.
+			cb = nil
+			if toggle then
+				cb = function() return "odd" end
+			else
+				cb = function() return "even" end
 			end
 			return {fixed = true}
 		end,
@@ -466,7 +501,7 @@ ui_hash_render_inputs_stack_balance_and_fn_id_gc :: proc(t: ^testing.T) {
 		f, e, _ := ui_vm_render(vm, gc_in, context.temp_allocator, &m)
 		uiir.tree_destroy(&f)
 		testing.expectf(t, e == "", "iter %d: %s", i, e)
-		testing.expectf(t, m.hashable && !m.hit, "iter %d: reassigned closure must miss memo", i)
+		testing.expectf(t, m.hashable && !m.hit, "iter %d: reassigned zero-upvalue closure must miss memo", i)
 		testing.expectf(t, vm.next_fn_id > prev_next_id, "iter %d: new closure must receive strictly greater monotonic id (prev=%d cur=%d)", i, prev_next_id, vm.next_fn_id)
 		testing.expectf(t, !seen_hashes[m.hash], "iter %d: reassigned closure must never collide with a prior hash (ABA)", i)
 		seen_hashes[m.hash] = true
@@ -480,4 +515,35 @@ ui_hash_render_inputs_stack_balance_and_fn_id_gc :: proc(t: ^testing.T) {
 	// Weak-keyed table must evict dead closures instead of growing unboundedly with iterations.
 	live_entries := count_fn_id_entries(L)
 	testing.expectf(t, live_entries >= 1 && live_entries <= 6, "UI_REG_FN_ID weak-key table must evict collected closures (got %d live entries after 20 reassignments)", live_entries)
+
+	// (7) Tight-memory-cap OOM inside ui_fn_id_get during ui_vm_render: must set vm.oom = true,
+	// return an OOM error immediately without running render(), and leave Lua stack balanced.
+	{
+		oom_vm, oom_cerr := ui_vm_create(UI_Config{trusted = false}, context.temp_allocator)
+		if !testing.expect(t, oom_vm != nil, oom_cerr) do return
+		defer ui_vm_destroy(oom_vm)
+
+		oom_src :: `local fns = {}
+		for i = 1, 48 do fns[i] = function() return i end end
+		return ui.component{
+			id = "fn_id_oom",
+			render = function() return ui.text{key = "t", tostring(#fns)} end,
+		}`
+		if !testing.expect_value(t, ui_vm_load(oom_vm, "fn_id_oom", oom_src, "user", "fn_id_oom.lua", context.temp_allocator), "") do return
+
+		// Allow props table creation in ui_vm_render, but deny UI_REG_FN_ID table growth during hashing.
+		oom_vm.sb.cfg.max_mem_bytes = oom_vm.sb.mem_used + 256
+		top := lua_gettop(oom_vm.L)
+		oom_memo: UI_Render_Memo
+		oom_in := UI_Render_In{module = "fn_id_oom", component = "fn_id_oom", provider = "user", file = "fn_id_oom.lua", state_key = "fn_id_oom"}
+		oom_frag, oom_err, _ := ui_vm_render(oom_vm, oom_in, context.temp_allocator, &oom_memo)
+		defer uiir.tree_destroy(&oom_frag)
+
+		testing.expect_value(t, lua_gettop(oom_vm.L), top)
+		testing.expect(t, oom_vm.next_fn_id > 0, "OOM must occur inside ui_fn_id_get during hashing")
+		testing.expect(t, oom_vm.oom, "OOM inside ui_fn_id_get must mark vm.oom = true")
+		testing.expectf(t, strings.contains(oom_err, "memory"), "OOM inside ui_fn_id_get must return memory error, got %q", oom_err)
+		testing.expect_value(t, len(oom_frag.nodes), 0)
+		testing.expect(t, !oom_memo.hashable && !oom_memo.hit && oom_memo.hash == 0, "memo output must be cleared on OOM")
+	}
 }

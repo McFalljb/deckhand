@@ -1355,31 +1355,6 @@ subagent_transcript_may_open :: proc(path, sess_cwd: string) -> bool {
 }
 
 @(private = "file")
-read_regular_tail :: proc(real_path: string, max_bytes: int) -> ([]u8, bool) {
-	cpath := strings.clone_to_cstring(real_path, context.temp_allocator)
-	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC}) // a FIFO would block; S_ISREG below refuses it
-	if fd < 0 do return nil, false
-	defer posix.close(fd)
-	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, false
-	size := i64(sb.st_size)
-	if size <= 0 do return nil, true
-	to_read := int(min(size, i64(max_bytes)))
-	if size > i64(max_bytes) {
-		_ = posix.lseek(fd, posix.off_t(size - i64(max_bytes)), .SET)
-	}
-	buf := make([]u8, to_read, context.temp_allocator)
-	got := 0
-	for got < to_read {
-		n := posix.read(fd, raw_data(buf[got:]), uint(to_read - got))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do break
-		got += int(n)
-	}
-	return buf[:got], true
-}
-
-@(private = "file")
 extract_jsonl_entry :: proc(line: string) -> string {
 	trimmed := strings.trim_space(line)
 	if trimmed == "" do return ""
@@ -1454,8 +1429,9 @@ extract_jsonl_entry :: proc(line: string) -> string {
 @(private = "file")
 write_subagent_transcript_excerpt :: proc(tab_id: u64, a: Agent, real_path: string) -> (string, bool) {
 	if !strings.has_suffix(real_path, ".jsonl") do return "", false
-	raw, rok := read_regular_tail(real_path, SUBAGENT_TRANSCRIPT_READ_MAX)
-	if !rok do return "", false
+	r := fsio_read(real_path, {max_bytes = SUBAGENT_TRANSCRIPT_READ_MAX, nofollow = true, tail = true, use_fsnap = false})
+	if r.err != .None do return "", false
+	raw := r.bytes
 
 	dir := subagent_excerpt_dir(context.temp_allocator)
 	_ = posix.mkdir(strings.clone_to_cstring(dir, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})

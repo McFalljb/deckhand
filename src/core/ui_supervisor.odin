@@ -1557,10 +1557,12 @@ ui_supervisor_config_of :: proc(pkg, data: string) -> (cfg: string, key: u64) {
 // One package file, as package_load.odin's read_file_at: what was opened is what is checked.
 @(private = "file")
 ui_host_read_at :: proc(dir_fd: posix.FD, name: cstring, rel: string, room: int) -> (body: string, err: string) {
-	fd := posix.openat(dir_fd, name, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 do return "", posix.errno() == .ELOOP ? fmt.tprintf("%s: a link (refused)", rel) : fmt.tprintf("%s: cannot open", rel)
-	defer posix.close(fd)
-	return ui_host_read_fd(fd, rel, room)
+	r := fsio_read_at(dir_fd, string(name), {
+		max_bytes    = min(UI_HOST_FILE_MAX, max(room, 0)),
+		nofollow     = true,
+		check_growth = true,
+	})
+	return ui_host_read_result(r, rel, room)
 }
 
 // A small file at path read as the package's files are (ui_host_read_at): O_NOFOLLOW (a link is
@@ -1568,30 +1570,30 @@ ui_host_read_at :: proc(dir_fd: posix.FD, name: cstring, rel: string, room: int)
 // at most UI_HOST_FILE_MAX bytes and room), never more read than that. The user's pins
 // (winners.json) for both the headless host and the window's bridge. Temp.
 ui_host_read_file :: proc(path: string, room := UI_HOST_FILE_MAX) -> (body: string, err: string) {
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 do return "", posix.errno() == .ELOOP ? fmt.tprintf("%s: a link (refused)", path) : fmt.tprintf("%s: cannot open", path)
-	defer posix.close(fd)
-	return ui_host_read_fd(fd, path, room)
+	r := fsio_read(path, {
+		max_bytes    = min(UI_HOST_FILE_MAX, max(room, 0)),
+		nofollow     = true,
+		check_growth = true,
+		use_fsnap    = false,
+	})
+	return ui_host_read_result(r, path, room)
 }
 
 @(private = "file")
-ui_host_read_fd :: proc(fd: posix.FD, rel: string, room: int) -> (body: string, err: string) {
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", fmt.tprintf("%s: not a regular file", rel)
-	if st.st_size < 0 || int(st.st_size) > UI_HOST_FILE_MAX || int(st.st_size) > room do return "", fmt.tprintf("%s: over the size limit", rel)
-	buf := make([]u8, int(st.st_size) + 1, context.temp_allocator)
-	got := 0
-	for got < len(buf) {
-		r := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
-		if r < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", fmt.tprintf("%s: cannot read", rel)
-		}
-		if r == 0 do break
-		got += int(r)
+ui_host_read_result :: proc(r: Fsio_Read_Result, rel: string, room: int) -> (body: string, err: string) {
+	switch r.err {
+	case .None:
+		if room < 0 do return "", fmt.tprintf("%s: over the size limit", rel)
+		return r.text, ""
+	case .Symlink:     return "", fmt.tprintf("%s: a link (refused)", rel)
+	case .Not_Regular: return "", fmt.tprintf("%s: not a regular file", rel)
+	case .Too_Large:   return "", fmt.tprintf("%s: over the size limit", rel)
+	case .Changed:     return "", fmt.tprintf("%s: changed while it was read", rel)
+	case .Missing, .Uid_Mismatch, .Hard_Linked, .Refused, .Io_Error:
+		if !r.stat_ok do return "", fmt.tprintf("%s: cannot open", rel)
+		return "", fmt.tprintf("%s: cannot read", rel)
 	}
-	if got > int(st.st_size) do return "", fmt.tprintf("%s: changed while it was read", rel)
-	return string(buf[:got]), ""
+	return "", fmt.tprintf("%s: cannot read", rel)
 }
 
 // Starts the host. "" or why not.

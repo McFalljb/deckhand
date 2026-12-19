@@ -695,34 +695,27 @@ skill_write_file_nofollow_mode :: proc(path: string, data: []u8, mode: posix.mod
 
 @(private = "package")
 skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool, created: ^Ledger_Target = nil) -> (ok: bool, err: string) {
-	csrc := strings.clone_to_cstring(src_path, context.temp_allocator)
-	sfd := posix.open(csrc, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if sfd < 0 do return false, "cannot open source skill asset"
-	defer posix.close(sfd)
-
-	fst: posix.stat_t
-	if posix.fstat(sfd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) {
+	r := fsio_read(src_path, {
+		max_bytes       = SKILL_ASSETS_MAX_BYTES,
+		nofollow        = true,
+		check_hardlinks = true,
+		use_fsnap       = false,
+	})
+	switch r.err {
+	case .None:
+	case .Missing, .Symlink:
+		return false, "cannot open source skill asset"
+	case .Not_Regular:
 		return false, "source skill asset is not a regular file"
-	}
-	if fst.st_nlink > 1 {
+	case .Hard_Linked:
 		return false, "refused hard-linked file in skill assets"
-	}
-	if fst.st_size < 0 || i64(fst.st_size) > SKILL_ASSETS_MAX_BYTES {
+	case .Too_Large:
 		return false, "source skill asset exceeds size cap"
+	case .Uid_Mismatch, .Changed, .Refused, .Io_Error:
+		if !r.stat_ok do return false, "cannot open source skill asset"
+		return false, "cannot read source skill asset"
 	}
-
-	data := make([]u8, int(fst.st_size), context.temp_allocator)
-	got := 0
-	for got < len(data) {
-		n := posix.read(sfd, &data[got], uint(len(data)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false, "cannot read source skill asset"
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	data = data[:got]
+	data := r.bytes
 
 	ctx: sha2.Context_256
 	sha2.init_256(&ctx)

@@ -759,7 +759,9 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 		name := strings.clone(a.label, context.temp_allocator)
 		for plugin in codex_plugins_of(a.dir) do append(&cp.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
 		path, _ := filepath.join({a.dir, "config.toml"}, context.temp_allocator)
-		if raw, ok := review_read_text_bounded(path, 1 << 20, true); ok do ui_cp_codex_mcp(cp, name, raw, path)
+		if r := fsio_read(path, {max_bytes = 1 << 20, nofollow = true, allow_cut = true, live_cred = true, refuse_agy = true}); r.err == .None && r.text != "" {
+			ui_cp_codex_mcp(cp, name, r.text, path)
+		}
 	}
 }
 

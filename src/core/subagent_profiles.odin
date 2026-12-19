@@ -583,21 +583,28 @@ subagent_read_file_bounded_nofollow :: proc(
 	if memory_is_symlink_path(path) {
 		return "", 0, false, "refused symlink"
 	}
-	r := path_read(path, true, max_bytes) // its first max_bytes when bigger (cut)
-	switch {
-	case r.errno == .ENOENT: return "", 0, false, ""
-	case r.errno == .ELOOP: return "", 0, false, "refused symlink"
-	case r.errno != .NONE: return "", 0, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
-	case !r.stat_ok || !r.regular: return "", 0, false, "path is not a regular file"
+	r := fsio_read(path, {max_bytes = max_bytes, nofollow = true, allow_cut = true})
+	switch r.err {
+	case .None:
+		if r.size <= 0 do return "", 0, true, ""
+		slice_bytes := r.bytes
+		if r.cut {
+			slice_bytes = subagent_trim_incomplete_utf8(slice_bytes)
+		}
+		return strings.clone(string(slice_bytes), allocator), r.size, true, ""
+	case .Missing:
+		if r.errno == .ENOENT do return "", 0, false, ""
+		return "", 0, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
+	case .Symlink:
+		return "", 0, false, "refused symlink"
+	case .Not_Regular:
+		return "", 0, false, "path is not a regular file"
+	case .Refused, .Uid_Mismatch, .Hard_Linked, .Too_Large, .Changed, .Io_Error:
+		if !r.stat_ok && r.errno != .NONE do return "", 0, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
+		if !r.stat_ok do return "", 0, false, "path is not a regular file"
+		return "", r.size, false, "cannot read file"
 	}
-	file_size = r.stamp.size
-	if file_size <= 0 do return "", 0, true, ""
-	if !r.read_ok && !r.cut do return "", file_size, false, "cannot read file"
-	slice_bytes := transmute([]u8)r.text
-	if file_size > i64(max_bytes) {
-		slice_bytes = subagent_trim_incomplete_utf8(slice_bytes)
-	}
-	return strings.clone(string(slice_bytes), allocator), file_size, true, ""
+	return "", r.size, false, "cannot read file"
 }
 
 // Verifies that `dir` is a non-symlink directory (returning its dev/ino) via lstat + O_NOFOLLOW open.

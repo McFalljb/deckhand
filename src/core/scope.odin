@@ -93,12 +93,6 @@ scope_normalize_harness :: proc(raw: string) -> string {
 // ---- pure-Odin git common-dir / repo-root canonicalization ----
 
 @(private = "file")
-scope_read_small_file :: proc(path: string, allocator := context.temp_allocator) -> (text: string, ok: bool) {
-	r := path_read(path, true, SCOPE_GIT_FILE_MAX, allocator)
-	return r.text, r.read_ok && r.text != ""
-}
-
-@(private = "file")
 scope_first_line :: proc(s: string) -> string {
 	t := s
 	if nl := strings.index_any(t, "\r\n"); nl >= 0 {
@@ -230,9 +224,9 @@ scope_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) ->
 	}
 	back_path := fmt.tprintf("%s/gitdir", gd_real)
 	if k, _, _ := path_lstat(back_path); k != .File do return false
-	bdata, bok := scope_read_small_file(back_path, context.temp_allocator)
-	if !bok do return false
-	back := scope_first_line(bdata)
+	br := fsio_read(back_path, {max_bytes = SCOPE_GIT_FILE_MAX, nofollow = true})
+	if br.err != .None || br.text == "" do return false
+	back := scope_first_line(br.text)
 	if back == "" do return false
 	if !filepath.is_abs(back) {
 		back, _ = filepath.join({gd_real, back}, context.temp_allocator)
@@ -261,8 +255,8 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 				return strings.clone(base, allocator)
 			}
 			if gk == .File {
-				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {
-					line := scope_first_line(data)
+				if gr := fsio_read(g, {max_bytes = SCOPE_GIT_FILE_MAX, nofollow = true}); gr.err == .None && gr.text != "" {
+					line := scope_first_line(gr.text)
 					if strings.has_prefix(line, "gitdir:") {
 						gd := strings.trim_space(line[len("gitdir:"):])
 						if gd != "" {
@@ -273,8 +267,8 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 							if gd_real != "" {
 								gd_real = scope_trim_path(gd_real)
 								cpath := fmt.tprintf("%s/commondir", gd_real)
-								if cdata, cok := scope_read_small_file(cpath, context.temp_allocator); cok {
-									cd := scope_first_line(cdata)
+								if cr := fsio_read(cpath, {max_bytes = SCOPE_GIT_FILE_MAX, nofollow = true}); cr.err == .None && cr.text != "" {
+									cd := scope_first_line(cr.text)
 									if cd != "" {
 										if !filepath.is_abs(cd) {
 											cd, _ = filepath.join({gd_real, cd}, context.temp_allocator)
@@ -346,8 +340,8 @@ scope_canonical_repo_root :: proc(path: string, allocator := context.temp_alloca
 				break
 			}
 			if gk == .File {
-				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {
-					line := scope_first_line(data)
+				if gr := fsio_read(g, {max_bytes = SCOPE_GIT_FILE_MAX, nofollow = true}); gr.err == .None && gr.text != "" {
+					line := scope_first_line(gr.text)
 					if strings.has_prefix(line, "gitdir:") {
 						gd := strings.trim_space(line[len("gitdir:"):])
 						if gd != "" {

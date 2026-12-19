@@ -740,21 +740,6 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 	return true, ""
 }
 
-@(private = "file")
-ledger_read_file :: proc(path: string, allocator := context.temp_allocator) -> (body: string, ok: bool, why: string) {
-	r := path_read(path, true, LEDGER_FILE_CAP, allocator)
-	switch {
-	case r.errno == .ENOENT: return "", false, "missing"
-	case r.errno == .ELOOP: return "", false, "symlink refused"
-	case r.errno != .NONE: return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
-	case !r.stat_ok || !r.regular: return "", false, "not a regular file"
-	case r.stamp.size > LEDGER_FILE_CAP: return "", false, "too large"
-	case !r.read_ok: return "", false, "cannot read"
-	case i64(len(r.text)) != r.stamp.size: return "", false, "changed while read"
-	}
-	return r.text, true, ""
-}
-
 // Identity covers the complete original entries (including the randomly generated
 // snapshot names), operation and action in recording order. Neither a reusable
 // change number, a display label nor a timestamp is an application identity.
@@ -1371,9 +1356,9 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 // per Inbox list, and again under admission when the user confirms a receipt.
 @(private = "package")
 ledger_patch_disk :: proc() -> Ledger_Data {
-	body, ok, _ := ledger_read_file(ledger_file_path())
-	if !ok do return {}
-	d, valid, _ := ledger_parse(body, context.temp_allocator)
+	r := fsio_read(ledger_file_path(), {max_bytes = LEDGER_FILE_CAP, nofollow = true})
+	if r.err != .None || i64(len(r.text)) != r.stamp.size do return {}
+	d, valid, _ := ledger_parse(r.text, context.temp_allocator)
 	if !valid || d.groups_invalid do return {}
 	return d
 }
@@ -1406,11 +1391,30 @@ ledger_load_locked :: proc() {
 	ledger_store.load_epoch += 1
 	delete(ledger_store.reject_reason, runtime.heap_allocator())
 	ledger_store.reject_reason = ""
-	body, ok, why := ledger_read_file(path)
-	if path == "" do why = "data directory unavailable"
-	if !ok && why == "missing" do return
-	if ok {
-		parsed, valid, reason := ledger_parse(body, a)
+	if path == "" {
+		ledger_store.data.groups_invalid = true
+		ledger_store.reject_reason = strings.clone("data directory unavailable", runtime.heap_allocator())
+		return
+	}
+	r := fsio_read(path, {max_bytes = LEDGER_FILE_CAP, nofollow = true})
+	why := ""
+	switch r.err {
+	case .None:
+		if i64(len(r.text)) != r.stamp.size do why = "changed while read"
+	case .Missing:
+		if r.errno == .ENOENT do return
+		why = fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
+	case .Symlink:
+		why = "symlink refused"
+	case .Not_Regular:
+		why = "not a regular file"
+	case .Too_Large:
+		why = "too large"
+	case .Uid_Mismatch, .Hard_Linked, .Changed, .Refused, .Io_Error:
+		why = !r.stat_ok && r.errno != .NONE ? fmt.tprintf("cannot open: %s", posix.strerror(r.errno)) : "cannot read"
+	}
+	if why == "" {
+		parsed, valid, reason := ledger_parse(r.text, a)
 		if valid {
 			ledger_store.data = parsed
 			if !parsed.groups_invalid do return

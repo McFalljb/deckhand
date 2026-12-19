@@ -182,12 +182,12 @@ journal_snapshot :: proc(d: ^Doc) -> string {
 // never sees half a snapshot; else appended). sync: fsync before returning.
 @(private = "file")
 journal_write :: proc(path, text: string, create, sync: bool) -> bool {
-	target := path
-	if create do target = fmt.tprintf("%s.tmp-%d", path, os.get_pid())
-	ct := strings.clone_to_cstring(target, context.temp_allocator)
-	if create do posix.unlink(ct)
-	flags: posix.O_Flags = create ? {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC} : {.WRONLY, .APPEND, .NOFOLLOW, .CLOEXEC}
-	fd := posix.open(ct, flags, {.IRUSR, .IWUSR})
+	if create {
+		err, _ := fsio_write_atomic_string(path, text)
+		return err == .None
+	}
+	ct := strings.clone_to_cstring(path, context.temp_allocator)
+	fd := posix.open(ct, {.WRONLY, .APPEND, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
 	if fd < 0 do return false
 	ok := true
 	rest := transmute([]u8)text
@@ -200,12 +200,8 @@ journal_write :: proc(path, text: string, create, sync: bool) -> bool {
 		}
 		rest = rest[n:]
 	}
-	if ok && (sync || create) do ok = posix.fsync(fd) == .OK
+	if ok && sync do ok = posix.fsync(fd) == .OK
 	posix.close(fd)
-	if create {
-		if ok do ok = posix.rename(ct, strings.clone_to_cstring(path, context.temp_allocator)) == 0
-		if !ok do posix.unlink(ct)
-	}
 	return ok
 }
 

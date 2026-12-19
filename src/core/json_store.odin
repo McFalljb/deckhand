@@ -13,8 +13,6 @@ package core
 // is removed at the next load (each store loads once, before it saves).
 
 import "base:runtime"
-import "core:crypto"
-import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
@@ -176,27 +174,8 @@ json_store_write :: proc(path, text: string) -> string {
 	when TEST_HOOKS do assert(!fsnap_reading, "the control plane's gather never writes (fsnap.odin)")
 	if fsnap_reading do return "the control plane's gather never writes"
 	if why := json_store_set_aside(path); why != "" do return why
-	dir := filepath.dir(path)
-	if path_kind(dir) != .Dir do if err := os.make_directory_all(fio(dir), {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
-	rnd: [8]u8
-	crypto.rand_bytes(rnd[:])
-	tmp := fmt.tprintf("%s.tmp-%s", path, hex.encode(rnd[:], context.temp_allocator))
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(fio_c(ctmp), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return fmt.tprintf("cannot write %s", tmp)
-	ok := true
-	for rest := transmute([]u8)text; ok && len(rest) > 0; {
-		n := posix.write(fd, raw_data(rest), uint(len(rest)))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do ok = false
-		else do rest = rest[n:]
-	}
-	ok = ok && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if !ok || posix.rename(fio_c(ctmp), strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
-		posix.unlink(fio_c(ctmp))
-		return fmt.tprintf("cannot write %s", path)
-	}
+	err, errno := fsio_write_atomic_string(path, text, {mkdir = true})
+	if err != .None do return fmt.tprintf("cannot write %s: %s", path, fsio_write_error_string(err, errno))
 	return ""
 }
 

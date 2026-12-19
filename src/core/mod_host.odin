@@ -1175,33 +1175,15 @@ mod_ui_files :: proc(blob: string) -> (files: [][2]string, ok: bool) {
 mod_write_file_atomic :: proc(dir_path, name, body: string) -> (ok: bool, err: string) {
 	if name == "" || strings.contains_any(name, "/\\") do return false, "invalid filename"
 	full := fmt.tprintf("%s/%s", strings.trim_right(dir_path, "/"), name)
-	cfull := strings.clone_to_cstring(full, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cfull, &st) == .OK && !posix.S_ISREG(st.st_mode) {
-		return false, fmt.tprintf("refusing non-regular file %s", name)
-	}
 	mod_host.tmp_seq += 1
-	tmp := fmt.tprintf("%s/.%s.tmp-%d-%d-%d", strings.trim_right(dir_path, "/"), name, posix.getpid(), time.now()._nsec % 1_000_000_000, mod_host.tmp_seq)
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false, fmt.tprintf("cannot create temp file for %s", name)
-	rest := transmute([]u8)body
-	good := true
-	for len(rest) > 0 {
-		n := posix.write(fd, raw_data(rest), uint(len(rest)))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			good = false
-			break
+	werr, _ := fsio_write_atomic_string(full, body, {check_target_regular = true, dot_prefix = true})
+	if werr != .None {
+		switch werr {
+		case .Target_Not_Regular: return false, fmt.tprintf("refusing non-regular file %s", name)
+		case .Open_Failed:        return false, fmt.tprintf("cannot create temp file for %s", name)
+		case .None, .In_Snapshot, .Mkdir_Failed, .Write_Failed, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return false, fmt.tprintf("cannot write %s", name)
 		}
-		rest = rest[n:]
-	}
-	if good do good = posix.fsync(fd) == .OK
-	posix.close(fd)
-	if good do good = posix.rename(ctmp, cfull) == 0
-	if !good {
-		posix.unlink(ctmp)
-		return false, fmt.tprintf("cannot write %s", name)
 	}
 	return true, ""
 }

@@ -308,90 +308,42 @@ subagent_export_extract_extra_fields :: proc(
 // ---- shared export collector ----
 
 @(private = "file")
-subagent_trim_path :: proc(p: string) -> string {
-	if p == "/" do return "/"
-	t := strings.trim_right(p, "/")
-	return t == "" ? "/" : t
-}
-
-@(private = "file")
-subagent_first_line :: proc(s: string) -> string {
-	t := s
-	if nl := strings.index_any(t, "\r\n"); nl >= 0 {
-		t = t[:nl]
-	}
-	return strings.trim_space(t)
-}
-
-@(private = "file")
 subagent_read_small_gitfile :: proc(path: string, allocator := context.temp_allocator) -> (string, bool) {
 	data, _, exists, rerr := subagent_read_file_bounded_nofollow(path, 8192, allocator)
 	if rerr != "" || !exists || len(data) == 0 do return "", false
 	return data, true
 }
 
-@(private = "file")
-subagent_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) -> bool {
-	if dotgit_path == "" || gd_real == "" || cd_real == "" do return false
-	cd_st: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(cd_real, context.temp_allocator)), &cd_st) != .OK ||
-	   !posix.S_ISDIR(cd_st.st_mode) {
-		return false
-	}
-	wt_prefix := fmt.tprintf("%s/worktrees/", cd_real)
-	if !strings.has_prefix(gd_real, wt_prefix) do return false
-	wt_name := gd_real[len(wt_prefix):]
-	if wt_name == "" || strings.index_byte(wt_name, '/') >= 0 || wt_name == "." || wt_name == ".." {
-		return false
-	}
-	back_path := fmt.tprintf("%s/gitdir", gd_real)
-	back_st: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(back_path, context.temp_allocator)), &back_st) != .OK ||
-	   !posix.S_ISREG(back_st.st_mode) {
-		return false
-	}
-	bdata, bok := subagent_read_small_gitfile(back_path, context.temp_allocator)
-	if !bok do return false
-	back := subagent_first_line(bdata)
-	if back == "" do return false
-	if !filepath.is_abs(back) {
-		back, _ = filepath.join({gd_real, back}, context.temp_allocator)
-	}
-	back_real := fs_real(back)
-	g_real := fs_real(dotgit_path)
-	return back_real != "" && g_real != "" && subagent_trim_path(back_real) == subagent_trim_path(g_real)
-}
-
-@(private = "file")
+@(private = "package")
 subagent_git_repo_info :: proc(
 	real_path: string,
 	allocator := context.temp_allocator,
 ) -> (has_git: bool, repo_root: string, common_git_dir: string, is_worktree: bool) {
 	if real_path == "" do return false, "", "", false
-	cur := subagent_trim_path(real_path)
+	cur := scope_trim_path(real_path)
 	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
 		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
 		st: posix.stat_t
 		if posix.lstat(fio_c(strings.clone_to_cstring(g, context.temp_allocator)), &st) == .OK {
 			if posix.S_ISDIR(st.st_mode) {
-				cd := subagent_trim_path(fs_real(g))
+				cd := scope_trim_path(fs_real(g))
 				if cd == "" do cd = g
 				return true, strings.clone(cur, allocator), strings.clone(cd, allocator), false
 			}
 			if posix.S_ISREG(st.st_mode) {
 				if data, rok := subagent_read_small_gitfile(g, context.temp_allocator); rok {
-					line := subagent_first_line(data)
+					line := scope_first_line(data)
 					if strings.has_prefix(line, "gitdir:") {
 						gd := strings.trim_space(line[len("gitdir:"):])
 						if gd != "" {
 							if !filepath.is_abs(gd) {
 								gd, _ = filepath.join({cur, gd}, context.temp_allocator)
 							}
-							gd_real := subagent_trim_path(fs_real(gd))
+							gd_real := scope_trim_path(fs_real(gd))
 							if gd_real != "" {
 								if wt_idx := strings.index(gd_real, "/.git/worktrees/"); wt_idx > 0 {
-									cd_real := subagent_trim_path(fmt.tprintf("%s/.git", gd_real[:wt_idx]))
-									if subagent_verify_worktree_backlink(g, gd_real, cd_real) {
+									cd_real := scope_trim_path(fmt.tprintf("%s/.git", gd_real[:wt_idx]))
+									if scope_verify_worktree_backlink(g, gd_real, cd_real) {
 										return true, strings.clone(cur, allocator), strings.clone(cd_real, allocator), true
 									}
 								}
@@ -404,7 +356,7 @@ subagent_git_repo_info :: proc(
 			return true, strings.clone(cur, allocator), strings.clone(g, allocator), false
 		}
 		if cur == "/" do break
-		parent := subagent_trim_path(filepath.dir(cur))
+		parent := scope_trim_path(filepath.dir(cur))
 		if parent == cur do break
 		cur = parent
 	}

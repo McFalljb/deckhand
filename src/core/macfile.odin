@@ -49,41 +49,20 @@ macfile_tag :: proc(kind, body: string, key: []u8, dst: []u8) {
 macfile_write :: proc(path, kind, body: string, key: []u8) -> (ok: bool, why: string) {
 	if len(key) != MACFILE_KEY_LEN do return false, "no key"
 	if !macfile_kind_ok(kind) do return false, "bad kind"
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cpath, &st) == .OK && !posix.S_ISREG(st.st_mode) do return false, "not a regular file (a symlink?)"
 	tag: [32]u8
 	macfile_tag(kind, body, key, tag[:])
 	header := fmt.tprintf("%s %d %s %s\n", MACFILE_MAGIC, MACFILE_VERSION, kind, string(hex.encode(tag[:], context.temp_allocator)))
-	rnd: [8]u8
-	crypto.rand_bytes(rnd[:])
-	tmp := fmt.tprintf("%s.tmp-%s", path, string(hex.encode(rnd[:], context.temp_allocator)))
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false, fmt.tprintf("cannot create %s: %s", tmp, posix.strerror(posix.errno()))
-	good := macfile_write_all(fd, header) && macfile_write_all(fd, body) && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if good do good = posix.rename(ctmp, cpath) == 0
-	if !good {
-		why = fmt.tprintf("cannot write %s: %s", path, posix.strerror(posix.errno()))
-		posix.unlink(ctmp)
-		return false, why
+	payload := strings.concatenate({header, body}, context.temp_allocator)
+	err, errno := fsio_write_atomic_string(path, payload, {check_target_regular = true})
+	if err != .None {
+		switch err {
+		case .Target_Not_Regular: return false, "not a regular file (a symlink?)"
+		case .Open_Failed:        return false, fmt.tprintf("cannot create %s: %s", path, posix.strerror(errno))
+		case .None, .In_Snapshot, .Mkdir_Failed, .Write_Failed, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return false, fmt.tprintf("cannot write %s: %s", path, errno != .NONE ? string(posix.strerror(errno)) : fsio_write_error_string(err, errno))
+		}
 	}
 	return true, ""
-}
-
-@(private = "file")
-macfile_write_all :: proc(fd: posix.FD, s: string) -> bool {
-	b := transmute([]u8)s
-	for len(b) > 0 {
-		n := posix.write(fd, raw_data(b), uint(len(b)))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false
-		}
-		b = b[n:]
-	}
-	return true
 }
 
 // The body of `path` if it verifies as `kind` under `key` (allocator), else ok = false and why.

@@ -737,20 +737,6 @@ memory_read_text_nofollow :: proc(path: string, allocator := context.temp_alloca
 	return r.text, true, ""
 }
 
-@(private = "file")
-memory_write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
-	rest := data
-	for len(rest) > 0 {
-		n := posix.write(fd, raw_data(rest), uint(len(rest)))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false
-		}
-		rest = rest[n:]
-	}
-	return true
-}
-
 @(private = "package")
 memory_path_has_dotdot :: proc(path: string) -> bool {
 	for seg in strings.split(path, "/", context.temp_allocator) {
@@ -781,26 +767,14 @@ memory_write_atomic :: proc(mem_dir, path, body: string) -> (ok: bool, err: stri
 	}
 
 	clean_path := fmt.tprintf("%s/%s", real_dir, base)
-	cpath := strings.clone_to_cstring(clean_path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cpath, &st) == .OK && !posix.S_ISREG(st.st_mode) {
-		return false, "refused non-regular memory file (symlink or special file)"
-	}
-
-	rnd: [8]u8
-	crypto.rand_bytes(rnd[:])
-	tmp := fmt.tprintf("%s.tmp-%s", clean_path, string(hex.encode(rnd[:], context.temp_allocator)))
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false, fmt.tprintf("cannot create temp memory file: %s", posix.strerror(posix.errno()))
-
-	good := memory_write_all_fd(fd, transmute([]u8)body) && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if good do good = posix.rename(ctmp, cpath) == 0
-	if !good {
-		e := fmt.tprintf("cannot write memory file: %s", posix.strerror(posix.errno()))
-		posix.unlink(ctmp)
-		return false, e
+	werr, errno := fsio_write_atomic_string(clean_path, body, {check_target_regular = true})
+	if werr != .None {
+		switch werr {
+		case .Target_Not_Regular: return false, "refused non-regular memory file (symlink or special file)"
+		case .Open_Failed:        return false, fmt.tprintf("cannot create temp memory file: %s", posix.strerror(errno))
+		case .None, .In_Snapshot, .Mkdir_Failed, .Write_Failed, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return false, fmt.tprintf("cannot write memory file: %s", errno != .NONE ? string(posix.strerror(errno)) : fsio_write_error_string(werr, errno))
+		}
 	}
 	return true, ""
 }

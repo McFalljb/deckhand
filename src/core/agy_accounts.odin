@@ -396,13 +396,7 @@ agy_accounts_change :: proc(change: proc(o: ^json.Object, data: rawptr) -> bool,
 	if _, has := o["about"]; !has do o["about"] = json.String("Deckhand's Antigravity accounts (pi tabs and Deckhand's Settings). No secrets: API keys are in pi's credential store.")
 	body, merr := json.marshal(json.Value(o), {pretty = true, use_spaces = true, spaces = 2, sort_maps_by_key = true}, context.temp_allocator)
 	if merr != nil do return "could not write the accounts"
-	tmp := fmt.tprintf("%s.tmp-%d", file, posix.getpid())
-	if !write_private(tmp, strings.concatenate({string(body), "\n"}, context.temp_allocator)) {
-		_ = os.remove(tmp)
-		return fmt.tprintf("could not write %s", path_tilde(file))
-	}
-	if posix.rename(strings.clone_to_cstring(tmp, context.temp_allocator), strings.clone_to_cstring(file, context.temp_allocator)) != 0 {
-		_ = os.remove(tmp)
+	if werr, _ := fsio_write_atomic_string(file, strings.concatenate({string(body), "\n"}, context.temp_allocator)); werr != .None {
 		return fmt.tprintf("could not write %s", path_tilde(file))
 	}
 	agy_accounts_gen += 1

@@ -139,21 +139,8 @@ persist_quit :: proc() {
 // Writes `text` to `path` through a temp file in the same dir and a rename,
 // so a crash leaves the old file or the new one, never half of one.
 write_atomic :: proc(path, text: string) -> string {
-	dir := filepath.dir(path)
-	if !os.is_dir(dir) do if err := os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
-	tmp := fmt.tprintf("%s.tmp-%d", path, os.get_pid())
-	os.remove(tmp)
-	f, err := os.open(tmp, {.Write, .Create, .Trunc}, {.Read_User, .Write_User})
-	if err != nil do return fmt.tprint(err)
-	_, werr := os.write_string(f, text)
-	serr := os.sync(f)
-	os.close(f)
-	if werr == nil do werr = serr
-	if werr == nil do werr = os.rename(tmp, path)
-	if werr != nil {
-		os.remove(tmp)
-		return fmt.tprint(werr)
-	}
+	err, errno := fsio_write_atomic_string(path, text, {mkdir = true})
+	if err != .None do return fsio_write_error_string(err, errno)
 	return ""
 }
 

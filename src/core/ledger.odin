@@ -710,33 +710,21 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 		return false, "injected write failure"
 	}
 	if len(body) > LEDGER_FILE_CAP do return false, "ledger exceeds size cap"
-	dir := filepath.dir(path)
-	if dir != "" && !os.is_dir(dir) {
-		if err := os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}); err != nil {
-			return false, "cannot create data dir"
+	err, errno := fsio_write_atomic_string(path, body, {
+		mkdir                = true,
+		check_target_regular = true,
+		poke_fsnap           = true,
+	})
+	if err != .None {
+		switch err {
+		case .Mkdir_Failed:       return false, "cannot create data dir"
+		case .Target_Not_Regular: return false, "not a regular file (symlink or special file)"
+		case .Open_Failed:        return false, fmt.tprintf("cannot create temp file: %s", posix.strerror(errno))
+		case .None, .In_Snapshot, .Write_Failed, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return false, fmt.tprintf("cannot write ledger: %s", errno != .NONE ? string(posix.strerror(errno)) : fsio_write_error_string(err, errno))
 		}
 	}
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cpath, &st) == .OK && !posix.S_ISREG(st.st_mode) {
-		return false, "not a regular file (symlink or special file)"
-	}
-	rnd: [8]u8
-	crypto.rand_bytes(rnd[:])
-	tmp := fmt.tprintf("%s.tmp-%s", path, string(hex.encode(rnd[:], context.temp_allocator)))
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false, fmt.tprintf("cannot create temp file: %s", posix.strerror(posix.errno()))
-	good := ledger_write_all_fd(fd, transmute([]u8)body) && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if good do good = posix.rename(ctmp, cpath) == 0
-	if !good {
-		err_s := fmt.tprintf("cannot write ledger: %s", posix.strerror(posix.errno()))
-		posix.unlink(ctmp)
-		return false, err_s
-	}
 	sync.atomic_add(&ledger_writes, 1)
-	fsnap_poke() // the gather that sees the generation reads the file from a pass after it
 	return true, ""
 }
 

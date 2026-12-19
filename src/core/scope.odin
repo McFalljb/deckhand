@@ -98,7 +98,7 @@ scope_read_small_file :: proc(path: string, allocator := context.temp_allocator)
 	return r.text, r.read_ok && r.text != ""
 }
 
-@(private = "file")
+@(private = "package")
 scope_first_line :: proc(s: string) -> string {
 	t := s
 	if nl := strings.index_any(t, "\r\n"); nl >= 0 {
@@ -107,7 +107,7 @@ scope_first_line :: proc(s: string) -> string {
 	return strings.trim_space(t)
 }
 
-@(private = "file")
+@(private = "package")
 scope_trim_path :: proc(p: string) -> string {
 	if p == "/" do return "/"
 	t := strings.trim_right(p, "/")
@@ -218,7 +218,7 @@ tool_edit_project_roots :: proc(b: ^strings.Builder) {
 //   1) `cd_real` is an existing real directory (not a symlink).
 //   2) `gd_real` is a direct child `<cd_real>/worktrees/<name>`.
 //   3) `<gd_real>/gitdir` is a regular file whose first line resolves back to `dotgit_path` (`<cur>/.git`).
-@(private = "file")
+@(private = "package")
 scope_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) -> bool {
 	if dotgit_path == "" || gd_real == "" || cd_real == "" do return false
 	if k, _, _ := path_lstat(cd_real); k != .Dir do return false

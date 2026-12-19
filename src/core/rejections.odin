@@ -78,7 +78,7 @@ rejection_entries_clone :: proc(src: []Rejection_Entry, allocator: runtime.Alloc
 rejection_cache_store_locked :: proc(file: Proposal_Store_File, src: []Rejection_Entry) {
 	ca := proposal_store_cache_reset(&rejection_cache.meta, file)
 	rejection_cache.entries = rejection_entries_clone(src, ca)
-	rejection_cache.meta.valid = true
+	rejection_cache.meta.valid = fsnap_misses() == 0 // a gather's miss is never kept (fsnap.odin)
 }
 
 // ---- path & ID helpers ----

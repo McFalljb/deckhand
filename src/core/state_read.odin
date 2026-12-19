@@ -106,6 +106,12 @@ replica_apply :: proc(r: ^State, text: string, allocator := context.allocator, b
 	before := track && !changed ? replica_mirror_rows(r, sections) : ""
 	context.allocator = allocator
 	if err := replica_commit(r, sections, full, u64(version), allocator); err != "" do return err
+	// what the control plane's gather reads in memory here: the core's checklist (live), its
+	// settings (mods paused), pi's version (reload); the projects are in its key (ui_cp_key)
+	for name in ([]string{"live", "settings", "reload"}) do if name in sections {
+		ui_control_plane_input_moved()
+		break
+	}
 	if track && (changed || before != replica_mirror_rows(r, sections)) do machines_gen^ += 1
 	return ""
 }

@@ -12,9 +12,10 @@ package core
 // (ui_control_plane_note, from run_command), and when what Atlas's lists and the jobs show moves
 // on its own (a new proposal or memory sync: atlas_live_state_sync; a job's rows or its run going
 // now: Jobs_Sync, Jobs_Tick), so the UI host supervisor sends the views again even though
-// state.version did not move. ui_control_plane_part_rev says which part the supervisor must read
-// again: the W10 stores, or Atlas's (read only when it moved: the ledger, the Inbox is
-// files; any ledger write moves ledger_generation, which the supervisor reads too); the jobs are in
+// state.version did not move. The supervisor reads the parts again (Ui_Cp_Key) when the file
+// snapshot (fsnap.odin) moved, a part's revision moved (ui_control_plane_part_rev: a command, a
+// new proposal or memory sync; each pokes the snapshot), an in-memory input moved
+// (ui_control_plane_inputs, settings_gen) or any ledger write (ledger_generation); the jobs are in
 // memory (jobs_view), read at every send.
 //
 // The snapshot holds what the stores hold, paths included: ui_view.odin's whitelist decides what
@@ -23,6 +24,7 @@ package core
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 
 
 // Bumped after a command that changed the catalog, templates, instruction plans, grants, pi
@@ -35,12 +37,21 @@ Ui_Cp_Part :: enum {
 }
 ui_control_plane_part_rev: [Ui_Cp_Part]u64
 
-// The views must be sent again; parts: what the snapshot must read again ({}: only the jobs,
-// which every send reads).
+// The views must be sent again; parts: what the gather must read again ({}: only the jobs, which
+// every send reads). Each part bump pokes the file snapshot: the next gather reads a pass begun
+// after now (fsnap_poke, fsnap.odin), so a command's write shows, never the bytes before it.
 ui_control_plane_bump :: proc(parts: bit_set[Ui_Cp_Part]) {
 	ui_control_plane_rev += 1
 	for p in parts do ui_control_plane_part_rev[p] += 1
-	if .Stores in parts do fsnap_poke() // the next gather reads a pass begun after the change (fsnap.odin)
+	if parts != {} do fsnap_poke()
+}
+
+// What the gather reads in memory moved with no command (a worker's result: pi's models; pi's
+// version; the project list; the mods breaker): every part is read again. Any thread.
+ui_control_plane_inputs: u64
+ui_control_plane_input_moved :: proc() {
+	sync.atomic_add(&ui_control_plane_inputs, 1)
+	if platform.wake != nil do platform.wake()
 }
 // The last undoable change shared by the control-plane views. ledger_undo takes the whole group back.
 ui_control_plane_undo: struct {
@@ -303,10 +314,7 @@ ui_cp_data_u64 :: proc(data, key: string) -> (v: u64) {
 // heavy Settings/Tools disk inventory stays empty (the supervisor reads it on demand:
 // ui_control_plane_gather_settings).
 ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Control_Plane) {
-	memo := make(map[string]string, 128, context.temp_allocator)
-	prev_memo := fs_real_memo
-	if prev_memo == nil do fs_real_memo = &memo
-	defer fs_real_memo = prev_memo
+	misses := fsnap_misses()
 	cp.gathered = true
 	project, harness := ui_control_plane_focus(&state)
 	cp.harnesses, cp.project_harnesses_invalid = ui_cp_harnesses(find_project(project))
@@ -325,7 +333,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
 	// a miss drops this gather (fsnap.odin): the parts after it would only read the disk again
-	if fsnap_misses() > 0 do return cp
+	if fsnap_misses() != misses do return cp
 	{
 		frame_io_part("applied")
 		cp.applied = uv_applied_evidence(&cp)
@@ -339,10 +347,6 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 // Heavy Settings & Tool Library inventory (temp): skills, subagent profiles, harness
 // overlays, plugins, MCP servers and pi models. Gathered on demand by the supervisor.
 ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
-	memo := make(map[string]string, 128, context.temp_allocator)
-	prev_memo := fs_real_memo
-	if prev_memo == nil do fs_real_memo = &memo
-	defer fs_real_memo = prev_memo
 	tmp := Ui_Control_Plane{project = project}
 	ui_cp_settings(&tmp)
 	s = {
@@ -367,10 +371,6 @@ ui_cp_apply_settings :: proc(cp: ^Ui_Control_Plane, s: Ui_Cp_Settings) {
 
 // Atlas's lists now (temp): what ui_control_plane_gather reads of them.
 ui_control_plane_gather_atlas :: proc() -> (a: Ui_Cp_Atlas) {
-	memo := make(map[string]string, 128, context.temp_allocator)
-	prev_memo := fs_real_memo
-	if prev_memo == nil do fs_real_memo = &memo
-	defer fs_real_memo = prev_memo
 	ui_cp_atlas(&a)
 	return
 }
@@ -629,7 +629,6 @@ PROJECT_INSTRUCTION_FILES := [2]string{"AGENTS.md", "CLAUDE.md"}
 @(private = "file")
 ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 	frame_io_part("instructions") // frame_io.odin
-	fsnap_part() // a supervisor gather's: from the snapshot (fsnap.odin)
 	if cp.has_project do for name, i in PROJECT_INSTRUCTION_FILES {
 		cp.project_files_present[i] = path_kind(fmt.tprintf("%s/%s", strings.trim_right(cp.workspace, "/"), name)) == .File
 	}

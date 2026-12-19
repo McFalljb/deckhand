@@ -178,30 +178,17 @@ memory_slot_index_for_rel :: proc(rel_in_mem: string) -> int {
 @(private = "package")
 file_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mtime_nsec, size: i64) {
 	if path == "" do return false, false, 0, 0, 0
-	st: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &st) != .OK {
-		return false, false, 0, 0, 0
-	}
-	return true, posix.S_ISLNK(st.st_mode), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
+	kind, link, st := path_lstat(path)
+	if kind == .Missing do return false, false, 0, 0, 0
+	return true, link, st.mtime / 1e9, st.mtime % 1e9, st.size
 }
 
 @(private = "file")
 memory_file_stat_sig :: proc(path: string) -> Memory_File_Sig {
 	if path == "" do return {}
-	st: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &st) != .OK {
-		return {}
-	}
-	if !posix.S_ISREG(st.st_mode) {
-		return {}
-	}
-	return Memory_File_Sig{
-		exists     = true,
-		mtime_sec  = i64(st.st_mtim.tv_sec),
-		mtime_nsec = i64(st.st_mtim.tv_nsec),
-		size       = i64(st.st_size),
-		ino        = u64(st.st_ino),
-	}
+	kind, _, st := path_lstat(path)
+	if kind != .File do return {}
+	return Memory_File_Sig{exists = true, mtime_sec = st.mtime / 1e9, mtime_nsec = st.mtime % 1e9, size = st.size, ino = st.inode}
 }
 
 @(private = "file")
@@ -222,7 +209,7 @@ memory_date_from_mtime :: proc(mtime_sec: i64, alloc: runtime.Allocator) -> stri
 memory_snapshot_resolve_dir :: proc() -> (dir: string, exists: bool) {
 	raw_dir := memory_store_dir(context.temp_allocator)
 	if raw_dir == "" || memory_is_symlink_path(raw_dir) do return "", false
-	if !os.is_dir(fio(raw_dir)) do return raw_dir, false
+	if path_kind(raw_dir) != .Dir do return raw_dir, false
 	real := fs_real(raw_dir)
 	if real == "" do return raw_dir, false
 	return strings.trim_right(real, "/"), true
@@ -332,11 +319,14 @@ memory_snapshot_load_slot_disk :: proc(mem_dir: string, slot_idx: int) {
 
 @(private = "file")
 memory_snapshot_ensure_fresh_locked :: proc() {
+	defer if fsnap_misses() > 0 do memory_snapshot.valid, memory_snapshot.last_check = false, {} // a gather's miss is never kept (fsnap.odin)
+	defer if fsnap_reading do memory_snapshot.last_check = {} // the file snapshot's stats: never a live command's throttle
 	mem_dir, dir_exists := memory_snapshot_resolve_dir()
 
 	if memory_snapshot.valid && memory_snapshot.mem_dir == mem_dir {
-		// Warm fast path within recheck throttle window: 0 syscalls, 0 disk reads.
-		if memory_snapshot.last_check != {} && time.tick_since(memory_snapshot.last_check) < MEMORY_SNAPSHOT_RECHECK_INTERVAL {
+		// Warm fast path within recheck throttle window: 0 syscalls, 0 disk reads. A gather never:
+		// its stats are the file snapshot's (free), and a change it is gathered for must show.
+		if !fsnap_reading && memory_snapshot.last_check != {} && time.tick_since(memory_snapshot.last_check) < MEMORY_SNAPSHOT_RECHECK_INTERVAL {
 			return
 		}
 		if !dir_exists {

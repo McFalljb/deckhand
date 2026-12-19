@@ -126,8 +126,8 @@ data_dir_note: string
 // once on stderr either way.
 data_dir_pick :: proc(new, old: string) -> string {
 	if data_dir_link_to(old, new) do return new
-	if !os.is_dir(fio(old)) do return new
-	if !os.is_dir(fio(new)) do return old
+	if path_kind(old) != .Dir do return new
+	if path_kind(new) != .Dir do return old
 	pick, note := new, fmt.tprintf("Deckhand: both %s and %s exist: using %s", new, old, new)
 	if data_dir_holder_alive(old) {
 		pick, note = old, fmt.tprintf("Deckhand: both %s and %s exist: using %s, where a session holder still runs", new, old, old)
@@ -143,15 +143,9 @@ data_dir_pick :: proc(new, old: string) -> string {
 // Whether link is a symbolic link that resolves to the folder dir resolves to.
 @(private = "file")
 data_dir_link_to :: proc(link, dir: string) -> bool {
-	st: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(link, context.temp_allocator)), &st) != .OK || !posix.S_ISLNK(st.st_mode) do return false
-	a := posix.realpath(fio_c(strings.clone_to_cstring(link, context.temp_allocator)), nil)
-	if a == nil do return false
-	defer posix.free(a)
-	b := posix.realpath(fio_c(strings.clone_to_cstring(dir, context.temp_allocator)), nil)
-	if b == nil do return false
-	defer posix.free(b)
-	return string(a) == string(b) && os.is_dir(fio(string(a)))
+	if _, is_link, _ := path_lstat(link); !is_link do return false
+	a := fs_real_resolve(link)
+	return a != "" && a == fs_real_resolve(dir) && path_kind(a) == .Dir
 }
 
 // The bundle id flip's data dir move (docs/DEVELOPING.md "The rename"), at the core's start, macOS

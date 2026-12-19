@@ -153,6 +153,7 @@ UI_Host_Bridge :: struct {
 	synced_centre: core.Pane_Centre,
 	synced_width: string,
 	synced_short: bool,
+	synced_focus: string, // heap: state.focus_widget when synced (a focus moves without State.version)
 	files_at: time.Tick,
 	changes_menu_session: u64,
 	changes_menu_count: Maybe(int),
@@ -255,6 +256,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	core.files_undo_clear(&b.explorer_undo, "")
 	delete(b.explorer_undo.ops)
 	delete(b.result_json)
+	delete(b.synced_focus, runtime.heap_allocator())
 	for args in b.inbox_args do delete(args)
 	b^ = {}
 }
@@ -481,7 +483,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	// nothing changed since (a frame with no command): no projection at all, unless a local
 	// intent or viewport class change mounted a component whose selector was deferred while unmounted.
 	any_stale_used := ui_bridge_any_stale_used(b)
-	unchanged := !any_stale_used && cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre && b.synced_width == b.host.width_class && b.synced_short == b.host.short
+	unchanged := !any_stale_used && cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre && b.synced_width == b.host.width_class && b.synced_short == b.host.short && b.synced_focus == s.focus_widget
 	// Link drops and mirrored tabs change the replica without a local command (State.version).
 	machines := client.machines_gen
 	unchanged = unchanged && b.synced_machines == machines
@@ -524,7 +526,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	local: core.Ui_Control_Plane
 	files_only := false
 	if b == ui_bridge_live && cp == nil && client.attached && s == state {
-		core.frame_io_scope("the window's frame") // never the disk (#635; frame_io.odin: report only for now)
+		core.frame_io_scope("the window's frame") // never the disk (#635; core/frame_io.odin)
 		filter_changed := false
 		if s.layout.left_tab == .Files && (s.files.filter != "" || core.files_ui.filter.query != "") {
 			root := core.uv_files_root(s)
@@ -535,13 +537,14 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		e := active_editor()
 		if e != nil do ed, sx = e.gen, e.sx.gen
 		// The window's git caches are asynchronous and do not bump the core's State.
-		cp_same := b.synced_cp == core.ui_control_plane_rev && b.synced_ledger == core.ledger_generation() && !core.ui_views_due()
+		cp_same := b.synced_cp == core.ui_control_plane_rev && b.synced_ledger == core.ledger_generation() && !core.ui_cp_snapshot_due()
 		if unchanged && cp_same && !filter_changed &&
 		   b.synced_editor == ed && b.synced_syntax == sx && b.synced_files_gen == core.files_cache_gen && time.tick_since(b.files_at) < UI_BRIDGE_WATCH {return false}
 		files_only = unchanged && cp_same
 		b.synced_cp, b.synced_ledger = core.ui_control_plane_rev, core.ledger_generation()
 		b.synced_editor, b.synced_syntax, b.synced_files_gen, b.files_at = ed, sx, core.files_cache_gen, time.tick_now()
 		if files_only {
+			core.fsnap_scope() // as ui_window_view's: the gather's part, from the snapshot (core/fsnap.odin)
 			core.frame_io_part("worktrees, changes")
 			root := core.uv_files_root(s)
 			if root != "" do local.worktrees = core.wt_repo_for(root)
@@ -585,6 +588,10 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		cp = &local
 	} else if unchanged do return false
 	b.synced = s.version
+	if b.synced_focus != s.focus_widget {
+		delete(b.synced_focus, runtime.heap_allocator())
+		b.synced_focus = strings.clone(s.focus_widget, runtime.heap_allocator())
+	}
 	b.synced_machines = machines
 	b.synced_centre = core.pane_centre
 	b.synced_width, b.synced_short = b.host.width_class, b.host.short

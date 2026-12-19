@@ -40,10 +40,10 @@ JOBS_NEED_PI :: "Jobs run pi, which was not found on the jobs' PATH or in pi's m
 exe_in :: proc(dir, name: string) -> bool {
 	if !filepath.is_abs(dir) do return false
 	p := strings.concatenate({strings.trim_right(dir, "/"), "/", name}, context.temp_allocator)
-	cp := strings.clone_to_cstring(p, context.temp_allocator)
-	st: posix.stat_t
-	if posix.stat(fio_c(cp), &st) != .OK || !posix.S_ISREG(st.st_mode) do return false
-	return posix.access(fio_c(cp), {.X_OK}) == .OK
+	kind, st := path_stat(p)
+	if kind != .File do return false
+	if fsnap_reading do return st.mode & 0o111 != 0 // the gather's: the snapshot's mode, not access(2)
+	return posix.access(fio_c(strings.clone_to_cstring(p, context.temp_allocator)), {.X_OK}) == .OK
 }
 // ---- is a harness installed? (looked for, never run) ----
 //
@@ -246,14 +246,16 @@ harness_lookup_start :: proc(h: Harness) {
 			sync.atomic_compare_exchange_strong(&l.state, .Asking, answer)
 		}
 		sync.unlock(&l.lock)
-		if platform.wake != nil do platform.wake()
+		ui_control_plane_input_moved() // the harness rows (wakes the main thread)
 	}, self_cleanup = true)
 }
 
 @(private = "file")
 harness_cache_set :: proc(h: Harness, found: Claude_Found, path: string) {
-	harness_found[h] = found
+	misses := fsnap_misses()
 	path := harness_real_dir(path) // a per-shell folder (fnm's) resolved to the install, which stays
+	if fsnap_misses() != misses do return // a gather's snapshot miss: not cached (asked again)
+	harness_found[h] = found
 	if harness_where[h] == path do return
 	delete(harness_where[h], runtime.heap_allocator())
 	harness_where[h] = strings.clone(path, runtime.heap_allocator())
@@ -270,7 +272,12 @@ harness_installed :: proc(h: Harness) -> (path: string, found: bool) {
 	}
 	if h == .Pi && hook_env(.Cmd) != "" do return "", true
 	if harness_found[h] == .Unknown {
-		if b := harness_binary(h); b != "" do harness_cache_set(h, .Yes, b)
+		misses := fsnap_misses()
+		b := harness_binary(h)
+		if b != "" && fsnap_misses() == misses do harness_cache_set(h, .Yes, b)
+		// a gather's snapshot miss (the binary, its real folder) is neither yes nor no (fsnap.odin):
+		// there, and looked at again
+		if fsnap_misses() != misses do return "", true
 	}
 	if harness_found[h] == .Unknown {
 		switch harness_lookup_state(h) {

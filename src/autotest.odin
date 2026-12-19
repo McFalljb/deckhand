@@ -1336,6 +1336,8 @@ autotest_step :: proc() {
 		case "quit", "quit_window":
 			// a separate core: the window process ran core work on its replica (core.run_command)
 			if core.replica_core_runs > 0 do script_fail("the window process ran", core.replica_core_runs, "core command(s) on its replica (see the log)")
+			// the window's frame read a file with the file snapshot on (core/frame_io.odin; the log names the sites)
+			if core.frame_io_failures > 0 do script_fail("the window's frame made", core.frame_io_failures, "file call(s) the file snapshot should answer (see the log)")
 			log(fmt.tprintf("done: %d asserts, %d failed; %d terminal copies checked", at.asserts, at.failures, at.terms_checked))
 			core.app_quitting = true // the script ends the run: no confirmation
 			if cmd == "quit" && client_separate() do script_core_quit()

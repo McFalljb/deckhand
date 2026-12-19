@@ -409,7 +409,9 @@ separate_close_stalled :: proc(now: time.Tick) -> bool {
 // runs so the unit tests have them too.
 window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
-		state_changed = proc() {app.redraw = true},
+		// state the views read changed without State.version (a run's output, the setup sheet):
+		// the next frame projects them again (ui_bridge_sync_views), with no timer
+		state_changed = proc() {app.redraw = true; ui_bridge_window_gen += 1},
 		test_step = autotest_step,
 		test_event = proc(ev: core.Event) {ui_bridge_finished(ev); notification_on_event(ev); autotest_on_event(ev)}, // an inline notification reply's (notifications.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)

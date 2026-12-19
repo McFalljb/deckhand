@@ -583,37 +583,17 @@ subagent_read_file_bounded_nofollow :: proc(
 	if memory_is_symlink_path(path) {
 		return "", 0, false, "refused symlink"
 	}
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(fio_c(cpath), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 {
-		e := posix.errno()
-		if e == .ENOENT do return "", 0, false, ""
-		if e == .ELOOP do return "", 0, false, "refused symlink"
-		return "", 0, false, fmt.tprintf("cannot open file: %s", posix.strerror(e))
+	r := path_read(path, true, max_bytes) // its first max_bytes when bigger (cut)
+	switch {
+	case r.errno == .ENOENT: return "", 0, false, ""
+	case r.errno == .ELOOP: return "", 0, false, "refused symlink"
+	case r.errno != .NONE: return "", 0, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
+	case !r.stat_ok || !r.regular: return "", 0, false, "path is not a regular file"
 	}
-	defer posix.close(fd)
-
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
-		return "", 0, false, "path is not a regular file"
-	}
-	file_size = i64(st.st_size)
-	if file_size <= 0 {
-		return "", 0, true, ""
-	}
-	want := int(min(file_size, i64(max_bytes)))
-	buf := make([]u8, want, context.temp_allocator)
-	got := 0
-	for got < want {
-		n := posix.read(fd, &buf[got], uint(want - got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", file_size, false, fmt.tprintf("cannot read file: %s", posix.strerror(posix.errno()))
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	slice_bytes := buf[:got]
+	file_size = r.stamp.size
+	if file_size <= 0 do return "", 0, true, ""
+	if !r.read_ok && !r.cut do return "", file_size, false, "cannot read file"
+	slice_bytes := transmute([]u8)r.text
 	if file_size > i64(max_bytes) {
 		slice_bytes = subagent_trim_incomplete_utf8(slice_bytes)
 	}
@@ -624,6 +604,10 @@ subagent_read_file_bounded_nofollow :: proc(
 @(private = "package")
 subagent_verify_dir_nofollow :: proc(dir: string) -> (ok: bool, dev: posix.dev_t, ino: posix.ino_t) {
 	if dir == "" || strings.index_byte(dir, 0) >= 0 do return false, 0, 0
+	if fsnap_reading { // the gather's: the snapshot's lstat (fsnap.odin)
+		kind, _, st := path_lstat(dir)
+		return kind == .Dir, posix.dev_t(st.dev), posix.ino_t(st.inode)
+	}
 	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
 	lst: posix.stat_t
 	if posix.lstat(fio_c(cdir), &lst) != .OK || posix.S_ISLNK(lst.st_mode) || !posix.S_ISDIR(lst.st_mode) {
@@ -683,7 +667,7 @@ subagent_load_role_profile :: proc(m: Subagent_Role_Meta, allocator := context.t
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	if notes_root == "" do return view
 	real_notes := strings.trim_right(fs_real(notes_root), "/")
-	if real_notes == "" || !os.is_dir(fio(real_notes)) do return view
+	if real_notes == "" || path_kind(real_notes) != .Dir do return view
 
 	idir := fmt.tprintf("%s/instructions", real_notes)
 	inst_ok, inst_dev, inst_ino := subagent_verify_dir_nofollow(idir)
@@ -755,7 +739,7 @@ subagent_load_custom_managed_profiles :: proc(allocator := context.temp_allocato
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	if notes_root == "" do return out
 	real_notes := strings.trim_right(fs_real(notes_root), "/")
-	if real_notes == "" || !os.is_dir(fio(real_notes)) do return out
+	if real_notes == "" || path_kind(real_notes) != .Dir do return out
 
 	idir := fmt.tprintf("%s/instructions", real_notes)
 	inst_ok, inst_dev, inst_ino := subagent_verify_dir_nofollow(idir)
@@ -770,8 +754,8 @@ subagent_load_custom_managed_profiles :: proc(allocator := context.temp_allocato
 	ag_ok, ag_dev, ag_ino := subagent_verify_dir_nofollow(real_adir)
 	if !ag_ok do return out
 
-	entries, derr := os.read_all_directory_by_path(fio(real_adir), context.temp_allocator)
-	if derr != nil do return out
+	entries, ok := fsnap_list(real_adir)
+	if !ok do return out
 
 	cand_names := make([dynamic]string, 0, len(entries), context.temp_allocator)
 	for e in entries {
@@ -866,7 +850,7 @@ subagent_resolve_registered_project :: proc(project_cwd: string, allocator := co
 		if p.machine != 0 || p.temp || p.cwd == "" do continue
 		p_clean := strings.trim_right(p.cwd, "/")
 		p_real := strings.trim_right(fs_real(p_clean), "/")
-		if p_real == "" || !os.is_dir(fio(p_real)) || memory_is_symlink_path(p_real) do continue
+		if p_real == "" || path_kind(p_real) != .Dir || memory_is_symlink_path(p_real) do continue
 		if raw == p_clean || raw == p_real || (cand_real != "" && cand_real == p_real) {
 			return p.id, strings.clone(p_real, allocator), true
 		}
@@ -889,7 +873,7 @@ subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocat
 			key, _ := filepath.clean(p.cwd, context.temp_allocator)
 			if key != only_workspace do continue
 		}
-		if !os.is_dir(fio(p.cwd)) do continue
+		if path_kind(p.cwd) != .Dir do continue
 		real_cwd := strings.trim_right(fs_real(p.cwd), "/")
 		if real_cwd == "" || memory_is_symlink_path(real_cwd) do continue
 		if seen_projs[real_cwd] do continue
@@ -907,8 +891,8 @@ subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocat
 		ag_ok, ag_dev, ag_ino := subagent_verify_dir_nofollow(ag_dir)
 		if !ag_ok do continue
 
-		entries, derr := os.read_all_directory_by_path(fio(ag_dir), context.temp_allocator)
-		if derr != nil do continue
+		entries, ok := fsnap_list(ag_dir)
+		if !ok do continue
 
 		cand_names := make([dynamic]string, 0, len(entries), context.temp_allocator)
 		for e in entries {
@@ -1032,8 +1016,8 @@ subagent_scan_native_tree :: proc(
 	if seen_dirs[dedup_key] do return
 	seen_dirs[strings.clone(dedup_key, context.temp_allocator)] = true
 
-	entries, derr := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
-	if derr != nil do return
+	entries, ok := fsnap_list(dir)
+	if !ok do return
 
 	names := make([dynamic]string, 0, len(entries), context.temp_allocator)
 	for e in entries {
@@ -1049,11 +1033,10 @@ subagent_scan_native_tree :: proc(
 		if settings_credential_name(full) || settings_credential(full) do continue
 		if memory_is_symlink_path(full) || path_has_symlink_ancestor(full, stop_at_home = stop_home) do continue
 
-		st: posix.stat_t
-		if posix.lstat(fio_c(strings.clone_to_cstring(full, context.temp_allocator)), &st) != .OK do continue
-		if posix.S_ISLNK(st.st_mode) do continue
+		kind, link, _ := path_lstat(full)
+		if kind == .Missing || link do continue
 
-		if posix.S_ISDIR(st.st_mode) {
+		if kind == .Dir {
 			if strings.equal_fold(ename, "skills") do continue
 			subagent_scan_native_tree(
 				out, seen_dirs, root_count,
@@ -1062,7 +1045,7 @@ subagent_scan_native_tree :: proc(
 			)
 			continue
 		}
-		if !posix.S_ISREG(st.st_mode) do continue
+		if kind != .File do continue
 
 		stem := ""
 		fmt_tag := "md"
@@ -1175,7 +1158,7 @@ subagent_discover_custom_files :: proc(allocator := context.temp_allocator) -> [
 	for p in state.projects {
 		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
 		if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
-		if !os.is_dir(fio(p.cwd)) do continue
+		if path_kind(p.cwd) != .Dir do continue
 		real_cwd := strings.trim_right(fs_real(p.cwd), "/")
 		if real_cwd == "" || memory_is_symlink_path(real_cwd) do continue
 		if seen_projs[real_cwd] do continue
@@ -1840,7 +1823,7 @@ subagent_resolve_target_paths :: proc(
 		notes_root := memory_notes_root_dir(context.temp_allocator)
 		if notes_root == "" do return {}, "notes root is not configured"
 		real_notes := strings.trim_right(fs_real(notes_root), "/")
-		if real_notes == "" || !os.is_dir(fio(real_notes)) do return {}, "cannot resolve notes root"
+		if real_notes == "" || path_kind(real_notes) != .Dir do return {}, "cannot resolve notes root"
 		idir := fmt.aprintf("%s/instructions", real_notes, allocator = allocator)
 		adir := fmt.aprintf("%s/agents", idir, allocator = allocator)
 		abs_path := fmt.aprintf("%s/%s.md", adir, slug, allocator = allocator)

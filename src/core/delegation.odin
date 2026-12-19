@@ -456,9 +456,9 @@ delegation_bases_remove :: proc(s: ^Delegation_Store, group: u64) {
 @(private = "file")
 delegation_sig :: proc(path: string) -> Grants_Sig {
 	if path == "" do return {}
-	st: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &st) != .OK do return {}
-	return {u64(st.st_dev), u64(st.st_ino), i64(st.st_size), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), true}
+	kind, _, st := path_lstat(path)
+	if kind == .Missing do return {}
+	return {st.dev, st.inode, st.size, st.mtime / 1e9, st.mtime % 1e9, true}
 }
 
 // Loads grants.json, and again whenever it is not the file last loaded or saved here (one lstat
@@ -475,6 +475,10 @@ delegation_load_locked :: proc(s: ^Delegation_Store) {
 	if s.boot == "" do s.boot = delegation_new_boot()
 	s.loaded = true
 	s.sig = sig // before the read: a change during it is read again next time
+	// the control plane's gather (fsnap.odin) reads from the snapshot and never writes: nothing it
+	// read is kept (a miss is not "missing"); the next command's load migrates, ends the other
+	// launch's grants and saves
+	defer if fsnap_reading do s.loaded = false
 	if s.arena_init do virtual.arena_destroy(&s.arena)
 	s.arena_init = false
 	delete(s.unreadable, runtime.heap_allocator())
@@ -501,13 +505,7 @@ delegation_load_locked :: proc(s: ^Delegation_Store) {
 			return
 		}
 	}
-	if replica_process do return
-	// the control plane's gather reads and never writes (fsnap.odin): the next command's load
-	// migrates, ends the other launch's grants and saves
-	if fsnap_reading {
-		s.loaded = false
-		return
-	}
+	if replica_process || fsnap_reading do return
 	changed := false
 	if !s.data.migrated {
 		delegation_migrate(&s.data)

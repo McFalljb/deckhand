@@ -117,26 +117,59 @@ when ODIN_TEST {
 		return fsnap_instructions(&cp)
 	}
 
+	// Every part the supervisor gathered, as JSON (what differs by design left out: its generation,
+	// the window-only fields).
+	@(private = "file")
+	fsnap_cp_json :: proc(cp: Ui_Control_Plane) -> string {
+		cp := cp
+		cp.tools_generation, cp.worktrees, cp.changes, cp.changes_view, cp.jobs = 0, nil, nil, nil, nil
+		if !ui_supervisor_wants_settings() do ui_cp_apply_settings(&cp, {}) // the last view's, kept while none shows them
+		return fmt.tprintf("%v", cp)
+	}
+
+	// The same parts from the disk (no snapshot), with the view as state has it now.
+	@(private = "file")
+	fsnap_disk_cp :: proc() -> string {
+		fsnap_on = false
+		defer fsnap_on = true
+		project, _ := ui_control_plane_focus(&state)
+		cp := ui_control_plane_gather(atlas = true, settings = false)
+		cp.assignments = ui_supervisor_wants_assignments()
+		if ui_supervisor_wants_settings() do ui_cp_apply_settings(&cp, ui_control_plane_gather_settings(project))
+		cp.undo_change, cp.undo_area, cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
+		return fsnap_cp_json(cp)
+	}
+
 	// The window's view until its gather completed from the snapshot (false: not within ~10 s).
 	@(private = "file")
 	fsnap_settle :: proc() -> bool {
 		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
 			ui_window_view()
 			if !ui_sup.cp_waiting do return true
-			for !fsnap_ready(ui_sup.cp_after) && time.tick_since(start) < 10 * time.Second do time.sleep(time.Millisecond)
+			for !ui_cp_snapshot_due() && time.tick_since(start) < 10 * time.Second do time.sleep(time.Millisecond)
 		}
 		return false
 	}
 
-	// The stores are due again (as UI_CP_REFRESH passing makes them).
+	// The views the frame test and the twin go through: a project, another, Atlas (none), and the
+	// Tools page (the Settings inventory) on the first.
 	@(private = "file")
-	fsnap_refresh_due :: proc() {ui_sup.cp_at = {}}
+	FSNAP_VIEWS :: [?]struct {
+		name:  string,
+		focus: u64,
+		tab:   Left_Tab,
+	}{{"project a", 42, .Sessions}, {"a switch to project b", 43, .Sessions}, {"Atlas (no project)", 0, .Sessions}, {"Tools open (project a)", 42, .Tools}}
+
+	@(private = "file")
+	fsnap_view :: proc(focus: u64, tab: Left_Tab) {
+		state.selected_project, state.layout.left_tab = focus, tab
+	}
 
 	// A pass begun after now has been published (the poke gate; false: not within ~10 s).
 	@(private = "file")
 	fsnap_after_now :: proc() -> bool {
 		fsnap_poke()
-		for start := time.tick_now(); !fsnap_ready(0); {
+		for start := time.tick_now(); !fsnap_ready(); {
 			if time.tick_since(start) > 10 * time.Second do return false
 			time.sleep(time.Millisecond)
 		}
@@ -160,13 +193,13 @@ when ODIN_TEST {
 		for home in ([]string{f.home_dir, ""}) {
 			customization_home_override = home
 			claude_marks_forget()
-			for focus in ([]u64{42, 43, 0, 42}) {
-				want := fsnap_disk_twin(focus)
-				state.selected_project = focus
-				fsnap_refresh_due()
-				testing.expectf(t, fsnap_settle(), "focus %d (home %q): the gather completes", focus, home)
-				got := fsnap_instructions(&ui_sup.cp)
-				testing.expectf(t, got == want, "focus %d (home %q): from the snapshot\n%s\nfrom the disk\n%s", focus, home, got, want)
+			ui_control_plane_bump({.Stores}) // what the gather reads moved
+			for v in FSNAP_VIEWS {
+				fsnap_view(v.focus, v.tab)
+				testing.expectf(t, fsnap_settle(), "%s (home %q): the gather completes", v.name, home) // first: every cache cold
+				got := fsnap_cp_json(ui_sup.cp)
+				want := fsnap_disk_cp()
+				testing.expectf(t, got == want, "%s (home %q): from the snapshot\n%s\nfrom the disk\n%s", v.name, home, got, want)
 				testing.expect_value(t, fsnap_check(), "")
 			}
 		}
@@ -180,46 +213,40 @@ when ODIN_TEST {
 		testing.expect(t, !strings.contains(disk, "leak.instructions.md"), "the credential is refused on the disk too")
 	}
 
-	// A switch to another project reads no file in the instructions part with every project path
-	// slow: the snapshot answers it. Today's (no snapshot) count is the baseline it replaces.
-	// FRAME_IO_REPORT=1 prints both.
+	// The frame reads no file for a switch, Atlas or the Tools page, with every path of the fixture
+	// slow: the snapshot answers all of it (a file call there fails the test: frame_io.odin). The
+	// baseline (no snapshot) is frame_io_baseline_project_switch's; FRAME_IO_REPORT=1 prints both.
 	@(test)
-	fsnap_switch_reads_no_disk :: proc(t: ^testing.T) {
+	fsnap_frame_reads_no_disk :: proc(t: ^testing.T) {
 		context.allocator = tk_atlas_lock(t)
-		f := fsnap_fix(t, "fsnap-switch")
+		f := fsnap_fix(t, "fsnap-frame")
 		report := os.get_env("FRAME_IO_REPORT", context.temp_allocator) != ""
-		in_part :: proc(f: Frame_Io, part: string) -> (calls: int) {
+		show :: proc(what: string, f: Frame_Io) {
 			f := f
-			for x in f.sites[:f.n] do if x.part == part do calls += x.calls
-			return
+			fmt.eprintfln("frame_io %s: %d calls at %d sites", what, f.calls, f.n)
+			for x in f.sites[:f.n] do fmt.eprintfln("  %4d  %-18s %s (%s:%d)", x.calls, x.part, x.loc.procedure, x.loc.file_path[strings.last_index_byte(x.loc.file_path, '/') + 1:], x.loc.line)
 		}
-		// the baseline: the same switch without the snapshot
-		fsnap_on = false
-		state.selected_project = 42
-		ui_window_view()
-		frame_io_take()
-		state.selected_project = 43
-		ui_window_view()
-		before := in_part(frame_io_take(), "instructions")
-		testing.expect(t, before > 0, "without the snapshot the switch reads the instructions' files")
-		ui_window_view_free()
-		fsnap_on = true
-
-		want := fsnap_disk_twin(43)
-		for focus in ([]u64{42, 43, 42}) {
-			state.selected_project = focus
-			testing.expect(t, fsnap_settle())
+		want: [len(FSNAP_VIEWS)]string
+		for v, i in FSNAP_VIEWS {
+			fsnap_view(v.focus, v.tab)
+			testing.expectf(t, fsnap_settle(), "%s: settles", v.name) // first: every cache cold
+			want[i] = fsnap_disk_cp()
 		}
+		fsnap_view(42, .Sessions)
+		testing.expect(t, fsnap_settle())
 		frame_io_take()
-		frame_io_stall_set(f.root, 10 * time.Millisecond) // every project, the notes and the home
-		state.selected_project = 43
-		ui_window_view()
+		frame_io_stall_set(f.root, 10 * time.Millisecond) // every project, the notes, the data and the home
+		views := FSNAP_VIEWS
+		for v, i in views[1:] {
+			fsnap_view(v.focus, v.tab)
+			ui_window_view()
+			a := frame_io_take()
+			testing.expectf(t, a.calls == 0, "%s: %d file calls", v.name, a.calls)
+			testing.expectf(t, !ui_sup.cp_waiting, "%s: whole from the snapshot", v.name)
+			testing.expectf(t, fsnap_cp_json(ui_sup.cp) == want[i + 1], "%s: what the disk holds", v.name)
+			if report do show(fmt.tprintf("%s, with the snapshot", v.name), a)
+		}
 		frame_io_stall_release()
-		after := in_part(frame_io_take(), "instructions")
-		testing.expect_value(t, after, 0)
-		testing.expect(t, !ui_sup.cp_waiting, "the switch completed from the snapshot")
-		testing.expect(t, fsnap_instructions(&ui_sup.cp) == want, "and built what the disk holds")
-		if report do fmt.eprintfln("frame_io instructions part on a switch: %d calls without the snapshot, %d with it", before, after)
 	}
 
 	// A miss is never "absent": a gather that asks for a file the snapshot does not hold yet is
@@ -234,9 +261,9 @@ when ODIN_TEST {
 		missed := fsnap_counts().incomplete
 		fresh := fmt.tprintf("%s/.github/instructions/fresh.instructions.md", f.proj_dir)
 		testing.expect(t, tk_write(fresh, "# fresh\n"))
-		testing.expect(t, fsnap_after_now(), "a pass begun after the write sees the folder move")
-		fsnap_refresh_due()
-		ui_window_view()
+		g := fsnap_gen()
+		testing.expect(t, fsnap_wait(g) && fsnap_wait(g + 1), "a pass begun after the write sees the folder move")
+		ui_window_view() // no timer: the snapshot moved
 		testing.expect(t, ui_sup.cp_waiting, "the new file is a miss: the gather is dropped")
 		testing.expect(t, fsnap_instructions(&ui_sup.cp) == last, "the last result stays")
 		testing.expect(t, fsnap_settle())
@@ -247,8 +274,8 @@ when ODIN_TEST {
 
 	// A switch to a project never seen: each gather reveals the next layer of its files
 	// (.github, instructions, their folders, the files), each miss wakes the thread at once, so it
-	// completes in a few back-to-back passes, never FSNAP_EVERY apart. Meanwhile it shows nothing of
-	// the last project, and the instructions part of the frame reads no file with every path slow.
+	// completes in a few passes the misses woke, not FSNAP_EVERY's timer. Meanwhile it shows nothing of
+	// the last project, and the frame reads no file with every path slow.
 	@(test)
 	fsnap_switch_to_unseen_project :: proc(t: ^testing.T) {
 		context.allocator = tk_atlas_lock(t)
@@ -262,7 +289,7 @@ when ODIN_TEST {
 		testing.expect(t, fsnap_settle())
 		a := fmt.tprintf("%s/", f.proj_dir)
 		testing.expect(t, strings.contains(fsnap_instructions(&ui_sup.cp), a), "project a's files show")
-		passes := fsnap_counts().passes
+		before := fsnap_counts()
 		frame_io_take()
 		frame_io_stall_set(c, time.Millisecond) // every path of c (the thread's passes too)
 		state.selected_project = 44
@@ -273,23 +300,21 @@ when ODIN_TEST {
 			gathers += 1
 			testing.expect(t, !strings.contains(fsnap_instructions(&ui_sup.cp), a), "never project a's files under c")
 			if !ui_sup.cp_waiting do break
-			for !fsnap_ready(ui_sup.cp_after) && time.tick_since(start) < 10 * time.Second do time.sleep(time.Millisecond)
+			for !ui_cp_snapshot_due() && time.tick_since(start) < 10 * time.Second do time.sleep(time.Millisecond)
 		}
-		took := time.tick_since(start)
 		frame_io_stall_release()
-		io := frame_io_take()
-		calls := 0
-		for x in io.sites[:io.n] do if x.part == "instructions" do calls += x.calls
-		testing.expect_value(t, calls, 0)
+		testing.expect_value(t, frame_io_take().calls, 0)
 		testing.expect(t, !ui_sup.cp_waiting, "the switch completes")
 		testing.expect(t, fsnap_instructions(&ui_sup.cp) == fsnap_disk_twin(44), "with what the disk holds")
-		n := fsnap_counts().passes - passes
+		after := fsnap_counts()
+		n := after.passes - before.passes
 		testing.expectf(t, gathers > 1 && n <= 12, "a few passes: %d (%d gathers)", n, gathers)
-		testing.expectf(t, took < 2 * FSNAP_EVERY, "back to back: %v", took)
+		// back to back: each miss woke the thread; at most one pass was FSNAP_EVERY's (no clock bound)
+		testing.expectf(t, after.timed - before.timed <= 1, "woken, not timed: %d of %d passes timed", after.timed - before.timed, n)
 	}
 
 	// While the gather waits for the snapshot (the thread held), the views are not due on every
-	// tick and frame, however long ago the last gather was; once the snapshot is ready, they are.
+	// tick and frame; once the snapshot is ready, they are.
 	@(test)
 	fsnap_waiting_is_not_due :: proc(t: ^testing.T) {
 		context.allocator = tk_atlas_lock(t)
@@ -298,18 +323,16 @@ when ODIN_TEST {
 		testing.expect(t, fsnap_settle())
 		frame_io_stall_set(f.root, 200 * time.Millisecond) // the thread's next pass is held
 		ui_control_plane_bump({.Stores}) // a command: the gather waits for the pass after it
-		ui_sup.cp_at, ui_sup.atlas_at = {}, time.tick_now() // the stores' refresh long due
-		ui_window_view()
-		testing.expect(t, ui_sup.cp_waiting, "waiting for the snapshot")
+		ui_window_view() // the stores wait for the pass that answers the poke
 		due := 0
-		for _ in 0 ..< 5 do if ui_views_due() do due += 1
+		for _ in 0 ..< 5 do if ui_cp_snapshot_due() do due += 1
 		testing.expect_value(t, due, 0)
 		frame_io_stall_release()
-		for start := time.tick_now(); !fsnap_ready(ui_sup.cp_after) || !fsnap_ready(0); {
+		for start := time.tick_now(); !fsnap_ready(); {
 			if time.tick_since(start) > 10 * time.Second do break
 			time.sleep(time.Millisecond)
 		}
-		testing.expect(t, ui_views_due(), "the snapshot is ready: due")
+		testing.expect(t, ui_cp_snapshot_due(), "the snapshot is ready: due")
 	}
 
 	// A file rewritten in place with its size and mtime kept (cp -p, touch -r): its ctime moves,
@@ -330,7 +353,6 @@ when ODIN_TEST {
 		_, after := path_stat(style)
 		testing.expect(t, after.inode == before.inode && after.size == before.size && after.mtime == before.mtime, "the stamp is as it was")
 		testing.expect(t, fsnap_after_now())
-		fsnap_refresh_due()
 		testing.expect(t, fsnap_settle())
 		testing.expect(t, fsnap_instructions(&ui_sup.cp) == fsnap_disk_twin(42), "the new bytes")
 	}
@@ -354,7 +376,7 @@ when ODIN_TEST {
 		testing.expect(t, r.ok, r.error)
 		for start := time.tick_now(); frame_io_stall_hits() == 0 && time.tick_since(start) < 10 * time.Second; do time.sleep(time.Millisecond)
 		testing.expect(t, frame_io_stall_hits() > 0, "the pass after the poke is held")
-		gated := !fsnap_ready(ui_sup.cp_after)
+		gated := !fsnap_ready()
 		testing.expect(t, gated, "no snapshot answers the poke yet")
 		if !gated {
 			frame_io_stall_release() // the gather would wait on project b's files
@@ -407,19 +429,329 @@ when ODIN_TEST {
 		grants := fmt.tprintf("%s/%s", f.data_root, GRANTS_FILE)
 		testing.expect(t, !os.exists(grants))
 
-		testing.expect(t, fsnap_ready(0))
-		fsnap_begin()
 		{
-			fsnap_part()
+			fsnap_scope()
 			testing.expect(t, fsnap_reading, "a snapshot read")
 			testing.expect(t, !claude_credential(secret), "a miss: not known to be a credential (and the gather is dropped)")
-			_, _, _, err := delegation_view_snapshot()
-			testing.expect_value(t, err, "")
+			_, _, _, _ = delegation_view_snapshot()
+			testing.expect(t, fsnap_misses() > 0, "the gather missed")
 		}
-		testing.expect(t, !fsnap_end(), "the gather missed")
 		testing.expect(t, claude_credential(secret), "the miss was not remembered")
 		testing.expect(t, !os.exists(grants), "the gather wrote nothing")
-		delegation_load()
+		_, _, _, err := delegation_view_snapshot()
+		testing.expect_value(t, err, "") // the miss was not kept as "unreadable"
 		testing.expect(t, os.exists(grants), "the next load migrates and saves")
+	}
+
+	// A pass (begun after now) has been published: what a gather missed is in the snapshot.
+	@(private = "file")
+	fsnap_next_pass :: proc() -> bool {
+		_ = fsnap_ready() // (starts the thread)
+		g := fsnap_gen()
+		return fsnap_wait(g) && fsnap_wait(g + 1)
+	}
+
+	// Each reader's own cap, whatever the others ask (a reference twin: the disk's read under the
+	// same cap): a file over FSNAP_READ_MAX reads whole under a larger cap, its head under a
+	// smaller one. Asked first under a small cap, a larger one is a miss until a pass reads more.
+	@(test)
+	fsnap_read_caps :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-caps")
+		big := fmt.tprintf("%s/big.json", f.proj_b)
+		data := make([]u8, FSNAP_READ_MAX + 4096, context.temp_allocator)
+		for &b, i in data do b = u8('a' + i % 26)
+		testing.expect(t, tk_write(big, string(data)))
+		CAPS :: [?]int{10, FSNAP_READ_MAX, 64 << 20} // (64 MiB: claude_lists' ACCOUNT_FILE_MAX)
+		caps := CAPS
+		// in a gather until whole (n: the gathers that missed)
+		reads :: proc(path: string, caps: []int) -> (rs: [len(CAPS)]Fsnap_Read, n: int) {
+			for _ in 0 ..< 50 {
+				missed := 0
+				{
+					fsnap_scope()
+					m := fsnap_misses()
+					for c, i in caps do rs[i] = path_read(path, false, c)
+					missed = fsnap_misses() - m
+				}
+				if missed == 0 do return
+				n += 1
+				if !fsnap_next_pass() do return
+			}
+			return
+		}
+		_, n := reads(big, caps[:1])
+		testing.expect(t, n > 0, "the first ask: a miss")
+		rs: [len(CAPS)]Fsnap_Read
+		rs, n = reads(big, caps[:])
+		testing.expect(t, n > 0, "held under 10 bytes: a larger cap is a miss, never the head as the whole")
+		for c, i in caps {
+			disk := path_read(big, false, c) // (no snapshot outside a gather)
+			r := rs[i]
+			testing.expectf(t, r.read_ok == disk.read_ok && r.cut == disk.cut && r.text == disk.text && r.stamp == disk.stamp, "cap %d: from the snapshot %v %v %d, from the disk %v %v %d", c, r.read_ok, r.cut, len(r.text), disk.read_ok, disk.cut, len(disk.text))
+		}
+		testing.expect(t, rs[2].read_ok && len(rs[2].text) == len(data), "over 8 MiB under a 64 MiB cap: whole")
+		testing.expect(t, rs[0].cut && len(rs[0].text) == 10, "under 10 bytes: its head, cut")
+		testing.expect_value(t, fsnap_check(), "")
+	}
+
+	// Settings reopened shows what changed while it was closed (an agent's Skill_Write): its own
+	// inputs, never the stores' read meanwhile.
+	@(test)
+	fsnap_settings_reopened_shows_a_write :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		_ = fsnap_fix(t, "fsnap-reopen")
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle(), "Tools open")
+		fsnap_view(42, .Sessions)
+		testing.expect(t, fsnap_settle(), "closed")
+		r := run_command(Skill_Write{op = "add", name = "fsnap-new-skill", description = "Written while closed", body = "1. Run `git status` in the project.\n2. Verify that it lists no changes.\n\n## Error Recovery\n\n- If `git status` fails, run `git init` first.\n"}, Caller{kind = .Script})
+		testing.expect(t, r.ok, r.error)
+		testing.expect(t, fsnap_settle(), "the stores read it, Settings closed")
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle(), "reopened")
+		testing.expect(t, strings.contains(fmt.tprintf("%v", ui_sup.cp.skills), "fsnap-new-skill"), "reopened: the new skill shows")
+	}
+
+	// A dismissed proposal never comes back: every Atlas gather after Proposal_Dismiss (its .Atlas
+	// bump pokes the snapshot) reads the file as written, so the list and its count (the badge)
+	// never show it again.
+	@(test)
+	fsnap_dismissed_proposal_stays_gone :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		_ = fsnap_fix(t, "fsnap-dismiss")
+		pending_proposals_reset_cache_for_test()
+		defer pending_proposals_reset_cache_for_test()
+		ids: [2]string
+		for &id, i in ids {
+			err: string
+			id, _, err = pending_proposals_stage({kind = "customization", signature = fmt.tprintf("fsnap_%d", i), summary = "a card"})
+			testing.expect(t, err == "", err)
+		}
+		ui_control_plane_bump({.Atlas}) // a new proposal (atlas_live_state_sync)
+		fsnap_view(0, .Sessions)
+		testing.expect(t, fsnap_settle())
+		listed :: proc(id: string) -> bool {
+			for p in ui_sup.cp.atlas.proposals.proposals do if p.id == id do return true
+			return false
+		}
+		testing.expect(t, ui_sup.cp.atlas.proposals.count == 2 && listed(ids[0]), "both listed")
+		before := ui_sup.atlas_key
+		testing.expect(t, run_command(Proposal_Dismiss{id = ids[0]}, Caller{kind = .UI}).ok)
+		gathers := 0
+		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
+			ui_window_view()
+			if ui_sup.atlas_key != before {
+				before = ui_sup.atlas_key
+				gathers += 1
+				testing.expectf(t, !listed(ids[0]) && ui_sup.cp.atlas.proposals.count == 1, "always: Atlas gather %d after the dismiss shows it gone (count %d)", gathers, ui_sup.cp.atlas.proposals.count)
+				if gathers == 1 do testing.expect(t, fsnap_after_now(), "and another pass after it") // bytes from before never come back
+				else if gathers >= 2 do break
+				ui_control_plane_bump({.Atlas})
+			}
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, gathers >= 2, "sometimes: Atlas was gathered again after the dismiss")
+	}
+
+	// What the gather reads in memory moves the view with no timer: a project added (by anyone), the
+	// coding agents checklist refreshed, Claude Code's lists read by their worker.
+	@(test)
+	fsnap_inputs_move_the_view :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-inputs")
+		shows :: proc(what: string) -> bool {return strings.contains(fmt.tprintf("%v", ui_sup.cp), what)}
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle())
+
+		added := fmt.tprintf("%s/proj-added", f.root)
+		testing.expect(t, os.make_directory_all(added) == nil)
+		testing.expect(t, !shows("proj-added"))
+		r := run_command(Add_Project{cwd = added}, Caller{kind = .UI})
+		testing.expect(t, r.ok, r.error)
+		fsnap_view(42, .Tools) // the same focus: the list alone moved
+		testing.expect(t, fsnap_settle())
+		testing.expect(t, shows("proj-added"), "a project added shows")
+
+		harness_facts_probe = proc() -> Harness_Facts {
+			f: Harness_Facts
+			f.installed[.Codex], f.bin[.Codex], f.version[.Codex] = true, "/fake/codex", "9.8.7"
+			return f
+		}
+		defer {
+			harness_facts_probe = nil
+			clear(&harness_items)
+		}
+		testing.expect(t, !shows("9.8.7"))
+		harness_checklist_refresh(bump = false)
+		testing.expect(t, fsnap_settle())
+		testing.expect(t, shows("9.8.7"), "the checklist's refresh shows")
+
+		claude_lists_reset()
+		defer claude_lists_reset()
+		testing.expect(t, tk_write(fmt.tprintf("%s/.claude/settings.json", f.home_dir), `{"enabledPlugins":{"fsnap-plugin@market":true}}`))
+		testing.expect(t, !shows("fsnap-plugin"))
+		claude_lists_refresh_now() // the worker's work, here
+		testing.expect(t, fsnap_settle())
+		testing.expect(t, shows("fsnap-plugin"), "Claude Code's lists show")
+	}
+
+	// A gather's miss never caches a harness as missing: with nvm's default alias layered
+	// (default -> lts/* -> lts/iron -> a version), each layer is a miss first, and the harness is
+	// found once the snapshot holds them all.
+	@(test)
+	fsnap_harness_miss_never_latches :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-harness")
+		tk_env(t, "DECKHAND_CLAUDE_BIN", "")
+		tk_env(t, "PATH", "/usr/bin:/bin") // never the developer's own claude
+		// ~/.nvm a link (as fnm's per-shell folder): the cached folder is the one it points to, which
+		// harness_real_dir resolves (a Real pair: a miss of its own)
+		nvm_real := fmt.tprintf("%s/nvm-real", f.root)
+		testing.expect(t, os.make_directory_all(nvm_real) == nil)
+		nvm := fmt.tprintf("%s/.nvm", f.home_dir)
+		testing.expect(t, posix.symlink(strings.clone_to_cstring(nvm_real, context.temp_allocator), strings.clone_to_cstring(nvm, context.temp_allocator)) == .OK)
+		for v in ([]string{"v20.1.0", "v22.3.0"}) do testing.expect(t, tk_write(fmt.tprintf("%s/versions/node/%s/bin/claude", nvm, v), "#!/bin/sh\n"))
+		for v in ([]string{"v20.1.0", "v22.3.0"}) do testing.expect(t, os.chmod(fmt.tprintf("%s/versions/node/%s/bin/claude", nvm, v), {.Read_User, .Write_User, .Execute_User}) == nil)
+		testing.expect(t, tk_write(fmt.tprintf("%s/alias/default", nvm), "lts/*\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/alias/lts/*", nvm), "lts/iron\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/alias/lts/iron", nvm), "v20.1.0\n"))
+		want := fmt.tprintf("%s/versions/node/v20.1.0/bin", fs_real(nvm_real))
+		harness_recheck(.Claude)
+		defer harness_recheck(.Claude)
+		missed := 0
+		path: string
+		found: bool
+		for _ in 0 ..< 50 {
+			m := 0
+			{
+				fsnap_scope()
+				before := fsnap_misses()
+				path, found = harness_installed(.Claude)
+				m = fsnap_misses() - before
+			}
+			testing.expect(t, harness_found[.Claude] != .No, "always: a miss never caches 'not installed'")
+			if m == 0 do break
+			missed += 1
+			testing.expect(t, found, "a miss: there, asked again")
+			testing.expect(t, fsnap_next_pass())
+		}
+		testing.expect(t, missed >= 2, "sometimes: the layers missed one after another")
+		testing.expect(t, found && harness_found[.Claude] == .Yes && strings.has_prefix(path, want), path)
+	}
+
+	// The login shell's answer moves the view with no timer: Codex, not found by stat, shows
+	// installed while the shell is asked ("asking: there"), then missing once it answers.
+	@(test)
+	fsnap_lookup_answer_moves_the_view :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-lookup")
+		go := fmt.tprintf("%s/answer-now", f.root)
+		shell := fmt.tprintf("%s/fake-shell", f.root)
+		testing.expect(t, tk_write(shell, fmt.tprintf("#!/bin/sh\nwhile [ ! -f '%s' ]; do sleep 0.01; done\nexit 1\n", go))) // command -v: not found
+		testing.expect(t, os.chmod(shell, {.Read_User, .Write_User, .Execute_User}) == nil)
+		tk_env(t, "SHELL", shell)
+		harness_lookup_in_unit_tests = true
+		clear(&harness_items)
+		harness_recheck(.Codex)
+		defer {
+			harness_lookup_in_unit_tests = false
+			harness_recheck(.Codex)
+		}
+		installed :: proc() -> (bool, bool) {
+			for h in ui_sup.cp.harnesses do if h.id == "codex" do return h.installed, true
+			return false, false
+		}
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle())
+		on, listed := installed()
+		testing.expect(t, listed && on && harness_lookup_state(.Codex) == .Asking, "asking: there")
+		testing.expect(t, tk_write(go, "")) // the shell answers
+		for start := time.tick_now(); harness_lookup_state(.Codex) == .Asking && time.tick_since(start) < 10 * time.Second; do time.sleep(time.Millisecond)
+		testing.expect_value(t, harness_lookup_state(.Codex), Harness_Lookup.Missing)
+		testing.expect(t, fsnap_settle())
+		on, listed = installed()
+		testing.expect(t, listed && !on, "the answer shows: missing")
+		// Refresh shell environment: every harness is looked up again, the view at once (no checklist)
+		testing.expect(t, len(harness_items) == 0, "no checklist to forget")
+		run_command(Refresh_Shell_Env_Done{ok = false}, Caller{kind = .Internal}) // (no new environment)
+		testing.expect(t, ui_cp_snapshot_due(), "refreshed: the harness rows are read again now")
+	}
+
+	// A mod blamed after its errors shows so in Atlas with no timer (its errors are in memory).
+	@(test)
+	fsnap_blamed_mod_moves_the_view :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-mod")
+		mod_host_reset(fmt.tprintf("%s/mods-dir", f.root), no_spawn = true)
+		defer mod_host_reset(no_spawn = true)
+		toml := "id = \"fsnap_mod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
+		r := run_command(Mod_Propose{id = "fsnap_mod", manifest_toml = toml, init_lua = "return 1\n"}, Caller{kind = .UI})
+		testing.expect(t, r.ok, r.error)
+		fsnap_view(0, .Sessions)
+		testing.expect(t, fsnap_settle())
+		row :: proc() -> (m: Atlas_Wire_Mod, ok: bool) {
+			for x in ui_sup.cp.atlas.mods.mods do if x.id == "fsnap_mod" do return x, true
+			return
+		}
+		m, ok := row()
+		testing.expect(t, ok && m.hold != "blamed", "listed, not blamed")
+		for _ in 0 ..< MOD_BLAME_LIMIT do _ = mod_record_error("fsnap_mod", "crash")
+		testing.expect(t, fsnap_settle())
+		m, ok = row()
+		testing.expectf(t, ok && m.hold == "blamed" && m.errors > 0, "blamed shows: %v %d", m.hold, m.errors)
+	}
+
+	// A gather made for a change shows it however soon after the last: the memory and skills
+	// snapshots' 2 s fast paths are a live command's, never a gather's (its stats are the file
+	// snapshot's), and a gather never stamps them.
+	@(test)
+	fsnap_edit_shows_in_the_next_gather :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		_ = fsnap_fix(t, "fsnap-edit")
+		r := run_command(Skill_Write{op = "add", name = "fsnap-edit-skill", description = "first words", body = "1. Run `git status` in the project.\n2. Verify that it lists no changes.\n\n## Error Recovery\n\n- If `git status` fails, run `git init` first.\n"}, Caller{kind = .Script})
+		testing.expect(t, r.ok, r.error)
+		mem := fmt.tprintf("%s/MEMORY.md", memory_store_dir())
+		FIRST :: "- fsnap first fact\n"
+		EDITED :: "- fsnap first fact\n- fsnap edited fact\n"
+		testing.expect(t, tk_write(mem, FIRST))
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle())
+		shows :: proc(what: string) -> bool {return strings.contains(fmt.tprintf("%v", ui_sup.cp), what)}
+		used :: proc() -> int {return ui_sup.cp.atlas.memory.capacities.memory_used} // MEMORY.md's size, as Atlas shows it
+		testing.expect(t, used() == len(FIRST) && shows("first words"), "both read")
+		// a live command's read stamps the 2 s throttles just before the edits
+		lr, _ := memory_list_apply(Memory_List{limit = 10}, Caller{kind = .UI}) // (as the gather's call, live)
+		testing.expect(t, lr.ok, lr.error)
+		_, serr := skills_scan_all()
+		testing.expect(t, serr == "", serr)
+		skill := fmt.tprintf("%s/fsnap-edit-skill/SKILL.md", skills_store_dir())
+		text, _ := os.read_entire_file(skill, context.temp_allocator)
+		edited, _ := strings.replace_all(string(text), "first words", "second words", context.temp_allocator)
+		testing.expect(t, tk_write(skill, edited))
+		testing.expect(t, tk_write(mem, EDITED))
+		testing.expect(t, fsnap_after_now(), "a poked pass sees the edits") // (a command's bump: within 2 s of the live read)
+		testing.expect(t, fsnap_settle())
+		testing.expect_value(t, used(), len(EDITED)) // MEMORY.md's edit shows
+		testing.expect(t, shows("second words"), "SKILL.md's edit shows")
+	}
+
+	// A gather's key names the snapshot it read: a pass published during the gather moves the key
+	// only after it, so its change is gathered next.
+	@(test)
+	fsnap_key_names_the_snapshot_read :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-key")
+		state.selected_project = 42
+		testing.expect(t, fsnap_settle())
+		{
+			fsnap_scope()
+			read := fsnap_moved()
+			testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", f.proj_dir), "# project a, rewritten\n"))
+			testing.expect(t, fsnap_next_pass())
+			testing.expect_value(t, fsnap_moved(), read) // in the scope: the snapshot it holds
+			testing.expect_value(t, ui_cp_key().moved, read)
+		}
+		testing.expect(t, ui_cp_snapshot_due(), "after it: the newer snapshot is due")
 	}
 }

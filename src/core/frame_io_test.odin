@@ -129,15 +129,14 @@ when TEST_HOOKS {
 		if report do show("Atlas's lists moved", f)
 		state.layout.left_tab = .Tools
 		state.selected_project = 1
-		start = time.tick_now()
 		ui_window_view()
 		f = frame_io_take()
 		if report do show("Tools open (project a)", f)
 		ui_window_view()
 		f = frame_io_take()
 		if report do show("again, nothing moved", f)
-		// nothing moved, UI_CP_REFRESH not passed: the snapshot as it was (the files root is still
-		// resolved on every view)
-		if time.tick_since(start) < UI_CP_REFRESH do for x in f.sites[:f.n] do testing.expectf(t, x.part == "worktrees, changes", "%s read again", x.loc.procedure)
+		// nothing moved (no poke, no file snapshot here): the parts as they were (the files root is
+		// still resolved on every view); there is no timer
+		for x in f.sites[:f.n] do testing.expectf(t, x.part == "worktrees, changes", "%s read again", x.loc.procedure)
 	}
 }

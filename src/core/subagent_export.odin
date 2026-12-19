@@ -452,7 +452,7 @@ subagent_export_trusted_project_root :: proc(
 
 		// 2. Verified linked git worktree sharing this registered project's verified common git dir.
 		if cwd_has_git && p_has_git && cwd_common != "" && cwd_common == p_common && (cwd_is_wt || p_is_wt) {
-			if cwd_git_root != "" && os.is_dir(fio(fmt.tprintf("%s/.deckhand/agents", cwd_git_root))) {
+			if cwd_git_root != "" && path_kind(fmt.tprintf("%s/.deckhand/agents", cwd_git_root)) == .Dir {
 				return true, strings.clone(cwd_git_root, allocator)
 			}
 			return true, strings.clone(p_real, allocator)
@@ -676,7 +676,7 @@ subagent_collect_for_harness :: proc(
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	if notes_root != "" {
 		real_notes := strings.trim_right(fs_real(notes_root), "/")
-		if real_notes != "" && os.is_dir(fio(real_notes)) {
+		if real_notes != "" && path_kind(real_notes) == .Dir {
 			idir := fmt.tprintf("%s/instructions", real_notes)
 			adir := fmt.tprintf("%s/agents", idir)
 			if !path_has_symlink_ancestor(adir, stop_at_home = false) {

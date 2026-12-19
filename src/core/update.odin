@@ -205,10 +205,7 @@ executable_path :: proc() -> string {
 		buf: [4096]u8
 		n := u32(len(buf))
 		if _NSGetExecutablePath(&buf[0], &n) != 0 do return ""
-		real: [4096]u8
-		r := posix.realpath(fio_c(cstring(&buf[0])), &real[0])
-		if r == nil do return ""
-		return strings.clone(string(r), context.temp_allocator)
+		return fs_real_resolve(string(cstring(&buf[0])))
 	} else {
 		p, err := os.read_link(fio("/proc/self/exe"), context.temp_allocator) // Linux
 		return err == nil ? p : ""

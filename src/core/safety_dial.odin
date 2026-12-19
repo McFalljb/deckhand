@@ -118,6 +118,7 @@ apply_set_mods_paused :: proc(c: Set_Mods_Paused, caller: Caller) -> (Result, bo
 	if c.paused {
 		if state.settings.mods_paused do return {ok = true}, false
 		state.settings.mods_paused = true
+		ui_control_plane_input_moved() // Atlas's mod list
 		mod_host_pause_all()
 		return {ok = true}, true
 	}

@@ -203,7 +203,7 @@ pending_proposals_cache_store_locked :: proc(file: Proposal_Store_File, src: []P
 	for p in src {
 		append(&pending_proposals_cache.entries, pending_proposal_clone(p, ca))
 	}
-	pending_proposals_cache.meta.valid = true
+	pending_proposals_cache.meta.valid = fsnap_misses() == 0 // a gather's miss is never kept (fsnap.odin)
 }
 
 // Fast in-memory count of pending customizations (ZERO disk I/O — safe for core_tick).

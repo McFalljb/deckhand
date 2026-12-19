@@ -251,17 +251,18 @@ w08_catalog_fail_closed_refusals_and_undo :: proc(t: ^testing.T) {
 	// Workspace On, then undo restores the exact previous file.
 	before := w8_read(path)
 	// ... and its ledger change reaches the Ship's Log now: the supervisor's Atlas lists, just read,
-	// are stale (never UI_CP_ATLAS_REFRESH later)
+	// are stale (no timer)
 	saved_sup := ui_sup
 	defer ui_sup = saved_sup
 	ui_sup = {}
-	now := time.tick_now()
-	ui_sup.cp.gathered, ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = true, ui_control_plane_part_rev[.Stores], 42, "pi", now
-	ui_sup.atlas_read, ui_sup.atlas_rev, ui_sup.atlas_ledger, ui_sup.atlas_at = true, ui_control_plane_part_rev[.Atlas], ledger_generation(), now
-	_, atlas_stale := ui_supervisor_cp_stale(now, 42, "pi")
+	key := ui_cp_key()
+	ui_sup.cp.gathered, ui_sup.cp_key, ui_sup.cp_project, ui_sup.cp_harness = true, key, 42, "pi"
+	ui_sup.atlas_read, ui_sup.atlas_key = true, key
+	_, atlas_stale := ui_supervisor_cp_stale(key, 42, "pi")
 	testing.expect(t, !atlas_stale, "just read: Atlas's lists are fresh")
 	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:a", mode = "on"}, ui)
-	_, atlas_stale = ui_supervisor_cp_stale(now, 42, "pi")
+	key.ledger = ledger_generation() // the ledger alone, the rest as they were
+	_, atlas_stale = ui_supervisor_cp_stale(key, 42, "pi")
 	testing.expect(t, atlas_stale, "a tool activation's ledger change: the Ship's Log is read again now")
 	o := w8_obj(t, r)
 	cid := u64(w8_num(o, "change_id"))

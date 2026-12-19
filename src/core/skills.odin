@@ -1089,11 +1089,9 @@ skill_body_sha256 :: proc(body: string, allocator := context.temp_allocator) -> 
 @(private = "file")
 skills_stat_sig :: proc(path: string) -> (exists: bool, mtime_sec, mtime_nsec, size: i64) {
 	if path == "" do return false, 0, 0, 0
-	st: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &st) != .OK {
-		return false, 0, 0, 0
-	}
-	return true, i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
+	kind, _, st := path_lstat(path)
+	if kind == .Missing do return false, 0, 0, 0
+	return true, st.mtime / 1e9, st.mtime % 1e9, st.size
 }
 
 @(private = "file")
@@ -1164,6 +1162,7 @@ skills_clone_records :: proc(src: []Skill_Record, allocator: runtime.Allocator) 
 
 @(private = "file")
 skills_snapshot_is_fresh_locked :: proc(cur_dir, cur_stats: string) -> bool {
+	defer if fsnap_reading do skills_snapshot.last_check = {} // the file snapshot's stats: never a live command's throttle
 	if !skills_snapshot.valid do return false
 	if cur_dir != skills_snapshot.skills_dir || cur_stats != skills_snapshot.stats_path {
 		return false
@@ -1174,8 +1173,9 @@ skills_snapshot_is_fresh_locked :: proc(cur_dir, cur_stats: string) -> bool {
 		return false
 	}
 	// Throttle checks of existing files. A launch scan can see a slug
-	// before its SKILL.md arrives; creating it won't touch the root mtime.
-	if skills_snapshot.last_check != {} && time.tick_since(skills_snapshot.last_check) < SKILLS_SNAPSHOT_RECHECK_INTERVAL {
+	// before its SKILL.md arrives; creating it won't touch the root mtime. A gather never: its
+	// stats are the file snapshot's (free), and a change it is gathered for must show.
+	if !fsnap_reading && skills_snapshot.last_check != {} && time.tick_since(skills_snapshot.last_check) < SKILLS_SNAPSHOT_RECHECK_INTERVAL {
 		for sig in skills_snapshot.file_sigs {
 			if sig.exists do continue
 			if exists, _, _, _ := skills_stat_sig(sig.abs_path); exists do return false
@@ -1209,6 +1209,8 @@ skill_effective_status :: proc(meta: Skill_Meta, st: Skill_Stat) -> string {
 
 @(private = "file")
 skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
+	defer if fsnap_misses() > 0 do skills_snapshot_invalidate_locked() // a gather's miss is never kept (fsnap.odin)
+	defer if fsnap_reading do skills_snapshot.last_check = {} // the file snapshot's stats: never a live command's throttle
 	sdir := skills_store_dir(context.temp_allocator)
 	spath := skills_stats_path(context.temp_allocator)
 	generation, ready := ledger_authority()
@@ -1247,7 +1249,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 	skills_snapshot.dir_exists, skills_snapshot.dir_mtime_sec, skills_snapshot.dir_mtime_nsec, _ = skills_stat_sig(sdir)
 	skills_snapshot.stats_exists, skills_snapshot.stats_mtime_sec, skills_snapshot.stats_mtime_nsec, skills_snapshot.stats_size = skills_stat_sig(spath)
 
-	if !os.is_dir(fio(sdir)) {
+	if path_kind(sdir) != .Dir {
 		skills_snapshot.valid = true
 		skills_snapshot.last_check = time.tick_now()
 		return records, ""
@@ -1263,27 +1265,19 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 	stats := skills_stats_load_locked(ca)
 	skills_snapshot.stats = stats
 
-	d := posix.opendir(fio_c(strings.clone_to_cstring(real_root, context.temp_allocator)))
-	if d == nil {
+	ents, listed := fsnap_list(real_root) // a gather: the file snapshot's (fsnap.odin)
+	if !listed {
 		skills_snapshot.valid = true
 		skills_snapshot.last_check = time.tick_now()
 		return records, ""
 	}
-	defer posix.closedir(d)
-
 	names := make([dynamic]string, context.temp_allocator)
-	for {
-		ent := posix.readdir(d)
-		if ent == nil do break
-		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
-		if nm == "." || nm == ".." || !skill_name_ok(nm) do continue
-		append(&names, nm)
-	}
+	for e in ents do if skill_name_ok(e.name) do append(&names, e.name)
 	slice.sort(names[:])
 
 	for nm in names {
 		sub := fmt.tprintf("%s/%s", real_root, nm)
-		if memory_is_symlink_path(sub) || !os.is_dir(fio(sub)) do continue
+		if memory_is_symlink_path(sub) || path_kind(sub) != .Dir do continue
 		real_sub := fs_real(sub)
 		if real_sub == "" || !strings.has_prefix(real_sub, fmt.tprintf("%s/", real_root)) do continue
 		f := fmt.tprintf("%s/SKILL.md", real_sub)

@@ -300,14 +300,14 @@ native_skill_scan_dir :: proc(
 	if customization_is_agy_profile_path(clean_root) || settings_credential_name(clean_root) {
 		return
 	}
-	if !os.is_dir(fio(clean_root)) do return
+	if path_kind(clean_root) != .Dir do return
 	if settings_credential(clean_root) do return
 	if real_root := fs_real(clean_root); real_root != "" && customization_is_agy_profile_path(real_root) {
 		return
 	}
 
-	entries, derr := os.read_all_directory_by_path(fio(clean_root), context.temp_allocator)
-	if derr != nil do return
+	entries, ok := fsnap_list(clean_root)
+	if !ok do return
 
 	names := make([dynamic]string, 0, min(len(entries), NATIVE_SKILL_DIR_MAX), context.temp_allocator)
 	for e in entries {
@@ -326,7 +326,7 @@ native_skill_scan_dir :: proc(
 		if customization_is_agy_profile_path(sdir) || settings_credential_name(sdir) {
 			continue
 		}
-		if !os.is_dir(fio(sdir)) do continue
+		if path_kind(sdir) != .Dir do continue
 		if settings_credential(sdir) do continue
 
 		skill_md := fmt.tprintf("%s/SKILL.md", sdir)

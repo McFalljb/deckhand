@@ -736,35 +736,23 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 		return false, err_s
 	}
 	sync.atomic_add(&ledger_writes, 1)
+	fsnap_poke() // the gather that sees the generation reads the file from a pass after it
 	return true, ""
 }
 
 @(private = "file")
 ledger_read_file :: proc(path: string, allocator := context.temp_allocator) -> (body: string, ok: bool, why: string) {
-	fd := posix.open(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 {
-		e := posix.errno()
-		if e == .ENOENT do return "", false, "missing"
-		if e == .ELOOP do return "", false, "symlink refused"
-		return "", false, fmt.tprintf("cannot open: %s", posix.strerror(e))
+	r := path_read(path, true, LEDGER_FILE_CAP, allocator)
+	switch {
+	case r.errno == .ENOENT: return "", false, "missing"
+	case r.errno == .ELOOP: return "", false, "symlink refused"
+	case r.errno != .NONE: return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
+	case !r.stat_ok || !r.regular: return "", false, "not a regular file"
+	case r.stamp.size > LEDGER_FILE_CAP: return "", false, "too large"
+	case !r.read_ok: return "", false, "cannot read"
+	case i64(len(r.text)) != r.stamp.size: return "", false, "changed while read"
 	}
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", false, "not a regular file"
-	if st.st_size < 0 || i64(st.st_size) > LEDGER_FILE_CAP do return "", false, "too large"
-	data := make([]u8, int(st.st_size) + 1, allocator)
-	got := 0
-	for got < len(data) {
-		n := posix.read(fd, &data[got], uint(len(data)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", false, "cannot read"
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	if got != int(st.st_size) do return "", false, "changed while read"
-	return string(data[:got]), true, ""
+	return r.text, true, ""
 }
 
 // Identity covers the complete original entries (including the randomly generated

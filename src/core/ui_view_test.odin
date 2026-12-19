@@ -372,8 +372,8 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	defer ui_supervisor_stop()
 	pid := ui_sup.pid
 	// a control plane snapshot as a view send leaves it (its arena holds the gather's copies)
-	testing.expect(t, virtual.arena_init_growing(&ui_sup.cp_arenas[ui_sup.cp_cur]) == nil, "an arena")
-	_ = strings.clone("scratch", virtual.arena_allocator(&ui_sup.cp_arenas[ui_sup.cp_cur]))
+	testing.expect(t, virtual.arena_init_growing(&ui_sup.cp_arenas.a[ui_sup.cp_arenas.cur]) == nil, "an arena")
+	_ = strings.clone("scratch", virtual.arena_allocator(&ui_sup.cp_arenas.a[ui_sup.cp_arenas.cur]))
 	ui_sup.cp.gathered = true
 	in_ := "{\"type\":\"view.full\",\"rev\":1,\"views\":{}}\n{\"type\":\"ui.subscribe\",\"client\":\"w9\",\"profile\":\"desktop\",\"have\":0,\"api\":1}\n"
 	testing.expect(t, posix.write(ui_sup.stdin_fd, raw_data(in_), uint(len(in_))) == len(in_), "written")
@@ -392,7 +392,7 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && client == "w9" && strings.has_prefix(msg, `{"v":1,"type":"ui.full"`), "a ui.full for w9: %.200s", line)
 	ui_supervisor_stop()
 	testing.expect(t, ui_sup.pid == 0 && ui_sup.stdin_fd < 0 && ui_sup.stops == 1, "stopped")
-	for a in ui_sup.cp_arenas do testing.expect(t, !ui_sup.cp.gathered && a.curr_block == nil && a.total_reserved == 0, "the snapshot and its arenas are freed")
+	for a in ui_sup.cp_arenas.a do testing.expect(t, !ui_sup.cp.gathered && a.curr_block == nil && a.total_reserved == 0, "the snapshot and its arenas are freed")
 	for i := 0; i < 300 && len(ui_sup.stopping) > 0; i += 1 {
 		ui_supervisor_reap() // never a wait in stop: the tick reaps it
 		time.sleep(10 * time.Millisecond)
@@ -767,9 +767,9 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 // Atlas and job command the views read moves the revision.
 @(test)
 ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
-	saved, saved_undo, saved_parts := ui_control_plane_rev, ui_control_plane_undo, ui_control_plane_part_rev
+	saved, saved_undo, saved_parts := ui_control_plane_rev, ui_control_plane_undo, ui_control_plane_part_rev[.Atlas]
 	defer {
-		ui_control_plane_part_rev = saved_parts
+		ui_control_plane_part_rev[.Atlas] = saved_parts
 		ui_control_plane_rev = saved
 		ui_control_plane_undo = saved_undo
 	}
@@ -797,7 +797,8 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"customization"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 12 && ui_control_plane_undo.area == "tools", "the Tools' undo stays")
 	// which part the supervisor reads again: Atlas's commands Atlas's lists, the jobs' none (every
-	// send reads them), the W10 ones the stores; each moves the revision once
+	// send reads them), the W10 ones the stores (a poke of the file snapshot: fsnap_moved moves
+	// without it); each moves the revision once
 	parts := [?]struct {
 		cmd:   Command,
 		parts: bit_set[Ui_Cp_Part],
@@ -811,95 +812,101 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 	ui_control_plane_note(Mod_Check{}, {ok = true}, .Control)
 	testing.expect(t, ui_control_plane_rev == before_query, "a background drift query never re-reads the control plane")
 	for c in parts {
-		before, pb := ui_control_plane_rev, ui_control_plane_part_rev
+		before, revs, moved := ui_control_plane_rev, ui_control_plane_part_rev, fsnap_moved()
 		ui_control_plane_note(c.cmd, {ok = true})
 		testing.expectf(t, ui_control_plane_rev == before + 1, "%v moves the revision once", c.cmd)
-		for p in Ui_Cp_Part do testing.expectf(t, ui_control_plane_part_rev[p] == pb[p] + (p in c.parts ? 1 : 0), "%v: part %v", c.cmd, p)
+		for p in Ui_Cp_Part do testing.expectf(t, ui_control_plane_part_rev[p] == revs[p] + (p in c.parts ? 1 : 0), "%v: %v's part", c.cmd, p)
+		testing.expectf(t, fsnap_moved() == moved + (c.parts != {} ? 1 : 0), "%v: a part's bump pokes the snapshot", c.cmd)
 	}
 }
 
-// The supervisor reads the W10 stores again on their revision, a new focus or UI_CP_REFRESH, and
-// Atlas's lists (files that grow: the ledger, the Inbox, Cases) only when they moved (their part's
-// revision: a command, a new proposal, a memory sync; any ledger write) or UI_CP_ATLAS_REFRESH: never because
-// UI_CP_REFRESH passed while State kept changing.
+// The supervisor reads a part again when any input it reads moved (Ui_Cp_Key: the file snapshot,
+// a part's revision, an in-memory input, settings_gen, the ledger) or, for the stores, the focus.
+// Each input alone makes it stale (one at a time from fresh); a job's bump alone does not; time
+// passing reads nothing.
 @(test)
 ui_supervisor_cp_reads_atlas_when_it_moved :: proc(t: ^testing.T) {
-	saved, saved_rev, saved_parts := ui_sup, ui_control_plane_rev, ui_control_plane_part_rev
-	defer {
-		ui_sup = saved
-		ui_control_plane_rev, ui_control_plane_part_rev = saved_rev, saved_parts
-	}
-	t0 := time.tick_now()
+	saved := ui_sup
+	defer ui_sup = saved
 	ui_sup = {}
-	stores, atlas := ui_supervisor_cp_stale(t0, 1, "pi")
+	k := ui_cp_key()
+	stores, atlas := ui_supervisor_cp_stale(k, 1, "pi")
 	testing.expect(t, stores && atlas, "nothing read yet: both")
-	ui_sup.cp.gathered, ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = true, ui_control_plane_part_rev[.Stores], 1, "pi", t0
-	ui_sup.atlas_read, ui_sup.atlas_rev, ui_sup.atlas_ledger, ui_sup.atlas_at = true, ui_control_plane_part_rev[.Atlas], ledger_generation(), t0
-	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
-	testing.expect(t, !stores && !atlas, "just read: neither")
-	later := time.tick_add(t0, UI_CP_REFRESH + time.Second)
-	stores, atlas = ui_supervisor_cp_stale(later, 1, "pi")
-	testing.expect(t, stores && !atlas, "UI_CP_REFRESH passed: the stores, not Atlas's lists")
-	stores, atlas = ui_supervisor_cp_stale(t0, 2, "pi")
+	ui_sup.cp.gathered, ui_sup.cp_key, ui_sup.cp_project, ui_sup.cp_harness = true, k, 1, "pi"
+	ui_sup.atlas_read, ui_sup.atlas_key = true, k
+	stores, atlas = ui_supervisor_cp_stale(k, 1, "pi")
+	testing.expect(t, !stores && !atlas, "just read: neither (however long ago)")
+	for i in 0 ..< 7 {
+		m := k
+		#assert(size_of(Ui_Cp_Key) == 7 * size_of(u64))
+		(cast(^[7]u64)&m)[i] += 1 // each field alone
+		stores, atlas = ui_supervisor_cp_stale(m, 1, "pi")
+		testing.expectf(t, stores && atlas, "input %d moved: both", i)
+	}
+	stores, atlas = ui_supervisor_cp_stale(k, 2, "pi")
 	testing.expect(t, stores && !atlas, "another project: the stores (Atlas's lists have no focus)")
 	ui_control_plane_bump({}) // a job's run moved
-	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
+	stores, atlas = ui_supervisor_cp_stale(ui_cp_key(), 1, "pi")
 	testing.expect(t, !stores && !atlas, "a job moved: nothing to read (the jobs are read at every send)")
-	ui_control_plane_bump({.Atlas}) // a new proposal (atlas_live_state_sync)
-	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
-	testing.expect(t, !stores && atlas, "Atlas's lists moved: them only")
-	ui_sup.atlas_rev = ui_control_plane_part_rev[.Atlas]
-	ui_sup.atlas_ledger -= 1 // a ledger write by anyone (w08_catalog_fail_closed_refusals_and_undo: a real one)
-	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
-	testing.expect(t, !stores && atlas, "the ledger moved: the Ship's Log only")
-	ui_sup.atlas_ledger = ledger_generation()
-	stores, atlas = ui_supervisor_cp_stale(time.tick_add(t0, UI_CP_ATLAS_REFRESH), 1, "pi")
-	testing.expect(t, atlas, "UI_CP_ATLAS_REFRESH passed: refresh Atlas's lists")
+	ui_control_plane_input_moved() // a worker's result (pi's models)
+	stores, atlas = ui_supervisor_cp_stale(ui_cp_key(), 1, "pi")
+	testing.expect(t, stores && atlas, "an in-memory input moved: read again")
+	ui_sup.cp_key, ui_sup.atlas_key = ui_cp_key(), ui_cp_key()
+	saved_projects := state.projects
+	defer state.projects = saved_projects
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, ..saved_projects[:])
+	append(&state.projects, Project{id = 777, cwd = "/a/new/project"}) // a project added, by anyone
+	stores, atlas = ui_supervisor_cp_stale(ui_cp_key(), 1, "pi")
+	testing.expect(t, stores && atlas, "a project added: read again")
 }
 
-// Heavy Settings / Tool Library disk inventory (skills, subagent profiles, overlays)
-// stays off during normal desk ticks and 3-second UI_CP_REFRESH polls, gathers on demand when
-// Settings or Tools is opened, and refreshes at most on UI_CP_ATLAS_REFRESH unless stores or the
-// focused project moved.
+// Heavy Settings / Tool Library disk inventory (skills, subagent profiles, overlays) stays off
+// while no view shows it, gathers on demand when Settings or Tools is opened, and then again when
+// any input moved since its own last read: also while it was closed (reopened after an agent's
+// write shows it).
 @(test)
 ui_supervisor_settings_gathers_on_demand :: proc(t: ^testing.T) {
-	saved, saved_parts := ui_sup, ui_control_plane_part_rev
+	saved := ui_sup
 	saved_focus, saved_tab := state.focus_widget, state.layout.left_tab
 	defer {
 		ui_sup = saved
-		ui_control_plane_part_rev = saved_parts
 		state.focus_widget, state.layout.left_tab = saved_focus, saved_tab
 	}
-	t0 := time.tick_now()
 	ui_sup = {}
+	k := ui_cp_key()
 	state.focus_widget = ""
 	state.layout.left_tab = .Sessions
-	testing.expect(t, !ui_supervisor_settings_stale(t0, 1), "closed Settings/Tools: never scans on idle")
+	testing.expect(t, !ui_supervisor_settings_stale(k, 1), "closed Settings/Tools: never scans on idle")
 	state.focus_widget = "settings"
-	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "opening Settings: gathers on demand")
-	ui_sup.settings_read, ui_sup.settings_rev, ui_sup.settings_project, ui_sup.settings_at = true, ui_control_plane_part_rev[.Stores], 1, t0
-	testing.expect(t, !ui_supervisor_settings_stale(time.tick_add(t0, UI_CP_REFRESH + time.Second), 1), "3s UI_CP_REFRESH does not re-scan Settings")
-	testing.expect(t, ui_supervisor_settings_stale(t0, 2), "project switch refreshes Settings inventory")
-	ui_control_plane_bump({.Stores})
-	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "store mutation refreshes Settings inventory")
-	ui_sup.settings_rev = ui_control_plane_part_rev[.Stores]
-	testing.expect(t, ui_supervisor_settings_stale(time.tick_add(t0, UI_CP_ATLAS_REFRESH), 1), "slow refresh interval refreshes Settings")
+	testing.expect(t, ui_supervisor_settings_stale(k, 1), "opening Settings: gathers on demand")
+	ui_sup.settings_read, ui_sup.settings_project, ui_sup.settings_key = true, 1, k
+	testing.expect(t, !ui_supervisor_settings_stale(k, 1), "nothing moved: no re-scan")
+	testing.expect(t, ui_supervisor_settings_stale(k, 2), "project switch refreshes Settings inventory")
+	state.focus_widget = "" // closed
+	ui_sup.cp_key = k
+	ui_control_plane_bump({.Stores}) // an agent's Skill_Write while it is closed
+	ui_sup.cp_key = ui_cp_key() // the stores read it meanwhile
+	state.focus_widget = "settings" // reopened
+	testing.expect(t, ui_supervisor_settings_stale(ui_cp_key(), 1), "reopened after a write while closed: read again")
+	settings_gen += 1 // the checklist refreshed, Claude Code's lists came in
+	testing.expect(t, ui_supervisor_settings_stale(ui_cp_key(), 1), "settings_gen moved: read again")
 	state.focus_widget = ""
 	state.layout.left_tab = .Tools
 	ui_sup.settings_read = false
-	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "Tools mode gathers on demand")
+	testing.expect(t, ui_supervisor_settings_stale(k, 1), "Tools mode gathers on demand")
 	state.layout.left_tab = .Project_Settings
-	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "Project settings gathers on demand")
+	testing.expect(t, ui_supervisor_settings_stale(k, 1), "Project settings gathers on demand")
 }
 
 // A new proposal or a finished memory sync (atlas_live_state_sync, every tick) moves Atlas's part
 // of the snapshot, so the Inbox's list follows its count; nothing new moves nothing.
 @(test)
 atlas_live_state_sync_moves_the_inbox :: proc(t: ^testing.T) {
-	saved_rev, saved_parts := ui_control_plane_rev, ui_control_plane_part_rev
+	saved_rev, saved_parts := ui_control_plane_rev, ui_control_plane_part_rev[.Atlas]
 	saved_pending, saved_gen, saved_idx := state.atlas_pending, state.memory_sync_gen, state.memory_indexing
 	defer {
-		ui_control_plane_rev, ui_control_plane_part_rev = saved_rev, saved_parts
+		ui_control_plane_rev, ui_control_plane_part_rev[.Atlas] = saved_rev, saved_parts
 		state.atlas_pending, state.memory_sync_gen, state.memory_indexing = saved_pending, saved_gen, saved_idx
 	}
 	atlas_live_state_sync() // as things are

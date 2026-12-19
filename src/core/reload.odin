@@ -465,6 +465,7 @@ reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			first := info.pi_version == ""
 			delete(info.pi_version)
 			info.pi_version = strings.clone(c.version)
+			ui_control_plane_input_moved() // the harnesses' versions, pi's extensions
 			info.restart_dismissed = false
 			// tabs seen before the version was known started with this one
 			if first do for &s in state.open_sessions do if t := running_pi(&s); t != nil && t.reload.version == "" do set_version(t, c.version)
@@ -945,9 +946,9 @@ settings_digest :: proc(path: string) -> string {
 
 // "version" of a package.json ("" = unreadable).
 pkg_version :: proc(path: string) -> string {
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return ""
-	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
+	r := path_read(path, false, FSNAP_READ_MAX)
+	if !r.read_ok do return ""
+	v, jerr := jg.parse(transmute([]u8)r.text, .JSON, true, context.temp_allocator)
 	if jerr != nil do return ""
 	obj, ok := v.(json.Object)
 	if !ok do return ""
@@ -1057,9 +1058,9 @@ SCRIPT_TARGET_MAX :: 64 * 1024
 script_target :: proc(script, marker: string) -> string {
 	k, st := path_stat(script)
 	if k != .File || st.size > SCRIPT_TARGET_MAX do return ""
-	data, err := os.read_entire_file(fio(script), context.temp_allocator)
-	if err != nil || len(data) < 2 || data[0] != '#' || data[1] != '!' do return ""
-	text := string(data)
+	r := path_read(script, false, SCRIPT_TARGET_MAX)
+	text := r.text
+	if !r.read_ok || !strings.has_prefix(text, "#!") do return ""
 	from := 0
 	for {
 		i := strings.index(text[from:], marker)

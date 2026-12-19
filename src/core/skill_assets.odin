@@ -257,16 +257,75 @@ skill_scan_assets_walk :: proc(
 	return ""
 }
 
+// skill_scan_assets_walk's checks on the file snapshot (a gather: fsnap.odin), in its order and words,
+// the bytes hashed from the snapshot's read (a credential's never in it: refused).
+@(private = "file")
+skill_scan_assets_snap :: proc(real_root, cur_dir, rel_prefix: string, depth: int, scan: ^Skill_Asset_Scan, allocator: runtime.Allocator) -> string {
+	if depth > SKILL_ASSETS_MAX_DEPTH {
+		return fmt.tprintf("skill assets exceed maximum directory depth (%d)", SKILL_ASSETS_MAX_DEPTH)
+	}
+	ents, ok := fsnap_list(cur_dir)
+	if !ok do return "cannot read skill directory"
+	names := make([dynamic]string, 0, 16, context.temp_allocator)
+	for e in ents {
+		if depth == 0 && strings.equal_fold(e.name, "SKILL.md") do continue
+		if skill_is_ignored_metadata_name(e.name) do continue
+		append(&names, e.name)
+	}
+	slice.sort(names[:])
+	for nm in names {
+		full := fmt.tprintf("%s/%s", cur_dir, nm)
+		rel := rel_prefix == "" ? nm : fmt.tprintf("%s/%s", rel_prefix, nm)
+		kind, link, _ := path_lstat(full)
+		if kind == .Missing do return fmt.tprintf("cannot stat skill asset %s", rel)
+		if link do return fmt.tprintf("refused symlink in skill assets: %s", rel)
+		if kind == .Dir {
+			if skill_asset_is_credential_name(nm, is_dir = true) do return fmt.tprintf("refused credential directory in skill assets: %s", rel)
+			if werr := skill_scan_assets_snap(real_root, full, rel, depth + 1, scan, allocator); werr != "" do return werr
+			continue
+		}
+		if kind != .File do return fmt.tprintf("refused non-regular file in skill assets: %s", rel)
+		// (the walk checks the link count here, from lstat: below, from the read's fstat)
+		if skill_asset_is_credential_name(nm, is_dir = false) do return fmt.tprintf("refused credential filename in skill assets: %s", rel)
+		if len(scan.files) >= SKILL_ASSETS_MAX_FILES do return fmt.tprintf("skill assets exceed maximum file count (%d)", SKILL_ASSETS_MAX_FILES)
+		r := path_read(full, true, SKILL_ASSETS_MAX_BYTES)
+		if r.errno == .ELOOP do return fmt.tprintf("refused symlink in skill assets: %s", rel)
+		if r.errno != .NONE do return fmt.tprintf("cannot open skill asset %s: %s", rel, posix.strerror(r.errno))
+		if !r.stat_ok || !r.regular do return fmt.tprintf("refused non-regular file in skill assets: %s", rel)
+		if r.links > 1 do return fmt.tprintf("refused hard-linked file in skill assets: %s", rel)
+		if r.stamp.size < 0 || scan.total_bytes + r.stamp.size > SKILL_ASSETS_MAX_BYTES {
+			return fmt.tprintf("skill assets exceed maximum total size (%d bytes)", SKILL_ASSETS_MAX_BYTES)
+		}
+		if r.refused != "" do return fmt.tprintf("refused credential in skill assets: %s", rel)
+		if !r.read_ok do return fmt.tprintf("cannot read skill asset %s", rel)
+		digest: [32]u8
+		ctx: sha2.Context_256
+		sha2.init_256(&ctx)
+		sha2.update(&ctx, transmute([]u8)r.text)
+		sha2.final(&ctx, digest[:])
+		scan.total_bytes += i64(len(r.text))
+		append(&scan.files, Skill_Asset_Entry{
+			rel_path   = strings.clone(rel, allocator),
+			abs_path   = strings.clone(full, allocator),
+			size       = i64(len(r.text)),
+			executable = r.stamp.mode & 0o111 != 0,
+			sha256     = string(hex.encode(digest[:], allocator)),
+		})
+	}
+	return ""
+}
+
 @(private = "package")
 skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator) -> (scan: Skill_Asset_Scan, err: string) {
 	scan.files = make([dynamic]Skill_Asset_Entry, 0, 8, allocator)
 	if skill_dir == "" do return scan, "skill directory is empty"
 	if memory_is_symlink_path(skill_dir) do return scan, "refused symlink skill directory"
-	if !os.is_dir(fio(skill_dir)) do return scan, "skill directory does not exist"
+	if path_kind(skill_dir) != .Dir do return scan, "skill directory does not exist"
 	real_root := strings.trim_right(fs_real(skill_dir), "/")
 	if real_root == "" do return scan, "cannot resolve skill directory"
 
-	if werr := skill_scan_assets_walk(real_root, real_root, "", 0, &scan, allocator); werr != "" {
+	walk := fsnap_reading ? skill_scan_assets_snap : skill_scan_assets_walk // a gather: the file snapshot's
+	if werr := walk(real_root, real_root, "", 0, &scan, allocator); werr != "" {
 		return scan, werr
 	}
 
@@ -418,7 +477,7 @@ skill_assets_status_locked :: proc(
 	allocator := context.temp_allocator,
 ) -> Skill_Asset_Status {
 	st: Skill_Asset_Status
-	if skill_dir == "" || !os.is_dir(fio(skill_dir)) do return st
+	if skill_dir == "" || path_kind(skill_dir) != .Dir do return st
 
 	scan, serr := skill_scan_assets(skill_dir, context.temp_allocator)
 	if serr != "" {

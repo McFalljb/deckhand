@@ -68,7 +68,7 @@ json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false,
 		v^ = before
 		got = .Unreadable
 	}
-	if got == .Unreadable do json_store_mark(path, .Move)
+	if got == .Unreadable && !fsnap_reading do json_store_mark(path, .Move) // (a gather's miss is not)
 	return got
 }
 
@@ -85,7 +85,7 @@ JSON_STORE_TEMP_STALE :: 60 * time.Second
 
 @(private = "file")
 json_store_sweep :: proc(path: string) {
-	if path == "" do return
+	if path == "" || fsnap_reading do return // the control plane's gather never writes (fsnap.odin)
 	dir, base := filepath.split(path)
 	f, err := os.open(fio(dir))
 	if err != nil do return
@@ -117,26 +117,14 @@ json_store_mark :: proc(path: string, kind: Json_Aside) {
 @(private = "file")
 json_store_read :: proc(path: string, max_bytes: int, nofollow: bool) -> (string, Json_Load, bool) {
 	if path == "" do return "", .Missing, false
-	flags := posix.O_Flags{.CLOEXEC, .NONBLOCK}
-	if nofollow do flags += {.NOFOLLOW}
-	fd := posix.open(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), flags)
-	if fd < 0 do return "", posix.errno() == .ENOENT ? .Missing : .Unreadable, false
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", .Unreadable, false
-	if int(st.st_size) > max_bytes do return "", .Unreadable, true
-	buf := make([]u8, max_bytes + 1, context.temp_allocator)
-	got := 0
-	for got < len(buf) {
-		room := len(buf) - got
-		n := posix.read(fd, &buf[got], uint(room))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n < 0 do return "", .Unreadable, false
-		if n == 0 do break
-		got += n
+	r := path_read(path, nofollow, max_bytes)
+	switch {
+	case r.errno == .ENOENT: return "", .Missing, false
+	case r.errno != .NONE || !r.stat_ok || !r.regular: return "", .Unreadable, false
+	case r.stamp.size > i64(max_bytes): return "", .Unreadable, true
+	case !r.read_ok: return "", .Unreadable, false
 	}
-	if got > max_bytes do return "", .Unreadable, true
-	return string(buf[:got]), .Ok, false
+	return r.text, .Ok, false
 }
 
 // text as a T (strings in allocator); false: not one (v partly written).
@@ -189,7 +177,7 @@ json_store_write :: proc(path, text: string) -> string {
 	if fsnap_reading do return "the control plane's gather never writes"
 	if why := json_store_set_aside(path); why != "" do return why
 	dir := filepath.dir(path)
-	if !os.is_dir(fio(dir)) do if err := os.make_directory_all(fio(dir), {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
+	if path_kind(dir) != .Dir do if err := os.make_directory_all(fio(dir), {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
 	rnd: [8]u8
 	crypto.rand_bytes(rnd[:])
 	tmp := fmt.tprintf("%s.tmp-%s", path, hex.encode(rnd[:], context.temp_allocator))
@@ -220,7 +208,7 @@ json_store_set_aside :: proc(path: string) -> string {
 	if !marked do return ""
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	aside := fmt.tprintf("%s.unreadable-%d", path, time.to_unix_seconds(time.now()))
-	for n := 2; os.exists(fio(aside)); n += 1 do aside = fmt.tprintf("%s.unreadable-%d-%d", path, time.to_unix_seconds(time.now()), n) // never over an earlier one
+	for n := 2; path_kind(aside) != .Missing; n += 1 do aside = fmt.tprintf("%s.unreadable-%d-%d", path, time.to_unix_seconds(time.now()), n) // never over an earlier one
 	caside := strings.clone_to_cstring(aside, context.temp_allocator)
 	ok := true
 	switch kind {
@@ -229,7 +217,7 @@ json_store_set_aside :: proc(path: string) -> string {
 	case .Copy:
 		data, err := os.read_entire_file(fio(path), context.temp_allocator)
 		if err != nil {
-			ok = !os.exists(fio(path))
+			ok = path_kind(path) == .Missing
 			break
 		}
 		fd := posix.open(fio_c(caside), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
@@ -247,7 +235,7 @@ json_store_set_aside :: proc(path: string) -> string {
 		}
 	}
 	if !ok do return fmt.tprintf("cannot keep a copy of %s before writing it", path)
-	if os.exists(fio(aside)) do log_ln("Deckhand: kept", path, "as it was in", aside)
+	if path_kind(aside) != .Missing do log_ln("Deckhand: kept", path, "as it was in", aside)
 	key, _ := delete_key(&store.aside, path)
 	delete(key, runtime.heap_allocator())
 	return ""

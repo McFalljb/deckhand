@@ -48,8 +48,8 @@ node_version_parse :: proc(s: string) -> (v: [3]int, ok: bool) {
 @(private = "file")
 node_versions_in :: proc(dir: string) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
-	files, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
-	if err != nil do return out[:]
+	files, ok := fsnap_list(dir)
+	if !ok do return out[:]
 	for f in files do if _, ok := node_version_parse(f.name); ok do append(&out, f.name)
 	slice.sort_by(out[:], proc(a, b: string) -> bool {
 		x, _ := node_version_parse(a)
@@ -73,9 +73,8 @@ node_version_matches :: proc(v, want: string) -> bool {
 @(private = "file")
 read_small :: proc(path: string) -> string {
 	if k, st := path_stat(path); k != .File || st.size > 256 do return ""
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return ""
-	return strings.trim_space(string(data))
+	r := path_read(path, false, 256)
+	return strings.trim_space(r.text)
 }
 
 // nvm's bin folders under nvm_dir: the default alias's version first, then every version, newest

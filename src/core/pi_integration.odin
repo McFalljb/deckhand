@@ -216,7 +216,7 @@ manifest_dir: string // the folder the cached manifest came from ("" = none read
 @(private = "file")
 manifest: [dynamic]Pi_Extension
 @(private = "file")
-manifest_stamp: u64 // non-zero content digest of manifest_dir (0 when not loaded)
+manifest_stamp: u64 // non-zero content digest of manifest_dir (0 = not hashed yet: pi_integration_stamp)
 @(private = "file")
 pi_optional_present: u64 // manifest bits observed by the launch list or the UI inventory
 @(private = "file")
@@ -298,14 +298,17 @@ pi_version_below :: proc(v: string) -> bool {
 	return semver_less(have, min)
 }
 
-// The manifest of the integration in `dir` (read once per folder).
+// The manifest of the integration in `dir` (read once per folder; a gather's miss: again next time,
+// fsnap.odin). pi_reload_extras reads it without touching the disk.
 @(private = "file")
 manifest_load :: proc(dir: string) {
 	if dir != manifest_dir {
+		r := path_read(fmt.tprintf("%s/extensions.json", dir), false, FSNAP_READ_MAX)
+		if fsnap_reading && r.errno == .EAGAIN do return
 		pi_integration_forget()
 		manifest_dir = strings.clone(dir)
-		data, err := os.read_entire_file(fio(fmt.tprintf("%s/extensions.json", dir)), context.temp_allocator)
-		if err == nil {
+		if r.read_ok {
+			data := transmute([]u8)r.text
 			Raw :: struct {
 				extensions: []struct {
 					name:       string,
@@ -319,7 +322,6 @@ manifest_load :: proc(dir: string) {
 				for e in raw.extensions do append(&manifest, Pi_Extension{name = strings.clone(e.name), required = e.required, default_on = e.default_on, does = strings.clone(e.does)})
 			} else do log_ln("Deckhand: the pi integration's extensions.json is not valid JSON")
 		}
-		manifest_stamp = integration_content_stamp(dir)
 	}
 }
 
@@ -404,6 +406,7 @@ pi_integration_stamp :: proc() -> u64 {
 	dir := pi_integration_dir()
 	if dir == "" do return 0
 	manifest_load(dir)
+	if manifest_stamp == 0 do manifest_stamp = integration_content_stamp(dir) // never for the views
 	return manifest_stamp
 }
 
@@ -495,8 +498,8 @@ integration_load_list :: proc(dir, given: string, tools: ^Catalog_Launch = nil) 
 	return out[:], extras, h == 0 ? 1 : h
 }
 
-// The launch list and the window's existing inventory (UI_CP_REFRESH, also
-// on store changes) already check the folders. Combine those bits with live
+// The launch list and the window's existing inventory (whenever the file
+// snapshot moves) already check the folders. Combine those bits with live
 // choices and the version probe; even a cold restart bar never touches disk.
 pi_reload_extras :: proc() -> (extras: u64) {
 	v := state.reload.pi_version

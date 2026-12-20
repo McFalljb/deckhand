@@ -3,6 +3,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
@@ -23,6 +24,7 @@ watch_many_folders_under_256 :: proc(t: ^testing.T) {
 	rl.rlim_cur = 256
 	testing.expect_value(t, posix.setrlimit(.NOFILE, &rl), posix.result.OK)
 	base := test_dir("watch-many")
+	defer delete(base)
 	deep := fmt.tprintf("%s/a/b/c/d/e/f", base)
 	folders := make([]string, 40, context.temp_allocator)
 	for i in 0 ..< len(folders) {
@@ -58,8 +60,15 @@ fd_soft_limit_wanted :: proc(t: ^testing.T) {
 @(test)
 watch_root_moved_is_reported :: proc(t: ^testing.T) {
 	base := test_dir("watch-root")
+	defer delete(base)
 	dir := fmt.tprintf("%s/proj", base)
 	os.make_directory_all(dir)
+	// Neither the watched set nor the queued event may retain the caller's allocator.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	caller := context.allocator
+	context.allocator = mem.tracking_allocator(&track)
 	saved := watch_folders_for_test(dir)
 	defer {
 		watch_folders_for_test(saved)
@@ -68,6 +77,8 @@ watch_root_moved_is_reported :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(watched_folders()), 1)
 	testing.expect(t, os.rename(dir, fmt.tprintf("%s/proj-moved", base)) == nil)
 	watch_roots_check(time.tick_add(time.tick_now(), 3 * WATCH_ROOTS_EVERY))
+	context.allocator = caller
+	testing.expect_value(t, len(track.allocation_map), 0)
 	paths, flags := watch_pending_for_test()
 	found := false
 	for p, i in paths do if p == dir && flags[i] & FSE_ROOT_CHANGED != 0 do found = true
@@ -92,9 +103,12 @@ watch_failure_backs_off :: proc(t: ^testing.T) {
 		core.log_file_close(&window_log)
 		window_log = saved_log
 	}
-	path := fmt.tprintf("%s/window.log", test_dir("watch-backoff"))
+	base := test_dir("watch-backoff")
+	defer delete(base)
+	path := fmt.tprintf("%s/window.log", base)
 	testing.expect(t, core.log_file_open(&window_log, path))
 	dir := test_dir("watch-backoff-proj")
+	defer delete(dir)
 	saved := watch_folders_for_test(dir) // the first try: fails
 	defer {
 		watch_set_hook = saved_hook
@@ -152,6 +166,8 @@ client_live_mirror_gates_watch_sync :: proc(t: ^testing.T) {
 	core.replica_process = true
 	dir_a := test_dir("live-watch-a")
 	dir_b := test_dir("live-watch-b")
+	defer delete(dir_a)
+	defer delete(dir_b)
 
 	// Unchanged empty watch list: watch_sync is not called.
 	state.live.watch = nil
@@ -236,6 +252,7 @@ watch_sync_same_clears_retry_backoff :: proc(t: ^testing.T) {
 	}
 	core.replica_process = true
 	dir_a := test_dir("live-watch-same-clear")
+	defer delete(dir_a)
 
 	t0 := time.tick_now()
 	w1 := []string{dir_a}
@@ -270,14 +287,16 @@ client_live_mirror_resyncs_on_local_root_change :: proc(t: ^testing.T) {
 	saved_replica := core.replica_process
 	saved_live_watch := state.live.watch
 	saved_folders := watch_folders_for_test("")
-	saved_projects_len := len(state.projects)
+	saved_editors, saved_projects := editors, state.projects
+	editors, state.projects = {}, {}
 	client_live_watch_reset()
 	tab_id := u64(987654321)
 	ed := new(Editor)
 	defer {
-		delete_key(&editors, tab_id)
+		delete(editors)
 		free(ed)
-		resize(&state.projects, saved_projects_len)
+		delete(state.projects)
+		editors, state.projects = saved_editors, saved_projects
 		watch_set_hook = saved_hook
 		core.replica_process = saved_replica
 		state.live.watch = saved_live_watch
@@ -292,6 +311,7 @@ client_live_mirror_resyncs_on_local_root_change :: proc(t: ^testing.T) {
 	state.live.watch = nil
 
 	proj_dir := test_dir("live-root-change")
+	defer delete(proj_dir)
 	ed.view = .File
 	ed.path = fmt.tprintf("%s/main.odin", proj_dir)
 	editors[tab_id] = ed
@@ -353,6 +373,7 @@ editor_tick_in_process_invalidates_library_store :: proc(t: ^testing.T) {
 	testing.expect(t, !client_separate(), "test runs in single-process mode")
 
 	base := test_dir("inproc-fsev-lib")
+	defer delete(base)
 	notes := fmt.tprintf("%s/notes", base)
 	inst_dir := fmt.tprintf("%s/instructions", notes)
 	agents_dir := fmt.tprintf("%s/agents", inst_dir)

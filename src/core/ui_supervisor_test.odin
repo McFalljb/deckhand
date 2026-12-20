@@ -1707,9 +1707,12 @@ ui_supervisor_effect_flushes_delta_and_eof_stops :: proc(t: ^testing.T) {
 	if !testing.expect(t, attached) do return
 	defer core_detach_window()
 	viewport_test_device("eff-flush")
+	defer viewport_test_device("")
 	client := ui_supervisor_client_id()
 	eff_line := fmt.tprintf(`{{"v":1,"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"set_left_tab","args":{{"tab":"files"}}}}}}]}}`, client)
-	bin := uist_fake(fmt.tprintf("printf '*\\t%%s\\n' '%s'; exec cat > '%s'", eff_line, out))
+	// Keep the stdout pipe open on fd 5 while cat records stdin. Redirecting its only
+	// writer would let the same read see EOF and stop the host before flushing views.
+	bin := uist_fake(fmt.tprintf("printf '*\\t%%s\\n' '%s'; exec cat 5>&1 > '%s'", eff_line, out))
 	defer os.remove(bin)
 	if !uist_start(t, bin) do return
 	defer ui_supervisor_stop()
@@ -1722,6 +1725,7 @@ ui_supervisor_effect_flushes_delta_and_eof_stops :: proc(t: ^testing.T) {
 	testing.expect(t, posix.poll(&pfd[0], 1, 2000) > 0, "effect line arrived")
 	ui_supervisor_read()
 	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	if !testing.expect(t, ui_supervisor_running(), "host stays open after the effect") do return
 	// Views delta must already have been written (to stdin or queued in wbuf) without calling ui_supervisor_tick.
 	got := uist_input(out, `"type":"view.`)
 	testing.expect(t, strings.contains(got, `"type":"view.`), "ui_supervisor_read flushes view.full/view.delta immediately after ui.effect")

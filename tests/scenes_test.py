@@ -39,6 +39,12 @@ class CoreSelection(unittest.TestCase):
         self.all, self.special = scenes.load()
         self.by_name = {s.name: s for s in self.all}
 
+    def test_repeated_special_areas_accumulate(self):
+        data = "@unit | | | | a b\n@core | | | | c\n@unit | | | | d\n"
+        with patch("builtins.open", return_value=io.StringIO(data)):
+            _, special = scenes.load()
+        self.assertEqual(special, {"@unit": ["a", "b", "d"], "@core": ["c"]})
+
     def test_enclosing_names_and_case_body_selection(self):
         names = scenes.enclosing_names(COMMANDS.split("\n"), 7)
         self.assertIn("worktree_remove", names)

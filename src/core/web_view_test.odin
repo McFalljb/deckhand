@@ -7,6 +7,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -595,18 +596,20 @@ project_display_bases_of_and_session_place_cached :: proc(t: ^testing.T) {
 	append(&state.open_sessions, ..sessions)
 	defer delete(state.open_sessions)
 	bases := project_display_bases()
-	tracked := context.allocator
+	// Neither helper may leave a frame-local label on the caller's allocator.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, heap)
+	defer mem.tracking_allocator_destroy(&track)
+	context.allocator = mem.tracking_allocator(&track)
 	for &s, i in state.open_sessions {
-		context.allocator = tracked
 		got_ic, got_name := session_place_cached(&s, bases)
-		context.allocator = context.temp_allocator
 		want_ic, want_name := session_place(&s)
 		testing.expectf(t, got_ic == want_ic && got_name == want_name, "session %d: cached (%v, %q) != place (%v, %q)", s.id, got_ic, got_name, want_ic, want_name)
 		if i == len(state.open_sessions) - 1 && home != "" {
 			testing.expect_value(t, got_name, "~/unlisted")
 		}
 	}
-	context.allocator = tracked
+	testing.expect_value(t, len(track.allocation_map), 0)
 	// Spot-check webo:* rows rendered via hoisted display_bases + session_place_cached.
 	context.allocator = heap
 	secs := state_sections(&state)

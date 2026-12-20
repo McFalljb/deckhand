@@ -1230,3 +1230,108 @@ project_harness_bypass_confirmation :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(harness_with_defaults(c.harness, nil, choice, false)), 0)
 	}
 }
+
+@(test)
+w08_managed_only_policy_and_authority :: proc(t: ^testing.T) {
+	e := w8_begin(t, "managed-only-policy")
+	ui := Caller{kind = .UI}
+	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills", true)})
+
+	// 1. Backward compatibility: absent managed_only defaults to false / inherit everywhere.
+	f0, _, _, err0 := catalog_load()
+	testing.expect_value(t, err0, "")
+	testing.expect_value(t, f0.managed_only, false)
+	testing.expect_value(t, catalog_workspace_managed_only(&f0, e.proj_dir), Activation_Mode.Inherit)
+	testing.expect_value(t, catalog_managed_only_effective(&f0, e.proj_dir, "pi"), false)
+	base_digest := catalog_launch("pi", e.proj_dir).digest
+	testing.expect(t, !catalog_launch("pi", e.proj_dir).managed_only)
+
+	// 2. Authority: local user only; mod, panel, tab_host, control, none, web and hub are refused.
+	before_bytes := w8_read(catalog_file_path())
+	for bad_caller in ([]Caller{
+		{kind = .None},
+		{kind = .Mod, mod_id = "m1"},
+		{kind = .Panel, tab_id = 1},
+		{kind = .Tab_Host},
+		{kind = .Control},
+		{kind = .UI, web = true},
+		{kind = .UI, hub = true},
+	}) {
+		r := run_command(Catalog_Set_Policy{project_id = 0, managed_only = "on"}, bad_caller)
+		testing.expectf(t, !r.ok, "caller %v must be refused", bad_caller)
+	}
+	testing.expect_value(t, w8_read(catalog_file_path()), before_bytes)
+
+	// 3. Invalid inputs refuse and leave catalog untouched.
+	for bad in ([]Catalog_Set_Policy{
+		{project_id = 0, managed_only = "inherit"},
+		{project_id = 0, managed_only = "true"},
+		{project_id = 42, managed_only = "maybe"},
+		{project_id = 9999, managed_only = "on"},
+	}) {
+		r := run_command(bad, ui)
+		testing.expectf(t, !r.ok, "invalid policy %v must be refused", bad)
+	}
+	testing.expect_value(t, w8_read(catalog_file_path()), before_bytes)
+
+	// 4. Project override "on" with library default off: affects project 42, not project 43 or global_only agy.
+	r_on := w8_obj(t, run_command(Catalog_Set_Policy{project_id = 42, managed_only = "on"}, ui))
+	testing.expect(t, !w8_bool(r_on, "managed_only_default") && w8_str(r_on, "managed_only_here") == "on" && w8_bool(r_on, "managed_only_effective"))
+	cid_on := u64(w8_num(r_on, "change_id"))
+	testing.expect(t, cid_on > 0)
+	// Warm library_store read preserves managed_only on both file and workspace.
+	f1, _, _, err1 := catalog_load()
+	testing.expect_value(t, err1, "")
+	testing.expect(t, !f1.managed_only && catalog_workspace_managed_only(&f1, e.proj_dir) == .On)
+	l42 := catalog_launch("pi", e.proj_dir, project_id = 42)
+	l43 := catalog_launch("pi", e.proj_b, project_id = 43)
+	lagy := catalog_launch("agy", e.proj_dir, project_id = 42)
+	testing.expect(t, l42.managed_only && !l42.managed_only_default && l42.digest != base_digest)
+	testing.expect(t, !l43.managed_only && l43.digest == base_digest)
+	testing.expect(t, !lagy.managed_only, "global_only harness follows library default")
+
+	// 5. Toggling a tool activation does not drop workspace managed_only override.
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:a", mode = "off"}, ui).ok)
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:a", mode = "inherit"}, ui).ok)
+	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).managed_only, "workspace managed_only survives empty tool overrides")
+
+	// 6. Library default "on" + project 43 explicit "off" + project 42 "inherit".
+	r_lib := w8_obj(t, run_command(Catalog_Set_Policy{project_id = 0, managed_only = "on"}, ui))
+	testing.expect(t, w8_bool(r_lib, "managed_only_default") && w8_bool(r_lib, "managed_only_effective"))
+	r_off := w8_obj(t, run_command(Catalog_Set_Policy{project_id = 43, managed_only = "off"}, ui))
+	testing.expect(t, w8_bool(r_off, "managed_only_default") && w8_str(r_off, "managed_only_here") == "off" && !w8_bool(r_off, "managed_only_effective"))
+	r_inh := w8_obj(t, run_command(Catalog_Set_Policy{project_id = 42, managed_only = "inherit"}, ui))
+	testing.expect(t, w8_bool(r_inh, "managed_only_default") && w8_str(r_inh, "managed_only_here") == "inherit" && w8_bool(r_inh, "managed_only_effective"))
+	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).managed_only)
+	testing.expect(t, !catalog_launch("pi", e.proj_b, project_id = 43).managed_only)
+	testing.expect(t, catalog_launch("agy", e.proj_b, project_id = 43).managed_only, "global_only harness follows library default even when project is off")
+
+	// 7. catalog_list and deck.view("tools") project managed_only fields and per-adapter isolation notes.
+	cl := w8_obj(t, run_command(Catalog_List{project_id = 43, harness = "pi"}, ui))
+	testing.expect(t, w8_bool(cl, "managed_only_default") && w8_str(cl, "managed_only_here") == "off" && !w8_bool(cl, "managed_only_effective"))
+	state.selected_project = 43
+	cp := ui_control_plane_gather(atlas = false, settings = false)
+	testing.expect(t, cp.managed_only_default && cp.managed_only_here == .Off && !cp.managed_only_effective)
+	tools_text, _ := ui_view_json(&state, "tools", {}, &cp)
+	view := w8_obj(t, {ok = true, data = tools_text})
+	cat := view["catalog"].(json.Object)
+	testing.expect(t, w8_bool(cat, "managed_only_default") && w8_str(cat, "managed_only_here") == "off" && !w8_bool(cat, "managed_only_effective"))
+	for hid in ([]string{"pi", "claude", "codex", "agy", "copilot"}) {
+		ad := w8_find(view["adapters"], "id", hid)
+		testing.expectf(t, w8_str(ad, "isolation_support") != "" && w8_str(ad, "isolation_note") != "", "adapter %s isolation metadata missing", hid)
+	}
+
+	// 8. Undo restores previous policy state.
+	cid_inh := u64(w8_num(r_inh, "change_id"))
+	testing.expect(t, cid_inh > 0 && run_command(Ledger_Undo{change_id = cid_inh}, ui).ok)
+	f_undone, _, _, _ := catalog_load(fresh = true)
+	testing.expect_value(t, catalog_workspace_managed_only(&f_undone, e.proj_dir), Activation_Mode.On)
+
+	// 9. Corrupt workspace managed_only on disk fails closed and refuses writes.
+	bad_json := fmt.tprintf(`{{"v":1,"managed_only":false,"workspaces":[{{"key":%q,"managed_only":"invalid","tools":[]}}]}}`, e.proj_dir)
+	testing.expect(t, tk_write(catalog_file_path(), bad_json))
+	_, _, _, perr := catalog_load(fresh = true)
+	testing.expect(t, perr != "", "invalid managed_only on disk must fail closed")
+	testing.expect(t, !run_command(Catalog_Set_Policy{project_id = 0, managed_only = "off"}, ui).ok)
+	testing.expect_value(t, w8_read(catalog_file_path()), bad_json)
+}

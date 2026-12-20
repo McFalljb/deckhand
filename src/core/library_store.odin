@@ -263,7 +263,7 @@ lib_clone_catalog_entry :: proc(e: Catalog_Entry, a: runtime.Allocator) -> Catal
 
 @(private = "file")
 lib_clone_catalog_file :: proc(src: Catalog_File, a: runtime.Allocator) -> Catalog_File {
-	out := Catalog_File{v = src.v}
+	out := Catalog_File{v = src.v, managed_only = src.managed_only}
 	out.defs.allocator = a
 	out.globals.allocator = a
 	out.workspaces.allocator = a
@@ -278,7 +278,7 @@ lib_clone_catalog_file :: proc(src: Catalog_File, a: runtime.Allocator) -> Catal
 	if len(src.workspaces) > 0 {
 		reserve(&out.workspaces, len(src.workspaces))
 		for w in src.workspaces {
-			cw := Catalog_Workspace{key = strings.clone(w.key, a)}
+			cw := Catalog_Workspace{key = strings.clone(w.key, a), managed_only = strings.clone(w.managed_only, a)}
 			cw.tools.allocator = a
 			if len(w.tools) > 0 {
 				reserve(&cw.tools, len(w.tools))

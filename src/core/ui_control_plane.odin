@@ -193,9 +193,12 @@ Ui_Control_Plane :: struct {
 	tools:           []Ui_Cp_Tool,
 	assignments:     bool,
 	tools_generation: u64, // immutable supervisor snapshot; 0 for uncached callers
-	has_project:     bool,
-	catalog_error:   string,
-	workspaces:      []Ui_Cp_Workspace,
+	has_project:            bool,
+	catalog_error:          string,
+	managed_only_default:   bool,
+	managed_only_here:      Activation_Mode,
+	managed_only_effective: bool,
+	workspaces:             []Ui_Cp_Workspace,
 	compare:         []Ui_Cp_Compare,
 	templates:       []Setup_Template,
 	links:           []Ui_Cp_Link,
@@ -252,11 +255,12 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		ui_control_plane_bump({.Stores})
 	case Prompt_Create:
 		ui_control_plane_bump({.Stores})
-	case Catalog_Set_Activation, Catalog_Set_Activations, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
+	case Catalog_Set_Activation, Catalog_Set_Activations, Catalog_Set_Policy, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
 		ui_control_plane_bump({.Stores})
 		_, is_catalog := cmd.(Catalog_Set_Activation)
 		_, batch := cmd.(Catalog_Set_Activations)
-		is_catalog = is_catalog || batch
+		_, policy := cmd.(Catalog_Set_Policy)
+		is_catalog = is_catalog || batch || policy
 		id := ui_cp_data_u64(r.data, `"sync_change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `"change_id":`)
 		if id != 0 do ui_control_plane_undo = {id, 0, is_catalog ? "tools" : "templates"}
@@ -498,6 +502,14 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		cp.catalog_error = err
 		return
 	}
+	cp.managed_only_default = f.managed_only
+	if cp.has_project {
+		cp.managed_only_here = catalog_workspace_managed_only(&f, cp.workspace)
+		cp.managed_only_effective = catalog_managed_only_effective(&f, cp.workspace, cp.harness)
+	} else {
+		cp.managed_only_here = .Inherit
+		cp.managed_only_effective = f.managed_only
+	}
 	tf, _, _, terr := templates_load()
 	cp.templates_error = terr
 	// The inspector needs local definitions only from the focused checkout.
@@ -543,7 +555,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		}
 	}
 	if cp.has_project {
-		digest := catalog_digest_ids(active[:])
+		digest := catalog_digest_ids(active[:], cp.managed_only_effective)
 		for &t in tools do catalog_runtime(&t.project, pctx, digest, obs, has_tab)
 	}
 	cp.tools = tools
@@ -752,9 +764,11 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 	}
 }
 
-// Codex uses [mcp_servers.name] tables. Only project a valid server name;
+// Codex uses [mcp_servers.name] tables. Only extract valid server names;
 // never the command, URL, environment, or any other configuration values.
-ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
+codex_mcp_server_ids :: proc(raw: string, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	seen := make(map[string]bool, context.temp_allocator)
 	rest := raw
 	scan: Toml_Line_State
 	for row in strings.split_lines_iterator(&rest) {
@@ -765,8 +779,9 @@ ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
 				if hdr, ok := toml_parse_table_header(line, context.temp_allocator); ok {
 					if !hdr.is_array && len(hdr.parts) == 2 && !hdr.parts[0].quoted && hdr.parts[0].value == "mcp_servers" {
 						id := hdr.parts[1].value
-						if codex_profile_ok(id) && !strings.contains(id, ".") {
-							append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, "", path})
+						if codex_profile_ok(id) && !strings.contains(id, ".") && !seen[id] {
+							seen[id] = true
+							append(&out, allocator == context.temp_allocator ? id : strings.clone(id, allocator))
 						}
 					}
 				}
@@ -774,5 +789,14 @@ ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
 			}
 		}
 		scan = toml_scan_line_state(line, scan)
+	}
+	return out[:]
+}
+
+// Codex uses [mcp_servers.name] tables. Only project a valid server name;
+// never the command, URL, environment, or any other configuration values.
+ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
+	for id in codex_mcp_server_ids(raw) {
+		append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, "", path})
 	}
 }

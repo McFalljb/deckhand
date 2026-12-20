@@ -204,7 +204,7 @@ codex_hook_overrides :: proc(cli: string) -> (out: []string, why: string) {
 // passed codex_args_check; Deckhand's come after them (its -c last: Codex applies -c in order). why:
 // none can start (a resume id that is not a UUID, a cwd that is not absolute, a CLI path that
 // cannot go into TOML, a refused flag).
-codex_args :: proc(cli, cwd, resume: string, user: []string = nil, agent_overrides: []string = nil) -> (args: []string, why: string) {
+codex_args :: proc(cli, cwd, resume: string, user: []string = nil, agent_overrides: []string = nil, extra_overrides: []string = nil) -> (args: []string, why: string) {
 	if !filepath.is_abs(cwd) do return nil, "the tab's folder is not an absolute path"
 	if resume != "" && !codex_id_ok(resume) do return nil, "not a Codex session id"
 	if e := codex_args_check(user); e != "" do return nil, e
@@ -219,6 +219,7 @@ codex_args :: proc(cli, cwd, resume: string, user: []string = nil, agent_overrid
 	if len(agent_overrides) > 0 && !codex_user_disabled_agents(user) {
 		append(&out, ..agent_overrides)
 	}
+	append(&out, ..extra_overrides)
 	return out[:], ""
 }
 

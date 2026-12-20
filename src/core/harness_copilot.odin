@@ -1,7 +1,11 @@
 package core
 
+import "core:encoding/json"
 import "core:fmt"
+import "core:path/filepath"
+import "core:slice"
 import "core:strings"
+import jg "../jsonguard"
 
 @(private = "package")
 COPILOT_LIFECYCLE := Harness_Lifecycle {
@@ -58,7 +62,11 @@ copilot_materialize :: proc(ctx: Launch_Ctx) -> (launch: Launch_Spec, why: strin
 	if agents_plugin := copilot_staged_agents_plugin_dir(tab_id, cwd, context.temp_allocator, &tools); agents_plugin != "" {
 		append(&extra_plugins, agents_plugin)
 	}
-	args, awhy := copilot_args(cli, plugin, sid, user, extra_plugins[:])
+	managed_flags: []string
+	if tools.managed_only {
+		managed_flags = copilot_managed_only_args(copilot_home())
+	}
+	args, awhy := copilot_args(cli, plugin, sid, user, extra_plugins[:], managed_flags)
 	if awhy != "" {
 		skills_assignment_forget(tab_id)
 		subagent_staged_forget(.Copilot, tab_id)
@@ -87,4 +95,52 @@ copilot_launch_mode :: proc(args: []string) -> string {
 		if a == "--allow-all" || a == "--yolo" do return "bypassPermissions"
 	}
 	return ""
+}
+
+@(private = "file")
+copilot_mcp_name_ok :: proc(name: string) -> bool {
+	if len(name) == 0 || len(name) > 128 || name[0] == '-' do return false
+	for ch in transmute([]u8)name {
+		if ch < 0x20 || ch == 0x7f || ch == '=' do return false
+	}
+	return true
+}
+
+// Extracts only safe, sorted, unique MCP server names from Copilot's mcp-config.json
+// (excluding Deckhand's own "deckhand" server). Never retains commands, URLs, headers or env values.
+copilot_mcp_server_names :: proc(raw: string, allocator := context.temp_allocator) -> []string {
+	v, err := jg.parse_string(raw, allocator = context.temp_allocator)
+	if err != nil do return nil
+	root, ok := v.(json.Object)
+	if !ok do return nil
+	servers, sok := root["mcpServers"].(json.Object)
+	if !sok do return nil
+	out := make([dynamic]string, allocator)
+	seen := make(map[string]bool, context.temp_allocator)
+	for name in servers {
+		if name == "deckhand" || !copilot_mcp_name_ok(name) || seen[name] do continue
+		seen[name] = true
+		append(&out, allocator == context.temp_allocator ? name : strings.clone(name, allocator))
+	}
+	slice.sort(out[:])
+	return out[:]
+}
+
+// Per-run isolation flags for Copilot CLI when "Only what Deckhand assigns" is active.
+// Leaves COPILOT_HOME intact (preserving session-state/ and session-store.db), disables
+// built-in MCPs and disables user servers listed in <dir>/mcp-config.json (reading only server names).
+copilot_managed_only_args :: proc(dir: string) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	append(&out, "--disable-builtin-mcps")
+	if dir != "" {
+		path, _ := filepath.join({dir, "mcp-config.json"}, context.temp_allocator)
+		// mcp-config.json is denied by copilot_credential to editor/Files/uploads/agents;
+		// here we read it bounded with O_NOFOLLOW strictly to extract server keys (never values).
+		if r := fsio_read(path, {max_bytes = 1 << 20, nofollow = true, allow_cut = false, refuse_agy = true}); r.err == .None && r.text != "" {
+			for name in copilot_mcp_server_names(r.text) {
+				append(&out, fmt.tprintf("--disable-mcp-server=%s", name))
+			}
+		}
+	}
+	return out[:]
 }

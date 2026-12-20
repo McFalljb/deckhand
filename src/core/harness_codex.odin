@@ -1,6 +1,8 @@
 package core
 
 import "core:fmt"
+import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 
 @(private = "package")
@@ -64,7 +66,11 @@ codex_materialize :: proc(ctx: Launch_Ctx) -> (launch: Launch_Spec, why: string)
 		if codex_agents_allowed(codex_ver, user) {
 			agent_overrides, _ = codex_staged_agent_overrides(tab_id, cwd, context.temp_allocator, &tools)
 		}
-		args, awhy = codex_args(cli, cwd, ct.session_id, user, agent_overrides)
+		managed_overrides: []string
+		if tools.managed_only {
+			managed_overrides = codex_managed_only_overrides(claude_account_dir(ct.account, .Codex), user)
+		}
+		args, awhy = codex_args(cli, cwd, ct.session_id, user, agent_overrides, managed_overrides)
 	}
 	if awhy != "" {
 		subagent_staged_forget(.Codex, tab_id)
@@ -113,4 +119,63 @@ codex_launch_mode :: proc(args: []string) -> string {
 	case 1: return CODEX_MODE_APPROVES
 	}
 	return ""
+}
+
+// Whether user Codex flags explicitly set a -c / --config key matching target or any prefix of it.
+@(private = "file")
+codex_user_sets_config_key :: proc(user_args: []string, target: []string) -> bool {
+	matches :: proc(kv: string, target: []string) -> bool {
+		key, eq, _ := strings.partition(kv, "=")
+		if eq == "" do return false
+		parts := strings.split(strings.trim_space(key), ".", context.temp_allocator)
+		if len(parts) == 0 || len(parts) > len(target) do return false
+		for part, i in parts {
+			clean := strings.trim(strings.trim_space(part), `"'`)
+			if clean != target[i] do return false
+		}
+		return true
+	}
+	for i := 0; i < len(user_args); i += 1 {
+		a := user_args[i]
+		if a == "-c" || a == "--config" {
+			if i + 1 < len(user_args) {
+				i += 1
+				if matches(user_args[i], target) do return true
+			}
+			continue
+		}
+		if strings.has_prefix(a, "--config=") {
+			if matches(a[len("--config="):], target) do return true
+			continue
+		}
+		if strings.has_prefix(a, "-c") && len(a) > 2 {
+			kv := strings.trim_prefix(a[2:], "=")
+			if matches(kv, target) do return true
+		}
+	}
+	return false
+}
+
+// Per-run isolation -c overrides for Codex when "Only what Deckhand assigns" is active.
+// Leaves CODEX_HOME intact (preserving sign-in and session history), disables bundled skills,
+// and disables user-configured MCP servers read from <codex_dir>/config.toml without overriding
+// explicit user -c flags or Deckhand's own mcp_servers.deckhand server.
+codex_managed_only_overrides :: proc(codex_dir: string, user_args: []string) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	if !codex_user_sets_config_key(user_args, {"skills", "bundled", "enabled"}) {
+		append(&out, "-c", "skills.bundled.enabled=false")
+	}
+	if codex_dir != "" {
+		path, _ := filepath.join({codex_dir, "config.toml"}, context.temp_allocator)
+		if r := fsio_read(path, {max_bytes = 1 << 20, nofollow = true, allow_cut = true, live_cred = true, refuse_agy = true}); r.err == .None && r.text != "" {
+			ids := codex_mcp_server_ids(r.text)
+			slice.sort(ids)
+			for id in ids {
+				if id == "deckhand" do continue
+				if codex_user_sets_config_key(user_args, {"mcp_servers", id, "enabled"}) do continue
+				append(&out, "-c", fmt.tprintf("mcp_servers.%s.enabled=false", id))
+			}
+		}
+	}
+	return out[:]
 }

@@ -2,7 +2,9 @@ package core
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 
 @(test)
@@ -296,4 +298,233 @@ harness_adapter_methods :: proc(t: ^testing.T) {
 		testing.expectf(t, found_instruction && found_agent, "%v: instruction %v, agent %v", h, found_instruction, found_agent)
 		testing.expect_value(t, prompt_dir(harness_id(h), fx.ir.proj_dir) != "", h == .Pi || h == .Claude)
 	}
+}
+
+@(test)
+harness_adapters_managed_only_materialization :: proc(t: ^testing.T) {
+	fx, alloc := cs_fixture_begin(t, "managed-only-mat", with_fake_home = false)
+	context.allocator = alloc
+	home := fmt.tprintf("%s/home", fx.real_root)
+	os.make_directory_all(home)
+	tk_env(t, "HOME", home)
+	login_env.children = nil
+	for key in ([]string{"PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME"}) do tk_env_unset(t, key)
+	w08_reset(fx.ir.data_root)
+	catalog_skill_source = false
+	catalog_native_sources = false
+	defer {
+		catalog_skill_source = true
+		catalog_native_sources = true
+		w08_reset()
+		agy_accounts_refresh()
+	}
+
+	// Setup fake CLIs / plugins so all 5 materializers succeed cleanly with zero subprocess spawns.
+	fake_cli := fmt.tprintf("%s/bin/deckhand-cli", fx.real_root)
+	claude_plugin := fmt.tprintf("%s/claude-plugin", fx.real_root)
+	copilot_plugin := fmt.tprintf("%s/copilot-plugin", fx.real_root)
+	pi_int := fmt.tprintf("%s/pi-int", fx.real_root)
+	testing.expect(t, tk_write(fake_cli, "#!/bin/sh\nexit 0\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/.claude-plugin/plugin.json", claude_plugin), `{"name":"deckhand"}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/plugin.json", copilot_plugin), `{"name":"deckhand"}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/extensions.json", pi_int), `{"extensions":[{"name":"bridge","required":true}]}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/extensions/bridge/index.ts", pi_int), "// fixture\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/skills/deckhand-desk/SKILL.md", pi_int), "---\nname: deckhand-desk\n---\n"))
+
+	old_cli := harness_cli_override
+	harness_cli_override = fake_cli
+	defer harness_cli_override = old_cli
+	tk_env(t, "DECKHAND_CLAUDE_PLUGIN", claude_plugin)
+	tk_env(t, "DECKHAND_COPILOT_PLUGIN", copilot_plugin)
+	tk_env(t, "DECKHAND_CMD", "true")
+	tk_env(t, "DECKHAND_CLAUDE_CMD", "true")
+	tk_env(t, "DECKHAND_CODEX_CMD", "true")
+	tk_env(t, "DECKHAND_COPILOT_CMD", "true")
+	tk_env(t, "DECKHAND_AGY_CMD", "true")
+	old_pi := pi_integration_override
+	pi_integration_override = pi_int
+	defer {
+		pi_integration_override = old_pi
+		pi_integration_forget()
+	}
+
+	// Seed Codex config.toml and Copilot mcp-config.json user servers.
+	testing.expect(t, tk_write(fmt.tprintf("%s/.codex/config.toml", home), "[mcp_servers.alpha]\ncommand = \"a\"\n\n[mcp_servers.beta]\ncommand = \"b\"\n\n[mcp_servers.deckhand]\ncommand = \"d\"\n\n[mcp_servers.\"bad.id\"]\ncommand = \"x\"\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/.copilot/mcp-config.json", home), `{"mcpServers":{"zeta":{"command":"z","env":{"API_KEY":"secret-token-xyz"}},"alpha":{"command":"a"},"deckhand":{"command":"d"},"-bad":{"command":"x"}}}`))
+
+	// Seed Antigravity managed default profile with a ~/.gemini symlink + a real file, plus an inPlace user folder.
+	agy_accounts_refresh()
+	user_gemini := fmt.tprintf("%s/.gemini", home)
+	testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", user_gemini), "# user agents\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/config/skills/one/SKILL.md", user_gemini), "one\n"))
+	agy_def := agy_default_profile()
+	os.make_directory_all(fmt.tprintf("%s/config", agy_def))
+	testing.expect(t, tk_write(fmt.tprintf("%s/GEMINI.md", agy_def), "# real profile file\n"))
+	_ = posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/AGENTS.md", user_gemini), context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/AGENTS.md", agy_def), context.temp_allocator))
+	_ = posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/config/skills", user_gemini), context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/config/skills", agy_def), context.temp_allocator))
+
+	has_arg :: proc(args: []string, want: string) -> bool {
+		for a in args do if a == want do return true
+		return false
+	}
+	has_pair :: proc(args: []string, k, v: string) -> bool {
+		for i := 0; i + 1 < len(args); i += 1 do if args[i] == k && args[i + 1] == v do return true
+		return false
+	}
+	has_env :: proc(env: []string, want: string) -> bool {
+		for e in env do if e == want do return true
+		return false
+	}
+
+	proj := fx.ir.proj_dir
+	ui := Caller{kind = .UI}
+	sess := Open_Session{id = 1, project_id = 42, cwd = proj}
+	term: Term
+	tab := Tab{id = 101}
+	ct := Agent_Tab{}
+
+	// --- Phase A: managed_only = false (default) -> zero isolation flags or env ---
+	{
+		pi_ctx := Pi_Launch_Ctx{tab = &tab, pi_session_id = "s1", project_id = 42}
+		sp, why := pi_materialize({s = &sess, t = &term, tab_id = 101, cwd = proj, pi = &pi_ctx})
+		testing.expect_value(t, why, "")
+		testing.expect(t, !sp.tools.managed_only)
+		testing.expect(t, !has_arg(sp.argv, "--no-skills") && !has_arg(sp.argv, "--no-prompt-templates") && !has_arg(sp.argv, "--no-mcp") && !has_arg(sp.argv, "--no-extensions"))
+		testing.expect(t, !has_env(sp.env, "DECKHAND_AGY_MANAGED_ONLY=1"))
+	}
+	{
+		sp, why := claude_materialize({s = &sess, t = &term, tab_id = 102, ct = &ct, cwd = proj})
+		testing.expect_value(t, why, "")
+		testing.expect(t, !has_arg(sp.argv, "--setting-sources") && !has_arg(sp.argv, "--strict-mcp-config") && !has_arg(sp.argv, "--mcp-config"))
+		testing.expect(t, !has_env(sp.env, "ENABLE_CLAUDEAI_MCP_SERVERS=false"))
+	}
+	{
+		sp, why := codex_materialize({s = &sess, t = &term, tab_id = 103, ct = &ct, cwd = proj})
+		testing.expect_value(t, why, "")
+		testing.expect(t, !has_arg(sp.argv, "skills.bundled.enabled=false") && !has_arg(sp.argv, "mcp_servers.alpha.enabled=false"))
+	}
+	{
+		sp, why := copilot_materialize({s = &sess, t = &term, tab_id = 104, ct = &ct, cwd = proj})
+		testing.expect_value(t, why, "")
+		testing.expect(t, !has_arg(sp.argv, "--disable-builtin-mcps") && !has_arg(sp.argv, "--disable-mcp-server=alpha"))
+	}
+	{
+		sp, why := agy_materialize({s = &sess, t = &term, tab_id = 105, ct = &ct, cwd = proj})
+		testing.expect_value(t, why, "")
+		testing.expect(t, !has_env(sp.env, "DECKHAND_AGY_MANAGED_ONLY=1"))
+		testing.expect(t, memory_is_symlink_path(fmt.tprintf("%s/AGENTS.md", agy_def)), "default off keeps ~/.gemini symlink")
+	}
+
+	// --- Phase B: project 42 managed_only = "on" (library default still off) ---
+	testing.expect(t, run_command(Catalog_Set_Policy{project_id = 42, managed_only = "on"}, ui).ok)
+
+	// 1. pi: passes --no-skills --no-prompt-templates --no-mcp (never --no-extensions); Atlas unaffected; no DECKHAND_AGY_MANAGED_ONLY while library default is off.
+	{
+		pi_ctx := Pi_Launch_Ctx{tab = &tab, pi_session_id = "s1", project_id = 42}
+		sp, why := pi_materialize({s = &sess, t = &term, tab_id = 101, cwd = proj, pi = &pi_ctx})
+		testing.expect_value(t, why, "")
+		testing.expect(t, sp.tools.managed_only && !sp.tools.managed_only_default)
+		testing.expect(t, has_arg(sp.argv, "--no-skills") && has_arg(sp.argv, "--no-prompt-templates") && has_arg(sp.argv, "--no-mcp"))
+		testing.expect(t, !has_arg(sp.argv, "--no-extensions") && !has_arg(sp.argv, "-ne"))
+		testing.expect(t, !has_env(sp.env, "DECKHAND_AGY_MANAGED_ONLY=1"))
+
+		// Atlas stays unaffected.
+		atlas_ctx := Pi_Launch_Ctx{tab = &tab, pi_session_id = "atlas", project_id = 42, atlas = true}
+		sa, awhy := pi_materialize({s = &sess, t = &term, tab_id = 101, cwd = proj, pi = &atlas_ctx})
+		testing.expect_value(t, awhy, "")
+		testing.expect(t, !has_arg(sa.argv, "--no-skills") && !has_arg(sa.argv, "--no-prompt-templates") && !has_arg(sa.argv, "--no-mcp"))
+	}
+
+	// 2. Claude Code: --setting-sources project,local + --strict-mcp-config + --mcp-config + ENABLE_CLAUDEAI_MCP_SERVERS=false;
+	//    managed-mcp.json guard skips strict MCP flags; explicit user flags preserved.
+	{
+		missing_mmcp := fmt.tprintf("%s/no-managed-mcp.json", fx.real_root)
+		claude_managed_mcp_override = missing_mmcp
+		defer { claude_managed_mcp_override = "" }
+
+		sp, why := claude_materialize({s = &sess, t = &term, tab_id = 102, ct = &ct, cwd = proj})
+		testing.expect_value(t, why, "")
+		testing.expect(t, has_pair(sp.argv, "--setting-sources", "project,local"))
+		testing.expect(t, has_arg(sp.argv, "--strict-mcp-config") && has_pair(sp.argv, "--mcp-config", `{"mcpServers":{}}`))
+		testing.expect(t, has_env(sp.env, "ENABLE_CLAUDEAI_MCP_SERVERS=false"))
+
+		// Enterprise managed-mcp.json present -> omit --strict-mcp-config and --mcp-config.
+		present_mmcp := fmt.tprintf("%s/managed-mcp.json", fx.real_root)
+		testing.expect(t, tk_write(present_mmcp, `{"mcpServers":{}}`))
+		claude_managed_mcp_override = present_mmcp
+		sp_ent, why_ent := claude_materialize({s = &sess, t = &term, tab_id = 102, ct = &ct, cwd = proj})
+		testing.expect_value(t, why_ent, "")
+		testing.expect(t, has_pair(sp_ent.argv, "--setting-sources", "project,local"))
+		testing.expect(t, !has_arg(sp_ent.argv, "--strict-mcp-config") && !has_arg(sp_ent.argv, "--mcp-config"))
+		testing.expect(t, has_env(sp_ent.env, "ENABLE_CLAUDEAI_MCP_SERVERS=false"))
+
+		// Explicit user --setting-sources and --mcp-config are preserved without overriding.
+		claude_managed_mcp_override = missing_mmcp
+		sp_usr, why_usr := claude_materialize({s = &sess, t = &term, tab_id = 102, ct = &ct, cwd = proj, args = {"--setting-sources", "user", "--mcp-config", "/tmp/u.json"}})
+		testing.expect_value(t, why_usr, "")
+		testing.expect(t, !has_pair(sp_usr.argv, "--setting-sources", "project,local") && has_pair(sp_usr.argv, "--setting-sources", "user"))
+		testing.expect(t, !has_arg(sp_usr.argv, "--strict-mcp-config") && has_pair(sp_usr.argv, "--mcp-config", "/tmp/u.json"))
+	}
+
+	// 3. Codex: -c skills.bundled.enabled=false + per-server -c mcp_servers.<id>.enabled=false, skipping deckhand, bad ids, and user overrides.
+	{
+		sp, why := codex_materialize({s = &sess, t = &term, tab_id = 103, ct = &ct, cwd = proj})
+		testing.expect_value(t, why, "")
+		testing.expect(t, has_pair(sp.argv, "-c", "skills.bundled.enabled=false"))
+		testing.expect(t, has_pair(sp.argv, "-c", "mcp_servers.alpha.enabled=false"))
+		testing.expect(t, has_pair(sp.argv, "-c", "mcp_servers.beta.enabled=false"))
+		testing.expect(t, !has_pair(sp.argv, "-c", "mcp_servers.deckhand.enabled=false"))
+		for a in sp.argv do testing.expect(t, !strings.contains(a, "bad.id"), "invalid dotted id skipped")
+		for e in sp.env do testing.expect(t, !strings.has_prefix(e, "CODEX_HOME="), "CODEX_HOME not swapped")
+
+		// User explicit -c flags are never overridden.
+		sp_u, why_u := codex_materialize({s = &sess, t = &term, tab_id = 103, ct = &ct, cwd = proj, args = {"-c", "skills.bundled.enabled=true", "-c", "mcp_servers.alpha.enabled=true"}})
+		testing.expect_value(t, why_u, "")
+		testing.expect(t, !has_pair(sp_u.argv, "-c", "skills.bundled.enabled=false"))
+		testing.expect(t, !has_pair(sp_u.argv, "-c", "mcp_servers.alpha.enabled=false"))
+		testing.expect(t, has_pair(sp_u.argv, "-c", "mcp_servers.beta.enabled=false"))
+	}
+
+	// 4. Copilot: --disable-builtin-mcps + --disable-mcp-server=<name>, skipping deckhand/unsafe names, zero secret leak, COPILOT_HOME intact.
+	{
+		sp, why := copilot_materialize({s = &sess, t = &term, tab_id = 104, ct = &ct, cwd = proj})
+		testing.expect_value(t, why, "")
+		testing.expect(t, has_arg(sp.argv, "--disable-builtin-mcps"))
+		testing.expect(t, has_arg(sp.argv, "--disable-mcp-server=alpha"))
+		testing.expect(t, has_arg(sp.argv, "--disable-mcp-server=zeta"))
+		testing.expect(t, !has_arg(sp.argv, "--disable-mcp-server=deckhand"))
+		testing.expect(t, !has_arg(sp.argv, "--disable-mcp-server=-bad"))
+		for a in sp.argv do testing.expect(t, !strings.contains(a, "secret-token-xyz"), "no secret in argv")
+		for e in sp.env do testing.expect(t, !strings.has_prefix(e, "COPILOT_HOME=") && !strings.contains(e, "secret-token-xyz"), "COPILOT_HOME not swapped & no secret in env")
+	}
+
+	// 5. Antigravity: follows library default only (global_only), unlinks ~/.gemini symlinks on managed profiles, never touches real files or ~/.gemini.
+	{
+		// Library default is still off -> Antigravity stays off even though project 42 is on.
+		sp_off, why_off := agy_materialize({s = &sess, t = &term, tab_id = 105, ct = &ct, cwd = proj})
+		testing.expect_value(t, why_off, "")
+		testing.expect(t, !sp_off.tools.managed_only && !has_env(sp_off.env, "DECKHAND_AGY_MANAGED_ONLY=1"))
+		testing.expect(t, memory_is_symlink_path(fmt.tprintf("%s/AGENTS.md", agy_def)))
+
+		// Turn library default ON -> Antigravity & pi get DECKHAND_AGY_MANAGED_ONLY=1, managed profile ~/.gemini symlinks unlinked, real files preserved.
+		testing.expect(t, run_command(Catalog_Set_Policy{project_id = 0, managed_only = "on"}, ui).ok)
+		sp_on, why_on := agy_materialize({s = &sess, t = &term, tab_id = 105, ct = &ct, cwd = proj})
+		testing.expect_value(t, why_on, "")
+		testing.expect(t, sp_on.tools.managed_only && has_env(sp_on.env, "DECKHAND_AGY_MANAGED_ONLY=1"))
+		testing.expect(t, !os.exists(fmt.tprintf("%s/AGENTS.md", agy_def)), "managed profile ~/.gemini/AGENTS.md symlink unlinked")
+		testing.expect(t, !os.exists(fmt.tprintf("%s/config/skills", agy_def)), "managed profile ~/.gemini/config/skills symlink unlinked")
+		testing.expect(t, os.is_file(fmt.tprintf("%s/GEMINI.md", agy_def)), "real file inside profile preserved")
+		testing.expect(t, os.is_file(fmt.tprintf("%s/AGENTS.md", user_gemini)), "user ~/.gemini untouched")
+
+		// Calling agy_unlink_user_config directly on ~/.gemini (outside agy_profiles_root) is a strict no-op.
+		agy_unlink_user_config(user_gemini)
+		testing.expect(t, os.is_file(fmt.tprintf("%s/AGENTS.md", user_gemini)))
+
+		// pi tab now also carries DECKHAND_AGY_MANAGED_ONLY=1 for its ACP provider (non-Atlas only).
+		pi_ctx := Pi_Launch_Ctx{tab = &tab, pi_session_id = "s1", project_id = 42}
+		sp_pi, why_pi := pi_materialize({s = &sess, t = &term, tab_id = 101, cwd = proj, pi = &pi_ctx})
+		testing.expect_value(t, why_pi, "")
+		testing.expect(t, has_env(sp_pi.env, "DECKHAND_AGY_MANAGED_ONLY=1"))
+	}
+	_ = filepath.base(proj)
 }

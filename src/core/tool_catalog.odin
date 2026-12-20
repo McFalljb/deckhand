@@ -114,15 +114,17 @@ Catalog_Entry :: struct {
 }
 
 Catalog_Workspace :: struct {
-	key:   string,
-	tools: [dynamic]Catalog_Entry,
+	key:          string,
+	managed_only: string, // "" (inherit library default) | "on" | "off"
+	tools:        [dynamic]Catalog_Entry,
 }
 
 Catalog_File :: struct {
-	v:          int,
-	defs:       [dynamic]Tool_Def,
-	globals:    [dynamic]Catalog_Entry,
-	workspaces: [dynamic]Catalog_Workspace,
+	v:            int,
+	managed_only: bool,
+	defs:         [dynamic]Tool_Def,
+	globals:      [dynamic]Catalog_Entry,
+	workspaces:   [dynamic]Catalog_Workspace,
 }
 
 // A tool's activation as the resolver sees it in one workspace.
@@ -279,6 +281,9 @@ catalog_load_disk :: proc(path: string, allocator := context.temp_allocator) -> 
 	// A shared skill's id belongs to the skills source (its lock, scope and review gate): a catalog
 	// definition may never shadow one.
 	for d in f.defs do if strings.has_prefix(d.id, "skill:") do return {}, text, true, fmt.aprintf("tool-catalog.json defines %q: skill: ids are the shared skills' (left as it is)", d.id, allocator = allocator)
+	for w in f.workspaces do if !catalog_managed_only_valid(w.managed_only) {
+		return {}, text, true, fmt.aprintf("tool-catalog.json has invalid managed_only %q for workspace %q (left as it is)", w.managed_only, w.key, allocator = allocator)
+	}
 	return
 }
 
@@ -448,6 +453,36 @@ catalog_global_on :: proc(f: ^Catalog_File, d: ^Tool_Def) -> (on: bool, mode: Ac
 	return
 }
 
+// Valid workspace managed_only values on disk: "" (inherit), "on" or "off".
+catalog_managed_only_valid :: proc(s: string) -> bool {
+	return s == "" || s == "on" || s == "off"
+}
+
+// Stored workspace override for "Only what Deckhand assigns" (.Inherit when absent/"").
+catalog_workspace_managed_only :: proc(f: ^Catalog_File, workspace: string) -> Activation_Mode {
+	if workspace != "" do if ws := catalog_workspace(f, workspace); ws != nil {
+		switch ws.managed_only {
+		case "on":  return .On
+		case "off": return .Off
+		}
+	}
+	return .Inherit
+}
+
+// Effective "Only what Deckhand assigns" policy for a workspace and optional harness.
+// Global-only harnesses (e.g. Antigravity's shared profile) follow the library default across projects.
+catalog_managed_only_effective :: proc(f: ^Catalog_File, workspace: string, harness := "") -> bool {
+	if harness != "" {
+		if a, ok := harness_adapter_find(harness); ok && a.global_only do return f.managed_only
+	}
+	switch catalog_workspace_managed_only(f, workspace) {
+	case .On:      return true
+	case .Off:     return false
+	case .Inherit: return f.managed_only
+	}
+	return f.managed_only
+}
+
 // A restriction can stop resolution before preferences are read. The library
 // still needs the stored choice, distinct from whether it takes effect.
 catalog_workspace_choice :: proc(f: ^Catalog_File, workspace, id: string) -> (Activation_Mode, string) {
@@ -577,19 +612,21 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 	return
 }
 
-// The digest a tab applies: the tools on in one workspace for one harness.
+// The digest a tab applies: the tools on in one workspace for one harness, plus effective isolation policy.
 catalog_digest :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context) -> string {
 	ids := make([dynamic]string, context.temp_allocator)
 	for d in catalog_rows(defs, ctx.workspace) {
 		r := catalog_resolve(f, defs, ctx, d.id)
 		if r.on do append(&ids, d.id)
 	}
-	return catalog_digest_ids(ids[:])
+	return catalog_digest_ids(ids[:], catalog_managed_only_effective(f, ctx.workspace, ctx.harness))
 }
 
-catalog_digest_ids :: proc(ids: []string) -> string {
+catalog_digest_ids :: proc(ids: []string, managed_only := false) -> string {
 	slice.sort(ids)
-	return customization_sha256_hex(strings.join(ids, "\n", context.temp_allocator))
+	joined := strings.join(ids, "\n", context.temp_allocator)
+	if !managed_only do return customization_sha256_hex(joined)
+	return customization_sha256_hex(strings.concatenate({joined, "\n\x00managed_only=1"}, context.temp_allocator))
 }
 
 // Runtime state and next action for a resolution (after catalog_resolve). obs: the digest a
@@ -734,6 +771,11 @@ Catalog_Set_Activation :: struct {
 	mode:       string `cmd:"red=bytes"`, // inherit | on | off
 }
 
+Catalog_Set_Policy :: struct {
+	project_id:   u64    `cmd:"omit"`, // 0 = library default; else one project's override
+	managed_only: string `cmd:"red=bytes"`, // library (project_id 0): on | off; project: inherit | on | off
+}
+
 // A project tab (skills_resolve_caller_scope) sees its own project only: another project_id is
 // refused, definitions local or scoped to other projects are withheld, and trace and compare
 // cover its own workspace. The local user, Atlas and the Home tab see every workspace.
@@ -763,6 +805,9 @@ catalog_list_apply :: proc(c: Catalog_List, caller: Caller) -> (Result, bool) {
 	strings.write_string(&b, `{"workspace":`); json_quote(&b, uv_label(ws, paths))
 	strings.write_string(&b, `,"harness":`); json_quote(&b, harness)
 	strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
+	fmt.sbprintf(&b, `,"managed_only_default":%v,"managed_only_here":`, f.managed_only)
+	json_quote(&b, ACTIVATION_MODE_NAMES[catalog_workspace_managed_only(&f, ws)])
+	fmt.sbprintf(&b, `,"managed_only_effective":%v`, catalog_managed_only_effective(&f, ws, harness))
 	fmt.sbprintf(&b, `,"tab_observed":%v,"tools":[`, has_tab)
 	n := 0
 	if sc.scoped {
@@ -869,7 +914,7 @@ catalog_change :: proc(f: ^Catalog_File, tf: ^Templates_File, defs: []Tool_Def, 
 			if (mode == .On) == on do mode = .Inherit
 			catalog_put(&w.tools, d.id, mode, "user")
 		}
-		if len(w.tools) == 0 {
+		if len(w.tools) == 0 && w.managed_only == "" {
 			for x, i in f.workspaces do if x.key == ws {ordered_remove(&f.workspaces, i); break}
 		}
 	}
@@ -893,6 +938,7 @@ catalog_check :: proc(f: ^Catalog_File, tf: ^Templates_File, defs: []Tool_Def) -
 	keys := make(map[string]bool, context.temp_allocator)
 	for w in f.workspaces {
 		if keys[w.key] do return false
+		if !catalog_managed_only_valid(w.managed_only) do return false
 		keys[w.key] = true
 		clear(&seen)
 		for e in w.tools {
@@ -949,6 +995,56 @@ catalog_change_apply :: proc(changes: []Catalog_Set_Activation, caller: Caller, 
 	strings.write_string(&b, `,"resolution":`)
 	catalog_write_resolution(&b, r)
 	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+catalog_set_policy_apply :: proc(c: Catalog_Set_Policy, caller: Caller) -> (Result, bool) {
+	if !customization_caller_may_mutate(caller) do return fail("only the local user can change tool policy"), false
+	mode, mok := activation_mode_parse(c.managed_only)
+	if !mok do return fail("managed_only must be inherit, on or off"), false
+	ws, werr := catalog_workspace_key(c.project_id)
+	if werr != "" do return fail(werr), false
+	if ws == "" && mode == .Inherit do return fail("library default must be on or off"), false
+	w08_lock()
+	defer w08_unlock()
+	f, before, exists, err := catalog_load(fresh = true)
+	if err != "" do return fail(err), false
+	if ws == "" {
+		f.managed_only = mode == .On
+	} else {
+		if mode == .Inherit {
+			if w := catalog_workspace(&f, ws); w != nil {
+				w.managed_only = ""
+				if len(w.tools) == 0 {
+					for x, i in f.workspaces do if x.key == ws {ordered_remove(&f.workspaces, i); break}
+				}
+			}
+		} else {
+			w := catalog_workspace(&f, ws, create = true)
+			w.managed_only = ACTIVATION_MODE_NAMES[mode]
+		}
+	}
+	if len(f.workspaces) > CATALOG_MAX_WORKSPACES do return fail("too many workspaces"), false
+	who := customization_ledger_who(caller)
+	summary := ws == "" ? fmt.tprintf("library managed_only: %s", c.managed_only) : fmt.tprintf("managed_only in %s: %s", ws, c.managed_only)
+	if !exists do before = w08_encode(Catalog_File{v = CATALOG_VERSION})
+	writes := []W08_Write{
+		{id = "setup:catalog", path = catalog_file_path(), before = before, exists = exists, after = w08_encode(f), seed_empty = !exists},
+	}
+	cid, cerr := w08_commit(writes, who, "tool policy", summary)
+	if cerr != "" do return fail(cerr), false
+	when ODIN_TEST {
+		tf, _, _, terr := templates_load(fresh = true)
+		if terr == "" do assert(catalog_check(&f, &tf, catalog_defs(&f)))
+	}
+	here := catalog_workspace_managed_only(&f, ws)
+	effective := catalog_managed_only_effective(&f, ws)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"change_id":%d,"workspace":`, cid)
+	json_quote(&b, ws)
+	fmt.sbprintf(&b, `,"managed_only_default":%v,"managed_only_here":`, f.managed_only)
+	json_quote(&b, ACTIVATION_MODE_NAMES[here])
+	fmt.sbprintf(&b, `,"managed_only_effective":%v}}`, effective)
 	return {ok = true, data = strings.to_string(b)}, false
 }
 

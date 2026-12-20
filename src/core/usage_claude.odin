@@ -548,14 +548,25 @@ usage_claude_report_apply :: proc(c: Claude_Usage_Report) -> (Result, bool) {
 
 // ---- in the background: get_usage ----
 
+// Tests: override the enterprise managed-mcp.json path checked before passing --strict-mcp-config.
+claude_managed_mcp_override: string
+
+@(private = "package")
+claude_managed_mcp_exists :: proc() -> bool {
+	when ODIN_TEST {
+		if claude_managed_mcp_override != "" do return os.exists(claude_managed_mcp_override)
+	}
+	managed_mcp := ODIN_OS == .Darwin ? "/Library/Application Support/ClaudeCode/managed-mcp.json" : "/etc/claude-code/managed-mcp.json"
+	return os.exists(managed_mcp)
+}
+
 // The claude flags of a background read: print mode with the SDK's stream-json on both sides, no
 // session saved, no hooks of the user's run (SessionStart and the rest), no MCP server started
 // (unless a managed-mcp.json forbids --strict-mcp-config). Temp.
 usage_claude_flags :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	append(&out, "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`)
-	managed_mcp := ODIN_OS == .Darwin ? "/Library/Application Support/ClaudeCode/managed-mcp.json" : "/etc/claude-code/managed-mcp.json"
-	if !os.exists(managed_mcp) do append(&out, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
+	if !claude_managed_mcp_exists() do append(&out, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
 	return out[:]
 }
 

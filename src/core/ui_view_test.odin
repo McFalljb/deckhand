@@ -666,7 +666,7 @@ ui_control_plane_rev_moves :: proc(t: ^testing.T) {
 		Set_Pi_Extension{name = "guardrails", on = true}, Mod_Approve{id = "m"}, Mod_Disable{id = "m"}, Mod_Revert{id = "m"}, Mod_Reload{}, Mod_Propose{id = "m"},
 		Add_Claude_Account{dir = "/x"}, Rename_Claude_Account{account = "x"}, Remove_Claude_Account{account = "x"}, Set_Claude_Account_Default{},
 		Add_Antigravity_Account{}, Rename_Antigravity_Account{account = "x"}, Remove_Antigravity_Account{account = "x"}, Set_Antigravity_Account_Default{},
-		Rescan{}, Catalog_Set_Activation{}, Grant_Pause{},
+		Rescan{}, Catalog_Set_Activation{}, Catalog_Set_Policy{}, Grant_Pause{},
 	}
 	for c in moving {
 		before := ui_control_plane_rev
@@ -929,7 +929,7 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		parts: bit_set[Ui_Cp_Part],
 	}{
 		{Proposal_Dismiss{id = "p"}, {.Atlas}}, {Memory_Rebuild{}, {.Atlas}}, {Job_Run_Now{}, {}}, {Job_Owner_Reassign{}, {}},
-		{Catalog_Set_Activation{}, {.Stores}}, {Grant_Pause{}, {.Stores}}, {Ledger_Undo{}, {.Stores, .Atlas}}, {Mod_Approve{id = "m"}, {.Stores, .Atlas}},
+		{Catalog_Set_Activation{}, {.Stores}}, {Catalog_Set_Policy{}, {.Stores}}, {Grant_Pause{}, {.Stores}}, {Ledger_Undo{}, {.Stores, .Atlas}}, {Mod_Approve{id = "m"}, {.Stores, .Atlas}},
 		{Proposal_Approve{id = "p"}, {.Stores, .Atlas}},
 		{Instructions_Set{}, {.Stores}}, {Set_Harness_Flags{}, {.Stores}}, {Set_Harness_Model{}, {.Stores}}, {Set_Project_Harness{}, {.Stores}}, {Reset_Project_Harnesses{}, {.Stores}}, {Mod_Check{}, {.Atlas}},
 	}

@@ -1540,6 +1540,24 @@ test("profile management: native plugin skill dedup, withdrawn deckhand-skills, 
 	assert.equal(lstatSync(wpLink, { throwIfNoEntry: false }), undefined);
 	W.hit("withdrawn_plugin_not_recreated");
 
+	// 7b2. prepareProfile({ managedOnly: true }) skips linking ~/.gemini user config and unlinks prior symlinks (never real files or inPlace)
+	const moRoot = makeDir("managed-only-");
+	const moHome = path.join(moRoot, "home");
+	mkdirSync(path.join(moHome, ".gemini", "config", "skills"), { recursive: true });
+	writeFileSync(path.join(moHome, ".gemini", "AGENTS.md"), "# user agents\n");
+	const moProf = prepareProfile(moRoot, acct, moHome);
+	assert.equal(lstatSync(path.join(moProf.geminiHome, "AGENTS.md")).isSymbolicLink(), true);
+	assert.equal(lstatSync(path.join(moProf.geminiHome, "config", "skills")).isSymbolicLink(), true);
+	writeFileSync(path.join(moProf.geminiHome, "GEMINI.md"), "# real file in profile\n");
+	prepareProfile(moRoot, acct, moHome, { managedOnly: true });
+	assert.equal(lstatSync(path.join(moProf.geminiHome, "AGENTS.md"), { throwIfNoEntry: false }), undefined);
+	assert.equal(lstatSync(path.join(moProf.geminiHome, "config", "skills"), { throwIfNoEntry: false }), undefined);
+	assert.equal(readFileSync(path.join(moProf.geminiHome, "GEMINI.md"), "utf8"), "# real file in profile\n");
+	assert.equal(readFileSync(path.join(moHome, ".gemini", "AGENTS.md"), "utf8"), "# user agents\n");
+	const moInPlace = path.join(moHome, ".gemini");
+	prepareProfile(moRoot, { name: "own", method: "oauth-personal", dir: moInPlace }, moHome, { managedOnly: true });
+	assert.equal(readFileSync(path.join(moInPlace, "AGENTS.md"), "utf8"), "# user agents\n");
+
 	// 7c. hooks.json lifecycle: 0600, idempotent (mtime/ino), 4->3 & #331->nodelegate upgrades, enabled:false, bad JSON, symlinks, inPlace
 	const hRoot = makeDir("df-hooks-");
 	const hProf = prepareProfile(hRoot, acct, fakeHome);

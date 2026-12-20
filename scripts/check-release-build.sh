@@ -50,6 +50,8 @@ DECKHAND_HOLDER_HOOKS"
 #     so the shared agy-plugin hooks no-op instead of double-injecting alongside pi
 #   DECKHAND_AGY_FIRST: per-session deny-list file path set by pi's Antigravity ACP provider
 #     (integrations/pi/lib/agy-accounts.ts) for the deckhand-first PreToolUse hook
+#   DECKHAND_AGY_MANAGED_ONLY: set to 1 when library managed_only opt-in is enabled so managed
+#     Antigravity profiles skip linking ~/.gemini skills and rules (never touches inPlace folders)
 #   DECKHAND_NO_TOOLS: set to 1 on Atlas tool-less background runs (review, synthesis, investigate)
 #     so agy's approval gate refuses every action
 #   DECKHAND_WORKER_BRIEF_FILE: per-session 0600 read-only brief file path published by pi's
@@ -81,6 +83,7 @@ DECKHAND_STATUSLINE_DEPTH
 DECKHAND_STATUSLINE_USER
 DECKHAND_AGY_ACP
 DECKHAND_AGY_FIRST
+DECKHAND_AGY_MANAGED_ONLY
 DECKHAND_NO_TOOLS
 DECKHAND_COPILOT_SESSION
 DECKHAND_WORKER_BRIEF_FILE

@@ -4455,6 +4455,18 @@ Reset_Project_Harnesses.a	log	{"type":"reset_project_harnesses"}
 Reset_Project_Harnesses.a	var	{"reset_project_harnesses":{}}
 Reset_Project_Harnesses.b	log	{"type":"reset_project_harnesses"}
 Reset_Project_Harnesses.b	var	{"reset_project_harnesses":{}}
+Catalog_Set_Policy.zero	log	{"type":"catalog_set_policy","managed_only":""}
+Catalog_Set_Policy.zero	red	{"type":"catalog_set_policy","managed_only":"<redacted 0 bytes>"}
+Catalog_Set_Policy.zero	var	{"catalog_set_policy":{"project_id":0,"managed_only":""}}
+Catalog_Set_Policy.a	log	{"type":"catalog_set_policy","project_id":45,"managed_only":"s1345 \"q\\\" \n\t ✓"}
+Catalog_Set_Policy.a	red	{"type":"catalog_set_policy","project_id":45,"managed_only":"<redacted 17 bytes>"}
+Catalog_Set_Policy.a	var	{"catalog_set_policy":{"project_id":45,"managed_only":"s1345 \"q\\\" \n\t ✓"}}
+Catalog_Set_Policy.b	log	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"shell sh1345: run it"}
+Catalog_Set_Policy.b	red	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"<redacted 20 bytes>"}
+Catalog_Set_Policy.b	var	{"catalog_set_policy":{"project_id":5000001344,"managed_only":"shell sh1345: run it"}}
+Catalog_Set_Policy.c	log	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"https://user:pass@host1345.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1345#frag"}
+Catalog_Set_Policy.c	red	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"<redacted 119 bytes>"}
+Catalog_Set_Policy.c	var	{"catalog_set_policy":{"project_id":5000001344,"managed_only":"https://user:pass@host1345.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1345#frag"}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	0b05d19f01826996 21
@@ -4883,6 +4895,7 @@ harness_capabilities	parse.digest	fd562a18e0992ed0 21
 catalog_list	parse.digest	e1df891cd841fcfa 71
 catalog_set_activation	parse.digest	b5ced7cf1bc739a7 41
 catalog_set_activations	parse.digest	e2b5a44bcd97f785 21
+catalog_set_policy	parse.digest	4cb486006fa564c2 31
 prompt_create	parse.digest	71cb5e09c406e600 61
 instruction_plan	parse.digest	38e48f0ee74a8fe3 41
 setup_template_save	parse.digest	6663e8961e60e725 81

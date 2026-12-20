@@ -238,7 +238,7 @@ template_apply_preview :: proc(cf: ^Catalog_File, t: ^Setup_Template, l: ^Templa
 		catalog_put(&ws.tools, it.id, m, origin)
 	}
 	for id in p.removed do catalog_put(&ws.tools, id, .Inherit, "")
-	if len(ws.tools) == 0 {
+	if len(ws.tools) == 0 && ws.managed_only == "" {
 		for x, i in cf.workspaces do if x.key == l.project_id {ordered_remove(&cf.workspaces, i); break}
 	}
 	l.applied_rev = p.rev

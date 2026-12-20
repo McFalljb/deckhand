@@ -63,9 +63,10 @@ pi_materialize :: proc(ctx: Launch_Ctx) -> (Launch_Spec, string) {
 	tab.reload.names = names
 	tab.reload.tools_digest, tab.reload.tools_stale = ui_view_hash(tools.digest), false
 	env := ctx.pi.env
-	if len(integration) > 0 || verify_cwd {
+	need_agy_iso := !atlas && tools.managed_only_default
+	if len(integration) > 0 || verify_cwd || need_agy_iso {
 		// what the integration hands its subagents and reads later (lib/integration-dir.ts)
-		more := make([dynamic]string, 0, len(env) + 4, context.temp_allocator)
+		more := make([dynamic]string, 0, len(env) + 5, context.temp_allocator)
 		append(&more, ..env)
 		if len(integration) > 0 {
 			append(&more, fmt.tprintf("%s=%s", PI_DIR_ENV, launch.given))
@@ -90,6 +91,7 @@ pi_materialize :: proc(ctx: Launch_Ctx) -> (Launch_Spec, string) {
 				append(&more, fmt.tprintf("DECKHAND_TOOLS_OFF=%s", strings.trim_space(w08_encode(off))))
 			}
 		}
+		if need_agy_iso do append(&more, "DECKHAND_AGY_MANAGED_ONLY=1")
 		if verify_cwd {
 			append(&more, fmt.tprintf("DECKHAND_EXPECT_CWD=%s", fs_real(cwd)))
 			append(&more, fmt.tprintf("DECKHAND_EXPECT_DEV_INO=%d:%d", expect_dev, expect_ino))
@@ -106,8 +108,26 @@ pi_materialize :: proc(ctx: Launch_Ctx) -> (Launch_Spec, string) {
 	} else {
 		choice := project_harness_for(tools.workspace, .Pi, t)
 		if restarting do choice.model, choice.thinking = "", ""
-		append(&argv, ..harness_with_defaults(.Pi, extra, choice, defaults))
+		user_args := harness_with_defaults(.Pi, extra, choice, defaults)
+		if tools.managed_only do append(&argv, ..pi_managed_only_args(user_args))
+		append(&argv, ..user_args)
 	}
 	held := Held_Start{extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}
 	return {argv = argv[:], env = pi_extra_env(env), held = held, tools = tools, applied = len(integration) != 0}, ""
+}
+
+// Per-run isolation flags for pi when "Only what Deckhand assigns" is active: hides
+// auto-discovered skills, prompt templates and built-in MCP while keeping -e extensions,
+// --skill paths, --prompt-template paths, resources_discover, auth.json and sessions/ intact.
+// Never passes --no-extensions (which would drop user-installed recommended packages).
+pi_managed_only_args :: proc(user_args: []string) -> []string {
+	has :: proc(args: []string, names: ..string) -> bool {
+		for a in args do for n in names do if a == n do return true
+		return false
+	}
+	out := make([dynamic]string, 0, 3, context.temp_allocator)
+	if !has(user_args, "--no-skills", "-ns") do append(&out, "--no-skills")
+	if !has(user_args, "--no-prompt-templates", "-np") do append(&out, "--no-prompt-templates")
+	if !has(user_args, "--no-mcp") do append(&out, "--no-mcp")
+	return out[:]
 }

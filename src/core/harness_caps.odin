@@ -125,6 +125,19 @@ INSTRUCTION_LAYER_KIND_NAMES := [Instruction_Layer_Kind]string {
 HARNESS_ADAPTER_ID_MAX :: 32
 HARNESS_ADAPTER_MAX :: 16 // registered (non-built-in) adapters
 
+// How thoroughly a harness adapter isolates user customizations when "Only what Deckhand assigns" is enabled.
+Isolation_Support :: enum u8 {
+	None, // no per-run isolation mechanism
+	Partial, // per-item CLI suppression or shared-profile isolation with documented CLI limits
+	Full, // per-run CLI suppression of user customizations while preserving sign-in and history
+}
+
+ISOLATION_SUPPORT_NAMES := [Isolation_Support]string {
+	.None    = "none",
+	.Partial = "partial",
+	.Full    = "full",
+}
+
 // One harness adapter's description: everything screens and resolvers need to know about it.
 // Built-in entries live in HARNESS_SPECS (harness_adapters.odin) and populate HARNESS_ADAPTERS_BUILTIN.
 Harness_Adapter :: struct {
@@ -132,7 +145,10 @@ Harness_Adapter :: struct {
 	name:              string,
 	builtin:           bool,
 	terminals:         bool, // runs in a terminal tab
-	global_only:       bool, // uses one shared profile across projects (e.g. agy): only library defaults apply
+	global_only:                 bool, // uses one shared profile across projects (e.g. agy): only library defaults apply
+	managed_only_tracks_default: bool, // launch digest also depends on the library managed_only default (e.g. pi hosting agy)
+	isolation_support: Isolation_Support,
+	isolation_note:    string, // user-facing summary of what "Only what Deckhand assigns" isolates and any CLI caveats
 	instruction_order: []Instruction_Layer_Kind,
 	project_native:    string, // the project instruction file the harness reads itself ("" = none known)
 	native_files:      []string, // other workspace-relative instruction files it reads itself (unmanaged)
@@ -222,6 +238,7 @@ harness_adapter_register :: proc(a: Harness_Adapter, rows: []Harness_Capability_
 	c.builtin = false
 	c.id = strings.clone(a.id, h)
 	c.name = strings.clone(a.name, h)
+	c.isolation_note = strings.clone(a.isolation_note, h)
 	c.project_native = strings.clone(a.project_native, h)
 	c.addition_file = strings.clone(a.addition_file, h)
 	c.instruction_order = make([]Instruction_Layer_Kind, len(a.instruction_order), h)
@@ -260,6 +277,7 @@ harness_adapter_unregister :: proc(id: string) -> bool {
 		delete(a.instruction_order, h)
 		delete(a.project_native, h)
 		delete(a.addition_file, h)
+		delete(a.isolation_note, h)
 		delete(a.name, h)
 		ordered_remove(&caps_registry.adapters, i)
 		delete(a.id, h) // after the row loop above compared against it
@@ -383,6 +401,8 @@ harness_capabilities_apply :: proc(c: Harness_Capabilities) -> (Result, bool) {
 		n += 1
 		strings.write_string(&b, `{"id":`); json_quote(&b, a.id)
 		strings.write_string(&b, `,"name":`); json_quote(&b, a.name)
+		strings.write_string(&b, `,"isolation_support":`); json_quote(&b, ISOLATION_SUPPORT_NAMES[a.isolation_support])
+		strings.write_string(&b, `,"isolation_note":`); json_quote(&b, a.isolation_note)
 		fmt.sbprintf(&b, `,"builtin":%v,"terminals":%v,"instruction_order":[`, a.builtin, a.terminals)
 		for k, i in a.instruction_order {
 			if i > 0 do strings.write_byte(&b, ',')

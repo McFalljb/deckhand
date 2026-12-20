@@ -221,9 +221,12 @@ Ui_Control_Plane :: struct {
 	tools:           []Ui_Cp_Tool,
 	assignments:     bool,
 	tools_generation: u64, // immutable supervisor snapshot; 0 for uncached callers
-	has_project:     bool,
-	catalog_error:   string,
-	workspaces:      []Ui_Cp_Workspace,
+	has_project:            bool,
+	catalog_error:          string,
+	managed_only_default:   bool,
+	managed_only_here:      Activation_Mode,
+	managed_only_effective: bool,
+	workspaces:             []Ui_Cp_Workspace,
 	compare:         []Ui_Cp_Compare,
 	templates:       []Setup_Template,
 	links:           []Ui_Cp_Link,
@@ -280,11 +283,12 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		ui_control_plane_bump({.Harnesses})
 	case Prompt_Create:
 		ui_control_plane_bump({.Catalog})
-	case Catalog_Set_Activation, Catalog_Set_Activations, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
+	case Catalog_Set_Activation, Catalog_Set_Activations, Catalog_Set_Policy, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
 		ui_control_plane_bump({.Catalog})
 		_, is_catalog := cmd.(Catalog_Set_Activation)
 		_, batch := cmd.(Catalog_Set_Activations)
-		is_catalog = is_catalog || batch
+		_, policy := cmd.(Catalog_Set_Policy)
+		is_catalog = is_catalog || batch || policy
 		id := ui_cp_data_u64(r.data, `"sync_change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `"change_id":`)
 		if id != 0 do ui_control_plane_undo = {id, 0, is_catalog ? "tools" : "templates"}
@@ -400,16 +404,19 @@ Ui_Cp_Harnesses_Part :: struct {
 }
 
 Ui_Cp_Catalog_Part :: struct {
-	tools:           []Ui_Cp_Tool,
-	assignments:     bool,
-	catalog_error:   string,
-	workspaces:      []Ui_Cp_Workspace,
-	compare:         []Ui_Cp_Compare,
-	templates:       []Setup_Template,
-	links:           []Ui_Cp_Link,
-	templates_error: string,
-	global_tools:    [Harness][Cap_Kind]int, // merged into assembled cp.harnesses (never mutates Harnesses)
-	project_tools:   [Harness][Cap_Kind]int,
+	tools:                  []Ui_Cp_Tool,
+	assignments:            bool,
+	catalog_error:          string,
+	managed_only_default:   bool,
+	managed_only_here:      Activation_Mode,
+	managed_only_effective: bool,
+	workspaces:             []Ui_Cp_Workspace,
+	compare:                []Ui_Cp_Compare,
+	templates:              []Setup_Template,
+	links:                  []Ui_Cp_Link,
+	templates_error:        string,
+	global_tools:           [Harness][Cap_Kind]int, // merged into assembled cp.harnesses (never mutates Harnesses)
+	project_tools:          [Harness][Cap_Kind]int,
 }
 
 Ui_Cp_Instructions_Part :: struct {
@@ -831,6 +838,9 @@ ui_cp_assemble :: proc(cp: ^Ui_Control_Plane, c: ^Ui_Cp_Cache, project: u64, har
 			cp.tools = c.catalog.data.tools
 			cp.assignments = c.catalog.data.assignments
 			cp.catalog_error = c.catalog.data.catalog_error
+			cp.managed_only_default = c.catalog.data.managed_only_default
+			cp.managed_only_here = c.catalog.data.managed_only_here
+			cp.managed_only_effective = c.catalog.data.managed_only_effective
 			cp.workspaces = c.catalog.data.workspaces
 			cp.compare = c.catalog.data.compare
 			cp.templates = c.catalog.data.templates
@@ -1099,6 +1109,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	}
 	cp.harnesses = merged
 	cp.tools, cp.assignments, cp.catalog_error = cat.tools, cat.assignments, cat.catalog_error
+	cp.managed_only_default, cp.managed_only_here, cp.managed_only_effective = cat.managed_only_default, cat.managed_only_here, cat.managed_only_effective
 	cp.workspaces, cp.compare, cp.templates, cp.links, cp.templates_error = cat.workspaces, cat.compare, cat.templates, cat.links, cat.templates_error
 	cp.shared_path, cp.project_files_present, cp.plans, cp.unsupported = ins.shared_path, ins.project_files_present, ins.plans, ins.unsupported
 
@@ -1276,6 +1287,14 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 		out.catalog_error = err
 		return
 	}
+	out.managed_only_default = f.managed_only
+	if has_project {
+		out.managed_only_here = catalog_workspace_managed_only(&f, workspace)
+		out.managed_only_effective = catalog_managed_only_effective(&f, workspace, harness)
+	} else {
+		out.managed_only_here = .Inherit
+		out.managed_only_effective = f.managed_only
+	}
 	tf, _, _, terr := templates_load()
 	out.templates_error = terr
 	// The inspector needs local definitions only from the focused checkout.
@@ -1321,7 +1340,7 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 		}
 	}
 	if has_project {
-		digest := catalog_digest_ids(active[:])
+		digest := catalog_digest_ids(active[:], out.managed_only_effective, catalog_managed_only_tracks_default(harness) && out.managed_only_default)
 		for &t in tools do catalog_runtime(&t.project, pctx, digest, obs, has_tab)
 	}
 	out.tools = tools
@@ -1417,6 +1436,7 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	cat := ui_cp_gather_catalog(cp.project, cp.workspace, cp.has_project, cp.harness, ui_supervisor_wants_assignments())
 	cp.tools, cp.assignments, cp.catalog_error = cat.tools, cat.assignments, cat.catalog_error
+	cp.managed_only_default, cp.managed_only_here, cp.managed_only_effective = cat.managed_only_default, cat.managed_only_here, cat.managed_only_effective
 	cp.workspaces, cp.compare, cp.templates, cp.links, cp.templates_error = cat.workspaces, cat.compare, cat.templates, cat.links, cat.templates_error
 	for &h in cp.harnesses {
 		for k in Harness do if h.id == enum_wire_name(k) {
@@ -1636,14 +1656,11 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 	cp.plugins, cp.mcp = pl.plugins, pl.mcp
 }
 
-// Codex uses [mcp_servers.name] tables. Only project a valid server name;
+// Codex uses [mcp_servers.name] tables. Only extract valid server names;
 // never the command, URL, environment, or any other configuration values.
-ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
-	ui_cp_codex_mcp_into(&cp.mcp, name, raw, path)
-}
-
-@(private = "file")
-ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path := "") {
+codex_mcp_server_ids :: proc(raw: string, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	seen := make(map[string]bool, context.temp_allocator)
 	rest := raw
 	scan: Toml_Line_State
 	for row in strings.split_lines_iterator(&rest) {
@@ -1654,8 +1671,9 @@ ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path :
 				if hdr, ok := toml_parse_table_header(line, context.temp_allocator); ok {
 					if !hdr.is_array && len(hdr.parts) == 2 && !hdr.parts[0].quoted && hdr.parts[0].value == "mcp_servers" {
 						id := hdr.parts[1].value
-						if codex_profile_ok(id) && !strings.contains(id, ".") {
-							append(dst, Ui_Cp_Mcp{"codex", name, id, "", path})
+						if codex_profile_ok(id) && !strings.contains(id, ".") && !seen[id] {
+							seen[id] = true
+							append(&out, allocator == context.temp_allocator ? id : strings.clone(id, allocator))
 						}
 					}
 				}
@@ -1663,5 +1681,19 @@ ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path :
 			}
 		}
 		scan = toml_scan_line_state(line, scan)
+	}
+	return out[:]
+}
+
+// Codex uses [mcp_servers.name] tables. Only project a valid server name;
+// never the command, URL, environment, or any other configuration values.
+ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
+	ui_cp_codex_mcp_into(&cp.mcp, name, raw, path)
+}
+
+@(private = "file")
+ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path := "") {
+	for id in codex_mcp_server_ids(raw) {
+		append(dst, Ui_Cp_Mcp{"codex", name, id, "", path})
 	}
 }

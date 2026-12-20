@@ -170,8 +170,11 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			name              = "pi",
 			builtin           = true,
 			terminals         = true,
-			instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Project, .Shared, .Harness_Addition},
-			project_native    = "AGENTS.md",
+			isolation_support = .Full,
+			isolation_note    = "Hides user skills, prompts, and built-in MCP per run (--no-skills --no-prompt-templates --no-mcp) while keeping sign-in, sessions, and installed extensions intact.",
+			instruction_order           = []Instruction_Layer_Kind{.Native_Unmanaged, .Project, .Shared, .Harness_Addition},
+			managed_only_tracks_default = true,
+			project_native              = "AGENTS.md",
 			addition_file     = "pi.md",
 		},
 		install = {
@@ -198,6 +201,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			name              = "Claude Code",
 			builtin           = true,
 			terminals         = true,
+			isolation_support = .Full,
+			isolation_note    = "Uses --setting-sources project,local, disables claude.ai MCP connectors, and enables --strict-mcp-config (unless enterprise managed-mcp.json exists). Omitting user settings also hides ~/.claude/settings.json keys (model, env, apiKeyHelper, personal permissions).",
 			instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Shared, .Project, .Harness_Addition},
 			project_native    = "",
 			native_files      = []string{"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"},
@@ -242,6 +247,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			name              = "Codex",
 			builtin           = true,
 			terminals         = true,
+			isolation_support = .Partial,
+			isolation_note    = "Disables bundled skills and user config.toml MCP servers per run without changing CODEX_HOME. Codex CLI cannot suppress $CODEX_HOME/AGENTS.md or installed plugins per run.",
 			instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Project, .Shared, .Harness_Addition},
 			project_native    = "AGENTS.md",
 			native_files      = []string{"AGENTS.override.md"},
@@ -288,6 +295,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			builtin           = true,
 			terminals         = true,
 			global_only       = true, // uses one shared profile across projects: only library defaults apply
+			isolation_support = .Partial,
+			isolation_note    = "Managed profiles isolate from ~/.gemini and stop linking ~/.gemini skills and rules when enabled (library default across projects; in-place user folders stay untouched).",
 			instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Shared, .Project, .Harness_Addition},
 			project_native    = "",
 			native_files      = []string{"GEMINI.md"},
@@ -327,6 +336,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			name              = "GitHub Copilot",
 			builtin           = true,
 			terminals         = true,
+			isolation_support = .Partial,
+			isolation_note    = "Disables built-in MCPs and user mcp-config.json servers per run without changing COPILOT_HOME. Copilot CLI has no per-run flags for ~/.copilot skills or agents; archive them on adoption.",
 			instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Shared, .Project, .Harness_Addition},
 			project_native    = "",
 			native_files      = []string{".github/copilot-instructions.md"},
@@ -404,8 +415,12 @@ harness_specs_check :: proc() -> string {
 		if HARNESSES[h].name != spec.title || HARNESSES[h].logo != spec.logo || HARNESSES[h].glyph != spec.glyph {
 			return fmt.tprintf("%v: HARNESSES out of sync with HARNESS_SPECS", h)
 		}
-		if HARNESS_ADAPTERS_BUILTIN[h].id != spec.id || HARNESS_ADAPTERS_BUILTIN[h].name != spec.name || HARNESS_ADAPTERS_BUILTIN[h].global_only != spec.global_only {
+		if HARNESS_ADAPTERS_BUILTIN[h].id != spec.id || HARNESS_ADAPTERS_BUILTIN[h].name != spec.name || HARNESS_ADAPTERS_BUILTIN[h].global_only != spec.global_only ||
+		   HARNESS_ADAPTERS_BUILTIN[h].isolation_support != spec.isolation_support || HARNESS_ADAPTERS_BUILTIN[h].isolation_note != spec.isolation_note {
 			return fmt.tprintf("%v: HARNESS_ADAPTERS_BUILTIN out of sync with HARNESS_SPECS", h)
+		}
+		if spec.isolation_support == .None || spec.isolation_note == "" {
+			return fmt.tprintf("%v: missing isolation policy metadata", h)
 		}
 		if spec.lifecycle == nil do return fmt.tprintf("%v: missing lifecycle", h)
 		for names in ([][]string{spec.tools.read, spec.tools.search, spec.tools.edit, spec.tools.execute, spec.tools.web}) {

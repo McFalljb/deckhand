@@ -139,6 +139,8 @@ Catalog_Set_Activation.mode
 Catalog_Set_Activation.project_id
 Catalog_Set_Activation.tool_id
 Catalog_Set_Activations.changes
+Catalog_Set_Policy.managed_only
+Catalog_Set_Policy.project_id
 Changes_Commit.message
 Changes_Commit.tab_id
 Changes_Discard.confirm

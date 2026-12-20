@@ -32,6 +32,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -501,6 +502,12 @@ usage_claude_live_of :: proc(c: Claude_Usage_Report) -> Usage_Live {
 	return l
 }
 
+@(private = "file")
+usage_has_setting_sources_flag :: proc(args: []string) -> bool {
+	for a in args do if a == "--setting-sources" || strings.has_prefix(a, "--setting-sources=") do return true
+	return false
+}
+
 // claude.usage (run_command): the tab's own report (caller_may), of a Claude Code tab whose
 // account is configured.
 usage_claude_report_apply :: proc(c: Claude_Usage_Report) -> (Result, bool) {
@@ -515,10 +522,22 @@ usage_claude_report_apply :: proc(c: Claude_Usage_Report) -> (Result, bool) {
 		// sources: claude_start's (its saved flags with the Default flags line), and never more than
 		// its saved flags alone allow, the defaults having perhaps changed since (fail closed)
 		cwd := tab.cwd != "" && os.is_dir(tab.cwd) ? tab.cwd : (s != nil ? s.cwd : "")
-		with, wok := usage_claude_sources(claude_with_defaults(ct.args))
+		eff_args := claude_with_defaults(ct.args)
+		with, wok := usage_claude_sources(eff_args)
 		own, ook := usage_claude_sources(ct.args)
 		sok := wok && ook
-		usage_claude_tab_started(c.tab_id, dir, cwd, sok ? .Wrapped : .Bad_Sources, sok ? with & own : {})
+		sources := sok ? with & own : {}
+		// Match claude_materialize: when managed_only is active and neither the tab's saved flags
+		// nor Claude's Default flags passed an explicit --setting-sources, keep .User excluded across Core restart.
+		if sok && !usage_has_setting_sources_flag(eff_args) {
+			pid := s != nil ? s.project_id : 0
+			ws, _ := catalog_workspace_key(pid)
+			if ws == "" && cwd != "" do ws, _ = filepath.clean(cwd, context.temp_allocator)
+			if f, _, _, cerr := catalog_load(); cerr == "" && catalog_managed_only_effective(&f, ws, "claude") {
+				sources -= {.User}
+			}
+		}
+		usage_claude_tab_started(c.tab_id, dir, cwd, sok ? .Wrapped : .Bad_Sources, sources)
 	}
 	t := &usage_tabs[c.tab_id]
 	cwd, sources := t.cwd, t.sources
@@ -548,14 +567,25 @@ usage_claude_report_apply :: proc(c: Claude_Usage_Report) -> (Result, bool) {
 
 // ---- in the background: get_usage ----
 
+// Tests: override the enterprise managed-mcp.json path checked before passing --strict-mcp-config.
+claude_managed_mcp_override: string
+
+@(private = "package")
+claude_managed_mcp_exists :: proc() -> bool {
+	when ODIN_TEST {
+		if claude_managed_mcp_override != "" do return os.exists(claude_managed_mcp_override)
+	}
+	managed_mcp := ODIN_OS == .Darwin ? "/Library/Application Support/ClaudeCode/managed-mcp.json" : "/etc/claude-code/managed-mcp.json"
+	return os.exists(managed_mcp)
+}
+
 // The claude flags of a background read: print mode with the SDK's stream-json on both sides, no
 // session saved, no hooks of the user's run (SessionStart and the rest), no MCP server started
 // (unless a managed-mcp.json forbids --strict-mcp-config). Temp.
 usage_claude_flags :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	append(&out, "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`)
-	managed_mcp := ODIN_OS == .Darwin ? "/Library/Application Support/ClaudeCode/managed-mcp.json" : "/etc/claude-code/managed-mcp.json"
-	if !os.exists(managed_mcp) do append(&out, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
+	if !claude_managed_mcp_exists() do append(&out, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
 	return out[:]
 }
 

@@ -352,6 +352,65 @@ agy_sync_subagents_plugin_link :: proc(profile_dir: string, tab_id: u64 = 0, too
 	return agy_sync_managed_plugin_link(profile_dir, "deckhand-subagents", plugin_dir)
 }
 
+@(private = "file")
+AGY_USER_CONFIG_LINKS := [?]string{
+	"config/skills",
+	"antigravity-cli/skills",
+	"AGENTS.md",
+	"GEMINI.md",
+	"config/skills.json",
+}
+
+// Removes ~/.gemini user-config symlinks inside a Deckhand-managed Antigravity profile when
+// "Only what Deckhand assigns" is active. Strictly scoped to profiles under agy_profiles_root(),
+// never touches ~/.gemini/ or in-place user folders, and only unlinks symlinks pointing into ~/.gemini.
+@(private = "package")
+agy_unlink_user_config :: proc(profile_dir: string) {
+	if profile_dir == "" || !filepath.is_abs(profile_dir) || strings.index_byte(profile_dir, 0) >= 0 do return
+	clean_prof, _ := filepath.clean(profile_dir, context.temp_allocator)
+	clean_prof = strings.trim_right(clean_prof, "/")
+	if clean_prof == "" || memory_is_symlink_path(clean_prof) do return
+	proot := strings.trim_right(agy_profiles_root(), "/")
+	if proot == "" do return
+	real_proot := strings.trim_right(fs_real(proot), "/")
+	real_prof := strings.trim_right(fs_real(clean_prof), "/")
+	in_managed := strings.has_prefix(clean_prof, fmt.tprintf("%s/", proot))
+	if !in_managed && real_proot != "" && real_prof != "" {
+		in_managed = strings.has_prefix(real_prof, fmt.tprintf("%s/", real_proot))
+	}
+	if !in_managed do return
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	if home == "" do return
+	user_gemini := fmt.tprintf("%s/.gemini", home)
+	real_user_gemini := strings.trim_right(fs_real(user_gemini), "/")
+	for rel in AGY_USER_CONFIG_LINKS {
+		if slash := strings.index_byte(rel, '/'); slash > 0 {
+			parent := fmt.tprintf("%s/%s", clean_prof, rel[:slash])
+			if memory_is_symlink_path(parent) do continue
+		}
+		link_path := fmt.tprintf("%s/%s", clean_prof, rel)
+		clink := strings.clone_to_cstring(link_path, context.temp_allocator)
+		sb: posix.stat_t
+		if posix.lstat(clink, &sb) != .OK || !posix.S_ISLNK(sb.st_mode) do continue
+		buf: [4096]u8
+		n := posix.readlink(clink, raw_data(buf[:]), len(buf))
+		if n <= 0 do continue
+		raw_target := string(buf[:n])
+		resolved := raw_target
+		if !filepath.is_abs(raw_target) {
+			joined, _ := filepath.join({filepath.dir(link_path), raw_target}, context.temp_allocator)
+			resolved, _ = filepath.clean(joined, context.temp_allocator)
+		} else {
+			resolved, _ = filepath.clean(raw_target, context.temp_allocator)
+		}
+		real_resolved := strings.trim_right(fs_real(resolved), "/")
+		want := fmt.tprintf("%s/%s", user_gemini, rel)
+		real_want := real_user_gemini != "" ? fmt.tprintf("%s/%s", real_user_gemini, rel) : ""
+		points_user := resolved == want || (real_want != "" && (resolved == real_want || real_resolved == real_want))
+		if points_user do _ = posix.unlink(clink)
+	}
+}
+
 // Starts agy in the tab's terminal (claude_start's .Agy). Passes the account's profile
 // (--gemini_dir, --app_data_dir antigravity-acp), maintains the Deckhand skills/hooks plugin
 // symlink for managed profiles, and passes the scoped hook token when deckhand-cli is available.

@@ -67,6 +67,7 @@
 @unit | | | | src/core/mark_read.odin
 @unit | | | | src/core/memory_*.odin
 @unit | | | | src/core/mod_*.odin
+@unit | | | | src/core/peer_mail.odin
 @unit | | | | src/core/peer_pi.odin
 @unit | | | | src/core/pending_proposals.odin
 @unit | | | | src/core/pi_handoff.odin

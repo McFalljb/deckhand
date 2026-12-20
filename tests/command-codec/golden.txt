@@ -4578,6 +4578,100 @@ Set_Permission_Level.a	log	{"type":"set_permission_level","level":"strict"}
 Set_Permission_Level.a	var	{"set_permission_level":{"level":"strict"}}
 Set_Permission_Level.b	log	{"type":"set_permission_level","level":"free"}
 Set_Permission_Level.b	var	{"set_permission_level":{"level":"free"}}
+Peer_List.zero	log	{"type":"peer_list"}
+Peer_List.zero	var	{"peer_list":{"project_id":0}}
+Peer_List.a	log	{"type":"peer_list","project_id":10}
+Peer_List.a	var	{"peer_list":{"project_id":10}}
+Peer_List.b	log	{"type":"peer_list","project_id":5000001359}
+Peer_List.b	var	{"peer_list":{"project_id":5000001359}}
+Peer_Send.zero	log	{"type":"peer_send","to_tab":0,"message":""}
+Peer_Send.zero	red	{"type":"peer_send","to_tab":0,"message":"<redacted 0 bytes>"}
+Peer_Send.zero	var	{"peer_send":{"to_tab":0,"message":"","expected_session_id":"","cwd_guard":""}}
+Peer_Send.a	log	{"type":"peer_send","to_tab":13,"message":"s1363 \"q\\\" \n\t ✓","expected_session_id":"s1364 \"q\\\" \n\t ✓","cwd_guard":"s1365 \"q\\\" \n\t ✓"}
+Peer_Send.a	red	{"type":"peer_send","to_tab":13,"message":"<redacted 17 bytes>","expected_session_id":"s1364 \"q\\\" \n\t ✓","cwd_guard":"<path>"}
+Peer_Send.a	var	{"peer_send":{"to_tab":13,"message":"s1363 \"q\\\" \n\t ✓","expected_session_id":"s1364 \"q\\\" \n\t ✓","cwd_guard":"s1365 \"q\\\" \n\t ✓"}}
+Peer_Send.b	log	{"type":"peer_send","to_tab":5000001362,"message":"timer wk1363: wait","expected_session_id":"user:pw@bare1364.example/x","cwd_guard":"shell sh1365: run it"}
+Peer_Send.b	red	{"type":"peer_send","to_tab":5000001362,"message":"<redacted 18 bytes>","expected_session_id":"user:pw@bare1364.example/x","cwd_guard":"<path>"}
+Peer_Send.b	var	{"peer_send":{"to_tab":5000001362,"message":"timer wk1363: wait","expected_session_id":"user:pw@bare1364.example/x","cwd_guard":"shell sh1365: run it"}}
+Peer_Send.c	log	{"type":"peer_send","to_tab":5000001362,"message":"https://user:pass@host1363.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1363#frag","expected_session_id":"https://user:pass@host1364.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1364#frag","cwd_guard":"https://user:pass@host1365.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1365#frag"}
+Peer_Send.c	red	{"type":"peer_send","to_tab":5000001362,"message":"<redacted 119 bytes>","expected_session_id":"https://user:pass@host1364.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1364#frag","cwd_guard":"<path>"}
+Peer_Send.c	var	{"peer_send":{"to_tab":5000001362,"message":"https://user:pass@host1363.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1363#frag","expected_session_id":"https://user:pass@host1364.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1364#frag","cwd_guard":"https://user:pass@host1365.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1365#frag"}}
+Peer_Ask.zero	log	{"type":"peer_ask","to_tab":0,"message":""}
+Peer_Ask.zero	red	{"type":"peer_ask","to_tab":0,"message":"<redacted 0 bytes>"}
+Peer_Ask.zero	var	{"peer_ask":{"to_tab":0,"message":"","ttl_s":0,"expected_session_id":"","cwd_guard":""}}
+Peer_Ask.a	log	{"type":"peer_ask","to_tab":16,"message":"s1366 \"q\\\" \n\t ✓","ttl_s":18,"expected_session_id":"s1368 \"q\\\" \n\t ✓","cwd_guard":"s1369 \"q\\\" \n\t ✓"}
+Peer_Ask.a	red	{"type":"peer_ask","to_tab":16,"message":"<redacted 17 bytes>","ttl_s":18,"expected_session_id":"s1368 \"q\\\" \n\t ✓","cwd_guard":"<path>"}
+Peer_Ask.a	var	{"peer_ask":{"to_tab":16,"message":"s1366 \"q\\\" \n\t ✓","ttl_s":18,"expected_session_id":"s1368 \"q\\\" \n\t ✓","cwd_guard":"s1369 \"q\\\" \n\t ✓"}}
+Peer_Ask.b	log	{"type":"peer_ask","to_tab":5000001365,"message":"https://user:pw@host1366.example/p?q=1#f","ttl_s":5000001367,"expected_session_id":"timer wk1368: wait","cwd_guard":"user:pw@bare1369.example/x"}
+Peer_Ask.b	red	{"type":"peer_ask","to_tab":5000001365,"message":"<redacted 40 bytes>","ttl_s":5000001367,"expected_session_id":"timer wk1368: wait","cwd_guard":"<path>"}
+Peer_Ask.b	var	{"peer_ask":{"to_tab":5000001365,"message":"https://user:pw@host1366.example/p?q=1#f","ttl_s":5000001367,"expected_session_id":"timer wk1368: wait","cwd_guard":"user:pw@bare1369.example/x"}}
+Peer_Ask.c	log	{"type":"peer_ask","to_tab":5000001365,"message":"https://user:pass@host1366.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1366#frag","ttl_s":5000001367,"expected_session_id":"https://user:pass@host1368.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1368#frag","cwd_guard":"https://user:pass@host1369.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1369#frag"}
+Peer_Ask.c	red	{"type":"peer_ask","to_tab":5000001365,"message":"<redacted 119 bytes>","ttl_s":5000001367,"expected_session_id":"https://user:pass@host1368.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1368#frag","cwd_guard":"<path>"}
+Peer_Ask.c	var	{"peer_ask":{"to_tab":5000001365,"message":"https://user:pass@host1366.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1366#frag","ttl_s":5000001367,"expected_session_id":"https://user:pass@host1368.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1368#frag","cwd_guard":"https://user:pass@host1369.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1369#frag"}}
+Peer_Wait.zero	log	{"type":"peer_wait","ask_id":""}
+Peer_Wait.zero	var	{"peer_wait":{"ask_id":"","timeout_s":0}}
+Peer_Wait.a	log	{"type":"peer_wait","ask_id":"s1368 \"q\\\" \n\t ✓","timeout_s":20}
+Peer_Wait.a	var	{"peer_wait":{"ask_id":"s1368 \"q\\\" \n\t ✓","timeout_s":20}}
+Peer_Wait.b	log	{"type":"peer_wait","ask_id":"timer wk1368: wait","timeout_s":5000001369}
+Peer_Wait.b	var	{"peer_wait":{"ask_id":"timer wk1368: wait","timeout_s":5000001369}}
+Peer_Wait.c	log	{"type":"peer_wait","ask_id":"https://user:pass@host1368.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1368#frag","timeout_s":5000001369}
+Peer_Wait.c	var	{"peer_wait":{"ask_id":"https://user:pass@host1368.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1368#frag","timeout_s":5000001369}}
+Peer_Reply.zero	log	{"type":"peer_reply","ask_id":"","message":""}
+Peer_Reply.zero	red	{"type":"peer_reply","ask_id":"","message":"<redacted 0 bytes>"}
+Peer_Reply.zero	var	{"peer_reply":{"ask_id":"","message":""}}
+Peer_Reply.a	log	{"type":"peer_reply","ask_id":"s1371 \"q\\\" \n\t ✓","message":"s1372 \"q\\\" \n\t ✓"}
+Peer_Reply.a	red	{"type":"peer_reply","ask_id":"s1371 \"q\\\" \n\t ✓","message":"<redacted 17 bytes>"}
+Peer_Reply.a	var	{"peer_reply":{"ask_id":"s1371 \"q\\\" \n\t ✓","message":"s1372 \"q\\\" \n\t ✓"}}
+Peer_Reply.b	log	{"type":"peer_reply","ask_id":"https://user:pw@host1371.example/p?q=1#f","message":"subagent"}
+Peer_Reply.b	red	{"type":"peer_reply","ask_id":"https://user:pw@host1371.example/p?q=1#f","message":"<redacted 8 bytes>"}
+Peer_Reply.b	var	{"peer_reply":{"ask_id":"https://user:pw@host1371.example/p?q=1#f","message":"subagent"}}
+Peer_Reply.c	log	{"type":"peer_reply","ask_id":"https://user:pass@host1371.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1371#frag","message":"https://user:pass@host1372.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1372#frag"}
+Peer_Reply.c	red	{"type":"peer_reply","ask_id":"https://user:pass@host1371.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1371#frag","message":"<redacted 119 bytes>"}
+Peer_Reply.c	var	{"peer_reply":{"ask_id":"https://user:pass@host1371.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1371#frag","message":"https://user:pass@host1372.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1372#frag"}}
+Peer_Cancel.zero	log	{"type":"peer_cancel","ask_id":""}
+Peer_Cancel.zero	var	{"peer_cancel":{"ask_id":""}}
+Peer_Cancel.a	log	{"type":"peer_cancel","ask_id":"s1374 \"q\\\" \n\t ✓"}
+Peer_Cancel.a	var	{"peer_cancel":{"ask_id":"s1374 \"q\\\" \n\t ✓"}}
+Peer_Cancel.b	log	{"type":"peer_cancel","ask_id":"user:pw@bare1374.example/x"}
+Peer_Cancel.b	var	{"peer_cancel":{"ask_id":"user:pw@bare1374.example/x"}}
+Peer_Cancel.c	log	{"type":"peer_cancel","ask_id":"https://user:pass@host1374.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1374#frag"}
+Peer_Cancel.c	var	{"peer_cancel":{"ask_id":"https://user:pass@host1374.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1374#frag"}}
+Peer_Pending.zero	log	{"type":"peer_pending"}
+Peer_Pending.zero	var	{"peer_pending":{}}
+Peer_Pending.a	log	{"type":"peer_pending"}
+Peer_Pending.a	var	{"peer_pending":{}}
+Peer_Pending.b	log	{"type":"peer_pending"}
+Peer_Pending.b	var	{"peer_pending":{}}
+Peer_Read.zero	log	{"type":"peer_read","mail_id":""}
+Peer_Read.zero	var	{"peer_read":{"mail_id":""}}
+Peer_Read.a	log	{"type":"peer_read","mail_id":"s1380 \"q\\\" \n\t ✓"}
+Peer_Read.a	var	{"peer_read":{"mail_id":"s1380 \"q\\\" \n\t ✓"}}
+Peer_Read.b	log	{"type":"peer_read","mail_id":"shell sh1380: run it"}
+Peer_Read.b	var	{"peer_read":{"mail_id":"shell sh1380: run it"}}
+Peer_Read.c	log	{"type":"peer_read","mail_id":"https://user:pass@host1380.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1380#frag"}
+Peer_Read.c	var	{"peer_read":{"mail_id":"https://user:pass@host1380.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1380#frag"}}
+Peer_Approve.zero	log	{"type":"peer_approve","mail_id":""}
+Peer_Approve.zero	var	{"peer_approve":{"mail_id":""}}
+Peer_Approve.a	log	{"type":"peer_approve","mail_id":"s1383 \"q\\\" \n\t ✓"}
+Peer_Approve.a	var	{"peer_approve":{"mail_id":"s1383 \"q\\\" \n\t ✓"}}
+Peer_Approve.b	log	{"type":"peer_approve","mail_id":"timer wk1383: wait"}
+Peer_Approve.b	var	{"peer_approve":{"mail_id":"timer wk1383: wait"}}
+Peer_Approve.c	log	{"type":"peer_approve","mail_id":"https://user:pass@host1383.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1383#frag"}
+Peer_Approve.c	var	{"peer_approve":{"mail_id":"https://user:pass@host1383.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1383#frag"}}
+Peer_Drop.zero	log	{"type":"peer_drop","mail_id":""}
+Peer_Drop.zero	var	{"peer_drop":{"mail_id":""}}
+Peer_Drop.a	log	{"type":"peer_drop","mail_id":"s1386 \"q\\\" \n\t ✓"}
+Peer_Drop.a	var	{"peer_drop":{"mail_id":"s1386 \"q\\\" \n\t ✓"}}
+Peer_Drop.b	log	{"type":"peer_drop","mail_id":"https://user:pw@host1386.example/p?q=1#f"}
+Peer_Drop.b	var	{"peer_drop":{"mail_id":"https://user:pw@host1386.example/p?q=1#f"}}
+Peer_Drop.c	log	{"type":"peer_drop","mail_id":"https://user:pass@host1386.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1386#frag"}
+Peer_Drop.c	var	{"peer_drop":{"mail_id":"https://user:pass@host1386.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1386#frag"}}
+Peer_Set_Mute.zero	log	{"type":"peer_set_mute","tab_id":0,"muted":false}
+Peer_Set_Mute.zero	var	{"peer_set_mute":{"tab_id":0,"muted":false}}
+Peer_Set_Mute.a	log	{"type":"peer_set_mute","tab_id":40,"muted":true}
+Peer_Set_Mute.a	var	{"peer_set_mute":{"tab_id":40,"muted":true}}
+Peer_Set_Mute.b	log	{"type":"peer_set_mute","tab_id":5000001389,"muted":false}
+Peer_Set_Mute.b	var	{"peer_set_mute":{"tab_id":5000001389,"muted":false}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	24c596935fc0840a 21
@@ -5030,6 +5124,17 @@ grant_resume	parse.digest	a9e537d604c419f9 21
 grant_revoke	parse.digest	bc29d31c3cb36012 21
 grant_narrow	parse.digest	9f84ab2f8a95f197 41
 grant_undo_group	parse.digest	56d669a047c1b8f0 21
+peer_list	parse.digest	5da358ae2c1da3e8 21
+peer_send	parse.digest	dc773fa7ba321952 51
+peer_ask	parse.digest	89ad6b8204c0b64c 61
+peer_wait	parse.digest	f15f8df38c4a1f38 31
+peer_reply	parse.digest	f3333d7199aa679b 31
+peer_cancel	parse.digest	f2e75cb5753cb001 21
+peer_pending	parse.digest	989a4c79d92ad62f 11
+peer_read	parse.digest	84301b78cd6e4c40 21
+peer_approve	parse.digest	8b939b63d70199c4 21
+peer_drop	parse.digest	84d2b0130a2eca9d 21
+peer_set_mute	parse.digest	7176bc34db9d3a6e 31
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	68decc6f1616b5db 11
 no_such_command	parse.digest	e48eeb2f3f0f343c 11

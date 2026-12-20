@@ -1046,6 +1046,18 @@ Command :: union {
 	Memory_Forget_Block,
 	// Unified permission level (safety_dial.odin)
 	Set_Permission_Level,
+	// Native cross-harness peer messaging (peer_mail.odin)
+	Peer_List,
+	Peer_Send,
+	Peer_Ask,
+	Peer_Wait,
+	Peer_Reply,
+	Peer_Cancel,
+	Peer_Pending,
+	Peer_Read,
+	Peer_Approve,
+	Peer_Drop,
+	Peer_Set_Mute,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1136,6 +1148,14 @@ WEB_REFUSED := [?]string{
 	"memory_timeline",
 	"memory_nap",
 	"service_logs",
+	"peer_list",
+	"peer_send",
+	"peer_ask",
+	"peer_wait",
+	"peer_reply",
+	"peer_cancel",
+	"peer_pending",
+	"peer_read",
 }
 
 // The User_Control commands a paired browser may send: read-only views and previously-.User
@@ -1348,6 +1368,8 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Browser_Tabs, Browser_Console, Browser_Network, Browser_Comments: q3 = true
 	// peer pi tab status query: caller's only
 	case Pi_Tab_Status: q3 = true
+	// Native cross-harness peer messaging: never broadcast in public events (peer_mail.odin)
+	case Peer_List, Peer_Send, Peer_Ask, Peer_Wait, Peer_Reply, Peer_Cancel, Peer_Pending, Peer_Read, Peer_Approve, Peer_Drop, Peer_Set_Mute: q3 = true
 	}
 	_, q4 := cmd.(Editor_State)
 	_, q5 := cmd.(List_Dir)
@@ -1400,6 +1422,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if spec.who == .User_Control && (((caller.hub || (caller.kind == .UI && window_link_hub())) && !hub_ui_user_control_ok(caller, spec.type)) || caller.job_run != 0) do return false // .User_Control: local user, paired web, and local interactive non-job control only (never remote hubs or jobs; explicit hub-UI fan-out exceptions in HUB_UI_USER_CONTROL_OK)
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
+	if peer_agent_rpc_type(spec.type) do return peer_caller_may(caller)
 	#partial switch _ in cmd {
 	case Search_Chats, Reset_Project_Harnesses, Action_Item_Answer:
 		return caller.kind == .UI && !caller_from_hub(caller)
@@ -1748,6 +1771,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			if !go_on do return gr, ch
 		}
 		comments_close_act(s, tab.id, c.comments) // send or drop them (the close is going ahead)
+		peer_mail_on_tab_gone(tab.id)
+		tab_free_peer_notices(tab)
+		delete(tab.peer_notices)
 		agent_tab_gone(tab) // a Claude tab's held texts; its history entry is used now
 		// (no Open Fix Session text to drop: a Fix Session's tab is its session's main pi tab, refused above)
 		tab_free_kind(tab)
@@ -2563,6 +2589,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			else do claude_recheck()
 		}
 		if _, is_pi := tab.kind.(Pi_Tab); is_pi && c.exit.known && c.exit.code == 127 do pi_recheck()
+		peer_mail_on_tab_gone(tab.id)
 		peer_pi_on_tab_exited(ts, tab, c.exit)
 		job_handoff_on_tab_exited(tab.id) // a job's prompt waiting for this pi fails (jobs_handoff.odin)
 		emit_event(Tab_Exited_Event{
@@ -2590,6 +2617,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if tab == nil do return fail("no such pi tab"), false
 		if c.pi_session_id == "" do return fail("pi_session_id is empty"), false
 		for o in state.open_sessions do if o.id != s.id && o.pi_session_id == c.pi_session_id do return fail("this pi session is open in another tab"), false
+		prev_sid := strings.clone(s.pi_session_id, context.temp_allocator)
 		delete(s.pi_session_id)
 		delete(s.session_file)
 		s.pi_session_id = strings.clone(c.pi_session_id)
@@ -2599,6 +2627,12 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		s.checked = {} // read the new file at once
 		refresh_listing(s)
 		comments_bridge_hello(s) // a new connection holds no comments: send them again
+		if prev_sid != "" && prev_sid != c.pi_session_id {
+			peer_mail_on_session_changed(tab.id, c.pi_session_id)
+		} else {
+			peer_mail_bind_session(tab.id, c.pi_session_id)
+			peer_mail_on_pi_reconnect(tab.id)
+		}
 		peer_pi_on_owner_session_update(s, tab)
 		return {ok = true}, true
 	case Pi_Status_Update:
@@ -2693,6 +2727,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			})
 		}
 		peer_pi_on_status(ps, tab, was, was_waiting)
+		peer_mail_on_pi_status(ps, tab)
 		job_handoff_on_status(ps, tab) // a job handed this session off: its prompt, once pi is up (jobs_handoff.odin)
 		return {ok = true}, true
 	case Panel_Set:
@@ -2793,6 +2828,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if !socket_bridge_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
 		return {ok = true, pending = true}, false
 	case Bridge_Done:
+		if peer_mail_on_bridge_done(c) do return {ok = true}, false
 		if peer_pi_on_bridge_done(c) do return {ok = true}, false
 		reload_bridge_done(c) // a reload of the hot-reload bar finished (reload.odin)
 		sent := comments_bridge_done(c.request_id, c.ok) // Send now's pi.prompt (comments.odin)
@@ -2865,6 +2901,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over:
 		return tab_host_apply(cmd, caller, request_id)
 	case Request_Cancel:
+		if peer_mail_on_cancel(c.request_id) do return {ok = true}, false
 		if peer_pi_on_cancel(c.request_id) do return {ok = true}, false
 		return tab_host_apply(cmd, caller, request_id)
 	case Pi_Tab_Open:
@@ -2875,6 +2912,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return peer_pi_send_apply(c, caller, request_id)
 	case Pi_Tab_Close:
 		return peer_pi_close_apply(c, caller)
+	case Peer_List, Peer_Send, Peer_Ask, Peer_Wait, Peer_Reply, Peer_Cancel, Peer_Pending, Peer_Read, Peer_Approve, Peer_Drop, Peer_Set_Mute:
+		return peer_mail_apply(cmd, caller, request_id)
 	case Notifications_List, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Set_Bell:
 		return notify_apply(cmd, caller)
 	case Program_Status, Set_Unread:
@@ -3685,6 +3724,9 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 	closed_harness := event_session_harness(s)
 	closed_is_chat := open_session_is_chat(s)
 	for &tab in s.tabs {
+		peer_mail_on_tab_gone(tab.id)
+		tab_free_peer_notices(&tab)
+		delete(tab.peer_notices)
 		agent_tab_gone(&tab)
 		tab_free_kind(&tab)
 		drop_term(tab.id)

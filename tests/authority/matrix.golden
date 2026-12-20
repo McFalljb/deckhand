@@ -488,6 +488,17 @@ memory_timeline                              query         Y  .   .   Y   .     
 memory_nap                                   own_session   Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
 memory_forget_block                          user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_permission_level                         user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+peer_list                                    own_session   .  .   .   Y   .      .      Y   .    Y     Y      Y      Y       Y     .   .    .      .    .
+peer_send                                    own_session   .  .   .   Y   .      .      Y   .    Y     Y      Y      Y       Y     .   .    .      .    .
+peer_ask                                     own_session   .  .   .   Y   .      .      Y   .    Y     Y      Y      Y       Y     .   .    .      .    .
+peer_wait                                    own_session   .  .   .   Y   .      .      Y   .    Y     Y      Y      Y       Y     .   .    .      .    .
+peer_reply                                   own_session   .  .   .   Y   .      .      Y   .    Y     Y      Y      Y       Y     .   .    .      .    .
+peer_cancel                                  own_session   .  .   .   Y   .      .      Y   .    Y     Y      Y      Y       Y     .   .    .      .    .
+peer_pending                                 own_session   .  .   .   Y   .      .      Y   .    Y     Y      Y      Y       Y     .   .    .      .    .
+peer_read                                    own_session   .  .   .   Y   .      .      Y   .    Y     Y      Y      Y       Y     .   .    .      .    .
+peer_approve                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+peer_drop                                    user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+peer_set_mute                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: projects linked false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script

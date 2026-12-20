@@ -534,11 +534,18 @@ ui_supervisor_wants_assignments :: proc() -> bool {
 		state.layout.left_tab == .Inventory || state.layout.left_tab == .Project_Settings
 }
 
-// Whether any active view reads the heavy Settings / Tool Library disk inventory (skills,
+// Whether any active view shows native third-party discovery (instructions, skills, Crew,
+// prompts, Codex plugins/MCP). Never true on .Sessions, .Files, .Jobs, or Atlas, even when
+// a browser client is connected.
+ui_supervisor_wants_discovery :: proc() -> bool {
+	return ui_supervisor_wants_assignments() || state.focus_widget == "setup"
+}
+
+// Whether any active view reads the heavy Settings / Tool Library inventory (skills,
 // subagent profiles, policies, harness overlays, plugins, MCP servers, models).
+// A browser client on .Sessions no longer forces Settings/native discovery.
 ui_supervisor_wants_settings :: proc() -> bool {
-	return ui_supervisor_running() ||
-		ui_supervisor_wants_assignments() ||
+	return ui_supervisor_wants_assignments() ||
 		state.focus_widget == "shortcuts" ||
 		state.focus_widget == "setup"
 }
@@ -731,6 +738,15 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	frame_io_scope("the core's tick") // the window's frame too (ui_window_view); never the disk (#635)
 	fsnap_scope()
 	project, harness := ui_control_plane_focus(&state)
+	// Trigger on-demand background discovery ONLY while a view showing native discovery is open.
+	// Zero discovery I/O on .Sessions, .Files, .Jobs, or Atlas.
+	if ui_supervisor_wants_discovery() {
+		ws := ""
+		if project != 0 {
+			if w, werr := catalog_workspace_key(project); werr == "" do ws = w
+		}
+		discovery_want(ws)
+	}
 	key := ui_cp_key()
 	stores, atlas := ui_supervisor_cp_stale(key, project, harness)
 	settings := ui_supervisor_settings_stale(key, project)

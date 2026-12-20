@@ -2388,11 +2388,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Harness_Install:
 		return harness_install_apply(c), false
 	case Fs_Changed:
-		for p, i in c.paths {
-			reload_fs_event(p) // one of pi's config folders? (reload.odin: the core has no watcher of its own)
-			fs_model_changed(p, i < len(c.flags) ? c.flags[i] : 0)
-		}
-		library_store_note_fs_changed(c.paths)
+		core_note_fs_events(c.paths, c.flags)
 		return {ok = true}, false
 	case Set_Separate_Core:
 		if state.settings.separate_core == c.on do return {ok = true}, false

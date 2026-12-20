@@ -75,7 +75,11 @@ when TEST_HOOKS {
 	frame_io_baseline_project_switch :: proc(t: ^testing.T) {
 		context.allocator = tk_detached(t)
 		ui_window_view_free()
-		defer ui_window_view_free()
+		discovery_reset()
+		defer {
+			ui_window_view_free()
+			discovery_reset()
+		}
 		home := tk_dir(t, "frame-io-switch")
 		tk_env(t, "HOME", home)
 		tk_env(t, "DECKHAND_DATA_DIR", fmt.tprintf("%s/data", home))

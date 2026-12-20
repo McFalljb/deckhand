@@ -208,15 +208,18 @@ catalog_file_path :: proc() -> string {
 // and forgets every runtime observation.
 w08_reset :: proc(dir_override := "") {
 	h := runtime.heap_allocator()
-	sync.guard(&catalog_store.mu)
-	delete(catalog_store.dir_override, h)
-	catalog_store.dir_override = strings.clone(strings.trim_right(dir_override, "/"), h)
-	for _, v in catalog_store.observed {
-		delete(v.key, h)
-		delete(v.digest, h)
+	{
+		sync.guard(&catalog_store.mu)
+		delete(catalog_store.dir_override, h)
+		catalog_store.dir_override = strings.clone(strings.trim_right(dir_override, "/"), h)
+		for _, v in catalog_store.observed {
+			delete(v.key, h)
+			delete(v.digest, h)
+		}
+		clear(&catalog_store.observed)
 	}
-	clear(&catalog_store.observed)
 	library_store_reset()
+	discovery_reset()
 }
 
 w08_lock :: proc() {sync.lock(&catalog_store.mu)}
@@ -342,7 +345,7 @@ cap_kind_parse :: proc(s: string) -> (Cap_Kind, bool) {
 
 // Every definition (temp): the catalog's own first, then the shared skills (skills.odin, their
 // scope as restrictions). A duplicate id keeps the first.
-catalog_defs :: proc(f: ^Catalog_File, only_workspace := "", global_only := false) -> []Tool_Def {
+catalog_defs :: proc(f: ^Catalog_File, only_workspace := "", global_only := false, use_discovery_cache := false, only_prompt_harness := "") -> []Tool_Def {
 	out := make([dynamic]Tool_Def, 0, len(f.defs), context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
 	for d in f.defs {
@@ -372,7 +375,7 @@ catalog_defs :: proc(f: ^Catalog_File, only_workspace := "", global_only := fals
 			append(&out, d)
 		}
 	}
-	if catalog_native_sources do for d in catalog_native_defs(only_workspace, global_only) {
+	if catalog_native_sources do for d in catalog_native_defs(only_workspace, global_only, use_discovery_cache = use_discovery_cache, only_prompt_harness = only_prompt_harness) {
 		key := d.project == "" ? d.id : fmt.tprintf("%s\x00%s", d.project, d.id)
 		if seen[key] do continue
 		seen[key] = true
@@ -1089,7 +1092,7 @@ instruction_plan_resolve :: proc(input: Instruction_Plan_Input) -> (plan: Effect
 	return
 }
 
-@(private = "file")
+@(private = "package")
 instruction_read_source :: proc(path: string) -> Instruction_Source {
 	if path == "" do return {}
 	if src, managed := library_instructions_read_if_managed(path); managed do return src
@@ -1106,6 +1109,72 @@ instruction_plan_input :: proc(a: Harness_Adapter, workspace: string) -> Instruc
 		natives = found[:]
 	}
 	return instruction_plan_input_with_natives(a, workspace, natives)
+}
+
+@(private = "package")
+instruction_plan_input_cached :: proc(
+	a: Harness_Adapter,
+	workspace: string,
+	project_src: Instruction_Source,
+	cached_natives: []Discovery_Native_Instruction,
+	cached_ws_files: []Discovery_Workspace_Native_File,
+	have_ws_files: bool,
+) -> Instruction_Plan_Input {
+	input := Instruction_Plan_Input{harness = a.id, workspace = workspace}
+	idir := rule_instructions_dir()
+	if idir != "" {
+		shared_tf, idir_ok, idir_symlink := library_instructions_file("AGENTS.md")
+		if !idir_symlink {
+			if idir_ok {
+				if shared_tf.err == "" {
+					input.shared = {path = shared_tf.path, text = shared_tf.text, exists = shared_tf.exists}
+				} else {
+					input.shared = {path = shared_tf.path}
+				}
+				file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
+				add_tf, add_ok, add_sym := library_instructions_file(file)
+				if !add_sym {
+					if add_ok {
+						if add_tf.err == "" {
+							input.addition = {path = add_tf.path, text = add_tf.text, exists = add_tf.exists}
+						} else {
+							input.addition = {path = add_tf.path}
+						}
+					} else {
+						input.addition = {path = fmt.tprintf("%s/%s", idir, file)}
+					}
+				}
+				if a.builtin {
+					input.addition_mode = instruction_override_mode(a.id)
+				} else if input.addition.exists && strings.trim_space(input.addition.text) != "" {
+					input.addition_mode = .Append
+				}
+			} else {
+				input.shared = {path = fmt.tprintf("%s/AGENTS.md", idir)}
+				file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
+				input.addition = {path = fmt.tprintf("%s/%s", idir, file)}
+			}
+		}
+	}
+	natives := make([dynamic]Instruction_Source, context.temp_allocator)
+	if workspace != "" {
+		input.project = project_src
+		if have_ws_files {
+			for wf in cached_ws_files {
+				if wf.harness == a.id do append(&natives, wf.source)
+			}
+		} else {
+			for rel in a.native_files do append(&natives, Instruction_Source{path = fmt.tprintf("%s/%s", workspace, rel)})
+		}
+	}
+	if a.builtin {
+		for nf in cached_natives {
+			if nf.info.harness != a.id do continue
+			if nf.source.exists do append(&natives, nf.source)
+		}
+	}
+	input.natives = natives[:]
+	return input
 }
 
 @(private = "package")

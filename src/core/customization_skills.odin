@@ -262,7 +262,7 @@ customization_bulk_adopt_plan_check :: proc(
 
 // ---- read-only native skill discovery ----
 
-@(private = "file")
+@(private = "package")
 native_skill_first_desc_line :: proc(body: string, allocator := context.temp_allocator) -> string {
 	for raw in strings.split_lines(body, context.temp_allocator) {
 		t := strings.trim_space(raw)
@@ -593,7 +593,7 @@ skill_parse_projects_csv :: proc(raw: string, allocator := context.temp_allocato
 // ---- command handlers ----
 
 @(private = "file")
-skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator) -> (out: Atlas_Wire_Skills_Inventory, has_project: bool, err: string) {
+skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator, use_discovery_cache := false) -> (out: Atlas_Wire_Skills_Inventory, has_project: bool, err: string) {
 	sess_scope, sc_err := skills_resolve_caller_scope(
 		caller,
 		c.project_id,
@@ -631,7 +631,11 @@ skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, alloca
 		)
 	} else {
 		visible_records = records[:]
-		raw_natives = customization_discover_native_skills_raw(allocator)
+		if use_discovery_cache {
+			raw_natives, _ = discovery_cached_skills(allocator)
+		} else {
+			raw_natives = customization_discover_native_skills_raw(allocator)
+		}
 	}
 	natives := customization_dedup_native_skills(raw_natives[:], allocator)
 	when ODIN_TEST {
@@ -796,8 +800,8 @@ skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, alloca
 }
 
 @(private = "package")
-skills_inventory_collect :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator) -> (out: Atlas_Wire_Skills_Inventory, err: string) {
-	out, _, err = skills_inventory_collect_raw(c, caller, allocator)
+skills_inventory_collect :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator, use_discovery_cache := false) -> (out: Atlas_Wire_Skills_Inventory, err: string) {
+	out, _, err = skills_inventory_collect_raw(c, caller, allocator, use_discovery_cache = use_discovery_cache)
 	return
 }
 

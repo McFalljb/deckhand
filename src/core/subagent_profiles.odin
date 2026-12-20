@@ -419,7 +419,7 @@ subagent_strip_yaml_frontmatter :: proc(text: string) -> string {
 	return text
 }
 
-@(private = "file")
+@(private = "package")
 subagent_trim_incomplete_utf8 :: proc(b: []u8) -> []u8 {
 	if len(b) == 0 do return b
 	i := len(b) - 1
@@ -524,7 +524,7 @@ subagent_default_body_norm :: proc(m: Subagent_Role_Meta, allocator := context.t
 	return strings.clone(strings.trim_space(s), allocator)
 }
 
-@(private = "file")
+@(private = "package")
 subagent_line_count :: proc(s: string) -> int {
 	if s == "" do return 0
 	return len(rule_split_lines(s, context.temp_allocator))
@@ -951,7 +951,7 @@ Subagent_Scan_Ext :: enum {
 
 SUBAGENT_SCAN_MAX_DEPTH :: 4
 
-@(private = "file")
+@(private = "package")
 subagent_is_non_agent_doc :: proc(name: string) -> bool {
 	low := strings.to_lower(name, context.temp_allocator)
 	switch low {
@@ -1340,7 +1340,7 @@ subagent_profiles_to_wire :: proc(items: []Subagent_Profile_View, allocator := c
 }
 
 @(private = "package")
-subagent_profiles_collect :: proc(caller: Caller, allocator := context.temp_allocator) -> (out: Atlas_Wire_Subagent_Profiles, err: string) {
+subagent_profiles_collect :: proc(caller: Caller, allocator := context.temp_allocator, use_discovery_cache := false) -> (out: Atlas_Wire_Subagent_Profiles, err: string) {
 	proj_sess, is_proj := memory_caller_project_session(caller)
 	scoped := is_proj && proj_sess != nil
 	// Unbound .Panel callers (no session) and unbound remote hub control callers
@@ -1364,7 +1364,12 @@ subagent_profiles_collect :: proc(caller: Caller, allocator := context.temp_allo
 	if !global_only {
 		project_managed = subagent_load_project_managed_profiles(allocator)
 	}
-	raw_customs := subagent_discover_custom_files(allocator)
+	raw_customs: [dynamic]Subagent_Custom_File
+	if use_discovery_cache {
+		raw_customs, _ = discovery_cached_profiles(allocator)
+	} else {
+		raw_customs = subagent_discover_custom_files(allocator)
+	}
 
 	all_profiles := make([dynamic]Subagent_Profile_View, 0, len(SUBAGENT_ROLES) + len(custom_managed) + len(project_managed), context.temp_allocator)
 	for m in SUBAGENT_ROLES {

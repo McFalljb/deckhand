@@ -125,6 +125,23 @@ core_live_tick :: proc() {
 
 live_hub_checked: bool // the harness rows were looked at for this link, or for this Settings or setup sheet
 
+// Unified watch-dir source for both in-process mode and separate-core mode (state.live.watch).
+core_watch_dirs :: proc() -> []string {
+	return reload_watch_dirs()
+}
+
+// Single core entry point for FSEvents batches from either in-process editor_watch
+// or separate-core Fs_Changed commands. Keeps reload, fs_model, and library_store
+// invalidation identical across both modes without drift.
+core_note_fs_events :: proc(paths: []string, flags: []u32) {
+	if len(paths) == 0 do return
+	for p, i in paths {
+		reload_fs_event(p)
+		fs_model_changed(p, i < len(flags) ? flags[i] : 0)
+	}
+	library_store_note_fs_changed(paths)
+}
+
 @(private = "file")
 live_make :: proc(a: runtime.Allocator) -> Core_Live {
 	l: Core_Live
@@ -133,7 +150,7 @@ live_make :: proc(a: runtime.Allocator) -> Core_Live {
 		l.harness = {term_id = harness_run.term_id, item = strings.clone(harness_run.item, a), action = harness_run.action, command = strings.clone(harness_run.command, a), status = harness_run.status, exit = harness_run.exit}
 	}
 	l.cleanups = wt_cleanups_live(a)
-	dirs := reload_watch_dirs()
+	dirs := core_watch_dirs()
 	l.watch = make([]string, len(dirs), a)
 	for d, i in dirs do l.watch[i] = strings.clone(d, a)
 	l.holder_restart = holder_restart_available()

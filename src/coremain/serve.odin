@@ -382,6 +382,7 @@ serve_stop :: proc(run: string) {
 	core.skill_verify_shutdown()
 	core.mod_host_flush_metrics()
 	core.memory_sync_shutdown()
+	core.discovery_stop()
 	core.close_all()
 	core.holder_stop_clean() // nothing handed over: still a GOODBYE, so the holder sees a clean stop (#135)
 	core.holder_client_stop()

@@ -764,6 +764,7 @@ agent_setup_sources :: proc(t: ^testing.T) {
 		}
 	}
 	state.layout.left_tab = .Tools
+	testing.expect(t, discovery_flush_for_test(), "Prompt_Create discovery settled")
 	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
 	ui_cp_catalog(&cp)
 	found := 0
@@ -812,6 +813,7 @@ agent_setup_project_view :: proc(t: ^testing.T) {
 	r := run_command(Catalog_Set_Activations{changes = {"42/prompt:claude:ship=on", "43/prompt:claude:ship=off", "45/prompt:claude:ship=on"}}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	state.layout.left_tab = .Tools
+	testing.expect(t, discovery_flush_for_test(), "Prompt_Create discovery settled")
 	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
 	ui_cp_catalog(&cp)
 	s := state
@@ -1015,6 +1017,9 @@ agent_setup_instructions_no_project :: proc(t: ^testing.T) {
 	for p in projects do for f, i in own(p.dir) do testing.expect(t, tk_write(f, fmt.tprintf("# %d %d\n", p.id, i)))
 	for focus in ([]u64{0, 42, 43, 44}) {
 		state.selected_project = focus
+		ws := ""
+		for p in projects do if p.id == focus do ws = p.dir
+		discovery_run_sync_for_test(ws)
 		cp := ui_control_plane_gather(atlas = false, settings = false)
 		testing.expect_value(t, cp.has_project, focus != 0)
 		gathered := make(map[string]bool)

@@ -433,3 +433,99 @@ editor_tick_in_process_invalidates_library_store :: proc(t: ^testing.T) {
 	testing.expect(t, r_sk2.ok && strings.contains(r_sk2.data, "v2 skill desc"), r_sk2.data)
 	testing.expect_value(t, core.library_store_check(), "")
 }
+
+// Unified FS-event and watch-dir core seam (Step 3 PR 3.2): both in-process mode
+// (core.core_note_fs_events + core.core_watch_dirs) and separate-core mode
+// (core.Fs_Changed command + state.live.watch via core.core_watch_dirs) run the exact
+// same core invalidation and watch-dir computation without drift.
+@(test)
+watch_unified_core_fs_events_inproc_and_separate :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_home_dir := state.settings.home_dir
+	saved_replica := core.replica_process
+	saved_live_watch := state.live.watch
+	saved_hook := watch_set_hook
+	saved_folders := watch_folders_for_test("")
+	client_live_watch_reset()
+	defer {
+		state.settings.home_dir = saved_home_dir
+		core.replica_process = saved_replica
+		state.live.watch = saved_live_watch
+		core.library_store_reset()
+		core.skills_snapshot_invalidate()
+		watch_set_hook = saved_hook
+		client_live_watch_reset()
+		watch_folders_for_test(saved_folders)
+		watch_pending_clear_for_test()
+	}
+	watch_set_hook = proc(folders: []string, cb: proc "c" (path: cstring, flags: u32)) -> bool {
+		return true
+	}
+
+	base := test_dir("unified-fsev")
+	defer delete(base)
+	notes := fmt.tprintf("%s/notes", base)
+	inst_dir := fmt.tprintf("%s/instructions", notes)
+	sk_dir := fmt.tprintf("%s/skills/uni-sk", notes)
+	for d in ([]string{inst_dir, sk_dir}) do os.make_directory_all(d)
+	agents_md := fmt.tprintf("%s/AGENTS.md", inst_dir)
+	sk_md := fmt.tprintf("%s/SKILL.md", sk_dir)
+	testing.expect_value(t, os.write_entire_file(agents_md, transmute([]u8)string("- v0\n")), nil)
+	testing.expect_value(t, os.write_entire_file(sk_md, transmute([]u8)string("---\nname: uni-sk\ndescription: v0 desc\n---\nBody.\n")), nil)
+	state.settings.home_dir = notes
+	core.library_store_reset()
+	core.skills_snapshot_invalidate()
+
+	// 1. In-process core_watch_dirs() returns managed library dirs; separate-core replica
+	//    returns state.live.watch through the exact same entry point.
+	core.replica_process = false
+	inproc_dirs := core.core_watch_dirs()
+	real_inst := core.fs_real(inst_dir)
+	real_skills := core.fs_real(fmt.tprintf("%s/skills", notes))
+	has_i, has_s := false, false
+	for d in inproc_dirs {
+		if d == real_inst do has_i = true
+		if d == real_skills do has_s = true
+	}
+	testing.expect(t, has_i && has_s, "in-process core_watch_dirs includes notes instructions and skills")
+
+	core.replica_process = true
+	sep_watch := []string{real_inst, real_skills}
+	state.live.watch = sep_watch
+	sep_dirs := core.core_watch_dirs()
+	testing.expect_value(t, len(sep_dirs), 2)
+	testing.expect(t, sep_dirs[0] == real_inst && sep_dirs[1] == real_skills, "separate-core core_watch_dirs mirrors state.live.watch")
+	client_live_mirror()
+	testing.expect_value(t, len(watched_folders()), 2)
+
+	// 2. Separate-core Fs_Changed command and in-process core_note_fs_events both route
+	//    through the single core entry point and produce identical invalidations.
+	core.replica_process = false
+	for mode in ([]string{"inproc", "separate_cmd"}) {
+		want_inst := fmt.tprintf("- %s update\n", mode)
+		want_sk := fmt.tprintf("%s skill desc", mode)
+		// Warm both slots.
+		_, _, _ = core.library_instructions_file("AGENTS.md")
+		r0 := core.run_command(core.Skill_List{}, {kind = .UI})
+		delete(r0.data)
+
+		testing.expect_value(t, os.write_entire_file(agents_md, transmute([]u8)want_inst), nil)
+		testing.expect_value(t, os.write_entire_file(sk_md, transmute([]u8)fmt.tprintf("---\nname: uni-sk\ndescription: %s\n---\nBody.\n", want_sk)), nil)
+
+		ev_paths := []string{agents_md, sk_md}
+		ev_flags := []u32{0, 0}
+		if mode == "inproc" {
+			core.core_note_fs_events(ev_paths, ev_flags)
+		} else {
+			r_fc := core.run_command(core.Fs_Changed{paths = ev_paths, flags = ev_flags}, {kind = .Internal})
+			testing.expect(t, r_fc.ok, r_fc.error)
+		}
+
+		tf, ok_tf, _ := core.library_instructions_file("AGENTS.md")
+		testing.expectf(t, ok_tf && tf.text == want_inst, "%s: expected %q, got %q", mode, want_inst, tf.text)
+		r_sk := core.run_command(core.Skill_List{}, {kind = .UI})
+		defer delete(r_sk.data)
+		testing.expectf(t, r_sk.ok && strings.contains(r_sk.data, want_sk), "%s: %s", mode, r_sk.data)
+	}
+	testing.expect_value(t, core.library_store_check(), "")
+}

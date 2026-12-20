@@ -40,6 +40,7 @@
 @unit | | | | src/core/command_schema.odin
 @unit | | | | src/core/customization*.odin
 @unit | | | | src/core/delegation.odin
+@unit | | | | src/core/discovery.odin
 @unit | | | | src/core/doc_journal.odin
 @unit | | | | src/core/doc_service.odin
 @unit | | | | src/core/doc_wire.odin

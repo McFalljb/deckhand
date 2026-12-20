@@ -1545,6 +1545,7 @@ cleanup :: proc "c" () {
 	core.mod_exec_shutdown() // mods' running commands: their process groups (mod_exec.odin)
 	core.skill_verify_shutdown()
 	core.memory_sync_shutdown()
+	core.discovery_stop()
 	core.close_all()
 	core.holder_client_stop() // the session holder's connection (holder_client.odin)
 	browser_shutdown() // CEF before sokol (browser.odin)

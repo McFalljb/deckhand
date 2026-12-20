@@ -87,15 +87,11 @@ SKILL_NAME_MAX :: 64
 SKILL_BODY_MAX :: 32 * 1024
 SKILL_DESC_MAX :: 512
 SKILL_EVIDENCE_MAX :: 512
-SKILL_DAILY_AGENT_WRITE_CAP :: 20
 SKILL_GRADUATE_MIN_USES :: 3
 MEMORY_RECALL_DEFAULT_LIMIT :: 3
 MEMORY_RECALL_MAX_LIMIT :: 5
 MEMORY_RECALL_MAX_CHARS :: 600
 MEMORY_RECALL_SNIPPET_MAX_CHARS :: 180
-
-// Overridable in tests.
-skill_daily_agent_cap := SKILL_DAILY_AGENT_WRITE_CAP
 
 @(private = "package")
 skills_mu: sync.Mutex
@@ -2141,14 +2137,6 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
-
-	// Daily agent write cap
-	if !is_local {
-		recent := ledger_count_recent_changes(.Skill, 86400, exclude_user = true)
-		if recent >= skill_daily_agent_cap {
-			return fail(fmt.tprintf("daily skill write limit reached (%d/%d changes in 24h)", recent, skill_daily_agent_cap)), false
-		}
-	}
 
 	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path)
 	if rerr != "" do return fail(rerr), false

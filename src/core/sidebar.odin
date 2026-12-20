@@ -892,10 +892,18 @@ Project_Display_Base :: struct {
 	id:    u64,
 }
 
-project_display_bases :: proc() -> map[string]Project_Display_Base {
+// Folder basenames shared by unnamed projects in s, for O(1) lookups with project_display_cached.
+// With check_hidden (the sidebar's rule), hidden rows do not count as clashes; without it
+// (ui_view, which stays pure over s), every non-missing unnamed project counts.
+project_display_bases_of :: proc(s: ^State, check_hidden := true) -> map[string]Project_Display_Base {
 	bases := make(map[string]Project_Display_Base, context.temp_allocator)
-	for q in state.projects {
-		if q.group != .Projects || q.name != "" || project_hide_reason(q) != .None do continue
+	for &q in s.projects {
+		if q.group != .Projects || q.name != "" do continue
+		if check_hidden {
+			if project_hide_reason(q, s) != .None do continue
+		} else {
+			if q.missing do continue
+		}
 		base := filepath.base(q.cwd)
 		if cur, ok := bases[base]; ok {
 			if cur.id != q.id do bases[base] = {count = cur.count + 1, id = cur.id}
@@ -904,6 +912,10 @@ project_display_bases :: proc() -> map[string]Project_Display_Base {
 		}
 	}
 	return bases
+}
+
+project_display_bases :: proc() -> map[string]Project_Display_Base {
+	return project_display_bases_of(&state, true)
 }
 
 project_display_cached :: proc(p: Project, bases: map[string]Project_Display_Base) -> string {
@@ -919,6 +931,14 @@ session_place :: proc(s: ^Open_Session) -> (ic: Icon, name: string) {
 	if open_session_is_chat(s) do return .Chat, "Chat"
 	if p := find_project(s.project_id); p != nil do return .Folder, project_display(p^)
 	if s.machine != 0 do return .Chat, "Chat" // another machine's Chats is not mirrored: its sessions have no project here
+	return .Folder, short_label(s.cwd)
+}
+
+session_place_cached :: proc(s: ^Open_Session, bases: map[string]Project_Display_Base) -> (ic: Icon, name: string) {
+	if open_session_is_chat(s) do return .Chat, "Chat"
+	if p := find_project(s.project_id); p != nil do return .Folder, project_display_cached(p^, bases)
+	if s.machine != 0 do return .Chat, "Chat"
+	context.allocator = context.temp_allocator // a ~/... label only lives through this view build
 	return .Folder, short_label(s.cwd)
 }
 

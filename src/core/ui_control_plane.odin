@@ -563,12 +563,13 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		project_count += 1
 		if !seen[key] do append(&keys, key)
 	}
+	bases := project_display_bases()
 	if cp.assignments {
 		cp.workspaces = make([]Ui_Cp_Workspace, len(keys), context.temp_allocator)
 		for k, i in keys {
 			w := &cp.workspaces[i]
 			w.key = k
-			if p := projects[k]; p != nil do w.project, w.label = p.id, project_display(p^)
+			if p := projects[k]; p != nil do w.project, w.label = p.id, project_display_cached(p^, bases)
 		}
 		cp.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
 	}
@@ -624,7 +625,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	for &l, i in tf.links {
 		x := &cp.links[i]
 		x.link = l
-		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, project_display(p^)
+		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, project_display_cached(p^, bases)
 		if t := template_find(&tf, l.template_id); t != nil do x.preview = template_preview_sync(&f, defs, t, &l)
 	}
 }

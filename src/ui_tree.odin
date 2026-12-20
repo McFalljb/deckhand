@@ -31,8 +31,6 @@ package main
 // frame's trees share one (ui_tree_elem; a destroyed state's salt is reused). A frame's trees
 // together emit at most UIT_MAX_CLAY_ELEMENTS elements (ui_tree_frame_begin); past that their
 // nodes are left out, with a diagnostic, before Clay's own limit blanks the window.
-//
-// Nothing in the live app calls this yet (W05/W06 connect it).
 
 import "base:runtime"
 import "core:encoding/json"

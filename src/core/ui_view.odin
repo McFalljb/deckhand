@@ -311,7 +311,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			for row, i in sidebar_projects(all = true, filtered = false) do if row.project != nil do ranks[row.project.id] = i + 1
 		}
 		strings.write_string(&b, `,"items":[`)
-		bases := uv_project_bases(s)
+		bases := project_display_bases_of(s, check_hidden = false)
 		can_launch := !scope.hub && caller_may({kind = .UI, web = scope.web}, New_Chat{}) && s.settings.remote_machines && len(s.machines) > 0
 		first_project, missing_local := true, false
 		for &p in s.projects {
@@ -2092,24 +2092,6 @@ uv_base :: proc(path: string) -> string {
 	return path
 }
 
-// What project_display_bases counts, over s (not the global State): the listed projects without a
-// rename, by their folder's name. Every such project counts (the sidebar also leaves out hidden
-// ones): at worst a project shows its label, which uv_project_label keeps from a browser.
-@(private = "file")
-uv_project_bases :: proc(s: ^State) -> map[string]Project_Display_Base {
-	bases := make(map[string]Project_Display_Base, context.temp_allocator)
-	for &q in s.projects {
-		if q.group != .Projects || q.missing || q.name != "" do continue
-		base := filepath.base(q.cwd)
-		if cur, ok := bases[base]; ok {
-			if cur.id != q.id do bases[base] = {count = cur.count + 1, id = cur.id}
-		} else {
-			bases[base] = {count = 1, id = q.id}
-		}
-	}
-	return bases
-}
-
 // A project's name as the sidebar shows it (project_display_cached: its rename, else its folder's
 // name, else (two of one name) its label), never Project.label as it is: that is its folder
 // (short_label), so a browser or a hub gets only the folder's last part.
@@ -2281,7 +2263,7 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 	if cp.undo_area == "harnesses" do uv_u(b, `,"project_id":`, cp.undo_project)
 	uv_b(b, `},"project_harnesses_invalid":`, cp.project_harnesses_invalid)
 	strings.write_string(b, `,"harnesses":[`)
-	bases := uv_project_bases(s)
+	bases := project_display_bases_of(s, check_hidden = false)
 	labels := make(map[u64]string, context.temp_allocator)
 	for &p in s.projects do if p.machine == 0 && p.group == .Projects do labels[p.id] = uv_project_label(&p, bases, paths)
 	for &h, i in cp.harnesses {
@@ -2491,7 +2473,7 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 	strings.write_string(b, `],"project":`)
 	if cp.has_project {
 		label := ""
-		bases := uv_project_bases(s)
+		bases := project_display_bases_of(s, check_hidden = false)
 		for &p in s.projects do if p.id == cp.project do label = uv_project_label(&p, bases, paths)
 		uv_u(b, `{"id":`, cp.project)
 		uv_s(b, `,"label":`, label)

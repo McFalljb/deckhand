@@ -207,36 +207,5 @@ pane_key :: proc(e: ^sapp.Event) -> bool {
 	return true
 }
 
-pane_split_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
-	cs := core.cur()
-	if cs == nil || len(core.visible_tree(cs).panes) >= core.PANES_MAX do return nil, false
-	return core.Split_Pane{direction = d}, true
-}
-
-pane_focus_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
-	cs := core.cur()
-	if cs == nil || len(core.visible_tree(cs).panes) <= 1 do return nil, false
-	if core.pane_neighbour(cs, core.visible_tree(cs).focused_pane, d) == 0 do return nil, false
-	return core.Focus_Pane{direction = core.enum_wire_name(d)}, true
-}
-
-pane_move_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
-	cs := core.cur()
-	if cs == nil do return nil, false
-	core.session_panes_init(cs)
-	tab := core.session_focused_id(cs)
-	if tab == 0 do return nil, false
-	if n := core.pane_neighbour(cs, core.visible_tree(cs).focused_pane, d); n != 0 do return core.Move_Tab{tab_id = tab, pane = n, index = -1}, true
-	if core.pane_tab_count(cs, core.visible_tree(cs).focused_pane) <= 1 || len(core.visible_tree(cs).panes) >= core.PANES_MAX do return nil, false
-	return core.Split_Pane{pane = core.visible_tree(cs).focused_pane, direction = d, tab_id = tab}, true
-}
-
-// ⇧⌘↩, the menus' Zoom pane / Restore panes: the focused pane's zoom toggles.
-pane_zoom_action :: proc() -> (core.Command, bool) {
-	cs := core.cur()
-	if cs == nil || len(core.visible_tree(cs).panes) <= 1 do return nil, false
-	return core.Zoom_Pane{}, true
-}
-
 // The current session has a zoomed pane.
 pane_zoomed_now :: proc() -> bool {return core.session_zoomed(core.cur()) != 0}

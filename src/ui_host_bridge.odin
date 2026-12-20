@@ -1726,53 +1726,30 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 
 // The window's native actions (see the top of the file). "" or why not.
 ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node: uiir.Node_Id = 0) -> string {
+	window := core.Ui_Native_Window{
+		data = b, desk = state, find = find_tab, clipboard = win_os.set_clipboard,
+		undo = &b.explorer_undo, generation = &ui_bridge_window_gen,
+		platform = b.cfg.platform, action = ui_bridge_action_run, redraw = &app.redraw,
+		toast = proc(text: string) {toast_show(text)},
+		run = proc(data: rawptr, cmd: core.Command, bundled: bool) -> core.Result {
+			host := cast(^UI_Host_Bridge)data
+			if bundled do return ui_bridge_bundled(host, cmd, delay = false)
+			return ui_bridge_run(host, cmd)
+		},
+	}
 	switch id {
 	case "explorer_filter_submit":
 		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "Explorer is not active"
 		o, _ := args.(json.Object)
-		text := string(o["text"].(json.String) or_else "")
-		root := core.uv_files_root(state)
-		core.files_filter_delay(&b.filter_timer)
-		if root == "" || strings.trim_space(text) == "" do return ""
-		r := ui_bridge_bundled(b, core.Set_Files_Filter{text = text}, delay = false)
-		if r.ok do core.files_filter_delay(&b.filter_timer, text, root)
-		return r.error
+		return core.ui_native_filter_submit(core.uv_files_root(state), o, &b.filter_timer, &window)
 	case "drop_open":
 		if b != ui_bridge_live || b.cfg.platform != "macos" do return "only in the local window"
 		o, _ := args.(json.Object)
-		path := string(o["path"].(json.String) or_else "")
-		pane := u64(o["pane"].(json.Integer) or_else 0)
-		if os.is_dir(path) do return ""
-		s := core.cur()
-		if pane != 0 && (s == nil || core.session_pane(s, pane) == nil) do return "the pane closed"
-		if s != nil && core.tree_for_pane(s, pane) != &s.ide do pane = 0
-		before := s != nil ? s.active_tab : 0
-		// Open in the file's owning session first. Move_Tab follows the open
-		// tab with the keyboard; a failed open never focuses the drop target.
-		r := ui_bridge_bundled(b, core.Open_File{path = path})
-		if !r.ok || r.pending || r.created_id == 0 do return r.error
-		if r.data != "" {
-			// A binary/oversized file opens a refusal tab rather than failing.
-			data: struct {refused: string}
-			if ok, _ := core.atlas_wire_decode(r.data, &data); ok && data.refused != "" {
-				if before != 0 do ui_bridge_bundled(b, core.Focus_Tab{tab_id = before})
-				return ""
-			}
-		}
-		if pane == 0 do return ""
-		// Don't collapse another pane by moving its only tab. A new tab may
-		// not yet be in the replica; the core checks pane ownership too.
-		if owner, tab, _ := find_tab(r.created_id); tab != nil {
-			if core.session_pane(owner, pane) == nil || tab.pane == pane || core.pane_tab_count(owner, tab.pane) <= 1 do return ""
-		}
-		return ui_bridge_bundled(b, core.Move_Tab{tab_id = r.created_id, pane = pane, index = -1}).error
+		return core.ui_native_open(id, "", b.explorer_page, o, &window)
 	case "worktree_copy":
 		if b.cfg.platform == "web" || b != ui_bridge_live do return "only in the local window"
-		if win_os.set_clipboard == nil do return "Clipboard unavailable"
 		o, _ := args.(json.Object)
-		text := core.ui_worktree_copy_text(core.uv_files_root(state), o, web = false)
-		if text == "" do return "Worktree or branch changed"
-		win_os.set_clipboard(text)
+		return core.ui_native_worktree_copy(core.uv_files_root(state), o, win_os.set_clipboard, web = false)
 	case "claude_status_dismiss", "claude_status_copy", "claude_status_settings":
 		if b.cfg.platform == "web" || b != ui_bridge_live do return "only in the local window"
 		o, _ := args.(json.Object)
@@ -1854,7 +1831,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "not the local Explorer"
 		o, ok := args.(json.Object)
 		if !ok do return "missing selection"
-		if why := ui_bridge_explorer_batch(b, id, o); why != "" {
+		if why := ui_bridge_explorer_batch(b, id, o, &window); why != "" {
 			toast_show(why, err = true)
 			return why
 		}
@@ -1862,9 +1839,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "not the local Explorer"
 		o, ok := args.(json.Object)
 		if !ok do return "missing page"
-		page, valid := o["page"].(json.Integer)
-		if !valid || page < 0 || page > core.FILES_ROWS_MAX do return "invalid page"
-		b.explorer_page = int(page)
+		if why := core.ui_native_page(o, &b.explorer_page, web = false); why != "" do return why
 		ui_bridge_window_gen += 1
 	case "job_form_new":
 		if b.cfg.platform != "macos" || state.layout.left_tab != .All_Jobs || job_sheet_modal() do return "not the local All jobs page"
@@ -1961,30 +1936,12 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		}
 		ui_bridge_window_gen += 1
 	case "changes_select", "changes_open_hunk":
+		if b.cfg.platform == "web" do return "not the active local tab"
 		o, _ := args.(json.Object)
-		tab := core.active_tab()
-		if b.cfg.platform == "web" || tab == nil || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) do return "not the active local tab"
-		if _, ok := tab.kind.(core.Changes_Tab); !ok do return "not a Changes tab"
-		v := core.changes_view(tab.id)
-		if v == nil do return "no Changes view"
-		path := string(o["path"].(json.String) or_else "")
-		status := core.change_status_of_wire(string(o["status"].(json.String) or_else ""))
-		scope := string(o["scope"].(json.String) or_else "")
-		if status == 0 || (scope != "committed" && scope != "uncommitted") do return "invalid change"
-		f := core.changes_find(core.changes_repo(v.root), path, scope == "committed" ? .Committed : .Uncommitted, status)
-		if f == nil do return "change no longer listed"
-		if id == "changes_select" {
-			staged := bool(o["staged"].(json.Boolean) or_else false)
-			core.changes_select(v, f.path, f.scope, f.status, staged && f.staged == .Partly)
-			ui_bridge_window_gen += 1
-		} else {
-			e := editor_of(tab.id)
-			if !core.changes_is_selected(v, f^) || v.diff_loading || e == nil || f.credential || f.binary || f.status == 'D' do return "cannot open this change"
-			abs := core.fs_real(strings.concatenate({v.root, "/", f.path}, context.temp_allocator))
-			if !core.within(abs, v.root) || core.changes_credential(abs) do return "cannot open this path"
-			line := core.diff_new_line(v.diff, tb_line_of(&e.buf, e.cursor))
-			if r := ui_bridge_run(b, core.Open_File{session = state.current_session, path = abs, line = line}); !r.ok do return r.error
-		}
+		return core.ui_native_change(id, o, &window, proc(tab: u64) -> int {
+			e := editor_of(tab)
+			return e != nil ? tb_line_of(&e.buf, e.cursor) : -1
+		})
 	case "palette_files":
 		if b.cfg.platform != "macos" || core.ui_focus_widget(state.focus_widget) != "palette" do return "not the local palette"
 		o, _ := args.(json.Object)
@@ -1994,15 +1951,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		app.redraw = true
 	case "search_project":
 		o, _ := args.(json.Object)
-		text, ok := o["text"].(json.String)
-		if !ok {
-			ui_bridge_action_run(id)
-			return ""
-		}
-		if b.cfg.platform == "web" do return "only in the local window"
-		ui_bridge_window_gen += 1
-		if why := core.ui_search_start(&b.search, core.uv_files_root(state), string(text), b.pending.allocator); why != "" do return why
-		app.redraw = true
+		return core.ui_native_search(&b.search, "", o, b.pending.allocator, &window)
 	case "setup_run", "setup_close":
 		// Only bundled native actions reach here. The local window supplies the
 		// command it projected; the core checks its own current plan again.
@@ -2405,57 +2354,18 @@ ui_bridge_explorer_record :: proc(b: ^UI_Host_Bridge, root: string, kind: core.F
 // Resolve a bundled selection against the current checkout and page. Client text
 // is never clipboard input, a destination outside the tree, or an undo handle.
 @(private = "file")
-ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object) -> string {
+ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object, window: ^core.Ui_Native_Window) -> string {
 	context.allocator = b.pending.allocator
 	root := strings.clone(core.uv_files_root(state), context.temp_allocator)
-	session := state.current_session
 	if id == "explorer_open_terminal" || id == "explorer_open_side" {
-		path := string(o["path"].(json.String) or_else "")
-		if !core.files_batch_paths(root, {path}, b.explorer_page) do return "Select the visible item again"
-		if id == "explorer_open_terminal" {
-			if !core.files_terminal_here(root) do return "Open the session's own checkout to start a terminal"
-			dir := core.files_paste_target(root, path, core.path_kind(path) == .Dir)
-			return ui_bridge_run(b, core.New_Shell_Tab{session = session, cwd = dir}).error
-		}
-		r := ui_bridge_run(b, core.Open_File{path = path})
-		if !r.ok || r.pending || r.created_id == 0 do return r.error
-		if s, tab, _ := find_tab(r.created_id); s != nil && core.pane_tab_count(s, tab.pane) > 1 {
-			return ui_bridge_run(b, core.Split_Pane{pane = tab.pane, direction = .Right, tab_id = tab.id}).error
-		}
-		return ""
+		return core.ui_native_open(id, root, b.explorer_page, o, window)
 	}
-	if id == "explorer_undo" {
-		if b.copies.root != "" do return core.FS_COPY_RUNNING
-		u := core.files_undo_top(&b.explorer_undo, root)
-		if u == nil || u.serial != u64(o["serial"].(json.Integer) or_else 0) do return "Nothing to undo here"
-		defer ui_bridge_window_gen += 1
-		if why := core.files_undo_check(u^, root); why != "" {
-			core.files_undo_pop(&b.explorer_undo)
-			return fmt.tprintf("Not undone: %s", why)
-		}
-		for cmd, i in core.files_undo_commands(u^) {
-			if state.current_session != session || root != core.uv_files_root(state) || state.layout.left_tab != .Files {
-				core.files_undo_keep_rest(&b.explorer_undo, i)
-				return fmt.tprintf("Put back %d; checkout changed", i)
-			}
-			r := ui_bridge_run(b, cmd)
-			if !r.ok || r.pending {
-				if i == 0 do core.files_undo_pop(&b.explorer_undo)
-				else do core.files_undo_keep_rest(&b.explorer_undo, i)
-				if r.error == "needs_confirmation" do return "" // the core's bar owns this request
-				return fmt.tprintf("Undone %d; stopped: %s", i, r.error)
-			}
-		}
-		toast_show(core.files_undo_done_text(u^))
-		core.files_undo_pop(&b.explorer_undo)
-		return ""
-	}
-	a, _ := o["paths"].(json.Array)
-	if len(a) < (id == "explorer_copy_paths" || id == "explorer_insert" ? 1 : 2) || len(a) > core.UI_VIEW_FILES_MAX do return "Invalid selection"
-	paths := make([]string, len(a), context.temp_allocator)
-	for x, i in a do paths[i] = string(x.(json.String) or_else "")
-	dir := string(o["dir"].(json.String) or_else "")
 	if id == "explorer_import" {
+		a, _ := o["paths"].(json.Array)
+		if len(a) < 2 || len(a) > core.UI_VIEW_FILES_MAX do return "Invalid selection"
+		paths := make([]string, len(a), context.temp_allocator)
+		for x, i in a do paths[i] = string(x.(json.String) or_else "")
+		dir := string(o["dir"].(json.String) or_else "")
 		if root == "" || !core.within(dir, root) || !os.is_dir(dir) do return "Not in this checkout"
 		for path in paths do if !filepath.is_abs(path) || core.within(dir, path) do return "Invalid drop"
 		copies := core.files_finder_drop_copies(paths, dir)
@@ -2463,40 +2373,15 @@ ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object)
 		for it, i in copies do items[i] = {it.from, it.to, true}
 		return ui_bridge_copies_start(b, root, items)
 	}
-	if !core.files_batch_paths(root, paths, b.explorer_page) do return "Selection changed. Select the items again."
-	if id == "explorer_insert" {
-		cmd, why := core.files_insert_paths(root, paths, o)
-		if why != "" do return why
-		return ui_bridge_run(b, cmd).error
-	}
-	if id == "explorer_copy_paths" {
-		if win_os.set_clipboard == nil do return "Clipboard unavailable"
-		quote := bool(o["quote"].(json.Boolean) or_else false)
-		rel := bool(o["relative"].(json.Boolean) or_else false)
-		for &p in paths {
-			if rel do p = p[len(root)+1:]
-			if quote do p = core.drop_shell_quote(p)
-		}
-		win_os.set_clipboard(strings.join(paths, quote ? " " : "\n", context.temp_allocator))
-		return ""
-	}
-	items, err := core.files_batch_plan(root, dir, paths, id == "explorer_move")
-	if err != "" do return err
-	if id == "explorer_move" {
+	if id == "explorer_undo" && b.copies.root != "" do return core.FS_COPY_RUNNING
+	items, why := core.ui_native_batch(id, root, b.explorer_page, o, window)
+	if id == "explorer_move" && len(items) != 0 {
 		paths, froms := make([]string, len(items), context.temp_allocator), make([]string, len(items), context.temp_allocator)
-		done := 0
-		defer {ui_bridge_explorer_record(b, root, .Move, paths[:done], froms[:done])}
-		for m, i in items {
-			if state.current_session != session || root != core.uv_files_root(state) || state.layout.left_tab != .Files do return fmt.tprintf("Moved %d; checkout changed", i)
-			r := ui_bridge_run(b, core.Rename_Path{from = m.from, to = m.to})
-			if !r.ok || r.pending do return fmt.tprintf("Moved %d of %d: %s", i, len(items), r.error)
-			paths[i], froms[i] = m.to, m.from
-			done += 1
-		}
-		toast_show(fmt.tprintf("Moved %d items", len(items)))
-		return ""
+		for it, i in items do paths[i], froms[i] = it.to, it.from
+		ui_bridge_explorer_record(b, root, .Move, paths, froms)
 	}
-	return ui_bridge_copies_start(b, root, items)
+	if id == "explorer_copy" && why == "" do return ui_bridge_copies_start(b, root, items)
+	return why
 }
 
 @(private = "file")

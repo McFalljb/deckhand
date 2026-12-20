@@ -14,6 +14,7 @@ on:
     paths:
       - "src/core/**"
       - "src/fsio/**"
+      - "src/transcript/**"
       - "src/coremain/**"
       - "src/holder/**"
       - "src/holderwire/**"

@@ -47,7 +47,6 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
-CLAUDE_DISK_CHUNK :: 64 * 1024 // the head and the tail of a transcript read for its title (Claude Code's own)
 // Transcript bytes a listing reads on the main thread (a select): two transcripts' head and tail at
 // most; the rest on the worker.
 CLAUDE_DISK_INLINE_BUDGET :: 256 * 1024

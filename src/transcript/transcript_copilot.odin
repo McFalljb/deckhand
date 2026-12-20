@@ -1,4 +1,4 @@
-package core
+package transcript
 
 // Shared Copilot CLI events.jsonl line decoder (Step 6 PR 6.4).
 //
@@ -59,7 +59,6 @@ copilot_event_cwd :: proc(data: json.Object) -> string {
 
 // Decodes a parsed Copilot CLI events.jsonl JSON object into a flat Copilot_Line_Event.
 // Returns ok = false when `type` is missing/empty or `data` is not an object.
-@(private = "package")
 copilot_transcript_decode_line :: proc(o: json.Object) -> (ev: Copilot_Line_Event, ok: bool) {
 	typ, _ := o["type"].(json.String)
 	data, data_ok := o["data"].(json.Object)

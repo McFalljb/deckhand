@@ -1,4 +1,4 @@
-package core
+package transcript
 
 // Shared bounded plain-JSONL and zstd transcript line streamer (Step 6 PR 6.4).
 //
@@ -25,7 +25,14 @@ import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
+import "../fsio"
 import "../zstd"
+
+TEST_HOOKS :: #config(DECKHAND_TEST_HOOKS, true)
+
+CLAUDE_DISK_CHUNK :: 64 * 1024 // the head and the tail of a transcript read for its title (Claude Code's own)
+CODEX_ZST_READ :: 32 * 1024 // compressed bytes read at a time
+CODEX_ZST_WINDOW_LOG_MAX :: 23 // 8 MiB: zstd -19 and every lower level; a larger window is refused
 
 TRANSCRIPT_STREAM_CHUNK :: 32 * 1024
 
@@ -47,7 +54,8 @@ Transcript_Open_Opts :: struct {
 	nofollow:          bool,      // default false in zero-struct; set true for O_NOFOLLOW
 	check_cred:        bool,
 	has_cred_snapshot: bool,
-	cred_ids:          []Cred_Id,
+	cred_ids:          []fsio.Cred_Id,
+	live_cred_fd:      proc(fd: posix.FD, dev, ino: u64) -> bool, // required for check_cred without a snapshot
 	expect_root_real:  string,
 	reject_over_size:  i64,       // > 0: fail with .Too_Large before reading when st.size > reject_over_size
 }
@@ -578,14 +586,14 @@ transcript_stream_path :: proc(
 	path: string,
 	open_opts: Transcript_Open_Opts,
 	stream_opts: Transcript_Stream_Opts,
-) -> (stamp: Disk_Stamp, res: Transcript_Stream_Result) {
+) -> (stamp: fsio.Disk_Stamp, res: Transcript_Stream_Result) {
 	if path == "" {
 		res.err = .Open_Failed
 		return
 	}
 	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
 	if open_opts.nofollow do flags += {.NOFOLLOW}
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), flags)
+	fd := posix.open(fsio.note_io_c(strings.clone_to_cstring(path, context.temp_allocator)), flags)
 	if fd < 0 {
 		res.err = .Open_Failed
 		return
@@ -597,27 +605,26 @@ transcript_stream_path :: proc(
 		res.err = .Not_Regular
 		return
 	}
-	if open_opts.expect_root_real != "" {
-		real := fd_real_path(fd)
-		if real == "" || real != path || !within(real, open_opts.expect_root_real) {
+	if root := open_opts.expect_root_real; root != "" {
+		real := fsio.fd_real_path(fd)
+		within := real == root || (strings.has_prefix(real, root) && len(real) > len(root) && real[len(root)] == '/')
+		if real == "" || real != path || !within {
 			res.err = .Open_Failed
 			return
 		}
 	}
 	if open_opts.check_cred {
 		if open_opts.has_cred_snapshot {
-			if fsio_cred_inode_match(u64(sb.st_dev), u64(sb.st_ino), open_opts.cred_ids) {
+			if fsio.cred_inode_match(u64(sb.st_dev), u64(sb.st_ino), open_opts.cred_ids) {
 				res.err = .Open_Failed
 				return
 			}
-		} else {
-			if credential_fd(fd, u64(sb.st_dev), u64(sb.st_ino)) {
-				res.err = .Open_Failed
-				return
-			}
+		} else if open_opts.live_cred_fd == nil || open_opts.live_cred_fd(fd, u64(sb.st_dev), u64(sb.st_ino)) {
+			res.err = .Open_Failed
+			return
 		}
 	}
-	stamp = stamp_of_stat(&sb)
+	stamp = fsio.stamp_of_stat(&sb)
 	if open_opts.reject_over_size > 0 && stamp.size > open_opts.reject_over_size {
 		res.err = .Too_Large
 		return

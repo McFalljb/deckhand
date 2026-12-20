@@ -1090,7 +1090,11 @@ library_prompts_contract :: proc(t: ^testing.T) {
 	pi := fmt.tprintf("%s/pi-int", e.root)
 	old_pi := pi_integration_override
 	pi_integration_override = pi
-	defer pi_integration_override = old_pi
+	pi_integration_forget()
+	defer {
+		pi_integration_override = old_pi
+		pi_integration_forget()
+	}
 	testing.expect(t, tk_write(fmt.tprintf("%s/extensions.json", pi), `{}`))
 	testing.expect(t, tk_write(fmt.tprintf("%s/prompts/review.md", pi), "Bundled review.\n"))
 	atlas_review := fmt.tprintf("%s/prompts/review.md", e.notes)
@@ -1162,15 +1166,23 @@ library_prompts_contract :: proc(t: ^testing.T) {
 	testing.expect_value(t, w8_read(fmt.tprintf("%s/commands/deploy.md", staged_b)), "Global deploy.\n")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/commands/local-only.md", staged_b)))
 
-	// 5. Project prompt shadowing a bundled pi prompt suppresses bundled only in that project,
-	//    even when turned off there; other projects keep the bundled copy.
+	// 5. Project-only prompt shadows bundled pi prompt ONLY while active in that project;
+	//    toggling the project prompt off leaves bundled prompt:pi:review active (matching catalog_resolve).
+	//    Global library review.md replaces bundled prompt:pi:review in both catalog_resolve and catalog_launch.
 	testing.expect(t, !catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
 	testing.expect(t, !catalog_launch("pi", e.proj_b, project_id = 43).off["prompt:pi:review"])
 	testing.expect(t, run_command(Prompt_Create{harness = "pi", scope = "project", project_id = 42, name = "review"}, ui).ok)
 	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
 	testing.expect(t, !catalog_launch("pi", e.proj_b, project_id = 43).off["prompt:pi:review"])
 	testing.expect(t, run_command(Catalog_Set_Activations{changes = {"42/prompt:review=off"}}, ui).ok)
-	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
+	{
+		f2, _, _, err2 := catalog_load()
+		testing.expect_value(t, err2, "")
+		defs2 := catalog_defs(&f2)
+		testing.expect(t, catalog_resolve(&f2, defs2, {e.proj_dir, "pi", ""}, "prompt:pi:review").on)
+		testing.expect(t, !catalog_resolve(&f2, defs2, {e.proj_dir, "pi", ""}, "prompt:review").on)
+	}
+	testing.expect(t, !catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
 	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:review"])
 	testing.expect(t, !catalog_launch("pi", e.proj_b, project_id = 43).off["prompt:pi:review"])
 
@@ -1199,6 +1211,267 @@ library_prompts_contract :: proc(t: ^testing.T) {
 	for pf in prompts_launch_files_for("pi", e.proj_c, &pi_c_tools) {
 		testing.expect(t, pf.name != "hijack")
 	}
+}
+
+@(private = "file")
+prompt_race_state: struct {
+	target_dir: string,
+	moved_dir:  string,
+	evil_dir:   string,
+	fired:      bool,
+}
+
+@(private = "file")
+prompt_race_swap_hook :: proc(dir: string) {
+	if prompt_race_state.fired || dir != prompt_race_state.target_dir do return
+	prompt_race_state.fired = true
+	ctgt := strings.clone_to_cstring(prompt_race_state.target_dir, context.temp_allocator)
+	cmvd := strings.clone_to_cstring(prompt_race_state.moved_dir, context.temp_allocator)
+	cevl := strings.clone_to_cstring(prompt_race_state.evil_dir, context.temp_allocator)
+	if posix.rename(ctgt, cmvd) == 0 {
+		_ = posix.symlink(cevl, ctgt)
+	}
+}
+
+@(test)
+library_prompts_review_regressions :: proc(t: ^testing.T) {
+	e := w8_begin(t, "libprompts-rev")
+	ui := Caller{kind = .UI}
+	catalog_native_sources = true
+
+	bundled := fmt.tprintf("%s/bundled-claude", e.root)
+	testing.expect(t, tk_write(fmt.tprintf("%s/.claude-plugin/plugin.json", bundled), `{"name":"deckhand"}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/hooks/hooks.json", bundled), `{}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/skills/deckhand/SKILL.md", bundled), "skill\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/bin/deckhand", bundled), "#!/bin/sh\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/bin/pi-desk", bundled), "#!/bin/sh\n"))
+
+	// Seed a valid library prompt.
+	testing.expect(t, run_command(Prompt_Create{harness = "pi", scope = "global", name = "deploy"}, ui).ok)
+	deploy_path := fmt.tprintf("%s/instructions/prompts/deploy.md", e.notes)
+	testing.expect(t, tk_write(deploy_path, "Global deploy.\n"))
+
+	// ---- P1 #3: Oversized (>PROMPT_MAX_BYTES) prompts refused consistently (never truncated) ----
+	huge_path := fmt.tprintf("%s/instructions/prompts/huge.md", e.notes)
+	exact_path := fmt.tprintf("%s/instructions/prompts/exact.md", e.notes)
+	huge_body := strings.repeat("A", PROMPT_MAX_BYTES + 256, context.temp_allocator)
+	exact_body := strings.repeat("B", PROMPT_MAX_BYTES, context.temp_allocator)
+	testing.expect(t, tk_write(huge_path, huge_body))
+	testing.expect(t, tk_write(exact_path, exact_body))
+	{
+		pi_tools := catalog_launch("pi", e.proj_b, project_id = 43)
+		pi_files := prompts_launch_files_for("pi", e.proj_b, &pi_tools)
+		saw_huge, saw_exact := false, false
+		for pf in pi_files {
+			if pf.name == "huge" do saw_huge = true
+			if pf.name == "exact" do saw_exact = true
+		}
+		testing.expect(t, !saw_huge, "pi must skip oversized (>256 KiB) prompt")
+		testing.expect(t, saw_exact, "pi must accept prompt at exact 256 KiB cap")
+
+		cl_tools := catalog_launch("claude", e.proj_b, project_id = 43)
+		staged := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_b, &cl_tools)
+		testing.expect(t, !os.exists(fmt.tprintf("%s/commands/huge.md", staged)), "Claude must never stage truncated oversized prompt")
+		testing.expect_value(t, len(w8_read(fmt.tprintf("%s/commands/exact.md", staged))), PROMPT_MAX_BYTES)
+	}
+	os.remove(huge_path)
+	os.remove(exact_path)
+
+	// ---- P0 #2: Cached staged plugin dir verification (symlinked command, deleted command, symlinked commands/, extra file) ----
+	cl_tools := catalog_launch("claude", e.proj_b, project_id = 43)
+	staged1 := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_b, &cl_tools)
+	staged_cmd := fmt.tprintf("%s/commands/deploy.md", staged1)
+	testing.expect_value(t, w8_read(staged_cmd), "Global deploy.\n")
+
+	// 2a. Replace cached commands/deploy.md with a symlink to an outside file -> must detect, purge, and rebuild cleanly.
+	outside := fmt.tprintf("%s/secret-outside.md", e.root)
+	testing.expect(t, tk_write(outside, "OUTSIDE SECRET\n"))
+	os.remove(staged_cmd)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(staged_cmd, context.temp_allocator)) == .OK)
+	staged2 := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_b, &cl_tools)
+	testing.expect_value(t, staged2, staged1)
+	testing.expect(t, !memory_is_symlink_path(staged_cmd), "symlinked cached command must be purged and rebuilt")
+	testing.expect_value(t, w8_read(staged_cmd), "Global deploy.\n")
+	testing.expect_value(t, w8_read(outside), "OUTSIDE SECRET\n")
+
+	// 2b. Delete cached commands/deploy.md while keeping plugin.json -> must detect and rebuild with deploy.md restored.
+	os.remove(staged_cmd)
+	testing.expect(t, !os.exists(staged_cmd))
+	staged3 := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_b, &cl_tools)
+	testing.expect_value(t, staged3, staged1)
+	testing.expect(t, os.is_file(staged_cmd) && !memory_is_symlink_path(staged_cmd))
+	testing.expect_value(t, w8_read(staged_cmd), "Global deploy.\n")
+
+	// 2c. Replace cached commands/ directory itself with a symlink -> must detect and rebuild cleanly without touching target.
+	evil_cmds := fmt.tprintf("%s/evil-cmds", e.root)
+	os.make_directory_all(evil_cmds)
+	testing.expect(t, tk_write(fmt.tprintf("%s/deploy.md", evil_cmds), "EVIL TAMPER\n"))
+	os.remove(staged_cmd)
+	os.remove(fmt.tprintf("%s/commands", staged1))
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(evil_cmds, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/commands", staged1), context.temp_allocator)) == .OK)
+	staged4 := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_b, &cl_tools)
+	testing.expect_value(t, staged4, staged1)
+	testing.expect(t, !memory_is_symlink_path(fmt.tprintf("%s/commands", staged4)))
+	testing.expect_value(t, w8_read(staged_cmd), "Global deploy.\n")
+	testing.expect_value(t, w8_read(fmt.tprintf("%s/deploy.md", evil_cmds)), "EVIL TAMPER\n")
+
+	// 2d. Inject extra unexpected command file into cached commands/ -> must detect and rebuild without it.
+	injected := fmt.tprintf("%s/commands/injected.md", staged1)
+	testing.expect(t, tk_write(injected, "INJECTED\n"))
+	staged5 := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_b, &cl_tools)
+	testing.expect_value(t, staged5, staged1)
+	testing.expect(t, !os.exists(injected))
+	testing.expect_value(t, w8_read(staged_cmd), "Global deploy.\n")
+
+	// ---- P0 #1: Parent-directory symlink swap race between open and read ----
+	when ODIN_TEST {
+		evil_prompts := fmt.tprintf("%s/evil-prompts", e.root)
+		os.make_directory_all(evil_prompts)
+		testing.expect(t, tk_write(fmt.tprintf("%s/deploy.md", evil_prompts), "ATTACKER LEAK\n"))
+		prompts_dir := fmt.tprintf("%s/instructions/prompts", e.notes)
+		moved_dir := fmt.tprintf("%s/instructions/prompts.moved", e.notes)
+		prompt_race_state = {target_dir = prompts_dir, moved_dir = moved_dir, evil_dir = evil_prompts, fired = false}
+		prompts_test_after_open_dir = prompt_race_swap_hook
+		defer {
+			prompts_test_after_open_dir = nil
+			if memory_is_symlink_path(prompts_dir) {
+				posix.unlink(strings.clone_to_cstring(prompts_dir, context.temp_allocator))
+			}
+			if os.is_dir(moved_dir) {
+				posix.rename(strings.clone_to_cstring(moved_dir, context.temp_allocator), strings.clone_to_cstring(prompts_dir, context.temp_allocator))
+			}
+			prompt_race_state = {}
+		}
+		race_cmds := prompts_export_claude_commands(e.proj_b, context.temp_allocator, &cl_tools)
+		testing.expect(t, prompt_race_state.fired, "race hook must have executed")
+		for rc in race_cmds {
+			testing.expect(t, !strings.contains(rc.data, "ATTACKER LEAK"), "swapped symlink parent must never leak attacker content")
+		}
+		// Restore directory before continuing to P1 #4 and P1 #5 checks.
+		prompts_test_after_open_dir = nil
+		posix.unlink(strings.clone_to_cstring(prompts_dir, context.temp_allocator))
+		posix.rename(strings.clone_to_cstring(moved_dir, context.temp_allocator), strings.clone_to_cstring(prompts_dir, context.temp_allocator))
+	}
+
+	// ---- P1 #4: Global vs project-local review.md shadowing alignment ----
+	pi_dir := fmt.tprintf("%s/pi-int", e.root)
+	old_pi := pi_integration_override
+	pi_integration_override = pi_dir
+	pi_integration_forget()
+	defer {
+		pi_integration_override = old_pi
+		pi_integration_forget()
+	}
+	testing.expect(t, tk_write(fmt.tprintf("%s/extensions.json", pi_dir), `{}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/prompts/review.md", pi_dir), "Bundled review.\n"))
+
+	// Project-only review.md toggled OFF must NOT suppress bundled prompt:pi:review.
+	testing.expect(t, run_command(Prompt_Create{harness = "pi", scope = "project", project_id = 42, name = "review"}, ui).ok)
+	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
+	testing.expect(t, run_command(Catalog_Set_Activations{changes = {"42/prompt:review=off"}}, ui).ok)
+	testing.expect(t, !catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
+	// Global library review.md replaces bundled prompt:pi:review everywhere (both catalog_resolve and catalog_launch).
+	testing.expect(t, run_command(Prompt_Create{harness = "pi", scope = "global", name = "review", from = "prompt:pi:review"}, ui).ok)
+	{
+		fg, _, _, gerr := catalog_load()
+		testing.expect_value(t, gerr, "")
+		defsg := catalog_defs(&fg)
+		testing.expect(t, !catalog_resolve(&fg, defsg, {e.proj_dir, "pi", ""}, "prompt:pi:review").on)
+	}
+	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
+	testing.expect(t, catalog_launch("pi", e.proj_b, project_id = 43).off["prompt:pi:review"])
+
+	// ---- P1 #5: Worktree/checkout B belonging to project A watches A's .deckhand/prompts, not B's ----
+	tk_env(t, "DECKHAND_CMD", "true")
+	tk_env(t, "DECKHAND_CLAUDE_BIN", "/nonexistent")
+	wt_b := fmt.tprintf("%s/worktree-b", e.root)
+	os.make_directory_all(fmt.tprintf("%s/.deckhand/prompts", wt_b))
+	os.make_directory_all(fmt.tprintf("%s/.deckhand/prompts", e.proj_dir))
+	os.make_directory_all(fmt.tprintf("%s/.deckhand/prompts", e.proj_b))
+
+	reload_watch_reset()
+	claude_reload_watch_reset()
+	defer {
+		reload_watch_reset()
+		claude_reload_watch_reset()
+	}
+
+	s1_tabs := make([dynamic]Tab, 0, 2, context.temp_allocator)
+	append(&s1_tabs, Tab{id = 501, kind = Pi_Tab{}, status = .Running, cwd = wt_b})
+	append(&s1_tabs, Tab{id = 502, kind = Agent_Tab{harness = .Claude}, status = .Running, cwd = wt_b})
+	s2_tabs := make([dynamic]Tab, 0, 2, context.temp_allocator)
+	append(&s2_tabs, Tab{id = 503, kind = Pi_Tab{}, status = .Running, cwd = e.proj_b})
+	append(&s2_tabs, Tab{id = 504, kind = Agent_Tab{harness = .Claude}, status = .Running, cwd = e.proj_b})
+
+	old_sessions := state.open_sessions
+	sessions := make([dynamic]Open_Session, 0, 2, context.temp_allocator)
+	append(&sessions, Open_Session{id = 601, project_id = 42, cwd = wt_b, tabs = s1_tabs})
+	append(&sessions, Open_Session{id = 602, project_id = 43, cwd = e.proj_b, tabs = s2_tabs})
+	state.open_sessions = sessions
+	defer {
+		// Free any heap strings/arrays allocated by reload_apply / claude_reload_apply on state.reload.
+		for &s in state.open_sessions do for &tb in s.tabs {
+			delete(tb.reload.version)
+			delete(tb.reload.note)
+		}
+		for p in state.reload.changed do delete(p)
+		delete(state.reload.changed)
+		state.reload.changed = nil
+		for p in state.reload.claude.changed do delete(p)
+		delete(state.reload.claude.changed)
+		state.reload.claude.changed = nil
+		delete(state.reload.claude.version)
+		delete(state.reload.claude.ident)
+		state.reload.claude.version, state.reload.claude.ident = "", ""
+		state.open_sessions = old_sessions
+	}
+
+	// Establish baseline watchers.
+	reload_poll()
+	_ = reload_flush(time.tick_add(time.tick_now(), 2 * RELOAD_DEBOUNCE))
+	claude_reload_poll_now(.Claude)
+	state.open_sessions[0].tabs[0].reload.stale = false
+	state.open_sessions[0].tabs[1].reload.stale = false
+	state.open_sessions[1].tabs[0].reload.stale = false
+	state.open_sessions[1].tabs[1].reload.stale = false
+
+	pi_srcs := reload_sources_for_test()
+	cl_srcs := claude_reload_sources_for_test(.Claude)
+	proj_a_prompts_key := fmt.tprintf("%s/.deckhand/prompts/", e.proj_dir)
+	wt_b_prompts_key := fmt.tprintf("%s/.deckhand/prompts/", wt_b)
+	testing.expect(t, proj_a_prompts_key in pi_srcs, "pi watcher must watch owning project A's .deckhand/prompts")
+	testing.expect(t, wt_b_prompts_key not_in pi_srcs, "pi watcher must NOT watch worktree checkout B's .deckhand/prompts")
+	testing.expect(t, proj_a_prompts_key in cl_srcs, "Claude watcher must watch owning project A's .deckhand/prompts")
+	testing.expect(t, wt_b_prompts_key not_in cl_srcs, "Claude watcher must NOT watch worktree checkout B's .deckhand/prompts")
+
+	// Writing into checkout B's .deckhand/prompts must NOT mark project A's worktree tabs stale.
+	wt_wrong := fmt.tprintf("%s/.deckhand/prompts/wrong.md", wt_b)
+	testing.expect(t, tk_write(wt_wrong, "Ignored.\n"))
+	reload_fs_event(wt_wrong)
+	_ = reload_flush(time.tick_add(time.tick_now(), 2 * RELOAD_DEBOUNCE))
+	claude_reload_poll_now(.Claude)
+	testing.expect(t, !state.open_sessions[0].tabs[0].reload.stale, "checkout B prompt must not stale pi tab owned by A")
+	testing.expect(t, !state.open_sessions[0].tabs[1].reload.stale, "checkout B prompt must not stale Claude tab owned by A")
+
+	// Writing into owning project A's .deckhand/prompts MUST mark project A's worktree-B tabs stale,
+	// while leaving project B's tabs untouched.
+	proj_a_prompt := fmt.tprintf("%s/.deckhand/prompts/owned.md", e.proj_dir)
+	testing.expect(t, tk_write(proj_a_prompt, "Owned by A.\n"))
+	reload_fs_event(proj_a_prompt)
+	_ = reload_flush(time.tick_add(time.tick_now(), 2 * RELOAD_DEBOUNCE))
+	claude_reload_poll_now(.Claude)
+	testing.expect(t, state.open_sessions[0].tabs[0].reload.stale, "owning project A prompt must stale pi tab in worktree B")
+	testing.expect(t, state.open_sessions[0].tabs[1].reload.stale, "owning project A prompt must stale Claude tab in worktree B")
+	testing.expect(t, !state.open_sessions[1].tabs[0].reload.stale, "project A prompt must not stale project B pi tab")
+	testing.expect(t, !state.open_sessions[1].tabs[1].reload.stale, "project A prompt must not stale project B Claude tab")
+
+	// Editor save path for Claude also targets worktree-B tab via owning workspace scope.
+	state.open_sessions[0].tabs[1].reload.stale = false
+	state.open_sessions[1].tabs[1].reload.stale = false
+	claude_reload_note_save(proj_a_prompt)
+	_ = claude_reload_flush(time.tick_add(time.tick_now(), 2 * RELOAD_DEBOUNCE), .Claude)
+	testing.expect(t, state.open_sessions[0].tabs[1].reload.stale, "claude_reload_note_save on A's prompt must stale worktree-B tab")
+	testing.expect(t, !state.open_sessions[1].tabs[1].reload.stale, "claude_reload_note_save on A's prompt must not stale project B tab")
 }
 
 // Exercise the public commands, including the wire names consumed by Settings.

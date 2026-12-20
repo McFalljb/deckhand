@@ -10,6 +10,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sys/posix"
 
 // The definitions Deckhand finds rather than the catalog holds (temp), one source per kind the
 // shared skills do not cover: the bundled Crew subagent roles, Deckhand's optional pi extensions
@@ -161,10 +162,12 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 		} else if !r.on && r.source >= .Lock {
 			l.off[d.id] = true
 		}
-		// A managed library or workspace prompt with the same name replaces the
-		// harness's bundled copy (even when turned off for this project).
+		// A managed library prompt replaces the bundled copy everywhere (omitted from defs);
+		// a project-local prompt shadows the bundled copy at launch only when active here.
 		if d.kind == "prompts" && d.owner == "user" && d.shadows_bundled && r.source != .Missing && r.source != .Unsupported {
-			l.off[fmt.tprintf("prompt:%s:%s", harness, d.name)] = true
+			bundled_id := fmt.tprintf("prompt:%s:%s", harness, d.name)
+			_, bundled_present := catalog_def_find(defs, bundled_id, l.workspace)
+			if r.on || !bundled_present do l.off[bundled_id] = true
 		}
 	}
 	l.digest = catalog_digest_ids(active[:])
@@ -187,12 +190,37 @@ catalog_omits :: proc(l: ^Catalog_Launch, id: string) -> bool {
 }
 
 PROMPT_MAX_BYTES :: CUSTOMIZATION_INSTRUCTION_MAX_BYTES
+PROMPT_WORKSPACE_SCOPE :: "\x00workspace:"
+
+when ODIN_TEST {
+	// Test hook invoked right after prompts_open_verified_dir_fd opens a managed prompt directory FD,
+	// before entries are read via openat (used to deterministically exercise parent-symlink races).
+	prompts_test_after_open_dir: proc(dir: string)
+}
 
 Managed_Prompt_File :: struct {
 	name:    string, // stem without .md
 	id:      string, // "prompt:<name>"
 	path:    string, // verified non-symlink file path
 	project: string, // "" = library; else owning workspace path
+	body:    string, // populated only when read_body = true (FD-anchored openat read)
+}
+
+// Resolves the owning project workspace root for a session (matching catalog_launch):
+// a session owned by a registered project resolves to that project's cleaned cwd, even when
+// the tab runs in a worktree or alternate checkout.
+@(private = "package")
+session_prompt_workspace :: proc(s: ^Open_Session, fallback_cwd := "", allocator := context.temp_allocator) -> string {
+	if s != nil && s.project_id != 0 {
+		if ws, err := catalog_workspace_key(s.project_id); err == "" && ws != "" {
+			return strings.clone(ws, allocator)
+		}
+	}
+	cwd := fallback_cwd
+	if cwd == "" && s != nil do cwd = s.cwd
+	if cwd == "" do return ""
+	clean, _ := filepath.clean(cwd, context.temp_allocator)
+	return strings.clone(clean, allocator)
 }
 
 Prompt_Create :: struct {
@@ -271,49 +299,120 @@ prompt_registered_project_dir :: proc(ws: string, allocator := context.temp_allo
 	return "", ""
 }
 
+// Opens a managed prompt directory (and verifies its parent) with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+// pinning an open FD whose canonical path is verified against fs_real_resolve and symlink-free ancestors.
+// Caller must close the returned FD when ok is true.
 @(private = "file")
-prompts_scan_managed_dir :: proc(dir, project: string, dest: ^map[string]Managed_Prompt_File, allocator := context.temp_allocator) {
-	if dir == "" do return
+prompts_open_verified_dir_fd :: proc(dir: string) -> (fd: posix.FD, real_dir: string, ok: bool) {
+	if dir == "" || customization_path_has_dotdot(dir) do return -1, "", false
 	parent := filepath.dir(dir)
-	if memory_is_symlink_path(parent) || memory_is_symlink_path(dir) do return
-	p_ok, p_dev, p_ino := subagent_verify_dir_nofollow(parent)
-	if !p_ok do return
-	d_ok, d_dev, d_ino := subagent_verify_dir_nofollow(dir)
-	if !d_ok do return
-	entries, derr := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
-	if derr != nil do return
-	names := make([dynamic]string, 0, len(entries), context.temp_allocator)
-	for e in entries {
-		if e.name == "" || strings.has_prefix(e.name, ".") || !strings.has_suffix(e.name, ".md") do continue
-		stem := strings.trim_suffix(e.name, ".md")
+	base := filepath.base(dir)
+	if parent == "" || base == "" || base == "." || base == ".." || strings.contains_any(base, "/\\") do return -1, "", false
+	pfd := posix.open(fio_c(strings.clone_to_cstring(parent, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if pfd < 0 do return -1, "", false
+	defer posix.close(pfd)
+	pst: posix.stat_t
+	if posix.fstat(pfd, &pst) != .OK || !posix.S_ISDIR(pst.st_mode) do return -1, "", false
+	real_parent := strings.trim_right(fd_real_path(pfd), "/")
+	if real_parent == "" || real_parent != strings.trim_right(fs_real_resolve(parent), "/") do return -1, "", false
+	if path_has_symlink_ancestor(real_parent, stop_at_home = false) do return -1, "", false
+
+	dfd := posix.openat(pfd, fio_c(strings.clone_to_cstring(base, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if dfd < 0 do return -1, "", false
+	dst: posix.stat_t
+	if posix.fstat(dfd, &dst) != .OK || !posix.S_ISDIR(dst.st_mode) {
+		posix.close(dfd)
+		return -1, "", false
+	}
+	rdir := strings.trim_right(fd_real_path(dfd), "/")
+	expected := fmt.tprintf("%s/%s", real_parent, base)
+	if rdir == "" || rdir != expected || customization_is_agy_profile_path(rdir) {
+		posix.close(dfd)
+		return -1, "", false
+	}
+	return dfd, rdir, true
+}
+
+@(private = "file")
+prompts_collect_managed_dir :: proc(dir, project: string, read_body: bool, dest: ^map[string]Managed_Prompt_File) {
+	dfd, real_dir, ok := prompts_open_verified_dir_fd(dir)
+	if !ok do return
+	defer posix.close(dfd)
+
+	when ODIN_TEST {
+		if prompts_test_after_open_dir != nil do prompts_test_after_open_dir(real_dir)
+	}
+
+	list_fd := posix.dup(dfd)
+	if list_fd < 0 do return
+	dp := posix.fdopendir(list_fd)
+	if dp == nil {
+		posix.close(list_fd)
+		return
+	}
+	defer posix.closedir(dp)
+
+	names := make([dynamic]string, 0, 16, context.temp_allocator)
+	for {
+		ent := posix.readdir(dp)
+		if ent == nil do break
+		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
+		if nm == "" || strings.has_prefix(nm, ".") || !strings.has_suffix(nm, ".md") do continue
+		stem := strings.trim_suffix(nm, ".md")
 		if stem == "" || strings.contains_any(stem, "/\\:") do continue
 		id := fmt.tprintf("prompt:%s", stem)
 		if !catalog_id_ok(id) do continue
-		append(&names, e.name)
+		append(&names, nm)
 	}
 	slice.sort(names[:])
+
 	for name in names {
 		stem := strings.trim_suffix(name, ".md")
-		full := fmt.tprintf("%s/%s", dir, name)
+		full := fmt.tprintf("%s/%s", real_dir, name)
 		if settings_credential_name(full) || settings_credential(full) do continue
-		if memory_is_symlink_path(full) || path_has_symlink_ancestor(full, stop_at_home = false) do continue
-		if path_kind(full) != .File do continue
-		p_ok2, p_dev2, p_ino2 := subagent_verify_dir_nofollow(parent)
-		d_ok2, d_dev2, d_ino2 := subagent_verify_dir_nofollow(dir)
-		if !p_ok2 || !d_ok2 || p_dev2 != p_dev || p_ino2 != p_ino || d_dev2 != d_dev || d_ino2 != d_ino do break
+		body := ""
+		if read_body {
+			// Anchor read directly to the verified directory FD (openat + O_NOFOLLOW + allow_cut = false)
+			// so a parent-symlink swap cannot redirect the open and oversized files are never truncated.
+			res := fsio_read_at(dfd, name, {
+				max_bytes    = PROMPT_MAX_BYTES,
+				allow_cut    = false,
+				nofollow     = true,
+				resolve_real = true,
+				live_cred    = true,
+				refuse_agy   = true,
+			}, context.temp_allocator)
+			if res.err != .None || res.cut || res.real == "" do continue
+			if filepath.dir(res.real) != real_dir || settings_credential_name(res.real) do continue
+			body = string(res.bytes)
+		} else {
+			ffd := posix.openat(dfd, fio_c(strings.clone_to_cstring(name, context.temp_allocator)), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+			if ffd < 0 do continue
+			fst: posix.stat_t
+			valid := posix.fstat(ffd, &fst) == .OK && posix.S_ISREG(fst.st_mode) && fst.st_size >= 0 && i64(fst.st_size) <= PROMPT_MAX_BYTES
+			if valid {
+				rfile := fd_real_path(ffd)
+				if rfile == "" || filepath.dir(rfile) != real_dir ||
+				   credential_fd(ffd, u64(fst.st_dev), u64(fst.st_ino)) ||
+				   settings_credential_name(rfile) || customization_is_agy_profile_path(rfile) {
+					valid = false
+				}
+			}
+			posix.close(ffd)
+			if !valid do continue
+		}
 		dest[stem] = Managed_Prompt_File{
-			name    = strings.clone(stem, allocator),
-			id      = fmt.aprintf("prompt:%s", stem, allocator = allocator),
-			path    = strings.clone(full, allocator),
-			project = strings.clone(project, allocator),
+			name    = stem,
+			id      = fmt.tprintf("prompt:%s", stem),
+			path    = full,
+			project = project,
+			body    = body,
 		}
 	}
 }
 
-// Returns active managed library/project prompts to deliver at launch for `harness` ("pi" | "claude").
-// Project prompts in registered permanent projects override same-named library prompts;
-// catalog_omits(tools, id) filters out prompts turned off globally or for the owning project.
-prompts_launch_files_for :: proc(harness, cwd: string, tools: ^Catalog_Launch = nil, allocator := context.temp_allocator) -> []Managed_Prompt_File {
+@(private = "file")
+prompts_collect_active :: proc(harness, cwd: string, tools: ^Catalog_Launch, read_body: bool, allocator := context.temp_allocator) -> []Managed_Prompt_File {
 	if harness != "pi" && harness != "claude" do return nil
 	if tools != nil && tools.failed do return nil
 	ws := ""
@@ -323,9 +422,9 @@ prompts_launch_files_for :: proc(harness, cwd: string, tools: ^Catalog_Launch = 
 		ws, _ = filepath.clean(cwd, context.temp_allocator)
 	}
 	by_name := make(map[string]Managed_Prompt_File, 8, context.temp_allocator)
-	prompts_scan_managed_dir(prompt_library_dir(context.temp_allocator), "", &by_name, allocator)
+	prompts_collect_managed_dir(prompt_library_dir(context.temp_allocator), "", read_body, &by_name)
 	if pdir, pws := prompt_registered_project_dir(ws, context.temp_allocator); pdir != "" {
-		prompts_scan_managed_dir(pdir, pws, &by_name, allocator)
+		prompts_collect_managed_dir(pdir, pws, read_body, &by_name)
 	}
 	if len(by_name) == 0 do return nil
 	names := make([dynamic]string, 0, len(by_name), context.temp_allocator)
@@ -335,24 +434,36 @@ prompts_launch_files_for :: proc(harness, cwd: string, tools: ^Catalog_Launch = 
 	for name in names {
 		entry := by_name[name]
 		if catalog_omits(tools, entry.id) do continue
-		append(&out, entry)
+		append(&out, Managed_Prompt_File{
+			name    = strings.clone(entry.name, allocator),
+			id      = strings.clone(entry.id, allocator),
+			path    = strings.clone(entry.path, allocator),
+			project = strings.clone(entry.project, allocator),
+			body    = read_body ? strings.clone(entry.body, allocator) : "",
+		})
 	}
 	return out[:]
 }
 
+// Returns active managed library/project prompts to deliver at launch for `harness` ("pi" | "claude").
+// Project prompts in registered permanent projects override same-named library prompts;
+// catalog_omits(tools, id) filters out prompts turned off globally or for the owning project.
+// Oversized (>PROMPT_MAX_BYTES), symlinked, or non-regular prompt files are refused consistently.
+prompts_launch_files_for :: proc(harness, cwd: string, tools: ^Catalog_Launch = nil, allocator := context.temp_allocator) -> []Managed_Prompt_File {
+	return prompts_collect_active(harness, cwd, tools, read_body = false, allocator = allocator)
+}
+
 // Reads active managed library/project prompts for Claude Code plugin staging (`commands/<name>.md`)
-// using O_NOFOLLOW bounded reads, omitting any symlinked, unreadable, or toggled-off prompt.
+// via FD-anchored openat + O_NOFOLLOW reads (allow_cut = false), omitting any symlinked, parent-swapped,
+// oversized, unreadable, or toggled-off prompt.
 @(private = "package")
 prompts_export_claude_commands :: proc(project_cwd: string = "", allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> [dynamic]Subagent_Staged_File {
-	prompts := prompts_launch_files_for("claude", project_cwd, tools, context.temp_allocator)
+	prompts := prompts_collect_active("claude", project_cwd, tools, read_body = true, allocator = context.temp_allocator)
 	out := make([dynamic]Subagent_Staged_File, 0, len(prompts), allocator)
 	for pf in prompts {
-		if memory_is_symlink_path(pf.path) || settings_credential_name(pf.path) || settings_credential(pf.path) do continue
-		raw, _, exists, rerr := subagent_read_file_bounded_nofollow(pf.path, PROMPT_MAX_BYTES, context.temp_allocator)
-		if rerr != "" || !exists do continue
 		append(&out, Subagent_Staged_File{
 			rel  = fmt.aprintf("commands/%s.md", pf.name, allocator = allocator),
-			data = strings.clone(raw, allocator),
+			data = strings.clone(pf.body, allocator),
 			exec = false,
 		})
 	}

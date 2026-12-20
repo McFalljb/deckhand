@@ -393,6 +393,7 @@ catalog_def_find :: proc(defs: []Tool_Def, id: string, workspace := "") -> (^Too
 catalog_workspace :: proc(f: ^Catalog_File, key: string, create := false) -> ^Catalog_Workspace {
 	for &w in f.workspaces do if w.key == key do return &w
 	if !create do return nil
+	if f.workspaces.allocator.procedure == nil do f.workspaces.allocator = context.temp_allocator
 	append(&f.workspaces, Catalog_Workspace{key = key, tools = make([dynamic]Catalog_Entry, context.temp_allocator)})
 	return &f.workspaces[len(f.workspaces) - 1]
 }
@@ -410,6 +411,7 @@ catalog_put :: proc(list: ^[dynamic]Catalog_Entry, id: string, mode: Activation_
 		return
 	}
 	if e == nil {
+		if list.allocator.procedure == nil do list.allocator = context.temp_allocator
 		append(list, Catalog_Entry{id = id})
 		e = &list[len(list) - 1]
 	}

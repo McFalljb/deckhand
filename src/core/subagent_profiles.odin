@@ -3123,9 +3123,64 @@ claude_staged_track_and_gc :: proc(tab_id: u64, cur_hash, real_stage_root: strin
 	claude_staged_gc_locked(real_stage_root, keep)
 }
 
+// Verifies that an existing cached staged plugin directory is a non-symlink tree inside
+// `real_stage_root`, with non-symlink required subdirectories (including `commands/` when
+// `has_commands`, and absent when `!has_commands`), no unexpected entries in `commands/`, and
+// every expected file present as a non-symlink regular file with exact content.
+@(private = "file")
+claude_staged_dir_verified :: proc(real_stage_root, target_dir: string, files: []Claude_Staged_File, has_commands: bool) -> bool {
+	if ok_t, _, _ := subagent_verify_dir_nofollow(target_dir); !ok_t do return false
+	real_target := strings.trim_right(fs_real(target_dir), "/")
+	if real_target == "" || real_target != strings.trim_right(target_dir, "/") || !within(real_target, real_stage_root) do return false
+	req_dirs := [?]string{".claude-plugin", "hooks", "skills", "skills/deckhand", "bin", "agents"}
+	for rel_d in req_dirs {
+		if ok_d, _, _ := subagent_verify_dir_nofollow(fmt.tprintf("%s/%s", real_target, rel_d)); !ok_d do return false
+	}
+	cmd_dir := fmt.tprintf("%s/commands", real_target)
+	expected_cmds := 0
+	for f in files do if strings.has_prefix(f.rel, "commands/") do expected_cmds += 1
+	if has_commands {
+		if ok_c, _, _ := subagent_verify_dir_nofollow(cmd_dir); !ok_c do return false
+		cfd := posix.open(fio_c(strings.clone_to_cstring(cmd_dir, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+		if cfd < 0 do return false
+		dp := posix.fdopendir(cfd)
+		if dp == nil {
+			posix.close(cfd)
+			return false
+		}
+		actual_cmds := 0
+		for {
+			ent := posix.readdir(dp)
+			if ent == nil do break
+			nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
+			if nm == "." || nm == ".." do continue
+			actual_cmds += 1
+		}
+		posix.closedir(dp)
+		if actual_cmds != expected_cmds do return false
+	} else {
+		if memory_is_symlink_path(cmd_dir) || os.exists(cmd_dir) do return false
+	}
+	for f in files {
+		full := fmt.tprintf("%s/%s", real_target, f.rel)
+		if memory_is_symlink_path(full) do return false
+		r := fsio_read(full, {
+			max_bytes       = max(len(f.data), 1),
+			allow_cut       = false,
+			nofollow        = true,
+			resolve_real    = true,
+			check_hardlinks = true,
+			use_fsnap       = false,
+		}, context.temp_allocator)
+		if r.err != .None || r.cut || r.real != full || string(r.bytes) != f.data do return false
+	}
+	return true
+}
+
 // Always stages an immutable content-addressed Claude Code plugin directory
 // `<export_root>/claude-deckhand/<sha256-16>/` combining the bundled plugin assets and all
-// enabled Deckhand subagent `agents/<slug>.md` files (built-ins + custom + trusted project-scoped).
+// enabled Deckhand subagent `agents/<slug>.md` files (built-ins + custom + trusted project-scoped)
+// and active managed library/project prompt `commands/<name>.md` files.
 // Falls back to `bundled_plugin` only when `export_root == ""` or staging cannot proceed.
 claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, allocator := context.temp_allocator, project_cwd := "", tools: ^Catalog_Launch = nil) -> string {
 	if bundled_plugin == "" do return ""
@@ -3207,21 +3262,7 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 	}
 
 	target_dir := fmt.tprintf("%s/%s", real_stage_root, sha16)
-	target_ready := false
-	if ok_t, _, _ := subagent_verify_dir_nofollow(target_dir); ok_t {
-		if os.exists(fmt.tprintf("%s/.claude-plugin/plugin.json", target_dir)) &&
-			os.exists(fmt.tprintf("%s/bin/deckhand", target_dir)) &&
-			os.is_dir(fmt.tprintf("%s/agents", target_dir)) {
-			all_present := true
-			for f in files {
-				if !os.is_file(fmt.tprintf("%s/%s", target_dir, f.rel)) {
-					all_present = false
-					break
-				}
-			}
-			target_ready = all_present
-		}
-	}
+	target_ready := claude_staged_dir_verified(real_stage_root, target_dir, files[:], has_commands)
 
 	if target_ready {
 		claude_stage_touch_mtime(target_dir)
@@ -3246,15 +3287,22 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 			}
 		}
 		if ok {
+			// If a corrupted/compromised cache dir already occupies target_dir, purge it safely
+			// (without following symlinks) before atomically installing the freshly built stage.
+			if memory_is_symlink_path(target_dir) {
+				posix.unlink(strings.clone_to_cstring(target_dir, context.temp_allocator))
+			} else if os.exists(target_dir) {
+				skill_remove_tree_nofollow(real_stage_root, target_dir)
+			}
 			ctmp := strings.clone_to_cstring(tmp_dir, context.temp_allocator)
 			ctgt := strings.clone_to_cstring(target_dir, context.temp_allocator)
 			if posix.rename(ctmp, ctgt) == 0 {
-				target_ready = true
+				target_ready = claude_staged_dir_verified(real_stage_root, target_dir, files[:], has_commands)
 			} else {
 				skill_remove_tree_nofollow(real_stage_root, tmp_dir)
-				// Another process/tab may have atomically staged the exact same content hash.
-				if ok_t, _, _ := subagent_verify_dir_nofollow(target_dir); ok_t &&
-					os.exists(fmt.tprintf("%s/.claude-plugin/plugin.json", target_dir)) {
+				// Another process/tab may have atomically staged the exact same content hash;
+				// accept it ONLY if it passes the full non-symlink/content verification.
+				if claude_staged_dir_verified(real_stage_root, target_dir, files[:], has_commands) {
 					target_ready = true
 				}
 			}

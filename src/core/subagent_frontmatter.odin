@@ -84,12 +84,6 @@ subagent_harness_valid :: proc(raw: string) -> (norm: string, ok: bool) {
 	return "", false
 }
 
-SUBAGENT_FM_SPLIT_OPTS :: Fm_Split_Opts {
-	allow_trailing_ws_open  = true,
-	allow_trailing_ws_close = true,
-	reject_horizontal_rule  = true,
-}
-
 @(private = "package")
 subagent_fm_write_scalar :: proc(b: ^strings.Builder, s: string) {
 	fm_write_scalar(b, s)
@@ -113,13 +107,12 @@ subagent_scan_md :: proc(
 	want_fm: bool,
 ) -> (fm: Subagent_Frontmatter, body: string, has_fm: bool) {
 	if header != nil do header^ = ""
-	s := fm_normalize_text(raw, strip_nul = true, strip_bom = true, normalize_cr = true, allocator = context.temp_allocator)
+	s := fm_normalize_text(raw, strip_nul = true, allocator = context.temp_allocator)
 
-	opts := SUBAGENT_FM_SPLIT_OPTS
-	opts.no_strip_bom = true
-	sp := frontmatter_split(s, opts)
+	sp := frontmatter_split(s, reject_horizontal_rule = true)
+	plain := s[sp.bom_len:]
 	if !sp.found {
-		if want_fm do return {}, strings.clone(strings.trim_space(s), allocator), false
+		if want_fm do return {}, strings.clone(strings.trim_space(plain), allocator), false
 		return {}, "", false
 	}
 	if sp.is_empty_block {
@@ -137,7 +130,7 @@ subagent_scan_md :: proc(
 				message  = "YAML frontmatter starts with '---' but has no closing '---' fence",
 			})
 		}
-		if want_fm do return {}, strings.clone(strings.trim_space(s), allocator), false
+		if want_fm do return {}, strings.clone(strings.trim_space(plain), allocator), false
 		return {}, "", false
 	}
 	if !sp.has_key {
@@ -148,7 +141,7 @@ subagent_scan_md :: proc(
 				message  = "YAML frontmatter block contains no valid 'key: value' entries",
 			})
 		}
-		if want_fm do return {}, strings.clone(strings.trim_space(s), allocator), false
+		if want_fm do return {}, strings.clone(strings.trim_space(plain), allocator), false
 		return {}, "", false
 	}
 

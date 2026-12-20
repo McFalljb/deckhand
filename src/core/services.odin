@@ -565,60 +565,65 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_name := false
 	out.restart, out.start = .On_Failure, .Deckhand
-	it := toml_flat_iter_init(toml_src, strict_basic_strings = true, allocator = context.temp_allocator)
-	for entry in toml_flat_next(&it, context.temp_allocator) {
-		switch entry.kind {
+	it := toml_scan_iter_init(toml_src, allocator = context.temp_allocator)
+	for ev in toml_scan_next(&it, context.temp_allocator) {
+		switch ev.kind {
 		case .Table:
-			return {}, false, fmt.tprintf("sections are not allowed in service.toml: %q", cut_utf8(entry.line, 40))
+			return {}, false, fmt.tprintf("sections are not allowed in service.toml: %q", cut_utf8(ev.raw, 40))
 		case .Malformed:
-			return {}, false, fmt.tprintf("malformed line in service.toml: %q", cut_utf8(entry.line, 40))
+			return {}, false, fmt.tprintf("malformed line in service.toml: %q", cut_utf8(ev.raw, 40))
 		case .Key_Value:
 		}
-		key, raw := entry.key, entry.raw
+		key, val := ev.key, ev.value
 		if key in seen do return {}, false, fmt.tprintf("duplicate key %q in service.toml", key)
 		seen[key] = true
-		str :: proc(raw, key: string) -> (string, bool, string) {
-			v, ok := toml_parse_string(raw, context.temp_allocator)
-			if !ok do return "", false, fmt.tprintf("%s must be a string", key)
-			return v, true, ""
+		str :: proc(ev: Toml_Event) -> (string, bool, string) {
+			if !ev.is_string do return "", false, fmt.tprintf("%s must be a string", ev.key)
+			if strings.index_byte(ev.value, 0) >= 0 do return "", false, fmt.tprintf("%s holds a NUL byte", ev.key)
+			return ev.value, true, ""
 		}
 		switch key {
 		case "name":
-			v, sok, e := str(raw, key)
+			v, sok, e := str(ev)
 			if !sok do return {}, false, e
 			if len(v) > SERVICE_NAME_MAX || strings.contains_any(v, "\r\n") do return {}, false, "name must be one line of at most 80 bytes"
 			out.name = mod_sanitize_label(v, SERVICE_NAME_MAX, context.temp_allocator)
 			if out.name == "" do return {}, false, "name is empty"
 			has_name = true
 		case "description":
-			v, sok, e := str(raw, key)
+			v, sok, e := str(ev)
 			if !sok do return {}, false, e
 			if len(v) > SERVICE_DESC_MAX do return {}, false, "description is longer than 512 bytes"
 			out.description = mod_sanitize_label(v, SERVICE_DESC_MAX, context.temp_allocator)
 		case "argv":
-			arr, aok := toml_parse_string_array(raw, context.temp_allocator)
+			if ev.is_string do return {}, false, "argv must be an array of strings"
+			arr, aok := toml_parse_string_array(val, context.temp_allocator)
 			if !aok do return {}, false, "argv must be an array of strings"
 			if len(arr) == 0 || arr[0] == "" do return {}, false, "argv is empty"
 			if len(arr) > SERVICE_ARGV_MAX do return {}, false, "argv has more than 64 items"
 			n := 0
-			for a in arr do n += len(a)
+			for a in arr {
+				if strings.index_byte(a, 0) >= 0 do return {}, false, "argv holds a NUL byte"
+				n += len(a)
+			}
 			if n > SERVICE_ARGV_BYTES do return {}, false, "argv is longer than 16 KiB"
 			if strings.index_byte(arr[0], '/') >= 0 && !strings.has_prefix(arr[0], "/") do return {}, false, "argv[0] must be a program name or an absolute path"
 			out.argv = arr
 		case "cmd":
-			v, sok, e := str(raw, key)
+			v, sok, e := str(ev)
 			if !sok do return {}, false, e
 			if strings.trim_space(v) == "" do return {}, false, "cmd is empty"
 			if len(v) > SERVICE_ARGV_BYTES do return {}, false, "cmd is longer than 16 KiB"
 			out.cmd = v
 		case "cwd":
-			v, sok, e := str(raw, key)
+			v, sok, e := str(ev)
 			if !sok do return {}, false, e
 			if v == "" || len(v) > 4096 || strings.contains_any(v, "\r\n") do return {}, false, "cwd must be a path"
 			for part in strings.split(v, "/", context.temp_allocator) do if part == ".." do return {}, false, "cwd must not name .."
 			out.cwd = v
 		case "pass_env":
-			arr, aok := toml_parse_string_array(raw, context.temp_allocator)
+			if ev.is_string do return {}, false, "pass_env must be an array of names"
+			arr, aok := toml_parse_string_array(val, context.temp_allocator)
 			if !aok do return {}, false, "pass_env must be an array of names"
 			if len(arr) > SERVICE_PASS_ENV_MAX do return {}, false, "pass_env has more than 32 names"
 			for x in arr {
@@ -627,22 +632,23 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 			}
 			out.pass_env = arr
 		case "ports":
-			ports, pok := service_parse_ports(raw)
+			if ev.is_string do return {}, false, "ports must be at most 8 different numbers from 1024 to 65535"
+			ports, pok := service_parse_ports(val)
 			if !pok do return {}, false, "ports must be at most 8 different numbers from 1024 to 65535"
 			out.ports = ports
 		case "open":
-			v, sok, e := str(raw, key)
+			v, sok, e := str(ev)
 			if !sok do return {}, false, e
 			out.open = v
 		case "health":
-			v, sok, e := str(raw, key)
+			v, sok, e := str(ev)
 			if !sok do return {}, false, e
 			if !strings.has_prefix(v, "tcp:") do return {}, false, `health must be "tcp:<port>"`
 			n, nok := strconv.parse_int(v[4:], 10)
 			if !nok || n < 1024 || n > 65535 do return {}, false, `health must be "tcp:<port>"`
 			out.health_port = n
 		case "restart":
-			v, sok, e := str(raw, key)
+			v, sok, e := str(ev)
 			if !sok do return {}, false, e
 			switch v {
 			case "always":     out.restart = .Always
@@ -651,7 +657,7 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 			case:              return {}, false, `restart must be "always", "on-failure" or "never"`
 			}
 		case "start":
-			v, sok, e := str(raw, key)
+			v, sok, e := str(ev)
 			if !sok do return {}, false, e
 			switch v {
 			case "deckhand": out.start = .Deckhand
@@ -664,6 +670,7 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 			return {}, false, fmt.tprintf("unknown key %q in service.toml", key)
 		}
 	}
+	if it.failed do return {}, false, "malformed value in service.toml"
 	if !has_name do return {}, false, "service.toml has no name"
 	if (len(out.argv) > 0) == (out.cmd != "") do return {}, false, "give argv or cmd (one of them)"
 	if out.open != "" {
@@ -676,7 +683,7 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 
 // `[8787, 8788]`: at most 8 different ports from 1024 to 65535.
 service_parse_ports :: proc(raw: string) -> (ports: []int, ok: bool) {
-	nums, nok := toml_parse_int_array(raw, context.temp_allocator, unsigned_only = true, allow_trailing_comma = false)
+	nums, nok := toml_parse_int_array(raw, context.temp_allocator)
 	if !nok || len(nums) > SERVICE_PORTS_MAX do return nil, false
 	for n, i in nums {
 		if n < 1024 || n > 65535 do return nil, false

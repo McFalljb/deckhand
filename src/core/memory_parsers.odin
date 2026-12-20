@@ -163,13 +163,13 @@ memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
 // and also extracts inner `$(...)` and backtick subshell commands (even inside double quotes).
 @(private = "package")
 memory_shell_extract_segments :: proc(cmd: string, out: ^[dynamic]string, depth := 0) {
-	shell_split_segments_into(cmd, out, SHELL_SPLIT_SECRET, depth)
+	shell_split_segments_into(cmd, out, SHELL_MODE_SECRET_SCAN, depth)
 }
 
 // Quote-aware tokenizer for a single shell segment (secret-detection mode).
 @(private = "package")
 memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
-	toks, _ := shell_tokenize_texts(seg, SHELL_TOK_SECRET)
+	toks, _ := shell_tokenize_texts(seg, SHELL_MODE_SECRET_SCAN)
 	return toks
 }
 
@@ -3798,34 +3798,58 @@ codex_sed_is_readonly_print_expr :: proc(expr: string) -> bool {
 
 // Checks whether a single shell command segment is strictly a read-only file viewer
 // (cat, head, tail, less, more, bat, nl, or sed in strict read-only print form
-// `sed -n '<N>[,<M>]p' <path>`) with no unquoted output redirection (`>` / `>>`).
-@(private = "package")
-codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
+// `sed -n '<N>[,<M>]p' [--] <path>`) with no unquoted output redirection (`>` / `>>`)
+// and no executable command substitution (`$(...)` or `` `...` `` unquoted or inside `"..."`).
+// Returns the non-comment operand tokens to inspect for managed SKILL.md paths.
+@(private = "file")
+codex_shell_seg_readonly_args :: proc(seg: string) -> (paths: []string, ok: bool) {
 	s := strings.trim_space(seg)
-	if s == "" do return false
+	if s == "" do return nil, false
 
-	// Reject any unquoted output redirection (`>`, `>>`, `1>`, etc.).
+	// Reject any unquoted output redirection (`>`, `>>`, `1>`, etc.) and any unquoted or
+	// double-quoted command substitution (`$(...)` or backticks); stop at unquoted `#` comments
+	// only at a true unescaped word boundary (not after `\ `).
 	quote: u8 = 0
+	at_word_start := true
 	for i := 0; i < len(s); i += 1 {
 		ch := s[i]
-		if quote != 0 {
-			if ch == '\\' && quote == '"' && i + 1 < len(s) { i += 1; continue }
-			if ch == quote do quote = 0
+		if quote == '\'' {
+			if ch == '\'' do quote = 0
 			continue
 		}
-		if ch == '\\' && i + 1 < len(s) { i += 1; continue }
-		if ch == '\'' || ch == '"' { quote = ch; continue }
-		if ch == '>' do return false
+		if quote == '"' {
+			if ch == '\\' && i + 1 < len(s) { i += 1; continue }
+			if ch == '"' { quote = 0; continue }
+			if ch == '`' || (ch == '$' && i + 1 < len(s) && s[i + 1] == '(') do return nil, false
+			continue
+		}
+		if ch == '\\' && i + 1 < len(s) {
+			at_word_start = false
+			i += 1
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			at_word_start = false
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			at_word_start = true
+			continue
+		}
+		if ch == '#' && at_word_start do break
+		if ch == '>' || ch == '`' || (ch == '$' && i + 1 < len(s) && s[i + 1] == '(') do return nil, false
+		at_word_start = false
 	}
 
-	toks, _ := shell_tokenize_texts(s, SHELL_TOK_CODEX_VIEWER)
-	if len(toks) < 2 do return false
+	toks, terr := shell_tokenize_texts(s, SHELL_MODE_STANDARD, strict = true)
+	if terr != .None || len(toks) < 2 do return nil, false
 
 	fi := 0
 	for fi < len(toks) {
 		tok := toks[fi]
 		eq := strings.index_byte(tok, '=')
-		if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "/") && !strings.has_prefix(tok, "./") {
+		if eq > 0 && env_name_valid(tok[:eq]) {
 			fi += 1
 			continue
 		}
@@ -3835,39 +3859,48 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 		}
 		break
 	}
-	if fi >= len(toks) do return false
+	if fi + 1 >= len(toks) do return nil, false
 
 	raw_exe := toks[fi]
 	slash := strings.last_index_byte(raw_exe, '/')
 	base := strings.to_lower(slash >= 0 ? raw_exe[slash + 1:] : raw_exe, context.temp_allocator)
 	switch base {
 	case "cat", "head", "tail", "less", "more", "bat", "nl":
-		return true
+		return toks[fi + 1:], true
 	case "sed":
 		// Strict allowlist: accept ONLY read-only print form `sed -n '<N>[,<M>]p' [--] <path>`
 		// (rejects -I, -i, -i.bak, `s/x/y/w ...`, GNU `e`, extra flags, etc.).
 		args := toks[fi + 1:]
-		path_arg := ""
+		path_idx := -1
 		if len(args) == 3 && args[0] == "-n" && codex_sed_is_readonly_print_expr(args[1]) {
-			path_arg = args[2]
+			path_idx = 2
 		} else if len(args) == 4 && args[0] == "-n" && codex_sed_is_readonly_print_expr(args[1]) && args[2] == "--" {
-			path_arg = args[3]
+			path_idx = 3
 		}
-		if path_arg == "" || strings.has_prefix(path_arg, "-") do return false
-		return true
+		if path_idx < 0 || args[path_idx] == "" || strings.has_prefix(args[path_idx], "-") do return nil, false
+		return args[path_idx:path_idx + 1], true
 	}
-	return false
+	return nil, false
+}
+
+@(private = "package")
+codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
+	_, ok := codex_shell_seg_readonly_args(seg)
+	return ok
 }
 
 // Splits a Codex shell command quote-aware on `;`, `&&`, `||`, `|`, `\n` and extracts managed
-// SKILL.md reads ONLY from segments running an allowlisted read-only viewer.
-@(private = "file")
+// SKILL.md reads ONLY from parsed non-comment operand tokens of allowlisted read-only viewers.
+@(private = "package")
 codex_extract_shell_readonly_skill_reads :: proc(cmd: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if cmd == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
-	segs := shell_split_segments(cmd, SHELL_SPLIT_CODEX_VIEWER)
+	segs := shell_split_segments(cmd, SHELL_MODE_STANDARD)
 	for seg in segs {
-		if codex_shell_seg_is_readonly_viewer(seg) {
-			codex_extract_managed_skill_reads(seg, roots, dst, alloc)
+		if paths, ok := codex_shell_seg_readonly_args(seg); ok {
+			for p in paths {
+				if p == "" || strings.has_prefix(p, "-") do continue
+				codex_extract_managed_skill_reads(p, roots, dst, alloc)
+			}
 		}
 	}
 }

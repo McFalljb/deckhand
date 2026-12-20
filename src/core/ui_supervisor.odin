@@ -1070,6 +1070,148 @@ ui_worktree_copy_text :: proc(root: string, args: json.Object, web: bool) -> str
 	return ""
 }
 
+// The originating host supplies the command door. A browser never receives a
+// window runner or selects its caller from the effect's arguments.
+Ui_Native_Window :: struct {
+	data: rawptr,
+	desk: ^State,
+	run: proc(data: rawptr, cmd: Command, bundled: bool) -> Result,
+	find: proc(id: u64) -> (^Open_Session, ^Tab, int),
+	clipboard: proc(text: string),
+	toast: proc(text: string),
+	undo: ^Files_Undo_Stack,
+	generation: ^u64,
+	platform: string,
+	action: proc(id: string),
+	redraw: ^bool,
+}
+
+@(private)
+ui_native_send :: proc(w: ^Ui_Native_Window, cmd: Command, bundled := false) -> (Result, string) {
+	if w != nil {
+		r := w.run(w.data, cmd, bundled)
+		return r, r.error
+	}
+	reply: Web_Batch_Result
+	why := link_web_effect(command_wire_json(cmd), false, &reply)
+	return reply.result, why
+}
+
+ui_native_worktree_copy :: proc(root: string, o: json.Object, clipboard: proc(text: string), web: bool) -> string {
+	if clipboard == nil do return "Clipboard unavailable"
+	text := ui_worktree_copy_text(root, o, web)
+	if text == "" do return "Worktree or branch changed"
+	clipboard(text)
+	return ""
+}
+
+// Open in the owning session first. A failed open never focuses the drop
+// target, and moving the only tab out of another pane would collapse it.
+ui_native_open :: proc(id, root: string, page: int, o: json.Object, w: ^Ui_Native_Window = nil) -> string {
+	web, drop := w == nil, id == "drop_open"
+	desk := web ? &state : w.desk
+	path := string(o["path"].(json.String) or_else "")
+	if web {
+		path = ui_web_file_path(root, path)
+		if desk.layout.left_tab != .Files || path == "" do return "Select the visible item again"
+	}
+	if (web || !drop) && !files_batch_paths(root, {path}, page, web) do return "Select the visible item again"
+	if id == "explorer_open_terminal" {
+		if !files_terminal_here(root) do return "Open the session's own checkout to start a terminal"
+		dir := files_paste_target(root, path, path_kind(path) == .Dir)
+		r, why := ui_native_send(w, New_Shell_Tab{session = desk.current_session, cwd = dir})
+		if web && why == "" && !r.ok do return "Could not open a terminal here"
+		return why
+	}
+	pane, before: u64
+	if drop {
+		pane = u64(o["pane"].(json.Integer) or_else 0)
+		if web ? path_kind(path) == .Dir : os.is_dir(path) do return ""
+		s := cur()
+		if pane != 0 && (s == nil || session_pane(s, pane) == nil) do return web ? "The pane closed" : "the pane closed"
+		if !web && s != nil {
+			if tree_for_pane(s, pane) != &s.ide do pane = 0
+			before = s.active_tab
+		}
+	}
+	cmd: Command = Open_File{path = path}
+	if web do cmd = Show_File{path = path}
+	r, why := ui_native_send(w, cmd, bundled = drop)
+	if web && why != "" || !r.ok || r.pending || r.created_id == 0 do return why
+	if !web && drop && r.data != "" {
+		// A binary/oversized file can open a refusal tab instead of failing.
+		data: struct {refused: string}
+		if ok, _ := atlas_wire_decode(r.data, &data); ok && data.refused != "" {
+			if before != 0 do ui_native_send(w, Focus_Tab{tab_id = before}, bundled = true)
+			return ""
+		}
+	}
+	if drop && pane == 0 do return ""
+	lookup := web ? find_tab : w.find
+	owner, tab, _ := lookup(r.created_id)
+	if tab != nil {
+		if pane_tab_count(owner, tab.pane) <= 1 do return ""
+		if !drop {
+			_, err := ui_native_send(w, Split_Pane{pane = tab.pane, direction = .Right, tab_id = tab.id})
+			return err
+		}
+		if tab.pane == pane || session_pane(owner, pane) == nil do return ""
+	} else if web || !drop do return "" // a new tab may not yet be in the window replica
+	_, err := ui_native_send(w, Move_Tab{tab_id = r.created_id, pane = pane, index = -1}, bundled = true)
+	return err
+}
+
+ui_native_filter_submit :: proc(root: string, o: json.Object, timer: ^Files_Filter_Timer, w: ^Ui_Native_Window = nil) -> string {
+	text := string(o["text"].(json.String) or_else "")
+	files_filter_delay(timer)
+	if root == "" || w == nil && state.layout.left_tab != .Files || strings.trim_space(text) == "" do return ""
+	r, why := ui_native_send(w, Set_Files_Filter{text = text}, bundled = true)
+	if w == nil && why != "" do return why
+	if !r.ok do return r.error
+	if w == nil do viewer.explorer_page = 0
+	files_filter_delay(timer, text, root)
+	if w == nil do ui_sup.sent_version = ~state.version
+	return why
+}
+
+ui_native_page :: proc(o: json.Object, page: ^int, web: bool) -> string {
+	n := o["page"].(json.Integer) or_else -1
+	limit := web ? FILES_ROWS_MAX / UI_VIEW_FILES_MAX : FILES_ROWS_MAX
+	if n < 0 || n > json.Integer(limit) do return web ? "Invalid page" : "invalid page"
+	page^ = int(n)
+	return ""
+}
+
+ui_native_refresh :: proc(root: string, web: bool) {
+	// Preserve each host's invalidation order.
+	if web do files_refresh()
+	fs_model_changed(root)
+	if !web do files_refresh()
+}
+
+// A missing search string opens the search UI; even an empty string is a
+// submitted query and clears the previous search.
+ui_native_search :: proc(search: ^Ui_Search, root: string, o: json.Object, a: runtime.Allocator, w: ^Ui_Native_Window = nil) -> string {
+	text, typed := o["text"].(json.String)
+	if !typed {
+		if w == nil do return link_web_effect(command_wire_json(Set_Focus{"project_search"}), false)
+		w.action("search_project")
+		return ""
+	}
+	root := root
+	if w == nil {
+		if state.focus_widget != "project_search" || len(text) > 4096 do return "Search changed"
+	} else {
+		if w.platform == "web" do return "only in the local window"
+		w.generation^ += 1
+		root = uv_files_root(w.desk)
+	}
+	if why := ui_search_start(search, root, string(text), a); why != "" do return why
+	if w == nil do ui_sup.sent_version = ~state.version
+	else do w.redraw^ = true
+	return ""
+}
+
 @(private)
 ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, approved: bool) -> string {
 	e, _ := effect.(json.Object)
@@ -1081,72 +1223,28 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	if kind == "native" {
 		// Bundled browser equivalents never invoke native window actions.
 		if origin.trust != .Bundled || origin.provider != "deckhand" do return "This action is only available at the Mac"
+		args, _ := d["args"].(json.Object)
 		if id == "changes_select" || id == "changes_open_hunk" {
-			args, _ := d["args"].(json.Object)
-			return web_change_action(id, args)
+			return ui_native_change(id, args)
 		}
 		root := ui_web_files_root()
 		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
 		switch id {
 		case "worktree_copy":
-			args, _ := d["args"].(json.Object)
-			text := ui_worktree_copy_text(root, args, web = true)
-			if text == "" do return "Worktree or branch changed"
-			window_clipboard_set(text)
+			if why := ui_native_worktree_copy(root, args, window_clipboard_set, web = true); why != "" do return why
 		case "drop_open", "explorer_open_terminal", "explorer_open_side":
-			args, _ := d["args"].(json.Object)
-			path := ui_web_file_path(root, string(args["path"].(json.String) or_else ""))
-			if state.layout.left_tab != .Files || path == "" || !files_batch_paths(root, {path}, viewer.explorer_page, web = true) do return "Select the visible item again"
-			reply: Web_Batch_Result
-			if id == "explorer_open_terminal" {
-				if !files_terminal_here(root) do return "Open the session's own checkout to start a terminal"
-				dir := files_paste_target(root, path, path_kind(path) == .Dir)
-				if why := link_web_effect(command_wire_json(New_Shell_Tab{session = state.current_session, cwd = dir}), false, &reply); why != "" do return why
-				if !reply.result.ok do return "Could not open a terminal here"
-				return ""
-			}
-			pane := u64(args["pane"].(json.Integer) or_else 0)
-			if id == "drop_open" {
-				if path_kind(path) == .Dir do return ""
-				if pane != 0 && (cur() == nil || session_pane(cur(), pane) == nil) do return "The pane closed"
-			}
-			why := link_web_effect(command_wire_json(Show_File{path = path}), false, &reply)
-			if why != "" || !reply.result.ok || reply.result.pending || reply.result.created_id == 0 do return why
-			if s, tab, _ := find_tab(reply.result.created_id); s != nil && pane_tab_count(s, tab.pane) > 1 {
-				if id == "drop_open" {
-					if pane == 0 || tab.pane == pane || session_pane(s, pane) == nil do return ""
-					return link_web_effect(command_wire_json(Move_Tab{tab_id = tab.id, pane = pane, index = -1}), false)
-				}
-				return link_web_effect(command_wire_json(Split_Pane{pane = tab.pane, direction = .Right, tab_id = tab.id}), false)
-			}
-			return ""
+			return ui_native_open(id, root, viewer.explorer_page, args)
 		case "explorer_insert", "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_undo":
-			args, _ := d["args"].(json.Object)
-			return ui_web_batch(id, root, args)
+			_, why := ui_native_batch(id, root, viewer.explorer_page, args)
+			return why
 		case "search_project":
-			args, _ := d["args"].(json.Object)
-			text, typed := args["text"].(json.String)
-			if !typed do return link_web_effect(command_wire_json(Set_Focus{"project_search"}), false)
-			if state.focus_widget != "project_search" || len(text) > 4096 do return "Search changed"
-			if why := ui_search_start(&viewer.search, root, string(text), runtime.heap_allocator()); why != "" do return why
+			return ui_native_search(&viewer.search, root, args, runtime.heap_allocator())
 		case "files_refresh":
-			files_refresh()
-			fs_model_changed(root)
+			ui_native_refresh(root, web = true)
 		case "explorer_filter_submit":
-			args, _ := d["args"].(json.Object)
-			text := string(args["text"].(json.String) or_else "")
-			files_filter_delay(&ui_sup.filter_timer)
-			if state.layout.left_tab != .Files || strings.trim_space(text) == "" do return ""
-			reply: Web_Batch_Result
-			if why := link_web_effect(command_wire_json(Set_Files_Filter{text = text}), false, &reply); why != "" do return why
-			if !reply.result.ok do return reply.result.error
-			viewer.explorer_page = 0
-			files_filter_delay(&ui_sup.filter_timer, text, root)
+			return ui_native_filter_submit(root, args, &ui_sup.filter_timer)
 		case "explorer_page":
-			args, _ := d["args"].(json.Object)
-			page := args["page"].(json.Integer) or_else -1
-			if page < 0 || page > FILES_ROWS_MAX / UI_VIEW_FILES_MAX do return "Invalid page"
-			viewer.explorer_page = int(page)
+			if why := ui_native_page(args, &viewer.explorer_page, web = true); why != "" do return why
 		case: return "This action is only available at the Mac"
 		}
 		ui_sup.sent_version = ~state.version
@@ -1759,34 +1857,59 @@ web_changes_root_allowed :: proc(root: string) -> bool {
 	return base != "" && wt_sibling_err(base, root, true) == ""
 }
 
-@(private = "file")
-web_change_action :: proc(id: string, o: json.Object) -> string {
+// Both views select the exact listed change. Only the browser needs a fresh
+// checkout authorization and only the window can supply an editor cursor.
+ui_native_change :: proc(id: string, o: json.Object, w: ^Ui_Native_Window = nil, cursor: proc(tab: u64) -> int = nil) -> string {
+	web := w == nil
 	tab := active_tab()
-	if viewport_live == 0 || tab == nil || tab.machine != 0 || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) do return "Not the active local tab"
+	if tab == nil || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) || web && (viewport_live == 0 || tab.machine != 0) {
+		return web ? "Not the active local tab" : "not the active local tab"
+	}
 	c, ok := tab.kind.(Changes_Tab)
-	if !ok || !web_changes_root_allowed(c.root) do return "Checkout changed"
+	if !ok do return web ? "Checkout changed" : "not a Changes tab"
+	v: ^Changes_View
 	root := c.root
+	if web {
+		if !web_changes_root_allowed(root) do return "Checkout changed"
+		v = &viewer.changes
+	} else {
+		v = changes_view(tab.id)
+		if v == nil do return "no Changes view"
+		root = v.root
+	}
 	path := string(o["path"].(json.String) or_else "")
 	status := change_status_of_wire(string(o["status"].(json.String) or_else ""))
 	scope := string(o["scope"].(json.String) or_else "")
-	r := changes_repo(root)
-	if r == nil || status == 0 || (scope != "committed" && scope != "uncommitted") do return "Invalid change"
-	f := changes_find(r, path, scope == "committed" ? .Committed : .Uncommitted, status)
-	if !web_change_allowed(root, f) do return "Change unavailable"
-	v := &viewer.changes
+	if status == 0 || (scope != "committed" && scope != "uncommitted") do return web ? "Invalid change" : "invalid change"
+	repo := changes_repo(root)
+	if web && repo == nil do return "Invalid change"
+	f := changes_find(repo, path, scope == "committed" ? .Committed : .Uncommitted, status)
+	if web && !web_change_allowed(root, f) do return "Change unavailable"
+	if f == nil do return "change no longer listed"
 	if id == "changes_select" {
-		if v.tab_id != tab.id || v.root != root {
+		if web && (v.tab_id != tab.id || v.root != root) {
 			web_changes_clear(v)
 			v.tab_id, v.root = tab.id, strings.clone(root)
 		}
 		staged := bool(o["staged"].(json.Boolean) or_else false)
 		changes_select(v, f.path, f.scope, f.status, staged && f.staged == .Partly)
-		ui_sup.sent_version = ~state.version
+		if web do ui_sup.sent_version = ~state.version
+		else do w.generation^ += 1
 		return ""
 	}
-	if v.tab_id != tab.id || v.root != root || !changes_is_selected(v, f^) || v.diff_gen == 0 || v.diff_loading || f.status == 'D' do return "Cannot open this change"
-	// web_change_allowed just checked both paths on this exact listed entry.
-	return link_web_effect(command_wire_json(Show_File{path = fmt.tprintf("%s/%s", root, f.path), line = diff_new_line(v.diff, 0)}), false)
+	if web && (v.tab_id != tab.id || v.root != root || v.diff_gen == 0) do return "Cannot open this change"
+	if !changes_is_selected(v, f^) || v.diff_loading || f.credential || f.binary || f.status == 'D' do return web ? "Cannot open this change" : "cannot open this change"
+	abs := fmt.tprintf("%s/%s", root, f.path)
+	if web {
+		// web_change_allowed just checked both paths on this exact listed entry.
+		return link_web_effect(command_wire_json(Show_File{path = abs, line = diff_new_line(v.diff, 0)}), false)
+	}
+	row := cursor(tab.id)
+	if row < 0 do return "cannot open this change"
+	abs = fs_real(abs)
+	if !within(abs, root) || changes_credential(abs) do return "cannot open this path"
+	r, _ := ui_native_send(w, Open_File{session = w.desk.current_session, path = abs, line = diff_new_line(v.diff, row)})
+	return r.ok ? "" : r.error
 }
 
 web_diff_done :: proc(c: Changes_Diff_Done) {

@@ -511,6 +511,8 @@ export interface Profile {
 	inPlace: boolean;
 	/** Set by `prepareProfile`: whether the `deckhand-first` PreToolUse hook is installed in `<geminiHome>/config/hooks.json`. */
 	deckhandFirstHook?: boolean;
+	/** Set by `prepareProfile`: whether the normal session's `deckhand-pi` agent is installed. */
+	piAgent?: boolean;
 	/** Set by `prepareProfile` when `{ noTools: true }`: whether `<geminiHome>/config/agents/deckhand-notools.md` is installed. */
 	noToolsAgent?: boolean;
 }
@@ -659,6 +661,18 @@ export function runDir(p: Profile): string {
 	return fs.mkdtempSync(path.join(p.tmpDir, `${process.pid}-`));
 }
 
+export const DECKHAND_PI_AGENT_NAME = "deckhand-pi";
+
+// agy attaches MCP access via inheritMcp; MCP helpers aren't registered native tools.
+const DECKHAND_PI_AGENT_CONTENT = `---
+name: ${DECKHAND_PI_AGENT_NAME}
+description: Deckhand pi session agent
+inheritMcp: true
+tools: [read_file, edit_file, write_file, run_command, manage_task]
+---
+Use native tools for files and shell commands. For everything else, use the deckhand-pi MCP server.
+`;
+
 /** Name of the tool-less agent written to managed profiles for Atlas `DECKHAND_NO_TOOLS=1` runs. */
 export const DECKHAND_NOTOOLS_AGENT_NAME = "deckhand-notools";
 
@@ -670,17 +684,18 @@ const DECKHAND_NOTOOLS_AGENT_CONTENT =
 	"---\n" +
 	"You are running in a tool-less analysis session. Answer directly in text without attempting to call any tools.\n";
 
-/** agy's arguments for a profile (t3code buildAntigravityAcpSpawnInput); `--login` for the code sign-in. */
-export const agyArgs = (p: Profile, login = false, opts?: { noTools?: boolean; noToolsAgent?: boolean }) => [
-	"acp",
-	"--gemini-dir",
-	p.geminiHome,
-	"--app-data-dir",
-	"antigravity-acp",
-	...(login ? ["--login"] : []),
-	...(!login && opts?.noTools ? ["--include-default-customizations=false"] : []),
-	...(!login && opts?.noTools && opts?.noToolsAgent ? ["--agent", DECKHAND_NOTOOLS_AGENT_NAME] : []),
-];
+/** agy's arguments for a profile. The launcher gates session options on supportsNoToolsFlags. */
+export function agyArgs(p: Profile, login = false, opts?: { noTools?: boolean; noToolsAgent?: boolean; piAgent?: boolean }) {
+	const args = ["acp", "--gemini-dir", p.geminiHome, "--app-data-dir", "antigravity-acp"];
+	if (login) return [...args, "--login"];
+	if (opts?.noTools) {
+		args.push("--include-default-customizations=false");
+		if (!p.inPlace && opts.noToolsAgent) args.push("--agent", DECKHAND_NOTOOLS_AGENT_NAME);
+	} else if (!p.inPlace && opts?.piAgent === true) {
+		args.push("--include-default-customizations=false", "--agent", DECKHAND_PI_AGENT_NAME);
+	}
+	return args;
+}
 
 /** Whether agy keeps a saved Google sign-in in the profile (its file storage: the file is only stat'ed, never read). A display hint only: agy also reads the keychain. */
 /** A saved sign-in: a regular file (a link to one too), as the core's agy_signed_in_file. */
@@ -765,14 +780,8 @@ export function ensureDeckhandFirstHook(geminiHome: string): boolean {
 	}
 }
 
-/**
- * Ensures `<geminiHome>/config/agents/deckhand-notools.md` exists in a Deckhand-managed profile
- * with `tools: []` so Atlas `DECKHAND_NO_TOOLS=1` runs suppress all built-in tools natively.
- * Mirrors `ensureDeckhandFirstHook`'s security invariants: refuses symlinks on `config/`, `agents/`,
- * or `deckhand-notools.md`, creates `0700` dirs, skips rewrite if identical, writes atomically
- * with `0600`, and fails open returning `false` on any filesystem error.
- */
-export function ensureNoToolsAgent(geminiHome: string): boolean {
+/** Managed profiles only. Refuse symlinks at each level; leave identical files untouched. */
+function ensureAgent(geminiHome: string, name: string, content: string): boolean {
 	try {
 		const configDir = path.join(geminiHome, "config");
 		const cfgStat = fs.lstatSync(configDir, { throwIfNoEntry: false });
@@ -788,34 +797,43 @@ export function ensureNoToolsAgent(geminiHome: string): boolean {
 		} else {
 			fs.mkdirSync(agentsDir, { mode: 0o700 });
 		}
-		const agentFile = path.join(agentsDir, `${DECKHAND_NOTOOLS_AGENT_NAME}.md`);
+		const agentFile = path.join(agentsDir, `${name}.md`);
 		const fileStat = fs.lstatSync(agentFile, { throwIfNoEntry: false });
 		if (fileStat) {
 			if (fileStat.isSymbolicLink() || !fileStat.isFile()) return false;
-			if (fs.readFileSync(agentFile, "utf8") === DECKHAND_NOTOOLS_AGENT_CONTENT) return true;
+			if (fs.readFileSync(agentFile, "utf8") === content) return true;
 		}
-		writeAtomic(agentFile, DECKHAND_NOTOOLS_AGENT_CONTENT);
+		writeAtomic(agentFile, content);
 		return true;
 	} catch {
 		return false;
 	}
 }
 
+export function ensurePiAgent(geminiHome: string): boolean {
+	return ensureAgent(geminiHome, DECKHAND_PI_AGENT_NAME, DECKHAND_PI_AGENT_CONTENT);
+}
+
+export function ensureNoToolsAgent(geminiHome: string): boolean {
+	return ensureAgent(geminiHome, DECKHAND_NOTOOLS_AGENT_NAME, DECKHAND_NOTOOLS_AGENT_CONTENT);
+}
+
 /**
  * Makes the profile: its folders (0700), the method in settings.json (no credential), links to
  * the user's ~/.gemini skills and rules (t3code linkAntigravityUserConfig), the `deckhand-first`
- * PreToolUse hook in `config/hooks.json`, and (when `opts.noTools`) the `deckhand-notools` agent.
+ * PreToolUse hook in `config/hooks.json`, and the session agent (`deckhand-pi` by default,
+ * `deckhand-notools` for tool-less runs, neither for probes or unsupported versions).
  * Returns it. A folder used in place is the user's own: only its antigravity-acp/ is made (0700;
  * one already there is left as it is), nothing is linked into it, no hooks.json or agents file is
  * written and its mode is never changed; it must exist.
  */
-export function prepareProfile(root: string, a: Account, home = os.homedir(), opts?: { noTools?: boolean }): Profile {
+export function prepareProfile(root: string, a: Account, home = os.homedir(), opts?: { noTools?: boolean; piAgent?: boolean }): Profile {
 	const p = profileOf(root, a);
 	if (p.inPlace) {
 		if (!fs.statSync(p.geminiHome, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`The folder of the Antigravity account "${a.name}" is not there: ${p.geminiHome}`);
 		for (const d of [p.acpDir, p.tmpDir]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 		writeSettings(p, a);
-		return { ...p, deckhandFirstHook: false, noToolsAgent: false };
+		return { ...p, deckhandFirstHook: false, piAgent: false, noToolsAgent: false };
 	}
 	for (const d of [root, path.dirname(p.geminiHome), p.geminiHome, p.acpDir, p.tmpDir]) {
 		fs.mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -826,8 +844,9 @@ export function prepareProfile(root: string, a: Account, home = os.homedir(), op
 	// USER_CONFIG must not include plugins or recreate a withdrawn link.
 	linkUserConfig(p.geminiHome, path.join(home, ".gemini"));
 	const deckhandFirstHook = ensureDeckhandFirstHook(p.geminiHome);
-	const noToolsAgent = opts?.noTools === true ? ensureNoToolsAgent(p.geminiHome) : false;
-	return { ...p, deckhandFirstHook, noToolsAgent };
+	const piAgent = !opts?.noTools && opts?.piAgent !== false && ensurePiAgent(p.geminiHome);
+	const noToolsAgent = opts?.noTools === true && ensureNoToolsAgent(p.geminiHome);
+	return { ...p, deckhandFirstHook, piAgent, noToolsAgent };
 }
 
 /** The sign-in method (and GCP project) in the profile's antigravity-acp/settings.json: no credential. */

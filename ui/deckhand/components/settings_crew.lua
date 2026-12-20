@@ -37,11 +37,15 @@ local function native(p, st, x, i)
 	local open = st.panel == key
 	local copy
 	if open then
-		local args = {source_path = x.path, archive_native = false, slug = st.drafts[key]}
+		local archive = x.can_archive == true and not st.keep_source
+		local args = {source_path = x.path, archive_native = archive, slug = st.drafts[key]}
 		local target, valid = destination(p, st, args)
 		copy = ui.column{key = "copy", gap = 8,
-			ui.text{key = "hint", x.already_in_deckhand and "A profile already uses this name. Choose a new slug to keep both." or "Copy into Deckhand and leave the original in place.", wrap = true, tone = "secondary"},
+			ui.text{key = "hint", x.already_in_deckhand and "A profile already uses this name. Choose a new slug to keep both."
+				or archive and "You can restore the original from Activity & Audit." or "Copy into Deckhand and leave the original in place.", wrap = true, tone = "secondary"},
 			target,
+			ui.toggle{key = "archive", label = archive and "Archive original (recommended)" or "Archive original", disabled = not x.can_archive, on = archive,
+				on_toggle = ui.intent("archive-native")},
 			ui.column{key = "name", gap = 8, field(st, key, "New slug (optional)", nil, "adopt-slug"),
 				k.button{key = "adopt", label = "Copy profile", intent = "primary", disabled = not valid, on_press = deck.act("subagent_adopt", args)}}}
 	end
@@ -101,7 +105,7 @@ end
 
 return ui.component{
 	id = "deckhand.settings_crew",
-	state = {schema = 1, defaults = {drafts = {}, target = "global"}, retain = {"drafts", "target", "panel"}},
+	state = {schema = 1, defaults = {drafts = {}, target = "global"}, retain = {"drafts", "target", "panel", "keep_source"}},
 	select = function(v)
 		local s = v.settings or {}
 		local local_user = v.client.caps.local_window and s.can_manage_tools ~= false
@@ -117,12 +121,20 @@ return ui.component{
 		if at and p.native[at] then return native(p, st, p.native[at], at) end
 		local bulk
 		if p.local_user and st.panel == "bulk" then
-			local args = {archive_native = st.archive == true}
+			local args = {}
 			local target, valid = destination(p, st, args)
+			local can_archive = false
+			for _, x in ipairs(p.native) do
+				if x.can_archive == true and x.scope == args.scope and (x.scope == "global" or x.project_cwd == args.project_cwd) then
+					can_archive = true
+					break
+				end
+			end
+			args.archive_native = can_archive and not st.keep_source
 			bulk = ui.column{key = "bulk", gap = 8, pad = 12, bg = "bg_panel",
 				ui.text{key = "hint", "Copy profiles found in harness files. Existing Deckhand profiles are skipped.", wrap = true},
 				target,
-				ui.toggle{key = "archive-originals", label = "Archive originals where possible", on = st.archive, on_toggle = ui.intent("archive-native")},
+				ui.toggle{key = "archive-originals", label = "Archive originals where possible", disabled = not can_archive, on = args.archive_native, on_toggle = ui.intent("archive-native")},
 				k.button{key = "confirm-crew", label = "Copy profiles", disabled = not valid, on_press = ui.intent("adopt-all", {args = args})}}
 		end
 		return ui.column{key = "crew", gap = 12,
@@ -130,14 +142,14 @@ return ui.component{
 				on_press = ui.intent("panel", {key = "bulk", target = "global"})}, bulk or false}
 	end,
 	intents = {
-		["archive-native"] = function(st) st.archive = not st.archive end,
+		["archive-native"] = function(st) st.keep_source = not st.keep_source end,
 		["adopt-all"] = function(st, a)
-			st.panel, st.archive = nil, nil
+			st.panel, st.keep_source = nil, nil
 			deck.actions.dispatch(deck.act("subagents_adopt_all", a.args))
 		end,
 		panel = function(st, a)
 			if st.panel == a.key then st.panel = nil else st.panel = a.key end
-			st.reset, st.target, st.archive = nil, a.target or "global", nil
+			st.reset, st.target, st.keep_source = nil, a.target or "global", nil
 		end,
 		target = function(st, a) st.target = a.value end,
 		reset = function(st, a)

@@ -68,6 +68,19 @@ harness_where: [Harness]string
 // Tests: stands in for the lookup of a harness; nil = look.
 harness_installed_probe: [Harness]proc() -> bool
 
+Harness_Install_Spec :: struct {
+	bin_name, min_version: string,
+	version_of:            proc(bin: string) -> string,
+	search_dirs:           []string, // relative to HOME, with leading slash
+	agent_bin:             bool, // managed install under PI_CODING_AGENT_DIR
+	managed_dir:           string,
+	npm:                   bool,
+	bin_hook:              Hook, // test binary override for agent tabs
+	test_bin_only:         bool,
+	detect:                proc() -> string,
+	brew_update:           proc(tmpl, real: string) -> string,
+}
+
 // The folders a harness's own installer puts it in, looked in after PATH (absolute ones only;
 // temp): pi's managed install ($PI_CODING_AGENT_DIR/bin, ~/.pi/agent/bin), Claude Code's native
 // installer (~/.local/bin) and its older local install (~/.claude/local). Codex has none: npm,
@@ -75,17 +88,10 @@ harness_installed_probe: [Harness]proc() -> bool
 harness_folders :: proc(h: Harness, home, agent_dir: string) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	home := strings.trim_right(home, "/")
-	switch h {
-	case .Pi:
-		if filepath.is_abs(agent_dir) do append(&out, strings.concatenate({strings.trim_right(agent_dir, "/"), "/bin"}, context.temp_allocator))
-		if filepath.is_abs(home) do append(&out, strings.concatenate({home, "/.pi/agent/bin"}, context.temp_allocator))
-	case .Claude:
-		if filepath.is_abs(home) do append(&out, strings.concatenate({home, "/.local/bin"}, context.temp_allocator), strings.concatenate({home, "/.claude/local"}, context.temp_allocator))
-	case .Codex:
-	case .Agy: // Google's installer's folder
-		if filepath.is_abs(home) do append(&out, strings.concatenate({home, "/.local/bin"}, context.temp_allocator))
-	case .Copilot:
-		if filepath.is_abs(home) do append(&out, strings.concatenate({home, "/.local/bin"}, context.temp_allocator))
+	install := &harness_spec(h).install
+	if install.agent_bin && filepath.is_abs(agent_dir) do append(&out, strings.concatenate({strings.trim_right(agent_dir, "/"), "/bin"}, context.temp_allocator))
+	if filepath.is_abs(home) do for suffix in install.search_dirs {
+		append(&out, strings.concatenate({home, suffix}, context.temp_allocator))
 	}
 	return out[:]
 }
@@ -93,7 +99,7 @@ harness_folders :: proc(h: Harness, home, agent_dir: string) -> []string {
 // The harness binary on `path` (absolute entries only), else in its folders, else in a Node version
 // manager's (managers: node_manager_dirs, harness_node.odin). "" = none of them. Temp.
 harness_find :: proc(h: Harness, path, home, agent_dir: string, managers: []string = nil) -> string {
-	name := enum_wire_name(h)
+	name := harness_spec(h).install.bin_name
 	for dir in strings.split(path, ":", context.temp_allocator) do if exe_in(dir, name) do return strings.concatenate({strings.trim_right(dir, "/"), "/", name}, context.temp_allocator)
 	for dir in harness_folders(h, home, agent_dir) do if exe_in(dir, name) do return strings.concatenate({dir, "/", name}, context.temp_allocator)
 	for dir in managers do if exe_in(dir, name) do return strings.concatenate({dir, "/", name}, context.temp_allocator)
@@ -109,32 +115,24 @@ detect_path :: proc() -> string {
 	return path
 }
 
+agy_install_binary :: proc() -> string {
+	bin, _ := agy_detect()
+	return bin
+}
+
 // The harness binary Deckhand would start, by stat (harness_find on detect_path); the tests' named
 // binaries first (DECKHAND_CLAUDE_BIN, DECKHAND_CODEX_BIN). Unit tests and test mode never find a
 // codex by search (a codex the developer installed must not change what they see). "" = not
 // found this way. Temp.
 harness_binary :: proc(h: Harness) -> string {
-	switch h {
-	case .Pi:
-	case .Claude:
-		if b := hook_env(.Claude_Bin); filepath.is_abs(b) do return b
-	case .Agy:
-		if b := hook_env(.Agy_Bin); filepath.is_abs(b) do return b
+	install := &harness_spec(h).install
+	if h != .Pi {
+		if b := hook_env(install.bin_hook); filepath.is_abs(b) do return b
 		when TEST_HOOKS {
-			if ODIN_TEST || test_mode() do return ""
-		}
-		if b, _ := agy_detect(); b != "" do return b
-	case .Codex:
-		if b := hook_env(.Codex_Bin); filepath.is_abs(b) do return b
-		when TEST_HOOKS {
-			if ODIN_TEST || test_mode() do return ""
-		}
-	case .Copilot:
-		if b := hook_env(.Copilot_Bin); filepath.is_abs(b) do return b
-		when TEST_HOOKS {
-			if ODIN_TEST || test_mode() do return ""
+			if install.test_bin_only && (ODIN_TEST || test_mode()) do return ""
 		}
 	}
+	if install.detect != nil do if b := install.detect(); b != "" do return b
 	home := os.get_env("HOME", context.temp_allocator)
 	// nvm's and fnm's folders (harness_node.odin): $NVM_DIR and $FNM_DIR as new tabs get them; test
 	// mode and unit tests only their defaults under the (fake) HOME, never the developer's
@@ -214,7 +212,7 @@ harness_lookup_start :: proc(h: Harness) {
 	gen := sync.atomic_load(&lookups[h].gen)
 	thread.create_and_start_with_poly_data2(h, gen, proc(h: Harness, gen: i32) {
 		defer free_all(context.temp_allocator)
-		name := enum_wire_name(h)
+		name := harness_spec(h).install.bin_name
 		out, code, ran := run_bounded_exit("", shell_script_argv(login_shell(), strings.concatenate({"command -v ", name}, context.temp_allocator), "sh")[:], harness_lookup_timeout)
 		// only a clean answer says no: command -v's exit 1, or exit 0 naming a path that is not a
 		// runnable binary. Exit 0 names the last line that is an absolute path (rc and logout noise
@@ -401,34 +399,14 @@ new_session_choices :: proc(p: ^Project, cwd: string, choices: ^Project_Harness_
 		return out[:]
 	}
 	for h in order {
-		switch h {
-		case .Pi:
-			if !pi_installed() do continue
+		if _, installed := harness_installed(h); !installed do continue
+		if h == .Pi {
 			cmd: Command = New_Chat{project_id = p.id}
 			if cwd != "" do cmd = Worktree_Session{project_id = p.id, path = cwd}
-			append(&out, Menu_Item{label = HARNESSES[.Pi].name, icon = harness_icon(.Pi), cmd = cmd})
-		case .Claude, .Codex, .Agy, .Copilot:
-			if h == .Codex {
-				// a project or a checkout of it, or Chats
-				if !codex_installed() do continue
-				if p.group == .Chats {
-					if cwd != "" do continue
-				} else if p.group != .Projects do continue
-			} else if h == .Agy {
-				// a project or a checkout of it, or Chats
-				if !agy_installed() do continue
-				if p.group == .Chats {
-					if cwd != "" do continue
-				} else if p.group != .Projects do continue
-			} else if h == .Copilot {
-				if !copilot_installed() do continue
-				if p.group == .Chats {
-					if cwd != "" do continue
-				} else if p.group != .Projects do continue
-			} else {
-				// in a project or Chats (claude.odin: New_Claude_Session); a checkout: a project's only
-				if !claude_installed() || (p.group != .Projects && !(p.group == .Chats && cwd == "")) do continue
-			}
+			append(&out, Menu_Item{label = HARNESSES[h].name, icon = harness_icon(h), cmd = cmd})
+		} else {
+			// An agent tab may use a project or its checkout, or Chats without a checkout.
+			if p.group != .Projects && !(p.group == .Chats && cwd == "") do continue
 			base := New_Claude_Session{project_id = p.id, cwd = cwd, harness = h}
 			accts := claude_accounts(h)
 			if len(accts) < 2 {

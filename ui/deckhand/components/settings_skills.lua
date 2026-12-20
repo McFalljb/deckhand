@@ -13,7 +13,7 @@ local function adoption(p, st, r)
 	end
 	-- Only the previewed slug may be confirmed. Scope and archival belong to this preview.
 	local projects = st.scope_seq == seq and st.projects or nil
-	local archive = r.can_archive == true and st.archive_seq == seq
+	local archive = r.can_archive == true and st.keep_source_seq ~= seq
 	local rows, selected, current, count = {}, {}, nil, 0
 	for _, path in ipairs(projects or {}) do selected[path] = true end
 	for _, item in ipairs(p.projects) do
@@ -30,7 +30,7 @@ local function adoption(p, st, r)
 			k.button{key = "all-projects", label = "All projects", selected = not projects, on_press = ui.intent("scope", {seq = seq})},
 			current and k.button{key = "only", label = "Only current project", on_press = ui.intent("scope", {seq = seq, only = current})} or false},
 		#rows > 0 and ui.row{key = "projects", gap = 8, wrap = true, table.unpack(rows)} or false,
-		ui.toggle{key = "archive", label = "Archive original and clean up symlinks", disabled = not r.can_archive, on = archive,
+		ui.toggle{key = "archive", label = archive and "Archive original (recommended)" or "Archive original", disabled = not r.can_archive, on = archive,
 			on_toggle = ui.intent("archive_source", {seq = seq})},
 		not ready and ui.text{key = "scope-warning", "Choose available projects or reset to All projects.", tone = "waiting", wrap = true} or false,
 		k.button{key = "confirm", label = "Confirm copy", disabled = not ready,
@@ -144,8 +144,13 @@ return ui.component{
 		end
 		local data = p.result.command == "skills_adopt_all" and p.result.ok and p.result.data or {}
 		local preview = p.local_user and data.dry_run and data.digest
-		local names = {}
-		for _, item in ipairs(data.items or {}) do names[#names + 1] = item.slug end
+		local names, can_archive = {}, false
+		for _, item in ipairs(data.items or {}) do
+			names[#names + 1] = item.slug
+			if item.can_archive == true then can_archive = true end
+		end
+		local seq = p.result.seq or 0
+		local archive = can_archive and st.keep_source_seq ~= seq
 		for _, a in ipairs(not bulk and not web and p.backups or {}) do
 			if not a.restored and (a.kind == "skill_removed" or a.kind == "native_skill_removed") then rows[#rows + 1] = removed(p, st, a) end
 		end
@@ -179,9 +184,9 @@ return ui.component{
 				k.button{key = "confirm-sync", label = "Trust all updated files", dense = true, on_press = ui.intent("trust", {confirm = true})}} or false,
 			not web and preview and ui.column{key = "preview-all", w = "grow", gap = 8, pad = 10, bg = "bg_field", border = "border", radius = "radius.md",
 				ui.text{key = "names", "To copy: " .. (#names == 0 and "None" or table.concat(names, ", ")) .. " · " .. #(data.skipped or {}) .. " skipped", wrap = true},
-				ui.toggle{key = "archive-originals", label = "Archive originals where possible", on = st.archive == preview, on_toggle = ui.intent("archive", {id = preview})},
+				ui.toggle{key = "archive-originals", label = "Archive originals where possible", disabled = not can_archive, on = archive, on_toggle = ui.intent("archive_source", {seq = seq})},
 				k.button{key = "confirm-adopt", label = "Copy listed skills", intent = "primary", dense = true, disabled = #names == 0,
-					on_press = deck.act("skills_adopt_all", {expected_digest = preview, archive_source = st.archive == preview, cleanup_symlinks = st.archive == preview})}} or false,
+					on_press = deck.act("skills_adopt_all", {expected_digest = preview, archive_source = archive, cleanup_symlinks = archive})}} or false,
 			not bulk and not can_create and ui.row{key = "locked", gap = 8, wrap = true, align = "center",
 				k.button{key = "create", label = "Create skill", disabled = true},
 				ui.text{key = "here", p.agent_write == false and (p.strict and "Strict Safety Dial: approve skill writes at your Mac" or "Agent memory is off") or "Edit at your Mac · " .. p.host, fg = "text_secondary", wrap = true}} or false}
@@ -193,8 +198,7 @@ return ui.component{
 			if st.trust and a.confirm then deck.actions.dispatch(deck.act("skills_trust_all", {})) end
 			st.trust = not st.trust
 		end,
-		archive = function(st, a) st.archive = st.archive ~= a.id and a.id or nil end,
-		archive_source = function(st, a) st.archive_seq = st.archive_seq ~= a.seq and a.seq or nil end,
+		archive_source = function(st, a) st.keep_source_seq = st.keep_source_seq ~= a.seq and a.seq or nil end,
 		adopt_name = function(st, a) st.name_seq, st.adopt_name = a.seq, a.value end,
 		scope = function(st, a)
 			if st.scope_seq ~= a.seq then st.scope_seq, st.projects = a.seq, nil end

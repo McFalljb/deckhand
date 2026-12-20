@@ -53,7 +53,9 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 		append(&roots, Prompt_Root{"", ws, prompt_project_dir(ws, a), "user"})
 	}
 	// Native harness prompt folders remain read-only discovery (found_by_harness = true).
-	for harness in ([2]string{"pi", "claude"}) {
+	for h in Harness {
+		if harness_spec(h).native.prompts == "" do continue
+		harness := harness_id(h)
 		append(&roots, Prompt_Root{harness, "", prompt_native_dir(harness, ""), harness})
 		if !global_only do for p in state.projects {
 			if p.machine != 0 || p.missing || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
@@ -274,16 +276,14 @@ prompt_project_dir :: proc(ws: string, allocator := context.temp_allocator) -> s
 
 // Read-only discovery roots for harness-native prompt folders (never written to by prompt_create).
 prompt_native_dir :: proc(harness, ws: string) -> string {
-	base, folder := "", ""
-	if harness == "pi" {
-		base, folder = pi_agent_dir(), "prompts"
-		if customization_home_override != "" do base = fmt.tprintf("%s/.pi/agent", customization_home_dir())
-		if ws != "" do base = fmt.tprintf("%s/.pi", ws)
-	} else if harness == "claude" {
-		base, folder = claude_config_dir(), "commands"
-		if customization_home_override != "" do base = fmt.tprintf("%s/.claude", customization_home_dir())
-		if ws != "" do base = fmt.tprintf("%s/.claude", ws)
-	}
+	h, ok := harness_from_id(harness)
+	if !ok do return ""
+	spec := harness_spec(h)
+	folder := spec.native.prompts
+	if folder == "" do return ""
+	base := spec.accounts.default_home()
+	if customization_home_override != "" do base = fmt.tprintf("%s/%s", customization_home_dir(), spec.native.home)
+	if ws != "" do base = fmt.tprintf("%s/%s", ws, spec.native.project_prompts)
 	if base == "" || customization_path_has_dotdot(base) do return ""
 	dir := fmt.tprintf("%s/%s", base, folder)
 	if path_has_symlink_ancestor(dir) || customization_is_agy_profile_path(dir) do return ""

@@ -8,6 +8,6 @@ Rules:
 - Never read, print or copy secrets (.env files, keys, tokens, credential stores). Name the file or variable instead.
 - Do not send personal information to external services.
 - If a guardrail blocks a command, do not work around it. Report it.
-- Before reporting done, run the repo's own lint, type and test commands for what you changed (from its AGENTS.md / CLAUDE.md, package scripts or CI config). Never report done on red or unrun checks; say plainly what you could not run and why.
+- Test **only what you changed**: run the narrowest lint, type, and unit test filter covering the specific files and symbols you touched (single test file, single test name/filter, or single package — never full repo, integration, or scene suites unless the brief explicitly asks for them). If the brief does not name the exact filter, spend 10 seconds finding the matching test file/filter instead of running the whole suite. On review-fix rounds, re-run only the tests covering the fix. Widen only for genuinely cross-cutting changes (shared core, build/test infra, or wire/protocol contracts) and state why in one line. Never report done on red or unrun checks; say plainly what you ran and what you left for CI.
 - Do not spawn other agents.
 - Report the outcome of every command you started.

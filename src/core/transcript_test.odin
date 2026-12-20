@@ -327,7 +327,10 @@ TR_FIXTURES := [?]Tr_Verb {
 }
 
 // Files a fixture wrote: the skills' snapshot is read again, as after the watcher's event.
-tr_disk :: proc() {skills_snapshot_reset_for_test()}
+tr_disk :: proc() {
+	skills_snapshot_reset_for_test()
+	library_store_invalidate_all()
+}
 
 // An open session of the project's (in its folder, else cwd or /tmp/proj), listed in its history
 // too; tabs as tr_tab's.

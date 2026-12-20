@@ -217,6 +217,7 @@ w08_reset :: proc(dir_override := "") {
 		delete(v.digest, h)
 	}
 	clear(&catalog_store.observed)
+	library_store_reset()
 }
 
 w08_lock :: proc() {sync.lock(&catalog_store.mu)}
@@ -259,20 +260,33 @@ w08_read :: proc(path: string) -> (text: string, exists: bool, err: string) {
 	return memory_read_text_nofollow(path)
 }
 
-// Loads the catalog (temp). An unreadable or newer file is an error: callers fail closed.
-catalog_load :: proc() -> (f: Catalog_File, text: string, exists: bool, err: string) {
-	path := catalog_file_path()
+// Loads the catalog from disk (used by library_store on cold/fresh loads).
+@(private = "package")
+catalog_load_disk :: proc(path: string, allocator := context.temp_allocator) -> (f: Catalog_File, text: string, exists: bool, err: string) {
 	if path == "" do return {}, "", false, "no data directory"
-	text, exists, err = w08_read(path)
+	raw: string
+	raw, exists, err = w08_read(path)
+	if allocator != context.temp_allocator {
+		text = strings.clone(raw, allocator)
+		err = strings.clone(err, allocator)
+	} else {
+		text = raw
+	}
 	f.v = CATALOG_VERSION
 	if err != "" || !exists do return
-	if jg.unmarshal_string(text, &f, allocator = context.temp_allocator) != nil do return {}, text, true, "tool-catalog.json is unreadable (left as it is)"
+	if jg.unmarshal_string(raw, &f, allocator = allocator) != nil do return {}, text, true, "tool-catalog.json is unreadable (left as it is)"
 	if f.v > CATALOG_VERSION do return {}, text, true, "tool-catalog.json is from a newer Deckhand"
 	if len(f.defs) > CATALOG_MAX_DEFS || len(f.workspaces) > CATALOG_MAX_WORKSPACES do return {}, text, true, "tool-catalog.json is over its limits"
 	// A shared skill's id belongs to the skills source (its lock, scope and review gate): a catalog
 	// definition may never shadow one.
-	for d in f.defs do if strings.has_prefix(d.id, "skill:") do return {}, text, true, fmt.tprintf("tool-catalog.json defines %q: skill: ids are the shared skills' (left as it is)", d.id)
+	for d in f.defs do if strings.has_prefix(d.id, "skill:") do return {}, text, true, fmt.aprintf("tool-catalog.json defines %q: skill: ids are the shared skills' (left as it is)", d.id, allocator = allocator)
 	return
+}
+
+// Loads the catalog (temp). An unreadable or newer file is an error: callers fail closed.
+// Warm reads come from library_store with zero disk I/O; mutators pass fresh = true.
+catalog_load :: proc(fresh := false) -> (f: Catalog_File, text: string, exists: bool, err: string) {
+	return library_catalog_load(fresh = fresh, allocator = context.temp_allocator)
 }
 
 w08_encode :: proc(v: $T) -> string {
@@ -305,7 +319,9 @@ w08_commit :: proc(writes: []W08_Write, who, why, summary: string) -> (u64, stri
 	}
 	if len(edits) == 0 do return 0, ""
 	if len(edits) > 1 do for &e in edits do e.item.link_group = true
-	return ledger_commit_files(edits[:])
+	cid, cerr := ledger_commit_files(edits[:])
+	if cerr == "" do library_store_note_w08_writes(writes)
+	return cid, cerr
 }
 
 // ---- definitions ----
@@ -911,9 +927,9 @@ catalog_change_apply :: proc(changes: []Catalog_Set_Activation, caller: Caller, 
 	if !customization_caller_may_mutate(caller) do return fail("only the local user can change tool activation"), false
 	w08_lock()
 	defer w08_unlock()
-	f, before, exists, err := catalog_load()
+	f, before, exists, err := catalog_load(fresh = true)
 	if err != "" do return fail(err), false
-	tf, tbefore, texists, terr := templates_load()
+	tf, tbefore, texists, terr := templates_load(fresh = true)
 	if terr != "" do return fail(terr), false
 	defs := catalog_defs(&f)
 	// Resolve project choices against the final library default regardless of checklist order.
@@ -1088,6 +1104,7 @@ instruction_plan_resolve :: proc(input: Instruction_Plan_Input) -> (plan: Effect
 @(private = "file")
 instruction_read_source :: proc(path: string) -> Instruction_Source {
 	if path == "" do return {}
+	if src, managed := library_instructions_read_if_managed(path); managed do return src
 	text, exists, err := w08_read(path)
 	if err != "" do return {path = path}
 	return {path = path, text = text, exists = exists}
@@ -1107,14 +1124,38 @@ instruction_plan_input :: proc(a: Harness_Adapter, workspace: string) -> Instruc
 instruction_plan_input_with_natives :: proc(a: Harness_Adapter, workspace: string, native_instructions: []Native_Instruction_File) -> Instruction_Plan_Input {
 	input := Instruction_Plan_Input{harness = a.id, workspace = workspace}
 	idir := rule_instructions_dir()
-	if idir != "" && !memory_is_symlink_path(idir) {
-		input.shared = instruction_read_source(fmt.tprintf("%s/AGENTS.md", idir))
-		file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
-		input.addition = instruction_read_source(fmt.tprintf("%s/%s", idir, file))
-		if a.builtin {
-			input.addition_mode = instruction_override_mode(a.id)
-		} else if input.addition.exists && strings.trim_space(input.addition.text) != "" {
-			input.addition_mode = .Append
+	if idir != "" {
+		shared_tf, idir_ok, idir_symlink := library_instructions_file("AGENTS.md")
+		if !idir_symlink {
+			if idir_ok {
+				if shared_tf.err == "" {
+					input.shared = {path = shared_tf.path, text = shared_tf.text, exists = shared_tf.exists}
+				} else {
+					input.shared = {path = shared_tf.path}
+				}
+				file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
+				add_tf, add_ok, add_sym := library_instructions_file(file)
+				if !add_sym {
+					if add_ok {
+						if add_tf.err == "" {
+							input.addition = {path = add_tf.path, text = add_tf.text, exists = add_tf.exists}
+						} else {
+							input.addition = {path = add_tf.path}
+						}
+					} else {
+						input.addition = {path = fmt.tprintf("%s/%s", idir, file)}
+					}
+				}
+				if a.builtin {
+					input.addition_mode = instruction_override_mode(a.id)
+				} else if input.addition.exists && strings.trim_space(input.addition.text) != "" {
+					input.addition_mode = .Append
+				}
+			} else {
+				input.shared = {path = fmt.tprintf("%s/AGENTS.md", idir)}
+				file := a.addition_file != "" ? a.addition_file : fmt.tprintf("%s.md", a.id)
+				input.addition = {path = fmt.tprintf("%s/%s", idir, file)}
+			}
 		}
 	}
 	natives := make([dynamic]Instruction_Source, context.temp_allocator)
@@ -1169,12 +1210,17 @@ instruction_plan_destination :: proc(harness, workspace: string) -> string {
 	return fmt.tprintf("%s/%s/%s.md", instruction_plans_dir(), harness, name)
 }
 
-instruction_evidence_load :: proc() -> Instruction_Evidence_File {
+@(private = "package")
+instruction_evidence_load_disk :: proc(path: string, allocator := context.temp_allocator) -> Instruction_Evidence_File {
 	f := Instruction_Evidence_File{v = 1}
-	text, exists, err := w08_read(fmt.tprintf("%s/%s", instruction_plans_dir(), INSTRUCTION_EVIDENCE_FILE))
+	text, exists, err := w08_read(path)
 	if err != "" || !exists do return f
-	if jg.unmarshal_string(text, &f, allocator = context.temp_allocator) != nil do return {v = 1}
+	if jg.unmarshal_string(text, &f, allocator = allocator) != nil do return {v = 1}
 	return f
+}
+
+instruction_evidence_load :: proc(fresh := false) -> Instruction_Evidence_File {
+	return library_evidence_load(fresh = fresh, allocator = context.temp_allocator)
 }
 
 instruction_evidence_find :: proc(f: ^Instruction_Evidence_File, harness, workspace: string) -> (^Instruction_Evidence, int) {
@@ -1202,7 +1248,7 @@ instruction_evidence_check :: proc(e: Instruction_Evidence) -> (fresh: bool, rea
 // evidence could not be recorded (the writes stand; the reply is partial).
 instruction_plan_apply :: proc(plans: []Effective_Instructions, inputs: []Instruction_Plan_Input, who: string) -> (applied: []Instruction_Evidence, save_err: string) {
 	out := make([dynamic]Instruction_Evidence, 0, len(plans), context.temp_allocator)
-	ev := instruction_evidence_load()
+	ev := instruction_evidence_load(fresh = true)
 	if ev.targets == nil do ev.targets = make([dynamic]Instruction_Evidence, context.temp_allocator)
 	for p, i in plans {
 		e := Instruction_Evidence{harness = p.harness, workspace = p.workspace, destination = instruction_plan_destination(p.harness, p.workspace), digest = p.managed_digest, ts = time.now()._nsec / 1_000_000_000}
@@ -1244,6 +1290,7 @@ instruction_plan_apply :: proc(plans: []Effective_Instructions, inputs: []Instru
 		append(&out, e)
 	}
 	save_err = json_store_save(fmt.tprintf("%s/%s", instruction_plans_dir(), INSTRUCTION_EVIDENCE_FILE), ev)
+	library_store_invalidate({.Evidence})
 	return out[:], save_err
 }
 

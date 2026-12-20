@@ -269,6 +269,8 @@ web_view_build :: proc(out: ^[dynamic][2]string, choices: ^Project_Harness_File)
 	strings.write_string(&b, "}")
 	put(out, WEB_VIEW_SECTION, &b)
 
+	display_bases := project_display_bases()
+
 	// ---- webo:<id>: an open session's title row ----
 	for &s in state.open_sessions {
 		if files_ad_hoc(&s) do continue
@@ -280,7 +282,7 @@ web_view_build :: proc(out: ^[dynamic][2]string, choices: ^Project_Harness_File)
 			put(out, fmt.tprintf("webo:%d", s.id), &b)
 			continue
 		}
-		ic, place := session_place(&s)
+		ic, place := session_place_cached(&s, display_bases)
 		strings.write_string(&b, `{"title":`)
 		json_quote(&b, open_session_title(&s, refresh = false))
 		strings.write_string(&b, `,"place":`)
@@ -316,8 +318,6 @@ web_view_build :: proc(out: ^[dynamic][2]string, choices: ^Project_Harness_File)
 		strings.write_string(&b, "}}")
 		put(out, fmt.tprintf("webst:%d", s.id), &b)
 	}
-
-	display_bases := project_display_bases()
 
 	// ---- webm: other machines (few rows) ----
 	b = strings.builder_make(context.temp_allocator)

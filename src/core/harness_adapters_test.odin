@@ -188,6 +188,7 @@ harness_adapter_data_driven_catalog_rules :: proc(t: ^testing.T) {
 	old_pi := pi_integration_override
 	pi_integration_override = pi_dir
 	defer pi_integration_override = old_pi
+	defer pi_integration_forget()
 	testing.expect(t, tk_write(fmt.tprintf("%s/extensions.json", pi_dir), `{}`))
 	testing.expect(t, tk_write(fmt.tprintf("%s/prompts/review.md", pi_dir), "bundled review\n"))
 	testing.expect(t, tk_write(catalog_file_path(), w08_encode(Catalog_File{v = CATALOG_VERSION})))
@@ -205,4 +206,83 @@ harness_adapter_data_driven_catalog_rules :: proc(t: ^testing.T) {
 	// Global shadow in ~/.pi/agent/prompts/review.md shadows bundled copy in proj_b too.
 	testing.expect(t, tk_write(fmt.tprintf("%s/.pi/agent/prompts/review.md", home_dir), "global review\n"))
 	testing.expect(t, catalog_launch("pi", proj_b).off["prompt:pi:review"])
+}
+
+// Exercise the adapter boundary with five different on-disk layouts. The files
+// are inert fixtures: version detection must not need a working CLI or login.
+@(test)
+harness_adapter_methods :: proc(t: ^testing.T) {
+	fx, alloc := cs_fixture_begin(t, "adapter-methods", with_fake_home = false)
+	context.allocator = alloc
+	home := fmt.tprintf("%s/home", fx.real_root)
+	os.make_directory_all(home)
+	tk_env(t, "HOME", home)
+	login_env.children = nil
+	for key in ([]string{"PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME"}) do tk_env_unset(t, key)
+	agy_accounts_refresh()
+	defer agy_accounts_refresh()
+
+	cases := [Harness]struct {
+		config, instruction, agent, sign_in: string,
+		binary, folders, safe, bypass: string,
+	} {
+		.Pi      = {".pi/agent", "AGENTS.md", "agents/a.md", "auth.json", "pi/bin/pi", "/pi/bin:/home/.pi/agent/bin", "--offline", ""},
+		.Claude  = {".claude", "CLAUDE.md", "agents/a.md", ".credentials.json", "claude/versions/2.3.4", "/home/.local/bin:/home/.claude/local", "--verbose", "--permission-mode=bypassPermissions"},
+		.Codex   = {".codex", "AGENTS.override.md", "agents/a.toml", "auth.json", "Caskroom/codex/2.3.4/codex", "", "--strict-config", "--dangerously-bypass-approvals-and-sandbox"},
+		.Agy     = {".gemini", "GEMINI.md", "config/agents/a.md", "antigravity-acp/acp_token.json", "bin/agy", "/home/.local/bin", "--sandbox", "--dangerously-skip-permissions"},
+		.Copilot = {".copilot", "copilot-instructions.md", "agents/a.agent.md", "config.json", "Caskroom/copilot-cli/2.3.4/copilot", "/home/.local/bin", "--no-auto-update", "--yolo"},
+	}
+	testing.expect(t, tk_write(fmt.tprintf("%s/pi/package.json", home), `{"version":"2.3.4"}`))
+	for c, h in cases {
+		args := harness_with_defaults(h, nil, {flags = c.safe, model = "demo", thinking = "high"}, user = false)
+		testing.expect_value(t, harness_args_check(h, args), "")
+		_, model, thinking := harness_flag_summary(h, args)
+		testing.expect(t, model == "demo" && thinking == "high" && flags_join(harness_options(h, args)) == c.safe)
+		testing.expect_value(t, project_harness_warning(h, c.safe), "")
+		testing.expect_value(t, project_harness_warning(h, c.bypass) != "", c.bypass != "")
+		testing.expect_value(t, strings.join(harness_folders(h, "/home/", "/pi/"), ":", context.temp_allocator), c.folders)
+		bin := fmt.tprintf("%s/%s", home, c.binary)
+		testing.expect(t, tk_write(bin, "fixture"))
+		if h == .Agy {
+			_, stat := path_stat(bin)
+			seen := fmt.tprintf(`{{"path":%q,"version":"2.3.4","size":%d,"mtime":%d}}`, bin, stat.size, stat.mtime/1_000_000_000)
+			testing.expect(t, tk_write(fmt.tprintf("%s/agy-seen.json", agy_root()), seen))
+		}
+		testing.expectf(t, harness_version_of(h, bin) == "2.3.4", "%v: version from fixture", h)
+
+		dir := fmt.tprintf("%s/%s", home, c.config)
+		account := h == .Agy ? fmt.tprintf("%s/profiles/default", agy_root()) : dir
+		testing.expect_value(t, harness_spec(h).accounts.default_home(), account)
+		testing.expect(t, tk_write(fmt.tprintf("%s/%s", dir, c.instruction), "instructions"))
+		// ~/.codex/agents is guarded state. Its project root is discoverable.
+		agent_dir := h == .Codex ? fmt.tprintf("%s/.codex", fx.ir.proj_dir) : dir
+		testing.expect(t, tk_write(fmt.tprintf("%s/%s", agent_dir, c.agent), "agent"))
+		sign_in := fmt.tprintf("%s/%s", account, c.sign_in)
+		testing.expect(t, tk_write(sign_in, "fixture"))
+		_, st := path_stat(sign_in)
+		snap := credential_snapshot()
+		testing.expectf(t, credential_path_snap(sign_in, &snap) && fsio_cred_inode_match(st.dev, st.inode, snap.ids[:]), "%v: protect sign-in by path and inode", h)
+		credential_snapshot_free(&snap)
+
+		multi := h == .Claude || h == .Codex || h == .Agy
+		testing.expect_value(t, harness_spec(h).accounts.supports_accounts, multi)
+		if !multi do continue
+		rows := claude_accounts(h)
+		if !testing.expect(t, len(rows) > 0 && rows[0].dir == account) do continue
+		resolved, err := claude_account_resolve(rows[0].label, h)
+		testing.expect(t, err == "" && resolved == account && project_account_available(account, h))
+		testing.expect(t, cs_has(claude_account_dirs(h), account))
+		testing.expect_value(t, len(claude_account_env(account, h)), 0)
+		testing.expect_value(t, len(claude_account_env("/other", h)), h == .Agy ? 0 : 2)
+		testing.expect_value(t, harness_spec(h).accounts.holding_dir(sign_in, h) != "", h == .Agy)
+	}
+	instructions := customization_discover_native_instructions()
+	agents := subagent_discover_custom_files()
+	for h in Harness {
+		found_instruction, found_agent := false, false
+		for item in instructions do if item.harness == harness_id(h) do found_instruction = item.read_only == (h == .Copilot)
+		for item in agents do if item.harness == harness_id(h) do found_agent = item.can_archive == (h != .Copilot)
+		testing.expectf(t, found_instruction && found_agent, "%v: instruction %v, agent %v", h, found_instruction, found_agent)
+		testing.expect_value(t, prompt_native_dir(harness_id(h), fx.ir.proj_dir) != "", h == .Pi || h == .Claude)
+	}
 }

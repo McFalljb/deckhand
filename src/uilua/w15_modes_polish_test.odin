@@ -98,7 +98,7 @@ w15_modes_polish :: proc(t: ^testing.T) {
 				id := uiir.str_get(tree, a.id)
 				if id == "" || a.kind == 2 do continue
 				known := strings.contains(#load("../core/command_table.odin", string), fmt.tprintf(`type = "%s"`, id))
-				if a.kind == 1 do known = strings.contains(#load("../actions.odin", string), fmt.tprintf(`id = "%s"`, id)) || strings.contains(#load("../ui_host_bridge.odin", string), fmt.tprintf(`case "%s":`, id))
+				if a.kind == 1 do known = strings.contains(#load("../actions.odin", string), fmt.tprintf(`bind("%s"`, id)) || strings.contains(#load("../ui_host_bridge.odin", string), fmt.tprintf(`case "%s":`, id))
 				testing.expectf(t, known, "known command %s", id)
 			}
 		}

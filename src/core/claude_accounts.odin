@@ -136,82 +136,89 @@ codex_home_config :: proc() -> string {
 	return strings.concatenate({h, "/.codex"}, context.temp_allocator)
 }
 
-// Whether d holds Claude Code's account file or sign-in (.Codex: Codex's sign-in, auth.json, or
-// its sessions/ folder; stat only).
+// The table owns the differences between folder accounts and managed profiles.
+// The settings pointers refer to fields of the stable global state, not to list elements.
+Harness_Accounts :: struct {
+	supports_accounts: bool,
+	default_home:      proc() -> string,
+	list:              proc(h: Harness) -> []Claude_Account,
+	list_dirs:         proc(h: Harness) -> []string,
+	resolve:           proc(name: string, h: Harness) -> (string, string),
+	known:             proc(dir: string, h: Harness, available: bool) -> bool,
+	holding_dir:       proc(path: string, h: Harness) -> string,
+	holding_noun:      string,
+	last:              ^string,
+	folder_refusal:    string,
+	// Folder accounts only (the shared Claude / Codex settings and launch environment).
+	settings:          ^[dynamic]Claude_Account_Setting,
+	chosen:            ^string,
+	home_config:       proc() -> string,
+	marked:            proc(dir: string) -> bool,
+	too_high:          proc(dir: string) -> bool,
+	discover:          bool,
+	allow_nested:      bool,
+	marker, launch_env: string,
+}
+
+// Agent tabs historically interpret .Pi (the zero value) as Claude.
+tab_accounts :: proc(h: Harness) -> ^Harness_Accounts {return &harness_spec(agent_tab_harness(h)).accounts}
+
 @(private = "file")
 marked :: proc(d: string, harness: Harness) -> bool {
-	switch harness {
-	case .Codex:
-		if k, _ := path_stat(strings.concatenate({d, "/auth.json"}, context.temp_allocator)); k == .File do return true
-		return path_kind(strings.concatenate({d, "/sessions"}, context.temp_allocator)) == .Dir
-	case .Agy, .Copilot: return false // no multi-account UI in claude_accounts
-	case .Claude, .Pi: // .Pi: never an account's (agent_tab_harness_check)
-	}
+	check := tab_accounts(harness).marked
+	return check != nil && check(d)
+}
+
+codex_folder_marked :: proc(d: string) -> bool {
+	if k, _ := path_stat(strings.concatenate({d, "/auth.json"}, context.temp_allocator)); k == .File do return true
+	return path_kind(strings.concatenate({d, "/sessions"}, context.temp_allocator)) == .Dir
+}
+
+claude_folder_marked :: proc(d: string) -> bool {
 	for f in ([2]string{".claude.json", ".credentials.json"}) {
 		if k, _ := path_stat(strings.concatenate({d, "/", f}, context.temp_allocator)); k == .File do return true
 	}
 	return false
 }
 
-// Antigravity tabs have no accounts yet (agy.odin): an empty list and default, never written
-// (claude_account_apply refuses .Agy).
+@(private = "file")
+account_too_high :: proc(harness: Harness, d: string) -> bool {
+	check := tab_accounts(harness).too_high
+	return check != nil && check(d)
+}
+
+// Empty, never written: folder commands are refused for managed profiles and Copilot.
 @(private = "file")
 agy_no_accounts: [dynamic]Claude_Account_Setting
 @(private = "file")
 agy_no_account: string
 
-// The harness's own settings and folders (.Codex: Codex's). .Pi has no accounts: never asked
-// (agent_tab_harness_check), it gets Claude's as the codex bool's false did.
 @(private = "file")
 settings_of :: proc(harness: Harness) -> ^[dynamic]Claude_Account_Setting {
-	switch harness {
-	case .Codex:         return &state.settings.codex_accounts
-	case .Agy, .Copilot: return &agy_no_accounts
-	case .Claude, .Pi:
-	}
-	return &state.settings.claude_accounts
+	list := tab_accounts(harness).settings
+	return list != nil ? list : &agy_no_accounts
 }
 @(private = "file")
 chosen_of :: proc(harness: Harness) -> ^string {
-	switch harness {
-	case .Codex:         return &state.settings.codex_account_default
-	case .Agy, .Copilot: return &agy_no_account
-	case .Claude, .Pi:
-	}
-	return &state.settings.claude_account_default
+	chosen := tab_accounts(harness).chosen
+	return chosen != nil ? chosen : &agy_no_account
 }
-// The account the user last started a tab of harness in (claude_account_pick's fallback).
 claude_account_last_of :: proc(harness: Harness) -> ^string {
-	switch harness {
-	case .Codex:       return &state.settings.codex_account_last
-	case .Agy:         return &state.settings.agy_account_last
-	case .Copilot:     return &agy_no_account
-	case .Claude, .Pi:
-	}
-	return &state.settings.claude_account_last
+	last := tab_accounts(harness).last
+	return last != nil ? last : &agy_no_account
 }
-// The environment's default: CLAUDE_CONFIG_DIR, else ~/.claude; CODEX_HOME (never HOME or above
-// it), else ~/.codex; for Antigravity, Deckhand's own default profile (<data>/antigravity/profiles/default).
+
+agy_default_profile :: proc() -> string {
+	p := agy_profiles_root()
+	return p != "" ? strings.concatenate({p, "/default"}, context.temp_allocator) : ""
+}
+
 @(private = "file")
-env_default :: proc(harness: Harness) -> string {
-	switch harness {
-	case .Codex:       return codex_home()
-	case .Agy:
-		p := agy_profiles_root()
-		return p != "" ? strings.concatenate({p, "/default"}, context.temp_allocator) : ""
-	case .Copilot:     return copilot_home()
-	case .Claude, .Pi:
-	}
-	return claude_config_dir()
-}
+env_default :: proc(harness: Harness) -> string {return tab_accounts(harness).default_home()}
 @(private = "file")
 home_config :: proc(harness: Harness) -> string {
-	switch harness {
-	case .Codex:         return codex_home_config()
-	case .Agy, .Copilot: return ""
-	case .Claude, .Pi:
-	}
-	return claude_home_config()
+	config := tab_accounts(harness).home_config
+	return config != nil ? config() : ""
 }
 
 // Whether a folder holds Claude Code's account file or sign-in (stat only; never read).
@@ -295,20 +302,26 @@ accounts_cache: [Harness]struct {
 // Made once a frame or core tick (the rows, menus and tags all ask): again when anything it reads
 // changed.
 claude_accounts :: proc(harness: Harness) -> []Claude_Account {
-	if harness == .Agy {
-		accts := agy_accounts()
-		out := make([]Claude_Account, len(accts), context.temp_allocator)
-		for a, i in accts {
-			src := Claude_Account_Source.Added
-			switch a.source {
-			case .Default:         src = .Default
-			case .Found:           src = .Found
-			case .Profile, .Added: src = .Added
-			}
-			out[i] = Claude_Account{label = a.label, dir = a.dir, source = src, default = a.source == .Default, chosen = a.chosen}
+	if list := tab_accounts(harness).list; list != nil do return list(harness)
+	return folder_accounts(harness) // Copilot still exposes its one default folder to tab callers
+}
+
+agy_tab_accounts :: proc(harness: Harness) -> []Claude_Account {
+	accts := agy_accounts()
+	out := make([]Claude_Account, len(accts), context.temp_allocator)
+	for a, i in accts {
+		src := Claude_Account_Source.Added
+		switch a.source {
+		case .Default:         src = .Default
+		case .Found:           src = .Found
+		case .Profile, .Added: src = .Added
 		}
-		return out
+		out[i] = Claude_Account{label = a.label, dir = a.dir, source = src, default = a.source == .Default, chosen = a.chosen}
 	}
+	return out
+}
+
+folder_accounts :: proc(harness: Harness) -> []Claude_Account {
 	heap := runtime.heap_allocator()
 	// frame: a frame or a core tick, so also while the window is hidden, and in a separate core
 	list := settings_of(harness)
@@ -358,8 +371,8 @@ accounts_make :: proc(harness: Harness) -> []Claude_Account {
 	def := env_default(harness)
 	add(&out, &seen, def, .Default, harness)
 	if home := home_config(harness); home != "" && home != def && path_kind(home) == .Dir do add(&out, &seen, home, .Home, harness)
-	if harness_is_claude(harness) do for d in found_dirs do add(&out, &seen, d, .Found, harness) // Codex homes are only added by hand
-	for s in settings_of(harness)^ do if s.added && path_kind(s.dir) == .Dir && !(harness_is_codex(harness) && codex_home_too_high(s.dir)) do add(&out, &seen, s.dir, .Added, harness)
+	if tab_accounts(harness).discover do for d in found_dirs do add(&out, &seen, d, .Found, harness) // Codex homes are only added by hand
+	for s in settings_of(harness)^ do if s.added && path_kind(s.dir) == .Dir && !account_too_high(harness, s.dir) do add(&out, &seen, s.dir, .Added, harness)
 	chosen := 0
 	for a, i in out do if i > 0 && a.dir == chosen_of(harness)^ do chosen = i
 	if len(out) > 0 do out[chosen].chosen = true
@@ -388,17 +401,23 @@ claude_accounts_many :: proc(harness: Harness) -> bool {return len(claude_accoun
 // codex_credential: ~/.codex, the default, every home added, also removed ones that still hold
 // Codex's files; never HOME or above it). Temp.
 claude_account_dirs :: proc(harness: Harness) -> []string {
-	if harness == .Agy do return agy_profile_dirs()
+	if dirs := tab_accounts(harness).list_dirs; dirs != nil do return dirs(harness)
+	return folder_account_dirs(harness)
+}
+
+agy_tab_dirs :: proc(harness: Harness) -> []string {return agy_profile_dirs()}
+
+folder_account_dirs :: proc(harness: Harness) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	add :: proc(out: ^[dynamic]string, d: string, harness: Harness) {
 		c := clean_dir(d)
 		if c == "" || slice.contains(out[:], c) do return
-		if harness_is_codex(harness) && codex_home_too_high(c) do return // only its auth.json (codex_credential)
+		if account_too_high(harness, c) do return // only its auth.json (codex_credential)
 		append(out, c)
 	}
 	add(&out, home_config(harness), harness)
 	add(&out, env_default(harness), harness)
-	if harness_is_claude(harness) do for d in found_dirs do add(&out, d, harness)
+	if tab_accounts(harness).discover do for d in found_dirs do add(&out, d, harness)
 	// a removed folder stays guarded while it holds Claude Code's (Codex's) files (a hand-added
 	// one without them was never Claude's: removing it gives it back)
 	for s in settings_of(harness)^ do if !s.removed || marked(s.dir, harness) do add(&out, s.dir, harness)
@@ -410,11 +429,17 @@ claude_account_dirs :: proc(harness: Harness) -> []string {
 claude_account_resolve :: proc(name: string, harness: Harness) -> (dir: string, err: string) {
 	n := strings.trim_space(name)
 	if n == "" do return "", ""
-	if harness == .Agy {
-		a, aerr := agy_account_resolve(n)
-		if aerr != "" do return "", aerr
-		return a.dir, ""
-	}
+	if resolve := tab_accounts(harness).resolve; resolve != nil do return resolve(n, harness)
+	return folder_account_resolve(n, harness)
+}
+
+agy_tab_resolve :: proc(n: string, harness: Harness) -> (string, string) {
+	a, err := agy_account_resolve(n)
+	if err != "" do return "", err
+	return a.dir, ""
+}
+
+folder_account_resolve :: proc(n: string, harness: Harness) -> (string, string) {
 	accts := claude_accounts(harness)
 	c := clean_dir(n)
 	for a in accts do if c != "" && (a.dir == c || fs_real(c) == fs_real(a.dir)) do return a.dir, ""
@@ -435,11 +460,23 @@ claude_account_dir :: proc(account: string, harness: Harness) -> string {
 
 // Whether an account folder is configured now (a tab's or record's, at its start).
 claude_account_known :: proc(account: string, harness: Harness) -> bool {
+	return account_known(account, harness, available = false)
+}
+
+account_known :: proc(account: string, harness: Harness, available: bool) -> bool {
+	if known := tab_accounts(harness).known; known != nil do return known(account, harness, available)
+	return folder_account_known(account, harness, available)
+}
+
+agy_tab_known :: proc(d: string, harness: Harness, available: bool) -> bool {
+	// A legacy tab's blank account means default; project references must be explicit.
+	dir := available ? d : claude_account_dir(d, harness)
+	a, ok := agy_account_by_dir(dir)
+	return ok && (!available || !a.missing)
+}
+
+folder_account_known :: proc(account: string, harness: Harness, available: bool) -> bool {
 	d := claude_account_dir(account, harness)
-	if harness == .Agy {
-		_, ok := agy_account_by_dir(d)
-		return ok
-	}
 	for a in claude_accounts(harness) do if a.dir == d do return true
 	return false
 }
@@ -472,7 +509,7 @@ claude_account_selection :: proc(p: ^Project, h: Harness, accounts: []Claude_Acc
 }
 
 claude_account_pick :: proc(p: ^Project, harness: Harness, file: ^Project_Harness_File = nil) -> string {
-	if harness == .Copilot do return env_default(harness)
+	if !tab_accounts(harness).supports_accounts do return env_default(harness)
 	choice: Project_Harness
 	if p != nil && p.machine == 0 && p.cwd != "" {
 		if file != nil do choice = project_harness_choice(file.choices[:], p.cwd, harness)
@@ -489,12 +526,9 @@ claude_account_pick :: proc(p: ^Project, harness: Harness, file: ^Project_Harnes
 claude_account_env :: proc(account: string, harness: Harness) -> []string {
 	d := claude_account_dir(account, harness)
 	if d == "" || d == env_default(harness) do return nil
-	marker, name := "DECKHAND_CLAUDE_ACCOUNT", "CLAUDE_CONFIG_DIR"
-	switch harness {
-	case .Codex:         marker, name = "DECKHAND_CODEX_ACCOUNT", "CODEX_HOME"
-	case .Agy, .Copilot: return nil
-	case .Claude, .Pi:
-	}
+	a := tab_accounts(harness)
+	marker, name := a.marker, a.launch_env
+	if name == "" do return nil
 	out := make([dynamic]string, context.temp_allocator)
 	if d == home_config(harness) {
 		append(&out, fmt.tprintf("%s=", marker), fmt.tprintf("!%s", name))
@@ -523,7 +557,7 @@ claude_accounts_restore :: proc(st: json.Object) {
 				if !oo do continue
 				dir, _ := o["dir"].(json.String)
 				d := clean_dir(string(dir))
-				if d == "" || setting_of(d, harness) != nil || (harness_is_codex(harness) && codex_home_too_high(d)) do continue
+				if d == "" || setting_of(d, harness) != nil || account_too_high(harness, d) do continue
 				label, _ := o["label"].(json.String)
 				added, _ := o["added"].(json.Boolean)
 				removed, _ := o["removed"].(json.Boolean)
@@ -609,7 +643,7 @@ claude_account_dir_refused :: proc(d: string, harness: Harness) -> string {
 	}
 	what := claude_account_what(harness)
 	pick := fmt.tprintf("pick the %s itself", claude_account_noun(harness))
-	if d == "/" || holds(d, rd, h) || (harness_is_codex(harness) && codex_home_too_high(d)) do return fmt.tprintf("%s is not your home folder or above it", what)
+	if d == "/" || holds(d, rd, h) || account_too_high(harness, d) do return fmt.tprintf("%s is not your home folder or above it", what)
 	for p in state.projects do if p.machine == 0 && holds(d, rd, p.cwd) do return fmt.tprintf("it holds the project %s: %s", p.label != "" ? p.label : p.cwd, pick)
 	if holds(d, rd, state.settings.home_dir) do return fmt.tprintf("it holds Deckhand's main folder: %s", pick)
 	if holds(d, rd, chats_cwd()) do return fmt.tprintf("it holds the chats folder: %s", pick)
@@ -623,7 +657,7 @@ claude_account_dir_refused :: proc(d: string, harness: Harness) -> string {
 	for o in CLAUDE_ACCOUNT_HARNESSES do if o != own do append(&order, o)
 	for other in order {
 		same := other == own
-		if harness_is_claude(harness) && same do continue // Claude's own folders nest as before
+		if same && tab_accounts(harness).allow_nested do continue // Claude's own folders nest as before
 		for o in claude_account_dirs(other) {
 			if same && (o == d || fs_real(o) == rd) do continue
 			if holds(d, rd, o) || holds(o, fs_real(o), d) do return fmt.tprintf("it is, is inside, or holds %s (%s)", claude_account_what(other), path_tilde(o))
@@ -647,38 +681,31 @@ claude_account_holding :: proc(path: string, harness: Harness) -> string {
 	return ""
 }
 
-// Why a project, the main folder or the chats folder cannot be path: it is inside a Claude
-// account's config folder or a Codex account's home ("" = it can).
+agy_tab_holding :: proc(path: string, harness: Harness) -> string {return agy_account_holding(path)}
+
+// A project, the main folder and Chats must stay outside guarded accounts.
 account_holding_why :: proc(path: string) -> string {
-	if l := claude_account_holding(path, .Claude); l != "" do return fmt.tprintf("that folder is inside the Claude account %s's config folder (Settings → Claude accounts)", l)
-	if l := claude_account_holding(path, .Codex); l != "" do return fmt.tprintf("that folder is inside the Codex account %s's home (Settings → Codex accounts)", l)
-	if l := agy_account_holding(path); l != "" do return fmt.tprintf("that folder is inside the Antigravity account %s's profile (Settings → Antigravity accounts)", l)
+	for h in Harness {
+		a := &harness_spec(h).accounts
+		if !a.supports_accounts do continue
+		if label := a.holding_dir(path, h); label != "" {
+			name := harness_short(h)
+			return fmt.tprintf("that folder is inside the %s account %s's %s (Settings → %s accounts)", name, label, a.holding_noun, name)
+		}
+	}
 	return ""
 }
 
 // ---- commands ----
 
+COPILOT_NO_ACCOUNTS :: "Copilot tabs use your default COPILOT_HOME (multi-account UI is not supported yet)"
+
 claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 	heap := runtime.heap_allocator()
 	defer if changed do claude_accounts_gen += 1
-	// Antigravity and Copilot tabs do not use claude_accounts
-	COPILOT_NO_ACCOUNTS :: "Copilot tabs use your default COPILOT_HOME (multi-account UI is not supported yet)"
 	#partial switch c in cmd {
 	case Add_Claude_Account:
-		if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
-		if c.harness == .Copilot do return fail(COPILOT_NO_ACCOUNTS), false
-	case Rename_Claude_Account:
-		if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
-		if c.harness == .Copilot do return fail(COPILOT_NO_ACCOUNTS), false
-	case Remove_Claude_Account:
-		if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
-		if c.harness == .Copilot do return fail(COPILOT_NO_ACCOUNTS), false
-	case Set_Claude_Account_Default:
-		if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
-		if c.harness == .Copilot do return fail(COPILOT_NO_ACCOUNTS), false
-	}
-	#partial switch c in cmd {
-	case Add_Claude_Account:
+		if why := tab_accounts(c.harness).folder_refusal; why != "" do return fail(why), false
 		agent_tab_harness_check(c.harness)
 		d := clean_dir(strings.trim_space(c.dir))
 		if d == "" do return fail("dir must be an absolute folder"), false
@@ -697,6 +724,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		settings_gen += 1
 		return {ok = true}, true
 	case Rename_Claude_Account:
+		if why := tab_accounts(c.harness).folder_refusal; why != "" do return fail(why), false
 		agent_tab_harness_check(c.harness)
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" || d == "" do return fail(err != "" ? err : "account is needed"), false
@@ -713,6 +741,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		settings_gen += 1
 		return {ok = true}, true
 	case Remove_Claude_Account:
+		if why := tab_accounts(c.harness).folder_refusal; why != "" do return fail(why), false
 		agent_tab_harness_check(c.harness)
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" || d == "" do return fail(err != "" ? err : "account is needed"), false
@@ -740,6 +769,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		settings_gen += 1
 		return {ok = true}, true
 	case Set_Claude_Account_Default:
+		if why := tab_accounts(c.harness).folder_refusal; why != "" do return fail(why), false
 		agent_tab_harness_check(c.harness)
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" do return fail(err), false

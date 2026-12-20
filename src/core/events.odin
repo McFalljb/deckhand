@@ -272,7 +272,7 @@ events_forget_tab :: proc(tab_id: u64) {
 event_tab_harness :: proc(tab: Tab) -> string {
 	#partial switch k in tab.kind {
 	case Pi_Tab:     return "pi"
-	case Claude_Tab: return harness_word(k.harness)
+	case Agent_Tab: return harness_word(k.harness)
 	}
 	return ""
 }
@@ -285,7 +285,7 @@ event_session_harness :: proc(s: ^Open_Session) -> string {
 	case .Files: return ""
 	case .Claude:
 		if len(s.tabs) > 0 {
-			if ct, ok := s.tabs[0].kind.(Claude_Tab); ok do return harness_word(ct.harness)
+			if ct, ok := s.tabs[0].kind.(Agent_Tab); ok do return harness_word(ct.harness)
 		}
 		return "claude"
 	}
@@ -301,7 +301,7 @@ semantic_tab_status :: proc(tab: Tab) -> (status: string, reason: string) {
 		case .Bridge:  return "bridge"
 		case .Osc7501: return "osc7501"
 		case .None:
-			if _, is_claude := tab.kind.(Claude_Tab); is_claude do return "hooks"
+			if _, is_claude := tab.kind.(Agent_Tab); is_claude do return "hooks"
 			return ""
 		}
 		return ""

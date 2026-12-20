@@ -201,7 +201,7 @@ customization_instructions_and_memory_at_session_start :: proc(t: ^testing.T) {
 
 	// claude_rows_session exposes both memory_available and instructions_available,
 	// and detects harness-specific replace-mode CLAUDE.md when AGENTS.md is absent and caller.tab_id == 0.
-	ct := Claude_Tab{harness = .Claude}
+	ct := Agent_Tab{harness = .Claude}
 	sess_json := claude_rows_session(&ct, Claude_Session_Report{session_id = "sess-decoupled", source = "startup"}, ctl)
 	testing.expect(t, strings.contains(sess_json, `"memory_available":true`), sess_json)
 	testing.expect(t, strings.contains(sess_json, `"instructions_available":true`), sess_json)

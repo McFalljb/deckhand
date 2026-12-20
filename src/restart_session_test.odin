@@ -29,7 +29,7 @@ rs_reset :: proc() -> runtime.Allocator {
 	if wd, err := os.get_working_directory(context.temp_allocator); err == nil {
 		os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
 	}
-	core.claude_cli_override = "/tmp/fake-deckhand-cli"
+	core.harness_cli_override = "/tmp/fake-deckhand-cli"
 	core.codex_login_set(.Signed_In) // never asks (a stand-in would only sleep)
 	return runtime.heap_allocator()
 }
@@ -39,7 +39,7 @@ rs_done :: proc() {
 	core.inbox_drain()
 	for _, t in core.terms do core.reader_stop_and_close(t)
 	core.dead_tab_reset()
-	core.claude_cli_override = ""
+	core.harness_cli_override = ""
 	core.codex_login_set(.Unknown)
 	core.harness_installed_probe[.Claude] = nil
 	core.harness_installed_probe[.Codex] = nil
@@ -246,7 +246,7 @@ restart_session_claude_codex_agy :: proc(t: ^testing.T) {
 	core.run_command(core.Cancel_Confirmation{token = r_noid.confirm_token}, RS_UI)
 
 	// Give it a session_id and idle turn -> immediate 1-click restart!
-	ct := &ctab.kind.(core.Claude_Tab)
+	ct := &ctab.kind.(core.Agent_Tab)
 	ct.session_id = strings.clone("11111111-1111-4111-8111-111111111111")
 	ct.turn = .Idle
 	r_idle := core.run_command(core.Restart_Session{session = csid}, RS_UI)
@@ -257,7 +257,7 @@ restart_session_claude_codex_agy :: proc(t: ^testing.T) {
 	// Busy Claude tab -> confirms and restarts once confirmed.
 	cs = core.find_session(csid)
 	ctab = &cs.tabs[0]
-	ct = &ctab.kind.(core.Claude_Tab)
+	ct = &ctab.kind.(core.Agent_Tab)
 	ct.turn = .Working
 	r_busy := core.run_command(core.Restart_Session{session = csid}, RS_UI)
 	testing.expect(t, !r_busy.ok && r_busy.error == "needs_confirmation", r_busy.error)
@@ -271,7 +271,7 @@ restart_session_claude_codex_agy :: proc(t: ^testing.T) {
 	if !testing.expect(t, rx.ok, rx.error) do return
 	xs := core.find_session(rx.created_id)
 	xtab := &xs.tabs[0]
-	xt := &xtab.kind.(core.Claude_Tab)
+	xt := &xtab.kind.(core.Agent_Tab)
 	xt.session_id = strings.clone("22222222-2222-4222-8222-222222222222")
 	xt.turn = .Idle
 	r_codex := core.run_command(core.Restart_Session{session = xs.id}, RS_UI)
@@ -370,7 +370,7 @@ restart_session_tab_bound_confirmation :: proc(t: ^testing.T) {
 	pi_id := pi_tab.id
 	_, claude_tab, _ := core.find_tab(claude_id)
 	testing.expect(t, claude_tab != nil)
-	ct := &claude_tab.kind.(core.Claude_Tab)
+	ct := &claude_tab.kind.(core.Agent_Tab)
 	ct.session_id = strings.clone("33333333-3333-4333-8333-333333333333")
 	ct.turn = .Working
 	s.active_tab = claude_id
@@ -422,7 +422,7 @@ restart_session_tab_bound_confirmation :: proc(t: ^testing.T) {
 	ft2 := core.run_command(core.Focus_Tab{tab_id = claude_id}, RS_UI)
 	testing.expect(t, ft2.ok, ft2.error)
 	_, claude_tab, _ = core.find_tab(claude_id)
-	ct = &claude_tab.kind.(core.Claude_Tab)
+	ct = &claude_tab.kind.(core.Agent_Tab)
 	ct.turn = .Working
 	r3 := core.run_command(core.Restart_Session{session = sid}, RS_UI)
 	testing.expect(t, !r3.ok && r3.error == "needs_confirmation", r3.error)

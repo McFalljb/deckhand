@@ -470,8 +470,8 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 			ok: bool
 			if value, ok = owner_project_value(c.project_id); !ok do return fail("no such project"), false
 		}
-		text, rerr := os.read_entire_file(j.path, context.temp_allocator)
-		if rerr != nil do return fail("cannot read the note"), false
+		text, rerr := fsio_read_bytes(j.path, {max_bytes = 1 << 20, use_fsnap = false})
+		if rerr != .None do return fail("cannot read the note"), false
 		out, err := job_owner_reassign(string(text), value)
 		if err != "" do return fail(err), false
 		if out == string(text) do return {ok = true}, false
@@ -725,7 +725,7 @@ job_reparse :: proc(j: ^Job) {
 	virtual.arena_destroy(&j.arena)
 	_ = virtual.arena_init_growing(&j.arena)
 	text := ""
-	if data, err := os.read_entire_file(j.path, context.temp_allocator); err == nil && len(data) <= JOB_NOTE_MAX do text = string(data)
+	if data, err := fsio_read_bytes(j.path, {max_bytes = JOB_NOTE_MAX, use_fsnap = false}); err == .None do text = string(data)
 	a := virtual.arena_allocator(&j.arena)
 	j.def = job_parse(text, j.path, a)
 	p := one_line(redact_secrets(j.def.prompt), context.temp_allocator)
@@ -784,7 +784,7 @@ job_load :: proc(j: ^Job) {
 	j.loaded = true
 	if !job_id_valid(j.def.id) || home_root == "" do return
 	dir := job_data_dir(j.def.id)
-	if data, err := os.read_entire_file(fmt.tprintf("%s/state.json", dir), context.temp_allocator); err == nil {
+	if data, err := fsio_read_bytes(fmt.tprintf("%s/state.json", dir), {max_bytes = 1 << 20, use_fsnap = false}); err == .None {
 		v, perr := jg.parse(data, .JSON, true, context.temp_allocator)
 		o, _ := v.(json.Object)
 		if perr == nil {
@@ -822,8 +822,8 @@ job_load :: proc(j: ^Job) {
 	runs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/runs", dir), context.temp_allocator)
 	for r in runs {
 		if r.type != .Directory do continue
-		data, err := os.read_entire_file(fmt.tprintf("%s/meta.json", r.fullpath), context.temp_allocator)
-		if err != nil do continue
+		data, err := fsio_read_bytes(fmt.tprintf("%s/meta.json", r.fullpath), {max_bytes = 1 << 20, use_fsnap = false})
+		if err != .None do continue
 		v, _ := jg.parse(data, .JSON, true, context.temp_allocator)
 		o, _ := v.(json.Object)
 		if rd, ok := o["read"].(json.Boolean); ok && !rd do append(&j.unread, strings.clone(r.name))
@@ -890,8 +890,8 @@ job_save :: proc(j: ^Job) {
 job_note_write_recent :: proc(j: ^Job) {
 	for attempt in 0 ..< 3 {
 		info, serr := os.stat(j.path, context.temp_allocator)
-		data, err := os.read_entire_file(j.path, context.temp_allocator)
-		if err != nil || serr != nil do return
+		data, err := fsio_read_bytes(j.path, {max_bytes = 1 << 20, use_fsnap = false})
+		if err != .None || serr != nil do return
 		seen := time.time_to_unix_nano(info.modification_time) == j.mtime && info.size == j.size // the scan has read this version
 		out := job_note_set_recent(string(data), j.recent[:])
 		if out == string(data) do return
@@ -899,11 +899,18 @@ job_note_write_recent :: proc(j: ^Job) {
 		// change since it was read (else read it again: never lose a save)
 		slash := strings.last_index_byte(j.path, '/')
 		tmp := fmt.tprintf("%s/.%s.deckhand-%d", j.path[:max(slash, 0)], j.path[slash + 1:], posix.getpid())
-		if werr := write_atomic(tmp, out); werr != "" {
-			sched_log("%s: could not write Recent runs: %s", j.def.id, werr)
+		wopts := Fsio_Write_Opts{mkdir = true, dot_prefix = true}
+		st: posix.stat_t
+		if posix.stat(strings.clone_to_cstring(j.path, context.temp_allocator), &st) == .OK {
+			if m := st.st_mode & (posix.S_IRWXU | posix.S_IRWXG | posix.S_IRWXO); m != {} {
+				wopts.mode = m
+				wopts.force_chmod = true
+			}
+		}
+		if werr, errno := fsio_write_atomic_string(tmp, out, wopts); werr != .None {
+			sched_log("%s: could not write Recent runs: %s", j.def.id, fsio_write_error_string(werr, errno))
 			return
 		}
-		if mode, merr := os.stat(j.path, context.temp_allocator); merr == nil do os.chmod(tmp, mode.mode)
 		info2, e2 := os.stat(j.path, context.temp_allocator)
 		if e2 != nil || info2.modification_time != info.modification_time || info2.size != info.size {
 			os.remove(tmp)
@@ -927,8 +934,8 @@ job_note_write_recent :: proc(j: ^Job) {
 // Sets `enabled:` in the note (at jobs disable themselves; job_set_enabled).
 @(private = "file")
 job_note_enable :: proc(j: ^Job, on: bool) -> string {
-	data, err := os.read_entire_file(j.path, context.temp_allocator)
-	if err != nil do return "cannot read the note"
+	data, err := fsio_read_bytes(j.path, {max_bytes = 1 << 20, use_fsnap = false})
+	if err != .None do return "cannot read the note"
 	out := job_note_set_enabled(string(data), on)
 	if out == "" do return "the note has no frontmatter"
 	if werr := write_atomic(j.path, out); werr != "" do return werr
@@ -1052,14 +1059,13 @@ jobs_retire_legacy_curator_job :: proc() -> (changed: bool, err: string) {
 	abs := fmt.tprintf("%s/%s", jobs_dir, LEGACY_CURATOR_JOB_FILENAME)
 	raw, exists, nerr := memory_read_text_nofollow(abs)
 	if nerr != "" do return false, nerr
-	if exists && strings.has_prefix(raw, "---\n") {
-		fm_end := strings.index(raw[4:], "\n---")
-		if fm_end >= 0 {
-			fm := raw[:4 + fm_end + 1]
-			deckhand_seeded := strings.contains(fm, "\nupdated_by: deckhand\n") && strings.contains(fm, "\nid: atlas-weekly-curator\n")
-			if deckhand_seeded && strings.contains(fm, "\nenabled: true\n") {
-				new_fm, _ := strings.replace(fm, "\nenabled: true\n", "\nenabled: false\n", 1, context.temp_allocator)
-				if wok, werr := memory_write_atomic(jobs_dir, abs, strings.concatenate({new_fm, raw[len(fm):]}, context.temp_allocator)); !wok {
+	if exists {
+		if _, _, front_end, ok := note_split(raw); ok {
+			head := raw[:front_end]
+			deckhand_seeded := strings.contains(head, "\nupdated_by: deckhand\n") && strings.contains(head, "\nid: atlas-weekly-curator\n")
+			if deckhand_seeded && strings.contains(head, "\nenabled: true\n") {
+				new_head, _ := strings.replace(head, "\nenabled: true\n", "\nenabled: false\n", 1, context.temp_allocator)
+				if wok, werr := memory_write_atomic(jobs_dir, abs, strings.concatenate({new_head, raw[front_end:]}, context.temp_allocator)); !wok {
 					return false, werr
 				}
 				changed = true
@@ -1203,8 +1209,8 @@ ledger_ready :: proc() -> bool {
 		if jd.type != .Directory do continue
 		runs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/runs", jd.fullpath), context.temp_allocator)
 		for r in runs {
-			data, err := os.read_entire_file(fmt.tprintf("%s/meta.json", r.fullpath), context.temp_allocator)
-			if err != nil do continue
+			data, err := fsio_read_bytes(fmt.tprintf("%s/meta.json", r.fullpath), {max_bytes = 1 << 20, use_fsnap = false})
+			if err != .None do continue
 			v, _ := jg.parse(data, .JSON, true, context.temp_allocator)
 			o, _ := v.(json.Object)
 			at := i64(o["ended"].(json.Integer) or_else 0)
@@ -2068,7 +2074,7 @@ job_mark_read :: proc(j: ^Job, run: string) -> int {
 		name := j.unread[i]
 		if run != "" && name != run do continue
 		p := fmt.tprintf("%s/runs/%s/meta.json", job_data_dir(j.def.id), name)
-		if data, err := os.read_entire_file(p, context.temp_allocator); err == nil {
+		if data, err := fsio_read_bytes(p, {max_bytes = 1 << 20, use_fsnap = false}); err == .None {
 			text, _ := strings.replace(string(data), `"read":false`, `"read":true`, 1, context.temp_allocator)
 			write_atomic(p, text)
 		}
@@ -2201,17 +2207,20 @@ job_note_save :: proc(path, text_: string, based_on := "") -> (string, string) {
 	// the edit started from the note as it is now (a run's Recent runs, another
 	// editor may have written it since); checked here, on the main thread
 	if based_on == "" do return "", "based_on: the hash of the note the edit started from"
-	now, rerr := os.read_entire_file(path, context.temp_allocator)
-	if rerr != nil do return "", fmt.tprintf("could not read %s", fs_display(path))
+	now, rerr := fsio_read_bytes(path, {max_bytes = 1 << 20, use_fsnap = false})
+	if rerr != .None do return "", fmt.tprintf("could not read %s", fs_display(path))
 	if job_note_hash(string(now)) != based_on do return "", JOB_NOTE_STALE
-	// temp file + rename, with the note's own mode (write_atomic makes 0600)
-	slash := strings.last_index_byte(path, '/')
-	tmp := fmt.tprintf("%s/.%s.deckhand-%d", path[:max(slash, 0)], path[slash + 1:], posix.getpid())
-	if err := write_atomic(tmp, text); err != "" do return "", fmt.tprintf("could not write %s: %s", fs_display(path), err)
-	if fi, serr := os.stat(path, context.temp_allocator); serr == nil do os.chmod(tmp, fi.mode & os.Permissions_All)
-	if os.rename(tmp, path) != nil {
-		os.remove(tmp)
-		return "", fmt.tprintf("could not write %s", fs_display(path))
+	// temp file + rename, keeping the note's own mode
+	wopts := Fsio_Write_Opts{mkdir = true, dot_prefix = true}
+	st: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st) == .OK {
+		if m := st.st_mode & (posix.S_IRWXU | posix.S_IRWXG | posix.S_IRWXO); m != {} {
+			wopts.mode = m
+			wopts.force_chmod = true
+		}
+	}
+	if werr, errno := fsio_write_atomic_string(path, text, wopts); werr != .None {
+		return "", fmt.tprintf("could not write %s: %s", fs_display(path), fsio_write_error_string(werr, errno))
 	}
 	sched_log("%s: note saved in the job sheet", d.id)
 	return strings.clone(path, context.temp_allocator), ""
@@ -2448,8 +2457,8 @@ job_runs_json :: proc(j: ^Job, limit: int) -> string {
 	n := 0
 	for r in runs {
 		if n >= limit do break
-		data, err := os.read_entire_file(fmt.tprintf("%s/meta.json", r.fullpath), context.temp_allocator)
-		if err != nil do continue
+		data, err := fsio_read_bytes(fmt.tprintf("%s/meta.json", r.fullpath), {max_bytes = 1 << 20, use_fsnap = false})
+		if err != .None do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1
 		strings.write_string(&b, `{"run":`)

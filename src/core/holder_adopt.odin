@@ -120,46 +120,8 @@ handover_dir_ready :: proc() -> string {
 // Writes bytes to path: a 0600 temp file beside it (O_EXCL, O_NOFOLLOW), fsync, rename.
 @(private = "file")
 file_write_private :: proc(path: string, bytes: []u8) -> bool {
-	tmp := fmt.tprintf("%s.tmp-%d", path, posix.getpid())
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	posix.unlink(ctmp)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false
-	rest := bytes
-	for len(rest) > 0 {
-		n := posix.write(fd, raw_data(rest), len(rest))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 {
-			posix.close(fd)
-			posix.unlink(ctmp)
-			return false
-		}
-		rest = rest[n:]
-	}
-	ok := posix.fsync(fd) == .OK
-	posix.close(fd)
-	if ok do ok = posix.rename(ctmp, strings.clone_to_cstring(path, context.temp_allocator)) == 0
-	if !ok do posix.unlink(ctmp)
-	return ok
-}
-
-// A regular file (not a link) of at most max bytes, or ok = false. Temp allocator.
-@(private = "file")
-file_read_capped :: proc(path: string, max_n: int) -> (b: []u8, ok: bool) {
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
-	if fd < 0 do return nil, false
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_uid != posix.getuid() || st.st_size < 0 || i64(st.st_size) > i64(max_n) do return nil, false
-	b = make([]u8, int(st.st_size), context.temp_allocator)
-	got := 0
-	for got < len(b) {
-		n := posix.read(fd, &b[got], uint(len(b)) - uint(got))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do return nil, false
-		got += int(n)
-	}
-	return b, true
+	err, _ := fsio_write_atomic(path, bytes)
+	return err == .None
 }
 
 // Removes handover.json and every <n>.snap in <data>/handover (read once, then gone).
@@ -317,8 +279,9 @@ handover_take :: proc() -> map[u32]Handover_Snap {
 		return out
 	}
 	for t in f.terminals {
-		blob, rok := file_read_capped(snap_path(u32(t.term)), HANDOVER_SNAP_MAX)
-		if !rok do continue
+		r := fsio_read(snap_path(u32(t.term)), {max_bytes = HANDOVER_SNAP_MAX, nofollow = true, check_uid = true, use_fsnap = false})
+		if r.err != .None || i64(len(r.bytes)) != r.size do continue
+		blob := r.bytes
 		sum := token_hash(string(blob))
 		if string(hex.encode(sum[:], context.temp_allocator)) != t.sha256 {
 			log_ln("Deckhand: handover: the snapshot of terminal", t.term, "does not match handover.json: not used")
@@ -368,8 +331,8 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 		switch _ in tab.kind {
 		case Shell_Tab:  kind = .Shell
 		case Pi_Tab:     kind = .Pi
-		case Claude_Tab:
-			switch tab.kind.(Claude_Tab).harness { // a Codex tab's codex is its own kind
+		case Agent_Tab:
+			switch tab.kind.(Agent_Tab).harness { // a Codex tab's codex is its own kind
 			case .Codex:       kind = .Codex
 			case .Agy:         kind = .Agy
 			case .Copilot:     kind = .Copilot
@@ -407,7 +370,7 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 			codex_plain_adopted(tab.id, saved.plain)
 		}
 		if !socket_tokens_adopt(id, tab.id, start) && kind != .Shell && start.plain == {} do untrusted += 1
-		if _, is_cl := tab.kind.(Claude_Tab); is_cl {
+		if _, is_cl := tab.kind.(Agent_Tab); is_cl {
 			skills_assignment_adopt(tab.id, tab_harness(tab))
 			if t := term_of(tab.id); t != nil do socket_claude_pid(tab.id, t.pty.pid) // its hellos come from below it
 		}

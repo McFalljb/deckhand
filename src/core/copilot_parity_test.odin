@@ -357,9 +357,9 @@ test_copilot_pr2_reload_repo_scope_sibling_tabs :: proc(t: ^testing.T) {
 	state = {}
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	sa := Open_Session{id = 810, agent = .Claude, cwd = pkg_a, tabs = make([dynamic]Tab, context.temp_allocator)}
-	append(&sa.tabs, Tab{id = 8101, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&sa.tabs, Tab{id = 8101, status = .Running, kind = Agent_Tab{harness = .Copilot}})
 	sb := Open_Session{id = 820, agent = .Claude, cwd = pkg_b, tabs = make([dynamic]Tab, context.temp_allocator)}
-	append(&sb.tabs, Tab{id = 8201, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&sb.tabs, Tab{id = 8201, status = .Running, kind = Agent_Tab{harness = .Copilot}})
 	append(&state.open_sessions, sa, sb)
 
 	// Baseline poll builds the watcher for both sibling cwds.

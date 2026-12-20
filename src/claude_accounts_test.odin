@@ -134,7 +134,7 @@ ca_begin :: proc(t: ^testing.T) -> (env: Ca_Env, alloc: runtime.Allocator) {
 		core.claude_disk_launching = false
 		core.claude_disk_cache_max = s.cache_max
 		core.claude_disk_inline_budget = s.inline_budget
-		core.claude_cli_override = ""
+		core.harness_cli_override = ""
 		core.harness_installed_probe[.Claude] = nil
 		core.harness_installed_probe[.Pi] = nil
 		core.harness_installed_probe[.Codex] = nil
@@ -431,7 +431,7 @@ claude_accounts_routing_and_legacy :: proc(t: ^testing.T) {
 	r4 := core.run_command(core.New_Claude_Session{project_id = pid, account = "Work", harness = .Claude}, CA_UI)
 	_ = ca_wait_file(env.envf)
 	core.run_command(core.Claude_Session_Report{tab_id = core.find_session(r4.created_id).tabs[0].id, session_id = sid_home, source = "resume"}, CA_SCRIPT)
-	rec, _ := core.claude_record(sid_home)
+	rec, _ := core.agent_record(sid_home)
 	testing.expect(t, rec != nil && rec.account == home_cfg)
 	ca_close(t, r4.created_id)
 	hits += {.Resume_Immutable}
@@ -453,7 +453,7 @@ claude_accounts_routing_and_legacy :: proc(t: ^testing.T) {
 	lproj := ca_mkdir(env.root, "lproj")
 	lpid := core.run_command(core.Add_Project{cwd = lproj}, CA_UI).created_id
 	testing.expect(t, core.run_command(core.Claude_Restore_History{records = {{id = lsid, cwd = lproj, project = lproj, title = "old one", used = 1_700_000_000, harness = .Claude}}}, CA_INTERNAL).ok)
-	lrec, _ := core.claude_record(lsid)
+	lrec, _ := core.agent_record(lsid)
 	testing.expect(t, lrec != nil && lrec.account == "")
 	wjs := core.workspace_json()
 	if i := strings.index(wjs, lsid); testing.expect(t, i >= 0) {
@@ -465,7 +465,7 @@ claude_accounts_routing_and_legacy :: proc(t: ^testing.T) {
 	testing.expect_value(t, ca_row_text(), "old one(c)[Claude]")
 	lr := core.run_command(core.Claude_Resume{claude_session_id = lsid}, CA_UI)
 	_, ltab, _ := core.find_tab(lr.created_id)
-	testing.expect(t, lr.ok && ltab != nil && core.claude_account_dir(ltab.kind.(core.Claude_Tab).account, .Claude) == x)
+	testing.expect(t, lr.ok && ltab != nil && core.claude_account_dir(ltab.kind.(core.Agent_Tab).account, .Claude) == x)
 	ca_check(t)
 	hits += {.Legacy_Unstamped}
 	testing.expect_value(t, hits, bit_set[Hit]{.Env_And_Sticky, .Resume_Immutable, .Removed_Refused, .Legacy_Unstamped})
@@ -532,7 +532,7 @@ claude_disk_rows_resume_chats_and_gone :: proc(t: ^testing.T) {
 	os.remove(env.envf)
 	rr := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = id_c}, CA_UI)
 	testing.expect(t, rr.ok && strings.contains(ca_wait_file(env.argf), fmt.tprintf("--resume\n%s/projects/%s/%s.jsonl\n", work, core.claude_project_slug(proj), id_c)) && strings.contains(ca_wait_file(env.envf), fmt.tprintf("CLAUDE_CONFIG_DIR=%s\n", work)))
-	rec, _ := core.claude_record(id_c)
+	rec, _ := core.agent_record(id_c)
 	testing.expect(t, rec != nil && rec.account == work && rec.project == proj && rec.title == "work thing")
 	testing.expect(t, !core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "../../x"}, CA_CONTROL).ok && !core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "00000000-0000-4000-8000-00000000dead"}, CA_CONTROL).ok)
 	ca_close(t, rr.created_id)
@@ -541,7 +541,7 @@ claude_disk_rows_resume_chats_and_gone :: proc(t: ^testing.T) {
 	// 3. Chats resume without --permission-mode, symlinked project, and CLAUDE_CODE_PROJECT_DIR_NAME
 	cli := fmt.tprintf("%s/deckhand-cli", ca_mkdir(env.root, "cli"))
 	ca_write(cli, "#!/bin/sh\nexit 0\n")
-	core.claude_cli_override = cli
+	core.harness_cli_override = cli
 	chats := core.chats_project()
 	if testing.expect(t, chats != nil) {
 		os.make_directory_all(chats.cwd)

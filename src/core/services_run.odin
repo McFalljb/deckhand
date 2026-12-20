@@ -163,25 +163,6 @@ svc_private_dir :: proc(dir: string) -> bool {
 	return true
 }
 
-// A regular file of ours (never a link) of at most max_n bytes. Temp allocator.
-@(private = "file")
-svc_read_file :: proc(path: string, max_n: int) -> (text: string, ok: bool) {
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
-	if fd < 0 do return "", false
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_uid != posix.getuid() || i64(st.st_size) > i64(max_n) do return "", false
-	b := make([]u8, int(st.st_size), context.temp_allocator)
-	got := 0
-	for got < len(b) {
-		n := posix.read(fd, &b[got], uint(len(b)) - uint(got))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do return "", false
-		got += int(n)
-	}
-	return string(b), true
-}
-
 // ---- the registry ----
 
 services_find :: proc(id: string) -> ^Service {
@@ -247,7 +228,9 @@ services_load :: proc() {
 	if services.loaded || replica_process || home_root == "" do return
 	services.loaded = true
 	services.rows = true
-	text, ok := svc_read_file(fmt.tprintf("%s/%s", svc_data(), SERVICES_FILE), SERVICES_FILE_MAX)
+	sr := fsio_read(fmt.tprintf("%s/%s", svc_data(), SERVICES_FILE), {max_bytes = SERVICES_FILE_MAX, nofollow = true, check_uid = true, use_fsnap = false})
+	ok := sr.err == .None && i64(len(sr.bytes)) == sr.size
+	text := ok ? sr.text : ""
 	if !ok do return
 	v, perr := jg.parse_string(text, .JSON, true, context.temp_allocator, max_depth = 8)
 	root, is := v.(json.Object)
@@ -551,8 +534,8 @@ svc_group_pids :: proc(pgid: i32) -> []i32 {
 			if e == nil do break
 			pid, ok := strconv.parse_int(string(cstring(&e.d_name[0])), 10)
 			if !ok || pid <= 1 do continue
-			b, err := os.read_entire_file(fmt.tprintf("/proc/%d/stat", pid), context.temp_allocator)
-			if err != nil do continue
+			b, err := fsio_read_bytes(fmt.tprintf("/proc/%d/stat", pid), {max_bytes = 64 * 1024, procfs = true})
+			if err != .None do continue
 			st := string(b)
 			close := strings.last_index_byte(st, ')')
 			if close < 0 do continue
@@ -811,7 +794,9 @@ services_spawn :: proc(s: ^Service) -> Svc_Ev {
 	// an earlier instance holds the run lock (svc-run would refuse: "already running")
 	if svc_lock_held(s.slug) do return fail(s, "an earlier instance still runs (it holds its run lock)")
 	// the bytes it runs: read once, hashed with the argv[0] approved, parsed from the same bytes
-	text, rok := svc_read_file(service_spec_path(s.slug), SERVICE_SPEC_MAX)
+	sr := fsio_read(service_spec_path(s.slug), {max_bytes = SERVICE_SPEC_MAX, nofollow = true, check_uid = true, use_fsnap = false})
+	rok := sr.err == .None && i64(len(sr.bytes)) == sr.size
+	text := rok ? sr.text : ""
 	if !rok || service_spec_hash(text, s.argv0) != s.hash {
 		svc_set(&s.file_text, rok ? text : "")
 		return {kind = .Spawn_Failed, matches = false} // changed: review
@@ -1028,7 +1013,9 @@ services_watch :: proc(s: ^Service, now: time.Tick) {
 // approves what the file says now).
 @(private = "file")
 svc_spec_look :: proc(s: ^Service) {
-	text, ok := svc_read_file(service_spec_path(s.slug), SERVICE_SPEC_MAX)
+	sr := fsio_read(service_spec_path(s.slug), {max_bytes = SERVICE_SPEC_MAX, nofollow = true, check_uid = true, use_fsnap = false})
+	ok := sr.err == .None && i64(len(sr.bytes)) == sr.size
+	text := ok ? sr.text : ""
 	matches := ok && service_spec_hash(text, s.argv0) == s.hash
 	if matches != !s.m.changed do services_event(s, {kind = .File_Changed, matches = matches})
 	want := matches ? "" : text

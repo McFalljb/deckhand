@@ -216,13 +216,16 @@ wt_verified :: proc(path: string) -> string {
 	if fi.type != .Regular do return ""
 	common, linked := wt_git_entry(p)
 	if common == "" || !linked do return ""
-	data, _ := os.read_entire_file(g, context.temp_allocator)
-	gd := strings.trim_space(strings.trim_space(string(data))[len("gitdir:"):])
+	data, derr := fsio_read_bytes(g, {max_bytes = 64 * 1024, nofollow = true})
+	if derr != .None do return ""
+	line := strings.trim_space(string(data))
+	if !strings.has_prefix(line, "gitdir:") do return ""
+	gd := strings.trim_space(line[len("gitdir:"):])
 	if !filepath.is_abs(gd) do gd, _ = filepath.join({p, gd}, context.temp_allocator)
 	gd = fs_real(gd)
 	if !wt_within(gd, strings.concatenate({common, "/worktrees"}, context.temp_allocator)) || gd == strings.concatenate({common, "/worktrees"}, context.temp_allocator) do return ""
-	back, berr := os.read_entire_file(strings.concatenate({gd, "/gitdir"}, context.temp_allocator), context.temp_allocator)
-	if berr != nil do return ""
+	back, berr := fsio_read_bytes(strings.concatenate({gd, "/gitdir"}, context.temp_allocator), {max_bytes = 64 * 1024})
+	if berr != .None do return ""
 	b := strings.trim_space(string(back))
 	if !filepath.is_abs(b) do b, _ = filepath.join({gd, b}, context.temp_allocator)
 	if fs_real(b) != g do return ""
@@ -997,9 +1000,10 @@ WT_SECRET_WALK_MAX :: 100_000 // entries looked at in ignored folders (node_modu
 wt_secret_name :: proc(name: string) -> bool {
 	n := strings.to_lower(name, context.temp_allocator)
 	if strings.has_prefix(n, ".env") || strings.contains(n, "secret") || strings.contains(n, "credential") do return true
-	if strings.has_prefix(n, "id_rsa") || strings.has_prefix(n, "id_ed25519") || strings.has_prefix(n, "id_ecdsa") do return true
-	for ext in ([]string{".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"}) do if strings.has_suffix(n, ext) do return true
-	for f in ([]string{".npmrc", ".netrc", ".pypirc", "auth.json", ".htpasswd"}) do if n == f do return true
+	for pre in SECRET_SSH_KEY_PREFIXES do if strings.has_prefix(n, pre) do return true
+	for ext in SECRET_KEY_EXTENSIONS do if strings.has_suffix(n, ext) do return true
+	if n == "auth.json" do return true
+	for f in SECRET_DOTFILES do if n == f do return true
 	return false
 }
 

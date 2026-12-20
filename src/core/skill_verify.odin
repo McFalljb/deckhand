@@ -377,83 +377,15 @@ skill_verify_split_argv :: proc(raw: string, allocator := context.temp_allocator
 	s := strings.trim_space(raw)
 	if s == "" do return nil, false, "empty verify command"
 
-	out := make([dynamic]string, 0, 8, allocator)
-	cur := strings.builder_make(context.temp_allocator)
-	in_single := false
-	in_double := false
-	has_tok := false
-
-	i := 0
-	for i < len(s) {
-		c := s[i]
-		if in_single {
-			if c == '\'' {
-				in_single = false
-			} else {
-				strings.write_byte(&cur, c)
-			}
-			i += 1
-			continue
-		}
-		if in_double {
-			if c == '"' {
-				in_double = false
-				i += 1
-				continue
-			}
-			if c == '\\' && i + 1 < len(s) {
-				nx := s[i + 1]
-				if nx == '"' || nx == '\\' {
-					strings.write_byte(&cur, nx)
-					i += 2
-					continue
-				}
-			}
-			strings.write_byte(&cur, c)
-			i += 1
-			continue
-		}
-
-		switch c {
-		case ' ', '\t':
-			if has_tok {
-				append(&out, strings.clone(strings.to_string(cur), allocator))
-				strings.builder_reset(&cur)
-				has_tok = false
-			}
-			i += 1
-		case '\'':
-			in_single = true
-			has_tok = true
-			i += 1
-		case '"':
-			in_double = true
-			has_tok = true
-			i += 1
-		case '\\':
-			if i + 1 >= len(s) {
-				return nil, false, "trailing backslash in verify command"
-			}
-			has_tok = true
-			strings.write_byte(&cur, s[i + 1])
-			i += 2
-		case:
-			has_tok = true
-			strings.write_byte(&cur, c)
-			i += 1
-		}
-	}
-
-	if in_single || in_double {
+	toks, terr := shell_tokenize_texts(s, SHELL_TOK_SKILL_VERIFY, allocator)
+	#partial switch terr {
+	case .Trailing_Backslash:
+		return nil, false, "trailing backslash in verify command"
+	case .Unclosed_Single_Quote, .Unclosed_Double_Quote:
 		return nil, false, "unclosed quote in verify command"
 	}
-	if has_tok {
-		append(&out, strings.clone(strings.to_string(cur), allocator))
-	}
-	if len(out) == 0 {
-		return nil, false, "empty verify command"
-	}
-	return out[:], true, ""
+	if len(toks) == 0 do return nil, false, "empty verify command"
+	return toks[:], true, ""
 }
 
 @(private = "file")

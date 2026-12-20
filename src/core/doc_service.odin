@@ -568,35 +568,35 @@ doc_disk_read :: proc(path: string, allocator := context.allocator) -> (data: []
 	case .File:
 	}
 	if pre.size > EDITOR_MAX_BYTES do return nil, {}, "Too large to open"
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NONBLOCK, .CLOEXEC})
-	if fd < 0 do return nil, {}, fmt.tprintf("Cannot read: %s", string(posix.strerror(posix.errno())))
-	defer posix.close(fd)
-	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, {}, "Not a regular file (a pipe, device or socket): not opened"
-	st := stamp_of_stat(&sb)
-	if credential_fd(fd, st.dev, st.inode) do return nil, {}, CREDENTIALS_NOT_OPENED
-	if st.size > EDITOR_MAX_BYTES do return nil, {}, "Too large to open"
-	buf := make([dynamic]u8, 0, int(st.size), allocator)
-	chunk: [64 * 1024]u8
-	for {
-		n := posix.read(fd, &chunk[0], len(chunk))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			delete(buf)
-			return nil, {}, "Cannot read the file" // never a short file: it would be saved over the real one
+	r := fsio_read(path, {
+		max_bytes    = EDITOR_MAX_BYTES,
+		nofollow     = false,
+		check_growth = true,
+		procfs       = true,
+		live_cred    = true,
+		use_fsnap    = false,
+	}, allocator)
+	#partial switch r.err {
+	case .None:
+	case .Refused:
+		return nil, {}, CREDENTIALS_NOT_OPENED
+	case .Too_Large:
+		return nil, {}, "Too large to open"
+	case .Not_Regular:
+		return nil, {}, "Not a regular file (a pipe, device or socket): not opened"
+	case .Changed:
+		return nil, {}, "Cannot read the file" // never a short file: it would be saved over the real one
+	case:
+		if !r.stat_ok && r.errno != .NONE {
+			return nil, {}, fmt.tprintf("Cannot read: %s", string(posix.strerror(r.errno)))
 		}
-		if n == 0 do break
-		append(&buf, ..chunk[:n])
-		if len(buf) > EDITOR_MAX_BYTES {
-			delete(buf)
-			return nil, {}, "Too large to open"
-		}
+		return nil, {}, "Cannot read the file"
 	}
-	if looks_binary(buf[:]) {
-		delete(buf)
+	if looks_binary(r.bytes) {
+		delete(r.bytes, allocator)
 		return nil, {}, "Binary file: not shown"
 	}
-	return buf[:], {hash = doc_hash_bytes(buf[:]), size = i64(len(buf)), mtime_ns = st.mtime, dev = st.dev, ino = st.inode}, ""
+	return r.bytes, {hash = doc_hash_bytes(r.bytes), size = i64(len(r.bytes)), mtime_ns = r.stamp.mtime, dev = r.stamp.dev, ino = r.stamp.inode}, ""
 }
 
 // The file's base now without reading it when its stamp is base's (same size, time, dev, ino).

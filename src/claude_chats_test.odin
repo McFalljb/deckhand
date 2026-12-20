@@ -53,7 +53,7 @@ ch_reset :: proc(env: ^Ch_Env, keep_dirs := false) -> runtime.Allocator {
 		env.cli = fmt.aprintf("%s/deckhand-cli", cdir)
 		_ = os.write_entire_file(env.cli, transmute([]u8)string("#!/bin/sh\nexit 0\n"))
 	}
-	core.claude_cli_override = env.cli
+	core.harness_cli_override = env.cli
 	os.set_env("HOME", env.home)
 	core.home_root = env.root
 	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, env.argf, env.argf, env.argf))
@@ -81,7 +81,7 @@ ch_setup :: proc(t: ^testing.T, env: ^Ch_Env) -> runtime.Allocator {
 		_ = tk_window_reset()
 		os.set_env("HOME", cl.old_home)
 		core.home_root = cl.old_root
-		core.claude_cli_override = ""
+		core.harness_cli_override = ""
 		delete(cl.old_home, heap)
 		free(cl, heap)
 	}, cl)
@@ -177,7 +177,7 @@ ch_default_flags :: proc(t: ^testing.T) {
 	context.allocator = ch_setup(t, &env)
 	SKIP :: "--dangerously-skip-permissions"
 	args_of :: proc(id: u64) -> string {
-		_, _, ct := core.claude_tab_of(id)
+		_, _, ct := core.agent_tab_of(id)
 		return ct != nil ? strings.join(ct.args, " ", context.temp_allocator) : "<none>"
 	}
 	// start: clear the argv file, run, wait for this start's argv (a late write never lands in
@@ -264,11 +264,11 @@ ch_default_flags :: proc(t: ^testing.T) {
 	rc, cargv := start(env, core.Claude_Resume{claude_session_id = sid}, CH_CONTROL)
 	testing.expect(t, rc.ok && !ch_has(cargv, SKIP), "an agent's resume")
 	close_it(rc.created_id)
-	testing.expect_value(t, core.claude_open_tab(sid), 0)
+	testing.expect_value(t, core.agent_open_tab(sid), 0)
 	ru, uargv := start(env, core.Claude_Resume{claude_session_id = sid}, CH_UI)
 	testing.expect(t, ru.ok && ch_has(uargv, SKIP), "the user's resume")
 	testing.expect_value(t, args_of(ru.created_id), "")
-	rec, _ := core.claude_record(sid)
+	rec, _ := core.agent_record(sid)
 	testing.expect(t, rec != nil && len(rec.args) == 0, "never in the record's flags")
 	// restarts: the user's with the setting as it is now, an agent's never
 	testing.expect(t, ch_has(restart(env, ru.created_id, CH_UI), SKIP), "the user's restart, on")

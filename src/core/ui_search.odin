@@ -36,7 +36,7 @@ ui_search_start :: proc(s: ^Ui_Search, root, text: string, a: runtime.Allocator)
 	ui_search_free(s)
 	if text == "" do return ""
 	creds := credential_snapshot(a)
-	if root == "" || root == "/" || root == creds.real_home || credential_path_snap(root, &creds) {
+	if root == "" || root == "/" || root == creds.real_home || fsio_cred_match_path(root, &creds) {
 		credential_snapshot_free(&creds, a)
 		return "select a project folder"
 	}
@@ -67,7 +67,7 @@ ui_search_step :: proc(s: ^Ui_Search, root: string, web := false) -> bool {
 		if rel == "" || fs_in_git(rel) || wt_secret_name(filepath.base(rel)) do continue
 		path := fmt.tprintf("%s/%s", s.root, rel)
 		if web && (fs_real(path) != path || fs_credential_place(path)) do continue
-		if credential_path_snap(path, &s.creds, &s.marks) || show_secret(path, s.creds.real_home) do continue
+		if fsio_cred_match_path(path, &s.creds, &s.marks) || fsio_secret_path(path, s.creds.home, s.creds.real_home) do continue
 		data, ok := ui_search_text(s.root, path, &s.creds, &s.marks, &buf)
 		if !ok || !strings.contains(string(data), s.query) do continue
 		rest, line := string(data), 0
@@ -94,14 +94,14 @@ ui_search_text :: proc(root, abs_path: string, creds: ^Credential_Snapshot, mark
 	sb: posix.stat_t
 	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, false
 	if sb.st_size <= 0 || i64(sb.st_size) > 1 << 20 do return nil, false
-	if credential_inode(u64(sb.st_dev), u64(sb.st_ino), creds.ids) do return nil, false
+	if fsio_cred_inode_match(u64(sb.st_dev), u64(sb.st_ino), creds.ids[:]) do return nil, false
 
 	// Resolve real path of the open fd to catch symlinked parent directories pointing into
 	// credential or secret folders (fail closed if kernel cannot resolve path).
 	real := fd_real_path(fd)
 	if real == "" || !strings.has_prefix(real, root) || len(real) <= len(root) || real[len(root)] != '/' do return nil, false
 	if wt_secret_name(filepath.base(real)) || fs_in_git(real) do return nil, false
-	if show_secret(real, creds.real_home) || credential_path_snap(real, creds, marks) do return nil, false
+	if fsio_secret_path(real, creds.home, creds.real_home) || fsio_cred_match_path(real, creds, marks) do return nil, false
 
 	want := int(sb.st_size)
 	resize(buf, want)

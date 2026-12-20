@@ -164,7 +164,7 @@ session_info_build :: proc(project_id: u64, pi_session_id: string) -> (f: Sessio
 // A Claude row's facts: Deckhand's own history entry (never Claude Code's files), its transcript
 // path only while it is still one under Claude's projects/ (claude_rows.odin).
 @(private = "file")
-claude_facts :: proc(project_id: u64, rec: ^Claude_Record) -> (f: Session_Facts, text: string, err: string) {
+claude_facts :: proc(project_id: u64, rec: ^Agent_Record) -> (f: Session_Facts, text: string, err: string) {
 	f.id = strings.clone(rec.id, context.temp_allocator)
 	f.agent = harness_title(rec.harness)
 	f.file, _ = claude_transcript_file(rec)

@@ -4,6 +4,7 @@ import "core:crypto/hash"
 import "core:fmt"
 import "core:math/rand"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 
@@ -199,7 +200,7 @@ persist_seeded_disk_round_trip :: proc(t: ^testing.T) {
 			}
 			for tab in s.tabs {
 				kinds[tab_kind_id(tab.kind)] += 1
-				if c, ok := tab.kind.(Claude_Tab); ok do harnesses[c.harness] += 1
+				if c, ok := tab.kind.(Agent_Tab); ok do harnesses[c.harness] += 1
 			}
 		}
 	}
@@ -255,27 +256,30 @@ persist_atomic_faults :: proc(t: ^testing.T) {
 	path := persist.path
 	old, err := os.read_entire_file(path, context.temp_allocator)
 	if !testing.expect(t, err == nil && len(old) > 0) do return
-	tmp := fmt.tprintf("%s.tmp-%d", path, os.get_pid())
+	tmp := fmt.tprintf("%s.tmp-0123456789abcdef", path)
 	if !testing.expect(t, tk_write(tmp, `{"v":1,"settings":`)) do return
 	tk_reset()
 	persist_init(dir)
 	persist_load()
 	testing.expect(t, persist.restored_clean && !state.settings.reduce_motion)
-	// Block the temp open with a nonempty directory. A failed save must
-	// neither damage the previous file nor suppress the next explicit save.
 	os.remove(tmp)
-	if !testing.expect(t, tk_write(fmt.tprintf("%s/block", tmp))) do return
+	// Inject a write failure. A failed save must neither damage the previous
+	// file nor suppress the next explicit save.
+	fsio_write_fail_hook = proc(_: string) -> bool {return true}
 	testing.expect(t, run_command(Set_Reduce_Motion{on = true}).ok)
 	persist_save()
+	fsio_write_fail_hook = nil
 	data, rerr := os.read_entire_file(path, context.temp_allocator)
 	testing.expect(t, rerr == nil && string(data) == string(old), "failed save changed the committed file")
-	os.remove_all(tmp)
 	persist_save()
 	data, rerr = os.read_entire_file(path, context.temp_allocator)
-	testing.expect(t, rerr == nil && strings.contains(string(data), `"reduce_motion":true`) && !os.exists(tmp), "retry did not commit")
-	// Rename over a directory fails after writing the temporary file.
+	testing.expect(t, rerr == nil && strings.contains(string(data), `"reduce_motion":true`), "retry did not commit")
+	// Rename over a directory fails after writing the temporary file and cleans it up.
 	testing.expect(t, write_atomic(dir, "refuse") != "")
-	testing.expect(t, !os.exists(fmt.tprintf("%s.tmp-%d", dir, os.get_pid())))
+	parent_entries, _ := os.read_all_directory_by_path(filepath.dir(dir), context.temp_allocator)
+	for fi in parent_entries {
+		testing.expect(t, !strings.contains(fi.name, ".tmp-"), "leftover temp file after failed rename")
+	}
 	testing.expect(t, write_atomic(fmt.tprintf("%s/child", path), "refuse") != "", "parent is a file")
 	after, aerr := os.read_entire_file(path, context.temp_allocator)
 	testing.expect(t, aerr == nil && string(after) == string(data))

@@ -66,29 +66,24 @@ pi_agent_dir :: proc() -> string {
 
 CREDENTIAL_REFUSED :: "credentials file: managed by pi (/login), not opened"
 
-// pi's sign-in files at the agent dir's top (pi 1.5.2): its providers' keys and OAuth tokens
-// (auth.json; oauth.json, the older file pi still migrates from), its MCP servers' OAuth state
-// (mcp-auth.json, pi's mcp extension), the model store's (models-store.json). cursor-sdk*.json and
-// intercom/ are matched apart.
-@(private = "file")
-PI_SIGN_IN_FILES :: [?]string{"auth.json", "oauth.json", "mcp-auth.json", "models-store.json"}
-
 // A file Deckhand never lists, reads or opens: pi's sign-ins (PI_SIGN_IN_FILES, cursor-sdk*.json,
 // intercom/), any file in the agent dir (any depth) whose name looks like a secret
-// (secret_looking_name), Claude's and Codex's sign-ins and state, and any other name for pi's
-// sign-in files (a symlink, a hard link: the same device and inode). By name, never by the file's
-// mode: a umask of 077 makes every file 0600, and the user's own extensions, prompts and
-// settings are theirs to see. Names match in any case (AUTH.JSON is auth.json on a volume that
-// ignores case). A project's .env is an ordinary file: whoever can open it here can run a shell in
-// the project anyway.
+// (secret_looking_name), Claude's, Codex's, Antigravity's, Copilot's, and Web Push's sign-ins
+// and state, and any other name for a sign-in file (a symlink, a hard link: the same device and
+// inode). By name, never by the file's mode: a umask of 077 makes every file 0600, and the user's
+// own extensions, prompts and settings are theirs to see. Names match in any case (AUTH.JSON is
+// auth.json on a volume that ignores case). A project's .env is an ordinary file: whoever can open
+// it here can run a shell in the project anyway.
 // ids: credential_ids() when checking many paths (nil: read now).
 settings_credential :: proc(path: string, ids: []Cred_Id = nil) -> bool {
 	if path == "" do return false
 	clean, _ := filepath.clean(path, context.temp_allocator)
-	if credential_path(clean) do return true
+	snap := credential_snapshot(context.temp_allocator, include_ids = false)
+	marks := live_cred_marks()
+	if fsio_cred_match_path(clean, &snap, marks) do return true
 	// Most FSEvents already carry the real path. Check a distinct symlink target,
-	// but don't resolve every provider's protected folders twice for the same name.
-	if real := fs_real(clean); real != clean && credential_path(real) do return true
+	// without rebuilding the provider snapshot twice.
+	if real := fs_real(clean); real != clean && fsio_cred_match_path(real, &snap, marks) do return true
 	if k, st := path_stat(clean); k == .File do return credential_inode(st.dev, st.inode, ids)
 	return false
 }
@@ -102,65 +97,34 @@ settings_credential_name :: proc(path: string) -> bool {
 }
 
 @(private = "file")
-credential_path :: proc(p: string) -> bool {
-	lp := strings.to_lower(p, context.temp_allocator)
-	for ad in ([2]string{pi_agent_dir(), fs_real(pi_agent_dir())}) {
-		ad := strings.to_lower(strings.trim_right(ad, "/"), context.temp_allocator)
-		if ad == "" || !strings.has_prefix(lp, strings.concatenate({ad, "/"}, context.temp_allocator)) do continue
-		rel := lp[len(ad) + 1:]
-		if rel == "intercom" || strings.has_prefix(rel, "intercom/") do return true
-		if !strings.contains(rel, "/") {
-			for f in PI_SIGN_IN_FILES do if rel == f do return true
-			if strings.has_prefix(rel, "cursor-sdk") && strings.has_suffix(rel, ".json") do return true
+live_marks: Credential_Mark_Cache
+@(private = "file")
+live_marks_at: time.Tick
+
+// Main-thread 1-second TTL mark cache for live credential_path calls (mirrors claude_marked /
+// agy_marked_cached). Disabled while fsnap_reading is active so snapshot misses never latch.
+@(private = "file")
+live_cred_marks :: proc() -> ^Credential_Mark_Cache {
+	if fsnap_reading do return nil
+	if live_marks_at == {} || time.tick_since(live_marks_at) > time.Second {
+		credential_mark_cache_clear(&live_marks)
+		if live_marks.allocator.procedure == nil {
+			live_marks = credential_mark_cache_init(runtime.heap_allocator())
 		}
-		// every part of the path below it: a folder for secrets protects what is inside it
-		parts := strings.split(rel, "/", context.temp_allocator)
-		for part, i in parts {
-			if i == len(parts) - 1 ? secret_looking_name(part) : secret_folder(part) do return true
-		}
+		live_marks_at = time.tick_now()
 	}
-	// Claude Code's credentials, account state, transcripts (claude_reload.odin); Codex's sign-in,
-	// sessions/ transcripts and state (codex.odin)
-	// agy's sign-ins, conversations and state in every Antigravity profile (agy_accounts.odin)
-	// Copilot's credentials, MCP secrets, session-state and state (copilot.odin)
-	return claude_credential(p) || codex_credential(p) || agy_credential(p) || copilot_credential(p) || web_push_credential(p)
+	return &live_marks
 }
 
-// Folders (names in lower case) whose files are secrets: named for them, or where tools keep
-// theirs (.git/: its config may hold a token in a remote's URL).
-@(private = "file")
-SECRET_FOLDERS :: [?]string{"credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"}
-
-// Dotfiles (lower case) that hold secrets: .env and .env.*, and the tools' credential files.
-@(private = "file")
-SECRET_DOTFILES :: [?]string{".npmrc", ".netrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd", ".dockercfg", ".s3cfg", ".boto"}
-
-// Extensions (lower case) of data files: there a name with token, secret or credential is taken for
-// one. In code or docs (.ts, .js, .md, .py...) such a name is about them, not one.
-@(private = "file")
-DATA_EXTENSIONS :: [?]string{"", ".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"}
-
-@(private = "package")
-secret_folder :: proc(name: string) -> bool {
-	for f in SECRET_FOLDERS do if name == f do return true
-	return false
+when ODIN_TEST {
+	@(private = "package")
+	live_cred_marks_forget :: proc() {live_marks_at = {}}
 }
 
-// A file name (lower case) that looks like it holds a secret: .env or .env.*, a known credential
-// dotfile (SECRET_DOTFILES), a data file whose name says token, secret or credential, a key or
-// certificate (.key, .pem, .p12), an SSH key (id_rsa, id_ed25519...).
-@(private = "package")
-secret_looking_name :: proc(name: string) -> bool {
-	if name == ".env" || strings.has_prefix(name, ".env.") do return true
-	for f in SECRET_DOTFILES do if name == f do return true
-	if strings.has_prefix(name, "id_") do return true
-	for ext in ([]string{".key", ".pem", ".p12"}) do if strings.has_suffix(name, ext) do return true
-	ext := strings.has_prefix(name, ".") && strings.count(name, ".") == 1 ? "" : filepath.ext(name)
-	data := false
-	for e in DATA_EXTENSIONS do if ext == e do data = true
-	if !data do return false
-	for w in ([]string{"token", "secret", "credential"}) do if strings.contains(name, w) do return true
-	return false
+@(private = "file")
+credential_path :: proc(p: string) -> bool {
+	snap := credential_snapshot(context.temp_allocator, include_ids = false)
+	return fsio_cred_match_path(p, &snap, live_cred_marks())
 }
 
 // After an open: the file open on fd is a credential, by its device and inode (credential_inode)
@@ -175,11 +139,12 @@ credential_fd :: proc(fd: posix.FD, dev, inode: u64) -> bool {
 // control plane's snapshot, fsnap.odin). real "" = unknown; dev and inode 0 = not checked again.
 credential_open :: proc(real: string, dev, inode: u64) -> bool {
 	if (dev != 0 || inode != 0) && credential_inode(dev, inode) do return true
-	return real != "" && (credential_path(real) || credential_path(fs_real(real)))
-}
-
-Cred_Id :: struct {
-	dev, inode: u64,
+	if real == "" do return false
+	snap := credential_snapshot(context.temp_allocator, include_ids = false)
+	marks := live_cred_marks()
+	if fsio_cred_match_path(real, &snap, marks) do return true
+	if r2 := fs_real(real); r2 != real && fsio_cred_match_path(r2, &snap, marks) do return true
+	return false
 }
 
 // The device and inode of each of pi's sign-in files now.
@@ -212,33 +177,12 @@ credential_ids :: proc() -> []Cred_Id {
 credential_inode :: proc(dev, inode: u64, ids: []Cred_Id = nil) -> bool {
 	list := ids
 	if list == nil do list = credential_ids()
-	for c in list do if c.dev == dev && c.inode == inode do return true
-	return false
+	return fsio_cred_inode_match(dev, inode, list)
 }
 
-// Thread-safe, read-only snapshot of credential directories, files, and sign-in
-// inodes. Built once on the main thread (credential_snapshot) and queried on
-// background worker threads via credential_path_snap with zero global reads.
-// Pass a job-owned Credential_Mark_Cache so per-directory folder-marker stats
-// (.credentials.json/.claude.json and AGY_GUARD_MARKS) happen at most once per
-// unique directory without touching global mark caches.
-Credential_Snapshot :: struct {
-	home:                      string,
-	real_home:                 string,
-	pi_agent_dirs:             [dynamic]string, // lowercase, trimmed
-	claude_dirs:               [dynamic]string, // trimmed
-	codex_dirs:                [dynamic]string, // trimmed
-	codex_auth_files:          [dynamic]string,
-	agy_dirs:                  [dynamic]string, // trimmed
-	agy_profiles_root:         string,
-	agy_profiles_root_real:    string,
-	copilot_dirs:              [dynamic]string, // lowercase, trimmed
-	copilot_sensitive_files:   [dynamic]string, // lowercase
-	copilot_sensitive_folders: [dynamic]string, // lowercase, trimmed
-	ids:                       []Cred_Id,
-}
-
-credential_snapshot :: proc(allocator := context.allocator) -> Credential_Snapshot {
+// Builds a Credential_Snapshot on the main thread from current harness settings and env vars.
+// Pass include_ids = false for path-only live checks to avoid stat/list work on sign-in files.
+credential_snapshot :: proc(allocator := context.allocator, include_ids := true) -> Credential_Snapshot {
 	snap: Credential_Snapshot
 	snap.pi_agent_dirs.allocator = allocator
 	snap.claude_dirs.allocator = allocator
@@ -248,6 +192,7 @@ credential_snapshot :: proc(allocator := context.allocator) -> Credential_Snapsh
 	snap.copilot_dirs.allocator = allocator
 	snap.copilot_sensitive_files.allocator = allocator
 	snap.copilot_sensitive_folders.allocator = allocator
+	snap.web_push_files.allocator = allocator
 
 	add_uniq :: proc(list: ^[dynamic]string, val: string, lower: bool, alloc: runtime.Allocator) {
 		v := strings.trim_right(val, "/")
@@ -261,8 +206,8 @@ credential_snapshot :: proc(allocator := context.allocator) -> Credential_Snapsh
 	snap.home = strings.clone(home, allocator)
 	snap.real_home = strings.clone(strings.trim_right(fs_real(home), "/"), allocator)
 
-	// Pi agent dir (both logical and real paths, lowercased)
-	ad := pi_agent_dir()
+	// Pi agent dir (both logical and real paths, cleaned and lowercased)
+	ad, _ := filepath.clean(pi_agent_dir(), context.temp_allocator)
 	add_uniq(&snap.pi_agent_dirs, ad, true, allocator)
 	add_uniq(&snap.pi_agent_dirs, fs_real(ad), true, allocator)
 
@@ -274,8 +219,9 @@ credential_snapshot :: proc(allocator := context.allocator) -> Credential_Snapsh
 
 	// Codex dirs and auth.json
 	if a := codex_auth_file(); a != "" {
-		add_uniq(&snap.codex_auth_files, a, false, allocator)
-		add_uniq(&snap.codex_auth_files, fs_real(a), false, allocator)
+		ca, _ := filepath.clean(a, context.temp_allocator)
+		add_uniq(&snap.codex_auth_files, ca, false, allocator)
+		add_uniq(&snap.codex_auth_files, fs_real(ca), false, allocator)
 	}
 	for ch in claude_account_dirs(harness = .Codex) {
 		add_uniq(&snap.codex_dirs, ch, false, allocator)
@@ -311,197 +257,25 @@ credential_snapshot :: proc(allocator := context.allocator) -> Credential_Snapsh
 		add_uniq(&snap.copilot_dirs, fs_real(dir), true, allocator)
 	}
 
+	// Web Push VAPID private key & subscriptions (lowercased for APFS parity)
+	for f in web_push_credential_files() {
+		cf, _ := filepath.clean(f, context.temp_allocator)
+		add_uniq(&snap.web_push_files, cf, true, allocator)
+		add_uniq(&snap.web_push_files, fs_real(cf), true, allocator)
+	}
+
 	// Sign-in file device+inode snapshot
-	creds := credential_ids()
-	snap.ids = make([]Cred_Id, len(creds), allocator)
-	copy(snap.ids, creds)
+	if include_ids {
+		creds := credential_ids()
+		snap.ids = make([dynamic]Cred_Id, len(creds), len(creds), allocator)
+		copy(snap.ids[:], creds)
+	}
 	return snap
 }
 
-credential_snapshot_free :: proc(snap: ^Credential_Snapshot, allocator := context.allocator) {
-	free_list :: proc(list: ^[dynamic]string, alloc: runtime.Allocator) {
-		for s in list do delete(s, alloc)
-		delete(list^)
-	}
-	delete(snap.home, allocator)
-	delete(snap.real_home, allocator)
-	free_list(&snap.pi_agent_dirs, allocator)
-	free_list(&snap.claude_dirs, allocator)
-	free_list(&snap.codex_dirs, allocator)
-	free_list(&snap.codex_auth_files, allocator)
-	free_list(&snap.agy_dirs, allocator)
-	delete(snap.agy_profiles_root, allocator)
-	delete(snap.agy_profiles_root_real, allocator)
-	free_list(&snap.copilot_dirs, allocator)
-	free_list(&snap.copilot_sensitive_files, allocator)
-	free_list(&snap.copilot_sensitive_folders, allocator)
-	delete(snap.ids, allocator)
-	snap^ = {}
-}
-
-// Job-owned, thread-safe per-directory folder-marker cache for credential_path_snap.
-// Avoids touching the main-thread global mark maps in claude_reload.odin / agy_accounts.odin.
-Credential_Mark_Cache :: struct {
-	dirs:      map[string]u8,
-	allocator: runtime.Allocator,
-}
-
-@(private = "file")
-CRED_MARK_CLAUDE :: u8(1 << 0)
-@(private = "file")
-CRED_MARK_AGY :: u8(1 << 1)
-
-credential_mark_cache_init :: proc(allocator := context.allocator) -> Credential_Mark_Cache {
-	return Credential_Mark_Cache{
-		dirs      = make(map[string]u8, 64, allocator),
-		allocator = allocator,
-	}
-}
-
-credential_mark_cache_free :: proc(cache: ^Credential_Mark_Cache) {
-	if cache == nil do return
-	alloc := cache.allocator.procedure != nil ? cache.allocator : context.allocator
-	for k in cache.dirs do delete(k, alloc)
-	delete(cache.dirs)
-	cache^ = {}
-}
-
-@(private = "file")
-cred_dir_marks :: proc(cache: ^Credential_Mark_Cache, d: string) -> u8 {
-	if bits, ok := cache.dirs[d]; ok do return bits
-	bits: u8 = 0
-	if claude_dir_marked(d) do bits |= CRED_MARK_CLAUDE
-	if agy_profile_guarded(d) do bits |= CRED_MARK_AGY
-	alloc := cache.allocator.procedure != nil ? cache.allocator : context.allocator
-	if cache.dirs == nil {
-		cache.allocator = alloc
-		cache.dirs = make(map[string]u8, 64, alloc)
-	}
-	if len(cache.dirs) < 16384 {
-		cache.dirs[strings.clone(d, alloc)] = bits
-	}
-	return bits
-}
-
-@(private = "file")
-cred_claude_marked :: proc(d: string, marks: ^Credential_Mark_Cache) -> bool {
-	if marks == nil do return claude_dir_marked(d)
-	return (cred_dir_marks(marks, d) & CRED_MARK_CLAUDE) != 0
-}
-
-@(private = "file")
-cred_agy_marked :: proc(d: string, marks: ^Credential_Mark_Cache) -> bool {
-	if marks == nil do return agy_profile_guarded(d)
-	return (cred_dir_marks(marks, d) & CRED_MARK_AGY) != 0
-}
-
-// Thread-safe credential path check against a Credential_Snapshot (zero global reads).
-// Mirrors settings_credential_name (pi, Claude, Codex, Agy, Copilot), including the
-// parent-directory folder-marker walks of claude_credential and agy_credential.
-// When marks is non-nil, each directory's marker stat is cached once per job.
+// Thread-safe credential path check against a Credential_Snapshot (delegates to fsio_cred_match_path).
 credential_path_snap :: proc(path: string, snap: ^Credential_Snapshot, marks: ^Credential_Mark_Cache = nil) -> bool {
-	if path == "" || snap == nil do return false
-	clean, _ := filepath.clean(path, context.temp_allocator)
-	lp := strings.to_lower(clean, context.temp_allocator)
-	base := filepath.base(clean)
-	lbase := strings.to_lower(base, context.temp_allocator)
-
-	snap_under :: proc(p, dir: string) -> bool {
-		return dir != "" && len(p) > len(dir) && strings.has_prefix(p, dir) && p[len(dir)] == '/'
-	}
-	home_or_above :: proc(d, home, real_home: string) -> bool {
-		if d == "" || d == "/" || d == "." do return true
-		for h in ([2]string{home, real_home}) {
-			if h != "" && (d == h || snap_under(h, d)) do return true
-		}
-		return false
-	}
-
-	// 1) Pi agent dir rules (mirrors credential_path)
-	for ad in snap.pi_agent_dirs {
-		if !snap_under(lp, ad) do continue
-		rel := lp[len(ad) + 1:]
-		if rel == "intercom" || strings.has_prefix(rel, "intercom/") do return true
-		if strings.index_byte(rel, '/') < 0 {
-			for f in PI_SIGN_IN_FILES do if rel == f do return true
-			if strings.has_prefix(rel, "cursor-sdk") && strings.has_suffix(rel, ".json") do return true
-		}
-		parts := strings.split(rel, "/", context.temp_allocator)
-		for part, i in parts {
-			if i == len(parts) - 1 ? secret_looking_name(part) : secret_folder(part) do return true
-		}
-	}
-
-	// 2) Claude Code rules (mirrors claude_credential, including parent-dir marker walk)
-	if lbase == ".credentials.json" || lbase == ".claude.json" || strings.has_prefix(lbase, ".claude.json.") do return true
-	claude_matched := false
-	for c in snap.claude_dirs {
-		if home_or_above(c, snap.home, snap.real_home) || !snap_under(clean, c) do continue
-		if !claude_config_entry(clean, c) do return true
-		claude_matched = true
-		break
-	}
-	if !claude_matched {
-		for d := filepath.dir(clean); !home_or_above(d, snap.home, snap.real_home); {
-			if !user_home_dir(d) && cred_claude_marked(d, marks) {
-				if !claude_config_entry(clean, d) do return true
-				break
-			}
-			next := filepath.dir(d)
-			if next == d do break
-			d = next
-		}
-	}
-
-	// 3) Codex rules (mirrors codex_credential)
-	if strings.equal_fold(base, "auth.json") && strings.equal_fold(filepath.base(filepath.dir(clean)), ".codex") do return true
-	for af in snap.codex_auth_files {
-		if af != "" && clean == af do return true
-	}
-	for c in snap.codex_dirs {
-		if !snap_under(clean, c) do continue
-		first, _, rest := strings.partition(clean[len(c) + 1:], "/")
-		allowed := false
-		for f in CODEX_CONFIG_FOLDERS do if first == f do allowed = true
-		if !allowed && rest == "" do for f in CODEX_CONFIG_FILES do if first == f do allowed = true
-		for f in CODEX_VIEW_FOLDERS do if first == f do allowed = true
-		if !allowed && rest == "" do for f in CODEX_VIEW_FILES do if first == f do allowed = true
-		if !allowed do return true
-	}
-
-	// 4) Antigravity / agy rules (mirrors agy_credential, including parent-dir marker walk)
-	for f in ([3]string{"acp_token.json", "oauth_creds.json", "google_accounts.json"}) {
-		if strings.equal_fold(base, f) do return true
-	}
-	for c in snap.agy_dirs {
-		if home_or_above(c, snap.home, snap.real_home) || !snap_under(clean, c) do continue
-		if (snap.agy_profiles_root != "" && c == snap.agy_profiles_root) || (snap.agy_profiles_root_real != "" && c == snap.agy_profiles_root_real) do return true
-		if !agy_config_entry(clean, c) do return true
-	}
-	for d := filepath.dir(clean); !home_or_above(d, snap.home, snap.real_home); {
-		if !user_home_dir(d) && cred_agy_marked(d, marks) && !agy_config_entry(clean, d) do return true
-		next := filepath.dir(d)
-		if next == d do break
-		d = next
-	}
-
-	// 5) Copilot rules (mirrors copilot_credential, case-insensitive)
-	for f in snap.copilot_sensitive_files {
-		if f != "" && lp == f do return true
-	}
-	for d in snap.copilot_sensitive_folders {
-		if d != "" && (lp == d || snap_under(lp, d)) do return true
-	}
-	for c in snap.copilot_dirs {
-		if !snap_under(lp, c) do continue
-		first, _, rest := strings.partition(lp[len(c) + 1:], "/")
-		allowed := false
-		for f in COPILOT_CONFIG_FOLDERS do if first == f do allowed = true
-		if !allowed && rest == "" do for f in COPILOT_CONFIG_FILES do if first == f do allowed = true
-		if !allowed do return true
-	}
-
-	return false
+	return fsio_cred_match_path(path, snap, marks)
 }
 
 // ---- the list ----
@@ -1005,8 +779,8 @@ settings_packages :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	path := fmt.tprintf("%s/settings.json", pi_agent_dir())
 	if k, st := path_stat(path); k != .File || st.size > 4 << 20 do return out[:]
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return out[:]
+	data, err := fsio_read_bytes(path, {max_bytes = 4 << 20})
+	if err != .None do return out[:]
 	v, jerr := jg.parse(data, .JSON5, true, context.temp_allocator)
 	if jerr != nil do return out[:]
 	root, _ := v.(json.Object)

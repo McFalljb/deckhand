@@ -189,7 +189,7 @@ agy_install_offer :: proc(it: Harness_Item) -> (offer: Agy_Offer, note: string) 
 		if path_kind_l(target) != .Missing do return .None, fmt.tprintf("agy is at %s but not on your tabs' PATH: set it with /antigravity path in a pi tab", fs_display(target))
 		return .Install, ""
 	case .Ok, .Too_Old:
-		if it.version == "" || !claude_version_below(it.version, AGY_RECOMMENDED_VERSION) do return .None, ""
+		if it.version == "" || !harness_version_below(it.version, AGY_RECOMMENDED_VERSION) do return .None, ""
 		if !agy_same_file(it.where_, target) do return .None, fmt.tprintf("Installed at %s: update it to %s or newer the way you installed it", fs_display(it.where_), AGY_RECOMMENDED_VERSION)
 		return .Update, ""
 	case .Built_In, .Not_Loaded, .Needs_Harness, .Unchecked:
@@ -437,7 +437,7 @@ agy_install_run :: proc(j: Agy_Job, report: proc(step: string) = nil) -> (versio
 	if e != "" do return "", fmt.tprintf("Google's release list: %s", e)
 	rel, why := agy_manifest_parse(body, j.platform, j.prefix)
 	if why != "" do return "", why
-	if j.update && !claude_version_below(j.installed, rel.version) do return "", fmt.tprintf("Google's latest agy is %s, not newer than yours (%s)", rel.version, j.installed)
+	if j.update && !harness_version_below(j.installed, rel.version) do return "", fmt.tprintf("Google's latest agy is %s, not newer than yours (%s)", rel.version, j.installed)
 	// 2. the private folder, inside the target's folder (same volume)
 	if os.make_directory_all(j.dir, {.Read_User, .Write_User, .Execute_User, .Read_Group, .Execute_Group, .Read_Other, .Execute_Other}) != nil && !os.is_dir(j.dir) do return "", fmt.tprintf("cannot make %s", fs_display(j.dir))
 	dst: posix.stat_t
@@ -520,7 +520,7 @@ agy_manifest_parse :: proc(body: string, plat: Agy_Platform, prefix: string) -> 
 	sha, sok := o["sha512"].(json.String)
 	if !vok || !uok || !sok do return {}, bad
 	if !agy_version_ok(ver) do return {}, fmt.tprintf("Google's release list names a version Deckhand does not read (%q)", ver)
-	if claude_version_below(ver, AGY_MIN_VERSION) do return {}, fmt.tprintf("Google's latest agy is %s, older than %s", ver, AGY_MIN_VERSION)
+	if harness_version_below(ver, AGY_MIN_VERSION) do return {}, fmt.tprintf("Google's latest agy is %s, older than %s", ver, AGY_MIN_VERSION)
 	if len(sha) != 128 do return {}, "Google's release list has no SHA-512 Deckhand reads"
 	for ch in transmute([]u8)sha {
 		switch ch {

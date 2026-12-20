@@ -554,7 +554,7 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 	sess, tab := pi_tab(c.tab_id)
 	if sess == nil || tab == nil {
 		// Claude / Antigravity tabs handle clicks on their own core-built Subagents panel directly.
-		if cs, ct_tab, _ := claude_tab_of(c.tab_id); cs != nil && ct_tab != nil && c.panel == "subagents" {
+		if cs, ct_tab, _ := agent_tab_of(c.tab_id); cs != nil && ct_tab != nil && c.panel == "subagents" {
 			return claude_panel_action_apply(cs, ct_tab, norm, caller)
 		}
 		ch := panel_drop_confirm(c.confirm, norm)

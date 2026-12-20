@@ -466,31 +466,33 @@ customization_read_native_bounded :: proc(
 	}
 
 	// the credential checks run before a byte is read: on the open file here, on the snapshot's
-	// thread there (and again below on what it saw)
-	r: Fsnap_Read
-	if fsnap_reading {
-		r = fsnap_read(path, nofollow, max_bytes, allocator)
-	} else {
-		r = fsnap_read_disk(path, nofollow, max_bytes, live = true, allocator = allocator)
-	}
-	if r.errno != .NONE {
+	// thread there (and again inside fsio_read on what it saw)
+	r := fsio_read(path, {
+		max_bytes  = max_bytes,
+		nofollow   = nofollow,
+		live_cred  = true,
+		refuse_agy = true,
+	}, allocator)
+	switch r.err {
+	case .None:
+		return r.text, true, true, ""
+	case .Missing:
 		if r.errno == .ENOENT do return "", false, false, ""
-		if r.errno == .ELOOP do return "", true, false, "refused symlink"
 		return "", false, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
-	}
-	if !r.stat_ok do return "", true, false, "cannot stat file"
-	if !r.regular do return "", true, false, "path is not a regular file"
-	if r.refused != "" do return "", true, true, r.refused
-	if fsnap_reading {
-		if credential_open(r.real, r.stamp.dev, r.stamp.inode) do return "", true, true, "credential path refused"
-		if r.real != "" && customization_is_agy_profile_path(r.real) do return "", true, true, "antigravity profile paths are refused"
-	}
-	if r.stamp.size < 0 || r.stamp.size > i64(max_bytes) {
+	case .Symlink:
+		return "", true, false, "refused symlink"
+	case .Not_Regular:
+		return "", true, false, "path is not a regular file"
+	case .Refused:
+		return "", true, true, r.refused
+	case .Too_Large:
 		return "", true, true, fmt.tprintf("file exceeds %d-byte limit", max_bytes)
+	case .Uid_Mismatch, .Hard_Linked, .Changed, .Io_Error:
+		if !r.stat_ok && r.errno != .NONE do return "", false, false, fmt.tprintf("cannot open file: %s", posix.strerror(r.errno))
+		if !r.stat_ok do return "", true, false, "cannot stat file"
+		return "", true, true, "cannot read file"
 	}
-	if r.stamp.size == 0 do return "", true, true, ""
-	if !r.read_ok do return "", true, true, "cannot read file"
-	return r.text, true, true, ""
+	return "", true, true, "cannot read file"
 }
 
 // ---- checked secondary writes ----

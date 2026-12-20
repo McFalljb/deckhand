@@ -19,8 +19,8 @@ package core
 // The user renames or removes any but the default (Settings.claude_accounts keeps what they
 // changed). With one account there is no account UI: no picker, no tags.
 //
-// A Claude tab and a history entry keep their account's folder (Claude_Tab.account,
-// Claude_Record.account). Every start (new, resume, restore, restart) sets it: nothing for the
+// A Claude tab and a history entry keep their account's folder (Agent_Tab.account,
+// Agent_Record.account). Every start (new, resume, restore, restart) sets it: nothing for the
 // default; else CLAUDE_CONFIG_DIR=<folder> (or unset, for ~/.claude while the default is
 // another), set again in the tab's shell after the login profile ran (CLAUDE_ACCOUNT_SH), so a
 // profile that exports CLAUDE_CONFIG_DIR cannot move a tab to another account. Agents name a
@@ -145,7 +145,7 @@ marked :: proc(d: string, harness: Harness) -> bool {
 		if k, _ := path_stat(strings.concatenate({d, "/auth.json"}, context.temp_allocator)); k == .File do return true
 		return path_kind(strings.concatenate({d, "/sessions"}, context.temp_allocator)) == .Dir
 	case .Agy, .Copilot: return false // no multi-account UI in claude_accounts
-	case .Claude, .Pi: // .Pi: never an account's (claude_harness_check)
+	case .Claude, .Pi: // .Pi: never an account's (agent_tab_harness_check)
 	}
 	for f in ([2]string{".claude.json", ".credentials.json"}) {
 		if k, _ := path_stat(strings.concatenate({d, "/", f}, context.temp_allocator)); k == .File do return true
@@ -161,7 +161,7 @@ agy_no_accounts: [dynamic]Claude_Account_Setting
 agy_no_account: string
 
 // The harness's own settings and folders (.Codex: Codex's). .Pi has no accounts: never asked
-// (claude_harness_check), it gets Claude's as the codex bool's false did.
+// (agent_tab_harness_check), it gets Claude's as the codex bool's false did.
 @(private = "file")
 settings_of :: proc(harness: Harness) -> ^[dynamic]Claude_Account_Setting {
 	switch harness {
@@ -313,7 +313,7 @@ claude_accounts :: proc(harness: Harness) -> []Claude_Account {
 	// frame: a frame or a core tick, so also while the window is hidden, and in a separate core
 	list := settings_of(harness)
 	key := Accounts_Key{frame = app_frames_called + core_loop.ticks, gen = claude_accounts_gen, settings = raw_data(list^), n = len(list^), home = home_dir_now(), def = env_default(harness), chosen = chosen_of(harness)^}
-	c := &accounts_cache[claude_kind_harness(harness)]
+	c := &accounts_cache[agent_tab_harness(harness)]
 	same := c.ok && c.key.frame == key.frame && c.key.gen == key.gen && c.key.settings == key.settings && c.key.n == key.n && c.key.home == key.home && c.key.def == key.def && c.key.chosen == key.chosen
 	if !same {
 		for a in c.list {
@@ -617,7 +617,7 @@ claude_account_dir_refused :: proc(d: string, harness: Harness) -> string {
 	// would cover the other's files. The same harness's own folder: itself (a removed one added
 	// again; a listed one: "already an account")
 	// the harness's own first, then each other's
-	own := claude_kind_harness(harness)
+	own := agent_tab_harness(harness)
 	order := make([dynamic]Harness, 0, len(CLAUDE_ACCOUNT_HARNESSES), context.temp_allocator)
 	append(&order, own)
 	for o in CLAUDE_ACCOUNT_HARNESSES do if o != own do append(&order, o)
@@ -679,7 +679,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 	}
 	#partial switch c in cmd {
 	case Add_Claude_Account:
-		claude_harness_check(c.harness)
+		agent_tab_harness_check(c.harness)
 		d := clean_dir(strings.trim_space(c.dir))
 		if d == "" do return fail("dir must be an absolute folder"), false
 		if path_kind(d) != .Dir do return fail("no such folder"), false
@@ -697,7 +697,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		settings_gen += 1
 		return {ok = true}, true
 	case Rename_Claude_Account:
-		claude_harness_check(c.harness)
+		agent_tab_harness_check(c.harness)
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" || d == "" do return fail(err != "" ? err : "account is needed"), false
 		label := cut_utf8(strings.trim_space(one_line(c.label, context.temp_allocator)), CLAUDE_ACCOUNT_LABEL_MAX)
@@ -713,7 +713,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		settings_gen += 1
 		return {ok = true}, true
 	case Remove_Claude_Account:
-		claude_harness_check(c.harness)
+		agent_tab_harness_check(c.harness)
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" || d == "" do return fail(err != "" ? err : "account is needed"), false
 		if why := project_harness_removal_refusal(c.harness, d); why != "" do return fail(why), false
@@ -740,7 +740,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		settings_gen += 1
 		return {ok = true}, true
 	case Set_Claude_Account_Default:
-		claude_harness_check(c.harness)
+		agent_tab_harness_check(c.harness)
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" do return fail(err), false
 		if d == env_default(c.harness) do d = "" // the environment's: follows CLAUDE_CONFIG_DIR (CODEX_HOME)
@@ -907,7 +907,7 @@ when ODIN_TEST {
 	// When the cache entry is lazily invalidated (stale key awaiting rebuild on next claude_accounts
 	// call), validate settings only (passing nil) rather than false-failing against stale cached slices.
 	claude_accounts_cache_check :: proc(harness: Harness) -> string {
-		c := &accounts_cache[claude_kind_harness(harness)]
+		c := &accounts_cache[agent_tab_harness(harness)]
 		list := settings_of(harness)
 		fresh := c.ok && c.key.gen == claude_accounts_gen && c.key.settings == raw_data(list^) && c.key.n == len(list^) && c.key.chosen == chosen_of(harness)^
 		return claude_accounts_check(fresh ? c.list[:] : nil, harness)

@@ -409,7 +409,7 @@ notify_tab_exited :: proc(s: ^Open_Session, tab: ^Tab, exit: Exit_Info = {}) {
 		if ht := session_pi_tab(s); ht != nil && tab.id == ht.id do return
 	}
 	// a Claude tab's error exit; not the user's own /exit (0) nor "not installed" (127: no restart loop)
-	if _, is_claude := tab.kind.(Claude_Tab); is_claude {
+	if _, is_claude := tab.kind.(Agent_Tab); is_claude {
 		if exit.known && exit.signal == 0 && exit.code != 0 && exit.code != 127 do notify_session(s, tab, .Exited, claude = true)
 		return
 	}

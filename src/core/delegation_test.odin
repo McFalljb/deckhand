@@ -80,7 +80,7 @@ dg_toml :: proc(id: string, created_by := "user", caps := `"display"`, ver := "1
 @(private = "file")
 dg_agent :: proc(tab_id, project: u64, account := "/accounts/work") -> Caller {
 	tabs := make([dynamic]Tab)
-	append(&tabs, Tab{id = tab_id, kind = Claude_Tab{harness = .Claude, account = account}, status = .Running})
+	append(&tabs, Tab{id = tab_id, kind = Agent_Tab{harness = .Claude, account = account}, status = .Running})
 	append(&state.open_sessions, Open_Session{id = tab_id, project_id = project, agent = .Claude, tabs = tabs})
 	return {kind = .Control, tab_id = tab_id}
 }

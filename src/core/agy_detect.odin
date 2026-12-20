@@ -9,7 +9,6 @@ package core
 
 import "core:encoding/json"
 import jg "../jsonguard"
-import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
@@ -30,8 +29,8 @@ agy_root :: proc() -> string {
 agy_json :: proc(path: string) -> json.Object {
 	k, st := path_stat(path)
 	if k != .File || st.size > AGY_JSON_MAX do return nil
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return nil
+	data, err := fsio_read_bytes(path, {max_bytes = AGY_JSON_MAX})
+	if err != .None do return nil
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 	if jerr != nil do return nil
 	o, _ := v.(json.Object)

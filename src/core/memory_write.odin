@@ -723,32 +723,22 @@ memory_ensure_dir_nofollow :: proc(dir: string) -> (real_dir: string, err: strin
 memory_read_text_nofollow :: proc(path: string, allocator := context.temp_allocator) -> (text: string, exists: bool, err: string) {
 	if path == "" do return "", false, "invalid path"
 	if memory_is_symlink_path(path) do return "", false, "refused symlink in memory store"
-	r := fsnap_reading ? fsnap_read(path, nofollow = true, cap = MEMORY_WRITE_FILE_MAX, allocator = allocator) : fsnap_read_disk(path, nofollow = true, max = MEMORY_WRITE_FILE_MAX, allocator = allocator)
-	if r.errno != .NONE {
+	r := fsio_read(path, {max_bytes = MEMORY_WRITE_FILE_MAX, nofollow = true}, allocator)
+	switch r.err {
+	case .None:        return r.text, true, ""
+	case .Missing:
 		if r.errno == .ENOENT do return "", false, ""
-		if r.errno == .ELOOP do return "", false, "refused symlink in memory store"
 		return "", false, fmt.tprintf("cannot open memory file: %s", posix.strerror(r.errno))
+	case .Symlink:     return "", false, "refused symlink in memory store"
+	case .Not_Regular: return "", false, "memory path is not a regular file"
+	case .Refused:     return "", false, r.refused // the snapshot holds no credential's bytes
+	case .Too_Large:   return "", false, "memory file exceeds size cap"
+	case .Uid_Mismatch, .Hard_Linked, .Changed, .Io_Error:
+		if !r.stat_ok && r.errno != .NONE do return "", false, fmt.tprintf("cannot open memory file: %s", posix.strerror(r.errno))
+		if !r.stat_ok do return "", false, "memory path is not a regular file"
+		return "", false, "cannot read memory file"
 	}
-	if !r.stat_ok || !r.regular do return "", false, "memory path is not a regular file"
-	if r.refused != "" do return "", false, r.refused // the snapshot holds no credential's bytes
-	if r.stamp.size < 0 || r.stamp.size > MEMORY_WRITE_FILE_MAX do return "", false, "memory file exceeds size cap"
-	if r.stamp.size == 0 do return "", true, ""
-	if !r.read_ok do return "", false, "cannot read memory file"
-	return r.text, true, ""
-}
-
-@(private = "file")
-memory_write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
-	rest := data
-	for len(rest) > 0 {
-		n := posix.write(fd, raw_data(rest), uint(len(rest)))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false
-		}
-		rest = rest[n:]
-	}
-	return true
+	return "", false, "cannot read memory file"
 }
 
 @(private = "package")
@@ -781,26 +771,14 @@ memory_write_atomic :: proc(mem_dir, path, body: string) -> (ok: bool, err: stri
 	}
 
 	clean_path := fmt.tprintf("%s/%s", real_dir, base)
-	cpath := strings.clone_to_cstring(clean_path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cpath, &st) == .OK && !posix.S_ISREG(st.st_mode) {
-		return false, "refused non-regular memory file (symlink or special file)"
-	}
-
-	rnd: [8]u8
-	crypto.rand_bytes(rnd[:])
-	tmp := fmt.tprintf("%s.tmp-%s", clean_path, string(hex.encode(rnd[:], context.temp_allocator)))
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false, fmt.tprintf("cannot create temp memory file: %s", posix.strerror(posix.errno()))
-
-	good := memory_write_all_fd(fd, transmute([]u8)body) && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if good do good = posix.rename(ctmp, cpath) == 0
-	if !good {
-		e := fmt.tprintf("cannot write memory file: %s", posix.strerror(posix.errno()))
-		posix.unlink(ctmp)
-		return false, e
+	werr, errno := fsio_write_atomic_string(clean_path, body, {check_target_regular = true})
+	if werr != .None {
+		switch werr {
+		case .Target_Not_Regular: return false, "refused non-regular memory file (symlink or special file)"
+		case .Open_Failed:        return false, fmt.tprintf("cannot create temp memory file: %s", posix.strerror(errno))
+		case .None, .In_Snapshot, .Mkdir_Failed, .Write_Failed, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return false, fmt.tprintf("cannot write memory file: %s", errno != .NONE ? string(posix.strerror(errno)) : fsio_write_error_string(werr, errno))
+		}
 	}
 	return true, ""
 }
@@ -1784,7 +1762,7 @@ memory_norm_account_dir :: proc(d: string) -> string {
 memory_recent_account_allowed :: proc(caller: Caller, is_proj: bool, rec_harness: Harness, rec_account: string) -> bool {
 	if memory_is_local_user(caller) do return true
 
-	h := claude_kind_harness(rec_harness)
+	h := agent_tab_harness(rec_harness)
 	rec_dir := memory_norm_account_dir(claude_account_dir(rec_account, h))
 	allowed_raw := is_proj ? memory_tab_account_dir(caller.tab_id, h) : memory_default_account_dir(h)
 	allowed_dir := memory_norm_account_dir(allowed_raw)
@@ -1817,7 +1795,7 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filt
 	for rec in state.claude_history {
 		if len(out) >= MEMORY_RECENT_SESSIONS_MAX do break
 		if rec.id == "" || seen[rec.id] do continue
-		h := claude_kind_harness(rec.harness)
+		h := agent_tab_harness(rec.harness)
 		if !memory_recent_account_allowed(caller, is_proj, h, rec.account) do continue
 		proj_path := rec.project != "" ? rec.project : rec.cwd
 		proj_canon := scope_canonical_project(proj_path)

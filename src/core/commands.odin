@@ -1446,9 +1446,9 @@ tab_close_asks :: proc(tab: Tab, ids: ^[dynamic]u32, pids: ^[dynamic]i32) -> boo
 			return false // read-only: nothing to lose
 		case App_Tab:
 			return false // closing asks the app to quit (tab.quit) first
-		case Claude_Tab:
+		case Agent_Tab:
 			// unknown until its plugin's hooks report: ask to be safe (as pi); a held text is lost
-			ct := tab.kind.(Claude_Tab)
+			ct := tab.kind.(Agent_Tab)
 			return ct.turn != .Idle || len(ct.held) > 0
 		case Atlas_View_Tab:
 			return false // pinned management view: nothing to lose
@@ -1540,7 +1540,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if path != "" do return open_new_session(p^, c.pi_session_id, path, caller = caller)
 		// a Claude session of this project's (its row in the left column; claude.odin): resumed in a
 		// Claude-only session, or its tab focused (a dead one starts again in place)
-		if rec, _ := claude_record(c.pi_session_id); rec != nil && rec.project == p.cwd {
+		if rec, _ := agent_record(c.pi_session_id); rec != nil && rec.project == p.cwd {
 			rr, ch := claude_apply(Claude_Resume{claude_session_id = c.pi_session_id}, caller, request_id)
 			if rr.ok do if s, _, _ := find_tab(rr.created_id); s != nil do rr.created_id = s.id
 			return rr, ch
@@ -1654,7 +1654,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			if !go_on do return gr, ch
 		}
 		comments_close_act(s, tab.id, c.comments) // send or drop them (the close is going ahead)
-		claude_tab_gone(tab) // a Claude tab's held texts; its history entry is used now
+		agent_tab_gone(tab) // a Claude tab's held texts; its history entry is used now
 		// (no Open Fix Session text to drop: a Fix Session's tab is its session's main pi tab, refused above)
 		tab_free_kind(tab)
 		drop_term(tab.id)
@@ -1699,7 +1699,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			// keystrokes into pi bypass its prompt handling; and a session
 			// whose pi waits for the user is the user's to answer
 			if _, is_pi := tab.kind.(Pi_Tab); is_pi do return fail("send prompts to a pi tab with pi_prompt, not send_text"), false
-			if _, is_cl := tab.kind.(Claude_Tab); is_cl do return fail("send prompts to a Claude tab with claude_prompt, not send_text"), false
+			if _, is_cl := tab.kind.(Agent_Tab); is_cl do return fail("send prompts to a Claude tab with claude_prompt, not send_text"), false
 			if pt := session_pi_tab(s); pt != nil && pt.waiting do return fail("pi in this session is waiting for the user"), false
 			// only at a shell prompt: never into whatever runs there (ssh, sudo, rm -i, a pi)
 			guarded = t.pty.held != 0 && t.pty.pid > 0 && !t.pty.command && holder_guards_input()
@@ -2229,7 +2229,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		return {ok = true}, true
 	case Set_Claude_Default_Flags:
-		claude_harness_check(c.harness)
+		agent_tab_harness_check(c.harness)
 		on := &state.settings.claude_skip_permissions
 		warning := CLAUDE_SKIP_CONFIRM
 		switch c.harness {
@@ -2462,9 +2462,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// was started as) for when that holder is back (holder_recover)
 		if tab_held_away(tab) == 0 do socket_forget_tab(tab.id)
 		if _, is_pi := tab.kind.(Pi_Tab); is_pi do comments_pi_exited(ts) // pending comments wait for the next pi
-		claude_tab_gone(tab) // a Claude tab: what it held goes
+		agent_tab_gone(tab) // a Claude tab: what it held goes
 		// claude (or codex) not found (the tab's command exits 127): look for it again before the next start
-		if ct, is_cl := tab.kind.(Claude_Tab); is_cl && c.exit.known && c.exit.code == 127 {
+		if ct, is_cl := tab.kind.(Agent_Tab); is_cl && c.exit.known && c.exit.code == 127 {
 			if harness_is_codex(ct.harness) do codex_recheck()
 			else do claude_recheck()
 		}
@@ -2939,14 +2939,14 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 		return pane_add_tab(s, Tab{id = new_id(), kind = bt, title = strings.clone(rt.title != "" ? rt.title : "Browser"), status = .Not_Started}).id
 	}
 	if rt.kind == .Claude {
-		claude_harness_check(rt.harness)
+		agent_tab_harness_check(rt.harness)
 		if rt.claude_id != "" && !harness_tab_id_ok(rt.harness, rt.claude_id) do return 0
 		if harness_tab_args_check(rt.harness, rt.args) != "" do return 0
 		args := make([]string, len(rt.args))
 		for a, i in rt.args do args[i] = strings.clone(a)
 		// its account: an absolute folder; checked again at its start (claude_start: configured only)
 		acct := filepath.is_abs(rt.account) ? rt.account : ""
-		return pane_add_tab(s, Tab{id = new_id(), kind = Claude_Tab{session_id = strings.clone(rt.claude_id), args = args, account = strings.clone(acct), harness = rt.harness}, title = strings.clone(harness_short(rt.harness)), status = .Not_Started, cwd = strings.clone(rt.cwd)}).id
+		return pane_add_tab(s, Tab{id = new_id(), kind = Agent_Tab{session_id = strings.clone(rt.claude_id), args = args, account = strings.clone(acct), harness = rt.harness}, title = strings.clone(harness_short(rt.harness)), status = .Not_Started, cwd = strings.clone(rt.cwd)}).id
 	}
 	if rt.kind != .Shell do return 0
 	title := rt.title != "" ? strings.clone(rt.title) : fmt.aprintf("shell %d", max(1, len(s.tabs) - session_pinned_count(s) + 1))
@@ -3267,7 +3267,7 @@ same_target :: proc(a, b: Command) -> bool {
 		return ok
 	case Claude_Restart_Changed:
 		y, ok := b.(Claude_Restart_Changed)
-		return ok && x.update == y.update && x.all == y.all && claude_kind_harness(x.harness) == claude_kind_harness(y.harness)
+		return ok && x.update == y.update && x.all == y.all && agent_tab_harness(x.harness) == agent_tab_harness(y.harness)
 	case Claude_Restart_Anyway:
 		y, ok := b.(Claude_Restart_Anyway)
 		return ok && x.tab_id == y.tab_id
@@ -3277,7 +3277,7 @@ same_target :: proc(a, b: Command) -> bool {
 		return ok && x.no == y.no
 	case Remove_Claude_Account:
 		y, ok := b.(Remove_Claude_Account)
-		return ok && x.account == y.account && claude_kind_harness(x.harness) == claude_kind_harness(y.harness)
+		return ok && x.account == y.account && agent_tab_harness(x.harness) == agent_tab_harness(y.harness)
 	case Remove_Antigravity_Account:
 		y, ok := b.(Remove_Antigravity_Account)
 		return ok && x.account == y.account
@@ -3421,7 +3421,7 @@ caller_is_home_main :: proc(caller: Caller) -> bool {
 	if home_bound(caller) do return true
 	s, tab, idx := find_tab(caller.tab_id)
 	if s == nil || !s.home || idx != 0 || tab == nil do return false
-	if _, is_cl := tab.kind.(Claude_Tab); is_cl do return false
+	if _, is_cl := tab.kind.(Agent_Tab); is_cl do return false
 	return true
 }
 
@@ -3477,7 +3477,7 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 	closed_harness := event_session_harness(s)
 	closed_is_chat := open_session_is_chat(s)
 	for &tab in s.tabs {
-		claude_tab_gone(&tab)
+		agent_tab_gone(&tab)
 		tab_free_kind(&tab)
 		drop_term(tab.id)
 		forget_confirmations_for(tab.id)
@@ -3675,7 +3675,7 @@ start_restored_tabs :: proc(s: ^Open_Session, claude := false, allow_home_pi := 
 			if quiet_home_focus || !allow_home_pi || reload_step_is(&tab, true) || restart_waiting(tab.id) || !(agent_running() || pi_installed()) do continue
 		}
 		window_state_changed() // statuses change here, also from ticks (hot reload) that say nothing
-		if _, is_cl := tab.kind.(Claude_Tab); is_cl && !claude do continue // an agent's: never (§3)
+		if _, is_cl := tab.kind.(Agent_Tab); is_cl && !claude do continue // an agent's: never (§3)
 		if et, is_ed := tab.kind.(Editor_Tab); is_ed {
 			// no process: the file opens again (a gone file says so in its tab)
 			window_view_open(tab.id, et)
@@ -3725,23 +3725,23 @@ start_restored_tabs :: proc(s: ^Open_Session, claude := false, allow_home_pi := 
 			cwd := tab.cwd != "" && os.is_dir(tab.cwd) ? tab.cwd : s.cwd
 			ok = term_start(t, {login_shell(), "-l"}, cwd, start = {kind = .Shell}) // a fresh terminal: the note goes after
 			if ok do term_note(t, "Restored tab: a new shell (the previous one's history is not kept).")
-		case Claude_Tab:
-			if !claude_tab_installed_now(&tab) { // installed since it was restored: looked up again (its harness's: codex.odin)
+		case Agent_Tab:
+			if !agent_tab_installed_now(&tab) { // installed since it was restored: looked up again (its harness's: codex.odin)
 				// not installed (any more): nothing starts, the tab says why and shows as exited; no
 				// bell entry, no retry (Restart, once it is installed)
-				term_note(t, harness_tab_missing_text(tab.kind.(Claude_Tab).harness))
+				term_note(t, harness_tab_missing_text(tab.kind.(Agent_Tab).harness))
 				tab.status, tab.exit = .Exited, {known = true, code = 127}
 				continue
 			}
 			// a Codex Desktop chat whose folder is gone: nothing starts (never in the chats folder)
-			if codex_chat_cwd(find_project(s.project_id), tab.kind.(Claude_Tab).harness, tab.cwd) && !os.is_dir(tab.cwd) {
+			if codex_chat_cwd(find_project(s.project_id), tab.kind.(Agent_Tab).harness, tab.cwd) && !os.is_dir(tab.cwd) {
 				term_note(t, "Not restarted: the chat's folder is gone.")
 				tab.status, tab.exit = .Exited, {known = true, code = 1}
 				continue
 			}
 			// Claude Code again, resuming its session (--resume) when its plugin reported one
 			cwd := tab.cwd != "" && os.is_dir(tab.cwd) ? tab.cwd : s.cwd
-			ok, _ = claude_start(s, t, tab.id, &tab.kind.(Claude_Tab), cwd, defaults = true) // shown by the user (an agent's focus leaves it not started): the default flags as set now
+			ok, _ = claude_start(s, t, tab.id, &tab.kind.(Agent_Tab), cwd, defaults = true) // shown by the user (an agent's focus leaves it not started): the default flags as set now
 		case Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab: // handled above; Changes and app tabs are not kept
 		}
 		if ok do tab.status = .Running

@@ -1,7 +1,7 @@
 package core
 
 // Antigravity CLI tabs (Google's `agy`; docs/GUIDE.md "Antigravity tabs"). An Antigravity tab is a
-// Claude tab record (Claude_Tab) with harness `.Agy`, as a Codex tab is (codex.odin): it shares
+// Claude tab record (Agent_Tab) with harness `.Agy`, as a Codex tab is (codex.odin): it shares
 // the tab, its OSC 7501 status, the session holder's adoption, the dead-tab bar and Restart, and
 // the session's place in the left column. This first step is a plain tab on agy's own sign-in:
 //
@@ -355,7 +355,7 @@ agy_sync_subagents_plugin_link :: proc(profile_dir: string, tab_id: u64 = 0, too
 // Starts agy in the tab's terminal (claude_start's .Agy). Passes the account's profile
 // (--gemini_dir, --app_data_dir antigravity-acp), maintains the Deckhand skills/hooks plugin
 // symlink for managed profiles, and passes the scoped hook token when deckhand-cli is available.
-agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, user: []string = nil) -> (ok: bool, why: string) {
+agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Agent_Tab, cwd: string, user: []string = nil) -> (ok: bool, why: string) {
 	acct_dir := claude_account_dir(ct.account, .Agy)
 	acct, has_acct := agy_account_by_dir(acct_dir)
 	if ct.account != "" && !has_acct {
@@ -404,7 +404,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 	argv := shell_script_argv(login_shell(), strings.concatenate({NOTES_DIR_SH, agy_tab_cmd(harness_path(.Agy), run_dir, note)}, context.temp_allocator), "agy") // the notes root again after the profile (folders.odin)
 	append(&argv, ..args)
 	extra := make([dynamic]string, context.temp_allocator)
-	if cli := claude_cli_path(); cli != "" {
+	if cli := harness_cli_path(); cli != "" {
 		for e in socket_claude_env(tab_id, cli) do append(&extra, e)
 	} else {
 		socket_forget_tab(tab_id)
@@ -422,7 +422,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		socket_forget_tab(tab_id)
 		return false, ""
 	}
-	claude_run_started(tab_id, t, ct) // its pid in tokens.json
+	agent_tab_run_started(tab_id, t, ct) // its pid in tokens.json
 	catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
 	if agy_started == nil do agy_started = make(map[u64]time.Tick, runtime.heap_allocator())
 	agy_started[tab_id] = time.tick_now()
@@ -468,7 +468,7 @@ agy_started_forget :: proc(tab_id: u64) {delete_key(&agy_started, tab_id)}
 // latest after that, it shows (waiting, the bell): agy wants a sign-in.
 agy_status_hold :: proc(tab: ^Tab, sum: Prog_Summary, now := time.Tick{}) -> bool {
 	if tab == nil do return false
-	ct, is := tab.kind.(Claude_Tab)
+	ct, is := tab.kind.(Agent_Tab)
 	if !is || ct.harness != .Agy do return false
 	if sum.state != .Blocked || sum.kind != .Auth do return false
 	start, ok := agy_started[tab.id]

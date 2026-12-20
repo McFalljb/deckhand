@@ -212,15 +212,15 @@ systemd_unit_ours :: proc(data: string) -> bool {
 // of the pair (core_pair_sum, as a Core.app's); without one, of this binary alone, and sessions
 // stop with the core.
 core_install_linux :: proc(exe, data: string) -> (serve: string, note: string, ok: bool) {
-	src, rerr := os.read_entire_file(exe, context.temp_allocator)
-	if rerr != nil do return "", fmt.tprintf("cannot read %s: %v", exe, rerr), false
+	src, rerr := fsio_read_bytes(exe, {max_bytes = 128 << 20, use_fsnap = false})
+	if rerr != .None do return "", fmt.tprintf("cannot read %s: %v", exe, rerr), false
 	hpath := fmt.tprintf("%s/%s", filepath.dir(exe), HOLDER_BIN)
-	hsrc, herr := os.read_entire_file(hpath, context.temp_allocator)
-	sum := herr == nil ? core_pair_sum(filepath.dir(exe)) : holder_sha256(src)
+	hsrc, herr := fsio_read_bytes(hpath, {max_bytes = 128 << 20, use_fsnap = false})
+	sum := herr == .None ? core_pair_sum(filepath.dir(exe)) : holder_sha256(src)
 	if sum == "" do return "", fmt.tprintf("cannot read %s and %s", exe, hpath), false
 	notes: [dynamic]string
 	notes.allocator = context.temp_allocator
-	if herr != nil do append(&notes, fmt.tprintf("no session holder beside it (%s): sessions stop when the core does", hpath))
+	if herr != .None do append(&notes, fmt.tprintf("no session holder beside it (%s): sessions stop when the core does", hpath))
 	v := core_version()
 	if v == "" do v = "dev"
 	key := fmt.tprintf("%s-%s", v, sum[:12])
@@ -231,7 +231,7 @@ core_install_linux :: proc(exe, data: string) -> (serve: string, note: string, o
 	defer core_install_unlock(lock)
 	exec_mode :: posix.mode_t{.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH}
 	// the holder first: a dir with serve in it is a whole install
-	if herr == nil {
+	if herr == .None {
 		hdest := fmt.tprintf("%s/%s", dir, HOLDER_BIN)
 		if holder_sha256_file(hdest) != holder_sha256(hsrc) {
 			if w := file_install(hdest, hsrc, exec_mode); w != "" do return "", w, false
@@ -239,7 +239,7 @@ core_install_linux :: proc(exe, data: string) -> (serve: string, note: string, o
 	}
 	// the CLI and the integrations beside this binary (the release tarball's), before serve too
 	from := filepath.dir(exe)
-	if cli, cerr := os.read_entire_file(fmt.tprintf("%s/%s", from, LINUX_CLI_BIN), context.temp_allocator); cerr == nil {
+	if cli, cerr := fsio_read_bytes(fmt.tprintf("%s/%s", from, LINUX_CLI_BIN), {max_bytes = 128 << 20, use_fsnap = false}); cerr == .None {
 		cdest := fmt.tprintf("%s/%s", dir, LINUX_CLI_BIN)
 		if holder_sha256_file(cdest) != holder_sha256(cli) {
 			if w := file_install(cdest, cli, exec_mode); w != "" do return "", w, false
@@ -283,7 +283,7 @@ core_install_linux :: proc(exe, data: string) -> (serve: string, note: string, o
 	return serve, strings.join(notes[:], "; ", context.temp_allocator), true
 }
 
-// The CLI beside a Linux core (claude_cli_path), and the integrations' folders (pi_integration_dir,
+// The CLI beside a Linux core (harness_cli_path), and the integrations' folders (pi_integration_dir,
 // claude_plugin_dir), which install copies with it.
 LINUX_CLI_BIN :: "deckhand"
 LINUX_INTEGRATIONS := [?]string{"pi", "claude-code"}
@@ -314,32 +314,20 @@ tree_install :: proc(from, dir, name: string) -> string {
 // "" = done, else why not.
 @(private = "file")
 file_install :: proc(path: string, data: []u8, mode: posix.mode_t) -> string {
-	dir := filepath.dir(path)
-	if err := os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}); err != nil && !os.is_dir(dir) {
-		return fmt.tprintf("cannot make %s: %v", dir, err)
-	}
-	tmp := fmt.tprintf("%s/.%s.%d.tmp", dir, filepath.base(path), posix.getpid())
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	posix.unlink(ctmp) // ours from an earlier try (the pid in the name)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return fmt.tprintf("cannot write %s: %s", tmp, posix.strerror(posix.errno()))
-	rest := data
-	for len(rest) > 0 {
-		n := posix.write(fd, raw_data(rest), len(rest))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 {
-			posix.close(fd)
-			posix.unlink(ctmp)
-			return fmt.tprintf("cannot write %s: %s", tmp, posix.strerror(posix.errno()))
+	err, errno := fsio_write_atomic(path, data, {
+		mode        = mode - {.IWGRP, .IWOTH},
+		force_chmod = true,
+		mkdir       = true,
+		dot_prefix  = true,
+	})
+	if err != .None {
+		detail := errno != .NONE ? string(posix.strerror(errno)) : fsio_write_error_string(err, errno)
+		switch err {
+		case .Mkdir_Failed:               return fmt.tprintf("cannot make %s: %s", filepath.dir(path), detail)
+		case .Open_Failed, .Write_Failed: return fmt.tprintf("cannot write %s: %s", path, detail)
+		case .None, .In_Snapshot, .Target_Not_Regular, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return fmt.tprintf("cannot install %s: %s", path, detail)
 		}
-		rest = rest[n:]
-	}
-	ok := posix.fchmod(fd, mode - {.IWGRP, .IWOTH}) == .OK && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if !ok || posix.rename(ctmp, strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
-		e := posix.errno()
-		posix.unlink(ctmp)
-		return fmt.tprintf("cannot install %s: %s", path, posix.strerror(e))
 	}
 	return ""
 }

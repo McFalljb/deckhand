@@ -937,8 +937,8 @@ PI_OWN_SETTINGS :: [?]string{"defaultProvider", "defaultModel", "defaultThinking
 // A settings.json's content without PI_OWN_SETTINGS, keys sorted (owned;
 // "" = not readable as JSON).
 settings_digest :: proc(path: string) -> string {
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return ""
+	data, err := fsio_read_bytes(path, {max_bytes = 4 << 20})
+	if err != .None do return ""
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 	if jerr != nil do return ""
 	if obj, ok := v.(json.Object); ok do for k in PI_OWN_SETTINGS do delete_key(&obj, k)
@@ -1040,8 +1040,8 @@ pi_package_of :: proc(bin: string) -> string {
 
 // A package.json's "name" ("" = none or unreadable).
 pkg_name :: proc(path: string) -> string {
-	data, err := os.read_entire_file(fio(path), context.temp_allocator)
-	if err != nil do return ""
+	data, err := fsio_read_bytes(path, {max_bytes = FSNAP_READ_MAX})
+	if err != .None do return ""
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 	if jerr != nil do return ""
 	obj, ok := v.(json.Object)
@@ -1245,8 +1245,8 @@ add_context :: proc(dir, scope: string) {
 @(private = "file")
 add_settings_paths :: proc(settings, base, scope: string) {
 	if path_kind(settings) != .File do return
-	data, err := os.read_entire_file(settings, context.temp_allocator)
-	if err != nil do return
+	data, err := fsio_read_bytes(settings, {max_bytes = 4 << 20})
+	if err != .None do return
 	v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 	if jerr != nil do return
 	obj, ok := v.(json.Object)
@@ -1292,8 +1292,8 @@ add_local :: proc(spec, base, scope: string, pkg: bool) {
 		add_file(pj, scope)
 		for d in RESOURCE_DIRS do if path_kind(fmt.tprintf("%s/%s", p, d)) == .Dir do add_dir(fmt.tprintf("%s/%s", p, d), scope)
 		// the manifest's paths: the folder each starts in
-		data, err := os.read_entire_file(pj, context.temp_allocator)
-		if err != nil do return
+		data, err := fsio_read_bytes(pj, {max_bytes = 4 << 20})
+		if err != .None do return
 		v, jerr := jg.parse(data, .JSON, true, context.temp_allocator)
 		if jerr != nil do return
 		root, ok := v.(json.Object)

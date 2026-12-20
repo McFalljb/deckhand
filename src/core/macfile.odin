@@ -49,68 +49,53 @@ macfile_tag :: proc(kind, body: string, key: []u8, dst: []u8) {
 macfile_write :: proc(path, kind, body: string, key: []u8) -> (ok: bool, why: string) {
 	if len(key) != MACFILE_KEY_LEN do return false, "no key"
 	if !macfile_kind_ok(kind) do return false, "bad kind"
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cpath, &st) == .OK && !posix.S_ISREG(st.st_mode) do return false, "not a regular file (a symlink?)"
 	tag: [32]u8
 	macfile_tag(kind, body, key, tag[:])
 	header := fmt.tprintf("%s %d %s %s\n", MACFILE_MAGIC, MACFILE_VERSION, kind, string(hex.encode(tag[:], context.temp_allocator)))
-	rnd: [8]u8
-	crypto.rand_bytes(rnd[:])
-	tmp := fmt.tprintf("%s.tmp-%s", path, string(hex.encode(rnd[:], context.temp_allocator)))
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false, fmt.tprintf("cannot create %s: %s", tmp, posix.strerror(posix.errno()))
-	good := macfile_write_all(fd, header) && macfile_write_all(fd, body) && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if good do good = posix.rename(ctmp, cpath) == 0
-	if !good {
-		why = fmt.tprintf("cannot write %s: %s", path, posix.strerror(posix.errno()))
-		posix.unlink(ctmp)
-		return false, why
+	payload := strings.concatenate({header, body}, context.temp_allocator)
+	err, errno := fsio_write_atomic_string(path, payload, {check_target_regular = true})
+	if err != .None {
+		switch err {
+		case .Target_Not_Regular: return false, "not a regular file (a symlink?)"
+		case .Open_Failed:        return false, fmt.tprintf("cannot create %s: %s", path, posix.strerror(errno))
+		case .None, .In_Snapshot, .Mkdir_Failed, .Write_Failed, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return false, fmt.tprintf("cannot write %s: %s", path, errno != .NONE ? string(posix.strerror(errno)) : fsio_write_error_string(err, errno))
+		}
 	}
 	return true, ""
-}
-
-@(private = "file")
-macfile_write_all :: proc(fd: posix.FD, s: string) -> bool {
-	b := transmute([]u8)s
-	for len(b) > 0 {
-		n := posix.write(fd, raw_data(b), uint(len(b)))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false
-		}
-		b = b[n:]
-	}
-	return true
 }
 
 // The body of `path` if it verifies as `kind` under `key` (allocator), else ok = false and why.
 macfile_read :: proc(path, kind: string, key: []u8, allocator := context.allocator) -> (body: string, ok: bool, why: string) {
 	if len(key) != MACFILE_KEY_LEN do return "", false, "no key"
 	if !macfile_kind_ok(kind) do return "", false, "bad kind"
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
-	if fd < 0 do return "", false, posix.errno() == .ENOENT ? "missing" : fmt.tprintf("cannot open: %s", posix.strerror(posix.errno()))
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", false, "not a regular file"
 	header_max := len(MACFILE_MAGIC) + 2 + 4 + len(kind) + 1 + 64 + 1 + 8
-	if int(st.st_size) > macfile_max + header_max do return "", false, "too large"
-	data := make([]u8, int(st.st_size) + 1, context.temp_allocator) // +1: notices a file that grew
-	got := 0
-	for got < len(data) {
-		room := len(data) - got
-		n := posix.read(fd, &data[got], uint(room))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", false, "cannot read"
+	r := fsio_read(path, {
+		max_bytes    = macfile_max + header_max,
+		nofollow     = true,
+		check_growth = true,
+		use_fsnap    = false,
+	}, context.temp_allocator)
+	switch r.err {
+	case .None:
+	case .Missing:
+		if r.errno == .ENOENT do return "", false, "missing"
+		return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
+	case .Symlink:
+		return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
+	case .Not_Regular:
+		return "", false, "not a regular file"
+	case .Too_Large:
+		return "", false, "too large"
+	case .Changed:
+		return "", false, "changed while read"
+	case .Uid_Mismatch, .Hard_Linked, .Refused, .Io_Error:
+		if !r.stat_ok && r.errno != .NONE {
+			return "", false, fmt.tprintf("cannot open: %s", posix.strerror(r.errno))
 		}
-		if n == 0 do break
-		got += n
+		return "", false, "cannot read"
 	}
-	if got > int(st.st_size) do return "", false, "changed while read"
-	text := string(data[:got])
+	text := r.text
 	nl := strings.index_byte(text, '\n')
 	if nl < 0 do return "", false, "no header"
 	fields := strings.fields(text[:nl], context.temp_allocator)

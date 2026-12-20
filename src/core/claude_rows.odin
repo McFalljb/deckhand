@@ -52,7 +52,7 @@ claude_transcript_ok :: proc(path: string) -> string {
 
 // The history entry's transcript, if it is still a file under Claude's projects/ (checked again
 // at each use: it may have been replaced by a symlink out since).
-claude_transcript_file :: proc(rec: ^Claude_Record) -> (path: string, err: string) {
+claude_transcript_file :: proc(rec: ^Agent_Record) -> (path: string, err: string) {
 	if rec.transcript == "" do return "", "Deckhand has no transcript path for this Claude session"
 	p := claude_transcript_ok(rec.transcript)
 	if p == "" do return "", "the transcript is not in Claude Code's projects folder"
@@ -74,10 +74,10 @@ claude_model_clean :: proc(model: string) -> string {
 }
 
 // The Claude history entry a row of project_id is (not a pi session's file of it); nil = none.
-claude_row_record :: proc(project_id: u64, id: string) -> ^Claude_Record {
+claude_row_record :: proc(project_id: u64, id: string) -> ^Agent_Record {
 	p := find_project(project_id)
 	if p == nil || id == "" do return nil
-	rec, _ := claude_record(id)
+	rec, _ := agent_record(id)
 	if rec == nil || rec.project != p.cwd do return nil
 	if find_session_file(p^, id) != "" do return nil // a pi session's id is its pi row
 	return rec
@@ -86,10 +86,10 @@ claude_row_record :: proc(project_id: u64, id: string) -> ^Claude_Record {
 // claude.session's extras (claude.odin, after the history entry moved to the front): the
 // transcript path and model it reported; data {title, memory_available?} when the user named it
 // (the hook gives it to Claude Code as its sessionTitle) or Atlas loaded memory is active.
-claude_rows_session :: proc(ct: ^Claude_Tab, c: Claude_Session_Report, caller: Caller) -> string {
+claude_rows_session :: proc(ct: ^Agent_Tab, c: Claude_Session_Report, caller: Caller) -> string {
 	if c.source != "compact" do ct.ended = .None // a new conversation (a compaction keeps its turn)
 	claude_mode_report(c.tab_id, ct, c.permission_mode) // its permission mode, when SessionStart says it (claude_mode.odin)
-	rec, _ := claude_record(c.session_id)
+	rec, _ := agent_record(c.session_id)
 	has_title := false
 	if rec != nil {
 		// the first path stays: a later report never repoints an entry's transcript (claude_transcript_ok)
@@ -136,7 +136,7 @@ claude_rows_session :: proc(ct: ^Claude_Tab, c: Claude_Session_Report, caller: C
 }
 
 @(private = "file")
-set_model :: proc(ct: ^Claude_Tab, rec: ^Claude_Record, m: string) {
+set_model :: proc(ct: ^Agent_Tab, rec: ^Agent_Record, m: string) {
 	if ct != nil && ct.model != m {
 		delete(ct.model)
 		ct.model = strings.clone(m)
@@ -150,7 +150,7 @@ set_model :: proc(ct: ^Claude_Tab, rec: ^Claude_Record, m: string) {
 // claude.turn's end of a turn (claude.odin): how it ended. True if that changed. A Stop (idle) is
 // authoritative, also for a turn with no UserPromptSubmit (a background wake, /loop, after a
 // compaction); only Notification's idle_prompt (idle a while after the Stop) leaves it as it is.
-claude_rows_turn :: proc(ct: ^Claude_Tab, state: string, question, idle_prompt: bool) -> bool {
+claude_rows_turn :: proc(ct: ^Agent_Tab, state: string, question, idle_prompt: bool) -> bool {
 	was := ct.ended
 	switch state {
 	case "idle":                 if !idle_prompt do ct.ended = question ? .Question : .None
@@ -163,12 +163,12 @@ claude_rows_turn :: proc(ct: ^Claude_Tab, state: string, question, idle_prompt: 
 claude_rows_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 	#partial switch c in cmd {
 	case Claude_Model_Report:
-		_, _, ct := claude_tab_of(c.tab_id)
+		_, _, ct := agent_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		m := claude_model_clean(c.model)
 		if m == "" do return fail("model must be a model name (letters, digits and - _ . : / @ [ ], at most 100)"), false
 		if ct.model == m do return {ok = true}, false
-		rec, _ := claude_record(ct.session_id)
+		rec, _ := agent_record(ct.session_id)
 		set_model(ct, rec, m)
 		return {ok = true}, true
 	}
@@ -182,7 +182,7 @@ claude_tab_tip :: proc(tab: Tab) -> string {
 		if pt.thinking != "" do return fmt.tprintf("pi · model %s · thinking %s", pt.model, pt.thinking)
 		return fmt.tprintf("pi · model %s", pt.model)
 	}
-	ct, is := tab.kind.(Claude_Tab)
+	ct, is := tab.kind.(Agent_Tab)
 	if !is do return ""
 	who := harness_title(ct.harness)
 	// its permission mode when not the default (claude_mode.odin)
@@ -214,7 +214,7 @@ pi_tab_model_set :: proc(tab: ^Tab, c: Pi_Status_Update) {
 }
 
 // The snapshot's model of a Claude tab (claude_tab_json).
-claude_rows_tab_json :: proc(b: ^strings.Builder, ct: Claude_Tab) {
+claude_rows_tab_json :: proc(b: ^strings.Builder, ct: Agent_Tab) {
 	if ct.model != "" {
 		strings.write_string(b, `,"model":`)
 		json_quote(b, ct.model)

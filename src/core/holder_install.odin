@@ -68,15 +68,15 @@ holder_install :: proc(bin, data: string) -> (path: string, ok: bool, why: strin
 	if autotest_active do return strings.clone(bin), true, ""
 	// the holder of an installed core (core_versions.odin) is an installed, checked copy already
 	if strings.has_prefix(bin, fmt.tprintf("%s/", core_versions_dir(data))) do return strings.clone(bin), true, ""
-	src, rerr := os.read_entire_file(bin, context.temp_allocator)
-	if rerr != nil do return "", false, fmt.tprintf("cannot read %s: %v", bin, rerr)
+	src, rerr := fsio_read_bytes(bin, {max_bytes = 128 << 20, use_fsnap = false})
+	if rerr != .None do return "", false, fmt.tprintf("cannot read %s: %v", bin, rerr)
 	sum := holder_sha256(src)
 	dir := fmt.tprintf("%s/core/%d-%s", strings.trim_right(data, "/"), HOLDER_REV, sum[:12])
 	lock := core_install_lock(core_versions_dir(data), wait = true) // a core's collection never removes it while it is made or reused
 	defer core_install_unlock(lock)
 	if app := holder_bundle_of(bin); app != "" do return holder_install_bundle(app, dir, sum)
 	dest := fmt.tprintf("%s/%s", dir, HOLDER_BIN)
-	if have, err := os.read_entire_file(dest, context.temp_allocator); err == nil && holder_sha256(have) == sum {
+	if have, err := fsio_read_bytes(dest, {max_bytes = 128 << 20, use_fsnap = false}); err == .None && holder_sha256(have) == sum {
 		holder_unquarantine(dest) // identical to one that was checked; a stray mark would kill it
 		return strings.clone(dest), true, ""
 	}
@@ -130,7 +130,7 @@ holder_bundle_of :: proc(bin: string) -> string {
 holder_install_bundle :: proc(app, dir, sum: string) -> (path: string, ok: bool, why: string) {
 	rel := fmt.tprintf("%s/Contents/MacOS/%s", CORE_APP, HOLDER_BIN)
 	dest := fmt.tprintf("%s/%s", dir, rel)
-	if have, err := os.read_entire_file(dest, context.temp_allocator); err == nil && holder_sha256(have) == sum {
+	if have, err := fsio_read_bytes(dest, {max_bytes = 128 << 20, use_fsnap = false}); err == .None && holder_sha256(have) == sum {
 		holder_unquarantine_tree(fmt.tprintf("%s/%s", dir, CORE_APP)) // identical to one that was checked
 		return strings.clone(dest), true, ""
 	}
@@ -149,8 +149,8 @@ holder_install_bundle :: proc(app, dir, sum: string) -> (path: string, ok: bool,
 		return "", false, fmt.tprintf("cannot copy %s: %v %s", app, st, strings.trim_space(out))
 	}
 	// the copy is what runs: check it, not app (which could change under us)
-	got, gerr := os.read_entire_file(fmt.tprintf("%s/%s", tmp, rel), context.temp_allocator)
-	if gerr != nil || holder_sha256(got) != sum {
+	got, gerr := fsio_read_bytes(fmt.tprintf("%s/%s", tmp, rel), {max_bytes = 128 << 20, use_fsnap = false})
+	if gerr != .None || holder_sha256(got) != sum {
 		remove_tree(tmp)
 		return "", false, fmt.tprintf("%s changed while it was copied", app)
 	}
@@ -163,7 +163,7 @@ holder_install_bundle :: proc(app, dir, sum: string) -> (path: string, ok: bool,
 		e := posix.errno()
 		remove_tree(tmp)
 		// another install of the same build won the race: use it if it is that build
-		if have, err := os.read_entire_file(dest, context.temp_allocator); err == nil && holder_sha256(have) == sum do return strings.clone(dest), true, ""
+		if have, err := fsio_read_bytes(dest, {max_bytes = 128 << 20, use_fsnap = false}); err == .None && holder_sha256(have) == sum do return strings.clone(dest), true, ""
 		return "", false, fmt.tprintf("cannot install %s: %s", dir, posix.strerror(e))
 	}
 	return strings.clone(dest), true, ""
@@ -230,8 +230,8 @@ when ODIN_OS == .Darwin {
 
 // The sha256 (hex) of a file's bytes, "" if unreadable. Temp.
 holder_sha256_file :: proc(path: string) -> string {
-	b, err := os.read_entire_file(path, context.temp_allocator)
-	return err == nil ? holder_sha256(b) : ""
+	b, err := fsio_read_bytes(path, {max_bytes = 128 << 20, use_fsnap = false})
+	return err == .None ? holder_sha256(b) : ""
 }
 
 holder_sha256 :: proc(data: []u8) -> string {

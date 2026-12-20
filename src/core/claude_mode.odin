@@ -16,7 +16,7 @@ package core
 //     sandbox_mode), approvals never (-a or -c approval_policy), --approve-for-me. Only those: no
 //     badge for a safer-sounding one (read-only), since a mode changed inside Codex or set in its
 //     config is not seen: a Codex tab with no badge is not known to be in the default mode.
-// Kept as the harness's own word (Claude_Tab.permission_mode, on the state stream; "" = the
+// Kept as the harness's own word (Agent_Tab.permission_mode, on the state stream; "" = the
 // default or not known); claude_mode_label is what the tab shows: anything that is not known to
 // ask before it acts (auto, bypass, an unknown word) is in the warning colour.
 
@@ -169,7 +169,7 @@ claude_mode_of_args :: proc(h: Harness, args: []string) -> string {
 mode_floor: map[u64]bool
 
 // Sets ct's mode (a word, or ""); true if it changed.
-claude_mode_set :: proc(ct: ^Claude_Tab, mode: string) -> bool {
+claude_mode_set :: proc(ct: ^Agent_Tab, mode: string) -> bool {
 	if ct.permission_mode == mode do return false
 	delete(ct.permission_mode)
 	ct.permission_mode = mode != "" ? strings.clone(mode) : ""
@@ -177,7 +177,7 @@ claude_mode_set :: proc(ct: ^Claude_Tab, mode: string) -> bool {
 }
 
 // claude_start: the mode the start's flags set, and whether its badge may be lowered by reports.
-claude_mode_started :: proc(tab_id: u64, ct: ^Claude_Tab, args: []string) {
+claude_mode_started :: proc(tab_id: u64, ct: ^Agent_Tab, args: []string) {
 	m := claude_mode_of_args(ct.harness, args)
 	claude_mode_set(ct, m)
 	if m == "bypassPermissions" do mode_floor[tab_id] = true
@@ -191,7 +191,7 @@ claude_mode_forget :: proc(tab_id: u64) {delete_key(&mode_floor, tab_id)}
 // plugin, an event without it), kept as it was; "default" clears it, unless the process started
 // with skip-permissions (mode_floor). A Codex tab's reports are not looked at (Codex's hooks carry
 // none). True if it changed.
-claude_mode_report :: proc(tab_id: u64, ct: ^Claude_Tab, reported: string) -> bool {
+claude_mode_report :: proc(tab_id: u64, ct: ^Agent_Tab, reported: string) -> bool {
 	if !harness_is_claude(ct.harness) do return false
 	w := claude_mode_word(reported)
 	if w == "" do return false
@@ -202,7 +202,7 @@ claude_mode_report :: proc(tab_id: u64, ct: ^Claude_Tab, reported: string) -> bo
 }
 
 // The tooltip's words for ct's mode ("" = none): "plan mode", "bypass mode".
-claude_mode_tip :: proc(ct: Claude_Tab) -> string {
+claude_mode_tip :: proc(ct: Agent_Tab) -> string {
 	label, _ := claude_mode_label(ct.permission_mode)
 	if label == "" do return ""
 	return strings.concatenate({label, " mode"}, context.temp_allocator)

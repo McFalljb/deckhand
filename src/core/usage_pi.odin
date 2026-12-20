@@ -14,7 +14,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
-import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -287,8 +286,8 @@ usage_agy_actual :: proc(u: json.Object, k: string, visible: i64) -> i64 {
 pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[dynamic]Pi_Usage_Turn) -> (agent_role: string, duration_ms: i64) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	heap := runtime.heap_allocator()
-	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-	if err != nil || len(data) == 0 do return "", 0
+	data, err := fsio_read_bytes(path, {max_bytes = USAGE_PI_FILE_MAX, nofollow = true, use_fsnap = false})
+	if err != .None || len(data) == 0 do return "", 0
 
 	first_ts_ms: i64 = 0
 	last_ts_ms: i64 = 0

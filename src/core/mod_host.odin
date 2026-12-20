@@ -1044,35 +1044,25 @@ mod_read_file_in_dir :: proc(dir_fd: posix.FD, name: string, max_bytes: int, all
 	if name == "" || strings.contains_any(name, "/\\") || strings.index_byte(name, 0) >= 0 {
 		return "", false, "invalid filename"
 	}
-	cname := strings.clone_to_cstring(name, context.temp_allocator)
-	fd := posix.openat(dir_fd, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 {
-		e := posix.errno()
-		if e == .ELOOP do return "", false, fmt.tprintf("symlink refused: %s", name)
-		if e == .ENOENT do return "", false, fmt.tprintf("missing %s", name)
+	r := fsio_read_at(dir_fd, name, {
+		max_bytes    = max_bytes,
+		nofollow     = true,
+		check_growth = true,
+	}, allocator)
+	switch r.err {
+	case .None:        return r.text, true, ""
+	case .Symlink:     return "", false, fmt.tprintf("symlink refused: %s", name)
+	case .Missing:
+		if r.errno == .ENOENT do return "", false, fmt.tprintf("missing %s", name)
 		return "", false, fmt.tprintf("cannot open %s", name)
+	case .Not_Regular: return "", false, fmt.tprintf("%s is not a regular file", name)
+	case .Too_Large:   return "", false, fmt.tprintf("%s exceeds size limit", name)
+	case .Changed:     return "", false, fmt.tprintf("%s changed while reading", name)
+	case .Uid_Mismatch, .Hard_Linked, .Refused, .Io_Error:
+		if !r.stat_ok do return "", false, fmt.tprintf("cannot open %s", name)
+		return "", false, fmt.tprintf("cannot read %s", name)
 	}
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
-		return "", false, fmt.tprintf("%s is not a regular file", name)
-	}
-	if st.st_size < 0 || int(st.st_size) > max_bytes {
-		return "", false, fmt.tprintf("%s exceeds size limit", name)
-	}
-	buf := make([]u8, int(st.st_size) + 1, allocator)
-	got := 0
-	for got < len(buf) {
-		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", false, fmt.tprintf("cannot read %s", name)
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	if got > int(st.st_size) do return "", false, fmt.tprintf("%s changed while reading", name)
-	return string(buf[:got]), true, ""
+	return "", false, fmt.tprintf("cannot read %s", name)
 }
 
 MOD_UI_DIR :: "ui"
@@ -1175,33 +1165,15 @@ mod_ui_files :: proc(blob: string) -> (files: [][2]string, ok: bool) {
 mod_write_file_atomic :: proc(dir_path, name, body: string) -> (ok: bool, err: string) {
 	if name == "" || strings.contains_any(name, "/\\") do return false, "invalid filename"
 	full := fmt.tprintf("%s/%s", strings.trim_right(dir_path, "/"), name)
-	cfull := strings.clone_to_cstring(full, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cfull, &st) == .OK && !posix.S_ISREG(st.st_mode) {
-		return false, fmt.tprintf("refusing non-regular file %s", name)
-	}
 	mod_host.tmp_seq += 1
-	tmp := fmt.tprintf("%s/.%s.tmp-%d-%d-%d", strings.trim_right(dir_path, "/"), name, posix.getpid(), time.now()._nsec % 1_000_000_000, mod_host.tmp_seq)
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false, fmt.tprintf("cannot create temp file for %s", name)
-	rest := transmute([]u8)body
-	good := true
-	for len(rest) > 0 {
-		n := posix.write(fd, raw_data(rest), uint(len(rest)))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			good = false
-			break
+	werr, _ := fsio_write_atomic_string(full, body, {check_target_regular = true, dot_prefix = true})
+	if werr != .None {
+		switch werr {
+		case .Target_Not_Regular: return false, fmt.tprintf("refusing non-regular file %s", name)
+		case .Open_Failed:        return false, fmt.tprintf("cannot create temp file for %s", name)
+		case .None, .In_Snapshot, .Mkdir_Failed, .Write_Failed, .Chmod_Failed, .Sync_Failed, .Rename_Failed:
+			return false, fmt.tprintf("cannot write %s", name)
 		}
-		rest = rest[n:]
-	}
-	if good do good = posix.fsync(fd) == .OK
-	posix.close(fd)
-	if good do good = posix.rename(ctmp, cfull) == 0
-	if !good {
-		posix.unlink(ctmp)
-		return false, fmt.tprintf("cannot write %s", name)
 	}
 	return true, ""
 }
@@ -1627,36 +1599,14 @@ mod_state_load :: proc() -> (persisted_hashes: map[string]string) {
 	path := mod_state_path(context.temp_allocator)
 	if path == "" do return
 
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 {
-		e := posix.errno()
-		if e == .ENOENT do return
+	r := fsio_read(path, {max_bytes = MOD_STATE_MAX, nofollow = true, check_growth = true, use_fsnap = false})
+	if r.err == .Missing && r.errno == .ENOENT do return
+	if r.err != .None {
 		mod_state_quarantine_corrupt(path)
 		return
 	}
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size < 0 || int(st.st_size) > MOD_STATE_MAX {
-		posix.close(fd)
-		mod_state_quarantine_corrupt(path)
-		return
-	}
-	buf := make([]u8, int(st.st_size) + 1, context.temp_allocator)
-	got := 0
-	for got < len(buf) {
-		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			posix.close(fd)
-			mod_state_quarantine_corrupt(path)
-			return
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	posix.close(fd)
 
-	v, perr := jg.parse_string(string(buf[:got]), .JSON, true, context.temp_allocator)
+	v, perr := jg.parse_string(r.text, .JSON, true, context.temp_allocator)
 	if perr != nil {
 		mod_state_quarantine_corrupt(path)
 		return
@@ -1910,47 +1860,6 @@ mod_any_uses_command_metric :: proc() -> bool {
 }
 
 @(private = "file")
-mod_read_tail_nofollow :: proc(abs_path: string, max_bytes: int, allocator := context.temp_allocator) -> (raw: string, ok: bool) {
-	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
-	fd := posix.open(fio_c(cpath), {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
-	if fd < 0 do return "", false
-	defer posix.close(fd)
-
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
-		return "", false
-	}
-	fsize := i64(st.st_size)
-	if fsize <= 0 do return "", true
-
-	offset := fsize > i64(max_bytes) ? fsize - i64(max_bytes) : 0
-	if offset > 0 {
-		if posix.lseek(fd, posix.off_t(offset), .SET) < 0 {
-			return "", false
-		}
-	}
-	want := int(min(fsize - offset, i64(max_bytes)))
-	buf := make([]u8, want, allocator)
-	total := 0
-	for total < want {
-		n := posix.read(fd, raw_data(buf[total:]), uint(want - total))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", false
-		}
-		if n == 0 do break
-		total += int(n)
-	}
-	out := string(buf[:total])
-	if offset > 0 {
-		nl := strings.index_byte(out, '\n')
-		if nl < 0 do return "", true
-		out = out[nl + 1:]
-	}
-	return out, true
-}
-
-@(private = "file")
 mod_file_mtime :: proc(abs_path: string) -> i64 {
 	st: posix.stat_t
 	if posix.lstat(strings.clone_to_cstring(abs_path, context.temp_allocator), &st) != .OK {
@@ -1973,8 +1882,14 @@ mod_build_command_counts :: proc(allocator := context.temp_allocator) -> (counts
 		}
 	}
 	if p == "" do return counts, true
-	raw, rok := mod_read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)
-	if !rok || raw == "" do return counts, true
+	tr := fsio_read(p, {max_bytes = MOD_COMMANDS_LOG_TAIL_MAX, nofollow = true, tail = true, use_fsnap = false})
+	if tr.err != .None || tr.text == "" do return counts, true
+	raw := tr.text
+	if tr.cut {
+		nl := strings.index_byte(raw, '\n')
+		if nl < 0 do return counts, true
+		raw = raw[nl + 1:]
+	}
 	prefix := `"type":"`
 	rest := raw
 	for {

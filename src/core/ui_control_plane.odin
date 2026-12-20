@@ -390,7 +390,7 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 		project = os_.project_id
 		if t := session_work_tab(&os_); t != nil {
 			#partial switch _ in t.kind {
-			case Pi_Tab, Claude_Tab:
+			case Pi_Tab, Agent_Tab:
 				harness = enum_wire_name(tab_harness(t^))
 			}
 		}
@@ -440,7 +440,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 				if h == .Pi && x.version == "" do x.version = strings.clone(state.reload.pi_version, context.temp_allocator)
 				for row in HARNESS_MANIFEST do if row.harness == h && row.kind == .Harness {
 					min_version := harness_effective_row(row).min_version
-					if x.version != "" && min_version != "" && claude_version_below(x.version, min_version) do x.state = "too_old"
+					if x.version != "" && min_version != "" && harness_version_below(x.version, min_version) do x.state = "too_old"
 					break
 				}
 			}
@@ -516,7 +516,9 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		t.name, t.owner, t.origin, t.version = d.name, d.owner, d.origin, d.version
 		t.local, t.locked = d.project != "", d.locked
 		t.global = catalog_resolve(&f, defs, gctx, d.id)
-		t.found_by_harness = d.kind == "prompts" && (d.owner == "pi" || d.owner == "claude")
+		if d.kind == "prompts" {
+			_, t.found_by_harness = harness_adapter_find(d.owner)
+		}
 		t.all, _ = catalog_global_on(&f, &d)
 		if t.local do t.all = false
 		here := false
@@ -758,7 +760,9 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 		name := strings.clone(a.label, context.temp_allocator)
 		for plugin in codex_plugins_of(a.dir) do append(&cp.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
 		path, _ := filepath.join({a.dir, "config.toml"}, context.temp_allocator)
-		if raw, ok := review_read_text_bounded(path, 1 << 20, true); ok do ui_cp_codex_mcp(cp, name, raw, path)
+		if r := fsio_read(path, {max_bytes = 1 << 20, nofollow = true, allow_cut = true, live_cred = true, refuse_agy = true}); r.err == .None && r.text != "" {
+			ui_cp_codex_mcp(cp, name, r.text, path)
+		}
 	}
 }
 

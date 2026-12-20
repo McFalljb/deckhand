@@ -1044,7 +1044,7 @@ memory_recall_allowlist_curated_only_and_switches :: proc(t: ^testing.T) {
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	append(&state.projects, Project{id = 1, name = "proj-alpha", cwd = proj_a}, Project{id = 2, name = "proj-beta", cwd = proj_b})
 	tabs_a := make([dynamic]Tab, context.temp_allocator)
-	append(&tabs_a, Tab{id = 101, kind = Claude_Tab{harness = .Claude}})
+	append(&tabs_a, Tab{id = 101, kind = Agent_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 10, project_id = 1, cwd = proj_a, agent = .Claude, tabs = tabs_a})
 	panel_a := Caller{kind = .Panel, tab_id = 101}
 
@@ -1116,21 +1116,21 @@ memory_recall_worktree_project_and_model_scoping :: proc(t: ^testing.T) {
 	append(&tabs_wt,
 		Tab{id = 501, kind = Pi_Tab{model = "anthropic/claude-haiku-4-5:medium"}},
 		Tab{id = 502, kind = Pi_Tab{model = "us.openai.gpt-5.4"}},
-		Tab{id = 503, kind = Claude_Tab{harness = .Codex, model = "claude-haiku-4-5"}},
+		Tab{id = 503, kind = Agent_Tab{harness = .Codex, model = "claude-haiku-4-5"}},
 	)
 	append(&state.open_sessions, Open_Session{id = 50, project_id = 11, cwd = wt_a, agent = .Pi, tabs = tabs_wt})
 
 	tabs_b := make([dynamic]Tab, context.temp_allocator)
 	append(&tabs_b,
 		Tab{id = 504, kind = Pi_Tab{model = "anthropic/claude-haiku-4-5:medium"}},
-		Tab{id = 507, kind = Claude_Tab{harness = .Codex, model = "gpt-5.4"}},
+		Tab{id = 507, kind = Agent_Tab{harness = .Codex, model = "gpt-5.4"}},
 	)
 	append(&state.open_sessions, Open_Session{id = 51, project_id = 12, cwd = repo_b, agent = .Pi, tabs = tabs_b})
 
 	tabs_a := make([dynamic]Tab, context.temp_allocator)
 	append(&tabs_a,
-		Tab{id = 505, kind = Claude_Tab{harness = .Claude, model = "claude-sonnet-4-5"}},
-		Tab{id = 506, kind = Claude_Tab{harness = .Codex, model = "gpt-5.4"}},
+		Tab{id = 505, kind = Agent_Tab{harness = .Claude, model = "claude-sonnet-4-5"}},
+		Tab{id = 506, kind = Agent_Tab{harness = .Codex, model = "gpt-5.4"}},
 	)
 	append(&state.open_sessions, Open_Session{id = 52, project_id = 10, cwd = repo_a, agent = .Claude, tabs = tabs_a})
 
@@ -1408,7 +1408,7 @@ memory_recall_exposure_telemetry_and_holdout_privacy :: proc(t: ^testing.T) {
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	append(&state.projects, Project{id = 77, name = "proj-telemetry", cwd = real_proj})
 	tabs_e := make([dynamic]Tab, context.temp_allocator)
-	append(&tabs_e, Tab{id = 771, kind = Claude_Tab{harness = .Claude}})
+	append(&tabs_e, Tab{id = 771, kind = Agent_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 77, project_id = 77, pi_session_id = "uuid-tel-session-0001", cwd = real_proj, agent = .Claude, tabs = tabs_e})
 	panel_exp := Caller{kind = .Panel, tab_id = 771}
 
@@ -1504,10 +1504,10 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	append(&state.projects, Project{id = 1, name = "proj-main", cwd = proj_main}, Project{id = 3, name = "My App", cwd = proj_my_app})
 	tabs_m := make([dynamic]Tab, context.temp_allocator)
-	append(&tabs_m, Tab{id = 201, kind = Claude_Tab{harness = .Claude}})
+	append(&tabs_m, Tab{id = 201, kind = Agent_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 20, project_id = 1, cwd = proj_main, agent = .Claude, tabs = tabs_m})
 	tabs_my := make([dynamic]Tab, context.temp_allocator)
-	append(&tabs_my, Tab{id = 202, kind = Claude_Tab{harness = .Claude}})
+	append(&tabs_my, Tab{id = 202, kind = Agent_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 21, project_id = 3, cwd = proj_my_app, agent = .Claude, tabs = tabs_my})
 	panel_main := Caller{kind = .Panel, tab_id = 201}
 	panel_my_app := Caller{kind = .Panel, tab_id = 202}
@@ -1699,9 +1699,9 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	e := sk_env_begin(t, "launch-assignments")
 	w08_reset(e.data_root)
 	defer w08_reset()
-	old_found, old_cli, old_pi := harness_found, claude_cli_override, pi_integration_override
+	old_found, old_cli, old_pi := harness_found, harness_cli_override, pi_integration_override
 	defer {
-		harness_found, claude_cli_override, pi_integration_override = old_found, old_cli, old_pi
+		harness_found, harness_cli_override, pi_integration_override = old_found, old_cli, old_pi
 		codex_login_set(.Unknown)
 		tk_reset()
 	}
@@ -1718,7 +1718,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	pi_integration_override = link
 	pi_integration_forget()
 	defer pi_integration_forget()
-	claude_cli_override = "/usr/bin/true"
+	harness_cli_override = "/usr/bin/true"
 	tk_env(t, "SHELL", "/bin/sh")
 	tk_env(t, "DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
 	tk_env(t, "DECKHAND_COPILOT_PLUGIN", fmt.tprintf("%s/integrations/copilot", wd))
@@ -1832,7 +1832,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 				testing.expect(t, change.ok, change.error)
 			}
 			if pid == pa {
-				if h != .Pi do testing.expect_value(t, len(tab.kind.(Claude_Tab).args), 0)
+				if h != .Pi do testing.expect_value(t, len(tab.kind.(Agent_Tab).args), 0)
 				for start, i in ([]Command{Focus_Session{session = session.id}, Focus_Session{session = session.id, reopen = true}, Restart_Session{session = session.id}}) {
 					if i == 0 {
 						drop_term(id)
@@ -1946,7 +1946,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(marker, "keep"))
 	symlink := fmt.tprintf("%s/0123456789abcdef", parent)
 	testing.expect(t, posix.symlink(strings.clone_to_cstring(other, context.temp_allocator), strings.clone_to_cstring(symlink, context.temp_allocator)) == .OK)
-	adopted := Tab{id = 9001, kind = Claude_Tab{harness = .Claude}}
+	adopted := Tab{id = 9001, kind = Agent_Tab{harness = .Claude}}
 	skills_assignment_adopt(adopted.id, .Claude)
 	_, refresh_err := skills_sync_harnesses()
 	testing.expect_value(t, refresh_err, "")

@@ -157,7 +157,7 @@ login_peer :: proc(tok: trust.Audit_Token, pid: i32) -> Login {
 		if hook_env(.Test_Asid) != "" {
 			run, why := sock_runtime_dir_why(context.temp_allocator)
 			if why == "" {
-				if b, err := os.read_entire_file(login_note_path(run, pid), context.temp_allocator); err == nil {
+				if b, err := fsio_read_bytes(login_note_path(run, pid), {max_bytes = 64 * 1024, use_fsnap = false}); err == .None {
 					a, gui, _, ok := login_hook_parse(strings.trim_space(string(b)))
 					if ok do return {asid = a, known = true, gui = gui}
 				}

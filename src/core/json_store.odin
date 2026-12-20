@@ -13,8 +13,6 @@ package core
 // is removed at the next load (each store loads once, before it saves).
 
 import "base:runtime"
-import "core:crypto"
-import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
@@ -54,7 +52,20 @@ store: struct {
 // sweep = false: a reader that is not the file's writer leaves its stale temp files alone.
 json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator, read_error: ^Json_Read_Error = nil, sweep := true) -> Json_Load {
 	if sweep do json_store_sweep(path)
-	text, got, too_large := json_store_read(path, max_bytes, nofollow)
+	r := fsio_read(path, {max_bytes = max_bytes, nofollow = nofollow})
+	got: Json_Load
+	too_large := false
+	switch r.err {
+	case .None:
+		got = .Ok
+	case .Missing:
+		got = r.errno == .ENOENT ? .Missing : .Unreadable
+	case .Too_Large:
+		got, too_large = .Unreadable, true
+	case .Symlink, .Not_Regular, .Uid_Mismatch, .Hard_Linked, .Changed, .Refused, .Io_Error:
+		got = .Unreadable
+	}
+	text := r.text
 	if read_error != nil {
 		read_error^ = .None
 		if got == .Unreadable {
@@ -113,20 +124,6 @@ json_store_mark :: proc(path: string, kind: Json_Aside) {
 	else do store.aside[path] = kind
 }
 
-// The file's text (temp allocator), load status and whether it exceeded max_bytes.
-@(private = "file")
-json_store_read :: proc(path: string, max_bytes: int, nofollow: bool) -> (string, Json_Load, bool) {
-	if path == "" do return "", .Missing, false
-	r := path_read(path, nofollow, max_bytes)
-	switch {
-	case r.errno == .ENOENT: return "", .Missing, false
-	case r.errno != .NONE || !r.stat_ok || !r.regular: return "", .Unreadable, false
-	case r.stamp.size > i64(max_bytes): return "", .Unreadable, true
-	case !r.read_ok: return "", .Unreadable, false
-	}
-	return r.text, .Ok, false
-}
-
 // text as a T (strings in allocator); false: not one (v partly written).
 json_store_decode :: proc(text: string, v: ^$T, allocator := context.allocator) -> bool {
 	return jg.unmarshal_string(text, v, allocator = allocator) == nil
@@ -176,27 +173,8 @@ json_store_write :: proc(path, text: string) -> string {
 	when TEST_HOOKS do assert(!fsnap_reading, "the control plane's gather never writes (fsnap.odin)")
 	if fsnap_reading do return "the control plane's gather never writes"
 	if why := json_store_set_aside(path); why != "" do return why
-	dir := filepath.dir(path)
-	if path_kind(dir) != .Dir do if err := os.make_directory_all(fio(dir), {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
-	rnd: [8]u8
-	crypto.rand_bytes(rnd[:])
-	tmp := fmt.tprintf("%s.tmp-%s", path, hex.encode(rnd[:], context.temp_allocator))
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(fio_c(ctmp), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return fmt.tprintf("cannot write %s", tmp)
-	ok := true
-	for rest := transmute([]u8)text; ok && len(rest) > 0; {
-		n := posix.write(fd, raw_data(rest), uint(len(rest)))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do ok = false
-		else do rest = rest[n:]
-	}
-	ok = ok && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if !ok || posix.rename(fio_c(ctmp), strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
-		posix.unlink(fio_c(ctmp))
-		return fmt.tprintf("cannot write %s", path)
-	}
+	err, errno := fsio_write_atomic_string(path, text, {mkdir = true})
+	if err != .None do return fmt.tprintf("cannot write %s: %s", path, fsio_write_error_string(err, errno))
 	return ""
 }
 
@@ -215,8 +193,8 @@ json_store_set_aside :: proc(path: string) -> string {
 	case .Move:
 		ok = posix.rename(fio_c(cpath), caside) == 0 || posix.errno() == .ENOENT
 	case .Copy:
-		data, err := os.read_entire_file(fio(path), context.temp_allocator)
-		if err != nil {
+		data, err := fsio_read_bytes(path, {max_bytes = 4 << 20, use_fsnap = false})
+		if err != .None {
 			ok = path_kind(path) == .Missing
 			break
 		}

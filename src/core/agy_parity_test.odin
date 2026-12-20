@@ -283,7 +283,7 @@ test_agy_reload_poll_isolates_claude :: proc(t: ^testing.T) {
 
 	// Register a synthetic running .Agy tab so cwds_now(.Agy) keeps watching across polls.
 	tabs := make([dynamic]Tab)
-	append(&tabs, Tab{id = 999901, kind = Claude_Tab{harness = .Agy}, status = .Running, cwd = proj_dir})
+	append(&tabs, Tab{id = 999901, kind = Agent_Tab{harness = .Agy}, status = .Running, cwd = proj_dir})
 	prev_len := len(state.open_sessions)
 	append(&state.open_sessions, Open_Session{id = 999901, tabs = tabs})
 	defer {

@@ -299,6 +299,9 @@ def merge_weights(out, inputs, known=None):
 
 
 _split_share = {}  # SPLIT part -> its share of its file's TEST_COSTS (make_chunks)
+# chunk -> its package's test binary (make_chunks): by file, not by test name, which two packages
+# may share (enum_wire_names_pinned is in src and src/core)
+_chunk_bin = {}
 
 
 def wait_for_file(path, watch):
@@ -324,11 +327,13 @@ def make_chunks(tests):
     per file, an ALONE test or a PER_TEST file's in its own, a SPLIT file's tests dealt out over its
     parts."""
     chunks = {}
-    for stem, n, _ in tests:
+    for stem, n, binary in tests:
         if n in ALONE or stem in PER_TEST or PER_TEST_AREA.search(stem):
             chunks[n] = [n]
+            _chunk_bin[n] = binary
         elif n not in TIMING:
             chunks.setdefault(stem, []).append(n)
+            _chunk_bin[stem] = binary
     for stem, parts in SPLIT.items():
         names = chunks.pop(stem, None)
         if names:
@@ -341,6 +346,7 @@ def make_chunks(tests):
                 sums[b] += cost(names[i])
             for b in range(k):
                 chunks[f"{stem}.{b + 1}"] = [names[i] for i in sorted(bins[b])]
+                _chunk_bin[f"{stem}.{b + 1}"] = _chunk_bin[stem]
                 _split_share[f"{stem}.{b + 1}"] = sums[b] / sum(sums)
     return chunks
 
@@ -888,7 +894,7 @@ def main():
     ex = cf.ThreadPoolExecutor(jobs)
     try:
         pending = {
-            ex.submit(run_chunk, c, chunks[c], tmp_root, i, bin_of[chunks[c][0]], timeout, par_finished)
+            ex.submit(run_chunk, c, chunks[c], tmp_root, i, _chunk_bin[c], timeout, par_finished)
             for i, c in enumerate(order)
         }
         par_leaks = {}
@@ -1002,7 +1008,7 @@ def main():
                 f"note: unit-test spawn guard names the spawning function, not the test; "
                 f"rerun one at a time: for t in {' '.join(names_)}; do python3 tests/unit.py --no-build --only \"$t\" || break; done"
             )
-        print(f"rerun: {bin_of.get(names_[0], '?') if names_ else '?'} -tests:{','.join(names_)}   (or tests/unit.py --only NAME)")
+        print(f"rerun: {_chunk_bin.get(name, bin_of.get(names_[0], '?') if names_ else '?')} -tests:{','.join(names_)}   (or tests/unit.py --only NAME)")
     over = []
     for _, _, _, _, log, _, _, _ in results:
         with open(log, errors="replace") as fh:

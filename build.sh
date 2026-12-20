@@ -11,8 +11,8 @@
 #   ./build.sh test I/N   the unit tests' shard I of N; shard 1 also runs every other test job
 #   ./build.sh test build [src|src/core]   CI (ci.yml): only what the unit tests run (their binaries,
 #                       the mod host, the UI host, the hooks holder; with a package, its binary only,
-#                       the mod and UI hosts and hooks holder with src/core),
-#                       for `tests/unit.py --no-build --shard I/N` on other machines
+#                       the UI host with src, the mod and UI hosts and hooks holder with src/core),
+#                       for `tests/unit.py --no-build [--package PKG] --shard I/N` after it
 #   ./build.sh test checks   CI (ci.yml): every test job but the unit tests (shard 1's others)
 #   ./build.sh scenes [ARGS]   build, then the test-mode scenes (tests/scenes.py ARGS; e.g.
 #                       --changed, --all, NAME...): docs/TESTING.md

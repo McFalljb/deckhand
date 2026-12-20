@@ -136,7 +136,7 @@ set_panel_collapsed                          anyone        Y  Y   Y   Y   Y     
 tab_exited                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 program_status                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_unread                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
-mark_all_read                                user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+mark_all_read                                user_control  Y  Y   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 refresh_usage                                user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 usage_done                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 usage_pi_done                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .

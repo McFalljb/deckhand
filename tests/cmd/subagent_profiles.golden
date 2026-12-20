@@ -9,13 +9,13 @@ mask bak \d+-[0-9a-f]{12}\.bak
 # ledger.json's stamps are seconds: one rewritten within a second or across one reads the same
 files -data/ledger.json
 
-# -- who: anyone but a mod reads; only the user at this Mac writes
+# -- who: anyone but a mod reads; only the user or local non-job control at this Mac writes
 each mod:m:all > {"type":"subagent_profiles_get"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
-each mod:m:all panel:7 control script ui:web ui:hub > {"type":"subagent_profile_set","role":"reviewer","text":"hack"}
+each mod:m:all panel:7 control:hub script ui:web ui:hub > {"type":"subagent_profile_set","role":"reviewer","text":"hack"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
   [script] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [ui:hub] {"ok":false,"error":"not allowed for this caller"}

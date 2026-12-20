@@ -207,12 +207,18 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 		}
 	}
 	if who == .User_Control {
-		refused(t, row, cells, "user and local control only", "hub", "lhub", "ctlhub", "script", "panel", "panel2", "claude", "claude2", "atlas", "host", "modall", "mod")
+		hub_ui_ok := hub_ui_user_control_ok({kind = .UI}, command_type(cmd))
+		if hub_ui_ok {
+			testing.expectf(t, cells["hub"] == "Y" && cells["lhub"] == "Y", "%s: hub UI fan-out must be admitted", row)
+			refused(t, row, cells, "user and local control only", "ctlhub", "script", "panel", "panel2", "claude", "claude2", "atlas", "host", "modall", "mod")
+		} else {
+			refused(t, row, cells, "user and local control only", "hub", "lhub", "ctlhub", "script", "panel", "panel2", "claude", "claude2", "atlas", "host", "modall", "mod")
+		}
 		spec := command_spec(command_type(cmd))^
-		testing.expectf(t, !hello_method({kind = .UI, hub = true}, spec), "%s: User_Control must not be in hub UI hello", row)
+		testing.expectf(t, hello_method({kind = .UI, hub = true}, spec) == hub_ui_ok, "%s: User_Control hub UI hello mismatch", row)
 		testing.expectf(t, !hello_method({kind = .Control, hub = true}, spec), "%s: User_Control must not be in hub Control hello", row)
 		testing.expectf(t, !hello_method({kind = .Control, job_run = AM_JOB_REF}, spec), "%s: User_Control must not be in job Control hello", row)
-		testing.expectf(t, !caller_may_list({kind = .UI, hub = true}, spec), "%s: User_Control must not list for hub UI", row)
+		testing.expectf(t, caller_may_list({kind = .UI, hub = true}, spec) == hub_ui_ok, "%s: User_Control hub UI list mismatch", row)
 		testing.expectf(t, !caller_may_list({kind = .Control, hub = true}, spec), "%s: User_Control must not list for hub Control", row)
 		testing.expectf(t, !caller_may_list({kind = .Control, job_run = AM_JOB_REF}, spec), "%s: User_Control must not list for job Control", row)
 		testing.expectf(t, hello_method({kind = .UI}, spec) && hello_method({kind = .Control}, spec), "%s: User_Control must be in local UI/Control hello", row)
@@ -621,14 +627,23 @@ bucket_a_trust_root_and_bucket_b_user_control_invariants :: proc(t: ^testing.T) 
 		uc_count += 1
 		testing.expectf(t, run_command(cmd, {kind = .UI}).data == AUTHORITY_PROBED, "%s: local UI admitted", spec.type)
 		testing.expectf(t, run_command(cmd, {kind = .Control}).data == AUTHORITY_PROBED, "%s: local non-job Control admitted", spec.type)
+		hub_ui_ok := hub_ui_user_control_ok({kind = .UI}, spec.type)
 		for bad in denied {
 			r := run_command(cmd, bad)
-			testing.expectf(t, !r.ok, "%s: caller %v must be refused", spec.type, bad)
+			if hub_ui_ok && bad.kind == .UI && bad.hub {
+				testing.expectf(t, r.data == AUTHORITY_PROBED, "%s: hub UI fan-out admitted", spec.type)
+			} else {
+				testing.expectf(t, !r.ok, "%s: caller %v must be refused", spec.type, bad)
+			}
 		}
 		old := window_link_swap_for_test(&hub_link)
 		r_lhub := run_command(cmd, {kind = .UI})
 		window_link_swap_for_test(old)
-		testing.expectf(t, !r_lhub.ok, "%s: lhub must be refused", spec.type)
+		if hub_ui_ok {
+			testing.expectf(t, r_lhub.data == AUTHORITY_PROBED, "%s: lhub UI fan-out admitted", spec.type)
+		} else {
+			testing.expectf(t, !r_lhub.ok, "%s: lhub must be refused", spec.type)
+		}
 	}
 	testing.expectf(t, uc_count >= 56, "expected >= 56 .User_Control commands, got %d", uc_count)
 }

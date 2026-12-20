@@ -1,6 +1,6 @@
 # Settings' permanent deletes (skill_assets.odin, customization.odin, subagent_profiles.odin): an
 # archived skill purged, an adoption backup purged, a custom subagent profile archived, restored and
-# purged; only by the user at this Mac; never through a link; the ledger's snapshots go with them.
+# purged; only by the user or local non-job control at this Mac; never through a link; the ledger's snapshots go with them.
 fixture home
 fixture notes
 fixture dir proj
@@ -19,7 +19,7 @@ fixture file notes/skills/live-sk/SKILL.md "---\nname: live-sk\ndescription: Liv
 fixture file notes/skills/locked-sk/SKILL.md "---\nname: locked-sk\ndescription: Locked\nversion: 1\ncreated_by: user\nstatus: archived\nlocked: true\n---\n\n# Locked\n"
 fixture file outside/linked/SKILL.md "---\nname: link-sk\ndescription: Linked\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# L\n"
 fixture link notes/skills/link-sk $HOME/outside/linked
-each panel:7 mod:m:all ui:web ui:hub control > {"type":"skill_purge","name":"old-sk"}
+each panel:7 mod:m:all ui:web ui:hub control:hub script > {"type":"skill_purge","name":"old-sk"}
 > {"type":"skill_purge","name":"../outside"}
 > {"type":"skill_purge","name":"no-such"}
 > {"type":"skill_purge","name":"live-sk"}
@@ -44,7 +44,7 @@ fixture file notes/skills/rm-me/SKILL.md "---\nname: rm-me\ndescription: Removab
 fixture link notes/skills/rm-me/link-out $HOME/outside
 > {"type":"skill_remove","kind":"deckhand","name":"rm-me"}
 fixture link data/adoption-backups/rm_linked1 $HOME/outside
-each panel:7 mod:m:all ui:web ui:hub control > {"type":"adoption_purge","id":$last(backup_id)}
+each panel:7 mod:m:all ui:web ui:hub control:hub script > {"type":"adoption_purge","id":$last(backup_id)}
 > {"type":"adoption_purge","id":""}
 > {"type":"adoption_purge","id":".."}
 > {"type":"adoption_purge","id":"../x"}

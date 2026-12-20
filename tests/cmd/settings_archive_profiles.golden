@@ -29,18 +29,20 @@ show subagent_export pi $HOME/proj
 # -- refused: anyone else, a role (Reset to default instead), a bad slug, none there, a stale hash,
 # restoring or purging what is not archived, an unregistered project
 reply
-each panel:7 mod:m:all ui:web ui:hub control > {"type":"subagent_profile_archive","role":"api-reviewer","archived":true}
+each panel:7 mod:m:all ui:web ui:hub control:hub script > {"type":"subagent_profile_archive","role":"api-reviewer","archived":true}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [ui:hub] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
-each panel:7 mod:m:all ui:web ui:hub control > {"type":"subagent_profile_purge","role":"api-reviewer"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
+each panel:7 mod:m:all ui:web ui:hub control:hub script > {"type":"subagent_profile_purge","role":"api-reviewer"}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [ui:hub] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
 > {"type":"subagent_profile_archive","role":"reviewer","archived":true}
   [ui] {"ok":false,"error":"\"reviewer\" is a built-in profile: built-in profiles can't be archived or deleted; use Reset to default"}
 > {"type":"subagent_profile_purge","role":"worker"}

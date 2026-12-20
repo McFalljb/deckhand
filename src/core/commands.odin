@@ -1179,6 +1179,17 @@ WEB_USER_CONTROL_OK := [?]string{
 	"restore_path",
 }
 
+// User_Control commands that a connected hub's user (`.UI` over a hub link) may invoke when
+// their Mac fans out an explicit user action (e.g. Mark all read); hub `.Control` and jobs
+// remain refused.
+HUB_UI_USER_CONTROL_OK := [?]string{"mark_all_read"}
+
+hub_ui_user_control_ok :: proc(caller: Caller, type: string) -> bool {
+	if caller.kind != .UI do return false
+	for x in HUB_UI_USER_CONTROL_OK do if x == type do return true
+	return false
+}
+
 // Whether a paired browser may send a command of this type and who (caller_may; web.hello's methods).
 web_may_run :: proc(type: string, who: Command_Who) -> bool {
 	for x in WEB_REFUSED do if x == type do return false
@@ -1387,7 +1398,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	}
 	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
-	if spec.who == .User_Control && (caller.hub || (caller.kind == .UI && window_link_hub()) || caller.job_run != 0) do return false // .User_Control: local user, paired web, and local interactive non-job control only (never remote hubs or jobs)
+	if spec.who == .User_Control && (((caller.hub || (caller.kind == .UI && window_link_hub())) && !hub_ui_user_control_ok(caller, spec.type)) || caller.job_run != 0) do return false // .User_Control: local user, paired web, and local interactive non-job control only (never remote hubs or jobs; explicit hub-UI fan-out exceptions in HUB_UI_USER_CONTROL_OK)
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
 	#partial switch _ in cmd {
 	case Search_Chats, Reset_Project_Harnesses, Action_Item_Answer:

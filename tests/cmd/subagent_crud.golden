@@ -10,30 +10,35 @@ fixture project id=2 label=proj-b cwd=$HOME/proj-b
 mask bak \d+-[0-9a-f]{12}\.bak
 files -data/*
 
-# -- who: only the user at this Mac
-each panel:7 control ui:web mod:m:all > {"type":"subagent_profile_create","slug":"new-agent"}
+# -- who: only the user or local non-job control at this Mac
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagent_profile_create","slug":"new-agent"}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
-each panel:7 control ui:web mod:m:all > {"type":"subagent_profile_clone","source_role":"reviewer","target_slug":"rev-copy"}
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagent_profile_clone","source_role":"reviewer","target_slug":"rev-copy"}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
-each panel:7 control ui:web mod:m:all > {"type":"subagent_profile_delete","role":"reviewer"}
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagent_profile_delete","role":"reviewer"}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
-each panel:7 control ui:web mod:m:all > {"type":"subagent_adopt","source_path":"/tmp/x.md"}
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagent_adopt","source_path":"/tmp/x.md"}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
-each panel:7 control ui:web mod:m:all > {"type":"subagents_adopt_all"}
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagents_adopt_all"}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
 

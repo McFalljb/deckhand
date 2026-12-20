@@ -712,9 +712,11 @@ route_mark_all_read :: proc(t: ^testing.T) {
 	r = run_command(Mark_All_Read{}, {kind = .UI}, 95)
 	window_link_for_test().hub = false
 	testing.expect(t, r.ok && !r.pending && len(machine_test_links.texts) == n, "viewed from another machine: no fan")
-	// an agent or a script: not at all
-	run_command(Mark_All_Read{}, {kind = .Control}, 96) // refused (tests/authority/matrix.golden)
-	run_command(Mark_All_Read{}, {kind = .Script}, 97)
+	// local control marks this machine only (no fan); hub control and scripts are refused
+	r = run_command(Mark_All_Read{}, {kind = .Control}, 96)
+	testing.expect(t, r.ok && !r.pending, "local control: done here, no fan")
+	testing.expect(t, !run_command(Mark_All_Read{}, {kind = .Control, hub = true}, 98).ok, "hub control: refused")
+	testing.expect(t, !run_command(Mark_All_Read{}, {kind = .Script}, 97).ok, "script: refused")
 	testing.expect_value(t, len(machine_test_links.texts), n)
 }
 

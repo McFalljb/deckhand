@@ -61,6 +61,7 @@ as control
 as ui
 > {"type":"set_permission_level","level":"strict"}
   [ui] {"ok":true}
+  ~ settings.settings.confirm.control.library_write = "ask"
   ~ settings.settings.dial_atlas_memory = "strict"
   ~ settings.settings.dial_atlas_skills = "strict"
   ~ settings.settings.dial_mods = "strict"

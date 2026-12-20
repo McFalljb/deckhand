@@ -121,7 +121,7 @@ show snapshot notifications.unread
   notifications.unread = 6
 
 # -- the list: newest first, 20 by default, a limit, at most all; control sees no job summary and
-# no run folder (and is not shown the user's clear), the user sees the summary; marking and clearing;
+# no run folder (and sees notifications_clear as user_control; scripts and tabs do not), the user sees the summary; marking and clearing;
 # notify_post is Deckhand's (and a mod's): the user, control, a script and a pi tab are refused
 set job j1 needs_you title=Nightly summary="secret-ish detail" run_dir=/tmp/run
   [internal] {"ok":true}
@@ -131,7 +131,10 @@ as control
 > {"type":"notifications_list","limit":2}
   [control] {"ok":true,"data":{"unread":7,"notifications":[{"id":9,"time":"2020-01-01T00:00:55Z","kind":"job","read":false,"title":"Nightly","job_id":"j1","status":"needs_you"},{"id":8,"time":"2020-01-01T00:00:55Z","kind":"exited","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"}]}}
 > {"type":"describe","command":"notifications_clear"}
-  [control] {"ok":false,"error":"unknown command \"notifications_clear\""}
+  [control] {"ok":true,"data":{"type":"notifications_clear","does":"remove every entry from the bell; user and local non-job control","who":"user_control","long_running":false,"schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"type":{"const":"notifications_clear"}},"required":["type"],"additionalProperties":false},"result_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"string"}},"required":["ok"]},"example":{"type":"notifications_clear"}}}
+each script panel:101 > {"type":"describe","command":"notifications_clear"}
+  [script] {"ok":false,"error":"unknown command \"notifications_clear\""}
+  [panel:101] {"ok":false,"error":"unknown command \"notifications_clear\""}
 as ui
 > {"type":"notifications_list","limit":1}
   [ui] {"ok":true,"data":{"unread":7,"notifications":[{"id":9,"time":"2020-01-01T00:00:55Z","kind":"job","read":false,"title":"Nightly","job_id":"j1","status":"needs_you","summary":"secret-ish detail"}]}}

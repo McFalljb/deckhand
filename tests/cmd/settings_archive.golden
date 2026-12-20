@@ -1,6 +1,6 @@
 # Settings' permanent deletes (skill_assets.odin, customization.odin, subagent_profiles.odin): an
 # archived skill purged, an adoption backup purged, a custom subagent profile archived, restored and
-# purged; only by the user at this Mac; never through a link; the ledger's snapshots go with them.
+# purged; only by the user or local non-job control at this Mac; never through a link; the ledger's snapshots go with them.
 fixture home
 fixture notes
 fixture dir proj
@@ -19,12 +19,13 @@ fixture file notes/skills/live-sk/SKILL.md "---\nname: live-sk\ndescription: Liv
 fixture file notes/skills/locked-sk/SKILL.md "---\nname: locked-sk\ndescription: Locked\nversion: 1\ncreated_by: user\nstatus: archived\nlocked: true\n---\n\n# Locked\n"
 fixture file outside/linked/SKILL.md "---\nname: link-sk\ndescription: Linked\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# L\n"
 fixture link notes/skills/link-sk $HOME/outside/linked
-each panel:7 mod:m:all ui:web ui:hub control > {"type":"skill_purge","name":"old-sk"}
+each panel:7 mod:m:all ui:web ui:hub control:hub script > {"type":"skill_purge","name":"old-sk"}
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [ui:hub] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
 > {"type":"skill_purge","name":"../outside"}
   [ui] {"ok":false,"error":"invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"}
 > {"type":"skill_purge","name":"no-such"}
@@ -101,13 +102,14 @@ fixture link notes/skills/rm-me/link-out $HOME/outside
   @ notes/skills/rm-me/SKILL.md gone
   @ notes/skills/rm-me/link-out gone
 fixture link data/adoption-backups/rm_linked1 $HOME/outside
-each panel:7 mod:m:all ui:web ui:hub control > {"type":"adoption_purge","id":$last(backup_id)}
+each panel:7 mod:m:all ui:web ui:hub control:hub script > {"type":"adoption_purge","id":$last(backup_id)}
   $last(backup_id) = "<rm>"
   [panel:7] {"ok":false,"error":"not allowed for this caller"}
   [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [ui:hub] {"ok":false,"error":"not allowed for this caller"}
-  [control] {"ok":false,"error":"not allowed for this caller"}
+  [control:hub] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
 > {"type":"adoption_purge","id":""}
   [ui] {"ok":false,"error":"invalid adoption id"}
 > {"type":"adoption_purge","id":".."}

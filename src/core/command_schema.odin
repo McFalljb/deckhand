@@ -306,10 +306,6 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 		append(required, f.key)
 		schema_prop_begin(b, n_props, f.key)
 		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"content":{{"type":"string"}},"status":{{"type":"string"}},"active_form":{{"type":"string"}}}},"required":["content"],"additionalProperties":false}}}}`, CLAUDE_TODOS_IN_MAX)
-	case "web_ids":
-		append(required, f.key)
-		schema_prop_begin(b, n_props, f.key)
-		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"integer","minimum":0}}}}`, WEB_WATCH_IN_MAX)
 	case:
 		return false
 	}
@@ -323,7 +319,7 @@ schema_has_read_codec :: proc(name: string) -> bool {
 	     "comments", "enum_of", "harness_ct", "harness_key", "harness_status_rules", "has",
 	     "images", "int_list", "inverse", "job_finished", "model_word", "mod_panel_buttons",
 	     "mod_panel_columns", "mod_panel_rows", "mods", "pane_dir", "raw", "raw_list", "rect",
-	     "rows", "signed_int", "todos", "web_ids":
+	     "rows", "signed_int", "todos":
 		return true
 	}
 	return false
@@ -744,10 +740,6 @@ example_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field) -> bool {
 		strings.write_byte(b, ',')
 		json_quote(b, f.key)
 		strings.write_string(b, `:[{"content":"Write tests","status":"in_progress"}]`)
-	case "web_ids":
-		strings.write_byte(b, ',')
-		json_quote(b, f.key)
-		strings.write_string(b, `:[1]`)
 	case "act_target", "bell_macos", "bell_sound", "bg_crons", "bg_tasks",
 	     "comments", "harness_ct", "harness_status_rules", "has", "images", "int_list", "inverse", "model_word",
 	     "mods", "raw", "rect":

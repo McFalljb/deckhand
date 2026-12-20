@@ -23,7 +23,7 @@ web_view_section :: proc(t: ^testing.T) {
 	s.active_tab = s.tabs[0].id
 	append(&state.open_sessions, s)
 
-	// the sections: the small part, the open session's row, the tree and its row
+	// the sections: "web" (new choices) and "webst:<session>" (status marks)
 	sec :: proc(list: [][2]string, name: string) -> (string, bool) {
 		for x in list do if x[0] == name do return x[1], true
 		return "", false
@@ -37,25 +37,19 @@ web_view_section :: proc(t: ^testing.T) {
 	out := web_view_cached(secs[:])
 	snap := make(map[string]string, context.temp_allocator)
 	for x in out do snap[strings.clone(x[0], context.temp_allocator)] = strings.clone(x[1], context.temp_allocator) // the cache frees its own on a recompute
-	w, _ := sec(out, "web")
+	w, has_web := sec(out, "web")
+	testing.expect(t, has_web, "web section present")
 	o := parse(w).(json.Object)
-	open := o["open"].(json.Array)
-	testing.expect_value(t, len(open), 1)
-	testing.expect_value(t, u64(open[0].(json.Float)), s.id)
-	testing.expect_value(t, int(o["fleet"].(json.Object)["waiting"].(json.Float)), 1)
-	ws, has := sec(out, fmt.tprintf("webo:%d", s.id))
-	testing.expect(t, has, "the open session's row")
-	ti := parse(ws).(json.Object)
-	testing.expect_value(t, ti["title"].(json.String), "Untitled session")
-	testing.expect_value(t, ti["place"].(json.String), "web-view-alpha")
-	testing.expect_value(t, ti["at"].(json.Float), 0)
-	tree, _ := sec(out, "webtree")
-	testing.expect_value(t, tree, fmt.tprintf(`["%d"]`, p.id))
-	row, _ := sec(out, fmt.tprintf("webp:%d", p.id))
-	testing.expect_value(t, parse(row).(json.Object)["path"].(json.String), "/tmp/web-view-alpha")
+	testing.expect(t, "new" in o, "web.new present")
+	_, has_st := sec(out, fmt.tprintf("webst:%d", s.id))
+	testing.expect(t, has_st, "webst section present")
+	// Legacy pre-Lua projection sections are no longer emitted.
+	for dead in ([]string{"webtree", "webm", "webcl", "webbars", fmt.tprintf("webo:%d", s.id), fmt.tprintf("webp:%d", p.id)}) {
+		_, exists := sec(out, dead)
+		testing.expectf(t, !exists, "legacy section %q should not be emitted", dead)
+	}
 
-	// unchanged inputs: not computed again; a status flip: computed again, and of the browser's
-	// sections only the small one changed (no tree row, no title row)
+	// unchanged inputs: not computed again; a status flip: computed again, and only webst:<id> changed
 	n := web_view_last.builds
 	_ = web_view_cached(secs[:])
 	testing.expect_value(t, web_view_last.builds, n)
@@ -65,20 +59,10 @@ web_view_section :: proc(t: ^testing.T) {
 	testing.expect_value(t, web_view_last.builds, n + 1)
 	changed := make([dynamic]string, context.temp_allocator)
 	for x in out2 do if snap[x[0]] != x[1] do append(&changed, x[0])
-	// the small part and the session's status marks (webst)
-	testing.expect_value(t, len(changed), 2)
-	if len(changed) == 2 {
-		testing.expect_value(t, changed[0], "web")
-		testing.expect_value(t, changed[1], fmt.tprintf("webst:%d", s.id))
+	testing.expect_value(t, len(changed), 1)
+	if len(changed) == 1 {
+		testing.expect_value(t, changed[0], fmt.tprintf("webst:%d", s.id))
 	}
-	// a session file's new stamp (web_view_tick's read) is a change even with the sections alike
-	state.open_sessions[0].mtime._nsec = 1_700_000_000_000_000_000
-	_ = web_view_cached(secs2[:])
-	testing.expect_value(t, web_view_last.builds, n + 2)
-
-	// web_watch: a browser's only
-	r := run_command(Web_Watch{projects = {p.id}}, Caller{kind = .UI})
-	testing.expect(t, !r.ok && r.error != "", "refused for the window")
 	state = State{}
 }
 
@@ -155,53 +139,20 @@ web_view_new_choices_section :: proc(t: ^testing.T) {
 	testing.expect_value(t, project_harness_loads - before, 1)
 }
 
-// A browser's status strip ("webbars": tab_bars.odin): the native bars' text per tab, with only the
-// actions a browser may take (a command it may send, copying text, its Settings screen); the
-// hot-reload bars once for every tab of their harness; another machine's tabs none.
+// Held-message banner text (tab_bars.odin): collapses control characters and strips bidi controls.
 @(test)
-web_view_bars_section :: proc(t: ^testing.T) {
+claude_held_message_preview :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)
-	p := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-bars"}
-	append(&state.projects, p)
-	s := Open_Session{id = new_id(), project_id = p.id, pi_session_id = "pi-bars", cwd = p.cwd}
 	ct := Agent_Tab{harness = .Claude}
 	append(&ct.held, Claude_Held{id = 1, text = "deploy\tit\nnow ‮" + "please", who = "Atlas"})
-	claude := Tab{id = new_id(), kind = ct, title = "Claude", status = .Running}
-	pi := Tab{id = new_id(), kind = Pi_Tab{}, title = "pi", status = .Running}
-	pi.reload.version = "1.0.0" // older than PI_MIN_VERSION
-	append(&s.tabs, claude, pi)
-	s.active_tab = claude.id
-	append(&state.open_sessions, s)
-	state.reload.from_save = true // pi settings saved: the reload bar shows
-	v, err := json.parse_string(web_bars_json(), allocator = context.temp_allocator)
-	testing.expect(t, err == nil, "JSON")
-	bars := v.(json.Array)
-	b := strings.builder_make(context.temp_allocator)
-	for x in bars {
-		o := x.(json.Object)
-		fmt.sbprintf(&b, "%s/%s/%s tab=%v:", o["harness"].(json.String), o["kind"].(json.String), o["tone"].(json.String), o["tab"].(json.Float) != 0)
-		for a in o["actions"].(json.Array) {
-			ao := a.(json.Object)
-			what := "settings"
-			if c, is := ao["command"].(json.Object); is do what = string(c["type"].(json.String))
-			else if c, is := ao["copy"].(json.String); is do what = fmt.tprintf("copy %s", c)
-			fmt.sbprintf(&b, " [%s %s]", ao["label"].(json.String), what)
-		}
-		strings.write_byte(&b, '\n')
-	}
-	got := strings.to_string(b)
-	testing.expect_value(t, got, fmt.tprintf("claude/held/waiting tab=true: [Drop claude_held] [Send now claude_held]\npi/status/waiting tab=true: [Copy update command copy %s]\npi/reload/info tab=false: [Later pi_reload_later]\n", PI_UPDATE_COMMAND))
-	held := bars[0].(json.Object)["text"].(json.String)
+	tab := Tab{id = new_id(), kind = ct, title = "Claude", status = .Running}
+	held := claude_held_message(&tab, &ct)
 	testing.expect(t, strings.has_prefix(held, "1 message from Atlas waits: ") && strings.contains(held, "“deploy it now please”"), held)
 	testing.expect(t, !strings.contains(held, "‮") && !strings.contains_any(held, "\t\n"), "the preview is one plain line")
-	// another machine's tabs: their own core's bars
-	state.open_sessions[0].machine = 2
-	state.reload.from_save = false
-	testing.expect_value(t, web_bars_json(), "[]")
 }
 
 // A browser's filter and quick filters are its own (#196): set_filter from a browser narrows the
-// browser's tree and leaves the window's (state.sidebar) as it is; the window's never narrows the
+// browser's sidebar and leaves the window's (state.sidebar) as it is; the window's never narrows the
 // browser's. Show hidden stays one setting.
 @(test)
 web_view_own_filter :: proc(t: ^testing.T) {
@@ -215,15 +166,16 @@ web_view_own_filter :: proc(t: ^testing.T) {
 	append(&state.projects, a, b)
 	BROWSER := Caller{kind = .UI, web = true, web_device = web_device_key("device-a")}
 	tree_and_filter :: proc() -> (tree, filter: string) {
-		secs := state_sections(&state)
-		for x in web_view_cached(secs[:]) {
-			if x[0] == "webtree" do tree = strings.clone(x[1], context.temp_allocator)
-			if x[0] == "web" {
-				v, _ := json.parse_string(x[1], allocator = context.temp_allocator)
-				f := v.(json.Object)["filter"].(json.Object)
-				filter = fmt.tprintf("%s|%v|%v|%v", f["text"].(json.String), f["running"].(json.Boolean), f["waiting"].(json.Boolean), f["pinned"].(json.Boolean))
-			}
+		sb := &state.sidebar
+		filter = fmt.tprintf("%s|%v|%v|%v", sb.filter, sb.only_running, sb.only_waiting, sb.only_pinned)
+		tb := strings.builder_make(context.temp_allocator)
+		strings.write_byte(&tb, '[')
+		for r, i in sidebar_projects(all = true) {
+			if i > 0 do strings.write_byte(&tb, ',')
+			fmt.sbprintf(&tb, `"%d"`, r.project != nil ? r.project.id : 0)
 		}
+		strings.write_byte(&tb, ']')
+		tree = strings.to_string(tb)
 		return
 	}
 	both := fmt.tprintf(`["%d","%d"]`, a.id, b.id)
@@ -270,27 +222,6 @@ web_view_own_filter :: proc(t: ^testing.T) {
 	testing.expect(t, state.sidebar.show_hidden)
 }
 
-// Atlas's button in a browser before Atlas's first start (#196): "web".atlas is atlas_offered (pi
-// installed, or Atlas open or running), so a phone can start it (start_home) with no Home yet.
-@(test)
-web_view_atlas_offered :: proc(t: ^testing.T) {
-	context.allocator = tk_state(t)
-	defer harness_installed_probe[.Pi] = nil
-	atlas :: proc() -> string {
-		secs := state_sections(&state)
-		for x in web_view_cached(secs[:]) do if x[0] == "web" {
-			v, _ := json.parse_string(x[1], allocator = context.temp_allocator)
-			b, ok := v.(json.Object)["atlas"].(json.Boolean)
-			return ok ? fmt.tprintf("%v", b) : "missing"
-		}
-		return "no web section"
-	}
-	harness_installed_probe[.Pi] = proc() -> bool {return true}
-	testing.expect_value(t, atlas(), "true")
-	harness_installed_probe[.Pi] = proc() -> bool {return false}
-	testing.expect_value(t, atlas(), "false")
-}
-
 // A browser's set_filter is its sender's (#198 review): the device rides on the Caller, so a command
 // still queued when another browser (or the window) takes the view never lands on that one.
 @(test)
@@ -311,8 +242,8 @@ web_view_filter_is_the_senders :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Set_Filter{text = "late"}, A).ok)
 	// the view now (no browser attached here: another device's): not narrowed by A's filter
 	testing.expect_value(t, state.sidebar.filter, "")
-	secs := state_sections(&state)
-	for x in web_view_cached(secs[:]) do if x[0] == "webtree" do testing.expect_value(t, x[1], fmt.tprintf(`["%d","%d"]`, a.id, b.id))
+	rows := sidebar_projects(all = true)
+	testing.expect_value(t, len(rows), 2)
 	testing.expect_value(t, state.sidebar.filter, "") // nor the window's
 }
 
@@ -502,16 +433,6 @@ project_display_cached_and_many_missing :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, found_child, "child project nested under parent")
-
-	// web_view_cached renders webp:* rows using cached display names
-	secs := state_sections(&state)
-	out := web_view_cached(secs[:])
-	by_key := make(map[string]string, context.temp_allocator)
-	for x in out do by_key[x[0]] = x[1]
-	testing.expect(t, strings.contains(by_key[fmt.tprintf("webp:%d", p_clash_a.id)], `"name":"~/work/a/app"`), "clashing project label")
-	testing.expect(t, strings.contains(by_key[fmt.tprintf("webp:%d", p_solo.id)], `"name":"solo"`), "non-clashing solo project")
-	testing.expect(t, strings.contains(by_key[fmt.tprintf("webp:%d", p_renamed.id)], `"name":"Custom App"`), "renamed project")
-	testing.expect(t, fmt.tprintf("webp:%d", state.projects[len(state.projects) - 1].id) in by_key, "missing project webp section present")
 }
 
 // Sidebar and web labels obey visibility. UI snapshots count every unnamed, non-missing
@@ -610,44 +531,7 @@ project_display_bases_of_and_session_place_cached :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, len(track.allocation_map), 0)
-	// Spot-check webo:* rows rendered via hoisted display_bases + session_place_cached.
 	context.allocator = heap
-	secs := state_sections(&state)
-	out := web_view_cached(secs[:])
-	by_key := make(map[string]string, context.temp_allocator)
-	for x in out do by_key[x[0]] = x[1]
-	testing.expect(t, strings.contains(by_key[fmt.tprintf("webo:%d", state.open_sessions[0].id)], `"place":"Chat","chat":true`), "chats session place")
-	testing.expect(t, strings.contains(by_key[fmt.tprintf("webo:%d", state.open_sessions[1].id)], `"place":"~/work/a/app","chat":false`), "clashing project session place")
-	testing.expect(t, strings.contains(by_key[fmt.tprintf("webo:%d", state.open_sessions[2].id)], `"place":"hid","chat":false`), "non-clashing project session place")
-	testing.expect(t, strings.contains(by_key[fmt.tprintf("webo:%d", state.open_sessions[3].id)], `"place":"Custom App","chat":false`), "renamed project session place")
-}
-
-@(test)
-web_view_atlas_files_dir :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	old_state := state
-	tk_home_keep(t)
-	defer state = old_state
-	state = State{}
-	dir := fmt.tprintf("/tmp/deckhand-web-view-atlas-%d", os.get_pid())
-	main_dir := fmt.tprintf("%s/main", dir)
-	os.make_directory_all(main_dir)
-	defer os.remove_all(dir)
-	home_root = dir
-
-	read_dir :: proc() -> string {
-		secs := state_sections(&state)
-		for x in web_view_cached(secs[:]) do if x[0] == "web" {
-			v, _ := json.parse_string(x[1], allocator = context.temp_allocator)
-			s, ok := v.(json.Object)["atlas_files_dir"].(json.String)
-			return ok ? s : ""
-		}
-		return ""
-	}
-	testing.expect_value(t, read_dir(), fmt.tprintf("%s/atlas", dir))
-	state.settings.home_dir = main_dir
-	testing.expect_value(t, read_dir(), main_dir)
 }
 
 // Toggling a local IDE session cannot change any other device's view,
@@ -695,7 +579,7 @@ workspace_projection_identity :: proc(t: ^testing.T) {
 		state.focus_widget = "shortcuts" // includes the palette's commands, not file previews
 		testing.expect(t, len(viewport_mac().files.recent_folders) == 0 && !viewport_mac().files.standalone)
 		before := snapshot()
-		testing.expect(t, "webo:43" in before && "webst:43" in before && strings.contains(before["0:actions"], `"session":43`))
+		testing.expect(t, "webst:43" in before && strings.contains(before["0:actions"], `"session":43`))
 		for key in ([]string{"bridge:0:0", "bridge:1:0", "attention:false:0", "attention:true:0"}) do testing.expect_value(t, before[key], "43")
 		if active {
 			// Transform only the clean baseline, and require each allowed

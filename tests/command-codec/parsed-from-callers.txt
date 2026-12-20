@@ -1072,7 +1072,6 @@ Terminal_Link.tab_id
 Terminal_Link.url
 Update_Install.confirm
 Web_Revoke.id
-Web_Watch.projects
 Worktree_Cleanup.confirm
 Worktree_Cleanup.path
 Worktree_Session.path

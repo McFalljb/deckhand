@@ -15,7 +15,7 @@ import { pairScreen } from "../ui/pair.ts";
 import { UiTreeClient } from "../uitree/store.ts";
 import { InspectUI } from "../uitree/InspectUI.tsx";
 import { UiTreeHost } from "../uitree/Host.tsx";
-import { HandoffGuard } from "../uitree/inspector.ts";
+import { HandoffGuard } from "../uitree/handoff.ts";
 import { AppCtx, IS_MAC, NO_OVERLAY, textSizeKey, useApp, type App, type Overlay, type ToastAction } from "./ctx.ts";
 import { listenRoutes, PendingRoute, takeRoute } from "./nav.ts";
 import { editorPalette } from "../uitree/WebEditor.tsx";

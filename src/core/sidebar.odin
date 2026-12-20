@@ -774,7 +774,7 @@ open_session_age :: proc(s: ^Open_Session) -> string {
 		return "new"
 	}
 	if s.session_file == "" do return "new"
-	if !web_view_computing do open_session_refresh(s)
+	open_session_refresh(s)
 	return ago(s.mtime)
 }
 
@@ -930,7 +930,7 @@ open_session_title :: proc(s: ^Open_Session, refresh := true) -> string {
 	for l in state.sessions do if l.id == s.pi_session_id do return session_label(l)
 	if pt := peer_pi_title(s); pt != "" && s.session_file == "" do return pt
 	if s.session_file == "" do return untitled
-	if refresh && !web_view_computing do open_session_refresh(s) // at most once a second; a browser's view: never (web_view.odin)
+	if refresh do open_session_refresh(s) // at most once a second
 	// a copy for this frame: a later call may replace the cached one while
 	// earlier palette items still point at it
 	if s.title != "" do return strings.clone(s.title, context.temp_allocator)

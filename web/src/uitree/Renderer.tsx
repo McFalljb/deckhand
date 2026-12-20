@@ -23,7 +23,6 @@ export interface RenderEnv {
   tree: UiTree;
   dispatch(node: string, event: EventKind, args?: Record<string, unknown>): boolean;
   surface(node: UiNode): ComponentChildren;
-  sessionTabs?: { id: string; links: ComponentChildren };
   natives?: Partial<Record<NativeKind, (node: UiNode, tree: UiTree) => ComponentChildren>>;
   recover?(): void;
 }
@@ -32,8 +31,6 @@ export interface RenderEnv {
 // node is never drawn again only because the env object is new.
 export const UiEnv = createContext<{ current: RenderEnv }>({ current: null as unknown as RenderEnv });
 const useEnvBox = () => useContext(UiEnv);
-// The host's replica can update without the slot node changing (e.g. an unread note).
-export const InspectorSlot = createContext<(content: ComponentChildren, notices: ComponentChildren) => ComponentChildren>((content) => content);
 
 // sem.role: the ARIA role a component asks for (0: the kind's own).
 // Indexed by UI_ROLE_NAMES in src/lua_sandbox/ui_vm.odin.
@@ -1020,18 +1017,13 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "grid":
     case "slot":
     case "none": {
-      const inspector = trusted && n.kind === "slot" && n.text === "workspace.inspector" && env.tree.profile === "compact";
-      if (n.kind === "slot" && !n.children.length && !inspector) return null;
-      const content = (
+      if (n.kind === "slot" && !n.children.length) return null;
+      return (
         <div {...attrs} data-slot={n.kind === "slot" ? n.key : undefined}>
           {desc}
           {kids()}
         </div>
       );
-      if (!inspector) return content;
-      // Fold the slot without folding away its protected notices or exposing its other controls.
-      const notices = nativesUnder(env.tree, n).filter((x) => x.native !== "origin_label");
-      return <InspectorSlot.Consumer>{(wrap) => wrap(content, notices.length ? notices.map((x) => <NativeView key={x.id} node={x} env={env} />) : null)}</InspectorSlot.Consumer>;
     }
     case "focus_group":
     case "menu":
@@ -1041,7 +1033,6 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         <GroupBox nav={nav} attrs={attrs} popup={trusted && n.kind === "menu" && n.events[4] && env.tree.profile === "desktop" ? n.id : undefined}>
           {desc}
           {kids()}
-          {trusted && n.kind === "tabs" && env.sessionTabs?.id === n.id && env.sessionTabs.links}
         </GroupBox>
       );
     case "split":

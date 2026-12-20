@@ -869,7 +869,7 @@ ui/ (api.lua, deckhand/root.lua, components/*.lua, themes/*.lua)   the bundled p
 | `src/surface_registry.odin` | the Surface & Layer Registry: per frame, where each surface (terminal, editor, browser, app, Markdown, diff) draws, which layer paints what, what a point hits and the focus order; `surface_registry_check` runs its invariants every frame in test builds |
 | `src/core/ui_view.odin`, `src/core/ui_supervisor.odin` | the `deck.view` projections (redacted, per client) and the supervisor of the headless host |
 | `tools/deckhand-ui-host/` | the headless UI host: the core's child while a browser subscribes to the UI tree, stopped 60 s after the last one; JSON lines in (`view.full`/`view.delta`, `ui.subscribe`/`ui.event`/`ui.ack`), one `ui.full`/`ui.patch` per client profile (`desktop`, `compact`) out. It never reads a source from disk: the core sends the bytes |
-| `web/src/uitree/` | the browser's renderer of the same tree: `Host.tsx` (the page once paired), `Renderer.tsx` and `tokens.ts` (the same semantics as `ui_tree.odin`), `store.ts` (`ui.full`/`ui.patch` applied, acks), `Surfaces.tsx` and `WebEditor.tsx` (terminals and core-owned documents), `PhoneInspector.tsx` (Phone Study 03's pull-up Inspector) |
+| `web/src/uitree/` | the browser's renderer of the same tree: `Host.tsx` (the page once paired, with `HandoffBanner`), `handoff.ts` (`HandoffGuard`), `Renderer.tsx` and `tokens.ts` (the same semantics as `ui_tree.odin`), `store.ts` (`ui.full`/`ui.patch` applied, acks), `Surfaces.tsx` and `WebEditor.tsx` (terminals and core-owned documents) |
 
 The window builds `build/deckhand-ui-host` beside the mod host (`build.sh`'s `build_ui_host`; the
 bundle ships it in `Deckhand Core.app/Contents/MacOS/`, the Linux tarball beside

@@ -390,12 +390,11 @@
 /* Isolate contributions without layout or paint containment: fixed tooltips use viewport coordinates. */
 .uit-from-mod { isolation: isolate; }
 .uit-k-slot.uit-from-mod, .uit-k-slot > .uit-from-mod { position: relative; z-index: 0; max-width: 100%; }
-/* UI_TONE_NAMES in lua_sandbox/ui_vm.odin. PhoneInspector's non-node warnings stay warm. */
+/* UI_TONE_NAMES in lua_sandbox/ui_vm.odin. */
 .uit-tone-1 { color: var(--uit-c-fg); }
 .uit-tone-2 { color: var(--ui-text_muted, var(--uit-c-muted)); }
 .uit-tone-3 { color: var(--ui-text_secondary, var(--uit-c-muted)); }
-.uit-tone-4 { color: var(--uit-warm); }
-.uit-n.uit-tone-4 { color: var(--uit-c-accent); }
+.uit-tone-4 { color: var(--uit-c-accent); }
 .uit-tone-5 { color: var(--ui-running, var(--running)); }
 .uit-tone-6 { color: var(--ui-waiting, var(--uit-c-warm)); }
 .uit-tone-7 { color: var(--ui-done, var(--uit-c-green)); }
@@ -425,9 +424,9 @@
 .uit-native-btn { align-self: flex-start; min-height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--uit-line); background: var(--uit-rail); color: var(--uit-fg); font: inherit; cursor: pointer; }
 
 /* These controls must retain a visible ring even when the tree's accent is transparent. */
-:is(.uit-native, .uit-confirm, .uit-handoff, .recovery, .confirm-bar, .toast.err, .device-sheet) button:focus-visible,
+:is(.uit-native, .uit-handoff, .recovery, .confirm-bar, .toast.err, .device-sheet) button:focus-visible,
 button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
-[data-light="1"] :is(.uit-native, .uit-confirm, .uit-handoff, .recovery, .confirm-bar, .toast.err, .device-sheet) button:focus-visible,
+[data-light="1"] :is(.uit-native, .uit-handoff, .recovery, .confirm-bar, .toast.err, .device-sheet) button:focus-visible,
 [data-light="1"] button.device-btn:focus-visible { outline-color: #2563eb; }
 
 /* ---- shared controls ---- */
@@ -524,219 +523,44 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-full-bleed [data-surface="terminal"] { min-height: 0 !important; }
 [data-kbd="1"] .uit-host-compact:has(.uit-full-bleed .term:focus-within) { padding-bottom: 0; }
 
-/* The two header buttons unfold the existing Bridge and work actions; keep protected content
-   and dialogs visible in every state, including while a drawer is closed. */
-.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-uit-key="drawer"] { padding-right: var(--uit-tap); }
-.uit-session-head { anchor-name: --browser-header; display: flex; align-items: center; flex: none; min-height: 48px; padding: 4px calc(var(--uit-tap) + 8px) 4px 4px; gap: 4px; border-bottom: 1px solid var(--uit-c-line); }
-.uit-session-head button { flex: none; width: var(--uit-tap); height: var(--uit-tap); background: none; border: none; border-radius: 10px; display: grid; place-items: center; cursor: pointer; }
-.uit-session-head .uit-icon { width: 19px; height: 19px; }
-.uit-session-head button:active, .uit-session-head button[aria-expanded="true"] { background: var(--uit-c-sel); color: var(--uit-c-accent); }
-.uit-session-head .uit-cut { display: block; }
-.uit-session-head b.uit-cut { font-size: 1rem; font-weight: 600; letter-spacing: -.3px; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.uit-session-head small, .uit-session-count { font-size: .8125rem; color: var(--uit-c-muted); }
-.uit-session-head .uit-session-count { display: flex; width: auto; min-width: var(--uit-tap); align-items: center; gap: 4px; }
-.uit-session-count b { line-height: 20px; padding-inline: 6px; border-radius: 6px; color: var(--uit-c-accent); background: color-mix(in srgb, var(--uit-c-accent) 9%, transparent); }
-/* A tall navigator must not squeeze the page below it to zero. Let the
-   compact shell scroll as a unit; a live session keeps its own scrollers. */
-.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] { overflow-y: auto; }
-.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] > .uit-k-column { min-height: min(100%, 16rem) !important; }
-/* Reserve a scrollable body for grow slots only, not bars or overlays. In
-   landscape leave room above the page for This browser and the last Bridge row. */
-.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] > .uit-k-slot.uit-grow-h { min-height: clamp(16rem, 100% - 2 * var(--uit-tap), 28rem) !important; }
-.uit-p-compact:not(.uit-session, .uit-full-bleed) .uit-k-scroll.uit-clip { overflow-y: auto; overscroll-behavior-y: auto; }
-/* Phone Study 03: identity belongs to the expanded navigator, not session headers. */
-.uit-show-sessions [data-slot="navigator"] [data-uit-key="drawer"]::before {
-  content: ""; flex: none; width: 26px; height: 26px;
-  background: center / contain no-repeat url("../../../assets/icon/Mark.svg");
-}
-[data-light="1"] .uit-show-sessions [data-slot="navigator"] [data-uit-key="drawer"]::before {
-  background-image: url("../../../assets/icon/deckhand.svg");
-}
-.uit-show-sessions [data-slot="navigator"] { border-bottom: 1px solid var(--uit-c-line); }
-.uit-show-tools [data-slot="navigator"] > :is([data-uit-key="deckhand.sidebar"], [data-uit-key="deckhand.dry_dock_reopen"]):not(:has([data-protected], .uit-k-dialog)),
-.uit-show-tab [data-slot="navigator"]:not(:has([data-protected], .uit-k-dialog)),
-.uit-session:not(.uit-show-tools) [data-uit-key="deckhand.work"]:has([data-uit-key="strip"]) :is([data-uit-key="modes"], [data-uit-key="mode_line"], [data-uit-key="tab_actions"], [data-uit-key="new_menu"], [data-uit-key="handoff_menu"]):not(:has([data-protected])) { display: none; }
-/* Drawers scroll above the mounted session. Leave protected notices and dialogs in place. */
-.uit-session > [data-uit-key="deckhand.root"] { position: relative; }
-.uit-session.uit-show-sessions [data-slot="navigator"] { position: absolute; inset: 0; z-index: 2; background: var(--uit-c-bg); overflow: auto; padding-inline: 16px; }
-.uit-session.uit-show-sessions [data-slot="navigator"] > *, .uit-show-tools [data-slot="navigator"] > * { flex-shrink: 0; }
-.uit-session [data-slot="navigator"] [data-uit-key^="row:"]:has(> .uit-sel) { background: var(--uit-c-sel); border-radius: 6px; }
-.uit-session.uit-show-tools [data-ui-trusted][data-uit-key="shell"],
-.uit-session [data-ui-trusted][data-uit-key="deckhand.ide"] { overflow-y: auto; }
-.uit-show-tools [data-slot="navigator"], .uit-show-tools [data-uit-key="tab_actions"] { padding-inline: 16px; flex: none; }
-.uit-p-compact [data-uit-key="deckhand.session_actions"] > [data-uit-key="view_bar"] > .uit-k-row { gap: 3px !important; }
-.uit-p-compact [data-uit-key="manage"] > :is(button, [data-uit-key="phone_machines"]) { padding-inline: 4px !important; }
-.uit-p-compact [data-uit-key="manage"] > [data-uit-key="more"] { margin-left: auto; }
-.uit-p-compact [data-uit-key="deckhand.session_actions"] .uit-k-button { padding-inline: 5px !important; }
-.uit-p-compact [data-uit-key="deckhand.session_actions"] > .uit-k-field { width: 100%; }
+/* Compact fallback pages (non-full-bleed, non-compact_home) scroll as a unit. */
+.uit-p-compact:not(.uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] { overflow-y: auto; }
+.uit-p-compact:not(.uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] > .uit-k-column { min-height: min(100%, 16rem) !important; }
+.uit-p-compact:not(.uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] > .uit-k-slot.uit-grow-h { min-height: clamp(16rem, 100% - 2 * var(--uit-tap), 28rem) !important; }
+.uit-p-compact:not(.uit-full-bleed) .uit-k-scroll.uit-clip { overflow-y: auto; overscroll-behavior-y: auto; }
 .uit-p-compact [data-ui-trusted][data-uit-key="deckhand.ide"] > * { flex-shrink: 0; }
-/* No active session: lead with Bridge. An empty list leaves the rest to Welcome. */
-.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-slot="navigator"] { flex: none; padding-inline: 16px; }
 /* Compact 4-tab home (M2): fixed header + scrollable content + pinned bottom nav, 0 overflow. */
 .uit-p-compact [data-ui-trusted][data-uit-key="shell"]:has(> [data-uit-key="deckhand.compact_home"]) { overflow: hidden; }
 .uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] { flex: 1 1 0; min-height: 0 !important; height: 100%; overflow: hidden; }
+.uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] > [data-uit-key="header"] > [data-uit-key="top"] { padding-right: calc(var(--uit-tap) + 4px); }
 .uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] > [data-uit-key="content"] { min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] > [data-uit-key="bottom_nav"] { flex-shrink: 0; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
 .uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] [role="tablist"] > .uit-k-button { font-size: .8125rem; min-width: 0 !important; }
-.uit-p-compact [data-uit-key="no_session"] [data-uit-key="brand"] .uit-k-icon { width: 40px !important; height: 40px !important; }
-.uit-p-compact [data-uit-key="no_session"] .uit-k-scroll { flex-shrink: 1; }
 @media (orientation: landscape) {
   /* Keep the file list/controls scrollable alongside the change, not on top of it. */
-  .uit-p-compact [data-uit-key="deckhand.ide"]:has(> [data-uit-key="diff"]),
-  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]),
-  .uit-show-tools [data-ui-trusted][data-uit-key="shell"]:has(.phone-term-wrap) {
+  .uit-p-compact [data-uit-key="deckhand.ide"]:has(> [data-uit-key="diff"]) {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start;
   }
   .uit-p-compact [data-uit-key="deckhand.ide"]:has(> [data-uit-key="diff"]) > * { grid-column: 1; }
   .uit-p-compact [data-uit-key="deckhand.ide"] > [data-uit-key="diff"] {
     grid-area: 1 / 2 / 4; position: sticky; top: 0; align-self: start; max-height: calc(var(--vvh, 100dvh) - 188px);
   }
-  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) { grid-template-rows: auto minmax(0, 1fr); }
-  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) > [data-slot="navigator"] { grid-area: 1 / 1 / 3; overflow: auto; }
-  .uit-p-compact:not(.uit-session, .uit-full-bleed) [data-uit-key="drawer"] { padding-right: 0; }
-  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) > [data-slot="work.bar"] { grid-area: 1 / 2; }
-  .uit-p-compact [data-uit-key="shell"] > [data-uit-key="no_session"] { grid-area: 2 / 2; min-height: 0 !important; }
-  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) [data-uit-key="context"] { padding-right: var(--uit-tap) !important; }
-  .uit-show-tools [data-ui-trusted][data-uit-key="shell"]:has(.phone-term-wrap) { grid-template-rows: minmax(96px, 1fr) auto auto auto; }
-  .uit-show-tools [data-ui-trusted][data-uit-key="shell"] > [data-slot="navigator"] { grid-area: 1 / 1; overflow: auto; }
-  .uit-show-tools [data-ui-trusted][data-uit-key="shell"] > [data-slot="work.bar"] { grid-area: 2 / 1 / 5; overflow: auto; min-height: 0; }
-  .uit-show-tools .phone-term-wrap > *, .uit-show-tools .uit-insp { grid-column: 2; }
-  .uit-show-tools .phone-term { grid-row: 1; }
-  .uit-show-tools .uit-insp { grid-row: 2; }
-  .uit-show-tools .keybar { grid-row: 3; }
 }
-.uit-session [data-uit-key="view_bar"], .uit-session [data-uit-key="drawer"], .uit-session [data-uit-key="tab_actions"] { flex-wrap: wrap; }
-.uit-session [data-uit-key="deckhand.work"]:has([data-uit-key="strip"]) { padding: 0 !important; border: none !important; background: transparent !important; }
-.uit-session [data-uit-key="deckhand.work"] > [data-uit-key="context"] { font-size: 12px; color: var(--uit-c-muted); }
-.uit-session [data-uit-key="strip"] [data-uit-key="tabs"] { padding-inline: 11px; }
-.uit-session [data-uit-key="strip"] .uit-k-tab, .uit-session .uit-insp-jump { flex: none; padding-inline: 9px; gap: 6px; }
-.uit-session [data-uit-key="strip"] [data-uit-key="tabs"] { overflow-x: auto; flex-wrap: nowrap; }
-.uit-session [data-uit-key="strip"] .uit-k-tab > .uit-icon:not([data-icon^="harness_"]) { display: none; }
-.uit-session .uit-insp-jump { border: none; background: none; font: inherit; font-weight: 550; color: var(--uit-c-muted); min-height: var(--uit-tap); cursor: pointer; }
-.uit-session [data-uit-key="strip"] .uit-k-tab[aria-selected="true"] { color: var(--uit-c-accent) !important; box-shadow: inset 0 -2px currentColor; }
 .uit-p-compact .uit-k-tab { font-size: 13px; font-weight: 550; }
 .uit-p-compact .uit-k-field { font-size: max(1rem, 16px); }
-.uit-p-compact [data-uit-key="more"] .uit-desc { display: none; }
-/* Flatten the bundled terminal boxes (directly in the shell or nested in the work slot)
-   so the legacy sheet sits between the screen and the key bar. */
-.uit-session [data-uit-key="shell"] [data-ui-trusted="1"]:is([data-uit-key="work.bar"], [data-uit-key="deckhand.work"], [data-uit-key="session"]):has(.phone-term-wrap),
-.uit-session [data-ui-trusted="1"][data-surface="terminal"]:has(.phone-term-wrap),
-.uit-session [data-ui-trusted="1"][data-surface="terminal"] > .uit-term:has(.phone-term-wrap),
-.uit-session [data-ui-trusted="1"][data-surface="terminal"] .phone-term-wrap { display: contents; }
-.uit-session .phone-term-wrap > :not(.phone-term) { order: 1; }
-.uit-p-compact [data-slot="inspector"] { background: var(--uit-c-rail); border-top: 1px solid var(--uit-c-line); border-radius: 16px 16px 0 0; }
-.uit-p-compact [data-uit-key="inspector_bar"] { flex-wrap: wrap; }
-.uit-p-compact [data-slot="inspector"] [data-uit-key="sections"] { max-height: calc(var(--vvh, 100dvh) * .45); }
-
-/* ---- the phone Inspector (Phone Study 03) ---- */
-.uit-insp { --uit-handle: 48px; display: flex; flex-direction: column; flex: none; position: relative; min-height: 0; background: var(--uit-c-rail); border-top: 1px solid var(--uit-c-line); color: var(--uit-c-fg); font: var(--uit-font); font-variant-numeric: tabular-nums; }
-.uit-insp-collapsed { height: var(--uit-handle); }
-.uit-insp-peek { height: min(calc(var(--vvh, 100dvh) * .45), 24rem); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 18px var(--shadow); }
-.uit-insp-expanded { --uit-handle: 56px; position: absolute; inset: 0; z-index: 3; background: color-mix(in srgb, var(--uit-c-bg) 60%, var(--uit-c-rail)); border: none; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-.uit-insp-handle { display: flex; align-items: center; gap: 4px; padding: 0 10px; flex: none; height: var(--uit-handle); touch-action: none; user-select: none; -webkit-user-select: none; position: relative; }
-.uit-insp-handle::before { content: ""; position: absolute; top: 5px; left: calc(50% - 18px); width: 36px; height: 3px; border-radius: 8px; background: var(--uit-c-strong); pointer-events: none; }
-.uit-insp-peek .uit-insp-handle, .uit-insp-expanded .uit-insp-handle { border-bottom: 1px solid var(--uit-c-line); }
-.uit-insp-title { flex: 1; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 4px 6px 0; border: none; background: transparent; color: var(--uit-c-muted); font: inherit; cursor: pointer; text-align: left; }
-.uit-insp-handle .uit-btn { background: transparent; color: var(--uit-c-muted); border: none; padding: 0; }
-.uit-insp-expanded .uit-insp-handle { padding: 8px 12px 0; }
-.uit-insp-expanded .uit-insp-handle::before { top: 9px; }
-.uit-insp-expanded .uit-insp-body { padding-top: 16px; }
-.uit-insp-expanded :is(.uit-insp-body, .uit-insp-progress) > .uit-insp-row { min-height: 56px; }
-.uit-insp:not(.uit-insp-collapsed) .uit-insp-title b { font-size: 16px; }
-.uit-insp-title > .uit-icon, .uit-insp-row > .uit-icon:first-child { color: var(--uit-c-accent); }
-.uit-insp-title b { color: var(--uit-c-fg); font-weight: 580; }
-.uit-insp-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--uit-c-green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--uit-c-green) 6%, transparent); }
-.uit-insp-summary { display: flex; gap: 12px; white-space: nowrap; }
-.uit-insp-chip { display: flex; align-items: center; gap: 4px; font-size: 12px; }
-.uit-insp-collapsed:has([data-protected]) { height: auto; max-height: 50%; }
-.uit-insp-collapsed .uit-insp-body { flex: 0 1 auto; padding: 0; }
-.uit-insp-core .uit-k-slot[data-slot="inspector"] { border: 0; background: transparent; }
-.uit-insp-core [data-ui-trusted="1"][data-uit-key="inspector_bar"]:not(:has([data-protected])) { display: none; }
-.uit-insp-core [data-slot="inspector"] [data-ui-trusted="1"][data-uit-key="sections"] { height: auto !important; max-height: none; overflow: visible; }
-.uit-insp-row .uit-icon[data-icon="todo"] { color: var(--uit-c-green); }
-.uit-insp-row .uit-icon[data-icon="crew"] { color: var(--uit-c-muted); }
-.uit-insp-row > .uit-icon:last-child { width: 14px; color: var(--uit-c-muted); }
-.uit-insp-row .uit-cut, .uit-q-group small { display: block; }
-.uit-insp-row strong { font-size: .9375rem; font-weight: 500; letter-spacing: -.12px; }
-.uit-insp-inline .uit-insp-row strong { margin-bottom: 4px; }
-.uit-insp small, .uit-q-group small { color: var(--uit-c-muted); font-size: .8125rem; font-weight: 400; }
-.uit-insp-inline .uit-insp-row, .uit-q-group .uit-insp-row { border: 0; padding: 8px; border-radius: 10px; }
-.uit-insp-row, .uit-insp-latest, .uit-insp-handle button, .uit-chip { transition: background-color var(--uit-fast) ease-out, color var(--uit-fast) ease-out; }
-.uit-insp-row:active, .uit-insp-handle button:active { background: var(--uit-c-pressed); transition: none; }
-@media (hover: hover) {
-  .uit-insp-row:hover, .uit-insp-handle button:hover { background: var(--uit-c-hover); }
-}
-.uit-q-group .uit-insp-row { background: var(--uit-c-rail); margin-top: 4px; }
-.uit-insp-inline .uit-insp-row:is(:hover, :focus-visible, :active) { background: var(--uit-c-pop); }
-.uit-q-sheet :is(.uit-chip, .uit-btn), .uit-insp-latest { min-height: var(--uit-tap); }
-.uit-insp-body { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 8px 16px 16px; overscroll-behavior: contain; }
-.uit-insp-body > .uit-insp-row { min-height: var(--uit-tap); }
-.uit-insp-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 2px; border: none; border-bottom: 1px solid var(--uit-c-line); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.uit-insp-latest { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px 30px 10px 12px; margin-bottom: 2px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--uit-c-accent) 15%, transparent); background: color-mix(in srgb, var(--uit-c-accent) 5%, transparent); color: var(--uit-c-accent); font: inherit; line-height: 1.45; text-align: left; cursor: pointer; position: relative; }
-.uit-insp-latest::after { content: ""; position: absolute; right: 16px; top: calc(50% - 3px); width: 5px; height: 5px; border: solid var(--uit-c-muted); border-width: 1px 1px 0 0; transform: rotate(45deg); }
-.uit-insp-latest:is(:hover, :active) { background: color-mix(in srgb, var(--uit-c-accent) 10%, transparent); }
-.uit-insp-note-text { color: var(--uit-c-fg); font-size: .8125rem; }
-.uit-insp-progress { padding-bottom: 10px; border-bottom: 1px solid var(--uit-c-line); }
-.uit-insp-progress .uit-insp-row { border: none; }
-.uit-progress { height: 4px; border-radius: 10px; background: var(--uit-c-line); margin-top: 3px; overflow: hidden; }
-.uit-progress i { display: block; height: 100%; background: var(--uit-c-green); border-radius: inherit; transition: width var(--uit-base) ease-out; }
-.uit-insp-task { padding: 10px 2px; border-bottom: 1px solid var(--uit-c-line); }
-.uit-insp-task.done { color: var(--uit-c-muted); }
-.uit-insp-inline { margin: 4px 0 4px 8px; padding-left: 10px; border-left: 1px solid var(--uit-c-line); }
-.uit-insp-worker { display: flex; flex-direction: column; gap: 4px; padding: 8px 0 12px; }
-.uit-insp-sent { display: flex; flex-direction: column; gap: 2px; margin: 0 0 10px; padding: 9px 12px; border-radius: 8px; background: #9dc1ff0e; white-space: pre-wrap; overflow-wrap: anywhere; }
-.uit-insp-private { display: block; margin: 8px 0 15px; color: var(--uit-c-muted); }
-.uit-insp-origin { display: block; color: var(--uit-c-muted); margin-bottom: 6px; }
-.uit-insp-log { font: 12px/1.45 var(--uit-mono); background: var(--uit-c-pop); padding: 10px; border-radius: 8px; overflow: auto; white-space: pre-wrap; }
-.uit-insp-note { padding: 0 4px 14px; }
-.uit-insp-note + .uit-insp-note { border-top: 1px solid var(--uit-c-line); }
-.uit-reply { display: flex; align-items: flex-end; gap: 8px; margin: 3px 0 7px; }
-.uit-reply-box { flex: 1; min-width: 0; min-height: var(--uit-tap); font: inherit; font-size: 16px; color: inherit; background: var(--uit-c-pop); border: 1px solid var(--uit-c-line); border-radius: 10px; padding: 8px 10px; resize: none; }
-.uit-confirm { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
-/* the Questions list: a sheet that does not block the page behind it */
-.uit-sheet-layer { position: fixed; inset: auto 0 0 0; z-index: 25; display: flex; justify-content: center; pointer-events: none; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
-.uit-sheet { pointer-events: auto; width: min(560px, 100%); max-height: min(78vh, calc(var(--vvh, 100dvh) - 24px)); overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px max(14px, env(safe-area-inset-bottom)); background: var(--uit-c-pop); color: var(--uit-c-fg); border: 1px solid var(--uit-c-line); border-radius: 16px 16px 0 0; box-shadow: 0 -12px 32px #0006; font: var(--uit-font); }
-.uit-q-sheet [role="tablist"] { border-bottom: 1px solid var(--uit-c-line); }
-.uit-q-sheet [role="tab"] { font-size: 13px; border: 0; border-radius: 0; background: none; }
-.uit-q-sheet [role="tab"][aria-selected="true"] { color: var(--uit-c-accent); box-shadow: inset 0 -2px currentColor; }
-.uit-q-sheet h3 { margin: 0; font-size: 15px; }
-.uit-q-group { display: flex; flex-direction: column; }
-.uit-q-cap { margin: 8px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--uit-c-muted); }
-.uit-q-detail { display: flex; flex-direction: column; gap: 8px; }
-.uit-q-title { margin: 0; }
-.uit-q-choices { flex-wrap: wrap; }
-.uit-reply-box:focus-visible, .uit-find-input:focus-visible, .uit-diff-draft:focus-visible { outline: 2px solid var(--uit-c-accent); outline-offset: -2px; }
-.uit-q-answer { display: flex; flex-direction: column; gap: 2px; padding: 10px; border-radius: 8px; background: var(--uit-c-rail); }
+.uit-find-input:focus-visible, .uit-diff-draft:focus-visible { outline: 2px solid var(--uit-c-accent); outline-offset: -2px; }
 
 /* Take Back remains in the protected host palette. */
 .uit-handoff .uit-btn.primary { background: var(--uit-hi); border-color: var(--uit-hi); color: var(--text-on-accent); }
 /* the handoff banner and the tree's diagnostics */
-.uit-handoff { position: relative; z-index: 22; display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--uit-sel); color: var(--uit-fg); border-bottom: 1px solid var(--uit-line); }
+.uit-handoff { position: relative; z-index: 22; flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--uit-sel); color: var(--uit-fg); border-bottom: 1px solid var(--uit-line); overflow-wrap: anywhere; }
+.uit-handoff .uit-tap { flex: none; }
+.uit-handoff-view { display: contents; }
+.uit-handoff-view[inert] :is(button, input, textarea, [role="button"], [role="tab"]) { opacity: .5; }
+.uit-host-compact .uit-handoff { padding-right: calc(var(--uit-tap) + 12px); }
 .uit-diags { flex: none; padding: 4px 10px; border-top: 1px solid var(--uit-line); color: var(--uit-muted); font-size: 12px; }
 .uit-diags ul { margin: 4px 0; padding-left: 18px; }
 
-/* iOS can shrink only the visual viewport, leaving the layout media query unchanged. */
-@media (max-height: 570px) {
-  .uit-session-head { min-height: var(--uit-tap); padding-block: 0; }
-  .uit-insp { --uit-handle: var(--uit-tap); }
-  .uit-insp-peek { height: 34%; }
-  .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp-peek:not(:has([data-protected])) { height: var(--uit-handle); }
-}
-[data-kbd="1"] .uit-session-head { min-height: var(--uit-tap); padding-block: 0; }
-[data-kbd="1"] .uit-insp { --uit-handle: var(--uit-tap); }
-[data-kbd="1"] .uit-insp-peek { height: 34%; }
-[data-kbd="1"] .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp-peek:not(:has([data-protected])) { height: var(--uit-handle); }
-[data-kbd="1"] .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp:has([data-protected]):not(.uit-insp-expanded) { max-height: calc(var(--uit-handle) + 56px); }
-[data-kbd="1"] .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp-peek:not(:has([data-protected])) .uit-insp-body { display: none; }
-/* the keyboard is up (the terminal or a reply has focus): the Inspector gives the room back */
-.uit-host-compact:has(.uit-reply-box:focus) .uit-insp-peek { position: absolute; inset: 0; z-index: 3; height: auto; }
-/* A protected notice cannot out-stack a mod dialog from inside a lower Inspector layer. */
-.uit-host-compact .uit-insp:is(.uit-insp-expanded, .uit-insp-peek):has([data-protected]) { z-index: 22; }
-@media (prefers-reduced-motion: no-preference) {
-  .uit-insp-peek .uit-insp-body, .uit-insp-expanded .uit-insp-body { animation: uit-reveal var(--uit-base) ease-out; }
-  @keyframes uit-reveal { from { opacity: 0.45; transform: translateY(5px); } }
-}
 @media (prefers-reduced-motion: reduce) {
   .uit-root *, .uit-host * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
@@ -785,34 +609,6 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-inspect-review > div { padding: 8px; border-bottom: 1px solid var(--border); }
 .uit-inspect-ui .btn { min-height: 36px; }
 @media (pointer: coarse) { .uit-inspect-ui :is(.btn, select, input) { min-height: 44px; } }
-
-/* phone inspector */
-.uit-handoff-view { display: contents; }
-.uit-handoff-view[inert] :is(button, input, textarea, [role="button"], [role="tab"]) { opacity: .5; }
-.uit-host-compact .uit-handoff { padding-right: calc(var(--uit-tap) + 12px); }
-.uit-handoff { flex: none; overflow-wrap: anywhere; }
-.uit-handoff .uit-tap { flex: none; }
-.uit-insp-body { overflow-wrap: anywhere; }
-.uit-insp-row:has(.uit-grow small) { min-height: 56px; }
-.uit-insp-row > small { flex: none; max-width: 60%; }
-.uit-insp-core[data-view="questions"] [data-ui-trusted="1"][data-uit-key="sections"] > .uit-n:not([data-uit-key="section:questions"], :has([data-protected])) { display: none; }
-.uit-worker-status { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
-.uit-worker-status[data-state="working"] { color: var(--ui-running, var(--uit-c-green)); }
-.uit-worker-status[data-state="waiting"] { color: var(--ui-waiting, var(--uit-c-warm)); }
-.uit-worker-status[data-state="error"] { color: var(--uit-c-red); }
-.uit-insp .uit-confirm { justify-content: flex-end; gap: 8px; }
-.uit-insp .uit-confirm span { flex-basis: 100%; }
-.uit-insp .uit-reply-box { border-color: var(--uit-c-strong); }
-.uit-insp .uit-btn:enabled:active { background: var(--uit-c-pressed); transition: none; }
-@media (orientation: landscape) {
-  .uit-host-compact .uit-insp-expanded .uit-insp-body { padding-top: 4px; }
-  .uit-insp-expanded .uit-insp-inline { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 8px; }
-  .uit-insp-inline > div { min-width: 0; }
-  .uit-host-compact:has(.phone-term .term:focus-within) .uit-session-head small { display: none; }
-  .uit-host-compact:has(.phone-term .term:focus-within) .uit-session-head b.uit-cut { white-space: nowrap; }
-  .uit-host-compact:has(.phone-term .term:focus-within) .uit-session.uit-show-tab :is([data-uit-key="strip"], [data-uit-key="context"]):not(:has([data-protected], .uit-k-dialog, .uit-k-menu)) { display: none; }
-  .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp-collapsed:not(:has([data-protected])) { display: none; }
-}
 
 /* DeviceSheet */
 .device-sheet .device-row { flex-wrap: wrap; padding-block: 12px; }

@@ -211,7 +211,6 @@ CMD_CODECS := [?]Cmd_Codec {
 	{name = "signed_int", read = true, type = int},
 	{name = "todos", read = true, type = []Claude_Todo_In},
 	{name = "wait_value", write = true, type = string, siblings = {{"what", string}}},
-	{name = "web_ids", read = true, type = []u64},
 	{name = "xy", write = true, type = i32, siblings = {{"x", i32}, {"y", i32}}},
 }
 

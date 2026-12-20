@@ -8,7 +8,7 @@ import { Store } from "../src/state.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { listenRoutes, PendingRoute, routeCommand, SW_NAVIGATE, takeRoute } from "../src/app/nav.ts";
-import { HandoffGuard } from "../src/uitree/inspector.ts";
+import { HandoffGuard } from "../src/uitree/handoff.ts";
 
 // A window and service worker whose events the test sends.
 function page(hash = "") {
@@ -166,7 +166,7 @@ test("replica: tab edits and focus survive deltas and reconnects", () => {
     const s = p.store;
     assert.deepEqual([s.version, s.stale, s.ready], [m.version, m.stale, true]);
     assert.equal(s.currentSession, m.current);
-    assert.equal(s.selectedProject, m.current);
+    assert.equal(s.sections.get("projects")?.selected_project, m.current);
     assert.deepEqual(s.openSessions.map((x) => x.id), [1, 2]);
     for (const id of [1, 2]) {
       const ids = s.tabs(id).map((t) => t.id);
@@ -174,7 +174,7 @@ test("replica: tab edits and focus survive deltas and reconnects", () => {
       assert.equal(s.session(id)?.active_tab, m.focus[id]);
       assert.equal(s.tab(m.focus[id])?.session.id, id);
       assert.equal(s.tab(id * 10 + 1)?.session.id, m.extra.has(id) ? id : undefined);
-      assert.deepEqual(s.panels(id * 10 + 1).map((x) => x.id), m.extra.has(id) ? ["tasks"] : []);
+      assert.deepEqual((s.sections.get(`panels:${id * 10 + 1}`) ?? []).map((x: { id: string }) => x.id), m.extra.has(id) ? ["tasks"] : []);
     }
   }
   const sometimes = { add: 0, remove: 0, switch: 0, delta: 0, reconnect: 0, reset: 0, refused: 0, noop: 0 };

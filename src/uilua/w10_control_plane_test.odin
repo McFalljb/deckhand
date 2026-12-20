@@ -335,7 +335,7 @@ w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
 @(test)
 w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	rows := w10_registry(t)
-	testing.expect_value(t, len(rows), 75)
+	testing.expect_value(t, len(rows), 74)
 	pkg: Package
 	h: Host
 	defer package_destroy(&pkg)

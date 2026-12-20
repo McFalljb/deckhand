@@ -15,8 +15,8 @@
 // - Command names are not checked: pi keeps every copy and names them `name:1`, `name:2`, … So the
 //   optional extensions register a command at session_start only when its name is free
 //   (loadedCommands), and the user's copy keeps its plain name.
-// - Hooks have no order to win by: every copy's tool_call and turn_end handlers run. So an optional
-//   extension made of hooks (guardrails, notes) steps back only for a capability claim.
+// - Hooks have no order to win by: every copy's tool_call and tool_result handlers run. So the optional
+//   guardrails extension steps back only for a capability claim.
 
 export const CAPS_QUERY = "deckhand:capabilities?";
 export const CAPS_CLAIM = "deckhand:capabilities";
@@ -24,8 +24,6 @@ export const CAPS_CLAIM = "deckhand:capabilities";
 export const PANEL_CAPS: Readonly<Record<string, string>> = { "panels:todos": "todos", "panels:subagents": "subagents", "panels:shells": "shells" };
 /** The optional guardrails extension's capability: its tool_call and tool_result hooks. */
 export const GUARDRAILS_CAP = "guardrails";
-/** The optional notes extension's capability: the compaction reminder. */
-export const NOTES_CAP = "notes";
 /** The optional memory extension's capability: shared Atlas memory tools and prompt snapshot. */
 export const MEMORY_CAP = "memory";
 /** The memory extension's tools: another extension that registered one makes it step back. */

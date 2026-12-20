@@ -2,7 +2,6 @@ package core
 
 // The main folder (Settings.home_dir) and its standard subfolders:
 //
-//   <main>/sessions/   session notes (<PI_KIT_NOTES_DIR>/sessions/)
 //   <main>/jobs/       Atlas's job notes (jobs.odin)
 //   <main>/memory/     memory notes (planned)
 //   <main>/atlas/      Atlas's prompt ATLAS.md, HEARTBEAT.md (agent.odin)
@@ -16,11 +15,11 @@ package core
 // moved. The first-run sheet (ui_setup.odin) sets it up.
 //
 // pi, Claude, Codex, agy and Copilot tabs and job runs get
-// PI_KIT_NOTES_DIR=<main folder> (the notes root, the parent of the sessions
-// folder), or none without a main folder; never an inherited value (child_env
-// drops it) nor one the login profile exports (the tabs' `$SHELL -l -c`
-// script sets Deckhand's again after the profile: NOTES_DIR_SH). Shell tabs
-// are the user's own interactive shell: their profile's value stands.
+// PI_KIT_NOTES_DIR=<main folder>, or none without a main folder;
+// never an inherited value (child_env drops it) nor one the login profile
+// exports (the tabs' `$SHELL -l -c` script sets Deckhand's again after the
+// profile: NOTES_DIR_SH). Shell tabs are the user's own interactive shell:
+// their profile's value stands.
 
 import "core:fmt"
 import "core:os"
@@ -29,7 +28,6 @@ import "core:strings"
 import "core:time"
 
 Folder_Kind :: enum u8 {
-	Sessions,
 	Jobs,
 	Memory,
 	Atlas,
@@ -38,7 +36,6 @@ Folder_Kind :: enum u8 {
 
 // What each subfolder holds (the Settings tab, the setup summary).
 FOLDER_DOES := [Folder_Kind]string {
-	.Sessions = "session notes",
 	.Jobs     = "Atlas's job notes",
 	.Memory   = "memory notes",
 	.Atlas    = "Atlas's prompt",
@@ -81,13 +78,8 @@ folder_reachable :: proc(k: Folder_Kind) -> bool {
 	return state.settings.home_dir != "" && path_kind(state.settings.home_dir) == .Dir
 }
 
-// The notes root (PI_KIT_NOTES_DIR as Deckhand passes it): the sessions
-// folder's parent ("" = none).
-notes_root :: proc() -> string {
-	s := folder_of(.Sessions)
-	if s == "" || filepath.base(s) != "sessions" do return ""
-	return filepath.dir(s)
-}
+// PI_KIT_NOTES_DIR for tabs and jobs ("" = no main folder).
+notes_root :: proc() -> string {return state.settings.home_dir}
 
 // The entry pi tabs, Claude tabs and job runs get ("" = none: no main folder).
 notes_env :: proc() -> string {
@@ -112,30 +104,6 @@ NOTES_DIR_SH :: `if [ -n "${DECKHAND_NOTES_DIR+x}" ]; then if [ -n "$DECKHAND_NO
 
 // The first-run sheet opens by itself: no main folder, never set up or skipped.
 setup_due :: proc() -> bool {return state.settings.home_dir == "" && !state.settings.setup_seen}
-
-// MIGRATION, removable (with notes_env_inherited, Settings.notes_env_offered, its two lines in
-// persist.odin, the start's calls in main.odin and coremain/serve.odin, and setup_detect's first
-// line) once no one upgrades from a Deckhand that took the user's own PI_KIT_NOTES_DIR as the
-// notes root while no main folder was set (pi-kit's; now only the main folder counts). At start,
-// once: no main folder and an inherited PI_KIT_NOTES_DIR that is a folder make the first-run sheet
-// due again, even after it was done or skipped, with that folder as its suggestion
-// (setup_detect). It is never adopted without the user. True when it did.
-notes_env_migrate :: proc() -> bool {
-	if state.settings.notes_env_offered || notes_env_inherited() == "" do return false
-	state.settings.notes_env_offered = true
-	state.settings.setup_seen = false
-	persist.gen += 1
-	return true
-}
-
-// MIGRATION (notes_env_migrate): Deckhand's own PI_KIT_NOTES_DIR (its environment, the login
-// shell's merged in at start) while no main folder is set, when it is a folder; else "".
-notes_env_inherited :: proc() -> string {
-	if state.settings.home_dir != "" do return ""
-	v := strings.trim_space(os.get_env("PI_KIT_NOTES_DIR", context.temp_allocator))
-	if !strings.has_prefix(v, "/") || !os.is_dir(v) do return ""
-	return v
-}
 
 // The Settings tab's row for a folder (not a file).
 folder_row_path :: proc(k: Folder_Kind) -> string {return fmt.tprintf("deckhand:folder:%s", enum_wire_name(k))}
@@ -275,7 +243,6 @@ folders_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool
 		if err != "" do return fail(err), false
 		if path != "" {
 			if why := account_holding_why(path); why != "" && caller.kind != .Internal do return fail(why), false
-			if c.kind == .Sessions && filepath.base(path) != "sessions" do return fail("session notes go to <notes root>/sessions/: pick a folder named sessions"), false
 			if c.kind == .Chats do path = real_path(path) // pi's cwd, and so its store dir, has no symlinks; made on the first chat
 			else if !os.is_dir(path) && caller.kind != .Internal do return fail("no such folder"), false
 			if h := state.settings.home_dir; h != "" && path == fmt.tprintf("%s/%s", h, enum_wire_name(c.kind)) do path = ""
@@ -366,13 +333,11 @@ path_under :: proc(q, p: string) -> bool {
 	return q == p || strings.has_prefix(q, p) && len(q) > len(p) && q[len(p)] == '/'
 }
 
-// The detection for this machine: an inherited PI_KIT_NOTES_DIR while no main folder is set
-// (MIGRATION: notes_env_migrate), else pi's global AGENTS.md (only that file: never pi's CLAUDE.md
+// The detection for this machine: pi's global AGENTS.md (only that file: never pi's CLAUDE.md
 // or an override), else Claude Code's global CLAUDE.md (its config folder's: CLAUDE_CONFIG_DIR
 // or ~/.claude; that folder, which has a sessions/ of its own, is never the
 // answer). Read in Deckhand only; the sheet shows only the path found.
 setup_detect :: proc() -> (string, string) {
-	if p := notes_env_inherited(); p != "" do return p, "PI_KIT_NOTES_DIR is set to it" // MIGRATION
 	if p, why := detect_notes_folder(fmt.tprintf("%s/AGENTS.md", pi_agent_dir())); p != "" do return p, why
 	if cd := claude_config_dir(); cd != "" do return detect_notes_folder(fmt.tprintf("%s/CLAUDE.md", cd))
 	return "", ""

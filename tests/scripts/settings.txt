@@ -56,12 +56,12 @@ eventually
 assert_node header/breadcrumb Settings / Harnesses / pi
 assert_no_node header/back
 assert_node control:pi_status/name pi
-assert_node setting:pi_ext_notes/head/title/label Session-note reminder
+assert_node setting:pi_ext_shell/head/title/label Background shells
 clicknode sub:claude
 eventually
 assert_node header/breadcrumb Settings / Harnesses / Claude Code
 assert_node control:claude_status/name Claude Code
-assert_no_node setting:pi_ext_notes
+assert_no_node setting:pi_ext_shell
 assert_no_node header/back
 clicknode rail/section:atlas
 eventually
@@ -75,7 +75,7 @@ assert_node sub:pi/copy/name pi
 clicknode sub:pi
 eventually
 assert_node header/breadcrumb Settings / Harnesses / pi
-assert_node setting:pi_ext_notes/head/title/label Session-note reminder
+assert_node setting:pi_ext_shell/head/title/label Background shells
 assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
 shot settings/agents-dark
@@ -102,28 +102,28 @@ assert_drawn Keyboard & Menus
 # ---- the search follows each key: a pi extension's switch, the user's toggle for the pi tabs
 # started from now on
 clicknode nav/header/search
-type reminder
+type monitors
 eventually
-assert_drawn 1 of 75 settings
-assert_node setting:pi_ext_notes/head/title/label Session-note reminder
-assert_state settings.pi_extensions.notes false
-clicknode setting:pi_ext_notes/control:pi_ext_notes
+assert_drawn 1 of 74 settings
+assert_node setting:pi_ext_shell/head/title/label Background shells
+assert_state settings.pi_extensions.shell true
+clicknode setting:pi_ext_shell/control:pi_ext_shell
 eventually
-assert_state settings.pi_extensions.notes true
-# (the switch drawn on again before the next click)
+assert_state settings.pi_extensions.shell false
+# (the switch drawn off before the next click)
 wait 300
-clicknode setting:pi_ext_notes/control:pi_ext_notes
+clicknode setting:pi_ext_shell/control:pi_ext_shell
 eventually
-assert_state settings.pi_extensions.notes false
+assert_state settings.pi_extensions.shell true
 shot settings/search-dark
-clicknode jump:pi_ext_notes
+clicknode jump:pi_ext_shell
 eventually
 assert_node header/breadcrumb Settings / Harnesses / pi
-assert_drawn Session-note reminder
+assert_drawn Background shells
 clicknode nav/header/search
-type reminder
+type monitors
 eventually
-assert_drawn 1 of 75 settings
+assert_drawn 1 of 74 settings
 # the Esc button: the search first (Settings stays, on its section)
 clicknode header/back
 eventually

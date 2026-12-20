@@ -3,7 +3,7 @@
 # fake vault and a temp data dir (never the user's notes, ~/.pi or home):
 # ~/.pi/agent/AGENTS.md names a repo (README.md only) and a vault (sessions/
 # and README.md): the sheet's folder is pre-filled with the vault; Finish
-# makes sessions/, jobs/, memory/, atlas/ and chats/ in it and touches nothing
+# makes jobs/, memory/, atlas/ and chats/ in it and touches nothing
 # else; chats then move to ~/Chats (Settings' Chats folder), which gets its
 # AGENTS.md; the Jobs tab writes a draft into the vault's jobs/; pi tabs get
 # PI_KIT_NOTES_DIR=<vault>.
@@ -53,7 +53,7 @@ if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run.log" || !
 chk() { if ! eval "$2"; then echo "FAILED: $1"; fail=1; fi; }
 # a folder's entries on one line (no colours, whatever CLICOLOR_FORCE says; C sort order)
 lsq() { env -u CLICOLOR_FORCE -u CLICOLOR ls -A "$1" | LC_ALL=C sort | tr '\n' ' '; }
-for d in sessions jobs memory atlas chats; do chk "$d/ made in the vault" '[ -d "$VAULT/$d" ]'; done
+for d in jobs memory atlas chats; do chk "$d/ made in the vault" '[ -d "$VAULT/$d" ]'; done
 chk "README.md untouched" '[ "$(cat "$VAULT/README.md")" = "# Notes rules" ]'
 chk "the session note untouched" '[ "$(cat "$VAULT/sessions/2026-10-30-x.md")" = "a session note" ]'
 chk "the vault: only the subfolders added" '[ "$(lsq "$VAULT")" = "README.md atlas chats jobs memory projects sessions " ]'

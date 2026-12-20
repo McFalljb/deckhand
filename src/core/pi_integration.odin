@@ -28,8 +28,8 @@ package core
 //     for tabs. Two exceptions: the optional `memory` (pi_job_memory_args), and for an `access:
 //     full` run the required `desk` with the deckhand-desk skill (pi_job_desk_args,
 //     jobs_control.odin), which then starts in JSON mode too (DECKHAND_JOB set).
-//   - Optional extensions: guardrails, shell, notes, agents, model-rules (bundled). A choice applies at a
-//     tab's next start: each pi tab records which it started with (Tab.reload.extras,
+//   - Optional extensions: guardrails, shell, agents, model-rules, memory, action-items. A choice
+//     applies at a tab's next start: each pi tab records which it started with (Tab.reload.extras,
 //     pi_integration_extras), and one that differs from the choices now is outdated for the
 //     restart bar (reload_outdated, ui_reload.odin: "pi extensions changed — Restart N idle tabs").
 //   - Atlas also gets `--skill <dir>/skills/deckhand-desk` (pi_integration_atlas_args): Deckhand's

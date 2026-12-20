@@ -219,7 +219,8 @@ persist_legacy_disk :: proc(t: ^testing.T) {
 	tk_env(t, "HOME", root)
 	legacy :: `{"v":1,"future":{},"projects":[{"cwd":"$ROOT","name":"古"}],
 "open_sessions":[{"pi_session_id":"old","cwd":"$ROOT","tabs":[{"kind":"pi"},{"kind":"app"},{"kind":"changes"},{"kind":"future"},{"kind":"shell","title":"stay"}],"active_tab":4}],
-"settings":{"forgotten_projects":["$ROOT/gone"],"review_model":"provider/model","atlas_model":"provider/atlas","investigator_model":"provider/inv","atlas_learns":true,"learning_paused":true,"learning_resumed_ts":12345,"review_disabled":true,"review_daily_token_budget":789,"atlas_auto_investigate":true,"reduce_motion":"yes","bell":{"os":false}}}`
+"settings":{"home_dir":"$ROOT/main","notes_env_offered":true,"folders":{"sessions":"$ROOT/sessions","memory":"$ROOT/mem"},
+"forgotten_projects":["$ROOT/gone"],"review_model":"provider/model","atlas_model":"provider/atlas","investigator_model":"provider/inv","atlas_learns":true,"learning_paused":true,"learning_resumed_ts":12345,"review_disabled":true,"review_daily_token_budget":789,"atlas_auto_investigate":true,"reduce_motion":"yes","bell":{"os":false}}}`
 	text, _ := strings.replace_all(legacy, "$ROOT", root, context.temp_allocator)
 	persist_init(root)
 	if !testing.expect(t, tk_write(persist.path, text)) do return
@@ -232,7 +233,9 @@ persist_legacy_disk :: proc(t: ^testing.T) {
 	testing.expect(t, st.bell_dock_off && !st.reduce_motion && st.keep_sessions == keep_sessions_default())
 	for g in Bell_Group do testing.expect_value(t, bell_os_when(st, g), Os_When.Never)
 	saved := workspace_json()
-	for key in ([]string{"atlas_model", "review_model", "investigator_model", "atlas_learns", "learning_paused", "learning_resumed_ts", "review_disabled", "review_daily_token_budget", "atlas_auto_investigate"}) {
+	testing.expect_value(t, notes_root(), fmt.tprintf("%s/main", root))
+	testing.expect_value(t, folder_of(.Memory), fmt.tprintf("%s/mem", root))
+	for key in ([]string{"notes_env_offered", "atlas_model", "review_model", "investigator_model", "atlas_learns", "learning_paused", "learning_resumed_ts", "review_disabled", "review_daily_token_budget", "atlas_auto_investigate"}) {
 		testing.expectf(t, !strings.contains(saved, fmt.tprintf(`"%s":`, key)), "saved legacy key %s", key)
 	}
 	testing.expect(t, !st.atlas_learns, "a legacy pause must not turn Agent memory on")

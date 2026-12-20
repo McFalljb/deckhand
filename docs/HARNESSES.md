@@ -124,7 +124,6 @@ does, in load order.
 | `antigravity` | Deckhand's own (ACP client after t3code's; `acp.ts`, `agy.ts`, `agy-accounts.ts`, `agy-approvals.ts`, `agy-login.ts`, `antigravity.ts` in `lib/`) | an agy binary found (§3a); every mode |
 | `guardrails` (optional, on) | `extensions/guardrails` (`core.ts` → `lib/guardrails.ts`) | always (every mode); read-only with `PI_KIT_READONLY=1` |
 | `shell` (optional, on) | `extensions/shell` (`lines.ts` → `lib/shell.ts`) | except read-only sessions; background tasks, monitors and timers |
-| `notes` (optional, off) | `extensions/notes` | interactive and print runs, not pi-subagents children |
 | `agents` (optional, on) | `agents/`, `skills/`, `prompts/` (+ `researcher`, `simplifier`) | registers `deckhand.worker`, `deckhand.reviewer`, `deckhand.researcher`, `deckhand.simplifier` via `pi-subagents:runtime-agent-register:v1`; exposes bundled skills (excluding `deckhand-desk`) and prompts via `resources_discover` |
 | `model-rules` (optional, on) | `extensions/model-rules` + `rules/gpt.md` | GPT models only (`~/.pi/agent/rules/gpt.md` wins; steps back if `gpt_rules` is already set) |
 | `memory` (optional, on) | `extensions/memory` | not pi-subagents children; every tool but `memory_read` and `memory_note` (notes root, directly) goes through the core and refuses without a Deckhand connection; see [startup context](ATLAS.md#6-memory) |
@@ -788,12 +787,11 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
    may publish nothing). Another
    producer that publishes the panel with rows on `kit:desk:panels` takes it over the same way; an empty one (`rows: []`) takes nothing over.
 4. **Hooks of the optional extensions.** pi runs every copy's hooks, so two guardrails would ask
-   twice for one command and two notes would remind twice. Deckhand's `guardrails` steps back
+   twice for one command. Deckhand's `guardrails` steps back
    (no hooks act; its `/guardrails` says so) when an extension claims `guardrails`; it says so once
-   at session start. Another `/guardrails` alone leaves ours on. Deckhand's `notes` stays quiet
-   for good on a `notes` claim. Deckhand's `shell` steps back whole when a tool already loaded
-   has one of its names (item 5 below), and uses its own widget, status and notice keys
-   (`deckhand-shell`).
+   at session start. Another `/guardrails` alone leaves ours on. Deckhand's `shell` steps back
+   whole when a tool already loaded has one of its names (item 5 below), and uses its own widget,
+   status and notice keys (`deckhand-shell`).
 5. **Tool and command names.** No bundled extension registers a tool or flag while loading, so a
    user's extension with the same names can never stop pi (`test/conflicts.test.ts`, against a
    model of pi's rules from its source, `test/pi-rules.ts`). The required `desk` and `browser`
@@ -1131,7 +1129,7 @@ open checks are in [CODEX.md](CODEX.md), "How it was tested"):
 - `-e` extensions reloading on `/deckhand-reload` (the code suggests yes);
 - whether a Homebrew formula for pi exists;
 - the optional extensions under a real pi: shell's tools, widget and Shells panel, guardrails'
-  ask dialog, notes' reminder timing, and pi's conflict reports for the shell tools;
+  ask dialog and pi's conflict reports for the shell tools;
 - Atlas with `--skill`: `deckhand-desk` listed (pi's `loadSkills` is tested, the CLI path is not).
 - Antigravity against a real agy (none was available): the sign-in, accounts, profiles, models,
   streaming, cancel and resume are tested against a stand-in only (where agy 1.5.18 stores and

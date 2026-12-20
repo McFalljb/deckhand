@@ -81,12 +81,15 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 			}
 			d := is_managed ? def(id, name, "prompts", "user", entry.fullpath, true, "pi", "claude") : def(id, name, "prompts", root.owner, entry.fullpath, true, root.harness)
 			d.project = root.ws
+			if root.owner == "deckhand" do d.managed_shadow_id = fmt.tprintf("prompt:%s", name)
 			if is_managed && root.ws == "" do global_managed_prompts[name] = true
 			append(&out, d)
 		}
 	}
 	if len(bundled_pi_names) > 0 {
-		for &d in out do if d.kind == "prompts" && (d.owner == "user" || d.owner == "pi") && bundled_pi_names[d.name] do d.shadows_bundled = true
+		for &d in out do if d.kind == "prompts" && bundled_pi_names[d.name] {
+			if d.owner == "pi" || (d.owner == "user" && global_managed_prompts[d.name]) do d.shadows_bundled = true
+		}
 	}
 	for e in pi_integration_optional() {
 		append(&out, def(fmt.tprintf("extension:%s", e.name), e.name, "extensions", "deckhand", "pi integration", e.on, "pi"))
@@ -159,15 +162,13 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 		} else if r.native && d.shadows_bundled {
 			// Skip the bundled copy only; the local file belongs to the harness.
 			l.off[d.id] = true
-		} else if !r.on && r.source >= .Lock {
+		} else if !r.on && (r.source >= .Lock || (r.source == .Restricted && d.managed_shadow_id != "")) {
 			l.off[d.id] = true
 		}
-		// A managed library prompt replaces the bundled copy everywhere (omitted from defs);
-		// a project-local prompt shadows the bundled copy at launch only when active here.
-		if d.kind == "prompts" && d.owner == "user" && d.shadows_bundled && r.source != .Missing && r.source != .Unsupported {
-			bundled_id := fmt.tprintf("prompt:%s:%s", harness, d.name)
-			_, bundled_present := catalog_def_find(defs, bundled_id, l.workspace)
-			if r.on || !bundled_present do l.off[bundled_id] = true
+		// Global managed prompts replace the bundled copy at discovery (omitted from defs);
+		// tell pi to suppress the bundled file on disk so only the managed copy can run.
+		if d.kind == "prompts" && d.owner == "user" && d.shadows_bundled && harness == "pi" {
+			l.off[fmt.tprintf("prompt:pi:%s", d.name)] = true
 		}
 	}
 	l.digest = catalog_digest_ids(active[:])
@@ -191,12 +192,6 @@ catalog_omits :: proc(l: ^Catalog_Launch, id: string) -> bool {
 
 PROMPT_MAX_BYTES :: CUSTOMIZATION_INSTRUCTION_MAX_BYTES
 PROMPT_WORKSPACE_SCOPE :: "\x00workspace:"
-
-when ODIN_TEST {
-	// Test hook invoked right after prompts_open_verified_dir_fd opens a managed prompt directory FD,
-	// before entries are read via openat (used to deterministically exercise parent-symlink races).
-	prompts_test_after_open_dir: proc(dir: string)
-}
 
 Managed_Prompt_File :: struct {
 	name:    string, // stem without .md
@@ -231,17 +226,33 @@ Prompt_Create :: struct {
 	from:       string `cmd:"omit,red=bytes"`,
 }
 
+// Lexically cleans an absolute path and normalizes ONLY macOS's root OS symlinks
+// (/tmp -> /private/tmp, /var -> /private/var). Never follows or canonicalizes any
+// user-controlled path component.
+@(private = "package")
+prompt_normalize_platform_prefix :: proc(path: string, allocator := context.temp_allocator) -> string {
+	if path == "" || !strings.has_prefix(path, "/") || strings.index_byte(path, 0) >= 0 || customization_path_has_dotdot(path) {
+		return ""
+	}
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	clean = strings.trim_right(clean, "/")
+	if clean == "" || !strings.has_prefix(clean, "/") do return ""
+	when ODIN_OS == .Darwin {
+		if clean == "/tmp" do return strings.clone("/private/tmp", allocator)
+		if strings.has_prefix(clean, "/tmp/") do return fmt.aprintf("/private%s", clean, allocator = allocator)
+		if clean == "/var" do return strings.clone("/private/var", allocator)
+		if strings.has_prefix(clean, "/var/") do return fmt.aprintf("/private%s", clean, allocator = allocator)
+	}
+	return strings.clone(clean, allocator)
+}
+
 // Deckhand's managed global prompt folder: <notes_root>/instructions/prompts
 // (never <notes_root>/prompts/, which holds Atlas's protected review.md).
 prompt_library_dir :: proc(allocator := context.temp_allocator) -> string {
-	notes_root := memory_notes_root_dir(context.temp_allocator)
-	if notes_root == "" || customization_path_has_dotdot(notes_root) || memory_is_symlink_path(notes_root) do return ""
-	real_notes := strings.trim_right(fs_real_resolve(notes_root), "/")
-	if real_notes == "" || memory_is_symlink_path(real_notes) do return ""
-	idir := fmt.tprintf("%s/instructions", real_notes)
-	pdir := fmt.tprintf("%s/prompts", idir)
-	if memory_is_symlink_path(idir) || memory_is_symlink_path(pdir) ||
-	   path_has_symlink_ancestor(pdir, stop_at_home = false) || customization_is_agy_profile_path(pdir) {
+	notes_root := prompt_normalize_platform_prefix(memory_notes_root_dir(context.temp_allocator))
+	if notes_root == "" do return ""
+	pdir := fmt.tprintf("%s/instructions/prompts", notes_root)
+	if path_has_symlink_ancestor(pdir, stop_at_home = false) || customization_is_agy_profile_path(pdir) {
 		return ""
 	}
 	return strings.clone(pdir, allocator)
@@ -250,13 +261,10 @@ prompt_library_dir :: proc(allocator := context.temp_allocator) -> string {
 // Deckhand's managed project prompt folder: <project>/.deckhand/prompts
 // (mirrors project Crew profiles at <project>/.deckhand/agents/).
 prompt_project_dir :: proc(ws: string, allocator := context.temp_allocator) -> string {
-	if ws == "" || customization_path_has_dotdot(ws) || memory_is_symlink_path(ws) do return ""
-	real_ws := strings.trim_right(fs_real_resolve(ws), "/")
-	if real_ws == "" || memory_is_symlink_path(real_ws) do return ""
-	dh := fmt.tprintf("%s/.deckhand", real_ws)
-	pdir := fmt.tprintf("%s/prompts", dh)
-	if memory_is_symlink_path(dh) || memory_is_symlink_path(pdir) ||
-	   path_has_symlink_ancestor(pdir, stop_at_home = false) || customization_is_agy_profile_path(pdir) {
+	clean_ws := prompt_normalize_platform_prefix(ws)
+	if clean_ws == "" do return ""
+	pdir := fmt.tprintf("%s/.deckhand/prompts", clean_ws)
+	if path_has_symlink_ancestor(pdir, stop_at_home = false) || customization_is_agy_profile_path(pdir) {
 		return ""
 	}
 	return strings.clone(pdir, allocator)
@@ -282,67 +290,58 @@ prompt_native_dir :: proc(harness, ws: string) -> string {
 
 @(private = "file")
 prompt_registered_project_dir :: proc(ws: string, allocator := context.temp_allocator) -> (dir, proj_ws: string) {
-	if ws == "" do return "", ""
-	clean_ws, _ := filepath.clean(ws, context.temp_allocator)
-	clean_ws = strings.trim_right(clean_ws, "/")
-	real_ws := strings.trim_right(fs_real(clean_ws), "/")
+	norm_ws := prompt_normalize_platform_prefix(ws)
+	if norm_ws == "" do return "", ""
 	for p in state.projects {
 		if p.machine != 0 || p.missing || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
-		p_clean, _ := filepath.clean(p.cwd, context.temp_allocator)
-		p_clean = strings.trim_right(p_clean, "/")
-		if p_clean == "" do continue
-		p_real := strings.trim_right(fs_real(p_clean), "/")
-		if clean_ws == p_clean || (p_real != "" && (clean_ws == p_real || (real_ws != "" && real_ws == p_real))) {
-			return prompt_project_dir(p_clean, allocator), strings.clone(p_clean, allocator)
+		p_norm := prompt_normalize_platform_prefix(p.cwd)
+		if p_norm == "" do continue
+		if norm_ws == p_norm {
+			return prompt_project_dir(p.cwd, allocator), strings.clone(p_norm, allocator)
 		}
 	}
 	return "", ""
 }
 
-// Opens a managed prompt directory (and verifies its parent) with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
-// pinning an open FD whose canonical path is verified against fs_real_resolve and symlink-free ancestors.
-// Caller must close the returned FD when ok is true.
-@(private = "file")
-prompts_open_verified_dir_fd :: proc(dir: string) -> (fd: posix.FD, real_dir: string, ok: bool) {
-	if dir == "" || customization_path_has_dotdot(dir) do return -1, "", false
-	parent := filepath.dir(dir)
-	base := filepath.base(dir)
-	if parent == "" || base == "" || base == "." || base == ".." || strings.contains_any(base, "/\\") do return -1, "", false
-	pfd := posix.open(fio_c(strings.clone_to_cstring(parent, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-	if pfd < 0 do return -1, "", false
-	defer posix.close(pfd)
-	pst: posix.stat_t
-	if posix.fstat(pfd, &pst) != .OK || !posix.S_ISDIR(pst.st_mode) do return -1, "", false
-	real_parent := strings.trim_right(fd_real_path(pfd), "/")
-	if real_parent == "" || real_parent != strings.trim_right(fs_real_resolve(parent), "/") do return -1, "", false
-	if path_has_symlink_ancestor(real_parent, stop_at_home = false) do return -1, "", false
-
-	dfd := posix.openat(pfd, fio_c(strings.clone_to_cstring(base, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-	if dfd < 0 do return -1, "", false
-	dst: posix.stat_t
-	if posix.fstat(dfd, &dst) != .OK || !posix.S_ISDIR(dst.st_mode) {
-		posix.close(dfd)
-		return -1, "", false
+// Walks `logical_dir` component-by-component from "/" with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+// (normalizing only macOS's /tmp -> /private/tmp and /var -> /private/var root prefix),
+// verifying the pinned FD's canonical path matches the independently expected path.
+// Fails closed if any ancestor or leaf component is a symlink. Caller must close fd when ok.
+@(private = "package")
+open_verified_dir_fd :: proc(logical_dir: string) -> (fd: posix.FD, real_dir: string, ok: bool) {
+	expected := prompt_normalize_platform_prefix(logical_dir)
+	if expected == "" do return -1, "", false
+	cur := posix.open(fio_c("/"), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if cur < 0 do return -1, "", false
+	rest := strings.trim_left(expected, "/")
+	if rest != "" {
+		for seg in strings.split(rest, "/", context.temp_allocator) {
+			if seg == "" || seg == "." || seg == ".." {
+				posix.close(cur)
+				return -1, "", false
+			}
+			next := posix.openat(cur, fio_c(strings.clone_to_cstring(seg, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+			posix.close(cur)
+			if next < 0 do return -1, "", false
+			st: posix.stat_t
+			if posix.fstat(next, &st) != .OK || !posix.S_ISDIR(st.st_mode) {
+				posix.close(next)
+				return -1, "", false
+			}
+			cur = next
+		}
 	}
-	rdir := strings.trim_right(fd_real_path(dfd), "/")
-	expected := fmt.tprintf("%s/%s", real_parent, base)
+	rdir := strings.trim_right(fd_real_path(cur), "/")
 	if rdir == "" || rdir != expected || customization_is_agy_profile_path(rdir) {
-		posix.close(dfd)
+		posix.close(cur)
 		return -1, "", false
 	}
-	return dfd, rdir, true
+	return cur, rdir, true
 }
 
-@(private = "file")
-prompts_collect_managed_dir :: proc(dir, project: string, read_body: bool, dest: ^map[string]Managed_Prompt_File) {
-	dfd, real_dir, ok := prompts_open_verified_dir_fd(dir)
-	if !ok do return
-	defer posix.close(dfd)
-
-	when ODIN_TEST {
-		if prompts_test_after_open_dir != nil do prompts_test_after_open_dir(real_dir)
-	}
-
+@(private = "package")
+prompts_collect_managed_dir_fd :: proc(dfd: posix.FD, real_dir, project: string, read_body: bool, dest: ^map[string]Managed_Prompt_File) {
+	if dfd < 0 || real_dir == "" do return
 	list_fd := posix.dup(dfd)
 	if list_fd < 0 do return
 	dp := posix.fdopendir(list_fd)
@@ -409,6 +408,14 @@ prompts_collect_managed_dir :: proc(dir, project: string, read_body: bool, dest:
 			body    = body,
 		}
 	}
+}
+
+@(private = "file")
+prompts_collect_managed_dir :: proc(dir, project: string, read_body: bool, dest: ^map[string]Managed_Prompt_File) {
+	dfd, real_dir, ok := open_verified_dir_fd(dir)
+	if !ok do return
+	defer posix.close(dfd)
+	prompts_collect_managed_dir_fd(dfd, real_dir, project, read_body, dest)
 }
 
 @(private = "file")

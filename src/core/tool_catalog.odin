@@ -103,7 +103,8 @@ Tool_Def :: struct {
 	locked:          bool,
 	default_on:      bool,
 	invalid:         bool, // restriction data that could not be read: blocked everywhere
-	shadows_bundled: bool `json:"-"`, // runtime-only: native prompt shadows a same-id bundled ("deckhand") prompt
+	shadows_bundled:   bool   `json:"-"`, // runtime-only: native/global prompt shadows a bundled ("deckhand") prompt
+	managed_shadow_id: string `json:"-"`, // runtime-only: managed prompt id ("prompt:<name>") that shadows this bundled prompt when active
 }
 
 // One stored workspace choice. origin: "user" or "template:<template id>".
@@ -540,6 +541,15 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 		step(&r, "restriction", "review required")
 		stop(&r, .Restricted, d.review == "rejected" ? "rejected in review" : "needs review")
 		return
+	}
+	if d.managed_shadow_id != "" && d.managed_shadow_id != id {
+		if sd, present := catalog_def_find(defs, d.managed_shadow_id, ctx.workspace); present && sd.managed_shadow_id == "" {
+			if catalog_resolve(f, defs, ctx, d.managed_shadow_id, explain = false, roots = roots).on {
+				step(&r, "restriction", fmt.tprintf("shadowed by %s", d.managed_shadow_id))
+				stop(&r, .Restricted, fmt.tprintf("shadowed by active managed prompt %s", d.managed_shadow_id))
+				return
+			}
+		}
 	}
 	step(&r, "restriction", "none")
 	global_on, global_mode := catalog_global_on(f, d)

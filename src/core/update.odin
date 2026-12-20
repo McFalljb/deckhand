@@ -517,6 +517,54 @@ private_dir :: proc(path: string) -> bool {
 	return posix.chmod(cp, {.IRUSR, .IWUSR, .IXUSR}) == .OK
 }
 
+// Empties the directory open at fd (and closes fd). Never follows symlinks; removes every
+// child relative to its directory descriptor up to depth 256.
+@(private = "package")
+remove_below :: proc(fd: posix.FD, depth: int) {
+	dir := posix.fdopendir(fd)
+	if dir == nil {
+		posix.close(fd)
+		return
+	}
+	defer posix.closedir(dir)
+	names := make([dynamic]cstring, context.temp_allocator)
+	for {
+		e := posix.readdir(dir)
+		if e == nil do break
+		n := cstring(raw_data(e.d_name[:]))
+		if n == "." || n == ".." do continue
+		append(&names, strings.clone_to_cstring(string(n), context.temp_allocator))
+	}
+	for n in names {
+		st: posix.stat_t
+		if posix.fstatat(fd, fio_c(n), &st, {.SYMLINK_NOFOLLOW}) != .OK do continue
+		if posix.S_ISDIR(st.st_mode) && depth < 256 {
+			sub := posix.openat(fd, fio_c(n), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+			if sub >= 0 do remove_below(sub, depth + 1)
+			posix.unlinkat(fd, fio_c(n), {.REMOVEDIR})
+		} else {
+			posix.unlinkat(fd, fio_c(n), {})
+		}
+	}
+}
+
+// Removes one direct child entry `name` (file, symlink, or directory tree) beneath an open
+// directory FD `parent_fd`, never following symlinks at `name` or anywhere below it.
+@(private = "package")
+remove_entry_at :: proc(parent_fd: posix.FD, name: string) {
+	if parent_fd < 0 || name == "" || name == "." || name == ".." || strings.contains_any(name, "/\\") do return
+	cn := strings.clone_to_cstring(name, context.temp_allocator)
+	st: posix.stat_t
+	if posix.fstatat(parent_fd, fio_c(cn), &st, {.SYMLINK_NOFOLLOW}) != .OK do return
+	if posix.S_ISDIR(st.st_mode) {
+		sub := posix.openat(parent_fd, fio_c(cn), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+		if sub >= 0 do remove_below(sub, 0)
+		posix.unlinkat(parent_fd, fio_c(cn), {.REMOVEDIR})
+	} else {
+		posix.unlinkat(parent_fd, fio_c(cn), {})
+	}
+}
+
 // Removes a path we made: a folder's tree or a file or link. Never follows a link, at
 // `path` or anywhere below it (opened with O_NOFOLLOW, entries removed relative to their
 // folder), and keeps going past what it cannot remove.
@@ -533,35 +581,6 @@ remove_tree :: proc(path: string) {
 	if fd < 0 do return
 	remove_below(fd, 0)
 	posix.rmdir(fio_c(cp))
-
-	// empties the folder open at fd (and closes fd)
-	remove_below :: proc(fd: posix.FD, depth: int) {
-		dir := posix.fdopendir(fd)
-		if dir == nil {
-			posix.close(fd)
-			return
-		}
-		defer posix.closedir(dir)
-		names := make([dynamic]cstring, context.temp_allocator)
-		for {
-			e := posix.readdir(dir)
-			if e == nil do break
-			n := cstring(raw_data(e.d_name[:]))
-			if n == "." || n == ".." do continue
-			append(&names, strings.clone_to_cstring(string(n), context.temp_allocator))
-		}
-		for n in names {
-			st: posix.stat_t
-			if posix.fstatat(fd, fio_c(n), &st, {.SYMLINK_NOFOLLOW}) != .OK do continue
-			if posix.S_ISDIR(st.st_mode) && depth < 256 {
-				sub := posix.openat(fd, fio_c(n), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-				if sub >= 0 do remove_below(sub, depth + 1)
-				posix.unlinkat(fd, fio_c(n), {.REMOVEDIR})
-			} else {
-				posix.unlinkat(fd, fio_c(n), {})
-			}
-		}
-	}
 }
 
 // The staged bundle's path for a version, next to the running bundle.

@@ -277,7 +277,6 @@ end
 
 -- Settings › Safety › Mods: the switches that act on every mod (Pause, Reload all, Check, Restart
 -- without mods). Each mod has its card and details on the Mods page (deckhand.mods, one source).
-local NEEDS_YOU = {pending_approval = true, out_of_band = true, disabled_blame = true, error = true}
 local function mods(p, st)
 	local check = p.check
 	local can_check, can_restart = p.allowed.mod_check, p.allowed.restart_without_mods
@@ -285,8 +284,7 @@ local function mods(p, st)
 	local paused, total, need = safety.mods_paused, 0, 0
 	for _, m in ipairs(list.items or {}) do
 		total = total + 1
-		-- a version waiting (mod_list's hash not the approved one's) needs you too (deckhand.mods)
-		if NEEDS_YOU[m.status] or (m.hash or "") ~= "" and m.hash ~= (m.approved_hash or "") then need = need + 1 end
+		if m.needs_you then need = need + 1 end
 	end
 	return N(ui.column, {key = "mods", gap = 12, role = "group", label = "Mods"},
 		ui.row{key = "head", gap = 8, align = "center", wrap = true,

@@ -7,14 +7,6 @@
 -- agent's PTY to the Peek box and take its keys; the focused one stays the root's). Machines
 -- show their link's status. Counts open sessions per machine; Atlas is not a session.
 local kit = ui.kit
-local function rank(a)
-	if a.waiting then return 1 end
-	if a.state == "error" then return 2 end
-	if a.question or #(a.action_items or {}) > 0 then return 3 end
-	if a.unseen then return 4 end
-	return 9
-end
-
 -- Like the picker, snapshot the last unfocused request at mount, not on a button press.
 local defaults = {peek = 0, consumed = 0}
 local function leave(act)
@@ -49,12 +41,12 @@ local function view(p, st, compact)
 	if p.closed then return ui.row{key = "closed", hidden = true} end
 	local peek = st.serial == p.serial and st.peek or p.serial > st.consumed and p.tab or 0
 	local list = {}
-	for _, a in ipairs(p.agents) do if rank(a) < 9 then list[#list + 1] = a end end
-	table.sort(list, function(x, y) return rank(x) < rank(y) or (rank(x) == rank(y) and x.tab < y.tab) end)
+	for _, a in ipairs(p.agents) do if (a.fleet_rank or 9) < 9 then list[#list + 1] = a end end
+	table.sort(list, function(x, y) return x.fleet_rank < y.fleet_rank or (x.fleet_rank == y.fleet_rank and x.tab < y.tab) end)
 	local rows = {}
 	for _, a in ipairs(list) do
 		rows[#rows + 1] = ui.row{key = "agent:" .. a.tab, gap = 8, pad = 8, wrap = true, align = "center",
-			kit.status{key = "why", label = WHY[rank(a)], state = STATES[rank(a)]},
+			kit.status{key = "why", label = WHY[a.fleet_rank], state = STATES[a.fleet_rank]},
 			BRAND[a.harness] and ui.icon{key = "harness", name = kit.session_icon(a), fg = BRAND[a.harness]} or false,
 			ui.text{key = "who", a.harness .. " · session " .. a.session .. (p.hosts[a.session] or ""), w = "grow", wrap = true},
 			(not compact) and kit.button{key = "peek", intent = "quiet", label = peek == a.tab and "Hide" or "Peek", on_press = ui.intent("peek", {tab = a.tab, current = peek, serial = p.serial})} or false,

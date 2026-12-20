@@ -18,16 +18,9 @@ local STATUS = {
 	out_of_band = {"Changed outside Deckhand", "error"},
 	error = {"Error", "error"},
 }
--- What needs you (deckhand.navigation's dot counts the same): these statuses, or a version waiting
--- for your approval (a held mod's says Off or Quarantined, and still waits).
-local NEEDS = {pending_approval = true, out_of_band = true, disabled_blame = true, error = true}
 local FILTERS = {{"all", "All"}, {"needs", "Needs you"}, {"on", "On"}, {"off", "Off"}}
 
 local function held(m) return m.hold == "disabled" or m.hold == "blamed" end
--- mod_list's hash is a waiting version's while one waits; approved_hash is the approved one's.
-local function waiting(m) return (m.hash or "") ~= "" and m.hash ~= (m.approved_hash or "") end
-local function needs(m) return NEEDS[m.status] or waiting(m) end
-
 -- Paused: a mod that would run but for the pause (Lua mods off: Off).
 local function pill(p, m)
 	if p.paused and p.enabled and (m.status == "loaded" or m.status == "disabled" and m.hold == "none") then return "Paused", "waiting" end
@@ -41,7 +34,7 @@ end
 -- "off": the switch turns it on (Enable: the approved version's hash, never a waiting one's), at
 -- this Mac, for a mod you held off; else off, and why not.
 local function control(p, m)
-	if waiting(m) or (m.approved_hash or "") == "" or m.status == "pending_approval" or m.status == "error" then return "review" end
+	if m.waiting_approval or (m.approved_hash or "") == "" or m.status == "pending_approval" or m.status == "error" then return "review" end
 	if m.status == "loaded" or m.status == "out_of_band" then return "on" end
 	if not p.enabled then return "off", "Lua mods are off" end
 	if p.paused then return "off", "Mods are paused" end
@@ -84,7 +77,7 @@ local function card(p, st, m, act)
 	local name = name_of(m)
 	local word, tone = pill(p, m)
 	local c, why = control(p, m)
-	local wait = waiting(m)
+	local wait = m.waiting_approval
 	local caps = {}
 	for _, cap in ipairs(m.caps or {}) do
 		caps[#caps + 1] = ui.badge{key = "cap:" .. cap, cap, fg = cap == "exec" and "waiting" or "text_secondary"}
@@ -105,7 +98,7 @@ local function card(p, st, m, act)
 		k.menu_item{key = "revert", label = m.has_previous and "Revert" or "Revert · no earlier version", disabled = not m.has_previous,
 			on_press = m.has_previous and act(deck.act("mod_revert", {id = m.id})) or nil},
 		not held(m) and k.menu_item{key = "disable", label = "Disable", intent = "danger", on_press = act(deck.act("mod_disable", {id = m.id}))} or false} or false
-	local need = needs(m)
+	local need = m.needs_you
 	-- The whole card is its click (one button under everything), and the switch and ⋯ lie over its
 	-- top right corner, their own: a press on them never opens the mod, and nothing else on the card
 	-- is a dead zone. The head keeps that corner free; the status sits under the name (on its own
@@ -145,7 +138,7 @@ end
 -- (st.order) until the page is left: a card never moves under the pointer, whatever changed. A mod
 -- that came since goes after those, one that went drops out.
 local function ordered(p, st)
-	local rank = function(m) return needs(m) and 0 or 1 end
+	local rank = function(m) return m.needs_you and 0 or 1 end
 	local pos, n = {}, 0
 	for id in (st.order or ""):gmatch("[^\n]+") do n = n + 1; pos[id] = n end
 	local q = (st.query or ""):lower()
@@ -153,7 +146,7 @@ local function ordered(p, st)
 	for _, m in ipairs(p.items) do
 		local f = st.filter or "all"
 		local on = control(p, m) == "on"
-		local keep = f == "all" or f == "needs" and needs(m) or f == "on" and not needs(m) and on or f == "off" and not needs(m) and not on
+		local keep = f == "all" or f == "needs" and m.needs_you or f == "on" and not m.needs_you and on or f == "off" and not m.needs_you and not on
 		if keep and q ~= "" then keep = (name_of(m) .. " " .. m.id .. " " .. (m.description or "")):lower():find(q, 1, true) ~= nil end
 		if keep then out[#out + 1] = m end
 	end

@@ -68,7 +68,7 @@ local function reviews(a, settings)
 	end
 	for _, m in ipairs((a.mods or {}).items or {}) do
 		-- Reject holds the whole mod disabled; the candidate remains on the Mods page.
-		if not m.archived and m.hold ~= "disabled" and (m.hash or "") ~= "" and m.hash ~= (m.approved_hash or "") then
+		if not m.archived and m.hold ~= "disabled" and m.waiting_approval then
 			q.mods[#q.mods + 1] = m
 		end
 	end

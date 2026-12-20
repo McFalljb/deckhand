@@ -26,9 +26,9 @@ W15_VIEWS := [?][2]string {
 	{"workspaces", `{"selected":1,"items":[{"id":1,"label":"deckhand","name":"Deckhand","machine":0,"missing":false}],` +
 		`"machines":[{"no":2,"name":"buildbox","status":"online","os":"linux"}],"docks":[],"dock_recipes":[]}`},
 	{"sessions", `{"current":5,"view":"projects","sort":"recent","show_hidden":false,"open":[` +
-		`{"id":4,"project":1,"title":"Fix the build","home":false,"machine":0,"pi_session_id":"pi-4","active_tab":40,"shown_at":100},` +
-		`{"id":5,"project":1,"title":"Ship it","home":false,"machine":0,"pi_session_id":"pi-5","active_tab":10,"shown_at":200,"working":true},` +
-		`{"id":6,"project":1,"title":"Waiting one","home":false,"machine":0,"pi_session_id":"pi-6","active_tab":60,"waiting":true,"hidden":true}]}`},
+		`{"id":4,"project":1,"title":"Fix the build","home":false,"machine":0,"pi_session_id":"pi-4","active_tab":40,"shown_at":100,"attention_rank":4,"sort_order":{"recent":2,"attention":3}},` +
+		`{"id":5,"project":1,"title":"Ship it","home":false,"machine":0,"pi_session_id":"pi-5","active_tab":10,"shown_at":200,"attention_rank":3,"sort_order":{"recent":1,"attention":2},"working":true},` +
+		`{"id":6,"project":1,"title":"Waiting one","home":false,"machine":0,"pi_session_id":"pi-6","active_tab":60,"attention_rank":1,"sort_order":{"recent":3,"attention":1},"waiting":true,"hidden":true}]}`},
 	{"status", `{"current_session":5,"active_tab":10,"machine":0}`},
 	{"tabs", `{"main_tab":10,"items":[` +
 		`{"id":10,"session":5,"kind":"pi","title":"pi","harness":"pi","status":"running","pinned":false,"pane":1,"reload":"changed",` +
@@ -258,7 +258,7 @@ bridge_menu_parity :: proc(t: ^testing.T) {
 	}
 	w15_set(&h, "status", `{"current_session":5,"active_tab":11}`)
 	ws := strings.clone(h.views["workspaces"].json, context.temp_allocator)
-	w15_set(&h, "workspaces", `{"items":[{"id":1,"name":"Repo","hidden":true,"rank":0}],"machines":[{"no":2,"name":"Build","status":"online"}]}`)
+	w15_set(&h, "workspaces", `{"items":[{"id":1,"name":"Repo","hidden":true,"listed":false,"rank":0}],"machines":[{"no":2,"name":"Build","status":"online"}]}`)
 	w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "group:project:1", "project_more")
 	e = w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "hide")
 	testing.expect(t, w15_effect(e, `"action":"set_hidden"`, `"hidden":false`, `"project_id":1`), "Show the hidden project")
@@ -345,7 +345,7 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 	testing.expect(t, w15_effect(e, `"action":"open_session"`, `"pi_session_id":"old"`), "Enter resumes the matching saved session")
 	w15_set(&h, "sessions", `{"filter":"","history":[{"id":"old","title":"parser","project_id":1}]}`)
 	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.sidebar", "resume:old"), "external Clear filter restores open sessions")
-	w15_set(&h, "workspaces", `{"items":[{"id":42,"label":"tempfixture","tidied":true},{"id":43,"label":"tempfixture missing","missing":true}]}`)
+	w15_set(&h, "workspaces", `{"items":[{"id":42,"label":"tempfixture","tidied":true,"listed":false},{"id":43,"label":"tempfixture missing","missing":true}]}`)
 	w15_set(&h, "sessions", `{"filter":"tempfixture"}`)
 	w15_set(&h, "status", `{"focus_widget":"palette"}`)
 	w15_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"tempfixture"}`, "deckhand.palette", "query")
@@ -1501,7 +1501,7 @@ bridge_machines :: proc(t: ^testing.T) {
 		saved := host_state_json(&h, context.temp_allocator)
 		testing.expect(t, strings.contains(saved, `"local_fold":true`) && !strings.contains(saved, "machine:2"))
 	}
-	w15_set(&h, "sessions", `{"view":"attention","filter":"nuc","open":[{"id":4,"title":"Bug","machine":2,"waiting":true}]}`)
+	w15_set(&h, "sessions", `{"view":"attention","filter":"nuc","open":[{"id":4,"title":"Bug","machine":2,"waiting":true,"attention_rank":1}]}`)
 	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "tier:needs", "session:4")), "nuc"))
 	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"allowed":{"machine_add":false,"machine_rename":false,"machine_login":false},"machines":[{"no":2,"name":"nuc","status":"needs_login","action":"Log in…"}]}`)
 	w15_set(&h, "sessions", `{"open":[]}`)

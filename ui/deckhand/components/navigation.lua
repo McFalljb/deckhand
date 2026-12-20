@@ -1,9 +1,5 @@
 -- Keep the same targets below the session viewport in either height class.
 local k = ui.kit
--- A mod needs you when it waits for your approval, changed outside Deckhand, was quarantined or
--- has an error, or a version of it waits (mod_list's hash is not the approved one's): deckhand.mods'
--- "Needs you" filter, the same.
-local NEEDS = {pending_approval = true, out_of_band = true, disabled_blame = true, error = true}
 -- Services: how many run, and a red dot while any has failed (a crash loop, a refused start:
 -- deckhand.services lists those first); docs/plans/mods-and-services.md §4.9.
 return ui.component{
@@ -13,7 +9,7 @@ return ui.component{
 		local list = (v.atlas or {}).mods
 		for _, m in ipairs(list and not list.loading and list.items or {}) do -- loading: no count yet
 			mods = mods + 1
-			if NEEDS[m.status] or (m.hash or "") ~= "" and m.hash ~= (m.approved_hash or "") then need = need + 1 end
+			if m.needs_you then need = need + 1 end
 		end
 		local running, failed = 0, 0
 		for _, s in ipairs((v.services or {}).items or {}) do

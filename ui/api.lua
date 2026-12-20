@@ -217,16 +217,16 @@
 
 ---deck.view: select()'s argument; each field a selector's JSON (read = a dependency).
 ---@class DeckView
----@field workspaces? table
+---@field workspaces? table items[]: kind ("chat"|"dry_dock"|"project"), listed (boolean), display (disambiguated string).
 ---@field window? {last_result?: {seq: integer, command: string, ok: boolean, error: string, data: any}, default_flags: table<string, string>, request?: table} Bundled local components only
----@field sessions? table
----@field agents? table
+---@field sessions? table open[]: attention_tier ("needs_you"|"working"|"done"), attention_rank (1..4), sort_order (recent, name, created, attention: 1-based positions).
+---@field agents? table items[].fleet_rank: 1 waiting, 2 error, 3 question, 4 unseen, 9 other.
 ---@field tabs? table
 ---@field panes? table
 ---@field files? table
 ---@field docs? table
 ---@field jobs? table
----@field atlas? table Memory capacities describe USER.md. Timeline replies are private to window.last_result.
+---@field atlas? table mods.items[]: waiting_approval and needs_you (booleans). Memory capacities describe USER.md. Timeline replies are private to window.last_result.
 ---@field settings? table Project Settings: memory_projects is a list of {id, label, linked} on the local Mac.
 ---@field status? table Check allowed.memory_timeline and allowed.memory_forget_block before timeline actions.
 ---@field desk? table

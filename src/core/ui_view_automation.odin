@@ -24,6 +24,8 @@ uv_view_agents :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp:
 		uv_u(b, `,"blockers":`, u64(len(t.blockers)))
 		uv_s(b, `,"harness":`, enum_wire_name(tab_harness(t)))
 		uv_s(b, `,"model":`, uv_tab_model(t))
+		rank := t.waiting ? 1 : t.agent == .Error ? 2 : t.question || tab_open_action_items_count(t) > 0 ? 3 : t.unseen ? 4 : 9
+		uv_u(b, `,"fleet_rank":`, u64(rank))
 		uv_agent_side(b, &t, paths)
 		strings.write_byte(b, '}')
 	}

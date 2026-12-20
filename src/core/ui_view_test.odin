@@ -2825,7 +2825,7 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 	defer viewport_drop(device)
 	defer viewport_switch(0)
 	when TEST_HOOKS && ODIN_TEST do testing.expect_value(t, ui_view_checked_hits, before)
-	for step in 0 ..= 47 {
+	for step in 0 ..= 50 {
 		target := "sessions"
 		switch step {
 		case 0: s.chats[299].title = "Conversation 999"
@@ -2876,6 +2876,12 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 		case 45: target = "navigation"; s.focus_widget = ""
 		case 46: viewport_switch(device); s.layout.left_open = false
 		case 47: viewport_switch(0)
+		case 48: target = "agents"; o.tabs[0].waiting = false
+		case 49:
+			target = "agents"
+			o.tabs[0].action_items = make([dynamic]Action_Item, a)
+			append(&o.tabs[0].action_items, Action_Item{status = .Open})
+		case 50: target = "workspaces"; s.projects[1].group = .Chats
 		}
 		s.version += 1
 		for sel in selectors {
@@ -3087,4 +3093,68 @@ ui_view_atlas_mods_in_an_older_cores_window :: proc(t: ^testing.T) {
 	cp.atlas = ui_control_plane_gather_atlas()
 	text, _ := ui_view_json(&state, "atlas", {}, &cp)
 	testing.expectf(t, json_path(text, "mods.error") != "" && json_path(text, "mods.items.#") == "0", "%s", text)
+}
+
+@(test)
+ui_view_derived_rules :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	s: State
+	cp: Ui_Control_Plane
+	cache: Ui_View_Cache
+	defer ui_view_cache_free(&cache)
+	rows :: proc(t: ^testing.T, s: ^State, cp: ^Ui_Control_Plane, cache: ^Ui_View_Cache, selector: string, count: int) -> json.Array {
+		text, _ := ui_view_json(s, selector, {web = true, cache = cache}, cp)
+		ref, _ := ui_view_json(s, selector, {web = true}, cp)
+		testing.expect_value(t, text, ref)
+		v, err := json.parse_string(text, allocator = context.temp_allocator)
+		assert(err == nil)
+		if selector == "atlas" do v = v.(json.Object)["mods"]
+		out := v.(json.Object)[selector == "sessions" ? "open" : "items"].(json.Array)
+		testing.expect_value(t, len(out), count)
+		return out
+	}
+	titles := []string{"alpha", "ALPHA", "", "Zulu", "Beta"}
+	tiers := []string{"working", "done", "done", "needs_you", "needs_you"}
+	ranks := []int{3, 2, 4, 1, 1}
+	fleet := []int{3, 4, 9, 1, 2}
+	names := []string{"repo · #1", "repo · #2", "repo", "Chats", "Chats", "org/repo"}
+	for id, i in ([]u64{4, 2, 3, 1, 5}) {
+		o := Open_Session{id = id, title = titles[i], shown_at = i < 2 ? 2_000_000_000 : 0}
+		append(&o.tabs, Tab{id = id, kind = Pi_Tab{}, status = .Running, unseen = i == 1, waiting = i == 3})
+		if i == 0 {
+			o.tabs[0].agent = .Working
+			append(&o.tabs[0].action_items, Action_Item{status = .Open})
+		}
+		if i == 4 do o.tabs[0].agent = .Error
+		append(&s.open_sessions, o)
+	}
+	for v, i in rows(t, &s, &cp, &cache, "sessions", 5) {
+		x := v.(json.Object)
+		testing.expect_value(t, x["attention_tier"].(json.String), json.String(tiers[i]))
+		testing.expect_value(t, x["attention_rank"].(json.Float), json.Float(ranks[i]))
+		order, ok := x["sort_order"].(json.Object)
+		testing.expect(t, ok)
+		want := [5][4]int{{2, 2, 2, 4}, {1, 1, 4, 3}, {4, 4, 3, 5}, {3, 5, 5, 1}, {5, 3, 1, 2}}
+		for key, j in ([]string{"recent", "name", "created", "attention"}) do testing.expect_value(t, order[key].(json.Float), json.Float(want[i][j]))
+	}
+	for v, i in rows(t, &s, &cp, &cache, "agents", 5) do testing.expect_value(t, v.(json.Object)["fleet_rank"].(json.Float), json.Float(fleet[i]))
+	append(&s.projects, Project{id = 1, cwd = "/a/repo", label = "/a/repo"}, Project{id = 2, cwd = "/b/repo", label = "/b/repo"},
+		Project{id = 3, machine = 2, cwd = "/a/repo", label = "/a/repo"}, Project{id = 4, group = .Chats, label = "Chats", cwd = "/x/Chats"},
+		Project{id = 5, cwd = "/work/Chats", label = "/work/Chats"}, Project{id = 6, name = "org/repo", cwd = "/work/app", label = "/work/app"})
+	append(&s.sidebar.hidden_projects, "/b/repo")
+	for step in 0 ..< 2 {
+		if step == 1 do append(&s.dry_docks, Dry_Dock{root_dir = "/a/repo"})
+		for v, i in rows(t, &s, &cp, &cache, "workspaces", 6) {
+			x := v.(json.Object)
+			kind := i == 3 ? "chat" : i == 0 && step == 1 ? "dry_dock" : "project"
+			testing.expect_value(t, x["kind"].(json.String), json.String(kind))
+			testing.expect_value(t, x["listed"].(json.Boolean), json.Boolean(i != 1 && i != 3))
+			testing.expect_value(t, x["display"].(json.String), json.String(names[i]))
+		}
+	}
+	cp.atlas.mods.mods = []Atlas_Wire_Mod{{status = "disabled", hash = "new", approved_hash = "old"}, {status = "error"}, {status = "loaded", hash = "ok", approved_hash = "ok"}, {status = "disabled_blame"}, {status = "pending_approval"}, {status = "out_of_band"}}
+	for v, i in rows(t, &s, &cp, &cache, "atlas", 6) {
+		testing.expect_value(t, v.(json.Object)["waiting_approval"].(json.Boolean), json.Boolean(i == 0))
+		testing.expect_value(t, v.(json.Object)["needs_you"].(json.Boolean), json.Boolean(i != 2))
+	}
 }

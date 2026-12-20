@@ -457,6 +457,20 @@ tree is refused unless that node's action is unchanged.
     menu's unfiltered fallback order for a collapsed or hidden Bridge.
     In vertical lists J/K follow Down/Up outside text fields. The bundled Answer dialog routes
     1–9 to choices and ⌘Return to submit. A browser shows `status.host_name` and no answer action.
+  - `sessions.open[].attention_tier` is `needs_you` (waiting, error, or a question while
+    not working), `working`, or `done` (otherwise, not the explicit completion flag).
+    `attention_rank` puts needs-you first (1), then unseen (2), working (3), and idle (4).
+    `sort_order` gives one-based positions among all emitted open sessions: `recent` by
+    descending `shown_at`, `name` by lowercase title (default “Untitled session”), `created`
+    by descending ID, and `attention` by rank then recency. Ties use ascending ID.
+  - `workspaces.items[].kind` is `chat`, `dry_dock` (local dock root), or `project`.
+    `listed` means visible by default outside search. `display` is the scope-safe label,
+    with ` · #<id>` appended to names that still collide on the same machine.
+  - `agents.items[].fleet_rank` is 1 for waiting, 2 for error, 3 for a question or open
+    action item, 4 for unseen and 9 otherwise, in that priority order.
+  - `atlas.mods.items[].waiting_approval` means a nonempty hash differs from the approved
+    hash. `needs_you` includes those versions and statuses `pending_approval`, `out_of_band`,
+    `disabled_blame` and `error`.
   - Quick switch combines `sessions.open[].shown_at` with `sessions.history`, `chat_history`
     and the asynchronous `library.history` snapshot. Saved rows use `updated_ts` (Unix seconds).
     An empty or loading library never blocks the initial render.

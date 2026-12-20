@@ -642,7 +642,7 @@ return ui.component{
 		local result = window.last_result or {}
 		for _, w in ipairs(projects) do if w.id == project then label = w.label end end
 		local ws, docks, machines = v.workspaces or {}, {}, {}
-		for _, d in ipairs(ws.docks or {}) do if (d.project or 0) ~= 0 then docks[d.project] = true end end
+		for _, x in ipairs(ws.items or {}) do if x.kind == "dry_dock" then docks[x.id] = true end end
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
 		return {
 			host = ws.host or "This Mac", enabled = ws.machines_enabled == true or (ws.machines_enabled ~= false and #(ws.machines or {}) > 0),

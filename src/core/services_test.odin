@@ -951,7 +951,11 @@ service_logs_local_raw :: proc(t: ^testing.T) {
 	local, _, o := svc_logs_read(0, 0, ui)
 	testing.expect_value(t, local, log)
 	testing.expect(t, string(o["path"].(json.String)) == path, "the local user gets the path")
-	for c in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Control, hub = true}, {kind = .Control}, {kind = .Script}, {kind = .Control, job_run = 7}, {kind = .Panel}, {kind = .Mod}}) {
+	// Local interactive non-job Atlas (.Control) may also read service logs on this Mac.
+	ctl_log, _, ctl_o := svc_logs_read(0, 0, Caller{kind = .Control})
+	testing.expect_value(t, ctl_log, log)
+	testing.expect(t, string(ctl_o["path"].(json.String)) == path, "local non-job Atlas gets the log and path")
+	for c in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Control, hub = true}, {kind = .Script}, {kind = .Control, job_run = 7}, {kind = .Panel}, {kind = .Mod}}) {
 		r := run_command(Service_Logs{id = "u/web"}, c)
 		testing.expectf(t, !r.ok && (r.error == SERVICE_LOGS_MAC_ONLY || c.job_run != 0) && !strings.contains(r.data, "Battery9") && !strings.contains(r.data, "PRIVATE"), "%v: refused, Mac-only: %v", c, r)
 	}

@@ -65,6 +65,7 @@ dg_fx :: proc(t: ^testing.T, tag: string) -> (fx: Dg_Fx, alloc: runtime.Allocato
 	delegation_reset(data)
 	state.settings.mods_enabled = true
 	state.settings.mods_paused = false
+	state.settings.permission_level = .Balanced
 	state.settings.dial_mods = .Balanced
 	state.settings.dial_atlas_memory = .Balanced
 	state.settings.dial_atlas_skills = .Balanced
@@ -462,28 +463,70 @@ delegation_breaker_suspends_only_the_grant :: proc(t: ^testing.T) {
 	agent := dg_agent(501, 42)
 	noisy := dg_grant(t, {"mod:noisy"})
 	calm := dg_grant(t, {"mod:calm"})
-	groups: [5]u64
-	for i in 0 ..< 5 {
+
+	// 1. Balanced (default): >= 10 groups & > 50% undone suspends only the noisy grant.
+	groups_bal: [10]u64
+	for i in 0 ..< 10 {
 		r := dg_save("noisy", fmt.tprintf("return %d\n", i + 1), agent)
-		if !testing.expectf(t, strings.contains(r.data, `"applied":true`), "save %d: %s %s", i, r.error, r.data) do return
+		if !testing.expectf(t, strings.contains(r.data, `"applied":true`), "bal save %d: %s %s", i, r.error, r.data) do return
 		if !testing.expectf(t, len(s.data.groups) > 0, "no group after save %d: %s", i, r.data) do return
-		groups[i] = s.data.groups[len(s.data.groups) - 1].id
+		groups_bal[i] = s.data.groups[len(s.data.groups) - 1].id
 		delegation_close_groups(s, noisy)
 	}
 	testing.expect(t, strings.contains(dg_save("calm", "return 1\n", agent).data, `"applied":true`))
-	r := run_command(Grant_Undo_Group{group = groups[4]}, DG_UI)
-	testing.expect(t, r.ok && strings.contains(r.data, `"suspended":false`))
-	r = run_command(Grant_Undo_Group{group = groups[3]}, DG_UI) // 2 of 5 undone: > 30%
+	// 5 of 10 undone (exactly 50%): holds.
+	for i := 9; i >= 5; i -= 1 {
+		r := run_command(Grant_Undo_Group{group = groups_bal[i]}, DG_UI)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"suspended":false`), "bal undo %d: %s %s", i, r.error, r.data)
+	}
+	// 6th of 10 undone (60% > 50%): trips only noisy.
+	r := run_command(Grant_Undo_Group{group = groups_bal[4]}, DG_UI)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"suspended":true`), "%s", r.data)
 	g, _ := dg_grant_rec(noisy)
 	testing.expect_value(t, g.state, Grant_State.Suspended_Breaker)
 	c, _ := dg_grant_rec(calm)
 	testing.expect_value(t, c.state, Grant_State.Active)
 	testing.expect(t, !state.settings.mods_paused && !mod_check_circuit_breaker(apply_pause = false).tripped, "no global pause")
-	testing.expect(t, strings.contains(dg_save("noisy", "return 9\n", agent).data, `"applied":false`))
+	testing.expect(t, strings.contains(dg_save("noisy", "return 99\n", agent).data, `"applied":false`))
 	testing.expect(t, strings.contains(dg_save("calm", "return 2\n", agent).data, `"applied":true`))
 	testing.expect(t, run_command(Grant_Resume{id = noisy}, DG_UI).ok)
-	testing.expect(t, strings.contains(dg_save("noisy", "return 10\n", agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("noisy", "return 100\n", agent).data, `"applied":true`))
+	delegation_close_groups(s, noisy)
+
+	// 2. Strict: >= 5 groups & > 30% undone suspends.
+	testing.expect(t, run_command(Grant_Resume{id = noisy}, DG_UI).ok)
+	groups_strict: [5]u64
+	for i in 0 ..< 5 {
+		r := dg_save("noisy", fmt.tprintf("return %d\n", 200 + i), agent)
+		if !testing.expectf(t, strings.contains(r.data, `"applied":true`), "strict save %d: %s %s", i, r.error, r.data) do return
+		groups_strict[i] = s.data.groups[len(s.data.groups) - 1].id
+		delegation_close_groups(s, noisy)
+	}
+	testing.expect(t, run_command(Set_Permission_Level{level = .Strict}, DG_UI).ok)
+	r = run_command(Grant_Undo_Group{group = groups_strict[4]}, DG_UI)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"suspended":false`), "strict 1/5: %s", r.data)
+	r = run_command(Grant_Undo_Group{group = groups_strict[3]}, DG_UI) // 2 of 5 (40% > 30%)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"suspended":true`), "strict 2/5: %s", r.data)
+	g, _ = dg_grant_rec(noisy)
+	testing.expect_value(t, g.state, Grant_State.Suspended_Breaker)
+
+	// 3. Free: breaker is off (never trips even past 50%).
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, DG_UI).ok)
+	testing.expect(t, run_command(Grant_Resume{id = noisy}, DG_UI).ok)
+	groups_free: [10]u64
+	for i in 0 ..< 10 {
+		r := dg_save("noisy", fmt.tprintf("return %d\n", 300 + i), agent)
+		if !testing.expectf(t, strings.contains(r.data, `"applied":true`), "free save %d: %s %s", i, r.error, r.data) do return
+		groups_free[i] = s.data.groups[len(s.data.groups) - 1].id
+		delegation_close_groups(s, noisy)
+	}
+	for i := 9; i >= 3; i -= 1 { // 7 of 10 (70%) undone
+		r := run_command(Grant_Undo_Group{group = groups_free[i]}, DG_UI)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"suspended":false`), "free undo %d: %s", i, r.data)
+	}
+	g, _ = dg_grant_rec(noisy)
+	testing.expect_value(t, g.state, Grant_State.Active)
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, DG_UI).ok)
 	dg_check(t)
 }
 

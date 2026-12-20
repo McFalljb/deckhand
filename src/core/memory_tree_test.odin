@@ -138,13 +138,17 @@ memory_tree_write_policy_and_pending_jobs :: proc(t: ^testing.T) {
 	tree_run(t, nap, ctl)
 	state.settings.dial_atlas_memory = .Free
 	tree_run(t, Memory_Note{text = "third", source = "web"}, ctl)
-	tree_run(t, Memory_Note{text = "fourth"}, ctl, false)
-	tree_run(t, Memory_Write{op = "add", target = "memory", text = "over the shared cap"}, ctl, false)
+	// memory_note is decoupled from memory_daily_agent_cap: never locked out by it and never counts against memory_write.
+	tree_run(t, Memory_Note{text = "fourth"}, ctl)
+	tree_run(t, Memory_Write{op = "add", target = "recall", kind = "fact", text = "first markdown write"}, ctl)
+	tree_run(t, Memory_Write{op = "add", target = "recall", kind = "fact", text = "second markdown write"}, ctl)
+	tree_run(t, Memory_Write{op = "add", target = "recall", kind = "fact", text = "over markdown cap"}, ctl, false)
+	tree_run(t, Memory_Note{text = "fifth"}, ctl) // memory_note still succeeds even when memory_write hit cap
 	tree_run(t, Memory_Forget_Block{width = 2}, ctl, false)
 	tree_run(t, Memory_Forget_Block{width = 2}, ui)
 	nap.rev = 1
 	tree_run(t, nap, ctl) // cap reached: bounded compression remains possible
-	testing.expect_value(t, json_path(tree_run(t, Memory_Timeline{pending_only = true}, ctl), "total_pending"), "0")
+	testing.expect_value(t, json_path(tree_run(t, Memory_Timeline{pending_only = true}, ctl), "total_pending"), "2")
 }
 
 @(test)

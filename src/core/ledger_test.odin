@@ -668,6 +668,75 @@ safety_dials_caller_security_and_persistence :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Set_Home{open = false}, {kind = .UI}).ok && !state.home_open && state.focus_widget == "")
 }
 
+@(test)
+permission_level_security_sync_migration_and_persistence :: proc(t: ^testing.T) {
+	_ = lt_home(t, "perm-level", reset_state = true)
+	ui := Caller{kind = .UI}
+
+	// Default is .Balanced; omitted from workspace.json.
+	testing.expect_value(t, permission_level(), Permission_Level.Balanced)
+	saved_def := workspace_json()
+	testing.expect(t, !strings.contains(saved_def, "permission_level") && !strings.contains(saved_def, "dial_mods"))
+
+	// Trust-Root invariant: set_permission_level is strictly .User_Here.
+	for bad in ([]Caller{
+		{kind = .Control},
+		{kind = .Control, hub = true},
+		{kind = .Script},
+		{kind = .Panel, tab_id = 1},
+		{kind = .Mod, mod_id = "m", mod_caps = MOD_CAPS_ALL},
+		{kind = .UI, web = true},
+		{kind = .UI, hub = true},
+	}) {
+		testing.expectf(t, !run_command(Set_Permission_Level{level = .Free}, bad).ok, "set_permission_level must refuse %v", bad)
+	}
+	testing.expect_value(t, permission_level(), Permission_Level.Balanced)
+
+	// set_permission_level syncs all 3 legacy dials and persists/replicates.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, ui).ok)
+	testing.expect(t, permission_level() == .Free && safety_dial_of(.Mods) == .Free && safety_dial_of(.Atlas_Memory) == .Free && safety_dial_of(.Atlas_Skills) == .Free)
+	testing.expect(t, strings.contains(run_command(Get_State{}, ui).data, `"permission_level":"free"`))
+	saved_free := strings.clone(workspace_json(), context.temp_allocator)
+	testing.expect(t, strings.contains(saved_free, `"permission_level":"free"`))
+	state = State{}
+	testing.expect_value(t, workspace_restore(saved_free), "")
+	testing.expect(t, permission_level() == .Free && safety_dial_of(.Mods) == .Free && safety_dial_of(.Atlas_Memory) == .Free && safety_dial_of(.Atlas_Skills) == .Free)
+
+	// Legacy workspace.json migration (no permission_level field):
+	// all 3 Free -> Free; any Strict -> Strict; mixed Free/Balanced -> Balanced.
+	ws_all_free := `{"v":1,"projects":[],"open_sessions":[],"layout":{"left_width":300,"right_width":320,"left_open":true,"right_open":true,"panels":[],"collapsed":[]},"sidebar":{},"settings":{"confirm":{},"confirm_close":{},"dial_mods":"free","dial_atlas_memory":"free","dial_atlas_skills":"free"}}`
+	state = State{}
+	testing.expect_value(t, workspace_restore(ws_all_free), "")
+	testing.expect_value(t, permission_level(), Permission_Level.Free)
+
+	ws_any_strict := `{"v":1,"projects":[],"open_sessions":[],"layout":{"left_width":300,"right_width":320,"left_open":true,"right_open":true,"panels":[],"collapsed":[]},"sidebar":{},"settings":{"confirm":{},"confirm_close":{},"dial_mods":"free","dial_atlas_memory":"strict","dial_atlas_skills":"free"}}`
+	state = State{}
+	testing.expect_value(t, workspace_restore(ws_any_strict), "")
+	testing.expect_value(t, permission_level(), Permission_Level.Strict)
+	testing.expect(t, safety_dial_of(.Mods) == .Free && safety_dial_of(.Atlas_Memory) == .Strict && safety_dial_of(.Atlas_Skills) == .Free)
+
+	ws_mixed_bal := `{"v":1,"projects":[],"open_sessions":[],"layout":{"left_width":300,"right_width":320,"left_open":true,"right_open":true,"panels":[],"collapsed":[]},"sidebar":{},"settings":{"confirm":{},"confirm_close":{},"dial_mods":"free","dial_atlas_memory":"balanced","dial_atlas_skills":"free"}}`
+	state = State{}
+	testing.expect_value(t, workspace_restore(ws_mixed_bal), "")
+	testing.expect_value(t, permission_level(), Permission_Level.Balanced)
+	testing.expect(t, safety_dial_of(.Mods) == .Free && safety_dial_of(.Atlas_Memory) == .Balanced && safety_dial_of(.Atlas_Skills) == .Free)
+
+	// New workspace.json with only permission_level (no legacy dials) sets all 3 dials cleanly.
+	ws_only_pl := `{"v":1,"projects":[],"open_sessions":[],"layout":{"left_width":300,"right_width":320,"left_open":true,"right_open":true,"panels":[],"collapsed":[]},"sidebar":{},"settings":{"confirm":{},"confirm_close":{},"permission_level":"strict"}}`
+	state = State{}
+	testing.expect_value(t, workspace_restore(ws_only_pl), "")
+	testing.expect(t, permission_level() == .Strict && safety_dial_of(.Mods) == .Strict && safety_dial_of(.Atlas_Memory) == .Strict && safety_dial_of(.Atlas_Skills) == .Strict)
+
+	// Mixed dial + Strict round-trip preserves Balanced on the untouched dials.
+	state = State{}
+	testing.expect(t, run_command(Set_Safety_Dial{area = .Mods, level = .Strict}, ui).ok)
+	testing.expect_value(t, permission_level(), Permission_Level.Strict)
+	saved_mixed := strings.clone(workspace_json(), context.temp_allocator)
+	state = State{}
+	testing.expect_value(t, workspace_restore(saved_mixed), "")
+	testing.expect(t, permission_level() == .Strict && safety_dial_of(.Mods) == .Strict && safety_dial_of(.Atlas_Memory) == .Balanced && safety_dial_of(.Atlas_Skills) == .Balanced)
+}
+
 // ---- 7. Single & bulk Undo, OOB repair undo, stale/corrupt/symlink/cred/remote refusals ----
 
 @(test)

@@ -445,7 +445,8 @@ Settings :: struct {
 	codex_account_default: string,
 	agy_account_last:      string, // the Antigravity profile folder a new Antigravity tab last started with (agy_accounts.odin)
 	harness_flags: [Harness]string, // the user's default flags per harness, one line as typed (harness_flags.odin; user-only, this Mac's)
-	// Shared safety dial, master switches, and emergency pause controls (safety_dial.odin; #191/#192)
+	// Unified permission level, legacy safety dials, master switches, and emergency pause controls (safety_dial.odin)
+	permission_level:  Permission_Level, // default .Balanced
 	dial_mods:         Safety_Dial, // default .Balanced
 	dial_atlas_memory: Safety_Dial, // default .Balanced
 	dial_atlas_skills: Safety_Dial, // default .Balanced

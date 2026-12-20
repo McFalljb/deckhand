@@ -65,8 +65,8 @@ GRANT_TARGETS_MAX :: 32
 GRANT_TEXT_MAX :: 128
 GRANT_GROUP_IDLE_SECS :: 30 * 60 // a save after this long starts a new history group
 GRANT_WEB_FRESH_SECS :: 10 * 60 // a paired browser creates or widens a grant only this soon after pairing
-GRANT_BREAKER_MIN_GROUPS :: 5
-GRANT_BREAKER_UNDO_RATIO :: 0.30
+GRANT_BREAKER_MIN_GROUPS :: 10
+GRANT_BREAKER_UNDO_RATIO :: 0.50
 
 Grant_Action :: enum u8 {
 	Ui_Layout,
@@ -973,11 +973,13 @@ delegation_close_groups :: proc(s: ^Delegation_Store, grant_id: u64) {
 	_ = delegation_save_locked(s)
 }
 
-// The undo-rate breaker for one grant: >= 5 groups and > 30% of them undone suspends it alone.
+// The undo-rate breaker for one grant: thresholds follow permission_level() (undo_breaker_thresholds):
+// Strict >= 5 & > 30%, Balanced >= 10 & > 50%, Free off.
 @(private = "file")
 delegation_breaker_locked :: proc(g: ^Grant) -> bool {
-	if g.state != .Active || g.groups < GRANT_BREAKER_MIN_GROUPS do return false
-	if f64(g.undone_groups) / f64(g.groups) <= GRANT_BREAKER_UNDO_RATIO do return false
+	min_groups, max_ratio, enabled := undo_breaker_thresholds()
+	if !enabled || g.state != .Active || g.groups < min_groups do return false
+	if f64(g.undone_groups) / f64(g.groups) <= max_ratio do return false
 	g.state = .Suspended_Breaker
 	g.ended = "suspended: too many of its changes were undone"
 	return true

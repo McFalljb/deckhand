@@ -124,3 +124,52 @@ overview_counts_active_proposals :: proc(t: ^testing.T) {
 	_ = os.remove(pending_proposals_path(context.temp_allocator))
 	_ = pending_proposals_refresh()
 }
+
+// Bucket B.1 read-only commands admit local non-job .Control (Atlas) and refuse job runs,
+// remote hubs, .Panel, .Mod, and .Script; instruction_plan refuses apply=true for .Control.
+@(test)
+b1_readonly_commands_control_authority_matrix :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	root := tk_dir(t, "dh-b1-auth")
+	notes := fmt.tprintf("%s/notes", root)
+	data := fmt.tprintf("%s/data", root)
+	os.make_directory_all(fmt.tprintf("%s/memory", notes))
+	os.make_directory_all(data)
+	tk_home(t, data)
+	state.settings.home_dir = notes
+	mod_host_reset(data, no_spawn = true)
+	defer mod_host_reset()
+	ledger_reset(data)
+	defer ledger_reset()
+
+	ctl := Caller{kind = .Control}
+	ctl_job := Caller{kind = .Control, job_run = 42}
+	ctl_hub := Caller{kind = .Control, hub = true}
+	ui_hub := Caller{kind = .UI, hub = true}
+	panel := Caller{kind = .Panel, tab_id = 1}
+	mod := Caller{kind = .Mod, mod_id = "m", mod_caps = MOD_CAPS_ALL}
+	script := Caller{kind = .Script}
+
+	b1_read := []Command{
+		Atlas_Overview{},
+		Proposal_List{},
+		Rejection_List{},
+		Instruction_Plan{},
+		Dry_Dock_List{},
+		Memory_List{},
+	}
+	for cmd in b1_read {
+		r_ctl := run_command(cmd, ctl)
+		testing.expectf(t, r_ctl.ok, "%s should succeed for local non-job .Control: %s", command_type(cmd), r_ctl.error)
+		for bad in ([]Caller{ctl_job, ctl_hub, ui_hub, panel, mod, script}) {
+			r_bad := run_command(cmd, bad)
+			testing.expectf(t, !r_bad.ok, "%s must refuse %v", command_type(cmd), bad)
+		}
+	}
+
+	// instruction_plan with apply=true MUST remain refused for .Control (read-only in PR 1).
+	r_apply_ctl := run_command(Instruction_Plan{apply = true}, ctl)
+	testing.expect(t, !r_apply_ctl.ok, "instruction_plan apply=true must refuse .Control")
+	r_apply_ui := run_command(Instruction_Plan{apply = true}, Caller{kind = .UI})
+	testing.expectf(t, r_apply_ui.ok, "instruction_plan apply=true must succeed for local UI: %s", r_apply_ui.error)
+}

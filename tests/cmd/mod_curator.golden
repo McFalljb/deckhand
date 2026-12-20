@@ -6,7 +6,8 @@ fixture mods
 mask hash [0-9a-f]{64}
 files -data/ledger* -data/harness-* -data/mods/*/*
 
-# -- 3 agent mods, each updated: 6 changes with backups; 2 reverted is 2/6 (33%), not 2/8: paused
+# -- 3 agent mods, each updated: 6 changes with backups; under Strict (>= 5 & > 30%), 2 reverted
+# is 2/6 (33%), not 2/8: paused
 as control
 > {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
   [control] {"ok":true,"data":{"id":"dil_mod_0","status":"loaded","host_mode":"shared_display"}}
@@ -58,16 +59,23 @@ as control
   [control] {"ok":true,"data":{"id":"dil_mod_2","status":"loaded","host_mode":"shared_display"}}
   @ data/mod-state.json mods.dil_mod_2.approved_hash = "<hash>"
 as ui
+> {"type":"set_permission_level","level":"strict"}
+  [ui] {"ok":true}
+  ~ settings.settings.dial_atlas_memory = "strict"
+  ~ settings.settings.dial_atlas_skills = "strict"
+  ~ settings.settings.dial_mods = "strict"
+  ~ settings.settings.permission_level = "strict"
 > {"type":"mod_revert","id":"dil_mod_0"}
   [ui] {"ok":true,"data":{"id":"dil_mod_0","status":"disabled","reverted":true}}
-  @ data/mod-state.json mods.dil_mod_0.approved_hash = "<hash>"
   @ data/mod-state.json mods.dil_mod_0.hold = "disabled"
+  ~ notifications.notices.items.# = 1
+  ~ notifications.notices.items[0] = {at = <now>, claude = false, code = "", codex = false, from_mod = false, harness = "", id = 1, job_id = "", kind = "error", machine = 0, pi_session_id = "", place = "Mod dil_mod_0 needs approval", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "mod dil_mod_0 v1.0.0 caps=[\"display\"] — approve in Atlas → Skills & Mods"}
 > {"type":"mod_revert","id":"dil_mod_1"}
   [ui] {"ok":true,"data":{"id":"dil_mod_1","status":"disabled","reverted":true}}
-  @ data/mod-state.json mods.dil_mod_1.approved_hash = "<hash>"
   @ data/mod-state.json mods.dil_mod_1.hold = "disabled"
-  ~ notifications.notices.items.# = 1
-  ~ notifications.notices.items[0] = {at = <now>, claude = false, code = "", codex = false, from_mod = false, harness = "", id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "2 of 6 agent mod changes (33%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
+  ~ notifications.notices.items.# = 3
+  ~ notifications.notices.items[1] = {at = <now>, claude = false, code = "", codex = false, from_mod = false, harness = "", id = 2, job_id = "", kind = "error", machine = 0, pi_session_id = "", place = "Mod dil_mod_1 needs approval", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "mod dil_mod_1 v1.0.0 caps=[\"display\"] — approve in Atlas → Skills & Mods"}
+  ~ notifications.notices.items[2] = {at = <now>, claude = false, code = "", codex = false, from_mod = false, harness = "", id = 3, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "2 of 6 agent mod changes (33%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
   ~ settings.settings.mods_paused = true
 show mod_breaker
   tripped=true agent_changes=6 reverted=2

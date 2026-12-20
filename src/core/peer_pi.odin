@@ -26,9 +26,8 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
-PEER_PI_TABS_PER_OWNER_MAX :: 8
-PEER_PI_TABS_GLOBAL_MAX :: 16
-PEER_PI_SPAWNS_PER_OWNER_MAX :: 32
+PEER_PI_TABS_PER_OWNER_MAX :: 16
+PEER_PI_TABS_GLOBAL_MAX :: 32
 PEER_PI_OUTBOX_MAX :: 16
 PEER_PI_TOMBSTONES_MAX :: 32
 PEER_PI_MODEL_MAX :: 160
@@ -113,8 +112,6 @@ peer_tabs: map[u64]Peer_Tab_Entry
 @(private = "file")
 peer_outbox: map[u64]Peer_Outbox_Queue
 @(private = "file")
-peer_spawn_counts: map[u64]int
-@(private = "file")
 peer_tombstones: [dynamic]Peer_Tombstone
 @(private = "file")
 peer_req_seq: u64
@@ -155,8 +152,6 @@ peer_pi_reset :: proc() {
 	}
 	delete(peer_outbox)
 	peer_outbox = {}
-	delete(peer_spawn_counts)
-	peer_spawn_counts = {}
 	for &tb in peer_tombstones {
 		delete(tb.owner_pi_session_id)
 		delete(tb.title)
@@ -530,9 +525,6 @@ peer_pi_open_apply :: proc(c: Pi_Tab_Open, caller: Caller) -> (Result, bool) {
 		if live_owned >= PEER_PI_TABS_PER_OWNER_MAX {
 			return fail(fmt.tprintf("this tab already owns %d live peer pi tabs (max %d)", live_owned, PEER_PI_TABS_PER_OWNER_MAX)), false
 		}
-		if peer_spawn_counts[caller.tab_id] >= PEER_PI_SPAWNS_PER_OWNER_MAX {
-			return fail(fmt.tprintf("peer pi tab spawn limit reached for this tab (max %d)", PEER_PI_SPAWNS_PER_OWNER_MAX)), false
-		}
 	}
 
 	proj, at, session_dir, cwd_err := peer_resolve_cwd(c.cwd, caller)
@@ -583,9 +575,6 @@ peer_pi_open_apply :: proc(c: Pi_Tab_Open, caller: Caller) -> (Result, bool) {
 		pending_name        = title != "" ? strings.clone(title) : "",
 		pending_prompt      = prompt_trimmed != "" ? strings.clone(c.prompt) : "",
 		created_at          = time.tick_now(),
-	}
-	if caller.tab_id != 0 {
-		peer_spawn_counts[caller.tab_id] = peer_spawn_counts[caller.tab_id] + 1
 	}
 
 	b := strings.builder_make(context.temp_allocator)
@@ -1106,7 +1095,6 @@ peer_pi_on_session_closed :: proc(s: ^Open_Session, caller: Caller) {
 		delete(q.items)
 		delete_key(&peer_outbox, tab.id)
 	}
-	delete_key(&peer_spawn_counts, tab.id)
 	for i := len(peer_tombstones) - 1; i >= 0; i -= 1 {
 		if peer_tombstones[i].owner_tab == tab.id {
 			delete(peer_tombstones[i].owner_pi_session_id)

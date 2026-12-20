@@ -13,10 +13,26 @@ import "core:time"
 // explicit Strict becoming "agents only propose here"; Balanced and Free grant nothing new.
 //
 // Security invariant:
-// - set_safety_dial and set_mods_enabled are strictly .User_Here (only the
+// - set_permission_level, set_safety_dial, and set_mods_enabled are strictly .User_Here (only the
 //   local user at this Mac; never agents, control, scripts, mods, hubs, or paired web browsers).
 // - set_mods_paused is .User (local user and paired web/phone; never
 //   agents, control, scripts, mods, or tabs).
+
+Permission_Level :: enum u8 {
+	Balanced, // default (zero value): safe, backward-compatible default
+	Strict,
+	Free,
+}
+
+PERMISSION_LEVEL_NAMES := [Permission_Level]string {
+	.Balanced = "balanced",
+	.Strict   = "strict",
+	.Free     = "free",
+}
+
+Set_Permission_Level :: struct {
+	level: Permission_Level `cmd:"names=permission_level"`,
+}
 
 Safety_Dial :: enum u8 {
 	Balanced, // default (zero value): safe, backward-compatible default
@@ -72,6 +88,30 @@ Set_Project_Memory_Link :: struct {
 	linked: bool,
 }
 
+permission_level :: proc() -> Permission_Level {
+	return state.settings.permission_level
+}
+
+permission_level_from_dials :: proc(mods, mem, skills: Safety_Dial) -> Permission_Level {
+	if mods == .Free && mem == .Free && skills == .Free do return .Free
+	if mods == .Strict || mem == .Strict || skills == .Strict do return .Strict
+	return .Balanced
+}
+
+// Undo-rate circuit breaker thresholds for mods (mod_host.odin) and delegated grants
+// (delegation.odin), tied to permission_level():
+//   Strict:   >= 5 changes/groups and > 30% undone
+//   Balanced: >= 10 changes/groups and > 50% undone
+//   Free:     off (never trips)
+undo_breaker_thresholds :: proc() -> (min_count: int, max_ratio: f64, enabled: bool) {
+	switch permission_level() {
+	case .Strict:   return 5, 0.30, true
+	case .Balanced: return 10, 0.50, true
+	case .Free:     return 0, 0, false
+	}
+	return 10, 0.50, true
+}
+
 safety_dial_of :: proc(area: Safety_Area) -> Safety_Dial {
 	switch area {
 	case .Mods:         return state.settings.dial_mods
@@ -89,21 +129,62 @@ mods_active :: proc() -> bool {
 	return state.settings.mods_enabled && !state.settings.mods_paused
 }
 
+apply_set_permission_level :: proc(c: Set_Permission_Level) -> (Result, bool) {
+	dial: Safety_Dial
+	switch c.level {
+	case .Balanced: dial = .Balanced
+	case .Strict:   dial = .Strict
+	case .Free:     dial = .Free
+	case:           return fail("unknown permission level"), false
+	}
+	if state.settings.permission_level == c.level &&
+		state.settings.dial_mods == dial &&
+		state.settings.dial_atlas_memory == dial &&
+		state.settings.dial_atlas_skills == dial {
+		return {ok = true}, false
+	}
+	prev := state.settings.permission_level
+	state.settings.permission_level = c.level
+	state.settings.dial_mods = dial
+	state.settings.dial_atlas_memory = dial
+	state.settings.dial_atlas_skills = dial
+	if prev == .Free && c.level != .Free {
+		mod_host_enforce_agent_cap()
+	}
+	return {ok = true}, true
+}
+
 apply_set_safety_dial :: proc(c: Set_Safety_Dial) -> (Result, bool) {
+	changed := false
 	switch c.area {
 	case .Mods:
-		if state.settings.dial_mods == c.level do return {ok = true}, false
-		state.settings.dial_mods = c.level
+		if state.settings.dial_mods != c.level {
+			state.settings.dial_mods = c.level
+			changed = true
+		}
 	case .Atlas_Memory:
-		if state.settings.dial_atlas_memory == c.level do return {ok = true}, false
-		state.settings.dial_atlas_memory = c.level
+		if state.settings.dial_atlas_memory != c.level {
+			state.settings.dial_atlas_memory = c.level
+			changed = true
+		}
 	case .Atlas_Skills:
-		if state.settings.dial_atlas_skills == c.level do return {ok = true}, false
-		state.settings.dial_atlas_skills = c.level
+		if state.settings.dial_atlas_skills != c.level {
+			state.settings.dial_atlas_skills = c.level
+			changed = true
+		}
 	case:
 		return fail("unknown safety dial area"), false
 	}
-	return {ok = true}, true
+	prev := state.settings.permission_level
+	next := permission_level_from_dials(state.settings.dial_mods, state.settings.dial_atlas_memory, state.settings.dial_atlas_skills)
+	if state.settings.permission_level != next {
+		state.settings.permission_level = next
+		changed = true
+	}
+	if prev == .Free && next != .Free {
+		mod_host_enforce_agent_cap()
+	}
+	return {ok = true}, changed
 }
 
 apply_set_mods_enabled :: proc(c: Set_Mods_Enabled) -> (Result, bool) {

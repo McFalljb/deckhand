@@ -1423,6 +1423,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		l := s.settings.job_limits
 		key(&st, "job_limits")
 		fmt.sbprintf(st.b, `{{"max_cost":%v,"timeout":%d,"max_turns":%d,"day":%v,"week":%v,"month":%v,"concurrency":%d,"loop_calls":%d,"stall":%d,"fail_pause":%d}}`, l.max_cost, l.timeout, l.max_turns, l.day, l.week, l.month, l.concurrency, limit_loop(), limit_stall(), limit_fail())
+		kv_str(&st, "permission_level", PERMISSION_LEVEL_NAMES[s.settings.permission_level])
 		kv_str(&st, "dial_mods", SAFETY_DIAL_NAMES[s.settings.dial_mods])
 		kv_str(&st, "dial_atlas_memory", SAFETY_DIAL_NAMES[s.settings.dial_atlas_memory])
 		kv_str(&st, "dial_atlas_skills", SAFETY_DIAL_NAMES[s.settings.dial_atlas_skills])

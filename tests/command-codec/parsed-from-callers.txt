@@ -879,6 +879,7 @@ Set_Panel.open
 Set_Panel.panel
 Set_Panel_Collapsed.collapsed
 Set_Panel_Collapsed.panel
+Set_Permission_Level.level
 Set_Pi_Extension.name
 Set_Pi_Extension.on
 Set_Pi_Path.path

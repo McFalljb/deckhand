@@ -1040,6 +1040,8 @@ Command :: union {
 	Memory_Timeline,
 	Memory_Nap,
 	Memory_Forget_Block,
+	// Unified permission level (safety_dial.odin)
+	Set_Permission_Level,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1129,6 +1131,7 @@ WEB_REFUSED := [?]string{
 	"memory_note",
 	"memory_timeline",
 	"memory_nap",
+	"service_logs",
 }
 
 // Whether a paired browser may send a command of this type and who (caller_may; web.hello's methods).
@@ -1327,6 +1330,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	}
 	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
+	if spec.who == .User_Control && (caller.hub || (caller.kind == .UI && window_link_hub()) || caller.job_run != 0) do return false // .User_Control: local user, paired web, and local interactive non-job control only (never remote hubs or jobs)
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
 	#partial switch _ in cmd {
 	case Search_Chats, Reset_Project_Harnesses, Action_Item_Answer:
@@ -1370,6 +1374,8 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 		return err == ""
 	case Memory_Forget_Block:
 		return memory_is_local_user(caller)
+	case Instruction_Plan:
+		if c.apply && caller.kind == .Control do return false
 	}
 	if ms, is_ms := cmd.(Memory_Search); is_ms {
 		return memory_caller_may_search(caller, ms)
@@ -2077,6 +2083,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_ledger_record(c)
 	case Ledger_Undo:
 		return apply_ledger_undo(c, caller)
+	case Set_Permission_Level:
+		return apply_set_permission_level(c)
 	case Set_Safety_Dial:
 		return apply_set_safety_dial(c)
 	case Set_Mods_Enabled:

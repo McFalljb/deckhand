@@ -45,9 +45,9 @@ fixture rm data/mod-state.json
 > {"type":"mod.action","mod_id":"focus_helper","action_id":"run"}
 set mods stop
 
-# -- the undo circuit breaker: 5 agent changes (the fewest it judges), 1 reverted (20%) holds; a
-# 2nd (40%) pauses mods with a notice; a resume sets the watermark, so the old history does not
-# trip it again
+# -- the undo circuit breaker (Strict: >= 5 changes & > 30% undone): 5 agent changes, 1 reverted
+# (20%) holds; a 2nd (40%) pauses mods with a notice; a resume sets the watermark, so the old
+# history does not trip it again
 as control
 > {"type": "mod_propose", "id": "cb_mod_0", "manifest_toml": "id = \"cb_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
 > {"type": "mod_propose", "id": "cb_mod_1", "manifest_toml": "id = \"cb_mod_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
@@ -55,6 +55,7 @@ as control
 > {"type": "mod_propose", "id": "cb_mod_3", "manifest_toml": "id = \"cb_mod_3\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
 > {"type": "mod_propose", "id": "cb_mod_4", "manifest_toml": "id = \"cb_mod_4\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
 as ui
+> {"type":"set_permission_level","level":"strict"}
 > {"type":"mod_revert","id":"cb_mod_0"}
 show mod_breaker
 > {"type":"mod_revert","id":"cb_mod_1"}

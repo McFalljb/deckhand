@@ -31,8 +31,12 @@ TM_FIXTURES := [?]Tr_Verb {
 		mod_host_reset(data, no_spawn = true)
 		harness_overlays_reset(data)
 		state.settings.mods_enabled, state.settings.mods_paused, state.settings.mods_resumed_ts = true, false, 0
+		state.settings.permission_level = .Balanced
 		state.settings.dial_mods = .Balanced
+		mod_active_agent_cap_override = -1
 		testing.cleanup(tr.t, proc(_: rawptr) {
+			mod_active_agent_cap_override = -1
+			state.settings.permission_level = .Balanced
 			mod_host_reset()
 			harness_overlays_reset()
 		}, nil)
@@ -69,6 +73,12 @@ TM_SETS := [?]Tr_Verb {
 		n, ok := strconv.parse_i64(args[0] if len(args) == 1 else "", 10)
 		if !ok || n <= 0 do tr_fail(tr, "set ledger_ago SECONDS")
 		else do ledger_set_change_ts_for_test("", time.now()._nsec / 1e9 - n)
+	}},
+	// mod_cap N: override the active agent mod cap for compact transcript tests (-1 restores default 128)
+	{"mod_cap", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
+		n, ok := strconv.parse_int(args[0] if len(args) == 1 else "", 10)
+		if !ok || n < -1 do tr_fail(tr, "set mod_cap N")
+		else do mod_active_agent_cap_override = n
 	}},
 }
 

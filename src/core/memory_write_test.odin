@@ -520,6 +520,17 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	testing.expect_value(t, ledger_count_recent_changes(.Memory, 86400, exclude_user = true), 2)
 	r_u3 := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Hits cap 2/2"}, ctl)
 	testing.expect(t, !r_u3.ok && strings.contains(r_u3.error, "daily memory write limit"))
+
+	// Permission-level derived daily caps (Strict=50, Balanced=200, Free=unlimited).
+	memory_daily_agent_cap = -1
+	testing.expect(t, run_command(Set_Permission_Level{level = .Strict}, ui).ok)
+	testing.expect_value(t, memory_effective_daily_agent_cap(), MEMORY_DAILY_AGENT_WRITE_CAP_STRICT)
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, ui).ok)
+	testing.expect_value(t, memory_effective_daily_agent_cap(), MEMORY_DAILY_AGENT_WRITE_CAP_BALANCED)
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, ui).ok)
+	testing.expect_value(t, memory_effective_daily_agent_cap(), 0)
+	testing.expect(t, run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Uncapped under Free"}, ctl).ok)
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, ui).ok)
 	hit += {.Daily_Cap_And_Multi_File_Unit}
 
 	mw_check_file(t, fx, "USER.md", "user")

@@ -247,7 +247,7 @@ codex_zst_managed_skill_usage_dedup_and_unmanaged_isolation :: proc(t: ^testing.
 	}
 
 	u_dep, st_dep, f_dep := lookup_skill("codex-deploy-check")
-	testing.expectf(t, f_dep && u_dep == 1 && st_dep == "draft", "expected codex-deploy-check uses=1 draft, got uses=%d status=%s", u_dep, st_dep)
+	testing.expectf(t, f_dep && u_dep == 1 && st_dep == "active", "expected codex-deploy-check uses=1 active (Balanced graduates after 1 use), got uses=%d status=%s", u_dep, st_dep)
 	u_exp, _, f_exp := lookup_skill("codex-export-check")
 	testing.expectf(t, f_exp && u_exp == 1, "expected codex-export-check uses=1, got %d", u_exp)
 	u_dol, _, f_dol := lookup_skill("codex-dollar-skill")
@@ -256,7 +256,7 @@ codex_zst_managed_skill_usage_dedup_and_unmanaged_isolation :: proc(t: ^testing.
 	testing.expectf(t, f_nev && u_nev == 0, "failed read and traversal must NOT increment never-used-skill, got %d", u_nev)
 
 	// Re-parsing the EXACT same .jsonl.zst 3 more times (plus a plain .jsonl twin with the SAME session_id)
-	// MUST NEVER double-count or falsely auto-graduate codex-deploy-check!
+	// MUST NEVER double-count codex-deploy-check!
 	for _ in 0 ..< 3 {
 		_, _, _, _, _, rep_ok := memory_chunk_codex_transcript(src1, context.temp_allocator)
 		testing.expect(t, rep_ok, "re-parse .jsonl.zst")
@@ -266,7 +266,7 @@ codex_zst_managed_skill_usage_dedup_and_unmanaged_isolation :: proc(t: ^testing.
 	testing.expect(t, twin_ok, "parse .jsonl twin")
 
 	u_dep2, st_dep2, _ := lookup_skill("codex-deploy-check")
-	testing.expectf(t, u_dep2 == 1 && st_dep2 == "draft", "re-indexing same session must NOT double-increment or auto-graduate (uses=%d status=%s)", u_dep2, st_dep2)
+	testing.expectf(t, u_dep2 == 1 && st_dep2 == "active", "re-indexing same session must NOT double-increment (uses=%d status=%s)", u_dep2, st_dep2)
 	u_exp2, _, _ := lookup_skill("codex-export-check")
 	testing.expect_value(t, u_exp2, 1)
 	u_dol2, _, _ := lookup_skill("codex-dollar-skill")

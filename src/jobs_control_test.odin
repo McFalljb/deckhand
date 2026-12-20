@@ -482,9 +482,9 @@ jobs_control_as_atlas :: proc(t: ^testing.T) {
 	JC := core.Caller{kind = .Control, job_run = ref}
 	ATLAS :: core.Caller{kind = .Control}
 
-	// listed and allowed as for Atlas, but the job commands
+	// listed and allowed as for Atlas, except job commands and interactive-only .User_Control commands
 	for s in core.COMMAND_SPECS {
-		if core.job_command_type(s.type) {
+		if core.job_command_type(s.type) || s.who == .User_Control {
 			testing.expectf(t, !core.caller_may_list(JC, s), "%s: not listed for a job run", s.type)
 			continue
 		}

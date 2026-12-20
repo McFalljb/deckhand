@@ -289,6 +289,11 @@ tab_term_facts_tick :: proc(now: time.Tick) {
 // only while one is attached over core.sock; changed only when one flips.
 tab_live_tick :: proc() {
 	if !window_link_is_sock() do return
+	tab_live_refresh()
+}
+
+@(private)
+tab_live_refresh :: proc() {
 	changed := false
 	for &s in state.open_sessions do for &tab in s.tabs {
 		l: Tab_Live
@@ -304,6 +309,7 @@ tab_live_tick :: proc() {
 			l.claude_typed = claude_typed(tab.id)
 			l.claude_quiet = claude_hooks_silent(&tab) && !claude_status_dismissed(tab.id)
 			l.codex_signed_out = codex_signed_out_due(&tab)
+			l.codex_plain = harness_is_codex(ct.harness) && codex_plain_version(tab.id) != ""
 			l.claude_restart = claude_restart_class(&tab)
 			l.claude_status = claude_status_message(&tab)
 			l.claude_background = claude_background_running(tab.id)

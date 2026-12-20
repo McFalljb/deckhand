@@ -38,6 +38,20 @@ end
 
 local ICON = {pi = "harness_pi", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell", claude = "harness_claude", codex = "harness_codex",
 	browser = "eye", changes = "file_doc", editor = "file_code", markdown = "file_doc", app = "deck"}
+local function peer_mute_control(t, p)
+	if not t or not t.peer_supported then return nil end
+	if not p.web then
+		return ui.toggle{key = "peer_mute", label = t.peer_muted and "Muted" or "Mute peers",
+			desc = t.peer_muted and "Unmute peer messages" or "Mute peer messages",
+			on = t.peer_muted == true,
+			on_toggle = deck.act("peer_set_mute", {tab_id = t.id, muted = not t.peer_muted}),
+			ui.tooltip{key = "tip", t.peer_muted and "Unmute peer messages for this tab" or "Mute incoming peer messages for this tab"}}
+	elseif t.peer_muted then
+		return ui.badge{key = "peer_muted_status", "Muted · Manage on Mac", tone = "muted"}
+	end
+	return nil
+end
+
 -- The focused tab's own tools: Restart an exited agent, Reload, Continue elsewhere, Keep a
 -- preview, Markdown source, browser comments (send, edit, delete), close.
 local function tab_tools(t, p, st, compact)
@@ -86,6 +100,8 @@ local function tab_tools(t, p, st, compact)
 		kids[#kids + 1] = ui.toggle{key = "comment_list", label = "Edit comments", on = p.comments_open,
 			on_toggle = ui.intent("comments", {open = not p.comments_open, serial = p.edit_serial})}
 	end
+	local pm = peer_mute_control(t, p)
+	if pm then kids[#kids + 1] = pm end
 	if compact and not t.pinned and t.id ~= p.main_tab then
 		kids[#kids + 1] = kit.icon_button{key = "close", icon = "close", label = "Close tab…", on_press = deck.act("close_tab", {tab_id = t.id})}
 	end
@@ -225,6 +241,13 @@ local function alerts(t, p, st)
 	return #rows > 0 and ui.column{key = "alerts", role = "alert", gap = 4, pad = {5, 12}, bg = "pop", table.unpack(rows)} or false
 end
 
+-- Per-item peer messaging notice bar (completely separate from claude_held): delegates to
+-- deckhand.peer_notices so desktop, Atlas Home, and compact sessions share one implementation.
+local function peer_notices_bar(t)
+	if not t or #(t.peer_notices or {}) == 0 then return false end
+	return ui.use("deckhand.peer_notices", {key = "peer_bar"})
+end
+
 -- Both New tab and Quick switch ask the core for declarations. Only a fresh
 -- private reply for this session opens the chooser, never one left at reload.
 local app_floor
@@ -313,7 +336,7 @@ local function strip(p, st, compact)
 				tab_tools(focused, p, st, compact),
 			},
 			st.new_open and kit.menu{key = "new_menu", label = "New tab", on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
-			alerts(focused, p, st), open_file,
+			alerts(focused, p, st), peer_notices_bar(focused), open_file,
 			handoff_menu(focused, st),
 			comment_list(focused, p, st),
 		}
@@ -331,7 +354,7 @@ local function strip(p, st, compact)
 		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
 		comments and tools and ui.row{key = "comment_actions", pad = {4, 8}, tools} or false,
-		alerts(focused, p, st), open_file,
+		alerts(focused, p, st), peer_notices_bar(focused), open_file,
 		comment_list(focused, p, st),
 	}
 end
@@ -508,12 +531,20 @@ local function view(p, st, compact, placement)
 		ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}} or false
 	if p.home and cur == "sessions" then
 		-- Atlas's page lists the tabs opened in it (atlas.lua); the one in front keeps its own tools
-		-- here, without the session's bars, and a close with unsent comments still asks
-		local t = p.home_open and p.focused and not p.focused.pinned and p.focused or nil
+		-- here, without the session's bars, and a close with unsent comments still asks.
+		-- Pinned peer-supported tabs (Atlas Home's primary Pi tab) still expose their peer Mute toggle.
+		local active_home = p.home_open and p.focused or nil
+		local t = active_home and not active_home.pinned and active_home or nil
 		if t then comment_state(p, st) end
+		local tools = t and tab_tools(t, p, st, compact) or false
+		if not tools and active_home then
+			local pm = peer_mute_control(active_home, p)
+			if pm then tools = kit.toolbar{key = "tab_tools", label = "Tab actions", pm} end
+		end
 		return ui.column{key = "work", holder, sheets and ui.row{key = "context", sheets} or false,
-			t and tab_tools(t, p, st, compact) or false,
+			tools,
 			t and alerts(t, {closed_page = p.closed_page, comments = p.comments, session = p.session, web = p.web}, st) or false,
+			peer_notices_bar(active_home),
 			t and comment_list(t, p, st) or false,
 			t and p.changes and ui.use("deckhand.changes", {key = "changes"}) or false,
 			p.ask and comments_ask(p.ask, compact) or false}

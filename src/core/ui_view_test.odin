@@ -3344,3 +3344,215 @@ ui_view_permission_level_and_confirm_sync :: proc(t: ^testing.T) {
 		testing.expect_value(t, int(safety["confirm_overrides_count"].(json.Float)), 2)
 	}
 }
+
+// Wave 2 PR 6: tabs projection exposes peer_muted, peer_supported (strictly matching
+// peer_endpoint_of eligibility), and peer_notices safe headers with zero untrusted body bytes.
+@(test)
+ui_view_peer_notices_and_mute :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	peer_mail_reset()
+	defer peer_mail_reset()
+	peer_mail_bridge_connected = proc(tab_id: u64) -> bool {return false}
+	peer_mail_agent_nudge_hook = proc(tab: ^Tab, nudge: string) -> string {return ""}
+
+	root := tk_dir(t, "peer-ui-proj")
+	chats_dir := tk_dir(t, "peer-ui-chats")
+	append(&state.projects, Project{id = 1, group = .Projects, label = "repo", cwd = root})
+	append(&state.projects, Project{id = 2, group = .Chats, label = "Chats", cwd = chats_dir})
+
+	s1 := Open_Session{id = 10, project_id = 1, title = "Review /Users/someone/secret-path/repo", cwd = root, pi_session_id = "pi-sess-10"}
+	append(&s1.tabs, Tab{id = 100, kind = Pi_Tab{}, title = "pi", status = .Running, agent = .Idle})
+	append(&s1.tabs, Tab{id = 101, kind = Agent_Tab{harness = .Claude, session_id = "cl-sess-101"}, title = "Claude", status = .Running})
+	append(&s1.tabs, Tab{id = 102, kind = Agent_Tab{harness = .Codex, session_id = "cx-sess-102"}, title = "Codex", status = .Running})
+	append(&s1.tabs, Tab{id = 103, kind = Agent_Tab{harness = .Codex, session_id = "cx-plain-103"}, title = "Old Codex", status = .Running})
+	append(&s1.tabs, Tab{id = 104, kind = Agent_Tab{harness = .Copilot, session_id = "cp-sess-104"}, title = "Copilot", status = .Running})
+	append(&s1.tabs, Tab{id = 105, kind = Agent_Tab{harness = .Agy, session_id = "agy-105"}, title = "Agy", status = .Running})
+	append(&s1.tabs, Tab{id = 106, kind = Shell_Tab{}, title = "zsh", status = .Running})
+	append(&s1.tabs, Tab{id = 107, kind = Editor_Tab{path = fmt.tprintf("%s/a.odin", root)}, title = "a.odin", status = .Running})
+	append(&s1.tabs, Tab{id = 108, kind = Browser_Tab{}, title = "Browser", status = .Running})
+	append(&s1.tabs, Tab{id = 109, kind = Pi_Tab{}, title = "pi-exited", status = .Exited})
+	append(&s1.tabs, Tab{id = 110, machine = 2, kind = Pi_Tab{}, title = "remote-pi", status = .Running})
+	s1.active_tab = 101
+	append(&state.open_sessions, s1)
+
+	s2 := Open_Session{id = 20, project_id = 2, title = "Chat", cwd = chats_dir, pi_session_id = "chat-20"}
+	append(&s2.tabs, Tab{id = 200, kind = Pi_Tab{}, title = "pi-chat", status = .Running})
+	append(&state.open_sessions, s2)
+
+	s3 := Open_Session{id = 30, home = true, title = "Atlas", cwd = root, pi_session_id = "atlas-30"}
+	append(&s3.tabs, Tab{id = 300, kind = Pi_Tab{}, title = "Atlas", status = .Running})
+	append(&state.open_sessions, s3)
+	state.current_session = 10
+
+	codex_plain_set(103, "0.158.0")
+	defer codex_plain_forget(103)
+
+	find_item :: proc(tabs_json: string, tab_id: u64) -> (json.Object, bool) {
+		v, err := json.parse_string(tabs_json, allocator = context.temp_allocator)
+		if err != nil do return nil, false
+		for item in v.(json.Object)["items"].(json.Array) {
+			o := item.(json.Object)
+			if u64(o["id"].(json.Float)) == tab_id do return o, true
+		}
+		return nil, false
+	}
+
+	// 1. peer_supported matches live local Pi, Claude, Codex-hooks, Copilot, and Atlas Home only.
+	tabs_initial, hash_initial := ui_view_json(&state, "tabs", {})
+	want_supported := [?]struct {
+		id:        u64,
+		supported: bool,
+	}{
+		{100, true},  // running local Pi
+		{101, true},  // running local Claude
+		{102, true},  // running local Codex (hooks)
+		{103, false}, // plain Codex (no hooks/MCP)
+		{104, true},  // running local Copilot
+		{105, false}, // Agy
+		{106, false}, // Shell
+		{107, false}, // Editor
+		{108, false}, // Browser
+		{109, false}, // Exited Pi
+		{110, false}, // Remote machine Pi
+		{200, false}, // .Chats Pi
+		{300, true},  // Atlas Home Pi
+	}
+	for w in want_supported {
+		item, ok := find_item(tabs_initial, w.id)
+		testing.expectf(t, ok, "tab %d present in tabs view", w.id)
+		if ok {
+			testing.expectf(t, bool(item["peer_supported"].(json.Boolean)) == w.supported, "tab %d peer_supported=%v want %v", w.id, item["peer_supported"], w.supported)
+			testing.expect_value(t, bool(item["peer_muted"].(json.Boolean)), false)
+			testing.expect_value(t, len(item["peer_notices"].(json.Array)), 0)
+		}
+	}
+
+	// 2. Strict peer_send creates an awaiting notice + Balanced peer_ask creates a queued ask notice;
+	//    neither leaks untrusted body bytes in any scope (local, web, hub), and web/hub redact paths in from_title.
+	ui_local := Caller{kind = .UI}
+	sender_pi := Caller{kind = .Panel, tab_id = 100}
+	secret_body_1 := "PEER-BODY-SEKRIT-STRICT-9999 do not leak"
+	secret_body_2 := "PEER-BODY-SEKRIT-ASK-8888 do not leak"
+
+	testing.expect(t, run_command(Set_Permission_Level{level = .Strict}, ui_local).ok)
+	r1 := run_command(Peer_Send{to_tab = 101, message = secret_body_1}, sender_pi)
+	testing.expectf(t, r1.ok, "strict peer_send: %s", r1.error)
+
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, ui_local).ok)
+	r2 := run_command(Peer_Ask{to_tab = 101, message = secret_body_2}, sender_pi)
+	testing.expectf(t, r2.ok, "balanced peer_ask: %s", r2.error)
+
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		texts, _ := uvt_all(&state, scope)
+		for sel, text in texts {
+			testing.expectf(t, !strings.contains(text, "PEER-BODY-SEKRIT"), "%s (%v) must never leak peer body: %s", sel, scope, text)
+		}
+		item, ok := find_item(texts["tabs"], 101)
+		if testing.expect(t, ok, "target tab 101 present") {
+			notices := item["peer_notices"].(json.Array)
+			testing.expect_value(t, len(notices), 2)
+			if len(notices) == 2 {
+				n0 := notices[0].(json.Object)
+				n1 := notices[1].(json.Object)
+				testing.expect(t, string(n0["mail_id"].(json.String)) != "", "notice 0 mail_id")
+				testing.expect_value(t, string(n0["ask_id"].(json.String)), "")
+				testing.expect_value(t, u64(n0["from_tab"].(json.Float)), u64(100))
+				testing.expect_value(t, string(n0["from_harness"].(json.String)), "pi")
+				testing.expect_value(t, bool(n0["awaiting"].(json.Boolean)), true)
+				testing.expect_value(t, int(n0["bytes"].(json.Float)), len(secret_body_1))
+				testing.expect(t, string(n1["ask_id"].(json.String)) != "", "notice 1 ask_id")
+				testing.expect_value(t, bool(n1["awaiting"].(json.Boolean)), false)
+				testing.expect_value(t, int(n1["bytes"].(json.Float)), len(secret_body_2))
+				if scope.web || scope.hub {
+					testing.expectf(t, !strings.contains(string(n0["from_title"].(json.String)), "secret-path"), "web/hub redacts path in from_title: %s", n0["from_title"])
+				}
+			}
+		}
+	}
+
+	// 3. peer_set_mute projects peer_muted=true and invalidates tabs without moving unrelated selectors.
+	_, before_mute := uvt_all(&state, {})
+	testing.expect(t, before_mute["tabs"] != hash_initial, "peer_notices changed tabs hash")
+	rm := run_command(Peer_Set_Mute{tab_id = 101, muted = true}, ui_local)
+	testing.expectf(t, rm.ok, "peer_set_mute: %s", rm.error)
+	after_texts, after_mute := uvt_all(&state, {})
+	testing.expect(t, after_mute["tabs"] != before_mute["tabs"], "peer_set_mute invalidates tabs")
+	for sel in ([]string{"settings", "jobs", "usage", "workspaces", "client"}) {
+		testing.expectf(t, after_mute[sel] == before_mute[sel], "%s unaffected by peer_set_mute", sel)
+	}
+	item_muted, ok_m := find_item(after_texts["tabs"], 101)
+	testing.expect(t, ok_m && bool(item_muted["peer_muted"].(json.Boolean)), "tab 101 peer_muted projected true")
+}
+
+// Regression: plain-mode Codex peer_supported stays false even after dismissing its status banner,
+// both directly in core and after state_full_json -> replica_apply round-trip under replica_process.
+@(test)
+ui_view_peer_codex_plain_persists_after_status_dismiss :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	claude_status_reset()
+	defer claude_status_reset()
+
+	root := tk_dir(t, "peer-codex-plain")
+	append(&state.projects, Project{id = 1, group = .Projects, label = "repo", cwd = root})
+	s1 := Open_Session{id = 10, project_id = 1, title = "Codex", cwd = root}
+	append(&s1.tabs, Tab{id = 102, kind = Agent_Tab{harness = .Codex, session_id = "cx-hooks"}, title = "Codex", status = .Running})
+	append(&s1.tabs, Tab{id = 103, kind = Agent_Tab{harness = .Codex, session_id = "cx-plain"}, title = "Old Codex", status = .Running})
+	s1.active_tab = 103
+	append(&state.open_sessions, s1)
+	state.current_session = 10
+
+	codex_plain_set(103, "0.158.0")
+	defer codex_plain_forget(103)
+
+	find_supported :: proc(tabs_json: string, tab_id: u64) -> (bool, bool) {
+		v, err := json.parse_string(tabs_json, allocator = context.temp_allocator)
+		if err != nil do return false, false
+		for item in v.(json.Object)["items"].(json.Array) {
+			o := item.(json.Object)
+			if u64(o["id"].(json.Float)) == tab_id do return bool(o["peer_supported"].(json.Boolean)), true
+		}
+		return false, false
+	}
+
+	tab_hooks := &state.open_sessions[0].tabs[0]
+	tab_plain := &state.open_sessions[0].tabs[1]
+
+	// Before dismissal: plain-Codex warning banner is shown and Tab_Live captures codex_plain=true.
+	testing.expect(t, strings.contains(claude_status_message(tab_plain), "without Deckhand's hooks"), "plain Codex shows warning before dismiss")
+	tab_live_refresh()
+	testing.expect(t, tab_plain.live.codex_plain && !tab_hooks.live.codex_plain, "tab_live_refresh replicates codex_plain")
+	testing.expect(t, tab_plain.live.claude_status != "", "tab_live_refresh captures status banner before dismiss")
+
+	// Dismiss the plain-Codex warning banner and refresh Tab_Live.
+	claude_status_dismiss(tab_plain)
+	testing.expect_value(t, claude_status_message(tab_plain), "")
+	tab_live_refresh()
+	testing.expect_value(t, tab_plain.live.claude_status, "")
+	testing.expect(t, tab_plain.live.codex_plain, "codex_plain stays true after status banner dismissal")
+	testing.expect(t, !tab_hooks.live.codex_plain, "hooks Codex stays codex_plain=false")
+
+	// Direct core projection after dismissal: plain Codex is still unsupported, hooks Codex supported.
+	direct_json, _ := ui_view_json(&state, "tabs", {})
+	sup_plain, ok_p := find_supported(direct_json, 103)
+	sup_hooks, ok_h := find_supported(direct_json, 102)
+	testing.expect(t, ok_p && !sup_plain, "direct: plain Codex remains peer_supported=false after dismiss")
+	testing.expect(t, ok_h && sup_hooks, "direct: hooks Codex remains peer_supported=true")
+
+	// Replica round-trip through state.full wire encoding under replica_process=true.
+	wire := state_full_json(&state)
+	replica: State
+	testing.expect_value(t, replica_apply(&replica, wire, context.temp_allocator), "")
+
+	saved_replica := replica_process
+	replica_process = true
+	defer replica_process = saved_replica
+
+	testing.expect_value(t, replica.open_sessions[0].tabs[1].live.claude_status, "")
+	testing.expect(t, replica.open_sessions[0].tabs[1].live.codex_plain, "replica carries non-dismissible codex_plain=true")
+
+	rep_json, _ := ui_view_json(&replica, "tabs", {})
+	rep_plain, ok_rp := find_supported(rep_json, 103)
+	rep_hooks, ok_rh := find_supported(rep_json, 102)
+	testing.expect(t, ok_rp && !rep_plain, "replica: plain Codex remains peer_supported=false after dismiss")
+	testing.expect(t, ok_rh && rep_hooks, "replica: hooks Codex remains peer_supported=true")
+}

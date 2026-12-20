@@ -6263,3 +6263,80 @@ user_override_vs_mod_bridge_authority :: proc(t: ^testing.T) {
 	b.cfg.platform = saved_plat
 	testing.expectf(t, !web_drop_ok && strings.contains(web_drop_why, "not a local drop target"), "web platform still refuses local drop: %s", web_drop_why)
 }
+
+// Wave 2 PR 6 end-to-end window bridge proof: State.peer_notices / Tab.peer_muted -> ui_view_json ->
+// work.lua / tab_strip.lua -> ui_tree -> ui_bridge_dispatch -> Peer_Approve / Peer_Drop / Peer_Set_Mute.
+@(test)
+peer_ui_bridge_dispatch_macos_vs_web :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	// Session 5 (open_sessions[1])'s first tab (id 7) is a running local Pi tab in project 1 (.Projects).
+	tab7 := &s.open_sessions[1].tabs[0]
+	tab7.peer_notices = make([dynamic]core.Peer_Mail_Notice, context.temp_allocator)
+	append(&tab7.peer_notices, core.Peer_Mail_Notice{
+		mail_id = "pm_101", ask_id = "pa_101", from_tab = 42, from_harness = "claude",
+		from_title = "Reviewer", awaiting = true, bytes = 192,
+	})
+	append(&tab7.peer_notices, core.Peer_Mail_Notice{
+		mail_id = "pm_102", ask_id = "", from_tab = 43, from_harness = "codex",
+		from_title = "Codex", awaiting = false, bytes = 512,
+	})
+
+	@(static) peer_cmds: [dynamic]string
+	peer_cmds = make([dynamic]string, context.temp_allocator)
+	record_peer :: proc(cmd: core.Command) -> core.Result {
+		#partial switch c in cmd {
+		case core.Peer_Approve:  append(&peer_cmds, fmt.tprintf("peer_approve:%s", c.mail_id))
+		case core.Peer_Drop:     append(&peer_cmds, fmt.tprintf("peer_drop:%s", c.mail_id))
+		case core.Peer_Set_Mute: append(&peer_cmds, fmt.tprintf("peer_set_mute:%d:%v", c.tab_id, c.muted))
+		}
+		return {ok = true}
+	}
+
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !testing.expectf(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, profile = uilua.PROFILE_DESKTOP, platform = "macos", run = record_peer}), "bridge init: %v", b.host.diags[:]) do return
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "peer macos")
+	proof_frame(t, &b, "peer macos settled")
+	tree := ui_bridge_tree(&b)
+	if !testing.expect(t, tree != nil) do return
+
+	find_under :: proc(tr: ^uiir.Tree, parent, key: string) -> uiir.Node_Id {
+		for n, i in tr.nodes do if uiir.str_get(tr, n.key) == key {
+			for p := n.parent; p != 0; p = tr.nodes[p].parent do if uiir.str_get(tr, tr.nodes[p].key) == parent do return n.id
+		}
+		return 0
+	}
+
+	app_id := find_under(tree, "peer_notice:pm_101", "peer_approve")
+	drop_id := find_under(tree, "peer_notice:pm_102", "peer_drop")
+	mute_id := find_under(tree, "tab_tools", "peer_mute")
+	if !testing.expect(t, app_id != 0 && drop_id != 0 && mute_id != 0, "peer Approve, Drop, and Mute rendered through live bridge") do return
+	testing.expect(t, find_under(tree, "peer_notice:pm_102", "peer_approve") == 0, "queued notice has no Approve")
+
+	testing.expect(t, proof_click(&b, app_id), "click Approve")
+	testing.expect(t, proof_click(&b, drop_id), "click Drop")
+	testing.expect(t, proof_click(&b, mute_id), "click Mute toggle")
+	testing.expect_value(t, len(peer_cmds), 3)
+	if len(peer_cmds) == 3 {
+		testing.expect_value(t, peer_cmds[0], "peer_approve:pm_101")
+		testing.expect_value(t, peer_cmds[1], "peer_drop:pm_102")
+		testing.expect_value(t, peer_cmds[2], "peer_set_mute:7:true")
+	}
+
+	// Web platform renders read-only notice badges without any active peer_* buttons.
+	bw: UI_Host_Bridge
+	defer ui_bridge_destroy(&bw)
+	if !testing.expectf(t, ui_bridge_init(&bw, {ui_dir = PROOF_UI_DIR, profile = uilua.PROFILE_DESKTOP, platform = "web", run = record_peer}), "web bridge init: %v", bw.host.diags[:]) do return
+	ui_bridge_sync_views(&bw, &s)
+	proof_frame(t, &bw, "peer web")
+	wtree := ui_bridge_tree(&bw)
+	if testing.expect(t, wtree != nil) {
+		testing.expect(t, find_under(wtree, "peer_notice:pm_101", "peer_manage_mac") != 0, "web shows Manage on Mac")
+		testing.expect(t, find_under(wtree, "peer_notice:pm_101", "peer_approve") == 0, "web omits Approve")
+		testing.expect(t, find_under(wtree, "peer_notice:pm_102", "peer_drop") == 0, "web omits Drop")
+		testing.expect(t, find_under(wtree, "tab_tools", "peer_mute") == 0, "web omits active Mute toggle")
+	}
+}

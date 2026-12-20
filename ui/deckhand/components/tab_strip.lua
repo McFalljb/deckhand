@@ -18,6 +18,7 @@ local function marks(t)
 	if t.status == "exited" then m[#m + 1] = "Exited" end
 	if t.preview then m[#m + 1] = "Preview" end
 	if t.permission_mode ~= nil and t.permission_mode ~= "" then m[#m + 1] = t.permission_mode end
+	if t.peer_muted then m[#m + 1] = "Peer messages muted" end
 	if (t.comments or 0) > 0 then m[#m + 1] = t.comments .. " comments" end
 	return table.concat(m, " · ")
 end
@@ -52,6 +53,7 @@ local function tab(t, p, compact, shortcut, index)
 		on_drag = ui.intent("source", {kind = "tab", id = t.id, pane = t.pane, index = index, pinned = t.pinned or t.id == p.main_tab}),
 		on_drop = ui.intent("insert_tab", {accept_drag = true, pane = t.pane, index = index}),
 		tip and ui.tooltip{key = "tip", tip} or false,
+		t.peer_muted and ui.badge{key = "peer_muted", "Muted", tone = "muted"} or false,
 		not compact and (t.kind == "pi" or t.pinned and t.kind == "claude") and ui.badge{key = "primary", "Primary", tone = "muted"} or false}
 end
 
@@ -64,6 +66,7 @@ local TAB_OPS = {
 	split_down = function(a) return deck.act("split_pane", {direction = "down", pane = a.pane, tab_id = a.move and a.tab or nil}) end,
 	move = function(a) return deck.act("move_tab", {tab_id = a.tab, pane = a.pane}) end,
 	keep = function(a) return deck.act("keep_tab", {tab_id = a.tab}) end,
+	peer_mute = function(a) return deck.act("peer_set_mute", {tab_id = a.tab, muted = a.muted}) end,
 	close = function(a) return deck.act("close_tab", {tab_id = a.tab}) end,
 	close_session = function(a) return deck.act("close_session", {session = a.session}) end,
 }
@@ -102,6 +105,12 @@ local function tab_menu(p, st)
 			on_press = ui.intent("tab_do", {op = "move", tab = t.id, pane = pane[dir]})} end
 	end
 	if t.preview then items[#items + 1] = ui.kit.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} end
+	if t.peer_supported then
+		items[#items + 1] = ui.kit.menu_item{key = "peer_mute",
+			label = t.peer_muted and "Unmute peer messages" or "Mute peer messages",
+			disabled = p.web, desc = p.web and "Manage on Mac" or nil,
+			on_press = not p.web and ui.intent("tab_do", {op = "peer_mute", tab = t.id, muted = not t.peer_muted}) or nil}
+	end
 	local restart = RESTARTABLE[t.kind]
 	if restart or can_close_tab(t, p) or t.id == p.main_tab and not t.pinned and not p.session_home then
 		items[#items + 1] = ui.separator{key = "before_close"}

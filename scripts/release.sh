@@ -302,8 +302,17 @@ CORE_REL="Contents/Helpers/Deckhand Core.app"
   { echo "release: $BUILT has no $CORE_REL with deckhand-core, deckhand-core-serve and deckhand" >&2; exit 1; }
 [ ! -e "$BUILT/Contents/Helpers/deckhand-core" ] ||
   { echo "release: $BUILT still has the bare Contents/Helpers/deckhand-core (an old build/ tree? remove build/Deckhand.app and build again)" >&2; exit 1; }
-scripts/check-release-build.sh "$EXE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" ||
-  { echo "release: $BUILT has test hooks in it" >&2; exit 1; }
+# (meanwhile: joined by hooks_join before the app goes to Apple or the .sig is made, or before
+# --prepare ends)
+scripts/check-release-build.sh "$EXE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" > "$TMP/hooks.log" 2>&1 &
+HOOKS_PID=$!
+hooks_join() {
+  [ -n "$HOOKS_PID" ] || return 0
+  wait "$HOOKS_PID" && HOOKS_OK=1 || HOOKS_OK=0
+  HOOKS_PID=""
+  cat "$TMP/hooks.log"
+  [ "$HOOKS_OK" = 1 ] || { rm -f "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256"; echo "release: $BUILT has test hooks in it" >&2; exit 1; }
+}
 # the CLI's old name, a link Claude tabs started before 0.2.0 still run (scripts/bundle-app.sh)
 [ "$(readlink "$BUILT/Contents/MacOS/pi-desk-cli" 2>/dev/null)" = deckhand-cli ] ||
   { echo "release: $BUILT has no Contents/MacOS/pi-desk-cli -> deckhand-cli link" >&2; exit 1; }
@@ -317,6 +326,7 @@ join_prev() {
   PREV_PID=""
 }
 if [ $PREPARE = 1 ]; then
+  hooks_join
   join_prev
   echo "release: --prepare: $BUILT is ready${PREV_TAG:+, and the updater of $PREV_TAG}; once CI has passed at $COMMIT: scripts/release.sh --version $VERSION"
   cleanup
@@ -402,6 +412,7 @@ codesign --verify --deep --strict -R '=identifier "dev.deckhand.core"' "$CORE" |
 
 if [ $SIGNED = developer-id ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
   echo "release: notarizing (this waits for Apple)"
+  hooks_join # nothing with a test hook goes to Apple
   ditto -c -k --keepParent "$APP" "$TMP/notarize.zip"
   # --wait returns when Apple decides; the verdict is read from the JSON, not the exit code
   xcrun notarytool submit "$TMP/notarize.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
@@ -435,6 +446,15 @@ LINUX_PID=$!
 # --- zip and checksum ----------------------------------------------------------------
 ditto -c -k --keepParent "$APP" "$DIST/$NAME.zip"
 (cd "$DIST" && shasum -a 256 "$NAME.zip" > "$NAME.zip.sha256")
+
+# the new zip, installed by the current release's updater (its source at its tag: a release
+# binary has no fixtures to point it here), meanwhile; joined after the .sig below.
+# --skip-prev-updater: the first release.
+if [ $SKIP_PREV = 0 ]; then
+  join_prev
+  tests/scripts/update-from-release.sh "$DIST/$NAME.zip" "$VERSION" --prev "$PREV_TAG" > "$TMP/prev-updater.log" 2>&1 &
+  UPDATE_PID=$!
+fi
 
 
 # --- release notes -------------------------------------------------------------------
@@ -487,18 +507,18 @@ CDHASH=$(codesign -d -vvv "$APP" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 CHECK_CDHASH=$(codesign -d -vvv "$TMP/check/$APP_NAME" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 [ -n "$CDHASH" ] && [ "$CDHASH" = "$CHECK_CDHASH" ] ||
   { echo "release: the zipped app's CDHash ($CHECK_CDHASH) is not the built one's ($CDHASH)" >&2; exit 1; }
+hooks_join
 # v3 (deckhand update v3) since the bundle id flip: Deckhand 0.1.6 and older cannot take it
 build/update-sign sign --v3 "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$DIST/$NAME.zip.sig"
 [ "$(head -1 "$DIST/$NAME.zip.sig")" = "deckhand-update-sig v3" ] ||
   { echo "release: $DIST/$NAME.zip.sig is not v3 ($(head -1 "$DIST/$NAME.zip.sig"))" >&2; exit 1; }
 build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$DIST/$NAME.zip.sig"
 
-# the new zip, installed by the current release's updater (its source at its tag: a release
-# binary has no fixtures to point it here; about 1-2 min). --skip-prev-updater: the first release.
+# the current release's updater installed the new zip (above)
 if [ $SKIP_PREV = 0 ]; then
-  join_prev
-  tests/scripts/update-from-release.sh "$DIST/$NAME.zip" "$VERSION" --prev "$PREV_TAG" ||
-    { echo "release: the current release's updater did not install $DIST/$NAME.zip" >&2; exit 1; }
+  wait "$UPDATE_PID" && UPDATE_OK=1 || UPDATE_OK=0
+  cat "$TMP/prev-updater.log"
+  [ "$UPDATE_OK" = 1 ] || { echo "release: the current release's updater did not install $DIST/$NAME.zip" >&2; exit 1; }
 fi
 
 # the Linux tarball (above)

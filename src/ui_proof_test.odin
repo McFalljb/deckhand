@@ -138,8 +138,7 @@ proof_write :: proc(dir, rel, text: string) {
 
 @(private = "file")
 proof_rm :: proc(dir: string) {
-	cmd := strings.clone_to_cstring(fmt.tprintf("rm -rf '%s'", dir), context.temp_allocator)
-	posix.system(cmd)
+	_ = os.remove_all(dir) // (in process: a shell and rm per call forked this whole test process)
 }
 
 @(private = "file")
@@ -169,7 +168,8 @@ proof_frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #cal
 	cmds, ok, err := ui_bridge_frame(b, proof_frame_no, {0, 0, width, height})
 	testing.expectf(t, ui_error_count == errs, "%s: no Clay errors", what, loc = loc)
 	testing.expectf(t, ok && err == "", "%s: the frame builds and surface_registry_check holds: %s", what, err, loc = loc)
-	testing.expectf(t, ui_tree_state_check(&b.tree_state) == "", "%s: %s", what, ui_tree_state_check(&b.tree_state), loc = loc)
+	check := ui_tree_state_check(&b.tree_state)
+	testing.expectf(t, check == "", "%s: %s", what, check, loc = loc)
 	return cmds
 }
 

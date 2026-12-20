@@ -5,6 +5,7 @@ package main
 // changing on disk, find/replace, the git gutter, and the file commands
 // (delete to the Trash confirms). No processes: the session is made by hand.
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
@@ -710,11 +711,14 @@ review_only_regular_files :: proc(t: ^testing.T) {
 	dir := setup()
 	fifo := fmt.tprintf("%s/pipe", dir)
 	testing.expect(t, posix.mkfifo(strings.clone_to_cstring(fifo, context.temp_allocator), {.IRUSR, .IWUSR}) == .OK)
-	// a writer that closes soon, so a read that blocks still ends (before the fix)
-	th := thread.create_and_start_with_poly_data(fifo, proc(path: string) {
+	// a writer that closes soon, so a read that blocks still ends (before the fix); it stops once
+	// the open has returned (a refused FIFO has no reader to wait for)
+	opened: bool
+	th := thread.create_and_start_with_poly_data2(fifo, &opened, proc(path: string, opened: ^bool) {
 		// opens (without blocking) once a reader waits, then closes: a blocked read ends
 		cpath := strings.clone_to_cstring(path, context.temp_allocator)
 		for _ in 0 ..< 200 {
+			if intrinsics.atomic_load(opened) do return
 			time.sleep(10 * time.Millisecond)
 			fd := posix.open(cpath, {.WRONLY, .NONBLOCK})
 			if fd >= 0 {
@@ -724,6 +728,7 @@ review_only_regular_files :: proc(t: ^testing.T) {
 		}
 	})
 	r := core.run_command(core.Open_File{path = fifo}, {kind = .Script})
+	intrinsics.atomic_store(&opened, true)
 	thread.join(th)
 	thread.destroy(th)
 	testing.expect(t, r.ok, r.error)

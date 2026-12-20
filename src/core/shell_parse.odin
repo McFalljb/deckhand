@@ -210,6 +210,7 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shel
 	if src == "" do return
 	drop_comments := !is_secret
 	quote: u8 = 0
+	at_word_start := true
 	start := 0
 	i := 0
 	push_seg :: proc(out: ^[dynamic]string, s: string, drop_comments: bool) {
@@ -226,6 +227,7 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shel
 			continue
 		}
 		if ch == '\\' && i + 1 < len(src) {
+			at_word_start = false
 			i += 2
 			continue
 		}
@@ -238,6 +240,7 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shel
 					shell_split_segments_into(src[i + 2:end_inner], out, mode, depth + 1)
 				}
 			}
+			at_word_start = false
 			i = end_pos
 			continue
 		}
@@ -246,6 +249,7 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shel
 			if is_secret && inner_end > i + 1 {
 				shell_split_segments_into(src[i + 1:inner_end], out, mode, depth + 1)
 			}
+			at_word_start = false
 			i = end_pos
 			continue
 		}
@@ -256,13 +260,23 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shel
 		}
 		if ch == '\'' || ch == '"' {
 			quote = ch
+			at_word_start = false
 			i += 1
+			continue
+		}
+		if !is_secret && ch == '#' && at_word_start {
+			push_seg(out, src[start:i], drop_comments)
+			for i < len(src) && src[i] != '\n' do i += 1
+			if i < len(src) do i += 1
+			start = i
+			at_word_start = true
 			continue
 		}
 		if ch == ';' || ch == '\n' {
 			push_seg(out, src[start:i], drop_comments)
 			i += 1
 			start = i
+			at_word_start = true
 			continue
 		}
 		if ch == '|' {
@@ -270,11 +284,13 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shel
 			push_seg(out, src[start:i], drop_comments)
 			i += step
 			start = i
+			at_word_start = true
 			continue
 		}
 		if ch == '&' {
 			// Skip fd redirections like 2>&1 or >&2 or <&0.
 			if i > 0 && (src[i - 1] == '>' || src[i - 1] == '<') {
+				at_word_start = false
 				i += 1
 				continue
 			}
@@ -282,7 +298,13 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shel
 			push_seg(out, src[start:i], drop_comments)
 			i += step
 			start = i
+			at_word_start = true
 			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' {
+			at_word_start = true
+		} else {
+			at_word_start = false
 		}
 		i += 1
 	}

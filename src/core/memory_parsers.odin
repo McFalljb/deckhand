@@ -3807,8 +3807,10 @@ codex_shell_seg_readonly_args :: proc(seg: string) -> (paths: []string, ok: bool
 	if s == "" do return nil, false
 
 	// Reject any unquoted output redirection (`>`, `>>`, `1>`, etc.) and any unquoted or
-	// double-quoted command substitution (`$(...)` or backticks); stop at unquoted `#` comments.
+	// double-quoted command substitution (`$(...)` or backticks); stop at unquoted `#` comments
+	// only at a true unescaped word boundary (not after `\ `).
 	quote: u8 = 0
+	at_word_start := true
 	for i := 0; i < len(s); i += 1 {
 		ch := s[i]
 		if quote == '\'' {
@@ -3821,10 +3823,23 @@ codex_shell_seg_readonly_args :: proc(seg: string) -> (paths: []string, ok: bool
 			if ch == '`' || (ch == '$' && i + 1 < len(s) && s[i + 1] == '(') do return nil, false
 			continue
 		}
-		if ch == '\\' && i + 1 < len(s) { i += 1; continue }
-		if ch == '\'' || ch == '"' { quote = ch; continue }
-		if ch == '#' && (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t' || s[i - 1] == '\r' || s[i - 1] == '\n') do break
+		if ch == '\\' && i + 1 < len(s) {
+			at_word_start = false
+			i += 1
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			at_word_start = false
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			at_word_start = true
+			continue
+		}
+		if ch == '#' && at_word_start do break
 		if ch == '>' || ch == '`' || (ch == '$' && i + 1 < len(s) && s[i + 1] == '(') do return nil, false
+		at_word_start = false
 	}
 
 	toks, terr := shell_tokenize_texts(s, SHELL_MODE_STANDARD, strict = true)

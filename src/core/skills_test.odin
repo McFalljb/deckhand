@@ -78,7 +78,6 @@ sk_env_begin :: proc(t: ^testing.T, label: string) -> Tk_Atlas_Home {
 	tk_env(t, "COPILOT_HOME", copilot_d)
 	Saved :: struct {
 		cooldown: type_of(memory_sync_cooldown),
-		cap:      int,
 	}
 	testing.cleanup(t, proc(p: rawptr) {
 		context.allocator = runtime.heap_allocator()
@@ -87,9 +86,8 @@ sk_env_begin :: proc(t: ^testing.T, label: string) -> Tk_Atlas_Home {
 		skills_snapshot_reset_for_test()
 		old := (^Saved)(p)
 		memory_sync_cooldown = old.cooldown
-		skill_daily_agent_cap = old.cap
 		free(old, runtime.heap_allocator())
-	}, new_clone(Saved{memory_sync_cooldown, skill_daily_agent_cap}, runtime.heap_allocator()))
+	}, new_clone(Saved{memory_sync_cooldown}, runtime.heap_allocator()))
 	tk_atlas_memory(e)
 	memory_sync_cooldown = 10 * time.Minute
 	skills_snapshot_reset_for_test()
@@ -1449,7 +1447,6 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "ab-bench")
 	state.settings.prompt_recall_enabled = true
-	skill_daily_agent_cap = 100
 	ui := Caller{kind = .UI}
 	agent := Caller{kind = .Control}
 

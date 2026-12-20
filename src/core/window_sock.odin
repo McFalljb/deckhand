@@ -97,16 +97,7 @@ window_token_publish :: proc(run_dir: string) -> bool {
 	hex := hex32(raw)
 	trust.wipe(raw[:])
 	path := fmt.tprintf("%s/%s", run_dir, WINDOW_TOKEN_FILE)
-	tmp := fmt.tprintf("%s.new", path)
-	os.remove(tmp)
-	fd := posix.open(strings.clone_to_cstring(tmp, context.temp_allocator), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false
-	ok := posix.write(fd, raw_data(hex), len(hex)) == len(hex)
-	posix.close(fd)
-	if !ok || posix.rename(strings.clone_to_cstring(tmp, context.temp_allocator), strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
-		os.remove(tmp)
-		return false
-	}
+	if err, _ := fsio_write_atomic_string(path, hex, {no_sync = true}); err != .None do return false
 	crypto.rand_bytes(raw[:])
 	id := hex32(raw)
 	trust.wipe(raw[:])
@@ -448,11 +439,9 @@ window_floor_load :: proc() {
 window_floor_save :: proc(v: cw.Version) {
 	if home_root == "" do return
 	path := fmt.tprintf("%s/%s", home_root, WINDOW_FLOOR_FILE)
-	tmp := fmt.tprintf("%s.new", path)
 	text := fmt.tprintf("%d.%d.%d\n", v.major, v.minor, v.patch)
-	if os.write_entire_file(tmp, transmute([]u8)text) != nil || os.rename(tmp, path) != nil {
+	if err, _ := fsio_write_atomic_string(path, text); err != .None {
 		log_ln("Deckhand: the window floor could not be saved in", path)
-		os.remove(tmp)
 	}
 }
 

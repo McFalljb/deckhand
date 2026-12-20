@@ -172,7 +172,7 @@ usage_local_day_start :: proc(now: i64) -> i64 {
 
 // ---- incremental transcript cache (owned by the worker under mu) ----
 
-@(private = "file")
+@(private = "package")
 Pi_Usage_Turn :: struct {
 	ts:          i64,
 	provider:    string, // heap
@@ -268,9 +268,10 @@ usage_pi_result_free :: proc(r: ^Usage_Pi_Result) {
 // the last assistant reply's or model_change before them),
 // plus optional subagent role (`<active_agent name="..."/>` / header metadata / path fallback)
 // and wall-clock span in a single pass with zero extra file reads.
-@(private = "file")
+@(private = "package")
 pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[dynamic]Pi_Usage_Turn) -> (agent_role: string, duration_ms: i64) {
 	heap := runtime.heap_allocator()
+	orig_len := len(out^)
 	Ctx :: struct {
 		heap:        runtime.Allocator,
 		fallback_ts: i64,
@@ -407,7 +408,15 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 			ud             = &ctx,
 		},
 	)
-	if sres.err != .None || stamp.size == 0 do return "", 0
+	if sres.err != .None || sres.cap_reached || stamp.size == 0 {
+		for &t in out^[orig_len:] {
+			delete(t.provider, heap)
+			delete(t.model, heap)
+			delete(t.agent_role, heap)
+		}
+		resize(out, orig_len)
+		return "", 0
+	}
 
 	if is_subagent {
 		if ctx.found_role == "" {
@@ -417,7 +426,7 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 			ctx.found_role = strings.clone("subagent", heap)
 		}
 		agent_role = strings.clone(ctx.found_role, heap)
-		for &t in out^ {
+		for &t in out^[orig_len:] {
 			t.is_subagent = true
 			t.agent_role = strings.clone(ctx.found_role, heap)
 		}

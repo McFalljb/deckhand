@@ -2159,7 +2159,7 @@ memory_stream_transcript_lines :: proc(
 		user_data     = user_data,
 		on_line       = on_line,
 		out           = out,
-		collect_turns = is_zst ? true : collect_turns,
+		collect_turns = is_zst ? (!src.is_subagent && !src.stats_only_backfill) : collect_turns,
 		is_zst        = is_zst,
 		max_fts       = max_fts,
 	}
@@ -2200,7 +2200,13 @@ memory_stream_transcript_lines :: proc(
 	sres := transcript_stream_fd(fd, opts)
 	if sres.err != .None do return {}, false, false, false
 	if is_zst {
-		if sres.cap_reached do adapter.collect_turns = false
+		if sres.cap_reached || sres.bytes_decoded > max_fts {
+			adapter.collect_turns = false
+			if out != nil {
+				clear(&out.turns)
+				clear(&out.tool_turns)
+			}
+		}
 		return read_stamp, adapter.collect_turns, sres.cap_reached, true
 	}
 	if st.size > max_stream {

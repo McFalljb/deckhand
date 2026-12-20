@@ -42,6 +42,9 @@ transcript_stream_check_invariants :: proc(t: ^testing.T) {
 	bad_off := ok_res; bad_off.next_offset = 5
 	testing.expect(t, transcript_stream_check(ok_opts, bad_off) != "", "next_offset regression caught")
 
+	bad_line := ok_res; bad_line.max_line_emitted = 21
+	testing.expect(t, transcript_stream_check({max_line_bytes = 20}, bad_line) != "", "emitted line over max_line_bytes caught")
+
 	// Codex_Turn_Dedup invariant checker.
 	testing.expect_value(t, codex_turn_dedup_check({}), "")
 	testing.expect(t, codex_turn_dedup_check({last_paired = true}) != "", "paired without role caught")
@@ -396,4 +399,135 @@ transcript_decoders_and_codex_dedup :: proc(t: ^testing.T) {
 	testing.expect(t, ok_sub && cp_sub.kind == .Unknown, "subagent reply skipped")
 	cp_top, ok_top := copilot_transcript_decode_line(parse_obj(t, `{"type":"assistant.message","data":{"model":"gpt-5","content":"  Top answer  "}}`))
 	testing.expect(t, ok_top && cp_top.kind == .Assistant_Message && cp_top.model == "gpt-5" && cp_top.text == "Top answer")
+}
+
+// P2 #3 regression: want_line_head_bytes > max_line_bytes must never bypass overflow detection.
+@(test)
+transcript_stream_prefilter_head_exceeding_max_line_overflows :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "tstream-head-cap")
+	p := fmt.tprintf("%s/lines.jsonl", dir)
+	short_want := `{"keep":1}`                                                       // 10 bytes <= 20
+	long_want := `{"keep":2,"pad":"123456789012345678901234567890"}`                  // 49 bytes > 20
+	long_skip := `{"drop":3,"pad":"123456789012345678901234567890"}`                  // 49 bytes > 20, rejected by head
+	raw := strings.concatenate({short_want, "\n", long_want, "\n", long_skip, "\n"}, context.temp_allocator)
+	testing.expect(t, tk_write(p, raw))
+
+	State :: struct {
+		emitted:   [dynamic]string,
+		overflows: int,
+	}
+	st := State{emitted = make([dynamic]string)}
+	defer {
+		for s in st.emitted do delete(s)
+		delete(st.emitted)
+	}
+	want_cb :: proc(head: string, _: rawptr) -> bool {
+		return strings.contains(head, `"keep"`)
+	}
+	line_cb :: proc(ud: rawptr, line: string, _: i64, _: bool, _: i64, _: runtime.Allocator) -> bool {
+		append(&(^State)(ud).emitted, strings.clone(line))
+		return true
+	}
+	ov_cb :: proc(ud: rawptr, is_gap: bool) {
+		if !is_gap do (^State)(ud).overflows += 1
+	}
+
+	_, res := transcript_stream_path(p, {nofollow = true}, {
+		max_line_bytes       = 20,
+		want_line_head_bytes = 64, // deliberately larger than max_line_bytes
+		want_line            = want_cb,
+		on_line              = line_cb,
+		on_overflow          = ov_cb,
+		ud                   = &st,
+	})
+	testing.expect_value(t, res.err, Transcript_Stream_Err.None)
+	testing.expect_value(t, len(st.emitted), 1)
+	if len(st.emitted) == 1 {
+		testing.expect_value(t, st.emitted[0], short_want)
+	}
+	testing.expect_value(t, st.overflows, 1) // long_want overflowed; long_skip was dropped in head
+	testing.expect_value(t, res.lines_overflowed, i64(1))
+	testing.expect_value(t, res.max_line_emitted, len(short_want))
+}
+
+// P1 #1 regression: compressed Codex .jsonl.zst with valid opening turns followed by a giant
+// overflowing final line crossing max_fts must suppress FTS chunks cleanly.
+@(test)
+transcript_stream_codex_zst_oversized_tail_suppresses_fts :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "tstream-zst-fts")
+	old_fts, old_st := memory_max_transcript_bytes, memory_max_stats_stream_bytes
+	memory_max_transcript_bytes, memory_max_stats_stream_bytes = 2048, 256 * 1024
+	defer {
+		memory_max_transcript_bytes, memory_max_stats_stream_bytes = old_fts, old_st
+	}
+
+	iso := "2026-11-12T10:00:00Z"
+	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad59a"
+	giant_pad := strings.repeat("Z", CLAUDE_DISK_CHUNK + 256, context.temp_allocator)
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"type":"session_meta","timestamp":%q,"payload":{{"id":%q,"cwd":%q,"source":"cli","model":"gpt-5.4"}}}}` + "\n", iso, sid, dir)
+	fmt.sbprintf(&sb, `{{"type":"response_item","timestamp":%q,"payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Opening turn before giant overflowing tail"}}]}}}` + "\n", iso)
+	fmt.sbprintf(&sb, `{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call_output","call_id":"c1","output":"%s"}}}}` + "\n", iso, giant_pad)
+
+	zp := fmt.tprintf("%s/rollout-2026-11-12T10-00-00-%s.jsonl.zst", dir, sid)
+	testing.expect(t, os.write_entire_file(zp, test_zstd_wrap_raw(transmute([]u8)strings.to_string(sb), context.temp_allocator)) == nil)
+
+	chunks, _, _, _, stats, ok := memory_chunk_codex_transcript(
+		{path = fs_real(zp), root_real = fs_real(dir), kind = "transcript", harness = "codex", mtime_ns = 1_700_000_000_000_000_000},
+		context.temp_allocator,
+		has_cred_snapshot = true,
+	)
+	testing.expect(t, ok, "zstd stream completes as stats-only scan")
+	testing.expect(t, stats.valid && stats.model == "gpt-5.4", "metadata and stats preserved")
+	testing.expect_value(t, stats.skipped_oversized_lines, 1)
+	testing.expect_value(t, len(chunks), 0)
+	testing.expect(t, !stats.chunks_complete, "chunks_complete must be false when FTS suppressed")
+}
+
+// P1 #2 regression: mid-stream read error in pi_parse_file rolls back partially appended turns
+// and frees their heap strings (all-or-nothing semantics, zero leaks).
+@(test)
+transcript_stream_usage_pi_rolls_back_partial_turns_on_error :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "tstream-pi-rb")
+	p := fmt.tprintf("%s/2026-11-12T10-00-00Z_s1.jsonl", dir)
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"type":"session","id":"s1","cwd":%q,"timestamp":"2026-11-12T10:00:00Z"}}` + "\n", dir)
+	fmt.sbprintf(&sb, `{{"type":"message","timestamp":"2026-11-12T10:00:05Z","message":{{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1762941605000,"usage":{{"input":100,"output":50,"cacheRead":10,"cacheWrite":5,"cost":{{"total":0.05}}}}}}}}` + "\n")
+	// Pad past TRANSCRIPT_STREAM_CHUNK (32 KiB) so reading takes at least 2 pread calls.
+	pad := strings.repeat("p", 1024, context.temp_allocator)
+	for i in 0 ..< 40 {
+		fmt.sbprintf(&sb, `{{"type":"custom","customType":"pad","data":{{"i":%d,"s":"%s"}}}}` + "\n", i, pad)
+	}
+	testing.expect(t, tk_write(p, strings.to_string(sb)))
+
+	heap := runtime.heap_allocator()
+	turns := make([dynamic]Pi_Usage_Turn, heap)
+	defer {
+		for tr in turns {
+			delete(tr.provider, heap)
+			delete(tr.model, heap)
+			delete(tr.agent_role, heap)
+		}
+		delete(turns)
+	}
+	// Pre-populate a sentinel entry to verify rollback preserves existing entries.
+	append(&turns, Pi_Usage_Turn{provider = strings.clone("sentinel", heap), model = strings.clone("m0", heap), input = 7})
+
+	// 1. Inject mid-stream I/O error after chunk 1 (which already parsed and appended the usage turn).
+	transcript_stream_test_fail_after_reads = 1
+	role_err, dur_err := pi_parse_file(p, 1762941600, true, &turns)
+	transcript_stream_test_fail_after_reads = 0
+	testing.expect_value(t, role_err, "")
+	testing.expect_value(t, dur_err, i64(0))
+	testing.expect_value(t, len(turns), 1)
+	testing.expect_value(t, turns[0].provider, "sentinel")
+
+	// 2. Without fault injection, the exact same file parses the turn cleanly.
+	role_ok, _ := pi_parse_file(p, 1762941600, true, &turns)
+	defer delete(role_ok, heap)
+	testing.expect_value(t, len(turns), 2)
+	testing.expect_value(t, turns[0].provider, "sentinel")
+	testing.expect_value(t, turns[1].provider, "anthropic")
+	testing.expect_value(t, turns[1].input, i64(100))
+	testing.expect_value(t, turns[1].agent_role, role_ok)
 }

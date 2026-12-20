@@ -81,10 +81,16 @@ Transcript_Stream_Result :: struct {
 	bytes_decoded:    i64,
 	lines_emitted:    i64,
 	lines_overflowed: i64,
+	max_line_emitted: int, // longest line dispatched to on_line (0 if none)
 	next_offset:      i64, // byte offset immediately after the last complete '\n'-terminated line
 	cap_reached:      bool,
 	partial_scan:     bool,
 	stopped_early:    bool,
+}
+
+when TEST_HOOKS {
+	// Test-only fault injection: when > 0, fail the (N+1)-th plain pread with .Io_Error.
+	transcript_stream_test_fail_after_reads: int
 }
 
 // O(1) post-condition invariant checker for any transcript stream run ("" = sound).
@@ -92,8 +98,12 @@ transcript_stream_check :: proc(opts: Transcript_Stream_Opts, res: Transcript_St
 	if res.bytes_read < 0 || res.bytes_decoded < 0 {
 		return "transcript_stream: negative byte counters"
 	}
-	if res.lines_emitted < 0 || res.lines_overflowed < 0 {
+	if res.lines_emitted < 0 || res.lines_overflowed < 0 || res.max_line_emitted < 0 {
 		return "transcript_stream: negative line counters"
+	}
+	max_line := opts.max_line_bytes > 0 ? opts.max_line_bytes : CLAUDE_DISK_CHUNK
+	if res.max_line_emitted > max_line {
+		return "transcript_stream: emitted line exceeded max_line_bytes"
 	}
 	if !opts.is_zst {
 		if res.bytes_decoded != res.bytes_read {
@@ -194,6 +204,7 @@ Ts_State :: struct {
 	keep_going:       bool,
 	lines_emitted:    i64,
 	lines_overflowed: i64,
+	max_line_emitted: int,
 	total_out:        i64,
 }
 
@@ -215,14 +226,15 @@ ts_append_seg :: proc(st: ^Ts_State, opts: ^Transcript_Stream_Opts, seg: []u8, l
 	if st.line_mode == .Skip || st.line_overflow do return
 	rem := seg
 	if st.line_mode == .Head {
-		need := st.want_head - len(st.line_buf)
+		head_lim := min(st.want_head, st.max_line)
+		need := head_lim - len(st.line_buf)
 		if need > 0 && len(rem) > 0 {
 			take := min(need, len(rem))
 			append(&st.line_buf, ..rem[:take])
 			rem = rem[take:]
 		}
-		if len(st.line_buf) >= st.want_head || line_end {
-			head := string(st.line_buf[:min(len(st.line_buf), st.want_head)])
+		if len(st.line_buf) >= head_lim || line_end {
+			head := string(st.line_buf[:min(len(st.line_buf), head_lim)])
 			if opts.want_line(head, opts.ud) {
 				st.line_mode = .Keep
 			} else {
@@ -247,7 +259,7 @@ ts_dispatch_line :: proc(st: ^Ts_State, opts: ^Transcript_Stream_Opts) {
 		ts_reset_line(st, opts)
 		if st.has_arena do virtual.arena_free_all(&st.line_arena)
 	}
-	if st.line_overflow {
+	if st.line_overflow || len(st.line_buf) > st.max_line {
 		st.lines_overflowed += 1
 		if opts.on_overflow != nil do opts.on_overflow(opts.ud, false)
 		return
@@ -257,6 +269,7 @@ ts_dispatch_line :: proc(st: ^Ts_State, opts: ^Transcript_Stream_Opts) {
 	if opts.trim_cr do s = strings.trim_right(s, "\r")
 	if opts.skip_empty && len(s) == 0 do return
 	if st.want_head == 0 && opts.want_line != nil && !opts.want_line(s, opts.ud) do return
+	if len(s) > st.max_line_emitted do st.max_line_emitted = len(s)
 	if opts.on_line == nil {
 		st.lines_emitted += 1
 		return
@@ -306,6 +319,7 @@ ts_stream_plain_range :: proc(
 	chunk: [TRANSCRIPT_STREAM_CHUNK]u8
 	pos := start_off
 	read_here: i64 = 0
+	reads_done := 0
 	skip_first_line = skip_first_line_in
 	st.line_start_off = start_off
 	st.next_offset = start_off
@@ -314,6 +328,12 @@ ts_stream_plain_range :: proc(
 		if ts_cancelled(opts.cancel_flag) {
 			res.err = .Cancelled
 			return
+		}
+		when TEST_HOOKS {
+			if transcript_stream_test_fail_after_reads > 0 && reads_done >= transcript_stream_test_fail_after_reads {
+				res.err = .Io_Error
+				return
+			}
 		}
 		want := len(chunk)
 		if max_bytes > 0 {
@@ -335,6 +355,7 @@ ts_stream_plain_range :: proc(
 			return
 		}
 		if n == 0 do break
+		reads_done += 1
 		if opts.bytes_read_counter != nil do sync.atomic_add(opts.bytes_read_counter, i64(n))
 		chunk_base := pos
 		pos += i64(n)
@@ -388,7 +409,7 @@ transcript_stream_fd :: proc(fd: posix.FD, opts: Transcript_Stream_Opts) -> (res
 		next_offset    = o.start_offset,
 		in_head        = true,
 		max_line       = max_line,
-		want_head      = max(o.want_line_head_bytes, 0),
+		want_head      = min(max(o.want_line_head_bytes, 0), max_line),
 		keep_going     = true,
 	}
 	defer delete(st.line_buf)
@@ -428,6 +449,7 @@ transcript_stream_fd :: proc(fd: posix.FD, opts: Transcript_Stream_Opts) -> (res
 
 	res.lines_emitted = st.lines_emitted
 	res.lines_overflowed = st.lines_overflowed
+	res.max_line_emitted = st.max_line_emitted
 	res.next_offset = st.next_offset
 	if !st.keep_going && !res.cap_reached && res.err == .None {
 		res.stopped_early = true

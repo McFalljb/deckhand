@@ -124,7 +124,7 @@ cat > "$G/bin/gh" <<'GH'
 D=${FAKE_GH:?}
 echo "$*" >> "$D/calls"
 case "$1 $2" in
-  "run list") cat "$D/runs.tsv" ;;
+  "run list") case " $* " in *" --workflow ci.yml "*) cat "$D/ci.tsv" 2>/dev/null || true ;; *) cat "$D/runs.tsv" ;; esac ;;
   "run download")
     dir=""
     while [ $# -gt 0 ]; do [ "$1" = --dir ] && dir=$2; shift; done
@@ -217,6 +217,39 @@ build/update-sign verify "$TEST_PUB" $LV "$U/deckhand-$LV-macos-arm64.zip" "$U/z
 (export DECKHAND_SIGN_IDENTITY=- FAKE_GH="$G" GH_BIN="$G/bin"; printf '%s\n' "42${T}push${T}v0.5.0${T}$(git -C "$R" rev-parse HEAD)${T}completed${T}failure" > "$G/runs.tsv"
  refused "release.sh with a failed Linux run" "ended failure" --version 0.5.0 --no-upload)
 grep -q '^scripts/release-linux.sh --preflight --version "$VERSION" --commit "$COMMIT" --repo "$REPO"' scripts/release.sh && ok "release.sh looks for the Linux run before building" || bad "release.sh has no Linux preflight"
+# release.sh: CI's tests passed at exactly the tag's commit, for a push or by hand, before the build
+# (none in this repo: going ahead stops at ./build.sh); --run-tests runs them here instead
+RC=$(git -C "$R" rev-parse HEAD)
+(export DECKHAND_SIGN_IDENTITY=- FAKE_GH="$G" GH_BIN="$G/bin"
+ printf '%s\n' "42${T}push${T}v0.5.0${T}$RC${T}completed${T}success" > "$G/runs.tsv"
+ : > "$G/ci.tsv"
+ refused "release.sh with no CI run at the commit" "has not passed at exactly this commit: no run at $RC" --version 0.5.0 --no-upload --skip-prev-updater
+ printf '%s\n' "7${T}push${T}$RC${T}completed${T}failure" > "$G/ci.tsv"
+ refused "release.sh with a failed CI run" "run 7 (failure) did not pass" --version 0.5.0 --no-upload --skip-prev-updater
+ printf '%s\n' "8${T}push${T}$RC${T}in_progress${T}" "7${T}push${T}$RC${T}completed${T}failure" > "$G/ci.tsv"
+ refused "release.sh with a CI run still going" "run 8 (in_progress) has not finished" --version 0.5.0 --no-upload --skip-prev-updater
+ printf '%s\n' "7${T}pull_request${T}$RC${T}completed${T}success" > "$G/ci.tsv"
+ refused "release.sh with only a pull request's CI run" "no run at $RC" --version 0.5.0 --no-upload --skip-prev-updater
+ printf '%s\n' "7${T}push${T}fedcba9876543210fedcba9876543210fedcba98${T}completed${T}success" > "$G/ci.tsv"
+ refused "release.sh with a CI run at another commit" "no run at $RC" --version 0.5.0 --no-upload --skip-prev-updater
+ for ev in push workflow_dispatch; do
+   printf '%s\n' "9${T}push${T}$RC${T}completed${T}failure" "8${T}pull_request${T}$RC${T}completed${T}success" "7${T}$ev${T}$RC${T}completed${T}success" > "$G/ci.tsv"
+   : > "$G/calls"
+   rel --version 0.5.0 --no-upload --skip-prev-updater || true
+   grep -q "release: CI passed at $RC (run 7 of ci.yml)" "$W/out.txt" && ok "release.sh goes on after a passed CI run ($ev)" || bad "release.sh with a passed CI run ($ev): $(tail -1 "$W/out.txt")"
+   grep -q -- "--workflow ci.yml --commit $RC" "$G/calls" && ok "release.sh asks for ci.yml's runs at the commit ($ev)" || bad "release.sh's gh run list for CI: $(grep ci.yml "$G/calls")"
+ done
+ : > "$G/ci.tsv"
+ rel --version 0.5.0 --no-upload --skip-prev-updater --run-tests || true
+ if grep -q "has not passed at exactly this commit" "$W/out.txt"; then bad "release.sh --run-tests still asked for CI's run"
+ elif grep -q "build.sh" "$W/out.txt"; then ok "release.sh --run-tests runs the tests here instead of CI's"
+ else bad "release.sh --run-tests: $(tail -1 "$W/out.txt")"; fi
+ rel --version 0.5.0 --prepare --skip-prev-updater || true
+ if grep -q "has not passed at exactly this commit\|Linux release tarball" "$W/out.txt"; then bad "release.sh --prepare asked for CI's or the Linux run"
+ elif grep -q "build.sh" "$W/out.txt"; then ok "release.sh --prepare builds without CI's run"
+ else bad "release.sh --prepare: $(tail -1 "$W/out.txt")"; fi
+ exit $fail) || fail=1 # (a subshell: its failures counted here)
+refused "--prepare with --run-tests" "runs no tests" --version 0.5.0 --prepare --run-tests
 grep -q '^scripts/release-linux.sh --version "$VERSION" --commit "$COMMIT" --repo "$REPO" --key "$KEY" --pub "$SIGN_PUB" --out "$DIST"' scripts/release.sh && ok "release.sh fetches and signs the Linux tarball" || bad "release.sh does not fetch the Linux tarball"
 [ "$(grep -c '"$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig"' scripts/release.sh)" = 3 ] && ok "release.sh checks and uploads the Linux files" || bad "release.sh does not upload the Linux files (create and upload)"
 # the release's names come from the app's source: none there, no release

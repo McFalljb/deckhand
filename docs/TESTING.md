@@ -632,7 +632,7 @@ Every budget goes through `perf_expect` (`src/core/cpu_clock_test.odin`). It pri
 (`PERF_GATE_USER`) for what a user waits on: a key typed and a 50k-line file opened
 (`editor_perf_50k`), a 1 MB Markdown file parsed. `tests/unit.py --perf-strict`
 (`DECKHAND_PERF_STRICT=1`) fails at the budget itself, for a quiet machine. The nightly `perf` job
-and `release.sh` run `--timing-only --perf-strict` as a report.
+and `release.sh --run-tests` run `--timing-only --perf-strict` as a report.
 
 | Test | Measures | Budget |
 |---|---|---|

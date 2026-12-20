@@ -44,7 +44,7 @@ export MACOSX_DEPLOYMENT_TARGET=$MACOS_MIN
 # Odin's undocumented -internal-module-per-file: one LLVM module per source file instead of one per
 # package, so LLVM uses every core inside the big packages (the window's test binary 23 s -> 10 s, the
 # core's 42 s -> 7 s). Test, debug and probe builds only: a release (-o:speed) stays one module per
-# package, as it ships. Verified on Odin dev-2026-09 (tests/unit.py passes the same flag:
+# package, as it ships (DECKHAND_RELEASE_FAST_CODEGEN=1 below opts out). Verified on Odin dev-2026-09 (tests/unit.py passes the same flag:
 # ODIN_MODULE_PER_FILE there); check it again whenever ODIN_VERSION (.github/workflows) is bumped.
 ODIN_MODULE_PER_FILE=-internal-module-per-file
 
@@ -203,6 +203,10 @@ if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
   [ "${DECKHAND_SKIP_LINK_MINOS:-0}" = 1 ] && { echo "build.sh: DECKHAND_SKIP_LINK_MINOS=1 is for CI's scene builds, never with DECKHAND_RELEASE=1"; exit 1; }
   DEFINES="-define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true"
   export DECKHAND_WEB_REQUIRED=1 # scripts/build-web.sh: no Node is an error, not a placeholder
+  # DECKHAND_RELEASE_FAST_CODEGEN=1 (scripts/release.sh --fast-codegen): the -o:speed compiles one
+  # LLVM module per file, not per package (the app's 100 s -> 35 s). This CHANGES THE SHIPPED CODE
+  # (no inlining across files within a package): opt-in only, never the default.
+  if [ "${DECKHAND_RELEASE_FAST_CODEGEN:-0}" = 1 ] && [ "$MODE" != debug ]; then OPT="-o:speed $ODIN_MODULE_PER_FILE"; fi
 fi
 # the browser client (web/, docs/PROTOCOL.md §5b) into web/dist/, which the core embeds
 scripts/build-web.sh
@@ -564,7 +568,7 @@ case "$MODE" in
     if [ "$MODE" = debug ]; then
       test_start app build_app -debug -define:SOKOL_DEBUG=false $ODIN_MODULE_PER_FILE
     else
-      test_start app build_app -o:speed
+      test_start app build_app $OPT
     fi
     test_start core build_core
     # DECKHAND_SKIP_LINK_MINOS=1 (set only by ci.yml's scenes build): the probe is a second full

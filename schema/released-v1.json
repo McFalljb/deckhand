@@ -45,7 +45,6 @@
     {"type": "set_web_access", "long_running": false, "args": [{"name": "on", "required": true}, {"name": "confirm", "required": false}]},
     {"type": "set_web_listen", "long_running": false, "args": [{"name": "address", "required": true}]},
     {"type": "web_pair", "long_running": false, "args": []},
-    {"type": "web_watch", "long_running": false, "args": [{"name": "projects", "required": true}]},
     {"type": "web_devices", "long_running": false, "args": []},
     {"type": "web_revoke", "long_running": false, "args": [{"name": "id", "required": true}]},
     {"type": "set_remote_machines", "long_running": false, "args": [{"name": "on", "required": true}]},

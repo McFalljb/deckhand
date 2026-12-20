@@ -93,7 +93,6 @@ set_web_access                               user_here     Y  .   .   .   .     
 set_web_listen                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 web_pair                                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 web_devices                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-web_watch                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 web_revoke                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 machine_add                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 machine_remove                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .

@@ -159,28 +159,6 @@ get_todos :: proc(r: ^Rd, k: string) -> []Claude_Todo_In {
 
 // claude.background's snapshot lists (claude_panels.odin): absent = empty; at most
 // CLAUDE_BG_IN_MAX tasks and CLAUDE_CRONS_IN_MAX crons, each with an id string.
-// A list of ids (non-negative integers): at most max of them.
-@(private = "file")
-get_ids :: proc(r: ^Rd, k: string, max: int) -> []u64 {
-	v, ok := need(r, k)
-	if !ok do return nil
-	a, is := v.(json.Array)
-	if !is || len(a) > max {
-		if r.err == "" do r.err = fmt.tprintf("%s must be a list of at most %d ids", k, max)
-		return nil
-	}
-	out := make([]u64, len(a), r.a)
-	for x, i in a {
-		n, isn := x.(json.Integer)
-		if !isn || n < 0 {
-			if r.err == "" do r.err = strings.concatenate({k, " must be a list of ids"}, context.temp_allocator)
-			return out
-		}
-		out[i] = u64(n)
-	}
-	return out
-}
-
 @(private = "file")
 get_bg_tasks :: proc(r: ^Rd, k: string) -> []Claude_Bg_In {
 	v, ok := r.obj[k]
@@ -1195,7 +1173,6 @@ cmd_read_codec :: proc(r: ^Rd, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cmd
 	case "harness_key":          put(data, harness_key(r))
 	case "harness_status_rules": put(data, get_harness_status_rules(r, k))
 	case "model_word":  put(data, get_model_word(r, k))
-	case "web_ids":     put(data, get_ids(r, k, WEB_WATCH_IN_MAX))
 	case "todos":       put(data, get_todos(r, k))
 	case "bg_tasks":    put(data, get_bg_tasks(r, k))
 	case "bg_crons":    put(data, get_bg_crons(r, k))

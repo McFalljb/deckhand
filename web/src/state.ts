@@ -3,8 +3,8 @@
 // section is plain JSON in State's own shape: field names as in the Odin structs, enums as
 // lowercased names, unions as {"<variant>": value}.
 //
-// Fixed sections: projects, sessions, view, settings, confirmations, notifications, reload, claude,
-// live, machines; per open session "tabs:<id>"; per tab "panels:<id>" and "action_items:<id>".
+// Sections read by the browser shell: projects, sessions, docs, settings, confirmations, machines,
+// web (New session harness choices for InspectUI), per open session "tabs:<id>" and "webst:<id>".
 
 export type Json = any;
 
@@ -89,47 +89,8 @@ export interface MachineView {
   os?: string;
 }
 
-// A Lua mod's panel for a session (0: every session): a table, Markdown or buttons (mods section).
-export interface ModPanelButton {
-  action_id: string;
-  label: string;
-  tone?: string;
-}
-export interface ModPanel {
-  mod_id: string;
-  session_id: number;
-  panel_id: string;
-  kind: "table" | "markdown" | "buttons" | string;
-  title?: string;
-  columns?: string[];
-  rows?: string[][];
-  markdown?: string;
-  buttons?: ModPanelButton[];
-}
-
-export interface WebAttention {
-  session: number;
-  group: "needs_you" | "finished" | "working" | "idle";
-  tab: number;
-}
 export interface WebView {
-  fleet: { waiting: number; errors: number; unseen: number; working: number };
-  next: number;
-  open: number[];
-  attention: WebAttention[];
-  deck: WebAttention[];
-  filtered: number;
-  here: { name: string; label: string };
-  watch: number[];
   new?: WebNewChoices[]; // the New session picker's harnesses, per machine (web_view_new_choices)
-  atlas?: boolean; // Atlas is offered (pi installed, or Atlas open or running): its button before its first start
-  filter?: WebFilter; // this browser's own filter and quick filters (web_filters), never the Mac's
-}
-export interface WebFilter {
-  text: string;
-  running: boolean;
-  waiting: boolean;
-  pinned: boolean;
 }
 export interface WebNewChoice {
   harness: "pi" | "claude" | "codex" | "agy" | "copilot";
@@ -149,64 +110,6 @@ export interface WebNewChoices {
   copilot_tab?: WebNewTab[];
   note: string; // why a list is empty
   project_rows?: { project: number; rows: WebNewChoice[] }[]; // a project whose picker is not its kind's list (its last used account first)
-}
-
-export interface PanelChip {
-  label: string;
-  tone?: string;
-}
-export interface PanelRowAction {
-  id: string;
-  label: string;
-  tone?: string;
-  confirm?: boolean;
-  prompt?: string;
-}
-export interface PanelRow {
-  text: string;
-  tone: string;
-  head: boolean;
-  id?: string;
-  copy_id?: string;
-  title?: string;
-  subtitle?: string;
-  badge?: string;
-  chips?: PanelChip[];
-  started_ms?: number;
-  ended_ms?: number;
-  clickable?: boolean;
-  actions?: PanelRowAction[];
-  progress?: number;
-  progress_tone?: string;
-  cost_text?: string;
-  indent?: number;
-  collapsed?: boolean;
-  group_id?: string;
-  worktree_cwd?: string;
-}
-export interface Panel {
-  id: string;
-  title: string;
-  rows: PanelRow[];
-}
-
-export interface ActionItemOption {
-  label: string;
-  description?: string;
-}
-
-export interface ActionItem {
-  id: string;
-  rev: number;
-  title: string;
-  context?: string;
-  mode: "open" | "single" | "multi";
-  options?: ActionItemOption[];
-  allow_free_text?: boolean;
-  default_plan?: string;
-  status: "open" | "answered_pending";
-  answer_selected?: number[];
-  answer_text?: string;
 }
 
 export class Store {
@@ -278,9 +181,6 @@ export class Store {
   get projects(): Project[] {
     return this.sec("projects").projects ?? [];
   }
-  get selectedProject(): number {
-    return this.sec("projects").selected_project ?? 0;
-  }
   get docs(): { id: number; path: string; tabs: number[] }[] {
     return this.sec("docs").docs ?? [];
   }
@@ -300,36 +200,8 @@ export class Store {
   get settings(): Json {
     return this.sec("settings").settings ?? {};
   }
-  get sidebar(): Json {
-    return this.sec("view").sidebar ?? {};
-  }
-  get modPanels(): ModPanel[] {
-    return this.sec("mods").mod_panels ?? [];
-  }
   get web(): WebView | null {
     return this.sections.get("web") ?? null;
-  }
-  get homeSession(): number {
-    return this.sec("sessions").home ?? 0;
-  }
-  get notices(): Json {
-    return this.sec("notifications").notices ?? {};
-  }
-  get agent(): Json {
-    return this.sec("notifications").agent ?? {};
-  }
-  get live(): Json {
-    return this.sections.get("live")?.live ?? {};
-  }
-  get reload(): Json {
-    return this.sections.get("reload")?.reload ?? {};
-  }
-
-  panels(tabId: number): Panel[] {
-    return this.sections.get("panels:" + tabId) ?? [];
-  }
-  actionItems(tabId: number): ActionItem[] {
-    return this.sections.get("action_items:" + tabId) ?? [];
   }
 
   tabs(sessionId: number): Tab[] {
@@ -371,16 +243,6 @@ export class Store {
     }
     return undefined;
   }
-
-  // The Chats entry (projects' last, group "chats"): new_chat with its id starts a chat.
-  get chatsEntry(): Project | undefined {
-    return this.projects.find((p) => p.group === "chats" && !p.machine);
-  }
-
-  machineName(no: number): string {
-    if (!no) return "";
-    return this.machines.find((m) => m.no === no)?.name ?? "machine " + no;
-  }
 }
 
 export type AgentTabKind = "pi" | "claude" | "codex" | "agy" | "copilot";
@@ -389,10 +251,6 @@ export type AgentTabKind = "pi" | "claude" | "codex" | "agy" | "copilot";
 export function tabKind(t: Tab): string {
   if (!t.kind || typeof t.kind !== "object") return "";
   return Object.keys(t.kind)[0] ?? "";
-}
-
-export function isClaudeFamilyTab(k: string): boolean {
-  return k === "claude_tab" || k === "agy_tab" || k === "copilot_tab";
 }
 
 export function agentTabKind(t: Tab | undefined | null): AgentTabKind | null {

@@ -302,9 +302,4 @@ a { color: inherit; }
 /* The protected control occupies the last cell of the visible header. */
 #app:has(.device-btn.phone) .status-line { min-height: var(--tap); padding-inline: calc(var(--tap) + 4px); }
 #app:has(.device-btn.phone) .away { padding-top: var(--tap); }
-@supports (position-anchor: --browser-header) {
-  #app:has(.uit-session-head):not(:has(.status-line, .uit-k-dialog, .uit-handoff)) .device-btn.phone {
-    position-anchor: --browser-header; top: anchor(center); translate: 0 -50%;
-  }
-}
 .device-btn.phone:active { background: var(--pressed); }

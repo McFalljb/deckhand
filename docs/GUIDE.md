@@ -4912,21 +4912,30 @@ default size, instead of zooming the page. Every other key goes to the terminal 
 
 ### On a phone
 
-At 760 pixels wide or less, or in short touch-screen landscape, the Bridge fits on one row.
-The session list or Deck fills the screen. Open a session to see one tab at a time.
-If a session needs you, opening Deckhand takes you to the **Deck** unless you followed an
-explicit link (`#s/…`, `#deck`). After that, new alerts leave you where you are.
-On **Needs you** Deck cards, structured confirmations (**Confirm** / **Cancel**) and tab bar
-actions (such as held messages' **Send now** / **Drop**) act inline without leaving the Deck, open
-action items show a preview with **Answer** to open the session and its Panels sheet, and waiting
-terminal prompts offer **Reply** / **Open** to jump straight into that tab without sending blind
-keystrokes from the Deck.
+At 760 pixels wide or less, or in short touch-screen landscape, Deckhand uses its compact 4-tab home
+navigation (**Now | Spaces | Atlas | Jobs**):
+
+- **Now** triages open sessions into **Needs you**, **Working**, and **Finished**, with a filter bar
+  (**All | Needs you | Working | Finished**), online Mac connection pill, and **+ New** launcher
+  (Project session, Chat, or Dry Dock session). Open non-blocking **Action items** appear on **Now**
+  cards as well as inside the session's **Tabs** sheet so paired phones can pick choices or queue
+  answers directly.
+- **Spaces** switches between **Projects** (grouped by worktree branch), **Chats** (Open and Recent
+  under `~/Deckhand/chats`), and **Dry Docks** (multi-folder workspaces with folder aliases, live
+  status, and read-only templates; creating a new Dry Dock stays at the Mac).
+- **Atlas** switches between **Terminal** (opens the Atlas PTY), **Unified Inbox** (inspect diffs and
+  defer; approving stays at the Mac), and **Memory** (OptMem timeline across Projects, Chats, and
+  Atlas).
+- **Jobs** shows today's usage, online machines, and scheduled jobs with **Last run** output and
+  **Run now**.
 
 **Inside a session**, the live terminal fills the screen between a single 38 px header and a
-38 px key bar. **Back** returns to sessions; an amber dot on Back means another session needs
-you. The next dot shows this session’s status. **Tabs** counts tabs and workers. Open it to switch terminals
-or see Changes, PLAN.md, Subagents, Todos and Action items. **Read** shows the latest available
-agent summary. **Actions (⋯)** offers **Inspect UI** and terminal controls.
+38 px key bar, with no persistent pull-up bar or bottom nav taking vertical room. **Back** returns to
+home; an amber dot on Back means another session needs you. The next dot shows this session’s status.
+**Tabs** counts tabs and workers and opens an on-demand bottom sheet to switch terminals or inspect
+**Changes**, **PLAN.md**, **Subagents**, **Todos**, and **Action items**, plus **A− / A+** text
+sizing. **Read** opens a clean Markdown reader of the latest available agent response. **Actions
+(⋯)** offers **Inspect UI**, **Review Queue**, text sizing, and terminal controls.
 
 In Changes, expand a file and tap **+** by a line to queue a comment. If the diff refreshes,
 tap **+** again to attach your draft to a current line. A dot on **Actions** marks pending
@@ -4945,14 +4954,9 @@ has **Copy terminal** for the visible screen, **Select text** for the last 5,000
 scrollback, **Paste** and **Interrupt (^C)**. While another device has the view, tap **View here**
 or **Take Back** to regain control. Reconnecting alone doesn’t take the view back.
 
-**Atlas** opens full screen with its sections as a strip of short names (**Chat**, **Inbox**,
-**Memory**, **Log** for the Ship's Log);
-its **Chat** tab uses the same terminal and key bar as a session. It is the
-phone's own: opening or closing it never switches to or leaves Atlas at the Mac. When Atlas isn't
-running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the
-Mac or taking the Mac's keyboard. The filter box and its chips (Working,
-Waiting, Pinned) are the phone's own: they never change the Mac's left column, nor another
-browser's.
+Opening or closing Atlas on a phone is that browser's own view: it never switches to or leaves Atlas
+at the Mac. When Atlas isn't running (or has never run, with pi installed), **Start Atlas** starts it
+without taking the Mac's keyboard.
 
 ### From a terminal (Linux)
 

@@ -8,7 +8,7 @@ on a navy squircle.
 | `deckhand.svg` | the web client and README tile, 1024 × 1024 (the macOS Big Sur grid: an 824 squircle at 100,100) |
 | `Deckhand.icns` | what the app bundle carries (`CFBundleIconFile`, copied by `scripts/bundle-app.sh`) |
 | `Deckhand.png` | the 1024 px master: the native in-app tile is resampled from it (`logos.odin`), and every `.icns` size is made from it |
-| `Mark.svg` | Skipper alone, 32 × 32, for `ui.icon{name="skipper"}`, the phone navigator and the browser tab icon |
+| `Mark.svg` | Skipper on a navy squircle badge (`#0f2847` / `#34506e` border), 32 × 32, crisp in dark and light modes, for `ui.icon{name="skipper"}`, mobile web header, and the browser tab icon |
 | `dp_gen.py` | the former icon's generator (the letter D as a porthole), kept for reference |
 
 To rebuild the `.icns` after changing the SVG: render it at 1024 px (any SVG renderer that keeps

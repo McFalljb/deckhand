@@ -101,7 +101,8 @@ test("compact: visual viewport resize triggers the keyboard layout even with a t
         assert.equal(html.dataset.kbd === "1", height <= 570, `visual height ${height}`);
       }
       const tree = readFileSync(join(srcDir, "uitree", "uitree.css"), "utf8");
-      assert.match(tree, /\[data-kbd="1"\][^{}]*\.uit-insp-peek[^{}]*\{[^}]*height: var\(--uit-handle\)/);
+      assert.match(tree, /\[data-kbd="1"\] \.uit-host-compact:has\(\.uit-full-bleed \.term:focus-within\)\s*\{\s*padding-bottom: 0;\s*\}/);
+      assert.match(tree, /\[data-uit-key="deckhand\.compact_home"\] > \[data-uit-key="header"\] > \[data-uit-key="top"\]\s*\{\s*padding-right: calc\(var\(--uit-tap\) \+ 4px\);\s*\}/);
     } finally {
       Object.assign(globalThis, saved);
     }

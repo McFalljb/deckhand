@@ -631,8 +631,7 @@ prompt), so a just-resumed tab's queued restart may wait for its next prompt.
   (its scripts run anew each time), a project's `.codex/`, and everything else in a home (its
   sign-in and state: `codex_credential`, refused by `add`).
 - **Wire**: `claude_restart_changed` and `claude_reload_later` with `"harness":"codex"` (no
-  `update`); the snapshot's `reload.codex` (Claude's `reload.claude` fields; `version` unused);
-  `webbars` kind `codex_reload`, harness `codex`.
+  `update`); the snapshot's `reload.codex` (Claude's `reload.claude` fields; `version` unused).
 - Not checked against a real Codex: which of these files a running Codex 0.167.2 really re-reads
   (taken from its docs and its app-server schema: config and instructions at start, skills
   watched), and the full list of keys it writes into `config.toml`; a Restart of a Codex tab is

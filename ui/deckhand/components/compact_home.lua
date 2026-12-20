@@ -359,6 +359,7 @@ local function now_tab(p, st)
 			w = "grow",
 			gap = 8,
 			align = "center",
+			ui.icon{key = "skipper", name = "skipper", w = 22, h = 22},
 			ui.text{key = "title", "Now", role = "heading", size = "heading", weight = "semibold"},
 			connection_pill(p),
 			ui.spacer{key = "gap", grow = 1},

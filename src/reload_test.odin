@@ -797,7 +797,7 @@ claude_reload_version_and_silent_subagent :: proc(t: ^testing.T) {
 	_, tb, _ = core.find_tab(id)
 	testing.expect(t, tb.reload.version == "2.1.301" && !os.exists(ran), "updated without running binary")
 
-	// Silent subagent hold + Restart anyway (desktop bar + web_bars_json + independent sibling restart)
+	// Silent subagent hold + Restart anyway (desktop bar + independent sibling restart)
 	cr_report(id, "0c1a0de0-aaaa-4222-8333-444455556663", "idle")
 	testing.expect(t, core.run_command(core.Claude_Subagent{tab_id = id, event = "start", agent_id = "a1", agent_type = "general-purpose"}, CR_SCRIPT).ok)
 	core.claude_reload_tick()
@@ -806,15 +806,14 @@ claude_reload_version_and_silent_subagent :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Claude_Restart_Changed{confirm = rc.confirm_token}, R_UI).ok)
 	testing.expect_value(t, core.run_command(core.Claude_Restart_Anyway{tab_id = id}, R_UI).error, "this tab's restart waits until it is idle (a subagent runs)")
 	ts, _ := core.claude_reload_silent_tab(false)
-	testing.expect(t, ts == nil && !strings.contains(core.web_bars_json(), "claude_restart_anyway"), "not stale yet")
+	testing.expect(t, ts == nil, "not stale yet")
 	when core.TEST_HOOKS { core.claude_agents_clock_skew = core.CLAUDE_AGENT_STALE + 5 * time.Minute }
 	core.claude_reload_tick()
 	_, tb, _ = core.find_tab(id)
 	why: string
 	ts, why = core.claude_reload_silent_tab(false)
-	wb := core.web_bars_json()
 	testing.expect(t, tb.status == .Running && tb.reload.queued == .Restart && ts != nil && ts.id == id && why == "a subagent silent for 2h 05m", why)
-	testing.expect(t, strings.contains(wb, fmt.tprintf(`{{"label":"Restart anyway","command":{{"type":"claude_restart_anyway","tab_id":%d}}}}`, id)) && strings.contains(wb, ": a subagent silent for 2h 05m") && core.web_may_run("claude_restart_anyway", core.command_spec("claude_restart_anyway").who), wb)
+	testing.expect(t, core.web_may_run("claude_restart_anyway", core.command_spec("claude_restart_anyway").who))
 	R_WEB :: core.Caller{kind = .UI, web = true}
 	rw := core.run_command(core.Claude_Restart_Anyway{tab_id = id}, R_WEB)
 	testing.expect(t, rw.error == "needs_confirmation" && rw.confirm_token != "" && core.run_command(core.Cancel_Confirmation{token = rw.confirm_token}, R_WEB).ok, "web confirm & cancel")

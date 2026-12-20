@@ -136,14 +136,8 @@ pi_rename_bridge_done :: proc(request_id: u64, ok: bool) -> bool {
 	for &s in state.chats {
 		if s.id == p.pi_session_id && s.path != "" && s.path != p.session_file do titles_set_name(s.path, clean)
 	}
-	for &w in web_watch {
-		for &s in w.list {
-			if s.id == p.pi_session_id && s.path != "" && s.path != p.session_file do titles_set_name(s.path, clean)
-		}
-	}
 
 	refresh_listed_titles()
-	web_watch_refresh_titles()
 	titles_save()
 	return true
 }

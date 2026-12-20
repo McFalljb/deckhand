@@ -133,7 +133,7 @@ export { termFontSize, phoneTermAction } from "./Term.tsx";
 export { SurfaceView } from "../uitree/Surfaces.tsx";
 export { UiTreeView, growRatio } from "../uitree/Renderer.tsx";
 export { UiTreeClient, decodeFull } from "../uitree/store.ts";
-export { HandoffGuard } from "../uitree/inspector.ts";
+export { HandoffGuard } from "../uitree/handoff.ts";
 export { TermStream } from "../termstream.ts";
 export { views as termViews } from "../term.ts";`,
     TERM,

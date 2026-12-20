@@ -1219,9 +1219,6 @@ test("css: mod and user dialogs float below bundled dialogs and protected host c
   assert.doesNotMatch(uitCss, /\.uit-dialog-mod\s*\{[^}]*(?:position: (?!fixed)|inset: (?!0;))/);
   const modZ = Number(/z-index:\s*(\d+)/.exec(mod)![1]);
   assert.equal(modZ, 20);
-  // A full-screen Inspector creates its own stacking context around protected notices.
-  const inspector = /\.uit-insp[^{}]*:has\(\[data-protected\]\)\s*\{[^}]*z-index:\s*(\d+)/.exec(uitCss);
-  assert.ok(inspector && Number(inspector[1]) > modZ, "Inspector notices above mod dialogs");
   // Recovery/errors and approvals use .uit-native; the device sheet lives inside .scrim.
   for (const name of ["uit-dialog-layer", "uit-native", "uit-handoff", "device-btn", "scrim", "toasts", "confirm-bar"]) {
     const rule = new RegExp(`\\.${name}\\s*\\{[^}]*z-index:\\s*(\\d+)`).exec(uitCss + app);
@@ -1237,7 +1234,7 @@ test("css: mod roots keep fixed tooltips relative to the viewport, including und
 test("native recovery, confirmation and browser controls have a token-independent focus ring", () => {
   const focus = [...uitCss.matchAll(/([^{}]*:focus-visible[^{}]*)\{([^{}]*)\}/g)].find(([, selectors]) => selectors.includes(".uit-native"));
   assert.ok(focus, "native focus must override the tree's transparent accent");
-  for (const name of [".recovery", ".uit-confirm", ".confirm-bar", ".device-btn", ".device-sheet"]) assert.ok(focus[1].includes(name), name);
+  for (const name of [".recovery", ".uit-handoff", ".confirm-bar", ".device-btn", ".device-sheet"]) assert.ok(focus[1].includes(name), name);
   assert.match(focus[2], /outline:\s*2px solid #[\da-f]{6};/i);
   assert.doesNotMatch(focus[2], /var\(/);
 });

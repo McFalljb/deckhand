@@ -562,7 +562,7 @@ ui_cp_snapshot_due :: proc() -> bool {
 // handover's predecessor) sends none: the window then gathers its own from its own snapshot, as
 // before (a fallback kept until a later clean-up; docs/plans/state-model.md).
 ui_window_view :: proc() -> (view: Ui_Control_Plane) {
-	frame_io_scope("the window's frame") // never the disk (#635; frame_io.odin)
+	frame_io_scope("the window's frame", strict = frame_io_strict || fsnap_on) // never the disk (#635; frame_io.odin)
 	fsnap_scope() // every file read here answers from the snapshot (fsnap.odin)
 	if replica_cp_fed {
 		view = replica_cp
@@ -690,7 +690,7 @@ ui_cp_commit_slot :: proc(slot: ^Ui_Cp_Slot($K, $V), key: K, val: V, ok: bool) -
 // while its last whole arena stays.
 @(private = "package")
 ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
-	frame_io_scope("the core's tick") // the window's frame too (ui_window_view); never the disk (#635)
+	frame_io_scope("the core's tick", strict = frame_io_strict || fsnap_on) // the window's frame too (ui_window_view); never the disk (#635)
 	fsnap_scope()
 	project, harness := ui_control_plane_focus(&state)
 	// Trigger on-demand background discovery ONLY while a view showing native discovery is open.

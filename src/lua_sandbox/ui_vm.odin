@@ -2157,21 +2157,25 @@ ui_get_str :: proc(L: ^State, t: c.int, name: cstring) -> (s: string, ok: bool) 
 }
 
 @(private = "file")
-ui_get_num :: proc(L: ^State, t: c.int, name: cstring) -> (f: f64, ok: bool) {
-	if ui_field(L, t, name) == LUA_TNUMBER {
-		f, ok = lua_tonumberx(L, -1, nil), true
-	}
-	lua_pop(L, 1)
-	return
+ui_prop_type :: proc(L: ^State, slot: c.int) -> c.int {
+	return slot == 0 ? LUA_TNIL : lua_type(L, slot)
 }
 
 @(private = "file")
-ui_get_bool :: proc(L: ^State, t: c.int, name: cstring) -> (b: bool, present: bool) {
-	ty := ui_field(L, t, name)
-	present = ty != LUA_TNIL
-	b = lua_toboolean(L, -1) != 0
-	lua_pop(L, 1)
-	return
+ui_prop_str :: proc(L: ^State, slot: c.int) -> (s: string, ok: bool) {
+	if slot == 0 do return "", false
+	return lua_to_odin_string(L, slot)
+}
+
+@(private = "file")
+ui_prop_num :: proc(L: ^State, slot: c.int) -> (f: f64, ok: bool) {
+	if ui_prop_type(L, slot) != LUA_TNUMBER do return 0, false
+	return lua_tonumberx(L, slot, nil), true
+}
+
+@(private = "file")
+ui_prop_bool :: proc(L: ^State, slot: c.int) -> bool {
+	return slot != 0 && lua_toboolean(L, slot) != 0
 }
 
 @(private = "file")
@@ -2182,8 +2186,8 @@ ui_name_index :: proc(names: []string, s: string) -> (int, bool) {
 
 // A named prop: its index in names (0 = unset), or a walk error.
 @(private = "file")
-ui_get_name :: proc(L: ^State, t: c.int, name: cstring, names: []string, w: ^UI_Walk, line: u32) -> u8 {
-	s, ok := ui_get_str(L, t, name)
+ui_get_name :: proc(L: ^State, slot: c.int, name: string, names: []string, w: ^UI_Walk, line: u32) -> u8 {
+	s, ok := ui_prop_str(L, slot)
 	if !ok do return 0
 	i, found := ui_name_index(names, s)
 	if !found || i == 0 {
@@ -2196,8 +2200,8 @@ ui_get_name :: proc(L: ^State, t: c.int, name: cstring, names: []string, w: ^UI_
 // A token prop: a theme token's name, or for a colour (tint) "<name>/<NN>", the token at NN
 // percent (1..99) of its alpha (uiir.token_tint_split).
 @(private = "file")
-ui_token :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32, tint: ^u8 = nil) -> uiir.Token {
-	s, ok := ui_get_str(L, t, name)
+ui_token :: proc(L: ^State, slot: c.int, name: string, w: ^UI_Walk, line: u32, tint: ^u8 = nil) -> uiir.Token {
+	s, ok := ui_prop_str(L, slot)
 	if !ok do return 0
 	tok, pct, tok_ok := uiir.token_tint_split(s)
 	if !tok_ok || (pct != 0 && tint == nil) {
@@ -2220,13 +2224,13 @@ ui_token :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32, tin
 }
 
 @(private = "file")
-ui_size :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32) -> (sz: uiir.Size, set: bool) {
-	switch ui_field(L, t, name) {
+ui_size :: proc(L: ^State, slot: c.int, name: string, w: ^UI_Walk, line: u32) -> (sz: uiir.Size, set: bool) {
+	switch ui_prop_type(L, slot) {
 	case LUA_TNUMBER:
-		sz = {kind = .Fixed, v = f32(lua_tonumberx(L, -1, nil))}
+		sz = {kind = .Fixed, v = f32(lua_tonumberx(L, slot, nil))}
 		set = true
 	case LUA_TSTRING:
-		s, _ := lua_to_odin_string(L, -1)
+		s, _ := lua_to_odin_string(L, slot)
 		set = true
 		switch {
 		case s == "grow": sz.kind = .Grow
@@ -2244,7 +2248,6 @@ ui_size :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32) -> (
 	case:
 		ui_walk_fail(w, line, "%s: want a number or a string", name)
 	}
-	lua_pop(L, 1)
 	return
 }
 
@@ -2272,6 +2275,128 @@ ui_hash32 :: proc(s: string) -> u32 {
 	return h == 0 ? 1 : h
 }
 
+// Absolute Lua stack indices, zero for an absent prop. Keep recognized values rooted
+// until the node is done so validation, defaults and action IDs follow the same fixed
+// order regardless of the table's hash order. Unknown keys cost no stack space.
+@(private = "file")
+UI_Node_Props :: struct {
+	t, _line, slot, id, key, text, label, desc, icon, hide_label: c.int,
+	title, src, view, value, placeholder, name, ref:              c.int,
+	axis, dir, ratio_key, nav, pad, gap, align, justify:          c.int,
+	w, h, grow, min_w, max_w, min_h, max_h:                       c.int,
+	bg, fg, border, radius, weight, tone, motion, size, reveal:   c.int,
+	role, live, focusable, focus_order:                           c.int,
+	hidden, selected, active, disabled, wrap, clip, elide, on:    c.int,
+	dismiss, modal, replace_parent, placement:                    c.int,
+	code, tabular, save_key, shortcut, file_keys:                 c.int,
+	kind, mirror, fallback, items, render:                        c.int,
+	events:                                                      [uiir.Event_Kind]c.int,
+}
+
+@(private = "file")
+UI_PROP_SLOTS :: size_of(UI_Node_Props) / size_of(c.int)
+
+@(private = "file")
+ui_node_props :: proc(L: ^State, idx, top: c.int) -> (p: UI_Node_Props) {
+	slot := top + 1
+	visited := 0
+	lua_pushnil(L)
+	for lua_next(L, idx) != 0 {
+		visited += 1
+		if visited % 256 == 0 do ui_check_budget(L) // the instruction hook doesn't run in lua_next
+		// lua_to_odin_string checks LUA_TSTRING before lua_tolstring: never
+		// stringify a numeric key in place (lua_next needs the original key).
+		name, ok := lua_to_odin_string(L, -2)
+		if !ok {lua_pop(L, 1); continue}
+		switch name {
+		case "t": p.t = slot
+		case "_line": p._line = slot
+		case "slot": p.slot = slot
+		case "id": p.id = slot
+		case "key": p.key = slot
+		case "text": p.text = slot
+		case "label": p.label = slot
+		case "desc": p.desc = slot
+		case "icon": p.icon = slot
+		case "hide_label": p.hide_label = slot
+		case "title": p.title = slot
+		case "src": p.src = slot
+		case "view": p.view = slot
+		case "value": p.value = slot
+		case "placeholder": p.placeholder = slot
+		case "name": p.name = slot
+		case "ref": p.ref = slot
+		case "axis": p.axis = slot
+		case "dir": p.dir = slot
+		case "ratio_key": p.ratio_key = slot
+		case "nav": p.nav = slot
+		case "w": p.w = slot
+		case "h": p.h = slot
+		case "grow": p.grow = slot
+		case "min_w": p.min_w = slot
+		case "max_w": p.max_w = slot
+		case "min_h": p.min_h = slot
+		case "max_h": p.max_h = slot
+		case "pad": p.pad = slot
+		case "gap": p.gap = slot
+		case "align": p.align = slot
+		case "justify": p.justify = slot
+		case "bg": p.bg = slot
+		case "fg": p.fg = slot
+		case "border": p.border = slot
+		case "radius": p.radius = slot
+		case "weight": p.weight = slot
+		case "tone": p.tone = slot
+		case "motion": p.motion = slot
+		case "size": p.size = slot
+		case "reveal": p.reveal = slot
+		case "role": p.role = slot
+		case "live": p.live = slot
+		case "focusable": p.focusable = slot
+		case "focus_order": p.focus_order = slot
+		case "hidden": p.hidden = slot
+		case "selected": p.selected = slot
+		case "active": p.active = slot
+		case "disabled": p.disabled = slot
+		case "wrap": p.wrap = slot
+		case "clip": p.clip = slot
+		case "elide": p.elide = slot
+		case "on": p.on = slot
+		case "dismiss": p.dismiss = slot
+		case "modal": p.modal = slot
+		case "replace_parent": p.replace_parent = slot
+		case "placement": p.placement = slot
+		case "code": p.code = slot
+		case "tabular": p.tabular = slot
+		case "save_key": p.save_key = slot
+		case "shortcut": p.shortcut = slot
+		case "file_keys": p.file_keys = slot
+		case "kind": p.kind = slot
+		case "mirror": p.mirror = slot
+		case "fallback": p.fallback = slot
+		case "items": p.items = slot
+		case "render": p.render = slot
+		case "on_press": p.events[.Press] = slot
+		case "on_change": p.events[.Change] = slot
+		case "on_submit": p.events[.Submit] = slot
+		case "on_select": p.events[.Select] = slot
+		case "on_toggle": p.events[.Toggle] = slot
+		case "on_drop": p.events[.Drop] = slot
+		case "on_context": p.events[.Context] = slot
+		case "on_double_click": p.events[.Double_Click] = slot
+		case "on_drag": p.events[.Drag] = slot
+		case:
+			lua_pop(L, 1)
+			continue
+		}
+		// Each field occurs at most once. Save the value below the iterator key.
+		assert(slot <= top + UI_PROP_SLOTS)
+		lua_rotate(L, -2, 1)
+		slot += 1
+	}
+	return
+}
+
 // Copies the node at idx and its children into w.b (pre-order). pos: its place among its
 // siblings (an unkeyed node's key is "<kind>#<pos>"); key: one the parent chose (a virtual
 // list's item key) or "".
@@ -2279,16 +2404,19 @@ ui_hash32 :: proc(s: string) -> u32 {
 ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, key: string) {
 	if w.err != "" || w.b.err != "" do return
 	if depth >= uiir.MAX_DEPTH {ui_walk_fail(w, 0, "the tree is deeper than %d", uiir.MAX_DEPTH); return}
-	if lua_checkstack(L, 12) == 0 {ui_walk_fail(w, 0, "Lua stack overflow"); return}
+	if lua_checkstack(L, UI_PROP_SLOTS + 12) == 0 {ui_walk_fail(w, 0, "Lua stack overflow"); return}
 	idx := lua_absindex(L, idx)
 	if lua_type(L, idx) != LUA_TTABLE {
 		tn := lua_typename(L, lua_type(L, idx))
 		ui_walk_fail(w, 0, "a node must be a table made by a ui.* constructor (got %s)", tn != nil ? string(tn) : "?")
 		return
 	}
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	p := ui_node_props(L, idx, top)
 	line := u32(0)
-	if f, ok := ui_get_num(L, idx, "_line"); ok do line = u32(clamp(f, 0, f64(max(u32))))
-	kname, has_kind := ui_get_str(L, idx, "t")
+	if f, ok := ui_prop_num(L, p._line); ok do line = u32(clamp(f, 0, f64(max(u32))))
+	kname, has_kind := ui_prop_str(L, p.t)
 	if !has_kind {ui_walk_fail(w, line, "a node without a kind (make it with a ui.* constructor)"); return}
 
 	n: uiir.Node
@@ -2297,10 +2425,10 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	switch kname {
 	case "slot":
 		n.kind = .Slot
-		s.text, _ = ui_get_str(L, idx, "slot")
+		s.text, _ = ui_prop_str(L, p.slot)
 	case "use":
 		n.kind = .Slot
-		id, _ := ui_get_str(L, idx, "id")
+		id, _ := ui_prop_str(L, p.id)
 		s.text = fmt.tprintf("use:%s", id)
 	case "original":
 		n.kind = .Slot
@@ -2319,17 +2447,16 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	case key != "":
 		s.key = key
 	case:
-		switch ui_field(L, idx, "key") {
+		switch ui_prop_type(L, p.key) {
 		case LUA_TSTRING:
-			s.key, _ = lua_to_odin_string(L, -1)
+			s.key, _ = lua_to_odin_string(L, p.key)
 		case LUA_TNUMBER:
-			s.key = fmt.tprintf("%d", lua_tointegerx(L, -1, nil))
+			s.key = fmt.tprintf("%d", lua_tointegerx(L, p.key, nil))
 		case LUA_TNIL:
 			s.key = fmt.tprintf("%s#%d", kname, pos)
 		case:
 			ui_walk_fail(w, line, "key: want a string or an integer")
 		}
-		lua_pop(L, 1)
 	}
 
 	// text: [1], text=, or the kind's own field
@@ -2340,28 +2467,28 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		}
 		lua_pop(L, 1)
 	}
-	if s.text == "" do s.text, _ = ui_get_str(L, idx, "text")
-	label, _ := ui_get_str(L, idx, "label")
+	if s.text == "" do s.text, _ = ui_prop_str(L, p.text)
+	label, _ := ui_prop_str(L, p.label)
 	s.label = label
-	s.desc, _ = ui_get_str(L, idx, "desc")
-	s.icon, _ = ui_get_str(L, idx, "icon")
+	s.desc, _ = ui_prop_str(L, p.desc)
+	s.icon, _ = ui_prop_str(L, p.icon)
 	#partial switch n.kind {
 	case .Button, .Menu_Item, .Tab, .Tree_Item, .Toggle, .Badge:
-		if hide, _ := ui_get_bool(L, idx, "hide_label"); n.kind == .Button && hide do s.text = ""
+		if n.kind == .Button && ui_prop_bool(L, p.hide_label) do s.text = ""
 		else if s.text == "" do s.text = label
 	case .Dialog:
-		if s.text == "" do s.text, _ = ui_get_str(L, idx, "title")
+		if s.text == "" do s.text, _ = ui_prop_str(L, p.title)
 	case .Markdown:
-		if s.text == "" do s.text, _ = ui_get_str(L, idx, "src")
+		if s.text == "" do s.text, _ = ui_prop_str(L, p.src)
 	case .Diff:
-		if s.text == "" do s.text, _ = ui_get_str(L, idx, "view")
+		if s.text == "" do s.text, _ = ui_prop_str(L, p.view)
 	case .Field:
-		if s.text == "" do s.text, _ = ui_get_str(L, idx, "value")
-		if s.desc == "" do s.desc, _ = ui_get_str(L, idx, "placeholder")
+		if s.text == "" do s.text, _ = ui_prop_str(L, p.value)
+		if s.desc == "" do s.desc, _ = ui_prop_str(L, p.placeholder)
 	case .Icon:
-		if s.icon == "" do s.icon, _ = ui_get_str(L, idx, "name")
+		if s.icon == "" do s.icon, _ = ui_prop_str(L, p.name)
 	case .Native:
-		if s.text == "" do s.text, _ = ui_get_str(L, idx, "ref")
+		if s.text == "" do s.text, _ = ui_prop_str(L, p.ref)
 	}
 
 	// layout
@@ -2371,39 +2498,38 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	case .Scroll:
 		n.layout.dir = .Column
 		n.flags += {.Clip}
-		if ax, _ := ui_get_str(L, idx, "axis"); ax == "x" do n.layout.dir = .Row
+		if ax, _ := ui_prop_str(L, p.axis); ax == "x" do n.layout.dir = .Row
 	case .Split:
-		if d, _ := ui_get_str(L, idx, "dir"); d == "column" || d == "vertical" do n.layout.dir = .Column
-		if rk, ok := ui_get_str(L, idx, "ratio_key"); ok do n.layout.split_ratio_key = ui_hash32(rk)
+		if d, _ := ui_prop_str(L, p.dir); d == "column" || d == "vertical" do n.layout.dir = .Column
+		if rk, ok := ui_prop_str(L, p.ratio_key); ok do n.layout.split_ratio_key = ui_hash32(rk)
 	case .Focus_Group:
-		n.focus.group_nav = ui_get_name(L, idx, "nav", UI_NAV_NAMES[:], w, line)
+		n.focus.group_nav = ui_get_name(L, p.nav, "nav", UI_NAV_NAMES[:], w, line)
 		if n.focus.group_nav != 2 do n.layout.dir = .Column
 	}
 	w_set, h_set: bool
-	n.layout.w, w_set = ui_size(L, idx, "w", w, line)
-	n.layout.h, h_set = ui_size(L, idx, "h", w, line)
-	switch ui_field(L, idx, "grow") {
+	n.layout.w, w_set = ui_size(L, p.w, "w", w, line)
+	n.layout.h, h_set = ui_size(L, p.h, "h", w, line)
+	switch ui_prop_type(L, p.grow) {
 	case LUA_TBOOLEAN, LUA_TNUMBER:
-		g := lua_type(L, -1) == LUA_TNUMBER ? f32(lua_tonumberx(L, -1, nil)) : (lua_toboolean(L, -1) != 0 ? 1 : 0)
+		g := lua_type(L, p.grow) == LUA_TNUMBER ? f32(lua_tonumberx(L, p.grow, nil)) : (lua_toboolean(L, p.grow) != 0 ? 1 : 0)
 		if g > 0 {
 			if !w_set do n.layout.w = {kind = .Grow, v = g}
 			if !h_set do n.layout.h = {kind = .Grow, v = g}
 		}
 	}
-	lua_pop(L, 1)
-	if f, ok := ui_get_num(L, idx, "min_w"); ok do n.layout.w.min = f32(f)
-	if f, ok := ui_get_num(L, idx, "max_w"); ok do n.layout.w.max = f32(f)
-	if f, ok := ui_get_num(L, idx, "min_h"); ok do n.layout.h.min = f32(f)
-	if f, ok := ui_get_num(L, idx, "max_h"); ok do n.layout.h.max = f32(f)
-	switch ui_field(L, idx, "pad") {
+	if f, ok := ui_prop_num(L, p.min_w); ok do n.layout.w.min = f32(f)
+	if f, ok := ui_prop_num(L, p.max_w); ok do n.layout.w.max = f32(f)
+	if f, ok := ui_prop_num(L, p.min_h); ok do n.layout.h.min = f32(f)
+	if f, ok := ui_prop_num(L, p.max_h); ok do n.layout.h.max = f32(f)
+	switch ui_prop_type(L, p.pad) {
 	case LUA_TNUMBER:
-		p := ui_u16(lua_tonumberx(L, -1, nil))
-		n.layout.pad = {p, p, p, p}
+		pad := ui_u16(lua_tonumberx(L, p.pad, nil))
+		n.layout.pad = {pad, pad, pad, pad}
 	case LUA_TTABLE:
-		k := int(lua_rawlen(L, -1))
+		k := int(lua_rawlen(L, p.pad))
 		v: [4]u16
 		for i in 0 ..< min(k, 4) {
-			lua_rawgeti(L, -1, i64(i + 1))
+			lua_rawgeti(L, p.pad, i64(i + 1))
 			v[i] = ui_u16(lua_tonumberx(L, -1, nil))
 			lua_pop(L, 1)
 		}
@@ -2414,36 +2540,34 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		case: ui_walk_fail(w, line, "pad: want a number or {v, h} or {top, right, bottom, left}")
 		}
 	}
-	lua_pop(L, 1)
-	if f, ok := ui_get_num(L, idx, "gap"); ok do n.layout.gap = ui_u16(f)
-	n.layout.align = ui_get_name(L, idx, "align", UI_ALIGN_NAMES[:], w, line)
-	n.layout.justify = ui_get_name(L, idx, "justify", UI_ALIGN_NAMES[:], w, line)
+	if f, ok := ui_prop_num(L, p.gap); ok do n.layout.gap = ui_u16(f)
+	n.layout.align = ui_get_name(L, p.align, "align", UI_ALIGN_NAMES[:], w, line)
+	n.layout.justify = ui_get_name(L, p.justify, "justify", UI_ALIGN_NAMES[:], w, line)
 
 	// style
-	n.style.bg = ui_token(L, idx, "bg", w, line, &n.style.bg_alpha)
-	n.style.fg = ui_token(L, idx, "fg", w, line, &n.style.fg_alpha)
-	n.style.border = ui_token(L, idx, "border", w, line, &n.style.border_alpha)
-	n.style.radius = ui_token(L, idx, "radius", w, line)
-	n.style.weight = ui_get_name(L, idx, "weight", UI_WEIGHT_NAMES[:], w, line)
-	n.style.tone = ui_get_name(L, idx, "tone", UI_TONE_NAMES[:], w, line)
-	n.style.motion = ui_get_name(L, idx, "motion", UI_MOTION_NAMES[:], w, line)
-	n.style.size = ui_get_name(L, idx, "size", UI_SIZE_NAMES[:], w, line)
+	n.style.bg = ui_token(L, p.bg, "bg", w, line, &n.style.bg_alpha)
+	n.style.fg = ui_token(L, p.fg, "fg", w, line, &n.style.fg_alpha)
+	n.style.border = ui_token(L, p.border, "border", w, line, &n.style.border_alpha)
+	n.style.radius = ui_token(L, p.radius, "radius", w, line)
+	n.style.weight = ui_get_name(L, p.weight, "weight", UI_WEIGHT_NAMES[:], w, line)
+	n.style.tone = ui_get_name(L, p.tone, "tone", UI_TONE_NAMES[:], w, line)
+	n.style.motion = ui_get_name(L, p.motion, "motion", UI_MOTION_NAMES[:], w, line)
+	n.style.size = ui_get_name(L, p.size, "size", UI_SIZE_NAMES[:], w, line)
 	// reveal: "hover", or false/nil for always; any other value is refused (not ignored)
-	switch ui_field(L, idx, "reveal") {
+	switch ui_prop_type(L, p.reveal) {
 	case LUA_TNIL:
 	case LUA_TBOOLEAN:
-		if lua_toboolean(L, -1) != 0 do ui_walk_fail(w, line, "reveal = true is not one of %v", UI_REVEAL_NAMES[1:])
+		if lua_toboolean(L, p.reveal) != 0 do ui_walk_fail(w, line, "reveal = true is not one of %v", UI_REVEAL_NAMES[1:])
 	case LUA_TSTRING:
-		v, _ := lua_to_odin_string(L, -1)
+		v, _ := lua_to_odin_string(L, p.reveal)
 		if i, found := ui_name_index(UI_REVEAL_NAMES[:], v); found && i != 0 do n.style.reveal = u8(i)
 		else do ui_walk_fail(w, line, "reveal = %q is not one of %v", v, UI_REVEAL_NAMES[1:])
 	case:
-		ui_walk_fail(w, line, "reveal = %s is not one of %v", lua_typename(L, lua_type(L, -1)), UI_REVEAL_NAMES[1:])
+		ui_walk_fail(w, line, "reveal = %s is not one of %v", lua_typename(L, lua_type(L, p.reveal)), UI_REVEAL_NAMES[1:])
 	}
-	lua_pop(L, 1)
 
 	// semantics and focus
-	n.sem.role = ui_get_name(L, idx, "role", UI_ROLE_NAMES[:], w, line)
+	n.sem.role = ui_get_name(L, p.role, "role", UI_ROLE_NAMES[:], w, line)
 	if n.sem.role == 0 {
 		default_role := ""
 		#partial switch n.kind {
@@ -2461,24 +2585,24 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		}
 		if i, ok := ui_name_index(UI_ROLE_NAMES[:], default_role); ok do n.sem.role = u8(i)
 	}
-	n.sem.live = ui_get_name(L, idx, "live", UI_LIVE_NAMES[:], w, line)
+	n.sem.live = ui_get_name(L, p.live, "live", UI_LIVE_NAMES[:], w, line)
 	#partial switch n.kind {
 	case .Button, .Toggle, .Field, .Menu_Item, .Tab, .Tree_Item:
 		n.focus.focusable = true
 	}
-	if b, ok := ui_get_bool(L, idx, "focusable"); ok do n.focus.focusable = b
-	if f, ok := ui_get_num(L, idx, "focus_order"); ok do n.focus.order = i16(clamp(f, -32768, 32767))
+	if p.focusable != 0 do n.focus.focusable = ui_prop_bool(L, p.focusable)
+	if f, ok := ui_prop_num(L, p.focus_order); ok do n.focus.order = i16(clamp(f, -32768, 32767))
 
 	// flags
-	if b, _ := ui_get_bool(L, idx, "hidden"); b do n.flags += {.Hidden}
-	if b, _ := ui_get_bool(L, idx, "selected"); b do n.flags += {.Selected}
-	if b, _ := ui_get_bool(L, idx, "active"); b do n.flags += {.Selected}
-	if b, _ := ui_get_bool(L, idx, "disabled"); b do n.flags += {.Disabled}
-	if b, _ := ui_get_bool(L, idx, "wrap"); b do n.flags += {.Wrap}
-	clip, _ := ui_get_bool(L, idx, "clip")
+	if ui_prop_bool(L, p.hidden) do n.flags += {.Hidden}
+	if ui_prop_bool(L, p.selected) do n.flags += {.Selected}
+	if ui_prop_bool(L, p.active) do n.flags += {.Selected}
+	if ui_prop_bool(L, p.disabled) do n.flags += {.Disabled}
+	if ui_prop_bool(L, p.wrap) do n.flags += {.Wrap}
+	clip := ui_prop_bool(L, p.clip)
 	if clip do n.flags += {.Clip}
 	if n.kind == .Text {
-		if elide := ui_get_name(L, idx, "elide", {"", "end", "middle"}, w, line); elide != 0 {
+		if elide := ui_get_name(L, p.elide, "elide", {"", "end", "middle"}, w, line); elide != 0 {
 			n.flags += {.Clip}
 			n.flags -= {.Wrap}
 			if elide == 1 do n.flags += {.Elide_End}
@@ -2487,39 +2611,39 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		}
 	}
 	if n.kind == .Toggle {
-		if b, _ := ui_get_bool(L, idx, "on"); b do n.flags += {.Selected}
+		if ui_prop_bool(L, p.on) do n.flags += {.Selected}
 	}
 	if n.kind == .Dialog || (n.kind == .Field && ui_vm_of(L).cfg.trusted) {
-		if b, present := ui_get_bool(L, idx, "dismiss"); present && !b do n.flags += {.No_Dismiss}
+		if p.dismiss != 0 && !ui_prop_bool(L, p.dismiss) do n.flags += {.No_Dismiss}
 	}
 	if n.kind == .Dialog {
-		if b, present := ui_get_bool(L, idx, "modal"); b || !present do n.flags += {.Modal}
-		if b, _ := ui_get_bool(L, idx, "replace_parent"); b do n.flags += {.Replace_Parent}
-		if ui_get_name(L, idx, "placement", {"", "center", "end"}, w, line) == 2 do n.flags += {.End_Sheet}
+		if p.modal == 0 || ui_prop_bool(L, p.modal) do n.flags += {.Modal}
+		if ui_prop_bool(L, p.replace_parent) do n.flags += {.Replace_Parent}
+		if ui_get_name(L, p.placement, "placement", {"", "center", "end"}, w, line) == 2 do n.flags += {.End_Sheet}
 	}
-	if n.kind == .Field || n.kind == .Text do if b, _ := ui_get_bool(L, idx, "code"); b do n.flags += {.Code}
-	if n.kind == .Text do if b, _ := ui_get_bool(L, idx, "tabular"); b do n.flags += {.Tabular}
+	if n.kind == .Field || n.kind == .Text do if ui_prop_bool(L, p.code) do n.flags += {.Code}
+	if n.kind == .Text do if ui_prop_bool(L, p.tabular) do n.flags += {.Tabular}
 	if n.kind == .Button {
-		if b, _ := ui_get_bool(L, idx, "save_key"); b do n.flags += {.Save_Key}
+		if ui_prop_bool(L, p.save_key) do n.flags += {.Save_Key}
 	}
 	if n.kind == .Button || n.kind == .Tab {
-		n.focus.shortcut = ui_get_name(L, idx, "shortcut", uiir.SHORTCUT_NAMES[:], w, line)
+		n.focus.shortcut = ui_get_name(L, p.shortcut, "shortcut", uiir.SHORTCUT_NAMES[:], w, line)
 	}
 	if n.kind == .Tree {
-		if b, _ := ui_get_bool(L, idx, "file_keys"); b do n.flags += {.File_Keys}
+		if ui_prop_bool(L, p.file_keys) do n.flags += {.File_Keys}
 	}
 	if n.kind == .Virtual_List do n.flags += {.Virtual}
 
 	// surface / native
 	if n.kind == .Surface {
-		sk, _ := ui_get_str(L, idx, "kind")
+		sk, _ := ui_prop_str(L, p.kind)
 		for k in uiir.Surface_Kind do if k != .None && uiir.SURFACE_KIND_NAMES[k] == sk do n.surface.kind = k
 		if n.surface.kind == .None {ui_walk_fail(w, line, "ui.surface: kind = %q is not a surface kind", sk); return}
-		switch ui_field(L, idx, "view") {
+		switch ui_prop_type(L, p.view) {
 		case LUA_TNUMBER:
-			n.surface.view, n.surface.view_kind = u64(max(lua_tointegerx(L, -1, nil), 0)), 1
+			n.surface.view, n.surface.view_kind = u64(max(lua_tointegerx(L, p.view, nil), 0)), 1
 		case LUA_TSTRING:
-			v, _ := lua_to_odin_string(L, -1)
+			v, _ := lua_to_odin_string(L, p.view)
 			colon := strings.index_byte(v, ':')
 			vk := colon > 0 ? v[:colon] : ""
 			id: u64
@@ -2532,19 +2656,19 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 			if !ok || !kok || ki == 0 {ui_walk_fail(w, line, "ui.surface: view = %q: want \"tab:<id>\" or \"doc:<id>\"", v)}
 			n.surface.view, n.surface.view_kind = id, u8(ki)
 		}
-		lua_pop(L, 1)
-		if b, _ := ui_get_bool(L, idx, "mirror"); b do n.flags += {.Mirror}
+		if ui_prop_bool(L, p.mirror) do n.flags += {.Mirror}
 	}
 	if n.kind == .Native {
-		nk, _ := ui_get_str(L, idx, "kind")
+		nk, _ := ui_prop_str(L, p.kind)
 		for k in uiir.Native_Kind do if k != .None && uiir.NATIVE_KIND_NAMES[k] == nk do n.native = k
 		if n.native == .None {ui_walk_fail(w, line, "ui.native: kind = %q is not a native kind", nk); return}
 	}
 
 	// events: {action, args?, kind?} (deck.act, ui.intent)
 	for ek in uiir.Event_Kind {
-		if ui_field(L, idx, EVENT_FIELDS[ek]) == LUA_TTABLE {
-			ev := lua_gettop(L)
+		ev := p.events[ek]
+		if ev == 0 do continue
+		if lua_type(L, ev) == LUA_TTABLE {
 			id, idok := ui_get_str(L, ev, "action")
 			kind_name, _ := ui_get_str(L, ev, "kind")
 			ki, kok := ui_name_index(UI_ACTION_KIND_NAMES[:], kind_name == "" ? "core" : kind_name)
@@ -2563,10 +2687,9 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 			} else if w.err == "" {
 				n.events[ek] = uiir.builder_action(&w.b, id, args == "{}" ? "" : args, u8(ki))
 			}
-		} else if lua_type(L, -1) != LUA_TNIL {
+		} else {
 			ui_walk_fail(w, line, "%s: want an action (deck.act(id, args) or ui.intent(name, args))", EVENT_FIELDS[ek])
 		}
-		lua_pop(L, 1)
 	}
 	// reveal = "hover" is for small row actions: not on, nor around, what floats, scrolls, clips
 	// or holds another component or a surface (a tooltip inside one is its host's)
@@ -2589,24 +2712,19 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	// children: a slot's fallback, a virtual list's items, the array part
 	switch {
 	case n.kind == .Slot:
-		if ui_field(L, idx, "fallback") == LUA_TTABLE do ui_walk_node(L, -1, w, 1, depth + 1, "")
-		lua_pop(L, 1)
+		if ui_prop_type(L, p.fallback) == LUA_TTABLE do ui_walk_node(L, p.fallback, w, 1, depth + 1, "")
 	case n.kind == .Virtual_List:
-		if ui_field(L, idx, "items") != LUA_TTABLE {
-			lua_pop(L, 1)
+		items, render, keyfn := p.items, p.render, p.key
+		if ui_prop_type(L, items) != LUA_TTABLE {
 			ui_walk_fail(w, line, "ui.virtual_list: want items = {…}")
 			return
 		}
-		items := lua_gettop(L)
-		if ui_field(L, idx, "render") != LUA_TFUNCTION {ui_walk_fail(w, line, "ui.virtual_list: want render = function(item)"); lua_pop(L, 2); return}
-		render := lua_gettop(L)
-		ui_field(L, idx, "key")
-		keyfn := lua_gettop(L)
+		if ui_prop_type(L, render) != LUA_TFUNCTION {ui_walk_fail(w, line, "ui.virtual_list: want render = function(item)"); return}
 		count := int(lua_rawlen(L, items))
 		for i in 1 ..= count {
 			if w.err != "" || w.b.err != "" do break
 			k := fmt.tprintf("item#%d", i)
-			if lua_type(L, keyfn) == LUA_TFUNCTION {
+			if ui_prop_type(L, keyfn) == LUA_TFUNCTION {
 				lua_pushvalue(L, keyfn)
 				lua_rawgeti(L, items, i64(i))
 				if lua_pcall(L, 1, 1, 0) != LUA_OK {ui_walk_fail(w, line, "ui.virtual_list key: %s", ui_top_string(L)); lua_pop(L, 1); break}
@@ -2620,7 +2738,6 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 			ui_walk_node(L, -1, w, i, depth + 1, k)
 			lua_pop(L, 1)
 		}
-		lua_pop(L, 3)
 	case:
 		count := int(lua_rawlen(L, idx))
 		for i in 1 ..= count {

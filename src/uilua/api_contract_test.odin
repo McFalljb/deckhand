@@ -24,9 +24,9 @@ UI_VM_SRC :: #directory + "/../lua_sandbox/ui_vm.odin"
 RELOAD_SRC :: #directory + "/reload.odin"
 @(private = "file")
 DOC :: #directory + "/../../docs/UI-API.md"
-// set by ui.slot / ui.use / ui.component, or the action table's own: not props a component passes
+// Set by constructors, not props a component passes.
 @(private = "file")
-INTERNAL_FIELDS := [?]string{"t", "_line", "action", "args", "id", "slot"}
+INTERNAL_FIELDS := [?]string{"t", "_line", "id", "slot"}
 
 // "" when got and want hold the same strings in the same order, else what differs.
 @(private = "file")
@@ -76,24 +76,28 @@ source_names :: proc(src: string, prefixes: []string, skip: []string) -> []strin
 	return out[:]
 }
 
-// The walker's props, from ui_walk_node's own source (and the on_<event> fields).
+// Read the dispatch itself (including on_<event>), not the error strings or node kinds.
+// Also catch direct field probes added outside the dispatch.
 @(private = "file")
 walker_props :: proc(t: ^testing.T) -> []string {
 	data, err := os.read_entire_file(UI_VM_SRC, context.temp_allocator)
 	testing.expect(t, err == nil, "reads ui_vm.odin")
 	src := string(data)
-	a, b := strings.index(src, "ui_walk_node :: proc"), strings.index(src, "ui_top_string :: proc")
-	testing.expect(t, a > 0 && b > a, "ui_walk_node's source")
-	if a <= 0 || b <= a do return nil
-	pre := make([dynamic]string, context.temp_allocator)
-	for f in ([]string{"get_str", "get_num", "get_bool", "field", "size", "token", "get_name"}) do for v in ([]string{"idx", "ev"}) do append(&pre, fmt.tprintf("ui_%s(L, %s, \"", f, v))
-	props := source_names(src[a:b], pre[:], INTERNAL_FIELDS[:])
+	a := strings.index(src, "ui_node_props :: proc")
+	b, c := strings.index(src, "ui_walk_node :: proc"), strings.index(src, "ui_top_string :: proc")
+	if !testing.expect(t, a > 0 && b > a && c > b, "node prop dispatch and walk source") do return nil
 	out := make([dynamic]string, context.temp_allocator)
-	append(&out, ..props)
-	for f in ([]string{"on_press", "on_change", "on_submit", "on_select", "on_toggle", "on_drop", "on_context", "on_double_click", "on_drag"}) {
-		testing.expectf(t, strings.contains(src, fmt.tprintf("= %q", f)), "ui_vm.odin reads %s", f)
-		if !slice.contains(out[:], f) do append(&out, f)
+	append(&out, ..source_names(src[a:b], {`case "`}, INTERNAL_FIELDS[:]))
+	for name in uiir.EVENT_NAMES {
+		field := fmt.tprintf("on_%s", name)
+		testing.expectf(t, slice.contains(out[:], field), "the walker dispatches %s", field)
 	}
+	probes := source_names(src[a:c], {`ui_field(L, idx, "`, `ui_get_str(L, idx, "`, `lua_getfield(L, idx, "`}, INTERNAL_FIELDS[:])
+	for f in probes do if !slice.contains(out[:], f) do append(&out, f)
+	// The action table's own keys are not node props; in particular, its kind
+	// must not hide a missing "kind" case for surface/native nodes.
+	events := source_names(src[b:c], {`ui_field(L, ev, "`, `ui_get_str(L, ev, "`}, {"action", "args", "kind"})
+	for f in events do if !slice.contains(out[:], f) do append(&out, f)
 	slice.sort(out[:])
 	return out[:]
 }

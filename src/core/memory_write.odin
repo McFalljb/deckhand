@@ -330,7 +330,7 @@ memory_valid_kind :: proc(k: string) -> (string, bool) {
 	return "", false
 }
 
-@(private = "file")
+@(private = "package")
 memory_normalize_source :: proc(src: string, default_src: string) -> (string, bool) {
 	s := strings.to_lower(strings.trim_space(src), context.temp_allocator)
 	if s == "" do return default_src, true
@@ -1357,10 +1357,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 
 	// Daily agent write cap (default 20 changes/24h for non-user callers), checked under lock.
 	if !is_local {
-		recent := ledger_count_recent_changes(.Memory, 86400, exclude_user = true)
-		if recent >= memory_daily_agent_cap {
-			return fail(fmt.tprintf("daily memory write limit reached (%d/%d changes in 24h)", recent, memory_daily_agent_cap)), false
-		}
+		if cap_err := memory_agent_cap_error(); cap_err != "" do return fail(cap_err), false
 	}
 
 	// FORGOTTEN.md check (fail-closed) for any op that introduces text.

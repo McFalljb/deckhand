@@ -620,9 +620,12 @@ mq_write_harness_scope :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, al
 // global skills and notes; only non-tab explicit project filters narrow those rows.
 @(private = "package")
 memory_write_transcript_scope_where :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, alias: string, sc: Memory_Scope, mixed := false) {
+	if mixed && !sc.allow_atlas_timeline {
+		fmt.sbprintf(sb, " AND (%s.kind != 'timeline' OR %s.canonical_project NOT IN ('','atlas'))", alias, alias)
+	}
 	if len(sc.allowed_projects) > 0 || sc.is_project_tab {
 		strings.write_string(sb, " AND (")
-		if mixed && sc.is_project_tab do fmt.sbprintf(sb, "%s.kind != 'transcript' OR ", alias)
+		if mixed && sc.is_project_tab do fmt.sbprintf(sb, "%s.kind NOT IN ('transcript','timeline') OR ", alias)
 		if len(sc.allowed_projects) == 0 {
 			strings.write_string(sb, "0")
 		} else {

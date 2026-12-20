@@ -6265,7 +6265,7 @@ user_override_vs_mod_bridge_authority :: proc(t: ^testing.T) {
 }
 
 // Wave 2 PR 6 end-to-end window bridge proof: State.peer_notices / Tab.peer_muted -> ui_view_json ->
-// work.lua / tab_strip.lua -> ui_tree -> ui_bridge_dispatch -> Peer_Approve / Peer_Drop / Peer_Set_Mute.
+// work.lua / inspector.lua / tab_strip.lua -> ui_tree -> ui_bridge_dispatch -> Peer_Approve / Peer_Drop / Peer_Set_Mute.
 @(test)
 peer_ui_bridge_dispatch_macos_vs_web :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
@@ -6312,8 +6312,9 @@ peer_ui_bridge_dispatch_macos_vs_web :: proc(t: ^testing.T) {
 
 	app_id := find_under(tree, "peer_notice:pm_101", "peer_approve")
 	drop_id := find_under(tree, "peer_notice:pm_102", "peer_drop")
-	mute_id := find_under(tree, "tab_tools", "peer_mute")
-	if !testing.expect(t, app_id != 0 && drop_id != 0 && mute_id != 0, "peer Approve, Drop, and Mute rendered through live bridge") do return
+	testing.expect(t, find_under(tree, "deckhand.work", "tab_tools") == 0, "work bar omits tab_tools for normal running agent tab")
+	mute_id := find_under(tree, "deckhand.inspector", "peer_mute")
+	if !testing.expect(t, app_id != 0 && drop_id != 0 && mute_id != 0, "peer Approve, Drop, and Inspector Mute rendered through live bridge") do return
 	testing.expect(t, find_under(tree, "peer_notice:pm_102", "peer_approve") == 0, "queued notice has no Approve")
 
 	testing.expect(t, proof_click(&b, app_id), "click Approve")
@@ -6337,6 +6338,7 @@ peer_ui_bridge_dispatch_macos_vs_web :: proc(t: ^testing.T) {
 		testing.expect(t, find_under(wtree, "peer_notice:pm_101", "peer_manage_mac") != 0, "web shows Manage on Mac")
 		testing.expect(t, find_under(wtree, "peer_notice:pm_101", "peer_approve") == 0, "web omits Approve")
 		testing.expect(t, find_under(wtree, "peer_notice:pm_102", "peer_drop") == 0, "web omits Drop")
-		testing.expect(t, find_under(wtree, "tab_tools", "peer_mute") == 0, "web omits active Mute toggle")
+		testing.expect(t, find_under(wtree, "deckhand.work", "tab_tools") == 0, "web work bar omits tab_tools")
+		testing.expect(t, find_under(wtree, "deckhand.inspector", "peer_mute") == 0, "web omits active Inspector Mute toggle")
 	}
 }

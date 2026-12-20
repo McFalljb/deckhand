@@ -8,6 +8,8 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
+when ODIN_TEST {
+
 @(private = "file")
 Pm_Mock_Bridge_Call :: struct {
 	tab_id:     u64,
@@ -1458,3 +1460,5 @@ peer_mail_wait_timeout_clamped_for_control_vs_panel_pi :: proc(t: ^testing.T) {
 
 	pm_expect_invariants(t)
 }
+
+} // when ODIN_TEST

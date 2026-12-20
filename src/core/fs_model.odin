@@ -22,6 +22,7 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
+import "../fsio"
 
 Fs_Kind :: enum u8 {
 	File,
@@ -1419,20 +1420,8 @@ fs_list_error_text :: proc(e: posix.Errno) -> string {
 	return fmt.tprintf("Can't open: %s", strings.to_lower(string(posix.strerror(e)), context.temp_allocator))
 }
 
-Disk_Stamp :: struct {
-	size:  i64,
-	mtime: i64, // ns
-	inode: u64,
-	dev:   u64,
-	mode:  u32, // permission bits
-}
-
-Path_Kind :: enum {
-	Missing,
-	File, // regular
-	Dir,
-	Other, // FIFO, device, socket
-}
+// Disk_Stamp, Path_Kind, kind_of_stat, stamp_of_stat live in src/fsio/stat.odin
+// and are re-exported in fsio_core.odin.
 
 @(thread_local)
 path_stat_calls: int // unit tests: filesystem probes on this thread
@@ -1442,9 +1431,7 @@ path_stat_calls: int // unit tests: filesystem probes on this thread
 path_stat :: proc(path: string) -> (kind: Path_Kind, st: Disk_Stamp) {
 	if fsnap_reading do return fsnap_stat(path) // the control plane's gather (fsnap.odin)
 	when ODIN_TEST do path_stat_calls += 1
-	sb: posix.stat_t
-	if posix.stat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return .Missing, {}
-	return kind_of_stat(&sb), stamp_of_stat(&sb)
+	return fsio.stat_raw(path)
 }
 
 path_kind :: proc(path: string) -> Path_Kind {k, _ := path_stat(path); return k}
@@ -1452,22 +1439,7 @@ path_kind :: proc(path: string) -> Path_Kind {k, _ := path_stat(path); return k}
 // lstat(2): a symlink is link (kind .Other), never followed.
 path_lstat :: proc(path: string) -> (kind: Path_Kind, link: bool, st: Disk_Stamp) {
 	if fsnap_reading do return fsnap_lstat(path) // the control plane's gather (fsnap.odin)
-	sb: posix.stat_t
-	if posix.lstat(fio_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return .Missing, false, {}
-	return kind_of_stat(&sb), posix.S_ISLNK(sb.st_mode), stamp_of_stat(&sb)
-}
-
-kind_of_stat :: proc(sb: ^posix.stat_t) -> Path_Kind {
-	switch {
-	case posix.S_ISREG(sb.st_mode): return .File
-	case posix.S_ISDIR(sb.st_mode): return .Dir
-	}
-	return .Other
-}
-
-// A stat result as a Disk_Stamp (editor_file.odin too).
-stamp_of_stat :: proc(sb: ^posix.stat_t) -> Disk_Stamp {
-	return {size = i64(sb.st_size), mtime = i64(sb.st_mtim.tv_sec) * 1e9 + i64(sb.st_mtim.tv_nsec), inode = u64(sb.st_ino), dev = u64(sb.st_dev), mode = u32(transmute(posix._mode_t)sb.st_mode) & 0o7777}
+	return fsio.lstat_raw(path)
 }
 
 // Binary: a NUL byte in the first 8 KB, or mostly bytes that are neither

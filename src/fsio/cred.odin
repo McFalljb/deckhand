@@ -1,13 +1,11 @@
-package core
+package fsio
 
-// Pure, snapshot-based credential and secret path matching engine (Step 1b).
+// Pure, snapshot-based credential and secret path matching engine.
 //
-// Leaf-module discipline: this file never reads State, Settings, or harness globals.
-// All provider directories, sensitive files, and sign-in inodes are passed via a
-// Credential_Snapshot (built on the main thread by credential_snapshot) and optional
-// per-job Credential_Mark_Cache. Both live callers (settings_credential, show_secret)
-// and background workers (fsnap, ui_search, memory_index, ledger) share this single
-// matcher so refusal policies never drift across code paths.
+// Zero Deckhand internal imports: all provider directories, sensitive files, and
+// sign-in inodes are passed via Credential_Snapshot and optional per-job
+// Credential_Mark_Cache. Provider allowlist tables live here as the single source
+// of truth so refusal policies never drift across core callers and background workers.
 
 import "base:runtime"
 import "core:path/filepath"
@@ -42,23 +40,43 @@ SECRET_DOTFILES :: [?]string{
 // for one. In code or docs (.ts, .js, .md, .py...) such a name is about them, not one.
 DATA_EXTENSIONS :: [?]string{"", ".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"}
 
-// Key and certificate extensions (lower case) shared by fsio_secret_path and wt_secret_name.
+// Key and certificate extensions (lower case) shared by secret_path and wt_secret_name.
 SECRET_KEY_EXTENSIONS :: [?]string{".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"}
 
-// Extra macOS keychain extensions refused by fsio_secret_path.
+// Extra macOS keychain extensions refused by secret_path.
 SECRET_KEYCHAIN_EXTENSIONS :: [?]string{".keychain", ".keychain-db"}
 
-// Dotfiles (lower case) refused by fsio_secret_path (show_secret / Atlas memory index).
+// Dotfiles (lower case) refused by secret_path (show_secret / Atlas memory index).
 // Deliberately excludes .env (handled by project-scoped policies like wt_secret_name / editor_file).
 SECRET_PATH_DOTFILES :: [?]string{".envrc", ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials", ".pgpass"}
 
-// SSH private key filename prefixes (lower case) shared by fsio_secret_path and wt_secret_name.
+// SSH private key filename prefixes (lower case) shared by secret_path and wt_secret_name.
 SECRET_SSH_KEY_PREFIXES :: [?]string{"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
 
-// Secret folders/files under $HOME (and its realpath) refused by fsio_secret_path.
+// Secret folders/files under $HOME (and its realpath) refused by secret_path.
 SECRET_HOME_SUBPATHS :: [?]string{".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".config/gh/hosts.yml"}
 
-@(private = "package")
+// Claude Code user config allowlist inside a Claude config folder.
+CLAUDE_CONFIG_FILES :: [?]string{"settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json"}
+CLAUDE_CONFIG_FOLDERS :: [?]string{"agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"}
+
+// Codex user config allowlist (editable) and hooks (view-only) inside a Codex home.
+CODEX_CONFIG_FILES :: [?]string{"config.toml", "AGENTS.md", "AGENTS.override.md"}
+CODEX_CONFIG_FOLDERS :: [?]string{"prompts", "skills", "rules"}
+CODEX_VIEW_FILES :: [?]string{"hooks.json"}
+CODEX_VIEW_FOLDERS :: [?]string{"hooks"}
+
+// Copilot CLI user config allowlist and well-known sensitive files/folders inside COPILOT_HOME.
+COPILOT_CONFIG_FILES :: [?]string{"settings.json", "copilot-instructions.md", "lsp-config.json"}
+COPILOT_CONFIG_FOLDERS :: [?]string{"instructions", "skills", "agents"}
+COPILOT_SENSITIVE_FILES :: [?]string{"config.json", "providers.json", "mcp-config.json", "permissions-config.json", "session-store.db"}
+COPILOT_SENSITIVE_FOLDERS :: [?]string{"mcp-oauth-config", "mcp-secrets"}
+
+// Antigravity (agy) profile markers (stat only).
+AGY_TOKEN_FILE :: "antigravity-acp/acp_token.json"
+AGY_PROFILE_MARKS :: [?]string{AGY_TOKEN_FILE, "antigravity-acp/installation_id", "antigravity-cli/installation_id"}
+AGY_GUARD_MARKS :: [?]string{AGY_TOKEN_FILE, "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"}
+
 secret_folder :: proc(name: string) -> bool {
 	for f in SECRET_FOLDERS do if name == f do return true
 	return false
@@ -67,7 +85,6 @@ secret_folder :: proc(name: string) -> bool {
 // A file name (lower case) that looks like it holds a secret: .env or .env.*, a known credential
 // dotfile (SECRET_DOTFILES), a data file whose name says token, secret or credential, a key or
 // certificate (.key, .pem, .p12), an SSH key (id_rsa, id_ed25519...).
-@(private = "package")
 secret_looking_name :: proc(name: string) -> bool {
 	if name == ".env" || strings.has_prefix(name, ".env.") do return true
 	for f in SECRET_DOTFILES do if name == f do return true
@@ -81,9 +98,55 @@ secret_looking_name :: proc(name: string) -> bool {
 	return false
 }
 
+// Whether d is a user's home folder (another user's, or this one's when HOME is elsewhere).
+user_home_dir :: proc(d: string) -> bool {
+	parent := filepath.dir(d)
+	return parent == "/Users" || parent == "/home" || d == "/root" || d == "/var/root"
+}
+
+// Whether p (under the Claude config folder c) is the user's config: a CLAUDE_CONFIG_FILES file
+// at its top, or anything in a CLAUDE_CONFIG_FOLDERS folder.
+claude_config_entry :: proc(p, c: string) -> bool {
+	first, _, rest := strings.partition(p[len(c) + 1:], "/")
+	for f in CLAUDE_CONFIG_FOLDERS do if first == f do return true
+	if rest == "" do for f in CLAUDE_CONFIG_FILES do if first == f do return true
+	return false
+}
+
+// Whether p (under the Antigravity profile d) is the user's own config agy reads:
+// GEMINI.md and AGENTS.md at its top, its skills (config/skills/, antigravity-cli/skills/, config/skills.json).
+agy_config_entry :: proc(p, d: string) -> bool {
+	rel := p[len(d) + 1:]
+	switch rel {
+	case "GEMINI.md", "AGENTS.md", "config/skills.json": return true
+	}
+	return strings.has_prefix(rel, "config/skills/") || strings.has_prefix(rel, "antigravity-cli/skills/")
+}
+
+// Uncached stat-only check whether folder d directly holds Claude's sign-in or account file.
+// Thread-safe: touches no globals.
+claude_dir_marked :: proc(d: string, stat_kind: proc(path: string) -> Path_Kind = path_kind_raw) -> bool {
+	if d == "" do return false
+	sk := stat_kind != nil ? stat_kind : path_kind_raw
+	for f in ([2]string{".credentials.json", ".claude.json"}) {
+		if sk(strings.concatenate({d, "/", f}, context.temp_allocator)) == .File do return true
+	}
+	return false
+}
+
+// Whether folder d is guarded as an agy profile (agy's marks, or the Antigravity IDE's app data).
+agy_profile_guarded :: proc(d: string, stat_kind: proc(path: string) -> Path_Kind = path_kind_raw) -> bool {
+	if d == "" do return false
+	sk := stat_kind != nil ? stat_kind : path_kind_raw
+	for m in AGY_GUARD_MARKS {
+		if sk(strings.concatenate({d, "/", m}, context.temp_allocator)) == .File do return true
+	}
+	return false
+}
+
 // Thread-safe, read-only snapshot of credential directories, files, and sign-in
-// inodes. Built once on the main thread (credential_snapshot) and queried on
-// background worker threads or live via fsio_cred_match_path with zero global reads.
+// inodes. Built once on the main thread and queried on background worker threads
+// or live via cred_match_path with zero global reads.
 // Pass a job-owned Credential_Mark_Cache so per-directory folder-marker stats
 // (.credentials.json/.claude.json and AGY_GUARD_MARKS) happen at most once per
 // unique directory without touching global mark caches.
@@ -128,16 +191,13 @@ credential_snapshot_free :: proc(snap: ^Credential_Snapshot, allocator := contex
 	snap^ = {}
 }
 
-// Job-owned, thread-safe per-directory folder-marker cache for fsio_cred_match_path.
-// Avoids touching the main-thread global mark maps in claude_reload.odin / agy_accounts.odin.
+// Job-owned, thread-safe per-directory folder-marker cache for cred_match_path.
 Credential_Mark_Cache :: struct {
 	dirs:      map[string]u8,
 	allocator: runtime.Allocator,
 }
 
-@(private = "file")
 CRED_MARK_CLAUDE :: u8(1 << 0)
-@(private = "file")
 CRED_MARK_AGY :: u8(1 << 1)
 
 credential_mark_cache_init :: proc(allocator := context.allocator) -> Credential_Mark_Cache {
@@ -163,11 +223,11 @@ credential_mark_cache_free :: proc(cache: ^Credential_Mark_Cache) {
 }
 
 @(private = "file")
-cred_dir_marks :: proc(cache: ^Credential_Mark_Cache, d: string) -> u8 {
+cred_dir_marks :: proc(cache: ^Credential_Mark_Cache, d: string, stat_kind: proc(path: string) -> Path_Kind) -> u8 {
 	if bits, ok := cache.dirs[d]; ok do return bits
 	bits: u8 = 0
-	if claude_dir_marked(d) do bits |= CRED_MARK_CLAUDE
-	if agy_profile_guarded(d) do bits |= CRED_MARK_AGY
+	if claude_dir_marked(d, stat_kind) do bits |= CRED_MARK_CLAUDE
+	if agy_profile_guarded(d, stat_kind) do bits |= CRED_MARK_AGY
 	alloc := cache.allocator.procedure != nil ? cache.allocator : context.allocator
 	if cache.dirs == nil {
 		cache.allocator = alloc
@@ -180,21 +240,36 @@ cred_dir_marks :: proc(cache: ^Credential_Mark_Cache, d: string) -> u8 {
 }
 
 @(private = "file")
-cred_claude_marked :: proc(d: string, marks: ^Credential_Mark_Cache) -> bool {
-	if marks == nil do return claude_dir_marked(d)
-	return (cred_dir_marks(marks, d) & CRED_MARK_CLAUDE) != 0
+cred_claude_marked :: proc(d: string, marks: ^Credential_Mark_Cache, stat_kind: proc(path: string) -> Path_Kind) -> bool {
+	if marks == nil do return claude_dir_marked(d, stat_kind)
+	return (cred_dir_marks(marks, d, stat_kind) & CRED_MARK_CLAUDE) != 0
 }
 
 @(private = "file")
-cred_agy_marked :: proc(d: string, marks: ^Credential_Mark_Cache) -> bool {
-	if marks == nil do return agy_profile_guarded(d)
-	return (cred_dir_marks(marks, d) & CRED_MARK_AGY) != 0
+cred_agy_marked :: proc(d: string, marks: ^Credential_Mark_Cache, stat_kind: proc(path: string) -> Path_Kind) -> bool {
+	if marks == nil do return agy_profile_guarded(d, stat_kind)
+	return (cred_dir_marks(marks, d, stat_kind) & CRED_MARK_AGY) != 0
 }
 
 // Pure device+inode match against a snapshotted credential ID slice.
-fsio_cred_inode_match :: proc(dev, inode: u64, ids: []Cred_Id) -> bool {
+cred_inode_match :: proc(dev, inode: u64, ids: []Cred_Id) -> bool {
 	for c in ids do if c.dev == dev && c.inode == inode do return true
 	return false
+}
+
+// Pure snapshot credential check shared by read_fd and fsnap_refuse.
+cred_refuse_snap :: proc(
+	creds: ^Credential_Snapshot,
+	marks: ^Credential_Mark_Cache,
+	path, real: string,
+	regular: bool,
+	stamp: Disk_Stamp,
+	stat_kind: proc(path: string) -> Path_Kind = path_kind_raw,
+) -> string {
+	if !regular || creds == nil do return ""
+	if cred_inode_match(stamp.dev, stamp.inode, creds.ids[:]) do return "credential path refused"
+	if cred_match_path(real != "" ? real : path, creds, marks, stat_kind) do return "credential path refused"
+	return ""
 }
 
 // Single pure credential path matcher against a Credential_Snapshot (zero global reads).
@@ -202,8 +277,14 @@ fsio_cred_inode_match :: proc(dev, inode: u64, ids: []Cred_Id) -> bool {
 // credential rules identically across live callers and background workers, including the
 // parent-directory folder-marker walks of Claude and Antigravity.
 // When marks is non-nil, each directory's marker stat is cached once per cache lifetime.
-fsio_cred_match_path :: proc(path: string, snap: ^Credential_Snapshot, marks: ^Credential_Mark_Cache = nil) -> bool {
+cred_match_path :: proc(
+	path: string,
+	snap: ^Credential_Snapshot,
+	marks: ^Credential_Mark_Cache = nil,
+	stat_kind: proc(path: string) -> Path_Kind = path_kind_raw,
+) -> bool {
 	if path == "" || snap == nil do return false
+	sk := stat_kind != nil ? stat_kind : path_kind_raw
 	clean, _ := filepath.clean(path, context.temp_allocator)
 	lp := strings.to_lower(clean, context.temp_allocator)
 	base := filepath.base(clean)
@@ -247,7 +328,7 @@ fsio_cred_match_path :: proc(path: string, snap: ^Credential_Snapshot, marks: ^C
 	}
 	if !claude_matched {
 		for d := filepath.dir(clean); !home_or_above(d, snap.home, snap.real_home); {
-			if !user_home_dir(d) && cred_claude_marked(d, marks) {
+			if !user_home_dir(d) && cred_claude_marked(d, marks, sk) {
 				if !claude_config_entry(clean, d) do return true
 				break
 			}
@@ -283,7 +364,7 @@ fsio_cred_match_path :: proc(path: string, snap: ^Credential_Snapshot, marks: ^C
 		if !agy_config_entry(clean, c) do return true
 	}
 	for d := filepath.dir(clean); !home_or_above(d, snap.home, snap.real_home); {
-		if !user_home_dir(d) && cred_agy_marked(d, marks) && !agy_config_entry(clean, d) do return true
+		if !user_home_dir(d) && cred_agy_marked(d, marks, sk) && !agy_config_entry(clean, d) do return true
 		next := filepath.dir(d)
 		if next == d do break
 		d = next
@@ -316,7 +397,7 @@ fsio_cred_match_path :: proc(path: string, snap: ^Credential_Snapshot, marks: ^C
 // Pure general secret-path matcher (zero global or env reads): keys, tokens, keychains,
 // secret dotfiles, and home-folder credential directories. Backs both show_secret and
 // Atlas's background memory indexer.
-fsio_secret_path :: proc(path, home, real_home: string) -> bool {
+secret_path :: proc(path, home, real_home: string) -> bool {
 	if path == "" do return false
 	base := strings.to_lower(filepath.base(path), context.temp_allocator)
 	for f in SECRET_PATH_DOTFILES do if base == f do return true

@@ -335,17 +335,17 @@ fsio_cred_shared_tables_and_leaf_discipline :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, !skill_asset_is_credential_name("SKILL.md", false))
 
-	// Leaf-module discipline: fsio_cred.odin must not read state, Settings, or env vars.
-	src, err := os.read_entire_file("src/core/fsio_cred.odin", context.temp_allocator)
+	// Leaf-module discipline: src/fsio/cred.odin must not read state, Settings, or env vars.
+	src, err := os.read_entire_file("src/fsio/cred.odin", context.temp_allocator)
 	if err != nil {
-		src, err = os.read_entire_file("fsio_cred.odin", context.temp_allocator)
+		src, err = os.read_entire_file("../fsio/cred.odin", context.temp_allocator)
 	}
-	testing.expect(t, err == nil, "read src/core/fsio_cred.odin")
+	testing.expect(t, err == nil, "read src/fsio/cred.odin")
 	if err == nil {
 		code := string(src)
-		testing.expect(t, !strings.contains(code, "state."), "fsio_cred.odin must not reference state.*")
-		testing.expect(t, !strings.contains(code, "os.get_env"), "fsio_cred.odin must not read env vars directly")
-		testing.expect(t, !strings.contains(code, "os.lookup_env"), "fsio_cred.odin must not read env vars directly")
+		testing.expect(t, !strings.contains(code, "state."), "src/fsio/cred.odin must not reference state.*")
+		testing.expect(t, !strings.contains(code, "os.get_env"), "src/fsio/cred.odin must not read env vars directly")
+		testing.expect(t, !strings.contains(code, "os.lookup_env"), "src/fsio/cred.odin must not read env vars directly")
 	}
 }
 

@@ -1,5 +1,5 @@
 #+build linux
-package core
+package fsio
 
 // trash_xdg's move: renameat2(RENAME_NOREPLACE), so a file another process put at that name
 // meanwhile is never replaced. A file system without it (EINVAL): a plain rename.

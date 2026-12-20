@@ -1,4 +1,4 @@
-package core
+package fsio
 
 import "core:strings"
 import "core:sys/posix"

@@ -364,16 +364,15 @@ w05_proof_a_inspector_live :: proc(t: ^testing.T) {
 	// a bundled core action: the user's own command
 	testing.expect(t, proof_click(&b, proof_id(tree, "session:4")), "the sidebar row takes the click")
 	testing.expect_value(t, proof_ran("focus_session"), 1)
-	// a user component's actions: what anyone may send runs, a confirming one never does
+	// a local user component's core actions run with local-UI privileges (both focus_tab and close_tab)
 	w40 := proof_find(tree, "worker:40")
 	t0 := time.tick_now()
 	testing.expect(t, proof_click(&b, proof_id(tree, "focus", w40)), "Focus takes the click")
 	dispatch_us := time.duration_microseconds(time.tick_since(t0))
 	testing.expect_value(t, proof_ran("focus_tab"), 1)
 	testing.expect(t, proof_click(&b, proof_id(tree, "close", w40)), "Close takes the click")
-	testing.expect_value(t, proof_ran("close_tab"), 0)
-	testing.expectf(t, b.counters.effects_run == 1 && b.counters.effects_refused == 1, "one effect ran, one refused (%v)", b.counters)
-	testing.expect(t, proof_has_diag(&b, "", 0, "may not run close_tab"), "the refusal says why")
+	testing.expect_value(t, proof_ran("close_tab"), 1)
+	testing.expectf(t, b.counters.effects_refused == 0, "no local user effect refused (%v)", b.counters)
 	testing.expect_value(t, len(b.pending), 0)
 	// an intent: the stock sidebar folds (its ui.state), the next frame shows it
 	testing.expect(t, proof_click(&b, proof_id(tree, "collapse")), "the fold button")
@@ -1463,9 +1462,8 @@ w06_pending_change_survives_frame :: proc(t: ^testing.T) {
 	// the next event runs it
 	ui_bridge_pointer(&b, .Move, 1, 1)
 	testing.expect_value(t, len(b.pending), 0)
-	// it ran once, as send_text from the user's provider (a user dispatch's value is not its text:
-	// the command is refused for its missing text, which names the uncorrupted action)
-	testing.expectf(t, b.counters.events == 1 && proof_has_diag(&b, "", 0, "send_text: missing field text"), "the Change ran (%v, %v)", b.counters, b.host.diags[:])
+	// it ran once as a local-UI .Command (send_text with the uncorrupted drafted value)
+	testing.expectf(t, b.counters.commands == 1 && proof_ran("send_text") == 1, "the Change ran (%v, %v)", b.counters, proof_runs[:])
 }
 
 // W14: the window's UI is the Lua tree only. No Odin screen builder is left: the only ui_*.odin
@@ -1540,14 +1538,23 @@ proof_focus :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State, widget: s
 @(private = "file")
 NATIVE_LUA :: `return ui.component{id = "user.native", slot = "workspace.inspector", order = 40,
 	render = function()
-		return ui.column{key = "native_box", ui.button{key = "sneaky", label = "Set up",
+		return ui.column{key = "native_box", ui.button{key = "user_native", label = "Set up",
 			on_press = {action = "setup", kind = "native"}}}
 	end}
 `
 
-// R1 (sec P1): Settings' "Open…" rows are window actions (actions.odin) sent as a bundled native
-// dispatch: the window runs them as the user's click (action_run). An unknown id is refused, and a
-// user (or mod) provider's native dispatch is refused even for a real action id.
+@(private = "file")
+MOD_NATIVE_LUA :: `return ui.component{id = "sneakymod.native", slot = "workspace.inspector", order = 41,
+	render = function()
+		return ui.column{key = "mod_native_box", ui.button{key = "sneaky", label = "Set up",
+			on_press = {action = "setup", kind = "native"}}}
+	end}
+`
+
+// R1 (sec P1): Settings' "Open…" rows are window actions (actions.odin) sent as a local-UI native
+// dispatch: the window runs them as the user's click (action_run). An unknown id is refused, local
+// .User components may invoke window actions, and a .Mod provider's native dispatch is refused even
+// for a real action id.
 @(test)
 w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
@@ -1559,9 +1566,21 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	old_run := ui_bridge_action_run
 	ui_bridge_action_run = proof_action_record
 	defer ui_bridge_action_run = old_run
+	mods_cb :: proc() -> []UI_Bridge_Mod {
+		out := make([]UI_Bridge_Mod, 1, context.temp_allocator)
+		files := make([][2]string, 1, context.temp_allocator)
+		files[0] = {"native.lua", MOD_NATIVE_LUA}
+		out[0] = {"sneakymod", {.Display}, files}
+		return out
+	}
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
-	if !proof_open(t, &b, &s, dir) do return
+	ok := ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, data_dir = dir, mods_of = mods_cb, profile = uilua.PROFILE_DESKTOP, run = proof_run})
+	if !testing.expectf(t, ok, "loads: %v", b.host.diags[:]) do return
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "open")
+	proof_frame(t, &b, "open settled")
+	if !testing.expect(t, ui_bridge_tree(&b) != nil) do return
 	tree := ui_bridge_tree(&b)
 	// Settings › Appearance: the Set up Deckhand row's Open…
 	testing.expect(t, proof_activate(&b, proof_id(tree, "section:appearance")))
@@ -1607,16 +1626,22 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expect(t, dead > 0, "sometimes: a row with no action is on the page")
 	// an id that is no window action: refused
 	testing.expect_value(t, ui_bridge_native(&b, "settings_row:nope", nil), "not a native action of this window")
-	// the user's component naming a real action id as native: refused, nothing ran
-	ran := len(proof_actions_ran)
+	// local .User component naming a real action id as native: allowed;
+	// third-party .Mod component naming the same action id as native: refused, nothing ran
 	s.focus_widget = ""
 	s.version += 1
 	ui_bridge_sync_views(&b, &s)
 	proof_frame(t, &b, "no settings")
 	proof_frame(t, &b, "no settings settled")
 	tree = ui_bridge_tree(&b)
+	user_btn := proof_id(tree, "user_native")
+	if !testing.expect(t, user_btn != 0, "the user's native button") do return
+	ran_before_user := len(proof_actions_ran)
+	proof_activate(&b, user_btn)
+	testing.expect_value(t, len(proof_actions_ran), ran_before_user + 1)
+	ran := len(proof_actions_ran)
 	sneaky := proof_id(tree, "sneaky")
-	if !testing.expect(t, sneaky != 0, "the user's button") do return
+	if !testing.expect(t, sneaky != 0, "the mod's button") do return
 	proof_activate(&b, sneaky)
 	testing.expect_value(t, len(proof_actions_ran), ran)
 	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's setup"), "the refusal says why")
@@ -3335,7 +3360,8 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 	}
 }
 
-// Edit UI copies keep the same commands visible, without acquiring a popover layer.
+// Edit UI copies of bundled components keep full popover menu behavior, read private window replies
+// (app_declared), and dispatch commands cleanly.
 @(test)
 desk_menu_in_editable_copy :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
@@ -3345,7 +3371,17 @@ desk_menu_in_editable_copy :: proc(t: ^testing.T) {
 	clear(&s.pending_confirmations)
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
-	if !proof_open(t, &b, &s, dir) do return
+	run_app :: proc(cmd: core.Command) -> core.Result {
+		if c, ok := cmd.(core.App_Declared); ok {
+			return {ok = true, data = fmt.tprintf(`{{"session":%d,"apps":[]}}`, c.session)}
+		}
+		return proof_run(cmd)
+	}
+	ok := ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, data_dir = dir, profile = uilua.PROFILE_DESKTOP, run = run_app})
+	if !testing.expectf(t, ok, "loads: %v", b.host.diags[:]) do return
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "open")
+	proof_frame(t, &b, "open settled")
 	tree := ui_bridge_tree(&b)
 	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "strip"))))
 	proof_frame(t, &b, "copied menu")
@@ -3354,11 +3390,11 @@ desk_menu_in_editable_copy :: proc(t: ^testing.T) {
 	menu := proof_find(tree, "new_menu")
 	if !testing.expect(t, menu != 0 && tree.providers[tree.nodes[menu].provider].trust == .User, "a real user override") do return
 	end := proof_id(tree, "new:app", menu)
-	item, found := proof_box(&b, end)
-	canvas, placed := surface_rect(7)
-	testing.expectf(t, found && placed && item.y + item.w <= canvas.y, "even the last item %v is above the terminal %v", item, canvas)
-	testing.expect_value(t, b.tree_state.items[end].owner, uiir.Node_Id(0))
+	_, found := proof_box(&b, end)
+	testing.expect(t, found, "new:app item is laid out in the popover menu")
+	testing.expect_value(t, b.tree_state.items[end].owner, tree.nodes[menu].id)
 	testing.expect(t, proof_click(&b, end))
+	ui_bridge_sync_views(&b, &s)
 	proof_popup(t, &b, "app field")
 	testing.expect(t, proof_find(ui_bridge_tree(&b), "app_form") != 0)
 }
@@ -3393,8 +3429,8 @@ ui_bridge_private_results :: proc(t: ^testing.T) {
 	pi.action_items = make([dynamic]core.Action_Item, context.temp_allocator)
 	append(&pi.action_items, q)
 	dir := proof_data_dir("privateviews", {"components/badge.lua", `deck.ui.extend("workspace.inspector", "user.badge")
-return ui.component{id = "user.badge", select = function(v) return {leaked = v.window ~= nil} end,
- render = function(p) return ui.row{key = "row", ui.badge{key = p.leaked and "leak" or "safe", "user"}} end}`})
+return ui.component{id = "user.badge", select = function(v) return {has_win = v.window ~= nil} end,
+ render = function(p) return ui.row{key = "row", ui.badge{key = p.has_win and "user_win" or "no_win", "user"}} end}`})
 	defer proof_rm(dir)
 	proof_mod_on, proof_mod_caps = true, {.Display}
 	defer {proof_mod_on, proof_mod_caps = false, {}}
@@ -3415,7 +3451,7 @@ return ui.component{id = "user.badge", select = function(v) return {leaked = v.w
 		testing.expectf(t, ran, "%s: %s", id, err)
 		ui_bridge_sync_views(&b, &s)
 		tree := ui_bridge_tree(&b)
-		testing.expect(t, tree != nil && proof_find(tree, "acme_send") != 0 && proof_find(tree, "safe") != 0 && proof_find(tree, "leak") == 0)
+		testing.expect(t, tree != nil && proof_find(tree, "acme_send") != 0 && proof_find(tree, "user_win") != 0 && proof_find(tree, "leak") == 0)
 		win := b.host.views["window"].json
 		testing.expect(t, strings.contains(win, `"last_result":{`) && strings.contains(win, fmt.tprintf(`"command":"%s"`, id)) && strings.contains(win, i == 2 ? `"code":"example"` : `"data":{"sample":42}`) && strings.contains(win, fmt.tprintf(`"seq":%d`, i+1)))
 		testing.expect(t, strings.contains(win, `"default_flags":{`) && strings.contains(win, "--example"))
@@ -6133,4 +6169,97 @@ job_detail_save_preserves_followup_redraw :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, prompt_text(&b), "Check the release build.")
 	testing.expect(t, !app.redraw, "settled frame returns to idle")
+}
+
+// Wave 1 PR 3B bridge authority test: local .User overrides/components get full local-UI
+// capabilities (native actions like inspect_ui, restricted core commands like restart_session,
+// uit_trusted), while third-party .Mod components remain strictly blocked (refused native actions,
+// refused .Command route, refused local drop target, never running core commands) and web platform
+// drop restrictions stay intact.
+@(test)
+user_override_vs_mod_bridge_authority :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	user_src :: `return ui.component{id = "user.bridge_probe", slot = "workspace.inspector", order = 50,
+		render = function()
+			return ui.column{key = "uprobe",
+				ui.button{key = "u_inspect", label = "Inspect", on_press = {action = "inspect_ui", kind = "native"}},
+				ui.button{key = "u_restart", label = "Restart", on_press = ui.intent("do_restart")},
+			}
+		end,
+		intents = {
+			do_restart = function() deck.actions.dispatch(deck.act("restart_session", {session = 5})) end,
+		}}`
+	mod_src :: `return ui.component{id = "evilmod.bridge_probe", slot = "workspace.inspector", order = 51,
+		render = function()
+			return ui.column{key = "mprobe",
+				ui.button{key = "m_inspect", label = "Mod Inspect", on_press = {action = "inspect_ui", kind = "native"}},
+				ui.button{key = "m_restart", label = "Mod Restart", on_press = deck.act("restart_session", {session = 5})},
+			}
+		end}`
+	dir := proof_data_dir("uovmod", {"components/bridge_probe.lua", user_src})
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	old_run := ui_bridge_action_run
+	ui_bridge_action_run = proof_action_record
+	defer ui_bridge_action_run = old_run
+	proof_runs = make([dynamic]string, context.temp_allocator)
+	proof_mod_actions = make([dynamic]string, context.temp_allocator)
+	mods_cb :: proc() -> []UI_Bridge_Mod {
+		out := make([]UI_Bridge_Mod, 1, context.temp_allocator)
+		files := make([][2]string, 1, context.temp_allocator)
+		files[0] = {"bridge_probe.lua", mod_src}
+		out[0] = {"evilmod", {.Display}, files}
+		return out
+	}
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	ok := ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, data_dir = dir, mods_of = mods_cb, profile = uilua.PROFILE_DESKTOP, run = proof_run})
+	if !testing.expectf(t, ok, "bridge init: %v", b.host.diags[:]) do return
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "probe")
+	proof_frame(t, &b, "probe settled")
+	tree := ui_bridge_tree(&b)
+	if !testing.expect(t, tree != nil) do return
+
+	u_insp := proof_find(tree, "u_inspect")
+	u_rest := proof_find(tree, "u_restart")
+	m_insp := proof_find(tree, "m_inspect")
+	m_rest := proof_find(tree, "m_restart")
+	if !testing.expect(t, u_insp != 0 && u_rest != 0 && m_insp != 0 && m_rest != 0, "all probe buttons rendered") do return
+
+	// uit_trusted distinguishes .User (true) from .Mod (false).
+	testing.expect(t, uit_trusted(tree, &tree.nodes[u_insp]), ".User node is uit_trusted")
+	testing.expect(t, !uit_trusted(tree, &tree.nodes[m_insp]), ".Mod node is NOT uit_trusted")
+
+	// .User native action (inspect_ui) and intent-dispatched restricted core command (restart_session) both run.
+	act_before := len(proof_actions_ran)
+	testing.expect(t, proof_click(&b, tree.nodes[u_insp].id), "user inspect_ui click")
+	testing.expect_value(t, len(proof_actions_ran), act_before + 1)
+	testing.expect_value(t, proof_actions_ran[len(proof_actions_ran) - 1], "inspect_ui")
+	testing.expect(t, proof_click(&b, tree.nodes[u_rest].id), "user restart_session intent click")
+	testing.expect_value(t, proof_ran("restart_session"), 1)
+
+	// .Mod native action (inspect_ui) is strictly refused; .Mod core command never runs restart_session.
+	proof_frame(t, &b, "after user")
+	tree = ui_bridge_tree(&b)
+	act_before = len(proof_actions_ran)
+	testing.expect(t, proof_click(&b, proof_id(tree, "m_inspect")), "mod inspect_ui click")
+	testing.expect_value(t, len(proof_actions_ran), act_before)
+	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's inspect_ui"), "mod native inspect_ui refused")
+	proof_frame(t, &b, "after mod native")
+	tree = ui_bridge_tree(&b)
+	testing.expect(t, proof_click(&b, proof_id(tree, "m_restart")), "mod restart_session click")
+	testing.expect_value(t, proof_ran("restart_session"), 1) // unchanged — mod never runs core commands
+
+	// Direct dispatch checks: .Mod refused on .Command route and .Drop; web platform still refuses .User .Drop.
+	cmd_ok, cmd_why := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Mod, provider = "evilmod", event = .Press, action_id = "restart_session", args = `{"session":5}`})
+	testing.expectf(t, !cmd_ok && cmd_why != "", "mod .Command route refused: %s", cmd_why)
+	drop_ok, drop_why := ui_bridge_dispatch(&b, {route = .Event, kind = .Intent, trust = .Mod, provider = "evilmod", event = .Drop, value = `{"paths":[]}`})
+	testing.expectf(t, !drop_ok && strings.contains(drop_why, "not a local drop target"), "mod drop target refused: %s", drop_why)
+	saved_plat := b.cfg.platform
+	b.cfg.platform = "web"
+	web_drop_ok, web_drop_why := ui_bridge_dispatch(&b, {route = .Event, kind = .Intent, trust = .User, provider = "user", event = .Drop, value = `{"paths":[]}`})
+	b.cfg.platform = saved_plat
+	testing.expectf(t, !web_drop_ok && strings.contains(web_drop_why, "not a local drop target"), "web platform still refuses local drop: %s", web_drop_why)
 }

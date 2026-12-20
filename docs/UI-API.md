@@ -21,14 +21,21 @@ compatibility promise before 1.0: a component says which revision it was written
 
 A file returns `ui.component{...}` (or a theme table). Its id defaults to
 `<provider>.<file name>`; an override's file name is the id it stands for. Each module runs with its
-own globals; `ui` and `deck` are read-only and shared. Bundled code runs in one Lua VM, user and mod
-code in another, so nothing a user or mod file does can change what a bundled component calls.
-Selectors, intents, budgets (2 M instructions per render, 32 MiB per VM) and purity are those of
-the runtime: `select()` and `render()` may not act; only an intent may.
+own globals; `ui` and `deck` are read-only and shared. Deckhand isolates the three trust tiers into
+three separate Lua VMs: bundled code runs in `VM_BUNDLED`, local user overrides and components in
+`VM_USER`, and third-party mods in `VM_UNTRUSTED`. Nothing a user file or mod does can change what
+a bundled component calls, and mods cannot see or affect either bundled or user VM state. Local UI
+VMs (`VM_BUNDLED` and `VM_USER`) start at 32 MiB and grow on demand up to 256 MiB for large
+workspaces; `VM_UNTRUSTED` stays fixed at 32 MiB. Selectors, intents, per-render instruction
+budgets (2 M instructions per render) and purity are those of the runtime: `select()` and `render()`
+may not act; only an intent may.
 
-**String patterns in the user and mod VM.** There, `string.find`, `string.match`,
-`string.gmatch` and `string.gsub` (and their method forms, `s:find(…)`) refuse, with an error
-naming the pattern and "UI module", any call that could backtrack for too long:
+**String patterns in `VM_USER` and `VM_UNTRUSTED`.** In both the local user VM and the mod VM,
+`string.find`, `string.match`, `string.gmatch` and `string.gsub` (and their method forms,
+`s:find(…)`) are wrapped with the pattern guard and refuse, with an error naming the pattern and
+"UI module", any call that could backtrack for too long (so an accidental catastrophic pattern in
+a user override fails cleanly with a diagnostic and falls back to the bundled component instead of
+hanging the main thread):
 
 - the subject is at most 64 KiB for a plain find (`plain = true`, or a pattern with no special
   characters) and 16 KiB for a real pattern;
@@ -39,7 +46,7 @@ naming the pattern and "UI module", any call that could backtrack for too long:
   over a long stretch without it (a 10 KB line with no newline) is refused: for `find` and `match`
   it is quadratic.
 
-The bundled VM is not wrapped; Lua's own step limit stays behind both.
+The bundled VM (`VM_BUNDLED`) is not wrapped; Lua's own step limit stays behind all three VMs.
 
 ## A minimal component
 
@@ -344,7 +351,7 @@ Events: `press`, `change`, `submit`, `select`, `toggle`, `drop`, `context`, `dou
 - `deck.act(id, args)`: a core command, sent by the client as the user with the node's
   provenance `{provider, component, node}` (so a command's own authority rules still apply).
 - `ui.intent(name, args)`: the component's own intent, run in its VM.
-- `{action = id, args = ..., kind = "native"}`: a window action (bundled components).
+- `{action = id, args = ..., kind = "native"}`: a window action (local UI: bundled and local user components; mods are refused).
 - `{action = id, args = ..., kind = "mod"}`: the mod's own action (`mod.action`, under the mod's
   identity).
 
@@ -613,13 +620,15 @@ tree is refused unless that node's action is unchanged.
     with `wrap`, `ctx.original()` places the original inside it.
   - `deck.ui.inspect(node_key | component_id)`: one node's `{id, component, provider, source, bounds,
     focus, overflow, generation, diag}` (an intent only). `deck.ui.inspect()` with no argument is the
-    authoring snapshot (bundled components, in `select` or an intent): `{components, conflicts,
-    diagnostics, broken, themes, active_theme, safe_mode, local}`.
+    authoring snapshot (local UI — bundled and local user components, in `select` or an intent;
+    refused for mods): `{components, conflicts, diagnostics, broken, themes, active_theme,
+    safe_mode, local}`.
   - `deck.ui.restore(component_id)`: drop its override and replacement (an intent; ignored for a
     component with no bundled one).
   - `deck.ui.choose(component_id, provider_id)`: the user's pick among competing replacements or
-    overrides (an intent of a bundled component): a provider id pins it, `"deckhand"` restores the
-    default (refused when there is no bundled one), `""` clears the pin.
+    overrides (an intent of a local UI component — bundled or local user; refused for mods): a
+    provider id pins it, `"deckhand"` restores the default (refused when there is no bundled one),
+    `""` clears the pin.
   These registrations (`extend`, `replace`) are made
   while the file loads, and only then.
 
@@ -633,10 +642,14 @@ diagnostic. It is read-only in `render`.
 
 - **Extend** adds a component to a slot beside what is there: nothing bundled changes.
 - **Override**: `<data_dir>/ui/overrides/<id>.lua` stands for the bundled component `<id>` until it
-  is restored. Edit UI's **Edit a copy** writes the bundled source there first (never over an
-  existing file). Copies run as user code, so Edit UI hides this action when it detects
-  bundled-only calls, selectors, native controls or actions, restricted props or a `deck.act`
-  command that is not a literal name on the user allowlist. The first line, `-- deckhand:copied-from <id> sha256:<hex>`, records
+  is restored. Every bundled component can be copied via Edit UI's **Edit copy** (which writes the
+  bundled source there first, never over an existing file) and hot-reloaded live as a `.User`
+  override in `VM_USER`. On the local Mac window, `.User` overrides have local-UI permissions —
+  including `ui.native` controls, window (`kind = "native"`) and core actions, privileged selectors
+  (`window`, `library`, `service_log`, `queued_answers`), `deck.ui.inspect()` / `deck.ui.choose`,
+  and privileged props such as `ui.field{dismiss = false}` — while retaining the string-pattern
+  guard, transactional reload, crash quarantine and safe-mode fallback to the stock bundled
+  component. The first line, `-- deckhand:copied-from <id> sha256:<hex>`, records
   the bundled source hash. `deck.ui.inspect()` reports `outdated: true` when that hash no
   longer matches the bundled component, not when you edit your copy.
 - **Replace**: `deck.ui.replace(target, by)` puts `by` in the target's place. One provider replacing
@@ -652,16 +665,20 @@ diagnostic. It is read-only in `render`.
 
 Some things are never Lua's, whatever the trust:
 
-- `ui.native` (kinds `approval`, `origin_label`, `attention`, `recovery`) is drawn and answered by Odin. Only bundled code
-  may place one: a user or mod file that tries is refused (the tree fails `uiir_check`). So no
-  component can draw a fake approval, spoof a tab's origin label, fake attention or hide recovery,
+- `ui.native` (kinds `approval`, `origin_label`, `attention`, `recovery`) is drawn and answered by Odin. Only local UI code
+  (`bundled` and local `user` overrides) may place one: a third-party `mod` that tries is refused (the tree fails `uiir_check`). So no
+  mod can draw a fake approval, spoof a tab's origin label, fake attention or hide recovery,
   and Lua never sees a confirmation's token.
 - An event carries its node's provenance; a core command runs as the user only through the core's
-  own authority checks, and a `mod` action runs as the mod. On web and phone an intent's
-  `deck.actions.dispatch` runs through that browser's command link, including confirmations
-  and error toasts. User files can dispatch only `Anyone` commands that neither ask for
-  confirmation nor run long. A mod can raise only its own approved `mod.action`. Window
-  actions (`kind = "native"`) are refused except the bundled explorer's browser equivalents
+  own authority checks, and a `mod` action runs as the mod. On the local Mac window, local UI
+  (`bundled` and `user`) can run core commands and native window actions (`kind = "native"`), while
+  a `mod` can raise only its own approved `mod.action` and is refused window actions, privileged
+  selectors (`window`, `library`, `service_log`, `queued_answers`), local drag/drop and
+  window-callback intents. On a paired browser (web and phone), an intent's `deck.actions.dispatch`
+  runs through that browser's command link, including confirmations and error toasts: `user` files
+  are still restricted to `Anyone` commands that neither ask for confirmation nor run long, a `mod`
+  can raise only its own approved `mod.action`, and window actions (`kind = "native"`) are refused
+  except the bundled explorer's browser equivalents
   for refreshing, paging, project search, batch operations, full or relative path copy, Trash undo,
   Changes selection and opening a hunk. Disable other window actions on web and say where
   they work. The bundled UI's `window.last_result` on web contains only this device's scoped
@@ -692,10 +709,11 @@ Some things are never Lua's, whatever the trust:
   the 16 KiB IR string limit; `diff_notice` explains truncation or a failed read. A binary
   or credential file never supplies a diff. **Open** also works for a verified sibling
   checkout listed by Git for the project. It does not change the Files root.
-- A user or mod file cannot claim the bundled provider (its files are refused), and a provider
-  mixing user and mod files loads none of them.
-- `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can
-  neither read every provider's state nor pick itself as a winner.
+- A user or mod file cannot claim the bundled provider, a mod file cannot claim the user provider
+  (its files are refused), and a provider mixing user and mod files loads none of them.
+- `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to local UI components (`VM_BUNDLED`
+  and `VM_USER`): a third-party mod (`VM_UNTRUSTED`) can neither read every provider's state nor pick
+  itself as a winner.
 - From a browser or a phone the snapshot carries file names only, never this Mac's paths, and
   Edit UI's local-disk actions (**Open source**, **Edit a copy**, **Reload UI**) are off with
   "At your Mac".

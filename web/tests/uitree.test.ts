@@ -116,9 +116,19 @@ test("apply: each refusal leaves the tree as it was, even after ops that would h
   bad([put("0x77", "0x345c555856486d36")], /orphan/); // put alone: not in any kids list
   // a node moved by put to another parent but still listed by the old one
   bad([put("0x5569a6aea7a661f0", "0xaaf604bd0c801382")], /not the node listing it/);
-  // a native node from a user provider; a mirror flag on a text; a second interactive surface
+  // a native node from a user provider is allowed; a native node from a mod provider is refused
   const native = { ...full().nodes.get("0x4b13ce045d05e7ce")!, provider: 1 };
-  bad([{ op: "put", id: "0x4b13ce045d05e7ce", parent: "0x8c05a2a60add85e9", node: native }], /not bundled/);
+  const userNative = applyOps(full(), [{ op: "put", id: "0x4b13ce045d05e7ce", parent: "0x8c05a2a60add85e9", node: native }]);
+  assert.ok(userNative.ok, userNative.ok ? "" : userNative.err);
+  {
+    const base = full();
+    const modTree: UiTree = { ...base, providers: base.providers.map((p, i) => (i === 1 ? { ...p, trust: "mod" } : p)) };
+    const before = encodeFull(modTree);
+    const r = applyOps(modTree, [{ op: "put", id: "0x4b13ce045d05e7ce", parent: "0x8c05a2a60add85e9", node: native }]);
+    assert.ok(!r.ok, "mod native should refuse");
+    assert.match(r.err, /untrusted/);
+    assert.equal(encodeFull(modTree), before);
+  }
   bad([{ op: "put", id: "0x5569a6aea7a661f0", parent: "0x345c555856486d36", node: { ...full().nodes.get("0x5569a6aea7a661f0")!, flags: FLAG.mirror } }], /mirror/);
   const term = full().nodes.get("0xdcbfa3a97f601cd3")!;
   bad([{ op: "put", id: "0x99", parent: "0x345c555856486d36", node: term }, { op: "kids", id: "0x345c555856486d36", kids: ["0x5d7681a40affd61f", "0x5569a6aea7a661f0", "0x99"] }], /two interactive surfaces/);

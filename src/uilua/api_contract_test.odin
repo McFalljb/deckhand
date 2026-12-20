@@ -195,7 +195,8 @@ api_selector_access :: proc(t: ^testing.T) {
 	h: Host
 	host_init(&h)
 	defer host_destroy(&h)
-	// Private web projection: both user and mod VMs use the untrusted path.
+	// Private web projection: third-party mod VMs use the untrusted path (bundled_view = false);
+	// local UI (.Bundled and .User) may read it.
 	assert(host_set_view(&h, "queued_answers", `{"private":true}`))
 	for trusted in ([]bool{false, true}) {
 		h.bundled_view = trusted

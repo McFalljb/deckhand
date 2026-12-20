@@ -151,7 +151,7 @@ check_refuses_each_mutant :: proc(t: ^testing.T) {
 		{"a surface kind on a text", "surface", proc(t: ^Tree) {t.nodes[4].surface.kind = .Editor}},
 		{"a surface view on a text", "surface view", proc(t: ^Tree) {t.nodes[4].surface.view = 3}},
 		{"a surface without a kind", "surface", proc(t: ^Tree) {t.nodes[5].surface.kind = .None}},
-		{"a native node from a user provider", "not bundled", proc(t: ^Tree) {t.nodes[6].provider = 1}},
+		{"a native node from a mod provider", "untrusted", proc(t: ^Tree) {t.providers[1].trust = .Mod; t.nodes[6].provider = 1}},
 		{"a native node without a native kind", "native", proc(t: ^Tree) {t.nodes[6].native = .None}},
 		{"a native kind on a text", "native", proc(t: ^Tree) {t.nodes[4].native = .Recovery}},
 		{"a mirror flag on a text", "mirror", proc(t: ^Tree) {t.nodes[4].flags += {.Mirror}}},
@@ -278,9 +278,9 @@ builder_refuses_at_the_write :: proc(t: ^testing.T) {
 				builder_leaf(b, {kind = .Surface, surface = {kind = .Editor, view = 3}}, {key = "b"})
 				builder_close(b)
 			}},
-		{"native from a user provider", "not bundled", proc(b: ^Tree_Builder) {
-				u := builder_provider(b, "user", .User)
-				builder_leaf(b, {kind = .Native, native = .Attention, provider = u}, {})
+		{"native from a mod provider", "untrusted", proc(b: ^Tree_Builder) {
+				m := builder_provider(b, "modx", .Mod)
+				builder_leaf(b, {kind = .Native, native = .Attention, provider = m}, {})
 			}},
 		{"a string over MAX_TEXT", "MAX_TEXT", proc(b: ^Tree_Builder) {builder_leaf(b, {kind = .Text}, {text = strings.repeat("x", MAX_TEXT + 1, context.temp_allocator)})}},
 		{"a string not UTF-8", "UTF-8", proc(b: ^Tree_Builder) {builder_leaf(b, {kind = .Text}, {label = "\xff"})}},
@@ -297,14 +297,16 @@ builder_refuses_at_the_write :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(err, c.want), "%s: want %q in %q", c.name, c.want, err)
 		testing.expect_value(t, len(tr.nodes), 0) // nothing handed out
 	}
-	// the same writes with the refusal fixed pass: a mirror, a bundled native
+	// the same writes with the refusal fixed pass: a mirror, a bundled native, and a user native
 	b: Tree_Builder
 	builder_init(&b)
 	builder_provider(&b, "deckhand", .Bundled)
+	u := builder_provider(&b, "user", .User)
 	builder_open(&b, {kind = .Row}, {})
 	builder_leaf(&b, {kind = .Surface, surface = {kind = .Editor, view = 3}}, {key = "a"})
 	builder_leaf(&b, {kind = .Surface, surface = {kind = .Editor, view = 3}, flags = {.Mirror}}, {key = "b"})
 	builder_leaf(&b, {kind = .Native, native = .Attention}, {key = "n"})
+	builder_leaf(&b, {kind = .Native, native = .Approval, provider = u}, {key = "un"})
 	builder_close(&b)
 	tr, err := builder_finish(&b)
 	testing.expect_value(t, err, "")
@@ -545,12 +547,21 @@ apply_refusals_change_nothing :: proc(t: ^testing.T) {
 		{"token", {Put{id(&s, 4), id(&s, 2), {kind = .Text, style = {fg = 2}}, {key = "count"}}, Theme{1, {{"accent", "#fff"}}}}},
 		{"sorted", {Theme{1, {{"b", "1"}, {"a", "2"}}}}},
 		{"two interactive surfaces", {Put{55, id(&s, 1), {kind = .Surface, surface = {kind = .Terminal, view = 7, view_kind = 1}}, {}}, Kids{id(&s, 1), {id(&s, 2), id(&s, 5), id(&s, 6), id(&s, 7), 55}}}},
-		{"not bundled", {Put{id(&s, 8), id(&s, 7), {kind = .Native, native = .Recovery, provider = 1}, {key = "item:1"}}}},
 	}
 	for c in cases {
 		ok, err := tree_apply(&s, c.ops)
 		testing.expectf(t, !ok && strings.contains(err, c.want), "want %q, got ok=%v %q", c.want, ok, err)
 		testing.expect_value(t, encode_full(&s, context.temp_allocator), before)
+	}
+	// A native node from a .Mod provider is refused; a .User provider may emit one.
+	{
+		ms := tree_clone(&s)
+		defer tree_destroy(&ms)
+		ms.providers[1].trust = .Mod
+		mbefore := encode_full(&ms, context.temp_allocator)
+		mok, merr := tree_apply(&ms, {Put{id(&ms, 8), id(&ms, 7), {kind = .Native, native = .Recovery, provider = 1}, {key = "item:1"}}})
+		testing.expectf(t, !mok && strings.contains(merr, "untrusted"), "want untrusted, got ok=%v %q", mok, merr)
+		testing.expect_value(t, encode_full(&ms, context.temp_allocator), mbefore)
 	}
 	p := Patch{base = 811, gen = 900}
 	ok, err := tree_apply_patch(&s, p)

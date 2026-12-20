@@ -713,75 +713,81 @@ w13_mods_link_refused :: proc(t: ^testing.T) {
 	testing.expectf(t, len(paths) == 1 && paths[0] == "mods/good/a.lua", "only the real mod: %v", paths[:])
 }
 
-// Edit a copy is offered only where the copy would load: not for Edit UI itself (it reads the
-// snapshot, which a user copy in the untrusted VM may not), and host_user_copy refuses it too.
+// Edit a copy is offered for every bundled component, including privileged chrome like Edit UI
+// and Sidebar, and each copy loads and renders as a local .User override.
 @(test)
 w13_edit_a_copy_only_when_it_loads :: proc(t: ^testing.T) {
 	dir := w13_dir("copyable")
 	defer os.remove_all(dir)
 	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	os.make_directory(data)
 	h: Host
 	defer host_destroy(&h)
 	w13_host(&h, data, mods)
 	if !w13_load(t, &h, data, mods, W13_ROOT) do return
-	e, _ := w13_comp(&h, "deckhand.edit_ui")
-	s, _ := w13_comp(&h, "deckhand.sidebar")
-	n, _ := w13_comp(&h, "deckhand.navigation")
-	testing.expect(t, !e.copyable && !s.copyable && n.copyable, "only navigation can run as user code")
+	for id in ([]string{"deckhand.edit_ui", "deckhand.sidebar", "deckhand.navigation", "deckhand.atlas", "deckhand.work", "deckhand.inspector", "deckhand.settings"}) {
+		c, found := w13_comp(&h, id)
+		testing.expectf(t, found && c.copyable, "%s should be copyable", id)
+	}
 	snap := inspect_snapshot_json(&h, false)
-	testing.expect(t, strings.contains(snap, `"id":"deckhand.edit_ui"`) && strings.contains(snap, `"copyable":false`) && strings.contains(snap, `"copyable":true`), "the snapshot says so")
+	testing.expect(t, strings.contains(snap, `"id":"deckhand.edit_ui"`) && strings.contains(snap, `"copyable":true`) && !strings.contains(snap, `"copyable":false`), "all bundled components report copyable=true")
 	tr := &h.profiles[0].tree
-	w13_expand(t, &h, "deckhand.edit_ui")
-	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.edit_ui") == 0, "no Edit a copy on Edit UI")
-	w13_expand(t, &h, "deckhand.sidebar")
-	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.sidebar") == 0, "no Edit a copy on the sidebar")
-	w13_expand(t, &h, "deckhand.navigation")
-	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.navigation") != 0, "Edit a copy on navigation")
+	for id in ([]string{"deckhand.edit_ui", "deckhand.sidebar", "deckhand.navigation"}) {
+		w13_expand(t, &h, id)
+		testing.expectf(t, w13_key(tr, "copy", fmt.tprintf("comp:%s", id)) != 0, "Edit a copy shown on %s", id)
+	}
+	// Copying Edit UI itself works and reloads cleanly as a .User override.
 	path, created, err := host_user_copy(&h, "deckhand.edit_ui")
-	testing.expectf(t, !created && err != "" && path == "", "refused: %s", err)
-	testing.expect_value(t, w13_read(host_override_path(&h, "deckhand.edit_ui")), "<missing>")
+	testing.expectf(t, created && err == "" && path == host_override_path(&h, "deckhand.edit_ui"), "copied edit_ui: %v %s", created, err)
+	testing.expect(t, strings.has_suffix(w13_read(path), w13_read(UI_DIR + "/deckhand/components/edit_ui.lua")), "edit_ui source copied")
+	if !w13_load(t, &h, data, mods, W13_ROOT) do return
+	e, ok := w13_comp(&h, "deckhand.edit_ui")
+	testing.expectf(t, ok && e.overridden && e.trust == .User && e.render == "ok", "copied edit_ui renders as .User: %v", e)
+	// Non-bundled or unknown ids are still refused.
+	bad_path, bad_created, bad_err := host_user_copy(&h, "deckhand.no_such_component")
+	testing.expectf(t, !bad_created && bad_err != "" && bad_path == "", "unknown component refused: %s", bad_err)
 }
 
+// Local .User overrides have full component capabilities (copyable regardless of privileged
+// selectors/actions/props), while third-party .Mod components remain strictly blocked.
 @(test)
 w13_copy_user_dependencies :: proc(t: ^testing.T) {
 	dir := w13_dir("dependencies")
 	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	os.make_directory(data)
 	h: Host
 	defer host_destroy(&h)
-	w13_host(&h, dir, "")
-	host_set_user_command_check(&h, proc(cmd: string) -> bool {return cmd == "set_focus"})
-	no_policy: Host
-	testing.expect(t, !source_copyable(&no_policy, &Package_File{source = `deck.act("set_focus")`}))
-	for source in ([]string{
-		`local shortcut = "key"`, `--[[
-		deck.timer.after(1, "go")
-		v.window ]]`, `--[=[
-		]] v.service_log ]=]`, `local text = [[deck.ui.inspect()]]`, `local text = [=[ ]] v.library ]=]`,
-		`deck.act( --[[comment]] [=[set_focus]=])`,
-	}) {
-		testing.expectf(t, source_copyable(&h, &Package_File{source = source}), "allowed: %s", source)
-	}
+	w13_host(&h, data, mods)
+	testing.expect(t, !source_copyable(&h, nil), "nil package file is not copyable")
 	pkg := w13_pkg(t, "", "", W13_ROOT)
 	defer package_destroy(&pkg)
-	blocked := [?]string{
-		`v.window`, `v.library`, `v.service_log`, `v.queued_answers`, `ui.native{}`, `native("refresh")`, `{kind='native'}`,
-		`{shortcut = true}`, `{save_key=true}`, `{file_keys=true}`, `{replace_parent=true}`, `{accept_files=true}`, `{on_drag=true}`,
-		`deck.ui.choose("a", "b")`, `deck.act("set_focus"), deck.act("forbidden")`,
-		`deck.timer.after(1, "go")`, `deck.act(cmd)`, `deck.act(cond and "set_focus" or "other")`,
-		`deck.act("set_focus" .. suffix)`, `deck.act([=[forbidden]=])`, `1 --[[comment]] + v.window`,
+	privileged := [?]string{
+		`v.window`, `v.library`, `v.service_log`, `v.queued_answers`, `ui.native{kind = "approval", ref = "confirmation:1"}`,
+		`{shortcut = "1"}`, `{save_key = true}`, `{file_keys = true}`, `{replace_parent = true}`, `{accept_files = true}`, `{on_drag = ui.intent("drag")}`,
+		`deck.ui.choose("a", "b")`, `deck.act("restart_session")`, `deck.timer.after(1, "go")`, `deck.act(cmd)`,
 	}
-	for expr, i in blocked {
-		source := fmt.tprintf(`return ui.component{{id = "deckhand.blocked%d", render = function() return %s end}}`, i, expr)
-		testing.expect_value(t, package_add(&pkg, fmt.tprintf("deckhand/components/blocked%d.lua", i), BUNDLED_PROVIDER, .Bundled, source), "")
+	for expr, i in privileged {
+		source := fmt.tprintf(`return ui.component{{id = "deckhand.priv%d", render = function() return ui.text{{key = "t", %q}} end}}`, i, expr)
+		testing.expect_value(t, package_add(&pkg, fmt.tprintf("deckhand/components/priv%d.lua", i), BUNDLED_PROVIDER, .Bundled, source), "")
 	}
 	package_seal(&pkg)
 	if !testing.expect(t, host_load(&h, &pkg)) do return
-	for expr, i in blocked {
-		id := fmt.tprintf("deckhand.blocked%d", i)
+	for expr, i in privileged {
+		id := fmt.tprintf("deckhand.priv%d", i)
 		c, found := w13_comp(&h, id)
 		path, created, err := host_user_copy(&h, id)
-		testing.expectf(t, found && !c.copyable && path == "" && !created && err != "", "refuse %s", expr)
+		testing.expectf(t, found && c.copyable && created && err == "" && path != "", "allow copy %s: err=%s", expr, err)
 	}
+	// Third-party .Mod components are STILL blocked from deck.ui.inspect(), deck.ui.choose(),
+	// ui.native, and BUNDLED_ONLY_SELECTORS.
+	w13_write(fmt.tprintf("%s/spy/ui/inspect.lua", mods), `deck.ui.extend("workspace.work", "spy.inspect")
+return ui.component{id = "spy.inspect", select = function() return {s = deck.ui.inspect()} end, render = function() return ui.text{key = "t", "x"} end}`)
+	w13_write(fmt.tprintf("%s/native_mod/ui/nat.lua", mods), `deck.ui.extend("workspace.work", "native_mod.nat")
+return ui.component{id = "native_mod.nat", render = function() return ui.native{key = "n", kind = "approval", ref = "confirmation:1"} end}`)
+	if !w13_load(t, &h, data, mods, "") do return
+	testing.expect(t, "mods/spy/inspect.lua" in h.excluded, "mod calling deck.ui.inspect() is excluded")
+	testing.expect(t, "mods/native_mod/nat.lua" in h.excluded, "mod emitting ui.native is excluded")
 }
 
 @(test)

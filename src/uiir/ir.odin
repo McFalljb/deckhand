@@ -171,6 +171,12 @@ Action :: struct {
 	kind:          u8,
 }
 Trust :: enum u8 {Bundled, User, Mod}
+
+// Local UI code owned by Deckhand itself or the local user's <data_dir>/ui/ overrides.
+// Third-party mods (.Mod) are never local UI and stay strictly sandboxed.
+trust_is_local_ui :: proc(trust: Trust) -> bool {
+	return trust == .Bundled || trust == .User
+}
 Provider :: struct {
 	id:         Str,
 	trust:      Trust,
@@ -608,7 +614,7 @@ node_fields_check :: proc(t: ^Tree, n: ^Node) -> string {
 	if (n.kind == .Surface) != (n.surface.kind != .None) do return "a surface kind on a node that is not a surface (or none on one)"
 	if n.kind != .Surface && (n.surface.view != 0 || n.surface.view_kind != 0) do return "a surface view on a node that is not a surface"
 	if (n.kind == .Native) != (n.native != .None) do return "a native kind on a node that is not native (or none on one)"
-	if n.kind == .Native && t.providers[n.provider].trust != .Bundled do return "a native node from a provider that is not bundled"
+	if n.kind == .Native && !trust_is_local_ui(t.providers[n.provider].trust) do return "a native node from an untrusted provider"
 	if .Mirror in n.flags && n.kind != .Surface do return "a mirror flag on a node that is not a surface"
 	if (.Elide_End in n.flags || .Elide_Middle in n.flags) && (n.kind != .Text || .Elide_End in n.flags && .Elide_Middle in n.flags) do return "invalid text elision"
 	if .End_Sheet in n.flags && n.kind != .Dialog do return "end sheet is not a dialog"

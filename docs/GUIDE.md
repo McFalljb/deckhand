@@ -5744,12 +5744,18 @@ component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) o
 (`deck.ui.replace`), and add themes. A mod's components live in `<data_dir>/mods/<id>/ui/`.
 **Edit UI** lists every component, who provides it and its status (Bundled, Modified, Added,
 Conflict, Error). Filter by component or provider, then expand the component name for
-**Open source**, **Edit copy** (when available) and restore actions. **Edit copy** is hidden
-when Deckhand detects features that only bundled components can use. Keep the first comment
-in your copy so Edit UI can flag it as **Outdated** if the bundled source changes. Your edits
-are never overwritten. The bundled UI’s Lua memory
-budget grows on demand for large workspaces, from 32 MiB up to 256 MiB. User components and mods
-keep their separate fixed limits. **Reload UI** reloads all components. **Kit gallery**, beside
+**Open source**, **Edit copy** and restore actions. Every bundled component can be copied with
+**Edit copy** to `<data_dir>/ui/overrides/<component id>.lua` and hot-reloaded live as a local
+user override with full local-UI permissions (native controls and window actions, privileged views
+and props). Keep the first comment in your copy so Edit UI can flag it as **Outdated** if the
+bundled source changes. Your edits are never overwritten. Deckhand runs bundled components
+(`VM_BUNDLED`), your local overrides and components (`VM_USER`) and third-party mods
+(`VM_UNTRUSTED`) in three separate Lua VMs: local bundled and user VMs grow their Lua memory
+budget on demand for large workspaces, from 32 MiB up to 256 MiB, while third-party mods stay
+strictly sandboxed within their own fixed 32 MiB limit (and paired browsers enforce their own
+narrow client authority). Both the user and mod VMs keep the Lua string-pattern guard active so an
+accidental catastrophic-backtracking pattern fails cleanly with a diagnostic and falls back to the
+bundled component instead of hanging the window; repeated failures drop into safe mode. **Reload UI** reloads all components. **Kit gallery**, beside
 it, shows every `ui.kit` helper (buttons, fields, rows, status pills, tables and the rest) in its
 states, and the type sizes, in the look in use: a reference for building components. Its controls
 are a demo and run nothing; **‹ Components** goes back to the list. When two mods replace the same component,

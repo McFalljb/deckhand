@@ -626,7 +626,7 @@ function fieldsCheck(w: Work, n: NodeFields): string {
   if ((n.kind === "surface") !== (n.surface.kind !== "none")) return "a surface kind on a node that is not a surface (or none on one)";
   if (n.kind !== "surface" && (n.surface.view !== "0x0" || n.surface.vk !== 0)) return "a surface view on a node that is not a surface";
   if ((n.kind === "native") !== (n.native !== "none")) return "a native kind on a node that is not native (or none on one)";
-  if (n.kind === "native" && w.providers[n.provider].trust !== "bundled") return "a native node from a provider that is not bundled";
+  if (n.kind === "native" && w.providers[n.provider].trust !== "bundled" && w.providers[n.provider].trust !== "user") return "a native node from an untrusted provider";
   if (n.flags & FLAG.mirror && n.kind !== "surface") return "a mirror flag on a node that is not a surface";
   const elide = n.flags & (FLAG.elide_end | FLAG.elide_middle);
   if (elide && (n.kind !== "text" || elide === (FLAG.elide_end | FLAG.elide_middle))) return "invalid text elision";

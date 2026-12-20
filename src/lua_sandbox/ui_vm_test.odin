@@ -121,6 +121,35 @@ ui_vm_untrusted_patterns_refuse_backtracking :: proc(t: ^testing.T) {
 	testing.expectf(t, err == "", "bundled: %s", err)
 }
 
+// Local user VM configuration ({trusted = true, pattern_guard = true}): keeps local-UI
+// capabilities (including on-demand heap growth above 32 MiB) while still refusing catastrophic
+// backtracking patterns. Untrusted VMs ({trusted = false, pattern_guard = false}) fail closed
+// with pattern_guard forced on.
+@(test)
+ui_vm_user_trusted_keeps_pattern_guard :: proc(t: ^testing.T) {
+	vm, cerr := ui_vm_create(UI_Config{trusted = true, pattern_guard = true}, context.temp_allocator)
+	if !testing.expect(t, vm != nil, cerr) do return
+	defer ui_vm_destroy(vm)
+	testing.expect(t, vm.cfg.trusted && vm.cfg.pattern_guard, "user VM keeps both trusted capabilities and pattern guard")
+
+	t0 := time.tick_now()
+	perr := ui_vm_load(vm, "redos", `return string.find(("a"):rep(40), ("a?"):rep(40) .. ("a"):rep(40))`, "user", "redos.lua", context.temp_allocator)
+	took := time.tick_since(t0)
+	testing.expectf(t, strings.contains(perr, "pattern") && strings.contains(perr, "UI module"), "user VM refuses ReDoS pattern, got %q", perr)
+	testing.expectf(t, took < 50 * time.Millisecond, "user VM refuses ReDoS pattern immediately, took %v", took)
+
+	// Ordinary patterns and generous local-UI heap (> 32 MiB) still work in the same VM.
+	testing.expect_value(t, ui_vm_load(vm, "ok", `assert(("hello world"):match("%S+") == "hello"); local rows = {}; for i=1,36 do rows[i] = ("x"):rep(1024*1024) end; return rows`, "user", "ok.lua", context.temp_allocator), "")
+
+	// Fail-closed invariant: untrusted VMs cannot disable pattern_guard.
+	uvm, ucerr := ui_vm_create(UI_Config{trusted = false, pattern_guard = false}, context.temp_allocator)
+	if !testing.expect(t, uvm != nil, ucerr) do return
+	defer ui_vm_destroy(uvm)
+	testing.expect(t, !uvm.cfg.trusted && uvm.cfg.pattern_guard, "untrusted VM forces pattern_guard = true")
+	uperr := ui_vm_load(uvm, "redos", `return (("a"):rep(16000)):match("a*a*a*b")`, "modx", "redos.lua", context.temp_allocator)
+	testing.expectf(t, strings.contains(uperr, "pattern") && strings.contains(uperr, "UI module"), "untrusted VM still refuses ReDoS pattern, got %q", uperr)
+}
+
 @(test)
 ui_hash_lua_value_canonical_and_unhashable :: proc(t: ^testing.T) {
 	vm, cerr := ui_vm_create(UI_Config{trusted = true}, context.temp_allocator)

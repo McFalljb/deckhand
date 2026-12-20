@@ -243,7 +243,7 @@ lists_refresh :: proc(jobs: []Lists_Job) {
 		}
 		cl.changed = true
 		sync.unlock(&cl.mu)
-		ui_control_plane_input_moved() // the Settings page's Claude Code rows (any thread)
+		ui_control_plane_input_moved({.Settings_Plugins}) // the Settings page's Claude Code rows (any thread)
 		virtual.arena_free_all(&arena)
 	}
 }

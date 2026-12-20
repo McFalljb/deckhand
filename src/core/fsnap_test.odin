@@ -179,7 +179,7 @@ when ODIN_TEST {
 
 	@(private = "file")
 	fsnap_layer_digest :: proc(cp: ^Ui_Control_Plane, harness: string, kind: Instruction_Layer_Kind) -> (digest: string, found: bool) {
-		for p in cp.plans do if p.plan.harness == harness do for l in p.plan.layers do if l.kind == kind do return l.digest, true
+		for p in cp.plans do if p.plan.harness == harness do for l in p.plan.layers do if l.kind == kind do return strings.clone(l.digest, context.temp_allocator), true
 		return "", false
 	}
 
@@ -194,7 +194,7 @@ when ODIN_TEST {
 		for home in ([]string{f.home_dir, ""}) {
 			customization_home_override = home
 			claude_marks_forget()
-			ui_control_plane_bump({.Stores}) // what the gather reads moved
+			ui_control_plane_bump(UI_CP_STORES_PARTS) // what the gather reads moved
 			for v in FSNAP_VIEWS {
 				fsnap_view(v.focus, v.tab)
 				testing.expectf(t, fsnap_settle(), "%s (home %q): the gather completes", v.name, home) // first: every cache cold
@@ -371,7 +371,7 @@ when ODIN_TEST {
 		state.selected_project = 42
 		testing.expect(t, fsnap_settle())
 		frame_io_stall_set(f.root, 200 * time.Millisecond) // the thread's next pass is held
-		ui_control_plane_bump({.Stores}) // a command: the gather waits for the pass after it
+		ui_control_plane_bump(UI_CP_STORES_PARTS) // a command: the gather waits for the pass after it
 		ui_window_view() // the stores wait for the pass that answers the poke
 		due := 0
 		for _ in 0 ..< 5 do if ui_cp_snapshot_due() do due += 1
@@ -577,7 +577,7 @@ when ODIN_TEST {
 			id, _, err = pending_proposals_stage({kind = "customization", signature = fmt.tprintf("fsnap_%d", i), summary = "a card"})
 			testing.expect(t, err == "", err)
 		}
-		ui_control_plane_bump({.Atlas}) // a new proposal (atlas_live_state_sync)
+		ui_control_plane_bump({.Atlas_Proposals}) // a new proposal (atlas_live_state_sync)
 		fsnap_view(0, .Sessions)
 		testing.expect(t, fsnap_settle())
 		listed :: proc(id: string) -> bool {
@@ -585,18 +585,18 @@ when ODIN_TEST {
 			return false
 		}
 		testing.expect(t, ui_sup.cp.atlas.proposals.count == 2 && listed(ids[0]), "both listed")
-		before := ui_sup.atlas_key
+		before := ui_sup.cp_cache.atlas_proposals.gen
 		testing.expect(t, run_command(Proposal_Dismiss{id = ids[0]}, Caller{kind = .UI}).ok)
 		gathers := 0
 		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
 			ui_window_view()
-			if ui_sup.atlas_key != before {
-				before = ui_sup.atlas_key
+			if ui_sup.cp_cache.atlas_proposals.gen != before {
+				before = ui_sup.cp_cache.atlas_proposals.gen
 				gathers += 1
 				testing.expectf(t, !listed(ids[0]) && ui_sup.cp.atlas.proposals.count == 1, "always: Atlas gather %d after the dismiss shows it gone (count %d)", gathers, ui_sup.cp.atlas.proposals.count)
 				if gathers == 1 do testing.expect(t, fsnap_after_now(), "and another pass after it") // bytes from before never come back
 				else if gathers >= 2 do break
-				ui_control_plane_bump({.Atlas})
+				ui_control_plane_bump({.Atlas_Proposals})
 			}
 			time.sleep(time.Millisecond)
 		}
@@ -799,7 +799,7 @@ when ODIN_TEST {
 			testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", f.proj_dir), "# project a, rewritten\n"))
 			testing.expect(t, fsnap_next_pass())
 			testing.expect_value(t, fsnap_moved(), read) // in the scope: the snapshot it holds
-			testing.expect_value(t, ui_cp_key().moved, read)
+			testing.expect_value(t, ui_cp_keys(0, "", false).moved, read)
 		}
 		testing.expect(t, ui_cp_snapshot_due(), "after it: the newer snapshot is due")
 	}

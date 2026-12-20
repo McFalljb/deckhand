@@ -83,6 +83,7 @@ Fsnap_Sig :: struct {
 Fsnap_Entry :: struct {
 	asked:   time.Tick, // when a gather last asked for it
 	filled:  bool, // a pass answered it (false: a miss)
+	parts:   Ui_Cp_Parts, // which control-plane parts asked for this pair
 	sig:     Fsnap_Sig, // Read, Read_Nofollow, List: what the answer was made at
 	kind:    Path_Kind, // Stat, Lstat
 	link:    bool, // Lstat: a symlink
@@ -95,13 +96,21 @@ Fsnap_Entry :: struct {
 	cap:     int, // Read, Read_Nofollow: the largest cap a gather asked for (bytes held: at most this)
 }
 
+Fsnap_Asked :: struct {
+	cap:   int,
+	parts: Ui_Cp_Parts,
+}
+
 Fsnap_Snap :: struct {
-	arena:   virtual.Arena, // every key and answer
-	entries: map[string]Fsnap_Entry, // fsnap_key -> answer
-	gen:     u64, // one more than the snapshot before it
-	moved:   u64, // the gen of the last snapshot that changed an answer or answered a poke
-	poke:    u64, // fsnap.pokes when its pass began: it answers every poke up to this one
-	refs:    int, // the slot's, and each gather's that holds it (fsnap.mu)
+	arena:      virtual.Arena, // every key and answer
+	entries:    map[string]Fsnap_Entry, // fsnap_key -> answer
+	gen:        u64, // one more than the snapshot before it
+	moved:      u64, // the gen of the last snapshot that changed an answer or answered a poke
+	poke:       u64, // fsnap.pokes when its pass began: it answers every poke up to this one
+	all_poke:   u64, // fsnap.all_pokes when its pass began
+	part_poke:  [Ui_Cp_Part]u64, // fsnap.part_pokes when its pass began
+	part_moved: [Ui_Cp_Part]u64, // per-part gen when any of that part's entries or pokes moved
+	refs:       int, // the slot's, and each gather's that holds it (fsnap.mu)
 }
 
 Fsnap_Counts :: struct {
@@ -112,16 +121,18 @@ Fsnap_Counts :: struct {
 
 @(private = "file")
 fsnap: struct {
-	mu:     sync.Mutex,
-	cond:   sync.Cond,
-	snap:   ^Fsnap_Snap, // the published one (nil: none yet)
-	pokes:  u64,
-	woken:  bool, // a poke, new pairs or credentials: a pass now
-	asked:  map[string]int, // heap: the pairs gathers asked for since the last pass, and a read's cap
-	creds:  ^Credential_Snapshot, // heap: the latest whole one a gather made, for the next pass
-	thread: ^thread.Thread,
-	stop:   bool,
-	counts: Fsnap_Counts,
+	mu:         sync.Mutex,
+	cond:       sync.Cond,
+	snap:       ^Fsnap_Snap, // the published one (nil: none yet)
+	pokes:      u64,
+	all_pokes:  u64, // untargeted fsnap_poke() calls (invalidate every part)
+	part_pokes: [Ui_Cp_Part]u64, // per-part pokes (fsnap_poke_parts)
+	woken:      bool, // a poke, new pairs or credentials: a pass now
+	asked:      map[string]Fsnap_Asked, // heap: the pairs gathers asked for since the last pass, and a read's cap + parts
+	creds:      ^Credential_Snapshot, // heap: the latest whole one a gather made, for the next pass
+	thread:     ^thread.Thread,
+	stop:       bool,
+	counts:     Fsnap_Counts,
 }
 
 // Gathers read the snapshot (false: the disk, as before). Unit tests turn it on themselves.
@@ -132,7 +143,9 @@ fsnap_cur: ^Fsnap_Snap // the snapshot this thread's gather holds (fsnap_begin)
 @(thread_local)
 fsnap_reading: bool // this thread's file helpers answer from fsnap_cur (fsnap_scope)
 @(thread_local, private = "file")
-fsnap_asked: map[string]int // heap: what this gather asked for (a read: its largest cap)
+fsnap_cur_part: Ui_Cp_Parts // control-plane part(s) currently gathering on this thread
+@(thread_local, private = "file")
+fsnap_asked: map[string]Fsnap_Asked // heap: what this gather asked for (a read: its largest cap + parts)
 @(thread_local, private = "file")
 fsnap_missed: int // misses in this gather
 
@@ -158,6 +171,29 @@ fsnap_moved :: proc() -> u64 {
 	return fsnap.snap == nil ? 0 : fsnap.snap.moved
 }
 
+// Per-part snapshot movement generation: advances only when a file read by `part` changed,
+// `part` was poked via fsnap_poke_parts, or an untargeted fsnap_poke() ran.
+fsnap_part_moved :: proc(part: Ui_Cp_Part) -> u64 {
+	if fsnap_reading do return fsnap_cur.part_moved[part]
+	sync.guard(&fsnap.mu)
+	if !fsnap_on do return fsnap.part_pokes[part]
+	return fsnap.snap == nil ? 0 : fsnap.snap.part_moved[part]
+}
+
+// Tag every fsnap query made during this scope with `part`, so external edits on disk
+// invalidate only the part(s) that actually read that file.
+@(deferred_out = fsnap_part_scope_end)
+fsnap_part_scope :: proc(part: Ui_Cp_Part) -> Ui_Cp_Parts {
+	prev := fsnap_cur_part
+	fsnap_cur_part = {part}
+	return prev
+}
+
+@(private = "file")
+fsnap_part_scope_end :: proc(prev: Ui_Cp_Parts) {
+	fsnap_cur_part = prev
+}
+
 // The frame's scope (ui_window_view, ui_supervisor_views): every file helper on this thread
 // answers from the published snapshot until the caller's scope ends. Scopes nest.
 @(deferred_none = fsnap_scope_end)
@@ -174,7 +210,7 @@ fsnap_scope :: proc() {
 	}
 	sync.unlock(&fsnap.mu)
 	fsnap_reading, fsnap_missed = true, 0
-	if fsnap_asked == nil do fsnap_asked = make(map[string]int, 256, runtime.heap_allocator())
+	if fsnap_asked == nil do fsnap_asked = make(map[string]Fsnap_Asked, 256, runtime.heap_allocator())
 }
 
 @(thread_local, private = "file")
@@ -216,8 +252,9 @@ fsnap_scope_end :: proc() {
 		fsnap.asked, fsnap_asked = fsnap_asked, nil
 	} else {
 		for k, m in fsnap_asked {
-			if k in fsnap.asked {
-				fsnap.asked[k] = max(fsnap.asked[k], m)
+			if prev_asked, has := &fsnap.asked[k]; has {
+				prev_asked.cap = max(prev_asked.cap, m.cap)
+				prev_asked.parts += m.parts
 				delete(k, heap)
 			} else do fsnap.asked[k] = m
 		}
@@ -246,10 +283,23 @@ fsnap_note_incomplete :: proc() {
 	fsnap.counts.incomplete += 1
 }
 
-// A command changed a store: the next gather waits for a pass that begins after now.
+// A command or external write changed files (untargeted): wakes the thread and moves every part.
 fsnap_poke :: proc() {
 	sync.guard(&fsnap.mu)
 	fsnap.pokes += 1
+	fsnap.all_pokes += 1
+	for p in Ui_Cp_Part do fsnap.part_pokes[p] += 1
+	fsnap.woken = true
+	sync.cond_signal(&fsnap.cond)
+}
+
+// A command changed specific control-plane part(s): gates the next gather on a pass begun after
+// now (fsnap_ready) while advancing only those parts' fsnap_part_moved counters.
+fsnap_poke_parts :: proc(parts: Ui_Cp_Parts) {
+	if parts == {} do return
+	sync.guard(&fsnap.mu)
+	fsnap.pokes += 1
+	for p in parts do fsnap.part_pokes[p] += 1
 	fsnap.woken = true
 	sync.cond_signal(&fsnap.cond)
 }
@@ -259,8 +309,12 @@ fsnap_poke :: proc() {
 fsnap_find :: proc(op: Fsnap_Op, path: string, cap := 0) -> ^Fsnap_Entry {
 	assert(fsnap_reading && fsnap_cur != nil)
 	key := fsnap_key(op, path, context.temp_allocator)
-	if m, has := &fsnap_asked[key]; has do m^ = max(m^, cap)
-	else do fsnap_asked[strings.clone(key, runtime.heap_allocator())] = cap
+	if m, has := &fsnap_asked[key]; has {
+		m.cap = max(m.cap, cap)
+		m.parts += fsnap_cur_part
+	} else {
+		fsnap_asked[strings.clone(key, runtime.heap_allocator())] = {cap = cap, parts = fsnap_cur_part}
+	}
 	e, ok := &fsnap_cur.entries[key]
 	if !ok || !e.filled || e.cap < cap { // (a read under a smaller cap: read again under this one)
 		fsnap_missed += 1
@@ -404,6 +458,8 @@ fsnap_pass :: proc() {
 		fsnap_thread_creds, fsnap.creds = fsnap.creds, nil
 	}
 	poke := fsnap.pokes
+	all_poke := fsnap.all_pokes
+	part_pokes := fsnap.part_pokes
 	fsnap.woken = false
 	old := fsnap.snap
 	if old != nil do old.refs += 1
@@ -424,31 +480,46 @@ fsnap_pass :: proc() {
 	marks := credential_mark_cache_init(context.temp_allocator)
 	now := time.tick_now()
 	changed := false
+	moved_parts: Ui_Cp_Parts
 	counts: Fsnap_Counts
 	if old != nil do for key, &prev in old.entries {
-		asked_at := key in asked ? now : prev.asked
+		req, was_asked := asked[key]
+		asked_at := was_asked ? now : prev.asked
 		if time.tick_diff(asked_at, now) > FSNAP_KEEP {
 			changed = true
+			moved_parts += prev.parts
 			continue
 		}
-		e, moved := fsnap_answer(key, &prev, max(prev.cap, asked[key] or_else 0), &marks, &counts, a)
+		e, moved := fsnap_answer(key, &prev, max(prev.cap, req.cap), &marks, &counts, a)
 		e.asked = asked_at
+		e.parts = prev.parts + req.parts
 		next.entries[strings.clone(key, a)] = e
-		if moved do changed = true
+		if moved {
+			changed = true
+			moved_parts += e.parts
+		}
 	}
-	for key, cap in asked do if old == nil || key not_in old.entries {
-		e, _ := fsnap_answer(key, nil, cap, &marks, &counts, a)
+	for key, req in asked do if old == nil || key not_in old.entries {
+		e, _ := fsnap_answer(key, nil, req.cap, &marks, &counts, a)
 		e.asked = now
+		e.parts = req.parts
 		next.entries[strings.clone(key, a)] = e
 		changed = true
+		moved_parts += e.parts
 	}
 	when TEST_HOOKS do if why := fsnap_snap_check(next); why != "" do panic(why)
 
 	sync.lock(&fsnap.mu)
 	prev := fsnap.snap
 	next.gen, next.poke, next.refs = (prev == nil ? 0 : prev.gen) + 1, poke, 1
+	next.all_poke, next.part_poke = all_poke, part_pokes
 	answered := prev == nil || poke > prev.poke
+	all_answered := prev == nil || all_poke > prev.all_poke
 	next.moved = changed || answered ? next.gen : prev.moved
+	for p in Ui_Cp_Part {
+		part_changed := all_answered || part_pokes[p] > prev.part_poke[p] || (p in moved_parts)
+		next.part_moved[p] = part_changed ? next.gen : prev.part_moved[p]
+	}
 	assert(prev == nil || next.poke >= prev.poke, "a snapshot answers no fewer pokes than the one before")
 	fsnap.snap = next
 	fsnap.counts.passes += 1
@@ -575,6 +646,11 @@ fsnap_check :: proc() -> string {
 	if s == nil do return ""
 	if s.refs < 1 do return "fsnap: the published snapshot has no reference"
 	if s.poke > fsnap.pokes do return "fsnap: a snapshot answers a poke not made"
+	if s.all_poke > fsnap.all_pokes do return "fsnap: a snapshot answers an untargeted poke not made"
+	for p in Ui_Cp_Part {
+		if s.part_poke[p] > fsnap.part_pokes[p] do return "fsnap: a snapshot answers a part poke not made"
+		if s.part_moved[p] > s.gen do return "fsnap: a part's moved generation is past the snapshot's"
+	}
 	return fsnap_snap_check(s)
 }
 

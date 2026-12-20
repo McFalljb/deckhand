@@ -328,7 +328,7 @@ pi_models_refresh :: proc() {
 		}
 		pi_models_cache.fetching = false
 		sync.unlock(&pi_models_cache.lock)
-		ui_control_plane_input_moved() // (wakes the main thread)
+		ui_control_plane_input_moved({.Settings_Models}) // (wakes the main thread)
 	}, self_cleanup = true)
 	if t == nil {
 		sync.lock(&pi_models_cache.lock)

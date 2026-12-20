@@ -37,7 +37,8 @@ Fsio_Write_Opts :: struct {
 	dir_mode:             posix.mode_t, // parent dir mode when mkdir=true; default (when {}) is 0700 (posix.S_IRWXU)
 	no_sync:              bool,         // skip fsync(fd) before close+rename (default false = fsync on)
 	dot_prefix:           bool,         // temp file as <dir>/.<base>.tmp-<16 hex> instead of <path>.tmp-<16 hex>
-	poke_fsnap:           bool,         // call fsnap_poke() after successful rename
+	poke_fsnap:           bool,         // call fsnap_poke() after successful rename (all parts)
+	poke_fsnap_parts:     Ui_Cp_Parts,  // call fsnap_poke_parts(...) after successful rename (targeted)
 }
 
 FSIO_WRITE_DEFAULT_MODE :: posix.mode_t{.IRUSR, .IWUSR}
@@ -180,6 +181,7 @@ fsio_write_atomic :: proc(path: string, data: []u8, opts := Fsio_Write_Opts{}) -
 	}
 
 	if opts.poke_fsnap do fsnap_poke()
+	else if opts.poke_fsnap_parts != {} do fsnap_poke_parts(opts.poke_fsnap_parts)
 	return .None, .NONE
 }
 

@@ -33,6 +33,7 @@ Kind :: enum {
 	Api_List,
 	Api_Describe,
 	Api_Call,
+	Peer,
 }
 
 Req :: struct {
@@ -173,6 +174,7 @@ USAGE :: `usage: deckhand COMMAND [ARGS]   (run inside a Deckhand Claude tab; de
   show PATH [--line N | --anchor HEADING]
   state
   api list | api describe CMD | api call CMD [JSON | --stdin | key=value...]
+  peer list|send|ask|wait|reply|cancel|pending|read [ARGS...]
   do FILE.lua [--cap CAP ...] [--timeout SECONDS] [--max-mem-mb N] [--max-instructions N] [--] [ARGS...]`
 
 // A selector, or x and y (CSS px from the viewport's top-left); need: one is required.
@@ -220,6 +222,9 @@ parse_cli :: proc(args: []string, read_stdin: proc() -> string = nil) -> (req: R
 	rest := args[1:]
 	if name == "api" {
 		return parse_api_cli(rest, read_stdin)
+	}
+	if name == "peer" {
+		return parse_peer_cli(rest, read_stdin)
 	}
 	if name == "app" {
 		if len(rest) == 0 do return req, "app needs a subcommand: call, screenshot, input, events, open, close, restart or list-declared"

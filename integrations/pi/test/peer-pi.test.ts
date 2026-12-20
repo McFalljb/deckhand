@@ -210,7 +210,7 @@ async function withMockDeckhand(opts: { peerTab?: boolean; controlToken?: boolea
 
 test("bridge: regular project pi tab registers pi_tab_* tools, drives them, handles expand slash prompts and pi.peer_event wakeups", async () => {
 	await withMockDeckhand({}, async ({ tools, sentUser, sentMessages, pushFromCore, waitWire }) => {
-		assert.deepEqual([...tools.keys()].sort(), ["pi_tab_close", "pi_tab_open", "pi_tab_send", "pi_tab_status"]);
+		assert.deepEqual([...tools.keys()].sort(), ["peer", "pi_tab_close", "pi_tab_open", "pi_tab_send", "pi_tab_status"]);
 		assert.doesNotMatch(tools.get("pi_tab_open").description, /adopted/);
 		assert.match(tools.get("pi_tab_close").description, /typed or prompted/);
 		assert.doesNotMatch(tools.get("pi_tab_close").description, /adopted/);
@@ -255,9 +255,9 @@ test("bridge: regular project pi tab registers pi_tab_* tools, drives them, hand
 
 test("bridge: peer tabs (peer_tab: true) do NOT register pi_tab_* tools; Home (DECKHAND_CONTROL_TOKEN) does", async () => {
 	await withMockDeckhand({ peerTab: true }, async ({ tools }) => {
-		assert.equal(tools.size, 0, "peer tab must not register pi_tab_* (max depth 1)");
+		assert.deepEqual([...tools.keys()].sort(), ["peer"], "peer tab must not register pi_tab_* (max depth 1), but keeps peer messaging");
 	});
 	await withMockDeckhand({ controlToken: true }, async ({ tools }) => {
-		assert.deepEqual([...tools.keys()].sort(), ["pi_tab_close", "pi_tab_open", "pi_tab_send", "pi_tab_status"], "Home (Atlas) registers pi_tab_*");
+		assert.deepEqual([...tools.keys()].sort(), ["peer", "pi_tab_close", "pi_tab_open", "pi_tab_send", "pi_tab_status"], "Home (Atlas) registers peer + pi_tab_*");
 	});
 });

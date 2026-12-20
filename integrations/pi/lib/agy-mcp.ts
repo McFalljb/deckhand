@@ -53,6 +53,7 @@ export const BRIDGE_PRIORITY_TOOLS: readonly string[] = [
 	"desk_show",
 	"subagent_supervisor",
 	"contact_supervisor",
+	"peer",
 	"pi_tab_open",
 	"pi_tab_status",
 	"pi_tab_send",
@@ -821,6 +822,11 @@ export function extractPiSystemPrompt(
 		if (!isSubagentChild && toolSet.has("pi_tab_open")) {
 			hints.push(
 				"For spawning fresh isolated peer Pi tabs (e.g. running /autoresearch or separate agent arms), use pi_tab_open / pi_tab_status / pi_tab_send / pi_tab_close; native wakeups arrive automatically when peers finish.",
+			);
+		}
+		if (!isSubagentChild && toolSet.has("peer")) {
+			hints.push(
+				"For messaging other live Deckhand agent tabs (Pi, Antigravity-in-Pi, Claude Code, Codex, Copilot) in this or linked projects, use the peer tool (list/send/ask/wait/reply/cancel/pending/read); ask returns ask_id immediately and peer replies arrive automatically.",
 			);
 		}
 		if (!isSubagentChild && toolSet.has("action_item")) {

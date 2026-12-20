@@ -159,6 +159,7 @@ command :: proc(c: ^Ctx, args: []string) -> (string, int) {
 	if err != "" do return local_error(req.name, err), 1
 	if !is_true(result, "ok") {
 		if req.kind == .Api_List || req.kind == .Api_Describe || req.kind == .Api_Call do return api_format_err(&req, result), 1
+		if req.kind == .Peer do return peer_error_out(&req, result), 1
 		return req.kind == .Show ? show_error_out(&req, result) : error_out(&req, result), 1
 	}
 	return format_ok(c, &req, result)
@@ -251,6 +252,8 @@ format_ok :: proc(c: ^Ctx, req: ^Req, result: json.Object) -> (string, int) {
 	case .Show:       return show_out(req, result), 0
 	case .Api_List, .Api_Describe, .Api_Call:
 		return api_format_ok(req, result)
+	case .Peer:
+		return peer_format_ok(req, result)
 	case .Shot, .App_Shot:
 		return shot_out(req, d, shots_env(c), c.mcp ? MCP_VIEW_IT : READ_IT)
 	}

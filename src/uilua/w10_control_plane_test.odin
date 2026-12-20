@@ -5,7 +5,7 @@ package uilua
 // (core/ui_view.odin) shape them. Requirements (Release-Plan D06-D09, D16; W00 §3.5):
 // - each renders a tree uiir_check accepts, in the desktop and the compact profile, with no
 //   diagnostic, and the compact one is never wider than a phone;
-// - Settings places every one of the registry's 74 rows (read from the registry's own source) in
+// - Settings places every one of the registry's 73 rows (read from the registry's own source) in
 //   exactly one of its grouped sections, its search finds each row by its label and each section by its
 //   name, a narrower query never finds more (monotone, a subset), and Esc unwinds one layer at a time;
 // - Settings › Instructions edits the shared AGENTS.md in the real editor: an interactive
@@ -335,7 +335,7 @@ w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
 @(test)
 w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	rows := w10_registry(t)
-	testing.expect_value(t, len(rows), 74)
+	testing.expect_value(t, len(rows), 73)
 	pkg: Package
 	h: Host
 	defer package_destroy(&pkg)

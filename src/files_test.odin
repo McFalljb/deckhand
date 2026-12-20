@@ -918,7 +918,7 @@ files_workspace_owners :: proc(t: ^testing.T) {
 		append(&state.projects, core.Project{id = other, label = "Q", cwd = fmt.tprintf("%s/q", dir)})
 		state.selected_project = project
 		append(&state.files.checkouts, core.Files_Checkout{base = state.projects[0].cwd, path = fmt.tprintf("%s/trees/checkout", dir)})
-		state.settings.folders[.Sessions] = fmt.tprintf("%s/notes/sessions", dir)
+		state.settings.home_dir = fmt.tprintf("%s/notes", dir)
 		session := core.Open_Session{id = core.new_id(), project_id = project, cwd = fmt.tprintf("%s/work", dir)}
 		if screen == .Other_Project do session.project_id, session.cwd = other, state.projects[2].cwd
 		append(&session.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, status = .Exited})

@@ -169,7 +169,7 @@ harness_global_model :: proc(t: ^testing.T) {
 		h.platform = strings.clone(web ? "web" : "macos")
 		h.view_rev = 1
 		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
-		assert(host_set_view(&h, "settings", `{"choices":{"models":[{"id":"vendor/one"}]},"items":[{"id":"pi_ext_notes","section":"agents","kind":"switch","label":"Session-note reminder","command":"set_pi_extension","ext":"notes"}],"harnesses":[{"id":"pi"},{"id":"claude"},{"id":"codex"},{"id":"agy"},{"id":"copilot"}]}`))
+		assert(host_set_view(&h, "settings", `{"choices":{"models":[{"id":"vendor/one"}]},"items":[{"id":"pi_ext_shell","section":"agents","kind":"switch","label":"Background shells","command":"set_pi_extension","ext":"shell"}],"harnesses":[{"id":"pi"},{"id":"claude"},{"id":"codex"},{"id":"agy"},{"id":"copilot"}]}`))
 		assert(host_set_view(&h, "window", `{"flag_defaults":{"pi":{"model":"vendor/two","thinking":"high"},"claude":{"model":"sonnet","thinking":"high"}}}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		p :: PROFILE_DESKTOP
@@ -193,14 +193,14 @@ harness_global_model :: proc(t: ^testing.T) {
 				waveb_fire(t, &h, p, "buttons/skip")
 				testing.expect_value(t, waveb_find(tr, "more-menu"), 0)
 			}
-			if id == "pi" do testing.expect_value(t, .Disabled in tr.nodes[waveb_find(tr, "control:pi_ext_notes")].flags, web)
+			if id == "pi" do testing.expect_value(t, .Disabled in tr.nodes[waveb_find(tr, "control:pi_ext_shell")].flags, web)
 			if !web {
 				waveb_fire(t, &h, p, "thinking:low", "press", "", `"action":"set_harness_model"`, fmt.tprintf(`"harness":%q`, id), `"thinking":"low"`)
 				if id == "pi" {
 					testing.expect(t, strings.contains(h.effects[0].json, `"model":"vendor/two"`))
 					waveb_fire(t, &h, p, "default_model/value")
 					waveb_fire(t, &h, p, "model:1", "press", "", `"model":"vendor/one"`, `"thinking":"high"`)
-					waveb_fire(t, &h, p, "control:pi_ext_notes", "toggle", "", `"action":"set_pi_extension"`, `"name":"notes"`, `"on":true`)
+					waveb_fire(t, &h, p, "control:pi_ext_shell", "toggle", "", `"action":"set_pi_extension"`, `"name":"shell"`, `"on":true`)
 				} else if id == "claude" {
 					waveb_fire(t, &h, p, "default_model/value", "change", `{"value":"bad value"}`)
 					waveb_fire(t, &h, p, "save:model", "press", "", `"model":"bad value"`, `"thinking":"high"`)

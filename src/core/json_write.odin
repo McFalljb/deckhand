@@ -7,7 +7,6 @@ package core
 
 import "base:runtime"
 import "core:fmt"
-import "core:path/filepath"
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
@@ -1414,9 +1413,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		// what pi tabs, Claude tabs and jobs get as PI_KIT_NOTES_DIR
 		key(&st, "notes_env")
 		ne := obj_begin(b)
-		ours := ""
-		if sp := folder_path(s.settings, .Sessions); sp != "" && filepath.base(sp) == "sessions" do ours = filepath.dir(sp)
-		kv_str(&ne, "value", ours)
+		kv_str(&ne, "value", s.settings.home_dir)
 		obj_end(&ne)
 		kv_str(&st, "pi_path", s.settings.pi_path)
 		kv_bool(&st, "jobs_paused", s.settings.jobs_paused)

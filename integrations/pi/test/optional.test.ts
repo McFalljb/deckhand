@@ -1,10 +1,10 @@
-// Deckhand's optional pi extensions (guardrails, shell, notes; extensions.json `required: false`),
+// Deckhand's optional pi extensions (guardrails, shell; extensions.json `required: false`),
 // Atlas's desk skill, and shell's pi-subagents bg_wait background-work provider (never runs pi).
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP, NOTES_CAP } from "../lib/claims.ts";
+import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP } from "../lib/claims.ts";
 import { blockers, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../lib/protocol.ts";
 import {
 	assertSubstringsOrdered,
@@ -69,13 +69,6 @@ async function shellIn(s: Scope, f: ReturnType<typeof createFakePi>, owner = "de
 	});
 }
 
-async function notesIn(s: Scope, f: ReturnType<typeof createFakePi>, env: Record<string, string | undefined> = {}) {
-	s.env({ PI_SUBAGENT_CHILD: undefined, PI_KIT_NOTES_REMIND_PERCENT: undefined, ...env });
-	const { default: load } = await import(`../extensions/notes/index.ts?${Math.random()}`);
-	load(f.api("deckhand"));
-	await f.fire("session_start");
-}
-
 function setupBgRegistry(s: Scope, registry: unknown) {
 	s.globalSym(BG_REGISTRY, registry);
 	s.globalSym(BG_SHARED, undefined);
@@ -124,7 +117,7 @@ test("manifest and Atlas skill: exact optional defaults, single-line description
 	const opt = m.extensions.filter((e: any) => !e.required);
 	assert.deepEqual(
 		opt.map((e: any) => [e.name, e.default]),
-		[["guardrails", true], ["shell", true], ["notes", false], ["agents", true], ["model-rules", true], ["memory", true], ["action-items", true]],
+		[["guardrails", true], ["shell", true], ["agents", true], ["model-rules", true], ["memory", true], ["action-items", true]],
 	);
 	for (const e of m.extensions) assert.ok(existsSync(path.join(ROOT, "extensions", e.name, "index.ts")), e.name);
 	for (const e of opt) assert.ok(typeof e.does === "string" && e.does && !e.does.includes("\n") && e.does.length <= 120, `${e.name}: one line for Settings`);
@@ -1003,78 +996,4 @@ test("shell bg_wait provider: pi-subagents' own registry, bg_wait and agent_end 
 		await f.fire("session_shutdown");
 		assert.deepEqual(bgWork.snapshotBackgroundWork(["sess-A"]), { providers: [], items: [] });
 	});
-});
-
-// ---- Notes extension ----
-
-test("notes: threshold cadence, compaction re-arm, PI_KIT_NOTES_DIR/REMIND_PERCENT, no hardcoded paths, and CAPS_CLAIM step-back", async () => {
-	const src = readFileSync(path.join(ROOT, "extensions/notes/index.ts"), "utf8");
-	assert.doesNotMatch(src, /\/Users\/|~\/|workspace|Notes\//, "no user-specific path");
-
-	const w = witnesses(["cadence", "notes_dir_set", "notes_dir_unset", "threshold_raised", "threshold_off", "claim_step_back"]);
-
-	// 1. Default 75% threshold, tool-turn requirement, once until compaction, agent_end fallback.
-	await withScope(async (s) => {
-		const f = createFakePi();
-		await notesIn(s, f);
-		assert.deepEqual(f.emitted.find(([e]) => e === CAPS_QUERY)?.[1], { from: "deckhand", capabilities: [NOTES_CAP] });
-		f.setPercent(80);
-		await f.fire("turn_end", { toolResults: [] });
-		await f.fire("turn_start");
-		assert.equal(f.sent.length, 0);
-		await f.fire("turn_end", toolTurn);
-		assert.equal(f.sent.length, 0);
-		await f.fire("turn_start");
-		assert.equal(f.sent.length, 1);
-		assert.deepEqual(f.sent[0].options, { triggerTurn: false });
-		assert.equal(f.sent[0].customType, "deckhand-notes");
-		await f.fire("turn_end", toolTurn);
-		await f.fire("agent_end");
-		assert.equal(f.sent.length, 1);
-		await f.fire("session_compact");
-		await f.fire("turn_end", toolTurn);
-		await f.fire("agent_end");
-		assert.equal(f.sent.length, 2);
-		w.hit("cadence");
-	});
-
-	// 2. PI_KIT_NOTES_DIR wording matrix + PI_KIT_NOTES_REMIND_PERCENT thresholds + CAPS_CLAIM step-back.
-	for (const [id, dir, want] of [
-		["notes_dir_set", "/n/notes", /session note \(in \/n\/notes\), rewrite/],
-		["notes_dir_unset", undefined, /session note, rewrite/],
-	] as const) {
-		await withScope(async (s) => {
-			const f = createFakePi();
-			await notesIn(s, f);
-			f.setPercent(76);
-			await f.fire("turn_end", toolTurn);
-			s.env({ PI_KIT_NOTES_DIR: dir });
-			await f.fire("turn_start");
-			assert.match(f.sent[0].content, want);
-			w.hit(id);
-		});
-	}
-	for (const [id, pctEnv, usage] of [["threshold_raised", "90", 80], ["threshold_off", "0", 99]] as const) {
-		await withScope(async (s) => {
-			const f = createFakePi();
-			await notesIn(s, f, { PI_KIT_NOTES_REMIND_PERCENT: pctEnv });
-			f.setPercent(usage);
-			await f.fire("turn_end", toolTurn);
-			await f.fire("turn_start");
-			assert.equal(f.sent.length, 0);
-			w.hit(id);
-		});
-	}
-	await withScope(async (s) => {
-		const f = createFakePi();
-		await notesIn(s, f);
-		f.events.emit(CAPS_CLAIM, { capability: NOTES_CAP, owner: "other" });
-		f.setPercent(80);
-		await f.fire("turn_end", toolTurn);
-		await f.fire("turn_start");
-		assert.equal(f.sent.length, 0);
-		w.hit("claim_step_back");
-	});
-
-	w.assertAllHit("notes");
 });

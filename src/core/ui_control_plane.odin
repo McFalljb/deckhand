@@ -12,16 +12,18 @@ package core
 // (ui_control_plane_note, from run_command), and when what Atlas's lists and the jobs show moves
 // on its own (a new proposal or memory sync: atlas_live_state_sync; a job's rows or its run going
 // now: Jobs_Sync, Jobs_Tick), so the UI host supervisor sends the views again even though
-// state.version did not move. The supervisor reads the parts again (Ui_Cp_Key) when the file
-// snapshot (fsnap.odin) moved, a part's revision moved (ui_control_plane_part_rev: a command, a
-// new proposal or memory sync; each pokes the snapshot), an in-memory input moved
-// (ui_control_plane_inputs, settings_gen) or any ledger write (ledger_generation); the jobs are in
-// memory (jobs_view), read at every send.
+// state.version did not move. Each control-plane part has its own key and arena (Ui_Cp_Cache):
+// a part is read again only when an input it actually reads moved (its own fsnap_part_moved,
+// ui_control_plane_part_rev[part], ui_control_plane_input_rev[part], and only the focus/settings/
+// ledger/projects inputs that part depends on); the jobs are in memory (jobs_view), read at every send.
 //
 // The snapshot holds what the stores hold, paths included: ui_view.odin's whitelist decides what
 // a scope sees (never a path for a browser or a hub, never an account hash, never a flag).
 
 import "core:fmt"
+import "core:hash"
+import "core:mem"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
@@ -32,25 +34,51 @@ import "core:sync"
 ui_control_plane_rev: u64
 
 Ui_Cp_Part :: enum {
-	Stores, // the W10 stores: catalog, templates, instruction plans, grants, pi extensions, accounts
-	Atlas, // Atlas's lists: the Inbox, the ledger, adoptions, mods, memory
+	Harnesses,         // harness rows, project-harnesses.json, pi extensions/extras
+	Catalog,           // tool catalog, setup templates, workspace assignments/compare
+	Instructions,      // shared/project instructions, plans, evidence
+	Grants,            // D16 delegation grants, groups, propose_only
+	Settings_Models,   // pi models snapshot
+	Settings_Skills,   // skills inventory
+	Settings_Profiles, // subagent profiles inventory
+	Settings_Overlays, // harness overlays list
+	Settings_Plugins,  // Claude/Codex plugins & MCP servers
+	Atlas_Ledger,      // Ship's Log ledger changes
+	Atlas_Mods,        // Atlas Mods list
+	Atlas_Proposals,   // Inbox proposals, dismissed rejections, adoptions, notes_warning
+	Atlas_Memory,      // Atlas Memory items
 }
+
+Ui_Cp_Parts :: bit_set[Ui_Cp_Part; u32]
+
+UI_CP_STORES_PARTS :: Ui_Cp_Parts{
+	.Harnesses, .Catalog, .Instructions, .Grants,
+	.Settings_Models, .Settings_Skills, .Settings_Profiles, .Settings_Overlays, .Settings_Plugins,
+}
+UI_CP_SETTINGS_PARTS :: Ui_Cp_Parts{
+	.Settings_Models, .Settings_Skills, .Settings_Profiles, .Settings_Overlays, .Settings_Plugins,
+}
+UI_CP_ATLAS_PARTS :: Ui_Cp_Parts{
+	.Atlas_Ledger, .Atlas_Mods, .Atlas_Proposals, .Atlas_Memory,
+}
+UI_CP_ALL_PARTS :: UI_CP_STORES_PARTS + UI_CP_ATLAS_PARTS
+
 ui_control_plane_part_rev: [Ui_Cp_Part]u64
 
-// The views must be sent again; parts: what the gather must read again ({}: only the jobs, which
-// every send reads). Each part bump pokes the file snapshot: the next gather reads a pass begun
-// after now (fsnap_poke, fsnap.odin), so a command's write shows, never the bytes before it.
-ui_control_plane_bump :: proc(parts: bit_set[Ui_Cp_Part]) {
+// The views must be sent again; parts: which part(s) the gather must read again ({}: only the
+// jobs, which every send reads). Each part bump pokes only those parts in the file snapshot
+// (fsnap_poke_parts, fsnap.odin), so a command's write shows without invalidating unrelated parts.
+ui_control_plane_bump :: proc(parts: Ui_Cp_Parts) {
 	ui_control_plane_rev += 1
 	for p in parts do ui_control_plane_part_rev[p] += 1
-	if parts != {} do fsnap_poke()
+	if parts != {} do fsnap_poke_parts(parts)
 }
 
-// What the gather reads in memory moved with no command (a worker's result: pi's models; pi's
-// version; the project list; the mods breaker): every part is read again. Any thread.
-ui_control_plane_inputs: u64
-ui_control_plane_input_moved :: proc() {
-	sync.atomic_add(&ui_control_plane_inputs, 1)
+// What a part reads in memory moved with no command (a worker's result: pi's models; pi's version;
+// Claude Code's lists; the mods breaker). Targeted to the affected part(s); any thread.
+ui_control_plane_input_rev: [Ui_Cp_Part]u64
+ui_control_plane_input_moved :: proc(parts: Ui_Cp_Parts = UI_CP_ALL_PARTS) {
+	for p in parts do sync.atomic_add(&ui_control_plane_input_rev[p], 1)
 	if platform.wake != nil do platform.wake()
 }
 // The last undoable change shared by the control-plane views. ledger_undo takes the whole group back.
@@ -256,11 +284,11 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 	case Set_Project_Harness, Reset_Project_Harnesses:
 		edit, _ := cmd.(Set_Project_Harness)
 		if id := ui_cp_data_u64(r.data, `"change_id":`); id != 0 do ui_control_plane_undo = {id, edit.project_id, "harnesses"}
-		ui_control_plane_bump({.Stores})
+		ui_control_plane_bump({.Harnesses})
 	case Prompt_Create:
-		ui_control_plane_bump({.Stores})
+		ui_control_plane_bump({.Catalog})
 	case Catalog_Set_Activation, Catalog_Set_Activations, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
-		ui_control_plane_bump({.Stores})
+		ui_control_plane_bump({.Catalog})
 		_, is_catalog := cmd.(Catalog_Set_Activation)
 		_, batch := cmd.(Catalog_Set_Activations)
 		is_catalog = is_catalog || batch
@@ -268,23 +296,27 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		if id == 0 do id = ui_cp_data_u64(r.data, `"change_id":`)
 		if id != 0 do ui_control_plane_undo = {id, 0, is_catalog ? "tools" : "templates"}
 	case Grant_Create, Grant_Pause, Grant_Resume, Grant_Revoke, Grant_Narrow, Grant_Undo_Group:
-		ui_control_plane_bump({.Stores})
+		ui_control_plane_bump({.Grants})
 	case Ledger_Undo:
-		ui_control_plane_bump({.Stores, .Atlas}) // a tool or template change, or an Atlas one (the Ship's Log)
+		ui_control_plane_bump(UI_CP_ALL_PARTS) // a tool or template change, or an Atlas one (the Ship's Log)
 		ui_control_plane_undo = {}
 	case Instruction_Plan:
-		if c.apply do ui_control_plane_bump({.Stores})
+		if c.apply do ui_control_plane_bump({.Instructions})
 	// W11: Atlas's stores (the Inbox, memory, adoptions) and the jobs
 	case Proposal_Approve:
-		ui_control_plane_bump({.Stores, .Atlas}) // a customization may change any store
+		ui_control_plane_bump(UI_CP_ALL_PARTS) // a customization may change any store
 		id := ui_cp_data_u64(r.data, `"change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `change_id\":`)
 		if id != 0 do ui_control_plane_undo = {id, 0, "atlas"}
 		else if ui_control_plane_undo.area == "atlas" do ui_control_plane_undo = {}
-	case Proposal_Dismiss, Rejection_Restore,
-	     Memory_Write, Remember, Memory_Curate, Memory_Rebuild, Adoption_Restore, Adoption_Purge, Set_Mods_Paused,
-	     Restart_Without_Mods, Set_Mods_Enabled:
-		ui_control_plane_bump({.Atlas})
+	case Proposal_Dismiss, Rejection_Restore:
+		ui_control_plane_bump({.Atlas_Proposals})
+	case Memory_Write, Remember, Memory_Curate, Memory_Rebuild:
+		ui_control_plane_bump({.Atlas_Memory})
+	case Adoption_Restore, Adoption_Purge:
+		ui_control_plane_bump({.Catalog, .Instructions, .Settings_Skills, .Settings_Profiles, .Atlas_Proposals})
+	case Set_Mods_Paused, Restart_Without_Mods, Set_Mods_Enabled:
+		ui_control_plane_bump({.Atlas_Mods})
 	case Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Set_Enabled, Job_Delete,
 	     Job_Owner_Reassign, Job_Run_Done:
 		ui_control_plane_bump({})
@@ -292,21 +324,33 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 	case Mod_Check:
 		// Only a UI check needs immediate drift feedback. Query polling must
 		// not trigger inventory reads, and checking never changes activation.
-		if caller_kind == .UI do ui_control_plane_bump({.Atlas})
+		if caller_kind == .UI do ui_control_plane_bump({.Atlas_Mods})
 	case Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose:
-		ui_control_plane_bump({.Stores, .Atlas})
-	case Skill_Write, Skill_Graduate, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge,
-	     Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Profile_Archive,
-	     Subagent_Profile_Purge, Subagent_Adopt, Subagents_Adopt_All, Harness_Overlay_Set, Harness_Overlay_Approve, Harness_Overlay_Remove, Instructions_Adopt:
-		ui_control_plane_bump({.Stores, .Atlas})
+		ui_control_plane_bump({.Catalog, .Settings_Overlays, .Atlas_Mods, .Atlas_Proposals})
+	case Skill_Write, Skill_Graduate, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge:
+		ui_control_plane_bump({.Catalog, .Settings_Skills, .Atlas_Proposals})
+	case Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Profile_Archive,
+	     Subagent_Profile_Purge, Subagent_Adopt, Subagents_Adopt_All:
+		ui_control_plane_bump({.Catalog, .Settings_Profiles, .Atlas_Proposals})
+	case Harness_Overlay_Set, Harness_Overlay_Approve, Harness_Overlay_Remove:
+		ui_control_plane_bump({.Harnesses, .Settings_Overlays, .Atlas_Proposals})
+	case Instructions_Adopt:
+		ui_control_plane_bump({.Instructions, .Atlas_Proposals})
 	case Rescan:
 		// The core wrote discovered agy profiles to the shared list. Claude discovery
 		// is process-local, so the window replica needs its own fresh folder list.
 		if replica_process do claude_accounts_refresh()
-		ui_control_plane_bump({.Stores})
-	case Instructions_Set, Set_Harness_Model, Set_Harness_Flags, Set_Pi_Extension, Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
-	     Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account, Set_Antigravity_Account_Default:
-		ui_control_plane_bump({.Stores})
+		ui_control_plane_bump(UI_CP_STORES_PARTS)
+	case Instructions_Set:
+		ui_control_plane_bump({.Instructions})
+	case Set_Harness_Model, Set_Harness_Flags:
+		ui_control_plane_bump({.Harnesses})
+	case Set_Pi_Extension:
+		ui_control_plane_bump({.Harnesses, .Catalog})
+	case Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default:
+		ui_control_plane_bump({.Harnesses, .Catalog, .Instructions, .Settings_Skills, .Settings_Profiles, .Settings_Plugins})
+	case Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account, Set_Antigravity_Account_Default:
+		ui_control_plane_bump({.Harnesses})
 	}
 }
 
@@ -322,6 +366,719 @@ ui_cp_data_u64 :: proc(data, key: string) -> (v: u64) {
 	return
 }
 
+// ---- Per-part control-plane cache, keys, independent arenas & invariants ----
+
+// Two arenas per part: the last whole gather's, and the next one's until it is whole
+// (fsnap.odin: a part that missed a file is dropped and its last whole arena stays).
+Ui_Cp_Arenas :: struct {
+	a:   [2]virtual.Arena,
+	cur: int,
+}
+
+UI_CP_ARENA_MIN_BLOCK :: 64 * mem.Kilobyte
+
+ui_cp_next :: proc(x: ^Ui_Cp_Arenas) -> ^virtual.Arena {
+	next := &x.a[1 - x.cur]
+	virtual.arena_destroy(next)
+	return virtual.arena_init_growing(next, UI_CP_ARENA_MIN_BLOCK) == nil ? next : nil
+}
+
+ui_cp_done :: proc(x: ^Ui_Cp_Arenas, keep: bool) {
+	if keep {
+		virtual.arena_destroy(&x.a[x.cur])
+		x.cur = 1 - x.cur
+	} else do virtual.arena_destroy(&x.a[1 - x.cur])
+}
+
+ui_cp_arenas_free :: proc(x: ^Ui_Cp_Arenas) {
+	for &a in x.a do virtual.arena_destroy(&a)
+	x.cur = 0
+}
+
+// Per-part immutable data structs (each allocated in its own Ui_Cp_Arenas).
+Ui_Cp_Harnesses_Part :: struct {
+	harnesses:                 []Ui_Cp_Harness, // immutable base rows (global_tools={}, project_tools={}, instruction_mode="")
+	project_harnesses_invalid: bool,
+	pi_extensions:             []Pi_Optional_Extension,
+	pi_extras:                 u64,
+	project:                   u64,
+	workspace:                 string,
+	has_project:               bool,
+}
+
+Ui_Cp_Catalog_Part :: struct {
+	tools:           []Ui_Cp_Tool,
+	assignments:     bool,
+	catalog_error:   string,
+	workspaces:      []Ui_Cp_Workspace,
+	compare:         []Ui_Cp_Compare,
+	templates:       []Setup_Template,
+	links:           []Ui_Cp_Link,
+	templates_error: string,
+	global_tools:    [Harness][Cap_Kind]int, // merged into assembled cp.harnesses (never mutates Harnesses)
+	project_tools:   [Harness][Cap_Kind]int,
+}
+
+Ui_Cp_Instructions_Part :: struct {
+	shared_path:           string,
+	project_files_present: [2]bool,
+	plans:                 []Ui_Cp_Plan,
+	unsupported:           []string,
+	instruction_modes:     [Harness]string, // merged into assembled cp.harnesses (never mutates Harnesses)
+}
+
+Ui_Cp_Applied_Part :: struct {
+	applied: string,
+}
+
+Ui_Cp_Grants_Part :: struct {
+	grants:       []Ui_Cp_Grant,
+	groups:       []Grant_Group,
+	propose_only: []string,
+	grants_error: string,
+}
+
+Ui_Cp_Settings_Models_Part :: struct {
+	models: []Pi_Model_Entry,
+}
+
+Ui_Cp_Settings_Skills_Part :: struct {
+	skills:          Atlas_Wire_Skills_Inventory,
+	memory_projects: []Ui_Cp_Memory_Project,
+}
+
+Ui_Cp_Settings_Profiles_Part :: struct {
+	profiles: Atlas_Wire_Subagent_Profiles,
+}
+
+Ui_Cp_Settings_Overlays_Part :: struct {
+	overlays: []Ui_Cp_Overlay,
+}
+
+Ui_Cp_Settings_Plugins_Part :: struct {
+	plugins: [dynamic]Ui_Cp_Plugin,
+	mcp:     [dynamic]Ui_Cp_Mcp,
+}
+
+Ui_Cp_Atlas_Ledger_Part :: struct {
+	ledger:       Atlas_Wire_Ledger_List,
+	ledger_error: string,
+}
+
+Ui_Cp_Atlas_Mods_Part :: struct {
+	mods:       Atlas_Wire_Mod_List,
+	mods_error: string,
+}
+
+Ui_Cp_Atlas_Proposals_Part :: struct {
+	notes_warning:   string,
+	dismissed:       Atlas_Wire_Rejection_List,
+	proposals:       Atlas_Wire_Proposal_List,
+	proposals_error: string,
+	adoptions:       Atlas_Wire_Adoption_List,
+	adoptions_error: string,
+}
+
+Ui_Cp_Atlas_Memory_Part :: struct {
+	memory:       Atlas_Wire_Memory_List,
+	memory_error: string,
+}
+
+// Per-part exact input keys: each part depends ONLY on the inputs it actually reads.
+Ui_Cp_Harnesses_Key :: struct {
+	fsnap, rev, input, settings_gen, projects, project, accounts: u64,
+}
+
+Ui_Cp_Catalog_Key :: struct {
+	fsnap, rev, input, projects, project: u64,
+	harness:     string,
+	assignments: bool,
+}
+
+Ui_Cp_Instructions_Key :: struct {
+	fsnap, rev, input, projects, project: u64,
+}
+
+Ui_Cp_Applied_Key :: struct {
+	catalog_gen, instructions_gen, project: u64,
+	has_project: bool,
+	harness:     string,
+}
+
+Ui_Cp_Grants_Key :: struct {
+	fsnap, rev, input: u64,
+}
+
+Ui_Cp_Settings_Models_Key :: struct {
+	fsnap, rev, input, models: u64,
+}
+
+Ui_Cp_Settings_Skills_Key :: struct {
+	fsnap, rev, input, projects, project, memory_links: u64,
+}
+
+Ui_Cp_Settings_Profiles_Key :: struct {
+	fsnap, rev, input, projects: u64,
+}
+
+Ui_Cp_Settings_Overlays_Key :: struct {
+	fsnap, rev, input: u64,
+}
+
+Ui_Cp_Settings_Plugins_Key :: struct {
+	fsnap, rev, input, settings_gen: u64,
+}
+
+Ui_Cp_Atlas_Ledger_Key :: struct {
+	fsnap, rev, input, ledger: u64,
+}
+
+Ui_Cp_Atlas_Mods_Key :: struct {
+	fsnap, rev, input, mods_flags: u64,
+}
+
+Ui_Cp_Atlas_Proposals_Key :: struct {
+	fsnap, rev, input: u64,
+}
+
+Ui_Cp_Atlas_Memory_Key :: struct {
+	fsnap, rev, input: u64,
+}
+
+// Composite snapshot of every part's current input key (computed in one O(P) pass).
+Ui_Cp_Keys :: struct {
+	moved:             u64, // global fsnap_moved() (replica worktrees/changes & miss recovery)
+	harnesses:         Ui_Cp_Harnesses_Key,
+	catalog:           Ui_Cp_Catalog_Key,
+	instructions:      Ui_Cp_Instructions_Key,
+	grants:            Ui_Cp_Grants_Key,
+	settings_models:   Ui_Cp_Settings_Models_Key,
+	settings_skills:   Ui_Cp_Settings_Skills_Key,
+	settings_profiles: Ui_Cp_Settings_Profiles_Key,
+	settings_overlays: Ui_Cp_Settings_Overlays_Key,
+	settings_plugins:  Ui_Cp_Settings_Plugins_Key,
+	atlas_ledger:      Ui_Cp_Atlas_Ledger_Key,
+	atlas_mods:        Ui_Cp_Atlas_Mods_Key,
+	atlas_proposals:   Ui_Cp_Atlas_Proposals_Key,
+	atlas_memory:      Ui_Cp_Atlas_Memory_Key,
+}
+
+Ui_Cp_Slot :: struct($K, $V: typeid) {
+	arenas:   Ui_Cp_Arenas,
+	key:      K,
+	data:     V,
+	valid:    bool,
+	gen:      u64, // incremented only when this slot commits a rebuild
+	rebuilds: int, // total rebuilds committed for this slot
+}
+
+Ui_Cp_Cache :: struct {
+	harnesses:         Ui_Cp_Slot(Ui_Cp_Harnesses_Key, Ui_Cp_Harnesses_Part),
+	catalog:           Ui_Cp_Slot(Ui_Cp_Catalog_Key, Ui_Cp_Catalog_Part),
+	instructions:      Ui_Cp_Slot(Ui_Cp_Instructions_Key, Ui_Cp_Instructions_Part),
+	applied:           Ui_Cp_Slot(Ui_Cp_Applied_Key, Ui_Cp_Applied_Part),
+	grants:            Ui_Cp_Slot(Ui_Cp_Grants_Key, Ui_Cp_Grants_Part),
+	settings_models:   Ui_Cp_Slot(Ui_Cp_Settings_Models_Key, Ui_Cp_Settings_Models_Part),
+	settings_skills:   Ui_Cp_Slot(Ui_Cp_Settings_Skills_Key, Ui_Cp_Settings_Skills_Part),
+	settings_profiles: Ui_Cp_Slot(Ui_Cp_Settings_Profiles_Key, Ui_Cp_Settings_Profiles_Part),
+	settings_overlays: Ui_Cp_Slot(Ui_Cp_Settings_Overlays_Key, Ui_Cp_Settings_Overlays_Part),
+	settings_plugins:  Ui_Cp_Slot(Ui_Cp_Settings_Plugins_Key, Ui_Cp_Settings_Plugins_Part),
+	atlas_ledger:      Ui_Cp_Slot(Ui_Cp_Atlas_Ledger_Key, Ui_Cp_Atlas_Ledger_Part),
+	atlas_mods:        Ui_Cp_Slot(Ui_Cp_Atlas_Mods_Key, Ui_Cp_Atlas_Mods_Part),
+	atlas_proposals:   Ui_Cp_Slot(Ui_Cp_Atlas_Proposals_Key, Ui_Cp_Atlas_Proposals_Part),
+	atlas_memory:      Ui_Cp_Slot(Ui_Cp_Atlas_Memory_Key, Ui_Cp_Atlas_Memory_Part),
+	// Assembled 5-element harnesses view: merges harnesses + catalog counts + instructions modes
+	// without ever mutating the Harnesses slot's immutable arena slice.
+	merged_harnesses:  [len(Harness)]Ui_Cp_Harness,
+	// Miss tracking & focus loading state
+	missed:            bool,
+	miss_parts:        Ui_Cp_Parts,
+	miss_keys:         Ui_Cp_Keys,
+	focus_project:     u64,
+	focus_harness:     string,
+	loading:           bool,
+}
+
+@(private = "file")
+ui_cp_projects_hash :: proc() -> u64 {
+	h := hash.fnv64a(nil)
+	for &p in state.projects {
+		row := [3]u64{p.id, p.machine, u64(p.group) | (p.missing ? 1 << 32 : 0) | (p.temp ? 1 << 33 : 0)}
+		h = hash.fnv64a(mem.slice_to_bytes(row[:]), h)
+		h = hash.fnv64a(transmute([]u8)p.cwd, h)
+		h = hash.fnv64a(transmute([]u8)p.name, h)
+	}
+	return h
+}
+
+@(private = "file")
+ui_cp_mods_flags :: proc() -> u64 {
+	flags := (replica_process ? u64(1) : 0) |
+		(state.settings.mods_enabled ? u64(2) : 0) |
+		(state.settings.mods_paused ? u64(4) : 0) |
+		(u64(safety_dial_of(.Mods)) << 3)
+	h := hash.fnv64a(mem.ptr_to_bytes(&flags))
+	for &act in state.mod_actions {
+		h = hash.fnv64a(transmute([]u8)act.mod_id, h)
+		h = hash.fnv64a(transmute([]u8)act.action_id, h)
+		h = hash.fnv64a(transmute([]u8)act.title, h)
+		h = hash.fnv64a(transmute([]u8)act.subtitle, h)
+	}
+	return h
+}
+
+@(private = "file")
+ui_cp_accounts_hash :: proc() -> u64 {
+	h := hash.fnv64a(nil)
+	sep := [1]u8{0}
+	for harness in Harness {
+		last := claude_account_last_of(harness)^
+		h = hash.fnv64a(sep[:], h)
+		h = hash.fnv64a(transmute([]u8)last, h)
+	}
+	h = hash.fnv64a(sep[:], h)
+	h = hash.fnv64a(transmute([]u8)state.settings.claude_account_default, h)
+	h = hash.fnv64a(sep[:], h)
+	h = hash.fnv64a(transmute([]u8)state.settings.codex_account_default, h)
+	for &r in state.claude_history {
+		if r.account == "" do continue
+		kind := u8(r.harness)
+		h = hash.fnv64a(mem.ptr_to_bytes(&kind), h)
+		h = hash.fnv64a(sep[:], h)
+		h = hash.fnv64a(transmute([]u8)r.project, h)
+		h = hash.fnv64a(sep[:], h)
+		h = hash.fnv64a(transmute([]u8)r.account, h)
+	}
+	return h
+}
+
+@(private = "file")
+ui_cp_models_hash :: proc() -> u64 {
+	h := hash.fnv64a(transmute([]u8)state.settings.agent_model)
+	sep := [1]u8{0}
+	h = hash.fnv64a(sep[:], h)
+	h = hash.fnv64a(transmute([]u8)agent_cached_model(), h)
+	for &s in state.open_sessions {
+		for &tab in s.tabs {
+			if pt, ok := tab.kind.(Pi_Tab); ok && pt.model != "" {
+				h = hash.fnv64a(sep[:], h)
+				h = hash.fnv64a(transmute([]u8)pt.model, h)
+				h = hash.fnv64a(sep[:], h)
+				h = hash.fnv64a(transmute([]u8)pt.thinking, h)
+			}
+		}
+	}
+	return h
+}
+
+ui_cp_keys :: proc(project: u64, harness: string, assignments: bool) -> Ui_Cp_Keys {
+	projects := ui_cp_projects_hash()
+	sg := settings_gen
+	return {
+		moved = fsnap_moved(),
+		harnesses = {
+			fsnap        = fsnap_part_moved(.Harnesses),
+			rev          = ui_control_plane_part_rev[.Harnesses],
+			input        = sync.atomic_load(&ui_control_plane_input_rev[.Harnesses]),
+			settings_gen = sg,
+			projects     = projects,
+			project      = project,
+			accounts     = ui_cp_accounts_hash(),
+		},
+		catalog = {
+			fsnap       = fsnap_part_moved(.Catalog),
+			rev         = ui_control_plane_part_rev[.Catalog],
+			input       = sync.atomic_load(&ui_control_plane_input_rev[.Catalog]),
+			projects    = projects,
+			project     = project,
+			harness     = harness,
+			assignments = assignments,
+		},
+		instructions = {
+			fsnap    = fsnap_part_moved(.Instructions),
+			rev      = ui_control_plane_part_rev[.Instructions],
+			input    = sync.atomic_load(&ui_control_plane_input_rev[.Instructions]),
+			projects = projects,
+			project  = project,
+		},
+		grants = {
+			fsnap = fsnap_part_moved(.Grants),
+			rev   = ui_control_plane_part_rev[.Grants],
+			input = sync.atomic_load(&ui_control_plane_input_rev[.Grants]),
+		},
+		settings_models = {
+			fsnap  = fsnap_part_moved(.Settings_Models),
+			rev    = ui_control_plane_part_rev[.Settings_Models],
+			input  = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Models]),
+			models = ui_cp_models_hash(),
+		},
+		settings_skills = {
+			fsnap        = fsnap_part_moved(.Settings_Skills),
+			rev          = ui_control_plane_part_rev[.Settings_Skills],
+			input        = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Skills]),
+			projects     = projects,
+			project      = project,
+			memory_links = memory_auth_gen,
+		},
+		settings_profiles = {
+			fsnap    = fsnap_part_moved(.Settings_Profiles),
+			rev      = ui_control_plane_part_rev[.Settings_Profiles],
+			input    = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Profiles]),
+			projects = projects,
+		},
+		settings_overlays = {
+			fsnap = fsnap_part_moved(.Settings_Overlays),
+			rev   = ui_control_plane_part_rev[.Settings_Overlays],
+			input = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Overlays]),
+		},
+		settings_plugins = {
+			fsnap        = fsnap_part_moved(.Settings_Plugins),
+			rev          = ui_control_plane_part_rev[.Settings_Plugins],
+			input        = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Plugins]),
+			settings_gen = sg,
+		},
+		atlas_ledger = {
+			fsnap  = fsnap_part_moved(.Atlas_Ledger),
+			rev    = ui_control_plane_part_rev[.Atlas_Ledger],
+			input  = sync.atomic_load(&ui_control_plane_input_rev[.Atlas_Ledger]),
+			ledger = ledger_generation(),
+		},
+		atlas_mods = {
+			fsnap      = fsnap_part_moved(.Atlas_Mods),
+			rev        = ui_control_plane_part_rev[.Atlas_Mods],
+			input      = sync.atomic_load(&ui_control_plane_input_rev[.Atlas_Mods]),
+			mods_flags = ui_cp_mods_flags(),
+		},
+		atlas_proposals = {
+			fsnap = fsnap_part_moved(.Atlas_Proposals),
+			rev   = ui_control_plane_part_rev[.Atlas_Proposals],
+			input = sync.atomic_load(&ui_control_plane_input_rev[.Atlas_Proposals]),
+		},
+		atlas_memory = {
+			fsnap = fsnap_part_moved(.Atlas_Memory),
+			rev   = ui_control_plane_part_rev[.Atlas_Memory],
+			input = sync.atomic_load(&ui_control_plane_input_rev[.Atlas_Memory]),
+		},
+	}
+}
+
+ui_cp_cache_stale :: proc(c: ^Ui_Cp_Cache, keys: Ui_Cp_Keys, wants_settings: bool) -> (stale: Ui_Cp_Parts) {
+	if !c.harnesses.valid || c.harnesses.key != keys.harnesses || .Harnesses in c.miss_parts do stale += {.Harnesses}
+	if !c.catalog.valid || c.catalog.key != keys.catalog || .Catalog in c.miss_parts do stale += {.Catalog}
+	if !c.instructions.valid || c.instructions.key != keys.instructions || .Instructions in c.miss_parts do stale += {.Instructions}
+	if !c.grants.valid || c.grants.key != keys.grants || .Grants in c.miss_parts do stale += {.Grants}
+	if wants_settings {
+		if !c.settings_models.valid || c.settings_models.key != keys.settings_models || .Settings_Models in c.miss_parts do stale += {.Settings_Models}
+		if !c.settings_skills.valid || c.settings_skills.key != keys.settings_skills || .Settings_Skills in c.miss_parts do stale += {.Settings_Skills}
+		if !c.settings_profiles.valid || c.settings_profiles.key != keys.settings_profiles || .Settings_Profiles in c.miss_parts do stale += {.Settings_Profiles}
+		if !c.settings_overlays.valid || c.settings_overlays.key != keys.settings_overlays || .Settings_Overlays in c.miss_parts do stale += {.Settings_Overlays}
+		if !c.settings_plugins.valid || c.settings_plugins.key != keys.settings_plugins || .Settings_Plugins in c.miss_parts do stale += {.Settings_Plugins}
+	}
+	if !c.atlas_ledger.valid || c.atlas_ledger.key != keys.atlas_ledger || .Atlas_Ledger in c.miss_parts do stale += {.Atlas_Ledger}
+	if !c.atlas_mods.valid || c.atlas_mods.key != keys.atlas_mods || .Atlas_Mods in c.miss_parts do stale += {.Atlas_Mods}
+	if !c.atlas_proposals.valid || c.atlas_proposals.key != keys.atlas_proposals || .Atlas_Proposals in c.miss_parts do stale += {.Atlas_Proposals}
+	if !c.atlas_memory.valid || c.atlas_memory.key != keys.atlas_memory || .Atlas_Memory in c.miss_parts do stale += {.Atlas_Memory}
+	return
+}
+
+ui_cp_keys_moved_since_miss :: proc(c: ^Ui_Cp_Cache, keys: Ui_Cp_Keys, stale: Ui_Cp_Parts) -> bool {
+	if !c.missed do return true
+	if keys.moved != c.miss_keys.moved do return true
+	if stale - c.miss_parts != {} do return true
+	if .Harnesses in c.miss_parts && keys.harnesses != c.miss_keys.harnesses do return true
+	if .Catalog in c.miss_parts && keys.catalog != c.miss_keys.catalog do return true
+	if .Instructions in c.miss_parts && keys.instructions != c.miss_keys.instructions do return true
+	if .Grants in c.miss_parts && keys.grants != c.miss_keys.grants do return true
+	if .Settings_Models in c.miss_parts && keys.settings_models != c.miss_keys.settings_models do return true
+	if .Settings_Skills in c.miss_parts && keys.settings_skills != c.miss_keys.settings_skills do return true
+	if .Settings_Profiles in c.miss_parts && keys.settings_profiles != c.miss_keys.settings_profiles do return true
+	if .Settings_Overlays in c.miss_parts && keys.settings_overlays != c.miss_keys.settings_overlays do return true
+	if .Settings_Plugins in c.miss_parts && keys.settings_plugins != c.miss_keys.settings_plugins do return true
+	if .Atlas_Ledger in c.miss_parts && keys.atlas_ledger != c.miss_keys.atlas_ledger do return true
+	if .Atlas_Mods in c.miss_parts && keys.atlas_mods != c.miss_keys.atlas_mods do return true
+	if .Atlas_Proposals in c.miss_parts && keys.atlas_proposals != c.miss_keys.atlas_proposals do return true
+	if .Atlas_Memory in c.miss_parts && keys.atlas_memory != c.miss_keys.atlas_memory do return true
+	return false
+}
+
+// Assemble Ui_Control_Plane from the per-part cache without mutating any part's own arena data.
+ui_cp_assemble :: proc(cp: ^Ui_Control_Plane, c: ^Ui_Cp_Cache, project: u64, harness: string, assignments: bool) {
+	gen := cp.tools_generation
+	cp^ = {
+		gathered         = true,
+		focus_project    = project,
+		harness          = harness,
+		assignments      = assignments,
+		tools_generation = gen,
+		pi_extras        = c.harnesses.data.pi_extras,
+	}
+	if !c.loading {
+		if c.harnesses.valid {
+			cp.project = c.harnesses.data.project
+			cp.workspace = c.harnesses.data.workspace
+			cp.has_project = c.harnesses.data.has_project
+			cp.project_harnesses_invalid = c.harnesses.data.project_harnesses_invalid
+			cp.pi_extensions = c.harnesses.data.pi_extensions
+			cp.pi_extras = c.harnesses.data.pi_extras
+			c.merged_harnesses = {}
+			if len(c.harnesses.data.harnesses) == len(Harness) {
+				for h in Harness {
+					x := c.harnesses.data.harnesses[int(h)]
+					if c.catalog.valid {
+						x.global_tools = c.catalog.data.global_tools[h]
+						x.project_tools = c.catalog.data.project_tools[h]
+					}
+					if c.instructions.valid {
+						x.instruction_mode = c.instructions.data.instruction_modes[h]
+					}
+					c.merged_harnesses[int(h)] = x
+				}
+				cp.harnesses = c.merged_harnesses[:]
+			}
+		}
+		if c.catalog.valid {
+			cp.tools = c.catalog.data.tools
+			cp.assignments = c.catalog.data.assignments
+			cp.catalog_error = c.catalog.data.catalog_error
+			cp.workspaces = c.catalog.data.workspaces
+			cp.compare = c.catalog.data.compare
+			cp.templates = c.catalog.data.templates
+			cp.links = c.catalog.data.links
+			cp.templates_error = c.catalog.data.templates_error
+		}
+		if c.instructions.valid {
+			cp.shared_path = c.instructions.data.shared_path
+			cp.project_files_present = c.instructions.data.project_files_present
+			cp.plans = c.instructions.data.plans
+			cp.unsupported = c.instructions.data.unsupported
+		}
+		if c.applied.valid {
+			cp.applied = c.applied.data.applied
+		}
+		if c.grants.valid {
+			cp.grants = c.grants.data.grants
+			cp.groups = c.grants.data.groups
+			cp.propose_only = c.grants.data.propose_only
+			cp.grants_error = c.grants.data.grants_error
+		}
+	}
+	// Settings: focus-independent parts stay visible; project-scoped skills clear on project mismatch.
+	if c.settings_models.valid do cp.models = c.settings_models.data.models
+	if c.settings_skills.valid && c.settings_skills.key.project == project {
+		cp.skills = c.settings_skills.data.skills
+		cp.memory_projects = c.settings_skills.data.memory_projects
+	}
+	if c.settings_profiles.valid do cp.profiles = c.settings_profiles.data.profiles
+	if c.settings_overlays.valid do cp.overlays.overlays = c.settings_overlays.data.overlays
+	if c.settings_plugins.valid {
+		cp.plugins = c.settings_plugins.data.plugins
+		cp.mcp = c.settings_plugins.data.mcp
+	}
+	// Atlas: focus-independent.
+	if c.atlas_ledger.valid {
+		cp.atlas.ledger = c.atlas_ledger.data.ledger
+		cp.atlas.ledger_error = c.atlas_ledger.data.ledger_error
+	}
+	if c.atlas_mods.valid {
+		cp.atlas.mods = c.atlas_mods.data.mods
+		cp.atlas.mods_error = c.atlas_mods.data.mods_error
+	}
+	if c.atlas_proposals.valid {
+		cp.atlas.notes_warning = c.atlas_proposals.data.notes_warning
+		cp.atlas.dismissed = c.atlas_proposals.data.dismissed
+		cp.atlas.proposals = c.atlas_proposals.data.proposals
+		cp.atlas.proposals_error = c.atlas_proposals.data.proposals_error
+		cp.atlas.adoptions = c.atlas_proposals.data.adoptions
+		cp.atlas.adoptions_error = c.atlas_proposals.data.adoptions_error
+	}
+	if c.atlas_memory.valid {
+		cp.atlas.memory = c.atlas_memory.data.memory
+		cp.atlas.memory_error = c.atlas_memory.data.memory_error
+	}
+}
+
+ui_cp_cache_free :: proc(c: ^Ui_Cp_Cache) {
+	ui_cp_arenas_free(&c.harnesses.arenas)
+	ui_cp_arenas_free(&c.catalog.arenas)
+	ui_cp_arenas_free(&c.instructions.arenas)
+	ui_cp_arenas_free(&c.applied.arenas)
+	ui_cp_arenas_free(&c.grants.arenas)
+	ui_cp_arenas_free(&c.settings_models.arenas)
+	ui_cp_arenas_free(&c.settings_skills.arenas)
+	ui_cp_arenas_free(&c.settings_profiles.arenas)
+	ui_cp_arenas_free(&c.settings_overlays.arenas)
+	ui_cp_arenas_free(&c.settings_plugins.arenas)
+	ui_cp_arenas_free(&c.atlas_ledger.arenas)
+	ui_cp_arenas_free(&c.atlas_mods.arenas)
+	ui_cp_arenas_free(&c.atlas_proposals.arenas)
+	ui_cp_arenas_free(&c.atlas_memory.arenas)
+	c^ = {}
+}
+
+@(private = "file")
+ui_cp_arena_owns :: proc(a: ^virtual.Arena, ptr: rawptr) -> bool {
+	if ptr == nil do return true
+	p := uintptr(ptr)
+	for blk := a.curr_block; blk != nil; blk = blk.prev {
+		lo := uintptr(blk.base)
+		if p >= lo && p < lo + uintptr(blk.used) do return true
+	}
+	return false
+}
+
+@(private = "file")
+ui_cp_slot_check :: proc(arenas: ^Ui_Cp_Arenas, valid: bool, gen: u64, rebuilds: int, name: string) -> string {
+	if arenas.cur != 0 && arenas.cur != 1 do return fmt.tprintf("cp cache: %s invalid arena index %d", name, arenas.cur)
+	if arenas.a[1 - arenas.cur].curr_block != nil do return fmt.tprintf("cp cache: %s inactive arena not destroyed", name)
+	if valid && gen == 0 do return fmt.tprintf("cp cache: %s valid slot has gen 0", name)
+	if !valid && rebuilds == 0 && arenas.a[arenas.cur].curr_block != nil do return fmt.tprintf("cp cache: %s invalid slot retains arena", name)
+	return ""
+}
+
+// O(1) invariant verifier for Ui_Cp_Cache: checks arena buffer state, per-slot arena ownership,
+// zero cross-part aliasing across all 14 arenas, zero mutation of immutable Harnesses base rows,
+// and key/focus consistency. Returns "" when sound.
+ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> string {
+	if why := ui_cp_slot_check(&c.harnesses.arenas, c.harnesses.valid, c.harnesses.gen, c.harnesses.rebuilds, "harnesses"); why != "" do return why
+	if why := ui_cp_slot_check(&c.catalog.arenas, c.catalog.valid, c.catalog.gen, c.catalog.rebuilds, "catalog"); why != "" do return why
+	if why := ui_cp_slot_check(&c.instructions.arenas, c.instructions.valid, c.instructions.gen, c.instructions.rebuilds, "instructions"); why != "" do return why
+	if why := ui_cp_slot_check(&c.applied.arenas, c.applied.valid, c.applied.gen, c.applied.rebuilds, "applied"); why != "" do return why
+	if why := ui_cp_slot_check(&c.grants.arenas, c.grants.valid, c.grants.gen, c.grants.rebuilds, "grants"); why != "" do return why
+	if why := ui_cp_slot_check(&c.settings_models.arenas, c.settings_models.valid, c.settings_models.gen, c.settings_models.rebuilds, "settings_models"); why != "" do return why
+	if why := ui_cp_slot_check(&c.settings_skills.arenas, c.settings_skills.valid, c.settings_skills.gen, c.settings_skills.rebuilds, "settings_skills"); why != "" do return why
+	if why := ui_cp_slot_check(&c.settings_profiles.arenas, c.settings_profiles.valid, c.settings_profiles.gen, c.settings_profiles.rebuilds, "settings_profiles"); why != "" do return why
+	if why := ui_cp_slot_check(&c.settings_overlays.arenas, c.settings_overlays.valid, c.settings_overlays.gen, c.settings_overlays.rebuilds, "settings_overlays"); why != "" do return why
+	if why := ui_cp_slot_check(&c.settings_plugins.arenas, c.settings_plugins.valid, c.settings_plugins.gen, c.settings_plugins.rebuilds, "settings_plugins"); why != "" do return why
+	if why := ui_cp_slot_check(&c.atlas_ledger.arenas, c.atlas_ledger.valid, c.atlas_ledger.gen, c.atlas_ledger.rebuilds, "atlas_ledger"); why != "" do return why
+	if why := ui_cp_slot_check(&c.atlas_mods.arenas, c.atlas_mods.valid, c.atlas_mods.gen, c.atlas_mods.rebuilds, "atlas_mods"); why != "" do return why
+	if why := ui_cp_slot_check(&c.atlas_proposals.arenas, c.atlas_proposals.valid, c.atlas_proposals.gen, c.atlas_proposals.rebuilds, "atlas_proposals"); why != "" do return why
+	if why := ui_cp_slot_check(&c.atlas_memory.arenas, c.atlas_memory.valid, c.atlas_memory.gen, c.atlas_memory.rebuilds, "atlas_memory"); why != "" do return why
+
+	// Zero cross-part arena aliasing: all active arena blocks are pairwise distinct.
+	blocks := [14]^virtual.Memory_Block{
+		c.harnesses.arenas.a[c.harnesses.arenas.cur].curr_block,
+		c.catalog.arenas.a[c.catalog.arenas.cur].curr_block,
+		c.instructions.arenas.a[c.instructions.arenas.cur].curr_block,
+		c.applied.arenas.a[c.applied.arenas.cur].curr_block,
+		c.grants.arenas.a[c.grants.arenas.cur].curr_block,
+		c.settings_models.arenas.a[c.settings_models.arenas.cur].curr_block,
+		c.settings_skills.arenas.a[c.settings_skills.arenas.cur].curr_block,
+		c.settings_profiles.arenas.a[c.settings_profiles.arenas.cur].curr_block,
+		c.settings_overlays.arenas.a[c.settings_overlays.arenas.cur].curr_block,
+		c.settings_plugins.arenas.a[c.settings_plugins.arenas.cur].curr_block,
+		c.atlas_ledger.arenas.a[c.atlas_ledger.arenas.cur].curr_block,
+		c.atlas_mods.arenas.a[c.atlas_mods.arenas.cur].curr_block,
+		c.atlas_proposals.arenas.a[c.atlas_proposals.arenas.cur].curr_block,
+		c.atlas_memory.arenas.a[c.atlas_memory.arenas.cur].curr_block,
+	}
+	for i in 0 ..< len(blocks) {
+		if blocks[i] == nil do continue
+		for j in i + 1 ..< len(blocks) {
+			if blocks[i] == blocks[j] do return fmt.tprintf("cp cache: slots %d and %d alias the same arena block", i, j)
+		}
+	}
+
+	// Immutable harnesses invariants & arena ownership per valid slot.
+	if c.harnesses.valid {
+		ha := &c.harnesses.arenas.a[c.harnesses.arenas.cur]
+		if len(c.harnesses.data.harnesses) != len(Harness) do return "cp cache: harnesses length mismatch"
+		if !ui_cp_arena_owns(ha, raw_data(c.harnesses.data.harnesses)) do return "cp cache: harnesses slice outside harnesses arena"
+		if c.harnesses.data.has_project != (c.harnesses.data.workspace != "") do return "cp cache: harnesses has_project/workspace mismatch"
+		if len(c.harnesses.data.workspace) > 0 && !ui_cp_arena_owns(ha, raw_data(c.harnesses.data.workspace)) do return "cp cache: harnesses workspace outside harnesses arena"
+		for h in c.harnesses.data.harnesses {
+			if h.global_tools != {} || h.project_tools != {} || h.instruction_mode != "" do return "cp cache: harnesses base row mutated by another part"
+			if len(h.accounts) > 0 {
+				if !ui_cp_arena_owns(ha, raw_data(h.accounts)) do return "cp cache: harnesses accounts outside harnesses arena"
+				for acc in h.accounts do if len(acc) > 0 && !ui_cp_arena_owns(ha, raw_data(acc)) do return "cp cache: harnesses account label outside harnesses arena"
+			}
+			if len(h.account_dirs) > 0 {
+				if !ui_cp_arena_owns(ha, raw_data(h.account_dirs)) do return "cp cache: harnesses account_dirs outside harnesses arena"
+				for ad in h.account_dirs do if len(ad) > 0 && !ui_cp_arena_owns(ha, raw_data(ad)) do return "cp cache: harnesses account_dir outside harnesses arena"
+			}
+			if len(h.projects) > 0 && !ui_cp_arena_owns(ha, raw_data(h.projects)) do return "cp cache: harnesses projects outside harnesses arena"
+		}
+	}
+	if c.catalog.valid {
+		ca := &c.catalog.arenas.a[c.catalog.arenas.cur]
+		if len(c.catalog.data.tools) > 0 && !ui_cp_arena_owns(ca, raw_data(c.catalog.data.tools)) do return "cp cache: catalog tools outside catalog arena"
+		if len(c.catalog.data.workspaces) > 0 && !ui_cp_arena_owns(ca, raw_data(c.catalog.data.workspaces)) do return "cp cache: catalog workspaces outside catalog arena"
+		for w in c.catalog.data.workspaces {
+			if len(w.label) > 0 && !ui_cp_arena_owns(ca, raw_data(w.label)) do return "cp cache: catalog workspace label outside catalog arena"
+		}
+		if len(c.catalog.data.compare) > 0 {
+			if !ui_cp_arena_owns(ca, raw_data(c.catalog.data.compare)) do return "cp cache: catalog compare slice outside catalog arena"
+			for cmp in c.catalog.data.compare {
+				if len(cmp.cells) > 0 && !ui_cp_arena_owns(ca, raw_data(cmp.cells)) do return "cp cache: catalog compare cells outside catalog arena"
+			}
+		}
+		if len(c.catalog.data.links) > 0 && !ui_cp_arena_owns(ca, raw_data(c.catalog.data.links)) do return "cp cache: catalog links outside catalog arena"
+		for l in c.catalog.data.links {
+			if len(l.label) > 0 && !ui_cp_arena_owns(ca, raw_data(l.label)) do return "cp cache: catalog link label outside catalog arena"
+		}
+	}
+	if c.instructions.valid {
+		ia := &c.instructions.arenas.a[c.instructions.arenas.cur]
+		if len(c.instructions.data.shared_path) > 0 && !ui_cp_arena_owns(ia, raw_data(c.instructions.data.shared_path)) do return "cp cache: instructions shared_path outside instructions arena"
+		if len(c.instructions.data.plans) > 0 && !ui_cp_arena_owns(ia, raw_data(c.instructions.data.plans)) do return "cp cache: instructions plans outside instructions arena"
+		for p in c.instructions.data.plans {
+			if len(p.plan.workspace) > 0 && !ui_cp_arena_owns(ia, raw_data(p.plan.workspace)) do return "cp cache: instructions plan.workspace outside instructions arena"
+			if len(p.destination) > 0 && !ui_cp_arena_owns(ia, raw_data(p.destination)) do return "cp cache: instructions destination outside instructions arena"
+			if len(p.plan.managed_text) > 0 && !ui_cp_arena_owns(ia, raw_data(p.plan.managed_text)) do return "cp cache: instructions managed_text outside instructions arena"
+			if len(p.plan.managed_digest) > 0 && !ui_cp_arena_owns(ia, raw_data(p.plan.managed_digest)) do return "cp cache: instructions managed_digest outside instructions arena"
+			if len(p.plan.layers) > 0 && !ui_cp_arena_owns(ia, raw_data(p.plan.layers)) do return "cp cache: instructions layers outside instructions arena"
+			for l in p.plan.layers {
+				if len(l.path) > 0 && !ui_cp_arena_owns(ia, raw_data(l.path)) do return "cp cache: instructions layer path outside instructions arena"
+			}
+		}
+	}
+	if c.applied.valid && len(c.applied.data.applied) > 0 && !ui_cp_arena_owns(&c.applied.arenas.a[c.applied.arenas.cur], raw_data(c.applied.data.applied)) do return "cp cache: applied string outside applied arena"
+	if c.grants.valid && len(c.grants.data.grants) > 0 && !ui_cp_arena_owns(&c.grants.arenas.a[c.grants.arenas.cur], raw_data(c.grants.data.grants)) do return "cp cache: grants slice outside grants arena"
+	if c.settings_models.valid && len(c.settings_models.data.models) > 0 {
+		ma := &c.settings_models.arenas.a[c.settings_models.arenas.cur]
+		if !ui_cp_arena_owns(ma, raw_data(c.settings_models.data.models)) do return "cp cache: models slice outside settings_models arena"
+		for m in c.settings_models.data.models {
+			if len(m.id) > 0 && !ui_cp_arena_owns(ma, raw_data(m.id)) do return "cp cache: model id outside settings_models arena"
+		}
+	}
+	if c.settings_skills.valid {
+		sa := &c.settings_skills.arenas.a[c.settings_skills.arenas.cur]
+		if len(c.settings_skills.data.skills.deckhand_skills) > 0 && !ui_cp_arena_owns(sa, raw_data(c.settings_skills.data.skills.deckhand_skills)) do return "cp cache: skills slice outside settings_skills arena"
+		if len(c.settings_skills.data.memory_projects) > 0 && !ui_cp_arena_owns(sa, raw_data(c.settings_skills.data.memory_projects)) do return "cp cache: memory_projects slice outside settings_skills arena"
+	}
+	if c.settings_profiles.valid && len(c.settings_profiles.data.profiles.profiles) > 0 && !ui_cp_arena_owns(&c.settings_profiles.arenas.a[c.settings_profiles.arenas.cur], raw_data(c.settings_profiles.data.profiles.profiles)) do return "cp cache: profiles slice outside settings_profiles arena"
+	if c.settings_overlays.valid && len(c.settings_overlays.data.overlays) > 0 && !ui_cp_arena_owns(&c.settings_overlays.arenas.a[c.settings_overlays.arenas.cur], raw_data(c.settings_overlays.data.overlays)) do return "cp cache: overlays slice outside settings_overlays arena"
+	if c.settings_plugins.valid && len(c.settings_plugins.data.plugins) > 0 && !ui_cp_arena_owns(&c.settings_plugins.arenas.a[c.settings_plugins.arenas.cur], raw_data(c.settings_plugins.data.plugins)) do return "cp cache: plugins slice outside settings_plugins arena"
+	if c.settings_plugins.valid && len(c.settings_plugins.data.mcp) > 0 && !ui_cp_arena_owns(&c.settings_plugins.arenas.a[c.settings_plugins.arenas.cur], raw_data(c.settings_plugins.data.mcp)) do return "cp cache: mcp slice outside settings_plugins arena"
+	if c.atlas_ledger.valid && len(c.atlas_ledger.data.ledger.changes) > 0 && !ui_cp_arena_owns(&c.atlas_ledger.arenas.a[c.atlas_ledger.arenas.cur], raw_data(c.atlas_ledger.data.ledger.changes)) do return "cp cache: ledger slice outside atlas_ledger arena"
+	if c.atlas_mods.valid && len(c.atlas_mods.data.mods.mods) > 0 && !ui_cp_arena_owns(&c.atlas_mods.arenas.a[c.atlas_mods.arenas.cur], raw_data(c.atlas_mods.data.mods.mods)) do return "cp cache: mods slice outside atlas_mods arena"
+	if c.atlas_proposals.valid && len(c.atlas_proposals.data.proposals.proposals) > 0 && !ui_cp_arena_owns(&c.atlas_proposals.arenas.a[c.atlas_proposals.arenas.cur], raw_data(c.atlas_proposals.data.proposals.proposals)) do return "cp cache: proposals slice outside atlas_proposals arena"
+	if c.atlas_memory.valid && len(c.atlas_memory.data.memory.items) > 0 && !ui_cp_arena_owns(&c.atlas_memory.arenas.a[c.atlas_memory.arenas.cur], raw_data(c.atlas_memory.data.memory.items)) do return "cp cache: memory slice outside atlas_memory arena"
+
+	// Key & focus consistency.
+	if !c.missed && c.miss_parts != {} do return "cp cache: miss_parts non-empty while not missed"
+	if !c.loading {
+		if c.harnesses.valid && c.catalog.valid && c.harnesses.key.project != c.catalog.key.project do return "cp cache: harnesses/catalog project mismatch"
+		if c.catalog.valid && c.instructions.valid && c.catalog.key.project != c.instructions.key.project do return "cp cache: catalog/instructions project mismatch"
+		if c.applied.valid && (c.applied.key.catalog_gen != c.catalog.gen || c.applied.key.instructions_gen != c.instructions.gen) do return "cp cache: applied gen mismatch"
+	}
+
+	// Assembled cp checks: zero aliasing with base harnesses and accurate merge.
+	if cp != nil && len(cp.harnesses) > 0 {
+		if raw_data(cp.harnesses) != &c.merged_harnesses[0] do return "cp cache: assembled harnesses does not point to merged_harnesses"
+		if len(c.harnesses.data.harnesses) > 0 && raw_data(cp.harnesses) == raw_data(c.harnesses.data.harnesses) do return "cp cache: assembled harnesses aliases base harnesses slice"
+		if !c.loading && c.harnesses.valid {
+			for h in Harness {
+				want_g := c.catalog.valid ? c.catalog.data.global_tools[h] : {}
+				want_p := c.catalog.valid ? c.catalog.data.project_tools[h] : {}
+				want_m := c.instructions.valid ? c.instructions.data.instruction_modes[h] : ""
+				got := cp.harnesses[int(h)]
+				if got.global_tools != want_g || got.project_tools != want_p || got.instruction_mode != want_m do return "cp cache: assembled harnesses merge mismatch"
+			}
+		}
+	}
+	return ""
+}
+
 // The snapshot now (temp). Reads the stores; never writes one. atlas = false: Atlas's lists stay
 // empty (the supervisor reads them apart: ui_control_plane_gather_atlas). settings = false: the
 // heavy Settings/Tools disk inventory stays empty (the supervisor reads it on demand:
@@ -330,29 +1087,42 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	misses := fsnap_misses()
 	cp.gathered = true
 	project, harness := ui_control_plane_focus(&state)
-	cp.harnesses, cp.project_harnesses_invalid = ui_cp_harnesses(find_project(project))
-	{
-		frame_io_part("pi extensions")
-		cp.pi_extensions = pi_integration_optional(cp.harnesses[int(Harness.Pi)].version)
-		cp.pi_extras = pi_reload_extras()
-	}
-	cp.undo_change, cp.undo_area, cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
-	// the focused project and harness
+	eff_project: u64
+	workspace := ""
+	has_project := false
 	if project != 0 {
 		if ws, err := catalog_workspace_key(project); err == "" && ws != "" {
-			cp.project, cp.workspace, cp.has_project = project, ws, true
+			eff_project, workspace, has_project = project, ws, true
 		}
 	}
-	cp.focus_project, cp.harness = project, harness
-	ui_cp_catalog(&cp)
-	ui_cp_instructions(&cp)
+	hp := ui_cp_gather_harnesses(project, eff_project, workspace, has_project)
+	cp.project_harnesses_invalid = hp.project_harnesses_invalid
+	cp.pi_extensions, cp.pi_extras = hp.pi_extensions, hp.pi_extras
+	cp.undo_change, cp.undo_area, cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
+	cp.focus_project, cp.project, cp.workspace, cp.has_project, cp.harness = project, hp.project, hp.workspace, hp.has_project, harness
+
+	cat := ui_cp_gather_catalog(eff_project, workspace, has_project, harness, ui_supervisor_wants_assignments())
+	ins := ui_cp_gather_instructions(workspace, has_project)
+
+	// Merge catalog tool counts and instruction modes into a fresh slice (never mutate hp.harnesses).
+	merged := make([]Ui_Cp_Harness, len(hp.harnesses), context.temp_allocator)
+	for h in Harness {
+		x := hp.harnesses[int(h)]
+		x.global_tools = cat.global_tools[h]
+		x.project_tools = cat.project_tools[h]
+		x.instruction_mode = ins.instruction_modes[h]
+		merged[int(h)] = x
+	}
+	cp.harnesses = merged
+	cp.tools, cp.assignments, cp.catalog_error = cat.tools, cat.assignments, cat.catalog_error
+	cp.workspaces, cp.compare, cp.templates, cp.links, cp.templates_error = cat.workspaces, cat.compare, cat.templates, cat.links, cat.templates_error
+	cp.shared_path, cp.project_files_present, cp.plans, cp.unsupported = ins.shared_path, ins.project_files_present, ins.plans, ins.unsupported
+
 	// a miss drops this gather (fsnap.odin): the parts after it would only read the disk again
 	if fsnap_misses() != misses do return cp
-	{
-		frame_io_part("applied")
-		cp.applied = uv_applied_evidence(&cp)
-	}
-	ui_cp_grants(&cp)
+	cp.applied = ui_cp_gather_applied(&cp).applied
+	gp := ui_cp_gather_grants()
+	cp.grants, cp.groups, cp.propose_only, cp.grants_error = gp.grants, gp.groups, gp.propose_only, gp.grants_error
 	if settings do ui_cp_settings(&cp)
 	if atlas do ui_cp_atlas(&cp.atlas)
 	return
@@ -406,6 +1176,20 @@ ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
 		return
 	}
 	if !s.files.standalone do project = s.selected_project
+	return
+}
+
+@(private = "package")
+ui_cp_gather_harnesses :: proc(focus_project, project: u64, workspace: string, has_project: bool) -> (out: Ui_Cp_Harnesses_Part) {
+	out.harnesses, out.project_harnesses_invalid = ui_cp_harnesses(find_project(focus_project))
+	{
+		frame_io_part("pi extensions")
+		out.pi_extensions = pi_integration_optional(out.harnesses[int(Harness.Pi)].version)
+		out.pi_extras = pi_reload_extras()
+	}
+	out.project = project
+	out.has_project = has_project
+	if has_project && workspace != "" do out.workspace = strings.clone(workspace, context.temp_allocator)
 	return
 }
 
@@ -463,9 +1247,11 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 			x.account_dirs = make([]string, len(accts), context.temp_allocator)
 			if h == .Codex do x.codex_login = make([]Codex_Login, len(accts), context.temp_allocator)
 			for a, i in accts {
-				x.account_dirs[i], x.accounts[i] = a.dir, a.label
-				if a.chosen do x.chosen, x.chosen_dir = a.label, a.dir
-				if a.default do x.shell_account = a.label
+				dir := strings.clone(a.dir, context.temp_allocator)
+				lbl := strings.clone(a.label, context.temp_allocator)
+				x.account_dirs[i], x.accounts[i] = dir, lbl
+				if a.chosen do x.chosen, x.chosen_dir = lbl, dir
+				if a.default do x.shell_account = lbl
 				if h == .Codex do x.codex_login[i] = codex_login_state(a.dir)
 			}
 		}
@@ -495,29 +1281,30 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 }
 
 @(private = "package")
-ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
+ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool, harness: string, assignments: bool) -> (out: Ui_Cp_Catalog_Part) {
+	_ = project
 	frame_io_part("catalog") // frame_io.odin
-	cp.assignments = ui_supervisor_wants_assignments()
+	out.assignments = assignments
 	// catalog_observed copies the digest under its own guard on the same mutex.
-	obs, has_tab := catalog_observed(cp.workspace, cp.harness)
+	obs, has_tab := catalog_observed(workspace, harness)
 	w08_lock()
 	defer w08_unlock()
 	f, _, _, err := catalog_load()
 	if err != "" {
-		cp.catalog_error = err
+		out.catalog_error = err
 		return
 	}
 	tf, _, _, terr := templates_load()
-	cp.templates_error = terr
+	out.templates_error = terr
 	// The inspector needs local definitions only from the focused checkout.
-	defs := catalog_defs(&f, cp.assignments ? "" : cp.workspace, global_only = !cp.assignments && cp.workspace == "")
+	defs := catalog_defs(&f, out.assignments ? "" : workspace, global_only = !out.assignments && workspace == "")
 	gctx := Catalog_Context{}
-	pctx := Catalog_Context{cp.workspace, cp.harness, ""}
+	pctx := Catalog_Context{workspace, harness, ""}
 	// Resolve scope once, not once per harness. The digest reuses the same
 	// resolutions instead of repeating scope checks for every definition.
 	active := make([dynamic]string, context.temp_allocator)
 	caps := harness_caps_rows()
-	rows := catalog_rows(defs, cp.workspace)
+	rows := catalog_rows(defs, workspace)
 	roots := make(map[string]string, context.temp_allocator)
 	tools := make([]Ui_Cp_Tool, len(rows), context.temp_allocator)
 	for &d, i in rows {
@@ -531,36 +1318,36 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		t.all, _ = catalog_global_on(&f, &d)
 		if t.local do t.all = false
 		here := false
-		if cp.has_project {
+		if has_project {
 			t.project = catalog_resolve(&f, defs, pctx, d.id, roots = &roots)
 			if t.project.on do append(&active, d.id)
 			here = t.project.on
 			// A target rejected before scope evaluation can still be on for
 			// another harness. Ask the resolver for the workspace choice alone.
 			if t.project.source == .Unsupported || t.project.source == .External {
-				here = catalog_resolve(&f, defs, {workspace = cp.workspace}, d.id, roots = &roots).on
+				here = catalog_resolve(&f, defs, {workspace = workspace}, d.id, roots = &roots).on
 			}
 		}
 		kind, ok := cap_kind_parse(d.kind)
 		if !ok || (!here && !t.global.on) do continue
 		for row in caps {
 			if row.kind != kind || row.ops & {.Local_Activate, .Session_Select} == {} || !catalog_targets_harness(d, row.harness) do continue
-			for &h in cp.harnesses do if h.id == row.harness {
-				if t.global.on do h.global_tools[kind] += 1
-				if here do h.project_tools[kind] += 1
+			for h in Harness do if enum_wire_name(h) == row.harness {
+				if t.global.on do out.global_tools[h][kind] += 1
+				if here do out.project_tools[h][kind] += 1
 			}
 		}
 	}
-	if cp.has_project {
+	if has_project {
 		digest := catalog_digest_ids(active[:])
 		for &t in tools do catalog_runtime(&t.project, pctx, digest, obs, has_tab)
 	}
-	cp.tools = tools
+	out.tools = tools
 	links: []Template_Link
 	if terr == "" do links = tf.links[:]
 	keys := make([dynamic]string, context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
-	if cp.assignments {
+	if out.assignments {
 		append(&keys, ..catalog_known_workspaces(&f, links))
 		for k in keys do seen[k] = true
 	}
@@ -576,14 +1363,14 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		if !seen[key] do append(&keys, key)
 	}
 	bases := project_display_bases()
-	if cp.assignments {
-		cp.workspaces = make([]Ui_Cp_Workspace, len(keys), context.temp_allocator)
+	if out.assignments {
+		out.workspaces = make([]Ui_Cp_Workspace, len(keys), context.temp_allocator)
 		for k, i in keys {
-			w := &cp.workspaces[i]
+			w := &out.workspaces[i]
 			w.key = k
-			if p := projects[k]; p != nil do w.project, w.label = p.id, project_display_cached(p^, bases)
+			if p := projects[k]; p != nil do w.project, w.label = p.id, strings.clone(project_display_cached(p^, bases), context.temp_allocator)
 		}
-		cp.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
+		out.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
 	}
 	// Keep local shadows alongside their global definition, in lookup order.
 	by_id := make(map[string][dynamic]Tool_Def, context.temp_allocator)
@@ -595,8 +1382,8 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		t := &tools[i]
 		t.of = project_count
 		choices := by_id[d.id][:]
-		if cp.assignments {
-			cp.compare[i] = {id = d.id, global_on = t.global.on, cells = make([]Ui_Cp_Cell, len(keys), context.temp_allocator)}
+		if out.assignments {
+			out.compare[i] = {id = d.id, global_on = t.global.on, cells = make([]Ui_Cp_Cell, len(keys), context.temp_allocator)}
 			t.projects = make([]Ui_Cp_Assignment, project_count, context.temp_allocator)
 		} else if len(choices) == 1 && !t.local && len(d.projects) == 0 {
 			// Most shared tools have no workspace choices. Count only exceptions.
@@ -614,14 +1401,14 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		n := 0
 		for k, j in keys {
 			r := catalog_resolve(&f, choices, {workspace = k}, d.id, explain = false, roots = &roots)
-			if cp.assignments {
-				c := &cp.compare[i]
+			if out.assignments {
+				c := &out.compare[i]
 				c.cells[j] = {r.on, r.source}
 				if r.on != c.global_on do c.differs = true
 			}
 			if proj := projects[k]; proj == nil || proj.temp do continue
 			if r.on do t.on += 1
-			if !cp.assignments do continue
+			if !out.assignments do continue
 			p := &t.projects[n]
 			n += 1
 			p.ws, p.set, p.on = j, r.activation.workspace, r.on
@@ -632,13 +1419,28 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		}
 	}
 	if terr != "" do return
-	cp.templates = tf.templates[:]
-	cp.links = make([]Ui_Cp_Link, len(tf.links), context.temp_allocator)
+	out.templates = tf.templates[:]
+	out.links = make([]Ui_Cp_Link, len(tf.links), context.temp_allocator)
 	for &l, i in tf.links {
-		x := &cp.links[i]
+		x := &out.links[i]
 		x.link = l
-		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, project_display_cached(p^, bases)
+		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, strings.clone(project_display_cached(p^, bases), context.temp_allocator)
 		if t := template_find(&tf, l.template_id); t != nil do x.preview = template_preview_sync(&f, defs, t, &l)
+	}
+	return
+}
+
+// Compatibility wrapper for direct callers/tests that populate an uncached Ui_Control_Plane.
+@(private = "package")
+ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
+	cat := ui_cp_gather_catalog(cp.project, cp.workspace, cp.has_project, cp.harness, ui_supervisor_wants_assignments())
+	cp.tools, cp.assignments, cp.catalog_error = cat.tools, cat.assignments, cat.catalog_error
+	cp.workspaces, cp.compare, cp.templates, cp.links, cp.templates_error = cat.workspaces, cat.compare, cat.templates, cat.links, cat.templates_error
+	for &h in cp.harnesses {
+		for k in Harness do if h.id == enum_wire_name(k) {
+			h.global_tools = cat.global_tools[k]
+			h.project_tools = cat.project_tools[k]
+		}
 	}
 }
 
@@ -646,10 +1448,10 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 PROJECT_INSTRUCTION_FILES := [2]string{"AGENTS.md", "CLAUDE.md"}
 
 @(private = "package")
-ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
+ui_cp_gather_instructions :: proc(workspace: string, has_project: bool) -> (out: Ui_Cp_Instructions_Part) {
 	frame_io_part("instructions") // frame_io.odin
-	if cp.has_project do for name, i in PROJECT_INSTRUCTION_FILES {
-		cp.project_files_present[i] = path_kind(fmt.tprintf("%s/%s", strings.trim_right(cp.workspace, "/"), name)) == .File
+	if has_project do for name, i in PROJECT_INSTRUCTION_FILES {
+		out.project_files_present[i] = path_kind(fmt.tprintf("%s/%s", strings.trim_right(workspace, "/"), name)) == .File
 	}
 	// Document Service keys use the physical notes root (e.g. /private/tmp).
 	// Keep the exact file below it, including when AGENTS.md doesn't exist yet.
@@ -657,9 +1459,9 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 	real := root
 	if root != "" do real = library_notes_real_root(root)
 	if idir := rule_instructions_dir(); idir != "" {
-		cp.shared_path = strings.concatenate({idir, "/AGENTS.md"}, context.temp_allocator)
-		if real != "" && real != root && within(cp.shared_path, root) {
-			cp.shared_path = strings.concatenate({real, strings.trim_prefix(cp.shared_path, root)}, context.temp_allocator)
+		out.shared_path = strings.concatenate({idir, "/AGENTS.md"}, context.temp_allocator)
+		if real != "" && real != root && within(out.shared_path, root) {
+			out.shared_path = strings.concatenate({real, strings.trim_prefix(out.shared_path, root)}, context.temp_allocator)
 		}
 	}
 	plans := make([dynamic]Ui_Cp_Plan, context.temp_allocator)
@@ -668,9 +1470,9 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 	ev := instruction_evidence_load()
 	w08_unlock()
 	// no focused project (Atlas/Home): the global files only, never every project's (each refresh)
-	natives := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = cp.workspace, include_projects = cp.has_project)
+	natives := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = workspace, include_projects = has_project)
 	for a in harness_adapters() {
-		input := instruction_plan_input_with_natives(a, cp.workspace, natives[:])
+		input := instruction_plan_input_with_natives(a, workspace, natives[:])
 		p, perr := instruction_plan_resolve(input)
 		if perr != "" {
 			append(&skipped, a.id)
@@ -679,9 +1481,9 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 		if real != "" && real != root do for &l in p.layers {
 			if within(l.path, root) do l.path = strings.concatenate({real, strings.trim_prefix(l.path, root)}, context.temp_allocator)
 		}
-		for &h in cp.harnesses do if h.id == a.id do h.instruction_mode = INSTRUCTION_OVERRIDE_MODE_NAMES[input.addition_mode]
-		x := Ui_Cp_Plan{plan = p, evidence = "none", destination = instruction_plan_destination(p.harness, cp.workspace)}
-		if e, _ := instruction_evidence_find(&ev, p.harness, cp.workspace); e != nil {
+		for h in Harness do if enum_wire_name(h) == a.id do out.instruction_modes[h] = INSTRUCTION_OVERRIDE_MODE_NAMES[input.addition_mode]
+		x := Ui_Cp_Plan{plan = p, evidence = "none", destination = instruction_plan_destination(p.harness, workspace)}
+		if e, _ := instruction_evidence_find(&ev, p.harness, workspace); e != nil {
 			fresh, why := instruction_evidence_check(e^)
 			x.evidence = fresh && e.digest == p.managed_digest ? "fresh" : "stale"
 			if fresh && e.digest != p.managed_digest do why = "the plan changed since it was applied"
@@ -689,51 +1491,110 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 		}
 		append(&plans, x)
 	}
-	cp.plans, cp.unsupported = plans[:], skipped[:]
+	out.plans, out.unsupported = plans[:], skipped[:]
+	return
 }
 
-@(private = "file")
-ui_cp_grants :: proc(cp: ^Ui_Control_Plane) {
+// Compatibility wrapper for direct callers/tests that populate an uncached Ui_Control_Plane.
+@(private = "package")
+ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
+	ins := ui_cp_gather_instructions(cp.workspace, cp.has_project)
+	cp.shared_path, cp.project_files_present, cp.plans, cp.unsupported = ins.shared_path, ins.project_files_present, ins.plans, ins.unsupported
+	for &h in cp.harnesses {
+		for k in Harness do if h.id == enum_wire_name(k) {
+			h.instruction_mode = ins.instruction_modes[k]
+		}
+	}
+}
+
+@(private = "package")
+ui_cp_gather_applied :: proc(cp: ^Ui_Control_Plane) -> (out: Ui_Cp_Applied_Part) {
+	frame_io_part("applied")
+	out.applied = uv_applied_evidence(cp)
+	return
+}
+
+@(private = "package")
+ui_cp_gather_grants :: proc() -> (out: Ui_Cp_Grants_Part) {
 	frame_io_part("grants") // frame_io.odin
-	cp.grants, cp.groups, cp.propose_only, cp.grants_error = delegation_view_snapshot()
+	out.grants, out.groups, out.propose_only, out.grants_error = delegation_view_snapshot()
+	return
+}
+
+@(private = "package")
+ui_cp_gather_atlas_ledger :: proc() -> (out: Ui_Cp_Atlas_Ledger_Part) {
+	frame_io_part("atlas") // frame_io.odin
+	// the changes only: never every entry's prev_snapshot, which the Ship's Log does not show
+	out.ledger = ledger_list_collect(nil, UI_CP_LEDGER_LIMIT, include_entries = false, prev_snapshot = false)
+	out.ledger_error = ""
+	return
+}
+
+@(private = "package")
+ui_cp_gather_atlas_mods :: proc() -> (out: Ui_Cp_Atlas_Mods_Part) {
+	frame_io_part("atlas") // frame_io.odin
+	// the mods live in the core, which sends its list (ui_supervisor.odin); a window gathering its own
+	// (an older core) has none in its process
+	if replica_process do out.mods_error = "Update Deckhand's core to list its mods here"
+	else {
+		out.mods = mod_list_collect()
+		out.mods_error = ""
+	}
+	return
+}
+
+@(private = "package")
+ui_cp_gather_atlas_proposals :: proc() -> (out: Ui_Cp_Atlas_Proposals_Part) {
+	frame_io_part("atlas") // frame_io.odin
+	out.notes_warning = agent_prompt_warning()
+	out.dismissed, _ = rejection_list_collect()
+	out.proposals, out.proposals_error = proposal_list_collect()
+	out.adoptions = adoption_list_collect()
+	out.adoptions_error = ""
+	return
+}
+
+@(private = "package")
+ui_cp_gather_atlas_memory :: proc() -> (out: Ui_Cp_Atlas_Memory_Part) {
+	frame_io_part("atlas") // frame_io.odin
+	out.memory, out.memory_error = memory_list_collect(limit = UI_CP_MEMORY_LIMIT)
+	return
 }
 
 // Atlas's lists as this Mac's user reads them (the commands' own projections: redacted where
 // they redact). Reads only.
 @(private = "file")
 ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
-	frame_io_part("atlas") // frame_io.odin
-	a.notes_warning = agent_prompt_warning()
-	a.dismissed, _ = rejection_list_collect()
-	a.proposals, a.proposals_error = proposal_list_collect()
-	// the changes only: never every entry's prev_snapshot, which the Ship's Log does not show
-	a.ledger = ledger_list_collect(nil, UI_CP_LEDGER_LIMIT, include_entries = false, prev_snapshot = false)
-	a.ledger_error = ""
-	a.adoptions = adoption_list_collect()
-	a.adoptions_error = ""
-	// the mods live in the core, which sends its list (ui_supervisor.odin); a window gathering its own
-	// (an older core) has none in its process
-	if replica_process do a.mods_error = "Update Deckhand's core to list its mods here"
-	else {
-		a.mods = mod_list_collect()
-		a.mods_error = ""
-	}
-	a.memory, a.memory_error = memory_list_collect(limit = UI_CP_MEMORY_LIMIT)
+	p := ui_cp_gather_atlas_proposals()
+	l := ui_cp_gather_atlas_ledger()
+	m := ui_cp_gather_atlas_mods()
+	mem_p := ui_cp_gather_atlas_memory()
+	a.notes_warning = p.notes_warning
+	a.dismissed = p.dismissed
+	a.proposals, a.proposals_error = p.proposals, p.proposals_error
+	a.ledger, a.ledger_error = l.ledger, l.ledger_error
+	a.adoptions, a.adoptions_error = p.adoptions, p.adoptions_error
+	a.mods, a.mods_error = m.mods, m.mods_error
+	a.memory, a.memory_error = mem_p.memory, mem_p.memory_error
 }
 
-// Use the same read-only inventory sources as the local user's commands. Never
-// retain the account homes, MCP arguments, plugin configuration or profile bodies in a view.
-@(private = "file")
-ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
+@(private = "package")
+ui_cp_gather_settings_models :: proc() -> (out: Ui_Cp_Settings_Models_Part) {
 	frame_io_part("settings") // frame_io.odin
-	me := Caller{kind = .UI}
 	if settings_focus(state.focus_widget) || state.focus_widget == "setup" {
-		claude_lists_want()
 		pi_models_refresh()
 	}
+	out.models = pi_models_snapshot()
+	return
+}
+
+@(private = "package")
+ui_cp_gather_settings_skills :: proc(project: u64) -> (out: Ui_Cp_Settings_Skills_Part) {
+	frame_io_part("settings") // frame_io.odin
+	out.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = project}, Caller{kind = .UI})
 	// Resolve roots in the settings gather, never in a view projection. A worktree
 	// alias of a listed root must not get a second, apparently independent switch.
-	if own := memory_link_root(find_project(cp.project)); own != "" {
+	if own := memory_link_root(find_project(project)); own != "" {
 		linked := make(map[string]bool, context.temp_allocator)
 		seen := make(map[string]bool, context.temp_allocator)
 		for edge in state.settings.memory_project_links {
@@ -746,41 +1607,79 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 			seen[root] = true
 			append(&projects, Ui_Cp_Memory_Project{p.id, linked[root]})
 		}
-		cp.memory_projects = projects[:]
+		out.memory_projects = projects[:]
 	}
-	cp.models = pi_models_snapshot()
-	cp.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = cp.project}, me)
-	cp.profiles, _ = subagent_profiles_collect(me)
+	return
+}
+
+@(private = "package")
+ui_cp_gather_settings_profiles :: proc() -> (out: Ui_Cp_Settings_Profiles_Part) {
+	frame_io_part("settings") // frame_io.odin
+	out.profiles, _ = subagent_profiles_collect(Caller{kind = .UI})
 	// Skills and project profiles already have physical paths. Pin the global
 	// profiles to the same root as the writer, even before a built-in exists.
 	// Resolve only the root: links below it must still fail the no-follow checks.
 	root := memory_notes_root_dir()
 	if real := library_notes_real_root(root); real != "" && real != root {
-		for &x in cp.profiles.profiles do if x.scope_kind == "global" && x.path != "" {
+		for &x in out.profiles.profiles do if x.scope_kind == "global" && x.path != "" {
 			x.path = strings.concatenate({real, strings.trim_prefix(x.path, root)}, context.temp_allocator)
 		}
 	}
-	cp.overlays.overlays = harness_overlay_list_collect()
-	cp.plugins.allocator, cp.mcp.allocator = context.temp_allocator, context.temp_allocator
+	return
+}
+
+@(private = "package")
+ui_cp_gather_settings_overlays :: proc() -> (out: Ui_Cp_Settings_Overlays_Part) {
+	frame_io_part("settings") // frame_io.odin
+	out.overlays = harness_overlay_list_collect()
+	return
+}
+
+@(private = "package")
+ui_cp_gather_settings_plugins :: proc() -> (out: Ui_Cp_Settings_Plugins_Part) {
+	frame_io_part("settings") // frame_io.odin
+	if settings_focus(state.focus_widget) || state.focus_widget == "setup" {
+		claude_lists_want()
+	}
+	out.plugins.allocator, out.mcp.allocator = context.temp_allocator, context.temp_allocator
 	for a in claude_accounts(.Claude) {
 		name := strings.clone(a.label, context.temp_allocator)
 		plugins, servers, _ := claude_lists_of(a.dir)
-		for plugin in plugins do append(&cp.plugins, Ui_Cp_Plugin{"claude", name, plugin.id, plugin.enabled})
-		for server in servers do append(&cp.mcp, Ui_Cp_Mcp{"claude", name, server.name, server.transport, claude_account_file(a.dir)})
+		for plugin in plugins do append(&out.plugins, Ui_Cp_Plugin{"claude", name, plugin.id, plugin.enabled})
+		for server in servers do append(&out.mcp, Ui_Cp_Mcp{"claude", name, server.name, server.transport, claude_account_file(a.dir)})
 	}
 	for a in claude_accounts(.Codex) {
 		name := strings.clone(a.label, context.temp_allocator)
-		for plugin in codex_plugins_of(a.dir) do append(&cp.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
+		for plugin in codex_plugins_of(a.dir) do append(&out.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
 		path, _ := filepath.join({a.dir, "config.toml"}, context.temp_allocator)
 		if r := fsio_read(path, {max_bytes = 1 << 20, nofollow = true, allow_cut = true, live_cred = true, refuse_agy = true}); r.err == .None && r.text != "" {
-			ui_cp_codex_mcp(cp, name, r.text, path)
+			ui_cp_codex_mcp_into(&out.mcp, name, r.text, path)
 		}
 	}
+	return
+}
+
+// Use the same read-only inventory sources as the local user's commands. Never
+// retain the account homes, MCP arguments, plugin configuration or profile bodies in a view.
+@(private = "file")
+ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
+	cp.models = ui_cp_gather_settings_models().models
+	sk := ui_cp_gather_settings_skills(cp.project)
+	cp.skills, cp.memory_projects = sk.skills, sk.memory_projects
+	cp.profiles = ui_cp_gather_settings_profiles().profiles
+	cp.overlays.overlays = ui_cp_gather_settings_overlays().overlays
+	pl := ui_cp_gather_settings_plugins()
+	cp.plugins, cp.mcp = pl.plugins, pl.mcp
 }
 
 // Codex uses [mcp_servers.name] tables. Only project a valid server name;
 // never the command, URL, environment, or any other configuration values.
 ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
+	ui_cp_codex_mcp_into(&cp.mcp, name, raw, path)
+}
+
+@(private = "file")
+ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path := "") {
 	rest := raw
 	scan: Toml_Line_State
 	for row in strings.split_lines_iterator(&rest) {
@@ -792,7 +1691,7 @@ ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
 					if !hdr.is_array && len(hdr.parts) == 2 && !hdr.parts[0].quoted && hdr.parts[0].value == "mcp_servers" {
 						id := hdr.parts[1].value
 						if codex_profile_ok(id) && !strings.contains(id, ".") {
-							append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, "", path})
+							append(dst, Ui_Cp_Mcp{"codex", name, id, "", path})
 						}
 					}
 				}

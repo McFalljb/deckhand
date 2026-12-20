@@ -86,7 +86,7 @@ test("no bundled extension registers a tool or flag while loading (pi would refu
 		const PATH = `${bin}:/usr/bin:/bin`;
 		let exits: number | undefined;
 		for (const env of [{ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PATH }, { DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", DECKHAND_CONTROL_TOKEN: "c", PATH }, { PATH }, { PATH: bin }]) {
-			for (const name of ["bridge", "desk", "browser", "panels", "antigravity", "guardrails", "shell", "notes", "agents", "model-rules", "memory"])
+			for (const name of ["bridge", "desk", "browser", "panels", "antigravity", "guardrails", "shell", "agents", "model-rules", "memory"])
 				await withEnv(env, async (pi) => {
 					await pi.load(ourPath(name), await ours(name));
 					const [x] = pi.extensions;

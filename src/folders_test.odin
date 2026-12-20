@@ -26,16 +26,14 @@ fo_dir :: proc() -> string {
 Fo_Saved :: struct {
 	settings: core.Settings,
 	home:     string,
-	env:      string,
 	root:     string,
 }
 
 @(private = "file")
 fo_begin :: proc(dir: string) -> Fo_Saved {
-	s := Fo_Saved{settings = state.settings, home = strings.clone(os.get_env("HOME", context.temp_allocator)), env = strings.clone(os.get_env("PI_KIT_NOTES_DIR", context.temp_allocator)), root = core.home_root}
+	s := Fo_Saved{settings = state.settings, home = strings.clone(os.get_env("HOME", context.temp_allocator)), root = core.home_root}
 	state.settings = {}
 	state.home_dir_prev = ""
-	os.unset_env("PI_KIT_NOTES_DIR")
 	home := fmt.tprintf("%s/home", dir)
 	os.make_directory_all(home)
 	os.set_env("HOME", home)
@@ -49,7 +47,6 @@ fo_end :: proc(s: Fo_Saved, dir: string) {
 	state.settings = s.settings
 	state.home_dir_prev = ""
 	os.set_env("HOME", s.home)
-	if s.env != "" do os.set_env("PI_KIT_NOTES_DIR", s.env)
 	core.home_root = s.root
 	os.remove_all(dir)
 }
@@ -68,7 +65,6 @@ folders_effective_paths :: proc(t: ^testing.T) {
 	// a main folder: every subfolder inside it
 	state.settings.home_dir = "/m"
 	testing.expect_value(t, core.folder_of(.Jobs), "/m/jobs")
-	testing.expect_value(t, core.folder_of(.Sessions), "/m/sessions")
 	testing.expect_value(t, core.folder_of(.Memory), "/m/memory")
 	testing.expect_value(t, core.folder_of(.Atlas), "/m/atlas")
 	testing.expect_value(t, core.folder_of(.Chats), "/m/chats")
@@ -79,9 +75,6 @@ folders_effective_paths :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.folder_of(.Chats), "/elsewhere/talks")
 	testing.expect_value(t, core.folder_of(.Jobs), "/j")
 	testing.expect(t, core.folder_custom(.Chats) && !core.folder_custom(.Atlas))
-	// session notes go to <PI_KIT_NOTES_DIR>/sessions/: a sessions override is that folder's parent
-	state.settings.folders[.Sessions] = "/v/sessions"
-	testing.expect_value(t, core.notes_root(), "/v")
 }
 
 @(test)
@@ -132,8 +125,6 @@ folders_commands :: proc(t: ^testing.T) {
 	// the default path given as an override stays the default
 	testing.expect(t, core.run_command(core.Set_Folder{kind = .Memory, path = fmt.tprintf("%s/memory", nh)}, ui).ok)
 	testing.expect(t, !core.folder_custom(.Memory))
-	// session notes go to sessions/ in the notes root: a sessions folder must be named sessions
-	testing.expect(t, strings.contains(core.run_command(core.Set_Folder{kind = .Sessions, path = other}, ui).error, "named sessions"))
 	// chats: a folder that may not exist yet (made on the first chat)
 	talks := fmt.tprintf("%s/talks", dir)
 	testing.expect(t, core.run_command(core.Set_Folder{kind = .Chats, path = talks}, ui).ok)
@@ -198,7 +189,7 @@ folders_migration :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.folder_of(.Jobs), fmt.tprintf("%s/jobs", notes))
 	testing.expect_value(t, core.folder_of(.Chats), fmt.tprintf("%s/talks", dir))
 	testing.expect(t, !core.setup_due(), "no setup sheet")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/sessions", notes)), "nothing made by the migration")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory", notes)) && !os.exists(fmt.tprintf("%s/atlas", notes)), "nothing made by the migration")
 	// saved in the new shape
 	text := core.workspace_json()
 	testing.expect(t, strings.contains(text, `"home_dir"`) && !strings.contains(text, `"notes_dir"`), text)
@@ -506,49 +497,4 @@ folders_detect_claude_md :: proc(t: ^testing.T) {
 	core.harness_installed_probe[.Claude] = proc() -> bool {return true}
 	line = core.setup_claude_line()
 	testing.expect(t, strings.has_prefix(line, "Claude Code is installed") && strings.contains(line, "Codex") && strings.contains(line, "New session asks which") && strings.contains(line, "pi isn't installed"), line)
-}
-
-// MIGRATION (folders.odin notes_env_migrate, removable with it): no main folder and an inherited
-// PI_KIT_NOTES_DIR that is a folder open the setup sheet again, once, even after it was done or
-// skipped, with that folder as its suggestion; never adopted without the user.
-@(test)
-folders_notes_env_migration :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := fo_dir()
-	saved := fo_begin(dir)
-	defer fo_end(saved, dir)
-	defer os.unset_env("PI_KIT_NOTES_DIR")
-	theirs := fmt.tprintf("%s/theirs", dir)
-	os.make_directory_all(theirs)
-	state.settings.setup_seen = true // the sheet was skipped before the upgrade
-	// none set, or not a folder: nothing
-	testing.expect(t, !core.notes_env_migrate(), "no PI_KIT_NOTES_DIR")
-	os.set_env("PI_KIT_NOTES_DIR", fmt.tprintf("%s/missing", dir))
-	testing.expect(t, !core.notes_env_migrate(), "not a folder")
-	testing.expect(t, !core.setup_due())
-	// a main folder: nothing either
-	os.set_env("PI_KIT_NOTES_DIR", theirs)
-	state.settings.home_dir = "/m"
-	testing.expect(t, !core.notes_env_migrate(), "a main folder is set")
-	p, _ := core.setup_detect()
-	testing.expect(t, p != theirs, "not offered over a main folder")
-	state.settings.home_dir = ""
-	// the upgrade: the sheet is due again, suggesting their folder, which is not adopted
-	testing.expect(t, core.notes_env_migrate(), "offered")
-	testing.expect(t, core.setup_due(), "the sheet opens again")
-	p2, why := core.setup_detect()
-	testing.expect_value(t, p2, theirs)
-	testing.expect_value(t, why, "PI_KIT_NOTES_DIR is set to it")
-	testing.expect_value(t, state.settings.home_dir, "")
-	testing.expect_value(t, core.notes_env(), "")
-	// skipped again: once only, also after a restart (the mark is saved)
-	testing.expect(t, core.run_command(core.Setup_Sheet{open = false}, {kind = .UI}).ok)
-	testing.expect(t, !core.setup_due())
-	testing.expect(t, !core.notes_env_migrate(), "once")
-	text := core.workspace_json()
-	testing.expect(t, strings.contains(text, `"notes_env_offered":true`), "saved")
-	state.settings = {}
-	testing.expect_value(t, core.workspace_restore(text), "")
-	testing.expect(t, state.settings.notes_env_offered && state.settings.setup_seen, "restored")
-	testing.expect(t, !core.notes_env_migrate(), "not again after a restart")
 }

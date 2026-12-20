@@ -48,19 +48,15 @@ user, and only at a shell prompt, which the session holder checks as it writes t
 
 The notes root is Deckhand's main folder (setting `home_dir`; GUIDE.md
 "Your folders"), chosen in the first-run sheet: it offers a notes folder named in pi's global
-AGENTS.md (else Claude Code's CLAUDE.md), or `~/Deckhand`; while no main folder is set, an
-inherited `PI_KIT_NOTES_DIR` that names a folder comes first, and once after the upgrade that
-stopped honouring it the sheet opens again to offer it (a removable migration:
-`notes_env_migrate`, `src/core/folders.odin`). Each subfolder (`jobs/`, `atlas/`, `memory/`,
-`sessions/`, `chats/`) may be overridden. Deckhand passes `PI_KIT_NOTES_DIR=<the sessions
-folder's parent>` (the main folder unless `sessions/` moved; `notes_root`) to every pi, Claude
-Code, Codex, Antigravity and Copilot tab and job run, and none without a main folder. An
+AGENTS.md (else Claude Code's CLAUDE.md), or `~/Deckhand`. Each subfolder (`jobs/`, `memory/`,
+`atlas/`, `chats/`) may be overridden. Deckhand passes `PI_KIT_NOTES_DIR=<main folder>` to every
+pi, Claude Code, Codex, Antigravity and Copilot tab and job run, and none without a main folder. An
 inherited value never reaches them (`child_env` drops it), nor one the login profile exports (the
 tab's `$SHELL -l -c` script sets Deckhand's again after the profile: `NOTES_DIR_SH`). Shell tabs
 are the user's own shell and keep their profile's value.
 
 ```
-<notes root>/                    (may already hold other notes: sessions/, projects/, …)
+<notes root>/                    (may already hold other notes)
   atlas/
     ATLAS.md                     Atlas's prompt (moved from Deckhand's data dir, §8)
     HEARTBEAT.md                 optional checklist you write (§3.4)
@@ -764,8 +760,7 @@ Checks include `src/core/jobs_test.odin`, `src/core/jobs_script_test.odin` and t
 - **The note is the user's.** `## Recent runs` keeps the note's CRLF. The writer renames its temp
   file over the note only if the note did not change since it was read.
 - **Test mode** never reads the login shell's `PATH`; the main folder is set explicitly
-  (`set_home_dir`), and the `PI_KIT_NOTES_DIR` migration (`notes_env_migrate`) runs only when a
-  scene asks for the first-run sheet (`DECKHAND_FIRST_RUN=1`).
+  (`set_home_dir`).
 
 ## 10. Prior art
 

@@ -329,14 +329,14 @@ pi_extension_choices_are_saved :: proc(t: ^testing.T) {
 	old := state.settings.pi_extensions
 	defer state.settings.pi_extensions = old
 	state.settings.pi_extensions = {}
-	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "notes", on = true}, {kind = .Internal}).ok)
+	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "extra", on = true}, {kind = .Internal}).ok)
 	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "guardrails", on = false}, {kind = .Internal}).ok)
 	text := core.workspace_json()
-	testing.expect(t, strings.contains(text, `"pi_extensions":{"notes":true,"guardrails":false}`), text)
+	testing.expect(t, strings.contains(text, `"pi_extensions":{"extra":true,"guardrails":false}`), text)
 	state.settings.pi_extensions = {}
-	testing.expect_value(t, core.workspace_restore(fmt.tprintf(`{{"v":%d,"settings":{{"pi_extensions":{{"notes":true,"guardrails":false}}}}}}`, core.WORKSPACE_VERSION)), "")
+	testing.expect_value(t, core.workspace_restore(fmt.tprintf(`{{"v":%d,"settings":{{"pi_extensions":{{"extra":true,"guardrails":false}}}}}}`, core.WORKSPACE_VERSION)), "")
 	testing.expect_value(t, len(state.settings.pi_extensions), 2)
-	testing.expect(t, core.pi_extension_on("notes") && !core.pi_extension_on("guardrails"))
+	testing.expect(t, core.pi_extension_on("extra") && !core.pi_extension_on("guardrails"))
 }
 
 // Blockers name a shell's or timer's command and a subagent's task: the command log and events get

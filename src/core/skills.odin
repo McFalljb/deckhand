@@ -239,7 +239,7 @@ skills_resolve_file_path :: proc(skills_dir, name: string) -> (abs_path, rel_pat
 
 @(private = "file")
 skill_quote_yaml :: proc(s: string, allocator := context.temp_allocator) -> string {
-	return fm_quote_double(one_line(s, context.temp_allocator), escape_cr = false, escape_tab = false, allocator = allocator)
+	return fm_quote_double(one_line(s, context.temp_allocator), allocator = allocator)
 }
 
 @(private = "file")
@@ -255,8 +255,8 @@ skill_write_description_yaml :: proc(b: ^strings.Builder, desc: string) {
 // (e.g., missing closing `---`, leading UTF-8 BOM, or corrupt YAML elsewhere in the block).
 @(private = "package")
 skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
-	norm := fm_normalize_text(raw, strip_bom = false, allocator = context.temp_allocator)
-	sp := frontmatter_split(norm, Fm_Split_Opts{allow_trailing_ws_open = true, allow_trailing_ws_close = true})
+	norm := fm_normalize_text(raw, allocator = context.temp_allocator)
+	sp := frontmatter_split(norm)
 	if !sp.found do return false
 	for l in fm_split_lines(sp.front, context.temp_allocator) {
 		t := strings.trim_space(l)
@@ -266,7 +266,7 @@ skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
 		k := strings.to_lower(strings.trim_space(t[:colon]), context.temp_allocator)
 		if k != "locked" do continue
 		v := strings.trim_space(t[colon + 1:])
-		if strings.to_lower(strings.trim_space(fm_unquote(v, strip_comments = true)), context.temp_allocator) == "true" do return true
+		if strings.to_lower(strings.trim_space(fm_unquote(v)), context.temp_allocator) == "true" do return true
 		if len(v) > 0 && v[0] != '"' && v[0] != '\'' {
 			if hash := strings.index_byte(v, '#'); hash >= 0 {
 				v = strings.trim_space(v[:hash])
@@ -281,8 +281,8 @@ skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
 skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> (meta: Skill_Meta, body: string, ok: bool, err: string) {
 	// Normalize CRLF -> LF; frontmatter_split ignores one leading UTF-8 BOM and enforces
 	// column-0 closing `---` so indented `  ---` in multiline block scalars cannot close early.
-	norm := fm_normalize_text(raw, strip_bom = false, allocator = context.temp_allocator)
-	sp := frontmatter_split(norm, Fm_Split_Opts{allow_trailing_ws_close = true})
+	norm := fm_normalize_text(raw, allocator = context.temp_allocator)
+	sp := frontmatter_split(norm)
 	if !sp.found {
 		return {}, "", false, "missing YAML frontmatter opening delimiter (---)"
 	}
@@ -340,50 +340,50 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 		}
 		switch k {
 		case "name":
-			meta.name = fm_unquote(v, strip_comments = false, allow_cr_escape = false, allocator = allocator)
+			meta.name = fm_unquote(v, allocator = allocator)
 			i += 1
 		case "description":
 			if folded, exp_ind, is_blk := frontmatter_block_scalar_header(v); is_blk {
 				meta.description, i = frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, allocator)
 			} else {
-				meta.description = fm_unquote(v, strip_comments = false, allow_cr_escape = false, allocator = allocator)
+				meta.description = fm_unquote(v, allocator = allocator)
 				i += 1
 			}
 		case "version":
-			sv := strings.trim_prefix(fm_unquote(v, strip_comments = false, allow_cr_escape = false), "v:")
+			sv := strings.trim_prefix(fm_unquote(v), "v:")
 			if n, pok := strconv.parse_int(sv); pok && n > 0 {
 				meta.version = n
 			}
 			i += 1
 		case "created_by":
-			cb := strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator)
+			cb := strings.to_lower(fm_unquote(v), context.temp_allocator)
 			if cb == "user" || cb == "agent" do meta.created_by = strings.clone(cb, allocator)
 			i += 1
 		case "status":
-			st := strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator)
+			st := strings.to_lower(fm_unquote(v), context.temp_allocator)
 			if skill_status_ok(st) do meta.status = strings.clone(st, allocator)
 			i += 1
 		case "locked":
-			meta.locked = strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator) == "true"
+			meta.locked = strings.to_lower(fm_unquote(v), context.temp_allocator) == "true"
 			i += 1
 		case "pinned":
-			meta.pinned = strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator) == "true"
+			meta.pinned = strings.to_lower(fm_unquote(v), context.temp_allocator) == "true"
 			i += 1
 		case "usage_count":
-			if n, pok := strconv.parse_int(fm_unquote(v, strip_comments = false, allow_cr_escape = false)); pok && n >= 0 {
+			if n, pok := strconv.parse_int(fm_unquote(v)); pok && n >= 0 {
 				meta.usage_count = n
 			}
 			i += 1
 		case "last_used_ts":
-			if n, pok := strconv.parse_i64(fm_unquote(v, strip_comments = false, allow_cr_escape = false)); pok && n >= 0 {
+			if n, pok := strconv.parse_i64(fm_unquote(v)); pok && n >= 0 {
 				meta.last_used_ts = n
 			}
 			i += 1
 		case "evidence":
-			meta.evidence = fm_unquote(v, strip_comments = false, allow_cr_escape = false, allocator = allocator)
+			meta.evidence = fm_unquote(v, allocator = allocator)
 			i += 1
 		case "allow_atlas_patches":
-			meta.allow_atlas_patches = strings.to_lower(fm_unquote(v, strip_comments = false, allow_cr_escape = false), context.temp_allocator) == "true"
+			meta.allow_atlas_patches = strings.to_lower(fm_unquote(v), context.temp_allocator) == "true"
 			has_allow_atlas_patches = true
 			i += 1
 		case:

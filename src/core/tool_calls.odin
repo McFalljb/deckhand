@@ -21,9 +21,9 @@ package core
 //     and falls back to token-stripping (`<uuid>`, `<path>`, `<host>`, `<task>`, `<hex>`, `<n>`).
 //   - Note on `retry_pos`: resets on any non-failing call in between (including a read/inspect step).
 //
-// Tool-call shell splitting and tokenization uses the explicit SHELL_SPLIT_TOOL_CALL /
-// SHELL_TOK_TOOL_CALL presets (kept separate from secret-detection SHELL_SPLIT_SECRET /
-// SHELL_TOK_SECRET) so normaliser changes can never perturb secret-detection parsing.
+// Tool-call shell splitting and tokenization uses `SHELL_MODE_STANDARD` (kept separate
+// from secret-detection `SHELL_MODE_SECRET_SCAN`) so normaliser changes can never perturb
+// secret-detection parsing.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -990,12 +990,12 @@ tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Shell_Tok) -> bool {
 tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, is_polling: bool, is_search_cmd: bool) {
 	if depth > 4 || strings.trim_space(cmd) == "" do return "bash", false, false
 
-	segs := shell_split_segments(cmd, SHELL_SPLIT_TOOL_CALL)
+	segs := shell_split_segments(cmd, SHELL_MODE_STANDARD)
 	if len(segs) == 0 do return "bash", false, false
 
 	seg_toks := make([dynamic][dynamic]Shell_Tok, 0, len(segs), context.temp_allocator)
 	for seg in segs {
-		toks, _ := shell_tokenize(seg, SHELL_TOK_TOOL_CALL)
+		toks, _ := shell_tokenize(seg, SHELL_MODE_STANDARD)
 		append(&seg_toks, toks)
 	}
 

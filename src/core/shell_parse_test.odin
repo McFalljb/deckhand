@@ -7,35 +7,10 @@ import "core:testing"
 
 @(test)
 shell_parse_mode_isolation :: proc(t: ^testing.T) {
-	// Pin the security-critical preset flags so normalizer tweaks cannot drift secret detection.
-	testing.expect(t, SHELL_SPLIT_SECRET.extract_subst)
-	testing.expect(t, SHELL_SPLIT_SECRET.split_single_amp)
-	testing.expect(t, !SHELL_SPLIT_SECRET.drop_comments)
-	testing.expect(t, !SHELL_SPLIT_SECRET.strip_heredocs)
-	testing.expect(t, !SHELL_TOK_SECRET.preserve_subst)
-	testing.expect(t, !SHELL_TOK_SECRET.stop_at_comment)
-	testing.expect(t, !SHELL_TOK_SECRET.strict)
-	testing.expect(t, SHELL_TOK_SECRET.split_newlines)
-	testing.expect_value(t, SHELL_TOK_SECRET.dquote_escape, Shell_Dquote_Escape.Permissive)
-
-	testing.expect(t, !SHELL_SPLIT_TOOL_CALL.extract_subst)
-	testing.expect(t, SHELL_SPLIT_TOOL_CALL.split_single_amp)
-	testing.expect(t, SHELL_SPLIT_TOOL_CALL.drop_comments)
-	testing.expect(t, SHELL_SPLIT_TOOL_CALL.strip_heredocs)
-	testing.expect(t, SHELL_TOK_TOOL_CALL.preserve_subst)
-	testing.expect(t, SHELL_TOK_TOOL_CALL.stop_at_comment)
-	testing.expect(t, !SHELL_TOK_TOOL_CALL.strict)
-	testing.expect(t, SHELL_TOK_TOOL_CALL.split_newlines)
-	testing.expect_value(t, SHELL_TOK_TOOL_CALL.dquote_escape, Shell_Dquote_Escape.Permissive)
-
-	testing.expect(t, !SHELL_SPLIT_CODEX_VIEWER.extract_subst)
-	testing.expect(t, !SHELL_SPLIT_CODEX_VIEWER.split_single_amp)
-	testing.expect(t, !SHELL_SPLIT_CODEX_VIEWER.drop_comments)
-	testing.expect(t, !SHELL_SPLIT_CODEX_VIEWER.strip_heredocs)
-
-	// 1. Substitutions & comments in segment splitting: secret mode extracts inner commands and keeps `#`.
+	// 1. Substitutions & comments in segment splitting: secret-scan mode extracts inner commands
+	// and preserves `#` comments; standard mode keeps substitutions intact and drops comments.
 	cmd := "# leading comment\necho \"$(cat .env)\" `printenv` '$(literal)'"
-	sec_segs := shell_split_segments(cmd, SHELL_SPLIT_SECRET)
+	sec_segs := shell_split_segments(cmd, SHELL_MODE_SECRET_SCAN)
 	testing.expectf(t, slice.equal(sec_segs[:], []string{
 		"# leading comment",
 		"cat .env",
@@ -43,32 +18,32 @@ shell_parse_mode_isolation :: proc(t: ^testing.T) {
 		"echo \"$(cat .env)\" `printenv` '$(literal)'",
 	}), "secret split: %v", sec_segs[:])
 
-	tc_segs := shell_split_segments(cmd, SHELL_SPLIT_TOOL_CALL)
-	testing.expectf(t, slice.equal(tc_segs[:], []string{
+	std_segs := shell_split_segments(cmd, SHELL_MODE_STANDARD)
+	testing.expectf(t, slice.equal(std_segs[:], []string{
 		"echo \"$(cat .env)\" `printenv` '$(literal)'",
-	}), "tool-call split: %v", tc_segs[:])
+	}), "standard split: %v", std_segs[:])
 
-	// 2. Substitutions & comments in tokenization: tool-call preserves `$(...)`/`...` and stops at `#`;
-	// secret mode splits through both so nothing can hide behind a `#` or inside `FOO=$(...)`.
+	// 2. Substitutions & comments in tokenization: standard mode preserves `$(...)`/`...` and
+	// stops at `#`; secret-scan mode splits through both so nothing hides behind `#` or `$(...)`.
 	seg := "FOO=$(git rev-parse HEAD) bar#keep # ~/.ssh/id_rsa"
-	tc_toks, tc_err := shell_tokenize(seg, SHELL_TOK_TOOL_CALL)
-	testing.expect_value(t, tc_err, Shell_Tok_Err.None)
-	testing.expect_value(t, len(tc_toks), 2)
-	if len(tc_toks) == 2 {
-		testing.expect_value(t, tc_toks[0].text, "FOO=$(git rev-parse HEAD)")
-		testing.expect(t, !tc_toks[0].quoted)
-		testing.expect_value(t, tc_toks[1].text, "bar#keep")
-		testing.expect(t, !tc_toks[1].quoted)
+	std_toks, std_err := shell_tokenize(seg, SHELL_MODE_STANDARD)
+	testing.expect_value(t, std_err, Shell_Tok_Err.None)
+	testing.expect_value(t, len(std_toks), 2)
+	if len(std_toks) == 2 {
+		testing.expect_value(t, std_toks[0].text, "FOO=$(git rev-parse HEAD)")
+		testing.expect(t, !std_toks[0].quoted)
+		testing.expect_value(t, std_toks[1].text, "bar#keep")
+		testing.expect(t, !std_toks[1].quoted)
 	}
 
-	sec_toks, sec_err := shell_tokenize_texts(seg, SHELL_TOK_SECRET)
+	sec_toks, sec_err := shell_tokenize_texts(seg, SHELL_MODE_SECRET_SCAN)
 	testing.expect_value(t, sec_err, Shell_Tok_Err.None)
 	testing.expectf(t, slice.equal(sec_toks[:], []string{
 		"FOO=$(git", "rev-parse", "HEAD)", "bar#keep", "#", "~/.ssh/id_rsa",
 	}), "secret toks: %v", sec_toks[:])
 
 	// 3. Quoted tracking distinguishes `"while"` from unquoted `while`.
-	qtoks, _ := shell_tokenize(`while "while" 'until' foo"bar" a\ b`, SHELL_TOK_TOOL_CALL)
+	qtoks, _ := shell_tokenize(`while "while" 'until' foo"bar" a\ b`, SHELL_MODE_STANDARD)
 	testing.expect_value(t, len(qtoks), 5)
 	if len(qtoks) == 5 {
 		testing.expect(t, qtoks[0].text == "while" && !qtoks[0].quoted)
@@ -80,32 +55,33 @@ shell_parse_mode_isolation :: proc(t: ^testing.T) {
 }
 
 @(test)
-shell_parse_dquote_escape_and_strict_errors :: proc(t: ^testing.T) {
-	// Same double-quoted payload across all 3 double-quote escape modes.
+shell_parse_posix_escapes_and_strict_errors :: proc(t: ^testing.T) {
+	// Standard POSIX double-quote escaping (`$`, `` ` ``, `"`, `\` only) is uniform across
+	// standard mode, secret-scan mode, flags_split, and skill_verify_split_argv.
 	payload := `"\" \\ \$ \` + "`" + ` \n \a"`
+	want_posix := []string{"\" \\ $ ` \\n \\a"}
 
-	perm, e1 := shell_tokenize_texts(payload, SHELL_TOK_SECRET)
+	std_out, e1 := shell_tokenize_texts(payload, SHELL_MODE_STANDARD)
 	testing.expect_value(t, e1, Shell_Tok_Err.None)
-	testing.expectf(t, slice.equal(perm[:], []string{"\" \\ $ ` n a"}), "permissive: %q", perm[:])
+	testing.expectf(t, slice.equal(std_out[:], want_posix), "standard: %q", std_out[:])
 
-	posix, e2 := shell_tokenize_texts(payload, SHELL_TOK_FLAGS)
+	sec_out, e2 := shell_tokenize_texts(payload, SHELL_MODE_SECRET_SCAN)
 	testing.expect_value(t, e2, Shell_Tok_Err.None)
-	testing.expectf(t, slice.equal(posix[:], []string{"\" \\ $ ` \\n \\a"}), "posix: %q", posix[:])
+	testing.expectf(t, slice.equal(sec_out[:], want_posix), "secret_scan: %q", sec_out[:])
 
-	minimal, e3 := shell_tokenize_texts(payload, SHELL_TOK_SKILL_VERIFY)
-	testing.expect_value(t, e3, Shell_Tok_Err.None)
-	testing.expectf(t, slice.equal(minimal[:], []string{"\" \\ \\$ \\` \\n \\a"}), "minimal: %q", minimal[:])
+	flg_out, flg_err := flags_split(payload)
+	testing.expect_value(t, flg_err, "")
+	testing.expectf(t, slice.equal(flg_out, want_posix), "flags_split: %q", flg_out)
 
-	// Single-line modes do NOT split on \r or \n; segment modes DO.
-	f_nl, ferr := flags_split("a\nb")
-	testing.expect_value(t, ferr, "")
-	testing.expectf(t, slice.equal(f_nl, []string{"a\nb"}), "flags_split newline: %q", f_nl)
-
-	sv_nl, sv_ok, sv_err := skill_verify_split_argv("a\nb")
+	sv_out, sv_ok, sv_err := skill_verify_split_argv(payload)
 	testing.expect(t, sv_ok && sv_err == "")
-	testing.expectf(t, slice.equal(sv_nl, []string{"a\nb"}), "skill_verify newline: %q", sv_nl)
+	testing.expectf(t, slice.equal(sv_out, want_posix), "skill_verify: %q", sv_out)
 
-	sec_nl, _ := shell_tokenize_texts("a\nb\rc", SHELL_TOK_SECRET)
+	// Newlines separate words uniformly in both modes (single-line callers enforce newline
+	// rejection at their own validation boundaries).
+	std_nl, _ := shell_tokenize_texts("a\nb\rc", SHELL_MODE_STANDARD)
+	testing.expectf(t, slice.equal(std_nl[:], []string{"a", "b", "c"}), "standard newline: %q", std_nl[:])
+	sec_nl, _ := shell_tokenize_texts("a\nb\rc", SHELL_MODE_SECRET_SCAN)
 	testing.expectf(t, slice.equal(sec_nl[:], []string{"a", "b", "c"}), "secret newline: %q", sec_nl[:])
 
 	// Exact error wording parity for flags_split.
@@ -132,37 +108,35 @@ shell_parse_dquote_escape_and_strict_errors :: proc(t: ^testing.T) {
 	testing.expect(t, !ok_bs)
 	testing.expect_value(t, err_vbs, "trailing backslash in verify command")
 
-	// Non-strict modes tolerate unclosed quotes and trailing backslash.
-	ns_toks, ns_err := shell_tokenize_texts(`foo "bar\`, SHELL_TOK_SECRET)
+	// Non-strict tokenization tolerates unclosed quotes and trailing backslash (secret-scan
+	// must never drop tokens on malformed input).
+	ns_toks, ns_err := shell_tokenize_texts(`cat .env "unclosed\`, SHELL_MODE_SECRET_SCAN)
 	testing.expect_value(t, ns_err, Shell_Tok_Err.None)
-	testing.expectf(t, slice.equal(ns_toks[:], []string{"foo", `bar\`}), "non-strict unclosed: %q", ns_toks[:])
+	testing.expectf(t, slice.equal(ns_toks[:], []string{"cat", ".env", `unclosed\`}), "non-strict unclosed: %q", ns_toks[:])
 
-	ns_bs, ns_bserr := shell_tokenize_texts(`foo\`, SHELL_TOK_TOOL_CALL)
+	ns_bs, ns_bserr := shell_tokenize_texts(`foo\`, SHELL_MODE_STANDARD)
 	testing.expect_value(t, ns_bserr, Shell_Tok_Err.None)
 	testing.expectf(t, slice.equal(ns_bs[:], []string{`foo\`}), "non-strict trailing bs: %q", ns_bs[:])
 }
 
 @(test)
 shell_parse_segments_redirects_heredocs_and_subshells :: proc(t: ^testing.T) {
-	// Pipes, chains, fd redirects (2>&1 / <&0 must NOT split), single `&` option.
+	// Pipes, chains, fd redirects (2>&1 / <&0 must NOT split), single `&` splits in both modes.
 	chain := "cmd1 2>&1 | cmd2 || cmd3 && cmd4 <&0 & cmd5; cmd6\ncmd7"
-	s_all := shell_split_segments(chain, SHELL_SPLIT_SECRET)
-	testing.expectf(t, slice.equal(s_all[:], []string{
-		"cmd1 2>&1", "cmd2", "cmd3", "cmd4 <&0", "cmd5", "cmd6", "cmd7",
-	}), "split_single_amp=true: %v", s_all[:])
-
-	s_codex := shell_split_segments(chain, SHELL_SPLIT_CODEX_VIEWER)
-	testing.expectf(t, slice.equal(s_codex[:], []string{
-		"cmd1 2>&1", "cmd2", "cmd3", "cmd4 <&0 & cmd5", "cmd6", "cmd7",
-	}), "split_single_amp=false: %v", s_codex[:])
+	want_chain := []string{"cmd1 2>&1", "cmd2", "cmd3", "cmd4 <&0", "cmd5", "cmd6", "cmd7"}
+	s_sec := shell_split_segments(chain, SHELL_MODE_SECRET_SCAN)
+	testing.expectf(t, slice.equal(s_sec[:], want_chain), "secret split: %v", s_sec[:])
+	s_std := shell_split_segments(chain, SHELL_MODE_STANDARD)
+	testing.expectf(t, slice.equal(s_std[:], want_chain), "standard split: %v", s_std[:])
 
 	// Nested substitutions respect SHELL_SPLIT_MAX_DEPTH (4).
 	nested := "a $(b $(c $(d $(e $(too_deep)))))"
-	sn := shell_split_segments(nested, SHELL_SPLIT_SECRET)
+	sn := shell_split_segments(nested, SHELL_MODE_SECRET_SCAN)
 	testing.expect(t, slice.contains(sn[:], "e $(too_deep)"))
 	testing.expect(t, !slice.contains(sn[:], "too_deep"))
 
-	// Heredoc stripping: strips <<EOF and <<-EOF (with tabs) but keeps <<< here-string.
+	// Heredoc stripping: standard mode strips <<EOF and <<-EOF (with tabs) and keeps <<<;
+	// secret-scan mode never strips heredocs so secrets inside heredocs stay visible.
 	hd := strings.concatenate({
 		"cat <<'EOF'\n",
 		"rm -rf / # inside heredoc\n",
@@ -172,28 +146,30 @@ shell_parse_segments_redirects_heredocs_and_subshells :: proc(t: ^testing.T) {
 		"\tEND\n",
 		"grep foo <<< \"bar\"\n",
 	}, context.temp_allocator)
-	hd_segs := shell_split_segments(hd, SHELL_SPLIT_TOOL_CALL)
-	testing.expectf(t, slice.equal(hd_segs[:], []string{
+	hd_std := shell_split_segments(hd, SHELL_MODE_STANDARD)
+	testing.expectf(t, slice.equal(hd_std[:], []string{
 		"cat <<'EOF'",
 		"cat <<-END",
 		`grep foo <<< "bar"`,
-	}), "heredoc split: %v", hd_segs[:])
+	}), "standard heredoc split: %v", hd_std[:])
+	hd_sec := shell_split_segments(hd, SHELL_MODE_SECRET_SCAN)
+	testing.expect(t, slice.contains(hd_sec[:], "rm -rf / # inside heredoc"))
 
 	// Subshell grouping paren stripping preserves quoted parens and balanced inner parens.
-	sub1, _ := shell_tokenize("( (git status) )", SHELL_TOK_TOOL_CALL)
+	sub1, _ := shell_tokenize("( (git status) )", SHELL_MODE_STANDARD)
 	testing.expectf(t, slice.equal(shell_tok_strip_subshell_parens(sub1[:]), []string{"git", "status"}), "sub1")
 
-	sub2, _ := shell_tokenize(`(echo foo(bar))`, SHELL_TOK_TOOL_CALL)
+	sub2, _ := shell_tokenize(`(echo foo(bar))`, SHELL_MODE_STANDARD)
 	testing.expectf(t, slice.equal(shell_tok_strip_subshell_parens(sub2[:]), []string{"echo", "foo(bar)"}), "sub2")
 
-	sub3, _ := shell_tokenize(`"(" ")"`, SHELL_TOK_TOOL_CALL)
+	sub3, _ := shell_tokenize(`"(" ")"`, SHELL_MODE_STANDARD)
 	testing.expectf(t, slice.equal(shell_tok_strip_subshell_parens(sub3[:]), []string{"(", ")"}), "sub3")
 
-	sub4, _ := shell_tokenize("( () )", SHELL_TOK_TOOL_CALL)
+	sub4, _ := shell_tokenize("( () )", SHELL_MODE_STANDARD)
 	testing.expect_value(t, len(shell_tok_strip_subshell_parens(sub4[:])), 0)
 
-	// Lossless round-trip of shell_quote_arg across all modes + quote_tilde difference.
-	tricky := []string{"", "plain-1_2.3/4:5+6@7,8=9%", "~", "~/path", "a b", "it's", `"q"`, `a\b`, "$(id)", "`id`", "a;b|c&d#e"}
+	// Lossless round-trip of shell_quote_arg across both modes + quote_tilde difference.
+	tricky := []string{"", "plain-1_2.3/4:5+6@7,8=9%", "~", "~/path", "a b", "it's", `"q"`, `a\b`, "$(id)", "`id`", "a;b|c&d#e", "#hash"}
 	sb_mem := strings.builder_make(context.temp_allocator)
 	sb_flg := strings.builder_make(context.temp_allocator)
 	for a, i in tricky {
@@ -207,12 +183,22 @@ shell_parse_segments_redirects_heredocs_and_subshells :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(strings.to_string(sb_mem), "'~'"))
 	testing.expect(t, strings.contains(strings.to_string(sb_flg), "'~'"))
 
-	rt_mem, rt_e1 := shell_tokenize_texts(strings.to_string(sb_mem), SHELL_TOK_SECRET)
+	rt_mem, rt_e1 := shell_tokenize_texts(strings.to_string(sb_mem), SHELL_MODE_SECRET_SCAN)
 	testing.expect(t, rt_e1 == .None && slice.equal(rt_mem[:], tricky))
 	rt_flg, rt_e2 := flags_split(strings.to_string(sb_flg))
 	testing.expect(t, rt_e2 == "" && slice.equal(rt_flg, tricky))
 	rt_sv, rt_ok, rt_e3 := skill_verify_split_argv(strings.to_string(sb_flg))
 	testing.expect(t, rt_ok && rt_e3 == "" && slice.equal(rt_sv, tricky))
+
+	// Codex readonly viewer uses standard POSIX semantics: preserves empty quoted tokens (so
+	// `sed -n '1p' "" path` is rejected as invalid 4-arg sed), rejects invalid env-var syntax
+	// and unclosed quotes, and keeps command substitutions intact in segment splitting.
+	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`sed -n '1p' "" /root/skills/slug/SKILL.md`))
+	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`\"=/R/other/SKILL.md)tail1p more `))
+	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`cat "unclosed /root/skills/slug/SKILL.md`))
+	testing.expect(t, codex_shell_seg_is_readonly_viewer(`FOO=1 cat /root/skills/slug/SKILL.md`))
+	viewer_segs := shell_split_segments("cat `echo a; echo b` /R/slug/SKILL.md", SHELL_MODE_STANDARD)
+	testing.expect_value(t, len(viewer_segs), 1)
 }
 
 @(test)
@@ -225,12 +211,12 @@ shell_parse_no_memory_leaks :: proc(t: ^testing.T) {
 	alloc := mem.tracking_allocator(&track)
 
 	// 1. shell_split_segments on heap allocator.
-	segs := shell_split_segments("echo $(cat .env) && ls | wc -l", SHELL_SPLIT_SECRET, alloc)
+	segs := shell_split_segments("echo $(cat .env) && ls | wc -l", SHELL_MODE_SECRET_SCAN, alloc)
 	testing.expect_value(t, len(segs), 4)
 	delete(segs)
 
 	// 2. shell_tokenize happy path + subshell paren stripping on heap allocator.
-	toks, err := shell_tokenize(`((git -C "a b" status)) # comment`, SHELL_TOK_TOOL_CALL, alloc)
+	toks, err := shell_tokenize(`((git -C "a b" status)) # comment`, SHELL_MODE_STANDARD, alloc)
 	testing.expect_value(t, err, Shell_Tok_Err.None)
 	stripped := shell_tok_strip_subshell_parens(toks[:], alloc)
 	testing.expectf(t, slice.equal(stripped, []string{"git", "-C", "a b", "status"}), "stripped: %v", stripped)
@@ -239,7 +225,7 @@ shell_parse_no_memory_leaks :: proc(t: ^testing.T) {
 	delete(toks)
 
 	// 3. shell_tokenize_texts happy path on heap allocator.
-	texts, terr := shell_tokenize_texts(`--model opus -c "a \"b\"" ''`, SHELL_TOK_FLAGS, alloc)
+	texts, terr := shell_tokenize_texts(`--model opus -c "a \"b\"" ''`, SHELL_MODE_STANDARD, alloc, strict = true)
 	testing.expect_value(t, terr, Shell_Tok_Err.None)
 	testing.expect_value(t, len(texts), 5)
 	for s in texts do delete(s, alloc)
@@ -266,11 +252,4 @@ shell_parse_no_memory_leaks :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
-
-	// Codex readonly viewer parity: empty quoted tokens dropped, unquoted backslash literal,
-	// and subst delimiters not skipped over `;`.
-	testing.expect(t, codex_shell_seg_is_readonly_viewer(`sed -n '1p' "" /root/skills/slug/SKILL.md`))
-	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`\"=/R/other/SKILL.md)tail1p more `))
-	viewer_segs := shell_split_segments("cat `echo a; echo b` /R/slug/SKILL.md", SHELL_SPLIT_CODEX_VIEWER)
-	testing.expect_value(t, len(viewer_segs), 2)
 }

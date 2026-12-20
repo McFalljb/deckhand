@@ -163,13 +163,13 @@ memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
 // and also extracts inner `$(...)` and backtick subshell commands (even inside double quotes).
 @(private = "package")
 memory_shell_extract_segments :: proc(cmd: string, out: ^[dynamic]string, depth := 0) {
-	shell_split_segments_into(cmd, out, SHELL_SPLIT_SECRET, depth)
+	shell_split_segments_into(cmd, out, SHELL_MODE_SECRET_SCAN, depth)
 }
 
 // Quote-aware tokenizer for a single shell segment (secret-detection mode).
 @(private = "package")
 memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
-	toks, _ := shell_tokenize_texts(seg, SHELL_TOK_SECRET)
+	toks, _ := shell_tokenize_texts(seg, SHELL_MODE_SECRET_SCAN)
 	return toks
 }
 
@@ -3818,14 +3818,14 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 		if ch == '>' do return false
 	}
 
-	toks, _ := shell_tokenize_texts(s, SHELL_TOK_CODEX_VIEWER)
-	if len(toks) < 2 do return false
+	toks, terr := shell_tokenize_texts(s, SHELL_MODE_STANDARD, strict = true)
+	if terr != .None || len(toks) < 2 do return false
 
 	fi := 0
 	for fi < len(toks) {
 		tok := toks[fi]
 		eq := strings.index_byte(tok, '=')
-		if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "/") && !strings.has_prefix(tok, "./") {
+		if eq > 0 && env_name_valid(tok[:eq]) {
 			fi += 1
 			continue
 		}
@@ -3864,7 +3864,7 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 @(private = "file")
 codex_extract_shell_readonly_skill_reads :: proc(cmd: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if cmd == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
-	segs := shell_split_segments(cmd, SHELL_SPLIT_CODEX_VIEWER)
+	segs := shell_split_segments(cmd, SHELL_MODE_STANDARD)
 	for seg in segs {
 		if codex_shell_seg_is_readonly_viewer(seg) {
 			codex_extract_managed_skill_reads(seg, roots, dst, alloc)

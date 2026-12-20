@@ -3,13 +3,16 @@ package core
 // Shared zero-dependency TOML subset scanner, value parsers, and string quoter.
 // Leaf module: no references to State, Settings, or harness globals.
 //
-// Callers:
-//   - mod_host.odin: strict mod.toml (strict_basic_strings = true)
-//   - services.odin: strict service.toml (strict_basic_strings = true)
-//   - subagent_frontmatter.odin: Codex agent .toml (root keys, basic/literal/multiline)
-//   - claude_reload.odin: codex_config_digest (line state + table header normalization)
-//   - ui_control_plane.odin: ui_cp_codex_mcp (header-only secret-safe [mcp_servers.<id>] scan)
-//   - codex.odin: codex_toml_string -> toml_quote_string
+// Two scanners:
+//   1. Event scanner (`Toml_Scan_Iter` / `toml_scan_next`): standard TOML key/value,
+//      table header, multi-line string, and multi-line array events for `mod.toml`,
+//      `service.toml`, and Codex agent `.toml` files.
+//   2. Line-state scanner (`Toml_Line_State` / `toml_scan_line_state`): streaming bracket/brace
+//      and multiline-string state tracker for `codex_config_digest` and header-only
+//      secret-safe scanning in `ui_cp_codex_mcp`.
+//
+// Callers apply their own domain validation (`mod_id_ok`, port range `1024..65535`, etc.)
+// on top of standard TOML syntax.
 
 import "core:fmt"
 import "core:strconv"
@@ -85,19 +88,18 @@ toml_find_single_close :: proc(s: string, pos: int, qch: u8) -> (close_pos, next
 
 // ---- comment stripping ----
 
-// Strips a `# ...` comment outside quoted strings on a single line.
-// When strict_basic_strings is true (default), only double-quoted basic strings `"..."` protect `#`.
-// When false, literal `'...'` and inline `"""..."""` / `'''...'''` strings also protect `#`.
-toml_strip_comment :: proc(line: string, strict_basic_strings := true) -> string {
+// Strips a `# ...` comment outside quoted strings (`"..."`, `'...'`, `"""..."""`, `'''...'''`)
+// on a single line.
+toml_strip_comment :: proc(line: string) -> string {
 	i, n := 0, len(line)
 	for i < n {
 		ch := line[i]
-		if !strict_basic_strings && i + 3 <= n && (line[i:i + 3] == `"""` || line[i:i + 3] == "'''") {
+		if i + 3 <= n && (line[i:i + 3] == `"""` || line[i:i + 3] == "'''") {
 			_, next_i, _, _ := toml_find_ml_close(line, i + 3, ch)
 			i = next_i
 			continue
 		}
-		if ch == '"' || (!strict_basic_strings && ch == '\'') {
+		if ch == '"' || ch == '\'' {
 			_, next_i, _ := toml_find_single_close(line, i + 1, ch)
 			i = next_i
 			continue
@@ -129,13 +131,11 @@ toml_parse_hex_rune :: proc(hex_s: string) -> (r: rune, ok: bool) {
 	return rune(cp), true
 }
 
-// Unescapes the interior of a TOML basic string (without surrounding quotes).
-// - strict=true: allows only \" \\ \n \r \t and rejects raw control bytes < 0x20 or unescaped `"`.
-// - strict=false: full TOML escapes (\" \\ \b \f \n \r \t \uXXXX \UXXXXXXXX), plus line-ending
-//   backslash whitespace trimming when multiline=true.
+// Unescapes the interior of a standard TOML basic string (without surrounding quotes):
+// `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`, `\UXXXXXXXX`, plus line-ending backslash
+// whitespace trimming when `multiline=true`. Rejects disallowed raw control bytes and invalid escapes.
 toml_unescape_basic :: proc(
 	s: string,
-	strict := false,
 	multiline := false,
 	allocator := context.temp_allocator,
 ) -> (out: string, ok: bool) {
@@ -151,27 +151,23 @@ toml_unescape_basic :: proc(
 			switch nx {
 			case '"':  strings.write_byte(&b, '"');  i += 2
 			case '\\': strings.write_byte(&b, '\\'); i += 2
+			case 'b':  strings.write_byte(&b, 0x08); i += 2
+			case 'f':  strings.write_byte(&b, 0x0c); i += 2
 			case 'n':  strings.write_byte(&b, '\n'); i += 2
 			case 'r':  strings.write_byte(&b, '\r'); i += 2
 			case 't':  strings.write_byte(&b, '\t'); i += 2
-			case 'b':
-				if strict do return "", false
-				strings.write_byte(&b, 0x08); i += 2
-			case 'f':
-				if strict do return "", false
-				strings.write_byte(&b, 0x0c); i += 2
 			case 'u':
-				if strict || i + 6 > len(s) do return "", false
+				if i + 6 > len(s) do return "", false
 				r, rok := toml_parse_hex_rune(s[i + 2:i + 6])
 				if !rok do return "", false
 				strings.write_rune(&b, r); i += 6
 			case 'U':
-				if strict || i + 10 > len(s) do return "", false
+				if i + 10 > len(s) do return "", false
 				r, rok := toml_parse_hex_rune(s[i + 2:i + 10])
 				if !rok do return "", false
 				strings.write_rune(&b, r); i += 10
 			case ' ', '\t', '\r', '\n':
-				if strict || !multiline do return "", false
+				if !multiline do return "", false
 				j := i + 1
 				for j < len(s) && (s[j] == ' ' || s[j] == '\t') do j += 1
 				if j + 1 < len(s) && s[j] == '\r' && s[j + 1] == '\n' do j += 2
@@ -184,19 +180,21 @@ toml_unescape_basic :: proc(
 			}
 			continue
 		}
-		if strict && (ch == '"' || ch < 0x20) do return "", false
+		if (ch < 0x20 && ch != '\t' && (!multiline || (ch != '\n' && ch != '\r'))) || ch == 0x7f {
+			return "", false
+		}
+		if !multiline && ch == '"' do return "", false
 		strings.write_byte(&b, ch)
 		i += 1
 	}
 	return strings.to_string(b), true
 }
 
-// Scans one TOML string starting at src[pos] and returns its decoded value and byte offset
-// immediately past its closing quote delimiter.
+// Scans one standard TOML string starting at src[pos] and returns its decoded value and byte
+// offset immediately past its closing quote delimiter.
 toml_scan_string_at :: proc(
 	src: string,
 	pos: int,
-	strict_basic_strings := true,
 	allow_multiline := false,
 	allocator := context.temp_allocator,
 ) -> (val: string, next_pos: int, ok: bool) {
@@ -204,7 +202,7 @@ toml_scan_string_at :: proc(
 	if pos < 0 || pos >= n do return "", pos, false
 
 	// Multi-line basic `"""..."""` or literal `'''...'''`
-	if !strict_basic_strings && allow_multiline && pos + 3 <= n && (src[pos:pos + 3] == `"""` || src[pos:pos + 3] == "'''") {
+	if allow_multiline && pos + 3 <= n && (src[pos:pos + 3] == `"""` || src[pos:pos + 3] == "'''") {
 		qch := src[pos]
 		v_start := pos + 3
 		if v_start + 1 < n && src[v_start] == '\r' && src[v_start + 1] == '\n' do v_start += 2
@@ -212,40 +210,44 @@ toml_scan_string_at :: proc(
 		content_end, next_i, q, closed := toml_find_ml_close(src, v_start, qch)
 		if !closed || q > 5 do return "", pos, false
 		if qch == '"' {
-			uval, uok := toml_unescape_basic(src[v_start:content_end], strict = false, multiline = true, allocator = allocator)
+			uval, uok := toml_unescape_basic(src[v_start:content_end], multiline = true, allocator = allocator)
 			if !uok do return "", pos, false
 			return uval, next_i, true
 		}
-		return strings.clone(src[v_start:content_end], allocator), next_i, true
+		inner := src[v_start:content_end]
+		for ch in transmute([]u8)inner {
+			if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f do return "", pos, false
+		}
+		return strings.clone(inner, allocator), next_i, true
 	}
 
 	// Single-line basic `"..."` or literal `'...'`
 	qch := src[pos]
-	if qch != '"' && (strict_basic_strings || qch != '\'') do return "", pos, false
+	if qch != '"' && qch != '\'' do return "", pos, false
 	close_pos, next_i, closed := toml_find_single_close(src, pos + 1, qch)
 	if !closed do return "", pos, false
 	if qch == '"' {
-		uval, uok := toml_unescape_basic(src[pos + 1:close_pos], strict = strict_basic_strings, multiline = false, allocator = allocator)
+		uval, uok := toml_unescape_basic(src[pos + 1:close_pos], multiline = false, allocator = allocator)
 		if !uok do return "", pos, false
 		return uval, next_i, true
 	}
-	return strings.clone(src[pos + 1:close_pos], allocator), next_i, true
+	inner := src[pos + 1:close_pos]
+	for ch in transmute([]u8)inner {
+		if (ch < 0x20 && ch != '\t') || ch == 0x7f do return "", pos, false
+	}
+	return strings.clone(inner, allocator), next_i, true
 }
 
-// Parses a TOML string value (trimmed of outer whitespace).
-// - strict_basic_strings=true (default): single-line basic `"..."` with strict escapes only;
-//   rejects `'...'`, `"""..."""`, `'''...'''`, unknown escapes, and control chars < 0x20.
-// - strict_basic_strings=false: accepts basic `"..."`, literal `'...'`, and (when allow_multiline)
-//   multi-line `"""..."""` and `'''...'''`.
+// Parses a standard TOML string value (trimmed of outer whitespace): basic `"..."`, literal `'...'`,
+// and (when `allow_multiline=true`) multi-line `"""..."""` and `'''...'''`.
 toml_parse_string :: proc(
 	raw: string,
 	allocator := context.temp_allocator,
-	strict_basic_strings := true,
 	allow_multiline := false,
 ) -> (val: string, ok: bool) {
 	s := strings.trim_space(raw)
 	if s == "" do return "", false
-	v, next_pos, sok := toml_scan_string_at(s, 0, strict_basic_strings, allow_multiline, allocator)
+	v, next_pos, sok := toml_scan_string_at(s, 0, allow_multiline, allocator)
 	if !sok do return "", false
 	if next_pos != len(s) {
 		delete(v, allocator)
@@ -256,12 +258,10 @@ toml_parse_string :: proc(
 
 // ---- array parsers ----
 
-// Parses a TOML string array `[ "a", "b", ]` (trailing comma accepted).
-// When strict_basic_strings is true (default), items must be strict basic `"..."` strings.
+// Parses a standard TOML string array `[ "a", 'b', ]` (basic or literal strings, optional trailing comma).
 toml_parse_string_array :: proc(
 	raw: string,
 	allocator := context.temp_allocator,
-	strict_basic_strings := true,
 ) -> (items: []string, ok: bool) {
 	s := strings.trim_space(raw)
 	if len(s) < 2 || s[0] != '[' || s[len(s) - 1] != ']' do return nil, false
@@ -278,7 +278,7 @@ toml_parse_string_array :: proc(
 	for i < len(inner) {
 		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r') do i += 1
 		if i >= len(inner) do break
-		str_val, next_i, sok := toml_scan_string_at(inner, i, strict_basic_strings, allow_multiline = false, allocator = allocator)
+		str_val, next_i, sok := toml_scan_string_at(inner, i, allow_multiline = false, allocator = allocator)
 		if !sok do return nil, false
 		append(&out, str_val)
 		i = next_i
@@ -291,13 +291,10 @@ toml_parse_string_array :: proc(
 	return out[:], true
 }
 
-// Parses a TOML base-10 integer array `[1024, 8787]`.
-// When unsigned_only=true, only ASCII digits 0-9 are accepted (rejecting signs).
+// Parses a standard TOML base-10 integer array `[1024, 8787,]` (signed or unsigned, optional trailing comma).
 toml_parse_int_array :: proc(
 	raw: string,
 	allocator := context.temp_allocator,
-	unsigned_only := false,
-	allow_trailing_comma := true,
 ) -> (items: []int, ok: bool) {
 	s := strings.trim_space(raw)
 	if len(s) < 2 || s[0] != '[' || s[len(s) - 1] != ']' do return nil, false
@@ -311,11 +308,11 @@ toml_parse_int_array :: proc(
 	for part, idx in parts {
 		p := strings.trim_space(part)
 		if p == "" {
-			if allow_trailing_comma && idx == len(parts) - 1 do break
+			if idx == len(parts) - 1 do break
 			return nil, false
 		}
 		start := 0
-		if !unsigned_only && (p[0] == '-' || p[0] == '+') {
+		if p[0] == '-' || p[0] == '+' {
 			if len(p) == 1 do return nil, false
 			start = 1
 		}
@@ -354,7 +351,7 @@ toml_is_bare_key_byte :: proc(c: u8) -> bool {
 // Parses a `[a.b]`, `[[a.b]]`, or `[a."quoted".'lit']` table header line (ignoring any trailing
 // `# ...` comment outside quotes).
 toml_parse_table_header :: proc(line: string, allocator := context.temp_allocator) -> (hdr: Toml_Table_Header, ok: bool) {
-	s := strings.trim_space(toml_strip_comment(line, strict_basic_strings = false))
+	s := strings.trim_space(toml_strip_comment(line))
 	inner := ""
 	if strings.has_prefix(s, "[[") {
 		if !strings.has_suffix(s, "]]") || len(s) < 5 do return {}, false
@@ -379,7 +376,7 @@ toml_parse_table_header :: proc(line: string, allocator := context.temp_allocato
 		if i >= n do return {}, false
 		start := i
 		if inner[i] == '"' || inner[i] == '\'' {
-			val, next_i, sok := toml_scan_string_at(inner, i, strict_basic_strings = false, allow_multiline = false, allocator = allocator)
+			val, next_i, sok := toml_scan_string_at(inner, i, allow_multiline = false, allocator = allocator)
 			if !sok do return {}, false
 			append(&parts, Toml_Key_Part{raw = inner[start:next_i], value = val, quoted = true})
 			i = next_i
@@ -455,63 +452,17 @@ toml_scan_line_state :: proc(line: string, st_in: Toml_Line_State) -> (st: Toml_
 	return
 }
 
-// ---- flat strict line scanner (mod.toml / service.toml) ----
+// ---- unified document event scanner (mod.toml, service.toml, Codex agent .toml) ----
 
-Toml_Flat_Kind :: enum { Table, Key_Value, Malformed }
-
-Toml_Flat_Entry :: struct {
-	kind: Toml_Flat_Kind,
-	line: string, // trimmed comment-stripped line
-	key:  string, // trimmed key (Key_Value)
-	raw:  string, // trimmed value, with multi-line `[ ... ]` joined (Key_Value)
-}
-
-Toml_Flat_Iter :: struct {
-	lines:                []string,
-	index:                int,
-	strict_basic_strings: bool,
-}
-
-toml_flat_iter_init :: proc(src: string, strict_basic_strings := true, allocator := context.temp_allocator) -> Toml_Flat_Iter {
-	return {lines = strings.split_lines(src, allocator), strict_basic_strings = strict_basic_strings}
-}
-
-toml_flat_next :: proc(it: ^Toml_Flat_Iter, allocator := context.temp_allocator) -> (entry: Toml_Flat_Entry, ok: bool) {
-	for it.index < len(it.lines) {
-		line := strings.trim_space(toml_strip_comment(it.lines[it.index], it.strict_basic_strings))
-		it.index += 1
-		if line == "" do continue
-		if strings.has_prefix(line, "[") do return {kind = .Table, line = line}, true
-		eq := strings.index_byte(line, '=')
-		if eq <= 0 do return {kind = .Malformed, line = line}, true
-		key, val_raw := strings.trim_space(line[:eq]), strings.trim_space(line[eq + 1:])
-		if strings.has_prefix(val_raw, "[") && !strings.has_suffix(val_raw, "]") {
-			ab := strings.builder_make(allocator)
-			strings.write_string(&ab, val_raw)
-			for it.index < len(it.lines) {
-				nxt := strings.trim_space(toml_strip_comment(it.lines[it.index], it.strict_basic_strings))
-				it.index += 1
-				if nxt == "" do continue
-				strings.write_byte(&ab, ' ')
-				strings.write_string(&ab, nxt)
-				if strings.has_suffix(nxt, "]") do break
-			}
-			val_raw = strings.to_string(ab)
-		}
-		return {kind = .Key_Value, line = line, key = key, raw = val_raw}, true
-	}
-	return {}, false
-}
-
-// ---- document event scanner (full strings + multiline values, e.g. Codex agent .toml) ----
-
-Toml_Event_Kind :: enum { Table, Key_Value }
+Toml_Event_Kind :: enum { Table, Key_Value, Malformed }
 
 Toml_Event :: struct {
-	kind:   Toml_Event_Kind,
-	header: Toml_Table_Header, // populated when kind == .Table
-	key:    string,            // trimmed key when kind == .Key_Value
-	value:  string,            // decoded string or trimmed bare value when kind == .Key_Value
+	kind:      Toml_Event_Kind,
+	header:    Toml_Table_Header, // populated when kind == .Table
+	key:       string,            // trimmed key when kind == .Key_Value
+	value:     string,            // decoded string (when is_string), joined array, or trimmed bare value
+	raw:       string,            // trimmed comment-stripped line (for .Table / .Malformed diagnostics)
+	is_string: bool,              // true iff value was parsed as a TOML string literal
 }
 
 Toml_Scan_Iter :: struct {
@@ -560,9 +511,10 @@ toml_scan_iter_destroy :: proc(it: ^Toml_Scan_Iter, allocator := context.temp_al
 	it^ = {}
 }
 
-// Advances to the next `.Table` or `.Key_Value` event.
+// Advances to the next `.Table`, `.Key_Value`, or `.Malformed` event.
 // When `root_only=true`, stops immediately upon encountering the first `[` table header.
-// On a malformed/unclosed quoted string or invalid escape, sets `it.failed = true` and returns false.
+// On a malformed/unclosed quoted string, invalid escape, or trailing non-comment text after a
+// quoted string, sets `it.failed = true` and returns false (freeing any temporary value).
 toml_scan_next :: proc(it: ^Toml_Scan_Iter, allocator := context.temp_allocator) -> (ev: Toml_Event, ok: bool) {
 	s, n, i := it.src, len(it.src), it.pos
 	for i < n {
@@ -576,36 +528,101 @@ toml_scan_next :: proc(it: ^Toml_Scan_Iter, allocator := context.temp_allocator)
 			if it.root_only { it.pos = n; return {}, false }
 			line_start := i
 			for i < n && s[i] != '\n' do i += 1
-			raw_line := strings.trim_space(s[line_start:i])
+			raw_line := strings.trim_space(toml_strip_comment(s[line_start:i]))
 			it.pos = i
 			hdr, hok := toml_parse_table_header(raw_line, allocator)
-			if !hok do continue
-			return {kind = .Table, header = hdr}, true
+			if !hok do return {kind = .Malformed, raw = raw_line}, true
+			return {kind = .Table, header = hdr, raw = raw_line}, true
 		}
 
 		k_start := i
 		for i < n && s[i] != '=' && s[i] != '\n' do i += 1
 		if i >= n || s[i] != '=' {
-			for i < n && s[i] != '\n' do i += 1
-			continue
+			raw_line := strings.trim_space(toml_strip_comment(s[k_start:i]))
+			it.pos = i
+			return {kind = .Malformed, raw = raw_line}, true
 		}
 		key := strings.trim_space(s[k_start:i])
+		if key == "" {
+			for i < n && s[i] != '\n' do i += 1
+			raw_line := strings.trim_space(toml_strip_comment(s[k_start:i]))
+			it.pos = i
+			return {kind = .Malformed, raw = raw_line}, true
+		}
 		i += 1
 		for i < n && (s[i] == ' ' || s[i] == '\t') do i += 1
-		if i >= n { it.pos = n; return {}, false }
+		if i >= n || s[i] == '\n' {
+			it.pos = i
+			return {kind = .Key_Value, key = key, value = strings.clone("", allocator)}, true
+		}
 
 		if s[i] == '"' || s[i] == '\'' {
-			val, next_i, sok := toml_scan_string_at(s, i, strict_basic_strings = false, allow_multiline = true, allocator = allocator)
+			val, next_i, sok := toml_scan_string_at(s, i, allow_multiline = true, allocator = allocator)
 			if !sok { it.failed = true; it.pos = n; return {}, false }
 			i = next_i
+			for i < n && (s[i] == ' ' || s[i] == '\t') do i += 1
+			if i < n && s[i] != '\n' && s[i] != '#' {
+				delete(val, allocator)
+				it.failed = true
+				it.pos = n
+				return {}, false
+			}
 			for i < n && s[i] != '\n' do i += 1
 			it.pos = i
-			return {kind = .Key_Value, key = key, value = val}, true
+			return {kind = .Key_Value, key = key, value = val, is_string = true}, true
+		}
+
+		if s[i] == '[' {
+			ab := strings.builder_make(allocator)
+			depth := 0
+			for i < n {
+				ch := s[i]
+				if i + 3 <= n && (s[i:i + 3] == `"""` || s[i:i + 3] == "'''") {
+					_, next_i, _, _ := toml_find_ml_close(s, i + 3, ch)
+					strings.write_string(&ab, s[i:next_i])
+					i = next_i
+					continue
+				}
+				if ch == '"' || ch == '\'' {
+					_, next_i, _ := toml_find_single_close(s, i + 1, ch)
+					strings.write_string(&ab, s[i:next_i])
+					i = next_i
+					continue
+				}
+				if ch == '#' {
+					for i < n && s[i] != '\n' do i += 1
+					continue
+				}
+				if ch == '\n' {
+					strings.write_byte(&ab, ' ')
+					i += 1
+					continue
+				}
+				strings.write_byte(&ab, ch)
+				if ch == '[' do depth += 1
+				else if ch == ']' {
+					depth -= 1
+					if depth == 0 {
+						i += 1
+						break
+					}
+				}
+				i += 1
+			}
+			trail_start := i
+			for i < n && s[i] != '\n' do i += 1
+			trail := strings.trim_space(toml_strip_comment(s[trail_start:i]))
+			if trail != "" {
+				strings.write_byte(&ab, ' ')
+				strings.write_string(&ab, trail)
+			}
+			it.pos = i
+			return {kind = .Key_Value, key = key, value = strings.to_string(ab)}, true
 		}
 
 		v_start := i
 		for i < n && s[i] != '\n' do i += 1
-		val := strings.clone(strings.trim_space(toml_strip_comment(s[v_start:i], strict_basic_strings = false)), allocator)
+		val := strings.clone(strings.trim_space(toml_strip_comment(s[v_start:i])), allocator)
 		it.pos = i
 		return {kind = .Key_Value, key = key, value = val}, true
 	}

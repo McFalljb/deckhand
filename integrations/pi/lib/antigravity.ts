@@ -825,9 +825,12 @@ export function createAntigravity(o: AntigravityOptions) {
 	const unbilled = noTokens();
 	/** The agy sessions writing pi's summaries (summarize), for closeAll and killAll. */
 	const summaries = new Set<AgySession>();
+	/** Set by permanent closeAll / killAll: prevents late turns or callbacks on a torn-down provider. */
+	let disposed = false;
 	const auth = { type: "api_key" as const, source: `agy (${o.agyPath})` };
 
 	const setModels = async (list: AgyModel[], thinking: string[]) => {
+		if (disposed) return false;
 		lastAgyModels = list;
 		lastThinking = thinking;
 		const next = modelList(list, thinking, pid, account, contextWindows, thinkingByModel);
@@ -840,6 +843,7 @@ export function createAntigravity(o: AntigravityOptions) {
 	};
 
 	const noteContextWindow = (modelId: string, size: number | undefined) => {
+		if (disposed) return;
 		if (!(typeof size === "number" && Number.isFinite(size) && size > 0)) return;
 		const rounded = Math.round(size);
 		if (contextWindows.get(modelId) === rounded) return;
@@ -851,6 +855,7 @@ export function createAntigravity(o: AntigravityOptions) {
 	};
 
 	const noteThinkingLevels = (modelId: string | undefined, levels: readonly string[]) => {
+		if (disposed) return;
 		if (!modelId || levels.length === 0) return;
 		const prev = thinkingByModel.get(modelId);
 		if (prev && prev.length === levels.length && prev.every((v, i) => v === levels[i])) return;
@@ -1111,6 +1116,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		signal?: AbortSignal,
 		opts?: { contextWindow?: number; apiKey?: string },
 	) {
+		if (disposed) return { status: "cancelled", summary: "" } as const;
 		if (!lastAnswer || lastAnswer.provider !== pid || typeof lastAnswer.responseId !== "string" || !lastAnswer.responseId)
 			return { status: "no-session" } as const;
 		let st = sessions.get(sessionId);
@@ -1192,12 +1198,12 @@ export function createAntigravity(o: AntigravityOptions) {
 		apiKey: string | undefined,
 		buildSystemPrompt?: (deckhandFirstHook: boolean) => string | undefined,
 	): Promise<{ agy: AgySession; lost: boolean; systemPrompt?: string }> {
-		if (st.closed) throw new SessionClosedError();
+		if (disposed || st.closed) throw new SessionClosedError();
 		ensureNoDelegateDenyFile(st);
 		if (plan.mode === "continue" && st.agy?.conn.alive && (!st.bridge || st.bridgeMounted)) return { agy: st.agy, lost: false };
 		drop(st);
 		if (st.closingAgy) await st.closingAgy;
-		if (st.closed) throw new SessionClosedError();
+		if (disposed || st.closed) throw new SessionClosedError();
 		let resumeId = plan.mode === "resume" ? plan.resumeId : plan.mode === "continue" ? st.acpSessionId : undefined;
 		let forkId = plan.mode === "fork" ? plan.forkId : undefined;
 		const denyListPath = st.bridge?.denyListPath ?? st.denyFile?.path;
@@ -1243,10 +1249,11 @@ export function createAntigravity(o: AntigravityOptions) {
 			// only while a turn runs (st.sink), and only this session's: an update after the turn
 			// ended (agy's background work) has nowhere to go in pi and is dropped
 			onUpdate: (p) => {
+				if (disposed || st.closed) return;
 				if (agy && st.agy === agy && p?.sessionId === agy.sessionId) st.sink?.update(p?.update);
 			},
 			// a request outside a turn (nobody to ask, nothing to show it in) is declined
-			answer: (m, p) => (agy && st.agy === agy && st.sink ? st.sink.answer(m, p) : answerAgentRequest(m, p)),
+			answer: (m, p) => (!disposed && !st.closed && agy && st.agy === agy && st.sink ? st.sink.answer(m, p) : answerAgentRequest(m, p)),
 			onExit: () => {
 				if (agy && st.agy === agy) {
 					clearIdleClose(st);
@@ -1272,7 +1279,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (!recoverable) throw e;
 			agy = await open(undefined, undefined);
 		}
-		if (st.closed) {
+		if (disposed || st.closed) {
 			unclaim();
 			await agy.close().catch(() => {});
 			throw new SessionClosedError();
@@ -1286,9 +1293,9 @@ export function createAntigravity(o: AntigravityOptions) {
 				(plan.forkTs !== undefined && !endsAt(ledger.read(wantedFork), plan.forkTs));
 			if (raced) {
 				await agy.close().catch(() => {});
-				if (st.closed) throw new SessionClosedError();
+				if (disposed || st.closed) throw new SessionClosedError();
 				agy = await open(undefined, undefined);
-				if (st.closed) {
+				if (disposed || st.closed) {
 					await agy.close().catch(() => {});
 					throw new SessionClosedError();
 				}
@@ -1386,6 +1393,7 @@ export function createAntigravity(o: AntigravityOptions) {
 	 * Usage reads it there); a failed summary's, which pi drops, rides on the next turn (unbilled).
 	 */
 	async function summarize(model: any, messages: any[], options: any, answer: Answer) {
+		if (disposed) return answer.finish("aborted", "Antigravity session closed");
 		const signal: AbortSignal | undefined = options.signal;
 		const window = effectiveContextWindow(model.id, undefined, model.contextWindow);
 		const whole = messages.map((m) => textOf(m?.content)).filter(Boolean).join("\n\n");
@@ -1430,6 +1438,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				spawnImpl: o.spawnImpl,
 				closeTimes: o.closeTimes,
 				onUpdate: (p) => {
+					if (disposed || done) return;
 					const u = p?.update;
 					if (p?.sessionId !== agy?.sessionId) return;
 					if (!done) arm();
@@ -1443,7 +1452,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			});
 			agy = s;
 			summaries.add(s);
-			if (done || interrupted) {
+			if (disposed || done || interrupted) {
 				// the summary ended (an interruption) while agy started: closed here
 				summaries.delete(s);
 				void s.close().catch(() => {});
@@ -1452,7 +1461,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			await s.setMode("default");
 			await s.selectModel(model.id);
 			await s.selectThinking(options.reasoning);
-			if (done || interrupted) throw new Error("ended");
+			if (disposed || done || interrupted) throw new Error("ended");
 			return await s.prompt([{ type: "text", text }]);
 		})();
 		try {
@@ -1509,6 +1518,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		const messages: any[] = Array.isArray(context?.messages) ? context.messages : [];
 		const signal: AbortSignal | undefined = options.signal;
 		if (signal?.aborted) return answer.finish("aborted", "Request was aborted");
+		if (disposed) return answer.finish("aborted", "Antigravity session closed");
 		if (isSummaryRequest(messages)) return summarize(model, messages, options, answer);
 		if (options.disableContinuation) return answer.finish("error", "Antigravity keeps its own conversation: replaying a request is not supported");
 		const key = typeof options.sessionId === "string" && options.sessionId ? options.sessionId : "default";
@@ -1990,6 +2000,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (agy.contextSize) noteContextWindow(model.id, agy.contextSize);
 			st.sink = {
 				update: (u: any) => {
+					if (disposed || st!.closed) return;
 					const ans = activeTurn.answer;
 					// Only clear an unhandled refusal once agy actually writes text after it; a sibling
 					// tool_call in a parallel batch is often canceled when another call is refused and
@@ -2383,23 +2394,26 @@ export function createAntigravity(o: AntigravityOptions) {
 		},
 		/** The account's models, as a session listed them; pi's /model shows them after its refresh. */
 		setModels,
-		/** Ends every agy process (pi's session ends). */
-		async closeAll() {
+		/** Ends every agy process (pi's session ends). Pass `{ permanent: true }` when tearing down the provider permanently (e.g. reload/shutdown). */
+		async closeAll(opts?: { permanent?: boolean }) {
+			if (opts?.permanent) disposed = true;
 			const writing = [...summaries];
 			summaries.clear();
 			const all = [...sessions.values()];
 			sessions.clear();
-			for (const st of all) st.closed = true;
+			for (const st of all) {
+				st.closed = true;
+				st.sink = undefined;
+				clearIdleClose(st);
+				if (st.activeTurn) st.activeTurn.abort("Session closed");
+			}
 			// each session's locks go only once its agy has ended
-			await Promise.all(
-				all.map(async (st) => {
-					clearIdleClose(st);
-					if (st.activeTurn) {
-						for (const c of st.activeTurn.parked.values()) c.resolve({ content: [{ type: "text", text: "Session closed" }], isError: true });
-						st.activeTurn.parked.clear();
-						st.activeTurn.queued.length = 0;
-					}
-					await st.agy?.close().catch(() => {});
+			await Promise.all([
+				...all.map(async (st) => {
+					const agy = st.agy;
+					st.agy = undefined;
+					st.bridgeMounted = false;
+					await agy?.close().catch(() => {});
 					if (st.closingAgy) await st.closingAgy;
 					await st.bridge?.close().catch(() => {});
 					st.denyFile?.cleanupSync();
@@ -2407,13 +2421,15 @@ export function createAntigravity(o: AntigravityOptions) {
 					ledger?.releaseAll(st);
 				}),
 				...writing.map((s) => s.close().catch(() => {})),
-			);
+			]);
 		},
 		/** SIGTERM to every agy process, synchronously (pi's process exits). */
 		killAll() {
+			disposed = true;
 			for (const s of summaries) s.conn.killNow();
 			for (const st of sessions.values()) {
 				st.closed = true;
+				st.sink = undefined;
 				clearIdleClose(st);
 				st.agy?.conn.killNow();
 				for (const a of st.closingAgys ?? []) a.conn.killNow();

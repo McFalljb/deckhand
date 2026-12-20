@@ -7,7 +7,7 @@
 // environment are the account's (lib/agy-accounts.ts). No sign-in: auth_required, "No browser is
 // available here" (agy 1.5 without a display), or a sign-in link on agy's output.
 import { ToolCallTracker } from "./agy-approvals.ts";
-import { AcpConnection, type AcpConnectionOptions, AcpError, AGY_MIN_VERSION, AGY_RECOMMENDED_VERSION, type CloseTimes, scrubbedEnv, agyTooOld, initializeParams, SignInRequired } from "./acp.ts";
+import { AcpConnection, type AcpConnectionOptions, AcpError, AGY_MIN_VERSION, AGY_RECOMMENDED_VERSION, answerAgentRequest, type CloseTimes, scrubbedEnv, agyTooOld, initializeParams, SignInRequired } from "./acp.ts";
 
 /** agy's default mode could not be confirmed (setMode): nothing is sent to that session. */
 export class ModeUnconfirmed extends AcpError {}
@@ -97,6 +97,7 @@ export class AgySession {
 	private signInSeen = false;
 	private signInWaiters: ((url: string) => void)[] = [];
 	private readonly closeTimes?: CloseTimes;
+	private closed = false;
 	busy = false;
 
 	private constructor(conn: AcpConnection, closeTimes?: CloseTimes) {
@@ -116,13 +117,14 @@ export class AgySession {
 			spawnImpl: o.spawnImpl,
 			// agy's own changes to its session (mode, options) are tracked whether or not a turn runs
 			onUpdate: (p) => {
+				if (self?.closed) return;
 				self?.track(p);
 				calls.track(p);
 				o.onUpdate?.(p);
 			},
-			...(answer ? { answer: (m: string, p: any) => answer(m, calls.withTracked(m, p)) } : {}),
+			...(answer ? { answer: (m: string, p: any) => (self?.closed ? answerAgentRequest(m, p) : answer(m, calls.withTracked(m, p))) } : {}),
 			onAgentRequest: o.onAgentRequest,
-			onSignIn: (url) => (o.signIn ? o.signIn.showLink(url) : self?.sawSignIn(url)),
+			onSignIn: (url) => (self?.closed ? undefined : o.signIn ? o.signIn.showLink(url) : self?.sawSignIn(url)),
 			onExit: () => o.onExit?.(),
 		});
 		self = new AgySession(conn, o.closeTimes);
@@ -300,6 +302,7 @@ export class AgySession {
 
 	/** session/close when agy advertises it, then the process ends. */
 	async close(t?: CloseTimes) {
+		this.closed = true;
 		if (this.conn.alive && this.initialize?.agentCapabilities?.sessionCapabilities?.close != null && this.sessionId)
 			await this.conn.request("session/close", { sessionId: this.sessionId }, 2000).catch(() => {});
 		await this.conn.close(t ?? this.closeTimes);

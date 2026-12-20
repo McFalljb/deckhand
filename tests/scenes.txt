@@ -85,6 +85,11 @@
 @unit | | | | src/core/toml.odin
 @unit | | | | src/core/tool_calls.odin
 @unit | | | | src/core/tool_catalog.odin
+@unit | | | | src/core/transcript_claude.odin
+@unit | | | | src/core/transcript_codex.odin
+@unit | | | | src/core/transcript_copilot.odin
+@unit | | | | src/core/transcript_pi.odin
+@unit | | | | src/core/transcript_stream.odin
 @unit | | | | src/core/ui_control_plane.odin
 @unit | | | | src/core/ui_library.odin
 @unit | | | | src/core/ui_palette.odin

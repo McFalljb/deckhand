@@ -5,8 +5,6 @@ package core
 // dashes in paths are ambiguous). Titles: titles.odin (pi's rule, cached).
 
 import "base:runtime"
-import "core:encoding/json"
-import jg "../jsonguard"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
@@ -403,12 +401,9 @@ header_cwd :: proc(path: string) -> string {
 	}
 	when TEST_HOOKS do header_read_bytes += i64(len(buf))
 	if nl < 0 do return ""
-	v, err := jg.parse(buf[:nl], .JSON, allocator = context.temp_allocator) // pi writes it (JSON.stringify)
-	if err != nil do return ""
-	obj, ok := v.(json.Object)
+	hdr, _, ok := pi_transcript_decode_header_line(string(buf[:nl]), context.temp_allocator)
 	if !ok do return ""
-	cwd, _ := obj["cwd"].(json.String)
-	return strings.clone(cwd)
+	return strings.clone(hdr.cwd)
 }
 
 // Lists another project's sessions as scan_sessions does, into its own arena and list (a

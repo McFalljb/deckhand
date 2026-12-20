@@ -942,7 +942,7 @@ subagent_load_project_managed_profiles_one_disk :: proc(p_cwd: string, allocator
 
 // ---- 5-harness native discovery (global + registered projects) & shadowing detection ----
 
-@(private = "file")
+@(private = "package")
 Subagent_Scan_Ext :: enum {
 	Markdown,
 	Copilot_Md,
@@ -1083,45 +1083,18 @@ subagent_discover_custom_files :: proc(allocator := context.temp_allocator) -> [
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
 
-	// ---- Global 5-harness native agent roots ----
-
-	// 1. pi: ~/.pi/agent/agents/**/*.md and ~/.agents/**/*.md (skipping skills/** and .chain.md)
-	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
-	if pdir != "" {
-		subagent_scan_root(&out, &seen, "pi", fmt.tprintf("%s/agents", pdir), "default", "global", "", .Markdown, true, false, allocator)
-	}
-	if home != "" {
-		subagent_scan_root(&out, &seen, "pi", fmt.tprintf("%s/.agents", home), "default", "global", "", .Markdown, true, true, allocator)
-	}
-
-	// 2. claude: ~/.claude/agents/**/*.md (or per configured Claude account dir)
-	if customization_home_override != "" {
-		if home != "" {
-			subagent_scan_root(&out, &seen, "claude", fmt.tprintf("%s/.claude/agents", home), "default", "global", "", .Markdown, true, false, allocator)
+	// Order matters for deduplication and the global scan cap. Codex stays last.
+	order := [len(Harness)]Harness{.Pi, .Claude, .Agy, .Copilot, .Codex}
+	for h in order {
+		n := harness_spec(h).native
+		for root in harness_native_roots(h, home, agents = true) {
+			dir := fmt.tprintf("%s/%s", root.dir, n.agents)
+			subagent_scan_root(&out, &seen, harness_id(h), dir, root.label, "global", "", n.format, !n.read_only, false, allocator)
 		}
-	} else {
-		for acc in claude_accounts(.Claude) {
-			if acc.dir == "" do continue
-			acct_lbl := acc.label != "" ? acc.label : filepath.base(strings.trim_right(acc.dir, "/"))
-			subagent_scan_root(&out, &seen, "claude", fmt.tprintf("%s/agents", strings.trim_right(acc.dir, "/")), acct_lbl, "global", "", .Markdown, true, false, allocator)
+		if home != "" && n.shared_root != "" {
+			dir := fmt.tprintf("%s/%s", home, n.shared_root)
+			subagent_scan_root(&out, &seen, harness_id(h), dir, "default", "global", "", n.format, !n.read_only, true, allocator)
 		}
-	}
-
-	// 3. agy: ~/.gemini/config/agents/**/*.md (NEVER ~/.gemini/agents/ or antigravity/profiles/)
-	if home != "" {
-		subagent_scan_root(&out, &seen, "agy", fmt.tprintf("%s/.gemini/config/agents", home), "default", "global", "", .Markdown, true, false, allocator)
-	}
-
-	// 4. copilot: ~/.copilot/agents/**/*.{md,agent.md} (read-only / copy-only)
-	cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
-	if cdir != "" {
-		subagent_scan_root(&out, &seen, "copilot", fmt.tprintf("%s/agents", cdir), "default", "global", "", .Copilot_Md, false, false, allocator)
-	}
-
-	// 5. codex: ~/.codex/agents/**/*.toml
-	xdir := customization_home_override != "" ? fmt.tprintf("%s/.codex", home) : strings.trim_right(codex_home(), "/")
-	if xdir != "" {
-		subagent_scan_root(&out, &seen, "codex", fmt.tprintf("%s/agents", xdir), "default", "global", "", .Codex_Toml, true, false, allocator)
 	}
 
 	// ---- Project-scoped native agent roots across registered local projects ----
@@ -1136,11 +1109,13 @@ subagent_discover_custom_files :: proc(allocator := context.temp_allocator) -> [
 		seen_projs[strings.clone(real_cwd, context.temp_allocator)] = true
 
 		plbl := p.name != "" ? p.name : filepath.base(real_cwd)
-		subagent_scan_root(&out, &seen, "pi", fmt.tprintf("%s/.pi/agents", real_cwd), plbl, "project", real_cwd, .Markdown, true, false, allocator)
-		subagent_scan_root(&out, &seen, "pi", fmt.tprintf("%s/.agents/agents", real_cwd), plbl, "project", real_cwd, .Markdown, true, false, allocator)
-		subagent_scan_root(&out, &seen, "claude", fmt.tprintf("%s/.claude/agents", real_cwd), plbl, "project", real_cwd, .Markdown, true, false, allocator)
-		subagent_scan_root(&out, &seen, "copilot", fmt.tprintf("%s/.github/agents", real_cwd), plbl, "project", real_cwd, .Copilot_Md, false, false, allocator)
-		subagent_scan_root(&out, &seen, "codex", fmt.tprintf("%s/.codex/agents", real_cwd), plbl, "project", real_cwd, .Codex_Toml, true, false, allocator)
+		for h in order {
+			n := harness_spec(h).native
+			for rel in n.project_agents {
+				dir := fmt.tprintf("%s/%s", real_cwd, rel)
+				subagent_scan_root(&out, &seen, harness_id(h), dir, plbl, "project", real_cwd, n.format, !n.read_only, false, allocator)
+			}
+		}
 	}
 
 	slice.sort_by(out[:], proc(a, b: Subagent_Custom_File) -> bool {

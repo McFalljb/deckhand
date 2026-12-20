@@ -100,10 +100,10 @@ Harness_Row :: struct {
 // the bundled `panels` extension's Subagents and Todos panels (integrations/pi/extensions/panels);
 // the other pi packages are the tools we recommend with it. Each is pinned (docs/HARNESSES.md §6:
 // the pin's source and its advisory check). Claude Code needs nothing third-party: Deckhand's own
-// plugin loads with every Claude tab.
+// plugin loads with every Claude tab. harness_specs_init fills the harness rows' minimum versions.
 HARNESS_MANIFEST := [?]Harness_Row {
 	{
-		harness = .Pi, id = "pi", name = "pi", kind = .Harness, need = .Required, min_version = PI_MIN_VERSION, detect = .Binary,
+		harness = .Pi, id = "pi", name = "pi", kind = .Harness, need = .Required, detect = .Binary,
 		install = PI_INSTALL_COMMAND,
 		update = {.Unknown = PI_SELF_UPDATE, .Managed = PI_SELF_UPDATE, .Brew = "", .Npm = PI_SELF_UPDATE, .Bun = PI_SELF_UPDATE, .Pnpm = PI_SELF_UPDATE, .Yarn = PI_SELF_UPDATE, .Nix = "nix profile upgrade pi", .Mise = ""},
 		why = "Runs pi tabs, Atlas and jobs",
@@ -150,7 +150,7 @@ HARNESS_MANIFEST := [?]Harness_Row {
 		source = "https://antigravity.google/docs/getting-started (Google's own installer; on a Mac, Settings' Install agy… does its steps with more checks and never runs agy: agy_install.odin)",
 	},
 	{
-		harness = .Claude, id = "claude", name = "Claude Code", kind = .Harness, need = .Required, min_version = CLAUDE_MIN_VERSION, detect = .Binary,
+		harness = .Claude, id = "claude", name = "Claude Code", kind = .Harness, need = .Required, detect = .Binary,
 		install = CLAUDE_INSTALL_COMMAND,
 		update = {.Unknown = "{bin} update", .Managed = "{bin} update", .Brew = "{pm} upgrade --cask claude-code", .Npm = "{pm} install -g --prefix {prefix} @anthropic-ai/claude-code@latest", .Bun = "{pm} add -g @anthropic-ai/claude-code@latest", .Pnpm = "{pm} add -g @anthropic-ai/claude-code@latest", .Yarn = "", .Nix = "", .Mise = ""},
 		why = "Runs Claude tabs and sessions",
@@ -162,19 +162,19 @@ HARNESS_MANIFEST := [?]Harness_Row {
 		source = "integrations/claude-code (ships in Deckhand.app)",
 	},
 	{
-		harness = .Codex, id = "codex", name = "Codex", kind = .Harness, need = .Required, min_version = CODEX_MIN_VERSION, detect = .Binary,
+		harness = .Codex, id = "codex", name = "Codex", kind = .Harness, need = .Required, detect = .Binary,
 		install = CODEX_INSTALL_COMMAND,
 		update = {.Unknown = "", .Managed = "", .Brew = "{pm} upgrade --cask codex", .Npm = "{pm} install -g --prefix {prefix} @openai/codex@latest", .Bun = "{pm} add -g @openai/codex@latest", .Pnpm = "{pm} add -g @openai/codex@latest", .Yarn = "", .Nix = "", .Mise = ""},
 		why = "Runs Codex tabs and sessions (Deckhand's hooks load with each tab, nothing is installed in ~/.codex)",
 		source = "https://github.com/openai/codex (README: npm install -g @openai/codex)",
 	},
 	{
-		harness = .Agy, id = "agy", name = "Antigravity tabs", kind = .Harness, need = .Required, min_version = AGY_MIN_VERSION, detect = .Agy,
+		harness = .Agy, id = "agy", name = "Antigravity tabs", kind = .Harness, need = .Required, detect = .Agy,
 		why = "Runs Antigravity tabs and sessions (shares Google's agy CLI with pi's Antigravity)",
 		source = "https://antigravity.google/docs/getting-started (Google's own installer; on a Mac, Settings' Install agy… does its steps with more checks and never runs agy: agy_install.odin)",
 	},
 	{
-		harness = .Copilot, id = "copilot", name = "Copilot", kind = .Harness, need = .Required, min_version = COPILOT_MIN_VERSION, detect = .Binary,
+		harness = .Copilot, id = "copilot", name = "Copilot", kind = .Harness, need = .Required, detect = .Binary,
 		install = "brew install --cask copilot-cli",
 		update = {.Unknown = "", .Managed = "", .Brew = "{pm} upgrade --cask copilot-cli", .Npm = "{pm} install -g --prefix {prefix} @github/copilot@latest", .Bun = "{pm} add -g @github/copilot@latest", .Pnpm = "{pm} add -g @github/copilot@latest", .Yarn = "", .Nix = "", .Mise = ""},
 		why = "Runs GitHub Copilot CLI tabs and sessions (Deckhand's plugin and MCP server load per run, nothing is written to ~/.copilot)",
@@ -209,21 +209,13 @@ install_layout :: proc(h: Harness, real, agent_dir: string) -> Install_Layout {
 	case strings.contains(real, "/pnpm/") || strings.contains(real, "/.pnpm/"):                   return .Pnpm
 	case strings.contains(real, "/yarn/") || strings.contains(real, "/.yarn/"):                   return .Yarn
 	}
-	switch h {
-	case .Pi:
+	install := &harness_spec(h).install
+	if install.agent_bin {
 		ad := strings.trim_right(agent_dir, "/")
 		if ad != "" && strings.has_prefix(real, strings.concatenate({ad, "/"}, context.temp_allocator)) do return .Managed
-		if strings.contains(real, "/node_modules/") do return .Npm
-	case .Claude:
-		if strings.contains(real, "/claude/versions/") do return .Managed
-		if strings.contains(real, "/node_modules/") do return .Npm
-	case .Codex:
-		if strings.contains(real, CODEX_STANDALONE_DIR) do return .Managed // Codex's own installer (codex.odin)
-		if strings.contains(real, "/node_modules/") do return .Npm
-	case .Agy: // Google's installer only (it updates itself)
-	case .Copilot:
-		if strings.contains(real, "/node_modules/") do return .Npm
 	}
+	if install.managed_dir != "" && strings.contains(real, install.managed_dir) do return .Managed
+	if install.npm && strings.contains(real, "/node_modules/") do return .Npm
 	return .Unknown
 }
 
@@ -284,8 +276,8 @@ harness_expand_template :: proc(
 	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
 	// one pass over the template: a value is never read again (a path holding "{pm}" stays itself)
 	vals := [?][2]string {
-		{"{bin}", bin != "" ? sh_word(bin) : enum_wire_name(r.harness)},
-		{"{pi}", pi_bin != "" ? sh_word(pi_bin) : "pi"},
+		{"{bin}", bin != "" ? sh_word(bin) : harness_spec(r.harness).install.bin_name},
+		{"{pi}", pi_bin != "" ? sh_word(pi_bin) : harness_spec(.Pi).install.bin_name},
 		{"{pm}", pm != "" ? sh_word(pm) : names[layout]},
 		{"{prefix}", prefix != "" ? sh_word(prefix) : "PREFIX"}, // never "<prefix>": a redirect when pasted
 	}
@@ -353,10 +345,7 @@ harness_plan :: proc(r: Harness_Row, action: Harness_Action, layout: Install_Lay
 	case:
 		tmpl = r.update[layout]
 		is_literal = r.update_literal
-		if !is_literal {
-			if r.harness == .Pi && layout == .Brew do tmpl = "" // no pi formula is known: Homebrew's own way
-			if r.harness == .Claude && layout == .Brew && strings.contains(real, "/Caskroom/claude-code@latest/") do tmpl, _ = strings.replace_all(tmpl, "claude-code", "claude-code@latest", context.temp_allocator)
-		}
+		if !is_literal do tmpl = harness_update_template(r, layout, real)
 	}
 	if tmpl == "" do return p
 	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
@@ -401,15 +390,29 @@ writable :: proc(dir: string) -> bool {
 	return posix.access(strings.clone_to_cstring(dir, context.temp_allocator), {.W_OK}) == .OK
 }
 
+pi_brew_update :: proc(tmpl, real: string) -> string {return ""} // no pi formula is known
+
+claude_brew_update :: proc(tmpl, real: string) -> string {
+	if strings.contains(real, "/Caskroom/claude-code@latest/") {
+		latest, _ := strings.replace_all(tmpl, "claude-code", "claude-code@latest", context.temp_allocator)
+		return latest
+	}
+	return tmpl
+}
+
+harness_update_template :: proc(r: Harness_Row, layout: Install_Layout, real: string) -> string {
+	tmpl := r.update[layout]
+	if update := harness_spec(r.harness).install.brew_update; layout == .Brew && update != nil do return update(tmpl, real)
+	return tmpl
+}
+
 // The update command for the version bar (claude_update_command): the template with bare names, the
 // way a user types it ("" = none to name).
 harness_update_bare :: proc(r: Harness_Row, layout: Install_Layout, real: string) -> string {
-	tmpl := r.update[layout]
-	if r.harness == .Pi && layout == .Brew do return ""
-	if r.harness == .Claude && layout == .Brew && strings.contains(real, "/Caskroom/claude-code@latest/") do tmpl, _ = strings.replace_all(tmpl, "claude-code", "claude-code@latest", context.temp_allocator)
+	tmpl := harness_update_template(r, layout, real)
 	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
 	out, _ := strings.replace_all(tmpl, "--prefix {prefix} ", "", context.temp_allocator)
-	out, _ = strings.replace_all(out, "{bin}", enum_wire_name(r.harness), context.temp_allocator)
+	out, _ = strings.replace_all(out, "{bin}", harness_spec(r.harness).install.bin_name, context.temp_allocator)
 	out, _ = strings.replace_all(out, "{pm}", names[layout], context.temp_allocator)
 	return out
 }
@@ -422,21 +425,20 @@ harness_update_bare :: proc(r: Harness_Row, layout: Install_Layout, real: string
 // has its own install layouts.
 harness_version_of :: proc(h: Harness, bin: string) -> string {
 	if bin == "" do return ""
-	switch h {
-	case .Pi:
-		if p := pi_package_of(bin); p != "" do return pkg_version(p)
-	case .Claude:
-		v, _ := claude_version_of(bin)
-		return v
-	case .Codex:
-		return codex_version_of(bin)
-	case .Agy:
-		return agy_seen_version(bin)
-	case .Copilot:
-		return copilot_version_of(bin)
-	}
+	return harness_spec(h).install.version_of(bin)
+}
+
+pi_install_version :: proc(bin: string) -> string {
+	if p := pi_package_of(bin); p != "" do return pkg_version(p)
 	return ""
 }
+
+claude_install_version :: proc(bin: string) -> string {
+	v, _ := claude_version_of(bin)
+	return v
+}
+
+agy_install_version :: proc(bin: string) -> string {return agy_seen_version(bin)}
 
 // A pi package as pi's settings list it (read only). pi's own settings.json decides: an npm source
 // gives its spec's version and the installed copy's under <agent dir>/npm/node_modules; a git or

@@ -97,11 +97,8 @@ Native_Skill_Item :: struct {
 
 @(private = "file")
 customization_skill_harness_ok :: proc(h: string) -> bool {
-	switch h {
-	case "pi", "claude", "codex", "agy", "copilot":
-		return true
-	}
-	return false
+	_, ok := harness_from_id(h)
+	return ok
 }
 
 @(private = "file")
@@ -161,19 +158,11 @@ customization_native_skills_check :: proc(items: []Native_Skill_Item, deduplicat
 
 @(private = "file")
 customization_native_allowed_for_session :: proc(ns: Native_Skill_Item, harness, via_harness: string) -> bool {
-	switch harness {
-	case "pi":
-		return ns.harness == "pi" || (via_harness == "agy" && ns.harness == "agy")
-	case "claude":
-		return ns.harness == "claude"
-	case "codex":
-		return ns.harness == "codex" || (ns.harness == "pi" && ns.also_codex)
-	case "agy":
-		return ns.harness == "agy" || (ns.harness == "pi" && ns.also_codex)
-	case "copilot":
-		return ns.harness == "copilot" || (ns.harness == "pi" && ns.also_codex)
-	}
-	return false
+	h, ok := harness_from_id(harness)
+	if !ok do return false
+	n := harness_spec(h).native
+	return ns.harness == harness || (n.via != "" && via_harness == n.via && ns.harness == n.via) ||
+	       (n.shared_skills && ns.harness == harness_id(.Pi) && ns.also_codex)
 }
 
 // Pure read-only structural invariant over skills_inventory state before JSON marshaling.
@@ -460,55 +449,37 @@ customization_dedup_native_skills :: proc(
 	return out
 }
 
+// The shared root is recorded once, under pi, even for non-pi sessions.
+@(private = "file")
+native_skill_scan_shared :: proc(raw: ^[dynamic]Native_Skill_Item, seen: ^map[string]bool, home: string, alloc: runtime.Allocator) {
+	if home == "" do return
+	n := harness_spec(.Pi).native
+	native_skill_scan_dir(raw, seen, fmt.tprintf("%s/%s/%s", home, n.shared_root, n.skills), harness_id(.Pi), true, "default", false, alloc)
+}
+
+@(private = "file")
+native_skill_scan_homes :: proc(raw: ^[dynamic]Native_Skill_Item, seen: ^map[string]bool, h: Harness, home: string, scoped: bool, tab_id: u64, alloc: runtime.Allocator) {
+	n := harness_spec(h).native
+	for root in harness_native_roots(h, home, scoped = scoped, tab_id = tab_id) {
+		native_skill_scan_dir(raw, seen, fmt.tprintf("%s/%s", root.dir, n.skills), harness_id(h), false, root.label, n.read_only, alloc)
+	}
+	if n.shared_root != "" do native_skill_scan_shared(raw, seen, home, alloc)
+}
+
+@(private = "file")
+native_skill_scan_project :: proc(raw: ^[dynamic]Native_Skill_Item, seen: ^map[string]bool, h: Harness, dir, label: string, alloc: runtime.Allocator) {
+	n := harness_spec(h).native
+	for rel in n.project_skills do native_skill_scan_dir(raw, seen, fmt.tprintf("%s/%s", dir, rel), harness_id(h), false, label, n.read_only, alloc)
+}
+
 @(private = "package")
 customization_discover_native_skills_raw :: proc(allocator := context.temp_allocator, only_project_for_path := "") -> [dynamic]Native_Skill_Item {
 	raw := make([dynamic]Native_Skill_Item, 0, 16, allocator)
 	seen := make(map[string]bool, 32, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
 
-	// 1. pi: <pi_agent_dir>/skills/<slug>/SKILL.md + ~/.agents/skills/<slug>/SKILL.md (shared with codex)
-	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
-	if pdir != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
-	}
-	if home != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
-	}
+	for h in Harness do native_skill_scan_homes(&raw, &seen, h, home, false, 0, allocator)
 
-	// 2. claude: per-account <claude_dir>/skills/<slug>/SKILL.md
-	if customization_home_override != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.claude/skills", home), "claude", false, "default", false, allocator)
-	} else {
-		for acc in claude_accounts(.Claude) {
-			if acc.dir == "" do continue
-			label := acc.label != "" ? acc.label : "default"
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "claude", false, label, false, allocator)
-		}
-	}
-
-	// 3. codex: per-account <codex_dir>/skills/<slug>/SKILL.md (shared ~/.agents/skills already scanned above with also_codex=true)
-	if customization_home_override != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.codex/skills", home), "codex", false, "default", false, allocator)
-	} else {
-		for acc in claude_accounts(.Codex) {
-			if acc.dir == "" do continue
-			label := acc.label != "" ? acc.label : "default"
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "codex", false, label, false, allocator)
-		}
-	}
-
-	// 4. agy: ~/.gemini/antigravity/skills/<slug>/SKILL.md
-	// NEVER reads <data_dir>/antigravity/profiles/!
-	if home != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
-	}
-
-	// 5. copilot: read-only discovery of $COPILOT_HOME/skills/<slug>/SKILL.md and
-	//    registered projects' .github/skills & .copilot/skills (NEVER writes to ~/.copilot/).
-	cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
-	if cdir != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
-	}
 	target_clean := ""
 	target_real := ""
 	if only_project_for_path != "" {
@@ -522,8 +493,7 @@ customization_discover_native_skills_raw :: proc(allocator := context.temp_alloc
 		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue
 		if show_slow_path(p.cwd) do continue
 		plabel := p.name != "" ? p.name : filepath.base(pr)
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.github/skills", pr), "copilot", false, plabel, true, allocator)
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, plabel, true, allocator)
+		for h in Harness do native_skill_scan_project(&raw, &seen, h, pr, plabel, allocator)
 	}
 
 	return raw
@@ -538,81 +508,17 @@ customization_discover_native_skills_for_session :: proc(
 	allocator := context.temp_allocator,
 ) -> [dynamic]Native_Skill_Item {
 	raw := make([dynamic]Native_Skill_Item, 0, 16, allocator)
-	if harness == "" do return raw
+	h, ok := harness_from_id(harness)
+	if !ok do return raw
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
-
-	scan_tab_account :: proc(
-		raw: ^[dynamic]Native_Skill_Item,
-		seen: ^map[string]bool,
-		home: string,
-		tab_id: u64,
-		h: Harness,
-		h_word: string,
-		default_rel: string,
-		alloc: runtime.Allocator,
-	) {
-		if customization_home_override != "" {
-			tab_acct := ""
-			if tab_id != 0 {
-				if _, tab, _ := find_tab(tab_id); tab != nil {
-					if ct, is_cl := tab.kind.(Agent_Tab); is_cl && agent_tab_harness(ct.harness) == h && ct.account != "" {
-						tab_acct = strings.trim_right(ct.account, "/")
-					}
-				}
-			}
-			if tab_acct != "" {
-				native_skill_scan_dir(raw, seen, fmt.tprintf("%s/skills", tab_acct), h_word, false, filepath.base(tab_acct), false, alloc)
-			} else if home != "" {
-				native_skill_scan_dir(raw, seen, fmt.tprintf("%s/%s/skills", home, default_rel), h_word, false, "default", false, alloc)
-			}
-			return
-		}
-		acct_dir := strings.trim_right(memory_tab_account_dir(tab_id, h), "/")
-		if acct_dir == "" do return
-		label := "default"
-		for acc in claude_accounts(h) {
-			if strings.trim_right(acc.dir, "/") == acct_dir {
-				if acc.label != "" do label = acc.label
-				break
-			}
-		}
-		native_skill_scan_dir(raw, seen, fmt.tprintf("%s/skills", acct_dir), h_word, false, label, false, alloc)
+	n := harness_spec(h).native
+	if n.shared_skills do native_skill_scan_shared(&raw, &seen, home, allocator)
+	native_skill_scan_homes(&raw, &seen, h, home, true, tab_id, allocator)
+	if n.via != "" && n.via == via_harness {
+		if via, found := harness_from_id(via_harness); found do native_skill_scan_homes(&raw, &seen, via, home, true, tab_id, allocator)
 	}
-
-	switch harness {
-	case "pi":
-		pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
-		if pdir != "" {
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
-		}
-		if home != "" {
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
-			if via_harness == "agy" {
-				// pi tab on antigravity/* runs through agy's profile (never reads <data_dir>/antigravity/profiles/).
-				native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
-			}
-		}
-	case "claude":
-		scan_tab_account(&raw, &seen, home, tab_id, .Claude, "claude", ".claude", allocator)
-	case "codex":
-		if home != "" {
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
-		}
-		scan_tab_account(&raw, &seen, home, tab_id, .Codex, "codex", ".codex", allocator)
-	case "agy":
-		if home != "" {
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
-		}
-	case "copilot":
-		if home != "" {
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
-		}
-		cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
-		if cdir != "" {
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
-		}
+	if len(n.project_skills) > 0 {
 		proj_dir := ""
 		proj_label := ""
 		if session != nil && session.machine == 0 {
@@ -633,8 +539,7 @@ customization_discover_native_skills_for_session :: proc(
 		if proj_dir != "" && !show_slow_path(proj_dir) {
 			pr := strings.trim_right(proj_dir, "/")
 			if proj_label == "" do proj_label = filepath.base(pr)
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.github/skills", pr), "copilot", false, proj_label, true, allocator)
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, proj_label, true, allocator)
+			native_skill_scan_project(&raw, &seen, h, pr, proj_label, allocator)
 		}
 	}
 	return raw
@@ -801,66 +706,34 @@ skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, alloca
 			}
 
 			shadows := make([dynamic]Atlas_Wire_Skill_Shadow, 0, 0, allocator)
-			if sess_scope.scoped {
-				if rec.effective_status == "active" && !rec.meta.scope.invalid {
-					for ns in raw_natives {
-						if ns.name != rec.meta.name do continue
-						overlaps_primary := false
-						switch sess_scope.harness {
-						case "pi":      overlaps_primary = ns.harness == "pi" && skill_scope_matches_harness(rec.meta.scope, "pi")
-						case "claude":  overlaps_primary = ns.harness == "claude" && skill_scope_matches_harness(rec.meta.scope, "claude")
-						case "codex":   overlaps_primary = (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
-						case "agy":     overlaps_primary = (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
-						case "copilot": overlaps_primary = (ns.harness == "copilot" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "copilot")
-						}
-						if overlaps_primary {
-							append(&shadows, Atlas_Wire_Skill_Shadow{
-								harness        = sess_scope.harness,
-								account        = ns.account,
-								source_path    = ns.source_path,
-								pi_native_wins = sess_scope.harness == "pi",
-							})
-						}
-						if sess_scope.via_harness == "agy" && (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy") {
-							append(&shadows, Atlas_Wire_Skill_Shadow{
-								harness        = "agy",
-								account        = ns.account,
-								source_path    = ns.source_path,
-								pi_native_wins = false,
-							})
-						}
-					}
-				}
-			} else if rec.meta.status == "active" && !rec.meta.scope.invalid {
+			status := sess_scope.scoped ? rec.effective_status : rec.meta.status
+			if status == "active" && !rec.meta.scope.invalid {
 				for ns in raw_natives {
 					if ns.name != rec.meta.name do continue
-					overlaps_pi := (ns.harness == "pi") && skill_scope_matches_harness(rec.meta.scope, "pi")
-					overlaps_claude := (ns.harness == "claude") && skill_scope_matches_harness(rec.meta.scope, "claude")
-					overlaps_codex := (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
-					overlaps_agy := (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
-					overlaps_copilot := (ns.harness == "copilot" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "copilot")
-					if ns.also_codex {
-						if overlaps_pi {
-							append(&shadows, Atlas_Wire_Skill_Shadow{harness = "pi", account = ns.account, source_path = ns.source_path, pi_native_wins = true})
+					if sess_scope.scoped {
+						for id in ([2]string{sess_scope.harness, sess_scope.via_harness}) {
+							if customization_native_allowed_for_session(ns, id, "") && skill_scope_matches_harness(rec.meta.scope, id) {
+								append(&shadows, Atlas_Wire_Skill_Shadow{
+									harness        = id,
+									account        = ns.account,
+									source_path    = ns.source_path,
+									pi_native_wins = id == "pi",
+								})
+							}
 						}
-						if overlaps_codex {
-							append(&shadows, Atlas_Wire_Skill_Shadow{harness = "codex", account = ns.account, source_path = ns.source_path, pi_native_wins = false})
+					} else {
+						for h in Harness {
+							id := harness_id(h)
+							if customization_native_allowed_for_session(ns, id, "") && skill_scope_matches_harness(rec.meta.scope, id) {
+								append(&shadows, Atlas_Wire_Skill_Shadow{
+									harness        = id,
+									account        = ns.account,
+									source_path    = ns.source_path,
+									pi_native_wins = id == "pi",
+								})
+							}
 						}
-						if overlaps_agy {
-							append(&shadows, Atlas_Wire_Skill_Shadow{harness = "agy", account = ns.account, source_path = ns.source_path, pi_native_wins = false})
-						}
-						if overlaps_copilot {
-							append(&shadows, Atlas_Wire_Skill_Shadow{harness = "copilot", account = ns.account, source_path = ns.source_path, pi_native_wins = false})
-						}
-						continue
 					}
-					if !overlaps_pi && !overlaps_claude && !overlaps_codex && !overlaps_agy && !overlaps_copilot do continue
-					append(&shadows, Atlas_Wire_Skill_Shadow{
-						harness        = ns.harness,
-						account        = ns.account,
-						source_path    = ns.source_path,
-						pi_native_wins = overlaps_pi,
-					})
 				}
 			}
 

@@ -468,6 +468,17 @@ fsnap_thread :: proc() {
 @(private = "file")
 fsnap_thread_creds: ^Credential_Snapshot
 
+when TEST_HOOKS && ODIN_TEST {
+	// Test-only hook invoked inside fsnap_pass right before locking fsnap.mu to publish `next`.
+	fsnap_pass_before_publish_hook: proc()
+
+	fsnap_woken_for_test :: proc() -> bool {
+		sync.lock(&fsnap.mu)
+		defer sync.unlock(&fsnap.mu)
+		return fsnap.woken
+	}
+}
+
 // One pass: every pair kept or asked for, answered again (or kept, when its signature did not
 // move), published as the next snapshot.
 fsnap_pass :: proc() {
@@ -543,6 +554,9 @@ fsnap_pass :: proc() {
 		moved_parts += e.parts
 	}
 	when TEST_HOOKS do if why := fsnap_snap_check(next); why != "" do panic(why)
+	when TEST_HOOKS && ODIN_TEST {
+		if h := fsnap_pass_before_publish_hook; h != nil do h()
+	}
 
 	sync.lock(&fsnap.mu)
 	prev := fsnap.snap

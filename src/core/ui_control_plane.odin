@@ -975,8 +975,14 @@ ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> strin
 		if len(c.harnesses.data.workspace) > 0 && !ui_cp_arena_owns(ha, raw_data(c.harnesses.data.workspace)) do return "cp cache: harnesses workspace outside harnesses arena"
 		for h in c.harnesses.data.harnesses {
 			if h.global_tools != {} || h.project_tools != {} || h.instruction_mode != "" do return "cp cache: harnesses base row mutated by another part"
-			if len(h.accounts) > 0 && !ui_cp_arena_owns(ha, raw_data(h.accounts)) do return "cp cache: harnesses accounts outside harnesses arena"
-			if len(h.account_dirs) > 0 && !ui_cp_arena_owns(ha, raw_data(h.account_dirs)) do return "cp cache: harnesses account_dirs outside harnesses arena"
+			if len(h.accounts) > 0 {
+				if !ui_cp_arena_owns(ha, raw_data(h.accounts)) do return "cp cache: harnesses accounts outside harnesses arena"
+				for acc in h.accounts do if len(acc) > 0 && !ui_cp_arena_owns(ha, raw_data(acc)) do return "cp cache: harnesses account label outside harnesses arena"
+			}
+			if len(h.account_dirs) > 0 {
+				if !ui_cp_arena_owns(ha, raw_data(h.account_dirs)) do return "cp cache: harnesses account_dirs outside harnesses arena"
+				for ad in h.account_dirs do if len(ad) > 0 && !ui_cp_arena_owns(ha, raw_data(ad)) do return "cp cache: harnesses account_dir outside harnesses arena"
+			}
 			if len(h.projects) > 0 && !ui_cp_arena_owns(ha, raw_data(h.projects)) do return "cp cache: harnesses projects outside harnesses arena"
 		}
 	}
@@ -986,6 +992,12 @@ ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> strin
 		if len(c.catalog.data.workspaces) > 0 && !ui_cp_arena_owns(ca, raw_data(c.catalog.data.workspaces)) do return "cp cache: catalog workspaces outside catalog arena"
 		for w in c.catalog.data.workspaces {
 			if len(w.label) > 0 && !ui_cp_arena_owns(ca, raw_data(w.label)) do return "cp cache: catalog workspace label outside catalog arena"
+		}
+		if len(c.catalog.data.compare) > 0 {
+			if !ui_cp_arena_owns(ca, raw_data(c.catalog.data.compare)) do return "cp cache: catalog compare slice outside catalog arena"
+			for cmp in c.catalog.data.compare {
+				if len(cmp.cells) > 0 && !ui_cp_arena_owns(ca, raw_data(cmp.cells)) do return "cp cache: catalog compare cells outside catalog arena"
+			}
 		}
 		if len(c.catalog.data.links) > 0 && !ui_cp_arena_owns(ca, raw_data(c.catalog.data.links)) do return "cp cache: catalog links outside catalog arena"
 		for l in c.catalog.data.links {
@@ -1009,7 +1021,13 @@ ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> strin
 	}
 	if c.applied.valid && len(c.applied.data.applied) > 0 && !ui_cp_arena_owns(&c.applied.arenas.a[c.applied.arenas.cur], raw_data(c.applied.data.applied)) do return "cp cache: applied string outside applied arena"
 	if c.grants.valid && len(c.grants.data.grants) > 0 && !ui_cp_arena_owns(&c.grants.arenas.a[c.grants.arenas.cur], raw_data(c.grants.data.grants)) do return "cp cache: grants slice outside grants arena"
-	if c.settings_models.valid && len(c.settings_models.data.models) > 0 && !ui_cp_arena_owns(&c.settings_models.arenas.a[c.settings_models.arenas.cur], raw_data(c.settings_models.data.models)) do return "cp cache: models slice outside settings_models arena"
+	if c.settings_models.valid && len(c.settings_models.data.models) > 0 {
+		ma := &c.settings_models.arenas.a[c.settings_models.arenas.cur]
+		if !ui_cp_arena_owns(ma, raw_data(c.settings_models.data.models)) do return "cp cache: models slice outside settings_models arena"
+		for m in c.settings_models.data.models {
+			if len(m.id) > 0 && !ui_cp_arena_owns(ma, raw_data(m.id)) do return "cp cache: model id outside settings_models arena"
+		}
+	}
 	if c.settings_skills.valid && len(c.settings_skills.data.skills.deckhand_skills) > 0 && !ui_cp_arena_owns(&c.settings_skills.arenas.a[c.settings_skills.arenas.cur], raw_data(c.settings_skills.data.skills.deckhand_skills)) do return "cp cache: skills slice outside settings_skills arena"
 	if c.settings_profiles.valid && len(c.settings_profiles.data.profiles.profiles) > 0 && !ui_cp_arena_owns(&c.settings_profiles.arenas.a[c.settings_profiles.arenas.cur], raw_data(c.settings_profiles.data.profiles.profiles)) do return "cp cache: profiles slice outside settings_profiles arena"
 	if c.settings_overlays.valid && len(c.settings_overlays.data.overlays) > 0 && !ui_cp_arena_owns(&c.settings_overlays.arenas.a[c.settings_overlays.arenas.cur], raw_data(c.settings_overlays.data.overlays)) do return "cp cache: overlays slice outside settings_overlays arena"
@@ -1211,9 +1229,11 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 			x.account_dirs = make([]string, len(accts), context.temp_allocator)
 			if h == .Codex do x.codex_login = make([]Codex_Login, len(accts), context.temp_allocator)
 			for a, i in accts {
-				x.account_dirs[i], x.accounts[i] = a.dir, a.label
-				if a.chosen do x.chosen, x.chosen_dir = a.label, a.dir
-				if a.default do x.shell_account = a.label
+				dir := strings.clone(a.dir, context.temp_allocator)
+				lbl := strings.clone(a.label, context.temp_allocator)
+				x.account_dirs[i], x.accounts[i] = dir, lbl
+				if a.chosen do x.chosen, x.chosen_dir = lbl, dir
+				if a.default do x.shell_account = lbl
 				if h == .Codex do x.codex_login[i] = codex_login_state(a.dir)
 			}
 		}

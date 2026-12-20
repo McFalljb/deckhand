@@ -891,18 +891,47 @@ when ODIN_TEST {
 			testing.expect_value(t, fsnap_part_moved(.Catalog), cat_before_race)
 			testing.expect_value(t, fsnap_part_moved(.Instructions), ins_before_race)
 		}
-		// After scope ends (before pass G4): G3 advanced .Catalog only, not .Instructions yet.
+		// After scope ends (before pass G4): G3 advanced .Catalog only, not .Instructions yet,
+		// AND fsnap_scope_end MUST have set fsnap.woken = true because the entry changed after G2!
 		testing.expect(t, fsnap_part_moved(.Catalog) > cat_before_race, "pass G3 advanced .Catalog")
 		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_before_race)
+		testing.expect(t, fsnap_woken_for_test(), "fsnap_scope_end must wake worker on stale first-interest hit")
 		// Pass G4 merges .Instructions (seen_gen=G2 < changed_gen=G3) and MUST advance .Instructions.
 		run_pass_on_worker()
 		ins_after_g4 := fsnap_part_moved(.Instructions)
 		testing.expect(t, ins_after_g4 > ins_before_race, "pass G4 must advance newly interested part .Instructions")
 		testing.expect_value(t, fsnap_check(), "")
 
-		// 4. Subsequent idle pass G5 must NOT re-advance .Instructions.
+		// 3b. Opposite wakeup ordering: a new part (.Settings_Skills) reads f_race from G4 and
+		//     closes its scope DURING pass G5 (after G5 drained fsnap.asked, BEFORE G5 publishes
+		//     the external edit). Pass G5's post-publish check MUST set fsnap.woken = true!
+		@(static)
+		race_file_for_hook: string
+		race_file_for_hook = f_race
+		fsnap_pass_before_publish_hook = proc() {
+			fsnap_scope()
+			fsnap_part_scope(.Settings_Skills)
+			_, _ = path_stat(race_file_for_hook)
+		}
+		defer {
+			fsnap_pass_before_publish_hook = nil
+			race_file_for_hook = ""
+		}
+		sk_before := fsnap_part_moved(.Settings_Skills)
+		testing.expect(t, tk_write(f_race, "v3-during-pass-edit"))
+		run_pass_on_worker() // G5: hook runs before publish, so fsnap.woken starts false and G5's post-publish loop must set it true
+		fsnap_pass_before_publish_hook = nil
+		testing.expect(t, fsnap_woken_for_test(), "fsnap_pass post-publish check must wake worker when a scope ended during the pass")
+		run_pass_on_worker() // G6 merges .Settings_Skills and advances it
+		sk_after_g6 := fsnap_part_moved(.Settings_Skills)
+		ins_after_g6 := fsnap_part_moved(.Instructions)
+		testing.expect(t, sk_after_g6 > sk_before, "pass G6 must advance .Settings_Skills")
+		testing.expect_value(t, fsnap_check(), "")
+
+		// 4. Subsequent idle pass G7 must NOT re-advance .Instructions or .Settings_Skills.
 		run_pass_on_worker()
-		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_after_g4)
+		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_after_g6)
+		testing.expect_value(t, fsnap_part_moved(.Settings_Skills), sk_after_g6)
 		testing.expect_value(t, fsnap_check(), "")
 	}
 }

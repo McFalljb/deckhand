@@ -509,7 +509,7 @@ memory_read_schema_version :: proc(db: ^sq.DB) -> string {
 }
 
 @(private = "package")
-memory_open_db :: proc(path: string, from_worker := false, busy_ms := 5000) -> (db: ^sq.DB, err: string) {
+memory_open_db :: proc(path: string, from_worker := false, busy_ms := 5000, notes_roots: []Memory_Notes_Root = nil) -> (db: ^sq.DB, err: string) {
 	if path == "" do return nil, "data directory is not available"
 	if !ensure_0600_nofollow(path) do return nil, "refused to open memory index database (symlink or inaccessible)"
 	db, err = sq.open_readwrite(path, busy_ms)
@@ -517,7 +517,7 @@ memory_open_db :: proc(path: string, from_worker := false, busy_ms := 5000) -> (
 	// Cap WAL growth at 8 MiB on RW connections so long-lived RO handles don't pin an unbounded -wal.
 	_ = sq.exec(db, "PRAGMA journal_size_limit = 8388608;")
 
-	migrated, serr := memory_ensure_schema(db, in_tx = false)
+	migrated, serr := memory_ensure_schema(db, in_tx = false, from_worker = from_worker, notes_roots = notes_roots)
 	if serr != "" {
 		sq.close(db)
 		return nil, serr
@@ -793,7 +793,7 @@ memory_tool_facts_ready :: proc(db: ^sq.DB) -> bool {
 }
 
 @(private = "file")
-memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err: string) {
+memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false, from_worker := false, notes_roots: []Memory_Notes_Root = nil) -> (migrated: bool, err: string) {
 	// Fast read-only check: when schema is already at MEMORY_SCHEMA_VERSION, return without a write lock.
 	cur_ver := memory_read_schema_version(db)
 	if cur_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
@@ -805,7 +805,7 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	}
 
 	prev_ver := ""
-	run_migration_body :: proc(db: ^sq.DB, prev_ver: string) -> (did_work: bool, merr: string) {
+	run_migration_body :: proc(db: ^sq.DB, prev_ver: string, from_worker: bool, notes_roots: []Memory_Notes_Root) -> (did_work: bool, merr: string) {
 		if prev_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
 		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" || prev_ver == "12" {
 			if prev_ver == "9" {
@@ -814,10 +814,10 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 			if prev_ver == "9" || prev_ver == "10" {
 				if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
 			}
-			if prev_ver != "12" {
-				if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
-			}
-			if err := memory_migrate_v12_to_v13(db); err != "" do return false, err
+			if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
+			roots := notes_roots
+			if !from_worker && roots == nil do roots = memory_notes_dirs()[:]
+			if err := memory_migrate_v12_to_v13(db, roots); err != "" do return false, err
 		} else if prev_ver != MEMORY_SCHEMA_VERSION {
 			if derr := memory_create_schema(db, prev_ver); derr != "" do return false, derr
 			if prev_ver != "" {
@@ -843,13 +843,13 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 
 		// Re-check inside BEGIN IMMEDIATE so concurrent openers serialize cleanly.
 		prev_ver = memory_read_schema_version(db)
-		did_work, err = run_migration_body(db, prev_ver)
+		did_work, err = run_migration_body(db, prev_ver, from_worker, notes_roots)
 		if err != "" do return false, err
 		if cerr := sq.commit(db); cerr != "" do return false, cerr
 		ok_tx = true
 	} else {
 		prev_ver = memory_read_schema_version(db)
-		did_work, err = run_migration_body(db, prev_ver)
+		did_work, err = run_migration_body(db, prev_ver, from_worker, notes_roots)
 		if err != "" do return false, err
 	}
 	if !did_work do return false, ""
@@ -966,12 +966,15 @@ memory_migrate_v10_to_v11 :: proc(db: ^sq.DB) -> string {
 }
 
 @(private = "file")
-memory_table_exists :: proc(db: ^sq.DB, table: string) -> bool {
+memory_table_exists :: proc(db: ^sq.DB, table: string) -> (exists: bool, err: string) {
 	st, perr := sq.prepare_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1")
-	if perr != "" || st == nil do return false
+	if perr != "" do return false, perr
 	defer sq.finalize(st)
 	sq.bind_text(st, 1, table)
-	return sq.step(st) == sq.ROW
+	rc := sq.step(st)
+	if rc == sq.ROW do return true, ""
+	if rc == sq.DONE do return false, ""
+	return false, strings.clone_from_cstring(sq.errmsg(db), context.temp_allocator)
 }
 
 // Additive in-place migration v11 -> v12: a plain ts_ms index, so the daily expiry delete and the
@@ -983,30 +986,37 @@ memory_migrate_v11_to_v12 :: proc(db: ^sq.DB) -> string {
 }
 
 // Additive in-place migration v12 -> v13: purge retired MEMORY.md and daily/ rows from curated_fts,
-// chunks, and sources so upgrades from v9..v12 never leave stale archive entries searchable.
+// chunks, and sources using the caller's immutable notes-root snapshot and memory_archived_path.
 @(private = "package")
-memory_migrate_v12_to_v13 :: proc(db: ^sq.DB) -> string {
-	if memory_table_exists(db, "sources") && memory_table_exists(db, "chunks") && memory_table_exists(db, "curated_fts") {
-		roots := memory_notes_dirs()
+memory_migrate_v12_to_v13 :: proc(db: ^sq.DB, roots: []Memory_Notes_Root) -> string {
+	has_all := true
+	for tbl in ([3]string{"sources", "chunks", "curated_fts"}) {
+		ok, terr := memory_table_exists(db, tbl)
+		if terr != "" do return terr
+		if !ok {
+			has_all = false
+			break
+		}
+	}
+	if has_all && len(roots) > 0 {
 		paths := make([dynamic]string, context.temp_allocator)
-		st, perr := sq.prepare_any(db, "SELECT DISTINCT source_path FROM chunks WHERE kind = 'memory' UNION SELECT path FROM sources WHERE kind = 'memory'")
+		st, perr := sq.prepare_any(db, "SELECT path FROM sources WHERE kind = 'memory'")
 		if perr != "" do return perr
 		defer sq.finalize(st)
-		for sq.step(st) == sq.ROW {
+		for {
+			rc := sq.step(st)
+			if rc == sq.DONE do break
+			if rc != sq.ROW do return strings.clone_from_cstring(sq.errmsg(db), context.temp_allocator)
 			p := sq.column_text(st, 0)
 			if p == "" do continue
-			archived := false
 			for r in roots {
-				if within(p, r.dir) && memory_archived_path(p, r.dir, r.kind) {
-					archived = true
+				if within(p, r.dir) {
+					if memory_archived_path(p, r.dir, r.kind) {
+						append(&paths, strings.clone(p, context.temp_allocator))
+					}
 					break
 				}
 			}
-			if !archived {
-				low := strings.to_lower(p, context.temp_allocator)
-				archived = strings.has_suffix(low, "/memory/memory.md") || strings.contains(low, "/memory/daily/")
-			}
-			if archived do append(&paths, strings.clone(p, context.temp_allocator))
 		}
 		if len(paths) > 0 {
 			del_fts, e0 := sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
@@ -1324,7 +1334,7 @@ memory_is_doc_ext :: proc(name: string) -> bool {
 	return strings.has_suffix(low, ".md") || strings.has_suffix(low, ".markdown") || strings.has_suffix(low, ".txt")
 }
 
-@(private = "file")
+@(private = "package")
 Memory_Notes_Root :: struct {
 	dir:  string,
 	kind: string,
@@ -2929,7 +2939,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		memory_sync_test_in_pass_gate()
 	}
 	t0 := time.tick_now()
-	db, oerr := memory_open_db(job.db_path, from_worker = true)
+	db, oerr := memory_open_db(job.db_path, from_worker = true, notes_roots = job.notes_roots[:])
 	if oerr != "" do return stats, oerr
 	defer sq.close(db)
 
@@ -2942,7 +2952,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		ok_tx := false
 		defer if !ok_tx do sq.rollback(db)
 		if derr := memory_drop_tables(db); derr != "" do return stats, derr
-		if _, serr := memory_ensure_schema(db, in_tx = true); serr != "" do return stats, serr
+		if _, serr := memory_ensure_schema(db, in_tx = true, from_worker = true, notes_roots = job.notes_roots[:]); serr != "" do return stats, serr
 		if cerr := sq.commit(db); cerr != "" do return stats, cerr
 		ok_tx = true
 		sync.lock(&memory_sync.mu)

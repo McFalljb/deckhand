@@ -1749,31 +1749,39 @@ memory_index_archived_case_and_v11_migration :: proc(t: ^testing.T) {
 	h := mem_home(t, "archive-v11")
 	mem_dir := fmt.tprintf("%s/memory", h.notes)
 	testing.expect(t, tk_write(fmt.tprintf("%s/USER.md", mem_dir), "# User\nuser_kept_canary\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/reference/memory/daily/design.md", mem_dir), "# Design\nnested_legit_daily_canary\n"))
 	testing.expect(t, tk_write(fmt.tprintf("%s/Memory.md", mem_dir), "# Retired\nmixed_case_memory_canary\n"))
 	testing.expect(t, tk_write(fmt.tprintf("%s/Daily/2026-12-01.md", mem_dir), "# Daily\nmixed_case_daily_canary\n"))
-	// 1. Case-insensitive APFS archive exclusion on index + memory_open.
+	// 1. Case-insensitive APFS archive exclusion on index + memory_open, preserving nested legitimate notes.
 	ui := Caller{kind = .UI}
 	mem_rebuild(t, ui)
 	mem_hits(t, {query = "user_kept_canary", kind = "memory"}, ui, 1)
+	mem_hits(t, {query = "nested_legit_daily_canary", kind = "memory"}, ui, 1)
 	mem_hits(t, {query = "mixed_case_memory_canary", kind = "memory"}, ui, 0)
 	mem_hits(t, {query = "mixed_case_daily_canary", kind = "memory"}, ui, 0)
 
-	// 2. Additive v11 -> v13 migration purges stale MEMORY.md and Daily/ rows immediately while keeping USER.md,
-	//    and memory_open refuses stale chunk IDs for mixed-case archived paths even if somehow present before migration.
-	db, oerr := sq.open_readwrite(memory_db_path())
-	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
-	testing.expect_value(t, sq.exec(db, fmt.tprintf(`
-		INSERT INTO sources(path, kind, account_id, account_label, project_path, title, chunks_complete, mtime_ns, size, inode, updated_at) VALUES
-			('%s/Memory.md', 'memory', '', '', '', 'memory/Memory.md', 1, 1, 10, 1, 1),
-			('%s/Daily/2026-12-01.md', 'memory', '', '', '', 'memory/Daily/2026-12-01.md', 1, 1, 10, 2, 1);
-		INSERT INTO chunks(chunk_id, source_path, kind, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES
-			('stale-m', '%s/Memory.md', 'memory', '', '', '', '2026-12-01', 'memory/Memory.md', 1, 1, 'stale_v11_memory_canary'),
-			('stale-d', '%s/Daily/2026-12-01.md', 'memory', '', '', '', '2026-12-01', 'memory/Daily/2026-12-01.md', 1, 1, 'stale_v11_daily_canary');
-		INSERT INTO curated_fts(rowid, title, body)
-			SELECT rowid, title, body FROM chunks WHERE source_path IN ('%s/Memory.md', '%s/Daily/2026-12-01.md');
-	`, mem_dir, mem_dir, mem_dir, mem_dir, mem_dir, mem_dir)), "")
-	sq.close(db)
-	// Observable memory_open contract rejects mixed-case archived notes before migration even runs.
+	// 2. Additive v11 -> v13 migration purges stale Memory.md and Daily/ rows while keeping USER.md
+	//    and nested reference/memory/daily/design.md; memory_open refuses stale mixed-case archives before migration.
+	mem_real := fs_real(mem_dir)
+	seed_stale :: proc(t: ^testing.T, mem_real, ver: string) {
+		db, oerr := sq.open_readwrite(memory_db_path())
+		if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+		testing.expect_value(t, sq.exec(db, fmt.tprintf(`
+			INSERT INTO sources(path, kind, account_id, account_label, project_path, title, chunks_complete, mtime_ns, size, inode, updated_at) VALUES
+				('%s/Memory.md', 'memory', '', '', '', 'memory/Memory.md', 1, 1, 10, 1, 1),
+				('%s/Daily/2026-12-01.md', 'memory', '', '', '', 'memory/Daily/2026-12-01.md', 1, 1, 10, 2, 1);
+			INSERT INTO chunks(chunk_id, source_path, kind, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES
+				('stale-m', '%s/Memory.md', 'memory', '', '', '', '2026-12-01', 'memory/Memory.md', 1, 1, 'stale_v11_memory_canary'),
+				('stale-d', '%s/Daily/2026-12-01.md', 'memory', '', '', '', '2026-12-01', 'memory/Daily/2026-12-01.md', 1, 1, 'stale_v11_daily_canary');
+			INSERT INTO curated_fts(rowid, title, body)
+				SELECT rowid, title, body FROM chunks WHERE source_path IN ('%s/Memory.md', '%s/Daily/2026-12-01.md');
+		`, mem_real, mem_real, mem_real, mem_real, mem_real, mem_real)), "")
+		if ver != "" {
+			testing.expect_value(t, sq.exec(db, fmt.tprintf("UPDATE meta SET value = '%s' WHERE key = 'schema_version';", ver)), "")
+		}
+		sq.close(db)
+	}
+	seed_stale(t, mem_real, "")
 	testing.expect(t, !run_command(Memory_Open{id = "stale-m"}, ui).ok, "memory_open refuses Memory.md")
 	testing.expect(t, !run_command(Memory_Open{id = "stale-d"}, ui).ok, "memory_open refuses Daily/2026-12-01.md")
 
@@ -1784,10 +1792,38 @@ memory_index_archived_case_and_v11_migration :: proc(t: ^testing.T) {
 
 	migrated, merr := memory_open_db(memory_db_path())
 	if !testing.expectf(t, merr == "" && migrated != nil, "migrate v11->v13: %s", merr) do return
-	defer sq.close(migrated)
 	testing.expect_value(t, memory_read_schema_version(migrated), MEMORY_SCHEMA_VERSION)
 	testing.expect_value(t, tc_q_int(migrated, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"stale_v11_memory_canary\"'"), 0)
 	testing.expect_value(t, tc_q_int(migrated, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"stale_v11_daily_canary\"'"), 0)
 	testing.expect_value(t, tc_q_int(migrated, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"user_kept_canary\"'"), 1)
+	testing.expect_value(t, tc_q_int(migrated, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"nested_legit_daily_canary\"'"), 1)
 	testing.expect_value(t, memory_index_db_check(migrated), "")
+	sq.close(migrated)
+
+	// 3. Worker path uses its owned notes_roots snapshot even if UI settings change to another folder.
+	seed_stale(t, mem_real, "12")
+	old_home := state.settings.home_dir
+	state.settings.home_dir = "/tmp/unrelated-ui-home"
+	defer { state.settings.home_dir = old_home }
+	worker_roots := [1]Memory_Notes_Root{{dir = mem_real, kind = "memory", base = fs_real(h.notes)}}
+	wdb, werr := memory_open_db(memory_db_path(), from_worker = true, notes_roots = worker_roots[:])
+	if !testing.expectf(t, werr == "" && wdb != nil, "worker migrate v12->v13: %s", werr) do return
+	testing.expect_value(t, memory_read_schema_version(wdb), MEMORY_SCHEMA_VERSION)
+	testing.expect_value(t, tc_q_int(wdb, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"stale_v11_memory_canary\"'"), 0)
+	testing.expect_value(t, tc_q_int(wdb, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"stale_v11_daily_canary\"'"), 0)
+	testing.expect_value(t, tc_q_int(wdb, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"nested_legit_daily_canary\"'"), 1)
+	testing.expect_value(t, memory_index_db_check(wdb), "")
+	sq.close(wdb)
+
+	// 4. Minimal synthetic v12 DB lacking tool_calls upgrades cleanly to v13 with tool_calls created.
+	min_path := fmt.tprintf("%s.min12", memory_db_path())
+	raw_min, rerr := sq.open_readwrite(min_path)
+	if !testing.expectf(t, rerr == "" && raw_min != nil, "open minimal v12: %s", rerr) do return
+	testing.expect_value(t, sq.exec(raw_min, "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('schema_version', '12');"), "")
+	sq.close(raw_min)
+	min_db, min_err := memory_open_db(min_path)
+	if !testing.expectf(t, min_err == "" && min_db != nil, "migrate minimal v12->v13: %s", min_err) do return
+	defer sq.close(min_db)
+	testing.expect_value(t, memory_read_schema_version(min_db), MEMORY_SCHEMA_VERSION)
+	testing.expect_value(t, tc_q_int(min_db, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'"), 1)
 }

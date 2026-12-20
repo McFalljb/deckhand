@@ -1016,6 +1016,19 @@ disc_deps_finalize :: proc(
 			if !disc_is_agy_profile_path(wd, wd, &job.creds) && !disc_cred_match_path(wd, &job.creds, marks) {
 				append(&raw_watch, wd)
 			}
+			// If a tree dep is a symlink (or traverses a symlink to another location), also
+			// watch the logical link's parent directory (never widening to $HOME or /) so
+			// retargeting the symlink invalidates discovery even without another overlapping watch.
+			_, is_link, _ := path_lstat(e.path)
+			enorm := disc_norm_path(e.path)
+			wnorm := disc_norm_path(wd)
+			if is_link || (enorm != wnorm && !disc_path_under(enorm, wnorm)) {
+				if pwd := disc_watch_dir_for_dep(e.path, false, e.floor, home, real_home, env_home, real_env_home); pwd != "" && pwd != wd {
+					if !disc_is_agy_profile_path(pwd, pwd, &job.creds) && !disc_cred_match_path(pwd, &job.creds, marks) {
+						append(&raw_watch, pwd)
+					}
+				}
+			}
 		}
 	}
 	return Discovery_Deps {
@@ -2175,7 +2188,12 @@ discovery_note_closed :: proc() {
 		disc.stats.cancelled += 1
 	}
 	if disc.running && disc.running_view_driven {
-		sync.atomic_add(&disc.req_gen, 1)
+		new_gen := sync.atomic_add(&disc.req_gen, 1) + 1
+		// Preserve any queued mutation-driven scan so cancelling the in-flight view scan
+		// does not cause the mutation scan to fail disc_cancelled().
+		if disc.pending != nil && !disc.pending.view_driven {
+			disc.pending.req_gen = new_gen
+		}
 	}
 	has_mutation_job := (disc.running && !disc.running_view_driven) || (disc.pending != nil && !disc.pending.view_driven)
 	has_warm := disc.global != nil || len(disc.workspaces) > 0

@@ -139,21 +139,10 @@ watch_sync :: proc(at: time.Tick = {}) {
 	}
 	// a watcher that failed waits out its backoff: never a tight loop of failing streams
 	if watch.retry_at != {} && time.tick_diff(now, watch.retry_at) > 0 do return
-	// Track newly covered watch roots (or all roots after retry backoff recovery) so discovery
-	// can reconcile any edits that raced between initial scan and FSEvents starting SinceNow.
-	recovered := watch.fails_all > 0
-	prev_covered :: proc(f: string, prev: []string) -> bool {
-		for old in prev {
-			if old == f || (len(f) > len(old) && f[len(old)] == '/' && strings.has_prefix(f, old)) {
-				return true
-			}
-		}
-		return false
-	}
-	reconcile := make([dynamic]string, 0, len(keep), context.temp_allocator)
-	for f in keep {
-		if recovered || !prev_covered(f, watch.last_set[:]) do append(&reconcile, f)
-	}
+	// Reconcile every root in the new stream: dh_fsw_set stops the old stream before starting
+	// its replacement SinceNow, so adding or removing any folder creates a brief gap across all
+	// kept roots that discovery reconciles via FSE_WATCH_INSTALLED.
+	reconcile := keep[:]
 	for f in watch.last_set do delete(f, runtime.heap_allocator())
 	clear(&watch.last_set)
 	clear(&watch.last_ids)

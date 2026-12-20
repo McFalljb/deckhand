@@ -1525,6 +1525,7 @@ ui_cp_claude_mcp_discovery_invalidates_catalog :: proc(t: ^testing.T) {
 	claude_lists_reset()
 	claude_accounts_refresh()
 	defer {
+		discovery_reset()
 		claude_lists_reset()
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
@@ -1532,7 +1533,9 @@ ui_cp_claude_mcp_discovery_invalidates_catalog :: proc(t: ^testing.T) {
 		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
 	}
 
-	// Prime cache before .claude.json has any MCP server.
+	// Prime discovery + cache before .claude.json has any MCP server.
+	discovery_reset()
+	discovery_run_sync_for_test()
 	claude_lists_refresh_now()
 	_ = ui_supervisor_cp()
 	k0 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
@@ -1583,6 +1586,7 @@ ui_cp_mod_blame_invalidates_catalog :: proc(t: ^testing.T) {
 	state = {}
 	mod_host_reset(mods_d, no_spawn = true)
 	defer {
+		discovery_reset()
 		mod_host_reset(no_spawn = true)
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
@@ -1661,6 +1665,8 @@ ui_cp_settings_models_key_and_focus_refresh :: proc(t: ^testing.T) {
 	}
 
 	// 1. Warm Settings_Models while unfocused on Settings: refresh must NOT fire yet.
+	discovery_reset()
+	discovery_run_sync_for_test()
 	when TEST_HOOKS && ODIN_TEST do sync.atomic_store(&pi_models_refresh_calls, 0)
 	_ = ui_supervisor_cp()
 	testing.expect(t, ui_sup.cp_cache.settings_models.valid, "Settings_Models warmed while Tools open")

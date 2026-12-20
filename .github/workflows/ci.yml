@@ -157,17 +157,18 @@ jobs:
   # and UI hosts and the signed hooks holder), then runs its chunks (--package PKG --shard I/N,
   # balanced by tests/unit-weights.json; the package's timing tests alone and last on its shard 1).
   # No artifact hand-off: they start with the other macOS jobs and leave the runners to the scenes.
-  # More shards for a package: add matrix rows (each I/N of the same N); with unit checks and scenes
-  # build that is past the account's 5 macOS runners, where a shard waits for a runner instead.
+  # The window's tests in two jobs on a pull request (5 macOS jobs, then the one scene job on scenes
+  # build's runner), in one on main (4, so two of the 4 scene shards start as soon as the build is
+  # done: the account runs at most 5 macOS jobs). More shards: more rows, each I/N of the same N.
   unit:
     runs-on: macos-15 # arm64
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { pkg: src/core, shard: 1/1, id: core-1 }
-          - { pkg: src, shard: 1/1, id: src-1 }
+        include: ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"pkg":"src/core","shard":"1/1","id":"core-1"},{"pkg":"src","shard":"1/2","id":"src-1"},{"pkg":"src","shard":"2/2","id":"src-2"}]'
+          || '[{"pkg":"src/core","shard":"1/1","id":"core-1"},{"pkg":"src","shard":"1/1","id":"src-1"}]') }}
     name: unit (${{ matrix.pkg }} ${{ matrix.shard }})
     env:
       # the tests mostly wait on files and child processes (`unit: CPU` in the summary)

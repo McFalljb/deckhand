@@ -105,7 +105,7 @@ copilot_mcp_name_ok :: proc(name: string) -> bool {
 		if ch <= 0x20 || ch == 0x7f || ch == '=' do return false
 	}
 	for r in name {
-		if unicode.is_white_space(r) do return false
+		if unicode.is_white_space(r) || (r >= 0x80 && r <= 0x9f) do return false
 	}
 	return true
 }

@@ -522,13 +522,14 @@ usage_claude_report_apply :: proc(c: Claude_Usage_Report) -> (Result, bool) {
 		// sources: claude_start's (its saved flags with the Default flags line), and never more than
 		// its saved flags alone allow, the defaults having perhaps changed since (fail closed)
 		cwd := tab.cwd != "" && os.is_dir(tab.cwd) ? tab.cwd : (s != nil ? s.cwd : "")
-		with, wok := usage_claude_sources(claude_with_defaults(ct.args))
+		eff_args := claude_with_defaults(ct.args)
+		with, wok := usage_claude_sources(eff_args)
 		own, ook := usage_claude_sources(ct.args)
 		sok := wok && ook
 		sources := sok ? with & own : {}
-		// Match claude_materialize: when managed_only is active and the tab's saved flags did not
-		// pass an explicit --setting-sources, keep .User excluded across Core restart.
-		if sok && !usage_has_setting_sources_flag(ct.args) {
+		// Match claude_materialize: when managed_only is active and neither the tab's saved flags
+		// nor Claude's Default flags passed an explicit --setting-sources, keep .User excluded across Core restart.
+		if sok && !usage_has_setting_sources_flag(eff_args) {
 			pid := s != nil ? s.project_id : 0
 			ws, _ := catalog_workspace_key(pid)
 			if ws == "" && cwd != "" do ws, _ = filepath.clean(cwd, context.temp_allocator)

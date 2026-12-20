@@ -61,6 +61,10 @@ runs:
       shell: bash
       run: |
         if [ "$RUNNER_OS" = macOS ]; then
+          # TEMP diag: what scripts/cache-archive.sh's reuse check sees
+          echo "vendor diag: clang=$(command -v clang) xcrun=$(command -v xcrun) SDKROOT=${SDKROOT-unset} CPATH=${CPATH-unset}"
+          echo "vendor diag: xcrun defaults=[$(xcrun /bin/sh -c 'printf "%s:%s" "$CPATH" "$SDKROOT"')] sdk=$(xcrun --sdk macosx --show-sdk-path)"
+          echo "vendor diag: /usr/local/include: $(ls -A /usr/local/include 2>&1 | head -8 | tr '\n' ' ')"
           fingerprint=$( { clang --version; xcrun --sdk macosx --show-sdk-build-version; } | shasum -a 256)
         else
           fingerprint=$( { cc --version; getconf GNU_LIBC_VERSION; } | shasum -a 256)

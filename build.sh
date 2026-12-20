@@ -521,7 +521,7 @@ test_guards() {
     sh tests/check-scoped-kills-test.sh
   fi
 }
-# the Python tools' tests (a job of their own: tests/unit_test.py alone takes ~25 s, mostly waits)
+# the Python tools' tests (a job of their own: tests/unit_test.py runs its tests in parallel, ~6 s of waits)
 test_runner_tests() {
   # the scenes runner's --changed selection (no app, no git)
   python3 -B tests/scenes_test.py -q
@@ -629,11 +629,13 @@ case "$MODE" in
       if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
         test_start javascript scripts/test-js.sh
       fi
-      test_start runner-tests test_runner_tests
       test_start guards test_guards
-      test_start targets test_targets
-      test_start wires test_wires
       test_start link-check check_link_minos src
+      # the Lua UI runtime and the headless UI host (src/uilua, tools/deckhand-ui-host)
+      test_start uilua test_uilua
+      test_start wires test_wires
+      test_start runner-tests test_runner_tests
+      test_start targets test_targets
       # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
       test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false $ODIN_MODULE_PER_FILE
       test_start bindings test_bindings
@@ -641,8 +643,6 @@ case "$MODE" in
         test_start fake-app build_fake_app
         # sandboxed Lua 5.4 runtime (`deckhand do`)
         test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
-        # the Lua UI runtime and the headless UI host (src/uilua, tools/deckhand-ui-host)
-        test_start uilua test_uilua
       fi
     fi
     # every job but the unit tests done (the unit job is not counted): their timing group may start

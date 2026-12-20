@@ -466,11 +466,11 @@ prompts_launch_files_for :: proc(harness, cwd: string, tools: ^Catalog_Launch = 
 // via FD-anchored openat + O_NOFOLLOW reads (allow_cut = false), omitting any symlinked, parent-swapped,
 // oversized, unreadable, or toggled-off prompt.
 @(private = "package")
-prompts_export_claude_commands :: proc(project_cwd: string = "", allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> [dynamic]Subagent_Staged_File {
+prompts_export_claude_commands :: proc(project_cwd: string = "", allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> [dynamic]Fsio_Stage_File {
 	prompts := prompts_collect_active("claude", project_cwd, tools, read_body = true, allocator = context.temp_allocator)
-	out := make([dynamic]Subagent_Staged_File, 0, len(prompts), allocator)
+	out := make([dynamic]Fsio_Stage_File, 0, len(prompts), allocator)
 	for pf in prompts {
-		append(&out, Subagent_Staged_File{
+		append(&out, Fsio_Stage_File{
 			rel  = fmt.aprintf("commands/%s.md", pf.name, allocator = allocator),
 			data = strings.clone(pf.body, allocator),
 			exec = false,

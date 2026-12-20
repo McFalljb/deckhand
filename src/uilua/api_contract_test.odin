@@ -24,9 +24,9 @@ UI_VM_SRC :: #directory + "/../lua_sandbox/ui_vm.odin"
 RELOAD_SRC :: #directory + "/reload.odin"
 @(private = "file")
 DOC :: #directory + "/../../docs/UI-API.md"
-// set by ui.slot / ui.use / ui.component, or the action table's own: not props a component passes
+// Set by constructors, not props a component passes.
 @(private = "file")
-INTERNAL_FIELDS := [?]string{"t", "_line", "action", "args", "id", "slot"}
+INTERNAL_FIELDS := [?]string{"t", "_line", "id", "slot"}
 
 // "" when got and want hold the same strings in the same order, else what differs.
 @(private = "file")
@@ -76,24 +76,28 @@ source_names :: proc(src: string, prefixes: []string, skip: []string) -> []strin
 	return out[:]
 }
 
-// The walker's props, from ui_walk_node's own source (and the on_<event> fields).
+// Read the dispatch itself (including on_<event>), not the error strings or node kinds.
+// Also catch direct field probes added outside the dispatch.
 @(private = "file")
 walker_props :: proc(t: ^testing.T) -> []string {
 	data, err := os.read_entire_file(UI_VM_SRC, context.temp_allocator)
 	testing.expect(t, err == nil, "reads ui_vm.odin")
 	src := string(data)
-	a, b := strings.index(src, "ui_walk_node :: proc"), strings.index(src, "ui_top_string :: proc")
-	testing.expect(t, a > 0 && b > a, "ui_walk_node's source")
-	if a <= 0 || b <= a do return nil
-	pre := make([dynamic]string, context.temp_allocator)
-	for f in ([]string{"get_str", "get_num", "get_bool", "field", "size", "token", "get_name"}) do for v in ([]string{"idx", "ev"}) do append(&pre, fmt.tprintf("ui_%s(L, %s, \"", f, v))
-	props := source_names(src[a:b], pre[:], INTERNAL_FIELDS[:])
+	a := strings.index(src, "ui_node_props :: proc")
+	b, c := strings.index(src, "ui_walk_node :: proc"), strings.index(src, "ui_top_string :: proc")
+	if !testing.expect(t, a > 0 && b > a && c > b, "node prop dispatch and walk source") do return nil
 	out := make([dynamic]string, context.temp_allocator)
-	append(&out, ..props)
-	for f in ([]string{"on_press", "on_change", "on_submit", "on_select", "on_toggle", "on_drop", "on_context", "on_double_click", "on_drag"}) {
-		testing.expectf(t, strings.contains(src, fmt.tprintf("= %q", f)), "ui_vm.odin reads %s", f)
-		if !slice.contains(out[:], f) do append(&out, f)
+	append(&out, ..source_names(src[a:b], {`case "`}, INTERNAL_FIELDS[:]))
+	for name in uiir.EVENT_NAMES {
+		field := fmt.tprintf("on_%s", name)
+		testing.expectf(t, slice.contains(out[:], field), "the walker dispatches %s", field)
 	}
+	probes := source_names(src[a:c], {`ui_field(L, idx, "`, `ui_get_str(L, idx, "`, `lua_getfield(L, idx, "`}, INTERNAL_FIELDS[:])
+	for f in probes do if !slice.contains(out[:], f) do append(&out, f)
+	// The action table's own keys are not node props; in particular, its kind
+	// must not hide a missing "kind" case for surface/native nodes.
+	events := source_names(src[b:c], {`ui_field(L, ev, "`, `ui_get_str(L, ev, "`}, {"action", "args", "kind"})
+	for f in events do if !slice.contains(out[:], f) do append(&out, f)
 	slice.sort(out[:])
 	return out[:]
 }
@@ -152,9 +156,19 @@ api_lua_matches_the_odin :: proc(t: ^testing.T) {
 	slice.sort(fields)
 	testing.expectf(t, list_diff(component_fields_read(t), fields) == "", "UI_COMPONENT_FIELDS is what the host reads: %s", list_diff(component_fields_read(t), fields))
 	check(t, vm, "component_fields", lua.UI_COMPONENT_FIELDS[:])
-	// the theme tokens: the default theme's names, in both appearances
 	pkg := bundled_pkg(t)
 	defer package_destroy(&pkg)
+	// Stock slots come from the bundled layouts; repeated placements count once.
+	slots := make([dynamic]string, context.temp_allocator)
+	for f in pkg.files {
+		for name in source_names(f.source, {`ui.slot("`}, slots[:]) do append(&slots, name)
+	}
+	slice.sort(slots[:])
+	stock := api_list(t, vm, "slots")
+	slice.sort(stock)
+	testing.expect_value(t, list_diff(stock, slots[:]), "")
+
+	// the theme tokens: the default theme's names, in both appearances
 	tvm, _ := lua.ui_vm_create({})
 	defer lua.ui_vm_destroy(tvm)
 	for f in pkg.files do if f.path == "deckhand/themes/study06.lua" {
@@ -170,6 +184,26 @@ api_lua_matches_the_odin :: proc(t: ^testing.T) {
 	nk := slice.enumerated_array(&uiir.NODE_KIND_NAMES)[1:]
 	testing.expect(t, list_diff(nk[:len(nk) - 1], nk) != "", "a dropped node kind is caught")
 	testing.expect(t, list_diff(lua.UI_DECK_UI_NAMES[:], lua.UI_DECK_UI_NAMES[1:]) != "", "an extra deck.ui method is caught")
+}
+
+// Seed every projection so a missing value cannot masquerade as an access denial.
+@(test)
+api_selector_access :: proc(t: ^testing.T) {
+	vm := api_vm(t)
+	defer lua.ui_vm_destroy(vm)
+	bundled := api_list(t, vm, "bundled_selectors")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	for name in api_list(t, vm, "selectors") {
+		testing.expect(t, host_set_view(&h, name, `{}`))
+		for trusted in ([]bool{false, true}) {
+			h.bundled_view = trusted
+			text, ok := host_view_fn(&h, name)
+			allowed := trusted || !slice.contains(bundled, name)
+			testing.expectf(t, ok == allowed && (text != "") == allowed, "%s: bundled=%v, expected access=%v", name, trusted, allowed)
+		}
+	}
 }
 
 // The functions really registered on ui, deck, deck.ui, deck.actions and deck.timer (every key
@@ -248,12 +282,28 @@ ui_api_doc_matches :: proc(t: ^testing.T) {
 	fields := [?]string {
 		"node_kinds", "ui_functions", "deck_functions", "deck_ui", "deck_actions", "deck_timer", "surface_kinds", "native_kinds",
 		"events", "profiles", "tones", "weights", "aligns", "motions", "navs", "lives", "roles", "action_kinds", "view_kinds",
-		"trusts", "component_fields", "props", "slots", "selectors", "tokens", "kit",
+		"trusts", "component_fields", "props", "slots", "selectors", "bundled_selectors", "tokens", "kit",
 	}
 	named := 0
 	for f in fields {
 		pre := prefixed[f] or_else ""
-		for name in api_list(t, vm, f) {
+		names := api_list(t, vm, f)
+		// Compare these lists exactly, not just mentions elsewhere in the manual.
+		marker := ""
+		switch f {
+		case "selectors":         marker = "Selectors: "
+		case "bundled_selectors": marker = "Bundled-only selectors: "
+		case "slots":             marker = "Slots of the stock shell: "
+		}
+		if marker != "" {
+			_, _, rest := strings.partition(doc, marker)
+			list, _, _ := strings.partition(rest, "`.")
+			got := strings.split(strings.trim_prefix(list, "`"), "`, `", context.temp_allocator)
+			testing.expectf(t, slice.equal(got, names), "docs/UI-API.md %s: %s", f, list_diff(got, names))
+			named += len(names)
+			continue
+		}
+		for name in names {
 			// ui.slot is a function, not a constructor call ui.slot{}
 			want := fmt.tprintf("`%s%s`", pre, name)
 			if f == "node_kinds" && name == "slot" do want = "`ui.slot("

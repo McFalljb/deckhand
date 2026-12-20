@@ -377,7 +377,7 @@ skill_verify_split_argv :: proc(raw: string, allocator := context.temp_allocator
 	s := strings.trim_space(raw)
 	if s == "" do return nil, false, "empty verify command"
 
-	toks, terr := shell_tokenize_texts(s, SHELL_TOK_SKILL_VERIFY, allocator)
+	toks, terr := shell_tokenize_texts(s, SHELL_MODE_STANDARD, allocator, strict = true)
 	#partial switch terr {
 	case .Trailing_Backslash:
 		return nil, false, "trailing backslash in verify command"

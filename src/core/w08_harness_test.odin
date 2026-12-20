@@ -1453,7 +1453,7 @@ library_prompts_review_regressions :: proc(t: ^testing.T) {
 			testing.expect(t, posix.symlink(cd, cp) == .OK)
 			testing.expect(t, memory_is_symlink_path(clean_parent))
 
-			remove_entry_at(pfd, "victim")
+			fsio_remove_tree_at(pfd, "victim")
 			posix.close(pfd)
 
 			testing.expect(t, !os.exists(fmt.tprintf("%s/victim", clean_moved)), "pinned parent's victim tree must be removed")

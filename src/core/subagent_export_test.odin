@@ -355,7 +355,7 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 	prev_len := len(state.open_sessions)
 	append(&state.open_sessions, Open_Session{id = tab_a, tabs = tabs})
 	defer {
-		agy_staged_forget(tab_a)
+		subagent_staged_forget(.Agy, tab_a)
 		for len(state.open_sessions) > prev_len {
 			s := pop(&state.open_sessions)
 			delete(s.tabs)
@@ -388,7 +388,7 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 	testing.expect(t, !os.exists(fmt.tprintf("%s/agents/auditor.md", link_path)), "swapped symlink points to new immutable dir")
 
 	// Once tab A is forgotten, backdated old dir is GC'd on next stage.
-	agy_staged_forget(tab_a)
+	subagent_staged_forget(.Agy, tab_a)
 	_ = os.write_entire_file(custom_path, transmute([]u8)string("---\ndescription: Restored\n---\nRestored.\n"))
 	staged3 := subagent_stage_agy_plugin(0, context.temp_allocator)
 	testing.expect(t, staged3 != staged2, "third agy hash staged")
@@ -490,7 +490,7 @@ subagent_export_copilot_plugin_frontmatter_30k_cap_and_gc :: proc(t: ^testing.T)
 	prev_len := len(state.open_sessions)
 	append(&state.open_sessions, Open_Session{id = tab_id, tabs = tabs})
 	defer {
-		copilot_staged_forget(tab_id)
+		subagent_staged_forget(.Copilot, tab_id)
 		for len(state.open_sessions) > prev_len {
 			s := pop(&state.open_sessions)
 			delete(s.tabs)

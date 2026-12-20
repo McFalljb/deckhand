@@ -899,12 +899,7 @@ harness_claude_tab :: proc(r: ^Rd) -> Harness {
 	v, has := r.obj["harness"]
 	if !has do return .Claude
 	s, _ := v.(json.String)
-	switch string(s) {
-	case "claude":  return .Claude
-	case "codex":   return .Codex
-	case "agy":     return .Agy
-	case "copilot": return .Copilot
-	}
+	if h, ok := harness_from_id(string(s)); ok && h != .Pi do return h
 	if r.err == "" do r.err = "harness must be claude, codex, agy or copilot"
 	return .Claude
 }

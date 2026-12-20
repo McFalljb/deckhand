@@ -10,10 +10,7 @@ package core
 //   - <export_root>/claude-deckhand/<sha256-16>/
 //     (immutable content-addressed Claude Code plugin directory staged at claude_start)
 
-import "core:crypto"
-import "core:crypto/sha2"
 import "core:encoding/endian"
-import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -361,12 +358,6 @@ CLAUDE_STAGED_GC_MAX_AGE_SECS :: 7 * 24 * 60 * 60
 @(private = "package")
 claude_staged_gc_max_age_override: i64 = -1
 
-// Live Claude tab -> staged plugin content hash (16 hex chars) for safe GC.
-@(private = "file")
-claude_staged_mu: sync.Mutex
-@(private = "file")
-claude_staged_tabs: map[u64]string
-
 // ---- role, path, and text helpers ----
 
 subagent_profiles_dir :: proc(allocator := context.temp_allocator) -> string {
@@ -412,7 +403,7 @@ subagent_role_meta :: proc(role: string) -> (meta: Subagent_Role_Meta, ok: bool)
 // either an empty frontmatter block (`---\n---`) or a non-blank first line with at least one `key:` line.
 @(private = "package")
 subagent_strip_yaml_frontmatter :: proc(text: string) -> string {
-	sp := frontmatter_split(text, SUBAGENT_FM_SPLIT_OPTS)
+	sp := frontmatter_split(text, reject_horizontal_rule = true)
 	if sp.closed && (sp.is_empty_block || sp.has_key) {
 		return sp.body
 	}
@@ -1778,7 +1769,8 @@ SUBAGENT_PROFILE_HASH_ABSENT :: "absent"
 @(private = "package")
 subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
 	if text == "" do return false
-	s := fm_normalize_text(text, strip_nul = true, strip_all_boms = true, normalize_cr = true, allocator = context.temp_allocator)
+	s := fm_normalize_text(text, strip_nul = true, allocator = context.temp_allocator)
+	for strings.has_prefix(s, "\xef\xbb\xbf") do s = s[3:]
 	trimmed := strings.trim_left_space(s)
 	if strings.has_prefix(trimmed, "---") {
 		return true
@@ -1793,7 +1785,7 @@ subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
 // (if present) and remaining body text without re-serializing or dropping unknown keys/comments.
 @(private = "package")
 subagent_split_raw_frontmatter :: proc(raw: string) -> (fm_prefix, body: string, has_fm: bool) {
-	sp := frontmatter_split(raw, SUBAGENT_FM_SPLIT_OPTS)
+	sp := frontmatter_split(raw, reject_horizontal_rule = true)
 	if sp.closed && (sp.is_empty_block || sp.has_key) {
 		return sp.header, sp.body, true
 	}
@@ -2624,13 +2616,13 @@ subagent_convert_native_to_canonical :: proc(cf: Subagent_Custom_File, raw, targ
 					k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
 					v := strings.trim_space(lt[colon + 1:])
 					if k == "disallowedtools" && len(fm.exclude_tools) == 0 {
-						dis := fm_parse_inline_list(fm_unquote(v, strip_comments = false, allocator = context.temp_allocator), context.temp_allocator)
+						dis := fm_parse_inline_list(fm_unquote(v, allocator = context.temp_allocator), context.temp_allocator)
 						if len(dis) > 0 {
 							fm.exclude_tools = dis
 							continue
 						}
 					} else if k == "effort" && fm.thinking == "" {
-						ev := strings.to_lower(fm_strip_outer_quotes(v), context.temp_allocator)
+						ev := strings.to_lower(fm_unquote(v, allocator = context.temp_allocator), context.temp_allocator)
 						if norm, ok := subagent_thinking_valid(ev); ok && norm != "" {
 							fm.thinking = norm
 							continue
@@ -2938,13 +2930,6 @@ subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Re
 
 // ---- content-addressed immutable Claude Code plugin staging ----
 
-@(private = "file")
-Claude_Staged_File :: struct {
-	rel:  string,
-	data: string,
-	exec: bool,
-}
-
 @(private = "package")
 subagent_claude_model_name :: proc(raw_model: string, allocator := context.temp_allocator) -> string {
 	s := strings.trim_space(raw_model)
@@ -3085,299 +3070,10 @@ subagent_profiles_claude_effective_digest :: proc() -> u64 {
 	return subagent_export_claude_effective_digest()
 }
 
-@(private = "file")
-claude_stage_write_all_fd :: proc(fd: posix.FD, bytes: []u8) -> bool {
-	written := 0
-	for written < len(bytes) {
-		n := posix.write(fd, &bytes[written], uint(len(bytes)) - uint(written))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false
-		}
-		if n == 0 do return false
-		written += int(n)
-	}
-	return true
-}
-
-@(private = "package")
-claude_stage_write_file :: proc(path, data: string, exec: bool) -> bool {
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	mode: posix.mode_t = exec ? {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH} : {.IRUSR, .IWUSR, .IRGRP, .IROTH}
-	fd := posix.open(cpath, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, mode)
-	if fd < 0 do return false
-	ok := claude_stage_write_all_fd(fd, transmute([]u8)data)
-	posix.close(fd)
-	return ok
-}
-
-@(private = "package")
-claude_stage_mkdir :: proc(path: string) -> bool {
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	if posix.mkdir(cpath, {.IRUSR, .IWUSR, .IXUSR}) == .OK do return true
-	return posix.errno() == .EEXIST
-}
-
-@(private = "file")
-claude_stage_hash_is_hex16 :: proc(s: string) -> bool {
-	if len(s) != 16 do return false
-	for i in 0 ..< 16 {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) do return false
-	}
-	return true
-}
-
-@(private = "package")
-claude_staged_forget :: proc(tab_id: u64) {
-	if tab_id == 0 do return
-	sync.lock(&claude_staged_mu)
-	defer sync.unlock(&claude_staged_mu)
-	if h, ok := claude_staged_tabs[tab_id]; ok {
-		delete(h)
-		delete_key(&claude_staged_tabs, tab_id)
-	}
-	if len(claude_staged_tabs) == 0 && claude_staged_tabs != nil {
-		delete(claude_staged_tabs)
-		claude_staged_tabs = nil
-	}
-}
-
-@(private = "package")
-claude_stage_touch_mtime :: proc(path: string) {
-	now_sec := time.now()._nsec / 1_000_000_000
-	times := [2]posix.timespec{
-		{tv_sec = posix.time_t(now_sec), tv_nsec = 0},
-		{tv_sec = posix.time_t(now_sec), tv_nsec = 0},
-	}
-	_ = posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(path, context.temp_allocator), &times, {.SYMLINK_NOFOLLOW})
-}
-
-@(private = "file")
-claude_stage_touch_mtime_at :: proc(dir_fd: posix.FD, name: string) {
-	if dir_fd < 0 || name == "" do return
-	now_sec := time.now()._nsec / 1_000_000_000
-	times := [2]posix.timespec{
-		{tv_sec = posix.time_t(now_sec), tv_nsec = 0},
-		{tv_sec = posix.time_t(now_sec), tv_nsec = 0},
-	}
-	_ = posix.utimensat(dir_fd, strings.clone_to_cstring(name, context.temp_allocator), &times, {.SYMLINK_NOFOLLOW})
-}
-
-@(private = "file")
-claude_stage_mkdirat_excl :: proc(pfd: posix.FD, name: string) -> bool {
-	if pfd < 0 || name == "" || name == "." || name == ".." || strings.contains_any(name, "/\\") do return false
-	return posix.mkdirat(pfd, fio_c(strings.clone_to_cstring(name, context.temp_allocator)), {.IRUSR, .IWUSR, .IXUSR}) == .OK
-}
-
-@(private = "file")
-claude_stage_open_rel_dir :: proc(root_fd: posix.FD, rel_dir: string) -> posix.FD {
-	if root_fd < 0 do return -1
-	cur := posix.dup(root_fd)
-	if cur < 0 do return -1
-	if rel_dir == "" || rel_dir == "." do return cur
-	for seg in strings.split(rel_dir, "/", context.temp_allocator) {
-		if seg == "" || seg == "." || seg == ".." {
-			posix.close(cur)
-			return -1
-		}
-		next := posix.openat(cur, fio_c(strings.clone_to_cstring(seg, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-		posix.close(cur)
-		if next < 0 do return -1
-		st: posix.stat_t
-		if posix.fstat(next, &st) != .OK || !posix.S_ISDIR(st.st_mode) {
-			posix.close(next)
-			return -1
-		}
-		cur = next
-	}
-	return cur
-}
-
-@(private = "file")
-claude_stage_write_file_at :: proc(root_fd: posix.FD, rel, data: string, exec: bool) -> bool {
-	rel_dir := filepath.dir(rel)
-	base := filepath.base(rel)
-	if base == "" || base == "." || base == ".." || strings.contains_any(base, "/\\") do return false
-	pfd := claude_stage_open_rel_dir(root_fd, rel_dir)
-	if pfd < 0 do return false
-	defer posix.close(pfd)
-	mode: posix.mode_t = exec ? {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH} : {.IRUSR, .IWUSR, .IRGRP, .IROTH}
-	fd := posix.openat(pfd, fio_c(strings.clone_to_cstring(base, context.temp_allocator)), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, mode)
-	if fd < 0 do return false
-	ok := claude_stage_write_all_fd(fd, transmute([]u8)data)
-	posix.close(fd)
-	return ok
-}
-
-@(private = "package")
-claude_staged_gc_fd_locked :: proc(stage_root_fd: posix.FD, keep: map[string]bool) {
-	if stage_root_fd < 0 do return
-	max_age := claude_staged_gc_max_age_override >= 0 ? claude_staged_gc_max_age_override : CLAUDE_STAGED_GC_MAX_AGE_SECS
-	now_sec := time.now()._nsec / 1_000_000_000
-	list_fd := posix.dup(stage_root_fd)
-	if list_fd < 0 do return
-	dp := posix.fdopendir(list_fd)
-	if dp == nil {
-		posix.close(list_fd)
-		return
-	}
-	names := make([dynamic]string, 0, 16, context.temp_allocator)
-	for {
-		ent := posix.readdir(dp)
-		if ent == nil do break
-		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
-		if nm == "." || nm == ".." || strings.has_prefix(nm, ".tmp-") do continue
-		if !claude_stage_hash_is_hex16(nm) do continue
-		if keep[nm] do continue
-		append(&names, nm)
-	}
-	posix.closedir(dp)
-	for nm in names {
-		st: posix.stat_t
-		if posix.fstatat(stage_root_fd, fio_c(strings.clone_to_cstring(nm, context.temp_allocator)), &st, {.SYMLINK_NOFOLLOW}) != .OK do continue
-		if posix.S_ISLNK(st.st_mode) || !posix.S_ISDIR(st.st_mode) do continue
-		age := now_sec - i64(st.st_mtim.tv_sec)
-		if age < max_age do continue
-		remove_entry_at(stage_root_fd, nm)
-	}
-}
-
-@(private = "package")
-claude_staged_gc_locked :: proc(real_stage_root: string, keep: map[string]bool) {
-	root_fd, _, ok := open_verified_dir_fd(real_stage_root)
-	if !ok do return
-	defer posix.close(root_fd)
-	claude_staged_gc_fd_locked(root_fd, keep)
-}
-
-@(private = "file")
-claude_staged_track_and_gc :: proc(tab_id: u64, cur_hash: string, stage_root_fd: posix.FD) {
-	keep := make(map[string]bool, 8, context.temp_allocator)
-	keep[strings.clone(cur_hash, context.temp_allocator)] = true
-
-	sync.lock(&claude_staged_mu)
-	defer sync.unlock(&claude_staged_mu)
-
-	if tab_id != 0 {
-		if old, ok := claude_staged_tabs[tab_id]; ok {
-			delete(old)
-		}
-		if claude_staged_tabs == nil {
-			claude_staged_tabs = make(map[u64]string)
-		}
-		claude_staged_tabs[tab_id] = strings.clone(cur_hash)
-	}
-
-	stale_ids := make([dynamic]u64, 0, 4, context.temp_allocator)
-	for tid, h in claude_staged_tabs {
-		if tid == tab_id {
-			keep[strings.clone(h, context.temp_allocator)] = true
-			continue
-		}
-		_, tab, _ := find_tab(tid)
-		alive := false
-		if tab != nil && tab.status == .Running {
-			if ct, is_cl := tab.kind.(Agent_Tab); is_cl && agent_tab_harness(ct.harness) == .Claude {
-				alive = true
-			}
-		}
-		if alive {
-			keep[strings.clone(h, context.temp_allocator)] = true
-		} else {
-			append(&stale_ids, tid)
-		}
-	}
-	for tid in stale_ids {
-		if old, ok := claude_staged_tabs[tid]; ok {
-			delete(old)
-			delete_key(&claude_staged_tabs, tid)
-		}
-	}
-
-	claude_staged_gc_fd_locked(stage_root_fd, keep)
-}
-
-// Verifies strictly relative to `stage_root_fd` that child directory `name` is a non-symlink
-// tree inside `real_stage_root`, with non-symlink required subdirectories (including `commands/`
-// when `has_commands`, and absent when `!has_commands`), exact `commands/` entry count, and
-// every expected file present as a non-symlink regular file with exact content.
-@(private = "file")
-claude_staged_dir_verified :: proc(stage_root_fd: posix.FD, real_stage_root, name: string, files: []Claude_Staged_File, has_commands: bool) -> bool {
-	if stage_root_fd < 0 || name == "" || name == "." || name == ".." || strings.contains_any(name, "/\\") do return false
-	tfd := posix.openat(stage_root_fd, fio_c(strings.clone_to_cstring(name, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-	if tfd < 0 do return false
-	defer posix.close(tfd)
-	tst: posix.stat_t
-	if posix.fstat(tfd, &tst) != .OK || !posix.S_ISDIR(tst.st_mode) do return false
-	expected_target := fmt.tprintf("%s/%s", real_stage_root, name)
-	real_target := strings.trim_right(fd_real_path(tfd), "/")
-	if real_target == "" || real_target != expected_target || !within(real_target, real_stage_root) do return false
-
-	req_dirs := [?]string{".claude-plugin", "hooks", "skills", "skills/deckhand", "bin", "agents"}
-	for rel_d in req_dirs {
-		dfd := claude_stage_open_rel_dir(tfd, rel_d)
-		if dfd < 0 do return false
-		posix.close(dfd)
-	}
-
-	expected_cmds := 0
-	for f in files do if strings.has_prefix(f.rel, "commands/") do expected_cmds += 1
-	if has_commands {
-		cfd := posix.openat(tfd, fio_c("commands"), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-		if cfd < 0 do return false
-		cst: posix.stat_t
-		if posix.fstat(cfd, &cst) != .OK || !posix.S_ISDIR(cst.st_mode) {
-			posix.close(cfd)
-			return false
-		}
-		dp := posix.fdopendir(cfd)
-		if dp == nil {
-			posix.close(cfd)
-			return false
-		}
-		actual_cmds := 0
-		for {
-			ent := posix.readdir(dp)
-			if ent == nil do break
-			nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
-			if nm == "." || nm == ".." do continue
-			actual_cmds += 1
-		}
-		posix.closedir(dp)
-		if actual_cmds != expected_cmds do return false
-	} else {
-		cst: posix.stat_t
-		if posix.fstatat(tfd, fio_c("commands"), &cst, {.SYMLINK_NOFOLLOW}) == .OK || posix.errno() != .ENOENT do return false
-	}
-
-	for f in files {
-		rel_dir := filepath.dir(f.rel)
-		base := filepath.base(f.rel)
-		pfd := claude_stage_open_rel_dir(tfd, rel_dir)
-		if pfd < 0 do return false
-		r := fsio_read_at(pfd, base, {
-			max_bytes       = max(len(f.data), 1),
-			allow_cut       = false,
-			nofollow        = true,
-			resolve_real    = true,
-			check_hardlinks = true,
-			use_fsnap       = false,
-		}, context.temp_allocator)
-		posix.close(pfd)
-		full := fmt.tprintf("%s/%s", real_target, f.rel)
-		if r.err != .None || r.cut || r.real != full || string(r.bytes) != f.data do return false
-	}
-	return true
-}
-
 // Always stages an immutable content-addressed Claude Code plugin directory
 // `<export_root>/claude-deckhand/<sha256-16>/` combining the bundled plugin assets and all
-// enabled Deckhand subagent `agents/<slug>.md` files (built-ins + custom + trusted project-scoped)
-// and active managed library/project prompt `commands/<name>.md` files.
-// Publishes atomically via rename_exclusive_at without ever repairing or removing an occupied
-// destination; if the content-hash name is occupied by an invalid directory/file/symlink, publishes
-// under a fresh random 16-hex basename instead. Falls back to `bundled_plugin` on fatal errors.
+// enabled Deckhand subagent `agents/<slug>.md` files (built-ins + custom + trusted project-scoped).
+// Falls back to `bundled_plugin` only when `export_root == ""` or staging cannot proceed.
 claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, allocator := context.temp_allocator, project_cwd := "", tools: ^Catalog_Launch = nil) -> string {
 	if bundled_plugin == "" do return ""
 	exp_root := skills_harness_export_root(context.temp_allocator)
@@ -3398,159 +3094,34 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 		{"bin/pi-desk", true, true},
 	}
 
-	files := make([dynamic]Claude_Staged_File, 0, len(bundled_specs) + len(SUBAGENT_ROLES), context.temp_allocator)
-	bclean := strings.trim_right(bundled_plugin, "/")
+	files := make([dynamic]Fsio_Stage_File, 0, len(bundled_specs) + len(SUBAGENT_ROLES), context.temp_allocator)
+	bundle := fsio_open_subpath_nofollow(bundled_plugin, "")
+	if bundle < 0 do return strings.clone(bundled_plugin, allocator)
+	defer posix.close(bundle)
 	for spec in bundled_specs {
-		src := fmt.tprintf("%s/%s", bclean, spec.rel)
-		raw, rerr := fsio_read_bytes(src, {max_bytes = 4 << 20, use_fsnap = false})
-		if rerr != .None {
+		dir := fsio_open_dir_nofollow(filepath.dir(spec.rel), base = bundle)
+		if dir < 0 do return strings.clone(bundled_plugin, allocator)
+		defer posix.close(dir)
+		r := fsio_read_at(dir, filepath.base(spec.rel), {max_bytes = 4 << 20, nofollow = true})
+		if r.err != .None {
 			if spec.required {
 				return strings.clone(bundled_plugin, allocator)
 			}
 			continue
 		}
-		append(&files, Claude_Staged_File {
+		append(&files, Fsio_Stage_File {
 			rel  = spec.rel,
-			data = string(raw),
+			data = r.text,
 			exec = spec.exec,
 		})
 	}
 
-	for af in subagent_export_claude_agents(project_cwd, context.temp_allocator, tools) {
-		append(&files, Claude_Staged_File {
-			rel  = af.rel,
-			data = af.data,
-			exec = af.exec,
-		})
-	}
+	append(&files, ..subagent_export_claude_agents(project_cwd, context.temp_allocator, tools)[:])
 	prompt_cmds := prompts_export_claude_commands(project_cwd, context.temp_allocator, tools)
-	has_commands := len(prompt_cmds) > 0
-	for pf in prompt_cmds {
-		append(&files, Claude_Staged_File {
-			rel  = pf.rel,
-			data = pf.data,
-			exec = pf.exec,
-		})
-	}
-
-	// Compute deterministic content hash over all staged files.
-	hctx: sha2.Context_256
-	sha2.init_256(&hctx)
-	for f in files {
-		hdr := fmt.tprintf("file\x00%s\x00%d\x00%d\x00", f.rel, f.exec ? 1 : 0, len(f.data))
-		sha2.update(&hctx, transmute([]u8)hdr)
-		sha2.update(&hctx, transmute([]u8)f.data)
-		sha2.update(&hctx, []u8{0})
-	}
-	digest: [sha2.DIGEST_SIZE_256]u8
-	sha2.final(&hctx, digest[:])
-	full_hex := string(hex.encode(digest[:], context.temp_allocator))
-	sha16 := full_hex[:16]
-
-	real_exp, eerr := memory_ensure_dir_nofollow(exp_root)
-	if eerr != "" {
-		return strings.clone(bundled_plugin, allocator)
-	}
-	stage_root := fmt.tprintf("%s/claude-deckhand", real_exp)
-	real_stage_root, serr := memory_ensure_dir_nofollow(stage_root)
-	if serr != "" {
-		return strings.clone(bundled_plugin, allocator)
-	}
-	stage_root_fd, verified_stage_root, stage_ok := open_verified_dir_fd(real_stage_root)
-	if !stage_ok {
-		return strings.clone(bundled_plugin, allocator)
-	}
-	defer posix.close(stage_root_fd)
-
-	published_name := sha16
-	target_ready := claude_staged_dir_verified(stage_root_fd, verified_stage_root, sha16, files[:], has_commands)
-
-	if target_ready {
-		claude_stage_touch_mtime_at(stage_root_fd, sha16)
-	} else {
-		rnd: [6]u8
-		crypto.rand_bytes(rnd[:])
-		tmp_name := fmt.tprintf(".tmp-%d-%s", int(posix.getpid()), string(hex.encode(rnd[:], context.temp_allocator)))
-		ok := claude_stage_mkdirat_excl(stage_root_fd, tmp_name)
-		if ok {
-			tmp_fd := posix.openat(stage_root_fd, fio_c(strings.clone_to_cstring(tmp_name, context.temp_allocator)), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-			if tmp_fd < 0 {
-				ok = false
-			} else {
-				ok = claude_stage_mkdirat_excl(tmp_fd, ".claude-plugin") &&
-					claude_stage_mkdirat_excl(tmp_fd, "hooks") &&
-					claude_stage_mkdirat_excl(tmp_fd, "skills") &&
-					claude_stage_mkdirat_excl(tmp_fd, "bin") &&
-					claude_stage_mkdirat_excl(tmp_fd, "agents") &&
-					(!has_commands || claude_stage_mkdirat_excl(tmp_fd, "commands"))
-				if ok {
-					skills_fd := posix.openat(tmp_fd, fio_c("skills"), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-					if skills_fd < 0 {
-						ok = false
-					} else {
-						ok = claude_stage_mkdirat_excl(skills_fd, "deckhand")
-						posix.close(skills_fd)
-					}
-				}
-				if ok {
-					for f in files {
-						if !claude_stage_write_file_at(tmp_fd, f.rel, f.data, f.exec) {
-							ok = false
-							break
-						}
-					}
-				}
-				posix.close(tmp_fd)
-			}
-		}
-		if ok {
-			ctmp := strings.clone_to_cstring(tmp_name, context.temp_allocator)
-			csha := strings.clone_to_cstring(sha16, context.temp_allocator)
-			if rename_exclusive_at(stage_root_fd, ctmp, csha) == .Ok {
-				if claude_staged_dir_verified(stage_root_fd, verified_stage_root, sha16, files[:], has_commands) {
-					published_name = sha16
-					target_ready = true
-				}
-			} else if claude_staged_dir_verified(stage_root_fd, verified_stage_root, sha16, files[:], has_commands) {
-				// Another process/tab atomically published a verified stage at sha16; discard our temp and reuse it.
-				remove_entry_at(stage_root_fd, tmp_name)
-				claude_stage_touch_mtime_at(stage_root_fd, sha16)
-				published_name = sha16
-				target_ready = true
-			} else {
-				// Occupied sha16 is invalid/compromised: never unlink or repair it during publication.
-				// Publish our clean private temp stage under a fresh random 16-hex basename instead.
-				for _ in 0 ..< 4 {
-					alt_rnd: [8]u8
-					crypto.rand_bytes(alt_rnd[:])
-					alt_name := string(hex.encode(alt_rnd[:], context.temp_allocator))
-					if alt_name == sha16 do continue
-					calt := strings.clone_to_cstring(alt_name, context.temp_allocator)
-					if rename_exclusive_at(stage_root_fd, ctmp, calt) == .Ok {
-						if claude_staged_dir_verified(stage_root_fd, verified_stage_root, alt_name, files[:], has_commands) {
-							published_name = alt_name
-							target_ready = true
-						}
-						break
-					}
-				}
-				if !target_ready {
-					remove_entry_at(stage_root_fd, tmp_name)
-				}
-			}
-		} else {
-			remove_entry_at(stage_root_fd, tmp_name)
-		}
-	}
-
-	if !target_ready {
-		return strings.clone(bundled_plugin, allocator)
-	}
-
-	// Track live tab's published basename and GC expired unreferenced stage directories.
-	claude_staged_track_and_gc(tab_id, published_name, stage_root_fd)
-
-	return fmt.aprintf("%s/%s", verified_stage_root, published_name, allocator = allocator)
+	append(&files, ..prompt_cmds[:])
+	dirs := len(prompt_cmds) > 0 ? []string{".claude-plugin", "hooks", "skills", "skills/deckhand", "bin", "agents", "commands"} : []string{".claude-plugin", "hooks", "skills", "skills/deckhand", "bin", "agents"}
+	if target := subagent_export_stage_tree(.Claude, tab_id, dirs, files[:], allocator); target != "" do return target
+	return strings.clone(bundled_plugin, allocator)
 }
 
 @(private = "package")

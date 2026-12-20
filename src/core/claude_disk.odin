@@ -193,103 +193,88 @@ found_read :: proc(h: Harness, path: string, size: i64) -> (title, cwd: string, 
 	f, err := os.open(path)
 	if err != nil do return
 	defer os.close(f)
+	if size <= 0 do return
+
+	Ctx :: struct {
+		alloc:                      runtime.Allocator,
+		first, custom, ai, summary: string,
+		cwd:                        string,
+		sidechain, decided:         bool,
+	}
+	ctx := Ctx{alloc = context.temp_allocator}
+
+	on_line :: proc(ud: rawptr, line: string, _: i64, in_head: bool, _: i64, _: runtime.Allocator) -> bool {
+		c := (^Ctx)(ud)
+		if len(line) < 2 || line[0] != '{' do return true
+		// parsed: a line with a title (anywhere), and in the head one that may still tell the cwd,
+		// the side-chain flag or the first prompt (until each is known); never the rest
+		titled := strings.contains(line, `"custom-title"`) || strings.contains(line, `"ai-title"`) || strings.contains(line, `"summary"`)
+		with_cwd, with_sc := strings.contains(line, `"cwd"`), strings.contains(line, `"isSidechain"`)
+		meta := in_head && ((c.cwd == "" && with_cwd) || (!c.decided && with_sc) || (c.first == "" && (with_cwd || with_sc) && strings.contains(line, `"user"`)))
+		if !(titled || meta) || !line_parsable(line) do return true
+		sync.atomic_add(&claude_disk_lines_parsed, 1)
+		v, perr := jg.parse(transmute([]u8)line, .JSON, false, context.temp_allocator) // strict: JSON5's quotes would hide brackets from line_parsable
+		if perr != nil do return true
+		o, ok := v.(json.Object)
+		if !ok do return true
+
+		ev := claude_transcript_decode_line(o, context.temp_allocator, decode_text = in_head && c.first == "", decode_tools = false)
+		#partial switch ev.kind {
+		case .Custom_Title:
+			if ev.has_title do c.custom = strings.clone(ev.title, c.alloc)
+			return true
+		case .Ai_Title:
+			if ev.has_title do c.ai = strings.clone(ev.title, c.alloc)
+			return true
+		case .Summary:
+			if ev.has_title do c.summary = strings.clone(ev.title, c.alloc)
+			return true
+		}
+		if !in_head do return true
+		if ev.cwd != "" && c.cwd == "" do c.cwd = strings.clone(ev.cwd, c.alloc)
+		if ev.has_is_sidechain && !c.decided {
+			c.decided = true
+			c.sidechain = ev.is_sidechain
+		}
+		if ev.kind != .Message || ev.raw_type != "user" || ev.role != "user" || c.first != "" || ev.is_sidechain do return true
+		t := strings.trim_space(ev.first_text)
+		if t == "" do return true
+		skip := false
+		for pre in ([]string{"<command-name>", "<command-message>", "<command-args>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<bash-input>", "<bash-stdout>", "<bash-stderr>", "<system-reminder>", "<user-memory-input>", "[Request interrupted", "Caveat:"}) do if strings.has_prefix(t, pre) do skip = true
+		if skip do return true
+		if nl2 := strings.index_byte(t, '\n'); nl2 >= 0 do t = t[:nl2]
+		c.first = strings.clone(t, c.alloc)
+		return true
+	}
+
 	// up to two chunks: the whole file as one (no line cut between a head and a tail)
-	head_n := size <= 2 * i64(CLAUDE_DISK_CHUNK) ? size : i64(CLAUDE_DISK_CHUNK)
-	head := make([]u8, head_n, context.temp_allocator)
-	got, _ := os.read_at(f, head, 0)
-	sync.atomic_add(&claude_disk_bytes_read, i64(got))
-	head = head[:max(got, 0)]
-	tail: []u8
-	if size > head_n {
-		start := max(head_n, size - i64(CLAUDE_DISK_CHUNK))
-		tail = make([]u8, size - start, context.temp_allocator)
-		tg, _ := os.read_at(f, tail, start)
-		sync.atomic_add(&claude_disk_bytes_read, i64(tg))
-		tail = tail[:max(tg, 0)]
-		// it starts inside a line (unless right after the head)
-		if start > head_n {
-			if nl := strings.index_byte(string(tail), '\n'); nl >= 0 do tail = tail[nl + 1:]
-			else do tail = nil
-		}
+	if size <= 2 * i64(CLAUDE_DISK_CHUNK) {
+		_ = transcript_stream_fd(posix.FD(os.fd(f)), {
+			file_size          = size,
+			max_read_bytes     = size,
+			max_line_bytes     = CLAUDE_DISK_CHUNK,
+			bytes_read_counter = &claude_disk_bytes_read,
+			on_line            = on_line,
+			ud                 = &ctx,
+		})
+	} else {
+		_ = transcript_stream_fd(posix.FD(os.fd(f)), {
+			file_size          = size,
+			head_tail          = true,
+			head_bytes         = CLAUDE_DISK_CHUNK,
+			tail_bytes         = CLAUDE_DISK_CHUNK,
+			max_line_bytes     = CLAUDE_DISK_CHUNK,
+			require_newline    = true,
+			bytes_read_counter = &claude_disk_bytes_read,
+			on_line            = on_line,
+			ud                 = &ctx,
+		})
 	}
-	first, custom, ai, summary: string
-	decided := false // the first entry with isSidechain said which kind of file this is
-	look :: proc(text: string, in_head: bool, first, custom, ai, summary, cwd: ^string, sidechain, decided: ^bool) {
-		rest := text
-		for {
-			nl := strings.index_byte(rest, '\n')
-			if nl < 0 do break // a cut-off last line
-			line := rest[:nl]
-			rest = rest[nl + 1:]
-			if len(line) < 2 || line[0] != '{' do continue
-			// parsed: a line with a title (anywhere), and in the head one that may still tell the cwd,
-			// the side-chain flag or the first prompt (until each is known); never the rest
-			titled := strings.contains(line, `"custom-title"`) || strings.contains(line, `"ai-title"`) || strings.contains(line, `"summary"`)
-			with_cwd, with_sc := strings.contains(line, `"cwd"`), strings.contains(line, `"isSidechain"`)
-			meta := in_head && ((cwd^ == "" && with_cwd) || (!decided^ && with_sc) || (first^ == "" && (with_cwd || with_sc) && strings.contains(line, `"user"`)))
-			wanted := titled || meta
-			if !wanted || !line_parsable(line) do continue
-			sync.atomic_add(&claude_disk_lines_parsed, 1)
-			v, perr := jg.parse(transmute([]u8)line, .JSON, false, context.temp_allocator) // strict: JSON5's quotes would hide brackets from line_parsable
-			if perr != nil do continue
-			o, ok := v.(json.Object)
-			if !ok do continue
-			typ, _ := o["type"].(json.String)
-			switch typ {
-			case "custom-title":
-				if t, tok := o["customTitle"].(json.String); tok do custom^ = t
-				continue
-			case "ai-title":
-				if t, tok := o["aiTitle"].(json.String); tok do ai^ = t
-				continue
-			case "summary":
-				if t, tok := o["summary"].(json.String); tok do summary^ = t
-				continue
-			}
-			if !in_head do continue
-			if c, cok := o["cwd"].(json.String); cok && cwd^ == "" do cwd^ = c
-			sc, has_sc := o["isSidechain"].(json.Boolean)
-			if has_sc && !decided^ {
-				decided^ = true
-				sidechain^ = bool(sc)
-			}
-			if typ != "user" || first^ != "" || bool(sc) do continue
-			if m, _ := o["isMeta"].(json.Boolean); m do continue
-			if m, _ := o["isCompactSummary"].(json.Boolean); m do continue
-			msg, _ := o["message"].(json.Object)
-			if role, _ := msg["role"].(json.String); role != "user" do continue
-			text: string
-			#partial switch c in msg["content"] {
-			case json.String:
-				text = string(c)
-			case json.Array:
-				for part in c {
-					po, _ := part.(json.Object)
-					if pt, _ := po["type"].(json.String); pt != "text" do continue
-					t, _ := po["text"].(json.String)
-					text = string(t)
-					break
-				}
-			}
-			t := strings.trim_space(text)
-			if t == "" do continue
-			skip := false
-			for pre in ([]string{"<command-name>", "<command-message>", "<command-args>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<bash-input>", "<bash-stdout>", "<bash-stderr>", "<system-reminder>", "<user-memory-input>", "[Request interrupted", "Caveat:"}) do if strings.has_prefix(t, pre) do skip = true
-			if skip do continue
-			if nl2 := strings.index_byte(t, '\n'); nl2 >= 0 do t = t[:nl2]
-			first^ = t
-		}
-	}
-	look(string(head), true, &first, &custom, &ai, &summary, &cwd, &sidechain, &decided)
-	if size <= head_n && len(head) > 0 && head[len(head) - 1] != '\n' {
-		// a whole file without a final newline: its last line counts too
-		look(strings.concatenate({string(head[strings.last_index_byte(string(head), '\n') + 1:]), "\n"}, context.temp_allocator), true, &first, &custom, &ai, &summary, &cwd, &sidechain, &decided)
-	}
-	if tail != nil do look(string(tail), false, &first, &custom, &ai, &summary, &cwd, &sidechain, &decided)
-	title = custom
-	if title == "" do title = first
-	if title == "" do title = ai
-	if title == "" do title = summary
+	cwd, sidechain = ctx.cwd, ctx.sidechain
+	title = ctx.custom
+	if title == "" do title = ctx.first
+	if title == "" do title = ctx.ai
+	if title == "" do title = ctx.summary
 	title = cut_utf8(strings.trim_space(one_line(title, context.temp_allocator)), CLAUDE_TITLE_MAX)
 	return
 }
@@ -781,24 +766,19 @@ claude_disk_json :: proc(b: ^strings.Builder, p: ^Project, list: []Claude_Disk, 
 // A found row clicked (open_session): resumed in a Claude-only session under its account, by
 // the transcript's path; the history keeps it from now on (with its title).
 claude_disk_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Result, bool) {
-	switch f.harness {
-	case .Codex:
-		r, ch := codex_disk_resume(p, f, caller)
-		// its title (session_index.jsonl) goes with it, as a Claude row's
-		if r.ok && f.title != "" do if rec, _ := agent_record(f.id); rec != nil && rec.title == "" do rec.title = strings.clone(f.title)
-		return r, ch
-	case .Agy:     return fail("an Antigravity conversation is not resumed from its row yet"), false // none listed yet (agy.odin)
-	case .Copilot: return fail("a Copilot conversation is resumed from Deckhand's history, not disk scan"), false
-	case .Claude, .Pi: // Claude Code's transcript, below
-	}
+	disk := harness_spec(agent_tab_harness(f.harness)).disk
+	if disk.resume == nil do return fail(disk.refusal), false
+	r, ch := disk.resume(p, f, caller)
+	if r.ok && f.title != "" do if rec, _ := agent_record(f.id); rec != nil && rec.title == "" do rec.title = strings.clone(f.title)
+	return r, ch
+}
+
+claude_transcript_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Result, bool) {
 	if mr, missing := claude_missing(caller); missing do return mr, false
 	if !claude_account_known(f.account, .Claude) do return fail("its Claude account is no longer in Settings → Claude accounts"), false
 	if p.missing || !os.is_dir(p.cwd) do return fail("the project's folder is gone"), false
 	codex_claim_drop(p, f.id) // Claude Code's transcript: a Codex claim on its id goes (claude.odin)
-	r, ch := claude_open_disk(p, f, caller)
-	if !r.ok do return r, ch
-	if rec, _ := agent_record(f.id); rec != nil && rec.title == "" && f.title != "" do rec.title = strings.clone(f.title)
-	return r, true
+	return claude_open_disk(p, f, caller)
 }
 
 // ---- projects where only Claude ran (the Rescan worker) ----
@@ -848,10 +828,11 @@ transcript_cwd :: proc(path: string, size: i64) -> (cwd: string, sidechain, ok: 
 			if perr != nil do continue
 			o, ok := v.(json.Object)
 			if !ok do continue
-			if c, cok := o["cwd"].(json.String); cok && cwd == "" do cwd = string(c)
-			if sc, has := o["isSidechain"].(json.Boolean); has && !decided {
+			ev := claude_transcript_decode_line(o, context.temp_allocator, decode_text = false, decode_tools = false)
+			if ev.cwd != "" && cwd == "" do cwd = ev.cwd
+			if ev.has_is_sidechain && !decided {
 				decided = true
-				sidechain = bool(sc)
+				sidechain = ev.is_sidechain
 			}
 		}
 		if cwd != "" || size <= n do break
@@ -963,8 +944,8 @@ claude_scan_prepare :: proc() {
 	clear(&claude_scan_dirs)
 	if claude_scan_dirs.allocator.procedure == nil do claude_scan_dirs = make([dynamic]Claude_Scan_Dir, heap)
 	for a in claude_accounts(.Claude) do append(&claude_scan_dirs, Claude_Scan_Dir{dir = strings.clone(a.dir, heap), override = strings.clone(claude_project_dir_override(a.dir), heap)})
-	for a in claude_accounts(harness = .Codex) {
-		if s := codex_sessions_dir(a.dir); s != "" do append(&claude_scan_dirs, Claude_Scan_Dir{dir = strings.clone(a.dir, heap), override = strings.clone(s, heap), harness = .Codex})
+	for home in disk_homes(.Codex) {
+		append(&claude_scan_dirs, Claude_Scan_Dir{dir = strings.clone(home.account, heap), override = strings.clone(home.root, heap), harness = .Codex})
 	}
 	for h in claude_scan_home do delete(h, heap)
 	claude_scan_home = {}
@@ -983,13 +964,12 @@ claude_scan_prepare :: proc() {
 claude_scan_projects :: proc(projects: ^[dynamic]Project) {
 	codex_homes := make([dynamic]Disk_Home, context.temp_allocator)
 	for sd in claude_scan_dirs {
-		switch sd.harness {
-		case .Codex:
+		disk := harness_spec(agent_tab_harness(sd.harness)).disk
+		if disk.sessions != nil {
 			append(&codex_homes, Disk_Home{account = sd.dir, root = sd.override})
 			continue
-		case .Agy, .Copilot: continue // none scanned yet
-		case .Claude, .Pi: // Claude Code's projects/, below
 		}
+		if disk.resume == nil do continue
 		root := strings.concatenate({sd.dir, "/projects"}, context.temp_allocator)
 		dirs, err := os.read_all_directory_by_path(root, context.temp_allocator)
 		if err != nil do continue

@@ -523,7 +523,7 @@ private_dir :: proc(path: string) -> bool {
 remove_tree :: proc(path: string) {
 	if path == "" do return
 	parent, name := filepath.split(strings.trim_right(path, "/"))
-	fd := fsio_open_dir_nofollow(parent)
+	fd := fsio_open_subpath_nofollow(parent, "")
 	if fd < 0 do return
 	defer posix.close(fd)
 	fsio_remove_tree_at(fd, name)

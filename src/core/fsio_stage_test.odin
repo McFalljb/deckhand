@@ -183,3 +183,19 @@ when ODIN_TEST {
 		testing.expect(t, strings.contains(why, "destination already exists"), why)
 	}
 }
+
+@(test)
+fsio_stage_remove_tree_through_root_alias :: proc(t: ^testing.T) {
+	base := tk_dir(t, "fsio-rm-alias")
+	real_root := fmt.tprintf("%s/real", base)
+	alias_root := fmt.tprintf("%s/alias", base)
+	outside := fmt.tprintf("%s/outside.txt", base)
+	testing.expect(t, tk_write(outside, "keep"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/victim/sub/a.txt", real_root), "gone"))
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/victim/link", real_root), context.temp_allocator)) == .OK)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(real_root, context.temp_allocator), strings.clone_to_cstring(alias_root, context.temp_allocator)) == .OK)
+
+	remove_tree(fmt.tprintf("%s/victim", alias_root))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/victim", real_root)), "remove_tree must delete victim under symlinked parent alias")
+	testing.expect(t, os.exists(outside), "remove_tree must never follow symlinks inside victim")
+}

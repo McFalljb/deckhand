@@ -108,7 +108,7 @@
 /* ---- nodes ---- */
 .uit-n { --uit-min-h: 0px; --uit-min-w: 0px; box-sizing: border-box; min-width: 0; }
 .uit-k-none, .uit-k-row, .uit-k-tabs { display: flex; flex-direction: row; align-items: center; }
-.uit-k-column, .uit-k-menu, .uit-k-tree, .uit-k-scroll, .uit-k-virtual_list, .uit-k-focus_group, .uit-k-slot { display: flex; flex-direction: column; }
+.uit-k-column, .uit-k-menu, .uit-k-tree, .uit-k-scroll, .uit-k-focus_group, .uit-k-slot { display: flex; flex-direction: column; }
 .uit-k-stack { display: grid; position: relative; }
 [data-uit-key="popover"] { position: relative; }
 .uit-k-row.uit-wrap { flex-wrap: wrap; white-space: normal; }
@@ -129,8 +129,7 @@
 .uit-split-row > .uit-split-handle { width: 1px; cursor: col-resize; box-shadow: 0 0 0 3px transparent; }
 .uit-split-col > .uit-split-handle { height: 1px; cursor: row-resize; }
 .uit-split-handle:hover, .uit-split-handle:focus-visible { background: var(--uit-c-accent); outline: none; box-shadow: 0 0 0 2px var(--uit-c-accent); }
-.uit-k-scroll, .uit-k-virtual_list { overflow: auto; min-height: 0; overscroll-behavior: contain; }
-.uit-vlist-pad { flex: none; }
+.uit-k-scroll { overflow: auto; min-height: 0; overscroll-behavior: contain; }
 .uit-k-spacer { flex: 1; }
 .uit-k-separator { flex: none; background: var(--uit-c-line); min-height: 1px; min-width: 1px; align-self: stretch; }
 .uit-k-text { white-space: pre; }
@@ -308,7 +307,7 @@
   :is(:hover, :focus-within, .uit-sel:not(.uit-k-toggle), :has(> .uit-sel:not(.uit-k-toggle)), :has([data-uit-open])) > .uit-reveal.uit-reveal.uit-reveal,
   .uit-k-tree_item:is(:hover, :focus-within, .uit-sel, :has([data-uit-open])) > .uit-tree-group > .uit-reveal.uit-reveal.uit-reveal { opacity: 1; pointer-events: auto; }
 }
-.uit-clip:not(.uit-k-scroll, .uit-k-virtual_list) { overflow: hidden; text-overflow: ellipsis; }
+.uit-clip:not(.uit-k-scroll) { overflow: hidden; text-overflow: ellipsis; }
 .uit-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* The work strip, session rail and Inspector use the same tree on desktop and phone. */
 .uit-p-desktop [data-uit-key="navigator"] { overflow-y: auto; }

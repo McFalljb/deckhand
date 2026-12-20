@@ -88,7 +88,6 @@ reveal_refused_on_and_inside_floating_scrolling_clipping :: proc(t: ^testing.T) 
 		{`ui.menu{key = "b", reveal = "hover"}`, "ui.menu"},
 		{`ui.tooltip{key = "b", reveal = "hover", "tip"}`, "ui.tooltip"},
 		{`ui.scroll{key = "b", reveal = "hover"}`, "ui.scroll"},
-		{`ui.virtual_list{key = "b", reveal = "hover", items = {}, render = function() return ui.text{"x"} end}`, "ui.virtual_list"},
 		{`ui.stack{key = "b", reveal = "hover"}`, "ui.stack"},
 		{`ui.split{key = "b", reveal = "hover"}`, "ui.split"},
 		{`ui.surface{key = "b", reveal = "hover", kind = "terminal", view = 1}`, "ui.surface"},

@@ -44,7 +44,7 @@ Ui_Search_Match :: struct {path, text: string, line: int}
 
 Ui_View_Selector :: enum {
 	Workspaces, Sessions, Agents, Tabs, Panes, Files, Docs, Jobs, Atlas, Settings, Status, Desk,
-	Usage, Tools, Mods, Notifications, Attention, Client, Actions, Navigation, Library, Services,
+	Usage, Tools, Notifications, Attention, Client, Actions, Navigation, Library, Services,
 }
 
 Ui_View_Selector_Decl :: struct {
@@ -104,7 +104,6 @@ UI_VIEW_SELECTOR_DECLS := [Ui_View_Selector]Ui_View_Selector_Decl {
 	.Tools = {"tools", false, {
 		"actions", "kinds", "adapters", "caps", "project", "catalog", "compare", "templates", "instructions", "undo",
 	}},
-	.Mods = {"mods", false, {"panels", "bars", "styles", "actions", "enabled", "paused", "allow_hide_rows", "dial", "items"}},
 	.Notifications = {"notifications", false, {"unread", "items", "web"}},
 	.Attention = {"attention", false, {
 		"confirmations", "waiting", "unseen", "questions", "errors", "pending_proposals", "inbox_pending", "needing_you", "session_keys",
@@ -348,7 +347,6 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case .Status, .Desk: uv_view_status(&b, s, id, scope, paths, current)
 	case .Usage: uv_view_usage(&b, s, scope, paths)
 	case .Tools: uv_view_tools(&b, s, scope, cp, paths)
-	case .Mods: uv_view_mods(&b, s, cp)
 	case .Services: uv_view_services(&b, s, scope, paths)
 	case .Notifications: uv_view_notifications(&b, s)
 	case .Attention: uv_view_attention(&b, s, scope, cp, paths)

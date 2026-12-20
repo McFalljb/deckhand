@@ -41,7 +41,7 @@ export const ROLES = ["", "button", "link", "heading", "list", "listitem", "tab"
   "navigation", "main", "complementary", "toolbar", "menu", "menuitem", "textbox", "checkbox", "img", "separator", "alert", "log", "group"] as const;
 const KIND_ROLE: Partial<Record<UiNode["kind"], string>> = {
   menu: "menu", menu_item: "menuitem", tree: "tree", tree_item: "treeitem", tabs: "tablist", tab: "tab", table: "table",
-  dialog: "dialog", tooltip: "tooltip", toggle: "switch", separator: "separator", focus_group: "group", virtual_list: "list",
+  dialog: "dialog", tooltip: "tooltip", toggle: "switch", separator: "separator", focus_group: "group",
 };
 const LIVE = [undefined, "polite", "assertive"] as const;
 // a focus group's arrows when its node says none: the kind's own
@@ -618,29 +618,6 @@ function SplitView(props: { node: UiNode; tree: UiTree; attrs: Record<string, an
   );
 }
 
-// ---- a virtual list: only the rows in view (fixed row height) ----
-
-export const VLIST_OVERSCAN = 6;
-function VirtualList(props: { node: UiNode; attrs: Record<string, any>; env: RenderEnv }) {
-  const { node, env } = props;
-  const ref = useRef<HTMLDivElement>(null);
-  const [top, setTop] = useState(0);
-  const first = node.children.length ? env.tree.nodes.get(node.children[0]) : undefined;
-  const rowH = first && first.layout.h.kind === "fixed" && first.layout.h.v > 0 ? first.layout.h.v : 28;
-  const viewH = ref.current?.clientHeight || 600;
-  const from = Math.max(0, Math.floor(top / rowH) - VLIST_OVERSCAN);
-  const to = Math.min(node.children.length, Math.ceil((top + viewH) / rowH) + VLIST_OVERSCAN);
-  return (
-    <div {...props.attrs} ref={ref} onScroll={(e: Event) => setTop((e.currentTarget as HTMLElement).scrollTop)}>
-      <div class="uit-vlist-pad" style={{ height: `${from * rowH}px` }} />
-      {node.children.slice(from, to).map((id) => (
-        <NodeView key={id} node={env.tree.nodes.get(id)!} parentDir="column" role="listitem" />
-      ))}
-      <div class="uit-vlist-pad" style={{ height: `${(node.children.length - to) * rowH}px` }} />
-    </div>
-  );
-}
-
 // Measure whole candidates: shaping and kerning change at the ellipsis.
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 export function elideText(text: string, width: number, middle: boolean, measure: (s: string) => number): string {
@@ -1062,8 +1039,6 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
           {kids()}
         </div>
       );
-    case "virtual_list":
-      return <VirtualList node={n} attrs={attrs} env={env} />;
     case "spacer":
       return <div {...attrs} aria-hidden="true" />;
     case "separator":

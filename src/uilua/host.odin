@@ -6,7 +6,7 @@ package uilua
 // uiir.Tree. The window's local VM and the headless deckhand-ui-host (headless.odin) both run
 // this, over the same package and the same deck.view JSON, so equal inputs make equal trees.
 //
-// Placement. The root (deckhand.root, or a deck.ui.layout) renders a fragment; a Slot node in
+// Placement. The root (normally deckhand.root) renders a fragment; a Slot node in
 // it ("workspace.navigator") takes the components that extend that slot (component.slot or
 // deck.ui.extend, ordered by order then id; none: the slot's fallback children); "use:<id>"
 // places that component; "original:" (ctx.original, in a wrapping replacement) the replaced

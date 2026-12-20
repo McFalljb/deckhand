@@ -20,13 +20,13 @@ export const MAX_U32 = 0xffffffff;
 export const TINT_MAX = 99; // a tint's percent: 1..99 (uiir.TINT_MAX)
 export const REVEAL_HOVER = 1; // style.reveal: "hover" (uiir.REVEAL_HOVER)
 // the kinds a reveal is refused on (uiir.REVEAL_REFUSED): small row actions only
-export const REVEAL_REFUSED: ReadonlySet<string> = new Set(["stack", "split", "scroll", "virtual_list", "menu", "dialog", "tooltip", "slot", "surface", "native"]);
+export const REVEAL_REFUSED: ReadonlySet<string> = new Set(["stack", "split", "scroll", "menu", "dialog", "tooltip", "slot", "surface", "native"]);
 
 export const PROFILE_NAMES = ["desktop", "compact"] as const;
 export type Profile = (typeof PROFILE_NAMES)[number];
 
 export const NODE_KIND_NAMES = [
-  "none", "row", "column", "stack", "grid", "split", "scroll", "virtual_list", "spacer", "separator",
+  "none", "row", "column", "stack", "grid", "split", "scroll", "spacer", "separator",
   "text", "icon", "badge", "markdown", "diff", "button", "toggle", "field", "menu", "menu_item",
   "tree", "tree_item", "tabs", "tab", "table", "dialog", "tooltip", "focus_group", "slot", "surface", "native",
 ] as const;
@@ -43,11 +43,11 @@ export const EVENT_NAMES = ["press", "change", "submit", "select", "toggle", "dr
 export type EventKind = (typeof EVENT_NAMES)[number];
 
 // Node_Flag: bit i of UiNode.flags is FLAG_NAMES[i].
-export const FLAG_NAMES = ["hidden", "virtual", "clip", "wrap", "selected", "disabled", "modal", "mirror", "replace_parent", "code", "save_key", "file_keys", "no_dismiss", "elide_end", "elide_middle", "end_sheet", "tabular"] as const;
+export const FLAG_NAMES = ["hidden", "clip", "wrap", "selected", "disabled", "modal", "mirror", "replace_parent", "code", "save_key", "file_keys", "no_dismiss", "elide_end", "elide_middle", "end_sheet", "tabular"] as const;
 export type NodeFlag = (typeof FLAG_NAMES)[number];
 export const FLAG: Readonly<Record<NodeFlag, number>> = {
-  hidden: 1 << 0, virtual: 1 << 1, clip: 1 << 2, wrap: 1 << 3, selected: 1 << 4, disabled: 1 << 5, modal: 1 << 6, mirror: 1 << 7,
-  replace_parent: 1 << 8, code: 1 << 9, save_key: 1 << 10, file_keys: 1 << 11, no_dismiss: 1 << 12, elide_end: 1 << 13, elide_middle: 1 << 14, end_sheet: 1 << 15, tabular: 1 << 16,
+  hidden: 1 << 0, clip: 1 << 1, wrap: 1 << 2, selected: 1 << 3, disabled: 1 << 4, modal: 1 << 5, mirror: 1 << 6,
+  replace_parent: 1 << 7, code: 1 << 8, save_key: 1 << 9, file_keys: 1 << 10, no_dismiss: 1 << 11, elide_end: 1 << 12, elide_middle: 1 << 13, end_sheet: 1 << 14, tabular: 1 << 15,
 };
 
 export const SIZE_KIND_NAMES = ["fit", "grow", "fixed", "percent"] as const;

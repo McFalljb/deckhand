@@ -31,7 +31,6 @@ NODE_KIND_NAMES := [Node_Kind]string {
 	.Grid         = "grid",
 	.Split        = "split",
 	.Scroll       = "scroll",
-	.Virtual_List = "virtual_list",
 	.Spacer       = "spacer",
 	.Separator    = "separator",
 	.Text         = "text",
@@ -86,7 +85,6 @@ EVENT_NAMES := [Event_Kind]string {
 }
 FLAG_NAMES := [Node_Flag]string {
 	.Hidden   = "hidden",
-	.Virtual  = "virtual",
 	.Clip     = "clip",
 	.Wrap     = "wrap",
 	.Selected = "selected",

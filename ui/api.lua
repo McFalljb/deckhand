@@ -115,10 +115,6 @@
 ---@field view? string
 ---@class UiIconProps: UiProps
 ---@field name? string  -- skipper: small full-colour mark; deckhand: app tile. Both ignore fg; equal w and h (16–128).
----@class UiVirtualListProps: UiProps
----@field items table
----@field render fun(item: any): UiNode
----@field key? fun(item: any): UiKey
 ---@class UiSurfaceProps: UiProps
 ---@field kind UiSurfaceKind
 ---@field view string|integer    -- "tab:<id>" | "doc:<id>" (a number: a tab id)
@@ -187,7 +183,6 @@
 ---@field grid fun(props: UiProps|string): UiNode
 ---@field split fun(props: UiSplitProps): UiNode
 ---@field scroll fun(props: UiScrollProps): UiNode
----@field virtual_list fun(props: UiVirtualListProps): UiNode
 ---@field spacer fun(props?: UiProps): UiNode
 ---@field separator fun(props?: UiProps): UiNode
 ---@field text fun(props: UiProps|string): UiNode
@@ -232,7 +227,6 @@
 ---@field desk? table
 ---@field usage? table
 ---@field tools? {actions?: table[], kinds?: string[], adapters?: {id: string, name: string, builtin: boolean, isolation_support?: "none"|"partial"|"full", isolation_note?: string, order?: string[], native_files?: string[]}[], caps?: table[], project?: table, catalog?: {error?: string, managed_only_default?: boolean, managed_only_here?: "inherit"|"on"|"off", managed_only_effective?: boolean, items?: table[]}, compare?: table, templates?: table, instructions?: table, undo?: table}
----@field mods? table
 ---@field notifications? table
 ---@field attention? table `inbox_pending` counts Atlas Inbox decisions; `pending_proposals` counts agent proposals only.
 ---@field client? {profile: UiProfile, platform: string, width_class: "wide"|"medium"|"narrow", height_class: "tall"|"short", caps: {surfaces: boolean, local_window: boolean}}
@@ -256,17 +250,12 @@
 ---@field api integer
 ---@field extend fun(slot: string, component_id: string, opts?: {order?: integer})
 ---@field replace fun(component_id: string, by_id: string, opts?: {wrap?: boolean})
----@field layout fun(name: string, render: (fun(props: table, st: table, ctx: UiCtx): UiNode)|UiComponentSpec)
----@field theme fun(id: string, theme: {name?: string, appearance: {dark: table, light: table}})
----@field command fun(id: string, spec?: {title?: string, action?: string})
----@field keybinding fun(chord: string, action_id: string)
 ---@field inspect (fun(node_key_or_component_id: string): table|nil)|(fun(): DeckUiSnapshot)
 ---@field restore fun(component_id: string)
 ---@field choose fun(component_id: string, provider_id: string)
 
 ---@class DeckActions
 ---@field dispatch fun(action: UiAction)
----@field list fun(): {id: string, title: string, action: string}[]
 ---@field applicable fun(id: string, args?: table): boolean
 
 ---@class DeckTimer
@@ -289,7 +278,7 @@ return {
 	API_REVISION = 1,
 	IR_WIRE = 1,
 	node_kinds = {
-		"row", "column", "stack", "grid", "split", "scroll", "virtual_list", "spacer",
+		"row", "column", "stack", "grid", "split", "scroll", "spacer",
 		"separator", "text", "icon", "badge", "markdown", "diff", "button", "toggle",
 		"field", "menu", "menu_item", "tree", "tree_item", "tabs", "tab", "table",
 		"dialog", "tooltip", "focus_group", "slot", "surface", "native",
@@ -346,24 +335,24 @@ return {
 	kit = {"banner", "button", "card", "dialog", "dialog_header", "empty", "feedback", "field", "group", "icon_button", "key_value", "list_row", "local_projects", "master_detail", "menu", "menu_item", "page", "project_choices", "project_listed", "project_name", "scope", "section", "segmented", "select", "session_icon", "setting", "status", "status_icon", "table", "title", "toolbar"},
 	ui_functions = {"slot", "use", "component", "intent"},
 	deck_functions = {"log", "act", "exec"},
-	deck_ui = {"extend", "replace", "layout", "theme", "command", "keybinding", "inspect", "restore", "choose"},
-	deck_actions = {"dispatch", "list", "applicable"},
+	deck_ui = {"extend", "replace", "inspect", "restore", "choose"},
+	deck_actions = {"dispatch", "applicable"},
 	deck_timer = {"after"},
 	component_fields = {"id", "slot", "order", "api", "select", "render", "compact", "state", "intents"},
 	-- the props the walker reads (sorted)
 	props = {
 		"active", "align", "axis", "bg", "border", "clip", "code", "desc", "dir", "disabled", "dismiss", "elide", "fallback",
-		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "hide_label", "icon", "items", "justify",
+		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "hide_label", "icon", "justify",
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_double_click", "on_drag", "on_drop", "on_press", "on_select", "on_submit",
-		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "reveal", "role", "save_key", "selected", "shortcut", "size", "src",
+		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "replace_parent", "reveal", "role", "save_key", "selected", "shortcut", "size", "src",
 		"tabular", "text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
 	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections", "picker.library"},
 	-- Core projections in delivery order.
 	selectors = {
 		"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas",
-		"settings", "status", "desk", "usage", "tools", "mods", "notifications", "attention", "client",
+		"settings", "status", "desk", "usage", "tools", "notifications", "attention", "client",
 		"actions", "navigation", "library", "services",
 	},
 	bundled_selectors = {"library"},

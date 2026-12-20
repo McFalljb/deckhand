@@ -50,8 +50,6 @@ import "uilua"
 UIT_ROW_H :: 30 // a control's least height (--uit-row)
 UIT_SPLIT_HANDLE :: 4
 UIT_SPLIT_MIN :: 48 // a split pane's least side, logical px (beyond its child's own min)
-UIT_VLIST_ROW_H :: 28 // a virtual list's row when its first row has no fixed height
-UIT_VLIST_OVERSCAN :: 6
 UIT_GRID_MIN :: 160 // a grid cell's least width (minmax(160px, 1fr))
 UIT_MAX_LINES :: 2000 // lines one text node shows at most (the last cut with an ellipsis)
 UIT_SCROLL_STEP :: SCROLL_STEP
@@ -1140,7 +1138,7 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 uit_child_dir :: proc(n: ^uiir.Node) -> Maybe(uiir.Dir) {
 	#partial switch n.kind {
 	case .Row, .Tabs: return .Row
-	case .Column, .Menu, .Tree, .Tree_Item, .Scroll, .Virtual_List, .Dialog: return .Column
+	case .Column, .Menu, .Tree, .Tree_Item, .Scroll, .Dialog: return .Column
 	case .Focus_Group, .Slot, .Split: return n.layout.dir
 	}
 	return nil
@@ -1182,7 +1180,7 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 		p := &w.t.nodes[n.parent]
 		if dir_, ok := uit_child_dir(p).?; ok && dir_ == .Column && (p.layout.align == 0 || p.layout.align == 4) {
 			#partial switch n.kind {
-			case .Column, .Row, .Slot, .Scroll, .Virtual_List, .Tabs, .Tree, .Tree_Item, .Menu, .Menu_Item,
+			case .Column, .Row, .Slot, .Scroll, .Tabs, .Tree, .Tree_Item, .Menu, .Menu_Item,
 			     .Field, .Focus_Group, .Separator, .Table, .Markdown, .Diff, .Split:
 				l.w.kind = .Grow
 			}
@@ -1723,13 +1721,13 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		}
 	case .Split:
 		uit_split(w, i, ctx, elem)
-	case .Scroll, .Virtual_List:
+	case .Scroll:
 		d := uit_decl(w, n, .Column)
 		off := s.scroll[id]
 		ctx.window = {}
 		if ctx.popup_w > 0 do ctx.popup_w = uit_popup_room(ctx.popup_w, d)
 		window_size: [2]f32
-		if trusted && n.kind == .Scroll {
+		if trusted {
 			switch uiir.str_get(t, n.key) {
 			case "session_scroll", "results", "project_scroll", "history_rows", "detail", "list":
 				prev, seen := s.laid_out_y[id]
@@ -1757,27 +1755,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			ctx.clip = uit_clip_push(s, elem, ctx.clip)
 			s.clips[ctx.clip].window_size = window_size
 			defer uit_bars(w, id, elem, ctx.clip, i16(ctx.layer))
-			if n.kind == .Scroll {
-				uit_kids(w, n, ctx)
-			} else {
-				// only the rows in view (a fixed row height: the first row's, else 28)
-				count := 0
-				for c := n.first_child; c != 0; c = t.nodes[c].next_sibling do count += 1
-				row_h := f32(UIT_VLIST_ROW_H)
-				if f := n.first_child; f != 0 && t.nodes[f].layout.h.kind == .Fixed && t.nodes[f].layout.h.v > 0 do row_h = t.nodes[f].layout.h.v
-				row_h = px(row_h)
-				view_h := px(600)
-				if dd := clay.GetElementData(elem); dd.found && dd.boundingBox.height > 0 do view_h = dd.boundingBox.height
-				from := max(0, int(off.y / row_h) - UIT_VLIST_OVERSCAN)
-				to := min(count, int((off.y + view_h) / row_h + 0.999) + UIT_VLIST_OVERSCAN)
-				if from > 0 do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(from) * row_h)}}}) {}
-				k := 0
-				for c := n.first_child; c != 0; c = t.nodes[c].next_sibling {
-					if k >= from && k < to do uit_node(w, c, ctx)
-					k += 1
-				}
-				if to < count do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(count - to) * row_h)}}}) {}
-			}
+			uit_kids(w, n, ctx)
 		}
 	case .Spacer:
 		d := uit_decl(w, n, nil)
@@ -2846,7 +2824,7 @@ uit_reveal :: proc(s: ^UI_Tree_State, index: u32, box: [4]f32) {
 }
 
 // ---- scroll bars ----
-// A scroll area (a ui.scroll or virtual list, a menu or dialog that scrolls) shows a thin bar at
+// A scroll area (a ui.scroll, a menu or dialog that scrolls) shows a thin bar at
 // its trailing edge for each axis its content is longer than it on (right: vertical; bottom:
 // horizontal, a row scroll's only), and none on an axis it cannot scroll. The bar is drawn over the
 // content (the layout does not change). It adds no hit region: a press goes to what is under the
@@ -2899,15 +2877,7 @@ uit_scroll_extent :: proc(s: ^UI_Tree_State, sc: UI_Tree_Item) -> (view: [4]f32,
 	data := clay.GetScrollContainerData(sc.elem)
 	if data.found {
 		content = {data.contentDimensions.width, data.contentDimensions.height}
-		axes = {data.config.vertical, data.config.horizontal && (n.kind == .Scroll || n.kind == .Virtual_List)}
-	}
-	if n.kind == .Virtual_List {
-		count := 0
-		for c := n.first_child; c != 0; c = s.tree.nodes[c].next_sibling do count += 1
-		row_h := f32(UIT_VLIST_ROW_H)
-		if f := n.first_child; f != 0 && s.tree.nodes[f].layout.h.kind == .Fixed && s.tree.nodes[f].layout.h.v > 0 do row_h = s.tree.nodes[f].layout.h.v
-		content.y = f32(count) * px(row_h)
-		axes[0] = true
+		axes = {data.config.vertical, data.config.horizontal && n.kind == .Scroll}
 	}
 	return
 }

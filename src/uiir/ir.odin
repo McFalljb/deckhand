@@ -45,7 +45,7 @@ node_id_make :: proc(provider: string, parent: Node_Id, key: string) -> Node_Id 
 }
 
 Node_Kind :: enum u8 {
-	None, Row, Column, Stack, Grid, Split, Scroll, Virtual_List, Spacer, Separator,
+	None, Row, Column, Stack, Grid, Split, Scroll, Spacer, Separator,
 	Text, Icon, Badge, Markdown, Diff, Button, Toggle, Field, Menu, Menu_Item,
 	Tree, Tree_Item, Tabs, Tab, Table, Dialog, Tooltip, Focus_Group, Slot, Surface, Native,
 }
@@ -82,7 +82,7 @@ REVEAL_HOVER :: 1
 // reveal is for small row actions (UI-API.md): never on what floats in its own layer, scrolls,
 // stacks, splits or places a component, a surface or a native. A tooltip may be inside a reveal
 // node (its host's), not be one; the walker also refuses these, and clip = true, inside one.
-REVEAL_REFUSED :: bit_set[Node_Kind]{.Stack, .Split, .Scroll, .Virtual_List, .Menu, .Dialog, .Tooltip, .Slot, .Surface, .Native}
+REVEAL_REFUSED :: bit_set[Node_Kind]{.Stack, .Split, .Scroll, .Menu, .Dialog, .Tooltip, .Slot, .Surface, .Native}
 TINT_MIN :: 1
 TINT_MAX :: 99
 
@@ -133,7 +133,7 @@ SHORTCUT_NAMES := [?]string{
 	"cmd+c", "cmd+x", "cmd+v", "cmd+d", "cmd+a", "space",
 }
 
-Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key, File_Keys, No_Dismiss, Elide_End, Elide_Middle, End_Sheet, Tabular}
+Node_Flag :: enum u8 {Hidden, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key, File_Keys, No_Dismiss, Elide_End, Elide_Middle, End_Sheet, Tabular}
 Node_Flags :: bit_set[Node_Flag;u32]
 Surface :: struct {
 	kind:      Surface_Kind,

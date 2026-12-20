@@ -583,7 +583,6 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		grants := ao["access"].(json.Object)["grants"].(json.Array)
 		testing.expect_value(t, len(grants), 2)
 		testing.expect(t, grants[1].(json.Object)["state"].(json.String) == "suspended_breaker", "the breaker's state")
-		testing.expect(t, strings.contains(texts["mods"], `"id":"mod:compact"`), "mods lists the catalog's mods")
 	}
 	// nil: the same selectors, the lists empty
 	texts, _ := uvt_all(&s, {web = true})

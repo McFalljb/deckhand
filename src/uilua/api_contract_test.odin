@@ -259,6 +259,9 @@ api_functions_exist_at_runtime :: proc(t: ^testing.T) {
 		prefix, field: string,
 	}{{"ui", "ui_functions"}, {"deck", "deck_functions"}, {"deck.ui", "deck_ui"}, {"deck.actions", "deck_actions"}, {"deck.timer", "deck_timer"}}
 	for g in groups do for name in api_list(t, vm, g.field) do fmt.sbprintf(&b, "need(%s.%s, '%s.%s')\n", g.prefix, name, g.prefix, name)
+	for removed in ([]string{"deck.ui.layout", "deck.ui.theme", "deck.ui.command", "deck.ui.keybinding", "deck.actions.list", "ui.virtual_list"}) {
+		fmt.sbprintf(&b, "assert(%s == nil, '%s was removed')\n", removed, removed)
+	}
 	strings.write_string(&b, "assert(#missing == 0, 'missing: ' .. table.concat(missing, ', '))\nassert(ui.api == 1 and deck.ui.api == 1, 'api')\nassert(deck.ui.nosuch == nil and ui.nosuch == nil, 'nothing else answers')\nreturn ui.component{render = function() return ui.text{'x'} end}\n")
 	cvm, _ := lua.ui_vm_create({})
 	defer lua.ui_vm_destroy(cvm)
@@ -291,6 +294,7 @@ ui_api_doc_matches :: proc(t: ^testing.T) {
 		// Compare these lists exactly, not just mentions elsewhere in the manual.
 		marker := ""
 		switch f {
+		case "props":             marker = "The walker reads exactly these props: "
 		case "selectors":         marker = "Selectors: "
 		case "bundled_selectors": marker = "Bundled-only selectors: "
 		case "slots":             marker = "Slots of the stock shell: "

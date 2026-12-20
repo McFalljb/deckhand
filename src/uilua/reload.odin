@@ -180,21 +180,6 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		generation_destroy(h, g)
 		return nil
 	}
-	trust_of :: proc(pkg: ^Package, provider: string) -> uiir.Trust {
-		for f in pkg.files do if f.provider == provider do return f.trust
-		return .User
-	}
-	for vm, vi in g.vms {
-		if vm == nil do continue
-		for l in vm.layouts {
-			if len(g.components) >= MAX_COMPONENTS do return fail(h, g, diags, l.provider, "", l.file, fmt.tprintf("%s: too many components (over %d)", l.file, MAX_COMPONENTS))
-			id := fmt.tprintf("layout.%s", l.name)
-			trust := vi == int(VM_BUNDLED) ? uiir.Trust.Bundled : trust_of(pkg, l.provider)
-			if trust == .Bundled && vi != int(VM_BUNDLED) do trust = .User
-			append(&g.components, Component{strings.clone(id), fmt.aprintf("layout:%s", l.name), strings.clone(l.provider), strings.clone(l.file), "", trust, 0, false, u8(vi)})
-		}
-		for t in vm.themes do if t.name not_in g.themes do g.themes[strings.clone(t.name)] = {fmt.aprintf("theme:%s", t.name), u8(vi)}
-	}
 	if find_component(g, h.root) == nil {
 		if h.root == DEFAULT_ROOT || find_component(g, DEFAULT_ROOT) == nil do return fail(h, g, diags, BUNDLED_PROVIDER, h.root, "", fmt.tprintf("no root component %s", h.root))
 		host_diag(diags, "", h.root, "", 0, DIAG_WARN, fmt.tprintf("no root component %s: %s instead", h.root, DEFAULT_ROOT))

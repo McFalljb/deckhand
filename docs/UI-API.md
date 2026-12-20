@@ -103,7 +103,7 @@ down: see [Broken files](#broken-files-safe-mode-and-diagnostics).
 
 Constructors return plain tables; children go in the array part (`false`/`nil` children are
 skipped, so `cond and ui.text{...}` works). Each node kind has its constructor:
-`ui.row`, `ui.column`, `ui.stack`, `ui.grid`, `ui.split`, `ui.scroll`, `ui.virtual_list`, `ui.spacer`, `ui.separator`, `ui.text`, `ui.icon`, `ui.badge`, `ui.markdown`, `ui.diff`, `ui.button`, `ui.toggle`, `ui.field`, `ui.menu`, `ui.menu_item`, `ui.tree`, `ui.tree_item`, `ui.tabs`, `ui.tab`, `ui.table`, `ui.dialog`, `ui.tooltip`, `ui.focus_group`, `ui.slot`, `ui.surface`, `ui.native`.
+`ui.row`, `ui.column`, `ui.stack`, `ui.grid`, `ui.split`, `ui.scroll`, `ui.spacer`, `ui.separator`, `ui.text`, `ui.icon`, `ui.badge`, `ui.markdown`, `ui.diff`, `ui.button`, `ui.toggle`, `ui.field`, `ui.menu`, `ui.menu_item`, `ui.tree`, `ui.tree_item`, `ui.tabs`, `ui.tab`, `ui.table`, `ui.dialog`, `ui.tooltip`, `ui.focus_group`, `ui.slot`, `ui.surface`, `ui.native`.
 `ui.slot(id, {fallback = node})` is a slot other components extend, `ui.use(component_id,
 {key = ...})` places a component by id, `ui.component{...}` defines one and `ui.intent(name, args)`
 names the component's own intent (`ui.slot`, `ui.use`, `ui.component`, `ui.intent`). `ui.api` is the revision and
@@ -267,7 +267,7 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `render`, `reveal`, `role`, `selected`, `shortcut`, `size`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `active`, `align`, `axis`, `bg`, `border`, `clip`, `code`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `fg`, `file_keys`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `replace_parent`, `reveal`, `role`, `save_key`, `selected`, `shortcut`, `size`, `src`, `tabular`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - `ui.text{key="path", path, w="grow", elide="middle"}` shortens a single line to its measured
   width, retaining both ends. `elide="end"` retains the beginning. Either takes precedence over
@@ -303,7 +303,7 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
   ui.kit.icon_button{key = "actions", icon = "more", label = "Actions", on_press = menu, reveal = "hover"}}`.
   Use it for actions only, never for state (a status mark, a pin). `false` or nil is always shown;
   another value is refused naming it. It is for small row actions: it is refused on `ui.dialog`,
-  `ui.menu`, `ui.tooltip`, `ui.scroll`, `ui.virtual_list`, `ui.stack`, `ui.split`, `ui.surface`,
+  `ui.menu`, `ui.tooltip`, `ui.scroll`, `ui.stack`, `ui.split`, `ui.surface`,
   `ui.native`, `ui.slot` and a node with `clip = true`, and any of those inside a reveal node is
   refused too, except a tooltip (the action's own, as `ui.kit.icon_button` adds). Open its menu as a
   separate node (a `ui.kit.menu` elsewhere in the component), never inside it. Wire: `s.reveal`
@@ -326,10 +326,10 @@ The walker reads exactly these props: `code`, `tabular`, `replace_parent`, `save
 - Kind-specific: `text` (or `[1]`), `label`, `desc`, `axis` (`ui.scroll`), `dir` and `ratio_key`
   (`ui.split`), `on` (`ui.toggle`), `value` and `placeholder` (`ui.field`), `title`, `modal` and `dismiss`
   (`ui.dialog`), `src` (`ui.markdown`), `view` and `mirror` (`ui.surface`), `kind` and `ref`
-  (`ui.surface`, `ui.native`), `items`, `render` and `key` (`ui.virtual_list`), `fallback`
+  (`ui.surface`, `ui.native`), `fallback`
   (`ui.slot`).
 
-A `ui.scroll` or `ui.virtual_list` (and a menu or dialog that scrolls) shows a thin scrollbar on
+A `ui.scroll` (and a menu or dialog that scrolls) shows a thin scrollbar on
 each axis its content overflows, and none while the content fits: on the right for vertical
 scrolling, at the bottom for an `axis = "x"` scroll. On the Mac it overlays the content's edge and
 works with the pointer (drag the thumb; click the track to page where no control of the area is
@@ -419,9 +419,9 @@ tree is refused unless that node's action is unchanged.
 
 - `deck.log`, `deck.act`, `deck.exec`: `deck.log(...)` writes to the UI log; `deck.act(id, args)`
   makes a core action; `deck.exec(spec)` runs a command (an intent's effect).
-- `deck.actions`: `deck.actions.dispatch`, `deck.actions.list`, `deck.actions.applicable`.
+- `deck.actions`: `deck.actions.dispatch`, `deck.actions.applicable`.
 - `deck.timer`: `deck.timer.after``(ms, intent_name)` runs an intent later.
-- `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `desk`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`, `actions`, `navigation`, `library`, `services`.
+- `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `desk`, `usage`, `tools`, `notifications`, `attention`, `client`, `actions`, `navigation`, `library`, `services`.
   Bundled-only selectors: `library`. `deck.view.client` is
   `{profile, platform, width_class, caps}` (`platform` is `"web"` in a browser).
   `deck.view.client.width_class` is `"wide"` at 1200+ logical points, `"medium"` at 960–1199,
@@ -599,16 +599,11 @@ tree is refused unless that node's action is unchanged.
     or Dry Dock yard is open. It carries branch labels and indexed history with live hidden and pin
     state. Only Add project on the Mac includes separately cached suggested folders.
     The browser's bundled Chats search receives opaque transcript handles, not message excerpts.
-- `deck.ui`: `deck.ui.extend`, `deck.ui.replace`, `deck.ui.layout`, `deck.ui.theme`, `deck.ui.command`, `deck.ui.keybinding`, `deck.ui.inspect`, `deck.ui.restore`, `deck.ui.choose` (and `deck.ui.api`):
+- `deck.ui`: `deck.ui.extend`, `deck.ui.replace`, `deck.ui.inspect`, `deck.ui.restore`, `deck.ui.choose` (and `deck.ui.api`):
   - `deck.ui.extend(slot, component_id, {order = n})`: place a component in a slot, ordered by
     `order` then id. Slots of the stock shell: `workspace.navigator`, `workspace.work`, `workspace.inspector`, `workspace.overlay`, `workspace.jobs`, `inspector.sections`, `picker.library`.
   - `deck.ui.replace(component_id, by_id, {wrap = true})`: put `by_id` in the component's place;
     with `wrap`, `ctx.original()` places the original inside it.
-  - `deck.ui.layout(name, render | ui.component{...})`: a root layout the user may pick.
-  - `deck.ui.theme(id, {name, appearance = {dark = tokens, light = tokens}})`: a theme (or a file
-    returning that table with an `id`).
-  - `deck.ui.command(id, {title, action})`, `deck.ui.keybinding(chord, action_id)`: palette entries
-    and keys.
   - `deck.ui.inspect(node_key | component_id)`: one node's `{id, component, provider, source, bounds,
     focus, overflow, generation, diag}` (an intent only). `deck.ui.inspect()` with no argument is the
     authoring snapshot (bundled components, in `select` or an intent): `{components, conflicts,
@@ -618,7 +613,7 @@ tree is refused unless that node's action is unchanged.
   - `deck.ui.choose(component_id, provider_id)`: the user's pick among competing replacements or
     overrides (an intent of a bundled component): a provider id pins it, `"deckhand"` restores the
     default (refused when there is no bundled one), `""` clears the pin.
-  These registrations (`extend`, `replace`, `layout`, `theme`, `command`, `keybinding`) are made
+  These registrations (`extend`, `replace`) are made
   while the file loads, and only then.
 
 ## `ui.state`
@@ -732,6 +727,7 @@ steps, drawn with the theme in use. Its controls keep demo state only and dispat
 
 ## Themes
 
+A theme file returns `{id, name, appearance = {dark = tokens, light = tokens}}`.
 A theme gives every token name below (the bundled themes all do; components may use any of them)
 in a `dark` and a `light` appearance, and passes the contrast check (`theme_check`) in the
 appearance in use, else the default look is used with a diagnostic. Wave 4 adds `bg_overlay`,
@@ -764,6 +760,6 @@ Tokens:
 - `worktree-session/ui/sidebar.lua`: replaces `deckhand.sidebar`, wrapping it (`ctx.original()`).
 - `blocked-permission-bell/ui/badge.lua` and `ui/theme.lua`: a work-bar badge (`workspace.work`) and
   a custom theme (`blocked-permission-bell.amber`).
-- `git-fetch-all/ui/fetch.lua`: a palette command (`deck.ui.command`) and a `mod` action button.
+- `git-fetch-all/ui/fetch.lua`: a button for the `git_fetch_all` action registered in `init.lua`.
 
 Trust names: `bundled`, `user`, `mod`; view kinds: `tab`, `doc`; profiles: `desktop`, `compact`.

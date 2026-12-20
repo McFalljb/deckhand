@@ -358,6 +358,7 @@ harness_specs_check :: proc() -> string {
 			return fmt.tprintf("%v: incomplete discovery roots", h)
 		}
 		if claude_kind_harness(h) == h {
+			if folders == (a.folder_refusal != "") do return fmt.tprintf("%v: inconsistent folder_refusal", h)
 			if i.bin_hook == .Script do return fmt.tprintf("%v: missing test binary hook", h)
 			if spec.id_ok == nil do return fmt.tprintf("%v: missing id_ok", h)
 			if spec.account_noun == "" || spec.untitled == "" do return fmt.tprintf("%v: missing account_noun or untitled", h)

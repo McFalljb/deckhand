@@ -769,12 +769,23 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 // never the command, URL, environment, or any other configuration values.
 ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
 	rest := raw
+	scan: Toml_Line_State
 	for row in strings.split_lines_iterator(&rest) {
-		line, _, _ := strings.partition(row, "#")
-		line = strings.trim_space(line)
-		if !strings.has_prefix(line, "[mcp_servers.") || !strings.has_suffix(line, "]") do continue
-		id := strings.trim(line[len("[mcp_servers.") : len(line)-1], " \"'")
-		if !codex_profile_ok(id) || strings.contains(id, ".") do continue
-		append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, "", path})
+		line := strings.trim_space(row)
+		if scan.ml == "" && scan.depth == 0 {
+			if line == "" || line[0] == '#' do continue
+			if line[0] == '[' {
+				if hdr, ok := toml_parse_table_header(line, context.temp_allocator); ok {
+					if !hdr.is_array && len(hdr.parts) == 2 && !hdr.parts[0].quoted && hdr.parts[0].value == "mcp_servers" {
+						id := hdr.parts[1].value
+						if codex_profile_ok(id) && !strings.contains(id, ".") {
+							append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, "", path})
+						}
+					}
+				}
+				continue
+			}
+		}
+		scan = toml_scan_line_state(line, scan)
 	}
 }

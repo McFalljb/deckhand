@@ -280,6 +280,7 @@ UI_CP_MEMORY_LIMIT :: 50
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
 	library_store_note_command(cmd)
+	discovery_note_command(cmd)
 	#partial switch c in cmd {
 	case Set_Focus:
 		// a window's Settings or setup sheet, or its Refresh settings files: the harness rows look again (core_live.odin)
@@ -1316,7 +1317,8 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 	tf, _, _, terr := templates_load()
 	out.templates_error = terr
 	// The inspector needs local definitions only from the focused checkout.
-	defs := catalog_defs(&f, out.assignments ? "" : workspace, global_only = !out.assignments && workspace == "")
+	// Native prompt folders come strictly from the on-demand discovery cache (zero disk I/O).
+	defs := catalog_defs(&f, out.assignments ? "" : workspace, global_only = !out.assignments && workspace == "", use_discovery_cache = true)
 	gctx := Catalog_Context{}
 	pctx := Catalog_Context{workspace, harness, ""}
 	// Resolve scope once, not once per harness. The digest reuses the same
@@ -1489,10 +1491,15 @@ ui_cp_gather_instructions :: proc(workspace: string, has_project: bool) -> (out:
 	w08_lock()
 	ev := instruction_evidence_load()
 	w08_unlock()
-	// no focused project (Atlas/Home): the global files only, never every project's (each refresh)
-	natives := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = workspace, include_projects = has_project)
+	project_src: Instruction_Source
+	if has_project && workspace != "" {
+		project_src = instruction_read_source(fmt.tprintf("%s/AGENTS.md", workspace))
+	}
+	// Native instructions & workspace a.native_files come strictly from the on-demand
+	// discovery cache (zero disk I/O on .Sessions; populated by background worker on demand).
+	cached_natives, cached_ws_files, have_ws := discovery_cached_instructions(workspace, has_project)
 	for a in harness_adapters() {
-		input := instruction_plan_input_with_natives(a, workspace, natives[:])
+		input := instruction_plan_input_cached(a, workspace, project_src, cached_natives, cached_ws_files, have_ws)
 		p, perr := instruction_plan_resolve(input)
 		if perr != "" {
 			append(&skipped, a.id)
@@ -1611,7 +1618,7 @@ ui_cp_gather_settings_models :: proc() -> (out: Ui_Cp_Settings_Models_Part) {
 @(private = "package")
 ui_cp_gather_settings_skills :: proc(project: u64) -> (out: Ui_Cp_Settings_Skills_Part) {
 	frame_io_part("settings") // frame_io.odin
-	out.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = project}, Caller{kind = .UI})
+	out.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = project}, Caller{kind = .UI}, use_discovery_cache = true)
 	// Resolve roots in the settings gather, never in a view projection. A worktree
 	// alias of a listed root must not get a second, apparently independent switch.
 	if own := memory_link_root(find_project(project)); own != "" {
@@ -1635,7 +1642,7 @@ ui_cp_gather_settings_skills :: proc(project: u64) -> (out: Ui_Cp_Settings_Skill
 @(private = "package")
 ui_cp_gather_settings_profiles :: proc() -> (out: Ui_Cp_Settings_Profiles_Part) {
 	frame_io_part("settings") // frame_io.odin
-	out.profiles, _ = subagent_profiles_collect(Caller{kind = .UI})
+	out.profiles, _ = subagent_profiles_collect(Caller{kind = .UI}, use_discovery_cache = true)
 	// Skills and project profiles already have physical paths. Pin the global
 	// profiles to the same root as the writer, even before a built-in exists.
 	// Resolve only the root: links below it must still fail the no-follow checks.
@@ -1668,13 +1675,13 @@ ui_cp_gather_settings_plugins :: proc() -> (out: Ui_Cp_Settings_Plugins_Part) {
 		for plugin in plugins do append(&out.plugins, Ui_Cp_Plugin{"claude", name, plugin.id, plugin.enabled})
 		for server in servers do append(&out.mcp, Ui_Cp_Mcp{"claude", name, server.name, server.transport, claude_account_file(a.dir)})
 	}
-	for a in claude_accounts(.Codex) {
-		name := strings.clone(a.label, context.temp_allocator)
-		for plugin in codex_plugins_of(a.dir) do append(&out.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
-		path, _ := filepath.join({a.dir, "config.toml"}, context.temp_allocator)
-		if r := fsio_read(path, {max_bytes = 1 << 20, nofollow = true, allow_cut = true, live_cred = true, refuse_agy = true}); r.err == .None && r.text != "" {
-			ui_cp_codex_mcp_into(&out.mcp, name, r.text, path)
+	codex_plugins, codex_mcp, have_codex := discovery_cached_codex()
+	if have_codex {
+		for entry in codex_plugins {
+			name := strings.clone(entry.label, context.temp_allocator)
+			for plugin in entry.plugins do append(&out.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
 		}
+		for m in codex_mcp do append(&out.mcp, m)
 	}
 	return
 }
@@ -1724,12 +1731,12 @@ codex_mcp_server_ids :: proc(raw: string, allocator := context.temp_allocator) -
 // Codex uses [mcp_servers.name] tables. Only project a valid server name;
 // never the command, URL, environment, or any other configuration values.
 ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
-	ui_cp_codex_mcp_into(&cp.mcp, name, raw, path)
+	ui_cp_codex_mcp_parse(&cp.mcp, name, raw, path)
 }
 
-@(private = "file")
-ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path := "") {
+@(private = "package")
+ui_cp_codex_mcp_parse :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path := "", allocator := context.temp_allocator) {
 	for id in codex_mcp_server_ids(raw) {
-		append(dst, Ui_Cp_Mcp{"codex", name, id, "", path})
+		append(dst, Ui_Cp_Mcp{"codex", strings.clone(name, allocator), strings.clone(id, allocator), "", strings.clone(path, allocator)})
 	}
 }

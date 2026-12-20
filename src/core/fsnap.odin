@@ -245,11 +245,12 @@ fsnap_scope_end :: proc() {
 			creds = nil
 		}
 	}
-	fsnap_reading = false
+	missed := fsnap_missed
+	fsnap_reading, fsnap_missed = false, 0
 	cur := fsnap_cur
 	fsnap_cur = nil
 	sync.lock(&fsnap.mu)
-	fsnap.counts.misses += fsnap_missed
+	fsnap.counts.misses += missed
 	stale_hit := false
 	if fsnap.snap != nil && cur != fsnap.snap {
 		for k, m in fsnap_asked {
@@ -280,7 +281,7 @@ fsnap_scope_end :: proc() {
 		clear(&fsnap_asked)
 	}
 	if creds != nil do fsnap.creds, creds = creds, fsnap.creds
-	if fsnap_missed > 0 || stale_hit {
+	if missed > 0 || stale_hit {
 		fsnap.woken = true // pairs to answer (or a concurrent pass already moved a hit)
 		sync.cond_signal(&fsnap.cond)
 	}

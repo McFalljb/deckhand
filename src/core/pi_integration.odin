@@ -211,10 +211,19 @@ Pi_Extension :: struct {
 	does:       string,
 }
 
+Pi_Bundled_Prompt :: struct {
+	name:     string,
+	fullpath: string,
+}
+
 @(private = "file")
 manifest_dir: string // the folder the cached manifest came from ("" = none read)
 @(private = "file")
 manifest: [dynamic]Pi_Extension
+@(private = "file")
+bundled_prompts_dir: string // cached <dir>/prompts folder ("" = not loaded)
+@(private = "file")
+bundled_prompts: [dynamic]Pi_Bundled_Prompt
 @(private = "file")
 manifest_stamp: u64 // non-zero content digest of manifest_dir (0 = not hashed yet: pi_integration_stamp)
 @(private = "file")
@@ -231,6 +240,14 @@ pi_integration_forget :: proc() {
 	clear(&manifest)
 	delete(manifest_dir)
 	manifest_dir = ""
+	for bp in bundled_prompts {
+		delete(bp.name, runtime.heap_allocator())
+		delete(bp.fullpath, runtime.heap_allocator())
+	}
+	delete(bundled_prompts)
+	bundled_prompts = nil
+	delete(bundled_prompts_dir, runtime.heap_allocator())
+	bundled_prompts_dir = ""
 	manifest_stamp = 0
 	pi_optional_present, pi_inventory_too_old = 0, false
 }
@@ -323,6 +340,41 @@ manifest_load :: proc(dir: string) {
 			} else do log_ln("Deckhand: the pi integration's extensions.json is not valid JSON")
 		}
 	}
+}
+
+// Bundled prompt files in <pi_integration>/prompts (cached per integration folder; a gather's
+// miss is never latched: fsnap.odin). Temp-allocated copies.
+pi_integration_bundled_prompts :: proc(allocator := context.temp_allocator) -> []Pi_Bundled_Prompt {
+	dir := pi_integration_dir()
+	if dir == "" do return nil
+	pdir := fmt.tprintf("%s/prompts", dir)
+	if pdir != bundled_prompts_dir {
+		misses := fsnap_misses()
+		entries, ok := fsnap_list(pdir, context.temp_allocator)
+		if fsnap_reading && fsnap_misses() != misses do return nil
+		heap := runtime.heap_allocator()
+		for bp in bundled_prompts {
+			delete(bp.name, heap)
+			delete(bp.fullpath, heap)
+		}
+		clear(&bundled_prompts)
+		if bundled_prompts.allocator.procedure == nil do bundled_prompts.allocator = heap
+		delete(bundled_prompts_dir, heap)
+		bundled_prompts_dir = strings.clone(pdir, heap)
+		if ok {
+			for entry in entries {
+				if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
+				name := strings.trim_suffix(entry.name, ".md")
+				if settings_credential_name(entry.fullpath) do continue
+				append(&bundled_prompts, Pi_Bundled_Prompt{name = strings.clone(name, heap), fullpath = strings.clone(entry.fullpath, heap)})
+			}
+		}
+	}
+	out := make([]Pi_Bundled_Prompt, len(bundled_prompts), allocator)
+	for bp, i in bundled_prompts {
+		out[i] = {name = strings.clone(bp.name, allocator), fullpath = strings.clone(bp.fullpath, allocator)}
+	}
+	return out
 }
 
 // A manifest name that is a plain folder name.

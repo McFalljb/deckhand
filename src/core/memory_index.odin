@@ -4518,7 +4518,17 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 			fmt.sbprintf(&sb, " AND c.date <= ?%d", idx)
 		}
 
-		memory_write_transcript_scope_where(&sb, &binds, "c", sc, mixed = true)
+		table_sc := sc
+		if fts_table == "tool_fts" || c.role == "tool" {
+			if sc.is_project_tab {
+				if !memory_scope_allows_project(sc, sc.own_project) {
+					return ""
+				}
+				own := []string{sc.own_project}
+				table_sc.allowed_projects = own
+			}
+		}
+		memory_write_transcript_scope_where(&sb, &binds, "c", table_sc, mixed = true)
 
 		fmt.sbprintf(&sb, " ORDER BY score ASC, c.date DESC LIMIT %d", limit)
 
@@ -4564,7 +4574,7 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		allow_transcript := c.kind == "" || c.kind == "transcript"
 		use_curated := c.role == "" && c.kind != "transcript" && c.harness == ""
 		use_transcript := allow_transcript && (c.role == "" || c.role == "user" || c.role == "assistant")
-		use_tool := allow_transcript && may_tools && (c.role == "" || c.role == "tool")
+		use_tool := allow_transcript && may_tools && (c.role == "" || c.role == "tool") && (!sc.is_project_tab || memory_scope_allows_project(sc, sc.own_project))
 
 		active_tables := (use_curated ? 1 : 0) + (use_transcript ? 1 : 0) + (use_tool ? 1 : 0)
 		if active_tables == 0 {

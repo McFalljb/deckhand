@@ -792,7 +792,7 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 
 	for c in ([]struct{acct, cwd, slug, prose, cmd: string}{
 		{acct_a, proj_a, "alpha", "Alpha prose xproj_alpha_tok", "make alpha_check"},
-		{acct_a, proj_b, "beta", "Beta prose xproj_beta_tok contact bob@example.com", "make beta_check TOKEN=ghp_0123456789abcdef0123456789abcdef0123"},
+		{acct_a, proj_b, "beta", "Beta prose xproj_beta_tok contact bob@example.com", "make make make beta_check TOKEN=ghp_0123456789abcdef0123456789abcdef0123"},
 		{acct_a, proj_c, "gamma", "Gamma prose xproj_gamma_tok", "make gamma_check"},
 		{acct_b, proj_b, "work", "Work prose xproj_work_tok", "make work_check"},
 	}) {
@@ -973,6 +973,13 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	}
 	tools := run_command(Memory_Query{sql = "SELECT body FROM events WHERE role = 'tool'", all_projects = true}, proj_alpha_tab)
 	testing.expect(t, tools.ok && strings.contains(tools.data, "xproj_alpha_tool_err_tok") && !strings.contains(tools.data, "xproj_beta_tool_err_tok"))
+	// Linked peer's higher-TF tool chunk must NEVER crowd out own tool hit before SQL LIMIT.
+	search_own_tool := run_command(Memory_Search{query = "make", role = "tool", limit = 1}, proj_alpha_tab)
+	testing.expectf(t, search_own_tool.ok && strings.contains(search_own_tool.data, "alpha_check") && !strings.contains(search_own_tool.data, "beta_check"), "tool search crowded out: %s", search_own_tool.data)
+	search_peer_tool := run_command(Memory_Search{query = "xproj_beta_tool_err_tok", role = "tool"}, proj_alpha_tab)
+	testing.expect(t, search_peer_tool.ok && strings.contains(search_peer_tool.data, `"total":0`))
+	search_peer_proj_tool := run_command(Memory_Search{query = "make", project_id = 20, role = "tool"}, proj_alpha_tab)
+	testing.expect(t, search_peer_proj_tool.ok && strings.contains(search_peer_proj_tool.data, `"total":0`))
 	normal := run_command(Memory_Read_Session{session_id = beta_sid}, proj_alpha_tab)
 	testing.expect(t, normal.ok && strings.contains(normal.data, "xproj_beta_tok") && !strings.contains(normal.data, "xproj_beta_tool_err_tok"))
 	own_read := run_command(Memory_Read_Session{session_id = alpha_sid, include_tools = true}, proj_alpha_tab)

@@ -909,6 +909,7 @@ memory_read_caller_key :: proc(c: Caller) -> Memory_Read_Caller_Key {
 @(private = "package")
 Memory_Read_Job :: struct {
 	request_id:       u64,
+	auth_gen:         u64,
 	caller_key:       Memory_Read_Caller_Key,
 	caller_kind:      Caller_Kind,
 	started_at:       time.Tick,
@@ -925,6 +926,7 @@ Memory_Read_Job :: struct {
 @(private = "file")
 Memory_Read_Done :: struct {
 	request_id:  u64,
+	auth_gen:    u64,
 	caller_kind: Caller_Kind,
 	started_at:  time.Tick,
 	ok:          bool,
@@ -1040,6 +1042,7 @@ memory_read_session_worker :: proc(raw_job: rawptr) {
 		}
 		append(&memory_read_state.completed, Memory_Read_Done{
 			request_id  = job.request_id,
+			auth_gen    = job.auth_gen,
 			caller_kind = job.caller_kind,
 			started_at  = job.started_at,
 			ok          = err == "",
@@ -1083,16 +1086,18 @@ memory_read_session_tick :: proc() {
 			`{{"ts":%q,"op":"read_session","caller":%q,"found":%v,"async":true,"latency_ms":%d}}`,
 			log_stamp(time.now()), caller_kind_label(d.caller_kind), d.ok, lat_ms,
 		))
-		if d.ok {
+		stale_auth := d.auth_gen != memory_auth_gen
+		if d.ok && !stale_auth {
 			emit_event(Finished_Event{
 				request_id = d.request_id,
 				result     = {ok = true, data = strings.clone(d.data, context.temp_allocator)},
 				private    = true,
 			})
 		} else {
+			err_msg := stale_auth ? "not found or out of scope" : (d.err != "" ? d.err : "not found or out of scope")
 			emit_event(Finished_Event{
 				request_id = d.request_id,
-				result     = fail(strings.clone(d.err != "" ? d.err : "not found or out of scope", context.temp_allocator)),
+				result     = fail(strings.clone(err_msg, context.temp_allocator)),
 				private    = true,
 			})
 		}
@@ -1399,6 +1404,7 @@ memory_read_session_apply :: proc(c: Memory_Read_Session, caller: Caller, reques
 	heap := runtime.heap_allocator()
 	job := new(Memory_Read_Job, heap)
 	job.request_id = request_id
+	job.auth_gen = memory_auth_gen
 	job.caller_key = memory_read_caller_key(caller)
 	job.caller_kind = caller.kind
 	job.started_at = t0

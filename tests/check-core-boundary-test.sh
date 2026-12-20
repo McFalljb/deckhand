@@ -91,8 +91,8 @@ plant core "a shim in a block" 'foreign import pdx {
 }'
 plant core "intrinsics.objc_*" 'x :: proc() { _ = intrinsics.objc_find_class("NSApp") }'
 plant core "an @(objc_*) attribute" '@(objc_type = NSThing, objc_name = "foo")'
-plant holder "ghostty" 'import "../fsio"
-import gh "../ghostty"'
+plant holder "fsio" 'import "../fsio"'
+plant holder "ghostty" 'import gh "../ghostty"'
 plant holder "zstd" 'import "../zstd"'
 plant core "a window import with a quoted core: path after it" 'import sapp "../../vendor/sokol-odin/sokol/app" // not "core:fmt"'
 plant core "intrinsics.objc_* under an alias" 'import intr "base:intrinsics"

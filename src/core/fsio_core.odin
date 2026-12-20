@@ -22,8 +22,8 @@ fsio_core_init :: proc "contextless" () {
 }
 
 @(private = "file")
-fsio_frame_io_note :: proc(path: string) {
-	_ = fio(path)
+fsio_frame_io_note :: proc(path: string, loc: runtime.Source_Code_Location) {
+	_ = fio(path, loc)
 }
 
 // ---- Value types & pure OS helpers re-exported from src/fsio ----

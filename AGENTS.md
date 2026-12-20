@@ -1,65 +1,73 @@
 # Deckhand: notes for coding agents
 
 Deckhand is a native macOS desk for coding agents: it runs pi, Claude Code and Codex in tabs
-beside shells, an editor, browser tabs and files. The app is Odin (`src/`, the core in
-`src/core/`); the browser client is TypeScript (`web/`); agent integrations are in `integrations/`.
+beside shells, an editor, browser tabs and files. The app is Odin (`src/`, core in `src/core/`,
+CLI in `tools/deckhand-cli/`); the programmable UI is Lua (`ui/`, runtime in `src/uilua/` and
+`src/lua_sandbox/`); the browser client is TypeScript (`web/`); agent integrations are in
+`integrations/`.
 
 ## Where things are
 
 - [README.md](README.md): what Deckhand is, and the table of every doc in `docs/`.
-- [docs/DEVELOPING.md](docs/DEVELOPING.md): requirements, building, the source map, architecture,
+- [docs/DEVELOPING.md](docs/DEVELOPING.md): requirements, building, source map, architecture,
   releases. [docs/TESTING.md](docs/TESTING.md): test layers, scenes, CI.
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): wire commands and events. [docs/UI-API.md](docs/UI-API.md):
+  Lua UI contract (`ui/api.lua`).
 - [CONTRIBUTING.md](CONTRIBUTING.md): pull request rules. [SECURITY.md](SECURITY.md): reporting.
 - `docs/CLAUDE-TABS.md` is the design doc for Claude Code tabs, not instructions for agents.
 
 ## Build and test
 
-- Build: `./build.sh` (`./build.sh run` to build and run). On a Mac where nix's `clang`/`ld` come
-  before Xcode's on `PATH`, run `PATH=/usr/bin:$PATH ./build.sh ...`: the build expects `clang`
-  from the Xcode command line tools ([Requirements](docs/DEVELOPING.md#requirements)).
-  That `PATH` makes `python3` Apple's 3.9; scenes whose fakes need `tomllib` want a Homebrew
-  `python3` (3.11+) first.
-- During Lua presentation work, hot-reload the watched development copy and inspect the result.
-  Don’t rebuild, regenerate fixtures or run suites for each visual edit. If the preview stays
-  unchanged, check **Edit UI → Problems**: a rejected edit leaves the previous UI visible.
-- For behavior or reload changes, run the relevant contract checks. Before integration, run
-  `./build.sh test`, `./build.sh scenes --changed` for app/scene changes, and `cd web && npm run check`
-  for `web/`. See [What to run](docs/TESTING.md#what-to-run).
-- Never run scenes in the `paid` tier (they start a real pi against paid models), and never start
-  a real `pi`, `claude` or `codex` from a test.
+- **Build:** `./build.sh` (`./build.sh run` to build and run). On a Mac where nix's `clang`/`ld`
+  come before Xcode's on `PATH`, run `PATH=/usr/bin:$PATH ./build.sh ...`: the build expects
+  `clang` from the Xcode command line tools ([Requirements](docs/DEVELOPING.md#requirements)). That
+  `PATH` makes `python3` Apple's 3.9; scenes whose fakes need `tomllib` want a Homebrew `python3`
+  (3.11+) first.
+- **Lua UI iteration:** hot-reload the watched development copy and inspect the result. Don't
+  rebuild, regenerate fixtures or run suites for each visual edit. If the preview stays unchanged,
+  check **Edit UI → Problems**: a rejected edit leaves the previous UI visible.
+- **Targeted checks while iterating (prefer these over full suites during edits and fix rounds):**
+  - Core / window Odin tests: `python3 tests/unit.py --only name1,name2` (add `--no-build` to
+    rerun without rebuilding; `--build-only --package src/core` to compile only core tests)
+  - Lua UI / sandbox: `odin test src/uilua -out:build/uilua-tests` · `odin test src/lua_sandbox -out:build/lua-sandbox-tests`
+  - CLI: `odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false`
+  - Pi integration: `scripts/test-js.sh pi` (clears outer `DECKHAND_*`/`PI_*` env and uses a short
+    `/tmp` `TMPDIR` for macOS Unix sockets)
+  - Web / formal / single scene: `cd web && npm run check` · `cd tests/formal && npm test` ·
+    `./build.sh scenes <NAME>` (`--list` shows what `--changed` selects)
+- **Before integration / PR merge:** run `./build.sh test` (or let CI run the full sharded matrix
+  if your change is narrowly scoped and verified with targeted checks + guards),
+  `./build.sh scenes --changed` for app/scene changes, and `cd web && npm run check` for `web/`.
+  See [What to run](docs/TESTING.md#what-to-run).
+- **Never run `paid` scenes** (they start a real pi against paid models), and never start a real
+  `pi`, `claude` or `codex` from a test.
 
-## Verification & testing rules
+## Testing expectations
 
-1. **Put invariants in production code first.** Pair O(1) write-site assertions with a `*_check()`
-   beside the owning state. Run it automatically in tests and simulations.
-2. **Prove before sampling; sample before exemplifying.** Sweep small domains or use Z3 (SMT) for
-   bounds, arithmetic and bit-packing. Prefer round-trips, idempotence, unchanged state on refusal
-   or agreement with a simple reference model to dozens of examples.
-3. **Test observable contracts.** Use the real command, wire, file or UI, not mocks that mirror
-   internals. Assert what a user can do, not incidental copy, styling, layout or widget paths.
-   Keep geometry checks where bounds, hit targets or scrolling are the behavior.
-4. **Specify before testing.** State the requirement or invariant from the docs or bug report before
-   reading internals. Extend an existing check first. Show it fails on the bug or a deliberate fault.
-5. **Pair `always` with `sometimes`.** In properties, fuzzers and simulations, assert safety at each
-   step and count hits to prove hard branches, refusals and recovery actually ran.
-6. **Exhaust small state machines before mocking.** In compiled code enumerate all sequences over
-   2–3 objects to depth 2–4. Run `*_check()` and compare with a tiny reference twin after each step.
-7. **Bind formal specs to CI.** Model one aspect of concurrency or crash recovery (~100–250 lines)
-   using observable events. Replay Quint ITF traces or validate real traces in CI. No unbound specs.
-8. **Use metamorphic relations and resource counters.** For UI and search, prefer toggle-off
-   identity, monotonicity, subset or permutation laws and exact counts to brittle snapshots.
-9. **Shrink and prune.** Pin only minimal reproductions. Delete subsumed examples in the same
-   commit once equivalent fault detection is shown at the same blocking tier on the same platforms.
-   Never weaken bounds or quarantine failures. Report footprint, runtime and faults caught as trends,
-   not quotas. See [Testing practices](docs/TESTING.md#testing-practices).
+- Keep invariants in production code first (O(1) write-site assertions + `*_check()` beside the
+  owning state, run automatically in tests and simulations).
+- Test observable contracts (wire JSON, commands, files, UI) rather than mocks of internals: extend
+  `tests/cmd/`, `tests/ui/`, `tests/authority/`, `tests/command-codec/` or `tests/formal/` before
+  adding a new runner, prove a bug fix fails before the fix, and prune subsumed examples in the
+  same commit. See [Testing practices](docs/TESTING.md#testing-practices) for the full 6-layer
+  playbook (exhaustive small-scope DFS/BFS, `always`/`sometimes` counters, SMT/Quint, `fast-check`).
 
-## Rules (from CONTRIBUTING.md and DEVELOPING.md)
+## Repo rules & CI guards (from CONTRIBUTING.md and DEVELOPING.md)
 
-- One change per pull request; a bug fix comes with a test that failed before the fix.
-- A user-visible change updates `docs/GUIDE.md` in the same branch; a unit test checks that every
-  action, menu item and command is documented ([Contributing](docs/DEVELOPING.md#contributing)).
-- Branch on the caller for authority; never rewrite a result's content because a browser is attached, except to withhold secrets and tokens the caller can't answer.
-- `src/core` must not import window code (`scripts/check-core-boundary.sh`).
-- A change to `src/holder`, `src/holderwire` or `src/trust` needs a `HOLDER_REV` bump.
-- Before 1.0, the window/core command and state lists may shrink by deliberately re-cutting
-  `schema/released-v1.json` (docs/DEVELOPING.md). The holder handshake (`schema/released-holder.json`) stays frozen.
+- **One change per PR.** User-visible changes update `docs/GUIDE.md` (and wire commands update
+  `docs/GUIDE.md` or `docs/PROTOCOL.md`) in the same branch; verify with
+  `python3 tests/unit.py --only docs_cover_actions_and_commands`
+  ([Contributing](docs/DEVELOPING.md#contributing)).
+- **Caller authority:** branch on the caller for authority; never rewrite a result's content
+  because a browser is attached, except to withhold secrets and tokens the caller can't answer.
+- **CI guards to keep green** (all run inside `./build.sh test`):
+  - Map every new source file in `tests/scenes.txt` (`python3 -B tests/scenes.py --check-map`).
+  - `src/core` must not import window code (`scripts/check-core-boundary.sh`).
+  - Every env read must name a known variable; test knobs go through `hook_env` (`scripts/check-env-reads.py`).
+  - Window UI & themes: `scripts/check-ui-do.sh` (no fire-and-forget `ui_do()` for mutating
+    commands), `scripts/check-ui-text.sh`, `scripts/check-ui-parity.py`, `tools/theme-sync.py --check`.
+  - Tests must only stop processes they started — no bare `pkill`/`killall` (`scripts/check-scoped-kills.py`).
+- **Holder & wire schema:** any change to `src/holder`, `src/holderwire` or `src/trust` needs a
+  `HOLDER_REV` bump (`scripts/check-holder-rev.sh`). Before 1.0, the window/core command and state
+  lists may shrink by deliberately re-cutting `schema/released-v1.json` (`docs/DEVELOPING.md`); the
+  holder handshake (`schema/released-holder.json`) stays frozen.

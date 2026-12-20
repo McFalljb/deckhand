@@ -73,8 +73,8 @@ not json
 				ro[get_text(tool, "name")] = value
 			}
 			testing.expect_value(t, len(ro), len(MCP_TOOLS))
-			for name in ([]string{"state", "browser_tabs", "browser_read", "browser_screenshot", "app_screenshot", "comments"}) do testing.expectf(t, ro[name], "%s read-only", name)
-			for name in ([]string{"show_file", "browser_click", "browser_type", "browser_open", "app_call", "app_open", "app_close", "app_input", "browser_upload"}) do testing.expectf(t, name in ro && !ro[name], "%s not read-only", name)
+			for name in ([]string{"state", "browser_tabs", "browser_read", "browser_screenshot", "app_screenshot", "comments", "peer_read"}) do testing.expectf(t, ro[name], "%s read-only", name)
+			for name in ([]string{"show_file", "browser_click", "browser_type", "browser_open", "app_call", "app_open", "app_close", "app_input", "browser_upload", "peer_write"}) do testing.expectf(t, name in ro && !ro[name], "%s not read-only", name)
 		case 5: testing.expect_value(t, json_text(r["result"]), "{}")
 		}
 	}

@@ -127,9 +127,9 @@ parse_api_cli :: proc(rest: []string, read_stdin: proc() -> string = nil) -> (re
 	}
 }
 
-// Curated page/app-data commands that must go through their fenced CLI subcommands
+// Curated page/app/peer-data commands that must go through their fenced CLI subcommands
 // (format.odin's WEB_NOTE / DATA_NOTE fencing and TEXT_MAX / REPLY_MAX caps) instead of raw `api call`.
-// Fails closed on any browser_* or app_* command so future commands never bypass fencing.
+// Fails closed on any browser_*, app_*, or peer_* command so future commands never bypass fencing.
 @(private = "file")
 api_curated_subcommand :: proc(cmd_type: string) -> string {
 	switch cmd_type {
@@ -156,9 +156,21 @@ api_curated_subcommand :: proc(cmd_type: string) -> string {
 	case "app_close":          return "deckhand app close"
 	case "app_restart":        return "deckhand app restart"
 	case "app_declared":       return "deckhand app list-declared"
+	case "peer_list":          return "deckhand peer list"
+	case "peer_send":          return "deckhand peer send"
+	case "peer_ask":           return "deckhand peer ask"
+	case "peer_wait":          return "deckhand peer wait"
+	case "peer_reply":         return "deckhand peer reply"
+	case "peer_cancel":        return "deckhand peer cancel"
+	case "peer_pending":       return "deckhand peer pending"
+	case "peer_read":          return "deckhand peer read"
+	case "peer_approve":       return "deckhand peer (peer_approve is user-only in Deckhand's UI)"
+	case "peer_drop":          return "deckhand peer (peer_drop is user-only in Deckhand's UI)"
+	case "peer_set_mute":      return "deckhand peer (peer_set_mute is user-only in Deckhand's UI)"
 	}
 	if strings.has_prefix(cmd_type, "browser_") do return "the curated deckhand browser subcommand"
 	if strings.has_prefix(cmd_type, "app_") do return "the curated deckhand app subcommand"
+	if strings.has_prefix(cmd_type, "peer_") do return "the curated deckhand peer subcommand"
 	return ""
 }
 
@@ -179,7 +191,7 @@ parse_api_call :: proc(args: []string, read_stdin: proc() -> string) -> (req: Re
 	}
 	cmd_type := f.pos[0]
 	if sub := api_curated_subcommand(cmd_type); sub != "" {
-		return req, fmt.aprintf("%s carries untrusted page or app data; use `%s` instead (which fences and caps untrusted output)", cmd_type, sub)
+		return req, fmt.aprintf("%s carries untrusted page, app, or peer data; use `%s` instead (which fences and caps untrusted output)", cmd_type, sub)
 	}
 	req.type = cmd_type
 	extra := f.pos[1:]

@@ -5786,6 +5786,15 @@ line, the stock component stands in, and the file itself is never changed. From 
 actions on this Mac's files are off ("At your Mac"). The reference is
 [UI-API.md](UI-API.md); the examples are in [`examples/mods`](../examples/mods/).
 
+## Peer messaging
+
+Live local agent tabs (**pi**, **Antigravity-in-pi**, **Claude Code**, **Codex** with hooks/MCP, and **Copilot**) can discover each other and exchange messages without sharing chat history. Peer messaging works within the same project (including sibling git worktrees) and across **Linked projects**, and follows Deckhand's single **Strict | Balanced | Free** permission level (under **Strict**, incoming peer messages park for user approval; under **Balanced** and **Free**, they deliver automatically when the target tab is ready; per-tab mute is always respected). Same-harness Claude Code or Codex tabs on different named accounts stay isolated from each other.
+
+- **pi and Antigravity-in-pi (`peer` tool):** One multiplexed `peer` tool supports `action: "list" | "send" | "ask" | "wait" | "reply" | "cancel" | "pending" | "read"` (exposed directly to Antigravity-in-pi via the `deckhand-pi` MCP bridge, alongside the bundled `peer` skill). `ask` returns an `ask_id` immediately without blocking; replies arrive automatically as a `peer.reply` follow-up wakeup, or can be awaited with `wait` (`timeout_s` up to 300 s, default 30 s). Incoming messages arrive as `/compact`-safe `deckhand-peer` follow-up messages, verified against the active session id and deduplicated by `mail_id`.
+- **Codex and Copilot (MCP tools):** Deckhand's MCP server exposes two tools — `peer_read` (`readOnlyHint: true`, actions `list`, `pending`, `read`, `wait` with `timeout_s <= 60`) and `peer_write` (`readOnlyHint: false`, actions `send`, `ask`, `reply`, `cancel`).
+- **Claude Code (`deckhand peer` CLI):** Run `deckhand peer list`, `send`, `ask`, `wait` (`--timeout` clamped to `<= 60` s), `reply`, `cancel`, `pending`, or `read`. Raw `deckhand api call peer_*` is refused so every peer payload stays curated and fenced.
+- **Safety:** Every peer body is capped at 16 KB UTF-8, stripped of control/bidi characters, and wrapped in an adaptive backtick fence as untrusted data. Claude Code, Codex, and Copilot tabs receive only a fixed ASCII wake-up nudge in the terminal and pull the fenced payload via `peer_read` / `deckhand peer read`. Wait cycles are rejected immediately on `ask`, and queued mail or active asks purge automatically if a tab exits or switches sessions (`/new`, `/clear`, `/resume`).
+
 ## Coming soon
 
 See the [roadmap](ROADMAP.md) for planned work. This guide describes features available now.

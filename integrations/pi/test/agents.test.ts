@@ -180,7 +180,7 @@ test("bundled agent specs, default bodies, pi footers, web-tool filtering, and r
 
 	// Resource discovery excludes deckhand-desk.
 	const found = discoverDeckhandResources(ROOT);
-	assert.deepEqual(found.skillPaths.map((p) => path.basename(p)), ["adversarial-review", "delegate", "research", "simplify", "worktree-discipline"]);
+	assert.deepEqual(found.skillPaths.map((p) => path.basename(p)), ["adversarial-review", "delegate", "peer", "research", "simplify", "worktree-discipline"]);
 	assert.deepEqual(found.promptPaths.map((p) => path.basename(p)), ["delegate.md", "research.md", "review.md", "simplify.md"]);
 
 	// Default role bodies are harness-neutral; pi footers add runtime rules.
@@ -252,7 +252,7 @@ test("registerDeckhandAgents, extensions/agents lifecycle, DECKHAND_PI_DIR resol
 	const ext = mountAgentsExt();
 	assert.equal(ext.subagents.runtime.size, 0);
 	const disc = ext.fire("resources_discover")[0];
-	assert.equal(disc?.skillPaths?.length, 5);
+	assert.equal(disc?.skillPaths?.length, 6);
 	assert.equal(disc?.promptPaths?.length, 4);
 	ext.fire("session_start");
 	assert.equal(ext.subagents.runtime.size, 4);

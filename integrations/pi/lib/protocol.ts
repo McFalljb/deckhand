@@ -388,6 +388,15 @@ export const SHELL_ROWS_EVENT = "kit:shell:rows";
 export const AGY_COMPACTED_EVENT = "deckhand:antigravity:compacted";
 /** Emitted by Deckhand extensions when queuing a `deliverAs: "steer"` message (invisible to `hasPendingMessages()`). */
 export const EXT_STEER_EVENT = "deckhand:extension:steer";
+/** Emitted by the bridge when a validated `peer.deliver` frame is injected into pi. */
+export const PEER_DELIVER_EVENT = "deckhand:peer_deliver";
+/** Emitted by the bridge when a validated `peer.reply` frame is injected into pi. */
+export const PEER_REPLY_EVENT = "deckhand:peer_reply";
+
+/** Whether the Deckhand bridge handshake capabilities support native peer messaging. */
+export function supportsPeerMail(capabilities: unknown): boolean {
+	return Array.isArray(capabilities) && (capabilities.includes("pi_tab") || capabilities.includes("peer_mail"));
+}
 /** Marks the rows the bundled `shell` emits (an own property of the array: pi's event bus passes it on). */
 export const OUR_SHELL_ROWS = Symbol.for("deckhand.shell.rows");
 /**

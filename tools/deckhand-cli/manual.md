@@ -90,6 +90,10 @@ guess them, use what `tab.describe` lists. Input events:
 
 Pending page/app comments arrive automatically with the user's next message (with image paths to Read). `deckhand comments [TAB]` lists pending comments.
 
+## Peer messaging
+
+`deckhand peer list|send TAB MSG|ask TAB MSG|wait ASK_ID [--timeout 60]|reply ASK_ID MSG|cancel ASK_ID|pending|read MAIL_ID` (fenced `content`; `ask` returns `ask_id` immediately).
+
 ## Memory & skills
 
 `deckhand memory search|sessions|open|read-session|describe|query|write [--refs REFS]|remember [--refs REFS]|loaded`; `deckhand skill list|write|lint|graduate|use|recall`.

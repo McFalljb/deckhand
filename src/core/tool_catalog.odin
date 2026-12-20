@@ -239,7 +239,7 @@ catalog_note_applied :: proc(workspace, harness, digest: string, tab_id: u64 = 0
 		if catalog_store.observed == nil do catalog_store.observed = make(map[u64]Catalog_Observation, h)
 		catalog_store.observed[tab_id] = {fmt.aprintf("%s\x00%s", workspace, harness, allocator = h), strings.clone(digest, h)}
 	}
-	ui_control_plane_bump({.Stores})
+	ui_control_plane_bump({.Catalog})
 }
 
 @(private)

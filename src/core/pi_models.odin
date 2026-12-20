@@ -249,11 +249,11 @@ pi_models_local :: proc() -> []Pi_Model_Entry {
 	// 1. Active Atlas / Deckhand configured models first
 	if m := state.settings.agent_model; m != "" {
 		base, th := agent_model_split(m)
-		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
+		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = strings.clone(base, context.temp_allocator), thinking = th != "" && th != "off"})
 	}
 	if m := agent_model(); m != "" {
 		base, th := agent_model_split(m)
-		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
+		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = strings.clone(base, context.temp_allocator), thinking = th != "" && th != "off"})
 	}
 	// 2. ~/.pi/agent/settings.json (mtime-cached: defaultProvider/defaultModel + enabledModels)
 	sync.lock(&pi_settings_cache.lock)
@@ -268,7 +268,7 @@ pi_models_local :: proc() -> []Pi_Model_Entry {
 			if pt, ok := tab.kind.(Pi_Tab); ok && pt.model != "" {
 				base, _ := agent_model_split(pt.model)
 				if agent_model_valid(base) {
-					append(&out, Pi_Model_Entry{id = base, thinking = pt.thinking != "" && pt.thinking != "off"})
+					append(&out, Pi_Model_Entry{id = strings.clone(base, context.temp_allocator), thinking = pt.thinking != "" && pt.thinking != "off"})
 				}
 			}
 		}
@@ -285,15 +285,37 @@ pi_models_cache: struct {
 	cli_list: [dynamic]Pi_Model_Entry, // heap strings
 }
 
+when TEST_HOOKS && ODIN_TEST {
+	pi_models_refresh_calls: int
+}
+
 // Triggers a non-blocking background `pi --list-models` refresh (at most once every 5 minutes).
 // Strictly a no-op in unit tests and test mode (never starts a real `pi` from a test).
 pi_models_refresh :: proc() {
+	when TEST_HOOKS && ODIN_TEST do sync.atomic_add(&pi_models_refresh_calls, 1)
 	if ODIN_TEST || test_mode() do return
+
+	sync.lock(&pi_models_cache.lock)
+	if pi_models_cache.fetching || (pi_models_cache.has_at && time.tick_since(pi_models_cache.last_at) < PI_MODELS_TTL) {
+		sync.unlock(&pi_models_cache.lock)
+		return
+	}
+	sync.unlock(&pi_models_cache.lock)
 
 	pi_bin := job_pi_path()
 	if pi_bin == "" do pi_bin = harness_binary(.Pi)
 	if pi_bin == "" do pi_bin = harness_shell_path(.Pi)
-	if pi_bin == "" do return
+	if pi_bin == "" {
+		// Throttle missing-Pi retries to PI_MODELS_TTL so focused Settings/Setup ticks
+		// do not re-probe PATH and Node managers on every frame.
+		sync.lock(&pi_models_cache.lock)
+		if !pi_models_cache.fetching {
+			pi_models_cache.has_at = true
+			pi_models_cache.last_at = time.tick_now()
+		}
+		sync.unlock(&pi_models_cache.lock)
+		return
+	}
 
 	sync.lock(&pi_models_cache.lock)
 	if pi_models_cache.fetching || (pi_models_cache.has_at && time.tick_since(pi_models_cache.last_at) < PI_MODELS_TTL) {
@@ -328,7 +350,7 @@ pi_models_refresh :: proc() {
 		}
 		pi_models_cache.fetching = false
 		sync.unlock(&pi_models_cache.lock)
-		ui_control_plane_input_moved() // (wakes the main thread)
+		ui_control_plane_input_moved({.Settings_Models}) // (wakes the main thread)
 	}, self_cleanup = true)
 	if t == nil {
 		sync.lock(&pi_models_cache.lock)

@@ -243,7 +243,9 @@ lists_refresh :: proc(jobs: []Lists_Job) {
 		}
 		cl.changed = true
 		sync.unlock(&cl.mu)
-		ui_control_plane_input_moved() // the Settings page's Claude Code rows (any thread)
+		moved := Ui_Cp_Parts{.Settings_Plugins}
+		if new_mcp do moved += {.Catalog}
+		ui_control_plane_input_moved(moved) // Settings Claude rows, plus Catalog when user MCP servers moved (any thread)
 		virtual.arena_free_all(&arena)
 	}
 }

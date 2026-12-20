@@ -1,5 +1,5 @@
 #+build darwin
-package core
+package fsio
 
 // trash_xdg's move (tested on macOS; its Trash is Finder's): renamex_np(RENAME_EXCL), so a file
 // another process put at that name meanwhile is never replaced.

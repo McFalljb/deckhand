@@ -13,12 +13,8 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 
-Trash_Rename :: enum u8 {
-	Ok,
-	Exists, // something is at the new name: try another
-	Other_Disk,
-	Failed,
-}
+// Trash_Rename, trash_rename, rename_exclusive_at live in src/fsio/trash_rename*.odin
+// and are re-exported in fsio_core.odin.
 
 TRASH_OTHER_DISK :: "it is on another disk than your Trash: not moved (and nothing deleted)"
 

@@ -45,14 +45,10 @@
 @unit | | | | src/core/doc_service.odin
 @unit | | | | src/core/doc_wire.odin
 @unit | | | | src/core/dry_dock.odin
-@unit | | | | src/core/fd_path_darwin.odin
 @unit | | | | src/core/frame_io.odin
 @unit | | | | src/core/fs_copy.odin
 @unit | | | | src/core/fs_read.odin
-@unit | | | | src/core/fsio.odin
-@unit | | | | src/core/fsio_cred.odin
-@unit | | | | src/core/fsio_stage.odin
-@unit | | | | src/core/fsio_write.odin
+@unit | | | | src/core/fsio_core.odin
 @unit | | | | src/core/fsnap.odin
 @unit | | | | src/core/harness_agy.odin
 @unit | | | | src/core/harness_caps.odin
@@ -108,6 +104,7 @@
 @unit | | | | src/core/web*.odin
 @unit | | | | src/core/workspace_id.odin
 @unit | | | | src/corewire/*
+@unit | | | | src/fsio/*
 @unit | | | | src/fd_limit.odin
 @unit | | | | src/holder/*
 @unit | | | | src/holderwire/*

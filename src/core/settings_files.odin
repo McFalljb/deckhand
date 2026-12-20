@@ -1096,7 +1096,9 @@ settings_tree_root :: proc(path: string) -> string {
 		d := strings.concatenate({cd, "/", f.name}, context.temp_allocator)
 		if p == d || under(p, d) do return cd
 	}
-	for cd in claude_account_dirs(harness = .Codex) do for f in ([2][]string{CODEX_CONFIG_FOLDERS[:], CODEX_VIEW_FOLDERS[:]}) do for sub in f {
+	codex_cfg := CODEX_CONFIG_FOLDERS
+	codex_view := CODEX_VIEW_FOLDERS
+	for cd in claude_account_dirs(harness = .Codex) do for f in ([2][]string{codex_cfg[:], codex_view[:]}) do for sub in f {
 		d := strings.concatenate({cd, "/", sub}, context.temp_allocator)
 		if p == d || under(p, d) do return cd
 	}

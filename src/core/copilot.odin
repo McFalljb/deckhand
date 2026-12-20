@@ -314,13 +314,8 @@ copilot_home :: proc() -> (dir: string) {
 // Everything else (including mcp-config.json, config.json, providers.json, mcp-oauth-config/,
 // mcp-secrets/, permissions-config.json, session-state/, session-store.db, logs/,
 // installed-plugins/) is denied by default!
-COPILOT_CONFIG_FILES := [?]string{"settings.json", "copilot-instructions.md", "lsp-config.json"}
-COPILOT_CONFIG_FOLDERS := [?]string{"instructions", "skills", "agents"}
-
-// Well-known sensitive files and folders inside COPILOT_HOME (protected even when COPILOT_HOME
-// is set to HOME or above).
-COPILOT_SENSITIVE_FILES := [?]string{"config.json", "providers.json", "mcp-config.json", "permissions-config.json", "session-store.db"}
-COPILOT_SENSITIVE_FOLDERS := [?]string{"mcp-oauth-config", "mcp-secrets"}
+// COPILOT_CONFIG_FILES, COPILOT_CONFIG_FOLDERS, COPILOT_SENSITIVE_FILES, COPILOT_SENSITIVE_FOLDERS
+// live in src/fsio/cred.odin and are re-exported in fsio_core.odin.
 
 @(private = "package")
 copilot_dirs :: proc() -> []string {

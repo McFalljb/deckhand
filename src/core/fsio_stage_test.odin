@@ -1,11 +1,15 @@
 package core
 
+// Core-side integration tests for staging (claude_staged_plugin_dir, skill_export_dir_atomic,
+// trusted roots, remove_tree). Pure FD-pinned staging tests live in src/fsio/stage_test.odin.
+
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "../fsio"
 
 @(test)
 fsio_stage_verified_plugin_cache :: proc(t: ^testing.T) {
@@ -38,93 +42,6 @@ fsio_stage_verified_plugin_cache :: proc(t: ^testing.T) {
 		testing.expect_value(t, string(untouched), "corrupt")
 		testing.expect_value(t, memory_is_symlink_path(first), linked)
 	}
-}
-
-@(test)
-fsio_stage_walk_and_remove :: proc(t: ^testing.T) {
-	root := tk_dir(t, "stage-walk")
-	outside := fmt.tprintf("%s/outside", root)
-	marker := fmt.tprintf("%s/nested/marker", outside)
-	testing.expect(t, tk_write(marker, "untouched"))
-	link := fmt.tprintf("%s/link", root)
-	testing.expect(t, posix.symlink(fmt.ctprintf("%s", outside), fmt.ctprintf("%s", link)) == .OK)
-	for path in ([]string{link, fmt.tprintf("%s/nested", link), fmt.tprintf("%s/../outside", link), "relative"}) {
-		fd := fsio_open_dir_nofollow(path, true)
-		testing.expectf(t, fd < 0, "refuse %s", path)
-		if fd >= 0 do posix.close(fd)
-	}
-	parent := fsio_open_dir_nofollow(root)
-	if !testing.expect(t, parent >= 0) do return
-	defer posix.close(parent)
-	testing.expect(t, tk_write(fmt.tprintf("%s/cache/sub/file", root), "data"))
-	testing.expect(t, posix.symlink(fmt.ctprintf("%s", outside), fmt.ctprintf("%s/cache/sub/link", root)) == .OK)
-	fsio_remove_tree_at(parent, "outside/nested")
-	fsio_remove_tree_at(parent, "cache")
-	fsio_remove_tree_at(parent, "link")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/cache", root)) && !memory_is_symlink_path(link) && os.exists(marker))
-}
-
-@(test)
-fsio_stage_rejects_extra_and_nested_links :: proc(t: ^testing.T) {
-	root := tk_dir(t, "stage-links")
-	fd := fsio_open_dir_nofollow(root)
-	if !testing.expect(t, fd >= 0) do return
-	defer posix.close(fd)
-	f := Fsio_Stage_File{"bin/tool", "expected", true}
-	tree := make(Fsio_Stage_Tree, context.temp_allocator)
-	tree["bin"], tree[f.rel] = nil, &f
-	hash := "1234567890abcdef"
-	testing.expect_value(t, fsio_stage_publish_dir(fd, hash, tree, fsio_stage_matches), hash)
-	bin := fmt.tprintf("%s/%s/bin", root, hash)
-	other := fmt.tprintf("%s/other", root)
-	testing.expect(t, os.rename(bin, other) == nil && posix.symlink(fmt.ctprintf("%s", other), fmt.ctprintf("%s", bin)) == .OK)
-	testing.expect(t, !fsio_stage_verify_dir(fd, hash, tree, fsio_stage_matches))
-	testing.expect(t, os.remove(bin) == nil && os.rename(other, bin) == nil)
-	testing.expect(t, fsio_stage_verify_dir(fd, hash, tree, fsio_stage_matches))
-	testing.expect(t, tk_write(fmt.tprintf("%s/extra", bin), "unexpected"))
-	testing.expect(t, !fsio_stage_verify_dir(fd, hash, tree, fsio_stage_matches))
-}
-
-@(test)
-fsio_stage_racing_publisher :: proc(t: ^testing.T) {
-	// Install a competing winner after the miss but before the exclusive
-	// rename. The winner must survive even when its bytes do not match.
-	winner :: proc(fd: posix.FD, tree: Fsio_Stage_Tree) -> bool {
-		if !fsio_stage_matches(fd, tree) do return false
-		path := fd_real_path(fd)
-		if !strings.has_prefix(filepath.base(path), ".tmp-") do return true
-		return tk_write(fmt.tprintf("%s/1234567890abcdef/tool", filepath.dir(path)), "winner")
-	}
-	for data in ([]string{"winner", "different"}) {
-		root := tk_dir(t, "stage-race")
-		fd := fsio_open_dir_nofollow(root)
-		if !testing.expect(t, fd >= 0) do return
-		defer posix.close(fd)
-		f := Fsio_Stage_File{"tool", data, false}
-		tree := make(Fsio_Stage_Tree, context.temp_allocator)
-		tree[f.rel] = &f
-		hash := "1234567890abcdef"
-		name := fsio_stage_publish_dir(fd, hash, tree, winner)
-		testing.expect_value(t, name == hash, data == "winner")
-		testing.expect(t, fsio_stage_verify_dir(fd, name, tree, fsio_stage_matches))
-		got, _ := os.read_entire_file(fmt.tprintf("%s/%s/tool", root, hash), context.temp_allocator)
-		testing.expect_value(t, string(got), "winner")
-		entries, _ := os.read_all_directory_by_path(root, context.temp_allocator)
-		testing.expect_value(t, len(entries), name == hash ? 1 : 2)
-	}
-}
-
-@(test)
-fsio_stage_system_temp_alias :: proc(t: ^testing.T) {
-	// Keep the spelling that mkdtemp returns: tk_dir resolves /tmp first.
-	tmpl := fmt.ctprintf("/tmp/dh-stage-XXXXXX")
-	made := posix.mkdtemp(([^]u8)(tmpl))
-	if !testing.expect(t, made != nil) do return
-	defer posix.rmdir(tmpl)
-	fd := fsio_open_dir_nofollow(string(made))
-	if !testing.expect(t, fd >= 0) do return
-	defer posix.close(fd)
-	testing.expect_value(t, fd_real_path(fd), fs_real(string(made)))
 }
 
 @(test)
@@ -174,10 +91,10 @@ when ODIN_TEST {
 		root := tk_dir(t, "stage-collision")
 		tk_home(t, root)
 		// Claim the destination while the staged SKILL.md is being verified.
-		fsio_test_after_fstat = proc(path: string) {
+		fsio.test_after_fstat = proc(path: string) {
 			if path == "SKILL.md" do tk_write(fmt.tprintf("%s/taken/winner", home_root), "winner")
 		}
-		defer fsio_test_after_fstat = nil
+		defer fsio.test_after_fstat = nil
 		ok, why := skill_export_dir_atomic(root, root, "taken", "sample", "", "user", nil)
 		testing.expect(t, !ok && os.exists(fmt.tprintf("%s/taken/winner", root)))
 		testing.expect(t, strings.contains(why, "destination already exists"), why)

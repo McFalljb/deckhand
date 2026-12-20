@@ -344,6 +344,7 @@ jobs:
           job uiir-tests odin build src/uiir -build-mode:test -out:build/uiir-tests
           job check-coremain odin check src/coremain -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
           # what `odin test` builds, run serially in the next steps (the holder's tests time under load)
+          job fsio-tests odin build src/fsio -build-mode:test -out:build/fsio-tests
           job holderwire-tests odin build src/holderwire -build-mode:test -out:build/holderwire-tests
           job corewire-tests odin build src/corewire -build-mode:test -out:build/corewire-tests
           job trust-tests odin build src/trust -build-mode:test -out:build/trust-tests
@@ -357,8 +358,9 @@ jobs:
             if [ $st = FAILED ]; then echo "::error::${names[$i]} failed"; cat "build/logs/${names[$i]}.log"; fi
           done
           exit $fail
-      - name: Wire, UI IR, trust, parser and lua_sandbox tests
+      - name: File I/O, wire, UI IR, trust, parser and lua_sandbox tests
         run: |
+          build/fsio-tests
           build/holderwire-tests
           build/corewire-tests
           build/uiir-tests

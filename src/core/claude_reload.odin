@@ -54,6 +54,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "../fsio"
 
 // Set atomically when skills_sync_harnesses_locked creates/updates harness-skills/ so
 // cold-start Codex/Agy/Copilot watchers pick up newly created harness-skills dirs on the next poll.
@@ -155,11 +156,9 @@ claude_config_dir :: proc() -> string {
 	return strings.concatenate({h, "/.claude"}, context.temp_allocator)
 }
 
-// The config folder's files a user edits (anything else at its top is Claude Code's state).
+// The config folder's files/folders a user edits live in src/fsio/cred.odin (re-exported in fsio_core.odin).
 @(private = "file")
-CONFIG_FILES :: [?]string{"settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json"}
-// Its folders of the user's own config (skills, subagents, commands…); open in the editor.
-CLAUDE_CONFIG_FOLDERS :: [?]string{"agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"}
+CONFIG_FILES :: fsio.CLAUDE_CONFIG_FILES
 
 @(private = "file")
 under :: proc(p, dir: string) -> bool {return dir != "" && len(p) > len(dir) && strings.has_prefix(p, dir) && p[len(dir)] == '/'}
@@ -195,7 +194,7 @@ claude_credential :: proc(p: string) -> bool {
 	// any other folder holding Claude's sign-in or account file is a config folder too (not a
 	// user's home folder: ~/.claude.json lives there without CLAUDE_CONFIG_DIR)
 	for d := filepath.dir(p); !home_or_above(d, homes); d = filepath.dir(d) {
-		if user_home(d) do continue
+		if user_home_dir(d) do continue
 		if claude_marked(d) do return !claude_config_entry(p, d)
 	}
 	return false
@@ -209,30 +208,12 @@ claude_config_dirs :: proc() -> []string {
 	return claude_account_dirs(.Claude)
 }
 
-// Whether p (under the config folder c) is the user's config: a CONFIG_FILES file at its top,
-// or anything in a CLAUDE_CONFIG_FOLDERS folder.
-claude_config_entry :: proc(p, c: string) -> bool {
-	first, _, rest := strings.partition(p[len(c) + 1:], "/")
-	for f in CLAUDE_CONFIG_FOLDERS do if first == f do return true
-	if rest == "" do for f in CONFIG_FILES do if first == f do return true
-	return false
-}
-
-// Whether d is a user's home folder (another user's, or this one's when HOME is elsewhere).
-@(private = "file")
-user_home :: proc(d: string) -> bool {
-	parent := filepath.dir(d)
-	return parent == "/Users" || parent == "/home" || d == "/root" || d == "/var/root"
-}
+// claude_config_entry and user_home_dir live in src/fsio/cred.odin (re-exported in fsio_core.odin).
 
 // Uncached stat-only check whether folder d directly holds Claude's sign-in or account file.
-// Thread-safe: touches no globals.
+// Thread-safe: touches no globals; routes stats through fsnap-aware path_kind.
 claude_dir_marked :: proc(d: string) -> bool {
-	if d == "" do return false
-	for f in ([2]string{".credentials.json", ".claude.json"}) {
-		if k, _ := path_stat(strings.concatenate({d, "/", f}, context.temp_allocator)); k == .File do return true
-	}
-	return false
+	return fsio.claude_dir_marked(d, path_kind)
 }
 
 // Whether folder d directly holds Claude's sign-in or account file (stat only, never read);
@@ -1490,7 +1471,4 @@ claude_reload_sources_for_test :: proc(harness := Harness.Claude) -> map[string]
 
 // Whether folder d is a Claude config folder by what it holds (.credentials.json or .claude.json,
 // as claude_credential finds another profile's); never a user's home folder.
-claude_marked_folder :: proc(d: string) -> bool {return !user_home(d) && claude_marked(d)}
-
-// Whether d is a user's home folder (user_home, for other files).
-user_home_dir :: proc(d: string) -> bool {return user_home(d)}
+claude_marked_folder :: proc(d: string) -> bool {return !user_home_dir(d) && claude_marked(d)}

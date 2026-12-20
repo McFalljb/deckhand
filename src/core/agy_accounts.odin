@@ -64,6 +64,7 @@ import "core:slice"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
+import "../fsio"
 import "core:unicode/utf8"
 import jg "../jsonguard"
 
@@ -130,14 +131,8 @@ AGY_ACCOUNTS_MAX :: 64
 @(private = "file")
 AGY_FILE_MAX :: 256 * 1024
 
-// What makes a folder an agy profile (stat only): its file sign-in, or the installation id agy
-// writes into its app data on its first run (the ACP server's, antigravity-acp/, or its
-// interactive CLI's, antigravity-cli/).
-AGY_TOKEN_FILE :: "antigravity-acp/acp_token.json"
-AGY_PROFILE_MARKS := [3]string{AGY_TOKEN_FILE, "antigravity-acp/installation_id", "antigravity-cli/installation_id"}
-// What Deckhand guards as an agy profile: those, and the Antigravity IDE's app data (~/.gemini/
-// antigravity/), never an account by itself.
-AGY_GUARD_MARKS := [4]string{AGY_TOKEN_FILE, "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"}
+// AGY_TOKEN_FILE, AGY_PROFILE_MARKS, AGY_GUARD_MARKS live in src/fsio/cred.odin
+// and are re-exported in fsio_core.odin.
 
 // ---- folders ----
 
@@ -176,9 +171,7 @@ agy_profile_marked :: proc(d: string) -> bool {
 
 // Whether folder d is guarded as an agy profile (agy's marks, or the Antigravity IDE's app data).
 agy_profile_guarded :: proc(d: string) -> bool {
-	if d == "" do return false
-	for m in AGY_GUARD_MARKS do if path_kind(strings.concatenate({d, "/", m}, context.temp_allocator)) == .File do return true
-	return false
+	return fsio.agy_profile_guarded(d, path_kind)
 }
 
 // Whether a profile holds a saved Google sign-in (agy's file storage; stat only).
@@ -827,15 +820,7 @@ agy_profile_dirs :: proc() -> []string {
 	return out
 }
 
-// Whether p (under the profile d) is the user's own config agy reads: GEMINI.md and AGENTS.md at its
-// top, its skills (config/skills/, antigravity-cli/skills/, config/skills.json).
-agy_config_entry :: proc(p, d: string) -> bool {
-	rel := p[len(d) + 1:]
-	switch rel {
-	case "GEMINI.md", "AGENTS.md", "config/skills.json": return true
-	}
-	return strings.has_prefix(rel, "config/skills/") || strings.has_prefix(rel, "antigravity-cli/skills/")
-}
+// agy_config_entry lives in src/fsio/cred.odin and is re-exported in fsio_core.odin.
 
 @(private = "file")
 under :: proc(p, dir: string) -> bool {return dir != "" && len(p) > len(dir) && strings.has_prefix(p, dir) && p[len(dir)] == '/'}

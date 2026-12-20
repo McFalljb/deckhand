@@ -851,13 +851,8 @@ codex_home :: proc() -> string {
 // credentials are (settings_credential: open, show, upload, list, watch) and never written. One
 // exception, read only: the found-row scan lists sessions/, reads each rollout's first line and
 // session_index.jsonl's titles (codex_disk.odin, docs/CODEX.md §2b).
-CODEX_CONFIG_FILES := [?]string{"config.toml", "AGENTS.md", "AGENTS.override.md"}
-CODEX_CONFIG_FOLDERS := [?]string{"prompts", "skills", "rules"}
-// Codex's own hooks (its hooks.json, scripts in hooks/): the user's, shown, never written by
-// Deckhand, not even on the user's Save (the editor opens them read-only: codex_view_only).
-// plugins/ is not here: Codex fills it itself (installed plugins and their marketplaces).
-CODEX_VIEW_FILES := [?]string{"hooks.json"}
-CODEX_VIEW_FOLDERS := [?]string{"hooks"}
+// CODEX_CONFIG_FILES, CODEX_CONFIG_FOLDERS, CODEX_VIEW_FILES, CODEX_VIEW_FOLDERS
+// live in src/fsio/cred.odin and are re-exported in fsio_core.odin.
 
 // Whether p (clean, absolute) is Codex's sign-in or state rather than the user's config.
 // Codex's sign-in file as Codex finds it: $CODEX_HOME/auth.json (as tabs get it, absolute; HOME or

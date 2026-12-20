@@ -1,4 +1,4 @@
-package core
+package fsio
 
 // Staging never resolves an untrusted path before walking it. Every operation
 // below the checked parent uses a single name relative to a pinned directory.
@@ -11,28 +11,28 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 
-FSIO_DIR_FLAGS :: posix.O_Flags{.DIRECTORY, .NOFOLLOW, .CLOEXEC}
+DIR_FLAGS :: posix.O_Flags{.DIRECTORY, .NOFOLLOW, .CLOEXEC}
 
-fsio_component :: proc(name: string) -> bool {
+component :: proc(name: string) -> bool {
 	return name != "" && name != "." && name != ".." && strings.index_byte(name, '/') < 0 && strings.index_byte(name, 0) < 0
 }
 
 // Only the configured root (install, data or notes) may itself be an alias.
 // Pin it before looking up any managed component; never realpath the suffix.
-fsio_open_subpath_nofollow :: proc(trusted_root, rel_path: string, create := false) -> posix.FD {
+open_subpath_nofollow :: proc(trusted_root, rel_path: string, create := false) -> posix.FD {
 	if !filepath.is_abs(trusted_root) || filepath.is_abs(rel_path) || strings.index_byte(trusted_root, 0) >= 0 {
 		posix.set_errno(.EINVAL)
 		return -1
 	}
 	name := strings.clone_to_cstring(trusted_root, context.temp_allocator)
-	root := posix.open(fio_c(name), {.DIRECTORY, .CLOEXEC})
+	root := posix.open(note_io_c(name), {.DIRECTORY, .CLOEXEC})
 	if root < 0 && create && posix.errno() == .ENOENT {
-		os.make_directory_all(trusted_root, {.Read_User, .Write_User, .Execute_User})
-		root = posix.open(fio_c(name), {.DIRECTORY, .CLOEXEC})
+		os.make_directory_all(note_io(trusted_root), {.Read_User, .Write_User, .Execute_User})
+		root = posix.open(note_io_c(name), {.DIRECTORY, .CLOEXEC})
 	}
 	if root < 0 do return -1
 	if rel_path == "" do return root
-	fd := fsio_open_dir_nofollow(rel_path, create, root)
+	fd := open_dir_nofollow(rel_path, create, root)
 	err := posix.errno()
 	posix.close(root)
 	if fd < 0 do posix.set_errno(err)
@@ -40,7 +40,7 @@ fsio_open_subpath_nofollow :: proc(trusted_root, rel_path: string, create := fal
 }
 
 // Absolute path, or a relative path below base. The caller owns the returned fd.
-fsio_open_dir_nofollow :: proc(path: string, create := false, base: posix.FD = -1) -> posix.FD {
+open_dir_nofollow :: proc(path: string, create := false, base: posix.FD = -1) -> posix.FD {
 	if filepath.is_abs(path) != (base < 0) || strings.index_byte(path, 0) >= 0 {
 		posix.set_errno(.EINVAL)
 		return -1
@@ -53,7 +53,7 @@ fsio_open_dir_nofollow :: proc(path: string, create := false, base: posix.FD = -
 			path = fmt.tprintf("/private%s", path)
 		}
 	}
-	fd := base < 0 ? posix.open(fio_c("/"), FSIO_DIR_FLAGS) : posix.openat(base, fio_c("."), FSIO_DIR_FLAGS)
+	fd := base < 0 ? posix.open(note_io_c("/"), DIR_FLAGS) : posix.openat(base, note_io_c("."), DIR_FLAGS)
 	if fd < 0 do return -1
 	for part in strings.split(path, "/", context.temp_allocator) {
 		if part == "" || part == "." do continue
@@ -63,10 +63,10 @@ fsio_open_dir_nofollow :: proc(path: string, create := false, base: posix.FD = -
 			return -1
 		}
 		name := strings.clone_to_cstring(part, context.temp_allocator)
-		next := posix.openat(fd, fio_c(name), FSIO_DIR_FLAGS)
+		next := posix.openat(fd, note_io_c(name), DIR_FLAGS)
 		if next < 0 && create && posix.errno() == .ENOENT {
 			if posix.mkdirat(fd, name, posix.S_IRWXU) == .OK || posix.errno() == .EEXIST {
-				next = posix.openat(fd, fio_c(name), FSIO_DIR_FLAGS)
+				next = posix.openat(fd, note_io_c(name), DIR_FLAGS)
 			}
 		}
 		if next < 0 {
@@ -83,8 +83,8 @@ fsio_open_dir_nofollow :: proc(path: string, create := false, base: posix.FD = -
 
 // Snapshot names before unlinking anything. An independent open leaves the
 // caller's fd (including its directory offset) alone.
-fsio_names_at :: proc(fd: posix.FD, limit := max(int)) -> (names: [dynamic]string, ok: bool) {
-	copy := posix.openat(fd, fio_c("."), FSIO_DIR_FLAGS)
+names_at :: proc(fd: posix.FD, limit := max(int)) -> (names: [dynamic]string, ok: bool) {
+	copy := posix.openat(fd, note_io_c("."), DIR_FLAGS)
 	if copy < 0 do return
 	d := posix.fdopendir(copy)
 	if d == nil {
@@ -106,42 +106,42 @@ fsio_names_at :: proc(fd: posix.FD, limit := max(int)) -> (names: [dynamic]strin
 
 // Best effort, including links themselves, never their referents. The root
 // must be a single entry: neither '..' nor a path with unchecked ancestors.
-fsio_remove_tree_at :: proc(parent: posix.FD, name: string, depth_left := 256) {
-	if !fsio_component(name) do return
+remove_tree_at :: proc(parent: posix.FD, name: string, depth_left := 256) {
+	if !component(name) do return
 	n := strings.clone_to_cstring(name, context.temp_allocator)
 	st: posix.stat_t
-	if posix.fstatat(parent, fio_c(n), &st, {.SYMLINK_NOFOLLOW}) != .OK do return
+	if posix.fstatat(parent, note_io_c(n), &st, {.SYMLINK_NOFOLLOW}) != .OK do return
 	if !posix.S_ISDIR(st.st_mode) {
 		posix.unlinkat(parent, n, {})
 		return
 	}
 	if depth_left < 0 do return
-	fd := posix.openat(parent, fio_c(n), FSIO_DIR_FLAGS)
+	fd := posix.openat(parent, note_io_c(n), DIR_FLAGS)
 	if fd < 0 do return
 	defer posix.close(fd)
-	names, _ := fsio_names_at(fd)
-	for child in names do fsio_remove_tree_at(fd, child, depth_left - 1)
+	names, _ := names_at(fd)
+	for child in names do remove_tree_at(fd, child, depth_left - 1)
 	posix.unlinkat(parent, n, {.REMOVEDIR})
 }
 
-fsio_stage_random_name :: proc() -> string {
+stage_random_name :: proc() -> string {
 	rnd: [8]u8
 	crypto.rand_bytes(rnd[:])
 	return string(hex.encode(rnd[:], context.temp_allocator))
 }
 
-Fsio_Stage_File :: struct {
+Stage_File :: struct {
 	rel, data: string,
 	exec: bool,
 }
 
 // Nil entries denote directories (including empty ones).
-Fsio_Stage_Tree :: map[string]^Fsio_Stage_File
+Stage_Tree :: map[string]^Stage_File
 
-fsio_stage_write :: proc(root: posix.FD, f: Fsio_Stage_File, private_file := false) -> (err: string) {
+stage_write :: proc(root: posix.FD, f: Stage_File, private_file := false) -> (err: string) {
 	parent, base := filepath.split(f.rel)
-	if !fsio_component(base) do return "invalid asset relative path"
-	dir := fsio_open_dir_nofollow(parent, true, root)
+	if !component(base) do return "invalid asset relative path"
+	dir := open_dir_nofollow(parent, true, root)
 	if dir < 0 do return "refused non-directory in export staging path"
 	defer posix.close(dir)
 	mode := posix.mode_t{.IRUSR, .IWUSR}
@@ -151,7 +151,7 @@ fsio_stage_write :: proc(root: posix.FD, f: Fsio_Stage_File, private_file := fal
 		if f.exec do mode += {.IXGRP, .IXOTH}
 	}
 	name := strings.clone_to_cstring(base, context.temp_allocator)
-	fd := posix.openat(dir, fio_c(name), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, mode)
+	fd := posix.openat(dir, note_io_c(name), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, mode)
 	if fd < 0 do return fmt.tprintf("cannot create exported file: %s", posix.strerror(posix.errno()))
 	defer posix.close(fd)
 	defer if err != "" do posix.unlinkat(dir, name, {})
@@ -167,9 +167,9 @@ fsio_stage_write :: proc(root: posix.FD, f: Fsio_Stage_File, private_file := fal
 }
 
 // Exact membership matters: an extra hook or agent is as unsafe as a changed file.
-fsio_stage_matches :: proc(fd: posix.FD, tree: Fsio_Stage_Tree) -> bool {
-	walk :: proc(dir: posix.FD, prefix: string, tree: Fsio_Stage_Tree, count: ^int) -> bool {
-		names, ok := fsio_names_at(dir, len(tree) - count^)
+stage_matches :: proc(fd: posix.FD, tree: Stage_Tree) -> bool {
+	walk :: proc(dir: posix.FD, prefix: string, tree: Stage_Tree, count: ^int) -> bool {
+		names, ok := names_at(dir, len(tree) - count^)
 		if !ok do return false
 		for name in names {
 			rel := fmt.tprintf("%s%s", prefix, name)
@@ -177,12 +177,12 @@ fsio_stage_matches :: proc(fd: posix.FD, tree: Fsio_Stage_Tree) -> bool {
 			if !expected do return false
 			count^ += 1
 			if f == nil {
-				child := posix.openat(dir, fio_c(strings.clone_to_cstring(name, context.temp_allocator)), FSIO_DIR_FLAGS)
+				child := posix.openat(dir, note_io_c(strings.clone_to_cstring(name, context.temp_allocator)), DIR_FLAGS)
 				if child < 0 do return false
 				defer posix.close(child)
 				if !walk(child, fmt.tprintf("%s/", rel), tree, count) do return false
 			} else {
-				r := fsio_read_at(dir, name, {max_bytes = len(f.data), nofollow = true, check_hardlinks = true, check_growth = true})
+				r := read_at(dir, name, {max_bytes = len(f.data), nofollow = true, check_hardlinks = true, check_growth = true})
 				if r.err != .None || r.text != f.data do return false
 				if f.exec ? r.stamp.mode & 0o100 == 0 : r.stamp.mode & 0o111 != 0 do return false
 			}
@@ -193,12 +193,12 @@ fsio_stage_matches :: proc(fd: posix.FD, tree: Fsio_Stage_Tree) -> bool {
 	return walk(fd, "", tree, &count) && count == len(tree)
 }
 
-Fsio_Stage_Validator :: proc(fd: posix.FD, tree: Fsio_Stage_Tree) -> bool
+Stage_Validator :: proc(fd: posix.FD, tree: Stage_Tree) -> bool
 
-fsio_stage_verify_dir :: proc(parent: posix.FD, name: string, tree: Fsio_Stage_Tree, validate: Fsio_Stage_Validator, touch := false) -> bool {
-	if !fsio_component(name) do return false
+stage_verify_dir :: proc(parent: posix.FD, name: string, tree: Stage_Tree, validate: Stage_Validator, touch := false) -> bool {
+	if !component(name) do return false
 	n := strings.clone_to_cstring(name, context.temp_allocator)
-	fd := posix.openat(parent, fio_c(n), FSIO_DIR_FLAGS)
+	fd := posix.openat(parent, note_io_c(n), DIR_FLAGS)
 	if fd < 0 do return false
 	defer posix.close(fd)
 	if !validate(fd, tree) do return false
@@ -215,24 +215,24 @@ fsio_stage_verify_dir :: proc(parent: posix.FD, name: string, tree: Fsio_Stage_T
 
 // Content-addressed directories are immutable. A racing publisher may win,
 // but neither it nor a damaged cache entry may be replaced or repaired.
-fsio_stage_publish_dir :: proc(parent: posix.FD, hash: string, tree: Fsio_Stage_Tree, validate: Fsio_Stage_Validator) -> string {
-	if !fsio_component(hash) do return ""
-	if fsio_stage_verify_dir(parent, hash, tree, validate, touch = true) do return hash
+stage_publish_dir :: proc(parent: posix.FD, hash: string, tree: Stage_Tree, validate: Stage_Validator) -> string {
+	if !component(hash) do return ""
+	if stage_verify_dir(parent, hash, tree, validate, touch = true) do return hash
 
-	tmp := fmt.tprintf(".tmp-%s", fsio_stage_random_name())
+	tmp := fmt.tprintf(".tmp-%s", stage_random_name())
 	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
 	if posix.mkdirat(parent, ctmp, posix.S_IRWXU) != .OK do return ""
 	published := false
-	defer if !published do fsio_remove_tree_at(parent, tmp)
-	fd := posix.openat(parent, fio_c(ctmp), FSIO_DIR_FLAGS)
+	defer if !published do remove_tree_at(parent, tmp)
+	fd := posix.openat(parent, note_io_c(ctmp), DIR_FLAGS)
 	if fd < 0 do return ""
 	defer posix.close(fd)
 	for rel, f in tree {
 		if f == nil {
-			dir := fsio_open_dir_nofollow(rel, true, fd)
+			dir := open_dir_nofollow(rel, true, fd)
 			if dir < 0 do return ""
 			posix.close(dir)
-		} else if fsio_stage_write(fd, f^) != "" do return ""
+		} else if stage_write(fd, f^) != "" do return ""
 	}
 	if !validate(fd, tree) do return ""
 
@@ -241,12 +241,12 @@ fsio_stage_publish_dir :: proc(parent: posix.FD, hash: string, tree: Fsio_Stage_
 		cn := strings.clone_to_cstring(name, context.temp_allocator)
 		if rename_exclusive_at(parent, ctmp, cn) == .Ok {
 			published = true
-			return fsio_stage_verify_dir(parent, name, tree, validate) ? name : ""
+			return stage_verify_dir(parent, name, tree, validate) ? name : ""
 		}
 		st: posix.stat_t
 		if posix.fstatat(parent, cn, &st, {.SYMLINK_NOFOLLOW}) != .OK do return ""
-		if fsio_stage_verify_dir(parent, name, tree, validate, touch = true) do return name
-		name = fsio_stage_random_name()
+		if stage_verify_dir(parent, name, tree, validate, touch = true) do return name
+		name = stage_random_name()
 	}
 	return ""
 }

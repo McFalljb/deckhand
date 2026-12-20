@@ -1,11 +1,11 @@
-package core
+package fsio
 
 // Unified atomic file writer (temp file + optional fchmod/fsync + rename).
 //
-// Leaf-module discipline: zero references to State, Settings, or harness globals.
-// Only touches the fsnap_reading / fsnap_poke and fio / fio_c seams so all atomic
-// writes share one audited path for O_EXCL | O_NOFOLLOW | O_CLOEXEC, random 16-hex
-// temp names, EINTR-safe writes, cleanup on error, and frame-I/O accounting.
+// Zero Deckhand internal imports: every filesystem path passes through note_io / note_io_c
+// so callers' I/O observers see it, and all atomic writes share one audited path for
+// O_EXCL | O_NOFOLLOW | O_CLOEXEC, random 16-hex temp names, EINTR-safe writes, and
+// cleanup on error.
 
 import "base:runtime"
 import "core:crypto"
@@ -17,7 +17,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 
-Fsio_Write_Error :: enum u8 {
+Write_Error :: enum u8 {
 	None,
 	In_Snapshot,
 	Target_Not_Regular,
@@ -29,7 +29,7 @@ Fsio_Write_Error :: enum u8 {
 	Rename_Failed,
 }
 
-Fsio_Write_Opts :: struct {
+Write_Opts :: struct {
 	mode:                 posix.mode_t, // default (when {}) is 0600 ({.IRUSR, .IWUSR})
 	force_chmod:          bool,         // apply fchmod even for 0600 (any explicit mode != 0600 always fchmods)
 	check_target_regular: bool,         // refuse existing non-regular target (symlink, dir, FIFO, etc.) via lstat
@@ -37,19 +37,12 @@ Fsio_Write_Opts :: struct {
 	dir_mode:             posix.mode_t, // parent dir mode when mkdir=true; default (when {}) is 0700 (posix.S_IRWXU)
 	no_sync:              bool,         // skip fsync(fd) before close+rename (default false = fsync on)
 	dot_prefix:           bool,         // temp file as <dir>/.<base>.tmp-<16 hex> instead of <path>.tmp-<16 hex>
-	poke_fsnap:           bool,         // call fsnap_poke() after successful rename (all parts)
-	poke_fsnap_parts:     Ui_Cp_Parts,  // call fsnap_poke_parts(...) after successful rename (targeted)
 }
 
-FSIO_WRITE_DEFAULT_MODE :: posix.mode_t{.IRUSR, .IWUSR}
-
-// Test-only failure injection hook for atomic writes (nil = disabled; checked under ODIN_TEST).
-fsio_write_fail_hook: proc(path: string) -> bool
-// Unit tests only: exercise .In_Snapshot without tripping the TEST_HOOKS assert.
-fsio_write_allow_snapshot_return: bool
+WRITE_DEFAULT_MODE :: posix.mode_t{.IRUSR, .IWUSR}
 
 @(private = "file")
-fsio_posix_to_os_perms :: proc(m: posix.mode_t) -> (p: os.Permissions) {
+posix_to_os_perms :: proc(m: posix.mode_t) -> (p: os.Permissions) {
 	if .IRUSR in m do p += {.Read_User}
 	if .IWUSR in m do p += {.Write_User}
 	if .IXUSR in m do p += {.Execute_User}
@@ -67,34 +60,19 @@ fsio_posix_to_os_perms :: proc(m: posix.mode_t) -> (p: os.Permissions) {
 // writes all bytes (retrying EINTR), optionally fchmods and fsyncs, closes, and
 // atomically renames over `path`. On any failure after open, unlinks the temp file
 // and leaves `path` untouched.
-fsio_write_atomic :: proc(path: string, data: []u8, opts := Fsio_Write_Opts{}) -> (err: Fsio_Write_Error, errno: posix.Errno) {
+write_atomic :: proc(path: string, data: []u8, opts := Write_Opts{}) -> (err: Write_Error, errno: posix.Errno) {
 	if path == "" do return .Open_Failed, .EINVAL
-	if fsnap_reading {
-		when TEST_HOOKS {
-			when ODIN_TEST {
-				if !fsio_write_allow_snapshot_return do assert(false, "the control plane's gather never writes (fsnap.odin)")
-			} else {
-				assert(false, "the control plane's gather never writes (fsnap.odin)")
-			}
-		}
-		return .In_Snapshot, .NONE
-	}
-	when ODIN_TEST {
-		if fsio_write_fail_hook != nil && fsio_write_fail_hook(path) {
-			return .Open_Failed, .EIO
-		}
-	}
 
 	if opts.mkdir {
 		dir := filepath.dir(path)
 		if dir != "" && dir != "." && dir != "/" {
 			cdir := strings.clone_to_cstring(dir, context.temp_allocator)
 			dst: posix.stat_t
-			if posix.stat(fio_c(cdir), &dst) != .OK || !posix.S_ISDIR(dst.st_mode) {
+			if posix.stat(note_io_c(cdir), &dst) != .OK || !posix.S_ISDIR(dst.st_mode) {
 				dmode := opts.dir_mode != {} ? opts.dir_mode : posix.S_IRWXU
-				if merr := os.make_directory_all(fio(dir), fsio_posix_to_os_perms(dmode)); merr != nil {
-					if posix.stat(fio_c(cdir), &dst) != .OK {
-						return .Mkdir_Failed, fsio_os_err_to_errno(merr)
+				if merr := os.make_directory_all(note_io(dir), posix_to_os_perms(dmode)); merr != nil {
+					if posix.stat(note_io_c(cdir), &dst) != .OK {
+						return .Mkdir_Failed, os_err_to_errno(merr)
 					}
 					if !posix.S_ISDIR(dst.st_mode) {
 						return .Mkdir_Failed, .ENOTDIR
@@ -107,7 +85,7 @@ fsio_write_atomic :: proc(path: string, data: []u8, opts := Fsio_Write_Opts{}) -
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	if opts.check_target_regular {
 		st: posix.stat_t
-		if posix.lstat(fio_c(cpath), &st) == .OK && !posix.S_ISREG(st.st_mode) {
+		if posix.lstat(note_io_c(cpath), &st) == .OK && !posix.S_ISREG(st.st_mode) {
 			return .Target_Not_Regular, .NONE
 		}
 	}
@@ -130,7 +108,7 @@ fsio_write_atomic :: proc(path: string, data: []u8, opts := Fsio_Write_Opts{}) -
 	}
 	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
 
-	fd := posix.open(fio_c(ctmp), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, FSIO_WRITE_DEFAULT_MODE)
+	fd := posix.open(note_io_c(ctmp), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, WRITE_DEFAULT_MODE)
 	if fd < 0 {
 		return .Open_Failed, posix.errno()
 	}
@@ -142,23 +120,23 @@ fsio_write_atomic :: proc(path: string, data: []u8, opts := Fsio_Write_Opts{}) -
 			e := posix.errno()
 			if e == .EINTR do continue
 			posix.close(fd)
-			posix.unlink(fio_c(ctmp))
+			posix.unlink(note_io_c(ctmp))
 			return .Write_Failed, e
 		}
 		if n == 0 {
 			posix.close(fd)
-			posix.unlink(fio_c(ctmp))
+			posix.unlink(note_io_c(ctmp))
 			return .Write_Failed, .EIO
 		}
 		rest = rest[n:]
 	}
 
-	target_mode := opts.mode != {} ? opts.mode : FSIO_WRITE_DEFAULT_MODE
-	if opts.force_chmod || (opts.mode != {} && opts.mode != FSIO_WRITE_DEFAULT_MODE) {
+	target_mode := opts.mode != {} ? opts.mode : WRITE_DEFAULT_MODE
+	if opts.force_chmod || (opts.mode != {} && opts.mode != WRITE_DEFAULT_MODE) {
 		if posix.fchmod(fd, target_mode) != .OK {
 			e := posix.errno()
 			posix.close(fd)
-			posix.unlink(fio_c(ctmp))
+			posix.unlink(note_io_c(ctmp))
 			return .Chmod_Failed, e
 		}
 	}
@@ -167,30 +145,28 @@ fsio_write_atomic :: proc(path: string, data: []u8, opts := Fsio_Write_Opts{}) -
 		if posix.fsync(fd) != .OK {
 			e := posix.errno()
 			posix.close(fd)
-			posix.unlink(fio_c(ctmp))
+			posix.unlink(note_io_c(ctmp))
 			return .Sync_Failed, e
 		}
 	}
 
 	posix.close(fd)
 
-	if posix.rename(fio_c(ctmp), cpath) != 0 {
+	if posix.rename(note_io_c(ctmp), cpath) != 0 {
 		e := posix.errno()
-		posix.unlink(fio_c(ctmp))
+		posix.unlink(note_io_c(ctmp))
 		return .Rename_Failed, e
 	}
 
-	if opts.poke_fsnap do fsnap_poke()
-	else if opts.poke_fsnap_parts != {} do fsnap_poke_parts(opts.poke_fsnap_parts)
 	return .None, .NONE
 }
 
-fsio_write_atomic_string :: proc(path, text: string, opts := Fsio_Write_Opts{}) -> (Fsio_Write_Error, posix.Errno) {
-	return fsio_write_atomic(path, transmute([]u8)text, opts)
+write_text_atomic :: proc(path, text: string, opts := Write_Opts{}) -> (Write_Error, posix.Errno) {
+	return write_atomic(path, transmute([]u8)text, opts)
 }
 
-// Human-readable reason for a failed fsio_write_atomic call ("" on .None). Temp allocator.
-fsio_write_error_string :: proc(err: Fsio_Write_Error, errno: posix.Errno) -> string {
+// Human-readable reason for a failed write_atomic call ("" on .None). Temp allocator.
+write_error_string :: proc(err: Write_Error, errno: posix.Errno) -> string {
 	switch err {
 	case .None:
 		return ""
@@ -215,7 +191,7 @@ fsio_write_error_string :: proc(err: Fsio_Write_Error, errno: posix.Errno) -> st
 }
 
 @(private = "file")
-fsio_os_err_to_errno :: proc(err: os.Error) -> posix.Errno {
+os_err_to_errno :: proc(err: os.Error) -> posix.Errno {
 	if code, ok := os.is_platform_error(err); ok {
 		return posix.Errno(code)
 	}

@@ -474,12 +474,11 @@ memory_pr1_canonical_project_worktree_and_monorepo_isolation :: proc(t: ^testing
 	state.settings.atlas_learns = true
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	append(&state.projects, Project{id = 10, cwd = wt_a, name = "Custom-Name"})
-	pr1_write(fmt.tprintf("%s/MEMORY.md", memory_store_dir()), "- [project:custom-name] worktree-only\n- [project:main-name] main-only\n")
 	loaded := run_command(Memory_Loaded{}, panel_wta)
-	testing.expect(t, loaded.ok && strings.contains(loaded.data, "worktree-only") && !strings.contains(loaded.data, "main-only"))
+	testing.expect(t, loaded.ok && strings.contains(loaded.data, `"project":"Custom-Name"`) && !strings.contains(loaded.data, `"project":"Main-Name"`))
 	append(&state.projects, Project{id = 11, cwd = repo_a, name = "Main-Name"})
 	loaded = run_command(Memory_Loaded{}, panel_wta)
-	testing.expect(t, loaded.ok && strings.contains(loaded.data, "main-only") && !strings.contains(loaded.data, "worktree-only"))
+	testing.expect(t, loaded.ok && strings.contains(loaded.data, `"project":"Main-Name"`) && !strings.contains(loaded.data, `"project":"Custom-Name"`))
 
 	// Linked worktree tab sees, opens, lists, and reads parent repo_a's transcript!
 	r_s1 := run_command(Memory_Search{query = "worktree_canary_111"}, panel_wta)

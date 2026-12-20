@@ -316,19 +316,19 @@ when ODIN_TEST {
 		f := fsnap_fix(t, "fsnap-miss")
 		state.selected_project = 42
 		testing.expect(t, fsnap_settle())
-		last := ui_sup.cp.atlas.memory.capacities.memory_used
+		last := ui_sup.cp.atlas.memory.capacities.user_used
 		missed := fsnap_counts().incomplete
-		fresh := fmt.tprintf("%s/MEMORY.md", memory_store_dir())
+		fresh := fmt.tprintf("%s/USER.md", memory_store_dir())
 		FRESH_BODY :: "- fsnap miss test\n"
 		testing.expect(t, tk_write(fresh, FRESH_BODY))
 		g := fsnap_gen()
 		testing.expect(t, fsnap_wait(g) && fsnap_wait(g + 1), "a pass begun after the write sees the file appear")
 		ui_window_view() // no timer: the snapshot moved
 		testing.expect(t, ui_sup.cp_waiting, "the new file is a miss: the gather is dropped")
-		testing.expect_value(t, ui_sup.cp.atlas.memory.capacities.memory_used, last)
+		testing.expect_value(t, ui_sup.cp.atlas.memory.capacities.user_used, last)
 		testing.expect(t, fsnap_settle())
 		testing.expect(t, fsnap_counts().incomplete > missed, "sometimes: the incomplete path ran")
-		testing.expect_value(t, ui_sup.cp.atlas.memory.capacities.memory_used, len(FRESH_BODY))
+		testing.expect_value(t, ui_sup.cp.atlas.memory.capacities.user_used, len(FRESH_BODY))
 		testing.expect(t, fsnap_cp_json(ui_sup.cp) == fsnap_disk_cp())
 	}
 

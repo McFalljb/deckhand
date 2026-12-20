@@ -229,9 +229,9 @@ jobs_control_revoked_on_every_end_path :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.socket_job_token_count(0), 0)
 }
 
-// Review 1: each pi step of a run gets a token of its own, revoked as that pi ends (as before
-// steps, when the run's one pi ended): none while the script step after it runs, and the pi step
-// after that gets a new one.
+// Each step of a full-access run gets its own token, revoked when that step ends: the first pi
+// step's token is revoked before the script step mints its own (count stays 1, never leaks to 2),
+// the script step's token is revoked before the second pi step mints a fresh one, and 0 remain at end.
 @(test)
 jobs_control_token_per_pi_step :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -253,7 +253,7 @@ jobs_control_token_per_pi_step :: proc(t: ^testing.T) {
 	}
 	ref := core.jobs_run_ref("ps")
 	testing.expect(t, ref != 0 && os.exists(started), "the script step runs")
-	testing.expect_value(t, core.socket_job_token_count(ref), 0)
+	testing.expect_value(t, core.socket_job_token_count(ref), 1)
 	os.remove(fx.out)
 	_ = os.write_entire_file(go, transmute([]u8)string("1"))
 	testing.expect(t, strings.contains(wait_out(fx), "control-token"), "the second pi got a token of its own")

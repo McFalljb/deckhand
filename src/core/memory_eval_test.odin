@@ -702,7 +702,7 @@ memory_eval_long_horizon_oversized_zst_and_refs :: proc(t: ^testing.T) {
 
 	r_wr := run_command(Memory_Write{
 		op     = "add",
-		target = "memory",
+		target = "user",
 		kind   = "fact",
 		text   = "Verify WAL checkpoint mode before running schema migrations.",
 		refs   = ref_str,

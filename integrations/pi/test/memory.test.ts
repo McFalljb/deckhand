@@ -1428,8 +1428,8 @@ test("memory-notes: confinement, overlapping home directory, paging and redactio
 	}
 	assert.throws(() => readMemoryFile(root, "memory/.env"), /credential|protected/i);
 
-	await withEnvBase({ HOME: root, DECKHAND_DATA_DIR: path.join(root, "custom"), DECKHAND_SOCKET: path.join(root, "socket-root/run/core.sock") }, async () => {
-		for (const target of ["custom/log.md", "socket-root/log.md", "Library/Application Support/Deckhand/log.md", ".local/share/deckhand/log.md",
+	await withEnvBase({ HOME: root, DECKHAND_SOCKET: path.join(root, "socket-root/run/core.sock") }, async () => {
+		for (const target of ["socket-root/log.md", "Library/Application Support/Deckhand/log.md", ".local/share/deckhand/log.md",
 			"memory/MEMORY.md", "memory/daily/old.md", "memory-timelines.db", "memory-timelines.db.bak", "memory-index.db", "memory-index.db-wal", "x.db", "x.DB-shm", "x.db-wal"]) {
 			const file = path.join(root, target);
 			fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1437,11 +1437,11 @@ test("memory-notes: confinement, overlapping home directory, paging and redactio
 			assert.throws(() => readMemoryFile(root, target), /protected/, target);
 		}
 		assert.throws(() => resolveUnderRoot(root, "memory/daily"), /protected/);
-		fs.symlinkSync(path.join(root, "custom"), path.join(root, "alias"));
+		fs.symlinkSync(path.join(root, "socket-root"), path.join(root, "alias"));
 		assert.throws(() => readMemoryFile(root, "alias/log.md"), /protected/);
 		fs.symlinkSync("MEMORY.md", path.join(root, "memory/USER.md"));
 		assert.equal(buildMemorySnapshot(root), undefined);
-	}, { clearSymbols: [Symbol.for("deckhand.env.DECKHAND_DATA_DIR"), Symbol.for("deckhand.env.DECKHAND_SOCKET")] });
+	}, { clearSymbols: [Symbol.for("deckhand.env.DECKHAND_SOCKET")] });
 	fs.writeFileSync(path.join(root, "memory", "page.md"), "one\nDeckhand token=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB\nthree\n");
 	const full = readMemoryFile(root, "memory/page.md");
 	assert.equal(full.totalLines, 3);

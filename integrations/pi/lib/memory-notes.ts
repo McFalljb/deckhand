@@ -38,7 +38,6 @@ function isSensitiveRelative(rel: string, full: string): boolean {
 	const socket = deskSocket();
 	const run = socket && path.dirname(socket);
 	for (const dir of [
-		deckhandEnv("DECKHAND_DATA_DIR"),
 		run && path.basename(run) === "run" && path.dirname(run),
 		path.join(os.homedir(), "Library/Application Support/Deckhand"),
 		path.join(os.homedir(), ".local/share/deckhand"),

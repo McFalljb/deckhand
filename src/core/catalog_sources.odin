@@ -84,7 +84,6 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false, use_disc
 		cached_prompts, _ := discovery_cached_prompts(only_workspace, global_only, a)
 		for cp_item in cached_prompts {
 			if only_prompt_harness != "" && cp_item.harness != only_prompt_harness do continue
-			if cp_item.harness == "pi" && bundled_pi_names[cp_item.name] do continue
 			d := def(cp_item.id, cp_item.name, "prompts", cp_item.owner, cp_item.origin, true, cp_item.harness)
 			d.project = cp_item.project
 			append(&out, d)
@@ -110,7 +109,6 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false, use_disc
 				if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
 				name := strings.trim_suffix(entry.name, ".md")
 				if name == "" || strings.contains_any(name, "/\\:") do continue
-				if root.harness == "pi" && bundled_pi_names[name] do continue
 				id := fmt.tprintf("prompt:%s:%s", root.harness, name)
 				if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
 				_, is_link, _ := path_lstat(entry.fullpath)

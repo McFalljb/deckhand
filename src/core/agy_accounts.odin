@@ -450,9 +450,10 @@ file_load :: proc() -> ^File_Cache {
 	heap := runtime.heap_allocator()
 	c := &file_cache
 	path := agy_accounts_file()
+	m0 := fsnap_misses()
 	k, st := path_stat(path)
 	if c.ok && c.path == path && c.present == (k == .File) && c.stamp == st do return c
-	defer if fsnap_misses() > 0 do c.ok = false // a gather's miss is never kept (fsnap.odin)
+	defer if fsnap_misses() != m0 do c.ok = false // a gather's miss is never kept (fsnap.odin)
 	for e in c.entries do entry_free(e)
 	clear(&c.entries)
 	for d in c.removed do delete(d, heap)
@@ -508,7 +509,8 @@ models_of :: proc(name: string) -> int {
 	path := r != "" ? strings.concatenate({r, "/agy-models.json"}, context.temp_allocator) : ""
 	k, st := path_stat(path)
 	if !m.ok || m.stamp != st {
-		defer if fsnap_misses() > 0 do m.ok = false // a gather's miss is never kept (fsnap.odin)
+		m0 := fsnap_misses()
+		defer if fsnap_misses() != m0 do m.ok = false // a gather's miss is never kept (fsnap.odin)
 		for key in m.counts do delete(key, heap)
 		clear(&m.counts)
 		if m.counts == nil do m.counts = make(map[string]int, heap)
@@ -794,6 +796,7 @@ dirs_cache: struct {
 
 agy_profile_dirs :: proc() -> []string {
 	heap := runtime.heap_allocator()
+	file_load() // bumps the gen when the file or data dir changed (matches agy_accounts)
 	c := &dirs_cache
 	frame := app_frames_called + core_loop.ticks
 	if !c.ok || c.frame != frame || c.gen != agy_accounts_gen {

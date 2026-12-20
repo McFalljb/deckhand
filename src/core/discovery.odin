@@ -2031,6 +2031,10 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 	return true
 }
 
+// Control-plane parts that read discovery_cached_* snapshots.
+@(private = "file")
+DISCOVERY_CP_PARTS :: Ui_Cp_Parts{.Catalog, .Instructions, .Settings_Skills, .Settings_Profiles, .Settings_Plugins}
+
 @(private = "file")
 disc_worker_proc :: proc() {
 	for {
@@ -2057,7 +2061,7 @@ disc_worker_proc :: proc() {
 		// so any waiter (including discovery_flush_for_test) always observes the bumped generation.
 		// ui_control_plane_input_moved() is strictly lock-free and never acquires disc.mu.
 		if published {
-			ui_control_plane_input_moved()
+			ui_control_plane_input_moved(DISCOVERY_CP_PARTS)
 		}
 
 		sync.lock(&disc.mu)
@@ -2592,6 +2596,6 @@ discovery_run_sync_for_test :: proc(workspace := "") {
 	published := disc_execute_job(job)
 	disc_job_free(&job)
 	if published {
-		ui_control_plane_input_moved()
+		ui_control_plane_input_moved(DISCOVERY_CP_PARTS)
 	}
 }

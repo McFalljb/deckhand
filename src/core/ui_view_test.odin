@@ -1178,6 +1178,7 @@ ui_cp_per_part_invalidation_oracle_and_check :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{id = 10, project_id = 42, cwd = proj_a, active_tab = 1, tabs = tabs})
 	state.current_session = 10
 	defer {
+		discovery_reset()
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
 		state = saved_state
@@ -1265,6 +1266,11 @@ ui_cp_per_part_invalidation_oracle_and_check :: proc(t: ^testing.T) {
 			}
 		}
 	}
+
+	// Pre-warm discovery for proj_a so the async discovery worker does not publish mid-test
+	// and perturb single-part rebuild assertions while Tools/Settings are open.
+	discovery_reset()
+	discovery_run_sync_for_test(proj_a)
 
 	// Initial cold gather populates all 14 slots and matches the uncached oracle byte-for-byte.
 	assert_oracle(t, "cold initial gather")
@@ -1445,6 +1451,7 @@ ui_cp_workspace_survives_temp_poison_and_atlas_rebuild :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{id = 10, project_id = 42, cwd = proj_a, active_tab = 1, tabs = tabs})
 	state.current_session = 10
 	defer {
+		discovery_reset()
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
 		state = saved_state
@@ -1645,6 +1652,7 @@ ui_cp_settings_models_key_and_focus_refresh :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{id = 10, active_tab = 1, tabs = tabs})
 	state.current_session = 10
 	defer {
+		discovery_reset()
 		delete(state.settings.agent_model)
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
@@ -1718,6 +1726,7 @@ ui_cp_harnesses_key_tracks_account_last_and_history :: proc(t: ^testing.T) {
 	state.selected_project = 1
 	claude_accounts_refresh()
 	defer {
+		discovery_reset()
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
 		state = saved_state

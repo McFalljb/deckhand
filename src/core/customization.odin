@@ -13,6 +13,7 @@ package core
 //       manifest.json
 //       payload/<basename>                      (original file or directory)
 
+import "base:runtime"
 import "core:crypto"
 import "core:crypto/sha2"
 import "core:encoding/hex"
@@ -117,6 +118,77 @@ customization_home_dir :: proc(allocator := context.temp_allocator) -> string {
 		return strings.clone(strings.trim_right(customization_home_override, "/"), allocator)
 	}
 	return strings.clone(strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"), allocator)
+}
+
+// Native paths are relative to the harness's config home or to the project.
+// These describe discovery only; scanners still enforce their own limits, link
+// checks and adoption permissions. Never substitute managed agy profiles for ~/.gemini.
+Harness_Native :: struct {
+	home:                 string,
+	home_only:            bool, // discovery ignores the launch profile
+	instructions:         []string,
+	instruction_tree:     string,
+	project_instructions: string,
+	skills:               string,
+	project_skills:       []string,
+	shared_root:          string, // pi owns the shared ~/.agents tree
+	shared_skills:        bool, // also reads pi's shared skills
+	via:                  string, // additional provider for pi sessions
+	agents:               string,
+	project_agents:       []string,
+	account_agents:       bool,
+	format:               Subagent_Scan_Ext,
+	read_only:            bool,
+	prompts:              string,
+	project_prompts:      string,
+}
+
+Native_Root :: struct {dir, label: string}
+
+// Global native homes in discovery order (temp). Skills in a session see only
+// the tab's own account. Codex agents use just CODEX_HOME, not every account.
+harness_native_roots :: proc(h: Harness, home: string, agents := false, scoped := false, tab_id: u64 = 0) -> []Native_Root {
+	spec := harness_spec(h)
+	n := spec.native
+	folders := spec.accounts.settings != nil && (!agents || n.account_agents)
+	roots := make([dynamic]Native_Root, context.temp_allocator)
+	if folders && scoped {
+		if customization_home_override == "" {
+			dir := strings.trim_right(memory_tab_account_dir(tab_id, h), "/")
+			if dir == "" do return nil
+			label := "default"
+			for acc in claude_accounts(h) do if strings.trim_right(acc.dir, "/") == dir {
+				if acc.label != "" do label = acc.label
+				break
+			}
+			append(&roots, Native_Root{dir, label})
+			return roots[:]
+		}
+		if tab_id != 0 do if _, tab, _ := find_tab(tab_id); tab != nil {
+			if ct, ok := tab.kind.(Agent_Tab); ok && agent_tab_harness(ct.harness) == h {
+				dir := strings.trim_right(ct.account, "/")
+				if dir != "" {
+					append(&roots, Native_Root{dir, filepath.base(dir)})
+					return roots[:]
+				}
+			}
+		}
+	}
+	if n.home_only || customization_home_override != "" {
+		if home == "" && (n.home_only || (folders && (agents || scoped))) do return nil
+		append(&roots, Native_Root{fmt.tprintf("%s/%s", home, n.home), "default"})
+	} else if folders {
+		for acc in claude_accounts(h) {
+			if acc.dir == "" do continue
+			dir := strings.trim_right(acc.dir, "/")
+			label := acc.label
+			if label == "" do label = agents ? filepath.base(dir) : "default"
+			append(&roots, Native_Root{dir, label})
+		}
+	} else if dir := strings.trim_right(spec.accounts.default_home(), "/"); dir != "" {
+		append(&roots, Native_Root{dir, "default"})
+	}
+	return roots[:]
 }
 
 @(private = "package")
@@ -755,53 +827,18 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
 
-	// 1. pi: <pi_agent_dir>/AGENTS.md
-	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
-	if pdir != "" {
-		customization_probe_native_file(&raw, &seen, "pi", "default", fmt.tprintf("%s/AGENTS.md", pdir), false, allocator)
-	}
-
-	// 2. claude: per-account <claude_dir>/CLAUDE.md
-	if customization_home_override != "" {
-		customization_probe_native_file(&raw, &seen, "claude", "default", fmt.tprintf("%s/.claude/CLAUDE.md", home), false, allocator)
-	} else {
-		for acc in claude_accounts(.Claude) {
-			if acc.dir == "" do continue
-			label := acc.label != "" ? acc.label : "default"
-			customization_probe_native_file(&raw, &seen, "claude", label, fmt.tprintf("%s/CLAUDE.md", strings.trim_right(acc.dir, "/")), false, allocator)
+	scan :: proc(raw: ^[dynamic]Native_Instruction_File, seen: ^map[string]bool, h: Harness, root: Native_Root, alloc: runtime.Allocator) {
+		n := harness_spec(h).native
+		for file in n.instructions {
+			customization_probe_native_file(raw, seen, harness_id(h), root.label, fmt.tprintf("%s/%s", root.dir, file), n.read_only, alloc)
+		}
+		if n.instruction_tree != "" {
+			rem := 64
+			customization_scan_copilot_instructions_dir(raw, seen, fmt.tprintf("%s/%s", root.dir, n.instruction_tree), root.label, 0, &rem, alloc)
 		}
 	}
+	for h in Harness do for root in harness_native_roots(h, home) do scan(&raw, &seen, h, root, allocator)
 
-	// 3. codex: per-account <codex_dir>/AGENTS.md and AGENTS.override.md
-	if customization_home_override != "" {
-		customization_probe_native_file(&raw, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.md", home), false, allocator)
-		customization_probe_native_file(&raw, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.override.md", home), false, allocator)
-	} else {
-		for acc in claude_accounts(.Codex) {
-			if acc.dir == "" do continue
-			label := acc.label != "" ? acc.label : "default"
-			d := strings.trim_right(acc.dir, "/")
-			customization_probe_native_file(&raw, &seen, "codex", label, fmt.tprintf("%s/AGENTS.md", d), false, allocator)
-			customization_probe_native_file(&raw, &seen, "codex", label, fmt.tprintf("%s/AGENTS.override.md", d), false, allocator)
-		}
-	}
-
-	// 4. agy: ~/.gemini/AGENTS.md and ~/.gemini/GEMINI.md (NEVER <data_dir>/antigravity/profiles/)
-	if home != "" {
-		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/AGENTS.md", home), false, allocator)
-		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/GEMINI.md", home), false, allocator)
-	}
-
-	// 5. copilot: read-only discovery of $COPILOT_HOME/copilot-instructions.md,
-	//    $COPILOT_HOME/instructions/**/*.instructions.md, and registered projects'
-	//    .github/copilot-instructions.md & .github/instructions/**/*.instructions.md.
-	//    NEVER writes to ~/.copilot/ or $COPILOT_HOME/.
-	cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
-	if cdir != "" {
-		customization_probe_native_file(&raw, &seen, "copilot", "default", fmt.tprintf("%s/copilot-instructions.md", cdir), true, allocator)
-		rem := 64
-		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/instructions", cdir), "default", 0, &rem, allocator)
-	}
 	target_clean := ""
 	target_real := ""
 	if only_project_for_path != "" {
@@ -814,12 +851,13 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		pr := strings.trim_right(p.cwd, "/")
 		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue
 		if show_slow_path(p.cwd) do continue
-		gh_dir := fmt.tprintf("%s/.github", pr)
-		if path_kind(gh_dir) != .Dir do continue
 		plabel := p.name != "" ? p.name : filepath.base(pr)
-		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/copilot-instructions.md", gh_dir), true, allocator)
-		rem := 64
-		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/instructions", gh_dir), plabel, 0, &rem, allocator)
+		for h in Harness {
+			rel := harness_spec(h).native.project_instructions
+			if rel == "" do continue
+			dir := fmt.tprintf("%s/%s", pr, rel)
+			if path_kind(dir) == .Dir do scan(&raw, &seen, h, {dir, plabel}, allocator)
+		}
 	}
 
 	return customization_dedup_native_instructions(raw[:], allocator)
@@ -1155,20 +1193,8 @@ customization_write_native_file_json :: proc(b: ^strings.Builder, nf: Native_Ins
 @(private = "file")
 customization_target_to_file :: proc(target: string) -> (norm_target, fname: string, ok: bool) {
 	t := strings.to_lower(strings.trim_space(target), context.temp_allocator)
-	switch t {
-	case "global":
-		return "global", "AGENTS.md", true
-	case "pi":
-		return "pi", "pi.md", true
-	case "claude":
-		return "claude", "CLAUDE.md", true
-	case "codex":
-		return "codex", "codex.md", true
-	case "agy":
-		return "agy", "agy.md", true
-	case "copilot":
-		return "copilot", "copilot.md", true
-	}
+	if t == "global" do return "global", "AGENTS.md", true
+	if h, found := harness_from_id(t); found do return t, harness_spec(h).addition_file, true
 	return "", "", false
 }
 
@@ -1913,12 +1939,9 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 			if err != "" do return fail(err), false
 			if m.kind == "instruction" {
 				h := ""
-				switch filepath.base(copy_target.path) {
-				case "pi.md":      h = "pi"
-				case "CLAUDE.md":  h = "claude"
-				case "codex.md":   h = "codex"
-				case "agy.md":     h = "agy"
-				case "copilot.md": h = "copilot"
+				for spec in HARNESS_SPECS do if spec.addition_file == filepath.base(copy_target.path) {
+					h = spec.id
+					break
 				}
 				if h != "" {
 					override, err = instruction_prepare_override(&d, h, .Inherit)
@@ -2005,18 +2028,8 @@ rule_instructions_dir :: proc(allocator := context.temp_allocator) -> string {
 
 @(private = "package")
 instruction_harness_filename :: proc(harness: string) -> string {
-	switch strings.to_lower(strings.trim_space(harness), context.temp_allocator) {
-	case "pi":
-		return "pi.md"
-	case "claude":
-		return "CLAUDE.md"
-	case "codex":
-		return "codex.md"
-	case "agy":
-		return "agy.md"
-	case "copilot":
-		return "copilot.md"
-	}
+	h, ok := harness_from_id(strings.to_lower(strings.trim_space(harness), context.temp_allocator))
+	if ok do return harness_spec(h).addition_file
 	return ""
 }
 

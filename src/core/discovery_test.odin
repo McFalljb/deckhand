@@ -234,10 +234,10 @@ when ODIN_TEST {
 		state.layout.left_tab = .Tools
 		state.focus_widget = ""
 		state.selected_project = 42
-		inputs_before := sync.atomic_load(&ui_control_plane_inputs)
+		inputs_before := sync.atomic_load(&ui_control_plane_input_rev[.Catalog])
 		_ = ui_window_view()
 		testing.expect(t, discovery_flush_for_test(), "Tools discovery settled")
-		testing.expect(t, sync.atomic_load(&ui_control_plane_inputs) > inputs_before, "publish bumped ui_control_plane_input_moved")
+		testing.expect(t, sync.atomic_load(&ui_control_plane_input_rev[.Catalog]) > inputs_before, "publish bumped ui_control_plane_input_moved")
 
 		cp := ui_window_view()
 		// Family 1: Native instructions + workspace native_files (and credential hard-link refused).
@@ -273,11 +273,11 @@ when ODIN_TEST {
 		testing.expect(t, !strings.contains(mcp_str, "secret-cmd") && !strings.contains(mcp_str, "sk-1234567890"), "Family 5: no config values leaked")
 
 		// 2. Focus-project switch while .Tools is open scans project 43!
-		inputs_before = sync.atomic_load(&ui_control_plane_inputs)
+		inputs_before = sync.atomic_load(&ui_control_plane_input_rev[.Catalog])
 		state.selected_project = 43
 		_ = ui_window_view()
 		testing.expect(t, discovery_flush_for_test(), "focus-project switch discovery settled")
-		testing.expect(t, sync.atomic_load(&ui_control_plane_inputs) > inputs_before, "project switch bumped inputs")
+		testing.expect(t, sync.atomic_load(&ui_control_plane_input_rev[.Catalog]) > inputs_before, "project switch bumped inputs")
 		cp_b := ui_window_view()
 		cp_b_str := fmt.tprintf("%v", cp_b.plans)
 		testing.expect(t, strings.contains(cp_b_str, "style-b.instructions.md"), "proj b copilot instruction discovered on focus switch")
@@ -286,26 +286,26 @@ when ODIN_TEST {
 		// 3. Rescan picks up a newly written native file and bumps inputs.
 		new_prompt := fmt.tprintf("%s/prompts/after-rescan.md", f.pi_dir)
 		testing.expect(t, tk_write(new_prompt, "Rescanned prompt.\n"))
-		inputs_before = sync.atomic_load(&ui_control_plane_inputs)
+		inputs_before = sync.atomic_load(&ui_control_plane_input_rev[.Catalog])
 		r_rescan := run_command(Rescan{}, {kind = .UI})
 		testing.expect(t, r_rescan.ok, r_rescan.error)
 		testing.expect(t, discovery_flush_for_test(), "Rescan discovery settled")
-		testing.expect(t, sync.atomic_load(&ui_control_plane_inputs) > inputs_before, "Rescan bumped inputs")
+		testing.expect(t, sync.atomic_load(&ui_control_plane_input_rev[.Catalog]) > inputs_before, "Rescan bumped inputs")
 		cp_rescan := ui_window_view()
 		has_rescanned := false
 		for tool in cp_rescan.tools do if tool.global.id == "prompt:pi:after-rescan" do has_rescanned = true
 		testing.expect(t, has_rescanned, "Rescan discovered new native prompt")
 
 		// 4. Native-file mutation (Prompt_Create) invalidates, re-discovers, and bumps inputs.
-		inputs_before = sync.atomic_load(&ui_control_plane_inputs)
+		inputs_before = sync.atomic_load(&ui_control_plane_input_rev[.Catalog])
 		r_pc := run_command(Prompt_Create{harness = "pi", scope = "global", name = "created-prompt"}, {kind = .UI})
 		testing.expect(t, r_pc.ok, r_pc.error)
 		testing.expect(t, discovery_flush_for_test(), "Prompt_Create discovery settled")
-		testing.expect(t, sync.atomic_load(&ui_control_plane_inputs) > inputs_before, "Prompt_Create bumped inputs")
+		testing.expect(t, sync.atomic_load(&ui_control_plane_input_rev[.Catalog]) > inputs_before, "Prompt_Create bumped inputs")
 		cp_pc := ui_window_view()
 		has_created := false
-		for tool in cp_pc.tools do if tool.global.id == "prompt:pi:created-prompt" do has_created = true
-		testing.expect(t, has_created, "Prompt_Create reflected in cached discovery")
+		for tool in cp_pc.tools do if tool.global.id == "prompt:created-prompt" do has_created = true
+		testing.expect(t, has_created, "Prompt_Create reflected in catalog view")
 
 		// 5. Adoption mutation (Skill_Adopt dry-run -> execute with archive_source) invalidates & re-discovers cleanly.
 		sk_src := fmt.tprintf("%s/skills/native-global-sk", f.claude_dir)
@@ -313,7 +313,7 @@ when ODIN_TEST {
 		testing.expect(t, r_prev.ok, r_prev.error)
 		digest := json_path(r_prev.data, "digest")
 		testing.expect(t, digest != "", r_prev.data)
-		inputs_before = sync.atomic_load(&ui_control_plane_inputs)
+		inputs_before = sync.atomic_load(&ui_control_plane_input_rev[.Catalog])
 		r_ad := run_command(Skill_Adopt{
 			source_path     = sk_src,
 			archive_source  = true,
@@ -321,7 +321,7 @@ when ODIN_TEST {
 		}, {kind = .UI})
 		testing.expect(t, r_ad.ok, r_ad.error)
 		testing.expect(t, discovery_flush_for_test(), "Skill_Adopt discovery settled")
-		testing.expect(t, sync.atomic_load(&ui_control_plane_inputs) > inputs_before, "Skill_Adopt bumped inputs")
+		testing.expect(t, sync.atomic_load(&ui_control_plane_input_rev[.Catalog]) > inputs_before, "Skill_Adopt bumped inputs")
 		cp_ad := ui_window_view()
 		testing.expect(t, !strings.contains(fmt.tprintf("%v", cp_ad.skills.native_skills), "native-global-sk"), "adopted+archived native skill removed from cached discovery")
 		testing.expect_value(t, discovery_check(), "")
@@ -467,10 +467,10 @@ when ODIN_TEST {
 		claude_md := fmt.tprintf("%s/CLAUDE.md", f.proj_dir)
 		UPDATED_CLAUDE :: "# proj a native claude UPDATED via FS event\n"
 		testing.expect(t, os.write_entire_file(claude_md, transmute([]u8)string(UPDATED_CLAUDE)) == nil)
-		inputs_before := sync.atomic_load(&ui_control_plane_inputs)
+		inputs_before := sync.atomic_load(&ui_control_plane_input_rev[.Catalog])
 		core_note_fs_events([]string{claude_md}, []u32{0})
 		testing.expect(t, discovery_flush_for_test(), "CLAUDE.md FS event re-scan settled")
-		testing.expect(t, sync.atomic_load(&ui_control_plane_inputs) > inputs_before, "FS event re-scan bumped inputs")
+		testing.expect(t, sync.atomic_load(&ui_control_plane_input_rev[.Catalog]) > inputs_before, "FS event re-scan bumped inputs")
 		_, ws_files, have_ws := discovery_cached_instructions(f.proj_dir, true)
 		testing.expect(t, have_ws, "workspace instructions refreshed")
 		saw_updated := false
@@ -589,11 +589,11 @@ when ODIN_TEST {
 
 		for i in 0 ..< 20 {
 			discovery_invalidate()
-			inputs_before := sync.atomic_load(&ui_control_plane_inputs)
+			inputs_before := sync.atomic_load(&ui_control_plane_input_rev[.Catalog])
 			wakes_before := sync.atomic_load(&wake_calls)
 			discovery_want(f.proj_dir, force = true)
 			testing.expect(t, discovery_flush_for_test(), "flush settled")
-			inputs_after := sync.atomic_load(&ui_control_plane_inputs)
+			inputs_after := sync.atomic_load(&ui_control_plane_input_rev[.Catalog])
 			wakes_after := sync.atomic_load(&wake_calls)
 			testing.expectf(t, inputs_after > inputs_before, "iter %d: ui_control_plane_inputs must be bumped before done_cond wakes waiter (%d -> %d)", i, inputs_before, inputs_after)
 			testing.expectf(t, wakes_after > wakes_before, "iter %d: platform.wake must complete before done_cond wakes waiter", i)

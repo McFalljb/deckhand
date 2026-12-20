@@ -1033,7 +1033,10 @@ editor_prompt_copy :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := setup()
 	data := fmt.tprintf("%s/data", dir)
+	notes := fmt.tprintf("%s/notes", dir)
 	os.make_directory_all(data)
+	os.make_directory_all(notes)
+	state.settings.home_dir = strings.clone(notes)
 	core.tk_env(t, "DECKHAND_DATA_DIR", data)
 	core.tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/agent", dir))
 	core.tk_env(t, "DECKHAND_CMD", "true")
@@ -1055,8 +1058,9 @@ editor_prompt_copy :: proc(t: ^testing.T) {
 	ui := core.Caller{kind = .UI}
 	r := core.run_command(cmd, ui)
 	if !testing.expect(t, r.ok, r.error) do return
-	path := fmt.tprintf("%s/agent/prompts/review.md", dir)
+	path := fmt.tprintf("%s/instructions/prompts/review.md", notes)
 	testing.expect_value(t, read(path), body)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/agent/prompts/review.md", dir)))
 	testing.expect_value(t, core.json_path(r.data, "path"), path)
 	e := editor_of(core.session_focused_id(s))
 	if !testing.expect(t, e != nil && e.doc != 0 && !e.readonly && e != bundled) do return

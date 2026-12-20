@@ -127,7 +127,7 @@ when TEST_HOOKS {
 		ui_window_view()
 		f = frame_io_take()
 		if report do show("switch to Atlas (no project)", f)
-		ui_control_plane_bump({.Atlas})
+		ui_control_plane_bump(UI_CP_ATLAS_PARTS)
 		ui_window_view()
 		f = frame_io_take()
 		if report do show("Atlas's lists moved", f)

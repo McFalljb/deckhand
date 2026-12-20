@@ -794,7 +794,7 @@ codex_login_state :: proc(account := "") -> Codex_Login {
 // Sets the answer for account's home (tests; and Unknown once its composer reports).
 codex_login_set :: proc(s: Codex_Login, account := "") {
 	if i := codex_login_slot(account, take = true); i >= 0 do sync.atomic_store(&codex_login[i].state, s)
-	ui_control_plane_input_moved()
+	ui_control_plane_input_moved({.Harnesses})
 }
 
 // Asks once for account's home (a configured one; "" = the default, which sets no CODEX_HOME).
@@ -825,7 +825,7 @@ codex_login_check :: proc(account := "") {
 		else if ran && code == 1 do ans = .Signed_Out
 		x := &codex_login[j.slot]
 		if sync.atomic_load(&x.gen) == j.gen do sync.atomic_compare_exchange_strong(&x.state, .Asking, ans)
-		ui_control_plane_input_moved() // Codex's signed-out bar (wakes the main thread)
+		ui_control_plane_input_moved({.Harnesses}) // Codex's signed-out bar (wakes the main thread)
 	}, self_cleanup = true)
 }
 

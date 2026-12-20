@@ -2292,15 +2292,22 @@ socket_protocol :: proc(t: ^testing.T) {
 @(test)
 memory_pending_and_timeline_hook :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	for n in 0 ..= 1 {
-		f: Fake
-		data := fmt.aprintf(`{{"total_pending":%d,"scopes":[]}}`, n)
-		f.replies["memory_timeline"] = fmt.aprintf(`{{"ok":true,"data":%s}}`, data)
-		c := test_ctx(t, &f)
-		testing.expect_value(t, run(&c, {"memory", "pending-naps"}), 0)
-		testing.expect(t, len(f.sent) == 1 && f.sent[0] == `{"type":"memory_timeline","pending_only":true}`)
-		if n == 0 {testing.expect_value(t, strings.trim_space(strings.to_string(c.out)), "[]")}
-		else {testing.expect(t, strings.contains(strings.to_string(c.out), `"total_pending":1`))}
+	for tc in ([]struct{data, want: string}{
+		{`{"total_pending":0,"scopes":[]}`, "[]"},
+		// Agent memory off or Safety Dial Strict omits next_nap even when pending_count > 0: stay quiet (0 tokens).
+		{`{"total_pending":2,"scopes":[{"scope":"atlas","pending_count":2}]}`, "[]"},
+		// Writable pending nap emits deterministic sorted-key JSON for run_agent: changed SHA-256 deduplication.
+		{`{"total_pending":1,"scopes":[{"scope":"atlas","pending_count":1,"next_nap":{"width":2,"rev":1,"lo":0}}]}`,
+			`{"scopes":[{"next_nap":{"lo":0,"rev":1,"width":2},"pending_count":1,"scope":"atlas"}],"total_pending":1}`},
+	}) {
+		for _ in 0 ..< 2 {
+			f: Fake
+			f.replies["memory_timeline"] = fmt.aprintf(`{{"ok":true,"data":%s}}`, tc.data)
+			c := test_ctx(t, &f)
+			testing.expect_value(t, run(&c, {"memory", "pending-naps"}), 0)
+			testing.expect(t, len(f.sent) == 1 && f.sent[0] == `{"type":"memory_timeline","pending_only":true}`)
+			testing.expect_value(t, strings.trim_space(strings.to_string(c.out)), tc.want)
+		}
 	}
 	for extra in 0 ..= 1 {
 		f: Fake

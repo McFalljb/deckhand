@@ -1741,3 +1741,53 @@ memory_index_linked_tools_do_not_consume_limits :: proc(t: ^testing.T) {
 	r := run_command(Memory_Query{sql = "SELECT body FROM events WHERE role = 'tool'"}, tab)
 	testing.expectf(t, r.ok && json_path(r.data, "rows.#") == "1" && strings.contains(r.data, "own_only"), "%s %s", r.error, r.data)
 }
+
+@(test)
+memory_index_archived_case_and_v11_migration :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	context.allocator = runtime.heap_allocator()
+	h := mem_home(t, "archive-v11")
+	mem_dir := fmt.tprintf("%s/memory", h.notes)
+	testing.expect(t, tk_write(fmt.tprintf("%s/USER.md", mem_dir), "# User\nuser_kept_canary\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/Memory.md", mem_dir), "# Retired\nmixed_case_memory_canary\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/Daily/2026-12-01.md", mem_dir), "# Daily\nmixed_case_daily_canary\n"))
+	// 1. Case-insensitive APFS archive exclusion on index + memory_open.
+	ui := Caller{kind = .UI}
+	mem_rebuild(t, ui)
+	mem_hits(t, {query = "user_kept_canary", kind = "memory"}, ui, 1)
+	mem_hits(t, {query = "mixed_case_memory_canary", kind = "memory"}, ui, 0)
+	mem_hits(t, {query = "mixed_case_daily_canary", kind = "memory"}, ui, 0)
+
+	// 2. Additive v11 -> v13 migration purges stale MEMORY.md and Daily/ rows immediately while keeping USER.md,
+	//    and memory_open refuses stale chunk IDs for mixed-case archived paths even if somehow present before migration.
+	db, oerr := sq.open_readwrite(memory_db_path())
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+	testing.expect_value(t, sq.exec(db, fmt.tprintf(`
+		INSERT INTO sources(path, kind, account_id, account_label, project_path, title, chunks_complete, mtime_ns, size, inode, updated_at) VALUES
+			('%s/Memory.md', 'memory', '', '', '', 'memory/Memory.md', 1, 1, 10, 1, 1),
+			('%s/Daily/2026-12-01.md', 'memory', '', '', '', 'memory/Daily/2026-12-01.md', 1, 1, 10, 2, 1);
+		INSERT INTO chunks(chunk_id, source_path, kind, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES
+			('stale-m', '%s/Memory.md', 'memory', '', '', '', '2026-12-01', 'memory/Memory.md', 1, 1, 'stale_v11_memory_canary'),
+			('stale-d', '%s/Daily/2026-12-01.md', 'memory', '', '', '', '2026-12-01', 'memory/Daily/2026-12-01.md', 1, 1, 'stale_v11_daily_canary');
+		INSERT INTO curated_fts(rowid, title, body)
+			SELECT rowid, title, body FROM chunks WHERE source_path IN ('%s/Memory.md', '%s/Daily/2026-12-01.md');
+	`, mem_dir, mem_dir, mem_dir, mem_dir, mem_dir, mem_dir)), "")
+	sq.close(db)
+	// Observable memory_open contract rejects mixed-case archived notes before migration even runs.
+	testing.expect(t, !run_command(Memory_Open{id = "stale-m"}, ui).ok, "memory_open refuses Memory.md")
+	testing.expect(t, !run_command(Memory_Open{id = "stale-d"}, ui).ok, "memory_open refuses Daily/2026-12-01.md")
+
+	db2, oerr2 := sq.open_readwrite(memory_db_path())
+	if !testing.expectf(t, oerr2 == "" && db2 != nil, "open db2: %s", oerr2) do return
+	testing.expect_value(t, sq.exec(db2, "UPDATE meta SET value = '11' WHERE key = 'schema_version';"), "")
+	sq.close(db2)
+
+	migrated, merr := memory_open_db(memory_db_path())
+	if !testing.expectf(t, merr == "" && migrated != nil, "migrate v11->v13: %s", merr) do return
+	defer sq.close(migrated)
+	testing.expect_value(t, memory_read_schema_version(migrated), MEMORY_SCHEMA_VERSION)
+	testing.expect_value(t, tc_q_int(migrated, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"stale_v11_memory_canary\"'"), 0)
+	testing.expect_value(t, tc_q_int(migrated, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"stale_v11_daily_canary\"'"), 0)
+	testing.expect_value(t, tc_q_int(migrated, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH '\"user_kept_canary\"'"), 1)
+	testing.expect_value(t, memory_index_db_check(migrated), "")
+}

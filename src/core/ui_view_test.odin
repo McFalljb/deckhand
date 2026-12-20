@@ -2273,7 +2273,13 @@ ui_view_project_tabs :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(before["settings"], `"project_account":"work"`))
 		testing.expect_value(t, strings.contains(before["settings"], `"memory_projects":[{"id":2,`), !web)
 		testing.expect_value(t, strings.contains(before["status"], `"set_project_memory_link":true`), !web)
+		testing.expect_value(t, strings.contains(before["status"], `"memory_timeline":true`), !web)
 		testing.expect_value(t, strings.contains(before["status"], `"memory_forget_block":true`), !web)
+		if !web {
+			hub_status, _ := ui_view_json(&s, "status", Ui_View_Scope{hub = true}, &cp)
+			testing.expect(t, strings.contains(hub_status, `"memory_timeline":false`), "hub status refuses memory_timeline")
+			testing.expect(t, strings.contains(hub_status, `"memory_forget_block":false`), "hub status refuses memory_forget_block")
+		}
 		testing.expect_value(t, strings.contains(before["tools"], "/repo/CLAUDE.md"), !web)
 		s.layout.left_tab = .Project_Settings
 		for sel in ([]string{"workspaces", "sessions", "tabs", "settings", "tools", "jobs"}) {

@@ -1127,6 +1127,9 @@ WEB_REFUSED := [?]string{
 	"skill_adopt",
 	"skills_adopt_all",
 	"skills_trust_all",
+	"memory_note",
+	"memory_timeline",
+	"memory_nap",
 }
 
 // Whether a paired browser may send a command of this type and who (caller_may; web.hello's methods).

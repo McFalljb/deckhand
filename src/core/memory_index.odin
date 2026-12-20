@@ -807,14 +807,17 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	prev_ver := ""
 	run_migration_body :: proc(db: ^sq.DB, prev_ver: string) -> (did_work: bool, merr: string) {
 		if prev_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
-		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" {
+		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" || prev_ver == "12" {
 			if prev_ver == "9" {
 				if err := memory_migrate_v9_to_v10(db); err != "" do return false, err
 			}
-			if prev_ver != "11" {
+			if prev_ver == "9" || prev_ver == "10" {
 				if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
 			}
-			if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
+			if prev_ver != "12" {
+				if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
+			}
+			if err := memory_migrate_v12_to_v13(db); err != "" do return false, err
 		} else if prev_ver != MEMORY_SCHEMA_VERSION {
 			if derr := memory_create_schema(db, prev_ver); derr != "" do return false, derr
 			if prev_ver != "" {
@@ -851,9 +854,9 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	}
 	if !did_work do return false, ""
 
-	// On destructive schema upgrade (including v12 -> v13 to retire archive chunks), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
-	// outside the transaction. In-place additive v9 -> v10 -> v11 -> v12 keeps existing chunks & FTS live without VACUUM.
-	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != "11" && prev_ver != MEMORY_SCHEMA_VERSION {
+	// On destructive schema upgrade (pre-v9 -> v13), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
+	// outside the transaction. In-place additive v9..v12 -> v13 keeps existing chunks & FTS live without VACUUM.
+	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != "11" && prev_ver != "12" && prev_ver != MEMORY_SCHEMA_VERSION {
 		memory_try_vacuum_if_needed(db)
 	}
 
@@ -962,11 +965,69 @@ memory_migrate_v10_to_v11 :: proc(db: ^sq.DB) -> string {
 	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '11');")
 }
 
+@(private = "file")
+memory_table_exists :: proc(db: ^sq.DB, table: string) -> bool {
+	st, perr := sq.prepare_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1")
+	if perr != "" || st == nil do return false
+	defer sq.finalize(st)
+	sq.bind_text(st, 1, table)
+	return sq.step(st) == sq.ROW
+}
+
 // Additive in-place migration v11 -> v12: a plain ts_ms index, so the daily expiry delete and the
 // row ceiling walk it instead of scanning and sorting tool_calls inside the write lock.
 @(private = "package")
 memory_migrate_v11_to_v12 :: proc(db: ^sq.DB) -> string {
 	if err := sq.exec(db, MEMORY_TOOL_CALLS_SCHEMA_SQL); err != "" do return err
+	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12');")
+}
+
+// Additive in-place migration v12 -> v13: purge retired MEMORY.md and daily/ rows from curated_fts,
+// chunks, and sources so upgrades from v9..v12 never leave stale archive entries searchable.
+@(private = "package")
+memory_migrate_v12_to_v13 :: proc(db: ^sq.DB) -> string {
+	if memory_table_exists(db, "sources") && memory_table_exists(db, "chunks") && memory_table_exists(db, "curated_fts") {
+		roots := memory_notes_dirs()
+		paths := make([dynamic]string, context.temp_allocator)
+		st, perr := sq.prepare_any(db, "SELECT DISTINCT source_path FROM chunks WHERE kind = 'memory' UNION SELECT path FROM sources WHERE kind = 'memory'")
+		if perr != "" do return perr
+		defer sq.finalize(st)
+		for sq.step(st) == sq.ROW {
+			p := sq.column_text(st, 0)
+			if p == "" do continue
+			archived := false
+			for r in roots {
+				if within(p, r.dir) && memory_archived_path(p, r.dir, r.kind) {
+					archived = true
+					break
+				}
+			}
+			if !archived {
+				low := strings.to_lower(p, context.temp_allocator)
+				archived = strings.has_suffix(low, "/memory/memory.md") || strings.contains(low, "/memory/daily/")
+			}
+			if archived do append(&paths, strings.clone(p, context.temp_allocator))
+		}
+		if len(paths) > 0 {
+			del_fts, e0 := sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
+			if e0 != "" do return e0
+			defer sq.finalize(del_fts)
+			del_chk, e1 := sq.prepare_any(db, "DELETE FROM chunks WHERE source_path = ?1")
+			if e1 != "" do return e1
+			defer sq.finalize(del_chk)
+			del_src, e2 := sq.prepare_any(db, "DELETE FROM sources WHERE path = ?1")
+			if e2 != "" do return e2
+			defer sq.finalize(del_src)
+			for p in paths {
+				for stmt in ([3]^sq.Stmt{del_fts, del_chk, del_src}) {
+					sq.reset(stmt)
+					sq.clear_bindings(stmt)
+					sq.bind_text(stmt, 1, p)
+					if step := sq.step(stmt); step != sq.DONE do return strings.clone_from_cstring(sq.errmsg(db), context.temp_allocator)
+				}
+			}
+		}
+	}
 	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '" + MEMORY_SCHEMA_VERSION + "');")
 }
 
@@ -1333,8 +1394,8 @@ memory_rel_title :: proc(real, base_real: string) -> string {
 @(private = "file")
 memory_archived_path :: proc(path, root, kind: string) -> bool {
 	if kind != "memory" || len(path) <= len(root) do return false
-	rel := path[len(root):]
-	return rel == "/MEMORY.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
+	rel := strings.to_lower(path[len(root):], context.temp_allocator)
+	return rel == "/memory.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
 }
 
 @(private = "file")

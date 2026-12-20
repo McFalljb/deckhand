@@ -198,11 +198,22 @@ run_core_subcommand :: proc(c: ^Ctx, name, cmd, uerr, usage: string, timeout_ms 
 			println_out(c, local_error(name, "invalid pending-naps response"))
 			return 1
 		}
-		if n == 0 {
+		writable := false
+		if n > 0 {
+			if scopes, sok := data["scopes"].(json.Array); sok {
+				for item in scopes {
+					if obj, ook := item.(json.Object); ook && get_obj(obj, "next_nap") != nil {
+						writable = true
+						break
+					}
+				}
+			}
+		}
+		if n == 0 || !writable {
 			println_out(c, "[]")
 			return 0
 		}
-		raw, err := json.marshal(data)
+		raw, err := json.marshal(data, {sort_maps_by_key = true})
 		if err != nil do return 1
 		println_out(c, string(raw))
 		return 0

@@ -41,25 +41,26 @@ assert_screen id: demo-1
 assert_screen title: Fix the demo build
 assert_screen project: demo
 shot agent/send-to-atlas
-# the Model button: pi's selector in Atlas's terminal
+# Atlas top bar & tab bar: no Model button in tab bar; palette opens pi's selector in Atlas's terminal
 eventually
-assert_node tab_bar/model_picker Model
-clicknode tab_bar/model_picker
-waitfor [model selector] 5000
-assert_state focus.id <missing>
-shot agent/model-selector
-# the palette does the same (its title is the setting's, "Atlas's model…", since #124)
+assert_no_node tab_bar/model_picker
+assert_node header/inspect_ui Inspect UI · point at an element or region
+assert_node tab_bar/sections/list/restart Restart Atlas
+# the palette opens pi's model selector (its title is the setting's, "Atlas's model…", since #124)
 key k cmd
 eventually
 assert_focused deckhand.palette/query
 type atlas model
 eventually
 assert_palette 0 action:agent_model
-key escape
+key enter
 # The palette can still cover the terminal after core focus has cleared.
 # Check the actual dismissal before clicking through to Atlas.
 eventually
 assert_no_node deckhand.palette/query
+waitfor [model selector] 5000
+assert_state focus.id <missing>
+shot agent/model-selector
 clickid terminal
 eventually
 assert_state focus.id <missing>

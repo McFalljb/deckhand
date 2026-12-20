@@ -75,6 +75,7 @@ w11_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package, platform: string, uses
 	host_init(h)
 	h.view_rev = 1
 	for v in FIXTURE_SMALL do assert(host_set_view(h, v[0], v[1]), v[0])
+	assert(host_set_view(h, "sessions", `{"current":5,"home":9,"open":[{"id":4,"project":1,"title":"Fix the build","home":false},{"id":5,"project":1,"title":"Ship it","home":false},{"id":9,"project":0,"title":"Atlas","home":true}]}`))
 	assert(host_set_view(h, "atlas", W11_ATLAS))
 	assert(host_set_view(h, "jobs", W11_JOBS))
 	assert(host_set_view(h, "workspaces", `{"selected":1,"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"}]}`))
@@ -250,14 +251,25 @@ w11_components_render_in_both_profiles :: proc(t: ^testing.T) {
 				testing.expect(t, !h.profiles[p].recovery, "not the recovery tree")
 				tab := tr.nodes[w11_in(tr, "deckhand.atlas", fmt.tprintf("section:%s", sid))]
 				testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
-				if sid == "chat" {
-					host_effects_clear(&h)
-					w11_tap(t, &h, p, "deckhand.atlas", "model_picker")
-					w11_sent(t, &h, platform == "web" ? "agent_model_picker" : "agent_model")
+				testing.expect(t, w11_in(tr, "deckhand.atlas", "model_picker") == 0, "Model button is not in Atlas's tab bar")
+				if p == PROFILE_DESKTOP {
+					if sid == "chat" {
+						host_effects_clear(&h)
+						w11_tap(t, &h, p, "deckhand.atlas", "inspect_ui")
+						if platform == "macos" {
+							w11_sent(t, &h, "inspect_ui")
+						} else {
+							testing.expectf(t, w11_effect(&h, "inspect_ui") == "", "web inspect_ui stays local to the browser: %v", h.effects[:])
+						}
+						host_effects_clear(&h)
+						w11_tap(t, &h, p, "deckhand.atlas", "restart")
+						w11_sent(t, &h, "restart_session", `"session":9`, `"tab_id":42`)
+					}
 				} else {
-					testing.expect(t, w11_in(tr, "deckhand.atlas", "model_picker") == 0, "only Chat opens the model picker")
+					testing.expect(t, w11_in(tr, "deckhand.atlas", "inspect_ui") == 0, "compact Atlas header omits inspect_ui")
+					testing.expect(t, w11_in(tr, "deckhand.atlas", "restart") == 0, "compact Atlas tab bar omits restart")
+					w11_narrow(t, tr, sid)
 				}
-				if p == PROFILE_COMPACT do w11_narrow(t, tr, sid)
 			}
 		}
 		testing.expectf(t, len(h.diags) == 0, "%s: no diagnostics: %v", platform, h.diags[:])
@@ -381,6 +393,7 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	host_update(&h)
 	w11_tap(t, &h, D, A, "section:chat")
 	testing.expect(t, w11_in(&h.profiles[D].tree, A, "terminal") == 0, "no terminal without Atlas")
+	testing.expect(t, w11_in(&h.profiles[D].tree, A, "restart") == 0, "no restart button without Atlas")
 	w11_tap(t, &h, D, "start", "start")
 	w11_sent(t, &h, "start_home")
 }

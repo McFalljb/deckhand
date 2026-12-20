@@ -25,6 +25,8 @@ from pathlib import Path
 
 BASELINE = Path("tests/ui-parity-baseline.json")
 ALLOWED: dict[str, str] = {
+    "components/atlas.lua: agent_model": "Removed Model button from Atlas top tab bar; Atlas model selection remains in Settings › Atlas › Identity & Models and via ⌃L / command palette.",
+    "components/atlas.lua: agent_model_picker": "Removed Model button from Atlas top tab bar; Atlas model selection remains in Settings › Atlas › Identity & Models and via ⌃L / command palette.",
     "components/atlas.lua: set_memory_cross_project": "Replaced by explicit set_project_memory_link in Project Settings.",
 }
 

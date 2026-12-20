@@ -3943,7 +3943,7 @@ An **Undo** can restore files before reporting an error. Atlas refreshes the Cha
 
 ### Its model
 
-Click **Model** in Atlas Chat or choose **Atlas's model…** in the palette. This opens pi's own model selector (Ctrl+L) in Atlas Chat. Your pick stays with Atlas's session. To change the starting model for new sessions, use **Settings → Atlas**.
+Choose **Atlas's model…** in the palette or press Ctrl+L in Atlas Chat. This opens pi's own model selector (Ctrl+L) in Atlas Chat. Your pick stays with Atlas's session. To change the starting model for new sessions, use **Settings → Atlas**.
 
 The `agent_model` setting ("provider/id", optionally ":thinking") is the model Atlas starts a
 new session with; when it changes, Atlas uses it from its next start.
@@ -5507,7 +5507,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | F2 | Files: rename and file actions for the selected tree row |
 | ⌘⌫ | Files: confirm moving the selected tree row to Trash |
 
-**Atlas's Chat tab**: ⌃L opens pi's model selector (the Model button).
+**Atlas's Chat tab**: ⌃L opens pi's model selector.
 
 ## All palette actions
 

@@ -207,6 +207,7 @@ local function session_head(p, st)
 			on_press = ui.intent("back"), s.waiting and dot("waiting_dot", "waiting") or false},
 		dot("status_dot", s.status),
 		ui.text{key = "title", p.kind == "shell" and ("Shell · " .. (s.project or s.title)) or s.title, elide = "end", w = "grow"},
+		ui.use("deckhand.peer_notices", {key = "peer_head"}),
 		ui.use("deckhand.compact_sheets", {key = "sheets:" .. p.session .. ":" .. st.visit})}
 end
 
@@ -373,6 +374,7 @@ return ui.component{
 				ui.use("deckhand.update_bar", {key = "update_bar"}),
 				ui.use("deckhand.handoff", {key = "handoff"}),
 				session and session_head(p, st) or not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
+				session and ui.use("deckhand.peer_notices", {key = "peer_bar"}) or false,
 				-- Files owns its Changes panel inside the IDE; Sessions has no work bar here.
 				session and p.left_tab == "sessions" and p.kind == "changes" and ui.use("deckhand.changes", {key = "changes"}) or false,
 				canvas(p, true),

@@ -432,10 +432,24 @@ peer_ascii_token :: proc(s: string, fallback := "unknown", allocator := context.
 	return out != "" ? out : fallback
 }
 
+// harness_word(.Pi) maps .Pi -> "claude" because Agent_Tab never holds .Pi (tab_harness.odin).
+// Peer messaging participates across both Pi_Tab and Agent_Tab, so preserve "pi" explicitly.
+@(private = "file")
+peer_harness_word :: proc(h: Harness) -> string {
+	if h == .Pi do return "pi"
+	return harness_word(h)
+}
+
+@(private = "file")
+peer_harness_short :: proc(h: Harness) -> string {
+	if h == .Pi do return "pi"
+	return harness_short(h)
+}
+
 // Fixed ASCII wake-up nudge for Agent_Tab (Claude / Codex / Copilot): NEVER contains untrusted body bytes.
 peer_agent_wakeup_nudge :: proc(unread_count: int, first_mail_id: string, from_tab: u64, from_harness: Harness, allocator := context.temp_allocator) -> string {
 	safe_id := peer_ascii_token(first_mail_id, "pm_0", context.temp_allocator)
-	safe_h := peer_ascii_token(harness_word(from_harness), "agent", context.temp_allocator)
+	safe_h := peer_ascii_token(peer_harness_word(from_harness), "agent", context.temp_allocator)
 	n := max(1, unread_count)
 	return fmt.aprintf("Deckhand peer notice: %d unread message(s) (id %s from tab %d, %s). Call peer_read to view.", n, safe_id, from_tab, safe_h, allocator = allocator)
 }
@@ -580,7 +594,7 @@ peer_endpoint_of :: proc(tab_id: u64) -> (ep: Peer_Endpoint, ok: bool) {
 		if t := open_session_title(s, refresh = false); t != "" do raw_title = t
 	}
 	title := cut_utf8(strings.trim_space(one_line(raw_title, context.temp_allocator)), PEER_MAIL_NOTICE_TITLE_MAX)
-	if title == "" do title = harness_short(harness)
+	if title == "" do title = peer_harness_short(harness)
 
 	return Peer_Endpoint{
 		tab_id       = tab.id,
@@ -830,7 +844,7 @@ peer_mail_sync_tab_notices :: proc(tab_id: u64) {
 			mail_id      = strings.clone(m.mail_id),
 			ask_id       = m.ask_id != "" ? strings.clone(m.ask_id) : "",
 			from_tab     = m.from_tab,
-			from_harness = strings.clone(harness_word(m.from_harness)),
+			from_harness = strings.clone(peer_harness_word(m.from_harness)),
 			from_title   = strings.clone(m.from_title),
 			awaiting     = m.state == .Awaiting_Approval,
 			bytes        = len(m.body),
@@ -1096,7 +1110,7 @@ peer_mail_build_deliver_frame :: proc(m: ^Peer_Mail, now: time.Tick) -> string {
 		fmt.sbprintf(&b, `,"expires_in_s":%d`, rem)
 	}
 	fmt.sbprintf(&b, `,"from_tab":%d,"from_harness":`, m.from_tab)
-	json_quote(&b, harness_word(m.from_harness))
+	json_quote(&b, peer_harness_word(m.from_harness))
 	if m.from_session_id != "" {
 		strings.write_string(&b, `,"from_session_id":`)
 		json_quote(&b, m.from_session_id)
@@ -1118,7 +1132,7 @@ peer_mail_build_reply_frame :: proc(m: ^Peer_Mail) -> string {
 	strings.write_string(&b, `,"mail_id":`)
 	json_quote(&b, m.mail_id)
 	fmt.sbprintf(&b, `,"from_tab":%d,"from_harness":`, m.to_tab)
-	json_quote(&b, harness_word(m.to_harness))
+	json_quote(&b, peer_harness_word(m.to_harness))
 	if m.to_session_id != "" {
 		strings.write_string(&b, `,"from_session_id":`)
 		json_quote(&b, m.to_session_id)
@@ -1650,7 +1664,7 @@ peer_list_apply :: proc(c: Peer_List, caller: Caller) -> (Result, bool) {
 			fmt.sbprintf(&b, `{{"tab_id":%d,"session_id":`, ep.tab_id)
 			json_quote(&b, ep.session_id)
 			strings.write_string(&b, `,"harness":`)
-			json_quote(&b, harness_word(ep.harness))
+			json_quote(&b, peer_harness_word(ep.harness))
 			fmt.sbprintf(&b, `,"project_id":%d,"project_name":`, ep.project_id)
 			json_quote(&b, ep.project_name)
 			strings.write_string(&b, `,"cwd":`)
@@ -1866,7 +1880,7 @@ peer_pending_apply :: proc(caller: Caller) -> (Result, bool) {
 		strings.write_string(&b, `,"state":`)
 		json_quote(&b, peer_state_name(m.state))
 		fmt.sbprintf(&b, `,"from_tab":%d,"from_harness":`, m.from_tab)
-		json_quote(&b, harness_word(m.from_harness))
+		json_quote(&b, peer_harness_word(m.from_harness))
 		strings.write_string(&b, `,"from_title":`)
 		json_quote(&b, m.from_title)
 		fmt.sbprintf(&b, `,"bytes":%d,"needs_reply":%v`, len(m.body), m.kind == .Ask)
@@ -1922,7 +1936,7 @@ peer_read_apply :: proc(c: Peer_Read, caller: Caller) -> (Result, bool) {
 	strings.write_string(&b, `,"state":`)
 	json_quote(&b, peer_state_name(m.state))
 	fmt.sbprintf(&b, `,"from_tab":%d,"from_harness":`, m.from_tab)
-	json_quote(&b, harness_word(m.from_harness))
+	json_quote(&b, peer_harness_word(m.from_harness))
 	if m.from_session_id != "" {
 		strings.write_string(&b, `,"from_session_id":`)
 		json_quote(&b, m.from_session_id)

@@ -487,6 +487,21 @@ uv_view_tabs :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: ^
 			uv_s(b, `,"preview":`, uv_red(cut_utf8(held.text, 160), paths))
 		}
 		strings.write_byte(b, '}')
+		uv_b(b, `,"peer_muted":`, t.peer_muted)
+		uv_b(b, `,"peer_supported":`, uv_tab_peer_supported(s, &os, &t))
+		strings.write_string(b, `,"peer_notices":[`)
+		for &pn, pni in t.peer_notices {
+			if pni > 0 do strings.write_byte(b, ',')
+			uv_s(b, `{"mail_id":`, pn.mail_id)
+			uv_s(b, `,"ask_id":`, pn.ask_id)
+			uv_u(b, `,"from_tab":`, pn.from_tab)
+			uv_s(b, `,"from_harness":`, pn.from_harness)
+			uv_s(b, `,"from_title":`, uv_red(pn.from_title, paths))
+			uv_b(b, `,"awaiting":`, pn.awaiting)
+			uv_u(b, `,"bytes":`, u64(max(0, pn.bytes)))
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
 		// W15: Continue this conversation on another machine (pi_handoff): this Mac's window only
 		if kind == "pi" && t.machine == 0 && !scope.hub && caller_may({kind = .UI, web = scope.web}, Pi_Handoff{}) do uv_pi_handoff(b, s, &os)
 		strings.write_byte(b, '}')
@@ -764,6 +779,41 @@ uv_tab_reload :: proc(s: ^State, t: ^Tab) -> string {
 		return ""
 	}
 	return t.reload.stale ? "changed" : ""
+}
+
+// Whether a tab is an eligible live local peer messaging participant (matches peer_endpoint_of in
+// peer_mail.odin): running local Pi, Claude Code, Codex (with hooks/MCP; never plain-mode old
+// Codex), or Copilot tab in a .Projects session or Atlas Home.
+@(private)
+uv_tab_peer_supported :: proc(s: ^State, os: ^Open_Session, t: ^Tab) -> bool {
+	if s == nil || os == nil || t == nil do return false
+	if os.machine != 0 || t.machine != 0 do return false
+	if t.status != .Running do return false
+	if !os.home {
+		found := false
+		for &p in s.projects {
+			if p.id == os.project_id {
+				if p.machine != 0 || p.group != .Projects do return false
+				found = true
+				break
+			}
+		}
+		if !found do return false
+	}
+	switch k in t.kind {
+	case Pi_Tab:
+		return true
+	case Agent_Tab:
+		h := agent_tab_harness(k.harness)
+		if h == .Agy do return false
+		if h == .Codex {
+			if replica_process ? t.live.codex_plain : codex_plain_version(t.id) != "" do return false
+		}
+		return h == .Claude || h == .Codex || h == .Copilot
+	case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab:
+		return false
+	}
+	return false
 }
 
 // Mirror status.allowed in workspaces so a tab focus change does not invalidate the Bridge.

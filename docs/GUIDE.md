@@ -2016,6 +2016,16 @@ same: **Claude: send the waiting message now** and **Claude: drop the waiting me
 Closing a Claude tab asks first unless Claude is idle with nothing waiting. Its access to Deckhand
 ends when it closes or exits.
 
+**Peer messages between live agent tabs** (pi, Claude Code, Codex with hooks, and Copilot) show a
+separate notice bar above the active tab whenever messages or asks are awaiting approval (under
+**Strict** permission level) or queued for delivery. The bar shows only safe headers (sender,
+harness, tab, ask or message, byte count, and status—never untrusted message bodies) with per-item
+**Approve** (`peer_approve`, under Strict) and **Drop** (`peer_drop`) buttons on your Mac. Live
+local agent tabs also offer a per-tab **Mute peers** / **Muted** toggle (and **Mute peer messages**
+/ **Unmute peer messages** in the tab's right-click menu; `peer_set_mute`), with a **Muted** badge
+on the tab strip when muted. In a paired browser, peer notices and mute state appear read-only
+(**Manage on Mac**).
+
 ### Codex tabs
 
 A Codex tab runs the [Codex CLI](https://github.com/openai/codex) (`codex`) in a terminal tab, in

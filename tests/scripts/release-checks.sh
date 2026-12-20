@@ -60,6 +60,8 @@ cp tools/update-sign/main.odin "$R/tools/update-sign/"
 cp build/update-sign "$R/build/"
 touch "$R/build/update-sign"
 printf 'build/\ndist/\n' > "$R/.gitignore"
+printf '#!/bin/sh\necho "FAKE_BUILD:${DECKHAND_RELEASE:-0}:$*" >&2\nexit 1\n' > "$R/build.sh"
+chmod +x "$R/build.sh"
 printf '#!/bin/sh\necho "fake gh: must not be called" >&2\nexit 1\n' > "$W/bin/gh"
 chmod +x "$W/bin/gh"
 keyfile() { printf 'package core\nUPDATE_PUBLIC_KEY :: "%s"\n' "$1" > "$R/src/core/update_key.odin"; }
@@ -242,16 +244,17 @@ RC=$(git -C "$R" rev-parse HEAD)
  : > "$G/ci.tsv"
  rel --version 0.5.0 --no-upload --skip-prev-updater --run-tests || true
  if grep -q "has not passed at exactly this commit" "$W/out.txt"; then bad "release.sh --run-tests still asked for CI's run"
- elif grep -q "build.sh" "$W/out.txt"; then ok "release.sh --run-tests runs the tests here instead of CI's"
+ elif grep -q "^FAKE_BUILD:0:test$" "$W/out.txt"; then ok "release.sh --run-tests runs the tests here instead of CI's"
  else bad "release.sh --run-tests: $(tail -1 "$W/out.txt")"; fi
  rel --version 0.5.0 --prepare --skip-prev-updater || true
  if grep -q "has not passed at exactly this commit\|Linux release tarball" "$W/out.txt"; then bad "release.sh --prepare asked for CI's or the Linux run"
- elif grep -q "build.sh" "$W/out.txt"; then ok "release.sh --prepare builds without CI's run"
+ elif grep -q "^FAKE_BUILD:1:$" "$W/out.txt" && ! grep -q "^FAKE_BUILD:0:test$" "$W/out.txt"; then ok "release.sh --prepare builds without CI's run"
  else bad "release.sh --prepare: $(tail -1 "$W/out.txt")"; fi
+ (export DECKHAND_NO_CEF=1; refused "release.sh with DECKHAND_NO_CEF=1" "DECKHAND_NO_CEF=1" --version 0.5.0 --prepare --skip-prev-updater)
  exit $fail) || fail=1 # (a subshell: its failures counted here)
 refused "--prepare with --run-tests" "runs no tests" --version 0.5.0 --prepare --run-tests
-grep -q '^scripts/release-linux.sh --version "$VERSION" --commit "$COMMIT" --repo "$REPO" --key "$KEY" --pub "$SIGN_PUB" --out "$DIST"' scripts/release.sh && ok "release.sh fetches and signs the Linux tarball" || bad "release.sh does not fetch the Linux tarball"
-[ "$(grep -c '"$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig"' scripts/release.sh)" = 3 ] && ok "release.sh checks and uploads the Linux files" || bad "release.sh does not upload the Linux files (create and upload)"
+grep -q '^scripts/release-linux.sh --version "$VERSION" --commit "$COMMIT" --repo "$REPO" --key "$KEY" --pub "$SIGN_PUB" --out "$TMP/linux"' scripts/release.sh && ok "release.sh fetches and signs the Linux tarball" || bad "release.sh does not fetch the Linux tarball"
+[ "$(sed -n '/^# --- the draft GitHub Release/,$p' scripts/release.sh | grep -c '"$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig"')" = 3 ] && ok "release.sh checks and uploads the Linux files" || bad "release.sh does not upload the Linux files (create and upload)"
 # the release's names come from the app's source: none there, no release
 sed -i '' '/^UPDATE_APP ::/d' "$R/src/core/update_core.odin"
 git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qam noapp
@@ -320,6 +323,11 @@ scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "PI_DESK_H
 cp /usr/bin/true "$H/planted"
 printf '\001DECKHAND_HOLDER_HOOKS\001' >> "$H/planted"
 scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "a binary holding DECKHAND_HOLDER_HOOKS passed" || ok "a binary holding DECKHAND_HOLDER_HOOKS refused"
+# scanner errors must fail closed (never produce an empty match list and exit 0)
+mkdir -p "$H/badgrep"
+printf '#!/bin/sh\nexit 2\n' > "$H/badgrep/grep"
+chmod +x "$H/badgrep/grep"
+PATH="$H/badgrep:$PATH" scripts/check-release-build.sh /usr/bin/true >"$H/out.txt" 2>&1 && bad "check-release-build passed when grep errored" || ok "check-release-build fails closed when grep errors"
 # the source lint (scripts/check-env-reads.py): a name built at run time, or an unknown one, fails
 L="$H/lint"
 lint() { # WHAT WANT(pass|fail) LINE
@@ -348,6 +356,7 @@ grep -q '^DECKHAND_RELEASE=1 ./build.sh$' scripts/release.sh && ok "release.sh b
 grep -q 'scripts/check-release-build.sh "$EXE"' scripts/release.sh && ok "release.sh checks its binaries" || bad "release.sh does not run check-release-build.sh"
 grep 'scripts/check-release-build.sh "$EXE"' scripts/release.sh | grep -qF '$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" "$BUILT/$CORE_REL/Contents/MacOS/deckhand"' && ok "release.sh checks Deckhand Core.app's binaries" || bad "release.sh does not check Deckhand Core.app's binaries"
 DECKHAND_RELEASE=1 ./build.sh test >"$H/out.txt" 2>&1 && bad "build.sh test ran without hooks" || ok "build.sh refuses DECKHAND_RELEASE=1 for tests"
+DECKHAND_RELEASE=1 DECKHAND_NO_CEF=1 ./build.sh >"$H/out.txt" 2>&1 && bad "build.sh ran DECKHAND_NO_CEF=1 with DECKHAND_RELEASE=1" || ok "build.sh refuses DECKHAND_NO_CEF=1 with DECKHAND_RELEASE=1"
 
 if [ $fail = 1 ]; then echo "release checks failed (last output: $W/out.txt)"; exit 1; fi
 echo "release checks ok"

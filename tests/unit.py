@@ -129,15 +129,17 @@ TEST_COSTS = {
 }
 TEST_COST_DEFAULT = 0.3
 # Measured seconds per chunk (a process: a file, an ALONE test, a SPLIT part "<stem>.N", a PER_TEST
-# test; "timing", "timing-1": the timing group) on CI's macOS unit jobs (UNIT_JOBS of them at once).
-# --shard balances by them (LPT: every shard computes the same bins from the same checked-in file),
-# and each run starts the slowest first. Refresh WEIGHTS_FILE from CI's unit-times-* artifacts with
-# --merge-weights when tests got much faster or slower. A chunk never measured counts
-# UNMEASURED_PROCESS + UNMEASURED_TEST a test.
+# test; "timing", "core/timing": each package's timing group) on CI's macOS unit jobs (UNIT_JOBS of
+# them at once). --shard balances by them (LPT: every shard computes the same bins from the same
+# checked-in file and fixed SHARD_TIMING_JOBS, never local -j), and each run starts the slowest
+# first. Refresh WEIGHTS_FILE from CI's unit-times-* artifacts with --merge-weights when tests got
+# much faster or slower. A chunk never measured counts UNMEASURED_PROCESS + UNMEASURED_TEST a test.
 WEIGHTS_FILE = "tests/unit-weights.json"
 UNMEASURED_PROCESS, UNMEASURED_TEST = 0.15, 0.025
-# the timing group's seconds when not measured; it runs alone after the parallel phase of shard 1
+# the timing group's seconds when not measured; it runs alone after the parallel phase of shard 1,
+# weighted by SHARD_TIMING_JOBS (CI's UNIT_JOBS) so --shard membership never depends on local -j
 TIMING_SECS = 5.0
+SHARD_TIMING_JOBS = 5
 WEIGHTS = {}  # chunk name -> seconds (load_weights)
 # The test packages: (source folder, test binary, chunk name prefix). src/core is the core
 # (docs/plans/background-core.md §10.2, M2-B); before the move everything is in src.
@@ -270,9 +272,22 @@ def chunk_weight(name, test_names):
     return UNMEASURED_PROCESS + len(test_names) * UNMEASURED_TEST
 
 
-def timing_group_weight(jobs):
+def timing_chunk_name(binary):
+    """Per-package timing chunk name ("timing" for src, "core/timing" for src/core), so
+    per-package CI runs never collide in unit-times.json."""
+    for _, b, prefix in PACKAGES:
+        if b == binary:
+            return f"{prefix}timing"
+    return "timing"
+
+
+def timing_group_weight(jobs=SHARD_TIMING_JOBS, keys=None):
     """The timing group as serial chunk seconds: it runs alone, so its wall time counts `jobs` times."""
-    secs = sum(v for k, v in WEIGHTS.items() if k == "timing" or re.fullmatch(r"timing-\d+", k))
+    if keys is None:
+        valid = {f"{p}timing" for _, _, p in PACKAGES}
+        secs = sum(v for k, v in WEIGHTS.items() if k in valid)
+    else:
+        secs = sum(WEIGHTS.get(k, 0.0) for k in keys)
     return (secs or TIMING_SECS) * jobs
 
 
@@ -289,7 +304,8 @@ def merge_weights(out, inputs, known=None):
         with open(path) as fh:
             merged.update({k: round(float(v), 1) for k, v in json.load(fh).items()})
     if known is not None:
-        merged = {k: v for k, v in merged.items() if k in known or k == "timing" or re.fullmatch(r"timing-\d+", k)}
+        timing_keys = {f"{p}timing" for _, _, p in PACKAGES}
+        merged = {k: v for k, v in merged.items() if k in known or k in timing_keys}
     tmp = out + ".tmp"
     with open(tmp, "w") as fh:
         json.dump(merged, fh, indent=0, sort_keys=True)
@@ -802,7 +818,10 @@ def main():
             tests = [t for t in tests if t[2] == dict((p, b) for p, b, _ in PACKAGES)[a.package]]
             names = {n for _, n, _ in tests}
         if a.timing_only:
-            a.only = ",".join(TIMING)
+            pkg_timing = [n for n in TIMING if n in names]
+            if not pkg_timing:
+                sys.exit(f"unit.py: no timing tests in {a.package}")
+            a.only = ",".join(pkg_timing)
         if a.only:
             want = set(a.only.split(","))
             unknown = want - names
@@ -858,7 +877,9 @@ def main():
         sys.exit("unit: FAILED: not every discovered test was scheduled")
     global WEIGHTS
     WEIGHTS = load_weights()
-    timing_weight = timing_group_weight(jobs) if timing else 0.0
+    timing_keys = sorted({timing_chunk_name(bin_of[n]) for n in timing})
+    # Fixed SHARD_TIMING_JOBS (never local -j / cpu_count) so every shard computes the exact same partition.
+    timing_weight = timing_group_weight(SHARD_TIMING_JOBS, keys=timing_keys) if timing else 0.0
     if shard != 1:
         timing = []
     if shards > 1:
@@ -940,7 +961,7 @@ def main():
         # the timing tests, one process per package they are in, one after the other
         for k, binary in enumerate(sorted({bin_of[n] for n in timing})):
             group = [n for n in timing if bin_of[n] == binary]
-            name = "timing" if k == 0 else "timing-%d" % k
+            name = timing_chunk_name(binary)
             chunk_tests[name] = group
             results.append(run_chunk(name, group, tmp_root, len(order) + k, binary, timeout, timing_finished))
         if sys.platform == "darwin" and timing_finished:

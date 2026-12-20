@@ -292,21 +292,27 @@ class UnitRunnerTimeout(unittest.TestCase):
         # binary even when the other package has a test of the same name (the core's binary writes "core:")
         os.makedirs(os.path.join(self.tmp, "src", "core"))
         with open(os.path.join(self.tmp, "src", "core", "fast_test.odin"), "w") as fh:
-            fh.write("package core\n@(test)\nfast_one :: proc(t: ^testing.T) {}\n")
+            fh.write("package core\n@(test)\nfast_one :: proc(t: ^testing.T) {}\n@(test)\ncore_timing_one :: proc(t: ^testing.T) {}\n")
         core_bin = os.path.join(self.tmp, "build", "fake-core-bin")
         with open(core_bin, "w") as fh:
             fh.write(FAKE_BIN.replace('fh.write(",".join(names)', 'fh.write("core:" + ",".join(names)'))
         os.chmod(core_bin, 0o755)
         two = {"UNIT_TIMEOUT": "5", "UNIT_TEST_PACKAGES": json.dumps([["src", "build/fake-test-bin", ""],
                                                                        ["src/core", "build/fake-core-bin", "core/"]])}
-        for args, want, ran in ((["--package", "src"], "2/2", ["fast_one,fast_two"]),
-                                (["--package", "src/core"], "1/1", ["core:fast_one"]),
-                                ([], "3/3", ["core:fast_one", "fast_one,fast_two"])):
+        for args, want, ran in ((["--package", "src"], "2/2", ["fast_one", "fast_two"]),
+                                (["--package", "src/core"], "2/2", ["core:fast_one", "core:core_timing_one"]),
+                                (["--package", "src", "--timing-only"], "1/1", ["fast_two"]),
+                                (["--package", "src/core", "--timing-only"], "1/1", ["core:core_timing_one"]),
+                                ([], "4/4", ["core:core_timing_one", "core:fast_one", "fast_one", "fast_two"])):
             os.remove(os.path.join(self.tmp, "ran.txt"))
-            rc, out, _ = self.run_runner(env_extra=two, extra_args=args)
+            rc, out, _ = self.run_runner(timing=["fast_two", "core_timing_one"], env_extra=two, extra_args=args)
             self.assertEqual(rc, 0, out)
             self.assertIn(f"{want} tests ran", out)
-            self.assertEqual(sorted(self.ran().split()), ran)
+            self.assertEqual(sorted(self.ran().split()), sorted(ran))
+        # Per-package timing keys never collide in unit-times.json ("timing" vs "core/timing").
+        times = json.load(open(os.path.join(self.tmp, "build", "unit-times.json")))
+        self.assertIn("timing", times)
+        self.assertIn("core/timing", times)
         shutil.rmtree(os.path.join(self.tmp, "src", "core"))
 
         # SPLIT round-robin & cost-balanced.
@@ -604,10 +610,11 @@ class UnitRunnerTimeout(unittest.TestCase):
             "light_many_a": [f"a{i}" for i in range(15)], "light_many_b": [f"b{i}" for i in range(15)],
         }
         saved = unit.WEIGHTS
-        unit.WEIGHTS = {"holder_client_test": 9.0, "changes_test": 11.5, "socket_test": 3.4, "codex_test": 4.7, "timing": 3.0}
+        unit.WEIGHTS = {"holder_client_test": 9.0, "changes_test": 11.5, "socket_test": 3.4, "codex_test": 4.7, "timing": 3.0, "core/timing": 2.0}
         try:
-            tw = unit.timing_group_weight(3)
+            tw = unit.timing_group_weight(3, keys=["timing"])
             self.assertEqual(tw, 9.0)
+            self.assertEqual(unit.timing_group_weight(3), 15.0)
             for n_shards in (2, 3, 4):
                 bins_a = unit.assign_shards(chunks, n_shards, timing_weight=tw)
                 bins_b = unit.assign_shards(chunks, n_shards, timing_weight=tw)
@@ -620,20 +627,41 @@ class UnitRunnerTimeout(unittest.TestCase):
         finally:
             unit.WEIGHTS = saved
 
+        # Shard membership must not depend on local -j / UNIT_JOBS: shard 1 with -j 2 and shard 2
+        # with -j 5 cover every test exactly once (no omissions or duplicates).
+        self.reset_src()
+        os.makedirs(os.path.join(self.tmp, "tests"), exist_ok=True)
+        with open(os.path.join(self.tmp, "tests", "unit-weights.json"), "w") as fh:
+            json.dump({"t0_test": 8.0, "t1_test": 7.0, "t2_test": 6.0, "t3_test": 5.0, "t4_test": 4.0, "t5_test": 3.0, "timing": 3.5}, fh)
+        expected_tests = ["t_timing"]
+        self.write_test_file("perf_test.odin", ["t_timing"])
+        for i in range(6):
+            self.write_test_file(f"t{i}_test.odin", [f"test_{i}"])
+            expected_tests.append(f"test_{i}")
+        ran_all = []
+        for shard, j in (("1/2", "2"), ("2/2", "5")):
+            p = os.path.join(self.tmp, "ran.txt")
+            if os.path.exists(p):
+                os.remove(p)
+            rc, out, _ = self.run_runner(timing=["t_timing"], extra_args=["--shard", shard, "-j", j], env_extra={"UNIT_TIMEOUT": "5"})
+            self.assertEqual(rc, 0, out)
+            ran_all.extend(tok for line in self.ran().split() for tok in line.split(","))
+        self.assertEqual(sorted(ran_all), sorted(expected_tests))
+
     def test_merge_weights_newest_wins_and_prunes(self):
         sys.path.insert(0, TESTS_DIR)
         import unit
 
         out = os.path.join(self.tmp, "weights.json")
         with open(out, "w") as fh:
-            json.dump({"a_test": 9.0, "gone_test": 4.0, "timing": 2.0}, fh)
+            json.dump({"a_test": 9.0, "gone_test": 4.0, "timing": 2.0, "timing-1": 1.5}, fh)
         runs = []
-        for i, times in enumerate(({"a_test": 1.04, "b_test.1": 2.0}, {"b_test.1": 3.0, "timing-1": 1.0})):
+        for i, times in enumerate(({"a_test": 1.04, "b_test.1": 2.0}, {"b_test.1": 3.0, "core/timing": 1.0})):
             runs.append(os.path.join(self.tmp, f"times{i}.json"))
             with open(runs[-1], "w") as fh:
                 json.dump(times, fh)
         merged = unit.merge_weights(out, runs, known={"a_test", "b_test.1"})
-        self.assertEqual(merged, {"a_test": 1.0, "b_test.1": 3.0, "timing": 2.0, "timing-1": 1.0})
+        self.assertEqual(merged, {"a_test": 1.0, "b_test.1": 3.0, "timing": 2.0, "core/timing": 1.0})
         self.assertEqual(unit.load_weights(out), merged)  # what was written is what --shard reads
         self.assertEqual(unit.load_weights(os.path.join(self.tmp, "missing.json")), {})
 

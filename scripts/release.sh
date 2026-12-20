@@ -120,6 +120,9 @@ fi
 if [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
   echo "release: macOS arm64 only (the browser tab's CEF is wired up for arm64)" >&2; exit 1
 fi
+if [ "${DECKHAND_NO_CEF:-0}" = 1 ]; then
+  echo "release: DECKHAND_NO_CEF=1 is for development builds, never a release" >&2; exit 1
+fi
 
 # --- what is released: a clean tree at exactly the tag ----------------------------------------
 VERSION=${VERSION#v}
@@ -180,7 +183,19 @@ COMMIT=$(git rev-parse HEAD)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/deckhand-release.XXXXXX")
 KC=""
 OLD_KEYCHAINS=""
+PREV_PID=""
+HOOKS_PID=""
+LINUX_PID=""
+UPDATE_PID=""
+STAGED=0
 cleanup() {
+  for _pid in $PREV_PID $HOOKS_PID $LINUX_PID $UPDATE_PID; do
+    kill "$_pid" 2>/dev/null || true
+  done
+  for _pid in $PREV_PID $HOOKS_PID $LINUX_PID $UPDATE_PID; do
+    wait "$_pid" 2>/dev/null || true
+  done
+  PREV_PID="" HOOKS_PID="" LINUX_PID="" UPDATE_PID=""
   if [ -n "$KC" ]; then
     # shellcheck disable=SC2086 # the saved search list, one path per word
     [ -n "$OLD_KEYCHAINS" ] && security list-keychains -d user -s $OLD_KEYCHAINS >/dev/null 2>&1 || true
@@ -238,15 +253,14 @@ ROWS
 fi
 fi
 # --- the current release's updater, built in the background meanwhile -----------------------
-# (tests/scripts/update-from-release.sh --prepare: cached by tag and toolchain; the test itself
-# runs after the zip)
-PREV_PID=""
+# (tests/scripts/update-from-release.sh --prepare --prev-only: isolated worktree, cached by tag
+# and toolchain, never touches build/ while build.sh runs; this tree's core is built after build.sh)
 if [ $SKIP_PREV = 0 ]; then
   if [ -z "$PREV_TAG" ]; then
     command -v gh >/dev/null || { echo "release: gh is needed to find the current release (or --prev vX.Y.Z)" >&2; exit 1; }
     PREV_TAG=$(gh release view --repo "$APP_REPO" --json tagName -q .tagName) || { echo "release: cannot find the current release on $APP_REPO (or --prev vX.Y.Z)" >&2; exit 1; }
   fi
-  tests/scripts/update-from-release.sh --prepare --prev "$PREV_TAG" > build/release-prev-updater.log 2>&1 &
+  tests/scripts/update-from-release.sh --prepare --prev-only --prev "$PREV_TAG" > build/release-prev-updater.log 2>&1 &
   PREV_PID=$!
 fi
 # --- tests here (--run-tests) ------------------------------------------------------------------
@@ -262,8 +276,17 @@ fi
 # build/Deckhand.app (scripts/sign.sh). Reused when build/ already holds this one (the header)
 BUILT=build/$APP_NAME
 RB_STAMP=build/release-build.stamp
+# Key the stamp on the actual signing certificate fingerprint (not just the identity name) so
+# rotating a same-named self-signed cert or swapping MACOS_CERT_P12 rebuilds and re-signs every
+# helper binary together (src/trust requires matching leaf certs between window and core).
+RB_CERT=""
+if [ -n "${MACOS_CERT_P12:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ]; then
+  RB_CERT="p12:$(printf '%s' "$MACOS_CERT_P12" | shasum -a 256 | cut -d' ' -f1)"
+elif [ -n "${SIGN_AS:-}" ] && [ "$SIGN_AS" != - ]; then
+  RB_CERT=$(security find-identity -p codesigning 2>/dev/null | LC_ALL=C grep -iF -- "$SIGN_AS" || true)
+fi
 RB_KEY=$({
-  printf 'commit %s\nfast-codegen %s\nsign %s p12 %s\n' "$COMMIT" "${DECKHAND_RELEASE_FAST_CODEGEN:-0}" "${SIGN_AS:-}" "$([ -n "${MACOS_CERT_P12:-}" ] && echo 1 || echo 0)"
+  printf 'commit %s\nfast-codegen %s\nsign %s\ncert %s\n' "$COMMIT" "${DECKHAND_RELEASE_FAST_CODEGEN:-0}" "${SIGN_AS:-}" "$RB_CERT"
   odin version; clang --version; xcrun --sdk macosx --show-sdk-build-version; node --version 2>&1 || true
 } | shasum -a 256 | cut -d' ' -f1)
 app_cdhash() { codesign -d -vvv "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -1; }
@@ -274,8 +297,8 @@ if [ -n "$RB_HASH" ] && [ "$(sed -n 1p "$RB_STAMP")" = "$RB_KEY" ] && [ "$(app_c
 else
 rm -f "$RB_STAMP"
 DECKHAND_RELEASE=1 ./build.sh
-# recorded only for a build of a tree still clean (nothing changed during the build)
-if [ -z "$(git status --porcelain --untracked-files=normal)" ] && RB_HASH=$(app_cdhash "$BUILT") && [ -n "$RB_HASH" ]; then
+# recorded only if HEAD is still COMMIT and the tree stayed clean through the build
+if [ "$(git rev-parse HEAD)" = "$COMMIT" ] && [ -z "$(git status --porcelain --untracked-files=normal)" ] && RB_HASH=$(app_cdhash "$BUILT") && [ -n "$RB_HASH" ]; then
   printf '%s\n%s\n' "$RB_KEY" "$RB_HASH" > "$RB_STAMP"
 fi
 fi
@@ -311,23 +334,39 @@ hooks_join() {
   wait "$HOOKS_PID" && HOOKS_OK=1 || HOOKS_OK=0
   HOOKS_PID=""
   cat "$TMP/hooks.log"
-  [ "$HOOKS_OK" = 1 ] || { rm -f "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256"; echo "release: $BUILT has test hooks in it" >&2; exit 1; }
+  if [ "$HOOKS_OK" != 1 ]; then
+    [ $STAGED = 0 ] || rm -f "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256"
+    echo "release: $BUILT has test hooks in it" >&2
+    exit 1
+  fi
 }
 # the CLI's old name, a link Claude tabs started before 0.2.0 still run (scripts/bundle-app.sh)
 [ "$(readlink "$BUILT/Contents/MacOS/pi-desk-cli" 2>/dev/null)" = deckhand-cli ] ||
   { echo "release: $BUILT has no Contents/MacOS/pi-desk-cli -> deckhand-cli link" >&2; exit 1; }
 [ -d "$BUILT/Contents/Frameworks/Chromium Embedded Framework.framework" ] ||
   { echo "release: $BUILT has no CEF framework (a DECKHAND_NO_CEF build?)" >&2; exit 1; }
-# the current release's updater, as the test after the zip needs it (built meanwhile, above): a
-# failure here is only reported, the test builds it again and says why
+# the current release's updater, as the test after the zip needs it (built meanwhile, above): in
+# --prepare a failure stops --prepare; during packaging it is reported and the test rebuilds it
 join_prev() {
   [ -n "$PREV_PID" ] || return 0
-  wait "$PREV_PID" || { tail -5 build/release-prev-updater.log | sed 's/^/release: warning: /' >&2; echo "release: warning: the current release's updater did not build in the background (build/release-prev-updater.log)" >&2; }
+  wait "$PREV_PID" && PREV_OK=1 || PREV_OK=0
   PREV_PID=""
+  if [ "$PREV_OK" != 1 ]; then
+    tail -5 build/release-prev-updater.log | sed 's/^/release: /' >&2
+    if [ $PREPARE = 1 ]; then
+      echo "release: --prepare: the current release's updater did not build (build/release-prev-updater.log)" >&2
+      exit 1
+    fi
+    echo "release: warning: the current release's updater did not build in the background (build/release-prev-updater.log)" >&2
+  fi
 }
 if [ $PREPARE = 1 ]; then
   hooks_join
   join_prev
+  # build/ is now complete and quiescent: cache this tree's core for the updater test too
+  if [ $SKIP_PREV = 0 ]; then
+    tests/scripts/update-from-release.sh --prepare --prev "$PREV_TAG"
+  fi
   echo "release: --prepare: $BUILT is ready${PREV_TAG:+, and the updater of $PREV_TAG}; once CI has passed at $COMMIT: scripts/release.sh --version $VERSION"
   cleanup
   exit 0
@@ -337,7 +376,10 @@ STAGE="$DIST/stage"
 APP="$STAGE/$APP_NAME"
 FW="$APP/Contents/Frameworks/Chromium Embedded Framework.framework"
 CORE="$APP/$CORE_REL"
-rm -rf "$STAGE" "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256" "$DIST/$NAME.zip.sig" "$NOTES"
+STAGED=1
+rm -rf "$STAGE"
+rm -f "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256" "$DIST/$NAME.zip.sig" \
+  "$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig" "$NOTES"
 mkdir -p "$STAGE"
 ditto "$BUILT" "$APP"
 
@@ -439,8 +481,9 @@ elif [ $SIGNED = developer-id ]; then
 fi
 
 # --- the Linux core's tarball: CI's, checked against CI's sha256, signed here ------------------
-# fetched meanwhile (joined before anything is uploaded)
-scripts/release-linux.sh --version "$VERSION" --commit "$COMMIT" --repo "$REPO" --key "$KEY" --pub "$SIGN_PUB" --out "$DIST" > "$TMP/linux.log" 2>&1 &
+# fetched into $TMP/linux meanwhile; moved into $DIST only after both updater and Linux pass
+mkdir -p "$TMP/linux"
+scripts/release-linux.sh --version "$VERSION" --commit "$COMMIT" --repo "$REPO" --key "$KEY" --pub "$SIGN_PUB" --out "$TMP/linux" > "$TMP/linux.log" 2>&1 &
 LINUX_PID=$!
 
 # --- zip and checksum ----------------------------------------------------------------
@@ -508,23 +551,29 @@ CHECK_CDHASH=$(codesign -d -vvv "$TMP/check/$APP_NAME" 2>&1 | sed -n 's/^CDHash=
 [ -n "$CDHASH" ] && [ "$CDHASH" = "$CHECK_CDHASH" ] ||
   { echo "release: the zipped app's CDHash ($CHECK_CDHASH) is not the built one's ($CDHASH)" >&2; exit 1; }
 hooks_join
-# v3 (deckhand update v3) since the bundle id flip: Deckhand 0.1.6 and older cannot take it
-build/update-sign sign --v3 "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$DIST/$NAME.zip.sig"
-[ "$(head -1 "$DIST/$NAME.zip.sig")" = "deckhand-update-sig v3" ] ||
-  { echo "release: $DIST/$NAME.zip.sig is not v3 ($(head -1 "$DIST/$NAME.zip.sig"))" >&2; exit 1; }
-build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$DIST/$NAME.zip.sig"
+# v3 (deckhand update v3) since the bundle id flip: Deckhand 0.1.6 and older cannot take it.
+# Signed into $TMP and moved into $DIST only after the updater test passes, so a failed updater
+# run can never leave signed assets for --upload-only.
+build/update-sign sign --v3 "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$TMP/$NAME.zip.sig"
+[ "$(head -1 "$TMP/$NAME.zip.sig")" = "deckhand-update-sig v3" ] ||
+  { echo "release: $TMP/$NAME.zip.sig is not v3 ($(head -1 "$TMP/$NAME.zip.sig"))" >&2; exit 1; }
+build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$TMP/$NAME.zip.sig"
 
 # the current release's updater installed the new zip (above)
 if [ $SKIP_PREV = 0 ]; then
   wait "$UPDATE_PID" && UPDATE_OK=1 || UPDATE_OK=0
+  UPDATE_PID=""
   cat "$TMP/prev-updater.log"
   [ "$UPDATE_OK" = 1 ] || { echo "release: the current release's updater did not install $DIST/$NAME.zip" >&2; exit 1; }
 fi
+mv -f "$TMP/$NAME.zip.sig" "$DIST/$NAME.zip.sig"
 
 # the Linux tarball (above)
 wait "$LINUX_PID" && LINUX_OK=1 || LINUX_OK=0
+LINUX_PID=""
 cat "$TMP/linux.log"
 [ "$LINUX_OK" = 1 ] || { echo "release: no Linux tarball (above); the Mac files are in $DIST/" >&2; exit 1; }
+mv -f "$TMP/linux/$LINUX_TAR" "$TMP/linux/$LINUX_TAR.sha256" "$TMP/linux/$LINUX_TAR.sig" "$DIST/"
 
 echo "release: $DIST/$NAME.zip ($(du -h "$DIST/$NAME.zip" | cut -f1)), signature: $SIGNED, notarized: $NOTARIZED, update CDHash: $CDHASH"
 cat "$DIST/$NAME.zip.sha256"

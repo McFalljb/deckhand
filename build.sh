@@ -200,6 +200,7 @@ if [ "$MODE" = debug ] || [ "$MODE" = test ]; then OPT="-o:none $ODIN_MODULE_PER
 DEFINES=""
 if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
   [ "$MODE" = test ] && { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
+  [ "${DECKHAND_NO_CEF:-0}" = 1 ] && { echo "build.sh: DECKHAND_NO_CEF=1 is for development builds, never with DECKHAND_RELEASE=1"; exit 1; }
   [ "${DECKHAND_SKIP_LINK_MINOS:-0}" = 1 ] && { echo "build.sh: DECKHAND_SKIP_LINK_MINOS=1 is for CI's scene builds, never with DECKHAND_RELEASE=1"; exit 1; }
   DEFINES="-define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true"
   export DECKHAND_WEB_REQUIRED=1 # scripts/build-web.sh: no Node is an error, not a placeholder
@@ -643,10 +644,10 @@ case "$MODE" in
       # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
       test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false $ODIN_MODULE_PER_FILE
       test_start bindings test_bindings
+      # sandboxed Lua 5.4 runtime (`deckhand do`): kept on macOS CI too so Darwin regressions are caught before release
+      test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
       if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
         test_start fake-app build_fake_app
-        # sandboxed Lua 5.4 runtime (`deckhand do`)
-        test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
       fi
     fi
     # every job but the unit tests done (the unit job is not counted): their timing group may start

@@ -39,8 +39,8 @@ set -eu
 umask 022 # the fixtures' modes as on CI, whatever the user's umask (as fresh-build.sh)
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
-USAGE="usage: tests/scripts/update-from-release.sh ZIP VERSION [--prev vX.Y.Z] | --prepare [--prev vX.Y.Z]"
-PREPARE=0 ZIP="" VERSION=""
+USAGE="usage: tests/scripts/update-from-release.sh ZIP VERSION [--prev vX.Y.Z] | --prepare [--prev-only] [--prev vX.Y.Z]"
+PREPARE=0 PREV_ONLY=0 ZIP="" VERSION=""
 if [ "${1:-}" = --prepare ]; then
   PREPARE=1
   shift
@@ -52,7 +52,13 @@ else
   [ -s "$ZIP" ] || { echo "update-from-release: no zip at $ZIP" >&2; exit 1; }
 fi
 PREV=""
-if [ "${1:-}" = --prev ]; then PREV=${2:?--prev needs a tag}; fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prev) PREV=${2:?--prev needs a tag}; shift 2 ;;
+    --prev-only) [ $PREPARE = 1 ] || { echo "update-from-release: --prev-only requires --prepare" >&2; exit 2; }; PREV_ONLY=1; shift ;;
+    *) echo "$USAGE" >&2; exit 2 ;;
+  esac
+done
 REPO=$(sed -n 's/^UPDATE_REPO :: "\(.*\)"$/\1/p' src/core/update_core.odin)
 if [ -z "$PREV" ]; then
   command -v gh >/dev/null || { echo "update-from-release: gh is needed to find the current release (or pass --prev vX.Y.Z)" >&2; exit 1; }
@@ -74,11 +80,14 @@ COMMIT=$(git rev-parse HEAD)
 CORE_KEY="$COMMIT $FP"
 [ -z "$(git status --porcelain --untracked-files=normal)" ] || CORE_KEY="" # a changed tree: never reused
 
-# DIR FILE...: DIR holds each FILE with the sha256 recorded in DIR/SHA256SUMS
+# DIR FILE...: DIR holds each FILE with the exact sha256 listing recorded in DIR/SHA256SUMS
+# (fresh shasum compared whole, never shasum -c which ignores malformed lines when another passes)
 cache_files_ok() {
   _d=$1; shift
-  for _f in "$@"; do grep -q "  $_f\$" "$_d/SHA256SUMS" 2>/dev/null && [ -s "$_d/$_f" ] || return 1; done
-  (cd "$_d" && shasum -a 256 -c -s SHA256SUMS) 2>/dev/null
+  [ -s "$_d/SHA256SUMS" ] || return 1
+  for _f in "$@"; do [ -s "$_d/$_f" ] || return 1; done
+  _got=$(cd "$_d" && shasum -a 256 "$@") || return 1
+  [ "$_got" = "$(cat "$_d/SHA256SUMS")" ]
 }
 # shellcheck disable=SC2086 # PREV_FILES: one name per word
 prev_ok() { [ "$(cat "$PREV_CACHE/commit" 2>/dev/null)" = "$PREV_COMMIT" ] && cache_files_ok "$PREV_CACHE" $PREV_FILES; }
@@ -157,18 +166,50 @@ prev_build_quick() { # OUT SCRATCH
 core_build() {
   mkdir -p "$CORE_CACHE"
   rm -f "$CORE_CACHE/key" "$CORE_CACHE/SHA256SUMS"
-  odin build src/coremain -out:"$CORE_CACHE/.deckhand-core-serve.new" -minimum-os-version:14.0 -internal-module-per-file > "$CORE_CACHE/build.log" 2>&1 || return 1
+  : > "$CORE_CACHE/build.log"
+  # ensure the core's Obj-C shim exists if --prepare runs standalone on a fresh checkout
+  if [ ! -f "$ROOT/build/dh_coremain.a" ] || [ "$ROOT/src/coremain/core_macos.m" -nt "$ROOT/build/dh_coremain.a" ]; then
+    clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=14.0 "$ROOT/src/coremain/core_macos.m" -o "$ROOT/build/.dh_coremain.$$.o" >> "$CORE_CACHE/build.log" 2>&1 || return 1
+    ar rcs "$ROOT/build/.dh_coremain.$$.a" "$ROOT/build/.dh_coremain.$$.o" >> "$CORE_CACHE/build.log" 2>&1 || { rm -f "$ROOT/build/.dh_coremain.$$.o" "$ROOT/build/.dh_coremain.$$.a"; return 1; }
+    rm -f "$ROOT/build/.dh_coremain.$$.o"
+    mv -f "$ROOT/build/.dh_coremain.$$.a" "$ROOT/build/dh_coremain.a"
+  fi
+  odin build src/coremain -out:"$CORE_CACHE/.deckhand-core-serve.new" -minimum-os-version:14.0 -internal-module-per-file >> "$CORE_CACHE/build.log" 2>&1 || return 1
   mv -f "$CORE_CACHE/.deckhand-core-serve.new" "$CORE_CACHE/deckhand-core-serve"
   (cd "$CORE_CACHE" && shasum -a 256 deckhand-core-serve > SHA256SUMS)
-  [ -z "$CORE_KEY" ] || printf '%s\n' "$CORE_KEY" > "$CORE_CACHE/key"
+  # stamp only if HEAD is still COMMIT and the worktree stayed clean through the build
+  if [ -n "$CORE_KEY" ] && [ "$(git rev-parse HEAD)" = "$COMMIT" ] && [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
+    printf '%s\n' "$CORE_KEY" > "$CORE_CACHE/key"
+  fi
 }
-# both at once, each only when its cache does not check out
+# both at once, each only when its cache does not check out (--prev-only: skip this tree's core
+# while build.sh is writing build/)
+PREV_PID="" CORE_PID=""
+stop_builders() {
+  for _p in $PREV_PID $CORE_PID; do kill "$_p" 2>/dev/null || true; done
+  for _p in $PREV_PID $CORE_PID; do wait "$_p" 2>/dev/null || true; done
+  PREV_PID="" CORE_PID=""
+}
+trap 'stop_builders; exit 130' INT TERM
 PREV_OK=1 CORE_OK=1
 prev_ok || { echo "update-from-release: building $PREV's updater ($PREV_CACHE)"; prev_build & PREV_PID=$!; PREV_OK=0; }
-core_ok || { core_build & CORE_PID=$!; CORE_OK=0; }
-[ $PREV_OK = 1 ] || wait "$PREV_PID" || exit 1
-[ $CORE_OK = 1 ] || wait "$CORE_PID" || { echo "update-from-release: this tree's core did not build (log: $CORE_CACHE/build.log)" >&2; exit 1; }
+if [ $PREV_ONLY = 0 ]; then
+  core_ok || { core_build & CORE_PID=$!; CORE_OK=0; }
+fi
+if [ $PREV_OK = 0 ]; then
+  wait "$PREV_PID" || { PREV_PID=""; stop_builders; exit 1; }
+  PREV_PID=""
+fi
+if [ $CORE_OK = 0 ]; then
+  wait "$CORE_PID" || { CORE_PID=""; stop_builders; echo "update-from-release: this tree's core did not build (log: $CORE_CACHE/build.log)" >&2; exit 1; }
+  CORE_PID=""
+fi
+trap - INT TERM
 prev_ok || { echo "update-from-release: $PREV's cached updater does not check out after its build ($PREV_CACHE)" >&2; exit 1; }
+if [ $PREV_ONLY = 1 ]; then
+  echo "update-from-release: $PREV's updater is ready"
+  exit 0
+fi
 { [ -z "$CORE_KEY" ] && cache_files_ok "$CORE_CACHE" deckhand-core-serve || core_ok; } ||
   { echo "update-from-release: this tree's core is not there after its build ($CORE_CACHE)" >&2; exit 1; }
 if [ $PREPARE = 1 ]; then

@@ -151,9 +151,16 @@ printf '%s\n' "$ALLOWED" > "$T/allowed"
 fail=0
 for bin in "$@"; do
   [ -f "$bin" ] || { echo "check-release-build: no file $bin" >&2; fail=1; continue; }
-  # (lower case too: no knob slips past as DECKHAND_x)
-  LC_ALL=C grep -aobE '(DECKHAND|PI_DESK)_[A-Za-z0-9_]*' "$bin" | LC_ALL=C sort -u > "$T/found"
-  cut -d: -f2- "$T/found" | LC_ALL=C awk 'NR == FNR { h[$0] = 1; next } { for (n in h) if (index($0, n)) hit[n] = 1 } END { for (n in hit) print n }' "$T/hooks" - > "$T/hit"
+  # (lower case too: no knob slips past as DECKHAND_x; never pipe grep into sort under sh -e:
+  # a failed or signalled grep must fail closed, not produce an empty match list)
+  rc=0
+  LC_ALL=C grep -aobE '(DECKHAND|PI_DESK)_[A-Za-z0-9_]*' "$bin" > "$T/raw" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "check-release-build: grep failed on $bin (exit $rc)" >&2
+    exit 1
+  fi
+  LC_ALL=C sort -u "$T/raw" > "$T/found"
+  LC_ALL=C awk 'NR == FNR { h[$0] = 1; next } { name = substr($0, index($0, ":") + 1); for (n in h) if (index(name, n)) hit[n] = 1 } END { for (n in hit) print n }' "$T/hooks" "$T/found" > "$T/hit"
   for s in $NAMES --print-token $TEST_PUB; do
     case "$s" in DECKHAND_*) grep -qxF -- "$s" "$T/hit" ;; *) LC_ALL=C grep -aqF -- "$s" "$bin" ;; esac || continue
     echo "check-release-build: $bin holds \"$s\": a test hook in a release build (build it with DECKHAND_RELEASE=1 ./build.sh)" >&2

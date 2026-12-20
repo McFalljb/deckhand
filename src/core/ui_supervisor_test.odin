@@ -249,7 +249,9 @@ ui_supervisor_line_limit_is_per_line :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, ui_supervisor_running(), "two legal lines in one drain are no line over the limit")
 	testing.expect_value(t, len(ui_sup.rbuf), 0)
-	// one drain over several reads: a line longer than a read, then another in its last read
+	// one drain over several reads: a valid framed message longer than several reads (ticket at the
+	// tail, so a broken search offset that slices from 0 misses it), followed by a second line in
+	// the same write
 	{
 		sp: [2]posix.FD
 		if testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sp) == .OK) {
@@ -257,32 +259,41 @@ ui_supervisor_line_limit_is_per_line :: proc(t: ^testing.T) {
 			room: i32 = 1 << 20
 			posix.setsockopt(sp[1], posix.SOL_SOCKET, .SNDBUF, &room, size_of(room))
 			posix.setsockopt(sp[0], posix.SOL_SOCKET, .RCVBUF, &room, size_of(room))
-			data := make([]u8, 3 * 65536 + 100 + 2, context.temp_allocator) // NUL bytes, then "\n\n"
-			data[len(data) - 2], data[len(data) - 1] = '\n', '\n'
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "*\t{\"pad\":\"")
+			for _ in 0 ..< 3 * 65536 + 100 do strings.write_byte(&b, 'a')
+			strings.write_string(&b, "\",\"type\":\"ui.effect\",\"ticket\":77}\n*\t{}\n")
+			data := transmute([]u8)strings.to_string(b)
 			for fd in sp do posix.fcntl(fd, .SETFL, posix.fcntl(fd, .GETFL) | i32(posix.O_NONBLOCK)) // (a short write fails, never hangs)
 			testing.expect_value(t, posix.write(sp[1], raw_data(data), len(data)), len(data))
+			ui_sup.events[77] = {provider = strings.clone("deckhand")}
+			before_refused := ui_sup.effects_refused
 			out := ui_sup.stdout_fd
 			ui_sup.stdout_fd = sp[0]
 			ui_supervisor_read()
 			ui_sup.stdout_fd = out
 			testing.expect(t, ui_supervisor_running(), "lines longer than a read are no line over the limit")
 			testing.expect_value(t, len(ui_sup.rbuf), 0)
+			testing.expect(t, 77 not_in ui_sup.events, "a multi-read framed line is parsed whole, not truncated")
+			testing.expect_value(t, ui_sup.effects_refused, before_refused + 2)
 		}
 	}
 
-	// the always half: one line over the limit stops it
-	bin2 := uist_fake(fmt.tprintf("head -c %d /dev/zero; exec sleep 30", UI_HOST_LINE_MAX + 1))
-	defer os.remove(bin2)
-	ui_supervisor_stop()
-	ui_sup.bin_override = bin2
-	if err := ui_supervisor_start(); err != "" {testing.expectf(t, false, "starts: %s", err); return}
-	ui_sup.subscribers[strings.clone("w1")] = true
-	for i := 0; i < 1000 && ui_supervisor_running(); i += 1 {
-		pfd := [1]posix.pollfd{{fd = ui_sup.stdout_fd, events = {.IN}}}
-		if posix.poll(&pfd[0], 1, 20) > 0 do ui_supervisor_read()
+	// the always half: one line over the limit stops it — both unterminated and newline-terminated
+	for term in ([]string{"", "; printf '\\n'"}) {
+		bin2 := uist_fake(fmt.tprintf("head -c %d /dev/zero%s; exec sleep 30", UI_HOST_LINE_MAX + 1, term))
+		defer os.remove(bin2)
+		ui_supervisor_stop()
+		ui_sup.bin_override = bin2
+		if err := ui_supervisor_start(); err != "" {testing.expectf(t, false, "starts: %s", err); return}
+		ui_sup.subscribers[strings.clone("w1")] = true
+		for i := 0; i < 1000 && ui_supervisor_running(); i += 1 {
+			pfd := [1]posix.pollfd{{fd = ui_sup.stdout_fd, events = {.IN}}}
+			if posix.poll(&pfd[0], 1, 20) > 0 do ui_supervisor_read()
+		}
+		testing.expect(t, !ui_supervisor_running(), "a line over the limit stops it")
+		testing.expect_value(t, ui_sup.last_reset, "too_large")
 	}
-	testing.expect(t, !ui_supervisor_running(), "a line over the limit stops it")
-	testing.expect_value(t, ui_sup.last_reset, "too_large")
 }
 
 // A browser that reconnected (a new link, w5) and subscribed before the tick noticed: the old

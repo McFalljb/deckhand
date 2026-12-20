@@ -143,11 +143,15 @@ Memory_Curate.id
 Memory_Curate.op
 Memory_Curate.to
 Memory_Describe.account
+Memory_Forget_Block.scope
 Memory_List.after
 Memory_List.kind
 Memory_List.tier
 Memory_Loaded.harness
 Memory_Loaded.model
+Memory_Nap.scope
+Memory_Nap.source
+Memory_Note.source
 Memory_Open.id
 Memory_Query.account
 Memory_Query.session_id
@@ -167,6 +171,8 @@ Memory_Sessions.harness
 Memory_Sessions.model
 Memory_Sessions.since
 Memory_Sessions.until
+Memory_Timeline.block
+Memory_Timeline.scope
 Memory_Write.id
 Memory_Write.kind
 Memory_Write.op

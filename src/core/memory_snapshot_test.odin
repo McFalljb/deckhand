@@ -93,16 +93,17 @@ memory_snapshot_list_filter_pagination_redaction_and_no_abs_paths :: proc(t: ^te
 	// Seed files directly, including an out-of-band secret-shaped string to verify redaction on read.
 	user_line := "- [kind:preference v:1 src:user] Prefers concise diffs <!-- ^mem_11111111 -->"
 	mem_line := "- [kind:fact v:2 src:agent locked project:deckhand] Uses Odin core with sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890 <!-- ^mem_22222222 -->"
-	rec_fact_line := "- [kind:fact v:1 src:agent] Recall fact alpha <!-- ^mem_33333333 -->"
+	rec_pref_line := "- [kind:preference v:1 src:agent] Recall preference alpha <!-- ^mem_33333333 -->"
 	rec_lesson_line := "- [kind:lesson v:1 src:agent] Always run tests before PR <!-- ^mem_44444444 -->"
 
 	_ = os.write_entire_file(fmt.tprintf("%s/memory/USER.md", notes), transmute([]u8)fmt.tprintf("# User\n%s\n", user_line))
-	_ = os.write_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), transmute([]u8)fmt.tprintf("%s\n", mem_line))
-	_ = os.write_entire_file(fmt.tprintf("%s/memory/recall/fact.md", notes), transmute([]u8)fmt.tprintf("%s\n", rec_fact_line))
+	_ = os.write_entire_file(fmt.tprintf("%s/memory/recall/fact.md", notes), transmute([]u8)fmt.tprintf("%s\n", mem_line))
+	_ = os.write_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes), transmute([]u8)fmt.tprintf("%s\n", rec_pref_line))
 	_ = os.write_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", notes), transmute([]u8)fmt.tprintf("%s\n", rec_lesson_line))
 
 	ui := Caller{kind = .UI}
 
+	testing.expect(t, tk_write(fmt.tprintf("%s/memory/MEMORY.md", notes), "- [kind:fact v:1 src:user] retired <!-- ^mem_fefefefe -->\n"))
 	// 1. Cold read: loads existing files from disk, redacts secret, emits relative paths only.
 	r1 := run_command(Memory_List{limit = 50}, ui)
 	testing.expectf(t, r1.ok, "memory_list failed: %s", r1.error)
@@ -110,8 +111,9 @@ memory_snapshot_list_filter_pagination_redaction_and_no_abs_paths :: proc(t: ^te
 	testing.expect(t, !strings.contains(r1.data, notes), "memory_list must never expose raw absolute notes path")
 	testing.expect(t, !strings.contains(r1.data, "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ"), "memory_list must redact secrets")
 
+	testing.expect(t, !strings.contains(r1.data, "mem_fefefefe"))
 	reads_after_cold := memory_snapshot_disk_reads_for_test()
-	testing.expect(t, reads_after_cold == 4, fmt.tprintf("expected 4 disk reads for 4 existing files, got %d", reads_after_cold))
+	testing.expect(t, reads_after_cold == 4, fmt.tprintf("expected 4 disk reads for 4 active files, got %d", reads_after_cold))
 
 	o1, ok1 := ms_parse_obj(t, r1.data)
 	testing.expect(t, ok1)
@@ -129,7 +131,7 @@ memory_snapshot_list_filter_pagination_redaction_and_no_abs_paths :: proc(t: ^te
 
 		it1 := items1[1].(json.Object)
 		testing.expect_value(t, ms_str(it1, "id"), "mem_22222222")
-		testing.expect_value(t, ms_str(it1, "file"), "memory/MEMORY.md")
+		testing.expect_value(t, ms_str(it1, "file"), "memory/recall/fact.md")
 		testing.expect_value(t, ms_int(it1, "line"), 1)
 		testing.expect_value(t, ms_bool(it1, "locked"), true)
 		testing.expect_value(t, ms_str(it1, "project"), "deckhand")
@@ -139,18 +141,18 @@ memory_snapshot_list_filter_pagination_redaction_and_no_abs_paths :: proc(t: ^te
 	caps, cok := o1["capacities"].(json.Object)
 	testing.expect(t, cok)
 	testing.expect_value(t, ms_int(caps, "user_cap"), MEMORY_USER_CAP)
-	testing.expect_value(t, ms_int(caps, "memory_cap"), MEMORY_MEMORY_CAP)
+	testing.expect_value(t, ms_int(caps, "memory_cap"), 0)
 	testing.expect(t, ms_int(caps, "user_used") > 0)
-	testing.expect(t, ms_int(caps, "memory_used") > 0)
+	testing.expect(t, ms_int(caps, "memory_used") == 0)
 
 	// 2. Warm read: 0 additional disk reads!
 	r_warm := run_command(Memory_List{tier = "loaded"}, ui)
 	testing.expect(t, r_warm.ok)
 	testing.expect_value(t, memory_snapshot_disk_reads_for_test(), reads_after_cold)
 	ow, _ := ms_parse_obj(t, r_warm.data)
-	testing.expect_value(t, ms_int(ow, "total"), 2)
+	testing.expect_value(t, ms_int(ow, "total"), 1)
 
-	// 3. Kind filters: "user", "memory", "lesson"
+	// 3. Kind filters: "user", "lesson"
 	r_u := run_command(Memory_List{kind = "user"}, ui)
 	testing.expect(t, r_u.ok)
 	ou, _ := ms_parse_obj(t, r_u.data)
@@ -192,7 +194,7 @@ memory_snapshot_list_filter_pagination_redaction_and_no_abs_paths :: proc(t: ^te
 
 	// 6. Out-of-band edit detected after recheck interval expires (only changed file re-read).
 	oob_line := "- [kind:fact v:1 src:user] Out-of-band edit detected <!-- ^mem_55555555 -->\n"
-	_ = os.write_entire_file(fmt.tprintf("%s/memory/recall/fact.md", notes), transmute([]u8)fmt.tprintf("%s\n%s", rec_fact_line, oob_line))
+	_ = os.write_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes), transmute([]u8)fmt.tprintf("%s\n%s", rec_pref_line, oob_line))
 	memory_snapshot_expire_recheck_for_test()
 	r_oob := run_command(Memory_List{tier = "recall"}, ui)
 	testing.expect(t, r_oob.ok)

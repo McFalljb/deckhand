@@ -3155,13 +3155,17 @@ Remember.c	log	{"type":"remember","text":"https://user:pass@host960.example.com/
 Remember.c	red	{"type":"remember","text":"<redacted 117 bytes>","target":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag","why":"<redacted 117 bytes>","refs":"https://user:pass@host963.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret963#frag"}
 Remember.c	var	{"remember":{"text":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","target":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag","why":"https://user:pass@host962.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret962#frag","refs":"https://user:pass@host963.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret963#frag"}}
 Memory_Loaded.zero	log	{"type":"memory_loaded"}
-Memory_Loaded.zero	var	{"memory_loaded":{"project_id":0,"model":"","harness":""}}
-Memory_Loaded.a	log	{"type":"memory_loaded","project_id":14,"model":"s964 \"q\\\" \n\t ✓","harness":"s965 \"q\\\" \n\t ✓"}
-Memory_Loaded.a	var	{"memory_loaded":{"project_id":14,"model":"s964 \"q\\\" \n\t ✓","harness":"s965 \"q\\\" \n\t ✓"}}
+Memory_Loaded.zero	var	{"memory_loaded":{"project_id":0,"model":"","harness":"","max_utf16":0}}
+Memory_Loaded.a	log	{"type":"memory_loaded","project_id":14,"model":"s964 \"q\\\" \n\t ✓","harness":"s965 \"q\\\" \n\t ✓","max_utf16":17}
+Memory_Loaded.a	var	{"memory_loaded":{"project_id":14,"model":"s964 \"q\\\" \n\t ✓","harness":"s965 \"q\\\" \n\t ✓","max_utf16":17}}
 Memory_Loaded.b	log	{"type":"memory_loaded","project_id":5000000963,"model":"user:pw@bare964.example/x","harness":"shell sh965: run it"}
-Memory_Loaded.b	var	{"memory_loaded":{"project_id":5000000963,"model":"user:pw@bare964.example/x","harness":"shell sh965: run it"}}
+Memory_Loaded.b	var	{"memory_loaded":{"project_id":5000000963,"model":"user:pw@bare964.example/x","harness":"shell sh965: run it","max_utf16":-3}}
+Memory_Loaded.b	dump	Memory_Loaded{project_id=5000000963, model="user:pw@bare964.example/x", harness="shell sh965: run it", max_utf16=-3}
+Memory_Loaded.b	p.wire	ok Memory_Loaded{project_id=5000000963, model="user:pw@bare964.example/x", harness="shell sh965: run it", max_utf16=0}
 Memory_Loaded.c	log	{"type":"memory_loaded","project_id":5000000963,"model":"https://user:pass@host964.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret964#frag","harness":"https://user:pass@host965.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret965#frag"}
-Memory_Loaded.c	var	{"memory_loaded":{"project_id":5000000963,"model":"https://user:pass@host964.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret964#frag","harness":"https://user:pass@host965.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret965#frag"}}
+Memory_Loaded.c	var	{"memory_loaded":{"project_id":5000000963,"model":"https://user:pass@host964.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret964#frag","harness":"https://user:pass@host965.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret965#frag","max_utf16":-3}}
+Memory_Loaded.c	dump	Memory_Loaded{project_id=5000000963, model="https://user:pass@host964.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret964#frag", harness="https://user:pass@host965.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret965#frag", max_utf16=-3}
+Memory_Loaded.c	p.wire	ok Memory_Loaded{project_id=5000000963, model="https://user:pass@host964.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret964#frag", harness="https://user:pass@host965.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret965#frag", max_utf16=0}
 Memory_List.zero	log	{"type":"memory_list"}
 Memory_List.zero	var	{"memory_list":{"tier":"","kind":"","after":"","limit":0}}
 Memory_List.a	log	{"type":"memory_list","tier":"s966 \"q\\\" \n\t ✓","kind":"s967 \"q\\\" \n\t ✓","after":"s968 \"q\\\" \n\t ✓","limit":20}
@@ -4467,6 +4471,58 @@ Catalog_Set_Policy.b	var	{"catalog_set_policy":{"project_id":5000001344,"managed
 Catalog_Set_Policy.c	log	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"https://user:pass@host1345.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1345#frag"}
 Catalog_Set_Policy.c	red	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"<redacted 119 bytes>"}
 Catalog_Set_Policy.c	var	{"catalog_set_policy":{"project_id":5000001344,"managed_only":"https://user:pass@host1345.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1345#frag"}}
+Memory_Note.zero	log	{"type":"memory_note","text":""}
+Memory_Note.zero	red	{"type":"memory_note","text":0}
+Memory_Note.zero	var	{"memory_note":{"text":"","project_id":0,"source":""}}
+Memory_Note.a	log	{"type":"memory_note","text":"s1347 \"q\\\" \n\t ✓","project_id":49,"source":"s1349 \"q\\\" \n\t ✓"}
+Memory_Note.a	red	{"type":"memory_note","text":17,"project_id":49,"source":"s1349 \"q\\\" \n\t ✓"}
+Memory_Note.a	var	{"memory_note":{"text":"s1347 \"q\\\" \n\t ✓","project_id":49,"source":"s1349 \"q\\\" \n\t ✓"}}
+Memory_Note.b	log	{"type":"memory_note","text":"subagent","project_id":5000001348,"source":"user:pw@bare1349.example/x"}
+Memory_Note.b	red	{"type":"memory_note","text":8,"project_id":5000001348,"source":"user:pw@bare1349.example/x"}
+Memory_Note.b	var	{"memory_note":{"text":"subagent","project_id":5000001348,"source":"user:pw@bare1349.example/x"}}
+Memory_Note.c	log	{"type":"memory_note","text":"https://user:pass@host1347.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1347#frag","project_id":5000001348,"source":"https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag"}
+Memory_Note.c	red	{"type":"memory_note","text":119,"project_id":5000001348,"source":"https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag"}
+Memory_Note.c	var	{"memory_note":{"text":"https://user:pass@host1347.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1347#frag","project_id":5000001348,"source":"https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag"}}
+Memory_Timeline.zero	log	{"type":"memory_timeline"}
+Memory_Timeline.zero	var	{"memory_timeline":{"project_id":0,"scope":"","block":"","max_lines":0,"pending_only":false}}
+Memory_Timeline.a	log	{"type":"memory_timeline","project_id":1,"scope":"s1351 \"q\\\" \n\t ✓","block":"s1352 \"q\\\" \n\t ✓","max_lines":4,"pending_only":true}
+Memory_Timeline.a	var	{"memory_timeline":{"project_id":1,"scope":"s1351 \"q\\\" \n\t ✓","block":"s1352 \"q\\\" \n\t ✓","max_lines":4,"pending_only":true}}
+Memory_Timeline.b	log	{"type":"memory_timeline","project_id":5000001350,"scope":"https://user:pw@host1351.example/p?q=1#f","block":"subagent","max_lines":18446744073709551613}
+Memory_Timeline.b	var	{"memory_timeline":{"project_id":5000001350,"scope":"https://user:pw@host1351.example/p?q=1#f","block":"subagent","max_lines":-3,"pending_only":false}}
+Memory_Timeline.b	dump	Memory_Timeline{project_id=5000001350, scope="https://user:pw@host1351.example/p?q=1#f", block="subagent", max_lines=-3, pending_only=false}
+Memory_Timeline.b	p.wire	err max_lines must be a non-negative integer
+Memory_Timeline.c	log	{"type":"memory_timeline","project_id":5000001350,"scope":"https://user:pass@host1351.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1351#frag","block":"https://user:pass@host1352.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1352#frag","max_lines":18446744073709551613}
+Memory_Timeline.c	var	{"memory_timeline":{"project_id":5000001350,"scope":"https://user:pass@host1351.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1351#frag","block":"https://user:pass@host1352.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1352#frag","max_lines":-3,"pending_only":false}}
+Memory_Timeline.c	dump	Memory_Timeline{project_id=5000001350, scope="https://user:pass@host1351.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1351#frag", block="https://user:pass@host1352.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1352#frag", max_lines=-3, pending_only=false}
+Memory_Timeline.c	p.wire	err max_lines must be a non-negative integer
+Memory_Nap.zero	log	{"type":"memory_nap","lo":0,"width":0,"rev":0,"text":""}
+Memory_Nap.zero	red	{"type":"memory_nap","lo":0,"width":0,"rev":0,"text":0}
+Memory_Nap.zero	var	{"memory_nap":{"project_id":0,"scope":"","lo":0,"width":0,"rev":0,"text":"","source":""}}
+Memory_Nap.a	log	{"type":"memory_nap","project_id":4,"scope":"s1354 \"q\\\" \n\t ✓","lo":6,"width":7,"rev":8,"text":"s1358 \"q\\\" \n\t ✓","source":"s1359 \"q\\\" \n\t ✓"}
+Memory_Nap.a	red	{"type":"memory_nap","project_id":4,"scope":"s1354 \"q\\\" \n\t ✓","lo":6,"width":7,"rev":8,"text":17,"source":"s1359 \"q\\\" \n\t ✓"}
+Memory_Nap.a	var	{"memory_nap":{"project_id":4,"scope":"s1354 \"q\\\" \n\t ✓","lo":6,"width":7,"rev":8,"text":"s1358 \"q\\\" \n\t ✓","source":"s1359 \"q\\\" \n\t ✓"}}
+Memory_Nap.b	log	{"type":"memory_nap","project_id":5000001353,"scope":"user:pw@bare1354.example/x","lo":18446744073709551613,"width":18446744073709551613,"rev":18446744073709551613,"text":"timer wk1358: wait","source":"user:pw@bare1359.example/x"}
+Memory_Nap.b	red	{"type":"memory_nap","project_id":5000001353,"scope":"user:pw@bare1354.example/x","lo":18446744073709551613,"width":18446744073709551613,"rev":18446744073709551613,"text":18,"source":"user:pw@bare1359.example/x"}
+Memory_Nap.b	var	{"memory_nap":{"project_id":5000001353,"scope":"user:pw@bare1354.example/x","lo":-3,"width":-3,"rev":-3,"text":"timer wk1358: wait","source":"user:pw@bare1359.example/x"}}
+Memory_Nap.b	dump	Memory_Nap{project_id=5000001353, scope="user:pw@bare1354.example/x", lo=-3, width=-3, rev=-3, text="timer wk1358: wait", source="user:pw@bare1359.example/x"}
+Memory_Nap.b	p.wire	err lo must be a non-negative integer
+Memory_Nap.c	log	{"type":"memory_nap","project_id":5000001353,"scope":"https://user:pass@host1354.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1354#frag","lo":18446744073709551613,"width":18446744073709551613,"rev":18446744073709551613,"text":"https://user:pass@host1358.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1358#frag","source":"https://user:pass@host1359.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1359#frag"}
+Memory_Nap.c	red	{"type":"memory_nap","project_id":5000001353,"scope":"https://user:pass@host1354.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1354#frag","lo":18446744073709551613,"width":18446744073709551613,"rev":18446744073709551613,"text":119,"source":"https://user:pass@host1359.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1359#frag"}
+Memory_Nap.c	var	{"memory_nap":{"project_id":5000001353,"scope":"https://user:pass@host1354.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1354#frag","lo":-3,"width":-3,"rev":-3,"text":"https://user:pass@host1358.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1358#frag","source":"https://user:pass@host1359.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1359#frag"}}
+Memory_Nap.c	dump	Memory_Nap{project_id=5000001353, scope="https://user:pass@host1354.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1354#frag", lo=-3, width=-3, rev=-3, text="https://user:pass@host1358.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1358#frag", source="https://user:pass@host1359.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1359#frag"}
+Memory_Nap.c	p.wire	err lo must be a non-negative integer
+Memory_Forget_Block.zero	log	{"type":"memory_forget_block","lo":0,"width":0}
+Memory_Forget_Block.zero	var	{"memory_forget_block":{"project_id":0,"scope":"","lo":0,"width":0}}
+Memory_Forget_Block.a	log	{"type":"memory_forget_block","project_id":7,"scope":"s1357 \"q\\\" \n\t ✓","lo":9,"width":10}
+Memory_Forget_Block.a	var	{"memory_forget_block":{"project_id":7,"scope":"s1357 \"q\\\" \n\t ✓","lo":9,"width":10}}
+Memory_Forget_Block.b	log	{"type":"memory_forget_block","project_id":5000001356,"scope":"subagent","lo":18446744073709551613,"width":18446744073709551613}
+Memory_Forget_Block.b	var	{"memory_forget_block":{"project_id":5000001356,"scope":"subagent","lo":-3,"width":-3}}
+Memory_Forget_Block.b	dump	Memory_Forget_Block{project_id=5000001356, scope="subagent", lo=-3, width=-3}
+Memory_Forget_Block.b	p.wire	err lo must be a non-negative integer
+Memory_Forget_Block.c	log	{"type":"memory_forget_block","project_id":5000001356,"scope":"https://user:pass@host1357.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1357#frag","lo":18446744073709551613,"width":18446744073709551613}
+Memory_Forget_Block.c	var	{"memory_forget_block":{"project_id":5000001356,"scope":"https://user:pass@host1357.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1357#frag","lo":-3,"width":-3}}
+Memory_Forget_Block.c	dump	Memory_Forget_Block{project_id=5000001356, scope="https://user:pass@host1357.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1357#frag", lo=-3, width=-3}
+Memory_Forget_Block.c	p.wire	err lo must be a non-negative integer
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	0b05d19f01826996 21
@@ -4790,6 +4846,10 @@ browser_devtools	parse.digest	9eda2a165395cf6b 51
 browser_external	parse.digest	3a5279569b5a8f2f 21
 browser_download	parse.digest	3d8736ab5b13b54c 31
 search_chats	parse.digest	5fc518f76aa4fd04 41
+memory_note	parse.digest	1cc0d8e1db2ec795 41
+memory_timeline	parse.digest	3363d97102ffc662 61
+memory_nap	parse.digest	8d7e609512011ab7 81
+memory_forget_block	parse.digest	67f4bf006a67e9c2 51
 memory_search	parse.digest	d3e8cf7ca29b9030 121
 memory_open	parse.digest	6ad77655462a9389 41
 memory_sessions	parse.digest	0bcd29ae23fbe3fd 121
@@ -4800,7 +4860,7 @@ memory_rebuild	parse.digest	093d6b403a14a353 31
 set_memory_fts_retention	parse.digest	0646f7c77dd82f5c 21
 memory_write	parse.digest	2d33f519c1dc76a3 141
 remember	parse.digest	834a65ef660bf248 51
-memory_loaded	parse.digest	f3723403caf7b276 41
+memory_loaded	parse.digest	69f21354ee15185d 51
 memory_list	parse.digest	2113622a639d6639 51
 memory_curate	parse.digest	32136090ac33e521 51
 skill_list	parse.digest	f6097b851dfb8014 31

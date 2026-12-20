@@ -159,14 +159,14 @@ uvt_atlas :: proc(cp: ^Ui_Control_Plane) {
 		 preview = "token: " + GH_SEKRIT, scope_projects = "/Users/someone/secret-path/repo", custom_cmd_type = "instructions_set"},
 		{id = "p4", kind = "customization", summary = "Use the Warm look", custom_cmd_type = "set_theme"},
 	})}
-	a.ledger = {entries = uvt_slice([]Atlas_Wire_Ledger_Entry{{id = "memory:MEMORY.md", path = "/Users/someone/secret-path/notes/memory/MEMORY.md", hash = "HASH-sekrit", prev_snapshot_path = "snap-sekrit"}}),
+	a.ledger = {entries = uvt_slice([]Atlas_Wire_Ledger_Entry{{id = "memory:USER.md", path = "/Users/someone/secret-path/notes/memory/USER.md", hash = "HASH-sekrit", prev_snapshot_path = "snap-sekrit"}}),
 		changes = uvt_slice([]Atlas_Wire_Ledger_Change{
-			{change_id = 41, entry_id = "memory:MEMORY.md", kind = "memory", action = "recorded", who = "atlas", why = "remembered /Users/someone/secret-path/x", ts = 100, undoable = true},
+			{change_id = 41, entry_id = "memory:USER.md", kind = "memory", action = "recorded", who = "atlas", why = "remembered /Users/someone/secret-path/x", ts = 100, undoable = true},
 			{change_id = 40, entry_id = "skill:p0", kind = "skill", action = "approved", who = "user", ts = 90},
 		})}
 	a.adoptions = {adoptions = uvt_slice([]Atlas_Wire_Adoption{{id = "a1", kind = "skill", harness = "claude", source_path = "/Users/someone/secret-path/.claude/skills/review", dest_path = "/Users/someone/secret-path/notes/skills/review", ts = 5}})}
 	a.mods = {enabled = true, mods = uvt_slice([]Atlas_Wire_Mod{{id = "compact", name = "Compact", status = "pending_approval", hash = "abc123", pending_caps = uvt_slice([]string{"display"}), last_error = "/Users/someone/secret-path/mods/compact/init.lua:3: boom"}})}
-	a.memory = {total = 1, items = uvt_slice([]Atlas_Wire_Memory_Item{{id = "mem_1", tier = "loaded", kind = "fact", file = "memory/MEMORY.md", project = "/Users/someone/secret-path/repo", preview = "api_key = " + GH_SEKRIT}})}
+	a.memory = {total = 1, items = uvt_slice([]Atlas_Wire_Memory_Item{{id = "mem_1", tier = "loaded", kind = "fact", file = "memory/USER.md", project = "/Users/someone/secret-path/repo", preview = "api_key = " + GH_SEKRIT}})}
 	cp.jobs = uvt_slice([]Job_View{{id = "nightly", owner_project = 1, running = true, run = "2026-12-14-0100", started = 100, duration = 30, log_tail = "ran in /Users/someone/secret-path/repo"}})
 }
 
@@ -854,7 +854,7 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		mods := arr(obj(av, "mods"), "items")
 		testing.expect(t, len(mods) == 1 && str(mods[0], "status") == "pending_approval" && str(mods[0], "hash") == "abc123", "a pending mod with the hash its approve names")
 		mem := obj(av, "memory")
-		testing.expect(t, len(arr(mem, "recent")) == 1 && str(arr(mem, "recent")[0], "file") == (local ? "memory/MEMORY.md" : "MEMORY.md"), "a memory note")
+		testing.expect(t, len(arr(mem, "recent")) == 1 && str(arr(mem, "recent")[0], "file") == (local ? "memory/USER.md" : "USER.md"), "a memory note")
 		for k in ([]string{"prompt_recall", "fts_retention_days", "atlas_learns"}) do testing.expectf(t, k in mem, "memory has %s", k)
 
 		jt, _ := ui_view_json(&s, "jobs", scope, &cp)
@@ -1212,7 +1212,7 @@ ui_cp_per_part_invalidation_oracle_and_check :: proc(t: ^testing.T) {
 		body = "1. Run `git status`.\n2. Verify clean tree.\n\n## Error Recovery\n\n- Run `git init`.\n",
 	}, ui).ok)
 	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:cp-part-skill", mode = "on"}, ui).ok)
-	testing.expect(t, run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = "initial fact for per-part cache test"}, ui).ok)
+	testing.expect(t, run_command(Memory_Write{op = "add", target = "user", kind = "fact", text = "initial fact for per-part cache test"}, ui).ok)
 	gr_res := run_command(Grant_Create{harness = "claude", profile = delegation_account_profile("/accounts/work"), actions = {"mod_source"}, targets = {"mod:harbor-ui"}, duration = .Until_Revoked, created_from = .Ui_Action}, ui)
 	testing.expectf(t, gr_res.ok, "grant_create: %s", gr_res.error)
 
@@ -1307,7 +1307,7 @@ ui_cp_per_part_invalidation_oracle_and_check :: proc(t: ^testing.T) {
 
 	// Single-part change 1a: Real Memory_Write command (writes memory + ledger -> ONLY slots 10 & 13 rebuild; all other 12 stay fresh!).
 	b := snap_cache(&ui_sup.cp_cache)
-	testing.expect(t, run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = "updated fact for per-part cache test"}, ui).ok)
+	testing.expect(t, run_command(Memory_Write{op = "add", target = "user", kind = "fact", text = "updated fact for per-part cache test"}, ui).ok)
 	assert_oracle(t, "after Memory_Write")
 	assert_only_rebuilt(t, "Memory_Write", b, snap_cache(&ui_sup.cp_cache), {10, 13})
 
@@ -2273,6 +2273,13 @@ ui_view_project_tabs :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(before["settings"], `"project_account":"work"`))
 		testing.expect_value(t, strings.contains(before["settings"], `"memory_projects":[{"id":2,`), !web)
 		testing.expect_value(t, strings.contains(before["status"], `"set_project_memory_link":true`), !web)
+		testing.expect_value(t, strings.contains(before["status"], `"memory_timeline":true`), !web)
+		testing.expect_value(t, strings.contains(before["status"], `"memory_forget_block":true`), !web)
+		if !web {
+			hub_status, _ := ui_view_json(&s, "status", Ui_View_Scope{hub = true}, &cp)
+			testing.expect(t, strings.contains(hub_status, `"memory_timeline":false`), "hub status refuses memory_timeline")
+			testing.expect(t, strings.contains(hub_status, `"memory_forget_block":false`), "hub status refuses memory_forget_block")
+		}
 		testing.expect_value(t, strings.contains(before["tools"], "/repo/CLAUDE.md"), !web)
 		s.layout.left_tab = .Project_Settings
 		for sel in ([]string{"workspaces", "sessions", "tabs", "settings", "tools", "jobs"}) {

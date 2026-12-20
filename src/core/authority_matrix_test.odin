@@ -316,7 +316,7 @@ pi_reports_listed_as_allowed :: proc(t: ^testing.T) {
 	@(static) hub_link: Window_Link
 	hub_link = {hub = true}
 	web := web_hello_data("Phone")
-	for type in ([]string{"pi.session", "pi.status"}) {
+	for type in ([]string{"pi.session", "pi.status", "memory_note", "memory_timeline", "memory_nap"}) {
 		spec := command_spec(type)^
 		testing.expectf(t, caller_may_list({kind = .UI}, spec) && hello_method({kind = .UI}, spec), "%s: this Mac's ui", type)
 		testing.expectf(t, !caller_may_list({kind = .UI, hub = true}, spec), "%s: listed for a hub", type)

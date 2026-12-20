@@ -20,6 +20,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
 	if caller.kind == .Mod do return mod_caller_allows_spec(caller, s)
 	if s.type == "search_chats" do return caller.kind == .UI && !caller_from_hub(caller)
+	if (s.type == "memory_note" || s.type == "memory_timeline" || s.type == "memory_nap") && caller_from_hub(caller) do return false
 	if s.type == "notify_post" do return false
 	if caller.job_run != 0 && job_command_type(s.type) do return false // a job run's connection (jobs_control.odin)
 	if s.who == .User_Here && caller_from_hub(caller) do return false
@@ -37,6 +38,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 hello_method :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
 	if s.type == "search_chats" do return caller.kind == .UI && !caller.hub
+	if (s.type == "memory_note" || s.type == "memory_timeline" || s.type == "memory_nap") && caller.hub do return false
 	if caller.web && !web_may_run(s.type, s.who) do return false
 	if s.who == .Report && (caller.hub || caller.web) do return false // a pi tab's reports (pi_report_refused)
 	return true
@@ -547,7 +549,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "memory_read_session", example = `{"type":"memory_read_session","session_id":"sess_0123456789abcdef","from_turn":1,"to_turn":20}`},
 	{type = "memory_query", example = `{"type":"memory_query","sql":"SELECT harness, count(*) AS sessions FROM sessions GROUP BY harness","limit":20}`},
 	{type = "memory_describe", example = `{"type":"memory_describe"}`},
-	{type = "memory_write", example = `{"type":"memory_write","op":"add","target":"memory","kind":"fact","source":"agent","text":"Uses git worktrees for isolated changes"}`},
+	{type = "memory_write", example = `{"type":"memory_write","op":"add","target":"recall","kind":"fact","source":"agent","text":"Uses git worktrees for isolated changes"}`},
 	{type = "remember", example = `{"type":"remember","target":"user","text":"Prefers concise diffs"}`},
 	{type = "memory_loaded", example = `{"type":"memory_loaded"}`},
 	{type = "memory_list", example = `{"type":"memory_list","tier":"loaded","limit":50}`},

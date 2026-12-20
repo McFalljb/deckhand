@@ -2987,7 +2987,8 @@ memory_recall_filter_corpus_idf :: proc(db: ^sq.DB, db_path: string, meaningful:
 	total_docs = memory_recall_curated_doc_count(db, db_path)
 	if total_docs < MEMORY_RECALL_IDF_MIN_DOCS do return meaningful, total_docs
 
-	df_stmt, derr := sq.prepare(db, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH ?1")
+	df_stmt, derr := sq.prepare(db, `SELECT COUNT(*) FROM curated_fts JOIN chunks c ON c.rowid = curated_fts.rowid
+		WHERE curated_fts MATCH ?1 AND c.kind IN ('memory', 'skill')`)
 	if derr != "" || df_stmt == nil do return meaningful, total_docs
 	defer sq.finalize(df_stmt)
 

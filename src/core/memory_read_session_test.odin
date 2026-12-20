@@ -352,6 +352,9 @@ memory_pr1_excerpt_centered_and_fts_parse :: proc(t: ^testing.T) {
 	state = {}
 	state.settings.home_dir = notes
 
+	for retired in ([]string{"MEMORY.md", "daily/nested/old.md"}) {
+		pr1_write(fmt.tprintf("%s/memory/%s", notes, retired), "retiredcanary\n")
+	}
 	pr1_write(fmt.tprintf("%s/memory/guide.md", notes), "# Notes\nRemember prc_v2 schema migration uses wal checkpoint.\n")
 	pi_path := fmt.tprintf("%s/sessions/proj/2026-12-01_s1.jsonl", pi_agent)
 	deep_turn := fmt.tprintf("%sDeep identifier prc_v2_target_8842 during schema migration check.", strings.repeat("context padding words ", 65, context.temp_allocator))
@@ -370,6 +373,12 @@ memory_pr1_excerpt_centered_and_fts_parse :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r_pref.data, "prc_v2_target_8842"), "match-centered excerpt must contain deep identifier")
 	testing.expect(t, strings.contains(r_pref.data, memory_session_id(pi_path)), "transcript search hit must include session_id")
 
+	arch := run_command(Memory_Search{query = "retiredcanary", kind = "memory"}, ui)
+	testing.expect(t, arch.ok && strings.contains(arch.data, `"total":0`))
+	for retired in ([]string{"MEMORY.md", "daily/nested/old.md"}) {
+		raw, err := os.read_entire_file(fmt.tprintf("%s/memory/%s", notes, retired), context.temp_allocator)
+		testing.expect(t, err == nil && string(raw) == "retiredcanary\n")
+	}
 	// Markdown hit must NOT carry a transcript session_id.
 	r_md := run_command(Memory_Search{query = `"wal checkpoint"`, kind = "memory"}, ui)
 	testing.expect(t, r_md.ok, r_md.error)
@@ -465,12 +474,11 @@ memory_pr1_canonical_project_worktree_and_monorepo_isolation :: proc(t: ^testing
 	state.settings.atlas_learns = true
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	append(&state.projects, Project{id = 10, cwd = wt_a, name = "Custom-Name"})
-	pr1_write(fmt.tprintf("%s/MEMORY.md", memory_store_dir()), "- [project:custom-name] worktree-only\n- [project:main-name] main-only\n")
 	loaded := run_command(Memory_Loaded{}, panel_wta)
-	testing.expect(t, loaded.ok && strings.contains(loaded.data, "worktree-only") && !strings.contains(loaded.data, "main-only"))
+	testing.expect(t, loaded.ok && strings.contains(loaded.data, `"project":"Custom-Name"`) && !strings.contains(loaded.data, `"project":"Main-Name"`))
 	append(&state.projects, Project{id = 11, cwd = repo_a, name = "Main-Name"})
 	loaded = run_command(Memory_Loaded{}, panel_wta)
-	testing.expect(t, loaded.ok && strings.contains(loaded.data, "main-only") && !strings.contains(loaded.data, "worktree-only"))
+	testing.expect(t, loaded.ok && strings.contains(loaded.data, `"project":"Main-Name"`) && !strings.contains(loaded.data, `"project":"Custom-Name"`))
 
 	// Linked worktree tab sees, opens, lists, and reads parent repo_a's transcript!
 	r_s1 := run_command(Memory_Search{query = "worktree_canary_111"}, panel_wta)

@@ -483,6 +483,10 @@ set_harness_model                            user_here     Y  .   .   .   .     
 set_project_harness                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 reset_project_harnesses                      user_here     Y  .   .   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 catalog_set_policy                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+memory_note                                  own_session   Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
+memory_timeline                              query         Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
+memory_nap                                   own_session   Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
+memory_forget_block                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: projects linked false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script

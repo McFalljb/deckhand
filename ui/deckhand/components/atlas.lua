@@ -266,8 +266,55 @@ local function note(st, x, web, can_write, strict)
 				on_press = not blocked and not masked and ui.intent("edit", {id = x.id, text = body, version = x.version}) or nil},
 			edit and kit.button{key = "save_note", intent = "primary", label = "Save", disabled = not can_save, on_press = can_save and ui.intent("save_note") or nil},
 			not edit and kit.button{key = "archive", label = "Archive", disabled = no_curate, on_press = curate("archive")},
-			not edit and kit.button{key = "move", label = x.tier == "loaded" and "Move to recall" or "Load into memory", disabled = no_curate,
-				on_press = curate("move", x.tier == "loaded" and "recall" or "memory")}))
+			not edit and kit.button{key = "forget", label = "Forget", disabled = no_curate, on_press = curate("forget")},
+			not edit and kit.button{key = "move", label = x.tier == "loaded" and "Move to Recall" or "Move to USER.md", disabled = no_curate,
+				on_press = curate("move", x.tier == "loaded" and "recall" or "user")}))
+end
+
+-- Timeline data belongs only to the requesting window, not the shared Atlas snapshot.
+local function timelines(p, st)
+	local data, err = reply(p, st, "memory_timeline")
+	local forgotten, failure = reply(p, st, "memory_forget_block")
+	local function view(args) return request(p, "memory_timeline", args) end
+	local rows = {kit.toolbar{key = "heading", label = "Timelines",
+		ui.text{key = "title", "Timelines", weight = "semibold"},
+		kit.button{key = "pending", label = "Browse timelines", on_press = view{pending_only = true}}}}
+	if err or failure then
+		rows[#rows + 1] = ui.text{key = "error", err or failure, tone = "error", wrap = true}
+	elseif data and data.scopes then
+		rows[#rows + 1] = ui.text{key = "count", data.total_pending .. " pending summaries", tone = "secondary"}
+		local counts = {}
+		for i, x in ipairs(data.scopes) do
+			if x.project_id == 0 and x.scope ~= "atlas" then
+				rows[#rows + 1] = kit.button{key = "closed:" .. i, label = x.label .. " · " .. x.pending_count, on_press = view{scope = x.scope}}
+			else counts[x.project_id] = x.pending_count end
+		end
+		local function project(id, label, args)
+			rows[#rows + 1] = kit.button{key = "project:" .. id, label = label .. (counts[id] and " · " .. counts[id] or ""), on_press = view(args)}
+		end
+		project(0, "Atlas", {scope = "atlas"})
+		for _, x in ipairs(p.projects) do
+			if (x.machine or 0) == 0 then project(x.id, x.label, {project_id = x.id}) end
+		end
+	elseif data or forgotten then
+		local scope = (data or forgotten).scope
+		rows[#rows + 1] = ui.text{key = "scope", scope, tone = "secondary", wrap = true}
+		if forgotten then
+			rows[#rows + 1] = kit.button{key = "refresh", label = "Summary forgotten · Reload timeline", on_press = view{scope = scope}}
+		elseif #data.lines == 0 then
+			rows[#rows + 1] = ui.text{key = "empty", "No entries yet", tone = "secondary"}
+		else
+			for _, x in ipairs(data.lines) do
+				local range = x.lo .. "-" .. x.hi
+				rows[#rows + 1] = N(ui.row, {key = "block:" .. x.lo, gap = 4, wrap = true},
+					ui.text{key = "text", x.text, grow = 1, wrap = true},
+					x.width > 1 and kit.button{key = "zoom", label = "Zoom " .. range, on_press = view{scope = scope, block = range}},
+					x.kind == "summary" and p.allowed.memory_forget_block ~= false and kit.button{key = "forget_block", label = "Forget summary",
+						on_press = request(p, "memory_forget_block", {scope = scope, lo = x.lo, width = x.width})})
+			end
+		end
+	end
+	return ui.column{key = "timelines", gap = 4, table.unpack(rows)}
 end
 
 local function memory(p, st)
@@ -293,11 +340,12 @@ local function memory(p, st)
 			not allowed.set_atlas_learns and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary"}),
 		ui.text{key = "links", "Link projects for shared memory in Project Settings.", tone = "secondary", wrap = true},
 		not enabled and ui.text{key = "recall-hint", "Turn on Agent memory to use prompt recall.", tone = "secondary", wrap = true},
-		ui.text{key = "stats", (m.total or "Unknown") .. " notes · USER.md " .. (caps.user_used or "?") .. "/" .. (caps.user_cap or "?") .. " · MEMORY.md " .. (caps.memory_used or "?") .. "/" .. (caps.memory_cap or "?")
+		ui.text{key = "stats", (m.total or "Unknown") .. " notes · USER.md " .. (caps.user_used or "?") .. "/" .. (caps.user_cap or "?")
 			.. " · Transcript retention: " .. retention, tone = "secondary", wrap = true},
 		N(ui.row, {key = "index", gap = 8, wrap = true, align = "center"},
 			m.indexing and ui.badge{key = "indexing", "Indexing…", tone = "running"},
 			kit.button{key = "rebuild", label = "Rebuild index", disabled = m.indexing, on_press = deck.act("memory_rebuild", {async = true})}),
+		not p.web and allowed.memory_timeline ~= false and timelines(p, st),
 		kit.toolbar{key = "find", label = "Search and filter notes",
 			ui.field{key = "search", label = "Search notes", w = "grow", min_h = 32, bg = "bg_field", value = st.query, placeholder = "Search notes", on_change = ui.intent("query")},
 			kit.button{key = "filters", label = "Filters" .. (st.tier ~= "all" and " · " .. st.tier or "") .. (st.kind ~= "all" and " · " .. st.kind or ""), icon = st.filters and "chevron_down" or "chevron_right", on_press = ui.intent("filters")}},
@@ -482,7 +530,7 @@ return ui.component{
 			local_user = local_window and settings.can_manage_tools ~= false,
 			notes = a.notes_warning or "", dismissed = a.dismissed_log or {},
 			inbox = a.inbox or {}, undo = a.undo or {},
-			memory = a.memory or {}, strict_memory = (a.safety or {}).dial_atlas_memory == "strict", log = a.log or {},
+			projects = (v.workspaces or {}).items or {}, memory = a.memory or {}, strict_memory = (a.safety or {}).dial_atlas_memory == "strict", log = a.log or {},
 			web = not local_window,
 		}
 	end,

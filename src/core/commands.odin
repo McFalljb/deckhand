@@ -1036,6 +1036,11 @@ Command :: union {
 	Set_Project_Harness,
 	Reset_Project_Harnesses,
 	Catalog_Set_Policy,
+	// Per-project memory timelines (memory_tree.odin)
+	Memory_Note,
+	Memory_Timeline,
+	Memory_Nap,
+	Memory_Forget_Block,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1122,6 +1127,9 @@ WEB_REFUSED := [?]string{
 	"skill_adopt",
 	"skills_adopt_all",
 	"skills_trust_all",
+	"memory_note",
+	"memory_timeline",
+	"memory_nap",
 }
 
 // Whether a paired browser may send a command of this type and who (caller_may; web.hello's methods).
@@ -1252,7 +1260,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Job_Run_Done:         q3 = true // job.finished says it (the run is freed by now)
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
-	case Search_Chats, Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Harness_Overlay_List, Rejection_List, Proposal_List: q3 = true // caller-only data: never broadcast in an event
+	case Search_Chats, Memory_Note, Memory_Timeline, Memory_Nap, Memory_Forget_Block, Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Harness_Overlay_List, Rejection_List, Proposal_List: q3 = true // caller-only data: never broadcast in an event
 	case Harness_Capabilities, Catalog_List, Catalog_Set_Activation, Catalog_Set_Activations, Catalog_Set_Policy, Prompt_Create, Instruction_Plan, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink: q3 = true // the capability matrix, catalog resolutions, instruction plans (their text) and setup templates: caller's only, never broadcast in an event (harness_caps.odin, tool_catalog.odin, setup_templates.odin)
 	case Dry_Dock_Create, Dry_Dock_List, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource, Dry_Dock_Recipe_Save, Dry_Dock_Recipe_Delete: q3 = true // folders and their paths: the caller's only, never broadcast in an event; State.dry_docks says what changed (dry_dock.odin)
 	case Grant_List:           q3 = true // who may change what: the user's view only (delegation.odin)
@@ -1351,6 +1359,19 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 		case Action_Items_Set:  return caller.tab_id == c.tab_id
 		case Pi_Attached:       return caller.tab_id == c.tab_id
 		}
+	}
+	#partial switch c in cmd {
+	case Memory_Note:
+		_, _, err := memory_tree_scope(caller, c.project_id, "", true)
+		return err == ""
+	case Memory_Nap:
+		_, _, err := memory_tree_scope(caller, c.project_id, c.scope, true)
+		return err == ""
+	case Memory_Timeline:
+		_, _, err := memory_tree_scope(caller, c.project_id, c.scope, false)
+		return err == ""
+	case Memory_Forget_Block:
+		return memory_is_local_user(caller)
 	}
 	if ms, is_ms := cmd.(Memory_Search); is_ms {
 		return memory_caller_may_search(caller, ms)
@@ -1994,6 +2015,14 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return session_info_apply(c, caller)
 	case Search_Chats:
 		return search_chats_apply(c, caller, request_id), false
+	case Memory_Note:
+		return memory_note_apply(c, caller)
+	case Memory_Timeline:
+		return memory_timeline_apply(c, caller)
+	case Memory_Nap:
+		return memory_nap_apply(c, caller)
+	case Memory_Forget_Block:
+		return memory_forget_block_apply(c, caller)
 	case Memory_Search:
 		return memory_search_apply(c, caller)
 	case Memory_Open:

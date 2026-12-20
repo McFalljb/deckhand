@@ -154,7 +154,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 
 	// Seed curated memory & skill files (including a >8 KiB single-line Markdown note to verify
 	// snapshot materialization truncates memories.body to <= LIMIT_LENGTH = 8192 bytes).
-	pr3_write(fmt.tprintf("%s/memory/MEMORY.md", notes),
+	pr3_write(fmt.tprintf("%s/memory/USER.md", notes),
 		"- [kind:fact v:1 src:user] Deckhand uses vendored SQLite 3.54.1 <!-- ^mem_11112222 -->\n",
 	)
 	pr3_write(fmt.tprintf("%s/memory/long-line.md", notes),

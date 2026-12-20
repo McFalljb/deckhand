@@ -50,7 +50,7 @@ import sq "../sqlite"
 Memory_Search :: struct {
 	query:        string `cmd:"red=len"`,
 	limit:        int `cmd:"omit,nonneg,max=50"`,
-	kind:         string `cmd:"omit"`, // "", "transcript", "memory", "skill"
+	kind:         string `cmd:"omit"`, // "", "transcript", "memory", "skill", "timeline"
 	harness:      string `cmd:"omit"`, // "", "claude", "pi", "codex", "copilot"
 	role:         string `cmd:"omit"`, // "", "user", "assistant", "tool"
 	project_id:   u64 `cmd:"omit"`,
@@ -78,8 +78,8 @@ Set_Memory_Fts_Retention :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "12"
-MEMORY_SCHEMA_VERSION_NUM :: 12
+MEMORY_SCHEMA_VERSION :: "13"
+MEMORY_SCHEMA_VERSION_NUM :: 13
 MEMORY_TURN_NUMBERING_VERSION :: "2"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
@@ -461,7 +461,7 @@ memory_read_regular_file :: proc(path: string, max_bytes: i64, check_cred: bool,
 
 // ---- DB path & permissions ----
 
-@(private = "file")
+@(private = "package")
 memory_data_file_path :: proc(filename: string, allocator := context.temp_allocator) -> string {
 	d := data_dir(context.temp_allocator)
 	if d == "" do return ""
@@ -483,7 +483,7 @@ memory_metrics_path :: proc(allocator := context.temp_allocator) -> string {
 
 // Ensures path is a regular non-symlink file with 0600 permissions (creates it if absent).
 // Uses lstat S_ISREG check + O_NONBLOCK so a planted FIFO never hangs the caller.
-@(private = "file")
+@(private = "package")
 ensure_0600_nofollow :: proc(path: string) -> bool {
 	if sb, ok := memory_lstat(path); ok {
 		if posix.S_ISLNK(sb.st_mode) || !posix.S_ISREG(sb.st_mode) do return false
@@ -509,15 +509,15 @@ memory_read_schema_version :: proc(db: ^sq.DB) -> string {
 }
 
 @(private = "package")
-memory_open_db :: proc(path: string, from_worker := false) -> (db: ^sq.DB, err: string) {
+memory_open_db :: proc(path: string, from_worker := false, busy_ms := 5000, notes_roots: []Memory_Notes_Root = nil) -> (db: ^sq.DB, err: string) {
 	if path == "" do return nil, "data directory is not available"
 	if !ensure_0600_nofollow(path) do return nil, "refused to open memory index database (symlink or inaccessible)"
-	db, err = sq.open_readwrite(path)
+	db, err = sq.open_readwrite(path, busy_ms)
 	if err != "" do return nil, err
 	// Cap WAL growth at 8 MiB on RW connections so long-lived RO handles don't pin an unbounded -wal.
 	_ = sq.exec(db, "PRAGMA journal_size_limit = 8388608;")
 
-	migrated, serr := memory_ensure_schema(db, in_tx = false)
+	migrated, serr := memory_ensure_schema(db, in_tx = false, from_worker = from_worker, notes_roots = notes_roots)
 	if serr != "" {
 		sq.close(db)
 		return nil, serr
@@ -731,14 +731,14 @@ memory_index_db_check :: proc(db: ^sq.DB) -> string {
 		{"invalid tool fact columns", `SELECT 1 WHERE 2 != (SELECT count(*) FROM pragma_table_info('tool_calls')
 			WHERE name IN ('fact_ver','fact_bits') AND type='INTEGER' AND "notnull"=1 AND dflt_value='0')`},
 		{"invalid source", `SELECT 1 FROM sources WHERE path IS NULL OR path='' OR source_id<0
-			OR kind NOT IN ('memory','skill','transcript') OR is_subagent NOT IN (0,1) OR chunks_complete NOT IN (0,1)
+			OR kind NOT IN ('memory','skill','transcript','timeline') OR is_subagent NOT IN (0,1) OR chunks_complete NOT IN (0,1)
 			OR turn_count < CASE WHEN kind='transcript' AND chunks_complete=0 THEN -1 ELSE 0 END
 			OR min(skipped_oversized_lines,size,mtime_ns,updated_at,tool_calls_ver)<0`},
 		{"duplicate source id", `SELECT 1 FROM sources WHERE source_id>0 GROUP BY source_id HAVING count(*)>1`},
 		{"invalid chunk or source", `SELECT 1 FROM chunks c LEFT JOIN sources s ON s.path=c.source_path
 			WHERE s.path IS NULL OR s.is_subagent OR c.kind!=s.kind OR c.harness!=s.harness
 			OR c.account_id!=s.account_id OR c.session_id!=s.session_id
-			OR c.start_pos < CASE WHEN c.kind='transcript' AND c.role='tool' THEN 0 ELSE 1 END
+			OR c.start_pos < CASE WHEN c.kind='timeline' OR (c.kind='transcript' AND c.role='tool') THEN 0 ELSE 1 END
 			OR c.end_pos<c.start_pos`},
 		{"invalid session stats or source", `SELECT 1 FROM session_stats t LEFT JOIN sources s ON s.path=t.source_path
 			WHERE s.path IS NULL OR s.kind!='transcript' OR t.harness!=s.harness OR t.account_id!=s.account_id
@@ -793,7 +793,7 @@ memory_tool_facts_ready :: proc(db: ^sq.DB) -> bool {
 }
 
 @(private = "file")
-memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err: string) {
+memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false, from_worker := false, notes_roots: []Memory_Notes_Root = nil) -> (migrated: bool, err: string) {
 	// Fast read-only check: when schema is already at MEMORY_SCHEMA_VERSION, return without a write lock.
 	cur_ver := memory_read_schema_version(db)
 	if cur_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
@@ -805,16 +805,19 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	}
 
 	prev_ver := ""
-	run_migration_body :: proc(db: ^sq.DB, prev_ver: string) -> (did_work: bool, merr: string) {
+	run_migration_body :: proc(db: ^sq.DB, prev_ver: string, from_worker: bool, notes_roots: []Memory_Notes_Root) -> (did_work: bool, merr: string) {
 		if prev_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
-		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" {
+		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" || prev_ver == "12" {
 			if prev_ver == "9" {
 				if err := memory_migrate_v9_to_v10(db); err != "" do return false, err
 			}
-			if prev_ver != "11" {
+			if prev_ver == "9" || prev_ver == "10" {
 				if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
 			}
 			if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
+			roots := notes_roots
+			if !from_worker && roots == nil do roots = memory_notes_dirs()[:]
+			if err := memory_migrate_v12_to_v13(db, roots); err != "" do return false, err
 		} else if prev_ver != MEMORY_SCHEMA_VERSION {
 			if derr := memory_create_schema(db, prev_ver); derr != "" do return false, derr
 			if prev_ver != "" {
@@ -840,20 +843,20 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 
 		// Re-check inside BEGIN IMMEDIATE so concurrent openers serialize cleanly.
 		prev_ver = memory_read_schema_version(db)
-		did_work, err = run_migration_body(db, prev_ver)
+		did_work, err = run_migration_body(db, prev_ver, from_worker, notes_roots)
 		if err != "" do return false, err
 		if cerr := sq.commit(db); cerr != "" do return false, cerr
 		ok_tx = true
 	} else {
 		prev_ver = memory_read_schema_version(db)
-		did_work, err = run_migration_body(db, prev_ver)
+		did_work, err = run_migration_body(db, prev_ver, from_worker, notes_roots)
 		if err != "" do return false, err
 	}
 	if !did_work do return false, ""
 
-	// On destructive schema upgrade (e.g. v7/v8 -> v12), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
-	// outside the transaction. In-place additive v9 -> v10 -> v11 -> v12 keeps existing chunks & FTS live without VACUUM.
-	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != "11" && prev_ver != MEMORY_SCHEMA_VERSION {
+	// On destructive schema upgrade (pre-v9 -> v13), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
+	// outside the transaction. In-place additive v9..v12 -> v13 keeps existing chunks & FTS live without VACUUM.
+	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != "11" && prev_ver != "12" && prev_ver != MEMORY_SCHEMA_VERSION {
 		memory_try_vacuum_if_needed(db)
 	}
 
@@ -962,11 +965,79 @@ memory_migrate_v10_to_v11 :: proc(db: ^sq.DB) -> string {
 	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '11');")
 }
 
+@(private = "file")
+memory_table_exists :: proc(db: ^sq.DB, table: string) -> (exists: bool, err: string) {
+	st, perr := sq.prepare_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1")
+	if perr != "" do return false, perr
+	defer sq.finalize(st)
+	sq.bind_text(st, 1, table)
+	rc := sq.step(st)
+	if rc == sq.ROW do return true, ""
+	if rc == sq.DONE do return false, ""
+	return false, strings.clone_from_cstring(sq.errmsg(db), context.temp_allocator)
+}
+
 // Additive in-place migration v11 -> v12: a plain ts_ms index, so the daily expiry delete and the
 // row ceiling walk it instead of scanning and sorting tool_calls inside the write lock.
 @(private = "package")
 memory_migrate_v11_to_v12 :: proc(db: ^sq.DB) -> string {
 	if err := sq.exec(db, MEMORY_TOOL_CALLS_SCHEMA_SQL); err != "" do return err
+	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12');")
+}
+
+// Additive in-place migration v12 -> v13: purge retired MEMORY.md and daily/ rows from curated_fts,
+// chunks, and sources using the caller's immutable notes-root snapshot and memory_archived_path.
+@(private = "package")
+memory_migrate_v12_to_v13 :: proc(db: ^sq.DB, roots: []Memory_Notes_Root) -> string {
+	has_all := true
+	for tbl in ([3]string{"sources", "chunks", "curated_fts"}) {
+		ok, terr := memory_table_exists(db, tbl)
+		if terr != "" do return terr
+		if !ok {
+			has_all = false
+			break
+		}
+	}
+	if has_all && len(roots) > 0 {
+		paths := make([dynamic]string, context.temp_allocator)
+		st, perr := sq.prepare_any(db, "SELECT path FROM sources WHERE kind = 'memory'")
+		if perr != "" do return perr
+		defer sq.finalize(st)
+		for {
+			rc := sq.step(st)
+			if rc == sq.DONE do break
+			if rc != sq.ROW do return strings.clone_from_cstring(sq.errmsg(db), context.temp_allocator)
+			p := sq.column_text(st, 0)
+			if p == "" do continue
+			for r in roots {
+				if within(p, r.dir) {
+					if memory_archived_path(p, r.dir, r.kind) {
+						append(&paths, strings.clone(p, context.temp_allocator))
+					}
+					break
+				}
+			}
+		}
+		if len(paths) > 0 {
+			del_fts, e0 := sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
+			if e0 != "" do return e0
+			defer sq.finalize(del_fts)
+			del_chk, e1 := sq.prepare_any(db, "DELETE FROM chunks WHERE source_path = ?1")
+			if e1 != "" do return e1
+			defer sq.finalize(del_chk)
+			del_src, e2 := sq.prepare_any(db, "DELETE FROM sources WHERE path = ?1")
+			if e2 != "" do return e2
+			defer sq.finalize(del_src)
+			for p in paths {
+				for stmt in ([3]^sq.Stmt{del_fts, del_chk, del_src}) {
+					sq.reset(stmt)
+					sq.clear_bindings(stmt)
+					sq.bind_text(stmt, 1, p)
+					if step := sq.step(stmt); step != sq.DONE do return strings.clone_from_cstring(sq.errmsg(db), context.temp_allocator)
+				}
+			}
+		}
+	}
 	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '" + MEMORY_SCHEMA_VERSION + "');")
 }
 
@@ -1263,7 +1334,7 @@ memory_is_doc_ext :: proc(name: string) -> bool {
 	return strings.has_suffix(low, ".md") || strings.has_suffix(low, ".markdown") || strings.has_suffix(low, ".txt")
 }
 
-@(private = "file")
+@(private = "package")
 Memory_Notes_Root :: struct {
 	dir:  string,
 	kind: string,
@@ -1331,12 +1402,20 @@ memory_rel_title :: proc(real, base_real: string) -> string {
 }
 
 @(private = "file")
+memory_archived_path :: proc(path, root, kind: string) -> bool {
+	if kind != "memory" || len(path) <= len(root) do return false
+	rel := strings.to_lower(path[len(root):], context.temp_allocator)
+	return rel == "/memory.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
+}
+
+@(private = "file")
 memory_notes_match :: proc(path: string) -> (rel_title, root_real: string, ok: bool) {
 	if path == "" || memory_is_symlink(path) do return "", "", false
 	real := fs_real(path)
 	if real == "" do return "", "", false
 	for r in memory_notes_dirs() {
 		if within(real, r.dir) {
+			if memory_archived_path(real, r.dir, r.kind) do return "", "", false
 			return memory_rel_title(real, r.base), r.dir, true
 		}
 	}
@@ -1445,6 +1524,7 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_
 	for name in names {
 		if memory_sync_stopping() do return
 		full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), name)
+		if memory_archived_path(full, root_real, kind) do continue
 		sb, lok := memory_lstat(full)
 		if !lok || posix.S_ISLNK(sb.st_mode) do continue
 		if posix.S_ISDIR(sb.st_mode) {
@@ -2859,7 +2939,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		memory_sync_test_in_pass_gate()
 	}
 	t0 := time.tick_now()
-	db, oerr := memory_open_db(job.db_path, from_worker = true)
+	db, oerr := memory_open_db(job.db_path, from_worker = true, notes_roots = job.notes_roots[:])
 	if oerr != "" do return stats, oerr
 	defer sq.close(db)
 
@@ -2872,7 +2952,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		ok_tx := false
 		defer if !ok_tx do sq.rollback(db)
 		if derr := memory_drop_tables(db); derr != "" do return stats, derr
-		if _, serr := memory_ensure_schema(db, in_tx = true); serr != "" do return stats, serr
+		if _, serr := memory_ensure_schema(db, in_tx = true, from_worker = true, notes_roots = job.notes_roots[:]); serr != "" do return stats, serr
 		if cerr := sq.commit(db); cerr != "" do return stats, cerr
 		ok_tx = true
 		sync.lock(&memory_sync.mu)
@@ -2918,7 +2998,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			SELECT s.path, s.mtime_ns, s.size, s.inode, s.account_label, s.harness, s.tool_calls_ver, s.is_subagent, s.account_id,
 			       COALESCE(ss.end_error_sig, '') != ''
 			FROM sources s
-			LEFT JOIN session_stats ss ON ss.source_path = s.path`); perr == "" && st != nil {
+			LEFT JOIN session_stats ss ON ss.source_path = s.path WHERE s.kind != 'timeline'`); perr == "" && st != nil {
 			rc := sq.step(st)
 			for ; rc == sq.ROW; rc = sq.step(st) {
 				p := sq.column_text(st, 0)
@@ -3102,6 +3182,13 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 	}
 
 	if !memory_sync_stopping() {
+		// Use the worker's data-directory snapshot, never live core state.
+		tree, terr := memory_tree_open(snapshot_path = fmt.tprintf("%s/%s", filepath.dir(job.db_path), MEMORY_TREE_DB_NAME))
+		if terr != "" do return stats, terr
+		if tree != nil {
+			defer sq.close(tree)
+			if perr := memory_tree_project_fts(db, tree); perr != "" do return stats, perr
+		}
 		now_prune := time.time_to_unix(time.now())
 		pruned_n, perr := memory_prune_expired_transcript_chunks(db, now_prune, job.retention_days)
 		if perr == "" do pruned += pruned_n
@@ -4027,6 +4114,7 @@ memory_excerpt_centered :: proc(body: string, query_tokens: []string, max_bytes 
 // ---- caller scoping ----
 
 Memory_Scope :: struct {
+	allow_atlas_timeline: bool,
 	is_project_tab: bool,
 	own_project:    string, // canonical tab root, independent of links and requested filters
 	allowed_projects: []string, // canonical roots; empty only for unrestricted non-project callers
@@ -4207,6 +4295,7 @@ memory_caller_may_search :: proc(caller: Caller, c: Memory_Search) -> bool {
 memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Memory_Scope, err: string) {
 	is_local := memory_is_local_user(caller)
 	is_atlas := memory_caller_is_atlas(caller)
+	sc.allow_atlas_timeline = is_local || is_atlas
 	if c.all_accounts && !is_local && !is_atlas {
 		return sc, "all_accounts is only allowed for the local user or Atlas"
 	}
@@ -4310,6 +4399,10 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 @(private = "package")
 memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, row_project_path: string, row_canonical_project := "") -> bool {
 	if kind == "memory" || kind == "skill" do return true
+	if kind == "timeline" {
+		sc, err := memory_resolve_search_scope(caller, {})
+		return err == "" && row_canonical_project != "" && (sc.allow_atlas_timeline || row_canonical_project != "atlas") && memory_scope_allows_project(sc, row_canonical_project)
+	}
 	if kind != "transcript" do return false
 
 	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return true
@@ -4430,8 +4523,8 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 	t0 := time.tick_now()
 	q := strings.trim_space(c.query)
 	if q == "" do return fail("query is empty"), false
-	if c.kind != "" && c.kind != "transcript" && c.kind != "memory" && c.kind != "skill" {
-		return fail("kind must be transcript, memory, or skill"), false
+	if c.kind != "" && c.kind != "transcript" && c.kind != "memory" && c.kind != "skill" && c.kind != "timeline" {
+		return fail("kind must be transcript, memory, skill, or timeline"), false
 	}
 	if c.harness != "" && c.harness != "claude" && c.harness != "pi" && c.harness != "codex" && c.harness != "copilot" {
 		return fail("harness must be claude, pi, codex, or copilot"), false
@@ -4798,6 +4891,42 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	if !memory_scope_allows_row(caller, row.kind, row.harness, row.account_id, row.project_path, row.canonical_project) {
 		return open_fail(caller, t0)
 	}
+	finish_open :: proc(id: string, row: Chunk_Row, content: string, out_start, out_end: int, t0: time.Tick, caller: Caller) -> (Result, bool) {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_byte(&b, '{')
+		strings.write_string(&b, `"id":`); json_quote(&b, id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, row.kind)
+		if row.harness != "" {
+			strings.write_string(&b, `,"harness":`); json_quote(&b, row.harness)
+		}
+		strings.write_string(&b, `,"date":`); json_quote(&b, row.date)
+		if proj := memory_project_label(row.canonical_project != "" ? row.canonical_project : row.project_path); proj != "" {
+			strings.write_string(&b, `,"project":`); json_quote(&b, proj)
+		}
+		if row.account_label != "" {
+			strings.write_string(&b, `,"account":`); json_quote(&b, row.account_label)
+		}
+		if row.title != "" {
+			strings.write_string(&b, `,"title":`); json_quote(&b, memory_sanitize_title(row.title))
+		}
+		fmt.sbprintf(&b, `,"line_or_turn_start":%d,"line_or_turn_end":%d,"fenced":true,"note":`, out_start, out_end)
+		json_quote(&b, MEMORY_DATA_NOTE)
+		strings.write_string(&b, `,"content":`); json_quote(&b, memory_fence(content))
+		strings.write_byte(&b, '}')
+
+		lat_ms := i64(time.duration_milliseconds(time.tick_since(t0)))
+		memory_metrics_append(fmt.tprintf(
+			`{{"ts":%q,"op":"open","caller":%q,"found":true,"latency_ms":%d}}`,
+			log_stamp(time.now()), caller_kind_label(caller.kind), lat_ms,
+		))
+
+		return {ok = true, data = strings.to_string(b)}, false
+	}
+	if row.kind == "timeline" {
+		body, lo, hi, ok := memory_tree_window(row.canonical_project, row.start_pos, c.before, c.after)
+		if !ok do return open_fail(caller, t0)
+		return finish_open(id, row, body, lo, hi, t0, caller)
+	}
 	if row.role == "tool" {
 		eff_canon_proj := row.canonical_project != "" ? row.canonical_project : scope_canonical_project(row.project_path)
 		if !memory_caller_may_include_tools(caller, eff_canon_proj) {
@@ -4992,35 +5121,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		in_read_tx = false
 	}
 
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_byte(&b, '{')
-	strings.write_string(&b, `"id":`); json_quote(&b, id)
-	strings.write_string(&b, `,"kind":`); json_quote(&b, row.kind)
-	if row.harness != "" {
-		strings.write_string(&b, `,"harness":`); json_quote(&b, row.harness)
-	}
-	strings.write_string(&b, `,"date":`); json_quote(&b, row.date)
-	if proj := memory_project_label(row.canonical_project != "" ? row.canonical_project : row.project_path); proj != "" {
-		strings.write_string(&b, `,"project":`); json_quote(&b, proj)
-	}
-	if row.account_label != "" {
-		strings.write_string(&b, `,"account":`); json_quote(&b, row.account_label)
-	}
-	if row.title != "" {
-		strings.write_string(&b, `,"title":`); json_quote(&b, memory_sanitize_title(row.title))
-	}
-	fmt.sbprintf(&b, `,"line_or_turn_start":%d,"line_or_turn_end":%d,"fenced":true,"note":`, out_start, out_end)
-	json_quote(&b, MEMORY_DATA_NOTE)
-	strings.write_string(&b, `,"content":`); json_quote(&b, memory_fence(content))
-	strings.write_byte(&b, '}')
-
-	lat_ms := i64(time.duration_milliseconds(time.tick_since(t0)))
-	memory_metrics_append(fmt.tprintf(
-		`{{"ts":%q,"op":"open","caller":%q,"found":true,"latency_ms":%d}}`,
-		log_stamp(time.now()), caller_kind_label(caller.kind), lat_ms,
-	))
-
-	return {ok = true, data = strings.to_string(b)}, false
+	return finish_open(id, row, content, out_start, out_end, t0, caller)
 }
 
 memory_rebuild_apply :: proc(c: Memory_Rebuild, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {

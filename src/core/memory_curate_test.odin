@@ -225,12 +225,12 @@ memory_curate_archive_vs_forget :: proc(t: ^testing.T) {
 
 	ui := Caller{kind = .UI}
 
-	r1 := run_command(Remember{text = "Archive-only entry without forgetting", target = "memory"}, ui)
+	r1 := run_command(Remember{text = "Archive-only entry without forgetting", target = "user"}, ui)
 	testing.expect(t, r1.ok)
 	o1, _ := mc_parse_obj(t, r1.data)
 	id1 := mc_str(o1, "id")
 
-	r2 := run_command(Remember{text = "Forget-forever entry blocked later", target = "memory"}, ui)
+	r2 := run_command(Remember{text = "Forget-forever entry blocked later", target = "user"}, ui)
 	testing.expect(t, r2.ok)
 	o2, _ := mc_parse_obj(t, r2.data)
 	id2 := mc_str(o2, "id")
@@ -252,7 +252,7 @@ memory_curate_archive_vs_forget :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/memory/FORGOTTEN.md", notes)), "forget must write FORGOTTEN.md")
 
 	// Subsequent re-add of forgotten text is refused.
-	r_readd := run_command(Remember{text = "Forget-forever entry blocked later", target = "memory"}, ui)
+	r_readd := run_command(Remember{text = "Forget-forever entry blocked later", target = "user"}, ui)
 	testing.expect(t, !r_readd.ok && strings.contains(r_readd.error, "FORGOTTEN.md"), r_readd.error)
 }
 
@@ -294,7 +294,7 @@ memory_curate_move_and_honest_capacity_refusal :: proc(t: ^testing.T) {
 	ui := Caller{kind = .UI}
 	ctl := Caller{kind = .Control}
 
-	// 1. Add agent entry in Recall, warm snapshot, then move to Loaded (memory).
+	// 1. Add agent entry in Recall, warm snapshot, then move to Loaded (user).
 	r_add := run_command(Memory_Write{
 		op      = "add",
 		target  = "recall",
@@ -312,14 +312,14 @@ memory_curate_move_and_honest_capacity_refusal :: proc(t: ^testing.T) {
 	reads_before := memory_snapshot_disk_reads_for_test()
 	gen_before := state.memory_sync_gen
 
-	r_mv := run_command(Memory_Curate{op = "move", id = id, version = 1, to = "memory"}, ui)
-	testing.expectf(t, r_mv.ok, "move to memory failed: %s", r_mv.error)
+	r_mv := run_command(Memory_Curate{op = "move", id = id, version = 1, to = "user"}, ui)
+	testing.expectf(t, r_mv.ok, "move to user failed: %s", r_mv.error)
 	om, _ := mc_parse_obj(t, r_mv.data)
 	testing.expect_value(t, mc_str(om, "id"), id)
 	testing.expect_value(t, mc_int(om, "version"), 2)
 	testing.expect_value(t, mc_str(om, "tier"), "loaded")
-	testing.expect_value(t, mc_str(om, "target"), "memory")
-	testing.expect_value(t, mc_str(om, "file"), "memory/MEMORY.md")
+	testing.expect_value(t, mc_str(om, "target"), "user")
+	testing.expect_value(t, mc_str(om, "file"), "memory/USER.md")
 	testing.expect(t, state.memory_sync_gen > gen_before, "move must bump memory_sync_gen")
 
 	// Snapshot write-through: memory_list sees moved entry immediately with 0 extra disk reads, and src:agent preserved!
@@ -330,14 +330,15 @@ memory_curate_move_and_honest_capacity_refusal :: proc(t: ^testing.T) {
 
 	// 2. Fill USER.md close to 1,500-char cap and verify honest capacity refusal leaves BOTH files untouched!
 	user_path := fmt.tprintf("%s/memory/USER.md", notes)
-	mem_path := fmt.tprintf("%s/memory/MEMORY.md", notes)
+	testing.expect(t, run_command(Memory_Curate{op = "move", id = id, version = 2, to = "recall"}, ui).ok)
+	mem_path := fmt.tprintf("%s/memory/recall/preference.md", notes)
 	filler := strings.repeat("x", 1460, context.temp_allocator)
 	user_before := fmt.tprintf("- [kind:preference v:1 src:user] %s <!-- ^mem_aaaa1111 -->\n", filler)
 	_ = os.write_entire_file(user_path, transmute([]u8)user_before)
 	mem_before_bytes, _ := os.read_entire_file(mem_path, context.temp_allocator)
 	mem_before := string(mem_before_bytes)
 
-	r_cap := run_command(Memory_Curate{op = "move", id = id, version = 2, to = "user"}, ui)
+	r_cap := run_command(Memory_Curate{op = "move", id = id, version = 3, to = "user"}, ui)
 	testing.expect(t, !r_cap.ok, "over-capacity move to USER.md must fail honestly")
 	ocap, ok_cap := mc_parse_obj(t, r_cap.data)
 	testing.expect(t, ok_cap)
@@ -451,7 +452,7 @@ memory_curate_move_undo_restores_both_files :: proc(t: ^testing.T) {
 	ui := Caller{kind = .UI}
 	ctl := Caller{kind = .Control}
 
-	// Add entry to recall/preference.md, then move to MEMORY.md (brand new destination).
+	// Add entry to recall/preference.md, then move to USER.md (brand new destination).
 	r_add := run_command(Memory_Write{
 		op     = "add",
 		target = "recall",
@@ -463,21 +464,21 @@ memory_curate_move_undo_restores_both_files :: proc(t: ^testing.T) {
 	oa, _ := mc_parse_obj(t, r_add.data)
 	id := mc_str(oa, "id")
 
-	r_mv := run_command(Memory_Curate{op = "move", id = id, version = 1, to = "memory"}, ui)
+	r_mv := run_command(Memory_Curate{op = "move", id = id, version = 1, to = "user"}, ui)
 	testing.expectf(t, r_mv.ok, "move failed: %s", r_mv.error)
 	om, _ := mc_parse_obj(t, r_mv.data)
 	cid := u64(mc_int(om, "change_id"))
 	testing.expect(t, cid > 0, "move must return ledger change_id")
 
-	// Undo the move via ledger_undo{change_id = cid}: MUST restore BOTH MEMORY.md and recall/preference.md!
+	// Undo the move via ledger_undo{change_id = cid}: MUST restore BOTH USER.md and recall/preference.md!
 	ru := run_command(Ledger_Undo{change_id = cid}, ui)
 	testing.expectf(t, ru.ok, "ledger_undo move failed: %s", ru.error)
 	ou, _ := mc_parse_obj(t, ru.data)
 	testing.expect_value(t, mc_int(ou, "undone"), 2)
 
-	mem_bytes, _ := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), context.temp_allocator)
+	mem_bytes, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes), context.temp_allocator)
 	rec_bytes, _ := os.read_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes), context.temp_allocator)
-	testing.expect(t, !strings.contains(string(mem_bytes), id), fmt.tprintf("entry should be removed from MEMORY.md after undo, got: %s", string(mem_bytes)))
+	testing.expect(t, !strings.contains(string(mem_bytes), id), fmt.tprintf("entry should be removed from USER.md after undo, got: %s", string(mem_bytes)))
 	testing.expect(t, strings.contains(string(rec_bytes), id), fmt.tprintf("entry should be restored to recall/preference.md after undo, got: %s", string(rec_bytes)))
 
 	// memory_list immediately reflects the undone state (back in recall, absent from loaded).
@@ -487,8 +488,8 @@ memory_curate_move_undo_restores_both_files :: proc(t: ^testing.T) {
 	testing.expect(t, r_recall.ok && strings.contains(r_recall.data, id), r_recall.data)
 
 	// Round 2 P1: Move again, then land a subsequent write on recall/preference.md so the linked
-	// half of the move is superseded. ledger_undo MUST refuse cleanly and leave the entry intact in MEMORY.md!
-	r_mv2 := run_command(Memory_Curate{op = "move", id = id, version = 1, to = "memory"}, ui)
+	// half of the move is superseded. ledger_undo MUST refuse cleanly and leave the entry intact in USER.md!
+	r_mv2 := run_command(Memory_Curate{op = "move", id = id, version = 1, to = "user"}, ui)
 	testing.expectf(t, r_mv2.ok, "second move failed: %s", r_mv2.error)
 	om2, _ := mc_parse_obj(t, r_mv2.data)
 	cid2 := u64(mc_int(om2, "change_id"))
@@ -506,8 +507,8 @@ memory_curate_move_undo_restores_both_files :: proc(t: ^testing.T) {
 	ru2 := run_command(Ledger_Undo{change_id = cid2}, ui)
 	testing.expect(t, !ru2.ok, "paired undo must refuse when linked file changed after move")
 	testing.expect(t, strings.contains(ru2.error, "superseded"), fmt.tprintf("expected superseded error, got: %s", ru2.error))
-	mem_after, _ := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), context.temp_allocator)
-	testing.expect(t, strings.contains(string(mem_after), id), "entry must remain intact in MEMORY.md when paired undo is refused")
+	mem_after, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes), context.temp_allocator)
+	testing.expect(t, strings.contains(string(mem_after), id), "entry must remain intact in USER.md when paired undo is refused")
 
 	// Round 2 P2: Unlocking a locked entry in an already over-cap USER.md MUST succeed because it shrinks the file.
 	user_path := fmt.tprintf("%s/memory/USER.md", notes)

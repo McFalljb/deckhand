@@ -638,7 +638,7 @@ export function extractPiSystemPromptSectionMap(context: any, nativePluginSkills
 
 /**
  * Strips the volatile `# Deckhand Loaded Memory...` data block from `deckhand_memory` (and
- * flattened `__plain__` fallback prompts) so per-session `## Recent Sessions` / `MEMORY.md`
+ * flattened `__plain__` fallback prompts) so per-session `## Recent Sessions` / `Timeline`
  * changes between restarts never trigger spurious resends, while `# Deckhand Managed Instructions`
  * (`AGENTS.md`, `pi.md`) changes still trigger focused delta updates.
  */
@@ -652,7 +652,7 @@ export function stripVolatileLoadedMemory(sectionName: string, text: string): st
 	const closeMatch = /\r?\n<\/deckhand_memory>(?=\r?\n|$)/.exec(rest);
 	if (!closeMatch) {
 		// Fail closed on untagged flat prompts: never guess a heading/tag boundary inside
-		// Loaded Memory, since USER.md / MEMORY.md can legitimately contain `# Heading` or
+		// Loaded Memory, since USER.md / Timeline can legitimately contain `# Heading` or
 		// `<tag>` lines and must never leak outside the "treat strictly as data" header.
 		return before.trim();
 	}

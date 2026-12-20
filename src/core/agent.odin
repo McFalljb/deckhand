@@ -451,7 +451,7 @@ atlas_frontmatter :: proc() -> string {
 
 // Writes path with text, never over an existing file (O_EXCL); true when
 // the file is there afterwards.
-@(private = "file")
+@(private = "package")
 write_new :: proc(path, text: string) -> bool {
 	if os.exists(path) do return true
 	os.make_directory_all(filepath.dir(path), {.Read_User, .Write_User, .Execute_User})

@@ -525,8 +525,14 @@ tree is refused unless that node's action is unchanged.
     harness overlays. `attention.pending_proposals` counts just the agent proposals.
   - `atlas.status` gives the current `model` and `pending_proposals` count.
     `atlas.memory.atlas_learns` is the Agent memory switch; only the Mac can change it.
+    `atlas.memory.capacities` reports `user_used` and `user_cap` for USER.md. The bundled
+    local Atlas window reads `memory_timeline` results from `window.last_result`, not
+    the shared selector. Use `pending_only` for counts, `project_id` or `scope` for
+    rows and `block` for zoom. Only a local user can `memory_forget_block` on a summary
+    (`scope`, `lo`, `width`).
   - `status.allowed` exposes command permissions for `mod_check`, `restart_without_mods`,
-    `set_atlas_learns`, `set_prompt_recall`, `set_project_memory_link` and `panel.action` in every scope.
+    `set_atlas_learns`, `set_prompt_recall`, `set_project_memory_link`, `memory_timeline`,
+    `memory_forget_block` and `panel.action` in every scope.
     `status.allowed["panel.action"]` enables Inspector row buttons and prompt fields for the
     local user and paired browsers, not hubs. A row’s `asks` still requires confirmation.
     On web it also covers `job_save`, `proposal_approve`, `proposal_dismiss`, `action_item_answer`,

@@ -122,6 +122,7 @@ MOD_DENIED_COMMANDS := [?]string {
 	"cancel_confirmation",
 	"ledger_list",
 	"ledger_check",
+	"memory_note", "memory_timeline", "memory_nap",
 	"memory_write",
 	"remember",
 	"memory_loaded",

@@ -1,6 +1,7 @@
 #+build darwin
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -321,4 +322,93 @@ client_live_mirror_resyncs_on_local_root_change :: proc(t: ^testing.T) {
 		client_live_mirror(time.tick_add(t0, time.Duration(200 + i * 16) * time.Millisecond))
 	}
 	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 2)
+}
+
+// P1 #1: In single-process (!client_separate()) mode, editor_tick() draining FSEvents
+// paths invalidates library_store (.Instructions, .Profiles_Global, .Watch_Dirs) and
+// skills_snapshot just like separate-core Fs_Changed does.
+@(test)
+editor_tick_in_process_invalidates_library_store :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	@(static) captured_cb: proc "c" (path: cstring, flags: u32)
+	captured_cb = nil
+	saved_hook := watch_set_hook
+	saved_folders := watch_folders_for_test("")
+	saved_home_dir := state.settings.home_dir
+	saved_replica := core.replica_process
+	defer {
+		state.settings.home_dir = saved_home_dir
+		core.replica_process = saved_replica
+		core.library_store_reset()
+		core.skills_snapshot_invalidate()
+		watch_set_hook = saved_hook
+		watch_folders_for_test(saved_folders)
+		watch_pending_clear_for_test()
+	}
+	watch_set_hook = proc(folders: []string, cb: proc "c" (path: cstring, flags: u32)) -> bool {
+		captured_cb = cb
+		return true
+	}
+	core.replica_process = false
+	testing.expect(t, !client_separate(), "test runs in single-process mode")
+
+	base := test_dir("inproc-fsev-lib")
+	notes := fmt.tprintf("%s/notes", base)
+	inst_dir := fmt.tprintf("%s/instructions", notes)
+	agents_dir := fmt.tprintf("%s/agents", inst_dir)
+	sk_dir := fmt.tprintf("%s/skills/inproc-sk", notes)
+	for d in ([]string{agents_dir, sk_dir}) do os.make_directory_all(d)
+	agents_md := fmt.tprintf("%s/AGENTS.md", inst_dir)
+	prof_md := fmt.tprintf("%s/inproc-bot.md", agents_dir)
+	sk_md := fmt.tprintf("%s/SKILL.md", sk_dir)
+	testing.expect_value(t, os.write_entire_file(agents_md, transmute([]u8)string("- v1 inproc\n")), nil)
+	testing.expect_value(t, os.write_entire_file(sk_md, transmute([]u8)string("---\nname: inproc-sk\ndescription: v1 skill desc\n---\nBody.\n")), nil)
+
+	state.settings.home_dir = notes
+	core.library_store_reset()
+	core.skills_snapshot_invalidate()
+
+	// Single-process editor_tick() must automatically register <notes>/{instructions,skills}
+	// with FSEvents without any manual watch_folders_for_test call.
+	editor_tick()
+	testing.expect(t, captured_cb != nil, "editor_tick automatically registered FSEvents callback")
+	has_inst_watch := false
+	has_sk_watch := false
+	for wf in watched_folders() {
+		if wf == core.fs_real(inst_dir) do has_inst_watch = true
+		if wf == core.fs_real(fmt.tprintf("%s/skills", notes)) do has_sk_watch = true
+	}
+	testing.expect(t, has_inst_watch && has_sk_watch, "editor_tick automatically watched managed library dirs")
+
+	// Warm .Instructions, .Profiles_Global, .Watch_Dirs, and skills_snapshot.
+	tf1, ok1, _ := core.library_instructions_file("AGENTS.md")
+	testing.expect(t, ok1 && strings.contains(tf1.text, "v1 inproc"))
+	testing.expect_value(t, len(core.library_subagent_custom_profiles()), 0)
+	_ = core.library_store_watch_dirs()
+	r_sk1 := core.run_command(core.Skill_List{}, {kind = .UI})
+	defer delete(r_sk1.data)
+	testing.expect(t, r_sk1.ok && strings.contains(r_sk1.data, "v1 skill desc"), r_sk1.data)
+	wd_loads_before := core.library_store_stats().loads[.Watch_Dirs]
+
+	// Write external edits directly to disk.
+	testing.expect_value(t, os.write_entire_file(agents_md, transmute([]u8)string("- v2 external\n")), nil)
+	testing.expect_value(t, os.write_entire_file(prof_md, transmute([]u8)string("---\ndescription: Inproc Bot\n---\nBody.\n")), nil)
+	testing.expect_value(t, os.write_entire_file(sk_md, transmute([]u8)string("---\nname: inproc-sk\ndescription: v2 skill desc\n---\nBody.\n")), nil)
+
+	// Queue FSEvents via the captured callback and drain through editor_tick().
+	for p in ([]string{agents_md, prof_md, inst_dir, sk_md}) {
+		captured_cb(strings.clone_to_cstring(p, context.temp_allocator), 0)
+	}
+	editor_tick()
+
+	tf2, ok2, _ := core.library_instructions_file("AGENTS.md")
+	testing.expect(t, ok2 && strings.contains(tf2.text, "v2 external"), tf2.text)
+	profs := core.library_subagent_custom_profiles()
+	testing.expect(t, len(profs) == 1 && profs[0].slug == "inproc-bot", "editor_tick invalidated global profiles")
+	_ = core.library_store_watch_dirs()
+	testing.expect(t, core.library_store_stats().loads[.Watch_Dirs] > wd_loads_before, "editor_tick invalidated watch dirs")
+	r_sk2 := core.run_command(core.Skill_List{}, {kind = .UI})
+	defer delete(r_sk2.data)
+	testing.expect(t, r_sk2.ok && strings.contains(r_sk2.data, "v2 skill desc"), r_sk2.data)
+	testing.expect_value(t, core.library_store_check(), "")
 }

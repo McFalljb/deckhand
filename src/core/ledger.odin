@@ -283,6 +283,7 @@ ledger_reset :: proc(dir_override := "") {
 	ledger_store.dir_override = dir_override != "" ? strings.clone(dir_override, runtime.heap_allocator()) : ""
 	ledger_write_fail_hook = nil
 	ledger_sync_fail_hook = nil
+	library_store_invalidate_all()
 }
 
 // Returns whether `id` is tracked in the ledger, whether its on-disk hash matches the
@@ -2364,8 +2365,15 @@ ledger_record_undoable_removal_internal :: proc(
 		err = "file changed during reset"
 	} else if posix.unlinkat(pfd, strings.clone_to_cstring(filepath.base(canon), context.temp_allocator), {}) != .OK {
 		err = "cannot remove file"
-	} else if !ledger_sync_directory_fd(pfd) {
-		return e.change_id, false, "file removed; directory durability uncertain, backup retained"
+	} else {
+		// The file is unlinked on disk; invalidate the in-memory library cache immediately
+		// even if the follow-up directory fsync returns an error. Pass touch_skills = false
+		// because ledger_store.write_mu is held (avoids ledger_store.write_mu -> skills_mu).
+		library_store_note_path_changed(canon, bump_cp = true, touch_skills = false)
+		if archive_path != "" do library_store_note_path_changed(archive_path, bump_cp = true, touch_skills = false)
+		if !ledger_sync_directory_fd(pfd) {
+			return e.change_id, false, "file removed; directory durability uncertain, backup retained"
+		}
 	}
 	if err != "" {
 		sync.lock(&ledger_store.mu)
@@ -2532,35 +2540,143 @@ ledger_changes_list :: proc(limit: int) -> Result {
 }
 
 @(private = "file")
-ledger_list_json :: proc(filter_kind: Maybe(Ledger_Kind), limit: int, entries, prev_snapshot: bool) -> string {
+Ledger_Change_Extra :: struct {
+	group_id:  u64,
+	bad_link:  bool,
+	bad_group: bool,
+}
+
+@(private = "file")
+ledger_list_collect_raw :: proc(
+	filter_kind: Maybe(Ledger_Kind),
+	limit: int,
+	include_entries, prev_snapshot: bool,
+	extras: ^[dynamic]Ledger_Change_Extra = nil,
+	allocator := context.temp_allocator,
+) -> (out: Atlas_Wire_Ledger_List) {
 	sync.lock(&ledger_store.mu)
 	defer sync.unlock(&ledger_store.mu)
 	ledger_ensure_loaded_locked()
 
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"rejected":%v`, ledger_store.data.groups_invalid)
+	out.rejected = ledger_store.data.groups_invalid
 	if ledger_store.reject_reason != "" {
-		strings.write_string(&b, `,"reject_reason":`)
-		json_quote(&b, ledger_store.reject_reason)
+		out.reject_reason = strings.clone(ledger_store.reject_reason, allocator)
 	}
-	strings.write_string(&b, `,"entries":[`)
-	n_entries := 0
-	if entries do for e in ledger_store.data.entries {
-		if ledger_retired(e) do continue
-		if fk, has := filter_kind.?; has && e.kind != fk do continue
-		if n_entries > 0 do strings.write_byte(&b, ',')
-		n_entries += 1
-		write_ledger_entry(&b, e, include_internal = false, include_prev_snapshot = prev_snapshot)
+	if include_entries {
+		ents := make([dynamic]Atlas_Wire_Ledger_Entry, 0, len(ledger_store.data.entries), allocator)
+		for e in ledger_store.data.entries {
+			if ledger_retired(e) do continue
+			if fk, has := filter_kind.?; has && e.kind != fk do continue
+			append(&ents, Atlas_Wire_Ledger_Entry{
+				id                 = strings.clone(e.id, allocator),
+				kind               = LEDGER_KIND_NAMES[e.kind],
+				path               = strings.clone(e.path, allocator),
+				hash               = strings.clone(e.hash, allocator),
+				status             = LEDGER_STATUS_NAMES[e.status],
+				who                = strings.clone(e.who, allocator),
+				why                = strings.clone(e.why, allocator),
+				diff_summary       = strings.clone(e.diff_summary, allocator),
+				prev_hash          = strings.clone(e.prev_hash, allocator),
+				prev_snapshot_path = prev_snapshot ? strings.clone(e.prev_snapshot_path, allocator) : "",
+				ts                 = e.ts,
+				change_id          = e.change_id,
+			})
+		}
+		out.entries = ents[:]
 	}
-	strings.write_string(&b, `],"changes":[`)
-	n_changes := 0
+	cap_changes := max(0, min(limit, len(ledger_store.data.changes)))
+	chs := make([dynamic]Atlas_Wire_Ledger_Change, 0, cap_changes, allocator)
 	#reverse for ch in ledger_store.data.changes {
 		if ledger_retired({kind = ch.kind, id = ch.entry_id}) do continue
 		if fk, has := filter_kind.?; has && ch.kind != fk do continue
-		if n_changes >= limit do break
-		if n_changes > 0 do strings.write_byte(&b, ',')
-		n_changes += 1
-		write_ledger_change(&b, ch)
+		if len(chs) >= limit do break
+		append(&chs, Atlas_Wire_Ledger_Change{
+			change_id        = ch.change_id,
+			entry_id         = strings.clone(ch.entry_id, allocator),
+			kind             = LEDGER_KIND_NAMES[ch.kind],
+			action           = LEDGER_ACTION_NAMES[ch.action],
+			who              = strings.clone(ch.who, allocator),
+			why              = strings.clone(ch.why, allocator),
+			diff_summary     = strings.clone(ch.diff_summary, allocator),
+			ts               = ch.ts,
+			undoable         = ch.undoable,
+			linked_change_id = ch.linked_change_id,
+		})
+		if extras != nil {
+			append(extras, Ledger_Change_Extra{
+				group_id  = ch.group_id,
+				bad_link  = ch.bad_link,
+				bad_group = ch.bad_group,
+			})
+		}
+	}
+	out.changes = chs[:]
+	return
+}
+
+@(private = "package")
+ledger_list_collect :: proc(
+	filter_kind: Maybe(Ledger_Kind),
+	limit: int,
+	include_entries, prev_snapshot: bool,
+	allocator := context.temp_allocator,
+) -> Atlas_Wire_Ledger_List {
+	lim := limit > 0 ? min(limit, LEDGER_MAX_CHANGES) : 50
+	return ledger_list_collect_raw(filter_kind, lim, include_entries, prev_snapshot, nil, allocator)
+}
+
+@(private = "file")
+ledger_list_json :: proc(filter_kind: Maybe(Ledger_Kind), limit: int, entries, prev_snapshot: bool) -> string {
+	extras := make([dynamic]Ledger_Change_Extra, 0, max(0, min(limit, 64)), context.temp_allocator)
+	out := ledger_list_collect_raw(filter_kind, limit, entries, prev_snapshot, &extras, context.temp_allocator)
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"rejected":%v`, out.rejected)
+	if out.reject_reason != "" {
+		strings.write_string(&b, `,"reject_reason":`)
+		json_quote(&b, out.reject_reason)
+	}
+	strings.write_string(&b, `,"entries":[`)
+	for e, i in out.entries {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_byte(&b, '{')
+		strings.write_string(&b, `"id":`); json_quote(&b, e.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, e.kind)
+		strings.write_string(&b, `,"path":`); json_quote(&b, e.path)
+		strings.write_string(&b, `,"hash":`); json_quote(&b, e.hash)
+		strings.write_string(&b, `,"status":`); json_quote(&b, e.status)
+		strings.write_string(&b, `,"who":`); json_quote(&b, e.who)
+		strings.write_string(&b, `,"why":`); json_quote(&b, e.why)
+		strings.write_string(&b, `,"diff_summary":`); json_quote(&b, e.diff_summary)
+		strings.write_string(&b, `,"prev_hash":`); json_quote(&b, e.prev_hash)
+		if prev_snapshot {
+			strings.write_string(&b, `,"prev_snapshot_path":`); json_quote(&b, e.prev_snapshot_path)
+		}
+		strings.write_string(&b, `,"ts":`); strings.write_i64(&b, e.ts)
+		strings.write_string(&b, `,"change_id":`); strings.write_u64(&b, e.change_id)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `],"changes":[`)
+	for ch, i in out.changes {
+		if i > 0 do strings.write_byte(&b, ',')
+		ex := extras[i]
+		strings.write_byte(&b, '{')
+		strings.write_string(&b, `"change_id":`); strings.write_u64(&b, ch.change_id)
+		strings.write_string(&b, `,"entry_id":`); json_quote(&b, ch.entry_id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, ch.kind)
+		strings.write_string(&b, `,"action":`); json_quote(&b, ch.action)
+		strings.write_string(&b, `,"who":`); json_quote(&b, ch.who)
+		strings.write_string(&b, `,"why":`); json_quote(&b, ch.why)
+		strings.write_string(&b, `,"diff_summary":`); json_quote(&b, ch.diff_summary)
+		strings.write_string(&b, `,"ts":`); strings.write_i64(&b, ch.ts)
+		strings.write_string(&b, `,"undoable":`); strings.write_string(&b, ch.undoable ? "true" : "false")
+		if ch.linked_change_id > 0 || ex.bad_link {
+			strings.write_string(&b, `,"linked_change_id":`); strings.write_u64(&b, ch.linked_change_id)
+		}
+		if ex.group_id > 0 || ex.bad_group {
+			strings.write_string(&b, `,"group_id":`); strings.write_u64(&b, ex.group_id)
+		}
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)
@@ -3225,6 +3341,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	done := make([dynamic]Ledger_Member, context.temp_allocator)
 	skipped := make([dynamic]string, context.temp_allocator)
 	defer {
+		if len(done) > 0 do library_store_invalidate_all()
 		for m in done {
 			if m.entry.kind == .Memory {
 				memory_snapshot_invalidate()

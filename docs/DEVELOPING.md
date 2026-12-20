@@ -393,17 +393,32 @@ Releases are built and signed on the release signer's Mac with one command,
 core's tarball (below), which the Mac then checks and signs.
 
 1. Commit everything, `git tag vX.Y.Z`, `git push origin vX.Y.Z`. The push starts the **Linux
-   release tarball** workflow (`.github/workflows/release-linux.yml`, about 90 s).
-2. `scripts/release.sh --version X.Y.Z` (or first `--no-upload`, a dry run into `dist/` that
+   release tarball** workflow (`.github/workflows/release-linux.yml`, about 90 s). The commit must
+   also have a passed run of the **CI** workflow (`ci.yml`): pushes to `main` get one; for a commit
+   that is not on `main` (or a docs-only one, which `ci.yml` skips),
+   `gh workflow run ci.yml --ref vX.Y.Z`.
+2. Optionally, while CI runs: `scripts/release.sh --version X.Y.Z --prepare`. It does the slow
+   parts that need no green CI: the release build and the current release's updater (below).
+3. `scripts/release.sh --version X.Y.Z` (or first `--no-upload`, a dry run into `dist/` that
    uploads nothing, then `--upload-only` to draft what it left there).
-3. Check the draft on GitHub (notes and the six files) and publish it.
+4. Check the draft on GitHub (notes and the six files) and publish it.
 
 What `release.sh` does:
 
 - **Refuses** unless the worktree is clean, HEAD is exactly the tag `vX.Y.Z`, `UPDATE_PUBLIC_KEY`
   is a real key and the key file matches it, and the signing identity is in the keychain.
-- **Builds** with `./build.sh test`, then `DECKHAND_RELEASE=1 ./build.sh` (CEF, no test hooks:
-  below).
+- **Requires CI's tests**: a successful run of `ci.yml` at exactly the tag's commit, for a push or
+  by hand (`workflow_dispatch`). A pull request's run does not count, because it runs only some
+  jobs. A run still going, a failed one or none: refused, saying which. `--run-tests` runs
+  `./build.sh test` here instead, then the time budgets at their own limits as a warning only.
+- **Builds** with `DECKHAND_RELEASE=1 ./build.sh` (CEF, no test hooks: below). The build is reused
+  when `build/release-build.stamp` says `build/` already holds one of exactly this commit. It must
+  come from a clean tree, with the same flags and toolchain (odin, clang, the SDK, node), and
+  `build/Deckhand.app` must still have the CDHash recorded then and verify. That is how `--prepare`
+  saves the release its build. Every check and signing step below runs either way.
+  `--fast-codegen` (or `DECKHAND_RELEASE_FAST_CODEGEN=1`) compiles with one LLVM module per file
+  instead of per package, which saves about a minute. It **changes the shipped code** (no inlining
+  across files within a package), so it is never the default.
 - **Checks** with `scripts/check-release-build.sh` that the window, `deckhand-cli`, and Core.app's
   `deckhand-core`, `deckhand-core-serve` and `deckhand` hold the real update key and no test hook.
 - **Signs** every `Info.plist`'s version, then the code ([Code signing](#code-signing)), and
@@ -417,15 +432,20 @@ What `release.sh` does:
   against the sha256 the run printed and checks its listing and binaries, then signs it with the
   update key.
 - **Tests the update path:** the current release's updater installs the new zip
-  (`tests/scripts/update-from-release.sh`, 1–2 min). A published binary has no update fixtures,
-  so the script builds the updater from the latest release's tag in a temporary worktree (as that
-  tag's update scene does: its window, session holder and background core side by side; the core
-  runs the update, so it is built with the test define), offers it the new zip from `file://` with
-  that tag's throwaway test key, and checks the installed bundle. `--prev TAG` names the tag (0.2.0
-  or later: 0.1.6 and older had no separate core and are not supported); `--skip-prev-updater` is
-  only for a first release.
-- **Drafts** the GitHub Release with `gh --verify-tag` (the tag must be pushed; a re-run replaces a
-  draft's files, never a published release's), then downloads both `.sig`s again and verifies them.
+  (`tests/scripts/update-from-release.sh`, about 20 s once its build is ready). A published binary
+  has no update fixtures, so the script builds the updater from the latest release's tag in a
+  temporary worktree (as that tag's update scene does: its window, session holder and background
+  core side by side; the core runs the update, so it is built with the test define), offers it the
+  new zip from `file://` with that tag's throwaway test key, and checks the installed bundle. That
+  build starts in the background before the release build. It is cached in
+  `~/Library/Caches/deckhand/update-from-release/<tag>-<odin version>-<fingerprint>/` and checked
+  before each use (the tag's commit, each file's sha256); the fingerprint covers odin, clang, the
+  SDK and the script. `--prev TAG` names the tag (0.2.0 or later: 0.1.6 and older had no separate
+  core and are not supported); `--skip-prev-updater` is only for a first release.
+- **Drafts** the GitHub Release with `gh --verify-tag`, only after every check above has passed
+  (the Linux tarball is fetched while the zip is made). The tag must be pushed. A re-run replaces a
+  draft's files, never a published release's. Then it downloads both `.sig`s again and verifies
+  them.
 
 A release, "Deckhand X.Y.Z", carries `deckhand-<version>-macos-arm64.zip` (exactly
 `Deckhand.app`), its `.sha256` and its `.sig`, and `deckhand-core-<version>-linux-x86_64.tar.gz`

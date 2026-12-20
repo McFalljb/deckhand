@@ -87,7 +87,8 @@ extra = sys.argv[5:]
 sys.path.insert(0, tests_dir)
 import unit
 unit.ROOT = repo
-unit.PACKAGES = [("src", "build/fake-test-bin", os.environ.get("UNIT_TEST_PREFIX", ""))]
+unit.PACKAGES = [tuple(p) for p in json.loads(os.environ.get("UNIT_TEST_PACKAGES", "null"))
+                 or [("src", "build/fake-test-bin", os.environ.get("UNIT_TEST_PREFIX", ""))]]
 unit.TIMING = json.loads(timing_json)
 unit.ALONE = json.loads(alone_json)
 unit.SPLIT = json.loads(os.environ.get("UNIT_TEST_SPLIT", "{}"))
@@ -287,6 +288,32 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertLess(secs, 5)
         self.assertIn("unit: all passed", out)
         self.assertNotIn("TIMEOUT", out)
+        # --package: that package's tests only, every one of them, each file's on its own package's
+        # binary even when the other package has a test of the same name (the core's binary writes "core:")
+        os.makedirs(os.path.join(self.tmp, "src", "core"))
+        with open(os.path.join(self.tmp, "src", "core", "fast_test.odin"), "w") as fh:
+            fh.write("package core\n@(test)\nfast_one :: proc(t: ^testing.T) {}\n@(test)\ncore_timing_one :: proc(t: ^testing.T) {}\n")
+        core_bin = os.path.join(self.tmp, "build", "fake-core-bin")
+        with open(core_bin, "w") as fh:
+            fh.write(FAKE_BIN.replace('fh.write(",".join(names)', 'fh.write("core:" + ",".join(names)'))
+        os.chmod(core_bin, 0o755)
+        two = {"UNIT_TIMEOUT": "5", "UNIT_TEST_PACKAGES": json.dumps([["src", "build/fake-test-bin", ""],
+                                                                       ["src/core", "build/fake-core-bin", "core/"]])}
+        for args, want, ran in ((["--package", "src"], "2/2", ["fast_one", "fast_two"]),
+                                (["--package", "src/core"], "2/2", ["core:fast_one", "core:core_timing_one"]),
+                                (["--package", "src", "--timing-only"], "1/1", ["fast_two"]),
+                                (["--package", "src/core", "--timing-only"], "1/1", ["core:core_timing_one"]),
+                                ([], "4/4", ["core:core_timing_one", "core:fast_one", "fast_one", "fast_two"])):
+            os.remove(os.path.join(self.tmp, "ran.txt"))
+            rc, out, _ = self.run_runner(timing=["fast_two", "core_timing_one"], env_extra=two, extra_args=args)
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f"{want} tests ran", out)
+            self.assertEqual(sorted(self.ran().split()), sorted(ran))
+        # Per-package timing keys never collide in unit-times.json ("timing" vs "core/timing").
+        times = json.load(open(os.path.join(self.tmp, "build", "unit-times.json")))
+        self.assertIn("timing", times)
+        self.assertIn("core/timing", times)
+        shutil.rmtree(os.path.join(self.tmp, "src", "core"))
 
         # SPLIT round-robin & cost-balanced.
         self.reset_src()
@@ -339,7 +366,6 @@ class UnitRunnerTimeout(unittest.TestCase):
             ((), {"UNIT_TIMEOUT": "bogus"}, ""),
             (("--timeout", "0"), None, ""),
             (("--package", "src/nope"), None, "unknown package"),
-            (("--package", "src"), None, "--package is for --build-only"),
         ]
         for args, env_extra, want in cases:
             with self.subTest(args=args, env=env_extra):
@@ -577,21 +603,97 @@ class UnitRunnerTimeout(unittest.TestCase):
             p_tagged.kill()
             p_tagged.wait()
 
-        # Shard assignment: deterministic exact partition across shard counts + balanced duration weight.
+        # Shard assignment: deterministic exact partition across shard counts + balanced measured weights
+        # (an unmeasured chunk counts by its number of tests).
         chunks = {
             "holder_client_test": ["t1"], "changes_test": ["t2"], "socket_test": ["t3"], "codex_test": ["t4"],
             "light_many_a": [f"a{i}" for i in range(15)], "light_many_b": [f"b{i}" for i in range(15)],
         }
-        for n_shards in (2, 3, 4):
-            bins_a = unit.assign_shards(chunks, n_shards, timing_weight=unit.TIMING_WEIGHT)
-            bins_b = unit.assign_shards(chunks, n_shards, timing_weight=unit.TIMING_WEIGHT)
-            self.assertEqual(bins_a, bins_b)
-            self.assertEqual(sorted(c for b in bins_a for c in b), sorted(chunks.keys()))
-        bins2 = unit.assign_shards(chunks, 2, timing_weight=unit.TIMING_WEIGHT)
-        w0 = unit.TIMING_WEIGHT + sum(unit.chunk_weight(c, chunks[c]) for c in bins2[0])
-        w1 = sum(unit.chunk_weight(c, chunks[c]) for c in bins2[1])
-        self.assertLess(abs(w0 - w1), 5.0, f"shards unbalanced: shard1={w0:.1f}s shard2={w1:.1f}s")
+        saved = unit.WEIGHTS
+        unit.WEIGHTS = {"holder_client_test": 9.0, "changes_test": 11.5, "socket_test": 3.4, "codex_test": 4.7, "timing": 3.0, "core/timing": 2.0}
+        try:
+            tw = unit.timing_group_weight(3, keys=["timing"])
+            self.assertEqual(tw, 9.0)
+            self.assertEqual(unit.timing_group_weight(3), 15.0)
+            for n_shards in (2, 3, 4):
+                bins_a = unit.assign_shards(chunks, n_shards, timing_weight=tw)
+                bins_b = unit.assign_shards(chunks, n_shards, timing_weight=tw)
+                self.assertEqual(bins_a, bins_b)
+                self.assertEqual(sorted(c for b in bins_a for c in b), sorted(chunks.keys()))
+            bins2 = unit.assign_shards(chunks, 2, timing_weight=tw)
+            w0 = tw + sum(unit.chunk_weight(c, chunks[c]) for c in bins2[0])
+            w1 = sum(unit.chunk_weight(c, chunks[c]) for c in bins2[1])
+            self.assertLess(abs(w0 - w1), 5.0, f"shards unbalanced: shard1={w0:.1f}s shard2={w1:.1f}s")
+        finally:
+            unit.WEIGHTS = saved
+
+        # Shard membership must not depend on local -j / UNIT_JOBS: shard 1 with -j 2 and shard 2
+        # with -j 5 cover every test exactly once (no omissions or duplicates).
+        self.reset_src()
+        os.makedirs(os.path.join(self.tmp, "tests"), exist_ok=True)
+        with open(os.path.join(self.tmp, "tests", "unit-weights.json"), "w") as fh:
+            json.dump({"t0_test": 8.0, "t1_test": 7.0, "t2_test": 6.0, "t3_test": 5.0, "t4_test": 4.0, "t5_test": 3.0, "timing": 3.5}, fh)
+        expected_tests = ["t_timing"]
+        self.write_test_file("perf_test.odin", ["t_timing"])
+        for i in range(6):
+            self.write_test_file(f"t{i}_test.odin", [f"test_{i}"])
+            expected_tests.append(f"test_{i}")
+        ran_all = []
+        for shard, j in (("1/2", "2"), ("2/2", "5")):
+            p = os.path.join(self.tmp, "ran.txt")
+            if os.path.exists(p):
+                os.remove(p)
+            rc, out, _ = self.run_runner(timing=["t_timing"], extra_args=["--shard", shard, "-j", j], env_extra={"UNIT_TIMEOUT": "5"})
+            self.assertEqual(rc, 0, out)
+            ran_all.extend(tok for line in self.ran().split() for tok in line.split(","))
+        self.assertEqual(sorted(ran_all), sorted(expected_tests))
+
+    def test_merge_weights_newest_wins_and_prunes(self):
+        sys.path.insert(0, TESTS_DIR)
+        import unit
+
+        out = os.path.join(self.tmp, "weights.json")
+        with open(out, "w") as fh:
+            json.dump({"a_test": 9.0, "gone_test": 4.0, "timing": 2.0, "timing-1": 1.5}, fh)
+        runs = []
+        for i, times in enumerate(({"a_test": 1.04, "b_test.1": 2.0}, {"b_test.1": 3.0, "core/timing": 1.0})):
+            runs.append(os.path.join(self.tmp, f"times{i}.json"))
+            with open(runs[-1], "w") as fh:
+                json.dump(times, fh)
+        merged = unit.merge_weights(out, runs, known={"a_test", "b_test.1"})
+        self.assertEqual(merged, {"a_test": 1.0, "b_test.1": 3.0, "timing": 2.0, "core/timing": 1.0})
+        self.assertEqual(unit.load_weights(out), merged)  # what was written is what --shard reads
+        self.assertEqual(unit.load_weights(os.path.join(self.tmp, "missing.json")), {})
+
+
+def main_parallel():
+    """Every test in a process of its own, several at once: they mostly wait on timeouts and child
+    processes (~20 s one after the other; each has its own temp folder and runner token). At most
+    half the CPUs at a time: their time bounds are tight, and a loaded machine misses them."""
+    import concurrent.futures as cf
+
+    names = [f"UnitRunnerTimeout.{m}" for m in unittest.TestLoader().getTestCaseNames(UnitRunnerTimeout)]
+
+    def run(n):
+        try:
+            p = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "-q", n], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, timeout=10 * HANG)
+            return n, p.returncode, p.stdout
+        except subprocess.TimeoutExpired as e:
+            return n, -1, f"timed out after {e.timeout} s\n{e.output or ''}"
+
+    with cf.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 2)) as ex:
+        results = list(ex.map(run, names))
+    failed = [n for n, rc, _ in results if rc != 0]
+    for n, rc, out in results:
+        if rc != 0:
+            print(f"--- {n}: FAILED\n{out}")
+    print(f"unit_test: {len(names) - len(failed)}/{len(names)} tests passed (one process each)")
+    sys.exit(1 if failed or not names else 0)
 
 
 if __name__ == "__main__":
+    # no test named (build.sh: `-q` at most): all of them in parallel; else unittest's own command line
+    if all(a == "-q" for a in sys.argv[1:]):
+        main_parallel()
     unittest.main()

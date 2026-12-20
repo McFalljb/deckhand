@@ -11,8 +11,8 @@
 #   ./build.sh test I/N   the unit tests' shard I of N; shard 1 also runs every other test job
 #   ./build.sh test build [src|src/core]   CI (ci.yml): only what the unit tests run (their binaries,
 #                       the mod host, the UI host, the hooks holder; with a package, its binary only,
-#                       the mod and UI hosts and hooks holder with src/core),
-#                       for `tests/unit.py --no-build --shard I/N` on other machines
+#                       the UI host with src, the mod and UI hosts and hooks holder with src/core),
+#                       for `tests/unit.py --no-build [--package PKG] --shard I/N` after it
 #   ./build.sh test checks   CI (ci.yml): every test job but the unit tests (shard 1's others)
 #   ./build.sh scenes [ARGS]   build, then the test-mode scenes (tests/scenes.py ARGS; e.g.
 #                       --changed, --all, NAME...): docs/TESTING.md
@@ -44,7 +44,7 @@ export MACOSX_DEPLOYMENT_TARGET=$MACOS_MIN
 # Odin's undocumented -internal-module-per-file: one LLVM module per source file instead of one per
 # package, so LLVM uses every core inside the big packages (the window's test binary 23 s -> 10 s, the
 # core's 42 s -> 7 s). Test, debug and probe builds only: a release (-o:speed) stays one module per
-# package, as it ships. Verified on Odin dev-2026-09 (tests/unit.py passes the same flag:
+# package, as it ships (DECKHAND_RELEASE_FAST_CODEGEN=1 below opts out). Verified on Odin dev-2026-09 (tests/unit.py passes the same flag:
 # ODIN_MODULE_PER_FILE there); check it again whenever ODIN_VERSION (.github/workflows) is bumped.
 ODIN_MODULE_PER_FILE=-internal-module-per-file
 
@@ -200,9 +200,14 @@ if [ "$MODE" = debug ] || [ "$MODE" = test ]; then OPT="-o:none $ODIN_MODULE_PER
 DEFINES=""
 if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
   [ "$MODE" = test ] && { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
+  [ "${DECKHAND_NO_CEF:-0}" = 1 ] && { echo "build.sh: DECKHAND_NO_CEF=1 is for development builds, never with DECKHAND_RELEASE=1"; exit 1; }
   [ "${DECKHAND_SKIP_LINK_MINOS:-0}" = 1 ] && { echo "build.sh: DECKHAND_SKIP_LINK_MINOS=1 is for CI's scene builds, never with DECKHAND_RELEASE=1"; exit 1; }
   DEFINES="-define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true"
   export DECKHAND_WEB_REQUIRED=1 # scripts/build-web.sh: no Node is an error, not a placeholder
+  # DECKHAND_RELEASE_FAST_CODEGEN=1 (scripts/release.sh --fast-codegen): the -o:speed compiles one
+  # LLVM module per file, not per package (the app's 100 s -> 35 s). This CHANGES THE SHIPPED CODE
+  # (no inlining across files within a package): opt-in only, never the default.
+  if [ "${DECKHAND_RELEASE_FAST_CODEGEN:-0}" = 1 ] && [ "$MODE" != debug ]; then OPT="-o:speed $ODIN_MODULE_PER_FILE"; fi
 fi
 # the browser client (web/, docs/PROTOCOL.md §5b) into web/dist/, which the core embeds
 scripts/build-web.sh
@@ -521,7 +526,7 @@ test_guards() {
     sh tests/check-scoped-kills-test.sh
   fi
 }
-# the Python tools' tests (a job of their own: tests/unit_test.py alone takes ~25 s, mostly waits)
+# the Python tools' tests (a job of their own: tests/unit_test.py runs its tests in parallel, ~6 s of waits)
 test_runner_tests() {
   # the scenes runner's --changed selection (no app, no git)
   python3 -B tests/scenes_test.py -q
@@ -564,7 +569,7 @@ case "$MODE" in
     if [ "$MODE" = debug ]; then
       test_start app build_app -debug -define:SOKOL_DEBUG=false $ODIN_MODULE_PER_FILE
     else
-      test_start app build_app -o:speed
+      test_start app build_app $OPT
     fi
     test_start core build_core
     # DECKHAND_SKIP_LINK_MINOS=1 (set only by ci.yml's scenes build): the probe is a second full
@@ -629,20 +634,20 @@ case "$MODE" in
       if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
         test_start javascript scripts/test-js.sh
       fi
-      test_start runner-tests test_runner_tests
       test_start guards test_guards
-      test_start targets test_targets
-      test_start wires test_wires
       test_start link-check check_link_minos src
+      # the Lua UI runtime and the headless UI host (src/uilua, tools/deckhand-ui-host)
+      test_start uilua test_uilua
+      test_start wires test_wires
+      test_start runner-tests test_runner_tests
+      test_start targets test_targets
       # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
       test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false $ODIN_MODULE_PER_FILE
       test_start bindings test_bindings
+      # sandboxed Lua 5.4 runtime (`deckhand do`): kept on macOS CI too so Darwin regressions are caught before release
+      test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
       if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
         test_start fake-app build_fake_app
-        # sandboxed Lua 5.4 runtime (`deckhand do`)
-        test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
-        # the Lua UI runtime and the headless UI host (src/uilua, tools/deckhand-ui-host)
-        test_start uilua test_uilua
       fi
     fi
     # every job but the unit tests done (the unit job is not counted): their timing group may start

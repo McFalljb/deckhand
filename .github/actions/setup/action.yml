@@ -61,6 +61,10 @@ runs:
       shell: bash
       run: |
         if [ "$RUNNER_OS" = macOS ]; then
+          # xcrun's default CPATH on the runners is /usr/local/include, which does not exist there:
+          # scripts/cache-archive.sh then cannot prove the compile hermetic and neither reuses nor
+          # caches zstd, SQLite, Lua and Tree-sitter (~35 s of compiles per job). Empty, it can.
+          [ -d /usr/local/include ] || sudo mkdir -p /usr/local/include
           fingerprint=$( { clang --version; xcrun --sdk macosx --show-sdk-build-version; } | shasum -a 256)
         else
           fingerprint=$( { cc --version; getconf GNU_LIBC_VERSION; } | shasum -a 256)
@@ -72,7 +76,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/deckhand-build
-        key: vendor-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.vendor.outputs.toolchain }}-${{ env.ODIN_VERSION }}-${{ hashFiles('scripts/cache-archive.sh', 'scripts/build-vendor.sh', 'scripts/build-tree-sitter.sh', 'scripts/build-zstd.sh', 'scripts/build-sqlite.sh', 'scripts/build-lua.sh', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/lua/**', 'vendor/clay/clay.h', 'vendor/sokol-odin/sokol/c/**') }}
+        key: vendor-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.vendor.outputs.toolchain }}-${{ env.ODIN_VERSION }}-${{ hashFiles('scripts/cache-archive.sh', 'scripts/build-vendor.sh', 'scripts/build-tree-sitter.sh', 'scripts/build-zstd.sh', 'scripts/build-sqlite.sh', 'scripts/build-lua.sh', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/lua/**', 'vendor/clay/clay.h', 'vendor/sokol-odin/sokol/c/**') }}
 
     - name: Set up Node for the embedded web client and integration tests
       if: inputs.web == 'true'

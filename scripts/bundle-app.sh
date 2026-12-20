@@ -156,12 +156,8 @@ if [ -f build/deckhand-core ]; then
   [ -d build/pi ] && cp -R build/pi "$N/Contents/Resources/integrations/pi"
   [ -d build/claude-code ] && cp -R build/claude-code "$N/Contents/Resources/integrations/claude-code"
   [ -d build/copilot ] && cp -R build/copilot "$N/Contents/Resources/integrations/copilot"
-  # inside out: the CLI, then the bundle (which signs its main executable, deckhand-core)
-  [ -f "$N/Contents/MacOS/deckhand" ] && sign_code --identifier dev.deckhand.cli "$N/Contents/MacOS/deckhand"
-  [ -f "$N/Contents/MacOS/deckhand-mod-host" ] && sign_code --identifier dev.deckhand.mod-host "$N/Contents/MacOS/deckhand-mod-host"
-  [ -f "$N/Contents/MacOS/deckhand-ui-host" ] && sign_code --identifier dev.deckhand.ui-host "$N/Contents/MacOS/deckhand-ui-host"
-  [ -f "$N/Contents/MacOS/deckhand-core-serve" ] && sign_code --identifier dev.deckhand.core "$N/Contents/MacOS/deckhand-core-serve"
-  sign_code "$N"
+  # inside out: the nested executables, then the bundle (shared with release.sh via scripts/sign.sh)
+  sign_core_app "$N"
   rm -rf "$CORE_APP.old"
   [ -d "$CORE_APP" ] && mv "$CORE_APP" "$CORE_APP.old"
   mv "$N" "$CORE_APP"

@@ -31,7 +31,10 @@ json_quote :: proc(b: ^strings.Builder, s: string) {
 		case '\r': strings.write_string(b, `\r`)
 		case '\t': strings.write_string(b, `\t`)
 		case 0 ..< 0x20, 0x7f, 0x2028, 0x2029:
-			fmt.sbprintf(b, `\u%04x`, int(r))
+			// \u%04x, written directly (fmt per byte made a file of control bytes slow to quote)
+			HEX := "0123456789abcdef"
+			u := [6]u8{'\\', 'u', HEX[r >> 12 & 0xf], HEX[r >> 8 & 0xf], HEX[r >> 4 & 0xf], HEX[r & 0xf]}
+			strings.write_bytes(b, u[:])
 		case:
 			strings.write_rune(b, r)
 		}

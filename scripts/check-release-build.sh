@@ -139,20 +139,37 @@ imm64() { # OFFSET MATCH BINARY
   printf '%s\n' "$ALLOWED" | grep -qxF -- "$(printf '%s' "$2" | cut -c1-8)"
 }
 
+# One pass over each binary (a release's are tens of MB; a grep per name took 10 s on the app's):
+# every DECKHAND_ and PI_DESK_ name in it, OFFSET:NAME. A hook name is DECKHAND_ and name
+# characters only, so wherever it lies in the binary it lies inside one of those names (a name
+# found runs on over every name character): it is in the binary exactly when it is a substring of
+# one of them.
+T=$(mktemp -d "${TMPDIR:-/tmp}/check-release-build.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+printf '%s\n' "$NAMES" > "$T/hooks"
+printf '%s\n' "$ALLOWED" > "$T/allowed"
 fail=0
 for bin in "$@"; do
   [ -f "$bin" ] || { echo "check-release-build: no file $bin" >&2; fail=1; continue; }
+  # (lower case too: no knob slips past as DECKHAND_x; never pipe grep into sort under sh -e:
+  # a failed or signalled grep must fail closed, not produce an empty match list)
+  rc=0
+  LC_ALL=C grep -aobE '(DECKHAND|PI_DESK)_[A-Za-z0-9_]*' "$bin" > "$T/raw" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "check-release-build: grep failed on $bin (exit $rc)" >&2
+    exit 1
+  fi
+  LC_ALL=C sort -u "$T/raw" > "$T/found"
+  LC_ALL=C awk 'NR == FNR { h[$0] = 1; next } { name = substr($0, index($0, ":") + 1); for (n in h) if (index(name, n)) hit[n] = 1 } END { for (n in hit) print n }' "$T/hooks" "$T/found" > "$T/hit"
   for s in $NAMES --print-token $TEST_PUB; do
-    if LC_ALL=C grep -aqF -- "$s" "$bin"; then
-      echo "check-release-build: $bin holds \"$s\": a test hook in a release build (build it with DECKHAND_RELEASE=1 ./build.sh)" >&2
-      fail=1
-    fi
+    case "$s" in DECKHAND_*) grep -qxF -- "$s" "$T/hit" ;; *) LC_ALL=C grep -aqF -- "$s" "$bin" ;; esac || continue
+    echo "check-release-build: $bin holds \"$s\": a test hook in a release build (build it with DECKHAND_RELEASE=1 ./build.sh)" >&2
+    fail=1
   done
-  # the catch-all: every DECKHAND_ and PI_DESK_ name in it (lower case too: no knob slips past as
-  # DECKHAND_x)
-  for m in $(LC_ALL=C grep -aobE '(DECKHAND|PI_DESK)_[A-Za-z0-9_]*' "$bin" | LC_ALL=C sort -u); do
+  # the catch-all: every name found but the allowed ones (NAME exactly a line of the list)
+  # shellcheck disable=SC2013 # OFFSET:NAME, never a space in it
+  for m in $(LC_ALL=C awk 'NR == FNR { ok[$0] = 1; next } !(substr($0, index($0, ":") + 1) in ok)' "$T/allowed" "$T/found"); do
     off=${m%%:*} s=${m#*:}
-    printf '%s\n' "$ALLOWED" | grep -qxF -- "$s" && continue
     piece16 "$off" "$s" && continue
     imm64 "$off" "$s" "$bin" && continue
     printf '%s\n' "$NAMES" | grep -qxF -- "$s" && continue # reported above

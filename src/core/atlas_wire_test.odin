@@ -386,6 +386,14 @@ atlas_wire_decode_edge_cases :: proc(t: ^testing.T) {
 	strings.write_byte(&b, '}')
 	mo: Atlas_Wire_Memory_Open
 	if wire_check(t, "escapes", strings.to_string(b), &mo) do testing.expect_value(t, mo.content, text)
+	// every rune json_quote escapes as \u: the form it always wrote (\u%04x)
+	for e in rune(0) ..= 0x2029 {
+		if !(e < 0x20 || e == 0x7f || e == 0x2028 || e == 0x2029) || e == '\t' || e == '\n' || e == '\r' do continue
+		in_, q := strings.builder_make(context.temp_allocator), strings.builder_make(context.temp_allocator)
+		strings.write_rune(&in_, e)
+		json_quote(&q, strings.to_string(in_))
+		testing.expect_value(t, strings.to_string(q), fmt.tprintf(`"\u%04x"`, int(e)))
+	}
 	ok_u2, err_u2 := atlas_wire_decode(`{"content":"\u00e9\u2713\ud83d\ude00\/\b\f"}`, &mo)
 	testing.expectf(t, ok_u2 && mo.content == "é✓😀/\b\f", "\\u escapes: %s", err_u2)
 	hit += {.Escapes}

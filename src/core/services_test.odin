@@ -528,7 +528,9 @@ service_reused_group_never_signalled :: proc(t: ^testing.T) {
 // recorded leader (pid and start time equal: the whole group with it) or holds the run lock at
 // SERVICE_RUN_LOCK_FD (in the group or out of it); never the other session's process, never a
 // reader of the file. It ends (Group_Gone) once the lock is free. "" or the first violation; the
-// refusals and kills counted.
+// refusals and kills counted. What must be left alone is checked once at the end, every case's
+// together, a grace after the last cleanup (each case its own run.lock file: a survivor's copy is
+// of an earlier inode, never the lock of a later case).
 @(private = "file")
 svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed, readers: ^int) -> string {
 	s := services_find(fmt.tprintf("u/%s", slug))
@@ -548,6 +550,18 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed, reader
 			time.sleep(5 * time.Millisecond)
 		}
 		return true
+	}
+	// the processes that must still run at the end (never signalled), with their case, and the
+	// sweep's children not reaped yet: the spared killed, the children reaped at the end
+	Spared :: struct {
+		pid:       i32,
+		what, who: string,
+	}
+	spared := make([dynamic]Spared, context.temp_allocator)
+	children := make([dynamic]posix.pid_t, context.temp_allocator)
+	defer {
+		for x in spared do if id, ok := lock_proc_ident(x.pid); ok && strings.has_suffix(id.exe, "/sleep") do posix.kill(posix.pid_t(x.pid), .SIGKILL)
+		for p in children {st: i32; posix.waitpid(p, &st, {})}
 	}
 	// the member's copy of the lock: none, svc-run's (at SERVICE_RUN_LOCK_FD) or a reader's (the
 	// file opened again by its path, at a low fd: tail -f run.lock); in a child, before its exec
@@ -625,18 +639,27 @@ svc_ownership_sweep :: proc(t: ^testing.T, slug: string, refused, killed, reader
 		want_member := (in_group && leader_alive) || (member_lock && lock_kept)
 		why := ""
 		if leader_alive && alive(i32(leader)) do why = "the recorded leader was not signalled"
-		if alive(i32(member)) == want_member do why = fmt.tprintf("the member: signalled %v, want %v", !want_member, want_member)
-		if !alive(i32(other)) do why = "another session's process without the lock was signalled"
+		if want_member && alive(i32(member)) do why = "the member: signalled false, want true"
+		if !want_member do append(&spared, Spared{i32(member), what, "the member: signalled true, want false"})
+		append(&spared, Spared{i32(other), what, "another session's process without the lock was signalled"})
 		if !done do why = "the cleanup did not finish: the lock is still held"
 		if want_member do killed^ += 1
 		else do refused^ += 1
 		if copy == .Reader && lock_kept && !in_group do readers^ += 1 // sometimes: a reader beside a held lock, out of the group
 		refused^ += 1 // the other session's process
-		for p in ([]posix.pid_t{leader, member, other}) do if p > 0 do posix.kill(p, .SIGKILL)
-		for p in ([]posix.pid_t{leader, member, other}) do if p > 0 {st: i32; posix.waitpid(p, &st, {})}
-		if why != "" do return fmt.tprintf("%s: %s", what, why)
+		posix.unlink(path) // the next case's lock: another file
+		if why != "" {
+			for p in ([]posix.pid_t{leader, member, other}) do if p > 0 do posix.kill(p, .SIGKILL)
+			for p in ([]posix.pid_t{leader, member, other}) do if p > 0 {st: i32; posix.waitpid(p, &st, {})}
+			return fmt.tprintf("%s: %s", what, why)
+		}
+		if leader_alive do append(&children, leader) // (a leader that is gone: reaped above)
+		if !in_group do append(&children, member)
+		append(&children, other)
 	}
 	s.m.prev, s.prev = false, {}
+	time.sleep(100 * time.Millisecond) // a signal lands a moment later (alive's grace)
+	for x in spared do if _, ok := lock_proc_ident(x.pid); !ok do return fmt.tprintf("%s: %s", x.what, x.who)
 	return ""
 }
 

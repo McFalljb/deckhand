@@ -32,22 +32,48 @@ trap 'rm -rf "$B"' EXIT
 trap 'rm -rf "$B"; exit 130' INT TERM
 S=$B/$TOP
 mkdir -p "$S" "$OUT"
-# the browser client, embedded in the core (Node 22.18+; never the placeholder in a release)
-DECKHAND_WEB_REQUIRED=1 scripts/build-web.sh
-# shared editor grammars (src/syntax): build/ts.a
-scripts/build-tree-sitter.sh
-# the zstd decoder the core links (src/zstd, vendor/zstd): build/zstd/libzstddec.a
-scripts/build-zstd.sh
-# SQLite the core links, read only (src/sqlite, vendor/sqlite): build/sqlite/libsqlite3.a
-scripts/build-sqlite.sh
-# Lua 5.4.7 for `deckhand do` (src/lua_sandbox, vendor/lua): build/lua/liblua.a
-scripts/build-lua.sh
-odin build src/coremain -out:"$S/deckhand-core-serve" -o:speed -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true -define:DECKHAND_VERSION="$VERSION"
-odin build src/holder -out:"$S/deckhand-core" -o:speed
-odin build tools/deckhand-cli -out:"$S/deckhand" -o:speed
-odin build tools/deckhand-mod-host -out:"$S/deckhand-mod-host" -o:speed
-# the headless Lua UI host and its bundled package (src/core/ui_supervisor.odin finds ui/ beside it)
-odin build tools/deckhand-ui-host -out:"$S/deckhand-ui-host" -o:speed
+# Jobs at once, at most one per core (each -o:speed compile is mostly LLVM on one core): each one's
+# output in $B/logs/NAME.log, printed when it ends; any failure fails the pack once the others end.
+NCPU=$(nproc 2>/dev/null || echo 2)
+mkdir -p "$B/logs"
+JOBS="" NJOBS=0 JOBS_FAILED=0
+job_end() { # PID:NAME
+  if wait "${1%%:*}"; then echo "pack-linux: ${1#*:} done"; else echo "pack-linux: ${1#*:} FAILED"; JOBS_FAILED=1; fi
+  cat "$B/logs/${1#*:}.log"
+}
+job() { # NAME COMMAND...: once fewer than NCPU run (else the oldest one is waited for first)
+  if [ "$NJOBS" -ge "$NCPU" ]; then
+    first=${JOBS%% *}; JOBS=${JOBS#"$first"}; JOBS=${JOBS# }; NJOBS=$((NJOBS - 1))
+    job_end "$first"
+  fi
+  _name=$1; shift
+  "$@" > "$B/logs/$_name.log" 2>&1 &
+  JOBS="${JOBS:+$JOBS }$!:$_name"; NJOBS=$((NJOBS + 1))
+}
+jobs_wait() {
+  for j in $JOBS; do job_end "$j"; done
+  JOBS="" NJOBS=0
+  [ $JOBS_FAILED = 0 ] || { echo "pack-linux: a job failed (above)" >&2; exit 1; }
+}
+# the browser client, embedded in the core (Node 22.18+; never the placeholder in a release); the
+# shared editor grammars (src/syntax): build/ts.a; the zstd decoder the core links (src/zstd,
+# vendor/zstd): build/zstd/libzstddec.a; SQLite the core links, read only (src/sqlite, vendor/sqlite):
+# build/sqlite/libsqlite3.a; Lua 5.4.7 for `deckhand do` (src/lua_sandbox, vendor/lua):
+# build/lua/liblua.a
+job web env DECKHAND_WEB_REQUIRED=1 scripts/build-web.sh
+job tree-sitter scripts/build-tree-sitter.sh
+job zstd scripts/build-zstd.sh
+job sqlite scripts/build-sqlite.sh
+job lua scripts/build-lua.sh
+jobs_wait
+# the core first (the longest), then the holder, the CLI, the mod host and the headless Lua UI host
+# (src/core/ui_supervisor.odin finds its bundled ui/ package beside it)
+job core-serve odin build src/coremain -out:"$S/deckhand-core-serve" -o:speed -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true -define:DECKHAND_VERSION="$VERSION"
+job ui-host odin build tools/deckhand-ui-host -out:"$S/deckhand-ui-host" -o:speed
+job holder odin build src/holder -out:"$S/deckhand-core" -o:speed
+job cli odin build tools/deckhand-cli -out:"$S/deckhand" -o:speed
+job mod-host odin build tools/deckhand-mod-host -out:"$S/deckhand-mod-host" -o:speed
+jobs_wait
 cp -R ui "$S/ui"
 # what pi loads (build.sh's build_pi: its tests stay behind), and the Claude Code plugin
 mkdir "$S/pi"

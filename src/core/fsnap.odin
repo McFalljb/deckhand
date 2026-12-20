@@ -760,6 +760,14 @@ when ODIN_TEST {
 		return fsnap_last_asked
 	}
 
+	// Wakes the thread for a pass now, as a miss does (no poke: no part moves, no gather is gated),
+	// so a test's wait for the next pass need not sit out FSNAP_EVERY.
+	fsnap_wake :: proc() {
+		sync.guard(&fsnap.mu)
+		fsnap.woken = true
+		sync.cond_signal(&fsnap.cond)
+	}
+
 	// Waits until a snapshot newer than gen is out (false after ~10 s).
 	fsnap_wait :: proc(gen: u64) -> bool {
 		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {

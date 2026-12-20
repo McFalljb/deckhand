@@ -172,8 +172,9 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			terminals         = true,
 			isolation_support = .Full,
 			isolation_note    = "Hides user skills, prompts, and built-in MCP per run (--no-skills --no-prompt-templates --no-mcp) while keeping sign-in, sessions, and installed extensions intact.",
-			instruction_order = []Instruction_Layer_Kind{.Native_Unmanaged, .Project, .Shared, .Harness_Addition},
-			project_native    = "AGENTS.md",
+			instruction_order           = []Instruction_Layer_Kind{.Native_Unmanaged, .Project, .Shared, .Harness_Addition},
+			managed_only_tracks_default = true,
+			project_native              = "AGENTS.md",
 			addition_file     = "pi.md",
 		},
 		install = {

@@ -1340,7 +1340,7 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 		}
 	}
 	if has_project {
-		digest := catalog_digest_ids(active[:], out.managed_only_effective, harness == "pi" && out.managed_only_default)
+		digest := catalog_digest_ids(active[:], out.managed_only_effective, catalog_managed_only_tracks_default(harness) && out.managed_only_default)
 		for &t in tools do catalog_runtime(&t.project, pctx, digest, obs, has_tab)
 	}
 	out.tools = tools

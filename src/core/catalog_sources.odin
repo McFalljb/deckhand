@@ -179,7 +179,7 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 	}
 	l.managed_only_default = f.managed_only
 	l.managed_only = catalog_managed_only_effective(&f, l.workspace, harness)
-	l.digest = catalog_digest_ids(active[:], l.managed_only, harness == "pi" && l.managed_only_default)
+	l.digest = catalog_digest_ids(active[:], l.managed_only, catalog_managed_only_tracks_default(harness) && l.managed_only_default)
 	return
 }
 

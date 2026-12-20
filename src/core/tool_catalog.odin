@@ -650,6 +650,11 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 	return
 }
 
+catalog_managed_only_tracks_default :: proc(harness: string) -> bool {
+	a, ok := harness_adapter_find(harness)
+	return ok && a.managed_only_tracks_default
+}
+
 // The digest a tab applies: the tools on in one workspace for one harness, plus effective isolation policy.
 catalog_digest :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context) -> string {
 	ids := make([dynamic]string, context.temp_allocator)
@@ -657,7 +662,7 @@ catalog_digest :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context)
 		r := catalog_resolve(f, defs, ctx, d.id)
 		if r.on do append(&ids, d.id)
 	}
-	return catalog_digest_ids(ids[:], catalog_managed_only_effective(f, ctx.workspace, ctx.harness), ctx.harness == "pi" && f.managed_only)
+	return catalog_digest_ids(ids[:], catalog_managed_only_effective(f, ctx.workspace, ctx.harness), catalog_managed_only_tracks_default(ctx.harness) && f.managed_only)
 }
 
 catalog_digest_ids :: proc(ids: []string, managed_only := false, managed_only_default := false) -> string {

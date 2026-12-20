@@ -631,7 +631,7 @@ local function isolation_policy(p, st, project)
 		local def_label = p.managed_only_default and "On" or "Off"
 		control = N(k.toolbar, {key = "controls", label = "Only what Deckhand assigns", gap = 4},
 			ui.text{key = "title", "Only what Deckhand assigns", weight = "medium"},
-			chip("managed-only:inherit", "Inherit (" .. def_label .. ")", here == "inherit",
+			chip("managed-only:inherit", "Default (" .. def_label .. ")", here == "inherit",
 				p.manage and deck.act("catalog_set_policy", {project_id = project.id, managed_only = "inherit"}) or nil, not p.manage),
 			chip("managed-only:on", "On", here == "on",
 				p.manage and deck.act("catalog_set_policy", {project_id = project.id, managed_only = "on"}) or nil, not p.manage),

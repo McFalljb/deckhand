@@ -145,7 +145,8 @@ Harness_Adapter :: struct {
 	name:              string,
 	builtin:           bool,
 	terminals:         bool, // runs in a terminal tab
-	global_only:       bool, // uses one shared profile across projects (e.g. agy): only library defaults apply
+	global_only:                 bool, // uses one shared profile across projects (e.g. agy): only library defaults apply
+	managed_only_tracks_default: bool, // launch digest also depends on the library managed_only default (e.g. pi hosting agy)
 	isolation_support: Isolation_Support,
 	isolation_note:    string, // user-facing summary of what "Only what Deckhand assigns" isolates and any CLI caveats
 	instruction_order: []Instruction_Layer_Kind,

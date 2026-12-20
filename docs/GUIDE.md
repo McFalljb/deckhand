@@ -432,7 +432,10 @@ names the command to run.
   by priority and exposes the remaining tools through a `deckhand_tool` gateway on the same server
   so nothing is silently dropped. When agy calls any of those tools (directly or through
   `deckhand_tool`), pi itself runs it under pi's own policies, Deckhand tokens, TUI rendering and
-  panels, and returns the result (including screenshots) to agy. On Deckhand-managed profiles,
+  panels, and returns the result (including screenshots) to agy. Once Deckhand detects agy 1.5.25
+  or newer, new pi provider sessions on managed profiles use `deckhand-pi`. It keeps native file,
+  shell and task tools, but leaves out overlapping built-ins and bundled skills. Workspace rules
+  and skills still load. As a fallback on managed profiles, including with older agy versions,
   agy's built-in subagent tools (`invoke_subagent`, `define_subagent`, and `swarm`) are blocked by
   a profile `PreToolUse` hook whenever Deckhand's `subagent` tool is available and reachable in the
   tab (steering the model to Deckhand's `subagent` tool), and unconditionally for the whole session
@@ -446,7 +449,7 @@ names the command to run.
   commands are refused, and in every session any subagent's own edits and commands still go through
   Deckhand's approvals. In-place user profile folders are not modified, and standalone Antigravity
   tabs do not set `DECKHAND_AGY_FIRST` (the hook answers `allow`, leaving agy's normal handling
-  unchanged). To opt out for an account, set `"enabled": false` on the `"deckhand-first"` entry in
+  unchanged). To opt out of the hook only, set `"enabled": false` on the `"deckhand-first"` entry in
   that profile's `config/hooks.json` (Deckhand preserves it across updates; opting out also turns
   off the read-only/subagent hook block for that profile). pi's skills (such as Atlas's
   `deckhand-desk` skill), appended instructions and custom extension prompt sections are forwarded

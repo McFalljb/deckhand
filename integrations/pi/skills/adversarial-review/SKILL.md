@@ -5,12 +5,13 @@ description: Get a fresh-context, read-only adversarial review (deckhand.reviewe
 
 # Adversarial review by a second model
 
-## 1. Choose the depth by risk
-- Routine, reversible docs or config cleanup: the worker's checks plus your own inspection. No reviewer needed.
-- Non-trivial behavior change: **one** `deckhand.reviewer` on a different model from the author's.
-- Consequential (security, concurrency, data integrity, auth, payments, migrations, cross-component contracts) or user asks for parallel review: **two** independent reviewers launched together with distinct risk angles (at least one on a different provider), neither seeing the other's findings.
+## 1. Choose the depth by risk (heuristic)
+Treat risk tiering as a judgment heuristic rather than a rigid reviewer-count formula:
+- Routine, reversible docs or config cleanup: targeted checks plus your own inspection. No reviewer needed.
+- Non-trivial behavior change: typically **one** `deckhand.reviewer` on a different model from the author's.
+- Consequential (security, concurrency, data integrity, auth, payments, migrations, cross-component contracts) or user asks for parallel review: consider **two** independent reviewers launched together with distinct risk angles (at least one on a different provider), neither seeing the other's findings.
 - Several small PRs on one feature: one review of the combined change, not one per PR.
-- Before any review: tests, lint, and type checks pass (CI green or local checks). The reviewer looks for what tests miss.
+- Before any review: **targeted checks for the changed files** (matching lint, type, and unit test filter — not full CI) pass. The reviewer looks for what tests miss.
 
 ## 2. Pin the target
 ```bash
@@ -20,7 +21,7 @@ git -C <wt> rev-parse HEAD                 # HEAD: the review covers this commit
 ```
 
 ## 3. Pick the reviewer model
-A different model from the author's, ideally a different provider. `deckhand.reviewer` defaults to `crossProvider: true`, automatically preferring a different subscription provider (`claude-bridge/*`, `antigravity/*`, `openai-codex/*`) from the parent when no explicit model is set (never silently selecting a direct paid API key). List options with `subagent({ action: "models" })` or `pi --list-models`. Pass `model: "provider/id:high"` to override for one run, or pin `model`, `thinking`, `fallbackModels`, and `crossProvider` in `<main folder>/instructions/agents/reviewer.md` (YAML frontmatter, editable in **Atlas → Instructions & Skills → Subagent Profiles**).
+A different model from the author's, ideally a different provider. `deckhand.reviewer` defaults to `crossProvider: true`, automatically preferring a different subscription provider (`claude-bridge/*`, `antigravity/*`, `openai-codex/*`) from the parent when no explicit model is set (never silently selecting a direct paid API key). Narrow-lens fast/low-cost reviewers (e.g., `opencode-go/*`, Gemini Helium) are also an option alongside cross-provider frontier reviewers when a focused lens fits — choose by depth vs breadth without forcing them. List options with `subagent({ action: "models" })` or `pi --list-models`. Pass `model: "provider/id:high"` to override for one run, or pin `model`, `thinking`, `fallbackModels`, and `crossProvider` in `<main folder>/instructions/agents/reviewer.md` (YAML frontmatter, editable in **Atlas → Instructions & Skills → Subagent Profiles**).
 If no other provider is configured, say so instead of quietly using the author's model.
 
 ## 4. Brief
@@ -39,7 +40,7 @@ Attack these first: <the 3-5 riskiest things about this change>. Don't audit unt
 <tests the worker ran, with pass/fail; CI state if any>
 
 ## Rules
-Read-only. Running the existing test suite is <allowed: command | not allowed>.
+Read-only. Targeted tests or tiny scratch repros only (never full repo test suites): <exact narrow command | not allowed>.
 
 ## Output
 Your agent prompt's format: findings most severe first with file:line, failure scenario,

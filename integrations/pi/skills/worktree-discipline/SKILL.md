@@ -17,10 +17,9 @@ description: Rules and commands for isolating every change in its own git worktr
 ```bash
 git -C <repo> status --short            # look, don't touch
 git -C <repo> fetch origin
-git -C <repo> worktree add -b <type>/<slug> <worktrees-dir>/<slug> origin/main
+git -C <repo> worktree add -b <type>/<slug> <parent>/<repo>-worktrees/<slug> origin/main
 ```
-Put worktrees outside the main checkout (for example a sibling `<repo>-worktrees/` or sibling folder)
-so tools that scan the repo do not pick them up. Hand the path to a worker as `cwd`.
+Put every worktree at `<parent>/<repo>-worktrees/<slug>` (outside the main checkout — never nested inside `<repo>` and never loose flat siblings like `<repo>-wt-<slug>`) so tools that scan the repo do not pick them up. Hand the path to a worker as `cwd`.
 
 ## Inspect
 ```bash

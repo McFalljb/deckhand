@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Split work into self-contained tasks and run them as parallel background pi-subagents children (deckhand.worker, deckhand.researcher, deckhand.simplifier, or custom Deckhand subagent profiles), each with a complete brief and its own git worktree for edits, then collect, verify and relay their reports. Use without being asked for multi-step implementation, external research, multi-source investigations, and long runs. Not for single-fact lookups or quick checks. Main session only.
+description: Split work into self-contained tasks and run them as parallel background pi-subagents children (deckhand.worker, deckhand.researcher, deckhand.simplifier, or custom Deckhand subagent profiles), each with a complete brief and its own git worktree for edits, then collect, verify and relay their reports. Available with standing authorization; the main session decides whether to work solo or orchestrate for multi-step implementation, external research, multi-source investigations, and long runs. Not for single-fact lookups or quick checks. Main session only.
 ---
 
 # Delegate to background subagents (pi-subagents)
@@ -26,7 +26,7 @@ is authorized by AGENTS.md.
 Create the worktree yourself (skill `worktree-discipline`), so the branch lives on for the PR and CI gate:
 ```bash
 git -C <repo> fetch origin
-git -C <repo> worktree add -b <type>/<slug> <worktrees-dir>/<slug> origin/main
+git -C <repo> worktree add -b <type>/<slug> <parent>/<repo>-worktrees/<slug> origin/main
 ```
 Pass it as `cwd`. Read-only investigations, research, reviews, and simplifications may run in the repo or target worktree directly.
 
@@ -47,7 +47,7 @@ Known facts, file paths, relevant commits, prior findings, data locations, relat
 ## Binding constraints
 - Workspace & git: <worktree path> on branch <branch>; commit locally (or: "push to origin <branch> allowed").
 - Extra allowed actions (ssh/prod/external): none (or exact allowed action).
-- Checks: <narrowest test while iterating>; before done, run <exact lint/type/test commands>.
+- Checks: exact narrow test filter for the changed files/symbols (<single test file, test name/filter, or package>); do NOT run full repo, integration, or scene suites (leave full suites to CI / merge gate). On review-fix rounds, re-run only tests covering the fix.
 - Extra constraints: <env vars, toolchains, scope limits, or "none">.
 
 ## Deliverable
@@ -60,6 +60,7 @@ One call per task, all in the same turn for parallel work:
 subagent({ agent: "deckhand.worker", task: "<brief>", cwd: "<worktree>", async: true })
 ```
 - `model: "provider/id:thinking"` overrides the agent's model and thinking for one run.
+- **Model tiering:** frontier models remain the default for real implementation workers on complex codebases, orchestration, architecture, subtle bugs, and deep research/reviews. Fast/low-cost models (e.g., DeepSeek V4.1 Flash `:max`, Gemini Helium) are optional when breadth, speed, or volume fits (wide audits, narrow-lens review fan-outs, purely mechanical sweeps backed by tests, best-of-N loops) — never force flash models where frontier is better, including deep research.
 - Tell the user in one line per worker what is running (worktree, branch, run id). Then keep working or end your turn. Each completion arrives as a background notification; do not poll or sleep.
 
 ## 5. While they run

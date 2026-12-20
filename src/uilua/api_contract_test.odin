@@ -152,9 +152,19 @@ api_lua_matches_the_odin :: proc(t: ^testing.T) {
 	slice.sort(fields)
 	testing.expectf(t, list_diff(component_fields_read(t), fields) == "", "UI_COMPONENT_FIELDS is what the host reads: %s", list_diff(component_fields_read(t), fields))
 	check(t, vm, "component_fields", lua.UI_COMPONENT_FIELDS[:])
-	// the theme tokens: the default theme's names, in both appearances
 	pkg := bundled_pkg(t)
 	defer package_destroy(&pkg)
+	// Stock slots come from the bundled layouts; repeated placements count once.
+	slots := make([dynamic]string, context.temp_allocator)
+	for f in pkg.files {
+		for name in source_names(f.source, {`ui.slot("`}, slots[:]) do append(&slots, name)
+	}
+	slice.sort(slots[:])
+	stock := api_list(t, vm, "slots")
+	slice.sort(stock)
+	testing.expect_value(t, list_diff(stock, slots[:]), "")
+
+	// the theme tokens: the default theme's names, in both appearances
 	tvm, _ := lua.ui_vm_create({})
 	defer lua.ui_vm_destroy(tvm)
 	for f in pkg.files do if f.path == "deckhand/themes/study06.lua" {
@@ -253,7 +263,19 @@ ui_api_doc_matches :: proc(t: ^testing.T) {
 	named := 0
 	for f in fields {
 		pre := prefixed[f] or_else ""
-		for name in api_list(t, vm, f) {
+		names := api_list(t, vm, f)
+		// Compare both lists exactly. A stray or missing name in the list is
+		// still a bug if the name happens to occur elsewhere in the manual.
+		if f == "selectors" || f == "slots" {
+			marker := f == "selectors" ? "Selectors: " : "Slots of the stock shell: "
+			_, _, rest := strings.partition(doc, marker)
+			list, _, _ := strings.partition(rest, "`.")
+			got := strings.split(strings.trim_prefix(list, "`"), "`, `", context.temp_allocator)
+			testing.expectf(t, slice.equal(got, names), "docs/UI-API.md %s: %s", f, list_diff(got, names))
+			named += len(names)
+			continue
+		}
+		for name in names {
 			// ui.slot is a function, not a constructor call ui.slot{}
 			want := fmt.tprintf("`%s%s`", pre, name)
 			if f == "node_kinds" && name == "slot" do want = "`ui.slot("

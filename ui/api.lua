@@ -354,10 +354,12 @@ return {
 		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "reveal", "role", "save_key", "selected", "shortcut", "size", "src",
 		"tabular", "text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
-	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections"},
+	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections", "picker.library"},
+	-- Core projections in delivery order. Only bundled components can read library.
 	selectors = {
 		"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas",
-		"settings", "status", "usage", "tools", "mods", "notifications", "attention", "client",
+		"settings", "status", "desk", "usage", "tools", "mods", "notifications", "attention", "client",
+		"actions", "navigation", "library", "services",
 	},
 	tokens = {
 		"accent", "atlas_accent", "atlas_bg", "atlas_line", "atlas_sel", "bg",

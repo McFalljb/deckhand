@@ -422,7 +422,7 @@ tree is refused unless that node's action is unchanged.
 - `deck.actions`: `deck.actions.dispatch`, `deck.actions.list`, `deck.actions.applicable`.
 - `deck.timer`: `deck.timer.after``(ms, intent_name)` runs an intent later.
 - `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `desk`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`, `actions`, `navigation`, `library`, `services`.
-  `library` is bundled-only. `deck.view.client` is
+  Bundled-only selectors: `library`. `deck.view.client` is
   `{profile, platform, width_class, caps}` (`platform` is `"web"` in a browser).
   `deck.view.client.width_class` is `"wide"` at 1200+ logical points, `"medium"` at 960–1199,
   and `"narrow"` below 960 or for every compact profile. Width is adjusted for enlarged UI

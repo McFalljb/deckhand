@@ -182,6 +182,26 @@ api_lua_matches_the_odin :: proc(t: ^testing.T) {
 	testing.expect(t, list_diff(lua.UI_DECK_UI_NAMES[:], lua.UI_DECK_UI_NAMES[1:]) != "", "an extra deck.ui method is caught")
 }
 
+// Seed every projection so a missing value cannot masquerade as an access denial.
+@(test)
+api_selector_access :: proc(t: ^testing.T) {
+	vm := api_vm(t)
+	defer lua.ui_vm_destroy(vm)
+	bundled := api_list(t, vm, "bundled_selectors")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	for name in api_list(t, vm, "selectors") {
+		testing.expect(t, host_set_view(&h, name, `{}`))
+		for trusted in ([]bool{false, true}) {
+			h.bundled_view = trusted
+			text, ok := host_view_fn(&h, name)
+			allowed := trusted || !slice.contains(bundled, name)
+			testing.expectf(t, ok == allowed && (text != "") == allowed, "%s: bundled=%v, expected access=%v", name, trusted, allowed)
+		}
+	}
+}
+
 // The functions really registered on ui, deck, deck.ui, deck.actions and deck.timer (every key
 // of the tables behind the read-only proxies) are exactly what api.lua lists (and the Odin lists
 // it is checked against): nothing unlisted is registered, nothing listed is missing.
@@ -258,16 +278,20 @@ ui_api_doc_matches :: proc(t: ^testing.T) {
 	fields := [?]string {
 		"node_kinds", "ui_functions", "deck_functions", "deck_ui", "deck_actions", "deck_timer", "surface_kinds", "native_kinds",
 		"events", "profiles", "tones", "weights", "aligns", "motions", "navs", "lives", "roles", "action_kinds", "view_kinds",
-		"trusts", "component_fields", "props", "slots", "selectors", "tokens", "kit",
+		"trusts", "component_fields", "props", "slots", "selectors", "bundled_selectors", "tokens", "kit",
 	}
 	named := 0
 	for f in fields {
 		pre := prefixed[f] or_else ""
 		names := api_list(t, vm, f)
-		// Compare both lists exactly. A stray or missing name in the list is
-		// still a bug if the name happens to occur elsewhere in the manual.
-		if f == "selectors" || f == "slots" {
-			marker := f == "selectors" ? "Selectors: " : "Slots of the stock shell: "
+		// Compare these lists exactly, not just mentions elsewhere in the manual.
+		marker := ""
+		switch f {
+		case "selectors":         marker = "Selectors: "
+		case "bundled_selectors": marker = "Bundled-only selectors: "
+		case "slots":             marker = "Slots of the stock shell: "
+		}
+		if marker != "" {
 			_, _, rest := strings.partition(doc, marker)
 			list, _, _ := strings.partition(rest, "`.")
 			got := strings.split(strings.trim_prefix(list, "`"), "`, `", context.temp_allocator)

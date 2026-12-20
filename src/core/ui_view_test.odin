@@ -197,15 +197,21 @@ uvt_all :: proc(s: ^State, scope: Ui_View_Scope, cp: ^Ui_Control_Plane = nil) ->
 // so a stale selector in the Lua stub fails just like an undocumented one.
 @(test)
 ui_view_selector_manifest :: proc(t: ^testing.T) {
-	api :: #load("../../ui/api.lua", string)
-	_, _, rest := strings.partition(api, "selectors = {")
-	list, _, _ := strings.partition(rest, "}")
-	names := make([dynamic]string, context.temp_allocator)
-	for entry in strings.split(list, ",", context.temp_allocator) {
-		name := strings.trim(strings.trim_space(entry), `"`)
-		if name != "" do append(&names, name)
+	check :: proc(t: ^testing.T, field: string, want: []string) {
+		api :: #load("../../ui/api.lua", string)
+		_, _, rest := strings.partition(api, fmt.tprintf("\t%s = {{", field))
+		list, _, _ := strings.partition(rest, "}")
+		names := make([dynamic]string, context.temp_allocator)
+		for entry in strings.split(list, ",", context.temp_allocator) {
+			name := strings.trim(strings.trim_space(entry), `"`)
+			if name != "" do append(&names, name)
+		}
+		testing.expectf(t, rest != "" && slice.equal(names[:], want), "ui/api.lua %s: %v, expected %v", field, names[:], want)
 	}
-	testing.expectf(t, slice.equal(names[:], UI_VIEW_SELECTORS[:]), "ui/api.lua selectors: %v, expected %v", names[:], UI_VIEW_SELECTORS)
+	bundled := make([dynamic]string, context.temp_allocator)
+	for decl in UI_VIEW_SELECTOR_DECLS do if decl.bundled_only do append(&bundled, decl.name)
+	check(t, "selectors", UI_VIEW_SELECTORS[:])
+	check(t, "bundled_selectors", bundled[:])
 }
 
 @(private = "file")
@@ -303,7 +309,6 @@ ui_view_selector_keys :: proc(t: ^testing.T) {
 
 	for decl, id in UI_VIEW_SELECTOR_DECLS {
 		testing.expectf(t, !slice.contains(UI_VIEW_SELECTORS[:int(id)], decl.name), "duplicate selector %s", decl.name)
-		testing.expect_value(t, decl.bundled_only, id == .Library)
 		for key in decl.keys {
 			pair := [2]string{decl.name, key}
 			testing.expectf(t, pair in seen, "%s.%s never emitted or declared twice", decl.name, key)

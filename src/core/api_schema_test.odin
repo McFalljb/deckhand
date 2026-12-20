@@ -487,7 +487,7 @@ agent_memory_requires_local_opt_in :: proc(t: ^testing.T) {
 // schema writes it (collect_types); on a change, bump the feature and set the hash it prints.
 @(test)
 control_plane_shape_is_its_feature :: proc(t: ^testing.T) {
-	SHAPE :: [2]string{"control_plane_v3", "6959f483903dcb3"}
+	SHAPE :: [2]string{"control_plane_v4", "b170f6e420d0cab2"}
 	types := make(map[string]string, context.temp_allocator)
 	collect_types(type_info_of(Ui_Control_Plane), &types)
 	collect_types(type_info_of(Ui_Cp_Overlay), &types) // inside an unnamed struct (overlays)

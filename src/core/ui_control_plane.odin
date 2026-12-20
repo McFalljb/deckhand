@@ -46,7 +46,7 @@ Ui_Cp_Part :: enum {
 	Settings_Plugins,  // Claude/Codex plugins & MCP servers
 	Atlas_Ledger,      // Ship's Log ledger changes
 	Atlas_Mods,        // Atlas Mods list
-	Atlas_Proposals,   // Inbox proposals, dismissed rejections, adoptions, notes_warning
+	Atlas_Proposals,   // Inbox proposals, managed review count, dismissed rejections, adoptions, notes_warning
 	Atlas_Memory,      // Atlas Memory items
 }
 
@@ -265,6 +265,7 @@ Ui_Cp_Atlas :: struct {
 	notes_warning:   string,
 	proposals:       Atlas_Wire_Proposal_List,
 	proposals_error: string,
+	managed_pending: int, // skill and overlay decisions, independent of Settings
 	ledger:          Atlas_Wire_Ledger_List,
 	ledger_error:    string,
 	adoptions:       Atlas_Wire_Adoption_List,
@@ -346,7 +347,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		// The core wrote discovered agy profiles to the shared list. Claude discovery
 		// is process-local, so the window replica needs its own fresh folder list.
 		if replica_process do claude_accounts_refresh()
-		ui_control_plane_bump(UI_CP_STORES_PARTS)
+		ui_control_plane_bump(UI_CP_STORES_PARTS + {.Atlas_Proposals})
 	case Instructions_Set:
 		ui_control_plane_bump({.Instructions})
 	case Set_Harness_Model, Set_Harness_Flags:
@@ -484,6 +485,7 @@ Ui_Cp_Atlas_Proposals_Part :: struct {
 	dismissed:       Atlas_Wire_Rejection_List,
 	proposals:       Atlas_Wire_Proposal_List,
 	proposals_error: string,
+	managed_pending: int,
 	adoptions:       Atlas_Wire_Adoption_List,
 	adoptions_error: string,
 }
@@ -771,17 +773,19 @@ ui_cp_keys :: proc(project: u64, harness: string, assignments: bool) -> Ui_Cp_Ke
 	}
 }
 
-ui_cp_cache_stale :: proc(c: ^Ui_Cp_Cache, keys: Ui_Cp_Keys, wants_settings: bool) -> (stale: Ui_Cp_Parts) {
+ui_cp_cache_stale :: proc(c: ^Ui_Cp_Cache, keys: Ui_Cp_Keys, wants_settings, wants_inbox: bool) -> (stale: Ui_Cp_Parts) {
 	if !c.harnesses.valid || c.harnesses.key != keys.harnesses || .Harnesses in c.miss_parts do stale += {.Harnesses}
 	if !c.catalog.valid || c.catalog.key != keys.catalog || .Catalog in c.miss_parts do stale += {.Catalog}
 	if !c.instructions.valid || c.instructions.key != keys.instructions || .Instructions in c.miss_parts do stale += {.Instructions}
 	if !c.grants.valid || c.grants.key != keys.grants || .Grants in c.miss_parts do stale += {.Grants}
 	if wants_settings {
 		if !c.settings_models.valid || c.settings_models.key != keys.settings_models || .Settings_Models in c.miss_parts do stale += {.Settings_Models}
-		if !c.settings_skills.valid || c.settings_skills.key != keys.settings_skills || .Settings_Skills in c.miss_parts do stale += {.Settings_Skills}
 		if !c.settings_profiles.valid || c.settings_profiles.key != keys.settings_profiles || .Settings_Profiles in c.miss_parts do stale += {.Settings_Profiles}
-		if !c.settings_overlays.valid || c.settings_overlays.key != keys.settings_overlays || .Settings_Overlays in c.miss_parts do stale += {.Settings_Overlays}
 		if !c.settings_plugins.valid || c.settings_plugins.key != keys.settings_plugins || .Settings_Plugins in c.miss_parts do stale += {.Settings_Plugins}
+	}
+	if wants_settings || wants_inbox {
+		if !c.settings_skills.valid || c.settings_skills.key != keys.settings_skills || .Settings_Skills in c.miss_parts do stale += {.Settings_Skills}
+		if !c.settings_overlays.valid || c.settings_overlays.key != keys.settings_overlays || .Settings_Overlays in c.miss_parts do stale += {.Settings_Overlays}
 	}
 	if !c.atlas_ledger.valid || c.atlas_ledger.key != keys.atlas_ledger || .Atlas_Ledger in c.miss_parts do stale += {.Atlas_Ledger}
 	if !c.atlas_mods.valid || c.atlas_mods.key != keys.atlas_mods || .Atlas_Mods in c.miss_parts do stale += {.Atlas_Mods}
@@ -900,6 +904,7 @@ ui_cp_assemble :: proc(cp: ^Ui_Control_Plane, c: ^Ui_Cp_Cache, project: u64, har
 		cp.atlas.dismissed = c.atlas_proposals.data.dismissed
 		cp.atlas.proposals = c.atlas_proposals.data.proposals
 		cp.atlas.proposals_error = c.atlas_proposals.data.proposals_error
+		cp.atlas.managed_pending = c.atlas_proposals.data.managed_pending
 		cp.atlas.adoptions = c.atlas_proposals.data.adoptions
 		cp.atlas.adoptions_error = c.atlas_proposals.data.adoptions_error
 	}
@@ -1075,6 +1080,7 @@ ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> strin
 	}
 
 	// Assembled cp checks: zero aliasing with base harnesses and accurate merge.
+	if cp != nil && c.atlas_proposals.valid && cp.atlas.managed_pending != c.atlas_proposals.data.managed_pending do return "cp cache: stale managed Inbox count"
 	if cp != nil && len(cp.harnesses) > 0 {
 		if raw_data(cp.harnesses) != &c.merged_harnesses[0] do return "cp cache: assembled harnesses does not point to merged_harnesses"
 		if len(c.harnesses.data.harnesses) > 0 && raw_data(cp.harnesses) == raw_data(c.harnesses.data.harnesses) do return "cp cache: assembled harnesses aliases base harnesses slice"
@@ -1577,6 +1583,23 @@ ui_cp_gather_atlas_proposals :: proc() -> (out: Ui_Cp_Atlas_Proposals_Part) {
 	out.notes_warning = agent_prompt_warning()
 	out.dismissed, _ = rejection_list_collect()
 	out.proposals, out.proposals_error = proposal_list_collect()
+	// Bridge is visible without Settings. Mirror atlas.lua's reviews using only
+	// managed records, never skills_inventory_collect's native discovery.
+	records, err := skills_list_records()
+	if err == "" && len(records) > 0 {
+		manifests: map[string]Skill_Asset_Manifest
+		{
+			sync.guard(&skills_mu)
+			manifests = skills_asset_manifests_load_locked()
+		}
+		for &rec in records {
+			if rec.effective_status == "archived" do continue
+			if rec.effective_status == "draft" do out.managed_pending += 1
+			assets := skill_assets_status_locked(rec.meta.name, filepath.dir(rec.abs_path), rec.meta.created_by, manifests)
+			if assets.has_assets && (!assets.trusted || assets.dirty) do out.managed_pending += 1
+		}
+	}
+	for x in harness_overlay_list_collect() do if x.status == "pending" do out.managed_pending += 1
 	out.adoptions = adoption_list_collect()
 	out.adoptions_error = ""
 	return
@@ -1600,6 +1623,7 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	a.notes_warning = p.notes_warning
 	a.dismissed = p.dismissed
 	a.proposals, a.proposals_error = p.proposals, p.proposals_error
+	a.managed_pending = p.managed_pending
 	a.ledger, a.ledger_error = l.ledger, l.ledger_error
 	a.adoptions, a.adoptions_error = p.adoptions, p.adoptions_error
 	a.mods, a.mods_error = m.mods, m.mods_error

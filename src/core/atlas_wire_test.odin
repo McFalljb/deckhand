@@ -539,6 +539,76 @@ atlas_wire_writers_overview_inbox_ledger_mods :: proc(t: ^testing.T) {
 	for w in Witness do testing.expectf(t, w in hit, "witness %v did not execute", w)
 }
 
+// The Bridge counts decisions, even with Atlas and Settings closed. A draft
+// with untrusted siblings contributes twice; native and archived skills never do.
+@(test)
+ui_attention_inbox_on_sessions :: proc(t: ^testing.T) {
+	env, alloc := wire_env_setup(t, "bridge"); context.allocator = alloc
+	saved_sup, saved_rev, saved_parts := ui_sup, ui_control_plane_rev, ui_control_plane_part_rev
+	ui_sup = {}
+	discovery_reset()
+	harness_overlays_reset(env.data)
+	defer {
+		discovery_reset()
+		ui_supervisor_cp_free()
+		ui_sup, ui_control_plane_rev, ui_control_plane_part_rev = saved_sup, saved_rev, saved_parts
+		harness_overlays_reset()
+	}
+	state.layout.left_tab = .Sessions
+	state.settings.mods_enabled, state.settings.dial_mods = true, .Strict
+	ui := Caller{kind = .UI}
+	check :: proc(t: ^testing.T, total, proposals: string, loc := #caller_location) {
+		testing.expect(t, !ui_supervisor_wants_settings(), "no Settings demand", loc = loc)
+		cp := ui_supervisor_cp()
+		att, _ := ui_view_json(&state, "attention", {}, cp)
+		testing.expect_value(t, json_path(att, "pending_proposals"), proposals, loc = loc)
+		testing.expect_value(t, json_path(att, "inbox_pending"), total, loc = loc)
+		testing.expect(t, !ui_sup.cp_cache.settings_skills.valid && !ui_sup.cp_cache.settings_overlays.valid, "no Settings gathers", loc = loc)
+		testing.expect_value(t, ui_cp_cache_check(&ui_sup.cp_cache, cp), "", loc = loc)
+	}
+	wire_write_file(t, fmt.tprintf("%s/.agents/skills/native/SKILL.md", env.home), "---\nname: native\ndescription: Native skill\n---\nBody\n")
+	for status in ([]string{"draft", "archived"}) {
+		dir := fmt.tprintf("%s/skills/%s", env.notes, status)
+		wire_write_file(t, fmt.tprintf("%s/SKILL.md", dir), fmt.tprintf("---\nname: %s\ndescription: Test skill\nversion: 1\ncreated_by: agent\nstatus: %s\n---\n\n1. Run helper.\n\n## Error Recovery\n- Check output.\n", status, status))
+		wire_write_file(t, fmt.tprintf("%s/helper.txt", dir), "one")
+	}
+	id, _, err := pending_proposals_stage({kind = "customization", signature = "bridge", summary = "Theme"})
+	testing.expect_value(t, err, "")
+	toml := "id = \"inbox\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
+	r := run_command(Mod_Propose{id = "inbox", manifest_toml = toml, init_lua = "return 1\n"}, {kind = .Control})
+	testing.expect(t, r.ok, r.error)
+	mod := Caller{kind = .Mod, mod_id = "example", mod_caps = {.Harness_Overlay}}
+	r = run_command(Harness_Overlay_Set{harness = .Pi, row_id = "pi-subagents", min_version = "0.92.0"}, mod)
+	testing.expect(t, r.ok, r.error)
+	check(t, "5", "1")
+	for cmd, i in ([]Command{Harness_Overlay_Approve{overlay_id = json_path(r.data, "overlay_id")}, Mod_Disable{id = "inbox"},
+		Skill_Trust_Assets{name = "draft"}, Skill_Graduate{name = "draft", expected_version = 1}, Proposal_Dismiss{id = id}}) {
+		res := run_command(cmd, ui)
+		testing.expectf(t, res.ok, "%s: %s", command_type(cmd), res.error)
+		check(t, fmt.tprintf("%d", 4 - i), i == 4 ? "0" : "1")
+	}
+	asset := fmt.tprintf("%s/skills/draft/helper.txt", env.notes)
+	wire_write_file(t, asset, "changed")
+	library_store_note_fs_changed({asset})
+	check(t, "1", "0")
+
+	// Opening Atlas loads the managed inventory for Inbox without waking native discovery.
+	state.home_open = true
+	cp := ui_supervisor_cp()
+	testing.expect(t, ui_sup.cp_cache.settings_skills.valid && ui_sup.cp_cache.settings_overlays.valid, "Atlas Inbox gathers managed settings parts")
+	testing.expect_value(t, len(cp.skills.native_skills), 0)
+	att, _ := ui_view_json(&state, "attention", {}, cp)
+	testing.expect_value(t, json_path(att, "inbox_pending"), "1")
+
+	// Opening Tools discovers the native skill, which still does not change the Inbox count.
+	state.layout.left_tab = .Tools
+	discovery_run_sync_for_test()
+	cp = ui_supervisor_cp()
+	testing.expect_value(t, len(cp.skills.native_skills), 1)
+	att, _ = ui_view_json(&state, "attention", {}, cp)
+	testing.expect_value(t, json_path(att, "inbox_pending"), "1")
+}
+
 @(test)
 atlas_wire_writers_memory :: proc(t: ^testing.T) {
 	env, alloc := wire_env_setup(t, "mem-rev"); context.allocator = alloc

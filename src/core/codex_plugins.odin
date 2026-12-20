@@ -111,8 +111,8 @@ sub_dirs :: proc(h: ^Home_Plugins, dir: string, n: int) -> []string {
 	st, kind := stamp_of(dir)
 	append(&h.walked, Walked{path = strings.clone(dir, runtime.heap_allocator()), stamp = st, kind = kind})
 	if kind != .Dir do return out[:]
-	entries, ok := fsnap_list(dir)
-	if !ok do return out[:]
+	entries, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
+	if err != nil do return out[:]
 	entries = entries[:min(len(entries), CODEX_PLUGINS_SCAN)]
 	codex_plugins_entries_read += len(entries)
 	for e in entries {

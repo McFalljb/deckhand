@@ -979,8 +979,8 @@ subagent_scan_native_tree :: proc(
 	if seen_dirs[dedup_key] do return
 	seen_dirs[strings.clone(dedup_key, context.temp_allocator)] = true
 
-	entries, ok := fsnap_list(dir)
-	if !ok do return
+	entries, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
+	if err != nil do return
 
 	names := make([dynamic]string, 0, len(entries), context.temp_allocator)
 	for e in entries {

@@ -43,8 +43,12 @@ waveb_atlas_destinations :: proc(t: ^testing.T) {
 		if !dd_start(t, &h, &pkg) do continue
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
-		if p == PROFILE_COMPACT do dd_fire(t, &h, p, "press", "", "deckhand.bridge", "menu")
+		if p == PROFILE_COMPACT {
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			testing.expect(t, dd_key(tr, "deckhand.compact_home") != 0, "compact home renders before Atlas opens")
+		}
 		wb_update(t, &h, "status", `{"home_open":true,"focus_widget":"atlas"}`)
+		if p == PROFILE_COMPACT do dd_fire(t, &h, p, "press", "", "deckhand.bridge", "menu")
 		dd_fire(t, &h, p, "press", "", "deckhand.bridge", "atlas")
 		wb_sent(t, &h, "set_home", `"open":false`)
 		for tab in ([]string{"files", "changes", "tools", "jobs", "docks", "inventory", "all_jobs"}) {
@@ -238,18 +242,24 @@ waveb_dock_review_and_routing :: proc(t: ^testing.T) {
 		if !dd_start(t, &h, &pkg) do continue
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
-		bar := dd_under(tr, tr.root, "deckhand.dry_dock_workspace")
-		testing.expect(t, dd_under(tr, bar, "add") == 0 && dd_under(tr, bar, "res:web") != 0, "compact mount strip")
-		testing.expect(t, dd_under(tr, bar, "new") == 0, "create other docks in New… or the Yard")
-		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", "session")
-		testing.expectf(t, len(h.effects) == 2 && strings.contains(h.effects[0].json, `"project_id":7`) && strings.contains(h.effects[1].json, `"widget":"picker:new_session"`), "start in Harbor's registered dock project: %v", h.effects[:])
-		host_effects_clear(&h)
-		for tab in ([][2]string{{"view:ide", "files"}, {"view:jobs", "jobs"}, {"view:tools", "tools"}}) {
-			dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", tab[0])
-			wb_sent(t, &h, "set_left_tab", fmt.tprintf(`"tab":%q`, tab[1]))
+		if p == PROFILE_DESKTOP {
+			bar := dd_under(tr, tr.root, "deckhand.dry_dock_workspace")
+			testing.expect(t, dd_under(tr, bar, "add") == 0 && dd_under(tr, bar, "res:web") != 0, "compact mount strip")
+			testing.expect(t, dd_under(tr, bar, "new") == 0, "create other docks in New… or the Yard")
+			dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", "session")
+			testing.expectf(t, len(h.effects) == 2 && strings.contains(h.effects[0].json, `"project_id":7`) && strings.contains(h.effects[1].json, `"widget":"picker:new_session"`), "start in Harbor's registered dock project: %v", h.effects[:])
+			host_effects_clear(&h)
+			for tab in ([][2]string{{"view:ide", "files"}, {"view:jobs", "jobs"}, {"view:tools", "tools"}}) {
+				dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", tab[0])
+				wb_sent(t, &h, "set_left_tab", fmt.tprintf(`"tab":%q`, tab[1]))
+			}
+			dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", "open_docks")
+			wb_sent(t, &h, "set_left_tab", `"tab":"docks"`)
+		} else {
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			testing.expect(t, dd_key(tr, "deckhand.compact_home") != 0, "compact home renders on no-tab sessions")
+			wb_update(t, &h, "status", `{"current_session":5,"left_tab":"docks"}`)
 		}
-		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", p == PROFILE_DESKTOP ? "open_docks" : "toggle")
-		wb_sent(t, &h, "set_left_tab", `"tab":"docks"`)
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "recipes")
 		dd_fire(t, &h, p, "press", "", "recipe:r1")
 		testing.expect(t, len(h.effects) == 0 && dd_under(tr, tr.root, "row:1") != 0, "recipe only prefills")
@@ -448,9 +458,13 @@ dry_dock_example_and_host :: proc(t: ^testing.T) {
 		dd_fire(t, &h, p, "toggle", "", "overlay:dry_dock")
 		wb_sent(t, &h, "set_focus", `"widget":""`)
 		wb_update(t, &h, "status", `{"session_count":0}`)
-		// The Bridge owns the Yard link instead of the Welcome card.
-		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", p == PROFILE_DESKTOP ? "open_docks" : "toggle")
-		wb_sent(t, &h, "set_left_tab", `"tab":"docks"`)
+		if p == PROFILE_DESKTOP {
+			// The Bridge owns the Yard link instead of the Welcome card.
+			dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", "open_docks")
+			wb_sent(t, &h, "set_left_tab", `"tab":"docks"`)
+		} else {
+			testing.expect(t, dd_key(tr, "deckhand.compact_home") != 0, "compact home owns no-session phone view")
+		}
 		wb_update(t, &h, "status", `{"left_tab":"docks"}`)
 		testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "banner")), "One session, multiple folders."))
 		if web {
@@ -512,13 +526,20 @@ dry_dock_paging_and_resources :: proc(t: ^testing.T) {
 		dd_fire(t, &h, p, "toggle", "", "dialog")
 		delete(h.platform); h.platform = strings.clone("web")
 		wb_update(t, &h, "workspaces", `{"host":"harbor-mac","selected":7,"docks":[{"id":"harbor","name":"Harbor","project":7,"resources":[{"alias":"api","method":"clone"}]}]}`)
-		wb_update(t, &h, "status", `{"left_tab":"sessions"}`)
-		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", "view:resources")
-		area := dd_key(tr, "deckhand.dry_dock_workspace")
-		testing.expect(t, strings.contains(dd_texts(tr, area), "harbor-mac"), "name the host in Resources too")
-		for k in ([]string{"remove", "add_button"}) {
-			i := dd_under(tr, area, k)
-			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && tr.nodes[i].events[.Press] == 0, k)
+		wb_update(t, &h, "status", `{"current_session":1,"active_tab":1,"left_tab":"sessions"}`)
+		if p == PROFILE_DESKTOP {
+			dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", "view:resources")
+			area := dd_key(tr, "deckhand.dry_dock_workspace")
+			testing.expect(t, strings.contains(dd_texts(tr, area), "harbor-mac"), "name the host in Resources too")
+			for k in ([]string{"remove", "add_button"}) {
+				i := dd_under(tr, area, k)
+				testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && tr.nodes[i].events[.Press] == 0, k)
+			}
+		} else {
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			testing.expect(t, dd_key(tr, "session_head") != 0, "compact active session renders session_head")
+			wb_update(t, &h, "status", `{"current_session":0,"left_tab":"sessions"}`)
+			testing.expect(t, dd_key(tr, "deckhand.compact_home") != 0, "compact home owns no-session web view")
 		}
 		testing.expect_value(t, uiir.uiir_check(tr), "")
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])

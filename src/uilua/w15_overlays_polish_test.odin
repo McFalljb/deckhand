@@ -65,6 +65,10 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			key, event, want := "", "press", ""
 			switch id {
 			case "welcome":
+				if profile == PROFILE_COMPACT {
+					testing.expect(t, lookup(tr, "deckhand.compact_home", "bottom_nav") != 0, "compact home owns no-session phone view")
+					continue
+				}
 				// With projects: New session, Open folder and New chat; Add project only on an empty desk.
 				for k in ([]string{"folder", "docks"}) do testing.expect(t, lookup(tr, comp, k) == 0, k)
 				for k in ([][2]string{{"open_folder", "picker:open_folder"}, {"new_chat", "picker:new_chat"}}) {

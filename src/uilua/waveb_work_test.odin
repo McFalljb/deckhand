@@ -1001,12 +1001,17 @@ project_tab_sets :: proc(t: ^testing.T) {
 			assert(host_set_view(&h, "status", ide ? `{"current_session":5,"active_tab":8,"left_tab":"files"}` : `{"current_session":5,"active_tab":7,"left_tab":"sessions"}`))
 			host_update(&h)
 			for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-				// The compact strip belongs to the Bridge, before a tab takes the screen.
+				tr := &h.profiles[profile].tree
 				if profile == PROFILE_COMPACT && !ide {
+					// Active compact session renders full-bleed session_head; no-tab compact renders compact_home.
+					testing.expect_value(t, uiir.uiir_check(tr), "")
+					testing.expect(t, work_node(tr, "shell", "session_head") != 0 && work_node(tr, "shell", "deckhand.work") == 0 && work_node(tr, "shell", "deckhand.ide") == 0, "compact active session has session_head, no desktop strip or IDE")
 					assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":0,"left_tab":"sessions"}`))
 					host_update(&h)
+					testing.expect_value(t, uiir.uiir_check(tr), "")
+					testing.expect(t, work_node(tr, "shell", "deckhand.compact_home") != 0 && work_node(tr, "shell", "deckhand.work") == 0 && work_node(tr, "shell", "deckhand.ide") == 0, "compact no-tab renders compact_home")
+					continue
 				}
-				tr := &h.profiles[profile].tree
 				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:7") != 0, !ide)
 				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:10") != 0, !ide)
 				testing.expect(t, work_node(tr, "deckhand.ide", "tab:10") == 0 && work_node(tr, "deckhand.ide", "file:10") == 0, "no Session preview in the IDE")

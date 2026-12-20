@@ -262,10 +262,24 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 		tree := &h.profiles[p].tree
 		what := uiir.PROFILE_NAMES[p]
 		testing.expect_value(t, uiir.uiir_check(tree), "")
-		for c in W9_COMPONENTS do testing.expectf(t, w9_under(tree, tree.root, c) != 0, "%s: %s is placed", what, c)
-		if p == PROFILE_DESKTOP do testing.expectf(t, w9_under(tree, tree.root, "user.w9_panel") != 0, "%s: a mod's inspector.sections panel", what) // compact: in the expanded pull-up (w09_inspector_sections)
+		if p == PROFILE_DESKTOP {
+			for c in W9_COMPONENTS do testing.expectf(t, w9_under(tree, tree.root, c) != 0, "%s: %s is placed", what, c)
+			testing.expectf(t, w9_under(tree, tree.root, "user.w9_panel") != 0, "%s: a mod's inspector.sections panel", what)
+		} else {
+			testing.expect(t, w9_under(tree, tree.root, "deckhand.compact_home") != 0, "compact: compact_home is placed when no tab is active")
+		}
 		acts += w9_tree_actions_known(t, tree, cmds, what)
 		w9_one_interactive(t, tree, what)
+	}
+	// Active compact session mounts the M1 full-bleed session_head + PTY canvas with known actions.
+	host_set_view(&h, "status", `{"current_session":5,"active_tab":11}`)
+	host_update(&h)
+	{
+		ct := &h.profiles[PROFILE_COMPACT].tree
+		testing.expect_value(t, uiir.uiir_check(ct), "")
+		testing.expect(t, w9_under(ct, ct.root, "session_head") != 0 && w9_under(ct, ct.root, "deckhand.compact_home") == 0, "compact: active session mounts session_head")
+		acts += w9_tree_actions_known(t, ct, cmds, "compact-session")
+		w9_one_interactive(t, ct, "compact-session")
 	}
 	testing.expect(t, acts > 40, "the trees carry core actions")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
@@ -324,18 +338,22 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		tree := &h2.profiles[p].tree
 		testing.expect_value(t, uiir.uiir_check(tree), "")
-		testing.expect(t, w9_path(tree, "no_session", "deckhand.welcome") != 0, "the welcome in place of a session")
-		for k in ([]string{"strip_empty", "section:usage", "state"}) do testing.expect(t, w9_path(tree, k) == 0, k)
-		for k in ([]string{"new", "open_folder", "new_chat", "docks"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", k) == 0, k)
-		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "actions", "folder")
-		testing.expect(t, w9_effect(e, `"widget":"picker:add_project"`), "no projects: offer Add project")
+		if p == PROFILE_DESKTOP {
+			testing.expect(t, w9_path(tree, "no_session", "deckhand.welcome") != 0, "the welcome in place of a session")
+			for k in ([]string{"strip_empty", "section:usage", "state"}) do testing.expect(t, w9_path(tree, k) == 0, k)
+			for k in ([]string{"new", "open_folder", "new_chat", "docks"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", k) == 0, k)
+			e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "actions", "folder")
+			testing.expect(t, w9_effect(e, `"widget":"picker:add_project"`), "no projects: offer Add project")
+		} else {
+			testing.expect(t, w9_path(tree, "deckhand.compact_home") != 0, "compact home in place of a session on phone")
+		}
 		// New… opens the chooser, never the native browser directly.
 		host_set_view(&h2, "status", `{"focus_widget":"picker","focus_target":"new"}`)
 		host_update(&h2)
 		folder := tree.nodes[w9_path(tree, "new_menu", "folder")]
 		testing.expect_value(t, uiir.str_get(tree, folder.sem.label), "Open in IDE…")
 		testing.expect(t, .Disabled not_in folder.flags)
-		e = w9_fire(t, &h2, p, "press", "", "new_menu", "folder")
+		e := w9_fire(t, &h2, p, "press", "", "new_menu", "folder")
 		testing.expect(t, w9_effect(e, `"action":"set_focus"`, `"widget":"picker:open_folder"`))
 		e = w9_fire(t, &h2, p, "press", "", "new_menu", "current")
 		testing.expect(t, w9_effect(e, `"widget":"picker:new_session"`), "no projects: reveal the project route without launching")
@@ -734,20 +752,23 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	host_update(&h)
 	host_set_view(&h, "attention", `{"unseen":1,"needing_you":0}`)
 	host_update(&h)
-	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-		testing.expect(t, w9_path(&h.profiles[p].tree, "deckhand.bridge", "next") == 0, "an offline unseen tab alone is not a destination")
-	}
+	testing.expect(t, w9_path(&h.profiles[PROFILE_DESKTOP].tree, "deckhand.bridge", "next") == 0, "an offline unseen tab alone is not a destination")
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_COMPACT].tree), "")
+	testing.expect(t, w9_path(&h.profiles[PROFILE_COMPACT].tree, "deckhand.compact_home") != 0, "compact home owns no-tab sessions view")
 	host_set_view(&h, "attention", `{"unseen":1,"needing_you":1}`)
 	host_set_view(&h, "sessions", `{"open":[{"id":4,"done":true},{"id":5,"working":true,"question":true}]}`)
 	host_set_view(&h, "tabs", `{"items":[{"id":11,"session":5,"kind":"shell","done":true,"unseen":true}]}`)
 	host_update(&h)
-	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-		tr := &h.profiles[p].tree
+	{
+		tr := &h.profiles[PROFILE_DESKTOP].tree
 		testing.expect(t, w9_path(tr, "deckhand.bridge", "next") != 0, "unseen alone is a Next destination")
 		testing.expect(t, w9_path(tr, "deckhand.bridge", "search") != 0, "visible Quick switch")
 		testing.expect(t, strings.contains(w9_texts(tr, w9_path(tr, "deckhand.work", "tab:11")), "Finished"), "finished tab")
 		testing.expect(t, strings.contains(w9_texts(tr, w9_path(tr, "deckhand.sidebar", "session:4")), "Finished"), "finished row")
 		testing.expect(t, strings.contains(w9_texts(tr, w9_path(tr, "deckhand.sidebar", "session:5")), "Working · Question"), "optional question is not blocked")
+		ct := &h.profiles[PROFILE_COMPACT].tree
+		testing.expect_value(t, uiir.uiir_check(ct), "")
+		testing.expect(t, w9_path(ct, "deckhand.compact_home") != 0, "compact home renders with updated sessions")
 	}
 	for v in W9_VIEWS do host_set_view(&h, v[0], v[1])
 	host_update(&h)
@@ -839,20 +860,16 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 		eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", fmt.tprintf(`{{"value":%q}}`, row[2]), "deckhand.palette", "query")
 		testing.expectf(t, w9_effect(eff, row[3], row[4]), "%s: %v", row[0], eff)
 	}
-	// compact: the Bridge drawer is available from home.
+	// compact: home mounts deckhand.compact_home (no desktop Bridge drawer) and opens its + New launcher.
 	host_set_view(&h, "status", `{"current_session":0}`)
 	host_update(&h)
 	ct := &h.profiles[PROFILE_COMPACT].tree
-	testing.expect(t, w9_path(ct, "deckhand.bridge", "actions") == 0, "compact: the drawer is closed")
-	w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.bridge", "menu")
+	testing.expect_value(t, uiir.uiir_check(ct), "")
+	testing.expect(t, w9_path(ct, "deckhand.compact_home") != 0 && w9_path(ct, "deckhand.bridge") == 0, "compact: home mounts compact_home instead of desktop Bridge")
+	w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.compact_home", "new")
 	ct = &h.profiles[PROFILE_COMPACT].tree
 	testing.expect_value(t, uiir.uiir_check(ct), "")
-	testing.expect(t, w9_path(ct, "deckhand.bridge", "actions") != 0, "compact: the drawer opens")
-	for k in ([]string{"open:projects", "open:chats", "open:folder", "open:picker"}) do testing.expect(t, w9_path(ct, "deckhand.bridge", k) != 0, k)
-	for k in ([]string{"new_chat", "open:dock", "folder"}) do testing.expect(t, w9_path(ct, "deckhand.bridge", k) == 0, k)
-	testing.expect(t, w9_path(ct, "navigator", "deckhand.dry_dock_reopen", "toggle") != 0)
-	e := w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.bridge", "open:folder")
-	testing.expect(t, w9_effect(e, `"widget":"picker:open_folder"`))
+	testing.expect(t, w9_path(ct, "deckhand.compact_home", "sheet:new") != 0, "compact: + New launcher opens from home")
 	testing.expect_value(t, len(h.diags), 0)
 }
 
@@ -936,25 +953,19 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	host_update(&h)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "section:crew") == 0 && w9_path(tree, "deckhand.inspector", "section:questions") == 0, "scoped to the session")
+	// Compact on left_tab="sessions" mounts compact_home (no tab) or session_head (active tab), never the desktop inspector.
 	host_set_view(&h, "status", `{"current_session":5,"machine":0,"allowed":{"panel.action":true}}`)
 	host_update(&h)
-	// the phone's pull-up: collapsed (counts only) → peek → expanded → collapsed
 	ct := &h.profiles[PROFILE_COMPACT].tree
-	testing.expect(t, w9_path(ct, "deckhand.inspector", "sections") == 0 && w9_path(ct, "deckhand.inspector", "crew") != 0, "collapsed: counts")
-	w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "expand")
-	ct = &h.profiles[PROFILE_COMPACT].tree
-	testing.expect(t, w9_path(ct, "deckhand.inspector", "peek") != 0 && w9_path(ct, "deckhand.inspector", "section:crew") == 0, "peek")
-	w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "expand")
+	testing.expect_value(t, uiir.uiir_check(ct), "")
+	testing.expect(t, w9_path(ct, "deckhand.compact_home") != 0 && w9_path(ct, "deckhand.inspector") == 0, "compact no-tab renders compact_home without desktop inspector")
+	host_set_view(&h, "status", `{"current_session":5,"active_tab":11,"machine":0,"allowed":{"panel.action":true}}`)
+	host_update(&h)
 	ct = &h.profiles[PROFILE_COMPACT].tree
 	testing.expect_value(t, uiir.uiir_check(ct), "")
-	testing.expect(t, w9_path(ct, "deckhand.inspector", "section:crew", "row:w1") != 0 && w9_path(ct, "deckhand.inspector", "user.w9_panel") != 0, "expanded: every section and the mod's")
-	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "deckhand.inspector", "section:context")), "1 tool enabled for this project"), "phone project tools")
-	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "deckhand.inspector", "section:usage")), "42% used"), "phone usage")
-	visited := w9_fire(t, &h, PROFILE_COMPACT, "press", "", "section:notices", "notice:3")
-	testing.expect(t, w9_effect(visited, `"action":"notifications_mark_read"`, `"id":3`) && w9_effect(visited, `"action":"focus_session"`, `"session":4`), "the phone Inspector reads and opens a notice")
-	w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "collapse_sheet")
-	ct = &h.profiles[PROFILE_COMPACT].tree
-	testing.expect(t, w9_path(ct, "deckhand.inspector", "sections") == 0, "collapsed again")
+	testing.expect(t, w9_path(ct, "session_head") != 0 && w9_path(ct, "deckhand.inspector") == 0, "compact active session renders session_head without desktop inspector")
+	host_set_view(&h, "status", `{"current_session":5,"machine":0,"allowed":{"panel.action":true}}`)
+	host_update(&h)
 	// handoff: a browser holds the view; Take Back shows it on this Mac
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.handoff")), "Viewed in Pixel"), "who holds the view")
@@ -1128,9 +1139,8 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 		ok := host_reload(&h, &pkg)
 		testing.expectf(t, ok, "loads: %v", h.diags[:])
 		host_activate(&h, PROFILE_COMPACT)
-		w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "expand")
-		w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "expand") // expanded
-		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		{
+			p :: PROFILE_DESKTOP
 			tree := &h.profiles[p].tree
 			what := fmt.tprintf("%s web=%v allowed=%v", uiir.PROFILE_NAMES[p], web, allowed)
 			testing.expect_value(t, uiir.uiir_check(tree), "")
@@ -1156,6 +1166,17 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 				testing.expect(t, tree.nodes[stop].events[.Press] == 0, "no stop dispatch without permission")
 			}
 			testing.expectf(t, w9_path(tree, "section:crew", "row:w1", "draft") == 0, "%s: only the parent session directs Crew", what)
+		}
+		{
+			ct := &h.profiles[PROFILE_COMPACT].tree
+			testing.expect_value(t, uiir.uiir_check(ct), "")
+			testing.expect(t, w9_path(ct, "deckhand.compact_home") != 0, "compact no-tab mounts compact_home")
+			if web do testing.expect(t, w9_path(ct, "approvals", "approve:7") != 0, "compact web keeps native approval bar")
+			host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":10,"machine":0,"allowed":{{"panel.action":%v}}}}`, allowed))
+			host_update(&h)
+			testing.expect_value(t, uiir.uiir_check(ct), "")
+			testing.expect(t, w9_path(ct, "session_head") != 0, "compact active session mounts session_head")
+			if web do testing.expect(t, w9_path(ct, "approvals", "approve:7") != 0, "compact session web keeps native approval bar")
 		}
 		if web {
 			dt := &h.profiles[PROFILE_DESKTOP].tree
@@ -1214,12 +1235,16 @@ w09_library_web :: proc(t: ^testing.T) {
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
-		// Even without projects, the Bridge's New… opens a standalone chat on desktop and phone.
-		e := w9_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
-		testing.expect(t, w9_effect(e, `"widget":"picker:new"`))
+		// Even without projects, the Bridge's New… opens a standalone chat on desktop; compact uses compact_home.
+		if p == PROFILE_DESKTOP {
+			e := w9_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
+			testing.expect(t, w9_effect(e, `"widget":"picker:new"`))
+		} else {
+			testing.expect(t, w9_path(tr, "deckhand.compact_home") != 0, "compact home owns no-session phone view")
+		}
 		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new"}`)
 		host_update(&h)
-		e = w9_fire(t, &h, p, "press", "", "new_menu", "chat")
+		e := w9_fire(t, &h, p, "press", "", "new_menu", "chat")
 		testing.expect(t, w9_effect(e, `"widget":"picker:new_chat"`))
 		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
 		host_update(&h)
@@ -1233,8 +1258,14 @@ w09_library_web :: proc(t: ^testing.T) {
 		testing.expect(t, w9_path(tr, "deckhand.projects", "folder") != 0 && w9_path(tr, "deckhand.picker", "start") == 0 && w9_path(tr, "deckhand.picker", "create") == 0, "add a real project first")
 		host_set_view(&h, "status", `{}`)
 		host_update(&h)
-		e = w9_fire(t, &h, p, "press", "", "deckhand.welcome", "folder")
-		testing.expect(t, w9_effect(e, `"widget":"picker:add_project"`))
+		if p == PROFILE_DESKTOP {
+			e = w9_fire(t, &h, p, "press", "", "deckhand.welcome", "folder")
+			testing.expect(t, w9_effect(e, `"widget":"picker:add_project"`))
+		} else {
+			w9_fire(t, &h, p, "press", "", "deckhand.compact_home", "nav:spaces")
+			e = w9_fire(t, &h, p, "press", "", "deckhand.compact_home", "add_project_btn")
+			testing.expect(t, w9_effect(e, `"widget":"picker:add_project"`))
+		}
 		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)
 		host_update(&h)
 		e = w9_fire(t, &h, p, "submit", `{"value":"/code/Chats"}`, "add_project", "path")
@@ -1544,8 +1575,13 @@ bridge_optional_filter :: proc(t: ^testing.T) {
 		host_update(&h)
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 			tr := &h.profiles[p].tree
-			testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:4") != 0, filter == "" || filter == `"only_waiting":true,`)
-			testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:5") != 0, filter == "" || filter == `"only_running":true,`)
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			if p == PROFILE_DESKTOP {
+				testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:4") != 0, filter == "" || filter == `"only_waiting":true,`)
+				testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:5") != 0, filter == "" || filter == `"only_running":true,`)
+			} else {
+				testing.expect(t, w9_path(tr, "deckhand.compact_home") != 0 && w9_path(tr, "deckhand.sidebar") == 0, "compact home owns no-session view")
+			}
 		}
 	}
 }

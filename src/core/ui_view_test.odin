@@ -1093,6 +1093,18 @@ ui_supervisor_settings_gathers_on_demand :: proc(t: ^testing.T) {
 	state.layout.left_tab = .Files // Home behind a different canvas
 	testing.expect_value(t, ui_supervisor_settings_stale(k), Ui_Cp_Parts{})
 	state.home_open, state.layout.left_tab = false, .Sessions
+	// Compact home renders Unified Inbox on cold start without opening Settings or full Atlas.
+	ui_sup.compact_subscribers[strings.clone("w-compact")] = true
+	defer {
+		for ck in ui_sup.compact_subscribers do delete(ck)
+		delete(ui_sup.compact_subscribers)
+	}
+	testing.expect_value(t, ui_supervisor_settings_stale(k), inbox)
+	state.layout.left_tab = .Files
+	testing.expect_value(t, ui_supervisor_settings_stale(k), Ui_Cp_Parts{})
+	state.layout.left_tab = .Sessions
+	if ck, had := delete_key(&ui_sup.compact_subscribers, "w-compact"); had do delete(ck)
+	testing.expect_value(t, ui_supervisor_settings_stale(k), Ui_Cp_Parts{})
 	for widget in ([]string{"settings:skills", "settings:overlays", "settings:safety", "settings_mods"}) {
 		testing.expect(t, is_widget(widget) && settings_focus(widget), widget)
 	}

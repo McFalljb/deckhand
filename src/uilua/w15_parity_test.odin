@@ -310,11 +310,11 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
 	w15_set(&h, "status", `{"current_session":0}`)
-	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
-		if p == PROFILE_COMPACT do w15_fire(t, &h, p, "press", "", bar, "filters")
+	{
+		p :: PROFILE_DESKTOP
+		bar :: "deckhand.sidebar"
 		for key in ([]string{"working", "waiting", "pinned"}) {
-			if p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more")
+			w15_fire(t, &h, p, "press", "", bar, "filters_more")
 			e := w15_fire(t, &h, p, "press", "", bar, fmt.tprintf("view:%s", key))
 			flag := key == "working" ? "running" : key
 			testing.expectf(t, w15_effect(e, `"action":"set_filter"`, fmt.tprintf(`"%s":true`, flag)), "%s: %v", key, e)
@@ -322,20 +322,24 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 		e := w15_fire(t, &h, p, "change", `{"value":"parser"}`, bar, "filter")
 		testing.expect(t, w15_effect(e, `"action":"set_filter","args":{"text":"parser"}`))
 	}
+	{
+		ct := &h.profiles[PROFILE_COMPACT].tree
+		testing.expect_value(t, uiir.uiir_check(ct), "")
+		testing.expect(t, w15_has(&h, PROFILE_COMPACT, "deckhand.compact_home") && !w15_has(&h, PROFILE_COMPACT, "deckhand.sidebar"), "compact home owns no-session filtering")
+	}
 	w15_set(&h, "sessions", `{"filter":"parser","only_pinned":true}`)
-	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
-		e := w15_fire(t, &h, p, "toggle", "", bar, "filter")
+	{
+		e := w15_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.sidebar", "filter")
 		testing.expectf(t, w15_effect(e, `"action":"set_filter","args":{"text":""}`), "Esc keeps chips: %v", e)
 	}
 	for flags in 0 ..< 8 {
 		r, w, pin := flags & 1 != 0, flags & 2 != 0, flags & 4 != 0
 		w15_set(&h, "sessions", fmt.tprintf(`{{"filter":"","only_running":%v,"only_waiting":%v,"only_pinned":%v,"open":[{{"id":4,"pinned":true}},{{"id":5,"working":true}},{{"id":6,"waiting":true,"hidden":true}},{{"id":7,"working":true,"pinned":true}}]}}`, r, w, pin))
-		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-			for visible, i in ([]bool{!r && !w, (r || !w) && !pin, (w || !r) && !pin, r || !w}) {
-				testing.expectf(t, w15_has(&h, p, "deckhand.sidebar", fmt.tprintf("session:%d", 4+i)) == visible, "profile %d flags %d session %d", p, flags, 4+i)
-			}
+		for visible, i in ([]bool{!r && !w, (r || !w) && !pin, (w || !r) && !pin, r || !w}) {
+			testing.expectf(t, w15_has(&h, PROFILE_DESKTOP, "deckhand.sidebar", fmt.tprintf("session:%d", 4+i)) == visible, "desktop flags %d session %d", flags, 4+i)
 		}
+		testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_COMPACT].tree), "")
+		testing.expect(t, w15_has(&h, PROFILE_COMPACT, "deckhand.compact_home"), "compact home valid across filter flags")
 	}
 	w15_set(&h, "sessions", `{"filter":"deckhand","history":[{"id":"old","title":"parser","project_id":1}]}`)
 	testing.expect(t, w15_has(&h, PROFILE_DESKTOP, "deckhand.sidebar", "project:1"))
@@ -364,16 +368,27 @@ bridge_web_views :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:], "web") do return
 	w15_set(&h, "status", `{"current_session":0}`)
-	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
+	{
+		p :: PROFILE_DESKTOP
+		bar :: "deckhand.sidebar"
 		for src, i in ([]string{`{"view":"projects","sort":"attention"}`, `{"view":"attention","sort":"name"}`}) {
 			w15_set(&h, "sessions", src)
-			if p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more") // the views are in the filter menu
+			w15_fire(t, &h, p, "press", "", bar, "filters_more") // the views are in the filter menu
 			tr := &h.profiles[p].tree
 			testing.expect_value(t, .Selected in tr.nodes[w15_path(tr, bar, "view:attention")].flags, i == 1)
 			e := w15_fire(t, &h, p, "press", "", bar, i == 0 ? "view:attention" : "view:all")
 			testing.expectf(t, w15_effect(e, `"action":"set_sidebar_view"`, i == 0 ? `"view":"attention"` : `"view":"projects"`) && !w15_effect(e, `"action":"set_sort"`), "view only: %v", e)
 		}
+	}
+	{
+		ct := &h.profiles[PROFILE_COMPACT].tree
+		testing.expect_value(t, uiir.uiir_check(ct), "")
+		testing.expect(t, w15_has(&h, PROFILE_COMPACT, "deckhand.compact_home") && !w15_has(&h, PROFILE_COMPACT, "deckhand.session_actions"), "compact web home mounts compact_home")
+		w15_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.compact_home", "nav:spaces")
+		testing.expect_value(t, uiir.uiir_check(ct), "")
+		w15_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.compact_home", "nav:now")
+		testing.expect_value(t, uiir.uiir_check(ct), "")
+		testing.expect_value(t, len(h.diags), 0)
 	}
 }
 
@@ -389,16 +404,18 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	C :: PROFILE_COMPACT
 	// a hidden session is not listed unless Hidden is on, except while it needs the user (session 6 waits)
 	testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "session:6"), "waiting work always shows, hidden or not")
-	bars := [2][]string{{"deckhand.sidebar", "view_bar"}, {"deckhand.session_actions", "view_bar"}}
-	// desktop: the views are in the filter menu beside the search field
-	views := [2][]string{{"deckhand.sidebar", "filter_menu"}, {"deckhand.session_actions", "view_bar"}}
-	for p, i in ([]u8{D, C}) {
-		bar := bars[i]
-		if p == D do w15_fire(t, &h, p, "press", "", "deckhand.sidebar", "filters_more")
-		eff := w15_fire(t, &h, p, "press", "", ..append_elems(views[i], "view:attention"))
+	// Compact no-tab renders compact_home instead of desktop sidebar/session_actions.
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
+	testing.expect(t, w15_has(&h, C, "deckhand.compact_home") && !w15_has(&h, C, "deckhand.session_actions"), "compact no-tab mounts compact_home")
+	{
+		p :: D
+		bar := []string{"deckhand.sidebar", "view_bar"}
+		views := []string{"deckhand.sidebar", "filter_menu"}
+		w15_fire(t, &h, p, "press", "", "deckhand.sidebar", "filters_more")
+		eff := w15_fire(t, &h, p, "press", "", ..append_elems(views, "view:attention"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_sidebar_view","args":{"view":"attention"}`), "Needs you: %v", eff)
-		if p == D do w15_fire(t, &h, p, "press", "", "deckhand.sidebar", "filters_more")
-		eff = w15_fire(t, &h, p, "press", "", ..append_elems(views[i], "view:all"))
+		w15_fire(t, &h, p, "press", "", "deckhand.sidebar", "filters_more")
+		eff = w15_fire(t, &h, p, "press", "", ..append_elems(views, "view:all"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_sidebar_view","args":{"view":"projects"}`), "All: %v", eff)
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "sort"))
 		testing.expect_value(t, len(eff), 0)
@@ -407,7 +424,7 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 		eff = w15_fire(t, &h, p, "press", "", bar[0], "sort_menu", "name")
 		testing.expect(t, !w15_has(&h, p, bar[0], "sort_menu"), "sort menu closes")
 		testing.expectf(t, w15_effect(eff, `"action":"set_sort","args":{"by":"name","section":"sessions"}`), "Sort: recent → name: %v", eff)
-		eff = w15_fire(t, &h, p, p == D ? "press" : "toggle", "", ..append_elems(bar, "show_hidden"))
+		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "show_hidden"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_filter","args":{"show_hidden":true}`), "Hidden: %v", eff)
 	}
 	// desktop: right-click a row that is not the current one; each action closes the menu and sends its command
@@ -425,19 +442,7 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 		testing.expectf(t, w15_effect(eff, c[1]), "desktop %s: %v", c[0], eff)
 		testing.expect(t, !w15_has(&h, D, "deckhand.sidebar", "row_menu"), "the menu closes")
 	}
-	// phone: … acts on the session on screen
-	phone := [][2]string{
-		{"pin", `"action":"set_pinned","args":{"pi_session_id":"pi-5","pinned":true}`},
-		{"hide", `"action":"set_hidden","args":{"hidden":true,"pi_session_id":"pi-5"}`},
-		{"unread", `"action":"set_unread","args":{"tab_id":10,"unread":true}`},
-		{"close", `"action":"close_session","args":{"session":5}`},
-	}
-	for c in phone {
-		w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "view_bar", "more")
-		eff := w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "row_menu", c[0])
-		testing.expectf(t, w15_effect(eff, c[1]), "phone %s: %v", c[0], eff)
-	}
-	// Rename a project from its header, Projects, or the phone's view bar.
+	// Rename a project from its header or Projects.
 	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "group:project:1", "fold")
 	w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "rename")
 	w15_fire(t, &h, D, "change", `{"value":"Harbor"}`, "deckhand.sidebar", "rename_form", "rename_name")
@@ -451,11 +456,6 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	eff = w15_fire(t, &h, D, "submit", `{"value":"Harbor"}`, "library", "rename", "name")
 	testing.expect(t, w15_effect(eff, `"action":"rename_project","args":{"name":"Harbor","project_id":1}`))
 	w15_set(&h, "status", `{"current_session":5}`)
-	w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "view_bar", "more")
-	w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "row_menu", "rename_project")
-	w15_fire(t, &h, C, "change", `{"value":"Dock"}`, "deckhand.session_actions", "rename_form", "rename_name")
-	eff = w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "rename_form", "rename_save")
-	testing.expectf(t, w15_effect(eff, `"action":"rename_project","args":{"name":"Dock","project_id":1}`), "phone rename: %v", eff)
 	// Needs you: one list by what needs the user (session 6 waits, 5 works, 4 idles)
 	w15_set(&h, "sessions", strings.concatenate({`{"current":5,"view":"attention",`, W15_VIEWS[1][1][len(`{"current":5,"view":"projects",`):]}, context.temp_allocator))
 	tree := &h.profiles[D].tree
@@ -467,21 +467,19 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	// a hidden session that needs nothing: gone, and back with Hidden on (toggle-off identity)
 	hidden := `{{"current":5,"view":"projects","sort":"recent","show_hidden":%v,"open":[{{"id":4,"project":1,"title":"A","pi_session_id":"pi-4","hidden":true}},{{"id":5,"project":1,"title":"B","pi_session_id":"pi-5"}}]}}`
 	w15_set(&h, "sessions", fmt.tprintf(hidden, false))
-	for p in ([]u8{D, C}) do testing.expectf(t, !w15_has(&h, p, "deckhand.sidebar", "session:4") && w15_has(&h, p, "deckhand.sidebar", "session:5"), "%s: hidden", uiir.PROFILE_NAMES[p])
+	testing.expect(t, !w15_has(&h, D, "deckhand.sidebar", "session:4") && w15_has(&h, D, "deckhand.sidebar", "session:5"), "desktop: hidden")
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
+	testing.expect(t, w15_has(&h, C, "deckhand.compact_home"), "compact: compact_home valid")
 	w15_set(&h, "sessions", fmt.tprintf(hidden, true))
-	for p in ([]u8{D, C}) do testing.expectf(t, w15_has(&h, p, "deckhand.sidebar", "session:4"), "%s: Hidden on shows it", uiir.PROFILE_NAMES[p])
-	testing.expect(t, h.profiles[C].tree.nodes[w15_path(&h.profiles[C].tree, "deckhand.sidebar")].kind == .Column, "compact: sessions stack vertically")
-	w15_fire(t, &h, C, "press", "", "deckhand.sidebar", "row:4", "actions")
-	e := w15_fire(t, &h, C, "press", "", "deckhand.sidebar", "row_menu", "pin")
-	testing.expect(t, w15_effect(e, `"action":"set_pinned"`, `"pi_session_id":"pi-4"`), "the named row, not the current session")
+	testing.expect(t, w15_has(&h, D, "deckhand.sidebar", "session:4"), "desktop: Hidden on shows it")
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
+	testing.expect(t, w15_has(&h, C, "deckhand.compact_home", "done:4"), "compact: session shown")
 	// A background tab can be the unread one. Clear the whole session, not only its active tab.
 	w15_set(&h, "sessions", `{"current":5,"open":[{"id":5,"project":1,"title":"B","pi_session_id":"pi-5","active_tab":10,"unseen":true}]}`)
 	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:5")
-	w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "view_bar", "more")
-	for p, i in ([]u8{D, C}) {
-		read := w15_fire(t, &h, p, "press", "", bars[i][0], "row_menu", "unread")
-		testing.expectf(t, w15_effect(read, `"action":"set_unread","args":{"pi_session_id":"pi-5","unread":false}`), "Mark as read: %v", read)
-	}
+	read := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "row_menu", "unread")
+	testing.expectf(t, w15_effect(read, `"action":"set_unread","args":{"pi_session_id":"pi-5","unread":false}`), "Mark as read: %v", read)
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 
@@ -494,17 +492,21 @@ sidebar_view_invalidation :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
 	w15_set(&h, "status", `{"current_session":5}`)
-	profiles := []u8{PROFILE_DESKTOP, PROFILE_COMPACT}
-	before: [2]int
-	for p in profiles {
-		before[p] = host_renders(&h, p, "deckhand.sidebar")
-		testing.expect(t, before[p] > 0)
-	}
+	before := host_renders(&h, PROFILE_DESKTOP, "deckhand.sidebar")
+	testing.expect(t, before > 0)
+	ch_unit :: "deckhand.compact_home@deckhand.root/compact_home"
+	ch_before := host_renders(&h, PROFILE_COMPACT, ch_unit)
+	testing.expect(t, ch_before > 0)
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_COMPACT].tree), "")
 	w15_set(&h, "status", `{"current_session":5,"focus_widget":"palette"}`)
 	w15_set(&h, "files", `{"root":"/p/deckhand","page":2}`)
-	for p in profiles do testing.expect_value(t, host_renders(&h, p, "deckhand.sidebar"), before[p])
+	testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.sidebar"), before)
+	ch_mid := host_renders(&h, PROFILE_COMPACT, ch_unit)
 	w15_set(&h, "sessions", `{"current":5,"open":[{"id":5,"title":"Updated session"}]}`)
-	for p in profiles do testing.expect_value(t, host_renders(&h, p, "deckhand.sidebar"), before[p]+1)
+	testing.expect_value(t, host_renders(&h, PROFILE_DESKTOP, "deckhand.sidebar"), before+1)
+	testing.expect_value(t, host_renders(&h, PROFILE_COMPACT, ch_unit), ch_mid+1)
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_COMPACT].tree), "")
+	testing.expect_value(t, len(h.diags), 0)
 }
 
 // The same session's card and Bridge row must offer the same session actions,
@@ -653,8 +655,12 @@ tab_close_targets :: proc(t: ^testing.T) {
 				testing.expect(t, w15_effect(e, `"action":"close_tab","args":{"tab_id":10}`))
 				continue
 			}
-			row, key := p == PROFILE_DESKTOP ? "tabs" : "tab_tools", p == PROFILE_DESKTOP ? "close:10" : "close"
-			testing.expectf(t, w15_has(&h, p, "deckhand.work", row, key) == (tc.main == 0), "strip close: %v", tc)
+			if p == PROFILE_COMPACT {
+				testing.expect_value(t, uiir.uiir_check(&h.profiles[p].tree), "")
+				testing.expect(t, w15_has(&h, p, "deckhand.compact_home") && !w15_has(&h, p, "deckhand.work"), "compact no-tab renders compact_home without desktop tab strip")
+				continue
+			}
+			testing.expectf(t, w15_has(&h, p, "deckhand.work", "tabs", "close:10") == (tc.main == 0), "strip close: %v", tc)
 			w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:10")
 			testing.expectf(t, w15_has(&h, p, "tab_menu", "close") == (tc.main == 0), "Close tab: %v", tc)
 			close := w15_has(&h, p, "tab_menu", "close_session")
@@ -853,20 +859,27 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.work", "new:app"), "no app launch in a Files session")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 
-	// A browser has no private window replies. Keep its explicit command form.
+	// A browser has no private window replies. Keep its explicit command form on desktop web;
+	// compact web mounts compact_home (no tab) and session_head (active tab).
 	web: Host
 	defer host_destroy(&web)
 	wp: Package
 	defer package_destroy(&wp)
 	if !w15_start(t, &web, &wp, W15_VIEWS[:], "web") do return
 	w15_set(&web, "status", `{"current_session":5}`)
-	w15_fire(t, &web, PROFILE_COMPACT, "press", "", "deckhand.work", "new")
-	eff = w15_fire(t, &web, PROFILE_COMPACT, "press", "", "deckhand.work", "new:app")
+	testing.expect_value(t, uiir.uiir_check(&web.profiles[PROFILE_COMPACT].tree), "")
+	testing.expect(t, w15_has(&web, PROFILE_COMPACT, "deckhand.compact_home"), "compact web no-tab mounts compact_home")
+	w15_fire(t, &web, PROFILE_DESKTOP, "press", "", "deckhand.work", "new")
+	eff = w15_fire(t, &web, PROFILE_DESKTOP, "press", "", "deckhand.work", "new:app")
 	testing.expect_value(t, w15_core_effects(eff), 0)
-	w15_fire(t, &web, PROFILE_COMPACT, "change", `{"value":"sample"}`, "deckhand.work", "app_form", "app_command")
-	testing.expect(t, w15_has(&web, PROFILE_COMPACT, "deckhand.work", "app_form", "app_open"))
-	eff = w15_fire(t, &web, PROFILE_COMPACT, "toggle", "", "deckhand.work", "app_form")
-	testing.expect(t, w15_core_effects(eff) == 0 && !w15_has(&web, PROFILE_COMPACT, "deckhand.work", "app_form"), "dismiss never launches")
+	w15_fire(t, &web, PROFILE_DESKTOP, "change", `{"value":"sample"}`, "deckhand.work", "app_form", "app_command")
+	testing.expect(t, w15_has(&web, PROFILE_DESKTOP, "deckhand.work", "app_form", "app_open"))
+	eff = w15_fire(t, &web, PROFILE_DESKTOP, "toggle", "", "deckhand.work", "app_form")
+	testing.expect(t, w15_core_effects(eff) == 0 && !w15_has(&web, PROFILE_DESKTOP, "deckhand.work", "app_form"), "dismiss never launches")
+	w15_set(&web, "status", `{"current_session":5,"active_tab":11}`)
+	testing.expect_value(t, uiir.uiir_check(&web.profiles[PROFILE_COMPACT].tree), "")
+	testing.expect(t, w15_has(&web, PROFILE_COMPACT, "session_head"), "compact web active session mounts session_head")
+	testing.expect_value(t, len(web.diags), 0)
 }
 
 // Settings › Machines and the IDE's file commands.
@@ -1012,8 +1025,16 @@ launch_flows :: proc(t: ^testing.T) {
 		w15_set(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"selected":1,"host":"Studio","items":[{{"id":1,"name":"Harbor","branch":"fix/timeout","cwd":"/code/Harbor"}},{{"id":2,"group":"chats"}},{{"id":3,"machine":3,"name":"Harbor","cwd":"/work/Harbor"}}],"machines":[{{"no":3,"name":"Builder"}}],"recent_folders":[{{"id":"@42","label":"Beacon","path":"/code/Beacon"}}]}}`, platform == "macos"))
 		w15_set(&h, "settings", fmt.tprintf(`{{"can_manage_tools":%v,"harnesses":[{{"id":"pi","installed":true}},{{"id":"codex","installed":true,"accounts":["personal","work"]}},{{"id":"agy","installed":false}}]}}`, platform == "macos"))
 		w15_set(&h, "tools", `{"templates":{"items":[{"id":"review","name":"Review","harness":"codex"}]}}`)
-		e := w15_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
-		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
+		e: []Effect
+		if p == PROFILE_DESKTOP {
+			e = w15_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
+			testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
+		} else {
+			testing.expect_value(t, uiir.uiir_check(&h.profiles[p].tree), "")
+			testing.expect(t, w15_has(&h, p, "deckhand.compact_home"), "compact home owns no-session launcher")
+			w15_fire(t, &h, p, "press", "", "deckhand.compact_home", "new")
+			testing.expect(t, w15_has(&h, p, "deckhand.compact_home", "sheet:new"), "compact + New sheet opens")
+		}
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new","session_project":2}`)
 		tr := &h.profiles[p].tree
 		row := tr.nodes[w15_path(tr, "new_menu", "results")].first_child
@@ -1473,21 +1494,22 @@ bridge_machines :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.sidebar", path[0])), path[1]), "%v", path)
 	}
 	testing.expect(t, w15_has(&h, D, "machine:2", "dot"))
-	// Each heading names its machine on the Mac and in the phone's Bridge drawer (which lists a
-	// machine only with an open session outside Pinned and Recent).
+	// Each heading names its machine on the Mac; compact home renders validly with remote machines.
 	w15_set(&h, "sessions", `{"current":5,"open":[{"id":5,"title":"Desk","project":1},{"id":7,"title":"Lab","machine":2,"project":8}]}`)
-	for p in ([]u8{D, C}) {
-		tree := &h.profiles[p].tree
+	{
+		tree := &h.profiles[D].tree
 		for m in ([][2]string{{"machine:0", "Studio"}, {"machine:2", "nuc"}}) {
-			testing.expectf(t, strings.contains(w15_texts(tree, w15_path(tree, "deckhand.sidebar", m[0], "heading")), m[1]), "%d %v", p, m)
+			testing.expectf(t, strings.contains(w15_texts(tree, w15_path(tree, "deckhand.sidebar", m[0], "heading")), m[1]), "desktop %v", m)
 		}
+		testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
+		testing.expect(t, w15_has(&h, C, "deckhand.compact_home"), "compact home valid with remote sessions")
 	}
 	w15_set(&h, "sessions", sessions)
 	for m in ([]string{"machine:0", "machine:2"}) do testing.expect(t, !w15_has(&h, D, m, "counts"), m)
 	for key in ([]string{"group:projects:2", "project_row:8", "machine_session:old"}) do testing.expect(t, !w15_has(&h, D, "machine:2", key), key)
 	w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"projects"}`)
 	for key in ([]string{"project:1", "project:8", "resume:old"}) do testing.expect(t, w15_has(&h, D, "deckhand.picker", key), key)
-	w15_set(&h, "status", `{"current_session":5}`)
+	w15_set(&h, "status", `{"current_session":5,"active_tab":10}`)
 	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":1,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online"}]}`)
 	testing.expect(t, !w15_has(&h, D, "machine:0", "machine_project:1") && !w15_has(&h, D, "machine:0", "new:1"), "no duplicate selected project")
 	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":8,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online","hub_add_project":true},{"no":3,"name":"box","status":"online","hub_add_project":true},{"no":4,"name":"lab","status":"not_installed","label":"Install failed","action":"Retry"}]}`)
@@ -1514,13 +1536,18 @@ bridge_machines :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "tier:needs", "session:4")), "nuc"))
 	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"allowed":{"machine_add":false,"machine_rename":false,"machine_login":false},"machines":[{"no":2,"name":"nuc","status":"needs_login","action":"Log in…"}]}`)
 	w15_set(&h, "sessions", `{"open":[]}`)
-	if testing.expect(t, w15_has(&h, C, "deckhand.session_actions", "machines"), "Machines on phone") do w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "machines")
-	for p in ([]u8{D, C}) {
-		tree := &h.profiles[p].tree
+	{
+		tree := &h.profiles[D].tree
 		for key in ([]string{"add_machine", "action"}) {
-			i := w15_path(tree, p == C ? "machine_tree" : "deckhand.sidebar", "sessions", key)
-			testing.expectf(t, i != 0 && .Disabled in tree.nodes[i].flags && strings.contains(w15_texts(tree, i), "at your Mac · Studio"), "%s: %s", uiir.PROFILE_NAMES[p], key)
+			i := w15_path(tree, "deckhand.sidebar", "sessions", key)
+			testing.expectf(t, i != 0 && .Disabled in tree.nodes[i].flags && strings.contains(w15_texts(tree, i), "at your Mac · Studio"), "desktop: %s", key)
 		}
+		testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
+		testing.expect(t, w15_has(&h, C, "session_head"), "compact active session renders session_head")
+		w15_set(&h, "status", `{"current_session":0}`)
+		testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
+		testing.expect(t, w15_has(&h, C, "deckhand.compact_home"), "compact home valid when machine actions are disallowed")
+		testing.expect_value(t, len(h.diags), 0)
 	}
 }
 
@@ -1680,6 +1707,11 @@ phone_machine_navigation :: proc(t: ^testing.T) {
 	w15_set(&h, "status", `{"current_session":0}`)
 	C :: PROFILE_COMPACT
 	w15_set(&h, "workspaces", `{"selected":1,"machines_enabled":true,"items":[{"id":1,"label":"api"},{"id":8,"label":"api","machine":2,"launch_revision":"r1"}],"machines":[{"no":2,"name":"nuc","status":"online"}]}`)
+	// On left_tab="sessions" with no session, compact renders compact_home (not session_actions).
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
+	testing.expect(t, w15_has(&h, C, "deckhand.compact_home") && !w15_has(&h, C, "deckhand.session_actions"), "compact no-session renders compact_home")
+	// On non-session tabs where workspace.navigator mounts session_actions, Machines navigation still works.
+	w15_set(&h, "status", `{"current_session":5,"left_tab":"jobs"}`)
 	for key in ([]string{"session:5", "add_machine", "settings", "new:8"}) {
 		if !w15_has(&h, C, "machine_tree") do w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "machines")
 		if key == "settings" do w15_fire(t, &h, C, "press", "", "machine_tree", "machine:2", "machine_more")
@@ -1687,6 +1719,8 @@ phone_machine_navigation :: proc(t: ^testing.T) {
 		testing.expectf(t, !w15_has(&h, C, "machine_tree"), "%s leaves Machines", key)
 	}
 	testing.expect(t, w15_has(&h, C, "deckhand.session_actions", "deckhand.picker", "start"), "the remote picker remains")
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[C].tree), "")
+	testing.expect_value(t, len(h.diags), 0)
 }
 
 @(test)
@@ -1781,7 +1815,8 @@ sidebar_recent_folders :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
 	w15_set(&h, "status", `{"current_session":0}`)
-	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+	{
+		p :: PROFILE_DESKTOP
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
 		w15_set(&h, "workspaces", `{"items":[],"recent_folders":[]}`)
@@ -1812,5 +1847,15 @@ sidebar_recent_folders :: proc(t: ^testing.T) {
 				testing.expect(t, w15_effect(e, fmt.tprintf(`"action":"%s"`, action), action == "add_project" ? `"cwd":"/host/Sketch"` : `"path":"/host/Sketch"`))
 			}
 		}
+	}
+	{
+		host_activate(&h, PROFILE_COMPACT)
+		ct := &h.profiles[PROFILE_COMPACT].tree
+		for allowed in ([]bool{false, true}) {
+			w15_set(&h, "workspaces", fmt.tprintf(`{{"items":[],"host":"Studio","open_folder":%v,"recent_folders":[{{"id":"@4","label":"Sketch","path":"/host/Sketch"}},{{"id":"@5","label":"Archive","path":"/host/Archive","missing":true}}]}}`, allowed))
+			testing.expect_value(t, uiir.uiir_check(ct), "")
+			testing.expect(t, w15_has(&h, PROFILE_COMPACT, "deckhand.compact_home") && !w15_has(&h, PROFILE_COMPACT, "deckhand.sidebar"), "compact home owns no-session view")
+		}
+		testing.expect_value(t, len(h.diags), 0)
 	}
 }

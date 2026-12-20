@@ -420,6 +420,22 @@ return ui.component{
 			approvals(p, true))
 	end,
 	compact = function(p, st, ctx)
+		local home = not p.global and not p.atlas and p.left_tab == "sessions" and (p.session == 0 or p.active == 0 or p.welcome)
+		if home then
+			return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
+				approvals(p, false),
+				ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
+					ui.use("deckhand.update_bar", {key = "update_bar"}),
+					ui.use("deckhand.handoff", {key = "handoff"}),
+					ui.use("deckhand.compact_home", {key = "compact_home", grow = 1}),
+					ui.slot("workspace.overlay", {key = "overlay"}),
+				},
+				p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
+				p.idle and ui.use(p.idle, {key = "idle"}) or nil,
+				overlay(p, true),
+				p.launch and ui.use("deckhand.harness", {key = "launch:" .. p.launch}) or nil,
+				approvals(p, true))
+		end
 		local session = p.info
 		local sheet = session and not p.settings and p.overlay == "" and st.sheet ~= "" and st.session == p.session
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},

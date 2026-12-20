@@ -157,17 +157,17 @@ jobs:
   # and UI hosts and the signed hooks holder), then runs its chunks (--package PKG --shard I/N,
   # balanced by tests/unit-weights.json; the package's timing tests alone and last on its shard 1).
   # No artifact hand-off: they start with the other macOS jobs and leave the runners to the scenes.
-  # More shards for a package: add matrix rows (each I/N of the same N).
+  # More shards for a package: add matrix rows (each I/N of the same N); with unit checks and scenes
+  # build that is past the account's 5 macOS runners, where a shard waits for a runner instead.
   unit:
-    runs-on: ${{ vars.DECKHAND_MACOS_RUNNER || 'macos-15' }} # arm64
+    runs-on: macos-15 # arm64
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
           - { pkg: src/core, shard: 1/1, id: core-1 }
-          - { pkg: src, shard: 1/2, id: src-1 }
-          - { pkg: src, shard: 2/2, id: src-2 }
+          - { pkg: src, shard: 1/1, id: src-1 }
     name: unit (${{ matrix.pkg }} ${{ matrix.shard }})
     env:
       # the tests mostly wait on files and child processes (`unit: CPU` in the summary)
@@ -207,7 +207,7 @@ jobs:
           if-no-files-found: ignore
 
   unit-checks:
-    runs-on: ${{ vars.DECKHAND_MACOS_RUNNER || 'macos-15' }} # arm64
+    runs-on: macos-15 # arm64
     timeout-minutes: 15
     name: unit checks
     env:
@@ -237,7 +237,7 @@ jobs:
   # (tests/linux-core-smoke.py). ./build.sh test type-checks the same packages on a Mac.
   # Two jobs at once: the core's unit tests (the longest build and run) and the rest.
   linux-core:
-    runs-on: ${{ vars.DECKHAND_LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     name: linux (core unit tests)
     steps:
@@ -407,7 +407,7 @@ jobs:
           PY
 
   linux:
-    runs-on: ${{ vars.DECKHAND_LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -500,7 +500,7 @@ jobs:
   scenes:
     needs: scenes-build
     if: github.event_name == 'pull_request' && needs.scenes-build.outputs.native == 'true'
-    runs-on: ${{ vars.DECKHAND_MACOS_RUNNER || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 15
     env:
       SCENE_JOBS: "2"
@@ -540,7 +540,7 @@ jobs:
   # and by release.sh). One job builds it; four run the scenes on that build, two per mode. On a
   # pull request the same job builds for the smoke scenes above, with CEF only when `cef`.
   scenes-build:
-    runs-on: ${{ vars.DECKHAND_MACOS_RUNNER || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 15
     name: scenes build
     outputs:
@@ -599,13 +599,14 @@ jobs:
   scenes-main:
     needs: scenes-build
     if: github.event_name != 'pull_request' && needs.scenes-build.outputs.native == 'true'
-    runs-on: ${{ vars.DECKHAND_MACOS_RUNNER || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 15
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        mode: [separate-core, in-process]
+        # in-process first: its shard 1 (the jobs scene's) is the longest; queued jobs mostly start in order
+        mode: [in-process, separate-core]
         shard: [1, 2]
     name: scenes (required, ${{ matrix.mode }}, ${{ matrix.shard }}/2)
     env:

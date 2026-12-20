@@ -639,21 +639,26 @@ class UnitRunnerTimeout(unittest.TestCase):
 
 
 def main_parallel():
-    """Every test in a process of its own, all at once: they mostly wait on timeouts and child
-    processes (~20 s one after the other; each has its own temp folder and runner token)."""
+    """Every test in a process of its own, several at once: they mostly wait on timeouts and child
+    processes (~20 s one after the other; each has its own temp folder and runner token). At most
+    half the CPUs at a time: their time bounds are tight, and a loaded machine misses them."""
+    import concurrent.futures as cf
+
     names = [f"UnitRunnerTimeout.{m}" for m in unittest.TestLoader().getTestCaseNames(UnitRunnerTimeout)]
-    procs = [(n, subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "-q", n],
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
-             for n in names]
-    failed = []
-    for n, p in procs:
+
+    def run(n):
         try:
-            out, _ = p.communicate(timeout=10 * HANG)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            out, _ = p.communicate()
-        if p.returncode != 0:
-            failed.append(n)
+            p = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "-q", n], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, timeout=10 * HANG)
+            return n, p.returncode, p.stdout
+        except subprocess.TimeoutExpired as e:
+            return n, -1, f"timed out after {e.timeout} s\n{e.output or ''}"
+
+    with cf.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 2)) as ex:
+        results = list(ex.map(run, names))
+    failed = [n for n, rc, _ in results if rc != 0]
+    for n, rc, out in results:
+        if rc != 0:
             print(f"--- {n}: FAILED\n{out}")
     print(f"unit_test: {len(names) - len(failed)}/{len(names)} tests passed (one process each)")
     sys.exit(1 if failed or not names else 0)

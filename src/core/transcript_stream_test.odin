@@ -514,13 +514,15 @@ transcript_stream_usage_pi_rolls_back_partial_turns_on_error :: proc(t: ^testing
 	append(&turns, Pi_Usage_Turn{provider = strings.clone("sentinel", heap), model = strings.clone("m0", heap), input = 7})
 
 	// 1. Inject mid-stream I/O error after chunk 1 (which already parsed and appended the usage turn).
-	transcript_stream_test_fail_after_reads = 1
-	role_err, dur_err := pi_parse_file(p, 1762941600, true, &turns)
-	transcript_stream_test_fail_after_reads = 0
-	testing.expect_value(t, role_err, "")
-	testing.expect_value(t, dur_err, i64(0))
-	testing.expect_value(t, len(turns), 1)
-	testing.expect_value(t, turns[0].provider, "sentinel")
+	when TEST_HOOKS {
+		transcript_stream_test_fail_after_reads = 1
+		role_err, dur_err := pi_parse_file(p, 1762941600, true, &turns)
+		transcript_stream_test_fail_after_reads = 0
+		testing.expect_value(t, role_err, "")
+		testing.expect_value(t, dur_err, i64(0))
+		testing.expect_value(t, len(turns), 1)
+		testing.expect_value(t, turns[0].provider, "sentinel")
+	}
 
 	// 2. Without fault injection, the exact same file parses the turn cleanly.
 	role_ok, _ := pi_parse_file(p, 1762941600, true, &turns)

@@ -3778,10 +3778,11 @@ Every Atlas section loads its sections from a separate core without blocking the
 Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
 
 #### Inbox tab
-**Atlas → Inbox** groups decisions under **Waiting on you**. The badge counts decisions,
-not files: a draft with untrusted files needs two decisions. Newly discovered native harness
-skills and agents stay in **Settings → Tool library** and don’t add to the badge. A paired
-browser can inspect the queue and follow its Settings links. Make decisions on the Mac.
+**Atlas → Inbox** groups decisions under **Waiting on you**. The badges on **Atlas** in
+Bridge and on **Inbox** count decisions, not files: a draft with untrusted files needs two
+decisions. Native harness skills and agents stay in **Settings → Tool library** and don’t
+add to the badge. A paired browser can inspect the queue and follow its Settings links.
+Make decisions on the Mac.
 
 - **Agent proposals:** Choose **Review change** to see what would run and why. **Approve**
   (`A`) applies it, **Dismiss** (`D`) remembers your decision, and **Not now** (`X`) clears
@@ -3791,6 +3792,7 @@ browser can inspect the queue and follow its Settings links. Make decisions on t
   **Activate** it or **Archive** it.
 - **Skill files:** For new or changed files alongside `SKILL.md`, choose **Inspect & Trust…**.
   Check the files on disk at the path shown before choosing **Trust current files**.
+  If the files change again, inspect them again before trusting them.
   **Ignore for now** hides the request until you switch Atlas sections without trusting anything.
 - **Mods:** Review the permissions requested by a new or changed version. **Approve** applies
   only to that version. **Reject & disable mod** stops the entire mod, including any previously

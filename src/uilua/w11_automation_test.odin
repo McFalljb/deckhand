@@ -383,17 +383,24 @@ w11_atlas_unified_inbox :: proc(t: ^testing.T) {
 		h: Host
 		defer package_destroy(&pkg)
 		defer host_destroy(&h)
-		if !w11_start(t, &h, &pkg, platform, "deckhand.atlas") do continue
+		if !w11_start(t, &h, &pkg, platform, "deckhand.bridge", "deckhand.atlas") do continue
 		web := platform == "web"
 		profile := web ? PROFILE_COMPACT : PROFILE_DESKTOP
 		host_activate(&h, profile)
+		tr := &h.profiles[profile].tree
+		// The sidebar badge lives on the desktop, not in the compact drawer.
+		host_activate(&h, PROFILE_DESKTOP)
+		desktop := &h.profiles[PROFILE_DESKTOP].tree
+		h.view_rev += 1
+		assert(host_set_view(&h, "attention", `{"pending_proposals":1,"inbox_pending":6}`))
+		host_update(&h)
+		testing.expect(t, has(texts_in(desktop, "atlas", "unread"), "6"), "Bridge needs only attention, not the Settings inventory")
 		h.view_rev += 1
 		assert(host_set_view(&h, "atlas", atlas))
 		assert(host_set_view(&h, "settings", settings))
-		assert(host_set_view(&h, "status", `{"allowed":{"skill_write":true}}`))
+		assert(host_set_view(&h, "status", `{"home_open":true,"allowed":{"skill_write":true}}`))
 		host_update(&h)
-		tr := &h.profiles[profile].tree
-		testing.expect(t, has(texts_in(tr, "tab_bar", "pending"), "6"), "badge before opening Inbox")
+		testing.expect(t, has(texts_in(desktop, "atlas", "unread"), "6") && has(texts_in(tr, "tab_bar", "pending"), "6"), "Bridge and Inbox agree across all five categories")
 		w11_tap(t, &h, profile, "deckhand.atlas", "section:inbox")
 		if !testing.expect(t, w11_in(tr, "drafts", "draft:draft") != 0, "draft review") do continue
 		w11_tap(t, &h, profile, "card:p", "preview")
@@ -426,6 +433,13 @@ w11_atlas_unified_inbox :: proc(t: ^testing.T) {
 				if action[1] == "trust" {
 					testing.expect(t, w11_effect(&h, action[2]) == "", "inspect before trusting")
 					w11_tap(t, &h, profile, action[0], "confirm")
+					// Trust succeeds, then the same skill's siblings change without leaving Inbox.
+					for view in ([]string{`{"skills":[]}`, settings}) {
+						h.view_rev += 1
+						assert(host_set_view(&h, "settings", view))
+						host_update(&h)
+					}
+					testing.expect(t, w11_in(tr, action[0], "trust") != 0 && w11_in(tr, action[0], "confirm") == 0, "changed files require a new inspection")
 				}
 				w11_sent(t, &h, action[2], action[3], action[4])
 			}
@@ -441,8 +455,9 @@ w11_atlas_unified_inbox :: proc(t: ^testing.T) {
 		h.view_rev += 1
 		assert(host_set_view(&h, "settings", `{"skills":[{"source":"native","trusted":false}],"subagent_native":[{"name":"scout"}]}`))
 		assert(host_set_view(&h, "atlas", `{}`))
+		assert(host_set_view(&h, "attention", `{"pending_proposals":0,"inbox_pending":0}`))
 		host_update(&h)
-		testing.expect(t, w11_in(tr, "tab_bar", "pending") == 0 && w11_in(tr, "inbox", "empty") != 0, "native discoveries alone are quiet")
+		testing.expect(t, w11_in(desktop, "atlas", "unread") == 0 && w11_in(tr, "tab_bar", "pending") == 0 && w11_in(tr, "inbox", "empty") != 0, "native discoveries alone are quiet")
 		testing.expectf(t, len(h.diags) == 0, "%s: %v", platform, h.diags[:])
 	}
 }

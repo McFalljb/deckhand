@@ -2542,6 +2542,7 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 
 	eff_status := skill_effective_status(meta, next_stat)
 	if graduated {
+		ui_control_plane_input_moved({.Settings_Skills, .Atlas_Proposals})
 		_, _ = skills_sync_harnesses_locked()
 	}
 
@@ -2762,6 +2763,7 @@ skills_record_codex_session_uses :: proc(session_id: string, slugs: []string, ha
 	_, _ = memory_write_atomic(mdir, seen_path, strings.to_string(sb))
 	_, _ = skills_stats_save_locked(stats)
 	if any_graduated {
+		ui_control_plane_input_moved({.Settings_Skills, .Atlas_Proposals})
 		_, _ = skills_sync_harnesses_locked()
 	}
 	return recorded

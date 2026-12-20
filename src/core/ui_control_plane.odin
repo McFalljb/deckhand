@@ -45,7 +45,7 @@ Ui_Cp_Part :: enum {
 	Settings_Plugins,  // Claude/Codex plugins & MCP servers
 	Atlas_Ledger,      // Ship's Log ledger changes
 	Atlas_Mods,        // Atlas Mods list
-	Atlas_Proposals,   // Inbox proposals, dismissed rejections, adoptions, notes_warning
+	Atlas_Proposals,   // Inbox proposals, managed review count, dismissed rejections, adoptions, notes_warning
 	Atlas_Memory,      // Atlas Memory items
 }
 
@@ -254,6 +254,7 @@ Ui_Cp_Atlas :: struct {
 	notes_warning:   string,
 	proposals:       Atlas_Wire_Proposal_List,
 	proposals_error: string,
+	managed_pending: int, // skill and overlay decisions, independent of Settings
 	ledger:          Atlas_Wire_Ledger_List,
 	ledger_error:    string,
 	adoptions:       Atlas_Wire_Adoption_List,
@@ -333,7 +334,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		// The core wrote discovered agy profiles to the shared list. Claude discovery
 		// is process-local, so the window replica needs its own fresh folder list.
 		if replica_process do claude_accounts_refresh()
-		ui_control_plane_bump(UI_CP_STORES_PARTS)
+		ui_control_plane_bump(UI_CP_STORES_PARTS + {.Atlas_Proposals})
 	case Instructions_Set:
 		ui_control_plane_bump({.Instructions})
 	case Set_Harness_Model, Set_Harness_Flags:
@@ -467,6 +468,7 @@ Ui_Cp_Atlas_Proposals_Part :: struct {
 	dismissed:       Atlas_Wire_Rejection_List,
 	proposals:       Atlas_Wire_Proposal_List,
 	proposals_error: string,
+	managed_pending: int,
 	adoptions:       Atlas_Wire_Adoption_List,
 	adoptions_error: string,
 }
@@ -878,6 +880,7 @@ ui_cp_assemble :: proc(cp: ^Ui_Control_Plane, c: ^Ui_Cp_Cache, project: u64, har
 		cp.atlas.dismissed = c.atlas_proposals.data.dismissed
 		cp.atlas.proposals = c.atlas_proposals.data.proposals
 		cp.atlas.proposals_error = c.atlas_proposals.data.proposals_error
+		cp.atlas.managed_pending = c.atlas_proposals.data.managed_pending
 		cp.atlas.adoptions = c.atlas_proposals.data.adoptions
 		cp.atlas.adoptions_error = c.atlas_proposals.data.adoptions_error
 	}
@@ -1049,6 +1052,7 @@ ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> strin
 	}
 
 	// Assembled cp checks: zero aliasing with base harnesses and accurate merge.
+	if cp != nil && c.atlas_proposals.valid && cp.atlas.managed_pending != c.atlas_proposals.data.managed_pending do return "cp cache: stale managed Inbox count"
 	if cp != nil && len(cp.harnesses) > 0 {
 		if raw_data(cp.harnesses) != &c.merged_harnesses[0] do return "cp cache: assembled harnesses does not point to merged_harnesses"
 		if len(c.harnesses.data.harnesses) > 0 && raw_data(cp.harnesses) == raw_data(c.harnesses.data.harnesses) do return "cp cache: assembled harnesses aliases base harnesses slice"
@@ -1533,6 +1537,23 @@ ui_cp_gather_atlas_proposals :: proc() -> (out: Ui_Cp_Atlas_Proposals_Part) {
 	out.notes_warning = agent_prompt_warning()
 	out.dismissed, _ = rejection_list_collect()
 	out.proposals, out.proposals_error = proposal_list_collect()
+	// Bridge is visible without Settings. Mirror atlas.lua's reviews using only
+	// managed records, never skills_inventory_collect's native discovery.
+	records, err := skills_list_records()
+	if err == "" && len(records) > 0 {
+		manifests: map[string]Skill_Asset_Manifest
+		{
+			sync.guard(&skills_mu)
+			manifests = skills_asset_manifests_load_locked()
+		}
+		for &rec in records {
+			if rec.effective_status == "archived" do continue
+			if rec.effective_status == "draft" do out.managed_pending += 1
+			assets := skill_assets_status_locked(rec.meta.name, filepath.dir(rec.abs_path), rec.meta.created_by, manifests)
+			if assets.has_assets && (!assets.trusted || assets.dirty) do out.managed_pending += 1
+		}
+	}
+	for x in harness_overlay_list_collect() do if x.status == "pending" do out.managed_pending += 1
 	out.adoptions = adoption_list_collect()
 	out.adoptions_error = ""
 	return
@@ -1556,6 +1577,7 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	a.notes_warning = p.notes_warning
 	a.dismissed = p.dismissed
 	a.proposals, a.proposals_error = p.proposals, p.proposals_error
+	a.managed_pending = p.managed_pending
 	a.ledger, a.ledger_error = l.ledger, l.ledger_error
 	a.adoptions, a.adoptions_error = p.adoptions, p.adoptions_error
 	a.mods, a.mods_error = m.mods, m.mods_error

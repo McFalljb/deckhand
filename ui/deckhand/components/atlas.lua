@@ -157,8 +157,8 @@ local function inbox(p, st)
 			local trust = p.local_user and p.allowed.skill_trust_assets ~= false
 			rows[#rows + 1] = review("assets:" .. x.name, x.name,
 				inspect and "Check the files beside " .. (x.path or "SKILL.md") .. " before trusting all current files in this skill." or "New or changed files are not trusted.",
-				inspect and decision(p, "confirm", "Trust current files", "skill_trust_assets", {name = x.name})
-					or kit.button{key = "trust", label = "Inspect & Trust…", disabled = not trust, on_press = trust and ui.intent("inspect", {name = x.name}) or nil},
+				kit.button{key = inspect and "confirm" or "trust", label = inspect and "Trust current files" or "Inspect & Trust…", disabled = not trust,
+					on_press = trust and ui.intent(inspect and "confirm_trust" or "inspect", {name = x.name}) or nil},
 				kit.button{key = "ignore", label = "Ignore for now", disabled = not p.local_user,
 					on_press = p.local_user and ui.intent("ignore", {name = x.name, version = x.version}) or nil},
 				link("Skills", "settings:skills"))
@@ -508,6 +508,11 @@ return ui.component{
 		end,
 		close = function(st) st.pending = nil end,
 		inspect = function(st, a) st.inspect = a.name end,
+		confirm_trust = function(st, a)
+			if st.inspect ~= a.name then return end
+			st.inspect = nil
+			deck.actions.dispatch(deck.act("skill_trust_assets", {name = a.name}))
+		end,
 		ignore = function(st, a) st.ignored[a.name], st.inspect = a.version, nil end,
 		preview = function(st, a) st.preview = st.preview == a.id and "" or a.id end,
 		filters = function(st) st.filters = not st.filters end,

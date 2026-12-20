@@ -234,7 +234,7 @@
 ---@field tools? table
 ---@field mods? table
 ---@field notifications? table
----@field attention? table
+---@field attention? table `inbox_pending` counts Atlas Inbox decisions; `pending_proposals` counts agent proposals only.
 ---@field client? {profile: UiProfile, platform: string, width_class: "wide"|"medium"|"narrow", height_class: "tall"|"short", caps: {surfaces: boolean, local_window: boolean}}
 ---@field actions? table
 ---@field navigation? table

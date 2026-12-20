@@ -1452,7 +1452,7 @@ lib_cp_parts :: proc(slots: Library_Slots, hit_skills, cp_rel: bool) -> (parts: 
 	if .Notes_Real in slots do parts += {.Instructions, .Settings_Profiles}
 	if .Watch_Dirs in slots do parts += {.Instructions, .Settings_Skills, .Settings_Profiles}
 	if (slots & LIBRARY_PROFILE_SLOTS) != {} do parts += {.Catalog, .Settings_Profiles}
-	if hit_skills do parts += {.Catalog, .Settings_Skills}
+	if hit_skills do parts += {.Catalog, .Settings_Skills, .Atlas_Proposals}
 	return
 }
 

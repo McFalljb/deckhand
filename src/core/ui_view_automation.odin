@@ -202,7 +202,13 @@ uv_view_attention :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, 
 	uv_u(b, `,"questions":`, u64(questions))
 	uv_u(b, `,"errors":`, u64(errors))
 	// The Bridge needs the count, not Atlas's full inbox, history and audit log.
-	uv_u(b, `,"pending_proposals":`, u64(max(0, cp.atlas.proposals.count)))
+	proposals := max(0, cp.atlas.proposals.count)
+	pending := proposals + cp.atlas.managed_pending
+	for &m in cp.atlas.mods.mods {
+		if !m.archived && m.hold != "disabled" && m.hash != "" && m.hash != m.approved_hash do pending += 1
+	}
+	uv_u(b, `,"pending_proposals":`, u64(proposals))
+	uv_u(b, `,"inbox_pending":`, u64(pending))
 	uv_u(b, `,"needing_you":`, u64(len(needing_you(hub = scope.hub, questions = true, snapshot = s))))
 	if s == &state && !scope.hub && scope.profile != "compact" {
 		strings.write_string(b, `,"session_keys":[`)

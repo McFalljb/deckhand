@@ -107,7 +107,7 @@ UI_VIEW_SELECTOR_DECLS := [Ui_View_Selector]Ui_View_Selector_Decl {
 	.Mods = {"mods", false, {"panels", "bars", "styles", "actions", "enabled", "paused", "allow_hide_rows", "dial", "items"}},
 	.Notifications = {"notifications", false, {"unread", "items", "web"}},
 	.Attention = {"attention", false, {
-		"confirmations", "waiting", "unseen", "questions", "errors", "pending_proposals", "needing_you", "session_keys",
+		"confirmations", "waiting", "unseen", "questions", "errors", "pending_proposals", "inbox_pending", "needing_you", "session_keys",
 		"comments_ask", "holder_ask",
 	}},
 	.Client = {"client", false, {"profile", "platform", "width_class", "caps"}},

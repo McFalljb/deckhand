@@ -1283,7 +1283,50 @@ library_prompts_review_regressions :: proc(t: ^testing.T) {
 			testing.expect_value(t, ctrl_map["owned"].body, "Project C original.\n")
 		}
 
-		// Pre-open swap: replace the workspace ancestor itself with a symlink to populated decoy.
+		// Pre-open swap (1): replace a parent ancestor ABOVE the registered workspace with a symlink
+		// to a decoy tree so a broken fs_real_resolve-based pre-canonicalizer would be caught.
+		{
+			parent_dir := fmt.tprintf("%s/parent-slot", e.root)
+			nested_ws := fmt.tprintf("%s/nested-ws", parent_dir)
+			nested_prompts := fmt.tprintf("%s/.deckhand/prompts", nested_ws)
+			parent_moved := fmt.tprintf("%s/parent-slot-moved", e.root)
+			parent_decoy := fmt.tprintf("%s/parent-slot-decoy", e.root)
+			decoy_nested_prompts := fmt.tprintf("%s/nested-ws/.deckhand/prompts", parent_decoy)
+			testing.expect(t, os.make_directory_all(nested_prompts) == nil)
+			testing.expect(t, os.make_directory_all(decoy_nested_prompts) == nil)
+			testing.expect(t, tk_write(fmt.tprintf("%s/owned.md", nested_prompts), "Nested original.\n"))
+			testing.expect(t, tk_write(fmt.tprintf("%s/owned.md", decoy_nested_prompts), "ANCESTOR DECOY LEAK\n"))
+			append(&state.projects, Project{id = 45, name = "Nested", cwd = nested_ws})
+			defer {
+				pop(&state.projects)
+				if memory_is_symlink_path(parent_dir) {
+					_ = posix.unlink(strings.clone_to_cstring(parent_dir, context.temp_allocator))
+				}
+				if os.is_dir(parent_moved) && !os.exists(parent_dir) {
+					_ = posix.rename(strings.clone_to_cstring(parent_moved, context.temp_allocator), strings.clone_to_cstring(parent_dir, context.temp_allocator))
+				}
+			}
+			cparent := strings.clone_to_cstring(parent_dir, context.temp_allocator)
+			cpmvd := strings.clone_to_cstring(parent_moved, context.temp_allocator)
+			cpdecoy := strings.clone_to_cstring(parent_decoy, context.temp_allocator)
+			testing.expect(t, posix.rename(cparent, cpmvd) == 0, "move parent ancestor aside")
+			testing.expect(t, posix.symlink(cpdecoy, cparent) == .OK, "symlink parent ancestor to decoy")
+			testing.expect(t, !memory_is_symlink_path(nested_ws), "workspace leaf itself is not a symlink")
+			testing.expect(t, memory_is_symlink_path(parent_dir), "parent ancestor above workspace is a symlink")
+
+			anc_fd, _, anc_ok := open_verified_dir_fd(nested_prompts)
+			if anc_fd >= 0 do posix.close(anc_fd)
+			testing.expect(t, !anc_ok, "open_verified_dir_fd must fail closed when a parent ancestor above workspace is a symlink")
+			n_tools := catalog_launch("claude", nested_ws, project_id = 45)
+			for pf in prompts_launch_files_for("pi", nested_ws, &n_tools) {
+				testing.expect(t, pf.name != "owned", "pi launch must not load decoy prompt via symlinked ancestor above workspace")
+			}
+			for rc in prompts_export_claude_commands(nested_ws, context.temp_allocator, &n_tools) {
+				testing.expect(t, !strings.contains(rc.data, "ANCESTOR DECOY LEAK"), "Claude staging must not leak decoy via symlinked ancestor above workspace")
+			}
+		}
+
+		// Pre-open swap (2): replace the workspace directory itself with a symlink to populated decoy.
 		cproj := strings.clone_to_cstring(e.proj_c, context.temp_allocator)
 		cmvd := strings.clone_to_cstring(proj_moved, context.temp_allocator)
 		cdecoy := strings.clone_to_cstring(decoy_proj, context.temp_allocator)
@@ -1464,6 +1507,17 @@ library_prompts_review_regressions :: proc(t: ^testing.T) {
 		testing.expectf(t, launch.digest == expected_digest, "%s: catalog_launch.digest mismatch", label)
 		testing.expectf(t, launch.off["prompt:pi:review"] == !expect_bundled_on, "%s: launch.off[prompt:pi:review]=%v want %v", label, launch.off["prompt:pi:review"], !expect_bundled_on)
 		testing.expectf(t, launch.off["prompt:review"] == (!expect_managed_on && r_m.source >= .Lock), "%s: launch.off[prompt:review] mismatch", label)
+	}
+
+	// 3.0. Oversized project review.md (> PROMPT_MAX_BYTES) is skipped at discovery too so it cannot
+	// suppress bundled prompt:pi:review in catalog_resolve/catalog_digest while delivery rejects it.
+	{
+		huge_path := fmt.tprintf("%s/.deckhand/prompts/review.md", e.proj_dir)
+		huge := make([]u8, PROMPT_MAX_BYTES + 1, context.temp_allocator)
+		for &b in huge do b = 'x'
+		testing.expect(t, tk_write(huge_path, string(huge)))
+		assert_shadow_agreement(t, "oversized project review skipped (proj A)", e.proj_dir, 42, expect_managed_on = false, expect_bundled_on = true, expect_bundled_missing = false)
+		_ = os.remove(huge_path)
 	}
 
 	// 3a. Project-only review.md ON in project A, unrelated in project B.

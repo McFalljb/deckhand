@@ -74,7 +74,9 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 			if name == "" || strings.contains_any(name, "/\\:") do continue
 			is_managed := root.owner == "user"
 			id := is_managed ? fmt.tprintf("prompt:%s", name) : fmt.tprintf("prompt:%s:%s", root.harness, name)
-			if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) || memory_is_symlink_path(entry.fullpath) do continue
+			if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
+			_, is_link, stamp := path_lstat(entry.fullpath)
+			if is_link || (is_managed && stamp.size > PROMPT_MAX_BYTES) do continue
 			if root.owner == "deckhand" {
 				bundled_pi_names[name] = true
 				if global_managed_prompts[name] do continue

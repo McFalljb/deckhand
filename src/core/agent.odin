@@ -633,6 +633,11 @@ agent_model :: proc() -> string {
 	return state.settings.agent_model
 }
 
+// The last model read from Home's session file (pure in-memory, zero disk I/O), or "".
+agent_cached_model :: proc() -> string {
+	return agent_rt.model
+}
+
 // Reads the last model_change of a session file when its size changed
 // (files over 16 MB: only the last 4 MB).
 @(private = "file")

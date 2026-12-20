@@ -60,7 +60,7 @@ HOOK_ONLY = {
 # whose callers are checked here).
 MARKER = "env-read-ok:"
 # the shipped pi integration: what it reads of Deckhand's (deckhandEnv / envToken; the PI_KIT_*
-# names are Deckhand's too: what it sets for pi tabs and jobs, and the shell's and notes' knobs)
+# names are Deckhand's too: what it sets for pi tabs and jobs, and the shell's knobs)
 TS_KNOWN = {
     "DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR",
     "DECKHAND_JOB", "DECKHAND_RUN_DIR", "DECKHAND_NO_TOOLS",
@@ -74,7 +74,7 @@ TS_KNOWN = {
     "PI_SUBAGENT_RUNNER_PID",  # pi-subagents' own: its async runner's pid, which tells a real child from a process one starts (subagent-child.ts)
     "PI_SUBAGENTS_TEMP_ROOT",
     "PI_SUBAGENT_EXTRA_AGENT_DIRS",  # pi-subagents' own: more agent folders, read to know the agent names it already has (agents.ts)
-    "PI_KIT_SHELL_LOG_CAP", "PI_KIT_SHELL_CHECKIN_MS", "PI_KIT_NOTES_REMIND_PERCENT",
+    "PI_KIT_SHELL_LOG_CAP", "PI_KIT_SHELL_CHECKIN_MS",
 }
 
 # the name is the first argument, or the second (env_lookup's list, the _buf variants' buffer first)

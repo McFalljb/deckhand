@@ -714,7 +714,7 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 	err, errno := fsio_write_atomic_string(path, body, {
 		mkdir                = true,
 		check_target_regular = true,
-		poke_fsnap           = true,
+		poke_fsnap_parts     = {.Atlas_Ledger},
 	})
 	if err != .None {
 		switch err {

@@ -55,6 +55,9 @@ pi_materialize :: proc(ctx: Launch_Ctx) -> (Launch_Spec, string) {
 		term_note(t, why)
 		return {}, why
 	}
+	for pf in prompts_launch_files_for("pi", cwd, &tools) {
+		append(&argv, "--prompt-template", pf.path)
+	}
 	pi_reload_record_start(tab, launch) // its extensions, stamp and folder: a later change offers a reload or restart
 	// extras is the Settings baseline reload_outdated compares; names records the actual argv.
 	tab.reload.names = names

@@ -1353,13 +1353,13 @@ library_store_note_command :: proc(cmd: Command) {
 		library_store_invalidate_all()
 		skills_snapshot_invalidate()
 		fsnap_poke()
-		ui_control_plane_bump({.Stores, .Atlas})
+		ui_control_plane_bump(UI_CP_ALL_PARTS)
 	case Rescan:
 		library_store_invalidate_all()
 		skills_snapshot_invalidate()
 	case Rescan_Done:
 		library_store_invalidate_all()
-		ui_control_plane_bump({.Stores})
+		ui_control_plane_bump(UI_CP_STORES_PARTS)
 	case Add_Project, Projects_Forget_Missing:
 		library_store_invalidate({.Profiles_Project, .Profiles_Project_Archived})
 	case Forget_Workspace:
@@ -1443,6 +1443,19 @@ lib_classify_path :: proc(path, notes_root, real_notes, cat_dir: string) -> (slo
 	return
 }
 
+// Map invalidated library slots / skills / project instruction files to exact control-plane parts.
+@(private = "file")
+lib_cp_parts :: proc(slots: Library_Slots, hit_skills, cp_rel: bool) -> (parts: Ui_Cp_Parts) {
+	if (.Catalog in slots) || (.Templates in slots) do parts += {.Catalog}
+	if .Project_Harnesses in slots do parts += {.Harnesses}
+	if (.Instructions in slots) || (.Evidence in slots) || cp_rel do parts += {.Instructions}
+	if .Notes_Real in slots do parts += {.Instructions, .Settings_Profiles}
+	if .Watch_Dirs in slots do parts += {.Instructions, .Settings_Skills, .Settings_Profiles}
+	if (slots & LIBRARY_PROFILE_SLOTS) != {} do parts += {.Catalog, .Settings_Profiles}
+	if hit_skills do parts += {.Catalog, .Settings_Skills}
+	return
+}
+
 // Notifies the store that a single path changed (Doc_Save, Save_File, Create_File, Rename_Path,
 // Delete_Path, Restore_Path, Fs_Copy_Done, or tests). Resolves notes_root realpath on cold miss
 // so canonical physical paths under symlinked roots always invalidate.
@@ -1454,7 +1467,7 @@ library_store_note_path_changed :: proc(path: string, bump_cp := false, touch_sk
 	if slots != {} do library_store_invalidate(slots)
 	if hit_skills && touch_skills do skills_snapshot_invalidate()
 	matched := slots != {} || hit_skills || cp_rel
-	if bump_cp && matched do ui_control_plane_bump({.Stores})
+	if bump_cp && matched do ui_control_plane_bump(lib_cp_parts(slots, hit_skills, cp_rel))
 	return matched
 }
 
@@ -1475,5 +1488,5 @@ library_store_note_fs_changed :: proc(paths: []string) {
 	}
 	if all_slots != {} do library_store_invalidate(all_slots)
 	if any_skills do skills_snapshot_invalidate()
-	if all_slots != {} || any_skills do ui_control_plane_bump({.Stores})
+	if parts := lib_cp_parts(all_slots, any_skills, false); parts != {} do ui_control_plane_bump(parts)
 }

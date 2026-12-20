@@ -11,6 +11,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -496,9 +497,9 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	if err != "" do return
 	defer ui_supervisor_stop()
 	pid := ui_sup.pid
-	// a control plane snapshot as a view send leaves it (its arena holds the gather's copies)
-	testing.expect(t, virtual.arena_init_growing(&ui_sup.cp_arenas.a[ui_sup.cp_arenas.cur]) == nil, "an arena")
-	_ = strings.clone("scratch", virtual.arena_allocator(&ui_sup.cp_arenas.a[ui_sup.cp_arenas.cur]))
+	// a control plane snapshot as a view send leaves it (its per-part arena holds the gather's copies)
+	testing.expect(t, virtual.arena_init_growing(&ui_sup.cp_cache.harnesses.arenas.a[ui_sup.cp_cache.harnesses.arenas.cur]) == nil, "an arena")
+	_ = strings.clone("scratch", virtual.arena_allocator(&ui_sup.cp_cache.harnesses.arenas.a[ui_sup.cp_cache.harnesses.arenas.cur]))
 	ui_sup.cp.gathered = true
 	in_ := "{\"type\":\"view.full\",\"rev\":1,\"views\":{}}\n{\"type\":\"ui.subscribe\",\"client\":\"w9\",\"profile\":\"desktop\",\"have\":0,\"api\":1}\n"
 	testing.expect(t, posix.write(ui_sup.stdin_fd, raw_data(in_), uint(len(in_))) == len(in_), "written")
@@ -517,7 +518,7 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && client == "w9" && strings.has_prefix(msg, `{"v":1,"type":"ui.full"`), "a ui.full for w9: %.200s", line)
 	ui_supervisor_stop()
 	testing.expect(t, ui_sup.pid == 0 && ui_sup.stdin_fd < 0 && ui_sup.stops == 1, "stopped")
-	for a in ui_sup.cp_arenas.a do testing.expect(t, !ui_sup.cp.gathered && a.curr_block == nil && a.total_reserved == 0, "the snapshot and its arenas are freed")
+	for a in ui_sup.cp_cache.harnesses.arenas.a do testing.expect(t, !ui_sup.cp.gathered && a.curr_block == nil && a.total_reserved == 0, "the snapshot and its arenas are freed")
 	for i := 0; i < 300 && len(ui_sup.stopping) > 0; i += 1 {
 		ui_supervisor_reap() // never a wait in stop: the tick reaps it
 		time.sleep(10 * time.Millisecond)
@@ -543,8 +544,8 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
 		items := so["items"].(json.Array)
 		testing.expect_value(t, len(items), len(SETTINGS))
-		testing.expect_value(t, len(SETTINGS), 75)
-		testing.expect_value(t, int(so["count"].(json.Float)), 75)
+		testing.expect_value(t, len(SETTINGS), 74)
+		testing.expect_value(t, int(so["count"].(json.Float)), 74)
 		for &r, i in SETTINGS {
 			it := items[i].(json.Object)
 			if r.id == "atlas_learns" {
@@ -889,12 +890,13 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 }
 
 // Approving an Inbox card is the Inbox's Undo (its ledger change; a fix brief has none); every
-// Atlas and job command the views read moves the revision.
+// Atlas and job command the views read moves the revision, and each command bumps ONLY its own
+// control-plane part(s).
 @(test)
 ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
-	saved, saved_undo, saved_parts := ui_control_plane_rev, ui_control_plane_undo, ui_control_plane_part_rev[.Atlas]
+	saved, saved_undo, saved_parts := ui_control_plane_rev, ui_control_plane_undo, ui_control_plane_part_rev
 	defer {
-		ui_control_plane_part_rev[.Atlas] = saved_parts
+		ui_control_plane_part_rev = saved_parts
 		ui_control_plane_rev = saved
 		ui_control_plane_undo = saved_undo
 	}
@@ -908,10 +910,10 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		ui_control_plane_note(c, {ok = true})
 		testing.expectf(t, ui_control_plane_rev == before + 1, "%v moves the revision", c)
 	}
-	// the master switch changes every mod's status: the Mods page reads the list again at once
-	atlas := ui_control_plane_part_rev[.Atlas]
+	// the master switch changes every mod's status: Atlas_Mods is read again at once
+	mods_rev := ui_control_plane_part_rev[.Atlas_Mods]
 	ui_control_plane_note(Set_Mods_Enabled{on = true}, {ok = true})
-	testing.expect_value(t, ui_control_plane_part_rev[.Atlas], atlas + 1)
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Mods], mods_rev + 1)
 	ui_control_plane_note(Proposal_Approve{id = "p"}, {ok = true, data = `{"approved":true,"id":"p","kind":"customization","detail":"{\"change_id\":77}"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 77 && ui_control_plane_undo.area == "atlas", "the approved change is the Inbox's undo")
 	// a fix brief approved after it changes nothing: no Undo (never 77's, which it did not do)
@@ -921,17 +923,31 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 	ui_control_plane_undo = {12, 0, "tools"}
 	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"customization"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 12 && ui_control_plane_undo.area == "tools", "the Tools' undo stays")
-	// which part the supervisor reads again: Atlas's commands Atlas's lists, the jobs' none (every
-	// send reads them), the W10 ones the stores (a poke of the file snapshot: fsnap_moved moves
-	// without it); each moves the revision once
+	// Each command bumps ONLY the exact control-plane part(s) it affects (never unrelated parts)
+	// and pokes the file snapshot once when parts != {}.
 	parts := [?]struct {
 		cmd:   Command,
-		parts: bit_set[Ui_Cp_Part],
+		parts: Ui_Cp_Parts,
 	}{
-		{Proposal_Dismiss{id = "p"}, {.Atlas}}, {Memory_Rebuild{}, {.Atlas}}, {Job_Run_Now{}, {}}, {Job_Owner_Reassign{}, {}},
-		{Catalog_Set_Activation{}, {.Stores}}, {Catalog_Set_Policy{}, {.Stores}}, {Grant_Pause{}, {.Stores}}, {Ledger_Undo{}, {.Stores, .Atlas}}, {Mod_Approve{id = "m"}, {.Stores, .Atlas}},
-		{Proposal_Approve{id = "p"}, {.Stores, .Atlas}},
-		{Instructions_Set{}, {.Stores}}, {Set_Harness_Flags{}, {.Stores}}, {Set_Harness_Model{}, {.Stores}}, {Set_Project_Harness{}, {.Stores}}, {Reset_Project_Harnesses{}, {.Stores}}, {Mod_Check{}, {.Atlas}},
+		{Proposal_Dismiss{id = "p"}, {.Atlas_Proposals}},
+		{Memory_Rebuild{}, {.Atlas_Memory}},
+		{Job_Run_Now{}, {}},
+		{Job_Owner_Reassign{}, {}},
+		{Catalog_Set_Activation{}, {.Catalog}},
+		{Catalog_Set_Policy{}, {.Catalog}},
+		{Grant_Pause{}, {.Grants}},
+		{Ledger_Undo{}, UI_CP_ALL_PARTS},
+		{Mod_Approve{id = "m"}, {.Catalog, .Settings_Overlays, .Atlas_Mods, .Atlas_Proposals}},
+		{Proposal_Approve{id = "p"}, UI_CP_ALL_PARTS},
+		{Instructions_Set{}, {.Instructions}},
+		{Set_Harness_Flags{}, {.Harnesses}},
+		{Set_Harness_Model{}, {.Harnesses}},
+		{Set_Project_Harness{}, {.Harnesses}},
+		{Reset_Project_Harnesses{}, {.Harnesses}},
+		{Mod_Check{}, {.Atlas_Mods}},
+		{Skill_Write{}, {.Catalog, .Settings_Skills, .Atlas_Proposals}},
+		{Subagent_Profile_Set{}, {.Catalog, .Settings_Profiles, .Atlas_Proposals}},
+		{Harness_Overlay_Set{}, {.Harnesses, .Settings_Overlays, .Atlas_Proposals}},
 	}
 	before_query := ui_control_plane_rev
 	ui_control_plane_note(Mod_Check{}, {ok = true}, .Control)
@@ -945,105 +961,801 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 	}
 }
 
-// The supervisor reads a part again when any input it reads moved (Ui_Cp_Key: the file snapshot,
-// a part's revision, an in-memory input, settings_gen, the ledger) or, for the stores, the focus.
-// Each input alone makes it stale (one at a time from fresh); a job's bump alone does not; time
-// passing reads nothing.
+@(private = "file")
+uvt_cp_mark_all_fresh :: proc(c: ^Ui_Cp_Cache, k: Ui_Cp_Keys) {
+	c.harnesses.valid, c.harnesses.key, c.harnesses.gen = true, k.harnesses, 1
+	c.catalog.valid, c.catalog.key, c.catalog.gen = true, k.catalog, 1
+	c.instructions.valid, c.instructions.key, c.instructions.gen = true, k.instructions, 1
+	c.grants.valid, c.grants.key, c.grants.gen = true, k.grants, 1
+	c.settings_models.valid, c.settings_models.key, c.settings_models.gen = true, k.settings_models, 1
+	c.settings_skills.valid, c.settings_skills.key, c.settings_skills.gen = true, k.settings_skills, 1
+	c.settings_profiles.valid, c.settings_profiles.key, c.settings_profiles.gen = true, k.settings_profiles, 1
+	c.settings_overlays.valid, c.settings_overlays.key, c.settings_overlays.gen = true, k.settings_overlays, 1
+	c.settings_plugins.valid, c.settings_plugins.key, c.settings_plugins.gen = true, k.settings_plugins, 1
+	c.atlas_ledger.valid, c.atlas_ledger.key, c.atlas_ledger.gen = true, k.atlas_ledger, 1
+	c.atlas_mods.valid, c.atlas_mods.key, c.atlas_mods.gen = true, k.atlas_mods, 1
+	c.atlas_proposals.valid, c.atlas_proposals.key, c.atlas_proposals.gen = true, k.atlas_proposals, 1
+	c.atlas_memory.valid, c.atlas_memory.key, c.atlas_memory.gen = true, k.atlas_memory, 1
+}
+
+// Per-part staleness contract:
+// - sometimes (own input moves -> stale): moving each part's own rev, input, fsnap, or shared
+//   dependency invalidates THAT part.
+// - always (unrelated input moves -> fresh): moving an unrelated part's input keeps every other
+//   part fresh with zero spurious invalidations.
 @(test)
 ui_supervisor_cp_reads_atlas_when_it_moved :: proc(t: ^testing.T) {
 	saved := ui_sup
-	defer ui_sup = saved
-	ui_sup = {}
-	k := ui_cp_key()
-	stores, atlas := ui_supervisor_cp_stale(k, 1, "pi")
-	testing.expect(t, stores && atlas, "nothing read yet: both")
-	ui_sup.cp.gathered, ui_sup.cp_key, ui_sup.cp_project, ui_sup.cp_harness = true, k, 1, "pi"
-	ui_sup.atlas_read, ui_sup.atlas_key = true, k
-	stores, atlas = ui_supervisor_cp_stale(k, 1, "pi")
-	testing.expect(t, !stores && !atlas, "just read: neither (however long ago)")
-	for i in 0 ..< 7 {
-		m := k
-		#assert(size_of(Ui_Cp_Key) == 7 * size_of(u64))
-		(cast(^[7]u64)&m)[i] += 1 // each field alone
-		stores, atlas = ui_supervisor_cp_stale(m, 1, "pi")
-		testing.expectf(t, stores && atlas, "input %d moved: both", i)
+	saved_rev := ui_control_plane_rev
+	saved_parts := ui_control_plane_part_rev
+	saved_sg := settings_gen
+	defer {
+		ui_sup = saved
+		ui_control_plane_rev = saved_rev
+		ui_control_plane_part_rev = saved_parts
+		settings_gen = saved_sg
 	}
-	stores, atlas = ui_supervisor_cp_stale(k, 2, "pi")
-	testing.expect(t, stores && !atlas, "another project: the stores (Atlas's lists have no focus)")
-	ui_control_plane_bump({}) // a job's run moved
-	stores, atlas = ui_supervisor_cp_stale(ui_cp_key(), 1, "pi")
-	testing.expect(t, !stores && !atlas, "a job moved: nothing to read (the jobs are read at every send)")
-	ui_control_plane_input_moved() // a worker's result (pi's models)
-	stores, atlas = ui_supervisor_cp_stale(ui_cp_key(), 1, "pi")
-	testing.expect(t, stores && atlas, "an in-memory input moved: read again")
-	ui_sup.cp_key, ui_sup.atlas_key = ui_cp_key(), ui_cp_key()
+	ui_sup = {}
+	k := ui_cp_keys(1, "pi", false)
+	// Cold cache: every non-settings part stale (and every part stale when wants_settings = true).
+	testing.expect_value(t, ui_supervisor_cp_stale(k, wants_settings = false), UI_CP_ALL_PARTS - UI_CP_SETTINGS_PARTS)
+	testing.expect_value(t, ui_supervisor_cp_stale(k, wants_settings = true), UI_CP_ALL_PARTS)
+
+	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, k)
+	testing.expect_value(t, ui_supervisor_cp_stale(k, wants_settings = true), Ui_Cp_Parts{})
+
+	// 1. Per-part command bump: ONLY the bumped part becomes stale; all other 12 stay fresh.
+	for p in Ui_Cp_Part {
+		uvt_cp_mark_all_fresh(&ui_sup.cp_cache, ui_cp_keys(1, "pi", false))
+		ui_control_plane_bump({p})
+		stale := ui_supervisor_cp_stale(ui_cp_keys(1, "pi", false), wants_settings = true)
+		testing.expectf(t, stale == {p}, "bump %v: want only {%v}, got %v", p, p, stale)
+	}
+
+	// 2. Per-part in-memory input move: ONLY the targeted part becomes stale; all other 12 stay fresh.
+	for p in Ui_Cp_Part {
+		uvt_cp_mark_all_fresh(&ui_sup.cp_cache, ui_cp_keys(1, "pi", false))
+		ui_control_plane_input_moved({p})
+		stale := ui_supervisor_cp_stale(ui_cp_keys(1, "pi", false), wants_settings = true)
+		testing.expectf(t, stale == {p}, "input_moved %v: want only {%v}, got %v", p, p, stale)
+	}
+
+	// 3. Job bump ({}): ZERO parts stale.
+	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, ui_cp_keys(1, "pi", false))
+	ui_control_plane_bump({})
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "pi", false), wants_settings = true), Ui_Cp_Parts{})
+
+	// 4. Ledger generation alone: ONLY Atlas_Ledger stale.
+	k = ui_cp_keys(1, "pi", false)
+	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, k)
+	k_ledger := k
+	k_ledger.atlas_ledger.ledger += 1
+	testing.expect_value(t, ui_supervisor_cp_stale(k_ledger, wants_settings = true), Ui_Cp_Parts{.Atlas_Ledger})
+
+	// 5. Mods flags alone: ONLY Atlas_Mods stale.
+	k_mods := k
+	k_mods.atlas_mods.mods_flags += 1
+	testing.expect_value(t, ui_supervisor_cp_stale(k_mods, wants_settings = true), Ui_Cp_Parts{.Atlas_Mods})
+
+	// 6. settings_gen alone: ONLY Harnesses and Settings_Plugins stale.
+	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, ui_cp_keys(1, "pi", false))
+	settings_gen += 1
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "pi", false), wants_settings = true), Ui_Cp_Parts{.Harnesses, .Settings_Plugins})
+
+	// 7. Harness switch on same project: ONLY Catalog stale (Harnesses, Instructions, Grants, Settings, Atlas all fresh).
+	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, ui_cp_keys(1, "pi", false))
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "claude", false), wants_settings = true), Ui_Cp_Parts{.Catalog})
+
+	// 8. Assignments toggle: ONLY Catalog stale.
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "pi", true), wants_settings = true), Ui_Cp_Parts{.Catalog})
+
+	// 9. Project switch: ONLY Harnesses, Catalog, Instructions, Settings_Skills stale (Grants, Atlas, other Settings fresh).
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(2, "pi", false), wants_settings = true), Ui_Cp_Parts{.Harnesses, .Catalog, .Instructions, .Settings_Skills})
+
+	// 10. Project added: ONLY project-reading parts stale (Grants, Atlas, Settings_{Models,Overlays,Plugins} stay fresh).
 	saved_projects := state.projects
 	defer state.projects = saved_projects
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	append(&state.projects, ..saved_projects[:])
-	append(&state.projects, Project{id = 777, cwd = "/a/new/project"}) // a project added, by anyone
-	stores, atlas = ui_supervisor_cp_stale(ui_cp_key(), 1, "pi")
-	testing.expect(t, stores && atlas, "a project added: read again")
+	append(&state.projects, Project{id = 777, cwd = "/a/new/project"})
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "pi", false), wants_settings = true), Ui_Cp_Parts{.Harnesses, .Catalog, .Instructions, .Settings_Skills, .Settings_Profiles})
 }
 
-// Heavy Settings / Tool Library disk inventory (skills, subagent profiles, overlays) stays off
-// while no view shows it, gathers on demand when Settings or Tools is opened, and then again when
-// any input moved since its own last read: also while it was closed (reopened after an agent's
-// write shows it).
+// Heavy Settings / Tool Library disk inventory (models, skills, profiles, overlays, plugins) stays
+// off while no view shows it, gathers on demand when Settings or Tools is opened, and refreshes
+// ONLY the specific sub-part(s) whose own inputs moved (also while closed).
 @(test)
 ui_supervisor_settings_gathers_on_demand :: proc(t: ^testing.T) {
 	saved := ui_sup
 	saved_focus, saved_tab := state.focus_widget, state.layout.left_tab
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
 	defer {
 		ui_sup = saved
 		state.focus_widget, state.layout.left_tab = saved_focus, saved_tab
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
 	}
 	ui_sup = {}
-	k := ui_cp_key()
+	k := ui_cp_keys(1, "pi", false)
 	state.focus_widget = ""
 	state.layout.left_tab = .Sessions
-	testing.expect(t, !ui_supervisor_settings_stale(k, 1), "closed Settings/Tools: never scans on idle")
+	testing.expect_value(t, ui_supervisor_settings_stale(k), Ui_Cp_Parts{})
 	state.focus_widget = "settings"
-	testing.expect(t, ui_supervisor_settings_stale(k, 1), "opening Settings: gathers on demand")
-	ui_sup.settings_read, ui_sup.settings_project, ui_sup.settings_key = true, 1, k
-	testing.expect(t, !ui_supervisor_settings_stale(k, 1), "nothing moved: no re-scan")
-	testing.expect(t, ui_supervisor_settings_stale(k, 2), "project switch refreshes Settings inventory")
+	testing.expect_value(t, ui_supervisor_settings_stale(k), UI_CP_SETTINGS_PARTS)
+	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, k)
+	testing.expect_value(t, ui_supervisor_settings_stale(k), Ui_Cp_Parts{})
+	// Project switch refreshes ONLY Settings_Skills (models/profiles/overlays/plugins are project-independent).
+	testing.expect_value(t, ui_supervisor_settings_stale(ui_cp_keys(2, "pi", false)), Ui_Cp_Parts{.Settings_Skills})
 	state.focus_widget = "" // closed
-	ui_sup.cp_key = k
-	ui_control_plane_bump({.Stores}) // an agent's Skill_Write while it is closed
-	ui_sup.cp_key = ui_cp_key() // the stores read it meanwhile
+	ui_control_plane_bump({.Catalog, .Settings_Skills, .Atlas_Proposals}) // an agent's Skill_Write while closed
 	state.focus_widget = "settings" // reopened
-	testing.expect(t, ui_supervisor_settings_stale(ui_cp_key(), 1), "reopened after a write while closed: read again")
-	settings_gen += 1 // the checklist refreshed, Claude Code's lists came in
-	testing.expect(t, ui_supervisor_settings_stale(ui_cp_key(), 1), "settings_gen moved: read again")
+	testing.expect_value(t, ui_supervisor_settings_stale(ui_cp_keys(1, "pi", false)), Ui_Cp_Parts{.Settings_Skills})
+	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, ui_cp_keys(1, "pi", false))
+	settings_gen += 1 // Claude Code's lists / accounts moved: ONLY Settings_Plugins stale
+	testing.expect_value(t, ui_supervisor_settings_stale(ui_cp_keys(1, "pi", false)), Ui_Cp_Parts{.Settings_Plugins})
+	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, ui_cp_keys(1, "pi", false))
 	state.focus_widget = ""
 	state.layout.left_tab = .Tools
-	ui_sup.settings_read = false
-	testing.expect(t, ui_supervisor_settings_stale(k, 1), "Tools mode gathers on demand")
+	ui_sup.cp_cache.settings_skills.valid = false
+	testing.expect_value(t, ui_supervisor_settings_stale(ui_cp_keys(1, "pi", false)), Ui_Cp_Parts{.Settings_Skills})
 	state.layout.left_tab = .Project_Settings
-	testing.expect(t, ui_supervisor_settings_stale(k, 1), "Project settings gathers on demand")
+	testing.expect_value(t, ui_supervisor_settings_stale(ui_cp_keys(1, "pi", false)), Ui_Cp_Parts{.Settings_Skills})
 }
 
-// A new proposal or a finished memory sync (atlas_live_state_sync, every tick) moves Atlas's part
-// of the snapshot, so the Inbox's list follows its count; nothing new moves nothing.
+// A new proposal or a finished memory sync (atlas_live_state_sync, every tick) moves ONLY the
+// corresponding Atlas sub-part, never unrelated parts; nothing new moves nothing.
 @(test)
 atlas_live_state_sync_moves_the_inbox :: proc(t: ^testing.T) {
-	saved_rev, saved_parts := ui_control_plane_rev, ui_control_plane_part_rev[.Atlas]
+	saved_rev, saved_parts := ui_control_plane_rev, ui_control_plane_part_rev
 	saved_pending, saved_gen, saved_idx := state.atlas_pending, state.memory_sync_gen, state.memory_indexing
 	defer {
-		ui_control_plane_rev, ui_control_plane_part_rev[.Atlas] = saved_rev, saved_parts
+		ui_control_plane_rev, ui_control_plane_part_rev = saved_rev, saved_parts
 		state.atlas_pending, state.memory_sync_gen, state.memory_indexing = saved_pending, saved_gen, saved_idx
 	}
 	atlas_live_state_sync() // as things are
-	rev, a := ui_control_plane_rev, ui_control_plane_part_rev[.Atlas]
+	rev, parts := ui_control_plane_rev, ui_control_plane_part_rev
 	atlas_live_state_sync()
-	testing.expect(t, ui_control_plane_rev == rev && ui_control_plane_part_rev[.Atlas] == a, "nothing new: nothing moves")
-	state.atlas_pending += 7 // the count it will find again differs: a proposal came or went
+	testing.expect(t, ui_control_plane_rev == rev && ui_control_plane_part_rev == parts, "nothing new: nothing moves")
+	state.atlas_pending += 7 // the count it will find again differs: a proposal or mod came or went
 	atlas_live_state_sync()
-	testing.expect(t, ui_control_plane_rev == rev + 1 && ui_control_plane_part_rev[.Atlas] == a + 1, "the Inbox's count moved: Atlas's lists are read again")
+	testing.expect_value(t, ui_control_plane_rev, rev + 1)
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Proposals], parts[.Atlas_Proposals] + 1)
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Mods], parts[.Atlas_Mods] + 1)
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Memory], parts[.Atlas_Memory])
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Ledger], parts[.Atlas_Ledger])
 	state.memory_sync_gen += 1
 	atlas_live_state_sync()
-	testing.expect(t, ui_control_plane_part_rev[.Atlas] == a + 2, "a memory sync finished: so are they")
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Memory], parts[.Atlas_Memory] + 1)
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Proposals], parts[.Atlas_Proposals] + 1)
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Mods], parts[.Atlas_Mods] + 1)
+	testing.expect_value(t, ui_control_plane_part_rev[.Atlas_Ledger], parts[.Atlas_Ledger])
+}
+
+// End-to-end per-part control-plane verification:
+// 1. Reference-oracle parity: wire_write(ui_supervisor_cp()) == wire_write(ui_control_plane_gather())
+//    byte-for-byte on initial load and after every single-part change.
+// 2. Per-part rebuild isolation: moving one part's input rebuilds ONLY that part (plus derived
+//    Applied for Catalog/Instructions) while keeping all other parts' generations, rebuild counts,
+//    and arena pointers untouched (0 rebuilds).
+// 3. Invariant check + fault detection: ui_cp_cache_check() passes on every step and catches
+//    deliberate cross-part mutation and arena/slice aliasing faults.
+// 4. Rebuild-avoidance timing measurement (full gather vs single-part incremental gathers).
+@(test)
+ui_cp_per_part_invalidation_oracle_and_check :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-parts-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	data_d := fmt.tprintf("%s/data", root)
+	home_d := fmt.tprintf("%s/home", root)
+	notes_d := fmt.tprintf("%s/notes", root)
+	proj_a := fmt.tprintf("%s/proj-a", root)
+	proj_b := fmt.tprintf("%s/proj-b", root)
+	for d in ([]string{data_d, home_d, notes_d, proj_a, proj_b}) do testing.expect(t, os.make_directory_all(d) == nil)
+	testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", proj_a), "# proj a rules\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", proj_b), "# proj b rules\n"))
+
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+	tk_env(t, "DECKHAND_NOTES_DIR", notes_d)
+	saved_home_override := customization_home_override
+	customization_home_override = home_d
+	defer customization_home_override = saved_home_override
+
+	saved_sup := ui_sup
+	saved_state := state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.settings.home_dir = notes_d
+	state.settings.atlas_learns = true
+	state.focus_widget = "settings" // enable all Settings sub-parts too
+	state.layout.left_tab = .Tools
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 42, group = .Projects, name = "proj-a", cwd = proj_a})
+	append(&state.projects, Project{id = 43, group = .Projects, name = "proj-b", cwd = proj_b})
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs, Tab{id = 1, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 10, project_id = 42, cwd = proj_a, active_tab = 1, tabs = tabs})
+	state.current_session = 10
+	defer {
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	// Seed stores so multiple parts have non-empty arena-allocated slices.
+	ui := Caller{kind = .UI}
+	testing.expect(t, run_command(Instructions_Set{target = "global", text = "- shared rule\n"}, ui).ok)
+	testing.expect(t, run_command(Skill_Write{
+		op = "add", name = "cp-part-skill", description = "Per-part test skill",
+		body = "1. Run `git status`.\n2. Verify clean tree.\n\n## Error Recovery\n\n- Run `git init`.\n",
+	}, ui).ok)
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:cp-part-skill", mode = "on"}, ui).ok)
+	testing.expect(t, run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = "initial fact for per-part cache test"}, ui).ok)
+	gr_res := run_command(Grant_Create{harness = "claude", profile = delegation_account_profile("/accounts/work"), actions = {"mod_source"}, targets = {"mod:harbor-ui"}, duration = .Until_Revoked, created_from = .Ui_Action}, ui)
+	testing.expectf(t, gr_res.ok, "grant_create: %s", gr_res.error)
+
+	wire_of :: proc(cp: Ui_Control_Plane) -> string {
+		c := cp
+		c.tools_generation, c.worktrees, c.changes, c.changes_view, c.jobs = 0, nil, nil, nil, nil
+		b := strings.builder_make(context.temp_allocator)
+		wire_write(&b, &c, type_info_of(Ui_Control_Plane))
+		return strings.to_string(b)
+	}
+
+	assert_oracle :: proc(t: ^testing.T, label: string) {
+		got := wire_of(ui_supervisor_cp()^)
+		want := wire_of(ui_control_plane_gather(atlas = true, settings = true))
+		testing.expectf(t, got == want, "%s: assembled cache wire disagrees with uncached gather oracle", label)
+		testing.expect_value(t, ui_cp_cache_check(&ui_sup.cp_cache, &ui_sup.cp), "")
+	}
+
+	Slot_Snap :: struct {
+		rebuilds: [14]int,
+		gens:     [14]u64,
+		ptrs:     [6]rawptr, // harnesses base, tools, plans, grants, ledger, memory
+	}
+	snap_cache :: proc(c: ^Ui_Cp_Cache) -> Slot_Snap {
+		return {
+			rebuilds = {
+				c.harnesses.rebuilds, c.catalog.rebuilds, c.instructions.rebuilds, c.applied.rebuilds, c.grants.rebuilds,
+				c.settings_models.rebuilds, c.settings_skills.rebuilds, c.settings_profiles.rebuilds, c.settings_overlays.rebuilds, c.settings_plugins.rebuilds,
+				c.atlas_ledger.rebuilds, c.atlas_mods.rebuilds, c.atlas_proposals.rebuilds, c.atlas_memory.rebuilds,
+			},
+			gens = {
+				c.harnesses.gen, c.catalog.gen, c.instructions.gen, c.applied.gen, c.grants.gen,
+				c.settings_models.gen, c.settings_skills.gen, c.settings_profiles.gen, c.settings_overlays.gen, c.settings_plugins.gen,
+				c.atlas_ledger.gen, c.atlas_mods.gen, c.atlas_proposals.gen, c.atlas_memory.gen,
+			},
+			ptrs = {
+				raw_data(c.harnesses.data.harnesses),
+				raw_data(c.catalog.data.tools),
+				raw_data(c.instructions.data.plans),
+				raw_data(c.grants.data.grants),
+				raw_data(c.atlas_ledger.data.ledger.changes),
+				raw_data(c.atlas_memory.data.memory.items),
+			},
+		}
+	}
+	assert_only_rebuilt :: proc(t: ^testing.T, label: string, before, after: Slot_Snap, want_indices: []int) {
+		SLOT_NAMES := [14]string{
+			"harnesses", "catalog", "instructions", "applied", "grants",
+			"settings_models", "settings_skills", "settings_profiles", "settings_overlays", "settings_plugins",
+			"atlas_ledger", "atlas_mods", "atlas_proposals", "atlas_memory",
+		}
+		for i in 0 ..< 14 {
+			expected := false
+			for w in want_indices do if w == i do expected = true
+			if expected {
+				testing.expectf(t, after.rebuilds[i] == before.rebuilds[i] + 1 && after.gens[i] == before.gens[i] + 1,
+					"%s: expected %s to rebuild once (rebuilds %d->%d, gen %d->%d)", label, SLOT_NAMES[i], before.rebuilds[i], after.rebuilds[i], before.gens[i], after.gens[i])
+			} else {
+				testing.expectf(t, after.rebuilds[i] == before.rebuilds[i] && after.gens[i] == before.gens[i],
+					"%s: expected %s NOT to rebuild (rebuilds %d->%d, gen %d->%d)", label, SLOT_NAMES[i], before.rebuilds[i], after.rebuilds[i], before.gens[i], after.gens[i])
+			}
+		}
+		// Cached slice pointers stay identical for untouched parts (0=harnesses, 1=catalog, 2=instructions, 4=grants, 10=ledger, 13=memory).
+		ptr_slot := [6]int{0, 1, 2, 4, 10, 13}
+		for s, pi in ptr_slot {
+			expected := false
+			for w in want_indices do if w == s do expected = true
+			if !expected && before.ptrs[pi] != nil {
+				testing.expectf(t, after.ptrs[pi] == before.ptrs[pi], "%s: cached pointer for %s moved despite 0 rebuilds", label, SLOT_NAMES[s])
+			}
+		}
+	}
+
+	// Initial cold gather populates all 14 slots and matches the uncached oracle byte-for-byte.
+	assert_oracle(t, "cold initial gather")
+	s0 := snap_cache(&ui_sup.cp_cache)
+	for i in 0 ..< 14 do testing.expect_value(t, s0.rebuilds[i], 1)
+
+	// Measure full uncached gather (baseline before PR 5a.2: all 14 parts rebuilt on any change).
+	full_t0 := time.tick_now()
+	_ = ui_control_plane_gather(atlas = true, settings = true)
+	full_us := time.duration_microseconds(time.tick_since(full_t0))
+
+	// Steady state: calling ui_supervisor_cp() again rebuilds 0 parts.
+	_ = ui_supervisor_cp()
+	assert_only_rebuilt(t, "steady state no-op", s0, snap_cache(&ui_sup.cp_cache), {})
+
+	// Single-part change 1a: Real Memory_Write command (writes memory + ledger -> ONLY slots 10 & 13 rebuild; all other 12 stay fresh!).
+	b := snap_cache(&ui_sup.cp_cache)
+	testing.expect(t, run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = "updated fact for per-part cache test"}, ui).ok)
+	assert_oracle(t, "after Memory_Write")
+	assert_only_rebuilt(t, "Memory_Write", b, snap_cache(&ui_sup.cp_cache), {10, 13})
+
+	// Single-part change 1b: Pure Atlas Memory bump (only slot 13 rebuilds; all other 13 stay fresh!).
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Atlas_Memory})
+	t_mem0 := time.tick_now()
+	_ = ui_supervisor_cp()
+	mem_us := time.duration_microseconds(time.tick_since(t_mem0))
+	assert_oracle(t, "after Atlas_Memory bump")
+	assert_only_rebuilt(t, "Atlas_Memory bump", b, snap_cache(&ui_sup.cp_cache), {13})
+
+	// Single-part change 2: Grants change (only slot 4 rebuilds).
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Grants})
+	t_gr0 := time.tick_now()
+	_ = ui_supervisor_cp()
+	gr_us := time.duration_microseconds(time.tick_since(t_gr0))
+	assert_oracle(t, "after Grants bump")
+	assert_only_rebuilt(t, "Grants bump", b, snap_cache(&ui_sup.cp_cache), {4})
+
+	// Single-part change 3: Catalog change (slot 1 + pure derived slot 3 Applied rebuild; Harnesses stays cached & merged!).
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Catalog})
+	t_cat0 := time.tick_now()
+	_ = ui_supervisor_cp()
+	cat_us := time.duration_microseconds(time.tick_since(t_cat0))
+	assert_oracle(t, "after Catalog bump")
+	assert_only_rebuilt(t, "Catalog bump", b, snap_cache(&ui_sup.cp_cache), {1, 3})
+
+	// Single-part change 4: Instructions change (slot 2 + pure derived slot 3 Applied rebuild; Harnesses & Catalog stay cached!).
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Instructions})
+	assert_oracle(t, "after Instructions bump")
+	assert_only_rebuilt(t, "Instructions bump", b, snap_cache(&ui_sup.cp_cache), {2, 3})
+
+	// Single-part change 5: Harnesses input move (only slot 0 rebuilds; merged tool counts & instruction modes preserved!).
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_input_moved({.Harnesses})
+	assert_oracle(t, "after Harnesses input_moved")
+	assert_only_rebuilt(t, "Harnesses input_moved", b, snap_cache(&ui_sup.cp_cache), {0})
+
+	// Single-part change 6: Settings sub-parts (each rebuilds ONLY itself).
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_input_moved({.Settings_Models})
+	t_mod0 := time.tick_now()
+	_ = ui_supervisor_cp()
+	models_us := time.duration_microseconds(time.tick_since(t_mod0))
+	assert_oracle(t, "after Settings_Models input_moved")
+	assert_only_rebuilt(t, "Settings_Models", b, snap_cache(&ui_sup.cp_cache), {5})
+
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Settings_Skills})
+	assert_oracle(t, "after Settings_Skills bump")
+	assert_only_rebuilt(t, "Settings_Skills", b, snap_cache(&ui_sup.cp_cache), {6})
+
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Settings_Profiles})
+	assert_oracle(t, "after Settings_Profiles bump")
+	assert_only_rebuilt(t, "Settings_Profiles", b, snap_cache(&ui_sup.cp_cache), {7})
+
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Settings_Overlays})
+	assert_oracle(t, "after Settings_Overlays bump")
+	assert_only_rebuilt(t, "Settings_Overlays", b, snap_cache(&ui_sup.cp_cache), {8})
+
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_input_moved({.Settings_Plugins})
+	assert_oracle(t, "after Settings_Plugins input_moved")
+	assert_only_rebuilt(t, "Settings_Plugins", b, snap_cache(&ui_sup.cp_cache), {9})
+
+	// Single-part change 7: Atlas sub-parts (Ledger, Mods, Proposals each rebuild ONLY themselves).
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Atlas_Ledger})
+	t_led0 := time.tick_now()
+	_ = ui_supervisor_cp()
+	led_us := time.duration_microseconds(time.tick_since(t_led0))
+	assert_oracle(t, "after Atlas_Ledger bump")
+	assert_only_rebuilt(t, "Atlas_Ledger", b, snap_cache(&ui_sup.cp_cache), {10})
+
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_input_moved({.Atlas_Mods})
+	assert_oracle(t, "after Atlas_Mods input_moved")
+	assert_only_rebuilt(t, "Atlas_Mods", b, snap_cache(&ui_sup.cp_cache), {11})
+
+	b = snap_cache(&ui_sup.cp_cache)
+	ui_control_plane_bump({.Atlas_Proposals})
+	assert_oracle(t, "after Atlas_Proposals bump")
+	assert_only_rebuilt(t, "Atlas_Proposals", b, snap_cache(&ui_sup.cp_cache), {12})
+
+	// Single-part change 8: Tab harness switch (pi -> claude on same project): ONLY Catalog + Applied rebuild.
+	b = snap_cache(&ui_sup.cp_cache)
+	state.open_sessions[0].tabs[0].kind = Agent_Tab{harness = .Claude}
+	assert_oracle(t, "after harness tab switch pi->claude")
+	assert_only_rebuilt(t, "harness switch pi->claude", b, snap_cache(&ui_sup.cp_cache), {1, 3})
+
+	// Fault detection for ui_cp_cache_check(): prove it fails on deliberate corruption!
+	{
+		c := &ui_sup.cp_cache
+		// Mutant 1: cross-part mutation of immutable base harnesses row.
+		c.harnesses.data.harnesses[0].instruction_mode = "mutated"
+		testing.expect(t, ui_cp_cache_check(c, &ui_sup.cp) != "", "cache check catches mutated base harnesses row")
+		c.harnesses.data.harnesses[0].instruction_mode = ""
+		testing.expect_value(t, ui_cp_cache_check(c, &ui_sup.cp), "")
+
+		// Mutant 2: assembled cp.harnesses aliases base harnesses slice.
+		saved_hs := ui_sup.cp.harnesses
+		ui_sup.cp.harnesses = c.harnesses.data.harnesses
+		testing.expect(t, ui_cp_cache_check(c, &ui_sup.cp) != "", "cache check catches base harnesses aliasing")
+		ui_sup.cp.harnesses = saved_hs
+		testing.expect_value(t, ui_cp_cache_check(c, &ui_sup.cp), "")
+
+		// Mutant 3: two slots alias the same arena block.
+		saved_blk := c.grants.arenas.a[c.grants.arenas.cur].curr_block
+		c.grants.arenas.a[c.grants.arenas.cur].curr_block = c.harnesses.arenas.a[c.harnesses.arenas.cur].curr_block
+		testing.expect(t, ui_cp_cache_check(c, &ui_sup.cp) != "", "cache check catches cross-part arena aliasing")
+		c.grants.arenas.a[c.grants.arenas.cur].curr_block = saved_blk
+		testing.expect_value(t, ui_cp_cache_check(c, &ui_sup.cp), "")
+	}
+
+	fmt.eprintfln("cp per-part rebuild perf (14 parts total): full=%.0fus | memory(1/14)=%.0fus | grants(1/14)=%.0fus | ledger(1/14)=%.0fus | models(1/14)=%.0fus | catalog+applied(2/14)=%.0fus",
+		full_us, mem_us, gr_us, led_us, models_us, cat_us)
+}
+
+// Regression (P0): workspace resolved in outer_temp must be cloned into each owning slot arena
+// (Harnesses, Catalog, Instructions). Poisoning outer_temp and rebuilding only an Atlas slot must
+// leave plan.workspace, cp.workspace, and wire serialization intact, and ui_cp_cache_check() must
+// catch any plan.workspace pointing outside the Instructions arena.
+@(test)
+ui_cp_workspace_survives_temp_poison_and_atlas_rebuild :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-poison-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	data_d := fmt.tprintf("%s/data", root)
+	home_d := fmt.tprintf("%s/home", root)
+	notes_d := fmt.tprintf("%s/notes", root)
+	proj_a := fmt.tprintf("%s/proj-a", root)
+	for d in ([]string{data_d, home_d, notes_d, proj_a}) do testing.expect(t, os.make_directory_all(d) == nil)
+	testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", proj_a), "# poison test rules\n"))
+
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+	tk_env(t, "DECKHAND_NOTES_DIR", notes_d)
+	saved_home_override := customization_home_override
+	customization_home_override = home_d
+	defer customization_home_override = saved_home_override
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.settings.home_dir = notes_d
+	state.settings.atlas_learns = true
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 42, group = .Projects, name = "proj-a", cwd = proj_a})
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs, Tab{id = 1, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 10, project_id = 42, cwd = proj_a, active_tab = 1, tabs = tabs})
+	state.current_session = 10
+	defer {
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	want_ws := strings.clone(proj_a, context.temp_allocator)
+
+	// Run the initial cold gather with a dedicated scratch buffer as context.temp_allocator (outer_temp).
+	scratch_buf := make([]u8, 64 * 1024)
+	defer delete(scratch_buf)
+	scratch: mem.Arena
+	mem.arena_init(&scratch, scratch_buf)
+	{
+		prev_temp := context.temp_allocator
+		context.temp_allocator = mem.arena_allocator(&scratch)
+		defer context.temp_allocator = prev_temp
+		_ = ui_supervisor_cp()
+	}
+
+	// Poison EVERY byte of outer_temp: any retained string pointing to outer_temp becomes 0xDD garbage.
+	mem.set(raw_data(scratch_buf), 0xDD, len(scratch_buf))
+
+	// Rebuild ONLY Atlas_Memory so Instructions/Harnesses/Catalog stay cached from the first gather.
+	ins_rebuilds_before := ui_sup.cp_cache.instructions.rebuilds
+	ui_control_plane_bump({.Atlas_Memory})
+	cp := ui_supervisor_cp()
+	testing.expect_value(t, ui_sup.cp_cache.instructions.rebuilds, ins_rebuilds_before)
+	testing.expect_value(t, ui_cp_cache_check(&ui_sup.cp_cache, cp), "")
+	testing.expect_value(t, cp.workspace, want_ws)
+	testing.expect(t, len(cp.plans) > 0, "plans gathered for focused project")
+	for p in cp.plans {
+		testing.expect_value(t, p.plan.workspace, want_ws)
+	}
+	wire := ui_cp_section()
+	testing.expect(t, strings.contains(wire, want_ws), "serialized section keeps intact workspace")
+	testing.expect(t, !strings.contains(wire, "\xdd\xdd"), "serialized section contains no poisoned bytes")
+
+	// Mutant check: ui_cp_cache_check() must reject a plan.workspace pointing outside the Instructions arena.
+	if len(ui_sup.cp_cache.instructions.data.plans) > 0 {
+		saved_ws := ui_sup.cp_cache.instructions.data.plans[0].plan.workspace
+		ui_sup.cp_cache.instructions.data.plans[0].plan.workspace = want_ws
+		testing.expect(t, ui_cp_cache_check(&ui_sup.cp_cache, cp) != "", "cache check rejects plan.workspace outside instructions arena")
+		ui_sup.cp_cache.instructions.data.plans[0].plan.workspace = saved_ws
+		testing.expect_value(t, ui_cp_cache_check(&ui_sup.cp_cache, cp), "")
+	}
+}
+
+// Regression (P1): Claude Code user MCP discovery moves both .Settings_Plugins and .Catalog
+// (catalog_native_defs reads claude_lists_of), while plugins-only changes move only .Settings_Plugins.
+@(test)
+ui_cp_claude_mcp_discovery_invalidates_catalog :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-mcp-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	home_d := fmt.tprintf("%s/home", root)
+	data_d := fmt.tprintf("%s/data", root)
+	claude_d := fmt.tprintf("%s/claude-cfg", root)
+	for d in ([]string{home_d, data_d, claude_d}) do testing.expect(t, os.make_directory_all(d) == nil)
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+	tk_env(t, "CLAUDE_CONFIG_DIR", claude_d)
+	tk_env(t, "PATH", "/usr/bin:/bin")
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.focus_widget = "settings"
+	claude_lists_reset()
+	claude_accounts_refresh()
+	defer {
+		claude_lists_reset()
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	// Prime cache before .claude.json has any MCP server.
+	claude_lists_refresh_now()
+	_ = ui_supervisor_cp()
+	k0 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
+	testing.expect_value(t, ui_supervisor_cp_stale(k0, wants_settings = true), Ui_Cp_Parts{})
+
+	// Add a user MCP server to <CLAUDE_CONFIG_DIR>/.claude.json and refresh.
+	acct_file := fmt.tprintf("%s/.claude.json", claude_d)
+	testing.expect(t, tk_write(acct_file, `{"mcpServers":{"cp_demo_srv":{"type":"stdio","command":"echo"}}}`))
+	claude_lists_refresh_now()
+
+	k1 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
+	testing.expect(t, k1.catalog.input > k0.catalog.input, "MCP discovery moves .Catalog input rev")
+	testing.expect(t, k1.settings_plugins.input > k0.settings_plugins.input, "MCP discovery moves .Settings_Plugins input rev")
+	testing.expect_value(t, ui_supervisor_cp_stale(k1, wants_settings = true), Ui_Cp_Parts{.Catalog, .Settings_Plugins})
+
+	cp := ui_supervisor_cp()
+	found_mcp := false
+	for tool in cp.tools do if tool.global.id == "mcp:claude:cp_demo_srv" do found_mcp = true
+	testing.expect(t, found_mcp, "Catalog rebuild includes discovered Claude MCP server")
+
+	// Plugins-only edit (settings.json) moves .Settings_Plugins without spuriously moving .Catalog.
+	k2 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
+	testing.expect(t, tk_write(fmt.tprintf("%s/settings.json", claude_d), `{"enabledPlugins":{"demo-plugin":true}}`))
+	claude_lists_refresh_now()
+	k3 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
+	testing.expect_value(t, ui_supervisor_cp_stale(k3, wants_settings = true), Ui_Cp_Parts{.Settings_Plugins})
+	testing.expect_value(t, k3.catalog.input, k2.catalog.input)
+}
+
+// Regression (P1): Auto-disabling a mod via MOD_BLAME_LIMIT (r.hold = .Blamed) moves .Catalog
+// (catalog_native_defs derives default_on from r.hold == .None) and updates the tool's state.
+@(test)
+ui_cp_mod_blame_invalidates_catalog :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-blame-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	home_d := fmt.tprintf("%s/home", root)
+	data_d := fmt.tprintf("%s/data", root)
+	mods_d := fmt.tprintf("%s/mods", root)
+	for d in ([]string{home_d, data_d, mods_d}) do testing.expect(t, os.make_directory_all(d) == nil)
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	mod_host_reset(mods_d, no_spawn = true)
+	defer {
+		mod_host_reset(no_spawn = true)
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	ui := Caller{kind = .UI}
+	toml := "id = \"cp_blame_mod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
+	r := run_command(Mod_Propose{id = "cp_blame_mod", manifest_toml = toml, init_lua = "return 1\n"}, ui)
+	testing.expectf(t, r.ok, "mod_propose: %s", r.error)
+	r = run_command(Mod_Approve{id = "cp_blame_mod"}, ui)
+	testing.expectf(t, r.ok, "mod_approve: %s", r.error)
+
+	mod_on :: proc(cp: ^Ui_Control_Plane) -> (found, on: bool) {
+		for tool in cp.tools do if tool.global.id == "mod:cp_blame_mod" do return true, tool.global.on
+		return false, false
+	}
+
+	cp := ui_supervisor_cp()
+	found, on := mod_on(cp)
+	testing.expect(t, found && on, "approved mod starts enabled in catalog")
+
+	// Errors below MOD_BLAME_LIMIT move Atlas_Mods without moving Catalog.
+	for _ in 0 ..< MOD_BLAME_LIMIT - 1 {
+		testing.expect(t, !mod_record_error("cp_blame_mod", "transient"))
+	}
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(0, "", false), wants_settings = false), Ui_Cp_Parts{.Atlas_Mods})
+	_ = ui_supervisor_cp()
+
+	// Final error hits MOD_BLAME_LIMIT -> r.hold = .Blamed -> Catalog & Settings_Overlays also move.
+	k_before := ui_cp_keys(0, "", false)
+	testing.expect(t, mod_record_error("cp_blame_mod", "fatal"))
+	k_after := ui_cp_keys(0, "", false)
+	testing.expect(t, k_after.catalog.input > k_before.catalog.input, "mod blame moves .Catalog input rev")
+	stale := ui_supervisor_cp_stale(k_after, wants_settings = true)
+	testing.expect(t, .Catalog in stale && .Atlas_Mods in stale && .Settings_Overlays in stale, "mod blame invalidates Catalog, Atlas_Mods, and Settings_Overlays")
+
+	cp = ui_supervisor_cp()
+	found, on = mod_on(cp)
+	testing.expect(t, found && !on, "blamed mod becomes disabled in rebuilt catalog")
+}
+
+// Regression (P1): Settings_Models key tracks Atlas model (Set_Agent_Model) and live Pi tab models,
+// and focusing Settings after an unfocused warm gather still triggers pi_models_refresh().
+@(test)
+ui_cp_settings_models_key_and_focus_refresh :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-models-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	home_d := fmt.tprintf("%s/home", root)
+	data_d := fmt.tprintf("%s/data", root)
+	for d in ([]string{home_d, data_d}) do testing.expect(t, os.make_directory_all(d) == nil)
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.layout.left_tab = .Tools // wants_settings = true while Settings is NOT focused
+	state.focus_widget = ""
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs, Tab{id = 1, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 10, active_tab = 1, tabs = tabs})
+	state.current_session = 10
+	defer {
+		delete(state.settings.agent_model)
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	// 1. Warm Settings_Models while unfocused on Settings: refresh must NOT fire yet.
+	when TEST_HOOKS && ODIN_TEST do sync.atomic_store(&pi_models_refresh_calls, 0)
+	_ = ui_supervisor_cp()
+	testing.expect(t, ui_sup.cp_cache.settings_models.valid, "Settings_Models warmed while Tools open")
+	when TEST_HOOKS && ODIN_TEST do testing.expect_value(t, sync.atomic_load(&pi_models_refresh_calls), 0)
+
+	// 2. Focus Settings with warm Settings_Models: pi_models_refresh() must still run without rebuilding slot.
+	rebuilds_before := ui_sup.cp_cache.settings_models.rebuilds
+	state.focus_widget = "settings"
+	_ = ui_supervisor_cp()
+	testing.expect_value(t, ui_sup.cp_cache.settings_models.rebuilds, rebuilds_before)
+	when TEST_HOOKS && ODIN_TEST do testing.expect_value(t, sync.atomic_load(&pi_models_refresh_calls), 1)
+
+	has_model :: proc(cp: ^Ui_Control_Plane, id: string) -> bool {
+		for m in cp.models do if m.id == id do return true
+		return false
+	}
+
+	// 3. Set_Agent_Model must invalidate ONLY Settings_Models and surface the new Atlas model.
+	r := run_command(Set_Agent_Model{model = "anthropic/claude-opus-4:high"}, Caller{kind = .UI})
+	testing.expectf(t, r.ok, "set_agent_model: %s", r.error)
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(0, "pi", true), wants_settings = true), Ui_Cp_Parts{.Settings_Models})
+	cp := ui_supervisor_cp()
+	testing.expect(t, has_model(cp, "anthropic/claude-opus-4"), "Set_Agent_Model surfaced in cp.models")
+
+	// 4. Changing an open Pi tab's model must invalidate ONLY Settings_Models and surface the tab's model.
+	state.open_sessions[0].tabs[0].kind = Pi_Tab{model = "openai/gpt-5.4", thinking = "high"}
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(0, "pi", true), wants_settings = true), Ui_Cp_Parts{.Settings_Models})
+	cp = ui_supervisor_cp()
+	testing.expect(t, has_model(cp, "openai/gpt-5.4"), "live Pi tab model surfaced in cp.models")
+}
+
+// Regression (P1): Harnesses key tracks last-used account and project session-account history so
+// recording a session under another account moves .Harnesses and updates the displayed launch account.
+@(test)
+ui_cp_harnesses_key_tracks_account_last_and_history :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-acct-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	home := fmt.tprintf("%s/home", root)
+	data_d := fmt.tprintf("%s/data", root)
+	work_dir := fmt.tprintf("%s/acct-work", root)
+	other_dir := fmt.tprintf("%s/acct-other", root)
+	proj_dir := fmt.tprintf("%s/proj", root)
+	for d in ([]string{home, data_d, work_dir, other_dir, proj_dir}) do testing.expect(t, os.make_directory_all(d) == nil)
+	tk_env(t, "HOME", home)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+	tk_env(t, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/default", root))
+	tk_env(t, "PATH", "/usr/bin:/bin")
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.settings.claude_accounts = make([dynamic]Claude_Account_Setting, context.temp_allocator)
+	append(&state.settings.claude_accounts,
+		Claude_Account_Setting{dir = work_dir, label = "Work", added = true},
+		Claude_Account_Setting{dir = other_dir, label = "Other", added = true},
+	)
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = proj_dir})
+	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
+	state.selected_project = 1
+	claude_accounts_refresh()
+	defer {
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	claude_row :: proc(cp: ^Ui_Control_Plane) -> (launch, proj: string) {
+		for h in cp.harnesses do if h.id == "claude" do return h.launch_account, h.project_account
+		return "", ""
+	}
+
+	// Warm cache before any last-used account or history.
+	_ = ui_supervisor_cp()
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "", false), wants_settings = false), Ui_Cp_Parts{})
+
+	// 1. Last-used account changes (as claude_open does): ONLY .Harnesses becomes stale.
+	state.settings.claude_account_last = work_dir
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "", false), wants_settings = false), Ui_Cp_Parts{.Harnesses})
+	cp := ui_supervisor_cp()
+	launch, proj_acct := claude_row(cp)
+	testing.expect_value(t, launch, "Work")
+
+	// 2. Recording a session in claude_history under Other account: ONLY .Harnesses becomes stale.
+	append(&state.claude_history, Agent_Record{id = "sess-other", harness = .Claude, project = proj_dir, account = other_dir})
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "", false), wants_settings = false), Ui_Cp_Parts{.Harnesses})
+	cp = ui_supervisor_cp()
+	launch, proj_acct = claude_row(cp)
+	testing.expect_value(t, launch, "Other")
+	testing.expect_value(t, proj_acct, "Other")
+
+	// 3. Recording a newer session at the front of claude_history under Work account: ONLY .Harnesses becomes stale.
+	inject_at(&state.claude_history, 0, Agent_Record{id = "sess-work", harness = .Claude, project = proj_dir, account = work_dir})
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "", false), wants_settings = false), Ui_Cp_Parts{.Harnesses})
+	cp = ui_supervisor_cp()
+	launch, proj_acct = claude_row(cp)
+	testing.expect_value(t, launch, "Work")
+	testing.expect_value(t, proj_acct, "Work")
 }
 
 // R1/R2: files.entries is the project's files and folders for the window's own scope (listed

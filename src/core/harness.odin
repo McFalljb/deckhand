@@ -244,7 +244,7 @@ harness_lookup_start :: proc(h: Harness) {
 			sync.atomic_compare_exchange_strong(&l.state, .Asking, answer)
 		}
 		sync.unlock(&l.lock)
-		ui_control_plane_input_moved() // the harness rows (wakes the main thread)
+		ui_control_plane_input_moved({.Harnesses}) // the harness rows (wakes the main thread)
 	}, self_cleanup = true)
 }
 

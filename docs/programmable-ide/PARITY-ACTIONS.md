@@ -58,7 +58,7 @@ the document does not switch the Files tree.
   - So the web/phone column is filled in only where v0.25.0's Preact client offered the same
     outcome. Examples: the sidebar chips, sort and row menus (`web/src/app/Sidebar.tsx` @643a9c1d),
     the bell, the Deck, Atlas, text size and the tab strip. Everything else is "—".
-- **Settings dialog** (`ui/deckhand/components/settings.lua`). It renders every one of the 77
+- **Settings dialog** (`ui/deckhand/components/settings.lua`). It renders every one of the 76
   registry rows from `deck.view.settings.items` (`src/core/ui_view.odin:1305-1357`). The registry
   is unchanged except that the `look` row gained Study 06 (`git diff 643a9c1d -- src/core/settings_registry.odin`).
   - An action that only sets the focus to `"settings"` opens the dialog on the **last-used section**.
@@ -77,7 +77,7 @@ the document does not switch the Files tree.
 | `ACTIONS` ids, web/phone where v0.25.0's web had the outcome | 48 | 41 | 5 | 1 | 0 | 1 n/a (`User_Here`) |
 | Menu leaf items (v0.25.0) | 114 | 104 | 10 | 0 | 0 | — |
 | Extra shortcuts (`SHORTCUTS_EXTRA`) | 14 | 0 | 14 | 0 | 0 | — |
-| Settings registry rows | 77 | 76 | 1 | 0 | 0 | — |
+| Settings registry rows | 76 | 75 | 1 | 0 | 0 | — |
 | Bespoke settings pages | 8 | 3 | 5 | 0 | 0 | — |
 | Palette capabilities | 7 | 2 | 4 | 0 | 0 | 1 n/a (web) |
 
@@ -522,7 +522,7 @@ So every row below still works but is no longer listed in the app: **PARTIAL (no
 Fix: emit `SHORTCUTS_EXTRA` in the window's `menus` JSON, or as an extra group in it, and render
 it on the Keyboard & Menus page.
 
-## 4. Settings registry rows (77)
+## 4. Settings registry rows (76)
 
 **Web:** v0.25.0's web client had no Settings page (W00 §3.5: "GAP, then same"), so there is no
 web baseline to compare. On this branch the same dialog renders on web and phone:
@@ -575,7 +575,6 @@ The legacy 13 sections map onto 11 top-level pages and 14 sub-pages:
 | `pi_status` | Harnesses & Accounts › pi | Status | Harnesses | `settings.lua:486-508` status badges + Checks | 174 | OK |  |
 | `pi_ext_guardrails` | Harnesses & Accounts › pi | Switch | Harnesses | `settings.lua:436-439` toggle | 175 | OK |  |
 | `pi_ext_shell` | Harnesses & Accounts › pi | Switch | Harnesses | `settings.lua:436-439` toggle | 176 | OK |  |
-| `pi_ext_notes` | Harnesses & Accounts › pi | Switch | Harnesses | `settings.lua:436-439` toggle | 177 | OK |  |
 | `pi_ext_agents` | Harnesses & Accounts › pi | Switch | Harnesses | `settings.lua:436-439` toggle | 178 | OK |  |
 | `pi_ext_model_rules` | Harnesses & Accounts › pi | Switch | Harnesses | `settings.lua:436-439` toggle | 179 | OK |  |
 | `pi_ext_memory` | Harnesses & Accounts › pi | Switch | Harnesses | `settings.lua:436-439` toggle | 180 | OK |  |

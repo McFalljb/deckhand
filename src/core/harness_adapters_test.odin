@@ -296,7 +296,7 @@ harness_adapter_methods :: proc(t: ^testing.T) {
 		for item in instructions do if item.harness == harness_id(h) do found_instruction = item.read_only == (h == .Copilot)
 		for item in agents do if item.harness == harness_id(h) do found_agent = item.can_archive == (h != .Copilot)
 		testing.expectf(t, found_instruction && found_agent, "%v: instruction %v, agent %v", h, found_instruction, found_agent)
-		testing.expect_value(t, prompt_dir(harness_id(h), fx.ir.proj_dir) != "", h == .Pi || h == .Claude)
+		testing.expect_value(t, prompt_native_dir(harness_id(h), fx.ir.proj_dir) != "", h == .Pi || h == .Claude)
 	}
 }
 

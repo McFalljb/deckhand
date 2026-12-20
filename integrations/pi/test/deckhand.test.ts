@@ -401,12 +401,12 @@ test("panels todo restatement: session_compact sends once per compaction, uses s
 		assert.equal(f.sent.length, 2, "mid-run threshold compaction restates");
 		assert.deepEqual(f.sent[1].options, { triggerTurn: true, deliverAs: "steer" }, "mid-run between turns with nothing pending steers into the next LLM call");
 
-		// 3. Fix 2: Mid-run compaction between turns when a custom_message (e.g. notes reminder) was flushed at turn_end -> STILL steers!
+		// 3. Fix 2: Mid-run compaction between turns when a custom_message was flushed at turn_end -> STILL steers!
 		await f.fire("turn_start", {}, makeCtx());
 		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t2", name: "read", arguments: {} }] } });
 		branch.push({ type: "message", message: tr });
 		await f.fire("turn_end", { toolResults: [tr] }, makeCtx());
-		branch.push({ type: "custom_message", customType: "deckhand-notes", content: "session note reminder", display: true });
+		branch.push({ type: "custom_message", customType: "example", content: "custom message", display: true });
 		branch.push({ type: "compaction", id: "cmp-2b", summary: "sum2b", firstKeptEntryId: "e1b", tokensBefore: 210 });
 		pendingMessages = false;
 		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-2b" } }, makeCtx());
@@ -814,29 +814,4 @@ test("panels todo restatement (N3): deferred Antigravity flag is cleared by unfi
 		const afterShutdown = await f.fire("before_agent_start", { messageType: "user", prompt: "after shutdown" }, makeCtx());
 		assert.equal(afterShutdown.find((r) => r?.message), undefined, "session_shutdown resets deferred agy flag");
 	});
-});
-
-test("notes: a pi a subagent child starts (the child marks inherited, the runner's pid not its own) reminds as any pi; the runner's own children get no reminder", async () => {
-	const saved = process.env.PI_KIT_NOTES_REMIND_PERCENT;
-	delete process.env.PI_KIT_NOTES_REMIND_PERCENT;
-	try {
-		for (const [env, reminds] of [
-			[{ PI_SUBAGENT_CHILD: "1", PI_SUBAGENT_RUNNER_PID: String(process.pid + 1) }, true],
-			[SUBAGENT_CHILD, false],
-		] as const) {
-			const f = fakePi();
-			await withEnv(env, async () => {
-				const { default: notes } = await import("../extensions/notes/index.ts");
-				notes(f.pi);
-				const c = f.ctx({ getContextUsage: () => ({ percent: 80 }) });
-				await f.fire("session_start", {}, c);
-				await f.fire("turn_end", { toolResults: [{}] }, c);
-				await f.fire("turn_start", {}, c);
-			});
-			assert.deepEqual(f.sent.map((m) => m.message.customType), reminds ? ["deckhand-notes"] : [], JSON.stringify(env));
-			assert.equal(f.handlers.size > 0, reminds, `${JSON.stringify(env)}: hooks registered`);
-		}
-	} finally {
-		if (saved !== undefined) process.env.PI_KIT_NOTES_REMIND_PERCENT = saved;
-	}
 });

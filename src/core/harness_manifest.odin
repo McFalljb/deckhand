@@ -801,7 +801,7 @@ harness_checklist_refresh :: proc(full := false, bump := true, passive := false)
 		append(&harness_items, x)
 	}
 	if bump do settings_gen += 1 // the Settings page's Harnesses & Accounts rows
-	if !fsnap_reading do ui_control_plane_input_moved() // the control plane's harness rows (a gather's own refresh: it reads it)
+	if !fsnap_reading do ui_control_plane_input_moved({.Harnesses}) // the control plane's harness rows (a gather's own refresh: it reads it)
 	window_state_changed()
 }
 

@@ -192,7 +192,7 @@ local function view(p, st, ctx)
 	end
 	local finish = ui.intent("finish", {web = p.web, found = path, chats = chats, main_seq = p.picks.main.seq, chats_seq = p.picks.chats.seq})
 	local layout = {ui.text{key = "root", blocked and ("Main folder on " .. p.host) or path, weight = "semibold", wrap = true}}
-	for _, kind in ipairs({"sessions", "jobs", "memory", "atlas", "chats"}) do
+	for _, kind in ipairs({"jobs", "memory", "atlas", "chats"}) do
 		local override = kind == "chats" and chats or p.setup[kind] or ""
 		layout[#layout + 1] = ui.text{key = kind, "  └  " .. kind .. "/" .. (override ~= "" and "   →   " .. override or ""), wrap = true}
 	end
@@ -227,7 +227,7 @@ local function view(p, st, ctx)
 				#options > 0 and k.button{key = "pick", label = st.picking and "Cancel" or "Pick…", icon = "folder_open",
 					radius = "radius.md", disabled = p.web, on_press = ui.intent("pick")} or false,
 			},
-			ui.text{key = "folder_hint", "Deckhand creates folders for sessions, jobs, memory, Atlas and chats here.", tone = "secondary", wrap = true},
+			ui.text{key = "folder_hint", "Deckhand creates folders for jobs, memory, Atlas and chats here.", tone = "secondary", wrap = true},
 			ui.field{key = "folder", label = "Main folder", value = path, placeholder = "~/Notes", bg = "bg_field", border = p.error and "error" or "line_strong", w = "grow", min_h = 32, disabled = busy,
 				on_change = ui.intent("path", {key = "main", seq = p.picks.main.seq}), on_submit = not p.web and finish or nil},
 			st.picking and #options > 0 and ui.scroll{key = "choices", max_h = 112, k.menu{key = "paths", label = "Suggested folders", table.unpack(options)}} or false,

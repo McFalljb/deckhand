@@ -16,8 +16,11 @@ atlas_live_state_sync :: proc() {
 	indexing := memory_sync_is_running()
 	sync_gen := memory_sync_completed_gen()
 	if state.atlas_pending != pending || state.memory_indexing != indexing || state.memory_sync_gen != sync_gen {
-		// a proposal or mod came or went, or a memory sync finished: Atlas's lists (deck.view) moved
-		if state.atlas_pending != pending || state.memory_sync_gen != sync_gen do ui_control_plane_bump({.Atlas})
+		// a proposal or mod came or went, or a memory sync finished: bump only the affected Atlas part(s)
+		parts: Ui_Cp_Parts
+		if state.atlas_pending != pending do parts += {.Atlas_Proposals, .Atlas_Mods}
+		if state.memory_sync_gen != sync_gen do parts += {.Atlas_Memory}
+		if parts != {} do ui_control_plane_bump(parts)
 		state.atlas_pending = pending
 		state.memory_indexing = indexing
 		state.memory_sync_gen = sync_gen
@@ -40,7 +43,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	// Keep live state fields in sync whenever overview is queried.
 	indexing, docs, chunks, db_bytes := memory_index_stats_read()
 	if state.atlas_pending != total_pending || state.memory_indexing != indexing {
-		if state.atlas_pending != total_pending do ui_control_plane_bump({.Atlas})
+		if state.atlas_pending != total_pending do ui_control_plane_bump({.Atlas_Proposals, .Atlas_Mods})
 		state.atlas_pending = total_pending
 		state.memory_indexing = indexing
 		window_state_changed()

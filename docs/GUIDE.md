@@ -250,9 +250,8 @@ Accounts and Layout. These steps and the agent checks are optional.
   Claude Code's global `CLAUDE.md` (`~/.claude/CLAUDE.md`, or `$CLAUDE_CONFIG_DIR/CLAUDE.md`),
   that has a `sessions/` folder. Those two files are the only ones it reads. pi's and Claude
   Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
-  are never offered. A `PI_KIT_NOTES_DIR` set in your environment or login profile that names a
-  folder is offered first. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only
-  the older folder exists. Type any other path
+  are never offered. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only the
+  older folder exists. Type any other path
   (`~/…` or `/…`) or click **Choose…** for the Mac folder picker (Choose the main folder…).
   **Pick…** lists other eligible suggestions when available.
 - **Chats**: choose a separate folder (**Choose…**: Choose the chats folder…) or leave it blank
@@ -2831,14 +2830,17 @@ version is approved.
 **New** or **New in _project_** offers a skill, a Crew profile or a prompt (`prompt_create`,
 for pi or Claude Code). Choose **Save to**. A skill made for a project is saved in your
 library and limited to that project. A project Crew profile lives in `.deckhand/agents/`.
-A project prompt lives in its harness’s folder. pi and Claude Code discover their own
-prompt files directly; those files can’t be turned off per project in Deckhand. Choose
-**Edit** after creating one. Creation does not offer Undo. The project menu also offers `AGENTS.md`
-when it’s missing.
+Library prompts live in `<notes root>/instructions/prompts/<name>.md` and project prompts
+live in `<project>/.deckhand/prompts/<name>.md`; both belong to your Deckhand library,
+can be turned on or off per project under **Where it applies**, and are delivered at launch
+to pi (`--prompt-template`) and Claude Code (staged plugin `commands/`). Prompt files placed
+directly in pi’s `prompts/` or Claude Code’s `commands/` folders remain read-only discovery
+and can’t be turned off per project in Deckhand. Choose **Edit** after creating one. Creation
+does not offer Undo. The project menu also offers `AGENTS.md` when it’s missing.
 
 **Bundled with Deckhand · read-only** marks a built-in prompt. Choose **View** to read it,
-or **Make an editable copy** to open a same-named prompt in your own pi agent’s `prompts/`
-folder. **Your copy replaces the bundled one** for new pi sessions. If the file already
+or **Make an editable copy** to open a same-named prompt in `<notes root>/instructions/prompts/`.
+**Your copy replaces the bundled one** for new pi sessions. If the file already
 exists, choose **Open your copy**. Deckhand won’t overwrite it or save into the app bundle.
 
 **Edit** opens prompts, instructions, skills and Crew profiles in place on your Mac.
@@ -3262,14 +3264,11 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `instructions_context` separate from data-only
   Loaded memory — symlink-refused and budgeted up to 16 KiB in pi and 6,000 UTF-16 chars
   inside Claude/Codex/Antigravity/Copilot's `SessionStart` budget without touching user dotfiles).
-- **Session-note reminder** (`notes`, off by default): reminds the session to update its session
-  note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
-  [Your folders](#your-folders)). Useful only if you keep session notes.
 
 With another pi extension that has the shell's tool names, Deckhand's shell steps back: the other
 one's tools and `/shells` stay, a notice in the tab says so once, and the Shells panel shows the
-other shell. Another `/guardrails` keeps its name, and an extension that claims guardrails or
-notes takes over from Deckhand's. Your pi tab starts either way.
+other shell. Another `/guardrails` keeps its name, and an extension that claims guardrails
+takes over from Deckhand's. Your pi tab starts either way.
 
 **Claude Code.** Once Claude Code has a config folder (`~/.claude` or your `CLAUDE_CONFIG_DIR`):
 `settings.json`, `CLAUDE.md`, `keybindings.json`, and the folders `agents`, `skills`, `commands`,
@@ -5127,7 +5126,6 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
 
 | Folder | What |
 |---|---|
-| `sessions/` | session notes (`sessions/…` in the notes root) |
 | `jobs/` | Atlas's job notes (see [Jobs](#jobs)) |
 | `memory/` | shared [agent memory](#atlas--jobs) notes |
 | `atlas/` | Atlas's prompt `ATLAS.md` and `HEARTBEAT.md` |
@@ -5140,12 +5138,10 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
   each subfolder with its path and whether it is the **default** (inside the main folder) or
   **custom**. Each row has **Change…** (a folder picker), **Reset** (the circular arrow: back to
   the default) and **Reveal in Finder** (the folder icon). The main folder's row has
-  **Change…** (palette: "Main folder…"), or **Set up…** while none is set. A sessions folder
-  must be named `sessions` (session notes go to `sessions/` inside the notes root). A separate
-  chats folder is common: the chats row is the same as **Chats folder…** in Settings › Sessions & files.
+  **Change…** (palette: "Main folder…"), or **Set up…** while none is set. The chats row is
+  the same as **Chats folder…** in Settings › Sessions & files.
 - **The notes root.** Every pi, Claude Code, Codex, Antigravity and Copilot tab and every job run
-  gets `PI_KIT_NOTES_DIR` set to the **sessions folder's parent**: the main folder unless you
-  moved `sessions/`, then the folder that holds your `sessions/`; with no main folder, none. A
+  gets `PI_KIT_NOTES_DIR` set to the **main folder**. With no main folder, it is unset. A
   `PI_KIT_NOTES_DIR` in Deckhand's own environment or exported by your login profile is ignored
   there (the tab sets Deckhand's again after the profile runs). Shell tabs are your own login
   shell: a value inherited by Deckhand itself is dropped there too, but one your profile exports

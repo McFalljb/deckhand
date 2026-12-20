@@ -1537,8 +1537,8 @@ ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result, save_
 ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool, why: string) {
 	switch ev.route {
 	case .Command:
-		// ui_tree routes only a bundled provider's .Core action here; anything else is refused
-		if ev.trust != .Bundled || ev.kind != .Core do return false, ui_bridge_refuse(b, ev.provider, fmt.tprintf("%s: only a bundled provider's core action runs as a command", ev.action_id))
+		// ui_tree routes only a local UI provider's (.Bundled or .User) .Core action here; mods are refused
+		if !uiir.trust_is_local_ui(ev.trust) || ev.kind != .Core do return false, ui_bridge_refuse(b, ev.provider, fmt.tprintf("%s: only a local UI provider's core action runs as a command", ev.action_id))
 		split := false
 		if b.has_shown do if i := uit_index(&b.shown, ev.node); i != 0 do split = b.shown.nodes[i].kind == .Split
 		cmd, err := ui_bridge_command(ev.action_id, ev.args, ev.value, ev.event, split, bundled_mac = b.cfg.platform == "macos")
@@ -1551,7 +1551,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 		args, local_drop := "", ""
 		switch {
 		case ev.event == .Drop:
-			if ev.trust != .Bundled || ev.kind != .Intent || b.cfg.platform == "web" do return false, ui_bridge_refuse(b, ev.provider, "not a local drop target")
+			if !uiir.trust_is_local_ui(ev.trust) || ev.kind != .Intent || b.cfg.platform == "web" do return false, ui_bridge_refuse(b, ev.provider, "not a local drop target")
 			local_drop = ev.value
 		case ev.event == .Toggle:
 			args = ev.value == "true" ? `{"value":true}` : `{"value":false}`
@@ -1624,7 +1624,7 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 	}
 	uilua.host_effects_clear(&b.host)
 	for e in effects {
-		if e.kind == "timer" && trust == .Bundled {
+		if e.kind == "timer" && uiir.trust_is_local_ui(trust) {
 			// Only the mounted sheet's validation intent can run at expiry.
 			timer: struct {ms: int, intent: string}
 			if ok, _ := core.atlas_wire_decode(e.json, &timer); ok && timer.intent == "validate" && timer.ms > 0 && timer.ms <= 1000 {
@@ -1654,8 +1654,8 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 			}
 		}
 		if kind, _ := o["kind"].(json.String); kind == "native" {
-			// the window's own (Edit UI, its actions): a bundled provider's only
-			if trust != .Bundled {
+			// the window's own (Edit UI, its actions): local UI (.Bundled or .User) only; mods are refused
+			if !uiir.trust_is_local_ui(trust) {
 				b.counters.effects_refused += 1
 				ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run the window's %s", provider, id))
 				continue
@@ -1680,29 +1680,27 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 			ui_bridge_run(b, core.Mod_Action{mod_id = provider, action_id = string(id)})
 			continue
 		}
-		if trust != .Bundled && (trust != .User || !core.ui_bridge_untrusted_may(string(id))) {
+		if !uiir.trust_is_local_ui(trust) {
 			b.counters.effects_refused += 1
-			ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run %s from the window (it needs the user or a confirmation)", provider, id))
+			ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run %s from the window", provider, id))
 			continue
 		}
-		cmd, cerr := ui_bridge_command(string(id), args, "", .Press, bundled_mac = trust == .Bundled && b.cfg.platform == "macos")
+		cmd, cerr := ui_bridge_command(string(id), args, "", .Press, bundled_mac = uiir.trust_is_local_ui(trust) && b.cfg.platform == "macos")
 		if cerr != "" {
 			b.counters.effects_refused += 1
 			ui_bridge_refuse(b, provider, fmt.tprintf("%s: %s", id, cerr))
 			continue
 		}
 		b.counters.effects_run += 1
-		if trust == .Bundled {
-			res := ui_bridge_bundled(b, cmd)
-			// machine_add is synchronous. Only the originating Settings form
-			// can clear its draft and return to the desk on acceptance.
-			if id == "machine_add" && !res.pending {
-				reply := struct {ok: bool, error: string}{res.ok, res.error}
-				if data, err := json.marshal(reply, allocator = context.temp_allocator); err == nil && uilua.host_window_intent(&b.host, node, "machine_result", string(data)) {
-					ui_bridge_effects(b, provider, trust, node)
-				}
+		res := ui_bridge_bundled(b, cmd)
+		// machine_add is synchronous. Only the originating Settings form
+		// can clear its draft and return to the desk on acceptance.
+		if id == "machine_add" && !res.pending {
+			reply := struct {ok: bool, error: string}{res.ok, res.error}
+			if data, err := json.marshal(reply, allocator = context.temp_allocator); err == nil && uilua.host_window_intent(&b.host, node, "machine_result", string(data)) {
+				ui_bridge_effects(b, provider, trust, node)
 			}
-		} else do ui_bridge_run(b, cmd)
+		}
 	}
 }
 

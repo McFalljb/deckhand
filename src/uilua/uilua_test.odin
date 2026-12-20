@@ -293,20 +293,21 @@ failures_keep_the_last_good_tree :: proc(t: ^testing.T) {
 	good := uiir.tree_clone(&h.profiles[0].tree)
 	defer uiir.tree_destroy(&good)
 	OV :: "user/overrides/deckhand.sidebar.lua"
+	MOD_OV :: "modx/native.lua"
 	cases := [?]struct {
-		what, src, text: string,
-		line:            u32,
+		what, path, src, text: string,
+		line:                  u32,
 	} {
-		{"a syntax error", "return ui.component{\n  render = function(p)\n    return ui.column{key = 1,\n  end,\n}\n", "", 4},
-		{"an error in render", "return ui.component{\n  slot = \"workspace.navigator\",\n  render = function(p)\n    error(\"boom\")\n  end,\n}\n", "boom", 4},
-		{"an unknown token", "return ui.component{\n  render = function(p)\n    return ui.column{key = \"x\",\n      ui.text{\"hi\", fg = \"no-such-token\"},\n    }\n  end,\n}\n", "not a theme token", 4},
-		{"a native node from user code", "return ui.component{\n  render = function(p)\n    return ui.native{kind = \"approval\", ref = \"x\"}\n  end,\n}\n", "not bundled", 0},
-		{"a second interactive terminal", "return ui.component{\n  render = function(p)\n    return ui.surface{key = \"t2\", kind = \"terminal\", view = \"tab:7\"}\n  end,\n}\n", "second interactive surface", 0},
-		{"a budget blown", "return ui.component{\n  render = function(p)\n    while true do end\n  end,\n}\n", "instruction budget exceeded", 0},
-		{"no value", "local x = 1\n", "must return a value", 0},
+		{"a syntax error", OV, "return ui.component{\n  render = function(p)\n    return ui.column{key = 1,\n  end,\n}\n", "", 4},
+		{"an error in render", OV, "return ui.component{\n  slot = \"workspace.navigator\",\n  render = function(p)\n    error(\"boom\")\n  end,\n}\n", "boom", 4},
+		{"an unknown token", OV, "return ui.component{\n  render = function(p)\n    return ui.column{key = \"x\",\n      ui.text{\"hi\", fg = \"no-such-token\"},\n    }\n  end,\n}\n", "not a theme token", 4},
+		{"a native node from a mod", MOD_OV, "return ui.component{\n  slot = \"workspace.navigator\",\n  render = function(p)\n    return ui.native{kind = \"approval\", ref = \"x\"}\n  end,\n}\n", "untrusted", 0},
+		{"a second interactive terminal", OV, "return ui.component{\n  render = function(p)\n    return ui.surface{key = \"t2\", kind = \"terminal\", view = \"tab:7\"}\n  end,\n}\n", "second interactive surface", 0},
+		{"a budget blown", OV, "return ui.component{\n  render = function(p)\n    while true do end\n  end,\n}\n", "instruction budget exceeded", 0},
+		{"no value", OV, "local x = 1\n", "must return a value", 0},
 	}
 	for c in cases {
-		bad := with_files(t, {OV, c.src})
+		bad := with_files(t, {c.path, c.src})
 		ok := host_reload(&h, &bad)
 		package_destroy(&bad)
 		testing.expectf(t, !ok, "%s: refused", c.what)
@@ -321,7 +322,7 @@ failures_keep_the_last_good_tree :: proc(t: ^testing.T) {
 		}
 		terminal_ok(t, tree, 7, c.what)
 		// the second of two interactive surfaces is the root's terminal (the override's came first)
-		file := strings.contains(c.what, "second") ? "deckhand/root.lua" : OV
+		file := strings.contains(c.what, "second") ? "deckhand/root.lua" : c.path
 		testing.expectf(t, has_diag(&h, file, c.line, c.text), "%s: the diagnostic names %s:%d (%v)", c.what, file, c.line, h.diags[:])
 		testing.expect(t, len(tree.diags) > 0, "the tree carries the diagnostic")
 		// fail_count: the next good reload resets it (before safe mode)
@@ -1188,6 +1189,7 @@ providers_keep_one_trust :: proc(t: ^testing.T) {
 	defer package_destroy(&pkg)
 	comp :: `return ui.component{id = "$ID", slot = "workspace.work", render = function() return ui.text{key = "$ID", "x"} end}`
 	testing.expect_value(t, package_add(&pkg, "modz/fake.lua", BUNDLED_PROVIDER, .Mod, fill(comp, {"$ID", "deckhand.fake"})), "")
+	testing.expect_value(t, package_add(&pkg, "modu/fakeuser.lua", USER_PROVIDER, .Mod, fill(comp, {"$ID", "user.fake"})), "")
 	testing.expect_value(t, package_add(&pkg, "mixed/a.lua", "mixed", .Mod, fill(comp, {"$ID", "mixed.a"})), "")
 	testing.expect_value(t, package_add(&pkg, "mixed/b.lua", "mixed", .User, fill(comp, {"$ID", "mixed.b"})), "")
 	testing.expect_value(t, package_add(&pkg, "modok/c.lua", "modok", .Mod, fill(comp, {"$ID", "modok.c"})), "")
@@ -1196,9 +1198,10 @@ providers_keep_one_trust :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !start(t, &h, &pkg) do return
 	tree := &h.profiles[0].tree
-	for key in ([]string{"deckhand.fake", "mixed.a", "mixed.b"}) do testing.expectf(t, find_key(tree, key) == 0, "%s is refused", key)
+	for key in ([]string{"deckhand.fake", "user.fake", "mixed.a", "mixed.b"}) do testing.expectf(t, find_key(tree, key) == 0, "%s is refused", key)
 	testing.expect(t, find_key(tree, "modok.c") != 0, "a well-formed mod loads")
 	testing.expect(t, has_diag(&h, "modz/fake.lua", 0, "bundled provider"), "the claim on deckhand is named")
+	testing.expect(t, has_diag(&h, "modu/fakeuser.lua", 0, "user provider"), "the claim on user is named")
 	testing.expect(t, has_diag(&h, "mixed/a.lua", 0, "mixes"), "the mixed provider is named")
 	for p in h.cur.providers do if p.id == BUNDLED_PROVIDER do testing.expect(t, p.trust == .Bundled, "deckhand stays bundled")
 }
@@ -1565,30 +1568,48 @@ picker_new_session_does_not_subscribe_to_library :: proc(t: ^testing.T) {
 	testing.expect(t, host_selector_used(&h, "library"), "History mode subscribes to library")
 }
 
-// An override must not lock a bundled dialog or capture its Escape key.
+// A third-party mod must not lock a bundled dialog or capture its Escape key, while a local
+// .User override of a bundled component (e.g. deckhand.harness) keeps inline dismiss control.
 @(test)
 inline_dismiss_trust :: proc(t: ^testing.T) {
 	field :: `return ui.component{id="deckhand.harness", render=function()
 		return ui.column{ui.field{key="override", dismiss=false, on_toggle=deck.act("rescan")}}
 	end}`
-	pkg := with_files(t, {"user/components/harness.lua", field})
-	defer package_destroy(&pkg)
-	h: Host
-	host_init(&h)
-	defer host_destroy(&h)
-	h.view_rev = 1
-	assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
-	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
-	p :: PROFILE_DESKTOP
-	tr := &h.profiles[p].tree
-	waveb_fire(t, &h, p, "section:harnesses")
-	waveb_fire(t, &h, p, "sub:pi")
-	testing.expect(t, waveb_find(tr, "override") != 0 && .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags)
-	// A harness is not a subpage of Harnesses: Esc closes Settings, and that is all it does (the
-	// override's own on_toggle, a rescan, never fires).
-	waveb_fire(t, &h, p, "deckhand.settings", "toggle")
-	testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_focus"`) && strings.contains(h.effects[0].json, `"widget":""`), "only the close: %v", h.effects[:])
-	for e in h.effects do testing.expect(t, !strings.contains(e.json, "rescan"))
+	// (a) Third-party .Mod: cannot set .No_Dismiss on Settings or hijack Escape.
+	{
+		pkg := with_files(t, {"modx/harness.lua", field})
+		defer package_destroy(&pkg)
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		h.view_rev = 1
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		p :: PROFILE_DESKTOP
+		tr := &h.profiles[p].tree
+		waveb_fire(t, &h, p, "section:harnesses")
+		waveb_fire(t, &h, p, "sub:pi")
+		testing.expect(t, waveb_find(tr, "override") != 0 && .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags)
+		waveb_fire(t, &h, p, "deckhand.settings", "toggle")
+		testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_focus"`) && strings.contains(h.effects[0].json, `"widget":""`), "only the close: %v", h.effects[:])
+		for e in h.effects do testing.expect(t, !strings.contains(e.json, "rescan"))
+	}
+	// (b) Local .User override: retains full inline dismiss support inside Settings.
+	{
+		pkg := with_files(t, {"user/overrides/deckhand.harness.lua", field})
+		defer package_destroy(&pkg)
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		h.view_rev = 1
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		p :: PROFILE_DESKTOP
+		tr := &h.profiles[p].tree
+		waveb_fire(t, &h, p, "section:harnesses")
+		waveb_fire(t, &h, p, "sub:pi")
+		testing.expect(t, waveb_find(tr, "override") != 0 && .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "user override keeps inline No_Dismiss")
+	}
 }
 
 // Props-hash memoization oracle property (always + sometimes):
@@ -2117,16 +2138,16 @@ props_memo_env_helpers_and_closures :: proc(t: ^testing.T) {
 	testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, nu_key), 2)
 
 	// (c) Reassign zero-upvalue closures in module local + _ENV across generations with GC churn.
-	// Added test components run in VM_UNTRUSTED (trust = .User).
+	// Added test components run in VM_USER (trust = .User).
 	for g in 1 ..= 4 {
-		prev_id := hm.cur.vms[VM_UNTRUSTED].next_fn_id
+		prev_id := hm.cur.vms[VM_USER].next_fn_id
 		js := fmt.tprintf(`{{"tick":%d,"banner":"fresh","hidden":77,"fn_gen":%d,"gh":"g0","mt":"m0"}}`, 3+g, g)
 		step(t, &hm, &ho, js, fmt.tprintf("reassign_fn gen %d", g))
 		tr = &hm.profiles[PROFILE_DESKTOP].tree
 		want := g % 2 == 1 ? "odd|eodd" : "even|eeven"
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "deckhand.reassign_fn")].text), want)
 		if g <= 2 {
-			testing.expectf(t, hm.cur.vms[VM_UNTRUSTED].next_fn_id >= prev_id + 2, "gen %d: first odd/even zero-upvalue closures must mint new UI_REG_FN_IDs (prev=%d cur=%d)", g, prev_id, hm.cur.vms[VM_UNTRUSTED].next_fn_id)
+			testing.expectf(t, hm.cur.vms[VM_USER].next_fn_id >= prev_id + 2, "gen %d: first odd/even zero-upvalue closures must mint new UI_REG_FN_IDs (prev=%d cur=%d)", g, prev_id, hm.cur.vms[VM_USER].next_fn_id)
 		}
 		testing.expect(t, hm.cur.units[PROFILE_DESKTOP][rf_key].has_props_hash, "reassign_fn must stay hashable")
 		testing.expect_value(t, host_renders(&hm, PROFILE_DESKTOP, rf_key), 1+g)

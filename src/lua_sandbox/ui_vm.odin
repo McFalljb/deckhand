@@ -21,13 +21,13 @@ package lua_sandbox
 // Isolation. Each module runs with its own _ENV (its globals are its own; _G is that table),
 // reading through a frozen base: the safe base functions, the standard libraries, ui and deck,
 // each a userdata proxy (rawset cannot reach it, its metatable is protected), and no `load`.
-// The host runs bundled code in one VM and user and mod code in another (src/uilua), so no
-// module can change what another calls, and one that exhausts its VM's memory cap starves only
-// that VM: a call that hit the cap fails even when a pcall swallowed it, and the VM is not used
-// again. render() gets ui.state read-only.
+// The host runs bundled code in VM_BUNDLED, local user overrides/components in VM_USER, and
+// third-party mods in VM_UNTRUSTED (src/uilua), so no module can change what another calls, and
+// one that exhausts its VM's memory cap starves only that VM: a call that hit the cap fails even
+// when a pcall swallowed it, and the VM is not used again. render() gets ui.state read-only.
 //
 // Budgets are per call (ui_budget_start): UI_DEFAULT_MAX_INSTRUCTIONS per render (§4.3: 2 M),
-// UI_DEFAULT_MAX_MEM for the VM (32 MiB; the bundled desk can grow on demand).
+// UI_DEFAULT_MAX_MEM for the VM (32 MiB; local UI VMs can grow on demand up to UI_BUNDLED_MAX_MEM).
 
 import "base:intrinsics"
 import "base:runtime"
@@ -135,10 +135,16 @@ UI_Config :: struct {
 	effect_fn:        UI_Effect_Fn,
 	query_fn:         UI_Query_Fn,
 	log_fn:           Log_Fn,
-	// The bundled package's VM: only it may read the deck.ui.inspect() snapshot (every provider's
-	// components and diagnostics) or pin a conflict's winner (deck.ui.choose): a mod cannot read
-	// the others or choose itself.
+	// Local-UI capabilities (VM_BUNDLED and VM_USER): enables deck.ui.inspect() snapshots,
+	// deck.ui.choose(), Field dismiss=false, decoded-view caching, and growing the Lua heap up
+	// to UI_BUNDLED_MAX_MEM. Third-party mods (VM_UNTRUSTED) leave this false so they cannot read
+	// other providers or pin conflict winners.
 	trusted:          bool,
+	// Wraps string.find/match/gmatch/gsub with UI_PATTERN_GUARD to stop catastrophic
+	// backtracking before it can stall the window's main thread. Always enforced when !trusted
+	// (normalized in ui_vm_create), and also enabled for VM_USER so an accidental ReDoS pattern
+	// in a local .User override fails cleanly with a diagnostic and falls back to .Bundled.
+	pattern_guard:    bool,
 }
 
 // Load-time registrations (owned strings; provider and file of the module that made them).
@@ -905,9 +911,9 @@ ui_pattern_class :: proc(p: string, i: int) -> (set: [256]bool, next: int, ok: b
 	return set, i + 1, true
 }
 
-// string.find/match/gmatch/gsub's check in an untrusted VM (UI_PATTERN_GUARD wraps them):
-// (name, s, p, a3, a4) as the call has them; raises when ui_pattern_refusal says no. Arguments of
-// the wrong type are left to the library's own errors.
+// string.find/match/gmatch/gsub's check in a pattern-guarded VM (VM_USER and VM_UNTRUSTED;
+// UI_PATTERN_GUARD wraps them): (name, s, p, a3, a4) as the call has them; raises when
+// ui_pattern_refusal says no. Arguments of the wrong type are left to the library's own errors.
 @(private = "file")
 ui_pattern_check_cb :: proc "c" (L: ^State) -> c.int {
 	context = runtime.default_context()
@@ -940,7 +946,7 @@ end`
 ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	context = runtime.default_context()
 	open_safe_libs(L)
-	if vm := ui_vm_of(L); vm != nil && !vm.cfg.trusted {
+	if vm := ui_vm_of(L); vm != nil && (!vm.cfg.trusted || vm.cfg.pattern_guard) {
 		g := UI_PATTERN_GUARD
 		if luaL_loadbufferx(L, raw_data(g), c.size_t(len(g)), "=ui_pattern_guard", "t") != LUA_OK do return lua_error(L)
 		lua_getglobal(L, "string")
@@ -1100,6 +1106,8 @@ ui_vm_create :: proc(cfg: UI_Config, allocator := context.allocator) -> (vm: ^UI
 	vm = new(UI_VM, allocator)
 	vm.allocator = allocator
 	vm.cfg = cfg
+	// Fail-closed invariant: untrusted VMs always run with the pattern guard active.
+	if !vm.cfg.trusted do vm.cfg.pattern_guard = true
 	if vm.cfg.max_mem_bytes <= 0 {
 		vm.cfg.max_mem_bytes = UI_DEFAULT_MAX_MEM
 		if cfg.trusted do vm.sb.grow_limit = UI_BUNDLED_MAX_MEM

@@ -61,7 +61,7 @@ local function component_row(p, c, open)
 		(c.last_error or "") ~= "" and ui.text{key = "error", c.last_error, tone = "error", wrap = true},
 		open and N(kit.toolbar, {key = "actions", label = "Actions for " .. c.id},
 			disk_button(p, "open", "Open source", c.path, deck.act("open_file", {path = c.path or ""})),
-			-- (not for a component calling what only bundled code may: its copy would not load)
+			-- Every bundled component can be copied to <data_dir>/ui/overrides/<id>.lua and hot-reloaded live
 			c.trust == "bundled" and c.copyable and not c.overridden and disk_button(p, "copy", "Edit copy", c.override_path,
 				native("ui_edit_copy", {component = c.id})),
 			modified and c.has_bundled and kit.button{key = "restore", label = "Restore default", on_press = ui.intent("restore", {component = c.id})},

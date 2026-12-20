@@ -779,7 +779,7 @@ ui_tree_elem :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, part := UIT_Part.Node)
 }
 
 uit_trusted :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
-	return int(n.provider) < len(t.providers) && t.providers[n.provider].trust == .Bundled
+	return int(n.provider) < len(t.providers) && uiir.trust_is_local_ui(t.providers[n.provider].trust)
 }
 
 // A native its own bundled host hid: drawn nowhere.
@@ -3206,9 +3206,9 @@ uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := ""
 		provider         = uiir.str_get(t, p.id),
 		provider_trust   = p.trust,
 		component        = n.component,
-		// only a bundled provider's .Core action runs as a command; anything else (another
-		// provider's .Core included) goes as a ui.event, run as that provider
-		route            = kind == .Core && p.trust == .Bundled ? .Command : .Event,
+		// only a local UI provider's (.Bundled or .User) .Core action runs as a command;
+		// a mod's .Core action goes as a ui.event, run under the mod's own trust and caps
+		route            = kind == .Core && uiir.trust_is_local_ui(p.trust) ? .Command : .Event,
 	}
 	if ev == .Context || ev == .Press || ev == .Double_Click {
 		if box, ok := uit_box(ui_tree_elem(s, n.id)); ok do s.anchor, s.anchor_node = box, n.id

@@ -55,7 +55,7 @@ Inspect_Component :: struct {
 	trust:                                                       uiir.Trust,
 	overridden, restored:                                        bool,
 	has_bundled:                                                 bool, // a bundled component of this id exists (Restore default can act)
-	copyable:                                                    bool, // no known bundled-only dependencies
+	copyable:                                                    bool, // bundled component can be copied as a local user override
 	outdated:                                                    bool, // the user copy names an older bundled source
 	extensions:                                                  []Inspect_Ext,
 	replacers:                                                   []Inspect_Replacer,
@@ -357,89 +357,11 @@ host_user_copy :: proc(h: ^Host, id: string) -> (path: string, created: bool, er
 @(private, thread_local)
 user_copy_fault: bool
 
-// Lua long strings and block comments use matching [=*[ and ]=*] delimiters.
-// Zero bytes means an ordinary bracket; -1 means an unterminated literal.
-@(private)
-long_bracket :: proc(s: string) -> (value: string, bytes: int) {
-	if len(s) == 0 || s[0] != '[' do return "", 0
-	n := 1
-	for n < len(s) && s[n] == '=' do n += 1
-	if n == len(s) || s[n] != '[' do return "", 0
-	for j := n+1; j+n < len(s); j += 1 {
-		if s[j] == ']' && s[j+n] == ']' && s[j+1:j+n] == s[1:n] do return s[n+1:j], j+n+1
-	}
-	return "", -1
-}
-
-// Scan the literal forms used by bundled components. This is an authoring hint,
-// not an authority check: the VM and dispatch still enforce trust at runtime.
+// Every bundled component can be copied to <data_dir>/ui/overrides/<id>.lua and hot-reloaded
+// as a local .User override.
 @(private)
 source_copyable :: proc(h: ^Host, file: ^Package_File) -> bool {
-	if file == nil do return false
-	s := file.source
-	// Previous tokens, newest first. Skip whitespace and line comments, but
-	// keep quoted strings intact (e.g. the slot name "picker.library").
-	word :: proc(c: u8) -> bool {return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'}
-	prev: [5]string
-	after_command := false
-	for i := 0; i < len(s); {
-		start, c := i, s[i]
-		i += 1
-		if c <= ' ' do continue
-		if c == '-' && i < len(s) && s[i] == '-' {
-			i += 1
-			_, size := long_bracket(s[i:])
-			if size < 0 do return false
-			i += size
-			if size == 0 do for i < len(s) && s[i] != '\n' && s[i] != '\r' do i += 1
-			continue
-		}
-		// A literal followed by an operator is still a dynamic command.
-		if after_command && c != ',' && c != ')' do return false
-		after_command = prev[0] == "(" && prev[1] == "act" && prev[2] == "." && prev[3] == "deck"
-		value, size := long_bracket(s[start:])
-		if size < 0 do return false
-		if c == '"' || c == '\'' || size > 0 {
-			if size > 0 {
-				i = start + size
-			} else {
-				for i < len(s) && s[i] != c {
-					if s[i] == '\\' && i+1 < len(s) do i += 1
-					i += 1
-				}
-				if i == len(s) do return false
-				value = s[start+1:i]
-				i += 1
-			}
-			if prev[0] == "=" && prev[1] == "kind" && value == "native" do return false
-			if prev[0] == "(" && prev[1] == "native" do return false
-			if after_command {
-				allowed := h.user_command_ok != nil ? h.user_command_ok(value) : h.user_commands[value]
-				if !allowed do return false
-			}
-		} else if after_command {
-			return false
-		} else if c == '=' {
-			if i < len(s) && s[i] == '=' {
-				i += 1
-			} else if prev[1] != "local" {
-				switch prev[0] {
-				case "shortcut", "save_key", "file_keys", "replace_parent", "accept_files", "on_drag": return false
-				}
-			}
-		} else if c == '(' || c == '{' {
-			if prev == ([5]string{"after", ".", "timer", ".", "deck"}) do return false
-			if prev[1] == "." && prev[2] == "ui" {
-				if prev[0] == "native" do return false
-				if (prev[0] == "inspect" || prev[0] == "choose") && prev[3] == "." && prev[4] == "deck" do return false
-			}
-		} else if word(c) {
-			for i < len(s) && word(s[i]) do i += 1
-			if prev[0] == "." && slice.contains(BUNDLED_ONLY_SELECTORS[:], s[start:i]) do return false
-		}
-		prev = {s[start:i], prev[0], prev[1], prev[2], prev[3]}
-	}
-	return true
+	return file != nil
 }
 
 @(private)

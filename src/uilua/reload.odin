@@ -43,12 +43,13 @@ default_id :: proc(path, provider: string) -> string {
 
 // Why file f may not load under its provider ("": it may): a provider is one trust. A file that
 // is not bundled cannot claim the bundled provider (or any provider with bundled files: it
-// would carry their provenance and never be quarantined), and a provider mixing user and mod
-// files loads none of them.
+// would carry their provenance and never be quarantined), a mod cannot claim the user provider,
+// and a provider mixing user and mod files loads none of them.
 @(private)
 provider_refusal :: proc(pkg: ^Package, f: ^Package_File) -> string {
 	if f.trust == .Bundled do return ""
 	if f.provider == BUNDLED_PROVIDER do return fmt.tprintf("a %v file claims the bundled provider %s", f.trust, f.provider)
+	if f.trust == .Mod && f.provider == USER_PROVIDER do return fmt.tprintf("a %v file claims the user provider %s", f.trust, f.provider)
 	for &o in pkg.files {
 		if o.provider != f.provider || o.trust == f.trust do continue
 		if o.trust == .Bundled do return fmt.tprintf("a %v file claims the bundled provider %s", f.trust, f.provider)
@@ -58,7 +59,8 @@ provider_refusal :: proc(pkg: ^Package, f: ^Package_File) -> string {
 }
 
 // Loads pkg into a new generation (nil on failure: the reason is in diags). Bundled files load
-// into the bundled VM, user and mod files into the untrusted one (api.lua and the shared kit into both).
+// into VM_BUNDLED, local user overrides/components into VM_USER, and third-party mods into
+// VM_UNTRUSTED (api.lua and the shared kit into every created VM).
 @(private)
 generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Generation {
 	context.allocator = h.allocator
@@ -93,7 +95,7 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		for &f in pkg.files do if f.path == path && f.trust == .Bundled && f.provider == BUNDLED_PROVIDER do append(&files, &f)
 		if len(files) == 0 || files[len(files)-1].path != path do return fail(h, g, diags, BUNDLED_PROVIDER, "", path, fmt.tprintf("the package has no %s", path))
 	}
-	untrusted := false
+	has_user, has_mod := false, false
 	left_out := make([dynamic]^Package_File, context.temp_allocator)
 	for &f in pkg.files {
 		if f.path == API_FILE || f.path == KIT_FILE do continue
@@ -106,11 +108,24 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 			host_diag(diags, f.provider, "", f.path, 0, DIAG_ERROR, fmt.tprintf("%s: refused: %s", f.path, why))
 			continue
 		}
-		if f.trust != .Bundled do untrusted = true
+		switch f.trust {
+		case .Bundled:
+		case .User: has_user = true
+		case .Mod:  has_mod = true
+		}
 		append(&files, &f)
 	}
-	for vi in 0 ..< (untrusted ? 2 : 1) {
-		vm, err := lua.ui_vm_create({ud = h, view_fn = host_view_fn, effect_fn = host_effect_fn, query_fn = host_query_fn, trusted = vi == int(VM_BUNDLED)}, h.allocator)
+	need_vm := [3]bool{true, has_user, has_mod}
+	for vi in 0 ..< len(g.vms) {
+		if !need_vm[vi] do continue
+		vm, err := lua.ui_vm_create({
+			ud            = h,
+			view_fn       = host_view_fn,
+			effect_fn     = host_effect_fn,
+			query_fn      = host_query_fn,
+			trusted       = vi != int(VM_UNTRUSTED),
+			pattern_guard = vi != int(VM_BUNDLED),
+		}, h.allocator)
 		if err != "" {
 			g2 := fail(h, g, diags, BUNDLED_PROVIDER, "", "", err)
 			delete(err)
@@ -135,7 +150,12 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 			}
 			continue
 		}
-		vi := f.trust == .Bundled ? VM_BUNDLED : VM_UNTRUSTED
+		vi: u8
+		switch f.trust {
+		case .Bundled: vi = VM_BUNDLED
+		case .User:    vi = VM_USER
+		case .Mod:     vi = VM_UNTRUSTED
+		}
 		vm := g.vms[vi]
 		if e := lua.ui_vm_load(vm, f.path, f.source, f.provider, f.path, context.temp_allocator); e != "" {
 			if !vm.oom && probe_skip(h, f, diags, "", e) {skipped = true; continue}

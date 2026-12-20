@@ -1,10 +1,11 @@
 package uilua
 
-// The UI host (W01 §3, §4, DR-05): one package generation in two lua_sandbox.UI_VMs (bundled
-// code in its own; user and mod code in the other, each module with its own _ENV), its
-// components and their placement, and per profile ("desktop", "compact") the committed
-// uiir.Tree. The window's local VM and the headless deckhand-ui-host (headless.odin) both run
-// this, over the same package and the same deck.view JSON, so equal inputs make equal trees.
+// The UI host (W01 §3, §4, DR-05): one package generation in isolated lua_sandbox.UI_VMs
+// (bundled code in VM_BUNDLED, local user overrides/components in VM_USER, and third-party
+// mods in VM_UNTRUSTED, each module with its own _ENV), its components and their placement,
+// and per profile ("desktop", "compact") the committed uiir.Tree. The window's local VM and
+// the headless deckhand-ui-host (headless.odin) both run this, over the same package and the
+// same deck.view JSON, so equal inputs make equal trees.
 //
 // Placement. The root (normally deckhand.root) renders a fragment; a Slot node in
 // it ("workspace.navigator") takes the components that extend that slot (component.slot or
@@ -41,8 +42,9 @@ MAX_PLACE_DEPTH :: 16
 MAX_COMPONENTS :: 2048 // per generation (component_index is a u16)
 MAX_UNITS_PER_PROVIDER :: 512 // placed in one profile's tree (each ui.use instance is a unit)
 MAX_STATE_ENTRIES_PER_PROVIDER :: 512 // persisted ui.state instances (h.state_store)
-VM_BUNDLED :: u8(0) // Generation.vms: the bundled package's VM
-VM_UNTRUSTED :: u8(1) // user and mod code's (its own memory cap and globals)
+VM_BUNDLED :: u8(0) // Generation.vms: the bundled package's VM (trusted)
+VM_USER :: u8(1) // local user overrides/components (local-UI capabilities, pattern guard, own globals and memory cap)
+VM_UNTRUSTED :: u8(2) // third-party mods (strict sandbox, own globals and memory cap)
 PROFILE_DESKTOP :: u8(0)
 PROFILE_COMPACT :: u8(1)
 DIAG_INFO :: u8(0)
@@ -60,7 +62,7 @@ Component :: struct {
 	trust:                            uiir.Trust,
 	order:                            i64,
 	has_state:                        bool,
-	vm:                               u8, // VM_BUNDLED or VM_UNTRUSTED
+	vm:                               u8, // VM_BUNDLED, VM_USER, or VM_UNTRUSTED
 }
 
 Theme_Ref :: struct {
@@ -103,10 +105,12 @@ Gen_Provider :: struct {
 }
 
 Generation :: struct {
-	// Two VMs, never one: bundled code runs in its own (its globals, its memory cap), so no
-	// user or mod module can change what a bundled component calls or starve it of memory.
-	// vms[VM_UNTRUSTED] is nil when the package has no user or mod code.
-	vms:        [2]^lua.UI_VM,
+	// Three isolated VMs, never shared across trust tiers: bundled code runs in VM_BUNDLED,
+	// local user overrides/components in VM_USER (local-UI capabilities with pattern guard, own
+	// globals and memory cap), and third-party mods in VM_UNTRUSTED (strict sandbox with pattern
+	// guard, own globals and memory cap). VM_USER and VM_UNTRUSTED are nil when the package has
+	// no files of that trust.
+	vms:        [3]^lua.UI_VM,
 	number:     u64,
 	components: [dynamic]Component,
 	themes:     map[string]Theme_Ref, // theme id -> its module (owned)
@@ -174,7 +178,7 @@ Host :: struct {
 	job_submit:   uiir.Node_Id, // one outstanding Create/Save, tied to its bundled instance
 	job_serial:   json.Integer,
 	recording:    ^Unit,
-	bundled_view: bool, // true only inside the bundled VM’s select/render
+	bundled_view: bool, // true only inside a local-UI VM's (VM_BUNDLED or VM_USER) select/render
 	numbers:      u64, // generations made
 	reloading:    int, // host_reload is running (host_update leaves the safe-mode reload to it)
 	// authoring (inspect.odin)
@@ -370,19 +374,25 @@ unit_free :: proc(u: ^Unit) {
 
 // ---- deck.view ----
 
+@(private)
+invalidate_vms_view :: proc(h: ^Host, selector: string) {
+	if h.cur == nil do return
+	for vm in h.cur.vms do lua.ui_vm_invalidate_view(vm, selector)
+}
+
 // Sets one selector's JSON (canonicalized unless canonical=true for already-deterministic
 // core.ui_view_json output; "" or "null" drops it). A changed value bumps its revision:
 // the units that read it re-render at the next host_update.
 host_set_view :: proc(h: ^Host, selector, text: string, canonical := false) -> bool {
 	context.allocator = h.allocator
-	if selector == "web_result" && h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], "window")
+	if selector == "web_result" do invalidate_vms_view(h, "window")
 	if text == "" || text == "null" {
 		if selector in h.views {
 			k, v := delete_key(&h.views, selector)
 			delete(k)
 			delete(v.json)
 			h.rev_counter += 1
-			if h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], selector)
+			invalidate_vms_view(h, selector)
 		}
 		return true
 	}
@@ -415,12 +425,12 @@ host_set_view :: proc(h: ^Host, selector, text: string, canonical := false) -> b
 		delete(v.json)
 		h.rev_counter += 1
 		v.json, v.hash, v.rev = strings.clone(canon), hash, h.rev_counter
-		if h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], selector)
+		invalidate_vms_view(h, selector)
 		return true
 	}
 	h.rev_counter += 1
 	h.views[strings.clone(selector)] = View{strings.clone(canon), hash, h.rev_counter}
-	if h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], selector)
+	invalidate_vms_view(h, selector)
 	return true
 }
 
@@ -460,9 +470,10 @@ BUNDLED_ONLY_SELECTORS := [?]string{"window", "library", "service_log", "queued_
 @(private)
 host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
 	h := (^Host)(ud)
-	// The local window holds private command replies and default flags. No user or mod
-	// component may read them, even when replacing or wrapping a bundled component.
-	// service_log: the Services log drawer's reads (a service's log text), bundled-only too.
+	// The local window holds private command replies and default flags. Third-party mods may
+	// never read them, even when replacing or wrapping a bundled component. Local UI (.Bundled
+	// and local <data_dir>/ui .User overrides) may read them so all stock components can be
+	// overridden live. service_log is likewise denied to third-party mods.
 	if selector == "web_result" || !h.bundled_view && slice.contains(BUNDLED_ONLY_SELECTORS[:], selector) do return "", false
 	// Web never receives the native window. Its own result-only view is bundled-only too.
 	selector := selector == "window" && h.platform == "web" ? "web_result" : selector
@@ -707,7 +718,7 @@ unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, 
 	}
 	state_ensure(h, g, rendered, skey, c.diags)
 	h.recording, host_recording_profile = u, c.profile
-	h.bundled_view = rendered.trust == .Bundled && rendered.vm == VM_BUNDLED
+	h.bundled_view = (rendered.trust == .Bundled && rendered.vm == VM_BUNDLED) || (rendered.trust == .User && rendered.vm == VM_USER)
 	memo: lua.UI_Render_Memo
 	memo_ptr: ^lua.UI_Render_Memo
 	if !h.no_memo {
@@ -864,7 +875,7 @@ copy_node :: proc(c: ^Compose, frag: ^uiir.Tree, i: u32, comp: ^Component, place
 		if n.events[.Toggle] != 0 {
 			for j := at; j != 0; j = t.nodes[j].parent {
 				parent := &t.nodes[j]
-				if t.providers[parent.provider].trust != .Bundled || parent.flags & {.Hidden, .Disabled} != {} do break
+				if !uiir.trust_is_local_ui(t.providers[parent.provider].trust) || parent.flags & {.Hidden, .Disabled} != {} do break
 				if parent.kind == .Dialog {
 					parent.flags += {.No_Dismiss}
 					t.nodes[at].flags += {.No_Dismiss}
@@ -1230,7 +1241,7 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 			return false, "a stale generation: the node's action changed"
 		}
 	}
-	if ek == .Toggle && n.kind == .Dialog && .No_Dismiss in n.flags && t.providers[n.provider].trust == .Bundled {
+	if ek == .Toggle && n.kind == .Dialog && .No_Dismiss in n.flags && uiir.trust_is_local_ui(t.providers[n.provider].trust) {
 		// Route through the field's own component and instance, never a nested dialog.
 		for j := n.first_child; j != 0; {
 			x := &t.nodes[j]
@@ -1271,8 +1282,8 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 			src := &t.nodes[si]
 			ref := src.events[.Drag]
 			if (src.kind != .Tree_Item && src.kind != .Tab) || ref == 0 || t.actions[ref].kind != lua.UI_ACTION_INTENT ||
-			   t.providers[src.provider].trust != .Bundled {
-				return false, "not a bundled drag source"
+			   !uiir.trust_is_local_ui(t.providers[src.provider].trust) {
+				return false, "not a trusted drag source"
 			}
 			for i in ([2]u32{si, idx}) {
 				for j := i; j != 0; j = t.nodes[j].parent {
@@ -1285,7 +1296,7 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 		}
 	}
 	if ek == .Drop && drop != "" {
-		if gen != t.generation || a.kind != lua.UI_ACTION_INTENT || t.providers[n.provider].trust != .Bundled do return false, "not a current bundled drop target"
+		if gen != t.generation || a.kind != lua.UI_ACTION_INTENT || !uiir.trust_is_local_ui(t.providers[n.provider].trust) do return false, "not a current trusted drop target"
 		args = merge_args(args, preset, drop)
 	}
 	if a.kind != lua.UI_ACTION_INTENT {
@@ -1321,7 +1332,7 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 		}
 		return false, e
 	}
-	if comp.trust == .Bundled && comp.id == "deckhand.job_sheet" && id == "save" {
+	if uiir.trust_is_local_ui(comp.trust) && comp.id == "deckhand.job_sheet" && id == "save" {
 		v, _ := jg.parse_string(args, .JSON, true, context.temp_allocator)
 		preset, _ := v.(json.Object)
 		if serial, ok := preset["save_serial"].(json.Integer); ok && serial > 0 do h.job_submit, h.job_serial = node, serial
@@ -1331,8 +1342,8 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 	return true, ""
 }
 
-// Only the originating, still-mounted bundled component may receive a
-// window callback. These intents are never client events.
+// Only the originating, still-mounted local UI component (.Bundled or .User override) may
+// receive a window callback. These intents are never client events and never reach mods.
 host_window_intent :: proc(h: ^Host, node: uiir.Node_Id, intent: string, args := "{}") -> bool {
 	if h.cur == nil do return false
 	owner: string
@@ -1349,7 +1360,7 @@ host_window_intent :: proc(h: ^Host, node: uiir.Node_Id, intent: string, args :=
 	idx := pr.tree.nodes[i].component
 	if idx == 0 || int(idx) > len(h.cur.components) do return false
 	comp := &h.cur.components[idx - 1]
-	if comp.trust != .Bundled || comp.id != owner do return false
+	if !uiir.trust_is_local_ui(comp.trust) || comp.id != owner do return false
 	key := state_key(comp, inst)
 	if key not_in h.cur.state_ready do return false
 	if err := lua.ui_vm_intent(h.cur.vms[comp.vm], comp.module, key, intent, args, context.temp_allocator); err != "" {

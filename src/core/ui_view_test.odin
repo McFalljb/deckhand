@@ -1077,7 +1077,24 @@ ui_supervisor_settings_gathers_on_demand :: proc(t: ^testing.T) {
 	k := ui_cp_keys(1, "pi", false)
 	state.focus_widget = ""
 	state.layout.left_tab = .Sessions
+	saved_home := state.home_open
+	defer state.home_open = saved_home
+	state.home_open = false
 	testing.expect_value(t, ui_supervisor_settings_stale(k), Ui_Cp_Parts{})
+	// Both the Home tab and the menu deep link need the badge, not the whole library.
+	inbox := Ui_Cp_Parts{.Settings_Skills, .Settings_Overlays}
+	for focus in ([]string{"atlas", "atlas:inbox"}) {
+		state.focus_widget = focus
+		testing.expect_value(t, ui_supervisor_settings_stale(k), inbox)
+	}
+	state.focus_widget, state.home_open = "", true
+	testing.expect_value(t, ui_supervisor_settings_stale(k), inbox)
+	state.layout.left_tab = .Files // Home behind a different canvas
+	testing.expect_value(t, ui_supervisor_settings_stale(k), Ui_Cp_Parts{})
+	state.home_open, state.layout.left_tab = false, .Sessions
+	for widget in ([]string{"settings:skills", "settings:overlays", "settings:safety", "settings_mods"}) {
+		testing.expect(t, is_widget(widget) && settings_focus(widget), widget)
+	}
 	state.focus_widget = "settings"
 	testing.expect_value(t, ui_supervisor_settings_stale(k), UI_CP_SETTINGS_PARTS)
 	uvt_cp_mark_all_fresh(&ui_sup.cp_cache, k)

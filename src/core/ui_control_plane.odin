@@ -753,17 +753,19 @@ ui_cp_keys :: proc(project: u64, harness: string, assignments: bool) -> Ui_Cp_Ke
 	}
 }
 
-ui_cp_cache_stale :: proc(c: ^Ui_Cp_Cache, keys: Ui_Cp_Keys, wants_settings: bool) -> (stale: Ui_Cp_Parts) {
+ui_cp_cache_stale :: proc(c: ^Ui_Cp_Cache, keys: Ui_Cp_Keys, wants_settings, wants_inbox: bool) -> (stale: Ui_Cp_Parts) {
 	if !c.harnesses.valid || c.harnesses.key != keys.harnesses || .Harnesses in c.miss_parts do stale += {.Harnesses}
 	if !c.catalog.valid || c.catalog.key != keys.catalog || .Catalog in c.miss_parts do stale += {.Catalog}
 	if !c.instructions.valid || c.instructions.key != keys.instructions || .Instructions in c.miss_parts do stale += {.Instructions}
 	if !c.grants.valid || c.grants.key != keys.grants || .Grants in c.miss_parts do stale += {.Grants}
 	if wants_settings {
 		if !c.settings_models.valid || c.settings_models.key != keys.settings_models || .Settings_Models in c.miss_parts do stale += {.Settings_Models}
-		if !c.settings_skills.valid || c.settings_skills.key != keys.settings_skills || .Settings_Skills in c.miss_parts do stale += {.Settings_Skills}
 		if !c.settings_profiles.valid || c.settings_profiles.key != keys.settings_profiles || .Settings_Profiles in c.miss_parts do stale += {.Settings_Profiles}
-		if !c.settings_overlays.valid || c.settings_overlays.key != keys.settings_overlays || .Settings_Overlays in c.miss_parts do stale += {.Settings_Overlays}
 		if !c.settings_plugins.valid || c.settings_plugins.key != keys.settings_plugins || .Settings_Plugins in c.miss_parts do stale += {.Settings_Plugins}
+	}
+	if wants_settings || wants_inbox {
+		if !c.settings_skills.valid || c.settings_skills.key != keys.settings_skills || .Settings_Skills in c.miss_parts do stale += {.Settings_Skills}
+		if !c.settings_overlays.valid || c.settings_overlays.key != keys.settings_overlays || .Settings_Overlays in c.miss_parts do stale += {.Settings_Overlays}
 	}
 	if !c.atlas_ledger.valid || c.atlas_ledger.key != keys.atlas_ledger || .Atlas_Ledger in c.miss_parts do stale += {.Atlas_Ledger}
 	if !c.atlas_mods.valid || c.atlas_mods.key != keys.atlas_mods || .Atlas_Mods in c.miss_parts do stale += {.Atlas_Mods}

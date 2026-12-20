@@ -3778,11 +3778,26 @@ Every Atlas section loads its sections from a separate core without blocking the
 Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
 
 #### Inbox tab
-When a Safety Dial requires approval for an agent's customization, the change waits here.
-Choose **Review change** to see what would run and why. At your Mac, **Approve** (`A`)
-applies it, **Dismiss** (`D`) remembers your decision, and **Not now** (`X`) clears just
-this request. **Undo last approval** reverses the most recent approval. You can review
-requests in a paired browser, but decisions must be made on the Mac.
+**Atlas → Inbox** groups decisions under **Waiting on you**. The badge counts decisions,
+not files: a draft with untrusted files needs two decisions. Newly discovered native harness
+skills and agents stay in **Settings → Tool library** and don’t add to the badge. A paired
+browser can inspect the queue and follow its Settings links. Make decisions on the Mac.
+
+- **Agent proposals:** Choose **Review change** to see what would run and why. **Approve**
+  (`A`) applies it, **Dismiss** (`D`) remembers your decision, and **Not now** (`X`) clears
+  just this request. **Undo last approval** reverses the most recent proposal approval.
+  **Open in Safety** shows the Safety Dials.
+- **Draft skills:** **Open in Skills** to review the managed skill in the Tool library, then
+  **Activate** it or **Archive** it.
+- **Skill files:** For new or changed files alongside `SKILL.md`, choose **Inspect & Trust…**.
+  Check the files on disk at the path shown before choosing **Trust current files**.
+  **Ignore for now** hides the request until you switch Atlas sections without trusting anything.
+- **Mods:** Review the permissions requested by a new or changed version. **Approve** applies
+  only to that version. **Reject & disable mod** stops the entire mod, including any previously
+  approved version. You can revisit it from **Settings → Safety → Mods**.
+- **Harness install rules:** Review the proposed minimum version or install and update commands
+  under **Settings → Harnesses → Install rules** or directly in the Inbox. **Approve** the rule
+  or **Remove** it.
 
 #### Memory tab
 Use **Search notes** and expand **Filters** to combine a memory tier and kind. **Clear filters**
@@ -4820,7 +4835,7 @@ What the browser draws itself:
   but not notes in recall.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
-  Check **Inbox** in Atlas for the proposal count. Reviewing proposals still needs the Mac.
+  Check **Atlas → Inbox** for all decisions waiting on you. Make those decisions on the Mac.
 - **What only this Mac's user may do** (approving or dismissing Inbox cards,
   Undo since, approving a mod, the settings marked *Only you, at this Mac*) shows disabled with
   *at your Mac*. The rest (answering questions and permission prompts,

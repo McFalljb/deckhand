@@ -542,7 +542,7 @@ ui_cp_snapshot_due :: proc() -> bool {
 	project, harness := ui_control_plane_focus(&state)
 	keys := ui_cp_keys(project, harness, ui_supervisor_wants_assignments())
 	c := &ui_sup.cp_cache
-	stale := ui_cp_cache_stale(c, keys, ui_supervisor_wants_settings())
+	stale := ui_supervisor_cp_stale(keys, ui_supervisor_wants_settings())
 	if c.missed && !ui_cp_keys_moved_since_miss(c, keys, stale) do return false
 	// (never before this process's first gather: one that does not gather, a window fed by the
 	// core, would draw every frame)
@@ -690,7 +690,7 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	wants_settings := ui_supervisor_wants_settings()
 	keys := ui_cp_keys(project, harness, assignments)
 	c := &ui_sup.cp_cache
-	stale := ui_cp_cache_stale(c, keys, wants_settings)
+	stale := ui_supervisor_cp_stale(keys, wants_settings)
 	ui_sup.cp_waiting = stale != {}
 
 	any_committed := false
@@ -900,7 +900,7 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 		c.missed = missed_parts != {}
 		c.miss_parts = missed_parts
 		c.miss_keys = keys
-		ui_sup.cp_waiting = ui_cp_cache_stale(c, keys, wants_settings) != {}
+		ui_sup.cp_waiting = ui_supervisor_cp_stale(keys, wants_settings) != {}
 	}
 	if !ran_models_refresh && (settings_focus(state.focus_widget) || state.focus_widget == "setup") {
 		frame_io_part("settings")
@@ -971,14 +971,16 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 // Which parts must be read again (keys: current per-part keys; wants_settings: whether any active
 // view displays Settings / Tool Library inventory).
 ui_supervisor_cp_stale :: proc(keys: Ui_Cp_Keys, wants_settings := false) -> Ui_Cp_Parts {
-	return ui_cp_cache_stale(&ui_sup.cp_cache, keys, wants_settings)
+	// Atlas shows the Inbox badge on every section. Don't wake the rest of Settings
+	// for it, or read inventory for a Home session behind another canvas.
+	inbox := state.layout.left_tab == .Sessions && (state.home_open || ui_focus_widget(state.focus_widget) == "atlas")
+	return ui_cp_cache_stale(&ui_sup.cp_cache, keys, wants_settings, inbox)
 }
 
 // Which Settings sub-parts must be read again now: only while a view shows them, and then only the
 // sub-parts whose own inputs moved since their own last read (including while Settings was closed).
 ui_supervisor_settings_stale :: proc(keys: Ui_Cp_Keys) -> Ui_Cp_Parts {
-	if !ui_supervisor_wants_settings() do return {}
-	return ui_cp_cache_stale(&ui_sup.cp_cache, keys, wants_settings = true) & UI_CP_SETTINGS_PARTS
+	return ui_supervisor_cp_stale(keys, ui_supervisor_wants_settings()) & UI_CP_SETTINGS_PARTS
 }
 
 // The snapshot and everything its gather left in the per-part arenas, gone (a host stopped or died:

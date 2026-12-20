@@ -53,9 +53,40 @@ local function chat(p)
 end
 
 -- ---- Inbox ----
+-- Count the same decisions we render, not the source inventories. A draft can
+-- independently need its sibling files trusted. Native discoveries never do.
+local function reviews(a, settings)
+	local q = {proposals = {}, drafts = {}, assets = {}, mods = {}, overlays = {}}
+	for _, c in ipairs((a.inbox or {}).items or {}) do
+		if not c.retired and ACTIVE_KINDS[c.kind] then q.proposals[#q.proposals + 1] = c end
+	end
+	for _, x in ipairs(settings.skills or {}) do
+		if x.source == "deckhand" and x.status ~= "archived" then
+			if x.status == "draft" then q.drafts[#q.drafts + 1] = x end
+			if x.trusted == false then q.assets[#q.assets + 1] = x end
+		end
+	end
+	for _, m in ipairs((a.mods or {}).items or {}) do
+		-- Reject holds the whole mod disabled; the candidate remains on the Mods page.
+		if not m.archived and m.hold ~= "disabled" and (m.hash or "") ~= "" and m.hash ~= (m.approved_hash or "") then
+			q.mods[#q.mods + 1] = m
+		end
+	end
+	for _, x in ipairs(settings.harness_overlays or {}) do
+		if x.status == "pending" then q.overlays[#q.overlays + 1] = x end
+	end
+	local proposals = (a.inbox or {}).items and #q.proposals or (a.status or {}).pending_proposals or a.pending or 0
+	return q, proposals + #q.drafts + #q.assets + #q.mods + #q.overlays
+end
+
+local function link(name, widget)
+	return kit.button{key = "settings", label = "Open in " .. name .. " →", intent = "quiet", fg = "atlas_accent",
+		on_press = deck.act("set_focus", {widget = widget})}
+end
+
 local function card(p, st, c)
-	local approve = not p.web or p.allowed.proposal_approve == true
-	local dismiss = not p.web or p.allowed.proposal_dismiss == true
+	local approve = p.local_user and p.allowed.proposal_approve ~= false
+	local dismiss = p.local_user and p.allowed.proposal_dismiss ~= false
 	local retired = c.retired or not ACTIVE_KINDS[c.kind]
 	local open = st.preview == c.id
 	local details
@@ -83,23 +114,88 @@ local function card(p, st, c)
 				on_press = dismiss and deck.act("proposal_dismiss", {id = c.id}) or nil},
 			open and not retired and kit.button{key = "approve", label = "Approve · A", shortcut = "a", intent = "primary", disabled = not approve,
 				on_press = approve and deck.act("proposal_approve", {id = c.id}) or nil},
+			link("Safety", "settings:safety"),
 			(not dismiss or not retired and not approve) and ui.text{key = "at_mac", "Decide at your Mac · " .. p.host, wrap = true, tone = "secondary"}))
 end
 
+local function decision(p, key, label, command, args)
+	local enabled = p.local_user and p.allowed[command] ~= false
+	return kit.button{key = key, label = label, disabled = not enabled,
+		on_press = enabled and deck.act(command, args) or nil}
+end
+
+local function review(key, title, detail, ...)
+	return N(kit.card, {key = key, w = "grow", role = "listitem", label = title},
+		ui.text{key = "title", title, weight = "semibold", wrap = true},
+		(detail or "") ~= "" and ui.text{key = "detail", detail, tone = "secondary", wrap = true},
+		N(kit.toolbar, {key = "actions", label = "Review " .. title}, ...))
+end
+
 local function inbox(p, st)
-	local active = {}
-	for _, c in ipairs(p.inbox.items or {}) do
-		if not c.retired and ACTIVE_KINDS[c.kind] then active[#active + 1] = card(p, st, c) end
+	local groups = {}
+	local function group(key, title, rows)
+		if #rows == 0 then return end
+		groups[#groups + 1] = ui.column{key = key, gap = 8, role = "list", label = title,
+			ui.text{key = "heading", title .. " · " .. #rows, weight = "semibold"}, table.unpack(rows)}
 	end
-	local undo = (p.undo.change_id or 0) > 0
-	return N(ui.column, {key = "inbox", gap = 8, role = "region", label = "Inbox"},
-		undo and N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
-			ui.text{key = "title", #active .. " to decide", weight = "semibold"},
-			ui.spacer{key = "gap", grow = 1},
-			undo and kit.button{key = "undo", label = "Undo last approval", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})}),
-		(p.inbox.error or "") ~= "" and kit.feedback{key = "error", kind = "error", label = "Couldn’t load Inbox", detail = p.inbox.error},
-		#active == 0 and (p.inbox.error or "") == "" and kit.feedback{key = "empty", kind = "empty", label = "Nothing waiting for you"},
-		#active > 0 and ui.column{key = "active", gap = 12, role = "list", table.unpack(active)})
+	local q = p.reviews
+	local rows = {}
+	for _, c in ipairs(q.proposals) do rows[#rows + 1] = card(p, st, c) end
+	group("proposals", "Agent proposals", rows)
+	rows = {}
+	for _, x in ipairs(q.drafts) do
+		rows[#rows + 1] = review("draft:" .. x.name, x.name, x.description,
+			decision(p, "activate", "Activate", "skill_graduate", {name = x.name, expected_version = x.version}),
+			decision(p, "archive", "Archive", "skill_write", {op = "archive", name = x.name, expected_version = x.version}),
+			link("Skills", "settings:skills"))
+	end
+	group("drafts", "Draft skills", rows)
+	rows = {}
+	for _, x in ipairs(q.assets) do
+		if st.ignored[x.name] ~= x.version then
+			local inspect = st.inspect == x.name
+			local trust = p.local_user and p.allowed.skill_trust_assets ~= false
+			rows[#rows + 1] = review("assets:" .. x.name, x.name,
+				inspect and "Check the files beside " .. (x.path or "SKILL.md") .. " before trusting all current files in this skill." or "New or changed files are not trusted.",
+				inspect and decision(p, "confirm", "Trust current files", "skill_trust_assets", {name = x.name})
+					or kit.button{key = "trust", label = "Inspect & Trust…", disabled = not trust, on_press = trust and ui.intent("inspect", {name = x.name}) or nil},
+				kit.button{key = "ignore", label = "Ignore for now", disabled = not p.local_user,
+					on_press = p.local_user and ui.intent("ignore", {name = x.name, version = x.version}) or nil},
+				link("Skills", "settings:skills"))
+		end
+	end
+	group("assets", "Skill files", rows)
+	rows = {}
+	for _, m in ipairs(q.mods) do
+		local caps = m.pending_caps or {}
+		local detail = m.id .. " · Requests: " .. (#caps > 0 and table.concat(caps, ", ") or "none")
+		for _, cap in ipairs(caps) do if cap == "exec" then detail = detail .. " · Can run any command on this Mac" end end
+		rows[#rows + 1] = review("mod:" .. m.id, m.name or m.id, detail,
+			decision(p, "approve", "Approve", "mod_approve", {id = m.id, hash = m.hash}),
+			decision(p, "disable", "Reject & disable mod", "mod_disable", {id = m.id}),
+			link("Mods", "settings_mods"))
+	end
+	group("mods", "Mods", rows)
+	rows = {}
+	for _, x in ipairs(q.overlays) do
+		local content, detail = x.content or {}, {}
+		if (content.min_version or "") ~= "" then detail[#detail + 1] = "Minimum version: " .. content.min_version end
+		if not p.web then
+			if (content.install_cmd or "") ~= "" then detail[#detail + 1] = "Install: " .. content.install_cmd end
+			if (content.update_cmd or "") ~= "" then detail[#detail + 1] = "Update: " .. content.update_cmd end
+		end
+		rows[#rows + 1] = review("overlay:" .. x.id, x.harness .. " · " .. x.row_id, table.concat(detail, "\n"),
+			decision(p, "approve", "Approve", "harness_overlay_approve", {overlay_id = x.id}),
+			decision(p, "remove", "Remove", "harness_overlay_remove", {overlay_id = x.id}),
+			link("Harnesses", "settings:overlays"))
+	end
+	group("overlays", "Harness install rules", rows)
+	return N(ui.column, {key = "inbox", gap = 12, role = "region", label = "Inbox"},
+		(p.undo.change_id or 0) > 0 and decision(p, "undo", "Undo last approval", "ledger_undo", {change_id = p.undo.change_id}),
+		(p.inbox.error or "") ~= "" and kit.feedback{key = "error", kind = "error", label = "Couldn’t load proposals", detail = p.inbox.error},
+		#groups == 0 and (p.inbox.error or "") == "" and kit.feedback{key = "empty", kind = "empty", label = "Nothing waiting for you"},
+		#groups > 0 and not p.local_user and ui.text{key = "local", "Make decisions at your Mac · " .. p.host, tone = "secondary", wrap = true},
+		table.unpack(groups))
 end
 
 -- A reply can replace an unrelated preview in this window. Bind each request to the
@@ -299,16 +395,18 @@ local function body(p, st, compact)
 	local sec = p.target or (p.want ~= "" and p.want_serial ~= st.seen and p.want or st.section)
 	if not pages[sec] then sec = "inbox" end -- old Tools, Jobs and Mods menu requests
 	local shown = p.shown
+	local pending = p.pending
+	for _, x in ipairs(p.reviews.assets) do if st.ignored[x.name] == x.version then pending = pending - 1 end end
 	local tabs, title = {}, ""
 	for _, item in ipairs(SECTIONS) do
 		local active = not shown and sec == item.id
 		if sec == item.id then title = item.name end
 		tabs[#tabs + 1] = ui.tab{key = "section:" .. item.id, min_h = 32, pad = {0, compact and 8 or 12},
 			label = item.name,
-			active = active, icon = item.id == "chat" and "file_shell" or nil, fg = (active or item.id == "inbox" and p.pending > 0) and "atlas_accent" or "text_secondary",
+			active = active, icon = item.id == "chat" and "file_shell" or nil, fg = (active or item.id == "inbox" and pending > 0) and "atlas_accent" or "text_secondary",
 			on_press = ui.intent("section", {id = item.id, serial = p.want_serial, direct = p.target ~= nil, leave = shown and p.main ~= 0 and p.main or nil})}
-		if item.id == "inbox" and p.pending > 0 then
-			tabs[#tabs + 1] = ui.badge{key = "pending", tostring(p.pending), fg = "atlas_accent", bg = "atlas_sel"}
+		if item.id == "inbox" and pending > 0 then
+			tabs[#tabs + 1] = ui.badge{key = "pending", tostring(pending), fg = "atlas_accent", bg = "atlas_sel"}
 		end
 	end
 	for _, t in ipairs(p.opened) do
@@ -338,7 +436,7 @@ local function body(p, st, compact)
 		p.notes ~= "" and ui.text{key = "notes_warning", p.notes, pad = 8, role = "alert", tone = "waiting", wrap = true},
 		shown and opened(p, shown) or sec == "chat" and chat(p) or ui.scroll{key = "content", grow = 1,
 			ui.column{key = "page", pad = compact and 12 or 16, gap = 12,
-				kit.title{key = "heading", label = title}, pages[sec](p, st),
+				kit.title{key = "heading", label = sec == "inbox" and "Waiting on you" or title}, pages[sec](p, st),
 				sec == "log" and ui.row{key = "links", gap = 8, wrap = true,
 					kit.button{key = "tools_link", label = "Compare projects’ tools →", fg = "atlas_accent", on_press = deck.act("set_left_tab", {tab = "inventory", keep_layout = true})},
 					kit.button{key = "jobs_link", label = "All jobs →", fg = "atlas_accent", on_press = deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true})}} or false}})
@@ -347,11 +445,12 @@ end
 return ui.component{
 	id = "deckhand.atlas",
 	state = {schema = 1, defaults = {section = "chat", seen = 0, preview = "", query = "", remember = "", log_kind = "all",
-		tier = "all", kind = "all", dismissed = false}, persist = {"section", "seen"}},
+		tier = "all", kind = "all", dismissed = false, ignored = {}}, persist = {"section", "seen"}},
 	select = function(v)
 		local a, w = v.atlas or {}, v.window or {}
 		local local_window = v.client.caps.local_window == true
-		local status, desk = a.status or {}, v.status or {}
+		local settings, desk = v.settings or {}, v.status or {}
+		local queue, pending = reviews(a, settings)
 		local back = "Back to desk"
 		for _, s in ipairs((v.sessions or {}).open or {}) do
 			if s.id == (desk.return_session or desk.current_session) and not s.home and (s.title or "") ~= "" then back = s.title; break end
@@ -379,7 +478,8 @@ return ui.component{
 			back = back, clearance = local_window and desk.left_open == false, right = desk.right_open ~= false, sheet = (v.client.width_class or "wide") ~= "wide",
 			allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
 			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = (w.boot or "") .. ":" .. (w.atlas_serial or 0), result = w.last_result or {},
-			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,
+			name = a.name or "Atlas", tab = a.tab or 0, pending = pending, reviews = queue,
+			local_user = local_window and settings.can_manage_tools ~= false,
 			notes = a.notes_warning or "", dismissed = a.dismissed_log or {},
 			inbox = a.inbox or {}, undo = a.undo or {},
 			memory = a.memory or {}, strict_memory = (a.safety or {}).dial_atlas_memory == "strict", log = a.log or {},
@@ -396,6 +496,7 @@ return ui.component{
 		end,
 		section = function(st, a)
 			st.section, st.pending, st.undo_since = a.id, nil, nil
+			st.ignored, st.inspect = {}, nil
 			st.seen = a.serial
 			if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "atlas"})) end
 			-- a tab opened in Atlas is in front: the section takes the page back (Chat's tab in front)
@@ -406,6 +507,8 @@ return ui.component{
 			deck.actions.dispatch(deck.act(a.command, a.args))
 		end,
 		close = function(st) st.pending = nil end,
+		inspect = function(st, a) st.inspect = a.name end,
+		ignore = function(st, a) st.ignored[a.name], st.inspect = a.version, nil end,
 		preview = function(st, a) st.preview = st.preview == a.id and "" or a.id end,
 		filters = function(st) st.filters = not st.filters end,
 		clear = function(st) st.query, st.tier, st.kind = "", "all", "all" end,

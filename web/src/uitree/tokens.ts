@@ -154,7 +154,6 @@ export function childDir(n: { kind: UiNode["kind"]; layout: Layout }): "row" | "
     case "menu":
     case "tree":
     case "scroll":
-    case "virtual_list":
     case "dialog":
       return "column";
     case "focus_group":

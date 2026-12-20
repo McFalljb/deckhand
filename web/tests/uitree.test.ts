@@ -13,7 +13,7 @@ import {
   applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
-import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, hasFlag, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { FLAG, NODE_KIND_NAMES, NATIVE_KIND_NAMES, REVEAL_REFUSED, emptyFields, hasFlag, type UiNode, type UiTree, type PatchOp } from "../src/uitree/types.ts";
 import { childDir, nodeStyle, placePopover, selEdge, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
 import { FakeEvent, flush, loadBundle, makeApp, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
@@ -119,7 +119,7 @@ test("apply: each refusal leaves the tree as it was, even after ops that would h
   // a native node from a user provider; a mirror flag on a text; a second interactive surface
   const native = { ...full().nodes.get("0x4b13ce045d05e7ce")!, provider: 1 };
   bad([{ op: "put", id: "0x4b13ce045d05e7ce", parent: "0x8c05a2a60add85e9", node: native }], /not bundled/);
-  bad([{ op: "put", id: "0x5569a6aea7a661f0", parent: "0x345c555856486d36", node: { ...full().nodes.get("0x5569a6aea7a661f0")!, flags: 1 << 7 } }], /mirror/);
+  bad([{ op: "put", id: "0x5569a6aea7a661f0", parent: "0x345c555856486d36", node: { ...full().nodes.get("0x5569a6aea7a661f0")!, flags: FLAG.mirror } }], /mirror/);
   const term = full().nodes.get("0xdcbfa3a97f601cd3")!;
   bad([{ op: "put", id: "0x99", parent: "0x345c555856486d36", node: term }, { op: "kids", id: "0x345c555856486d36", kids: ["0x5d7681a40affd61f", "0x5569a6aea7a661f0", "0x99"] }], /two interactive surfaces/);
 });
@@ -1022,7 +1022,7 @@ function everyKind(): any {
     if (k === "split") o.l = { dir: "row" };
     const id = add(o);
     if (k === "table") for (const r of ["r1", "r2"]) add({ k: "text", key: "c", t: r }, add({ k: "row", key: r }, id));
-    if (["split", "menu", "tree", "tabs", "focus_group", "slot", "scroll", "virtual_list", "stack", "grid"].includes(k)) {
+    if (["split", "menu", "tree", "tabs", "focus_group", "slot", "scroll", "stack", "grid"].includes(k)) {
       add({ k: k === "menu" ? "menu_item" : k === "tree" ? "tree_item" : k === "tabs" ? "tab" : "text", key: "a", t: "A" }, id);
       add({ k: k === "menu" ? "menu_item" : k === "tree" ? "tree_item" : k === "tabs" ? "tab" : "text", key: "b", t: "B" }, id);
     }
@@ -1971,7 +1971,7 @@ test("selection edge: one rule with the window, the area's accent for its own fi
   const tok = (name: string) => theme.tokens.findIndex(([k]) => k === name) + 1;
   const got = selEdgeSweep((c) => {
     const n = { ...emptyFields(c.kind as UiNode["kind"]), children: c.kids ? ["0x9"] : [] };
-    n.flags = (c.sel ? 1 << 4 : 0) | (c.dis ? 1 << 5 : 0);
+    n.flags = (c.sel ? FLAG.selected : 0) | (c.dis ? FLAG.disabled : 0);
     n.style.border = c.border ? tok("border") : 0;
     n.style.bg = c.bg ? tok(c.bg) : 0;
     n.layout = { ...n.layout, w: { ...n.layout.w, kind: c.grow ? "grow" : "fit" } };

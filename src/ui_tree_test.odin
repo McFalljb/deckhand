@@ -511,9 +511,7 @@ ui_tree_every_kind :: proc(t: ^testing.T) {
 			open(&b, {kind = .Scroll, layout = {h = {kind = .Fixed, v = 120}}}, {key = "scroll"}, &seen)
 			for k in 0 ..< 12 do leaf(&b, {kind = .Text, flags = {.Wrap}}, {key = fmt.tprintf("t%d", k), text = "Some wrapped text — 日本語 🚀 that goes on"}, &seen)
 			uiir.builder_close(&b)
-			open(&b, {kind = .Virtual_List, layout = {h = {kind = .Fixed, v = 120}}}, {key = "vl"}, &seen)
-			for k in 0 ..< 200 do leaf(&b, {kind = .Text, layout = {h = {kind = .Fixed, v = 24}}}, {key = fmt.tprintf("r%d", k), text = fmt.tprintf("row %d", k)}, &seen)
-			uiir.builder_close(&b)
+			leaf(&b, {kind = .Text}, {key = "other", text = "Other"}, &seen)
 		}
 		uiir.builder_close(&b)
 		open(&b, {kind = .Stack}, {key = "stack"}, &seen)
@@ -577,8 +575,6 @@ ui_tree_every_kind :: proc(t: ^testing.T) {
 	for want in ([]string{"Go", "On", "draft", "3", "Title", "+new", "Item", "Child", "One", "a", "b", UIT_NATIVE_APPROVAL, "From deckhand", UIT_NATIVE_ATTENTION, UIT_NATIVE_RECOVERY, UIT_NATIVE_RELOAD, "A dialog", "OK"}) {
 		testing.expectf(t, strings.contains(texts, want), "%q is drawn", want)
 	}
-	// a virtual list draws the rows in view only (and its overscan)
-	testing.expect(t, strings.contains(texts, "row 0\n") && !strings.contains(texts, "row 150\n"), "virtual list: only rows in view")
 	// the dialog is bundled and modal: a blocking Modal layer
 	found := false
 	for e in surface_registry.layers do if e.layer == .Modal && e.blocks_below && e.scrim do found = true

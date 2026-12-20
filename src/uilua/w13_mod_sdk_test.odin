@@ -460,6 +460,14 @@ w13_example_mods_compose :: proc(t: ^testing.T) {
 				testing.expectf(t, host_renders(&h, p, placed[i]) > 0, "%q profile %d: %s is placed", only, p, placed[i])
 			}
 		}
+		if only == "git-fetch-all" {
+			tr := &h.profiles[PROFILE_DESKTOP].tree
+			if i := w13_text(tr, "Fetch all"); testing.expect(t, i != 0, "Fetch all button") {
+				ok, err := host_event(&h, PROFILE_DESKTOP, tr.nodes[i].id, "press")
+				testing.expect(t, ok, err)
+				testing.expect(t, strings.contains(w13_dispatch(&h, "git_fetch_all"), `"kind":"mod"`), "Fetch all dispatches the mod action")
+			}
+		}
 		if only == "" || only == "worktree-session" {
 			tr := &h.profiles[PROFILE_DESKTOP].tree
 			testing.expect(t, w13_key(tr, "new", "deckhand.sidebar") != 0 && w13_key(tr, "sessions", "deckhand.sidebar") != 0, "the wrapper and the stock sidebar inside it")

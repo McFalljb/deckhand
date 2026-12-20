@@ -234,16 +234,13 @@ ui_walk_prop_order :: proc(t: ^testing.T) {
 	return ui.component{render = function(_, _, ctx)
 		local order = ctx.placement
 		if order == "bad" then return {t="row", _line=7, w=false, h={}, reveal=true} end
-		if order == "oom" then return ui.virtual_list{items={1}, render=function()
-			return ui.text{("x"):rep(1024*1024)}
-		end} end
+		if order == "oom" then return ui.text{("x"):rep(1024*1024)} end
 		local root = ui.column{grow=2, w=10, max_h=50}
 		if order ~= "" then for j=1,300 do root[-j] = false end end
 		for i, k in ipairs(kinds) do
 			local p = {t=k, key=k, focusable=false, dismiss=false, disabled=true}
 			if k == "surface" then p.kind, p.view = "editor", "doc:5" end
 			if k == "native" then p.kind = "approval" end
-			if k == "virtual_list" then p.items, p.render = {1}, function() return ui.text{key="ignored", "item"} end end
 			if k == "slot" then p.slot, p.fallback = "s", ui.text{"fallback"} end
 			if order == "" then
 				p.w, p.h, p.min_w, p.pad = 12, "fit", 3, {2,4,2,4}
@@ -305,7 +302,7 @@ ui_walk_prop_order :: proc(t: ^testing.T) {
 		orders += 1
 	}
 	testing.expect_value(t, orders, 24)
-	// Exhaust memory inside the walker's item callback. Subsequent calls refuse the poisoned VM.
+	// Exhaust memory during render. Subsequent calls refuse the poisoned VM.
 	for order, i in ([]string{"oom", ""}) {
 		input.placement = order
 		failed, e, _ := ui_vm_render(vm, input, context.temp_allocator)

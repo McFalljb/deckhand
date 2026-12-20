@@ -133,33 +133,6 @@ uv_view_tools :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: 
 	strings.write_byte(b, '}')
 }
 
-@(private)
-uv_view_mods :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane) {
-	uv_u(b, `{"panels":`, u64(len(s.mod_panels)))
-	uv_u(b, `,"bars":`, u64(len(s.mod_bars)))
-	uv_u(b, `,"styles":`, u64(len(s.mod_styles)))
-	uv_u(b, `,"actions":`, u64(len(s.mod_actions)))
-	uv_b(b, `,"enabled":`, s.settings.mods_enabled)
-	uv_b(b, `,"paused":`, s.settings.mods_paused)
-	uv_b(b, `,"allow_hide_rows":`, s.settings.mod_allow_hide_rows)
-	uv_s(b, `,"dial":`, enum_wire_name(s.settings.dial_mods))
-	strings.write_string(b, `,"items":[`)
-	n := 0
-	for &t in cp.tools {
-		if t.global.kind != "mods" do continue
-		if n > 0 do strings.write_byte(b, ',')
-		n += 1
-		uv_s(b, `{"id":`, t.global.id)
-		uv_s(b, `,"name":`, t.name)
-		uv_s(b, `,"owner":`, t.owner)
-		uv_b(b, `,"on":`, t.global.on)
-		uv_s(b, `,"source":`, RESOLVE_SOURCE_NAMES[t.global.source])
-		uv_b(b, `,"locked":`, t.locked)
-		strings.write_byte(b, '}')
-	}
-	strings.write_string(b, "]}")
-}
-
 @(private = "file")
 uv_periods :: proc(b: ^strings.Builder, today, week, month: Usage_Period, first := false) {
 	keys := [3]string{`"today":{"tokens":`, `"week":{"tokens":`, `"month":{"tokens":`}

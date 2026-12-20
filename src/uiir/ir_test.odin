@@ -630,7 +630,7 @@ G :: struct {
 
 STRS := [?]string{"", "a", "hello", `quote"s`, `back\slash`, "tab\tnew\nline", "ctl\x01\x1f", "ünïcødé", "emoji 😀", "<b>&amp;</b>", "/", "x y z"}
 ARGS := [?]string{"", `{"session":12}`, `{"b":[1,2.5,true,null],"a":"x"}`, `[1,"two"]`, `"s"`, `-3`, `1e3`}
-PLAIN_KINDS := [?]Node_Kind{.Row, .Column, .Stack, .Grid, .Split, .Scroll, .Virtual_List, .Spacer, .Separator, .Text, .Icon, .Badge, .Markdown, .Diff, .Button, .Toggle, .Field, .Menu, .Menu_Item, .Tree, .Tree_Item, .Tabs, .Tab, .Table, .Dialog, .Tooltip, .Focus_Group, .Slot}
+PLAIN_KINDS := [?]Node_Kind{.Row, .Column, .Stack, .Grid, .Split, .Scroll, .Spacer, .Separator, .Text, .Icon, .Badge, .Markdown, .Diff, .Button, .Toggle, .Field, .Menu, .Menu_Item, .Tree, .Tree_Item, .Tabs, .Tab, .Table, .Dialog, .Tooltip, .Focus_Group, .Slot}
 
 pick_str :: proc() -> string {return STRS[rand.int_max(len(STRS))]}
 
@@ -649,7 +649,7 @@ g_random_fields :: proc(g: ^G, n: ^Node, s: ^Node_Strs) {
 	n.focus = {rand.int_max(2) == 0, i16(rand.int_max(65536) - 32768), u8(rand.int_max(3)), 0}
 	n.events = {}
 	for e in Event_Kind do if rand.int_max(4) == 0 do n.events[e] = Action_Ref(rand.int_max(len(g.actions) + 1))
-	n.flags = transmute(Node_Flags)u32(rand.int_max(128)) // not Mirror
+	n.flags = transmute(Node_Flags)u32(rand.int_max(1 << uint(Node_Flag.Mirror))) // not Mirror
 	n.src.line = rand.uint32()
 	n.component = u16(rand.int_max(3))
 	s.label, s.desc, s.text, s.icon, s.file = pick_str(), pick_str(), pick_str(), pick_str(), pick_str()

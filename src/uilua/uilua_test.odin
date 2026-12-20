@@ -1042,8 +1042,7 @@ ui_state_is_per_instance_and_read_only_in_render :: proc(t: ^testing.T) {
 // picks the root it composes.
 @(test)
 theme_and_root_follow_the_client :: proc(t: ^testing.T) {
-	layout := `deck.ui.layout("mine", function() return ui.column{key = "mine", ui.text{key = "mine.text", "mine"}} end)
-return ui.component{slot = "workspace.work", render = function() return ui.text{key = "x", "x"} end}`
+	layout := `return ui.component{id = "user.mine", render = function() return ui.column{key = "mine", ui.text{key = "mine.text", "mine"}} end}`
 	pkg := with_files(t, {"user/components/layout.lua", layout})
 	defer package_destroy(&pkg)
 	hs: Headless
@@ -1056,7 +1055,7 @@ return ui.component{slot = "workspace.work", render = function() return ui.text{
 	testing.expect(t, headless_handle(&hs, `{"type":"config.theme","look":"deckhand.warm","light":true}`), "config.theme reads")
 	testing.expect(t, h.cur != nil && h.cur.look == "deckhand.warm" && h.light, "the new look and appearance")
 	testing.expect(t, h.profiles[0].tree.theme.hash != hash0, "the tree's theme changed")
-	testing.expect(t, headless_handle(&hs, `{"type":"ui.subscribe","client":"c1","root":"layout.mine","profile":"desktop","have":0,"api":1}`), "subscribe")
+	testing.expect(t, headless_handle(&hs, `{"type":"ui.subscribe","client":"c1","root":"user.mine","profile":"desktop","have":0,"api":1}`), "subscribe")
 	testing.expect(t, find_key(&h.profiles[0].tree, "mine.text") != 0, "the root the client asked for")
 }
 
@@ -1064,7 +1063,7 @@ return ui.component{slot = "workspace.work", render = function() return ui.text{
 // load (it never wraps onto another component's index).
 @(test)
 registrations_are_capped :: proc(t: ^testing.T) {
-	for call in ([]string{`deck.ui.layout("l" .. i, function() return ui.text{"x"} end)`, `deck.ui.extend("s" .. i, "user.x")`, `deck.ui.command("c" .. i, {title = "c"})`, `deck.ui.keybinding("k" .. i, "a")`, `deck.ui.replace("t" .. i, "user.x")`}) {
+	for call in ([]string{`deck.ui.extend("s" .. i, "user.x")`, `deck.ui.replace("t" .. i, "user.x")`}) {
 		src := fmt.tprintf("for i = 1, 5000 do %s end\nreturn ui.component{{render = function() return ui.text{{\"x\"}} end}}", call)
 		pkg := with_files(t, {"user/components/many.lua", src})
 		h: Host

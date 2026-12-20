@@ -250,9 +250,8 @@ Accounts and Layout. These steps and the agent checks are optional.
   Claude Code's global `CLAUDE.md` (`~/.claude/CLAUDE.md`, or `$CLAUDE_CONFIG_DIR/CLAUDE.md`),
   that has a `sessions/` folder. Those two files are the only ones it reads. pi's and Claude
   Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
-  are never offered. A `PI_KIT_NOTES_DIR` set in your environment or login profile that names a
-  folder is offered first. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only
-  the older folder exists. Type any other path
+  are never offered. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only the
+  older folder exists. Type any other path
   (`~/…` or `/…`) or click **Choose…** for the Mac folder picker (Choose the main folder…).
   **Pick…** lists other eligible suggestions when available.
 - **Chats**: choose a separate folder (**Choose…**: Choose the chats folder…) or leave it blank
@@ -2782,6 +2781,32 @@ Jobs follow the same project choices: a job that runs in a project's folder gets
 tools that are on for that project. Standalone Antigravity uses the same library defaults
 in every project.
 
+**Only what Deckhand assigns** (`catalog_set_policy`) is an opt-in isolation policy, off by
+default, that hides unmanaged user customizations at launch while preserving sign-in and
+session history. Turn on the library default in **Tool library**, or set **Inherit / On / Off**
+per project in **Tools**. Toggling it updates running-tab reload/restart bars and can be
+reversed with **Undo**. What each harness isolates (and its CLI limits):
+
+- **pi:** passes `--no-skills --no-prompt-templates --no-mcp` on non-Atlas tabs, hiding
+  `~/.pi/agent/{skills,prompts}` and `~/.agents/skills` while keeping sign-in, sessions,
+  user-installed extensions (never passes `--no-extensions`), and Deckhand's assigned tools.
+- **Claude Code:** passes `--setting-sources project,local` (unless you passed your own
+  `--setting-sources`), sets `ENABLE_CLAUDEAI_MCP_SERVERS=false`, and passes
+  `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` unless enterprise `managed-mcp.json`
+  exists or you passed your own MCP flags. Omitting `user` settings also hides keys in
+  `~/.claude/settings.json` (`model`, `env`, `apiKeyHelper`, and personal permissions).
+- **Codex:** keeps `CODEX_HOME` intact (preserving sign-in and history), passes
+  `-c skills.bundled.enabled=false`, and disables user MCP servers from `$CODEX_HOME/config.toml`
+  via `-c mcp_servers.<id>.enabled=false` without overriding your explicit `-c` flags. Codex CLI
+  cannot suppress `$CODEX_HOME/AGENTS.md` or installed Codex plugins per run.
+- **Copilot:** keeps `COPILOT_HOME` intact (preserving `session-state/` and `session-store.db`),
+  passes `--disable-builtin-mcps`, and disables user servers listed in `$COPILOT_HOME/mcp-config.json`
+  via `--disable-mcp-server=<name>`. Copilot CLI has no per-run flags to hide `~/.copilot/skills`
+  or `~/.copilot/agents` (archive them on adoption).
+- **Antigravity:** managed profiles already isolate from `~/.gemini/`; when the library default
+  is on, Deckhand stops linking `~/.gemini` skills and rules into managed profiles (applies
+  library-wide across projects; in-place user folders such as `~/.gemini` are never modified).
+
 **Filter** by harness or by **Library**, **Project only**, **Off by default** or
 **Set differently in a project**.
 In project tools, **Show** also offers **On here** and **Off here**.
@@ -3239,14 +3264,11 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `instructions_context` separate from data-only
   Loaded memory — symlink-refused and budgeted up to 16 KiB in pi and 6,000 UTF-16 chars
   inside Claude/Codex/Antigravity/Copilot's `SessionStart` budget without touching user dotfiles).
-- **Session-note reminder** (`notes`, off by default): reminds the session to update its session
-  note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
-  [Your folders](#your-folders)). Useful only if you keep session notes.
 
 With another pi extension that has the shell's tool names, Deckhand's shell steps back: the other
 one's tools and `/shells` stay, a notice in the tab says so once, and the Shells panel shows the
-other shell. Another `/guardrails` keeps its name, and an extension that claims guardrails or
-notes takes over from Deckhand's. Your pi tab starts either way.
+other shell. Another `/guardrails` keeps its name, and an extension that claims guardrails
+takes over from Deckhand's. Your pi tab starts either way.
 
 **Claude Code.** Once Claude Code has a config folder (`~/.claude` or your `CLAUDE_CONFIG_DIR`):
 `settings.json`, `CLAUDE.md`, `keybindings.json`, and the folders `agents`, `skills`, `commands`,
@@ -5104,7 +5126,6 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
 
 | Folder | What |
 |---|---|
-| `sessions/` | session notes (`sessions/…` in the notes root) |
 | `jobs/` | Atlas's job notes (see [Jobs](#jobs)) |
 | `memory/` | shared [agent memory](#atlas--jobs) notes |
 | `atlas/` | Atlas's prompt `ATLAS.md` and `HEARTBEAT.md` |
@@ -5117,12 +5138,10 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
   each subfolder with its path and whether it is the **default** (inside the main folder) or
   **custom**. Each row has **Change…** (a folder picker), **Reset** (the circular arrow: back to
   the default) and **Reveal in Finder** (the folder icon). The main folder's row has
-  **Change…** (palette: "Main folder…"), or **Set up…** while none is set. A sessions folder
-  must be named `sessions` (session notes go to `sessions/` inside the notes root). A separate
-  chats folder is common: the chats row is the same as **Chats folder…** in Settings › Sessions & files.
+  **Change…** (palette: "Main folder…"), or **Set up…** while none is set. The chats row is
+  the same as **Chats folder…** in Settings › Sessions & files.
 - **The notes root.** Every pi, Claude Code, Codex, Antigravity and Copilot tab and every job run
-  gets `PI_KIT_NOTES_DIR` set to the **sessions folder's parent**: the main folder unless you
-  moved `sessions/`, then the folder that holds your `sessions/`; with no main folder, none. A
+  gets `PI_KIT_NOTES_DIR` set to the **main folder**. With no main folder, it is unset. A
   `PI_KIT_NOTES_DIR` in Deckhand's own environment or exported by your login profile is ignored
   there (the tab sets Deckhand's again after the profile runs). Shell tabs are your own login
   shell: a value inherited by Deckhand itself is dropped there too, but one your profile exports

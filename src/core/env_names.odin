@@ -26,6 +26,7 @@ DESK_SET_ENV := [?]string {
 	"EXPECT_CWD", "EXPECT_DEV_INO", // isolated worktree pi launch post-profile cwd & (dev, ino) guard
 	"JOB", "RUN", "RUN_DIR", "SCHEDULED_AT", // job runs
 	"NO_TOOLS", // Atlas tool-less background runs (review, synthesis, investigate)
+	"AGY_MANAGED_ONLY", // managed-only opt-in for Antigravity profiles (skips linking ~/.gemini user config)
 }
 
 // The PI_DESK_ twins set beside the new names: the ones something outside Deckhand's own code

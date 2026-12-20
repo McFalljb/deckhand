@@ -503,7 +503,11 @@ tree is refused unless that node's action is unchanged.
     `harness` and `account`; the Mac window resolves the folder when clicked.
   - `settings.harnesses[]` includes `flag_count`, `instruction_mode` and `global_tools` plus
     `project_tools` when resolved, each with `skills`, `subagents`, `extensions` and `mcp` counts.
-    `tools.instructions.plans[].mode` is the same override. `settings.can_manage_tools` is the
+    `tools.instructions.plans[].mode` is the same override. `tools.catalog` includes
+    `managed_only_default` (boolean), `managed_only_here` (`"inherit"|"on"|"off"`) and
+    `managed_only_effective` (boolean), and each `tools.adapters[]` entry includes
+    `isolation_support` (`"none"|"partial"|"full"`) and `isolation_note` (user-facing isolation
+    summary). `settings.can_manage_tools` is the
     caller’s local customization permission, not a grant. Only the private bundled window can
     supply `flag_defaults` (model and thinking); flag values never enter a shared selector.
   - `tabs.applied` is present for the focused local agent with matching control-plane evidence.

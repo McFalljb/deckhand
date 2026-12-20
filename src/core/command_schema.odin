@@ -592,6 +592,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "catalog_list", example = `{"type":"catalog_list","project_id":3,"harness":"pi","model":"anthropic/claude-sonnet-5-5","trace":"skill:review"}`},
 	{type = "catalog_set_activation", example = `{"type":"catalog_set_activation","project_id":3,"tool_id":"skill:review","mode":"off"}`},
 	{type = "catalog_set_activations", example = `{"type":"catalog_set_activations","changes":["0/skill:review=on","3/skill:review=off"]}`},
+	{type = "catalog_set_policy", example = `{"type":"catalog_set_policy","project_id":0,"managed_only":"on"}`},
 	{type = "set_harness_model", example = `{"type":"set_harness_model","harness":"pi","model":"","thinking":"high"}`},
 	{type = "set_project_harness", example = `{"type":"set_project_harness","project_id":1,"harness":"claude","field":"model","value":"sonnet"}`},
 	{type = "prompt_create", example = `{"type":"prompt_create","harness":"pi","scope":"global","name":"ship"}`},

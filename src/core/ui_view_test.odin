@@ -544,8 +544,8 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
 		items := so["items"].(json.Array)
 		testing.expect_value(t, len(items), len(SETTINGS))
-		testing.expect_value(t, len(SETTINGS), 75)
-		testing.expect_value(t, int(so["count"].(json.Float)), 75)
+		testing.expect_value(t, len(SETTINGS), 74)
+		testing.expect_value(t, int(so["count"].(json.Float)), 74)
 		for &r, i in SETTINGS {
 			it := items[i].(json.Object)
 			if r.id == "atlas_learns" {
@@ -667,7 +667,7 @@ ui_control_plane_rev_moves :: proc(t: ^testing.T) {
 		Set_Pi_Extension{name = "guardrails", on = true}, Mod_Approve{id = "m"}, Mod_Disable{id = "m"}, Mod_Revert{id = "m"}, Mod_Reload{}, Mod_Propose{id = "m"},
 		Add_Claude_Account{dir = "/x"}, Rename_Claude_Account{account = "x"}, Remove_Claude_Account{account = "x"}, Set_Claude_Account_Default{},
 		Add_Antigravity_Account{}, Rename_Antigravity_Account{account = "x"}, Remove_Antigravity_Account{account = "x"}, Set_Antigravity_Account_Default{},
-		Rescan{}, Catalog_Set_Activation{}, Grant_Pause{},
+		Rescan{}, Catalog_Set_Activation{}, Catalog_Set_Policy{}, Grant_Pause{},
 	}
 	for c in moving {
 		before := ui_control_plane_rev
@@ -934,6 +934,7 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		{Job_Run_Now{}, {}},
 		{Job_Owner_Reassign{}, {}},
 		{Catalog_Set_Activation{}, {.Catalog}},
+		{Catalog_Set_Policy{}, {.Catalog}},
 		{Grant_Pause{}, {.Grants}},
 		{Ledger_Undo{}, UI_CP_ALL_PARTS},
 		{Mod_Approve{id = "m"}, {.Catalog, .Settings_Overlays, .Atlas_Mods, .Atlas_Proposals}},

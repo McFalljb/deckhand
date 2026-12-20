@@ -82,7 +82,7 @@ import {
 import { agyLogin } from "../../lib/agy-login.ts";
 import { DEFERRED_PROXY_TOOL, EXCLUDED_TOOLS, type PiToolDef } from "../../lib/agy-mcp.ts";
 import { compactionNotice, createAntigravity, modelList, type Registry } from "../../lib/antigravity.ts";
-import { AGY_COMPACTED_EVENT } from "../../lib/protocol.ts";
+import { AGY_COMPACTED_EVENT, deckhandEnv } from "../../lib/protocol.ts";
 
 /** What ends the agy processes when pi exits: one exit listener for the process, however often the extension loads. */
 const KILLERS: Set<() => void> = ((globalThis as any)[Symbol.for("deckhand.antigravity.killers")] ??= (() => {
@@ -176,7 +176,8 @@ export default function antigravity(pi: ExtensionAPI) {
 		const noTools = agentFlags && (opts.noTools === true || noToolsSession());
 		// Only provider sessions can mount the deckhand-pi MCP bridge, not the standalone delegate.
 		const piAgent = agentFlags && !noTools && opts.piAgent === true;
-		const p = prepareProfile(root, a, undefined, { noTools, piAgent }); // a folder used in place that is gone: said first
+		const managedOnly = deckhandEnv("DECKHAND_AGY_MANAGED_ONLY") === "1";
+		const p = prepareProfile(root, a, undefined, { noTools, piAgent, managedOnly }); // a folder used in place that is gone: said first
 		const rider = login ? undefined : riderReason(root, a);
 		if (rider) throw new Error(rider);
 		// the process's own TMPDIR is made only when agy starts (and removed when it ends)

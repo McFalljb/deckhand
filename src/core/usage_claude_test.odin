@@ -745,4 +745,49 @@ usage_claude_restricted_reads_no_settings :: proc(t: ^testing.T) {
 	testing.expect_value(t, usage_claude_fallback_env(def, proj, {.Project}, .Wrapped), "DECKHAND_STATUSLINE_USER=")
 }
 
+// Adopted Claude tabs after Core restart must honor managed_only by excluding .User status-line
+// commands unless the tab's saved flags explicitly specified --setting-sources.
+@(test)
+usage_claude_adopted_managed_only_excludes_user :: proc(t: ^testing.T) {
+	def := uc_reset()
+	cat_dir := uc_dir("adopted-cat")
+	w08_reset(cat_dir)
+	defer {
+		w08_reset()
+		uc_done()
+	}
+	proj := uc_dir("adopted-mo")
+	proj_other := uc_dir("adopted-other")
+	uc_write(fmt.tprintf("%s/settings.json", def), `{"statusLine":{"type":"command","command":"user-line"}}`)
+
+	// 1. Library default managed_only = true: adopted tab without --setting-sources excludes .User.
+	uc_write(catalog_file_path(), `{"v":1,"managed_only":true,"workspaces":[]}`)
+	library_store_reset()
+	id1 := uc_tab(proj, "")
+	rep1, _ := uc_report(id1, 10, 0)
+	testing.expect_value(t, rep1.data, "{}")
+
+	// Project settings are still honored when .User is excluded.
+	uc_write(fmt.tprintf("%s/.claude/settings.json", proj), `{"statusLine":{"type":"command","command":"proj-line"}}`)
+	id2 := uc_tab(proj, "")
+	rep2, _ := uc_report(id2, 10, 0)
+	testing.expect_value(t, rep2.data, `{"command":"proj-line"}`)
+	os.remove(fmt.tprintf("%s/.claude/settings.json", proj))
+
+	// Explicit --setting-sources user in saved flags is preserved (matching claude_materialize).
+	id3 := uc_tab(proj, "", {"--setting-sources", "user"})
+	rep3, _ := uc_report(id3, 10, 0)
+	testing.expect_value(t, rep3.data, `{"command":"user-line"}`)
+
+	// 2. Workspace-level managed_only = "on" with library default false: excludes .User only in that workspace.
+	uc_write(catalog_file_path(), fmt.tprintf(`{{"v":1,"managed_only":false,"workspaces":[{{"key":%q,"managed_only":"on","tools":[]}}]}}`, proj))
+	library_store_reset()
+	id4 := uc_tab(proj, "")
+	rep4, _ := uc_report(id4, 10, 0)
+	testing.expect_value(t, rep4.data, "{}")
+	id5 := uc_tab(proj_other, "")
+	rep5, _ := uc_report(id5, 10, 0)
+	testing.expect_value(t, rep5.data, `{"command":"user-line"}`)
+}
+
 }

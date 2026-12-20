@@ -534,10 +534,10 @@ Set_Home_Dir.c	dump	Set_Home_Dir{path="https://user:pass@host171.example.com/a/l
 Set_Home_Dir.c	p.wire	ok Set_Home_Dir{path="https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag", create=false, setup=false, setup_chats=""}
 Set_Home_Dir.c	p.log	ok Set_Home_Dir{path="https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag", create=false, setup=false, setup_chats=""}
 Set_Home_Dir.c	ui.wire	ok Set_Home_Dir{path="https://user:pass@host171.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret171#frag", create=false, setup=false, setup_chats="https://user:pass@host174.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret174#frag"}
-Set_Folder.zero	log	{"type":"set_folder","kind":"sessions","path":""}
-Set_Folder.zero	var	{"set_folder":{"kind":"sessions","path":""}}
-Set_Folder.a	log	{"type":"set_folder","kind":"jobs","path":"s176 \"q\\\" \n\t ✓"}
-Set_Folder.a	var	{"set_folder":{"kind":"jobs","path":"s176 \"q\\\" \n\t ✓"}}
+Set_Folder.zero	log	{"type":"set_folder","kind":"jobs","path":""}
+Set_Folder.zero	var	{"set_folder":{"kind":"jobs","path":""}}
+Set_Folder.a	log	{"type":"set_folder","kind":"memory","path":"s176 \"q\\\" \n\t ✓"}
+Set_Folder.a	var	{"set_folder":{"kind":"memory","path":"s176 \"q\\\" \n\t ✓"}}
 Set_Folder.b	log	{"type":"set_folder","kind":"chats","path":"https://user:pw@host176.example/p?q=1#f"}
 Set_Folder.b	var	{"set_folder":{"kind":"chats","path":"https://user:pw@host176.example/p?q=1#f"}}
 Set_Folder.c	log	{"type":"set_folder","kind":"chats","path":"https://user:pass@host176.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret176#frag"}
@@ -4455,6 +4455,18 @@ Reset_Project_Harnesses.a	log	{"type":"reset_project_harnesses"}
 Reset_Project_Harnesses.a	var	{"reset_project_harnesses":{}}
 Reset_Project_Harnesses.b	log	{"type":"reset_project_harnesses"}
 Reset_Project_Harnesses.b	var	{"reset_project_harnesses":{}}
+Catalog_Set_Policy.zero	log	{"type":"catalog_set_policy","managed_only":""}
+Catalog_Set_Policy.zero	red	{"type":"catalog_set_policy","managed_only":"<redacted 0 bytes>"}
+Catalog_Set_Policy.zero	var	{"catalog_set_policy":{"project_id":0,"managed_only":""}}
+Catalog_Set_Policy.a	log	{"type":"catalog_set_policy","project_id":45,"managed_only":"s1345 \"q\\\" \n\t ✓"}
+Catalog_Set_Policy.a	red	{"type":"catalog_set_policy","project_id":45,"managed_only":"<redacted 17 bytes>"}
+Catalog_Set_Policy.a	var	{"catalog_set_policy":{"project_id":45,"managed_only":"s1345 \"q\\\" \n\t ✓"}}
+Catalog_Set_Policy.b	log	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"shell sh1345: run it"}
+Catalog_Set_Policy.b	red	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"<redacted 20 bytes>"}
+Catalog_Set_Policy.b	var	{"catalog_set_policy":{"project_id":5000001344,"managed_only":"shell sh1345: run it"}}
+Catalog_Set_Policy.c	log	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"https://user:pass@host1345.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1345#frag"}
+Catalog_Set_Policy.c	red	{"type":"catalog_set_policy","project_id":5000001344,"managed_only":"<redacted 119 bytes>"}
+Catalog_Set_Policy.c	var	{"catalog_set_policy":{"project_id":5000001344,"managed_only":"https://user:pass@host1345.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1345#frag"}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	0b05d19f01826996 21
@@ -4559,7 +4571,7 @@ set_reduce_motion	parse.digest	aa7096d3637d5576 21
 set_dim_panes	parse.digest	a0206e6c672a318b 21
 set_text_size	parse.digest	da73f31f18121e8d 21
 set_home_dir	parse.digest	7301fa920b4ef096 51
-set_folder	parse.digest	2dc6155b6457c85c 31
+set_folder	parse.digest	ff21f277829a4487 31
 setup_sheet	parse.digest	307ad8c3c453fb2c 21
 set_pi_extension	parse.digest	e6b7baf7cc8fd425 31
 set_claude_default_flags	parse.digest	a908009b0f9a5529 31
@@ -4883,6 +4895,7 @@ harness_capabilities	parse.digest	fd562a18e0992ed0 21
 catalog_list	parse.digest	e1df891cd841fcfa 71
 catalog_set_activation	parse.digest	b5ced7cf1bc739a7 41
 catalog_set_activations	parse.digest	e2b5a44bcd97f785 21
+catalog_set_policy	parse.digest	4cb486006fa564c2 31
 prompt_create	parse.digest	71cb5e09c406e600 61
 instruction_plan	parse.digest	38e48f0ee74a8fe3 41
 setup_template_save	parse.digest	6663e8961e60e725 81

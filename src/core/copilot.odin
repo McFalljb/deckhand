@@ -176,7 +176,7 @@ copilot_mcp_config :: proc(cli: string) -> string {
 // What follows `copilot` in a Copilot tab's argv (temp): Deckhand's plugin, optional Deckhand
 // skills plugin dirs, MCP server, session id, then the user's flags. Fails loudly if deckhand-cli
 // or integrations/copilot is missing.
-copilot_args :: proc(cli, plugin, session_id: string, user: []string = nil, extra_plugin_dirs: []string = nil) -> (args: []string, why: string) {
+copilot_args :: proc(cli, plugin, session_id: string, user: []string = nil, extra_plugin_dirs: []string = nil, extra_flags: []string = nil) -> (args: []string, why: string) {
 	if cli == "" || !filepath.is_abs(cli) do return nil, "Deckhand's command (deckhand-cli) is missing from this build: rebuild Deckhand"
 	for i in 0 ..< len(cli) do if cli[i] < 0x20 || cli[i] == 0x7f do return nil, "the path of Deckhand's command has control characters"
 	if plugin == "" || !filepath.is_abs(plugin) do return nil, "Deckhand's Copilot plugin (integrations/copilot) is missing from this build: rebuild Deckhand"
@@ -194,6 +194,7 @@ copilot_args :: proc(cli, plugin, session_id: string, user: []string = nil, extr
 	}
 	append(&out, "--additional-mcp-config", copilot_mcp_config(cli))
 	append(&out, "--session-id", session_id)
+	append(&out, ..extra_flags)
 	append(&out, ..user)
 	return out[:], ""
 }

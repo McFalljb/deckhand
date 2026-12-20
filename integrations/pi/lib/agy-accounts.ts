@@ -827,7 +827,7 @@ export function ensureNoToolsAgent(geminiHome: string): boolean {
  * one already there is left as it is), nothing is linked into it, no hooks.json or agents file is
  * written and its mode is never changed; it must exist.
  */
-export function prepareProfile(root: string, a: Account, home = os.homedir(), opts?: { noTools?: boolean; piAgent?: boolean }): Profile {
+export function prepareProfile(root: string, a: Account, home = os.homedir(), opts?: { noTools?: boolean; piAgent?: boolean; managedOnly?: boolean }): Profile {
 	const p = profileOf(root, a);
 	if (p.inPlace) {
 		if (!fs.statSync(p.geminiHome, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`The folder of the Antigravity account "${a.name}" is not there: ${p.geminiHome}`);
@@ -842,7 +842,9 @@ export function prepareProfile(root: string, a: Account, home = os.homedir(), op
 	writeSettings(p, a);
 	// Only core may mount or withdraw config/plugins/deckhand-skills.
 	// USER_CONFIG must not include plugins or recreate a withdrawn link.
-	linkUserConfig(p.geminiHome, path.join(home, ".gemini"));
+	const userGemini = path.join(home, ".gemini");
+	if (opts?.managedOnly) unlinkUserConfig(p.geminiHome, userGemini);
+	else linkUserConfig(p.geminiHome, userGemini);
 	const deckhandFirstHook = ensureDeckhandFirstHook(p.geminiHome);
 	const piAgent = !opts?.noTools && opts?.piAgent !== false && ensurePiAgent(p.geminiHome);
 	const noToolsAgent = opts?.noTools === true && ensureNoToolsAgent(p.geminiHome);
@@ -889,6 +891,54 @@ export function linkUserConfig(profile: string, userGemini: string) {
 			} else if (st) continue; // a file the profile has of its own
 			fs.mkdirSync(path.dirname(link), { recursive: true, mode: 0o700 });
 			fs.symlinkSync(target, link);
+		} catch {}
+	}
+}
+
+/** Removes USER_CONFIG symlinks pointing into userGemini when managed-only isolation is active; never deletes real files or dirs. */
+export function unlinkUserConfig(profile: string, userGemini: string) {
+	try {
+		const profSt = fs.lstatSync(profile);
+		if (!profSt.isDirectory() || profSt.isSymbolicLink()) return;
+	} catch {
+		return;
+	}
+	let realUserGemini = userGemini;
+	try {
+		realUserGemini = fs.realpathSync(userGemini);
+	} catch {}
+	for (const segs of USER_CONFIG) {
+		// Verify every intermediate directory from the managed profile root down to the link's parent
+		// is a real directory (not a symlink) so a symlinked subdir can never unlink files elsewhere.
+		let cur = profile;
+		let parentSafe = true;
+		for (let i = 0; i < segs.length - 1; i++) {
+			cur = path.join(cur, segs[i]);
+			try {
+				const pst = fs.lstatSync(cur);
+				if (!pst.isDirectory() || pst.isSymbolicLink()) {
+					parentSafe = false;
+					break;
+				}
+			} catch {
+				parentSafe = false;
+				break;
+			}
+		}
+		if (!parentSafe) continue;
+		const link = path.join(profile, ...segs), target = path.join(userGemini, ...segs);
+		const realTarget = path.join(realUserGemini, ...segs);
+		try {
+			const st = fs.lstatSync(link);
+			if (!st.isSymbolicLink()) continue;
+			const resolved = path.resolve(path.dirname(link), fs.readlinkSync(link));
+			let realResolved = resolved;
+			try {
+				realResolved = fs.realpathSync(resolved);
+			} catch {}
+			if (resolved === target || resolved === realTarget || realResolved === realTarget) {
+				fs.unlinkSync(link);
+			}
 		} catch {}
 	}
 }

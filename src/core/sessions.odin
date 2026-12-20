@@ -124,7 +124,7 @@ scan_projects :: proc(scan: ^Scan_Result) {
 // name across scans (matched by cwd); projects added by hand that have no
 // sessions yet stay at the top. The Chats entry (when Deckhand has a data
 // dir) is last. Takes ownership of `scan`.
-apply_scan :: proc(scan: ^Scan_Result) {
+apply_scan :: proc(scan: ^Scan_Result, claude := true) {
 	heap := context.allocator
 	context.allocator = virtual.arena_allocator(&scan.arena)
 	kept := make([dynamic]Project)
@@ -223,7 +223,7 @@ apply_scan :: proc(scan: ^Scan_Result) {
 	} else if p != nil && p.dir != "" do scan_sessions(p^, &budget)
 	else do clear(&state.sessions)
 	scan_chats(&budget)
-	claude_disk_rescan() // Claude Code's transcripts of the selected project and Chats (claude_disk.odin)
+	if claude do claude_disk_rescan() // Claude Code's transcripts of the selected project and Chats (claude_disk.odin)
 }
 
 // A copy of s that lives as long as the project list (Project fields).
@@ -265,7 +265,7 @@ rescan_now :: proc(claude := true) {
 		claude_rescan_again = true
 		scan := new(Scan_Result)
 		scan_projects(scan)
-		apply_scan(scan)
+		apply_scan(scan, claude = claude)
 		return
 	}
 	claude_scan_prepare() // each account's folder, for the scan (claude_disk.odin)
@@ -274,7 +274,7 @@ rescan_now :: proc(claude := true) {
 	if !claude do claude_scan_clear()
 	scan := new(Scan_Result)
 	scan_projects(scan)
-	apply_scan(scan)
+	apply_scan(scan, claude = claude)
 }
 
 // Where pi keeps the sessions of `cwd` in its default store (temp):

@@ -5979,3 +5979,64 @@ services_log_rotation_resets :: proc(t: ^testing.T) {
 	for a in proof_svc_log.asks do testing.expectf(t, a == "0:", "each read asks for the end, no position: %v", proof_svc_log.asks[:])
 	testing.expect_value(t, len(proof_svc_log.asks), 5)
 }
+
+// Layout-phase work that updates a window view after ui_bridge_sync_views (such as job_panel_read
+// rereading a saved job note when the inline form closes, or save_after_change activating Save)
+// sets app.redraw = true expecting a follow-up frame. The frame loop must preserve that request
+// across frame_redraw_finish() instead of clobbering app.redraw to false, and then settle back to
+// idle (!app.redraw) once the updated view is synced.
+@(test)
+job_detail_save_preserves_followup_redraw :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !proof_setup(t) do return
+	dir := proof_data_dir("jobredraw")
+	defer proof_rm(dir)
+	old := state^
+	defer state^ = old
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	prev := ui_bridge_live
+	defer ui_bridge_live = prev
+	saved_redraw := app.redraw
+	defer app.redraw = saved_redraw
+	defer toast_clear()
+	if !seq_open(t, &b, dir) do return
+
+	// Write Alpha's initial note and select Alpha (via Beta -> Alpha so job_panel_read loads it).
+	_ = os.write_entire_file(seq_ctx.note, transmute([]u8)seq_ctx.text)
+	seq_click(&b, "name", "job:b")
+	seq_settle(t, &b)
+	seq_click(&b, "name", "job:a")
+	seq_settle(t, &b)
+	prompt_text :: proc(b: ^UI_Host_Bridge) -> string {
+		tr := ui_bridge_tree(b)
+		at := proof_find(tr, "step", proof_find(tr, "job_details:a"))
+		p := proof_find(tr, "prompt", at)
+		return p != 0 ? uiir.str_get(tr, tr.nodes[p].text) : ""
+	}
+	testing.expect_value(t, prompt_text(&b), "Check the build.")
+
+	// Simulate saving the edited note on disk while the tree commits a new generation (form closing
+	// or appearance reload): layout runs job_panel_read() AFTER ui_bridge_sync_views(), updating
+	// b.job_detail and requesting a follow-up frame via app.redraw = true.
+	edited := core.job_template("a", "Alpha", "manual", "Check the release build.", "~", "2026-12-01", "none")
+	_ = os.write_entire_file(seq_ctx.note, transmute([]u8)edited)
+	state.settings.appearance = state.settings.appearance == .Light ? .Dark : .Light
+	state.version += 1
+
+	// Frame 1: consumes app.redraw, syncs views (old job_detail), reloads & runs job_panel_read().
+	app.redraw = false
+	_ = ui_bridge_live_layout(PROOF_W, SEQ_H)
+	frame_redraw_finish()
+	testing.expect(t, app.redraw, "follow-up redraw requested by job_panel_read must survive frame_redraw_finish")
+
+	// Follow-up frame(s): only run while app.redraw stays true, mirroring main.odin's `if !app.redraw do return`.
+	for _ in 0 ..< 4 {
+		if !app.redraw do break
+		app.redraw = false
+		_ = ui_bridge_live_layout(PROOF_W, SEQ_H)
+		frame_redraw_finish()
+	}
+	testing.expect_value(t, prompt_text(&b), "Check the release build.")
+	testing.expect(t, !app.redraw, "settled frame returns to idle")
+}

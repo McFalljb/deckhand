@@ -579,6 +579,7 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 		seen[key] = true
 		str :: proc(ev: Toml_Event) -> (string, bool, string) {
 			if !ev.is_string do return "", false, fmt.tprintf("%s must be a string", ev.key)
+			if strings.index_byte(ev.value, 0) >= 0 do return "", false, fmt.tprintf("%s holds a NUL byte", ev.key)
 			return ev.value, true, ""
 		}
 		switch key {
@@ -601,7 +602,10 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 			if len(arr) == 0 || arr[0] == "" do return {}, false, "argv is empty"
 			if len(arr) > SERVICE_ARGV_MAX do return {}, false, "argv has more than 64 items"
 			n := 0
-			for a in arr do n += len(a)
+			for a in arr {
+				if strings.index_byte(a, 0) >= 0 do return {}, false, "argv holds a NUL byte"
+				n += len(a)
+			}
 			if n > SERVICE_ARGV_BYTES do return {}, false, "argv is longer than 16 KiB"
 			if strings.index_byte(arr[0], '/') >= 0 && !strings.has_prefix(arr[0], "/") do return {}, false, "argv[0] must be a program name or an absolute path"
 			out.argv = arr

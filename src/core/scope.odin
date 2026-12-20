@@ -776,30 +776,36 @@ scope_parse_csv_fields :: proc(projects_csv, harnesses_csv, models_csv: string, 
 // If `scope.invalid` is true, re-emits preserved raw invalid lines (or a fail-closed marker)
 // so formatting an invalid scope can NEVER silently drop the invalid axis and become global.
 scope_format_lines :: proc(b: ^strings.Builder, scope: Artifact_Scope) {
-	if len(scope.projects) > 0 {
-		strings.write_string(b, "scope_projects: ")
-		for p, i in scope.projects {
-			if i > 0 do strings.write_string(b, ", ")
-			strings.write_string(b, one_line(p, context.temp_allocator))
+	write_axis :: proc(b: ^strings.Builder, key: string, items: []string) {
+		if len(items) == 0 do return
+		vb := strings.builder_make(context.temp_allocator)
+		for item, i in items {
+			if i > 0 do strings.write_string(&vb, ", ")
+			strings.write_string(&vb, one_line(item, context.temp_allocator))
+		}
+		csv := strings.to_string(vb)
+		strings.write_string(b, key)
+		strings.write_string(b, ": ")
+		needs_q := len(csv) > 0 && (csv[0] == ' ' || csv[0] == '\t' || csv[len(csv) - 1] == ' ' || csv[len(csv) - 1] == '\t')
+		if !needs_q {
+			for c in transmute([]u8)csv {
+				if c == '#' || c == '"' || c == '\'' || c == '\\' {
+					needs_q = true
+					break
+				}
+			}
+		}
+		if needs_q {
+			strings.write_string(b, fm_quote_double(csv, allocator = context.temp_allocator))
+		} else {
+			strings.write_string(b, csv)
 		}
 		strings.write_byte(b, '\n')
 	}
-	if len(scope.harnesses) > 0 {
-		strings.write_string(b, "scope_harnesses: ")
-		for h, i in scope.harnesses {
-			if i > 0 do strings.write_string(b, ", ")
-			strings.write_string(b, one_line(h, context.temp_allocator))
-		}
-		strings.write_byte(b, '\n')
-	}
-	if len(scope.models) > 0 {
-		strings.write_string(b, "scope_models: ")
-		for m, i in scope.models {
-			if i > 0 do strings.write_string(b, ", ")
-			strings.write_string(b, one_line(m, context.temp_allocator))
-		}
-		strings.write_byte(b, '\n')
-	}
+
+	write_axis(b, "scope_projects", scope.projects)
+	write_axis(b, "scope_harnesses", scope.harnesses)
+	write_axis(b, "scope_models", scope.models)
 	if scope.invalid {
 		if len(scope.raw_invalid_lines) > 0 {
 			for raw in scope.raw_invalid_lines {

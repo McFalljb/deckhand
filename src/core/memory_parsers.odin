@@ -3798,28 +3798,37 @@ codex_sed_is_readonly_print_expr :: proc(expr: string) -> bool {
 
 // Checks whether a single shell command segment is strictly a read-only file viewer
 // (cat, head, tail, less, more, bat, nl, or sed in strict read-only print form
-// `sed -n '<N>[,<M>]p' <path>`) with no unquoted output redirection (`>` / `>>`).
-@(private = "package")
-codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
+// `sed -n '<N>[,<M>]p' [--] <path>`) with no unquoted output redirection (`>` / `>>`)
+// and no executable command substitution (`$(...)` or `` `...` `` unquoted or inside `"..."`).
+// Returns the non-comment operand tokens to inspect for managed SKILL.md paths.
+@(private = "file")
+codex_shell_seg_readonly_args :: proc(seg: string) -> (paths: []string, ok: bool) {
 	s := strings.trim_space(seg)
-	if s == "" do return false
+	if s == "" do return nil, false
 
-	// Reject any unquoted output redirection (`>`, `>>`, `1>`, etc.).
+	// Reject any unquoted output redirection (`>`, `>>`, `1>`, etc.) and any unquoted or
+	// double-quoted command substitution (`$(...)` or backticks); stop at unquoted `#` comments.
 	quote: u8 = 0
 	for i := 0; i < len(s); i += 1 {
 		ch := s[i]
-		if quote != 0 {
-			if ch == '\\' && quote == '"' && i + 1 < len(s) { i += 1; continue }
-			if ch == quote do quote = 0
+		if quote == '\'' {
+			if ch == '\'' do quote = 0
+			continue
+		}
+		if quote == '"' {
+			if ch == '\\' && i + 1 < len(s) { i += 1; continue }
+			if ch == '"' { quote = 0; continue }
+			if ch == '`' || (ch == '$' && i + 1 < len(s) && s[i + 1] == '(') do return nil, false
 			continue
 		}
 		if ch == '\\' && i + 1 < len(s) { i += 1; continue }
 		if ch == '\'' || ch == '"' { quote = ch; continue }
-		if ch == '>' do return false
+		if ch == '#' && (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t' || s[i - 1] == '\r' || s[i - 1] == '\n') do break
+		if ch == '>' || ch == '`' || (ch == '$' && i + 1 < len(s) && s[i + 1] == '(') do return nil, false
 	}
 
 	toks, terr := shell_tokenize_texts(s, SHELL_MODE_STANDARD, strict = true)
-	if terr != .None || len(toks) < 2 do return false
+	if terr != .None || len(toks) < 2 do return nil, false
 
 	fi := 0
 	for fi < len(toks) {
@@ -3835,39 +3844,48 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 		}
 		break
 	}
-	if fi >= len(toks) do return false
+	if fi + 1 >= len(toks) do return nil, false
 
 	raw_exe := toks[fi]
 	slash := strings.last_index_byte(raw_exe, '/')
 	base := strings.to_lower(slash >= 0 ? raw_exe[slash + 1:] : raw_exe, context.temp_allocator)
 	switch base {
 	case "cat", "head", "tail", "less", "more", "bat", "nl":
-		return true
+		return toks[fi + 1:], true
 	case "sed":
 		// Strict allowlist: accept ONLY read-only print form `sed -n '<N>[,<M>]p' [--] <path>`
 		// (rejects -I, -i, -i.bak, `s/x/y/w ...`, GNU `e`, extra flags, etc.).
 		args := toks[fi + 1:]
-		path_arg := ""
+		path_idx := -1
 		if len(args) == 3 && args[0] == "-n" && codex_sed_is_readonly_print_expr(args[1]) {
-			path_arg = args[2]
+			path_idx = 2
 		} else if len(args) == 4 && args[0] == "-n" && codex_sed_is_readonly_print_expr(args[1]) && args[2] == "--" {
-			path_arg = args[3]
+			path_idx = 3
 		}
-		if path_arg == "" || strings.has_prefix(path_arg, "-") do return false
-		return true
+		if path_idx < 0 || args[path_idx] == "" || strings.has_prefix(args[path_idx], "-") do return nil, false
+		return args[path_idx:path_idx + 1], true
 	}
-	return false
+	return nil, false
+}
+
+@(private = "package")
+codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
+	_, ok := codex_shell_seg_readonly_args(seg)
+	return ok
 }
 
 // Splits a Codex shell command quote-aware on `;`, `&&`, `||`, `|`, `\n` and extracts managed
-// SKILL.md reads ONLY from segments running an allowlisted read-only viewer.
-@(private = "file")
+// SKILL.md reads ONLY from parsed non-comment operand tokens of allowlisted read-only viewers.
+@(private = "package")
 codex_extract_shell_readonly_skill_reads :: proc(cmd: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if cmd == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
 	segs := shell_split_segments(cmd, SHELL_MODE_STANDARD)
 	for seg in segs {
-		if codex_shell_seg_is_readonly_viewer(seg) {
-			codex_extract_managed_skill_reads(seg, roots, dst, alloc)
+		if paths, ok := codex_shell_seg_readonly_args(seg); ok {
+			for p in paths {
+				if p == "" || strings.has_prefix(p, "-") do continue
+				codex_extract_managed_skill_reads(p, roots, dst, alloc)
+			}
 		}
 	}
 }

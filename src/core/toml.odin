@@ -159,12 +159,12 @@ toml_unescape_basic :: proc(
 			case 'u':
 				if i + 6 > len(s) do return "", false
 				r, rok := toml_parse_hex_rune(s[i + 2:i + 6])
-				if !rok do return "", false
+				if !rok || r == 0 do return "", false
 				strings.write_rune(&b, r); i += 6
 			case 'U':
 				if i + 10 > len(s) do return "", false
 				r, rok := toml_parse_hex_rune(s[i + 2:i + 10])
-				if !rok do return "", false
+				if !rok || r == 0 do return "", false
 				strings.write_rune(&b, r); i += 10
 			case ' ', '\t', '\r', '\n':
 				if !multiline do return "", false
@@ -608,6 +608,15 @@ toml_scan_next :: proc(it: ^Toml_Scan_Iter, allocator := context.temp_allocator)
 					}
 				}
 				i += 1
+			}
+			if depth != 0 {
+				strings.builder_destroy(&ab)
+				line_end := k_start
+				for line_end < n && s[line_end] != '\n' do line_end += 1
+				raw_line := strings.trim_space(toml_strip_comment(s[k_start:line_end]))
+				it.failed = true
+				it.pos = n
+				return {kind = .Malformed, raw = raw_line}, true
 			}
 			trail_start := i
 			for i < n && s[i] != '\n' do i += 1

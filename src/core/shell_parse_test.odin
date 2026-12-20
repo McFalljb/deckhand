@@ -191,14 +191,29 @@ shell_parse_segments_redirects_heredocs_and_subshells :: proc(t: ^testing.T) {
 	testing.expect(t, rt_ok && rt_e3 == "" && slice.equal(rt_sv, tricky))
 
 	// Codex readonly viewer uses standard POSIX semantics: preserves empty quoted tokens (so
-	// `sed -n '1p' "" path` is rejected as invalid 4-arg sed), rejects invalid env-var syntax
-	// and unclosed quotes, and keeps command substitutions intact in segment splitting.
+	// `sed -n '1p' "" path` is rejected as invalid 4-arg sed), rejects invalid env-var syntax,
+	// unclosed quotes, and unquoted/double-quoted command substitutions, and ignores `#` comments
+	// when extracting read skill paths.
 	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`sed -n '1p' "" /root/skills/slug/SKILL.md`))
 	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`\"=/R/other/SKILL.md)tail1p more `))
 	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`cat "unclosed /root/skills/slug/SKILL.md`))
+	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`X=$(touch /tmp/marker) cat /root/skills/slug/SKILL.md`))
+	testing.expect(t, !codex_shell_seg_is_readonly_viewer(`X="$(touch /tmp/marker)" cat /root/skills/slug/SKILL.md`))
+	testing.expect(t, !codex_shell_seg_is_readonly_viewer("X=`touch /tmp/marker` cat /root/skills/slug/SKILL.md"))
+	testing.expect(t, !codex_shell_seg_is_readonly_viewer("X=\"`touch /tmp/marker`\" cat /root/skills/slug/SKILL.md"))
 	testing.expect(t, codex_shell_seg_is_readonly_viewer(`FOO=1 cat /root/skills/slug/SKILL.md`))
+	testing.expect(t, codex_shell_seg_is_readonly_viewer(`X='$(literal)' cat /root/skills/slug/SKILL.md`))
+	testing.expect(t, codex_shell_seg_is_readonly_viewer(`X="\$(literal)" cat /root/skills/slug/SKILL.md`))
 	viewer_segs := shell_split_segments("cat `echo a; echo b` /R/slug/SKILL.md", SHELL_MODE_STANDARD)
 	testing.expect_value(t, len(viewer_segs), 1)
+
+	// Commented skill paths after `#` must NOT be credited as read by a readonly viewer.
+	comment_dst := make([dynamic]string, context.temp_allocator)
+	codex_extract_shell_readonly_skill_reads("sed -n 1p /tmp/other # /R/skills/commented-skill/SKILL.md", {"/R/skills"}, &comment_dst, context.temp_allocator)
+	testing.expectf(t, len(comment_dst) == 0, "commented skill path must not be credited, got: %v", comment_dst[:])
+	real_dst := make([dynamic]string, context.temp_allocator)
+	codex_extract_shell_readonly_skill_reads("sed -n '1p' /R/skills/real-skill/SKILL.md # /R/skills/commented-skill/SKILL.md", {"/R/skills"}, &real_dst, context.temp_allocator)
+	testing.expectf(t, len(real_dst) == 1 && real_dst[0] == "real-skill", "real skill credited without commented skill, got: %v", real_dst[:])
 }
 
 @(test)

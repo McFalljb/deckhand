@@ -59,9 +59,12 @@ toml_strings_standard_and_roundtrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, v, "raw \\n text''")
 	}
 
-	// Standard TOML still rejects invalid escapes, disallowed control chars, surrogates, >5 quotes,
-	// unclosed strings, trailing junk, and multiline when disabled.
+	// Standard TOML still rejects invalid escapes, NUL unicode escapes (\u0000 / \U00000000),
+	// disallowed control chars, surrogates, >5 quotes, unclosed strings, trailing junk, and
+	// multiline when disabled.
 	bad_strings := []string{
+		`"\u0000"`,
+		`"\U00000000"`,
 		`"\uD800"`,
 		`"\U00110000"`,
 		`"\u123"`,
@@ -86,8 +89,16 @@ toml_strings_standard_and_roundtrip :: proc(t: ^testing.T) {
 		testing.expect(t, !ok_six, "6 consecutive closing quotes must be rejected")
 	}
 
-	// Exhaustive toml_quote_string round-trip across every ASCII byte 0..127 + multibyte UTF-8.
-	for b in 0 ..< 128 {
+	// Exhaustive toml_quote_string round-trip across ASCII bytes 1..127 + multibyte UTF-8;
+	// byte 0x00 quotes as \u0000 and is refused on decode so NUL can never sneak past raw checks.
+	{
+		q0, q0_ok := toml_quote_string("pre\x00post", alloc)
+		testing.expect(t, q0_ok && q0 == `"pre\u0000post"`)
+		p0, p0_ok := toml_parse_string(q0, alloc)
+		testing.expect(t, !p0_ok && p0 == "", "NUL escape \\u0000 must be refused on decode")
+		delete(q0, alloc)
+	}
+	for b in 1 ..< 128 {
 		orig := fmt.tprintf("pre%cpost", byte(b))
 		quoted, qok := toml_quote_string(orig, alloc)
 		testing.expectf(t, qok, "quote byte 0x%02x", b)
@@ -237,11 +248,19 @@ toml_unified_scanner_and_caller_validation :: proc(t: ^testing.T) {
 	delete(fm.mode, alloc)
 	delete(body, alloc)
 
-	// Malformed quoted string or trailing junk in root fails cleanly with zero leaks.
+	// Malformed quoted string, trailing junk, or unclosed multiline array in root fails cleanly with zero leaks.
 	_, _, bad_ok := subagent_parse_codex_toml("name = \"ok\"\ndescription = \"unclosed\n", alloc)
 	testing.expect(t, !bad_ok, "unclosed quoted string in root must fail")
 	_, _, junk_ok := subagent_parse_codex_toml("name = \"ok\" junk\n", alloc)
 	testing.expect(t, !junk_ok, "trailing junk after quoted string must fail")
+	_, _, arr_unclosed_ok := subagent_parse_codex_toml("name = \"ok\"\ntools = [\n  \"bash\"\nsandbox_mode = \"read-only\"\n", alloc)
+	testing.expect(t, !arr_unclosed_ok, "unclosed multiline array must fail instead of swallowing subsequent keys")
+	{
+		it_u := toml_scan_iter_init("tools = [\n  \"bash\"\nsandbox_mode = \"read-only\"\n", allocator = alloc)
+		ev_u, ok_u := toml_scan_next(&it_u, alloc)
+		testing.expect(t, ok_u && ev_u.kind == .Malformed && it_u.failed, "unclosed multiline array must emit .Malformed and set failed")
+		toml_scan_iter_destroy(&it_u, alloc)
+	}
 
 	// 2. Full-document Toml_Scan_Iter emits Table, Key_Value (including multiline arrays with comments), and Malformed.
 	doc := "\xef\xbb\xbfa = \"1\"\r\n[sec.\"x\"]\narr = [\n  'one', # item comment\n  \"two]\", # bracket in string\n]\nbad line\n"
@@ -303,6 +322,9 @@ toml_unified_scanner_and_caller_validation :: proc(t: ^testing.T) {
 		"name = \"demo\"\ncmd = \"echo hi\"\nports = [8787, 8787]\n",
 		"name = \"\"\"\nline1\nline2\"\"\"\ncmd = \"echo hi\"\n",
 		"name = \"bad\\q\"\ncmd = \"echo hi\"\n",
+		"name = \"demo\"\nargv = [\"/bin/echo\", \"before\\u0000after\"]\n",
+		"name = \"demo\"\ncmd = \"echo hi\"\ncwd = \"..\\u0000x\"\n",
+		"name = \"demo\"\ncmd = \"echo \\U00000000hi\"\n",
 	}) {
 		_, bok, _ := service_spec_parse(bad_svc)
 		testing.expectf(t, !bok, "service_spec_parse must reject %q", bad_svc)

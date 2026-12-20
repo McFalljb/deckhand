@@ -388,11 +388,25 @@ frontmatter_roundtrip_and_zero_memory_leaks :: proc(t: ^testing.T) {
 		testing.expect_value(t, adopt_fm.thinking, "high")
 	}
 
-	// Scope CSV uses unified YAML unquoting (`''` in single quotes, `\\` in double quotes, `#` comments stripped).
+	// Scope CSV uses unified YAML unquoting (`''` in single quotes, `\\` in double quotes, `#` comments stripped),
+	// and scope_format_lines round-trips paths containing `#` (e.g. `"/tmp/project #2"`) losslessly.
 	sc_bs, sc_bs_ok, sc_bs_err := scope_parse_axis_csv("scope_projects", `"/tmp/a\\b" # comment`, context.temp_allocator)
 	testing.expect(t, sc_bs_ok && sc_bs_err == "" && len(sc_bs) == 1 && sc_bs[0] == `/tmp/a\b`)
 	sc_sq, sc_sq_ok, sc_sq_err := scope_parse_axis_csv("scope_projects", `'/tmp/it''s'`, context.temp_allocator)
 	testing.expect(t, sc_sq_ok && sc_sq_err == "" && len(sc_sq) == 1 && sc_sq[0] == `/tmp/it's`)
+	{
+		sc_orig: Artifact_Scope
+		testing.expect(t, scope_parse_line(&sc_orig, "scope_projects", `"/tmp/project #2"`))
+		testing.expect(t, !sc_orig.invalid && len(sc_orig.projects) == 1 && sc_orig.projects[0] == "/tmp/project #2")
+		sb := strings.builder_make(context.temp_allocator)
+		scope_format_lines(&sb, sc_orig)
+		formatted := strings.to_string(sb)
+		val_line := strings.trim_space(strings.trim_prefix(strings.trim_suffix(formatted, "\n"), "scope_projects:"))
+		sc_rt: Artifact_Scope
+		testing.expect(t, scope_parse_line(&sc_rt, "scope_projects", val_line))
+		testing.expectf(t, !sc_rt.invalid && len(sc_rt.projects) == 1 && sc_rt.projects[0] == "/tmp/project #2",
+			"scope_format_lines round-trip for # path failed: formatted=%q got=%v", formatted, sc_rt.projects)
+	}
 
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)

@@ -321,8 +321,7 @@ when ODIN_TEST {
 		fresh := fmt.tprintf("%s/USER.md", memory_store_dir())
 		FRESH_BODY :: "- fsnap miss test\n"
 		testing.expect(t, tk_write(fresh, FRESH_BODY))
-		g := fsnap_gen()
-		testing.expect(t, fsnap_wait(g) && fsnap_wait(g + 1), "a pass begun after the write sees the file appear")
+		testing.expect(t, fsnap_next_pass(), "a pass begun after the write sees the file appear")
 		ui_window_view() // no timer: the snapshot moved
 		testing.expect(t, ui_sup.cp_waiting, "the new file is a miss: the gather is dropped")
 		testing.expect_value(t, ui_sup.cp.atlas.memory.capacities.user_used, last)
@@ -504,12 +503,16 @@ when ODIN_TEST {
 		testing.expect(t, os.exists(grants), "the next load migrates and saves")
 	}
 
-	// A pass (begun after now) has been published: what a gather missed is in the snapshot.
+	// A pass (begun after now) has been published: what a gather missed is in the snapshot. The
+	// thread woken for each (one under way may have begun before now), not FSNAP_EVERY's timer.
 	@(private = "file")
 	fsnap_next_pass :: proc() -> bool {
 		_ = fsnap_ready() // (starts the thread)
 		g := fsnap_gen()
-		return fsnap_wait(g) && fsnap_wait(g + 1)
+		fsnap_wake()
+		if !fsnap_wait(g) do return false
+		fsnap_wake()
+		return fsnap_wait(g + 1)
 	}
 
 	// Each reader's own cap, whatever the others ask (a reference twin: the disk's read under the

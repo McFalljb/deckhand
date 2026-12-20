@@ -3471,12 +3471,14 @@ can turn Agent memory on or off.
 **Linked memory projects.** Project tabs start with only their own transcripts and Recent
 Sessions. On your Mac, open **Project Settings → Linked memory projects** and switch on a
 second local project to share them both ways (`set_project_memory_link`). Linking A to B and
-B to C does not link A to C. Account restrictions still apply. Turn the switch off to stop
-sharing on the next request; it cannot retract context an agent has already received.
+B to C does not link A to C. Account restrictions still apply, and project tabs can read tool
+output only from their own project. Turning a link off also discards pending `memory_query`
+results. It cannot retract context an agent has already received.
 
 Loaded `MEMORY.md` notes follow those same links. For example, `- [kind:fact project:keel] …`
 loads for Keel and its linked projects. The tag matches the project name or folder name,
-ignoring case. Untagged notes stay global. Atlas and the local user can see all projects.
+ignoring case. Untagged notes stay global. Atlas and the local user can see all projects
+unless they request a specific `project_id`.
 Upgrading from the former global switch creates no links.
 
 **Atlas's model…** (see [Its model](#its-model)), Atlas's prompt file `ATLAS.md` and

@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -818,6 +819,22 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	testing.expect(t, !memory_loaded_has_context(proj_alpha_tab), "foreign notes alone are not loaded context")
 	testing.expect(t, !strings.contains(run_command(Memory_Loaded{}, proj_alpha_tab).data, "beta-only"))
 
+	// Neither a non-ASCII label nor the basename produces a usable project tag.
+	unicode_root := fmt.tprintf("%s/プロジェクト", h.root)
+	os.make_directory_all(unicode_root)
+	append(&state.projects, Project{id = 40, cwd = unicode_root, name = "🚀"})
+	unicode_session := Open_Session{id = 400, project_id = 40, cwd = unicode_root}
+	append(&unicode_session.tabs, Tab{id = 401, kind = Pi_Tab{}})
+	append(&state.open_sessions, unicode_session)
+	unicode_tab := Caller{kind = .Panel, tab_id = 401}
+	testing.expect(t, tk_write(md, "- [project:alpha] foreign-only\n"))
+	r_unicode := run_command(Memory_Loaded{}, unicode_tab)
+	testing.expect(t, r_unicode.ok && !strings.contains(r_unicode.data, "foreign-only"))
+	testing.expect(t, !memory_loaded_has_context(unicode_tab))
+	pop(&state.open_sessions)
+	delete(unicode_session.tabs)
+	pop(&state.projects)
+
 	testing.expect(t, tk_write(md, "- prose project:Gamma is global\n- [kind:fact project:AlPhA] alpha-only\n" +
 		"- [project:BETA] beta-only\n- [project:PrOj-BeTa] beta-folder\n- [project:gamma] gamma-only\n"))
 	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
@@ -854,6 +871,8 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	beta_tool_id := mem_id(t, {query = "xproj_beta_tool_err_tok", role = "tool", all_accounts = true}, ui)
 
 	for caller in ([]Caller{ui, home_main}) {
+		narrow := run_command(Memory_Loaded{project_id = 10}, caller)
+		testing.expect(t, narrow.ok && strings.contains(narrow.data, "alpha-only") && !strings.contains(narrow.data, "beta-only") && !strings.contains(narrow.data, "gamma-only"))
 		loaded := run_command(Memory_Loaded{}, caller)
 		for token in ([]string{"alpha-only", "beta-only", "gamma-only", alpha_sid, beta_sid, gamma_sid}) do testing.expectf(t, loaded.ok && strings.contains(loaded.data, token), "unrestricted caller missing %s: %s", token, loaded.data)
 	}
@@ -942,14 +961,30 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	r_pq := run_command(Memory_Query{sql = "SELECT session_id FROM sessions ORDER BY session_id ASC", all_projects = true}, proj_alpha_tab)
 	testing.expect(t, r_ps.ok && strings.contains(r_ps.data, beta_sid) && !strings.contains(r_ps.data, work_sid))
 	testing.expect(t, r_pq.ok && strings.contains(r_pq.data, beta_sid) && !strings.contains(r_pq.data, work_sid))
-	if o, ok := mem_parse_data(t, run_command(Memory_Query{sql = "SELECT count(*) FROM events WHERE role = 'tool'", all_projects = true}, proj_alpha_tab).data); ok {
-		testing.expect_value(t, int(o["rows"].(json.Array)[0].(json.Array)[0].(json.Float)), 2)
+	// A peer filter must not become the caller's own root, even when the peer warms the cache.
+	beta_events := Memory_Query{sql = "SELECT body FROM events", project_id = 20}
+	own := run_command(beta_events, {kind = .Panel, tab_id = 201})
+	testing.expect(t, own.ok && strings.contains(own.data, "xproj_beta_tool_err_tok"))
+	peer := run_command(beta_events, proj_alpha_tab)
+	testing.expect(t, peer.ok && strings.contains(peer.data, "xproj_beta_tok") && !strings.contains(peer.data, "xproj_beta_tool_err_tok"))
+	if desc, ok := mem_parse_data(t, run_command(Memory_Describe{project_id = 20}, proj_alpha_tab).data); ok {
+		testing.expect(t, !bool(desc["tools_included"].(json.Boolean)))
+		testing.expect_value(t, int(desc["events_count"].(json.Float)), 2)
 	}
+	tools := run_command(Memory_Query{sql = "SELECT body FROM events WHERE role = 'tool'", all_projects = true}, proj_alpha_tab)
+	testing.expect(t, tools.ok && strings.contains(tools.data, "xproj_alpha_tool_err_tok") && !strings.contains(tools.data, "xproj_beta_tool_err_tok"))
+	normal := run_command(Memory_Read_Session{session_id = beta_sid}, proj_alpha_tab)
+	testing.expect(t, normal.ok && strings.contains(normal.data, "xproj_beta_tok") && !strings.contains(normal.data, "xproj_beta_tool_err_tok"))
+	own_read := run_command(Memory_Read_Session{session_id = alpha_sid, include_tools = true}, proj_alpha_tab)
+	testing.expect(t, own_read.ok && strings.contains(own_read.data, "xproj_alpha_tool_err_tok"))
 	r_po := run_command(Memory_Open{id = beta_prose_id}, proj_alpha_tab)
 	r_prs := run_command(Memory_Read_Session{session_id = beta_sid, from_turn = 1, to_turn = 5, include_tools = true}, proj_alpha_tab)
 	testing.expect(t, r_po.ok && strings.contains(r_po.data, "xproj_beta_tok") && !strings.contains(r_po.data, "bob@example.com") && strings.contains(r_po.data, MEMORY_FENCE_START))
-	testing.expect(t, strings.contains(run_command(Memory_Open{id = beta_tool_id}, proj_alpha_tab).data, "xproj_beta_tool_err_tok"))
-	testing.expect(t, r_prs.ok && strings.contains(r_prs.data, "xproj_beta_tool_err_tok") && !strings.contains(r_prs.data, "ghp_0123456789abcdef0123456789abcdef0123"))
+	testing.expect(t, !run_command(Memory_Open{id = beta_tool_id}, proj_alpha_tab).ok)
+	testing.expect(t, !r_prs.ok && !strings.contains(r_prs.data, "xproj_beta_tool_err_tok"))
+	script_tab := Caller{kind = .Script, tab_id = 101}
+	testing.expect(t, !memory_caller_may_expand_links(script_tab))
+	testing.expect(t, !run_command(Memory_Query{sql = "SELECT * FROM sessions", all_projects = true}, script_tab).ok)
 
 	for cmd in ([]Command{
 		Memory_Search{query = "xproj_work_tok", account = "Work"}, Memory_Search{query = "xproj_work_tok", all_accounts = true},
@@ -968,7 +1003,44 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 		}
 	}
 
+	// Unlink both while the worker is active and after it queues its result but before delivery.
+	for queued in ([]bool{false, true}) {
+		warm := run_command(beta_events, proj_alpha_tab)
+		testing.expect(t, warm.ok && strings.contains(warm.data, "xproj_beta_tok"))
+		_, _, cached := memory_query_cache_stats()
+		testing.expect(t, cached > 0)
+		@(static) refused: int
+		refused = 0
+		old_event := window.test_event
+		defer window.test_event = old_event
+		window.test_event = proc(ev: Event) {
+			if f, ok := ev.(Finished_Event); ok && f.request_id == 7801 {
+				if f.private && !f.result.ok && f.result.data == "" do refused += 1
+			}
+		}
+		hold: sync.Mutex
+		if !queued {
+			sync.lock(&hold)
+			sync.atomic_store(&memory_query_test_hold_mu, &hold)
+		}
+		pending := run_command(beta_events, proj_alpha_tab, request_id = 7801)
+		testing.expect(t, pending.ok && pending.pending)
+		if queued do testing.expect(t, memory_query_wait())
+		testing.expect(t, run_command(Set_Project_Memory_Link{10, 20, false}, ui).ok)
+		if !queued {
+			sync.atomic_store(&memory_query_test_hold_mu, nil)
+			sync.unlock(&hold)
+			testing.expect(t, memory_query_wait())
+		}
+		memory_query_tick()
+		testing.expect_value(t, refused, 1)
+		_, _, remaining := memory_query_cache_stats()
+		testing.expect_value(t, remaining, 0)
+		testing.expect(t, run_command(link, ui).ok)
+	}
+
 	// Restore paths, never transient ids. The old global flag alone grants nothing.
+	testing.expect(t, run_command(beta_events, proj_alpha_tab).ok)
 	saved_state := state
 	state = {}
 	defer {
@@ -978,13 +1050,14 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	}
 	persist.path = fmt.tprintf("%s/workspace.json", ddir)
 	testing.expect(t, tk_write(persist.path, `{"v":1,"settings":{"memory_cross_project":true,"atlas_learns":true}}`))
+	for edge in saved_state.settings.memory_project_links do memory_set_link(edge.a, edge.b, true)
+	saved := workspace_json()
 	persist_load()
+	_, _, after_restore := memory_query_cache_stats()
+	testing.expect_value(t, after_restore, 0)
 	testing.expect(t, state.settings.atlas_learns, "legacy workspace restored")
 	testing.expect_value(t, len(state.settings.memory_project_links), 0)
-	state.settings.memory_project_links = saved_state.settings.memory_project_links
-	saved := workspace_json()
 	testing.expect(t, strings.contains(saved, `"memory_project_links":[`) && !strings.contains(saved, "memory_cross_project") && tk_write(persist.path, saved))
-	state.settings.memory_project_links = nil
 	persist_load()
 	testing.expect_value(t, len(state.settings.memory_project_links), 2)
 	for edge, i in state.settings.memory_project_links {

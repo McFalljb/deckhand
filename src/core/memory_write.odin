@@ -2043,13 +2043,16 @@ memory_loaded_has_context :: proc(caller: Caller, harness := "") -> bool {
 	if !agent_memory_enabled() do return false
 	sc: Memory_Scope
 	err: string
-	sc.allowed_projects, sc.is_project_tab, err = memory_allowed_projects_for(caller)
+	sc.allowed_projects, sc.is_project_tab, sc.own_project, err = memory_allowed_projects_for(caller)
 	if err != "" do return false
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {
 		cs := scope_resolve_caller(caller, 0, harness, "")
 		if u, ok, e := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); e == "" && ok && memory_filter_loaded_md(u, cs) != "" do return true
-		if m, ok, e := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); e == "" && ok && memory_filter_loaded_md(m, cs, memory_loaded_tags(caller, sc)) != "" do return true
+		if m, ok, e := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); e == "" && ok {
+			tags, filter := memory_loaded_tags(sc)
+			if memory_filter_loaded_md(m, cs, tags, filter) != "" do return true
+		}
 	}
 	// Check in-memory claude_history and open_sessions BEFORE probing SQLite.
 	sessions := memory_collect_recent_sessions_in_memory(caller, sc)
@@ -2089,17 +2092,18 @@ memory_line_is_superseded :: proc(line: string) -> bool {
 }
 
 // Project slugs are metadata, not arbitrary occurrences of "project:" in the prose.
-// nil means unfiltered (USER.md, Atlas or the local user).
+// An empty tag set still filters: some project names have no ASCII slug.
 @(private = "file")
-memory_loaded_tags :: proc(caller: Caller, sc: Memory_Scope) -> map[string]bool {
-	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return nil
-	tags := make(map[string]bool, context.temp_allocator)
+memory_loaded_tags :: proc(sc: Memory_Scope) -> (tags: map[string]bool, filter: bool) {
+	filter = sc.is_project_tab || len(sc.allowed_projects) > 0
+	if !filter do return nil, false
+	tags = make(map[string]bool, context.temp_allocator)
 	for root in sc.allowed_projects {
 		for label in ([]string{memory_project_label(root), filepath.base(root)}) {
 			if tag := memory_sanitize_tag(label); tag != "" do tags[strings.to_lower(tag, context.temp_allocator)] = true
 		}
 	}
-	return tags
+	return tags, filter
 }
 
 @(private = "file")
@@ -2123,7 +2127,7 @@ memory_loaded_line_allowed :: proc(line: string, tags: map[string]bool) -> bool 
 // and skips legacy `(superseded ...)` lines so replaced bullets are never injected alongside replacements.
 // Untagged lines remain global and backward-compatible.
 @(private = "file")
-memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope, tags: map[string]bool = nil) -> string {
+memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope, tags: map[string]bool = nil, filter := false) -> string {
 	if raw == "" do return ""
 	lines := memory_split_lines_keep(raw)
 	if len(lines) == 0 do return ""
@@ -2131,7 +2135,7 @@ memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope, tags: map
 	kept := 0
 	for l in lines {
 		if memory_line_is_superseded(l) do continue
-		if tags != nil && !memory_loaded_line_allowed(l, tags) do continue
+		if filter && !memory_loaded_line_allowed(l, tags) do continue
 		if sc, has_scope := scope_parse_inline_tag(l); has_scope {
 			if !scope_matches(sc, cs.project_root, cs.harness, cs.model) do continue
 		}
@@ -2207,7 +2211,7 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	if enabled {
 		sc: Memory_Scope
 		err: string
-		sc.allowed_projects, sc.is_project_tab, err = memory_allowed_projects_for(caller, c.project_id)
+		sc.allowed_projects, sc.is_project_tab, sc.own_project, err = memory_allowed_projects_for(caller, c.project_id)
 		if err != "" do return fail(err), false
 		mem_dir := memory_store_dir()
 		if mem_dir != "" {
@@ -2216,7 +2220,8 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 				user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP, MEMORY_USER_REF_OVERHEAD_MAX)
 			}
 			if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
-				filtered_m := memory_filter_loaded_md(m, caller_scope, memory_loaded_tags(caller, sc))
+				tags, filter := memory_loaded_tags(sc)
+				filtered_m := memory_filter_loaded_md(m, caller_scope, tags, filter)
 				memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP, MEMORY_MEMORY_REF_OVERHEAD_MAX)
 			}
 		}

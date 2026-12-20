@@ -2610,6 +2610,7 @@ memory_sync_shutdown :: proc() {
 // Resets sync state between tests (shuts down and waits for any active worker first).
 memory_sync_reset :: proc() {
 	memory_sync_shutdown()
+	memory_auth_gen = 0
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync_auto_enabled = false
@@ -4027,6 +4028,7 @@ memory_excerpt_centered :: proc(body: string, query_tokens: []string, max_bytes 
 
 Memory_Scope :: struct {
 	is_project_tab: bool,
+	own_project:    string, // canonical tab root, independent of links and requested filters
 	allowed_projects: []string, // canonical roots; empty only for unrestricted non-project callers
 	claude_account: string, // allowed Claude account dir when !all_accounts
 	codex_account:  string, // allowed Codex account dir when !all_accounts
@@ -4143,33 +4145,37 @@ memory_caller_project_session :: proc(caller: Caller) -> (s: ^Open_Session, is_p
 	return nil, false
 }
 
+memory_caller_may_expand_links :: proc(caller: Caller) -> bool {
+	return caller.kind != .Mod && caller.kind != .Script && !caller_from_hub(caller) && !caller_from_web(caller)
+}
+
 // Resolve the caller's project boundary once, before any requested filter. Only direct edges
 // count: a link between B and C must not extend A's access via B.
-memory_allowed_projects_for :: proc(caller: Caller, project_id := u64(0), all_projects := false) -> (allowed: []string, is_proj: bool, err: string) {
+memory_allowed_projects_for :: proc(caller: Caller, project_id := u64(0), all_projects := false) -> (allowed: []string, is_proj: bool, own, err: string) {
 	s: ^Open_Session
 	s, is_proj = memory_caller_project_session(caller)
 	if is_proj {
-		if s == nil do return nil, true, "calling tab has no session"
-		own := scope_canonical_project(s.cwd)
-		if own == "" do return nil, true, "calling tab has no project root"
+		if s == nil do return nil, true, "", "calling tab has no session"
+		own = scope_canonical_project(s.cwd)
+		if own == "" do return nil, true, "", "calling tab has no project root"
 		roots := make([dynamic]string, context.temp_allocator)
 		append(&roots, own)
-		if caller.kind != .Mod && !caller_from_hub(caller) && !caller_from_web(caller) {
+		if memory_caller_may_expand_links(caller) {
 			for link in state.settings.memory_project_links {
 				if peer := memory_link_peer(link, own); peer != "" do append(&roots, peer)
 			}
 		}
 		allowed = roots[:]
-		if all_projects && len(allowed) == 1 do return nil, true, "all_projects requires a linked project"
+		if all_projects && len(allowed) == 1 do return nil, true, "", "all_projects requires a linked project"
 	} else if all_projects {
-		if !memory_is_local_user(caller) && !memory_caller_is_atlas(caller) do return nil, false, "all_projects is not allowed"
-		return nil, false, ""
+		if !memory_is_local_user(caller) && !memory_caller_is_atlas(caller) do return nil, false, "", "all_projects is not allowed"
+		return nil, false, "", ""
 	}
 	if project_id != 0 {
 		p := find_project(project_id)
-		if p == nil do return nil, is_proj, "no such project"
+		if p == nil do return nil, is_proj, "", "no such project"
 		root := scope_canonical_project(p.cwd)
-		if root == "" || (is_proj && list_index(allowed, root) < 0) do return nil, is_proj, "project out of scope"
+		if root == "" || (is_proj && list_index(allowed, root) < 0) do return nil, is_proj, "", "project out of scope"
 		allowed = make([]string, 1, context.temp_allocator)
 		allowed[0] = root
 	}
@@ -4187,7 +4193,7 @@ memory_caller_may_scoped_query :: proc(caller: Caller, project_id: u64, account:
 	if all_accounts do return false
 	if _, is_proj := memory_caller_project_session(caller); !is_proj do return !all_projects
 	if account != "" do return false
-	_, _, err := memory_allowed_projects_for(caller, project_id, all_projects)
+	_, _, _, err := memory_allowed_projects_for(caller, project_id, all_projects)
 	return err == ""
 }
 
@@ -4205,7 +4211,7 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 		return sc, "all_accounts is only allowed for the local user or Atlas"
 	}
 
-	sc.allowed_projects, sc.is_project_tab, err = memory_allowed_projects_for(caller, c.project_id, c.all_projects)
+	sc.allowed_projects, sc.is_project_tab, sc.own_project, err = memory_allowed_projects_for(caller, c.project_id, c.all_projects)
 	if err != "" do return sc, err
 	if sc.is_project_tab {
 		if c.account != "" do return sc, "project tabs cannot search another account"
@@ -4396,6 +4402,15 @@ memory_project_label :: proc(project_path: string) -> string {
 				rp := fs_real(p.cwd)
 				if rp != "" && rp != p.cwd && !(rp in memory_project_label_cache.labels) {
 					memory_project_label_cache.labels[strings.clone(rp, heap)] = strings.clone(san, heap)
+				}
+			}
+		}
+		// Only use worktree aliases as a fallback, regardless of registration order.
+		for p in state.projects {
+			if label, ok := memory_project_label_cache.labels[p.cwd]; ok {
+				root := scope_canonical_project(p.cwd)
+				if root != "" && !(root in memory_project_label_cache.labels) {
+					memory_project_label_cache.labels[strings.clone(root, heap)] = strings.clone(label, heap)
 				}
 			}
 		}

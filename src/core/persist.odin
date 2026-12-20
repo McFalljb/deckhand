@@ -876,6 +876,10 @@ workspace_restore :: proc(text: string) -> string {
 	// default have it only when the user turned it on)
 	settings_defaults() // the saved choices below, else the defaults
 
+	// A workspace without a settings object or link list must revoke old links too.
+	old_links := state.settings.memory_project_links
+	state.settings.memory_project_links = nil
+
 	// settings first: the look applies before anything is drawn
 	if st, is := root["settings"].(json.Object); is {
 		// Older workspaces omitted Graphite and System. Keep their appearance on upgrade.
@@ -1033,6 +1037,13 @@ workspace_restore :: proc(text: string) -> string {
 		else if mrdf, mrfok := st["memory_fts_retention_days"].(json.Float); mrfok && mrdf >= 0 do run(Set_Memory_Fts_Retention{days = int(mrdf)})
 		if mh, mhok := st["mod_allow_hide_rows"].(json.Boolean); mhok do run(Set_Mod_Allow_Hide_Rows{on = bool(mh)})
 	}
+
+	if !slice.equal(old_links[:], state.settings.memory_project_links[:]) do memory_query_cache_clear(invalidate_auth = true)
+	for edge in old_links {
+		delete(edge.a)
+		delete(edge.b)
+	}
+	delete(old_links)
 
 	// projects: hand-added ones go back on top in their saved order; names
 	projects, _ := root["projects"].(json.Array)

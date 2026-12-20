@@ -191,6 +191,7 @@ apply_set_project_memory_link :: proc(c: Set_Project_Memory_Link) -> (Result, bo
 	b := memory_link_root(find_project(c.target_project_id))
 	if a == "" || b == "" || a == b do return fail("choose two distinct local projects"), false
 	if !memory_set_link(a, b, c.linked) do return {ok = true}, false
+	memory_query_cache_clear(invalidate_auth = true)
 	settings_gen += 1
 	ui_control_plane_input_moved()
 	return {ok = true}, true // persist_on_event marks the workspace dirty

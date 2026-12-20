@@ -1192,12 +1192,12 @@ memory_caller_may_ever_include_tools :: proc(caller: Caller) -> bool {
 	return is_proj && s != nil
 }
 
-// Tool access follows the same project set. The caller must also pass memory_scope_allows_row.
+// Links grant transcript prose, never tool chunks. Account scope is checked separately.
 @(private = "package")
 memory_caller_may_include_tools :: proc(caller: Caller, row_canon_proj: string) -> bool {
 	if !memory_caller_may_ever_include_tools(caller) do return false
-	allowed, is_proj, err := memory_allowed_projects_for(caller)
-	return err == "" && (!is_proj || list_index(allowed, row_canon_proj) >= 0)
+	s, is_proj := memory_caller_project_session(caller)
+	return !is_proj || (s != nil && row_canon_proj != "" && scope_canonical_project(s.cwd) == row_canon_proj)
 }
 
 memory_read_session_apply :: proc(c: Memory_Read_Session, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {

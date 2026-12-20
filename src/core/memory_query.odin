@@ -26,7 +26,7 @@ package core
 //   (24), compound select (4), bind vars (0), and attached DBs (0).
 // - `sqlite3_progress_handler` aborts at 500,000 VM ops, 200 ms wall clock, or cancellation.
 // - Borrow-and-return LRU cache (max 2 `:memory:` DBs, invalidated on `memory_sync_completed_gen()`
-//   change or 60 s idle) ensures no `^sq.DB` is ever shared concurrently between threads.
+//   change, link changes or 60 s idle) ensures no `^sq.DB` is ever shared concurrently between threads.
 
 import "base:runtime"
 import "core:c"
@@ -319,6 +319,7 @@ Memory_Query_Cache_Key :: struct {
 	session_id:         string, // heap
 	may_include_tools:  bool,
 	completed_gen:      u64,
+	auth_gen:           u64,
 	projects_sig:       u64,
 }
 
@@ -330,6 +331,7 @@ mq_cache_key_clone :: proc(k: Memory_Query_Cache_Key, alloc: runtime.Allocator) 
 		session_id         = strings.clone(k.session_id, alloc),
 		may_include_tools  = k.may_include_tools,
 		completed_gen      = k.completed_gen,
+		auth_gen           = k.auth_gen,
 		projects_sig       = k.projects_sig,
 	}
 }
@@ -346,6 +348,7 @@ mq_cache_key_free :: proc(k: ^Memory_Query_Cache_Key, alloc: runtime.Allocator) 
 mq_cache_key_equal :: proc(a, b: Memory_Query_Cache_Key) -> bool {
 	return a.may_include_tools == b.may_include_tools &&
 		a.completed_gen == b.completed_gen &&
+		a.auth_gen == b.auth_gen &&
 		a.projects_sig == b.projects_sig &&
 		a.db_path == b.db_path &&
 		a.scope_key == b.scope_key &&
@@ -381,20 +384,26 @@ memory_query_cache_stats :: proc() -> (hits, misses, cached_count: int) {
 	return memory_query_cache.hits, memory_query_cache.misses, len(memory_query_cache.entries)
 }
 
+// Only the core thread changes authority. Workers check it under the cache lock
+// so snapshots borrowed before an unlink cannot repopulate the cleared cache.
 @(private = "package")
-memory_query_cache_clear :: proc() {
+memory_auth_gen: u64
+
+@(private = "package")
+memory_query_cache_clear :: proc(invalidate_auth := false) {
 	heap := runtime.heap_allocator()
 	to_close: [dynamic]^sq.DB
 	sync.lock(&memory_query_cache.mu)
+	if invalidate_auth do memory_auth_gen += 1
 	if len(memory_query_cache.entries) > 0 {
 		to_close = make([dynamic]^sq.DB, 0, len(memory_query_cache.entries), heap)
 		for &e in memory_query_cache.entries {
 			if e.db != nil do append(&to_close, e.db)
 			mq_cache_key_free(&e.key, heap)
 		}
-		delete(memory_query_cache.entries)
-		memory_query_cache.entries = {}
 	}
+	delete(memory_query_cache.entries)
+	memory_query_cache.entries = {}
 	memory_query_cache.seq = 0
 	memory_query_cache.hits = 0
 	memory_query_cache.misses = 0
@@ -528,7 +537,7 @@ mq_cache_return :: proc(key: Memory_Query_Cache_Key, db: ^sq.DB, scope_truncated
 
 	sync.lock(&memory_query_cache.mu)
 	// Re-check generation inside lock so a concurrent sync completion invalidates cleanly.
-	if key.completed_gen != memory_sync_completed_gen() {
+	if key.auth_gen != memory_auth_gen || key.completed_gen != memory_sync_completed_gen() {
 		sync.unlock(&memory_query_cache.mu)
 		sq.close(db)
 		return
@@ -650,6 +659,18 @@ memory_scope_allows_transcript_row :: proc(sc: Memory_Scope, harness, account_id
 		return sc.allow_pi && account_id == ""
 	}
 	return false
+}
+
+// Apply the same tool boundary before the snapshot row limit and when counting events.
+@(private = "file")
+mq_write_event_roles :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, sc: Memory_Scope, tools: bool) {
+	if !tools {
+		strings.write_string(sb, " AND c.role IN ('user', 'assistant')")
+	} else if sc.is_project_tab {
+		fmt.sbprintf(sb, " AND (c.role IN ('user', 'assistant') OR (c.role = 'tool' AND COALESCE(NULLIF(c.canonical_project, ''), c.project_path) = ?%d))", mq_next_param(binds, sc.own_project))
+	} else {
+		strings.write_string(sb, " AND c.role IN ('user', 'assistant', 'tool')")
+	}
 }
 
 // ---- worker-side :memory: snapshot materialization ----
@@ -1064,11 +1085,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			strings.write_string(&wb, " WHERE c.kind = 'transcript'")
 		}
 		memory_write_transcript_scope_where(&wb, &binds, "c", job.scope)
-		if !job.may_include_tools_ever {
-			strings.write_string(&wb, " AND c.role IN ('user', 'assistant')")
-		} else {
-			strings.write_string(&wb, " AND c.role IN ('user', 'assistant', 'tool')")
-		}
+		mq_write_event_roles(&wb, &binds, job.scope, job.may_include_tools_ever)
 
 		ev_sql := ""
 		if job.session_id != "" {
@@ -1104,7 +1121,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			raw_proj := sq.column_text(st, 3)
 			canon_proj := sq.column_text(st, 4)
 			eff_canon := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
-			if role == "tool" && (!job.may_include_tools_ever || !memory_scope_allows_project(job.scope, eff_canon)) do continue
+			if role == "tool" && (!job.may_include_tools_ever || (job.scope.is_project_tab && eff_canon != job.scope.own_project) || !memory_scope_allows_project(job.scope, eff_canon)) do continue
 			if job.session_id == "" && ev_count >= max_events {
 				scope_truncated = true
 				break
@@ -1474,6 +1491,7 @@ Async_Job_Metric :: #type proc(caller_kind: Caller_Kind, ok: bool, async: bool, 
 
 @(private = "file")
 Async_Job_Entry :: struct {
+	auth_gen:    u64,
 	pool:        ^Async_Job_Pool,
 	request_id:  u64,
 	caller_key:  Memory_Read_Caller_Key,
@@ -1487,6 +1505,7 @@ Async_Job_Entry :: struct {
 
 @(private = "file")
 Async_Job_Done :: struct {
+	auth_gen:    u64,
 	request_id:  u64,
 	tab_id:      u64,
 	caller_kind: Caller_Kind,
@@ -1543,6 +1562,7 @@ async_job_worker :: proc(t: ^thread.Thread) {
 			pool.completed = make([dynamic]Async_Job_Done, heap)
 		}
 		append(&pool.completed, Async_Job_Done{
+			auth_gen    = entry.auth_gen,
 			request_id  = entry.request_id,
 			tab_id      = entry.caller_key.tab_id,
 			caller_kind = entry.caller_kind,
@@ -1588,6 +1608,7 @@ async_job_pool_submit :: proc(
 	ctx: rawptr,
 	run: Async_Job_Runner,
 	free_ctx: Async_Job_Freer,
+	auth_gen := u64(0),
 ) -> Result {
 	// Direct unit-test / synchronous call (request_id == 0): run using the exact same job runner.
 	if request_id == 0 {
@@ -1602,6 +1623,7 @@ async_job_pool_submit :: proc(
 	heap := runtime.heap_allocator()
 	entry := new(Async_Job_Entry, heap)
 	entry.pool = pool
+	entry.auth_gen = auth_gen
 	entry.request_id = request_id
 	entry.caller_key = memory_read_caller_key(caller)
 	entry.caller_kind = caller.kind
@@ -1660,7 +1682,7 @@ async_job_pool_submit :: proc(
 }
 
 @(private = "package")
-async_job_pool_tick :: proc(pool: ^Async_Job_Pool) {
+async_job_pool_tick :: proc(pool: ^Async_Job_Pool, auth_gen := u64(0)) {
 	async_job_pool_join_finished(pool)
 
 	heap := runtime.heap_allocator()
@@ -1680,8 +1702,12 @@ async_job_pool_tick :: proc(pool: ^Async_Job_Pool) {
 			delete(d.data, heap)
 			delete(d.err, heap)
 		}
-		if pool.on_metric != nil do pool.on_metric(d.caller_kind, d.ok, true, d.started_at)
-		if d.ok {
+		// A result already queued before an unlink must also fail closed at delivery.
+		stale := d.auth_gen != auth_gen
+		if pool.on_metric != nil do pool.on_metric(d.caller_kind, d.ok && !stale, true, d.started_at)
+		if stale {
+			emit_event(Finished_Event{request_id = d.request_id, result = fail("query scope changed"), private = true})
+		} else if d.ok {
 			emit_event(Finished_Event{
 				request_id = d.request_id,
 				result     = {ok = true, data = strings.clone(d.data, context.temp_allocator)},
@@ -1848,6 +1874,7 @@ Memory_Query_Job :: struct {
 	scope_key:              string, // heap
 	may_include_tools_ever: bool,
 	completed_gen:          u64,
+	auth_gen:               u64,
 	projects_sig:           u64,
 	project_labels:         [dynamic]Memory_Query_Project_Label, // heap
 }
@@ -1878,6 +1905,7 @@ mq_job_free :: proc(job: ^Memory_Query_Job) {
 	delete(job.db_path, heap)
 	for root in job.scope.allowed_projects do delete(root, heap)
 	delete(job.scope.allowed_projects, heap)
+	delete(job.scope.own_project, heap)
 	delete(job.scope.claude_account, heap)
 	delete(job.scope.codex_account, heap)
 	delete(job.scope.copilot_account, heap)
@@ -1913,6 +1941,7 @@ mq_run_job :: proc(job: ^Memory_Query_Job, cancelled: ^bool, allocator := contex
 		session_id         = job.session_id,
 		may_include_tools  = job.may_include_tools_ever,
 		completed_gen      = job.completed_gen,
+		auth_gen           = job.auth_gen,
 		projects_sig       = job.projects_sig,
 	}
 
@@ -1934,7 +1963,7 @@ mq_run_job :: proc(job: ^Memory_Query_Job, cancelled: ^bool, allocator := contex
 @(private = "package")
 memory_query_tick :: proc() {
 	mq_cache_sweep_idle()
-	async_job_pool_tick(&memory_query_pool)
+	async_job_pool_tick(&memory_query_pool, memory_auth_gen)
 }
 
 // Cancels an in-flight memory_query request when the requester cancels or disconnects.
@@ -1994,8 +2023,9 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	may_tools_ever := memory_caller_may_ever_include_tools(caller)
 
 	scope_key := fmt.tprintf(
-		"pt=%v|p=%q|cl=%q|cx=%q|cp=%q|pi=%v|all=%v",
+		"pt=%v|own=%q|p=%q|cl=%q|cx=%q|cp=%q|pi=%v|all=%v",
 		sc.is_project_tab,
+		sc.own_project,
 		strings.join(sc.allowed_projects, "\x00", context.temp_allocator),
 		sc.claude_account,
 		sc.codex_account,
@@ -2014,6 +2044,7 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	job.db_path = strings.clone(db_path, heap)
 	job.scope = Memory_Scope{
 		is_project_tab  = sc.is_project_tab,
+		own_project     = strings.clone(sc.own_project, heap),
 		allowed_projects = make([]string, len(sc.allowed_projects), heap),
 		claude_account  = strings.clone(sc.claude_account, heap),
 		codex_account   = strings.clone(sc.codex_account, heap),
@@ -2025,10 +2056,11 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	job.scope_key = strings.clone(scope_key, heap)
 	job.may_include_tools_ever = may_tools_ever
 	job.completed_gen = memory_sync_completed_gen()
+	job.auth_gen = memory_auth_gen
 	job.projects_sig = proj_sig
 	job.project_labels = proj_labels
 
-	return async_job_pool_submit(&memory_query_pool, request_id, caller, t0, rawptr(job), mq_run_job_raw, mq_job_free_raw), false
+	return async_job_pool_submit(&memory_query_pool, request_id, caller, t0, rawptr(job), mq_run_job_raw, mq_job_free_raw, job.auth_gen), false
 }
 
 // ---- memory_describe command handler ----
@@ -2041,7 +2073,7 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 	})
 	if serr != "" do return fail(serr), false
 
-	tools_included := memory_caller_may_ever_include_tools(caller)
+	tools_included := memory_caller_may_ever_include_tools(caller) && (!sc.is_project_tab || memory_scope_allows_project(sc, sc.own_project))
 	sessions_count := 0
 	events_count := 0
 	memories_count := 0
@@ -2070,10 +2102,8 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 				strings.write_string(&wb, " WHERE c.kind = 'transcript'")
 				binds := make([dynamic]string, context.temp_allocator)
 				memory_write_transcript_scope_where(&wb, &binds, "c", sc)
-				scope_where := strings.to_string(wb)
-
-				role_clause := tools_included ? " AND c.role IN ('user', 'assistant', 'tool')" : " AND c.role IN ('user', 'assistant')"
-				csql := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s%s", scope_where, role_clause)
+				mq_write_event_roles(&wb, &binds, sc, tools_included)
+				csql := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s", strings.to_string(wb))
 				if st, perr := sq.prepare(db, csql); perr == "" && st != nil {
 					for val, i in binds do sq.bind_text(st, i + 1, val)
 					if sq.step(st) == sq.ROW do events_count = int(sq.column_int64(st, 0))

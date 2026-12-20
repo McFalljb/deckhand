@@ -206,7 +206,10 @@ when ODIN_TEST {
 		testing.expect(t, !fsio_line_has_unbounded_read(`data, err := fsio_read_bytes(p, {max_bytes = 64}) // replaces os.read_entire_file`))
 
 		core_dir := strings.trim_right(#directory, "/")
-		fsio_dir := fmt.tprintf("%s/fsio", filepath.dir(core_dir))
+		src_dir := filepath.dir(core_dir)
+		fsio_dir := fmt.tprintf("%s/fsio", src_dir)
+		parsers_dir := fmt.tprintf("%s/parsers", src_dir)
+		transcript_dir := fmt.tprintf("%s/transcript", src_dir)
 		scan_dir :: proc(t: ^testing.T, label, dir: string) -> int {
 			entries, derr := os.read_all_directory_by_path(dir, context.temp_allocator)
 			testing.expectf(t, derr == nil, "could not list %s: %v", dir, derr)
@@ -231,7 +234,11 @@ when ODIN_TEST {
 		}
 		core_scanned := scan_dir(t, "src/core", core_dir)
 		fsio_scanned := scan_dir(t, "src/fsio", fsio_dir)
+		parsers_scanned := scan_dir(t, "src/parsers", parsers_dir)
+		transcript_scanned := scan_dir(t, "src/transcript", transcript_dir)
 		testing.expectf(t, core_scanned > 100, "expected to scan >100 non-test core files, got %d", core_scanned)
 		testing.expectf(t, fsio_scanned >= 7, "expected to scan >=7 non-test fsio files, got %d", fsio_scanned)
+		testing.expectf(t, parsers_scanned >= 3, "expected to scan >=3 non-test parsers files, got %d", parsers_scanned)
+		testing.expectf(t, transcript_scanned >= 5, "expected to scan >=5 non-test transcript files, got %d", transcript_scanned)
 	}
 }

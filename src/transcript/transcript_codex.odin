@@ -1,4 +1,4 @@
-package core
+package transcript
 
 // Shared Codex rollout JSONL line decoder + single FNV-hash turn deduplicator (Step 6 PR 6.4).
 //
@@ -38,7 +38,6 @@ codex_turn_dedup_check :: proc(d: Codex_Turn_Dedup) -> string {
 // Returns true if (role, txt, from_event) is the paired mirror of the immediately preceding
 // turn (and consumes the pair so a third identical message counts as a new turn). Otherwise
 // records the new turn and returns false.
-@(private = "package")
 codex_turn_dedup_is_dup :: proc(d: ^Codex_Turn_Dedup, role, txt: string, from_event: bool) -> (dup: bool) {
 	when TEST_HOOKS do defer if why := codex_turn_dedup_check(d^); why != "" do panic(why)
 
@@ -101,7 +100,6 @@ Codex_Line_Event :: struct {
 }
 
 // Decodes a parsed Codex rollout JSON object into a flat Codex_Line_Event.
-@(private = "package")
 codex_transcript_decode_line :: proc(o: json.Object, alloc := context.temp_allocator) -> (ev: Codex_Line_Event) {
 	if t, ok := o["type"].(json.String); ok do ev.raw_type = string(t)
 	if ts, ok := o["timestamp"].(json.String); ok do ev.timestamp = string(ts)

@@ -1549,57 +1549,6 @@ stats_record_usage :: proc(acc: ^Session_Stats_Acc, inp, outp, cache_read: i64, 
 	if cost > 0 do acc.cost_usd += cost
 }
 
-// Normalizes a subagent role identifier (e.g. "deckhand.worker", "deckhand.reviewer",
-// "blender-artist"). Returns "" if invalid or generic non-role token.
-@(private = "package")
-subagent_normalize_role_name :: proc(raw: string, alloc := context.temp_allocator) -> string {
-	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
-	s = strings.trim(s, `"'` + "`<>()[]{}:;,")
-	if len(s) == 0 || len(s) > 64 do return ""
-	if strings.contains(s, "..") do return ""
-	switch s {
-	case "pi", "claude", "codex", "copilot", "system", "user", "assistant", "tool", "developer", "true", "false", "subagent":
-		return ""
-	}
-	c0 := s[0]
-	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) do return ""
-	for i in 0 ..< len(s) {
-		ch := s[i]
-		ok := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_'
-		if !ok do return ""
-	}
-	return strings.clone(s, alloc)
-}
-
-// Extracts normalized agent role from `<active_agent name="..."/>` (or `name='...'`) inside text.
-@(private = "package")
-subagent_extract_active_agent_tag :: proc(text: string, alloc := context.temp_allocator) -> string {
-	if len(text) < 15 || !strings.contains(text, "<active_agent") do return ""
-	rest := text
-	for {
-		idx := strings.index(rest, "<active_agent")
-		if idx < 0 do return ""
-		after := rest[idx + len("<active_agent"):]
-		gt := strings.index_byte(after, '>')
-		if gt < 0 do return ""
-		tag_body := after[:gt]
-		nidx := strings.index(tag_body, "name=")
-		if nidx >= 0 {
-			val := strings.trim_left_space(tag_body[nidx + len("name="):])
-			if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') {
-				q := val[0]
-				end_q := strings.index_byte(val[1:], q)
-				if end_q > 0 {
-					if norm := subagent_normalize_role_name(val[1:1 + end_q], alloc); norm != "" {
-						return norm
-					}
-				}
-			}
-		}
-		rest = after[gt + 1:]
-	}
-}
-
 // Extracts normalized subagent role from a JSON object's metadata fields (session header or custom entry).
 @(private = "package")
 subagent_extract_role_from_obj :: proc(o: json.Object, alloc := context.temp_allocator) -> string {

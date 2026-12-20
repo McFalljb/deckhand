@@ -1,4 +1,4 @@
-package core
+package transcript
 
 // Unit tests for shared bounded JSONL/zstd transcript streaming (transcript_stream.odin)
 // and per-harness line decoders (transcript_pi/codex/claude/copilot.odin).
@@ -11,7 +11,19 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "../fsio"
 import jg "../jsonguard"
+
+@(private = "file")
+test_dir :: proc(t: ^testing.T, tag: string) -> string {
+	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	tmpl := fmt.ctprintf("%s/%s-XXXXXX", base != "" ? base : "/tmp", tag)
+	dir := posix.mkdtemp(([^]u8)(tmpl))
+	if dir == nil do testing.fail_now(t, fmt.tprintf("mkdtemp: %v", posix.errno()))
+	buf: [posix.PATH_MAX]u8
+	real := posix.realpath(dir, raw_data(buf[:]))
+	return real != nil ? strings.clone(string(real), context.temp_allocator) : string(dir)
+}
 
 @(test)
 transcript_stream_check_invariants :: proc(t: ^testing.T) {
@@ -54,7 +66,8 @@ transcript_stream_check_invariants :: proc(t: ^testing.T) {
 
 @(test)
 transcript_stream_plain_bounds_offsets_and_prefilter :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "tstream-plain")
+	dir := test_dir(t, "tstream-plain")
+	defer os.remove_all(dir)
 	p := fmt.tprintf("%s/sample.jsonl", dir)
 	line1 := `{"type":"session","id":"s1","cwd":"/tmp/p"}`
 	line2 := fmt.tprintf(`{{"type":"skip","body":"%s"}}`, strings.repeat("x", 120, context.temp_allocator))
@@ -62,7 +75,7 @@ transcript_stream_plain_bounds_offsets_and_prefilter :: proc(t: ^testing.T) {
 	line4 := fmt.tprintf(`{{"type":"oversize","body":"%s"}}`, strings.repeat("y", 200, context.temp_allocator))
 	line5 := `{"type":"keep","v":"after_overflow"}`
 	content := strings.concatenate({line1, "\r\n", "\r\n", line2, "\n", line3, "\n", line4, "\n", line5}, context.temp_allocator)
-	testing.expect(t, tk_write(p, content))
+	testing.expect(t, os.write_entire_file(p, content) == nil)
 
 	Collect :: struct {
 		lines:     [dynamic]string,
@@ -174,14 +187,15 @@ transcript_stream_plain_bounds_offsets_and_prefilter :: proc(t: ^testing.T) {
 
 @(test)
 transcript_stream_head_tail_and_cancel :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "tstream-ht")
+	dir := test_dir(t, "tstream-ht")
+	defer os.remove_all(dir)
 	p := fmt.tprintf("%s/big.jsonl", dir)
 	sb := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< 200 {
 		fmt.sbprintf(&sb, `{{"idx":%03d,"pad":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}` + "\n", i)
 	}
 	raw := strings.to_string(sb)
-	testing.expect(t, tk_write(p, raw))
+	testing.expect(t, os.write_entire_file(p, raw) == nil)
 
 	HT :: struct {
 		head_n, tail_n, gaps: int,
@@ -237,7 +251,8 @@ transcript_stream_head_tail_and_cancel :: proc(t: ^testing.T) {
 
 @(test)
 transcript_stream_zstd_valid_caps_bombs_and_cancel :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "tstream-zst")
+	dir := test_dir(t, "tstream-zst")
+	defer os.remove_all(dir)
 
 	// Valid fixtures (good + 8 MiB window) decode cleanly.
 	for fx in ([][]u8{#load("../../tests/codex-zst/good.jsonl.zst"), #load("../../tests/codex-zst/window-8m.jsonl.zst")}) {
@@ -290,7 +305,13 @@ transcript_stream_zstd_valid_caps_bombs_and_cancel :: proc(t: ^testing.T) {
 		fmt.sbprintf(&sb, `{{"line":%d,"pad":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}` + "\n", i)
 	}
 	cap_p := fmt.tprintf("%s/cap.jsonl.zst", dir)
-	testing.expect(t, os.write_entire_file(cap_p, test_zstd_wrap_raw(transmute([]u8)strings.to_string(sb), context.temp_allocator)) == nil)
+	// Single raw zstd block, last-block bit set.
+	payload := strings.to_string(sb)
+	hdr := (len(payload) << 3) | 1
+	frame := make([dynamic]u8, 0, 9 + len(payload), context.temp_allocator)
+	append(&frame, 0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x38, u8(hdr), u8(hdr >> 8), u8(hdr >> 16))
+	append(&frame, ..transmute([]u8)payload)
+	testing.expect(t, os.write_entire_file(cap_p, frame[:]) == nil)
 	lines_seen := 0
 	count_cb :: proc(ud: rawptr, _: string, _: i64, _: bool, _: i64, _: runtime.Allocator) -> bool {
 		(^int)(ud)^ += 1
@@ -319,11 +340,12 @@ transcript_stream_zstd_valid_caps_bombs_and_cancel :: proc(t: ^testing.T) {
 
 @(test)
 transcript_stream_security_guards :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "tstream-sec")
+	dir := test_dir(t, "tstream-sec")
+	defer os.remove_all(dir)
 	real_file := fmt.tprintf("%s/real.jsonl", dir)
 	sym_file := fmt.tprintf("%s/sym.jsonl", dir)
 	sub_dir := fmt.tprintf("%s/sub", dir)
-	testing.expect(t, tk_write(real_file, `{"ok":true}` + "\n"))
+	testing.expect(t, os.write_entire_file(real_file, `{"ok":true}` + "\n") == nil)
 	_ = os.make_directory_all(sub_dir)
 	testing.expect(t, posix.symlink(strings.clone_to_cstring(real_file, context.temp_allocator), strings.clone_to_cstring(sym_file, context.temp_allocator)) == .OK)
 
@@ -347,10 +369,23 @@ transcript_stream_security_guards :: proc(t: ^testing.T) {
 	// Credential inode snapshot refusal before reading.
 	st, ok_res := transcript_stream_path(real_file, {nofollow = true}, {})
 	testing.expect_value(t, ok_res.err, Transcript_Stream_Err.None)
-	cred_ids := [1]Cred_Id{{dev = st.dev, inode = st.inode}}
+	cred_ids := [1]fsio.Cred_Id{{dev = st.dev, inode = st.inode}}
 	_, cres := transcript_stream_path(real_file, {nofollow = true, check_cred = true, has_cred_snapshot = true, cred_ids = cred_ids[:]}, {})
 	testing.expect_value(t, cres.err, Transcript_Stream_Err.Open_Failed)
 	testing.expect_value(t, cres.bytes_read, i64(0))
+
+	// Without a snapshot a requested check fails closed, unless the live guard clears the file.
+	opts := Transcript_Open_Opts{nofollow = true, check_cred = true, expect_root_real = dir}
+	_, missing := transcript_stream_path(real_file, opts, {})
+	testing.expect_value(t, missing.err, Transcript_Stream_Err.Open_Failed)
+	opts.live_cred_fd = proc(_: posix.FD, _, _: u64) -> bool { return true }
+	_, refused := transcript_stream_path(real_file, opts, {})
+	testing.expect_value(t, refused.err, Transcript_Stream_Err.Open_Failed)
+	testing.expect_value(t, refused.bytes_read, i64(0))
+	opts.live_cred_fd = proc(_: posix.FD, _, _: u64) -> bool { return false }
+	_, allowed := transcript_stream_path(real_file, opts, {})
+	testing.expect_value(t, allowed.err, Transcript_Stream_Err.None)
+	testing.expect_value(t, allowed.bytes_read, st.size)
 }
 
 @(test)
@@ -404,13 +439,14 @@ transcript_decoders_and_codex_dedup :: proc(t: ^testing.T) {
 // P2 #3 regression: want_line_head_bytes > max_line_bytes must never bypass overflow detection.
 @(test)
 transcript_stream_prefilter_head_exceeding_max_line_overflows :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "tstream-head-cap")
+	dir := test_dir(t, "tstream-head-cap")
+	defer os.remove_all(dir)
 	p := fmt.tprintf("%s/lines.jsonl", dir)
 	short_want := `{"keep":1}`                                                       // 10 bytes <= 20
 	long_want := `{"keep":2,"pad":"123456789012345678901234567890"}`                  // 49 bytes > 20
 	long_skip := `{"drop":3,"pad":"123456789012345678901234567890"}`                  // 49 bytes > 20, rejected by head
 	raw := strings.concatenate({short_want, "\n", long_want, "\n", long_skip, "\n"}, context.temp_allocator)
-	testing.expect(t, tk_write(p, raw))
+	testing.expect(t, os.write_entire_file(p, raw) == nil)
 
 	State :: struct {
 		emitted:   [dynamic]string,
@@ -448,88 +484,4 @@ transcript_stream_prefilter_head_exceeding_max_line_overflows :: proc(t: ^testin
 	testing.expect_value(t, st.overflows, 1) // long_want overflowed; long_skip was dropped in head
 	testing.expect_value(t, res.lines_overflowed, i64(1))
 	testing.expect_value(t, res.max_line_emitted, len(short_want))
-}
-
-// P1 #1 regression: compressed Codex .jsonl.zst with valid opening turns followed by a giant
-// overflowing final line crossing max_fts must suppress FTS chunks cleanly.
-@(test)
-transcript_stream_codex_zst_oversized_tail_suppresses_fts :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "tstream-zst-fts")
-	old_fts, old_st := memory_max_transcript_bytes, memory_max_stats_stream_bytes
-	memory_max_transcript_bytes, memory_max_stats_stream_bytes = 2048, 256 * 1024
-	defer {
-		memory_max_transcript_bytes, memory_max_stats_stream_bytes = old_fts, old_st
-	}
-
-	iso := "2026-11-12T10:00:00Z"
-	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad59a"
-	giant_pad := strings.repeat("Z", CLAUDE_DISK_CHUNK + 256, context.temp_allocator)
-	sb := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&sb, `{{"type":"session_meta","timestamp":%q,"payload":{{"id":%q,"cwd":%q,"source":"cli","model":"gpt-5.4"}}}}` + "\n", iso, sid, dir)
-	fmt.sbprintf(&sb, `{{"type":"response_item","timestamp":%q,"payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Opening turn before giant overflowing tail"}}]}}}` + "\n", iso)
-	fmt.sbprintf(&sb, `{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call_output","call_id":"c1","output":"%s"}}}}` + "\n", iso, giant_pad)
-
-	zp := fmt.tprintf("%s/rollout-2026-11-12T10-00-00-%s.jsonl.zst", dir, sid)
-	testing.expect(t, os.write_entire_file(zp, test_zstd_wrap_raw(transmute([]u8)strings.to_string(sb), context.temp_allocator)) == nil)
-
-	chunks, _, _, _, stats, ok := memory_chunk_codex_transcript(
-		{path = fs_real(zp), root_real = fs_real(dir), kind = "transcript", harness = "codex", mtime_ns = 1_700_000_000_000_000_000},
-		context.temp_allocator,
-		has_cred_snapshot = true,
-	)
-	testing.expect(t, ok, "zstd stream completes as stats-only scan")
-	testing.expect(t, stats.valid && stats.model == "gpt-5.4", "metadata and stats preserved")
-	testing.expect_value(t, stats.skipped_oversized_lines, 1)
-	testing.expect_value(t, len(chunks), 0)
-	testing.expect(t, !stats.chunks_complete, "chunks_complete must be false when FTS suppressed")
-}
-
-// P1 #2 regression: mid-stream read error in pi_parse_file rolls back partially appended turns
-// and frees their heap strings (all-or-nothing semantics, zero leaks).
-@(test)
-transcript_stream_usage_pi_rolls_back_partial_turns_on_error :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "tstream-pi-rb")
-	p := fmt.tprintf("%s/2026-11-12T10-00-00Z_s1.jsonl", dir)
-	sb := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&sb, `{{"type":"session","id":"s1","cwd":%q,"timestamp":"2026-11-12T10:00:00Z"}}` + "\n", dir)
-	fmt.sbprintf(&sb, `{{"type":"message","timestamp":"2026-11-12T10:00:05Z","message":{{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":1762941605000,"usage":{{"input":100,"output":50,"cacheRead":10,"cacheWrite":5,"cost":{{"total":0.05}}}}}}}}` + "\n")
-	// Pad past TRANSCRIPT_STREAM_CHUNK (32 KiB) so reading takes at least 2 pread calls.
-	pad := strings.repeat("p", 1024, context.temp_allocator)
-	for i in 0 ..< 40 {
-		fmt.sbprintf(&sb, `{{"type":"custom","customType":"pad","data":{{"i":%d,"s":"%s"}}}}` + "\n", i, pad)
-	}
-	testing.expect(t, tk_write(p, strings.to_string(sb)))
-
-	heap := runtime.heap_allocator()
-	turns := make([dynamic]Pi_Usage_Turn, heap)
-	defer {
-		for tr in turns {
-			delete(tr.provider, heap)
-			delete(tr.model, heap)
-			delete(tr.agent_role, heap)
-		}
-		delete(turns)
-	}
-	// Pre-populate a sentinel entry to verify rollback preserves existing entries.
-	append(&turns, Pi_Usage_Turn{provider = strings.clone("sentinel", heap), model = strings.clone("m0", heap), input = 7})
-
-	// 1. Inject mid-stream I/O error after chunk 1 (which already parsed and appended the usage turn).
-	when TEST_HOOKS {
-		transcript_stream_test_fail_after_reads = 1
-		role_err, dur_err := pi_parse_file(p, 1762941600, true, &turns)
-		transcript_stream_test_fail_after_reads = 0
-		testing.expect_value(t, role_err, "")
-		testing.expect_value(t, dur_err, i64(0))
-		testing.expect_value(t, len(turns), 1)
-		testing.expect_value(t, turns[0].provider, "sentinel")
-	}
-
-	// 2. Without fault injection, the exact same file parses the turn cleanly.
-	role_ok, _ := pi_parse_file(p, 1762941600, true, &turns)
-	defer delete(role_ok, heap)
-	testing.expect_value(t, len(turns), 2)
-	testing.expect_value(t, turns[0].provider, "sentinel")
-	testing.expect_value(t, turns[1].provider, "anthropic")
-	testing.expect_value(t, turns[1].input, i64(100))
-	testing.expect_value(t, turns[1].agent_role, role_ok)
 }

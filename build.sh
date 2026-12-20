@@ -449,6 +449,8 @@ test_bindings() {
 test_wires() {
   # the standalone file I/O layer (src/fsio): bounded reads, atomic writes, credentials, staging
   odin test src/fsio -out:build/fsio-tests
+  # bounded JSONL/zstd streaming and per-harness transcript decoders
+  odin test src/transcript -out:build/transcript-tests
   # the holder wire codec (src/holderwire): golden vectors, the released schema, a fuzz pass
   odin test src/holderwire -out:build/holderwire-tests
   # the window/core framed wire (src/corewire): golden vectors, a fuzz pass, the in-memory transport
@@ -472,7 +474,7 @@ test_targets() {
     # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
     # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
     odin check src/coremain -target:linux_amd64
-    for p in fsio core trust corewire holderwire uiir parsers lua_sandbox uilua; do odin check src/$p -no-entry-point -target:linux_amd64; done
+    for p in fsio transcript core trust corewire holderwire uiir parsers lua_sandbox uilua; do odin check src/$p -no-entry-point -target:linux_amd64; done
     odin check src/holder -target:linux_amd64
     odin check tools/deckhand-mod-host -target:linux_amd64
     odin check tools/deckhand-ui-host -target:linux_amd64

@@ -52,8 +52,6 @@ codex_disk_passes_inline: int
 // and decodes from its first 128 KB; past either cap without a newline it is skipped
 CODEX_ZST_IN_MAX :: 256 * 1024 // compressed bytes read, at most
 CODEX_ZST_OUT_MAX :: 256 * 1024 // decoded bytes, at most (the line itself: CODEX_DISK_LINE_MAX)
-CODEX_ZST_READ :: 32 * 1024 // compressed bytes read at a time
-CODEX_ZST_WINDOW_LOG_MAX :: 23 // 8 MiB: zstd -19 and every lower level; a larger window is refused
 
 // A harness's conversation file found on disk: its id (from its name), path, dates and the home
 // (account folder) it is in. Temp.

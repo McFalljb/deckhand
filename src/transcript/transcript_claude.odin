@@ -1,4 +1,4 @@
-package core
+package transcript
 
 // Shared Claude Code JSONL provenance tracker & line decoder (Step 6 PR 6.4).
 //
@@ -15,7 +15,6 @@ import "core:strings"
 // Real human CLI sessions frequently contain later `type:"attachment"` lines with `entrypoint:"sdk-ts"`;
 // those must NEVER cause a human session to be dropped. `userType` is intentionally ignored
 // (it distinguishes account types like "ant" vs "external", not human vs agent).
-@(private = "package")
 Claude_Session_Provenance :: struct {
 	decided_sc:   bool,
 	is_sidechain: bool,
@@ -23,7 +22,6 @@ Claude_Session_Provenance :: struct {
 	is_sdk_only:  bool,
 }
 
-@(private = "package")
 claude_session_check_provenance :: proc(p: ^Claude_Session_Provenance, o: json.Object) -> (stop_session: bool, skip_line: bool) {
 	if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
 		if !p.decided_sc {
@@ -56,7 +54,6 @@ claude_session_check_provenance :: proc(p: ^Claude_Session_Provenance, o: json.O
 	return false, false
 }
 
-@(private = "package")
 claude_session_is_non_human :: proc(p: Claude_Session_Provenance) -> bool {
 	return p.is_sidechain || p.is_sdk_only
 }
@@ -123,7 +120,6 @@ Claude_Line_Event :: struct {
 }
 
 // Decodes a parsed Claude Code transcript JSON object into a flat Claude_Line_Event.
-@(private = "package")
 claude_transcript_decode_line :: proc(
 	o: json.Object,
 	alloc := context.temp_allocator,

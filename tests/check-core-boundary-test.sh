@@ -21,6 +21,7 @@ import "../zstd"
 import "../syntax"
 import jg "../jsonguard"
 import "../parsers"
+import "../transcript"
 import "../holderwire"
 import "../uiir"
 
@@ -43,7 +44,14 @@ import "../trust"
 ODIN
 # the pure packages beside the core: their own imports are checked too (holderwire may use
 # jsonguard, uiir too, ghostty its vendored library, zstd the decoder build-zstd.sh builds)
-mkdir -p "$T/src/fsio" "$T/src/ghostty" "$T/src/zstd" "$T/src/jsonguard" "$T/src/parsers" "$T/src/trust" "$T/src/corewire" "$T/src/updatesig" "$T/src/holderwire" "$T/src/uiir"
+mkdir -p "$T/src/fsio" "$T/src/ghostty" "$T/src/zstd" "$T/src/jsonguard" "$T/src/parsers" "$T/src/transcript" "$T/src/trust" "$T/src/corewire" "$T/src/updatesig" "$T/src/holderwire" "$T/src/uiir"
+cat > "$T/src/transcript/clean.odin" <<'ODIN'
+package transcript
+
+import "../fsio"
+import "../zstd"
+import jg "../jsonguard"
+ODIN
 cat > "$T/src/ghostty/clean.odin" <<'ODIN'
 package ghostty
 
@@ -92,6 +100,7 @@ plant core "a shim in a block" 'foreign import pdx {
 }'
 plant core "intrinsics.objc_*" 'x :: proc() { _ = intrinsics.objc_find_class("NSApp") }'
 plant core "an @(objc_*) attribute" '@(objc_type = NSThing, objc_name = "foo")'
+plant holder "transcript" 'import "../transcript"'
 plant holder "fsio" 'import "../fsio"'
 plant holder "ghostty" 'import gh "../ghostty"'
 plant holder "zstd" 'import "../zstd"'
@@ -109,12 +118,14 @@ plant core "a dh_ shim link_name" 'foreign libc {
 	@(link_name = "dh_frames_begin")
 	frames_begin :: proc() ---
 }'
-for p in fsio ghostty zstd jsonguard parsers trust corewire updatesig holderwire uiir; do
+for p in fsio ghostty zstd jsonguard parsers transcript trust corewire updatesig holderwire uiir; do
   plant $p "Foundation" 'import NS "core:sys/darwin/Foundation"'
   plant $p "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
   plant $p "a shim" 'foreign import dhframes "../../build/dh_frames.a"'
   plant $p "intrinsics.objc_*" 'x :: proc() { _ = intrinsics.objc_find_class("NSApp") }'
 done
+plant transcript "the core" 'import "../core"'
+plant transcript "parsers" 'import "../parsers"'
 plant fsio "the core" 'import "../core"'
 plant fsio "jsonguard" 'import "../jsonguard"'
 plant fsio "the window package" 'import "../"'

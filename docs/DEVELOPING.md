@@ -413,9 +413,9 @@ What `release.sh` does:
   `./build.sh test` here instead, then the time budgets at their own limits as a warning only.
 - **Builds** with `DECKHAND_RELEASE=1 ./build.sh` (CEF, no test hooks: below). The build is reused
   when `build/release-build.stamp` says `build/` already holds one of exactly this commit. It must
-  come from a clean tree, with the same flags, signing identity and toolchain (odin, clang, the
-  SDK, node), and `build/Deckhand.app` must still have the CDHash recorded then and verify. That is
-  how `--prepare` saves the release its build. Every check below runs either way.
+  come from a clean tree, with the same flags and toolchain (odin, clang, the SDK, node), and
+  `build/Deckhand.app` must still have the CDHash recorded then and verify. That is how `--prepare`
+  saves the release its build. Every check and signing step below runs either way.
   `--fast-codegen` (or `DECKHAND_RELEASE_FAST_CODEGEN=1`) compiles with one LLVM module per file
   instead of per package, which saves about a minute. It **changes the shipped code** (no inlining
   across files within a package), so it is never the default.

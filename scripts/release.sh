@@ -52,9 +52,10 @@
 # overrides, test mode, --print-token).
 #
 # The release build is reused, not built again, when build/release-build.stamp says build/ holds
-# one of exactly this commit, made from a clean tree with the same flags, signing identity and
-# toolchain (odin, clang, the SDK, node), and build/Deckhand.app still has the CDHash recorded then
-# and verifies (codesign --deep --strict); every check after the build runs all the same.
+# one of exactly this commit, made from a clean tree with the same flags and toolchain (odin,
+# clang, the SDK, node), and build/Deckhand.app still has the CDHash recorded then and verifies
+# (codesign --deep --strict); release.sh always ensures the release signature on the staged copy,
+# and every check after the build runs all the same.
 #
 # Code signing, from the environment (never printed): MACOS_CERT_P12 (base64 of a .p12 with a
 #   "Developer ID Application" identity) and MACOS_CERT_PASSWORD: Developer ID signature,
@@ -188,13 +189,25 @@ HOOKS_PID=""
 LINUX_PID=""
 UPDATE_PID=""
 STAGED=0
-cleanup() {
-  for _pid in $PREV_PID $HOOKS_PID $LINUX_PID $UPDATE_PID; do
-    kill "$_pid" 2>/dev/null || true
+# Launch a background job in its own process group (PGID == PID via setsid+execvp) so cleanup can
+# stop the entire descendant tree (odin, clang, ditto, deckhand), never leaving orphan writers.
+bg_run() { # LOG CMD...
+  _bg_log=$1; shift
+  python3 -I -S -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" > "$_bg_log" 2>&1 &
+  BG_PID=$!
+}
+kill_bg() { # PID...
+  for _pid in "$@"; do
+    kill -TERM -- "-$_pid" 2>/dev/null || kill -TERM "$_pid" 2>/dev/null || true
   done
-  for _pid in $PREV_PID $HOOKS_PID $LINUX_PID $UPDATE_PID; do
+  for _pid in "$@"; do
     wait "$_pid" 2>/dev/null || true
+    kill -KILL -- "-$_pid" 2>/dev/null || true
   done
+}
+cleanup() {
+  # shellcheck disable=SC2086 # space-separated list of active PIDs
+  kill_bg $PREV_PID $HOOKS_PID $LINUX_PID $UPDATE_PID
   PREV_PID="" HOOKS_PID="" LINUX_PID="" UPDATE_PID=""
   if [ -n "$KC" ]; then
     # shellcheck disable=SC2086 # the saved search list, one path per word
@@ -210,8 +223,8 @@ trap 'cleanup; exit 130' INT TERM
 
 if [ $PACKAGE = 1 ]; then
 # --- the signing identity: in the keychain, or ad hoc only when asked (scripts/sign.sh) --------
+. scripts/sign.sh
 if [ -z "${MACOS_CERT_P12:-}" ] || [ -z "${MACOS_CERT_PASSWORD:-}" ]; then
-  . scripts/sign.sh
   DECKHAND_SIGN_REQUIRED=1
   export DECKHAND_SIGN_REQUIRED # build.sh's bundle-app.sh signs with it too
   sign_resolve || exit 1
@@ -253,15 +266,15 @@ ROWS
 fi
 fi
 # --- the current release's updater, built in the background meanwhile -----------------------
-# (tests/scripts/update-from-release.sh --prepare --prev-only: isolated worktree, cached by tag
-# and toolchain, never touches build/ while build.sh runs; this tree's core is built after build.sh)
+# (tests/scripts/update-from-release.sh --prepare: isolated $TMPDIR worktree, cached by tag
+# and toolchain, never touches build/ while build.sh runs)
 if [ $SKIP_PREV = 0 ]; then
   if [ -z "$PREV_TAG" ]; then
     command -v gh >/dev/null || { echo "release: gh is needed to find the current release (or --prev vX.Y.Z)" >&2; exit 1; }
     PREV_TAG=$(gh release view --repo "$APP_REPO" --json tagName -q .tagName) || { echo "release: cannot find the current release on $APP_REPO (or --prev vX.Y.Z)" >&2; exit 1; }
   fi
-  tests/scripts/update-from-release.sh --prepare --prev-only --prev "$PREV_TAG" > build/release-prev-updater.log 2>&1 &
-  PREV_PID=$!
+  bg_run build/release-prev-updater.log tests/scripts/update-from-release.sh --prepare --prev "$PREV_TAG"
+  PREV_PID=$BG_PID
 fi
 # --- tests here (--run-tests) ------------------------------------------------------------------
 if [ $RUN_TESTS = 1 ]; then
@@ -276,17 +289,11 @@ fi
 # build/Deckhand.app (scripts/sign.sh). Reused when build/ already holds this one (the header)
 BUILT=build/$APP_NAME
 RB_STAMP=build/release-build.stamp
-# Key the stamp on the actual signing certificate fingerprint (not just the identity name) so
-# rotating a same-named self-signed cert or swapping MACOS_CERT_P12 rebuilds and re-signs every
-# helper binary together (src/trust requires matching leaf certs between window and core).
-RB_CERT=""
-if [ -n "${MACOS_CERT_P12:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ]; then
-  RB_CERT="p12:$(printf '%s' "$MACOS_CERT_P12" | shasum -a 256 | cut -d' ' -f1)"
-elif [ -n "${SIGN_AS:-}" ] && [ "$SIGN_AS" != - ]; then
-  RB_CERT=$(security find-identity -p codesigning 2>/dev/null | LC_ALL=C grep -iF -- "$SIGN_AS" || true)
-fi
+# Key the stamp on compiled-code inputs only (commit, codegen flag, toolchain). release.sh always
+# ensures the release signature across every binary on the staged copy below, so changing certs
+# never forces a recompile and never leaks stale signatures.
 RB_KEY=$({
-  printf 'commit %s\nfast-codegen %s\nsign %s\ncert %s\n' "$COMMIT" "${DECKHAND_RELEASE_FAST_CODEGEN:-0}" "${SIGN_AS:-}" "$RB_CERT"
+  printf 'commit %s\nfast-codegen %s\n' "$COMMIT" "${DECKHAND_RELEASE_FAST_CODEGEN:-0}"
   odin version; clang --version; xcrun --sdk macosx --show-sdk-build-version; node --version 2>&1 || true
 } | shasum -a 256 | cut -d' ' -f1)
 app_cdhash() { codesign -d -vvv "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -1; }
@@ -296,6 +303,10 @@ if [ -n "$RB_HASH" ] && [ "$(sed -n 1p "$RB_STAMP")" = "$RB_KEY" ] && [ "$(app_c
   echo "release: reusing $BUILT, the release build of $COMMIT (CDHash $RB_HASH, $RB_STAMP)"
 else
 rm -f "$RB_STAMP"
+if [ -n "${MACOS_CERT_P12:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ]; then
+  # Developer ID signing re-signs every binary on the staged copy below; build.sh needs no keychain
+  DECKHAND_SIGN_IDENTITY=-; export DECKHAND_SIGN_IDENTITY
+fi
 DECKHAND_RELEASE=1 ./build.sh
 # recorded only if HEAD is still COMMIT and the tree stayed clean through the build
 if [ "$(git rev-parse HEAD)" = "$COMMIT" ] && [ -z "$(git status --porcelain --untracked-files=normal)" ] && RB_HASH=$(app_cdhash "$BUILT") && [ -n "$RB_HASH" ]; then
@@ -327,8 +338,8 @@ CORE_REL="Contents/Helpers/Deckhand Core.app"
   { echo "release: $BUILT still has the bare Contents/Helpers/deckhand-core (an old build/ tree? remove build/Deckhand.app and build again)" >&2; exit 1; }
 # (meanwhile: joined by hooks_join before the app goes to Apple or the .sig is made, or before
 # --prepare ends)
-scripts/check-release-build.sh "$EXE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" > "$TMP/hooks.log" 2>&1 &
-HOOKS_PID=$!
+bg_run "$TMP/hooks.log" scripts/check-release-build.sh "$EXE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" "$BUILT/$CORE_REL/Contents/MacOS/deckhand"
+HOOKS_PID=$BG_PID
 hooks_join() {
   [ -n "$HOOKS_PID" ] || return 0
   wait "$HOOKS_PID" && HOOKS_OK=1 || HOOKS_OK=0
@@ -363,10 +374,6 @@ join_prev() {
 if [ $PREPARE = 1 ]; then
   hooks_join
   join_prev
-  # build/ is now complete and quiescent: cache this tree's core for the updater test too
-  if [ $SKIP_PREV = 0 ]; then
-    tests/scripts/update-from-release.sh --prepare --prev "$PREV_TAG"
-  fi
   echo "release: --prepare: $BUILT is ready${PREV_TAG:+, and the updater of $PREV_TAG}; once CI has passed at $COMMIT: scripts/release.sh --version $VERSION"
   cleanup
   exit 0
@@ -428,19 +435,21 @@ if [ -n "${MACOS_CERT_P12:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ] || case "${
     esac
   done
   sign "$APP/Contents/MacOS/deckhand-cli" # Claude tabs' CLI (src/core/claude.odin)
-  # Deckhand Core.app (the session holder, the CLI, the integrations; identifier dev.deckhand.core,
-  # its Info.plist's): its CLI, then the bundle, which signs its main executable
-  sign --identifier dev.deckhand.cli "$CORE/Contents/MacOS/deckhand"
-  sign "$CORE"
+  # Deckhand Core.app (the session holder, core-serve, mod-host, ui-host, CLI; identifier dev.deckhand.core)
+  sign_core_app "$CORE" sign
   sign --entitlements scripts/entitlements/app.plist "$APP"
   SIGNED=developer-id
 else
   echo "release: signing with \"$SIGN_AS\" (no Developer ID: not notarized; - is ad hoc)"
-  # bundle-app.sh signed the framework, the helpers and the app with it; the version edits
-  # above changed the helpers' and the app's Info.plist, so those two levels are signed again
-  # (inside out, no --deep; the framework is untouched and keeps its signature)
+  # Always sign every Deckhand executable and helper on the staged copy (even if build/ was reused
+  # after a cert rotation or identity change). Re-sign the CEF framework only if its signer differs.
+  sign_code "$APP/Contents/MacOS/deckhand-cli"
+  if [ "$(sign_signer "$FW")" != "$(sign_signer "$APP/Contents/MacOS/deckhand-cli")" ]; then
+    for lib in "$FW/Libraries/"*.dylib; do sign_code "$lib"; done
+    sign_code "$FW"
+  fi
   for h in "$APP"/Contents/Frameworks/*Helper*.app; do sign_code "$h"; done
-  sign_code "$CORE" # its Info.plist changed too; its CLI is untouched
+  sign_core_app "$CORE" sign_code
   sign_code "$APP"
   if [ "$SIGN_AS" != - ]; then SIGNED=self-signed; fi
 fi
@@ -451,6 +460,21 @@ codesign --verify --deep --strict -R '=identifier "dev.deckhand.core"' "$CORE" |
   { echo "release: $CORE does not verify as dev.deckhand.core" >&2; exit 1; }
 [ "$($PB -c "Print :CFBundleShortVersionString" "$CORE/Contents/Info.plist")" = "$PLIST_VERSION" ] ||
   { echo "release: $CORE has not version $PLIST_VERSION" >&2; exit 1; }
+# Uniform-signer invariant: every binary and bundle inside $APP has the exact same signer as $APP
+# (so window/core peer checks in src/trust can never see a stale or mismatched leaf cert).
+APP_SIGNER=$(sign_signer "$APP")
+[ -n "$APP_SIGNER" ] || { echo "release: $APP has no signer" >&2; exit 1; }
+for _b in "$APP" "$APP/Contents/MacOS/deckhand-cli" "$FW" "$APP"/Contents/Frameworks/*Helper*.app "$CORE" \
+          "$CORE/Contents/MacOS/deckhand-core" "$CORE/Contents/MacOS/deckhand-core-serve" \
+          "$CORE/Contents/MacOS/deckhand" "$CORE/Contents/MacOS/deckhand-mod-host" "$CORE/Contents/MacOS/deckhand-ui-host"; do
+  [ -e "$_b" ] || continue
+  _s=$(sign_signer "$_b")
+  [ "$_s" = "$APP_SIGNER" ] || { echo "release: $_b signer ($_s) does not match $APP ($APP_SIGNER)" >&2; exit 1; }
+  if [ "$SIGNED" = developer-id ] && [ "$_b" != "$FW" ]; then
+    codesign -dvv "$_b" 2>&1 | grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(([^)]*,)?runtime(,[^)]*)?\)' ||
+      { echo "release: $_b does not have hardened runtime" >&2; exit 1; }
+  fi
+done
 
 if [ $SIGNED = developer-id ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
   echo "release: notarizing (this waits for Apple)"
@@ -483,8 +507,8 @@ fi
 # --- the Linux core's tarball: CI's, checked against CI's sha256, signed here ------------------
 # fetched into $TMP/linux meanwhile; moved into $DIST only after both updater and Linux pass
 mkdir -p "$TMP/linux"
-scripts/release-linux.sh --version "$VERSION" --commit "$COMMIT" --repo "$REPO" --key "$KEY" --pub "$SIGN_PUB" --out "$TMP/linux" > "$TMP/linux.log" 2>&1 &
-LINUX_PID=$!
+bg_run "$TMP/linux.log" scripts/release-linux.sh --version "$VERSION" --commit "$COMMIT" --repo "$REPO" --key "$KEY" --pub "$SIGN_PUB" --out "$TMP/linux"
+LINUX_PID=$BG_PID
 
 # --- zip and checksum ----------------------------------------------------------------
 ditto -c -k --keepParent "$APP" "$DIST/$NAME.zip"
@@ -495,8 +519,8 @@ ditto -c -k --keepParent "$APP" "$DIST/$NAME.zip"
 # --skip-prev-updater: the first release.
 if [ $SKIP_PREV = 0 ]; then
   join_prev
-  tests/scripts/update-from-release.sh "$DIST/$NAME.zip" "$VERSION" --prev "$PREV_TAG" > "$TMP/prev-updater.log" 2>&1 &
-  UPDATE_PID=$!
+  bg_run "$TMP/prev-updater.log" tests/scripts/update-from-release.sh "$DIST/$NAME.zip" "$VERSION" --prev "$PREV_TAG"
+  UPDATE_PID=$BG_PID
 fi
 
 
@@ -566,13 +590,14 @@ if [ $SKIP_PREV = 0 ]; then
   cat "$TMP/prev-updater.log"
   [ "$UPDATE_OK" = 1 ] || { echo "release: the current release's updater did not install $DIST/$NAME.zip" >&2; exit 1; }
 fi
-mv -f "$TMP/$NAME.zip.sig" "$DIST/$NAME.zip.sig"
 
 # the Linux tarball (above)
 wait "$LINUX_PID" && LINUX_OK=1 || LINUX_OK=0
 LINUX_PID=""
 cat "$TMP/linux.log"
 [ "$LINUX_OK" = 1 ] || { echo "release: no Linux tarball (above); the Mac files are in $DIST/" >&2; exit 1; }
+# publish both signatures and Linux assets into $DIST only once every verification has passed
+mv -f "$TMP/$NAME.zip.sig" "$DIST/$NAME.zip.sig"
 mv -f "$TMP/linux/$LINUX_TAR" "$TMP/linux/$LINUX_TAR.sha256" "$TMP/linux/$LINUX_TAR.sig" "$DIST/"
 
 echo "release: $DIST/$NAME.zip ($(du -h "$DIST/$NAME.zip" | cut -f1)), signature: $SIGNED, notarized: $NOTARIZED, update CDHash: $CDHASH"

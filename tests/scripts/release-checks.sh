@@ -108,12 +108,12 @@ refused "--rotating-from with a key that is not OLDPUB" "is not OLDPUB" --versio
 refused "--rotating-from the key the app already has" "they are the same here" --version 0.5.0 --no-upload --rotating-from "$TEST_PUB"
 # the repository: the app's (UPDATE_REPO) unless --allow-other-repo says otherwise
 refused "--repo another repository" "is not the repository the app updates from" --version 0.5.0 --no-upload --repo someone/fork
-(export DECKHAND_RELEASE_REPO=someone/fork; refused "DECKHAND_RELEASE_REPO another repository" "is not the repository the app updates from" --version 0.5.0 --no-upload)
+(export DECKHAND_RELEASE_REPO=someone/fork; refused "DECKHAND_RELEASE_REPO another repository" "is not the repository the app updates from" --version 0.5.0 --no-upload; exit $fail) || fail=1
 if rel --version 0.5.0 --upload-only --repo someone/fork --allow-other-repo; then bad "--allow-other-repo: went ahead with no dist/"
 elif grep -q "is not the repository" "$W/out.txt"; then bad "--allow-other-repo: still refused for the repository"
 else ok "--allow-other-repo lets another repository through"; fi
 # the signing identity (scripts/sign.sh): one the keychain holds, or ad hoc only when asked (-)
-(export DECKHAND_SIGN_IDENTITY="Deckhand No Such Identity $$"; refused "a signing identity not in the keychain" "no code-signing identity" --version 0.5.0 --no-upload)
+(export DECKHAND_SIGN_IDENTITY="Deckhand No Such Identity $$"; refused "a signing identity not in the keychain" "no code-signing identity" --version 0.5.0 --no-upload; exit $fail) || fail=1
 (export DECKHAND_SIGN_IDENTITY=-; rel --version 0.5.0 --no-upload || true)
 grep -q "an AD-HOC release, on purpose" "$W/out.txt" && ok "DECKHAND_SIGN_IDENTITY=- goes on to an ad-hoc release" || bad "DECKHAND_SIGN_IDENTITY=-: $(tail -1 "$W/out.txt")"
 
@@ -215,9 +215,9 @@ cp "$U/$LNAME" "$U/deckhand-$LV-macos-arm64.zip"; cp "$U/t.sig" "$U/z.sig"
 build/update-sign verify "$TEST_PUB" $LV "$U/deckhand-$LV-macos-arm64.zip" "$U/z.sig" >/dev/null 2>&1 && bad "update-sign: a cdhash none .sig verified a zip" || ok "update-sign: a cdhash none .sig never verifies a zip"
 # release.sh: the run is looked for before the build, and the tarball fetched after the Mac files
 (export DECKHAND_SIGN_IDENTITY=- FAKE_GH="$G" GH_BIN="$G/bin"; : > "$G/runs.tsv"
- refused "release.sh with no Linux run for the tag" "no run of the \"Linux release tarball\" workflow" --version 0.5.0 --no-upload)
+ refused "release.sh with no Linux run for the tag" "no run of the \"Linux release tarball\" workflow" --version 0.5.0 --no-upload; exit $fail) || fail=1
 (export DECKHAND_SIGN_IDENTITY=- FAKE_GH="$G" GH_BIN="$G/bin"; printf '%s\n' "42${T}push${T}v0.5.0${T}$(git -C "$R" rev-parse HEAD)${T}completed${T}failure" > "$G/runs.tsv"
- refused "release.sh with a failed Linux run" "ended failure" --version 0.5.0 --no-upload)
+ refused "release.sh with a failed Linux run" "ended failure" --version 0.5.0 --no-upload; exit $fail) || fail=1
 grep -q '^scripts/release-linux.sh --preflight --version "$VERSION" --commit "$COMMIT" --repo "$REPO"' scripts/release.sh && ok "release.sh looks for the Linux run before building" || bad "release.sh has no Linux preflight"
 # release.sh: CI's tests passed at exactly the tag's commit, for a push or by hand, before the build
 # (none in this repo: going ahead stops at ./build.sh); --run-tests runs them here instead
@@ -250,10 +250,10 @@ RC=$(git -C "$R" rev-parse HEAD)
  if grep -q "has not passed at exactly this commit\|Linux release tarball" "$W/out.txt"; then bad "release.sh --prepare asked for CI's or the Linux run"
  elif grep -q "^FAKE_BUILD:1:$" "$W/out.txt" && ! grep -q "^FAKE_BUILD:0:test$" "$W/out.txt"; then ok "release.sh --prepare builds without CI's run"
  else bad "release.sh --prepare: $(tail -1 "$W/out.txt")"; fi
- (export DECKHAND_NO_CEF=1; refused "release.sh with DECKHAND_NO_CEF=1" "DECKHAND_NO_CEF=1" --version 0.5.0 --prepare --skip-prev-updater)
+ (export DECKHAND_NO_CEF=1; refused "release.sh with DECKHAND_NO_CEF=1" "DECKHAND_NO_CEF=1" --version 0.5.0 --prepare --skip-prev-updater; exit $fail) || fail=1
  exit $fail) || fail=1 # (a subshell: its failures counted here)
 refused "--prepare with --run-tests" "runs no tests" --version 0.5.0 --prepare --run-tests
-grep -q '^scripts/release-linux.sh --version "$VERSION" --commit "$COMMIT" --repo "$REPO" --key "$KEY" --pub "$SIGN_PUB" --out "$TMP/linux"' scripts/release.sh && ok "release.sh fetches and signs the Linux tarball" || bad "release.sh does not fetch the Linux tarball"
+grep -q 'bg_run "\$TMP/linux.log" scripts/release-linux.sh --version "\$VERSION" --commit "\$COMMIT" --repo "\$REPO" --key "\$KEY" --pub "\$SIGN_PUB" --out "\$TMP/linux"' scripts/release.sh && ok "release.sh fetches and signs the Linux tarball" || bad "release.sh does not fetch the Linux tarball"
 [ "$(sed -n '/^# --- the draft GitHub Release/,$p' scripts/release.sh | grep -c '"$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig"')" = 3 ] && ok "release.sh checks and uploads the Linux files" || bad "release.sh does not upload the Linux files (create and upload)"
 # the release's names come from the app's source: none there, no release
 sed -i '' '/^UPDATE_APP ::/d' "$R/src/core/update_core.odin"
@@ -323,11 +323,44 @@ scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "PI_DESK_H
 cp /usr/bin/true "$H/planted"
 printf '\001DECKHAND_HOLDER_HOOKS\001' >> "$H/planted"
 scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "a binary holding DECKHAND_HOLDER_HOOKS passed" || ok "a binary holding DECKHAND_HOLDER_HOOKS refused"
-# scanner errors must fail closed (never produce an empty match list and exit 0)
+# scanner errors must fail closed on the binary scan itself (never fail earlier on hook-list setup)
 mkdir -p "$H/badgrep"
-printf '#!/bin/sh\nexit 2\n' > "$H/badgrep/grep"
+cat > "$H/badgrep/grep" <<'GREP'
+#!/bin/sh
+case " $* " in *" -aobE "*) exit 2 ;; esac
+exec /usr/bin/grep "$@"
+GREP
 chmod +x "$H/badgrep/grep"
-PATH="$H/badgrep:$PATH" scripts/check-release-build.sh /usr/bin/true >"$H/out.txt" 2>&1 && bad "check-release-build passed when grep errored" || ok "check-release-build fails closed when grep errors"
+if PATH="$H/badgrep:$PATH" scripts/check-release-build.sh /usr/bin/true >"$H/out.txt" 2>&1; then
+  bad "check-release-build passed when grep errored"
+elif grep -q "grep failed on /usr/bin/true" "$H/out.txt"; then
+  ok "check-release-build fails closed when grep errors"
+else
+  bad "check-release-build failed for another reason on grep error: $(cat "$H/out.txt")"
+fi
+# bg_run / kill_bg: process-group cleanup terminates grandchildren, not only the child shell
+sh -eu -c '
+  eval "$(sed -n "/^bg_run()/,/^}/p; /^kill_bg()/,/^}/p" scripts/release.sh)"
+  bg_run "$1/bg.log" sh -c "sleep 60 & echo \$! > \"$1/gc.pid\"; wait"
+  i=0; while [ ! -s "$1/gc.pid" ] && [ $i -lt 50 ]; do sleep 0.05; i=$((i + 1)); done
+  gc=$(cat "$1/gc.pid")
+  kill -0 "$gc" 2>/dev/null
+  kill_bg "$BG_PID"
+  ! kill -0 "$gc" 2>/dev/null
+' _ "$H" && ok "release.sh bg_run/kill_bg stops descendant processes" || bad "release.sh bg_run/kill_bg left a descendant alive"
+# cache_files_ok: exact SHA256SUMS match rejects malformed lines and trailing blank lines
+sh -eu -c '
+  eval "$(sed -n "/^cache_files_ok()/,/^}/p" tests/scripts/update-from-release.sh)"
+  mkdir -p "$1/cache"
+  echo a > "$1/cache/f1"; echo b > "$1/cache/f2"
+  (cd "$1/cache" && shasum -a 256 f1 f2 > SHA256SUMS)
+  cache_files_ok "$1/cache" f1 f2
+  printf "\n" >> "$1/cache/SHA256SUMS"
+  ! cache_files_ok "$1/cache" f1 f2
+  (cd "$1/cache" && shasum -a 256 f1 f2 > SHA256SUMS)
+  sed -i "" "1s/^..../BAD!/" "$1/cache/SHA256SUMS"
+  ! cache_files_ok "$1/cache" f1 f2
+' _ "$H" && ok "update-from-release cache_files_ok rejects malformed and trailing-newline SHA256SUMS" || bad "update-from-release cache_files_ok accepted damaged SHA256SUMS"
 # the source lint (scripts/check-env-reads.py): a name built at run time, or an unknown one, fails
 L="$H/lint"
 lint() { # WHAT WANT(pass|fail) LINE

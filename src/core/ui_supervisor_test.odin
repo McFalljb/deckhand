@@ -279,11 +279,12 @@ ui_supervisor_line_limit_is_per_line :: proc(t: ^testing.T) {
 		}
 	}
 
-	// the always half: one line over the limit stops it — both unterminated and newline-terminated
-	for term in ([]string{"", "; printf '\\n'"}) {
-		bin2 := uist_fake(fmt.tprintf("head -c %d /dev/zero%s; exec sleep 30", UI_HOST_LINE_MAX + 1, term))
+	// the always half: one line over the limit stops it — first unterminated, then newline-terminated
+	{
+		bin2 := uist_fake(fmt.tprintf("head -c %d /dev/zero; exec sleep 30", UI_HOST_LINE_MAX + 1))
 		defer os.remove(bin2)
 		ui_supervisor_stop()
+		ui_sup.last_reset = ""
 		ui_sup.bin_override = bin2
 		if err := ui_supervisor_start(); err != "" {testing.expectf(t, false, "starts: %s", err); return}
 		ui_sup.subscribers[strings.clone("w1")] = true
@@ -291,7 +292,27 @@ ui_supervisor_line_limit_is_per_line :: proc(t: ^testing.T) {
 			pfd := [1]posix.pollfd{{fd = ui_sup.stdout_fd, events = {.IN}}}
 			if posix.poll(&pfd[0], 1, 20) > 0 do ui_supervisor_read()
 		}
-		testing.expect(t, !ui_supervisor_running(), "a line over the limit stops it")
+		testing.expect(t, !ui_supervisor_running(), "an unterminated line over the limit stops it")
+		testing.expect_value(t, ui_sup.last_reset, "too_large")
+	}
+	// newline-terminated over-limit line: pre-fill rbuf to UI_HOST_LINE_MAX and deliver "x\n" in
+	// one atomic write so the (UI_HOST_LINE_MAX + 1)-th byte and '\n' arrive in the same read
+	// (hits `if nl > UI_HOST_LINE_MAX do break`, never racing to the unterminated check)
+	{
+		bin3 := uist_fake("printf 'x\\n'; exec sleep 30")
+		defer os.remove(bin3)
+		ui_supervisor_stop()
+		ui_sup.last_reset = ""
+		ui_sup.bin_override = bin3
+		if err := ui_supervisor_start(); err != "" {testing.expectf(t, false, "starts: %s", err); return}
+		ui_sup.subscribers[strings.clone("w1")] = true
+		resize(&ui_sup.rbuf, UI_HOST_LINE_MAX)
+		for &c in ui_sup.rbuf do c = 'z'
+		for i := 0; i < 500 && ui_supervisor_running(); i += 1 {
+			pfd := [1]posix.pollfd{{fd = ui_sup.stdout_fd, events = {.IN}}}
+			if posix.poll(&pfd[0], 1, 20) > 0 do ui_supervisor_read()
+		}
+		testing.expect(t, !ui_supervisor_running(), "a newline-terminated line over the limit stops it")
 		testing.expect_value(t, ui_sup.last_reset, "too_large")
 	}
 }

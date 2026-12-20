@@ -53,3 +53,25 @@ sign_code() {
     return 1
   }
 }
+
+# Inside-out signing for Deckhand Core.app (the CLI, hosts, background core, then the bundle which
+# signs deckhand-core). Shared by bundle-app.sh and release.sh so every binary inside Core.app
+# always gets the same signer and identifiers.
+sign_core_app() { # CORE_DIR [SIGN_FN]
+  _sc_core=$1 _sc_fn=${2:-sign_code}
+  [ -f "$_sc_core/Contents/MacOS/deckhand" ] && "$_sc_fn" --identifier dev.deckhand.cli "$_sc_core/Contents/MacOS/deckhand"
+  [ -f "$_sc_core/Contents/MacOS/deckhand-mod-host" ] && "$_sc_fn" --identifier dev.deckhand.mod-host "$_sc_core/Contents/MacOS/deckhand-mod-host"
+  [ -f "$_sc_core/Contents/MacOS/deckhand-ui-host" ] && "$_sc_fn" --identifier dev.deckhand.ui-host "$_sc_core/Contents/MacOS/deckhand-ui-host"
+  [ -f "$_sc_core/Contents/MacOS/deckhand-core-serve" ] && "$_sc_fn" --identifier dev.deckhand.core "$_sc_core/Contents/MacOS/deckhand-core-serve"
+  "$_sc_fn" "$_sc_core"
+}
+
+# The signer identity of a signed Mach-O or bundle: "adhoc", or the signer clause from its
+# designated requirement (leaf cert hash for self-signed; Apple anchor + Team ID for Developer ID).
+sign_signer() { # PATH
+  if codesign -dvv "$1" 2>&1 | grep -q '^Signature=adhoc$'; then
+    echo adhoc
+  else
+    codesign -dr - "$1" 2>&1 | sed -nE 's/^designated => (identifier ("[^"]*"|[^ ]*) and )?//p' | head -1
+  fi
+}

@@ -28,10 +28,9 @@
 # The tag's binaries (1.: the window, holder, core, its update-sign and test key) are cached in
 # ~/Library/Caches/deckhand/update-from-release/<tag>-<odin version>-<fingerprint>/ (the
 # fingerprint: odin, clang, the SDK and this script), checked before each use (the tag's commit
-# recorded, every file there with its recorded sha256) and built again when anything differs; this
-# tree's core for the move test (5.) in build/update-from-release-core/, reused only for the same
-# clean commit and fingerprint. --prepare builds both and stops (release.sh starts it in the
-# background at its start, so the test after the zip finds them ready).
+# recorded, every file there with its exact sha256) and built again when anything differs.
+# --prepare builds that cache in an isolated $TMPDIR worktree (never touching build/) and stops
+# (release.sh starts it in the background at its start, so the test after the zip finds it ready).
 # Nothing is uploaded, tagged or published; the worktree is removed at the end.
 # Usage: tests/scripts/update-from-release.sh ZIP VERSION [--prev vX.Y.Z]
 #        tests/scripts/update-from-release.sh --prepare [--prev vX.Y.Z]
@@ -39,8 +38,8 @@ set -eu
 umask 022 # the fixtures' modes as on CI, whatever the user's umask (as fresh-build.sh)
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
-USAGE="usage: tests/scripts/update-from-release.sh ZIP VERSION [--prev vX.Y.Z] | --prepare [--prev-only] [--prev vX.Y.Z]"
-PREPARE=0 PREV_ONLY=0 ZIP="" VERSION=""
+USAGE="usage: tests/scripts/update-from-release.sh ZIP VERSION [--prev vX.Y.Z] | --prepare [--prev vX.Y.Z]"
+PREPARE=0 ZIP="" VERSION=""
 if [ "${1:-}" = --prepare ]; then
   PREPARE=1
   shift
@@ -55,7 +54,6 @@ PREV=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --prev) PREV=${2:?--prev needs a tag}; shift 2 ;;
-    --prev-only) [ $PREPARE = 1 ] || { echo "update-from-release: --prev-only requires --prepare" >&2; exit 2; }; PREV_ONLY=1; shift ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
 done
@@ -70,43 +68,55 @@ PREV_V=${PREV#v}
 [ "$PREV_V" != "$VERSION" ] || { echo "update-from-release: $VERSION is already the current release" >&2; exit 1; }
 git cat-file -e "$PREV_COMMIT:src/coremain" 2>/dev/null || { echo "update-from-release: $PREV has no separate core (0.1.6 and older): not supported" >&2; exit 1; }
 
-# --- the caches' keys: the toolchain and this script (its build recipes) ------------------------
+# --- the cache key: the toolchain and this script (its build recipes) -------------------------
 ODIN_V=$(odin version)
 FP=$({ printf '%s\n' "$ODIN_V"; odin root; clang --version; xcrun --sdk macosx --show-sdk-build-version; uname -sm; cat "$0"; } | shasum -a 256 | cut -c1-16)
 PREV_CACHE="$HOME/Library/Caches/deckhand/update-from-release/$PREV-${ODIN_V##* }-$FP"
 PREV_FILES="deckhand deckhand-core deckhand-core-serve update-sign test.key"
-CORE_CACHE="$ROOT/build/update-from-release-core"
-COMMIT=$(git rev-parse HEAD)
-CORE_KEY="$COMMIT $FP"
-[ -z "$(git status --porcelain --untracked-files=normal)" ] || CORE_KEY="" # a changed tree: never reused
 
 # DIR FILE...: DIR holds each FILE with the exact sha256 listing recorded in DIR/SHA256SUMS
-# (fresh shasum compared whole, never shasum -c which ignores malformed lines when another passes)
+# (fresh shasum compared byte-for-byte via trailing sentinel so extra/missing newlines fail too,
+# never shasum -c which ignores malformed lines when another entry passes)
 cache_files_ok() {
   _d=$1; shift
   [ -s "$_d/SHA256SUMS" ] || return 1
   for _f in "$@"; do [ -s "$_d/$_f" ] || return 1; done
-  _got=$(cd "$_d" && shasum -a 256 "$@") || return 1
-  [ "$_got" = "$(cat "$_d/SHA256SUMS")" ]
+  _got=$(cd "$_d" && shasum -a 256 "$@" && printf x) || return 1
+  _want=$(cat "$_d/SHA256SUMS" && printf x) || return 1
+  [ "$_got" = "$_want" ]
 }
 # shellcheck disable=SC2086 # PREV_FILES: one name per word
 prev_ok() { [ "$(cat "$PREV_CACHE/commit" 2>/dev/null)" = "$PREV_COMMIT" ] && cache_files_ok "$PREV_CACHE" $PREV_FILES; }
-core_ok() { [ -n "$CORE_KEY" ] && [ "$(cat "$CORE_CACHE/key" 2>/dev/null)" = "$CORE_KEY" ] && cache_files_ok "$CORE_CACHE" deckhand-core-serve; }
 
-# the tag's binaries, built in a temporary worktree (removed however this ends) into a new folder,
-# renamed in when whole
+# the tag's binaries, built in a temporary worktree under $TMPDIR (never touches $ROOT/build/,
+# removed however this ends) into a new folder, renamed in when whole
 prev_build() (
   _new="$PREV_CACHE.new.$$"
-  _wt=$(mktemp -d "$ROOT/build/update-from-release-prev.XXXXXX")
-  trap 'git worktree remove --force "$_wt/src" >/dev/null 2>&1 || true; rm -rf "$_wt" "$_new"' EXIT
+  _wt=$(mktemp -d "${TMPDIR:-/tmp}/deckhand-ufr-prev.XXXXXX")
+  _child_pid=""
+  _pb_clean() {
+    if [ -n "$_child_pid" ]; then
+      kill "$_child_pid" 2>/dev/null || true
+      wait "$_child_pid" 2>/dev/null || true
+      _child_pid=""
+    fi
+    git worktree remove --force "$_wt/src" >/dev/null 2>&1 || true
+    rm -rf "$_wt" "$_new"
+  }
+  trap _pb_clean EXIT
+  trap '_pb_clean; exit 130' INT TERM
   rm -rf "$_new"
   mkdir -p "$_new"
   git worktree add --detach "$_wt/src" "$PREV_COMMIT" >/dev/null 2>&1 || { echo "update-from-release: cannot check out $PREV" >&2; exit 1; }
-  if ! (cd "$_wt/src" && prev_build_in "$_new" "$_wt") > "$ROOT/build/update-from-release-prev.log" 2>&1; then
-    tail -20 "$ROOT/build/update-from-release-prev.log"
-    echo "update-from-release: $PREV did not build (log: $ROOT/build/update-from-release-prev.log)" >&2
+  (cd "$_wt/src" && prev_build_in "$_new" "$_wt") > "$_wt/prev.log" 2>&1 &
+  _child_pid=$!
+  if ! wait "$_child_pid"; then
+    _child_pid=""
+    tail -20 "$_wt/prev.log"
+    echo "update-from-release: $PREV did not build" >&2
     exit 1
   fi
+  _child_pid=""
   printf '%s\n' "$PREV_COMMIT" > "$_new/commit"
   # shellcheck disable=SC2086 # one name per word
   (cd "$_new" && shasum -a 256 $PREV_FILES > SHA256SUMS)
@@ -153,67 +163,26 @@ prev_build_quick() { # OUT SCRATCH
     echo 'for i in $p; do wait $i; done'
   } > "$2/natives.sh"
   sh "$2/natives.sh" && prev_coremain_shim || return 1
-  _p=
+  _p=""
+  _pbq_stop() { for _k in $_p; do kill "$_k" 2>/dev/null || true; done; for _k in $_p; do wait "$_k" 2>/dev/null || true; done; }
+  trap '_pbq_stop; exit 130' INT TERM
   odin build src -out:"$1/deckhand" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 -internal-module-per-file & _p="$_p $!"
   odin build src/holder -out:"$1/deckhand-core" -minimum-os-version:14.0 -internal-module-per-file & _p="$_p $!"
   odin build src/coremain -out:"$1/deckhand-core-serve" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 -internal-module-per-file & _p="$_p $!"
   odin build tools/update-sign -out:"$1/update-sign" & _p="$_p $!"
   _rc=0
   for _i in $_p; do wait "$_i" || _rc=1; done
+  trap - INT TERM
   return $_rc
 }
-# this tree's core (a test build) for the move test, beside the cache folder, renamed in when built
-core_build() {
-  mkdir -p "$CORE_CACHE"
-  rm -f "$CORE_CACHE/key" "$CORE_CACHE/SHA256SUMS"
-  : > "$CORE_CACHE/build.log"
-  # ensure the core's Obj-C shim exists if --prepare runs standalone on a fresh checkout
-  if [ ! -f "$ROOT/build/dh_coremain.a" ] || [ "$ROOT/src/coremain/core_macos.m" -nt "$ROOT/build/dh_coremain.a" ]; then
-    clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=14.0 "$ROOT/src/coremain/core_macos.m" -o "$ROOT/build/.dh_coremain.$$.o" >> "$CORE_CACHE/build.log" 2>&1 || return 1
-    ar rcs "$ROOT/build/.dh_coremain.$$.a" "$ROOT/build/.dh_coremain.$$.o" >> "$CORE_CACHE/build.log" 2>&1 || { rm -f "$ROOT/build/.dh_coremain.$$.o" "$ROOT/build/.dh_coremain.$$.a"; return 1; }
-    rm -f "$ROOT/build/.dh_coremain.$$.o"
-    mv -f "$ROOT/build/.dh_coremain.$$.a" "$ROOT/build/dh_coremain.a"
-  fi
-  odin build src/coremain -out:"$CORE_CACHE/.deckhand-core-serve.new" -minimum-os-version:14.0 -internal-module-per-file >> "$CORE_CACHE/build.log" 2>&1 || return 1
-  mv -f "$CORE_CACHE/.deckhand-core-serve.new" "$CORE_CACHE/deckhand-core-serve"
-  (cd "$CORE_CACHE" && shasum -a 256 deckhand-core-serve > SHA256SUMS)
-  # stamp only if HEAD is still COMMIT and the worktree stayed clean through the build
-  if [ -n "$CORE_KEY" ] && [ "$(git rev-parse HEAD)" = "$COMMIT" ] && [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
-    printf '%s\n' "$CORE_KEY" > "$CORE_CACHE/key"
-  fi
-}
-# both at once, each only when its cache does not check out (--prev-only: skip this tree's core
-# while build.sh is writing build/)
-PREV_PID="" CORE_PID=""
-stop_builders() {
-  for _p in $PREV_PID $CORE_PID; do kill "$_p" 2>/dev/null || true; done
-  for _p in $PREV_PID $CORE_PID; do wait "$_p" 2>/dev/null || true; done
-  PREV_PID="" CORE_PID=""
-}
-trap 'stop_builders; exit 130' INT TERM
-PREV_OK=1 CORE_OK=1
-prev_ok || { echo "update-from-release: building $PREV's updater ($PREV_CACHE)"; prev_build & PREV_PID=$!; PREV_OK=0; }
-if [ $PREV_ONLY = 0 ]; then
-  core_ok || { core_build & CORE_PID=$!; CORE_OK=0; }
+
+if ! prev_ok; then
+  echo "update-from-release: building $PREV's updater ($PREV_CACHE)"
+  prev_build
 fi
-if [ $PREV_OK = 0 ]; then
-  wait "$PREV_PID" || { PREV_PID=""; stop_builders; exit 1; }
-  PREV_PID=""
-fi
-if [ $CORE_OK = 0 ]; then
-  wait "$CORE_PID" || { CORE_PID=""; stop_builders; echo "update-from-release: this tree's core did not build (log: $CORE_CACHE/build.log)" >&2; exit 1; }
-  CORE_PID=""
-fi
-trap - INT TERM
 prev_ok || { echo "update-from-release: $PREV's cached updater does not check out after its build ($PREV_CACHE)" >&2; exit 1; }
-if [ $PREV_ONLY = 1 ]; then
-  echo "update-from-release: $PREV's updater is ready"
-  exit 0
-fi
-{ [ -z "$CORE_KEY" ] && cache_files_ok "$CORE_CACHE" deckhand-core-serve || core_ok; } ||
-  { echo "update-from-release: this tree's core is not there after its build ($CORE_CACHE)" >&2; exit 1; }
 if [ $PREPARE = 1 ]; then
-  echo "update-from-release: $PREV's updater and this tree's core are ready"
+  echo "update-from-release: $PREV's updater is ready"
   exit 0
 fi
 
@@ -229,6 +198,7 @@ cleanup() {
   rm -rf "$RUN"
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT TERM
 echo "update-from-release: $PREV's updater installs $VERSION ($ZIP)"
 mkdir -p "$B" "$W/keys"
 chmod 700 "$W/keys"
@@ -241,7 +211,7 @@ chmod 600 "$W/keys/test.key"
 NAME=$(basename "$ZIP")
 D="$W/rel/download/v$VERSION"
 mkdir -p "$D" "$W/x"
-cp "$ZIP" "$D/$NAME"
+cp -c "$ZIP" "$D/$NAME" 2>/dev/null || cp "$ZIP" "$D/$NAME"
 ditto -x -k "$D/$NAME" "$W/x" # the copy: the one signed and offered
 CDHASH=$(codesign -d -vvv "$W/x/Deckhand.app" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 [ -n "$CDHASH" ] || { echo "update-from-release: the zip's Deckhand.app has no CDHash" >&2; exit 1; }
@@ -307,6 +277,20 @@ if ! git show "$PREV_COMMIT:src/trust/trust.odin" | grep -Eq '^WINDOW_IDS ::.*"d
     grep -Eq '^HOLDER_REV :: 10( |$)' "$f" || { echo "update-from-release: over pre-flip $PREV, $f's HOLDER_REV is not the flip's 10"; fail=1; }
   done
 fi
+# build this tree's test core inline for the pi-desk -> Deckhand migration check (ensuring vendor
+# archives and dh_coremain.a exist for standalone runs on a fresh checkout; instant after build.sh)
+scripts/build-web.sh >/dev/null
+scripts/build-zstd.sh >/dev/null
+scripts/build-sqlite.sh >/dev/null
+scripts/build-lua.sh >/dev/null
+scripts/build-tree-sitter.sh >/dev/null
+if [ ! -f "$ROOT/build/dh_coremain.a" ] || [ "$ROOT/src/coremain/core_macos.m" -nt "$ROOT/build/dh_coremain.a" ]; then
+  clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=14.0 "$ROOT/src/coremain/core_macos.m" -o "$W/dh_coremain.o"
+  ar rcs "$ROOT/build/.dh_coremain.$$.a" "$W/dh_coremain.o"
+  mv -f "$ROOT/build/.dh_coremain.$$.a" "$ROOT/build/dh_coremain.a"
+fi
+odin build src/coremain -out:"$W/deckhand-core-serve-new" -o:none -minimum-os-version:14.0 -internal-module-per-file > "$W/core-build.log" 2>&1 ||
+  { tail -20 "$W/core-build.log" >&2; echo "update-from-release: this tree's core did not build (log: $W/core-build.log)" >&2; exit 1; }
 MH="$W/move-home"
 MD="$MH/Library/Application Support"
 mkdir -p "$MD/pi-desk"
@@ -315,7 +299,7 @@ MRUN=$(mktemp -d "${TMPDIR:-/tmp}/dkufm.XXXXXX")
 # no script and no DECKHAND_DATA_DIR (data_dir_migrate runs then); an unusable --data makes it
 # refuse at its instance lock right after the move, so no core is left running
 env -u DECKHAND_SCRIPT -u DECKHAND_DATA_DIR -u PI_DESK_SCRIPT -u PI_DESK_DATA_DIR HOME="$MH" \
-  "$CORE_CACHE/deckhand-core-serve" serve --run "$MRUN" --data /dev/null/no-data-dir > "$W/move.log" 2>&1 || true
+  "$W/deckhand-core-serve-new" serve --run "$MRUN" --data /dev/null/no-data-dir > "$W/move.log" 2>&1 || true
 { [ -L "$MD/pi-desk" ] && [ "$(readlink "$MD/pi-desk")" = "$MD/Deckhand" ] && [ -f "$MD/Deckhand/workspace.json" ]; } ||
   { echo "update-from-release: the core did not move pi-desk to Deckhand with a link back (log: $W/move.log)"; fail=1; }
 rm -rf "$MRUN" "$MH"

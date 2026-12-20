@@ -1321,15 +1321,28 @@ COPILOT_PROJECT_PLUGIN_JSON :: "{\"name\":\"deckhand-project-skills\",\"descript
 AGY_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\"}\n"
 AGY_GLOBAL_HOOKS_JSON :: `{"deckhand-memory":{"SessionStart":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-session-start; fi","timeout":10}],"PostToolUse":[{"matcher":"read_file|view_file","hooks":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-post-tool-use; fi","timeout":5}]}]},"deckhand-subagents":{"PreToolUse":[{"matcher":"invoke_subagent|run_workflow","hooks":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{\"decision\":\"allow\"}'; else exec \"$DECKHAND_CLI\" hook agy-subagent-pre; fi","timeout":5}]}],"PostToolUse":[{"matcher":"invoke_subagent|manage_subagents|run_workflow","hooks":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-subagent-post; fi","timeout":5}]}],"Stop":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-stop; fi","timeout":5}]}}` + "\n"
 
+// A configured data folder can be linked. harness-skills itself, including
+// every descendant, is managed. Explicit export overrides remain strict.
+@(private = "package")
+skills_open_export_dir :: proc(path: string, create := false) -> posix.FD {
+	data := skills_data_base_dir()
+	if data != "" && strings.has_prefix(path, fmt.tprintf("%s/", data)) {
+		return fsio_open_subpath_nofollow(data, path[len(data) + 1:], create)
+	}
+	return fsio_open_dir_nofollow(path, create)
+}
+
 @(private = "file")
 skills_ensure_export_dir :: proc(path: string) -> (string, string) {
-	fd := fsio_open_dir_nofollow(path, true)
+	fd := skills_open_export_dir(path, true)
 	if fd < 0 {
 		if memory_is_symlink_path(path) do return "", "memory directory is a symlink"
 		return "", "cannot create memory directory"
 	}
-	posix.close(fd)
-	return path, ""
+	defer posix.close(fd)
+	real := fd_real_path(fd)
+	if real == "" do return "", "cannot resolve memory directory"
+	return real, ""
 }
 
 // Mutable plugin manifests live beside the slug-addressed skill exports.

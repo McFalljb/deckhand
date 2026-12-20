@@ -5,6 +5,7 @@ package core
 import "core:crypto"
 import "core:encoding/hex"
 import "core:fmt"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
@@ -16,11 +17,41 @@ fsio_component :: proc(name: string) -> bool {
 	return name != "" && name != "." && name != ".." && strings.index_byte(name, '/') < 0 && strings.index_byte(name, 0) < 0
 }
 
+// Only the configured root (install, data or notes) may itself be an alias.
+// Pin it before looking up any managed component; never realpath the suffix.
+fsio_open_subpath_nofollow :: proc(trusted_root, rel_path: string, create := false) -> posix.FD {
+	if !filepath.is_abs(trusted_root) || filepath.is_abs(rel_path) || strings.index_byte(trusted_root, 0) >= 0 {
+		posix.set_errno(.EINVAL)
+		return -1
+	}
+	name := strings.clone_to_cstring(trusted_root, context.temp_allocator)
+	root := posix.open(fio_c(name), {.DIRECTORY, .CLOEXEC})
+	if root < 0 && create && posix.errno() == .ENOENT {
+		os.make_directory_all(trusted_root, {.Read_User, .Write_User, .Execute_User})
+		root = posix.open(fio_c(name), {.DIRECTORY, .CLOEXEC})
+	}
+	if root < 0 do return -1
+	if rel_path == "" do return root
+	fd := fsio_open_dir_nofollow(rel_path, create, root)
+	err := posix.errno()
+	posix.close(root)
+	if fd < 0 do posix.set_errno(err)
+	return fd
+}
+
 // Absolute path, or a relative path below base. The caller owns the returned fd.
 fsio_open_dir_nofollow :: proc(path: string, create := false, base: posix.FD = -1) -> posix.FD {
 	if filepath.is_abs(path) != (base < 0) || strings.index_byte(path, 0) >= 0 {
 		posix.set_errno(.EINVAL)
 		return -1
+	}
+	path := path
+	when ODIN_OS == .Darwin {
+		// Spell just the two system temp aliases physically, even for a
+		// missing descendant. No user-controlled component is resolved.
+		if path == "/tmp" || path == "/var" || strings.has_prefix(path, "/tmp/") || strings.has_prefix(path, "/var/") {
+			path = fmt.tprintf("/private%s", path)
+		}
 	}
 	fd := base < 0 ? posix.open(fio_c("/"), FSIO_DIR_FLAGS) : posix.openat(base, fio_c("."), FSIO_DIR_FLAGS)
 	if fd < 0 do return -1

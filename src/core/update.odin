@@ -523,11 +523,6 @@ private_dir :: proc(path: string) -> bool {
 remove_tree :: proc(path: string) {
 	if path == "" do return
 	parent, name := filepath.split(strings.trim_right(path, "/"))
-	when ODIN_OS == .Darwin {
-		// Scratch homes use TMPDIR. Spell the two macOS system aliases
-		// physically without resolving a single user-controlled component.
-		if strings.has_prefix(parent, "/tmp/") || strings.has_prefix(parent, "/var/") do parent = fmt.tprintf("/private%s", parent)
-	}
 	fd := fsio_open_dir_nofollow(parent)
 	if fd < 0 do return
 	defer posix.close(fd)

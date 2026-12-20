@@ -113,3 +113,73 @@ fsio_stage_racing_publisher :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(entries), name == hash ? 1 : 2)
 	}
 }
+
+@(test)
+fsio_stage_system_temp_alias :: proc(t: ^testing.T) {
+	// Keep the spelling that mkdtemp returns: tk_dir resolves /tmp first.
+	tmpl := fmt.ctprintf("/tmp/dh-stage-XXXXXX")
+	made := posix.mkdtemp(([^]u8)(tmpl))
+	if !testing.expect(t, made != nil) do return
+	defer posix.rmdir(tmpl)
+	fd := fsio_open_dir_nofollow(string(made))
+	if !testing.expect(t, fd >= 0) do return
+	defer posix.close(fd)
+	testing.expect_value(t, fd_real_path(fd), fs_real(string(made)))
+}
+
+@(test)
+fsio_stage_trusted_roots :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	e := ir_env_begin(t, "stage-roots")
+	defer ir_env_end(&e)
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	bundle := fmt.tprintf("%s/Deckhand.app", e.root)
+	data := fmt.tprintf("%s/data-link", e.root)
+	testing.expect(t, posix.symlink(fmt.ctprintf("%s/integrations/claude-code", wd), fmt.ctprintf("%s", bundle)) == .OK)
+	testing.expect(t, posix.symlink(fmt.ctprintf("%s", e.data_root), fmt.ctprintf("%s", data)) == .OK)
+	home_root = data
+	notes := fmt.tprintf("%s/notes-link", e.root)
+	testing.expect(t, posix.symlink(fmt.ctprintf("%s", e.notes), fmt.ctprintf("%s", notes)) == .OK)
+	state.settings.home_dir = notes
+	source := fmt.tprintf("%s/skills/sample", notes)
+	testing.expect(t, tk_write(fmt.tprintf("%s/examples/a", source), "asset"))
+	scan, scan_err := skill_scan_assets(source, staging = true)
+	testing.expect(t, scan_err == "" && len(scan.files) == 1, scan_err)
+	root := fmt.tprintf("%s/harness-skills", e.data_root)
+	plugin := claude_staged_plugin_dir(bundle)
+	testing.expect(t, strings.has_prefix(plugin, fmt.tprintf("%s/claude-deckhand/", root)) && os.is_file(fmt.tprintf("%s/hooks/hooks.json", plugin)))
+	_, err := skills_sync_harnesses()
+	testing.expect_value(t, err, "")
+	pi := fmt.tprintf("%s/pi", root)
+	md := fmt.tprintf("%s/sample/SKILL.md", pi)
+	testing.expect(t, tk_write(md, "sample"))
+	dirs := skills_launch_dirs_for("pi", e.proj_dir)
+	testing.expect(t, len(dirs) == 1 && dirs[0] == pi)
+	testing.expect(t, skill_withdraw_exports_locked("sample") && !os.exists(md))
+
+	// Only the configured roots are trusted. Even a link inside the data
+	// folder pointing at an otherwise valid tree must never be followed.
+	outside := fmt.tprintf("%s/outside", e.root)
+	testing.expect(t, tk_write(md, "keep"))
+	testing.expect(t, os.rename(root, outside) == nil)
+	testing.expect(t, posix.symlink(fmt.ctprintf("%s", outside), fmt.ctprintf("%s", root)) == .OK)
+	testing.expect_value(t, claude_staged_plugin_dir(bundle), bundle)
+	testing.expect(t, len(skills_launch_dirs_for("pi", e.proj_dir)) == 0)
+	testing.expect(t, !skill_withdraw_exports_locked("sample") && os.exists(md))
+}
+
+when ODIN_TEST {
+	@(test)
+	fsio_stage_skill_publish_collision :: proc(t: ^testing.T) {
+		root := tk_dir(t, "stage-collision")
+		tk_home(t, root)
+		// Claim the destination while the staged SKILL.md is being verified.
+		fsio_test_after_fstat = proc(path: string) {
+			if path == "SKILL.md" do tk_write(fmt.tprintf("%s/taken/winner", home_root), "winner")
+		}
+		defer fsio_test_after_fstat = nil
+		ok, why := skill_export_dir_atomic(root, root, "taken", "sample", "", "user", nil)
+		testing.expect(t, !ok && os.exists(fmt.tprintf("%s/taken/winner", root)))
+		testing.expect(t, strings.contains(why, "destination already exists"), why)
+	}
+}

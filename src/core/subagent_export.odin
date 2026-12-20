@@ -677,10 +677,11 @@ subagent_export_hash_files :: proc(files: []Fsio_Stage_File, allocator := contex
 subagent_export_stage_tree :: proc(h: Harness, tab_id: u64, subdirs: []string, files: []Fsio_Stage_File, allocator := context.temp_allocator) -> string {
 	root := skills_harness_export_root()
 	if root == "" || len(files) == 0 do return ""
-	path := fmt.tprintf("%s/%s", root, harness_spec(h).stage_subdir)
-	fd := fsio_open_dir_nofollow(path, true)
+	fd := skills_open_export_dir(fmt.tprintf("%s/%s", root, harness_spec(h).stage_subdir), true)
 	if fd < 0 do return ""
 	defer posix.close(fd)
+	path := fd_real_path(fd)
+	if path == "" do return ""
 	tree := make(Fsio_Stage_Tree, context.temp_allocator)
 	for dir in subdirs do tree[dir] = nil
 	for &f in files do tree[f.rel] = &f

@@ -3094,7 +3094,7 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 	}
 
 	files := make([dynamic]Fsio_Stage_File, 0, len(bundled_specs) + len(SUBAGENT_ROLES), context.temp_allocator)
-	bundle := fsio_open_dir_nofollow(bundled_plugin)
+	bundle := fsio_open_subpath_nofollow(bundled_plugin, "")
 	if bundle < 0 do return strings.clone(bundled_plugin, allocator)
 	defer posix.close(bundle)
 	for spec in bundled_specs {

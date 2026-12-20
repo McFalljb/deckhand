@@ -320,6 +320,19 @@ skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator
 	if memory_is_symlink_path(skill_dir) do return scan, "refused symlink skill directory"
 	if path_kind(skill_dir) != .Dir do return scan, "skill directory does not exist"
 	real_root := staging ? skill_dir : strings.trim_right(fs_real(skill_dir), "/")
+	if staging && !fsnap_reading {
+		// A configured notes folder may be linked, but skills/ and the
+		// skill itself must both be real directories below that folder.
+		store := skills_store_dir()
+		if store != "" && strings.has_prefix(skill_dir, fmt.tprintf("%s/", store)) {
+			notes, _ := filepath.split(store)
+			rel := strings.trim_prefix(skill_dir[len(notes):], "/")
+			fd := fsio_open_subpath_nofollow(notes, rel)
+			if fd < 0 do return scan, "cannot open skill directory"
+			real_root = fd_real_path(fd)
+			posix.close(fd)
+		}
+	}
 	if real_root == "" do return scan, "cannot resolve skill directory"
 
 	walk := fsnap_reading ? skill_scan_assets_snap : skill_scan_assets_walk // a gather: the file snapshot's
@@ -775,21 +788,24 @@ skill_export_dir_atomic :: proc(
 		if why := fsio_stage_write(fd, f, true); why != "" do return false, why
 	}
 	if !fsio_stage_matches(fd, tree) do return false, "failed writing exported skill file"
+	// Linux renameat2 returns its own error, not libc's errno.
+	rename_error :: proc(result: Trash_Rename) -> string {
+		return result == .Exists ? "destination already exists" : "rename failed"
+	}
 	if !dest_exists {
-		if rename_exclusive_at(parent, cstage, cdest) != .Ok {
-			return false, fmt.tprintf("cannot install exported skill dir: %s", posix.strerror(posix.errno()))
+		if result := rename_exclusive_at(parent, cstage, cdest); result != .Ok {
+			return false, fmt.tprintf("cannot install exported skill dir: %s", rename_error(result))
 		}
 		return true, ""
 	}
 	old := fmt.tprintf(".old-%s-%s", slug, tag)
 	cold := strings.clone_to_cstring(old, context.temp_allocator)
-	if rename_exclusive_at(parent, cdest, cold) != .Ok {
-		return false, fmt.tprintf("cannot rotate previous skill export dir: %s", posix.strerror(posix.errno()))
+	if result := rename_exclusive_at(parent, cdest, cold); result != .Ok {
+		return false, fmt.tprintf("cannot rotate previous skill export dir: %s", rename_error(result))
 	}
-	if rename_exclusive_at(parent, cstage, cdest) != .Ok {
-		e := posix.strerror(posix.errno())
+	if result := rename_exclusive_at(parent, cstage, cdest); result != .Ok {
 		rename_exclusive_at(parent, cold, cdest)
-		return false, fmt.tprintf("cannot swap skill export dir: %s", e)
+		return false, fmt.tprintf("cannot swap skill export dir: %s", rename_error(result))
 	}
 	fsio_remove_tree_at(parent, old, SKILL_CLEANUP_MAX_DEPTH)
 	return true, ""
@@ -839,7 +855,7 @@ skill_cleanup_stale_project_dirs :: proc(real_export_root, real_proj_parent: str
 @(private = "file")
 skill_withdraw_from :: proc(root, dir, slug: string) -> bool {
 	if !fsio_component(slug) || !strings.has_prefix(dir, fmt.tprintf("%s/", root)) do return false
-	fd := fsio_open_dir_nofollow(dir)
+	fd := skills_open_export_dir(dir)
 	if fd < 0 do return posix.errno() == .ENOENT
 	defer posix.close(fd)
 	name := strings.clone_to_cstring(slug, context.temp_allocator)
@@ -860,7 +876,7 @@ skill_withdraw_exports_locked :: proc(slug: string) -> bool {
 	}
 	for harness in ([]string{"pi", "pi-explicit", "claude", "copilot", "agy", "claude-assigned", "copilot-assigned"}) {
 		parent := fmt.tprintf("%s/%s-projects", root, harness)
-		fd := fsio_open_dir_nofollow(parent)
+		fd := skills_open_export_dir(parent)
 		if fd < 0 {
 			if posix.errno() == .ENOENT do continue
 			return false
@@ -1004,7 +1020,9 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 		// First start after upgrading may precede the background sync.
 		_, _ = skills_sync_harnesses_locked()
 	}
-	real_exp := exp_root
+	// Restore the physical path expected by skills_mount_ready_locked, even
+	// when a pi profile mount does not yet exist. Resolve only the data root.
+	real_exp := fmt.tprintf("%s/%s", fs_real_resolve(filepath.dir(exp_root)), filepath.base(exp_root))
 	kind, known := harness_from_id(h)
 	if !known do return nil
 	spec := harness_spec(kind)

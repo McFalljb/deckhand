@@ -50,6 +50,9 @@ import "../uiir"
 FEATURE_UI_TREE :: "ui_tree_v1"
 UI_HOST_IDLE_STOP :: 60 * time.Second
 UI_HOST_KILL_GRACE :: 2 * time.Second // SIGTERM to SIGKILL
+when TEST_HOOKS {
+	ui_host_kill_grace := UI_HOST_KILL_GRACE // a test's shorter grace (ui_supervisor_test.odin); release: the constant
+}
 UI_HOST_FILE_MAX :: 256 * 1024
 UI_HOST_PACKAGE_MAX :: 8 * 1024 * 1024
 UI_HOST_LINE_MAX :: 8 * 1024 * 1024
@@ -1545,6 +1548,7 @@ ui_supervisor_effect :: proc(msg: string) {
 @(private)
 ui_supervisor_read :: proc() {
 	ran_effect := false
+	searched := 0 // rbuf[:searched] holds no '\n' (searched in an earlier read of this drain): a long line is searched once, not once per chunk
 	for ui_sup.stdout_fd >= 0 {
 		chunk: [65536]u8
 		n := posix.read(ui_sup.stdout_fd, raw_data(chunk[:]), len(chunk))
@@ -1564,8 +1568,10 @@ ui_supervisor_read :: proc() {
 		// the sum of lines read in one drain
 		start := 0
 		for {
-			nl := slice.linear_search(ui_sup.rbuf[start:], '\n') or_else -1
+			skip := max(searched - start, 0)
+			nl := slice.linear_search(ui_sup.rbuf[start + skip:], '\n') or_else -1
 			if nl < 0 do break
+			nl += skip
 			if nl > UI_HOST_LINE_MAX do break
 			line := strings.clone(string(ui_sup.rbuf[start:start + nl]), context.temp_allocator)
 			start += nl + 1
@@ -1602,7 +1608,9 @@ ui_supervisor_read :: proc() {
 			window_link_send(msg)
 		}
 		remove_range(&ui_sup.rbuf, 0, start)
-		if (slice.linear_search(ui_sup.rbuf[:], '\n') or_else len(ui_sup.rbuf)) > UI_HOST_LINE_MAX {
+		// what is left holds no '\n' (or its first is past the limit, and so is its length)
+		searched = len(ui_sup.rbuf)
+		if searched > UI_HOST_LINE_MAX {
 			log_ln("Deckhand: the UI host sent a line over the limit: stopped")
 			ui_supervisor_stop("too_large")
 			return
@@ -2006,7 +2014,9 @@ ui_supervisor_reap :: proc() {
 			unordered_remove(&ui_sup.stopping, i)
 			continue
 		}
-		if !s.killed && time.tick_since(s.since) > UI_HOST_KILL_GRACE {
+		grace := UI_HOST_KILL_GRACE
+		when TEST_HOOKS do grace = ui_host_kill_grace
+		if !s.killed && time.tick_since(s.since) > grace {
 			posix.kill(posix.pid_t(s.pid), .SIGKILL)
 			s.killed = true
 		}

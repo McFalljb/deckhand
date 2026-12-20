@@ -792,7 +792,7 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	out := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(out, `"command":"changes_commit"`) && strings.contains(out, `"ok":false`) && !strings.contains(out, "not for Lua"), out)
 	clear(&ui_sup.wbuf)
-	for id in ([]string{"rename_claude_account", "rename_antigravity_account"}) {
+	for id in ([]string{"rename_claude_account", "rename_antigravity_account", "comment_add"}) {
 		link_web_result(id, fail("another account has that name"), 0)
 		testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), fmt.tprintf(`"command":"%s","ok":false,"error":"another account has that name"`, id)), id)
 		clear(&ui_sup.wbuf)
@@ -1329,6 +1329,27 @@ viewport_batch :: proc(t: ^testing.T) {
 	testing.expect(t, len(cur().tabs) == 4, "terminal still subject to core refusal")
 }
 
+// A phone starting on a shell transitions into Files before the diff exists.
+// The compact sheet must stay mounted for exactly this view change.
+@(test)
+viewport_changes_open :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	root := fs_real(tk_dir(t, "compact-changes"))
+	assert(rd_git(root, "init", "-q"))
+	tk_shell_session(root)
+	viewport_test_device("phone")
+	if !testing.expect_value(t, link_web_effect(`{"type":"changes_open","session":10}`, false), "") do return
+	testing.expect_value(t, state.current_session, u64(10))
+	testing.expect(t, state.layout.left_tab == .Files)
+	tab := active_tab()
+	if !testing.expect(t, tab != nil && tab_kind_name(tab.kind) == "changes") do return
+	files, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{changes = changes_repo(root)})
+	testing.expect(t, strings.contains(files, fmt.tprintf(`"selected":%d`, tab.id)))
+}
+
 @(test)
 viewport_changes :: proc(t: ^testing.T) {check_viewport_changes(t, false)}
 
@@ -1384,6 +1405,16 @@ check_viewport_changes :: proc(t: ^testing.T, sibling: bool) {
 	testing.expect(t, strings.contains(s, "+new line") && strings.contains(s, `"selected":true`) && !strings.contains(s, root) && !strings.contains(s, "private.pem"), s)
 	testing.expect(t, len(viewer.changes.diff) < uiir.MAX_TEXT && strings.contains(s, "truncated"), "bounded preview")
 	testing.expect(t, !strings.contains(s, `"open_at_mac"`))
+	comment :: proc(gen: u64, trust: uiir.Trust) -> string {
+		v, _ := jg.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"comment_add","args":{{"tab_id":11,"scope":"uncommitted","status":"untracked","path":"new.txt","row":1,"diff_gen":%d,"text":"check"}}}}}}`, gen), .JSON, true, context.temp_allocator)
+		return ui_supervisor_dispatch({window_link_serial(), "deckhand", trust, "", 0}, v, false)
+	}
+	gen := viewer.changes.diff_gen
+	testing.expect(t, comment(gen, .User) != "" && comment(gen + 1, .Bundled) != "")
+	testing.expect_value(t, len(state.open_sessions[0].comments), 0)
+	if !testing.expect_value(t, comment(gen, .Bundled), "") do return
+	testing.expect_value(t, len(state.open_sessions[0].comments), 1)
+	testing.expect_value(t, state.open_sessions[0].comments[0].file, "new.txt")
 	if !testing.expect_value(t, press("changes_open_hunk", "new.txt"), "") do return
 	testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
 	web := Caller{kind = .UI, web = true, web_device = viewport_live}

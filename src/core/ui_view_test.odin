@@ -707,6 +707,25 @@ ui_control_plane_focus_is_the_project :: proc(t: ^testing.T) {
 	testing.expect_value(t, p4, u64(2))
 }
 
+@(test)
+ui_view_queued_answers :: proc(t: ^testing.T) {
+	s := uvt_state()
+	q := &s.open_sessions[0].tabs[0].action_items[0]
+	q.status = .Answered_Pending
+	for text in ([]string{"plain", "See /Users/someone/secret-path/repo/PLAN.md", "API_KEY=abcdef1234567890xyz"}) {
+		q.answer_text = text
+		for paths in ([]bool{false, true}) {
+			b := strings.builder_make(context.temp_allocator)
+			ui_queued_answers(&b, &s, paths)
+			got := strings.to_string(b)
+			changed := !paths && text != "plain"
+			testing.expect_value(t, strings.contains(got, `"redacted":true`), changed)
+			testing.expect_value(t, strings.contains(got, text), !changed)
+			testing.expect(t, strings.contains(got, `"100:q1:2"`))
+		}
+	}
+}
+
 // The Desk's fields (W09 D01–D05): the Bridge's pins, recency, needs-you marks and machine
 // headers; the tab strip's harness, dirty dot, preview and permission mode; the Inspector's
 // questions and Crew rows; the IDE's documents and checkouts by name; usage bars; who holds the
@@ -715,6 +734,8 @@ ui_control_plane_focus_is_the_project :: proc(t: ^testing.T) {
 @(test)
 ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 	s := uvt_state()
+	s.open_sessions[0].tabs[0].prog.msg = "Reviewed /Users/someone/secret-path/repo/PLAN.md"
+	s.open_sessions[0].tabs[3].prog.msg = "API_KEY=abcdef1234567890xyz"
 	s.machines[0].hub_add_project, s.machines[0].update = true, .Button
 	s.sidebar.filter, s.sidebar.only_waiting, s.sidebar.only_pinned = "local filter", true, true
 	s.sidebar.sort[.Chats] = .Name
@@ -723,11 +744,11 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 	append(&s.sidebar.pinned_sessions, "old", "pi-10")
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		texts, _ := uvt_all(&s, scope)
-		for want in ([]string{`"mod_check":true`, `"restart_without_mods":true`, fmt.tprintf(`"panel.action":%v`, !scope.hub), fmt.tprintf(`"set_atlas_learns":%v`, !scope.web && !scope.hub)}) {
+		for want in ([]string{fmt.tprintf(`"action_item_answer":%v`, !scope.hub), `"mod_check":true`, `"restart_without_mods":true`, fmt.tprintf(`"panel.action":%v`, !scope.hub), fmt.tprintf(`"set_atlas_learns":%v`, !scope.web && !scope.hub)}) {
 			testing.expectf(t, strings.contains(texts["status"], want), "settings capability: %s", want)
 		}
 		if scope.web {
-			for want in ([]string{`"host_name":`, `"proposal_approve":false`, `"action_item_answer":false`, `"set_home_dir":false`, `"job_save":false`}) {
+			for want in ([]string{`"host_name":`, `"proposal_approve":false`, `"set_home_dir":false`, `"job_save":false`}) {
 				testing.expectf(t, strings.contains(texts["status"], want), "web caller capability: %s", want)
 			}
 		}
@@ -741,7 +762,7 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 			{"sessions", `"waiting":true`}, {"sessions", `"question":true`}, {"sessions", `"working":true`}, {"sessions", `"shown_at":0`},
 			{"tabs", `"harness":"codex"`}, {"tabs", `"permission_mode":"plan"`}, {"tabs", `"model":"gpt-5"`},
 			{"tabs", `"preview":true,"source":false,"loading":false,"doc":4,"dirty":true`},
-			{"agents", `"model":"anthropic/opus"`}, {"agents", `"action_items":[{"id":"q1","rev":2,"title":"Ship it?"`},
+			{"agents", `"last_message":"Reviewed `}, {"agents", `"model":"anthropic/opus"`}, {"agents", `"action_items":[{"id":"q1","rev":2,"title":"Ship it?"`},
 			{"agents", `"free_text":true`}, {"agents", `"panels":[{"id":"subagents","title":"Crew","rows":[{"id":"w1"`},
 			{"agents", `"actions":[{"id":"stop","label":"Stop","asks":true,"prompt":""},`},
 			{"docs", `"name":"main.odin"`}, {"docs", `"open":[{"id":4,"name":"main.odin","dirty":true`},
@@ -766,6 +787,8 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(texts["agents"], `"started_ms":1800000000000`), "agents (%v): its start", scope)
 		testing.expectf(t, strings.contains(texts["agents"], `"started_at":`) == !(scope.web || scope.hub), "agents (%v): this Mac's clock time only in its window", scope)
 		if scope.web || scope.hub {
+			testing.expect(t, !strings.contains(texts["agents"], "secret-path") && strings.contains(texts["agents"], `"last_message":"Reviewed PLAN.md"`))
+			testing.expect(t, !strings.contains(texts["agents"], "abcdef1234567890xyz") && strings.contains(texts["agents"], `"last_message":"API_KEY=[REDACTED]"`))
 			for w in ([]string{`"task":"Fix a.go\nthen test"`, `"cwd":"repo"`, `"output":"wrote out.txt\n`}) do testing.expectf(t, strings.contains(texts["agents"], w), "agents (%v): details by their last part: %s", scope, w)
 		} else {
 			testing.expect(t, strings.contains(texts["agents"], `"cwd":"/Users/someone/secret-path/repo"`) && strings.contains(texts["agents"], `"task":"Fix /Users/someone/secret-path/repo/a.go\nthen test"`), "this Mac's window sees them as they are")
@@ -1982,7 +2005,8 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 	s.reload.pi_version = "2.0"
 	os_.tabs[0].reload.version = "1.0"
 	os_.comments = make([dynamic]Pending_Comment, context.temp_allocator)
-	append(&os_.comments, Pending_Comment{id = 9, tab_id = 104, text = "look at /Users/someone/secret-path/repo/x.ts"})
+	append(&os_.comments, Pending_Comment{id = 9, tab_id = 104, text = "look at /Users/someone/secret-path/repo/x.ts", file = "/Users/someone/secret-path/repo/x.ts", line = 5},
+	       Pending_Comment{id = 10, source = .UI, text = "Review /Users/someone/secret-path/repo/layout"})
 	// buildbox (online) takes a pi conversation and has a project of the same folder name; nuc does not take one
 	s.settings.remote_machines = true
 	ms := make([]Machine_View, 2, context.temp_allocator)
@@ -2050,9 +2074,11 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(off["tabs"], `"handoff"`), "Machines over SSH off: no handoff")
 	// a comment whose text the browser sees shortened is marked redacted (the desk offers no Edit:
 	// saving it would clobber its paths); one with no path, and the window's own, are not
-	testing.expectf(t, strings.count(web["tabs"], `"redacted":true`) == 1, "the browser's shortened comment: %s", web["tabs"])
+	testing.expect(t, strings.contains(web["tabs"], `"file":"x.ts","line":5`))
+	testing.expect(t, strings.contains(web["tabs"], `"session_comments":[{"id":10,"text":"Review layout"`))
+	testing.expectf(t, strings.count(web["tabs"], `"redacted":true`) == 2, "the browser's shortened comment: %s", web["tabs"])
 	testing.expect(t, !strings.contains(win["tabs"], `"redacted"`), "the window keeps the paths: nothing redacted")
-	os_.comments[0].text = "make it blue"
+	os_.comments[0].text, os_.comments[1].text = "make it blue", "center it"
 	plain, _ := uvt_all(&s, {web = true}, nil)
 	testing.expectf(t, !strings.contains(plain["tabs"], `"redacted"`), "no path: editable: %s", plain["tabs"])
 	// a stale agent tab's Reload: Codex and Copilot "changed"; Antigravity never (the core refuses it)
@@ -2836,7 +2862,7 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 	defer viewport_drop(device)
 	defer viewport_switch(0)
 	when TEST_HOOKS && ODIN_TEST do testing.expect_value(t, ui_view_checked_hits, before)
-	for step in 0 ..= 50 {
+	for step in 0 ..= 51 {
 		target := "sessions"
 		switch step {
 		case 0: s.chats[299].title = "Conversation 999"
@@ -2888,11 +2914,12 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 		case 46: viewport_switch(device); s.layout.left_open = false
 		case 47: viewport_switch(0)
 		case 48: target = "agents"; o.tabs[0].waiting = false
-		case 49:
+		case 49: target = "agents"; o.tabs[0].prog.msg = "Build passed"
+		case 50:
 			target = "agents"
 			o.tabs[0].action_items = make([dynamic]Action_Item, a)
 			append(&o.tabs[0].action_items, Action_Item{status = .Open})
-		case 50: target = "workspaces"; s.projects[1].group = .Chats
+		case 51: target = "workspaces"; s.projects[1].group = .Chats
 		}
 		s.version += 1
 		for sel in selectors {

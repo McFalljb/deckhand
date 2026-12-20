@@ -499,7 +499,10 @@ local function view(p, st, compact, placement)
 				ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
 				ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false}
 	end
-		local cur = MODE_OF[p.left_tab] or "sessions"
+	local cur = MODE_OF[p.left_tab] or "sessions"
+	-- changes_open reveals the IDE. Keep the same placement (including Atlas)
+	-- while that session's file list and selected diff arrive.
+	local sheets = compact and p.web and (cur == "sessions" or cur == "ide") and p.session ~= 0 and not p.files_only and ui.use("deckhand.compact_sheets", {key = "sheets:" .. p.session}) or false
 	local holder = p.lost and not p.web and ui.row{key = "holder", role = "alert", pad = {5, 12}, bg = "pop", gap = 8, align = "center", wrap = true,
 		ui.text{key = "lost", "Session holder disconnected", tone = "waiting", grow = 1},
 		ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}} or false
@@ -508,7 +511,7 @@ local function view(p, st, compact, placement)
 		-- here, without the session's bars, and a close with unsent comments still asks
 		local t = p.home_open and p.focused and not p.focused.pinned and p.focused or nil
 		if t then comment_state(p, st) end
-		return ui.column{key = "work", holder,
+		return ui.column{key = "work", holder, sheets and ui.row{key = "context", sheets} or false,
 			t and tab_tools(t, p, st, compact) or false,
 			t and alerts(t, {closed_page = p.closed_page, comments = p.comments, session = p.session, web = p.web}, st) or false,
 			t and comment_list(t, p, st) or false,
@@ -524,7 +527,7 @@ local function view(p, st, compact, placement)
 	return ui.column{key = "work", bg = "bg_app",
 		not compact and address(p, st, cur, inline and navigation) or ui.row{key = "context", pad = {4, 9}, gap = 6,
 			ui.text{key = "project", p.project, w = "grow", weight = "medium", clip = true},
-			ui.text{key = "location", p.machine, tone = "muted", max_w = 144, clip = true}}, holder,
+			ui.text{key = "location", p.machine, tone = "muted", max_w = 144, clip = true}, sheets}, holder,
 		st.panes and cur == "sessions" and p.session ~= 0 and kit.menu{key = "pane_menu", label = "Pane actions", w = 196, on_toggle = ui.intent("dismiss"),
 			kit.menu_item{key = "split_right", label = "Split right", desc = "⌘D", on_press = ui.intent("tab_do", {op = "split_right"})},
 			kit.menu_item{key = "split_down", label = "Split down", desc = "⇧⌘D", on_press = ui.intent("tab_do", {op = "split_down"})},
@@ -606,7 +609,7 @@ return ui.component{
 		end
 		local window = v.window or {}
 		local result = window.last_result or {}
-		return {session = cur, active = active, focused = focused, panes = count, zoomed = zoomed,
+		return {session = cur, files_only = tv.files_only, active = active, focused = focused, panes = count, zoomed = zoomed,
 			main_tab = tv.main_tab, insert = insert,
 			request = window.request or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,

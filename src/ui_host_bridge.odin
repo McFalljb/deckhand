@@ -797,28 +797,8 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 	if ui_bridge_requested.id != "" {
 		fmt.sbprintf(&b, `,"request":{{"id":"%s","serial":%d,"tab":%d,"target":%d}}`, ui_bridge_requested.id, ui_bridge_requested.serial, ui_bridge_requested.tab, ui_bridge_requested.target)
 	}
-	// A queued reply is the user's own text. Keep it in the bundled window
-	// selector, not the agents list shared with overrides, mods and browsers.
-	strings.write_string(&b, `,"queued_answers":{`)
-	has_reply := false
-	for &session in s.open_sessions do if session.id == s.current_session && session.machine == 0 {
-		for &tab in session.tabs do if tab.machine == 0 {
-			for &q in tab.action_items do if q.status == .Answered_Pending {
-				if has_reply do strings.write_byte(&b, ',')
-				has_reply = true
-				core.json_quote(&b, fmt.tprintf("%d:%s:%d", tab.id, q.id, q.rev))
-				strings.write_string(&b, `:{"text":`)
-				core.json_quote(&b, q.answer_text)
-				strings.write_string(&b, `,"selected":[`)
-				for idx, j in q.answer_selected {
-					if j > 0 do strings.write_byte(&b, ',')
-					fmt.sbprintf(&b, "%d", idx)
-				}
-				strings.write_string(&b, "]}")
-			}
-		}
-	}
-	strings.write_byte(&b, '}')
+	strings.write_string(&b, `,"queued_answers":`)
+	core.ui_queued_answers(&b, s, true)
 	// Explanations can include text supplied by terminal programs. Only the
 	// bundled local desk can read them, never a web client or an edited copy.
 	if s == state {

@@ -28,7 +28,7 @@ import { storageGet, storageSet } from "../ui/dom.ts";
 export interface TermHandle {
   view: TermView;
   stream: TermStream;
-  phoneAction?: (id: string) => void;
+  phoneAction?: (id: string, current?: () => boolean) => void;
 }
 
 // The pane that has the keyboard registers here (window.request term_fit, the key bar).
@@ -242,9 +242,9 @@ export function TermPane(props: {
 }
 
 // Bundled Actions sheet intents target the displayed tab, never a kept terminal.
-export function phoneTermAction(id: string, tabId: number): void {
+export function phoneTermAction(id: string, tabId: number, current?: () => boolean): void {
   const handle = byTab.get(tabId);
-  if (handle && handle === focusedHandle) handle.phoneAction?.(id);
+  if (handle && handle === focusedHandle && (!current || current())) handle.phoneAction?.(id, current);
 }
 
 const enc = new TextEncoder();
@@ -283,7 +283,7 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
     clearMods();
     input(enc.encode(arrowSeq(d, m, !!term.current?.view.appCursor())));
   };
-  const paste = async () => {
+  const paste = async (current?: () => boolean) => {
     const target = term.current;
     const serial = app.link.serial;
     const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
@@ -293,19 +293,20 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
       attached: !!term.current?.stream.attached,
     });
     if (res.kind !== "pasted") return app.toast(res.message);
-    if (!target || target !== term.current || serial !== app.link.serial || !target.stream.attached) return;
+    // Clipboard permission may outlive both the terminal and control of the view.
+    if (!target || target !== term.current || serial !== app.link.serial || !target.stream.attached || (current && !current())) return;
     clearMods();
     target.view.resetField();
     target.view.paste(res.text); // bracketed when the program asked; out through onInput
   };
 
   useEffect(clearMods, [props.tabId, waiting]);
-  const action = (id: string) => {
+  const action = (id: string, current?: () => boolean) => {
     switch (id) {
       case "term_copy": return app.setOverlay({ copy: term.current?.view.screenText() ?? "" });
       case "term_select": return app.setOverlay({ select: term.current?.view.allText(SELECT_ROWS) ?? "" });
       case "term_interrupt": return plain("\x03");
-      case "term_paste": return void paste();
+      case "term_paste": return void paste(current);
     }
   };
   const press = (k: KeybarKey) => {

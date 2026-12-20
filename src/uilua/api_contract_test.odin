@@ -195,6 +195,14 @@ api_selector_access :: proc(t: ^testing.T) {
 	h: Host
 	host_init(&h)
 	defer host_destroy(&h)
+	// Private web projection: both user and mod VMs use the untrusted path.
+	assert(host_set_view(&h, "queued_answers", `{"private":true}`))
+	for trusted in ([]bool{false, true}) {
+		h.bundled_view = trusted
+		text, ok := host_view_fn(&h, "queued_answers")
+		testing.expect_value(t, ok, trusted)
+		testing.expect_value(t, text != "", trusted)
+	}
 	for name in api_list(t, vm, "selectors") {
 		testing.expect(t, host_set_view(&h, name, `{}`))
 		for trusted in ([]bool{false, true}) {

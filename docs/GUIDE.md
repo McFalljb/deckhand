@@ -1252,9 +1252,9 @@ do is up to the chats folder's own instructions, which you write: its `AGENTS.md
 A pi agent can leave non-blocking questions, choices, or clarifications for you using its
 `action_item` tool without pausing its current turn. Open items appear at the top of the session's
 right sidebar (regular sessions, Chats, and Atlas Control Center) in the native macOS window under
-**Action items**. Paired desktop web and phone clients also show open action items read-only at the
-top of the session's right panels (and as previews on Deck cards); answering stays in the native
-macOS window:
+**Action items**. On a paired browser, including a phone, you can also choose an option,
+write a reply and edit a queued answer before the agent receives it. Deck cards show previews.
+On a phone, open **Tabs → Action items**. If the question changes, review it again before submitting.
 
 - **Answering:** press **⌘K**, choose **Answer open action item** and press Return to open the
   first open question, or click **Answer…** in the Inspector. The palette action is unavailable
@@ -1283,7 +1283,8 @@ macOS window:
   they go with the agent's next run (normally your next prompt, or any run another extension
   starts), and answering or editing an item while the agent is idle sends all held answers
   together right away. Click **Edit answer** before delivery to change the queued text or selections,
-  then **Update answer**.
+  then **Update answer**. If the paired browser hides sensitive text in a queued answer,
+  edit it on the host Mac so the hidden text is preserved.
 - **Attention:** while the agent works, its status stays working; once it becomes idle with open
   action items still unanswered, the session shows a **?** mark.
 - **Turning it off:** toggle **Action items** (`action-items`) in Settings › Harnesses › pi.
@@ -4923,9 +4924,14 @@ keystrokes from the Deck.
 
 **Inside a session**, the live terminal fills the screen between a single 38 px header and a
 38 px key bar. **Back** returns to sessions; an amber dot on Back means another session needs
-you. The next dot shows this session’s status. **Tabs** counts tabs and workers and lets you
-switch tabs or jump to the agent or shell. **Read** shows session details and points you to the
-active tab’s live output. **Actions (⋯)** offers **Inspect UI** and terminal controls.
+you. The next dot shows this session’s status. **Tabs** counts tabs and workers. Open it to switch terminals
+or see Changes, PLAN.md, Subagents, Todos and Action items. **Read** shows the latest available
+agent summary. **Actions (⋯)** offers **Inspect UI** and terminal controls.
+
+In Changes, expand a file and tap **+** by a line to queue a comment. If the diff refreshes,
+tap **+** again to attach your draft to a current line. A dot on **Actions** marks pending
+comments. Open **Review Queue** to review file and Inspect UI comments, remove comments or
+**Send to agent**.
 
 **Tap the terminal** to type directly into an agent or shell. The keyboard button at the end of
 the key bar shows or hides the phone keyboard. The bar stays above it with **Esc**, **Tab**,
@@ -4934,7 +4940,7 @@ When the tab waits for confirmation, the same row switches to **1**, **2**, **3*
 **↑**, **↓**, **↵** (Enter), **Esc** and **^C**, ordered for that program’s prompts.
 
 Drag to scroll. New output won’t pull you out of scrollback; tap **↓ Newest** to return to the
-bottom. Pinch or use **Actions → A− / A+** to adjust text size in this browser. The same menu
+bottom. Pinch or use **Actions → A− / Reset / A+** to adjust text size in this browser. The same menu
 has **Copy terminal** for the visible screen, **Select text** for the last 5,000 rows including
 scrollback, **Paste** and **Interrupt (^C)**. While another device has the view, tap **View here**
 or **Take Back** to regain control. Reconnecting alone doesn’t take the view back.

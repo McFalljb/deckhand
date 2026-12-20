@@ -182,101 +182,37 @@ local function rails(p)
 end
 
 -- Keep the compact header's dependencies out of the desktop selector.
-local function session_info(v, cur, active)
-	local tv, session, tab = v.tabs or {}, {}, {}
-	local info = {tabs = {}, count = 0, comments = tv.pending_comments or 0}
+local function session_info(v, cur)
+	local session, info = {}, {}
 	for _, x in ipairs((v.sessions or {}).open or {}) do
 		if x.id == cur then session = x
 		elseif not x.home and x.attention_tier == "needs_you" then info.waiting = true end
 	end
-	for _, t in ipairs(tv.items or {}) do
-		if t.session == cur then
-			info.tabs[#info.tabs + 1] = {id = t.id, title = t.title, kind = t.kind}
-			if t.id == active then tab = t end
-			if t.kind == "shell" then info.shell = info.shell or t.id end
-			if t.kind == "pi" or t.kind == "claude" then info.agent = info.agent or t.id end
-		end
-	end
-	info.count = #info.tabs
-	for _, agent in ipairs((v.agents or {}).items or {}) do
-		if agent.session == cur then
-			for _, panel in ipairs(agent.panels or {}) do
-				if panel.id == "subagents" or panel.id == "crew" then
-					for _, row in ipairs(panel.rows or {}) do
-						-- Detail lines and nested workflow steps belong to the card above them.
-						local card = (row.id or "") ~= "" or (row.badge or "") ~= ""
-						if card and not row.head and (row.indent or 0) == 0 and row.badge ~= "closed" then info.count = info.count + 1 end
-					end
-				end
-			end
-		end
-	end
 	info.status = session.error and "error" or (session.waiting or session.question or session.attention_tier == "needs_you") and "waiting"
 		or session.working and "running" or "done"
-	info.title = (session.title or "") ~= "" and session.title or tv.session_title or "Untitled"
-	info.model = tab.model or ""
-	info.output = (tab.title or "") ~= "" and tab.title or tab.kind or "terminal"
+	info.title = (session.title or "") ~= "" and session.title or (v.tabs or {}).session_title or "Untitled"
 	for _, x in ipairs((v.workspaces or {}).items or {}) do
 		if x.id == (v.status.session_project or session.project) then info.project = (x.name or "") ~= "" and x.name or x.label end
 	end
 	return info
 end
 
-local function session_head(p)
+local function session_head(p, st)
 	local s = p.info
 	local function dot(key, color)
 		return ui.row{key = key, w = 8, h = 8, radius = "radius.md", bg = color, label = color}
-	end
-	local function trigger(key, icon, label, badge)
-		return ui.button{key = key, icon = icon, label = label, hide_label = true, w = 38, h = 36, pad = 0,
-			on_press = ui.intent("sheet", {name = key, session = p.session}), badge or false}
 	end
 	return ui.row{key = "session_head", h = 38, bg = "bg_sidebar", border = "border", pad = {0, 4}, gap = 4, align = "center",
 		ui.button{key = "back", icon = "chevron_left", label = "Back to sessions", hide_label = true, w = 32, h = 36, pad = 0, fg = "accent",
 			on_press = ui.intent("back"), s.waiting and dot("waiting_dot", "waiting") or false},
 		dot("status_dot", s.status),
 		ui.text{key = "title", p.kind == "shell" and ("Shell · " .. (s.project or s.title)) or s.title, elide = "end", w = "grow"},
-		trigger("tabs", "layers", "Tabs · " .. s.count, ui.text{key = "count", tostring(s.count), bg = "accent", fg = "text_on_accent", radius = "radius.md"}),
-		trigger("read", "file_doc", "Read"),
-		trigger("actions", "more", "Actions", s.comments > 0 and dot("comments_dot", "accent"))}
-end
-
-local function session_sheet(p, name)
-	local s, kids = p.info, {}
-	local close = ui.intent("sheet", {name = "", session = p.session})
-	local function focus(id)
-		return ui.intent("switch_tab", {tab = id, session = p.session})
-	end
-	if name == "tabs" then
-		kids[1] = ui.row{key = "switch", gap = 6,
-			s.agent and ui.button{key = "agent", label = "Agent", on_press = focus(s.agent)} or false,
-			ui.button{key = "shell", label = "Shell", on_press = focus(s.shell)}}
-		for _, t in ipairs(s.tabs) do
-			kids[#kids + 1] = ui.button{key = "tab:" .. t.id, label = (t.title or "") ~= "" and t.title or t.kind,
-				selected = t.id == p.active, on_press = focus(t.id)}
-		end
-	elseif name == "read" then
-		kids = {ui.text{key = "title", s.title, wrap = true},
-			ui.text{key = "status", s.status .. (s.model ~= "" and " · " .. s.model or ""), tone = "muted", wrap = true},
-			ui.text{key = "output", "Close to read the live output in " .. s.output .. ".", wrap = true}}
-	else
-		if SURFACE[p.kind] == "terminal" then
-			local function device(id, label)
-				return ui.button{key = id, label = label, on_press = ui.intent("palette_device", {id = id, tab = p.active, doc = 0, line = 0})}
-			end
-			kids = {ui.row{key = "font", gap = 6, align = "center", ui.text{key = "size", "Font size", w = "grow"},
-				device("text_smaller", "A−"), device("text_bigger", "A+")}, device("term_copy", "Copy terminal"),
-				device("term_select", "Select text"), device("term_paste", "Paste"), device("term_interrupt", "Interrupt (^C)")}
-		end
-		kids[#kids + 1] = ui.button{key = "inspect_ui", label = "Inspect UI", on_press = ui.intent("inspect_ui", {web = p.web})}
-	end
-	return ui.dialog{key = "session_sheet", title = ({tabs = "Tabs", read = "Read", actions = "Actions"})[name], modal = true, dismiss = true, on_toggle = close,
-		ui.scroll{key = "items", gap = 6, table.unpack(kids)}, ui.button{key = "close", label = "Close", on_press = close}}
+		ui.use("deckhand.compact_sheets", {key = "sheets:" .. p.session .. ":" .. st.visit})}
 end
 
 return ui.component{
 	id = "deckhand.root",
-	state = {schema = 1, defaults = {sheet = "", session = 0}},
+	state = {schema = 1, defaults = {visit = 0}},
 	select = function(v)
 		local st, pv, av = v.status or {}, v.panes or {}, v.attention or {}
 		local cur = st.current_session or 0
@@ -295,7 +231,7 @@ return ui.component{
 		end
 		local client = v.client or {}
 		-- A compact client can have the tab projection before the pane layout.
-		if client.profile == "compact" and tab == "sessions" and kind == "" and active ~= 0 then
+		if client.profile == "compact" and (tab == "sessions" and kind == "" or tab == "files") and active ~= 0 then
 			for _, t in ipairs((v.tabs or {}).items or {}) do
 				if t.session == cur and t.id == active then kind = t.kind or ""; break end
 			end
@@ -333,10 +269,10 @@ return ui.component{
 		local welcome = tab == "sessions" and cur == 0 and active == 0 and not open and fw ~= "atlas" and not st.home_open
 		local settings = tab == "inventory" or fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts"
 		local atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view"
-		local session = client.profile == "compact" and tab == "sessions" and not atlas and kind ~= "changes"
+		local session = client.profile == "compact" and (tab == "sessions" or tab == "files" and kind == "changes") and not atlas
 			and cur ~= 0 and active ~= 0 and not global and not welcome
 		return {
-			info = session and session_info(v, cur, active) or nil,
+			info = session and session_info(v, cur) or nil,
 			setup = not web or window.setup ~= nil,
 			launch = (code == "project_account_unavailable" or code == "project_harness_unreadable") and reply.seq or nil,
 			overlay_rails = overlay_rails, inspect = fw == "inspector", sheet = overlay_rails and fw == "inspector" and not global and not welcome,
@@ -354,20 +290,9 @@ return ui.component{
 	end,
 	intents = {
 		back = function(st)
-			st.sheet = ""
+			-- Drop any open drawer immediately, before the navigation round trip.
+			st.visit = st.visit + 1
 			deck.actions.dispatch(deck.act("show_no_session", {}))
-		end,
-		sheet = function(st, a) st.sheet, st.session = st.session == a.session and st.sheet == a.name and "" or a.name, a.session end,
-		switch_tab = function(st, a)
-			st.sheet = ""
-			deck.actions.dispatch(a.tab and deck.act("focus_tab", {tab_id = a.tab}) or deck.act("new_shell_tab", {session = a.session}))
-		end,
-		palette_device = function(st, a)
-			if a.id ~= "text_smaller" and a.id ~= "text_bigger" then st.sheet = "" end
-		end,
-		inspect_ui = function(st, a)
-			st.sheet = ""
-			if not a.web then deck.actions.dispatch{kind = "native", action = "inspect_ui"} end
 		end,
 		rail_drop = function(_, a)
 			if a.folders_only then
@@ -437,7 +362,9 @@ return ui.component{
 				approvals(p, true))
 		end
 		local session = p.info
-		local sheet = session and not p.settings and p.overlay == "" and st.sheet ~= "" and st.session == p.session
+		-- The session drawer owns its own state. Keep confirmations above it even
+		-- when the drawer opens after a confirmation arrives.
+		local sheet = session ~= nil
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
 			approvals(p, false, sheet),
 			ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
@@ -445,7 +372,9 @@ return ui.component{
 				not session and p.left_tab ~= "mods" and p.left_tab ~= "services" and ui.slot("workspace.navigator", {key = "navigator"}) or false,
 				ui.use("deckhand.update_bar", {key = "update_bar"}),
 				ui.use("deckhand.handoff", {key = "handoff"}),
-				session and session_head(p) or not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
+				session and session_head(p, st) or not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
+				-- Files owns its Changes panel inside the IDE; Sessions has no work bar here.
+				session and p.left_tab == "sessions" and p.kind == "changes" and ui.use("deckhand.changes", {key = "changes"}) or false,
 				canvas(p, true),
 				not session and not p.global and not p.welcome and ui.slot("workspace.inspector", {key = "inspector"}) or false,
 				ui.slot("workspace.overlay", {key = "overlay"}),
@@ -453,7 +382,6 @@ return ui.component{
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p, true),
-			sheet and session_sheet(p, st.sheet) or nil,
 			p.launch and ui.use("deckhand.harness", {key = "launch:" .. p.launch}) or nil,
 			approvals(p, true, sheet))
 	end,

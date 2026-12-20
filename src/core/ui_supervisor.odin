@@ -509,9 +509,18 @@ ui_supervisor_views :: proc() {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"type":"%s","rev":%d,"views":{{`, full ? "view.full" : "view.delta", state.version)
 	n := 0
-	for sel in UI_VIEW_SELECTORS {
-		if sel == "client" do continue // the host's own, per profile
-		text, hash := ui_view_json(&state, sel, scope, cp)
+	for i in 0 ..= len(UI_VIEW_SELECTORS) {
+		sel, text, hash := "queued_answers", "", u64(0)
+		if i == len(UI_VIEW_SELECTORS) {
+			answers := strings.builder_make(context.temp_allocator)
+			ui_queued_answers(&answers, &state, false)
+			text = strings.to_string(answers)
+			hash = ui_view_hash(text)
+		} else {
+			sel = UI_VIEW_SELECTORS[i]
+			if sel == "client" do continue // the host's own, per profile
+			text, hash = ui_view_json(&state, sel, scope, cp)
+		}
 		if old, has := ui_sup.sent[sel]; has && old == hash do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1
@@ -1424,8 +1433,12 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		// Bundled browser equivalents never invoke native window actions.
 		if origin.trust != .Bundled || origin.provider != "deckhand" do return "This action is only available at the Mac"
 		args, _ := d["args"].(json.Object)
-		if id == "changes_select" || id == "changes_open_hunk" {
-			return ui_native_change(id, args)
+		if id == "changes_select" || id == "changes_open_hunk" || id == "comment_add" {
+			why := ui_native_change(id, args)
+			// Failures go through ui_supervisor_effect. A successful enqueue
+			// also needs a receipt before the sheet can retire its draft.
+			if id == "comment_add" && why == "" do link_web_result(id, {ok = true}, 0)
+			return why
 		}
 		root := ui_web_files_root()
 		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
@@ -2107,6 +2120,17 @@ ui_native_change :: proc(id: string, o: json.Object, w: ^Ui_Native_Window = nil,
 		return ""
 	}
 	if web && (v.tab_id != tab.id || v.root != root || v.diff_gen == 0) do return "Cannot open this change"
+	if web && id == "comment_add" {
+		// Only a row of the browser's current authorized diff. No arbitrary
+		// Internal command, crop, path, line or snippet from the client.
+		if !changes_is_selected(v, f^) || v.diff_loading || v.diff_gen != u64(o["diff_gen"].(json.Integer) or_else 0) do return "Change refreshed"
+		row := int(o["row"].(json.Integer) or_else -1)
+		lines := strings.split_lines(v.diff, context.temp_allocator)
+		if row < 0 || row >= len(lines) do return "Invalid diff row"
+		text := string(o["text"].(json.String) or_else "")
+		r := run_command(Comment_Add{source = .Code, tab_id = tab.id, file = f.path, line = diff_new_line(v.diff, row), hunk = lines[row], text = text})
+		return r.error
+	}
 	if !changes_is_selected(v, f^) || v.diff_loading || f.credential || f.binary || f.status == 'D' do return web ? "Cannot open this change" : "cannot open this change"
 	abs := fmt.tprintf("%s/%s", root, f.path)
 	if web {

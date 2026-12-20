@@ -1653,6 +1653,36 @@ test("context-clicking a tab replaces the + menu and Close tab works on the firs
   });
 });
 
+test("compact session sheet swaps keep focus in the modal and Escape dismisses it", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const events: unknown[] = [];
+    const draw = async (id: string, label: string) => {
+      const m = groupTree();
+      m.profile = "compact";
+      m.nodes = [
+        { id: "0x1", k: "dialog", key: "sheet", fl: ["modal", "end_sheet"], e: { toggle: 1 }, c: [id] },
+        { id, k: "button", p: "0x1", key: label, t: label, e: { press: 1 } },
+      ];
+      const tree = ok(b.decode(m) as any) as UiTree;
+      const dispatch = (...args: unknown[]) => (events.push(args), true);
+      b.render(b.h(b.UiTreeView, { tree, dispatch, surface: () => null }), root as any);
+      await flush();
+    };
+    await draw("0x2", "Changes");
+    for (const [id, label] of [["0x3", "Review Queue"], ["0x4", "Tabs"], ["0x2", "Changes"]]) {
+      const opener = root.one("uit-k-button")!;
+      opener.focus(); opener.click();
+      // Browsers return focus to the body when a focused row is removed.
+      root.ownerDocument.body.focus();
+      await draw(id, label);
+      assert.ok(root.one("uit-k-dialog")!.contains(root.ownerDocument.activeElement!));
+    }
+    root.ownerDocument.activeElement!.dispatchEvent(new FakeEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.deepEqual(events.at(-1), ["0x1", "toggle", { open: false }]);
+  });
+});
+
 test("compact Settings: opening a harness and going back restores the row", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

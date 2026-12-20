@@ -65,7 +65,7 @@ UI_VIEW_SELECTOR_DECLS := [Ui_View_Selector]Ui_View_Selector_Decl {
 	.Agents = {"agents", false, {"items", "access"}},
 	.Tabs = {"tabs", false, {
 		"job_count", "project_sessions", "project_jobs", "project_tools", "pi_update", "pi_reload", "claude_update",
-		"claude_reload", "session_title", "main_tab", "home", "applied", "pending_comments", "files_only", "items",
+		"claude_reload", "session_title", "main_tab", "home", "applied", "pending_comments", "session_comments", "files_only", "items",
 	}},
 	.Panes = {"panes", false, {"sessions"}},
 	.Files = {"files", false, {
@@ -262,7 +262,7 @@ uv_inputs :: proc(s: ^State, selector: Ui_View_Selector, scope: Ui_View_Scope, c
 			kind := tab_kind_name(t.kind)
 			if kind != "pi" && kind != "claude" do continue
 			if len(t.action_items) + len(t.panels) > 0 do return
-			uv_mix(&h, o.id, t.id, ui_view_hash(kind), u64(t.agent), u64(t.status), u64(t.waiting), u64(t.question), u64(t.unseen), u64(tab_open_action_items_count(t)), u64(len(t.blockers)), u64(tab_harness(t)), ui_view_hash(uv_tab_model(t)))
+			uv_mix(&h, o.id, t.id, ui_view_hash(kind), u64(t.agent), u64(t.status), u64(t.waiting), u64(t.question), u64(t.unseen), u64(tab_open_action_items_count(t)), u64(len(t.blockers)), u64(tab_harness(t)), ui_view_hash(uv_tab_model(t)), ui_view_hash(t.prog.msg))
 		}
 		return &c.agents, h, 0
 	case .Sessions:

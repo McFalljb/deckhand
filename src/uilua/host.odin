@@ -455,7 +455,7 @@ host_selector_used :: proc(h: ^Host, selector: string) -> bool {
 	return false
 }
 
-BUNDLED_ONLY_SELECTORS := [?]string{"window", "library", "service_log"}
+BUNDLED_ONLY_SELECTORS := [?]string{"window", "library", "service_log", "queued_answers"}
 
 @(private)
 host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {

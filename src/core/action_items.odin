@@ -10,7 +10,7 @@ package core
 //
 // Caller rules:
 //   - `action_items.set` (`who = .Bridge`): only the tab's own non-Claude pi bridge.
-//   - `action_item_answer` (`who = .User_Here`): only the local user on this Mac.
+//   - `action_item_answer` (`who = .User`): local or paired web UI, never a hub.
 //
 // Untrusted agent text is strictly bounded and sanitized (one-line titles/labels/plans,
 // multi-line control/bidi-stripped Markdown context rendered strictly as data).
@@ -84,7 +84,7 @@ Action_Items_Set :: struct {
 	items:  []Action_Item_In `cmd:"red=items:items,codec=action_items"`,
 }
 
-// Window -> Core -> Bridge: local user answers (or updates a pending answer for) an action item.
+// UI -> Core -> Bridge: local or paired user answers (or updates a pending answer for) an action item.
 Action_Item_Answer :: struct {
 	tab_id:   u64,
 	item_id:  string `cmd:"log=cut:32,full"`,

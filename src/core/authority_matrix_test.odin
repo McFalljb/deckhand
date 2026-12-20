@@ -185,6 +185,14 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 		for c in cols do testing.expectf(t, cells[c] == ".", "%s: %s let through (%s)", row, c, why)
 	}
 	refused(t, row, cells, "nobody's, an app's program", "none", "app")
+	if row == "action_item_answer" {
+		testing.expect(t, who == .User && cells["ui"] == "Y" && cells["web"] == "Y", "local and paired users can answer")
+		refused(t, row, cells, "only the local or paired UI", "hub", "lhub", "int")
+		for caller in ([]Caller{{kind = .UI}, {kind = .UI, web = true}, {kind = .UI, hub = true}}) {
+			testing.expect_value(t, caller_may_list(caller, command_spec(row)^), !caller.hub)
+			testing.expect_value(t, hello_method(caller, command_spec(row)^), !caller.hub)
+		}
+	}
 	if who == .User_Here {
 		refused(t, row, cells, "this Mac's user's", "hub", "ctlhub", "lhub")
 		// The browser's only exceptions are view state, Take back and panel actions.

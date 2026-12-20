@@ -337,6 +337,28 @@ uv_view_sessions :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, c
 	strings.write_byte(b, '}')
 }
 
+// A zero tab id selects session-level comments (including Inspect UI).
+@(private = "file")
+uv_comment_list :: proc(b: ^strings.Builder, os: ^Open_Session, tab_id: u64, paths: bool) {
+	nc := 0
+	for &c in os.comments do if c.tab_id == tab_id {
+		if nc > 0 do strings.write_byte(b, ',')
+		nc += 1
+		uv_u(b, `{"id":`, c.id)
+		text := paths ? c.text : uv_red(c.text, false)
+		uv_s(b, `,"text":`, text)
+		uv_b(b, `,"resolved":`, c.resolved)
+		if c.file != "" {
+			uv_s(b, `,"file":`, uv_red(c.file, paths))
+			uv_u(b, `,"line":`, u64(max(0, c.line)))
+		}
+		// its paths shortened: an edit of this text would clobber them (the desk offers Delete only)
+		if text != c.text do strings.write_string(b, `,"redacted":true`)
+		strings.write_byte(b, '}')
+	}
+	strings.write_byte(b, ']')
+}
+
 @(private)
 uv_view_tabs :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: ^Ui_Control_Plane, paths: bool, current: u64) {
 	// Work-bar metadata, not part of status (every focus reader).
@@ -379,6 +401,8 @@ uv_view_tabs :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: ^
 			uv_applied_tab(b, t, cp, paths)
 		}
 		uv_u(b, `,"pending_comments":`, u64(comments_open_count(&os)))
+		strings.write_string(b, `,"session_comments":[`)
+		uv_comment_list(b, &os, 0, paths)
 		if os.agent == .Files do uv_b(b, `,"files_only":`, true)
 		break
 	}
@@ -432,19 +456,7 @@ uv_view_tabs :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: ^
 		// W15: the pending comments to edit (comment_edit), their text redacted for a browser
 		// ("redacted":true when that changed it)
 		strings.write_string(b, `,"comment_list":[`)
-		nc := 0
-		for &c in os.comments do if c.tab_id == t.id {
-			if nc > 0 do strings.write_byte(b, ',')
-			nc += 1
-			uv_u(b, `{"id":`, c.id)
-			text := uv_text(c.text, paths)
-			uv_s(b, `,"text":`, text)
-			uv_b(b, `,"resolved":`, c.resolved)
-			// its paths shortened: an edit of this text would clobber them (the desk offers Delete only)
-			if text != c.text do strings.write_string(b, `,"redacted":true`)
-			strings.write_byte(b, '}')
-		}
-		strings.write_byte(b, ']')
+		uv_comment_list(b, &os, t.id, paths)
 		// W15: a running agent tab's reload bar: "changed" (a file it reads changed: Reload) or
 		// "update" (it started on an older pi or claude than the one on disk: Restart to update)
 		uv_s(b, `,"reload":`, uv_tab_reload(s, &t))
@@ -592,11 +604,11 @@ uv_view_status :: proc(b: ^strings.Builder, s: ^State, selector: Ui_View_Selecto
 	caller := Caller{kind = .UI, web = scope.web, hub = scope.hub}
 	strings.write_string(b, `,"allowed":{`)
 	uv_machine_allowed(b, scope)
-	for cmd in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Project_Memory_Link{}, Memory_Timeline{}, Memory_Forget_Block{}, Panel_Action{}}) {
+	for cmd in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Project_Memory_Link{}, Memory_Timeline{}, Memory_Forget_Block{}, Panel_Action{}, Action_Item_Answer{}}) {
 		fmt.sbprintf(b, `,"%s":%v`, command_type(cmd), caller_may(caller, cmd))
 	}
 	if scope.web {
-		for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default",
+		for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default",
 			"reveal_in_finder", "worktree_cleanup", "worktree_session", "files_set_root",
 			"memory_list", "memory_curate", "memory_write", "skill_write", "instruction_plan", "instructions_set",
 			"inspect_comment", "new_shell_tab", "new_claude_session", "changes_open"}) {

@@ -181,7 +181,7 @@ Read the Web and Phone columns together with X1/X2. If X1 holds, every cell mark
 | Deck | `L:ui_deck.odin` | PARTIAL (§2) | PARTIAL | MISSING | PARTIAL | — |
 | Settings page | `L:ui_settings_page.odin` | OK shell, §10 | OK | OK | OK | — |
 | Job sheet | `L:ui_job_sheet.odin:1-35`: Name, Project, live-parsed Schedule, **Model and Thinking**, **Steps editor**, **Access**, **Notify**, **Advanced**, Preview note, Edit as note | PARTIAL `C/job_sheet.lua:19-68` (Name, Schedule, Prompt, Owner, Folder; the rest via "Edit note" in the editor `C/jobs.lua:178,222`) | PARTIAL (no Edit note) | PARTIAL (desktop-only per W00) | PARTIAL | Restore the schedule parse preview and the model field at least. |
-| Action item answer | `L:ui_action_item.odin:369,441-458` (edit a queued answer, queued count) | PARTIAL `C/answer.lua:3-80` (no editing a queued answer: "Answered: the agent has not taken it yet") | N/A-platform (User_Here, "At your Mac") | N/A-platform (draft only `W/Host.tsx:163`) | PARTIAL | Allow editing a queued answer (`action_item_answer` takes `rev`). |
+| Action item answer | `L:ui_action_item.odin` | OK `C/answer.lua` | OK | OK | OK | Local and paired web users may submit and edit queued answers with `rev`; hubs cannot. |
 | Outline | `L:editor_view.odin` outline | OK (native `src/pane_chrome.odin:280-283`; IDE Outline `C/ide.lua:291-330`; palette `@`) | PARTIAL (no outline in the web editor) | N/A-platform | PARTIAL | — |
 | Mod prompt (`deck.ui.input`/`pick`) | `L:ui_mod_prompt.odin` | OK (native kept `src/ui_mod_prompt.odin`) | MISSING (no renderer; legacy web never had one either) | MISSING | PARTIAL | Render `mod_prompt` on web. A mod otherwise blocks waiting for an answer while the user is on a browser. |
 
@@ -232,7 +232,7 @@ Read the Web and Phone columns together with X1/X2. If X1 holds, every cell mark
 | Elapsed timers (1 Hz) | `L:ui_panel.odin` | PARTIAL? (parsed from the row text `C/inspector.lua:76-77`; no tick) | PARTIAL? | PARTIAL? | PARTIAL? | Check that the elapsed time advances between panel updates. |
 | Panel prompt (steer or reply to a worker) | `L:ui_panel.odin` | OK `C/inspector.lua:50-60` | N/A-platform | OK `W/Host.tsx:152-157` | OK | — |
 | Pause / resume a worker | — (Study 03 proof) | OK when the panel row offers it | N/A-platform | MISSING (toast "not available from the phone yet" `W/Host.tsx:161`) | PARTIAL | The Web-and-Phone proof requires pause/resume on the phone. |
-| Action items: section and answer | `L:ui_action_item.odin` | PARTIAL (§6) | N/A-platform | N/A-platform (`W/Host.tsx:163`) | PARTIAL | — |
+| Action items: section and answer | `L:ui_action_item.odin` | OK (§6) | OK | OK | OK | — |
 | Confirmation (protected) | `L:ui.odin` confirm_bar | OK `R/:84-93`; `C/inspector.lua:229-235` | OK `W/Renderer.tsx:439-497`; `A/App.tsx:429` | OK | OK | — |
 | Crew, Todos, Background shells | `L:ui_panel.odin` | OK `C/inspector.lua:120-165,380-383` | OK | OK | OK | — |
 | Mod panels (new `inspector.sections` slot) | — | OK `C/inspector.lua:472,500` | OK | OK | OK | — |
@@ -372,7 +372,7 @@ The order weighs the user's priority of feature parity first, then reach (how ma
 | 20 | Phone: pause/resume worker is a toast; answer is a no-op | `W/Host.tsx:161-163` | MISSING | The Study 03 proof journey. |
 | 21 | Project search: no regex or path filter; absent on web | `C/project_search.lua:7-28` | PARTIAL | — |
 | 22 | Worktree menu: Show changes, Open terminal, Reveal, Copy path/branch | `C/work.lua:401-425` | PARTIAL | — |
-| 23 | Action item: cannot edit a queued answer | `C/answer.lua:47` | PARTIAL | — |
+| 23 | Action item: edit a queued answer | `C/answer.lua` | OK | Local and paired web users |
 | 24 | Phone destinations (Bridge · Projects · Atlas · More) and the Bridge filter | `C/bridge.lua:97-108`; `C/sidebar.lua:411-423` | PARTIAL | Phone IA per Web-and-Phone. |
 | 25 | Type scale (X5) and motion (X6) missing from the UI API | `ui/api.lua:37-80` | PARTIAL | Root cause of most polish gaps. |
 | 26 | Hidden desktop entry points: Search, Deck, Usage, New Dry Dock only via right-click on New… | `C/bridge.lua:82-94` | PARTIAL | Discoverability (browser ⌘K may be reserved). |

@@ -593,5 +593,29 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertLess(abs(w0 - w1), 5.0, f"shards unbalanced: shard1={w0:.1f}s shard2={w1:.1f}s")
 
 
+def main_parallel():
+    """Every test in a process of its own, all at once: they mostly wait on timeouts and child
+    processes (~20 s one after the other; each has its own temp folder and runner token)."""
+    names = [f"UnitRunnerTimeout.{m}" for m in unittest.TestLoader().getTestCaseNames(UnitRunnerTimeout)]
+    procs = [(n, subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "-q", n],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+             for n in names]
+    failed = []
+    for n, p in procs:
+        try:
+            out, _ = p.communicate(timeout=10 * HANG)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, _ = p.communicate()
+        if p.returncode != 0:
+            failed.append(n)
+            print(f"--- {n}: FAILED\n{out}")
+    print(f"unit_test: {len(names) - len(failed)}/{len(names)} tests passed (one process each)")
+    sys.exit(1 if failed or not names else 0)
+
+
 if __name__ == "__main__":
+    # no test named (build.sh: `-q` at most): all of them in parallel; else unittest's own command line
+    if all(a == "-q" for a in sys.argv[1:]):
+        main_parallel()
     unittest.main()

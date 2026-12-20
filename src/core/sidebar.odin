@@ -901,6 +901,7 @@ session_place :: proc(s: ^Open_Session) -> (ic: Icon, name: string) {
 	if open_session_is_chat(s) do return .Chat, "Chat"
 	if p := find_project(s.project_id); p != nil do return .Folder, project_display(p^)
 	if s.machine != 0 do return .Chat, "Chat" // another machine's Chats is not mirrored: its sessions have no project here
+	context.allocator = context.temp_allocator // a ~/... label only lives through this view build
 	return .Folder, short_label(s.cwd)
 }
 
